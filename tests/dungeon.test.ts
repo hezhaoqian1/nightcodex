@@ -2388,7 +2388,10 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
     expect(alertExternalGuardsForVault(soleFallbackFloor)).toEqual([]);
     expect(soleFallbackFloor.encounters).toEqual(soleFallbackBase.encounters);
 
-    // Seed 6430245 now gets a safer off-center vault tile farther from the boss AND a valid external sentinel
+    // Seed 6430245: after Audit 43eced51 #4 eliminated the 2-wide Boss Hall west-wall gash at
+    // (6,9)+(6,10), (6,9) is properly restored to wall and zero non-stairsRoom external tiles
+    // remain within VAULT_ALERT_RADIUS of Vault (3,10). Compact Tier 4.6(b) (`stairs_room_floor`)
+    // therefore places the relocated common sentinel on a safe non-doorway stairsRoom floor tile.
     const rng643Base = createTestRng(6430245);
     const rng643Vault = createTestRng(6430245);
     const base643 = generateDungeonFloor(rng643Base, {
@@ -2398,6 +2401,7 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
     const floor643 = generateDungeonFloor(rng643Vault, soleFallbackOpts);
     expect(rng643Vault.nextInt(0, 1_000_000)).toBe(rng643Base.nextInt(0, 1_000_000));
     expect(validateDungeonFloor(floor643, { requireBossHall: true }).ok).toBe(true);
+    expect(tileAt(floor643, 6, 9)).toBe('wall');
     const vaultRoom643 = floor643.rooms.find((r) => r.kind === 'vault');
     expect(vaultRoom643?.id).toBe(2);
     const extAlert643 = alertExternalGuardsForVault(floor643);
@@ -2408,7 +2412,73 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
     });
     expect(moved643.length).toBe(1);
     if (vaultRoom643 !== undefined && moved643[0] !== undefined) {
-      assertSafeRelocatedSentinel(floor643, vaultRoom643, moved643[0], extAlert643, 'seed 6430245');
+      const sentinel643 = moved643[0];
+      const spawnRoom643 = floor643.rooms.find((r) => r.kind === 'spawn');
+      const stairsRoom643 = floor643.rooms.find((r) => r.kind === 'stairs');
+      const boss643 = floor643.encounters.find((e) => e.tier === 'boss');
+      expect(sentinel643.tier, 'seed 6430245').toBe('common');
+      expect(isPointInRoom(sentinel643.pos, vaultRoom643), 'seed 6430245').toBe(false);
+      expect(extAlert643.includes(sentinel643.id), 'seed 6430245').toBe(true);
+      if (spawnRoom643 !== undefined) {
+        expect(isPointInRoom(sentinel643.pos, spawnRoom643), 'seed 6430245').toBe(false);
+      }
+      if (stairsRoom643 !== undefined) {
+        expect(isPointInRoom(sentinel643.pos, stairsRoom643), 'seed 6430245').toBe(true);
+      }
+      const isDoorway643 =
+        tileAt(floor643, sentinel643.pos.x, sentinel643.pos.y - 1) === 'corridor' ||
+        tileAt(floor643, sentinel643.pos.x + 1, sentinel643.pos.y) === 'corridor' ||
+        tileAt(floor643, sentinel643.pos.x, sentinel643.pos.y + 1) === 'corridor' ||
+        tileAt(floor643, sentinel643.pos.x - 1, sentinel643.pos.y) === 'corridor';
+      expect(isDoorway643, 'seed 6430245 non-doorway').toBe(false);
+      expect(
+        Math.abs(sentinel643.pos.x - floor643.stairsPos.x) +
+          Math.abs(sentinel643.pos.y - floor643.stairsPos.y),
+        'seed 6430245 stairs spacing',
+      ).toBeGreaterThanOrEqual(2);
+      if (boss643 !== undefined) {
+        expect(
+          Math.abs(sentinel643.pos.x - boss643.pos.x) +
+            Math.abs(sentinel643.pos.y - boss643.pos.y),
+          'seed 6430245 boss spacing',
+        ).toBeGreaterThanOrEqual(3);
+      }
+      for (const s of floor643.sanctuaries ?? []) {
+        const dist =
+          Math.abs(sentinel643.pos.x - s.pos.x) + Math.abs(sentinel643.pos.y - s.pos.y);
+        expect(dist, 'seed 6430245 sanctuary spacing').toBeGreaterThanOrEqual(3);
+      }
+      const idx643 = sentinel643.pos.y * floor643.width + sentinel643.pos.x;
+      const pDist643 =
+        Math.abs(sentinel643.pos.x - floor643.playerPos.x) +
+        Math.abs(sentinel643.pos.y - floor643.playerPos.y);
+      expect(floor643.visible[idx643], 'seed 6430245 Turn-0 invisible').toBe(false);
+      expect(pDist643, 'seed 6430245 outside player aggro').toBeGreaterThan(sentinel643.aggroRadius);
+    }
+
+    // Compact 18x14 F5 sole-normal-room seed 231 preserves strict non-stairsRoom external sentinel
+    // relocation through unmodified `assertSafeRelocatedSentinel` with zero Boss Hall gashes.
+    const rng231Base = createTestRng(231);
+    const rng231Vault = createTestRng(231);
+    const base231 = generateDungeonFloor(rng231Base, {
+      ...soleFallbackOpts,
+      includeVault: false,
+    });
+    const floor231 = generateDungeonFloor(rng231Vault, soleFallbackOpts);
+    expect(rng231Vault.nextInt(0, 1_000_000)).toBe(rng231Base.nextInt(0, 1_000_000));
+    expect(validateDungeonFloor(floor231, { requireBossHall: true }).ok).toBe(true);
+    expect(base231.rooms.filter((r) => r.kind === 'normal').length).toBe(1);
+    const vaultRoom231 = floor231.rooms.find((r) => r.kind === 'vault');
+    expect(vaultRoom231).toBeDefined();
+    const extAlert231 = alertExternalGuardsForVault(floor231);
+    expect(extAlert231.length).toBeGreaterThanOrEqual(1);
+    const moved231 = floor231.encounters.filter((enc, idx) => {
+      const prev = base231.encounters[idx];
+      return prev !== undefined && (enc.pos.x !== prev.pos.x || enc.pos.y !== prev.pos.y);
+    });
+    expect(moved231.length).toBe(1);
+    if (vaultRoom231 !== undefined && moved231[0] !== undefined) {
+      assertSafeRelocatedSentinel(floor231, vaultRoom231, moved231[0], extAlert231, 'seed 231');
     }
   });
 });

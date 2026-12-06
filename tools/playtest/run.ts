@@ -51,7 +51,7 @@ import {
   collectProbeTelemetry,
   endWalkSession,
   installPassiveProbe,
-  markGameplayReady,
+  markGameplayReadyAndAnchor,
   readDomSnapshot,
   waitForBlitStationary,
   type FramePacingSummary,
@@ -444,7 +444,7 @@ async function openFreshGamePage(
     await waitForAppReady(page);
     const motionVerification = await configureMotionPreset(page, preset);
     await sleep(60);
-    await markGameplayReady(page);
+    await markGameplayReadyAndAnchor(page);
     return { page, motionVerification, bootUrl: url };
   } catch (err) {
     await page.close();
@@ -1094,6 +1094,24 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
     );
   }
   console.log(formatPlaythroughIntegrityLine(r));
+  const missingBossState = r.battleLog.filter(
+    (b) => b.tier === 'boss' && b.hasBossState === false,
+  );
+  if (missingBossState.length > 0) {
+    const desc = missingBossState
+      .map((b) => `F${b.floor}:${b.enemySpeciesIds.join('+')}`)
+      .join(', ');
+    console.log(`  bossStateTelemetry: ${missingBossState.length} boss battle(s) missing bossState [${desc}]`);
+  }
+  if (r.uiLayoutWarnings && r.uiLayoutWarnings.length > 0) {
+    const desc = r.uiLayoutWarnings
+      .map(
+        (w) =>
+          `${w.kind}(${w.axis}:${w.maxScrollPx}>${w.minClientPx}px x${w.count} @${w.firstCheckpoint})`,
+      )
+      .join(', ');
+    console.log(`  uiLayoutWarnings: ${desc}`);
+  }
   for (const err of r.errors) {
     console.log(`  ! [${err.source}] ${err.message}${err.detail ? ` (${err.detail})` : ''}`);
   }

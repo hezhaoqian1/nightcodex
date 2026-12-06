@@ -1138,7 +1138,7 @@ describe('[b8cc-4.3][NEW-R16][P2] & [cd71-4/#9a/b8cc-5.1] ExploreScene runtime w
       expect(clearExtFlashSpy).toHaveBeenCalled();
       expect(vfxInternals.pendingExternalFlashClocksMs.length).toBe(0);
 
-      // 5. Non-boss battle exit clears queued external flashes too
+      // 5. Non-boss battle flee exit clears queued external flashes AND stops lingering battle SFX
       scene.vfx.recordExternalFlash(300);
       expect(vfxInternals.pendingExternalFlashClocksMs.length).toBe(1);
       scene.updatePresentationState(
@@ -1148,10 +1148,11 @@ describe('[b8cc-4.3][NEW-R16][P2] & [cd71-4/#9a/b8cc-5.1] ExploreScene runtime w
         null,
       );
       expect(vfxInternals.pendingExternalFlashClocksMs.length).toBe(0);
+      expect(stopAllSfxSpy).toHaveBeenCalledTimes(4);
 
       // 6. teardownResources(false) (non-disposing scene shutdown) -> stopAllSfx()
       scene.teardownResources(false);
-      expect(stopAllSfxSpy).toHaveBeenCalledTimes(4);
+      expect(stopAllSfxSpy).toHaveBeenCalledTimes(5);
     } finally {
       scene.dispose();
     }

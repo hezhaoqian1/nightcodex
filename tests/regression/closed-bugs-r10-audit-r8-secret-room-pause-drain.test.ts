@@ -40,6 +40,7 @@ import {
 import { mountAltarOfferModal } from '../../src/ui/altarOfferModal';
 import { mountHud } from '../../src/ui/hud';
 import { projectRunStateToViewModel } from '../../src/ui/liveAdapter';
+import { mountPactReplaceModal } from '../../src/ui/pactReplaceModal';
 import { mountSanctuaryModal } from '../../src/ui/sanctuaryModal';
 import { mountShrineOfferModal } from '../../src/ui/shrineOfferModal';
 import { mountVaultOfferModal } from '../../src/ui/vaultOfferModal';
@@ -54,8 +55,10 @@ import {
   isR48PactSetupHint,
   resolveBattleSameActionCadenceWaitMs,
   resolveLowHzStartupExtraCadenceFrames,
+  resolveStepSyncTimeoutMs,
   serializeBattleTurnActionSignature,
   serializeDomCheckpoint,
+  verifyPactReplaceRecommendedSlot,
   waitForBattleSameActionCadence,
 } from '../../tools/playtest/playthrough';
 import { validateSettlementUnlockContracts } from '../../tools/playtest/campaign';
@@ -68,6 +71,7 @@ import {
   type DomSnapshot,
   type FramePacingSummary,
   type LongTaskSummary,
+  type UiLayoutOverflowSample,
 } from '../../tools/playtest/probe';
 import { parseCliArgs, resolveModeSummary } from '../../tools/playtest/run';
 import {
@@ -77,6 +81,7 @@ import {
   decideBattleAction,
   decideExploreAction,
   findFloor1WalkCorridor,
+  resolveEngineExpectedPactReplaceSlot,
   resolveRecommendedPactReplaceSlot,
   serializeBrowserRunModeQuery,
   shouldAcceptBloodPactAltar,
@@ -136,6 +141,10 @@ class MiniElement {
   public title = '';
   public width = 0;
   public height = 0;
+  public clientWidth = 0;
+  public scrollWidth = 0;
+  public clientHeight = 0;
+  public scrollHeight = 0;
   public readonly style: Record<string, string> = {};
   private _textContent = '';
   private readonly _classes = new Set<string>();
@@ -392,7 +401,8 @@ class MiniElement {
 
 interface MountedUiEnv {
   readonly root: MiniElement;
-  readonly readDom: () => DomSnapshot;
+  readonly readDom: (includeLayoutCheck?: boolean) => DomSnapshot;
+  readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
   readonly restore: () => void;
 }
 
@@ -424,6 +434,10 @@ function installMountedUiEnv(): MountedUiEnv {
     removeEventListener: () => {},
     matchMedia: () => ({ matches: false }),
     requestAnimationFrame: () => 0,
+    getComputedStyle: (el: MiniElement) => ({
+      overflowX: el?.style?.overflowX || 'visible',
+      overflowY: el?.style?.overflowY || 'visible',
+    }),
     HTMLElement: MiniElement,
     HTMLButtonElement: MiniElement,
     HTMLCanvasElement: MiniElement,
@@ -443,11 +457,15 @@ function installMountedUiEnv(): MountedUiEnv {
 
   const installProbe = new Function(PASSIVE_PROBE_SCRIPT);
   installProbe();
-  const probe = win.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot };
+  const probe = win.__ncPlaytestProbe as {
+    readonly readDom: (includeLayoutCheck?: boolean) => DomSnapshot;
+    readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+  };
 
   return {
     root,
-    readDom: () => probe.readDom(),
+    readDom: (includeLayoutCheck = false) => probe.readDom(includeLayoutCheck),
+    readUiLayoutOverflows: () => probe.readUiLayoutOverflows(),
     restore() {
       if (prevDoc === undefined) delete g.document;
       else g.document = prevDoc;
@@ -3894,5 +3912,309 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
     expect(loadout.codex?.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
     expect(loadout.codex?.totalSpeciesCount).toBeGreaterThanOrEqual(84);
     expect(loadout.starterParty.length).toBe(3);
+  });
+
+  it('eb25a0a + [R64-1] + Passive UI Layout Overflow Diagnostics: mirrors living-active duplicate -1, clears manual target lock at <2 living foes, reads real pactReplaceRecommendedSlot & detects DOM overflows', () => {
+    const mkUnit = (
+      uid: string,
+      speciesId: string,
+      row: 'front' | 'back',
+      overrides: Partial<CreatureInstance> = {},
+    ): CreatureInstance => {
+      const sp = CONTENT_PACK.species.find((s) => s.id === speciesId)!;
+      return {
+        uid,
+        speciesId: sp.id,
+        clan: sp.clan,
+        element: sp.element,
+        row,
+        level: 2,
+        maxHp: sp.baseStats.maxHp,
+        hp: sp.baseStats.maxHp,
+        atk: sp.baseStats.atk,
+        def: sp.baseStats.def,
+        spd: sp.baseStats.spd,
+        shield: 0,
+        weakness: 0,
+        charge: 0,
+        maxCharge: 4,
+        hostility: 0,
+        skillIds: [...sp.skillIds],
+        statuses: [],
+        affixes: [],
+        ...overrides,
+      };
+    };
+
+    // (1) eb25a0a: living active duplicate ONLY -> returns -1 (`[0] 仅结契入谱`), never sacrifices distinct bench!
+    const activeOnlyDupParty = [
+      mkUnit('m0', 'echo_eave', 'front', { hp: 78, maxHp: 78 }),
+      mkUnit('m1', 'corrode_moss', 'back', { hp: 80, maxHp: 84 }),
+      mkUnit('m2', 'ember_candle', 'back', { hp: 70, maxHp: 84 }),
+    ];
+    expect(resolveEngineExpectedPactReplaceSlot(activeOnlyDupParty, 0, 'echo_eave')).toBe(-1);
+    expect(resolveRecommendedPactReplaceSlot(activeOnlyDupParty, 0, 'echo_eave')).toBe(-1);
+
+    // Bench duplicate present alongside living active duplicate -> still replaces bench duplicate (slot 2)!
+    const bothDupParty = [
+      mkUnit('m0', 'echo_eave', 'front', { hp: 78, maxHp: 78 }),
+      mkUnit('m1', 'corrode_moss', 'back', { hp: 80, maxHp: 84 }),
+      mkUnit('m2', 'echo_eave', 'back', { hp: 78, maxHp: 78 }),
+    ];
+    expect(resolveEngineExpectedPactReplaceSlot(bothDupParty, 0, 'echo_eave')).toBe(2);
+    expect(resolveRecommendedPactReplaceSlot(bothDupParty, 0, 'echo_eave')).toBe(2);
+
+    // Fainted active duplicate -> replaces fainted active slot (slot 0)!
+    const faintedActiveDupParty = [
+      mkUnit('m0', 'echo_eave', 'front', { hp: 0, maxHp: 78 }),
+      mkUnit('m1', 'corrode_moss', 'back', { hp: 80, maxHp: 84 }),
+      mkUnit('m2', 'ember_candle', 'back', { hp: 70, maxHp: 84 }),
+    ];
+    expect(resolveEngineExpectedPactReplaceSlot(faintedActiveDupParty, 0, 'echo_eave')).toBe(0);
+
+    // `decideBattleAction` emits explicit `['KeyP', 'Digit0']` (`replaceSlotIndex: -1`) when pacting living active duplicate
+    const baseRaw = createShadowRun(42, 5);
+    const pactDupState: RunState = {
+      ...baseRaw,
+      phase: 'battle',
+      codex: { ...baseRaw.codex, entries: {}, pactedSpeciesCount: 0 },
+      party: { activeIndex: 0, maxSize: 3, members: activeOnlyDupParty },
+      battle: {
+        encounterId: 'enc_dup_test',
+        isBoss: false,
+        turn: 2,
+        enemies: [mkUnit('e0', 'echo_eave', 'front', { hp: 18, maxHp: 78, weakness: 3 })],
+        enemyIntents: [],
+        pactTargetUid: 'e0',
+        pactFactors: {
+          weakness: 3,
+          sameClanCount: 1,
+          hostility: 0,
+          chanceBp: 7600,
+          breakdown: { baseBp: 4400, weaknessBp: 2400, sameClanBp: 800, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+      },
+    };
+    const dupPlan = decideBattleAction(pactDupState, new BattleUiMirror());
+    expect(dupPlan.expectsPactReplaceModal).toBe(true);
+    expect(dupPlan.keys).toEqual(['KeyP', 'Digit0']);
+    expect(dupPlan.simInput).toEqual({ type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: -1 });
+
+    // (2) `@mon-core [R64-1]`: BattleUiMirror clears `hasManualTargetSelection` when <2 living foes remain
+    const r64Mirror = new BattleUiMirror();
+    r64Mirror.selectedTargetIndex = 0;
+    r64Mirror.hasManualTargetSelection = true;
+    // With 2 living enemies, manual target lock stays true
+    expect(
+      r64Mirror.resolveSelectedTargetIndex({
+        ...pactDupState.battle!,
+        enemies: [
+          mkUnit('b0', 'corrode_fume', 'front', { hp: 100 }),
+          mkUnit('a1', 'corrode_thorn', 'back', { hp: 50 }),
+        ],
+      }),
+    ).toBe(0);
+    expect(r64Mirror.hasManualTargetSelection).toBe(true);
+    // Once escort dies (livingFoeCount = 1 < 2), manual target lock MUST clear while keeping selectedTargetIndex=0
+    expect(
+      r64Mirror.resolveSelectedTargetIndex({
+        ...pactDupState.battle!,
+        enemies: [
+          mkUnit('b0', 'corrode_fume', 'front', { hp: 100 }),
+          mkUnit('a1', 'corrode_thorn', 'back', { hp: 0 }),
+        ],
+      }),
+    ).toBe(0);
+    expect(r64Mirror.hasManualTargetSelection).toBe(false);
+    // When Phase-2 boss later summons a fresh back-row add, `hasManualTargetSelection` remains false (restores auto-back-snipe!)
+    expect(
+      r64Mirror.resolveSelectedTargetIndex({
+        ...pactDupState.battle!,
+        enemies: [
+          mkUnit('b0', 'corrode_fume', 'front', { hp: 100 }),
+          mkUnit('a2', 'corrode_thorn', 'back', { hp: 60 }),
+        ],
+      }),
+    ).toBe(0);
+    expect(r64Mirror.hasManualTargetSelection).toBe(false);
+    // Empty enemy list also clears manual lock cleanly
+    r64Mirror.hasManualTargetSelection = true;
+    expect(r64Mirror.resolveSelectedTargetIndex(null)).toBe(0);
+    expect(r64Mirror.hasManualTargetSelection).toBe(false);
+
+    // (3) Terminal step sync timeout guard & pactReplaceModal recommendedSlotIndex parity (incl. missing null marker)
+    expect(resolveStepSyncTimeoutMs(true)).toBe(5000);
+    expect(resolveStepSyncTimeoutMs(false)).toBe(1500);
+    expect(verifyPactReplaceRecommendedSlot(-1, -1, 'test/act#1', 'echo_eave')).toBeNull();
+    expect(verifyPactReplaceRecommendedSlot(undefined, -1, 'test/act#1', 'echo_eave')).toBeNull();
+    expect(verifyPactReplaceRecommendedSlot(null, -1, 'test/act#1', 'echo_eave')).toContain(
+      'DOM=null vs engine=-1',
+    );
+    expect(verifyPactReplaceRecommendedSlot(null, 1, 'test/act#1', 'seal_stele')).toContain(
+      'DOM=null vs engine=1',
+    );
+    expect(verifyPactReplaceRecommendedSlot(2, -1, 'test/act#1', 'echo_eave')).toContain(
+      'DOM=2 vs engine=-1',
+    );
+
+    // Defensive boundary parity with sceneHelpers.ts: non-array, sparse/null member, NaN/Infinity HP
+    expect(
+      resolveEngineExpectedPactReplaceSlot(null as unknown as CreatureInstance[], 0, 'echo_eave'),
+    ).toBe(-1);
+    expect(
+      resolveRecommendedPactReplaceSlot(null as unknown as CreatureInstance[], 0, 'echo_eave'),
+    ).toBe(-1);
+    const rareThree = CONTENT_PACK.species.filter((s) => s.rarity === 'rare').slice(0, 3);
+    expect(rareThree.length).toBe(3);
+    const sparseParty = [
+      mkUnit('m0', rareThree[0]!.id, 'front', { hp: 100, maxHp: 100 }),
+      null as unknown as CreatureInstance,
+      mkUnit('m2', rareThree[1]!.id, 'back', { hp: 100, maxHp: 100 }),
+    ];
+    expect(resolveEngineExpectedPactReplaceSlot(sparseParty, 0, 'echo_eave')).toBe(2);
+    expect(resolveRecommendedPactReplaceSlot(sparseParty, 0, 'echo_eave')).toBe(2);
+    const holeParty = new Array<CreatureInstance>(3);
+    holeParty[0] = mkUnit('m0', rareThree[0]!.id, 'front', { hp: 100, maxHp: 100 });
+    holeParty[2] = mkUnit('m2', rareThree[1]!.id, 'back', { hp: 100, maxHp: 100 });
+    expect(resolveRecommendedPactReplaceSlot(holeParty, 0, 'echo_eave')).toBe(2);
+    const nanHpParty = [
+      mkUnit('m0', rareThree[0]!.id, 'front', { hp: Number.NaN, maxHp: 100 }),
+      mkUnit('m1', rareThree[1]!.id, 'back', { hp: Number.POSITIVE_INFINITY, maxHp: Number.NaN }),
+      mkUnit('m2', rareThree[2]!.id, 'back', { hp: 100, maxHp: 100 }),
+    ];
+    // Slot 0 has NaN hp -> !(NaN > 0) treated as fainted first
+    expect(resolveEngineExpectedPactReplaceSlot(nanHpParty, 0, 'echo_eave')).toBe(0);
+    expect(resolveRecommendedPactReplaceSlot(nanHpParty, 0, 'echo_eave')).toBe(0);
+
+    // (4) Real mounted `mountHud` + `mountPactReplaceModal` + `PASSIVE_PROBE_SCRIPT.readDom()`:
+    //     verifies `pactReplaceRecommendedSlot` (-1 and bench slot 1) AND passive DOM overflow detection!
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    activeHud = hud;
+    const pactModal = mountPactReplaceModal(mountedEnv.root as unknown as HTMLElement, {
+      onSelectSlot: () => {},
+    });
+    try {
+      const exploreSynergyState: RunState = {
+        ...baseRaw,
+        phase: 'explore',
+        relicSynergyMode: true,
+        relics: [
+          { id: 'relic_corrode_censer', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+          { id: 'relic_shatter_net', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        ],
+      };
+      const vmExplore = projectRunStateToViewModel(exploreSynergyState, { content: CONTENT_PACK });
+      hud.update(vmExplore);
+      const vmBattle = projectRunStateToViewModel(pactDupState, { content: CONTENT_PACK });
+      const modalSlots = vmBattle.party.map((u, idx) => ({
+        slotIndex: idx,
+        unit: {
+          ...u,
+          affixes: [
+            { id: 'a1', name: '疾风', polarity: 'positive' as const, summary: '速度 +3 · 先手压制' },
+            { id: 'a2', name: '清露', polarity: 'tradeoff' as const, summary: '结契 +5% · 攻 -6%' },
+          ],
+        },
+        isLivingActive: idx === 0,
+        isRecommended: false,
+      }));
+
+      // (4a) recommendedSlotIndex === -1 -> DOM reads pactReplaceRecommendedSlot === -1
+      pactModal.open({
+        targetIndex: 0,
+        targetName: '檐鸣兽',
+        targetSpeciesId: 'echo_eave',
+        targetClan: 'echo',
+        targetElement: 'metal',
+        chancePct: 76,
+        slots: modalSlots,
+        recommendedSlotIndex: -1,
+      });
+      const domNeg1 = mountedEnv.readDom();
+      expect(domNeg1.pactReplaceOpen).toBe(true);
+      expect(domNeg1.pactReplaceRecommendedSlot).toBe(-1);
+      // Default hot-polling readDom() MUST NOT compute layout overflows (zero forced reflows)
+      expect(domNeg1.uiLayoutOverflows).toBeUndefined();
+      // Opt-in readUiLayoutOverflows() with default MiniElement dimensions (0x0) -> zero false positives
+      expect(mountedEnv.readUiLayoutOverflows()).toEqual([]);
+
+      // (4b) recommendedSlotIndex === 1 -> DOM reads pactReplaceRecommendedSlot === 1
+      pactModal.open({
+        targetIndex: 0,
+        targetName: '碑印兽',
+        targetSpeciesId: 'seal_stele',
+        targetClan: 'seal',
+        targetElement: 'earth',
+        chancePct: 68,
+        slots: modalSlots.map((s) => ({ ...s, isRecommended: s.slotIndex === 1 })),
+        recommendedSlotIndex: 1,
+      });
+      expect(mountedEnv.readDom().pactReplaceRecommendedSlot).toBe(1);
+
+      // (4c) Inject realistic overflow dimensions on whisper bar, synergy strip, pact-replace affix summary, and floor chip
+      const whisperEl = mountedEnv.root.querySelector('.nc-whisper-bar');
+      const synergyEl = mountedEnv.root.querySelector('.nc-synergy-strip');
+      const affixEl = mountedEnv.root.querySelector('.nc-pact-replace-affix-summary');
+      const chipEl = mountedEnv.root.querySelector('.nc-floor-telemetry .nc-floor-chip');
+      expect(whisperEl).not.toBeNull();
+      expect(synergyEl).not.toBeNull();
+      expect(affixEl).not.toBeNull();
+      expect(chipEl).not.toBeNull();
+      whisperEl!.hidden = false;
+      whisperEl!.clientWidth = 369;
+      whisperEl!.scrollWidth = 453;
+      synergyEl!.hidden = false;
+      synergyEl!.clientWidth = 410;
+      synergyEl!.scrollWidth = 486;
+      // Intentional horizontal scroll (`overflow-x: auto` in styles.css:2069) MUST NOT false-alarm on X
+      synergyEl!.style.overflowX = 'auto';
+      affixEl!.clientHeight = 28;
+      affixEl!.scrollHeight = 46;
+      chipEl!.clientWidth = 52;
+      chipEl!.scrollWidth = 68;
+
+      // Default readDom() stays reflow-free (undefined) even when overflow dimensions exist
+      expect(mountedEnv.readDom().uiLayoutOverflows).toBeUndefined();
+
+      const autoScrollSamples = mountedEnv.readUiLayoutOverflows();
+      const autoKinds = autoScrollSamples.map((o) => o.kind);
+      expect(autoKinds).toContain('whisper_overflow');
+      expect(autoKinds).not.toContain('synergy_strip_overflow');
+      expect(autoKinds).toContain('pact_replace_affix_clipped');
+      expect(autoKinds).toContain('floor_chip_overflow');
+
+      // Vertical clipping on .nc-synergy-strip (or non-auto overflow-x) IS still flagged!
+      synergyEl!.clientHeight = 26;
+      synergyEl!.scrollHeight = 42;
+      const verticalOverflowSamples = mountedEnv.readDom(true).uiLayoutOverflows ?? [];
+      expect(
+        verticalOverflowSamples.some((o) => o.kind === 'synergy_strip_overflow' && o.axis === 'y'),
+      ).toBe(true);
+      synergyEl!.scrollHeight = 26;
+      synergyEl!.style.overflowX = 'hidden';
+      const clippedXSamples = mountedEnv.readUiLayoutOverflows();
+      expect(
+        clippedXSamples.some((o) => o.kind === 'synergy_strip_overflow' && o.axis === 'x'),
+      ).toBe(true);
+
+      // Negative control: within <= 2px tolerance -> zero overflow alerts!
+      whisperEl!.scrollWidth = 371;
+      synergyEl!.scrollWidth = 412;
+      affixEl!.scrollHeight = 30;
+      chipEl!.scrollWidth = 54;
+      expect(mountedEnv.readUiLayoutOverflows()).toEqual([]);
+    } finally {
+      pactModal.destroy();
+    }
   });
 });

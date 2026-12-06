@@ -11,7 +11,8 @@ export type BossUltimateId =
   | 'abyss_deluge'
   | 'kiln_inferno'
   | 'fume_blight'
-  | 'brazier_cataclysm';
+  | 'brazier_cataclysm'
+  | 'abyss_fume_cataclysm';
 
 export type BossInterruptKind =
   | 'shield_break'

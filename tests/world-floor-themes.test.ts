@@ -828,7 +828,53 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
       expect(Object.isFrozen(m)).toBe(true);
 
       expect(m.wallRimExplored).toBe(withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.72));
-      expect(m.floorLantern).toBe(withAlpha(p.lanternCorePrimary, 0.24));
+      const lanternAlpha = floor === 1 ? 0.24 : 0.14;
+      expect(m.floorLantern).toBe(withAlpha(p.lanternCorePrimary, lanternAlpha));
+
+      // [43eced51 #2 P1] 2F-5F minimap floorLantern composited over lifted floorVisible must cleanly
+      // separate from both wallVisible (>= 1.25 N/P/D/T) and floorVisible (>= 1.25 N/P/D/T) while
+      // preserving foeOchre >= 3.0:1 across Normal + Machado P/D/T CVD!
+      if (floor >= 2) {
+        const lanternOnFloor = blendHex(p.lanternCorePrimary, m.floorVisible, lanternAlpha);
+        const wallVisRgb = hexToRgb(m.wallVisible);
+        const floorVisRgb = hexToRgb(m.floorVisible);
+        const foeRgb = hexToRgb(PALETTE.foeOchre);
+        const lanternLum = rgbLuminance(lanternOnFloor.r, lanternOnFloor.g, lanternOnFloor.b);
+        expect(
+          lumContrastRatio(relativeLuminance(m.wallVisible), lanternLum),
+          `${floor}F minimap wallVisible vs floorLantern [Normal] >= 1.25`,
+        ).toBeGreaterThanOrEqual(1.25);
+        expect(
+          lumContrastRatio(lanternLum, relativeLuminance(m.floorVisible)),
+          `${floor}F minimap floorLantern vs floorVisible [Normal] >= 1.25`,
+        ).toBeGreaterThanOrEqual(1.25);
+        expect(
+          lumContrastRatio(relativeLuminance(PALETTE.foeOchre), lanternLum),
+          `${floor}F minimap foeOchre vs floorLantern [Normal] >= 3.0`,
+        ).toBeGreaterThanOrEqual(3.0);
+        for (const [modeName, matrix] of [
+          ['Protanopia', MACHADO_PROTAN],
+          ['Deuteranopia', MACHADO_DEUTAN],
+          ['Tritanopia', MACHADO_TRITAN],
+        ] as const) {
+          const simLantern = simulatedLuminanceRgb(lanternOnFloor.r, lanternOnFloor.g, lanternOnFloor.b, matrix);
+          const simWallVis = simulatedLuminanceRgb(wallVisRgb.r, wallVisRgb.g, wallVisRgb.b, matrix);
+          const simFloorVis = simulatedLuminanceRgb(floorVisRgb.r, floorVisRgb.g, floorVisRgb.b, matrix);
+          const simFoe = simulatedLuminanceRgb(foeRgb.r, foeRgb.g, foeRgb.b, matrix);
+          expect(
+            lumContrastRatio(simWallVis, simLantern),
+            `${floor}F minimap wallVisible vs floorLantern [${modeName}] >= 1.25`,
+          ).toBeGreaterThanOrEqual(1.25);
+          expect(
+            lumContrastRatio(simLantern, simFloorVis),
+            `${floor}F minimap floorLantern vs floorVisible [${modeName}] >= 1.25`,
+          ).toBeGreaterThanOrEqual(1.25);
+          expect(
+            lumContrastRatio(simFoe, simLantern),
+            `${floor}F minimap foeOchre vs floorLantern [${modeName}] >= 3.0`,
+          ).toBeGreaterThanOrEqual(3.0);
+        }
+      }
 
       // Minimap explored perimeter rim must clear WCAG 1.4.11 (>= 3.0:1) in Normal + Machado P/D/T CVD
       // both when composited over wallExplored AND when stroked on floorExplored bordering wallExplored.
@@ -2742,6 +2788,7 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
       const auraAlphas: number[] = [];
       const lighterPoolArcs: string[] = [];
       const lighterPoolStyles: string[] = [];
+      const lighterPoolAlphas: number[] = [];
       for (let idx = 0; idx < rec.ops.length; idx += 1) {
         const op = rec.ops[idx]!;
         if (op.op === 'fill' && op.style === PALETTE.textPrimary && idx > 0 && rec.ops[idx - 1]!.op === 'arc') {
@@ -2758,9 +2805,10 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
         if (op.op === 'fill' && op.compositeOp === 'lighter' && idx > 0 && rec.ops[idx - 1]!.op === 'arc') {
           lighterPoolArcs.push(rec.ops[idx - 1]!.geometry);
           lighterPoolStyles.push(op.style ?? '');
+          lighterPoolAlphas.push(op.alpha ?? 1);
         }
       }
-      return { sparkArcs, auraAlphas, lighterPoolArcs, lighterPoolStyles };
+      return { sparkArcs, auraAlphas, lighterPoolArcs, lighterPoolStyles, lighterPoolAlphas };
     };
 
     const sigBoth = extractLanternPhaseSignature(bothVisibleRec);
@@ -2783,11 +2831,12 @@ describe('Dynamic floor-rule visuals (4F corrodeTide, 3F patrolLanterns, 5F twil
     expect(sigFirstHidden.auraAlphas[0]).toBeCloseTo(sigBoth.auraAlphas[1]!, 6);
     expect(sigFirstHidden.lighterPoolArcs[0]).toBe(sigBoth.lighterPoolArcs[1]);
     expect(sigFirstHidden.lighterPoolStyles[0]).toBe(sigBoth.lighterPoolStyles[1]);
+    expect(sigFirstHidden.lighterPoolAlphas[0]).toBeCloseTo(sigBoth.lighterPoolAlphas[1]!, 6);
     // Negative control: same position at source index 0 produces measurably different bob, breath, and Pass-3 pool!
     expect(sigSingle0.sparkArcs[0]).not.toBe(sigFirstHidden.sparkArcs[0]);
     expect(sigSingle0.auraAlphas[0]).not.toBeCloseTo(sigFirstHidden.auraAlphas[0]!, 4);
     expect(sigSingle0.lighterPoolArcs[0]).not.toBe(sigFirstHidden.lighterPoolArcs[0]);
-    expect(sigSingle0.lighterPoolStyles[0]).not.toBe(sigFirstHidden.lighterPoolStyles[0]);
+    expect(sigSingle0.lighterPoolAlphas[0]).not.toBeCloseTo(sigFirstHidden.lighterPoolAlphas[0]!, 4);
 
     // 2. Visible walkable patrol lantern emits octagonal bronze beacon + Pass-3 light pools (walkable 1.0x + wall 0.34x)
     // EVEN when activeLanternCells is empty and player is off-grid/hidden!
@@ -20485,21 +20534,24 @@ describe('Round 5.5E: 1F 残灯外庭 wall-cap variant=1 recessed lantern-niche 
     expect(rec0.ops.filter((o) => o.op === 'rect').length).toBe(2);
     expect(rec0.ops.filter((o) => o.op === 'arc').length).toBe(0);
 
-    // 2. Floor 1 variant=1 emits a distinct recessed arched lantern-niche silhouette in pure geometry.
+    // 2. Floor 1 variant=1 emits a distinct recessed arched lantern-niche silhouette with warm bronze lamp-bowl & sleeping-ember glow.
+    const bowlStyle = withAlpha(p1.lanternCoreMuted, 0.34);
+    const emberStyle = withAlpha(p1.lanternCorePrimary, 0.26);
     const geom0 = rec0.ops.map((o) => o.geometry).join('|');
     const geom1 = rec1.ops.map((o) => o.geometry).join('|');
     expect(geom1, '1F variant=1 pure geometry must differ from variant=0').not.toBe(geom0);
-    expect(rec1.styles).toEqual([nicheFillStyle, catchlightStyle, grooveStyle]);
-    expect(rec1.counts.fill).toBe(1);
+    expect(rec1.styles).toEqual([nicheFillStyle, catchlightStyle, bowlStyle, emberStyle, grooveStyle]);
+    expect(rec1.counts.fill).toBe(3);
     expect(rec1.counts.stroke).toBe(2);
 
     // 3. Structural anatomy check on Floor 1 variant=1 at 48px:
-    //    1 recessed arched backing fill + 1 inner vault arch & 1 inner hearth-sill catchlight
+    //    3 fills (recessed arched backing + warm bronze lamp-bowl pedestal + sleeping-ember diamond)
+    //    + 1 inner vault arch & 1 inner hearth-sill catchlight
     //    + 1 outer carved vault arch & 11 segments (2 stepped stone jamb piers x 4 segs + 2 cheek walls + 1 sill).
     const exact1 = createExactWallCapRecorder();
     drawThemedWallCapRelief(exact1.ctx, theme1, 0, 0, 48, 48 * 0.68, 1, 1);
     expect(exact1.getSaveDepth()).toBe(0);
-    expect(exact1.fillCount()).toBe(1);
+    expect(exact1.fillCount()).toBe(3);
     expect(exact1.strokeCount()).toBe(2);
     const fillArcs = exact1.arcs.filter((a) => a.mode === 'fill' && a.style === nicheFillStyle);
     const catchArcs = exact1.arcs.filter((a) => a.mode === 'stroke' && a.style === catchlightStyle);
@@ -21042,8 +21094,10 @@ describe('Round 5.5E: 1F 残灯外庭 wall-cap variant=1 recessed lantern-niche 
       }
     }
 
-    // Bounded WITH_ALPHA_CACHE: exact constant 3-token set across all sizes & aspect ratios (0 float alpha churn!).
+    // Bounded WITH_ALPHA_CACHE: exact constant 5-token set across all sizes & aspect ratios (0 float alpha churn!).
     const expectedTokens = [
+      withAlpha(p1.lanternCoreMuted, 0.34),
+      withAlpha(p1.lanternCorePrimary, 0.26),
       withAlpha(p1.wallShadowInk, 0.42),
       withAlpha(p1.wallShadowInk, 0.72),
       withAlpha(p1.wallTrimStrong, 0.3),

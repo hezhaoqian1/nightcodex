@@ -11,6 +11,7 @@ import {
   type MetaProgress,
 } from '../src/save/progression';
 import { resolveNextSettlementUnlockGoal } from '../src/save/unlockGoals';
+import { resolveBossArchetype } from '../src/sim/boss';
 import * as simApi from '../src/sim/index';
 import {
   createRun,
@@ -365,19 +366,33 @@ describe('R39 Cross-Team Fix #1: Double-rare non-boss elite enemySlots formation
       ).toBe(true);
     }
 
-    // Positive control: Floor 5 boss pool still rotates across all rare F5 guardians (both front & promoted back)
+    // Positive control: Floor 5 boss pool rotates across all rare F5 guardians, canonicalizing
+    // registered boss archetypes (e.g. `f5_warden_brazier`: `seal_edict` -> `ember_brazier`) to
+    // their authored front lead while unregistered F5 elites still rotate front & back.
     const expectedFloor5BossLeads = new Set(
       CONTENT_PACK.encounters
         .filter((entry) => entry.tier === 'elite' && entry.floorMin <= 5 && entry.floorMax >= 5)
-        .map((entry) => entry.speciesId.trim()),
+        .map((entry) => {
+          const front = entry.enemySlots?.[0];
+          const frontId = front?.row === 'front' ? front.speciesId.trim() : '';
+          const bossSpec =
+            frontId.length > 0
+              ? resolveBossArchetype(5, entry.encounterId ?? '', frontId)
+              : undefined;
+          return bossSpec !== undefined &&
+            (bossSpec.leadSpeciesIds.length === 0 || bossSpec.leadSpeciesIds.includes(frontId))
+            ? frontId
+            : entry.speciesId.trim();
+        }),
     );
-    expect(expectedFloor5BossLeads.size).toBeGreaterThanOrEqual(4);
+    expect(expectedFloor5BossLeads.size).toBeGreaterThanOrEqual(2);
     for (const bossLead of expectedFloor5BossLeads) {
       expect(
         seenFloor5BossLeads.has(bossLead),
         `Floor 5 boss pool must include guardian ${bossLead}`,
       ).toBe(true);
     }
+    expect(seenFloor5BossLeads.has('seal_edict')).toBe(false);
   });
 
   it('still promotes Floor 5 Boss secondary leads to front with boss scaling, guards malformed non-front slot[0] on elites, and keeps deterministic 3-export pure kernel', () => {
@@ -386,12 +401,52 @@ describe('R39 Cross-Team Fix #1: Double-rare non-boss elite enemySlots formation
     const floor5 = descendToFloor(42, 5);
     const bossAbyss = stepIntoInjectedEncounter(floor5, 'corrode_abyss', 'boss');
     expect(bossAbyss.battle?.isBoss).toBe(true);
-    expect(bossAbyss.battle?.enemies[0]?.speciesId).toBe('corrode_abyss');
+    // Live CONTENT_PACK now has 100% registered 5F Boss archetypes (f5_abyss_fume + f5_warden_brazier),
+    // so injecting escort speciesId='corrode_abyss' canonicalizes to front Boss `corrode_fume` (6100bp).
+    expect(bossAbyss.battle?.bossState?.archetypeId).toBe('f5_abyss_fume');
+    expect(bossAbyss.battle?.enemies[0]?.speciesId).toBe('corrode_fume');
     expect(bossAbyss.battle?.enemies[0]?.row).toBe('front');
     expect(bossAbyss.battle?.enemies[0]?.powerScaleBp).toBe(6100);
-    expect(bossAbyss.battle?.enemies[1]?.speciesId).toBe('corrode_fume');
+    expect(bossAbyss.battle?.enemies[1]?.speciesId).toBe('corrode_abyss');
     expect(bossAbyss.battle?.enemies[1]?.row).toBe('back');
     expect(bossAbyss.battle?.enemies[1]?.powerScaleBp).toBe(5200);
+
+    // Positive control: unregistered Floor 5 Boss secondary leads still promote to front (6100bp)
+    const unregisteredF5Pack: ContentPack = {
+      ...CONTENT_PACK,
+      encounters: [
+        ...CONTENT_PACK.encounters.filter(
+          (e) => !((e.tier === 'boss' || e.tier === 'elite') && e.floorMin <= 5 && e.floorMax >= 5),
+        ),
+        {
+          encounterId: 'enc_f5_unregistered_secondary',
+          floorMin: 5,
+          floorMax: 5,
+          speciesId: 'corrode_abyss',
+          partnerSpeciesId: 'corrode_moss',
+          tier: 'elite',
+          weight: 20,
+          allowEvade: false,
+          enemySlots: [
+            { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 6100, extraShield: 6 },
+            { speciesId: 'corrode_abyss', row: 'back', levelScaleBp: 5200, extraShield: 3 },
+          ],
+        },
+      ],
+    };
+    const unregisteredBoss = stepIntoInjectedEncounter(
+      floor5,
+      'corrode_abyss',
+      'boss',
+      unregisteredF5Pack,
+    );
+    expect(unregisteredBoss.battle?.isBoss).toBe(true);
+    expect(unregisteredBoss.battle?.enemies[0]?.speciesId).toBe('corrode_abyss');
+    expect(unregisteredBoss.battle?.enemies[0]?.row).toBe('front');
+    expect(unregisteredBoss.battle?.enemies[0]?.powerScaleBp).toBe(6100);
+    expect(unregisteredBoss.battle?.enemies[1]?.speciesId).toBe('corrode_moss');
+    expect(unregisteredBoss.battle?.enemies[1]?.row).toBe('back');
+    expect(unregisteredBoss.battle?.enemies[1]?.powerScaleBp).toBe(5200);
 
     // Malformed elite enemySlots where slot[0] is 'back' still falls back to alignEncounterSlotsToLead
     const malformedElitePack: ContentPack = {

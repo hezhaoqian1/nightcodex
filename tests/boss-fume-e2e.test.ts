@@ -237,21 +237,34 @@ describe('Floor 3 boss f3_fume (corrode_fume) E2E combat loop & R30/R32 save val
     expect(escort.shield).toBe(7);
     expect(escort.powerScaleBp).toBe(5200);
 
-    // Floor 5 corrode_fume encounter (enc_f5_elite_abyss_fume) must NOT attach bossState.
-    let foundF5Fume = false;
-    for (let seed = 1; seed <= 150; seed += 1) {
+    // Floor 5 non-boss corrode_fume encounters must omit bossState completely, while Floor 5 boss corrode_fume attaches f5_abyss_fume (NEVER f3_fume).
+    let foundF5NonBossFume = false;
+    let foundF5BossFume = false;
+    for (let seed = 1; seed <= 150 && (!foundF5NonBossFume || !foundF5BossFume); seed += 1) {
       const f5 = descendToFloor(seed, 5);
-      const f5FumeNode = f5.dungeon.encounters.find(
-        (e) => !e.resolved && e.speciesId === 'corrode_fume',
-      );
-      if (f5FumeNode !== undefined) {
-        const f5Battle = stepIntoEncounter(f5, f5FumeNode);
-        expect('bossState' in f5Battle.battle!).toBe(false);
-        foundF5Fume = true;
-        break;
+      if (!foundF5NonBossFume) {
+        const f5NonBossFume = f5.dungeon.encounters.find(
+          (e) => !e.resolved && e.tier !== 'boss' && e.speciesId === 'corrode_fume',
+        );
+        if (f5NonBossFume !== undefined) {
+          const f5Battle = stepIntoEncounter(f5, f5NonBossFume);
+          expect('bossState' in f5Battle.battle!).toBe(false);
+          foundF5NonBossFume = true;
+        }
+      }
+      if (!foundF5BossFume) {
+        const f5BossFume = f5.dungeon.encounters.find(
+          (e) => !e.resolved && e.tier === 'boss' && e.speciesId === 'corrode_fume',
+        );
+        if (f5BossFume !== undefined) {
+          const f5BossBattle = stepIntoEncounter(f5, f5BossFume);
+          expect(f5BossBattle.battle!.bossState?.archetypeId).toBe('f5_abyss_fume');
+          foundF5BossFume = true;
+        }
       }
     }
-    expect(foundF5Fume).toBe(true);
+    expect(foundF5NonBossFume).toBe(true);
+    expect(foundF5BossFume).toBe(true);
   });
 
   it('2. telegraphs 2-turn Phase 1 fume_blight (fire, targetRow: back, basePower: 80, remainingTurns: 2) at Turn 1 EOT with matching enemyIntent', () => {
