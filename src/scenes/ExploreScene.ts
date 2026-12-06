@@ -4667,6 +4667,7 @@ export class ExploreScene extends Phaser.Scene {
   private battleOutroRemainingSec = 0;
   private boundOutroConvergeRemainingSec = 0;
   private battleOutroHideFoePlate = false;
+  private battleOutroNonStagedPact = false;
   private readonly boundOutroUnitIds = new Set<string>();
 
   private readonly persistRun: boolean;
@@ -6350,7 +6351,7 @@ export class ExploreScene extends Phaser.Scene {
       if (Number.isFinite(this.battleOutroRemainingSec) && this.battleOutroRemainingSec > 0) {
         this.battleOutroRemainingSec = Math.min(
           this.battleOutroRemainingSec,
-          this.battleOutroHideFoePlate ? 0.62 : 0.42,
+          this.battleOutroHideFoePlate ? (this.battleOutroNonStagedPact ? 0.46 : 0.62) : 0.42,
         );
       }
       if (
@@ -6366,7 +6367,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       this.battleOutroRemainingSec = Math.min(
         this.battleOutroRemainingSec,
-        this.battleOutroHideFoePlate ? 0.96 : 0.56,
+        this.battleOutroHideFoePlate ? (this.battleOutroNonStagedPact ? 0.64 : 0.96) : 0.56,
       );
     }
     if (
@@ -10777,6 +10778,7 @@ export class ExploreScene extends Phaser.Scene {
     this.battleOutroRemainingSec = 0;
     this.boundOutroConvergeRemainingSec = 0;
     this.battleOutroHideFoePlate = false;
+    this.battleOutroNonStagedPact = false;
     this.boundOutroUnitIds.clear();
     this.foeTrailHpByUid.clear();
     this.foeTrailToneByUid.clear();
@@ -11841,6 +11843,7 @@ export class ExploreScene extends Phaser.Scene {
                 ? 0.56
                 : 0.74;
           this.battleOutroHideFoePlate = pactSucceeded;
+          this.battleOutroNonStagedPact = pactSucceeded && !hasStagedBindConverge;
           this.clearBattleStageHover(false);
           this.stageSwitchLockRemainingSec = 0;
           this.boundOutroUnitIds.clear();
