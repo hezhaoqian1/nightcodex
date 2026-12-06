@@ -267,7 +267,7 @@ const THEMED_MINIMAP_CELL_COLORS: Readonly<
   4: Object.freeze({
     floorExplored: '#0F2421',
     floorVisible: '#16302D',
-    wallExplored: '#21423E',
+    wallExplored: '#234440',
     wallVisible: '#2C544E',
   }),
   5: Object.freeze({
