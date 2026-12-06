@@ -63,6 +63,7 @@ const DEFAULT_AGGRO_RADIUS = 6;
 const BOSS_AGGRO_RADIUS = 7;
 const VAULT_ALERT_RADIUS = 9;
 const VAULT_ALERT_WALK_SLACK = 4;
+const MAX_VAULT_ALERT_RADIUS = 64;
 
 interface MutableRoom {
   readonly id: number;
@@ -5975,6 +5976,10 @@ export function generateDungeonFloor(
 
       // Exact post-relocation Step 9.5 Altar top-3 priority rank (safeFromEnc > !hasEncounter > nonDoorway)
       // for a non-vault, non-sanctuary normal room; returns -1 if no free floor tile remains.
+      // Note: Step 9.5 also evaluates `leavesTrapSafeOptional` before `hasEncounter` on profiled floors,
+      // which is always false for the sole optional room `O` (so it can only help `N` beat `O`, never
+      // let `O` steal from `N`) while keeping `!hasEncounter` here ensures Step 9 still proactively
+      // vacates dirty `N` (Audit cdd62c92 Defect #2) whenever a legal sentinel upgrade exists.
       const roomAltarPriorityRank = (
         room: Room,
         relocation: VaultSentinelRelocation | null,
@@ -7262,6 +7267,7 @@ export function generateDungeonFloor(
 
       let chosen: VaultCandidate = firstCandidate;
       let chosenRelocation: VaultSentinelRelocation | null = null;
+      let vaultAlertRadius = VAULT_ALERT_RADIUS;
       if (guardedSelection !== null) {
         chosen = guardedSelection.candidate;
         chosenRelocation = guardedSelection.relocation;
@@ -7315,6 +7321,52 @@ export function generateDungeonFloor(
           }
         }
         chosen = bestUnguarded;
+
+        // Profiled unguarded fallback (Audit d892 #4 + R1 P1-1/P1-2/P1-3):
+        // when ALL legal non-Boss-Hall, non-doorway guard tiers (1..4.55) returned null and
+        // `bestUnguarded` has 0 in-room or default-radius sentinels, expand this VaultNode's
+        // `alertRadius` to the minimum integer >= VAULT_ALERT_RADIUS such that
+        // `alertEncountersNear` wakes at least 1 unresolved non-boss encounter on the floor
+        // (`manhattan <= r` AND `walkDist <= r + VAULT_ALERT_WALK_SLACK`), bounded by
+        // `MAX_VAULT_ALERT_RADIUS`. Zero extra RNG, zero tile mutation, zero Boss Hall wilds,
+        // zero doorway Vaults, zero 44x28 / legacy drift; Steps 9.5/9.6
+        // `buildVaultGuardContexts` already read `vault.alertRadius` dynamically.
+        if (
+          profile !== null &&
+          !chosen.hasEncounter &&
+          !chosen.hasExternalNearbyGuard
+        ) {
+          const distFromChosen = computeGridDistances(
+            tiles,
+            width,
+            height,
+            chosen.pos,
+          );
+          let minRequiredAlertRadius = Number.MAX_SAFE_INTEGER;
+          for (const enc of encounters) {
+            if (enc.resolved || enc.tier === 'boss' || enc.aiState !== 'idle') {
+              continue;
+            }
+            const walkDist = distFromChosen[enc.pos.y * width + enc.pos.x] ?? -1;
+            if (walkDist < 0) {
+              continue;
+            }
+            const neededRadius = Math.max(
+              VAULT_ALERT_RADIUS,
+              manhattan(enc.pos, chosen.pos),
+              walkDist - VAULT_ALERT_WALK_SLACK,
+            );
+            if (neededRadius < minRequiredAlertRadius) {
+              minRequiredAlertRadius = neededRadius;
+            }
+          }
+          if (
+            minRequiredAlertRadius >= VAULT_ALERT_RADIUS &&
+            minRequiredAlertRadius <= MAX_VAULT_ALERT_RADIUS
+          ) {
+            vaultAlertRadius = minRequiredAlertRadius;
+          }
+        }
       }
 
       occupied[chosen.pos.y * width + chosen.pos.x] = 1;
@@ -7326,7 +7378,7 @@ export function generateDungeonFloor(
           id: `vault_f${floorIndex}_0`,
           pos: chosen.pos,
           opened: false,
-          alertRadius: VAULT_ALERT_RADIUS,
+          alertRadius: vaultAlertRadius,
         },
       ];
 
@@ -7606,6 +7658,9 @@ export function generateDungeonFloor(
       if (a.safeFromEnc !== b.safeFromEnc) {
         return a.safeFromEnc ? -1 : 1;
       }
+      if (a.leavesTrapSafeOptional !== b.leavesTrapSafeOptional) {
+        return a.leavesTrapSafeOptional ? -1 : 1;
+      }
       if (a.hasEncounter !== b.hasEncounter) {
         return (a.hasEncounter ? 1 : 0) - (b.hasEncounter ? 1 : 0);
       }
@@ -7617,9 +7672,6 @@ export function generateDungeonFloor(
       }
       if (a.leavesSafeNonDoorOptional !== b.leavesSafeNonDoorOptional) {
         return a.leavesSafeNonDoorOptional ? -1 : 1;
-      }
-      if (a.leavesTrapSafeOptional !== b.leavesTrapSafeOptional) {
-        return a.leavesTrapSafeOptional ? -1 : 1;
       }
       if (a.hasSoleVaultGuard !== b.hasSoleVaultGuard) {
         return a.hasSoleVaultGuard ? 1 : -1;

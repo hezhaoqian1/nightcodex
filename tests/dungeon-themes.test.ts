@@ -882,31 +882,73 @@ describe('3F Patrol Lanterns (镇印巡灯)', () => {
     expect(lanternsA).toEqual(lanternsB);
     expect(lanternsA.length).toBeGreaterThanOrEqual(1);
     expect(lanternsA.length).toBeLessThanOrEqual(2);
-    // Multi-room 3F fixture has 5 non-spawn rooms -> spawns 2 distinct patrol lanterns
-    expect(lanternsA.length).toBe(2);
+    // On Boss 3F `buildMultiRoomFloor(3)`, Room 5 sits strictly behind Boss Hall #4,
+    // leaving only 3 Boss/Spawn-free non-spawn rooms ({1, 2, 3}) -> optional Lantern 2
+    // must be omitted rather than dropping Boss Hall avoidance and patrolling through Room 4.
+    expect(lanternsA.length).toBe(1);
 
-    const startKeys = new Set<string>();
+    const bossRoom3 = floor3.rooms.find((r) => r.kind === 'stairs');
+    const spawnRoom3 = floor3.rooms.find((r) => r.kind === 'spawn');
+    expect(bossRoom3).toBeDefined();
+    expect(spawnRoom3).toBeDefined();
     for (const lantern of lanternsA) {
-      expect(lantern.lightRadius).toBe(3);
-      expect(lantern.route.length).toBeGreaterThanOrEqual(2);
-      expect(lantern.routeIndex).toBeGreaterThanOrEqual(0);
-      expect(lantern.routeIndex).toBeLessThan(lantern.route.length);
-
-      const startPos = getPatrolLanternPosition(lantern);
-      expect(startPos).not.toBeNull();
-      startKeys.add(`${startPos!.x},${startPos!.y}`);
-
-      for (let i = 0; i < lantern.route.length; i++) {
-        const cur = lantern.route[i]!;
-        const nxt = lantern.route[(i + 1) % lantern.route.length]!;
-        // Every point must be strictly walkable (never a wall)
-        expect(floor3.tiles[cur.y * floor3.width + cur.x]).not.toBe('wall');
-        expect(floor3.tiles[cur.y * floor3.width + cur.x]).toBeDefined();
-        // Every consecutive step (including wrap-around) must have Manhattan distance === 1
-        expect(manhattan(cur, nxt)).toBe(1);
+      for (const pt of lantern.route) {
+        if (bossRoom3 !== undefined) {
+          const inBoss =
+            pt.x >= bossRoom3.x &&
+            pt.x < bossRoom3.x + bossRoom3.width &&
+            pt.y >= bossRoom3.y &&
+            pt.y < bossRoom3.y + bossRoom3.height;
+          expect(inBoss).toBe(false);
+        }
+        if (spawnRoom3 !== undefined) {
+          const inSpawn =
+            pt.x >= spawnRoom3.x &&
+            pt.x < spawnRoom3.x + spawnRoom3.width &&
+            pt.y >= spawnRoom3.y &&
+            pt.y < spawnRoom3.y + spawnRoom3.height;
+          expect(inSpawn).toBe(false);
+        }
       }
     }
-    expect(startKeys.size).toBe(lanternsA.length);
+
+    // With non-Boss 3F (all 5 non-spawn rooms connected outside Spawn), spawns 2 distinct patrol lanterns
+    const nonBossFloor3: DungeonFloor = deepFreeze({
+      ...floor3,
+      isBossFloor: false,
+    });
+    const dualLanterns = createPatrolLanterns(nonBossFloor3);
+    expect(dualLanterns.length).toBe(2);
+
+    for (const lanternSet of [lanternsA, dualLanterns] as const) {
+      const startKeys = new Set<string>();
+      for (const lantern of lanternSet) {
+        expect(lantern.lightRadius).toBe(3);
+        expect(lantern.route.length).toBeGreaterThanOrEqual(2);
+        expect(lantern.routeIndex).toBeGreaterThanOrEqual(0);
+        expect(lantern.routeIndex).toBeLessThan(lantern.route.length);
+
+        const startPos = getPatrolLanternPosition(lantern);
+        expect(startPos).not.toBeNull();
+        if (startPos !== null) {
+          startKeys.add(`${startPos.x},${startPos.y}`);
+        }
+
+        for (let i = 0; i < lantern.route.length; i++) {
+          const cur = lantern.route[i];
+          const nxt = lantern.route[(i + 1) % lantern.route.length];
+          expect(cur).toBeDefined();
+          expect(nxt).toBeDefined();
+          if (cur === undefined || nxt === undefined) continue;
+          // Every point must be strictly walkable (never a wall)
+          expect(floor3.tiles[cur.y * floor3.width + cur.x]).not.toBe('wall');
+          expect(floor3.tiles[cur.y * floor3.width + cur.x]).toBeDefined();
+          // Every consecutive step (including wrap-around) must have Manhattan distance === 1
+          expect(manhattan(cur, nxt)).toBe(1);
+        }
+      }
+      expect(startKeys.size).toBe(lanternSet.length);
+    }
 
     // Output must be invariant to permutation of input rooms array
     const reversedRoomsFloor: DungeonFloor = deepFreeze({
@@ -914,6 +956,11 @@ describe('3F Patrol Lanterns (镇印巡灯)', () => {
       rooms: [...floor3.rooms].reverse(),
     });
     expect(createPatrolLanterns(reversedRoomsFloor)).toEqual(lanternsA);
+    const reversedNonBossFloor: DungeonFloor = deepFreeze({
+      ...nonBossFloor3,
+      rooms: [...nonBossFloor3.rooms].reverse(),
+    });
+    expect(createPatrolLanterns(reversedNonBossFloor)).toEqual(dualLanterns);
   });
 
   it('handles minimal 2-room, single-room, room-less, and degenerate 3F maps safely', () => {
