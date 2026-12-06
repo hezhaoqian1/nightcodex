@@ -14478,11 +14478,14 @@ export class ExploreScene extends Phaser.Scene {
             leadIntent = intents[0] ?? null;
           }
         }
+        const frozenFloorHostility = battle.binding?.breakdown?.floorHostility;
         const rawFloorHostility =
-          typeof this.currentVm.dungeon.floorHostility === 'number' &&
-          Number.isFinite(this.currentVm.dungeon.floorHostility)
-            ? this.currentVm.dungeon.floorHostility
-            : (this.runState?.floorHostility ?? 0);
+          typeof frozenFloorHostility === 'number' && Number.isFinite(frozenFloorHostility)
+            ? frozenFloorHostility
+            : typeof this.currentVm.dungeon.floorHostility === 'number' &&
+                Number.isFinite(this.currentVm.dungeon.floorHostility)
+              ? this.currentVm.dungeon.floorHostility
+              : (this.runState?.floorHostility ?? 0);
         const baseFloorHostility = Number.isFinite(rawFloorHostility)
           ? Math.floor(rawFloorHostility)
           : 0;
