@@ -5083,8 +5083,8 @@ export interface DungeonViewportOptions {
 
 /**
  * Minimum center-to-stroke clearance radius (fraction of tileSize) enforced on
- * 4F corrode-tide `explored` and `calm` doorway-threshold corner L-ticks so
- * square-capped strokes stay strictly outside static room seals (`<= 0.40 * tileSize`)
+ * 4F corrode-tide `explored`, `calm`, and `warning` doorway-threshold corner L-ticks/L-brackets so
+ * square-capped strokes stay strictly outside room seals (`<= 0.40 * tileSize`)
  * across all 15 non-zero doorway bitmasks (`1..15`) and all `tileSize >= 16`.
  */
 const CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR = 0.41;
@@ -5111,11 +5111,12 @@ function clampCorrodeTickArm(
 }
 
 /**
- * Traces the four outer corner L-ticks of a single 4F corrode-tide `explored` or `calm` tile
- * onto `ctx`'s active path. When `edgeMask === 0` (or `tileSize < DOORWAY_THRESHOLD_MIN_TILE_SIZE`),
- * emits exact bit-identical `inset`/`tick` outer corner arms; when `edgeMask !== 0`, clamps each
- * corner's horizontal and vertical arms independently so square-capped strokes stay strictly outside
- * static room seal bounds (`0.40 * tileSize`) across all 15 non-zero doorway bitmasks (`1..15`).
+ * Traces the four outer corner L-ticks/L-brackets of a single 4F corrode-tide `explored`, `calm`,
+ * or `warning` tile onto `ctx`'s active path. When `edgeMask === 0` (or
+ * `tileSize < DOORWAY_THRESHOLD_MIN_TILE_SIZE`), emits exact bit-identical `inset`/`tick` outer
+ * corner arms; when `edgeMask !== 0`, clamps each corner's horizontal and vertical arms independently
+ * so square-capped strokes stay strictly outside room seal bounds (`0.40 * tileSize`) across all 15
+ * non-zero doorway bitmasks (`1..15`).
  */
 export function traceCorrodeTideCornerTicks(
   ctx: CanvasRenderingContext2D,
@@ -5643,20 +5644,17 @@ function drawCorrodeTideOverlayInternal(
           const by1 =
             ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? bracketSillInset : bracketInset);
           if (bx1 > bx0 && by1 > by0) {
-            const lenX = edgeMask === 0 ? bracketLen : Math.min(bracketLen, Math.max(0, (bx1 - bx0) * 0.36));
-            const lenY = edgeMask === 0 ? bracketLen : Math.min(bracketLen, Math.max(0, (by1 - by0) * 0.36));
-            ctx.moveTo(bx0, by0 + lenY);
-            ctx.lineTo(bx0, by0);
-            ctx.lineTo(bx0 + lenX, by0);
-            ctx.moveTo(bx1 - lenX, by0);
-            ctx.lineTo(bx1, by0);
-            ctx.lineTo(bx1, by0 + lenY);
-            ctx.moveTo(bx0, by1 - lenY);
-            ctx.lineTo(bx0, by1);
-            ctx.lineTo(bx0 + lenX, by1);
-            ctx.moveTo(bx1 - lenX, by1);
-            ctx.lineTo(bx1, by1);
-            ctx.lineTo(bx1, by1 - lenY);
+            traceCorrodeTideCornerTicks(
+              ctx,
+              tx,
+              ty,
+              tileSize,
+              bracketInset,
+              bracketLen,
+              bracketSillInset,
+              warnLw * 0.5,
+              edgeMask,
+            );
           }
         }
         ctx.stroke();
