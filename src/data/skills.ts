@@ -2833,10 +2833,11 @@ export const SKILLS: readonly SkillDef[] = [
       { kind: 'shield', power: 9 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 3, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
+      { kind: 'apply_status', status: { statusId: 'charge_lock', stacks: 1, target: 'enemy_all' } },
     ],
-    tags: ['breaker', 'shield_break', 'shield', 'weakness', 'bond_setup', 'seal', 'metal'],
+    tags: ['breaker', 'shield_break', 'shield', 'weakness', 'charge_lock', 'bond_setup', 'seal', 'metal'],
     description:
-      '冷却 2、+1 充能：重凿贯击单体，剥 18 盾打 18 金伤、自凝 9 盾，深镌 3 印（立即减速）并附 1 层「虚弱」。',
+      '冷却 2、+1 充能：重凿贯击单体，剥 18 盾打 18 金伤、自凝 9 盾，深镌 3 印、附 1 层「虚弱」并令敌全阵挂 1 层「封能」。',
   },
 
   // --- 幽鸣族 Batch 7A (echo) — 新增 6 技 ---

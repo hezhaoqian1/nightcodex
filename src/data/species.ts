@@ -1324,15 +1324,15 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'striker',
     preferredRow: 'front',
     stats: { hp: 88, atk: 18, def: 10, spd: 12 },
-    startingShield: 4,
+    startingShield: 6,
     skillIds: ['seal_drip_wax', 'seal_melt_stamp', 'seal_scorch'],
-    weaknessNote: '畏水行冷蜡（1.35 倍）；前排气血 88、护甲 10 且 4 盾易碎，遭水攻猛击极易折损。',
+    weaknessNote: '畏水行冷蜡（1.35 倍）；前排气血 88、护甲 10 且 6 盾易碎，遭水攻猛击极易折损。',
     weaknessTags: ['water_weak', 'low_hp', 'low_def'],
     baseBondRate: 0.44,
     baseHostility: 25,
     lore: '凝自皇档秘匣朱红火漆蜡印的炽躯夜兽，滚蜡连落即可封印挂弱，再借炙印留层追伤并铺全阵虚弱。',
     playstyleTip:
-      '火印前排连落留印锋：开场 4 盾，起手 [J]「热蜡封缄」连打前排 2 段各 5 火伤、落 2 印挂 1 弱攒能；冷却就绪按 [K]「融蜡炙印」12 火伤留印每层追 5 伤、凝 4 盾攒能；1 充能按 [L]「炽漆蚀印」全阵 13 伤落 1 印压 2 弱。忌水。',
+      '火印前排连落留印锋：开场 6 盾，起手 [J]「热蜡封缄」连打前排 2 段各 5 火伤、落 2 印挂 1 弱攒能；冷却就绪按 [K]「融蜡炙印」12 火伤留印每层追 5 伤、凝 4 盾攒能；1 充能按 [L]「炽漆蚀印」全阵 13 伤落 1 印压 2 弱。忌水。',
   },
   {
     id: 'seal_peach',
@@ -1374,7 +1374,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '化生于废陵刻碑青铜重凿的铁甲金兽，双刃专劈厚壁并深镌三印压弱，积足充能更可引印化壁镇锁全军。',
     playstyleTip:
-      '金印重凿拆盾锁场核：开场 18 盾，起手 [K]「镌纹贯甲」剥 18 盾打 18 金伤凝 9 盾、深镌 3 印挂 1 弱攒能，冷却中按 [J]「铜凿裂碑」剥 16 盾打 14 金伤回 4 血落 1 印挂 2 易伤攒能；攒够 2 充能按 [L]「镇玺重压」全阵 14 伤清印化盾锁能。忌火。',
+      '金印重凿拆盾锁场核：开场 18 盾，起手 [K]「镌纹贯甲」剥 18 盾打 18 金伤凝 9 盾、深镌 3 印挂 1 弱并令敌全阵挂 1 封能攒能，冷却中按 [J]「铜凿裂碑」剥 16 盾打 14 金伤回 4 血落 1 印挂 2 易伤攒能；攒够 2 充能按 [L]「镇玺重压」全阵 14 伤清印化盾锁能。忌火。',
   },
 
   // --- 幽鸣族 Batch 7A (+3: water C, metal U, wood R) ---
@@ -1555,7 +1555,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'rare',
     role: 'tank',
     preferredRow: 'front',
-    stats: { hp: 116, atk: 20, def: 12, spd: 10 },
+    stats: { hp: 116, atk: 21, def: 12, spd: 10 },
     startingShield: 10,
     skillIds: ['corrode_cap_mist', 'corrode_mycelium', 'corrode_sulfur'],
     weaknessNote: '惧金行斫菌（1.35 倍）；菌躯护甲 12、10 盾有限且行速仅 10，遭金行快攻或先手封能断引爆节奏易失势。',
@@ -1746,7 +1746,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'rare',
     role: 'bruiser',
     preferredRow: 'front',
-    stats: { hp: 104, atk: 19, def: 12, spd: 14 },
+    stats: { hp: 108, atk: 19, def: 12, spd: 14 },
     startingShield: 10,
     skillIds: ['ember_boil_wave', 'ember_crack', 'ember_steam_surge'],
     weaknessNote: '畏土行塞澜（1.35 倍）；前排护甲 12、10 盾有限且施放「裂坯迸焰」须自损 8% 最大气血，遭土行强攻易告急。',
