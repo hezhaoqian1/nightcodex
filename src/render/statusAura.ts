@@ -500,6 +500,7 @@ function drawShieldBarrier(
 ): void {
   const denom = Math.max(1, safeNonNeg(maxHp) * 0.45);
   const strength = clamp(shield / denom, 0.2, 1);
+  const calmDense = calmMotion && dense;
   const shimmer = calmMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 2.6);
   const breathScale = calmMotion ? 1 : 1 + Math.sin(animTime * 2.2) * 0.015;
   const hexR = safeRadius(r * 1.14 * breathScale);
@@ -513,7 +514,10 @@ function drawShieldBarrier(
   // 2. Crisp outer hexagonal rim (PALETTE.elWater)
   ctx.lineJoin = 'miter';
   ctx.lineCap = 'round';
-  ctx.strokeStyle = withAlpha(PALETTE.elWater, 0.64 + strength * 0.26 + shimmer * 0.06);
+  ctx.strokeStyle = withAlpha(
+    PALETTE.elWater,
+    calmDense ? 0.56 + strength * 0.2 : 0.64 + strength * 0.26 + shimmer * 0.06,
+  );
   ctx.lineWidth = Math.max(0.8, (isFront ? 2.2 : 1.5) * sizeFactor);
   traceHexagon(ctx, cx, cy, hexR);
   ctx.stroke();
@@ -527,7 +531,10 @@ function drawShieldBarrier(
   safeSetLineDash(ctx, DASH_EMPTY);
 
   // 4. Solid faceted highlight bevels on top-left (3->4->5) and bottom-right (0->1->2) edges
-  ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.72 + strength * 0.2 + shimmer * 0.08);
+  ctx.strokeStyle = withAlpha(
+    PALETTE.jadeBright,
+    calmDense ? 0.6 + strength * 0.18 : 0.72 + strength * 0.2 + shimmer * 0.08,
+  );
   ctx.lineWidth = Math.max(0.75, (isFront ? 1.7 : 1.2) * sizeFactor);
 
   if (dense) {
@@ -547,7 +554,10 @@ function drawShieldBarrier(
     ctx.stroke();
 
     // Compact colorblind-safe 135° diagonal shimmer hatch ticks (2 batched lines in dense 3+ stacks)
-    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.58 + strength * 0.24 + shimmer * 0.08);
+    ctx.strokeStyle = withAlpha(
+      PALETTE.jadeBright,
+      calmDense ? 0.52 + strength * 0.2 : 0.58 + strength * 0.24 + shimmer * 0.08,
+    );
     ctx.lineWidth = Math.max(0.65, (isFront ? 1.45 : 1.05) * sizeFactor);
     ctx.beginPath();
     for (let k = 0; k < 2; k += 1) {
