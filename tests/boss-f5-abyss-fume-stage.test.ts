@@ -247,13 +247,13 @@ function makeAbyssFumeRun(opts: AbyssFumeFixtureOpts): RunState {
   const escortUid = 'foe_abyss_escort_f5';
   const el = opts.phase === 1 ? ('fire' as const) : opts.phase === 2 ? ('water' as const) : ('wood' as const);
   const targetRow = opts.phase === 1 ? ('back' as const) : ('all' as const);
-  const basePower = opts.phase === 1 ? 260 : opts.phase === 2 ? 300 : 380;
+  const basePower = opts.phase === 1 ? 260 : opts.phase === 2 ? 480 : 440;
   const pierceShield = opts.phase === 3;
   const skillIds =
     opts.phase === 1
       ? ['corrode_haze', 'corrode_sulfur', 'corrode_seep']
       : opts.phase === 2
-        ? ['corrode_spout', 'corrode_dredge', 'corrode_miasma']
+        ? ['corrode_spout', 'seal_frost_mark', 'corrode_miasma']
         : ['corrode_briar', 'corrode_gall', 'corrode_bloom'];
   const maxHp = opts.bossMaxHp ?? 200;
   const defaultHp = opts.phase === 1 ? 180 : opts.phase === 2 ? 110 : 50;
@@ -383,8 +383,8 @@ function makeAbyssFumeRun(opts: AbyssFumeFixtureOpts): RunState {
                       ? ['clear_adds', 'counter_element', 'charge_lock']
                       : opts.phase === 2
                         ? ['counter_element', 'shield_break', 'charge_lock']
-                        : ['counter_element', 'shield_break', 'charge_lock'],
-                  backlashDamageBp: opts.phase === 3 ? 1200 : opts.phase === 2 ? 1200 : 1000,
+                        : ['counter_element', 'shield_break'],
+                  backlashDamageBp: opts.phase === 3 ? 1400 : opts.phase === 2 ? 1200 : 1000,
                   backlashWeakness: 2,
                   backlashVulnerable: 2,
                   applyCorrode: opts.phase === 3 ? 3 : 2,
@@ -504,16 +504,16 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
       },
       {
         label: 'P3 rem=1',
-        phase: 3, rem: 1, hasLivingAdds: false, element: 'wood', shield: 88,
+        phase: 3, rem: 1, hasLivingAdds: false, element: 'wood', shield: 80,
         targetRow: 'all', pierceShield: true,
-        interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
+        interruptKinds: ['counter_element', 'shield_break'],
         expectedUlt: '破晓毒渊', expectedSeal: 'Ⅲ/Ⅲ', expectedCounterTag: '惧金',
       },
       {
         label: 'P3 rem=2',
-        phase: 3, rem: 2, hasLivingAdds: false, element: 'wood', shield: 88,
+        phase: 3, rem: 2, hasLivingAdds: false, element: 'wood', shield: 80,
         targetRow: 'all', pierceShield: true,
-        interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
+        interruptKinds: ['counter_element', 'shield_break'],
         expectedUlt: '破晓毒渊', expectedSeal: 'Ⅲ/Ⅲ', expectedCounterTag: '惧金',
       },
     ];
@@ -581,7 +581,9 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
             expect(head!.text.includes('剩余 2 回合') || head!.text.includes('余2')).toBe(true);
           }
 
-          const pill = rec.texts.find((t) => t.text.includes('封能'));
+          const pill = rec.texts.find((t) =>
+            c.phase === 3 ? t.text.includes('破盾') || t.text.includes('金行') : t.text.includes('封能'),
+          );
           expect(pill, `Missing interrupt pill (${c.label} @ ${vw})`).toBeDefined();
           expect(pill!.maxWidth).toBeDefined();
           expect(
@@ -751,8 +753,8 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
     const docsSrc = fs.readFileSync(path.resolve(process.cwd(), 'docs/BOSSES.md'), 'utf8');
     expect(findForbiddenTerm(docsSrc)).toBeNull();
     expect(docsSrc).toContain('f5_abyss_fume');
-    expect(docsSrc).toContain('hash=b9d824ae');
-    expect(docsSrc).toContain('--synergy hash=df848f29');
+    expect(docsSrc).toContain('hash=f6a648b9');
+    expect(docsSrc).toContain('--synergy hash=d996dada');
 
     // 1. Enemy intents across P1/P2/P3 charging (rem=2) & releasing (rem=1)
     const p1ChargingVm = projectRunStateToViewModel(makeAbyssFumeRun({ phase: 1, remainingTurns: 2, withEscort: true }), { content: CONTENT_PACK });
@@ -1148,8 +1150,8 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
       clan: 'echo',
       element: 'metal',
       row: 'back',
-      hp: 160,
-      maxHp: 160,
+      hp: 260,
+      maxHp: 260,
       atk: 26,
       def: 12,
       spd: 14,
@@ -1157,7 +1159,7 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
       skillIds: ['uni_stone_step', 'echo_toll', 'echo_shatter'],
     };
 
-    // 1. P1->P2 carried charge upgrade: on_enter crosses 65% HP (130/200), shifting Fire back-row (260) -> Water all-row (300, non-pierce)!
+    // 1. P1->P2 carried charge upgrade: on_enter crosses 65% HP (130/200), shifting Fire back-row (260) -> Water all-row (480, non-pierce)!
     const p1CrossChargeState = makeAbyssFumeRun({
       phase: 1,
       bossHp: 132,
@@ -1176,7 +1178,7 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
     expect(p1CrossActual.lastEvents.some((e) => e.type === 'boss_phase_changed' && e.toPhase === 2)).toBe(true);
     expect(p1CrossActual.lastEvents.some((e) => e.type === 'boss_element_shifted' && e.fromElement === 'fire' && e.toElement === 'water')).toBe(true);
     expect(p1CrossActual.lastEvents.some((e) => e.type === 'boss_ultimate_unleashed' && e.element === 'water' && e.targetRow === 'all')).toBe(true);
-    const p1ActualLoss = 160 - p1CrossActual.party.members[1]!.hp;
+    const p1ActualLoss = 260 - p1CrossActual.party.members[1]!.hp;
     expect(p1CrossForecast!.estimatedNetDamage).toBe(p1ActualLoss);
 
     // 2. P2->P3 carried charge upgrade: on_enter crosses 30% HP (60/200), shifting Water non-pierce (300) -> Wood PIERCE (380) bypassing heavy shield!
@@ -1260,7 +1262,7 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
     expect(p1Actual.battle!.bossState!.phase).toBe(2);
     expect(p1Actual.battle!.enemies[0]!.skillIds).toEqual([
       'corrode_spout',
-      'corrode_dredge',
+      'seal_frost_mark',
       'corrode_miasma',
     ]);
     expect(p1Vm.party[1]!.switchForecast!.estimatedNetDamage).toBe(
@@ -1294,7 +1296,7 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
     };
     const p2AuthenticTurn = step(p2SetupState, { type: 'switch_active', memberIndex: 0 }, CONTENT_PACK);
     expect(p2AuthenticTurn.battle!.bossState!.charge).toBeNull();
-    expect(['corrode_spout', 'corrode_dredge', 'corrode_miasma']).toContain(
+    expect(['corrode_spout', 'seal_frost_mark', 'corrode_miasma']).toContain(
       p2AuthenticTurn.battle!.enemyIntents[0]!.skillId,
     );
     const p2BeforeHp = p2AuthenticTurn.party.members[1]!.hp;

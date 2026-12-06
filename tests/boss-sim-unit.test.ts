@@ -2093,7 +2093,7 @@ describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registr
     expect(byLock.events[0]).toMatchObject({ reason: 'charge_lock', selfDamage: 5, phase: 1 });
   });
 
-  it('executes full 3-phase transitions P1->P2 (water + zero-CD Water Corrode phaseSkillIds + corrode_moss @ 5400bp + defDelta +12) and P2->P3 (wood + Wood Corrode phaseSkillIds + defDelta +10 + no summon + pierceShield Wood) with carriedCharge upgrades & lethal P3 backlash', () => {
+  it('executes full 3-phase transitions P1->P2 (water + zero-CD pure-Water phaseSkillIds + corrode_moss @ 4800bp + defDelta +12) and P2->P3 (wood + Wood Corrode phaseSkillIds + defDelta +8 + no summon + pierceShield Wood without charge_lock) with carriedCharge upgrades & lethal P3 backlash', () => {
     const [rawBoss, escort] = createF5AbyssFumeEncounterEnemies();
     let boss: CreatureInstance = { ...rawBoss!, hp: 38, shield: 4, weakness: 2 };
     boss = addStatusStacks(boss, STATUS_CORRODE, 3).updatedUnit;
@@ -2122,10 +2122,10 @@ describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registr
 
     const p2Boss = p2.enemies[0]!;
     expect(p2Boss.element).toBe('water');
-    expect(p2Boss.shield).toBe(32);
+    expect(p2Boss.shield).toBe(28);
     expect(p2Boss.spd).toBe(18); // 16 + 2
     expect(p2Boss.def).toBe(18); // 6 + 12
-    expect(p2Boss.skillIds).toEqual(['corrode_spout', 'corrode_dredge', 'corrode_miasma']);
+    expect(p2Boss.skillIds).toEqual(['corrode_spout', 'seal_frost_mark', 'corrode_miasma']);
     expect(p2Boss.weakness).toBe(2);
     expect(getStatusStacks(p2Boss, STATUS_VULNERABLE)).toBe(1);
     expect(getStatusStacks(p2Boss, STATUS_CORRODE)).toBe(0);
@@ -2133,16 +2133,16 @@ describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registr
     expect(getStatusStacks(p2Boss, STATUS_SEAL)).toBe(0);
     expect(getStatusStacks(p2Boss, STATUS_CHARGE_LOCK)).toBe(0);
 
-    // Summoned corrode_moss scaleBp = floor((6100 * 5400 + 5000) / 10000) = 3294
+    // Summoned corrode_moss scaleBp = floor((6100 * 4800 + 5000) / 10000) = 2928
     const moss = p2.enemies[2]!;
     expect(moss).toMatchObject({
       uid: 'enemy_summon_1_000af521',
       speciesId: 'corrode_moss',
       element: 'wood',
       row: 'back',
-      powerScaleBp: 3294,
-      maxHp: 28,
-      atk: 5,
+      powerScaleBp: 2928,
+      maxHp: 25,
+      atk: 4,
       def: 3,
       spd: 13,
       shield: 0,
@@ -2154,7 +2154,7 @@ describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registr
         archetypeId: 'f5_abyss_fume',
         fromPhase: 1,
         toPhase: 2,
-        shieldGained: 28,
+        shieldGained: 24,
         spdDelta: 2,
       },
       {
@@ -2170,14 +2170,14 @@ describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registr
         summonedUid: 'enemy_summon_1_000af521',
         speciesId: 'corrode_moss',
         row: 'back',
-        scaleBp: 3294,
+        scaleBp: 2928,
       },
     ]);
     expect(p2.bossState.charge).toEqual({
       ultimateId: 'abyss_fume_cataclysm',
       element: 'water',
       targetRow: 'all',
-      basePower: 300,
+      basePower: 480,
       pierceShield: false,
       remainingTurns: 2,
       totalTurns: 2,
@@ -2215,7 +2215,7 @@ describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registr
       phase: 2,
     });
 
-    // P2 -> P3 transition at 17 HP cleanses STATUS_ECHO, shifts water -> wood, swaps to Wood Corrode skills, NO summon, upgrades carriedCharge to P3 Wood pierceShield
+    // P2 -> P3 transition at 17 HP cleanses STATUS_ECHO, shifts water -> wood, swaps to Wood Corrode skills, NO summon, upgrades carriedCharge to P3 Wood pierceShield (counter_element + shield_break only!)
     const p2BossWithEcho = addStatusStacks({ ...p2Boss, hp: 17, shield: 4 }, STATUS_ECHO, 3).updatedUnit;
     let p3SeedCalls = 0;
     const p3 = applyBossPhaseTransitionIfNeeded({
@@ -2238,9 +2238,9 @@ describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registr
 
     const p3Boss = p3.enemies[0]!;
     expect(p3Boss.element).toBe('wood');
-    expect(p3Boss.shield).toBe(34);
+    expect(p3Boss.shield).toBe(28);
     expect(p3Boss.spd).toBe(20); // 18 + 2
-    expect(p3Boss.def).toBe(28); // 18 + 10
+    expect(p3Boss.def).toBe(26); // 18 + 8
     expect(p3Boss.skillIds).toEqual(['corrode_briar', 'corrode_gall', 'corrode_bloom']);
     expect(getStatusStacks(p3Boss, STATUS_VULNERABLE)).toBe(2);
     expect(getStatusStacks(p3Boss, STATUS_ECHO)).toBe(0);
@@ -2251,7 +2251,7 @@ describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registr
         archetypeId: 'f5_abyss_fume',
         fromPhase: 2,
         toPhase: 3,
-        shieldGained: 30,
+        shieldGained: 24,
         spdDelta: 2,
       },
       {
@@ -2266,19 +2266,19 @@ describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registr
       ultimateId: 'abyss_fume_cataclysm',
       element: 'wood',
       targetRow: 'all',
-      basePower: 380,
+      basePower: 440,
       pierceShield: true,
       remainingTurns: 2,
       totalTurns: 2,
-      interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-      backlashDamageBp: 1200,
+      interruptKinds: ['counter_element', 'shield_break'],
+      backlashDamageBp: 1400,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyCorrode: 3,
       applyVulnerable: 2,
     });
 
-    // P3 cadence tightens to every 2 turns with 76 refresh shield; rejects min_weakness & clear_adds
+    // P3 cadence tightens to every 2 turns with 80 refresh shield; rejects min_weakness, clear_adds & charge_lock!
     const p3Cleared: BossBattleState = { ...p3.bossState, charge: null, turnsSinceCharge: 0 };
     const p3t1 = advanceBossTurnEnd({
       bossState: p3Cleared,
@@ -2288,32 +2288,37 @@ describe('sim/boss: f5_abyss_fume 3-phase climax (fire -> water -> wood) registr
     expect(p3t1.bossState.charge).toBeNull();
     expect(p3t1.bossState.turnsSinceCharge).toBe(1);
     const p3t2 = advanceBossTurnEnd({ bossState: p3t1.bossState, enemies: p3t1.enemies, battleTurn: 6 });
-    expect(p3t2.enemies[0]!.shield).toBe(76);
-    expect(p3t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 72 });
+    expect(p3t2.enemies[0]!.shield).toBe(80);
+    expect(p3t2.events[0]).toMatchObject({ type: 'boss_charge_started', shieldGained: 76 });
 
     expect(
       evaluateBossChargeInterrupt({
         bossState: p3t2.bossState,
-        enemies: [{ ...p3t2.enemies[0]!, shield: 10, weakness: 3 }, { ...escort!, hp: 0 }, { ...moss, hp: 0 }],
+        enemies: [
+          addStatusStacks({ ...p3t2.enemies[0]!, shield: 10, weakness: 3 }, STATUS_CHARGE_LOCK, 1).updatedUnit,
+          { ...escort!, hp: 0 },
+          { ...moss, hp: 0 },
+        ],
         bossShieldBrokenThisAction: false,
         counterElementHitThisAction: false,
         weaknessAppliedThisAction: true,
+        chargeLockAppliedThisAction: true,
         addDefeatedThisAction: true,
       }).interrupted,
     ).toBe(false);
 
-    // P3 backlash (1200 bp = floor(59 * 1200 / 10000) = 7 dmg) can kill boss when hp <= 7
+    // P3 backlash (1400 bp = floor(59 * 1400 / 10000) = 8 dmg) can kill boss when hp <= 8
     const lethalP3 = evaluateBossChargeInterrupt({
       bossState: p3t2.bossState,
-      enemies: [{ ...p3t2.enemies[0]!, hp: 7, shield: 0 }, escort!, moss],
+      enemies: [{ ...p3t2.enemies[0]!, hp: 8, shield: 0 }, escort!, moss],
       bossShieldBrokenThisAction: true,
       counterElementHitThisAction: false,
       weaknessAppliedThisAction: false,
     });
     expect(lethalP3.interrupted).toBe(true);
-    expect(lethalP3.selfDamage).toBe(7);
+    expect(lethalP3.selfDamage).toBe(8);
     expect(lethalP3.enemies[0]!.hp).toBe(0);
-    expect(lethalP3.events[0]).toMatchObject({ reason: 'shield_break', phase: 3, selfDamage: 7 });
+    expect(lethalP3.events[0]).toMatchObject({ reason: 'shield_break', phase: 3, selfDamage: 8 });
 
     // Verify resolveBossUltimateExecution across all 3 phases (P1 back, P2 all, P3 all pierceShield)
     const testParty: readonly CreatureInstance[] = [

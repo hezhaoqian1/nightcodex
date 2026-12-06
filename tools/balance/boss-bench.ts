@@ -60,7 +60,7 @@ export const BOSS_CASES: readonly BossCaseDef[] = [
   { id: 'f3_fume', floor: 3, leadSpeciesId: 'corrode_fume', counterParty: ['ember_phosphor', 'corrode_rust', 'echo_well'], counterRelics: ['relic_abyss_inkstone', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f5_warden_brazier', floor: 5, leadSpeciesId: 'ember_brazier', counterParty: ['seal_vermilion', 'echo_well', 'corrode_thorn'], counterRelics: ['relic_cinder_flint', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f5_edict', floor: 5, leadSpeciesId: 'seal_edict', counterParty: ['corrode_thorn', 'seal_jade', 'ember_beacon'], counterRelics: ['relic_wither_staff', 'relic_jade_pendant', 'relic_night_oil_lamp'] },
-  { id: 'f5_abyss_fume', floor: 5, leadSpeciesId: 'corrode_fume', counterParty: ['echo_tide', 'echo_chime', 'corrode_mercury'], counterRelics: ['relic_abyss_inkstone', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
+  { id: 'f5_abyss_fume', floor: 5, leadSpeciesId: 'corrode_fume', counterParty: ['echo_tide', 'corrode_salt', 'corrode_rust'], counterRelics: ['relic_abyss_inkstone', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f5_abyss', floor: 5, leadSpeciesId: 'corrode_abyss', counterParty: ['seal_edict', 'corrode_rust', 'ember_phosphor'], counterRelics: ['relic_ruin_pestle', 'relic_jade_pendant', 'relic_night_oil_lamp'] },
 ];
 

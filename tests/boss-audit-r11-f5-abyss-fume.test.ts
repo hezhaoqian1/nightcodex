@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
@@ -9,6 +11,7 @@ import {
 import { buildEnemyIntents, computePactFactors } from '../src/sim/battle/combat';
 import { isBossPhaseLockedForPact } from '../src/sim/boss/mechanics';
 import { BOSS_ARCHETYPE_REGISTRY } from '../src/sim/boss/registry';
+import type { BossUltimateId } from '../src/sim/boss/types';
 import {
   createRun,
   stateHash,
@@ -19,6 +22,7 @@ import {
   type SkillDef,
 } from '../src/sim/index';
 import { BOSS_CASES, runBossBenchmark } from '../tools/balance/boss-bench';
+import { prepareFloor3BossCheckpoint } from '../tools/playtest/boss-capture';
 
 class MemoryStorage implements StorageLike {
   private readonly store = new Map<string, string>();
@@ -507,5 +511,147 @@ describe('R11 Read-Only Audit Fixes for 5F Boss #5 f5_abyss_fume (#1–#6)', () 
       }
     }
     expect(reachedP3).toBe(true);
+  });
+
+  it('NEW #1 [P1 · Class 1]: defeats 0-relic solo echo_tide (default & synergy) and auditor 0-relic/2-relic blind-spam trios (0%)', () => {
+    expect(runBlindLKJ(['echo_tide'], 10, [], false)).toBe(0);
+    expect(runBlindLKJ(['echo_tide'], 5, [], true)).toBe(0);
+    expect(runBlindLKJ(['corrode_fume', 'corrode_abyss', 'ember_brazier'], 3, [], false)).toBe(0);
+    expect(runBlindLKJ(['ember_locust', 'ember_brazier', 'corrode_abyss'], 3, [], false)).toBe(0);
+    expect(
+      runBlindLKJ(
+        ['ember_brazier', 'corrode_mercury', 'corrode_rust'],
+        3,
+        ['relic_watch_buckler', 'relic_jade_pendant'],
+        false,
+      ),
+    ).toBe(0);
+  });
+
+  it('NEW #2 [P1 · Class 5]: rejects valid-hash forged boss_charge_interrupted(reason=clear_adds) when escort died on an earlier turn (0 enemy unit_fainted before interrupt)', () => {
+    // T1: seal_stele uses single-target seal_etch (targetIndex: 1) to kill escort corrode_abyss while boss stays P1 and begins charging at T1 end.
+    // T2: switch_active to echo_well (Water) -> boss charge ticks 2 -> 1.
+    // T3: echo_well hits boss with echo_ripple (Water) -> genuine counter_element interrupt with 0 enemy unit_fainted on T3!
+    const rawW = enterF5AbyssFume(20001, ['seal_stele', 'echo_well', 'corrode_rust']);
+    const startW: RunState = {
+      ...rawW,
+      party: {
+        ...rawW.party,
+        members: rawW.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, atk: 260, maxHp: 300, hp: 300 } : { ...m, maxHp: 300, hp: 300 },
+        ),
+      },
+    };
+    const t2W = step(startW, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    expect(t2W.battle?.bossState?.phase).toBe(1);
+    expect(t2W.battle?.enemies[1]?.hp).toBe(0);
+    expect(t2W.battle?.bossState?.charge).not.toBeNull();
+
+    const t3Switched = step(t2W, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(t3Switched.battle?.bossState?.phase).toBe(1);
+    expect(t3Switched.battle?.bossState?.charge?.remainingTurns).toBe(1);
+
+    // T3: echo_well hits boss with echo_ripple (Water) -> counter_element interrupt, 0 enemy unit_fainted in t3W.lastEvents!
+    const t3W = step(t3Switched, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const intIdx = t3W.lastEvents.findIndex((ev) => ev.type === 'boss_charge_interrupted');
+    expect(intIdx).toBeGreaterThanOrEqual(0);
+    expect(
+      t3W.lastEvents.some(
+        (ev) => ev.type === 'unit_fainted' && ev.side === 'enemy' && ev.uid !== t3W.battle!.bossState!.bossUid,
+      ),
+    ).toBe(false);
+    // Sanity: genuine counter_element save loads 'ok'
+    const okStore = new MemoryStorage();
+    writeHashValidSave(okStore, t3W);
+    expect(loadRunSave(okStore).status).toBe('ok');
+
+    // Tamper reason -> 'clear_adds' even though zero adds died on this turn -> MUST be rejected!
+    const forged: RunState = {
+      ...t3W,
+      lastEvents: t3W.lastEvents.map((ev, idx) =>
+        idx === intIdx && ev.type === 'boss_charge_interrupted'
+          ? { ...ev, reason: 'clear_adds' as const }
+          : ev,
+      ),
+    };
+    const badStore = new MemoryStorage();
+    writeHashValidSave(badStore, forged);
+    expect(loadRunSave(badStore).status).toBe('corrupted');
+  });
+
+  it('NEW #3 [P1 · Class 5]: rejects valid-hash boss stat nerf via untrusted powerScaleBp=1000 and maxHp=5 bypass', () => {
+    const start = enterF5AbyssFume(20001, ['echo_well', 'seal_stele', 'corrode_rust']);
+    const battle = start.battle!;
+    const boss = battle.enemies[0]!;
+    const nerfedBoss = {
+      ...boss,
+      powerScaleBp: 1000,
+      atk: 4,
+      def: 2,
+      spd: 15,
+      maxHp: 5,
+      hp: 5,
+      shield: 0,
+    };
+    const enemies = [nerfedBoss, ...battle.enemies.slice(1)];
+    const intents = buildEnemyIntents(
+      enemies,
+      start.party.members[start.party.activeIndex],
+      battle.turn,
+      CONTENT_PACK,
+      battle.skillCooldowns,
+      3,
+      start.party.members,
+      0,
+      battle.bossState,
+    );
+    const pf = computePactFactors(
+      nerfedBoss,
+      start.party,
+      start.floorHostility,
+      true,
+      false,
+      enemies.length,
+      CONTENT_PACK,
+      0,
+      0,
+      [],
+      {},
+      isBossPhaseLockedForPact(battle.bossState, nerfedBoss),
+    );
+    const forged: RunState = {
+      ...start,
+      battle: { ...battle, enemies, enemyIntents: intents, pactFactors: pf },
+    };
+    const storage = new MemoryStorage();
+    writeHashValidSave(storage, forged);
+    expect(loadRunSave(storage).status).toBe('corrupted');
+  });
+
+  it('NEW #4 [P2 · Class 3]: liveAdapter BOSS_PHASE_TRANSITION_PREVIEWS.f5_abyss_fume[2] includes summonSpeciesId corrode_moss and BossUltimateId includes abyss_fume_cataclysm', () => {
+    const liveAdapterSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/ui/liveAdapter.ts'),
+      'utf8',
+    );
+    const blockMatch = liveAdapterSrc.match(
+      /f5_abyss_fume:\s*\{\s*2:\s*\{[\s\S]*?\},\s*3:/,
+    );
+    expect(blockMatch).not.toBeNull();
+    expect(blockMatch![0]).toContain("summonSpeciesId: 'corrode_moss'");
+
+    const typesSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/sim/boss/types.ts'),
+      'utf8',
+    );
+    expect(typesSrc).toContain("'abyss_fume_cataclysm'");
+    const typedUlt: BossUltimateId = 'abyss_fume_cataclysm' as BossUltimateId;
+    expect(typedUlt).toBe('abyss_fume_cataclysm');
+  });
+
+  it('NEW #5 [P2 · Class 3]: docs/BOSSES.md dry-run seed and turn count match real prepareFloor3BossCheckpoint(null, f5_abyss_fume)', () => {
+    const cp = prepareFloor3BossCheckpoint(null, 'f5_abyss_fume');
+    const docsSrc = fs.readFileSync(path.resolve(process.cwd(), 'docs/BOSSES.md'), 'utf8');
+    expect(docsSrc).toContain(`seed=${String(cp.seed)}`);
+    expect(docsSrc).toContain(`${String(cp.dryRunTurns)} 回合`);
   });
 });

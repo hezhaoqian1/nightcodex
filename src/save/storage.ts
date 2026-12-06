@@ -590,6 +590,7 @@ interface RegisteredBossPhaseTransitionSaveSpec {
 interface RegisteredBossSaveSpec {
   readonly floor: number;
   readonly minFloor?: number;
+  readonly minPowerScaleBp: number;
   readonly leadSpeciesIds: readonly string[];
   readonly maxPhases: 2 | 3;
   readonly phaseThresholdsBp: readonly number[];
@@ -605,6 +606,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
   {
     f3_abyss: {
       floor: 3,
+      minPowerScaleBp: 5900,
       leadSpeciesIds: ['corrode_abyss'],
       maxPhases: 2,
       phaseThresholdsBp: [5000],
@@ -651,6 +653,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
     },
     f3_kiln: {
       floor: 3,
+      minPowerScaleBp: 5900,
       leadSpeciesIds: ['ember_kiln'],
       maxPhases: 2,
       phaseThresholdsBp: [5000],
@@ -698,6 +701,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
     },
     f3_fume: {
       floor: 3,
+      minPowerScaleBp: 6000,
       leadSpeciesIds: ['corrode_fume'],
       maxPhases: 2,
       phaseThresholdsBp: [5000],
@@ -747,6 +751,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
     f5_warden_brazier: {
       floor: 5,
       minFloor: 5,
+      minPowerScaleBp: 6100,
       leadSpeciesIds: ['ember_brazier'],
       maxPhases: 3,
       phaseThresholdsBp: [6500, 3000],
@@ -819,25 +824,26 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
     f5_abyss_fume: {
       floor: 5,
       minFloor: 5,
+      minPowerScaleBp: 6100,
       leadSpeciesIds: ['corrode_fume'],
       maxPhases: 3,
       phaseThresholdsBp: [6500, 3000],
       maxSummonsByPhase: { 1: 0, 2: 1, 3: 1 },
       summonSpeciesId: 'corrode_moss',
-      summonScaleBp: 5400,
+      summonScaleBp: 4800,
       phaseElements: { 1: 'fire', 2: 'water', 3: 'wood' },
       phaseTransitions: {
         2: {
-          shieldGain: 32,
+          shieldGain: 28,
           spdDelta: 2,
           defDelta: 12,
           fallbackAllShield: 10,
-          phaseSkillIds: ['corrode_spout', 'corrode_dredge', 'corrode_miasma'],
+          phaseSkillIds: ['corrode_spout', 'seal_frost_mark', 'corrode_miasma'],
         },
         3: {
-          shieldGain: 34,
+          shieldGain: 28,
           spdDelta: 2,
-          defDelta: 10,
+          defDelta: 8,
           phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
         },
       },
@@ -862,10 +868,10 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'abyss_fume_cataclysm',
           element: 'water',
           targetRow: 'all',
-          basePower: 300,
+          basePower: 480,
           pierceShield: false,
           chargeTurns: 2,
-          chargeShieldGain: 72,
+          chargeShieldGain: 80,
           chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
           backlashDamageBp: 1200,
@@ -878,13 +884,13 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'abyss_fume_cataclysm',
           element: 'wood',
           targetRow: 'all',
-          basePower: 380,
+          basePower: 440,
           pierceShield: true,
           chargeTurns: 2,
-          chargeShieldGain: 76,
+          chargeShieldGain: 80,
           chargeCadenceTurns: 2,
-          interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-          backlashDamageBp: 1200,
+          interruptKinds: ['counter_element', 'shield_break'],
+          backlashDamageBp: 1400,
           backlashWeakness: 2,
           backlashVulnerable: 2,
           applyCorrode: 3,
@@ -2299,7 +2305,18 @@ function isValidBossBattleStateForSave(
     cumulativeDefDelta += spec.phaseTransitions?.[p as 2 | 3]?.defDelta ?? 0;
   }
   if (bossPacted !== true && bossSpeciesDef !== undefined) {
-    const clampedScale = Math.min(10000, Math.max(1000, bossEnemy.powerScaleBp ?? 10000));
+    const rawPowerScaleBp = bossEnemy.powerScaleBp ?? 10000;
+    if (!hasCustomContent && rawPowerScaleBp < spec.minPowerScaleBp) {
+      return false;
+    }
+    const clampedScale = Math.min(10000, Math.max(1000, rawPowerScaleBp));
+    if (!hasCustomContent && Number.isFinite(bossSpeciesDef.baseStats.maxHp)) {
+      const baseMaxHp = Math.max(1, Math.floor(bossSpeciesDef.baseStats.maxHp));
+      const minSpawnMaxHp = Math.max(20, Math.floor((baseMaxHp * clampedScale + 5000) / 10000));
+      if (bossEnemy.maxHp < minSpawnMaxHp) {
+        return false;
+      }
+    }
     if (!hasCustomContent && Number.isFinite(bossSpeciesDef.baseStats.atk)) {
       const baseAtk = Math.max(1, Math.floor(bossSpeciesDef.baseStats.atk));
       const minSpawnAtk = Math.max(4, Math.floor((baseAtk * clampedScale + 5000) / 10000));
@@ -7189,6 +7206,21 @@ function isValidRunStateShape(
           validatedBossState !== undefined &&
           validatedBattleEnemies !== undefined
         ) {
+          const hasPrecedingAddCleared = rawLastEvents
+            .slice(0, evIdx)
+            .some(
+              (prevEv) =>
+                (prevEv['type'] === 'unit_fainted' &&
+                  prevEv['side'] === 'enemy' &&
+                  typeof prevEv['uid'] === 'string' &&
+                  prevEv['uid'] !== validatedBossState.bossUid) ||
+                (prevEv['type'] === 'pact_resolved' &&
+                  prevEv['succeeded'] === true &&
+                  validatedBossState.bossPacted !== true),
+            );
+          if (!hasPrecedingAddCleared) {
+            return false;
+          }
           const laterSummonedUids = new Set<string>();
           for (const laterEv of rawLastEvents.slice(evIdx + 1)) {
             if (laterEv['type'] === 'boss_summoned' && typeof laterEv['summonedUid'] === 'string') {

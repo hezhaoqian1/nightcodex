@@ -589,10 +589,10 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
     const p2Boss = p2State.battle!.enemies[0]!;
     expect(p2Boss.hp).toBe(38); // strictly clamped at floor(59 * 6500 / 10000) = 38
     expect(p2Boss.element).toBe('water');
-    expect(p2Boss.shield).toBe(32);
+    expect(p2Boss.shield).toBe(28);
     expect(p2Boss.spd).toBe(18); // 16 + 2
     expect(p2Boss.def).toBe(18); // 6 + 12
-    expect(p2Boss.skillIds).toEqual(['corrode_spout', 'corrode_dredge', 'corrode_miasma']);
+    expect(p2Boss.skillIds).toEqual(['corrode_spout', 'seal_frost_mark', 'corrode_miasma']);
     for (const skId of p2Boss.skillIds) {
       const def = SKILL_BY_ID.get(skId)!;
       expect(def.element).toBe('water');
@@ -606,8 +606,8 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       speciesId: 'corrode_moss',
       element: 'wood',
       row: 'back',
-      powerScaleBp: 3294,
-      maxHp: 28,
+      powerScaleBp: 2928,
+      maxHp: 25,
     });
     expect(p2State.codex.entries['corrode_moss']?.seenCount).toBeGreaterThanOrEqual(1);
 
@@ -617,7 +617,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       archetypeId: 'f5_abyss_fume',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 32,
+      shieldGained: 28,
       spdDelta: 2,
     });
     expect(p2State.lastEvents).toContainEqual({
@@ -634,7 +634,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
         summonedUid: moss.uid,
         speciesId: 'corrode_moss',
         row: 'back',
-        scaleBp: 3294,
+        scaleBp: 2928,
       }),
     );
     expect(
@@ -646,7 +646,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       ultimateId: 'abyss_fume_cataclysm',
       element: 'water',
       targetRow: 'all',
-      basePower: 300,
+      basePower: 480,
       pierceShield: false,
       remainingTurns: 1,
       totalTurns: 2,
@@ -903,9 +903,9 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
     const p3Boss = p3State.battle!.enemies[0]!;
     expect(p3Boss.hp).toBe(17); // strictly clamped at floor(59 * 3000 / 10000) = 17
     expect(p3Boss.element).toBe('wood');
-    expect(p3Boss.shield).toBe(34);
+    expect(p3Boss.shield).toBe(28);
     expect(p3Boss.spd).toBe(20); // 18 + 2
-    expect(p3Boss.def).toBe(28); // 18 + 10
+    expect(p3Boss.def).toBe(26); // 18 + 8
     expect(p3Boss.skillIds).toEqual(['corrode_briar', 'corrode_gall', 'corrode_bloom']);
     for (const skId of p3Boss.skillIds) {
       const def = SKILL_BY_ID.get(skId)!;
@@ -920,7 +920,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       archetypeId: 'f5_abyss_fume',
       fromPhase: 2,
       toPhase: 3,
-      shieldGained: 34,
+      shieldGained: 28,
       spdDelta: 2,
     });
     expect(p3State.lastEvents).toContainEqual({
@@ -935,12 +935,12 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       ultimateId: 'abyss_fume_cataclysm',
       element: 'wood',
       targetRow: 'all',
-      basePower: 380,
+      basePower: 440,
       pierceShield: true,
       remainingTurns: 1,
       totalTurns: 2,
-      interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-      backlashDamageBp: 1200,
+      interruptKinds: ['counter_element', 'shield_break'],
+      backlashDamageBp: 1400,
       backlashWeakness: 2,
       backlashVulnerable: 2,
       applyCorrode: 3,
@@ -965,7 +965,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       battle: {
         ...p3State.battle!,
         enemies: p3State.battle!.enemies.map((e, idx) =>
-          idx === 0 ? { ...e, hp: 17, shield: 76, weakness: 0, statuses: [] } : { ...e, hp: 0, shield: 0 },
+          idx === 0 ? { ...e, hp: 17, shield: 80, weakness: 0, statuses: [] } : { ...e, hp: 0, shield: 0 },
         ),
       },
     };
@@ -993,7 +993,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       bossUid,
       ultimateId: 'abyss_fume_cataclysm',
       reason: 'counter_element',
-      selfDamage: 7, // floor(59 * 1200 / 10000)
+      selfDamage: 8, // floor(59 * 1400 / 10000)
       weaknessApplied: 2,
       vulnerableApplied: 2,
       phase: 3,
@@ -1068,12 +1068,29 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
         type: 'boss_charge_interrupted',
         ultimateId: 'abyss_fume_cataclysm',
         reason: 'shield_break',
-        selfDamage: 7,
+        selfDamage: 8,
         phase: 3,
       }),
     );
 
-    // Reject min_weakness on P3 (corrode_moss uni_moss_dew +2 weakness without breaking 68 shield does NOT interrupt P3!)
+    // Reject min_weakness AND charge_lock on P3 (corrode_moss uni_moss_dew +2 weakness & Water uni_night_tide charge_lock without breaking 80 shield do NOT interrupt P3!)
+    const waterChargeLockP3: RunState = {
+      ...p3Harness,
+      party: {
+        ...p3Harness.party,
+        activeIndex: 0,
+        members: p3Harness.party.members.map((m, idx) => ({
+          ...m,
+          row: idx === 0 ? ('front' as const) : ('back' as const),
+        })),
+      },
+    };
+    const byChargeLockP3 = step(
+      waterChargeLockP3,
+      { type: 'use_skill', skillIndex: 2, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(byChargeLockP3.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted')).toBe(false);
     const mossBundle = findFloor5AbyssFumeBattle({
       starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'echo_well' }, { speciesId: 'corrode_rust' }],
     });
@@ -1104,8 +1121,8 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
                 ...e,
                 element: 'wood' as const,
                 hp: 17,
-                shield: 76,
-                def: 28,
+                shield: 80,
+                def: 26,
                 spd: 20,
                 skillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
                 weakness: 0,
@@ -1390,7 +1407,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       );
     }
     expect(p3FreshCharge.battle!.bossState!.charge?.remainingTurns).toBe(2);
-    expect(p3FreshCharge.battle!.enemies[0]!.shield).toBeGreaterThanOrEqual(76);
+    expect(p3FreshCharge.battle!.enemies[0]!.shield).toBeGreaterThanOrEqual(80);
 
     const p3SlainVictory = step(
       {
@@ -1684,7 +1701,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
           battle: {
             ...p3Shifted.battle!,
             enemies: p3Shifted.battle!.enemies.map((e, idx) =>
-              idx === 0 ? { ...e, skillIds: ['corrode_spout', 'corrode_dredge', 'corrode_miasma'] } : e,
+              idx === 0 ? { ...e, skillIds: ['corrode_spout', 'seal_frost_mark', 'corrode_miasma'] } : e,
             ),
           },
         },
@@ -2283,8 +2300,8 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       const init = findFloor5AbyssFumeBattle({
         starterParty: [
           { speciesId: 'echo_tide' },
-          { speciesId: 'echo_chime' },
-          { speciesId: 'corrode_mercury' },
+          { speciesId: 'corrode_salt' },
+          { speciesId: 'corrode_rust' },
         ],
         startingRelicIds: ['relic_abyss_inkstone', 'relic_watch_buckler', 'relic_night_oil_lamp'],
       });
