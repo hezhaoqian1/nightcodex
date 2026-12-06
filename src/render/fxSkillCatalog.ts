@@ -25,47 +25,88 @@ export interface SkillVfxProfile {
 
 const SIM_BATTLE_EVENT_ID_RE = /^sim_\d+_(\d+)$/;
 
+const DEFAULT_SKILL_VFX_PROFILE: SkillVfxProfile = Object.freeze({
+  skillId: '',
+  element: 'metal',
+  tier: 'light',
+  isAoe: false,
+  isDetonate: false,
+  isMultiHit: false,
+  piercesShield: false,
+});
+
+function normalizeSkillElement(element: unknown): ElementId {
+  switch (element) {
+    case 'metal':
+    case 'wood':
+    case 'water':
+    case 'fire':
+    case 'earth':
+      return element;
+    default:
+      return 'metal';
+  }
+}
+
 /**
  * Classifies a `SkillDef` into its deterministic visual intensity tier and
  * presentation flags without altering or evaluating any gameplay formulas.
  */
 export function classifySkillVfxProfile(skill: SkillDef): SkillVfxProfile {
+  if (skill == null || typeof skill !== 'object' || Array.isArray(skill)) {
+    return DEFAULT_SKILL_VFX_PROFILE;
+  }
   const effects = Array.isArray(skill.effects) ? skill.effects : undefined;
   const isAoe = skill.target === 'enemy_all' || skill.target === 'ally_all';
   const isDetonate =
-    effects?.some((e) => e !== undefined && e !== null && e.kind === 'detonate_status') ?? false;
+    effects?.some(
+      (e) => e !== undefined && e !== null && typeof e === 'object' && e.kind === 'detonate_status',
+    ) ?? false;
   const isOffensiveDetonate =
     effects?.some(
       (e) =>
         e !== undefined &&
         e !== null &&
+        typeof e === 'object' &&
         e.kind === 'detonate_status' &&
         e.bonusEffect !== 'shield',
     ) ?? false;
   const isMultiHit =
     effects?.some(
-      (e) => e !== undefined && e !== null && e.kind === 'damage' && (e.hits ?? 1) > 1,
+      (e) =>
+        e !== undefined &&
+        e !== null &&
+        typeof e === 'object' &&
+        e.kind === 'damage' &&
+        (typeof e.hits === 'number' && Number.isFinite(e.hits) ? e.hits : 1) > 1,
     ) ?? false;
   const piercesShield =
     effects?.some(
-      (e) => e !== undefined && e !== null && e.kind === 'damage' && e.pierceShield === true,
+      (e) =>
+        e !== undefined &&
+        e !== null &&
+        typeof e === 'object' &&
+        e.kind === 'damage' &&
+        e.pierceShield === true,
     ) ?? false;
   const hasDamageEffect =
-    effects?.some((e) => e !== undefined && e !== null && e.kind === 'damage') ?? false;
+    effects?.some(
+      (e) => e !== undefined && e !== null && typeof e === 'object' && e.kind === 'damage',
+    ) ?? false;
 
   let maxStripPower = 0;
   let maxSingleHitDamage = 0;
   if (effects !== undefined) {
     for (let i = 0; i < effects.length; i += 1) {
       const e = effects[i];
-      if (e === undefined || e === null) {
+      if (e === undefined || e === null || typeof e !== 'object') {
         continue;
       }
       if (e.kind === 'strip_shield' && Number.isFinite(e.power) && e.power > maxStripPower) {
         maxStripPower = e.power;
       } else if (
         e.kind === 'damage' &&
-        (e.hits ?? 1) <= 1 &&
+        (typeof e.hits === 'number' && Number.isFinite(e.hits) ? e.hits : 1) <= 1 &&
         Number.isFinite(e.power) &&
         e.power > maxSingleHitDamage
       ) {
@@ -117,8 +158,8 @@ export function classifySkillVfxProfile(skill: SkillDef): SkillVfxProfile {
   }
 
   return {
-    skillId: skill.id,
-    element: skill.element,
+    skillId: typeof skill.id === 'string' ? skill.id : '',
+    element: normalizeSkillElement(skill.element),
     tier,
     isAoe,
     isDetonate,

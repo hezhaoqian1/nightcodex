@@ -808,6 +808,9 @@ function generatePinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioB
 export function mapBattleEventToSfx(
   event: Pick<BattleEventView, 'kind' | 'effectiveness' | 'value'>,
 ): SfxCueId | null {
+  if (event == null || typeof event !== 'object') {
+    return null;
+  }
   const kind: BattleEventKind = event.kind;
   switch (kind) {
     case 'crit':
@@ -1057,7 +1060,7 @@ export class NightcodexAudio {
         if (this.ambienceVoices.has(voice)) {
           continue;
         }
-        if (Number.isFinite(voice.startSec) && voice.startSec > cancelCutoffSec) {
+        if (Number.isFinite(voice.startSec) && voice.startSec > cancelCutoffSec + 1e-6) {
           this.disposeVoice(voice);
         }
       }
@@ -1782,10 +1785,8 @@ export class NightcodexAudio {
   }
 
   /**
-   * Immediately stops and disconnects all active SFX and secret-reveal voices and resets
-   * transient burst, onset, throttle, anti-stack, and ambience-ducking lookahead queues
-   * without disturbing persistent ambience managed by `stopAmbience()`.
-   * Safe and idempotent across null, closed, or disposed contexts.
+   * Prunes scheduled onset, burst-limiter, anti-stack, throttle, and ambience-ducking
+   * state strictly beyond `cancelCutoffSec + 1e-6`, preserving active immediate ducks.
    */
   private pruneFutureScheduledStateAfter(nowCtx: number, cancelCutoffSec: number): void {
     const pruneTimesAfter = (times: number[]): number | null => {
@@ -1931,6 +1932,12 @@ export class NightcodexAudio {
     );
   }
 
+  /**
+   * Immediately stops and disconnects all active SFX and secret-reveal voices and resets
+   * transient burst, onset, throttle, anti-stack, and ambience-ducking lookahead queues
+   * without disturbing persistent ambience managed by `stopAmbience()`.
+   * Safe and idempotent across null, closed, or disposed contexts.
+   */
   public stopAllSfx(): void {
     for (const voice of [...this.activeVoices]) {
       if (this.ambienceVoices.has(voice)) {
@@ -3369,7 +3376,7 @@ export class NightcodexAudio {
     }, false, t);
   }
 
-  /** 3. `hit-light`: near-inaudible routine stone/wood tick (280→95Hz, 65ms + narrow BP 1200Hz), peak ~0.04 */
+  /** 3. `hit-light`: restrained tactile wood/stone hit (full 310→82Hz, LP 2150→880Hz + tight BP 1420Hz Q=3.8; calm 280→95Hz), peak ~0.036 */
   private playHitLight(
     ctx: AudioContext,
     dest: GainNode,
@@ -3387,22 +3394,37 @@ export class NightcodexAudio {
       const tri = ctx.createOscillator();
       sources.push(tri);
       tri.type = 'triangle';
-      setParamValue(tri.frequency, 280 * pitch, t);
-      expRampParam(tri.frequency, 95 * pitch, t + 0.065);
+      const triStartHz = clampFilterHz(ctx, (reducedStimulus ? 280 : 310) * pitch);
+      const triEndHz = clampFilterHz(ctx, (reducedStimulus ? 95 : 82) * pitch);
+      const triPitchDropSec = reducedStimulus ? 0.065 : 0.056;
+      tri.frequency.value = triStartHz;
+      setParamValue(tri.frequency, triStartHz, t);
+      expRampParam(tri.frequency, triEndHz, t + triPitchDropSec);
 
       const triLp = ctx.createBiquadFilter();
       nodes.push(triLp);
       triLp.type = 'lowpass';
-      const triLpFreq = clampFilterHz(ctx, 1900 * elMul * filterCalmMul);
-      triLp.frequency.value = triLpFreq;
-      setParamValue(triLp.frequency, triLpFreq, t);
-      triLp.Q.value = 0.7;
+      const triLpStartHz = clampFilterHz(
+        ctx,
+        (reducedStimulus ? 1900 : 2150) * elMul * filterCalmMul,
+      );
+      triLp.frequency.value = triLpStartHz;
+      setParamValue(triLp.frequency, triLpStartHz, t);
+      if (!reducedStimulus) {
+        const triLpEndHz = clampFilterHz(ctx, 880 * elMul);
+        if (triLpEndHz < triLpStartHz) {
+          expRampParam(triLp.frequency, triLpEndHz, t + 0.062);
+        }
+      }
+      triLp.Q.value = reducedStimulus ? 0.7 : 0.85;
 
       const triGain = ctx.createGain();
       nodes.push(triGain);
       triGain.gain.value = MIN_EXP_GAIN;
       setParamValue(triGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(triGain.gain, 0.032 * effectiveGainScale, t + 0.002);
+      const triPeak = (reducedStimulus ? 0.032 : 0.036) * effectiveGainScale;
+      const triAttackSec = reducedStimulus ? 0.002 : 0.0025;
+      linearRampParam(triGain.gain, triPeak, t + triAttackSec);
       expRampParam(triGain.gain, MIN_EXP_GAIN, t + 0.068);
 
       tri.connect(triLp);
@@ -3412,27 +3434,37 @@ export class NightcodexAudio {
       tri.stop(t + 0.072);
 
       if (this.whiteNoiseBuffer !== null) {
-        const { source, offset } = this.createNoiseSource(ctx, this.whiteNoiseBuffer, 0.022);
+        const clickDurationSec = reducedStimulus ? 0.022 : 0.018;
+        const { source, offset } = this.createNoiseSource(
+          ctx,
+          this.whiteNoiseBuffer,
+          clickDurationSec,
+        );
         sources.push(source);
         const clickBp = ctx.createBiquadFilter();
         nodes.push(clickBp);
         clickBp.type = 'bandpass';
-        const clickBpFreq = clampFilterHz(ctx, 1200 * pitch * elMul * filterCalmMul);
+        const clickBpFreq = clampFilterHz(
+          ctx,
+          (reducedStimulus ? 1200 : 1420) * pitch * elMul * filterCalmMul,
+        );
         clickBp.frequency.value = clickBpFreq;
         setParamValue(clickBp.frequency, clickBpFreq, t);
-        clickBp.Q.value = 3.0;
+        clickBp.Q.value = reducedStimulus ? 3.0 : 3.8;
 
         const clickGain = ctx.createGain();
         nodes.push(clickGain);
         clickGain.gain.value = MIN_EXP_GAIN;
         setParamValue(clickGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(clickGain.gain, 0.018 * effectiveGainScale, t + 0.002);
-        expRampParam(clickGain.gain, MIN_EXP_GAIN, t + 0.02);
+        const clickPeak = (reducedStimulus ? 0.018 : 0.02) * effectiveGainScale;
+        const clickDecaySec = reducedStimulus ? 0.02 : 0.016;
+        linearRampParam(clickGain.gain, clickPeak, t + 0.002);
+        expRampParam(clickGain.gain, MIN_EXP_GAIN, t + clickDecaySec);
 
         source.connect(clickBp);
         clickBp.connect(clickGain);
         clickGain.connect(dest);
-        source.start(t, offset, 0.022);
+        source.start(t, offset, clickDurationSec);
       }
     }, false, t);
   }
