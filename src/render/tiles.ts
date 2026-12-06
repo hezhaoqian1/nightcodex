@@ -5141,6 +5141,10 @@ export function traceCorrodeTideCornerTicks(
   edgeMask: number,
 ): void {
   if (
+    ctx == null ||
+    typeof ctx !== 'object' ||
+    typeof ctx.moveTo !== 'function' ||
+    typeof ctx.lineTo !== 'function' ||
     !Number.isFinite(tx) ||
     !Number.isFinite(ty) ||
     !Number.isFinite(tileSize) ||
@@ -5312,6 +5316,28 @@ function traceCorrodeSurgeVertEdge(
  *   emit full unbroken solid edges, while any intruding side splits into outer segments outside the
  *   clearance circle so 0 painted pixels enter `< 0.40 * tileSize` and all doorway sills stay clear.
  */
+function traceRectOrFallbackEdges(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.rect === 'function') {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+    const x1 = x + w;
+    const y1 = y + h;
+    ctx.moveTo(x, y);
+    ctx.lineTo(x1, y);
+    ctx.lineTo(x1, y1);
+    ctx.lineTo(x, y1);
+    ctx.lineTo(x, y);
+  }
+}
+
 export function traceCorrodeTideSurgeRim(
   ctx: CanvasRenderingContext2D,
   tx: number,
@@ -5323,6 +5349,8 @@ export function traceCorrodeTideSurgeRim(
   edgeMask: number,
 ): void {
   if (
+    ctx == null ||
+    typeof ctx !== 'object' ||
     !Number.isFinite(tx) ||
     !Number.isFinite(ty) ||
     !Number.isFinite(tileSize) ||
@@ -5337,6 +5365,8 @@ export function traceCorrodeTideSurgeRim(
   ) {
     return;
   }
+  const hasLineOps =
+    typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function';
   const halfTile = tileSize * 0.5;
   const maskedEdges = edgeMask & 0x0f;
   const activeMask = tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE ? maskedEdges : 0;
@@ -5352,7 +5382,7 @@ export function traceCorrodeTideSurgeRim(
     ) {
       const rimSize = tileSize - rimInset * 2;
       if (rimSize > 0) {
-        ctx.rect(tx + rimInset, ty + rimInset, rimSize, rimSize);
+        traceRectOrFallbackEdges(ctx, tx + rimInset, ty + rimInset, rimSize, rimSize);
       }
       return;
     }
@@ -5363,8 +5393,11 @@ export function traceCorrodeTideSurgeRim(
     if (effInset >= halfLw && halfTile - effInset - halfLw >= minClearDist - 1e-9) {
       const rimSize = tileSize - effInset * 2;
       if (rimSize > 0) {
-        ctx.rect(tx + effInset, ty + effInset, rimSize, rimSize);
+        traceRectOrFallbackEdges(ctx, tx + effInset, ty + effInset, rimSize, rimSize);
       }
+      return;
+    }
+    if (!hasLineOps) {
       return;
     }
     const safeInset = rimInset >= halfLw ? rimInset : halfLw;
@@ -5381,6 +5414,9 @@ export function traceCorrodeTideSurgeRim(
       traceCorrodeSurgeVertEdge(ctx, sRx0, sRy0, sRy1, cx, cy, halfLw, clearRadius);
       traceCorrodeSurgeVertEdge(ctx, sRx1, sRy0, sRy1, cx, cy, halfLw, clearRadius);
     }
+    return;
+  }
+  if (!hasLineOps) {
     return;
   }
   const baseInset = rimInset >= halfLw ? rimInset : halfLw;

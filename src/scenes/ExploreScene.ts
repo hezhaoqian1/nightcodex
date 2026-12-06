@@ -3330,6 +3330,16 @@ function getCachedPrimaryFoeStatusChips(
 let lastResolvedBattleRef: BattleView | null = null;
 let lastResolvedBattleUnits: ResolvedBattleUnits | null = null;
 
+function safeSetLineDash(ctx: CanvasRenderingContext2D, segments: number[]): void {
+  if (typeof ctx.setLineDash === 'function') {
+    ctx.setLineDash(segments);
+  }
+}
+
+function isBattleUnitObject(u: unknown): u is UnitView {
+  return u != null && typeof u === 'object' && !Array.isArray(u);
+}
+
 function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBattleUnits {
   if (lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
     return lastResolvedBattleUnits;
@@ -3337,28 +3347,12 @@ function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBat
   const battleAllies = Array.isArray(battle.allies) ? battle.allies : EMPTY_UNIT_VIEW_ARRAY;
   const battleFoes = Array.isArray(battle.foes) ? battle.foes : EMPTY_UNIT_VIEW_ARRAY;
   const allies: PositionedBattleUnit[] = [];
-  let hasNullishAlly = false;
-  for (let i = 0; i < battleAllies.length; i += 1) {
-    if (battleAllies[i] == null) {
-      hasNullishAlly = true;
-      break;
-    }
-  }
-  let frontAllyIdx: number;
-  if (!hasNullishAlly) {
-    frontAllyIdx = resolveBattleFrontAllyIndex(battleAllies);
-  } else {
-    const activeAllyIdx = battleAllies.findIndex((u) => u != null && u.isActive);
-    const firstLivingAllyIdx =
-      activeAllyIdx >= 0 ? activeAllyIdx : battleAllies.findIndex((u) => u != null && u.hp > 0);
-    frontAllyIdx =
-      firstLivingAllyIdx >= 0 ? firstLivingAllyIdx : battleAllies.findIndex((u) => u != null);
-  }
+  const frontAllyIdx = resolveBattleFrontAllyIndex(battleAllies);
 
   let allyBackIdx = 0;
   for (let i = 0; i < battleAllies.length; i += 1) {
     const unit = battleAllies[i];
-    if (unit == null) {
+    if (!isBattleUnitObject(unit)) {
       continue;
     }
     if (i === frontAllyIdx) {
@@ -3387,10 +3381,16 @@ function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBat
   }
 
   const foes: PositionedBattleUnit[] = [];
-  const activeLivingFoeIdx = battleFoes.findIndex((u) => u != null && u.isActive && u.hp > 0);
-  const frontLivingFoeIdx = battleFoes.findIndex((u) => u != null && u.row === 'front' && u.hp > 0);
-  const anyLivingFoeIdx = battleFoes.findIndex((u) => u != null && u.hp > 0);
-  const activeFoeIdx = battleFoes.findIndex((u) => u != null && u.isActive);
+  const activeLivingFoeIdx = battleFoes.findIndex(
+    (u) => isBattleUnitObject(u) && u.isActive === true && Number.isFinite(u.hp) && u.hp > 0,
+  );
+  const frontLivingFoeIdx = battleFoes.findIndex(
+    (u) => isBattleUnitObject(u) && u.row === 'front' && Number.isFinite(u.hp) && u.hp > 0,
+  );
+  const anyLivingFoeIdx = battleFoes.findIndex(
+    (u) => isBattleUnitObject(u) && Number.isFinite(u.hp) && u.hp > 0,
+  );
+  const activeFoeIdx = battleFoes.findIndex((u) => isBattleUnitObject(u) && u.isActive === true);
   const frontFoeIdx =
     activeLivingFoeIdx >= 0
       ? activeLivingFoeIdx
@@ -3400,13 +3400,13 @@ function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBat
           ? anyLivingFoeIdx
           : activeFoeIdx >= 0
             ? activeFoeIdx
-            : battleFoes.findIndex((u) => u != null);
+            : battleFoes.findIndex((u) => isBattleUnitObject(u));
 
   let primaryFoe: UnitView | null = null;
   let foeBackIdx = 0;
   for (let i = 0; i < battleFoes.length; i += 1) {
     const unit = battleFoes[i];
-    if (unit == null) {
+    if (!isBattleUnitObject(unit)) {
       continue;
     }
     if (i === frontFoeIdx) {
@@ -3562,9 +3562,9 @@ function drawDiamondPlinth(
     traceDiamond(ctx, cx, cy, rx, ry, 1.16, 1.18, 0);
     ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.42);
     ctx.lineWidth = 1.5;
-    ctx.setLineDash(DASH_RETICLE_WIDE);
+    safeSetLineDash(ctx, DASH_RETICLE_WIDE);
     ctx.stroke();
-    ctx.setLineDash(DASH_EMPTY);
+    safeSetLineDash(ctx, DASH_EMPTY);
   }
 
   // Stone base thickness
@@ -4667,6 +4667,7 @@ export class ExploreScene extends Phaser.Scene {
   private battleOutroRemainingSec = 0;
   private boundOutroConvergeRemainingSec = 0;
   private battleOutroHideFoePlate = false;
+  private battleOutroNonStagedPact = false;
   private readonly boundOutroUnitIds = new Set<string>();
 
   private readonly persistRun: boolean;
@@ -6350,7 +6351,7 @@ export class ExploreScene extends Phaser.Scene {
       if (Number.isFinite(this.battleOutroRemainingSec) && this.battleOutroRemainingSec > 0) {
         this.battleOutroRemainingSec = Math.min(
           this.battleOutroRemainingSec,
-          this.battleOutroHideFoePlate ? 0.62 : 0.42,
+          this.battleOutroHideFoePlate ? (this.battleOutroNonStagedPact ? 0.46 : 0.62) : 0.42,
         );
       }
       if (
@@ -6366,7 +6367,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       this.battleOutroRemainingSec = Math.min(
         this.battleOutroRemainingSec,
-        this.battleOutroHideFoePlate ? 0.96 : 0.56,
+        this.battleOutroHideFoePlate ? (this.battleOutroNonStagedPact ? 0.64 : 0.96) : 0.56,
       );
     }
     if (
@@ -7406,7 +7407,7 @@ export class ExploreScene extends Phaser.Scene {
           wCtx.save();
           wCtx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.72);
           wCtx.lineWidth = 2;
-          wCtx.setLineDash(DASH_WARMUP);
+          safeSetLineDash(wCtx, DASH_WARMUP);
           wCtx.beginPath();
           wCtx.moveTo(160, 220);
           wCtx.lineTo(220, 220);
@@ -10777,6 +10778,7 @@ export class ExploreScene extends Phaser.Scene {
     this.battleOutroRemainingSec = 0;
     this.boundOutroConvergeRemainingSec = 0;
     this.battleOutroHideFoePlate = false;
+    this.battleOutroNonStagedPact = false;
     this.boundOutroUnitIds.clear();
     this.foeTrailHpByUid.clear();
     this.foeTrailToneByUid.clear();
@@ -11841,6 +11843,7 @@ export class ExploreScene extends Phaser.Scene {
                 ? 0.56
                 : 0.74;
           this.battleOutroHideFoePlate = pactSucceeded;
+          this.battleOutroNonStagedPact = pactSucceeded && !hasStagedBindConverge;
           this.clearBattleStageHover(false);
           this.stageSwitchLockRemainingSec = 0;
           this.boundOutroUnitIds.clear();
@@ -14212,7 +14215,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.save();
         ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.85);
         ctx.lineWidth = 1.6;
-        ctx.setLineDash(DASH_STAIRS_LOCKED);
+        safeSetLineDash(ctx, DASH_STAIRS_LOCKED);
         ctx.beginPath();
         ctx.arc(sx, sy, tileSize * 0.42, 0, Math.PI * 2);
         ctx.stroke();
@@ -14252,7 +14255,7 @@ export class ExploreScene extends Phaser.Scene {
       const stepY = this.exploreAutoWalkStepY;
       ctx.save();
       try {
-        ctx.setLineDash(DASH_EMPTY);
+        safeSetLineDash(ctx, DASH_EMPTY);
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         const haloR = tileSize * 0.13;
@@ -14336,7 +14339,7 @@ export class ExploreScene extends Phaser.Scene {
           ctx.fill();
         }
       } finally {
-        ctx.setLineDash(DASH_EMPTY);
+        safeSetLineDash(ctx, DASH_EMPTY);
         ctx.restore();
       }
     }
@@ -14396,7 +14399,7 @@ export class ExploreScene extends Phaser.Scene {
 
       ctx.save();
       try {
-        ctx.setLineDash(DASH_EMPTY);
+        safeSetLineDash(ctx, DASH_EMPTY);
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
 
@@ -14480,7 +14483,7 @@ export class ExploreScene extends Phaser.Scene {
           ctx.stroke();
         }
       } finally {
-        ctx.setLineDash(DASH_EMPTY);
+        safeSetLineDash(ctx, DASH_EMPTY);
         ctx.restore();
       }
     }
@@ -14516,7 +14519,7 @@ export class ExploreScene extends Phaser.Scene {
           const y1 = fy + tileSize - inset;
           ctx.save();
           try {
-            ctx.setLineDash(DASH_EMPTY);
+            safeSetLineDash(ctx, DASH_EMPTY);
             ctx.lineCap = 'round';
             ctx.lineJoin = 'round';
             ctx.beginPath();
@@ -14549,7 +14552,7 @@ export class ExploreScene extends Phaser.Scene {
               ctx.stroke();
             }
           } finally {
-            ctx.setLineDash(DASH_EMPTY);
+            safeSetLineDash(ctx, DASH_EMPTY);
             ctx.restore();
           }
         }
@@ -14690,7 +14693,7 @@ export class ExploreScene extends Phaser.Scene {
         const calm = this.reducedMotion || this.reducedStimulus;
         ctx.save();
         try {
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
           if (calm) {
             const outerR = tileSize * 0.44;
             const innerR = tileSize * 0.34;
@@ -14777,8 +14780,11 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
         } finally {
-          ctx.setLineDash(DASH_EMPTY);
-          ctx.restore();
+          try {
+            safeSetLineDash(ctx, DASH_EMPTY);
+          } finally {
+            ctx.restore();
+          }
         }
       }
     }
@@ -14791,7 +14797,7 @@ export class ExploreScene extends Phaser.Scene {
         const calm = this.reducedMotion || this.reducedStimulus;
         ctx.save();
         try {
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
           if (calm) {
             const outerR = tileSize * 0.44;
             const innerR = tileSize * 0.32;
@@ -14808,13 +14814,13 @@ export class ExploreScene extends Phaser.Scene {
             ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
             ctx.stroke();
 
-            ctx.setLineDash(DASH_EMPTY);
+            safeSetLineDash(ctx, DASH_EMPTY);
             ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
             ctx.lineWidth = 3.4;
             ctx.beginPath();
             ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
             ctx.stroke();
-            ctx.setLineDash(DASH_CORRODE_RING);
+            safeSetLineDash(ctx, DASH_CORRODE_RING);
             ctx.strokeStyle = withAlpha(PALETTE.elWater, ringAlpha);
             ctx.lineWidth = 1.4;
             ctx.beginPath();
@@ -14842,13 +14848,13 @@ export class ExploreScene extends Phaser.Scene {
               ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
               ctx.stroke();
 
-              ctx.setLineDash(DASH_EMPTY);
+              safeSetLineDash(ctx, DASH_EMPTY);
               ctx.strokeStyle = withAlpha(PALETTE.inkDeep, Math.min(0.92, alpha * 0.95));
               ctx.lineWidth = 3.6;
               ctx.beginPath();
               ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
               ctx.stroke();
-              ctx.setLineDash(DASH_CORRODE_RING);
+              safeSetLineDash(ctx, DASH_CORRODE_RING);
               ctx.strokeStyle = withAlpha(PALETTE.elWater, alpha * 0.84);
               ctx.lineWidth = 1.6;
               ctx.beginPath();
@@ -14857,8 +14863,11 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
         } finally {
-          ctx.setLineDash(DASH_EMPTY);
-          ctx.restore();
+          try {
+            safeSetLineDash(ctx, DASH_EMPTY);
+          } finally {
+            ctx.restore();
+          }
         }
       }
     }
@@ -14875,7 +14884,7 @@ export class ExploreScene extends Phaser.Scene {
         );
         ctx.save();
         try {
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
           if (this.reducedStimulus) {
             const calmAlpha = 0.62 * (1 - p * 0.55);
             const calmOuterR = tileSize * 0.44;
@@ -14925,8 +14934,11 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
         } finally {
-          ctx.setLineDash(DASH_EMPTY);
-          ctx.restore();
+          try {
+            safeSetLineDash(ctx, DASH_EMPTY);
+          } finally {
+            ctx.restore();
+          }
         }
       }
     }
@@ -14943,7 +14955,7 @@ export class ExploreScene extends Phaser.Scene {
         );
         ctx.save();
         try {
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
           if (this.reducedStimulus) {
             const calmAlpha = 0.6 * (1 - p * 0.55);
             ctx.strokeStyle = withAlpha(PALETTE.jadeBright, calmAlpha);
@@ -14988,7 +15000,7 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
         } finally {
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
           ctx.restore();
         }
       }
@@ -15267,11 +15279,11 @@ export class ExploreScene extends Phaser.Scene {
 
           ctx.strokeStyle = withAlpha(PALETTE.textMuted, ashAlpha);
           ctx.lineWidth = 1.5;
-          ctx.setLineDash(DASH_SANCTUARY_SPENT);
+          safeSetLineDash(ctx, DASH_SANCTUARY_SPENT);
           ctx.beginPath();
           ctx.arc(cx, cy, tileSize * 0.3, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
 
           const pipR = Math.max(2, tileSize * 0.06);
           ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
@@ -15286,7 +15298,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     } finally {
-      ctx.setLineDash(DASH_EMPTY);
+      safeSetLineDash(ctx, DASH_EMPTY);
       ctx.restore();
     }
   }
@@ -15361,7 +15373,7 @@ export class ExploreScene extends Phaser.Scene {
     try {
       ctx.lineCap = 'square';
       ctx.lineJoin = 'miter';
-      ctx.setLineDash(DASH_EMPTY);
+      safeSetLineDash(ctx, DASH_EMPTY);
 
       for (const vault of vaults) {
         if (vault == null || vault.pos == null) {
@@ -15456,11 +15468,11 @@ export class ExploreScene extends Phaser.Scene {
 
           ctx.strokeStyle = withAlpha(PALETTE.textMuted, plinthAlpha);
           ctx.lineWidth = 1.4;
-          ctx.setLineDash(DASH_VAULT_OPENED);
+          safeSetLineDash(ctx, DASH_VAULT_OPENED);
           ctx.beginPath();
           ctx.arc(cx, cy, tileSize * 0.34, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
 
           ctx.fillStyle = PALETTE.inkDeep;
           ctx.fillRect(cx - baseW, cy - baseH * 0.35, baseW * 2, baseH * 1.45);
@@ -15478,7 +15490,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     } finally {
-      ctx.setLineDash(DASH_EMPTY);
+      safeSetLineDash(ctx, DASH_EMPTY);
       ctx.restore();
     }
   }
@@ -15545,7 +15557,7 @@ export class ExploreScene extends Phaser.Scene {
 
     ctx.save();
     try {
-      ctx.setLineDash(DASH_EMPTY);
+      safeSetLineDash(ctx, DASH_EMPTY);
       for (let i = 0; i < trials.length; i += 1) {
         const trial: EliteTrialNode | undefined = trials[i];
         if (trial == null || trial.pos == null) {
@@ -15618,7 +15630,7 @@ export class ExploreScene extends Phaser.Scene {
         ctx.stroke();
       }
     } finally {
-      ctx.setLineDash(DASH_EMPTY);
+      safeSetLineDash(ctx, DASH_EMPTY);
       ctx.restore();
     }
   }
@@ -15648,7 +15660,7 @@ export class ExploreScene extends Phaser.Scene {
 
     ctx.save();
     try {
-      ctx.setLineDash(DASH_EMPTY);
+      safeSetLineDash(ctx, DASH_EMPTY);
 
       for (let i = 0; i < altars.length; i += 1) {
         const altar: AltarNode | undefined = altars[i];
@@ -15744,18 +15756,18 @@ export class ExploreScene extends Phaser.Scene {
 
           ctx.strokeStyle = ALTAR_RING_INK_BACKING;
           ctx.lineWidth = 3.2;
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
           ctx.beginPath();
           ctx.arc(cx, cy, tileSize * 0.31, 0, Math.PI * 2);
           ctx.stroke();
 
           ctx.strokeStyle = vis ? ALTAR_SPENT_RING_VIS : ALTAR_SPENT_RING_EXP;
           ctx.lineWidth = 1.5;
-          ctx.setLineDash(DASH_ALTAR_SPENT);
+          safeSetLineDash(ctx, DASH_ALTAR_SPENT);
           ctx.beginPath();
           ctx.arc(cx, cy, tileSize * 0.31, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
 
           const plinthW = tileSize * 0.16;
           const plinthY = cy + tileSize * 0.11;
@@ -15786,7 +15798,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     } finally {
-      ctx.setLineDash(DASH_EMPTY);
+      safeSetLineDash(ctx, DASH_EMPTY);
       ctx.restore();
     }
   }
@@ -15932,7 +15944,7 @@ export class ExploreScene extends Phaser.Scene {
     try {
       ctx.lineCap = 'square';
       ctx.lineJoin = 'miter';
-      ctx.setLineDash(DASH_EMPTY);
+      safeSetLineDash(ctx, DASH_EMPTY);
 
       for (let i = 0; i < traps.length; i += 1) {
         const trap: TrapNode | null | undefined = traps[i];
@@ -16172,7 +16184,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     } finally {
-      ctx.setLineDash(DASH_EMPTY);
+      safeSetLineDash(ctx, DASH_EMPTY);
       ctx.restore();
     }
   }
@@ -16293,7 +16305,7 @@ export class ExploreScene extends Phaser.Scene {
           const t = (i + 1) / segmentCount;
 
           // Dark-ink solid backing stroke beneath dashed trajectory segment (>= 4.5:1 across 1F–5F & CVD)
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
           ctx.strokeStyle = inkBacking;
           ctx.lineWidth = 4;
           ctx.beginPath();
@@ -16302,7 +16314,7 @@ export class ExploreScene extends Phaser.Scene {
           ctx.stroke();
 
           // Warm amber-ochre dashed trajectory segment
-          ctx.setLineDash(DASH_RETICLE_WIDE);
+          safeSetLineDash(ctx, DASH_RETICLE_WIDE);
           ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.86 + 0.12 * t);
           ctx.lineWidth = 2;
           ctx.beginPath();
@@ -16314,7 +16326,7 @@ export class ExploreScene extends Phaser.Scene {
           const midX = (ax + bx) * 0.5;
           const midY = (ay + by) * 0.5;
           const midR = 2 + 1.1 * t;
-          ctx.setLineDash(DASH_EMPTY);
+          safeSetLineDash(ctx, DASH_EMPTY);
           ctx.fillStyle = inkBacking;
           ctx.beginPath();
           ctx.arc(midX, midY, midR + 1, 0, Math.PI * 2);
@@ -16327,7 +16339,7 @@ export class ExploreScene extends Phaser.Scene {
         }
 
         // Fading footprint rings along historical steps (dark-ink backing + high-contrast amber/ochre)
-        ctx.setLineDash(DASH_EMPTY);
+        safeSetLineDash(ctx, DASH_EMPTY);
         for (let i = 0; i < segmentCount; i += 1) {
           const pt = trail[i];
           if (pt === undefined || !isTileVisible(dungeon, pt)) {
@@ -16363,7 +16375,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     } finally {
-      ctx.setLineDash(DASH_EMPTY);
+      safeSetLineDash(ctx, DASH_EMPTY);
       ctx.restore();
     }
   }
@@ -17189,7 +17201,7 @@ export class ExploreScene extends Phaser.Scene {
     const ry = size * 0.25;
     ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.72 + 0.24 * pulse);
     ctx.lineWidth = 1.6;
-    ctx.setLineDash(DASH_RETICLE_WIDE);
+    safeSetLineDash(ctx, DASH_RETICLE_WIDE);
     ctx.beginPath();
     ctx.moveTo(pos.x, plinthY - ry);
     ctx.lineTo(pos.x + rx, plinthY);
@@ -17197,7 +17209,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.lineTo(pos.x - rx, plinthY);
     ctx.closePath();
     ctx.stroke();
-    ctx.setLineDash(DASH_EMPTY);
+    safeSetLineDash(ctx, DASH_EMPTY);
     ctx.restore();
   }
 
@@ -17269,7 +17281,7 @@ export class ExploreScene extends Phaser.Scene {
     const ry = size * 0.22;
     ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.72 + 0.22 * pulse);
     ctx.lineWidth = 1.5;
-    ctx.setLineDash(DASH_RETICLE_WIDE);
+    safeSetLineDash(ctx, DASH_RETICLE_WIDE);
     ctx.beginPath();
     ctx.moveTo(pos.x, plinthY - ry);
     ctx.lineTo(pos.x + rx, plinthY);
@@ -17277,7 +17289,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.lineTo(pos.x - rx, plinthY);
     ctx.closePath();
     ctx.stroke();
-    ctx.setLineDash(DASH_EMPTY);
+    safeSetLineDash(ctx, DASH_EMPTY);
     ctx.restore();
   }
 
@@ -17305,7 +17317,7 @@ export class ExploreScene extends Phaser.Scene {
     const ry = size * 0.23;
     ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.68 + 0.24 * pulse);
     ctx.lineWidth = 1.5;
-    ctx.setLineDash(DASH_SEAL_SLOW);
+    safeSetLineDash(ctx, DASH_SEAL_SLOW);
     ctx.beginPath();
     ctx.moveTo(pos.x, plinthY - ry);
     ctx.lineTo(pos.x + rx, plinthY);
@@ -17313,7 +17325,7 @@ export class ExploreScene extends Phaser.Scene {
     ctx.lineTo(pos.x - rx, plinthY);
     ctx.closePath();
     ctx.stroke();
-    ctx.setLineDash(DASH_EMPTY);
+    safeSetLineDash(ctx, DASH_EMPTY);
     ctx.restore();
   }
 
