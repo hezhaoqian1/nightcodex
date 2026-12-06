@@ -1182,6 +1182,18 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     }
   };
 
+  // Snapshot target focus before Section 2 boss-charge Tab cycling so Section 4c bench switches
+  // can restore clean `['DigitN']` keys without emitting bogus `'Tab'` or mutating mirror focus.
+  const preBossFocusPrefixLen = prefixKeys.length;
+  const preBossFocusTargetIdx = selectedTargetIndex;
+  const preBossFocusManual = mirror.hasManualTargetSelection;
+  const restorePreBossFocus = (): void => {
+    prefixKeys.length = preBossFocusPrefixLen;
+    mirror.selectedTargetIndex = preBossFocusTargetIdx;
+    mirror.hasManualTargetSelection = preBossFocusManual;
+    selectedTargetIndex = preBossFocusTargetIdx;
+  };
+
   if (activeBossCharge !== null) {
     const bossUid = activeBossCharge.boss.uid;
     const livingAdds = livingIndices.filter((idx) => idx !== activeBossCharge.bossIndex);
@@ -1740,11 +1752,75 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     }
   }
 
+  // Pre-evaluate Section 4c(b) bench boss-charge interrupter BEFORE Section 3 pact check so
+  // confirmed bench interrupters (`remainingTurns >= 2`, e.g. `f5_abyss_fume` P1 Water / P3 Metal)
+  // are never preempted by risky pact attempts, and never emit polluted `['Tab', 'DigitN']` keys.
+  const canSwitchForBossInterrupt =
+    activeBossCharge !== null &&
+    (activeBossCharge.charge.interruptKinds.some((k) => k !== 'clear_adds') ||
+      livingIndices.some((idx) => idx !== activeBossCharge.bossIndex));
+  let plannedBossSwitchIdx = -1;
+  let plannedBossSwitchConfirmed = false;
+  if (
+    !mirror.lastActionWasSwitch &&
+    activeBossCharge !== null &&
+    activeBossCharge.charge.remainingTurns >= 2 &&
+    canSwitchForBossInterrupt &&
+    !activeInterruptsBossCharge
+  ) {
+    const wantsShieldBreak =
+      activeBossCharge.charge.interruptKinds.includes('shield_break') &&
+      activeBossCharge.boss.shield > 0;
+    let bestInterrupterScore = -Infinity;
+    for (let i = 0; i < state.party.members.length; i += 1) {
+      if (i === state.party.activeIndex) continue;
+      const bench = state.party.members[i];
+      if (bench === undefined || bench.hp <= 0) continue;
+      const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
+      if (benchHpRatio < 0.55) continue;
+      const benchCounteredByAnyFoe = livingEnemies.some(
+        (foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage',
+      );
+      const ev = evaluateBenchBossInterrupt(i);
+      if (!ev.valid || ev.survivedHpRatio < 0.45) continue;
+      const benchInterrupts = ev.immediateInterrupt || ev.followInterrupt;
+      // Do not let a non-boss add's WuXing advantage (e.g. earth `seal_edict` vs water `echo_well`
+      // countering fire Phase-2 `f5_warden_brazier`) veto a real-sim-confirmed safe boss interrupt;
+      // keep the veto only for non-interrupting shield-strip switches, and prefer uncountered ties.
+      if (benchCounteredByAnyFoe && !benchInterrupts) {
+        continue;
+      }
+      const shieldStripUpgrade =
+        wantsShieldBreak &&
+        !activeHasBossStripShield &&
+        ev.benchHasStrip &&
+        ev.benchMaxShieldDmg > activeMaxBossShieldDmg;
+      if (!benchInterrupts && !shieldStripUpgrade) {
+        continue;
+      }
+      const candScore =
+        (benchInterrupts ? 1000 : 0) +
+        (ev.immediateInterrupt ? 150 : 0) +
+        (ev.benchHasStrip ? 200 : 0) +
+        ev.benchMaxShieldDmg * 10 +
+        Math.round(benchHpRatio * 100) +
+        (getWuXingMatchup(bench.element, activeBossCharge.boss.element) === 'advantage' ? 80 : 0) -
+        (benchCounteredByAnyFoe ? 80 : 0);
+      if (candScore > bestInterrupterScore) {
+        bestInterrupterScore = candScore;
+        plannedBossSwitchIdx = i;
+        plannedBossSwitchConfirmed = benchInterrupts;
+      }
+    }
+  }
+
   // 3. Pact evaluation (aligned 1:1 with ExploreScene.requestAttemptPact targeting selectedTargetIndex).
-  // Suppress pact whenever active can immediately interrupt a charging boss OR on an imminent ultimate.
+  // Suppress pact whenever active can immediately interrupt a charging boss, a confirmed bench
+  // interrupter is ready for `remainingTurns >= 2`, or on an imminent ultimate (`remainingTurns <= 1`).
   const suppressPactForBossInterrupt =
     activeBossCharge !== null &&
     (activeInterruptsBossCharge ||
+      plannedBossSwitchConfirmed ||
       (activeBossCharge.charge.remainingTurns <= 1 &&
         (activeCanInterruptBossCharge || urgentBossOnEnterSwitchIdx >= 0)));
   const canAttemptPact =
@@ -2005,6 +2081,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   // 4c. Boss charge interrupter switch:
   // (a) On imminent ultimate (`remainingTurns <= 1`), switch in a healthy `on_enter` interrupter if available.
   if (urgentBossOnEnterSwitchIdx >= 0) {
+    restorePreBossFocus();
     mirror.lastActionWasSwitch = true;
     return {
       keys: [...prefixKeys, `Digit${urgentBossOnEnterSwitchIdx + 1}`],
@@ -2013,76 +2090,18 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     };
   }
 
-  // (b) On channeling turn (`remainingTurns >= 2`), generalized across ALL boss `interruptKinds`
-  // (`counter_element`, `min_weakness`, `charge_lock`, `shield_break`, and `clear_adds` when adds exist),
-  // switch in the best healthy uncountered bench interrupter verified via real-sim lookahead.
-  const canSwitchForBossInterrupt =
-    activeBossCharge !== null &&
-    (activeBossCharge.charge.interruptKinds.some((k) => k !== 'clear_adds') ||
-      livingIndices.some((idx) => idx !== activeBossCharge.bossIndex));
-  if (
-    !mirror.lastActionWasSwitch &&
-    activeBossCharge !== null &&
-    activeBossCharge.charge.remainingTurns >= 2 &&
-    canSwitchForBossInterrupt &&
-    !activeInterruptsBossCharge
-  ) {
-    const wantsShieldBreak =
-      activeBossCharge.charge.interruptKinds.includes('shield_break') &&
-      activeBossCharge.boss.shield > 0;
-    let bestInterrupterIdx = -1;
-    let bestInterrupterScore = -Infinity;
-    let bestInterrupterConfirmed = false;
-    for (let i = 0; i < state.party.members.length; i += 1) {
-      if (i === state.party.activeIndex) continue;
-      const bench = state.party.members[i];
-      if (bench === undefined || bench.hp <= 0) continue;
-      const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
-      if (benchHpRatio < 0.55) continue;
-      const benchCounteredByAnyFoe = livingEnemies.some(
-        (foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage',
-      );
-      const ev = evaluateBenchBossInterrupt(i);
-      if (!ev.valid || ev.survivedHpRatio < 0.45) continue;
-      const benchInterrupts = ev.immediateInterrupt || ev.followInterrupt;
-      // Do not let a non-boss add's WuXing advantage (e.g. earth `seal_edict` vs water `echo_well`
-      // countering fire Phase-2 `f5_warden_brazier`) veto a real-sim-confirmed safe boss interrupt;
-      // keep the veto only for non-interrupting shield-strip switches, and prefer uncountered ties.
-      if (benchCounteredByAnyFoe && !benchInterrupts) {
-        continue;
-      }
-      const shieldStripUpgrade =
-        wantsShieldBreak &&
-        !activeHasBossStripShield &&
-        ev.benchHasStrip &&
-        ev.benchMaxShieldDmg > activeMaxBossShieldDmg;
-      if (!benchInterrupts && !shieldStripUpgrade) {
-        continue;
-      }
-      const candScore =
-        (benchInterrupts ? 1000 : 0) +
-        (ev.immediateInterrupt ? 150 : 0) +
-        (ev.benchHasStrip ? 200 : 0) +
-        ev.benchMaxShieldDmg * 10 +
-        Math.round(benchHpRatio * 100) +
-        (getWuXingMatchup(bench.element, activeBossCharge.boss.element) === 'advantage' ? 80 : 0) -
-        (benchCounteredByAnyFoe ? 80 : 0);
-      if (candScore > bestInterrupterScore) {
-        bestInterrupterScore = candScore;
-        bestInterrupterIdx = i;
-        bestInterrupterConfirmed = benchInterrupts;
-      }
-    }
-    if (bestInterrupterIdx >= 0) {
-      mirror.lastActionWasSwitch = true;
-      return {
-        keys: [...prefixKeys, `Digit${bestInterrupterIdx + 1}`],
-        simInput: { type: 'switch_active', memberIndex: bestInterrupterIdx },
-        reason: bestInterrupterConfirmed
-          ? `switch_boss_charge_interrupter_to_slot_${bestInterrupterIdx + 1}`
-          : `switch_boss_shield_breaker_to_slot_${bestInterrupterIdx + 1}`,
-      };
-    }
+  // (b) On channeling turn (`remainingTurns >= 2`), switch in the pre-evaluated bench interrupter /
+  // shield breaker without emitting bogus Section-2 `'Tab'` focus keys.
+  if (plannedBossSwitchIdx >= 0) {
+    restorePreBossFocus();
+    mirror.lastActionWasSwitch = true;
+    return {
+      keys: [...prefixKeys, `Digit${plannedBossSwitchIdx + 1}`],
+      simInput: { type: 'switch_active', memberIndex: plannedBossSwitchIdx },
+      reason: plannedBossSwitchConfirmed
+        ? `switch_boss_charge_interrupter_to_slot_${plannedBossSwitchIdx + 1}`
+        : `switch_boss_shield_breaker_to_slot_${plannedBossSwitchIdx + 1}`,
+    };
   }
 
   // 5. Tactical switch-in of healthy weakness/calm bench ally for early pact setup.

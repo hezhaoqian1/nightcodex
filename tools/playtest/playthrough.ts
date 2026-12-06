@@ -1590,17 +1590,29 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
     }
   };
-  // Only run mid-run layout checks during [SHOTS=ON] visual audit runs so clean 60Hz shots=OFF
-  // perf runs incur ZERO forced synchronous layout reflows while perf telemetry is recording.
+  // Only run mid-run layout checks during [SHOTS=ON] visual audit runs, AND wrap inside
+  // pausePerfRecording/resumePerfRecording so Blink forced synchronous layout reads NEVER
+  // contaminate gameplayFrameDeltas/LongTasks even under SHOTS=ON runs.
   const sampleVisualCheckpointLayout = async (checkpoint: string): Promise<void> => {
     if (options.screenshotsDir === null) {
       return;
     }
+    let paused = false;
     try {
+      await pausePerfRecording(page);
+      paused = true;
       const samples = await readUiLayoutOverflows(page);
       recordUiLayoutOverflows(checkpoint, samples);
     } catch {
       // Ignore layout sampling errors on closed/navigating page
+    } finally {
+      if (paused) {
+        try {
+          await resumePerfRecording(page);
+        } catch {
+          // Ignore resume errors on closed/navigating page
+        }
+      }
     }
   };
   await sampleVisualCheckpointLayout('initial-explore');

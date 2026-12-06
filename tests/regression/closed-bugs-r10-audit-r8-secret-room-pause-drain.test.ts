@@ -4213,6 +4213,93 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       affixEl!.scrollHeight = 30;
       chipEl!.scrollWidth = 54;
       expect(mountedEnv.readUiLayoutOverflows()).toEqual([]);
+
+      // (5) Audit R12 Finding #3: real mountHud + PASSIVE_PROBE_SCRIPT.readDom() + verifyDomMatchesShadow
+      //     on 5th final boss `f5_abyss_fume` with R64 dual-hostility (floorHostility=18) across P1 lock vs P3 unlock!
+      const fumeSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_fume')!;
+      const f5FumeBoss: CreatureInstance = {
+        ...mkUnit('f5_fume_0', 'corrode_fume', 'front', {
+          level: 5,
+          maxHp: 220,
+          hp: 150,
+          weakness: 4,
+          hostility: 10,
+        }),
+        skillIds: [...fumeSpecies.skillIds],
+      };
+      const f5FumeBase: RunState = {
+        ...baseRaw,
+        floor: 5,
+        phase: 'battle',
+        floorHostility: 18,
+        party: {
+          activeIndex: 0,
+          maxSize: 3,
+          members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+        },
+        battle: {
+          encounterId: 'enc_f5_elite_abyss_fume',
+          isBoss: true,
+          turn: 3,
+          enemies: [f5FumeBoss],
+          enemyIntents: [],
+          pactTargetUid: f5FumeBoss.uid,
+          pactFactors: {
+            weakness: 4,
+            sameClanCount: 1,
+            hostility: 28,
+            chanceBp: 5200,
+            breakdown: { baseBp: 3000, weaknessBp: 2500, sameClanBp: 800, hostilityPenaltyBp: -1100 },
+            bondCondition: fumeSpecies.bondCondition ?? null,
+            conditionMet: true,
+          },
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          enemyShieldBroken: true,
+          enemyAdvantageHits: 2,
+          enemyAdvantageHitsByUid: { [f5FumeBoss.uid]: 2 },
+          enemyEnrageStacks: 0,
+          awaitingAction: 'player',
+          skillCooldowns: {},
+          bossState: {
+            archetypeId: 'f5_abyss_fume',
+            bossUid: f5FumeBoss.uid,
+            phase: 1,
+            maxPhases: 3,
+            phaseThresholdsBp: [6500, 3500],
+            turnsSinceCharge: 0,
+            summonCount: 0,
+            charge: null,
+          },
+        },
+      };
+      pactModal.close();
+      hud.update(projectRunStateToViewModel(f5FumeBase, { content: CONTENT_PACK, selectedTargetIndex: 0 }));
+      const domF5P1 = mountedEnv.readDom();
+      expect(domF5P1.conditionPillState).toBe('unmet');
+      expect(
+        verifyDomMatchesShadow(domF5P1, f5FumeBase, {
+          selectedTargetIndex: 0,
+          checkBindingChance: true,
+        }),
+      ).toEqual([]);
+
+      const f5FumeP3: RunState = {
+        ...f5FumeBase,
+        battle: {
+          ...f5FumeBase.battle!,
+          bossState: { ...f5FumeBase.battle!.bossState!, phase: 3 },
+        },
+      };
+      hud.update(projectRunStateToViewModel(f5FumeP3, { content: CONTENT_PACK, selectedTargetIndex: 0 }));
+      const domF5P3 = mountedEnv.readDom();
+      expect(domF5P3.conditionPillState).toBe('met');
+      expect(
+        verifyDomMatchesShadow(domF5P3, f5FumeP3, {
+          selectedTargetIndex: 0,
+          checkBindingChance: true,
+        }),
+      ).toEqual([]);
     } finally {
       pactModal.destroy();
     }
