@@ -3594,8 +3594,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('feed9230');
-    expect(parityDoc).toContain('feed9230');
+    expect(balanceDoc).toContain('a2dfe1a0');
+    expect(parityDoc).toContain('a2dfe1a0');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3672,7 +3672,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['684b82708e4eb98d', '253a4a01b3122e4e', 'feed9230', 'c151c2dc', '26b785902a59ad8a', '80a6237974bb5b3d', '0220e8a776373849'] as const) {
+    for (const hash of ['684b82708e4eb98d', '253a4a01b3122e4e', 'a2dfe1a0', '47aab2ef', 'a0db40fdddba24d7', 'b1c8149164a16eaf', '0fcddb01465b7ccb', '0a337953c2d89bd7'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3751,8 +3751,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('c151c2dc');
-    expect(parityDoc).toContain('c151c2dc');
+    expect(balanceDoc).toContain('47aab2ef');
+    expect(parityDoc).toContain('47aab2ef');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4509,5 +4509,30 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }
     }
     expect(claimErrors, 'All inline > / < numeric claims in docs/CODEX.md §20.1 must hold against src/data/relics.ts').toEqual([]);
+  });
+
+  it('[R56 P1-0/P1-1/P1-2] enforces relic_ash_ladle 0.65x lock and prevents BALANCE.md §11.49 stale watch_clapper & self-contradictory 0-alert claims', () => {
+    const ashLadle = CODEX_DATASET.relics.find((r) => r.id === 'relic_ash_ladle');
+    expect(ashLadle?.benefit.value, '[R56 P1-0] relic_ash_ladle must keep self_hp_cost_mult=0.65 (r15-audit-fixes 血-7% lock)').toBe(0.65);
+
+    const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
+    const sec1149Start = balanceDoc.indexOf('### 11.49 ');
+    expect(sec1149Start).toBeGreaterThan(-1);
+    const sec1149 = balanceDoc.slice(sec1149Start);
+
+    // [R56 P1-1] No sim.ts Balance Flags bullet may claim all 12 Batch 8A-Part1 relics have 0 alerts while listing a Batch 8A-Part1 relic name
+    const batch8aNames = CODEX_DATASET.relics.slice(108, 120).map((r) => r.name);
+    for (const line of sec1149.split(/\r?\n/)) {
+      if (!line.includes('全量 Balance Flags')) continue;
+      if (line.includes('全 12 件 Batch 8A-Part1 新遗物 `0` 告警')) {
+        const leaked = batch8aNames.filter((name) => line.includes(name));
+        expect(leaked, `[R56 P1-1] Bullet claims 0 Batch 8A-Part1 alerts while citing: ${leaked.join(', ')}`).toEqual([]);
+      }
+    }
+
+    // [R56 P1-2] §11.49 item 3 must reconcile relic_watch_clapper's final 666174f orthogonal drawback swap (incoming_damage_mult: 1.09 / copper_gong damage_mult: 0.88)
+    const item3 = sec1149.split(/\r?\n/).find((l) => l.startsWith('3. **`[R54 P0-2]`')) ?? '';
+    expect(item3, '[R56 P1-2] §11.49 item 3 must cite final relic_watch_clapper incoming_damage_mult: 1.09').toContain('incoming_damage_mult');
+    expect(item3, '[R56 P1-2] §11.49 item 3 must cite relic_copper_gong damage_mult: 0.88 swap').toContain('relic_copper_gong');
   });
 });
