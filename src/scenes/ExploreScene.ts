@@ -2508,12 +2508,28 @@ function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBat
   const battleAllies = Array.isArray(battle.allies) ? battle.allies : EMPTY_UNIT_VIEW_ARRAY;
   const battleFoes = Array.isArray(battle.foes) ? battle.foes : EMPTY_UNIT_VIEW_ARRAY;
   const allies: PositionedBattleUnit[] = [];
-  const frontAllyIdx = resolveBattleFrontAllyIndex(battleAllies);
+  let hasNullishAlly = false;
+  for (let i = 0; i < battleAllies.length; i += 1) {
+    if (battleAllies[i] == null) {
+      hasNullishAlly = true;
+      break;
+    }
+  }
+  let frontAllyIdx: number;
+  if (!hasNullishAlly) {
+    frontAllyIdx = resolveBattleFrontAllyIndex(battleAllies);
+  } else {
+    const activeAllyIdx = battleAllies.findIndex((u) => u != null && u.isActive);
+    const firstLivingAllyIdx =
+      activeAllyIdx >= 0 ? activeAllyIdx : battleAllies.findIndex((u) => u != null && u.hp > 0);
+    frontAllyIdx =
+      firstLivingAllyIdx >= 0 ? firstLivingAllyIdx : battleAllies.findIndex((u) => u != null);
+  }
 
   let allyBackIdx = 0;
   for (let i = 0; i < battleAllies.length; i += 1) {
     const unit = battleAllies[i];
-    if (unit === undefined) {
+    if (unit == null) {
       continue;
     }
     if (i === frontAllyIdx) {
@@ -2555,13 +2571,13 @@ function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBat
           ? anyLivingFoeIdx
           : activeFoeIdx >= 0
             ? activeFoeIdx
-            : 0;
+            : battleFoes.findIndex((u) => u != null);
 
   let primaryFoe: UnitView | null = null;
   let foeBackIdx = 0;
   for (let i = 0; i < battleFoes.length; i += 1) {
     const unit = battleFoes[i];
-    if (unit === undefined) {
+    if (unit == null) {
       continue;
     }
     if (i === frontFoeIdx) {
@@ -4761,11 +4777,18 @@ export class ExploreScene extends Phaser.Scene {
       this.tideSurgeBurst = null;
       this.altarBurst = null;
       this.secretRevealBurst = null;
-      this.boundOutroConvergeRemainingSec = Math.min(this.boundOutroConvergeRemainingSec, 0.16);
-      this.battleOutroRemainingSec = Math.min(
-        this.battleOutroRemainingSec,
-        this.battleOutroHideFoePlate ? 0.62 : 0.42,
-      );
+      if (
+        Number.isFinite(this.boundOutroConvergeRemainingSec) &&
+        this.boundOutroConvergeRemainingSec > 0
+      ) {
+        this.boundOutroConvergeRemainingSec = Math.min(this.boundOutroConvergeRemainingSec, 0.16);
+      }
+      if (Number.isFinite(this.battleOutroRemainingSec) && this.battleOutroRemainingSec > 0) {
+        this.battleOutroRemainingSec = Math.min(
+          this.battleOutroRemainingSec,
+          this.battleOutroHideFoePlate ? 0.62 : 0.42,
+        );
+      }
       if (
         this.battleEntrance.isActive() &&
         this.battleEntrance.getSnapshot().mode !== 'reduced'
@@ -4773,10 +4796,15 @@ export class ExploreScene extends Phaser.Scene {
         this.skipBattleEntrance();
       }
     }
-    this.battleTurnCadenceRemainingSec = Math.min(
-      this.battleTurnCadenceRemainingSec,
-      this.getBattleTurnCadenceSec(),
-    );
+    if (
+      Number.isFinite(this.battleTurnCadenceRemainingSec) &&
+      this.battleTurnCadenceRemainingSec > 0
+    ) {
+      this.battleTurnCadenceRemainingSec = Math.min(
+        this.battleTurnCadenceRemainingSec,
+        this.getBattleTurnCadenceSec(),
+      );
+    }
     this.refreshViewModel();
     this.stageDirty = true;
   }
@@ -10060,12 +10088,16 @@ export class ExploreScene extends Phaser.Scene {
           prevState.phase === 'battle' ||
           prevBattleView !== null ||
           this.battleOutroView !== null;
+        const enteredTerminalPhase =
+          prevState.phase !== nextState.phase &&
+          (nextState.phase === 'gameover' || nextState.phase === 'victory');
         this.clearBattleOutroState();
-        if (hadBattleOrOutro) {
-          this.vfx.clear();
+        if (hadBattleOrOutro || enteredTerminalPhase) {
+          this.vfx?.clear?.();
           if (
             hadFlee ||
             input.type === 'flee' ||
+            enteredTerminalPhase ||
             nextState.phase === 'gameover' ||
             nextState.phase === 'victory'
           ) {
