@@ -17,6 +17,7 @@ import {
   stateHash,
   step,
   type BossBattleState,
+  type CreatureInstance,
   type Direction,
   type Point,
   type RelicInstance,
@@ -110,6 +111,7 @@ function descendToFloor(initial: RunState, targetFloor: number): RunState {
     const clearedDungeon = updateFloorVisibility({
       ...current.dungeon,
       playerPos: current.dungeon.stairsPos,
+      stairsUnlocked: true,
       encounters: current.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
     });
     const next = step(
@@ -1002,6 +1004,444 @@ describe('[R71] mon-core quality audit fixes (R71-1, R71-2, R71-3, R71-4, R71-8)
         expect(saveRunState(inBattle, s).ok).toBe(true);
         expect(loadRunSave(s).status).toBe('ok');
       }
+    });
+
+    it('[R71-R2 P1-1] suppresses bogus self-switch active_switched when compacting sparse parties in handleBattleSwitch and round-trips cleanly', () => {
+      const battleRun = enterFirstBattle(71820);
+      const storage = createMemoryStorage();
+      const livingA = battleRun.party.members[0]!;
+      const livingB = battleRun.party.members[1]!;
+      const faintedA: CreatureInstance = { ...livingA, hp: 0 };
+
+      const sparseSelfCases: readonly {
+        readonly label: string;
+        readonly members: readonly CreatureInstance[];
+        readonly activeIndex: number;
+        readonly switchTo: number;
+        readonly expectedLen: number;
+        readonly expectedActive: number;
+      }[] = [
+        {
+          label: '[null, B] active=0 -> switch(1)',
+          members: [null as unknown as CreatureInstance, livingB],
+          activeIndex: 0,
+          switchTo: 1,
+          expectedLen: 1,
+          expectedActive: 0,
+        },
+        {
+          label: '[null, A, B] active=0 -> switch(1)',
+          members: [null as unknown as CreatureInstance, livingA, livingB],
+          activeIndex: 0,
+          switchTo: 1,
+          expectedLen: 2,
+          expectedActive: 0,
+        },
+        {
+          label: '[A, null, B] active=1 -> switch(2)',
+          members: [livingA, null as unknown as CreatureInstance, livingB],
+          activeIndex: 1,
+          switchTo: 2,
+          expectedLen: 2,
+          expectedActive: 1,
+        },
+        {
+          label: '[A, B, null] active=2 -> switch(1)',
+          members: [livingA, livingB, null as unknown as CreatureInstance],
+          activeIndex: 2,
+          switchTo: 1,
+          expectedLen: 2,
+          expectedActive: 1,
+        },
+      ];
+
+      for (const tc of sparseSelfCases) {
+        const staged: RunState = {
+          ...battleRun,
+          party: { ...battleRun.party, members: tc.members, activeIndex: tc.activeIndex },
+        };
+        const after = step(staged, { type: 'switch_active', memberIndex: tc.switchTo }, CONTENT_PACK);
+        expect(after.party.members.length, tc.label).toBe(tc.expectedLen);
+        expect(after.party.activeIndex, tc.label).toBe(tc.expectedActive);
+        const selfSwitch = after.lastEvents.find(
+          (e) => e.type === 'active_switched' && e.fromIndex === e.toIndex,
+        );
+        expect(selfSwitch, tc.label).toBeUndefined();
+        expect(saveRunState(after, storage).ok, `${tc.label} saveRunState`).toBe(true);
+        const loaded = loadRunSave(storage);
+        expect(loaded.status, `${tc.label} loadRunSave`).toBe('ok');
+        if (loaded.status === 'ok') {
+          expect(stateHash(loaded.data.state)).toBe(stateHash(after));
+        }
+      }
+
+      // Positive control: [faintedA, null, livingB] active=0 -> switch(2) emits valid 0 -> 1 and round-trips
+      const positiveStaged: RunState = {
+        ...battleRun,
+        party: {
+          ...battleRun.party,
+          members: [faintedA, null as unknown as CreatureInstance, livingB],
+          activeIndex: 0,
+        },
+      };
+      const afterPos = step(positiveStaged, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
+      expect(afterPos.lastEvents).toContainEqual({
+        type: 'active_switched',
+        fromIndex: 0,
+        toIndex: 1,
+      });
+      expect(saveRunState(afterPos, storage).ok).toBe(true);
+      expect(loadRunSave(storage).status).toBe('ok');
+    });
+
+    it('[R71-R2 P2-1] rejects forged sanctuary_entered & sanctuary_resolved payloads and accepts real entered/kindle/meditate/leave saves', () => {
+      const storage = createMemoryStorage();
+      const base = createRun(71830, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        sanctuaryMode: true,
+      });
+      const floor2 = descendToFloor(base, 2);
+      const sanct = floor2.dungeon.sanctuaries![0]!;
+      const { from, dir } = findAdjacentMove(floor2.dungeon, sanct.pos);
+      const prep = updateFloorVisibility({
+        ...floor2.dungeon,
+        playerPos: from,
+        encounters: floor2.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+      });
+      const entered = step({ ...floor2, dungeon: prep }, { type: 'move', dir }, CONTENT_PACK);
+      const kindled = step(entered, { type: 'choose_sanctuary', choice: 'kindle' }, CONTENT_PACK);
+      const meditated = step(
+        { ...entered, floorHostility: 20 },
+        { type: 'choose_sanctuary', choice: 'meditate' },
+        CONTENT_PACK,
+      );
+      const left = step(entered, { type: 'choose_sanctuary', choice: 'leave' }, CONTENT_PACK);
+
+      // Real saves all load cleanly
+      for (const [label, validState] of [
+        ['real sanctuary_entered', entered],
+        ['real sanctuary_resolved kindle', kindled],
+        ['real sanctuary_resolved meditate', meditated],
+        ['real sanctuary_resolved leave', left],
+      ] as const) {
+        expect(saveRunState(validState, storage).ok, label).toBe(true);
+        const loaded = loadRunSave(storage);
+        expect(loaded.status, label).toBe('ok');
+        if (loaded.status === 'ok') {
+          expect(stateHash(loaded.data.state), label).toBe(stateHash(validState));
+        }
+      }
+
+      const noSanctMode = createRun(71831, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+      });
+
+      const forgedCases: readonly { readonly label: string; readonly state: RunState }[] = [
+        {
+          label: 'sanctuary_entered when sanctuaryMode omitted',
+          state: {
+            ...noSanctMode,
+            lastEvents: [
+              { type: 'sanctuary_entered', sanctuaryId: 's_ghost', pos: noSanctMode.dungeon.playerPos },
+            ],
+          },
+        },
+        {
+          label: 'sanctuary_entered with non-existent sanctuaryId',
+          state: {
+            ...entered,
+            lastEvents: [{ type: 'sanctuary_entered', sanctuaryId: 's_ghost', pos: sanct.pos }],
+          },
+        },
+        {
+          label: 'sanctuary_resolved kindle with hostilityDelta=-999',
+          state: {
+            ...kindled,
+            lastEvents: [
+              {
+                type: 'sanctuary_resolved',
+                sanctuaryId: sanct.id,
+                choice: 'kindle',
+                hostilityDelta: -999,
+              },
+            ],
+          },
+        },
+        {
+          label: 'sanctuary_resolved meditate with hostilityDelta=+50',
+          state: {
+            ...meditated,
+            lastEvents: [
+              {
+                type: 'sanctuary_resolved',
+                sanctuaryId: sanct.id,
+                choice: 'meditate',
+                hostilityDelta: 50,
+              },
+            ],
+          },
+        },
+        {
+          label: 'sanctuary_resolved kindle with matched sanctuary used=false',
+          state: {
+            ...kindled,
+            dungeon: {
+              ...kindled.dungeon,
+              sanctuaries: kindled.dungeon.sanctuaries!.map((s) =>
+                s.id === sanct.id ? { ...s, used: false } : s,
+              ),
+            },
+          },
+        },
+        {
+          label: 'sanctuary_resolved meditate with matched sanctuary used=false',
+          state: {
+            ...meditated,
+            dungeon: {
+              ...meditated.dungeon,
+              sanctuaries: meditated.dungeon.sanctuaries!.map((s) =>
+                s.id === sanct.id ? { ...s, used: false } : s,
+              ),
+            },
+          },
+        },
+        {
+          label: 'sanctuary_resolved leave with matched sanctuary used=true',
+          state: {
+            ...left,
+            dungeon: {
+              ...left.dungeon,
+              sanctuaries: left.dungeon.sanctuaries!.map((s) =>
+                s.id === sanct.id ? { ...s, used: true } : s,
+              ),
+            },
+          },
+        },
+      ];
+
+      for (const tc of forgedCases) {
+        expect(writeSignedSave(storage, tc.state), tc.label).toEqual({
+          status: 'corrupted',
+          reason: 'invalid_run_fields',
+        });
+      }
+    });
+
+    it('[R71-R2 P2-2] rejects floor_descended floor=1 and mismatched isBossFloor while accepting real F2 non-boss & F3 boss descends', () => {
+      const storage = createMemoryStorage();
+      const base = createRun(71840, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+      });
+      const floor2 = descendToFloor(base, 2);
+      const floor3 = descendToFloor(floor2, 3);
+      expect(floor2.dungeon.isBossFloor).toBe(false);
+      expect(floor3.dungeon.isBossFloor).toBe(true);
+
+      // Positive controls: real F2 non-boss & F3 boss descends round-trip cleanly
+      expect(saveRunState(floor2, storage).ok).toBe(true);
+      expect(loadRunSave(storage).status).toBe('ok');
+      expect(saveRunState(floor3, storage).ok).toBe(true);
+      expect(loadRunSave(storage).status).toBe('ok');
+
+      const forgedCases: readonly { readonly label: string; readonly state: RunState }[] = [
+        {
+          label: 'floor_descended with floor=1 on Floor 1',
+          state: {
+            ...base,
+            lastEvents: [{ type: 'floor_descended', floor: 1, isBossFloor: false }],
+          },
+        },
+        {
+          label: 'floor_descended with isBossFloor=true on non-boss Floor 2',
+          state: {
+            ...floor2,
+            lastEvents: [{ type: 'floor_descended', floor: 2, isBossFloor: true }],
+          },
+        },
+        {
+          label: 'floor_descended with isBossFloor=false on boss Floor 3',
+          state: {
+            ...floor3,
+            lastEvents: [{ type: 'floor_descended', floor: 3, isBossFloor: false }],
+          },
+        },
+      ];
+
+      for (const tc of forgedCases) {
+        expect(writeSignedSave(storage, tc.state), tc.label).toEqual({
+          status: 'corrupted',
+          reason: 'invalid_run_fields',
+        });
+      }
+    });
+
+    it('[R71-R2 Bonus] covers empty sparse relics, save round-trip on cleaned altar relics, patrolLanterns:null, corrodeTide period:0, and attachBattleRewardForVictory non-array eliteTrials', () => {
+      const storage = createMemoryStorage();
+
+      // 1. Empty sparse new Array(2) in altar, boss, and elite trial rewards + save round-trip on cleaned altar state
+      const altarBase = createRun(71850, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        altarMode: true,
+      });
+      const floor2Altar = descendToFloor(altarBase, 2);
+      const realAltar = floor2Altar.dungeon.altars?.[0];
+      const chargePos = realAltar ? realAltar.pos : floor2Altar.dungeon.playerPos;
+      const emptySparseAltarState: RunState = {
+        ...floor2Altar,
+        relics: new Array<RelicInstance>(2),
+        pendingAltarId: 'altar_sparse_empty',
+        dungeon: updateFloorVisibility({
+          ...floor2Altar.dungeon,
+          playerPos: chargePos,
+          altars: [
+            {
+              id: 'altar_sparse_empty',
+              kind: 'charge_pact',
+              pos: chargePos,
+              hpCostPct: 20,
+              used: false,
+            },
+          ],
+          encounters: floor2Altar.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+        }),
+      };
+      const afterSparseAltar = step(
+        emptySparseAltarState,
+        { type: 'choose_altar', choice: 'offer' },
+        CONTENT_PACK,
+      );
+      assertDenseNonNullRelics(afterSparseAltar.relics);
+      expect(afterSparseAltar.relics.length).toBe(1);
+      expect(saveRunState(afterSparseAltar, storage).ok).toBe(true);
+      expect(loadRunSave(storage).status).toBe('ok');
+
+      const bossRes = resolveBossVictoryRewards({
+        bossState: {
+          bossUid: 'boss_sparse',
+          archetypeId: 'f3_kiln',
+          phase: 2,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: null,
+        },
+        party: altarBase.party,
+        relics: new Array<RelicInstance>(2),
+        rngState: altarBase.rngState,
+        floor: 1,
+        maxFloors: 5,
+        floorHostility: 10,
+        bossPacted: false,
+        standardHealAmount: 0,
+        events: [],
+        content: CONTENT_PACK,
+        dungeon: altarBase.dungeon,
+        floorThemeMode: false,
+      });
+      assertDenseNonNullRelics(bossRes.relics);
+      expect(bossRes.relics.length).toBe(1);
+
+      const trialRes = resolveEliteTrialVictoryRewards({
+        battle: {
+          eliteTrialId: 'trial_sparse',
+          eliteTrialKind: 'iron_gauntlet',
+          eliteTrialRewardKind: 'rare_relic',
+        },
+        seed: altarBase.seed,
+        floor: 2,
+        floorHostility: 10,
+        dungeon: altarBase.dungeon,
+        party: altarBase.party,
+        relics: new Array<RelicInstance>(2),
+        events: [],
+        content: CONTENT_PACK,
+        floorThemeMode: false,
+      });
+      assertDenseNonNullRelics(trialRes.relics);
+      expect(trialRes.relics.length).toBe(1);
+
+      // 2. patrolLanterns: null & corrodeTide period: 0 in advanceFloorThemeStep
+      const themeBase = createRun(71851, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        floorThemeMode: true,
+      });
+      const floor4Theme = descendToFloor(themeBase, 4);
+      const expectedTiles = floor4Theme.dungeon.width * floor4Theme.dungeon.height;
+      const afterNullLanterns = step(
+        {
+          ...themeBase,
+          floorTheme: {
+            ruleId: 'patrol_lantern',
+            turn: 1,
+            patrolLanterns: null as unknown as NonNullable<
+              RunState['floorTheme']
+            >['patrolLanterns'],
+          },
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(Array.isArray(afterNullLanterns.floorTheme?.patrolLanterns)).toBe(true);
+      expect(() => stateHash(afterNullLanterns)).not.toThrow();
+
+      const afterZeroPeriod = step(
+        {
+          ...floor4Theme,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn: 1,
+            corrodeTide: {
+              period: 0,
+              turn: 1,
+              phase: 'calm',
+              floodedMask: new Array<boolean>(expectedTiles).fill(false),
+            },
+          },
+        },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect((afterZeroPeriod.floorTheme?.corrodeTide?.period ?? 0) > 1).toBe(true);
+      expect(() => stateHash(afterZeroPeriod)).not.toThrow();
+
+      // 3. attachBattleRewardForVictory / maybeAttachBattleReward with non-array dungeon.eliteTrials
+      const trialBattle = enterFirstBattle(71852);
+      const oneShotEnemy = { ...trialBattle.battle!.enemies[0]!, hp: 1, shield: 0, def: 0 };
+      const winningTrialState: RunState = {
+        ...trialBattle,
+        eliteTrialMode: true,
+        battleRewardMode: true,
+        dungeon: {
+          ...trialBattle.dungeon,
+          eliteTrials: { broken: true } as unknown as RunState['dungeon']['eliteTrials'],
+        },
+        battle: {
+          ...trialBattle.battle!,
+          encounterId: 'trial_broken_list',
+          eliteTrialId: 'trial_broken_list',
+          eliteTrialKind: 'iron_gauntlet',
+          eliteTrialRewardKind: 'rare_relic',
+          enemies: [oneShotEnemy],
+        },
+      };
+      const afterTrialWin = step(
+        winningTrialState,
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(afterTrialWin.phase).toBe('explore');
+      expect(() => stateHash(afterTrialWin)).not.toThrow();
     });
   });
 });

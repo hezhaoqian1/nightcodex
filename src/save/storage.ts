@@ -7509,20 +7509,54 @@ function isValidRunStateShape(
         }
       }
     }
-    if (evType === 'floor_descended' && ev['floor'] !== value['floor']) {
+    if (
+      evType === 'floor_descended' &&
+      (ev['floor'] !== value['floor'] || ev['isBossFloor'] !== dungeon['isBossFloor'])
+    ) {
       return false;
     }
-    if (evType === 'sanctuary_resolved') {
+    if (evType === 'sanctuary_entered' || evType === 'sanctuary_resolved') {
       if (sanctuaryMode !== true) {
         return false;
       }
       const evSanctuaryId = ev['sanctuaryId'];
-      if (
-        validSanctuaries === undefined ||
-        typeof evSanctuaryId !== 'string' ||
-        !validSanctuaries.some((s) => s.id === evSanctuaryId)
-      ) {
+      const matchedSanctuary =
+        validSanctuaries !== undefined && typeof evSanctuaryId === 'string'
+          ? validSanctuaries.find((s) => s.id === evSanctuaryId)
+          : undefined;
+      if (matchedSanctuary === undefined) {
         return false;
+      }
+      if (evType === 'sanctuary_entered') {
+        if (
+          phase !== 'explore' ||
+          matchedSanctuary.used ||
+          pendingSanctuaryId !== matchedSanctuary.id ||
+          !isPointInBounds(ev['pos'], width, height) ||
+          (ev['pos'] as { readonly x: number; readonly y: number }).x !== matchedSanctuary.pos.x ||
+          (ev['pos'] as { readonly x: number; readonly y: number }).y !== matchedSanctuary.pos.y ||
+          playerPos.x !== matchedSanctuary.pos.x ||
+          playerPos.y !== matchedSanctuary.pos.y
+        ) {
+          return false;
+        }
+      } else {
+        if (
+          phase !== 'explore' ||
+          pendingSanctuaryId !== undefined ||
+          playerPos.x !== matchedSanctuary.pos.x ||
+          playerPos.y !== matchedSanctuary.pos.y
+        ) {
+          return false;
+        }
+        const evChoice = ev['choice'];
+        if (evChoice === 'leave') {
+          if (matchedSanctuary.used) {
+            return false;
+          }
+        } else if (!matchedSanctuary.used) {
+          return false;
+        }
       }
     }
     if (evType === 'vault_entered' || evType === 'vault_resolved') {
@@ -8080,16 +8114,25 @@ function isValidSimEvent(
       return isValidNonEmptyId(value['shrineId']) && isValidPoint(value['pos']);
     case 'sanctuary_entered':
       return isValidNonEmptyId(value['sanctuaryId']) && isValidPoint(value['pos']);
-    case 'sanctuary_resolved':
-      return (
-        isValidNonEmptyId(value['sanctuaryId']) &&
-        typeof value['choice'] === 'string' &&
-        VALID_SANCTUARY_CHOICES.has(value['choice']) &&
-        isSafeInt(value['hostilityDelta']) &&
-        value['hostilityDelta'] >= -MAX_BOUNDED_RUN_INT &&
-        value['hostilityDelta'] <= MAX_BOUNDED_RUN_INT &&
-        (value['choice'] !== 'leave' || value['hostilityDelta'] === 0)
-      );
+    case 'sanctuary_resolved': {
+      const choice = value['choice'];
+      const hostilityDelta = value['hostilityDelta'];
+      if (
+        !isValidNonEmptyId(value['sanctuaryId']) ||
+        typeof choice !== 'string' ||
+        !VALID_SANCTUARY_CHOICES.has(choice) ||
+        !isSafeInt(hostilityDelta)
+      ) {
+        return false;
+      }
+      if (choice === 'leave') {
+        return hostilityDelta === 0;
+      }
+      if (choice === 'kindle') {
+        return hostilityDelta === 10;
+      }
+      return hostilityDelta >= -15 && hostilityDelta <= 0;
+    }
     case 'vault_entered':
       return (
         isValidNonEmptyId(value['vaultId']) &&
@@ -8430,7 +8473,11 @@ function isValidSimEvent(
     case 'interacted':
       return isPositiveSafeInt(value['floor']) && isValidPoint(value['pos']);
     case 'floor_descended':
-      return isPositiveSafeInt(value['floor']) && typeof value['isBossFloor'] === 'boolean';
+      return (
+        isPositiveSafeInt(value['floor']) &&
+        value['floor'] >= 2 &&
+        typeof value['isBossFloor'] === 'boolean'
+      );
     case 'boss_appeared':
       return (
         isValidNonEmptyId(value['encounterId']) &&
