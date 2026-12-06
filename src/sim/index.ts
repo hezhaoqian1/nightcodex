@@ -3778,28 +3778,27 @@ function pickWeightedSpeciesId(
   const sortedEntries = [...entries].sort((a, b) =>
     compareCodeUnits(encounterEntryCanonicalKey(a), encounterEntryCanonicalKey(b)),
   );
-  const weighted: FloorEncounterEntry[] = [];
+  const weighted: string[] = [];
   for (const entry of sortedEntries) {
     const speciesId = entry.speciesId.trim();
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
+    const resolved = resolveSpeciesId !== undefined ? resolveSpeciesId(entry).trim() : '';
+    const effectiveId = resolved.length > 0 ? resolved : speciesId;
     const weight = Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(entry.weight)));
     for (let w = 0; w < weight; w += 1) {
-      weighted.push(entry);
+      weighted.push(effectiveId);
     }
   }
   const first = weighted[0];
   if (first === undefined) {
     return undefined;
   }
-  const firstSpeciesId = first.speciesId.trim();
-  const chosen =
-    cursor === undefined || weighted.every((item) => item.speciesId.trim() === firstSpeciesId)
-      ? first
-      : (weighted[cursor.nextInt(0, weighted.length - 1)] ?? first);
-  const resolved = resolveSpeciesId !== undefined ? resolveSpeciesId(chosen).trim() : '';
-  return resolved.length > 0 ? resolved : chosen.speciesId.trim();
+  if (cursor === undefined || weighted.every((id) => id === first)) {
+    return first;
+  }
+  return weighted[cursor.nextInt(0, weighted.length - 1)] ?? first;
 }
 
 function resolveEffectiveEncounterFloor(
@@ -7006,8 +7005,8 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             lastEvents: [
               {
                 type: 'battle_reward_skipped',
-                encounterId: offer.encounterId,
-                source: offer.source,
+                encounterId: typeof offer.encounterId === 'string' ? offer.encounterId : '',
+                source: offer.source === 'boss' ? 'boss' : 'elite',
               },
             ],
           };
@@ -7016,6 +7015,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           typeof idx !== 'number' ||
           !Number.isInteger(idx) ||
           idx < 0 ||
+          !Array.isArray(offer.relicIds) ||
           idx >= offer.relicIds.length
         ) {
           return withIgnored(state, nextTick, input, 'invalid_reward_option');
@@ -7037,8 +7037,8 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             { type: 'reward_chosen', optionIndex: normalizedIdx },
             {
               type: 'battle_reward_claimed',
-              encounterId: offer.encounterId,
-              source: offer.source,
+              encounterId: typeof offer.encounterId === 'string' ? offer.encounterId : '',
+              source: offer.source === 'boss' ? 'boss' : 'elite',
               relicId: chosenId,
             },
           ],
@@ -7061,6 +7061,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           typeof idx !== 'number' ||
           !Number.isInteger(idx) ||
           idx < 0 ||
+          !Array.isArray(offer.relicIds) ||
           idx >= offer.relicIds.length
         ) {
           return withIgnored(state, nextTick, input, 'invalid_shrine_offer_index');
@@ -7082,7 +7083,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             { type: 'reward_chosen', optionIndex: normalizedIdx },
             {
               type: 'shrine_claimed',
-              shrineId: offer.shrineId,
+              shrineId: typeof offer.shrineId === 'string' ? offer.shrineId : '',
               pos: acquired.dungeon.playerPos,
             },
           ],
