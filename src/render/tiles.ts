@@ -2977,11 +2977,14 @@ function drawLanternLightPool(
   if (!Number.isFinite(radius) || !Number.isFinite(peakAlpha) || radius <= 0 || peakAlpha <= 0) {
     return;
   }
+  const baseAlpha =
+    typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
+  const clampedPeakAlpha = Math.min(1, peakAlpha);
   const sprite = typeof ctx.drawImage === 'function' ? getLanternGlowSprite() : null;
   if (sprite !== null) {
     ctx.save();
     try {
-      ctx.globalAlpha *= peakAlpha;
+      ctx.globalAlpha = baseAlpha * clampedPeakAlpha;
       ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
     } finally {
       ctx.restore();
@@ -2989,14 +2992,20 @@ function drawLanternLightPool(
     return;
   }
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-  grad.addColorStop(0, withAlpha(PALETTE.amberBright, peakAlpha));
-  grad.addColorStop(0.28, withAlpha(PALETTE.amberPrimary, peakAlpha * 0.68));
-  grad.addColorStop(0.62, withAlpha(PALETTE.amberMuted, peakAlpha * 0.28));
+  grad.addColorStop(0, withAlpha(PALETTE.amberBright, 1));
+  grad.addColorStop(0.28, withAlpha(PALETTE.amberPrimary, 0.68));
+  grad.addColorStop(0.62, withAlpha(PALETTE.amberMuted, 0.28));
   grad.addColorStop(1, withAlpha(PALETTE.amberMuted, 0));
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.save();
+  try {
+    ctx.globalAlpha = baseAlpha * clampedPeakAlpha;
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.fill();
+  } finally {
+    ctx.restore();
+  }
 }
 
 function fillViewportVignetteGradient(
