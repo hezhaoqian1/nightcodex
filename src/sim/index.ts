@@ -1157,13 +1157,17 @@ function canonicalizeBossEncounterNodeSpecies(
   return changed ? { ...dungeon, encounters: nextEncounters } : dungeon;
 }
 
+function isValidBattleObject(battle: unknown): battle is NonNullable<RunState['battle']> {
+  return battle !== null && typeof battle === 'object' && !Array.isArray(battle);
+}
+
 function canonicalizeResolvedBossEncounter(
   prevState: RunState,
   nextState: RunState,
 ): RunState {
   if (
     prevState.phase !== 'battle' ||
-    prevState.battle == null ||
+    !isValidBattleObject(prevState.battle) ||
     !prevState.battle.isBoss ||
     prevState.battle.bossState == null ||
     typeof prevState.battle.bossState !== 'object' ||
@@ -1207,7 +1211,7 @@ function maybeAttachBattleReward(
   if (
     prevState.battleRewardMode !== true ||
     prevState.phase !== 'battle' ||
-    prevState.battle === null ||
+    !isValidBattleObject(prevState.battle) ||
     canonicalNext.phase !== 'explore' ||
     canonicalNext.battle !== null ||
     canonicalNext.stats.battlesWon <= prevState.stats.battlesWon
@@ -1881,14 +1885,15 @@ function claimSecretRoom(
     );
   }
 
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const events: SimEvent[] = [...priorEvents];
   let nextParty = state.party;
-  let nextRelics = state.relics;
+  let nextRelics: readonly RelicInstance[] = safeRelics;
   let nextHostility = state.floorHostility;
   const claimPos: Point = { x: secretRoom.pos.x, y: secretRoom.pos.y };
 
   if (secretRoom.kind === 'relic_cache') {
-    const candidates = collectSecretRoomRelicCandidates(state.relics, 'relic_cache', content);
+    const candidates = collectSecretRoomRelicCandidates(safeRelics, 'relic_cache', content);
     const drawHash = hashEncounterSelectionUint32(
       state.seed,
       state.floor,
@@ -1898,7 +1903,7 @@ function claimSecretRoom(
     const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
     if (chosenId !== undefined) {
       nextRelics = [
-        ...(state.relics.some((r) => r == null) ? state.relics.filter((r) => r != null) : state.relics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -1957,7 +1962,7 @@ function claimSecretRoom(
     nextHostility = Math.max(0, state.floorHostility - SECRET_ROOM_LORE_HOSTILITY_RELIEF);
     const rawDelta = nextHostility - state.floorHostility;
     const hostilityDelta = rawDelta === 0 ? 0 : rawDelta;
-    const candidates = collectSecretRoomRelicCandidates(state.relics, 'lore_vault', content);
+    const candidates = collectSecretRoomRelicCandidates(safeRelics, 'lore_vault', content);
     const drawHash = hashEncounterSelectionUint32(
       state.seed,
       state.floor,
@@ -1967,7 +1972,7 @@ function claimSecretRoom(
     const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
     if (chosenId !== undefined) {
       nextRelics = [
-        ...(state.relics.some((r) => r == null) ? state.relics.filter((r) => r != null) : state.relics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -2153,13 +2158,14 @@ function handleChooseVault(
     };
   }
 
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const events: SimEvent[] = [];
   const openedDungeon = markVaultOpened(state.dungeon, vaultId);
-  const candidates = collectVaultRelicCandidates(state.relics, choice, content);
+  const candidates = collectVaultRelicCandidates(safeRelics, choice, content);
 
   let nextRngState = state.rngState;
   let nextParty = state.party;
-  let nextRelics = state.relics;
+  let nextRelics: readonly RelicInstance[] = safeRelics;
   let awardedRelicId: string | undefined;
   let fallbackHealed: number | undefined;
 
@@ -2170,7 +2176,7 @@ function handleChooseVault(
     if (chosenId !== undefined) {
       awardedRelicId = chosenId;
       nextRelics = [
-        ...(state.relics.some((r) => r == null) ? state.relics.filter((r) => r != null) : state.relics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -3328,10 +3334,11 @@ function applyShrineBlessing(
   readonly relics: readonly RelicInstance[];
   readonly rngState: RngState;
 } {
+  const safeRelics = Array.isArray(relics) ? relics : [];
   let nextParty = healPartyAtShrine(party, events);
-  const available = collectAvailableShrineRelicIds(relics, content);
+  const available = collectAvailableShrineRelicIds(safeRelics, content);
 
-  let nextRelics = relics;
+  let nextRelics: readonly RelicInstance[] = safeRelics;
   let nextRngState = rngState;
   if (available.length > 0) {
     const draw = nextUint32(rngState);
@@ -3339,7 +3346,7 @@ function applyShrineBlessing(
     const chosenId = available[draw.value % available.length];
     if (chosenId !== undefined) {
       nextRelics = [
-        ...(relics.some((r) => r == null) ? relics.filter((r) => r != null) : relics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -6058,7 +6065,7 @@ function sanitizeStepOutput(state: RunState): RunState {
       },
     };
   }
-  if (next.battle != null && hasMalformedPartyMember(next.battle.enemies)) {
+  if (isValidBattleObject(next.battle) && hasMalformedPartyMember(next.battle.enemies)) {
     next = sanitizeBattleEnemiesState(next).state;
   }
   return next;
@@ -6844,12 +6851,12 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       if (state.phase === 'explore' && hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
       }
-      if (state.phase === 'battle' && state.battle === null) {
+      if (state.phase === 'battle' && !isValidBattleObject(state.battle)) {
         return withIgnored(state, nextTick, input, 'not_in_battle_phase');
       }
       if (
         state.phase === 'battle' &&
-        state.battle !== null &&
+        isValidBattleObject(state.battle) &&
         !hasLivingPartyMember(state.party)
       ) {
         return handleBattleSwitch(state, input.memberIndex, nextTick, content);
@@ -6868,7 +6875,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       if (target == null || !Number.isFinite(target.hp) || target.hp <= 0) {
         return withIgnored(state, nextTick, input, 'member_fainted');
       }
-      if (state.phase === 'battle' && state.battle !== null) {
+      if (state.phase === 'battle' && isValidBattleObject(state.battle)) {
         const next = handleBattleSwitch(state, idx, nextTick, content);
         return maybeAttachBattleReward(state, next, content);
       }
@@ -6893,7 +6900,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
     }
 
     case 'flee': {
-      if (state.phase !== 'battle' || state.battle === null) {
+      if (state.phase !== 'battle' || !isValidBattleObject(state.battle)) {
         return withIgnored(state, nextTick, input, 'not_in_battle_phase');
       }
       if (!hasLivingPartyMember(state.party)) {
