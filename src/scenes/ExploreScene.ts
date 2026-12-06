@@ -4280,6 +4280,11 @@ export class ExploreScene extends Phaser.Scene {
       this.tideSurgeBurst = null;
       this.altarBurst = null;
       this.secretRevealBurst = null;
+      this.boundOutroConvergeRemainingSec = Math.min(this.boundOutroConvergeRemainingSec, 0.16);
+      this.battleOutroRemainingSec = Math.min(
+        this.battleOutroRemainingSec,
+        this.battleOutroHideFoePlate ? 0.62 : 0.42,
+      );
       if (
         this.battleEntrance.isActive() &&
         this.battleEntrance.getSnapshot().mode !== 'reduced'
@@ -9346,6 +9351,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (prevState.phase !== 'battle' && nextState.phase === 'battle') {
       this.vfx.clear();
+      this.audio?.stopAllSfx?.();
       this.clearPendingBossCeremonies();
     }
 
@@ -9561,8 +9567,13 @@ export class ExploreScene extends Phaser.Scene {
         this.clearBattleOutroState();
         if (hadBattleOrOutro) {
           this.vfx.clear();
-          if (hadFlee || input.type === 'flee') {
-            this.audio.stopAllSfx?.();
+          if (
+            hadFlee ||
+            input.type === 'flee' ||
+            nextState.phase === 'gameover' ||
+            nextState.phase === 'victory'
+          ) {
+            this.audio?.stopAllSfx?.();
           }
         }
       }

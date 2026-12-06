@@ -1524,6 +1524,7 @@ export class BattleVfxDirector {
   private readonly unitMotions: UnitMotion[] = [];
   private readonly hitFlashes: UnitHitFlash[] = [];
   private readonly pendingExternalFlashClocksMs: number[] = [];
+  private readonly pendingDroppedFlashClocksMs: number[] = [];
 
   private hasRelicSynergyHudBounds = false;
   private relicSynergyHudMinX = 0;
@@ -1545,6 +1546,7 @@ export class BattleVfxDirector {
   private static readonly MAX_PENDING_HITSTOPS = 16;
   private static readonly MAX_PENDING_BIND_CLEARS = 8;
   private static readonly MAX_HIT_FLASHES = 16;
+  private static readonly MAX_PENDING_DROPPED_FLASH_CLOCKS = 16;
   private static readonly MAX_UNIT_MOTIONS = 32;
 
   private readonly calloutCacheX = new Float32Array(BattleVfxDirector.MAX_CALLOUTS);
@@ -1661,6 +1663,27 @@ export class BattleVfxDirector {
       this.recordFlashClock(this.lastShownImpactFlashByTargetMs, targetId, clockMs);
     }
     this.recordGlobalFlashClock(clockMs);
+  }
+
+  private recordPendingDroppedFlashClock(clockMs: number): void {
+    if (this.reducedMotion || !Number.isFinite(clockMs)) {
+      return;
+    }
+    if (clockMs <= this.elapsedClockMs + TIME_EPSILON_MS) {
+      this.recordImpactFlashClock(null, clockMs);
+      return;
+    }
+    for (let i = 0; i < this.pendingDroppedFlashClocksMs.length; i++) {
+      if (Math.abs(this.pendingDroppedFlashClocksMs[i]! - clockMs) <= TIME_EPSILON_MS) {
+        return;
+      }
+    }
+    if (
+      this.pendingDroppedFlashClocksMs.length >= BattleVfxDirector.MAX_PENDING_DROPPED_FLASH_CLOCKS
+    ) {
+      this.pendingDroppedFlashClocksMs.shift();
+    }
+    this.pendingDroppedFlashClocksMs.push(clockMs);
   }
 
   private isAllowedByGlobalFlashClock(effectiveClockMs: number): boolean {
@@ -1798,6 +1821,12 @@ export class BattleVfxDirector {
         return false;
       }
     }
+    for (let j = 0; j < this.pendingDroppedFlashClocksMs.length; j++) {
+      const dropClock = this.pendingDroppedFlashClocksMs[j]!;
+      if (Math.abs(effectiveClockMs - dropClock) < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -1861,6 +1890,13 @@ export class BattleVfxDirector {
     for (let j = 0; j < this.pendingExternalFlashClocksMs.length; j++) {
       const extClock = this.pendingExternalFlashClocksMs[j]!;
       const diffMs = Math.abs(effectiveClockMs - extClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
+    for (let j = 0; j < this.pendingDroppedFlashClocksMs.length; j++) {
+      const dropClock = this.pendingDroppedFlashClocksMs[j]!;
+      const diffMs = Math.abs(effectiveClockMs - dropClock);
       if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
         return false;
       }
@@ -2464,9 +2500,25 @@ export class BattleVfxDirector {
         }
       }
       if (evictIdx < 0 || lowestPriority > incomingPriority) {
+        if (effect.kind === 'impact_flash' && effect.suppressCoreFlare !== true) {
+          if (effect.ageMs >= 0) {
+            this.recordImpactFlashClock(effect.targetId, this.elapsedClockMs);
+          } else {
+            this.recordPendingDroppedFlashClock(this.elapsedClockMs - effect.ageMs);
+          }
+        }
         return;
       }
+      const evicted = this.stageEffects[evictIdx];
       this.stageEffects.splice(evictIdx, 1);
+      if (
+        evicted !== undefined &&
+        evicted.kind === 'impact_flash' &&
+        evicted.ageMs < 0 &&
+        evicted.suppressCoreFlare !== true
+      ) {
+        this.recordPendingDroppedFlashClock(this.elapsedClockMs - evicted.ageMs);
+      }
     }
 
     this.stageEffects.push(effect);
@@ -2518,6 +2570,7 @@ export class BattleVfxDirector {
       }
       this.stageEffects.length = stageWrite;
       this.pendingExternalFlashClocksMs.length = 0;
+      this.pendingDroppedFlashClocksMs.length = 0;
       // Drop queued future shakes immediately while keeping already-started shakes
       // non-destructively muted until the next reduced-motion frame tick (preserving
       // same-frame setReducedMotion(true)->setReducedMotion(false) toggle parity).
@@ -2551,6 +2604,7 @@ export class BattleVfxDirector {
       // pending unleash flash under setReducedStimulus(true)) so unrendered flashes
       // never commit into the <3Hz global flash clock later.
       this.pendingExternalFlashClocksMs.length = 0;
+      this.pendingDroppedFlashClocksMs.length = 0;
       for (let i = 0; i < this.stageEffects.length; i++) {
         const fx = this.stageEffects[i];
         if (fx !== undefined) {
@@ -2667,6 +2721,13 @@ export class BattleVfxDirector {
         return true;
       }
     }
+    for (let j = 0; j < this.pendingDroppedFlashClocksMs.length; j++) {
+      const dropClock = this.pendingDroppedFlashClocksMs[j]!;
+      const diffMs = Math.abs(effectiveClockMs - dropClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -2723,6 +2784,20 @@ export class BattleVfxDirector {
       stageWrite += 1;
     }
     this.stageEffects.length = stageWrite;
+
+    if (this.pendingDroppedFlashClocksMs.length > 0) {
+      let dropWrite = 0;
+      for (let i = 0; i < this.pendingDroppedFlashClocksMs.length; i++) {
+        const dropClock = this.pendingDroppedFlashClocksMs[i]!;
+        const diffMs = Math.abs(dropClock - flashClockMs);
+        if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+          continue;
+        }
+        this.pendingDroppedFlashClocksMs[dropWrite] = dropClock;
+        dropWrite += 1;
+      }
+      this.pendingDroppedFlashClocksMs.length = dropWrite;
+    }
 
     let flashWrite = 0;
     for (let i = 0; i < this.hitFlashes.length; i++) {
@@ -2977,6 +3052,23 @@ export class BattleVfxDirector {
         this.pendingExternalFlashClocksMs.length = extWrite;
       }
     }
+    if (this.pendingDroppedFlashClocksMs.length > 0) {
+      if (this.reducedMotion) {
+        this.pendingDroppedFlashClocksMs.length = 0;
+      } else {
+        let dropWrite = 0;
+        for (let i = 0; i < this.pendingDroppedFlashClocksMs.length; i++) {
+          const dropClock = this.pendingDroppedFlashClocksMs[i]!;
+          if (dropClock <= this.elapsedClockMs + TIME_EPSILON_MS) {
+            this.recordImpactFlashClock(null, dropClock);
+          } else {
+            this.pendingDroppedFlashClocksMs[dropWrite] = dropClock;
+            dropWrite += 1;
+          }
+        }
+        this.pendingDroppedFlashClocksMs.length = dropWrite;
+      }
+    }
     this.frameFreezeStarts.length = 0;
     this.frameFreezeEnds.length = 0;
 
@@ -3104,6 +3196,7 @@ export class BattleVfxDirector {
     this.lastShownImpactFlashByTargetMs.clear();
     this.lastShownUnitHitFlashMs.clear();
     this.pendingExternalFlashClocksMs.length = 0;
+    this.pendingDroppedFlashClocksMs.length = 0;
     this.hitstopRemainingMs = 0;
     this.pendingHitstops.length = 0;
     this.frameFreezeStarts.length = 0;
@@ -3752,6 +3845,7 @@ export class BattleVfxDirector {
       }
       this.pendingExternalFlashClocksMs.length = extWrite;
     }
+    this.pendingDroppedFlashClocksMs.length = 0;
     compactInPlace(this.stageEffects, isStartedTimedItem);
     compactInPlace(this.shakes, isStartedTimedItem);
     compactInPlace(this.hitFlashes, isStartedTimedItem);
@@ -9707,7 +9801,7 @@ export class BattleVfxDirector {
     const isBoss = effect.isBoss === true;
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
     const groundY = backRow ? 24 : 30;
-    const outerRx = Math.min(backRow ? 68 : 96, (36 + 38 * e) * s);
+    const outerRx = Math.min(backRow ? 62 : 96, (36 + 38 * e) * s);
     const outerRy = outerRx * 0.36;
     const innerRx = Math.max(8, (30 - 16 * e) * s);
     const innerRy = innerRx * 0.36;
@@ -9776,7 +9870,7 @@ export class BattleVfxDirector {
     for (let i = 0; i < 8; i++) {
       const ang = effect.angle + (i / 8) * Math.PI * 2 + cleaveSpin;
       const r0 = innerRx * 0.65;
-      const r1 = Math.min(backRow ? 70 : 108, outerRx + (i % 2 === 0 ? 15 : 8) * e * s);
+      const r1 = Math.min(backRow ? 64 : 108, outerRx + (i % 2 === 0 ? 15 : 8) * e * s);
       const x0 = Math.cos(ang) * r0;
       const y0 = groundY + Math.sin(ang) * r0 * 0.36;
       const x1 = Math.cos(ang) * r1;
@@ -9799,7 +9893,7 @@ export class BattleVfxDirector {
 
     // 5. Extra grand boss concentric seal ring & dashed rim when defeating a boss encounter
     if (isBoss) {
-      const bossRx = Math.min(backRow ? 70 : 108, (54 + 48 * e) * s);
+      const bossRx = Math.min(backRow ? 64 : 108, (54 + 48 * e) * s);
       const bossRy = bossRx * 0.36;
       ctx.beginPath();
       traceEllipseSafe(ctx, 0, groundY, bossRx, bossRy);
