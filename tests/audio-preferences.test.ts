@@ -243,6 +243,87 @@ describe('audio preferences persistence (src/audio/preferences.ts)', () => {
       expect(Object.is(loaded?.sfxVolume, 0)).toBe(true);
     });
 
+    it('merges partial saveStoredAudioPreferences updates over existing stored values without clobbering omitted fields', () => {
+      const { storage } = createMemoryStorage();
+
+      expect(
+        saveStoredAudioPreferences(
+          {
+            muted: false,
+            masterVolume: 0.25,
+            sfxVolume: 0.4,
+            ambienceVolume: 0.6,
+          },
+          storage,
+        ),
+      ).toBe(true);
+
+      // Toggling mute alone MUST preserve all previously saved volume sliders.
+      expect(saveStoredAudioPreferences({ muted: true }, storage)).toBe(true);
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: true,
+        masterVolume: 0.25,
+        sfxVolume: 0.4,
+        ambienceVolume: 0.6,
+      });
+
+      // Updating a single bus volume MUST preserve muted and the other two sliders.
+      expect(saveStoredAudioPreferences({ sfxVolume: 0.85 }, storage)).toBe(true);
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: true,
+        masterVolume: 0.25,
+        sfxVolume: 0.85,
+        ambienceVolume: 0.6,
+      });
+
+      // Write-only storage where getItem throws SecurityError still saves cleanly with default fallbacks.
+      let writtenRaw: string | null = null;
+      const writeOnlyStorage: AudioPreferencesStorageLike = {
+        getItem(): string | null {
+          throw new Error('SecurityError: read blocked');
+        },
+        setItem(_key: string, value: string): void {
+          writtenRaw = value;
+        },
+      };
+      expect(saveStoredAudioPreferences({ muted: true }, writeOnlyStorage)).toBe(true);
+      expect(JSON.parse(writtenRaw as unknown as string)).toEqual({
+        version: AUDIO_PREFERENCES_SCHEMA_VERSION,
+        muted: true,
+        masterVolume: DEFAULT_AUDIO_PREFERENCES.masterVolume,
+        sfxVolume: DEFAULT_AUDIO_PREFERENCES.sfxVolume,
+        ambienceVolume: DEFAULT_AUDIO_PREFERENCES.ambienceVolume,
+      });
+
+      // Omitting storage accesses window.localStorage getter exactly once per save, and ignores prototype fields.
+      const { storage: winStorage } = createMemoryStorage();
+      saveStoredAudioPreferences(
+        { muted: false, masterVolume: 0.3, sfxVolume: 0.5, ambienceVolume: 0.7 },
+        winStorage,
+      );
+      let getterCalls = 0;
+      const countedWindow = {
+        get localStorage(): AudioPreferencesStorageLike {
+          getterCalls += 1;
+          return winStorage;
+        },
+      };
+      withTempWindow(countedWindow, () => {
+        const inheritedPartial = Object.assign(
+          Object.create({ masterVolume: 0.99, sfxVolume: 0.11 }),
+          { muted: true },
+        ) as Partial<AudioPreferences>;
+        expect(saveStoredAudioPreferences(inheritedPartial)).toBe(true);
+      });
+      expect(getterCalls).toBe(1);
+      expect(loadStoredAudioPreferences(winStorage)).toEqual({
+        muted: true,
+        masterVolume: 0.3,
+        sfxVolume: 0.5,
+        ambienceVolume: 0.7,
+      });
+    });
+
     it('uses window.localStorage when storage argument is omitted and preserves prototype Storage `this` binding', () => {
       class PrototypeStorage implements AudioPreferencesStorageLike {
         private readonly entries = new Map<string, string>();

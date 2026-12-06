@@ -957,6 +957,8 @@ export class NightcodexAudio {
   private readonly ambienceDuckKnots: AmbienceDuckKnot[] = [];
   private sfxVolumeRamp: BusVolumeRamp | null = null;
   private ambienceVolumeRamp: BusVolumeRamp | null = null;
+  private sfxGainDesynced = false;
+  private ambienceGainDesynced = false;
   private lastDuckCtxSec = 0;
 
   private readonly recentSecretRevealTimesSec: number[] = [];
@@ -1964,9 +1966,17 @@ export class NightcodexAudio {
     const base = this.getEffectiveAmbienceBaseGain();
     const duckDetectEps = Math.min(1e-4, base * 0.01);
     const probeImmediateSec = Math.min(earliestPrunedDuckSec, nowCtx + 0.2);
+    const hasSurvivingImmediateDuckOnset =
+      this.recentDeepDuckTimesSec.some(
+        (t) => t <= cancelCutoffSec + 1e-6 && t + 1.0 > nowCtx + 1e-6,
+      ) ||
+      this.recentElementalDuckTimesSec.some(
+        (t) => t <= cancelCutoffSec + 1e-6 && t + 1.0 > nowCtx + 1e-6,
+      );
     const hasActiveImmediateDuck =
       hasImmediateKnot &&
-      (this.evaluateTrackedDuckState(nowCtx, base).gain < base - duckDetectEps ||
+      (hasSurvivingImmediateDuckOnset ||
+        this.evaluateTrackedDuckState(nowCtx, base).gain < base - duckDetectEps ||
         this.evaluateTrackedDuckState(probeImmediateSec, base).gain < base - duckDetectEps);
 
     if (!hasActiveImmediateDuck) {
@@ -1999,9 +2009,10 @@ export class NightcodexAudio {
               param,
               nowCtx,
               trackedCurrent,
-              hasTrackedEnvelope ? trackedCurrent : undefined,
+              !clockRegressed && !this.ambienceGainDesynced ? trackedCurrent : undefined,
             );
             linearRampParam(param, base, nowCtx + 0.015);
+            this.ambienceGainDesynced = false;
             const gainEps = getGainEps(Math.max(held, base));
             this.ambienceVolumeRamp =
               Math.abs(held - base) > gainEps
@@ -2009,6 +2020,7 @@ export class NightcodexAudio {
                 : null;
           }
         } catch {
+          this.ambienceGainDesynced = true;
           if (!rampBeforePrunedDuck) {
             this.ambienceVolumeRamp = null;
           }
@@ -2044,6 +2056,7 @@ export class NightcodexAudio {
         }
         linearRampParam(param, base, recoverEndSec);
       } catch {
+        this.ambienceGainDesynced = true;
         // Non-fatal: keep tracked knots consistent even on stubbed AudioParams.
       }
     }
@@ -2084,20 +2097,28 @@ export class NightcodexAudio {
       this.ctx.state !== 'closed' &&
       this.ambienceGain !== null
     ) {
-      stopNowSec = this.getSafeCurrentTime(this.ctx);
-      const clockRegressed = this.hasAmbienceClockRegressed(stopNowSec);
-      if (clockRegressed) {
+      try {
+        stopNowSec = this.getSafeCurrentTime(this.ctx);
+        const clockRegressed = this.hasAmbienceClockRegressed(stopNowSec);
+        if (clockRegressed) {
+          this.ambienceVolumeRamp = null;
+        }
+        const base = this.getEffectiveAmbienceBaseGain();
+        const activeRamp = this.ambienceVolumeRamp;
+        rampBeforeFutureDuck =
+          activeRamp !== null &&
+          earliestDuckKnotSec !== null &&
+          stopNowSec <= activeRamp.endSec + 1e-6 &&
+          earliestDuckKnotSec > activeRamp.endSec + 1e-6;
+        if (!clockRegressed && !this.ambienceGainDesynced) {
+          preStopTrackedGain = this.evaluateTrackedDuckState(stopNowSec, base).gain;
+        }
+      } catch {
+        stopNowSec = null;
+        preStopTrackedGain = null;
+        rampBeforeFutureDuck = false;
         this.ambienceVolumeRamp = null;
-      }
-      const base = this.getEffectiveAmbienceBaseGain();
-      const activeRamp = this.ambienceVolumeRamp;
-      rampBeforeFutureDuck =
-        activeRamp !== null &&
-        earliestDuckKnotSec !== null &&
-        stopNowSec <= activeRamp.endSec + 1e-6 &&
-        earliestDuckKnotSec > activeRamp.endSec + 1e-6;
-      if (!clockRegressed) {
-        preStopTrackedGain = this.evaluateTrackedDuckState(stopNowSec, base).gain;
+        this.ambienceGainDesynced = true;
       }
     }
 
@@ -2145,6 +2166,7 @@ export class NightcodexAudio {
             preStopTrackedGain ?? undefined,
           );
           linearRampParam(param, base, stopNowSec + 0.015);
+          this.ambienceGainDesynced = false;
           const gainEps = getGainEps(Math.max(held, base));
           this.ambienceVolumeRamp =
             Math.abs(held - base) > gainEps
@@ -2157,6 +2179,7 @@ export class NightcodexAudio {
               : null;
         }
       } catch {
+        this.ambienceGainDesynced = true;
         if (!rampBeforeFutureDuck) {
           this.ambienceVolumeRamp = null;
         }
@@ -2274,6 +2297,8 @@ export class NightcodexAudio {
       this.ambienceGain = ambienceGain;
       this.masterGain = masterGain;
       this.compressor = compressor;
+      this.sfxGainDesynced = false;
+      this.ambienceGainDesynced = false;
     } catch (error) {
       if (sfxGain !== null) safeDisconnect(sfxGain);
       if (ambienceGain !== null) safeDisconnect(ambienceGain);
@@ -2305,6 +2330,8 @@ export class NightcodexAudio {
     this.pinkNoiseBuffer = null;
     this.sfxVolumeRamp = null;
     this.ambienceVolumeRamp = null;
+    this.sfxGainDesynced = false;
+    this.ambienceGainDesynced = false;
   }
 
   private getEffectiveSfxGain(): number {
@@ -2342,27 +2369,36 @@ export class NightcodexAudio {
       this.sfxVolumeRamp = null;
       return;
     }
-    const now = this.getSafeCurrentTime(this.ctx);
-    let rampFallback = fallbackGain;
-    const activeRamp = this.sfxVolumeRamp;
-    if (activeRamp !== null) {
-      if (now < activeRamp.startSec - 1e-6) {
-        this.sfxVolumeRamp = null;
-      } else if (now <= activeRamp.startSec + 1e-6) {
-        rampFallback = activeRamp.startGain;
-      } else if (now < activeRamp.endSec - 1e-6 && activeRamp.endSec > activeRamp.startSec + 1e-6) {
-        const frac = (now - activeRamp.startSec) / (activeRamp.endSec - activeRamp.startSec);
-        rampFallback = activeRamp.startGain + (activeRamp.endGain - activeRamp.startGain) * frac;
-      } else {
-        rampFallback = activeRamp.endGain;
-      }
-    }
-    const target = this.getEffectiveSfxGain();
-    const param = this.sfxGain.gain;
 
     try {
-      const held = anchorAndCancelParam(param, now, rampFallback);
+      const now = this.getSafeCurrentTime(this.ctx);
+      let rampFallback = fallbackGain;
+      const activeRamp = this.sfxVolumeRamp;
+      let clockRegressed = false;
+      if (activeRamp !== null) {
+        if (now < activeRamp.startSec - 1e-6) {
+          clockRegressed = true;
+          this.sfxVolumeRamp = null;
+        } else if (now <= activeRamp.startSec + 1e-6) {
+          rampFallback = activeRamp.startGain;
+        } else if (now < activeRamp.endSec - 1e-6 && activeRamp.endSec > activeRamp.startSec + 1e-6) {
+          const frac = (now - activeRamp.startSec) / (activeRamp.endSec - activeRamp.startSec);
+          rampFallback = activeRamp.startGain + (activeRamp.endGain - activeRamp.startGain) * frac;
+        } else {
+          rampFallback = activeRamp.endGain;
+        }
+      }
+      const target = this.getEffectiveSfxGain();
+      const param = this.sfxGain.gain;
+
+      const held = anchorAndCancelParam(
+        param,
+        now,
+        rampFallback,
+        !clockRegressed && !this.sfxGainDesynced ? rampFallback : undefined,
+      );
       linearRampParam(param, target, now + 0.015);
+      this.sfxGainDesynced = false;
       const gainEps = getGainEps(Math.max(held, target));
       this.sfxVolumeRamp =
         Math.abs(held - target) > gainEps
@@ -2370,7 +2406,8 @@ export class NightcodexAudio {
           : null;
     } catch {
       this.sfxVolumeRamp = null;
-      // Non-fatal: keep sfxVolume updated even if a stubbed/faulting AudioParam throws.
+      this.sfxGainDesynced = true;
+      // Non-fatal: keep sfxVolume updated even if a stubbed/faulting AudioParam or clock throws.
     }
   }
 
@@ -2387,36 +2424,38 @@ export class NightcodexAudio {
       this.ambienceVolumeRamp = null;
       return;
     }
-    const now = this.getSafeCurrentTime(this.ctx);
-    const clockRegressed = this.hasAmbienceClockRegressed(now);
-    if (clockRegressed) {
-      this.ambienceDuckKnots.length = 0;
-      this.ambienceVolumeRamp = null;
-    }
-    this.lastDuckCtxSec = now;
-
-    const hasTrackedEnvelope =
-      this.ambienceDuckKnots.length > 0 || this.ambienceVolumeRamp !== null;
-    const trackedGain = hasTrackedEnvelope
-      ? this.evaluateTrackedDuckState(now, fallbackGain).gain
-      : fallbackGain;
-
-    this.ambienceDuckKnots.length = 0;
-    this.recentElementalDuckTimesSec.length = 0;
-    this.recentDeepDuckTimesSec.length = 0;
-    this.ambienceVolumeRamp = null;
-
-    const nextBase = this.getEffectiveAmbienceBaseGain();
-    const param = this.ambienceGain.gain;
 
     try {
+      const now = this.getSafeCurrentTime(this.ctx);
+      const clockRegressed = this.hasAmbienceClockRegressed(now);
+      if (clockRegressed) {
+        this.ambienceDuckKnots.length = 0;
+        this.ambienceVolumeRamp = null;
+      }
+      this.lastDuckCtxSec = now;
+
+      const hasTrackedEnvelope =
+        this.ambienceDuckKnots.length > 0 || this.ambienceVolumeRamp !== null;
+      const trackedGain = hasTrackedEnvelope
+        ? this.evaluateTrackedDuckState(now, fallbackGain).gain
+        : fallbackGain;
+
+      this.ambienceDuckKnots.length = 0;
+      this.recentElementalDuckTimesSec.length = 0;
+      this.recentDeepDuckTimesSec.length = 0;
+      this.ambienceVolumeRamp = null;
+
+      const nextBase = this.getEffectiveAmbienceBaseGain();
+      const param = this.ambienceGain.gain;
+
       const held = anchorAndCancelParam(
         param,
         now,
         trackedGain,
-        hasTrackedEnvelope ? trackedGain : undefined,
+        !clockRegressed && !this.ambienceGainDesynced ? trackedGain : undefined,
       );
       linearRampParam(param, nextBase, now + 0.015);
+      this.ambienceGainDesynced = false;
       const gainEps = getGainEps(Math.max(held, nextBase));
       if (Math.abs(held - nextBase) > gainEps) {
         this.ambienceVolumeRamp = {
@@ -2427,8 +2466,12 @@ export class NightcodexAudio {
         };
       }
     } catch {
+      this.ambienceDuckKnots.length = 0;
+      this.recentElementalDuckTimesSec.length = 0;
+      this.recentDeepDuckTimesSec.length = 0;
       this.ambienceVolumeRamp = null;
-      // Non-fatal: keep ambienceVolume updated and stale duck queues cleared even on faulting AudioParams.
+      this.ambienceGainDesynced = true;
+      // Non-fatal: keep ambienceVolume updated and stale duck queues cleared even on faulting AudioParams or clock.
     }
   }
 
@@ -2685,98 +2728,149 @@ export class NightcodexAudio {
 
     this.pruneAmbienceDuckKnots(Math.min(ctxNow, safeNow), base);
 
+    const wasDesynced = this.ambienceGainDesynced;
     const tracked = this.evaluateTrackedDuckState(safeNow, base);
     const isFuture = safeNow > ctxNow + 1e-6;
-    const holdUntilSec = tracked.preservedHoldUntilSec;
-    const recoveryEndSec = tracked.preservedEndSec;
-    const hasHoldPlateau = holdUntilSec > safeNow + 0.2 + 1e-6;
+    let holdUntilSec = tracked.preservedHoldUntilSec;
+    let recoveryEndSec = tracked.preservedEndSec;
+    let hasHoldPlateau = holdUntilSec > safeNow + 0.2 + 1e-6;
 
     let anchorGain: number;
     let targetDuck: number;
     let anchorKind: 'set' | 'linear';
+    const desyncPrefixKnots: AmbienceDuckKnot[] = [];
 
-    if (isFuture) {
-      // Never read stale `param.value` (evaluated at `ctxNow`) when scheduling at future `safeNow`.
-      anchorGain = tracked.gain;
-      const activeFloor = tracked.activeFloor;
-      targetDuck = activeFloor > 0 && activeFloor < ducked ? activeFloor : ducked;
+    try {
+      if (wasDesynced) {
+        holdUntilSec = safeNow + 0.2;
+        recoveryEndSec = safeNow + 1.0;
+        hasHoldPlateau = false;
+        if (isFuture) {
+          const heldAtNow = anchorAndCancelParam(param, ctxNow, base, undefined);
+          const resyncEndSec = ctxNow + 0.015;
+          if (safeNow >= resyncEndSec - 1e-6) {
+            linearRampParam(param, base, resyncEndSec);
+            setParamValue(param, base, safeNow);
+            anchorGain = base;
+            anchorKind = 'set';
+            desyncPrefixKnots.push(
+              { time: ctxNow, value: heldAtNow, kind: 'set' },
+              { time: resyncEndSec, value: base, kind: 'linear' },
+            );
+          } else {
+            const frac = (safeNow - ctxNow) / 0.015;
+            const midGain = heldAtNow + (base - heldAtNow) * frac;
+            linearRampParam(param, midGain, safeNow);
+            anchorGain = midGain;
+            anchorKind = 'linear';
+            desyncPrefixKnots.push({ time: ctxNow, value: heldAtNow, kind: 'set' });
+          }
+          targetDuck = anchorGain > 0 && anchorGain < ducked ? anchorGain : ducked;
+          linearRampParam(param, targetDuck, safeNow + 0.2);
+          linearRampParam(param, base, recoveryEndSec);
+        } else {
+          const heldAtNow = anchorAndCancelParam(param, safeNow, tracked.gain, undefined);
+          anchorGain = heldAtNow;
+          anchorKind = 'set';
+          targetDuck = anchorGain > 0 && anchorGain < ducked ? anchorGain : ducked;
+          linearRampParam(param, targetDuck, safeNow + 0.2);
+          linearRampParam(param, base, recoveryEndSec);
+        }
+      } else if (isFuture) {
+        // Never read stale `param.value` (evaluated at `ctxNow`) when scheduling at future `safeNow`.
+        anchorGain = tracked.gain;
+        const activeFloor = tracked.activeFloor;
+        targetDuck = activeFloor > 0 && activeFloor < ducked ? activeFloor : ducked;
 
-      if (tracked.needsLinearBridge) {
-        anchorKind = 'linear';
+        if (tracked.needsLinearBridge) {
+          anchorKind = 'linear';
+          if (typeof param.cancelAndHoldAtTime === 'function') {
+            param.cancelAndHoldAtTime(safeNow);
+          } else {
+            if (typeof param.cancelScheduledValues === 'function') {
+              param.cancelScheduledValues(safeNow);
+            }
+            linearRampParam(param, anchorGain, safeNow);
+          }
+        } else {
+          anchorKind = 'set';
+          if (typeof param.cancelAndHoldAtTime === 'function') {
+            param.cancelAndHoldAtTime(safeNow);
+          } else if (typeof param.cancelScheduledValues === 'function') {
+            param.cancelScheduledValues(safeNow);
+          }
+          setParamValue(param, anchorGain, safeNow);
+        }
+
+        linearRampParam(param, targetDuck, safeNow + 0.2);
+        if (hasHoldPlateau) {
+          linearRampParam(param, targetDuck, holdUntilSec);
+        }
+        linearRampParam(param, base, recoveryEndSec);
+      } else {
+        // Never read potentially lagging `param.value`; anchor analytically from `tracked.gain`
+        // so mid-ramp re-ducks stay continuous (zero vertical step click) in both Chrome & Safari.
+        anchorGain = tracked.gain;
+        const activeFloor = Math.min(anchorGain, tracked.activeFloor);
+        targetDuck = activeFloor > 0 && activeFloor < ducked ? activeFloor : ducked;
+
         if (typeof param.cancelAndHoldAtTime === 'function') {
+          anchorKind = tracked.needsLinearBridge ? 'linear' : 'set';
           param.cancelAndHoldAtTime(safeNow);
+          setParamValue(param, anchorGain, safeNow);
         } else {
           if (typeof param.cancelScheduledValues === 'function') {
             param.cancelScheduledValues(safeNow);
           }
-          linearRampParam(param, anchorGain, safeNow);
+          if (tracked.needsLinearBridge) {
+            anchorKind = 'linear';
+            linearRampParam(param, anchorGain, safeNow);
+          } else {
+            anchorKind = 'set';
+            setParamValue(param, anchorGain, safeNow);
+          }
         }
-      } else {
-        anchorKind = 'set';
-        if (typeof param.cancelAndHoldAtTime === 'function') {
-          param.cancelAndHoldAtTime(safeNow);
-        } else if (typeof param.cancelScheduledValues === 'function') {
-          param.cancelScheduledValues(safeNow);
-        }
-        setParamValue(param, anchorGain, safeNow);
-      }
 
-      linearRampParam(param, targetDuck, safeNow + 0.2);
-      if (hasHoldPlateau) {
-        linearRampParam(param, targetDuck, holdUntilSec);
-      }
-      linearRampParam(param, base, recoveryEndSec);
-    } else {
-      // Never read potentially lagging `param.value`; anchor analytically from `tracked.gain`
-      // so mid-ramp re-ducks stay continuous (zero vertical step click) in both Chrome & Safari.
-      anchorGain = tracked.gain;
-      const activeFloor = Math.min(anchorGain, tracked.activeFloor);
-      targetDuck = activeFloor > 0 && activeFloor < ducked ? activeFloor : ducked;
-
-      if (typeof param.cancelAndHoldAtTime === 'function') {
-        anchorKind = tracked.needsLinearBridge ? 'linear' : 'set';
-        param.cancelAndHoldAtTime(safeNow);
-        setParamValue(param, anchorGain, safeNow);
-      } else {
-        if (typeof param.cancelScheduledValues === 'function') {
-          param.cancelScheduledValues(safeNow);
+        linearRampParam(param, targetDuck, safeNow + 0.2);
+        if (hasHoldPlateau) {
+          linearRampParam(param, targetDuck, holdUntilSec);
         }
-        if (tracked.needsLinearBridge) {
-          anchorKind = 'linear';
-          linearRampParam(param, anchorGain, safeNow);
-        } else {
-          anchorKind = 'set';
-          setParamValue(param, anchorGain, safeNow);
-        }
+        linearRampParam(param, base, recoveryEndSec);
       }
-
-      linearRampParam(param, targetDuck, safeNow + 0.2);
-      if (hasHoldPlateau) {
-        linearRampParam(param, targetDuck, holdUntilSec);
-      }
-      linearRampParam(param, base, recoveryEndSec);
+      this.ambienceGainDesynced = false;
+    } catch (error) {
+      this.ambienceGainDesynced = true;
+      throw error;
     }
 
     // Commit tracked knots only after all AudioParam mutations succeed.
-    let keepCount = 0;
-    for (let i = 0; i < this.ambienceDuckKnots.length; i++) {
-      const knot = this.ambienceDuckKnots[i];
-      if (knot !== undefined && knot.time < safeNow - 1e-6) {
-        this.ambienceDuckKnots[keepCount] = knot;
-        keepCount += 1;
-      }
-    }
-    this.ambienceDuckKnots.length = keepCount;
-    const splicedRamp = this.ambienceVolumeRamp;
-    if (splicedRamp !== null && safeNow <= splicedRamp.endSec + 1e-6) {
-      if (keepCount === 0 && safeNow > splicedRamp.startSec + 1e-6) {
-        this.ambienceDuckKnots.push({
-          time: splicedRamp.startSec,
-          value: splicedRamp.startGain,
-          kind: 'set',
-        });
-      }
+    if (wasDesynced) {
+      this.ambienceDuckKnots.length = 0;
       this.ambienceVolumeRamp = null;
+      for (const prefixKnot of desyncPrefixKnots) {
+        this.ambienceDuckKnots.push(prefixKnot);
+      }
+    } else {
+      let keepCount = 0;
+      for (let i = 0; i < this.ambienceDuckKnots.length; i++) {
+        const knot = this.ambienceDuckKnots[i];
+        if (knot !== undefined && knot.time < safeNow - 1e-6) {
+          this.ambienceDuckKnots[keepCount] = knot;
+          keepCount += 1;
+        }
+      }
+      this.ambienceDuckKnots.length = keepCount;
+      const splicedRamp = this.ambienceVolumeRamp;
+      if (splicedRamp !== null && safeNow <= splicedRamp.endSec + 1e-6) {
+        if (keepCount === 0 && safeNow > splicedRamp.startSec + 1e-6) {
+          this.ambienceDuckKnots.push({
+            time: splicedRamp.startSec,
+            value: splicedRamp.startGain,
+            kind: 'set',
+          });
+        }
+        this.ambienceVolumeRamp = null;
+      }
     }
     this.ambienceDuckKnots.push(
       { time: safeNow, value: anchorGain, kind: anchorKind },

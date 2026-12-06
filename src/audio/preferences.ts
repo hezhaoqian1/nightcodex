@@ -233,8 +233,10 @@ export function resolveInitialAudioPreferences(
 
 /**
  * Normalizes and persists audio preferences to the provided storage
- * (or `window.localStorage` when omitted). Returns `true` on success and `false`
- * when storage is unavailable or throws; never throws.
+ * (or `window.localStorage` when omitted). Omitted or invalid fields in `prefs`
+ * preserve any valid previously stored values (falling back to
+ * `DEFAULT_AUDIO_PREFERENCES` when unset or unreadable). Returns `true` on
+ * success and `false` when storage is unavailable or throws; never throws.
  */
 export function saveStoredAudioPreferences(
   prefs: Partial<AudioPreferences>,
@@ -246,7 +248,24 @@ export function saveStoredAudioPreferences(
   }
 
   try {
-    const normalized = normalizeAudioPreferences(prefs);
+    const base =
+      loadStoredAudioPreferences(resolved as AudioPreferencesStorageLike) ??
+      DEFAULT_AUDIO_PREFERENCES;
+    let normalized: AudioPreferences;
+    if (typeof prefs === 'object' && prefs !== null && !Array.isArray(prefs)) {
+      const rawMuted = readOwnField(prefs, 'muted');
+      const rawMaster = readOwnField(prefs, 'masterVolume');
+      const rawSfx = readOwnField(prefs, 'sfxVolume');
+      const rawAmbience = readOwnField(prefs, 'ambienceVolume');
+      normalized = Object.freeze({
+        muted: typeof rawMuted === 'boolean' ? rawMuted : base.muted,
+        masterVolume: normalizeUnitVolume(rawMaster, base.masterVolume),
+        sfxVolume: normalizeUnitVolume(rawSfx, base.sfxVolume),
+        ambienceVolume: normalizeUnitVolume(rawAmbience, base.ambienceVolume),
+      });
+    } else {
+      normalized = base;
+    }
     const payload: PersistedAudioPreferencesPayload = {
       version: AUDIO_PREFERENCES_SCHEMA_VERSION,
       muted: normalized.muted,
