@@ -262,7 +262,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       bossUid: bossBattle.enemies[0]!.uid,
       phase: 1,
       maxPhases: 3,
-      phaseThresholdsBp: [6500, 3500],
+      phaseThresholdsBp: [7000, 4500],
       turnsSinceCharge: 0,
       summonCount: 0,
       charge: null,
@@ -348,12 +348,12 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
     const boss = turn2.battle!.enemies[0]!;
     const bossUid = boss.uid;
     expect(boss.element).toBe('fire');
-    expect(boss.shield).toBe(48);
+    expect(boss.shield).toBe(56);
     expect(turn2.battle?.bossState?.charge).toEqual({
       ultimateId: 'abyss_fume_cataclysm',
       element: 'fire',
       targetRow: 'back',
-      basePower: 340,
+      basePower: 480,
       pierceShield: false,
       remainingTurns: 2,
       totalTurns: 2,
@@ -489,7 +489,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       battle: {
         ...steleRelease.battle!,
         enemies: steleRelease.battle!.enemies.map((e, idx) =>
-          idx === 0 ? { ...e, shield: 4, hp: 59, statuses: [] } : { ...e, hp: 52, shield: 7 },
+          idx === 0 ? { ...e, shield: 8, hp: 59, statuses: [] } : { ...e, hp: 52, shield: 7 },
         ),
       },
     };
@@ -575,14 +575,14 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       bossUid: boss0.uid,
       phase: 2,
       maxPhases: 3,
-      phaseThresholdsBp: [6500, 3500],
+      phaseThresholdsBp: [7000, 4500],
       summonCount: 1,
     });
 
     const p2Boss = p2State.battle!.enemies[0]!;
-    expect(p2Boss.hp).toBe(38); // strictly clamped at floor(59 * 6500 / 10000) = 38
+    expect(p2Boss.hp).toBe(41); // strictly clamped at floor(59 * 7000 / 10000) = 41
     expect(p2Boss.element).toBe('water');
-    expect(p2Boss.shield).toBe(28);
+    expect(p2Boss.shield).toBe(40);
     expect(p2Boss.spd).toBe(18); // 16 + 2
     expect(p2Boss.def).toBe(16); // 6 + 10
     expect(p2Boss.skillIds).toEqual(['corrode_spout', 'seal_frost_mark', 'corrode_miasma']);
@@ -610,7 +610,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       archetypeId: 'f5_abyss_fume',
       fromPhase: 1,
       toPhase: 2,
-      shieldGained: 28,
+      shieldGained: 40,
       spdDelta: 2,
     });
     expect(p2State.lastEvents).toContainEqual({
@@ -646,7 +646,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       interruptKinds: ['counter_element', 'shield_break'],
       backlashDamageBp: 1400,
       backlashWeakness: 2,
-      backlashVulnerable: 2,
+      backlashVulnerable: 0,
       applyCorrode: 2,
       applyWeakness: 1,
     });
@@ -760,11 +760,11 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       reason: 'counter_element',
       selfDamage: 8,
       weaknessApplied: 2,
-      vulnerableApplied: 2,
+      vulnerableApplied: 0,
       phase: 2,
     });
 
-    // 4C. Metal corrode_rend (slot 2, corrode_rust index 0) breaks 18 shield without crossing 35% clamp -> interrupts P2 via shield_break!
+    // 4C. Metal corrode_rend (slot 2, corrode_rust index 0) breaks 22 shield without crossing 45% clamp (26) -> interrupts P2 via shield_break!
     const rustActiveP2: RunState = {
       ...baseP2Harness,
       party: {
@@ -778,7 +778,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       battle: {
         ...baseP2Harness.battle!,
         enemies: baseP2Harness.battle!.enemies.map((e, idx) =>
-          idx === 0 ? { ...e, shield: 18, hp: 38 } : e,
+          idx === 0 ? { ...e, shield: 22, hp: 41 } : e,
         ),
       },
     };
@@ -794,7 +794,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       reason: 'shield_break',
       selfDamage: 8,
       weaknessApplied: 2,
-      vulnerableApplied: 2,
+      vulnerableApplied: 0,
       phase: 2,
     });
 
@@ -862,7 +862,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
             idx === 0
               ? {
                   ...e,
-                  hp: 25,
+                  hp: 30,
                   shield: 0,
                   statuses: [...e.statuses, { id: 'echo', stacks: 2, duration: 2 }],
                 }
@@ -883,11 +883,11 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       summonCount: 1,
     });
     const p3Boss = p3State.battle!.enemies[0]!;
-    expect(p3Boss.hp).toBe(20); // strictly clamped at floor(59 * 3500 / 10000) = 20
+    expect(p3Boss.hp).toBe(26); // strictly clamped at floor(59 * 4500 / 10000) = 26
     expect(p3Boss.element).toBe('wood');
     expect(p3Boss.shield).toBe(24);
     expect(p3Boss.spd).toBe(20); // 18 + 2
-    expect(p3Boss.def).toBe(22); // 16 + 6
+    expect(p3Boss.def).toBe(34); // 16 + 18
     expect(p3Boss.skillIds).toEqual(['corrode_briar', 'corrode_gall', 'corrode_bloom']);
     for (const skId of p3Boss.skillIds) {
       const def = SKILL_BY_ID.get(skId)!;
@@ -917,14 +917,14 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       ultimateId: 'abyss_fume_cataclysm',
       element: 'wood',
       targetRow: 'all',
-      basePower: 440,
+      basePower: 500,
       pierceShield: true,
       remainingTurns: 1,
       totalTurns: 2,
       interruptKinds: ['counter_element', 'shield_break'],
-      backlashDamageBp: 600,
+      backlashDamageBp: 750,
       backlashWeakness: 2,
-      backlashVulnerable: 2,
+      backlashVulnerable: 0,
       applyCorrode: 3,
       applyVulnerable: 2,
     });
@@ -975,9 +975,9 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       bossUid,
       ultimateId: 'abyss_fume_cataclysm',
       reason: 'counter_element',
-      selfDamage: 3, // floor(59 * 600 / 10000)
+      selfDamage: 4, // floor(59 * 750 / 10000)
       weaknessApplied: 2,
-      vulnerableApplied: 2,
+      vulnerableApplied: 0,
       phase: 3,
     });
 
@@ -1050,7 +1050,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
         type: 'boss_charge_interrupted',
         ultimateId: 'abyss_fume_cataclysm',
         reason: 'shield_break',
-        selfDamage: 3,
+        selfDamage: 4,
         phase: 3,
       }),
     );
@@ -1355,7 +1355,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
             charge: { ...p2Shifted.battle!.bossState!.charge!, remainingTurns: 2 },
           },
           enemies: p2Shifted.battle!.enemies.map((e, idx) =>
-            idx === 0 ? { ...e, hp: 25, shield: 0 } : { ...e, hp: 0, shield: 0 },
+            idx === 0 ? { ...e, hp: 30, shield: 0 } : { ...e, hp: 0, shield: 0 },
           ),
         },
       },
@@ -1389,7 +1389,7 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
       );
     }
     expect(p3FreshCharge.battle!.bossState!.charge?.remainingTurns).toBe(2);
-    expect(p3FreshCharge.battle!.enemies[0]!.shield).toBeGreaterThanOrEqual(44);
+    expect(p3FreshCharge.battle!.enemies[0]!.shield).toBeGreaterThanOrEqual(68);
 
     const p3SlainVictory = step(
       {
@@ -1770,37 +1770,37 @@ describe('Floor 5 climax 3-phase boss f5_abyss_fume (corrode_fume) E2E combat lo
         },
       },
       {
-        label: '15. forged Phase 2 boss hp <= 20 (<= 35% clamp while still Phase 2)',
+        label: '15. forged Phase 2 boss hp <= 26 (<= 45% clamp while still Phase 2)',
         state: {
           ...p2Shifted,
           battle: {
             ...p2Shifted.battle!,
             enemies: p2Shifted.battle!.enemies.map((e, idx) =>
-              idx === 0 ? { ...e, hp: 20 } : e,
+              idx === 0 ? { ...e, hp: 26 } : e,
             ),
           },
         },
       },
       {
-        label: '16. forged Phase 2 boss hp > 38 (no self-heal in f5_abyss_fume!)',
+        label: '16. forged Phase 2 boss hp > 41 (no self-heal in f5_abyss_fume!)',
         state: {
           ...p2Shifted,
           battle: {
             ...p2Shifted.battle!,
             enemies: p2Shifted.battle!.enemies.map((e, idx) =>
-              idx === 0 ? { ...e, hp: 39 } : e,
+              idx === 0 ? { ...e, hp: 42 } : e,
             ),
           },
         },
       },
       {
-        label: '17. forged Phase 3 boss hp > 20 (no self-heal in f5_abyss_fume!)',
+        label: '17. forged Phase 3 boss hp > 26 (no self-heal in f5_abyss_fume!)',
         state: {
           ...p3Shifted,
           battle: {
             ...p3Shifted.battle!,
             enemies: p3Shifted.battle!.enemies.map((e, idx) =>
-              idx === 0 ? { ...e, hp: 21 } : e,
+              idx === 0 ? { ...e, hp: 27 } : e,
             ),
           },
         },

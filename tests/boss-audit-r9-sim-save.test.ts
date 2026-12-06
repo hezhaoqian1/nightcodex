@@ -306,7 +306,19 @@ describe('Audit R9 — Defect #1 [P1 · Class 5]: Valid-Hash Save-Tamper Bypasse
     const f5Mirror = new BattleUiMirror();
     let f5P3Rem1: RunState | null = null;
     for (let t = 0; t < 20 && f5Walk.phase === 'battle'; t += 1) {
-      f5Walk = step(f5Walk, decideBossBattleAction(f5Walk, f5Mirror).simInput, CONTENT_PACK);
+      // Decouple from CONTENT_PACK encounter-pool RNG: if P3 charge opens at rem=2 and a bench ally is alive,
+      // wait 1 turn via switch_active so we deterministically sample a genuine P3 rem=1 state before interrupt!
+      const bsNow = f5Walk.battle?.bossState;
+      let action = decideBossBattleAction(f5Walk, f5Mirror).simInput;
+      if (bsNow?.phase === 3 && bsNow.charge?.remainingTurns === 2) {
+        const benchIdx = f5Walk.party.members.findIndex(
+          (m, idx) => idx !== f5Walk.party.activeIndex && m.hp > 0,
+        );
+        if (benchIdx >= 0) {
+          action = { type: 'switch_active', memberIndex: benchIdx };
+        }
+      }
+      f5Walk = step(f5Walk, action, CONTENT_PACK);
       if (
         f5Walk.phase === 'battle' &&
         f5Walk.battle?.bossState?.phase === 3 &&

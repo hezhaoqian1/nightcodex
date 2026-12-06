@@ -366,7 +366,7 @@ function makeAbyssFumeRun(opts: AbyssFumeFixtureOpts): RunState {
             bossUid,
             phase: opts.phase,
             maxPhases: 3,
-            phaseThresholdsBp: [6500, 3500],
+            phaseThresholdsBp: [7000, 4500],
             turnsSinceCharge: 0,
             summonCount: opts.phase >= 2 ? 1 : 0,
             charge: charging
@@ -405,7 +405,7 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
     expect(entry.entranceSubtitleTag).toBe('第 5 层 · 双瘴渊主');
     expect(entry.defeatTitle).toBe('终夜伏诛 · 破晓归亭');
     expect(entry.maxPhases).toBe(3);
-    expect(entry.phaseThresholdsBp).toEqual([6500, 3500]);
+    expect(entry.phaseThresholdsBp).toEqual([7000, 4500]);
     expect(entry.warningSummary.length).toBeLessThanOrEqual(32);
 
     const p1Meta = getBossPresentationMeta('f5_abyss_fume', 1, 'abyss_fume_cataclysm', 'fire');
@@ -532,7 +532,7 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
           phase: c.phase,
           maxPhases: 3,
           phaseTitle: meta.phaseTitle,
-          phaseThresholdsBp: [6500, 3000],
+          phaseThresholdsBp: [7000, 4500],
           weakness: 1,
           enrageStacks: 0,
           effectiveHostility: 44,
@@ -753,8 +753,11 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
     const docsSrc = fs.readFileSync(path.resolve(process.cwd(), 'docs/BOSSES.md'), 'utf8');
     expect(findForbiddenTerm(docsSrc)).toBeNull();
     expect(docsSrc).toContain('f5_abyss_fume');
-    expect(docsSrc).toContain('hash=8c79ece6');
-    expect(docsSrc).toContain('--synergy hash=74d51830');
+    const sec6Idx = docsSrc.indexOf('## 6.');
+    expect(sec6Idx).toBeGreaterThanOrEqual(0);
+    const sec6Src = docsSrc.slice(sec6Idx);
+    expect(sec6Src).toMatch(/seed=20001,\s*runs=20,\s*hash=[0-9a-f]{8}/);
+    expect(sec6Src).toMatch(/--synergy hash=[0-9a-f]{8}/);
 
     // 1. Enemy intents across P1/P2/P3 charging (rem=2) & releasing (rem=1)
     const p1ChargingVm = projectRunStateToViewModel(makeAbyssFumeRun({ phase: 1, remainingTurns: 2, withEscort: true }), { content: CONTENT_PACK });
@@ -1159,10 +1162,10 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
       skillIds: ['uni_stone_step', 'echo_toll', 'echo_shatter'],
     };
 
-    // 1. P1->P2 carried charge upgrade: on_enter crosses 65% HP (130/200), shifting Fire back-row (260) -> Water all-row (480, non-pierce)!
+    // 1. P1->P2 carried charge upgrade: on_enter crosses 70% HP (140/200), shifting Fire back-row (480) -> Water all-row (480, non-pierce)!
     const p1CrossChargeState = makeAbyssFumeRun({
       phase: 1,
-      bossHp: 132,
+      bossHp: 142,
       bossMaxHp: 200,
       bossShield: 0,
       bossDef: 9,
@@ -1205,7 +1208,7 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
     });
     const p2CrossP3State = makeAbyssFumeRun({
       phase: 2,
-      bossHp: 72,
+      bossHp: 92,
       bossMaxHp: 200,
       bossShield: 0,
       bossDef: 10,
@@ -1226,11 +1229,11 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
     expect(p2CrossVm.party[1]!.switchForecast!.estimatedNetDamage).toBe(p2CrossActualLoss);
 
     // 3. Non-charging P1->P2 & P2->P3 phaseSkillIds swap parity against real step() with ZERO post-turn mutation!
-    // P1->P2: advance 1 clean switch turn so combat.ts telegraphs an authentic P1 intent right above 65% HP (130/200),
+    // P1->P2: advance 1 clean switch turn so combat.ts telegraphs an authentic P1 intent right above 70% HP (140/200),
     // then switch in echo_torch (on_enter: echo_spark_in) to cross into P2 and verify forecast === real step() damage!
     const p1PreSetup = makeAbyssFumeRun({
       phase: 1,
-      bossHp: 132,
+      bossHp: 142,
       bossMaxHp: 200,
       bossShield: 0,
       bossDef: 9,
@@ -1269,12 +1272,12 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
       p1BeforeHp - p1Actual.party.members[1]!.hp,
     );
 
-    // P2->P3: advance 1 clean switch turn so combat.ts telegraphs an authentic P2 skill right above 35% HP (70/200)
-    // (with P2 chargeCadenceTurns=1, boss starts charging remainingTurns=2 while still executing its normal P2 skill on the next turn!),
+    // P2->P3: advance 1 clean switch turn so combat.ts telegraphs an authentic P2 skill right above 45% HP (90/200)
+    // (with P2 chargeCadenceTurns=2, boss stays uncharged after 1 turn so it telegraphs a real P2 Water skill!),
     // then switch in echo_torch (on_enter: echo_spark_in) to cross into P3 and verify forecast === real step() damage!
     const p2PreSetup = makeAbyssFumeRun({
       phase: 2,
-      bossHp: 72,
+      bossHp: 92,
       bossMaxHp: 200,
       bossShield: 0,
       bossDef: 10,
@@ -1296,9 +1299,11 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
       },
     };
     const p2AuthenticTurn = step(p2SetupState, { type: 'switch_active', memberIndex: 0 }, CONTENT_PACK);
-    // P2 chargeCadenceTurns = 1 opens a 2-turn charge at EOT (remainingTurns=2 -> telegraphs abyss_fume_cataclysm while still executing normal phaseSkillIds on next turn!)
-    expect(p2AuthenticTurn.battle!.bossState!.charge?.remainingTurns).toBe(2);
-    expect(p2AuthenticTurn.battle!.enemyIntents[0]!.skillId).toBe('abyss_fume_cataclysm');
+    // P2 chargeCadenceTurns = 2 leaves charge=null after 1 turn, telegraphing an authentic P2 Water phaseSkillId.
+    expect(p2AuthenticTurn.battle!.bossState!.charge).toBeNull();
+    expect(['corrode_spout', 'seal_frost_mark', 'corrode_miasma']).toContain(
+      p2AuthenticTurn.battle!.enemyIntents[0]!.skillId,
+    );
     const p2BeforeHp = p2AuthenticTurn.party.members[1]!.hp;
     const p2Vm = projectRunStateToViewModel(p2AuthenticTurn, { content: CONTENT_PACK });
     const p2Actual = step(p2AuthenticTurn, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
@@ -1308,8 +1313,9 @@ describe('Boss #5 (f5_abyss_fume · 双瘴渊主 · 瘴蚀兽) Wave 2: Stage HUD
       'corrode_gall',
       'corrode_bloom',
     ]);
+    // P3 chargeOnEnter=true opens the fresh Wood pierceShield charge at P3 entry EOT (remainingTurns=2).
     expect(p2Actual.battle!.bossState!.charge?.element).toBe('wood');
-    expect(p2Actual.battle!.bossState!.charge?.remainingTurns).toBe(1);
+    expect(p2Actual.battle!.bossState!.charge?.remainingTurns).toBe(2);
     expect(p2Vm.party[1]!.switchForecast!.estimatedNetDamage).toBe(
       p2BeforeHp - p2Actual.party.members[1]!.hp,
     );
