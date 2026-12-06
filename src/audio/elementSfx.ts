@@ -492,6 +492,29 @@ export class CombatBurstLimiter {
     }
   }
 
+  public pruneAfter(cutoffSec: number): void {
+    const safeCutoff = sanitizeTime(cutoffSec);
+    let entryWrite = 0;
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i];
+      if (entry !== undefined && entry.scheduledSec <= safeCutoff + 1e-6) {
+        this.entries[entryWrite] = entry;
+        entryWrite += 1;
+      }
+    }
+    this.entries.length = entryWrite;
+
+    let accentWrite = 0;
+    for (let i = 0; i < this.accentEntries.length; i++) {
+      const ts = this.accentEntries[i];
+      if (ts !== undefined && ts <= safeCutoff + 1e-6) {
+        this.accentEntries[accentWrite] = ts;
+        accentWrite += 1;
+      }
+    }
+    this.accentEntries.length = accentWrite;
+  }
+
   public reset(): void {
     this.entries.length = 0;
     this.accentEntries.length = 0;

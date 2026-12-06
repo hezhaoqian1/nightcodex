@@ -537,6 +537,7 @@ interface ThrottleStamp {
 interface TrackedVoice {
   readonly sources: AudioScheduledSourceNode[];
   readonly nodes: AudioNode[];
+  readonly startSec: number;
   remainingSources: number;
   disposed: boolean;
 }
@@ -857,8 +858,11 @@ export function mapBattleEventToSfx(
 }
 
 function resolveClanPayoffCueKey(
-  event: Pick<BattleEventView, 'kind'> & { readonly label?: string | null },
+  event: (Pick<BattleEventView, 'kind'> & { readonly label?: string | null }) | null | undefined,
 ): ClanPayoffCueKey | null {
+  if (event == null || typeof event !== 'object') {
+    return null;
+  }
   switch (event.kind) {
     case 'echo_discharge':
       return 'clan-echo';
@@ -1038,7 +1042,28 @@ export class NightcodexAudio {
     if (this.reducedStimulus === next) {
       return;
     }
+    const wasReduced = this.reducedStimulus;
     this.reducedStimulus = next;
+    if (
+      !wasReduced &&
+      this.reducedStimulus &&
+      !this.disposed &&
+      this.ctx !== null &&
+      this.ctx.state !== 'closed'
+    ) {
+      const nowCtx = this.getSafeCurrentTime(this.ctx);
+      const cancelCutoffSec = nowCtx + 0.02;
+      for (const voice of [...this.activeVoices]) {
+        if (this.ambienceVoices.has(voice)) {
+          continue;
+        }
+        if (Number.isFinite(voice.startSec) && voice.startSec > cancelCutoffSec) {
+          this.disposeVoice(voice);
+        }
+      }
+      this.pruneSecretRevealEntries(nowCtx);
+      this.pruneFutureScheduledStateAfter(nowCtx, cancelCutoffSec);
+    }
     this.applyAmbienceReducedStimulus();
   }
 
@@ -1291,6 +1316,9 @@ export class NightcodexAudio {
     element?: ElementId,
     delaySec?: number,
   ): boolean {
+    if (event == null || typeof event !== 'object') {
+      return false;
+    }
     const clanKey = resolveClanPayoffCueKey(event);
     if (clanKey !== null) {
       return this.playClanPayoffCue(clanKey, element, delaySec);
@@ -1432,7 +1460,7 @@ export class NightcodexAudio {
           pitchDetuneRatio: acquisition.pitchDetuneRatio,
           ...(isCalm ? { reducedStimulus: true } : {}),
         });
-      });
+      }, false, effectiveSec);
     } catch {
       this.combatLimiter.rollbackLast(params.element, effectiveSec);
       return false;
@@ -1497,7 +1525,7 @@ export class NightcodexAudio {
             reducedStimulus: this.reducedStimulus,
           },
         );
-      });
+      }, false, effectiveSec);
     } catch {
       return false;
     }
@@ -1759,6 +1787,150 @@ export class NightcodexAudio {
    * without disturbing persistent ambience managed by `stopAmbience()`.
    * Safe and idempotent across null, closed, or disposed contexts.
    */
+  private pruneFutureScheduledStateAfter(nowCtx: number, cancelCutoffSec: number): void {
+    const pruneTimesAfter = (times: number[]): number | null => {
+      let writeIdx = 0;
+      let earliestPruned: number | null = null;
+      for (let i = 0; i < times.length; i++) {
+        const ts = times[i];
+        if (ts === undefined) {
+          continue;
+        }
+        if (ts > cancelCutoffSec + 1e-6) {
+          if (earliestPruned === null || ts < earliestPruned) {
+            earliestPruned = ts;
+          }
+          continue;
+        }
+        times[writeIdx] = ts;
+        writeIdx += 1;
+      }
+      times.length = writeIdx;
+      return earliestPruned;
+    };
+
+    pruneTimesAfter(this.combatOnsetTimesSec);
+    pruneTimesAfter(this.elementalOnsetTimesSec);
+    pruneTimesAfter(this.recentSecretRevealTimesSec);
+    const prunedDeepDuckSec = pruneTimesAfter(this.recentDeepDuckTimesSec);
+    const prunedElementalDuckSec = pruneTimesAfter(this.recentElementalDuckTimesSec);
+    this.combatLimiter.pruneAfter(cancelCutoffSec);
+
+    for (const [key, entries] of this.cueStackEntries.entries()) {
+      let writeIdx = 0;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (entry !== undefined && entry.scheduledSec <= cancelCutoffSec + 1e-6) {
+          entries[writeIdx] = entry;
+          writeIdx += 1;
+        }
+      }
+      if (writeIdx === 0) {
+        this.cueStackEntries.delete(key);
+      } else {
+        entries.length = writeIdx;
+      }
+    }
+
+    for (const [cueKey, stamps] of this.lastCueTime.entries()) {
+      let writeIdx = 0;
+      for (let i = 0; i < stamps.length; i++) {
+        const stamp = stamps[i];
+        if (stamp !== undefined && stamp.ctxTimeSec <= cancelCutoffSec + 1e-6) {
+          stamps[writeIdx] = stamp;
+          writeIdx += 1;
+        }
+      }
+      if (writeIdx === 0) {
+        this.lastCueTime.delete(cueKey);
+      } else {
+        stamps.length = writeIdx;
+      }
+    }
+
+    let earliestPrunedDuckSec: number | null = null;
+    if (prunedDeepDuckSec !== null) {
+      earliestPrunedDuckSec = prunedDeepDuckSec;
+    }
+    if (
+      prunedElementalDuckSec !== null &&
+      (earliestPrunedDuckSec === null || prunedElementalDuckSec < earliestPrunedDuckSec)
+    ) {
+      earliestPrunedDuckSec = prunedElementalDuckSec;
+    }
+
+    const knots = this.ambienceDuckKnots;
+    let hasImmediateKnot = false;
+    for (let i = 0; i < knots.length; i++) {
+      const knot = knots[i];
+      if (knot !== undefined && knot.time <= cancelCutoffSec + 1e-6) {
+        hasImmediateKnot = true;
+        break;
+      }
+    }
+    if (earliestPrunedDuckSec === null && knots.length > 0 && !hasImmediateKnot) {
+      earliestPrunedDuckSec = knots[0]!.time;
+    }
+
+    if (earliestPrunedDuckSec === null) {
+      return;
+    }
+
+    const base = AUDIO_GAIN_DEFAULTS.ambience;
+    const probeImmediateSec = Math.min(earliestPrunedDuckSec, nowCtx + 0.2);
+    const hasActiveImmediateDuck =
+      hasImmediateKnot &&
+      (this.evaluateTrackedDuckState(nowCtx, base).gain < base - 1e-4 ||
+        this.evaluateTrackedDuckState(probeImmediateSec, base).gain < base - 1e-4);
+
+    if (!hasActiveImmediateDuck) {
+      knots.length = 0;
+      if (this.ambienceGain !== null) {
+        try {
+          anchorAndCancelParam(this.ambienceGain.gain, nowCtx, base);
+          linearRampParam(this.ambienceGain.gain, base, nowCtx + 0.015);
+        } catch {
+          // Non-fatal: future duck knots already cleared.
+        }
+      }
+      return;
+    }
+
+    // Immediate duck (<= cancelCutoffSec) is still playing; preserve it while stripping
+    // cancelled future re-dips starting at earliestPrunedDuckSec and recovering cleanly to base.
+    const trackedAtPrune = this.evaluateTrackedDuckState(earliestPrunedDuckSec, base);
+    let keepCount = 0;
+    let lastKeptTime = nowCtx;
+    for (let i = 0; i < knots.length; i++) {
+      const knot = knots[i];
+      if (knot !== undefined && knot.time < earliestPrunedDuckSec - 1e-6) {
+        knots[keepCount] = knot;
+        lastKeptTime = knot.time;
+        keepCount += 1;
+      }
+    }
+    knots.length = keepCount;
+    const recoverEndSec = Math.max(earliestPrunedDuckSec + 0.05, lastKeptTime + 0.45);
+    if (this.ambienceGain !== null) {
+      try {
+        const param = this.ambienceGain.gain;
+        if (typeof param.cancelAndHoldAtTime === 'function') {
+          param.cancelAndHoldAtTime(earliestPrunedDuckSec);
+        } else if (typeof param.cancelScheduledValues === 'function') {
+          param.cancelScheduledValues(earliestPrunedDuckSec);
+          linearRampParam(param, trackedAtPrune.gain, earliestPrunedDuckSec);
+        }
+        linearRampParam(param, base, recoverEndSec);
+      } catch {
+        // Non-fatal: keep tracked knots consistent even on stubbed AudioParams.
+      }
+    }
+    knots.push(
+      { time: earliestPrunedDuckSec, value: trackedAtPrune.gain, kind: 'linear' },
+      { time: recoverEndSec, value: base, kind: 'linear' },
+    );
+  }
+
   public stopAllSfx(): void {
     for (const voice of [...this.activeVoices]) {
       if (this.ambienceVoices.has(voice)) {
@@ -2931,10 +3103,13 @@ export class NightcodexAudio {
     sources: readonly AudioScheduledSourceNode[],
     nodes: readonly AudioNode[],
     isAmbience = false,
+    startSec = 0,
   ): TrackedVoice {
+    const safeStartSec = Number.isFinite(startSec) ? startSec : 0;
     const voice: TrackedVoice = {
       sources: [...sources],
       nodes: [...nodes],
+      startSec: safeStartSec,
       remainingSources: sources.length,
       disposed: false,
     };
@@ -2991,12 +3166,13 @@ export class NightcodexAudio {
   private runTrackedVoice(
     build: (sources: AudioScheduledSourceNode[], nodes: AudioNode[]) => void,
     isAmbience = false,
+    startSec = 0,
   ): TrackedVoice {
     const sources: AudioScheduledSourceNode[] = [];
     const nodes: AudioNode[] = [];
     try {
       build(sources, nodes);
-      return this.trackVoice(sources, nodes, isAmbience);
+      return this.trackVoice(sources, nodes, isAmbience, startSec);
     } catch (error) {
       for (const source of sources) {
         source.onended = null;
@@ -3137,7 +3313,7 @@ export class NightcodexAudio {
       oscGain.connect(dest);
       osc.start(t);
       osc.stop(t + 0.029);
-    });
+    }, false, t);
   }
 
   /** 2. `ui-click`: tactile restrained jade tap sine (D4 293.66Hz; confirm adds A4 440.00Hz +35ms), atk 4ms, dec 45–85ms, peak ~0.06 */
@@ -3190,7 +3366,7 @@ export class NightcodexAudio {
         secondOsc.start(t2);
         secondOsc.stop(t2 + 0.092);
       }
-    });
+    }, false, t);
   }
 
   /** 3. `hit-light`: near-inaudible routine stone/wood tick (280→95Hz, 65ms + narrow BP 1200Hz), peak ~0.04 */
@@ -3258,7 +3434,7 @@ export class NightcodexAudio {
         clickGain.connect(dest);
         source.start(t, offset, 0.022);
       }
-    });
+    }, false, t);
   }
 
   private appendHitHeavyLayers(
@@ -3344,7 +3520,7 @@ export class NightcodexAudio {
         detuneRatio,
         reducedStimulus,
       );
-    });
+    }, false, t);
   }
 
   /** 5. `hit-crit`: light impact + delicate bronze chime (A4 440Hz + 1214.40Hz [2.76x]), LP 1800Hz, dec 320ms, peak ~0.09 */
@@ -3419,7 +3595,7 @@ export class NightcodexAudio {
       overGain.connect(chimeLp);
       overtone.start(t);
       overtone.stop(t + 0.246);
-    });
+    }, false, t);
   }
 
   /** 6. `shield-break`: restrained HP shatter + 3 soft descending jade chimes (D5→C5→A4) + ducking, peak ~0.12 */
@@ -3541,7 +3717,7 @@ export class NightcodexAudio {
           harm.stop(ti + 0.216);
         }
       }
-    });
+    }, false, t);
     if (shouldDuck) {
       try {
         this.duckAmbience(t);
@@ -3610,7 +3786,7 @@ export class NightcodexAudio {
         osc.start(ti);
         osc.stop(ti + 0.01 + step.decay);
       }
-    });
+    }, false, t);
   }
 
   /**
@@ -3912,7 +4088,7 @@ export class NightcodexAudio {
           break;
         }
       }
-    });
+    }, false, t);
   }
 
   /**
@@ -4028,7 +4204,7 @@ export class NightcodexAudio {
         osc.start(ti);
         osc.stop(ti + note.attackSec + note.decaySec + 0.008);
       }
-    });
+    }, false, t);
   }
 
   /**
@@ -4171,7 +4347,7 @@ export class NightcodexAudio {
         tickGain.connect(dest);
         tickSrc.start(tLand, tickOffset, 0.03);
       }
-    });
+    }, false, t);
   }
 
   /** 9b. `unit-defeat`: hero accent toll for a fallen beast (G3→D3→A2 muted bronze descent + dark lowpass breath + ducking), peak ~0.34 */
@@ -4236,7 +4412,7 @@ export class NightcodexAudio {
         breathGain.connect(lp);
         source.start(t, offset, 0.34);
       }
-    });
+    }, false, t);
     if (shouldDuck) {
       try {
         this.duckAmbience(t);
@@ -4301,7 +4477,7 @@ export class NightcodexAudio {
         osc.start(t);
         osc.stop(t + 0.432);
       }
-    });
+    }, false, t);
   }
 
   /** 11. `bind-success`: hero accent WuXing-tinted bronze-jade 4-note ascending pentatonic guqin arpeggio (D4→G4→A4→D5, shared `bindLp` resonance tail 820ms + ducking), peak ~0.36 */
@@ -4413,7 +4589,7 @@ export class NightcodexAudio {
           source.start(ti, offset, 0.014);
         }
       }
-    });
+    }, false, t);
     if (shouldDuck) {
       try {
         this.duckAmbience(t);
@@ -4507,7 +4683,7 @@ export class NightcodexAudio {
         gritGain.connect(strictLp);
         source.start(t, offset, 0.2);
       }
-    });
+    }, false, t);
   }
 
   /** 13. `boss-gong`: monumental 5-partial inharmonic bronze gong (D2 73.42Hz × [1, 1.41, 2.13, 2.91, 3.85]), atk 45ms, LP 240→1100→320Hz, tail 1800ms + ducking, peak 0.40 */
@@ -4569,7 +4745,7 @@ export class NightcodexAudio {
         osc.start(t);
         osc.stop(t + 1.89);
       }
-    });
+    }, false, t);
     if (shouldDuck) {
       try {
         this.duckAmbience(t);
@@ -4653,7 +4829,7 @@ export class NightcodexAudio {
         osc.start(ti);
         osc.stop(ti + 0.01 + tone.decay);
       }
-    });
+    }, false, t);
   }
 
   /** 13c. `unlock-chime`: crystalline bronze-jade "叮" highlight in D-minor pentatonic (D5 587.33Hz + A5 880.00Hz + D6 1174.66Hz, ~720ms clean exponential decay), peak ~0.32 */
@@ -4735,7 +4911,7 @@ export class NightcodexAudio {
         osc.start(ti);
         osc.stop(ti + 0.012 + partial.decaySec);
       }
-    });
+    }, false, t);
     if (shouldDuck) {
       try {
         this.duckAmbience(t);
@@ -4860,7 +5036,7 @@ export class NightcodexAudio {
         osc.start(note.start);
         osc.stop(note.start + note.attack + 0.286);
       }
-    });
+    }, false, t);
   }
 
   // =========================================================================
@@ -4988,6 +5164,6 @@ export class NightcodexAudio {
         harm.start(t);
         harm.stop(t + 0.86);
       }
-    }, true);
+    }, true, t);
   }
 }
