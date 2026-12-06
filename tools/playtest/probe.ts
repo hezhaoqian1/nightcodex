@@ -1343,7 +1343,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     },
 
     awaitGameplayRafAnchor(timeoutMs) {
-      const limitMs = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 500;
+      const limitMs =
+        typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+          ? timeoutMs
+          : 500;
       if (gameplayReadyTs === null) {
         gameplayReadyTs = performance.now();
       }
@@ -1353,30 +1356,39 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       return new Promise((resolve) => {
         const startedAt = performance.now();
         let settled = false;
+        let pollRafId = null;
+        let timer = null;
         const finish = (ok) => {
           if (settled) return;
           settled = true;
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (pollRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(pollRafId);
+            pollRafId = null;
+          }
           resolve(ok);
         };
-        const timer = setTimeout(
+        timer = setTimeout(
           () => finish(gameplayReadyTs !== null && prevRafTs !== null && prevRafTs >= gameplayReadyTs),
           limitMs,
         );
         const poll = () => {
+          pollRafId = null;
           if (settled) return;
           if (gameplayReadyTs !== null && prevRafTs !== null && prevRafTs >= gameplayReadyTs) {
-            clearTimeout(timer);
             finish(true);
             return;
           }
           if (performance.now() - startedAt >= limitMs) {
-            clearTimeout(timer);
             finish(false);
             return;
           }
-          requestAnimationFrame(poll);
+          pollRafId = requestAnimationFrame(poll);
         };
-        requestAnimationFrame(poll);
+        pollRafId = requestAnimationFrame(poll);
       });
     },
 
@@ -1456,6 +1468,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       let settled = false;
       const waitPromise = new Promise((resolve) => {
         let timerId = null;
+        let pollRafId = null;
         const finish = (drainedByRaf) => {
           if (settled) return;
           settled = true;
@@ -1466,6 +1479,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           if (timerId !== null) {
             clearTimeout(timerId);
             timerId = null;
+          }
+          if (pollRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(pollRafId);
+            pollRafId = null;
           }
           if (!drainedByRaf && pauseDepth === 0 && pauseEpoch === myEpoch) {
             resumeTimeoutCount += 1;
@@ -1488,6 +1505,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
         const deadline = performance.now() + limitMs;
         const poll = () => {
+          pollRafId = null;
           if (settled) return;
           if (
             pauseEpoch !== myEpoch ||
@@ -1501,9 +1519,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             finish(false);
             return;
           }
-          requestAnimationFrame(poll);
+          pollRafId = requestAnimationFrame(poll);
         };
-        requestAnimationFrame(poll);
+        pollRafId = requestAnimationFrame(poll);
       });
       if (!settled) {
         activeResumeWaitEpoch = myEpoch;
