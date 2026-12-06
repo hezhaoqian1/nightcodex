@@ -1131,7 +1131,10 @@ function canonicalizeBossEncounterNodeSpecies(
   bossSpeciesId: string,
 ): DungeonFloor {
   if (
+    dungeon == null ||
     !Array.isArray(dungeon.encounters) ||
+    typeof encounterId !== 'string' ||
+    typeof bossSpeciesId !== 'string' ||
     encounterId.length === 0 ||
     bossSpeciesId.length === 0
   ) {
@@ -1139,7 +1142,13 @@ function canonicalizeBossEncounterNodeSpecies(
   }
   let changed = false;
   const nextEncounters = dungeon.encounters.map((enc) => {
-    if (enc.id === encounterId && enc.tier === 'boss' && enc.speciesId !== bossSpeciesId) {
+    if (
+      enc != null &&
+      typeof enc === 'object' &&
+      enc.id === encounterId &&
+      enc.tier === 'boss' &&
+      enc.speciesId !== bossSpeciesId
+    ) {
       changed = true;
       return { ...enc, speciesId: bossSpeciesId };
     }
@@ -1154,24 +1163,37 @@ function canonicalizeResolvedBossEncounter(
 ): RunState {
   if (
     prevState.phase !== 'battle' ||
-    prevState.battle === null ||
+    prevState.battle == null ||
     !prevState.battle.isBoss ||
-    prevState.battle.bossState === undefined ||
+    prevState.battle.bossState == null ||
+    typeof prevState.battle.bossState !== 'object' ||
+    typeof prevState.battle.encounterId !== 'string' ||
+    !Array.isArray(prevState.battle.enemies) ||
     nextState.battle !== null ||
+    nextState.phase === 'gameover' ||
     nextState.stats.battlesWon <= prevState.stats.battlesWon
   ) {
     return nextState;
   }
-  const bossUid = prevState.battle.bossState.bossUid;
+  const bossUid =
+    typeof prevState.battle.bossState.bossUid === 'string'
+      ? prevState.battle.bossState.bossUid
+      : '';
   const bossEnemy =
-    prevState.battle.enemies.find((enemy) => enemy.uid === bossUid) ?? prevState.battle.enemies[0];
-  if (bossEnemy === undefined || bossEnemy.speciesId.trim().length === 0) {
+    (bossUid.length > 0
+      ? prevState.battle.enemies.find((enemy) => enemy != null && enemy.uid === bossUid)
+      : undefined) ?? prevState.battle.enemies.find((enemy) => enemy != null);
+  const canonicalSpeciesId =
+    bossEnemy != null && typeof bossEnemy.speciesId === 'string'
+      ? bossEnemy.speciesId.trim()
+      : '';
+  if (canonicalSpeciesId.length === 0) {
     return nextState;
   }
   const nextDungeon = canonicalizeBossEncounterNodeSpecies(
     nextState.dungeon,
     prevState.battle.encounterId,
-    bossEnemy.speciesId,
+    canonicalSpeciesId,
   );
   return nextDungeon === nextState.dungeon ? nextState : { ...nextState, dungeon: nextDungeon };
 }

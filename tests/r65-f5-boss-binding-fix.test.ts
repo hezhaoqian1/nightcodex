@@ -7,6 +7,7 @@ import {
   stateHash,
   step,
   type ContentPack,
+  type CreatureInstance,
   type Direction,
   type EncounterNode,
   type RunState,
@@ -783,5 +784,99 @@ describe('R65 [P1]: Floor-5 & Floor-3 Boss archetype binding and escort slot pre
         expect(stateHash(loaded.data.state)).toBe(stateHash(afterVictory));
       }
     }
+  });
+
+  it('[Audit 527828b7 R2] malformed null bossState, sparse battle.enemies, and sparse dungeon.encounters never throw on boss victory and still canonicalize resolved boss node', () => {
+    const floor5Base = descendToFloor(42, 5, 5);
+    const { state: floor5Brazier, boss } = injectBossSpecies(floor5Base, 'ember_brazier');
+    const entered = stepIntoEncounter(floor5Brazier, boss);
+    const bossEnemy = entered.battle!.enemies[0]!;
+    const finalPhaseBoss: CreatureInstance = { ...bossEnemy, hp: 1, shield: 0 };
+    const bossOnlyIntents = entered.battle!.enemyIntents.filter(
+      (intent) => intent.actorUid === bossEnemy.uid,
+    );
+    const legacyBossNode: EncounterNode = { ...boss, speciesId: 'seal_edict', resolved: false };
+
+    // 1. isBoss: true with malformed bossState: null -> no TypeError, clean victory
+    const nullBossStateBattle: RunState = {
+      ...entered,
+      battle: {
+        ...entered.battle!,
+        isBoss: true,
+        bossState: null as unknown as RunState['battle'] extends { bossState?: infer B } ? B : never,
+        enemies: [finalPhaseBoss],
+        enemyIntents: bossOnlyIntents,
+      },
+    };
+    const afterNullBossState = step(
+      nullBossStateBattle,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(afterNullBossState.phase).toBe('explore');
+    expect(afterNullBossState.battle).toBeNull();
+    expect(afterNullBossState.stats.battlesWon).toBe(entered.stats.battlesWon + 1);
+
+    // 2. Sparse battle.enemies: [null, finalPhaseBoss] with legacy enc-5-0='seal_edict' -> no throw & canonicalizes
+    const sparseEnemiesBattle: RunState = {
+      ...entered,
+      dungeon: {
+        ...entered.dungeon,
+        encounters: entered.dungeon.encounters.map((enc) =>
+          enc.id === boss.id ? legacyBossNode : enc,
+        ),
+      },
+      battle: {
+        ...entered.battle!,
+        bossState: {
+          ...entered.battle!.bossState!,
+          phase: entered.battle!.bossState!.maxPhases,
+          charge: null,
+        },
+        enemies: [null as unknown as CreatureInstance, finalPhaseBoss],
+        enemyIntents: bossOnlyIntents,
+      },
+    };
+    const afterSparseEnemies = step(
+      sparseEnemiesBattle,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(afterSparseEnemies.phase).toBe('explore');
+    expect(afterSparseEnemies.battle).toBeNull();
+    const resolvedAfterSparseEnemies = afterSparseEnemies.dungeon.encounters.find(
+      (enc) => enc != null && enc.id === boss.id,
+    );
+    expect(resolvedAfterSparseEnemies?.resolved).toBe(true);
+    expect(resolvedAfterSparseEnemies?.speciesId).toBe('ember_brazier');
+
+    // 3. Sparse dungeon.encounters: [null, legacyBossNode] -> no throw, canonicalizes boss node, keeps null entry untouched
+    const sparseEncountersBattle: RunState = {
+      ...entered,
+      dungeon: {
+        ...entered.dungeon,
+        encounters: [null as unknown as EncounterNode, legacyBossNode],
+      },
+      battle: {
+        ...entered.battle!,
+        bossState: {
+          ...entered.battle!.bossState!,
+          phase: entered.battle!.bossState!.maxPhases,
+          charge: null,
+        },
+        enemies: [finalPhaseBoss],
+        enemyIntents: bossOnlyIntents,
+      },
+    };
+    const afterSparseEncounters = step(
+      sparseEncountersBattle,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(afterSparseEncounters.phase).toBe('explore');
+    expect(afterSparseEncounters.battle).toBeNull();
+    expect(afterSparseEncounters.dungeon.encounters[0]).toBeNull();
+    expect(afterSparseEncounters.dungeon.encounters[1]?.resolved).toBe(true);
+    expect(afterSparseEncounters.dungeon.encounters[1]?.speciesId).toBe('ember_brazier');
   });
 });
