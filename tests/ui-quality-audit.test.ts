@@ -1580,7 +1580,11 @@ describe('Quality Audit Repro Suite — Batch B (Performance, Caching & Multi-Re
         (el) => el.tagName === 'BUTTON' && el.dataset.skillSlot !== undefined,
       );
       expect(skillBtns[0]?.textContent).toBe('[J] 檐铃惊夜·后');
-      expect(skillBtns[1]?.textContent).toBe('[K] 断弦绝响·后·鸣×2 ✕');
+      const skill1FullText = [
+        skillBtns[1]?.textContent ?? '',
+        ...(skillBtns[1]?.children.map((c) => c.textContent) ?? []),
+      ].join('');
+      expect(skill1FullText).toBe('[K] 断弦绝响·后·鸣×2·火 ✕');
       expect(skillBtns[1]?.disabled).toBe(true);
       expect(skillWraps[1]?.className).toContain('nc-skill-slot--disabled');
 

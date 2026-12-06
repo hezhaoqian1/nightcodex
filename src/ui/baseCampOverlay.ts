@@ -1266,11 +1266,7 @@ export function mountBaseCampOverlay(
       cardEl.dataset.speciesId = beast.speciesId;
       cardEl.dataset.revealIndex = String(i);
 
-      const tagEl = createEl(
-        'span',
-        'nc-basecamp-harvest-tag',
-        instantReveal ? '✦ 新入谱' : '未启封',
-      );
+      const tagEl = createEl('span', 'nc-basecamp-harvest-tag', '✦ 新入谱');
       const portrait = createEl('canvas', 'nc-canvas-icon nc-basecamp-harvest-portrait');
       drawHarvestBeastPortrait(portrait, beast, HARVEST_PORTRAIT_CSS_SIZE);
       harvestCanvases.push(portrait);

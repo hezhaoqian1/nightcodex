@@ -38,6 +38,8 @@ type FloorFilter = 'all' | '1' | '2' | '3' | '4' | '5';
 type StatusFilter = 'all' | 'bound' | 'unbound' | 'skipped';
 
 const SKIP_STORAGE_KEY = 'nightcodex.codex_skip.v1';
+const CODEX_SYNC_PORTRAIT_LIMIT = 20;
+const CODEX_DEFERRED_PORTRAIT_BATCH_SIZE = 12;
 
 const CLAN_TACTICAL_ROLES: Readonly<Record<ClanId, { readonly short: string; readonly full: string }>> = {
   corrode: { short: '侵蚀·削甲', full: '持续侵蚀损血并削弱护甲，适合拉长回合消耗' },
@@ -419,20 +421,157 @@ export function mountCodexModal(
     cachedCardGeometry = null;
     cachedCardGeometrySource = null;
   }
-  const cardCacheBySpecies = new Map<
-    string,
-    {
-      readonly key: string;
-      readonly button: HTMLButtonElement;
-      readonly canvases: readonly HTMLCanvasElement[];
-    }
-  >();
+  interface CachedCodexCard {
+    readonly speciesId: string;
+    readonly key: string;
+    readonly button: HTMLButtonElement;
+    readonly portraitCanvas: HTMLCanvasElement;
+    readonly clanCanvas: HTMLCanvasElement;
+    readonly elCanvas: HTMLCanvasElement;
+    readonly canvases: readonly HTMLCanvasElement[];
+    entry: CodexEntryView;
+    revealed: boolean;
+    portraitDrawn: boolean;
+  }
+  const cardCacheBySpecies = new Map<string, CachedCodexCard>();
+  let portraitBatchRafId: number | null = null;
+  let pendingPortraitQueue: CachedCodexCard[] = [];
+  let pendingPortraitCursor = 0;
   const skippedSpeciesIds = persistSkipState ? loadSkippedSpecies() : new Set<string>();
 
   function releaseCanvases(canvases: readonly HTMLCanvasElement[]): void {
     for (const canvas of canvases) {
       canvas.width = 0;
       canvas.height = 0;
+    }
+  }
+
+  function canDeferCardPortraits(): boolean {
+    return (
+      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+    );
+  }
+
+  function cancelPortraitBatchRaf(): void {
+    if (portraitBatchRafId !== null) {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(portraitBatchRafId);
+      }
+      portraitBatchRafId = null;
+    }
+    pendingPortraitQueue.length = 0;
+    pendingPortraitCursor = 0;
+  }
+
+  function paintCachedCardCanvases(cached: CachedCodexCard): void {
+    cached.portraitDrawn = true;
+    drawEntryCreature(cached.portraitCanvas, cached.entry, SPRITE_SIZES.card);
+    const clanCtx = prepareCanvas(cached.clanCanvas, SPRITE_SIZES.emblemSmall);
+    if (clanCtx) {
+      drawClanEmblem(
+        clanCtx,
+        cached.entry.clan,
+        SPRITE_SIZES.emblemSmall / 2,
+        SPRITE_SIZES.emblemSmall / 2,
+        SPRITE_SIZES.emblemSmall,
+        { monochrome: !cached.revealed },
+      );
+    }
+    const elCtx = prepareCanvas(cached.elCanvas, SPRITE_SIZES.emblemSmall);
+    if (elCtx) {
+      drawElementEmblem(
+        elCtx,
+        cached.entry.element,
+        SPRITE_SIZES.emblemSmall / 2,
+        SPRITE_SIZES.emblemSmall / 2,
+        SPRITE_SIZES.emblemSmall,
+        { monochrome: !cached.revealed },
+      );
+    }
+  }
+
+  function flushNextPortraitBatch(): void {
+    portraitBatchRafId = null;
+    if (destroyed || !openState) {
+      pendingPortraitQueue.length = 0;
+      pendingPortraitCursor = 0;
+      return;
+    }
+    let drawnInBatch = 0;
+    while (
+      pendingPortraitCursor < pendingPortraitQueue.length &&
+      drawnInBatch < CODEX_DEFERRED_PORTRAIT_BATCH_SIZE
+    ) {
+      const item = pendingPortraitQueue[pendingPortraitCursor]!;
+      pendingPortraitCursor += 1;
+      if (item.portraitDrawn || cardCacheBySpecies.get(item.speciesId) !== item) {
+        continue;
+      }
+      paintCachedCardCanvases(item);
+      drawnInBatch += 1;
+    }
+    if (pendingPortraitCursor < pendingPortraitQueue.length) {
+      schedulePortraitBatch();
+    } else {
+      pendingPortraitQueue.length = 0;
+      pendingPortraitCursor = 0;
+    }
+  }
+
+  function schedulePortraitBatch(): void {
+    if (
+      destroyed ||
+      !openState ||
+      portraitBatchRafId !== null ||
+      pendingPortraitCursor >= pendingPortraitQueue.length
+    ) {
+      return;
+    }
+    if (!canDeferCardPortraits()) {
+      while (pendingPortraitCursor < pendingPortraitQueue.length) {
+        const item = pendingPortraitQueue[pendingPortraitCursor]!;
+        pendingPortraitCursor += 1;
+        if (!item.portraitDrawn && cardCacheBySpecies.get(item.speciesId) === item) {
+          paintCachedCardCanvases(item);
+        }
+      }
+      pendingPortraitQueue.length = 0;
+      pendingPortraitCursor = 0;
+      return;
+    }
+    let completedSync = false;
+    const id = window.requestAnimationFrame(() => {
+      completedSync = true;
+      flushNextPortraitBatch();
+    });
+    if (!completedSync) {
+      portraitBatchRafId = id;
+    }
+  }
+
+  function resumePendingRenderedPortraits(): void {
+    cancelPortraitBatchRaf();
+    if (destroyed || !openState || renderedCardButtons.length === 0) {
+      return;
+    }
+    const deferAllowed = canDeferCardPortraits();
+    for (let i = 0; i < renderedCardButtons.length; i += 1) {
+      const spId = renderedCardButtons[i]?.dataset.speciesId;
+      if (!spId) {
+        continue;
+      }
+      const cached = cardCacheBySpecies.get(spId);
+      if (!cached || cached.portraitDrawn) {
+        continue;
+      }
+      if (!deferAllowed || i < CODEX_SYNC_PORTRAIT_LIMIT || spId === selectedSpeciesId) {
+        paintCachedCardCanvases(cached);
+      } else {
+        pendingPortraitQueue.push(cached);
+      }
+    }
+    if (pendingPortraitQueue.length > 0) {
+      schedulePortraitBatch();
     }
   }
 
@@ -1223,12 +1362,20 @@ export function mountCodexModal(
       }
     }
 
+    if (selectedSpeciesId !== null) {
+      const selectedCached = cardCacheBySpecies.get(selectedSpeciesId);
+      if (selectedCached && !selectedCached.portraitDrawn) {
+        paintCachedCardCanvases(selectedCached);
+      }
+    }
+
     renderDetailPanel(selectedEntry);
   }
 
   function buildCodexCard(
     entry: CodexEntryView,
     selectedEntry: CodexEntryView | null,
+    drawPortraitSync: boolean,
   ): HTMLButtonElement {
     const isSelected = selectedEntry !== null && entry.speciesId === selectedEntry.speciesId;
     const boundCount = safeInt(entry.boundCount, 0);
@@ -1243,12 +1390,21 @@ export function mountCodexModal(
     const cacheKey = `${entry.speciesId}|${entry.name}|${entry.clan}|${entry.element}|${entry.rarity}|${revealed ? '1' : '0'}|${stateTag}|${boundCount}|${entry.habitatLabel ?? ''}|${floorsKey}|${entry.bondHint ? '1' : '0'}|${affixKey}|${dprKey}`;
     const cached = cardCacheBySpecies.get(entry.speciesId);
     if (cached && cached.key === cacheKey) {
+      cached.entry = entry;
+      cached.revealed = revealed;
       cached.button.classList.toggle('nc-codex-card--selected', isSelected);
       cached.button.setAttribute('aria-pressed', String(isSelected));
       if (isSelected) {
         cached.button.setAttribute('aria-current', 'true');
       } else {
         cached.button.removeAttribute('aria-current');
+      }
+      if (!cached.portraitDrawn) {
+        if (drawPortraitSync) {
+          paintCachedCardCanvases(cached);
+        } else {
+          pendingPortraitQueue.push(cached);
+        }
       }
       return cached.button;
     }
@@ -1315,10 +1471,13 @@ export function mountCodexModal(
     );
     card.appendChild(boundPill);
 
-    // 64x64 procedural Canvas creature preview
+    // 64x64 procedural Canvas creature preview (deferred offscreen cards reserve exact CSS box size with 0 backing store until painted)
     const stage = createEl('div', 'nc-codex-card-stage');
     const creatureCanvas = createEl('canvas', 'nc-canvas-icon');
-    drawEntryCreature(creatureCanvas, entry, SPRITE_SIZES.card);
+    creatureCanvas.width = 0;
+    creatureCanvas.height = 0;
+    creatureCanvas.style.width = `${SPRITE_SIZES.card}px`;
+    creatureCanvas.style.height = `${SPRITE_SIZES.card}px`;
     stage.appendChild(creatureCanvas);
     card.appendChild(stage);
 
@@ -1330,33 +1489,19 @@ export function mountCodexModal(
 
     const clanTag = createEl('span', 'nc-emblem-tag');
     const clanCanvas = createEl('canvas', 'nc-canvas-icon');
-    const clanCtx = prepareCanvas(clanCanvas, SPRITE_SIZES.emblemSmall);
-    if (clanCtx) {
-      drawClanEmblem(
-        clanCtx,
-        entry.clan,
-        SPRITE_SIZES.emblemSmall / 2,
-        SPRITE_SIZES.emblemSmall / 2,
-        SPRITE_SIZES.emblemSmall,
-        { monochrome: !revealed },
-      );
-    }
+    clanCanvas.width = 0;
+    clanCanvas.height = 0;
+    clanCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
+    clanCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
     clanTag.appendChild(clanCanvas);
     clanTag.appendChild(createEl('span', undefined, CLAN_LABELS[entry.clan].short));
 
     const elTag = createEl('span', 'nc-emblem-tag');
     const elCanvas = createEl('canvas', 'nc-canvas-icon');
-    const elCtx = prepareCanvas(elCanvas, SPRITE_SIZES.emblemSmall);
-    if (elCtx) {
-      drawElementEmblem(
-        elCtx,
-        entry.element,
-        SPRITE_SIZES.emblemSmall / 2,
-        SPRITE_SIZES.emblemSmall / 2,
-        SPRITE_SIZES.emblemSmall,
-        { monochrome: !revealed },
-      );
-    }
+    elCanvas.width = 0;
+    elCanvas.height = 0;
+    elCanvas.style.width = `${SPRITE_SIZES.emblemSmall}px`;
+    elCanvas.style.height = `${SPRITE_SIZES.emblemSmall}px`;
     elTag.appendChild(elCanvas);
     elTag.appendChild(createEl('span', undefined, ELEMENT_LABELS[entry.element]));
 
@@ -1387,11 +1532,24 @@ export function mountCodexModal(
     if (cached) {
       releaseCanvases(cached.canvases);
     }
-    cardCacheBySpecies.set(entry.speciesId, {
+    const nextCached: CachedCodexCard = {
+      speciesId: entry.speciesId,
       key: cacheKey,
       button: card,
+      portraitCanvas: creatureCanvas,
+      clanCanvas,
+      elCanvas,
       canvases: [creatureCanvas, clanCanvas, elCanvas],
-    });
+      entry,
+      revealed,
+      portraitDrawn: false,
+    };
+    cardCacheBySpecies.set(entry.speciesId, nextCached);
+    if (drawPortraitSync) {
+      paintCachedCardCanvases(nextCached);
+    } else {
+      pendingPortraitQueue.push(nextCached);
+    }
     return card;
   }
 
@@ -1399,6 +1557,8 @@ export function mountCodexModal(
     if (!currentCodex) {
       return;
     }
+
+    cancelPortraitBatchRaf();
 
     // Prune cached cards for species no longer present in the active codex snapshot.
     if (cardCacheBySpecies.size > 0) {
@@ -1549,8 +1709,18 @@ export function mountCodexModal(
       null;
     selectedSpeciesId = selectedEntry ? selectedEntry.speciesId : null;
 
+    const deferOffscreenPortraits =
+      canDeferCardPortraits() && visibleEntries.length > CODEX_SYNC_PORTRAIT_LIMIT;
+    let cardRenderIndex = 0;
+
     const appendCard = (targetGrid: HTMLElement, entry: CodexEntryView): void => {
-      const card = buildCodexCard(entry, selectedEntry);
+      const isSelectedCard = selectedEntry !== null && entry.speciesId === selectedEntry.speciesId;
+      const drawSync =
+        !deferOffscreenPortraits ||
+        isSelectedCard ||
+        cardRenderIndex < CODEX_SYNC_PORTRAIT_LIMIT;
+      cardRenderIndex += 1;
+      const card = buildCodexCard(entry, selectedEntry, drawSync);
       targetGrid.appendChild(card);
       renderedCardButtons.push(card);
     };
@@ -1651,6 +1821,10 @@ export function mountCodexModal(
         (card) => card.dataset.speciesId === activeCardSpeciesId,
       );
       cardToRefocus?.focus();
+    }
+
+    if (pendingPortraitQueue.length > 0) {
+      schedulePortraitBatch();
     }
 
     renderDetailPanel(selectedEntry);
@@ -2160,6 +2334,7 @@ export function mountCodexModal(
       lastCodexSignature = nextSig;
       renderCodexView();
     } else if (wasClosed) {
+      resumePendingRenderedPortraits();
       scheduleDetailScrollCue();
     }
     const focusInsideModal =
@@ -2194,6 +2369,7 @@ export function mountCodexModal(
     }
     openState = false;
     invalidateCardGeometryCache();
+    cancelPortraitBatchRaf();
     cancelDetailScrollRaf();
     backdrop.hidden = true;
     if (previouslyFocused && previouslyFocused.isConnected) {
@@ -2227,6 +2403,7 @@ export function mountCodexModal(
     detailPane.removeEventListener('scroll', queueDetailScrollCue);
     window.removeEventListener('resize', onWindowResize);
     window.removeEventListener('keydown', onWindowKeyDown, true);
+    cancelPortraitBatchRaf();
     cancelDetailScrollRaf();
     releaseCanvases(detailCanvases);
     detailCanvases = [];

@@ -400,7 +400,7 @@ export function mountShrineOfferModal(
         const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
         const sigTeaser =
           typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
-        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
+        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
       }
     }
 
@@ -506,26 +506,42 @@ export function mountShrineOfferModal(
             typeof preview.bonusSummary === 'string' && preview.bonusSummary.trim().length > 0
               ? preview.bonusSummary.trim()
               : '';
-          const explicitTeaser =
+          const isZeroToOneTeaserEligible =
             !isActivating &&
-            preview.nextTier === 0 &&
+            (preview.nextTier === 0 || preview.nextTier === undefined) &&
+            preview.currentCount === 0 &&
+            preview.nextCount === 1;
+          const explicitTeaser =
+            isZeroToOneTeaserEligible &&
             typeof preview.teaserBonusSummary === 'string'
               ? preview.teaserBonusSummary.trim()
               : '';
+          const bonusFallbackTeaser =
+            isZeroToOneTeaserEligible &&
+            preview.nextTier === undefined &&
+            explicitTeaser.length === 0
+              ? bonusText
+              : '';
           const fallbackTeaser =
-            !isActivating &&
-            preview.nextTier === 0 &&
+            isZeroToOneTeaserEligible &&
             explicitTeaser.length === 0 &&
             bonusText.length === 0
               ? getRelicSynergyTier1BonusSummary(preview.tag)
               : '';
-          const teaserText = explicitTeaser.length > 0 ? explicitTeaser : fallbackTeaser;
+          const teaserText =
+            explicitTeaser.length > 0
+              ? explicitTeaser
+              : bonusFallbackTeaser.length > 0
+                ? bonusFallbackTeaser
+                : fallbackTeaser;
           chip.title =
-            bonusText.length > 0
+            isActivating && bonusText.length > 0
               ? `${chipText}：${bonusText}`
               : teaserText.length > 0
                 ? `${chipText}：2件：${teaserText}`
-                : chipText;
+                : bonusText.length > 0
+                  ? `${chipText}：${bonusText}`
+                  : chipText;
           synergyRow.appendChild(chip);
 
           // Keyboard-visible inline bonus cue when picking this relic activates/upgrades a synergy tier,

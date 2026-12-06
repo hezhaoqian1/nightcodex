@@ -3890,7 +3890,7 @@ export function handleUseSkill(
     if (
       !Number.isInteger(input.targetIndex) ||
       input.targetIndex < 0 ||
-      input.targetIndex >= state.battle.enemies.length
+      !Array.isArray(state.battle.enemies) || input.targetIndex >= state.battle.enemies.length
     ) {
       return ignoreAction(sanUse.state, nextTick, input, 'target_index_out_of_bounds');
     }
@@ -3980,7 +3980,7 @@ export function handleAttemptPact(
     if (
       !Number.isInteger(input.targetIndex) ||
       input.targetIndex < 0 ||
-      input.targetIndex >= state.battle.enemies.length
+      !Array.isArray(state.battle.enemies) || input.targetIndex >= state.battle.enemies.length
     ) {
       return ignoreAction(sanPact.state, nextTick, input, 'target_index_out_of_bounds');
     }
