@@ -170,25 +170,31 @@ describe('Floor 3 boss f3_abyss E2E combat loop & save validation', () => {
     expect(lead.shield).toBe(11);
     expect(lead.powerScaleBp).toBe(5900);
 
-    // Unregistered Floor 5 boss (e.g. corrode_abyss / seal_edict, neither f5_warden_brazier nor f5_abyss_fume) omits bossState completely.
-    let f5UnregisteredFound = false;
-    for (let s = 1; s <= 40; s += 1) {
+    // Every Floor 5 boss encounter now resolves to a registered 5F climax boss (f5_warden_brazier or f5_abyss_fume);
+    // Floor 5 non-boss (common/elite) encounters still omit bossState completely.
+    let f5RegisteredBossCount = 0;
+    let f5NonBossChecked = false;
+    for (let s = 1; s <= 12; s += 1) {
       const f5Run = descendToFloor(s, 5);
-      const f5Boss = f5Run.dungeon.encounters.find(
-        (e) =>
-          e.tier === 'boss' &&
-          !e.resolved &&
-          e.speciesId !== 'ember_brazier' &&
-          e.speciesId !== 'corrode_fume',
-      );
+      const f5Boss = f5Run.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved);
       if (f5Boss !== undefined) {
         const f5BossBattle = stepIntoEncounter(f5Run, f5Boss);
-        expect('bossState' in f5BossBattle.battle!).toBe(false);
-        f5UnregisteredFound = true;
-        break;
+        expect(['f5_warden_brazier', 'f5_abyss_fume']).toContain(
+          f5BossBattle.battle!.bossState?.archetypeId,
+        );
+        f5RegisteredBossCount += 1;
+      }
+      if (!f5NonBossChecked) {
+        const f5NonBoss = f5Run.dungeon.encounters.find((e) => e.tier !== 'boss' && !e.resolved);
+        if (f5NonBoss !== undefined) {
+          const f5NonBossBattle = stepIntoEncounter(f5Run, f5NonBoss);
+          expect('bossState' in f5NonBossBattle.battle!).toBe(false);
+          f5NonBossChecked = true;
+        }
       }
     }
-    expect(f5UnregisteredFound).toBe(true);
+    expect(f5RegisteredBossCount).toBe(12);
+    expect(f5NonBossChecked).toBe(true);
 
     // Floor 1 normal battle omits bossState completely.
     const f1 = createRun(abyssSeedBundle.seed, {
