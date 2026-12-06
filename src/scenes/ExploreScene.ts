@@ -287,6 +287,7 @@ let lastBackRowSnipeKeysResult: readonly string[] = EMPTY_STRING_ARRAY;
 
 export function resolveBackRowSnipeKeys(
   activeSkills: ReadonlyArray<BackRowSnipeSkillLike> | undefined,
+  cacheResult = true,
 ): readonly string[] {
   if (!Array.isArray(activeSkills) || activeSkills.length === 0) {
     return EMPTY_STRING_ARRAY;
@@ -296,8 +297,10 @@ export function resolveBackRowSnipeKeys(
   }
   const cached = BACK_ROW_SNIPE_KEYS_CACHE.get(activeSkills);
   if (cached !== undefined) {
-    lastBackRowSnipeSkillsRef = activeSkills;
-    lastBackRowSnipeKeysResult = cached;
+    if (cacheResult) {
+      lastBackRowSnipeSkillsRef = activeSkills;
+      lastBackRowSnipeKeysResult = cached;
+    }
     return cached;
   }
   const keys: string[] = [];
@@ -320,9 +323,11 @@ export function resolveBackRowSnipeKeys(
     }
   }
   const result = keys.length === 0 ? EMPTY_STRING_ARRAY : Object.freeze(keys);
-  BACK_ROW_SNIPE_KEYS_CACHE.set(activeSkills, result);
-  lastBackRowSnipeSkillsRef = activeSkills;
-  lastBackRowSnipeKeysResult = result;
+  if (cacheResult) {
+    BACK_ROW_SNIPE_KEYS_CACHE.set(activeSkills, result);
+    lastBackRowSnipeSkillsRef = activeSkills;
+    lastBackRowSnipeKeysResult = result;
+  }
   return result;
 }
 
@@ -2174,16 +2179,18 @@ function getCachedPrimaryFoeStatusChips(
 let lastResolvedBattleRef: BattleView | null = null;
 let lastResolvedBattleUnits: ResolvedBattleUnits | null = null;
 
-function resolveBattleUnits(battle: BattleView): ResolvedBattleUnits {
+function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBattleUnits {
   if (lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
     return lastResolvedBattleUnits;
   }
+  const battleAllies = Array.isArray(battle.allies) ? battle.allies : EMPTY_UNIT_VIEW_ARRAY;
+  const battleFoes = Array.isArray(battle.foes) ? battle.foes : EMPTY_UNIT_VIEW_ARRAY;
   const allies: PositionedBattleUnit[] = [];
-  const frontAllyIdx = resolveBattleFrontAllyIndex(battle.allies);
+  const frontAllyIdx = resolveBattleFrontAllyIndex(battleAllies);
 
   let allyBackIdx = 0;
-  for (let i = 0; i < battle.allies.length; i += 1) {
-    const unit = battle.allies[i];
+  for (let i = 0; i < battleAllies.length; i += 1) {
+    const unit = battleAllies[i];
     if (unit === undefined) {
       continue;
     }
@@ -2213,10 +2220,10 @@ function resolveBattleUnits(battle: BattleView): ResolvedBattleUnits {
   }
 
   const foes: PositionedBattleUnit[] = [];
-  const activeLivingFoeIdx = battle.foes.findIndex((u) => u.isActive && u.hp > 0);
-  const frontLivingFoeIdx = battle.foes.findIndex((u) => u.row === 'front' && u.hp > 0);
-  const anyLivingFoeIdx = battle.foes.findIndex((u) => u.hp > 0);
-  const activeFoeIdx = battle.foes.findIndex((u) => u.isActive);
+  const activeLivingFoeIdx = battleFoes.findIndex((u) => u != null && u.isActive && u.hp > 0);
+  const frontLivingFoeIdx = battleFoes.findIndex((u) => u != null && u.row === 'front' && u.hp > 0);
+  const anyLivingFoeIdx = battleFoes.findIndex((u) => u != null && u.hp > 0);
+  const activeFoeIdx = battleFoes.findIndex((u) => u != null && u.isActive);
   const frontFoeIdx =
     activeLivingFoeIdx >= 0
       ? activeLivingFoeIdx
@@ -2230,8 +2237,8 @@ function resolveBattleUnits(battle: BattleView): ResolvedBattleUnits {
 
   let primaryFoe: UnitView | null = null;
   let foeBackIdx = 0;
-  for (let i = 0; i < battle.foes.length; i += 1) {
-    const unit = battle.foes[i];
+  for (let i = 0; i < battleFoes.length; i += 1) {
+    const unit = battleFoes[i];
     if (unit === undefined) {
       continue;
     }
@@ -2262,8 +2269,10 @@ function resolveBattleUnits(battle: BattleView): ResolvedBattleUnits {
   }
 
   const resolved: ResolvedBattleUnits = { allies, foes, primaryFoe };
-  lastResolvedBattleRef = battle;
-  lastResolvedBattleUnits = resolved;
+  if (cacheResult) {
+    lastResolvedBattleRef = battle;
+    lastResolvedBattleUnits = resolved;
+  }
   return resolved;
 }
 
@@ -6079,7 +6088,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private resolveSelectedTargetIndex(battle: BattleView | null): number {
-    if (battle === null || battle.foes.length === 0) {
+    if (battle == null || !Array.isArray(battle.foes) || battle.foes.length === 0) {
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
       return 0;
@@ -6112,6 +6121,11 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     const enemies = this.runState.battle.enemies;
+    if (!Array.isArray(enemies)) {
+      this.hasManualTargetSelection = false;
+      this.selectedTargetIndex = 0;
+      return;
+    }
     const livingIndices: number[] = [];
     for (let i = 0; i < enemies.length; i += 1) {
       if ((enemies[i]?.hp ?? 0) > 0) {
@@ -6206,7 +6220,7 @@ export class ExploreScene extends Phaser.Scene {
     let battle = snapshot.battle;
     if (battle !== null) {
       const targetIdx = this.resolveSelectedTargetIndex(battle);
-      const selectedFoe = battle.foes[targetIdx] ?? null;
+      const selectedFoe = Array.isArray(battle.foes) ? (battle.foes[targetIdx] ?? null) : null;
       battle = {
         ...battle,
         selectedTargetName: selectedFoe?.name ?? null,
@@ -7054,6 +7068,16 @@ export class ExploreScene extends Phaser.Scene {
     this.battleBackdropDungeonRef = null;
     this.battleBackdropSecretRoomsRef = undefined;
     this.pendingBattleBackdropPrebake = false;
+    this.releaseSettlementBackdropCanvas();
+    this.chasingTrails.clear();
+    this.pactedEncounterIds.clear();
+    this.encounterGlides.clear();
+    for (const badgeCanvas of this.railSpriteCache.values()) {
+      badgeCanvas.width = 0;
+      badgeCanvas.height = 0;
+    }
+    this.railSpriteCache.clear();
+    this.clearTransientFloorAndBattleRefs();
     this.vfx.clear();
     this.audio.stopAllSfx?.();
     this.stageSwitchLockRemainingSec = 0;
@@ -7328,14 +7352,11 @@ export class ExploreScene extends Phaser.Scene {
     this.battleBackdropDungeonRef = null;
     this.battleBackdropSecretRoomsRef = undefined;
     this.pendingBattleBackdropPrebake = false;
-    this.settlementBackdropKey = '';
+    this.releaseSettlementBackdropCanvas();
     this.invalidateSynergyHudBoundsCache(true);
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
-    lastBackRowSnipeSkillsRef = null;
-    lastBackRowSnipeKeysResult = EMPTY_STRING_ARRAY;
-    this.cachedFallbackTurnOrderBattle = null;
-    this.cachedFallbackTurnOrder = [];
+    this.clearTransientFloorAndBattleRefs();
     for (const badgeCanvas of this.railSpriteCache.values()) {
       badgeCanvas.width = 0;
       badgeCanvas.height = 0;
@@ -8939,12 +8960,13 @@ export class ExploreScene extends Phaser.Scene {
       this.relicToastRemainingSec = 0;
       this.battleBackdropKey = '';
       this.pendingBattleBackdropPrebake = false;
-      this.settlementBackdropKey = '';
       for (const badgeCanvas of this.railSpriteCache.values()) {
         badgeCanvas.width = 0;
         badgeCanvas.height = 0;
       }
       this.railSpriteCache.clear();
+      this.releaseSettlementBackdropCanvas();
+      this.clearTransientFloorAndBattleRefs();
       this.battleBackdropDungeonRef = null;
       this.battleBackdropSecretRoomsRef = undefined;
       this.prewarmedFloorTag = '';
@@ -14145,10 +14167,11 @@ export class ExploreScene extends Phaser.Scene {
       this.drawCachedBattleBackdrop(ctx, width, height);
     }
 
-    const { allies, foes, primaryFoe } = resolveBattleUnits(battle);
+    const { allies, foes, primaryFoe } = resolveBattleUnits(battle, !isWarmup);
+    const battleFoes = Array.isArray(battle.foes) ? battle.foes : EMPTY_UNIT_VIEW_ARRAY;
     let livingFoeCount = 0;
-    for (let i = 0; i < battle.foes.length; i += 1) {
-      if ((battle.foes[i]?.hp ?? 0) > 0) {
+    for (let i = 0; i < battleFoes.length; i += 1) {
+      if ((battleFoes[i]?.hp ?? 0) > 0) {
         livingFoeCount += 1;
       }
     }
@@ -14159,11 +14182,11 @@ export class ExploreScene extends Phaser.Scene {
         selectedTargetIdx = resolvedTargetIdx;
       }
     }
-    const backSnipeKeys = resolveBackRowSnipeKeys(battle.activeSkills);
+    const backSnipeKeys = resolveBackRowSnipeKeys(battle.activeSkills, !isWarmup);
     const hasBackSnipe = backSnipeKeys.length > 0;
     let backSnipeTargetIdx: number | null = null;
     if (!isWarmup && !this.isPreview && this.currentVm.phase === 'battle' && !hidePrimaryFoePlate) {
-      SCRATCH_BACK_SNIPE_TARGET_INPUT.enemies = battle.foes;
+      SCRATCH_BACK_SNIPE_TARGET_INPUT.enemies = battleFoes;
       SCRATCH_BACK_SNIPE_TARGET_INPUT.primarySkillRowTarget = hasBackSnipe
         ? 'back'
         : battle.activeSkills?.[0]?.rowTarget;
@@ -14366,8 +14389,8 @@ export class ExploreScene extends Phaser.Scene {
 
       const intents = battle.enemyIntents;
       let hasLivingFrontFoe = false;
-      for (let i = 0; i < battle.foes.length; i += 1) {
-        const foe = battle.foes[i];
+      for (let i = 0; i < battleFoes.length; i += 1) {
+        const foe = battleFoes[i];
         if (foe && foe.row === 'front' && foe.hp > 0) {
           hasLivingFrontFoe = true;
           break;
@@ -14411,6 +14434,7 @@ export class ExploreScene extends Phaser.Scene {
           isFrontCleared,
           backSnipeKeys,
           backHostility,
+          isWarmup,
         );
       }
 
@@ -15367,6 +15391,38 @@ export class ExploreScene extends Phaser.Scene {
     this.gpuWarmupReleaseFrames = 0;
   }
 
+  private releaseSettlementBackdropCanvas(): void {
+    if (this.settlementBackdropCanvas !== null) {
+      this.settlementBackdropCanvas.width = 0;
+      this.settlementBackdropCanvas.height = 0;
+      this.settlementBackdropCanvas = null;
+    }
+    this.settlementBackdropKey = '';
+  }
+
+  private clearTransientFloorAndBattleRefs(): void {
+    lastResolvedBattleRef = null;
+    lastResolvedBattleUnits = null;
+    lastBackRowSnipeSkillsRef = null;
+    lastBackRowSnipeKeysResult = EMPTY_STRING_ARRAY;
+    this.cachedFallbackTurnOrderBattle = null;
+    this.cachedFallbackTurnOrder = [];
+    this.cachedEncounterSpritesVm = null;
+    this.cachedEncounterSpritesRunState = null;
+    this.cachedEncounterSpritesPlayerX = Number.NaN;
+    this.cachedEncounterSpritesPlayerY = Number.NaN;
+    this.cachedEncounterSprites = EMPTY_STAGE_ENCOUNTER_SPRITES;
+    this.cachedRoamerScoutVm = null;
+    this.cachedRoamerScoutRunState = null;
+    this.cachedRoamerScoutPlayerX = Number.NaN;
+    this.cachedRoamerScoutPlayerY = Number.NaN;
+    this.cachedRoamerScoutModalOpen = false;
+    this.cachedRoamerScout = null;
+    this.lastDungeonSource = null;
+    this.lastFloorThemeSource = undefined;
+    this.lastSecretRoomsSource = undefined;
+  }
+
   private measureMono12CeilWidth(ctx: CanvasRenderingContext2D, text: string): number {
     return this.measureFontCeilWidth(ctx, FONT_MONO_12, text);
   }
@@ -15417,6 +15473,7 @@ export class ExploreScene extends Phaser.Scene {
     isFrontCleared = false,
     backSnipe: boolean | readonly string[] = false,
     hostility: number | null = null,
+    isWarmup = false,
   ): void {
     const safeHp = safeInt(foe.hp, 0);
     const safeMaxHp = safeInt(foe.maxHp, 1);
@@ -15433,33 +15490,49 @@ export class ExploreScene extends Phaser.Scene {
       ctx.font = FONT_MONO_12;
 
       if (safeHp <= 0) {
-      let deadEntry = this.backFoeDeadPlateCache.get(foe);
-      if (
-        deadEntry === undefined ||
-        deadEntry.ctx !== ctx ||
-        deadEntry.name !== foe.name ||
-        deadEntry.posX !== pos.x
-      ) {
-        const deadLabel = `${foe.name} · 已退场`;
-        const pillW = Math.min(176, this.measureMono12CeilWidth(ctx, deadLabel) + 18);
-        const pillX = clamp(
+      let deadLabel: string;
+      let pillW: number;
+      let pillX: number;
+      if (isWarmup) {
+        deadLabel = `${foe.name} · 已退场`;
+        pillW = Math.min(176, this.measureMono12CeilWidth(ctx, deadLabel) + 18);
+        pillX = clamp(
           Math.round(pos.x - pillW * 0.5),
           BATTLE_STAGE_SLOTS.foeFront.x + 80,
           VIEWPORT.width - VIEWPORT.safePadding - pillW,
         );
-        if (deadEntry === undefined) {
-          deadEntry = { ctx, name: foe.name, posX: pos.x, deadLabel, pillW, pillX };
-          this.backFoeDeadPlateCache.set(foe, deadEntry);
+      } else {
+        let deadEntry = this.backFoeDeadPlateCache.get(foe);
+        if (
+          deadEntry === undefined ||
+          deadEntry.ctx !== ctx ||
+          deadEntry.name !== foe.name ||
+          deadEntry.posX !== pos.x
+        ) {
+          deadLabel = `${foe.name} · 已退场`;
+          pillW = Math.min(176, this.measureMono12CeilWidth(ctx, deadLabel) + 18);
+          pillX = clamp(
+            Math.round(pos.x - pillW * 0.5),
+            BATTLE_STAGE_SLOTS.foeFront.x + 80,
+            VIEWPORT.width - VIEWPORT.safePadding - pillW,
+          );
+          if (deadEntry === undefined) {
+            deadEntry = { ctx, name: foe.name, posX: pos.x, deadLabel, pillW, pillX };
+            this.backFoeDeadPlateCache.set(foe, deadEntry);
+          } else {
+            deadEntry.ctx = ctx;
+            deadEntry.name = foe.name;
+            deadEntry.posX = pos.x;
+            deadEntry.deadLabel = deadLabel;
+            deadEntry.pillW = pillW;
+            deadEntry.pillX = pillX;
+          }
         } else {
-          deadEntry.ctx = ctx;
-          deadEntry.name = foe.name;
-          deadEntry.posX = pos.x;
-          deadEntry.deadLabel = deadLabel;
-          deadEntry.pillW = pillW;
-          deadEntry.pillX = pillX;
+          deadLabel = deadEntry.deadLabel;
+          pillW = deadEntry.pillW;
+          pillX = deadEntry.pillX;
         }
       }
-      const { deadLabel, pillW, pillX } = deadEntry;
       const pillH = 22;
       traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
       ctx.fillStyle = 'rgba(11, 15, 26, 0.78)';
@@ -15484,14 +15557,14 @@ export class ExploreScene extends Phaser.Scene {
 
     const intentVisual = intent !== null ? this.resolveIntentVisual(intent, false) : null;
     const tokenGap = 8;
-    if (this.backFoeMiniLayoutCtx !== ctx) {
+    if (!isWarmup && this.backFoeMiniLayoutCtx !== ctx) {
       this.backFoeMiniLayoutCache.clear();
       this.backFoeMiniLayoutCtx = ctx;
     }
 
     let layout: BackFoeMiniLayout | undefined;
     let pillX = 0;
-    const fast = this.backFoeMiniFastCache.get(foe);
+    const fast = isWarmup ? undefined : this.backFoeMiniFastCache.get(foe);
     if (
       fast !== undefined &&
       fast.ctx === ctx &&
@@ -15545,7 +15618,7 @@ export class ExploreScene extends Phaser.Scene {
       const safeElementSig = typeof foe.element === 'string' ? foe.element : '';
       const layoutKey = `${isSelectedTarget ? 1 : 0}|${isFrontCleared ? 1 : 0}|${snipeSig}|${foe.name}|${safeElementSig}|${foe.row}|${safeHp}/${safeMaxHp}+${safeShield}|${intentMiniText}|${safeWeak}|${hostSig}|${bondSig}|${statusSig}`;
 
-      layout = this.backFoeMiniLayoutCache.get(layoutKey);
+      layout = isWarmup ? undefined : this.backFoeMiniLayoutCache.get(layoutKey);
       if (layout === undefined) {
         const shieldSuffix = safeShield > 0 ? `+${safeShield}` : '';
         const fullRowTag =
@@ -15675,10 +15748,12 @@ export class ExploreScene extends Phaser.Scene {
           tokenWidths,
           tokensTotalW,
         };
-        if (this.backFoeMiniLayoutCache.size >= MAX_BACK_FOE_MINI_LAYOUT_CACHE) {
-          this.backFoeMiniLayoutCache.clear();
+        if (!isWarmup) {
+          if (this.backFoeMiniLayoutCache.size >= MAX_BACK_FOE_MINI_LAYOUT_CACHE) {
+            this.backFoeMiniLayoutCache.clear();
+          }
+          this.backFoeMiniLayoutCache.set(layoutKey, layout);
         }
-        this.backFoeMiniLayoutCache.set(layoutKey, layout);
       }
 
       const plateRect = computeBackFoeMiniPlateRect(
@@ -15689,48 +15764,50 @@ export class ExploreScene extends Phaser.Scene {
       );
       pillX = plateRect.x;
 
-      if (fast === undefined) {
-        this.backFoeMiniFastCache.set(foe, {
-          ctx,
-          intent,
-          isSelectedTarget,
-          isFrontCleared,
-          backSnipe,
-          posX: pos.x,
-          posY: pos.y,
-          hp: safeHp,
-          maxHp: safeMaxHp,
-          shield: safeShield,
-          weakness: safeWeak,
-          hostility: safeHostility,
-          name: foe.name,
-          element: foe.element,
-          row: foe.row,
-          statuses: foe.statuses,
-          bondStatusBadge: foe.bondStatusBadge,
-          layout,
-          pillX,
-        });
-      } else {
-        fast.ctx = ctx;
-        fast.intent = intent;
-        fast.isSelectedTarget = isSelectedTarget;
-        fast.isFrontCleared = isFrontCleared;
-        fast.backSnipe = backSnipe;
-        fast.posX = pos.x;
-        fast.posY = pos.y;
-        fast.hp = safeHp;
-        fast.maxHp = safeMaxHp;
-        fast.shield = safeShield;
-        fast.weakness = safeWeak;
-        fast.hostility = safeHostility;
-        fast.name = foe.name;
-        fast.element = foe.element;
-        fast.row = foe.row;
-        fast.statuses = foe.statuses;
-        fast.bondStatusBadge = foe.bondStatusBadge;
-        fast.layout = layout;
-        fast.pillX = pillX;
+      if (!isWarmup) {
+        if (fast === undefined) {
+          this.backFoeMiniFastCache.set(foe, {
+            ctx,
+            intent,
+            isSelectedTarget,
+            isFrontCleared,
+            backSnipe,
+            posX: pos.x,
+            posY: pos.y,
+            hp: safeHp,
+            maxHp: safeMaxHp,
+            shield: safeShield,
+            weakness: safeWeak,
+            hostility: safeHostility,
+            name: foe.name,
+            element: foe.element,
+            row: foe.row,
+            statuses: foe.statuses,
+            bondStatusBadge: foe.bondStatusBadge,
+            layout,
+            pillX,
+          });
+        } else {
+          fast.ctx = ctx;
+          fast.intent = intent;
+          fast.isSelectedTarget = isSelectedTarget;
+          fast.isFrontCleared = isFrontCleared;
+          fast.backSnipe = backSnipe;
+          fast.posX = pos.x;
+          fast.posY = pos.y;
+          fast.hp = safeHp;
+          fast.maxHp = safeMaxHp;
+          fast.shield = safeShield;
+          fast.weakness = safeWeak;
+          fast.hostility = safeHostility;
+          fast.name = foe.name;
+          fast.element = foe.element;
+          fast.row = foe.row;
+          fast.statuses = foe.statuses;
+          fast.bondStatusBadge = foe.bondStatusBadge;
+          fast.layout = layout;
+          fast.pillX = pillX;
+        }
       }
     }
 
@@ -15866,9 +15943,11 @@ export class ExploreScene extends Phaser.Scene {
       turnOrder = this.cachedFallbackTurnOrder;
     } else {
       const built: TurnOrderSlotView[] = [];
-      for (let i = 0; i < battle.allies.length; i += 1) {
-        const u = battle.allies[i];
-        if (u !== undefined && u.isActive && u.hp > 0) {
+      const railAllies = Array.isArray(battle.allies) ? battle.allies : EMPTY_UNIT_VIEW_ARRAY;
+      const railFoes = Array.isArray(battle.foes) ? battle.foes : EMPTY_UNIT_VIEW_ARRAY;
+      for (let i = 0; i < railAllies.length; i += 1) {
+        const u = railAllies[i];
+        if (u != null && u.isActive && u.hp > 0) {
           built.push({
             instanceId: u.instanceId,
             speciesId: u.speciesId,
@@ -15881,9 +15960,9 @@ export class ExploreScene extends Phaser.Scene {
           });
         }
       }
-      for (let i = 0; i < battle.foes.length; i += 1) {
-        const u = battle.foes[i];
-        if (u !== undefined && u.hp > 0) {
+      for (let i = 0; i < railFoes.length; i += 1) {
+        const u = railFoes[i];
+        if (u != null && u.hp > 0) {
           built.push({
             instanceId: u.instanceId,
             speciesId: u.speciesId,
@@ -16798,24 +16877,8 @@ export class ExploreScene extends Phaser.Scene {
     this.stageTextWidthCache.clear();
     this.stageTextWidthCount = 0;
     this.stageTextWidthCtx = null;
-    this.cachedEncounterSpritesVm = null;
-    this.cachedEncounterSpritesRunState = null;
-    this.cachedEncounterSpritesPlayerX = Number.NaN;
-    this.cachedEncounterSpritesPlayerY = Number.NaN;
-    this.cachedEncounterSprites = EMPTY_STAGE_ENCOUNTER_SPRITES;
-    this.cachedRoamerScoutVm = null;
-    this.cachedRoamerScoutRunState = null;
-    this.cachedRoamerScoutPlayerX = Number.NaN;
-    this.cachedRoamerScoutPlayerY = Number.NaN;
-    this.cachedRoamerScoutModalOpen = false;
-    this.cachedRoamerScout = null;
-    this.cachedFallbackTurnOrderBattle = null;
-    this.cachedFallbackTurnOrder = [];
+    this.clearTransientFloorAndBattleRefs();
     this.clearFeedbackScratch();
-    lastResolvedBattleRef = null;
-    lastResolvedBattleUnits = null;
-    lastBackRowSnipeSkillsRef = null;
-    lastBackRowSnipeKeysResult = EMPTY_STRING_ARRAY;
     SCRATCH_STATUS_AURA_UNDERLAY.statuses = undefined;
     SCRATCH_STATUS_AURA_UNDERLAY.clanTelemetry = undefined;
     SCRATCH_STATUS_AURA_OVERLAY.statuses = undefined;
@@ -16851,9 +16914,6 @@ export class ExploreScene extends Phaser.Scene {
     this.tideSurgeBurst = null;
     this.altarBurst = null;
     this.secretRevealBurst = null;
-    this.lastDungeonSource = null;
-    this.lastFloorThemeSource = undefined;
-    this.lastSecretRoomsSource = undefined;
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
     this.backAllyHitTargetsScratch.length = 0;
@@ -16873,12 +16933,7 @@ export class ExploreScene extends Phaser.Scene {
     this.releaseGpuWarmupCanvas();
     this.prewarmedFloorTag = '';
     this.fontAtlasPrewarmed = false;
-    if (this.settlementBackdropCanvas !== null) {
-      this.settlementBackdropCanvas.width = 0;
-      this.settlementBackdropCanvas.height = 0;
-      this.settlementBackdropCanvas = null;
-    }
-    this.settlementBackdropKey = '';
+    this.releaseSettlementBackdropCanvas();
 
     if (disposeAudio) {
       this.audio.dispose();
