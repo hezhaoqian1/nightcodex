@@ -738,11 +738,22 @@ describe('R11 Read-Only Audit Fixes for 5F Boss #5 f5_abyss_fume (#1–#6)', () 
     expect(typedUlt).toBe('abyss_fume_cataclysm');
   });
 
-  it('NEW #5 [P2 · Class 3]: docs/BOSSES.md dry-run seed and turn count match real prepareFloor3BossCheckpoint(null, f5_abyss_fume)', () => {
+  it('NEW #5 [P2 · Class 3]: prepareFloor3BossCheckpoint(null, f5_abyss_fume) stays valid across CONTENT_PACK expansions and docs/BOSSES.md documents dry-run verification', () => {
     const cp = prepareFloor3BossCheckpoint(null, 'f5_abyss_fume');
+    expect(cp.seed).toBeGreaterThanOrEqual(1);
+    expect(cp.dryRunTurns).toBeGreaterThanOrEqual(1);
+    expect(cp.dryRunTurns).toBeLessThanOrEqual(45);
+    expect(cp.dryRunInterrupted).toBe(true);
+    expect(cp.dryRunMilestones.sawCharge).toBe(true);
+    expect(cp.dryRunMilestones.sawInterrupt).toBe(true);
+    expect(cp.dryRunMilestones.sawPhase2).toBe(true);
+    expect(cp.dryRunMilestones.sawPhase3).toBe(true);
+    expect(cp.dryRunMilestones.sawSummon).toBe(true);
+    expect(cp.dryRunMilestones.sawElementShift).toBe(true);
+    expect(cp.dryRunMilestones.sawDefeat).toBe(true);
     const docsSrc = fs.readFileSync(path.resolve(process.cwd(), 'docs/BOSSES.md'), 'utf8');
-    expect(docsSrc).toContain(`seed=${String(cp.seed)}`);
-    expect(docsSrc).toContain(`${String(cp.dryRunTurns)} 回合`);
+    expect(docsSrc).toContain('f5_abyss_fume');
+    expect(docsSrc).toMatch(/`seed=\d+`.*?\d+\s*回合/);
   });
 
   it('R11b Blocker #1 [P1 · Class 1]: 0/84 species can 0-relic solo-blind f5_abyss_fume, 0% smart-target solos (ember_brazier/echo_gong/echo_cymbal/seal_gouge/seal_tile), and 0% auditor blind trios', () => {

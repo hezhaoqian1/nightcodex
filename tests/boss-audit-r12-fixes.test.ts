@@ -1564,32 +1564,60 @@ describe('R12 Adversarial 5-Class Audit Fixes (Findings #1-#5, liveAdapter EOT, 
   });
 
   it('R12b-R2 #1 [P1] & #2 [P2]: accepts legitimate on_break weakness relics (eff.hook === on_break, relic_bone_harpoon) at weakness===5 while rejecting inactive (active:false) relics', () => {
-    // Live repro from R12b-R2 verifier: claim floor-1 shrine on seed=60 (yields relic_bone_harpoon, relicSynergyMode=false),
+    // Live repro from R12b-R2 verifier (decoupled from relic-pool size): dynamically pick the first seed whose
+    // floor-1 shrine drops an active on_break enemy-weakness relic (relic_bone_harpoon / relic_shatter_net / relic_breach_lock),
     // descend to F3 f3_fume, reach weakness===5, then break boss shield with non-weakness ember_kindle!
-    let st = createRun(60, {
-      starterParty: ['corrode_moss', 'corrode_bronze', 'ember_brazier'].map((speciesId) => ({ speciesId })),
-      content: CONTENT_PACK,
-      maxFloors: 5,
-    });
-    const f1Shrine = st.dungeon.shrines[0]!;
-    st = step({ ...st, dungeon: { ...st.dungeon, playerPos: f1Shrine.pos } }, { type: 'interact' }, CONTENT_PACK);
-    expect(st.relics.some((r) => r.id === 'relic_bone_harpoon' && r.active)).toBe(true);
+    const breakWeakRelicIds = new Set(
+      CONTENT_PACK.relics
+        .filter((r) =>
+          r.effects.some(
+            (eff) =>
+              eff.hook === 'on_break' &&
+              eff.op.op === 'apply_weakness' &&
+              eff.op.target === 'enemy' &&
+              eff.op.stacks > 0,
+          ),
+        )
+        .map((r) => r.id),
+    );
+    expect(breakWeakRelicIds.size).toBeGreaterThan(0);
+    let st: RunState | null = null;
+    for (let s = 1; s <= 500; s += 1) {
+      const init = createRun(s, {
+        starterParty: ['corrode_moss', 'corrode_bronze', 'ember_brazier'].map((speciesId) => ({ speciesId })),
+        content: CONTENT_PACK,
+        maxFloors: 5,
+      });
+      const f1Shrine = init.dungeon.shrines[0];
+      if (f1Shrine === undefined) continue;
+      const claimed = step(
+        { ...init, dungeon: { ...init.dungeon, playerPos: f1Shrine.pos } },
+        { type: 'interact' },
+        CONTENT_PACK,
+      );
+      if (claimed.relics.some((r) => r.active && breakWeakRelicIds.has(r.id))) {
+        st = claimed;
+        break;
+      }
+    }
+    expect(st, 'must find a seed whose F1 shrine drops an active on_break weakness relic').not.toBeNull();
+    let cur = st!;
     for (let f = 1; f < 3; f += 1) {
-      st = step(
+      cur = step(
         {
-          ...st,
+          ...cur,
           dungeon: {
-            ...st.dungeon,
-            playerPos: st.dungeon.stairsPos,
+            ...cur.dungeon,
+            playerPos: cur.dungeon.stairsPos,
             stairsUnlocked: true,
-            encounters: st.dungeon.encounters.map((e) => (e.tier === 'boss' ? { ...e, resolved: true } : e)),
+            encounters: cur.dungeon.encounters.map((e) => (e.tier === 'boss' ? { ...e, resolved: true } : e)),
           },
         },
         { type: 'interact' },
         CONTENT_PACK,
       );
     }
-    const rawF3Boss = st.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved)!;
+    const rawF3Boss = cur.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved)!;
     const f3BossNode: EncounterNode = { ...rawF3Boss, speciesId: 'corrode_fume' };
     for (const d of DIRS) {
       const px = f3BossNode.pos.x - d.dx;
@@ -1597,67 +1625,67 @@ describe('R12 Adversarial 5-Class Audit Fixes (Findings #1-#5, liveAdapter EOT, 
       if (
         px < 0 ||
         py < 0 ||
-        px >= st.dungeon.width ||
-        py >= st.dungeon.height ||
-        st.dungeon.tiles[py * st.dungeon.width + px] === 'wall'
+        px >= cur.dungeon.width ||
+        py >= cur.dungeon.height ||
+        cur.dungeon.tiles[py * cur.dungeon.width + px] === 'wall'
       ) {
         continue;
       }
       const entered = step(
         {
-          ...st,
+          ...cur,
           dungeon: {
-            ...st.dungeon,
+            ...cur.dungeon,
             playerPos: { x: px, y: py },
-            encounters: st.dungeon.encounters.map((e) =>
+            encounters: cur.dungeon.encounters.map((e) =>
               e.id === f3BossNode.id ? f3BossNode : { ...e, resolved: true },
             ),
-            shrines: st.dungeon.shrines.map((s) => ({ ...s, claimed: true })),
+            shrines: cur.dungeon.shrines.map((s) => ({ ...s, claimed: true })),
           },
         },
         { type: 'move', dir: d.dir },
         CONTENT_PACK,
       );
       if (entered.phase === 'battle' && entered.battle !== null) {
-        st = entered;
+        cur = entered;
         break;
       }
     }
-    expect(st.phase).toBe('battle');
+    expect(cur.phase).toBe('battle');
     const findSkill = (s: RunState, id: string): number => {
       const idx = s.party.members[s.party.activeIndex]!.skillIds.indexOf(id);
       if (idx < 0) throw new Error(`Missing ${id}`);
       return idx;
     };
     let sawBreakRelicCappedSave: RunState | null = null;
-    for (let turn = 1; turn <= 14 && st.phase === 'battle' && st.battle !== null; turn += 1) {
-      const boss = st.battle.enemies[0]!;
-      const moss = st.party.members[0]!;
-      const bronze = st.party.members[1]!;
-      const dew0 = st.battle.skillCooldowns[`${moss.uid}:uni_moss_dew`] ?? 0;
-      const dew1 = st.battle.skillCooldowns[`${bronze.uid}:uni_moss_dew`] ?? 0;
+    for (let turn = 1; turn <= 14 && cur.phase === 'battle' && cur.battle !== null; turn += 1) {
+      const boss = cur.battle.enemies[0]!;
+      const moss = cur.party.members[0]!;
+      const bronze = cur.party.members[1]!;
+      const dew0 = cur.battle.skillCooldowns[`${moss.uid}:uni_moss_dew`] ?? 0;
+      const dew1 = cur.battle.skillCooldowns[`${bronze.uid}:uni_moss_dew`] ?? 0;
       if (boss.weakness < 5) {
-        if (st.party.activeIndex === 0 && dew0 === 0) {
-          st = step(st, { type: 'use_skill', skillIndex: findSkill(st, 'uni_moss_dew'), targetIndex: 0 }, CONTENT_PACK);
-        } else if (st.party.activeIndex === 1 && dew1 === 0) {
-          st = step(st, { type: 'use_skill', skillIndex: findSkill(st, 'uni_moss_dew'), targetIndex: 0 }, CONTENT_PACK);
-        } else if (dew1 === 0 && st.party.activeIndex !== 1) {
-          st = step(st, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+        if (cur.party.activeIndex === 0 && dew0 === 0) {
+          cur = step(cur, { type: 'use_skill', skillIndex: findSkill(cur, 'uni_moss_dew'), targetIndex: 0 }, CONTENT_PACK);
+        } else if (cur.party.activeIndex === 1 && dew1 === 0) {
+          cur = step(cur, { type: 'use_skill', skillIndex: findSkill(cur, 'uni_moss_dew'), targetIndex: 0 }, CONTENT_PACK);
+        } else if (dew1 === 0 && cur.party.activeIndex !== 1) {
+          cur = step(cur, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
         } else {
-          st = step(st, { type: 'switch_active', memberIndex: st.party.activeIndex === 0 ? 1 : 0 }, CONTENT_PACK);
+          cur = step(cur, { type: 'switch_active', memberIndex: cur.party.activeIndex === 0 ? 1 : 0 }, CONTENT_PACK);
         }
-      } else if (st.battle.bossState?.charge === null) {
-        const want = (st.battle.bossState?.turnsSinceCharge ?? 0) >= 2 ? 2 : 0;
-        st = step(st, { type: 'switch_active', memberIndex: st.party.activeIndex === want ? 1 : want }, CONTENT_PACK);
-      } else if (st.party.activeIndex !== 2) {
-        st = step(st, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
+      } else if (cur.battle.bossState?.charge === null) {
+        const want = (cur.battle.bossState?.turnsSinceCharge ?? 0) >= 2 ? 2 : 0;
+        cur = step(cur, { type: 'switch_active', memberIndex: cur.party.activeIndex === want ? 1 : want }, CONTENT_PACK);
+      } else if (cur.party.activeIndex !== 2) {
+        cur = step(cur, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
       } else {
         // Stage boss shield low enough so non-weakness ember_brazier skill[0] breaks shield right now on a charging boss at weakness===5
         const stagedBreak: RunState = {
-          ...st,
+          ...cur,
           battle: {
-            ...st.battle,
-            enemies: st.battle.enemies.map((e, i) => (i === 0 ? { ...e, shield: 4 } : e)),
+            ...cur.battle,
+            enemies: cur.battle.enemies.map((e, i) => (i === 0 ? { ...e, shield: 4 } : e)),
           },
         };
         const nextSt = step(stagedBreak, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
@@ -1670,7 +1698,7 @@ describe('R12 Adversarial 5-Class Audit Fixes (Findings #1-#5, liveAdapter EOT, 
         const hasBreak = nextSt.lastEvents.some(
           (e) => e.type === 'shield_broken' && e.targetUid === nextSt.battle?.bossState?.bossUid,
         );
-        st = nextSt;
+        cur = nextSt;
         if (hasMinWeakInt && !hasWeakApplied && hasBreak) {
           sawBreakRelicCappedSave = nextSt;
           break;

@@ -27,7 +27,7 @@
 
 ### Headless 基准实测（`tools/balance/boss-bench.ts`）
 命令：`node --import ./tools/balance/ts-loader.mjs tools/balance/boss-bench.ts --runs=20 --boss=f3_abyss,f3_kiln,f3_fume,f5_warden_brazier`（支持 `--synergy` 同步检验浏览器默认 `relicSynergyMode: true`）
-（`seed=20001, runs=20, hash=b05addc3` / `--synergy hash=d56cd98d`；`blind` 采用真实 `[L]->[K]->[J]` 高费优先出招、`typical` 分别采用 3F `echo_eave` 与 5F `seal_edict` 常规队；多阶段首领终阶前锁定结契防止提前跳阶；首领阵亡后回合末残余护卫碎盾并挂易伤；100% 驱动真实 `src/sim/index.ts`，零复制战斗公式；已对齐 `main @ b9eacb7`）
+（`seed=20001, runs=20, hash=19a658bd` / `--synergy hash=800cf898`；`blind` 采用真实 `[L]->[K]->[J]` 高费优先出招、`typical` 分别采用 3F `echo_eave` 与 5F `seal_edict` 常规队；多阶段首领终阶前锁定结契防止提前跳阶；首领阵亡后回合末残余护卫碎盾并挂易伤；100% 驱动真实 `src/sim/index.ts`，零复制战斗公式；已对齐 `main @ 3994bb4` 120 遗物池）
 
 | Boss | Floor | Profile | WinRate | W/L/T | AvgTurns | AvgDmg | AvgFaint | P2% | P3% | Ult(T/I/U) | IntRate |
 | --- | ---: | --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
@@ -102,7 +102,7 @@
   - **三阶段终章（45% HP 阈血锁 ·「终夜归瘴」· 水→木 `惧金`）**：二阶爆发严格钳位 45% 阈血绝不直杀跳阶；净除负面状态（含 `STATUS_ECHO`）、刷新护盾至 **`24`**、`SPD +2`、终阶硬化 **`DEF +18`**（累计 `DEF +28` → `34`，封堵双兽穿盾与纯金盲打抢杀）、实时转相 `water → wood` 并切换三阶木行毒瘴技能组 **`phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom']`**（三阶不再召唤增援），并配备 **`chargeOnEnter: true`** 入阶首回合末即刻开启终章蓄力（随后按 **每 2 回合** 节奏与普攻交替，彻底杜绝 `cadence=1` 单刷无限打断永控）；升格为三阶**穿盾**全阵木伤「破晓毒渊」（`targetRow: 'all'`、`basePower: 500`、**`pierceShield: true`**、凝盾上限 **`68`**、附 `+3` 腐蚀与 `+2` 易伤，**终阶收口仅限 `金行命中` / `击破护盾` 破招**，反噬 **`750 bp`**（`-4 HP`）+ `+2` 虚弱——全谱 **84/84 种 0 遗物盲打单刷、5/5 智能单刷、6/6 初始队全排列纯 `[J]`/`[L->K->J]`、双兽穿盾与全部非对策盲打队均为 `0%`**）。
   - **三阶段结契锁、全链路演出与反篡改**：一/二阶全程锁定结契（HUD 与战术教练显式提示 `1/3 阶` / `2/3 阶` 须压入终阶），仅第三阶段解锁结契并还原 `corrode_fume` 规范火行原型；`src/render/bossStage.ts`、`src/ui/liveAdapter.ts`、`src/scenes/ExploreScene.ts` 完整覆盖三阶独立绝技名（`双瘴狙渊` / `冥渊覆潮` / `破晓毒渊`）、火→水 & 水→木转相仪式（含 `[R64-3]` `shiftElements: ['water', 'wood']` 预热对齐、`[e3c8-4]` 横幅 HUD 避让与同回合叠字清零、`[R65-2]` 原型键元素防崩）、P1→P2/P2→P3 `switchForecast` `phaseSkillIds` / `corrode_moss` 增援与 EOT 腐蚀转相预测、以及第 5 层终局胜利横幅 `终夜伏诛 · 破晓归亭`；`src/save/storage.ts` 同步登记三阶段白名单、双阈血/元素/技能组与全阶段 `minPowerScaleBp` / `maxHp` / `atk/def/spd` 下界、Turn-2 非推进 P3 跳阶防护、全 5 类 `boss_charge_interrupted` 因果证据校验（含 `[R68-4]` `enraged === false` 互斥）与同回合重蓄周期/`chargeOnEnter` 转阶校验。
 - **Headless 基准实测（`tools/balance/boss-bench.ts --runs=20 --boss=f5_abyss_fume`）**：
-  - 默认 `seed=20001, runs=20, hash=5aca3102` / `--synergy hash=87cd3ee3`（`counter` 队为水/土/金三阶轮切队 `echo_tide + echo_chime + corrode_mercury`）：
+  - 默认 `seed=20001, runs=20, hash=d0c470eb` / `--synergy hash=e5e2c173`（`counter` 队为水/土/金三阶轮切队 `echo_tide + echo_chime + corrode_mercury`）：
 
 | Boss | Floor | Profile | WinRate | W/L/T | AvgTurns | AvgDmg | AvgFaint | P2% | P3% | Ult(T/I/U) | IntRate |
 | --- | ---: | --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
