@@ -9411,7 +9411,7 @@ export class ExploreScene extends Phaser.Scene {
         prevBattleView !== null &&
         nextState.phase === 'explore' &&
         !hadFlee &&
-        nextState.pendingBattleReward == null &&
+        (nextState.pendingBattleReward == null || nextState.pendingBattleReward.source === 'boss') &&
         (pactSucceeded || hadBattleFinishStrike);
       if (keepOutro) {
         const closingEvents = projectSimBattleEvents(
