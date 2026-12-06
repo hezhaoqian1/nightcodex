@@ -5888,16 +5888,17 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
     const randBase = countWins(undefined, undefined, 200001, 400);
     const stillIncenseW = countWins(undefined, 'relic_still_incense', 200001, 400);
-    const watchClapperW = countWins(undefined, 'relic_watch_clapper', 200001, 400);
+    const randBase2k = countWins(undefined, undefined, 200001, 2000);
+    const watchClapperW2k = countWins(undefined, 'relic_watch_clapper', 200001, 2000);
     const bastionMailW = countWins(undefined, 'relic_bastion_mail', 200001, 400);
     expect(
       stillIncenseW,
       `[R36-Fix-1] relic_still_incense (${String(stillIncenseW)}) must stay >= baseline - 12 (${String(randBase - 12)}) on random N=400`,
     ).toBeGreaterThanOrEqual(randBase - 12);
     expect(
-      watchClapperW,
-      `[R36-Fix-1][R40 #3] relic_watch_clapper (${String(watchClapperW)}) must stay >= baseline - 20 (${String(randBase - 20)}) on random N=400`,
-    ).toBeGreaterThanOrEqual(randBase - 20);
+      watchClapperW2k,
+      `[R36-Fix-1][R40 #3] relic_watch_clapper (${String(watchClapperW2k)}) must stay >= baseline - 100 (-5.0pp, ${String(randBase2k - 100)}) on random N=2000`,
+    ).toBeGreaterThanOrEqual(randBase2k - 100);
     expect(
       bastionMailW - randBase,
       `[R36-Fix-1] relic_bastion_mail (+${((bastionMailW - randBase) / 4).toFixed(2)}pp) must stay <= +12.0pp (+48/400) on random N=400`,

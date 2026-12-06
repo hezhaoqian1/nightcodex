@@ -1428,7 +1428,12 @@ describe('CodexDataset static validation', () => {
         expect(enc.weight, `${enc.id} normal weight must stay in [2..10]`).toBeGreaterThanOrEqual(2);
         expect(enc.weight, `${enc.id} normal weight must stay in [2..10]`).toBeLessThanOrEqual(10);
         const spanKey = `${String(enc.floorMin)}..${String(enc.floorMax)}`;
-        const expected = enc.id === 'enc_f45_fume_mercury' ? ([0.53, 0.45] as const) : expectedNormalScaleBySpan[spanKey];
+        const expected =
+          enc.id === 'enc_f45_fume_mercury'
+            ? ([0.53, 0.45] as const)
+            : enc.id === 'enc_f45_locust_ruin'
+              ? ([0.52, 0.44] as const)
+              : expectedNormalScaleBySpan[spanKey];
         expect(expected, `${enc.id} span ${spanKey} must sit on Floors 2..5`).toBeDefined();
         if (expected !== undefined) {
           expect(front.levelScale, `${enc.id} front levelScale`).toBe(expected[0]);

@@ -1353,8 +1353,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 6,
     enemies: [
-      { speciesId: 'ember_locust', row: 'front', levelScale: 0.54 },
-      { speciesId: 'corrode_ruin', row: 'back', levelScale: 0.46 },
+      { speciesId: 'ember_locust', row: 'front', levelScale: 0.52 },
+      { speciesId: 'corrode_ruin', row: 'back', levelScale: 0.44 },
     ],
     allowEvade: true,
     rewardRelicChoices: 0,

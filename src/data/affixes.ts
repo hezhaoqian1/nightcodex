@@ -893,12 +893,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_cold_thorn',
     name: '寒棘',
     rarity: 'uncommon',
-    statMods: { hp: 9, atk: 4, def: -4, spd: -1 },
+    statMods: { hp: 11, atk: 4, def: -4, spd: -1 },
     statPctMods: { hp: 0.08, atk: 0.08 },
     bonusStatus: 'vulnerable',
     bonusTag: 'breaker',
     description:
-      '寒棘穿隙锐锋破壁，最大气血 +9 且 +8%、攻击 +4 且 +8%，防御 -4、速度 -1；每战首次施加「易伤」额外 +1 层。',
+      '寒棘穿隙锐锋破壁，最大气血 +11 且 +8%、攻击 +4 且 +8%，防御 -4、速度 -1；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_halt_pulse',

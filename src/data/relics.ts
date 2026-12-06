@@ -953,14 +953,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'echo_ratio_bonus',
       clan: 'echo',
-      value: 0.5,
+      value: 0.55,
     },
     drawback: {
       type: 'incoming_damage_mult',
       value: 1.03,
     },
     benefitText:
-      '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 50%（×1.50），补强前期高频轮换的余韵补刀',
+      '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 55%（×1.55），补强前期高频轮换的余韵补刀',
     drawbackText:
       '残珀轻脆难护周身，全队承受的敌方攻击与回声伤害提高 3%，须借换阵与先手压低正面承伤',
     lore: '旧窗棂边拾得的琥珀小铎，虽已半裂，摇动时仍能替幽鸣余韵续上一缕轻响。',
@@ -973,17 +973,17 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['ember', 'self_damage', 'low_hp', 'burst'],
     benefit: {
       type: 'self_hp_cost_mult',
-      value: 0.65,
+      value: 0.6,
     },
     drawback: {
       type: 'damage_mult',
       value: 0.97,
     },
     benefitText:
-      '所有消耗自身气血比例的技能血耗降低 35%（×0.65），让前期燃血起手与控血续航更从容可控',
+      '所有消耗自身气血比例的技能血耗降低 40%（×0.60），让前期燃血起手与控血续航更从容可控',
     drawbackText:
       '浅勺分灰微敛杀锋，全队直接伤害降低 3%（引爆结算不受此减成），更宜以高频燃血与薪火引爆推进',
-    lore: '古窑炉膛边遗落的短柄铜灰勺，勺腹久经炭火炙烤，可替持器者分去逾三成燃血反噬。',
+    lore: '古窑炉膛边遗落的短柄铜灰勺，勺腹久经炭火炙烤，可替持器者分去四成燃血反噬。',
   },
   {
     id: 'relic_obsidian_jade',
@@ -1224,13 +1224,13 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.24,
+      value: 1.3,
     },
     drawback: {
       type: 'incoming_damage_mult',
       value: 1.05,
     },
-    benefitText: '幽鸣族所有技能及回声引爆伤害提高 24%，大幅强化越排多段点杀与「余音震律」清场威力',
+    benefitText: '幽鸣族所有技能及回声引爆伤害提高 30%，大幅强化越排多段点杀与「余音震律」清场威力',
     drawbackText: '铜拨激弦破空露隙，全队承受的敌方攻击与回声伤害提高 5%，幽鸣薄身更须勤换阵规避重击',
     lore: '古瑟断槽间寻获的绿锈青铜琴拨，指落弦急声穿石壁，唯杀音过烈令周身门户洞开。',
   },
@@ -1512,14 +1512,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.32,
+      value: 1.4,
     },
     drawback: {
       type: 'max_hp_mult',
       value: 0.91,
     },
     benefitText:
-      '幽鸣族所有技能及回声引爆伤害提高 32%，把越排连袭、换阵震响与「余音震律」推至收割顶峰',
+      '幽鸣族所有技能及回声引爆伤害提高 40%，把越排连袭、换阵震响与「余音震律」推至收割顶峰',
     drawbackText:
       '孤桐清绝暗耗持者精气，全队最大气血上限降低 9%，幽鸣薄身更须频繁换阵规避集火',
     lore: '断楼梁间悬存的焦尾孤桐古瑟，虽仅余半弦，拨动时清音裂空，专助幽鸣一族疾斩破阵。',
@@ -2249,12 +2249,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.03,
+      value: -0.05,
     },
     benefitText:
       '残薪族每次施加「易伤」时额外 +2 层（4 层封顶易伤增幅）且保留完整血池、直伤与过层休整，单轮即可逼近易伤增伤上限，大幅放大燃血重击与薪火爆燃收割',
     drawbackText:
-      '焦铁炽气略疏夜兽亲和，全队结契成功率降低 3%，更宜围绕残薪破甲强攻快速清场',
+      '焦铁炽气略疏夜兽亲和，全队结契成功率降低 5%，更宜围绕残薪破甲强攻快速清场',
     lore: '旧冶坊炭槽边掘出的倒钩焦铁叉，钩刃饱经烈火淬炼，入甲即裂、令残薪焚势倍增。',
   },
   {
@@ -2352,14 +2352,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['echo', 'burst'],
     benefit: {
       type: 'echo_ratio_bonus',
-      value: 1.55,
+      value: 1.7,
     },
     drawback: {
       type: 'damage_mult',
       value: 0.97,
     },
     benefitText:
-      '回合末与换阵待发「回声」余响伤害提高 155%（当前仅幽鸣族技能附带回声）且保留完整血池、视野、过层休整与结契率，铸就幽鸣高额余响清场核心',
+      '回合末与换阵待发「回声」余响伤害提高 170%（当前仅幽鸣族技能附带回声）且保留完整血池、视野、过层休整与结契率，铸就幽鸣高额余响清场核心',
     drawbackText:
       '暗灯敛光微抑直锋杀意，全队直接伤害降低 3%（引爆结算不受此减成），更宜依托高频回声与状态引爆稳步推进',
     lore: '青纱罩面的薄铜藏雾灯，灯罩微震回响不绝，能将阵中每一次回声余波倍增扩散。',
