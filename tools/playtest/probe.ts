@@ -436,6 +436,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   const gameplayFrameDeltas = [];
   const perfPauseWindows = [];
   let pauseDepth = 0;
+  let pauseEpoch = 0;
   let activePerfPauseStart = null;
   let activePerfResumeTs = null;
   let skipGameplayRafRemaining = 0;
@@ -1335,11 +1336,23 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     pausePerfRecording() {
       pauseDepth += 1;
       if (pauseDepth === 1) {
+        pauseEpoch += 1;
+        // [R67-4a]: if a prior pause already resumed (pauseDepth dropped to 0) but the next onRaf
+        // has not drained yet, close the prior window at resumeTs before opening the new pause so
+        // unpaused gameplay LongTasks in the gap [prevEnd, newStart] are NEVER swallowed.
+        if (activePerfPauseStart !== null) {
+          const prevEnd = Math.max(
+            activePerfPauseStart,
+            activePerfResumeTs !== null ? activePerfResumeTs : activePerfPauseStart,
+          );
+          perfPauseWindows.push({
+            startTs: activePerfPauseStart,
+            endTs: prevEnd,
+          });
+        }
         skipGameplayRafRemaining = 0;
         activePerfResumeTs = null;
-        if (activePerfPauseStart === null) {
-          activePerfPauseStart = performance.now();
-        }
+        activePerfPauseStart = performance.now();
       }
       return activePerfPauseStart;
     },
@@ -1387,6 +1400,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       if (pauseDepth > 0 || (skipGameplayRafRemaining <= 0 && activePerfPauseStart === null)) {
         return Promise.resolve(true);
       }
+      const myEpoch = pauseEpoch;
       return new Promise((resolve) => {
         let settled = false;
         let timerId = null;
@@ -1397,7 +1411,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             clearTimeout(timerId);
             timerId = null;
           }
-          if (!drainedByRaf && pauseDepth === 0) {
+          if (!drainedByRaf && pauseDepth === 0 && pauseEpoch === myEpoch) {
             resumeTimeoutCount += 1;
             skipGameplayRafRemaining = 0;
             prevRafTs = null;
@@ -1412,7 +1426,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
               activePerfResumeTs = null;
             }
           }
-          resolve(drainedByRaf);
+          resolve(pauseEpoch !== myEpoch ? true : drainedByRaf);
         };
         if (typeof setTimeout === 'function') {
           timerId = setTimeout(() => finish(false), limitMs);
@@ -1420,7 +1434,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const deadline = performance.now() + limitMs;
         const poll = () => {
           if (settled) return;
-          if (pauseDepth > 0 || (skipGameplayRafRemaining <= 0 && activePerfPauseStart === null)) {
+          if (
+            pauseEpoch !== myEpoch ||
+            pauseDepth > 0 ||
+            (skipGameplayRafRemaining <= 0 && activePerfPauseStart === null)
+          ) {
             finish(true);
             return;
           }
@@ -1699,6 +1717,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       completedBattleEntries.length = 0;
       perfPauseWindows.length = 0;
       pauseDepth = 0;
+      pauseEpoch += 1;
       activePerfPauseStart = null;
       activePerfResumeTs = null;
       skipGameplayRafRemaining = 0;

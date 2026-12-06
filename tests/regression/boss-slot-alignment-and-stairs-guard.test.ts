@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../../src/data/content-pack';
+import { resolveBossArchetype } from '../../src/sim/boss/registry';
 import {
   RUN_STORAGE_KEY,
   SAVE_SCHEMA_VERSION,
@@ -239,19 +240,50 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
     const baselineSeeds = [42, 101, 20261128] as const;
     const candidateSeeds = buildCandidateBossSeeds(baselineSeeds, MAX_BOSS_SWAP_SEED_SCAN);
 
+    const floor5BossPool = CONTENT_PACK.encounters.filter(
+      (entry) =>
+        entry.floorMin <= 5 &&
+        5 <= entry.floorMax &&
+        Number.isFinite(entry.weight) &&
+        Math.floor(entry.weight) > 0 &&
+        (entry.tier === 'boss' || entry.tier === 'elite'),
+    );
+    const expectedRegisteredF5Archetypes = new Set<string>();
+    let hasUnregisteredMultiSlotF5Boss = false;
+    for (const entry of floor5BossPool) {
+      const frontId = (entry.enemySlots?.[0]?.speciesId ?? entry.speciesId).trim();
+      const spec = resolveBossArchetype(5, entry.encounterId ?? '', frontId);
+      if (spec !== undefined) {
+        expectedRegisteredF5Archetypes.add(spec.archetypeId);
+      } else if ((entry.enemySlots?.length ?? 0) >= 2) {
+        hasUnregisteredMultiSlotF5Boss = true;
+      }
+    }
+
     const unswappedByPairKey = new Map<string, Floor5BossObservation>();
     const swappedByPairKey = new Map<string, Floor5BossObservation>();
+    const observedF5Archetypes = new Set<string>();
     let matchedPair: {
       readonly unswapped: Floor5BossObservation;
       readonly swapped: Floor5BossObservation;
     } | null = null;
     let sawUnswapped = false;
     let sawSwapped = false;
+    let visitedSeeds = 0;
 
     for (let seedIdx = 0; seedIdx < candidateSeeds.length; seedIdx += 1) {
-      if (seedIdx >= baselineSeeds.length && sawUnswapped && sawSwapped && matchedPair !== null) {
+      const allRegisteredF5Observed =
+        !hasUnregisteredMultiSlotF5Boss &&
+        expectedRegisteredF5Archetypes.size > 0 &&
+        Array.from(expectedRegisteredF5Archetypes).every((id) => observedF5Archetypes.has(id));
+      if (
+        seedIdx >= baselineSeeds.length &&
+        sawUnswapped &&
+        ((sawSwapped && matchedPair !== null) || allRegisteredF5Observed)
+      ) {
         break;
       }
+      visitedSeeds += 1;
       const seed = candidateSeeds[seedIdx]!;
 
       // Floor 1 common enemy effective HP baseline for monotonicity check.
@@ -470,6 +502,10 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
         partnerEffectiveHp: f5PartnerEffectiveHp,
       };
 
+      const f5BossArchId = f5BossBattle.battle?.bossState?.archetypeId;
+      if (f5BossArchId !== undefined) {
+        observedF5Archetypes.add(f5BossArchId);
+      }
       if (isSwapped) {
         sawSwapped = true;
         if (!swappedByPairKey.has(pairKey)) {
@@ -497,7 +533,18 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
     // (f5_warden_brazier + f5_abyss_fume), every live seed preserves the canonical front Boss lead
     // (while the dedicated synthetic test below keeps full swapped-slot promotion coverage).
     expect(sawUnswapped, 'scanned seeds must include an unswapped Floor 5 boss lead').toBe(true);
-    if (!sawSwapped) {
+    if (!hasUnregisteredMultiSlotF5Boss) {
+      expect(
+        visitedSeeds,
+        'when 100% of live 5F Boss encounters are registered, scan must exit early instead of brute-forcing 300 seeds',
+      ).toBeLessThanOrEqual(40);
+      expect(sawSwapped).toBe(false);
+      for (const expectedArchId of expectedRegisteredF5Archetypes) {
+        expect(
+          observedF5Archetypes.has(expectedArchId),
+          `expected registered 5F Boss archetype ${expectedArchId} to be observed in live scan`,
+        ).toBe(true);
+      }
       for (const seed of [1, 2, 3, 7, 11, 17, 23, 29, 42, 99]) {
         const f5 = descendToFloor(seed, 5);
         const node = f5.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved)!;

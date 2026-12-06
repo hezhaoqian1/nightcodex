@@ -2840,27 +2840,118 @@ function partyCanDamageOnEnter(
   return false;
 }
 
+function triggeredEffectCanCauseTurn1EotDamage(trig: RelicDef['effects'][number]): boolean {
+  if (trig.op.op !== 'apply_status' || trig.op.stacks <= 0) {
+    return false;
+  }
+  if (trig.op.statusId === 'corrode' && trig.op.target === 'enemy') {
+    return trig.triggerStatusId !== 'corrode';
+  }
+  if (trig.op.statusId === 'pending_echo' && trig.op.target === 'self') {
+    return trig.triggerStatusId !== 'pending_echo';
+  }
+  return false;
+}
+
+function skillCanTriggerTurn1EotDamage(skill: SkillDef): boolean {
+  const effects = skill.effects;
+  if (effects !== undefined && effects.length > 0) {
+    for (const eff of effects) {
+      if (eff.kind === 'damage' && typeof eff.echoRatioBp === 'number' && eff.echoRatioBp > 0) {
+        return true;
+      }
+      if (eff.kind === 'apply_status' && eff.stacks > 0) {
+        if (
+          eff.statusId === 'corrode' &&
+          (eff.target === 'target' || eff.target === 'enemy_all')
+        ) {
+          return true;
+        }
+        if (
+          eff.statusId === 'pending_echo' &&
+          (eff.target === 'self' || eff.target === 'ally_all')
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  if (skill.effect === 'apply_status' && (skill.statusStacks ?? 0) > 0) {
+    if (
+      skill.statusId === 'corrode' &&
+      skill.target !== 'self' &&
+      skill.target !== 'ally_all' &&
+      skill.target !== 'ally_active'
+    ) {
+      return true;
+    }
+    if (
+      skill.statusId === 'pending_echo' &&
+      (skill.target === 'self' || skill.target === 'ally_all' || skill.target === 'ally_active')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function partyCanTriggerMultiBossPhaseOnTurn1(
   members: readonly ValidatedCreatureShape[],
-  activeIndex: number,
   enemies: readonly ValidatedCreatureShape[] = [],
   skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+  relics: readonly { readonly id: string; readonly active: boolean }[] = [],
+  relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  affixesById: ReadonlyMap<string, AffixDef> = KNOWN_AFFIXES_BY_ID,
 ): boolean {
   if (partyCanDamageOnEnter(members, enemies, skillsById)) {
     return true;
   }
-  const activeMember = members[activeIndex];
-  if (activeMember === undefined) {
-    return false;
+  for (const member of members) {
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined) {
+        continue;
+      }
+      if (
+        (skill.trigger === 'on_turn_end' ||
+          skill.trigger === 'on_hit' ||
+          skill.trigger === 'on_break') &&
+        skillCanDealHpDamage(skill)
+      ) {
+        return true;
+      }
+      if (skillCanTriggerTurn1EotDamage(skill)) {
+        return true;
+      }
+    }
+    for (const affixId of member.affixes) {
+      const affix = affixesById.get(affixId);
+      if (affix === undefined) {
+        continue;
+      }
+      if (affix.effects?.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig)) === true) {
+        return true;
+      }
+      if (affix.downside !== undefined && triggeredEffectCanCauseTurn1EotDamage(affix.downside)) {
+        return true;
+      }
+    }
   }
-  for (const skillId of activeMember.skillIds) {
-    const skill = skillsById.get(skillId);
-    if (skill === undefined) {
+  for (const relic of relics) {
+    if (!relic.active) {
       continue;
     }
+    const relicDef = relicsById.get(relic.id);
+    if (relicDef === undefined) {
+      continue;
+    }
+    if (relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig))) {
+      return true;
+    }
     if (
-      (skill.trigger === 'on_turn_end' || skill.trigger === 'on_hit') &&
-      skillCanDealHpDamage(skill)
+      relicDef.downside !== undefined &&
+      triggeredEffectCanCauseTurn1EotDamage(relicDef.downside)
     ) {
       return true;
     }
@@ -4374,6 +4465,12 @@ function isValidRunStateShape(
   const effectiveRelicsById: ReadonlyMap<string, RelicDef> = hasCustomContent
     ? new Map(options.content!.relics.map((r) => [r.id, r]))
     : KNOWN_RELICS_BY_ID;
+  const effectiveAffixesById: ReadonlyMap<string, AffixDef> = hasCustomContent
+    ? new Map(options.content!.affixes.map((a) => [a.id, a]))
+    : KNOWN_AFFIXES_BY_ID;
+  const effectiveSpeciesById: ReadonlyMap<string, SpeciesDef> = hasCustomContent
+    ? new Map(options.content!.species.map((s) => [s.id, s]))
+    : KNOWN_SPECIES_BY_ID;
   const effectiveRelicsList: readonly RelicDef[] = hasCustomContent
     ? options.content!.relics
     : CONTENT_PACK.relics;
@@ -6819,15 +6916,63 @@ function isValidRunStateShape(
                 p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp : 1,
               )
             : 1;
+        const validatedMembersForP3 = members as readonly ValidatedCreatureShape[];
+        const validatedRelicsForP3 = relics as readonly {
+          readonly id: string;
+          readonly active: boolean;
+        }[];
+        const p2ShieldGain = activeBossSpec.phaseTransitions?.[2]?.shieldGain ?? 0;
+        const bossShieldWasBroken =
+          battle['enemyShieldBroken'] === true &&
+          (battle['brokenEnemyUids'] === undefined ||
+            (Array.isArray(battle['brokenEnemyUids']) &&
+              battle['brokenEnemyUids'].includes(validatedBossState.bossUid)));
+        const partyHasPierceShieldDamage = validatedMembersForP3.some((member) =>
+          member.skillIds.some((skillId) => {
+            const skill = effectiveSkillsById.get(skillId);
+            return (
+              skill !== undefined &&
+              (skill.effects ?? []).some(
+                (eff) => eff.kind === 'damage' && eff.pierceShield === true,
+              )
+            );
+          }),
+        );
+        const bossSpeciesForP2 =
+          activeBossEnemy !== undefined
+            ? effectiveSpeciesById.get(activeBossEnemy.speciesId)
+            : undefined;
+        const bossP2SkillIds =
+          activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds ??
+          bossSpeciesForP2?.skillIds ??
+          [];
+        const bossP2HasHpPctSkill = bossP2SkillIds.some((skillId) => {
+          const skill = effectiveSkillsById.get(skillId);
+          return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
+        });
+        const hadPossiblePartyReplacement =
+          validatedMembersForP3.length === 3 &&
+          (battle['pactAttempts'] as number) >= 1 &&
+          (stats['pactsSucceeded'] as number) >= 1 &&
+          (battle['enemyEnrageStacks'] as number) < (battle['pactAttempts'] as number);
+        const requiresP2ShieldBreak =
+          p2ShieldGain > 0 &&
+          !hadPossiblePartyReplacement &&
+          !partyHasPierceShieldDamage &&
+          !bossP2HasHpPctSkill;
         if (
           activeBossEnemy === undefined ||
           (stats['damageDealt'] as number) < minPhase3DamageDealt ||
-          !partyCanTriggerMultiBossPhaseOnTurn1(
-            members as readonly ValidatedCreatureShape[],
-            activeIndex as number,
-            validatedBattleEnemies ?? [],
-            effectiveSkillsById,
-          )
+          (requiresP2ShieldBreak && !bossShieldWasBroken) ||
+          (!bossP2HasHpPctSkill &&
+            !partyCanTriggerMultiBossPhaseOnTurn1(
+              validatedMembersForP3,
+              validatedBattleEnemies ?? [],
+              effectiveSkillsById,
+              validatedRelicsForP3,
+              effectiveRelicsById,
+              effectiveAffixesById,
+            ))
         ) {
           return false;
         }
@@ -7334,7 +7479,7 @@ function isValidRunStateShape(
               if (
                 prevEv['type'] === 'pact_resolved' &&
                 prevEv['succeeded'] === true &&
-                prevEv['enraged'] !== true &&
+                prevEv['enraged'] === false &&
                 validatedBossState.bossPacted !== true &&
                 (stats['pactsSucceeded'] as number) >= 1 &&
                 (stats['pactsAttempted'] as number) >= 1 &&
@@ -8475,7 +8620,8 @@ function isValidSimEvent(
         isValidNonEmptyId(value['speciesId']) &&
         typeof value['succeeded'] === 'boolean' &&
         isBoundedNonNegInt(value['chanceBp'], 10000) &&
-        typeof value['enraged'] === 'boolean'
+        typeof value['enraged'] === 'boolean' &&
+        !(value['succeeded'] === true && value['enraged'] === true)
       );
     case 'unit_fainted':
       return (

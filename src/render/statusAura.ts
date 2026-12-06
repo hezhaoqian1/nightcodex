@@ -386,19 +386,21 @@ function drawEchoAura(
   animTime: number,
   calmMotion: boolean,
   dense: boolean,
+  reducedVeryDense: boolean,
 ): void {
-  const maxRings = dense ? 2 : 3;
+  const maxRings = reducedVeryDense ? 1 : dense ? 2 : 3;
   const rings = Math.min(maxRings, Math.max(stackCount(echoStacks, maxRings), pendingEcho > 0 ? 1 : 0));
   if (rings <= 0) {
     return;
   }
+  const calmDense = calmMotion && dense;
   const pulse = calmMotion ? 0 : Math.sin(animTime * 3.4) * (2.6 * sizeFactor);
   ctx.lineCap = 'round';
 
   for (let i = 0; i < rings; i += 1) {
     const ringR = safeRadius(r * (0.96 + i * 0.14) + pulse);
     const arcSpan = Math.PI * (0.25 - i * 0.025);
-    const alpha = clamp(0.84 - i * 0.16, 0.28, 0.92);
+    const alpha = clamp((calmDense ? 0.76 : 0.84) - i * 0.16, 0.28, 0.92);
     const color = i === 1 ? PALETTE.jadeBright : PALETTE.clanEcho;
     const lw = Math.max(0.7, (isFront ? 2.1 - i * 0.25 : 1.5 - i * 0.18) * sizeFactor);
 
@@ -450,8 +452,8 @@ function drawEchoAura(
     const nodeR = safeRadius((isFront ? 3.6 : 2.6) * sizeFactor * nodePulse);
 
     ctx.lineJoin = 'miter';
-    ctx.fillStyle = withAlpha(PALETTE.jadeBright, 0.95);
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.88);
+    ctx.fillStyle = withAlpha(PALETTE.jadeBright, calmDense ? 0.8 : 0.95);
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.76 : 0.88);
     ctx.lineWidth = Math.max(0.6, (isFront ? 1.2 : 0.95) * sizeFactor);
 
     if (dense) {
@@ -498,6 +500,7 @@ function drawShieldBarrier(
 ): void {
   const denom = Math.max(1, safeNonNeg(maxHp) * 0.45);
   const strength = clamp(shield / denom, 0.2, 1);
+  const calmDense = calmMotion && dense;
   const shimmer = calmMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 2.6);
   const breathScale = calmMotion ? 1 : 1 + Math.sin(animTime * 2.2) * 0.015;
   const hexR = safeRadius(r * 1.14 * breathScale);
@@ -511,7 +514,10 @@ function drawShieldBarrier(
   // 2. Crisp outer hexagonal rim (PALETTE.elWater)
   ctx.lineJoin = 'miter';
   ctx.lineCap = 'round';
-  ctx.strokeStyle = withAlpha(PALETTE.elWater, 0.64 + strength * 0.26 + shimmer * 0.06);
+  ctx.strokeStyle = withAlpha(
+    PALETTE.elWater,
+    calmDense ? 0.56 + strength * 0.2 : 0.64 + strength * 0.26 + shimmer * 0.06,
+  );
   ctx.lineWidth = Math.max(0.8, (isFront ? 2.2 : 1.5) * sizeFactor);
   traceHexagon(ctx, cx, cy, hexR);
   ctx.stroke();
@@ -525,7 +531,10 @@ function drawShieldBarrier(
   safeSetLineDash(ctx, DASH_EMPTY);
 
   // 4. Solid faceted highlight bevels on top-left (3->4->5) and bottom-right (0->1->2) edges
-  ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.72 + strength * 0.2 + shimmer * 0.08);
+  ctx.strokeStyle = withAlpha(
+    PALETTE.jadeBright,
+    calmDense ? 0.6 + strength * 0.18 : 0.72 + strength * 0.2 + shimmer * 0.08,
+  );
   ctx.lineWidth = Math.max(0.75, (isFront ? 1.7 : 1.2) * sizeFactor);
 
   if (dense) {
@@ -545,7 +554,10 @@ function drawShieldBarrier(
     ctx.stroke();
 
     // Compact colorblind-safe 135° diagonal shimmer hatch ticks (2 batched lines in dense 3+ stacks)
-    ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.58 + strength * 0.24 + shimmer * 0.08);
+    ctx.strokeStyle = withAlpha(
+      PALETTE.jadeBright,
+      calmDense ? 0.52 + strength * 0.2 : 0.58 + strength * 0.24 + shimmer * 0.08,
+    );
     ctx.lineWidth = Math.max(0.65, (isFront ? 1.45 : 1.05) * sizeFactor);
     ctx.beginPath();
     for (let k = 0; k < 2; k += 1) {
@@ -917,12 +929,14 @@ function drawSealTablets(
   isFront: boolean,
   sealStacks: number,
   sealSlow: number,
+  calmMotion: boolean,
   dense: boolean,
 ): void {
   const pips = stackCount(sealStacks, dense ? 3 : 5);
   if (pips <= 0) {
     return;
   }
+  const calmDense = calmMotion && dense;
   const pipSize = Math.max(3.0, (isFront ? 8.5 : 6.0) * sizeFactor);
   const halfPip = pipSize * 0.5;
   const chamfer = pipSize * 0.22;
@@ -931,6 +945,8 @@ function drawSealTablets(
   const arcDipRy = size * (isFront ? 0.1 : 0.072);
   const baseY = plinthY - (isFront ? 4.5 : 3.2) * sizeFactor;
   const fillColor = sealSlow > 0 ? PALETTE.amberBright : PALETTE.clanSeal;
+  const tabletFillStyle = calmDense ? withAlpha(fillColor, 0.8) : fillColor;
+  const tabletInkStyle = calmDense ? withAlpha(PALETTE.inkDeep, 0.8) : PALETTE.inkDeep;
   const frameW = Math.max(0.75, (isFront ? 1.5 : 1.15) * sizeFactor);
   const glyphW = Math.max(0.6, (isFront ? 1.25 : 0.95) * sizeFactor);
 
@@ -945,9 +961,9 @@ function drawSealTablets(
 
     // Chamfered jade-gold seal tablet body + crisp inkDeep frame
     traceChamferSquare(ctx, px, py, halfPip, chamfer);
-    ctx.fillStyle = fillColor;
+    ctx.fillStyle = tabletFillStyle;
     ctx.fill();
-    ctx.strokeStyle = PALETTE.inkDeep;
+    ctx.strokeStyle = tabletInkStyle;
     ctx.lineWidth = frameW;
     ctx.stroke();
 
@@ -1131,6 +1147,14 @@ function drawVulnerableBreachMarks(
   const echoBackW = Math.max(1.0, (isFront ? 3.2 : 2.3) * sizeFactor);
   const echoCoralW = Math.max(0.7, (isFront ? 1.55 : 1.15) * sizeFactor);
 
+  const calmDense = calmMotion && dense;
+  const hasGlobalAlpha = typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha);
+  const prevGlobalAlpha = hasGlobalAlpha ? ctx.globalAlpha : 1;
+  if (calmDense && hasGlobalAlpha) {
+    // Attenuate composite chevron alpha to <= 0.82 (0.96 * 0.85 = 0.816) without altering stroke palette token
+    ctx.globalAlpha = clamp(prevGlobalAlpha * 0.85, 0, 1);
+  }
+
   ctx.lineJoin = 'miter';
   ctx.lineCap = 'square';
 
@@ -1148,7 +1172,7 @@ function drawVulnerableBreachMarks(
     ctx.lineTo(tipX - dir * wx * 0.36, centerY + wy * 0.3);
     ctx.lineTo(tipX - dir * wx, centerY + wy);
 
-    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.78 : 0.92);
     ctx.lineWidth = backW;
     ctx.stroke();
 
@@ -1174,6 +1198,10 @@ function drawVulnerableBreachMarks(
       ctx.lineWidth = echoCoralW;
       ctx.stroke();
     }
+  }
+
+  if (calmDense && hasGlobalAlpha) {
+    ctx.globalAlpha = prevGlobalAlpha;
   }
 }
 
@@ -1208,13 +1236,14 @@ function drawWeaknessCrown(
   ctx.lineJoin = 'miter';
 
   // 1. Fractured split amethyst crown arcs (deliberate gap at top apex)
+  const calmDense = calmMotion && dense;
   const leftStart = Math.PI * 1.08;
   const leftEnd = Math.PI * 1.43;
   const rightStart = Math.PI * 1.57;
   const rightEnd = Math.PI * 1.92;
 
   // High-contrast dark inkDeep halo backing
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.88);
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.74 : 0.88);
   ctx.lineWidth = haloW;
   traceEllipseArc(ctx, cx, arcCenterY, crownRx, crownRy, leftStart, leftEnd);
   ctx.stroke();
@@ -1222,7 +1251,10 @@ function drawWeaknessCrown(
   ctx.stroke();
 
   // Primary amethyst crown arcs
-  ctx.strokeStyle = withAlpha(PALETTE.weaknessViolet, 0.78 + intensity * 0.2);
+  ctx.strokeStyle = withAlpha(
+    PALETTE.weaknessViolet,
+    calmDense ? 0.68 + intensity * 0.12 : 0.78 + intensity * 0.2,
+  );
   ctx.lineWidth = mainW;
   traceEllipseArc(ctx, cx, arcCenterY, crownRx, crownRy, leftStart, leftEnd);
   ctx.stroke();
@@ -1255,8 +1287,8 @@ function drawWeaknessCrown(
   const chevCount = dense ? Math.min(3, stacks) : stacks;
   const spanHalf = 0.26 + chevCount * 0.1;
 
-  ctx.fillStyle = withAlpha(PALETTE.weaknessViolet, 0.92 + intensity * 0.08);
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.95);
+  ctx.fillStyle = withAlpha(PALETTE.weaknessViolet, calmDense ? 0.82 : 0.92 + intensity * 0.08);
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, calmDense ? 0.78 : 0.95);
   ctx.lineWidth = chevStrokeW;
 
   if (dense) {
@@ -1453,7 +1485,8 @@ export function drawUnitStatusAuras(
   const dense = activeCount >= 3;
   const veryDense = activeCount >= 4;
   const calmTrim = calmMotion && activeCount >= 2;
-  const heavyCalmTrim = reducedMotion && veryDense;
+  const heavyCalmTrim = calmMotion && veryDense;
+  const reducedVeryDense = reducedMotion && veryDense;
   const rawAnim = Number.isFinite(input.animTimeSec) ? input.animTimeSec : 0;
   const animTime = Math.abs(rawAnim) > 1e6 ? rawAnim % 1e6 : rawAnim;
   const r = size * 0.46;
@@ -1539,6 +1572,7 @@ export function drawUnitStatusAuras(
           animTime,
           calmMotion,
           dense,
+          reducedVeryDense,
         );
       }
 
@@ -1591,6 +1625,7 @@ export function drawUnitStatusAuras(
           isFront,
           sealStacks,
           sealSlow,
+          calmMotion,
           dense,
         );
       }

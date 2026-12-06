@@ -46,7 +46,9 @@ import {
   ExploreScene,
   resolveDuplicateAwarePactReplaceSlot,
 } from '../../src/scenes/ExploreScene';
+import { getBossArchetypeSpec } from '../../src/sim/boss/registry';
 import {
+  type BossChargeState,
   type CreatureInstance,
   type Rarity,
   type RunState,
@@ -65,16 +67,26 @@ import {
   type LongTaskSummary,
   type UiLayoutOverflowSample,
 } from '../../tools/playtest/probe';
+import { parseCliArgs } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
   createShadowRun,
+  decideBattleAction,
+  decideExploreAction,
   resolveEngineExpectedPactReplaceSlot,
+  shouldAcceptBloodPactAltar,
+  stepShadow,
 } from '../../tools/playtest/strategy';
 
 interface ExploreSceneTargetAccess {
+  isPreview: boolean;
+  runState: RunState | null;
   selectedTargetIndex: number;
   hasManualTargetSelection: boolean;
   resolveSelectedTargetIndex(battle: BattleView | null): number;
+  cycleBattleTarget(): void;
+  refreshViewModel: () => void;
+  redrawStage: () => void;
 }
 
 const RARITY_BY_SPECIES: ReadonlyMap<string, Rarity> = new Map(
@@ -674,5 +686,483 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const lt = probeEnv.getTelemetry().longTasks;
     expect(lt.gameplayCount).toBe(1);
     expect(lt.gameplayMaxMs).toBe(80);
+  });
+
+  it(
+    'Core [R66-3a/3b] + cycleBattleTarget Bilateral Parity + Default-11 maxSteps=1200 + 100% 5F Boss (f5_abyss_fume): sparse/non-array ExploreScene===BattleUiMirror, living-order Tab cycle & playthrough-aligned seed=7 termination',
+    () => {
+      // (1) True bilateral [R66-3a/3b]: ExploreScene.resolveSelectedTargetIndex === BattleUiMirror on non-array & sparse/null enemies
+      const scene = new ExploreScene() as unknown as ExploreSceneTargetAccess;
+      scene.isPreview = false;
+      scene.refreshViewModel = () => {};
+      scene.redrawStage = () => {};
+      const mirror = new BattleUiMirror();
+      scene.selectedTargetIndex = 1;
+      scene.hasManualTargetSelection = true;
+      mirror.selectedTargetIndex = 1;
+      mirror.hasManualTargetSelection = true;
+
+      const nonArrayBattle = {
+        encounterId: 'enc_malformed',
+        isBoss: false,
+        turn: 1,
+        enemies: null as unknown as CreatureInstance[],
+        enemyIntents: [],
+        pactTargetUid: '',
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 3000,
+          breakdown: { baseBp: 3000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player' as const,
+        skillCooldowns: {},
+      };
+      const nonArrayView = { foes: null } as unknown as BattleView;
+      expect(mirror.resolveSelectedTargetIndex(nonArrayBattle)).toBe(
+        scene.resolveSelectedTargetIndex(nonArrayView),
+      );
+      expect(mirror.selectedTargetIndex).toBe(0);
+      expect(mirror.hasManualTargetSelection).toBe(scene.hasManualTargetSelection);
+      expect(mirror.hasManualTargetSelection).toBe(false);
+
+      const sparseEnemies = new Array<CreatureInstance>(3);
+      sparseEnemies[0] = null as unknown as CreatureInstance;
+      sparseEnemies[2] = mkUnit('b2', 'corrode_fume', 'front', { hp: 80, maxHp: 80 });
+      const sparseFoesView = {
+        foes: [null, undefined, { hp: 80, row: 'front' }],
+      } as unknown as BattleView;
+      scene.selectedTargetIndex = 0;
+      scene.hasManualTargetSelection = true;
+      mirror.selectedTargetIndex = 0;
+      mirror.hasManualTargetSelection = true;
+      expect(mirror.resolveSelectedTargetIndex({ ...nonArrayBattle, enemies: sparseEnemies })).toBe(
+        scene.resolveSelectedTargetIndex(sparseFoesView),
+      );
+      expect(mirror.selectedTargetIndex).toBe(2);
+      expect(mirror.hasManualTargetSelection).toBe(scene.hasManualTargetSelection);
+      expect(mirror.hasManualTargetSelection).toBe(false);
+
+      // (2) True bilateral `ExploreScene.cycleBattleTarget()` living-order Tab cycle (skipping dead middle foe & clearing lock at <2 living)
+      const base = createShadowRun(42, 5);
+      const cycleState: RunState = {
+        ...base,
+        phase: 'battle',
+        battle: {
+          ...nonArrayBattle,
+          enemies: [
+            mkUnit('e0', 'corrode_fume', 'front', { hp: 90, maxHp: 90 }),
+            mkUnit('e1', 'corrode_thorn', 'back', { hp: 0, maxHp: 50 }),
+            mkUnit('e2', 'corrode_abyss', 'back', { hp: 60, maxHp: 60 }),
+          ],
+        },
+      };
+      scene.runState = cycleState;
+      scene.selectedTargetIndex = 0;
+      scene.hasManualTargetSelection = false;
+      scene.cycleBattleTarget(); // living=[0,2]: 0 -> 2
+      expect(scene.selectedTargetIndex).toBe(2);
+      expect(scene.hasManualTargetSelection).toBe(true);
+      scene.cycleBattleTarget(); // living=[0,2]: 2 -> 0
+      expect(scene.selectedTargetIndex).toBe(0);
+      expect(scene.hasManualTargetSelection).toBe(true);
+      // Drop to 1 living foe -> cycleBattleTarget MUST clear hasManualTargetSelection and focus sole survivor!
+      scene.runState = {
+        ...cycleState,
+        battle: {
+          ...cycleState.battle!,
+          enemies: [
+            mkUnit('e0', 'corrode_fume', 'front', { hp: 0, maxHp: 90 }),
+            mkUnit('e1', 'corrode_thorn', 'back', { hp: 0, maxHp: 50 }),
+            mkUnit('e2', 'corrode_abyss', 'back', { hp: 60, maxHp: 60 }),
+          ],
+        },
+      };
+      scene.cycleBattleTarget();
+      expect(scene.selectedTargetIndex).toBe(2);
+      expect(scene.hasManualTargetSelection).toBe(false);
+
+      // (3) Default maxSteps === 1200 AND CLI rejects dead `--campaign --seed` / `--campaign --seeds` combinations
+      const defaultOpts = parseCliArgs([]);
+      expect(defaultOpts.maxSteps).toBe(1200);
+      expect(parseCliArgs(['--campaign', '--floors=5']).campaign).toBe(true);
+      expect(() => parseCliArgs(['--campaign', '--seed=42'])).toThrow(/--campaign/i);
+      expect(() => parseCliArgs(['--campaign', '--seeds=1,2'])).toThrow(/--campaign/i);
+
+      // (4) Exact playthrough.ts-aligned explore loop on seed=7: reaches 5F `f5_abyss_fume` with 0 action_ignored within default maxSteps
+      let st = createShadowRun(7, 5);
+      const runMirror = new BattleUiMirror();
+      const recentExplorePos: string[] = [];
+      let acts = 0;
+      let stepsOnFloor = 0;
+      let battlesOnFloor = 0;
+      let actionIgnoredCount = 0;
+      let saw5FBossArchetype: string | null = null;
+      while (acts < defaultOpts.maxSteps && st.phase !== 'victory' && st.phase !== 'gameover') {
+        const curPosKey = `${st.floor}:${st.dungeon.playerPos.x},${st.dungeon.playerPos.y}`;
+        const isOsc = recentExplorePos.filter((k) => k === curPosKey).length >= 2;
+        const plan =
+          st.phase === 'battle'
+            ? decideBattleAction(st, runMirror)
+            : decideExploreAction(st, { stepsOnFloor, battlesOnFloor, avoidEncounters: !isOsc });
+        const next = stepShadow(st, plan.simInput);
+        if (next.lastEvents.some((ev) => ev.type === 'action_ignored')) {
+          actionIgnoredCount += 1;
+        }
+        const enteringBattle = st.phase !== 'battle' && next.phase === 'battle';
+        const leavingBattle = st.phase === 'battle' && next.phase === 'explore';
+        if (enteringBattle) {
+          runMirror.reset();
+          battlesOnFloor += 1;
+          if (next.floor === 5 && next.battle?.isBoss) {
+            saw5FBossArchetype = next.battle.bossState?.archetypeId ?? null;
+          }
+        } else if (leavingBattle) {
+          runMirror.reset();
+        } else if (next.floor > st.floor) {
+          stepsOnFloor = 0;
+          battlesOnFloor = 0;
+          recentExplorePos.length = 0;
+        } else if (st.phase === 'explore' && next.phase === 'explore' && plan.simInput.type === 'move') {
+          stepsOnFloor += 1;
+          const revealedSecret = next.lastEvents.some((ev) => ev.type === 'secret_room_revealed');
+          if (!revealedSecret) {
+            recentExplorePos.push(`${next.floor}:${next.dungeon.playerPos.x},${next.dungeon.playerPos.y}`);
+            if (recentExplorePos.length > 8) {
+              recentExplorePos.shift();
+            }
+          }
+        }
+        st = next;
+        acts += 1;
+      }
+      expect(actionIgnoredCount).toBe(0);
+      expect(st.phase === 'victory' || st.phase === 'gameover').toBe(true);
+      expect(st.floor).toBe(5);
+      expect(acts).toBeLessThan(defaultOpts.maxSteps);
+      expect(saw5FBossArchetype).toBe('f5_abyss_fume');
+    },
+    15_000,
+  );
+
+  it('Audit R12 Finding #2 [P1]: f5_abyss_fume tactical safety — P3 bench Metal interrupter beats risky pact AND P1 bench Water interrupter emits clean DigitN without bogus Tab focus pollution', () => {
+    const baseRaw = createShadowRun(42, 5);
+    const spec = getBossArchetypeSpec('f5_abyss_fume');
+    expect(spec).toBeDefined();
+
+    // Scenario A: f5_abyss_fume Phase 3 (wood, 440 pierceShield ultimate, remainingTurns=2, pact unlocked at P3,
+    // high pact chance >=45%), active cannot interrupt (corrode_moss wood), bench slot 2 has healthy Metal
+    // interrupter (echo_eave) with confirmed followInterrupt -> MUST switch slot 2 instead of risking attempt_pact!
+    const p3ChargeSpec = spec!.phaseCharges[3]!;
+    const p3Charge: BossChargeState = {
+      ultimateId: p3ChargeSpec.ultimateId,
+      element: p3ChargeSpec.element,
+      remainingTurns: 2,
+      totalTurns: p3ChargeSpec.chargeTurns,
+      interruptKinds: [...p3ChargeSpec.interruptKinds],
+      targetRow: p3ChargeSpec.targetRow,
+      basePower: p3ChargeSpec.basePower,
+      pierceShield: p3ChargeSpec.pierceShield,
+      backlashDamageBp: p3ChargeSpec.backlashDamageBp,
+      backlashWeakness: p3ChargeSpec.backlashWeakness,
+      backlashVulnerable: p3ChargeSpec.backlashVulnerable,
+    };
+    const p3Boss = mkUnit('boss_f5_p3', 'corrode_fume', 'front', {
+      element: 'wood',
+      level: 5,
+      maxHp: 220,
+      hp: 70,
+      atk: 24,
+      def: 16,
+      spd: 14,
+      shield: 44,
+      weakness: 4,
+    });
+    const p3Active = mkUnit('p0', 'corrode_moss', 'front', {
+      level: 5,
+      maxHp: 140,
+      hp: 130,
+      atk: 20,
+      def: 16,
+      spd: 12,
+      charge: 2,
+    });
+    const p3MetalBench = mkUnit('p1', 'echo_eave', 'back', {
+      level: 5,
+      maxHp: 140,
+      hp: 140,
+      atk: 26,
+      def: 16,
+      spd: 18,
+      charge: 2,
+    });
+    const p3State: RunState = {
+      ...baseRaw,
+      floor: 5,
+      phase: 'battle',
+      codex: { ...baseRaw.codex, entries: {}, pactedSpeciesCount: 0 },
+      party: { activeIndex: 0, maxSize: 3, members: [p3Active, p3MetalBench] },
+      battle: {
+        encounterId: 'enc_f5_elite_abyss_fume',
+        isBoss: true,
+        turn: 6,
+        enemies: [p3Boss],
+        enemyIntents: [],
+        pactTargetUid: p3Boss.uid,
+        pactFactors: {
+          weakness: 4,
+          sameClanCount: 1,
+          hostility: 0,
+          chanceBp: 5500,
+          breakdown: { baseBp: 3000, weaknessBp: 2500, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+        bossState: {
+          archetypeId: 'f5_abyss_fume',
+          bossUid: p3Boss.uid,
+          phase: 3,
+          maxPhases: 3,
+          phaseThresholdsBp: [6500, 3500],
+          turnsSinceCharge: 0,
+          summonCount: 1,
+          charge: p3Charge,
+        },
+      },
+    };
+    const p3Mirror = new BattleUiMirror();
+    const p3Plan = decideBattleAction(p3State, p3Mirror);
+    expect(p3Plan.simInput).toEqual({ type: 'switch_active', memberIndex: 1 });
+    expect(p3Plan.keys).toEqual(['Digit2']);
+
+    // Scenario B: f5_abyss_fume Phase 1 (fire, ['clear_adds', 'counter_element'], remainingTurns=2) with
+    // sole unbound add `corrode_abyss` (high pact chance >=45%) and healthy Water bench interrupter `seal_ink`!
+    // Section 2 MUST NOT pollute Section 4c with bogus `['Tab', 'Digit2']` or lock manual target onto the add!
+    const p1ChargeSpec = spec!.phaseCharges[1]!;
+    const p1Charge: BossChargeState = {
+      ultimateId: p1ChargeSpec.ultimateId,
+      element: p1ChargeSpec.element,
+      remainingTurns: 2,
+      totalTurns: p1ChargeSpec.chargeTurns,
+      interruptKinds: [...p1ChargeSpec.interruptKinds],
+      targetRow: p1ChargeSpec.targetRow,
+      basePower: p1ChargeSpec.basePower,
+      pierceShield: p1ChargeSpec.pierceShield,
+      backlashDamageBp: p1ChargeSpec.backlashDamageBp,
+      backlashWeakness: p1ChargeSpec.backlashWeakness,
+      backlashVulnerable: p1ChargeSpec.backlashVulnerable,
+    };
+    const p1Boss = mkUnit('boss_f5_p1', 'corrode_fume', 'front', {
+      element: 'fire',
+      level: 5,
+      maxHp: 220,
+      hp: 200,
+      atk: 24,
+      def: 16,
+      spd: 14,
+      shield: 48,
+      weakness: 0,
+    });
+    const p1Add = mkUnit('add_f5_p1', 'corrode_abyss', 'back', {
+      level: 5,
+      maxHp: 110,
+      hp: 65,
+      atk: 16,
+      def: 12,
+      spd: 12,
+      shield: 0,
+      weakness: 4,
+    });
+    const p1Active = mkUnit('a0', 'ember_candle', 'front', {
+      level: 5,
+      maxHp: 140,
+      hp: 130,
+      atk: 20,
+      def: 14,
+      spd: 12,
+      charge: 1,
+    });
+    const p1WaterBench = mkUnit('a1', 'seal_ink', 'back', {
+      level: 5,
+      maxHp: 150,
+      hp: 150,
+      atk: 24,
+      def: 18,
+      spd: 14,
+      charge: 2,
+    });
+    const p1State: RunState = {
+      ...p3State,
+      party: { activeIndex: 0, maxSize: 3, members: [p1Active, p1WaterBench] },
+      battle: {
+        ...p3State.battle!,
+        turn: 2,
+        enemies: [p1Boss, p1Add],
+        pactTargetUid: p1Boss.uid,
+        bossState: {
+          archetypeId: 'f5_abyss_fume',
+          bossUid: p1Boss.uid,
+          phase: 1,
+          maxPhases: 3,
+          phaseThresholdsBp: [6500, 3500],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: p1Charge,
+        },
+      },
+    };
+    const p1Mirror = new BattleUiMirror();
+    const p1Plan = decideBattleAction(p1State, p1Mirror);
+    expect(p1Plan.simInput).toEqual({ type: 'switch_active', memberIndex: 1 });
+    // MUST emit clean `['Digit2']` (ZERO bogus `'Tab'` prefix!) and leave mirror unpolluted!
+    expect(p1Plan.keys).toEqual(['Digit2']);
+    expect(p1Mirror.selectedTargetIndex).toBe(0);
+    expect(p1Mirror.hasManualTargetSelection).toBe(false);
+  });
+
+  it('Core [R67-4a][P1] + [R68-6][P2] + [R69-7][P2]: back-to-back pausePerfRecording before onRaf preserves unpaused 55ms gameplay LongTask & strategy guards undefined/null/sparse battle/party', async () => {
+    // (1) [R67-4a]: pause #1 -> resume (before onRaf!) -> 55ms unpaused gameplay LongTask -> pause #2 -> resume + onRaf
+    vi.useFakeTimers();
+    probeEnv = installControlledProbeEnv();
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(16.7); // prevRafTs = 1016.7
+
+    await pausePerfRecording(probeEnv.page); // pause #1 starts at 1016.7
+    probeEnv.advanceNow(10); // 1026.7
+    // Call raw resumePerfRecording() directly (no onRaf fired yet -> skipGameplayRafRemaining=1, activePerfResumeTs=1026.7)
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+
+    // Unpaused live gameplay gap [1026.7, 1110]: genuine 55ms LongTask at [1040, 1095]!
+    probeEnv.emitLongTask(1040, 55);
+    probeEnv.advanceNow(83.3); // now = 1110
+
+    // Pause #2 arrives BEFORE any onRaf drained pause #1's skip!
+    await pausePerfRecording(probeEnv.page); // MUST flush pause #1 [1016.7, 1026.7] and open pause #2 at 1110!
+    probeEnv.advanceNow(15); // 1125
+    const resume2 = resumePerfRecordingWithStatus(probeEnv.page, 600);
+    probeEnv.tickRaf(16.7); // closes pause #2 at 1141.7
+    await expect(resume2).resolves.toBe(true);
+
+    const lt = probeEnv.getTelemetry().longTasks;
+    expect(lt.gameplayCount).toBe(1);
+    expect(lt.gameplayMaxMs).toBe(55);
+    const pauseState = await probeEnv.page.evaluate<{
+      readonly pauseWindowCount: number;
+      readonly resumeTimeoutCount: number;
+    }>('window.__ncPlaytestProbe.getPerfPauseState()');
+    expect(pauseState.pauseWindowCount).toBe(2);
+    expect(pauseState.resumeTimeoutCount).toBe(0);
+
+    // Also guard stale waitResumeSettled timer from pause #A expiring after pause #B starts (pauseEpoch):
+    await pausePerfRecording(probeEnv.page);
+    const staleResumeA = resumePerfRecordingWithStatus(probeEnv.page, 50);
+    await pausePerfRecording(probeEnv.page); // increments pauseEpoch!
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()');
+    await vi.advanceTimersByTimeAsync(60); // pause #A timer fires during pause #B's drain wait
+    await expect(staleResumeA).resolves.toBe(true);
+    const afterStaleState = await probeEnv.page.evaluate<{ readonly resumeTimeoutCount: number }>(
+      'window.__ncPlaytestProbe.getPerfPauseState()',
+    );
+    expect(afterStaleState.resumeTimeoutCount).toBe(0);
+    probeEnv.tickRaf(16.7);
+
+    // (2) [R68-6]: BattleUiMirror.resolveSelectedTargetIndex accepts undefined (matches ExploreScene battle == null)
+    const mirror = new BattleUiMirror();
+    mirror.selectedTargetIndex = 2;
+    mirror.hasManualTargetSelection = true;
+    expect(mirror.resolveSelectedTargetIndex(undefined)).toBe(0);
+    expect(mirror.selectedTargetIndex).toBe(0);
+    expect(mirror.hasManualTargetSelection).toBe(false);
+
+    // (3) [R69-7]: decideBattleAction survives battle.enemies=null & sparse [null, null, unit] party (chooseBestBenchMember),
+    //     and shouldAcceptBloodPactAltar/getPartyHealthSummary return false without throwing on null/sparse party
+    const base = createShadowRun(42, 5);
+    expect(base.altarMode).toBe(true);
+    const nullEnemiesState = {
+      ...base,
+      phase: 'battle' as const,
+      battle: {
+        encounterId: 'enc_null_foes',
+        isBoss: false,
+        turn: 1,
+        enemies: null as unknown as CreatureInstance[],
+        enemyIntents: [],
+        pactTargetUid: '',
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 0,
+          breakdown: { baseBp: 0, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player' as const,
+        skillCooldowns: {},
+      },
+    };
+    const fallbackPlan = decideBattleAction(nullEnemiesState, new BattleUiMirror());
+    expect(fallbackPlan.reason).toBe('fallback_no_living_enemies');
+
+    const sparseFaintedPartyBattle: RunState = {
+      ...nullEnemiesState,
+      party: {
+        activeIndex: 0,
+        maxSize: 3,
+        members: [null, null, mkUnit('s2', 'echo_eave', 'back', { hp: 70, maxHp: 78 })] as unknown as CreatureInstance[],
+      },
+      battle: {
+        ...nullEnemiesState.battle,
+        enemies: [null, mkUnit('e1', 'corrode_moss', 'front', { hp: 60, maxHp: 60 })] as unknown as CreatureInstance[],
+      },
+    };
+    const sparseSwitchPlan = decideBattleAction(sparseFaintedPartyBattle, new BattleUiMirror());
+    expect(sparseSwitchPlan.simInput).toEqual({ type: 'switch_active', memberIndex: 2 });
+
+    const nullPartyState = { ...base, party: null as unknown as RunState['party'] };
+    const altarArg = {
+      kind: 'vitality_pact',
+      hpCostPct: 20,
+      offerId: 'alt_null',
+      title: 'test',
+      summary: 'test',
+    } as unknown as Parameters<typeof shouldAcceptBloodPactAltar>[1];
+    expect(shouldAcceptBloodPactAltar(nullPartyState, altarArg)).toBe(false);
+    expect(
+      shouldAcceptBloodPactAltar(
+        { ...base, party: { activeIndex: 0, maxSize: 3, members: null as unknown as CreatureInstance[] } },
+        altarArg,
+      ),
+    ).toBe(false);
+
+    const sparsePartyState: RunState = {
+      ...base,
+      party: {
+        activeIndex: 0,
+        maxSize: 3,
+        members: [null, undefined, mkUnit('s2', 'echo_eave', 'back', { hp: 70, maxHp: 78 })] as unknown as CreatureInstance[],
+      },
+    };
+    expect(shouldAcceptBloodPactAltar(sparsePartyState, altarArg)).toBe(false);
   });
 });

@@ -1157,13 +1157,17 @@ function canonicalizeBossEncounterNodeSpecies(
   return changed ? { ...dungeon, encounters: nextEncounters } : dungeon;
 }
 
+function isValidBattleObject(battle: unknown): battle is NonNullable<RunState['battle']> {
+  return battle !== null && typeof battle === 'object' && !Array.isArray(battle);
+}
+
 function canonicalizeResolvedBossEncounter(
   prevState: RunState,
   nextState: RunState,
 ): RunState {
   if (
     prevState.phase !== 'battle' ||
-    prevState.battle == null ||
+    !isValidBattleObject(prevState.battle) ||
     !prevState.battle.isBoss ||
     prevState.battle.bossState == null ||
     typeof prevState.battle.bossState !== 'object' ||
@@ -1207,7 +1211,7 @@ function maybeAttachBattleReward(
   if (
     prevState.battleRewardMode !== true ||
     prevState.phase !== 'battle' ||
-    prevState.battle === null ||
+    !isValidBattleObject(prevState.battle) ||
     canonicalNext.phase !== 'explore' ||
     canonicalNext.battle !== null ||
     canonicalNext.stats.battlesWon <= prevState.stats.battlesWon
@@ -1881,14 +1885,15 @@ function claimSecretRoom(
     );
   }
 
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const events: SimEvent[] = [...priorEvents];
   let nextParty = state.party;
-  let nextRelics = state.relics;
+  let nextRelics: readonly RelicInstance[] = safeRelics;
   let nextHostility = state.floorHostility;
   const claimPos: Point = { x: secretRoom.pos.x, y: secretRoom.pos.y };
 
   if (secretRoom.kind === 'relic_cache') {
-    const candidates = collectSecretRoomRelicCandidates(state.relics, 'relic_cache', content);
+    const candidates = collectSecretRoomRelicCandidates(safeRelics, 'relic_cache', content);
     const drawHash = hashEncounterSelectionUint32(
       state.seed,
       state.floor,
@@ -1898,7 +1903,7 @@ function claimSecretRoom(
     const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
     if (chosenId !== undefined) {
       nextRelics = [
-        ...(state.relics.some((r) => r == null) ? state.relics.filter((r) => r != null) : state.relics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -1957,7 +1962,7 @@ function claimSecretRoom(
     nextHostility = Math.max(0, state.floorHostility - SECRET_ROOM_LORE_HOSTILITY_RELIEF);
     const rawDelta = nextHostility - state.floorHostility;
     const hostilityDelta = rawDelta === 0 ? 0 : rawDelta;
-    const candidates = collectSecretRoomRelicCandidates(state.relics, 'lore_vault', content);
+    const candidates = collectSecretRoomRelicCandidates(safeRelics, 'lore_vault', content);
     const drawHash = hashEncounterSelectionUint32(
       state.seed,
       state.floor,
@@ -1967,7 +1972,7 @@ function claimSecretRoom(
     const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
     if (chosenId !== undefined) {
       nextRelics = [
-        ...(state.relics.some((r) => r == null) ? state.relics.filter((r) => r != null) : state.relics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -2153,13 +2158,14 @@ function handleChooseVault(
     };
   }
 
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const events: SimEvent[] = [];
   const openedDungeon = markVaultOpened(state.dungeon, vaultId);
-  const candidates = collectVaultRelicCandidates(state.relics, choice, content);
+  const candidates = collectVaultRelicCandidates(safeRelics, choice, content);
 
   let nextRngState = state.rngState;
   let nextParty = state.party;
-  let nextRelics = state.relics;
+  let nextRelics: readonly RelicInstance[] = safeRelics;
   let awardedRelicId: string | undefined;
   let fallbackHealed: number | undefined;
 
@@ -2170,7 +2176,7 @@ function handleChooseVault(
     if (chosenId !== undefined) {
       awardedRelicId = chosenId;
       nextRelics = [
-        ...(state.relics.some((r) => r == null) ? state.relics.filter((r) => r != null) : state.relics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -3328,10 +3334,11 @@ function applyShrineBlessing(
   readonly relics: readonly RelicInstance[];
   readonly rngState: RngState;
 } {
+  const safeRelics = Array.isArray(relics) ? relics : [];
   let nextParty = healPartyAtShrine(party, events);
-  const available = collectAvailableShrineRelicIds(relics, content);
+  const available = collectAvailableShrineRelicIds(safeRelics, content);
 
-  let nextRelics = relics;
+  let nextRelics: readonly RelicInstance[] = safeRelics;
   let nextRngState = rngState;
   if (available.length > 0) {
     const draw = nextUint32(rngState);
@@ -3339,7 +3346,7 @@ function applyShrineBlessing(
     const chosenId = available[draw.value % available.length];
     if (chosenId !== undefined) {
       nextRelics = [
-        ...(relics.some((r) => r == null) ? relics.filter((r) => r != null) : relics),
+        ...safeRelics.filter((r): r is RelicInstance => r != null),
         {
           id: chosenId,
           active: true,
@@ -3778,28 +3785,27 @@ function pickWeightedSpeciesId(
   const sortedEntries = [...entries].sort((a, b) =>
     compareCodeUnits(encounterEntryCanonicalKey(a), encounterEntryCanonicalKey(b)),
   );
-  const weighted: FloorEncounterEntry[] = [];
+  const weighted: string[] = [];
   for (const entry of sortedEntries) {
     const speciesId = entry.speciesId.trim();
     if (speciesId.length === 0 || !Number.isFinite(entry.weight) || entry.weight <= 0) {
       continue;
     }
+    const resolved = resolveSpeciesId !== undefined ? resolveSpeciesId(entry).trim() : '';
+    const effectiveId = resolved.length > 0 ? resolved : speciesId;
     const weight = Math.max(1, Math.min(MAX_ENCOUNTER_ENTRY_WEIGHT, Math.floor(entry.weight)));
     for (let w = 0; w < weight; w += 1) {
-      weighted.push(entry);
+      weighted.push(effectiveId);
     }
   }
   const first = weighted[0];
   if (first === undefined) {
     return undefined;
   }
-  const firstSpeciesId = first.speciesId.trim();
-  const chosen =
-    cursor === undefined || weighted.every((item) => item.speciesId.trim() === firstSpeciesId)
-      ? first
-      : (weighted[cursor.nextInt(0, weighted.length - 1)] ?? first);
-  const resolved = resolveSpeciesId !== undefined ? resolveSpeciesId(chosen).trim() : '';
-  return resolved.length > 0 ? resolved : chosen.speciesId.trim();
+  if (cursor === undefined || weighted.every((id) => id === first)) {
+    return first;
+  }
+  return weighted[cursor.nextInt(0, weighted.length - 1)] ?? first;
 }
 
 function resolveEffectiveEncounterFloor(
@@ -5739,8 +5745,70 @@ function withUnknownInputIgnored(state: RunState, nextTick: number): RunState {
   return withIgnored(state, nextTick, { type: 'wait' }, 'unknown_input');
 }
 
+function isValidGridPoint(point: unknown): point is Point {
+  return (
+    point !== null &&
+    typeof point === 'object' &&
+    typeof (point as Point).x === 'number' &&
+    Number.isFinite((point as Point).x) &&
+    typeof (point as Point).y === 'number' &&
+    Number.isFinite((point as Point).y)
+  );
+}
+
+function isValidRngState(rngState: unknown): rngState is RngState {
+  if (!Array.isArray(rngState) || rngState.length < 4) {
+    return false;
+  }
+  const r0: unknown = rngState[0];
+  const r1: unknown = rngState[1];
+  const r2: unknown = rngState[2];
+  const r3: unknown = rngState[3];
+  if (
+    typeof r0 !== 'number' ||
+    !Number.isFinite(r0) ||
+    typeof r1 !== 'number' ||
+    !Number.isFinite(r1) ||
+    typeof r2 !== 'number' ||
+    !Number.isFinite(r2) ||
+    typeof r3 !== 'number' ||
+    !Number.isFinite(r3)
+  ) {
+    return false;
+  }
+  return ((r0 >>> 0) | (r1 >>> 0) | (r2 >>> 0) | (r3 >>> 0)) !== 0;
+}
+
+function hasValidDungeonCore(dungeon: unknown): dungeon is DungeonFloor {
+  if (dungeon === null || typeof dungeon !== 'object' || Array.isArray(dungeon)) {
+    return false;
+  }
+  const candidate = dungeon as DungeonFloor;
+  return (
+    isValidGridPoint(candidate.playerPos) &&
+    isValidGridPoint(candidate.stairsPos) &&
+    Array.isArray(candidate.tiles) &&
+    Array.isArray(candidate.encounters)
+  );
+}
+
+function hasValidStatsCore(stats: unknown): stats is RunStats {
+  return stats !== null && typeof stats === 'object' && !Array.isArray(stats);
+}
+
+function hasValidCodexCore(codex: unknown): codex is CodexSnapshot {
+  if (codex === null || typeof codex !== 'object' || Array.isArray(codex)) {
+    return false;
+  }
+  const entries = (codex as CodexSnapshot).entries;
+  return entries !== null && typeof entries === 'object' && !Array.isArray(entries);
+}
+
 function isStandingOnStairs(dungeon: DungeonFloor): boolean {
   return (
+    dungeon != null &&
+    isValidGridPoint(dungeon.playerPos) &&
+    isValidGridPoint(dungeon.stairsPos) &&
     dungeon.playerPos.x === dungeon.stairsPos.x &&
     dungeon.playerPos.y === dungeon.stairsPos.y
   );
@@ -5997,28 +6065,45 @@ function sanitizeStepOutput(state: RunState): RunState {
       },
     };
   }
-  if (next.battle !== null && hasMalformedPartyMember(next.battle.enemies)) {
+  if (isValidBattleObject(next.battle) && hasMalformedPartyMember(next.battle.enemies)) {
     next = sanitizeBattleEnemiesState(next).state;
   }
   return next;
 }
 
 export function step(rawState: RunState, input: Input, content?: ContentPack): RunState {
+  if (rawState == null || typeof rawState !== 'object') {
+    return rawState;
+  }
   if (input == null || typeof input !== 'object') {
     const state =
       rawState.phase === 'explore' ? sanitizeExplorePartyState(rawState) : rawState;
-    return sanitizeStepOutput(withUnknownInputIgnored(state, state.tick + 1));
+    const baseTick = Number.isFinite(state.tick) ? state.tick : 0;
+    return sanitizeStepOutput(withUnknownInputIgnored(state, baseTick + 1));
+  }
+  if (input.type === 'restart') {
+    if (input.seed === undefined && !isValidRngState(rawState.rngState)) {
+      return rawState;
+    }
+    return sanitizeStepOutput(stepInternal(rawState, input, content));
+  }
+  if (
+    !hasValidDungeonCore(rawState.dungeon) ||
+    !hasValidStatsCore(rawState.stats) ||
+    !isValidRngState(rawState.rngState) ||
+    !hasValidCodexCore(rawState.codex)
+  ) {
+    return rawState;
   }
   const preSanitizeExplore =
     rawState.phase === 'explore' &&
-    input.type !== 'restart' &&
     input.type !== 'switch_active';
   const state = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
   return sanitizeStepOutput(stepInternal(state, input, content));
 }
 
 function stepInternal(state: RunState, input: Input, content?: ContentPack): RunState {
-  const nextTick = state.tick + 1;
+  const nextTick = Number.isFinite(state.tick) ? state.tick + 1 : 1;
 
   switch (input.type) {
     case 'move': {
@@ -6766,12 +6851,12 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       if (state.phase === 'explore' && hasPendingBattleReward(state)) {
         return withIgnored(state, nextTick, input, 'battle_reward_pending');
       }
-      if (state.phase === 'battle' && state.battle === null) {
+      if (state.phase === 'battle' && !isValidBattleObject(state.battle)) {
         return withIgnored(state, nextTick, input, 'not_in_battle_phase');
       }
       if (
         state.phase === 'battle' &&
-        state.battle !== null &&
+        isValidBattleObject(state.battle) &&
         !hasLivingPartyMember(state.party)
       ) {
         return handleBattleSwitch(state, input.memberIndex, nextTick, content);
@@ -6790,7 +6875,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
       if (target == null || !Number.isFinite(target.hp) || target.hp <= 0) {
         return withIgnored(state, nextTick, input, 'member_fainted');
       }
-      if (state.phase === 'battle' && state.battle !== null) {
+      if (state.phase === 'battle' && isValidBattleObject(state.battle)) {
         const next = handleBattleSwitch(state, idx, nextTick, content);
         return maybeAttachBattleReward(state, next, content);
       }
@@ -6815,7 +6900,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
     }
 
     case 'flee': {
-      if (state.phase !== 'battle' || state.battle === null) {
+      if (state.phase !== 'battle' || !isValidBattleObject(state.battle)) {
         return withIgnored(state, nextTick, input, 'not_in_battle_phase');
       }
       if (!hasLivingPartyMember(state.party)) {
@@ -6927,8 +7012,8 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             lastEvents: [
               {
                 type: 'battle_reward_skipped',
-                encounterId: offer.encounterId,
-                source: offer.source,
+                encounterId: typeof offer.encounterId === 'string' ? offer.encounterId : '',
+                source: offer.source === 'boss' ? 'boss' : 'elite',
               },
             ],
           };
@@ -6937,6 +7022,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           typeof idx !== 'number' ||
           !Number.isInteger(idx) ||
           idx < 0 ||
+          !Array.isArray(offer.relicIds) ||
           idx >= offer.relicIds.length
         ) {
           return withIgnored(state, nextTick, input, 'invalid_reward_option');
@@ -6958,8 +7044,8 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             { type: 'reward_chosen', optionIndex: normalizedIdx },
             {
               type: 'battle_reward_claimed',
-              encounterId: offer.encounterId,
-              source: offer.source,
+              encounterId: typeof offer.encounterId === 'string' ? offer.encounterId : '',
+              source: offer.source === 'boss' ? 'boss' : 'elite',
               relicId: chosenId,
             },
           ],
@@ -6982,6 +7068,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
           typeof idx !== 'number' ||
           !Number.isInteger(idx) ||
           idx < 0 ||
+          !Array.isArray(offer.relicIds) ||
           idx >= offer.relicIds.length
         ) {
           return withIgnored(state, nextTick, input, 'invalid_shrine_offer_index');
@@ -7003,7 +7090,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
             { type: 'reward_chosen', optionIndex: normalizedIdx },
             {
               type: 'shrine_claimed',
-              shrineId: offer.shrineId,
+              shrineId: typeof offer.shrineId === 'string' ? offer.shrineId : '',
               pos: acquired.dungeon.playerPos,
             },
           ],
@@ -7049,12 +7136,15 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       const restartContentCount =
         content !== undefined && content.species.length >= 2 ? content.species.length : undefined;
-      const restartSourceCodex: CodexSnapshot =
-        restartContentCount !== undefined &&
-        state.codex.totalSpeciesCount > 0 &&
-        state.codex.totalSpeciesCount !== restartContentCount
+      const hasValidRestartCodex = hasValidCodexCore(state.codex);
+      const restartSourceCodex: CodexSnapshot | undefined = hasValidRestartCodex
+        ? restartContentCount !== undefined &&
+          Number.isFinite(state.codex.totalSpeciesCount) &&
+          state.codex.totalSpeciesCount > 0 &&
+          state.codex.totalSpeciesCount !== restartContentCount
           ? computeCodexSummary(state.codex.entries, restartContentCount)
-          : state.codex;
+          : state.codex
+        : undefined;
       const carriedCodexBonusBp = resolveCarriedCodexBonusBp(
         restartSourceCodex,
         content?.species.length,
@@ -7144,11 +7234,17 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
 
       const useFloorTheme = state.floorThemeMode === true;
       const dedupeEncounters = state.dedupeFloorEncounters === true;
+      const restartMaxFloors =
+        typeof state.maxFloors === 'number' &&
+        Number.isInteger(state.maxFloors) &&
+        state.maxFloors >= 1
+          ? state.maxFloors
+          : difficulty.maxFloors ?? DEFAULT_MAX_FLOORS;
       const rawDungeon = generateDungeonFloor(
         cursor,
         buildDungeonConfig(
           1,
-          state.maxFloors,
+          restartMaxFloors,
           content,
           cursor,
           restartRelicProfile.visionRadiusDelta,
@@ -7179,7 +7275,7 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
         rngState: cursor.getState(),
         phase: 'explore',
         floor: 1,
-        maxFloors: state.maxFloors,
+        maxFloors: restartMaxFloors,
         floorHostility: initialFloorHostility,
         dungeon,
         party,

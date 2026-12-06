@@ -510,17 +510,18 @@ export class BattleUiMirror {
     this.lastActionWasSwitch = false;
   }
 
-  public resolveSelectedTargetIndex(battle: BattleState | null): number {
-    if (battle === null || battle.enemies.length === 0) {
+  public resolveSelectedTargetIndex(battle: BattleState | null | undefined): number {
+    if (battle == null || !Array.isArray(battle.enemies) || battle.enemies.length === 0) {
       this.selectedTargetIndex = 0;
       this.hasManualTargetSelection = false;
       return 0;
     }
-    // Mirror `@mon-core [R64-1]`: when fewer than 2 living enemies remain (e.g. boss escort killed),
-    // clear stale manual target lock so subsequent Phase-2/3 boss summons restore auto-back-snipe.
+    // Mirror `@mon-core [R64-1]` + `[R66-3b]`: guard sparse/null enemy entries and clear stale
+    // manual target lock when fewer than 2 living foes remain (so Phase-2/3 boss summons restore auto-snipe).
     let livingFoeCount = 0;
-    for (const foe of battle.enemies) {
-      if (foe.hp > 0) {
+    for (let i = 0; i < battle.enemies.length; i += 1) {
+      const foe = battle.enemies[i];
+      if (foe != null && foe.hp > 0) {
         livingFoeCount += 1;
       }
     }
@@ -528,11 +529,11 @@ export class BattleUiMirror {
       this.hasManualTargetSelection = false;
     }
     const current = battle.enemies[this.selectedTargetIndex];
-    if (current !== undefined && current.hp > 0) {
+    if (current != null && current.hp > 0) {
       return this.selectedTargetIndex;
     }
-    const livingFrontIdx = battle.enemies.findIndex((e) => e.hp > 0 && e.row === 'front');
-    const firstLivingIdx = battle.enemies.findIndex((e) => e.hp > 0);
+    const livingFrontIdx = battle.enemies.findIndex((e) => e != null && e.hp > 0 && e.row === 'front');
+    const firstLivingIdx = battle.enemies.findIndex((e) => e != null && e.hp > 0);
     const nextIdx = livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
     this.selectedTargetIndex = nextIdx;
     this.hasManualTargetSelection = false;
@@ -932,8 +933,9 @@ function findBenchPactSetupMember(
   selectedTargetIndex: number,
   hasManualTargetSelection: boolean,
 ): number {
-  const backLivingIdx = battle.enemies.findIndex((e) => e.hp > 0 && e.row === 'back');
-  const backLiving = backLivingIdx >= 0 ? battle.enemies[backLivingIdx] : undefined;
+  const setupEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
+  const backLivingIdx = setupEnemies.findIndex((e) => e != null && e.hp > 0 && e.row === 'back');
+  const backLiving = backLivingIdx >= 0 ? setupEnemies[backLivingIdx] : undefined;
   let bestIdx = -1;
   let bestScore = -Infinity;
   for (let i = 0; i < state.party.members.length; i += 1) {
@@ -1027,7 +1029,7 @@ function scoreBenchCandidate(
 ): number {
   const hpRatio = member.hp / Math.max(1, member.maxHp);
   let matchupScore = 0;
-  const activeFoes = livingEnemies.filter((f) => f.hp > 0);
+  const activeFoes = livingEnemies.filter((f) => f != null && f.hp > 0);
   if (activeFoes.length > 0) {
     // Score each living enemy EXACTLY once (never double-count targetElement):
     // being countered by ANY living enemy carries a dominant -75 penalty so countered
@@ -1062,7 +1064,7 @@ function chooseBestBenchMember(
       continue;
     }
     const m = members[i];
-    if (m === undefined || m.hp <= 0) {
+    if (m == null || m.hp <= 0) {
       continue;
     }
     const score = scoreBenchCandidate(m, targetElement, livingEnemies, targetUid);
@@ -1097,20 +1099,24 @@ export function resolveBackRowDamageMultiplier(input: {
 }
 
 export function decideBattleAction(state: RunState, mirror: BattleUiMirror): BotActionPlan {
-  const battle = state.battle;
-  if (battle === null) {
+  const battle = state?.battle;
+  if (battle == null) {
     throw new Error('decideBattleAction called without active battle');
   }
+  const enemies = Array.isArray(battle.enemies) ? battle.enemies : [];
+  const partyMembers = Array.isArray(state.party?.members) ? state.party.members : [];
+  const rawActiveIdx = state.party?.activeIndex;
+  const activeIndex = Number.isInteger(rawActiveIdx) && (rawActiveIdx as number) >= 0 ? (rawActiveIdx as number) : 0;
   let selectedTargetIndex = mirror.resolveSelectedTargetIndex(battle);
-  const active = state.party.members[state.party.activeIndex];
+  const active = partyMembers[activeIndex];
 
   // 1. Active member fainted -> must switch to best living bench ally.
-  const livingEnemies = battle.enemies.filter((e) => e.hp > 0);
-  if (active === undefined || active.hp <= 0) {
-    const initialTarget = battle.enemies[selectedTargetIndex];
+  const livingEnemies = enemies.filter((e): e is CreatureInstance => e != null && e.hp > 0);
+  if (active == null || active.hp <= 0) {
+    const initialTarget = enemies[selectedTargetIndex];
     const switchIdx = chooseBestBenchMember(
-      state.party.members,
-      state.party.activeIndex,
+      partyMembers,
+      activeIndex,
       initialTarget?.element,
       livingEnemies,
       initialTarget?.uid,
@@ -1121,6 +1127,14 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       keys: [`Digit${chosen + 1}`],
       simInput: { type: 'switch_active', memberIndex: chosen },
       reason: `switch_fainted_to_slot_${chosen + 1}`,
+    };
+  }
+  if (livingEnemies.length === 0) {
+    mirror.lastActionWasSwitch = false;
+    return {
+      keys: ['KeyJ'],
+      simInput: { type: 'use_skill', skillIndex: 0 },
+      reason: 'fallback_no_living_enemies',
     };
   }
 
@@ -1150,12 +1164,12 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   const bossCharge = battle.bossState?.charge ?? null;
   const resolvedBossIdx =
     battle.bossState?.bossUid !== undefined
-      ? battle.enemies.findIndex((e) => e.uid === battle.bossState!.bossUid)
+      ? enemies.findIndex((e) => e != null && e.uid === battle.bossState!.bossUid)
       : 0;
   const bossIdx = resolvedBossIdx >= 0 ? resolvedBossIdx : 0;
-  const bossUnit = battle.enemies[bossIdx];
+  const bossUnit = enemies[bossIdx];
   const activeBossCharge =
-    bossCharge !== null && bossUnit !== undefined && bossUnit.hp > 0
+    bossCharge !== null && bossUnit != null && bossUnit.hp > 0
       ? { charge: bossCharge, boss: bossUnit, bossIndex: bossIdx }
       : null;
 
@@ -1179,6 +1193,18 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       mirror.hasManualTargetSelection = true;
       selectedTargetIndex = desiredIdx;
     }
+  };
+
+  // Snapshot target focus before Section 2 boss-charge Tab cycling so Section 4c bench switches
+  // can restore clean `['DigitN']` keys without emitting bogus `'Tab'` or mutating mirror focus.
+  const preBossFocusPrefixLen = prefixKeys.length;
+  const preBossFocusTargetIdx = selectedTargetIndex;
+  const preBossFocusManual = mirror.hasManualTargetSelection;
+  const restorePreBossFocus = (): void => {
+    prefixKeys.length = preBossFocusPrefixLen;
+    mirror.selectedTargetIndex = preBossFocusTargetIdx;
+    mirror.hasManualTargetSelection = preBossFocusManual;
+    selectedTargetIndex = preBossFocusTargetIdx;
   };
 
   if (activeBossCharge !== null) {
@@ -1434,8 +1460,8 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
       ? computeEffectivePactFactorsForTarget(state, selectedTargetIndex)
       : battle.pactFactors;
   const activeHpRatio = active.hp / Math.max(1, active.maxHp);
-  const backLivingIdx = battle.enemies.findIndex((e) => e.hp > 0 && e.row === 'back');
-  const backLiving = backLivingIdx >= 0 ? battle.enemies[backLivingIdx] : undefined;
+  const backLivingIdx = enemies.findIndex((e) => e != null && e.hp > 0 && e.row === 'back');
+  const backLiving = backLivingIdx >= 0 ? enemies[backLivingIdx] : undefined;
 
   // 2b. Tactical retreat against lethal Floor 1 non-boss elites (capped by BOTH `floorHostility < 5`
   // AND `state.stats.encountersAvoided === 0` so even with 0-cost evade `relic_shadow_compass` the
@@ -1449,7 +1475,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     const encNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
     if (encNode?.tier === 'elite') {
       const hasNightLantern = state.relics.some((r) => r.id === 'relic_night_lantern');
-      const anyFainted = state.party.members.some((m) => m.hp <= 0);
+      const anyFainted = partyMembers.some((m) => m == null || m.hp <= 0);
       const anyFoeCountersActive = livingIndices.some((idx) => {
         const foe = battle.enemies[idx];
         return foe !== undefined && getWuXingMatchup(foe.element, active.element) === 'advantage';
@@ -1739,11 +1765,75 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     }
   }
 
+  // Pre-evaluate Section 4c(b) bench boss-charge interrupter BEFORE Section 3 pact check so
+  // confirmed bench interrupters (`remainingTurns >= 2`, e.g. `f5_abyss_fume` P1 Water / P3 Metal)
+  // are never preempted by risky pact attempts, and never emit polluted `['Tab', 'DigitN']` keys.
+  const canSwitchForBossInterrupt =
+    activeBossCharge !== null &&
+    (activeBossCharge.charge.interruptKinds.some((k) => k !== 'clear_adds') ||
+      livingIndices.some((idx) => idx !== activeBossCharge.bossIndex));
+  let plannedBossSwitchIdx = -1;
+  let plannedBossSwitchConfirmed = false;
+  if (
+    !mirror.lastActionWasSwitch &&
+    activeBossCharge !== null &&
+    activeBossCharge.charge.remainingTurns >= 2 &&
+    canSwitchForBossInterrupt &&
+    !activeInterruptsBossCharge
+  ) {
+    const wantsShieldBreak =
+      activeBossCharge.charge.interruptKinds.includes('shield_break') &&
+      activeBossCharge.boss.shield > 0;
+    let bestInterrupterScore = -Infinity;
+    for (let i = 0; i < state.party.members.length; i += 1) {
+      if (i === state.party.activeIndex) continue;
+      const bench = state.party.members[i];
+      if (bench === undefined || bench.hp <= 0) continue;
+      const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
+      if (benchHpRatio < 0.55) continue;
+      const benchCounteredByAnyFoe = livingEnemies.some(
+        (foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage',
+      );
+      const ev = evaluateBenchBossInterrupt(i);
+      if (!ev.valid || ev.survivedHpRatio < 0.45) continue;
+      const benchInterrupts = ev.immediateInterrupt || ev.followInterrupt;
+      // Do not let a non-boss add's WuXing advantage (e.g. earth `seal_edict` vs water `echo_well`
+      // countering fire Phase-2 `f5_warden_brazier`) veto a real-sim-confirmed safe boss interrupt;
+      // keep the veto only for non-interrupting shield-strip switches, and prefer uncountered ties.
+      if (benchCounteredByAnyFoe && !benchInterrupts) {
+        continue;
+      }
+      const shieldStripUpgrade =
+        wantsShieldBreak &&
+        !activeHasBossStripShield &&
+        ev.benchHasStrip &&
+        ev.benchMaxShieldDmg > activeMaxBossShieldDmg;
+      if (!benchInterrupts && !shieldStripUpgrade) {
+        continue;
+      }
+      const candScore =
+        (benchInterrupts ? 1000 : 0) +
+        (ev.immediateInterrupt ? 150 : 0) +
+        (ev.benchHasStrip ? 200 : 0) +
+        ev.benchMaxShieldDmg * 10 +
+        Math.round(benchHpRatio * 100) +
+        (getWuXingMatchup(bench.element, activeBossCharge.boss.element) === 'advantage' ? 80 : 0) -
+        (benchCounteredByAnyFoe ? 80 : 0);
+      if (candScore > bestInterrupterScore) {
+        bestInterrupterScore = candScore;
+        plannedBossSwitchIdx = i;
+        plannedBossSwitchConfirmed = benchInterrupts;
+      }
+    }
+  }
+
   // 3. Pact evaluation (aligned 1:1 with ExploreScene.requestAttemptPact targeting selectedTargetIndex).
-  // Suppress pact whenever active can immediately interrupt a charging boss OR on an imminent ultimate.
+  // Suppress pact whenever active can immediately interrupt a charging boss, a confirmed bench
+  // interrupter is ready for `remainingTurns >= 2`, or on an imminent ultimate (`remainingTurns <= 1`).
   const suppressPactForBossInterrupt =
     activeBossCharge !== null &&
     (activeInterruptsBossCharge ||
+      plannedBossSwitchConfirmed ||
       (activeBossCharge.charge.remainingTurns <= 1 &&
         (activeCanInterruptBossCharge || urgentBossOnEnterSwitchIdx >= 0)));
   const canAttemptPact =
@@ -2004,6 +2094,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
   // 4c. Boss charge interrupter switch:
   // (a) On imminent ultimate (`remainingTurns <= 1`), switch in a healthy `on_enter` interrupter if available.
   if (urgentBossOnEnterSwitchIdx >= 0) {
+    restorePreBossFocus();
     mirror.lastActionWasSwitch = true;
     return {
       keys: [...prefixKeys, `Digit${urgentBossOnEnterSwitchIdx + 1}`],
@@ -2012,76 +2103,18 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
     };
   }
 
-  // (b) On channeling turn (`remainingTurns >= 2`), generalized across ALL boss `interruptKinds`
-  // (`counter_element`, `min_weakness`, `charge_lock`, `shield_break`, and `clear_adds` when adds exist),
-  // switch in the best healthy uncountered bench interrupter verified via real-sim lookahead.
-  const canSwitchForBossInterrupt =
-    activeBossCharge !== null &&
-    (activeBossCharge.charge.interruptKinds.some((k) => k !== 'clear_adds') ||
-      livingIndices.some((idx) => idx !== activeBossCharge.bossIndex));
-  if (
-    !mirror.lastActionWasSwitch &&
-    activeBossCharge !== null &&
-    activeBossCharge.charge.remainingTurns >= 2 &&
-    canSwitchForBossInterrupt &&
-    !activeInterruptsBossCharge
-  ) {
-    const wantsShieldBreak =
-      activeBossCharge.charge.interruptKinds.includes('shield_break') &&
-      activeBossCharge.boss.shield > 0;
-    let bestInterrupterIdx = -1;
-    let bestInterrupterScore = -Infinity;
-    let bestInterrupterConfirmed = false;
-    for (let i = 0; i < state.party.members.length; i += 1) {
-      if (i === state.party.activeIndex) continue;
-      const bench = state.party.members[i];
-      if (bench === undefined || bench.hp <= 0) continue;
-      const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
-      if (benchHpRatio < 0.55) continue;
-      const benchCounteredByAnyFoe = livingEnemies.some(
-        (foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage',
-      );
-      const ev = evaluateBenchBossInterrupt(i);
-      if (!ev.valid || ev.survivedHpRatio < 0.45) continue;
-      const benchInterrupts = ev.immediateInterrupt || ev.followInterrupt;
-      // Do not let a non-boss add's WuXing advantage (e.g. earth `seal_edict` vs water `echo_well`
-      // countering fire Phase-2 `f5_warden_brazier`) veto a real-sim-confirmed safe boss interrupt;
-      // keep the veto only for non-interrupting shield-strip switches, and prefer uncountered ties.
-      if (benchCounteredByAnyFoe && !benchInterrupts) {
-        continue;
-      }
-      const shieldStripUpgrade =
-        wantsShieldBreak &&
-        !activeHasBossStripShield &&
-        ev.benchHasStrip &&
-        ev.benchMaxShieldDmg > activeMaxBossShieldDmg;
-      if (!benchInterrupts && !shieldStripUpgrade) {
-        continue;
-      }
-      const candScore =
-        (benchInterrupts ? 1000 : 0) +
-        (ev.immediateInterrupt ? 150 : 0) +
-        (ev.benchHasStrip ? 200 : 0) +
-        ev.benchMaxShieldDmg * 10 +
-        Math.round(benchHpRatio * 100) +
-        (getWuXingMatchup(bench.element, activeBossCharge.boss.element) === 'advantage' ? 80 : 0) -
-        (benchCounteredByAnyFoe ? 80 : 0);
-      if (candScore > bestInterrupterScore) {
-        bestInterrupterScore = candScore;
-        bestInterrupterIdx = i;
-        bestInterrupterConfirmed = benchInterrupts;
-      }
-    }
-    if (bestInterrupterIdx >= 0) {
-      mirror.lastActionWasSwitch = true;
-      return {
-        keys: [...prefixKeys, `Digit${bestInterrupterIdx + 1}`],
-        simInput: { type: 'switch_active', memberIndex: bestInterrupterIdx },
-        reason: bestInterrupterConfirmed
-          ? `switch_boss_charge_interrupter_to_slot_${bestInterrupterIdx + 1}`
-          : `switch_boss_shield_breaker_to_slot_${bestInterrupterIdx + 1}`,
-      };
-    }
+  // (b) On channeling turn (`remainingTurns >= 2`), switch in the pre-evaluated bench interrupter /
+  // shield breaker without emitting bogus Section-2 `'Tab'` focus keys.
+  if (plannedBossSwitchIdx >= 0) {
+    restorePreBossFocus();
+    mirror.lastActionWasSwitch = true;
+    return {
+      keys: [...prefixKeys, `Digit${plannedBossSwitchIdx + 1}`],
+      simInput: { type: 'switch_active', memberIndex: plannedBossSwitchIdx },
+      reason: plannedBossSwitchConfirmed
+        ? `switch_boss_charge_interrupter_to_slot_${plannedBossSwitchIdx + 1}`
+        : `switch_boss_shield_breaker_to_slot_${plannedBossSwitchIdx + 1}`,
+    };
   }
 
   // 5. Tactical switch-in of healthy weakness/calm bench ally for early pact setup.
@@ -2096,7 +2129,7 @@ export function decideBattleAction(state: RunState, mirror: BattleUiMirror): Bot
 
   // 6. Pick best legal active skill (KeyJ / KeyK / KeyL).
   const livingCount = livingIndices.length;
-  const frontLiving = battle.enemies.find((e) => e.hp > 0 && e.row === 'front');
+  const frontLiving = enemies.find((e) => e != null && e.hp > 0 && e.row === 'front');
 
   let bestSlot: ActiveSkillSlot | null = null;
   let bestScore = -Infinity;
@@ -2830,27 +2863,40 @@ function getPartyHealthSummary(state: RunState): {
   readonly activeHpRatio: number;
   readonly healthiestSlotIndex: number;
 } {
+  const members = Array.isArray(state?.party?.members) ? state.party.members : [];
+  const rawIdx = state?.party?.activeIndex;
+  const activeIndex = Number.isInteger(rawIdx) && (rawIdx as number) >= 0 ? (rawIdx as number) : 0;
   let sumRatio = 0;
   let faintedCount = 0;
-  let healthiestSlotIndex = state.party.activeIndex;
+  let healthiestSlotIndex = activeIndex;
   let bestRatio = -1;
-  for (let i = 0; i < state.party.members.length; i += 1) {
-    const m = state.party.members[i]!;
-    const ratio = m.hp <= 0 ? 0 : m.hp / Math.max(1, m.maxHp);
+  for (let i = 0; i < members.length; i += 1) {
+    const m = members[i];
+    if (m == null) {
+      faintedCount += 1;
+      continue;
+    }
+    const safeMaxHp = Number.isFinite(m.maxHp) ? Math.max(1, m.maxHp) : 1;
+    const isLiving = m.hp > 0;
+    const ratio = !isLiving ? 0 : Number.isFinite(m.hp) ? m.hp / safeMaxHp : 1;
     sumRatio += ratio;
-    if (m.hp <= 0) {
+    if (!isLiving) {
       faintedCount += 1;
     }
-    if (m.hp > 0 && ratio > bestRatio) {
+    if (isLiving && ratio > bestRatio) {
       bestRatio = ratio;
       healthiestSlotIndex = i;
     }
   }
-  const active = state.party.members[state.party.activeIndex];
+  const active = members[activeIndex];
   const activeHpRatio =
-    active !== undefined && active.hp > 0 ? active.hp / Math.max(1, active.maxHp) : 0;
+    active != null && active.hp > 0
+      ? Number.isFinite(active.hp)
+        ? active.hp / (Number.isFinite(active.maxHp) ? Math.max(1, active.maxHp) : 1)
+        : 1
+      : 0;
   return {
-    avgHpRatio: state.party.members.length > 0 ? sumRatio / state.party.members.length : 0,
+    avgHpRatio: members.length > 0 ? sumRatio / members.length : 0,
     faintedCount,
     activeHpRatio,
     healthiestSlotIndex,
@@ -2865,7 +2911,7 @@ export function shouldAcceptBloodPactAltar(
   state: RunState,
   altar: Pick<AltarNode, 'kind' | 'hpCostPct'>,
 ): boolean {
-  if (state.altarMode !== true) {
+  if (state == null || state.altarMode !== true) {
     return false;
   }
   if (state.dungeon.stairsUnlocked && state.floor === state.maxFloors) {
@@ -2875,7 +2921,8 @@ export function shouldAcceptBloodPactAltar(
   if (health.faintedCount > 0) {
     return false;
   }
-  const living = state.party.members.filter((m) => m.hp > 0);
+  const altarMembers = Array.isArray(state.party?.members) ? state.party.members : [];
+  const living = altarMembers.filter((m): m is CreatureInstance => m != null && m.hp > 0);
   if (living.length === 0) {
     return false;
   }
@@ -2936,8 +2983,9 @@ export function shouldAcceptEliteTrial(
   if (state.dungeon.stairsUnlocked && state.floor === state.maxFloors) {
     return false;
   }
+  const trialMembers = Array.isArray(state?.party?.members) ? state.party.members : [];
   const health = getPartyHealthSummary(state);
-  if (health.faintedCount > 0 || state.party.members.length < 3) {
+  if (health.faintedCount > 0 || trialMembers.length < 3) {
     return false;
   }
   if (health.avgHpRatio < 0.8) {

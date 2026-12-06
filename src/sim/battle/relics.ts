@@ -1183,7 +1183,7 @@ export function computeFleeHostilityDelta(
   content?: ContentPack,
 ): number {
   const safeBase = clampInt(baseDelta, 0, MAX_HOSTILITY_DELTA);
-  if (safeBase === 0 || content === undefined || relics === undefined || relics.length === 0) {
+  if (safeBase === 0 || content === undefined || !Array.isArray(relics) || relics.length === 0) {
     return safeBase;
   }
   const profile = computeRelicCombatProfile(relics, undefined, content);
