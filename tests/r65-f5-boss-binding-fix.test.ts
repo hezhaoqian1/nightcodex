@@ -99,11 +99,18 @@ function stepIntoEncounter(
     if (tiles[py * width + px] === 'wall' || blockedApproach.has(`${String(px)},${String(py)}`)) {
       continue;
     }
+    const tileIdx = py * width + px;
+    const nextVisible = [...state.dungeon.visible];
+    const nextExplored = [...state.dungeon.explored];
+    nextVisible[tileIdx] = true;
+    nextExplored[tileIdx] = true;
     const staged: RunState = {
       ...state,
       dungeon: {
         ...state.dungeon,
         playerPos: { x: px, y: py },
+        visible: nextVisible,
+        explored: nextExplored,
       },
     };
     const next = step(staged, { type: 'move', dir: d.dir }, content);
@@ -480,5 +487,301 @@ describe('R65 [P1]: Floor-5 & Floor-3 Boss archetype binding and escort slot pre
     expect(inBattle.battle?.enemies[1]?.row).toBe('back');
     expect(inBattle.battle?.bossState?.archetypeId).toBe('f5_warden_brazier');
     expect(inBattle.battle?.bossState?.bossUid).toBe(inBattle.battle!.enemies[0]!.uid);
+  });
+
+  it('[Audit 527828b7 P1] legacy F5 enc-5-0.speciesId="seal_edict" canonicalizes dungeon.encounters & encounter_triggered on entry so post-defeat saveRunState/loadRunSave passes', () => {
+    const floor5Base = descendToFloor(42, 5, 5);
+    const { state: floor5LegacyEdict, boss } = injectBossSpecies(floor5Base, 'seal_edict');
+    expect(boss.id).toBe('enc-5-0');
+    expect(boss.speciesId).toBe('seal_edict');
+
+    const entered = stepIntoEncounter(floor5LegacyEdict, boss);
+    expect(entered.phase).toBe('battle');
+    expect(entered.battle?.bossState?.archetypeId).toBe('f5_warden_brazier');
+
+    // Canonicalized immediately on battle entry: dungeon node & encounter_triggered both report ember_brazier
+    const bossNodeAfterEnter = entered.dungeon.encounters.find((e) => e.id === boss.id);
+    expect(bossNodeAfterEnter?.speciesId).toBe('ember_brazier');
+    const triggeredEv = entered.lastEvents.find((ev) => ev.type === 'encounter_triggered');
+    expect(triggeredEv?.type === 'encounter_triggered' ? triggeredEv.speciesId : undefined).toBe(
+      'ember_brazier',
+    );
+    const appearedEv = entered.lastEvents.find((ev) => ev.type === 'boss_appeared');
+    expect(appearedEv?.type === 'boss_appeared' ? appearedEv.speciesId : undefined).toBe(
+      'ember_brazier',
+    );
+
+    // Stage final-phase lethal blow (real step() kills final-phase boss -> boss_defeated + phase:'explore')
+    const finalPhaseBattle: RunState = {
+      ...entered,
+      battle: {
+        ...entered.battle!,
+        bossState: {
+          ...entered.battle!.bossState!,
+          phase: entered.battle!.bossState!.maxPhases,
+          charge: null,
+        },
+        enemies: entered.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 1, shield: 0 } : { ...e, hp: 0, shield: 0 },
+        ),
+        enemyIntents: entered.battle!.enemyIntents.filter(
+          (intent) => intent.actorUid === entered.battle!.enemies[0]!.uid,
+        ),
+      },
+    };
+    const afterDefeat = step(finalPhaseBattle, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(afterDefeat.phase).toBe('explore');
+    expect(afterDefeat.battle).toBeNull();
+    expect(afterDefeat.dungeon.stairsUnlocked).toBe(true);
+    expect(
+      afterDefeat.lastEvents.some(
+        (ev) => ev.type === 'boss_defeated' && ev.archetypeId === 'f5_warden_brazier',
+      ),
+    ).toBe(true);
+
+    const resolvedNode = afterDefeat.dungeon.encounters.find((e) => e.id === boss.id);
+    expect(resolvedNode?.resolved).toBe(true);
+    expect(resolvedNode?.speciesId).toBe('ember_brazier');
+
+    // Post-defeat save MUST pass storage.ts boss_defeated validation (L6739-6744)
+    const storage = new MemoryStorage();
+    expect(saveRunState(afterDefeat, storage, () => 1796100400000)).toEqual({ ok: true });
+    const loaded = loadRunSave(storage);
+    expect(loaded.status).toBe('ok');
+    if (loaded.status === 'ok') {
+      expect(stateHash(loaded.data.state)).toBe(stateHash(afterDefeat));
+    }
+
+    // Positive proof that storage.ts L6739-6744 rejects uncanonicalized seal_edict on post-defeat saves
+    const uncanonicalizedAfterDefeat: RunState = {
+      ...afterDefeat,
+      dungeon: {
+        ...afterDefeat.dungeon,
+        encounters: afterDefeat.dungeon.encounters.map((enc) =>
+          enc.id === boss.id ? { ...enc, speciesId: 'seal_edict' } : enc,
+        ),
+      },
+    };
+    expect(saveRunState(uncanonicalizedAfterDefeat, new MemoryStorage(), () => 1796100400000)).toEqual({
+      ok: false,
+      reason: 'invalid_run_fields',
+    });
+  });
+
+  it('[Audit 527828b7 P1] legacy F3 escort-rolled boss nodes canonicalize dungeon.encounters & encounter_triggered so post-defeat saveRunState/loadRunSave passes', () => {
+    const floor3Base = descendToFloor(42, 3, 5);
+    const f3Cases: ReadonlyArray<{
+      readonly escortSpeciesId: string;
+      readonly expectedBossSpeciesId: string;
+      readonly expectedArchetypeId: 'f3_abyss' | 'f3_kiln' | 'f3_fume';
+    }> = [
+      {
+        escortSpeciesId: 'corrode_rust',
+        expectedBossSpeciesId: 'corrode_abyss',
+        expectedArchetypeId: 'f3_abyss',
+      },
+      {
+        escortSpeciesId: 'seal_vermilion',
+        expectedBossSpeciesId: 'ember_kiln',
+        expectedArchetypeId: 'f3_kiln',
+      },
+      {
+        escortSpeciesId: 'corrode_thorn',
+        expectedBossSpeciesId: 'corrode_fume',
+        expectedArchetypeId: 'f3_fume',
+      },
+    ];
+
+    for (const tc of f3Cases) {
+      const { state: staged, boss } = injectBossSpecies(floor3Base, tc.escortSpeciesId);
+      const entered = stepIntoEncounter(staged, boss);
+      expect(entered.phase, tc.expectedArchetypeId).toBe('battle');
+      expect(entered.battle?.bossState?.archetypeId, tc.expectedArchetypeId).toBe(
+        tc.expectedArchetypeId,
+      );
+
+      const nodeAfterEnter = entered.dungeon.encounters.find((e) => e.id === boss.id);
+      expect(nodeAfterEnter?.speciesId, `${tc.expectedArchetypeId} node speciesId`).toBe(
+        tc.expectedBossSpeciesId,
+      );
+      const triggeredEv = entered.lastEvents.find((ev) => ev.type === 'encounter_triggered');
+      expect(
+        triggeredEv?.type === 'encounter_triggered' ? triggeredEv.speciesId : undefined,
+        `${tc.expectedArchetypeId} encounter_triggered.speciesId`,
+      ).toBe(tc.expectedBossSpeciesId);
+
+      const finalPhaseBattle: RunState = {
+        ...entered,
+        battle: {
+          ...entered.battle!,
+          bossState: {
+            ...entered.battle!.bossState!,
+            phase: entered.battle!.bossState!.maxPhases,
+            charge: null,
+          },
+          enemies: entered.battle!.enemies.map((e, idx) =>
+            idx === 0 ? { ...e, hp: 1, shield: 0 } : { ...e, hp: 0, shield: 0 },
+          ),
+          enemyIntents: entered.battle!.enemyIntents.filter(
+            (intent) => intent.actorUid === entered.battle!.enemies[0]!.uid,
+          ),
+        },
+      };
+      const afterDefeat = step(finalPhaseBattle, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      expect(afterDefeat.phase, `${tc.expectedArchetypeId} post-defeat phase`).toBe('explore');
+      expect(
+        afterDefeat.lastEvents.some(
+          (ev) => ev.type === 'boss_defeated' && ev.archetypeId === tc.expectedArchetypeId,
+        ),
+        `${tc.expectedArchetypeId} boss_defeated event`,
+      ).toBe(true);
+      const resolvedNode = afterDefeat.dungeon.encounters.find((e) => e.id === boss.id);
+      expect(resolvedNode?.resolved, `${tc.expectedArchetypeId} resolved`).toBe(true);
+      expect(resolvedNode?.speciesId, `${tc.expectedArchetypeId} resolved speciesId`).toBe(
+        tc.expectedBossSpeciesId,
+      );
+
+      const storage = new MemoryStorage();
+      expect(
+        saveRunState(afterDefeat, storage, () => 1796100400000),
+        `${tc.expectedArchetypeId} post-defeat saveRunState`,
+      ).toEqual({ ok: true });
+      const loaded = loadRunSave(storage);
+      expect(loaded.status, `${tc.expectedArchetypeId} post-defeat loadRunSave`).toBe('ok');
+      if (loaded.status === 'ok') {
+        expect(stateHash(loaded.data.state)).toBe(stateHash(afterDefeat));
+      }
+    }
+  });
+
+  it('[Audit 527828b7 P2] on_enter gameover on legacy F5 seal_edict node attributes deathCause & dungeon boss node to canonical ember_brazier', () => {
+    const onEnterDamageSkill = CONTENT_PACK.skills.find(
+      (sk) =>
+        sk.trigger === 'on_enter' &&
+        sk.cost.type === 'none' &&
+        (sk.effects ?? []).some((eff) => eff.kind === 'damage' && eff.power > 0),
+    );
+    expect(onEnterDamageSkill, 'CONTENT_PACK must provide an on_enter damage skill').toBeDefined();
+
+    const lethalOnEnterPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: CONTENT_PACK.species.map((sp) =>
+        sp.id === 'ember_brazier'
+          ? { ...sp, skillIds: [...sp.skillIds, onEnterDamageSkill!.id] }
+          : sp,
+      ),
+    };
+
+    const floor5Base = descendToFloor(42, 5, 5, lethalOnEnterPack);
+    const { state: legacyNodeState, boss } = injectBossSpecies(floor5Base, 'seal_edict');
+    const fragilePartyState: RunState = {
+      ...legacyNodeState,
+      party: {
+        ...legacyNodeState.party,
+        activeIndex: 0,
+        members: [
+          {
+            ...legacyNodeState.party.members[0]!,
+            hp: 1,
+            shield: 0,
+            row: 'front',
+          },
+        ],
+      },
+    };
+
+    // Walk directly into the legacy seal_edict boss node -> enemy on_enter wipes the 1-HP party
+    const { width, height, tiles } = fragilePartyState.dungeon;
+    let gameoverState: RunState | null = null;
+    for (const d of DIRS) {
+      const px = boss.pos.x - d.dx;
+      const py = boss.pos.y - d.dy;
+      if (px < 0 || py < 0 || px >= width || py >= height) continue;
+      if (tiles[py * width + px] === 'wall') continue;
+      const candidate = step(
+        {
+          ...fragilePartyState,
+          dungeon: {
+            ...fragilePartyState.dungeon,
+            playerPos: { x: px, y: py },
+            encounters: [boss],
+          },
+        },
+        { type: 'move', dir: d.dir },
+        lethalOnEnterPack,
+      );
+      if (candidate.phase === 'gameover') {
+        gameoverState = candidate;
+        break;
+      }
+    }
+
+    expect(gameoverState).not.toBeNull();
+    expect(gameoverState!.stats.deathCause).toBe('ember_brazier');
+    expect(gameoverState!.dungeon.encounters.find((e) => e.id === boss.id)?.speciesId).toBe(
+      'ember_brazier',
+    );
+    const triggeredEv = gameoverState!.lastEvents.find((ev) => ev.type === 'encounter_triggered');
+    expect(triggeredEv?.type === 'encounter_triggered' ? triggeredEv.speciesId : undefined).toBe(
+      'ember_brazier',
+    );
+  });
+
+  it('[Audit 527828b7 P1] already-in-battle legacy save (dungeon enc-5-0 still seal_edict) canonicalizes resolved boss node on victory so post-defeat save passes (battleRewardMode false & true)', () => {
+    for (const battleRewardMode of [false, true] as const) {
+      const floor5Base = descendToFloor(42, 5, 5);
+      const { state: floor5Brazier, boss } = injectBossSpecies(floor5Base, 'ember_brazier');
+      const entered = stepIntoEncounter(
+        battleRewardMode ? { ...floor5Brazier, battleRewardMode: true } : floor5Brazier,
+        boss,
+      );
+      expect(entered.battle?.bossState?.archetypeId).toBe('f5_warden_brazier');
+
+      // Simulate an already-in-battle legacy save where dungeon.encounters still had seal_edict
+      const legacyInBattle: RunState = {
+        ...entered,
+        dungeon: {
+          ...entered.dungeon,
+          encounters: entered.dungeon.encounters.map((enc) =>
+            enc.id === boss.id ? { ...enc, speciesId: 'seal_edict' } : enc,
+          ),
+        },
+        battle: {
+          ...entered.battle!,
+          bossState: {
+            ...entered.battle!.bossState!,
+            phase: entered.battle!.bossState!.maxPhases,
+            charge: null,
+          },
+          enemies: entered.battle!.enemies.map((e, idx) =>
+            idx === 0 ? { ...e, hp: 1, shield: 0 } : { ...e, hp: 0, shield: 0 },
+          ),
+          enemyIntents: entered.battle!.enemyIntents.filter(
+            (intent) => intent.actorUid === entered.battle!.enemies[0]!.uid,
+          ),
+        },
+      };
+
+      const afterVictory = step(legacyInBattle, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+      expect(afterVictory.phase, `battleRewardMode=${String(battleRewardMode)}`).toBe('explore');
+      expect(afterVictory.battle).toBeNull();
+      const resolvedNode = afterVictory.dungeon.encounters.find((e) => e.id === boss.id);
+      expect(resolvedNode?.resolved).toBe(true);
+      expect(
+        resolvedNode?.speciesId,
+        `battleRewardMode=${String(battleRewardMode)} resolved node speciesId`,
+      ).toBe('ember_brazier');
+
+      const storage = new MemoryStorage();
+      expect(
+        saveRunState(afterVictory, storage, () => 1796100400000),
+        `battleRewardMode=${String(battleRewardMode)} saveRunState`,
+      ).toEqual({ ok: true });
+      const loaded = loadRunSave(storage);
+      expect(loaded.status, `battleRewardMode=${String(battleRewardMode)} loadRunSave`).toBe('ok');
+      if (loaded.status === 'ok') {
+        expect(stateHash(loaded.data.state)).toBe(stateHash(afterVictory));
+      }
+    }
   });
 });

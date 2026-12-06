@@ -1125,27 +1125,79 @@ function attachBattleRewardForVictory(
   };
 }
 
+function canonicalizeBossEncounterNodeSpecies(
+  dungeon: DungeonFloor,
+  encounterId: string,
+  bossSpeciesId: string,
+): DungeonFloor {
+  if (
+    !Array.isArray(dungeon.encounters) ||
+    encounterId.length === 0 ||
+    bossSpeciesId.length === 0
+  ) {
+    return dungeon;
+  }
+  let changed = false;
+  const nextEncounters = dungeon.encounters.map((enc) => {
+    if (enc.id === encounterId && enc.tier === 'boss' && enc.speciesId !== bossSpeciesId) {
+      changed = true;
+      return { ...enc, speciesId: bossSpeciesId };
+    }
+    return enc;
+  });
+  return changed ? { ...dungeon, encounters: nextEncounters } : dungeon;
+}
+
+function canonicalizeResolvedBossEncounter(
+  prevState: RunState,
+  nextState: RunState,
+): RunState {
+  if (
+    prevState.phase !== 'battle' ||
+    prevState.battle === null ||
+    !prevState.battle.isBoss ||
+    prevState.battle.bossState === undefined ||
+    nextState.battle !== null ||
+    nextState.stats.battlesWon <= prevState.stats.battlesWon
+  ) {
+    return nextState;
+  }
+  const bossUid = prevState.battle.bossState.bossUid;
+  const bossEnemy =
+    prevState.battle.enemies.find((enemy) => enemy.uid === bossUid) ?? prevState.battle.enemies[0];
+  if (bossEnemy === undefined || bossEnemy.speciesId.trim().length === 0) {
+    return nextState;
+  }
+  const nextDungeon = canonicalizeBossEncounterNodeSpecies(
+    nextState.dungeon,
+    prevState.battle.encounterId,
+    bossEnemy.speciesId,
+  );
+  return nextDungeon === nextState.dungeon ? nextState : { ...nextState, dungeon: nextDungeon };
+}
+
 function maybeAttachBattleReward(
   prevState: RunState,
   nextState: RunState,
   content?: ContentPack,
 ): RunState {
+  const canonicalNext = canonicalizeResolvedBossEncounter(prevState, nextState);
   if (
     prevState.battleRewardMode !== true ||
     prevState.phase !== 'battle' ||
     prevState.battle === null ||
-    nextState.phase !== 'explore' ||
-    nextState.battle !== null ||
-    nextState.stats.battlesWon <= prevState.stats.battlesWon
+    canonicalNext.phase !== 'explore' ||
+    canonicalNext.battle !== null ||
+    canonicalNext.stats.battlesWon <= prevState.stats.battlesWon
   ) {
-    return nextState;
+    return canonicalNext;
   }
   const trialRewardKind =
     prevState.battle.eliteTrialId !== undefined
       ? prevState.battle.eliteTrialRewardKind
       : undefined;
   return attachBattleRewardForVictory(
-    nextState,
+    canonicalNext,
     prevState.battle.encounterId,
     content,
     trialRewardKind,
@@ -5109,6 +5161,18 @@ function enterBattle(
   let bossState = isBoss
     ? createInitialBossBattleState(state.floor, bossEncounterId, enemies[0])
     : undefined;
+  const canonicalBossSpeciesId =
+    isBoss &&
+    bossState !== undefined &&
+    enemies[0] !== undefined &&
+    encounter.speciesId !== enemies[0].speciesId
+      ? enemies[0].speciesId
+      : undefined;
+  const effectiveDungeon: DungeonFloor =
+    canonicalBossSpeciesId !== undefined
+      ? canonicalizeBossEncounterNodeSpecies(dungeon, encounter.id, canonicalBossSpeciesId)
+      : dungeon;
+  const effectiveEncounterSpeciesId = canonicalBossSpeciesId ?? encounter.speciesId;
 
   let nextCodex = state.codex;
   for (const spawned of enemies) {
@@ -5120,7 +5184,7 @@ function enterBattle(
     {
       type: 'encounter_triggered',
       encounterId: encounter.id,
-      speciesId: encounter.speciesId,
+      speciesId: effectiveEncounterSpeciesId,
       tier: encounter.tier,
       initiatedBy,
     },
@@ -5129,7 +5193,7 @@ function enterBattle(
     events.push({
       type: 'boss_appeared',
       encounterId: encounter.id,
-      speciesId: enemies[0]?.speciesId ?? encounter.speciesId,
+      speciesId: enemies[0]?.speciesId ?? effectiveEncounterSpeciesId,
       floor: state.floor,
     });
   }
@@ -5350,7 +5414,7 @@ function enterBattle(
       tick: nextTick,
       rngState: cursor.getState(),
       phase: 'gameover',
-      dungeon,
+      dungeon: effectiveDungeon,
       party: nextParty,
       codex: nextCodex,
       battle: null,
@@ -5361,14 +5425,14 @@ function enterBattle(
         damageTaken: enterDamageTaken,
         creaturesLost: enterCreaturesLost,
         deathFloor: state.floor,
-        deathCause: encounter.speciesId,
+        deathCause: effectiveEncounterSpeciesId,
       },
       lastEvents: events,
     };
   }
 
   if (!enemies.some((e) => e.hp > 0)) {
-    let resolvedDungeon = markEncounterResolved(dungeon, encounter.id);
+    let resolvedDungeon = markEncounterResolved(effectiveDungeon, encounter.id);
     const recEvIdx = events.length;
     let recoveredParty = applyPostBattleRecovery(nextParty, events);
     let nextRelics = state.relics;
@@ -5535,7 +5599,7 @@ function enterBattle(
     tick: nextTick,
     rngState: cursor.getState(),
     phase: 'battle',
-    dungeon,
+    dungeon: effectiveDungeon,
     party: nextParty,
     codex: nextCodex,
     battle,
