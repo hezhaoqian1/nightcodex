@@ -157,9 +157,13 @@ function installStubCanvasDom(): void {
   });
 }
 
-function makeRailKey(speciesId: string, facing: 'right' | 'left'): string {
+function makeRailKey(
+  speciesId: string,
+  facing: 'right' | 'left',
+  elementOverride?: string,
+): string {
   const visual = resolveVisualClanForSpecies(speciesId, CONTENT_PACK);
-  return `${speciesId}|${visual.clan}|${visual.element}|${facing}`;
+  return `${speciesId}|${visual.clan}|${elementOverride ?? visual.element}|${facing}`;
 }
 
 function descendToFloor(
@@ -339,7 +343,7 @@ describe('R57 Floor Prewarm Performance & railSpriteCache Completeness', () => {
           // Unique rail keys across specs must ALL fit into railSpriteCache with zero cap overflow
           const expectedRailKeys = new Set(
             specs.map((spec) =>
-              makeRailKey(spec.speciesId, spec.facing === 'right' ? 'right' : 'left'),
+              makeRailKey(spec.speciesId, spec.facing === 'right' ? 'right' : 'left', spec.element),
             ),
           );
           expect(railKeys.size).toBeLessThanOrEqual(32);
@@ -813,6 +817,148 @@ describe('R57 Floor Prewarm Performance & railSpriteCache Completeness', () => {
       scene.prewarmedFloorTag = '';
       scene.prewarmFloorAssets();
       expect(scene.railSpriteCache.size).toBe(first.railKeys.size);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R64-3] stays strictly synced with every phaseTransitions[].shiftElementTo archetype in BOSS_ARCHETYPE_REGISTRY across explore-floor and mid-battle resume prewarm (bounded < 32)', () => {
+    installStubCanvasDom();
+    const scene = new ExploreScene() as unknown as PrewarmSceneAccess;
+    scene.stageCtx = createNoopCanvas2DContext();
+    try {
+      const baseF1 = descendToFloor(20261210, 1, { eliteTrialMode: false });
+      const baseEnc = baseF1.dungeon.encounters[0]!;
+      const registeredSpecs = Object.values(BOSS_ARCHETYPE_REGISTRY).filter(
+        (spec): spec is NonNullable<typeof spec> => spec !== undefined,
+      );
+      expect(registeredSpecs.length).toBeGreaterThanOrEqual(4);
+
+      let verifiedShiftCount = 0;
+      for (const arch of registeredSpecs) {
+        const expectedShifts = arch.phaseTransitions
+          .map((tr) => tr.shiftElementTo)
+          .filter((el): el is NonNullable<typeof el> => typeof el === 'string' && el.trim().length > 0);
+        if (expectedShifts.length === 0) {
+          continue;
+        }
+        const testFloors =
+          arch.minFloor !== undefined ? [arch.minFloor, arch.minFloor + 1] : [arch.floor];
+
+        for (const testFloor of testFloors) {
+          // 1. Explore-floor boss node lookup by leadSpeciesId
+          for (const leadSpeciesId of arch.leadSpeciesIds) {
+            const floorBossState: RunState = {
+              ...baseF1,
+              floor: testFloor,
+              battle: null,
+              dungeon: {
+                ...baseF1.dungeon,
+                encounters: [
+                  {
+                    ...baseEnc,
+                    id: `boss_${arch.archetypeId}`,
+                    speciesId: leadSpeciesId,
+                    tier: 'boss',
+                    resolved: false,
+                  },
+                ],
+                eliteTrials: [],
+              },
+            };
+            const { specs, railKeys } = runPrewarmForState(scene, floorBossState);
+            expect(specs.length).toBeLessThan(32);
+            expect(railKeys.size).toBeLessThanOrEqual(32);
+            const elementKeys = new Set(
+              specs.map((s) => `${s.speciesId}|${s.element}|${s.facing}|${s.isBoss ? 1 : 0}`),
+            );
+            for (const shiftedEl of expectedShifts) {
+              expect(
+                elementKeys.has(`${leadSpeciesId}|${shiftedEl}|left|1`),
+                `archetype ${arch.archetypeId} (lead=${leadSpeciesId}, F${testFloor}) must prewarm shifted element ${shiftedEl}`,
+              ).toBe(true);
+              expect(
+                railKeys.has(makeRailKey(leadSpeciesId, 'left', shiftedEl)),
+                `archetype ${arch.archetypeId} (lead=${leadSpeciesId}, F${testFloor}) must cache rail badge for shifted element ${shiftedEl}`,
+              ).toBe(true);
+              verifiedShiftCount += 1;
+            }
+          }
+
+          // 2. Explore-floor boss node lookup by encounterId
+          for (const encounterId of arch.encounterIds) {
+            const encIdBossState: RunState = {
+              ...baseF1,
+              floor: testFloor,
+              battle: null,
+              dungeon: {
+                ...baseF1.dungeon,
+                encounters: [
+                  {
+                    ...baseEnc,
+                    id: encounterId,
+                    speciesId: 'seal_edict',
+                    tier: 'boss',
+                    resolved: false,
+                  },
+                ],
+                eliteTrials: [],
+              },
+            };
+            const specs = collectFloorPrewarmCreatureSpecs(encIdBossState, null, CONTENT_PACK);
+            expect(specs.length).toBeLessThan(32);
+            const elementKeys = new Set(
+              specs.map((s) => `${s.speciesId}|${s.element}|${s.facing}|${s.isBoss ? 1 : 0}`),
+            );
+            for (const leadSpeciesId of arch.leadSpeciesIds) {
+              for (const shiftedEl of expectedShifts) {
+                expect(
+                  elementKeys.has(`${leadSpeciesId}|${shiftedEl}|left|1`),
+                  `archetype ${arch.archetypeId} (encounterId=${encounterId}, F${testFloor}) must prewarm ${leadSpeciesId} shifted element ${shiftedEl}`,
+                ).toBe(true);
+              }
+            }
+          }
+
+          // 3. Mid-battle resume lookup by bossState.archetypeId
+          const activeBossBattle = enterEncounterBattle(baseF1, baseEnc);
+          const resumedArchState: RunState = {
+            ...activeBossBattle,
+            floor: testFloor,
+            dungeon: { ...activeBossBattle.dungeon, encounters: [], eliteTrials: [] },
+            battle: {
+              ...activeBossBattle.battle!,
+              isBoss: true,
+              encounterId: 'synthetic_boss_shift_resume',
+              bossState: {
+                archetypeId: arch.archetypeId,
+                bossUid: activeBossBattle.battle!.enemies[0]!.uid,
+                phase: 1,
+                maxPhases: arch.maxPhases,
+                phaseThresholdsBp: [...arch.phaseThresholdsBp],
+                turnsSinceCharge: 0,
+                summonCount: 0,
+                charge: null,
+              },
+            },
+          };
+          const resumedSpecs = collectFloorPrewarmCreatureSpecs(resumedArchState, null, CONTENT_PACK);
+          expect(resumedSpecs.length).toBeLessThan(32);
+          const resumedElementKeys = new Set(
+            resumedSpecs.map((s) => `${s.speciesId}|${s.element}|${s.facing}|${s.isBoss ? 1 : 0}`),
+          );
+          for (const leadSpeciesId of arch.leadSpeciesIds) {
+            for (const shiftedEl of expectedShifts) {
+              expect(
+                resumedElementKeys.has(`${leadSpeciesId}|${shiftedEl}|left|1`),
+                `mid-battle bossState.archetypeId=${arch.archetypeId} (F${testFloor}) must prewarm ${leadSpeciesId} shifted element ${shiftedEl}`,
+              ).toBe(true);
+            }
+          }
+        }
+      }
+      // f3_kiln (fire on F3) + f5_warden_brazier (fire & earth on F5 & F6) => >= 5 verifications
+      expect(verifiedShiftCount).toBeGreaterThanOrEqual(5);
     } finally {
       scene.dispose();
     }
