@@ -1351,12 +1351,28 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
-  pointer-events: none;
+  pointer-events: auto;
   background: rgba(14, 20, 34, 0.98);
   border-color: var(--nc-amber-primary);
   box-shadow:
     inset 0 0 0 1px var(--nc-border-subtle),
     0 10px 26px rgba(11, 15, 26, 0.76);
+}
+
+.nc-party-affix-popover:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+}
+
+/* [R64-REAUD-1][P1]: Invisible hover bridge across the 8px gap between party cards and explore affix popover */
+.nc-hud--party-affix-open .nc-party-strip::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  width: min(368px, 100%);
+  height: 14px;
+  pointer-events: auto;
 }
 
 /* [R63-AUD-1][P1]: In battle, dock .nc-party-affix-popover cleanly in the open right bay beside .nc-binding-bar (0px overlap) */
@@ -3361,7 +3377,13 @@
 }
 
 .nc-hud--skill-open .nc-coach-strip--battle,
-.nc-hud--relic-open .nc-coach-strip--battle,
+.nc-hud--relic-open .nc-coach-strip--battle {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* [R64-AUD-2][P1]: Hide battle coach strip when party-affix popover docks in the right battle bay */
 .nc-hud--party-affix-open .nc-coach-strip--battle {
   opacity: 0;
   visibility: hidden;
@@ -7605,10 +7627,10 @@
     max-height: 56px;
   }
 
-  /* [R64-AUD-2][P1]: Clear 124px synergy relic panel (112+18=130>124) and cap height below FOE_BACK_SLOTS[0] mini-plate (704-130-136=438>428) */
+  /* [R64-AUD-2][P1] + [R64-REAUD-2][P1]: Clear 124px synergy relic panel (112+18=130>124) and 3-row FOE_BACK_SLOTS[0] mini-plate y=444 even on 124px active slot (720-12-124-18-120=446>=444) */
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
     bottom: calc(100% + 18px);
-    max-height: 136px;
+    max-height: 120px;
   }
 }
 
@@ -11182,6 +11204,11 @@
 
   .nc-party-affix-popover {
     max-height: 122px;
+  }
+
+  /* [R64-REAUD-2][P1]: Match (0,4,0) battle selector specificity to override <=780px rule and clear scaled 3-row FOE_BACK_SLOTS[0] y=387.2 (640-6-110-14-118=392>=387.2) */
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    max-height: 118px;
   }
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {

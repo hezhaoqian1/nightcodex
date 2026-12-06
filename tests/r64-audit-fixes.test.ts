@@ -186,13 +186,17 @@ function applyMachadoCvd(
 
 class FakeClassList {
   private readonly set = new Set<string>();
+  writeCount = 0;
   add(...tokens: string[]): void {
+    this.writeCount += 1;
     for (const t of tokens) if (t) this.set.add(t);
   }
   remove(...tokens: string[]): void {
+    this.writeCount += 1;
     for (const t of tokens) this.set.delete(t);
   }
   toggle(token: string, force?: boolean): boolean {
+    this.writeCount += 1;
     if (force === undefined) {
       if (this.set.has(token)) {
         this.set.delete(token);
@@ -238,7 +242,11 @@ class FakeElement {
   title = '';
   width = 0;
   height = 0;
+  scrollTop = 0;
+  scrollHeight = 0;
+  clientHeight = 0;
   textContentWriteCount = 0;
+  attributeWriteCount = 0;
   private _textContent = '';
 
   constructor(tag: string) {
@@ -287,6 +295,7 @@ class FakeElement {
   }
 
   setAttribute(name: string, value: string): void {
+    this.attributeWriteCount += 1;
     this.attributes.set(name, value);
     if (name === 'title') this.title = value;
   }
@@ -309,11 +318,12 @@ class FakeElement {
     if (idx >= 0) arr.splice(idx, 1);
   }
 
-  dispatchEvent(ev: { type: string; target?: unknown; bubbles?: boolean }): void {
+  dispatchEvent(ev: { type: string; target?: unknown; relatedTarget?: unknown; deltaY?: number; bubbles?: boolean }): void {
     let cur: FakeElement | null = this;
     const eventObj = {
       ...ev,
       target: ev.target ?? this,
+      relatedTarget: ev.relatedTarget ?? null,
       preventDefault() {},
       stopPropagation() {},
     };
@@ -594,11 +604,13 @@ describe('[R64-AUD-2][P1] Battle .nc-party-affix-popover hides coach strip, clea
     const css = stripComments(readWorkspaceFile('src/ui/styles.css'));
     const baseCss = extractBaseCssOutsideMedia(css);
 
-    // Base popover enforces overflow-y: auto and bounded max-height
+    // Base popover enforces overflow-y: auto, bounded max-height, and pointer-events: auto so scrollbar is interactive ([R64-REAUD-1])
     const basePopRules = extractAllStandaloneRuleBlocks(baseCss, '.nc-party-affix-popover');
     expect(basePopRules.length).toBeGreaterThanOrEqual(1);
     expect(basePopRules[0]!).toMatch(/overflow-y:\s*auto/);
     expect(basePopRules[0]!).toMatch(/max-height:\s*(\d+)px/);
+    expect(basePopRules[0]!).toMatch(/pointer-events:\s*auto/);
+    expect(basePopRules[0]!).not.toMatch(/pointer-events:\s*none/);
 
     // 1920x1080 (>=1680x940): clears 170px .nc-relic-panel--has-synergies above 138px .nc-party-strip (138 + >=38 >= 176 > 170)
     const block1080 = extractMediaBlock(
@@ -613,7 +625,7 @@ describe('[R64-AUD-2][P1] Battle .nc-party-affix-popover hides coach strip, clea
     const bottom1080 = Number(/bottom:\s*calc\(\s*100%\s*\+\s*(\d+)px\s*\)/.exec(pop1080Match![1]!)?.[1] ?? '0');
     expect(bottom1080, '1080p battle affix popover bottom offset must clear 170px synergy relic panel (138 + offset > 170)').toBeGreaterThanOrEqual(38);
 
-    // 1280x720 (<=780px): clears 124px .nc-relic-panel--has-synergies (112 + offset > 124) and stays below y=428 back-foe mini-plate (704 - (112+offset) - maxH > 428)
+    // 1280x720 (<=780px): clears 124px .nc-relic-panel--has-synergies (112 + offset > 124) AND clears 3-row (pillH=60) FOE_BACK_SLOTS[0] mini-plate y=444 even on 124px tall active slot ([R64-REAUD-2])
     const block780 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*780px\s*\)/);
     const pop780Match =
       /\.nc-binding-bar:not\(\[hidden\]\)\s*~\s*\.nc-bottom-dock\s+\.nc-party-affix-popover\s*\{([^}]*)\}/.exec(
@@ -623,9 +635,9 @@ describe('[R64-AUD-2][P1] Battle .nc-party-affix-popover hides coach strip, clea
     const bottom780 = Number(/bottom:\s*calc\(\s*100%\s*\+\s*(\d+)px\s*\)/.exec(pop780Match![1]!)?.[1] ?? '0');
     const maxH780 = Number(/max-height:\s*(\d+)px/.exec(pop780Match![1]!)?.[1] ?? '999');
     expect(112 + bottom780, '720p battle affix popover must clear 124px synergy relic panel').toBeGreaterThan(124);
-    expect(704 - (112 + bottom780) - maxH780, '720p battle affix popover top must stay below FOE_BACK_SLOTS[0] mini-plate y=428').toBeGreaterThan(428);
+    expect(720 - 12 - 124 - bottom780 - maxH780, '720p battle affix popover top must clear 3-row FOE_BACK_SLOTS[0] mini-plate y=444').toBeGreaterThanOrEqual(444);
 
-    // 1024x640 (961-1120px + <=680px): clears 98px synergy relic panel & stays below scaled back-foe mini-plate
+    // 1024x640 (961-1120px + <=680px): clears 98px synergy relic panel & matches (0,4,0) specificity in <=680px to beat <=780px battle rule ([R64-REAUD-2])
     const block1024 = extractMediaBlock(
       css,
       /@media\s*\(\s*min-width:\s*961px\s*\)\s*and\s*\(\s*max-width:\s*1120px\s*\)/,
@@ -639,9 +651,51 @@ describe('[R64-AUD-2][P1] Battle .nc-party-affix-popover hides coach strip, clea
     expect(bottom1024, '1024x640 battle affix popover bottom offset must clear 98px synergy relic panel').toBeGreaterThanOrEqual(12);
 
     const block680 = extractMediaBlock(css, /@media\s*\(\s*max-height:\s*680px\s*\)/);
-    const maxH680Match = /\.nc-party-affix-popover\s*\{[^}]*max-height:\s*(\d+)px/.exec(block680);
-    expect(maxH680Match, 'Expected <=680px .nc-party-affix-popover max-height cap').not.toBeNull();
-    expect(Number(maxH680Match![1]!)).toBeLessThanOrEqual(122);
+    const maxH680BattleMatch =
+      /\.nc-binding-bar:not\(\[hidden\]\)\s*~\s*\.nc-bottom-dock\s+\.nc-party-affix-popover\s*\{[^}]*max-height:\s*(\d+)px/.exec(
+        block680,
+      );
+    expect(
+      maxH680BattleMatch,
+      '<=680px must match (0,4,0) battle selector specificity so it overrides <=780px battle max-height',
+    ).not.toBeNull();
+    const maxH680Battle = Number(maxH680BattleMatch![1]!);
+    expect(640 - 6 - 110 - bottom1024 - maxH680Battle, '1024x640 battle affix popover must clear scaled 3-row FOE_BACK_SLOTS[0] y=387.2').toBeGreaterThanOrEqual(387.2);
+  });
+
+  it('[R64-REAUD-1] keeps .nc-party-affix-popover open & keyboard/wheel-scrollable when moving pointer into popover and closes on leaving outside', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const vm = createPreviewViewModelSource('battle').getSnapshot();
+      hud.update(vm, { isPreview: false });
+
+      const slotEl = activeDom.host.findAll((el) => el.dataset.slotIndex === '0')[0]!;
+      const popoverEl = activeDom.host.findByClass('nc-party-affix-popover')!;
+      expect(popoverEl.tabIndex).toBe(0);
+
+      // Hover slot 0 -> opens popover
+      slotEl.dispatchEvent({ type: 'mouseover', target: slotEl });
+      expect(popoverEl.hidden).toBe(false);
+
+      // Moving pointer from slot 0 into popover MUST keep popover open for scrolling
+      slotEl.dispatchEvent({ type: 'mouseout', target: slotEl, relatedTarget: popoverEl });
+      expect(popoverEl.hidden).toBe(false);
+
+      // Mouse wheel on party strip forwards scroll when popover overflows
+      popoverEl.scrollHeight = 220;
+      popoverEl.clientHeight = 120;
+      popoverEl.scrollTop = 0;
+      slotEl.dispatchEvent({ type: 'wheel', target: slotEl, deltaY: 40 });
+      expect(popoverEl.scrollTop).toBe(40);
+
+      // Moving pointer from popover to outside HUD closes it
+      const outsideEl = new FakeElement('div');
+      popoverEl.dispatchEvent({ type: 'mouseout', target: popoverEl, relatedTarget: outsideEl });
+      expect(popoverEl.hidden).toBe(true);
+    } finally {
+      hud.destroy();
+    }
   });
 });
 
@@ -1004,15 +1058,19 @@ describe('[R64-AUD-7][P2] Zero steady-frame DOM churn in syncRelicPopover & zero
       expect(popName.textContentWriteCount, 'Steady identical frames must not rewrite popName').toBe(nameWritesBefore);
       expect(downsideDesc.textContentWriteCount, 'Steady identical frames must not rewrite downsideDesc').toBe(descWritesBefore);
 
-      // 2) Pin synergy pill popover before updating away from 2 relics
+      // 2) Pin synergy pill popover before updating away from 2 relics (0 text + 0 aria/class writes on trigger button [R64-REAUD-3])
       const synPill = activeDom.host.findByClass('nc-synergy-pill')!;
       synPill.dispatchEvent({ type: 'click' });
       expect(popName.textContent).toContain('残薪共鸣');
       const synNameWrites = popName.textContentWriteCount;
+      const synAttrWrites = synPill.attributeWriteCount;
+      const synClassWrites = synPill.classList.writeCount;
       for (let i = 0; i < 6; i += 1) {
         hud.update(baseVm, { isPreview: false });
       }
       expect(popName.textContentWriteCount, 'Steady identical frames must not rewrite pinned synergy popover').toBe(synNameWrites);
+      expect(synPill.attributeWriteCount, '[R64-REAUD-3] Steady identical frames must not rewrite synergy pill aria-expanded').toBe(synAttrWrites);
+      expect(synPill.classList.writeCount, '[R64-REAUD-3] Steady identical frames must not rewrite synergy pill classList').toBe(synClassWrites);
 
       // Re-pin downside ledger, then change relic downsides -> MUST update popover content
       downsideBtn.dispatchEvent({ type: 'click' });
@@ -1026,15 +1084,19 @@ describe('[R64-AUD-7][P2] Zero steady-frame DOM churn in syncRelicPopover & zero
       expect(downsideDesc.textContentWriteCount).toBeGreaterThan(downsideWritesBeforeChange);
       expect(downsideDesc.textContent).not.toContain('灰烬铜铃');
 
-      // 3) Pin individual relic popover
+      // 3) Pin individual relic popover (0 text + 0 aria/class writes on trigger button [R64-REAUD-3])
       const relicSlotBtn = activeDom.host.findByClass('nc-relic-slot')!;
       relicSlotBtn.dispatchEvent({ type: 'click' });
       expect(popName.textContent).toBe('焦铁火钳');
       const relicNameWrites = popName.textContentWriteCount;
+      const relicAttrWrites = relicSlotBtn.attributeWriteCount;
+      const relicClassWrites = relicSlotBtn.classList.writeCount;
       for (let i = 0; i < 6; i += 1) {
         hud.update(updatedVm, { isPreview: false });
       }
       expect(popName.textContentWriteCount, 'Steady identical frames must not rewrite pinned relic popover').toBe(relicNameWrites);
+      expect(relicSlotBtn.attributeWriteCount, '[R64-REAUD-3] Steady identical frames must not rewrite relic button aria-expanded').toBe(relicAttrWrites);
+      expect(relicSlotBtn.classList.writeCount, '[R64-REAUD-3] Steady identical frames must not rewrite relic button classList').toBe(relicClassWrites);
     } finally {
       hud.destroy();
     }

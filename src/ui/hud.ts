@@ -2760,6 +2760,7 @@ export function mountHud(
   // Lightweight hover/focus Party Affix Popover anchored cleanly above the party strip
   const partyAffixPopover = createEl('div', 'nc-party-affix-popover nc-panel-frame');
   partyAffixPopover.setAttribute('role', 'tooltip');
+  partyAffixPopover.tabIndex = 0;
   partyAffixPopover.hidden = true;
   const partyAffixPopHead = createEl('div', 'nc-party-affix-pop-head');
   const partyAffixPopTitle = createEl('strong', 'nc-party-affix-pop-title', '');
@@ -2963,7 +2964,7 @@ export function mountHud(
         prevBtn.setAttribute('aria-expanded', 'false');
       }
     }
-    if (nextSelectedId !== null) {
+    if (nextSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const nextBtn = relicButtonById.get(nextSelectedId);
       if (nextBtn) {
         nextBtn.classList.add('nc-relic-slot--selected');
@@ -2978,7 +2979,7 @@ export function mountHud(
         prevSynBtn.setAttribute('aria-expanded', 'false');
       }
     }
-    if (nextSelectedSyn !== null) {
+    if (nextSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
       const nextSynBtn = synergyButtonByTag.get(nextSelectedSyn);
       if (nextSynBtn) {
         nextSynBtn.classList.add('nc-synergy-pill--selected');
@@ -3223,6 +3224,7 @@ export function mountHud(
       pills.push(pill);
     }
     synergyStrip.replaceChildren(...pills);
+    lastRenderedSynergyPopoverTag = null;
     lastRenderedRelicPopoverContentKey = '';
     if (clearedStaleSynergy || hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
       syncRelicPopover();
@@ -4452,6 +4454,15 @@ export function mountHud(
     return Number.isInteger(parsed) && parsed >= 0 && parsed < PARTY_SLOT_COUNT ? parsed : null;
   };
 
+  const isInsidePartyAffixPopover = (target: EventTarget | null): boolean => {
+    if (target === null) {
+      return false;
+    }
+    const isNode =
+      target instanceof Element || (typeof Node !== 'undefined' && target instanceof Node);
+    return isNode && partyAffixPopover.contains(target as Node);
+  };
+
   const onPartyPointerOver = (event: MouseEvent): void => {
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
@@ -4462,10 +4473,15 @@ export function mountHud(
   };
 
   const onPartyPointerOut = (event: MouseEvent): void => {
-    if (readInspectedPartySlot(event.target) === null) {
+    const leftSlot = readInspectedPartySlot(event.target) !== null;
+    const leftPopover = isInsidePartyAffixPopover(event.target);
+    if (!leftSlot && !leftPopover) {
       return;
     }
-    if (readInspectedPartySlot(event.relatedTarget) !== null) {
+    if (
+      readInspectedPartySlot(event.relatedTarget) !== null ||
+      isInsidePartyAffixPopover(event.relatedTarget)
+    ) {
       return;
     }
     closePartyAffixPopover();
@@ -4481,13 +4497,36 @@ export function mountHud(
   };
 
   const onPartyFocusOut = (event: FocusEvent): void => {
-    if (readInspectedPartySlot(event.target) === null) {
+    const leftSlot = readInspectedPartySlot(event.target) !== null;
+    const leftPopover = isInsidePartyAffixPopover(event.target);
+    if (!leftSlot && !leftPopover) {
       return;
     }
-    if (readInspectedPartySlot(event.relatedTarget) !== null) {
+    if (
+      readInspectedPartySlot(event.relatedTarget) !== null ||
+      isInsidePartyAffixPopover(event.relatedTarget)
+    ) {
       return;
     }
     closePartyAffixPopover();
+  };
+
+  const onPartyWheel = (event: WheelEvent): void => {
+    if (partyAffixPopover.hidden) {
+      return;
+    }
+    if (partyAffixPopover.scrollHeight <= partyAffixPopover.clientHeight) {
+      return;
+    }
+    if (isInsidePartyAffixPopover(event.target)) {
+      return;
+    }
+    const maxScroll = Math.max(0, partyAffixPopover.scrollHeight - partyAffixPopover.clientHeight);
+    const nextScroll = Math.max(0, Math.min(maxScroll, partyAffixPopover.scrollTop + event.deltaY));
+    if (nextScroll !== partyAffixPopover.scrollTop) {
+      partyAffixPopover.scrollTop = nextScroll;
+      event.preventDefault();
+    }
   };
 
   const onSkillFocusOut = (event: FocusEvent): void => {
@@ -4755,6 +4794,7 @@ export function mountHud(
   partyStrip.addEventListener('mouseout', onPartyPointerOut);
   partyStrip.addEventListener('focusin', onPartyFocusIn);
   partyStrip.addEventListener('focusout', onPartyFocusOut);
+  partyStrip.addEventListener('wheel', onPartyWheel, { passive: false });
   targetBtn.addEventListener('click', onTargetClick);
   skillInspectBtn.addEventListener('click', onSkillInspectClick);
   pactBtn.addEventListener('click', onPactClick);
@@ -5296,6 +5336,7 @@ export function mountHud(
     partyStrip.removeEventListener('mouseout', onPartyPointerOut);
     partyStrip.removeEventListener('focusin', onPartyFocusIn);
     partyStrip.removeEventListener('focusout', onPartyFocusOut);
+    partyStrip.removeEventListener('wheel', onPartyWheel);
     targetBtn.removeEventListener('click', onTargetClick);
     skillInspectBtn.removeEventListener('click', onSkillInspectClick);
     pactBtn.removeEventListener('click', onPactClick);
