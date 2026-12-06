@@ -3199,7 +3199,16 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(codexDoc, 'CODEX.md §5.2 must reflect min startingShield 4 (echo_chime)').toContain('startingShield: 4~26');
     expect(codexDoc, 'CODEX.md §5.2 must reflect min zero-cost active damage 6 (echo_surge/corrode_scree)').toContain('常规无耗技伤害：`6 ~ 18`');
     expect(codexDoc, 'CODEX.md §5.2 must include echo_rustle 5 × 2 on_enter shock').toContain('5 × 2');
-    expect(codexDoc, 'CODEX.md §10.1 relic_bronze_plectrum must cite current +7% relic_jade_peg').toContain('`残弦玉轸`（`+7%`）');
+    const jadePeg = CODEX_DATASET.relics.find((r) => r.id === 'relic_jade_peg')!;
+    const jadePegPct = Math.round((jadePeg.benefit.value - 1) * 100);
+    const bronzePlectrum = CODEX_DATASET.relics.find((r) => r.id === 'relic_bronze_plectrum')!;
+    const bronzePlectrumPct = Math.round((bronzePlectrum.benefit.value - 1) * 100);
+    expect(codexDoc, `CODEX.md §10.1 relic_bronze_plectrum must cite current +${String(jadePegPct)}% relic_jade_peg`).toContain(
+      `\`残弦玉轸\`（\`+${String(jadePegPct)}%\`）`,
+    );
+    expect(codexDoc, `CODEX.md §10.2 relic_wutong_se must cite live +${String(bronzePlectrumPct)}% / +${String(jadePegPct)}% echo ladder`).toContain(
+      `\`> 罕见 铜拨残弦 +${String(bronzePlectrumPct)}% > 普通 残弦玉轸 +${String(jadePegPct)}%\``,
+    );
     expect(codexDoc, 'CODEX.md §7 seal_rime_ward must use canonical 友全体 target label').toContain('| `seal_rime_ward` | 霜箓护阵 | 水 | `active` | 友全体 |');
     const stoneMirror = CODEX_DATASET.relics.find((r) => r.id === 'relic_stone_mirror')!;
     const stoneMirrorBenPct = Math.round(Math.abs(1 - stoneMirror.benefit.value) * 100);
