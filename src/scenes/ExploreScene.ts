@@ -8553,7 +8553,17 @@ export class ExploreScene extends Phaser.Scene {
     const hadOutro = this.battleOutroRemainingSec > 0;
     if (hadOutro) {
       this.boundOutroUnitIds.clear();
+      const preserveBossVictoryOutro =
+        input.type !== 'restart' &&
+        (this.pendingBossCeremonies.some((entry) => entry.isVictoryCeremony) ||
+          (Array.isArray(prevState.lastEvents) &&
+            prevState.lastEvents.some((ev) => ev != null && ev.type === 'boss_defeated')) ||
+          this.battleOutroView?.bossStage !== undefined);
       this.clearBattleOutroState(input.type === 'restart' ? 'clear' : 'preserve');
+      if (!preserveBossVictoryOutro) {
+        this.bossStageDirector?.reset();
+        this.audio.stopAllSfx?.();
+      }
       this.vfx.clear();
     }
 
@@ -8935,8 +8945,8 @@ export class ExploreScene extends Phaser.Scene {
       if (input.type === 'restart') {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
-        this.audio.stopAllSfx?.();
       }
+      this.audio.stopAllSfx?.();
       this.battleEntrance.reset();
       this.bossStageDirector.reset();
       this.clearPendingBossCeremonies();
@@ -9518,6 +9528,9 @@ export class ExploreScene extends Phaser.Scene {
         this.clearBattleOutroState();
         if (hadBattleOrOutro) {
           this.vfx.clear();
+          if (hadFlee || input.type === 'flee') {
+            this.audio.stopAllSfx?.();
+          }
         }
       }
     }

@@ -71,6 +71,7 @@ import {
   type DomSnapshot,
   type FramePacingSummary,
   type LongTaskSummary,
+  type UiLayoutOverflowSample,
 } from '../../tools/playtest/probe';
 import { parseCliArgs, resolveModeSummary } from '../../tools/playtest/run';
 import {
@@ -400,7 +401,8 @@ class MiniElement {
 
 interface MountedUiEnv {
   readonly root: MiniElement;
-  readonly readDom: () => DomSnapshot;
+  readonly readDom: (includeLayoutCheck?: boolean) => DomSnapshot;
+  readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
   readonly restore: () => void;
 }
 
@@ -432,6 +434,10 @@ function installMountedUiEnv(): MountedUiEnv {
     removeEventListener: () => {},
     matchMedia: () => ({ matches: false }),
     requestAnimationFrame: () => 0,
+    getComputedStyle: (el: MiniElement) => ({
+      overflowX: el?.style?.overflowX || 'visible',
+      overflowY: el?.style?.overflowY || 'visible',
+    }),
     HTMLElement: MiniElement,
     HTMLButtonElement: MiniElement,
     HTMLCanvasElement: MiniElement,
@@ -451,11 +457,15 @@ function installMountedUiEnv(): MountedUiEnv {
 
   const installProbe = new Function(PASSIVE_PROBE_SCRIPT);
   installProbe();
-  const probe = win.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot };
+  const probe = win.__ncPlaytestProbe as {
+    readonly readDom: (includeLayoutCheck?: boolean) => DomSnapshot;
+    readonly readUiLayoutOverflows: () => readonly UiLayoutOverflowSample[];
+  };
 
   return {
     root,
-    readDom: () => probe.readDom(),
+    readDom: (includeLayoutCheck = false) => probe.readDom(includeLayoutCheck),
+    readUiLayoutOverflows: () => probe.readUiLayoutOverflows(),
     restore() {
       if (prevDoc === undefined) delete g.document;
       else g.document = prevDoc;
@@ -4133,8 +4143,10 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       const domNeg1 = mountedEnv.readDom();
       expect(domNeg1.pactReplaceOpen).toBe(true);
       expect(domNeg1.pactReplaceRecommendedSlot).toBe(-1);
-      // With default MiniElement dimensions (0x0), zero false-positive layout overflows
-      expect(domNeg1.uiLayoutOverflows).toEqual([]);
+      // Default hot-polling readDom() MUST NOT compute layout overflows (zero forced reflows)
+      expect(domNeg1.uiLayoutOverflows).toBeUndefined();
+      // Opt-in readUiLayoutOverflows() with default MiniElement dimensions (0x0) -> zero false positives
+      expect(mountedEnv.readUiLayoutOverflows()).toEqual([]);
 
       // (4b) recommendedSlotIndex === 1 -> DOM reads pactReplaceRecommendedSlot === 1
       pactModal.open({
@@ -4164,24 +4176,43 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       synergyEl!.hidden = false;
       synergyEl!.clientWidth = 410;
       synergyEl!.scrollWidth = 486;
+      // Intentional horizontal scroll (`overflow-x: auto` in styles.css:2069) MUST NOT false-alarm on X
+      synergyEl!.style.overflowX = 'auto';
       affixEl!.clientHeight = 28;
       affixEl!.scrollHeight = 46;
       chipEl!.clientWidth = 52;
       chipEl!.scrollWidth = 68;
 
-      const overflowDom = mountedEnv.readDom();
-      const kinds = (overflowDom.uiLayoutOverflows ?? []).map((o) => o.kind);
-      expect(kinds).toContain('whisper_overflow');
-      expect(kinds).toContain('synergy_strip_overflow');
-      expect(kinds).toContain('pact_replace_affix_clipped');
-      expect(kinds).toContain('floor_chip_overflow');
+      // Default readDom() stays reflow-free (undefined) even when overflow dimensions exist
+      expect(mountedEnv.readDom().uiLayoutOverflows).toBeUndefined();
+
+      const autoScrollSamples = mountedEnv.readUiLayoutOverflows();
+      const autoKinds = autoScrollSamples.map((o) => o.kind);
+      expect(autoKinds).toContain('whisper_overflow');
+      expect(autoKinds).not.toContain('synergy_strip_overflow');
+      expect(autoKinds).toContain('pact_replace_affix_clipped');
+      expect(autoKinds).toContain('floor_chip_overflow');
+
+      // Vertical clipping on .nc-synergy-strip (or non-auto overflow-x) IS still flagged!
+      synergyEl!.clientHeight = 26;
+      synergyEl!.scrollHeight = 42;
+      const verticalOverflowSamples = mountedEnv.readDom(true).uiLayoutOverflows ?? [];
+      expect(
+        verticalOverflowSamples.some((o) => o.kind === 'synergy_strip_overflow' && o.axis === 'y'),
+      ).toBe(true);
+      synergyEl!.scrollHeight = 26;
+      synergyEl!.style.overflowX = 'hidden';
+      const clippedXSamples = mountedEnv.readUiLayoutOverflows();
+      expect(
+        clippedXSamples.some((o) => o.kind === 'synergy_strip_overflow' && o.axis === 'x'),
+      ).toBe(true);
 
       // Negative control: within <= 2px tolerance -> zero overflow alerts!
       whisperEl!.scrollWidth = 371;
       synergyEl!.scrollWidth = 412;
       affixEl!.scrollHeight = 30;
       chipEl!.scrollWidth = 54;
-      expect(mountedEnv.readDom().uiLayoutOverflows).toEqual([]);
+      expect(mountedEnv.readUiLayoutOverflows()).toEqual([]);
     } finally {
       pactModal.destroy();
     }

@@ -19,6 +19,7 @@ import {
   readBaseCampSnapshot,
   readDomSnapshot,
   readSettlementSnapshot,
+  readUiLayoutOverflows,
   resumePerfRecording,
   verifyCanvasNonBlank,
   type BaseCampSnapshot,
@@ -1561,8 +1562,10 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       readonly sampleText: string;
     }
   >();
-  const recordUiLayoutOverflows = (checkpoint: string, dom: DomSnapshot): void => {
-    const samples = dom.uiLayoutOverflows;
+  const recordUiLayoutOverflows = (
+    checkpoint: string,
+    samples: readonly UiLayoutOverflowSample[] | undefined,
+  ): void => {
     if (!samples || samples.length === 0) {
       return;
     }
@@ -1587,7 +1590,20 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       }
     }
   };
-  recordUiLayoutOverflows('initial-explore', bootSync.dom);
+  // Only run mid-run layout checks during [SHOTS=ON] visual audit runs so clean 60Hz shots=OFF
+  // perf runs incur ZERO forced synchronous layout reflows while perf telemetry is recording.
+  const sampleVisualCheckpointLayout = async (checkpoint: string): Promise<void> => {
+    if (options.screenshotsDir === null) {
+      return;
+    }
+    try {
+      const samples = await readUiLayoutOverflows(page);
+      recordUiLayoutOverflows(checkpoint, samples);
+    } catch {
+      // Ignore layout sampling errors on closed/navigating page
+    }
+  };
+  await sampleVisualCheckpointLayout('initial-explore');
   await maybeShot('explore-start');
 
   let actionsTaken = 0;
@@ -1807,7 +1823,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         break;
       }
       if (openedModalDom !== null) {
-        recordUiLayoutOverflows(`pact-replace#act${actionsTaken}`, openedModalDom);
+        await sampleVisualCheckpointLayout(`pact-replace#act${actionsTaken}`);
         if (prevShadow.battle !== null) {
           const targetIdx =
             plan.simInput.type === 'attempt_pact' ? (plan.simInput.targetIndex ?? 0) : 0;
@@ -1970,7 +1986,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         maxRelicSynergiesActive = battleSync.dom.relicSynergyActiveCount ?? 0;
       }
       desyncErrors.push(...battleSync.errors);
-      recordUiLayoutOverflows(`battle-enter#${battlesEntered}`, battleSync.dom);
+      await sampleVisualCheckpointLayout(`battle-enter#${battlesEntered}`);
       domCheckpoints.push(serializeDomCheckpoint(`battle-enter#${battlesEntered}`, battleSync.dom));
     } else if (leavingBattle) {
       mirror.reset();
@@ -2031,7 +2047,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         maxRelicSynergiesActive = postBattleSync.dom.relicSynergyActiveCount ?? 0;
       }
       desyncErrors.push(...postBattleSync.errors);
-      recordUiLayoutOverflows(`battle-exit#${battlesEntered}`, postBattleSync.dom);
+      await sampleVisualCheckpointLayout(`battle-exit#${battlesEntered}`);
       domCheckpoints.push(serializeDomCheckpoint(`battle-exit#${battlesEntered}`, postBattleSync.dom));
       if (
         !capturedBattleRewardShot &&
@@ -2111,7 +2127,15 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         },
         resolveStepSyncTimeoutMs(endedBattleToTerminal),
       );
-      recordUiLayoutOverflows(`act#${actionsTaken}/${plan.reason}`, stepSync.dom);
+      if (
+        shadow.phase === 'battle' ||
+        stepSync.dom.shrineOpen ||
+        stepSync.dom.vaultOpen ||
+        stepSync.dom.altarOpen ||
+        stepSync.dom.eliteTrialOpen
+      ) {
+        await sampleVisualCheckpointLayout(`act#${actionsTaken}/${plan.reason}`);
+      }
       if (shadow.phase === 'battle') {
         // Anchor battle same-action cadence strictly AFTER waitForDomSync confirms
         // ExploreScene actually committed the turn and re-armed armBattleTurnCadence()
@@ -2220,7 +2244,6 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
 
   await sleep(60);
   const finalDom = await readDomSnapshot(page);
-  recordUiLayoutOverflows('final-dom', finalDom);
   domCheckpoints.push(serializeDomCheckpoint('final-dom', finalDom));
   const browserDomDigest = computeBrowserDomDigest(domCheckpoints);
   await maybeShot('final');
@@ -2231,6 +2254,13 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     probeErrorStartIndex: probeErrorOffset,
   });
   telemetrySegments.push(finalSeg);
+  // Post-telemetry final-dom layout check runs AFTER collectProbeTelemetrySegment freezes perf buffers,
+  // guaranteeing zero forced-reflow contamination on clean shots=OFF runs.
+  try {
+    recordUiLayoutOverflows('final-dom', await readUiLayoutOverflows(page));
+  } catch {
+    // Ignore layout sampling errors on closed page
+  }
   const telemetry = aggregateProbeTelemetry(telemetrySegments);
   const reloadSegments =
     preReloadSegment !== null
