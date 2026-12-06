@@ -817,7 +817,7 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
       floorExplored: PALETTE.bgIndigo,
       wallRim: PALETTE.textMuted,
       wallRimExplored: withAlpha(PALETTE.textMuted, 0.88),
-      floorLantern: withAlpha(PALETTE.amberPrimary, 0.24),
+      floorLantern: withAlpha(PALETTE.amberPrimary, 0.09),
     });
 
     const uniqueSigs = new Set<string>();
@@ -828,8 +828,59 @@ describe('Five-floor themes: WCAG 2.1 AA contrast & palette invariants', () => {
       expect(Object.isFrozen(m)).toBe(true);
 
       expect(m.wallRimExplored).toBe(withAlpha(p.wallRimColor, floor === 1 ? 0.88 : 0.72));
-      const lanternAlpha = floor === 1 ? 0.24 : 0.14;
+      const lanternAlpha = floor === 1 ? 0.09 : 0.14;
       expect(m.floorLantern).toBe(withAlpha(p.lanternCorePrimary, lanternAlpha));
+
+      // [9f73 #5 P1] Floor 1 minimap floorLantern must preserve strict monotonic polarity
+      // L(floorVisible) < L(floorLantern) < L(wallVisible) across Normal + Machado P/D/T CVD
+      // with >= 1.15:1 separation on both sides and >= 4.0:1 foeOchre contrast.
+      if (floor === 1) {
+        const lanternOnFloor = blendHex(p.lanternCorePrimary, m.floorVisible, lanternAlpha);
+        const wallVisRgb = hexToRgb(m.wallVisible);
+        const floorVisRgb = hexToRgb(m.floorVisible);
+        const foeRgb = hexToRgb(PALETTE.foeOchre);
+        const lanternLum = rgbLuminance(lanternOnFloor.r, lanternOnFloor.g, lanternOnFloor.b);
+        const floorVisLum = relativeLuminance(m.floorVisible);
+        const wallVisLum = relativeLuminance(m.wallVisible);
+        expect(floorVisLum, '1F minimap L(floorVisible) < L(floorLantern) [Normal]').toBeLessThan(lanternLum);
+        expect(lanternLum, '1F minimap L(floorLantern) < L(wallVisible) [Normal]').toBeLessThan(wallVisLum);
+        expect(
+          lumContrastRatio(wallVisLum, lanternLum),
+          '1F minimap wallVisible vs floorLantern [Normal] >= 1.15',
+        ).toBeGreaterThanOrEqual(1.15);
+        expect(
+          lumContrastRatio(lanternLum, floorVisLum),
+          '1F minimap floorLantern vs floorVisible [Normal] >= 1.15',
+        ).toBeGreaterThanOrEqual(1.15);
+        expect(
+          lumContrastRatio(relativeLuminance(PALETTE.foeOchre), lanternLum),
+          '1F minimap foeOchre vs floorLantern [Normal] >= 4.0',
+        ).toBeGreaterThanOrEqual(4.0);
+        for (const [modeName, matrix] of [
+          ['Protanopia', MACHADO_PROTAN],
+          ['Deuteranopia', MACHADO_DEUTAN],
+          ['Tritanopia', MACHADO_TRITAN],
+        ] as const) {
+          const simLantern = simulatedLuminanceRgb(lanternOnFloor.r, lanternOnFloor.g, lanternOnFloor.b, matrix);
+          const simWallVis = simulatedLuminanceRgb(wallVisRgb.r, wallVisRgb.g, wallVisRgb.b, matrix);
+          const simFloorVis = simulatedLuminanceRgb(floorVisRgb.r, floorVisRgb.g, floorVisRgb.b, matrix);
+          const simFoe = simulatedLuminanceRgb(foeRgb.r, foeRgb.g, foeRgb.b, matrix);
+          expect(simFloorVis, `1F minimap L(floorVisible) < L(floorLantern) [${modeName}]`).toBeLessThan(simLantern);
+          expect(simLantern, `1F minimap L(floorLantern) < L(wallVisible) [${modeName}]`).toBeLessThan(simWallVis);
+          expect(
+            lumContrastRatio(simWallVis, simLantern),
+            `1F minimap wallVisible vs floorLantern [${modeName}] >= 1.15`,
+          ).toBeGreaterThanOrEqual(1.15);
+          expect(
+            lumContrastRatio(simLantern, simFloorVis),
+            `1F minimap floorLantern vs floorVisible [${modeName}] >= 1.15`,
+          ).toBeGreaterThanOrEqual(1.15);
+          expect(
+            lumContrastRatio(simFoe, simLantern),
+            `1F minimap foeOchre vs floorLantern [${modeName}] >= 4.0`,
+          ).toBeGreaterThanOrEqual(4.0);
+        }
+      }
 
       // [43eced51 #2 P1] 2F-5F minimap floorLantern composited over lifted floorVisible must cleanly
       // separate from both wallVisible (>= 1.25 N/P/D/T) and floorVisible (>= 1.25 N/P/D/T) while

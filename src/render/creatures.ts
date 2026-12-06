@@ -58,6 +58,8 @@ interface MutableRenderMetrics {
   timeSec: number;
   breathY: number;
   breathScale: number;
+  clan: ClanId;
+  element: ElementId;
   clanColor: string;
   elementColor: string;
   isBoss: boolean;
@@ -66,6 +68,21 @@ interface MutableRenderMetrics {
 }
 
 type RenderMetrics = Readonly<MutableRenderMetrics>;
+
+const DEFAULT_CLAN: ClanId = 'corrode';
+const DEFAULT_ELEMENT: ElementId = 'metal';
+
+function resolveSafeClan(clan: unknown): ClanId {
+  return typeof clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_COLORS, clan)
+    ? (clan as ClanId)
+    : DEFAULT_CLAN;
+}
+
+function resolveSafeElement(element: unknown): ElementId {
+  return typeof element === 'string' && Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, element)
+    ? (element as ElementId)
+    : DEFAULT_ELEMENT;
+}
 
 const SCRATCH_METRICS: MutableRenderMetrics = {
   size: 0,
@@ -77,6 +94,8 @@ const SCRATCH_METRICS: MutableRenderMetrics = {
   timeSec: 0,
   breathY: 0,
   breathScale: 1,
+  clan: DEFAULT_CLAN,
+  element: DEFAULT_ELEMENT,
   clanColor: CLAN_COLORS.corrode,
   elementColor: ELEMENT_COLORS.metal,
   isBoss: false,
@@ -96,13 +115,14 @@ const SPECIES_GENOME_CACHE = new Map<string, SpeciesVisualGenome>();
 const MAX_SPECIES_GENOME_CACHE = 512;
 
 function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
-  const cached = SPECIES_GENOME_CACHE.get(speciesId);
+  const safeSpeciesId = typeof speciesId === 'string' ? speciesId : '';
+  const cached = SPECIES_GENOME_CACHE.get(safeSpeciesId);
   if (cached !== undefined) {
     return cached;
   }
-  const seed = hashVisualSeed(speciesId);
+  const seed = hashVisualSeed(safeSpeciesId);
   const rng = createVisualRng(seed);
-  const archRng = createVisualRng(hashVisualSeed(`${speciesId}:arch`));
+  const archRng = createVisualRng(hashVisualSeed(`${safeSpeciesId}:arch`));
   const phase = rng() * Math.PI * 2;
   // Constrain base aspect shift to +/-9% so clan silhouettes stay anchored; bodyForm adds deliberate macro variety.
   const aspectX = 0.91 + rng() * 0.18;
@@ -133,7 +153,7 @@ function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
       SPECIES_GENOME_CACHE.delete(oldestKey);
     }
   }
-  SPECIES_GENOME_CACHE.set(speciesId, genome);
+  SPECIES_GENOME_CACHE.set(safeSpeciesId, genome);
   return genome;
 }
 
@@ -157,6 +177,9 @@ function fillMetrics(
       ? Math.max(0, Math.min(1, spec.hitFlash))
       : 0;
 
+  const safeClan = resolveSafeClan(spec.clan);
+  const safeElement = resolveSafeElement(spec.element);
+
   out.size = size;
   out.r = r;
   out.isTiny = isTiny;
@@ -166,8 +189,10 @@ function fillMetrics(
   out.timeSec = timeSec;
   out.breathY = breathY;
   out.breathScale = breathScale;
-  out.clanColor = CLAN_COLORS[spec.clan];
-  out.elementColor = ELEMENT_COLORS[spec.element];
+  out.clan = safeClan;
+  out.element = safeElement;
+  out.clanColor = CLAN_COLORS[safeClan];
+  out.elementColor = ELEMENT_COLORS[safeElement];
   out.isBoss = Boolean(spec.isBoss);
   out.undiscovered = Boolean(spec.undiscovered);
   out.flash = flash;
@@ -907,20 +932,20 @@ function drawAffixPips(
   affixes: readonly string[] | undefined,
   m: RenderMetrics,
 ): void {
-  if (m.undiscovered || m.size < 64 || !affixes || affixes.length === 0) return;
+  if (m.undiscovered || m.size < 64 || !Array.isArray(affixes) || affixes.length === 0) return;
 
-  const pipCount = Math.min(2, affixes.length);
   const pipRadius = Math.max(2.6, m.r * 0.084);
 
   ctx.save();
-  for (let i = 0; i < pipCount; i++) {
+  let drawn = 0;
+  for (let i = 0; i < affixes.length && drawn < 2; i++) {
     const affixId = affixes[i];
-    if (affixId === undefined) continue;
+    if (typeof affixId !== 'string') continue;
 
     const hash = hashVisualSeed(affixId);
     const shapeKind = hash % 3;
-    const bob = Math.sin(m.timeSec * 2.3 + i * 2.1 + (hash % 17)) * m.r * 0.018;
-    const px = i === 0 ? -m.r * 0.9 : m.r * 0.9;
+    const bob = Math.sin(m.timeSec * 2.3 + drawn * 2.1 + (hash % 17)) * m.r * 0.018;
+    const px = drawn === 0 ? -m.r * 0.9 : m.r * 0.9;
     const py = m.r * 0.85 + bob;
 
     if (shapeKind === 0) {
@@ -937,13 +962,14 @@ function drawAffixPips(
 
     ctx.fillStyle = PALETTE.inkDeep;
     ctx.fill();
-    ctx.strokeStyle = i === 0 ? withAlpha(PALETTE.amberBright, 0.9) : withAlpha(m.elementColor, 0.9);
+    ctx.strokeStyle = drawn === 0 ? withAlpha(PALETTE.amberBright, 0.9) : withAlpha(m.elementColor, 0.9);
     ctx.lineWidth = Math.max(1.2, m.fineStroke);
     ctx.stroke();
 
     traceDiamond(ctx, px, py, pipRadius * 0.34, pipRadius * 0.34);
-    ctx.fillStyle = i === 0 ? PALETTE.amberBright : m.elementColor;
+    ctx.fillStyle = drawn === 0 ? PALETTE.amberBright : m.elementColor;
     ctx.fill();
+    drawn += 1;
   }
   ctx.restore();
 }
@@ -3096,23 +3122,23 @@ function drawEmberClan(
 
 function dispatchClanPass(
   ctx: CanvasRenderingContext2D,
-  spec: CreatureRenderSpec,
+  _spec: CreatureRenderSpec,
   genome: SpeciesVisualGenome,
   m: RenderMetrics,
   pass: RenderPass,
 ): void {
-  switch (spec.clan) {
+  switch (m.clan) {
     case 'corrode':
-      drawCorrodeClan(ctx, genome, m, spec.element, pass);
+      drawCorrodeClan(ctx, genome, m, m.element, pass);
       break;
     case 'seal':
-      drawSealClan(ctx, genome, m, spec.element, pass);
+      drawSealClan(ctx, genome, m, m.element, pass);
       break;
     case 'echo':
-      drawEchoClan(ctx, genome, m, spec.element, pass);
+      drawEchoClan(ctx, genome, m, m.element, pass);
       break;
     case 'ember':
-      drawEmberClan(ctx, genome, m, spec.element, pass);
+      drawEmberClan(ctx, genome, m, m.element, pass);
       break;
   }
 }
@@ -3253,7 +3279,14 @@ export function drawCreature(
   size: number,
   timeSec = 0,
 ): void {
-  if (!Number.isFinite(size) || size <= 0 || !Number.isFinite(cx) || !Number.isFinite(cy)) {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    !Number.isFinite(size) ||
+    size <= 0 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy)
+  ) {
     return;
   }
 
@@ -3280,7 +3313,7 @@ export function drawCreature(
     }
 
     // 1. Subtle ground contact shadow beneath hull (omitted at <= 40px for crispness; never flashed)
-    drawGroundShadow(ctx, m, spec.clan);
+    drawGroundShadow(ctx, m, m.clan);
 
     // 2. Main creature layers with clean silhouette-conforming warm ivory-amber hit flash
     if (
@@ -3338,7 +3371,7 @@ export function prewarmCreatureRenderer(
   sizes: readonly number[] = [64],
   targetCtx?: CanvasRenderingContext2D | null,
 ): number {
-  if (specs.length === 0 || sizes.length === 0) {
+  if (!Array.isArray(specs) || !Array.isArray(sizes) || specs.length === 0 || sizes.length === 0) {
     return 0;
   }
 
@@ -3355,9 +3388,13 @@ export function prewarmCreatureRenderer(
   // Warm deterministic species genomes ONCE per unique speciesId (independent of size).
   const seenSpecies = new Set<string>();
   for (const spec of specs) {
-    if (!seenSpecies.has(spec.speciesId)) {
-      seenSpecies.add(spec.speciesId);
-      deriveSpeciesGenome(spec.speciesId);
+    if (!spec || typeof spec !== 'object') {
+      continue;
+    }
+    const safeId = typeof spec.speciesId === 'string' ? spec.speciesId : '';
+    if (!seenSpecies.has(safeId)) {
+      seenSpecies.add(safeId);
+      deriveSpeciesGenome(safeId);
     }
   }
 
@@ -3378,10 +3415,16 @@ export function prewarmCreatureRenderer(
         targetCtx.clip();
       }
       for (const spec of specs) {
+        if (!spec || typeof spec !== 'object') {
+          continue;
+        }
+        const safeId = typeof spec.speciesId === 'string' ? spec.speciesId : '';
+        const safeClan = resolveSafeClan(spec.clan);
+        const safeElement = resolveSafeElement(spec.element);
         const warmSpec =
           spec.hitFlash || spec.undiscovered ? { ...spec, hitFlash: 0, undiscovered: false } : spec;
         for (const size of validSizes) {
-          const key = `${spec.speciesId}|${spec.clan}|${spec.element}|${spec.isBoss ? 1 : 0}|${Math.round(size)}`;
+          const key = `${safeId}|${safeClan}|${safeElement}|${spec.isBoss ? 1 : 0}|${Math.round(size)}`;
           if (seen.has(key)) {
             continue;
           }
@@ -3423,7 +3466,13 @@ export function prewarmCreatureRenderer(
   const seen = new Set<string>();
   try {
     for (const spec of specs) {
-      const key = `${spec.speciesId}|${spec.clan}|${spec.element}|${spec.isBoss ? 1 : 0}`;
+      if (!spec || typeof spec !== 'object') {
+        continue;
+      }
+      const safeId = typeof spec.speciesId === 'string' ? spec.speciesId : '';
+      const safeClan = resolveSafeClan(spec.clan);
+      const safeElement = resolveSafeElement(spec.element);
+      const key = `${safeId}|${safeClan}|${safeElement}|${spec.isBoss ? 1 : 0}`;
       if (seen.has(key)) {
         continue;
       }
