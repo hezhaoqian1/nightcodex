@@ -1085,7 +1085,7 @@ export function findWeaknessBenchAllyWithRisk(
     activeMember != null && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
   const primaryFoe = resolvePrimaryLivingFoe(
     state.battle,
-    snapshot.battle?.binding?.targetInstanceId,
+    snapshot?.battle?.binding?.targetInstanceId,
   );
   const skillById = buildSkillLookup(content);
 
@@ -2515,12 +2515,291 @@ export function resolveBossBattleTacticalHint(
   return null;
 }
 
+function readNonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+}
+
+function isStandingOnUnlockedStairs(
+  state: RunState,
+  snapshot: UiViewModel | null | undefined,
+): boolean {
+  const dungeon = state.dungeon;
+  if (dungeon == null) {
+    return false;
+  }
+  if (
+    dungeon.stairsUnlocked === false ||
+    snapshot?.dungeon?.stairsUnlocked === false ||
+    snapshot?.dungeon?.floorTelemetry?.stairsStatus === 'locked_boss'
+  ) {
+    return false;
+  }
+  const px = dungeon.playerPos?.x;
+  const py = dungeon.playerPos?.y;
+  if (
+    typeof px !== 'number' ||
+    typeof py !== 'number' ||
+    !Number.isInteger(px) ||
+    !Number.isInteger(py) ||
+    px < 0 ||
+    py < 0
+  ) {
+    return false;
+  }
+  const width =
+    typeof dungeon.width === 'number' && Number.isInteger(dungeon.width) && dungeon.width > 0
+      ? dungeon.width
+      : 0;
+  const height =
+    typeof dungeon.height === 'number' && Number.isInteger(dungeon.height) && dungeon.height > 0
+      ? dungeon.height
+      : 0;
+  if ((width > 0 && px >= width) || (height > 0 && py >= height)) {
+    return false;
+  }
+  if (Array.isArray(dungeon.tiles) && width > 0) {
+    const idx = py * width + px;
+    if (idx >= 0 && idx < dungeon.tiles.length) {
+      return dungeon.tiles[idx] === 'stairs_down';
+    }
+  }
+  const stairsPos = dungeon.stairsPos;
+  return (
+    stairsPos != null &&
+    Number.isInteger(stairsPos.x) &&
+    Number.isInteger(stairsPos.y) &&
+    stairsPos.x === px &&
+    stairsPos.y === py
+  );
+}
+
+function isNearUnlockedStairs(
+  state: RunState,
+  snapshot: UiViewModel | null | undefined,
+  maxManhattanDist = 2,
+): boolean {
+  const dungeon = state.dungeon;
+  if (dungeon == null) {
+    return false;
+  }
+  if (
+    dungeon.stairsUnlocked === false ||
+    snapshot?.dungeon?.stairsUnlocked === false ||
+    snapshot?.dungeon?.floorTelemetry?.stairsStatus !== 'unlocked'
+  ) {
+    return false;
+  }
+  const px = dungeon.playerPos?.x;
+  const py = dungeon.playerPos?.y;
+  const sx = dungeon.stairsPos?.x;
+  const sy = dungeon.stairsPos?.y;
+  if (
+    typeof px !== 'number' ||
+    typeof py !== 'number' ||
+    typeof sx !== 'number' ||
+    typeof sy !== 'number' ||
+    !Number.isInteger(px) ||
+    !Number.isInteger(py) ||
+    !Number.isInteger(sx) ||
+    !Number.isInteger(sy)
+  ) {
+    return false;
+  }
+  return Math.abs(px - sx) + Math.abs(py - sy) <= maxManhattanDist;
+}
+
+function resolveRemainingRoamers(
+  state: RunState,
+  snapshot: UiViewModel | null | undefined,
+): number {
+  const telemetryRoamers = snapshot?.dungeon?.floorTelemetry?.remainingRoamers;
+  if (typeof telemetryRoamers === 'number' && Number.isFinite(telemetryRoamers)) {
+    return telemetryRoamers > 0 ? Math.floor(telemetryRoamers) : 0;
+  }
+  const encounters = state.dungeon?.encounters;
+  if (!Array.isArray(encounters)) {
+    return 0;
+  }
+  let count = 0;
+  for (let i = 0; i < encounters.length; i += 1) {
+    const enc = encounters[i];
+    if (enc != null && enc.resolved !== true) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function buildFloor1LandmarkHintText(
+  unclaimedRelics: number,
+  unclaimedSanctuaries: number,
+  unopenedVaults: number,
+  unspentAltars: number,
+): string | null {
+  if (unclaimedRelics > 0 && unclaimedSanctuaries > 0) {
+    return '发现遗物神龛与篝火憩息：靠近拾取遗物并整备回血，再探更稳！';
+  }
+  if (unclaimedRelics > 0) {
+    return '发现发光遗物神龛：靠近拾取遗物强化队伍（留意右侧遗物代价），再探更稳！';
+  }
+  if (unclaimedSanctuaries > 0) {
+    return '发现篝火憩息处：靠近可回血复苏或安抚敌意，整备后再继续探路！';
+  }
+  if (unopenedVaults > 0) {
+    return '发现暗库宝匣：靠近可权衡取宝与惊扰敌意，整备后再继续探路！';
+  }
+  if (unspentAltars > 0) {
+    return '发现夜祭古坛：靠近可权衡以气血换取赐福，整备后再继续探路！';
+  }
+  return null;
+}
+
+function resolveFloor1ExploreOnboardingHint(
+  state: RunState,
+  snapshot: UiViewModel | null | undefined,
+  stepsTaken: number,
+  battlesWon: number,
+  hasPactExperience: boolean,
+): OnboardingHintView | null {
+  const floorTelemetry = snapshot?.dungeon?.floorTelemetry;
+  const standingOnStairs = isStandingOnUnlockedStairs(state, snapshot);
+  const stairsDiscoveredUnlocked =
+    floorTelemetry?.stairsStatus === 'unlocked' &&
+    state.dungeon?.stairsUnlocked !== false &&
+    snapshot?.dungeon?.stairsUnlocked !== false;
+  const unclaimedRelics = readNonNegativeInt(floorTelemetry?.discoveredUnclaimedRelics);
+  const unclaimedSanctuaries = readNonNegativeInt(floorTelemetry?.discoveredUnclaimedSanctuaries);
+  const unopenedVaults = readNonNegativeInt(floorTelemetry?.discoveredUnopenedVaults);
+  const unspentAltars = readNonNegativeInt(floorTelemetry?.altarUnspent);
+  const landmarkHintText = buildFloor1LandmarkHintText(
+    unclaimedRelics,
+    unclaimedSanctuaries,
+    unopenedVaults,
+    unspentAltars,
+  );
+  const remainingRoamers = resolveRemainingRoamers(state, snapshot);
+
+  if (hasPactExperience) {
+    if (standingOnStairs) {
+      return {
+        mode: 'explore',
+        stepTag: '石阶下探 · 4/4',
+        text: '已立于石阶：按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏）！',
+        highlightAction: null,
+      };
+    }
+    const relicsCount = Array.isArray(state.relics)
+      ? state.relics.filter((relic) => relic != null).length
+      : 0;
+    if (stairsDiscoveredUnlocked && relicsCount === 0 && unclaimedRelics > 0) {
+      return {
+        mode: 'explore',
+        stepTag: '夜墟机缘 · 3/4',
+        text: '下探前可先往发光遗物神龛拾取首件遗物，再踏石阶按 [E] 下探二层！',
+        highlightAction: null,
+      };
+    }
+    return null;
+  }
+
+  if (battlesWon === 0) {
+    if (stepsTaken <= 6) {
+      return {
+        mode: 'explore',
+        stepTag: '初入夜墟 · 1/2',
+        text: '按 WASD / 方向键提灯探路，靠近游荡异兽开战；踩上石阶按 [E] 下探，右上 [C] 查兽谱',
+        highlightAction: null,
+      };
+    }
+    if (standingOnStairs) {
+      return {
+        mode: 'explore',
+        stepTag: '石阶下探 · 4/4',
+        text: '已立于石阶：按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏），也可先绕行结契！',
+        highlightAction: null,
+      };
+    }
+    if (stairsDiscoveredUnlocked && isNearUnlockedStairs(state, snapshot, 2)) {
+      return {
+        mode: 'explore',
+        stepTag: '石阶下探 · 4/4',
+        text: '石阶已启：踏上石阶按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏）！',
+        highlightAction: null,
+      };
+    }
+    if (landmarkHintText !== null) {
+      return {
+        mode: 'explore',
+        stepTag: '夜墟机缘 · 3/4',
+        text: landmarkHintText,
+        highlightAction: null,
+      };
+    }
+    if (stairsDiscoveredUnlocked && remainingRoamers === 0) {
+      return {
+        mode: 'explore',
+        stepTag: '石阶下探 · 4/4',
+        text: '石阶已启：踏上石阶按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏）！',
+        highlightAction: null,
+      };
+    }
+    return {
+      mode: 'explore',
+      stepTag: '夜墟探路 · 1/4',
+      text: '按 WASD / 方向键或点击格子提灯沿廊前行，靠近游荡夜兽开战以尝试结契入谱！',
+      highlightAction: null,
+    };
+  }
+
+  // Floor 1 post-victory without any pact attempt yet
+  if (standingOnStairs) {
+    return {
+      mode: 'explore',
+      stepTag: '石阶下探 · 4/4',
+      text: '已立于石阶：按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏）！',
+      highlightAction: null,
+    };
+  }
+  if (remainingRoamers > 0) {
+    return {
+      mode: 'explore',
+      stepTag: '结契未试 · 3/4',
+      text: '已克首敌！可再寻游荡夜兽叠虚弱按 [P] 结契（永久留存兽谱共鸣），再下探二层更稳！',
+      highlightAction: null,
+    };
+  }
+  if (landmarkHintText !== null) {
+    return {
+      mode: 'explore',
+      stepTag: '夜墟机缘 · 3/4',
+      text: landmarkHintText,
+      highlightAction: null,
+    };
+  }
+  if (stairsDiscoveredUnlocked) {
+    return {
+      mode: 'explore',
+      stepTag: '石阶下探 · 4/4',
+      text: '石阶已启：踏上石阶按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏）！',
+      highlightAction: null,
+    };
+  }
+  return {
+    mode: 'explore',
+    stepTag: '石阶寻路 · 4/4',
+    text: '游荡夜兽已清：继续提灯探明余下房间，寻得石阶按 [E] 下探二层（全员升级并回血复苏）！',
+    highlightAction: null,
+  };
+}
+
 /**
- * Determines whether a brand-new player should see a minimal first-minute explore
- * or first-battle guidance hint, or a Guardian Boss tactical shield/corrode hint.
- * First-minute onboarding retires permanently once the player has attempted
- * a pact, won a battle, expanded their codex, or played any prior run; Boss
- * tactical hints remain active on Guardian Boss encounters unless dismissed.
+ * Determines whether a brand-new Run 1 player should see progressive Floor 1 explore
+ * and battle/pact guidance, or a Guardian Boss tactical shield/corrode hint.
+ * Non-boss onboarding retires on prior runs (`metaRunsAttempted > 0`) and on Floor 2+
+ * once the player has won a battle or tried pacting; Guardian Boss tactical hints
+ * remain active on Boss encounters unless dismissed.
  */
 export function resolveExploreOnboardingHint(
   state: RunState,
@@ -2529,7 +2808,7 @@ export function resolveExploreOnboardingHint(
   dismissed: boolean,
   content?: ContentPack,
 ): OnboardingHintView | null {
-  if (dismissed) {
+  if (dismissed || state == null) {
     return null;
   }
   if (state.phase === 'battle' && state.battle?.isBoss === true) {
@@ -2538,6 +2817,14 @@ export function resolveExploreOnboardingHint(
       return bossHint;
     }
   }
+  const safeMetaRuns =
+    typeof metaRunsAttempted === 'number' && Number.isFinite(metaRunsAttempted)
+      ? metaRunsAttempted
+      : 0;
+  if (safeMetaRuns > 0) {
+    return null;
+  }
+
   const members = Array.isArray(state.party?.members) ? state.party.members : [];
   const pactedSpeciesCount =
     typeof state.codex?.pactedSpeciesCount === 'number' &&
@@ -2560,29 +2847,28 @@ export function resolveExploreOnboardingHint(
     typeof state.stats?.stepsTaken === 'number' && Number.isFinite(state.stats.stepsTaken)
       ? state.stats.stepsTaken
       : 0;
-  if (
-    pactedSpeciesCount > members.length ||
-    battlesWon > 0 ||
-    pactsSucceeded > 0 ||
-    pactsAttempted > 0 ||
-    metaRunsAttempted > 0
-  ) {
-    return null;
+  const floor = typeof state.floor === 'number' && Number.isFinite(state.floor) ? state.floor : 0;
+  const hasPactExperience =
+    pactsAttempted > 0 || pactsSucceeded > 0 || pactedSpeciesCount > members.length;
+
+  if (state.phase === 'explore' && floor === 1) {
+    return resolveFloor1ExploreOnboardingHint(
+      state,
+      snapshot,
+      stepsTaken,
+      battlesWon,
+      hasPactExperience,
+    );
   }
 
-  if (state.phase === 'explore' && state.floor === 1 && stepsTaken <= 6) {
-    return {
-      mode: 'explore',
-      stepTag: '初入夜墟 · 1/2',
-      text: '按 WASD / 方向键提灯探路，靠近游荡异兽开战；踩上石阶按 [E] 下探，右上 [C] 查兽谱',
-      highlightAction: null,
-    };
-  }
+  if (state.phase === 'battle' && state.battle != null) {
+    if (hasPactExperience || (battlesWon > 0 && floor !== 1)) {
+      return null;
+    }
 
-  if (state.phase === 'battle' && state.battle !== null) {
     const primaryFoe = resolvePrimaryLivingFoe(
       state.battle,
-      snapshot.battle?.binding?.targetInstanceId,
+      snapshot?.battle?.binding?.targetInstanceId,
     );
     if (primaryFoe === undefined) {
       return null;
@@ -2598,19 +2884,26 @@ export function resolveExploreOnboardingHint(
     }
     const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
 
-    const bindingView = snapshot.battle?.binding ?? null;
+    const bindingView = snapshot?.battle?.binding ?? null;
     const conditionMet =
       bindingView !== null
         ? bindingView.conditionMet
         : state.battle.pactFactors?.conditionMet !== false;
     const rawChanceBp = state.battle.pactFactors?.chanceBp ?? 0;
+    const rawBindingChance = bindingView?.chancePct;
     const chancePct =
-      bindingView !== null
-        ? bindingView.chancePct
+      typeof rawBindingChance === 'number' && Number.isFinite(rawBindingChance)
+        ? Math.max(0, Math.min(100, Math.round(rawBindingChance)))
         : Number.isFinite(rawChanceBp)
-          ? Math.round(rawChanceBp / 100)
+          ? Math.max(0, Math.min(100, Math.round(rawChanceBp / 100)))
           : 0;
+    const foeWeakness =
+      typeof primaryFoe.weakness === 'number' && Number.isFinite(primaryFoe.weakness)
+        ? Math.max(0, Math.floor(primaryFoe.weakness))
+        : 0;
     const isUntouched = primaryFoe.hp === primaryFoe.maxHp;
+    const battleAttackTag = battlesWon === 0 ? '首战指引 · 2/2' : '结契补课';
+    const battlePactTag = battlesWon === 0 ? '结契时机 · 2/2' : '结契指引';
 
     // When active ally has fainted, combat.ts rejects skills & [P] (`no_active_creature`) until switched.
     if (activeFainted) {
@@ -2635,7 +2928,7 @@ export function resolveExploreOnboardingHint(
         return null;
       }
       const needsWeaknessSetup =
-        conditionMet === false || (primaryFoe.weakness === 0 && (isUntouched || chancePct < 40));
+        conditionMet === false || (foeWeakness === 0 && (isUntouched || chancePct < 40));
       if (needsWeaknessSetup) {
         const bench = findWeaknessBenchAllyWithRisk(state, snapshot, content);
         if (bench !== null) {
@@ -2645,36 +2938,43 @@ export function resolveExploreOnboardingHint(
               : '';
           return {
             mode: 'battle_attack',
-            stepTag: '首战指引 · 2/2',
+            stepTag: battleAttackTag,
             text: `当前主战已倒下：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`,
             highlightAction: null,
           };
         }
         return {
           mode: 'battle_attack',
-          stepTag: '首战指引 · 2/2',
+          stepTag: battleAttackTag,
           text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战，再借挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`,
           highlightAction: null,
         };
       }
       return {
         mode: 'battle_attack',
-        stepTag: '首战指引 · 2/2',
+        stepTag: battleAttackTag,
         text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战，再按 [P] 尝试结契入谱！`,
         highlightAction: null,
       };
     }
 
     if (conditionMet === false) {
+      const rawCondLabel =
+        typeof bindingView?.bondConditionLabel === 'string'
+          ? bindingView.bondConditionLabel.trim()
+          : '';
       return {
         mode: 'battle_attack',
-        stepTag: '首战指引 · 2/2',
-        text: '此兽有稀有结契条件：先达成左侧条件并用挂弱技叠高虚弱（每层 +8%），再按 [P] 结契。',
+        stepTag: battleAttackTag,
+        text:
+          rawCondLabel.length > 0
+            ? `此兽有稀有结契条件（${rawCondLabel}）：先达成条件并叠高虚弱（每层 +8%），再按 [P] 结契。`
+            : '此兽有稀有结契条件：先达成左侧条件并用挂弱技叠高虚弱（每层 +8%），再按 [P] 结契。',
         highlightAction: 'skill0',
       };
     }
 
-    if (primaryFoe.weakness === 0 && (isUntouched || chancePct < 40)) {
+    if (foeWeakness === 0 && (isUntouched || chancePct < 40)) {
       const bench = findWeaknessBenchAllyWithRisk(state, snapshot, content);
       const activeView =
         activeMember !== undefined
@@ -2704,7 +3004,7 @@ export function resolveExploreOnboardingHint(
             : `当前主战暂无可用挂弱技：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`;
         return {
           mode: 'battle_attack',
-          stepTag: '首战指引 · 2/2',
+          stepTag: battleAttackTag,
           text,
           highlightAction: 'skill0',
         };
@@ -2717,7 +3017,7 @@ export function resolveExploreOnboardingHint(
           : `按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
         return {
           mode: 'battle_attack',
-          stepTag: '首战指引 · 2/2',
+          stepTag: battleAttackTag,
           text,
           highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
         };
@@ -2753,7 +3053,7 @@ export function resolveExploreOnboardingHint(
         }
         return {
           mode: 'battle_attack',
-          stepTag: '首战指引 · 2/2',
+          stepTag: battleAttackTag,
           text,
           highlightAction: 'skill0',
         };
@@ -2761,7 +3061,7 @@ export function resolveExploreOnboardingHint(
 
       return {
         mode: 'battle_attack',
-        stepTag: '首战指引 · 2/2',
+        stepTag: battleAttackTag,
         text: isUntouched
           ? '先按 [J] 出招压制（双敌按 [Tab] 切目标）；借助挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率）后，再按 [P] 结契入谱！'
           : '敌兽尚无虚弱（结契率偏低）：先借挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契入谱！',
@@ -2769,10 +3069,55 @@ export function resolveExploreOnboardingHint(
       };
     }
 
+    if (foeWeakness === 0) {
+      if (chancePct < 100) {
+        const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+        const skillById = buildSkillLookup(content);
+        const activeWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
+          activeMember,
+          activeView,
+          state.battle,
+          primaryFoe,
+          skillById,
+          false,
+          state.relics,
+          content,
+        );
+        const activeCastable = activeWeaknessSkills.find((sk) => sk.castable);
+        if (activeCastable !== undefined) {
+          return {
+            mode: 'battle_pact',
+            stepTag: battlePactTag,
+            text: `当前结契率已达 ${chancePct}%：可直接按 [P] 结契，或先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠虚弱（每层 +8%）再结契更稳！`,
+            highlightAction: 'pact',
+          };
+        }
+        const bench = findWeaknessBenchAllyWithRisk(state, snapshot, content);
+        if (bench !== null) {
+          const counterWarn =
+            bench.counteredByEnemyElement !== null
+              ? `（注意遭${ELEMENT_LABELS[bench.counteredByEnemyElement]}行克制）`
+              : '';
+          return {
+            mode: 'battle_pact',
+            stepTag: battlePactTag,
+            text: `当前结契率已达 ${chancePct}%：可直接按 [P] 结契，或先按 [${bench.slotNumber}] 切「${bench.name}」施放「${bench.skillName}」叠虚弱（每层 +8%）${counterWarn}再结契更稳！`,
+            highlightAction: 'pact',
+          };
+        }
+      }
+      return {
+        mode: 'battle_pact',
+        stepTag: battlePactTag,
+        text: `当前结契率已达 ${chancePct}%：可按 [P] 尝试结契入谱（左方金条即真实成功率，结契后永久保留）。`,
+        highlightAction: 'pact',
+      };
+    }
+
     return {
       mode: 'battle_pact',
-      stepTag: '结契时机 · 2/2',
-      text: '敌兽已现破绽！按 [P] 尝试结契入谱（左方金条即真实成功率，结契后永久保留）。',
+      stepTag: battlePactTag,
+      text: `敌兽已现 ${foeWeakness} 层虚弱破绽！按 [P] 尝试结契入谱（左方金条即真实成功率，结契后永久保留）。`,
       highlightAction: 'pact',
     };
   }
