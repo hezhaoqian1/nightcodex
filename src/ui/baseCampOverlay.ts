@@ -57,6 +57,7 @@ type DifficultyMasteryItem = NonNullable<BaseCampView['chronicle']>['difficultie
 const HARVEST_CARD_STAGGER_MS = 260;
 const HARVEST_LEGACY_STAGGER_MAX_CARDS = 6;
 const MAX_HARVEST_FLIP_BUDGET_MS = 1600;
+const MAX_HARVEST_SCHEDULE_CARDS = 1024;
 const UNLOCK_DING_POST_FLIP_MS = 220;
 const UNLOCK_DETAIL_MAX_CHARS = 18;
 
@@ -71,11 +72,15 @@ export interface BaseCampHarvestSchedule {
  *
  * - `cardCount <= 0`: empty delays, `totalFlipMs = 0`, `unlockDingDelayMs = 220`.
  * - `1 <= cardCount <= 6`: preserves exact 260ms legacy stagger (`<= 1560ms` flip, `<= 1780ms` ding).
- * - `cardCount > 6`: compresses all flips proportionally into `MAX_HARVEST_FLIP_BUDGET_MS` (1600ms)
- *   so large harvests (e.g. 26–108 newly bound species) always finish cards + unlock ding within 1820ms.
+ * - `cardCount > 6`: compresses up to `MAX_HARVEST_SCHEDULE_CARDS` (1024) flips proportionally into
+ *   `MAX_HARVEST_FLIP_BUDGET_MS` (1600ms) so large or adversarial harvests never OOM and always
+ *   finish cards + unlock ding within 1820ms.
  */
 export function computeBaseCampHarvestSchedule(cardCount: number): BaseCampHarvestSchedule {
-  const safeCount = Number.isFinite(cardCount) && cardCount > 0 ? Math.floor(cardCount) : 0;
+  const safeCount =
+    Number.isFinite(cardCount) && cardCount > 0
+      ? Math.min(MAX_HARVEST_SCHEDULE_CARDS, Math.floor(cardCount))
+      : 0;
   if (safeCount <= 0) {
     return {
       cardDelaysMs: [],
@@ -108,9 +113,12 @@ export function computeBaseCampHarvestSchedule(cardCount: number): BaseCampHarve
 
 /**
  * Resolves compact first-return / early-run Base Camp contextual guidance copy (M3-2).
- * Returns `null` for veterans (`runsAttempted > 2`) so experienced players see zero extra chrome.
+ * Returns `null` for veterans (`runsAttempted > 2`) or malformed inputs so experienced players see zero extra chrome.
  */
 export function resolveBaseCampOnboardingGuide(view: BaseCampView): string | null {
+  if (view === null || view === undefined || typeof view !== 'object') {
+    return null;
+  }
   const runsAttempted = safeInt(view.runsAttempted, 0);
   if (runsAttempted > 2) {
     return null;
@@ -118,7 +126,7 @@ export function resolveBaseCampOnboardingGuide(view: BaseCampView): string | nul
   const hasJustUnlockedStarter =
     Array.isArray(view.starters) &&
     view.starters.some(
-      (s) => s !== null && s !== undefined && s.unlockedJustNow === true && s.state !== 'selected',
+      (s) => s !== null && typeof s === 'object' && s.unlockedJustNow === true && s.state === 'unlocked',
     );
   if (hasJustUnlockedStarter) {
     return '✦ 新首发已解锁：点击右侧带「✦ 新解锁」标记的夜兽即可换入左侧 [1][2][3] 出征阵容，点「设为主战」定为开场主战。';
@@ -127,6 +135,7 @@ export function resolveBaseCampOnboardingGuide(view: BaseCampView): string | nul
     runsAttempted >= 1 &&
     view.lastRun !== null &&
     view.lastRun !== undefined &&
+    typeof view.lastRun === 'object' &&
     Array.isArray(view.lastRun.newlyBoundBeasts) &&
     view.lastRun.newlyBoundBeasts.length === 0;
   if (hasZeroNewlyBound) {
@@ -700,6 +709,7 @@ export function mountBaseCampOverlay(
   let harvestCards: HarvestCardHandle[] = [];
   let unlockPills: HTMLDivElement[] = [];
   let unlockHighlighted = false;
+  let lastHarvestSkipPending = false;
   let firstGuideDismissed = false;
 
   const dynamicCleanupFns: Array<() => void> = [];
@@ -933,6 +943,7 @@ export function mountBaseCampOverlay(
     '知道了',
   );
   firstGuideDismissBtn.type = 'button';
+  firstGuideDismissBtn.disabled = true;
   firstGuideDismissBtn.setAttribute('aria-label', '知道了：收起初归灯台指引');
 
   firstGuideEl.appendChild(firstGuideTextEl);
@@ -1270,8 +1281,9 @@ export function mountBaseCampOverlay(
   };
 
   const onFirstGuideDismissClick = (): void => {
-    if (destroyed) return;
+    if (destroyed || !openState || firstGuideEl.hidden || firstGuideDismissBtn.disabled) return;
     firstGuideDismissed = true;
+    firstGuideDismissBtn.disabled = true;
     firstGuideDismissBtn.blur?.();
     firstGuideEl.hidden = true;
     firstGuideTextEl.textContent = '';
@@ -1358,6 +1370,10 @@ export function mountBaseCampOverlay(
 
   function syncHarvestSkipVisibility(): void {
     const pending = openState && !destroyed && hasPendingHarvestReveal();
+    if (pending === lastHarvestSkipPending) {
+      return;
+    }
+    lastHarvestSkipPending = pending;
     harvestSkipBtn.hidden = !pending;
     harvestSkipBtn.disabled = !pending;
     toggleClass(harvestCardsRow, 'nc-basecamp-harvest-cards--revealing', pending);
@@ -1383,10 +1399,13 @@ export function mountBaseCampOverlay(
     harvestCards = [];
     unlockPills = [];
     unlockHighlighted = false;
-    harvestSkipBtn.hidden = true;
-    harvestSkipBtn.disabled = true;
-    removeClass(harvestCardsRow, 'nc-basecamp-harvest-cards--revealing');
-    harvestCardsRow.title = '';
+    if (lastHarvestSkipPending || !harvestSkipBtn.hidden || !harvestSkipBtn.disabled) {
+      harvestSkipBtn.hidden = true;
+      harvestSkipBtn.disabled = true;
+      removeClass(harvestCardsRow, 'nc-basecamp-harvest-cards--revealing');
+      harvestCardsRow.title = '';
+    }
+    lastHarvestSkipPending = false;
   }
 
   function syncFirstGuide(view: BaseCampView, isPreview: boolean): boolean {
@@ -1395,6 +1414,9 @@ export function mountBaseCampOverlay(
     if (guideText === null) {
       if (!firstGuideEl.hidden) {
         firstGuideEl.hidden = true;
+      }
+      if (!firstGuideDismissBtn.disabled) {
+        firstGuideDismissBtn.disabled = true;
       }
       if (firstGuideTextEl.textContent !== '') {
         firstGuideTextEl.textContent = '';
@@ -1405,6 +1427,9 @@ export function mountBaseCampOverlay(
       }
       if (firstGuideEl.hidden) {
         firstGuideEl.hidden = false;
+      }
+      if (firstGuideDismissBtn.disabled) {
+        firstGuideDismissBtn.disabled = false;
       }
     }
     return firstGuideEl.hidden !== prevHidden;
@@ -1425,7 +1450,7 @@ export function mountBaseCampOverlay(
     harvestSection.hidden = false;
 
     if (nextSig === lastHarvestSignature) {
-      if (instantReveal) {
+      if (instantReveal && hasPendingHarvestReveal()) {
         flushRemainingHarvestReveal();
       }
       return;
@@ -1438,7 +1463,7 @@ export function mountBaseCampOverlay(
         const handle = harvestCards[i]!;
         drawHarvestBeastPortrait(handle.portraitCanvas, handle.beast, HARVEST_PORTRAIT_CSS_SIZE);
       }
-      if (instantReveal) {
+      if (instantReveal && hasPendingHarvestReveal()) {
         flushRemainingHarvestReveal();
       }
       return;
@@ -1548,6 +1573,15 @@ export function mountBaseCampOverlay(
         const cardIndex = i;
         scheduleHarvestTimer(schedule.cardDelaysMs[i]!, () => {
           revealHarvestCardAt(cardIndex);
+          syncHarvestSkipVisibility();
+        });
+      }
+      if (harvestCards.length > schedule.cardDelaysMs.length) {
+        const tailStart = schedule.cardDelaysMs.length;
+        scheduleHarvestTimer(schedule.totalFlipMs, () => {
+          for (let i = tailStart; i < harvestCards.length; i += 1) {
+            revealHarvestCardAt(i);
+          }
           syncHarvestSkipVisibility();
         });
       }
@@ -2729,6 +2763,7 @@ export function mountBaseCampOverlay(
       lastRosterSignature = null;
       firstGuideDismissed = false;
       firstGuideEl.hidden = true;
+      firstGuideDismissBtn.disabled = true;
       firstGuideTextEl.textContent = '';
       clearHarvestDom();
       runCleanup(squadCleanupFns);
@@ -2908,6 +2943,7 @@ export function mountBaseCampOverlay(
     firstGuideDismissBtn.removeEventListener('click', onFirstGuideDismissClick);
     firstGuideDismissed = false;
     firstGuideEl.hidden = true;
+    firstGuideDismissBtn.disabled = true;
     firstGuideTextEl.textContent = '';
     runCleanup(dynamicCleanupFns);
     runCleanup(squadCleanupFns);

@@ -100,11 +100,7 @@ function createNoopCanvasCtx(): CanvasRenderingContext2D {
 class FakeElement {
   public readonly tagName: string;
   public id = '';
-  public className = '';
-  public hidden = false;
-  public disabled = false;
   public type = '';
-  public title = '';
   public tabIndex = -1;
   public width = 0;
   public height = 0;
@@ -118,6 +114,12 @@ class FakeElement {
   public readonly attributes = new Map<string, string>();
   public readonly children: FakeElement[] = [];
   public readonly listeners: ListenerEntry[] = [];
+  public writeCount = 0;
+  public readonly writeOps: string[] = [];
+  private _className = '';
+  private _hidden = false;
+  private _disabled = false;
+  private _title = '';
   private _textContent = '';
 
   public readonly classList = {
@@ -132,9 +134,9 @@ class FakeElement {
       }
     },
     contains: (token: string): boolean =>
-      this.className.split(/\s+/).filter(Boolean).includes(token),
+      this._className.split(/\s+/).filter(Boolean).includes(token),
     toggle: (token: string, force?: boolean): boolean => {
-      const tokens = this.className.split(/\s+/).filter(Boolean);
+      const tokens = this._className.split(/\s+/).filter(Boolean);
       const has = tokens.includes(token);
       const want = force === undefined ? !has : force;
       if (want && !has) tokens.push(token);
@@ -152,12 +154,59 @@ class FakeElement {
     }
   }
 
+  public resetWrites(): void {
+    this.writeCount = 0;
+    this.writeOps.length = 0;
+  }
+
+  public get className(): string {
+    return this._className;
+  }
+
+  public set className(value: string) {
+    this.writeCount += 1;
+    this.writeOps.push(`className=${value}`);
+    this._className = value;
+  }
+
+  public get hidden(): boolean {
+    return this._hidden;
+  }
+
+  public set hidden(value: boolean) {
+    this.writeCount += 1;
+    this.writeOps.push(`hidden=${value}`);
+    this._hidden = Boolean(value);
+  }
+
+  public get disabled(): boolean {
+    return this._disabled;
+  }
+
+  public set disabled(value: boolean) {
+    this.writeCount += 1;
+    this.writeOps.push(`disabled=${value}`);
+    this._disabled = Boolean(value);
+  }
+
+  public get title(): string {
+    return this._title;
+  }
+
+  public set title(value: string) {
+    this.writeCount += 1;
+    this.writeOps.push(`title=${value}`);
+    this._title = value;
+  }
+
   public get textContent(): string {
     if (this.children.length === 0) return this._textContent;
     return this._textContent + this.children.map((c) => c.textContent).join('');
   }
 
   public set textContent(value: string) {
+    this.writeCount += 1;
+    this.writeOps.push(`textContent=${value}`);
     this._textContent = value;
     for (const child of this.children) {
       child.parentNode = null;
@@ -243,10 +292,7 @@ class FakeElement {
     }
   }
 
-  public click(): void {
-    if (this.tagName === 'BUTTON' && this.disabled) {
-      return;
-    }
+  public dispatchClickRaw(): void {
     const event = {
       type: 'click',
       target: this as FakeElement,
@@ -267,6 +313,13 @@ class FakeElement {
       }
       cur = cur.parentNode;
     }
+  }
+
+  public click(): void {
+    if (this.tagName === 'BUTTON' && this.disabled) {
+      return;
+    }
+    this.dispatchClickRaw();
   }
 
   public focus(): void {
@@ -563,6 +616,21 @@ describe('[P0 Bug] computeBaseCampHarvestSchedule bounds large harvests <= 1600m
       }
     }
   });
+
+  it('[R1 P1-1] caps oversized cardCount <= 1024 to prevent OOM/hang while keeping monotonic <= 1600ms flip and 1820ms ding', () => {
+    for (const huge of [1025, 1e9, Number.MAX_SAFE_INTEGER]) {
+      const sched = computeBaseCampHarvestSchedule(huge);
+      expect(sched.cardDelaysMs.length).toBeLessThanOrEqual(1024);
+      expect(sched.cardDelaysMs.length).toBe(1024);
+      expect(sched.totalFlipMs).toBe(1600);
+      expect(sched.unlockDingDelayMs).toBe(1820);
+      expect(sched.cardDelaysMs[0]!).toBeGreaterThanOrEqual(1);
+      expect(sched.cardDelaysMs[sched.cardDelaysMs.length - 1]!).toBe(1600);
+      for (let i = 1; i < sched.cardDelaysMs.length; i += 1) {
+        expect(sched.cardDelaysMs[i]!).toBeGreaterThanOrEqual(sched.cardDelaysMs[i - 1]!);
+      }
+    }
+  });
 });
 
 // =============================================================================
@@ -718,6 +786,184 @@ describe('[P0 Bug] BaseCamp overlay completes 26-card + 17-unlock reveal within 
     expect(skipBtn.listeners).toHaveLength(0);
     expect(dismissBtn.listeners).toHaveLength(0);
   });
+
+  it('[R1 P1-1] reveals all 1030 harvest cards (including tail beyond 1024 cap) by 1600ms and triggers unlock ding at 1820ms', () => {
+    vi.useFakeTimers();
+    activeEnv = installFakeDom();
+
+    const onCardReveal = vi.fn();
+    const onUnlockHighlight = vi.fn();
+    const view = makeLargeHarvestView(1030, 2);
+
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onCardReveal,
+      onUnlockHighlight,
+      onToggleStarter: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+
+    try {
+      ctrl.update(view, { isPreview: false, reducedMotion: false });
+      const cards = activeEnv.container.findAllByClass('nc-basecamp-harvest-card');
+      const skipBtn = activeEnv.container.findByClass('nc-basecamp-harvest-skip')!;
+      expect(cards).toHaveLength(1030);
+
+      vi.advanceTimersByTime(1600);
+      expect(cards.every((c) => c.classList.contains('nc-basecamp-harvest-card--revealed'))).toBe(true);
+      expect(onCardReveal).toHaveBeenCalledTimes(1030);
+      const revealedIndices = onCardReveal.mock.calls.map((c) => c[0] as number);
+      expect(revealedIndices).toEqual(Array.from({ length: 1030 }, (_, i) => i));
+
+      vi.advanceTimersByTime(220);
+      expect(onUnlockHighlight).toHaveBeenCalledTimes(1);
+      expect(onUnlockHighlight).toHaveBeenCalledWith(2);
+      expect(skipBtn.hidden).toBe(true);
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
+  it('[R1 P2-1] performs zero redundant DOM writes on unchanged reducedMotion update() and intermediate reveal ticks', () => {
+    vi.useFakeTimers();
+    activeEnv = installFakeDom();
+
+    const view = makeLargeHarvestView(26, 17);
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onCardReveal: vi.fn(),
+      onUnlockHighlight: vi.fn(),
+      onToggleStarter: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+
+    try {
+      // 1. Repeated unchanged update() in reducedMotion: true must do 0 writes on harvest skip & first-guide nodes
+      ctrl.update(view, { isPreview: false, reducedMotion: true });
+      const skipBtn = activeEnv.container.findByClass('nc-basecamp-harvest-skip')!;
+      const cardsRow = activeEnv.container.findByClass('nc-basecamp-harvest-cards')!;
+      const guideEl = activeEnv.container.findByClass('nc-basecamp-first-guide')!;
+      const guideTextEl = activeEnv.container.findByClass('nc-basecamp-first-guide-text')!;
+      const dismissBtn = activeEnv.container.findByClass('nc-basecamp-first-guide-dismiss')!;
+
+      skipBtn.resetWrites();
+      cardsRow.resetWrites();
+      guideEl.resetWrites();
+      guideTextEl.resetWrites();
+      dismissBtn.resetWrites();
+
+      ctrl.update(view, { isPreview: false, reducedMotion: true });
+      ctrl.update(view, { isPreview: false, reducedMotion: true });
+
+      expect(skipBtn.writeCount, `skipBtn writes: ${skipBtn.writeOps.join(', ')}`).toBe(0);
+      expect(cardsRow.writeCount, `cardsRow writes: ${cardsRow.writeOps.join(', ')}`).toBe(0);
+      expect(guideEl.writeCount, `guideEl writes: ${guideEl.writeOps.join(', ')}`).toBe(0);
+      expect(guideTextEl.writeCount, `guideTextEl writes: ${guideTextEl.writeOps.join(', ')}`).toBe(0);
+      expect(dismissBtn.writeCount, `dismissBtn writes: ${dismissBtn.writeOps.join(', ')}`).toBe(0);
+
+      // 2. Live reveal intermediate ticks (pending stays true) must do 0 writes on skipBtn & cardsRow
+      ctrl.update(null);
+      ctrl.update(view, { isPreview: false, reducedMotion: false });
+      expect(skipBtn.hidden).toBe(false);
+      skipBtn.resetWrites();
+      cardsRow.resetWrites();
+
+      // Advance through all 26 card flips (ding still pending -> pending remains true throughout!)
+      vi.advanceTimersByTime(1600);
+      expect(skipBtn.writeCount, `intermediate tick skipBtn writes: ${skipBtn.writeOps.join(', ')}`).toBe(0);
+      expect(cardsRow.writeCount, `intermediate tick cardsRow writes: ${cardsRow.writeOps.join(', ')}`).toBe(0);
+
+      // Final ding tick transitions pending true -> false exactly once
+      vi.advanceTimersByTime(220);
+      expect(skipBtn.hidden).toBe(true);
+      expect(skipBtn.disabled).toBe(true);
+      expect(skipBtn.writeCount).toBe(2); // hidden=true, disabled=true
+      expect(cardsRow.writeCount).toBe(2); // className remove revealing, title=''
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
+  it('[R1 P2-2] handles reducedMotion toggling true mid-flip and update(null)+reopen mid-flip cleanly without duplicate or stale callbacks', () => {
+    vi.useFakeTimers();
+    activeEnv = installFakeDom();
+
+    const onCardReveal = vi.fn();
+    const onUnlockHighlight = vi.fn();
+    const view = makeLargeHarvestView(26, 17);
+
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onCardReveal,
+      onUnlockHighlight,
+      onToggleStarter: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+
+    try {
+      // (b) reducedMotion toggles true mid-flip -> finishes remaining cards & ding once without duplicates
+      ctrl.update(view, { isPreview: false, reducedMotion: false });
+      const skipBtn = activeEnv.container.findByClass('nc-basecamp-harvest-skip')!;
+      vi.advanceTimersByTime(500);
+      const midCount = onCardReveal.mock.calls.length;
+      expect(midCount).toBeGreaterThan(0);
+      expect(midCount).toBeLessThan(26);
+      expect(onUnlockHighlight).not.toHaveBeenCalled();
+
+      ctrl.update(view, { isPreview: false, reducedMotion: true });
+      const cards = activeEnv.container.findAllByClass('nc-basecamp-harvest-card');
+      const pills = activeEnv.container.findAllByClass('nc-basecamp-unlock-pill');
+      expect(cards.every((c) => c.classList.contains('nc-basecamp-harvest-card--revealed'))).toBe(true);
+      expect(pills.every((p) => p.classList.contains('nc-basecamp-unlock-pill--ding'))).toBe(true);
+      expect(onCardReveal).toHaveBeenCalledTimes(26);
+      expect(onCardReveal.mock.calls.map((c) => c[0] as number)).toEqual(
+        Array.from({ length: 26 }, (_, i) => i),
+      );
+      expect(onUnlockHighlight).toHaveBeenCalledTimes(1);
+      expect(onUnlockHighlight).toHaveBeenCalledWith(17);
+      expect(skipBtn.hidden).toBe(true);
+
+      // No duplicate callbacks on subsequent timers or repeated reducedMotion update()
+      vi.advanceTimersByTime(5000);
+      ctrl.update(view, { isPreview: false, reducedMotion: true });
+      expect(onCardReveal).toHaveBeenCalledTimes(26);
+      expect(onUnlockHighlight).toHaveBeenCalledTimes(1);
+
+      // (c) update(null) mid-flip + reopen cleanly restarts without stale timer fire
+      ctrl.update(null);
+      onCardReveal.mockClear();
+      onUnlockHighlight.mockClear();
+
+      ctrl.update(view, { isPreview: false, reducedMotion: false });
+      vi.advanceTimersByTime(400);
+      expect(onCardReveal.mock.calls.length).toBeGreaterThan(0);
+      expect(onCardReveal.mock.calls.length).toBeLessThan(26);
+
+      ctrl.update(null);
+      onCardReveal.mockClear();
+      onUnlockHighlight.mockClear();
+
+      // Stale timers from aborted flip must NEVER fire while closed
+      vi.advanceTimersByTime(5000);
+      expect(onCardReveal).not.toHaveBeenCalled();
+      expect(onUnlockHighlight).not.toHaveBeenCalled();
+
+      // Reopen cleanly starts fresh reveal from 0..25 + ding
+      ctrl.update(view, { isPreview: false, reducedMotion: false });
+      const reopenedCards = activeEnv.container.findAllByClass('nc-basecamp-harvest-card');
+      expect(reopenedCards.every((c) => c.classList.contains('nc-basecamp-harvest-card--sealed'))).toBe(true);
+      expect(skipBtn.hidden).toBe(false);
+
+      vi.advanceTimersByTime(1820);
+      expect(reopenedCards.every((c) => c.classList.contains('nc-basecamp-harvest-card--revealed'))).toBe(true);
+      expect(onCardReveal).toHaveBeenCalledTimes(26);
+      expect(onCardReveal.mock.calls.map((c) => c[0] as number)).toEqual(
+        Array.from({ length: 26 }, (_, i) => i),
+      );
+      expect(onUnlockHighlight).toHaveBeenCalledTimes(1);
+      expect(onUnlockHighlight).toHaveBeenCalledWith(17);
+      expect(skipBtn.hidden).toBe(true);
+    } finally {
+      ctrl.destroy();
+    }
+  });
 });
 
 // =============================================================================
@@ -811,6 +1057,94 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
     });
     expect(resolveBaseCampOnboardingGuide(veteranView)).toBeNull();
     expect(resolveBaseCampOnboardingGuide(createPreviewBaseCampView())).toBeNull();
+  });
+
+  it('[R1 P1-2] guards null/undefined/primitive view, non-finite runsAttempted, malformed locked+justUnlocked starters, and undefined lastRun', () => {
+    expect(resolveBaseCampOnboardingGuide(null as unknown as BaseCampView)).toBeNull();
+    expect(resolveBaseCampOnboardingGuide(undefined as unknown as BaseCampView)).toBeNull();
+    expect(resolveBaseCampOnboardingGuide('bad' as unknown as BaseCampView)).toBeNull();
+    expect(resolveBaseCampOnboardingGuide(42 as unknown as BaseCampView)).toBeNull();
+
+    const base = makeEarlyRunView({ runsAttempted: 0, lastRun: null });
+    for (const runs of [Number.NaN, -1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const guide = resolveBaseCampOnboardingGuide({
+        ...base,
+        runsAttempted: runs,
+        lastRun: undefined as unknown as BaseCampLastRunView | null,
+      });
+      expect(guide).toBe(
+        '出征前可调整 [1][2][3] 首发阵容（[1] 号位为开场主战）；整备完毕按 [Enter] 提灯进入第 1 层。',
+      );
+    }
+
+    // Sparse starters array containing null + a malformed locked starter flagged unlockedJustNow: true
+    // MUST NOT advertise "✦ 新首发已解锁" since locked starters cannot be clicked into the squad!
+    const lockedSample = base.starters.find((s) => s.state === 'locked')!;
+    const malformedStarterView: BaseCampView = {
+      ...base,
+      runsAttempted: 1,
+      lastRun: undefined as unknown as BaseCampLastRunView | null,
+      starters: [
+        null as unknown as BaseCampView['starters'][number],
+        { ...lockedSample, state: 'locked', unlockedJustNow: true },
+      ],
+    };
+    const fallbackGuide = resolveBaseCampOnboardingGuide(malformedStarterView);
+    expect(fallbackGuide).toBe(
+      '兽谱共鸣已永久生效（下局全员受益）！右侧可查看新夜兽解锁进度或点击换阵，整备就绪后按 [Enter] 再潜第 1 层。',
+    );
+    expect(fallbackGuide).not.toContain('新首发已解锁');
+  });
+
+  it('[R1 P2-2] keeps firstGuideDismissBtn disabled whenever hidden and ignores programmatic clicks while closed or hidden', () => {
+    activeEnv = installFakeDom();
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onToggleStarter: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+
+    try {
+      const guideEl = activeEnv.container.findByClass('nc-basecamp-first-guide')!;
+      const dismissBtn = activeEnv.container.findByClass('nc-basecamp-first-guide-dismiss')!;
+
+      // Immediately after mount (closed & hidden): button must be disabled
+      expect(guideEl.hidden).toBe(true);
+      expect(dismissBtn.disabled).toBe(true);
+
+      // Programmatic click while closed must NOT suppress guide on next open
+      dismissBtn.dispatchClickRaw();
+
+      const run1View = makeEarlyRunView({ runsAttempted: 1, lastRun: null });
+      ctrl.update(run1View, { isPreview: false, reducedMotion: true });
+      expect(guideEl.hidden).toBe(false);
+      expect(dismissBtn.disabled).toBe(false);
+
+      // Preview mode hides guide & disables dismiss button; raw click while hidden must NOT dismiss
+      ctrl.update(run1View, { isPreview: true, reducedMotion: true });
+      expect(guideEl.hidden).toBe(true);
+      expect(dismissBtn.disabled).toBe(true);
+      dismissBtn.dispatchClickRaw();
+
+      // Returning to live mode still shows guide cleanly
+      ctrl.update(run1View, { isPreview: false, reducedMotion: true });
+      expect(guideEl.hidden).toBe(false);
+      expect(dismissBtn.disabled).toBe(false);
+
+      // Legitimate click while open & visible hides guide and disables dismiss button
+      dismissBtn.click();
+      expect(guideEl.hidden).toBe(true);
+      expect(dismissBtn.disabled).toBe(true);
+
+      // Closing via update(null) keeps button disabled
+      ctrl.update(null);
+      expect(guideEl.hidden).toBe(true);
+      expect(dismissBtn.disabled).toBe(true);
+    } finally {
+      ctrl.destroy();
+    }
+
+    const dismissBtnAfterDestroy = activeEnv.container.findByClass('nc-basecamp-first-guide-dismiss');
+    expect(dismissBtnAfterDestroy).toBeNull();
   });
 
   it('renders .nc-basecamp-first-guide for early runs, hides on preview/veteran/dismiss, and resets dismiss cleanly on close & destroy', () => {
