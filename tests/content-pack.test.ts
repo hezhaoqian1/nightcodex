@@ -3672,7 +3672,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['684b82708e4eb98d', '253a4a01b3122e4e', 'a2dfe1a0', '47aab2ef', 'a0db40fdddba24d7', 'b1c8149164a16eaf', '0fcddb01465b7ccb', '0a337953c2d89bd7'] as const) {
+    for (const hash of ['684b82708e4eb98d', '253a4a01b3122e4e', 'a2dfe1a0', '714300f7', '138cf57fd5071adb', 'f525378ea6af437a', 'ce1bcb4c8934e2e8', '0333d228de482db6'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3751,8 +3751,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('47aab2ef');
-    expect(parityDoc).toContain('47aab2ef');
+    expect(balanceDoc).toContain('714300f7');
+    expect(parityDoc).toContain('714300f7');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
