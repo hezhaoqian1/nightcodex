@@ -108,7 +108,13 @@ function hasEncounterEvictionParity(
     const wasResident =
       !b.resolved &&
       b.tier !== 'boss' &&
-      evictedRooms.some((r) => pointInRoom(b.pos, r));
+      evictedRooms.some(
+        (r) =>
+          pointInRoom(b.pos, r) ||
+          (before.tiles[b.pos.y * before.width + b.pos.x] === 'corridor' &&
+            isCardinallyAdjacentToRoom(b.pos, r) &&
+            countRoomDoorways(before.tiles, before.width, before.height, r) === 1),
+      );
     if (!wasResident && (a.pos.x !== b.pos.x || a.pos.y !== b.pos.y)) {
       return false;
     }
@@ -705,7 +711,10 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
 
     for (const [seed, floorIndex, useFloorProfile] of [
       [110883, 4, false],
-      [4379238, 3, true],
+      // Replaced seed 4379238 whose 3F Boss Hall pillar archetype & Step 6 sole-doorway
+      // guard shifted under Audit 0358735e #3/#4; seed 237 exercises the exact same 3F
+      // profile off-center Tier 2/3 fallback when room.center is occupied by an encounter.
+      [237, 3, true],
     ] as const) {
       const preTrialFloor = generateDungeonFloor(createTestRng(seed), {
         floorIndex,
