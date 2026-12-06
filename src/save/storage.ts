@@ -2116,6 +2116,327 @@ function bossSpecHasInterruptReason(spec: RegisteredBossSaveSpec, reason: unknow
   return false;
 }
 
+function hasValidChargeOnEnterTransitionForSave(
+  ev: Record<string, unknown>,
+  laterEvents: readonly Record<string, unknown>[],
+  chargeStartRelIdx: number,
+  bossUid: string,
+  activePhaseNum: number,
+  pinnedBossSpec: RegisteredBossSaveSpec | undefined,
+): boolean {
+  if (chargeStartRelIdx <= 0 || (activePhaseNum !== 2 && activePhaseNum !== 3)) {
+    return false;
+  }
+  const activePhaseTransition = pinnedBossSpec?.phaseTransitions?.[activePhaseNum];
+  if (activePhaseTransition?.chargeOnEnter !== true) {
+    return false;
+  }
+  const evPhase = ev['phase'];
+  if (evPhase !== undefined && (typeof evPhase !== 'number' || evPhase >= activePhaseNum)) {
+    return false;
+  }
+  const betweenEvents = laterEvents.slice(0, chargeStartRelIdx);
+  const phaseChangeIdx = betweenEvents.findIndex(
+    (midEv) =>
+      midEv['type'] === 'boss_phase_changed' &&
+      midEv['bossUid'] === bossUid &&
+      midEv['fromPhase'] === activePhaseNum - 1 &&
+      midEv['toPhase'] === activePhaseNum,
+  );
+  if (phaseChangeIdx < 0) {
+    return false;
+  }
+  const prevPhaseNum: 1 | 2 = activePhaseNum === 3 ? 2 : 1;
+  const prevEl = pinnedBossSpec?.phaseElements?.[prevPhaseNum];
+  const nextEl = pinnedBossSpec?.phaseElements?.[activePhaseNum];
+  if (prevEl !== undefined && nextEl !== undefined && prevEl !== nextEl) {
+    const hasShift = betweenEvents
+      .slice(phaseChangeIdx + 1)
+      .some(
+        (midEv) =>
+          midEv['type'] === 'boss_element_shifted' &&
+          midEv['bossUid'] === bossUid &&
+          midEv['fromElement'] === prevEl &&
+          midEv['toElement'] === nextEl &&
+          midEv['phase'] === activePhaseNum,
+      );
+    if (!hasShift) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function skillCanAttemptWeaknessOnBossForSave(
+  skill: SkillDef,
+  targetUid: unknown,
+  bossUid: string,
+): boolean {
+  if (skill.trigger !== 'active') {
+    return false;
+  }
+  const bossTargeted = skill.target === 'enemy_all' || targetUid === bossUid;
+  if (Array.isArray(skill.effects) && skill.effects.length > 0) {
+    for (const eff of skill.effects) {
+      if (eff.kind === 'apply_status' && eff.statusId === 'weakness' && eff.stacks > 0) {
+        if (eff.target === 'enemy_all') {
+          return true;
+        }
+        if (eff.target !== 'self' && eff.target !== 'ally_all' && bossTargeted) {
+          return true;
+        }
+      } else if (
+        eff.kind === 'detonate_status' &&
+        eff.bonusEffect === 'weakness' &&
+        bossTargeted
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return (
+    bossTargeted &&
+    (skill.effect === 'apply_weakness' ||
+      (typeof skill.weaknessStacks === 'number' && skill.weaknessStacks > 0))
+  );
+}
+
+function skillCanAttemptWeaknessWithoutAttackEventForSave(skill: SkillDef): boolean {
+  if (skill.trigger !== 'active') {
+    return false;
+  }
+  if (Array.isArray(skill.effects) && skill.effects.length > 0) {
+    const hasUnconditionalDamage = skill.effects.some(
+      (eff) => eff.kind === 'damage' && eff.power > 0,
+    );
+    if (hasUnconditionalDamage) {
+      return false;
+    }
+    return skill.effects.some(
+      (eff) =>
+        (eff.kind === 'apply_status' &&
+          eff.statusId === 'weakness' &&
+          eff.stacks > 0 &&
+          eff.target !== 'self' &&
+          eff.target !== 'ally_all') ||
+        (eff.kind === 'detonate_status' &&
+          eff.bonusEffect === 'weakness' &&
+          !(eff.powerPerStack > 0)),
+    );
+  }
+  if (skill.effect === 'damage' && skill.power > 0) {
+    return false;
+  }
+  return (
+    skill.effect === 'apply_weakness' ||
+    (typeof skill.weaknessStacks === 'number' && skill.weaknessStacks > 0)
+  );
+}
+
+function memberHasPassiveWeaknessTriggerForSave(
+  memberSkillIds: readonly unknown[],
+  trigger: 'on_break' | 'on_enter',
+  effectiveSkillsById: ReadonlyMap<string, SkillDef>,
+): boolean {
+  for (const sid of memberSkillIds) {
+    if (typeof sid !== 'string') {
+      continue;
+    }
+    const pDef = effectiveSkillsById.get(sid);
+    if (
+      pDef === undefined ||
+      pDef.trigger !== trigger ||
+      !Array.isArray(pDef.effects) ||
+      pDef.effects.length === 0
+    ) {
+      continue;
+    }
+    for (const eff of pDef.effects) {
+      if (
+        eff.kind === 'apply_status' &&
+        eff.statusId === 'weakness' &&
+        eff.stacks > 0 &&
+        eff.target !== 'self' &&
+        eff.target !== 'ally_all'
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasCappedMinWeaknessEvidenceForSave(params: {
+  readonly bossUid: string;
+  readonly priorEvents: readonly Record<string, unknown>[];
+  readonly allEvents: readonly Record<string, unknown>[];
+  readonly partyMembers: readonly unknown[];
+  readonly activeIndex: number;
+  readonly relics: readonly unknown[];
+  readonly relicSynergyMode: boolean;
+  readonly effectiveSkillsById: ReadonlyMap<string, SkillDef>;
+  readonly effectiveRelicsById: ReadonlyMap<string, RelicDef>;
+}): boolean {
+  const {
+    bossUid,
+    priorEvents,
+    allEvents,
+    partyMembers,
+    activeIndex,
+    relics,
+    relicSynergyMode,
+    effectiveSkillsById,
+    effectiveRelicsById,
+  } = params;
+  const memberRecords = partyMembers.filter((m): m is Record<string, unknown> => isPlainRecord(m));
+  const partyUidSet = new Set<string>();
+  for (const m of memberRecords) {
+    if (typeof m['uid'] === 'string') {
+      partyUidSet.add(m['uid']);
+    }
+  }
+
+  // (A) Preceding boss shield break with a break-weakness relic, breaker synergy, or party on_break weakness passive
+  const hasPriorBossBreak = priorEvents.some(
+    (prevEv) => prevEv['type'] === 'shield_broken' && prevEv['targetUid'] === bossUid,
+  );
+  if (hasPriorBossBreak) {
+    let breakerTagCount = 0;
+    for (const r of relics) {
+      if (!isPlainRecord(r) || typeof r['id'] !== 'string') {
+        continue;
+      }
+      const def = effectiveRelicsById.get(r['id']);
+      if (def === undefined) {
+        continue;
+      }
+      if (
+        Array.isArray(def.effects) &&
+        def.effects.some(
+          (eff) =>
+            eff.trigger === 'on_break' &&
+            eff.op.op === 'apply_weakness' &&
+            eff.op.target === 'enemy' &&
+            eff.op.stacks > 0,
+        )
+      ) {
+        return true;
+      }
+      if (relicSynergyMode && Array.isArray(def.synergyTags) && def.synergyTags.includes('breaker')) {
+        breakerTagCount += 1;
+        if (breakerTagCount >= 2) {
+          return true;
+        }
+      }
+    }
+    for (const m of memberRecords) {
+      if (
+        Array.isArray(m['skillIds']) &&
+        memberHasPassiveWeaknessTriggerForSave(m['skillIds'], 'on_break', effectiveSkillsById)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  // (B) Preceding switch / forced replacement with an on_enter weakness passive
+  const hasPriorSwitch = priorEvents.some((prevEv) => prevEv['type'] === 'active_switched');
+  if (hasPriorSwitch) {
+    for (const m of memberRecords) {
+      if (
+        Array.isArray(m['skillIds']) &&
+        memberHasPassiveWeaknessTriggerForSave(m['skillIds'], 'on_enter', effectiveSkillsById)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  // (C) Player active skill check mirroring combat.ts didSkillAttemptWeaknessOnBoss
+  const playerActiveAttacks = priorEvents.filter((prevEv) => {
+    if (
+      prevEv['type'] !== 'attack_resolved' ||
+      typeof prevEv['actorUid'] !== 'string' ||
+      !partyUidSet.has(prevEv['actorUid']) ||
+      typeof prevEv['skillId'] !== 'string'
+    ) {
+      return false;
+    }
+    const sid = prevEv['skillId'];
+    if (sid === 'basic_strike') {
+      return true;
+    }
+    return effectiveSkillsById.get(sid)?.trigger === 'active';
+  });
+
+  if (playerActiveAttacks.length > 0) {
+    return playerActiveAttacks.some((atkEv) => {
+      const sid = atkEv['skillId'];
+      if (typeof sid !== 'string' || sid === 'basic_strike') {
+        return false;
+      }
+      const sk = effectiveSkillsById.get(sid);
+      return sk !== undefined && skillCanAttemptWeaknessOnBossForSave(sk, atkEv['targetUid'], bossUid);
+    });
+  }
+
+  // Zero active attack_resolved events before interrupt: must NOT be a voluntary switch or pact turn,
+  // and an active / acted-before-replacement party member must own a zero-attack weakness active skill.
+  const hasPriorPlayerFaint = priorEvents.some(
+    (prevEv) => prevEv['type'] === 'unit_fainted' && prevEv['side'] === 'player',
+  );
+  const hasVoluntarySwitch = hasPriorSwitch && !hasPriorPlayerFaint;
+  const hasPriorPactAttempt = priorEvents.some((prevEv) => prevEv['type'] === 'pact_attempted');
+  if (hasVoluntarySwitch || hasPriorPactAttempt) {
+    return false;
+  }
+
+  const candidateActorUids = new Set<string>();
+  const activeRec = partyMembers[activeIndex];
+  if (isPlainRecord(activeRec) && typeof activeRec['uid'] === 'string') {
+    candidateActorUids.add(activeRec['uid']);
+  }
+  for (const anyEv of allEvents) {
+    if (
+      anyEv['type'] === 'unit_fainted' &&
+      anyEv['side'] === 'player' &&
+      typeof anyEv['uid'] === 'string'
+    ) {
+      candidateActorUids.add(anyEv['uid']);
+    } else if (
+      anyEv['type'] === 'active_switched' &&
+      typeof anyEv['fromIndex'] === 'number' &&
+      Number.isInteger(anyEv['fromIndex'])
+    ) {
+      const prevRec = partyMembers[anyEv['fromIndex']];
+      if (isPlainRecord(prevRec) && typeof prevRec['uid'] === 'string') {
+        candidateActorUids.add(prevRec['uid']);
+      }
+    }
+  }
+
+  for (const m of memberRecords) {
+    if (typeof m['uid'] !== 'string' || !candidateActorUids.has(m['uid'])) {
+      continue;
+    }
+    const sids = m['skillIds'];
+    if (!Array.isArray(sids)) {
+      continue;
+    }
+    for (const sid of sids) {
+      if (typeof sid !== 'string') {
+        continue;
+      }
+      const sk = effectiveSkillsById.get(sid);
+      if (sk !== undefined && skillCanAttemptWeaknessWithoutAttackEventForSave(sk)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function computeExpectedBossSummonScaleBp(
   bossPowerScaleBp: number | undefined,
   summonScaleBp: number,
@@ -7292,22 +7613,14 @@ function isValidRunStateShape(
               laterEv['type'] === 'boss_charge_started' &&
               laterEv['bossUid'] === validatedBossState.bossUid,
           );
-          const activePhaseNum = validatedBossState.phase;
-          const activePhaseTransition =
-            activePhaseNum === 2 || activePhaseNum === 3
-              ? pinnedBossSpec?.phaseTransitions?.[activePhaseNum]
-              : undefined;
-          const hasChargeOnEnterTransition =
-            chargeStartRelIdx > 0 &&
-            activePhaseTransition?.chargeOnEnter === true &&
-            laterEvents
-              .slice(0, chargeStartRelIdx)
-              .some(
-                (midEv) =>
-                  midEv['type'] === 'boss_phase_changed' &&
-                  midEv['bossUid'] === validatedBossState.bossUid &&
-                  midEv['toPhase'] === activePhaseNum,
-              );
+          const hasChargeOnEnterTransition = hasValidChargeOnEnterTransitionForSave(
+            ev,
+            laterEvents,
+            chargeStartRelIdx,
+            validatedBossState.bossUid,
+            validatedBossState.phase,
+            pinnedBossSpec,
+          );
           if (
             chargeStartRelIdx < 0 ||
             (activePhaseChargeSpec?.chargeCadenceTurns !== 1 && !hasChargeOnEnterTransition)
@@ -7427,11 +7740,17 @@ function isValidRunStateShape(
               ) ||
               (activeBossEnemy !== undefined &&
                 activeBossEnemy.weakness >= 5 &&
-                priorEvents.some(
-                  (prevEv) =>
-                    (prevEv['type'] === 'attack_resolved' || prevEv['type'] === 'status_applied') &&
-                    prevEv['targetUid'] === bossUidForInt,
-                ));
+                hasCappedMinWeaknessEvidenceForSave({
+                  bossUid: bossUidForInt,
+                  priorEvents,
+                  allEvents: rawLastEvents,
+                  partyMembers: members,
+                  activeIndex,
+                  relics,
+                  relicSynergyMode: value['relicSynergyMode'] === true,
+                  effectiveSkillsById,
+                  effectiveRelicsById,
+                }));
             if (
               activeBossEnemy === undefined ||
               activeBossEnemy.weakness < minWeakSpec ||
@@ -7471,8 +7790,11 @@ function isValidRunStateShape(
                   .some(
                     (dmgEv) =>
                       (dmgEv['type'] === 'attack_resolved' ||
-                        dmgEv['type'] === 'status_damage') &&
-                      dmgEv['targetUid'] === addUid,
+                        (dmgEv['type'] === 'status_damage' &&
+                          dmgEv['statusId'] !== 'ember_recoil')) &&
+                      dmgEv['targetUid'] === addUid &&
+                      typeof dmgEv['damage'] === 'number' &&
+                      dmgEv['damage'] > 0,
                   );
                 return (stats['damageDealt'] as number) > 0 && hasPriorDamageOnAdd;
               }
@@ -7547,22 +7869,14 @@ function isValidRunStateShape(
               laterEv['type'] === 'boss_charge_started' &&
               laterEv['bossUid'] === validatedBossState.bossUid,
           );
-          const activePhaseNum = validatedBossState.phase;
-          const activePhaseTransition =
-            activePhaseNum === 2 || activePhaseNum === 3
-              ? pinnedBossSpec?.phaseTransitions?.[activePhaseNum]
-              : undefined;
-          const hasChargeOnEnterTransition =
-            chargeStartRelIdx > 0 &&
-            activePhaseTransition?.chargeOnEnter === true &&
-            laterEvents
-              .slice(0, chargeStartRelIdx)
-              .some(
-                (midEv) =>
-                  midEv['type'] === 'boss_phase_changed' &&
-                  midEv['bossUid'] === validatedBossState.bossUid &&
-                  midEv['toPhase'] === activePhaseNum,
-              );
+          const hasChargeOnEnterTransition = hasValidChargeOnEnterTransitionForSave(
+            ev,
+            laterEvents,
+            chargeStartRelIdx,
+            validatedBossState.bossUid,
+            validatedBossState.phase,
+            pinnedBossSpec,
+          );
           if (
             chargeStartRelIdx < 0 ||
             (activePhaseChargeSpec?.chargeCadenceTurns !== 1 && !hasChargeOnEnterTransition)

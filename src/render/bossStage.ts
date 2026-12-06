@@ -215,11 +215,13 @@ export function formatInterruptInstruction(
     shield_break: '击破护盾', counter_element: `${safeElementLabel(getCounterElement(currentElement), '水')}行命中`,
     min_weakness: `施弱至≥${weak}`, charge_lock: '施加封能', clear_adds: '清除护卫',
   };
+  const hasOwnLabel = (k: unknown): k is BossInterruptKind =>
+    typeof k === 'string' && Object.prototype.hasOwnProperty.call(labels, k);
   let hasNonAddInterrupt = false;
   if (hasLivingAdds === false) {
     for (let i = 0; i < safeKinds.length; i += 1) {
       const k = safeKinds[i];
-      if (k !== undefined && k !== 'clear_adds' && labels[k] !== undefined) {
+      if (k !== 'clear_adds' && hasOwnLabel(k)) {
         hasNonAddInterrupt = true;
         break;
       }
@@ -229,7 +231,7 @@ export function formatInterruptInstruction(
   for (let i = 0; i < safeKinds.length; i += 1) {
     const k = safeKinds[i];
     if (k === 'clear_adds' && hasLivingAdds === false && hasNonAddInterrupt) continue;
-    const t = k !== undefined ? labels[k] : undefined;
+    const t = hasOwnLabel(k) ? labels[k] : undefined;
     if (t !== undefined && !clauses.includes(t)) clauses.push(t);
   }
   return clauses.length === 0 ? '打断：按机制反制' : clauses.length === 1 ? `打断：${clauses[0]}` : `任一打断：${clauses.join(' 或 ')}`;

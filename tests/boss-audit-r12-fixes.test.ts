@@ -3,12 +3,14 @@ import { CONTENT_PACK } from '../src/data/content-pack';
 import {
   BossStageDirector,
   drawBossHudBar,
+  formatInterruptInstruction,
   type BossStageHudView,
 } from '../src/render/bossStage';
 import {
   RUN_STORAGE_KEY,
   SAVE_SCHEMA_VERSION,
   loadRunSave,
+  saveRunState,
   type StorageLike,
 } from '../src/save/storage';
 import { buildEnemyIntents, computePactFactors } from '../src/sim/battle/combat';
@@ -385,7 +387,7 @@ describe('R12 Adversarial 5-Class Audit Fixes (Findings #1-#5, liveAdapter EOT, 
           {
             type: 'boss_charge_interrupted',
             bossUid: kilnBoss.uid,
-            ultimateId: 'kiln_meltdown',
+            ultimateId: 'kiln_inferno',
             reason,
             selfDamage: 4,
             weaknessApplied: 0,
@@ -1137,5 +1139,427 @@ describe('R12 Adversarial 5-Class Audit Fixes (Findings #1-#5, liveAdapter EOT, 
       expect(res.events).toEqual([]);
       expect(res.selfDamage).toBe(0);
     }
+  });
+
+  it('R12b #1 [P1] & #2 [P2]: allows legitimate capped weakness===5 min_weakness interrupts via non-attack skills (uni_moss_dew) while rejecting forged basic_strike at weakness===5', () => {
+    // #1 Exact live repro from R12b verifier (seed=101, F3 f3_fume, moss/bronze/mire casting uni_moss_dew at weakness===5)
+    let st = enterBoss(101, 3, 'corrode_fume', ['corrode_moss', 'corrode_bronze', 'corrode_mire']);
+    const findDewIdx = (s: RunState): number => {
+      const m = s.party.members[s.party.activeIndex]!;
+      const idx = m.skillIds.indexOf('uni_moss_dew');
+      if (idx < 0) throw new Error(`Active ${m.speciesId} missing uni_moss_dew`);
+      return idx;
+    };
+    let sawCappedDewInterrupt = false;
+    let cappedSaveState: RunState | null = null;
+    for (let turn = 1; turn <= 10 && st.phase === 'battle' && st.battle !== null; turn += 1) {
+      if (turn % 2 === 1) {
+        const beforeWeak = st.battle.enemies[0]?.weakness ?? 0;
+        st = step(st, { type: 'use_skill', skillIndex: findDewIdx(st), targetIndex: 0 }, CONTENT_PACK);
+        const hasMinWeakInt = st.lastEvents.some(
+          (e) => e.type === 'boss_charge_interrupted' && e.reason === 'min_weakness',
+        );
+        const hasWeakApplied = st.lastEvents.some(
+          (e) => e.type === 'weakness_applied' && e.targetUid === st.battle?.bossState?.bossUid,
+        );
+        const mem = new MemoryStorage();
+        expect(saveRunState(st, mem).ok, `legitimate save on turn ${String(turn)}`).toBe(true);
+        expect(loadRunSave(mem).status, `legitimate load on turn ${String(turn)}`).toBe('ok');
+        if (beforeWeak >= 5 && hasMinWeakInt && !hasWeakApplied) {
+          sawCappedDewInterrupt = true;
+        }
+        if ((st.battle?.enemies[0]?.weakness ?? 0) >= 5 && st.party.activeIndex === 0 && cappedSaveState === null) {
+          cappedSaveState = st;
+        }
+      } else {
+        const nextIdx = st.party.activeIndex === 0 ? 1 : 0;
+        st = step(st, { type: 'switch_active', memberIndex: nextIdx }, CONTENT_PACK);
+        const mem = new MemoryStorage();
+        expect(saveRunState(st, mem).ok, `legitimate switch save on turn ${String(turn)}`).toBe(true);
+        if ((st.battle?.enemies[0]?.weakness ?? 0) >= 5 && st.party.activeIndex === 0 && cappedSaveState === null) {
+          cappedSaveState = st;
+        }
+      }
+    }
+    expect(sawCappedDewInterrupt, 'must observe live capped weakness===5 uni_moss_dew interrupt').toBe(true);
+    expect(cappedSaveState).not.toBeNull();
+
+    // #2 Forged min_weakness at weakness===5 via unrelated basic_strike MUST be rejected even when party owns uni_moss_dew!
+    //    First verify a valid schema-matched weakness attack (corrode_bloom) at weakness===5 loads 'ok',
+    //    then swap ONLY skillId -> 'basic_strike' to prove our causal rule rejects it.
+    const capBoss = cappedSaveState!.battle!.enemies[0]!;
+    const capActive = cappedSaveState!.party.members[cappedSaveState!.party.activeIndex]!;
+    const baseCapInt = withConsistentBattleMeta({
+      ...cappedSaveState!,
+      stats: { ...cappedSaveState!.stats, damageDealt: Math.max(cappedSaveState!.stats.damageDealt, 10) },
+      battle: {
+        ...cappedSaveState!.battle!,
+        enemies: cappedSaveState!.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, hp: Math.max(1, e.hp - 4) } : e,
+        ),
+        bossState: { ...cappedSaveState!.battle!.bossState!, charge: null, turnsSinceCharge: 1 },
+      },
+    });
+    const validWeakAttackAtCap = withConsistentBattleMeta({
+      ...baseCapInt,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: capActive.uid,
+          targetUid: capBoss.uid,
+          skillId: 'corrode_bloom',
+          damage: 1,
+          blockedByShield: 0,
+          relation: 'neutral',
+          isCrit: false,
+        },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: capBoss.uid,
+          ultimateId: 'fume_blight',
+          reason: 'min_weakness',
+          selfDamage: 4,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: cappedSaveState!.battle!.bossState!.phase,
+        },
+      ],
+    });
+    const memCapOk = new MemoryStorage();
+    writeHashValidSave(memCapOk, validWeakAttackAtCap);
+    expect(loadRunSave(memCapOk).status, 'R12b #2 valid weakness skill at weakness===5').toBe('ok');
+
+    const forgedBasicStrikeInt = withConsistentBattleMeta({
+      ...baseCapInt,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: capActive.uid,
+          targetUid: capBoss.uid,
+          skillId: 'basic_strike',
+          damage: 1,
+          blockedByShield: 0,
+          relation: 'neutral',
+          isCrit: false,
+        },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: capBoss.uid,
+          ultimateId: 'fume_blight',
+          reason: 'min_weakness',
+          selfDamage: 4,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: cappedSaveState!.battle!.bossState!.phase,
+        },
+      ],
+    });
+    const memForged = new MemoryStorage();
+    writeHashValidSave(memForged, forgedBasicStrikeInt);
+    expect(loadRunSave(memForged).status, 'R12b #2 forged basic_strike at weakness===5').toBe('corrupted');
+  });
+
+  it('R12b #3 [P2] & #4 [P2]: rejects forged chargeOnEnter transitions (bad phase/fromPhase/missing shift) and clear_adds with damage===0 or non-lethal ember_recoil', () => {
+    // Reach genuine f5_abyss_fume P3 chargeOnEnter state
+    let live = enterBoss(20001, 5, 'corrode_fume', ['echo_tide', 'echo_chime', 'corrode_mercury']);
+    let p3Enter: RunState | null = null;
+    for (let g = 0; g < 24 && live.phase === 'battle' && live.battle !== null; g += 1) {
+      const bs = live.battle.bossState;
+      if (
+        bs?.phase === 3 &&
+        bs.charge !== null &&
+        live.lastEvents.some((e) => e.type === 'boss_phase_changed' && e.toPhase === 3) &&
+        live.lastEvents.some((e) => e.type === 'boss_charge_started')
+      ) {
+        p3Enter = live;
+        break;
+      }
+      const bossEl = live.battle.enemies[0]?.element;
+      const wantIdx = bossEl === 'fire' ? 0 : bossEl === 'water' ? 1 : 2;
+      if (live.party.activeIndex !== wantIdx && live.party.members[wantIdx]!.hp > 0) {
+        live = step(live, { type: 'switch_active', memberIndex: wantIdx }, CONTENT_PACK);
+      } else {
+        const active = live.party.members[live.party.activeIndex]!;
+        let bestIdx = 0;
+        let bestPower = -1;
+        for (let i = 0; i < active.skillIds.length; i += 1) {
+          const sid = active.skillIds[i]!;
+          if ((live.battle.skillCooldowns[`${active.uid}:${sid}`] ?? 0) > 0) continue;
+          const sk = SKILL_BY_ID.get(sid);
+          const ok =
+            sk !== undefined &&
+            sk.trigger === 'active' &&
+            (sk.cost.type === 'none' ||
+              sk.cost.type === 'cooldown' ||
+              (sk.cost.type === 'charge' && active.charge >= sk.cost.amount) ||
+              (sk.cost.type === 'hp_pct' && active.hp > 1));
+          if (ok && sk.power > bestPower) {
+            bestPower = sk.power;
+            bestIdx = i;
+          }
+        }
+        live = step(live, { type: 'use_skill', skillIndex: bestIdx, targetIndex: 0 }, CONTENT_PACK);
+      }
+    }
+    expect(p3Enter).not.toBeNull();
+    const p3Boss = p3Enter!.battle!.enemies[0]!;
+    const baseP3 = withConsistentBattleMeta({
+      ...p3Enter!,
+      battle: {
+        ...p3Enter!.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [p3Boss.uid],
+        bossState: {
+          ...p3Enter!.battle!.bossState!,
+          turnsSinceCharge: 0,
+          charge: { ...p3Enter!.battle!.bossState!.charge!, remainingTurns: 2 },
+        },
+      },
+    });
+
+    const realPhaseEv = p3Enter!.lastEvents.find(
+      (e) => e.type === 'boss_phase_changed' && e.toPhase === 3,
+    )!;
+    const realShiftEv = p3Enter!.lastEvents.find(
+      (e) => e.type === 'boss_element_shifted' && e.phase === 3,
+    )!;
+    const realChargeStartEv = p3Enter!.lastEvents.find((e) => e.type === 'boss_charge_started')!;
+    expect(realPhaseEv).toBeDefined();
+    expect(realShiftEv).toBeDefined();
+    expect(realChargeStartEv).toBeDefined();
+
+    // Valid baseline for #3 (phase:2 interrupt -> boss_phase_changed(2->3) -> boss_element_shifted(water->wood, 3) -> boss_charge_started) MUST load 'ok'
+    const validP3Trans = withConsistentBattleMeta({
+      ...baseP3,
+      battle: {
+        ...baseP3.battle!,
+        turn: Math.max(baseP3.battle!.turn, 4),
+      },
+      lastEvents: [
+        { type: 'shield_broken', targetUid: p3Boss.uid },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: p3Boss.uid,
+          ultimateId: 'abyss_fume_cataclysm',
+          reason: 'shield_break',
+          selfDamage: 8,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: 2,
+        },
+        realPhaseEv,
+        realShiftEv,
+        realChargeStartEv,
+      ],
+    });
+    const m3ok = new MemoryStorage();
+    writeHashValidSave(m3ok, validP3Trans);
+    expect(loadRunSave(m3ok).status, 'R12b #3 valid baseline transition').toBe('ok');
+
+    // #3A Temporally impossible: phase: 3 interrupt BEFORE boss_phase_changed(2->3)
+    const badPhaseOrder = withConsistentBattleMeta({
+      ...validP3Trans,
+      lastEvents: [
+        { type: 'shield_broken', targetUid: p3Boss.uid },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: p3Boss.uid,
+          ultimateId: 'abyss_fume_cataclysm',
+          reason: 'shield_break',
+          selfDamage: 4,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: 3,
+        },
+        realPhaseEv,
+        realShiftEv,
+        realChargeStartEv,
+      ],
+    });
+    const m3a = new MemoryStorage();
+    writeHashValidSave(m3a, badPhaseOrder);
+    expect(loadRunSave(m3a).status, 'R12b #3A phase:3 interrupt before 2->3 transition').toBe('corrupted');
+
+    // #3B Missing boss_element_shifted(water->wood, phase:3) between boss_phase_changed(2->3) and boss_charge_started
+    const missingShift = withConsistentBattleMeta({
+      ...validP3Trans,
+      lastEvents: [
+        { type: 'shield_broken', targetUid: p3Boss.uid },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: p3Boss.uid,
+          ultimateId: 'abyss_fume_cataclysm',
+          reason: 'shield_break',
+          selfDamage: 8,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: 2,
+        },
+        realPhaseEv,
+        realChargeStartEv,
+      ],
+    });
+    const m3b = new MemoryStorage();
+    writeHashValidSave(m3b, missingShift);
+    expect(loadRunSave(m3b).status, 'R12b #3B missing boss_element_shifted on chargeOnEnter').toBe('corrupted');
+
+    // #3C Invalid fromPhase: 1 -> toPhase: 3 skip on chargeOnEnter
+    const badFromPhase = withConsistentBattleMeta({
+      ...validP3Trans,
+      lastEvents: [
+        { type: 'shield_broken', targetUid: p3Boss.uid },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: p3Boss.uid,
+          ultimateId: 'abyss_fume_cataclysm',
+          reason: 'shield_break',
+          selfDamage: 8,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: 2,
+        },
+        { ...realPhaseEv, fromPhase: 1 } as typeof realPhaseEv,
+        realShiftEv,
+        realChargeStartEv,
+      ],
+    });
+    const m3c = new MemoryStorage();
+    writeHashValidSave(m3c, badFromPhase);
+    expect(loadRunSave(m3c).status, 'R12b #3C fromPhase:1 -> toPhase:3 skip').toBe('corrupted');
+
+    // #4 Valid baseline clear_adds with damage > 0 MUST load 'ok', while damage === 0 & ember_recoil MUST be 'corrupted'
+    let fume = enterBoss(101, 5, 'corrode_fume', ['echo_eave', 'corrode_moss', 'ember_candle']);
+    fume = step(fume, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    fume = step(fume, { type: 'switch_active', memberIndex: 0 }, CONTENT_PACK);
+    const fBoss = fume.battle!.enemies[0]!;
+    const fAdd = fume.battle!.enemies[1]!;
+    const fActor = fume.party.members[0]!;
+
+    const baseClear = withConsistentBattleMeta({
+      ...fume,
+      stats: { ...fume.stats, damageDealt: fAdd.maxHp + 10 },
+      battle: {
+        ...fume.battle!,
+        enemies: fume.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, hp: Math.max(1, e.hp - 4) } : { ...e, hp: 0, shield: 0 },
+        ),
+        bossState: { ...fume.battle!.bossState!, charge: null, turnsSinceCharge: 1 },
+      },
+    });
+    const validDmgClear = withConsistentBattleMeta({
+      ...baseClear,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: fActor.uid,
+          targetUid: fAdd.uid,
+          skillId: 'basic_strike',
+          damage: fAdd.maxHp,
+          blockedByShield: 0,
+          relation: 'neutral',
+          isCrit: false,
+        },
+        { type: 'unit_fainted', uid: fAdd.uid, side: 'enemy' },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: fBoss.uid,
+          ultimateId: 'abyss_fume_cataclysm',
+          reason: 'clear_adds',
+          selfDamage: 4,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: 1,
+        },
+      ],
+    });
+    const m4ok = new MemoryStorage();
+    writeHashValidSave(m4ok, validDmgClear);
+    expect(loadRunSave(m4ok).status, 'R12b #4 valid lethal clear_adds baseline').toBe('ok');
+
+    // #4A clear_adds with damage: 0 blocked attack_resolved
+    const zeroDmgClear = withConsistentBattleMeta({
+      ...baseClear,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: fActor.uid,
+          targetUid: fAdd.uid,
+          skillId: 'basic_strike',
+          damage: 0,
+          blockedByShield: 5,
+          relation: 'neutral',
+          isCrit: false,
+        },
+        { type: 'unit_fainted', uid: fAdd.uid, side: 'enemy' },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: fBoss.uid,
+          ultimateId: 'abyss_fume_cataclysm',
+          reason: 'clear_adds',
+          selfDamage: 4,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: 1,
+        },
+      ],
+    });
+    const m4a = new MemoryStorage();
+    writeHashValidSave(m4a, zeroDmgClear);
+    expect(loadRunSave(m4a).status, 'R12b #4A clear_adds with damage===0 attack').toBe('corrupted');
+
+    // #4B clear_adds with non-lethal status_damage { statusId: 'ember_recoil' }
+    const recoilClear = withConsistentBattleMeta({
+      ...baseClear,
+      lastEvents: [
+        {
+          type: 'status_damage',
+          targetUid: fAdd.uid,
+          statusId: 'ember_recoil',
+          damage: 3,
+          blockedByShield: 0,
+          remainingHp: 1,
+          stacks: 1,
+        },
+        { type: 'unit_fainted', uid: fAdd.uid, side: 'enemy' },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: fBoss.uid,
+          ultimateId: 'abyss_fume_cataclysm',
+          reason: 'clear_adds',
+          selfDamage: 4,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: 1,
+        },
+      ],
+    });
+    const m4b = new MemoryStorage();
+    writeHashValidSave(m4b, recoilClear);
+    expect(loadRunSave(m4b).status, 'R12b #4B clear_adds with non-lethal ember_recoil').toBe('corrupted');
+  });
+
+  it('R12b #5 [P2] & #6 [P2]: formatInterruptInstruction guards prototype keys (constructor/toString/__proto__) and BOSSES.md documents enraged === false', () => {
+    const out = formatInterruptInstruction(
+      ['constructor', 'toString', '__proto__', 'valueOf'] as unknown as Parameters<
+        typeof formatInterruptInstruction
+      >[0],
+      'fire',
+    );
+    expect(out).not.toContain('function ');
+    expect(out).not.toContain('[native code]');
+    expect(out).toBe('打断：按机制反制');
+
+    // With hasLivingAdds = false and only prototype keys + clear_adds, clear_adds must still be preserved (not hidden by proto key)
+    const outAdds = formatInterruptInstruction(
+      ['constructor', 'clear_adds'] as unknown as Parameters<typeof formatInterruptInstruction>[0],
+      'fire',
+      2,
+      false,
+    );
+    expect(outAdds).toBe('打断：清除护卫');
+
+    const doc = fs.readFileSync(path.resolve(process.cwd(), 'docs/BOSSES.md'), 'utf8');
+    expect(doc).toContain('enraged === false');
+    expect(doc).not.toContain('enraged !== true');
   });
 });
