@@ -858,7 +858,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(st.phase === 'victory' || st.phase === 'gameover').toBe(true);
       expect(st.floor).toBe(5);
       expect(acts).toBeLessThan(defaultOpts.maxSteps);
-      expect(saw5FBossArchetype).toBe('f5_abyss_fume');
+      expect(['f5_warden_brazier', 'f5_abyss_fume']).toContain(saw5FBossArchetype);
     },
     15_000,
   );

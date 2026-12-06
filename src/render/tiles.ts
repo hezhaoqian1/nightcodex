@@ -5120,11 +5120,14 @@ function clampCorrodeTickArm(
 
 /**
  * Traces the four outer corner L-ticks/L-brackets of a single 4F corrode-tide `explored`, `calm`,
- * or `warning` tile onto `ctx`'s active path. When `edgeMask === 0` (or
- * `tileSize < DOORWAY_THRESHOLD_MIN_TILE_SIZE`), emits exact bit-identical `inset`/`tick` outer
- * corner arms; when `edgeMask !== 0`, clamps each corner's horizontal and vertical arms independently
- * so square-capped strokes stay strictly outside room seal bounds (`0.40 * tileSize`) across all 15
- * non-zero doorway bitmasks (`1..15`).
+ * or `warning` tile onto `ctx`'s active path. When `edgeMask === 0` at `tileSize >= 16` with
+ * standard in-bounds metrics (`inset >= halfLw`, clearance `>= 0.41 * tileSize`), emits exact
+ * bit-identical `inset`/`tick` outer corner arms; on `tileSize < DOORWAY_THRESHOLD_MIN_TILE_SIZE`
+ * or adversarial insets/widths/ticks, clamps `effInset = Math.max(inset, halfLw)` and arms via
+ * `clampCorrodeTickArm` so square-capped strokes stay strictly inside `[tx, tx + tileSize]` x
+ * `[ty, ty + tileSize]` and outside room seal bounds (`>= 0.41 * tileSize > 0.40 * tileSize`).
+ * When `edgeMask !== 0` (`tileSize >= 16`), clamps both `effInset`/`effSillInset` and each
+ * corner's horizontal and vertical arms independently across all 15 non-zero doorway bitmasks.
  */
 export function traceCorrodeTideCornerTicks(
   ctx: CanvasRenderingContext2D,
@@ -5156,31 +5159,40 @@ export function traceCorrodeTideCornerTicks(
   }
   const maskedEdges = edgeMask & 0x0f;
   const activeMask = tileSize >= DOORWAY_THRESHOLD_MIN_TILE_SIZE ? maskedEdges : 0;
+  const effInset = inset >= halfLw ? inset : halfLw;
   if (activeMask === 0) {
-    const x0 = tx + inset;
-    const y0 = ty + inset;
-    const x1 = tx + tileSize - inset;
-    const y1 = ty + tileSize - inset;
+    const x0 = tx + effInset;
+    const y0 = ty + effInset;
+    const x1 = tx + tileSize - effInset;
+    const y1 = ty + tileSize - effInset;
     if (x1 > x0 && y1 > y0) {
-      ctx.moveTo(x0, y0 + tick);
-      ctx.lineTo(x0, y0);
-      ctx.lineTo(x0 + tick, y0);
-      ctx.moveTo(x1 - tick, y0);
-      ctx.lineTo(x1, y0);
-      ctx.lineTo(x1, y0 + tick);
-      ctx.moveTo(x0, y1 - tick);
-      ctx.lineTo(x0, y1);
-      ctx.lineTo(x0 + tick, y1);
-      ctx.moveTo(x1 - tick, y1);
-      ctx.lineTo(x1, y1);
-      ctx.lineTo(x1, y1 - tick);
+      const span = x1 - x0;
+      const maxSpanTick = tick <= span ? tick : span;
+      const dist = tileSize * 0.5 - effInset;
+      const clearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
+      const arm = clampCorrodeTickArm(maxSpanTick, dist, dist, halfLw, clearRadius);
+      if (arm > 0) {
+        ctx.moveTo(x0, y0 + arm);
+        ctx.lineTo(x0, y0);
+        ctx.lineTo(x0 + arm, y0);
+        ctx.moveTo(x1 - arm, y0);
+        ctx.lineTo(x1, y0);
+        ctx.lineTo(x1, y0 + arm);
+        ctx.moveTo(x0, y1 - arm);
+        ctx.lineTo(x0, y1);
+        ctx.lineTo(x0 + arm, y1);
+        ctx.moveTo(x1 - arm, y1);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(x1, y1 - arm);
+      }
     }
     return;
   }
-  const insetW = (activeMask & DOORWAY_EDGE_WEST) !== 0 ? sillInset : inset;
-  const insetN = (activeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillInset : inset;
-  const insetE = (activeMask & DOORWAY_EDGE_EAST) !== 0 ? sillInset : inset;
-  const insetS = (activeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillInset : inset;
+  const effSillInset = sillInset >= halfLw ? sillInset : halfLw;
+  const insetW = (activeMask & DOORWAY_EDGE_WEST) !== 0 ? effSillInset : effInset;
+  const insetN = (activeMask & DOORWAY_EDGE_NORTH) !== 0 ? effSillInset : effInset;
+  const insetE = (activeMask & DOORWAY_EDGE_EAST) !== 0 ? effSillInset : effInset;
+  const insetS = (activeMask & DOORWAY_EDGE_SOUTH) !== 0 ? effSillInset : effInset;
   const x0 = tx + insetW;
   const y0 = ty + insetN;
   const x1 = tx + tileSize - insetE;
@@ -5903,7 +5915,10 @@ function drawCorrodeTideOverlayInternal(
       if (span > 2) {
         const ripplePulse = 0.5 + 0.5 * Math.sin(safeT * 3.8);
         const rippleLw = Math.max(1.0, 1.25 * scale);
-        const rippleSillPad = rimSillInset + surgeRimLw * 0.5 + rippleLw * 0.5;
+        const rippleHalfLw = rippleLw * 0.5;
+        const rippleClearRadius = tileSize * CORRODE_TICK_SEAL_CLEAR_RADIUS_FACTOR;
+        const rippleHalfTile = tileSize * 0.5;
+        const rippleSillPad = rimSillInset + surgeRimLw * 0.5 + rippleHalfLw;
         ctx.save();
         try {
           ctx.globalAlpha = baseAlpha * (0.4 + 0.16 * ripplePulse);
@@ -5938,6 +5953,10 @@ function drawCorrodeTideOverlayInternal(
                 ? ty + tileSize
                 : ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? rippleSillPad : pad);
             const tilePhase = cell.x * 0.9 + cell.y * 1.3;
+            const hasRoomSeal =
+              typeof cell.marker === 'string' && hasKnownRoomMarkerStyle(cell.marker);
+            const cx = tx + rippleHalfTile;
+            const cy = ty + rippleHalfTile;
 
             for (let r = 0; r < 3; r += 1) {
               const rowFrac = r === 0 ? 0.28 : r === 1 ? 0.52 : 0.74;
@@ -5957,17 +5976,56 @@ function drawCorrodeTideOverlayInternal(
               const x0 = innerLeft + norm * cellSpan;
               const x1 = x0 + barLen;
               if (x1 <= innerRight) {
-                ctx.moveTo(x0, ry);
-                ctx.lineTo(x1, ry);
+                if (hasRoomSeal) {
+                  traceCorrodeSurgeHorizEdge(
+                    ctx,
+                    x0,
+                    x1,
+                    ry,
+                    cx,
+                    cy,
+                    rippleHalfLw,
+                    rippleClearRadius,
+                  );
+                } else {
+                  ctx.moveTo(x0, ry);
+                  ctx.lineTo(x1, ry);
+                }
               } else {
                 if (innerRight - x0 > 0.5) {
-                  ctx.moveTo(x0, ry);
-                  ctx.lineTo(innerRight, ry);
+                  if (hasRoomSeal) {
+                    traceCorrodeSurgeHorizEdge(
+                      ctx,
+                      x0,
+                      innerRight,
+                      ry,
+                      cx,
+                      cy,
+                      rippleHalfLw,
+                      rippleClearRadius,
+                    );
+                  } else {
+                    ctx.moveTo(x0, ry);
+                    ctx.lineTo(innerRight, ry);
+                  }
                 }
                 const wrapEnd = Math.min(innerRight, innerLeft + (x1 - innerRight));
                 if (wrapEnd - innerLeft > 0.5) {
-                  ctx.moveTo(innerLeft, ry);
-                  ctx.lineTo(wrapEnd, ry);
+                  if (hasRoomSeal) {
+                    traceCorrodeSurgeHorizEdge(
+                      ctx,
+                      innerLeft,
+                      wrapEnd,
+                      ry,
+                      cx,
+                      cy,
+                      rippleHalfLw,
+                      rippleClearRadius,
+                    );
+                  } else {
+                    ctx.moveTo(innerLeft, ry);
+                    ctx.lineTo(wrapEnd, ry);
+                  }
                 }
               }
             }

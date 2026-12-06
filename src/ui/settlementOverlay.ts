@@ -9,7 +9,12 @@
 
 import { SPRITE_SIZES } from '../render/coords';
 import { drawCreature } from '../render/creatures';
-import { CLAN_LABELS, ELEMENT_LABELS } from '../render/palette';
+import {
+  CLAN_LABELS,
+  ELEMENT_LABELS,
+  type ClanId,
+  type ElementId,
+} from '../render/palette';
 import type { CodexView, SettlementView } from './viewModel';
 
 export interface SettlementOverlayHandlers {
@@ -43,6 +48,28 @@ const UNLOCK_BANNER_POST_FLIP_DELAY_MS = 180;
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
+
+function resolveSafeClanId(clan: unknown): ClanId | null {
+  return typeof clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_LABELS, clan)
+    ? (clan as ClanId)
+    : null;
+}
+
+function resolveSafeElementId(element: unknown): ElementId | null {
+  return typeof element === 'string' && Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, element)
+    ? (element as ElementId)
+    : null;
+}
+
+function getSafeClanShort(clan: unknown): string {
+  const safe = resolveSafeClanId(clan);
+  return safe !== null ? CLAN_LABELS[safe].short : '未';
+}
+
+function getSafeElementLabel(element: unknown): string {
+  const safe = resolveSafeElementId(element);
+  return safe !== null ? ELEMENT_LABELS[safe] : '未知';
+}
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -534,10 +561,19 @@ export function mountSettlementOverlay(
       ? String(safeBonusPct)
       : safeBonusPct.toFixed(1).replace(/\.0$/, '');
     const deathCause = settlement.deathCauseName?.trim() ?? '';
-    const richBeasts = (settlement.newlyBoundBeasts ?? []).filter(
-      (beast) => beast.name.trim().length > 0,
+    const richBeasts = (
+      Array.isArray(settlement.newlyBoundBeasts) ? settlement.newlyBoundBeasts : []
+    ).filter(
+      (beast) =>
+        beast != null &&
+        typeof beast === 'object' &&
+        typeof beast.name === 'string' &&
+        beast.name.trim().length > 0,
     );
-    const fallbackNames = settlement.newlyBoundSpecies
+    const fallbackNames = (
+      Array.isArray(settlement.newlyBoundSpecies) ? settlement.newlyBoundSpecies : []
+    )
+      .filter((name): name is string => typeof name === 'string')
       .map((name) => name.trim())
       .filter((name) => name.length > 0);
     const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? '';
@@ -707,18 +743,22 @@ export function mountSettlementOverlay(
         displayedCardCount = shownBeasts.length;
         for (let idx = 0; idx < shownBeasts.length; idx += 1) {
           const beast = shownBeasts[idx]!;
-          const trimmedName = beast.name.trim();
+          const trimmedName = typeof beast.name === 'string' ? beast.name.trim() : '';
+          const safeClan = resolveSafeClanId(beast.clan);
+          const safeElement = resolveSafeElementId(beast.element);
+          const clanShort = getSafeClanShort(safeClan);
+          const elementLabel = getSafeElementLabel(safeElement);
           const chip = createEl('div', 'nc-settlement-beast-chip');
           safeSetAttr(chip, 'data-species-id', beast.speciesId);
           safeSetAttr(chip, 'data-reveal-index', String(idx));
           safeSetAttr(
             chip,
             'aria-label',
-            `${trimmedName} · ${CLAN_LABELS[beast.clan].short} · ${ELEMENT_LABELS[beast.element]}行`,
+            `${trimmedName} · ${clanShort} · ${elementLabel}行`,
           );
 
           const sprite = createEl('canvas', 'nc-canvas-icon');
-          drawMiniSprite(sprite, beast.speciesId, beast.clan, beast.element);
+          drawMiniSprite(sprite, beast.speciesId, safeClan ?? 'corrode', safeElement ?? 'metal');
           boundCanvases.push(sprite);
           const info = createEl('div', 'nc-settlement-beast-info');
           info.appendChild(createEl('span', 'nc-settlement-beast-name', trimmedName));
@@ -726,7 +766,7 @@ export function mountSettlementOverlay(
             createEl(
               'span',
               'nc-settlement-beast-meta',
-              `${CLAN_LABELS[beast.clan].short} · ${ELEMENT_LABELS[beast.element]}行`,
+              `${clanShort} · ${elementLabel}行`,
             ),
           );
           chip.appendChild(sprite);

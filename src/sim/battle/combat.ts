@@ -3852,7 +3852,7 @@ export function handleUseSkill(
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  if (state.phase !== 'battle' || state.battle === null) {
+  if (state.phase !== 'battle' || state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
@@ -3952,7 +3952,7 @@ export function handleAttemptPact(
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  if (state.phase !== 'battle' || state.battle === null) {
+  if (state.phase !== 'battle' || state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
@@ -4034,7 +4034,7 @@ export function handleBattleSwitch(
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  if (state.battle === null) {
+  if (state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
     const fromIndex = state.party.activeIndex;
     const switchedParty: PartyState = {
       ...state.party,
