@@ -827,7 +827,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       minPowerScaleBp: 6100,
       leadSpeciesIds: ['corrode_fume'],
       maxPhases: 3,
-      phaseThresholdsBp: [6500, 3000],
+      phaseThresholdsBp: [6500, 3500],
       maxSummonsByPhase: { 1: 0, 2: 1, 3: 1 },
       summonSpeciesId: 'corrode_moss',
       summonScaleBp: 4800,
@@ -836,14 +836,14 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
         2: {
           shieldGain: 28,
           spdDelta: 2,
-          defDelta: 12,
+          defDelta: 10,
           fallbackAllShield: 10,
           phaseSkillIds: ['corrode_spout', 'seal_frost_mark', 'corrode_miasma'],
         },
         3: {
-          shieldGain: 28,
+          shieldGain: 24,
           spdDelta: 2,
-          defDelta: 8,
+          defDelta: 6,
           phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
         },
       },
@@ -852,13 +852,13 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           ultimateId: 'abyss_fume_cataclysm',
           element: 'fire',
           targetRow: 'back',
-          basePower: 260,
+          basePower: 340,
           pierceShield: false,
           chargeTurns: 2,
           chargeShieldGain: 48,
-          chargeCadenceTurns: 3,
-          interruptKinds: ['clear_adds', 'counter_element', 'charge_lock'],
-          backlashDamageBp: 1000,
+          chargeCadenceTurns: 2,
+          interruptKinds: ['clear_adds', 'counter_element'],
+          backlashDamageBp: 800,
           backlashWeakness: 2,
           backlashVulnerable: 2,
           applyCorrode: 2,
@@ -871,10 +871,10 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           basePower: 480,
           pierceShield: false,
           chargeTurns: 2,
-          chargeShieldGain: 80,
-          chargeCadenceTurns: 2,
-          interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
-          backlashDamageBp: 1200,
+          chargeShieldGain: 92,
+          chargeCadenceTurns: 1,
+          interruptKinds: ['counter_element', 'shield_break'],
+          backlashDamageBp: 1400,
           backlashWeakness: 2,
           backlashVulnerable: 2,
           applyCorrode: 2,
@@ -887,10 +887,10 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           basePower: 440,
           pierceShield: true,
           chargeTurns: 2,
-          chargeShieldGain: 80,
+          chargeShieldGain: 44,
           chargeCadenceTurns: 2,
           interruptKinds: ['counter_element', 'shield_break'],
-          backlashDamageBp: 1400,
+          backlashDamageBp: 600,
           backlashWeakness: 2,
           backlashVulnerable: 2,
           applyCorrode: 3,
@@ -7213,10 +7213,25 @@ function isValidRunStateShape(
                 (prevEv['type'] === 'unit_fainted' &&
                   prevEv['side'] === 'enemy' &&
                   typeof prevEv['uid'] === 'string' &&
-                  prevEv['uid'] !== validatedBossState.bossUid) ||
+                  prevEv['uid'] !== validatedBossState.bossUid &&
+                  validatedBattleEnemies.some(
+                    (enemy) => enemy.uid === prevEv['uid'] && enemy.hp === 0,
+                  )) ||
                 (prevEv['type'] === 'pact_resolved' &&
                   prevEv['succeeded'] === true &&
-                  validatedBossState.bossPacted !== true),
+                  validatedBossState.bossPacted !== true &&
+                  (stats['pactsSucceeded'] as number) >= 1 &&
+                  (stats['pactsAttempted'] as number) >= 1 &&
+                  isPlainRecord(battle) &&
+                  (battle['pactAttempts'] as number) >= 1 &&
+                  typeof prevEv['speciesId'] === 'string' &&
+                  validatedBattleEnemies.some(
+                    (enemy) =>
+                      enemy.uid !== validatedBossState.bossUid &&
+                      enemy.hp === 0 &&
+                      enemy.shield === 0 &&
+                      enemy.speciesId === prevEv['speciesId'],
+                  )),
             );
           if (!hasPrecedingAddCleared) {
             return false;

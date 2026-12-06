@@ -157,7 +157,7 @@ export const BOSS_PRESENTATION_CATALOG = {
     archetypeId: 'f5_abyss_fume' as BossStageArchetypeId, floor: 5 as const, bossName: '瘴蚀兽', bossTitle: '双瘴渊主 · 瘴蚀兽',
     warningSummary: '火→水→木三阶双瘴 · 先狙后排，终阶穿盾切金打断',
     entranceSubtitleTag: '第 5 层 · 双瘴渊主', defeatTitle: '终夜伏诛 · 破晓归亭',
-    maxPhases: 3 as const, phaseThresholdsBp: [6500, 3000] as readonly number[],
+    maxPhases: 3 as const, phaseThresholdsBp: [6500, 3500] as readonly number[],
     phaseTitles: { 1: '赤瘴狙渊', 2: '浊潮返噬', 3: '终夜归瘴' } as Readonly<Record<1 | 2, string> & Partial<Record<3, string>>>,
     ultimates: { abyss_fume_cataclysm: '双瘴狙渊' } as Readonly<Record<string, string>>,
     phaseUltimates: {

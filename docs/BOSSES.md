@@ -96,22 +96,22 @@
 ## 6. 已上线首领：5F-B「双瘴渊主 · 瘴蚀兽 (`f5_abyss_fume`)」
 
 - **遭遇 ID / 主将**：`enc_f5_elite_abyss_fume` / `enc_f5_boss_abyss_fume`（`minFloor: 5`）· 主将 `corrode_fume`（火行 · 蚀族 · 初始 `惧水`，零属性篡改）+ 后排护卫 `corrode_abyss`（水行 · 蚀族）。第 3 层 `corrode_fume` 仍严格归属 `f3_fume`（2 阶段），第 4 层普通遭遇绝不挂载 `bossState`。
-- **核心机制差异化（第二尊 3 阶段终局首领 · 双阈血锁 `65% / 30%` · 火→水→木三阶双瘴轮变 · 先狙后排后转终阶穿盾）**：
-  - **一阶段（100%–65% HP ·「赤瘴狙渊」· 火行 `惧水`）**：第 1 回合末起每 3 回合开启 2 回合**后排狙击**蓄力「双瘴狙渊」（`abyss_fume_cataclysm`、`targetRow: 'back'`、`basePower: 260`、`pierceShield: false`、凝盾上限 `48`、附 `+2` 腐蚀与 `+2` 易伤）。任一打断：`清除护卫` / `水行命中` / `施加封能`，反噬 `1000 bp` 自伤 + `+2` 虚弱 + `+2` 易伤；若护卫已清零，HUD 蓄力条与战报自动隐去不可触发的「清除护卫」文案。
-  - **二阶段转折（65% HP 阈血锁 ·「浊潮返噬」· 火→水 `惧土`）**：单次爆发钳位 65% 阈血绝不跳阶；净除负面状态（含 `STATUS_ECHO` 回声，保留虚弱与同拍打断易伤）、刷新护盾至 `28`、`SPD +2`、硬化甲壳 **`DEF +12`**、实时转相 `fire → water` 并切换零冷却二阶纯水技能组 **`phaseSkillIds: ['corrode_spout', 'seal_frost_mark', 'corrode_miasma']`**（彻底杜绝跨阶残留废弃冷却键与持续回血），同时在后排召唤 **`4800 bp` 缩放的「苔蚀兽 (`corrode_moss`)」**（`2928 bp` / `25 HP`，满编 3 敌时改全体 `+10` 盾）；未结算蓄力无缝升格为二阶**全阵**水伤「冥渊覆潮」（`targetRow: 'all'`、`basePower: 480`、`pierceShield: false`、凝盾上限 **`80`**、每 2 回合蓄力、附 `+2` 腐蚀与 `+1` 虚弱，任一打断：`土行命中` / `击破护盾` / `施加封能`，反噬 `1200 bp` + `+2` 虚弱 + `+2` 易伤）。
-  - **三阶段终章（30% HP 阈血锁 ·「终夜归瘴」· 水→木 `惧金`）**：二阶爆发严格钳位 30% 阈血绝不直杀跳阶；净除负面状态（含 `STATUS_ECHO`）、刷新护盾至 **`28`**、`SPD +2`、终阶硬化 **`DEF +8`**（累计 `DEF +20` → `26`，彻底消除终阶 `DEF=58` 刮痧僵局，全部 17 种金行对策兽均可 `<= 16` 回合利落终结）、实时转相 `water → wood` 并切换三阶木行毒瘴技能组 **`phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom']`**（三阶不再召唤增援）；蓄力周期保持每 2 回合，升格为三阶**穿盾**全阵木伤「破晓毒渊」（`targetRow: 'all'`、`basePower: 440`、**`pierceShield: true`**、凝盾上限 **`80`**、附 `+3` 腐蚀与 `+2` 易伤，**终阶收口仅限 `金行命中` / `击破护盾` 破招（移除 `charge_lock` 以彻底封堵 0 遗物单刷 `echo_tide` 封能循环偷杀）**，反噬 **`1400 bp`** + `+2` 虚弱 + `+2` 易伤；实测封堵 0 遗物单刷 `echo_tide`、`corrode_abyss`、全 6 组初始三兽与全 6 组单属性/非对策双遗物队盲打偷杀 `0%`）。
-  - **三阶段结契锁、全链路演出与反篡改**：一/二阶全程锁定结契（HUD 与战术教练显式提示 `1/3 阶` / `2/3 阶` 须压入终阶），仅第三阶段解锁结契并还原 `corrode_fume` 规范火行原型；`src/render/bossStage.ts`、`src/ui/liveAdapter.ts`、`src/scenes/ExploreScene.ts` 完整覆盖三阶独立绝技名（`双瘴狙渊` / `冥渊覆潮` / `破晓毒渊`）、火→水 & 水→木转相仪式、P1→P2/P2→P3 `switchForecast` `phaseSkillIds` / `corrode_moss` 增援与蓄力升格预测、以及第 5 层终局胜利横幅 `终夜伏诛 · 破晓归亭`；`src/save/storage.ts` 同步登记三阶段白名单、双阈血/元素/技能组与全阶段 `minPowerScaleBp` / `maxHp` / `atk/def/spd` 下界、Turn-2 非推进 P3 跳阶防护与 `clear_adds` 同回合清卫/活护卫交叉校验。
+- **核心机制差异化（第二尊 3 阶段终局首领 · 双阈血锁 `65% / 35%` · 火→水→木三阶双瘴轮变 · 先狙后排后转终阶穿盾）**：
+  - **一阶段（100%–65% HP ·「赤瘴狙渊」· 火行 `惧水`）**：第 1 回合末起每 2 回合开启 2 回合**后排狙击**蓄力「双瘴狙渊」（`abyss_fume_cataclysm`、`targetRow: 'back'`、`basePower: 340`、`pierceShield: false`、凝盾上限 `48`、附 `+2` 腐蚀与 `+2` 易伤）。任一打断：`清除护卫` / `水行命中`（收口去除 `charge_lock` 以彻底封堵无水盲打与单刷逃课），反噬 `800 bp` 自伤 + `+2` 虚弱 + `+2` 易伤；若护卫已清零，HUD 蓄力条与战报自动隐去不可触发的「清除护卫」文案。
+  - **二阶段转折（65% HP 阈血锁 ·「浊潮返噬」· 火→水 `惧土`）**：单次爆发钳位 65% 阈血绝不跳阶；净除负面状态（含 `STATUS_ECHO` 回声，保留虚弱与同拍打断易伤）、刷新护盾至 `28`、`SPD +2`、硬化甲壳 **`DEF +10`**、实时转相 `fire → water` 并切换零冷却二阶纯水技能组 **`phaseSkillIds: ['corrode_spout', 'seal_frost_mark', 'corrode_miasma']`**（彻底杜绝跨阶残留废弃冷却键与持续回血），同时在后排召唤 **`4800 bp` 缩放的「苔蚀兽 (`corrode_moss`)」**（`2928 bp` / `25 HP`，满编 3 敌时改全体 `+10` 盾）；未结算蓄力无缝升格为二阶**全阵**水伤「冥渊覆潮」（`targetRow: 'all'`、`basePower: 480`、`pierceShield: false`、凝盾上限 **`92`**、每 1 回合连压蓄力、附 `+2` 腐蚀与 `+1` 虚弱，任一打断：`土行命中` / `击破护盾`，反噬 `1400 bp` + `+2` 虚弱 + `+2` 易伤）。
+  - **三阶段终章（35% HP 阈血锁 ·「终夜归瘴」· 水→木 `惧金`）**：二阶爆发严格钳位 35% 阈血绝不直杀跳阶；净除负面状态（含 `STATUS_ECHO`）、刷新护盾至 **`24`**、`SPD +2`、终阶硬化 **`DEF +6`**（累计 `DEF +16` → `22`，彻底消除终阶 `DEF=58` 刮痧僵局，全部 17 种金行对策兽均可 `<= 14` 回合利落终结）、实时转相 `water → wood` 并切换三阶木行毒瘴技能组 **`phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom']`**（三阶不再召唤增援）；蓄力周期保持每 2 回合，升格为三阶**穿盾**全阵木伤「破晓毒渊」（`targetRow: 'all'`、`basePower: 440`、**`pierceShield: true`**、凝盾上限 **`44`**、附 `+3` 腐蚀与 `+2` 易伤，**终阶收口仅限 `金行命中` / `击破护盾` 破招**，反噬 **`600 bp`**（`-3 HP`）+ `+2` 虚弱 + `+2` 易伤——彻底杜绝仅靠高额反噬隔盾双打断偷杀终阶；全谱 84/84 种 0 遗物盲打单刷与智能单刷均为 `0%`，含 `echo_gong` / `ember_brazier` / `echo_cymbal` / `seal_gouge` / `seal_tile` / `echo_tide` / `corrode_abyss` 及纯金/常规盲打三兽队全为 `0%`）。
+  - **三阶段结契锁、全链路演出与反篡改**：一/二阶全程锁定结契（HUD 与战术教练显式提示 `1/3 阶` / `2/3 阶` 须压入终阶），仅第三阶段解锁结契并还原 `corrode_fume` 规范火行原型；`src/render/bossStage.ts`、`src/ui/liveAdapter.ts`、`src/scenes/ExploreScene.ts` 完整覆盖三阶独立绝技名（`双瘴狙渊` / `冥渊覆潮` / `破晓毒渊`）、火→水 & 水→木转相仪式（含 `[R64-3]` `shiftElements: ['water', 'wood']` 预热对齐）、P1→P2/P2→P3 `switchForecast` `phaseSkillIds` / `corrode_moss` 增援与蓄力升格预测、以及第 5 层终局胜利横幅 `终夜伏诛 · 破晓归亭`；`src/save/storage.ts` 同步登记三阶段白名单、双阈血/元素/技能组与全阶段 `minPowerScaleBp` / `maxHp` / `atk/def/spd` 下界、Turn-2 非推进 P3 跳阶防护与 `clear_adds` 真实阵亡/结契护卫交叉校验。
 - **Headless 基准实测（`tools/balance/boss-bench.ts --runs=20 --boss=f5_abyss_fume`）**：
-  - 默认 `seed=20001, runs=20, hash=f6a648b9` / `--synergy hash=d996dada`（`counter` 队为水/土/金三阶轮切队 `echo_tide + corrode_salt + corrode_rust`）：
+  - 默认 `seed=20001, runs=20, hash=8c79ece6` / `--synergy hash=74d51830`（`counter` 队为水/土/金三阶轮切队 `echo_tide + echo_chime + corrode_mercury`）：
 
 | Boss | Floor | Profile | WinRate | W/L/T | AvgTurns | AvgDmg | AvgFaint | P2% | P3% | Ult(T/I/U) | IntRate |
 | --- | ---: | --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
-| `f5_abyss_fume` | F5 | `blind`（默认三初始 `[L->K->J]`） | 0.0% | 0/20/0 | 8.0 | 294.0 | 3.00 | 100.0% | 0.0% | 60/40/20 | 66.7% |
-| `f5_abyss_fume` | F5 | `typical`（5F 常规三遗物队） | 0.0% | 0/20/0 | 9.0 | 342.0 | 3.00 | 100.0% | 100.0% | 80/60/20 | 75.0% |
-| `f5_abyss_fume` | F5 | `counter`（水/土/金三阶轮切对策队） | **100.0%** | **20/0/0** | **11.0** | **128.0** | **0.00** | **100.0%** | **100.0%** | **80/80/0** | **100.0%** |
+| `f5_abyss_fume` | F5 | `blind`（默认三初始 `[L->K->J]`） | 0.0% | 0/20/0 | 7.0 | 282.0 | 3.00 | 100.0% | 0.0% | 60/40/20 | 66.7% |
+| `f5_abyss_fume` | F5 | `typical`（5F 常规三遗物队） | 0.0% | 0/20/0 | 7.0 | 342.0 | 3.00 | 100.0% | 100.0% | 80/60/20 | 75.0% |
+| `f5_abyss_fume` | F5 | `counter`（水/土/金三阶轮切对策队） | **100.0%** | **20/0/0** | **9.0** | **138.0** | **0.00** | **100.0%** | **100.0%** | **80/80/0** | **100.0%** |
 
 - **采集管线校验（`boss-capture.ts --boss=f5_abyss_fume --dry-run`）**：
-  - `seed=11`（`echo_well + echo_chime + corrode_mercury`），6 回合全胜并覆盖全部 3 阶段里程碑（`sawCharge / sawInterrupt / sawPhase2 / sawPhase3 / sawSummon(corrode_moss) / sawElementShift / sawDefeat` 全通过，`saveRunState` / `loadRunSave` 通过），实机 5 图由集成阶段在 `16792` 端口统一落盘验收。
+  - `seed=1`（`echo_well + echo_chime + corrode_mercury`），4 回合全胜并覆盖全部 3 阶段里程碑（`sawCharge / sawInterrupt / sawPhase2 / sawPhase3 / sawSummon(corrode_moss) / sawElementShift / sawDefeat` 全通过，`saveRunState` / `loadRunSave` 通过），实机 5 图由集成阶段在 `16792` 端口统一落盘验收。
 
 ---
 

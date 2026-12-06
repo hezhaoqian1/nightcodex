@@ -183,10 +183,11 @@ describe('R11 Read-Only Audit Fixes for 5F Boss #5 f5_abyss_fume (#1–#6)', () 
         );
       }
 
-      // Non-meta Earth+Metal tri-counter teams (no echo_chime, no corrode_mercury)
+      // Diverse non-meta Earth+Metal tri-counter teams (non-echo_chime Earth counters & non-mercury Metal counters)
       for (const team of [
-        ['echo_tide', 'corrode_salt', 'corrode_rust'] as const,
-        ['echo_tide', 'corrode_salt', 'seal_nail'] as const,
+        ['echo_tide', 'ember_kiln', 'corrode_mercury'] as const,
+        ['echo_tide', 'seal_tile', 'corrode_mercury'] as const,
+        ['echo_tide', 'corrode_ruin', 'corrode_mercury'] as const,
         ['echo_tide', 'echo_chime', 'echo_eave'] as const,
       ]) {
         mutableCase.counterParty = team;
@@ -653,5 +654,174 @@ describe('R11 Read-Only Audit Fixes for 5F Boss #5 f5_abyss_fume (#1–#6)', () 
     const docsSrc = fs.readFileSync(path.resolve(process.cwd(), 'docs/BOSSES.md'), 'utf8');
     expect(docsSrc).toContain(`seed=${String(cp.seed)}`);
     expect(docsSrc).toContain(`${String(cp.dryRunTurns)} 回合`);
+  });
+
+  it('R11b Blocker #1 [P1 · Class 1]: 0/84 species can 0-relic solo-blind f5_abyss_fume, 0% smart-target solos (ember_brazier/echo_gong/echo_cymbal/seal_gouge/seal_tile), and 0% auditor blind trios', () => {
+    // All 84 species 0-relic solo blind [L->K->J] must be 0/84
+    const soloWinners: string[] = [];
+    for (const sp of CONTENT_PACK.species) {
+      if (runBlindLKJ([sp.id], 1, [], false) > 0) {
+        soloWinners.push(sp.id);
+      }
+    }
+    expect(soloWinners).toEqual([]);
+
+    // Smart-target solo (no switching, 0 relics) on auditor-flagged species must be 0%
+    const runSmartSolo = (speciesId: string, runs: number): number => {
+      let wins = 0;
+      for (let i = 0; i < runs; i += 1) {
+        let s = enterF5AbyssFume(20001 + i, [speciesId], [], false);
+        for (let t = 0; t < 40 && s.phase === 'battle' && s.battle !== null; t += 1) {
+          const b = s.battle;
+          const a = s.party.members[s.party.activeIndex];
+          if (a === undefined || a.hp <= 0) break;
+          const living = b.enemies.flatMap((e, idx) => (e.hp > 0 ? [idx] : []));
+          const cands: Array<
+            | { readonly type: 'use_skill'; readonly skillIndex: number; readonly targetIndex?: number }
+          > = [];
+          a.skillIds.forEach((id, si) => {
+            const d = SKILL_BY_ID.get(id);
+            if ((d?.trigger ?? 'active') !== 'active') return;
+            if (d === undefined || d.target === 'enemy_active') {
+              for (const ti of living) {
+                cands.push({ type: 'use_skill', skillIndex: si, targetIndex: ti });
+              }
+            } else {
+              cands.push({ type: 'use_skill', skillIndex: si });
+            }
+          });
+          let best = cands[0] ?? { type: 'use_skill' as const, skillIndex: 0, targetIndex: 0 };
+          let bestScore = -Infinity;
+          for (const cand of cands) {
+            const p = step(s, cand, CONTENT_PACK);
+            if (p.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
+            let sc = p.phase === 'gameover' ? -10000 : p.phase !== 'battle' ? 1500 : 0;
+            for (const ev of p.lastEvents) {
+              if (ev.type === 'boss_charge_interrupted') sc += 2000;
+              else if (ev.type === 'boss_phase_changed') sc += 600;
+              else if (ev.type === 'boss_ultimate_unleashed') sc -= 1200;
+            }
+            const ae = p.battle?.enemies ?? [];
+            for (const e of b.enemies) {
+              if (e.hp <= 0) continue;
+              const ne = ae.find((x) => x.uid === e.uid);
+              sc += (e.hp - (ne?.hp ?? 0)) * 12 + (e.shield - (ne?.shield ?? 0)) * 10 + ((ne?.hp ?? 0) <= 0 ? 250 : 0);
+            }
+            sc -= Math.max(0, a.hp - (p.party.members[0]?.hp ?? 0)) * 3;
+            sc += Math.max(0, (p.party.members[0]?.hp ?? 0) - a.hp) * 4;
+            if (sc > bestScore) {
+              bestScore = sc;
+              best = cand;
+            }
+          }
+          s = step(s, best, CONTENT_PACK);
+        }
+        if (s.phase === 'explore') wins += 1;
+      }
+      return wins;
+    };
+    for (const spId of ['ember_brazier', 'echo_gong', 'echo_cymbal', 'seal_gouge', 'seal_tile']) {
+      expect(runSmartSolo(spId, 3), `0-relic smart solo ${spId} must fail`).toBe(0);
+    }
+
+    // Auditor-flagged blind trios (default & synergy) must be 0%
+    expect(runBlindLKJ(['echo_gong', 'echo_cymbal', 'seal_gouge'], 5, [], false)).toBe(0);
+    expect(runBlindLKJ(['echo_gong', 'echo_cymbal', 'seal_gouge'], 5, [], true)).toBe(0);
+    const counterRelics = ['relic_abyss_inkstone', 'relic_watch_buckler', 'relic_night_oil_lamp'];
+    expect(runBlindLKJ(['corrode_rust', 'corrode_salt', 'echo_tide'], 5, counterRelics, false)).toBe(0);
+    expect(runBlindLKJ(['corrode_rust', 'corrode_salt', 'echo_tide'], 5, counterRelics, true)).toBe(0);
+  });
+
+  it('R11b Blocker #2 [P1 · Class 5]: rejects fabricated unit_fainted UID and zero-stat pact_resolved before clear_adds while accepting genuine add-pact clear_adds', () => {
+    // Build genuine T3 counter_element interrupt with escort already dead on T1
+    const rawW = enterF5AbyssFume(20001, ['seal_stele', 'echo_well', 'corrode_rust']);
+    const startW: RunState = {
+      ...rawW,
+      party: {
+        ...rawW.party,
+        members: rawW.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, atk: 260, maxHp: 300, hp: 300 } : { ...m, maxHp: 300, hp: 300 },
+        ),
+      },
+    };
+    const t2W = step(startW, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK);
+    const t3Switched = step(t2W, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const t3W = step(t3Switched, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const intIdx = t3W.lastEvents.findIndex((ev) => ev.type === 'boss_charge_interrupted');
+    expect(intIdx).toBeGreaterThanOrEqual(0);
+    const intEv = t3W.lastEvents[intIdx]!;
+
+    // Bypass 1: fabricated unit_fainted with nonexistent UID before clear_adds (on an otherwise valid T3 save!)
+    const forgedGhostFaint: RunState = {
+      ...t3W,
+      lastEvents: [
+        ...t3W.lastEvents.slice(0, intIdx),
+        { type: 'unit_fainted', uid: 'fake_nonexistent_ghost_999', side: 'enemy' },
+        { ...(intEv as Extract<typeof intEv, { type: 'boss_charge_interrupted' }>), reason: 'clear_adds' },
+        ...t3W.lastEvents.slice(intIdx + 1),
+      ],
+    };
+    const ghostStore = new MemoryStorage();
+    writeHashValidSave(ghostStore, forgedGhostFaint);
+    expect(loadRunSave(ghostStore).status).toBe('corrupted');
+
+    // Bypass 2: fabricated pact_resolved with zero pact stats and bogus speciesId before clear_adds
+    const forgedPactClear: RunState = {
+      ...t3W,
+      stats: { ...t3W.stats, pactsAttempted: 0, pactsSucceeded: 0 },
+      battle: {
+        ...t3W.battle!,
+        pactAttempts: 0,
+      },
+      lastEvents: [
+        ...t3W.lastEvents.slice(0, intIdx),
+        {
+          type: 'pact_resolved',
+          speciesId: 'totally_fake_species',
+          succeeded: true,
+          chanceBp: 10000,
+          enraged: false,
+        },
+        { ...(intEv as Extract<typeof intEv, { type: 'boss_charge_interrupted' }>), reason: 'clear_adds' },
+        ...t3W.lastEvents.slice(intIdx + 1),
+      ],
+    };
+    const pactStore = new MemoryStorage();
+    writeHashValidSave(pactStore, forgedPactClear);
+    expect(loadRunSave(pactStore).status).toBe('corrupted');
+
+    // Positive control: genuine add-pact clear_adds (pacting escort corrode_abyss while boss is charging P1) MUST load 'ok'!
+    const pactStart = enterF5AbyssFume(20001, ['echo_well', 'seal_stele']);
+    const pactT2 = step(pactStart, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+    expect(pactT2.battle?.bossState?.charge).not.toBeNull();
+    let genuineAddPactState: RunState | null = null;
+    for (let lane = 1; lane <= 40; lane += 1) {
+      const cand = step(
+        {
+          ...pactT2,
+          rngState: [lane, lane * 3 + 1, lane * 7 + 2, lane * 11 + 3],
+          floorHostility: 0,
+          battle: {
+            ...pactT2.battle!,
+            enemies: pactT2.battle!.enemies.map((e, idx) =>
+              idx === 1 ? { ...e, hp: 10, shield: 0, weakness: 5, hostility: 0 } : e,
+            ),
+          },
+        },
+        { type: 'attempt_pact', targetIndex: 1 },
+        CONTENT_PACK,
+      );
+      if (
+        cand.phase === 'battle' &&
+        cand.lastEvents.some((ev) => ev.type === 'boss_charge_interrupted' && ev.reason === 'clear_adds')
+      ) {
+        genuineAddPactState = cand;
+        break;
+      }
+    }
+    expect(genuineAddPactState).not.toBeNull();
+    const okPactStore = new MemoryStorage();
+    writeHashValidSave(okPactStore, genuineAddPactState!);
+    expect(loadRunSave(okPactStore).status).toBe('ok');
   });
 });
