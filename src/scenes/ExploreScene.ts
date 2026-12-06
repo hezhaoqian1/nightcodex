@@ -4772,6 +4772,11 @@ export class ExploreScene extends Phaser.Scene {
       ) {
         this.skipBattleEntrance();
       }
+    } else if (this.reducedStimulus && this.battleOutroRemainingSec > 0) {
+      this.battleOutroRemainingSec = Math.min(
+        this.battleOutroRemainingSec,
+        this.battleOutroHideFoePlate ? 0.96 : 0.56,
+      );
     }
     this.battleTurnCadenceRemainingSec = Math.min(
       this.battleTurnCadenceRemainingSec,
@@ -10054,6 +10059,7 @@ export class ExploreScene extends Phaser.Scene {
         } else {
           this.clearBattleOutroState();
           this.vfx.clear();
+          this.audio?.stopAllSfx?.();
         }
       } else {
         const hadBattleOrOutro =
@@ -10063,14 +10069,7 @@ export class ExploreScene extends Phaser.Scene {
         this.clearBattleOutroState();
         if (hadBattleOrOutro) {
           this.vfx.clear();
-          if (
-            hadFlee ||
-            input.type === 'flee' ||
-            nextState.phase === 'gameover' ||
-            nextState.phase === 'victory'
-          ) {
-            this.audio?.stopAllSfx?.();
-          }
+          this.audio?.stopAllSfx?.();
         }
       }
     }
@@ -12641,23 +12640,25 @@ export class ExploreScene extends Phaser.Scene {
           if (calm) {
             const outerR = tileSize * 0.44;
             const innerR = tileSize * 0.34;
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            const backingAlpha = this.reducedMotion ? 0.92 : 0.78;
+            const ringAlpha = this.reducedMotion ? 0.88 : 0.62;
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
             ctx.lineWidth = 4.0;
             ctx.beginPath();
             ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
             ctx.stroke();
-            ctx.strokeStyle = withAlpha(primary, 0.88);
+            ctx.strokeStyle = withAlpha(primary, ringAlpha);
             ctx.lineWidth = 2.0;
             ctx.beginPath();
             ctx.arc(tx, ty, outerR, 0, Math.PI * 2);
             ctx.stroke();
 
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
             ctx.lineWidth = 3.3;
             ctx.beginPath();
             ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
             ctx.stroke();
-            ctx.strokeStyle = withAlpha(secondary, 0.88);
+            ctx.strokeStyle = withAlpha(secondary, ringAlpha);
             ctx.lineWidth = 1.3;
             ctx.beginPath();
             ctx.arc(tx, ty, innerR, 0, Math.PI * 2);
@@ -12740,25 +12741,27 @@ export class ExploreScene extends Phaser.Scene {
           if (calm) {
             const outerR = tileSize * 0.44;
             const innerR = tileSize * 0.32;
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            const backingAlpha = this.reducedMotion ? 0.92 : 0.78;
+            const ringAlpha = this.reducedMotion ? 0.88 : 0.62;
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
             ctx.lineWidth = 4.0;
             ctx.beginPath();
             ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
             ctx.stroke();
-            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.88);
+            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, ringAlpha);
             ctx.lineWidth = 2.0;
             ctx.beginPath();
             ctx.arc(sx, sy, outerR, 0, Math.PI * 2);
             ctx.stroke();
 
             ctx.setLineDash(DASH_EMPTY);
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, backingAlpha);
             ctx.lineWidth = 3.4;
             ctx.beginPath();
             ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
             ctx.stroke();
             ctx.setLineDash(DASH_CORRODE_RING);
-            ctx.strokeStyle = withAlpha(PALETTE.elWater, 0.88);
+            ctx.strokeStyle = withAlpha(PALETTE.elWater, ringAlpha);
             ctx.lineWidth = 1.4;
             ctx.beginPath();
             ctx.arc(sx, sy, innerR, 0, Math.PI * 2);
