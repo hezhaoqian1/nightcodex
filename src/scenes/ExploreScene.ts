@@ -7069,14 +7069,16 @@ export class ExploreScene extends Phaser.Scene {
     this.battleBackdropSecretRoomsRef = undefined;
     this.pendingBattleBackdropPrebake = false;
     this.releaseSettlementBackdropCanvas();
-    this.chasingTrails.clear();
-    this.pactedEncounterIds.clear();
-    this.encounterGlides.clear();
-    for (const badgeCanvas of this.railSpriteCache.values()) {
-      badgeCanvas.width = 0;
-      badgeCanvas.height = 0;
+    this.chasingTrails?.clear();
+    this.pactedEncounterIds?.clear();
+    this.encounterGlides?.clear();
+    if (this.railSpriteCache != null) {
+      for (const badgeCanvas of this.railSpriteCache.values()) {
+        badgeCanvas.width = 0;
+        badgeCanvas.height = 0;
+      }
+      this.railSpriteCache.clear();
     }
-    this.railSpriteCache.clear();
     this.clearTransientFloorAndBattleRefs();
     this.vfx.clear();
     this.audio.stopAllSfx?.();
@@ -15392,7 +15394,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private releaseSettlementBackdropCanvas(): void {
-    if (this.settlementBackdropCanvas !== null) {
+    if (this.settlementBackdropCanvas != null) {
       this.settlementBackdropCanvas.width = 0;
       this.settlementBackdropCanvas.height = 0;
       this.settlementBackdropCanvas = null;
