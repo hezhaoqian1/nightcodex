@@ -561,10 +561,19 @@ export function mountSettlementOverlay(
       ? String(safeBonusPct)
       : safeBonusPct.toFixed(1).replace(/\.0$/, '');
     const deathCause = settlement.deathCauseName?.trim() ?? '';
-    const richBeasts = (settlement.newlyBoundBeasts ?? []).filter(
-      (beast) => beast.name.trim().length > 0,
+    const richBeasts = (
+      Array.isArray(settlement.newlyBoundBeasts) ? settlement.newlyBoundBeasts : []
+    ).filter(
+      (beast) =>
+        beast != null &&
+        typeof beast === 'object' &&
+        typeof beast.name === 'string' &&
+        beast.name.trim().length > 0,
     );
-    const fallbackNames = settlement.newlyBoundSpecies
+    const fallbackNames = (
+      Array.isArray(settlement.newlyBoundSpecies) ? settlement.newlyBoundSpecies : []
+    )
+      .filter((name): name is string => typeof name === 'string')
       .map((name) => name.trim())
       .filter((name) => name.length > 0);
     const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? '';

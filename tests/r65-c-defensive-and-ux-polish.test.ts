@@ -1523,4 +1523,270 @@ describe('R65-C CSS structural integrity & redlines', () => {
       expect(liveView.selectedStarterIds.length).toBeGreaterThan(0);
     }
   });
+
+  it('[AUD-01][P1] vaultOfferModal updates subtitle and skim downside dynamically when nearbyAlertableCount === 0 and hostilityDelta === 0', () => {
+    activeDom = installFakeDom();
+    const modal = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      const zeroAlertPrompt: VaultPromptView = {
+        vaultId: 'vault_zero_alert',
+        floor: 2,
+        floorHostility: 10,
+        plunderHostilityAfter: 18,
+        alertRadius: 9,
+        nearbyAlertableCount: 0,
+        hasUnownedHighTierRelic: true,
+        hasUnownedCommonRelic: true,
+        plunderFallbackTotalHeal: 30,
+        skimFallbackHeal: 12,
+      };
+      modal.update(zeroAlertPrompt);
+      const subtitle = activeDom.host.findByClass('nc-vault-subtitle')!;
+      const skimDownside = activeDom.host
+        .findByClass('nc-vault-option--skim')!
+        .findByClass('nc-vault-downside')!;
+      expect(subtitle.textContent).not.toContain('惊动周边异兽');
+      expect(subtitle.textContent).toContain('不惊动');
+      expect(skimDownside.textContent).not.toContain('不惊动周边异兽');
+
+      // When hostility is also capped (actualHostilityDelta === 0), subtitle does not imply plunder adds hostility
+      modal.update({ ...zeroAlertPrompt, floorHostility: 60, plunderHostilityAfter: 60 });
+      expect(subtitle.textContent).not.toContain('而无敌意之虞');
+      expect(subtitle.textContent).not.toContain('惊动周边异兽');
+      expect(subtitle.textContent).toContain('敌意已达上限');
+
+      // When switching back to nearbyAlertableCount > 0, original alert subtitle is restored
+      modal.update({ ...zeroAlertPrompt, nearbyAlertableCount: 2 });
+      expect(subtitle.textContent).toBe(
+        '青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则稳取常品而无敌意之虞。',
+      );
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[AUD-02][P1] base .nc-whisper-bar 2-line bottom clears y=90px canvas bounds and preserves [hidden] display:none', () => {
+    const css = readWorkspaceFile('src/ui/styles.css').replace(/\/\*[\s\S]*?\*\//g, '');
+    const match = /(?:^|\})\s*\.nc-whisper-bar\s*\{([^}]*)\}/.exec(css);
+    expect(match).not.toBeNull();
+    const block = match![1]!;
+    expect(block).toMatch(/top:\s*calc\(var\(--nc-topbar-h\)\s*\+\s*3px\)/);
+    expect(block).toMatch(/padding:\s*2px\s+9px/);
+    expect(block).toMatch(/line-height:\s*1\.25/);
+    // Math check at 1280x720 (--nc-topbar-h=48, --nc-fs-xs=12): 51 + 1 + 2 + 2*(12*1.25) + 2 + 1 = 87 < 90
+    const twoLineBottomBase = 48 + 3 + 1 + 2 + 2 * (12 * 1.25) + 2 + 1;
+    const twoLineBottomWarn = 48 + 3 + 1 + 2 + 2 * (12 * 1.35) + 2 + 1;
+    expect(twoLineBottomBase).toBeLessThan(90);
+    expect(twoLineBottomWarn).toBeLessThan(90);
+    expect(css).toMatch(/\.nc-whisper-bar\[hidden\]\s*\{[^}]*display:\s*none/);
+  });
+
+  it('[AUD-03][P1] settlementOverlay tolerates null / non-string beast.name in newlyBoundBeasts and malformed newlyBoundSpecies', () => {
+    activeDom = installFakeDom();
+    const ctrl = mountSettlementOverlay(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const baseVm = createPreviewViewModelSource('battle').getSnapshot();
+      const badSettlement = {
+        outcome: 'victory',
+        floorReached: 5,
+        maxFloor: 5,
+        turns: 20,
+        battlesWon: 8,
+        pactsAttempted: 4,
+        pactsSucceeded: 2,
+        relicsCollected: 3,
+        newlyBoundSpecies: [null, 123, '  霜角兽  '],
+        newlyBoundBeasts: [
+          null,
+          { speciesId: 'bad_null_name', name: null, clan: 'corrode', element: 'metal' },
+          { speciesId: 'echo_eave', name: '檐鸣兽', clan: 'echo', element: 'metal' },
+        ],
+      } as unknown as SettlementView;
+      expect(() =>
+        ctrl.update(badSettlement, baseVm.codex, false, { reducedMotion: true }),
+      ).not.toThrow();
+      expect(activeDom.host.textContent).toContain('檐鸣兽');
+      expect(() =>
+        ctrl.update(
+          { ...badSettlement, newlyBoundBeasts: undefined, newlyBoundSpecies: 'corrupt' } as unknown as SettlementView,
+          baseVm.codex,
+          false,
+          { reducedMotion: true },
+        ),
+      ).not.toThrow();
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
+  it('[AUD-04][P1] pactReplaceModal excludes unit:null ghost slots from recommendation, [1]-[3] shortcuts, and [P] confirmation', () => {
+    activeDom = installFakeDom();
+    const selected: Array<[number, number]> = [];
+    const modal = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: (t, s) => selected.push([t, s]),
+      onCancel: vi.fn(),
+    });
+    try {
+      const validUnit = createPreviewViewModelSource('battle').getSnapshot().party[1]!;
+      const reqWithGhost = {
+        targetIndex: 0,
+        targetName: '铭印兽',
+        targetSpeciesId: 'seal_tablet',
+        targetClan: 'seal',
+        targetElement: 'earth',
+        chancePct: 68,
+        recommendedSlotIndex: 0,
+        slots: [
+          { slotIndex: 0, isLivingActive: false, isRecommended: true, unit: null },
+          { slotIndex: 1, isLivingActive: false, isRecommended: false, unit: validUnit },
+        ],
+      } as unknown as PactReplaceRequest;
+      modal.open(reqWithGhost);
+
+      // Pressing [1] (Digit1 -> ghost slot 0) MUST NOT select unrendered slot 0
+      activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      expect(selected).toHaveLength(0);
+
+      // Pressing [P] MUST confirm valid fallback slot 1, NOT ghost slot 0
+      activeDom.dispatchWindowKeyDown({ code: 'KeyP', key: 'p' });
+      expect(selected).toEqual([[0, 1]]);
+
+      // When ALL slots have unit: null, [P] falls back to codex-only (-1)
+      selected.length = 0;
+      modal.open({
+        ...reqWithGhost,
+        slots: [{ slotIndex: 0, isLivingActive: false, isRecommended: true, unit: null }],
+      } as unknown as PactReplaceRequest);
+      activeDom.dispatchWindowKeyDown({ code: 'KeyP', key: 'p' });
+      expect(selected).toEqual([[0, -1]]);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[AUD-05][P1] .nc-synergy-strip--overflow tracks real scroll overflow (not faded when unscrollable at 1920x1080) and sets padding-right >= 20px', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseVm = createPreviewViewModelSource('battle').getSnapshot();
+      const fiveSynergies = (['corrode', 'seal', 'echo', 'ember', 'bond'] as const).map((tag, i) => ({
+        tag,
+        label: ['蚀渊', '刻印', '幽鸣', '残薪', '灵契'][i]!,
+        count: 2,
+        tier: 1 as const,
+        nextThreshold: 3 as const,
+        pillLabel: `✦ ${['蚀渊', '刻印', '幽鸣', '残薪', '灵契'][i]!} 2件`,
+        activeBonusSummary: '测试 +5%',
+        nextBonusSummary: null,
+        tooltip: '测试共鸣',
+      }));
+      const strip = activeDom.host.findByClass('nc-synergy-strip')! as unknown as {
+        clientWidth: number;
+        scrollWidth: number;
+        scrollLeft: number;
+        classList: { contains(t: string): boolean };
+        listeners: ReadonlyArray<{ type: string; listener: (ev: unknown) => void }>;
+      };
+      // Measured unscrollable 1920x1080 strip (5 pills fit inside 518px): --overflow MUST be OFF!
+      strip.clientWidth = 518;
+      strip.scrollWidth = 390;
+      strip.scrollLeft = 0;
+      hud.update({ ...baseVm, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(false);
+
+      // Measured overflowing strip (scrollWidth > clientWidth + 2): --overflow ON, clears when scrolled to right end
+      strip.clientWidth = 300;
+      strip.scrollWidth = 460;
+      strip.scrollLeft = 0;
+      hud.update(
+        {
+          ...baseVm,
+          relicSynergies: [
+            ...fiveSynergies,
+            {
+              tag: 'sustain',
+              label: '续命',
+              count: 2,
+              tier: 1 as const,
+              nextThreshold: 3 as const,
+              pillLabel: '✦ 续命 2件',
+              activeBonusSummary: '回血 +5%',
+              nextBonusSummary: null,
+              tooltip: '续命',
+            },
+          ],
+        },
+        { isPreview: false },
+      );
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      strip.scrollLeft = 160;
+      for (const entry of strip.listeners) {
+        if (entry.type === 'scroll') entry.listener({ target: strip });
+      }
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(false);
+
+      const css = readWorkspaceFile('src/ui/styles.css').replace(/\/\*[\s\S]*?\*\//g, '');
+      const overflowMatch = /(?:^|\})\s*\.nc-synergy-strip--overflow\s*\{([^}]*)\}/.exec(css);
+      expect(overflowMatch).not.toBeNull();
+      expect(overflowMatch![1]).toMatch(/padding-right:\s*20px/);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[AUD-06][P2] altarOfferModal fallback net-HP calculation skips fainted members and omits preview for all-sparse arrays', () => {
+    activeDom = installFakeDom();
+    const modal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      modal.update({
+        altarId: 'altar_fainted_fallback',
+        floor: 2,
+        kind: 'vitality_pact',
+        hpCostPct: 20,
+        livingCount: 1,
+        totalHpSacrificed: 8,
+        anyClampedToOneHp: false,
+        memberPreviews: [
+          { name: '雾狐', currentHp: 0, maxHp: 40, hpLoss: 0, hpAfter: 0 },
+          { name: '残墨鸦', currentHp: 40, maxHp: 40, hpLoss: 8, hpAfter: 32 },
+        ],
+        blessingHeadline: '全队气血上限 +15%',
+        blessingDetail: '1 只存活夜兽增上限 +6、回血 +3',
+      } as AltarOfferModalView);
+      const netEl = activeDom.host.findByClass('nc-altar-net-preview')!;
+      expect(netEl).not.toBeNull();
+      // Living unit heals floor(6/2) = 3 (NOT 6 from fainted unit!), and is full HP -> 满血净 -5
+      expect(netEl.textContent).toBe('净气血：先损 8 · 回 +3（满血净 -5）');
+
+      // All-sparse memberPreviews without totalHpHealed omits bogus "回 +0" preview
+      modal.update({
+        altarId: 'altar_all_sparse',
+        floor: 2,
+        kind: 'vitality_pact',
+        hpCostPct: 20,
+        livingCount: 1,
+        totalHpSacrificed: 8,
+        anyClampedToOneHp: false,
+        memberPreviews: [null as unknown as AltarOfferModalView['memberPreviews'][number]],
+        blessingHeadline: '全队气血上限 +15%',
+        blessingDetail: '赐福',
+      } as AltarOfferModalView);
+      expect(activeDom.host.findByClass('nc-altar-net-preview')).toBeNull();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[AUD-07][P2] palette.ts validates hex before cache key allocation and returns identical frozen tuple for whitespace/case variants', () => {
+    const base = hexToRgb('#1A2B3C');
+    expect(hexToRgb(' #1a2b3c ')).toBe(base);
+    expect(hexToRgb('  1A2B3C  ')).toBe(base);
+    expect(withAlpha(' #E2A44F ', 0.5)).toBe(withAlpha(PALETTE.amberPrimary, 0.5));
+    expect(withAlpha('not-a-hex', 0.5)).toBe(withAlpha(PALETTE.inkDeep, 0.5));
+  });
 });

@@ -133,14 +133,19 @@ export function hexToRgb(hex: string): RgbTuple {
   if (typeof hex !== 'string') {
     return FALLBACK_INK_RGB;
   }
-  const cached = HEX_TO_RGB_CACHE.get(hex);
-  if (cached !== undefined) {
-    return cached;
+  const direct = HEX_TO_RGB_CACHE.get(hex);
+  if (direct !== undefined) {
+    return direct;
   }
   const trimmed = hex.trim();
   const clean = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
   if (!VALID_BARE_HEX6_RE.test(clean)) {
     return FALLBACK_INK_RGB;
+  }
+  const canonical = `#${clean.toUpperCase()}`;
+  const canonicalHit = HEX_TO_RGB_CACHE.get(canonical);
+  if (canonicalHit !== undefined) {
+    return canonicalHit;
   }
   const num = Number.parseInt(clean, 16);
   const rgb: Readonly<RgbTuple> = Object.freeze({
@@ -154,7 +159,7 @@ export function hexToRgb(hex: string): RgbTuple {
       HEX_TO_RGB_CACHE.delete(oldestKey);
     }
   }
-  HEX_TO_RGB_CACHE.set(hex, rgb);
+  HEX_TO_RGB_CACHE.set(canonical, rgb);
   return rgb;
 }
 
@@ -263,9 +268,28 @@ export function withAlpha(hex: string, alpha: number): string {
     return rgba;
   }
 
+  // Validate & canonicalize BEFORE building cacheKey so invalid inputs never allocate keys
+  // and whitespace/casing variants share one entry (or hit Tier 1 after trimming).
+  const trimmed = hex.trim();
+  const clean = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (!VALID_BARE_HEX6_RE.test(clean)) {
+    return formatInkDeepWithQuantizedAlpha(q);
+  }
+  const canonical = `#${clean.toUpperCase()}`;
+  const trimmedPaletteTable = PALETTE_ALPHA_TABLES.get(canonical);
+  if (trimmedPaletteTable !== undefined) {
+    const slotCached = trimmedPaletteTable.slots[q];
+    if (slotCached !== undefined) {
+      return slotCached;
+    }
+    const rgba = `${trimmedPaletteTable.rgbPrefix}${formatQuantizedAlpha(q)})`;
+    trimmedPaletteTable.slots[q] = rgba;
+    return rgba;
+  }
+
   // Tier 2: Bounded 1024-entry LRU cache for arbitrary non-PALETTE hex colors
   const clampedFixed = formatQuantizedAlpha(q);
-  const cacheKey = `${hex}|${clampedFixed}`;
+  const cacheKey = `${canonical}|${clampedFixed}`;
   const cached = WITH_ALPHA_CACHE.get(cacheKey);
   if (cached !== undefined) {
     if (WITH_ALPHA_CACHE.size > 1) {
@@ -274,12 +298,7 @@ export function withAlpha(hex: string, alpha: number): string {
     }
     return cached;
   }
-  const trimmed = hex.trim();
-  const clean = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
-  if (!VALID_BARE_HEX6_RE.test(clean)) {
-    return formatInkDeepWithQuantizedAlpha(q);
-  }
-  const { r, g, b } = hexToRgb(hex);
+  const { r, g, b } = hexToRgb(canonical);
   const rgba = `rgba(${r}, ${g}, ${b}, ${clampedFixed})`;
   if (WITH_ALPHA_CACHE.size >= MAX_WITH_ALPHA_CACHE) {
     const oldestKey = WITH_ALPHA_CACHE.keys().next().value;

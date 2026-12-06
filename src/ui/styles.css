@@ -306,10 +306,10 @@
 
 .nc-whisper-bar {
   position: absolute;
-  top: calc(var(--nc-topbar-h) + 10px);
+  top: calc(var(--nc-topbar-h) + 3px);
   left: var(--nc-safe-pad);
   max-width: min(372px, calc(50% - 268px));
-  padding: 4px 10px;
+  padding: 2px 9px;
   border-radius: var(--nc-radius);
   background: rgba(11, 16, 30, 0.88);
   border: 1px solid var(--nc-border-strong);
@@ -317,7 +317,7 @@
   color: var(--nc-text-secondary);
   font-family: var(--nc-font-mono);
   font-size: var(--nc-fs-xs);
-  line-height: 1.35;
+  line-height: 1.25;
   white-space: normal;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -327,6 +327,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: auto;
+}
+
+.nc-whisper-bar[hidden] {
+  display: none;
 }
 
 .nc-whisper-bar--saved {
@@ -2211,7 +2215,7 @@
 }
 
 .nc-synergy-strip--overflow {
-  padding-right: 14px;
+  padding-right: 20px;
   -webkit-mask-image: linear-gradient(
     90deg,
     var(--nc-ink-deep) calc(100% - 18px),

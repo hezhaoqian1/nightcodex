@@ -116,20 +116,26 @@ function computeVitalityPactHealTotal(
     return null;
   }
   let totalHeal = 0;
+  let validLivingCount = 0;
   for (let i = 0; i < previews.length; i += 1) {
     const member = previews[i];
-    if (!member) {
+    if (!member || typeof member !== 'object') {
       continue;
     }
-    const maxHp = safeInt(member.maxHp, 1);
+    const currentHp = safeInt(member.currentHp, 0);
     const hpAfter = safeInt(member.hpAfter, 0);
+    if (currentHp <= 0 || hpAfter <= 0) {
+      continue;
+    }
+    validLivingCount += 1;
+    const maxHp = safeInt(member.maxHp, 1);
     const rawBonus = Math.max(4, Math.floor((maxHp * 15) / 100));
     const nextMaxHp = Math.min(1_000_000, maxHp + rawBonus);
     const actualMaxHpBonus = Math.max(0, nextMaxHp - maxHp);
     const healBack = Math.floor(actualMaxHpBonus / 2);
     totalHeal += Math.max(0, Math.min(nextMaxHp, hpAfter + healBack) - hpAfter);
   }
-  return totalHeal;
+  return validLivingCount > 0 ? totalHeal : null;
 }
 
 function buildOfferSignature(offer: AltarOfferModalView): string {
@@ -502,9 +508,12 @@ export function mountAltarOfferModal(
     const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
     if (resolvedVitalityHeal !== null && safeLiving > 0) {
       const netDelta = resolvedVitalityHeal - safeTotalSacrificed;
+      const livingPreviews = previews.filter(
+        (m) => m != null && typeof m === 'object' && safeInt(m.currentHp, 0) > 0,
+      );
       const allFullHp =
-        previews.length > 0 &&
-        previews.every((m) => m != null && safeInt(m.currentHp, 0) >= safeInt(m.maxHp, 1));
+        livingPreviews.length > 0 &&
+        livingPreviews.every((m) => safeInt(m.currentHp, 0) >= safeInt(m.maxHp, 1));
       const netLabel =
         netDelta > 0
           ? `净 +${netDelta}`

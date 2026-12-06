@@ -381,6 +381,12 @@ export function mountVaultOfferModal(
       : 0;
 
     titleEl.textContent = `第 ${prompt.floor} 层 · 藏器宝库`;
+    subtitleEl.textContent =
+      safeNearbyCount > 0
+        ? '青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则稳取常品而无敌意之虞。'
+        : actualHostilityDelta > 0
+          ? '青铜宝匣封印犹存，近邻无游荡敌兽，破印夺珍可求稀珍且不惊动追击（仅增本层敌意），慎启偏匣则稳取常品而无敌意之虞。'
+          : '青铜宝匣封印犹存，近邻无游荡敌兽且本层敌意已达上限，破印夺珍可不惊动追击直取稀珍，慎启偏匣则稳取常品。';
     metaEl.textContent =
       safeNearbyCount > 0
         ? `本层敌意 ${prompt.floorHostility} · 惊动直距 ${prompt.alertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
@@ -433,9 +439,11 @@ export function mountVaultOfferModal(
         ? '▲ 增益：常品遗物已全拥，改取未持遗物（全拥则主战回血 +15%）。稳健取珍而无敌意增幅。'
         : `▲ 增益：遗物已尽收，主战回血 +15%（${skimHealNote}）。全程零敌意增幅，稳健休整。`;
 
+    const skimCalmLead =
+      safeNearbyCount > 0 ? '零敌意增幅、不惊动周边异兽' : '零敌意增幅';
     const skimDownside = prompt.hasUnownedCommonRelic
-      ? '▼ 权衡：零敌意增幅、不惊动周边异兽，仅取偏匣常品而不启主匣稀珍；启封后宝匣即空。'
-      : '▼ 权衡：零敌意增幅、不惊动周边异兽；启封后宝匣即空。';
+      ? `▼ 权衡：${skimCalmLead}，仅取偏匣常品而不启主匣稀珍；启封后宝匣即空。`
+      : `▼ 权衡：${skimCalmLead}；启封后宝匣即空。`;
 
     const skimBtn = buildOptionButton({
       choice: 'skim',

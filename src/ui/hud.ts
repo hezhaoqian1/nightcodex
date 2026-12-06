@@ -3269,6 +3269,27 @@ export function mountHud(
     return sig;
   }
 
+  function syncSynergyStripOverflow(): void {
+    if (currentActiveSynergies.length === 0) {
+      if (lastSynergyStripOverflow) {
+        lastSynergyStripOverflow = false;
+        synergyStrip.classList.toggle('nc-synergy-strip--overflow', false);
+      }
+      return;
+    }
+    const clientW = typeof synergyStrip.clientWidth === 'number' ? synergyStrip.clientWidth : 0;
+    const scrollW = typeof synergyStrip.scrollWidth === 'number' ? synergyStrip.scrollWidth : 0;
+    const scrollL = typeof synergyStrip.scrollLeft === 'number' ? synergyStrip.scrollLeft : 0;
+    const isHeadlessUnmeasured = clientW === 0 && scrollW === 0;
+    const hasRightOverflow = isHeadlessUnmeasured
+      ? currentActiveSynergies.length >= 5
+      : scrollW - clientW - scrollL > 2;
+    if (lastSynergyStripOverflow !== hasRightOverflow) {
+      lastSynergyStripOverflow = hasRightOverflow;
+      synergyStrip.classList.toggle('nc-synergy-strip--overflow', hasRightOverflow);
+    }
+  }
+
   function renderRelicSynergies(synergies: readonly RelicSynergyBadgeView[] | undefined): void {
     const active: RelicSynergyBadgeView[] = [];
     if (Array.isArray(synergies)) {
@@ -3290,12 +3311,8 @@ export function mountHud(
       lastSynergyStripDense = isDenseSynergies;
       synergyStrip.classList.toggle('nc-synergy-strip--dense', isDenseSynergies);
     }
-    const isOverflowSynergies = active.length >= 5;
-    if (lastSynergyStripOverflow !== isOverflowSynergies) {
-      lastSynergyStripOverflow = isOverflowSynergies;
-      synergyStrip.classList.toggle('nc-synergy-strip--overflow', isOverflowSynergies);
-    }
     if (active.length === 0) {
+      syncSynergyStripOverflow();
       synergyButtonByTag.clear();
       if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
         hoveredSynergyTag = null;
@@ -3366,6 +3383,7 @@ export function mountHud(
       pills.push(pill);
     }
     synergyStrip.replaceChildren(...pills);
+    syncSynergyStripOverflow();
     lastRenderedSynergyPopoverTag = null;
     lastRenderedRelicPopoverContentKey = '';
     if (clearedStaleSynergy || hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
@@ -3695,6 +3713,7 @@ export function mountHud(
   synergyStrip.addEventListener('click', onSynergyClick);
   synergyStrip.addEventListener('mouseover', onSynergyPointerOver);
   synergyStrip.addEventListener('focusin', onSynergyFocusIn);
+  synergyStrip.addEventListener('scroll', syncSynergyStripOverflow, { passive: true });
   relicDownsideBadge.addEventListener('click', onDownsideClick);
   relicDownsideBadge.addEventListener('mouseover', onDownsidePointerOver);
   relicDownsideBadge.addEventListener('focusin', onDownsideFocusIn);
@@ -4928,6 +4947,9 @@ export function mountHud(
     if (destroyed) {
       return;
     }
+    if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
+      syncSynergyStripOverflow();
+    }
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
     const dprChanged = dpr !== lastRenderedDpr;
@@ -5535,6 +5557,7 @@ export function mountHud(
     synergyStrip.removeEventListener('click', onSynergyClick);
     synergyStrip.removeEventListener('mouseover', onSynergyPointerOver);
     synergyStrip.removeEventListener('focusin', onSynergyFocusIn);
+    synergyStrip.removeEventListener('scroll', syncSynergyStripOverflow);
     relicDownsideBadge.removeEventListener('click', onDownsideClick);
     relicDownsideBadge.removeEventListener('mouseover', onDownsidePointerOver);
     relicDownsideBadge.removeEventListener('focusin', onDownsideFocusIn);

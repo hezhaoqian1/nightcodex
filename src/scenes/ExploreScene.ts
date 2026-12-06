@@ -2513,7 +2513,7 @@ function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBat
   let allyBackIdx = 0;
   for (let i = 0; i < battleAllies.length; i += 1) {
     const unit = battleAllies[i];
-    if (unit === undefined) {
+    if (unit == null) {
       continue;
     }
     if (i === frontAllyIdx) {

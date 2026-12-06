@@ -447,6 +447,12 @@ export function mountPactReplaceModal(
     restoreFocus();
   }
 
+  function isRenderableSlot(
+    slot: PactReplaceSlotOption | null | undefined,
+  ): slot is PactReplaceSlotOption {
+    return slot != null && typeof slot === 'object' && slot.unit != null && typeof slot.unit === 'object';
+  }
+
   function confirmSlot(slotIndex: number): void {
     if (destroyed || !openState || currentRequest === null) {
       return;
@@ -459,7 +465,7 @@ export function mountPactReplaceModal(
       return;
     }
     const safeSlots = Array.isArray(currentRequest.slots) ? currentRequest.slots : [];
-    const slot = safeSlots.find((s) => s != null && s.slotIndex === slotIndex);
+    const slot = safeSlots.find((s) => isRenderableSlot(s) && s.slotIndex === slotIndex);
     if (!slot || slot.isLivingActive) {
       handlers.onUiSound?.('focus');
       return;
@@ -591,7 +597,7 @@ export function mountPactReplaceModal(
       if (!event.repeat) {
         const safeSlots = Array.isArray(currentRequest.slots) ? currentRequest.slots : [];
         const targetSlot = safeSlots[digitSlot];
-        if (targetSlot != null) {
+        if (isRenderableSlot(targetSlot)) {
           confirmSlot(targetSlot.slotIndex);
         }
       }
@@ -846,10 +852,13 @@ export function mountPactReplaceModal(
         Number.isInteger(request.recommendedSlotIndex) &&
         request.recommendedSlotIndex >= 0
           ? safeSlots.find(
-              (s) => s != null && s.slotIndex === request.recommendedSlotIndex && !s.isLivingActive,
+              (s) =>
+                isRenderableSlot(s) &&
+                s.slotIndex === request.recommendedSlotIndex &&
+                !s.isLivingActive,
             )
-          : safeSlots.find((s) => s != null && s.isRecommended && !s.isLivingActive);
-      const fallbackSelectable = safeSlots.find((s) => s != null && !s.isLivingActive);
+          : safeSlots.find((s) => isRenderableSlot(s) && s.isRecommended && !s.isLivingActive);
+      const fallbackSelectable = safeSlots.find((s) => isRenderableSlot(s) && !s.isLivingActive);
       effectiveRecommendedSlot =
         recommendedCandidate?.slotIndex ?? fallbackSelectable?.slotIndex ?? -1;
       isCodexOnlyRecommended = effectiveRecommendedSlot === -1;
@@ -892,7 +901,7 @@ export function mountPactReplaceModal(
 
     for (let displayIdx = 0; displayIdx < safeSlots.length; displayIdx += 1) {
       const slot = safeSlots[displayIdx];
-      if (!slot || !slot.unit || typeof slot.unit !== 'object') continue;
+      if (!isRenderableSlot(slot)) continue;
       const displaySlotNumber = displayIdx + 1;
       const { unit, slotIndex, isLivingActive } = slot;
       const isRecommended = !isLivingActive && slotIndex === effectiveRecommendedSlot;
