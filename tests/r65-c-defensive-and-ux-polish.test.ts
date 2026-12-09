@@ -1731,7 +1731,9 @@ describe('R65-C CSS structural integrity & redlines', () => {
       const css = readWorkspaceFile('src/ui/styles.css').replace(/\/\*[\s\S]*?\*\//g, '');
       const overflowMatch = /(?:^|\})\s*\.nc-synergy-strip--overflow\s*\{([^}]*)\}/.exec(css);
       expect(overflowMatch).not.toBeNull();
-      expect(overflowMatch![1]).toMatch(/padding-right:\s*20px/);
+      // [R75-3] Keep padding-right constant (no layout mutation on --overflow toggle -> zero self-sustaining hysteresis)
+      expect(overflowMatch![1]).not.toMatch(/padding-right:/);
+      expect(overflowMatch![1]).toMatch(/mask-image:\s*linear-gradient\(/i);
     } finally {
       hud.destroy();
     }

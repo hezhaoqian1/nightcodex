@@ -2263,15 +2263,14 @@
 }
 
 .nc-synergy-strip--overflow {
-  padding-right: 20px;
   -webkit-mask-image: linear-gradient(
     90deg,
-    var(--nc-ink-deep) calc(100% - 18px),
+    var(--nc-ink-deep) calc(100% - 16px),
     rgba(14, 20, 34, 0.22) 100%
   );
   mask-image: linear-gradient(
     90deg,
-    var(--nc-ink-deep) calc(100% - 18px),
+    var(--nc-ink-deep) calc(100% - 16px),
     rgba(14, 20, 34, 0.22) 100%
   );
 }

@@ -749,11 +749,11 @@ describe('[R66-1][P1 UX] .nc-party-affix-popover anchors to hovered/focused part
       hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 });
       expect(readCssVar(partyStrip, '--nc-party-pop-left')).toBe('');
 
-      // 6. Battle mode at 1280x720 (>1120px) sets --nc-party-pop-left on slot change (while CSS right-bay dock keeps 0px overlap with .nc-binding-bar)
+      // 6. Battle mode at 1280x720 (>1120px) is right-bay docked via CSS -> keeps --nc-party-pop-left cleared (zero dead forced reflow!)
       activeDom.win.innerWidth = 1280;
       activeDom.win.innerHeight = 720;
       activeDom.win.dispatchResize();
-      expect(readCssVar(partyStrip, '--nc-party-pop-left')).toBe('324px');
+      expect(readCssVar(partyStrip, '--nc-party-pop-left')).toBe('');
 
       // 7. Narrow mode (<=960px) clears --nc-party-pop-left even in explore mode
       activeDom.win.innerWidth = 920;
@@ -848,8 +848,11 @@ describe('[R66-2][P1 UX] Active front-row ally slot displays crisp WuXing matchu
       expect(activeBadge0!.hidden).toBe(false);
       expect(activeBadge0!.textContent).toBe('遭克 ▼');
       expect(activeBadge0!.classList.contains('nc-active-matchup-badge--disadvantage')).toBe(true);
-      expect(activeBadge0!.title).toBe('主战遭目标五行克制（受击 1.35×），可考虑换阵');
+      expect(activeBadge0!.title).toBe('主战遭目标五行克制（出手 0.75× · 受击 1.35×），可考虑换阵');
       expect(activeBadge0!.getAttribute('aria-label')).toBe(activeBadge0!.title);
+      const slotBtn0Dis = activeDom.host.findAllByClass('nc-party-slot')[0]!;
+      expect(slotBtn0Dis.getAttribute('aria-label')).toContain(activeBadge0!.title);
+      expect(slotBtn0Dis.title).toContain(activeBadge0!.title);
       assertCleanPlayerCopy(activeBadge0!.title, 'active disadvantage tooltip');
       // Bench slot never shows active matchup badge; active slot switchBadge remains hidden
       expect(activeBadge1!.hidden).toBe(true);
@@ -863,13 +866,13 @@ describe('[R66-2][P1 UX] Active front-row ally slot displays crisp WuXing matchu
         `Steady-frame active matchup mutations: ${activeDom.counters.ops.join(', ')}`,
       ).toBe(0);
 
-      // 2. [Tab] target switches to Earth foe -> Wood beats Earth -> 克敌 ▲ (advantage)
+      // 2. [Tab] target switches to back-row Earth foe while Metal front foe lives -> 克敌 ▲ with side-counter warning
       const advVm = makeBattleVm(earthFoe);
       hud.update(advVm, { isPreview: false, battleHudAlpha: 1 });
       expect(activeBadge0!.hidden).toBe(false);
       expect(activeBadge0!.textContent).toBe('克敌 ▲');
       expect(activeBadge0!.classList.contains('nc-active-matchup-badge--advantage')).toBe(true);
-      expect(activeBadge0!.title).toBe('主战五行克制目标（1.35×）');
+      expect(activeBadge0!.title).toBe('主战五行克制目标（1.35×）（另受场上金行克制，受击 1.35×）');
       expect(activeBadge0!.getAttribute('aria-label')).toBe(activeBadge0!.title);
       assertCleanPlayerCopy(activeBadge0!.title, 'active advantage tooltip');
 
@@ -1157,5 +1160,265 @@ describe('[R66] Hard CSS & source redlines', () => {
 
     expect(css).not.toMatch(/backdrop-filter:\s*blur\(/i);
     expect(css).not.toMatch(/#(?:ffffff|000000)\b/i);
+  });
+
+  it('[R66-AUD-01/02/06/07] multi-foe side-counter parity, dead-target & battle:undefined guards, button aria parity, and EOT Infinity/sum accuracy', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const base = createPreviewViewModelSource('battle').getSnapshot();
+      const metalActive: UnitView = {
+        ...base.party[0]!,
+        speciesId: 'echo_eave',
+        name: '檐鸣兽',
+        element: 'metal',
+        isActive: true,
+        hp: 80,
+        maxHp: 80,
+      };
+      const woodFrontFoe: UnitView = {
+        ...base.battle!.foes[0]!,
+        instanceId: 'foe_front_wood',
+        name: '苔蚀兽',
+        element: 'wood',
+        row: 'front',
+        hp: 60,
+        maxHp: 60,
+      };
+      const fireBackFoe: UnitView = {
+        ...base.battle!.foes[0]!,
+        instanceId: 'foe_back_fire',
+        name: '烛烬兽',
+        element: 'fire',
+        row: 'back',
+        hp: 55,
+        maxHp: 55,
+      };
+
+      // 1. Unlocked multi-foe (front=wood, back=fire) with Metal active -> prioritizes living fire side-counter (遭克 ▼) matching bench forecast!
+      const unlockedMultiVm: UiViewModel = {
+        ...base,
+        phase: 'battle',
+        party: [metalActive, ...base.party.slice(1)],
+        battle: {
+          ...base.battle!,
+          allies: [metalActive, ...base.party.slice(1)],
+          foes: [woodFrontFoe, fireBackFoe],
+          binding: {
+            ...base.battle!.binding!,
+            targetInstanceId: woodFrontFoe.instanceId,
+            targetName: woodFrontFoe.name,
+            targetElement: 'wood',
+            targetHp: 60,
+          },
+          hasExplicitTarget: false,
+        },
+      };
+      hud.update(unlockedMultiVm, { isPreview: false, battleHudAlpha: 1 });
+      const activeBadge = activeDom.host.findAllByClass('nc-active-matchup-badge')[0]!;
+      const slotBtn0 = activeDom.host.findAllByClass('nc-party-slot')[0]!;
+      expect(activeBadge.hidden).toBe(false);
+      expect(activeBadge.textContent).toBe('遭克 ▼');
+      expect(activeBadge.title).toContain('火行');
+      expect(activeBadge.title).toContain('出手 0.75× · 受击 1.35×');
+      expect(slotBtn0.getAttribute('aria-label')).toContain(activeBadge.title);
+
+      // 2. Explicit [Tab] lock onto front wood foe while back fire foe lives -> shows 克敌 ▲ with side-counter note
+      hud.update(
+        {
+          ...unlockedMultiVm,
+          battle: { ...unlockedMultiVm.battle!, hasExplicitTarget: true },
+        },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(activeBadge.textContent).toBe('克敌 ▲');
+      expect(activeBadge.title).toContain('另受场上火行克制，受击 1.35×');
+
+      // 3. Dead matched target in foes with stale binding.targetHp > 0 skips dead target and falls through to living fireBackFoe
+      const deadWoodFrontFoe: UnitView = { ...woodFrontFoe, hp: 0 };
+      hud.update(
+        {
+          ...unlockedMultiVm,
+          battle: {
+            ...unlockedMultiVm.battle!,
+            foes: [deadWoodFrontFoe, fireBackFoe],
+            hasExplicitTarget: true,
+          },
+        },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(activeBadge.textContent).toBe('遭克 ▼');
+
+      // 4. battle: undefined in battle phase MUST NOT throw TypeError
+      expect(() =>
+        hud.update(
+          { ...unlockedMultiVm, phase: 'battle', battle: undefined as unknown as null },
+          { isPreview: false },
+        ),
+      ).not.toThrow();
+
+      // 5. EOT Infinity totalDamage is ignored (hidden) & partial corrode sum appends 其他
+      const infEotAlly: UnitView = {
+        ...metalActive,
+        eotWarning: {
+          totalDamage: Number.POSITIVE_INFINITY,
+          netHpDamage: Number.POSITIVE_INFINITY,
+          corrodeDamage: 0,
+          echoDamage: 0,
+          lethalRisk: false,
+          badgeLabel: '末-∞',
+          tooltip: null as unknown as string,
+        },
+      };
+      hud.update({ ...unlockedMultiVm, party: [infEotAlly] }, { isPreview: false, battleHudAlpha: 1 });
+      const eotBadge0 = activeDom.host.findAllByClass('nc-eot-badge')[0]!;
+      expect(eotBadge0.hidden).toBe(true);
+
+      const sumMismatchAlly: UnitView = {
+        ...metalActive,
+        eotWarning: {
+          totalDamage: 5,
+          netHpDamage: 5,
+          corrodeDamage: 3,
+          echoDamage: 0,
+          lethalRisk: false,
+          badgeLabel: '末-5',
+          tooltip: '',
+        },
+      };
+      hud.update(
+        { ...unlockedMultiVm, party: [sumMismatchAlly] },
+        { isPreview: false, battleHudAlpha: 1 },
+      );
+      expect(eotBadge0.hidden).toBe(false);
+      expect(eotBadge0.title).toContain('侵蚀 3');
+      expect(eotBadge0.title).toContain('其他 2');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[R66-AUD-03/04/05 + R75-3] battle-entrance anchor survival, single-line 1080p coach, grouped settlement dot, and hysteresis-free synergy strip', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      // AUD-04: Floor-1 explore coach fits single-line 760px strip at 1920x1080 (<= 30 CJK chars)
+      const run = createRun(16781, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+      const hint = resolveExploreOnboardingHint(run, vm, 0, false, CONTENT_PACK)!;
+      const cjkCount = (hint.text.match(/[\u4e00-\u9fff]/g) ?? []).length;
+      expect(cjkCount).toBeLessThanOrEqual(31);
+      expect(hint.text).toContain('或点击格');
+
+      // AUD-03: During battle entrance (battleHudAlpha=0), bindingBar ends hidden -> slot [2] anchor stays preserved!
+      const exploreVm = createPreviewViewModelSource('dungeon').getSnapshot();
+      const baseBattle = createPreviewViewModelSource('battle').getSnapshot();
+      const threeAffixParty = baseBattle.party.map((u, idx) => ({
+        ...u,
+        affixes: [
+          {
+            id: `aff_${idx}`,
+            name: `词条${idx + 1}`,
+            polarity: 'positive' as const,
+            summary: '测试词条',
+          },
+        ],
+      }));
+      const partyStrip = activeDom.host.findByClass('nc-party-strip')!;
+      const wraps = activeDom.host.findAllByClass('nc-party-slot-wrap');
+      const popover = activeDom.host.findByClass('nc-party-affix-popover')!;
+      partyStrip.clientWidth = 692;
+      popover.offsetWidth = 368;
+      wraps[0]!.offsetLeft = 0;
+      wraps[1]!.offsetLeft = 234;
+      wraps[2]!.offsetLeft = 468;
+      hud.update({ ...exploreVm, party: threeAffixParty }, { isPreview: false });
+      wraps[2]!.dispatchEvent({ type: 'mouseover' });
+      expect(readCssVar(partyStrip, '--nc-party-pop-left')).toBe('324px');
+
+      // Battle entrance frame with battleHudAlpha = 0 hides bindingBar -> anchor must remain 324px (not wiped!)
+      hud.update(
+        { ...baseBattle, phase: 'battle', party: threeAffixParty },
+        { isPreview: false, battleHudAlpha: 0 },
+      );
+      expect(readCssVar(partyStrip, '--nc-party-pop-left')).toBe('324px');
+
+      // R75-3: .nc-synergy-strip--overflow does NOT mutate padding-right (zero self-sustaining hysteresis)
+      // and hidden->visible transition re-measures accurately!
+      const css = stripCssComments(readRepoFile('src/ui/styles.css'));
+      const overflowMatch = /(?:^|\})\s*\.nc-synergy-strip--overflow\s*\{([^}]*)\}/.exec(css);
+      expect(overflowMatch).not.toBeNull();
+      expect(overflowMatch![1]).not.toMatch(/padding-right:/);
+
+      const fiveSynergies = (['corrode', 'seal', 'echo', 'ember', 'bond'] as const).map((tag, i) => ({
+        tag,
+        label: ['蚀渊', '刻印', '幽鸣', '残薪', '灵契'][i]!,
+        count: 2,
+        tier: 1 as const,
+        nextThreshold: 3 as const,
+        pillLabel: `✦ ${['蚀渊', '刻印', '幽鸣', '残薪', '灵契'][i]!} 2件`,
+        activeBonusSummary: '测试 +5%',
+        nextBonusSummary: null,
+        tooltip: '测试',
+      }));
+      const strip = activeDom.host.findByClass('nc-synergy-strip')! as unknown as {
+        clientWidth: number;
+        scrollWidth: number;
+        scrollLeft: number;
+        classList: { contains(t: string): boolean };
+      };
+      // First rendered while unmeasured (0x0) -> headless fallback latches overflow=true
+      strip.clientWidth = 0;
+      strip.scrollWidth = 0;
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+      // Next identical-signature frame once visible (400px >= 280px) -> MUST re-measure and clear overflow=false!
+      strip.clientWidth = 400;
+      strip.scrollWidth = 280;
+      hud.update({ ...baseBattle, relicSynergies: fiveSynergies }, { isPreview: false });
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(false);
+    } finally {
+      hud.destroy();
+    }
+
+    // AUD-05: Settlement Card 3 groups '· ' + 已目击 inside a second .nc-settlement-sub-clause
+    const settlementOverlay = mountSettlementOverlay(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const baseVm = createPreviewViewModelSource('battle').getSnapshot();
+      settlementOverlay.update(
+        {
+          outcome: 'victory',
+          floorReached: 5,
+          maxFloor: 5,
+          turnsElapsed: 28,
+          battlesWon: 9,
+          pactsAttempted: 4,
+          pactsSucceeded: 2,
+          relicsCollected: 4,
+          newlyBoundSpecies: ['铭印兽', '鼓鸣兽'],
+          previousCodexBoundCount: 0,
+          codexBoundCount: 5,
+          codexDiscoveredCount: 12,
+          codexTotalSpecies: 84,
+          nextRunBonusPct: 1,
+        } as unknown as SettlementView,
+        { ...baseVm.codex, boundSpeciesCount: 5, totalSpecies: 84, discoveredCount: 12 },
+        false,
+        { reducedMotion: true },
+      );
+      const clauses = activeDom.host.findAllByClass('nc-settlement-sub-clause');
+      expect(clauses).toHaveLength(2);
+      expect(clauses[1]!.textContent).toBe('· 已目击 12/84');
+    } finally {
+      settlementOverlay.destroy();
+    }
   });
 });

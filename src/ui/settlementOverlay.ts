@@ -691,10 +691,12 @@ export function mountSettlementOverlay(
         createEl('span', 'nc-nowrap', `含首发首次入谱 ${starterNewlyBound} 种）`),
       );
       powerSub.appendChild(deltaClause);
-      powerSub.appendChild(createEl('span', undefined, '· '));
-      powerSub.appendChild(
+      const discoveredClause = createEl('span', 'nc-settlement-sub-clause');
+      discoveredClause.appendChild(createEl('span', undefined, '· '));
+      discoveredClause.appendChild(
         createEl('span', 'nc-nowrap', `已目击 ${discoveredCount}/${totalSpecies}`),
       );
+      powerSub.appendChild(discoveredClause);
     } else {
       powerSub.textContent = hasExplicitDiscovered
         ? totalCodexDelta > 0
