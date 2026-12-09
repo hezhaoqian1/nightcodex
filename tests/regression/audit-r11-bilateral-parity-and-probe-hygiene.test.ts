@@ -51,6 +51,7 @@ import {
   type BossChargeState,
   type CreatureInstance,
   type Rarity,
+  type RelicInstance,
   type RunState,
 } from '../../src/sim/index';
 import { mountHud } from '../../src/ui/hud';
@@ -2378,5 +2379,409 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         new BattleUiMirror(),
       ),
     ).not.toThrow();
+  });
+
+  it('Red-Team [P1-3 #1] strategy.ts: sparse/non-array encounters & relics in Floor-1 elite tactical retreat and pact bonus never throw TypeError', () => {
+    const base = createShadowRun(42, 5);
+    const active = mkUnit('f1_a0', 'echo_eave', 'front', { hp: 40, maxHp: 78 });
+    const faintedBench = mkUnit('f1_a1', 'corrode_moss', 'back', { hp: 0, maxHp: 84 });
+    const eliteFront = mkUnit('f1_e0', 'ember_candle', 'front', { hp: 80, maxHp: 80 });
+    const eliteBack = mkUnit('f1_e1', 'seal_stele', 'back', { hp: 90, maxHp: 90 });
+
+    const eliteEncId = 'enc_f1_sparse_elite';
+    const baseEncounter = base.dungeon.encounters[0]!;
+    const eliteEncounter = {
+      ...baseEncounter,
+      id: eliteEncId,
+      tier: 'elite' as const,
+      resolved: false,
+    };
+
+    const mkF1EliteState = (
+      encounters: RunState['dungeon']['encounters'],
+      relics: RunState['relics'],
+    ): RunState => ({
+      ...base,
+      floor: 1,
+      floorHostility: 0,
+      phase: 'battle',
+      stats: { ...base.stats, encountersAvoided: 0 },
+      dungeon: {
+        ...base.dungeon,
+        encounters,
+      },
+      relics,
+      party: {
+        activeIndex: 0,
+        maxSize: 3,
+        members: [active, faintedBench],
+      },
+      battle: {
+        encounterId: eliteEncId,
+        isBoss: false,
+        turn: 1,
+        enemies: [eliteFront, eliteBack],
+        enemyIntents: [],
+        pactTargetUid: eliteFront.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 20,
+          chanceBp: 1500,
+          breakdown: { baseBp: 2000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 500 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+      },
+    });
+
+    // Sparse encounters `[null, eliteEncounter]` + sparse relics `[null, relic_night_lantern]`
+    // exercises L599-601 (computeRelicAndAffixPactBonusBp) and L1506-1508 (F1 elite tactical flee).
+    const sparseEliteState = mkF1EliteState(
+      [null, eliteEncounter] as unknown as RunState['dungeon']['encounters'],
+      [
+        null,
+        { id: 'relic_night_lantern', active: true } as RelicInstance,
+      ] as unknown as RunState['relics'],
+    );
+    const sparsePlan = decideBattleAction(sparseEliteState, new BattleUiMirror());
+    expect(sparsePlan.simInput).toEqual({ type: 'flee' });
+    expect(sparsePlan.reason).toBe('flee_floor1_elite_tactical');
+
+    // Non-array encounters/relics (`null`) must not throw either.
+    const nullArraysState = mkF1EliteState(
+      null as unknown as RunState['dungeon']['encounters'],
+      null as unknown as RunState['relics'],
+    );
+    expect(() => decideBattleAction(nullArraysState, new BattleUiMirror())).not.toThrow();
+  });
+
+  it('Red-Team [P1-3 #2] strategy.ts getStatusStacks: detonate_status with statuses=null and sparse [null, st] never throws TypeError', () => {
+    const base = createShadowRun(42, 5);
+
+    const buildDetonateState = (
+      activeSkills: string[],
+      activeStatuses: CreatureInstance['statuses'],
+      enemyStatuses: CreatureInstance['statuses'],
+    ): RunState => {
+      const hero = mkUnit('det_hero', 'ember_candle', 'front', {
+        hp: 50,
+        maxHp: 90,
+        skillIds: activeSkills,
+        statuses: activeStatuses,
+      });
+      const foe = mkUnit('det_foe', 'corrode_moss', 'front', {
+        hp: 95,
+        maxHp: 95,
+        statuses: enemyStatuses,
+      });
+      return {
+        ...base,
+        phase: 'battle',
+        party: { activeIndex: 0, maxSize: 3, members: [hero] },
+        battle: {
+          encounterId: 'enc_redteam_detonate_sparse_statuses',
+          isBoss: false,
+          turn: 2,
+          enemies: [foe],
+          enemyIntents: [],
+          pactTargetUid: foe.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: 25,
+            chanceBp: 1800,
+            breakdown: { baseBp: 2000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 200 },
+            bondCondition: null,
+            conditionMet: false,
+          },
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          enemyEnrageStacks: 0,
+          awaitingAction: 'player',
+          skillCooldowns: {},
+        },
+      };
+    };
+
+    // Case 2a: detonate_status from self (`ember_mound_vent`, shield bonus) with statuses = null & sparse [null, st]
+    expect(() =>
+      decideBattleAction(
+        buildDetonateState(
+          ['ember_mound_vent', 'basic_strike'],
+          null as unknown as CreatureInstance['statuses'],
+          [],
+        ),
+        new BattleUiMirror(),
+      ),
+    ).not.toThrow();
+    expect(() =>
+      decideBattleAction(
+        buildDetonateState(
+          ['ember_mound_vent', 'basic_strike'],
+          [null, { id: 'ember', stacks: 2 }] as unknown as CreatureInstance['statuses'],
+          [],
+        ),
+        new BattleUiMirror(),
+      ),
+    ).not.toThrow();
+
+    // Case 2b: detonate_status from target (`echo_anvil_toll` + `corrode_bloom`, damage & weakness bonus)
+    // with enemy.statuses = null and sparse [null, corrode, echo]
+    expect(() =>
+      decideBattleAction(
+        buildDetonateState(
+          ['echo_anvil_toll', 'corrode_bloom', 'basic_strike'],
+          [],
+          null as unknown as CreatureInstance['statuses'],
+        ),
+        new BattleUiMirror(),
+      ),
+    ).not.toThrow();
+    expect(() =>
+      decideBattleAction(
+        buildDetonateState(
+          ['echo_anvil_toll', 'corrode_bloom', 'basic_strike'],
+          [],
+          [
+            null,
+            { id: 'corrode', stacks: 3 },
+            { id: 'echo', stacks: 2 },
+          ] as unknown as CreatureInstance['statuses'],
+        ),
+        new BattleUiMirror(),
+      ),
+    ).not.toThrow();
+  });
+
+  it('Red-Team [P1-3 #3] strategy.ts chooseBestShrineOptionIndex & verifyDomMatchesShadow: sparse/non-array relics never throw and keep 1:1 liveAdapter parity', () => {
+    const mkRelic = (id: string): RelicInstance => ({
+      id,
+      charges: 0,
+      maxCharges: 0,
+      active: true,
+      triggeredCount: 0,
+    });
+    const synergyRelics = CONTENT_PACK.relics.filter((r) => r.synergyTags.length > 0);
+    expect(synergyRelics.length).toBeGreaterThanOrEqual(3);
+    const owned0 = synergyRelics[0]!;
+    const candA = synergyRelics[1]!;
+    const candB = synergyRelics[2]!;
+
+    const cleanIdx = chooseBestShrineOptionIndex([candA.id, candB.id], undefined, undefined, {
+      relicSynergyMode: true,
+      ownedRelics: [mkRelic(owned0.id)],
+    });
+    const sparseIdx = chooseBestShrineOptionIndex([candA.id, candB.id], undefined, undefined, {
+      relicSynergyMode: true,
+      ownedRelics: [null, mkRelic(owned0.id), undefined] as unknown as RelicInstance[],
+    });
+    expect(sparseIdx).toBe(cleanIdx);
+    expect(() =>
+      chooseBestShrineOptionIndex([candA.id, candB.id], undefined, undefined, {
+        relicSynergyMode: true,
+        ownedRelics: null as unknown as RelicInstance[],
+      }),
+    ).not.toThrow();
+
+    // Bilateral HUD parity: sparse shadow.relics `[null, r0, null, r1]` projected via liveAdapter + mountHud + readDom
+    mountedEnv = installMountedUiEnv();
+    const hud = mountHud(mountedEnv.root as unknown as HTMLElement);
+    activeHud = hud;
+
+    const base = createShadowRun(42, 5);
+    const sparseRelicsState: RunState = {
+      ...base,
+      relicSynergyMode: true,
+      relics: [
+        null,
+        mkRelic(owned0.id),
+        null,
+        mkRelic(candA.id),
+      ] as unknown as RunState['relics'],
+    };
+    const vm = projectRunStateToViewModel(sparseRelicsState, { content: CONTENT_PACK });
+    hud.update(vm);
+    const dom = mountedEnv.readDom();
+    expect(dom.relicCount).toBe(2);
+    expect([...dom.relicIds].sort()).toEqual([owned0.id, candA.id].sort());
+    expect(verifyDomMatchesShadow(dom, sparseRelicsState)).toEqual([]);
+
+    // Non-array shadow.relics = null also aligns with 0 rendered DOM relics
+    const nullRelicsState: RunState = {
+      ...base,
+      relicSynergyMode: true,
+      relics: null as unknown as RunState['relics'],
+    };
+    hud.update(projectRunStateToViewModel(nullRelicsState, { content: CONTENT_PACK }));
+    const nullDom = mountedEnv.readDom();
+    expect(nullDom.relicCount).toBe(0);
+    expect(verifyDomMatchesShadow(nullDom, nullRelicsState)).toEqual([]);
+
+    // Negative control: mismatched DOM relicCount must still fail verification
+    const badDom: DomSnapshot = { ...dom, relicCount: 3 };
+    expect(
+      verifyDomMatchesShadow(badDom, sparseRelicsState).some((e) =>
+        e.includes('relic count mismatch'),
+      ),
+    ).toBe(true);
+  });
+
+  it('Red-Team [P1-3 #4] strategy.ts decideBattleAction: [livingAdd, deadBoss] & missing bossUid never misidentify add as charging boss, and sparse bossState=undefined aligns isEffBossTarget', () => {
+    const base = createShadowRun(42, 5);
+    const fumeSpec = getBossArchetypeSpec('f3_fume')!;
+    const fumeChargeSpec = fumeSpec.phaseCharges[1]!;
+
+    // Case 4a: `[livingAdd, deadBoss]` where `livingAdd` at index 0 is unbound & capturable (high pact chance)
+    // and `bossState.charge` is stale with either missing `bossUid` or `deadBoss.uid` (hp=0).
+    // If `bossIdx` falls back to 0, `livingAdd` is misidentified as a charging boss, killing it looks like a
+    // boss-charge interrupt, suppressing pact (`suppressPactForBossInterrupt = true`) instead of pacting!
+    const hero = mkUnit('bi_hero', 'echo_eave', 'front', {
+      hp: 78,
+      maxHp: 78,
+      skillIds: ['basic_strike'],
+    });
+    const livingAdd = mkUnit('bi_add0', 'corrode_moss', 'front', {
+      hp: 4,
+      maxHp: 84,
+      weakness: 4,
+      hostility: 0,
+    });
+    const deadBoss = mkUnit('bi_dead_boss', 'corrode_fume', 'front', {
+      hp: 0,
+      maxHp: 200,
+    });
+
+    const mkDeadOrMissingBossState = (bossUid: string): RunState => ({
+      ...base,
+      floor: 3,
+      phase: 'battle',
+      codex: { ...base.codex, entries: {}, pactedSpeciesCount: 0 },
+      party: { activeIndex: 0, maxSize: 3, members: [hero] },
+      battle: {
+        encounterId: 'enc_redteam_dead_boss_charge',
+        isBoss: true,
+        turn: 4,
+        enemies: [livingAdd, deadBoss],
+        enemyIntents: [],
+        pactTargetUid: livingAdd.uid,
+        pactFactors: {
+          weakness: 4,
+          sameClanCount: 0,
+          hostility: 0,
+          chanceBp: 7200,
+          breakdown: { baseBp: 3200, weaknessBp: 4000, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: true,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+        bossState: {
+          archetypeId: 'f3_fume',
+          bossUid,
+          phase: 2,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 1,
+          charge: {
+            ultimateId: fumeChargeSpec.ultimateId,
+            element: fumeChargeSpec.element,
+            remainingTurns: 1,
+            totalTurns: fumeChargeSpec.chargeTurns,
+            interruptKinds: ['shield_break'],
+            targetRow: fumeChargeSpec.targetRow,
+            basePower: fumeChargeSpec.basePower,
+            pierceShield: fumeChargeSpec.pierceShield,
+            backlashDamageBp: fumeChargeSpec.backlashDamageBp,
+            backlashWeakness: fumeChargeSpec.backlashWeakness,
+            backlashVulnerable: fumeChargeSpec.backlashVulnerable,
+          },
+        },
+      },
+    });
+
+    // Missing bossUid (boss removed/despawned): MUST NOT fall back to enemies[0] (`livingAdd`)!
+    const missingUidPlan = decideBattleAction(
+      mkDeadOrMissingBossState('boss_uid_not_in_enemies'),
+      new BattleUiMirror(),
+    );
+    expect(missingUidPlan.simInput.type).toBe('attempt_pact');
+
+    // Dead boss at index 1 (`[livingAdd, deadBoss]`): MUST NOT misidentify `livingAdd` as charging boss!
+    const deadBossPlan = decideBattleAction(
+      mkDeadOrMissingBossState(deadBoss.uid),
+      new BattleUiMirror(),
+    );
+    expect(deadBossPlan.simInput.type).toBe('attempt_pact');
+
+    // Case 4b: `bossState === undefined` on sparse `[null, lowPactBoss, backAdd]` (L2311).
+    // `lowPactBoss` is killable by `basic_strike` (`slot 0`) with low pact chance (< 3800) while `backAdd`
+    // keeps `preview.phase === 'battle'`. Because `isEffBossTarget` must identify the first non-null enemy
+    // (`lowPactBoss` at index 1) rather than hardcoding `effTargetIdx === 0`, the bot MUST take the +400
+    // guaranteed boss kill (`basic_strike`) instead of stalling with zero-damage setup (`uni_moss_dew`).
+    const lowHpHero = mkUnit('bi_hero2', 'echo_eave', 'front', {
+      hp: 70,
+      maxHp: 150,
+      spd: 99,
+      skillIds: ['basic_strike', 'uni_moss_dew'],
+    });
+    const lowPactBoss = mkUnit('bi_sparse_boss', 'corrode_fume', 'front', {
+      hp: 4,
+      maxHp: 200,
+      weakness: 0,
+      hostility: 80,
+    });
+    const backAdd = mkUnit('bi_back_add', 'corrode_thorn', 'back', {
+      hp: 70,
+      maxHp: 70,
+    });
+    const sparseNoBossState: RunState = {
+      ...base,
+      floor: 3,
+      phase: 'battle',
+      codex: { ...base.codex, entries: {}, pactedSpeciesCount: 0 },
+      party: { activeIndex: 0, maxSize: 3, members: [lowHpHero] },
+      battle: {
+        encounterId: 'enc_redteam_sparse_boss_no_state',
+        isBoss: true,
+        turn: 3,
+        enemies: [null, lowPactBoss, backAdd] as unknown as CreatureInstance[],
+        enemyIntents: [],
+        pactTargetUid: lowPactBoss.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 80,
+          chanceBp: 800,
+          breakdown: { baseBp: 2000, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1200 },
+          bondCondition: null,
+          conditionMet: false,
+        },
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        enemyEnrageStacks: 0,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+      },
+    };
+    const killPlan = decideBattleAction(sparseNoBossState, new BattleUiMirror());
+    expect(killPlan.simInput).toEqual({ type: 'use_skill', skillIndex: 0, targetIndex: 1 });
   });
 });

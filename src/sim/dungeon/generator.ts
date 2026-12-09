@@ -7381,13 +7381,14 @@ export function generateDungeonFloor(
         }
       }
 
-      // Compact profiled doorway-threshold rescue (Audit 6b89 #2):
+      // Compact profiled doorway-threshold rescue (Audit 6b89 #2 + Red-Team P1-4):
       // on compact maps (`width <= 24 && height <= 18`) under floor profiles,
-      // strictly prefer an unoccupied non-doorway interior floor tile inside
-      // `chosen.room` over a corridor-adjacent doorway tile whenever one exists,
-      // while preserving Vault guardability (in-room guard, default-radius
-      // external guard, or minimum expanded `vaultAlertRadius`). Zero legacy
-      // `useFloorProfile: false` drift and zero extra RNG.
+      // prefer an unoccupied non-doorway interior floor tile inside `chosen.room`
+      // over a corridor-adjacent doorway tile ONLY when doing so does NOT degrade
+      // `safeFromEnc` (`manhattan >= 2` from unresolved encounters strictly outranks
+      // `nonDoorway`, matching L5790 & L5897), while preserving Vault guardability
+      // (in-room guard, default-radius external guard, or minimum expanded
+      // `vaultAlertRadius`). Zero legacy `useFloorProfile: false` drift and zero extra RNG.
       if (
         profile !== null &&
         compactMap &&
@@ -7398,6 +7399,16 @@ export function generateDungeonFloor(
         const relocOrigPos =
           relocEncIdx >= 0 ? encounters[relocEncIdx]?.pos : undefined;
         const relocDestPos = chosenRelocation !== null ? chosenRelocation.dest : undefined;
+        let chosenEncDist = Number.MAX_SAFE_INTEGER;
+        for (let ei = 0; ei < encounters.length; ei += 1) {
+          const enc = encounters[ei];
+          if (enc === undefined || enc.resolved) continue;
+          const ePos =
+            ei === relocEncIdx && relocDestPos !== undefined ? relocDestPos : enc.pos;
+          const d = manhattan(chosen.pos, ePos);
+          if (d < chosenEncDist) chosenEncDist = d;
+        }
+        const chosenSafeFromEnc = chosen.safeFromEnc || chosenEncDist >= 2;
         let bestInteriorPos: Point | undefined;
         let bestInteriorSafe = false;
         let bestInteriorCenterDist = Number.MAX_SAFE_INTEGER;
@@ -7447,7 +7458,7 @@ export function generateDungeonFloor(
             }
           }
         }
-        if (bestInteriorPos !== undefined) {
+        if (bestInteriorPos !== undefined && (!chosenSafeFromEnc || bestInteriorSafe)) {
           const interiorPos = bestInteriorPos;
           chosen = {
             ...chosen,

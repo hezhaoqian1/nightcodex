@@ -552,15 +552,18 @@ export interface BotActionPlan {
 }
 
 function getStatusStacks(unit: CreatureInstance | undefined, statusId: string): number {
-  if (unit === undefined) {
+  if (unit == null) {
     return 0;
   }
   if (statusId === 'weakness') {
     return unit.weakness;
   }
+  if (!Array.isArray(unit.statuses)) {
+    return 0;
+  }
   let total = 0;
   for (const st of unit.statuses) {
-    if (st.id === statusId) {
+    if (st != null && st.id === statusId) {
       total += st.stacks;
     }
   }
@@ -596,8 +599,9 @@ function computeRelicAndAffixPactBonusBp(state: RunState): number {
   const MAX_PACT_BONUS_BP = 5000;
   const ELITE_TRIAL_HIGH_BOND_PACT_BONUS_BP = 1500;
   let bonusBp = 0;
-  for (const relic of state.relics) {
-    if (!relic.active) {
+  const stateRelics = Array.isArray(state.relics) ? state.relics : [];
+  for (const relic of stateRelics) {
+    if (relic == null || !relic.active) {
       continue;
     }
     const def = RELIC_BY_ID.get(relic.id);
@@ -1193,12 +1197,11 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
   // While a boss is actively charging (`bossState.charge`), route focus to the best interrupt target
   // (boss directly, auto back-row snipe, or a killable add for `clear_adds` such as 3F-3 `f3_fume`).
   const bossCharge = battle.bossState?.charge ?? null;
-  const resolvedBossIdx =
+  const bossIdx =
     battle.bossState?.bossUid !== undefined
-      ? enemies.findIndex((e) => e != null && e.uid === battle.bossState!.bossUid)
-      : 0;
-  const bossIdx = resolvedBossIdx >= 0 ? resolvedBossIdx : 0;
-  const bossUnit = enemies[bossIdx];
+      ? enemies.findIndex((e) => e != null && e.hp > 0 && e.uid === battle.bossState!.bossUid)
+      : enemies.findIndex((e) => e != null);
+  const bossUnit = bossIdx >= 0 ? enemies[bossIdx] : undefined;
   const activeBossCharge =
     bossCharge !== null && bossUnit != null && bossUnit.hp > 0
       ? { charge: bossCharge, boss: bossUnit, bossIndex: bossIdx }
@@ -1503,9 +1506,13 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
     (state.floorHostility ?? 0) < 5 &&
     state.stats.encountersAvoided === 0
   ) {
-    const encNode = state.dungeon.encounters.find((e) => e.id === battle.encounterId);
+    const dungeonEncounters = Array.isArray(state.dungeon?.encounters)
+      ? state.dungeon.encounters
+      : [];
+    const encNode = dungeonEncounters.find((e) => e != null && e.id === battle.encounterId);
     if (encNode?.tier === 'elite') {
-      const hasNightLantern = state.relics.some((r) => r.id === 'relic_night_lantern');
+      const stateRelics = Array.isArray(state.relics) ? state.relics : [];
+      const hasNightLantern = stateRelics.some((r) => r != null && r.id === 'relic_night_lantern');
       const anyFainted = partyMembers.some((m) => m == null || m.hp <= 0);
       const anyFoeCountersActive = livingIndices.some((idx) => {
         const foe = enemies[idx];
@@ -2306,9 +2313,9 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         // even when a back-row add keeps `preview.phase === 'battle'`.
         const isEffBossTarget =
           battle.isBoss &&
-          (battle.bossState !== undefined
+          (battle.bossState?.bossUid !== undefined
             ? effTarget.uid === battle.bossState.bossUid
-            : effTargetIdx === 0);
+            : enemies.find((e) => e != null)?.uid === effTarget.uid);
         if (
           battle.isBoss &&
           killsEffTarget &&
@@ -2514,9 +2521,9 @@ export function bfsPath(
   }
 
   const blocked = new Set<string>();
-  if (avoidEncounters) {
+  if (avoidEncounters && Array.isArray(floor.encounters)) {
     for (const enc of floor.encounters) {
-      if (!enc.resolved) {
+      if (enc != null && !enc.resolved) {
         const key = pointKey(enc.pos);
         if (!targets.has(key)) {
           blocked.add(key);
@@ -2607,9 +2614,9 @@ export function chooseBestShrineOptionIndex(
   const hasParty = partyMembers !== undefined && partyMembers.length > 0;
   const ownedRelicIdSet = new Set<string>();
   const ownedTagCounts = new Map<string, number>();
-  if (options?.relicSynergyMode === true && options.ownedRelics !== undefined) {
+  if (options?.relicSynergyMode === true && Array.isArray(options.ownedRelics)) {
     for (const r of options.ownedRelics) {
-      if (!r.active || ownedRelicIdSet.has(r.id)) continue;
+      if (r == null || !r.active || ownedRelicIdSet.has(r.id)) continue;
       ownedRelicIdSet.add(r.id);
       const ownedDef = lookup.get(r.id);
       if (ownedDef === undefined) continue;
@@ -2971,8 +2978,8 @@ export function shouldAcceptBloodPactAltar(
   }
   const rawPct = Number.isFinite(altar.hpCostPct) ? Math.floor(altar.hpCostPct) : 20;
   const safeHpCostPct = Math.max(10, Math.min(40, rawPct));
-  const hasVisionRelic = state.relics.some(
-    (r) => r.active && (r.id === 'relic_night_lantern' || r.id === 'relic_shadow_compass'),
+  const hasVisionRelic = (Array.isArray(state.relics) ? state.relics : []).some(
+    (r) => r != null && r.active && (r.id === 'relic_night_lantern' || r.id === 'relic_shadow_compass'),
   );
   if (altar.kind === 'sight_pact' && hasVisionRelic) {
     return false;
@@ -3038,7 +3045,10 @@ export function shouldAcceptEliteTrial(
   }
   // Avoid diving into a boosted non-fleeable 2-foe trial on Floor 1 with 0 relics;
   // accept once the party has at least 1 relic or reached Floor 2+ at strong HP!
-  if (state.floor <= 1 && state.relics.length === 0) {
+  const validRelicCount = Array.isArray(state.relics)
+    ? state.relics.filter((r) => r != null).length
+    : 0;
+  if (state.floor <= 1 && validRelicCount === 0) {
     return false;
   }
   return true;
@@ -3263,7 +3273,9 @@ export function decideExploreAction(
     }
   }
 
-  const unresolvedEncounters = dungeon.encounters.filter((e) => !e.resolved);
+  const unresolvedEncounters = Array.isArray(dungeon.encounters)
+    ? dungeon.encounters.filter((e) => e != null && !e.resolved)
+    : [];
   const needFloor1Battle =
     state.floor === 1 &&
     options.battlesOnFloor === 0 &&
@@ -3428,7 +3440,9 @@ export function decideExploreAction(
       health.avgHpRatio < 0.72 ||
       (state.floorHostility ?? 0) >= 5 ||
       state.stats.encountersAvoided > 0 ||
-      state.relics.some((r) => r.id === 'relic_night_lantern'));
+      (Array.isArray(state.relics) ? state.relics : []).some(
+        (r) => r != null && r.id === 'relic_night_lantern',
+      ));
   const unclaimedShrines = dungeon.shrines.filter((s) => !s.claimed);
   if (unclaimedShrines.length > 0) {
     const onShrine = unclaimedShrines.some((s) => s.pos.x === pos.x && s.pos.y === pos.y);
@@ -3903,13 +3917,19 @@ export function verifyDomMatchesShadow(
     );
   }
 
-  if (dom.relicCount !== shadow.relics.length) {
+  const validShadowRelics = Array.isArray(shadow.relics)
+    ? shadow.relics.filter(
+        (r): r is RelicInstance =>
+          typeof r === 'object' && r !== null && !Array.isArray(r) && typeof r.id === 'string',
+      )
+    : [];
+  if (dom.relicCount !== validShadowRelics.length) {
     errors.push(
-      `${prefix}relic count mismatch: DOM=${String(dom.relicCount)} vs shadow=${shadow.relics.length}`,
+      `${prefix}relic count mismatch: DOM=${String(dom.relicCount)} vs shadow=${validShadowRelics.length}`,
     );
   }
 
-  const expectedRelicIds = shadow.relics.map((r) => r.id);
+  const expectedRelicIds = validShadowRelics.map((r) => r.id);
   const domRelicIdsSorted = [...dom.relicIds].sort();
   const expectedRelicIdsSorted = [...expectedRelicIds].sort();
   const relicsMatch =
