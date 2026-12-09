@@ -2327,8 +2327,67 @@ export function mountHud(
     ambienceSliderRow.input,
   ];
 
+  function isIndexableCollection(value: unknown): value is ArrayLike<unknown> {
+    if (value === null || value === undefined || typeof value !== 'object') {
+      return false;
+    }
+    const candidate = value as { length?: unknown; [Symbol.iterator]?: unknown };
+    return typeof candidate.length === 'number' && typeof candidate[Symbol.iterator] === 'function';
+  }
+
+  function isNodeSelfHidden(node: unknown): boolean {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return true;
+    }
+    const candidate = node as { hidden?: unknown; getAttribute?: unknown };
+    if (candidate.hidden === true) {
+      return true;
+    }
+    if (typeof candidate.getAttribute === 'function') {
+      const hiddenAttr = (candidate.getAttribute as (name: string) => unknown)('hidden');
+      if (hiddenAttr !== null && hiddenAttr !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasVisibleDialogInBranch(node: unknown, maxDepth: number): boolean {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return false;
+    }
+    if (node === root || node === relicToastLayer || node === mixerPopover) {
+      return false;
+    }
+    if (isNodeSelfHidden(node)) {
+      return false;
+    }
+    const candidate = node as {
+      getAttribute?: unknown;
+      children?: unknown;
+    };
+    if (
+      typeof candidate.getAttribute === 'function' &&
+      (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
+    ) {
+      return true;
+    }
+    if (maxDepth <= 0) {
+      return false;
+    }
+    const branchChildren = candidate.children;
+    if (isIndexableCollection(branchChildren)) {
+      for (let i = 0; i < branchChildren.length; i += 1) {
+        if (hasVisibleDialogInBranch(branchChildren[i], maxDepth - 1)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function isDialogElementHidden(el: HTMLElement): boolean {
-    if (el.hidden === true) {
+    if (isNodeSelfHidden(el)) {
       return true;
     }
     if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
@@ -2343,7 +2402,7 @@ export function mountHud(
       typeof cur === 'object' &&
       hops < 32
     ) {
-      if ((cur as { hidden?: unknown }).hidden === true) {
+      if (isNodeSelfHidden(cur)) {
         return true;
       }
       cur = (cur as { parentNode?: unknown }).parentNode;
@@ -2353,6 +2412,19 @@ export function mountHud(
   }
 
   function hasOtherVisibleDialog(): boolean {
+    const containerChildren = (container as { children?: unknown }).children;
+    if (isIndexableCollection(containerChildren)) {
+      for (let i = 0; i < containerChildren.length; i += 1) {
+        const child = containerChildren[i];
+        if (child === root || child === relicToastLayer || child === mixerPopover) {
+          continue;
+        }
+        if (hasVisibleDialogInBranch(child, 3)) {
+          return true;
+        }
+      }
+      return false;
+    }
     if (typeof container.querySelectorAll !== 'function') {
       return false;
     }
@@ -3986,19 +4058,24 @@ export function mountHud(
   }
 
   function findRelicButton(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof Element)) {
+    if (typeof Element === 'undefined' || !(target instanceof Element)) {
       return null;
     }
-    const found = target.closest('button[data-relic-id]');
-    return found instanceof HTMLButtonElement ? found : null;
+    const found = typeof target.closest === 'function' ? target.closest('button[data-relic-id]') : null;
+    return typeof HTMLButtonElement !== 'undefined' && found instanceof HTMLButtonElement
+      ? found
+      : null;
   }
 
   function findSynergyButton(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof Element)) {
+    if (typeof Element === 'undefined' || !(target instanceof Element)) {
       return null;
     }
-    const found = target.closest('button[data-synergy-tag]');
-    return found instanceof HTMLButtonElement ? found : null;
+    const found =
+      typeof target.closest === 'function' ? target.closest('button[data-synergy-tag]') : null;
+    return typeof HTMLButtonElement !== 'undefined' && found instanceof HTMLButtonElement
+      ? found
+      : null;
   }
 
   const onRelicClick = (event: MouseEvent): void => {
@@ -4120,8 +4197,7 @@ export function mountHud(
   };
 
   const onRelicPanelPointerOut = (event: MouseEvent): void => {
-    const related = event.relatedTarget;
-    if (related instanceof Node && relicPanel.contains(related)) {
+    if (isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -4142,8 +4218,7 @@ export function mountHud(
   };
 
   const onRelicPanelFocusOut = (event: FocusEvent): void => {
-    const related = event.relatedTarget;
-    if (related instanceof Node && relicPanel.contains(related)) {
+    if (isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -5093,16 +5168,16 @@ export function mountHud(
 
   const readInspectedSkillSlot = (target: EventTarget | null): number | null => {
     const el =
-      target instanceof Element
+      typeof Element !== 'undefined' && target instanceof Element
         ? target
-        : target instanceof Node
+        : typeof Node !== 'undefined' && target instanceof Node
           ? target.parentElement
           : null;
-    if (!el) {
+    if (!el || typeof el.closest !== 'function') {
       return null;
     }
     const slotEl = el.closest('[data-skill-slot]');
-    if (!(slotEl instanceof HTMLElement)) {
+    if (typeof HTMLElement === 'undefined' || !(slotEl instanceof HTMLElement)) {
       return null;
     }
     const parsed = Number.parseInt(slotEl.dataset.skillSlot ?? '', 10);
@@ -5143,30 +5218,24 @@ export function mountHud(
 
   const readInspectedPartySlot = (target: EventTarget | null): number | null => {
     const el =
-      target instanceof Element
+      typeof Element !== 'undefined' && target instanceof Element
         ? target
-        : target instanceof Node
+        : typeof Node !== 'undefined' && target instanceof Node
           ? target.parentElement
           : null;
-    if (!el) {
+    if (!el || typeof el.closest !== 'function') {
       return null;
     }
     const slotEl = el.closest('[data-slot-index]');
-    if (!(slotEl instanceof HTMLElement)) {
+    if (typeof HTMLElement === 'undefined' || !(slotEl instanceof HTMLElement)) {
       return null;
     }
     const parsed = Number.parseInt(slotEl.dataset.slotIndex ?? '', 10);
     return Number.isInteger(parsed) && parsed >= 0 && parsed < PARTY_SLOT_COUNT ? parsed : null;
   };
 
-  const isInsidePartyAffixPopover = (target: EventTarget | null): boolean => {
-    if (target === null) {
-      return false;
-    }
-    const isNode =
-      target instanceof Element || (typeof Node !== 'undefined' && target instanceof Node);
-    return isNode && partyAffixPopover.contains(target as Node);
-  };
+  const isInsidePartyAffixPopover = (target: EventTarget | null): boolean =>
+    isTargetContainedIn(partyAffixPopover, target);
 
   const onPartyPointerOver = (event: MouseEvent): void => {
     const slotIdx = readInspectedPartySlot(event.target);
@@ -5178,12 +5247,7 @@ export function mountHud(
   };
 
   const onPartyPointerOut = (event: MouseEvent): void => {
-    const related = event.relatedTarget;
-    if (
-      related !== null &&
-      (related instanceof Element || (typeof Node !== 'undefined' && related instanceof Node)) &&
-      partyStrip.contains(related as Node)
-    ) {
+    if (isTargetContainedIn(partyStrip, event.relatedTarget)) {
       return;
     }
     closePartyAffixPopover();

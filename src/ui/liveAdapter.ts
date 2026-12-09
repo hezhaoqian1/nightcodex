@@ -13424,14 +13424,28 @@ function clampAudioMixerUnit(raw: unknown, fallback: number): number {
   return clamped === 0 ? 0 : clamped;
 }
 
+function readOwnAudioMixerField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 function normalizeAudioMixer(mixer: AudioMixerView | undefined): AudioMixerView | undefined {
   if (!isRecord(mixer)) {
     return undefined;
   }
+  const rec = mixer as unknown as Record<string, unknown>;
   return {
-    masterVolume: clampAudioMixerUnit(mixer.masterVolume, DEFAULT_AUDIO_MIXER_MASTER),
-    sfxVolume: clampAudioMixerUnit(mixer.sfxVolume, DEFAULT_AUDIO_MIXER_SFX),
-    ambienceVolume: clampAudioMixerUnit(mixer.ambienceVolume, DEFAULT_AUDIO_MIXER_AMBIENCE),
+    masterVolume: clampAudioMixerUnit(
+      readOwnAudioMixerField(rec, 'masterVolume'),
+      DEFAULT_AUDIO_MIXER_MASTER,
+    ),
+    sfxVolume: clampAudioMixerUnit(
+      readOwnAudioMixerField(rec, 'sfxVolume'),
+      DEFAULT_AUDIO_MIXER_SFX,
+    ),
+    ambienceVolume: clampAudioMixerUnit(
+      readOwnAudioMixerField(rec, 'ambienceVolume'),
+      DEFAULT_AUDIO_MIXER_AMBIENCE,
+    ),
   };
 }
 
@@ -13633,15 +13647,30 @@ export function createLiveViewModelSource(
       const audioMuted = Boolean(options?.getAudioMuted?.());
       const rawAudioMixer = options?.getAudioMixer?.();
       const hasAudioMixer = isRecord(rawAudioMixer);
-      const nextMasterVolume = hasAudioMixer
-        ? clampAudioMixerUnit(rawAudioMixer.masterVolume, DEFAULT_AUDIO_MIXER_MASTER)
-        : 0;
-      const nextSfxVolume = hasAudioMixer
-        ? clampAudioMixerUnit(rawAudioMixer.sfxVolume, DEFAULT_AUDIO_MIXER_SFX)
-        : 0;
-      const nextAmbienceVolume = hasAudioMixer
-        ? clampAudioMixerUnit(rawAudioMixer.ambienceVolume, DEFAULT_AUDIO_MIXER_AMBIENCE)
-        : 0;
+      const rawAudioMixerRec = hasAudioMixer
+        ? (rawAudioMixer as unknown as Record<string, unknown>)
+        : null;
+      const nextMasterVolume =
+        rawAudioMixerRec !== null
+          ? clampAudioMixerUnit(
+              readOwnAudioMixerField(rawAudioMixerRec, 'masterVolume'),
+              DEFAULT_AUDIO_MIXER_MASTER,
+            )
+          : 0;
+      const nextSfxVolume =
+        rawAudioMixerRec !== null
+          ? clampAudioMixerUnit(
+              readOwnAudioMixerField(rawAudioMixerRec, 'sfxVolume'),
+              DEFAULT_AUDIO_MIXER_SFX,
+            )
+          : 0;
+      const nextAmbienceVolume =
+        rawAudioMixerRec !== null
+          ? clampAudioMixerUnit(
+              readOwnAudioMixerField(rawAudioMixerRec, 'ambienceVolume'),
+              DEFAULT_AUDIO_MIXER_AMBIENCE,
+            )
+          : 0;
       const sameAudioMixer = hasAudioMixer
         ? lastVmAudioMixer !== undefined &&
           Object.is(nextMasterVolume, lastVmAudioMixer.masterVolume) &&
