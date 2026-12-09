@@ -113,6 +113,16 @@ interface MutableTileRenderInput {
 /** Shared empty dash array to avoid per-frame [] allocations in setLineDash resets. */
 const EMPTY_LINE_DASH: number[] = [];
 
+function safeSetLineDash(ctx: CanvasRenderingContext2D, segments: number[]): void {
+  if (typeof ctx.setLineDash === 'function') {
+    try {
+      ctx.setLineDash(segments);
+    } catch {
+      // Degrade cleanly on minimal/strict canvas mocks whose setLineDash throws.
+    }
+  }
+}
+
 /** Reusable mutable lantern anchor scratch record (consumed synchronously by callers). */
 const SCRATCH_LANTERN_ANCHOR: MutableAnchor2D = { x: 0, y: 0 };
 
@@ -428,8 +438,8 @@ function traceCourtyardWallCapReliefPath(
   const nh = rh * 0.84;
 
   // Left & right flanking parapet pilaster piers.
-  ctx.rect(rx + offset, ry + offset, pilW, rh);
-  ctx.rect(rx + rw - pilW + offset, ry + offset, pilW, rh);
+  traceRectOrFallbackEdges(ctx, rx + offset, ry + offset, pilW, rh);
+  traceRectOrFallbackEdges(ctx, rx + rw - pilW + offset, ry + offset, pilW, rh);
 
   // Central chamfered courtyard lantern-niche cartouche.
   if (nw > 3 && nh > 3) {
@@ -1171,9 +1181,7 @@ function drawWallRoomSeal(
   try {
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
-    if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash(EMPTY_LINE_DASH);
-    }
+    safeSetLineDash(ctx, EMPTY_LINE_DASH);
     const baseAlpha =
       typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
 
@@ -1432,6 +1440,8 @@ function drawDungeonTileInternal(
   suppressWallCapReliefOverride: boolean,
 ): void {
   if (
+    ctx == null ||
+    typeof ctx !== 'object' ||
     tile === null ||
     tile === undefined ||
     typeof tile !== 'object' ||
@@ -1453,12 +1463,12 @@ function drawDungeonTileInternal(
   try {
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
-    if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash(EMPTY_LINE_DASH);
+    safeSetLineDash(ctx, EMPTY_LINE_DASH);
+    if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+      ctx.beginPath();
+      ctx.rect(x, y, size, size);
+      ctx.clip();
     }
-    ctx.beginPath();
-    ctx.rect(x, y, size, size);
-    ctx.clip();
 
     if (tile.fog === 'hidden') {
       drawHiddenTile(ctx, tile, x, y, size, theme);
@@ -1554,7 +1564,14 @@ export function drawPlayerToken(
   size: number,
   timeSec?: number,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(size) || size <= 0) {
+  if (
+    ctx == null ||
+    typeof ctx !== 'object' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(size) ||
+    size <= 0
+  ) {
     return;
   }
 
@@ -1570,9 +1587,7 @@ export function drawPlayerToken(
       typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
-    if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash(EMPTY_LINE_DASH);
-    }
+    safeSetLineDash(ctx, EMPTY_LINE_DASH);
 
     // Soft immediate warm lantern aura grounding the bearer on the floor (reuses cached glow sprite when available).
     const auraR = Math.max(1, radius * (1.18 + 0.06 * pulse));
@@ -3041,6 +3056,9 @@ function drawLanternLightPool(
     }
     return;
   }
+  if (typeof ctx.createRadialGradient !== 'function') {
+    return;
+  }
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
   grad.addColorStop(0, withAlpha(PALETTE.amberBright, 1));
   grad.addColorStop(0.28, withAlpha(PALETTE.amberPrimary, 0.68));
@@ -3074,6 +3092,9 @@ function fillViewportVignetteGradient(
   const innerR = Math.max(1, Math.min(width, height) * innerRatio);
   const outerR = Math.max(innerR + 1, Math.hypot(cx, cy) * 1.04);
 
+  if (typeof ctx.createRadialGradient !== 'function') {
+    return;
+  }
   const vignette = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
   if (isCloisterMist) {
     vignette.addColorStop(0, withAlpha(abyssBg, 0));
@@ -4407,9 +4428,11 @@ function renderStaticTilesToContext(
       const ty = drawOriginY + cell.y * tileSize;
       targetCtx.save();
       try {
-        targetCtx.beginPath();
-        targetCtx.rect(tx, ty, tileSize, tileSize);
-        targetCtx.clip();
+        if (typeof targetCtx.rect === 'function' && typeof targetCtx.clip === 'function') {
+          targetCtx.beginPath();
+          targetCtx.rect(tx, ty, tileSize, tileSize);
+          targetCtx.clip();
+        }
         if (cell.fog === 'explored') {
           const baseAlpha =
             typeof targetCtx.globalAlpha === 'number' && Number.isFinite(targetCtx.globalAlpha)
@@ -5054,20 +5077,20 @@ function tryIncrementalStaticPatch(
   if (dirtyClipCount > 0) {
     staticCtx.save();
     try {
-      if (typeof staticCtx.setLineDash === 'function') {
-        staticCtx.setLineDash(EMPTY_LINE_DASH);
-      }
-      staticCtx.beginPath();
-      for (let gy = minGy; gy <= maxGy; gy += 1) {
-        const rowOffset = gy * gridWidth;
-        const ty = effDrawOriginY + gy * tileSize;
-        for (let gx = minGx; gx <= maxGx; gx += 1) {
-          if (dirtyFlags[rowOffset + gx] !== 0) {
-            staticCtx.rect(effDrawOriginX + gx * tileSize, ty, tileSize, tileSize);
+      safeSetLineDash(staticCtx, EMPTY_LINE_DASH);
+      if (typeof staticCtx.rect === 'function' && typeof staticCtx.clip === 'function') {
+        staticCtx.beginPath();
+        for (let gy = minGy; gy <= maxGy; gy += 1) {
+          const rowOffset = gy * gridWidth;
+          const ty = effDrawOriginY + gy * tileSize;
+          for (let gx = minGx; gx <= maxGx; gx += 1) {
+            if (dirtyFlags[rowOffset + gx] !== 0) {
+              staticCtx.rect(effDrawOriginX + gx * tileSize, ty, tileSize, tileSize);
+            }
           }
         }
+        staticCtx.clip();
       }
-      staticCtx.clip();
       staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
       staticCtx.fillStyle = abyssBg;
       staticCtx.fillRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
@@ -5795,9 +5818,7 @@ function drawCorrodeTideOverlayInternal(
 
   ctx.save();
   try {
-    if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash(EMPTY_LINE_DASH);
-    }
+    safeSetLineDash(ctx, EMPTY_LINE_DASH);
 
     // Quiet, static recessed channel corner ticks on mapped 'explored' flooded tiles:
     // permanent aqueduct layout remembered in fog-of-war (zero phase/timeSec animation,
@@ -5922,14 +5943,14 @@ function drawCorrodeTideOverlayInternal(
           const tx = originX + cell.x * tileSize;
           const ty = originY + cell.y * tileSize;
           if (edgeMask === 0) {
-            ctx.rect(tx + inset, ty + inset, innerSize, innerSize);
+            traceRectOrFallbackEdges(ctx, tx + inset, ty + inset, innerSize, innerSize);
           } else {
             const wx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillClearBase : inset);
             const wy0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillClearBase : inset);
             const wx1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillClearBase : inset);
             const wy1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillClearBase : inset);
             if (wx1 > wx0 && wy1 > wy0) {
-              ctx.rect(wx0, wy0, wx1 - wx0, wy1 - wy0);
+              traceRectOrFallbackEdges(ctx, wx0, wy0, wx1 - wx0, wy1 - wy0);
             }
           }
         }
@@ -5997,14 +6018,14 @@ function drawCorrodeTideOverlayInternal(
         const tx = originX + cell.x * tileSize;
         const ty = originY + cell.y * tileSize;
         if (edgeMask === 0) {
-          ctx.rect(tx, ty, tileSize, tileSize);
+          traceRectOrFallbackEdges(ctx, tx, ty, tileSize, tileSize);
         } else {
           const sx0 = tx + ((edgeMask & DOORWAY_EDGE_WEST) !== 0 ? sillClearBase : 0);
           const sy0 = ty + ((edgeMask & DOORWAY_EDGE_NORTH) !== 0 ? sillClearBase : 0);
           const sx1 = tx + tileSize - ((edgeMask & DOORWAY_EDGE_EAST) !== 0 ? sillClearBase : 0);
           const sy1 = ty + tileSize - ((edgeMask & DOORWAY_EDGE_SOUTH) !== 0 ? sillClearBase : 0);
           if (sx1 > sx0 && sy1 > sy0) {
-            ctx.rect(sx0, sy0, sx1 - sx0, sy1 - sy0);
+            traceRectOrFallbackEdges(ctx, sx0, sy0, sx1 - sx0, sy1 - sy0);
           }
         }
       }
@@ -6417,9 +6438,7 @@ export function drawPatrolLanternBeacon(
 
   ctx.save();
   try {
-    if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash(EMPTY_LINE_DASH);
-    }
+    safeSetLineDash(ctx, EMPTY_LINE_DASH);
     const baseAlpha =
       typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? ctx.globalAlpha : 1;
 
@@ -6596,13 +6615,15 @@ function drawLightPoolsForClip(
   if (cells.length === 0) return;
   ctx.save();
   try {
-    ctx.beginPath();
-    for (let i = 0; i < cells.length; i += 1) {
-      const cell = cells[i];
-      if (cell === undefined || cell === null) continue;
-      ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+    if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+      ctx.beginPath();
+      for (let i = 0; i < cells.length; i += 1) {
+        const cell = cells[i];
+        if (cell === undefined || cell === null) continue;
+        ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+      }
+      ctx.clip();
     }
-    ctx.clip();
     ctx.globalCompositeOperation = 'lighter';
 
     for (let i = 0; i < activeLanternCells.length; i += 1) {
@@ -6712,6 +6733,8 @@ export function drawDungeonViewport(
   options?: DungeonViewportOptions,
 ): void {
   if (
+    ctx == null ||
+    typeof ctx !== 'object' ||
     !Number.isFinite(width) ||
     !Number.isFinite(height) ||
     width <= 0 ||
@@ -6738,12 +6761,12 @@ export function drawDungeonViewport(
   try {
     ctx.lineCap = 'butt';
     ctx.lineJoin = 'miter';
-    if (typeof ctx.setLineDash === 'function') {
-      ctx.setLineDash(EMPTY_LINE_DASH);
+    safeSetLineDash(ctx, EMPTY_LINE_DASH);
+    if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+      ctx.beginPath();
+      ctx.rect(0, 0, width, height);
+      ctx.clip();
     }
-    ctx.beginPath();
-    ctx.rect(0, 0, width, height);
-    ctx.clip();
 
     if (
       !Number.isFinite(dungeon.width) ||
@@ -7143,9 +7166,7 @@ export function drawDungeonViewport(
       const targetCtx = staticCtx ?? ctx;
       targetCtx.save();
       try {
-        if (typeof targetCtx.setLineDash === 'function') {
-          targetCtx.setLineDash(EMPTY_LINE_DASH);
-        }
+        safeSetLineDash(targetCtx, EMPTY_LINE_DASH);
         targetCtx.fillStyle = theme.palette.abyssBg;
         targetCtx.fillRect(0, 0, bufW, bufH);
 
@@ -7322,9 +7343,11 @@ export function drawDungeonViewport(
     const ty = originY + cell.y * tileSize;
     ctx.save();
     try {
-      ctx.beginPath();
-      ctx.rect(tx, ty, tileSize, tileSize);
-      ctx.clip();
+      if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+        ctx.beginPath();
+        ctx.rect(tx, ty, tileSize, tileSize);
+        ctx.clip();
+      }
       SCRATCH_TILE_INPUT.floor = resolvedFloor;
       SCRATCH_TILE_INPUT.gridX = cell.x;
       SCRATCH_TILE_INPUT.gridY = cell.y;
@@ -7346,9 +7369,11 @@ export function drawDungeonViewport(
     const ty = originY + cell.y * tileSize;
     ctx.save();
     try {
-      ctx.beginPath();
-      ctx.rect(tx, ty, tileSize, tileSize);
-      ctx.clip();
+      if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+        ctx.beginPath();
+        ctx.rect(tx, ty, tileSize, tileSize);
+        ctx.clip();
+      }
       SCRATCH_TILE_INPUT.floor = resolvedFloor;
       SCRATCH_TILE_INPUT.gridX = cell.x;
       SCRATCH_TILE_INPUT.gridY = cell.y;
@@ -7401,14 +7426,16 @@ export function drawDungeonViewport(
     if (hasOnScreenBeacon) {
       ctx.save();
       try {
-        ctx.beginPath();
-        for (let j = 0; j < visibleWalkableCells.length; j += 1) {
-          const cell = visibleWalkableCells[j];
-          if (cell !== undefined && cell !== null) {
-            ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+        if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+          ctx.beginPath();
+          for (let j = 0; j < visibleWalkableCells.length; j += 1) {
+            const cell = visibleWalkableCells[j];
+            if (cell !== undefined && cell !== null) {
+              ctx.rect(originX + cell.x * tileSize, originY + cell.y * tileSize, tileSize, tileSize);
+            }
           }
+          ctx.clip();
         }
-        ctx.clip();
         for (let i = 0; i < SCRATCH_VISIBLE_PATROL_LANTERNS.length; i += 1) {
           const lantern = SCRATCH_VISIBLE_PATROL_LANTERNS[i];
           if (lantern === undefined) {

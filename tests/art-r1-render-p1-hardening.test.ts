@@ -1,0 +1,971 @@
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  BattleEntranceDirector,
+  type BattleEntranceStartOptions,
+} from '../src/render/battleEntrance';
+import {
+  BossStageDirector,
+  drawBossEntranceWarning,
+  drawBossHudBar,
+  formatInterruptInstruction,
+  getBossPresentationMeta,
+  type BossStageHudView,
+} from '../src/render/bossStage';
+import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
+import { FLOOR_THEMES } from '../src/render/floorThemes';
+import {
+  disposeTileCaches,
+  drawCorrodeTideOverlay,
+  drawDungeonTile,
+  drawDungeonViewport,
+  drawPatrolLanternBeacon,
+  drawPlayerToken,
+  type DungeonRenderCell,
+  type DungeonRenderView,
+} from '../src/render/tiles';
+import { BattleVfxDirector, type VfxTriggerContext } from '../src/render/vfx';
+import type { BattleEventView } from '../src/ui/viewModel';
+
+interface RecordedOp {
+  readonly op: string;
+  readonly alpha: number;
+  readonly fillStyle: unknown;
+  readonly strokeStyle: unknown;
+  readonly text?: string;
+}
+
+interface MockCanvasOptions {
+  readonly initialAlpha?: number;
+  readonly restoreAlpha?: boolean;
+  readonly restoreDash?: boolean;
+  readonly throwOnSetLineDash?: boolean;
+  readonly throwStrokeWhenDashed?: boolean;
+  readonly throwOnFillTextMatch?: string;
+  readonly omitRect?: boolean;
+  readonly omitClip?: boolean;
+}
+
+interface RecordingMock {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly ops: RecordedOp[];
+  readonly events: string[];
+  readonly assignedStyles: unknown[];
+  getSaveDepth: () => number;
+  getMinSaveDepth: () => number;
+  getLastDash: () => readonly number[];
+  getRectCalls: () => number;
+  getClipCalls: () => number;
+}
+
+function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
+  const restoreAlpha = options.restoreAlpha ?? true;
+  const restoreDash = options.restoreDash ?? true;
+  const ops: RecordedOp[] = [];
+  const events: string[] = [];
+  const assignedStyles: unknown[] = [];
+
+  let saveDepth = 0;
+  let minSaveDepth = 0;
+  let globalAlpha = options.initialAlpha ?? 1;
+  let fillStyle: unknown = '#0E1422';
+  let strokeStyle: unknown = '#0E1422';
+  let font = '600 12px sans-serif';
+  let lastDash: number[] = [];
+  let rectCalls = 0;
+  let clipCalls = 0;
+
+  const stack: Array<{ alpha: number; dash: number[]; font: string }> = [];
+  const noop = (): void => {};
+  const grad = { addColorStop: noop };
+
+  const recordOp = (op: string, text?: string): void => {
+    ops.push({
+      op,
+      alpha: globalAlpha,
+      fillStyle,
+      strokeStyle,
+      ...(text !== undefined ? { text } : {}),
+    });
+  };
+
+  const raw: Record<string, unknown> = {
+    get globalAlpha() {
+      return globalAlpha;
+    },
+    set globalAlpha(v: number) {
+      globalAlpha = v;
+    },
+    get fillStyle() {
+      return fillStyle;
+    },
+    set fillStyle(v: unknown) {
+      fillStyle = v;
+      assignedStyles.push(v);
+    },
+    get strokeStyle() {
+      return strokeStyle;
+    },
+    set strokeStyle(v: unknown) {
+      strokeStyle = v;
+      assignedStyles.push(v);
+    },
+    get font() {
+      return font;
+    },
+    set font(v: string) {
+      font = v;
+    },
+    textAlign: 'left',
+    textBaseline: 'middle',
+    lineWidth: 1,
+    lineJoin: 'miter',
+    lineCap: 'butt',
+    miterLimit: 10,
+    lineDashOffset: 0,
+    globalCompositeOperation: 'source-over',
+    save: () => {
+      saveDepth += 1;
+      stack.push({ alpha: globalAlpha, dash: lastDash.slice(), font });
+      events.push('save');
+    },
+    restore: () => {
+      saveDepth -= 1;
+      if (saveDepth < minSaveDepth) minSaveDepth = saveDepth;
+      const top = stack.pop();
+      if (top) {
+        if (restoreAlpha) globalAlpha = top.alpha;
+        if (restoreDash) lastDash = top.dash;
+        font = top.font;
+      }
+      events.push('restore');
+    },
+    translate: noop,
+    scale: noop,
+    rotate: noop,
+    setTransform: noop,
+    resetTransform: noop,
+    beginPath: noop,
+    closePath: noop,
+    moveTo: noop,
+    lineTo: noop,
+    bezierCurveTo: noop,
+    quadraticCurveTo: noop,
+    arc: noop,
+    ellipse: noop,
+    clearRect: noop,
+    drawImage: noop,
+    createLinearGradient: () => grad,
+    createRadialGradient: () => grad,
+    setLineDash: (segs: number[]) => {
+      if (options.throwOnSetLineDash) {
+        throw new Error('setLineDash unsupported');
+      }
+      lastDash = Array.isArray(segs) ? segs.slice() : [];
+      events.push(`setLineDash:[${lastDash.join(',')}]`);
+    },
+    fill: () => recordOp('fill'),
+    stroke: () => {
+      if (options.throwStrokeWhenDashed && lastDash.length > 0) {
+        throw new Error('stroke failed while dashed');
+      }
+      recordOp('stroke');
+    },
+    fillRect: () => recordOp('fillRect'),
+    strokeRect: () => recordOp('strokeRect'),
+    fillText: (text: string) => {
+      if (options.throwOnFillTextMatch !== undefined && text === options.throwOnFillTextMatch) {
+        throw new Error(`fillText failed for ${text}`);
+      }
+      recordOp('fillText', text);
+    },
+    strokeText: (text: string) => recordOp('strokeText', text),
+    measureText: (text: string) => ({ width: text.length * 10 }),
+  };
+
+  if (!options.omitRect) {
+    raw.rect = () => {
+      rectCalls += 1;
+    };
+  }
+  if (!options.omitClip) {
+    raw.clip = () => {
+      clipCalls += 1;
+    };
+  }
+
+  return {
+    ctx: raw as unknown as CanvasRenderingContext2D,
+    ops,
+    events,
+    assignedStyles,
+    getSaveDepth: () => saveDepth,
+    getMinSaveDepth: () => minSaveDepth,
+    getLastDash: () => lastDash,
+    getRectCalls: () => rectCalls,
+    getClipCalls: () => clipCalls,
+  };
+}
+
+function makeBossHudView(overrides: Partial<BossStageHudView> = {}): BossStageHudView {
+  return {
+    archetypeId: 'f3_abyss',
+    bossName: '渊蚀兽',
+    bossTitle: '渊蚀守坛',
+    clan: 'corrode',
+    element: 'water',
+    hp: 96,
+    maxHp: 140,
+    shield: 25,
+    phase: 1,
+    maxPhases: 2,
+    phaseTitle: '渊潮凝盾',
+    phaseThresholdsBp: [5000],
+    weakness: 2,
+    enrageStacks: 0,
+    effectiveHostility: 15,
+    intentSummary: null,
+    charge: {
+      ultimateId: 'abyss_deluge',
+      ultimateName: '渊潮覆坛',
+      element: 'water',
+      remainingTurns: 1,
+      interruptLabel: '打断：击破护盾',
+      targetSummary: '全阵',
+      estimatedPower: 26,
+    },
+    ...overrides,
+  };
+}
+
+function makeEntranceOptions(
+  overrides: Partial<BattleEntranceStartOptions> = {},
+): BattleEntranceStartOptions {
+  return {
+    isBoss: false,
+    reducedMotion: false,
+    enemyWorldPos: { x: 8, y: 5 },
+    playerWorldPos: { x: 5, y: 5 },
+    enemyName: '渊蚀兽',
+    seed: 1337,
+    ...overrides,
+  };
+}
+
+function makeDungeonFixture(
+  floor: 1 | 3 | 4 = 1,
+  opts?: { readonly includeMarkers?: boolean; readonly walls?: boolean },
+): DungeonRenderView {
+  const includeMarkers = opts?.includeMarkers ?? true;
+  const includeWalls = opts?.walls ?? true;
+  const cells: DungeonRenderCell[] = [];
+  for (let y = 0; y < 5; y += 1) {
+    for (let x = 0; x < 5; x += 1) {
+      const isWall = includeWalls && (x === 0 || y === 0 || x === 4 || y === 4);
+      cells.push({
+        x,
+        y,
+        walkable: !isWall,
+        fog: 'visible',
+        marker: !includeMarkers
+          ? 'none'
+          : x === 2 && y === 0
+            ? 'boss'
+            : x === 3 && y === 2
+              ? 'exit'
+              : x === 1 && y === 2
+                ? 'relic'
+                : 'none',
+        hasLantern: (x === 1 && y === 0) || (x === 2 && y === 1),
+      });
+    }
+  }
+  const floodedMask = new Array<boolean>(25).fill(false);
+  floodedMask[2 * 5 + 2] = true;
+  floodedMask[2 * 5 + 3] = true;
+
+  return {
+    width: 5,
+    height: 5,
+    floor,
+    playerX: 2,
+    playerY: 2,
+    cells,
+    ...(floor === 3
+      ? {
+          patrolLanterns: [
+            { x: 2, y: 2, lightRadius: 2.4 },
+          ],
+        }
+      : {}),
+    ...(floor === 4
+      ? {
+          corrodeTide: {
+            phase: 'warning' as const,
+            floodedMask,
+          },
+        }
+      : {}),
+  };
+}
+
+afterEach(() => {
+  disposeTileCaches();
+});
+
+describe('Track 4 — Live Render P1/P2 Hardening', () => {
+  describe('1. bossStage.ts (P1-1, P1-2, P2-1, P2-2)', () => {
+    it('[P1-1] preserves and multiplies caller globalAlpha across drawBossHudBar/chargeStrip, drawBossEntranceWarning, and all BossStageDirector ceremonies', () => {
+      // 1a. drawBossHudBar + drawBossChargeStrip (including on lightweight mock whose restore() does not restore globalAlpha)
+      const hudRec = createRecordingMock({ initialAlpha: 0.4, restoreAlpha: false });
+      drawBossHudBar(hudRec.ctx, makeBossHudView(), 0.5, true, 1280);
+      expect(hudRec.ops.length).toBeGreaterThan(10);
+      for (const op of hudRec.ops) {
+        expect(
+          op.alpha,
+          `drawBossHudBar op ${op.op} (${op.text ?? ''}) blew away caller globalAlpha=0.4 (got ${op.alpha})`,
+        ).toBeLessThanOrEqual(0.4 + 1e-6);
+      }
+      expect(hudRec.ctx.globalAlpha).toBeCloseTo(0.4, 6);
+      expect(hudRec.getSaveDepth()).toBe(0);
+
+      // 1b. drawBossEntranceWarning
+      const warnRec = createRecordingMock({ initialAlpha: 0.4, restoreAlpha: false });
+      drawBossEntranceWarning(warnRec.ctx, 'f3_abyss', 0.5, true, 1280, 720, 0.8);
+      expect(warnRec.ops.length).toBeGreaterThan(4);
+      for (const op of warnRec.ops) {
+        expect(
+          op.alpha,
+          `drawBossEntranceWarning op ${op.op} must multiply caller alpha (0.4 * 0.8 = 0.32), got ${op.alpha}`,
+        ).toBeCloseTo(0.32, 5);
+      }
+      expect(warnRec.ctx.globalAlpha).toBeCloseTo(0.4, 6);
+      expect(warnRec.getSaveDepth()).toBe(0);
+
+      // 1c. BossStageDirector ceremonies: shards, card (phase/interrupt/defeat), elementShift rings+badge, summon, unleash (normal/reducedStimulus/reducedMotion)
+      const scenarios: Array<{
+        readonly label: string;
+        readonly opts?: { reducedMotion?: boolean; reducedStimulus?: boolean };
+        readonly setup: (d: BossStageDirector) => void;
+      }> = [
+        {
+          label: 'phase+elemShift+summon+interrupt+shards',
+          setup: (d) => {
+            d.triggerPhaseChange({
+              fromPhase: 1,
+              toPhase: 2,
+              phaseTitle: '开窑焚火',
+              detailTag: '火力转相',
+              bossPos: BATTLE_STAGE_SLOTS.foeFront,
+            });
+            d.triggerElementShift({
+              fromElement: 'earth',
+              toElement: 'fire',
+              bossPos: BATTLE_STAGE_SLOTS.foeFront,
+            });
+            d.triggerSummonArrival({
+              speciesName: '淤蚀兽',
+              slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+            });
+            d.triggerChargeInterrupt({
+              ultimateName: '窑烬焚坛',
+              selfDamage: 24,
+              vulnerableApplied: 1,
+              bossPos: BATTLE_STAGE_SLOTS.foeFront,
+            });
+            d.update(260);
+          },
+        },
+        {
+          label: 'unleash-normal',
+          setup: (d) => {
+            d.triggerUltimateUnleashed({
+              archetypeId: 'f3_abyss',
+              ultimateId: 'abyss_deluge',
+              element: 'water',
+              totalDamage: 38,
+              targetsHit: 3,
+            });
+            d.update(220);
+          },
+        },
+        {
+          label: 'unleash+elemShift-reducedStimulus',
+          opts: { reducedStimulus: true },
+          setup: (d) => {
+            d.triggerElementShift({
+              fromElement: 'water',
+              toElement: 'wood',
+              bossPos: BATTLE_STAGE_SLOTS.foeFront,
+            });
+            d.triggerUltimateUnleashed({
+              archetypeId: 'f3_fume',
+              ultimateId: 'fume_blight',
+              element: 'fire',
+              totalDamage: 22,
+              targetsHit: 1,
+              targetRow: 'back',
+            });
+            d.update(220);
+          },
+        },
+        {
+          label: 'unleash+defeat-reducedMotion',
+          opts: { reducedMotion: true },
+          setup: (d) => {
+            d.triggerUltimateUnleashed({
+              archetypeId: 'f3_kiln',
+              ultimateId: 'kiln_inferno',
+              element: 'fire',
+              totalDamage: 30,
+              targetsHit: 2,
+            });
+            d.triggerBossDefeated({
+              archetypeId: 'f3_kiln',
+              outcome: 'slain',
+              bossName: '窑烬兽',
+              rewardSummary: '残印 +1',
+            });
+            d.update(240);
+          },
+        },
+      ];
+
+      for (const sc of scenarios) {
+        const dir = new BossStageDirector(sc.opts);
+        sc.setup(dir);
+        const rec = createRecordingMock({ initialAlpha: 0.35, restoreAlpha: false });
+        dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+        expect(rec.ops.length, `${sc.label} must render ops`).toBeGreaterThan(3);
+        for (const op of rec.ops) {
+          expect(
+            op.alpha,
+            `${sc.label} op ${op.op} exceeded caller globalAlpha=0.35 (got ${op.alpha})`,
+          ).toBeLessThanOrEqual(0.35 + 1e-6);
+        }
+        expect(rec.ctx.globalAlpha, `${sc.label} leaked globalAlpha`).toBeCloseTo(0.35, 6);
+        expect(rec.getSaveDepth()).toBe(0);
+      }
+    });
+
+    it('[P1-2] degrades cleanly when setLineDash throws and resets DASH_EMPTY inside finally before restore in drawElementShiftRings and drawSummon', () => {
+      // 2a. Throwing setLineDash never crashes bossStage's own setDash callers
+      const dashThrowRec = createRecordingMock({ throwOnSetLineDash: true });
+      const dirOk = new BossStageDirector();
+      dirOk.triggerPhaseChange({
+        fromPhase: 1,
+        toPhase: 2,
+        phaseTitle: '浊渊唤潮',
+        detailTag: '唤援合围',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      dirOk.triggerSummonArrival({
+        speciesName: '淤蚀兽',
+        slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+      });
+      dirOk.triggerChargeInterrupt({
+        ultimateName: '渊潮覆坛',
+        selfDamage: 20,
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      dirOk.update(200);
+
+      expect(() =>
+        drawBossEntranceWarning(dashThrowRec.ctx, 'f3_abyss', 0.5, false, 1280, 720, 1),
+      ).not.toThrow();
+      expect(() => dirOk.drawOverlay(dashThrowRec.ctx, 1280, 720)).not.toThrow();
+      expect(dashThrowRec.getSaveDepth()).toBe(0);
+      expect(dashThrowRec.ops.length).toBeGreaterThan(10);
+
+      // 2b. Mid-draw throw in drawElementShiftRings while [5,4] dash is active resets setLineDash([]) in finally BEFORE restore()
+      const shiftDir = new BossStageDirector();
+      shiftDir.triggerElementShift({
+        fromElement: 'earth',
+        toElement: 'fire',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      shiftDir.update(320); // t ~ 0.39 -> tt > 0.01 so DASH_SUMMON [5,4] is applied
+      const shiftRec = createRecordingMock({ restoreDash: false, throwStrokeWhenDashed: true });
+      expect(() => shiftDir.drawOverlay(shiftRec.ctx, 1280, 720)).toThrow('stroke failed while dashed');
+      expect(shiftRec.getSaveDepth()).toBe(0);
+      expect(shiftRec.getLastDash()).toEqual([]);
+      const shiftDashSetIdx = shiftRec.events.lastIndexOf('setLineDash:[5,4]');
+      const shiftDashClearIdx = shiftRec.events.lastIndexOf('setLineDash:[]');
+      const shiftRestoreAfterClear = shiftRec.events.indexOf('restore', shiftDashClearIdx + 1);
+      expect(shiftDashSetIdx).toBeGreaterThan(-1);
+      expect(shiftDashClearIdx).toBeGreaterThan(shiftDashSetIdx);
+      expect(shiftRestoreAfterClear).toBeGreaterThan(shiftDashClearIdx);
+
+      // 2c. Mid-draw throw in drawSummon while [5,4] dash is active resets setLineDash([]) in finally BEFORE restore()
+      const summonDir = new BossStageDirector();
+      summonDir.triggerSummonArrival({
+        speciesName: '淤蚀兽',
+        slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+      });
+      summonDir.update(180);
+      const summonRec = createRecordingMock({ restoreDash: false, throwStrokeWhenDashed: true });
+      expect(() => summonDir.drawOverlay(summonRec.ctx, 1280, 720)).toThrow('stroke failed while dashed');
+      expect(summonRec.getSaveDepth()).toBe(0);
+      expect(summonRec.getLastDash()).toEqual([]);
+      const sumDashSetIdx = summonRec.events.lastIndexOf('setLineDash:[5,4]');
+      const sumDashClearIdx = summonRec.events.lastIndexOf('setLineDash:[]');
+      const sumRestoreAfterClear = summonRec.events.indexOf('restore', sumDashClearIdx + 1);
+      expect(sumDashSetIdx).toBeGreaterThan(-1);
+      expect(sumDashClearIdx).toBeGreaterThan(sumDashSetIdx);
+      expect(sumRestoreAfterClear).toBeGreaterThan(sumDashClearIdx);
+    });
+
+    it('[P2-1] guards drawBossHudBar, drawBossEntranceWarning, and BossStageDirector.drawOverlay against null/undefined ctx or view', () => {
+      const rec = createRecordingMock();
+      const dir = new BossStageDirector();
+      dir.triggerPhaseChange({
+        fromPhase: 1,
+        toPhase: 2,
+        phaseTitle: '二阶',
+        detailTag: '详述',
+      });
+
+      expect(() =>
+        drawBossHudBar(null as unknown as CanvasRenderingContext2D, makeBossHudView(), 0.2, false),
+      ).not.toThrow();
+      expect(() =>
+        drawBossHudBar(undefined as unknown as CanvasRenderingContext2D, makeBossHudView(), 0.2, false),
+      ).not.toThrow();
+      expect(() =>
+        drawBossHudBar(rec.ctx, null as unknown as BossStageHudView, 0.2, false),
+      ).not.toThrow();
+      expect(() =>
+        drawBossHudBar(rec.ctx, undefined as unknown as BossStageHudView, 0.2, false),
+      ).not.toThrow();
+      expect(() =>
+        drawBossEntranceWarning(null as unknown as CanvasRenderingContext2D, 'f3_abyss', 0.2, false),
+      ).not.toThrow();
+      expect(() =>
+        dir.drawOverlay(null as unknown as CanvasRenderingContext2D, 1280, 720),
+      ).not.toThrow();
+      expect(rec.getSaveDepth()).toBe(0);
+    });
+
+    it('[P2-2] blocks Object.prototype keys (toString/constructor/valueOf) from leaking functions into styles or text', () => {
+      const rec = createRecordingMock();
+      const protoHud = makeBossHudView({
+        archetypeId: 'toString' as unknown as BossStageHudView['archetypeId'],
+        clan: 'toString' as unknown as BossStageHudView['clan'],
+        element: 'constructor' as unknown as BossStageHudView['element'],
+        charge: {
+          ultimateId: 'valueOf',
+          ultimateName: '渊潮覆坛',
+          element: 'toString' as unknown as NonNullable<BossStageHudView['charge']>['element'],
+          remainingTurns: 1,
+          interruptLabel: '打断：击破护盾',
+          targetSummary: '全阵',
+          estimatedPower: 20,
+        },
+      });
+
+      expect(() => drawBossHudBar(rec.ctx, protoHud, 0.3, false, 1280)).not.toThrow();
+      expect(() => drawBossEntranceWarning(rec.ctx, 'toString', 0.3, false, 1280, 720, 1)).not.toThrow();
+
+      const meta = getBossPresentationMeta('toString', 1, 'constructor', 'valueOf' as never);
+      expect(typeof meta.bossTitle).toBe('string');
+      expect(typeof meta.ultimateName).toBe('string');
+      expect(meta.ultimateName).not.toContain('function');
+      expect(formatInterruptInstruction(['toString' as never], 'constructor' as never)).not.toContain(
+        'function',
+      );
+
+      const dir = new BossStageDirector();
+      dir.triggerElementShift({
+        fromElement: 'toString' as never,
+        toElement: 'valueOf' as never,
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      dir.triggerUltimateUnleashed({
+        archetypeId: 'toString' as never,
+        ultimateId: 'constructor',
+        element: 'valueOf' as never,
+        totalDamage: 12,
+        targetsHit: 1,
+      });
+      dir.update(240);
+      expect(() => dir.drawOverlay(rec.ctx, 1280, 720)).not.toThrow();
+
+      for (const style of rec.assignedStyles) {
+        expect(typeof style, `Leaked non-string/non-gradient style: ${String(style)}`).not.toBe('function');
+        if (typeof style === 'string') {
+          expect(style).not.toContain('function ');
+          expect(style).not.toContain('[native code]');
+        }
+      }
+      for (const op of rec.ops) {
+        if (op.text !== undefined) {
+          expect(op.text).not.toContain('function ');
+          expect(op.text).not.toContain('[native code]');
+        }
+      }
+      expect(rec.getSaveDepth()).toBe(0);
+    });
+  });
+
+  describe('2. battleEntrance.ts (P1-3, P1-4, P2-3, P2-4)', () => {
+    it('[P1-3] prewarm() clears bannerMeasureCtx and stale PREWARM_BOSS_SUBTITLE measure cache in finally even if warmup throws mid-banner', () => {
+      const dir = new BattleEntranceDirector();
+      const throwingWarmup = createRecordingMock({
+        throwOnFillTextMatch: '镇守遭遇 · 第 1 回合',
+      });
+
+      expect(() => dir.prewarm(throwingWarmup.ctx, VIEWPORT.width, VIEWPORT.height)).toThrow(
+        'fillText failed',
+      );
+
+      const internal = dir as unknown as {
+        bannerMeasureCtx: CanvasRenderingContext2D | null;
+        bannerMainText: string;
+        bannerSubText: string;
+        bannerMainWidth: number;
+        bannerSubWidth: number;
+      };
+      expect(internal.bannerMeasureCtx).toBeNull();
+      expect(internal.bannerMainText).toBe('');
+      expect(internal.bannerSubText).toBe('');
+      expect(internal.bannerMainWidth).toBe(-1);
+      expect(internal.bannerSubWidth).toBe(-1);
+      expect(dir.isActive()).toBe(false);
+      expect(throwingWarmup.getSaveDepth()).toBe(0);
+
+      // Happy-path prewarm also leaves bannerMeasureCtx null and measure cache clean
+      const cleanWarmup = createRecordingMock();
+      dir.prewarm(cleanWarmup.ctx, VIEWPORT.width, VIEWPORT.height);
+      expect(internal.bannerMeasureCtx).toBeNull();
+      expect(internal.bannerSubText).toBe('');
+      expect(dir.isActive()).toBe(false);
+    });
+
+    it('[P1-4] setLineDashSafe degrades cleanly when ctx.setLineDash throws', () => {
+      const rec = createRecordingMock({ throwOnSetLineDash: true });
+      const dir = new BattleEntranceDirector();
+
+      expect(() => dir.prewarm(rec.ctx, VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+
+      dir.start(makeEntranceOptions({ isBoss: true }));
+      dir.update(0.1);
+      expect(() => dir.drawExploreAlert(rec.ctx, 640, 360, 48, 1280, 720)).not.toThrow();
+
+      dir.update(0.45);
+      expect(dir.getSnapshot().phase).toBe('wipe');
+      expect(() => dir.drawOverlay(rec.ctx, 1280, 720)).not.toThrow();
+
+      dir.update(0.5);
+      expect(dir.getSnapshot().phase).toBe('arrive');
+      expect(() => dir.drawOverlay(rec.ctx, 1280, 720)).not.toThrow();
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.ops.length).toBeGreaterThan(20);
+    });
+
+    it('[P2-3] multiplies caller globalAlpha instead of overwriting it in drawReducedWipe, drawInkWashWipe, and drawArriveBanner', () => {
+      // 3a. Reduced wipe seam (wp = 0.5)
+      const reducedDir = new BattleEntranceDirector();
+      reducedDir.start(makeEntranceOptions({ reducedMotion: true }));
+      while (
+        reducedDir.getSnapshot().phase !== 'wipe' ||
+        reducedDir.getSnapshot().wipeProgress < 0.5
+      ) {
+        reducedDir.update(0.005);
+      }
+      const redRec = createRecordingMock({ initialAlpha: 0.4, restoreAlpha: false });
+      reducedDir.drawOverlay(redRec.ctx, VIEWPORT.width, VIEWPORT.height);
+      expect(redRec.ops.length).toBeGreaterThan(0);
+      for (const op of redRec.ops) {
+        expect(op.alpha).toBeCloseTo(0.4, 5);
+      }
+      expect(redRec.ctx.globalAlpha).toBeCloseTo(0.4, 6);
+      expect(redRec.getSaveDepth()).toBe(0);
+
+      // 3b. Ink-wash wipe seam (wp = 0.5, covers both seam fillRect and 7 bands)
+      const wipeDir = new BattleEntranceDirector();
+      wipeDir.start(makeEntranceOptions({ isBoss: false }));
+      while (wipeDir.getSnapshot().phase !== 'wipe' || wipeDir.getSnapshot().wipeProgress < 0.5) {
+        wipeDir.update(0.005);
+      }
+      const wipeRec = createRecordingMock({ initialAlpha: 0.4, restoreAlpha: false });
+      wipeDir.drawOverlay(wipeRec.ctx, VIEWPORT.width, VIEWPORT.height);
+      expect(wipeRec.ops.length).toBeGreaterThan(5);
+      for (const op of wipeRec.ops) {
+        expect(op.alpha).toBeLessThanOrEqual(0.4 + 1e-6);
+      }
+      expect(wipeRec.ctx.globalAlpha).toBeCloseTo(0.4, 6);
+      expect(wipeRec.getSaveDepth()).toBe(0);
+
+      // 3c. Arrive banner (bannerAlpha === 1)
+      const arriveDir = new BattleEntranceDirector();
+      arriveDir.start(makeEntranceOptions({ isBoss: true, enemyName: '渊蚀兽' }));
+      arriveDir.update(1.1);
+      expect(arriveDir.getSnapshot().phase).toBe('arrive');
+      expect(arriveDir.getSnapshot().bannerAlpha).toBeGreaterThan(0.8);
+      const arriveRec = createRecordingMock({ initialAlpha: 0.35, restoreAlpha: false });
+      arriveDir.drawOverlay(arriveRec.ctx, VIEWPORT.width, VIEWPORT.height);
+      expect(arriveRec.ops.length).toBeGreaterThan(5);
+      for (const op of arriveRec.ops) {
+        expect(op.alpha).toBeLessThanOrEqual(0.35 + 1e-6);
+      }
+      expect(arriveRec.ctx.globalAlpha).toBeCloseTo(0.35, 6);
+      expect(arriveRec.getSaveDepth()).toBe(0);
+    });
+
+    it('[P2-4] guards drawExploreAlert, drawOverlay, and prewarm against null/undefined ctx', () => {
+      const dir = new BattleEntranceDirector();
+      expect(() =>
+        dir.prewarm(null as unknown as CanvasRenderingContext2D, 1280, 720),
+      ).not.toThrow();
+
+      dir.start(makeEntranceOptions({ isBoss: false }));
+      dir.update(0.08);
+      expect(() =>
+        dir.drawExploreAlert(null as unknown as CanvasRenderingContext2D, 640, 360, 48, 1280, 720),
+      ).not.toThrow();
+
+      dir.update(0.25);
+      expect(dir.getSnapshot().phase).toBe('wipe');
+      expect(() =>
+        dir.drawOverlay(null as unknown as CanvasRenderingContext2D, 1280, 720),
+      ).not.toThrow();
+
+      dir.update(0.4);
+      expect(dir.getSnapshot().phase).toBe('arrive');
+      expect(() =>
+        dir.drawOverlay(undefined as unknown as CanvasRenderingContext2D, 1280, 720),
+      ).not.toThrow();
+    });
+  });
+
+  describe('3. tiles.ts (minimal-mock setLineDash & rect/clip hardenings)', () => {
+    it('[tiles-P2-1] degrades cleanly when setLineDash throws across viewport, tile, player token, patrol lantern, and corrodeTide', () => {
+      const rec = createRecordingMock({ throwOnSetLineDash: true });
+      const f1 = makeDungeonFixture(1, { includeMarkers: false });
+      const f3 = makeDungeonFixture(3, { includeMarkers: false });
+      const f4 = makeDungeonFixture(4, { includeMarkers: false });
+
+      expect(() => drawDungeonViewport(rec.ctx, f1, 640, 480, 0.5)).not.toThrow();
+      expect(() => drawDungeonViewport(rec.ctx, f3, 640, 480, 0.5)).not.toThrow();
+      expect(() => drawDungeonViewport(rec.ctx, f4, 640, 480, 0.5)).not.toThrow();
+      expect(() =>
+        drawDungeonTile(
+          rec.ctx,
+          { floor: 1, gridX: 2, gridY: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: true },
+          0,
+          0,
+          48,
+          0.5,
+        ),
+      ).not.toThrow();
+      expect(() => drawPlayerToken(rec.ctx, 100, 100, 48, 0.5)).not.toThrow();
+      expect(() =>
+        drawPatrolLanternBeacon(rec.ctx, 100, 100, 48, FLOOR_THEMES[3], 0.5, 0, 1),
+      ).not.toThrow();
+      expect(() =>
+        drawCorrodeTideOverlay(
+          rec.ctx,
+          { phase: 'surge', floodedMask: f4.corrodeTide!.floodedMask },
+          f4.width,
+          f4.height,
+          f4.cells,
+          0,
+          0,
+          48,
+          FLOOR_THEMES[4],
+          0.5,
+        ),
+      ).not.toThrow();
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.ops.length).toBeGreaterThan(20);
+    });
+
+    it('[tiles-P2-2] degrades cleanly without throwing or leaking saveDepth on minimal mocks omitting ctx.rect / ctx.clip while preserving rect+clip calls when present', () => {
+      const f1 = makeDungeonFixture(1);
+      const floodedMask = new Array<boolean>(25).fill(false);
+      floodedMask[2 * 5 + 2] = true;
+      floodedMask[2 * 5 + 3] = true;
+      const f1WithPatrolAndWarning: DungeonRenderView = {
+        ...f1,
+        patrolLanterns: [{ x: 2, y: 2, lightRadius: 2.4 }],
+        corrodeTide: { phase: 'warning', floodedMask },
+      };
+      const f1WithPatrolAndSurge: DungeonRenderView = {
+        ...f1,
+        patrolLanterns: [{ x: 2, y: 2, lightRadius: 2.4 }],
+        corrodeTide: { phase: 'surge', floodedMask },
+      };
+      const f3Full = makeDungeonFixture(3);
+      const f4Full = makeDungeonFixture(4);
+
+      for (const mockCfg of [
+        { omitRect: true, omitClip: true },
+        { omitRect: true, omitClip: false },
+        { omitRect: false, omitClip: true },
+      ]) {
+        const minRec = createRecordingMock(mockCfg);
+        expect(() => drawDungeonViewport(minRec.ctx, f1, 640, 480, 0.4)).not.toThrow();
+        expect(() => drawDungeonViewport(minRec.ctx, f1WithPatrolAndWarning, 640, 480, 0.4)).not.toThrow();
+        expect(() => drawDungeonViewport(minRec.ctx, f1WithPatrolAndSurge, 640, 480, 0.4)).not.toThrow();
+        expect(() =>
+          drawCorrodeTideOverlay(
+            minRec.ctx,
+            { phase: 'warning', floodedMask },
+            f4Full.width,
+            f4Full.height,
+            f4Full.cells,
+            0,
+            0,
+            48,
+            FLOOR_THEMES[4],
+            0.4,
+          ),
+        ).not.toThrow();
+        expect(() =>
+          drawCorrodeTideOverlay(
+            minRec.ctx,
+            { phase: 'surge', floodedMask },
+            f4Full.width,
+            f4Full.height,
+            f4Full.cells,
+            0,
+            0,
+            48,
+            FLOOR_THEMES[4],
+            0.4,
+          ),
+        ).not.toThrow();
+        expect(() =>
+          drawDungeonTile(
+            minRec.ctx,
+            { floor: 1, gridX: 0, gridY: 0, walkable: false, fog: 'visible', marker: 'relic', hasLantern: true },
+            0,
+            0,
+            48,
+            0.4,
+          ),
+        ).not.toThrow();
+        expect(minRec.getSaveDepth()).toBe(0);
+        expect(minRec.getMinSaveDepth()).toBe(0);
+        expect(minRec.ops.length).toBeGreaterThan(20);
+      }
+
+      // Omitting clip only on full 3F & 4F viewports (with walls + patrol beacons + tide + light pools) also degrades cleanly
+      const noClipRec = createRecordingMock({ omitClip: true });
+      expect(() => drawDungeonViewport(noClipRec.ctx, f3Full, 640, 480, 0.4)).not.toThrow();
+      expect(() => drawDungeonViewport(noClipRec.ctx, f4Full, 640, 480, 0.4)).not.toThrow();
+      expect(noClipRec.getSaveDepth()).toBe(0);
+
+      // When rect & clip ARE present, normal clipping path executes identically
+      const fullRec = createRecordingMock();
+      drawDungeonViewport(fullRec.ctx, f3Full, 640, 480, 0.4);
+      expect(fullRec.getRectCalls()).toBeGreaterThan(5);
+      expect(fullRec.getClipCalls()).toBeGreaterThan(3);
+      expect(fullRec.getSaveDepth()).toBe(0);
+    });
+  });
+
+  describe('4. vfx.ts (drawBossIntro & drawCallout alpha composition & try/finally)', () => {
+    function makeVfxContext(element: 'fire' | 'water' = 'fire'): VfxTriggerContext {
+      return {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element,
+      };
+    }
+
+    it('[vfx-P2-1] multiplies caller baseAlpha in drawBossIntro (bandAlpha) and drawCallout (major & minor clarity pill)', () => {
+      // Boss intro bandAlpha at ageMs = 550 (bandAlpha === 1)
+      const introDir = new BattleVfxDirector();
+      const introEvent: BattleEventView = {
+        id: 'ev_boss_intro',
+        kind: 'boss_intro',
+        sourceId: 'foe_1',
+        targetId: 'foe_1',
+        value: 0,
+        effectiveness: 'neutral',
+        label: '渊蚀守坛 · 渊蚀兽',
+      };
+      introDir.trigger(introEvent, makeVfxContext('water'));
+      introDir.update(0.55);
+
+      const introRec = createRecordingMock({ initialAlpha: 0.4, restoreAlpha: false });
+      introDir.draw(introRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      const titleOp = introRec.ops.find((o) => o.text === '渊蚀守坛 · 渊蚀兽');
+      expect(titleOp).toBeDefined();
+      for (const op of introRec.ops) {
+        expect(
+          op.alpha,
+          `drawBossIntro op ${op.op} (${op.text ?? ''}) exceeded caller globalAlpha=0.4 (got ${op.alpha})`,
+        ).toBeLessThanOrEqual(0.4 + 1e-6);
+      }
+      expect(titleOp!.alpha).toBeCloseTo(0.4, 5);
+      expect(introRec.ctx.globalAlpha).toBeCloseTo(0.4, 6);
+      expect(introRec.getSaveDepth()).toBe(0);
+
+      // Major elemental callout + minor status callout with calloutClarity enabled
+      const calloutDir = new BattleVfxDirector({ calloutClarity: true });
+      const dmgEvent: BattleEventView = {
+        id: 'ev_dmg_major',
+        kind: 'hit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 42,
+        effectiveness: 'advantage',
+        label: '火',
+      };
+      const statusEvent: BattleEventView = {
+        id: 'ev_status_minor',
+        kind: 'weakness_add',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 1,
+        effectiveness: 'neutral',
+        label: '虚弱 +1',
+      };
+      calloutDir.trigger(dmgEvent, makeVfxContext('fire'));
+      calloutDir.trigger(statusEvent, makeVfxContext('water'));
+      calloutDir.update(0.16);
+
+      const calloutRec = createRecordingMock({ initialAlpha: 0.35, restoreAlpha: false });
+      calloutDir.draw(calloutRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      expect(calloutRec.ops.length).toBeGreaterThan(6);
+      for (const op of calloutRec.ops) {
+        expect(
+          op.alpha,
+          `drawCallout op ${op.op} (${op.text ?? ''}) exceeded caller globalAlpha=0.35 (got ${op.alpha})`,
+        ).toBeLessThanOrEqual(0.35 + 1e-6);
+      }
+      expect(calloutRec.ctx.globalAlpha).toBeCloseTo(0.35, 6);
+      expect(calloutRec.getSaveDepth()).toBe(0);
+    });
+
+    it('[vfx-P2-2] wraps drawCallout save/restore in try/finally so a throw inside drawElementEmblem never leaks saveDepth', () => {
+      const dir = new BattleVfxDirector();
+      const dmgEvent: BattleEventView = {
+        id: 'ev_emblem_throw',
+        kind: 'hit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 28,
+        effectiveness: 'advantage',
+        label: '火',
+      };
+      dir.trigger(dmgEvent, makeVfxContext('fire'));
+      dir.update(0.15);
+
+      // drawCallout invokes drawElementEmblem -> setupEmblemContext -> ctx.setLineDash;
+      // throwing there forces an error mid-drawCallout after drawCallout's ctx.save()!
+      const rec = createRecordingMock({
+        initialAlpha: 0.5,
+        restoreAlpha: false,
+        throwOnSetLineDash: true,
+      });
+      expect(() => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).toThrow(
+        'setLineDash unsupported',
+      );
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.ctx.globalAlpha).toBeCloseTo(0.5, 6);
+    });
+  });
+});
