@@ -143,7 +143,10 @@ function getSafePolarityLabel(polarity: unknown): string {
   return '词条';
 }
 
-function getSafeCodexEntries(codex: CodexView): readonly CodexEntryView[] {
+function getSafeCodexEntries(codex: CodexView | null | undefined): readonly CodexEntryView[] {
+  if (codex == null || typeof codex !== 'object') {
+    return [];
+  }
   return Array.isArray(codex.entries)
     ? codex.entries.filter((e): e is CodexEntryView => e != null)
     : [];
@@ -304,8 +307,11 @@ function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
   return entry.minFloor === floorNum;
 }
 
-function formatCompactCardFloorLabel(habitatLabel: string): string {
-  const trimmed = habitatLabel.trim();
+function formatCompactCardFloorLabel(habitatLabel: unknown): string {
+  const trimmed = typeof habitatLabel === 'string' ? habitatLabel.trim() : '';
+  if (trimmed.length === 0) {
+    return '';
+  }
   const match = /^第\s*(.+?)\s*层(?:·.*)?$/.exec(trimmed);
   if (match && match[1]) {
     return `${match[1].replace(/\s+/g, '')}层`;
@@ -897,9 +903,14 @@ export function mountCodexModal(
     if (!candidate) {
       return null;
     }
+    const candidateHabitat =
+      typeof candidate.habitatLabel === 'string' ? candidate.habitatLabel.trim() : '';
     const floorLabel =
-      candidate.habitatLabel ??
-      (candidate.minFloor ? `第 ${candidate.minFloor} 层` : '深层夜墟');
+      candidateHabitat.length > 0
+        ? candidateHabitat
+        : candidate.minFloor
+          ? `第 ${candidate.minFloor} 层`
+          : '深层夜墟';
     const summary = candidate.discovered
       ? `${floorLabel}可遇「${candidate.name}」（曾遭遇未结契，战中按 [P] 结契）`
       : `${floorLabel}可寻「未知${getSafeClanMeta(candidate.clan).name} · ${getSafeElementLabel(candidate.element)}行」`;
@@ -1164,11 +1175,12 @@ export function mountCodexModal(
     badges.appendChild(clanPill);
     badges.appendChild(elPill);
     badges.appendChild(wuxingPill);
-    if (entry.habitatLabel) {
+    const rawHabitat = typeof entry.habitatLabel === 'string' ? entry.habitatLabel.trim() : '';
+    if (rawHabitat.length > 0) {
       const floorPill = createEl(
         'span',
         'nc-detail-pill nc-detail-pill--floor nc-num',
-        `出没 · ${entry.habitatLabel}`,
+        `出没 · ${rawHabitat}`,
       );
       badges.appendChild(floorPill);
     }
@@ -1207,7 +1219,6 @@ export function mountCodexModal(
     }
 
     // Clear acquisition guidance box: compact single-line for bound beasts so stats + playstyleTip sit above the fold
-    const rawHabitat = entry.habitatLabel?.trim() ?? '';
     const habitatDesc = rawHabitat.length > 0 ? rawHabitat : '深层夜墟';
     if (boundCount > 0) {
       const compactHabitat =
@@ -1532,12 +1543,14 @@ export function mountCodexModal(
     const cardClanMeta = getSafeClanMeta(entry.clan);
     const cardRoleMeta = getSafeClanRole(entry.clan);
     const cardElementLabel = getSafeElementLabel(entry.element);
+    const rawHabitatLabel =
+      typeof entry.habitatLabel === 'string' ? entry.habitatLabel.trim() : '';
     const ariaParts = [
       displayName,
       cardClanMeta.name,
       cardRoleMeta.short,
       `${cardElementLabel}行`,
-      entry.habitatLabel?.trim() ?? '',
+      rawHabitatLabel,
       boundCount > 0
         ? `已结契 ${boundCount} 次`
         : isSkipped
@@ -1621,13 +1634,13 @@ export function mountCodexModal(
         entry.bondHint ? `✦ ${cardRoleMeta.short}` : cardRoleMeta.short,
       ),
     );
-    if (entry.habitatLabel) {
+    if (rawHabitatLabel.length > 0) {
       const floorChip = createEl(
         'span',
         'nc-codex-card-floor nc-num',
-        formatCompactCardFloorLabel(entry.habitatLabel),
+        formatCompactCardFloorLabel(rawHabitatLabel),
       );
-      floorChip.title = entry.habitatLabel;
+      floorChip.title = rawHabitatLabel;
       footerRow.appendChild(floorChip);
     }
     card.appendChild(footerRow);
@@ -2436,7 +2449,7 @@ export function mountCodexModal(
   }
 
   function open(codex: CodexView): void {
-    if (destroyed) {
+    if (destroyed || codex == null || typeof codex !== 'object') {
       return;
     }
     const wasClosed = !openState;
@@ -2466,7 +2479,7 @@ export function mountCodexModal(
   }
 
   function update(codex: CodexView): void {
-    if (destroyed) {
+    if (destroyed || codex == null || typeof codex !== 'object') {
       return;
     }
     const pruned = pruneBoundFromSkipped(codex);
