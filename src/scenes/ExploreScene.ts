@@ -750,12 +750,18 @@ interface PositionedBattleUnit {
 }
 
 const STAGE_TEXTURE_KEY = 'nightcodex-stage';
-const EMPTY_LINE_DASH: number[] = [];
+
+interface DirectCanvasEventTargetLike {
+  readonly width: number;
+  readonly height: number;
+  addEventListener?(type: string, listener: () => void): void;
+  removeEventListener?(type: string, listener: () => void): void;
+}
 
 interface DirectCanvasRendererLike {
   readonly type: number;
   readonly config?: object | null;
-  readonly gameCanvas?: { readonly width: number; readonly height: number } | null;
+  readonly gameCanvas?: DirectCanvasEventTargetLike | null;
   readonly gameContext?: unknown;
 }
 
@@ -4849,6 +4855,7 @@ export class ExploreScene extends Phaser.Scene {
   private stageImage: Phaser.GameObjects.Image | null = null;
   private usingDirectGameCanvas = false;
   private rendererClearsBeforeRender = true;
+  private directCanvasTarget: DirectCanvasEventTargetLike | null = null;
   private battleBackdropCanvas: HTMLCanvasElement | null = null;
   private battleBackdropKey = '';
   private battleBackdropDungeonRef: UiViewModel['dungeon'] | null = null;
@@ -6430,8 +6437,15 @@ export class ExploreScene extends Phaser.Scene {
     this.flushSaveSilently();
   };
 
+  private readonly handleDirectCanvasContextRestored = (): void => {
+    this.stageDirty = true;
+  };
+
   private readonly handleVisibilityChange = (): void => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    if (document.visibilityState === 'hidden') {
       this.clearExploreAutoWalkPath();
       this.clearExploreHoverPreview();
       this.clearHeldMovement();
@@ -6440,6 +6454,8 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBattleStageHover();
       this.stageSwitchLockRemainingSec = 0;
       this.flushSaveSilently();
+    } else if (document.visibilityState === 'visible' && this.usingDirectGameCanvas === true) {
+      this.stageDirty = true;
     }
   };
 
@@ -6858,8 +6874,9 @@ export class ExploreScene extends Phaser.Scene {
       this.stageImage !== null ||
       this.stageTexture !== null ||
       this.stageCtx !== null ||
-      this.usingDirectGameCanvas ||
-      !this.rendererClearsBeforeRender
+      this.usingDirectGameCanvas === true ||
+      this.rendererClearsBeforeRender === false ||
+      this.directCanvasTarget !== null
     ) {
       this.handleSceneShutdown();
     }
@@ -6881,14 +6898,22 @@ export class ExploreScene extends Phaser.Scene {
       this.textures.remove(STAGE_TEXTURE_KEY);
     }
     this.rendererClearsBeforeRender = this.resolveRendererClearsBeforeRender();
-    const directCtx = this.resolveDirectGameCanvasContext();
-    if (directCtx !== null) {
+    const directBinding = this.resolveDirectGameCanvasBinding();
+    if (directBinding !== null) {
       this.usingDirectGameCanvas = true;
       this.stageTexture = null;
       this.stageImage = null;
-      this.stageCtx = directCtx;
+      this.stageCtx = directBinding.ctx;
+      this.directCanvasTarget = directBinding.canvas;
+      if (typeof directBinding.canvas.addEventListener === 'function') {
+        directBinding.canvas.addEventListener(
+          'contextrestored',
+          this.handleDirectCanvasContextRestored,
+        );
+      }
     } else {
       this.usingDirectGameCanvas = false;
+      this.directCanvasTarget = null;
       const canvasTex =
         this.textures != null
           ? (this.textures.createCanvas(
@@ -6898,7 +6923,7 @@ export class ExploreScene extends Phaser.Scene {
             ) ?? null)
           : null;
       this.stageTexture = canvasTex;
-      this.stageCtx = canvasTex != null ? canvasTex.getContext() : null;
+      this.stageCtx = canvasTex != null ? (canvasTex.getContext() ?? null) : null;
       if (canvasTex != null && this.add != null) {
         this.stageImage = this.add.image(
           VIEWPORT.width / 2,
@@ -8491,7 +8516,10 @@ export class ExploreScene extends Phaser.Scene {
     return true;
   }
 
-  private resolveDirectGameCanvasContext(): CanvasRenderingContext2D | null {
+  private resolveDirectGameCanvasBinding(): {
+    readonly canvas: DirectCanvasEventTargetLike;
+    readonly ctx: CanvasRenderingContext2D;
+  } | null {
     const canvasRenderType: unknown = Phaser.CANVAS;
     if (typeof canvasRenderType !== 'number') {
       return null;
@@ -8512,7 +8540,8 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
 
-    const canvas = renderer.gameCanvas ?? game?.canvas;
+    const canvas: DirectCanvasEventTargetLike | null | undefined =
+      renderer.gameCanvas ?? game?.canvas;
     if (
       canvas == null ||
       canvas.width !== VIEWPORT.width ||
@@ -8526,7 +8555,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
 
-    return candidateCtx;
+    return { canvas, ctx: candidateCtx };
   }
 
   private resolveSelectedTargetIndex(battle: BattleView | null): number {
@@ -14309,7 +14338,7 @@ export class ExploreScene extends Phaser.Scene {
     const ctx = this.stageCtx;
     const tex = this.stageTexture;
     const vm = this.currentVm;
-    if (ctx == null || (!this.usingDirectGameCanvas && tex == null) || vm == null) {
+    if (ctx == null || (this.usingDirectGameCanvas !== true && tex == null) || vm == null) {
       return;
     }
 
@@ -14322,7 +14351,7 @@ export class ExploreScene extends Phaser.Scene {
     } finally {
       ctx.restore();
     }
-    if (tex !== null) {
+    if (tex != null) {
       tex.refresh();
     }
   }
@@ -14334,15 +14363,19 @@ export class ExploreScene extends Phaser.Scene {
     h: number,
   ): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (this.usingDirectGameCanvas || !this.rendererClearsBeforeRender) {
+    if (this.usingDirectGameCanvas === true || this.rendererClearsBeforeRender === false) {
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
-      if (this.usingDirectGameCanvas) {
+      if (this.usingDirectGameCanvas === true) {
         if (typeof ctx.setLineDash === 'function') {
-          ctx.setLineDash(EMPTY_LINE_DASH);
+          ctx.setLineDash(DASH_EMPTY);
         }
-        if (typeof ctx.filter === 'string' && ctx.filter !== 'none') {
-          ctx.filter = 'none';
+        try {
+          if (typeof ctx.filter === 'string' && ctx.filter !== 'none') {
+            ctx.filter = 'none';
+          }
+        } catch {
+          // Ignore non-writable or throwing filter accessors on non-standard Canvas2D contexts.
         }
       }
       ctx.fillStyle = PALETTE.bgAbyss;
@@ -20041,6 +20074,16 @@ export class ExploreScene extends Phaser.Scene {
     disposeCreatureCaches();
     this.vfx.clear(true);
 
+    if (
+      this.directCanvasTarget !== null &&
+      typeof this.directCanvasTarget.removeEventListener === 'function'
+    ) {
+      this.directCanvasTarget.removeEventListener(
+        'contextrestored',
+        this.handleDirectCanvasContextRestored,
+      );
+    }
+    this.directCanvasTarget = null;
     this.stageImage?.destroy();
     this.stageImage = null;
     this.stageCtx = null;
