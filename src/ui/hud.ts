@@ -2016,6 +2016,7 @@ export function mountHud(
   let lastSecretLegendVisible = false;
   let lastLegendDense = false;
   let pendingResizeRafId: number | null = null;
+  let pendingSynergyOverflowRafId: number | null = null;
   let lastDungeonView: DungeonView | null = null;
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
@@ -3536,24 +3537,101 @@ export function mountHud(
     return `${count}@${dpr}${itemsSig}`;
   }
 
+  const SYNERGY_OVERFLOW_PAD_RIGHT_PX = 20;
+
+  function cancelPendingSynergyOverflowRaf(): void {
+    if (pendingSynergyOverflowRafId !== null) {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(pendingSynergyOverflowRafId);
+      }
+      pendingSynergyOverflowRafId = null;
+    }
+  }
+
   function syncSynergyStripOverflow(): void {
-    if (currentActiveSynergies.length === 0) {
+    if (destroyed) {
+      return;
+    }
+    cancelPendingSynergyOverflowRaf();
+    if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
       if (lastSynergyStripOverflow) {
         lastSynergyStripOverflow = false;
         synergyStrip.classList.toggle('nc-synergy-strip--overflow', false);
       }
       return;
     }
-    const clientW = typeof synergyStrip.clientWidth === 'number' ? synergyStrip.clientWidth : 0;
-    const scrollW = typeof synergyStrip.scrollWidth === 'number' ? synergyStrip.scrollWidth : 0;
-    const scrollL = typeof synergyStrip.scrollLeft === 'number' ? synergyStrip.scrollLeft : 0;
-    const isHeadlessUnmeasured = clientW === 0 && scrollW === 0;
-    const hasRightOverflow = isHeadlessUnmeasured
-      ? currentActiveSynergies.length >= 5
-      : scrollW - clientW - scrollL > 2;
+    let hasRightOverflow: boolean | null = null;
+    // Prefer direct child-to-container rect geometry when available in real browsers:
+    // `lastPill.right - strip.right` is immune to Chromium vs Firefox/Safari `scrollWidth`
+    // differences with `.nc-synergy-strip--overflow { padding-right: 20px }`, avoiding both
+    // the 20px stuck-overflow band and Firefox/Safari early-clear drift.
+    const lastPill = synergyStrip.lastElementChild;
+    if (
+      lastPill != null &&
+      typeof synergyStrip.getBoundingClientRect === 'function' &&
+      typeof lastPill.getBoundingClientRect === 'function'
+    ) {
+      const stripRect = synergyStrip.getBoundingClientRect();
+      const pillRect = lastPill.getBoundingClientRect();
+      if (
+        Number.isFinite(stripRect.right) &&
+        Number.isFinite(stripRect.width) &&
+        stripRect.width > 0 &&
+        Number.isFinite(pillRect.right) &&
+        Number.isFinite(pillRect.width) &&
+        pillRect.width > 0
+      ) {
+        hasRightOverflow = pillRect.right - stripRect.right > 2;
+      }
+    }
+    if (hasRightOverflow === null) {
+      const rawClientW = synergyStrip.clientWidth;
+      const rawScrollW = synergyStrip.scrollWidth;
+      const rawScrollL = synergyStrip.scrollLeft;
+      const clientW = typeof rawClientW === 'number' && Number.isFinite(rawClientW) ? rawClientW : 0;
+      const scrollW = typeof rawScrollW === 'number' && Number.isFinite(rawScrollW) ? rawScrollW : 0;
+      const scrollL = typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
+      const isHeadlessUnmeasured = clientW === 0 && scrollW === 0;
+      // Fallback for scrollWidth-only mocks without pill rects: discount active overflow padding.
+      const activePadRight = lastSynergyStripOverflow ? SYNERGY_OVERFLOW_PAD_RIGHT_PX : 0;
+      const effectiveScrollW = Math.max(0, scrollW - activePadRight);
+      hasRightOverflow = isHeadlessUnmeasured
+        ? currentActiveSynergies.length >= 5
+        : effectiveScrollW - clientW - scrollL > 2;
+    }
     if (lastSynergyStripOverflow !== hasRightOverflow) {
       lastSynergyStripOverflow = hasRightOverflow;
       synergyStrip.classList.toggle('nc-synergy-strip--overflow', hasRightOverflow);
+    }
+  }
+
+  function scheduleSynergyStripOverflowSync(): void {
+    if (destroyed) {
+      return;
+    }
+    if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
+      syncSynergyStripOverflow();
+      return;
+    }
+    const canDeferMeasuredSync =
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function' &&
+      typeof synergyStrip.getBoundingClientRect === 'function';
+    if (!canDeferMeasuredSync) {
+      syncSynergyStripOverflow();
+      return;
+    }
+    if (pendingSynergyOverflowRafId !== null || pendingResizeRafId !== null) {
+      return;
+    }
+    let completedSync = false;
+    const rafId = window.requestAnimationFrame(() => {
+      completedSync = true;
+      pendingSynergyOverflowRafId = null;
+      syncSynergyStripOverflow();
+    });
+    if (!completedSync) {
+      pendingSynergyOverflowRafId = rafId;
     }
   }
 
@@ -3650,7 +3728,7 @@ export function mountHud(
       pills.push(pill);
     }
     synergyStrip.replaceChildren(...pills);
-    syncSynergyStripOverflow();
+    scheduleSynergyStripOverflowSync();
     lastRenderedSynergyPopoverTag = null;
     lastRenderedRelicPopoverContentKey = '';
     if (clearedStaleSynergy || hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
@@ -5302,6 +5380,9 @@ export function mountHud(
     if (destroyed) {
       return;
     }
+    if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
+      syncSynergyStripOverflow();
+    }
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
     if (dpr !== lastRenderedDpr) {
@@ -5339,9 +5420,7 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
-      syncSynergyStripOverflow();
-    }
+    const synergyNeedsOverflowCheck = currentActiveSynergies.length > 0 && !synergyStrip.hidden;
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
     const dprChanged = dpr !== lastRenderedDpr;
@@ -5350,13 +5429,20 @@ export function mountHud(
       mmSize.h !== lastMinimapH ||
       dpr !== lastMinimapDpr ||
       lastMinimapSignature === '';
-    if (!dprChanged && !minimapNeedsResize) {
+    if (!dprChanged && !minimapNeedsResize && !synergyNeedsOverflowCheck) {
       return;
     }
-    if (!dprChanged && (lastDungeonView === null || minimapPanel.hidden)) {
+    if (
+      !dprChanged &&
+      !synergyNeedsOverflowCheck &&
+      (lastDungeonView === null || minimapPanel.hidden)
+    ) {
       lastMinimapSignature = '';
       lastMinimapDungeonRef = null;
       return;
+    }
+    if (synergyNeedsOverflowCheck) {
+      cancelPendingSynergyOverflowRaf();
     }
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
       if (pendingResizeRafId !== null) {
@@ -5990,6 +6076,7 @@ export function mountHud(
     relicPanel.removeEventListener('focusout', onRelicPanelFocusOut);
     document.removeEventListener('mousedown', onDocumentPointerDown);
     window.removeEventListener('keydown', onWindowKeyDown);
+    cancelPendingSynergyOverflowRaf();
     if (pendingResizeRafId !== null) {
       if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
         window.cancelAnimationFrame(pendingResizeRafId);
