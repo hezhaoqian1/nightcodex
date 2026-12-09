@@ -6140,11 +6140,119 @@ function sanitizeExplorePartyState(state: RunState): RunState {
   };
 }
 
+const PACT_HOSTILITY_PENALTY_BP = 50;
+const PACT_MIN_CHANCE_BP = 500;
+const PACT_MAX_CHANCE_BP = 9500;
+const PACT_MAX_BONUS_BP = 5000;
+const PACT_MAX_ENEMY_HOSTILITY = 100000000;
+
 function sanitizeFloorHostility(value: unknown): number {
   return safeFiniteInt(typeof value === 'number' ? value : undefined, 0, MAX_SAFE_STAT);
 }
 
-function sanitizeStepOutput(state: RunState): RunState {
+function reconcileBattlePactFactorsForHostility(
+  state: RunState,
+  sanitizedHostility: number,
+): RunState {
+  if (state.phase !== 'battle' || !isValidBattleObject(state.battle)) {
+    return state;
+  }
+  const battle = state.battle;
+  const pactFactors = battle.pactFactors;
+  if (
+    pactFactors == null ||
+    typeof pactFactors !== 'object' ||
+    Array.isArray(pactFactors)
+  ) {
+    return state;
+  }
+  const breakdown = pactFactors.breakdown;
+  if (
+    breakdown == null ||
+    typeof breakdown !== 'object' ||
+    Array.isArray(breakdown)
+  ) {
+    return state;
+  }
+
+  let pactTargetEnemy: CreatureInstance | null = null;
+  if (Array.isArray(battle.enemies)) {
+    const targetUid = typeof battle.pactTargetUid === 'string' ? battle.pactTargetUid : null;
+    let firstLiving: CreatureInstance | null = null;
+    for (let i = 0; i < battle.enemies.length; i += 1) {
+      const enemy = battle.enemies[i];
+      if (
+        enemy != null &&
+        typeof enemy === 'object' &&
+        typeof enemy.hp === 'number' &&
+        Number.isFinite(enemy.hp) &&
+        enemy.hp > 0
+      ) {
+        if (firstLiving === null) {
+          firstLiving = enemy;
+        }
+        if (targetUid !== null && enemy.uid === targetUid) {
+          pactTargetEnemy = enemy;
+          break;
+        }
+      }
+    }
+    if (pactTargetEnemy === null) {
+      pactTargetEnemy = firstLiving;
+    }
+  }
+
+  const enemyHostility =
+    pactTargetEnemy !== null &&
+    typeof pactTargetEnemy.hostility === 'number' &&
+    Number.isFinite(pactTargetEnemy.hostility)
+      ? Math.min(PACT_MAX_ENEMY_HOSTILITY, Math.max(0, Math.floor(pactTargetEnemy.hostility)))
+      : 0;
+  const rawHostility = sanitizedHostility + enemyHostility;
+  const hostility = rawHostility <= 0 ? 0 : rawHostility;
+  const rawPenaltyBp = hostility * PACT_HOSTILITY_PENALTY_BP;
+  const hostilityPenaltyBp = rawPenaltyBp <= 0 ? 0 : rawPenaltyBp;
+  const baseBp = safeFiniteInt(breakdown.baseBp, 0, 10000);
+  const weaknessBp = safeFiniteInt(breakdown.weaknessBp, 0, 10000);
+  const sameClanBp = safeFiniteInt(breakdown.sameClanBp, 0, 10000);
+  const bonusBp =
+    typeof breakdown.bonusBp === 'number' && Number.isFinite(breakdown.bonusBp)
+      ? safeFiniteInt(breakdown.bonusBp, -PACT_MAX_BONUS_BP, PACT_MAX_BONUS_BP)
+      : 0;
+  const rawChanceBp = baseBp + weaknessBp + sameClanBp - hostilityPenaltyBp + bonusBp;
+  const chanceBp =
+    rawChanceBp < PACT_MIN_CHANCE_BP
+      ? PACT_MIN_CHANCE_BP
+      : rawChanceBp > PACT_MAX_CHANCE_BP
+        ? PACT_MAX_CHANCE_BP
+        : rawChanceBp;
+
+  if (
+    Object.is(pactFactors.hostility, hostility) &&
+    Object.is(breakdown.hostilityPenaltyBp, hostilityPenaltyBp) &&
+    Object.is(pactFactors.chanceBp, chanceBp)
+  ) {
+    return state;
+  }
+
+  return {
+    ...state,
+    battle: {
+      ...battle,
+      pactFactors: {
+        ...pactFactors,
+        hostility,
+        chanceBp,
+        breakdown: {
+          ...breakdown,
+          hostilityPenaltyBp,
+        },
+      },
+    },
+  };
+}
+
+function sanitizeStepOutput(state: RunState, floorHostilitySanitized = false): RunState {
   let next = state;
   if (hasMalformedNonNullCreature(next.party?.members)) {
     next = {
@@ -6159,8 +6267,12 @@ function sanitizeStepOutput(state: RunState): RunState {
     next = sanitizeBattleEnemiesState(next).state;
   }
   const sanitizedHostility = sanitizeFloorHostility(next.floorHostility);
-  if (!Object.is(next.floorHostility, sanitizedHostility)) {
+  const outputHostilitySanitized = !Object.is(next.floorHostility, sanitizedHostility);
+  if (outputHostilitySanitized) {
     next = { ...next, floorHostility: sanitizedHostility };
+  }
+  if (floorHostilitySanitized || outputHostilitySanitized) {
+    next = reconcileBattlePactFactorsForHostility(next, sanitizedHostility);
   }
   return next;
 }
@@ -6194,10 +6306,11 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
     input.type !== 'switch_active';
   const exploreState = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
   const sanitizedHostility = sanitizeFloorHostility(exploreState.floorHostility);
-  const state = Object.is(exploreState.floorHostility, sanitizedHostility)
-    ? exploreState
-    : { ...exploreState, floorHostility: sanitizedHostility };
-  return sanitizeStepOutput(stepInternal(state, input, content));
+  const entryHostilitySanitized = !Object.is(exploreState.floorHostility, sanitizedHostility);
+  const state = entryHostilitySanitized
+    ? { ...exploreState, floorHostility: sanitizedHostility }
+    : exploreState;
+  return sanitizeStepOutput(stepInternal(state, input, content), entryHostilitySanitized);
 }
 
 function stepInternal(state: RunState, input: Input, content?: ContentPack): RunState {

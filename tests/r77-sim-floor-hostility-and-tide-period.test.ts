@@ -449,6 +449,230 @@ describe('[R77-3][P2] sim/index.ts floorHostility sanitization & integer corrode
     assertSaveRoundTrip(normalNext, 'normal 4F wait');
   });
 
+  it('[P2-1] reconciles battle.pactFactors on failed attempt_pact near/above MAX_SAFE_STAT so saveRunState round-trips cleanly', () => {
+    // Deterministically locate a battle where attempt_pact fails on turn 1 while keeping the party alive
+    const enterNormalBattle = (seed: number, floorHostility: number): RunState => {
+      const base = createRun(seed, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+      });
+      const enc = base.dungeon.encounters.find((e) => !e.resolved)!;
+      const { from, dir } = findAdjacentWalkable(base.dungeon, enc.pos);
+      const readyFloor = updateFloorVisibility({
+        ...base.dungeon,
+        playerPos: from,
+        encounters: base.dungeon.encounters.map((e) =>
+          e.id === enc.id ? { ...e, resolved: false, aiState: 'idle' as const } : { ...e, resolved: true },
+        ),
+      });
+      const inBattle = step(
+        { ...base, floorHostility, dungeon: readyFloor },
+        { type: 'move', dir },
+        CONTENT_PACK,
+      );
+      expect(inBattle.phase).toBe('battle');
+      expect(inBattle.battle).not.toBeNull();
+      return inBattle;
+    };
+
+    const testHostilities: readonly number[] = [
+      999_998,
+      1_000_000,
+      Number.MAX_SAFE_INTEGER + 1,
+    ];
+
+    for (const rawHostility of testHostilities) {
+      let failedPactState: RunState | null = null;
+      for (let seed = 77401; seed <= 77430; seed += 1) {
+        // Enter battle with valid base hostility first, then inject rawHostility (for > MAX_SAFE_STAT)
+        const baseBattle = enterNormalBattle(seed, Math.min(rawHostility, 1_000_000));
+        const inputState: RunState =
+          rawHostility > 1_000_000
+            ? { ...baseBattle, floorHostility: rawHostility }
+            : baseBattle;
+        const afterPact = step(inputState, { type: 'attempt_pact' }, CONTENT_PACK);
+        const pactEv = afterPact.lastEvents.find((e) => e.type === 'pact_resolved');
+        if (
+          afterPact.phase === 'battle' &&
+          afterPact.battle !== null &&
+          pactEv?.type === 'pact_resolved' &&
+          pactEv.succeeded === false
+        ) {
+          failedPactState = afterPact;
+          break;
+        }
+      }
+      expect(failedPactState, `failed attempt_pact at floorHostility=${rawHostility}`).not.toBeNull();
+      const next = failedPactState!;
+      const battle = next.battle!;
+      const primaryEnemy = battle.enemies.find((e) => e.hp > 0 && e.uid === battle.pactTargetUid)!;
+      expect(primaryEnemy).toBeDefined();
+      expect(next.floorHostility).toBe(1_000_000);
+      expect(battle.pactFactors.hostility).toBe(next.floorHostility + primaryEnemy.hostility);
+      expect(battle.pactFactors.breakdown.hostilityPenaltyBp).toBe(
+        battle.pactFactors.hostility * 50,
+      );
+      expect(battle.pactFactors.chanceBp).toBe(500);
+      expect('bonusBp' in battle.pactFactors.breakdown).toBe(false);
+      assertSaveRoundTrip(next, `failed attempt_pact floorHostility=${rawHostility}`);
+    }
+  });
+
+  it('[P2-1] reconciles battle.pactFactors on non-recomputing battle inputs (wait, null, unknown, invalid use_skill, failed boss flee) and preserves bonusBp & canonical reference identity', () => {
+    // 1. Normal battle (no bonusBp)
+    const base = createRun(77501, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const enc = base.dungeon.encounters.find((e) => !e.resolved)!;
+    const { from, dir } = findAdjacentWalkable(base.dungeon, enc.pos);
+    const battleFloor = updateFloorVisibility({
+      ...base.dungeon,
+      playerPos: from,
+      encounters: base.dungeon.encounters.map((e) =>
+        e.id === enc.id ? { ...e, resolved: false, aiState: 'idle' as const } : { ...e, resolved: true },
+      ),
+    });
+    const inBattle = step(
+      { ...base, floorHostility: 15, dungeon: battleFloor },
+      { type: 'move', dir },
+      CONTENT_PACK,
+    );
+    expect(inBattle.phase).toBe('battle');
+    expect(inBattle.battle).not.toBeNull();
+
+    // Canonical battle input (floorHostility = 15): zero change, identical pactFactors reference & hash
+    const canonicalWait = step(inBattle, { type: 'wait' }, CONTENT_PACK);
+    expect(canonicalWait.floorHostility).toBe(15);
+    expect(canonicalWait.battle?.pactFactors).toBe(inBattle.battle!.pactFactors);
+    assertSaveRoundTrip(canonicalWait, 'canonical battle wait floorHostility=15');
+
+    const nonRecomputingInputs: readonly { readonly label: string; readonly input: Input }[] = [
+      { label: 'wait', input: { type: 'wait' } },
+      { label: 'null', input: null as unknown as Input },
+      { label: 'unknown', input: { type: 'bogus_input' } as unknown as Input },
+      { label: 'invalid use_skill', input: { type: 'use_skill', skillIndex: 99 } },
+    ];
+    const corruptedHostilities: readonly { readonly label: string; readonly raw: number; readonly expected: number }[] = [
+      { label: '-10', raw: -10, expected: 0 },
+      { label: '3.5', raw: 3.5, expected: 3 },
+      { label: '1_000_005', raw: 1_000_005, expected: 1_000_000 },
+      { label: 'NaN', raw: Number.NaN, expected: 0 },
+    ];
+
+    for (const inp of nonRecomputingInputs) {
+      for (const h of corruptedHostilities) {
+        const next = step(
+          { ...inBattle, floorHostility: h.raw },
+          inp.input,
+          CONTENT_PACK,
+        );
+        expect(next.phase).toBe('battle');
+        expect(next.floorHostility, `${inp.label} @ ${h.label}`).toBe(h.expected);
+        const target = next.battle!.enemies.find(
+          (e) => e.hp > 0 && e.uid === next.battle!.pactTargetUid,
+        )!;
+        expect(next.battle!.pactFactors.hostility, `${inp.label} @ ${h.label}`).toBe(
+          h.expected + target.hostility,
+        );
+        expect(next.battle!.pactFactors.breakdown.hostilityPenaltyBp).toBe(
+          next.battle!.pactFactors.hostility * 50,
+        );
+        expect('bonusBp' in next.battle!.pactFactors.breakdown).toBe(false);
+        assertSaveRoundTrip(next, `battle ${inp.label} floorHostility=${h.label}`);
+      }
+    }
+
+    // 2. Boss battle failed flee (`isBoss: true`) with corrupted floorHostility
+    const f3 = descendToFloor(base, 3);
+    const bossEnc = f3.dungeon.encounters.find((e) => !e.resolved && e.tier === 'boss')!;
+    expect(bossEnc).toBeDefined();
+    const { from: bFrom, dir: bDir } = findAdjacentWalkable(f3.dungeon, bossEnc.pos);
+    const bossFloor = updateFloorVisibility({
+      ...f3.dungeon,
+      playerPos: bFrom,
+      encounters: f3.dungeon.encounters.map((e) =>
+        e.id === bossEnc.id
+          ? { ...e, resolved: false, aiState: 'idle' as const }
+          : { ...e, resolved: true },
+      ),
+    });
+    const inBossBattle = step(
+      { ...f3, floorHostility: 15, dungeon: bossFloor },
+      { type: 'move', dir: bDir },
+      CONTENT_PACK,
+    );
+    expect(inBossBattle.phase).toBe('battle');
+    expect(inBossBattle.battle?.isBoss).toBe(true);
+
+    for (const h of corruptedHostilities) {
+      const fledBoss = step(
+        { ...inBossBattle, floorHostility: h.raw },
+        { type: 'flee' },
+        CONTENT_PACK,
+      );
+      expect(fledBoss.phase).toBe('battle');
+      expect(fledBoss.floorHostility).toBe(h.expected);
+      expect(fledBoss.lastEvents).toEqual([{ type: 'fled', succeeded: false, hostilityDelta: 0 }]);
+      const bossTarget = fledBoss.battle!.enemies.find(
+        (e) => e.hp > 0 && e.uid === fledBoss.battle!.pactTargetUid,
+      )!;
+      expect(fledBoss.battle!.pactFactors.hostility).toBe(h.expected + bossTarget.hostility);
+      expect(fledBoss.battle!.pactFactors.breakdown.hostilityPenaltyBp).toBe(
+        fledBoss.battle!.pactFactors.hostility * 50,
+      );
+      assertSaveRoundTrip(fledBoss, `boss failed flee floorHostility=${h.label}`);
+    }
+
+    // 3. Battle with non-zero pact bonusBp (pact-bonus relic) preserves bonusBp in breakdown & chanceBp
+    const pactRelic = CONTENT_PACK.relics.find((r) =>
+      r.effects.some(
+        (ef) =>
+          ef.hook === 'on_pact_calc' &&
+          ef.op.op === 'modify_pact_bp' &&
+          ef.op.value !== 0 &&
+          ef.clanFilter === undefined,
+      ),
+    );
+    expect(pactRelic).toBeDefined();
+    if (pactRelic !== undefined) {
+      const relicBattle = step(
+        {
+          ...base,
+          floorHostility: 15,
+          relics: [
+            {
+              id: pactRelic.id,
+              active: true,
+              charges: 0,
+              maxCharges: null,
+              triggeredCount: 0,
+            },
+          ],
+          dungeon: battleFloor,
+        },
+        { type: 'move', dir },
+        CONTENT_PACK,
+      );
+      const origBonusBp = relicBattle.battle?.pactFactors.breakdown.bonusBp;
+      expect(typeof origBonusBp === 'number' && origBonusBp !== 0).toBe(true);
+      const reconciledRelic = step(
+        { ...relicBattle, floorHostility: 3.5 },
+        { type: 'wait' },
+        CONTENT_PACK,
+      );
+      expect(reconciledRelic.floorHostility).toBe(3);
+      expect(reconciledRelic.battle?.pactFactors.breakdown.bonusBp).toBe(origBonusBp);
+      assertSaveRoundTrip(reconciledRelic, 'battle with pact bonusBp wait floorHostility=3.5');
+    }
+  });
+
   it('keeps simApi public export surface strictly [createRun, stateHash, step]', () => {
     expect(Object.keys(simApi).sort()).toEqual(['createRun', 'stateHash', 'step']);
   });
