@@ -275,6 +275,7 @@ function ensureFloorThemeAlphaHexesRegistered(): void {
 const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
 const DEFAULT_SINGLE_SNIPE_KEYS: readonly string[] = Object.freeze(['J']);
 const EMPTY_UNIT_VIEW_ARRAY: readonly UnitView[] = Object.freeze([]);
+const EMPTY_SIM_EVENTS: readonly SimEvent[] = Object.freeze([]);
 const ZERO_POINT: Point2D = Object.freeze({ x: 0, y: 0 });
 
 type BackRowSnipeSkillLike = Pick<SkillSlotView, 'name' | 'rowTarget'> & {
@@ -1961,6 +1962,105 @@ function computeExploreCorrodeTidePhase(
   return 'calm';
 }
 
+function resolveExploreCorrodeTideCurrentTurn(
+  corrodeTide: ExploreAutoWalkCorrodeTideLike | null | undefined,
+  floorThemeTurn?: number,
+): number | null {
+  if (typeof floorThemeTurn === 'number' && Number.isFinite(floorThemeTurn)) {
+    const clamped = Math.max(0, Math.floor(floorThemeTurn));
+    return Number.isSafeInteger(clamped) ? clamped : null;
+  }
+  if (
+    corrodeTide != null &&
+    typeof corrodeTide === 'object' &&
+    typeof corrodeTide.turn === 'number' &&
+    Number.isFinite(corrodeTide.turn)
+  ) {
+    const clamped = Math.max(0, Math.floor(corrodeTide.turn));
+    return Number.isSafeInteger(clamped) ? clamped : null;
+  }
+  return null;
+}
+
+function countValidRelics(relics: unknown): number {
+  if (!Array.isArray(relics)) {
+    return 0;
+  }
+  let count = 0;
+  for (let i = 0; i < relics.length; i += 1) {
+    const relic = relics[i];
+    if (
+      relic != null &&
+      typeof relic === 'object' &&
+      typeof (relic as { id?: unknown }).id === 'string' &&
+      (relic as { id: string }).id.trim().length > 0
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function findLastValidRelicId(relics: unknown): string | undefined {
+  if (!Array.isArray(relics)) {
+    return undefined;
+  }
+  for (let i = relics.length - 1; i >= 0; i -= 1) {
+    const relic = relics[i];
+    if (
+      relic != null &&
+      typeof relic === 'object' &&
+      typeof (relic as { id?: unknown }).id === 'string' &&
+      (relic as { id: string }).id.trim().length > 0
+    ) {
+      return (relic as { id: string }).id.trim();
+    }
+  }
+  return undefined;
+}
+
+function hasNewRelicsSafe(meta: MetaProgress | null, state: RunState): boolean {
+  const rawRelics = state?.relics;
+  if (!Array.isArray(rawRelics) || rawRelics.length === 0) {
+    return false;
+  }
+  let hasMalformed = false;
+  for (let i = 0; i < rawRelics.length; i += 1) {
+    const relic = rawRelics[i];
+    if (
+      relic == null ||
+      typeof relic !== 'object' ||
+      typeof relic.id !== 'string' ||
+      relic.id.trim().length === 0
+    ) {
+      hasMalformed = true;
+      break;
+    }
+  }
+  if (!hasMalformed) {
+    return hasNewRelics(meta, state);
+  }
+  const unlocked = Array.isArray(meta?.unlockedRelicIds) ? meta.unlockedRelicIds : null;
+  for (let i = 0; i < rawRelics.length; i += 1) {
+    const relic = rawRelics[i];
+    if (
+      relic == null ||
+      typeof relic !== 'object' ||
+      typeof relic.id !== 'string'
+    ) {
+      continue;
+    }
+    const trimmedId = relic.id.trim();
+    if (trimmedId.length === 0) {
+      continue;
+    }
+    if (unlocked === null || !unlocked.includes(trimmedId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function willCorrodeTideSurgeOnNextStep(
   corrodeTide: ExploreAutoWalkCorrodeTideLike | null | undefined,
   floorThemeTurn?: number,
@@ -3275,15 +3375,21 @@ const PRIMARY_FOE_STATUS_CHIPS_CACHE = new WeakMap<
   readonly PrimaryFoeStatusChip[]
 >();
 
-function getCachedAffixIds(affixes: readonly AffixView[]): readonly string[] {
-  if (affixes.length === 0) {
+function getCachedAffixIds(affixes: readonly AffixView[] | null | undefined): readonly string[] {
+  if (!Array.isArray(affixes) || affixes.length === 0) {
     return EMPTY_STRING_ARRAY;
   }
   const cached = AFFIX_IDS_CACHE.get(affixes);
   if (cached !== undefined) {
     return cached;
   }
-  const ids = affixes.map((a) => a.id);
+  const ids: string[] = [];
+  for (let i = 0; i < affixes.length; i += 1) {
+    const a = affixes[i];
+    if (a != null && typeof a.id === 'string') {
+      ids.push(a.id);
+    }
+  }
   AFFIX_IDS_CACHE.set(affixes, ids);
   return ids;
 }
@@ -4559,9 +4665,9 @@ export class ExploreScene extends Phaser.Scene {
   private exploreAutoWalkExpectedY = -1;
   private exploreAutoWalkTargetX = -1;
   private exploreAutoWalkTargetY = -1;
-  private exploreAutoWalkDestHadVisibleEncounter = false;
+  private exploreAutoWalkDestEncounterId: string | null = null;
   private exploreAutoWalkDestHadVisibleTrap = false;
-  private exploreAutoWalkDestWasImminentSurge = false;
+  private exploreAutoWalkAllowedSurgeTurn: number | null = null;
   private exploreHoverTileX = -1;
   private exploreHoverTileY = -1;
   private exploreHoverKind: ExploreHoverTileKind = 'none';
@@ -4799,9 +4905,14 @@ export class ExploreScene extends Phaser.Scene {
 
   private isBattleEntranceInputLocked(): boolean {
     const entrance = this.battleEntrance;
+    if (entrance == null) {
+      return false;
+    }
     return typeof entrance.isInputLocked === 'function'
       ? entrance.isInputLocked()
-      : entrance.isActive();
+      : typeof entrance.isActive === 'function'
+        ? entrance.isActive()
+        : false;
   }
 
   private clearBufferedBattleEntranceAction(): void {
@@ -4962,12 +5073,13 @@ export class ExploreScene extends Phaser.Scene {
     try {
       switch (action.kind) {
         case 'skill': {
-          const slot = this.currentVm.battle?.activeSkills?.find(
-            (s) => s.skillIndex === action.skillIndex,
-          );
+          const activeSkills = this.currentVm?.battle?.activeSkills;
+          const slot = Array.isArray(activeSkills)
+            ? activeSkills.find((s) => s != null && s.skillIndex === action.skillIndex)
+            : undefined;
           const targetIndex = resolveSkillDispatchTargetIndex({
             ...(slot?.rowTarget !== undefined ? { skillRowTarget: slot.rowTarget } : {}),
-            selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm.battle),
+            selectedTargetIndex: this.resolveSelectedTargetIndex(this.currentVm?.battle ?? null),
             hasManualTargetSelection: this.hasManualTargetSelection,
           });
           this.dispatch({
@@ -5037,11 +5149,12 @@ export class ExploreScene extends Phaser.Scene {
     return (
       !this.isPreview &&
       !this.isBattleEntranceInputLocked() &&
-      this.battleOutroRemainingSec <= 0 &&
-      this.battleOutroView === null &&
+      !(this.battleOutroRemainingSec > 0) &&
+      this.battleOutroView == null &&
       !this.isAnyModalOrPendingChoiceOpen() &&
+      this.currentVm != null &&
       this.currentVm.phase === 'battle' &&
-      this.currentVm.battle !== null
+      this.currentVm.battle != null
     );
   }
 
@@ -5049,11 +5162,12 @@ export class ExploreScene extends Phaser.Scene {
     return (
       !this.isPreview &&
       !this.isBattleEntranceInputLocked() &&
-      this.battleOutroRemainingSec <= 0 &&
-      this.battleOutroView === null &&
+      !(this.battleOutroRemainingSec > 0) &&
+      this.battleOutroView == null &&
       !this.isAnyModalOrPendingChoiceOpen() &&
-      this.runState !== null &&
+      this.runState != null &&
       this.runState.phase === 'explore' &&
+      this.currentVm != null &&
       this.currentVm.phase === 'explore'
     );
   }
@@ -5119,9 +5233,9 @@ export class ExploreScene extends Phaser.Scene {
     this.exploreAutoWalkExpectedY = -1;
     this.exploreAutoWalkTargetX = -1;
     this.exploreAutoWalkTargetY = -1;
-    this.exploreAutoWalkDestHadVisibleEncounter = false;
+    this.exploreAutoWalkDestEncounterId = null;
     this.exploreAutoWalkDestHadVisibleTrap = false;
-    this.exploreAutoWalkDestWasImminentSurge = false;
+    this.exploreAutoWalkAllowedSurgeTurn = null;
     if (hadActive) {
       if (markDirty) {
         this.stageDirty = true;
@@ -5474,10 +5588,11 @@ export class ExploreScene extends Phaser.Scene {
    * - Intermediate steps (`isFinalStep === false`): ALWAYS halt before active visible traps,
    *   visible unresolved encounters (respecting `dungeon.visible`), or flooded tiles surging on arrival.
    * - Final step (`isFinalStep === true`): Allows entry onto a visible encounter/trap ONLY if it was
-   *   already visibly present on the clicked destination at path start (halting 1 tile short if a
-   *   roamer stepped onto an originally-empty tile or a dark-room foe/trap became visible mid-walk).
-   *   For 4F `corrode_tide`, halts 1 tile short if the arrival turn surges unless the player
-   *   deliberately clicked that flooded destination while surge warning was already imminent.
+   *   already visibly present on the clicked destination at path start (matching the exact clicked
+   *   `exploreAutoWalkDestEncounterId` so a different roamer swapping onto the tile or appearing on an
+   *   originally-empty tile halts 1 tile short). For 4F `corrode_tide`, halts 1 tile short if the
+   *   arrival turn surges unless that exact surge arrival turn matches `exploreAutoWalkAllowedSurgeTurn`
+   *   captured from an imminent-warning click.
    */
   private isExploreAutoWalkNextStepBlockedByHazard(
     dungeon: DungeonFloor,
@@ -5535,6 +5650,11 @@ export class ExploreScene extends Phaser.Scene {
     }
     const hasVisibleMask = Array.isArray(dungeon.visible);
     if (Array.isArray(dungeon.encounters)) {
+      const allowedDestEncounterId =
+        typeof this.exploreAutoWalkDestEncounterId === 'string' &&
+        this.exploreAutoWalkDestEncounterId.length > 0
+          ? this.exploreAutoWalkDestEncounterId
+          : null;
       for (let i = 0; i < dungeon.encounters.length; i += 1) {
         const enc = dungeon.encounters[i];
         if (
@@ -5545,7 +5665,12 @@ export class ExploreScene extends Phaser.Scene {
           enc.pos.y === nextY &&
           (!hasVisibleMask || dungeon.visible[idx] === true)
         ) {
-          if (!isFinalStep || this.exploreAutoWalkDestHadVisibleEncounter !== true) {
+          if (
+            !isFinalStep ||
+            allowedDestEncounterId === null ||
+            typeof enc.id !== 'string' ||
+            enc.id !== allowedDestEncounterId
+          ) {
             return true;
           }
         }
@@ -5558,7 +5683,18 @@ export class ExploreScene extends Phaser.Scene {
       corrodeTide.floodedMask[idx] === true &&
       willCorrodeTideSurgeOnNextStep(corrodeTide, floorThemeTurn)
     ) {
-      if (!isFinalStep || this.exploreAutoWalkDestWasImminentSurge !== true) {
+      const currentCorrodeTurn = resolveExploreCorrodeTideCurrentTurn(corrodeTide, floorThemeTurn);
+      const nextArrivalTurn =
+        currentCorrodeTurn !== null && Number.isSafeInteger(currentCorrodeTurn + 1)
+          ? currentCorrodeTurn + 1
+          : null;
+      const allowedSurgeTurn =
+        typeof this.exploreAutoWalkAllowedSurgeTurn === 'number' &&
+        Number.isSafeInteger(this.exploreAutoWalkAllowedSurgeTurn) &&
+        this.exploreAutoWalkAllowedSurgeTurn >= 0
+          ? this.exploreAutoWalkAllowedSurgeTurn
+          : null;
+      if (!isFinalStep || allowedSurgeTurn === null || nextArrivalTurn !== allowedSurgeTurn) {
         return true;
       }
     }
@@ -5570,6 +5706,11 @@ export class ExploreScene extends Phaser.Scene {
     stageY: number,
   ): Direction | null {
     if (!Number.isFinite(stageX) || !Number.isFinite(stageY)) {
+      return null;
+    }
+    // Suppress auto-walk immediately while WASD/arrow movement keys are held so we never
+    // arm a doomed 1-frame path or emit a redundant breadcrumb/cancel redraw on the next tick.
+    if (Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0) {
       return null;
     }
     const state = this.runState;
@@ -5651,7 +5792,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     const destIdx = tileY * floor.width + tileX;
     const hasVisibleMask = Array.isArray(floor.visible);
-    let destHadVisibleEncounter = false;
+    let destEncounterId: string | null = null;
     if (Array.isArray(floor.encounters) && (!hasVisibleMask || floor.visible[destIdx] === true)) {
       for (let i = 0; i < floor.encounters.length; i += 1) {
         const enc = floor.encounters[i];
@@ -5660,9 +5801,11 @@ export class ExploreScene extends Phaser.Scene {
           enc.resolved !== true &&
           enc.pos != null &&
           enc.pos.x === tileX &&
-          enc.pos.y === tileY
+          enc.pos.y === tileY &&
+          typeof enc.id === 'string' &&
+          enc.id.length > 0
         ) {
-          destHadVisibleEncounter = true;
+          destEncounterId = enc.id;
           break;
         }
       }
@@ -5687,8 +5830,16 @@ export class ExploreScene extends Phaser.Scene {
     }
     const destWasFlooded =
       activeCorrodeTide !== null && activeCorrodeTide.floodedMask[destIdx] === true;
-    const destWasImminentSurge =
-      destWasFlooded && willCorrodeTideSurgeOnNextStep(activeCorrodeTide, state.floorTheme?.turn);
+    const clickCorrodeTurn = destWasFlooded
+      ? resolveExploreCorrodeTideCurrentTurn(activeCorrodeTide, state.floorTheme?.turn)
+      : null;
+    const allowedSurgeTurn =
+      destWasFlooded &&
+      willCorrodeTideSurgeOnNextStep(activeCorrodeTide, state.floorTheme?.turn) &&
+      clickCorrodeTurn !== null &&
+      Number.isSafeInteger(clickCorrodeTurn + 1)
+        ? clickCorrodeTurn + 1
+        : null;
 
     this.clearExploreHoverPreview(false);
     this.exploreAutoWalkHead = 1;
@@ -5700,9 +5851,9 @@ export class ExploreScene extends Phaser.Scene {
     this.exploreAutoWalkExpectedY = this.exploreAutoWalkStepY[0]!;
     this.exploreAutoWalkTargetX = tileX;
     this.exploreAutoWalkTargetY = tileY;
-    this.exploreAutoWalkDestHadVisibleEncounter = destHadVisibleEncounter;
+    this.exploreAutoWalkDestEncounterId = destEncounterId;
     this.exploreAutoWalkDestHadVisibleTrap = destHadVisibleTrap;
-    this.exploreAutoWalkDestWasImminentSurge = destWasImminentSurge;
+    this.exploreAutoWalkAllowedSurgeTurn = allowedSurgeTurn;
     this.scratchExploreClickTileX = tileX;
     this.scratchExploreClickTileY = tileY;
     this.stageDirty = true;
@@ -7979,13 +8130,13 @@ export class ExploreScene extends Phaser.Scene {
           ) {
             this.clearExploreAutoWalkPath();
           } else {
-            this.exploreAutoWalkHead = stepIdx + 1;
-            this.exploreAutoWalkExpectedX = nextX;
-            this.exploreAutoWalkExpectedY = nextY;
             if (isFinalStep) {
               this.clearExploreAutoWalkPath(false);
               this.stageDirty = true;
             } else {
+              this.exploreAutoWalkHead = stepIdx + 1;
+              this.exploreAutoWalkExpectedX = nextX;
+              this.exploreAutoWalkExpectedY = nextY;
               this.exploreAutoWalkCooldownSec = Math.max(
                 0.02,
                 HOLD_MOVE_INTERVAL_SEC - carryoverSec,
@@ -8004,7 +8155,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     let hasActiveTrailEase = false;
-    const activeBattleForTrail = this.currentVm.battle ?? this.battleOutroView;
+    const activeBattleForTrail = this.currentVm?.battle ?? this.battleOutroView ?? null;
     if (calmStimulus) {
       if (this.hasActiveFoeTrail || this.foeTrailHpByUid.size > 0 || this.foeTrailToneByUid.size > 0) {
         this.foeTrailHpByUid.clear();
@@ -8012,41 +8163,57 @@ export class ExploreScene extends Phaser.Scene {
         this.hasActiveFoeTrail = false;
         this.stageDirty = true;
       }
-    } else if (this.hasActiveFoeTrail && activeBattleForTrail !== null && this.foeTrailHpByUid.size > 0) {
-      for (const foe of activeBattleForTrail.foes) {
-        const curTrail = this.foeTrailHpByUid.get(foe.instanceId);
-        const targetHp = safeInt(foe.hp, 0);
-        if (curTrail === undefined) {
-          this.foeTrailHpByUid.set(foe.instanceId, targetHp);
-          continue;
-        }
-        const nextTrail = stepTrailingBarValue(curTrail, targetHp, dtSec, calmStimulus);
-        if (nextTrail !== curTrail) {
-          this.foeTrailHpByUid.set(foe.instanceId, nextTrail);
-          if (nextTrail === targetHp) {
-            this.stageDirty = true;
-          } else {
+    } else if (
+      this.hasActiveFoeTrail &&
+      activeBattleForTrail != null &&
+      this.foeTrailHpByUid.size > 0
+    ) {
+      const trailFoes = Array.isArray(activeBattleForTrail.foes) ? activeBattleForTrail.foes : null;
+      if (trailFoes === null) {
+        this.foeTrailHpByUid.clear();
+        this.foeTrailToneByUid.clear();
+        this.hasActiveFoeTrail = false;
+      } else {
+        for (let i = 0; i < trailFoes.length; i += 1) {
+          const foe = trailFoes[i];
+          if (foe == null || typeof foe.instanceId !== 'string') {
+            continue;
+          }
+          const curTrail = this.foeTrailHpByUid.get(foe.instanceId);
+          const targetHp = safeInt(foe.hp, 0);
+          if (curTrail === undefined) {
+            this.foeTrailHpByUid.set(foe.instanceId, targetHp);
+            continue;
+          }
+          const nextTrail = stepTrailingBarValue(curTrail, targetHp, dtSec, calmStimulus);
+          if (nextTrail !== curTrail) {
+            this.foeTrailHpByUid.set(foe.instanceId, nextTrail);
+            if (nextTrail === targetHp) {
+              this.stageDirty = true;
+            } else {
+              hasActiveTrailEase = true;
+            }
+          } else if (nextTrail > targetHp) {
             hasActiveTrailEase = true;
           }
-        } else if (nextTrail > targetHp) {
-          hasActiveTrailEase = true;
         }
-      }
-      for (const uid of this.foeTrailHpByUid.keys()) {
-        let aliveInBattle = false;
-        for (let i = 0; i < activeBattleForTrail.foes.length; i += 1) {
-          if (activeBattleForTrail.foes[i]?.instanceId === uid) {
-            aliveInBattle = true;
-            break;
+        for (const uid of this.foeTrailHpByUid.keys()) {
+          let aliveInBattle = false;
+          for (let i = 0; i < trailFoes.length; i += 1) {
+            const foe = trailFoes[i];
+            if (foe != null && foe.instanceId === uid) {
+              aliveInBattle = true;
+              break;
+            }
+          }
+          if (!aliveInBattle) {
+            this.foeTrailHpByUid.delete(uid);
+            this.foeTrailToneByUid.delete(uid);
           }
         }
-        if (!aliveInBattle) {
-          this.foeTrailHpByUid.delete(uid);
-          this.foeTrailToneByUid.delete(uid);
+        if (!hasActiveTrailEase) {
+          this.hasActiveFoeTrail = false;
         }
-      }
-      if (!hasActiveTrailEase) {
-        this.hasActiveFoeTrail = false;
       }
     }
 
@@ -8214,8 +8381,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleOutroRemainingSec > 0 ||
       bossStageActive ||
       vfxNowActive;
-    const isStaticPhase =
-      this.currentVm.phase === 'victory' || this.currentVm.phase === 'gameover';
+    const vmPhase = this.currentVm?.phase;
+    const isStaticPhase = vmPhase === 'victory' || vmPhase === 'gameover';
     const settlementOpen =
       isStaticPhase ||
       this.settlementOverlay?.isOpen() === true ||
@@ -8843,6 +9010,9 @@ export class ExploreScene extends Phaser.Scene {
       entSnap.active && entSnap.renderScene === 'explore' && this.battleEntranceExploreVm !== null
         ? this.battleEntranceExploreVm
         : this.currentVm;
+    if (hudVm == null) {
+      return;
+    }
     const battleHudAlpha = entSnap.active ? entSnap.hudAlpha : 1;
     this.lastSyncedBattleHudAlpha = battleHudAlpha;
     this.lastSyncedHudVm = hudVm;
@@ -8865,7 +9035,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     this.pendingBattleStartFeedback = null;
-    if (this.currentVm.phase !== 'battle' || this.currentVm.battle === null) {
+    if (this.currentVm == null || this.currentVm.phase !== 'battle' || this.currentVm.battle == null) {
       return;
     }
     this.triggerFeedbackForStep(pending.state, pending.vm, pending.prevBattleView, true);
@@ -10460,7 +10630,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private hasPendingSanctuaryOffer(state: RunState | null = this.runState): boolean {
     return (
-      state !== null &&
+      state != null &&
       state.phase === 'explore' &&
       state.sanctuaryMode === true &&
       typeof state.pendingSanctuaryId === 'string' &&
@@ -10470,7 +10640,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private hasPendingVaultOffer(state: RunState | null = this.runState): boolean {
     return (
-      state !== null &&
+      state != null &&
       state.phase === 'explore' &&
       state.vaultMode === true &&
       typeof state.pendingVaultId === 'string' &&
@@ -10480,7 +10650,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private hasPendingAltarOffer(): boolean {
     return (
-      this.runState !== null &&
+      this.runState != null &&
       this.runState.phase === 'explore' &&
       this.runState.altarMode === true &&
       typeof this.runState.pendingAltarId === 'string' &&
@@ -10509,7 +10679,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private hasPendingEliteTrialOffer(): boolean {
     return (
-      this.runState !== null &&
+      this.runState != null &&
       this.runState.phase === 'explore' &&
       this.runState.eliteTrialMode === true &&
       typeof this.runState.pendingEliteTrialId === 'string' &&
@@ -10880,11 +11050,13 @@ export class ExploreScene extends Phaser.Scene {
   private persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void {
     const isTerminal = nextState.phase === 'victory' || nextState.phase === 'gameover';
     const wasTerminal = prevState.phase === 'victory' || prevState.phase === 'gameover';
+    const nextEvents = Array.isArray(nextState.lastEvents) ? nextState.lastEvents : null;
     const isNoOp =
       nextState.phase === prevState.phase &&
       nextState.floor === prevState.floor &&
-      nextState.lastEvents.length > 0 &&
-      nextState.lastEvents.every(
+      nextEvents !== null &&
+      nextEvents.length > 0 &&
+      nextEvents.every(
         (ev) => ev != null && (ev.type === 'move_blocked' || ev.type === 'action_ignored'),
       );
 
@@ -10915,26 +11087,27 @@ export class ExploreScene extends Phaser.Scene {
           input.type === 'choose_altar' ||
           input.type === 'choose_elite_trial' ||
           nextState.phase === 'battle' ||
-          nextState.lastEvents.some(
-            (ev) =>
-              ev != null &&
-              (ev.type === 'shrine_claimed' ||
-                ev.type === 'sanctuary_entered' ||
-                ev.type === 'sanctuary_resolved' ||
-                ev.type === 'vault_entered' ||
-                ev.type === 'vault_resolved' ||
-                ev.type === 'altar_entered' ||
-                ev.type === 'altar_resolved' ||
-                ev.type === 'elite_trial_entered' ||
-                ev.type === 'elite_trial_resolved' ||
-                (nextState.secretRoomMode === true &&
-                  (ev.type === 'secret_room_revealed' || ev.type === 'secret_room_claimed')) ||
-                ev.type === 'battle_reward_offered' ||
-                ev.type === 'battle_reward_claimed' ||
-                ev.type === 'battle_reward_skipped' ||
-                ev.type === 'floor_descended' ||
-                ev.type === 'pact_resolved'),
-          );
+          (nextEvents !== null &&
+            nextEvents.some(
+              (ev) =>
+                ev != null &&
+                (ev.type === 'shrine_claimed' ||
+                  ev.type === 'sanctuary_entered' ||
+                  ev.type === 'sanctuary_resolved' ||
+                  ev.type === 'vault_entered' ||
+                  ev.type === 'vault_resolved' ||
+                  ev.type === 'altar_entered' ||
+                  ev.type === 'altar_resolved' ||
+                  ev.type === 'elite_trial_entered' ||
+                  ev.type === 'elite_trial_resolved' ||
+                  (nextState.secretRoomMode === true &&
+                    (ev.type === 'secret_room_revealed' || ev.type === 'secret_room_claimed')) ||
+                  ev.type === 'battle_reward_offered' ||
+                  ev.type === 'battle_reward_claimed' ||
+                  ev.type === 'battle_reward_skipped' ||
+                  ev.type === 'floor_descended' ||
+                  ev.type === 'pact_resolved'),
+            ));
         if (isCriticalRunTransition) {
           this.cancelPendingRunSave();
           this.runSaveDirty = false;
@@ -10970,7 +11143,7 @@ export class ExploreScene extends Phaser.Scene {
         )
       : null;
     if (justTerminated) {
-      this.lastRunRelicsCollected = nextState.relics.length;
+      this.lastRunRelicsCollected = countValidRelics(nextState.relics);
     }
 
     if (this.persistMeta) {
@@ -10993,7 +11166,7 @@ export class ExploreScene extends Phaser.Scene {
         const shouldPersistMeta =
           input.type === 'restart' ||
           hasCodexChanged(prevState.codex, nextState.codex) ||
-          hasNewRelics(this.metaProgress, nextState) ||
+          hasNewRelicsSafe(this.metaProgress, nextState) ||
           nextState.floor > (this.metaProgress?.bestFloor ?? 0);
         if (shouldPersistMeta) {
           this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
@@ -11053,10 +11226,13 @@ export class ExploreScene extends Phaser.Scene {
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
+    const nextEvents: readonly SimEvent[] = Array.isArray(nextState.lastEvents)
+      ? nextState.lastEvents
+      : EMPTY_SIM_EVENTS;
     if (
       nextState.phase === 'battle' &&
-      nextState.battle !== null &&
-      nextState.lastEvents.some(
+      nextState.battle != null &&
+      nextEvents.some(
         (ev) =>
           ev != null &&
           ev.type === 'action_ignored' &&
@@ -11064,8 +11240,11 @@ export class ExploreScene extends Phaser.Scene {
           ev.reason === 'pact_condition_not_met',
       )
     ) {
-      const battleEnemies = nextState.battle.enemies;
+      const battleEnemies = Array.isArray(nextState.battle.enemies)
+        ? nextState.battle.enemies
+        : null;
       const requestedIdx =
+        battleEnemies !== null &&
         input.type === 'attempt_pact' &&
         typeof input.targetIndex === 'number' &&
         Number.isInteger(input.targetIndex) &&
@@ -11074,14 +11253,28 @@ export class ExploreScene extends Phaser.Scene {
         (battleEnemies[input.targetIndex]?.hp ?? 0) > 0
           ? input.targetIndex
           : -1;
-      const attemptedEnemy =
-        requestedIdx >= 0
-          ? (battleEnemies[requestedIdx] ?? null)
-          : nextState.battle.pactTargetUid !== null
-            ? (battleEnemies.find(
-                (e) => e != null && e.uid === nextState.battle!.pactTargetUid && e.hp > 0,
-              ) ?? null)
-            : (battleEnemies.find((e) => e != null && e.hp > 0) ?? null);
+      let attemptedEnemy: NonNullable<RunState['battle']>['enemies'][number] | null = null;
+      if (battleEnemies !== null) {
+        if (requestedIdx >= 0) {
+          attemptedEnemy = battleEnemies[requestedIdx] ?? null;
+        } else if (nextState.battle.pactTargetUid != null) {
+          for (let i = 0; i < battleEnemies.length; i += 1) {
+            const e = battleEnemies[i];
+            if (e != null && e.uid === nextState.battle.pactTargetUid && e.hp > 0) {
+              attemptedEnemy = e;
+              break;
+            }
+          }
+        } else {
+          for (let i = 0; i < battleEnemies.length; i += 1) {
+            const e = battleEnemies[i];
+            if (e != null && e.hp > 0) {
+              attemptedEnemy = e;
+              break;
+            }
+          }
+        }
+      }
       if (
         prevBattleView?.binding != null &&
         prevBattleView.binding.conditionMet === false &&
@@ -11095,12 +11288,12 @@ export class ExploreScene extends Phaser.Scene {
     if (
       input.type === 'attempt_pact' &&
       nextState.phase === 'battle' &&
-      nextState.battle !== null &&
-      nextState.lastEvents.some(
+      nextState.battle != null &&
+      nextEvents.some(
         (ev) => ev != null && ev.type === 'pact_resolved' && !ev.succeeded,
       )
     ) {
-      const validNextPartyCount = Array.isArray(nextState.party.members)
+      const validNextPartyCount = Array.isArray(nextState.party?.members)
         ? nextState.party.members.filter((m) => m != null).length
         : 0;
       if (nextState.battle.pactAttempts >= nextState.battle.maxPactAttempts) {
@@ -11119,9 +11312,11 @@ export class ExploreScene extends Phaser.Scene {
       nextState.phase === 'explore' &&
       input.type === 'switch_active'
     ) {
-      const switchedEv = nextState.lastEvents.find((ev) => ev != null && ev.type === 'active_switched');
+      const switchedEv = nextEvents.find((ev) => ev != null && ev.type === 'active_switched');
       if (switchedEv !== undefined && switchedEv.type === 'active_switched') {
-        const newLead = nextState.party.members[switchedEv.toIndex];
+        const newLead = Array.isArray(nextState.party?.members)
+          ? nextState.party.members[switchedEv.toIndex]
+          : undefined;
         if (newLead != null && newLead.hp > 0) {
           const leadSpecies = CONTENT_PACK.species.find((s) => s.id === newLead.speciesId);
           this.exploreLeadSwapWhisper = formatExploreLeadSwapWhisper(
@@ -11132,7 +11327,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     }
-    const descended = nextState.lastEvents.some((ev) => ev != null && ev.type === 'floor_descended');
+    const descended = nextEvents.some((ev) => ev != null && ev.type === 'floor_descended');
     const nextHasPendingBattleReward =
       nextState.battleRewardMode === true && nextState.pendingBattleReward != null;
     const nextHasPendingSanctuary = this.hasPendingSanctuaryOffer(nextState);
@@ -11366,33 +11561,43 @@ export class ExploreScene extends Phaser.Scene {
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
       this.hasActiveFoeTrail = false;
-    } else if (prevBattleView !== null && nextState.phase === 'battle' && nextState.battle !== null) {
+    } else if (prevBattleView != null && nextState.phase === 'battle' && nextState.battle != null) {
       const corrodeTickedUids = new Set<string>();
-      for (const ev of nextState.lastEvents) {
+      for (let i = 0; i < nextEvents.length; i += 1) {
+        const ev = nextEvents[i];
         if (ev && ev.type === 'status_damage' && ev.statusId === 'corrode' && ev.damage > 0) {
           corrodeTickedUids.add(ev.targetUid);
         }
       }
-      for (const prevFoe of prevBattleView.foes) {
-        const existingTrail = this.foeTrailHpByUid.get(prevFoe.instanceId);
-        const prevHp = safeInt(prevFoe.hp, 0);
-        if (existingTrail === undefined || prevHp > existingTrail) {
-          this.foeTrailHpByUid.set(prevFoe.instanceId, prevHp);
+      if (Array.isArray(prevBattleView.foes)) {
+        for (let i = 0; i < prevBattleView.foes.length; i += 1) {
+          const prevFoe = prevBattleView.foes[i];
+          if (prevFoe == null || typeof prevFoe.instanceId !== 'string') {
+            continue;
+          }
+          const existingTrail = this.foeTrailHpByUid.get(prevFoe.instanceId);
+          const prevHp = safeInt(prevFoe.hp, 0);
+          if (existingTrail === undefined || prevHp > existingTrail) {
+            this.foeTrailHpByUid.set(prevFoe.instanceId, prevHp);
+          }
+          this.foeTrailToneByUid.set(
+            prevFoe.instanceId,
+            corrodeTickedUids.has(prevFoe.instanceId) ? 'corrode' : 'hit',
+          );
         }
-        this.foeTrailToneByUid.set(
-          prevFoe.instanceId,
-          corrodeTickedUids.has(prevFoe.instanceId) ? 'corrode' : 'hit',
-        );
       }
       this.hasActiveFoeTrail = true;
-    } else if (nextState.phase === 'battle' && nextState.battle !== null) {
+    } else if (nextState.phase === 'battle' && nextState.battle != null) {
       this.foeTrailHpByUid.clear();
       this.foeTrailToneByUid.clear();
-      for (const foe of nextState.battle.enemies) {
-        if (foe == null) {
-          continue;
+      if (Array.isArray(nextState.battle.enemies)) {
+        for (let i = 0; i < nextState.battle.enemies.length; i += 1) {
+          const foe = nextState.battle.enemies[i];
+          if (foe == null || typeof foe.uid !== 'string') {
+            continue;
+          }
+          this.foeTrailHpByUid.set(foe.uid, safeInt(foe.hp, 0));
         }
-        this.foeTrailHpByUid.set(foe.uid, safeInt(foe.hp, 0));
       }
       this.hasActiveFoeTrail = false;
     } else {
@@ -11403,9 +11608,11 @@ export class ExploreScene extends Phaser.Scene {
       this.hasActiveFoeTrail = false;
     }
 
+    const nextValidRelicCount = countValidRelics(nextState.relics);
+    const prevValidRelicCount = countValidRelics(prevState.relics);
     const hasRelicGrantEvent =
-      nextState.relics.length > prevState.relics.length &&
-      nextState.lastEvents.some(
+      nextValidRelicCount > prevValidRelicCount &&
+      nextEvents.some(
         (ev) =>
           ev != null &&
           (ev.type === 'shrine_claimed' ||
@@ -11422,7 +11629,7 @@ export class ExploreScene extends Phaser.Scene {
             (ev.type === 'boss_defeated' && ev.relicRewardGranted)),
       );
     if (hasRelicGrantEvent) {
-      const bossDefeatEv = nextState.lastEvents.find(
+      const bossDefeatEv = nextEvents.find(
         (ev) =>
           ev != null &&
           ev.type === 'boss_defeated' &&
@@ -11432,7 +11639,7 @@ export class ExploreScene extends Phaser.Scene {
       );
       const vaultRelicEv =
         nextState.vaultMode === true
-          ? nextState.lastEvents.find(
+          ? nextEvents.find(
               (ev) =>
                 ev != null &&
                 ev.type === 'vault_resolved' &&
@@ -11442,7 +11649,7 @@ export class ExploreScene extends Phaser.Scene {
           : undefined;
       const altarRelicEv =
         nextState.altarMode === true
-          ? nextState.lastEvents.find(
+          ? nextEvents.find(
               (ev) =>
                 ev != null &&
                 ev.type === 'altar_resolved' &&
@@ -11453,7 +11660,7 @@ export class ExploreScene extends Phaser.Scene {
           : undefined;
       const eliteTrialRelicEv =
         nextState.eliteTrialMode === true
-          ? nextState.lastEvents.find(
+          ? nextEvents.find(
               (ev) =>
                 ev != null &&
                 ev.type === 'elite_trial_resolved' &&
@@ -11464,7 +11671,7 @@ export class ExploreScene extends Phaser.Scene {
           : undefined;
       const secretRoomRelicEv =
         nextState.secretRoomMode === true
-          ? nextState.lastEvents.find(
+          ? nextEvents.find(
               (ev) =>
                 ev != null &&
                 ev.type === 'secret_room_claimed' &&
@@ -11482,7 +11689,7 @@ export class ExploreScene extends Phaser.Scene {
         (secretRoomRelicEv?.type === 'secret_room_claimed'
           ? secretRoomRelicEv.relicId
           : undefined) ??
-        nextState.relics[nextState.relics.length - 1]?.id;
+        findLastValidRelicId(nextState.relics);
       if (gainedId !== undefined) {
         const def = CONTENT_PACK.relics.find((r) => r.id === gainedId);
         this.relicToast = {
@@ -11491,7 +11698,7 @@ export class ExploreScene extends Phaser.Scene {
           category: def?.category ?? 'combat',
           upside: def?.upsideSummary ?? '遗物增益生效中',
           downside: def?.downsideSummary ?? '无额外代价',
-          totalRelics: nextState.relics.length,
+          totalRelics: nextValidRelicCount,
         };
         this.relicToastRemainingSec = RELIC_TOAST_DURATION_SEC;
       }
@@ -11504,7 +11711,7 @@ export class ExploreScene extends Phaser.Scene {
       this.relicToastRemainingSec = 0;
     }
 
-    if (nextState.battle !== null) {
+    if (nextState.battle != null) {
       if (prevState.battle?.encounterId !== nextState.battle.encounterId) {
         this.bossCoachDismissed = false;
       }
@@ -11514,7 +11721,8 @@ export class ExploreScene extends Phaser.Scene {
     let pactSucceeded = false;
     let hadBattleFinishStrike = false;
     let hadFlee = false;
-    for (const ev of nextState.lastEvents) {
+    for (let i = 0; i < nextEvents.length; i += 1) {
+      const ev = nextEvents[i];
       if (!ev || typeof ev.type !== 'string') {
         continue;
       }
@@ -11636,8 +11844,27 @@ export class ExploreScene extends Phaser.Scene {
         if (this.activeBattleEncounterId !== null) {
           this.pactedEncounterIds.add(this.activeBattleEncounterId);
         }
-        const nextUids = new Set(nextState.party.members.filter((m) => m != null).map((m) => m.uid));
-        const replaced = prevState.party.members.find((m) => m != null && !nextUids.has(m.uid));
+        const nextPartyMembers = Array.isArray(nextState.party?.members)
+          ? nextState.party.members
+          : [];
+        const prevPartyMembers = Array.isArray(prevState.party?.members)
+          ? prevState.party.members
+          : [];
+        const nextUids = new Set<string>();
+        for (let j = 0; j < nextPartyMembers.length; j += 1) {
+          const m = nextPartyMembers[j];
+          if (m != null && typeof m.uid === 'string') {
+            nextUids.add(m.uid);
+          }
+        }
+        let replaced: RunState['party']['members'][number] | undefined;
+        for (let j = 0; j < prevPartyMembers.length; j += 1) {
+          const m = prevPartyMembers[j];
+          if (m != null && typeof m.uid === 'string' && !nextUids.has(m.uid)) {
+            replaced = m;
+            break;
+          }
+        }
         if (replaced !== undefined) {
           const sp = CONTENT_PACK.species.find((s) => s.id === replaced.speciesId);
           this.pactReplacedMemberName = sp?.name ?? replaced.speciesId;
@@ -11663,7 +11890,7 @@ export class ExploreScene extends Phaser.Scene {
       !this.isPreview &&
       prevState.phase === 'explore' &&
       nextState.phase === 'battle' &&
-      nextState.battle !== null
+      nextState.battle != null
     ) {
       const prevDungeon = prevState.dungeon;
       const trialId = nextState.battle.eliteTrialId ?? this.activeBattleEncounterId;
@@ -11686,10 +11913,20 @@ export class ExploreScene extends Phaser.Scene {
               )[0];
       const enemyWorldPos: Point =
         matchedTrial?.pos ?? triggeredEnc?.pos ?? nextState.dungeon.playerPos;
+      let firstEnemySpeciesId = '';
+      if (Array.isArray(nextState.battle.enemies)) {
+        for (let i = 0; i < nextState.battle.enemies.length; i += 1) {
+          const enemy = nextState.battle.enemies[i];
+          if (enemy != null && typeof enemy.speciesId === 'string' && enemy.speciesId.length > 0) {
+            firstEnemySpeciesId = enemy.speciesId;
+            break;
+          }
+        }
+      }
       const leadSpeciesId =
         matchedTrial !== undefined
-          ? (nextState.battle.enemies[0]?.speciesId ?? '')
-          : (triggeredEnc?.speciesId ?? nextState.battle.enemies[0]?.speciesId ?? '');
+          ? firstEnemySpeciesId
+          : (triggeredEnc?.speciesId ?? firstEnemySpeciesId);
       const leadSpecies = CONTENT_PACK.species.find((sp) => sp.id === leadSpeciesId);
       const exploreSprites: StageEncounterSprite[] = [];
       for (const enc of prevEncounters) {
@@ -11733,10 +11970,10 @@ export class ExploreScene extends Phaser.Scene {
       if (prevState.phase === 'battle') {
         const keepVictoryBossBanner =
           nextState.phase !== 'gameover' &&
-          nextState.lastEvents.some((ev) => ev != null && ev.type === 'boss_defeated');
+          nextEvents.some((ev) => ev != null && ev.type === 'boss_defeated');
         const keepUltWipeBanner =
           nextState.phase === 'gameover' &&
-          nextState.lastEvents.some((ev) => ev != null && ev.type === 'boss_ultimate_unleashed');
+          nextEvents.some((ev) => ev != null && ev.type === 'boss_ultimate_unleashed');
         if (!keepVictoryBossBanner) {
           this.clearPendingBossCeremonies();
         }
@@ -11761,35 +11998,53 @@ export class ExploreScene extends Phaser.Scene {
       this.hasManualTargetSelection = false;
       this.stageSwitchLockRemainingSec = 0;
       const keepOutro =
-        prevBattleView !== null &&
+        prevBattleView != null &&
         nextState.phase === 'explore' &&
         !hadFlee &&
         (nextState.pendingBattleReward == null || nextState.pendingBattleReward.source === 'boss') &&
         (pactSucceeded || hadBattleFinishStrike);
       if (keepOutro) {
         const closingEvents = projectSimBattleEvents(
-          nextState.lastEvents,
+          nextEvents,
           nextState.tick,
-          nextState.party.members,
+          Array.isArray(nextState.party?.members) ? nextState.party.members : [],
         );
         if (closingEvents.length > 0) {
           const faintedUids = new Set<string>();
-          for (const ev of nextState.lastEvents) {
+          for (let i = 0; i < nextEvents.length; i += 1) {
+            const ev = nextEvents[i];
             if (ev != null && ev.type === 'unit_fainted') {
               faintedUids.add(ev.uid);
             }
           }
           // Update outro snapshot so fainted combatants immediately reflect hp: 0 / shield: 0
           // (allowing trailing HP bar drain + seamless defeat_fade -> fainted silhouette with zero pop-back)
-          const outroFoes = prevBattleView.foes.map((u) =>
-            faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u,
-          );
-          const outroAllies = prevBattleView.allies.map((u) =>
-            faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u,
-          );
+          const rawPrevFoes = Array.isArray(prevBattleView.foes) ? prevBattleView.foes : [];
+          const outroFoes: BattleView['foes'][number][] = [];
+          for (let i = 0; i < rawPrevFoes.length; i += 1) {
+            const u = rawPrevFoes[i];
+            if (u == null) {
+              continue;
+            }
+            outroFoes.push(faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u);
+          }
+          const rawPrevAllies = Array.isArray(prevBattleView.allies) ? prevBattleView.allies : [];
+          const outroAllies: BattleView['allies'][number][] = [];
+          for (let i = 0; i < rawPrevAllies.length; i += 1) {
+            const u = rawPrevAllies[i];
+            if (u == null) {
+              continue;
+            }
+            outroAllies.push(faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u);
+          }
           if (!calmStimulus && faintedUids.size > 0) {
-            for (const prevFoe of prevBattleView.foes) {
-              if (faintedUids.has(prevFoe.instanceId)) {
+            for (let i = 0; i < rawPrevFoes.length; i += 1) {
+              const prevFoe = rawPrevFoes[i];
+              if (
+                prevFoe != null &&
+                typeof prevFoe.instanceId === 'string' &&
+                faintedUids.has(prevFoe.instanceId)
+              ) {
                 this.foeTrailHpByUid.set(prevFoe.instanceId, safeInt(prevFoe.hp, 0));
                 this.foeTrailToneByUid.set(prevFoe.instanceId, 'hit');
               }
@@ -11800,7 +12055,24 @@ export class ExploreScene extends Phaser.Scene {
             this.foeTrailToneByUid.clear();
             this.hasActiveFoeTrail = false;
           }
-          const bossFoeUid = prevBattleView.foes.find((u) => u.isBoss)?.instanceId ?? prevBattleView.foes[0]?.instanceId ?? '';
+          let bossFoeUid = '';
+          let firstFoeUid = '';
+          for (let i = 0; i < rawPrevFoes.length; i += 1) {
+            const u = rawPrevFoes[i];
+            if (u == null) {
+              continue;
+            }
+            if (firstFoeUid === '' && typeof u.instanceId === 'string') {
+              firstFoeUid = u.instanceId;
+            }
+            if (u.isBoss && typeof u.instanceId === 'string') {
+              bossFoeUid = u.instanceId;
+              break;
+            }
+          }
+          if (bossFoeUid === '') {
+            bossFoeUid = firstFoeUid;
+          }
           const outroBossStage =
             prevBattleView.bossStage !== undefined && faintedUids.has(bossFoeUid)
               ? { ...prevBattleView.bossStage, hp: 0, shield: 0, charge: null }
@@ -12022,6 +12294,9 @@ export class ExploreScene extends Phaser.Scene {
       let maxDefeatDelayMs = 0;
       let bindSuccessDelayMs = 0;
       let maxStepMotionDelayMs = 0;
+      const lastEvents: readonly SimEvent[] = Array.isArray(state.lastEvents)
+        ? state.lastEvents
+        : EMPTY_SIM_EVENTS;
       const feedbackBattle = vm.battle ?? this.battleOutroView;
       const bossHudActiveForFeedback =
         feedbackBattle !== null &&
@@ -12037,8 +12312,8 @@ export class ExploreScene extends Phaser.Scene {
       let hasExploreCalloutEvent = false;
       let bossUltPiercedShield = false;
       let bossUltShieldAbsorbed = false;
-      for (let i = 0; i < state.lastEvents.length; i += 1) {
-        const ev = state.lastEvents[i];
+      for (let i = 0; i < lastEvents.length; i += 1) {
+        const ev = lastEvents[i];
         if (ev == null) continue;
         if (ev.type === 'unit_fainted') {
           hasBattleFainted = true;
@@ -12211,8 +12486,8 @@ export class ExploreScene extends Phaser.Scene {
               battleEv.sourceId !== null &&
               battleEv.targetId !== null
             ) {
-              const preSimIdx = resolveSimEventIndex(battleEv.id, state.lastEvents);
-              const preSkillId = resolveSimEventSkillId(battleEv.id, state.lastEvents, preSimIdx);
+              const preSimIdx = resolveSimEventIndex(battleEv.id, lastEvents);
+              const preSkillId = resolveSimEventSkillId(battleEv.id, lastEvents, preSimIdx);
               const preSkillProfile =
                 preSkillId !== null ? SKILL_VFX_CATALOG.get(preSkillId) : undefined;
               const preIsBossUltChildAudio =
@@ -12411,8 +12686,8 @@ export class ExploreScene extends Phaser.Scene {
               lastAttackActorId = beatActorId;
             }
 
-            const simIdx = resolveSimEventIndex(battleEv.id, state.lastEvents);
-            const skillId = resolveSimEventSkillId(battleEv.id, state.lastEvents, simIdx);
+            const simIdx = resolveSimEventIndex(battleEv.id, lastEvents);
+            const skillId = resolveSimEventSkillId(battleEv.id, lastEvents, simIdx);
             const skillProfile = skillId !== null ? SKILL_VFX_CATALOG.get(skillId) : undefined;
             const isBossUltChildAudio =
               skillId !== null && this.scratchBossUltSkillIds.has(skillId);
@@ -12678,10 +12953,10 @@ export class ExploreScene extends Phaser.Scene {
 
             const rawBlockedByShield = resolveSimEventBlockedByShield(
               battleEv.id,
-              state.lastEvents,
+              lastEvents,
               simIdx,
             );
-            const nextSimEv = simIdx >= 0 ? state.lastEvents[simIdx + 1] : undefined;
+            const nextSimEv = simIdx >= 0 ? lastEvents[simIdx + 1] : undefined;
             const brokeOnThisEvent =
               battleEv.targetId !== null &&
               nextSimEv != null &&
@@ -12715,7 +12990,7 @@ export class ExploreScene extends Phaser.Scene {
             let targetActedNonShieldBefore = false;
             if (battleEv.targetId !== null && simIdx > 0) {
               for (let j = 0; j < simIdx; j += 1) {
-                const priorEv = state.lastEvents[j];
+                const priorEv = lastEvents[j];
                 if (priorEv == null) continue;
                 const isSelfRecoilPriorEv =
                   priorEv.type === 'status_damage' &&
@@ -12760,8 +13035,8 @@ export class ExploreScene extends Phaser.Scene {
             let bossShieldGainedAfterThisEvent = 0;
             let targetGainedShieldAfterThisEvent = false;
             if (battleEv.targetId !== null && simIdx >= 0) {
-              for (let j = simIdx + 1; j < state.lastEvents.length; j += 1) {
-                const laterEv = state.lastEvents[j];
+              for (let j = simIdx + 1; j < lastEvents.length; j += 1) {
+                const laterEv = lastEvents[j];
                 if (laterEv == null) continue;
                 if (
                   (laterEv.type === 'boss_phase_changed' ||
@@ -12801,7 +13076,7 @@ export class ExploreScene extends Phaser.Scene {
               (hadPrevUnbroken || gainedShieldBeforeThisEvent || hasActivePostShield);
             const matchingBossUltEv =
               isBossUltChildAudio && skillId !== null
-                ? state.lastEvents.find(
+                ? lastEvents.find(
                     (e): e is Extract<SimEvent, { readonly type: 'boss_ultimate_unleashed' }> =>
                       e != null && e.type === 'boss_ultimate_unleashed' && e.ultimateId === skillId,
                   )
@@ -12857,7 +13132,7 @@ export class ExploreScene extends Phaser.Scene {
             let fallbackBindTargetId: string | undefined;
             let fallbackBindElement: ElementId | undefined;
             if (battleEv.kind === 'bind_success' || battleEv.kind === 'bind_fail_rage') {
-              const resolvedSimEv = simIdx >= 0 ? state.lastEvents[simIdx] : undefined;
+              const resolvedSimEv = simIdx >= 0 ? lastEvents[simIdx] : undefined;
               if (resolvedSimEv != null && resolvedSimEv.type === 'pact_resolved') {
                 const speciesDef = CONTENT_PACK.species.find(
                   (s) => s.id === resolvedSimEv.speciesId,
@@ -12867,9 +13142,9 @@ export class ExploreScene extends Phaser.Scene {
                 }
               }
               if (battleEv.targetId === null) {
-                const scanStart = simIdx > 0 ? simIdx - 1 : state.lastEvents.length - 1;
+                const scanStart = simIdx > 0 ? simIdx - 1 : lastEvents.length - 1;
                 for (let j = scanStart; j >= 0; j -= 1) {
-                  const prevEv = state.lastEvents[j];
+                  const prevEv = lastEvents[j];
                   if (prevEv != null && prevEv.type === 'pact_attempted') {
                     if (typeof prevEv.targetUid === 'string' && prevEv.targetUid.length > 0) {
                       fallbackBindTargetId = prevEv.targetUid;
@@ -12942,7 +13217,8 @@ export class ExploreScene extends Phaser.Scene {
 
           // Trigger shudder -> collapse -> ash fade-out animation strictly after each unit's lethal beat lands
           const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
-          for (const ev of state.lastEvents) {
+          for (let i = 0; i < lastEvents.length; i += 1) {
+            const ev = lastEvents[i];
             if (ev != null && ev.type === 'unit_fainted') {
               const faintPos = isOngoingBattle
                 ? (this.scratchNextPos.get(ev.uid) ??
@@ -12956,7 +13232,7 @@ export class ExploreScene extends Phaser.Scene {
               const directHitDelayMs = this.scratchLastHitDelayMsByUid.get(ev.uid);
               const isInterruptBacklashDefeat =
                 directHitDelayMs === undefined &&
-                state.lastEvents.some(
+                lastEvents.some(
                   (e) => e != null && e.type === 'boss_charge_interrupted' && e.bossUid === ev.uid,
                 );
               const baseHitDelayMs = isInterruptBacklashDefeat
@@ -13014,7 +13290,8 @@ export class ExploreScene extends Phaser.Scene {
             );
           }
 
-          for (const ev of state.lastEvents) {
+          for (let i = 0; i < lastEvents.length; i += 1) {
+            const ev = lastEvents[i];
             if (ev != null && ev.type === 'unit_fainted') {
               const delayMs = this.scratchDefeatDelayByUid.get(ev.uid) ?? 0;
               this.audio.playCue(
@@ -13035,8 +13312,10 @@ export class ExploreScene extends Phaser.Scene {
         this.clearPendingBossCeremonies();
         this.bossStageDirector.beginStep();
         let maxFoeHitDelayMs = 0;
+        const partyMembers = Array.isArray(state.party?.members) ? state.party.members : null;
         for (const foeUid of this.scratchLastHitDelayMsByUid.keys()) {
-          const isPlayerUid = state.party.members.some((m) => m != null && m.uid === foeUid);
+          const isPlayerUid =
+            partyMembers !== null && partyMembers.some((m) => m != null && m.uid === foeUid);
           if (!isPlayerUid) {
             const d = this.scratchLastHitDelayMsByUid.get(foeUid) ?? 0;
             if (d > maxFoeHitDelayMs) maxFoeHitDelayMs = d;
@@ -13049,22 +13328,30 @@ export class ExploreScene extends Phaser.Scene {
         let firstPhaseChangedIdx = -1;
         let hasBossDefeatedEvent = false;
         let hasBossUltimateUnleashedEvent = false;
-        for (let i = 0; i < state.lastEvents.length; i += 1) {
-          const evType = state.lastEvents[i]?.type;
+        let hasBossInterruptEvent = false;
+        for (let i = 0; i < lastEvents.length; i += 1) {
+          const evType = lastEvents[i]?.type;
           if (evType === 'boss_phase_changed' && firstPhaseChangedIdx < 0) {
             firstPhaseChangedIdx = i;
           } else if (evType === 'boss_defeated') {
             hasBossDefeatedEvent = true;
           } else if (evType === 'boss_ultimate_unleashed') {
             hasBossUltimateUnleashedEvent = true;
+          } else if (evType === 'boss_charge_interrupted') {
+            hasBossInterruptEvent = true;
           }
         }
-        if (firstPhaseChangedIdx >= 0 || hasBossDefeatedEvent || hasBossUltimateUnleashedEvent) {
+        if (
+          firstPhaseChangedIdx >= 0 ||
+          hasBossDefeatedEvent ||
+          hasBossUltimateUnleashedEvent ||
+          hasBossInterruptEvent
+        ) {
           this.bossStageDirector.clearStalePriorTurnBanners();
           this.vfx.clearPendingExternalFlashes?.();
         }
         const firstPhaseChangedEv =
-          firstPhaseChangedIdx >= 0 ? state.lastEvents[firstPhaseChangedIdx] : undefined;
+          firstPhaseChangedIdx >= 0 ? lastEvents[firstPhaseChangedIdx] : undefined;
         const SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS = 260;
         const phaseDelayByEvIdx = new Map<number, number>();
         let phaseCeremonyCount = 0;
@@ -13078,7 +13365,7 @@ export class ExploreScene extends Phaser.Scene {
           readonly ev: Extract<SimEvent, { readonly type: 'boss_phase_changed' }>;
         } | null => {
           for (let i = beforeIdx - 1; i >= 0; i -= 1) {
-            const candidate = state.lastEvents[i];
+            const candidate = lastEvents[i];
             if (candidate != null && candidate.type === 'boss_phase_changed') {
               return { index: i, ev: candidate };
             }
@@ -13086,8 +13373,8 @@ export class ExploreScene extends Phaser.Scene {
           return null;
         };
 
-        for (let evIdx = 0; evIdx < state.lastEvents.length; evIdx += 1) {
-          const ev = state.lastEvents[evIdx];
+        for (let evIdx = 0; evIdx < lastEvents.length; evIdx += 1) {
+          const ev = lastEvents[evIdx];
           if (ev == null) continue;
           if (state.phase === 'gameover' && ev.type !== 'boss_ultimate_unleashed') continue;
           switch (ev.type) {
@@ -13149,7 +13436,7 @@ export class ExploreScene extends Phaser.Scene {
               break;
             case 'boss_charge_interrupted': {
               if (state.phase === 'gameover') break;
-              const bossDefeatedEv = state.lastEvents.find((e) => e.type === 'boss_defeated');
+              const bossDefeatedEv = lastEvents.find((e) => e != null && e.type === 'boss_defeated');
               const precedingPhase = findNearestPrecedingPhaseEntry(evIdx)?.ev;
               const archId =
                 state.battle?.bossState?.archetypeId ??
@@ -13207,9 +13494,15 @@ export class ExploreScene extends Phaser.Scene {
               if (!playedShieldBreakInStep) {
                 const rawInterruptBossElem =
                   this.scratchMergedElem.get(ev.bossUid) ??
-                  state.battle?.enemies.find((e) => e.uid === ev.bossUid)?.element ??
-                  feedbackBattle?.foes.find((f) => f.instanceId === ev.bossUid)?.element ??
-                  prevBattleView?.foes.find((f) => f.instanceId === ev.bossUid)?.element ??
+                  (Array.isArray(state.battle?.enemies)
+                    ? state.battle.enemies.find((e) => e != null && e.uid === ev.bossUid)?.element
+                    : undefined) ??
+                  (Array.isArray(feedbackBattle?.foes)
+                    ? feedbackBattle.foes.find((f) => f != null && f.instanceId === ev.bossUid)?.element
+                    : undefined) ??
+                  (Array.isArray(prevBattleView?.foes)
+                    ? prevBattleView.foes.find((f) => f != null && f.instanceId === ev.bossUid)?.element
+                    : undefined) ??
                   vm.battle?.bossStage?.element ??
                   prevBattleView?.bossStage?.element;
                 const interruptBossElem = isValidElementId(rawInterruptBossElem)
@@ -13402,7 +13695,7 @@ export class ExploreScene extends Phaser.Scene {
                 const relicId =
                   (typeof ev.relicId === 'string' && ev.relicId.length > 0
                     ? ev.relicId
-                    : undefined) ?? state.relics[state.relics.length - 1]?.id;
+                    : undefined) ?? findLastValidRelicId(state.relics);
                 const relicDef =
                   relicId !== undefined
                     ? CONTENT_PACK.relics.find((r) => r.id === relicId)
@@ -13458,14 +13751,15 @@ export class ExploreScene extends Phaser.Scene {
         return;
       }
 
-      for (const ev of state.lastEvents) {
+      for (let i = 0; i < lastEvents.length; i += 1) {
+        const ev = lastEvents[i];
         if (ev == null) continue;
         switch (ev.type) {
           case 'moved':
             this.audio.playCue('footstep');
             break;
           case 'shrine_claimed':
-            if (!state.lastEvents.some((e) => e != null && e.type === 'reward_chosen')) {
+            if (!lastEvents.some((e) => e != null && e.type === 'reward_chosen')) {
               this.audio.playCue('heal');
             }
             break;
@@ -13521,7 +13815,7 @@ export class ExploreScene extends Phaser.Scene {
               this.audio.playCue('ui-click', { variant: 'focus' });
             } else if (
               ev.choice === 'accept' &&
-              !state.lastEvents.some(
+              !lastEvents.some(
                 (e) =>
                   e != null &&
                   state.battleRewardMode === true &&
@@ -13643,7 +13937,9 @@ export class ExploreScene extends Phaser.Scene {
             break;
           }
           case 'floor_descended': {
-            const newLevel = state.party.members[0]?.level ?? ev.floor;
+            const newLevel =
+              (Array.isArray(state.party?.members) ? state.party.members[0]?.level : undefined) ??
+              ev.floor;
             let anchorPos: Point2D = { x: VIEWPORT.width * 0.5, y: VIEWPORT.height * 0.5 };
             if (this.stageDungeonView.width > 0 && this.stageDungeonView.height > 0) {
               const pPos = state.dungeon.playerPos;
@@ -13911,11 +14207,11 @@ export class ExploreScene extends Phaser.Scene {
   private redrawStage(): void {
     const ctx = this.stageCtx;
     const tex = this.stageTexture;
-    if (ctx === null || tex === null) {
+    const vm = this.currentVm;
+    if (ctx == null || tex == null || vm == null) {
       return;
     }
 
-    const vm = this.currentVm;
     const w = VIEWPORT.width;
     const h = VIEWPORT.height;
 
@@ -19276,7 +19572,7 @@ export class ExploreScene extends Phaser.Scene {
     const relicsCollected =
       vm.settlement !== null
         ? safeInt(vm.settlement.relicsCollected, 0)
-        : vm.relics.length;
+        : countValidRelics(vm.relics);
     const newlyBoundList = vm.settlement?.newlyBoundSpecies ?? [];
     const battlesWon = safeInt(vm.settlement?.battlesWon ?? this.runState?.stats.battlesWon ?? 0, 0);
     const pactsSucc = safeInt(

@@ -682,11 +682,12 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
     }
   });
 
-  it('avoids manhattan === 1 encounter ambush when room.center is free by shifting off-center or choosing an encounter-spaced non-doorway room', () => {
+  it('avoids manhattan === 1 encounter ambush when room.center is free by shifting off-center (legacy) or centering post-eviction (profiled) or choosing an encounter-spaced non-doorway room', () => {
     // 1. Sole eligible normal room has room.center FREE while an unresolved encounter
-    // sits at manhattan === 1 from room.center: Step 9.5 must NOT take a centerFree
-    // fast path into a point-blank ambush; it must shift to a manhattan >= 2 non-doorway tile
-    // and evict resident wild encounters from the upgraded altar room.
+    // sits at manhattan === 1 from room.center: Step 9.5 must NOT leave a point-blank
+    // ambush; legacy mode (useFloorProfile: false) shifts off-center to a manhattan >= 2
+    // non-doorway tile, while profiled floors (Audit 7384 #5) evaluate centering
+    // post-eviction and center on room.center once the sole in-room resident is evicted.
     for (const [seed, floorIndex, useFloorProfile] of [
       [166316, 2, false],
       [744403, 5, true],
@@ -735,10 +736,24 @@ describe('default-mode backward compatibility & zero RNG drift for Blood-Pact Al
           floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, altarRoom)),
         ).toBe(false);
 
-        // Placed altar must shift off room.center to a safe non-doorway tile
-        expect(
-          altar.pos.x !== altarRoom.center.x || altar.pos.y !== altarRoom.center.y,
-        ).toBe(true);
+        if (useFloorProfile) {
+          // Audit 7384 #5: when the only manhattan === 1 encounter was an evicted in-room
+          // resident, profiled floors reclaim room.center cleanly with zero ambush.
+          expect(
+            preAltarFloor.encounters.every(
+              (e) =>
+                e.resolved ||
+                manhattan(altarRoom.center, e.pos) !== 1 ||
+                pointInRoom(e.pos, altarRoom),
+            ),
+          ).toBe(true);
+          expect(altar.pos).toEqual(altarRoom.center);
+        } else {
+          // Legacy mode: placed altar must shift off room.center to a safe non-doorway tile
+          expect(
+            altar.pos.x !== altarRoom.center.x || altar.pos.y !== altarRoom.center.y,
+          ).toBe(true);
+        }
         for (const enc of floor.encounters) {
           if (!enc.resolved) {
             expect(manhattan(altar.pos, enc.pos)).toBeGreaterThanOrEqual(2);

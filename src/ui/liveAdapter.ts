@@ -3126,7 +3126,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
   },
   f5_abyss_fume: {
     2: {
-      shieldGain: 28,
+      shieldGain: 40,
       spdDelta: 2,
       defDelta: 10,
       shiftElementTo: 'water',
@@ -3137,7 +3137,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
     3: {
       shieldGain: 24,
       spdDelta: 2,
-      defDelta: 6,
+      defDelta: 18,
       shiftElementTo: 'wood',
       phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
     },
@@ -3227,19 +3227,19 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
       interruptKinds: ['counter_element', 'shield_break'],
       backlashDamageBp: 1400,
       backlashWeakness: 2,
-      backlashVulnerable: 2,
+      backlashVulnerable: 0,
       applyCorrode: 2,
       applyWeakness: 1,
     },
     3: {
       element: 'wood',
       targetRow: 'all',
-      basePower: 440,
+      basePower: 500,
       pierceShield: true,
       interruptKinds: ['counter_element', 'shield_break'],
-      backlashDamageBp: 600,
+      backlashDamageBp: 750,
       backlashWeakness: 2,
-      backlashVulnerable: 2,
+      backlashVulnerable: 0,
       applyCorrode: 3,
       applyVulnerable: 2,
     },
@@ -6786,6 +6786,9 @@ function simulateUnitSwitchIncoming(
             }
             simEnemy.hp = Math.max(getSimBossHpFloor(simEnemy), simEnemy.hp - (enemyDot - enemyBlocked));
             simEnemy.statuses.set('corrode', Math.max(0, enemyCorrode - 1));
+            if (isRecord(battle.bossState) && simEnemy.unit.uid === battle.bossState.bossUid) {
+              resolveSimBossPostAction();
+            }
             if (simEnemy.hp <= 0) {
               continue;
             }

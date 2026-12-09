@@ -40,6 +40,7 @@ export interface BossPhaseTransitionSpec {
   readonly selfEmberGain?: number;
   readonly maxSelfEmber?: number;
   readonly summon?: BossSummonSpec;
+  readonly chargeOnEnter?: boolean;
 }
 
 export interface BossArchetypeSpec {
@@ -330,16 +331,16 @@ const F5_ABYSS_FUME_SPEC: BossArchetypeSpec = {
   leadSpeciesIds: ['corrode_fume'],
   encounterIds: ['enc_f5_elite_abyss_fume', 'enc_f5_boss_abyss_fume'],
   maxPhases: 3,
-  phaseThresholdsBp: [6500, 3500],
+  phaseThresholdsBp: [7000, 4500],
   phaseCharges: {
     1: {
       ultimateId: 'abyss_fume_cataclysm',
       element: 'fire',
       targetRow: 'back',
-      basePower: 340,
+      basePower: 480,
       pierceShield: false,
       chargeTurns: 2,
-      chargeShieldGain: 48,
+      chargeShieldGain: 56,
       chargeCadenceTurns: 2,
       firstChargeTurn: 1,
       interruptKinds: ['clear_adds', 'counter_element'],
@@ -356,13 +357,12 @@ const F5_ABYSS_FUME_SPEC: BossArchetypeSpec = {
       basePower: 480,
       pierceShield: false,
       chargeTurns: 2,
-      chargeShieldGain: 92,
-      chargeCadenceTurns: 1,
-      firstChargeTurn: 1,
+      chargeShieldGain: 52,
+      chargeCadenceTurns: 2,
       interruptKinds: ['counter_element', 'shield_break'],
       backlashDamageBp: 1400,
       backlashWeakness: 2,
-      backlashVulnerable: 2,
+      backlashVulnerable: 0,
       applyCorrode: 2,
       applyWeakness: 1,
     },
@@ -370,16 +370,15 @@ const F5_ABYSS_FUME_SPEC: BossArchetypeSpec = {
       ultimateId: 'abyss_fume_cataclysm',
       element: 'wood',
       targetRow: 'all',
-      basePower: 440,
+      basePower: 500,
       pierceShield: true,
       chargeTurns: 2,
-      chargeShieldGain: 44,
+      chargeShieldGain: 68,
       chargeCadenceTurns: 2,
-      firstChargeTurn: 1,
       interruptKinds: ['counter_element', 'shield_break'],
-      backlashDamageBp: 600,
+      backlashDamageBp: 750,
       backlashWeakness: 2,
-      backlashVulnerable: 2,
+      backlashVulnerable: 0,
       applyCorrode: 3,
       applyVulnerable: 2,
     },
@@ -387,7 +386,7 @@ const F5_ABYSS_FUME_SPEC: BossArchetypeSpec = {
   phaseTransitions: [
     {
       phase: 2,
-      shieldGain: 28,
+      shieldGain: 40,
       spdDelta: 2,
       defDelta: 10,
       cleanseDebuffs: true,
@@ -403,10 +402,11 @@ const F5_ABYSS_FUME_SPEC: BossArchetypeSpec = {
       phase: 3,
       shieldGain: 24,
       spdDelta: 2,
-      defDelta: 6,
+      defDelta: 18,
       cleanseDebuffs: true,
       shiftElementTo: 'wood',
       phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
+      chargeOnEnter: true,
     },
   ],
 };

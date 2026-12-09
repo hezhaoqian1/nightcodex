@@ -933,6 +933,147 @@ function selectLongestConnectedAnchorPair(
   };
 }
 
+function selectSecondaryLanternRoute(
+  floor: DungeonFloor,
+  sortedRooms: readonly Room[],
+  anchorPool: readonly number[],
+  usedEndpoints: ReadonlySet<number>,
+  occupiedRouteTiles: Uint8Array,
+  occupiedPoiIndices: ReadonlySet<number>,
+  blockedMask: Uint8Array | undefined,
+  reachableDist: Int32Array | null,
+): AnchorPairSelection | null {
+  const unusedStarts = anchorPool
+    .filter(
+      (idx) =>
+        !usedEndpoints.has(idx) &&
+        (blockedMask === undefined || blockedMask[idx] === 0),
+    )
+    .sort((a, b) => a - b);
+  // Require >= 3 unused non-spawn/non-boss anchors (>= 5 non-spawn/non-boss rooms total)
+  // so small synthetic 4-room fixtures with a single alcove behind the Boss Hall stay single-lantern.
+  if (unusedStarts.length < 3) {
+    return null;
+  }
+
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  const nonSpawnBossRoomMask = new Uint8Array(total);
+  for (const room of sortedRooms) {
+    const isBossRoom = floor.isBossFloor === true && room.kind === 'stairs';
+    if (room.kind === 'spawn' || isBossRoom || !hasFiniteRoomBounds(room)) {
+      continue;
+    }
+    const minX = Math.max(0, Math.floor(room.x));
+    const maxX = Math.min(width - 1, Math.floor(room.x + room.width) - 1);
+    const minY = Math.max(0, Math.floor(room.y));
+    const maxY = Math.min(height - 1, Math.floor(room.y + room.height) - 1);
+    for (let y = minY; y <= maxY; y++) {
+      const rowOffset = y * width;
+      for (let x = minX; x <= maxX; x++) {
+        nonSpawnBossRoomMask[rowOffset + x] = 1;
+      }
+    }
+  }
+
+  const anchorSet = new Set<number>(anchorPool);
+  const secondaryGoals: number[] = [];
+  for (let idx = 0; idx < total; idx++) {
+    if (blockedMask !== undefined && blockedMask[idx] === 1) {
+      continue;
+    }
+    if (reachableDist !== null && (reachableDist[idx] ?? -1) < 0) {
+      continue;
+    }
+    const tile = floor.tiles[idx];
+    if (isWallOrMissingTile(tile)) {
+      continue;
+    }
+    if (anchorSet.has(idx)) {
+      secondaryGoals.push(idx);
+      continue;
+    }
+    if (
+      occupiedRouteTiles[idx] === 0 &&
+      !occupiedPoiIndices.has(idx) &&
+      (tile === 'corridor' || nonSpawnBossRoomMask[idx] === 1)
+    ) {
+      secondaryGoals.push(idx);
+    }
+  }
+  if (secondaryGoals.length === 0) {
+    return null;
+  }
+
+  let bestUnique = -1;
+  let bestDist = Number.MAX_SAFE_INTEGER;
+  let bestStart = -1;
+  let bestGoal = -1;
+  let bestParent: Int32Array | null = null;
+
+  for (const startIdx of unusedStarts) {
+    const weighted = runWalkableWeightedSearch(
+      floor,
+      startIdx,
+      occupiedRouteTiles,
+      blockedMask,
+    );
+    for (const goalIdx of secondaryGoals) {
+      if (goalIdx === startIdx) {
+        continue;
+      }
+      const d = weighted.steps[goalIdx] ?? -1;
+      if (d <= 0) {
+        continue;
+      }
+      const uniqueTiles = countUniqueTilesAlongBfsPath(
+        weighted.parent,
+        startIdx,
+        goalIdx,
+        occupiedRouteTiles,
+      );
+      const pathTileCount = d + 1;
+      if (
+        uniqueTiles < MIN_LANTERN2_UNIQUE_TILES ||
+        uniqueTiles * 20 < pathTileCount * 7
+      ) {
+        continue;
+      }
+      const isBetter =
+        uniqueTiles > bestUnique ||
+        (uniqueTiles === bestUnique &&
+          (d < bestDist ||
+            (d === bestDist &&
+              (startIdx < bestStart ||
+                (startIdx === bestStart && goalIdx < bestGoal)))));
+      if (isBetter) {
+        bestUnique = uniqueTiles;
+        bestDist = d;
+        bestStart = startIdx;
+        bestGoal = goalIdx;
+        bestParent = weighted.parent;
+      }
+    }
+  }
+
+  if (bestParent === null || bestStart === -1 || bestGoal === -1) {
+    return null;
+  }
+
+  const path = reconstructPathFromBfs(width, bestParent, bestStart, bestGoal);
+  const route = buildClosedBackAndForthRoute(path);
+  if (route.length < 2) {
+    return null;
+  }
+
+  return {
+    startIdx: bestStart,
+    goalIdx: bestGoal,
+    route,
+  };
+}
+
 function hasWalkableCardinalNeighbor(
   floor: DungeonFloor,
   x: number,
@@ -1249,12 +1390,23 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     }
     const secondPool =
       reachableFirst !== null ? reachableNonSpawnAnchors : nonSpawnAnchors;
-    const secondSelection = selectWithRoomAvoidance(
-      secondPool,
-      occupiedRouteTiles,
-      false,
-      false,
-    );
+    const secondSelection =
+      selectWithRoomAvoidance(
+        secondPool,
+        occupiedRouteTiles,
+        false,
+        false,
+      ) ??
+      selectSecondaryLanternRoute(
+        floor,
+        sortedRooms,
+        secondPool,
+        usedEndpoints,
+        occupiedRouteTiles,
+        occupiedPoiIndices,
+        hasAvoidedBossAndSpawn ? avoidBossAndSpawnMask : undefined,
+        reachableFirst !== null ? playerDist : null,
+      );
     if (secondSelection !== null) {
       const firstStart = firstSelection.route[0];
       const secondStart = secondSelection.route[0];

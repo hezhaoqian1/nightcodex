@@ -335,6 +335,9 @@ export function getNextBossPhaseThresholdHp(
   if (safeMaxHp <= 1) {
     return null;
   }
+  if (!Array.isArray(bossState.phaseThresholdsBp)) {
+    return null;
+  }
   const thresholdBp = bossState.phaseThresholdsBp[bossState.phase - 1];
   if (thresholdBp === undefined || !Number.isFinite(thresholdBp)) {
     return null;
@@ -399,7 +402,7 @@ export function evaluateBossChargeInterrupt(
 ): EvaluateBossChargeInterruptResult {
   const { bossState, enemies } = params;
   const charge = bossState.charge;
-  if (charge === null) {
+  if (charge == null) {
     return {
       bossState,
       enemies,
@@ -414,6 +417,16 @@ export function evaluateBossChargeInterrupt(
   if (boss === undefined || boss.hp <= 0) {
     return {
       bossState: clearBossChargeIfDefeated(bossState, enemies),
+      enemies,
+      interrupted: false,
+      events: [],
+      selfDamage: 0,
+    };
+  }
+
+  if (!Array.isArray(charge.interruptKinds)) {
+    return {
+      bossState,
       enemies,
       interrupted: false,
       events: [],
@@ -795,10 +808,17 @@ export function applyBossPhaseTransitionIfNeeded(
     events.push(summonEvent);
   }
 
+  const entryTurnsSinceCharge =
+    carriedCharge !== null
+      ? bossState.turnsSinceCharge
+      : transition.chargeOnEnter === true && nextPhaseChargeSpec !== undefined
+        ? Math.max(0, clampNonNegInt(nextPhaseChargeSpec.chargeCadenceTurns, MAX_VALID_COUNTER) - 1)
+        : 0;
+
   const nextBossState: BossBattleState = {
     ...bossState,
     phase: toPhase,
-    turnsSinceCharge: carriedCharge !== null ? bossState.turnsSinceCharge : 0,
+    turnsSinceCharge: entryTurnsSinceCharge,
     summonCount: nextSummonCount,
     charge: carriedCharge,
   };

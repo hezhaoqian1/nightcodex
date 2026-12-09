@@ -705,16 +705,16 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
     }
   });
 
-  it('spaces off-center Tier 2/3 fallback elite trials at manhattan >= 2 from encounters when room.center is occupied', () => {
+  it('spaces off-center Tier 2/3 fallback (legacy) or post-eviction centered (profiled) elite trials at manhattan >= 2 from encounters when room.center is occupied', () => {
     const manhattan = (a: Point, b: Point): number =>
       Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
     for (const [seed, floorIndex, useFloorProfile] of [
       [110883, 4, false],
-      // Replaced seed 4379238 whose 3F Boss Hall pillar archetype & Step 6 sole-doorway
-      // guard shifted under Audit 0358735e #3/#4; seed 237 exercises the exact same 3F
-      // profile off-center Tier 2/3 fallback when room.center is occupied by an encounter.
-      [237, 3, true],
+      // Replaced seed 237 whose 3F room allocation shifted under Audit 7384 #1/#4/#5;
+      // seed 312 exercises a 3F profiled elite room whose room.center is occupied by an
+      // in-room resident prior to Step 9.6 eviction, then cleanly centered by 7384 #5.
+      [312, 3, true],
     ] as const) {
       const preTrialFloor = generateDungeonFloor(createTestRng(seed), {
         floorIndex,
@@ -745,9 +745,6 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
       expect(eliteRoom).toBeDefined();
       if (trial !== undefined && eliteRoom !== undefined) {
         expect(
-          trial.pos.x !== eliteRoom.center.x || trial.pos.y !== eliteRoom.center.y,
-        ).toBe(true);
-        expect(
           preTrialFloor.encounters.some(
             (e) =>
               !e.resolved &&
@@ -758,6 +755,25 @@ describe('default-mode backward compatibility & zero RNG drift for Elite Trial C
         expect(
           floor.encounters.some((e) => !e.resolved && pointInRoom(e.pos, eliteRoom)),
         ).toBe(false);
+        if (useFloorProfile) {
+          // Audit 7384 #5: profiled floors evaluate centering post-eviction, so evicting
+          // the resident sitting on room.center frees room.center cleanly at manhattan >= 2.
+          expect(
+            preTrialFloor.encounters.every(
+              (e) =>
+                e.resolved ||
+                e.pos.x !== eliteRoom.center.x ||
+                e.pos.y !== eliteRoom.center.y ||
+                (e.tier !== 'boss' && pointInRoom(e.pos, eliteRoom)),
+            ),
+          ).toBe(true);
+          expect(trial.pos).toEqual(eliteRoom.center);
+        } else {
+          // Legacy mode preserves pre-eviction off-center Tier 2/3 fallback
+          expect(
+            trial.pos.x !== eliteRoom.center.x || trial.pos.y !== eliteRoom.center.y,
+          ).toBe(true);
+        }
         for (const enc of floor.encounters) {
           if (!enc.resolved) {
             expect(manhattan(trial.pos, enc.pos)).toBeGreaterThanOrEqual(2);
