@@ -2297,6 +2297,186 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
     });
     expect(unselectedStaleSelectedStateGuide).toContain('新首发已解锁');
   });
+
+  it('[616788b4 P1-1] excludes state===locked undiscovered starters from visible squad, quick-swap hints, portraits, and onStartRun', () => {
+    activeEnv = installFakeDom();
+    const onStartRun = vi.fn();
+    const onSwapStarter = vi.fn();
+    const onToggleStarter = vi.fn();
+
+    const base = makeEarlyRunView({
+      runsAttempted: 1,
+      lastRun: {
+        outcome: 'defeat',
+        floorReached: 1,
+        maxFloor: 5,
+        battlesWon: 1,
+        relicsCollected: 0,
+        newlyBoundBeasts: [],
+        codexBoundBefore: 0,
+        codexBoundAfter: 0,
+        codexTotal: CONTENT_PACK.species.length,
+        bonusPctAfter: 0,
+        bonusDeltaLabel: null,
+        unlockNotices: [],
+      },
+      unlockedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell'],
+    });
+    const echoStarter = base.starters.find((s) => s.speciesId === 'echo_eave')!;
+    const mossStarter = base.starters.find((s) => s.speciesId === 'corrode_moss')!;
+    const knellStarter = base.starters.find((s) => s.speciesId === 'echo_knell')!;
+    const lockedStarter = base.starters.find((s) => s.speciesId === 'seal_stele')!;
+    expect(lockedStarter.name.length).toBeGreaterThan(0);
+    expect(lockedStarter.name).not.toBe('未知之兽');
+
+    const lockedUndiscoveredOption: BaseCampStarterOptionView = {
+      ...lockedStarter,
+      state: 'locked',
+      discovered: false,
+      selectedSlotNumber: null,
+    };
+
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onStartRun,
+      onSwapStarter,
+      onToggleStarter,
+    });
+
+    try {
+      // (a) Locked undiscovered starter present in 3rd slot of selectedStarterIds
+      const lockedThirdView: BaseCampView = {
+        ...base,
+        maxPartySize: 3,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', lockedUndiscoveredOption.speciesId],
+        starters: [
+          { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+          { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+          { ...knellStarter, state: 'unlocked', selectedSlotNumber: null },
+          lockedUndiscoveredOption,
+        ],
+        unlockedCount: 3,
+        lockedCount: 1,
+      };
+
+      expect(resolveVisibleSelectedStarterIds(lockedThirdView)).toEqual([
+        'echo_eave',
+        'corrode_moss',
+      ]);
+      expect(resolveVisibleSelectedStarterIds(lockedThirdView, lockedThirdView.starters)).toEqual([
+        'echo_eave',
+        'corrode_moss',
+      ]);
+
+      // Onboarding guide also treats locked lead slot as absent so moss becomes slot [1]
+      const lockedLeadGuide = resolveBaseCampOnboardingGuide({
+        ...lockedThirdView,
+        selectedStarterIds: [lockedUndiscoveredOption.speciesId, 'corrode_moss'],
+      });
+      expect(lockedLeadGuide).toContain('由 [1] 苔蚀兽直接叠虚弱');
+      expect(lockedLeadGuide).not.toContain('切 [2]');
+
+      ctrl.update(lockedThirdView, { isPreview: false, reducedMotion: true });
+
+      const squadCountEl = activeEnv.container.findByClass('nc-basecamp-squad-count')!;
+      const squadSlotsEl = activeEnv.container.findByClass('nc-basecamp-squad-slots')!;
+      const startBtn = activeEnv.container.findByClass('nc-basecamp-start-btn')!;
+
+      expect(squadCountEl.textContent).toBe('2/3');
+      const filledSlotsA = squadSlotsEl.findAllByClass('nc-basecamp-slot--filled');
+      const emptySlotsA = squadSlotsEl.findAllByClass('nc-basecamp-slot--empty');
+      const squadPortraitsA = squadSlotsEl.findAllByClass('nc-basecamp-slot-portrait');
+      expect(filledSlotsA.map((s) => s.dataset.speciesId)).toEqual(['echo_eave', 'corrode_moss']);
+      expect(emptySlotsA).toHaveLength(1);
+      expect(squadPortraitsA).toHaveLength(2);
+      expect(squadSlotsEl.textContent).not.toContain(lockedStarter.name);
+      expect(squadSlotsEl.textContent).not.toContain(lockedStarter.speciesId);
+
+      // Right roster: unlocked card says 点击入队 (NOT 点击替换 [3] <undiscovered name>)
+      const knellCardA = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'echo_knell')!;
+      expect(knellCardA.findByClass('nc-starter-action-hint')!.textContent).toBe('点击入队');
+      expect(knellCardA.textContent).not.toContain('点击替换');
+      expect(knellCardA.textContent).not.toContain(lockedStarter.name);
+      expect(knellCardA.title).not.toContain(lockedStarter.name);
+      expect(knellCardA.getAttribute('aria-label') ?? '').not.toContain(lockedStarter.name);
+      expect(knellCardA.dataset.quickSwap).toBeUndefined();
+
+      // Locked undiscovered card masks species name; zero spoiler anywhere in the overlay DOM
+      const lockedCardA = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === lockedStarter.speciesId)!;
+      expect(lockedCardA.dataset.starterState).toBe('locked');
+      expect(lockedCardA.findByClass('nc-starter-name')!.textContent).toBe('未知之兽');
+      expect(activeEnv.container.textContent).not.toContain(lockedStarter.name);
+
+      // Clicking unlocked card toggles add (never quick-swaps the locked species)
+      onSwapStarter.mockClear();
+      onToggleStarter.mockClear();
+      knellCardA.click();
+      expect(onToggleStarter).toHaveBeenCalledTimes(1);
+      expect(onToggleStarter).toHaveBeenCalledWith('echo_knell');
+      expect(onSwapStarter).not.toHaveBeenCalled();
+
+      // Clicking startBtn and pressing Enter pass ONLY unlocked selected species
+      expect(startBtn.disabled).toBe(false);
+      onStartRun.mockClear();
+      startBtn.click();
+      expect(onStartRun).toHaveBeenCalledTimes(1);
+      expect(onStartRun).toHaveBeenCalledWith(['echo_eave', 'corrode_moss']);
+
+      onStartRun.mockClear();
+      activeEnv.doc.activeElement = null;
+      activeEnv.dispatchWindowKeyDown({ key: 'Enter', code: 'Enter' });
+      expect(onStartRun).toHaveBeenCalledTimes(1);
+      expect(onStartRun).toHaveBeenCalledWith(['echo_eave', 'corrode_moss']);
+
+      // (b) Locked undiscovered starter as SOLE entry in selectedStarterIds -> 0/3 & startBtn disabled
+      const lockedSoleView: BaseCampView = {
+        ...base,
+        maxPartySize: 3,
+        selectedStarterIds: [lockedUndiscoveredOption.speciesId],
+        starters: [
+          { ...echoStarter, state: 'unlocked', selectedSlotNumber: null },
+          { ...mossStarter, state: 'unlocked', selectedSlotNumber: null },
+          { ...knellStarter, state: 'unlocked', selectedSlotNumber: null },
+          lockedUndiscoveredOption,
+        ],
+        unlockedCount: 3,
+        lockedCount: 1,
+      };
+
+      expect(resolveVisibleSelectedStarterIds(lockedSoleView)).toEqual([]);
+
+      ctrl.update(lockedSoleView, { isPreview: false, reducedMotion: true });
+      expect(squadCountEl.textContent).toBe('0/3');
+      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot--filled')).toHaveLength(0);
+      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot--empty')).toHaveLength(3);
+      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot-portrait')).toHaveLength(0);
+      expect(activeEnv.container.findByClass('nc-basecamp-synergy')!.textContent).toBe(
+        '当前阵容为空 · 至少编入 1 只夜兽方可出征',
+      );
+      expect(activeEnv.container.textContent).not.toContain(lockedStarter.name);
+
+      const knellCardB = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'echo_knell')!;
+      expect(knellCardB.findByClass('nc-starter-action-hint')!.textContent).toBe('点击入队');
+      expect(knellCardB.textContent).not.toContain(lockedStarter.name);
+
+      expect(startBtn.disabled).toBe(true);
+      expect(startBtn.textContent).toBe('请先编入至少 1 只夜兽');
+
+      onStartRun.mockClear();
+      startBtn.click();
+      startBtn.dispatchClickRaw();
+      activeEnv.doc.activeElement = null;
+      activeEnv.dispatchWindowKeyDown({ key: 'Enter', code: 'Enter' });
+      expect(onStartRun).not.toHaveBeenCalled();
+    } finally {
+      ctrl.destroy();
+    }
+  });
 });
 
 // =============================================================================
