@@ -2327,8 +2327,67 @@ export function mountHud(
     ambienceSliderRow.input,
   ];
 
+  function isIndexableCollection(value: unknown): value is ArrayLike<unknown> {
+    if (value === null || value === undefined || typeof value !== 'object') {
+      return false;
+    }
+    const candidate = value as { length?: unknown; [Symbol.iterator]?: unknown };
+    return typeof candidate.length === 'number' && typeof candidate[Symbol.iterator] === 'function';
+  }
+
+  function isNodeSelfHidden(node: unknown): boolean {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return true;
+    }
+    const candidate = node as { hidden?: unknown; getAttribute?: unknown };
+    if (candidate.hidden === true) {
+      return true;
+    }
+    if (typeof candidate.getAttribute === 'function') {
+      const hiddenAttr = (candidate.getAttribute as (name: string) => unknown)('hidden');
+      if (hiddenAttr !== null && hiddenAttr !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasVisibleDialogInBranch(node: unknown, maxDepth: number): boolean {
+    if (node === null || node === undefined || typeof node !== 'object') {
+      return false;
+    }
+    if (node === root || node === relicToastLayer || node === mixerPopover) {
+      return false;
+    }
+    if (isNodeSelfHidden(node)) {
+      return false;
+    }
+    const candidate = node as {
+      getAttribute?: unknown;
+      children?: unknown;
+    };
+    if (
+      typeof candidate.getAttribute === 'function' &&
+      (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
+    ) {
+      return true;
+    }
+    if (maxDepth <= 0) {
+      return false;
+    }
+    const branchChildren = candidate.children;
+    if (isIndexableCollection(branchChildren)) {
+      for (let i = 0; i < branchChildren.length; i += 1) {
+        if (hasVisibleDialogInBranch(branchChildren[i], maxDepth - 1)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   function isDialogElementHidden(el: HTMLElement): boolean {
-    if (el.hidden === true) {
+    if (isNodeSelfHidden(el)) {
       return true;
     }
     if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
@@ -2343,7 +2402,7 @@ export function mountHud(
       typeof cur === 'object' &&
       hops < 32
     ) {
-      if ((cur as { hidden?: unknown }).hidden === true) {
+      if (isNodeSelfHidden(cur)) {
         return true;
       }
       cur = (cur as { parentNode?: unknown }).parentNode;
@@ -2353,6 +2412,19 @@ export function mountHud(
   }
 
   function hasOtherVisibleDialog(): boolean {
+    const containerChildren = (container as { children?: unknown }).children;
+    if (isIndexableCollection(containerChildren)) {
+      for (let i = 0; i < containerChildren.length; i += 1) {
+        const child = containerChildren[i];
+        if (child === root || child === relicToastLayer || child === mixerPopover) {
+          continue;
+        }
+        if (hasVisibleDialogInBranch(child, 3)) {
+          return true;
+        }
+      }
+      return false;
+    }
     if (typeof container.querySelectorAll !== 'function') {
       return false;
     }
