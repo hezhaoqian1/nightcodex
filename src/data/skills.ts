@@ -2205,13 +2205,13 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'strip_shield', power: 9 },
-      { kind: 'damage', power: 9 },
-      { kind: 'shield', power: 2 },
+      { kind: 'damage', power: 11 },
+      { kind: 'shield', power: 3 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'shield_break', 'shield', 'seal', 'metal'],
     description:
-      '无耗、+1 充能：优先凿击敌前排（空顺延后排），先剥 9 盾再打 9 点金伤、自凝 2 盾并落 2 层「印记」；破盾触「折锋破壁」。',
+      '无耗、+1 充能：优先凿击敌前排（空顺延后排），先剥 9 盾再打 11 点金伤、自凝 3 盾并落 2 层「印记」；破盾触「折锋破壁」。',
   },
   {
     id: 'seal_clamp',
@@ -2223,13 +2223,13 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'charge', value: 1 },
     effects: [
       { kind: 'strip_shield', power: 12 },
-      { kind: 'damage', power: 11 },
+      { kind: 'damage', power: 12 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'shield_break', 'vulnerable', 'seal', 'metal'],
     description:
-      '耗 1 充能：重铆锁击单体，先剥 12 盾再打 11 点金伤，落 2 层「印记」并挂 2 层「易伤」（次轮留 1 层）；破盾触「折锋破壁」。',
+      '耗 1 充能：重铆锁击单体，先剥 12 盾再打 12 点金伤，落 2 层「印记」并挂 2 层「易伤」（次轮留 1 层）；破盾触「折锋破壁」。',
   },
   {
     id: 'seal_eave_tile',
@@ -2981,13 +2981,13 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'strip_shield', power: 12 },
-      { kind: 'damage', power: 10 },
-      { kind: 'shield', power: 3 },
+      { kind: 'damage', power: 12 },
+      { kind: 'shield', power: 5 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
     ],
     tags: ['generator', 'shield_break', 'shield', 'ember', 'wood'],
     description:
-      '无耗、+1 充能：焦枝劈击敌前排（空顺延后排），先剥 12 盾再打 10 木伤，自凝 3 盾并蓄 2 层「薪火」。',
+      '无耗、+1 充能：焦枝劈击敌前排（空顺延后排），先剥 12 盾再打 12 木伤，自凝 5 盾并蓄 2 层「薪火」。',
   },
   {
     id: 'ember_bark_burst',
@@ -2999,7 +2999,7 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'hp_pct', value: 0.08 },
     effects: [
       { kind: 'strip_shield', power: 14 },
-      { kind: 'damage', power: 13 },
+      { kind: 'damage', power: 19 },
       {
         kind: 'detonate_status',
         detonate: {
@@ -3014,7 +3014,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'breaker', 'shield_break', 'detonate', 'self_damage', 'vulnerable', 'ember', 'wood'],
     description:
-      '自损 8% 最大气血：敌前排剥 14 盾打 13 木伤，留薪每层追 5 伤（仅耗 1 薪；0 薪无追）挂 2 易伤（次轮留 1 层）；血≤耗禁放。',
+      '自损 8% 最大气血：敌前排剥 14 盾打 19 木伤，留薪每层追 5 伤（仅耗 1 薪；0 薪无追）挂 2 易伤（次轮留 1 层）；血≤耗禁放。',
   },
   {
     id: 'ember_ash_trail',

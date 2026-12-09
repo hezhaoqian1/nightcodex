@@ -573,8 +573,8 @@ function createPlayerUnit(
     maxHp,
     hp: maxHp,
     baseAtk: Math.max(4, Math.round(atk * (1 + atkPct))),
-    baseDef: Math.max(2, Math.round(def * (1 + defPct))),
-    baseSpd: Math.max(2, Math.round(spd * (1 + spdPct))),
+    baseDef: Math.max(0, Math.round(def * (1 + defPct))),
+    baseSpd: Math.max(1, Math.round(spd * (1 + spdPct))),
     powerScale: 1,
     rageMult: 1,
     shield: (species.startingShield ?? 0) + getAffixStartingShieldBonus(affixes),
@@ -1102,7 +1102,7 @@ function dischargeEcho(ctx: BattleContext, source: CombatUnit, depth: number): v
 
   const ratioBonus =
     source.side === 'player' ? getEchoRatioBonus(ctx.relicAgg, source.species.clan) : 0;
-  const rawEcho = Math.max(1, Math.round(source.pendingEchoDamage * (1 + ratioBonus)));
+  const rawEcho = Math.max(1, Math.round(source.pendingEchoDamage * Math.min(3, 1 + ratioBonus)));
 
   const target = opponents[0];
   if (target !== undefined) {

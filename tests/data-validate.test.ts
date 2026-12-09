@@ -2064,7 +2064,7 @@ describe('CodexDataset static validation', () => {
     expect(CODEX_DATASET.relics).toHaveLength(120);
     expect(CODEX_DATASET.affixes).toHaveLength(96);
 
-    // 1. Category & rarity totals (relics: 64 combat / 29 dungeon / 27 bond; 44C / 40U / 36R; affixes: 35C / 33U / 28R)
+    // 1. Category & rarity totals (relics: 67 combat / 26 dungeon / 27 bond; 44C / 40U / 36R; affixes: 35C / 33U / 28R)
     const countBy = <T>(items: readonly T[], fn: (x: T) => string): Record<string, number> => {
       const out: Record<string, number> = {};
       for (const item of items) {
@@ -2073,7 +2073,7 @@ describe('CodexDataset static validation', () => {
       }
       return out;
     };
-    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 64, dungeon: 29, bond: 27 });
+    expect(countBy(CODEX_DATASET.relics, (r) => r.category)).toEqual({ combat: 67, dungeon: 26, bond: 27 });
     expect(countBy(CODEX_DATASET.relics, (r) => r.rarity)).toEqual({ common: 44, uncommon: 40, rare: 36 });
     expect(countBy(CODEX_DATASET.affixes, (a) => a.rarity)).toEqual({ common: 35, uncommon: 33, rare: 28 });
 
@@ -4022,11 +4022,9 @@ describe('CodexDataset static validation', () => {
       return out;
     };
     expect(countCatRar(batch8aRelics)).toEqual({
-      'combat:common': 2,
+      'combat:common': 4,
       'combat:uncommon': 3,
-      'combat:rare': 1,
-      'dungeon:common': 2,
-      'dungeon:rare': 1,
+      'combat:rare': 2,
       'bond:uncommon': 1,
       'bond:rare': 2,
     });
@@ -4189,7 +4187,7 @@ describe('CodexDataset static validation', () => {
     const sec20Lines = codexDoc.slice(sec20Start).split(/\r?\n/);
 
     const echoRelics = CODEX_DATASET.relics.filter((r) => r.benefit.type === 'echo_ratio_bonus');
-    expect(echoRelics.length).toBeGreaterThanOrEqual(5);
+    expect(echoRelics.length).toBe(5);
     for (const r of echoRelics) {
       expect(
         r.benefitText,
@@ -4283,5 +4281,64 @@ describe('CodexDataset static validation', () => {
       const row = sec35Lines.find((l) => l.includes(`\`${persistent}\``)) ?? '';
       expect(row, `[R54 P1-4] CODEX.md §3.5 ${persistent} row must disclose 不自动衰减`).toContain('不自动衰减');
     }
+  });
+  // =========================================================================
+  // [R58] Read-Only 5-Category Audit Reproduction Guards (P1-1 / P1-2 / P1-3 / P2-2 / P2-3)
+  // =========================================================================
+  it('[R58 P1-1] enforces honest dungeon relic categories (zero combat-only relics mislabeled as dungeon)', () => {
+    const fakeDungeonRelics = CODEX_DATASET.relics
+      .filter(
+        (r) =>
+          r.category === 'dungeon' &&
+          (r.benefit.type === 'echo_ratio_bonus' ||
+            (r.benefit.type === 'clan_status_bonus' && r.benefit.clan !== undefined)),
+      )
+      .map((r) => r.id);
+    expect(fakeDungeonRelics, '[R58 P1-1] Every dungeon relic must have universal dungeon mechanics').toEqual([]);
+  });
+
+  it('[R58 P1-2] enforces echo_ratio_bonus +200% / ×3.00 stack cap parity in sim.ts and disclosure in relics/CODEX', () => {
+    const corridorChime = CODEX_DATASET.relics.find((r) => r.id === 'relic_corridor_chime');
+    const mistLantern = CODEX_DATASET.relics.find((r) => r.id === 'relic_mist_lantern');
+    const thresholdBuckler = CODEX_DATASET.relics.find((r) => r.id === 'relic_threshold_buckler');
+    expect(corridorChime?.benefitText ?? '', '[R58 P1-2] relic_corridor_chime must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    expect(mistLantern?.benefitText ?? '', '[R58 P1-2] relic_mist_lantern must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    expect(thresholdBuckler?.benefitText ?? '', '[R58 P1-2] relic_threshold_buckler must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/sim.ts'), 'utf8');
+    const echoRow = codexDoc.split(/\r?\n/).find((line) => line.startsWith('| `echo` |'));
+    expect(echoRow ?? '', '[R58 P1-2] CODEX §3.5 echo row must disclose +200% / ×3.00 stack cap').toMatch(/\+200%|3\.00/);
+    expect(simSrc, '[R58 P1-2] sim.ts dischargePendingEcho must clamp ratio multiplier at 3.0 matching MAX_MULT_BP=30000').toMatch(
+      /Math\.min\(\s*3(?:\.0)?\s*,\s*1\s*\+\s*ratioBonus\s*\)/,
+    );
+  });
+
+  it('[R58 P1-3][R58 P2-2] enforces Boss final-phase pact lock & corrode break non-trigger docs in CODEX.md', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec43Start = codexDoc.indexOf('### 4.3 ');
+    const sec43Snippet = codexDoc.slice(sec43Start, sec43Start + 600);
+    expect(sec43Snippet, '[R58 P1-3] CODEX §4.3 must disclose Boss final-phase pact lock (最终阶段 / P2 / P3)').toMatch(
+      /最终阶段/,
+    );
+    const corrodeRow = codexDoc.split(/\r?\n/).find((line) => line.startsWith('| `corrode` |'));
+    expect(corrodeRow ?? '', '[R58 P2-2] CODEX §3.5 corrode row must clarify on_break / weakness_on_break exemption').toMatch(
+      /不触发.*on_break|on_break.*不触发/,
+    );
+  });
+
+  it('[R58 P2-3] enforces 2-affix stat floor parity between tools/balance/sim.ts and live src/sim (def >= 0, spd >= 1)', () => {
+    const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/sim.ts'), 'utf8');
+    expect(simSrc, '[R58 P2-3] sim.ts createPlayerUnit baseDef floor must match live src/sim (0)').toMatch(
+      /baseDef:\s*Math\.max\(\s*0\s*,/,
+    );
+    expect(simSrc, '[R58 P2-3] sim.ts createPlayerUnit baseSpd floor must match live src/sim (1)').toMatch(
+      /baseSpd:\s*Math\.max\(\s*1\s*,/,
+    );
   });
 });

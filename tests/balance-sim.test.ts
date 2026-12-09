@@ -6078,6 +6078,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(stoneGirdleW, `Common relic_stone_girdle (${String(stoneGirdleW)}) > base (${String(slBase)})`).toBeGreaterThan(slBase);
     expect(calmPendantW, `Uncommon relic_calm_pendant (${String(calmPendantW)}) > Common relic_stone_girdle (${String(stoneGirdleW)})`).toBeGreaterThan(stoneGirdleW);
 
+    // [R58 P1-1/P1-2] Echo ratio C < U < R < R (threshold_buckler < echo_bell < mist_lantern < corridor_chime) with +200% / ×3.00 stack cap parity
     const echoRatioSq: readonly [string, string, string] = ['echo_eave', 'echo_string', 'echo_chime'];
     const erBase = countWins(echoRatioSq, undefined, 97001, 2000);
     const bucklerW = countWins(echoRatioSq, 'relic_threshold_buckler', 97001, 2000);
@@ -6315,5 +6316,59 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       lossRate('enc_f5_kiln_thorn'),
       `[R54 P1-1] F5 normal enc_f5_kiln_thorn (${(lossRate('enc_f5_kiln_thorn') * 100).toFixed(2)}%) must be < F5 elite warden_brazier (${(wardenRate * 100).toFixed(2)}%)`,
     ).toBeLessThan(wardenRate);
+  }, 60_000);
+  // =========================================================================
+  // [R58 P2-4] Rescued relic_hanging_chime (C/U Seal-vulnerable) & Non-Locked Weak Commons
+  // =========================================================================
+  it('[R58 P2-4] keeps relic_hanging_chime net-positive on C/U Seal-vulnerable trio and lifts ember_mulberry within -1.5pp of same-rarity Commons (N=2000) with 0 N=8000 weak flags for ember_mulberry/seal_nail/corrode_ash', () => {
+    const cuSealVulnSq: readonly [string, string, string] = ['seal_vermilion', 'seal_jade', 'seal_nail'];
+    let baseW = 0;
+    let chimeW = 0;
+    for (let i = 0; i < 2000; i += 1) {
+      const seed = 97001 + i;
+      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: cuSealVulnSq }).cleared) {
+        baseW += 1;
+      }
+      if (
+        simulateRun(CODEX_DATASET, seed, {
+          maxFloor: 5,
+          startingSpeciesIds: cuSealVulnSq,
+          startingRelicIds: ['relic_hanging_chime'],
+        }).cleared
+      ) {
+        chimeW += 1;
+      }
+    }
+    expect(
+      chimeW,
+      `[R58 P2-4] Uncommon relic_hanging_chime (${String(chimeW)}) must beat baseline (${String(baseW)}) on C/U Seal-vulnerable trio (N=2000)`,
+    ).toBeGreaterThan(baseW);
+
+    // Counterfactual same-rarity Common check for ember_mulberry (was -3.60pp / -72 wins on 150001 N=2000)
+    const allPeers = CODEX_DATASET.species.filter((s) => s.id !== 'ember_mulberry');
+    const commonPeers = allPeers.filter((s) => s.rarity === 'common');
+    let mulW = 0;
+    let comW = 0;
+    for (let i = 0; i < 2000; i += 1) {
+      const seed = 150001 + i;
+      const p1 = allPeers[(i * 7 + 3) % allPeers.length]!.id;
+      const p2 = allPeers[(i * 13 + 11) % allPeers.length]!.id;
+      const c0 = commonPeers[(i * 19 + 5) % commonPeers.length]!.id;
+      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: ['ember_mulberry', p1, p2] }).cleared) mulW += 1;
+      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: [c0, p1, p2] }).cleared) comW += 1;
+    }
+    expect(
+      mulW,
+      `[R58 P2-4] ember_mulberry (${String(mulW)}/2000) must stay >= same-rarity Common baseline - 30 (-1.5pp, ${String(comW - 30)})`,
+    ).toBeGreaterThanOrEqual(comW - 30);
+
+    const rep8k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 8000));
+    const rescuedWeakFlags = rep8k.flags
+      .filter((f) => f.kind === 'weak_species' && /(ember_mulberry|seal_nail|corrode_ash)/.test(f.message))
+      .map((f) => f.message);
+    expect(
+      rescuedWeakFlags,
+      '[R58 P2-4] Non-locked Commons ember_mulberry / seal_nail / corrode_ash must trigger 0 weak_species flags at N=8000',
+    ).toEqual([]);
   }, 60_000);
 });
