@@ -4284,4 +4284,245 @@ describe('CodexDataset static validation', () => {
       expect(row, `[R54 P1-4] CODEX.md §3.5 ${persistent} row must disclose 不自动衰减`).toContain('不自动衰减');
     }
   });
+
+  it('[Balance-Q1 P1-1..P1-4/P2-3] rejects huge weights, shadowed encounters, floorMax DoS/NaN, NaN/unknown payloads, unsupported relic scope, and null entries', () => {
+    // 1. P1-1: Huge encounter weight (1e308) must be rejected by validateDataset
+    const hugeWeightDs = cloneDataset(CODEX_DATASET);
+    hugeWeightDs.encounters[0] = { ...hugeWeightDs.encounters[0]!, weight: 1e308 };
+    const hugeWeightRes = validateDataset(hugeWeightDs);
+    expect(hugeWeightRes.ok).toBe(false);
+    expect(hugeWeightRes.errors.some((e) => e.code === 'INVALID_ENCOUNTER_WEIGHT')).toBe(true);
+
+    // 2. P1-2: Fully shadowed encounter in same (floorMin, floorMax, kind) bucket must be caught
+    const shadowedDs = cloneDataset(CODEX_DATASET);
+    const f1Normals = shadowedDs.encounters.filter((e) => e.floorMin === 1 && e.floorMax === 1 && e.kind === 'normal');
+    expect(f1Normals.length).toBeGreaterThanOrEqual(2);
+    const spA = f1Normals[0]!.enemies[0]!.speciesId;
+    const spB = f1Normals[1]!.enemies[0]!.speciesId;
+    shadowedDs.encounters.push({
+      id: 'enc_f1_shadowed_test',
+      name: '暗影重遇',
+      floorMin: 1,
+      floorMax: 1,
+      kind: 'normal',
+      weight: 10,
+      enemies: [
+        { speciesId: spA, row: 'front', levelScale: 0.5 },
+        { speciesId: spB, row: 'back', levelScale: 0.5 },
+      ],
+      allowEvade: true,
+      rewardRelicChoices: 1,
+    });
+    const shadowedRes = validateDataset(shadowedDs);
+    expect(shadowedRes.ok).toBe(false);
+    expect(shadowedRes.errors.some((e) => e.code === 'SHADOWED_ENCOUNTER')).toBe(true);
+
+    // 3. P1-3: Huge floorMax (500_000) must not hang/OOM, and floorMin: NaN must not pollute maxFloor
+    const hugeFloorDs = cloneDataset(CODEX_DATASET);
+    hugeFloorDs.encounters[0] = { ...hugeFloorDs.encounters[0]!, floorMin: 1, floorMax: 500_000 };
+    const t0 = Date.now();
+    const hugeFloorRes = validateDataset(hugeFloorDs);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(hugeFloorRes.ok).toBe(false);
+    expect(hugeFloorRes.errors.some((e) => e.code === 'INVALID_FLOOR_RANGE')).toBe(true);
+    expect(hugeFloorRes.summary.maxFloor).toBeLessThanOrEqual(100);
+
+    const nanFloorDs = cloneDataset(CODEX_DATASET);
+    nanFloorDs.encounters[0] = { ...nanFloorDs.encounters[0]!, floorMin: Number.NaN, floorMax: 10 };
+    const nanFloorRes = validateDataset(nanFloorDs);
+    expect(nanFloorRes.ok).toBe(false);
+    expect(nanFloorRes.summary.maxFloor).toBe(5);
+
+    // 4. P1-4: NaN/Infinity in affix statMods/statPctMods, bondCondition (rare & common & wrong counter element), skill.chargeGain, unknown cost/effect variants
+    const badAffixDs = cloneDataset(CODEX_DATASET);
+    badAffixDs.affixes[0] = {
+      ...badAffixDs.affixes[0]!,
+      statMods: { hp: 10, atk: Number.NaN },
+      statPctMods: { def: Number.POSITIVE_INFINITY },
+    };
+    const badAffixRes = validateDataset(badAffixDs);
+    expect(badAffixRes.ok).toBe(false);
+    expect(badAffixRes.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD')).toBe(true);
+
+    const badBondDs = cloneDataset(CODEX_DATASET);
+    const rareIdx = badBondDs.species.findIndex((s) => s.rarity === 'rare');
+    const commonIdx = badBondDs.species.findIndex((s) => s.rarity === 'common');
+    const fireIdx = badBondDs.species.findIndex(
+      (s, idx) => idx !== rareIdx && s.element === 'fire' && s.rarity === 'rare',
+    );
+    expect(fireIdx).toBeGreaterThanOrEqual(0);
+    badBondDs.species[rareIdx] = {
+      ...badBondDs.species[rareIdx]!,
+      bondCondition: { type: 'min_weakness', stacks: Number.NaN, description: '虚弱' },
+    };
+    badBondDs.species[commonIdx] = {
+      ...badBondDs.species[commonIdx]!,
+      bondCondition: { type: 'hp_below_pct', pct: Number.NaN, description: '' },
+    };
+    badBondDs.species[fireIdx] = {
+      ...badBondDs.species[fireIdx]!,
+      bondCondition: { type: 'element_counter_hit', element: 'metal', description: '错属性克制' },
+    };
+    const badBondRes = validateDataset(badBondDs);
+    expect(badBondRes.ok).toBe(false);
+    expect(badBondRes.errors.filter((e) => e.code === 'INVALID_BOND_CONDITION').length).toBeGreaterThanOrEqual(3);
+    expect(badBondRes.errors.some((e) => e.code === 'EMPTY_BOND_CONDITION_DESC')).toBe(true);
+
+    const badSkillDs = cloneDataset(CODEX_DATASET);
+    const activeIdx = badSkillDs.skills.findIndex((s) => s.trigger === 'active');
+    badSkillDs.skills[activeIdx] = {
+      ...badSkillDs.skills[activeIdx]!,
+      chargeGain: Number.POSITIVE_INFINITY,
+      cost: { type: 'mana' } as unknown as SkillDef['cost'],
+      effects: [
+        { kind: 'damge', power: 10 } as unknown as SkillDef['effects'][number],
+        { kind: 'strip_shield' },
+        { kind: 'apply_status', status: { statusId: 'corrode', stacks: 0.4, target: 'everyone' as unknown as 'target' } },
+        {
+          kind: 'detonate_status',
+          detonate: {
+            statusId: 'corrode',
+            from: 'ally' as unknown as 'target',
+            consumeAll: 'yes' as unknown as boolean,
+            powerPerStack: 5,
+            bonusEffect: 'burn' as unknown as 'damage',
+          },
+        },
+      ],
+    };
+    const badSkillRes = validateDataset(badSkillDs);
+    expect(badSkillRes.ok).toBe(false);
+    const badSkillCodes = new Set(badSkillRes.errors.map((e) => e.code));
+    expect(badSkillCodes.has('INVALID_CHARGE_GAIN')).toBe(true);
+    expect(badSkillCodes.has('INVALID_SKILL_COST_TYPE')).toBe(true);
+    expect(badSkillCodes.has('INVALID_EFFECT_KIND')).toBe(true);
+    expect(badSkillCodes.has('MISSING_EFFECT_POWER')).toBe(true);
+    expect(badSkillCodes.has('INVALID_STATUS_STACKS')).toBe(true);
+    expect(badSkillCodes.has('INVALID_STATUS_TARGET')).toBe(true);
+    expect(badSkillCodes.has('INVALID_DETONATE_PAYLOAD')).toBe(true);
+
+    // 5. P2-3 & R2 P1-1: Unsupported relic modifier scope (must match live src/sim + tools/balance/sim.ts support matrix)
+    const badScopeDs = cloneDataset(CODEX_DATASET);
+    const shieldRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'start_shield');
+    const dmgRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'damage_mult');
+    const incDmgRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'incoming_damage_mult');
+    const breakRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'weakness_on_break');
+    const selfHpRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'self_hp_cost_mult');
+    const echoRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'echo_ratio_bonus');
+    const clanStatusRelicIdx = badScopeDs.relics.findIndex((r) => r.benefit.type === 'clan_status_bonus');
+    badScopeDs.relics[shieldRelicIdx] = {
+      ...badScopeDs.relics[shieldRelicIdx]!,
+      benefit: { ...badScopeDs.relics[shieldRelicIdx]!.benefit, clan: 'corrode' },
+    };
+    badScopeDs.relics[dmgRelicIdx] = {
+      ...badScopeDs.relics[dmgRelicIdx]!,
+      benefit: { ...badScopeDs.relics[dmgRelicIdx]!.benefit, statusId: 'corrode' },
+    };
+    badScopeDs.relics[incDmgRelicIdx] = {
+      ...badScopeDs.relics[incDmgRelicIdx]!,
+      benefit: { ...badScopeDs.relics[incDmgRelicIdx]!.benefit, clan: 'seal' },
+    };
+    badScopeDs.relics[breakRelicIdx] = {
+      ...badScopeDs.relics[breakRelicIdx]!,
+      benefit: { ...badScopeDs.relics[breakRelicIdx]!.benefit, clan: 'corrode' },
+    };
+    badScopeDs.relics[selfHpRelicIdx] = {
+      ...badScopeDs.relics[selfHpRelicIdx]!,
+      benefit: { ...badScopeDs.relics[selfHpRelicIdx]!.benefit, clan: 'ember' },
+    };
+    badScopeDs.relics[echoRelicIdx] = {
+      ...badScopeDs.relics[echoRelicIdx]!,
+      benefit: { ...badScopeDs.relics[echoRelicIdx]!.benefit, element: 'water' },
+    };
+    badScopeDs.relics[clanStatusRelicIdx] = {
+      ...badScopeDs.relics[clanStatusRelicIdx]!,
+      benefit: { ...badScopeDs.relics[clanStatusRelicIdx]!.benefit, element: 'metal' },
+    };
+    const badScopeRes = validateDataset(badScopeDs);
+    expect(badScopeRes.ok).toBe(false);
+    expect(badScopeRes.errors.filter((e) => e.code === 'UNSUPPORTED_RELIC_SCOPE').length).toBeGreaterThanOrEqual(7);
+
+    // 5b. R2 P2-4 & P2-5: Prototype-chain relic modifier type, unknown affix stat key, boss/elite shadowed encounters, and null/non-array top-level dataset
+    const protoAndKeyDs = cloneDataset(CODEX_DATASET);
+    protoAndKeyDs.relics[0] = {
+      ...protoAndKeyDs.relics[0]!,
+      benefit: { type: 'toString' as unknown as typeof protoAndKeyDs.relics[0]['benefit']['type'], value: 1.2 },
+    };
+    protoAndKeyDs.affixes[0] = {
+      ...protoAndKeyDs.affixes[0]!,
+      statMods: { unknownStat: 5 } as unknown as typeof protoAndKeyDs.affixes[0]['statMods'],
+      statPctMods: undefined,
+      bonusStatus: undefined,
+    };
+    const f3Boss = protoAndKeyDs.encounters.find((e) => e.kind === 'boss' && e.floorMin === 3 && e.floorMax === 3)!;
+    const f2Elite = protoAndKeyDs.encounters.find((e) => e.kind === 'elite' && e.floorMin === 2 && e.floorMax === 2)!;
+    protoAndKeyDs.encounters.push(
+      {
+        ...f3Boss,
+        id: 'enc_f3_boss_shadowed_test',
+        name: '暗影首领',
+      },
+      {
+        ...f2Elite,
+        id: 'enc_f2_elite_shadowed_test',
+        name: '暗影精锐',
+      },
+    );
+    const protoAndKeyRes = validateDataset(protoAndKeyDs);
+    expect(protoAndKeyRes.ok).toBe(false);
+    expect(protoAndKeyRes.errors.some((e) => e.code === 'INVALID_RELIC_MODIFIER_TYPE' && e.path === 'relics[0].benefit.type')).toBe(true);
+    expect(protoAndKeyRes.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statMods.unknownStat')).toBe(true);
+    expect(protoAndKeyRes.errors.some((e) => e.code === 'EMPTY_AFFIX' && e.path === 'affixes[0]')).toBe(true);
+    expect(protoAndKeyRes.errors.filter((e) => e.code === 'SHADOWED_ENCOUNTER').length).toBeGreaterThanOrEqual(2);
+
+    expect(() => validateDataset(null as unknown as typeof CODEX_DATASET)).not.toThrow();
+    const nullDsRes = validateDataset(null as unknown as typeof CODEX_DATASET);
+    expect(nullDsRes.ok).toBe(false);
+    expect(nullDsRes.errors.some((e) => e.code === 'INVALID_ENTRY')).toBe(true);
+    expect(() =>
+      validateDataset({
+        skills: null,
+        species: undefined,
+        relics: {},
+        affixes: 'bad',
+        encounters: 42,
+      } as unknown as typeof CODEX_DATASET),
+    ).not.toThrow();
+    const nonArrayRes = validateDataset({
+      skills: null,
+      species: undefined,
+      relics: {},
+      affixes: 'bad',
+      encounters: 42,
+    } as unknown as typeof CODEX_DATASET);
+    expect(nonArrayRes.ok).toBe(false);
+    expect(nonArrayRes.errors.filter((e) => e.code === 'INVALID_ENTRY').length).toBeGreaterThanOrEqual(5);
+
+    // 6. Null/non-object/array entries and malformed nested fields must produce structured errors without throwing TypeError
+    const malformedDs = cloneDataset(CODEX_DATASET);
+    const activeSkillRefIdx = malformedDs.skills.findIndex((s) => s.trigger === 'active');
+    (malformedDs.skills[activeSkillRefIdx] as unknown as { cost: unknown }).cost = null;
+    (malformedDs.skills as unknown[]).push(null, []);
+    (malformedDs.species[0] as unknown as { stats: unknown; skillIds: unknown; name: unknown }).stats = null;
+    (malformedDs.species[0] as unknown as { skillIds: unknown }).skillIds = null;
+    (malformedDs.species[0] as unknown as { name: unknown }).name = null;
+    (malformedDs.species as unknown[]).push(null);
+    (malformedDs.relics[0] as unknown as { synergyTags: unknown; benefit: unknown }).synergyTags = null;
+    (malformedDs.relics[0] as unknown as { benefit: unknown }).benefit = null;
+    (malformedDs.relics as unknown[]).push(null);
+    (malformedDs.affixes[0] as unknown as { statMods: unknown; statPctMods: unknown; description: unknown }).statMods = [];
+    (malformedDs.affixes[0] as unknown as { statPctMods: unknown }).statPctMods = { hp: Number.NaN };
+    (malformedDs.affixes[0] as unknown as { description: unknown }).description = null;
+    (malformedDs.affixes as unknown[]).push(null);
+    (malformedDs.encounters[0] as unknown as { enemies: unknown }).enemies = null;
+    (malformedDs.encounters as unknown[]).push(null);
+    expect(() => validateDataset(malformedDs)).not.toThrow();
+    const malformedRes = validateDataset(malformedDs);
+    expect(malformedRes.ok).toBe(false);
+    expect(malformedRes.errors.some((e) => e.code === 'INVALID_ENTRY')).toBe(true);
+    expect(malformedRes.errors.some((e) => e.code === 'INVALID_SKILL_COST_TYPE')).toBe(true);
+    expect(malformedRes.errors.some((e) => e.code === 'INVALID_STATS')).toBe(true);
+    expect(malformedRes.errors.some((e) => e.code === 'INVALID_SKILL_COUNT')).toBe(true);
+    expect(malformedRes.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path.includes('statPctMods'))).toBe(true);
+  });
 });
