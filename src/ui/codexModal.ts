@@ -150,7 +150,9 @@ function getSafeCodexEntries(codex: CodexView | null | undefined): readonly Code
     return [];
   }
   return Array.isArray(codex.entries)
-    ? codex.entries.filter((e): e is CodexEntryView => e != null)
+    ? codex.entries.filter(
+        (e): e is CodexEntryView => e != null && typeof e === 'object' && !Array.isArray(e),
+      )
     : [];
 }
 
@@ -923,11 +925,17 @@ export function mountCodexModal(
     }
     const candidateHabitat =
       typeof candidate.habitatLabel === 'string' ? candidate.habitatLabel.trim() : '';
+    const safeMinFloor =
+      typeof candidate.minFloor === 'number' &&
+      Number.isInteger(candidate.minFloor) &&
+      candidate.minFloor >= 1
+        ? candidate.minFloor
+        : null;
     const floorLabel =
       candidateHabitat.length > 0
         ? candidateHabitat
-        : candidate.minFloor
-          ? `第 ${candidate.minFloor} 层`
+        : safeMinFloor !== null
+          ? `第 ${safeMinFloor} 层`
           : '深层夜墟';
     const summary = candidate.discovered
       ? `${floorLabel}可遇「${candidate.name}」（曾遭遇未结契，战中按 [P] 结契）`
@@ -1274,7 +1282,12 @@ export function mountCodexModal(
     }
 
     // Base stats strip for revealed beasts
-    if (revealed && entry.baseStats !== undefined) {
+    if (
+      revealed &&
+      entry.baseStats != null &&
+      typeof entry.baseStats === 'object' &&
+      !Array.isArray(entry.baseStats)
+    ) {
       const statsSection = createEl('section', 'nc-detail-section');
       statsSection.appendChild(createEl('h4', 'nc-detail-section-title', '基础属性'));
       const statsGrid = createEl('div', 'nc-codex-stats-grid');
@@ -2434,9 +2447,10 @@ export function mountCodexModal(
             .map((a) => `${a.id}:${a.polarity}`)
             .join(',')
         : '';
-      const statSig = e.baseStats
-        ? `${e.baseStats.maxHp}/${e.baseStats.atk}/${e.baseStats.def}/${e.baseStats.spd}`
-        : '';
+      const statSig =
+        e.baseStats != null && typeof e.baseStats === 'object' && !Array.isArray(e.baseStats)
+          ? `${e.baseStats.maxHp}/${e.baseStats.atk}/${e.baseStats.def}/${e.baseStats.spd}`
+          : '';
       const skillSig = Array.isArray(e.skills)
         ? e.skills
             .filter(
