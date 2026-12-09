@@ -551,11 +551,105 @@ export function mountPactReplaceModal(
     }
   };
 
+  function isEditableEventTarget(target: EventTarget | null): boolean {
+    if (target === null || typeof target !== 'object') {
+      return false;
+    }
+    const el = target as { tagName?: string; isContentEditable?: boolean };
+    if (el.isContentEditable === true) {
+      return true;
+    }
+    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  function isVisibleConnectedEditable(target: EventTarget | null): boolean {
+    if (!isEditableEventTarget(target)) {
+      return false;
+    }
+    const el = target as {
+      hidden?: boolean;
+      isConnected?: boolean;
+      closest?: (selector: string) => Element | null;
+    };
+    if (el.isConnected === false || el.hidden === true) {
+      return false;
+    }
+    if (typeof el.closest === 'function' && el.closest('[hidden]') !== null) {
+      return false;
+    }
+    return true;
+  }
+
+  function hasVisibleDialogAfterSelf(root: {
+    querySelectorAll?: (selector: string) => ArrayLike<Element>;
+  }): boolean {
+    if (typeof root.querySelectorAll !== 'function') {
+      return false;
+    }
+    const dialogs = root.querySelectorAll('[role="dialog"]');
+    let seenSelf = false;
+    for (let i = 0; i < dialogs.length; i += 1) {
+      const dlg = dialogs[i] as HTMLElement | undefined;
+      if (!dlg) {
+        continue;
+      }
+      if (dlg === card) {
+        seenSelf = true;
+        continue;
+      }
+      if (!seenSelf) {
+        continue;
+      }
+      const hiddenAncestor =
+        typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
+      if (!dlg.hidden && hiddenAncestor === null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasHigherOpenDialog(): boolean {
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && typeof (active as Element).closest === 'function') {
+      const activeDialog = (active as Element).closest('[role="dialog"]') as HTMLElement | null;
+      if (activeDialog !== null && activeDialog !== card) {
+        const hiddenAncestor =
+          typeof activeDialog.closest === 'function' ? activeDialog.closest('[hidden]') : null;
+        if (!activeDialog.hidden && hiddenAncestor === null) {
+          return true;
+        }
+      }
+    }
+    if (hasVisibleDialogAfterSelf(container)) {
+      return true;
+    }
+    if (typeof document !== 'undefined' && hasVisibleDialogAfterSelf(document)) {
+      return true;
+    }
+    return false;
+  }
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed || currentRequest === null || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
+      return;
+    }
+    const activeElement = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (
+      isEditableEventTarget(event.target) ||
+      isVisibleConnectedEditable(activeElement) ||
+      hasHigherOpenDialog()
+    ) {
       return;
     }
 

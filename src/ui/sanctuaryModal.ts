@@ -52,6 +52,13 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+function safeInt(value: number, min = 0): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  return Math.max(min, Math.round(value));
+}
+
 let nextSanctuaryModalTitleId = 1;
 
 const SIG_FIELD = '\u001f';
@@ -194,7 +201,13 @@ export function mountSanctuaryModal(
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
@@ -351,7 +364,7 @@ export function mountSanctuaryModal(
       return;
     }
     const wasOpen = openState;
-    if (prompt === null) {
+    if (prompt == null) {
       if (openState || lastRenderSignature !== null) {
         clearCardListeners();
         cardsRow.replaceChildren();
@@ -365,13 +378,28 @@ export function mountSanctuaryModal(
       return;
     }
 
+    const safeFloor = safeInt(prompt.floor, 1);
+    const safeFloorHostility = safeInt(prompt.floorHostility, 0);
+    const safeLivingCount = safeInt(prompt.livingCount, 0);
+    const safeFaintedCount = safeInt(prompt.faintedCount, 0);
+    const safePartyCount = safeInt(prompt.partyCount, 0);
+    const safeKindleLivingHealPct = safeInt(prompt.kindleLivingHealPct, 0);
+    const safeKindleRevivePct = safeInt(prompt.kindleRevivePct, 0);
+    const safeKindleHostilityDelta = safeInt(prompt.kindleHostilityDelta, 0);
+    const safeKindleTotalHeal = safeInt(prompt.kindleTotalHeal, 0);
+    const safeMeditateHostilityRelief = safeInt(prompt.meditateHostilityRelief, 0);
+    const actualDrop = safeInt(Math.abs(prompt.meditateActualHostilityDelta), 0);
+    const safeMeditateLivingHealPct = safeInt(prompt.meditateLivingHealPct, 0);
+    const safeMeditateTotalHeal = safeInt(prompt.meditateTotalHeal, 0);
+    const safeMeditateChargeGain = safeInt(prompt.meditateChargeGain, 0);
+
     const signature =
-      `${prompt.sanctuaryId}${SIG_FIELD}${prompt.floor}${SIG_FIELD}${prompt.floorHostility}` +
-      `${SIG_FIELD}${prompt.livingCount}${SIG_FIELD}${prompt.faintedCount}${SIG_FIELD}${prompt.partyCount}` +
-      `${SIG_FIELD}${prompt.kindleLivingHealPct}${SIG_FIELD}${prompt.kindleRevivePct}` +
-      `${SIG_FIELD}${prompt.kindleHostilityDelta}${SIG_FIELD}${prompt.kindleTotalHeal}` +
-      `${SIG_FIELD}${prompt.meditateHostilityRelief}${SIG_FIELD}${prompt.meditateActualHostilityDelta}` +
-      `${SIG_FIELD}${prompt.meditateLivingHealPct}${SIG_FIELD}${prompt.meditateTotalHeal}${SIG_FIELD}${prompt.meditateChargeGain}`;
+      `${prompt.sanctuaryId}${SIG_FIELD}${safeFloor}${SIG_FIELD}${safeFloorHostility}` +
+      `${SIG_FIELD}${safeLivingCount}${SIG_FIELD}${safeFaintedCount}${SIG_FIELD}${safePartyCount}` +
+      `${SIG_FIELD}${safeKindleLivingHealPct}${SIG_FIELD}${safeKindleRevivePct}` +
+      `${SIG_FIELD}${safeKindleHostilityDelta}${SIG_FIELD}${safeKindleTotalHeal}` +
+      `${SIG_FIELD}${safeMeditateHostilityRelief}${SIG_FIELD}${actualDrop}` +
+      `${SIG_FIELD}${safeMeditateLivingHealPct}${SIG_FIELD}${safeMeditateTotalHeal}${SIG_FIELD}${safeMeditateChargeGain}`;
 
     if (!wasOpen && typeof document !== 'undefined') {
       const active: unknown = document.activeElement;
@@ -392,18 +420,18 @@ export function mountSanctuaryModal(
     );
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
 
-    titleEl.textContent = `第 ${prompt.floor} 层 · 憩息火盆`;
+    titleEl.textContent = `第 ${safeFloor} 层 · 憩息火盆`;
     const faintedSeg =
-      prompt.faintedCount > 0 ? ` · 倒地 ${prompt.faintedCount} 兽` : ' · 全员清醒';
-    statusEl.textContent = `当前本层敌意 ${prompt.floorHostility} · 队列存活 ${prompt.livingCount}/${prompt.partyCount}${faintedSeg}`;
+      safeFaintedCount > 0 ? ` · 倒地 ${safeFaintedCount} 兽` : ' · 全员清醒';
+    statusEl.textContent = `当前本层敌意 ${safeFloorHostility} · 队列存活 ${safeLivingCount}/${safePartyCount}${faintedSeg}`;
 
     clearCardListeners();
     cardsRow.replaceChildren();
 
-    const kindleAfterHostility = prompt.floorHostility + prompt.kindleHostilityDelta;
+    const kindleAfterHostility = safeInt(safeFloorHostility + safeKindleHostilityDelta, 0);
     const kindleHealSummary =
-      prompt.kindleTotalHeal > 0
-        ? `预计总回复 +${prompt.kindleTotalHeal} 气血${prompt.faintedCount > 0 ? `，并复苏 ${prompt.faintedCount} 只倒地夜兽` : ''}`
+      safeKindleTotalHeal > 0
+        ? `预计总回复 +${safeKindleTotalHeal} 气血${safeFaintedCount > 0 ? `，并复苏 ${safeFaintedCount} 只倒地夜兽` : ''}`
         : '当前全队已满血，可直接保留火盆或改选敛息';
 
     const kindleCard = buildOptionCard({
@@ -413,24 +441,23 @@ export function mountSanctuaryModal(
       tag: '大复与复苏',
       name: '燃灯疗伤',
       upsideTag: '▲ 疗愈增益',
-      upsideText: `存活全队回复 ${prompt.kindleLivingHealPct}% 最大气血，倒地夜兽复苏至 ${prompt.kindleRevivePct}% 气血（${kindleHealSummary}）。`,
+      upsideText: `存活全队回复 ${safeKindleLivingHealPct}% 最大气血，倒地夜兽复苏至 ${safeKindleRevivePct}% 气血（${kindleHealSummary}）。`,
       downsideTag: '▼ 敌意代价',
-      downsideText: `火光惊动残墟异兽，本层敌意 +${prompt.kindleHostilityDelta}（${prompt.floorHostility} → ${kindleAfterHostility}），且本座火盆随即熄灭。`,
+      downsideText: `火光惊动残墟异兽，本层敌意 +${safeKindleHostilityDelta}（${safeFloorHostility} → ${kindleAfterHostility}），且本座火盆随即熄灭。`,
       cta: '按 [1] 或点击燃灯疗伤',
     });
 
     const meditateAfterHostility = Math.max(
       0,
-      prompt.floorHostility - prompt.meditateHostilityRelief,
+      safeFloorHostility - safeMeditateHostilityRelief,
     );
-    const actualDrop = Math.abs(prompt.meditateActualHostilityDelta);
     const meditateHostilityNote =
       actualDrop > 0
-        ? `本层敌意 -${actualDrop}（${prompt.floorHostility} → ${meditateAfterHostility}）`
-        : `本层敌意已为 0（至多减 ${prompt.meditateHostilityRelief}）`;
+        ? `本层敌意 -${actualDrop}（${safeFloorHostility} → ${meditateAfterHostility}）`
+        : `本层敌意已为 0（至多减 ${safeMeditateHostilityRelief}）`;
     const meditateHealNote =
-      prompt.meditateTotalHeal > 0
-        ? `预计回复 +${prompt.meditateTotalHeal} 气血`
+      safeMeditateTotalHeal > 0
+        ? `预计回复 +${safeMeditateTotalHeal} 气血`
         : '存活成员已满血';
 
     const meditateCard = buildOptionCard({
@@ -440,11 +467,11 @@ export function mountSanctuaryModal(
       tag: '镇魂与蓄能',
       name: '敛息镇魂',
       upsideTag: '▲ 稳健增益',
-      upsideText: `${meditateHostilityNote}；存活全队回复 ${prompt.meditateLivingHealPct}% 气血（${meditateHealNote}），并存活成员充能 +${prompt.meditateChargeGain}。`,
+      upsideText: `${meditateHostilityNote}；存活全队回复 ${safeMeditateLivingHealPct}% 气血（${meditateHealNote}），并存活成员充能 +${safeMeditateChargeGain}。`,
       downsideTag: '▼ 方案权衡',
       downsideText:
-        prompt.faintedCount > 0
-          ? `不复苏倒地夜兽（当前 ${prompt.faintedCount} 只仍处于倒地状态），且本座火盆仅可启封一次。`
+        safeFaintedCount > 0
+          ? `不复苏倒地夜兽（当前 ${safeFaintedCount} 只仍处于倒地状态），且本座火盆仅可启封一次。`
           : '回血幅度低于燃灯疗伤，且本座火盆仅可启封一次。',
       cta: '按 [2] 或点击敛息镇魂',
     });

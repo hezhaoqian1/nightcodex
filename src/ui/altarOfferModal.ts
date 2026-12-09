@@ -156,7 +156,7 @@ function buildOfferSignature(offer: AltarOfferModalView): string {
   ];
   for (let i = 0; i < previews.length; i += 1) {
     const m = previews[i];
-    if (!m) {
+    if (!m || typeof m !== 'object') {
       continue;
     }
     parts.push(
@@ -310,7 +310,13 @@ export function mountAltarOfferModal(
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing === true) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
@@ -486,7 +492,7 @@ export function mountAltarOfferModal(
       const tooltipParts: string[] = [];
       for (let i = 0; i < previews.length; i += 1) {
         const member = previews[i];
-        if (!member) {
+        if (!member || typeof member !== 'object') {
           continue;
         }
         const curHp = safeInt(member.currentHp, 0);
@@ -604,7 +610,7 @@ export function mountAltarOfferModal(
       return;
     }
     const wasOpen = openState;
-    if (offer === null) {
+    if (offer == null) {
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
         optionsWrap.replaceChildren();

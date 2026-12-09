@@ -615,7 +615,7 @@ export function mountEliteTrialModal(
       return;
     }
     const wasOpen = openState;
-    if (trial === null) {
+    if (trial == null) {
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
         optionsWrap.replaceChildren();

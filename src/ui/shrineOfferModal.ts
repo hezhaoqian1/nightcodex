@@ -73,6 +73,10 @@ function isFocusableLike(value: unknown): value is FocusableLike {
   return typeof (value as { readonly focus?: unknown }).focus === 'function';
 }
 
+function isReadonlyArray<T>(value: readonly T[] | unknown): value is readonly T[] {
+  return Array.isArray(value);
+}
+
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -251,7 +255,13 @@ export function mountShrineOfferModal(
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
@@ -361,7 +371,7 @@ export function mountShrineOfferModal(
       return;
     }
     const wasOpen = openState;
-    if (offer === null || offer.options.length === 0) {
+    if (offer == null || !isReadonlyArray(offer.options) || offer.options.length === 0) {
       if (openState || lastRenderSignature !== null) {
         clearCardListeners();
         cardsRow.replaceChildren();
@@ -385,7 +395,7 @@ export function mountShrineOfferModal(
     let signature = `${offer.shrineId}${SIG_FIELD}${source}${SIG_RECORD}${optionCount}`;
     for (let i = 0; i < optionCount; i += 1) {
       const opt = offer.options[i];
-      if (opt === undefined) {
+      if (opt == null) {
         continue;
       }
       signature += `${SIG_RECORD}${opt.id}${SIG_FIELD}${opt.name}${SIG_FIELD}${opt.category}${SIG_FIELD}${opt.upside}${SIG_FIELD}${opt.downside}`;
@@ -437,7 +447,7 @@ export function mountShrineOfferModal(
     const nextCardButtons: HTMLButtonElement[] = [];
     for (let i = 0; i < optionCount; i += 1) {
       const relic = offer.options[i];
-      if (relic === undefined) {
+      if (relic == null) {
         continue;
       }
       const optionIndex = i;
