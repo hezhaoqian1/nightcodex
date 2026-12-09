@@ -994,7 +994,7 @@ function drawFloorRoomSeal(
         ctx.globalAlpha = sealBaseAlpha * (0.42 + 0.34 * pulse);
         ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
         ctx.globalAlpha = sealBaseAlpha;
-      } else {
+      } else if (typeof ctx.createRadialGradient === 'function') {
         const aura = ctx.createRadialGradient(cx, cy, ringR * 0.25, cx, cy, auraR);
         aura.addColorStop(0, withAlpha(style.glowColor, 0.3));
         aura.addColorStop(0.65, withAlpha(style.glowColor, 0.12));
@@ -1196,7 +1196,7 @@ function drawWallRoomSeal(
           ctx.globalAlpha = baseAlpha * (0.42 + 0.34 * pulse);
           ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
           ctx.globalAlpha = baseAlpha;
-        } else {
+        } else if (typeof ctx.createRadialGradient === 'function') {
           const aura = ctx.createRadialGradient(cx, cy, r * 0.25, cx, cy, auraR);
           aura.addColorStop(0, withAlpha(style.glowColor, 0.3));
           aura.addColorStop(0.65, withAlpha(style.glowColor, 0.12));
@@ -1596,7 +1596,7 @@ export function drawPlayerToken(
       ctx.globalAlpha = tokenBaseAlpha * (0.62 + 0.1 * pulse);
       ctx.drawImage(glowSprite, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
       ctx.globalAlpha = tokenBaseAlpha;
-    } else {
+    } else if (typeof ctx.createRadialGradient === 'function') {
       const aura = ctx.createRadialGradient(cx, cy, radius * 0.14, cx, cy, auraR);
       aura.addColorStop(0, withAlpha(PALETTE.amberPrimary, 0.28));
       aura.addColorStop(0.58, withAlpha(PALETTE.amberMuted, 0.11));
@@ -1712,7 +1712,7 @@ export function drawPlayerToken(
       ctx.globalAlpha = prevAlpha * 0.95;
       ctx.drawImage(glowSprite, cx - coreGlowR, coreY - coreGlowR, coreGlowR * 2, coreGlowR * 2);
       ctx.globalAlpha = prevAlpha;
-    } else {
+    } else if (typeof ctx.createRadialGradient === 'function') {
       const coreGlow = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, coreGlowR);
       coreGlow.addColorStop(0, withAlpha(PALETTE.amberBright, 0.65));
       coreGlow.addColorStop(0.5, withAlpha(PALETTE.amberPrimary, 0.26));
@@ -2035,6 +2035,10 @@ function thresholdQuadCurveTo(
   u: number,
   v: number,
 ): void {
+  if (typeof ctx.quadraticCurveTo !== 'function') {
+    thresholdLineTo(ctx, tx, ty, tileSize, edge, u, v);
+    return;
+  }
   if (edge === 'east') {
     ctx.quadraticCurveTo(tx + tileSize - cv, ty + cu, tx + tileSize - v, ty + u);
   } else if (edge === 'west') {
@@ -3018,7 +3022,7 @@ function getLanternGlowSprite(): HTMLCanvasElement | null {
   sprite.width = size;
   sprite.height = size;
   const sCtx = sprite.getContext('2d');
-  if (!sCtx) {
+  if (!sCtx || typeof sCtx.createRadialGradient !== 'function') {
     return null;
   }
   const grad = sCtx.createRadialGradient(half, half, 0, half, half, half);
@@ -5090,10 +5094,23 @@ function tryIncrementalStaticPatch(
           }
         }
         staticCtx.clip();
+        staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
+        staticCtx.fillStyle = abyssBg;
+        staticCtx.fillRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
+      } else {
+        staticCtx.fillStyle = abyssBg;
+        for (let gy = minGy; gy <= maxGy; gy += 1) {
+          const rowOffset = gy * gridWidth;
+          const ty = effDrawOriginY + gy * tileSize;
+          for (let gx = minGx; gx <= maxGx; gx += 1) {
+            if (dirtyFlags[rowOffset + gx] !== 0) {
+              const tx = effDrawOriginX + gx * tileSize;
+              staticCtx.clearRect(tx, ty, tileSize, tileSize);
+              staticCtx.fillRect(tx, ty, tileSize, tileSize);
+            }
+          }
+        }
       }
-      staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
-      staticCtx.fillStyle = abyssBg;
-      staticCtx.fillRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
 
       if (dirtyDrawCells.length > 0) {
         renderStaticTilesToContext(

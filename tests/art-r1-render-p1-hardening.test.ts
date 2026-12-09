@@ -35,15 +35,25 @@ interface RecordedOp {
   readonly text?: string;
 }
 
+interface ClearRectRecord {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
 interface MockCanvasOptions {
   readonly initialAlpha?: number;
   readonly restoreAlpha?: boolean;
   readonly restoreDash?: boolean;
   readonly throwOnSetLineDash?: boolean;
+  readonly throwOnArc?: boolean;
   readonly throwStrokeWhenDashed?: boolean;
   readonly throwOnFillTextMatch?: string;
   readonly omitRect?: boolean;
   readonly omitClip?: boolean;
+  readonly omitCreateRadialGradient?: boolean;
+  readonly omitQuadraticCurveTo?: boolean;
 }
 
 interface RecordingMock {
@@ -51,11 +61,13 @@ interface RecordingMock {
   readonly ops: RecordedOp[];
   readonly events: string[];
   readonly assignedStyles: unknown[];
+  readonly clearRects: ClearRectRecord[];
   getSaveDepth: () => number;
   getMinSaveDepth: () => number;
   getLastDash: () => readonly number[];
   getRectCalls: () => number;
   getClipCalls: () => number;
+  getLineToCalls: () => number;
 }
 
 function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
@@ -64,6 +76,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   const ops: RecordedOp[] = [];
   const events: string[] = [];
   const assignedStyles: unknown[] = [];
+  const clearRects: ClearRectRecord[] = [];
 
   let saveDepth = 0;
   let minSaveDepth = 0;
@@ -74,6 +87,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   let lastDash: number[] = [];
   let rectCalls = 0;
   let clipCalls = 0;
+  let lineToCalls = 0;
 
   const stack: Array<{ alpha: number; dash: number[]; font: string }> = [];
   const noop = (): void => {};
@@ -148,15 +162,21 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     beginPath: noop,
     closePath: noop,
     moveTo: noop,
-    lineTo: noop,
+    lineTo: () => {
+      lineToCalls += 1;
+    },
     bezierCurveTo: noop,
-    quadraticCurveTo: noop,
-    arc: noop,
+    arc: () => {
+      if (options.throwOnArc) {
+        throw new Error('arc unsupported');
+      }
+    },
     ellipse: noop,
-    clearRect: noop,
+    clearRect: (x: number, y: number, w: number, h: number) => {
+      clearRects.push({ x, y, w, h });
+    },
     drawImage: noop,
     createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
     setLineDash: (segs: number[]) => {
       if (options.throwOnSetLineDash) {
         throw new Error('setLineDash unsupported');
@@ -193,17 +213,25 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
       clipCalls += 1;
     };
   }
+  if (!options.omitCreateRadialGradient) {
+    raw.createRadialGradient = () => grad;
+  }
+  if (!options.omitQuadraticCurveTo) {
+    raw.quadraticCurveTo = noop;
+  }
 
   return {
     ctx: raw as unknown as CanvasRenderingContext2D,
     ops,
     events,
     assignedStyles,
+    clearRects,
     getSaveDepth: () => saveDepth,
     getMinSaveDepth: () => minSaveDepth,
     getLastDash: () => lastDash,
     getRectCalls: () => rectCalls,
     getClipCalls: () => clipCalls,
+    getLineToCalls: () => lineToCalls,
   };
 }
 
@@ -863,6 +891,176 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
       expect(fullRec.getClipCalls()).toBeGreaterThan(3);
       expect(fullRec.getSaveDepth()).toBe(0);
     });
+
+    it('[tiles-P2-3] tryIncrementalStaticPatch clears only individual dirty tiles (never clean tiles between them) when staticCtx omits rect/clip', () => {
+      const makeGrid = (dirtyVis: boolean): DungeonRenderView => {
+        const cells: DungeonRenderCell[] = [];
+        for (let y = 0; y < 7; y += 1) {
+          for (let x = 0; x < 7; x += 1) {
+            const isWall = x === 0 || y === 0 || x === 6 || y === 6;
+            const isDirtyTarget = (x === 1 && y === 1) || (x === 5 && y === 5);
+            cells.push({
+              x,
+              y,
+              walkable: !isWall,
+              fog: isDirtyTarget ? (dirtyVis ? 'visible' : 'explored') : 'visible',
+              marker: 'none',
+              hasLantern: false,
+            });
+          }
+        }
+        return {
+          width: 7,
+          height: 7,
+          floor: 1,
+          playerX: 3,
+          playerY: 3,
+          cells,
+        };
+      };
+
+      const staticMock = createRecordingMock({ omitRect: true, omitClip: true });
+      const mainMock = createRecordingMock();
+      const prevDocument = (globalThis as { document?: unknown }).document;
+      let createdCanvases = 0;
+      (globalThis as { document?: unknown }).document = {
+        createElement: () => {
+          createdCanvases += 1;
+          const ctxForCanvas = createdCanvases === 1 ? staticMock.ctx : createRecordingMock().ctx;
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => ctxForCanvas,
+          };
+        },
+      };
+
+      try {
+        const width = 640;
+        const height = 480;
+        // Frame 1: initial full static cache bake
+        drawDungeonViewport(mainMock.ctx, makeGrid(false), width, height, 0, { skipPlayerToken: true });
+        staticMock.clearRects.length = 0;
+
+        // Frame 2: toggle ONLY two non-adjacent cells (1,1) and (5,5); clean interior tile (3,3) sits directly between them
+        drawDungeonViewport(mainMock.ctx, makeGrid(true), width, height, 0, { skipPlayerToken: true });
+
+        // Compute exact tile geometry inside the padded static cache buffer
+        const rawTileSize = Math.floor(Math.min((width * 0.72) / 7, (height * 0.76) / 7));
+        const tileSize = Math.max(48, Math.min(64, rawTileSize));
+        const pad = tileSize * 2;
+        const cacheOriginX = Math.round(width * 0.5 - 3.5 * tileSize);
+        const cacheOriginY = Math.round(height * 0.5 - 3.5 * tileSize);
+        const effOriginX = cacheOriginX + pad;
+        const effOriginY = cacheOriginY + pad;
+
+        const cleanX = effOriginX + 3 * tileSize;
+        const cleanY = effOriginY + 3 * tileSize;
+        const dirty1X = effOriginX + 1 * tileSize;
+        const dirty1Y = effOriginY + 1 * tileSize;
+        const dirty2X = effOriginX + 5 * tileSize;
+        const dirty2Y = effOriginY + 5 * tileSize;
+
+        expect(staticMock.clearRects.length).toBeGreaterThanOrEqual(2);
+        for (const cr of staticMock.clearRects) {
+          expect(cr.w).toBe(tileSize);
+          expect(cr.h).toBe(tileSize);
+          const overlapsCleanCenter =
+            cr.x < cleanX + tileSize &&
+            cr.x + cr.w > cleanX &&
+            cr.y < cleanY + tileSize &&
+            cr.y + cr.h > cleanY;
+          expect(
+            overlapsCleanCenter,
+            `Clean interior tile (3,3) was erased by clearRect(${cr.x},${cr.y},${cr.w},${cr.h})`,
+          ).toBe(false);
+        }
+        expect(
+          staticMock.clearRects.some((cr) => cr.x === dirty1X && cr.y === dirty1Y),
+          'Dirty tile (1,1) must be cleared individually',
+        ).toBe(true);
+        expect(
+          staticMock.clearRects.some((cr) => cr.x === dirty2X && cr.y === dirty2Y),
+          'Dirty tile (5,5) must be cleared individually',
+        ).toBe(true);
+        expect(staticMock.getSaveDepth()).toBe(0);
+        expect(mainMock.getSaveDepth()).toBe(0);
+      } finally {
+        disposeTileCaches();
+        if (prevDocument === undefined) {
+          delete (globalThis as { document?: unknown }).document;
+        } else {
+          (globalThis as { document?: unknown }).document = prevDocument;
+        }
+      }
+    });
+
+    it('[tiles-P2-4] drawDungeonViewport degrades cleanly on no-createRadialGradient mock across exit/boss seals, lanterns, and Pass 5 drawPlayerToken', () => {
+      const noGradRec = createRecordingMock({ omitCreateRadialGradient: true });
+      const f1WithSeals = makeDungeonFixture(1, { includeMarkers: true });
+
+      expect(() => drawDungeonViewport(noGradRec.ctx, f1WithSeals, 640, 480, 0.35)).not.toThrow();
+      expect(() => drawPlayerToken(noGradRec.ctx, 120, 120, 48, 0.35)).not.toThrow();
+      expect(() =>
+        drawDungeonTile(
+          noGradRec.ctx,
+          { floor: 1, gridX: 3, gridY: 2, walkable: true, fog: 'visible', marker: 'exit', hasLantern: true },
+          0,
+          0,
+          48,
+          0.35,
+        ),
+      ).not.toThrow();
+      expect(() =>
+        drawDungeonTile(
+          noGradRec.ctx,
+          { floor: 1, gridX: 2, gridY: 0, walkable: false, fog: 'visible', marker: 'boss', hasLantern: false },
+          0,
+          0,
+          48,
+          0.35,
+        ),
+      ).not.toThrow();
+      expect(noGradRec.getSaveDepth()).toBe(0);
+      expect(noGradRec.ops.length).toBeGreaterThan(20);
+    });
+
+    it('[tiles-P1-2] 5F doorway sills fall back cleanly to lineTo when quadraticCurveTo is absent on minimal mocks', () => {
+      // 5x5 Floor 5 cross-doorway layout exercising E, W, N, and S doorway thresholds
+      const cells: DungeonRenderCell[] = [];
+      for (let y = 0; y < 5; y += 1) {
+        for (let x = 0; x < 5; x += 1) {
+          const isCenterCorridor = x === 2 && y === 2;
+          const isCardinalRoom =
+            (x === 1 && y === 2) ||
+            (x === 3 && y === 2) ||
+            (x === 2 && y === 1) ||
+            (x === 2 && y === 3);
+          cells.push({
+            x,
+            y,
+            walkable: isCenterCorridor || isCardinalRoom,
+            fog: 'visible',
+            marker: 'none',
+            hasLantern: false,
+            isCorridor: isCenterCorridor,
+          });
+        }
+      }
+      const f5Doorway: DungeonRenderView = {
+        width: 5,
+        height: 5,
+        floor: 5,
+        playerX: 2,
+        playerY: 2,
+        cells,
+      };
+
+      const noQuadRec = createRecordingMock({ omitQuadraticCurveTo: true });
+      expect(() => drawDungeonViewport(noQuadRec.ctx, f5Doorway, 640, 480, 0.25)).not.toThrow();
+      expect(noQuadRec.getSaveDepth()).toBe(0);
+      expect(noQuadRec.getLineToCalls()).toBeGreaterThan(12);
+    });
   });
 
   describe('4. vfx.ts (drawBossIntro & drawCallout alpha composition & try/finally)', () => {
@@ -940,7 +1138,7 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
       expect(calloutRec.getSaveDepth()).toBe(0);
     });
 
-    it('[vfx-P2-2] wraps drawCallout save/restore in try/finally so a throw inside drawElementEmblem never leaks saveDepth', () => {
+    it('[vfx-P2-2] wraps drawCallout save/restore in try/finally so a throw inside drawCallout/drawElementEmblem never leaks saveDepth', () => {
       const dir = new BattleVfxDirector();
       const dmgEvent: BattleEventView = {
         id: 'ev_emblem_throw',
@@ -954,15 +1152,15 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
       dir.trigger(dmgEvent, makeVfxContext('fire'));
       dir.update(0.15);
 
-      // drawCallout invokes drawElementEmblem -> setupEmblemContext -> ctx.setLineDash;
-      // throwing there forces an error mid-drawCallout after drawCallout's ctx.save()!
+      // Force an unswallowed throw inside drawCallout (arc backing circle / drawElementEmblem)
+      // after drawCallout's ctx.save() — independent of emblems.ts catching setLineDash.
       const rec = createRecordingMock({
         initialAlpha: 0.5,
         restoreAlpha: false,
-        throwOnSetLineDash: true,
+        throwOnArc: true,
       });
       expect(() => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).toThrow(
-        'setLineDash unsupported',
+        'arc unsupported',
       );
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.ctx.globalAlpha).toBeCloseTo(0.5, 6);
