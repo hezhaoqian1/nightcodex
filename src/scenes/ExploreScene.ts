@@ -1,5 +1,11 @@
 import Phaser from 'phaser';
 import {
+  DEFAULT_AUDIO_PREFERENCES,
+  resolveInitialAudioPreferences,
+  saveStoredAudioPreferences,
+  type AudioPreferences,
+} from '../audio/preferences';
+import {
   mapBattleEventToSfx,
   NightcodexAudio,
   type ElementalCombatSfxParams,
@@ -410,6 +416,7 @@ interface MutableStatusAuraInput {
   size: number;
   isFront: boolean;
   shield: number;
+  hp: number;
   maxHp: number;
   weakness: number;
   statuses: readonly StatusEffectView[] | undefined;
@@ -428,6 +435,7 @@ const SCRATCH_STATUS_AURA_UNDERLAY: MutableStatusAuraInput = {
   size: 128,
   isFront: true,
   shield: 0,
+  hp: 1,
   maxHp: 1,
   weakness: 0,
   statuses: undefined,
@@ -446,6 +454,7 @@ const SCRATCH_STATUS_AURA_OVERLAY: MutableStatusAuraInput = {
   size: 128,
   isFront: true,
   shield: 0,
+  hp: 1,
   maxHp: 1,
   weakness: 0,
   statuses: undefined,
@@ -747,12 +756,18 @@ interface PositionedBattleUnit {
 }
 
 const STAGE_TEXTURE_KEY = 'nightcodex-stage';
-const EMPTY_LINE_DASH: number[] = [];
+
+interface DirectCanvasEventTargetLike {
+  readonly width: number;
+  readonly height: number;
+  addEventListener?(type: string, listener: () => void): void;
+  removeEventListener?(type: string, listener: () => void): void;
+}
 
 interface DirectCanvasRendererLike {
   readonly type: number;
   readonly config?: object | null;
-  readonly gameCanvas?: { readonly width: number; readonly height: number } | null;
+  readonly gameCanvas?: DirectCanvasEventTargetLike | null;
   readonly gameContext?: unknown;
 }
 
@@ -2203,6 +2218,7 @@ export function computeExploreAutoWalkPath(
   maxSteps = MAX_EXPLORE_AUTOWALK_STEPS,
   corrodeTide?: ExploreAutoWalkCorrodeTideLike | null,
   requireVisibleMask = false,
+  trapMode = true,
 ): number {
   if (
     dungeon === null ||
@@ -2320,7 +2336,8 @@ export function computeExploreAutoWalkPath(
   const hazardToken = autoWalkBfsHazardToken;
 
   // Mark intermediate active visible traps as impassable (destination tile remains allowed)
-  const traps = dungeon.traps;
+  const trapEnabled = trapMode !== false;
+  const traps = trapEnabled ? dungeon.traps : null;
   if (Array.isArray(traps)) {
     for (let i = 0; i < traps.length; i += 1) {
       const trap: TrapNode | null | undefined = traps[i];
@@ -2496,6 +2513,7 @@ export interface ClassifyExploreHoverTileParams {
   readonly altarMode?: boolean;
   readonly eliteTrialMode?: boolean;
   readonly secretRoomMode?: boolean;
+  readonly trapMode?: boolean;
   readonly corrodeTide?: ExploreAutoWalkCorrodeTideLike | null;
   readonly floorThemeTurn?: number;
 }
@@ -2512,6 +2530,7 @@ interface MutableExploreHoverParams {
   altarMode: boolean;
   eliteTrialMode: boolean;
   secretRoomMode: boolean;
+  trapMode: boolean;
   corrodeTide: ExploreAutoWalkCorrodeTideLike | null;
   floorThemeTurn: number | undefined;
 }
@@ -2528,6 +2547,7 @@ const SCRATCH_EXPLORE_HOVER_PARAMS: MutableExploreHoverParams = {
   altarMode: false,
   eliteTrialMode: false,
   secretRoomMode: false,
+  trapMode: false,
   corrodeTide: null,
   floorThemeTurn: undefined,
 };
@@ -2623,6 +2643,7 @@ export function classifyExploreHoverTileKind(
   const altarEnabled = params.altarMode !== false;
   const eliteTrialEnabled = params.eliteTrialMode !== false;
   const secretRoomEnabled = params.secretRoomMode !== false;
+  const trapEnabled = params.trapMode !== false;
 
   const px = playerPos.x;
   const py = playerPos.y;
@@ -2703,6 +2724,7 @@ export function classifyExploreHoverTileKind(
         MAX_EXPLORE_AUTOWALK_STEPS,
         params.corrodeTide,
         true,
+        trapEnabled,
       );
       if (computedLen < 2) {
         return 'none';
@@ -2727,7 +2749,7 @@ export function classifyExploreHoverTileKind(
     }
   }
 
-  if (Array.isArray(dungeon.traps)) {
+  if (trapEnabled && Array.isArray(dungeon.traps)) {
     for (let i = 0; i < dungeon.traps.length; i += 1) {
       const trap = dungeon.traps[i];
       if (
@@ -4846,6 +4868,7 @@ export class ExploreScene extends Phaser.Scene {
   private stageImage: Phaser.GameObjects.Image | null = null;
   private usingDirectGameCanvas = false;
   private rendererClearsBeforeRender = true;
+  private directCanvasTarget: DirectCanvasEventTargetLike | null = null;
   private battleBackdropCanvas: HTMLCanvasElement | null = null;
   private battleBackdropKey = '';
   private battleBackdropDungeonRef: UiViewModel['dungeon'] | null = null;
@@ -4894,6 +4917,7 @@ export class ExploreScene extends Phaser.Scene {
   private sceneCreated = false;
   private cleanedUp = false;
   private audioDisposed = false;
+  private suppressNextEliteTrialLeaveClick = false;
   private readonly seenKeyDownEvents = new WeakSet<KeyboardEvent>();
   private readonly seenKeyUpEvents = new WeakSet<KeyboardEvent>();
 
@@ -5447,13 +5471,15 @@ export class ExploreScene extends Phaser.Scene {
     const altarEnabled = state.altarMode === true;
     const eliteTrialEnabled = state.eliteTrialMode === true;
     const secretRoomEnabled = state.secretRoomMode === true;
+    const trapEnabled = state.trapMode === true;
     const modeMask =
       (sanctuaryEnabled ? 1 : 0) |
       (vaultEnabled ? 2 : 0) |
       (altarEnabled ? 4 : 0) |
       (eliteTrialEnabled ? 8 : 0) |
       (secretRoomEnabled ? 16 : 0) |
-      (floorThemeEnabled ? 32 : 0);
+      (floorThemeEnabled ? 32 : 0) |
+      (trapEnabled ? 64 : 0);
 
     const sameContext =
       px === this.exploreHoverOriginX &&
@@ -5511,6 +5537,7 @@ export class ExploreScene extends Phaser.Scene {
           MAX_EXPLORE_AUTOWALK_STEPS,
           activeCorrodeTide,
           true,
+          trapEnabled,
         );
       }
     }
@@ -5526,6 +5553,7 @@ export class ExploreScene extends Phaser.Scene {
     SCRATCH_EXPLORE_HOVER_PARAMS.altarMode = altarEnabled;
     SCRATCH_EXPLORE_HOVER_PARAMS.eliteTrialMode = eliteTrialEnabled;
     SCRATCH_EXPLORE_HOVER_PARAMS.secretRoomMode = secretRoomEnabled;
+    SCRATCH_EXPLORE_HOVER_PARAMS.trapMode = trapEnabled;
     SCRATCH_EXPLORE_HOVER_PARAMS.corrodeTide = activeCorrodeTide;
     SCRATCH_EXPLORE_HOVER_PARAMS.floorThemeTurn = state.floorTheme?.turn;
     let nextKind: ExploreHoverTileKind;
@@ -5622,6 +5650,7 @@ export class ExploreScene extends Phaser.Scene {
     isFinalStep: boolean,
     corrodeTide?: ExploreAutoWalkCorrodeTideLike | null,
     floorThemeTurn?: number,
+    trapMode = true,
   ): boolean {
     if (
       dungeon == null ||
@@ -5651,7 +5680,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return true;
     }
-    if (Array.isArray(dungeon.traps)) {
+    if (trapMode !== false && Array.isArray(dungeon.traps)) {
       for (let i = 0; i < dungeon.traps.length; i += 1) {
         const trap = dungeon.traps[i];
         if (
@@ -5794,6 +5823,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
     const activeCorrodeTide = this.getActiveExploreCorrodeTide(state);
+    const trapEnabled = state.trapMode === true;
     this.ensureExploreAutoWalkBuffers();
     const pathLen = computeExploreAutoWalkPath(
       floor,
@@ -5805,6 +5835,7 @@ export class ExploreScene extends Phaser.Scene {
       MAX_EXPLORE_AUTOWALK_STEPS,
       activeCorrodeTide,
       true,
+      trapEnabled,
     );
     if (pathLen < 2) {
       return null;
@@ -5834,7 +5865,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     let destHadVisibleTrap = false;
-    if (Array.isArray(floor.traps)) {
+    if (trapEnabled && Array.isArray(floor.traps)) {
       for (let i = 0; i < floor.traps.length; i += 1) {
         const trap = floor.traps[i];
         if (
@@ -6427,8 +6458,17 @@ export class ExploreScene extends Phaser.Scene {
     this.flushSaveSilently();
   };
 
+  private readonly handleDirectCanvasContextRestored = (): void => {
+    this.stageDirty = true;
+  };
+
   private readonly handleVisibilityChange = (): void => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const hidden = document.hidden === true || document.visibilityState === 'hidden';
+    this.audio?.setBackgroundSuspended?.(hidden);
+    if (hidden) {
       this.clearExploreAutoWalkPath();
       this.clearExploreHoverPreview();
       this.clearHeldMovement();
@@ -6436,7 +6476,11 @@ export class ExploreScene extends Phaser.Scene {
       this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover();
       this.stageSwitchLockRemainingSec = 0;
-      this.flushSaveSilently();
+      if (!this.isPreview) {
+        this.flushSaveSilently();
+      }
+    } else if (document.visibilityState === 'visible' && this.usingDirectGameCanvas === true) {
+      this.stageDirty = true;
     }
   };
 
@@ -6581,7 +6625,14 @@ export class ExploreScene extends Phaser.Scene {
     this.reducedMotion =
       resolveEffectiveMotionMode(this.storedMotionChoice, this.osReducedMotion) === 'reduced';
     this.reducedStimulus = resolveReducedStimulus(this.storedMotionChoice, this.osReducedMotion);
+    const initialAudioPrefs = this.isPreview
+      ? DEFAULT_AUDIO_PREFERENCES
+      : resolveInitialAudioPreferences();
     this.audio = new NightcodexAudio({
+      muted: initialAudioPrefs.muted,
+      masterVolume: initialAudioPrefs.masterVolume,
+      sfxVolume: initialAudioPrefs.sfxVolume,
+      ambienceVolume: initialAudioPrefs.ambienceVolume,
       reducedStimulus: this.reducedMotion || this.reducedStimulus,
     });
     this.vfx = new BattleVfxDirector({
@@ -6813,7 +6864,14 @@ export class ExploreScene extends Phaser.Scene {
         },
         {
           content: CONTENT_PACK,
-          getAudioMuted: () => this.audio.isMuted(),
+          getAudioMuted: () => this.audio?.isMuted?.() ?? false,
+          getAudioMixer: () => ({
+            masterVolume:
+              this.audio?.getMasterVolume?.() ?? DEFAULT_AUDIO_PREFERENCES.masterVolume,
+            sfxVolume: this.audio?.getSfxVolume?.() ?? DEFAULT_AUDIO_PREFERENCES.sfxVolume,
+            ambienceVolume:
+              this.audio?.getAmbienceVolume?.() ?? DEFAULT_AUDIO_PREFERENCES.ambienceVolume,
+          }),
           getSelectedTargetIndex: () =>
             this.hasManualTargetSelection ? this.selectedTargetIndex : undefined,
           getMetaProgress: () => this.metaProgress,
@@ -6855,15 +6913,21 @@ export class ExploreScene extends Phaser.Scene {
       this.stageImage !== null ||
       this.stageTexture !== null ||
       this.stageCtx !== null ||
-      this.usingDirectGameCanvas ||
-      !this.rendererClearsBeforeRender
+      this.usingDirectGameCanvas === true ||
+      this.rendererClearsBeforeRender === false ||
+      this.directCanvasTarget !== null
     ) {
       this.handleSceneShutdown();
     }
     this.cleanedUp = false;
     this.sceneCreated = true;
     if (this.audioDisposed) {
+      const recreatedAudioPrefs = this.readCurrentAudioPreferences();
       this.audio = new NightcodexAudio({
+        muted: recreatedAudioPrefs.muted,
+        masterVolume: recreatedAudioPrefs.masterVolume,
+        sfxVolume: recreatedAudioPrefs.sfxVolume,
+        ambienceVolume: recreatedAudioPrefs.ambienceVolume,
         reducedStimulus: this.reducedMotion || this.reducedStimulus,
       });
       this.audioDisposed = false;
@@ -6878,14 +6942,22 @@ export class ExploreScene extends Phaser.Scene {
       this.textures.remove(STAGE_TEXTURE_KEY);
     }
     this.rendererClearsBeforeRender = this.resolveRendererClearsBeforeRender();
-    const directCtx = this.resolveDirectGameCanvasContext();
-    if (directCtx !== null) {
+    const directBinding = this.resolveDirectGameCanvasBinding();
+    if (directBinding !== null) {
       this.usingDirectGameCanvas = true;
       this.stageTexture = null;
       this.stageImage = null;
-      this.stageCtx = directCtx;
+      this.stageCtx = directBinding.ctx;
+      this.directCanvasTarget = directBinding.canvas;
+      if (typeof directBinding.canvas.addEventListener === 'function') {
+        directBinding.canvas.addEventListener(
+          'contextrestored',
+          this.handleDirectCanvasContextRestored,
+        );
+      }
     } else {
       this.usingDirectGameCanvas = false;
+      this.directCanvasTarget = null;
       const canvasTex =
         this.textures != null
           ? (this.textures.createCanvas(
@@ -6895,7 +6967,7 @@ export class ExploreScene extends Phaser.Scene {
             ) ?? null)
           : null;
       this.stageTexture = canvasTex;
-      this.stageCtx = canvasTex != null ? canvasTex.getContext() : null;
+      this.stageCtx = canvasTex != null ? (canvasTex.getContext() ?? null) : null;
       if (canvasTex != null && this.add != null) {
         this.stageImage = this.add.image(
           VIEWPORT.width / 2,
@@ -6987,6 +7059,19 @@ export class ExploreScene extends Phaser.Scene {
         onToggleMute: () => {
           this.unlockAudioIfNeeded();
           this.toggleMute();
+        },
+        onSetMasterVolume: (volume: number) => {
+          this.setMasterVolume(volume);
+        },
+        onSetSfxVolume: (volume: number) => {
+          this.setSfxVolume(volume);
+        },
+        onSetAmbienceVolume: (volume: number) => {
+          this.setAmbienceVolume(volume);
+        },
+        onUiSound: (variant: 'focus' | 'confirm') => {
+          this.unlockAudioIfNeeded();
+          this.audio?.playCue?.('ui-click', { variant });
         },
         onToggleMotionMode: () => {
           this.unlockAudioIfNeeded();
@@ -7192,10 +7277,18 @@ export class ExploreScene extends Phaser.Scene {
 
       this.altarOfferModal = mountAltarOfferModal(this.uiContainer, {
         onChoose: (choice) => this.handleAltarOfferChoice(choice),
+        onUiSound: (variant) => {
+          this.unlockAudioIfNeeded();
+          this.audio?.playCue?.('ui-click', { variant });
+        },
       });
 
       this.eliteTrialModal = mountEliteTrialModal(this.uiContainer, {
         onChoose: (choice) => this.handleEliteTrialChoice(choice),
+        onUiSound: (variant) => {
+          this.unlockAudioIfNeeded();
+          this.audio?.playCue?.('ui-click', { variant });
+        },
       });
 
       if (typeof document !== 'undefined') {
@@ -7282,6 +7375,10 @@ export class ExploreScene extends Phaser.Scene {
         onUnlockHighlight: () => {
           this.audio.playCue('unlock-chime');
         },
+        onUiSound: (variant) => {
+          this.unlockAudioIfNeeded();
+          this.audio?.playCue?.('ui-click', { variant });
+        },
       });
 
       this.pactReplaceModal = mountPactReplaceModal(this.uiContainer, {
@@ -7335,6 +7432,10 @@ export class ExploreScene extends Phaser.Scene {
           this.stageDirty = true;
           this.syncEliteTrialOverlay();
         },
+        onUiSound: (variant) => {
+          this.unlockAudioIfNeeded();
+          this.audio?.playCue?.('ui-click', { variant });
+        },
       });
 
       this.uiContainer.addEventListener('pointerdown', this.handlePointerDown);
@@ -7353,8 +7454,11 @@ export class ExploreScene extends Phaser.Scene {
       window.addEventListener('keydown', this.handleKeyDown, false);
       window.addEventListener('keyup', this.handleKeyUp, false);
     }
-    if (!this.isPreview && typeof document !== 'undefined') {
+    if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      this.audio?.setBackgroundSuspended?.(
+        document.hidden === true || document.visibilityState === 'hidden',
+      );
     }
     const mql = safeMatchMedia('(prefers-reduced-motion: reduce)');
     if (mql !== null) {
@@ -7791,6 +7895,7 @@ export class ExploreScene extends Phaser.Scene {
             size: 128,
             isFront: true,
             shield: 24,
+            hp: 20,
             maxHp: 100,
             weakness: 2,
             statuses: [
@@ -8170,6 +8275,7 @@ export class ExploreScene extends Phaser.Scene {
               isFinalStep,
               activeCorrodeTide,
               state.floorTheme?.turn,
+              state.trapMode === true,
             )
           ) {
             this.clearExploreAutoWalkPath();
@@ -8487,7 +8593,10 @@ export class ExploreScene extends Phaser.Scene {
     return true;
   }
 
-  private resolveDirectGameCanvasContext(): CanvasRenderingContext2D | null {
+  private resolveDirectGameCanvasBinding(): {
+    readonly canvas: DirectCanvasEventTargetLike;
+    readonly ctx: CanvasRenderingContext2D;
+  } | null {
     const canvasRenderType: unknown = Phaser.CANVAS;
     if (typeof canvasRenderType !== 'number') {
       return null;
@@ -8508,7 +8617,8 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
 
-    const canvas = renderer.gameCanvas ?? game?.canvas;
+    const canvas: DirectCanvasEventTargetLike | null | undefined =
+      renderer.gameCanvas ?? game?.canvas;
     if (
       canvas == null ||
       canvas.width !== VIEWPORT.width ||
@@ -8522,7 +8632,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
 
-    return candidateCtx;
+    return { canvas, ctx: candidateCtx };
   }
 
   private resolveSelectedTargetIndex(battle: BattleView | null): number {
@@ -8618,15 +8728,12 @@ export class ExploreScene extends Phaser.Scene {
       if (this.bossCoachDismissed) {
         return null;
       }
-      const bossHint = resolveBossBattleTacticalHint(
+      return resolveBossBattleTacticalHint(
         this.runState,
         snapshot,
         CONTENT_PACK,
         this.hasManualTargetSelection,
       );
-      if (bossHint !== null) {
-        return bossHint;
-      }
     }
     return resolveExploreOnboardingHint(
       this.runState,
@@ -8640,9 +8747,36 @@ export class ExploreScene extends Phaser.Scene {
   private readSnapshot(): UiViewModel {
     const snapshot = this.vmSource.getSnapshot();
     if (this.isPreview) {
-      const muted = this.audio.isMuted();
-      if (snapshot.audioMuted !== muted) {
-        return { ...snapshot, audioMuted: muted };
+      const muted = this.audio?.isMuted?.() ?? snapshot.audioMuted;
+      const baseMixer = snapshot.audioMixer;
+      const rawMaster = this.audio?.getMasterVolume?.();
+      const masterVolume =
+        typeof rawMaster === 'number' && Number.isFinite(rawMaster)
+          ? rawMaster
+          : (baseMixer?.masterVolume ?? DEFAULT_AUDIO_PREFERENCES.masterVolume);
+      const rawSfx = this.audio?.getSfxVolume?.();
+      const sfxVolume =
+        typeof rawSfx === 'number' && Number.isFinite(rawSfx)
+          ? rawSfx
+          : (baseMixer?.sfxVolume ?? DEFAULT_AUDIO_PREFERENCES.sfxVolume);
+      const rawAmbience = this.audio?.getAmbienceVolume?.();
+      const ambienceVolume =
+        typeof rawAmbience === 'number' && Number.isFinite(rawAmbience)
+          ? rawAmbience
+          : (baseMixer?.ambienceVolume ?? DEFAULT_AUDIO_PREFERENCES.ambienceVolume);
+      const mixerChanged =
+        baseMixer === undefined ||
+        baseMixer.masterVolume !== masterVolume ||
+        baseMixer.sfxVolume !== sfxVolume ||
+        baseMixer.ambienceVolume !== ambienceVolume;
+      if (snapshot.audioMuted !== muted || mixerChanged) {
+        return {
+          ...snapshot,
+          audioMuted: muted,
+          audioMixer: mixerChanged
+            ? { masterVolume, sfxVolume, ambienceVolume }
+            : baseMixer,
+        };
       }
       return snapshot;
     }
@@ -9267,21 +9401,33 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private unlockAudioIfNeeded(): void {
-    if (this.audio.isUnlocked()) {
+    if (this.audio?.isUnlocked?.()) {
       return;
     }
-    if (this.audio.unlock()) {
+    if (this.audio?.unlock?.()) {
       this.syncAmbience();
     }
   }
 
   private syncAmbience(): void {
-    if (!this.audio.isUnlocked()) {
+    if (!this.audio?.isUnlocked?.()) {
       return;
     }
+    const phase = this.runState?.phase ?? this.currentVm?.phase;
+    if (phase === 'victory' || phase === 'gameover') {
+      if (typeof this.audio.fadeOutAmbience === 'function') {
+        this.audio.fadeOutAmbience();
+      } else {
+        this.audio.stopAmbience?.();
+      }
+      return;
+    }
+    const floorRuleId =
+      this.runState?.floorThemeMode === true ? this.runState.floorTheme?.ruleId : undefined;
+    this.audio.setAmbienceFloorTheme?.(floorRuleId ?? 'standard_lantern');
     const isBossContext =
-      this.runState?.dungeon.isBossFloor === true || this.currentVm.battle?.isBoss === true;
-    this.audio.startAmbience(isBossContext ? 'boss' : 'normal');
+      this.runState?.dungeon?.isBossFloor === true || this.currentVm?.battle?.isBoss === true;
+    this.audio.startAmbience?.(isBossContext ? 'boss' : 'normal');
   }
 
   private ensureBaseCampMeta(): MetaProgress {
@@ -10196,12 +10342,88 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private readCurrentAudioPreferences(): AudioPreferences {
+    let fallback: AudioPreferences | null = null;
+    const getFallback = (): AudioPreferences => {
+      if (fallback === null) {
+        fallback = this.isPreview
+          ? DEFAULT_AUDIO_PREFERENCES
+          : resolveInitialAudioPreferences();
+      }
+      return fallback;
+    };
+    const muted = this.audio?.isMuted?.();
+    const masterVolume = this.audio?.getMasterVolume?.();
+    const sfxVolume = this.audio?.getSfxVolume?.();
+    const ambienceVolume = this.audio?.getAmbienceVolume?.();
+    return {
+      muted: typeof muted === 'boolean' ? muted : getFallback().muted,
+      masterVolume:
+        typeof masterVolume === 'number' && Number.isFinite(masterVolume)
+          ? masterVolume
+          : getFallback().masterVolume,
+      sfxVolume:
+        typeof sfxVolume === 'number' && Number.isFinite(sfxVolume)
+          ? sfxVolume
+          : getFallback().sfxVolume,
+      ambienceVolume:
+        typeof ambienceVolume === 'number' && Number.isFinite(ambienceVolume)
+          ? ambienceVolume
+          : getFallback().ambienceVolume,
+    };
+  }
+
+  private persistAudioPreferences(): void {
+    if (this.isPreview) {
+      return;
+    }
+    const muted = this.audio?.isMuted?.();
+    const masterVolume = this.audio?.getMasterVolume?.();
+    const sfxVolume = this.audio?.getSfxVolume?.();
+    const ambienceVolume = this.audio?.getAmbienceVolume?.();
+    const hasMuted = typeof muted === 'boolean';
+    const hasMaster = typeof masterVolume === 'number' && Number.isFinite(masterVolume);
+    const hasSfx = typeof sfxVolume === 'number' && Number.isFinite(sfxVolume);
+    const hasAmbience = typeof ambienceVolume === 'number' && Number.isFinite(ambienceVolume);
+    if (!hasMuted && !hasMaster && !hasSfx && !hasAmbience) {
+      return;
+    }
+    saveStoredAudioPreferences({
+      ...(hasMuted ? { muted } : {}),
+      ...(hasMaster ? { masterVolume } : {}),
+      ...(hasSfx ? { sfxVolume } : {}),
+      ...(hasAmbience ? { ambienceVolume } : {}),
+    });
+  }
+
   private toggleMute(): void {
-    const muted = this.audio.toggleMuted();
+    const muted = this.audio?.toggleMuted?.() ?? false;
+    this.persistAudioPreferences();
     if (!muted) {
       this.syncAmbience();
-      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
     }
+    this.refreshViewModel();
+  }
+
+  private setMasterVolume(volume: number): void {
+    this.unlockAudioIfNeeded();
+    this.audio?.setMasterVolume?.(volume);
+    this.persistAudioPreferences();
+    this.refreshViewModel();
+  }
+
+  private setSfxVolume(volume: number): void {
+    this.unlockAudioIfNeeded();
+    this.audio?.setSfxVolume?.(volume);
+    this.persistAudioPreferences();
+    this.refreshViewModel();
+  }
+
+  private setAmbienceVolume(volume: number): void {
+    this.unlockAudioIfNeeded();
+    this.audio?.setAmbienceVolume?.(volume);
+    this.persistAudioPreferences();
     this.refreshViewModel();
   }
 
@@ -10800,8 +11022,15 @@ export class ExploreScene extends Phaser.Scene {
     if (choice !== 'accept' && choice !== 'leave') {
       return;
     }
-    this.audio.playCue('ui-click', { variant: choice === 'leave' ? 'focus' : 'confirm' });
-    this.dispatch({ type: 'choose_elite_trial', choice });
+    this.audio?.playCue?.('ui-click', { variant: choice === 'leave' ? 'focus' : 'confirm' });
+    if (choice === 'leave') {
+      this.suppressNextEliteTrialLeaveClick = true;
+    }
+    try {
+      this.dispatch({ type: 'choose_elite_trial', choice });
+    } finally {
+      this.suppressNextEliteTrialLeaveClick = false;
+    }
   }
 
   private isAnyModalOrPendingChoiceOpen(): boolean {
@@ -13949,7 +14178,9 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             if (ev.choice === 'leave') {
-              this.audio.playCue('ui-click', { variant: 'focus' });
+              if (!this.suppressNextEliteTrialLeaveClick) {
+                this.audio?.playCue?.('ui-click', { variant: 'focus' });
+              }
             } else if (
               ev.choice === 'accept' &&
               !lastEvents.some(
@@ -14345,7 +14576,7 @@ export class ExploreScene extends Phaser.Scene {
     const ctx = this.stageCtx;
     const tex = this.stageTexture;
     const vm = this.currentVm;
-    if (ctx == null || (!this.usingDirectGameCanvas && tex == null) || vm == null) {
+    if (ctx == null || (this.usingDirectGameCanvas !== true && tex == null) || vm == null) {
       return;
     }
 
@@ -14358,7 +14589,7 @@ export class ExploreScene extends Phaser.Scene {
     } finally {
       ctx.restore();
     }
-    if (tex !== null) {
+    if (tex != null) {
       tex.refresh();
     }
   }
@@ -14370,15 +14601,19 @@ export class ExploreScene extends Phaser.Scene {
     h: number,
   ): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (this.usingDirectGameCanvas || !this.rendererClearsBeforeRender) {
+    if (this.usingDirectGameCanvas === true || this.rendererClearsBeforeRender === false) {
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
-      if (this.usingDirectGameCanvas) {
+      if (this.usingDirectGameCanvas === true) {
         if (typeof ctx.setLineDash === 'function') {
-          ctx.setLineDash(EMPTY_LINE_DASH);
+          ctx.setLineDash(DASH_EMPTY);
         }
-        if (typeof ctx.filter === 'string' && ctx.filter !== 'none') {
-          ctx.filter = 'none';
+        try {
+          if (typeof ctx.filter === 'string' && ctx.filter !== 'none') {
+            ctx.filter = 'none';
+          }
+        } catch {
+          // Ignore non-writable or throwing filter accessors on non-standard Canvas2D contexts.
         }
       }
       ctx.fillStyle = PALETTE.bgAbyss;
@@ -18209,6 +18444,7 @@ export class ExploreScene extends Phaser.Scene {
       SCRATCH_STATUS_AURA_UNDERLAY.size = size;
       SCRATCH_STATUS_AURA_UNDERLAY.isFront = isFront;
       SCRATCH_STATUS_AURA_UNDERLAY.shield = unit.shield;
+      SCRATCH_STATUS_AURA_UNDERLAY.hp = unit.hp;
       SCRATCH_STATUS_AURA_UNDERLAY.maxHp = unit.maxHp;
       SCRATCH_STATUS_AURA_UNDERLAY.weakness = unit.weakness;
       SCRATCH_STATUS_AURA_UNDERLAY.statuses = unit.statuses;
@@ -18256,6 +18492,7 @@ export class ExploreScene extends Phaser.Scene {
       SCRATCH_STATUS_AURA_OVERLAY.size = size;
       SCRATCH_STATUS_AURA_OVERLAY.isFront = isFront;
       SCRATCH_STATUS_AURA_OVERLAY.shield = unit.shield;
+      SCRATCH_STATUS_AURA_OVERLAY.hp = unit.hp;
       SCRATCH_STATUS_AURA_OVERLAY.maxHp = unit.maxHp;
       SCRATCH_STATUS_AURA_OVERLAY.weakness = unit.weakness;
       SCRATCH_STATUS_AURA_OVERLAY.statuses = unit.statuses;
@@ -18544,6 +18781,7 @@ export class ExploreScene extends Phaser.Scene {
     SCRATCH_EXPLORE_HOVER_PARAMS.corrodeTide = null;
     this.clearExploreAutoWalkPath(false);
     this.clearExploreHoverPreview(false);
+    this.suppressNextEliteTrialLeaveClick = false;
   }
 
   private measureMono12CeilWidth(ctx: CanvasRenderingContext2D, text: string): number {
@@ -19920,6 +20158,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(true);
     this.stageSwitchLockRemainingSec = 0;
+    this.suppressNextEliteTrialLeaveClick = false;
     this.encounterGlides.clear();
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
@@ -20075,6 +20314,16 @@ export class ExploreScene extends Phaser.Scene {
     disposeCreatureCaches();
     this.vfx.clear(true);
 
+    if (
+      this.directCanvasTarget !== null &&
+      typeof this.directCanvasTarget.removeEventListener === 'function'
+    ) {
+      this.directCanvasTarget.removeEventListener(
+        'contextrestored',
+        this.handleDirectCanvasContextRestored,
+      );
+    }
+    this.directCanvasTarget = null;
     this.stageImage?.destroy();
     this.stageImage = null;
     this.stageCtx = null;

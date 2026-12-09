@@ -1,0 +1,1433 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = {
+        exists: () => false,
+        remove: () => {},
+        createCanvas: () => null,
+      };
+      public readonly add = { image: () => null };
+      public readonly input = {
+        on: () => {},
+        off: () => {},
+        keyboard: { on: () => {}, off: () => {} },
+      };
+      public readonly events = {
+        off: () => {},
+        once: () => {},
+      };
+      public readonly game = { canvas: null };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+import {
+  AUDIO_PREFERENCES_STORAGE_KEY,
+  DEFAULT_AUDIO_PREFERENCES,
+  loadStoredAudioPreferences,
+  saveStoredAudioPreferences,
+  type AudioPreferencesStorageLike,
+} from '../src/audio/preferences';
+import {
+  AMBIENCE_FLOOR_THEMES,
+  NightcodexAudio,
+  type AmbienceFloorTheme,
+} from '../src/audio/synth';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import {
+  createRun,
+  type AltarNode,
+  type EliteTrialNode,
+  type RunState,
+  type SimEvent,
+} from '../src/sim/index';
+import type { UiViewModel } from '../src/ui/viewModel';
+
+// =============================================================================
+// Lightweight Headless DOM + Storage Harness (strict TS, zero `any`)
+// =============================================================================
+
+interface ListenerEntry {
+  readonly type: string;
+  readonly listener: (event: unknown) => void;
+  readonly capture: boolean;
+}
+
+class MemoryStorage implements AudioPreferencesStorageLike {
+  private readonly store = new Map<string, string>();
+  public readonly getCalls: string[] = [];
+  public readonly setCalls: Array<{ readonly key: string; readonly value: string }> = [];
+
+  public getItem(key: string): string | null {
+    this.getCalls.push(key);
+    return this.store.get(key) ?? null;
+  }
+
+  public setItem(key: string, value: string): void {
+    this.setCalls.push({ key, value });
+    this.store.set(key, value);
+  }
+
+  public removeItem(key: string): void {
+    this.store.delete(key);
+  }
+
+  public seedRaw(key: string, value: string): void {
+    this.store.set(key, value);
+  }
+
+  public readRaw(key: string): string | null {
+    return this.store.get(key) ?? null;
+  }
+
+  public clearSpyCalls(): void {
+    this.getCalls.length = 0;
+    this.setCalls.length = 0;
+  }
+}
+
+let activeDocState: { activeElement: FakeElement | null } | null = null;
+
+class FakeNode {
+  public parentNode: FakeNode | null = null;
+  public readonly children: FakeElement[] = [];
+  public isConnected = true;
+
+  public appendChild<T extends FakeElement>(child: T): T {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public removeChild(child: FakeElement): void {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children.length = 0;
+    for (const node of nodes) {
+      node.parentNode = this;
+      this.children.push(node);
+    }
+  }
+
+  public contains(target: unknown): boolean {
+    if (target === this) {
+      return true;
+    }
+    for (const child of this.children) {
+      if (child.contains(target)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public remove(): void {
+    if (this.parentNode !== null && this instanceof FakeElement) {
+      this.parentNode.removeChild(this);
+    }
+  }
+}
+
+class FakeClassList {
+  private readonly el: FakeElement;
+
+  constructor(el: FakeElement) {
+    this.el = el;
+  }
+
+  public add(...tokens: string[]): void {
+    for (const token of tokens) {
+      this.toggle(token, true);
+    }
+  }
+
+  public remove(...tokens: string[]): void {
+    for (const token of tokens) {
+      this.toggle(token, false);
+    }
+  }
+
+  public contains(token: string): boolean {
+    return this.el.className.split(/\s+/).filter(Boolean).includes(token);
+  }
+
+  public toggle(token: string, force?: boolean): boolean {
+    const tokens = new Set(this.el.className.split(/\s+/).filter(Boolean));
+    const has = tokens.has(token);
+    const shouldHave = force !== undefined ? force : !has;
+    if (shouldHave !== has) {
+      if (shouldHave) {
+        tokens.add(token);
+      } else {
+        tokens.delete(token);
+      }
+      this.el.className = Array.from(tokens).join(' ');
+    }
+    return shouldHave;
+  }
+}
+
+class FakeElement extends FakeNode {
+  public readonly tagName: string;
+  public id = '';
+  public type = '';
+  public min = '';
+  public max = '';
+  public step = '';
+  public htmlFor = '';
+  public tabIndex = -1;
+  public isContentEditable = false;
+  public className = '';
+  public hidden = false;
+  public disabled = false;
+  public title = '';
+  public value = '';
+  public width = 0;
+  public height = 0;
+  public scrollTop = 0;
+  public scrollHeight = 0;
+  public clientHeight = 0;
+  public scrollWidth = 0;
+  public clientWidth = 0;
+  public scrollLeft = 0;
+  public readonly style: Record<string, string> = {};
+  public readonly dataset: Record<string, string> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly classList: FakeClassList;
+  public readonly listeners: ListenerEntry[] = [];
+  private _textContent = '';
+
+  constructor(tagName: string) {
+    super();
+    this.tagName = tagName.toUpperCase();
+    this.classList = new FakeClassList(this);
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) {
+      return this._textContent;
+    }
+    return this._textContent + this.children.map((c) => c.textContent).join('');
+  }
+
+  public set textContent(val: string) {
+    this._textContent = val;
+    this.children.length = 0;
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+    if (name === 'id') {
+      this.id = value;
+    }
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  public addEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    options?: boolean | { capture?: boolean },
+  ): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    this.listeners.push({ type, listener, capture });
+  }
+
+  public removeEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    options?: boolean | { capture?: boolean },
+  ): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const idx = this.listeners.findIndex(
+      (e) => e.type === type && e.listener === listener && e.capture === capture,
+    );
+    if (idx >= 0) {
+      this.listeners.splice(idx, 1);
+    }
+  }
+
+  public dispatch(type: string, event: Record<string, unknown> = {}): void {
+    const payload = { target: this, ...event };
+    let cur: FakeNode | null = this;
+    while (cur instanceof FakeElement) {
+      for (const entry of [...cur.listeners]) {
+        if (entry.type === type) {
+          entry.listener(payload);
+        }
+      }
+      cur = cur.parentNode;
+    }
+  }
+
+  public focus(): void {
+    if (activeDocState !== null) {
+      activeDocState.activeElement = this;
+    }
+  }
+
+  public blur(): void {
+    if (activeDocState !== null && activeDocState.activeElement === this) {
+      activeDocState.activeElement = null;
+    }
+  }
+
+  public getContext(): null {
+    return null;
+  }
+
+  public getBoundingClientRect(): {
+    x: number;
+    y: number;
+    top: number;
+    left: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  } {
+    return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  }
+
+  public closest(selector: string): FakeElement | null {
+    let cur: FakeNode | null = this;
+    while (cur instanceof FakeElement) {
+      if (selector === '[hidden]' && cur.hidden) {
+        return cur;
+      }
+      if (selector === '[role="dialog"]' && cur.getAttribute('role') === 'dialog') {
+        return cur;
+      }
+      if (selector === '[data-skill-slot]' && cur.dataset.skillSlot !== undefined) {
+        return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  public querySelectorAll(selector: string): FakeElement[] {
+    if (selector === '[role="dialog"]') {
+      return this.findAll((el) => el.getAttribute('role') === 'dialog');
+    }
+    if (selector === 'button') {
+      return this.findAll((el) => el.tagName === 'BUTTON');
+    }
+    return [];
+  }
+
+  public findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      if (predicate(node)) {
+        out.push(node);
+      }
+      for (const child of node.children) {
+        visit(child);
+      }
+    };
+    visit(this);
+    return out;
+  }
+
+  public findByClass(token: string): FakeElement | null {
+    return this.findAll((el) => el.classList.contains(token))[0] ?? null;
+  }
+}
+
+class FakeButtonElement extends FakeElement {
+  constructor() {
+    super('button');
+    this.tabIndex = 0;
+  }
+}
+
+interface EnvOptions {
+  readonly search?: string;
+  readonly storage?: MemoryStorage;
+  readonly osReducedMotion?: boolean;
+  readonly initialVisibilityState?: 'visible' | 'hidden';
+  readonly initialHidden?: boolean | undefined;
+}
+
+interface InstalledEnv {
+  readonly host: FakeElement;
+  readonly storage: MemoryStorage;
+  readonly doc: {
+    visibilityState: string;
+    hidden: boolean | undefined;
+  };
+  readonly windowListeners: ListenerEntry[];
+  readonly documentListeners: ListenerEntry[];
+  readonly fireDocumentEvent: (type: string, event?: Record<string, unknown>) => void;
+  readonly fireWindowKey: (code: string, key?: string) => void;
+  readonly restore: () => void;
+}
+
+const GLOBAL_KEYS = [
+  'document',
+  'window',
+  'localStorage',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLButtonElement',
+] as const;
+
+let activeEnv: InstalledEnv | null = null;
+
+function installEnv(options: EnvOptions = {}): InstalledEnv {
+  activeEnv?.restore();
+
+  const prev = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of GLOBAL_KEYS) {
+    prev.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+
+  const storage = options.storage ?? new MemoryStorage();
+  const docState = { activeElement: null as FakeElement | null };
+  activeDocState = docState;
+  const windowListeners: ListenerEntry[] = [];
+  const documentListeners: ListenerEntry[] = [];
+  const host = new FakeElement('div');
+  host.id = 'ui-root';
+
+  const doc = {
+    visibilityState: options.initialVisibilityState ?? 'visible',
+    hidden: options.initialHidden,
+    get activeElement(): FakeElement | null {
+      return docState.activeElement;
+    },
+    createElement(tag: string): FakeElement {
+      return tag.toLowerCase() === 'button' ? new FakeButtonElement() : new FakeElement(tag);
+    },
+    getElementById(id: string): FakeElement | null {
+      return id === host.id ? host : null;
+    },
+    addEventListener(
+      type: string,
+      listener: (event: unknown) => void,
+      opts?: boolean | { capture?: boolean },
+    ): void {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      documentListeners.push({ type, listener, capture });
+    },
+    removeEventListener(
+      type: string,
+      listener: (event: unknown) => void,
+      opts?: boolean | { capture?: boolean },
+    ): void {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const idx = documentListeners.findIndex(
+        (e) => e.type === type && e.listener === listener && e.capture === capture,
+      );
+      if (idx >= 0) {
+        documentListeners.splice(idx, 1);
+      }
+    },
+  };
+
+  const win = {
+    location: { search: options.search ?? '' },
+    localStorage: storage,
+    matchMedia: (query: string) => ({
+      matches:
+        query === '(prefers-reduced-motion: reduce)' ? Boolean(options.osReducedMotion) : false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+    addEventListener(
+      type: string,
+      listener: (event: unknown) => void,
+      opts?: boolean | { capture?: boolean },
+    ): void {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      windowListeners.push({ type, listener, capture });
+    },
+    removeEventListener(
+      type: string,
+      listener: (event: unknown) => void,
+      opts?: boolean | { capture?: boolean },
+    ): void {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const idx = windowListeners.findIndex(
+        (e) => e.type === type && e.listener === listener && e.capture === capture,
+      );
+      if (idx >= 0) {
+        windowListeners.splice(idx, 1);
+      }
+    },
+  };
+
+  Object.defineProperty(globalThis, 'Node', { value: FakeNode, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLButtonElement', {
+    value: FakeButtonElement,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: storage,
+    configurable: true,
+    writable: true,
+  });
+
+  const env: InstalledEnv = {
+    host,
+    storage,
+    doc,
+    windowListeners,
+    documentListeners,
+    fireDocumentEvent: (type, event = {}) => {
+      for (const entry of [...documentListeners]) {
+        if (entry.type === type) {
+          entry.listener(event);
+        }
+      }
+    },
+    fireWindowKey: (code, key = code) => {
+      let stopped = false;
+      const ev = {
+        code,
+        key,
+        repeat: false,
+        defaultPrevented: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        target: docState.activeElement,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+        stopPropagation() {},
+        stopImmediatePropagation() {
+          stopped = true;
+        },
+      };
+      // Capture listeners first, then bubble listeners
+      for (const entry of [...windowListeners]) {
+        if (entry.type === 'keydown' && entry.capture && !stopped) {
+          entry.listener(ev);
+        }
+      }
+      for (const entry of [...windowListeners]) {
+        if (entry.type === 'keydown' && !entry.capture && !stopped) {
+          entry.listener(ev);
+        }
+      }
+    },
+    restore: () => {
+      activeDocState = null;
+      for (const key of GLOBAL_KEYS) {
+        const desc = prev.get(key);
+        if (desc === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+      if (activeEnv === env) {
+        activeEnv = null;
+      }
+    },
+  };
+
+  activeEnv = env;
+  return env;
+}
+
+interface SceneInternals {
+  readonly isPreview: boolean;
+  audio: NightcodexAudio;
+  audioDisposed: boolean;
+  runState: RunState | null;
+  currentVm: UiViewModel;
+  suppressNextEliteTrialLeaveClick: boolean;
+  baseCampOpen: boolean;
+  create(): void;
+  dispose(): void;
+  readSnapshot(): UiViewModel;
+  refreshViewModel(): void;
+  toggleMute(): void;
+  setMasterVolume(volume: number): void;
+  setSfxVolume(volume: number): void;
+  setAmbienceVolume(volume: number): void;
+  syncAmbience(): void;
+  handleVisibilityChange(): void;
+  handleWindowBlur(): void;
+  handleSceneShutdown(): void;
+  handleSceneDestroy(): void;
+  handleEliteTrialChoice(choice: 'accept' | 'leave'): void;
+  openChronicle(): void;
+  clearTransientFloorAndBattleRefs(): void;
+  teardownResources(disposeAudio: boolean): void;
+  dispatch(input: unknown): void;
+  triggerFeedbackForStep(
+    state: RunState,
+    vm: UiViewModel,
+    prevBattleView: UiViewModel['battle'],
+  ): void;
+}
+
+function createScene(env: InstalledEnv): SceneInternals {
+  return new ExploreScene({
+    uiContainer: env.host as unknown as HTMLElement,
+  }) as unknown as SceneInternals;
+}
+
+afterEach(() => {
+  activeEnv?.restore();
+  vi.restoreAllMocks();
+});
+
+// =============================================================================
+// 1. Track 1.2 — Audio Preferences Persistence & `?preview=` Guard
+// =============================================================================
+
+describe('Track 1.2 — ExploreScene audio preferences persistence & ?preview= guard', () => {
+  it('loads stored preferences in constructor BEFORE create() and persists toggleMute + all 3 volume setters', () => {
+    const storage = new MemoryStorage();
+    saveStoredAudioPreferences(
+      { muted: true, masterVolume: 0.42, sfxVolume: 0.75, ambienceVolume: 0.35 },
+      storage,
+    );
+    storage.clearSpyCalls();
+
+    const env = installEnv({ storage, osReducedMotion: true });
+    const scene = createScene(env);
+    try {
+      // Immediately after constructor, BEFORE create():
+      expect(scene.audio.isMuted()).toBe(true);
+      expect(scene.audio.getMasterVolume()).toBeCloseTo(0.42, 5);
+      expect(scene.audio.getSfxVolume()).toBeCloseTo(0.75, 5);
+      expect(scene.audio.getAmbienceVolume()).toBeCloseTo(0.35, 5);
+      expect(scene.audio.isReducedStimulus()).toBe(true);
+      expect(scene.currentVm.audioMuted).toBe(true);
+      expect(scene.currentVm.audioMixer).toEqual({
+        masterVolume: 0.42,
+        sfxVolume: 0.75,
+        ambienceVolume: 0.35,
+      });
+
+      // toggleMute -> unmute persists to localStorage
+      scene.toggleMute();
+      expect(scene.audio.isMuted()).toBe(false);
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: false,
+        masterVolume: 0.42,
+        sfxVolume: 0.75,
+        ambienceVolume: 0.35,
+      });
+
+      // setMasterVolume / setSfxVolume / setAmbienceVolume persist & update view model
+      scene.setMasterVolume(0.8);
+      scene.setSfxVolume(0.6);
+      scene.setAmbienceVolume(0.25);
+
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: false,
+        masterVolume: 0.8,
+        sfxVolume: 0.6,
+        ambienceVolume: 0.25,
+      });
+      expect(scene.currentVm.audioMixer).toEqual({
+        masterVolume: 0.8,
+        sfxVolume: 0.6,
+        ambienceVolume: 0.25,
+      });
+
+      // dispose() -> create() recreates NightcodexAudio preserving current runtime prefs & reducedStimulus
+      scene.create();
+      const firstAudio = scene.audio;
+      scene.dispose();
+      scene.create();
+      expect(scene.audio).not.toBe(firstAudio);
+      expect(scene.audio.isReducedStimulus()).toBe(true);
+      expect(scene.audio.isMuted()).toBe(false);
+      expect(scene.audio.getMasterVolume()).toBeCloseTo(0.8, 5);
+      expect(scene.audio.getSfxVolume()).toBeCloseTo(0.6, 5);
+      expect(scene.audio.getAmbienceVolume()).toBeCloseTo(0.25, 5);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('never reads or writes localStorage in ?preview= mode, patches preview snapshot audioMixer, and preserves runtime settings across dispose()->create()', () => {
+    const storage = new MemoryStorage();
+    saveStoredAudioPreferences(
+      { muted: true, masterVolume: 0.2, sfxVolume: 0.3, ambienceVolume: 0.4 },
+      storage,
+    );
+    storage.clearSpyCalls();
+
+    const env = installEnv({ search: '?preview=dungeon', storage });
+    const scene = createScene(env);
+    try {
+      expect(scene.isPreview).toBe(true);
+      // Constructor must NOT touch localStorage in preview mode
+      expect(storage.getCalls.filter((k) => k === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+
+      // Uses DEFAULT_AUDIO_PREFERENCES rather than stored prefs
+      expect(scene.audio.isMuted()).toBe(DEFAULT_AUDIO_PREFERENCES.muted);
+      expect(scene.audio.getMasterVolume()).toBeCloseTo(DEFAULT_AUDIO_PREFERENCES.masterVolume, 5);
+      expect(scene.audio.getSfxVolume()).toBeCloseTo(DEFAULT_AUDIO_PREFERENCES.sfxVolume, 5);
+      expect(scene.audio.getAmbienceVolume()).toBeCloseTo(
+        DEFAULT_AUDIO_PREFERENCES.ambienceVolume,
+        5,
+      );
+
+      // Unchanged preview snapshot returns exact frozen reference
+      const snap1 = scene.readSnapshot();
+      const snap2 = scene.readSnapshot();
+      expect(snap1).toBe(snap2);
+      expect(snap1.audioMixer).toEqual({
+        masterVolume: DEFAULT_AUDIO_PREFERENCES.masterVolume,
+        sfxVolume: DEFAULT_AUDIO_PREFERENCES.sfxVolume,
+        ambienceVolume: DEFAULT_AUDIO_PREFERENCES.ambienceVolume,
+      });
+
+      // Adjusting mixer & mute works live in preview WITHOUT writing localStorage
+      scene.create();
+      scene.setMasterVolume(0.9);
+      scene.setSfxVolume(0.5);
+      scene.setAmbienceVolume(0.2);
+      scene.toggleMute();
+
+      expect(scene.currentVm.audioMuted).toBe(true);
+      expect(scene.currentVm.audioMixer).toEqual({
+        masterVolume: 0.9,
+        sfxVolume: 0.5,
+        ambienceVolume: 0.2,
+      });
+
+      // dispose() -> create() preserves preview runtime values without reading/writing storage
+      const beforeDispose = scene.audio;
+      scene.dispose();
+      scene.create();
+      expect(scene.audio).not.toBe(beforeDispose);
+      expect(scene.audio.isMuted()).toBe(true);
+      expect(scene.audio.getMasterVolume()).toBeCloseTo(0.9, 5);
+      expect(scene.audio.getSfxVolume()).toBeCloseTo(0.5, 5);
+      expect(scene.audio.getAmbienceVolume()).toBeCloseTo(0.2, 5);
+
+      expect(storage.getCalls.filter((k) => k === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      // Original stored preferences remain untouched
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: true,
+        masterVolume: 0.2,
+        sfxVolume: 0.3,
+        ambienceVolume: 0.4,
+      });
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 2. Track 1.3 — HUD Audio Mixer & 4 Modal `onUiSound` Wiring
+// =============================================================================
+
+describe('Track 1.3 — ExploreScene HUD mixer callbacks & modal onUiSound wiring', () => {
+  it('wires HUD mixer sliders, mute toggle, and popover onUiSound end-to-end through mountHud & createLiveViewModelSource', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const unlockSpy = vi.spyOn(scene.audio, 'unlock').mockReturnValue(true);
+      const isUnlockedSpy = vi.spyOn(scene.audio, 'isUnlocked').mockReturnValue(false);
+      const playCueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+
+      const toggleBtn = env.host.findByClass('nc-audio-mixer-toggle');
+      const popover = env.host.findByClass('nc-audio-mixer-popover');
+      expect(toggleBtn).not.toBeNull();
+      expect(popover).not.toBeNull();
+
+      // 1. Opening mixer popover triggers HUD onUiSound('focus') -> unlock + playCue('ui-click', { variant: 'focus' })
+      toggleBtn!.dispatch('click');
+      expect(popover!.hidden).toBe(false);
+      expect(unlockSpy).toHaveBeenCalled();
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      // 2. Dragging all 3 range sliders updates scene.audio, live ViewModel, and localStorage
+      isUnlockedSpy.mockReturnValue(true);
+      playCueSpy.mockClear();
+      const sliders = popover!.findAll((el) => el.tagName === 'INPUT');
+      expect(sliders).toHaveLength(3);
+      const [masterSlider, sfxSlider, ambienceSlider] = sliders;
+
+      masterSlider!.value = '72';
+      masterSlider!.dispatch('input');
+      sfxSlider!.value = '64';
+      sfxSlider!.dispatch('input');
+      ambienceSlider!.value = '30';
+      ambienceSlider!.dispatch('input');
+
+      expect(scene.audio.getMasterVolume()).toBeCloseTo(0.72, 5);
+      expect(scene.audio.getSfxVolume()).toBeCloseTo(0.64, 5);
+      expect(scene.audio.getAmbienceVolume()).toBeCloseTo(0.3, 5);
+      expect(scene.currentVm.audioMixer).toEqual({
+        masterVolume: 0.72,
+        sfxVolume: 0.64,
+        ambienceVolume: 0.3,
+      });
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: false,
+        masterVolume: 0.72,
+        sfxVolume: 0.64,
+        ambienceVolume: 0.3,
+      });
+      // Slider drag input does NOT spam ui-click; change commit fires onUiSound('focus') once
+      expect(playCueSpy).not.toHaveBeenCalled();
+      masterSlider!.dispatch('change');
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      // 3. Live ViewModel getAudioMixer safely tolerates a partial scene.audio stub
+      const origAudio = scene.audio;
+      scene.audio = {} as unknown as NightcodexAudio;
+      try {
+        const partialVm = scene.readSnapshot();
+        expect(partialVm.audioMuted).toBe(false);
+        expect(partialVm.audioMixer).toEqual({
+          masterVolume: DEFAULT_AUDIO_PREFERENCES.masterVolume,
+          sfxVolume: DEFAULT_AUDIO_PREFERENCES.sfxVolume,
+          ambienceVolume: DEFAULT_AUDIO_PREFERENCES.ambienceVolume,
+        });
+      } finally {
+        scene.audio = origAudio;
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('wires onUiSound into altarOfferModal, eliteTrialModal, baseCampOverlay, and chronicleModal', () => {
+    const env = installEnv();
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const unlockSpy = vi.spyOn(scene.audio, 'unlock').mockReturnValue(false);
+      vi.spyOn(scene.audio, 'isUnlocked').mockReturnValue(false);
+      const playCueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+
+      const baseRun = createRun(9012, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+        altarMode: true,
+        eliteTrialMode: true,
+      });
+
+      // (a) altarOfferModal: ArrowRight focus navigation fires onUiSound('focus')
+      const altarNode: AltarNode = {
+        id: 'altar_test_1',
+        kind: 'vitality_pact',
+        pos: { ...baseRun.dungeon.playerPos },
+        used: false,
+        hpCostPct: 20,
+      };
+      scene.runState = {
+        ...baseRun,
+        phase: 'explore',
+        altarMode: true,
+        pendingAltarId: altarNode.id,
+        dungeon: { ...baseRun.dungeon, altars: [altarNode] },
+      };
+      scene.refreshViewModel();
+      playCueSpy.mockClear();
+      unlockSpy.mockClear();
+      env.fireWindowKey('ArrowRight', 'ArrowRight');
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      // (b) eliteTrialModal: ArrowRight focus navigation fires onUiSound('focus')
+      const trialNode: EliteTrialNode = {
+        id: 'et_test_1',
+        kind: 'echo_duel',
+        pos: { ...baseRun.dungeon.playerPos },
+        resolved: false,
+        rewardKind: 'rare_relic',
+      };
+      scene.runState = {
+        ...baseRun,
+        phase: 'explore',
+        altarMode: false,
+        pendingAltarId: undefined,
+        eliteTrialMode: true,
+        pendingEliteTrialId: trialNode.id,
+        dungeon: { ...baseRun.dungeon, eliteTrials: [trialNode] },
+      };
+      scene.refreshViewModel();
+      playCueSpy.mockClear();
+      unlockSpy.mockClear();
+      env.fireWindowKey('ArrowRight', 'ArrowRight');
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      // Clear pending trial before testing Base Camp and Chronicle
+      scene.runState = {
+        ...baseRun,
+        pendingAltarId: undefined,
+        pendingEliteTrialId: undefined,
+      };
+      scene.baseCampOpen = true;
+      scene.refreshViewModel();
+
+      // (c) baseCampOverlay: clicking a clan filter chip fires onUiSound('focus')
+      const clanChip = env.host
+        .findAll((el) => el.dataset.filterKind === 'clan' && el.dataset.filterValue === 'echo')[0];
+      expect(clanChip).toBeDefined();
+      playCueSpy.mockClear();
+      unlockSpy.mockClear();
+      clanChip!.dispatch('click');
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      // (d) chronicleModal: clicking merge import with empty backup input fires onUiSound('focus')
+      scene.openChronicle();
+      const mergeBtn = env.host.findByClass('nc-chronicle-import-merge-btn');
+      expect(mergeBtn).not.toBeNull();
+      playCueSpy.mockClear();
+      unlockSpy.mockClear();
+      mergeBtn!.dispatch('click');
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 3. Track 1.3 — EliteTrial `leave` Double-Click Fix
+// =============================================================================
+
+describe('Track 1.3 — EliteTrial leave plays ui-click (focus) once live without breaking direct feedback tests', () => {
+  function makePendingEliteTrialRun(): RunState {
+    const base = createRun(7711, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      eliteTrialMode: true,
+    });
+    const trial: EliteTrialNode = {
+      id: 'et_live_1',
+      kind: 'echo_duel',
+      pos: { ...base.dungeon.playerPos },
+      resolved: false,
+      rewardKind: 'rare_relic',
+    };
+    return {
+      ...base,
+      phase: 'explore',
+      eliteTrialMode: true,
+      pendingEliteTrialId: trial.id,
+      dungeon: {
+        ...base.dungeon,
+        eliteTrials: [trial],
+      },
+    };
+  }
+
+  it('plays ui-click (focus) exactly once on live handleEliteTrialChoice(leave) while preserving direct triggerFeedbackForStep playback', () => {
+    const env = installEnv();
+    const scene = createScene(env);
+    try {
+      scene.runState = makePendingEliteTrialRun();
+      scene.refreshViewModel();
+
+      const playCueSpy = vi.spyOn(scene.audio, 'playCue').mockReturnValue(true);
+
+      // 1. Live modal choice 'leave' -> handleEliteTrialChoice plays focus once and suppresses duplicate from elite_trial_resolved
+      scene.handleEliteTrialChoice('leave');
+      const focusCalls = playCueSpy.mock.calls.filter(
+        ([cue, opts]) => cue === 'ui-click' && (opts as { variant?: string } | undefined)?.variant === 'focus',
+      );
+      expect(focusCalls).toHaveLength(1);
+      expect(scene.suppressNextEliteTrialLeaveClick).toBe(false);
+      expect(scene.runState?.pendingEliteTrialId).toBeUndefined();
+
+      // 2. Direct triggerFeedbackForStep call still emits ui-click (focus) once
+      playCueSpy.mockClear();
+      const resolvedEvents: readonly SimEvent[] = [
+        {
+          type: 'elite_trial_resolved',
+          eliteTrialId: 'et_live_1',
+          kind: 'echo_duel',
+          rewardKind: 'rare_relic',
+          choice: 'leave',
+        },
+      ];
+      scene.triggerFeedbackForStep(
+        { ...scene.runState!, eliteTrialMode: true, lastEvents: resolvedEvents },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        null,
+      );
+      expect(playCueSpy).toHaveBeenCalledTimes(1);
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'focus' });
+
+      // 3. Exception during dispatch still resets suppressNextEliteTrialLeaveClick via finally
+      scene.runState = makePendingEliteTrialRun();
+      const throwingDispatch = vi.spyOn(scene, 'dispatch').mockImplementationOnce(() => {
+        expect(scene.suppressNextEliteTrialLeaveClick).toBe(true);
+        throw new Error('simulated dispatch failure');
+      });
+      expect(() => scene.handleEliteTrialChoice('leave')).toThrow('simulated dispatch failure');
+      expect(throwingDispatch).toHaveBeenCalledTimes(1);
+      expect(scene.suppressNextEliteTrialLeaveClick).toBe(false);
+
+      // 4. clearTransientFloorAndBattleRefs and teardownResources also reset the flag
+      scene.suppressNextEliteTrialLeaveClick = true;
+      scene.clearTransientFloorAndBattleRefs();
+      expect(scene.suppressNextEliteTrialLeaveClick).toBe(false);
+
+      scene.suppressNextEliteTrialLeaveClick = true;
+      scene.teardownResources(false);
+      expect(scene.suppressNextEliteTrialLeaveClick).toBe(false);
+
+      // 5. accept choice plays ui-click (confirm) once and keeps guard false
+      scene.runState = makePendingEliteTrialRun();
+      playCueSpy.mockClear();
+      const dispatchStub = vi.spyOn(scene, 'dispatch').mockImplementationOnce(() => {});
+      scene.handleEliteTrialChoice('accept');
+      expect(dispatchStub).toHaveBeenCalledWith({
+        type: 'choose_elite_trial',
+        choice: 'accept',
+      });
+      expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'confirm' });
+      expect(scene.suppressNextEliteTrialLeaveClick).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 4. Track 1.2 — Visibility Suspension vs Window Blur
+// =============================================================================
+
+describe('Track 1.2 — handleVisibilityChange audio suspension vs handleWindowBlur', () => {
+  it('suspends on visibilityState=hidden even when document.hidden is undefined, resumes on visible, and never suspends on handleWindowBlur', () => {
+    const env = installEnv({
+      initialVisibilityState: 'visible',
+      initialHidden: undefined,
+    });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const suspendSpy = vi.spyOn(scene.audio, 'setBackgroundSuspended');
+
+      // 1. visibilityState = 'hidden' with document.hidden === undefined -> suspends
+      env.doc.visibilityState = 'hidden';
+      env.doc.hidden = undefined;
+      env.fireDocumentEvent('visibilitychange');
+      expect(suspendSpy).toHaveBeenLastCalledWith(true);
+      expect(scene.audio.isBackgroundSuspended()).toBe(true);
+
+      // 2. visibilityState = 'visible' -> resumes
+      env.doc.visibilityState = 'visible';
+      env.doc.hidden = false;
+      env.fireDocumentEvent('visibilitychange');
+      expect(suspendSpy).toHaveBeenLastCalledWith(false);
+      expect(scene.audio.isBackgroundSuspended()).toBe(false);
+
+      // 3. document.hidden === true (even if visibilityState lags) -> suspends
+      env.doc.hidden = true;
+      env.fireDocumentEvent('visibilitychange');
+      expect(suspendSpy).toHaveBeenLastCalledWith(true);
+      expect(scene.audio.isBackgroundSuspended()).toBe(true);
+
+      // 4. handleWindowBlur (also bound to contextmenu) must NOT suspend or toggle audio
+      suspendSpy.mockClear();
+      env.doc.hidden = false;
+      scene.audio.setBackgroundSuspended(false);
+      suspendSpy.mockClear();
+      scene.handleWindowBlur();
+      expect(suspendSpy).not.toHaveBeenCalled();
+      expect(scene.audio.isBackgroundSuspended()).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('registers and tears down visibilitychange listener in ?preview= mode without flushing saves', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({
+      search: '?preview=battle',
+      storage,
+      initialVisibilityState: 'visible',
+      initialHidden: false,
+    });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      expect(env.documentListeners.some((l) => l.type === 'visibilitychange')).toBe(true);
+
+      const suspendSpy = vi.spyOn(scene.audio, 'setBackgroundSuspended');
+      const flushSpy = vi.spyOn(
+        scene as unknown as { flushSaveSilently: () => void },
+        'flushSaveSilently',
+      );
+      storage.clearSpyCalls();
+
+      env.doc.visibilityState = 'hidden';
+      env.fireDocumentEvent('visibilitychange');
+      expect(suspendSpy).toHaveBeenLastCalledWith(true);
+      expect(flushSpy).not.toHaveBeenCalled();
+      expect(storage.setCalls).toHaveLength(0);
+
+      env.doc.visibilityState = 'visible';
+      env.fireDocumentEvent('visibilitychange');
+      expect(suspendSpy).toHaveBeenLastCalledWith(false);
+      expect(flushSpy).not.toHaveBeenCalled();
+      expect(storage.setCalls).toHaveLength(0);
+
+      scene.dispose();
+      expect(env.documentListeners.some((l) => l.type === 'visibilitychange')).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('syncs current document visibility on create() after hidden shutdown and flushes saves only when hidden in live mode (Wave 1 Review Finding #1)', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({
+      storage,
+      initialVisibilityState: 'visible',
+      initialHidden: false,
+    });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      const flushSpy = vi.spyOn(
+        scene as unknown as { flushSaveSilently: () => void },
+        'flushSaveSilently',
+      );
+
+      // 1. Live mode hidden -> suspends audio and flushes save once
+      env.doc.visibilityState = 'hidden';
+      env.fireDocumentEvent('visibilitychange');
+      expect(scene.audio.isBackgroundSuspended()).toBe(true);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+
+      // 2. Shutdown while hidden (audio stays alive with backgroundSuspended === true, listener detached)
+      scene.handleSceneShutdown();
+      expect(scene.audio.isBackgroundSuspended()).toBe(true);
+      expect(env.documentListeners.some((l) => l.type === 'visibilitychange')).toBe(false);
+
+      // 3. Tab becomes visible while scene is shut down, then create() runs again -> MUST clear backgroundSuspended!
+      env.doc.visibilityState = 'visible';
+      env.doc.hidden = false;
+      scene.create();
+      expect(scene.audio.isBackgroundSuspended()).toBe(false);
+      expect(flushSpy).toHaveBeenCalledTimes(1);
+
+      // 4. Re-creating while tab is already hidden -> MUST immediately sync backgroundSuspended === true
+      scene.handleSceneShutdown();
+      env.doc.visibilityState = 'hidden';
+      env.doc.hidden = true;
+      scene.create();
+      expect(scene.audio.isBackgroundSuspended()).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 5. Track 2.2 — Ambience Floor Theme, Smooth Fade-Out & Partial-Stub Safety
+// =============================================================================
+
+describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbience & partial stubs', () => {
+  it('syncs all 5 floor themes, switches normal/boss modes, and fades out on victory/gameover', () => {
+    const env = installEnv();
+    const scene = createScene(env);
+    try {
+      vi.spyOn(scene.audio, 'isUnlocked').mockReturnValue(true);
+      const setThemeSpy = vi.spyOn(scene.audio, 'setAmbienceFloorTheme');
+      const startSpy = vi.spyOn(scene.audio, 'startAmbience').mockReturnValue(true);
+      const fadeOutSpy = vi.spyOn(scene.audio, 'fadeOutAmbience');
+      const stopSpy = vi.spyOn(scene.audio, 'stopAmbience');
+
+      const base = createRun(5150, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+        floorThemeMode: true,
+      });
+
+      // 1. All 5 floor themes when floorThemeMode === true
+      for (const ruleId of AMBIENCE_FLOOR_THEMES) {
+        setThemeSpy.mockClear();
+        startSpy.mockClear();
+        scene.runState = {
+          ...base,
+          phase: 'explore',
+          floorThemeMode: true,
+          floorTheme: {
+            ...base.floorTheme!,
+            ruleId: ruleId as AmbienceFloorTheme,
+          },
+          dungeon: { ...base.dungeon, isBossFloor: false },
+        };
+        scene.currentVm = { ...scene.currentVm, phase: 'explore', battle: null };
+        scene.syncAmbience();
+        expect(setThemeSpy).toHaveBeenCalledWith(ruleId);
+        expect(startSpy).toHaveBeenCalledWith('normal');
+      }
+
+      // 2. Boss floor & boss battle switch to 'boss'
+      setThemeSpy.mockClear();
+      startSpy.mockClear();
+      scene.runState = {
+        ...base,
+        phase: 'explore',
+        floorThemeMode: true,
+        floorTheme: { ...base.floorTheme!, ruleId: 'corrode_tide' },
+        dungeon: { ...base.dungeon, isBossFloor: true },
+      };
+      scene.syncAmbience();
+      expect(setThemeSpy).toHaveBeenCalledWith('corrode_tide');
+      expect(startSpy).toHaveBeenCalledWith('boss');
+
+      // Non-boss floor with an active boss battle also switches to 'boss'
+      setThemeSpy.mockClear();
+      startSpy.mockClear();
+      scene.runState = {
+        ...base,
+        phase: 'battle',
+        floorThemeMode: true,
+        floorTheme: { ...base.floorTheme!, ruleId: 'bell_echo' },
+        dungeon: { ...base.dungeon, isBossFloor: false },
+      };
+      scene.currentVm = {
+        ...scene.currentVm,
+        phase: 'battle',
+        battle: { isBoss: true } as unknown as UiViewModel['battle'],
+      };
+      scene.syncAmbience();
+      expect(setThemeSpy).toHaveBeenCalledWith('bell_echo');
+      expect(startSpy).toHaveBeenCalledWith('boss');
+
+      // 3. floorThemeMode disabled falls back to 'standard_lantern'
+      setThemeSpy.mockClear();
+      startSpy.mockClear();
+      scene.runState = {
+        ...base,
+        phase: 'explore',
+        floorThemeMode: false,
+        dungeon: { ...base.dungeon, isBossFloor: false },
+      };
+      scene.currentVm = { ...scene.currentVm, phase: 'explore', battle: null };
+      scene.syncAmbience();
+      expect(setThemeSpy).toHaveBeenCalledWith('standard_lantern');
+      expect(startSpy).toHaveBeenCalledWith('normal');
+
+      // 4. Victory & gameover invoke fadeOutAmbience() (NOT startAmbience)
+      for (const terminalPhase of ['victory', 'gameover'] as const) {
+        startSpy.mockClear();
+        fadeOutSpy.mockClear();
+        setThemeSpy.mockClear();
+        scene.runState = { ...base, phase: terminalPhase };
+        scene.syncAmbience();
+        expect(fadeOutSpy).toHaveBeenCalledTimes(1);
+        expect(startSpy).not.toHaveBeenCalled();
+        expect(setThemeSpy).not.toHaveBeenCalled();
+      }
+
+      // 5. Shutdown calls synchronous stopAmbience(); destroy calls synchronous dispose() (NOT fadeOutAmbience)
+      fadeOutSpy.mockClear();
+      stopSpy.mockClear();
+      scene.create();
+      scene.handleSceneShutdown();
+      expect(stopSpy).toHaveBeenCalledTimes(1);
+      expect(fadeOutSpy).not.toHaveBeenCalled();
+
+      const disposeSpy = vi.spyOn(scene.audio, 'dispose');
+      scene.handleSceneDestroy();
+      expect(disposeSpy).toHaveBeenCalledTimes(1);
+      expect(fadeOutSpy).not.toHaveBeenCalled();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('fades out ambience in ?preview=settlement and safely tolerates partial scene.audio stubs', () => {
+    const env = installEnv({ search: '?preview=settlement' });
+    const scene = createScene(env);
+    try {
+      vi.spyOn(scene.audio, 'isUnlocked').mockReturnValue(true);
+      const fadeOutSpy = vi.spyOn(scene.audio, 'fadeOutAmbience');
+      const startSpy = vi.spyOn(scene.audio, 'startAmbience');
+      scene.syncAmbience();
+      expect(fadeOutSpy).toHaveBeenCalledTimes(1);
+      expect(startSpy).not.toHaveBeenCalled();
+
+      // Partial stub without fadeOutAmbience falls back to stopAmbience()
+      const origAudio = scene.audio;
+      const stopAmbience = vi.fn();
+      scene.audio = {
+        isUnlocked: () => true,
+        stopAmbience,
+      } as unknown as NightcodexAudio;
+      scene.syncAmbience();
+      expect(stopAmbience).toHaveBeenCalledTimes(1);
+
+      // Completely empty partial stub never throws on any Wave 1 method
+      scene.audio = {} as unknown as NightcodexAudio;
+      expect(() => scene.syncAmbience()).not.toThrow();
+      expect(() => scene.toggleMute()).not.toThrow();
+      expect(() => scene.setMasterVolume(0.5)).not.toThrow();
+      expect(() => scene.setSfxVolume(0.5)).not.toThrow();
+      expect(() => scene.setAmbienceVolume(0.5)).not.toThrow();
+      env.doc.visibilityState = 'hidden';
+      expect(() => scene.handleVisibilityChange()).not.toThrow();
+      expect(() => scene.readSnapshot()).not.toThrow();
+
+      scene.audio = origAudio;
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('preserves stored localStorage preferences on live-mode partial audio stubs, resumes ambience after settlement restart, and tolerates null floorTheme/dungeon/currentVm (Wave 1 Review Findings #2 & #3)', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(
+      AUDIO_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        muted: true,
+        masterVolume: 0.3,
+        sfxVolume: 0.4,
+        ambienceVolume: 0.5,
+      }),
+    );
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    const origAudio = scene.audio;
+    try {
+      storage.clearSpyCalls();
+
+      // 1. Live-mode empty stub `{}` MUST NOT clobber stored preferences with defaults
+      scene.audio = {} as unknown as NightcodexAudio;
+      scene.toggleMute();
+      scene.setMasterVolume(0.9);
+      scene.setSfxVolume(0.9);
+      scene.setAmbienceVolume(0.9);
+      expect(storage.setCalls).toHaveLength(0);
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: true,
+        masterVolume: 0.3,
+        sfxVolume: 0.4,
+        ambienceVolume: 0.5,
+      });
+
+      // 2. Partial stub with only isMuted() merges ONLY muted without overwriting stored volumes
+      let stubMuted = false;
+      scene.audio = {
+        isMuted: () => stubMuted,
+        toggleMuted: () => {
+          stubMuted = !stubMuted;
+          return stubMuted;
+        },
+      } as unknown as NightcodexAudio;
+      scene.toggleMute();
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: true,
+        masterVolume: 0.3,
+        sfxVolume: 0.4,
+        ambienceVolume: 0.5,
+      });
+      scene.toggleMute();
+      expect(loadStoredAudioPreferences(storage)).toEqual({
+        muted: false,
+        masterVolume: 0.3,
+        sfxVolume: 0.4,
+        ambienceVolume: 0.5,
+      });
+
+      // 3. Partial stub on dispose() -> create() falls back cleanly to stored prefs in readCurrentAudioPreferences()
+      scene.audio = origAudio;
+      scene.handleSceneDestroy();
+      scene.audio = {} as unknown as NightcodexAudio;
+      scene.create();
+      expect(scene.audio.isMuted()).toBe(false);
+      expect(scene.audio.getMasterVolume()).toBeCloseTo(0.3, 6);
+      expect(scene.audio.getSfxVolume()).toBeCloseTo(0.4, 6);
+      expect(scene.audio.getAmbienceVolume()).toBeCloseTo(0.5, 6);
+
+      // 4. Null-safe syncAmbience when floorThemeMode=true with floorTheme=undefined or missing dungeon/currentVm
+      vi.spyOn(scene.audio, 'isUnlocked').mockReturnValue(true);
+      const setThemeSpy = vi.spyOn(scene.audio, 'setAmbienceFloorTheme');
+      const startSpy = vi.spyOn(scene.audio, 'startAmbience').mockReturnValue(true);
+      const fadeOutSpy = vi.spyOn(scene.audio, 'fadeOutAmbience');
+
+      const base = createRun(777, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+        content: CONTENT_PACK,
+        floorThemeMode: true,
+      });
+      scene.runState = {
+        ...base,
+        phase: 'explore',
+        floorThemeMode: true,
+        floorTheme: undefined,
+        dungeon: undefined as unknown as typeof base.dungeon,
+      };
+      scene.currentVm = undefined as unknown as UiViewModel;
+      expect(() => scene.syncAmbience()).not.toThrow();
+      expect(setThemeSpy).toHaveBeenCalledWith('standard_lantern');
+      expect(startSpy).toHaveBeenCalledWith('normal');
+
+      // 5. Settlement (victory) fadeOutAmbience -> restart run resumes 'normal' ambience
+      fadeOutSpy.mockClear();
+      startSpy.mockClear();
+      scene.runState = { ...base, phase: 'victory' };
+      scene.syncAmbience();
+      expect(fadeOutSpy).toHaveBeenCalledTimes(1);
+      expect(startSpy).not.toHaveBeenCalled();
+
+      // Simulate restart transition back to Floor 1 explore (as launchHubRun does)
+      scene.runState = { ...base, phase: 'explore', dungeon: { ...base.dungeon, isBossFloor: false } };
+      scene.syncAmbience();
+      expect(startSpy).toHaveBeenCalledWith('normal');
+    } finally {
+      if (typeof scene.audio?.dispose !== 'function') {
+        scene.audio = origAudio;
+      }
+      scene.dispose();
+    }
+  });
+});

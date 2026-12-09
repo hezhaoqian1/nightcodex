@@ -55,9 +55,28 @@ class MockAudioParam {
         if (!Number.isFinite(cancelTime) || cancelTime < 0) {
           throw new RangeError(`Invalid cancelAndHoldAtTime(${cancelTime}) on ${this.name}`);
         }
+        // W3C Web Audio API §1.13.3: inspect only the immediately next event strictly after cancelTime;
+        // cancel all events strictly after cancelTime and non-ramp events at cancelTime; only truncate
+        // a ramp if the immediately next event is a ramp spanning across cancelTime.
         const held = this.evaluateAt(cancelTime);
-        this.schedule = this.schedule.filter((pt) => pt.time <= cancelTime);
-        this.insertPoint({ kind: 'hold', value: held, time: cancelTime });
+        const hasEventAtCancelTime = this.schedule.some((pt) => pt.time === cancelTime);
+        const nextEvent = this.schedule.find((pt) => pt.time > cancelTime);
+        const spansRamp =
+          !hasEventAtCancelTime &&
+          nextEvent !== undefined &&
+          (nextEvent.kind === 'linear' || nextEvent.kind === 'exp');
+        this.schedule = this.schedule.filter(
+          (pt) =>
+            pt.time < cancelTime ||
+            (pt.time === cancelTime && (pt.kind === 'linear' || pt.kind === 'exp')),
+        );
+        if (spansRamp && nextEvent !== undefined) {
+          this.insertPoint({
+            kind: nextEvent.kind,
+            value: held,
+            time: cancelTime,
+          });
+        }
         this.events.push({ kind: 'cancelAndHoldAtTime', value: null, time: cancelTime });
         return this;
       };
@@ -926,6 +945,158 @@ describe('Track 2.2 — Floor-Theme Acoustic Texture (setAmbienceFloorTheme)', (
       audio.dispose();
     }
   });
+
+  it.each([false, true])(
+    'never overshoots Nyquist or 20Hz floor when setReducedStimulus(false) fires mid-morph at low sample rates (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      vi.useFakeTimers();
+
+      // Case 1: sr = 800 (nyqCap = 360), theme morph stele_mist (360Hz) -> corrode_tide (216Hz, 0.75s)
+      // Case 2: sr = 500 (nyqCap = 225, true Nyquist = 250), mode+theme morph standard_lantern (225Hz) -> boss + corrode_tide (168.48Hz, 0.95s)
+      const cases = [
+        { sampleRate: 800, modeMorph: false, morphDurationSec: 0.75 },
+        { sampleRate: 500, modeMorph: true, morphDurationSec: 0.95 },
+      ] as const;
+
+      for (const testCase of cases) {
+        const nyqCap = testCase.sampleRate * 0.45;
+        const trueNyquist = testCase.sampleRate * 0.5;
+        const ctx = new MockAudioContext({
+          initialTimeSec: 2.0,
+          sampleRate: testCase.sampleRate,
+          omitCancelAndHold,
+        });
+        const audio = new NightcodexAudio({
+          createContext: () => ctx.asAudioContext(),
+          reducedStimulus: true,
+        });
+        expect(audio.unlock()).toBe(true);
+        const { ambienceGain } = ctx.getBusNodes();
+        if (!testCase.modeMorph) {
+          audio.setAmbienceFloorTheme('stele_mist');
+        }
+        expect(audio.startAmbience('normal')).toBe(true);
+        ctx.advanceTime(1.0); // t = 3.0 (settled at nyqCap with lfoDepth = 0)
+
+        const { bedFilter, lfoGain, bedGain } = getActiveAmbienceBed(ctx, ambienceGain);
+        expect(bedFilter.frequency.evaluateAt(3.0)).toBeCloseTo(nyqCap, 6);
+        expect(lfoGain.gain.evaluateAt(3.0)).toBeCloseTo(0, 6);
+
+        // Start downward morph from nyqCap, then uncalm mid-morph at +0.05s.
+        audio.setAmbienceFloorTheme('corrode_tide');
+        if (testCase.modeMorph) {
+          expect(audio.startAmbience('boss')).toBe(true);
+        }
+        ctx.advanceTime(0.05); // t = 3.05
+        audio.setReducedStimulus(false);
+
+        // Sample densely across the entire morph window: filterFreq ± lfoDepth must stay in [20, nyqCap].
+        for (let step = 0; step <= 60; step += 1) {
+          const t = 3.05 + step * 0.02;
+          const center = bedFilter.frequency.evaluateAt(t);
+          const depth = lfoGain.gain.evaluateAt(t);
+          expect(center - depth).toBeGreaterThanOrEqual(20 - 1e-6);
+          expect(center + depth).toBeLessThanOrEqual(nyqCap + 1e-6);
+          expect(center + depth).toBeLessThan(trueNyquist);
+        }
+
+        // bedGain still reaches uncalmed target in 0.25s while lfoDepth finishes cleanly by morph end.
+        expect(bedGain.gain.evaluateAt(3.05 + 0.25)).toBeGreaterThan(0.03);
+        expect(lfoGain.gain.evaluateAt(3.0 + testCase.morphDurationSec)).toBeGreaterThan(50);
+
+        audio.dispose();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'never overshoots Nyquist when setReducedStimulus(true) fires late in an upward morph at low sample rates (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      vi.useFakeTimers();
+
+      // sr = 800 (nyqCap = 360, true Nyquist = 400): corrode_tide (216Hz, depth 86.4Hz) -> stele_mist (360Hz, depth 0Hz) on [3.0, 3.75].
+      // Firing setReducedStimulus(true) at t = 3.625 (0.125s < 0.25s left) must clamp lfoEndSec <= 3.75 so center + depth <= 360 everywhere.
+      const sampleRate = 800;
+      const nyqCap = sampleRate * 0.45; // 360
+      const trueNyquist = sampleRate * 0.5; // 400
+      const ctx = new MockAudioContext({
+        initialTimeSec: 2.0,
+        sampleRate,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({
+        createContext: () => ctx.asAudioContext(),
+        reducedStimulus: false,
+      });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = ctx.getBusNodes();
+      audio.setAmbienceFloorTheme('corrode_tide');
+      expect(audio.startAmbience('normal')).toBe(true);
+      ctx.advanceTime(1.0); // t = 3.0 (settled at 216Hz, lfoDepth = 86.4Hz)
+
+      const { bedFilter, lfoGain, bedGain } = getActiveAmbienceBed(ctx, ambienceGain);
+      expect(bedFilter.frequency.evaluateAt(3.0)).toBeCloseTo(216, 6);
+      expect(lfoGain.gain.evaluateAt(3.0)).toBeCloseTo(86.4, 6);
+
+      // Upward morph corrode_tide -> stele_mist over [3.0, 3.75].
+      audio.setAmbienceFloorTheme('stele_mist');
+      ctx.advanceTime(0.625); // t = 3.625 (0.125s remaining < 0.25s calm ramp)
+      audio.setReducedStimulus(true);
+
+      // Sample densely across [3.625, 4.0]: filterFreq ± lfoDepth must stay within [20, nyqCap] (especially at t = 3.75).
+      for (let step = 0; step <= 40; step += 1) {
+        const t = 3.625 + step * 0.01;
+        const center = bedFilter.frequency.evaluateAt(t);
+        const depth = lfoGain.gain.evaluateAt(t);
+        expect(center - depth).toBeGreaterThanOrEqual(20 - 1e-6);
+        expect(center + depth).toBeLessThanOrEqual(nyqCap + 1e-6);
+        expect(center + depth).toBeLessThan(trueNyquist);
+      }
+
+      expect(bedFilter.frequency.evaluateAt(3.75)).toBeCloseTo(nyqCap, 6);
+      expect(lfoGain.gain.evaluateAt(3.75)).toBeCloseTo(0, 6);
+      expect(bedGain.gain.evaluateAt(3.625 + 0.25)).toBeLessThanOrEqual(0.02);
+
+      audio.dispose();
+    },
+  );
+
+  it('keeps morphAmbienceBed LFO frequency strictly positive and finite under degenerate and subnormal sample rates', () => {
+    vi.useFakeTimers();
+
+    for (const sampleRate of [Number.MIN_VALUE, 1e-320, 0.0001, 20]) {
+      const ctx = new MockAudioContext({ initialTimeSec: 2.0, sampleRate });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = ctx.getBusNodes();
+      expect(audio.startAmbience('normal')).toBe(true);
+      const { lfo, bedFilter } = getActiveAmbienceBed(ctx, ambienceGain);
+
+      audio.setAmbienceFloorTheme('stele_mist');
+      ctx.advanceTime(0.2);
+      audio.setAmbienceFloorTheme('corrode_tide');
+      ctx.advanceTime(0.2);
+      expect(audio.startAmbience('boss')).toBe(true);
+      ctx.advanceTime(0.2);
+      audio.setAmbienceFloorTheme('patrol_lantern');
+
+      const nyqCap = sampleRate * 0.45;
+      const expectedUpper = Math.max(Number.MIN_VALUE, nyqCap);
+      for (const written of lfo.frequency.writtenValues) {
+        expect(Number.isFinite(written)).toBe(true);
+        expect(written).toBeGreaterThan(0);
+        expect(written).toBeLessThanOrEqual(expectedUpper + 1e-12);
+      }
+      for (const written of bedFilter.frequency.writtenValues) {
+        expect(Number.isFinite(written)).toBe(true);
+        expect(written).toBeGreaterThan(0);
+      }
+      expect(lfo.frequency.evaluateAt(ctx.currentTime)).toBeGreaterThan(0);
+      expect(Number.isFinite(lfo.frequency.evaluateAt(ctx.currentTime))).toBe(true);
+
+      audio.dispose();
+    }
+  });
 });
 
 // =============================================================================
@@ -1099,6 +1270,78 @@ describe('Track 2.1 — Smooth Nocturnal <-> Boss Crossfade & Click-Free fadeOut
       expect(bed2.bedGain.gain.evaluateAt(tClamp + 2.0)).toBeCloseTo(0, 6);
       audio.dispose();
       expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each([false, true])(
+    'tears down and remounts cleanly when cancelling fadeOutAmbience encounters a morph fault (no zombie silent bed, omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      vi.useFakeTimers();
+
+      // 1. Recoverable fault on old bed's AudioParam during mid-fade startAmbience() -> tears down zombie bed & remounts audible bed.
+      const ctx = new MockAudioContext({
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = ctx.getBusNodes();
+      expect(audio.startAmbience('normal')).toBe(true);
+      ctx.advanceTime(1.0); // t = 3.0 (settled at 0.035)
+
+      const oldBed = getActiveAmbienceBed(ctx, ambienceGain);
+      audio.fadeOutAmbience(0.4); // ramps old bedGain -> 0 on [3.0, 3.4]
+      expect(vi.getTimerCount()).toBe(1);
+
+      ctx.advanceTime(0.2); // t = 3.2 (mid-fade)
+      oldBed.bedGain.gain.linearRampToValueAtTime = () => {
+        throw new Error('Injected old bed morph fault');
+      };
+
+      expect(audio.startAmbience('boss')).toBe(true);
+      expect(audio.isAmbienceRunning()).toBe(true);
+      expect(oldBed.noiseSource.stopCallCount).toBeGreaterThanOrEqual(1);
+      expect(oldBed.bedGain.activeConnections.size).toBe(0);
+      expect(ctx.liveNodes.size).toBe(9); // 4 bus + 5 fresh bed
+      expect(ctx.runningSources.size).toBe(2);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const newBed = getActiveAmbienceBed(ctx, ambienceGain);
+      expect(newBed.bedGain).not.toBe(oldBed.bedGain);
+      expect(newBed.bedGain.gain.evaluateAt(3.2 + 0.6)).toBeGreaterThan(0.03);
+
+      // Old fade-out window passing must not tear down the remounted bed.
+      vi.advanceTimersByTime(500);
+      expect(audio.isAmbienceRunning()).toBe(true);
+      expect(newBed.noiseSource.stopCallCount).toBe(0);
+      audio.dispose();
+
+      // 2. If remount also fails after mid-fade morph fault, stopAmbience() clears state with 0 leaked nodes/timers.
+      const ctxFail = new MockAudioContext({
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audioFail = new NightcodexAudio({ createContext: () => ctxFail.asAudioContext() });
+      expect(audioFail.unlock()).toBe(true);
+      const busFail = ctxFail.getBusNodes();
+      expect(audioFail.startAmbience('normal')).toBe(true);
+      ctxFail.advanceTime(1.0);
+
+      const failBed = getActiveAmbienceBed(ctxFail, busFail.ambienceGain);
+      audioFail.fadeOutAmbience(0.4);
+      ctxFail.advanceTime(0.2);
+      failBed.bedGain.gain.linearRampToValueAtTime = () => {
+        throw new Error('Injected old bed morph fault');
+      };
+      ctxFail.failOscillatorAfter = 0; // force remount failure
+
+      expect(audioFail.startAmbience('normal')).toBe(false);
+      expect(audioFail.isAmbienceRunning()).toBe(false);
+      expect(ctxFail.liveNodes.size).toBe(4);
+      expect(ctxFail.runningSources.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      audioFail.dispose();
     },
   );
 });
@@ -1301,6 +1544,213 @@ describe('Track 1.2 — Background Tab Suspension & Idle Muted/Zero-Ambience Bed
     audio.dispose();
     expect(ctx.liveNodes.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('finishes stopAmbience cleanly without resurrection when setAmbienceVolume(0) or setBackgroundSuspended(true) races mid-fadeOutAmbience', () => {
+    vi.useFakeTimers();
+
+    // 1. setAmbienceVolume(0) mid-fadeOutAmbience
+    const ctxVol = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audioVol = new NightcodexAudio({ createContext: () => ctxVol.asAudioContext() });
+    expect(audioVol.unlock()).toBe(true);
+    expect(audioVol.startAmbience('normal')).toBe(true);
+    ctxVol.advanceTime(1.0);
+
+    audioVol.fadeOutAmbience(0.5);
+    expect(vi.getTimerCount()).toBe(1);
+    audioVol.setAmbienceVolume(0);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(ctxVol.liveNodes.size).toBe(4);
+    expect(ctxVol.runningSources.size).toBe(0);
+    expect(audioVol.isAmbienceRunning()).toBe(false);
+
+    audioVol.setAmbienceVolume(0.6);
+    vi.advanceTimersByTime(600);
+    expect(audioVol.isAmbienceRunning()).toBe(false);
+    expect(ctxVol.liveNodes.size).toBe(4);
+    expect(ctxVol.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    audioVol.dispose();
+
+    // 2. setBackgroundSuspended(true) mid-fadeOutAmbience
+    const ctxBg = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audioBg = new NightcodexAudio({ createContext: () => ctxBg.asAudioContext() });
+    expect(audioBg.unlock()).toBe(true);
+    expect(audioBg.startAmbience('boss')).toBe(true);
+    ctxBg.advanceTime(1.0);
+
+    audioBg.fadeOutAmbience(0.5);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(audioBg.setBackgroundSuspended(true)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(ctxBg.liveNodes.size).toBe(4);
+    expect(ctxBg.runningSources.size).toBe(0);
+    expect(audioBg.isAmbienceRunning()).toBe(false);
+
+    expect(audioBg.setBackgroundSuspended(false)).toBe(true);
+    vi.advanceTimersByTime(600);
+    expect(audioBg.isAmbienceRunning()).toBe(false);
+    expect(ctxBg.liveNodes.size).toBe(4);
+    expect(ctxBg.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+    audioBg.dispose();
+  });
+
+  it('keeps setMuted, toggleMuted, setMasterVolume, setReducedStimulus, and SFX entrypoints crash-free on masterGain/clock faults and still releases idle ambience bed', () => {
+    vi.useFakeTimers();
+
+    // 1. masterGain fault during setMuted(true) / toggleMuted() / setMasterVolume() still reaches syncAmbienceBedLifecycle().
+    const ctxMaster = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audioMaster = new NightcodexAudio({ createContext: () => ctxMaster.asAudioContext() });
+    expect(audioMaster.unlock()).toBe(true);
+    const { masterGain } = ctxMaster.getBusNodes();
+    expect(audioMaster.startAmbience('normal')).toBe(true);
+    expect(ctxMaster.liveNodes.size).toBe(9);
+    expect(vi.getTimerCount()).toBe(1);
+
+    const origMasterCancel = masterGain.gain.cancelAndHoldAtTime;
+    (masterGain.gain as { cancelAndHoldAtTime?: (t: number) => MockAudioParam }).cancelAndHoldAtTime =
+      () => {
+        throw new Error('Injected masterGain fault');
+      };
+
+    expect(() => audioMaster.setMuted(true)).not.toThrow();
+    expect(audioMaster.isMuted()).toBe(true);
+    expect(ctxMaster.liveNodes.size).toBe(4);
+    expect(ctxMaster.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    expect(() => audioMaster.setMasterVolume(0.35)).not.toThrow();
+    expect(audioMaster.getMasterVolume()).toBe(0.35);
+
+    expect(() => audioMaster.toggleMuted()).not.toThrow();
+    expect(audioMaster.isMuted()).toBe(false);
+    expect(ctxMaster.liveNodes.size).toBe(9);
+    expect(vi.getTimerCount()).toBe(1);
+
+    expect(() => audioMaster.toggleMuted()).not.toThrow();
+    expect(audioMaster.isMuted()).toBe(true);
+    expect(ctxMaster.liveNodes.size).toBe(4);
+    expect(ctxMaster.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    (masterGain.gain as { cancelAndHoldAtTime?: (t: number) => MockAudioParam }).cancelAndHoldAtTime =
+      origMasterCancel;
+    audioMaster.dispose();
+
+    // 2. Throwing ctx.currentTime getter: setMuted, setMasterVolume, setReducedStimulus never throw;
+    //    playCue, playBattleEvent (clan payoff), playElementalCombatSfx, playLevelUpCue, playSecretRevealSfx return false cleanly.
+    const ctxClock = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audioClock = new NightcodexAudio({ createContext: () => ctxClock.asAudioContext() });
+    expect(audioClock.unlock()).toBe(true);
+    const { ambienceGain } = ctxClock.getBusNodes();
+    expect(audioClock.startAmbience('normal')).toBe(true);
+    const { bedGain, lfoGain } = getActiveAmbienceBed(ctxClock, ambienceGain);
+    ctxClock.advanceTime(1.0); // t = 3.0
+
+    let throwClockMode: 'off' | 'always' | 'once' = 'once';
+    let clockBacking = 3.0;
+    Object.defineProperty(ctxClock, 'currentTime', {
+      configurable: true,
+      get() {
+        if (throwClockMode === 'once') {
+          throwClockMode = 'off';
+          throw new Error('Injected one-shot currentTime fault');
+        }
+        if (throwClockMode === 'always') {
+          throw new Error('Injected persistent currentTime fault');
+        }
+        return clockBacking;
+      },
+      set(v: number) {
+        clockBacking = v;
+      },
+    });
+
+    // One-shot clock throw during setReducedStimulus(true) prune must NOT throw and must STILL run applyAmbienceReducedStimulus().
+    expect(() => audioClock.setReducedStimulus(true)).not.toThrow();
+    expect(audioClock.isReducedStimulus()).toBe(true);
+    expect(lfoGain.gain.evaluateAt(3.25)).toBeCloseTo(0, 6);
+    expect(bedGain.gain.evaluateAt(3.25)).toBeCloseTo(0.015, 6);
+
+    // Persistent clock throw: all SFX entrypoints return false with 0 leaked nodes, and mute still tears down bed.
+    throwClockMode = 'always';
+    const liveBeforeFaultSfx = ctxClock.liveNodes.size;
+    expect(() => audioClock.setMasterVolume(0.4)).not.toThrow();
+    expect(audioClock.getMasterVolume()).toBe(0.4);
+    expect(audioClock.playCue('ui-click')).toBe(false);
+    expect(
+      audioClock.playBattleEvent({
+        kind: 'echo_discharge',
+        effectiveness: 'neutral',
+        value: 12,
+      }),
+    ).toBe(false);
+    expect(
+      audioClock.playElementalCombatSfx({
+        element: 'fire',
+        tier: 'light',
+        relation: 'neutral',
+      }),
+    ).toBe(false);
+    expect(audioClock.playLevelUpCue()).toBe(false);
+    expect(audioClock.playSecretRevealSfx()).toBe(false);
+    expect(ctxClock.liveNodes.size).toBe(liveBeforeFaultSfx);
+
+    expect(() => audioClock.setMuted(true)).not.toThrow();
+    expect(audioClock.isMuted()).toBe(true);
+    expect(ctxClock.liveNodes.size).toBe(4);
+    expect(ctxClock.runningSources.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    throwClockMode = 'off';
+    audioClock.dispose();
+  });
+
+  it('clears ambienceRunning and ambienceDesired when mountAmbienceBed fails during unmute, volume restore, or resumeFromBackground', () => {
+    vi.useFakeTimers();
+
+    for (const trigger of ['unmute', 'volume', 'resume'] as const) {
+      const ctx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      expect(audio.startAmbience('boss')).toBe(true);
+      expect(audio.isAmbienceRunning()).toBe(true);
+
+      if (trigger === 'unmute') {
+        audio.setMuted(true);
+      } else if (trigger === 'volume') {
+        audio.setAmbienceVolume(0);
+      } else {
+        expect(audio.suspendForBackground()).toBe(true);
+      }
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Force mountAmbienceBed() failure on restore.
+      ctx.failOscillatorAfter = 0;
+      if (trigger === 'unmute') {
+        audio.setMuted(false);
+      } else if (trigger === 'volume') {
+        audio.setAmbienceVolume(0.5);
+      } else {
+        expect(audio.resumeFromBackground()).toBe(true);
+      }
+
+      // Must NOT report running with no bed nodes or guqin timer, and must leak 0 nodes.
+      expect(audio.isAmbienceRunning()).toBe(false);
+      expect(ctx.liveNodes.size).toBe(4);
+      expect(ctx.runningSources.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Subsequent startAmbience() succeeds cleanly once fault clears.
+      expect(audio.startAmbience('normal')).toBe(true);
+      expect(audio.isAmbienceRunning()).toBe(true);
+      expect(ctx.liveNodes.size).toBe(9);
+      expect(vi.getTimerCount()).toBe(1);
+
+      audio.dispose();
+    }
   });
 });
 

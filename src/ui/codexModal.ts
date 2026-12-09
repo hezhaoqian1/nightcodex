@@ -9,7 +9,7 @@
  */
 
 import { SPRITE_SIZES } from '../render/coords';
-import { drawCreature } from '../render/creatures';
+import { drawCreature, releaseCreatureContextCache } from '../render/creatures';
 import { drawClanEmblem, drawElementEmblem } from '../render/emblems';
 import {
   CLAN_LABELS,
@@ -30,6 +30,8 @@ export interface CodexModalController {
   close(): void;
   isOpen(): boolean;
   destroy(): void;
+  /** Immediately releases cached card/detail DOM nodes & canvas backing stores while closed. */
+  releaseClosedCache?(): void;
 }
 
 type ClanFilter = 'all' | ClanId;
@@ -143,7 +145,10 @@ function getSafePolarityLabel(polarity: unknown): string {
   return '词条';
 }
 
-function getSafeCodexEntries(codex: CodexView): readonly CodexEntryView[] {
+function getSafeCodexEntries(codex: CodexView | null | undefined): readonly CodexEntryView[] {
+  if (codex == null || typeof codex !== 'object') {
+    return [];
+  }
   return Array.isArray(codex.entries)
     ? codex.entries.filter((e): e is CodexEntryView => e != null)
     : [];
@@ -304,8 +309,11 @@ function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
   return entry.minFloor === floorNum;
 }
 
-function formatCompactCardFloorLabel(habitatLabel: string): string {
-  const trimmed = habitatLabel.trim();
+function formatCompactCardFloorLabel(habitatLabel: unknown): string {
+  const trimmed = typeof habitatLabel === 'string' ? habitatLabel.trim() : '';
+  if (trimmed.length === 0) {
+    return '';
+  }
   const match = /^第\s*(.+?)\s*层(?:·.*)?$/.exec(trimmed);
   if (match && match[1]) {
     return `${match[1].replace(/\s+/g, '')}层`;
@@ -360,6 +368,8 @@ function prepareCanvas(
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
     return null;
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -426,22 +436,26 @@ function drawEntryCreature(
           )
           .map((a) => a.id)
       : [];
-  drawCreature(
-    ctx,
-    {
-      speciesId: entry.speciesId,
-      clan: entry.clan,
-      element: entry.element,
-      affixes: safeAffixIds,
-      isBoss: entry.rarity === 'boss',
-      undiscovered: !revealed,
-      facing: 'right',
-    },
-    size / 2,
-    size / 2,
-    size,
-    0,
-  );
+  try {
+    drawCreature(
+      ctx,
+      {
+        speciesId: entry.speciesId,
+        clan: entry.clan,
+        element: entry.element,
+        affixes: safeAffixIds,
+        isBoss: entry.rarity === 'boss',
+        undiscovered: !revealed,
+        facing: 'right',
+      },
+      size / 2,
+      size / 2,
+      size,
+      0,
+    );
+  } finally {
+    releaseCreatureContextCache(ctx);
+  }
 }
 
 export interface CodexModalOptions {
@@ -503,12 +517,22 @@ export function mountCodexModal(
   let portraitBatchRafId: number | null = null;
   let pendingPortraitQueue: CachedCodexCard[] = [];
   let pendingPortraitCursor = 0;
+  let closedReleaseTimerId: ReturnType<typeof setTimeout> | null = null;
   const skippedSpeciesIds = persistSkipState ? loadSkippedSpecies() : new Set<string>();
 
   function releaseCanvases(canvases: readonly HTMLCanvasElement[]): void {
     for (const canvas of canvases) {
       canvas.width = 0;
       canvas.height = 0;
+    }
+  }
+
+  function cancelClosedReleaseTimer(): void {
+    if (closedReleaseTimerId !== null) {
+      if (typeof clearTimeout === 'function') {
+        clearTimeout(closedReleaseTimerId);
+      }
+      closedReleaseTimerId = null;
     }
   }
 
@@ -897,9 +921,14 @@ export function mountCodexModal(
     if (!candidate) {
       return null;
     }
+    const candidateHabitat =
+      typeof candidate.habitatLabel === 'string' ? candidate.habitatLabel.trim() : '';
     const floorLabel =
-      candidate.habitatLabel ??
-      (candidate.minFloor ? `第 ${candidate.minFloor} 层` : '深层夜墟');
+      candidateHabitat.length > 0
+        ? candidateHabitat
+        : candidate.minFloor
+          ? `第 ${candidate.minFloor} 层`
+          : '深层夜墟';
     const summary = candidate.discovered
       ? `${floorLabel}可遇「${candidate.name}」（曾遭遇未结契，战中按 [P] 结契）`
       : `${floorLabel}可寻「未知${getSafeClanMeta(candidate.clan).name} · ${getSafeElementLabel(candidate.element)}行」`;
@@ -1164,11 +1193,12 @@ export function mountCodexModal(
     badges.appendChild(clanPill);
     badges.appendChild(elPill);
     badges.appendChild(wuxingPill);
-    if (entry.habitatLabel) {
+    const rawHabitat = typeof entry.habitatLabel === 'string' ? entry.habitatLabel.trim() : '';
+    if (rawHabitat.length > 0) {
       const floorPill = createEl(
         'span',
         'nc-detail-pill nc-detail-pill--floor nc-num',
-        `出没 · ${entry.habitatLabel}`,
+        `出没 · ${rawHabitat}`,
       );
       badges.appendChild(floorPill);
     }
@@ -1207,7 +1237,6 @@ export function mountCodexModal(
     }
 
     // Clear acquisition guidance box: compact single-line for bound beasts so stats + playstyleTip sit above the fold
-    const rawHabitat = entry.habitatLabel?.trim() ?? '';
     const habitatDesc = rawHabitat.length > 0 ? rawHabitat : '深层夜墟';
     if (boundCount > 0) {
       const compactHabitat =
@@ -1532,12 +1561,14 @@ export function mountCodexModal(
     const cardClanMeta = getSafeClanMeta(entry.clan);
     const cardRoleMeta = getSafeClanRole(entry.clan);
     const cardElementLabel = getSafeElementLabel(entry.element);
+    const rawHabitatLabel =
+      typeof entry.habitatLabel === 'string' ? entry.habitatLabel.trim() : '';
     const ariaParts = [
       displayName,
       cardClanMeta.name,
       cardRoleMeta.short,
       `${cardElementLabel}行`,
-      entry.habitatLabel?.trim() ?? '',
+      rawHabitatLabel,
       boundCount > 0
         ? `已结契 ${boundCount} 次`
         : isSkipped
@@ -1621,13 +1652,13 @@ export function mountCodexModal(
         entry.bondHint ? `✦ ${cardRoleMeta.short}` : cardRoleMeta.short,
       ),
     );
-    if (entry.habitatLabel) {
+    if (rawHabitatLabel.length > 0) {
       const floorChip = createEl(
         'span',
         'nc-codex-card-floor nc-num',
-        formatCompactCardFloorLabel(entry.habitatLabel),
+        formatCompactCardFloorLabel(rawHabitatLabel),
       );
-      floorChip.title = entry.habitatLabel;
+      floorChip.title = rawHabitatLabel;
       footerRow.appendChild(floorChip);
     }
     card.appendChild(footerRow);
@@ -2435,10 +2466,53 @@ export function mountCodexModal(
     return pruned;
   }
 
-  function open(codex: CodexView): void {
-    if (destroyed) {
+  function releaseClosedResources(): void {
+    closedReleaseTimerId = null;
+    if (destroyed || openState) {
       return;
     }
+    cancelPortraitBatchRaf();
+    cancelDetailScrollRaf();
+    releaseCanvases(detailCanvases);
+    detailCanvases = [];
+    for (const cachedCard of cardCacheBySpecies.values()) {
+      releaseCanvases(cachedCard.canvases);
+    }
+    cardCacheBySpecies.clear();
+    renderedCardButtons = [];
+    invalidateCardGeometryCache();
+    lastSkillCardEl = null;
+    if (lastDetailHasMoreBelow) {
+      setDetailHasMoreBelow(false);
+    }
+    detailPane.replaceChildren();
+    gridContainer.replaceChildren();
+    lastCodexSignature = '';
+    currentCodex = null;
+  }
+
+  function scheduleClosedRelease(): void {
+    cancelClosedReleaseTimer();
+    if (destroyed || openState) {
+      return;
+    }
+    if (typeof setTimeout === 'function') {
+      closedReleaseTimerId = setTimeout(releaseClosedResources, 0);
+    } else {
+      releaseClosedResources();
+    }
+  }
+
+  function releaseClosedCache(): void {
+    cancelClosedReleaseTimer();
+    releaseClosedResources();
+  }
+
+  function open(codex: CodexView): void {
+    if (destroyed || codex == null || typeof codex !== 'object') {
+      return;
+    }
+    cancelClosedReleaseTimer();
     const wasClosed = !openState;
     const pruned = pruneBoundFromSkipped(codex);
     const nextSig = computeCodexSignature(codex);
@@ -2466,17 +2540,17 @@ export function mountCodexModal(
   }
 
   function update(codex: CodexView): void {
-    if (destroyed) {
+    if (destroyed || codex == null || typeof codex !== 'object') {
       return;
     }
     const pruned = pruneBoundFromSkipped(codex);
-    currentCodex = codex;
     if (!openState) {
       if (pruned) {
         lastCodexSignature = '';
       }
       return;
     }
+    currentCodex = codex;
     const nextSig = computeCodexSignature(codex);
     if (pruned || nextSig !== lastCodexSignature) {
       lastCodexSignature = nextSig;
@@ -2497,6 +2571,7 @@ export function mountCodexModal(
       previouslyFocused.focus();
     }
     previouslyFocused = null;
+    scheduleClosedRelease();
     onClose?.();
   }
 
@@ -2510,6 +2585,7 @@ export function mountCodexModal(
     }
     destroyed = true;
     openState = false;
+    cancelClosedReleaseTimer();
     previouslyFocused = null;
     currentCodex = null;
     filterBar.removeEventListener('click', onFilterClick);
@@ -2540,5 +2616,5 @@ export function mountCodexModal(
     backdrop.remove();
   }
 
-  return { open, update, close, isOpen, destroy };
+  return { open, update, close, isOpen, destroy, releaseClosedCache };
 }

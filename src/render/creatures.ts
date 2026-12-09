@@ -3143,18 +3143,50 @@ function dispatchClanPass(
   }
 }
 
+const MAX_FLASH_SCRATCH_DIM = 1024;
 let sharedFlashScratch: HTMLCanvasElement | null = null;
+let sharedFlashScratchCtx: CanvasRenderingContext2D | null = null;
 
-/**
- * Releases the module-level creature hit-flash scratch canvas on scene teardown.
- */
-export function disposeCreatureCaches(): void {
-  gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+function releaseSharedFlashScratch(): void {
+  if (sharedFlashScratchCtx !== null) {
+    gradientCacheByCtx.delete(sharedFlashScratchCtx);
+    sharedFlashScratchCtx = null;
+  }
   if (sharedFlashScratch !== null) {
     sharedFlashScratch.width = 0;
     sharedFlashScratch.height = 0;
     sharedFlashScratch = null;
   }
+}
+
+/**
+ * Drops cached Canvas2D gradients associated with a single rendering context
+ * (for example, after one-shot static portrait rendering or before floor re-prewarming).
+ */
+export function releaseCreatureContextCache(
+  ctx: CanvasRenderingContext2D | null | undefined,
+): void {
+  if (ctx != null) {
+    gradientCacheByCtx.delete(ctx);
+  }
+}
+
+/**
+ * Releases transient offscreen creature hit-flash scratch buffers (e.g., on floor
+ * transitions or run restarts) while retaining deterministic species genomes.
+ */
+export function releaseCreatureTransientCaches(): void {
+  releaseSharedFlashScratch();
+}
+
+/**
+ * Releases all module-level creature caches (species genomes, per-context gradients,
+ * and hit-flash scratch canvas) on scene teardown.
+ */
+export function disposeCreatureCaches(): void {
+  SPECIES_GENOME_CACHE.clear();
+  gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+  releaseSharedFlashScratch();
 }
 
 function renderCreatureLayers(
@@ -3218,6 +3250,9 @@ function tryDrawWithSourceAtopFlash(
 
   const logicalDim = Math.max(2, Math.ceil((m.size * 1.08) / 2) * 2);
   const pixelDim = Math.max(2, Math.ceil(logicalDim * scaleFactor));
+  if (pixelDim > MAX_FLASH_SCRATCH_DIM) {
+    return false;
+  }
 
   if (!sharedFlashScratch) {
     sharedFlashScratch = document.createElement('canvas');
@@ -3231,8 +3266,10 @@ function tryDrawWithSourceAtopFlash(
 
   const sCtx = scratch.getContext('2d');
   if (!sCtx) {
+    releaseSharedFlashScratch();
     return false;
   }
+  sharedFlashScratchCtx = sCtx;
 
   sCtx.save();
   try {
@@ -3346,11 +3383,17 @@ export function renderCreatureToCanvas(
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
     throw new Error('Failed to acquire 2D rendering context for creature canvas.');
   }
 
   if (pixelSize > 0) {
-    drawCreature(ctx, spec, pixelSize / 2, pixelSize / 2, pixelSize, timeSec);
+    try {
+      drawCreature(ctx, spec, pixelSize / 2, pixelSize / 2, pixelSize, timeSec);
+    } finally {
+      gradientCacheByCtx.delete(ctx);
+    }
   }
   return canvas;
 }

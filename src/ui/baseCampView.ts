@@ -190,8 +190,17 @@ interface ResolvedBaseCampCodexMetrics {
 
 function buildValidSpeciesIdSet(content: ContentPack): ReadonlySet<string> {
   const validSpeciesIds = new Set<string>();
+  if (!Array.isArray(content?.species)) {
+    return validSpeciesIds;
+  }
   for (const sp of content.species) {
-    if (typeof sp.id === 'string' && sp.id.trim().length > 0 && !isUnsafeKey(sp.id)) {
+    if (
+      sp != null &&
+      typeof sp === 'object' &&
+      typeof sp.id === 'string' &&
+      sp.id.trim().length > 0 &&
+      !isUnsafeKey(sp.id)
+    ) {
       validSpeciesIds.add(sp.id);
     }
   }
@@ -252,7 +261,7 @@ function resolveBaseCampCodexMetrics(
   }
 
   const rawMetaTotalSpecies = safeNonNegInt(codex?.totalSpeciesCount as number | undefined, 0);
-  const codexTotalSpecies = Math.max(content.species.length, rawMetaTotalSpecies);
+  const codexTotalSpecies = Math.max(validSpeciesIds.size, rawMetaTotalSpecies);
   const rawMetaPactedCount = safeNonNegInt(codex?.pactedSpeciesCount as number | undefined, 0);
   const codexBoundCount = Math.min(
     codexTotalSpecies,
@@ -356,7 +365,10 @@ function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabit
     { minFloor: number; floorSet: Set<number>; hasBossEncounter: boolean }
   >();
 
-  const record = (speciesId: string, floorMin: number, floorMax: number, isBoss: boolean): void => {
+  const record = (speciesId: unknown, floorMin: number, floorMax: number, isBoss: boolean): void => {
+    if (typeof speciesId !== 'string') {
+      return;
+    }
     const id = speciesId.trim();
     if (
       id.length === 0 ||
@@ -381,15 +393,23 @@ function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabit
     }
   };
 
-  for (const enc of content.encounters) {
-    const isBoss = enc.tier === 'boss';
-    record(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
-    if (enc.partnerSpeciesId) {
-      record(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
-    }
-    if (enc.enemySlots) {
-      for (const slot of enc.enemySlots) {
-        record(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+  if (Array.isArray(content?.encounters)) {
+    for (const enc of content.encounters) {
+      if (enc == null || typeof enc !== 'object') {
+        continue;
+      }
+      const isBoss = enc.tier === 'boss';
+      record(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
+      if (enc.partnerSpeciesId) {
+        record(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
+      }
+      if (Array.isArray(enc.enemySlots)) {
+        for (const slot of enc.enemySlots) {
+          if (slot == null || typeof slot !== 'object') {
+            continue;
+          }
+          record(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+        }
       }
     }
   }
@@ -407,7 +427,7 @@ function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabit
 }
 
 function resolveRoleLabel(species: SpeciesDef): string {
-  const title = species.title.trim();
+  const title = typeof species.title === 'string' ? species.title.trim() : '';
   const dotIdx = title.lastIndexOf('·');
   if (dotIdx >= 0) {
     const tail = title.slice(dotIdx + 1).trim();
@@ -415,7 +435,7 @@ function resolveRoleLabel(species: SpeciesDef): string {
       return tail;
     }
   }
-  const silhouette = species.silhouetteId.trim();
+  const silhouette = typeof species.silhouetteId === 'string' ? species.silhouetteId.trim() : '';
   const underscoreIdx = silhouette.indexOf('_');
   if (underscoreIdx >= 0) {
     const suffix = silhouette.slice(underscoreIdx + 1).trim().toLowerCase();
@@ -571,9 +591,14 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       addDefaultStarter(rule.speciesId.trim());
     }
   }
-  if (defaultStarterList.length === 0) {
-    for (const sp of content.species.slice(0, maxPartySize)) {
-      addDefaultStarter(sp.id);
+  if (defaultStarterList.length === 0 && Array.isArray(content?.species)) {
+    for (const sp of content.species) {
+      if (sp != null && typeof sp === 'object' && typeof sp.id === 'string') {
+        addDefaultStarter(sp.id);
+        if (defaultStarterList.length >= maxPartySize) {
+          break;
+        }
+      }
     }
   }
 
@@ -683,8 +708,14 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       ? new Set<string>([...defaultStarterSet, ...ruleBySpeciesId.keys(), ...unlockedSet])
       : null;
 
-  for (const species of content.species) {
-    if (!validSpeciesIds.has(species.id)) {
+  const speciesList = Array.isArray(content?.species) ? content.species : [];
+  for (const species of speciesList) {
+    if (
+      species == null ||
+      typeof species !== 'object' ||
+      typeof species.id !== 'string' ||
+      !validSpeciesIds.has(species.id)
+    ) {
       continue;
     }
     if (starterPoolFilterSet !== null && !starterPoolFilterSet.has(species.id)) {
@@ -734,10 +765,10 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
         roleLabel: resolveRoleLabel(species),
         habitatLabel,
         minFloor,
-        maxHp: Math.max(1, Math.floor(species.baseStats.maxHp)),
-        atk: Math.max(1, Math.floor(species.baseStats.atk)),
-        def: Math.max(0, Math.floor(species.baseStats.def)),
-        spd: Math.max(1, Math.floor(species.baseStats.spd)),
+        maxHp: Math.max(1, safeNonNegInt(species.baseStats?.maxHp, 1)),
+        atk: Math.max(1, safeNonNegInt(species.baseStats?.atk, 1)),
+        def: safeNonNegInt(species.baseStats?.def, 0),
+        spd: Math.max(1, safeNonNegInt(species.baseStats?.spd, 1)),
         state,
         selectedSlotNumber: slotNumber,
         unlockConditionLabel,
@@ -860,7 +891,11 @@ function buildRelicAndDifficultyOptions(
   readonly difficultyOptions: readonly BaseCampDifficultyOptionView[];
   readonly selectedDifficultyId: string;
 } {
-  const relicById = new Map(content.relics.map((r) => [r.id, r] as const));
+  const relicById = new Map(
+    (Array.isArray(content?.relics) ? content.relics : [])
+      .filter((r) => r != null && typeof r === 'object' && typeof r.id === 'string')
+      .map((r) => [r.id, r] as const),
+  );
   const unlockedRelicSet = new Set(unlockedRelicIds);
   const selectedRelicId =
     meta.selectedStartingRelicId && unlockedRelicSet.has(meta.selectedStartingRelicId)
@@ -1002,7 +1037,14 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
     const summary = meta.lastRunSummary;
     const validSpeciesIds = buildValidSpeciesIdSet(content);
     const codexMetrics = resolveBaseCampCodexMetrics(content, meta, validSpeciesIds);
-    const speciesById = new Map(content.species.map((s) => [s.id, s] as const));
+    const speciesById = new Map<string, SpeciesDef>();
+    if (Array.isArray(content?.species)) {
+      for (const s of content.species) {
+        if (s != null && typeof s === 'object' && typeof s.id === 'string') {
+          speciesById.set(s.id, s);
+        }
+      }
+    }
     const newlyBoundBeasts: NewlyBoundBeastView[] = [];
     const rawNewlyPacted = Array.isArray(summary.newlyPactedSpeciesIds)
       ? summary.newlyPactedSpeciesIds
