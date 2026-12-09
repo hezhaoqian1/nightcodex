@@ -13134,38 +13134,27 @@ function computePartyUnchangedOnPact(prevState: RunState | null, nextState: RunS
   return true;
 }
 
+const DEFAULT_AUDIO_MIXER_MASTER = 0.55;
+const DEFAULT_AUDIO_MIXER_SFX = 1;
+const DEFAULT_AUDIO_MIXER_AMBIENCE = 1;
+
+function clampAudioMixerUnit(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return fallback;
+  }
+  const clamped = Math.max(0, Math.min(1, raw));
+  return clamped === 0 ? 0 : clamped;
+}
+
 function normalizeAudioMixer(mixer: AudioMixerView | undefined): AudioMixerView | undefined {
   if (!isRecord(mixer)) {
     return undefined;
   }
-  const clampUnit = (raw: unknown, fallback: number): number => {
-    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
-      return fallback;
-    }
-    return Math.max(0, Math.min(1, raw));
-  };
   return {
-    masterVolume: clampUnit(mixer.masterVolume, 0.55),
-    sfxVolume: clampUnit(mixer.sfxVolume, 1),
-    ambienceVolume: clampUnit(mixer.ambienceVolume, 1),
+    masterVolume: clampAudioMixerUnit(mixer.masterVolume, DEFAULT_AUDIO_MIXER_MASTER),
+    sfxVolume: clampAudioMixerUnit(mixer.sfxVolume, DEFAULT_AUDIO_MIXER_SFX),
+    ambienceVolume: clampAudioMixerUnit(mixer.ambienceVolume, DEFAULT_AUDIO_MIXER_AMBIENCE),
   };
-}
-
-function isSameAudioMixer(
-  a: AudioMixerView | undefined,
-  b: AudioMixerView | undefined,
-): boolean {
-  if (a === b) {
-    return true;
-  }
-  if (a === undefined || b === undefined) {
-    return false;
-  }
-  return (
-    Object.is(a.masterVolume, b.masterVolume) &&
-    Object.is(a.sfxVolume, b.sfxVolume) &&
-    Object.is(a.ambienceVolume, b.ambienceVolume)
-  );
 }
 
 function projectWithIndex(
@@ -13352,7 +13341,23 @@ export function createLiveViewModelSource(
       const state = getState();
       const currentContent = options?.content;
       const audioMuted = Boolean(options?.getAudioMuted?.());
-      const audioMixer = normalizeAudioMixer(options?.getAudioMixer?.());
+      const rawAudioMixer = options?.getAudioMixer?.();
+      const hasAudioMixer = isRecord(rawAudioMixer);
+      const nextMasterVolume = hasAudioMixer
+        ? clampAudioMixerUnit(rawAudioMixer.masterVolume, DEFAULT_AUDIO_MIXER_MASTER)
+        : 0;
+      const nextSfxVolume = hasAudioMixer
+        ? clampAudioMixerUnit(rawAudioMixer.sfxVolume, DEFAULT_AUDIO_MIXER_SFX)
+        : 0;
+      const nextAmbienceVolume = hasAudioMixer
+        ? clampAudioMixerUnit(rawAudioMixer.ambienceVolume, DEFAULT_AUDIO_MIXER_AMBIENCE)
+        : 0;
+      const sameAudioMixer = hasAudioMixer
+        ? lastVmAudioMixer !== undefined &&
+          Object.is(nextMasterVolume, lastVmAudioMixer.masterVolume) &&
+          Object.is(nextSfxVolume, lastVmAudioMixer.sfxVolume) &&
+          Object.is(nextAmbienceVolume, lastVmAudioMixer.ambienceVolume)
+        : lastVmAudioMixer === undefined;
       const rawSelectedTargetIndex = options?.getSelectedTargetIndex?.();
       const isTerminalPhase = state.phase === 'gameover' || state.phase === 'victory';
       const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
@@ -13383,11 +13388,18 @@ export function createLiveViewModelSource(
         (!isTerminalPhase ||
           (currentMeta === lastVmMetaRef && terminalBattleEnemies === lastVmBattleEnemiesRef))
       ) {
-        const sameAudioMixer = isSameAudioMixer(audioMixer, lastVmAudioMixer);
         if (audioMuted === lastVmAudioMuted && sameAudioMixer) {
           return cachedViewModel;
         }
-        const resolvedAudioMixer = sameAudioMixer ? lastVmAudioMixer : audioMixer;
+        const resolvedAudioMixer: AudioMixerView | undefined = sameAudioMixer
+          ? lastVmAudioMixer
+          : hasAudioMixer
+            ? {
+                masterVolume: nextMasterVolume,
+                sfxVolume: nextSfxVolume,
+                ambienceVolume: nextAmbienceVolume,
+              }
+            : undefined;
         let nextVm: UiViewModel;
         if (resolvedAudioMixer !== undefined) {
           nextVm = {
@@ -13523,6 +13535,17 @@ export function createLiveViewModelSource(
       if (state !== lastVmStateRef) {
         lastPactPartyUnchanged = computePartyUnchangedOnPact(lastVmStateRef, state);
       }
+
+      const audioMixer: AudioMixerView | undefined =
+        sameAudioMixer && cachedViewModel !== null
+          ? lastVmAudioMixer
+          : hasAudioMixer
+            ? {
+                masterVolume: nextMasterVolume,
+                sfxVolume: nextSfxVolume,
+                ambienceVolume: nextAmbienceVolume,
+              }
+            : undefined;
 
       const nextVm = projectWithIndex(
         state,

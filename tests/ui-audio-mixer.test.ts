@@ -338,6 +338,12 @@ class FakeElement extends FakeNode {
   public closest(selector: string): FakeElement | null {
     let cur: FakeNode | null = this;
     while (cur instanceof FakeElement) {
+      if (selector === '[hidden]' && cur.hidden) {
+        return cur;
+      }
+      if (selector === '[role="dialog"]' && cur.getAttribute('role') === 'dialog') {
+        return cur;
+      }
       if (selector === 'button[data-relic-id]' && cur.tagName === 'BUTTON' && cur.dataset.relicId !== undefined) {
         return cur;
       }
@@ -350,6 +356,13 @@ class FakeElement extends FakeNode {
       cur = cur.parentNode;
     }
     return null;
+  }
+
+  public querySelectorAll(selector: string): FakeElement[] {
+    if (selector === '[role="dialog"]') {
+      return this.findAll((el) => el.getAttribute('role') === 'dialog');
+    }
+    return [];
   }
 
   public findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
@@ -1215,5 +1228,673 @@ describe('Track 1.3 — Mixer CSS Redlines & Non-Overlap Clearance (1280x720 & 1
       window.removeEventListener('keydown', battleTabSpy);
       hud.destroy();
     }
+  });
+});
+
+describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
+  it('Finding #1 (P1): auto-closes open mixer without focus theft on modals/settlement/base_camp/Codex and yields to higher visible dialogs', () => {
+    activeDom = installFakeDom();
+    let mixerHiddenWhenCodexOpened: boolean | null = null;
+    const onOpenCodex = vi.fn(() => {
+      const pop = activeDom?.host.findByClass('nc-audio-mixer-popover');
+      mixerHiddenWhenCodexOpened = pop?.hidden ?? null;
+    });
+    const onToggleMute = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onOpenCodex,
+      onToggleMute,
+      onUiSound: vi.fn(),
+    });
+
+    try {
+      const dungeonSnap = createPreviewViewModelSource('dungeon').getSnapshot();
+      const settlementSnap = createPreviewViewModelSource('settlement').getSnapshot();
+      hud.update(dungeonSnap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const popoverMuteBtn = activeDom.host.findByClass('nc-audio-mixer-mute')!;
+      const codexBtn = activeDom.host
+        .findByClass('nc-topbar-right')!
+        .children.find((el) => el.textContent.includes('[C]'))!;
+      const [masterSlider, sfxSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+
+      const blockingCases: ReadonlyArray<{ readonly label: string; readonly vm: UiViewModel }> = [
+        {
+          label: 'shrineOffer',
+          vm: {
+            ...dungeonSnap,
+            shrineOffer: { shrineId: 's1', options: [] },
+          },
+        },
+        {
+          label: 'sanctuaryPrompt',
+          vm: {
+            ...dungeonSnap,
+            sanctuaryPrompt: {
+              sanctuaryId: 'san1',
+              floor: 1,
+              floorHostility: 0,
+              livingCount: 3,
+              faintedCount: 0,
+              partyCount: 3,
+              kindleLivingHealPct: 40,
+              kindleRevivePct: 30,
+              kindleHostilityDelta: 10,
+              kindleTotalHeal: 20,
+              meditateHostilityRelief: 15,
+              meditateActualHostilityDelta: -10,
+              meditateLivingHealPct: 15,
+              meditateTotalHeal: 10,
+              meditateChargeGain: 1,
+            },
+          },
+        },
+        {
+          label: 'pendingVault',
+          vm: {
+            ...dungeonSnap,
+            pendingVault: {
+              vaultId: 'v1',
+              floor: 1,
+              floorHostility: 10,
+              plunderHostilityAfter: 22,
+              alertRadius: 4,
+              nearbyAlertableCount: 1,
+              hasUnownedHighTierRelic: true,
+              hasUnownedCommonRelic: true,
+              plunderFallbackTotalHeal: 30,
+              skimFallbackHeal: 15,
+            },
+          },
+        },
+        {
+          label: 'altarOffer',
+          vm: {
+            ...dungeonSnap,
+            altarOffer: {
+              altarId: 'a1',
+              floor: 1,
+              kind: 'vitality_pact',
+              hpCostPct: 20,
+              livingCount: 3,
+              totalHpSacrificed: 36,
+              anyClampedToOneHp: false,
+              memberPreviews: [],
+              blessingHeadline: '命契增幅',
+              blessingDetail: '全队最大生命提升',
+            },
+          },
+        },
+        {
+          label: 'eliteTrialOffer',
+          vm: {
+            ...dungeonSnap,
+            eliteTrialOffer: {
+              eliteTrialId: 'e1',
+              floor: 1,
+              kind: 'iron_gauntlet',
+              rewardKind: 'rare_relic',
+              title: '铁壁试炼',
+              tag: '高危试炼',
+              modifierHeadline: '敌方护盾强化',
+              modifierDetail: '敌方开场附加护盾',
+              rewardBadge: '稀有遗物',
+              rewardHeadline: '启封稀有遗物',
+              rewardDetail: '胜后择一启封',
+              floorHostility: 15,
+              livingCount: 3,
+              partyCount: 3,
+              isRareRelicOfferChoice: true,
+              hasUnownedRelic: true,
+              pactBonusPct: 15,
+              victoryHealPct: 25,
+              hostilityRelief: 10,
+            },
+          },
+        },
+        { label: 'settlement', vm: settlementSnap },
+        { label: 'victory', vm: { ...dungeonSnap, phase: 'victory' } },
+        { label: 'gameover', vm: { ...dungeonSnap, phase: 'gameover' } },
+        { label: 'base_camp', vm: { ...dungeonSnap, phase: 'base_camp' } },
+      ];
+
+      for (const testCase of blockingCases) {
+        hud.update(dungeonSnap, { isPreview: false });
+        toggleBtn.dispatch('click');
+        expect(popover.hidden, `${testCase.label}: should open before blocking update`).toBe(false);
+        const focusCallsBefore = toggleBtn.focusCalls;
+
+        hud.update(testCase.vm, { isPreview: false });
+        expect(popover.hidden, `${testCase.label}: hud.update() must auto-close open mixer`).toBe(
+          true,
+        );
+        expect(
+          toggleBtn.focusCalls,
+          `${testCase.label}: auto-close must not restoreFocus onto toggleBtn`,
+        ).toBe(focusCallsBefore);
+        expect(activeDom.docState.activeElement).toBeNull();
+
+        // Steady frame while mixer stays closed MUST incur 0 DOM mutations
+        activeDom.counters.reset();
+        hud.update(testCase.vm, { isPreview: false });
+        expect(
+          activeDom.counters.total,
+          `${testCase.label} steady closed frame mutated DOM: ${activeDom.counters.ops.join(', ')}`,
+        ).toBe(0);
+      }
+
+      // Codex click closes mixer BEFORE calling onOpenCodex
+      hud.update(dungeonSnap, { isPreview: false });
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      mixerHiddenWhenCodexOpened = null;
+      codexBtn.dispatch('click');
+      expect(onOpenCodex).toHaveBeenCalledTimes(1);
+      expect(mixerHiddenWhenCodexOpened).toBe(true);
+      expect(popover.hidden).toBe(true);
+
+      // [C] hotkey closes mixer BEFORE calling onOpenCodex
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      popoverMuteBtn.focus();
+      mixerHiddenWhenCodexOpened = null;
+      const cRes = activeDom.dispatchWindowKey('c', { target: popoverMuteBtn });
+      expect(cRes.prevented).toBe(true);
+      expect(onOpenCodex).toHaveBeenCalledTimes(2);
+      expect(mixerHiddenWhenCodexOpened).toBe(true);
+      expect(popover.hidden).toBe(true);
+
+      // Closed modal inside a hidden backdrop must NOT disable mixer Tab trapping
+      const modalBackdrop = new FakeElement('div');
+      modalBackdrop.hidden = true;
+      const higherDialog = new FakeElement('div');
+      higherDialog.setAttribute('role', 'dialog');
+      const modalBtn = new FakeButtonElement();
+      higherDialog.appendChild(modalBtn);
+      modalBackdrop.appendChild(higherDialog);
+      activeDom.host.appendChild(modalBackdrop);
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+      const tabWithHiddenSibling = activeDom.dispatchWindowKey('Tab', { target: masterSlider });
+      expect(tabWithHiddenSibling.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sfxSlider);
+
+      // Visible sibling [role="dialog"] (e.g., Pact-Replace or Codex mounted over HUD) must NEVER be hijacked
+      modalBackdrop.hidden = false;
+      modalBtn.focus();
+      const tabWithVisibleSibling = activeDom.dispatchWindowKey('Tab', { target: modalBtn });
+      expect(tabWithVisibleSibling.prevented).toBe(false);
+      expect(tabWithVisibleSibling.immediateStopped).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(modalBtn);
+
+      const escWithVisibleSibling = activeDom.dispatchWindowKey('Escape', { target: modalBtn });
+      expect(escWithVisibleSibling.prevented).toBe(false);
+      expect(escWithVisibleSibling.immediateStopped).toBe(false);
+      expect(popover.hidden).toBe(false);
+
+      const mWithVisibleSibling = activeDom.dispatchWindowKey('m', { target: modalBtn });
+      expect(mWithVisibleSibling.immediateStopped).toBe(false);
+      expect(mWithVisibleSibling.stopped).toBe(false);
+
+      // Next hud.update() while another visible [role="dialog"] (e.g. Pact-Replace) is mounted also auto-closes mixer without stealing focus
+      hud.update(dungeonSnap, { isPreview: false });
+      expect(popover.hidden).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(modalBtn);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('Finding #2 (P1): traps held Tab (event.repeat === true) inside mixer while still ignoring repeated Escape, [M], and [C]', () => {
+    activeDom = installFakeDom();
+    const onToggleMute = vi.fn();
+    const onOpenCodex = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute,
+      onOpenCodex,
+      onUiSound: vi.fn(),
+    });
+    const downstreamSpy = vi.fn();
+    window.addEventListener('keydown', downstreamSpy);
+
+    try {
+      hud.update(createPreviewViewModelSource('battle').getSnapshot(), { isPreview: false });
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const popoverMuteBtn = activeDom.host.findByClass('nc-audio-mixer-mute')!;
+      const [masterSlider, sfxSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+
+      toggleBtn.dispatch('click');
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+
+      // Held Tab (repeat: true) MUST remain trapped inside mixer and block downstream listeners
+      const repTab = activeDom.dispatchWindowKey('Tab', { repeat: true, target: masterSlider });
+      expect(repTab.prevented).toBe(true);
+      expect(repTab.immediateStopped).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sfxSlider);
+      expect(downstreamSpy).not.toHaveBeenCalled();
+
+      // Held Shift+Tab (repeat: true) MUST wrap/step backward cleanly
+      const repShiftTab = activeDom.dispatchWindowKey('Tab', {
+        repeat: true,
+        shiftKey: true,
+        target: sfxSlider,
+      });
+      expect(repShiftTab.prevented).toBe(true);
+      expect(repShiftTab.immediateStopped).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+      expect(downstreamSpy).not.toHaveBeenCalled();
+
+      // Repeated Escape, [M], and [C] MUST remain ignored
+      const repEsc = activeDom.dispatchWindowKey('Escape', { repeat: true, target: masterSlider });
+      expect(repEsc.prevented).toBe(false);
+      expect(popover.hidden).toBe(false);
+
+      const repM = activeDom.dispatchWindowKey('m', { repeat: true, target: masterSlider });
+      expect(repM.prevented).toBe(false);
+      expect(onToggleMute).not.toHaveBeenCalled();
+
+      popoverMuteBtn.focus();
+      const repC = activeDom.dispatchWindowKey('c', { repeat: true, target: popoverMuteBtn });
+      expect(repC.prevented).toBe(false);
+      expect(onOpenCodex).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', downstreamSpy);
+      hud.destroy();
+    }
+  });
+
+  it('Finding #3 (P2): keeps focus on mixerMuteBtn after click and isolates [M] propagation for non-editable targets while mixer is open', () => {
+    activeDom = installFakeDom();
+    const onToggleMute = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute,
+      onUiSound: vi.fn(),
+    });
+    const downstreamSpy = vi.fn();
+    window.addEventListener('keydown', downstreamSpy);
+
+    try {
+      hud.update(createPreviewViewModelSource('battle').getSnapshot(), { isPreview: false });
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const popoverMuteBtn = activeDom.host.findByClass('nc-audio-mixer-mute')!;
+
+      toggleBtn.dispatch('click');
+      popoverMuteBtn.focus();
+      expect(activeDom.docState.activeElement).toBe(popoverMuteBtn);
+
+      // Activating mute button inside dialog keeps focus on mixerMuteBtn (no blur out of dialog)
+      popoverMuteBtn.dispatch('click');
+      expect(onToggleMute).toHaveBeenCalledTimes(1);
+      expect(popoverMuteBtn.blurCalls).toBe(0);
+      expect(activeDom.docState.activeElement).toBe(popoverMuteBtn);
+
+      // Outside click still blurs focused child when closing mixer
+      activeDom.dispatchDocumentPointerDown(activeDom.host);
+      expect(popover.hidden).toBe(true);
+      expect(activeDom.docState.activeElement).toBeNull();
+
+      // Reopen mixer: [M] on non-editable target OUTSIDE mixerPopover is still isolated from downstream listeners
+      toggleBtn.dispatch('click');
+      downstreamSpy.mockClear();
+      const mOutside = activeDom.dispatchWindowKey('m', { target: activeDom.host });
+      expect(mOutside.prevented).toBe(true);
+      expect(mOutside.stopped).toBe(true);
+      expect(mOutside.immediateStopped).toBe(true);
+      expect(onToggleMute).toHaveBeenCalledTimes(2);
+      expect(downstreamSpy).not.toHaveBeenCalled();
+
+      // External editable input outside mixer MUST NOT be intercepted by mixer [M]
+      const externalInput = new FakeElement('input');
+      const mEditable = activeDom.dispatchWindowKey('m', { target: externalInput });
+      expect(mEditable.prevented).toBe(false);
+      expect(onToggleMute).toHaveBeenCalledTimes(2);
+    } finally {
+      window.removeEventListener('keydown', downstreamSpy);
+      hud.destroy();
+    }
+  });
+
+  it('Finding #4 (P2): runs mixer open/close/keyboard/pointer handlers safely on minimal stub DOMs without global Node, HTMLElement, or .contains()', () => {
+    const prev = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_DOM_KEYS) {
+      prev.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    const windowListeners: ListenerEntry[] = [];
+    const documentListeners: ListenerEntry[] = [];
+    const stubDocState: { activeElement: StubEl | null } = { activeElement: null };
+
+    class StubEl {
+      public readonly tagName: string;
+      public id = '';
+      public className = '';
+      public hidden = false;
+      public disabled = false;
+      public type = '';
+      public title = '';
+      public value = '';
+      public min = '';
+      public max = '';
+      public step = '';
+      public htmlFor = '';
+      public tabIndex = -1;
+      public isContentEditable = false;
+      public width = 0;
+      public height = 0;
+      public parentNode: StubEl | null = null;
+      public readonly style: Record<string, string> = {};
+      public readonly dataset: Record<string, string> = {};
+      public readonly attributes = new Map<string, string>();
+      public readonly children: StubEl[] = [];
+      public readonly listeners: ListenerEntry[] = [];
+      private _text = '';
+
+      public readonly classList = {
+        add: (...tokens: string[]) => {
+          for (const t of tokens) this.classList.toggle(t, true);
+        },
+        remove: (...tokens: string[]) => {
+          for (const t of tokens) this.classList.toggle(t, false);
+        },
+        toggle: (token: string, force?: boolean) => {
+          const list = this.className.split(/\s+/).filter(Boolean);
+          const has = list.includes(token);
+          const want = force === undefined ? !has : force;
+          if (want && !has) list.push(token);
+          if (!want && has) list.splice(list.indexOf(token), 1);
+          this.className = list.join(' ');
+          return want;
+        },
+        contains: (token: string) => this.className.split(/\s+/).filter(Boolean).includes(token),
+      };
+
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+
+      public get textContent(): string {
+        return this.children.length === 0
+          ? this._text
+          : this._text + this.children.map((c) => c.textContent).join('');
+      }
+
+      public set textContent(v: string) {
+        this._text = v;
+        for (const c of this.children) c.parentNode = null;
+        this.children.length = 0;
+      }
+
+      public appendChild<T extends StubEl>(c: T): T {
+        c.parentNode = this;
+        this.children.push(c);
+        return c;
+      }
+
+      public removeChild(c: StubEl): void {
+        const idx = this.children.indexOf(c);
+        if (idx >= 0) {
+          this.children.splice(idx, 1);
+          c.parentNode = null;
+        }
+      }
+
+      public replaceChildren(...nodes: StubEl[]): void {
+        for (const c of this.children) c.parentNode = null;
+        this.children.length = 0;
+        for (const n of nodes) this.appendChild(n);
+      }
+
+      public remove(): void {
+        this.parentNode?.removeChild(this);
+      }
+
+      public setAttribute(k: string, v: string): void {
+        this.attributes.set(k, v);
+      }
+
+      public getAttribute(k: string): string | null {
+        return this.attributes.get(k) ?? null;
+      }
+
+      public removeAttribute(k: string): void {
+        this.attributes.delete(k);
+      }
+
+      public addEventListener(type: string, listener: (ev: unknown) => void): void {
+        this.listeners.push({ type, listener });
+      }
+
+      public removeEventListener(type: string, listener: (ev: unknown) => void): void {
+        const idx = this.listeners.findIndex((e) => e.type === type && e.listener === listener);
+        if (idx >= 0) this.listeners.splice(idx, 1);
+      }
+
+      public dispatch(type: string): void {
+        for (const e of [...this.listeners]) {
+          if (e.type === type) e.listener({ target: this });
+        }
+      }
+
+      public focus(): void {
+        stubDocState.activeElement = this;
+      }
+
+      public blur(): void {
+        if (stubDocState.activeElement === this) {
+          stubDocState.activeElement = null;
+        }
+      }
+
+      public getContext(): null {
+        return null;
+      }
+
+      public findAll(pred: (el: StubEl) => boolean): StubEl[] {
+        const out: StubEl[] = [];
+        if (pred(this)) out.push(this);
+        for (const c of this.children) out.push(...c.findAll(pred));
+        return out;
+      }
+
+      public findByClass(token: string): StubEl | null {
+        return this.findAll((el) => el.classList.contains(token))[0] ?? null;
+      }
+    }
+
+    try {
+      // Intentionally delete Node / Element / HTMLElement / HTMLButtonElement globals
+      Reflect.deleteProperty(globalThis, 'Node');
+      Reflect.deleteProperty(globalThis, 'Element');
+      Reflect.deleteProperty(globalThis, 'HTMLElement');
+      Reflect.deleteProperty(globalThis, 'HTMLButtonElement');
+
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: {
+          get activeElement(): StubEl | null {
+            return stubDocState.activeElement;
+          },
+          createElement: (tag: string) => new StubEl(tag),
+          addEventListener: (type: string, listener: (ev: unknown) => void) => {
+            documentListeners.push({ type, listener });
+          },
+          removeEventListener: (type: string, listener: (ev: unknown) => void) => {
+            const idx = documentListeners.findIndex((e) => e.type === type && e.listener === listener);
+            if (idx >= 0) documentListeners.splice(idx, 1);
+          },
+        },
+      });
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: {
+          innerWidth: 1280,
+          innerHeight: 720,
+          devicePixelRatio: 1,
+          addEventListener: (type: string, listener: (ev: unknown) => void) => {
+            windowListeners.push({ type, listener });
+          },
+          removeEventListener: (type: string, listener: (ev: unknown) => void) => {
+            const idx = windowListeners.findIndex((e) => e.type === type && e.listener === listener);
+            if (idx >= 0) windowListeners.splice(idx, 1);
+          },
+        },
+      });
+
+      const host = new StubEl('div');
+      const onToggleMute = vi.fn();
+      const hud = mountHud(host as unknown as HTMLElement, {
+        onToggleMute,
+        onUiSound: vi.fn(),
+      });
+
+      const sendKey = (key: string, target: unknown, repeat = false) => {
+        const evt = {
+          key,
+          repeat,
+          defaultPrevented: false,
+          shiftKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          target,
+          preventDefault() {
+            evt.defaultPrevented = true;
+          },
+          stopPropagation() {},
+          stopImmediatePropagation() {},
+        };
+        for (const e of [...windowListeners]) {
+          if (e.type === 'keydown') e.listener(evt);
+        }
+        return evt;
+      };
+      const sendDocMouseDown = (target: unknown) => {
+        for (const e of [...documentListeners]) {
+          if (e.type === 'mousedown') e.listener({ target });
+        }
+      };
+
+      try {
+        hud.update(createPreviewViewModelSource('battle').getSnapshot(), { isPreview: false });
+        const toggleBtn = host.findByClass('nc-audio-mixer-toggle')!;
+        const popover = host.findByClass('nc-audio-mixer-popover')!;
+        const [masterSlider, sfxSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+
+        // Closed state: keydown and mousedown MUST NOT throw without Node/HTMLElement/contains
+        expect(() => sendKey(' ', host)).not.toThrow();
+        expect(() => sendKey('m', host)).not.toThrow();
+        expect(onToggleMute).toHaveBeenCalledTimes(1);
+        expect(() => sendDocMouseDown(host)).not.toThrow();
+
+        // Open mixer: Tab, repeat Tab, [M], outside click, and Escape all work without throwing
+        expect(() => toggleBtn.dispatch('click')).not.toThrow();
+        expect(popover.hidden).toBe(false);
+        expect(stubDocState.activeElement).toBe(masterSlider);
+
+        expect(() => sendKey('Tab', masterSlider, true)).not.toThrow();
+        expect(stubDocState.activeElement).toBe(sfxSlider);
+
+        expect(() => sendKey('m', sfxSlider)).not.toThrow();
+        expect(onToggleMute).toHaveBeenCalledTimes(2);
+
+        // Inside mousedown keeps open; outside mousedown closes and blurs active slider
+        expect(() => sendDocMouseDown(sfxSlider)).not.toThrow();
+        expect(popover.hidden).toBe(false);
+        expect(() => sendDocMouseDown(host)).not.toThrow();
+        expect(popover.hidden).toBe(true);
+        expect(stubDocState.activeElement).toBeNull();
+
+        // Reopen and close via Escape
+        toggleBtn.dispatch('click');
+        expect(popover.hidden).toBe(false);
+        expect(() => sendKey('Escape', masterSlider)).not.toThrow();
+        expect(popover.hidden).toBe(true);
+      } finally {
+        hud.destroy();
+      }
+      expect(windowListeners.length).toBe(0);
+      expect(documentListeners.length).toBe(0);
+    } finally {
+      for (const key of GLOBAL_DOM_KEYS) {
+        const desc = prev.get(key);
+        if (desc === undefined) {
+          Reflect.deleteProperty(globalThis, key);
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
+
+  it('Finding #5 (P2): eliminates per-frame closure & object allocations in createLiveViewModelSource.getSnapshot() while preserving NaN/±Infinity/-0/non-record parity', () => {
+    const { state, getIntentReadCount, resetIntentReadCount } = walkIntoBattleWithIntentSpy(20261130);
+    let rawMixer: unknown = {
+      masterVolume: -0,
+      sfxVolume: Number.POSITIVE_INFINITY,
+      ambienceVolume: Number.NEGATIVE_INFINITY,
+    };
+
+    const source = createLiveViewModelSource(() => state, {
+      content: CONTENT_PACK,
+      getAudioMuted: () => false,
+      getAudioMixer: () => rawMixer as AudioMixerView | undefined,
+    });
+
+    const vm0 = source.getSnapshot();
+    expect(vm0.audioMixer).toEqual({
+      masterVolume: 0,
+      sfxVolume: 1,
+      ambienceVolume: 1,
+    });
+    expect(Object.is(vm0.audioMixer!.masterVolume, 0)).toBe(true);
+    expect(Object.is(vm0.audioMixer!.masterVolume, -0)).toBe(false);
+
+    // Equivalent normalized values on next frame -> exact === ref, 0 sim reads
+    rawMixer = { masterVolume: 0, sfxVolume: Number.NaN, ambienceVolume: 1.5 };
+    resetIntentReadCount();
+    const vmSame = source.getSnapshot();
+    expect(vmSame).toBe(vm0);
+    expect(getIntentReadCount()).toBe(0);
+
+    // Non-record values (null / array / primitive) omit audioMixer key cleanly
+    for (const invalid of [null, [], 'loud', 42]) {
+      rawMixer = invalid;
+      resetIntentReadCount();
+      const vmInvalid = source.getSnapshot();
+      expect('audioMixer' in vmInvalid).toBe(false);
+      expect(getIntentReadCount()).toBe(0);
+    }
+
+    // Hot-path zero-allocation invariants in src/ui/liveAdapter.ts:
+    const adapterSrc = fs.readFileSync(path.resolve('src/ui/liveAdapter.ts'), 'utf8');
+    expect(/function\s+clampAudioMixerUnit\s*\(/.test(adapterSrc)).toBe(true);
+    const normMatch = /function\s+normalizeAudioMixer\s*\([^)]*\)[^{]*\{([\s\S]*?)\n\}/.exec(adapterSrc);
+    expect(normMatch).not.toBeNull();
+    expect(normMatch![1]).not.toMatch(/=>/);
+    expect(normMatch![1]).not.toContain('clampUnit');
+
+    const getSnapIdx = adapterSrc.indexOf('getSnapshot(): UiViewModel');
+    const cacheCheckIdx = adapterSrc.indexOf('cachedViewModel !== null', getSnapIdx);
+    expect(getSnapIdx).toBeGreaterThan(-1);
+    expect(cacheCheckIdx).toBeGreaterThan(getSnapIdx);
+    const preCacheSlice = adapterSrc.slice(getSnapIdx, cacheCheckIdx);
+    expect(preCacheSlice).not.toContain('normalizeAudioMixer(');
+  });
+
+  it('Finding #6 (CSS Cascade): places base .nc-minimap-panel before .nc-hud--mixer-open .nc-minimap-panel', () => {
+    const css = fs.readFileSync(path.resolve('src/ui/styles.css'), 'utf8');
+    const firstMatch = /\.nc-minimap-panel\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(firstMatch).toMatch(/width:\s*204px/);
+    const baseIdx = css.search(/^\.nc-minimap-panel\s*\{/m);
+    const mixerOpenIdx = css.search(/^\.nc-hud--mixer-open\s+\.nc-minimap-panel\s*\{/m);
+    expect(baseIdx).toBeGreaterThan(-1);
+    expect(mixerOpenIdx).toBeGreaterThan(baseIdx);
   });
 });

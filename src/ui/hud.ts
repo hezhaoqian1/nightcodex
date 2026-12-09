@@ -373,14 +373,51 @@ function safeSignedInt(value: number, fallback = 0): number {
 }
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
+  if (target === null || typeof target !== 'object') {
     return false;
   }
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+  if (typeof HTMLElement !== 'undefined') {
+    if (!(target instanceof HTMLElement)) {
+      return false;
+    }
+    const tag = target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      return true;
+    }
+    return target.isContentEditable;
+  }
+  const el = target as { tagName?: unknown; isContentEditable?: unknown };
+  if (el.isContentEditable === true) {
     return true;
   }
-  return target.isContentEditable;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+function isTargetContainedIn(parent: HTMLElement, target: EventTarget | null): boolean {
+  if (target === null || target === undefined) {
+    return false;
+  }
+  if (target === parent) {
+    return true;
+  }
+  if (
+    typeof Node !== 'undefined' &&
+    target instanceof Node &&
+    typeof parent.contains === 'function'
+  ) {
+    return parent.contains(target);
+  }
+  let cur: unknown = (target as { parentNode?: unknown }).parentNode;
+  let hops = 0;
+  while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 32) {
+    if (cur === parent) {
+      return true;
+    }
+    cur = (cur as { parentNode?: unknown }).parentNode;
+    hops += 1;
+  }
+  return false;
 }
 
 function drawPlayerDiamond(
@@ -2244,6 +2281,45 @@ export function mountHud(
     ambienceSliderRow.input,
   ];
 
+  function isDialogElementHidden(el: HTMLElement): boolean {
+    if (el.hidden === true) {
+      return true;
+    }
+    if (typeof el.closest === 'function' && el.closest('[hidden]') != null) {
+      return true;
+    }
+    let cur: unknown = (el as { parentNode?: unknown }).parentNode;
+    let hops = 0;
+    while (
+      cur !== null &&
+      cur !== undefined &&
+      cur !== container &&
+      typeof cur === 'object' &&
+      hops < 32
+    ) {
+      if ((cur as { hidden?: unknown }).hidden === true) {
+        return true;
+      }
+      cur = (cur as { parentNode?: unknown }).parentNode;
+      hops += 1;
+    }
+    return false;
+  }
+
+  function hasOtherVisibleDialog(): boolean {
+    if (typeof container.querySelectorAll !== 'function') {
+      return false;
+    }
+    const dialogs = container.querySelectorAll('[role="dialog"]');
+    for (let i = 0; i < dialogs.length; i += 1) {
+      const el = dialogs[i] as HTMLElement | undefined;
+      if (el !== undefined && el !== mixerPopover && !isDialogElementHidden(el)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function setMixerOpen(
     nextOpen: boolean,
     opts?: { readonly playSound?: boolean; readonly restoreFocus?: boolean },
@@ -2264,12 +2340,17 @@ export function mountHud(
       }
     } else if (opts?.restoreFocus === true && typeof mixerToggleBtn.focus === 'function') {
       mixerToggleBtn.focus();
-    } else if (
-      typeof document !== 'undefined' &&
-      document.activeElement instanceof HTMLElement &&
-      mixerPopover.contains(document.activeElement)
-    ) {
-      document.activeElement.blur();
+    } else if (typeof document !== 'undefined' && document.activeElement != null) {
+      const activeEl = document.activeElement;
+      const isActiveHtmlEl =
+        typeof HTMLElement === 'undefined' || activeEl instanceof HTMLElement;
+      if (
+        isActiveHtmlEl &&
+        isTargetContainedIn(mixerPopover, activeEl) &&
+        typeof (activeEl as { blur?: unknown }).blur === 'function'
+      ) {
+        (activeEl as HTMLElement).blur();
+      }
     }
   }
 
@@ -4782,6 +4863,9 @@ export function mountHud(
   // =========================================================================
   const onCodexClick = (): void => {
     codexBtn.blur();
+    if (mixerOpen) {
+      setMixerOpen(false);
+    }
     handlers?.onOpenCodex?.();
   };
 
@@ -4801,7 +4885,6 @@ export function mountHud(
   };
 
   const onMixerMuteClick = (): void => {
-    mixerMuteBtn.blur();
     handlers?.onToggleMute?.();
   };
 
@@ -5063,18 +5146,23 @@ export function mountHud(
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
+    const hasPinnedRelicPopover =
+      pinnedRelicId !== null || pinnedSynergyTag !== null || pinnedDownsideLedger;
+    if (!mixerOpen && !hasPinnedRelicPopover) {
+      return;
+    }
     if (mixerOpen) {
       const clickedInsideMixer =
-        event.target instanceof Node &&
-        (mixerPopover.contains(event.target) || mixerToggleBtn.contains(event.target));
+        isTargetContainedIn(mixerPopover, event.target) ||
+        isTargetContainedIn(mixerToggleBtn, event.target);
       if (!clickedInsideMixer) {
         setMixerOpen(false, { playSound: true });
       }
     }
-    if (!pinnedRelicId && !pinnedSynergyTag && !pinnedDownsideLedger) {
+    if (!hasPinnedRelicPopover) {
       return;
     }
-    if (event.target instanceof Node && relicPanel.contains(event.target)) {
+    if (isTargetContainedIn(relicPanel, event.target)) {
       return;
     }
     pinnedRelicId = null;
@@ -5087,24 +5175,32 @@ export function mountHud(
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
-    if (event.defaultPrevented || event.repeat || event.isComposing === true || event.key === 'Process') {
+    if (event.defaultPrevented || event.isComposing === true || event.key === 'Process') {
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    const targetInMixer =
-      event.target instanceof Node && mixerPopover.contains(event.target);
-    if (mixerOpen && event.key === 'Tab') {
+    const mixerInteractive = mixerOpen && !hasOtherVisibleDialog();
+    if (mixerInteractive && event.key === 'Tab') {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
+      const hasHtmlElement = typeof HTMLElement !== 'undefined';
       const activeEl =
-        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        typeof document !== 'undefined' &&
+        hasHtmlElement &&
+        document.activeElement instanceof HTMLElement
           ? document.activeElement
-          : event.target instanceof HTMLElement
+          : hasHtmlElement && event.target instanceof HTMLElement
             ? event.target
-            : null;
+            : typeof document !== 'undefined' &&
+                document.activeElement != null &&
+                mixerFocusables.includes(document.activeElement as HTMLElement)
+              ? (document.activeElement as HTMLElement)
+              : event.target != null && mixerFocusables.includes(event.target as HTMLElement)
+                ? (event.target as HTMLElement)
+                : null;
       const curIdx = activeEl !== null ? mixerFocusables.indexOf(activeEl) : -1;
       const count = mixerFocusables.length;
       const nextIdx = event.shiftKey
@@ -5120,23 +5216,31 @@ export function mountHud(
       }
       return;
     }
-    if (
-      event.key === 'Escape' &&
-      mixerOpen &&
-      (!isEditableEventTarget(event.target) || targetInMixer)
-    ) {
-      event.preventDefault();
-      event.stopPropagation?.();
-      event.stopImmediatePropagation?.();
-      setMixerOpen(false, { playSound: true, restoreFocus: true });
+    if (event.repeat) {
       return;
     }
-    if (mixerOpen && targetInMixer && event.key.toLowerCase() === 'm') {
-      event.preventDefault();
-      event.stopPropagation?.();
-      event.stopImmediatePropagation?.();
-      handlers?.onToggleMute?.();
-      return;
+    if (mixerInteractive) {
+      const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
+      if (
+        event.key === 'Escape' &&
+        (!isEditableEventTarget(event.target) || targetInMixer)
+      ) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        setMixerOpen(false, { playSound: true, restoreFocus: true });
+        return;
+      }
+      if (
+        (targetInMixer || !isEditableEventTarget(event.target)) &&
+        event.key.toLowerCase() === 'm'
+      ) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        handlers?.onToggleMute?.();
+        return;
+      }
     }
     if (isEditableEventTarget(event.target)) {
       return;
@@ -5183,6 +5287,9 @@ export function mountHud(
     const keyLower = event.key.toLowerCase();
     if (keyLower === 'c') {
       event.preventDefault();
+      if (mixerOpen) {
+        setMixerOpen(false);
+      }
       handlers?.onOpenCodex?.();
     } else if (keyLower === 'm') {
       event.preventDefault();
@@ -5627,6 +5734,25 @@ export function mountHud(
       muteBtn.className = vm.audioMuted ? 'nc-btn nc-btn--active' : 'nc-btn';
     }
 
+    const hasExploreBlockingModal =
+      vm.shrineOffer != null ||
+      vm.sanctuaryPrompt != null ||
+      vm.pendingVault != null ||
+      vm.altarOffer != null ||
+      vm.eliteTrialOffer != null;
+
+    if (
+      mixerOpen &&
+      (hasExploreBlockingModal ||
+        vm.settlement != null ||
+        vm.phase === 'victory' ||
+        vm.phase === 'gameover' ||
+        vm.phase === 'base_camp' ||
+        hasOtherVisibleDialog())
+    ) {
+      setMixerOpen(false);
+    }
+
     // Audio Mixer Popover (memoized separately so steady frames incur 0 DOM writes)
     const nextMasterPct = volumeToPct(vm.audioMixer?.masterVolume, DEFAULT_MIXER_MASTER_VOLUME);
     const nextSfxPct = volumeToPct(vm.audioMixer?.sfxVolume, DEFAULT_MIXER_SFX_VOLUME);
@@ -5640,13 +5766,6 @@ export function mountHud(
       lastAudioMixerKey = nextAudioMixerKey;
       syncAudioMixerDom(vm.audioMuted, nextMasterPct, nextSfxPct, nextAmbiencePct);
     }
-
-    const hasExploreBlockingModal =
-      vm.shrineOffer != null ||
-      vm.sanctuaryPrompt != null ||
-      vm.pendingVault != null ||
-      vm.altarOffer != null ||
-      vm.eliteTrialOffer != null;
     let nextWhisperKey: string;
     let nextWhisperText = '';
     let nextWhisperClass = 'nc-whisper-bar';
