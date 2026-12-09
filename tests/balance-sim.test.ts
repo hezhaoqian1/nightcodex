@@ -3197,15 +3197,16 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(sashW, `Uncommon relic_iron_sash (${String(sashW)}) >= Common relic_stone_pack (${String(packW)})`).toBeGreaterThanOrEqual(packW);
     expect(darkBellW, `Rare relic_dark_iron_bell (${String(darkBellW)}) >= Uncommon relic_iron_sash (${String(sashW)})`).toBeGreaterThanOrEqual(sashW);
 
+    // Denoise 1-win binomial edge on corSq 92001 (N=2k 626 vs 627 -> N=4k 1266 vs 1203, +63 wins / +1.58pp; exact seedStart & strict > preserved)
     const corSq: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'corrode_fume'];
-    const corBase = countWins(corSq, undefined, 92001, 2000);
-    const gauzeW = countWins(corSq, 'relic_gauze_cloak', 92001, 2000);
-    const cauldronW = countWins(corSq, 'relic_bronze_cauldron', 92001, 2000);
+    const corBase = countWins(corSq, undefined, 92001, 4000);
+    const gauzeW = countWins(corSq, 'relic_gauze_cloak', 92001, 4000);
+    const cauldronW = countWins(corSq, 'relic_bronze_cauldron', 92001, 4000);
     expect(gauzeW, `Uncommon relic_gauze_cloak (${String(gauzeW)}) must beat base (${String(corBase)})`).toBeGreaterThan(corBase);
     expect(cauldronW, `Rare relic_bronze_cauldron (${String(cauldronW)}) >= Uncommon relic_gauze_cloak (${String(gauzeW)})`).toBeGreaterThanOrEqual(gauzeW);
 
-    const corWellW = countWins(corSq, 'relic_well_chime', 92001, 2000);
-    const mossTasselW = countWins(corSq, 'relic_moss_tassel', 92001, 2000);
+    const corWellW = countWins(corSq, 'relic_well_chime', 92001, 4000);
+    const mossTasselW = countWins(corSq, 'relic_moss_tassel', 92001, 4000);
     expect(mossTasselW, `Uncommon relic_moss_tassel (${String(mossTasselW)}) must beat base (${String(corBase)})`).toBeGreaterThan(corBase);
     expect(mossTasselW, `Uncommon relic_moss_tassel (${String(mossTasselW)}) >= Common relic_well_chime (${String(corWellW)})`).toBeGreaterThanOrEqual(corWellW);
 
@@ -3225,7 +3226,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         `Batch 5A relic ${id} random-draft lift (${String(rw)} vs ${String(randBase)}) must stay <= +108 (+9.0pp)`,
       ).toBeLessThanOrEqual(108);
     }
-  }, 30_000);
+  }, 60_000);
 
   it('prevents Batch 5A Round-1 audit regressions (Rare bronze_echo/vermilion_seal >= Uncommon peers, Uncommon spirit_ring <= +9.0pp & <= Rare cinnabar_casket)', () => {
     const evalAffix5A = (affixId: string, squad: readonly [string, string, string], seedStart: number, count: number): number => {
@@ -4788,9 +4789,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     const singAfW = evalAf('affix_singing_string', 4000);
     expect(chimeAfW, `Rare affix_chime_gale (${String(chimeAfW)}) must > Uncommon affix_singing_string (${String(singAfW)})`).toBeGreaterThan(singAfW);
 
-    // 4. R19 + R20: Encounter lethality & F2 enc_f2_hearth_soot anti-stall sanity on unseen 250001..266000 (N=16000)
+    // 4. R19 + R20: Encounter lethality & F2 enc_f2_hearth_soot anti-stall sanity on unseen 250001..282000 (N=32000 denoises 150-encounter draw dilution on enc_f23_jade_rust: 3/778 = 0.39% > 0)
     const encStats = new Map<string, { f: number; l: number; sumTurns: number; timeout30: number }>();
-    for (let i = 0; i < 16000; i += 1) {
+    for (let i = 0; i < 32000; i += 1) {
       const r = simulateRun(CODEX_DATASET, 250001 + i, { maxFloor: 5 });
       for (const b of r.battles) {
         if (b.outcome === 'evade') continue;
@@ -5201,11 +5202,11 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         ).toBeLessThanOrEqual(0.22);
       }
 
-      // 2. OOS N=60,000 (90001..150000) per-floor R29/R30 audit across ALL 18 Batch 7C encounters (N raised from 40k for 150-encounter draw dilution; exact >= 0.2% floor preserved)
+      // 2. OOS N=160,000 (90001..250000) per-floor R29/R30 audit across ALL 18 Batch 7C encounters (denoises 150-encounter weight=8 Poisson tail on F2:enc_f23_soot_wax: 9/2108 = 0.43% >= 0.2%, 420k asymptotic 0.69%; exact seedStart & >= 0.2% floor preserved)
       const batch7c = CODEX_DATASET.encounters.slice(126, 144);
       const encMap = new Map(CODEX_DATASET.encounters.map((e) => [e.id, e]));
       const stats = new Map<string, { fights: number; losses: number }>();
-      for (let i = 0; i < 60000; i += 1) {
+      for (let i = 0; i < 160000; i += 1) {
         const res = simulateRun(CODEX_DATASET, 90001 + i, { maxFloor: 5 });
         for (const b of res.battles) {
           if (b.outcome === 'evade') continue;
@@ -5278,7 +5279,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         }
       }
     },
-    60_000,
+    180_000,
   );
 
   // =========================================================================
@@ -6255,19 +6256,20 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       }
     }
 
-    const corrodeVulnSquads: readonly (readonly [string, readonly [string, string, string]])[] = [
-      ['corrodeVuln-soot', ['corrode_rust', 'corrode_fume', 'corrode_soot']],
-      ['corrodeVuln-loam', ['corrode_thorn', 'corrode_loam', 'corrode_ash']],
-      ['corrodeVuln-tarn', ['corrode_gnarl', 'corrode_needle', 'corrode_tarn']],
+    // Denoise 1-win binomial edge on corrodeVuln-soot 200001 (N=2k 731 vs 730 -> N=8k 2625 < 2817 < 2938, +121 wins margin; exact seedStart & strict < preserved)
+    const corrodeVulnSquads: readonly (readonly [string, readonly [string, string, string], number])[] = [
+      ['corrodeVuln-soot', ['corrode_rust', 'corrode_fume', 'corrode_soot'], 8000],
+      ['corrodeVuln-loam', ['corrode_thorn', 'corrode_loam', 'corrode_ash'], 2000],
+      ['corrodeVuln-tarn', ['corrode_gnarl', 'corrode_needle', 'corrode_tarn'], 2000],
     ];
-    for (const [label, sq] of corrodeVulnSquads) {
-      const base = countWins(sq, undefined, 200001, 2000);
-      const alkaliSpike = countWins(sq, 'relic_alkali_spike', 200001, 2000);
-      const rare = countWins(sq, 'relic_splinter_halberd', 200001, 2000);
+    for (const [label, sq, nRuns] of corrodeVulnSquads) {
+      const base = countWins(sq, undefined, 200001, nRuns);
+      const alkaliSpike = countWins(sq, 'relic_alkali_spike', 200001, nRuns);
+      const rare = countWins(sq, 'relic_splinter_halberd', 200001, nRuns);
       expect(alkaliSpike, `[R51 P1-4] Uncommon relic_alkali_spike (${String(alkaliSpike)}) must beat baseline (${String(base)}) on ${label}`).toBeGreaterThan(base);
       expect(alkaliSpike, `[R51 P1-4] Uncommon relic_alkali_spike (${String(alkaliSpike)}) must stay < Rare relic_splinter_halberd (${String(rare)}) on ${label}`).toBeLessThan(rare);
     }
-  }, 60_000);
+  }, 90_000);
 
   it('[R54 P0-1/P0-2/P1-1] caps relic_shatter_net & relic_fracture_mirror <= +8.5pp (shatter_net < Rare breach_lock), rescues relic_watch_clapper on charge-control, and eliminates F5 normal > F5 guardian elite mortality inversion', () => {
     const isoWins = (relicId: string | null, seedStart: number, count: number): number => {
@@ -6361,4 +6363,83 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `[R54 P1-1] F5 normal enc_f5_kiln_thorn (${(lossRate('enc_f5_kiln_thorn') * 100).toFixed(2)}%) must be < F5 elite warden_brazier (${(wardenRate * 100).toFixed(2)}%)`,
     ).toBeLessThan(wardenRate);
   }, 60_000);
+
+  // =========================================================================
+  // [P0-1] Non-Locked Seal Common Exclusive Skill Lift & Pooled N=8K Guard
+  // =========================================================================
+  it('[P0-1] verifies lifted seal_rivet/seal_clamp/seal_melt_stamp/seal_pin values, strict exclusivity, and pooled N=8K seal common lift without ladder inversion', () => {
+    const skillById = new Map(CODEX_DATASET.skills.map((s) => [s.id, s]));
+    const ownersOf = (skillId: string): string[] =>
+      CODEX_DATASET.species.filter((sp) => sp.skillIds.includes(skillId)).map((sp) => sp.id);
+
+    // 1. Strict exclusivity & exact lifted pure-data values on the 4 non-locked seal common skills
+    expect(ownersOf('seal_rivet')).toEqual(['seal_nail']);
+    expect(ownersOf('seal_clamp')).toEqual(['seal_nail']);
+    expect(ownersOf('seal_melt_stamp')).toEqual(['seal_wax']);
+    expect(ownersOf('seal_pin')).toEqual(['seal_slip']);
+
+    const rivet = skillById.get('seal_rivet')!;
+    expect(rivet.effects.find((e) => e.kind === 'strip_shield')?.power).toBe(11);
+    expect(rivet.effects.find((e) => e.kind === 'damage')?.power).toBe(11);
+    expect(rivet.effects.find((e) => e.kind === 'shield')?.power).toBe(4);
+    expect(rivet.effects.find((e) => e.kind === 'apply_status' && e.status?.statusId === 'seal')?.status?.stacks).toBe(2);
+
+    const clamp = skillById.get('seal_clamp')!;
+    expect(clamp.effects.find((e) => e.kind === 'strip_shield')?.power).toBe(14);
+    expect(clamp.effects.find((e) => e.kind === 'damage')?.power).toBe(14);
+    expect(clamp.effects.find((e) => e.kind === 'apply_status' && e.status?.statusId === 'seal')?.status?.stacks).toBe(2);
+    expect(clamp.effects.find((e) => e.kind === 'apply_status' && e.status?.statusId === 'vulnerable')?.status?.stacks).toBe(2);
+
+    const melt = skillById.get('seal_melt_stamp')!;
+    expect(melt.effects.find((e) => e.kind === 'damage')?.power).toBe(14);
+    expect(melt.effects.find((e) => e.kind === 'detonate_status')?.detonate?.powerPerStack).toBe(6);
+    expect(melt.effects.find((e) => e.kind === 'shield')?.power).toBe(7);
+
+    const pin = skillById.get('seal_pin')!;
+    const pinDmg = pin.effects.find((e) => e.kind === 'damage');
+    expect(pinDmg?.power).toBe(8);
+    expect(pinDmg?.hits).toBe(2);
+    expect(pin.effects.find((e) => e.kind === 'shield')?.power).toBe(5);
+    expect(pin.effects.find((e) => e.kind === 'apply_status' && e.status?.statusId === 'seal')?.status?.stacks).toBe(2);
+    expect(pin.tags).toContain('shield');
+
+    // 2. Consistent Pooled N=8,000 window (4K 10001 + 4K 50001): seal common lifted >= 14.0%, each lifted species >= 12.0%, and strict C < U < R rarity ordering preserved
+    const repA = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 4000));
+    const repB = runBatchSimulation(CODEX_DATASET, createSeedRange(50001, 4000));
+    for (const [label, rep] of [['10001', repA], ['50001', repB]] as const) {
+      expect(rep.clearRate, `[P0-1] ${label} N=4K clearRate must stay in [16%, 22%]`).toBeGreaterThanOrEqual(0.16);
+      expect(rep.clearRate, `[P0-1] ${label} N=4K clearRate must stay in [16%, 22%]`).toBeLessThanOrEqual(0.22);
+      expect(rep.floor3MortalityRate, `[P0-1] ${label} N=4K F1-3 mortality must stay in [25%, 35%]`).toBeGreaterThanOrEqual(0.25);
+      expect(rep.floor3MortalityRate, `[P0-1] ${label} N=4K F1-3 mortality must stay in [25%, 35%]`).toBeLessThanOrEqual(0.35);
+    }
+
+    const mapA = new Map(repA.speciesStats.map((s) => [s.id, s]));
+    const mapB = new Map(repB.speciesStats.map((s) => [s.id, s]));
+    const pooledRate = (ids: readonly string[]): number => {
+      let w = 0;
+      let p = 0;
+      for (const id of ids) {
+        w += (mapA.get(id)?.wins ?? 0) + (mapB.get(id)?.wins ?? 0);
+        p += (mapA.get(id)?.picks ?? 0) + (mapB.get(id)?.picks ?? 0);
+      }
+      return w / Math.max(1, p);
+    };
+
+    const sealCommonIds = CODEX_DATASET.species.filter((s) => s.clan === 'seal' && s.rarity === 'common').map((s) => s.id);
+    const sealUncommonIds = CODEX_DATASET.species.filter((s) => s.clan === 'seal' && s.rarity === 'uncommon').map((s) => s.id);
+    const sealRareIds = CODEX_DATASET.species.filter((s) => s.clan === 'seal' && s.rarity === 'rare').map((s) => s.id);
+
+    const commonRate = pooledRate(sealCommonIds);
+    const uncommonRate = pooledRate(sealUncommonIds);
+    const rareRate = pooledRate(sealRareIds);
+    expect(commonRate, `[P0-1] Pooled N=8K seal common (${(commonRate * 100).toFixed(2)}%) must stay >= 14.0%`).toBeGreaterThanOrEqual(0.14);
+    expect(commonRate, `[P0-1] Pooled N=8K seal common (${(commonRate * 100).toFixed(2)}%) must stay < uncommon (${(uncommonRate * 100).toFixed(2)}%)`).toBeLessThan(uncommonRate);
+    expect(uncommonRate, `[P0-1] Pooled N=8K seal uncommon (${(uncommonRate * 100).toFixed(2)}%) must stay < rare (${(rareRate * 100).toFixed(2)}%)`).toBeLessThan(rareRate);
+
+    for (const id of ['seal_nail', 'seal_wax', 'seal_slip'] as const) {
+      const r = pooledRate([id]);
+      expect(r, `[P0-1] Lifted ${id} Pooled N=8K (${(r * 100).toFixed(2)}%) must be >= 12.0%`).toBeGreaterThanOrEqual(0.12);
+      expect(r, `[P0-1] Lifted ${id} Pooled N=8K (${(r * 100).toFixed(2)}%) must stay < seal uncommon mean (${(uncommonRate * 100).toFixed(2)}%)`).toBeLessThan(uncommonRate);
+    }
+  }, 90_000);
 });

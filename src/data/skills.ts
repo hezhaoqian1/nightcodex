@@ -1241,10 +1241,11 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 8, hits: 2 },
+      { kind: 'shield', power: 5 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
-    tags: ['generator', 'multi_hit', 'backline', 'seal', 'wood'],
-    description: '优先越排满伤急射敌方后排（无视掩护；无后排顺延前排），2 段每段 8 点木行伤害、落刻 2 层「印记」并获 1 充能，配「散简暗落」可单合叠满 3 印减速。',
+    tags: ['generator', 'multi_hit', 'backline', 'shield', 'seal', 'wood'],
+    description: '优先越排满伤急射敌后排（无视掩护；空顺延前排），2 段每段 8 点木伤、自凝 5 盾、落刻 2 层「印记」并获 1 充能，配「散简暗落」单合叠满 3 印减速。',
   },
   {
     id: 'seal_flutter',
@@ -2204,14 +2205,14 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'strip_shield', power: 9 },
-      { kind: 'damage', power: 9 },
-      { kind: 'shield', power: 2 },
+      { kind: 'strip_shield', power: 11 },
+      { kind: 'damage', power: 11 },
+      { kind: 'shield', power: 4 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'shield_break', 'shield', 'seal', 'metal'],
     description:
-      '无耗、+1 充能：优先凿击敌前排（空顺延后排），先剥 9 盾再打 9 点金伤、自凝 2 盾并落 2 层「印记」；破盾触「折锋破壁」。',
+      '无耗、+1 充能：优先凿击敌前排（空顺延后排），先剥 11 盾再打 11 点金伤、自凝 4 盾并落 2 层「印记」；破盾触「折锋破壁」。',
   },
   {
     id: 'seal_clamp',
@@ -2222,14 +2223,14 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'enemy_single',
     cost: { type: 'charge', value: 1 },
     effects: [
-      { kind: 'strip_shield', power: 12 },
-      { kind: 'damage', power: 11 },
+      { kind: 'strip_shield', power: 14 },
+      { kind: 'damage', power: 14 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'shield_break', 'vulnerable', 'seal', 'metal'],
     description:
-      '耗 1 充能：重铆锁击单体，先剥 12 盾再打 11 点金伤，落 2 层「印记」并挂 2 层「易伤」（次轮留 1 层）；破盾触「折锋破壁」。',
+      '耗 1 充能：重铆锁击单体，先剥 14 盾再打 14 点金伤，落 2 层「印记」并挂 2 层「易伤」（次轮留 1 层）；破盾触「折锋破壁」。',
   },
   {
     id: 'seal_eave_tile',
@@ -2741,22 +2742,22 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'cooldown', value: 2 },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 12 },
+      { kind: 'damage', power: 14 },
       {
         kind: 'detonate_status',
         detonate: {
           statusId: 'seal',
           from: 'target',
           consumeAll: false,
-          powerPerStack: 5,
+          powerPerStack: 6,
           bonusEffect: 'damage',
         },
       },
-      { kind: 'shield', power: 4 },
+      { kind: 'shield', power: 7 },
     ],
     tags: ['payoff', 'detonate', 'shield', 'seal', 'fire'],
     description:
-      '冷却 2、+1 充能：炙印重压敌前排（空顺延后排）12 火伤，按「印记」每层追 5 伤（仅耗 1 层留印；0 印无追）并自凝 4 盾。',
+      '冷却 2、+1 充能：炙印重压敌前排（空顺延后排）14 火伤，按「印记」每层追 6 伤（仅耗 1 层留印；0 印无追）并自凝 7 盾。',
   },
   {
     id: 'seal_peach_ward',
