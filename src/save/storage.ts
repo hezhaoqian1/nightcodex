@@ -6707,6 +6707,10 @@ function isValidRunStateShape(
   let corrodeTideSurgeCount = 0;
   let battleRewardEventCount = 0;
   let bossDefeatedCount = 0;
+  let pactAttemptedCount = 0;
+  let pactResolvedCount = 0;
+  let lastPactAttemptedEv: Record<string, unknown> | undefined;
+  let lastPactAttemptedIdx = -1;
   let turnHazardDamage = 0;
   const runFloor = value['floor'] as number;
   const floorBossSpecs = getRegisteredBossSpecsForFloor(runFloor);
@@ -7063,31 +7067,43 @@ function isValidRunStateShape(
       }
     }
   }
+  const isKnownPactSpecies = (sid: unknown): sid is string =>
+    typeof sid === 'string' &&
+    (effectiveSpeciesById.has(sid) ||
+      (allowFallbackEncounters && FALLBACK_ENCOUNTER_SPECIES_IDS.has(sid)));
   for (let evIdx = 0; evIdx < rawLastEvents.length; evIdx += 1) {
     const ev = rawLastEvents[evIdx]!;
     const evType = ev['type'];
     if (evType === 'pact_attempted') {
+      pactAttemptedCount += 1;
+      const evSpeciesId = ev['speciesId'];
       if (
+        pactAttemptedCount > 1 ||
         (stats['pactsAttempted'] as number) < 1 ||
-        (phase === 'battle' && isPlainRecord(battle) && (battle['pactAttempts'] as number) < 1)
+        (phase === 'battle' && isPlainRecord(battle) && (battle['pactAttempts'] as number) < 1) ||
+        !isKnownPactSpecies(evSpeciesId)
       ) {
         return false;
       }
+      lastPactAttemptedEv = ev;
+      lastPactAttemptedIdx = evIdx;
     }
     if (evType === 'pact_resolved') {
+      pactResolvedCount += 1;
       const evSpeciesId = ev['speciesId'];
-      const hasPrecedingAttempt = rawLastEvents
-        .slice(0, evIdx)
-        .some(
-          (attEv) =>
-            attEv['type'] === 'pact_attempted' &&
-            attEv['speciesId'] === evSpeciesId &&
-            attEv['chanceBp'] === ev['chanceBp'],
-        );
+      const matchedAttemptEv =
+        lastPactAttemptedEv !== undefined &&
+        lastPactAttemptedIdx === evIdx - 1 &&
+        lastPactAttemptedEv['speciesId'] === evSpeciesId &&
+        lastPactAttemptedEv['chanceBp'] === ev['chanceBp']
+          ? lastPactAttemptedEv
+          : undefined;
       if (
+        pactResolvedCount > 1 ||
         (stats['pactsAttempted'] as number) < 1 ||
         (phase === 'battle' && isPlainRecord(battle) && (battle['pactAttempts'] as number) < 1) ||
-        !hasPrecedingAttempt
+        !isKnownPactSpecies(evSpeciesId) ||
+        matchedAttemptEv === undefined
       ) {
         return false;
       }
@@ -7099,7 +7115,6 @@ function isValidRunStateShape(
         if (
           ev['enraged'] === true ||
           (stats['pactsSucceeded'] as number) < 1 ||
-          typeof evSpeciesId !== 'string' ||
           !Object.prototype.hasOwnProperty.call(codexEntriesForPact, evSpeciesId) ||
           (codexEntriesForPact[evSpeciesId]?.pactedCount ?? 0) < 1
         ) {
@@ -7112,6 +7127,45 @@ function isValidRunStateShape(
           (battle['enemyEnrageStacks'] as number) < 1)
       ) {
         return false;
+      }
+      if (phase === 'battle') {
+        const evTargetUid = matchedAttemptEv['targetUid'];
+        const matchedPactEnemy =
+          typeof evTargetUid === 'string' && validatedBattleEnemies !== undefined
+            ? validatedBattleEnemies.find(
+                (enemy) => enemy.uid === evTargetUid && enemy.speciesId === evSpeciesId,
+              )
+            : undefined;
+        if (matchedPactEnemy === undefined) {
+          return false;
+        }
+        if (
+          ev['succeeded'] === true &&
+          (matchedPactEnemy.hp !== 0 ||
+            matchedPactEnemy.shield !== 0 ||
+            !isPlainRecord(battle) ||
+            (battle['enemyEnrageStacks'] as number) >= (battle['pactAttempts'] as number))
+        ) {
+          return false;
+        }
+      } else {
+        const hasPostPactPhaseExit = rawLastEvents
+          .slice(evIdx + 1)
+          .some(
+            (laterEv) =>
+              laterEv['type'] === 'phase_changed' &&
+              laterEv['from'] === 'battle' &&
+              laterEv['to'] === phase,
+          );
+        if (!hasPostPactPhaseExit) {
+          return false;
+        }
+        if (
+          (phase === 'explore' || phase === 'victory') &&
+          (stats['battlesWon'] as number) < 1
+        ) {
+          return false;
+        }
       }
     }
     if (evType === 'boss_defeated') {
@@ -8079,6 +8133,9 @@ function isValidRunStateShape(
         return false;
       }
     }
+  }
+  if (pactAttemptedCount !== pactResolvedCount) {
+    return false;
   }
 
   const difficultyId = value['difficultyId'];
@@ -9822,9 +9879,10 @@ export function hasCodexChanged(prev: CodexSnapshot, next: CodexSnapshot): boole
     return true;
   }
   for (const key of nextKeys) {
-    const p = Object.prototype.hasOwnProperty.call(prevEntriesRaw, key)
-      ? prevEntriesRaw[key]
-      : undefined;
+    if (!Object.prototype.hasOwnProperty.call(prevEntriesRaw, key)) {
+      return true;
+    }
+    const p = prevEntriesRaw[key];
     const n = nextEntriesRaw[key];
     if (p === n) {
       continue;

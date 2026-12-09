@@ -170,7 +170,12 @@ function enterF5Boss(
     const entered = step(
       {
         ...state,
-        dungeon: { ...state.dungeon, playerPos: { x: px, y: py }, encounters, shrines },
+        dungeon: updateFloorVisibility({
+          ...state.dungeon,
+          playerPos: { x: px, y: py },
+          encounters,
+          shrines,
+        }),
       },
       { type: 'move', dir: d.dir },
       CONTENT_PACK,
@@ -1042,5 +1047,464 @@ describe('[R75-5][P1] guards null/empty party and malformed inputs in handleBatt
     });
     expect(resNullContent.party).toBe(battleRun.party);
     expect(resNullContent.enemies).toBe(battleRun.battle!.enemies);
+  });
+});
+
+// =============================================================================
+// R2 Audit (a05fe436) Closures: [P1-1], [P1-2], [P2-1]
+// =============================================================================
+
+describe('[R75-R2][P1-1] strict pact_attempted / pact_resolved cardinality, species, phase exit & battle target binding', () => {
+  it('rejects orphan pact_attempted, duplicate pairs per tick, and unknown speciesId', () => {
+    const battleStart = enterFirstNormalBattle(75901);
+    const enemy = battleStart.battle!.enemies[0]!;
+    const genuineFailed = runPactStepWithOutcome(battleStart, 0, false);
+    expect(genuineFailed.phase).toBe('battle');
+
+    // Verify genuine baseline passes before mutating
+    const baseStore = new MemoryStorage();
+    writeHashValidSave(baseStore, genuineFailed);
+    expect(loadRunSave(baseStore).status).toBe('ok');
+
+    // 1. Orphan pact_attempted without pact_resolved (even with stats.pactsAttempted>=1 & battle.pactAttempts>=1)
+    const orphanAttempt: RunState = {
+      ...genuineFailed,
+      lastEvents: genuineFailed.lastEvents.filter((ev) => ev.type !== 'pact_resolved'),
+    };
+    const s1 = new MemoryStorage();
+    writeHashValidSave(s1, orphanAttempt);
+    expect(loadRunSave(s1).status).toBe('corrupted');
+
+    // 2. Duplicate pact_attempted / pact_resolved pairs in a single tick
+    const attEv = genuineFailed.lastEvents.find((ev) => ev.type === 'pact_attempted')!;
+    const resEv = genuineFailed.lastEvents.find((ev) => ev.type === 'pact_resolved')!;
+    const duplicatePairs: RunState = {
+      ...genuineFailed,
+      stats: { ...genuineFailed.stats, pactsAttempted: 2 },
+      battle: { ...genuineFailed.battle!, pactAttempts: 2, enemyEnrageStacks: 2 },
+      lastEvents: [attEv, resEv, attEv, resEv],
+    };
+    const s2 = new MemoryStorage();
+    writeHashValidSave(s2, duplicatePairs);
+    expect(loadRunSave(s2).status).toBe('corrupted');
+
+    // 3. Unknown / bogus speciesId ('fake_dragon_xyz') even with matching stats & codex entry
+    const exploreRun = createRun(75902, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const bogusEntries = {
+      ...exploreRun.codex.entries,
+      fake_dragon_xyz: {
+        speciesId: 'fake_dragon_xyz',
+        seenCount: 1,
+        pactedCount: 1,
+        discoveredAffixes: [],
+      },
+    };
+    const bogusPactedCount = Object.values(bogusEntries).filter((e) => e.pactedCount > 0).length;
+    const bogusSpeciesSave: RunState = {
+      ...exploreRun,
+      stats: { ...exploreRun.stats, battlesWon: 1, pactsAttempted: 1, pactsSucceeded: 1 },
+      codex: {
+        ...exploreRun.codex,
+        entries: bogusEntries,
+        pactedSpeciesCount: bogusPactedCount,
+        globalBonusBp: Math.min(
+          1000,
+          Math.floor((bogusPactedCount * 1000) / exploreRun.codex.totalSpeciesCount),
+        ),
+      },
+      lastEvents: [
+        {
+          type: 'pact_attempted',
+          speciesId: 'fake_dragon_xyz',
+          targetUid: enemy.uid,
+          chanceBp: 5000,
+        },
+        {
+          type: 'pact_resolved',
+          speciesId: 'fake_dragon_xyz',
+          succeeded: true,
+          chanceBp: 5000,
+          enraged: false,
+        },
+        { type: 'phase_changed', from: 'battle', to: 'explore' },
+      ],
+    };
+    const s3 = new MemoryStorage();
+    writeHashValidSave(s3, bogusSpeciesSave);
+    expect(loadRunSave(s3).status).toBe('corrupted');
+  });
+
+  it('rejects non-battle pact_resolved without subsequent phase_changed(battle->phase) or explore/victory with battlesWon===0', () => {
+    const smallBattle = enterFirstNormalBattle(75903, ['echo_eave']);
+    const singleEnemyBattle: RunState = {
+      ...smallBattle,
+      battle: {
+        ...smallBattle.battle!,
+        enemies: smallBattle.battle!.enemies.map((e, idx) =>
+          idx === 0 ? e : { ...e, hp: 0, shield: 0 },
+        ),
+      },
+    };
+    const genuineExplorePact = runPactStepWithOutcome(singleEnemyBattle, 0, true);
+    expect(genuineExplorePact.phase).toBe('explore');
+    const okStore = new MemoryStorage();
+    writeHashValidSave(okStore, genuineExplorePact);
+    expect(loadRunSave(okStore).status).toBe('ok');
+
+    // 4a. Non-battle (explore) pact_resolved missing subsequent phase_changed(battle -> explore)
+    const missingPhaseExit: RunState = {
+      ...genuineExplorePact,
+      lastEvents: genuineExplorePact.lastEvents.filter((ev) => ev.type !== 'phase_changed'),
+    };
+    const s4a = new MemoryStorage();
+    writeHashValidSave(s4a, missingPhaseExit);
+    expect(loadRunSave(s4a).status).toBe('corrupted');
+
+    // 4b. Non-battle (explore) pact_resolved WITH phase_changed(battle -> explore) BEFORE pact_resolved
+    const phaseEv = genuineExplorePact.lastEvents.find((ev) => ev.type === 'phase_changed')!;
+    const reorderedPhaseExit: RunState = {
+      ...genuineExplorePact,
+      lastEvents: [
+        phaseEv,
+        ...genuineExplorePact.lastEvents.filter((ev) => ev.type !== 'phase_changed'),
+      ],
+    };
+    const s4b = new MemoryStorage();
+    writeHashValidSave(s4b, reorderedPhaseExit);
+    expect(loadRunSave(s4b).status).toBe('corrupted');
+
+    // 4c. Non-battle (explore) pact_resolved with phase_changed(battle -> explore) BUT stats.battlesWon === 0
+    const zeroBattlesWon: RunState = {
+      ...genuineExplorePact,
+      stats: { ...genuineExplorePact.stats, battlesWon: 0 },
+    };
+    const s4c = new MemoryStorage();
+    writeHashValidSave(s4c, zeroBattlesWon);
+    expect(loadRunSave(s4c).status).toBe('corrupted');
+  });
+
+  it('rejects battle-phase pact_resolved with mismatched targetUid/speciesId, living or shielded pacted target, or enemyEnrageStacks>=pactAttempts', () => {
+    const battleStart = enterFirstNormalBattle(75904);
+    expect(battleStart.battle!.enemies.length).toBeGreaterThanOrEqual(2);
+    const ongoingSuccess = runPactStepWithOutcome(battleStart, 0, true, 1);
+    expect(ongoingSuccess.phase).toBe('battle');
+    const pactedEnemy = ongoingSuccess.battle!.enemies[0]!;
+    const survivingEnemy = ongoingSuccess.battle!.enemies[1]!;
+    expect(pactedEnemy.hp).toBe(0);
+    expect(pactedEnemy.shield).toBe(0);
+    expect(survivingEnemy.hp).toBeGreaterThan(0);
+
+    // Baseline genuine ongoing pact passes
+    const okStore = new MemoryStorage();
+    writeHashValidSave(okStore, ongoingSuccess);
+    expect(loadRunSave(okStore).status).toBe('ok');
+
+    // 5a. pact_attempted.targetUid does not exist in battle.enemies
+    const bogusTargetUid: RunState = {
+      ...ongoingSuccess,
+      lastEvents: ongoingSuccess.lastEvents.map((ev) =>
+        ev.type === 'pact_attempted' ? { ...ev, targetUid: 'enemy_ghost_uid' } : ev,
+      ),
+    };
+    const s5a = new MemoryStorage();
+    writeHashValidSave(s5a, bogusTargetUid);
+    expect(loadRunSave(s5a).status).toBe('corrupted');
+
+    // 5b. pact_attempted.targetUid points to a different enemy whose speciesId mismatches (or is alive)
+    const wrongEnemyUid: RunState = {
+      ...ongoingSuccess,
+      lastEvents: ongoingSuccess.lastEvents.map((ev) =>
+        ev.type === 'pact_attempted' ? { ...ev, targetUid: survivingEnemy.uid } : ev,
+      ),
+    };
+    const s5b = new MemoryStorage();
+    writeHashValidSave(s5b, wrongEnemyUid);
+    expect(loadRunSave(s5b).status).toBe('corrupted');
+
+    // 6a. Battle-phase succeeded pact where matched target still has hp > 0
+    const stillAliveTarget: RunState = {
+      ...ongoingSuccess,
+      battle: {
+        ...ongoingSuccess.battle!,
+        enemies: ongoingSuccess.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 5 } : e,
+        ),
+      },
+    };
+    const s6a = new MemoryStorage();
+    writeHashValidSave(s6a, stillAliveTarget);
+    expect(loadRunSave(s6a).status).toBe('corrupted');
+
+    // 6b. Battle-phase succeeded pact where matched target has hp===0 but shield > 0
+    const stillShieldedTarget: RunState = {
+      ...ongoingSuccess,
+      battle: {
+        ...ongoingSuccess.battle!,
+        enemies: ongoingSuccess.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 0, shield: 3 } : e,
+        ),
+      },
+    };
+    const s6b = new MemoryStorage();
+    writeHashValidSave(s6b, stillShieldedTarget);
+    expect(loadRunSave(s6b).status).toBe('corrupted');
+
+    // 6c. Battle-phase succeeded pact where battle.enemyEnrageStacks >= battle.pactAttempts
+    const enrageEqualsAttempts: RunState = {
+      ...ongoingSuccess,
+      battle: {
+        ...ongoingSuccess.battle!,
+        enemyEnrageStacks: ongoingSuccess.battle!.pactAttempts,
+      },
+    };
+    const s6c = new MemoryStorage();
+    writeHashValidSave(s6c, enrageEqualsAttempts);
+    expect(loadRunSave(s6c).status).toBe('corrupted');
+  });
+
+  it('accepts genuine fail-pact->DoT-kill (explore), fail-pact->gameover (battlesWon===0), and F5 boss pact saves', () => {
+    // Positive 1: Failed pact -> same-turn corrode DoT kills sole living enemy -> phase: 'explore', succeeded: false, battlesWon >= 1
+    const dotBase = enterFirstNormalBattle(75905, ['echo_eave']);
+    const dotPrepared: RunState = {
+      ...dotBase,
+      floorHostility: 0,
+      party: {
+        ...dotBase.party,
+        members: dotBase.party.members.map((m) => ({ ...m, hp: 300, maxHp: 300 })),
+      },
+      battle: {
+        ...dotBase.battle!,
+        enemies: dotBase.battle!.enemies.map((e, idx) =>
+          idx === 0
+            ? {
+                ...e,
+                hp: 1,
+                shield: 0,
+                weakness: 5,
+                hostility: 0,
+                statuses: [{ id: 'corrode', stacks: 3, duration: 2 }],
+              }
+            : { ...e, hp: 0, shield: 0 },
+        ),
+      },
+    };
+    const failThenDotKill = runPactStepWithOutcome(dotPrepared, 0, false);
+    expect(failThenDotKill.phase).toBe('explore');
+    expect(failThenDotKill.stats.battlesWon).toBeGreaterThanOrEqual(1);
+    expect(
+      failThenDotKill.lastEvents.some(
+        (ev) => ev.type === 'pact_resolved' && ev.succeeded === false && ev.enraged === true,
+      ),
+    ).toBe(true);
+    const dotStore = new MemoryStorage();
+    writeHashValidSave(dotStore, failThenDotKill);
+    expect(loadRunSave(dotStore).status).toBe('ok');
+
+    // Positive 2: Failed pact -> enemy counterattack kills sole player creature -> phase: 'gameover', battlesWon === 0
+    // Valid terminal-phase saves pass isValidRunStateShape and return { status: 'empty', reason: 'terminal_phase' } (NOT 'corrupted')
+    const lethalBase = enterFirstNormalBattle(75906, ['echo_eave']);
+    const lethalPrepared: RunState = {
+      ...lethalBase,
+      floorHostility: 0,
+      party: {
+        ...lethalBase.party,
+        members: lethalBase.party.members.map((m) => ({ ...m, hp: 1, shield: 0 })),
+      },
+      battle: {
+        ...lethalBase.battle!,
+        enemies: lethalBase.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, atk: 500, hp: 20, shield: 0, weakness: 5, hostility: 0 } : e,
+        ),
+      },
+    };
+    const failThenGameover = runPactStepWithOutcome(lethalPrepared, 0, false);
+    expect(failThenGameover.phase).toBe('gameover');
+    expect(failThenGameover.stats.battlesWon).toBe(0);
+    const goStore = new MemoryStorage();
+    writeHashValidSave(goStore, failThenGameover);
+    expect(loadRunSave(goStore)).toEqual({ status: 'empty', reason: 'terminal_phase' });
+
+    // And stripping phase_changed(battle -> gameover) from failThenGameover MUST become 'corrupted'
+    const forgedGameoverNoExit: RunState = {
+      ...failThenGameover,
+      lastEvents: failThenGameover.lastEvents.filter((ev) => ev.type !== 'phase_changed'),
+    };
+    const goForgedStore = new MemoryStorage();
+    writeHashValidSave(goForgedStore, forgedGameoverNoExit);
+    expect(loadRunSave(goForgedStore).status).toBe('corrupted');
+
+    // Positive 3: Genuine F5 boss pact in Phase 3 -> explore with boss_defeated + phase_changed
+    const f5Start = enterF5Boss(75907, 'corrode_fume', ['echo_well', 'seal_stele', 'corrode_rust']);
+    const f5Boosted: RunState = {
+      ...f5Start,
+      party: {
+        ...f5Start.party,
+        members: f5Start.party.members.map((m, i) =>
+          i === 0 ? { ...m, atk: 500, maxHp: 500, hp: 500 } : { ...m, maxHp: 500, hp: 500 },
+        ),
+      },
+    };
+    const f5P3 = step(f5Boosted, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    expect(f5P3.phase).toBe('battle');
+    expect(f5P3.battle?.bossState?.phase).toBe(3);
+    const f5PactReady: RunState = {
+      ...f5P3,
+      floorHostility: 0,
+      battle: {
+        ...f5P3.battle!,
+        enemies: f5P3.battle!.enemies.map((e, idx) =>
+          idx === 0
+            ? { ...e, hp: 5, shield: 0, weakness: 5, hostility: 0 }
+            : { ...e, hp: 0, shield: 0 },
+        ),
+      },
+    };
+    const f5BossPacted = runPactStepWithOutcome(f5PactReady, 0, true, 1);
+    expect(f5BossPacted.phase).toBe('explore');
+    expect(
+      f5BossPacted.lastEvents.some((ev) => ev.type === 'boss_defeated' && ev.outcome === 'pacted'),
+    ).toBe(true);
+    const f5Store = new MemoryStorage();
+    writeHashValidSave(f5Store, f5BossPacted);
+    expect(loadRunSave(f5Store).status).toBe('ok');
+  });
+});
+
+describe('[R75-R2][P1-2] guards JSON-null and sparse RelicDef / AffixDef subfields across all 4 relics.ts exports', () => {
+  it('never throws TypeError on downside:null, dungeonMod:null, sparse/null effects, null op, or null statusId in RelicDef & AffixDef', () => {
+    const battleRun = enterFirstNormalBattle(75908);
+    const sparseRelicEffects = new Array<unknown>(3);
+    sparseRelicEffects[1] = { hook: 'on_hit', op: null };
+    sparseRelicEffects[2] = {
+      hook: 'on_hit',
+      triggerStatusId: null,
+      op: { op: 'apply_status', statusId: null, stacks: 1, duration: 1, target: 'enemy' },
+    };
+
+    const sparseAffixEffects = new Array<unknown>(3);
+    sparseAffixEffects[1] = { hook: 'on_hit', op: null };
+    sparseAffixEffects[2] = { hook: 'on_battle_start', op: null };
+
+    const hostilePack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [
+        {
+          id: 'relic_null_subfields',
+          name: 'Null Relic',
+          description: 'Malformed JSON null fields',
+          category: 'combat',
+          rarity: 'common',
+          synergyTags: [],
+          upsideSummary: 'none',
+          downsideSummary: 'none',
+          dungeonMod: null as unknown as undefined,
+          downside: null as unknown as undefined,
+          effects: [
+            null,
+            { hook: 'on_battle_start', op: null },
+            { hook: 'on_hit', op: { op: 'apply_status', statusId: null, stacks: 2, duration: 2, target: 'enemy' } },
+          ] as unknown as ContentPack['relics'][number]['effects'],
+        },
+        {
+          id: 'relic_sparse_effects',
+          name: 'Sparse Relic',
+          description: 'Sparse effects',
+          category: 'combat',
+          rarity: 'common',
+          synergyTags: [],
+          upsideSummary: 'none',
+          downsideSummary: 'none',
+          downside: { hook: 'on_hit', op: null } as unknown as undefined,
+          effects: sparseRelicEffects as unknown as ContentPack['relics'][number]['effects'],
+        },
+      ],
+      affixes: [
+        {
+          id: 'affix_null_effects',
+          name: 'Null Effects Affix',
+          description: 'Malformed affix with null effects',
+          rarity: 'common',
+          statMod: null as unknown as undefined,
+          effects: null as unknown as undefined,
+        },
+        {
+          id: 'affix_sparse_null_ops',
+          name: 'Sparse Null Ops Affix',
+          description: 'Malformed affix with sparse effects',
+          rarity: 'common',
+          statMod: { pactBonusBp: 100 },
+          effects: sparseAffixEffects as unknown as ContentPack['affixes'][number]['effects'],
+        },
+      ],
+    };
+
+    const hostileRelics: readonly RelicInstance[] = [
+      { id: 'relic_null_subfields', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id: 'relic_sparse_effects', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+    ];
+    const affixMember: CreatureInstance = {
+      ...battleRun.party.members[0]!,
+      affixes: ['affix_null_effects', 'affix_sparse_null_ops'],
+    };
+    const affixParty: PartyState = {
+      ...battleRun.party,
+      members: [affixMember, ...battleRun.party.members.slice(1)],
+    };
+
+    // 1. computeRelicCombatProfile
+    expect(() =>
+      computeRelicCombatProfile(hostileRelics, affixParty, hostilePack),
+    ).not.toThrow();
+
+    // 2. resolveAttackerRelicModifiers
+    expect(() =>
+      resolveAttackerRelicModifiers(hostileRelics, affixMember, 'fire', hostilePack),
+    ).not.toThrow();
+
+    // 3. applyRelicPickupMaxHpMod
+    expect(() =>
+      applyRelicPickupMaxHpMod(affixParty, 'relic_null_subfields', hostilePack),
+    ).not.toThrow();
+    expect(() =>
+      applyRelicPickupMaxHpMod(affixParty, 'relic_sparse_effects', hostilePack),
+    ).not.toThrow();
+
+    // 4. applyBattleStartRelicAndAffixHooks
+    expect(() =>
+      applyBattleStartRelicAndAffixHooks({
+        party: affixParty,
+        enemies: battleRun.battle!.enemies,
+        relics: hostileRelics,
+        events: [],
+        content: hostilePack,
+      }),
+    ).not.toThrow();
+  });
+});
+
+describe('[R75-R2][P2-1] hasCodexChanged detects undefined-value key mismatches', () => {
+  it('returns true when prev and next have distinct own keys mapped to undefined, and false when own keys match', () => {
+    const baseRun = createRun(75909, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const prevA = {
+      ...baseRun.codex,
+      entries: { a: undefined },
+    } as unknown as CodexSnapshot;
+    const nextB = {
+      ...baseRun.codex,
+      entries: { b: undefined },
+    } as unknown as CodexSnapshot;
+    const nextA = {
+      ...baseRun.codex,
+      entries: { a: undefined },
+    } as unknown as CodexSnapshot;
+
+    expect(hasCodexChanged(prevA, nextB)).toBe(true);
+    expect(hasCodexChanged(prevA, nextA)).toBe(false);
   });
 });
