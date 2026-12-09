@@ -1039,7 +1039,9 @@ function attachBattleRewardForVictory(
     if (eliteTrialRewardKind !== 'rare_relic' || state.eliteTrialMode !== true) {
       return state;
     }
-    const trial = state.dungeon.eliteTrials?.find((t) => t != null && t.id === encounterId);
+    const trial = Array.isArray(state.dungeon.eliteTrials)
+      ? state.dungeon.eliteTrials.find((t) => t != null && t.id === encounterId)
+      : undefined;
     if (trial === undefined || !trial.resolved || trial.rewardKind !== 'rare_relic') {
       return state;
     }
@@ -1335,7 +1337,12 @@ function advanceFloorThemeStep(
   readonly dungeon: DungeonFloor;
   readonly events: readonly SimEvent[];
 } {
-  if (state.floorThemeMode !== true || state.floorTheme === undefined) {
+  if (
+    state.floorThemeMode !== true ||
+    state.floorTheme == null ||
+    typeof state.floorTheme !== 'object' ||
+    Array.isArray(state.floorTheme)
+  ) {
     return { state, dungeon: nextFloor, events: [] };
   }
 
@@ -1343,7 +1350,10 @@ function advanceFloorThemeStep(
   const nextTurn = safeFiniteInt(currentTheme.turn, 0, MAX_SAFE_STAT) + 1;
 
   if (currentTheme.ruleId === 'patrol_lantern') {
-    const nextLanterns = advancePatrolLanterns(currentTheme.patrolLanterns ?? [], 1);
+    const nextLanterns = advancePatrolLanterns(
+      Array.isArray(currentTheme.patrolLanterns) ? currentTheme.patrolLanterns : [],
+      1,
+    );
     const litFloor = applyPatrolLanternVisibility(nextFloor, nextLanterns);
     return {
       state: {
@@ -1363,7 +1373,14 @@ function advanceFloorThemeStep(
     const expectedTiles = nextFloor.width * nextFloor.height;
     const prevTide = currentTheme.corrodeTide;
     const nextTide =
-      prevTide !== undefined && prevTide.period > 1 && prevTide.floodedMask.length === expectedTiles
+      prevTide != null &&
+      typeof prevTide === 'object' &&
+      !Array.isArray(prevTide) &&
+      typeof prevTide.period === 'number' &&
+      Number.isFinite(prevTide.period) &&
+      prevTide.period > 1 &&
+      Array.isArray(prevTide.floodedMask) &&
+      prevTide.floodedMask.length === expectedTiles
         ? advanceCorrodeTide(prevTide, nextTurn)
         : evaluateCorrodeTide(nextFloor, nextTurn);
     const nextFloorTheme: FloorThemeRuntimeState = {
@@ -2127,10 +2144,15 @@ function handleChooseVault(
     return withIgnored(state, nextTick, input, 'no_pending_vault');
   }
   const vaultId = state.pendingVaultId;
-  const vault = state.dungeon.vaults?.find((v) => v != null && v.id === vaultId);
+  const vault = Array.isArray(state.dungeon.vaults)
+    ? state.dungeon.vaults.find((v) => v != null && v.id === vaultId)
+    : undefined;
   if (
     vault === undefined ||
     vault.opened ||
+    vault.pos == null ||
+    !Number.isInteger(vault.pos.x) ||
+    !Number.isInteger(vault.pos.y) ||
     vault.pos.x !== state.dungeon.playerPos.x ||
     vault.pos.y !== state.dungeon.playerPos.y
   ) {
@@ -2365,10 +2387,15 @@ function handleChooseAltar(
     return withIgnored(state, nextTick, input, 'no_pending_altar');
   }
   const altarId = state.pendingAltarId;
-  const altar = state.dungeon.altars?.find((a) => a != null && a.id === altarId);
+  const altar = Array.isArray(state.dungeon.altars)
+    ? state.dungeon.altars.find((a) => a != null && a.id === altarId)
+    : undefined;
   if (
     altar === undefined ||
     altar.used ||
+    altar.pos == null ||
+    !Number.isInteger(altar.pos.x) ||
+    !Number.isInteger(altar.pos.y) ||
     altar.pos.x !== state.dungeon.playerPos.x ||
     altar.pos.y !== state.dungeon.playerPos.y
   ) {
@@ -2476,7 +2503,10 @@ function handleChooseAltar(
         : { ...member, charge: member.maxCharge };
     });
     let nextParty: PartyState = { ...state.party, members: chargedMembers };
-    const candidates = collectVaultRelicCandidates(state.relics, 'plunder', content);
+    const safeRelics = Array.isArray(state.relics)
+      ? state.relics.filter((r): r is RelicInstance => r != null)
+      : [];
+    const candidates = collectVaultRelicCandidates(safeRelics, 'plunder', content);
     if (candidates.length > 0) {
       const drawHash = hashEncounterSelectionUint32(
         state.seed,
@@ -2487,7 +2517,7 @@ function handleChooseAltar(
       const chosenId = candidates[drawHash % candidates.length];
       if (chosenId !== undefined) {
         const nextRelics: readonly RelicInstance[] = [
-          ...state.relics,
+          ...safeRelics,
           {
             id: chosenId,
             active: true,
@@ -2543,6 +2573,9 @@ function handleChooseAltar(
       tick: nextTick,
       dungeon: usedDungeon,
       party: { ...state.party, members: fallbackMembers },
+      ...(!Array.isArray(state.relics) || safeRelics.length !== state.relics.length
+        ? { relics: safeRelics }
+        : {}),
       stats: nextStats,
       lastEvents: [
         {
@@ -2651,6 +2684,7 @@ function handleChooseAltar(
 
   const markNodeExplored = (pos: Point): void => {
     if (
+      pos == null ||
       !Number.isInteger(pos.x) ||
       !Number.isInteger(pos.y) ||
       pos.x < 0 ||
@@ -2679,44 +2713,73 @@ function handleChooseAltar(
   };
 
   markNodeExplored(litFloor.stairsPos);
-  for (const shrine of litFloor.shrines ?? []) {
-    if (shrine != null && shrine.pos != null) {
-      markNodeExplored(shrine.pos);
+  if (Array.isArray(litFloor.shrines)) {
+    for (const shrine of litFloor.shrines) {
+      if (
+        shrine != null &&
+        shrine.pos != null &&
+        Number.isInteger(shrine.pos.x) &&
+        Number.isInteger(shrine.pos.y)
+      ) {
+        markNodeExplored(shrine.pos);
+      }
     }
   }
-  if (state.sanctuaryMode === true) {
-    for (const sanctuary of litFloor.sanctuaries ?? []) {
-      if (sanctuary != null && sanctuary.pos != null) {
+  if (state.sanctuaryMode === true && Array.isArray(litFloor.sanctuaries)) {
+    for (const sanctuary of litFloor.sanctuaries) {
+      if (
+        sanctuary != null &&
+        sanctuary.pos != null &&
+        Number.isInteger(sanctuary.pos.x) &&
+        Number.isInteger(sanctuary.pos.y)
+      ) {
         markNodeExplored(sanctuary.pos);
       }
     }
   }
-  if (state.vaultMode === true) {
-    for (const vault of litFloor.vaults ?? []) {
-      if (vault != null && vault.pos != null) {
+  if (state.vaultMode === true && Array.isArray(litFloor.vaults)) {
+    for (const vault of litFloor.vaults) {
+      if (
+        vault != null &&
+        vault.pos != null &&
+        Number.isInteger(vault.pos.x) &&
+        Number.isInteger(vault.pos.y)
+      ) {
         markNodeExplored(vault.pos);
       }
     }
   }
-  for (const altarNode of litFloor.altars ?? []) {
-    if (altarNode != null && altarNode.pos != null) {
-      markNodeExplored(altarNode.pos);
+  if (Array.isArray(litFloor.altars)) {
+    for (const altarNode of litFloor.altars) {
+      if (
+        altarNode != null &&
+        altarNode.pos != null &&
+        Number.isInteger(altarNode.pos.x) &&
+        Number.isInteger(altarNode.pos.y)
+      ) {
+        markNodeExplored(altarNode.pos);
+      }
     }
   }
-  if (state.eliteTrialMode === true) {
-    for (const trial of litFloor.eliteTrials ?? []) {
-      if (trial != null && trial.pos != null) {
+  if (state.eliteTrialMode === true && Array.isArray(litFloor.eliteTrials)) {
+    for (const trial of litFloor.eliteTrials) {
+      if (
+        trial != null &&
+        trial.pos != null &&
+        Number.isInteger(trial.pos.x) &&
+        Number.isInteger(trial.pos.y)
+      ) {
         markNodeExplored(trial.pos);
       }
     }
   }
-  if (state.secretRoomMode === true) {
-    for (const secretRoom of litFloor.secretRooms ?? []) {
+  if (state.secretRoomMode === true && Array.isArray(litFloor.secretRooms)) {
+    for (const secretRoom of litFloor.secretRooms) {
       if (secretRoom == null || secretRoom.claimed) {
         continue;
       }
       const anchor = secretRoom.revealed ? secretRoom.pos : secretRoom.crackedWallPos;
-      if (anchor != null) {
+      if (anchor != null && Number.isInteger(anchor.x) && Number.isInteger(anchor.y)) {
         markNodeExplored(anchor);
       }
     }
@@ -2949,10 +3012,15 @@ function handleChooseEliteTrial(
   }
 
   const eliteTrialId = state.pendingEliteTrialId;
-  const trial = state.dungeon.eliteTrials?.find((t) => t != null && t.id === eliteTrialId);
+  const trial = Array.isArray(state.dungeon.eliteTrials)
+    ? state.dungeon.eliteTrials.find((t) => t != null && t.id === eliteTrialId)
+    : undefined;
   if (
     trial === undefined ||
     trial.resolved ||
+    trial.pos == null ||
+    !Number.isInteger(trial.pos.x) ||
+    !Number.isInteger(trial.pos.y) ||
     trial.pos.x !== state.dungeon.playerPos.x ||
     trial.pos.y !== state.dungeon.playerPos.y
   ) {
@@ -3040,10 +3108,15 @@ function handleChooseSanctuary(
     return withIgnored(state, nextTick, input, 'no_pending_sanctuary');
   }
   const sanctuaryId = state.pendingSanctuaryId;
-  const sanctuary = state.dungeon.sanctuaries?.find((s) => s != null && s.id === sanctuaryId);
+  const sanctuary = Array.isArray(state.dungeon.sanctuaries)
+    ? state.dungeon.sanctuaries.find((s) => s != null && s.id === sanctuaryId)
+    : undefined;
   if (
     sanctuary === undefined ||
     sanctuary.used ||
+    sanctuary.pos == null ||
+    !Number.isInteger(sanctuary.pos.x) ||
+    !Number.isInteger(sanctuary.pos.y) ||
     sanctuary.pos.x !== state.dungeon.playerPos.x ||
     sanctuary.pos.y !== state.dungeon.playerPos.y
   ) {
@@ -6068,6 +6141,9 @@ function sanitizeStepOutput(state: RunState): RunState {
   if (isValidBattleObject(next.battle) && hasMalformedPartyMember(next.battle.enemies)) {
     next = sanitizeBattleEnemiesState(next).state;
   }
+  if (typeof next.floorHostility !== 'number' || !Number.isFinite(next.floorHostility)) {
+    next = { ...next, floorHostility: 0 };
+  }
   return next;
 }
 
@@ -6098,7 +6174,11 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
   const preSanitizeExplore =
     rawState.phase === 'explore' &&
     input.type !== 'switch_active';
-  const state = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
+  const exploreState = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
+  const state =
+    typeof exploreState.floorHostility !== 'number' || !Number.isFinite(exploreState.floorHostility)
+      ? { ...exploreState, floorHostility: 0 }
+      : exploreState;
   return sanitizeStepOutput(stepInternal(state, input, content));
 }
 

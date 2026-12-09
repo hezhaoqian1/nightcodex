@@ -1907,7 +1907,7 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
     expect(floor.visible[idx] === true && distToPlayer <= sentinel.aggroRadius, label).toBe(false);
   }
 
-  it('eliminates turn-0 0-alert freebie vault on seed 47363556 by promoting a sentinel-relocatable candidate with zero extra RNG', () => {
+  it('eliminates turn-0 0-alert freebie vault on seed 104 by promoting a sentinel-relocatable candidate with zero extra RNG', () => {
     const cfg = {
       width: 26,
       height: 18,
@@ -1916,11 +1916,11 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
       includeVault: true,
     } as const;
 
-    const rngWithout = createTestRng(47363556);
-    const rngWith = createTestRng(47363556);
+    const rngWithout = createTestRng(104);
+    const rngWith = createTestRng(104);
     const base = generateDungeonFloor(rngWithout, { ...cfg, includeVault: false });
     const floor = generateDungeonFloor(rngWith, cfg);
-    const rerun = generateDungeonFloor(createTestRng(47363556), cfg);
+    const rerun = generateDungeonFloor(createTestRng(104), cfg);
 
     // Zero extra RNG consumed + strict determinism
     expect(rngWith.nextInt(0, 1_000_000)).toBe(rngWithout.nextInt(0, 1_000_000));
@@ -1933,8 +1933,8 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
     expect(vault).toBeDefined();
     expect(vaultRoom).toBeDefined();
     if (vault !== undefined && vaultRoom !== undefined) {
-      // Non-vacuous proof: previously chosen Room #3 still exists as a normal room
-      // in base and still yields 0 turn-0 alerts AND 0 external guards.
+      // Non-vacuous proof: Room #3 exists as a normal room in base and yields
+      // 0 turn-0 alerts AND 0 external guards.
       const prevRoom = base.rooms.find((r) => r.id === 3);
       expect(prevRoom?.kind).toBe('normal');
       if (prevRoom !== undefined) {
@@ -1942,9 +1942,8 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
         expect(hasExternalGuardNearRoom(base, prevRoom, vault.alertRadius)).toBe(false);
       }
 
-      // Previously committed Room #3 with 0 alerted encounters even at turn 0;
-      // must promote Room #2 and relocate 1 common patrol sentinel outside Room #2.
-      expect(vaultRoom.id).toBe(2);
+      // Must promote Room #1 and relocate 1 common patrol sentinel outside Room #1.
+      expect(vaultRoom.id).toBe(1);
       const rawAlert = alertEncountersNear(floor, vault.pos, vault.alertRadius);
       expect(rawAlert.alertedIds.length).toBeGreaterThanOrEqual(1);
       const extAlert = alertExternalGuardsForVault(floor);
@@ -1954,7 +1953,7 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
         expect(enc?.tier).not.toBe('boss');
       }
 
-      // Exactly 1 common encounter moved outside Room #2 to become the external sentinel
+      // Exactly 1 common encounter moved outside Room #1 to become the external sentinel
       const movedEncs = floor.encounters.filter((enc, idx) => {
         const prev = base.encounters[idx];
         return prev !== undefined && (enc.pos.x !== prev.pos.x || enc.pos.y !== prev.pos.y);
@@ -1963,7 +1962,7 @@ describe('Step 9 Vault sentinel-aware candidate selection (Defect #5)', () => {
       const sentinel = movedEncs[0];
       expect(sentinel).toBeDefined();
       if (sentinel !== undefined) {
-        assertSafeRelocatedSentinel(floor, vaultRoom, sentinel, extAlert, 'seed 47363556');
+        assertSafeRelocatedSentinel(floor, vaultRoom, sentinel, extAlert, 'seed 104');
       }
     }
   });

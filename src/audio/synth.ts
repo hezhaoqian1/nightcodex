@@ -685,6 +685,18 @@ function clampFilterHz(ctx: AudioContext, hz: number): number {
     : Math.max(MIN_EXP_GAIN, clamped);
 }
 
+/**
+ * Upper-bound-only Nyquist clamp for sub-20Hz modulation LFOs so slow ambient sweeps
+ * (e.g. `1/14 Hz`) are never pushed up to the 20Hz audio floor while still staying
+ * strictly `<= sampleRate * 0.45` even on degenerate ultra-low sample rates.
+ */
+function clampLfoHz(ctx: AudioContext, hz: number): number {
+  const sr = ctx.sampleRate;
+  const nyqCap = Number.isFinite(sr) && sr > 0 ? Math.min(18000, sr * 0.45) : 18000;
+  const safeHz = Number.isFinite(hz) && hz > 0 ? hz : 1 / 14;
+  return Math.max(Number.MIN_VALUE, Math.min(nyqCap, safeHz));
+}
+
 function createDefaultAudioContext(): AudioContext | null {
   if (typeof globalThis === 'undefined') {
     return null;
@@ -1693,8 +1705,9 @@ export class NightcodexAudio {
       // dampened to 0Hz under reducedStimulus to eliminate continuous filter wobble.
       lfo = ctx.createOscillator();
       lfo.type = 'sine';
-      lfo.frequency.value = 1 / 14;
-      setParamValue(lfo.frequency, 1 / 14, now);
+      const lfoFreqHz = clampLfoHz(ctx, 1 / 14);
+      lfo.frequency.value = lfoFreqHz;
+      setParamValue(lfo.frequency, lfoFreqHz, now);
 
       const lfoDepthHz = this.resolveAmbienceLfoDepthHz(ctx, bedCenterHz);
       lfoGain = ctx.createGain();
@@ -3306,8 +3319,11 @@ export class NightcodexAudio {
       const osc = ctx.createOscillator();
       sources.push(osc);
       osc.type = 'sine';
-      setParamValue(osc.frequency, 110 * pitch, t);
-      expRampParam(osc.frequency, 65 * pitch, t + 0.025);
+      const footStartHz = clampFilterHz(ctx, 110 * pitch);
+      const footEndHz = clampFilterHz(ctx, 65 * pitch);
+      osc.frequency.value = footStartHz;
+      setParamValue(osc.frequency, footStartHz, t);
+      expRampParam(osc.frequency, footEndHz, t + 0.025);
 
       const oscGain = ctx.createGain();
       nodes.push(oscGain);
@@ -3337,7 +3353,9 @@ export class NightcodexAudio {
       const firstOsc = ctx.createOscillator();
       sources.push(firstOsc);
       firstOsc.type = 'sine';
-      setParamValue(firstOsc.frequency, PENTATONIC_D_HZ.D4 * pitch, t);
+      const firstHz = clampFilterHz(ctx, PENTATONIC_D_HZ.D4 * pitch);
+      firstOsc.frequency.value = firstHz;
+      setParamValue(firstOsc.frequency, firstHz, t);
 
       const firstDecay = variant === 'confirm' ? 0.055 : 0.045;
       const firstPeak = (variant === 'confirm' ? 0.048 : 0.052) * effectiveGainScale;
@@ -3359,7 +3377,9 @@ export class NightcodexAudio {
         const secondOsc = ctx.createOscillator();
         sources.push(secondOsc);
         secondOsc.type = 'sine';
-        setParamValue(secondOsc.frequency, PENTATONIC_D_HZ.A4 * pitch, t2);
+        const secondHz = clampFilterHz(ctx, PENTATONIC_D_HZ.A4 * pitch);
+        secondOsc.frequency.value = secondHz;
+        setParamValue(secondOsc.frequency, secondHz, t2);
 
         const secondGain = ctx.createGain();
         nodes.push(secondGain);
@@ -3486,8 +3506,11 @@ export class NightcodexAudio {
     const drum = ctx.createOscillator();
     sources.push(drum);
     drum.type = 'sine';
-    setParamValue(drum.frequency, 160 * detuneRatio, t);
-    expRampParam(drum.frequency, 48 * detuneRatio, t + 0.125);
+    const drumStartHz = clampFilterHz(ctx, 160 * detuneRatio);
+    const drumEndHz = clampFilterHz(ctx, 48 * detuneRatio);
+    drum.frequency.value = drumStartHz;
+    setParamValue(drum.frequency, drumStartHz, t);
+    expRampParam(drum.frequency, drumEndHz, t + 0.125);
 
     const drumGain = ctx.createGain();
     nodes.push(drumGain);
@@ -3597,7 +3620,9 @@ export class NightcodexAudio {
       const fundamental = ctx.createOscillator();
       sources.push(fundamental);
       fundamental.type = 'sine';
-      setParamValue(fundamental.frequency, PENTATONIC_D_HZ.A4 * detuneRatio, t);
+      const fundHz = clampFilterHz(ctx, PENTATONIC_D_HZ.A4 * detuneRatio);
+      fundamental.frequency.value = fundHz;
+      setParamValue(fundamental.frequency, fundHz, t);
 
       const fundGain = ctx.createGain();
       nodes.push(fundGain);
@@ -3614,7 +3639,9 @@ export class NightcodexAudio {
       const overtone = ctx.createOscillator();
       sources.push(overtone);
       overtone.type = 'sine';
-      setParamValue(overtone.frequency, 1214.4 * detuneRatio, t); // 440.00 * 2.76
+      const overHz = clampFilterHz(ctx, 1214.4 * detuneRatio); // 440.00 * 2.76
+      overtone.frequency.value = overHz;
+      setParamValue(overtone.frequency, overHz, t);
 
       const overGain = ctx.createGain();
       nodes.push(overGain);
@@ -3715,7 +3742,9 @@ export class NightcodexAudio {
         const fund = ctx.createOscillator();
         sources.push(fund);
         fund.type = 'sine';
-        setParamValue(fund.frequency, freq * detuneRatio, ti);
+        const fundHz = clampFilterHz(ctx, freq * detuneRatio);
+        fund.frequency.value = fundHz;
+        setParamValue(fund.frequency, fundHz, ti);
 
         const fundGain = ctx.createGain();
         nodes.push(fundGain);
@@ -3734,7 +3763,9 @@ export class NightcodexAudio {
           const harm = ctx.createOscillator();
           sources.push(harm);
           harm.type = 'sine';
-          setParamValue(harm.frequency, freq * 2 * detuneRatio, ti);
+          const harmHz = clampFilterHz(ctx, freq * 2 * detuneRatio);
+          harm.frequency.value = harmHz;
+          setParamValue(harm.frequency, harmHz, ti);
 
           const harmGain = ctx.createGain();
           nodes.push(harmGain);
@@ -3798,7 +3829,7 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'triangle';
-        const stepFreq = step.freq * detuneRatio;
+        const stepFreq = clampFilterHz(ctx, step.freq * detuneRatio);
         osc.frequency.value = stepFreq;
         setParamValue(osc.frequency, stepFreq, ti);
 
@@ -3913,7 +3944,7 @@ export class NightcodexAudio {
           const pGain = ctx.createGain();
           nodes.push(pGain);
           primary.type = 'sine';
-          const primaryFreq = PENTATONIC_D_HZ.A4 * detuneRatio;
+          const primaryFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.A4 * detuneRatio);
           primary.frequency.value = primaryFreq;
           setParamValue(primary.frequency, primaryFreq, t);
           pGain.gain.value = MIN_EXP_GAIN;
@@ -3935,7 +3966,7 @@ export class NightcodexAudio {
           const eGain = ctx.createGain();
           nodes.push(eGain);
           echoOsc.type = 'triangle';
-          const echoFreq = PENTATONIC_D_HZ.D5 * detuneRatio;
+          const echoFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D5 * detuneRatio);
           echoOsc.frequency.value = echoFreq;
           setParamValue(echoOsc.frequency, echoFreq, tEcho);
           eGain.gain.value = MIN_EXP_GAIN;
@@ -4009,10 +4040,11 @@ export class NightcodexAudio {
           const gain = ctx.createGain();
           nodes.push(gain);
           osc.type = 'triangle';
-          const emberStartFreq = PENTATONIC_D_HZ.F3 * detuneRatio;
+          const emberStartFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.F3 * detuneRatio);
+          const emberEndFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D3 * detuneRatio);
           osc.frequency.value = emberStartFreq;
           setParamValue(osc.frequency, emberStartFreq, t);
-          expRampParam(osc.frequency, PENTATONIC_D_HZ.D3 * detuneRatio, t + 0.11);
+          expRampParam(osc.frequency, emberEndFreq, t + 0.11);
           gain.gain.value = MIN_EXP_GAIN;
           setParamValue(gain.gain, MIN_EXP_GAIN, t);
           linearRampParam(
@@ -4044,10 +4076,11 @@ export class NightcodexAudio {
           const gain = ctx.createGain();
           nodes.push(gain);
           osc.type = 'triangle';
-          const corrodeStartFreq = PENTATONIC_D_HZ.G3 * detuneRatio;
+          const corrodeStartFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.G3 * detuneRatio);
+          const corrodeEndFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D3 * detuneRatio);
           osc.frequency.value = corrodeStartFreq;
           setParamValue(osc.frequency, corrodeStartFreq, tDrop);
-          expRampParam(osc.frequency, PENTATONIC_D_HZ.D3 * detuneRatio, tDrop + 0.12);
+          expRampParam(osc.frequency, corrodeEndFreq, tDrop + 0.12);
           gain.gain.value = MIN_EXP_GAIN;
           setParamValue(gain.gain, MIN_EXP_GAIN, tDrop);
           linearRampParam(
@@ -4075,7 +4108,7 @@ export class NightcodexAudio {
           const tGain = ctx.createGain();
           nodes.push(tGain);
           thock.type = 'triangle';
-          const thockFreq = PENTATONIC_D_HZ.D3 * detuneRatio;
+          const thockFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D3 * detuneRatio);
           thock.frequency.value = thockFreq;
           setParamValue(thock.frequency, thockFreq, t);
           tGain.gain.value = MIN_EXP_GAIN;
@@ -4097,7 +4130,7 @@ export class NightcodexAudio {
           const oGain = ctx.createGain();
           nodes.push(oGain);
           overtone.type = 'sine';
-          const overtoneFreq = PENTATONIC_D_HZ.A3 * detuneRatio;
+          const overtoneFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.A3 * detuneRatio);
           overtone.frequency.value = overtoneFreq;
           setParamValue(overtone.frequency, overtoneFreq, tOver);
           oGain.gain.value = MIN_EXP_GAIN;
@@ -4219,7 +4252,7 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'triangle';
-        const noteFreq = note.freq * detuneRatio;
+        const noteFreq = clampFilterHz(ctx, note.freq * detuneRatio);
         osc.frequency.value = noteFreq;
         setParamValue(osc.frequency, noteFreq, ti);
 
@@ -4257,6 +4290,7 @@ export class NightcodexAudio {
     const validElement = isValidElementId(element) ? element : undefined;
     const filterBias = getElementFilterMultiplier(validElement);
     const calmScale = reducedStimulus ? 0.62 : 1.0;
+    const filterCalmMul = reducedStimulus ? CALM_COMBAT_FILTER_SCALE : 1.0;
 
     this.runTrackedVoice((sources, nodes) => {
       // Stage 1a: quick restrained bandpass cloth/air whoosh (t + 0ms, ~75ms envelope)
@@ -4267,8 +4301,8 @@ export class NightcodexAudio {
         nodes.push(bp);
         bp.type = 'bandpass';
         bp.Q.value = reducedStimulus ? 1.6 : 2.2;
-        const sweepStartHz = clampFilterHz(ctx, Math.round(320 * filterBias));
-        const sweepEndHz = clampFilterHz(ctx, Math.round(980 * filterBias));
+        const sweepStartHz = clampFilterHz(ctx, Math.round(320 * filterBias * filterCalmMul));
+        const sweepEndHz = clampFilterHz(ctx, Math.round(980 * filterBias * filterCalmMul));
         bp.frequency.value = sweepStartHz;
         setParamValue(bp.frequency, sweepStartHz, t);
         expRampParam(bp.frequency, sweepEndHz, t + 0.072);
@@ -4291,10 +4325,11 @@ export class NightcodexAudio {
       const slideOsc = ctx.createOscillator();
       sources.push(slideOsc);
       slideOsc.type = 'sine';
-      const slideStartHz = PENTATONIC_D_HZ.G4 * detuneRatio;
+      const rawSlideStartHz = PENTATONIC_D_HZ.G4 * detuneRatio;
+      const slideStartHz = clampFilterHz(ctx, rawSlideStartHz);
       const slideGlideRatio =
         validElement === 'earth' ? 0.94 : validElement === 'metal' ? 1.12 : 1.06;
-      const slideEndHz = slideStartHz * slideGlideRatio;
+      const slideEndHz = clampFilterHz(ctx, rawSlideStartHz * slideGlideRatio);
       slideOsc.frequency.value = slideStartHz;
       setParamValue(slideOsc.frequency, slideStartHz, tSlide);
       expRampParam(slideOsc.frequency, slideEndHz, tSlide + 0.044);
@@ -4315,14 +4350,15 @@ export class NightcodexAudio {
       const tLand = t + 0.055;
       const landBaseHz =
         validElement !== undefined ? UNIT_SWAP_LANDING_PITCH_HZ[validElement] : PENTATONIC_D_HZ.A4;
-      const landFreq = landBaseHz * detuneRatio;
+      const landFreq = clampFilterHz(ctx, landBaseHz * detuneRatio);
+      const landEndFreq = clampFilterHz(ctx, landFreq * 0.992);
 
       const landOsc = ctx.createOscillator();
       sources.push(landOsc);
       landOsc.type = 'triangle';
       landOsc.frequency.value = landFreq;
       setParamValue(landOsc.frequency, landFreq, tLand);
-      expRampParam(landOsc.frequency, landFreq * 0.992, tLand + 0.058);
+      expRampParam(landOsc.frequency, landEndFreq, tLand + 0.058);
 
       const landLp = ctx.createBiquadFilter();
       nodes.push(landLp);
@@ -4414,8 +4450,11 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'triangle';
-        setParamValue(osc.frequency, note.freq * detuneRatio, ti);
-        expRampParam(osc.frequency, note.freq * 0.94 * detuneRatio, ti + note.decay);
+        const noteStartHz = clampFilterHz(ctx, note.freq * detuneRatio);
+        const noteEndHz = clampFilterHz(ctx, note.freq * 0.94 * detuneRatio);
+        osc.frequency.value = noteStartHz;
+        setParamValue(osc.frequency, noteStartHz, ti);
+        expRampParam(osc.frequency, noteEndHz, ti + note.decay);
 
         const gain = ctx.createGain();
         nodes.push(gain);
@@ -4495,7 +4534,7 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'sine';
-        const castFreq = pair.freq * detuneRatio;
+        const castFreq = clampFilterHz(ctx, pair.freq * detuneRatio);
         osc.frequency.value = castFreq;
         setParamValue(osc.frequency, castFreq, t);
 
@@ -4560,7 +4599,7 @@ export class NightcodexAudio {
         const fund = ctx.createOscillator();
         sources.push(fund);
         fund.type = 'sine';
-        const fundFreq = note.freq * detuneRatio;
+        const fundFreq = clampFilterHz(ctx, note.freq * detuneRatio);
         fund.frequency.value = fundFreq;
         setParamValue(fund.frequency, fundFreq, ti);
 
@@ -4580,7 +4619,7 @@ export class NightcodexAudio {
         const harm = ctx.createOscillator();
         sources.push(harm);
         harm.type = 'sine';
-        const harmFreq = note.freq * 2 * detuneRatio;
+        const harmFreq = clampFilterHz(ctx, note.freq * 2 * detuneRatio);
         harm.frequency.value = harmFreq;
         setParamValue(harm.frequency, harmFreq, ti);
 
@@ -4656,7 +4695,7 @@ export class NightcodexAudio {
       const lowTone = ctx.createOscillator();
       sources.push(lowTone);
       lowTone.type = 'triangle';
-      const lowFreq = PENTATONIC_D_HZ.A2 * detuneRatio;
+      const lowFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.A2 * detuneRatio);
       lowTone.frequency.value = lowFreq;
       setParamValue(lowTone.frequency, lowFreq, t);
 
@@ -4684,7 +4723,7 @@ export class NightcodexAudio {
       const tritone = ctx.createOscillator();
       sources.push(tritone);
       tritone.type = 'sawtooth';
-      const tritoneFreq = TRITONE_EB3_HZ * detuneRatio;
+      const tritoneFreq = clampFilterHz(ctx, TRITONE_EB3_HZ * detuneRatio);
       tritone.frequency.value = tritoneFreq;
       setParamValue(tritone.frequency, tritoneFreq, t);
 
@@ -4758,7 +4797,7 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'sine';
-        const partialFreq = PENTATONIC_D_HZ.D2 * partial.ratio * detuneRatio;
+        const partialFreq = clampFilterHz(ctx, PENTATONIC_D_HZ.D2 * partial.ratio * detuneRatio);
         osc.frequency.value = partialFreq;
         setParamValue(osc.frequency, partialFreq, t);
 
@@ -4845,7 +4884,7 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'sine';
-        const toneFreq = tone.freq * detuneRatio;
+        const toneFreq = clampFilterHz(ctx, tone.freq * detuneRatio);
         osc.frequency.value = toneFreq;
         setParamValue(osc.frequency, toneFreq, t);
 
@@ -4929,7 +4968,9 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'sine';
-        setParamValue(osc.frequency, partial.freq * detuneRatio, t);
+        const partialHz = clampFilterHz(ctx, partial.freq * detuneRatio);
+        osc.frequency.value = partialHz;
+        setParamValue(osc.frequency, partialHz, t);
 
         const gain = ctx.createGain();
         nodes.push(gain);
@@ -5008,9 +5049,11 @@ export class NightcodexAudio {
       const slabOsc = ctx.createOscillator();
       sources.push(slabOsc);
       slabOsc.type = 'triangle';
-      slabOsc.frequency.value = 155;
-      setParamValue(slabOsc.frequency, 155, t);
-      expRampParam(slabOsc.frequency, 72, t + 0.115);
+      const slabStartHz = clampFilterHz(ctx, 155);
+      const slabEndHz = clampFilterHz(ctx, 72);
+      slabOsc.frequency.value = slabStartHz;
+      setParamValue(slabOsc.frequency, slabStartHz, t);
+      expRampParam(slabOsc.frequency, slabEndHz, t + 0.115);
 
       const slabGain = ctx.createGain();
       nodes.push(slabGain);
@@ -5053,8 +5096,9 @@ export class NightcodexAudio {
         const osc = ctx.createOscillator();
         sources.push(osc);
         osc.type = 'sine';
-        osc.frequency.value = note.freq;
-        setParamValue(osc.frequency, note.freq, note.start);
+        const noteHz = clampFilterHz(ctx, note.freq);
+        osc.frequency.value = noteHz;
+        setParamValue(osc.frequency, noteHz, note.start);
 
         const gain = ctx.createGain();
         nodes.push(gain);
@@ -5161,8 +5205,9 @@ export class NightcodexAudio {
       const fund = ctx.createOscillator();
       sources.push(fund);
       fund.type = 'sine';
-      fund.frequency.value = freq;
-      setParamValue(fund.frequency, freq, t);
+      const fundHz = clampFilterHz(ctx, freq);
+      fund.frequency.value = fundHz;
+      setParamValue(fund.frequency, fundHz, t);
 
       const fundGain = ctx.createGain();
       nodes.push(fundGain);
@@ -5181,8 +5226,9 @@ export class NightcodexAudio {
         const harm = ctx.createOscillator();
         sources.push(harm);
         harm.type = 'sine';
-        harm.frequency.value = freq * 2;
-        setParamValue(harm.frequency, freq * 2, t);
+        const harmHz = clampFilterHz(ctx, freq * 2);
+        harm.frequency.value = harmHz;
+        setParamValue(harm.frequency, harmHz, t);
 
         const harmGain = ctx.createGain();
         nodes.push(harmGain);

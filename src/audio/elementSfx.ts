@@ -493,13 +493,27 @@ export class CombatBurstLimiter {
   }
 
   public pruneAfter(cutoffSec: number): void {
-    const safeCutoff = sanitizeTime(cutoffSec);
+    if (Number.isNaN(cutoffSec) || cutoffSec === Number.POSITIVE_INFINITY) {
+      return;
+    }
+    if (cutoffSec < 0) {
+      this.entries.length = 0;
+      this.accentEntries.length = 0;
+      this.lastSeenSec = null;
+      return;
+    }
+    const keepCutoffSec = cutoffSec + WINDOW_EPSILON_SEC;
+    let maxRemainingSec: number | null = null;
+
     let entryWrite = 0;
     for (let i = 0; i < this.entries.length; i++) {
       const entry = this.entries[i];
-      if (entry !== undefined && entry.scheduledSec <= safeCutoff + 1e-6) {
+      if (entry !== undefined && entry.scheduledSec <= keepCutoffSec) {
         this.entries[entryWrite] = entry;
         entryWrite += 1;
+        if (maxRemainingSec === null || entry.scheduledSec > maxRemainingSec) {
+          maxRemainingSec = entry.scheduledSec;
+        }
       }
     }
     this.entries.length = entryWrite;
@@ -507,12 +521,19 @@ export class CombatBurstLimiter {
     let accentWrite = 0;
     for (let i = 0; i < this.accentEntries.length; i++) {
       const ts = this.accentEntries[i];
-      if (ts !== undefined && ts <= safeCutoff + 1e-6) {
+      if (ts !== undefined && ts <= keepCutoffSec) {
         this.accentEntries[accentWrite] = ts;
         accentWrite += 1;
+        if (maxRemainingSec === null || ts > maxRemainingSec) {
+          maxRemainingSec = ts;
+        }
       }
     }
     this.accentEntries.length = accentWrite;
+
+    if (this.lastSeenSec !== null && this.lastSeenSec > keepCutoffSec) {
+      this.lastSeenSec = maxRemainingSec;
+    }
   }
 
   public reset(): void {

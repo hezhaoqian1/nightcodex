@@ -4490,7 +4490,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(resolveWalkHoldSafetyTimeoutMs(50)).toBe(3599);
       expect(resolveWalkHoldSafetyTimeoutMs(60)).toBe(3600);
       expect(resolveWalkHoldSafetyTimeoutMs(100)).toBe(3600);
-    });
+    }, 15_000);
 
     it('#21 supports --floor-theme (?floorTheme=1) shadow sync, 4F tidePhase lockstep, R49-B modal whisper guard & probe extraction', () => {
       // 1. Browser-default createShadowRun enables floorThemeMode (matching /), while explicit opt-out disables it

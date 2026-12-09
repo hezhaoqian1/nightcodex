@@ -1715,6 +1715,9 @@ describe('Five-Floor Dynamic Rules (floorThemeMode) Core Sim, Hub Passthrough & 
     };
     const chasingBossOnFlood: RunState = {
       ...f4,
+      lastEvents: f4.lastEvents.map((ev) =>
+        ev.type === 'floor_descended' ? { ...ev, isBossFloor: true } : ev,
+      ),
       dungeon: {
         ...f4.dungeon,
         isBossFloor: true,
