@@ -1258,10 +1258,7 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
           bareRefresh += 1;
         },
       };
-      // Stub drawStageFrame's downstream stage renderers? Use settlement/explore via live currentVm from baseScene
       try {
-        // Assign minimal safe methods/fields needed by renderExploreStage or test drawStageFrame clear path via redrawStage
-        const origRenderExplore = (ExploreScene.prototype as unknown as { renderExploreStage: () => void }).renderExploreStage;
         const stubbedBare = Object.assign(bareLegacy, {
           renderExploreStage: () => {},
           renderBattleStage: () => {},
@@ -1269,7 +1266,6 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
           battleEntrance: { getSnapshot: () => ({ active: false }) },
           bossStageDirector: { isActive: () => false },
         });
-        void origRenderExplore;
         stubbedBare.redrawStage();
         expect(bareRec.clearRectCalls).toEqual([
           { x: 0, y: 0, w: VIEWPORT.width, h: VIEWPORT.height },
@@ -1287,6 +1283,7 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
         configurable: true,
       });
       const canvasListeners = new Map<string, Set<() => void>>();
+      const docListeners = new Map<string, Set<() => void>>();
       const directCanvasWithEvents = {
         width: VIEWPORT.width,
         height: VIEWPORT.height,
@@ -1332,7 +1329,6 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
       const directScene = new ExploreScene();
       const directAccess = directScene as unknown as SceneInternalAccess & {
         stageDirty: boolean;
-        handleVisibilityChange: () => void;
       };
       const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
       const savedHtmlEl = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
@@ -1347,8 +1343,17 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
           get visibilityState() {
             return visState;
           },
-          addEventListener() {},
-          removeEventListener() {},
+          addEventListener: (type: string, fn: () => void) => {
+            let set = docListeners.get(type);
+            if (!set) {
+              set = new Set();
+              docListeners.set(type, set);
+            }
+            set.add(fn);
+          },
+          removeEventListener: (type: string, fn: () => void) => {
+            docListeners.get(type)?.delete(fn);
+          },
           getElementById: () => null,
           body: null,
         },
@@ -1361,10 +1366,12 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
         expect(() => directAccess.redrawStage()).not.toThrow();
         expect(roFilterRec.getSaveDepth()).toBe(0);
 
-        // 3a. visibilitychange -> 'visible' marks stageDirty = true for direct-canvas self-healing
+        // 3a. Real document 'visibilitychange' -> 'visible' marks stageDirty = true and cleans up on dispose()
+        const visSet = docListeners.get('visibilitychange');
+        expect(visSet?.size ?? 0).toBe(1);
         directAccess.stageDirty = false;
         visState = 'visible';
-        directAccess.handleVisibilityChange();
+        for (const fn of [...(visSet ?? [])]) fn();
         expect(directAccess.stageDirty).toBe(true);
 
         // 3b. contextrestored event on direct game.canvas marks stageDirty = true and cleans up on dispose()
@@ -1380,7 +1387,233 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
         if (savedHtmlEl) Object.defineProperty(globalThis, 'HTMLElement', savedHtmlEl);
         else delete (globalThis as Record<string, unknown>).HTMLElement;
       }
+      expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
       expect(canvasListeners.get('contextrestored')?.size ?? 0).toBe(0);
+    });
+
+    it('[Audit 8b9893b8 Findings #4, #5, #7] guards throwing directCanvas listeners, resolveUiContainer with undefined game + defined document, and preview-mode visibilitychange self-healing', () => {
+      const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+      const savedHtmlEl = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+      const docListeners = new Map<string, Set<() => void>>();
+      let visState: 'visible' | 'hidden' = 'hidden';
+      Object.defineProperty(globalThis, 'HTMLElement', {
+        value: class FakeHtmlElement {},
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, 'document', {
+        value: {
+          get visibilityState() {
+            return visState;
+          },
+          addEventListener: (type: string, fn: () => void) => {
+            let set = docListeners.get(type);
+            if (!set) {
+              set = new Set();
+              docListeners.set(type, set);
+            }
+            set.add(fn);
+          },
+          removeEventListener: (type: string, fn: () => void) => {
+            docListeners.get(type)?.delete(fn);
+          },
+          getElementById: () => null,
+          body: null,
+        },
+        configurable: true,
+        writable: true,
+      });
+      try {
+        // Finding #5: partial mock with game === undefined while document IS defined MUST NOT throw in resolveUiContainer()
+        const partialDocScene = new ExploreScene();
+        const partialDocAccess = partialDocScene as unknown as SceneInternalAccess & {
+          textures: unknown;
+          add: unknown;
+          game: unknown;
+          cameras: unknown;
+        };
+        partialDocAccess.game = undefined;
+        partialDocAccess.cameras = undefined;
+        partialDocAccess.add = undefined;
+        partialDocAccess.textures = {
+          exists: () => false,
+          remove: () => {},
+          createCanvas: () => undefined,
+        };
+        try {
+          expect(() => partialDocScene.create()).not.toThrow();
+        } finally {
+          partialDocScene.dispose();
+        }
+
+        // Finding #4a: throwing directCanvas.addEventListener MUST NOT abort create() or retain unsubscribed ref
+        const addThrowRec = createRecordingCanvas2D();
+        const addThrowCanvas = {
+          width: VIEWPORT.width,
+          height: VIEWPORT.height,
+          style: { cursor: '' },
+          parentElement: null,
+          getBoundingClientRect: () => ({
+            x: 0,
+            y: 0,
+            left: 0,
+            top: 0,
+            right: VIEWPORT.width,
+            bottom: VIEWPORT.height,
+            width: VIEWPORT.width,
+            height: VIEWPORT.height,
+            toJSON: () => ({}),
+          }),
+          addEventListener: () => {
+            throw new Error('restricted canvas proxy');
+          },
+          removeEventListener: () => {},
+        };
+        phaserMockState.host = {
+          canvasConstant: 1,
+          preseedStageTexture: false,
+          renderer: {
+            type: 1,
+            config: { clearBeforeRender: false },
+            gameCanvas: addThrowCanvas,
+            gameContext: addThrowRec.ctx,
+          },
+          gameCanvas: addThrowCanvas,
+          gameContext: addThrowRec.ctx,
+          cameras: { main: { transparent: true } },
+          fallbackTextureCtx: createRecordingCanvas2D().ctx,
+        };
+        const addThrowScene = new ExploreScene();
+        const addThrowAccess = addThrowScene as unknown as SceneInternalAccess & {
+          directCanvasTarget: unknown;
+        };
+        try {
+          expect(() => addThrowScene.create()).not.toThrow();
+          expect(addThrowAccess.usingDirectGameCanvas).toBe(true);
+          expect(addThrowAccess.directCanvasTarget).toBeNull();
+        } finally {
+          addThrowScene.dispose();
+        }
+
+        // Finding #4b: throwing directCanvas.removeEventListener MUST NOT wedge teardownResources() or leak stageCtx/usingDirectGameCanvas
+        const remThrowRec = createRecordingCanvas2D();
+        const remThrowCanvas = {
+          width: VIEWPORT.width,
+          height: VIEWPORT.height,
+          style: { cursor: '' },
+          parentElement: null,
+          getBoundingClientRect: () => ({
+            x: 0,
+            y: 0,
+            left: 0,
+            top: 0,
+            right: VIEWPORT.width,
+            bottom: VIEWPORT.height,
+            width: VIEWPORT.width,
+            height: VIEWPORT.height,
+            toJSON: () => ({}),
+          }),
+          addEventListener: () => {},
+          removeEventListener: () => {
+            throw new Error('detached canvas proxy');
+          },
+        };
+        phaserMockState.host = {
+          canvasConstant: 1,
+          preseedStageTexture: false,
+          renderer: {
+            type: 1,
+            config: { clearBeforeRender: false },
+            gameCanvas: remThrowCanvas,
+            gameContext: remThrowRec.ctx,
+          },
+          gameCanvas: remThrowCanvas,
+          gameContext: remThrowRec.ctx,
+          cameras: { main: { transparent: true } },
+          fallbackTextureCtx: createRecordingCanvas2D().ctx,
+        };
+        const remThrowScene = new ExploreScene();
+        const remThrowAccess = remThrowScene as unknown as SceneInternalAccess & {
+          directCanvasTarget: unknown;
+          rendererClearsBeforeRender: boolean;
+        };
+        remThrowScene.create();
+        expect(remThrowAccess.usingDirectGameCanvas).toBe(true);
+        expect(() => remThrowScene.dispose()).not.toThrow();
+        expect(remThrowAccess.directCanvasTarget).toBeNull();
+        expect(remThrowAccess.stageCtx).toBeNull();
+        expect(remThrowAccess.usingDirectGameCanvas).toBe(false);
+        expect(remThrowAccess.rendererClearsBeforeRender).toBe(true);
+
+        // Finding #7: preview mode (?preview=battle) MUST also register document 'visibilitychange' for direct-canvas self-healing and ignore post-dispose events
+        const previewRec = createRecordingCanvas2D();
+        const previewCanvas = {
+          width: VIEWPORT.width,
+          height: VIEWPORT.height,
+          style: { cursor: '' },
+          parentElement: null,
+          getBoundingClientRect: () => ({
+            x: 0,
+            y: 0,
+            left: 0,
+            top: 0,
+            right: VIEWPORT.width,
+            bottom: VIEWPORT.height,
+            width: VIEWPORT.width,
+            height: VIEWPORT.height,
+            toJSON: () => ({}),
+          }),
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        };
+        phaserMockState.host = {
+          canvasConstant: 1,
+          preseedStageTexture: false,
+          renderer: {
+            type: 1,
+            config: { clearBeforeRender: false },
+            gameCanvas: previewCanvas,
+            gameContext: previewRec.ctx,
+          },
+          gameCanvas: previewCanvas,
+          gameContext: previewRec.ctx,
+          cameras: { main: { transparent: true } },
+          fallbackTextureCtx: createRecordingCanvas2D().ctx,
+        };
+        docListeners.clear();
+        const previewScene = new ExploreScene();
+        const previewAccess = previewScene as unknown as SceneInternalAccess & {
+          isPreview: boolean;
+          stageDirty: boolean;
+          handleVisibilityChange: () => void;
+          handleDirectCanvasContextRestored: () => void;
+        };
+        previewAccess.isPreview = true;
+        try {
+          previewScene.create();
+          expect(previewAccess.usingDirectGameCanvas).toBe(true);
+          const previewVisListeners = docListeners.get('visibilitychange');
+          expect(previewVisListeners?.size ?? 0).toBe(1);
+          previewAccess.stageDirty = false;
+          visState = 'visible';
+          for (const fn of [...(previewVisListeners ?? [])]) fn();
+          expect(previewAccess.stageDirty).toBe(true);
+        } finally {
+          previewScene.dispose();
+        }
+        expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+        // Post-dispose calls to handlers remain inert
+        previewAccess.stageDirty = false;
+        visState = 'visible';
+        previewAccess.handleVisibilityChange();
+        previewAccess.handleDirectCanvasContextRestored();
+        expect(previewAccess.stageDirty).toBe(false);
+      } finally {
+        if (savedDoc) Object.defineProperty(globalThis, 'document', savedDoc);
+        else delete (globalThis as Record<string, unknown>).document;
+        if (savedHtmlEl) Object.defineProperty(globalThis, 'HTMLElement', savedHtmlEl);
+        else delete (globalThis as Record<string, unknown>).HTMLElement;
+      }
     });
   });
 });
