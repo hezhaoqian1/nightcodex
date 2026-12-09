@@ -428,8 +428,14 @@ const WUXING_COUNTER_BY_DEFENDER: Readonly<Record<ElementId, ElementId>> = {
 };
 
 function getWuXingCounterLabelForDefender(element: ElementId): string {
-  const counterEl = WUXING_COUNTER_BY_DEFENDER[element] ?? 'water';
-  return ELEMENT_LABELS[counterEl] ?? '水';
+  const counterEl: ElementId =
+    typeof element === 'string' &&
+    Object.prototype.hasOwnProperty.call(WUXING_COUNTER_BY_DEFENDER, element)
+      ? WUXING_COUNTER_BY_DEFENDER[element]
+      : 'water';
+  return Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, counterEl)
+    ? ELEMENT_LABELS[counterEl]
+    : '水';
 }
 
 function getWuXingAdvantageTarget(element: unknown): ElementId | undefined {
@@ -1193,9 +1199,7 @@ function findWeaknessBenchAllyInternal(
 
     const displayName =
       memberView?.name ??
-      (Array.isArray(content?.species)
-        ? content.species.find((s) => s.id === member.speciesId)?.name
-        : undefined) ??
+      buildSpeciesLookup(content)?.get(member.speciesId)?.name ??
       member.speciesId;
     const counteredByEnemyElement = findCounteringLivingEnemyElement(state.battle, member.element);
     const candidate: WeaknessBenchAllyRiskHint = {
@@ -1459,7 +1463,9 @@ function findStripShieldBenchAllyWithRisk(
       state.relics,
       content,
     );
-    const readySkill = benchStripSkills.find((sk) => sk.castable);
+    const readySkill = benchStripSkills.find(
+      (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
+    );
     if (readySkill === undefined) {
       continue;
     }
@@ -1886,8 +1892,11 @@ export function resolveBossBattleTacticalHint(
       );
       const activeCastableStrip =
         (targetingOtherFoe
-          ? activeStripSkills.find((sk) => sk.castable && sk.isAoe)
-          : undefined) ?? activeStripSkills.find((sk) => sk.castable);
+          ? activeStripSkills.find(
+              (sk) => sk.castable && sk.isAoe && sk.missesFrontPrimaryFoe !== true,
+            )
+          : undefined) ??
+        activeStripSkills.find((sk) => sk.castable && sk.missesFrontPrimaryFoe !== true);
       if (activeCastableStrip !== undefined) {
         const stripHeadline = bossCharge.pierceShield
           ? `穿盾绝技（无视护盾，余盾 ${bossShield}）`
@@ -2480,8 +2489,11 @@ export function resolveBossBattleTacticalHint(
       bindingView !== null && bindingView.targetInstanceId !== boss.uid;
     const activeCastable =
       (targetingOtherFoe
-        ? activeStripSkills.find((sk) => sk.castable && sk.isAoe)
-        : undefined) ?? activeStripSkills.find((sk) => sk.castable);
+        ? activeStripSkills.find(
+            (sk) => sk.castable && sk.isAoe && sk.missesFrontPrimaryFoe !== true,
+          )
+        : undefined) ??
+      activeStripSkills.find((sk) => sk.castable && sk.missesFrontPrimaryFoe !== true);
     if (activeCastable !== undefined) {
       if (targetingOtherFoe && !activeCastable.isAoe) {
         return {
@@ -2688,13 +2700,17 @@ function isTileExploredIfTracked(
   y: number,
   width: number,
 ): boolean {
-  if (Array.isArray(dungeon.explored) && width > 0) {
-    const idx = y * width + x;
-    if (idx >= 0 && idx < dungeon.explored.length) {
-      return dungeon.explored[idx] === true;
-    }
+  if (!Array.isArray(dungeon.explored)) {
+    return true;
   }
-  return true;
+  if (width <= 0 || x < 0 || y < 0 || x >= width) {
+    return false;
+  }
+  const idx = y * width + x;
+  if (idx < 0 || idx >= dungeon.explored.length) {
+    return false;
+  }
+  return dungeon.explored[idx] === true;
 }
 
 function isStairsDiscoveredAndUnlocked(
@@ -3358,9 +3374,13 @@ export function resolveExploreOnboardingHint(
           text = `「${activeGated.skillName}」尚在冷却中：先用其他招式周旋待冷却结束，或借破盾遗物叠高虚弱（每层 +8% 结契率）后再按 [P] 结契！`;
         } else if (activeGated.gate === 'stacks') {
           const statusLabel =
-            (activeGated.requiredStatusId !== undefined
-              ? STATUS_DISPLAY_LABELS[activeGated.requiredStatusId]
-              : undefined) ?? '前置状态';
+            typeof activeGated.requiredStatusId === 'string' &&
+            Object.prototype.hasOwnProperty.call(
+              STATUS_DISPLAY_LABELS,
+              activeGated.requiredStatusId,
+            )
+              ? STATUS_DISPLAY_LABELS[activeGated.requiredStatusId]!
+              : '前置状态';
           text = `「${activeGated.skillName}」需先叠足「${statusLabel}」：先出招铺层后再施放挂弱，或借破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`;
         } else if (activeGated.gate === 'hp_pct') {
           text = `当前气血不足以发动「${activeGated.skillName}」：先稳住气血或借破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
@@ -4066,7 +4086,9 @@ function buildSpeciesLookup(content?: ContentPack): ReadonlyMap<string, SpeciesD
   }
   const map = new Map<string, SpeciesDef>();
   for (const sp of content.species) {
-    map.set(sp.id, sp);
+    if (sp != null && typeof sp.id === 'string' && sp.id.length > 0) {
+      map.set(sp.id, sp);
+    }
   }
   SPECIES_LOOKUP_CACHE.set(content, map);
   return map;
