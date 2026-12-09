@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build as viteBuild } from 'vite';
 import { describe, expect, it } from 'vitest';
+import { verifyBuildOutput } from '../tools/release/build';
 import viteConfig from '../vite.config';
 import vitestConfig from '../vitest.config';
 
@@ -43,15 +44,6 @@ function readJsonFile<T>(filePath: string): T {
   return JSON.parse(raw) as T;
 }
 
-function extractHtmlAttribute(tag: string, attrName: string): string | null {
-  const pattern = new RegExp(`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
-  const match = pattern.exec(tag);
-  if (!match) {
-    return null;
-  }
-  return match[1] ?? match[2] ?? null;
-}
-
 function resolveSupportedWebstorageOptOutFlag(): string | undefined {
   if (process.allowedNodeEnvironmentFlags.has('--no-experimental-webstorage')) {
     return '--no-experimental-webstorage';
@@ -74,7 +66,8 @@ function assertFileExistsAndNonEmpty(rootDir: string, relativeRef: string): void
   const resolvedAsset = path.resolve(resolvedRoot, relativeRef);
   expect(resolvedAsset.startsWith(`${resolvedRoot}${path.sep}`)).toBe(true);
   expect(fs.existsSync(resolvedAsset)).toBe(true);
-  const stat = fs.statSync(resolvedAsset);
+  const stat = fs.lstatSync(resolvedAsset);
+  expect(stat.isSymbolicLink()).toBe(false);
   expect(stat.isFile()).toBe(true);
   expect(stat.size).toBeGreaterThan(0);
 }
@@ -113,6 +106,7 @@ describe('Vitest config stability invariants', () => {
     if (expectedFlag !== undefined) {
       expect(process.execArgv).toContain(expectedFlag);
       expect('localStorage' in globalThis).toBe(false);
+      expect('sessionStorage' in globalThis).toBe(false);
     }
   });
 });
@@ -167,6 +161,7 @@ describe('Package manifest and lockfile invariants', () => {
     const requiredScripts = [
       'dev',
       'build',
+      'build:release',
       'preview',
       'typecheck',
       'test',
@@ -182,6 +177,10 @@ describe('Package manifest and lockfile invariants', () => {
       expect((command ?? '').trim().length).toBeGreaterThan(0);
     }
 
+    expect(packageJson.scripts['build:release']).toContain('tools/balance/ts-loader.mjs');
+    expect(packageJson.scripts['build:release']).toContain('tools/release/build.ts');
+    expect(packageJson.scripts['test']).toContain('--maxWorkers=2');
+    expect(packageJson.scripts['test:watch']).toContain('--maxWorkers=2');
     expect(packageJson.scripts['parity:strict']).toContain('--strict');
     expect(packageJson.scripts['validate:data']).toContain('tools/balance/validate.ts');
   });
@@ -199,43 +198,17 @@ describe('Programmatic clean Vite production build', () => {
         build: {
           outDir: tmpOutDir,
           emptyOutDir: false,
+          reportCompressedSize: false,
         },
       });
 
-      const indexHtmlPath = path.join(tmpOutDir, 'index.html');
-      expect(fs.existsSync(indexHtmlPath)).toBe(true);
-      const indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+      const verification = verifyBuildOutput(tmpOutDir);
+      expect(verification.ok, verification.errors.join('\n')).toBe(true);
+      expect(verification.errors).toEqual([]);
+      expect(verification.scripts.length).toBeGreaterThanOrEqual(1);
+      expect(verification.stylesheets.length).toBeGreaterThanOrEqual(1);
 
-      expect(indexHtml).not.toMatch(/(?:^|\s)(?:src|href)\s*=\s*["']\/assets\//i);
-
-      const scriptTags = indexHtml.match(/<script\b[^>]*>/gi) ?? [];
-      const scriptRefs: string[] = [];
-      for (const tag of scriptTags) {
-        const src = extractHtmlAttribute(tag, 'src');
-        if (src !== null) {
-          scriptRefs.push(src);
-        }
-      }
-
-      const linkTags = indexHtml.match(/<link\b[^>]*>/gi) ?? [];
-      const nonDataLinkRefs: string[] = [];
-      const stylesheetRefs: string[] = [];
-      for (const tag of linkTags) {
-        const href = extractHtmlAttribute(tag, 'href');
-        if (href === null || href.startsWith('data:')) {
-          continue;
-        }
-        nonDataLinkRefs.push(href);
-        const rel = extractHtmlAttribute(tag, 'rel');
-        if (rel !== null && rel.toLowerCase().split(/\s+/).includes('stylesheet')) {
-          stylesheetRefs.push(href);
-        }
-      }
-
-      expect(scriptRefs.length).toBeGreaterThanOrEqual(1);
-      expect(stylesheetRefs.length).toBeGreaterThanOrEqual(1);
-
-      for (const assetRef of [...scriptRefs, ...nonDataLinkRefs]) {
+      for (const assetRef of [...verification.scripts, ...verification.stylesheets]) {
         expect(assetRef.startsWith('./assets/')).toBe(true);
         assertFileExistsAndNonEmpty(tmpOutDir, assetRef);
       }

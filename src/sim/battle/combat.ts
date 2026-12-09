@@ -4035,17 +4035,17 @@ export function handleBattleSwitch(
   content?: ContentPack,
 ): RunState {
   if (state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
-    const fromIndex = state.party.activeIndex;
-    const switchedParty: PartyState = {
-      ...state.party,
-      activeIndex: toIndex,
-      members: syncPartyRows(state.party.members, toIndex),
-    };
+    if (state.party == null || typeof state.party !== 'object' || !Array.isArray(state.party.members) || state.party.members.length === 0 || !Number.isInteger(toIndex) || toIndex < 0 || toIndex >= state.party.members.length || state.party.members[toIndex] == null) {
+      return ignoreAction(state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
+    }
+    const fromIndex = state.party.activeIndex; const switchedParty: PartyState = {
+      ...state.party, activeIndex: toIndex,
+      members: syncPartyRows(state.party.members, toIndex), };
     return {
       ...state,
       tick: nextTick,
       party: switchedParty,
-      lastEvents: Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length ? [{ type: 'active_switched', fromIndex, toIndex }] : [],
+      lastEvents: Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length && fromIndex !== toIndex ? [{ type: 'active_switched', fromIndex, toIndex }] : [],
     };
   }
 
