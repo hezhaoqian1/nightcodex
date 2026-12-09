@@ -112,7 +112,10 @@ interface RecordedGradient {
 interface CanvasRecorderOptions {
   readonly omitEllipse?: boolean;
   readonly omitSetLineDash?: boolean;
+  readonly omitDrawImage?: boolean;
   readonly throwOnSetLineDash?: 'never' | 'always' | 'nonEmpty';
+  readonly throwOnStrokeAtCall?: number;
+  readonly throwOnDashedStroke?: boolean;
 }
 
 interface CanvasRecorder {
@@ -138,6 +141,9 @@ interface CanvasRecorder {
   readonly nonFinite: string[];
   readonly saveDepth: () => number;
   readonly maxShadowBlur: () => number;
+  readonly currentLineDash: () => readonly number[];
+  readonly bezierCalls: () => number;
+  readonly drawImageSources: unknown[];
   readonly reset: () => void;
 }
 
@@ -170,6 +176,9 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   let shadowBlur = 0;
   let maxShadow = 0;
   let lineDash: number[] = [];
+  let strokeAttemptCount = 0;
+  let curveCount = 0;
+  const drawImageSources: unknown[] = [];
   let lastEllipse: {
     readonly cx: number;
     readonly cy: number;
@@ -279,9 +288,11 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     },
     quadraticCurveTo(cpx: number, cpy: number, x: number, y: number) {
       check('quadraticCurveTo', [cpx, cpy, x, y]);
+      curveCount += 1;
     },
     bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number) {
       check('bezierCurveTo', [cp1x, cp1y, cp2x, cp2y, x, y]);
+      curveCount += 1;
     },
     arc(x: number, y: number, r: number, start: number, end: number) {
       check('arc', [x, y, r, start, end]);
@@ -306,6 +317,19 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       });
     },
     stroke() {
+      strokeAttemptCount += 1;
+      if (
+        options?.throwOnDashedStroke === true &&
+        lineDash.length > 0
+      ) {
+        throw new Error('Synthetic dashed stroke failure');
+      }
+      if (
+        options?.throwOnStrokeAtCall !== undefined &&
+        strokeAttemptCount === options.throwOnStrokeAtCall
+      ) {
+        throw new Error(`Synthetic stroke failure at call ${strokeAttemptCount}`);
+      }
       strokes.push({
         strokeStyle,
         lineWidth,
@@ -325,7 +349,6 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     measureText(text: string) {
       return { width: String(text).length * 7.5 };
     },
-    drawImage() {},
     createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
       check('createLinearGradient', [x0, y0, x1, y1]);
       const g: RecordedGradient = { kind: 'linear', args: [x0, y0, x1, y1], stops: [] };
@@ -349,6 +372,12 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       };
     },
   };
+
+  if (options?.omitDrawImage !== true) {
+    ctxObj.drawImage = (src: unknown) => {
+      drawImageSources.push(src);
+    };
+  }
 
   if (options?.omitEllipse !== true) {
     ctxObj.ellipse = (
@@ -389,6 +418,9 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     nonFinite,
     saveDepth: () => depth,
     maxShadowBlur: () => maxShadow,
+    currentLineDash: () => [...lineDash],
+    bezierCalls: () => curveCount,
+    drawImageSources,
     reset: () => {
       fills.length = 0;
       strokes.length = 0;
@@ -396,6 +428,9 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       ellipseCalls.length = 0;
       arcCalls.length = 0;
       nonFinite.length = 0;
+      strokeAttemptCount = 0;
+      curveCount = 0;
+      drawImageSources.length = 0;
     },
   };
 }
@@ -454,6 +489,9 @@ class FakeElement {
   }
   public removeAttribute(k: string): void {
     this.attrs.delete(k);
+  }
+  public getAttributeNames(): string[] {
+    return [...this.attrs.keys()];
   }
   public addEventListener(): void {}
   public removeEventListener(): void {}
@@ -585,7 +623,7 @@ interface SceneAccess {
     width: number,
     height: number,
     hidePrimaryFoePlate?: boolean,
-    entrance?: null,
+    entrance?: Record<string, unknown> | null,
     isWarmup?: boolean,
   ): void;
   renderExploreStage(
@@ -1580,10 +1618,281 @@ describe('Art R1 #6 (Batch 1 P2-2): Direct ExploreScene battle render with spars
 });
 
 // =============================================================================
-// 7. Static Art-Direction Redlines
+// 7. Spot-Check Hardening Regressions (d98432a6: P1-A/B/C, P2-A/B)
 // =============================================================================
 
-describe('Art R1 #7: Static redlines across ExploreScene.ts & new test suite', () => {
+describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation, try/finally unwinding & unconditional ellipse-safe creatures', () => {
+  it('[P1-A] handles omitDrawImage cleanly under fake DOM across bakeBattleBackdropCanvas, renderBattleStage (normal & warmup), and renderSettlementStage', () => {
+    activeDom = installFakeDom({
+      search: '?new=1&seed=91021',
+      canvasOptions: { omitDrawImage: true },
+    });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+
+      // (a) Offscreen backdrop bake whose cacheCtx omits drawImage must fall back without throwing
+      access.battleBackdropCanvas = null;
+      access.battleBackdropKey = '';
+      expect(() => {
+        access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      }).not.toThrow();
+
+      // (b) Target ctx omitting drawImage on normal battle render, warmup battle render, and settlement render
+      const noDrawImgRec = createCanvasRecorder({ omitDrawImage: true });
+      access.settlementOverlay = null;
+      expect(() => {
+        access.renderBattleStage(
+          noDrawImgRec.ctx,
+          battle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          null,
+          false,
+        );
+        access.renderBattleStage(
+          noDrawImgRec.ctx,
+          battle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          null,
+          true,
+        );
+        access.renderSettlementStage(
+          noDrawImgRec.ctx,
+          { ...access.currentVm, phase: 'victory' },
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).not.toThrow();
+      expect(noDrawImgRec.saveDepth()).toBe(0);
+      expect(noDrawImgRec.maxShadowBlur()).toBe(0);
+      expect(noDrawImgRec.nonFinite).toEqual([]);
+
+      // (c) Warmup path must NOT blit a mismatched-size battleSpotlightCanvas
+      const normalRec = createCanvasRecorder();
+      const mismatchedSpotlight = new FakeElement('canvas');
+      mismatchedSpotlight.width = 640;
+      mismatchedSpotlight.height = 360;
+      access.battleSpotlightCanvas = mismatchedSpotlight;
+      access.renderBattleStage(
+        normalRec.ctx,
+        battle,
+        VIEWPORT.width,
+        VIEWPORT.height,
+        false,
+        null,
+        true,
+      );
+      expect(normalRec.drawImageSources).not.toContain(mismatchedSpotlight);
+      expect(normalRec.saveDepth()).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-B] detaches & zeroes battleSpotlightCanvas and battleBackdropCanvas when resize getContext(2d) returns null so next call re-bakes instead of returning a blank canvas', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91022' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      // (a) ensureBattleSpotlightCanvas resize + null context invalidation
+      access.battleSpotlightCanvas = null;
+      const spot1 = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(spot1).not.toBeNull();
+      expect(spot1!.recorder!.fills.length).toBeGreaterThan(0);
+
+      spot1!.getContext = () => null;
+      const failedSpot = access.ensureBattleSpotlightCanvas(1024, 640);
+      expect(failedSpot).toBeNull();
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(spot1!.width).toBe(0);
+      expect(spot1!.height).toBe(0);
+
+      // Subsequent call at 1024x640 must allocate & bake a fresh non-blank spotlight canvas
+      const recoveredSpot = access.ensureBattleSpotlightCanvas(1024, 640);
+      expect(recoveredSpot).not.toBeNull();
+      expect(recoveredSpot).not.toBe(spot1);
+      expect(recoveredSpot!.width).toBe(1024);
+      expect(recoveredSpot!.height).toBe(640);
+      expect(recoveredSpot!.recorder!.fills.length).toBeGreaterThan(0);
+
+      // (b) bakeBattleBackdropCanvas resize + null context invalidation
+      const readBackdrop = (): FakeElement | null => access.battleBackdropCanvas;
+      access.battleBackdropCanvas = null;
+      access.battleBackdropKey = '';
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      const bg1 = readBackdrop();
+      expect(bg1).not.toBeNull();
+
+      bg1!.getContext = () => null;
+      access.bakeBattleBackdropCanvas(1024, 640);
+      expect(readBackdrop()).toBeNull();
+      expect(access.battleBackdropKey).toBe('');
+      expect(bg1!.width).toBe(0);
+      expect(bg1!.height).toBe(0);
+
+      // Subsequent call at 1024x640 must allocate & bake a fresh non-blank backdrop canvas
+      access.bakeBattleBackdropCanvas(1024, 640);
+      const recoveredBg = readBackdrop();
+      expect(recoveredBg).not.toBeNull();
+      expect(recoveredBg).not.toBe(bg1);
+      expect(recoveredBg!.width).toBe(1024);
+      expect(recoveredBg!.height).toBe(640);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P1-C] unwinds saveDepth === 0 and resets lineDash === [] on mid-draw stroke() throws in reticles, drawEncounterFloorRing (plus tileSize <= 0 guard), and renderBattleStage', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91023' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const foeEntry = {
+        unit: battle.foes[0]!,
+        slotIndex: 0,
+        pos: { x: 790, y: 312 },
+        size: 112,
+        isFront: true,
+      };
+      const backAllyEntry = {
+        unit: battle.allies[1]!,
+        slotIndex: 1,
+        pos: { x: 256, y: 334 },
+        size: 84,
+        isFront: false,
+      };
+
+      // (a) Reticles throw mid-stroke while dashed lineDash is active -> saveDepth === 0 & lineDash === []
+      for (const invoke of [
+        (ctx: CanvasRenderingContext2D) => access.drawTargetLockReticle(ctx, foeEntry),
+        (ctx: CanvasRenderingContext2D) => access.drawBackAllyHoverReticle(ctx, backAllyEntry),
+        (ctx: CanvasRenderingContext2D) => access.drawBackSnipeIndicator(ctx, foeEntry),
+      ] as const) {
+        const dashThrowRec = createCanvasRecorder({ throwOnDashedStroke: true });
+        expect(() => invoke(dashThrowRec.ctx)).toThrow('Synthetic dashed stroke failure');
+        expect(dashThrowRec.saveDepth()).toBe(0);
+        expect(dashThrowRec.currentLineDash()).toEqual([]);
+      }
+
+      // (b) drawEncounterFloorRing degenerate bounds (tileSize <= 0 / NaN) + mid-draw stroke throw
+      const degRec = createCanvasRecorder();
+      access.drawEncounterFloorRing(degRec.ctx, 240, 192, 0, 'common', false);
+      access.drawEncounterFloorRing(degRec.ctx, 240, 192, -12, 'boss', true);
+      access.drawEncounterFloorRing(degRec.ctx, Number.NaN, 192, 48, 'common', false);
+      access.drawEncounterFloorRing(degRec.ctx, 240, Number.POSITIVE_INFINITY, 48, 'common', false);
+      expect(degRec.fills).toHaveLength(0);
+      expect(degRec.strokes).toHaveLength(0);
+      expect(degRec.nonFinite).toEqual([]);
+      expect(degRec.saveDepth()).toBe(0);
+
+      const ringThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+      expect(() => {
+        access.drawEncounterFloorRing(ringThrowRec.ctx, 240, 192, 48, 'common', false);
+      }).toThrow('Synthetic stroke failure');
+      expect(ringThrowRec.saveDepth()).toBe(0);
+
+      // (c) renderBattleStage mid-draw throws across outer world & nested entrance-reticle/plate scopes
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle };
+      const stageThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+      expect(() => {
+        access.renderBattleStage(
+          stageThrowRec.ctx,
+          battle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          null,
+          false,
+        );
+      }).toThrow('Synthetic stroke failure');
+      expect(stageThrowRec.saveDepth()).toBe(0);
+
+      const activeEntrance = {
+        active: true,
+        phase: 'settle',
+        allySlideX: 0,
+        allyBackSlideX: 0,
+        foeSlideX: 0,
+        foeBackSlideX: 0,
+        unitAlpha: 1,
+        plateAlpha: 1,
+        plateOffsetY: 0,
+      };
+      const entranceDashThrowRec = createCanvasRecorder({ throwOnDashedStroke: true });
+      expect(() => {
+        access.renderBattleStage(
+          entranceDashThrowRec.ctx,
+          battle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          activeEntrance,
+          false,
+        );
+      }).toThrow('Synthetic dashed stroke failure');
+      expect(entranceDashThrowRec.saveDepth()).toBe(0);
+      expect(entranceDashThrowRec.currentLineDash()).toEqual([]);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[P2-A] renders full procedural creature geometry (not a single fallback ink oval) in drawBattleUnitWithPedestal when ctx.ellipse is omitted', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91024' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const noEllipseRec = createCanvasRecorder({ omitEllipse: true });
+      access.drawBattleUnitWithPedestal(noEllipseRec.ctx, {
+        unit: battle.allies[0]!,
+        slotIndex: 0,
+        pos: { x: 420, y: 312 },
+        size: 112,
+        isFront: true,
+      });
+
+      expect(noEllipseRec.ellipseCalls).toHaveLength(0);
+      expect(noEllipseRec.saveDepth()).toBe(0);
+      expect(noEllipseRec.maxShadowBlur()).toBe(0);
+      expect(noEllipseRec.nonFinite).toEqual([]);
+      // Procedural creature renderer produces curved silhouette geometry & multi-part fills/strokes
+      expect(noEllipseRec.bezierCalls()).toBeGreaterThan(0);
+      expect(noEllipseRec.fills.length).toBeGreaterThanOrEqual(10);
+      expect(noEllipseRec.strokes.length).toBeGreaterThanOrEqual(4);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 8. Static Art-Direction Redlines
+// =============================================================================
+
+describe('Art R1 #8: Static redlines across ExploreScene.ts & new test suite', () => {
   it('maintains zero shadowBlur, zero Math.random, zero pure black/white hex, and zero forbidden terms', () => {
     const sceneSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
