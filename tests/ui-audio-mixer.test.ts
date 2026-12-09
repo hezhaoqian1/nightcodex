@@ -386,8 +386,8 @@ interface InstalledDom {
   readonly documentListeners: ListenerEntry[];
   readonly dispatchWindowKey: (
     key: string,
-    opts?: { defaultPrevented?: boolean; repeat?: boolean; target?: unknown },
-  ) => { prevented: boolean };
+    opts?: { defaultPrevented?: boolean; repeat?: boolean; shiftKey?: boolean; target?: unknown },
+  ) => { prevented: boolean; stopped: boolean; immediateStopped: boolean };
   readonly dispatchDocumentPointerDown: (target: unknown) => void;
   readonly restore: () => void;
 }
@@ -465,10 +465,13 @@ function installFakeDom(): InstalledDom {
     windowListeners,
     documentListeners,
     dispatchWindowKey(key, opts) {
+      let stopped = false;
+      let immediateStopped = false;
       const evt = {
         key,
         defaultPrevented: opts?.defaultPrevented ?? false,
         repeat: opts?.repeat ?? false,
+        shiftKey: opts?.shiftKey ?? false,
         ctrlKey: false,
         metaKey: false,
         altKey: false,
@@ -476,13 +479,23 @@ function installFakeDom(): InstalledDom {
         preventDefault: () => {
           evt.defaultPrevented = true;
         },
+        stopPropagation: () => {
+          stopped = true;
+        },
+        stopImmediatePropagation: () => {
+          stopped = true;
+          immediateStopped = true;
+        },
       };
       for (const entry of [...windowListeners]) {
         if (entry.type === 'keydown') {
           entry.listener(evt);
+          if (immediateStopped) {
+            break;
+          }
         }
       }
-      return { prevented: evt.defaultPrevented };
+      return { prevented: evt.defaultPrevented, stopped, immediateStopped };
     },
     dispatchDocumentPointerDown(target: unknown) {
       const evt = { target };
@@ -1125,5 +1138,82 @@ describe('Track 1.3 — Mixer CSS Redlines & Non-Overlap Clearance (1280x720 & 1
     const backFoeTop640 = 32 + backFoeTop720 * 0.8;
     expect(popLeft640).toBeGreaterThan(foePlateRight640 + 16);
     expect(popBottom640).toBeLessThan(backFoeTop640 - 16);
+
+    // P1-1: Reduced-motion slider thumb rules MUST separate ::-webkit-slider-thumb and ::-moz-range-thumb
+    // so Chromium/WebKit do not discard the whole selector list.
+    expect(css).not.toMatch(/::-webkit-slider-thumb\s*,[^{]*::-moz-range-thumb/);
+    expect(css).toMatch(/\[data-nc-motion="reduced"\]\s+\.nc-audio-mixer-slider::-webkit-slider-thumb/);
+    expect(css).toMatch(/\[data-nc-motion="reduced"\]\s+\.nc-audio-mixer-slider::-moz-range-thumb/);
+
+    // P2-2: Explore minimap hides cleanly when audio mixer popover is open, and 1060px hides seed pill.
+    expect(css).toMatch(/\.nc-hud--mixer-open\s+\.nc-minimap-panel\s*\{[^}]*visibility:\s*hidden/i);
+    expect(css).toMatch(/@media\s*\(max-width:\s*1060px\)\s*\{[^}]*\.nc-seed-pill\s*\{[^}]*display:\s*none/i);
+  });
+
+  it('moves focus into mixer on open, traps Tab/Shift+Tab without leaking to battle listeners, allows [M] while focused on slider, and blurs on outside close (P1-2, P2-3)', () => {
+    activeDom = installFakeDom();
+    const onToggleMute = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute,
+      onUiSound: vi.fn(),
+    });
+    const battleTabSpy = vi.fn();
+    window.addEventListener('keydown', battleTabSpy);
+
+    try {
+      const snap = createPreviewViewModelSource('battle').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const muteBtn = activeDom.host.findByClass('nc-audio-mixer-mute')!;
+      const closeBtn = activeDom.host.findByClass('nc-audio-mixer-close')!;
+      const [masterSlider, sfxSlider, ambienceSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+
+      // Opening mixer focuses masterSlider inside role="dialog"
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+
+      // [M] while focused on a range slider toggles mute and does not leak
+      const mRes = activeDom.dispatchWindowKey('m', { target: masterSlider });
+      expect(mRes.prevented).toBe(true);
+      expect(mRes.immediateStopped).toBe(true);
+      expect(onToggleMute).toHaveBeenCalledTimes(1);
+      expect(battleTabSpy).not.toHaveBeenCalled();
+
+      // Forward Tab cycles: master -> sfx -> ambience -> mute -> close -> master, blocking battleTabSpy
+      const tab1 = activeDom.dispatchWindowKey('Tab', { target: masterSlider });
+      expect(tab1.prevented).toBe(true);
+      expect(tab1.immediateStopped).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sfxSlider);
+
+      activeDom.dispatchWindowKey('Tab', { target: sfxSlider });
+      expect(activeDom.docState.activeElement).toBe(ambienceSlider);
+
+      activeDom.dispatchWindowKey('Tab', { target: ambienceSlider });
+      expect(activeDom.docState.activeElement).toBe(muteBtn);
+
+      activeDom.dispatchWindowKey('Tab', { target: muteBtn });
+      expect(activeDom.docState.activeElement).toBe(closeBtn);
+
+      activeDom.dispatchWindowKey('Tab', { target: closeBtn });
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+
+      // Backward Shift+Tab wraps cleanly: master -> close -> mute
+      activeDom.dispatchWindowKey('Tab', { target: masterSlider, shiftKey: true });
+      expect(activeDom.docState.activeElement).toBe(closeBtn);
+      activeDom.dispatchWindowKey('Tab', { target: closeBtn, shiftKey: true });
+      expect(activeDom.docState.activeElement).toBe(muteBtn);
+      expect(battleTabSpy).not.toHaveBeenCalled();
+
+      // Outside click closes popover and blurs focus still inside popover
+      activeDom.dispatchDocumentPointerDown(activeDom.host);
+      expect(popover.hidden).toBe(true);
+      expect(activeDom.docState.activeElement).toBeNull();
+    } finally {
+      window.removeEventListener('keydown', battleTabSpy);
+      hud.destroy();
+    }
   });
 });

@@ -1672,4 +1672,118 @@ describe('Per-bus SFX & Ambience volume controls and dynamic ambience ducking ba
       audio.dispose();
     },
   );
+
+  it('resyncs setSfxVolume and setAmbienceVolume when retrying the exact same volume after a transient fault (P1-3)', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { sfxGain, ambienceGain } = mockCtx.getBusNodes();
+
+    // 1. sfxGain transient fault on setSfxVolume(0.2) -> retry same 0.2 MUST resync from live 0.7 to 0.14.
+    const origSfxSet = sfxGain.gain.setValueAtTime.bind(sfxGain.gain);
+    sfxGain.gain.setValueAtTime = () => {
+      throw new Error('Injected sfx fault');
+    };
+    audio.setSfxVolume(0.2);
+    sfxGain.gain.setValueAtTime = origSfxSet;
+    expect(audio.getSfxVolume()).toBe(0.2);
+    expect(sfxGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx, 6);
+
+    audio.setSfxVolume(0.2);
+    expect(sfxGain.gain.evaluateAt(2.0)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx, 6);
+    expect(sfxGain.gain.evaluateAt(2.015)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.2, 6);
+
+    // 2. ambienceGain transient fault on setAmbienceVolume(0.4) -> retry same 0.4 MUST resync from live 0.25 to 0.10.
+    const origAmbSet = ambienceGain.gain.setValueAtTime.bind(ambienceGain.gain);
+    ambienceGain.gain.setValueAtTime = () => {
+      throw new Error('Injected ambience fault');
+    };
+    audio.setAmbienceVolume(0.4);
+    ambienceGain.gain.setValueAtTime = origAmbSet;
+    expect(audio.getAmbienceVolume()).toBe(0.4);
+    expect(ambienceGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience, 6);
+
+    audio.setAmbienceVolume(0.4);
+    expect(ambienceGain.gain.evaluateAt(2.0)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience, 6);
+    expect(ambienceGain.gain.evaluateAt(2.015)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.4, 6);
+
+    audio.dispose();
+  });
+
+  it('forces full resync on stopAllSfx and setReducedStimulus(true) when ambienceGainDesynced during an active volume ramp (P1-4)', () => {
+    for (const mode of ['stopAllSfx', 'prune'] as const) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({
+        createContext: () => mockCtx.asAudioContext(),
+        reducedStimulus: false,
+      });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+      const targetBase = AUDIO_GAIN_DEFAULTS.ambience * 0.4; // 0.10
+
+      // Start ramp [2.0, 2.015], schedule valid future duck at 2.5.
+      audio.setAmbienceVolume(0.4);
+      mockCtx.advanceTime(0.004); // t = 2.004
+      expect(audio.playCue('boss-gong', { delaySec: 0.496 })).toBe(true); // future duck at 2.5
+
+      // Inject fault on an earlier future duck at 2.2 that writes an orphan event then throws.
+      mockCtx.advanceTime(0.001); // t = 2.005
+      const origLin = ambienceGain.gain.linearRampToValueAtTime.bind(ambienceGain.gain);
+      let callCount = 0;
+      ambienceGain.gain.linearRampToValueAtTime = (val: number, t: number) => {
+        callCount += 1;
+        origLin(val, t);
+        if (callCount === 1) {
+          throw new Error('Injected mid-duck fault');
+        }
+        return ambienceGain.gain;
+      };
+      audio.playCue('shield-break', { delaySec: 0.195 }); // mutates at 2.2..2.4 then throws -> ambienceGainDesynced = true
+      ambienceGain.gain.linearRampToValueAtTime = origLin;
+
+      mockCtx.advanceTime(0.001); // t = 2.006 (still inside [2.0, 2.015])
+      if (mode === 'stopAllSfx') {
+        audio.stopAllSfx();
+      } else {
+        audio.setReducedStimulus(true);
+      }
+
+      // Full resync must cancel the dirty orphan automation at 2.2..2.4 and settle cleanly at targetBase (0.10).
+      expect(ambienceGain.gain.evaluateAt(2.021)).toBeCloseTo(targetBase, 6);
+      expect(ambienceGain.gain.evaluateAt(2.25)).toBeCloseTo(targetBase, 6);
+      expect(ambienceGain.gain.evaluateAt(2.4)).toBeCloseTo(targetBase, 6);
+      expect(ambienceGain.gain.evaluateAt(2.7)).toBeCloseTo(targetBase, 6);
+
+      audio.dispose();
+    }
+  });
+
+  it('keeps duckAmbience desync prefix knots strictly monotonic near ctxNow + 0.015 (P2-1)', () => {
+    for (const delaySec of [0.0149995, 0.015, 0.0150005, 0.01501]) {
+      const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+
+      const origSet = ambienceGain.gain.setValueAtTime.bind(ambienceGain.gain);
+      ambienceGain.gain.setValueAtTime = () => {
+        throw new Error('Injected fault');
+      };
+      audio.setAmbienceVolume(0.4); // target base = 0.10, desynced while live = 0.25
+      ambienceGain.gain.setValueAtTime = origSet;
+
+      expect(audio.playCue('boss-gong', { delaySec })).toBe(true);
+      // Events scheduled after cancel must have non-decreasing timestamps and valid final duck curve.
+      const scheduled = ambienceGain.gain.events.filter(
+        (e) => e.kind === 'setValueAtTime' || e.kind === 'linearRampToValueAtTime',
+      );
+      for (let i = 1; i < scheduled.length; i += 1) {
+        expect(scheduled[i]!.time).toBeGreaterThanOrEqual(scheduled[i - 1]!.time - 1e-12);
+      }
+      expect(ambienceGain.gain.evaluateAt(2.0 + delaySec + 0.2)).toBeCloseTo(0.05, 5);
+      expect(ambienceGain.gain.evaluateAt(2.0 + delaySec + 1.0)).toBeCloseTo(0.1, 5);
+
+      audio.dispose();
+    }
+  });
 });

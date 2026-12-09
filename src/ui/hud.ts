@@ -2236,6 +2236,14 @@ export function mountHud(
     applyMixerSliderDom(ambienceSliderRow, ambiencePct);
   }
 
+  const mixerFocusables: readonly HTMLElement[] = [
+    mixerMuteBtn,
+    mixerCloseBtn,
+    masterSliderRow.input,
+    sfxSliderRow.input,
+    ambienceSliderRow.input,
+  ];
+
   function setMixerOpen(
     nextOpen: boolean,
     opts?: { readonly playSound?: boolean; readonly restoreFocus?: boolean },
@@ -2250,8 +2258,18 @@ export function mountHud(
     if (opts?.playSound === true) {
       handlers?.onUiSound?.('focus');
     }
-    if (!nextOpen && opts?.restoreFocus === true && typeof mixerToggleBtn.focus === 'function') {
+    if (nextOpen) {
+      if (typeof masterSliderRow.input.focus === 'function') {
+        masterSliderRow.input.focus();
+      }
+    } else if (opts?.restoreFocus === true && typeof mixerToggleBtn.focus === 'function') {
       mixerToggleBtn.focus();
+    } else if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      mixerPopover.contains(document.activeElement)
+    ) {
+      document.activeElement.blur();
     }
   }
 
@@ -5083,13 +5101,47 @@ export function mountHud(
       event.target instanceof Node &&
       typeof mixerPopover.contains === 'function' &&
       mixerPopover.contains(event.target);
+    if (mixerOpen && event.key === 'Tab') {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      const activeEl =
+        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : event.target instanceof HTMLElement
+            ? event.target
+            : null;
+      const curIdx = activeEl !== null ? mixerFocusables.indexOf(activeEl) : -1;
+      const count = mixerFocusables.length;
+      const nextIdx = event.shiftKey
+        ? curIdx <= 0
+          ? count - 1
+          : curIdx - 1
+        : curIdx < 0 || curIdx >= count - 1
+          ? 0
+          : curIdx + 1;
+      const nextTarget = mixerFocusables[nextIdx];
+      if (nextTarget !== undefined && typeof nextTarget.focus === 'function') {
+        nextTarget.focus();
+      }
+      return;
+    }
     if (
       event.key === 'Escape' &&
       mixerOpen &&
       (!isEditableEventTarget(event.target) || targetInMixer)
     ) {
       event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
       setMixerOpen(false, { playSound: true, restoreFocus: true });
+      return;
+    }
+    if (mixerOpen && targetInMixer && event.key.toLowerCase() === 'm') {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      handlers?.onToggleMute?.();
       return;
     }
     if (isEditableEventTarget(event.target)) {
