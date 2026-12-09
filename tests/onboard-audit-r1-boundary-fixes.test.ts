@@ -45,7 +45,9 @@ function readWorkspaceFile(relPath: string): string {
 // Minimal Headless DOM + Canvas2D Harness
 // =============================================================================
 
-function createNoopCanvasCtx(): CanvasRenderingContext2D {
+function createNoopCanvasCtx(
+  fillRectLog?: Array<readonly [number, number, number, number]>,
+): CanvasRenderingContext2D {
   const noop = (): void => {};
   return new Proxy(
     {
@@ -64,6 +66,11 @@ function createNoopCanvasCtx(): CanvasRenderingContext2D {
     {
       get(target, prop) {
         if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+        if (prop === 'fillRect') {
+          return (x: number, y: number, w: number, h: number) => {
+            fillRectLog?.push([x, y, w, h]);
+          };
+        }
         if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
           return () => ({ addColorStop: noop });
         }
@@ -115,6 +122,7 @@ class FakeElement {
   public readonly attributes = new Map<string, string>();
   public readonly children: FakeElement[] = [];
   public readonly listeners: ListenerEntry[] = [];
+  public readonly fillRectCalls: Array<readonly [number, number, number, number]> = [];
   private _text = '';
 
   public readonly classList = {
@@ -377,7 +385,9 @@ class FakeElement {
   }
 
   public getContext(kind: string): CanvasRenderingContext2D | null {
-    if (this.tagName === 'CANVAS' && kind === '2d') return createNoopCanvasCtx();
+    if (this.tagName === 'CANVAS' && kind === '2d') {
+      return createNoopCanvasCtx(this.fillRectCalls);
+    }
     return null;
   }
 }
@@ -485,35 +495,124 @@ afterEach(() => {
 // 1. [ONB-AUD-6] & [ONB-AUD-7] Weakened Test Hardening Verification
 // =============================================================================
 
-describe('ONB-AUD-6 / ONB-AUD-7: r65-c weakened assertion hardening', () => {
-  it('[ONB-AUD-6] r65-c >=12px floor test genuinely parses and asserts font-size declarations in src/ui/styles.css', () => {
-    const testSrc = readWorkspaceFile('tests/r65-c-defensive-and-ux-polish.test.ts');
-    const startIdx = testSrc.indexOf(
-      "it('preserves balanced CSS braces, media query ordering, >=12px floor, and zero forbidden visual tokens'",
-    );
-    expect(startIdx).toBeGreaterThan(-1);
-    const nextItIdx = testSrc.indexOf("  it('meets WCAG 2.1 AA", startIdx);
-    expect(nextItIdx).toBeGreaterThan(startIdx);
-    const block = testSrc.slice(startIdx, nextItIdx);
+function collectCssFloorAndRedlineViolations(css: string): readonly string[] {
+  const violations: string[] = [];
+  const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const validTokens = new Set<string>();
 
-    // Must actively inspect font-size declarations and enforce the 12px / 0.75rem floor
-    expect(block).toMatch(/font-size/);
-    expect(block).toContain('12');
-    expect(block).toContain('0.75');
+  for (const m of cssNoComments.matchAll(
+    /(?:^|[;{])\s*(--nc-fs-[a-z0-9-]+)\s*:\s*([^;}\r\n]+)/gi,
+  )) {
+    const token = m[1]!;
+    const rawVal = m[2]!.replace(/\s*!important\s*$/i, '').trim();
+    const lit = /^([0-9]*\.?[0-9]+)(px|rem)$/i.exec(rawVal);
+    if (!lit) {
+      violations.push(`non-px/rem token ${token}: ${rawVal}`);
+      continue;
+    }
+    const num = Number(lit[1]);
+    const unit = lit[2]!.toLowerCase();
+    if ((unit === 'px' && num < 12) || (unit === 'rem' && num < 0.75)) {
+      violations.push(`sub-floor token ${token}: ${rawVal}`);
+      continue;
+    }
+    validTokens.add(token);
+  }
 
-    // Independently verify current src/ui/styles.css satisfies the >=12px / >=0.75rem floor
-    const css = readWorkspaceFile('src/ui/styles.css');
-    const literalFontSizes = [...css.matchAll(/font-size\s*:\s*([0-9.]+)(px|rem)\b/gi)];
-    expect(literalFontSizes.length).toBeGreaterThan(0);
-    for (const m of literalFontSizes) {
-      const value = Number(m[1]);
-      const unit = m[2]!.toLowerCase();
-      if (unit === 'px') {
-        expect(value, m[0]).toBeGreaterThanOrEqual(12);
-      } else {
-        expect(value, m[0]).toBeGreaterThanOrEqual(0.75);
+  const checkSizeExpr = (expr: string, label: string): void => {
+    const val = expr.replace(/\s*!important\s*$/i, '').trim();
+    const lit = /^([0-9]*\.?[0-9]+)(px|rem)$/i.exec(val);
+    if (lit) {
+      const num = Number(lit[1]);
+      const unit = lit[2]!.toLowerCase();
+      if ((unit === 'px' && num < 12) || (unit === 'rem' && num < 0.75)) {
+        violations.push(`sub-floor ${label}: ${val}`);
+      }
+      return;
+    }
+    const varM = /^var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([0-9]*\.?[0-9]+)(px|rem))?\s*\)$/i.exec(val);
+    if (!varM) {
+      violations.push(`unsupported ${label}: ${val}`);
+      return;
+    }
+    if (!validTokens.has(varM[1]!)) {
+      violations.push(`unchecked token in ${label}: ${val}`);
+    }
+    if (varM[2] && varM[3]) {
+      const num = Number(varM[2]);
+      const unit = varM[3].toLowerCase();
+      if ((unit === 'px' && num < 12) || (unit === 'rem' && num < 0.75)) {
+        violations.push(`sub-floor fallback in ${label}: ${val}`);
       }
     }
+  };
+
+  for (const m of cssNoComments.matchAll(/(?:^|[;{])\s*font-size\s*:\s*([^;}\r\n]+)/gi)) {
+    checkSizeExpr(m[1]!, 'font-size');
+  }
+
+  const fontPrefixRe =
+    /^(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]\d{0,2}|1000|ultra-condensed|extra-condensed|condensed|semi-condensed|semi-expanded|expanded|extra-expanded|ultra-expanded)$/i;
+  for (const m of cssNoComments.matchAll(/(?:^|[;{])\s*font\s*:\s*([^;}\r\n]+)/gi)) {
+    const rawVal = m[1]!.replace(/\s*!important\s*$/i, '').trim();
+    if (/^(?:inherit|initial|unset|revert|revert-layer)$/i.test(rawVal)) {
+      continue;
+    }
+    const tokens =
+      rawVal.match(/(?:var\([^)]*\)|calc\([^)]*\)|clamp\([^)]*\)|"[^"]*"|'[^']*'|\S+)/gi) ?? [];
+    let idx = 0;
+    while (idx < tokens.length && fontPrefixRe.test(tokens[idx]!)) {
+      idx += 1;
+    }
+    const sizeToken = (tokens[idx] ?? '').split('/')[0] ?? '';
+    checkSizeExpr(sizeToken, 'font shorthand');
+  }
+
+  for (const m of cssNoComments.matchAll(
+    /#(?:000(?:[0f])?|fff(?:[0f])?|000000(?:ff)?|ffffff(?:ff)?)\b/gi,
+  )) {
+    violations.push(`pure black/white hex: ${m[0]}`);
+  }
+
+  for (const m of cssNoComments.matchAll(/\bblur\s*\(/gi)) {
+    violations.push(`forbidden blur(): ${m[0]}`);
+  }
+
+  return violations;
+}
+
+describe('ONB-AUD-6 / ONB-AUD-7: r65-c weakened assertion hardening', () => {
+  it('[ONB-AUD-6 / #11] behaviorally validates CSS >=12px floor, font shorthand, @media --nc-fs-* tokens, pure black/white hex, and blur() on src/ui/styles.css', () => {
+    // 1. Real src/ui/styles.css passes every strict CSS redline check with 0 violations
+    const css = readWorkspaceFile('src/ui/styles.css');
+    expect(collectCssFloorAndRedlineViolations(css)).toEqual([]);
+
+    // 2. Behavioral negative checks prove each bypass vector is actively rejected
+    expect(
+      collectCssFloorAndRedlineViolations('.a { font: 600 10px/1.2 sans-serif; }').length,
+    ).toBeGreaterThan(0);
+    expect(
+      collectCssFloorAndRedlineViolations(
+        ':root { --nc-fs-xs: 12px; } @media (max-width: 900px) { :root { --nc-fs-xs: 0.6em; } }',
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      collectCssFloorAndRedlineViolations(
+        ':root { --nc-fs-xs: 12px; } @media (max-width: 900px) { :root { --nc-fs-xs: 10px; } }',
+      ).length,
+    ).toBeGreaterThan(0);
+    for (const hex of ['#000', '#fff', '#0000', '#ffff', '#000000', '#ffffff', '#000000ff', '#ffffffff']) {
+      expect(
+        collectCssFloorAndRedlineViolations(`.a { color: ${hex}; }`).length,
+        `expected ${hex} rejected`,
+      ).toBeGreaterThan(0);
+    }
+    expect(
+      collectCssFloorAndRedlineViolations('.a { filter: blur(4px); }').length,
+    ).toBeGreaterThan(0);
+    expect(
+      collectCssFloorAndRedlineViolations('.a { backdrop-filter: saturate(1.1) blur (6px); }').length,
+    ).toBeGreaterThan(0);
   });
 
   it('[ONB-AUD-7] r65-c liveAdapter test asserts exploreVm.latestEventLine and protoVm.latestEventLine unconditionally', () => {
@@ -991,5 +1090,393 @@ describe('ONB-AUD-12: vaultOfferModal.ts finite integer normalization', () => {
     } finally {
       modal.destroy();
     }
+  });
+});
+
+// =============================================================================
+// 6. Deep Adversarial Audit (c7395be7) Branch 2: #4(B), #5, #6, #7
+// =============================================================================
+
+describe('Audit c7395be7 #4(B): explore coachStrip suppressed during blocking explore modals', () => {
+  it('hides coachStrip and removes nc-hud--explore-coach-open when an explore blocking modal is open, while keeping battle onboarding intact', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseExplore = createPreviewViewModelSource('dungeon').getSnapshot();
+      const baseBattle = createPreviewViewModelSource('battle').getSnapshot();
+      const exploreOnboarding: NonNullable<UiViewModel['onboarding']> = {
+        mode: 'explore',
+        stepTag: '初夜指引',
+        text: '先寻遗物古坛或异兽交锋，收集本层线索。',
+      };
+      const battleOnboarding: NonNullable<UiViewModel['onboarding']> = {
+        mode: 'battle_pact',
+        stepTag: '结契时机',
+        text: '先施加虚弱再按 [P] 结契。',
+        highlightAction: 'pact',
+      };
+
+      const root = activeDom.host.findByClass('nc-hud')!;
+      const coachStrip = activeDom.host.findByClass('nc-coach-strip')!;
+      expect(root).not.toBeNull();
+      expect(coachStrip).not.toBeNull();
+
+      // Baseline: Floor 1 explore onboarding with NO blocking modal shows coachStrip & class
+      hud.update({
+        ...baseExplore,
+        onboarding: exploreOnboarding,
+        shrineOffer: null,
+        sanctuaryPrompt: null,
+        pendingVault: null,
+        altarOffer: null,
+        eliteTrialOffer: null,
+      });
+      expect(coachStrip.hidden).toBe(false);
+      expect(root.classList.contains('nc-hud--explore-coach-open')).toBe(true);
+
+      // Each of the 5 blocking explore modals must suppress explore-mode coachStrip & root class
+      const blockingModalPatches: Array<readonly [string, Partial<UiViewModel>]> = [
+        ['shrineOffer', { shrineOffer: { shrineId: 'shrine_1', choices: [] } as unknown as UiViewModel['shrineOffer'] }],
+        ['sanctuaryPrompt', { sanctuaryPrompt: { sanctuaryId: 'sanc_1' } as unknown as UiViewModel['sanctuaryPrompt'] }],
+        ['pendingVault', { pendingVault: { vaultId: 'vault_1' } as unknown as UiViewModel['pendingVault'] }],
+        ['altarOffer', { altarOffer: { altarId: 'altar_1' } as unknown as UiViewModel['altarOffer'] }],
+        ['eliteTrialOffer', { eliteTrialOffer: { trialId: 'trial_1' } as unknown as UiViewModel['eliteTrialOffer'] }],
+      ];
+
+      for (const [label, patch] of blockingModalPatches) {
+        hud.update({
+          ...baseExplore,
+          onboarding: exploreOnboarding,
+          shrineOffer: null,
+          sanctuaryPrompt: null,
+          pendingVault: null,
+          altarOffer: null,
+          eliteTrialOffer: null,
+          ...patch,
+        });
+        expect(coachStrip.hidden, `${label} should hide explore coachStrip`).toBe(true);
+        expect(
+          root.classList.contains('nc-hud--explore-coach-open'),
+          `${label} should remove nc-hud--explore-coach-open from root`,
+        ).toBe(false);
+      }
+
+      // Closing the blocking modal restores explore coachStrip & root class
+      hud.update({
+        ...baseExplore,
+        onboarding: exploreOnboarding,
+        shrineOffer: null,
+        sanctuaryPrompt: null,
+        pendingVault: null,
+        altarOffer: null,
+        eliteTrialOffer: null,
+      });
+      expect(coachStrip.hidden).toBe(false);
+      expect(root.classList.contains('nc-hud--explore-coach-open')).toBe(true);
+
+      // Battle onboarding with no explore modal still renders normally
+      hud.update({
+        ...baseBattle,
+        onboarding: battleOnboarding,
+        shrineOffer: null,
+        sanctuaryPrompt: null,
+        pendingVault: null,
+        altarOffer: null,
+        eliteTrialOffer: null,
+      });
+      expect(coachStrip.hidden).toBe(false);
+      expect(coachStrip.classList.contains('nc-coach-strip--battle')).toBe(true);
+      expect(root.classList.contains('nc-hud--explore-coach-open')).toBe(false);
+    } finally {
+      hud.destroy();
+    }
+  });
+});
+
+describe('Audit c7395be7 #5: hud.ts non-string fields, null breakdown, huge minimap & fractional coords', () => {
+  it('survives malformed floorTheme, forecast/eotWarning tooltips, null binding.breakdown, and non-string text fields without throwing', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseExplore = createPreviewViewModelSource('dungeon').getSnapshot();
+      const baseBattle = createPreviewViewModelSource('battle').getSnapshot();
+      const templateUnit = baseBattle.party[0]!;
+
+      // Explore payload with non-string floorTheme.title/detail, seedLabel, saveNotice.text, latestEventLine, onboarding.text, relicToast.name
+      expect(() =>
+        hud.update({
+          ...baseExplore,
+          seedLabel: 42 as unknown as string,
+          saveStatusLabel: 7 as unknown as string,
+          saveNotice: {
+            tone: 'saved',
+            text: null as unknown as string,
+          },
+          latestEventLine: 99 as unknown as string,
+          onboarding: {
+            mode: 'explore',
+            stepTag: 123 as unknown as string,
+            text: 456 as unknown as string,
+          },
+          relicToast: {
+            id: 'relic_toast_malformed',
+            name: null as unknown as string,
+            category: 'dungeon',
+            upside: '视野 +1',
+            downside: '敌意 +1',
+            totalRelics: 1,
+          },
+          dungeon: {
+            ...baseExplore.dungeon,
+            floorTheme: {
+              ruleId: 'lantern_mist' as unknown as NonNullable<UiViewModel['dungeon']['floorTheme']>['ruleId'],
+              turn: 3,
+              chipLabel: '迷雾夜潮',
+              title: undefined as unknown as string,
+              detail: null as unknown as string,
+              tone: 'mist',
+            },
+          },
+        }),
+      ).not.toThrow();
+
+      // Verify floorThemeChip rendered chipLabel cleanly without leaking 'undefined' or 'null'
+      const floorThemeChip = activeDom.host.findByClass('nc-floor-chip--theme');
+      expect(floorThemeChip).not.toBeNull();
+      expect(floorThemeChip!.hidden).toBe(false);
+      expect(floorThemeChip!.textContent).toBe('迷雾夜潮');
+      expect(floorThemeChip!.title).not.toContain('undefined');
+      expect(floorThemeChip!.title).not.toContain('null');
+
+      // Battle payload with forecast.tooltip: null, eotWarning.tooltip: 123, binding.breakdown: null, non-string bondConditionLabel/Progress
+      const benchUnit: UnitView = {
+        ...templateUnit,
+        instanceId: 'bench_malformed_tooltip',
+        isActive: false,
+        hp: 40,
+        maxHp: 60,
+        switchForecast: {
+          matchup: 'advantage',
+          counteredByEnemyElement: null,
+          countersEnemyElement: 'wood',
+          estimatedIncomingDamage: 12,
+          estimatedNetDamage: 8,
+          highRisk: false,
+          lethalRisk: false,
+          isForcedSwitch: false,
+          badgeLabel: '克制',
+          badgeTone: 'advantage',
+          tooltip: null as unknown as string,
+        },
+        eotWarning: {
+          corrodeDamage: 6,
+          echoDamage: 0,
+          totalDamage: 6,
+          netHpDamage: 6,
+          lethalRisk: false,
+          badgeLabel: '蚀-6',
+          tooltip: 123 as unknown as string,
+        },
+      };
+
+      expect(baseBattle.battle).not.toBeNull();
+      expect(baseBattle.battle!.binding).not.toBeNull();
+      const baseBinding = baseBattle.battle!.binding!;
+
+      expect(() =>
+        hud.update({
+          ...baseBattle,
+          party: [templateUnit, benchUnit],
+          battle: {
+            ...baseBattle.battle!,
+            binding: {
+              ...baseBinding,
+              bondConditionLabel: 123 as unknown as string,
+              bondConditionProgress: { bad: true } as unknown as string,
+              pactSetupHint: 789 as unknown as string,
+              breakdown: null as unknown as NonNullable<typeof baseBinding>['breakdown'],
+            },
+          },
+        }),
+      ).not.toThrow();
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('bails safely on huge corrupted minimap dimensions (no RangeError) and ignores fractional minimap cell coords', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement);
+    try {
+      const baseExplore = createPreviewViewModelSource('dungeon').getSnapshot();
+
+      // Huge corrupted minimap dimensions (1e8 x 1e8 triggers RangeError on 64-bit V8; 100000 x 100000 stalls 10B cells)
+      expect(() =>
+        hud.update({
+          ...baseExplore,
+          dungeon: {
+            ...baseExplore.dungeon,
+            width: 100000000,
+            height: 100000000,
+            cells: [
+              { x: 0, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+            ],
+          },
+        }),
+      ).not.toThrow();
+
+      expect(() =>
+        hud.update({
+          ...baseExplore,
+          dungeon: {
+            ...baseExplore.dungeon,
+            width: 100000,
+            height: 100000,
+            cells: [
+              { x: 0, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+            ],
+          },
+        }),
+      ).not.toThrow();
+
+      // Fractional minimap cell coordinates { x: 1.5, y: 2.5 } must NOT throw or draw a stray half-tile
+      const minimapCanvas = activeDom.host.findByClass('nc-minimap-canvas')!;
+      expect(minimapCanvas).not.toBeNull();
+      minimapCanvas.fillRectCalls.length = 0;
+
+      expect(() =>
+        hud.update({
+          ...baseExplore,
+          dungeon: {
+            ...baseExplore.dungeon,
+            width: 8,
+            height: 8,
+            cells: [
+              { x: 1.5, y: 2.5, walkable: true, fog: 'visible', marker: 'relic', hasLantern: false },
+            ],
+          },
+        }),
+      ).not.toThrow();
+
+      // Only the 1 background fillRect(0, 0, minimapW, minimapH) should be drawn; the fractional cell must be skipped
+      expect(minimapCanvas.fillRectCalls.length).toBe(1);
+
+      // Control check: a valid integer cell { x: 1, y: 2 } IS drawn normally (background + 1 cell)
+      minimapCanvas.fillRectCalls.length = 0;
+      hud.update({
+        ...baseExplore,
+        dungeon: {
+          ...baseExplore.dungeon,
+          width: 8,
+          height: 8,
+          cells: [
+            { x: 1, y: 2, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+          ],
+        },
+      });
+      expect(minimapCanvas.fillRectCalls.length).toBe(2);
+    } finally {
+      hud.destroy();
+    }
+  });
+});
+
+describe('Audit c7395be7 #6: codexModal.ts null/undefined open/update & non-string habitatLabel', () => {
+  it('bails cleanly on open(null) / update(undefined) and survives numeric habitatLabel across card & detail rendering', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      expect(() => modal.open(null as unknown as CodexView)).not.toThrow();
+      expect(modal.isOpen()).toBe(false);
+      expect(() => modal.update(undefined as unknown as CodexView)).not.toThrow();
+
+      const baseCodex = createPreviewViewModelSource('dungeon').getSnapshot().codex;
+      const sampleEntry = baseCodex.entries[0]!;
+      const numericHabitatEntry: CodexEntryView = {
+        ...sampleEntry,
+        speciesId: 'numeric_habitat_beast',
+        name: '数值栖地兽',
+        discovered: true,
+        boundCount: 1,
+        habitatLabel: 123 as unknown as string,
+      };
+
+      expect(() =>
+        modal.open({
+          ...baseCodex,
+          entries: [numericHabitatEntry],
+        }),
+      ).not.toThrow();
+      expect(modal.isOpen()).toBe(true);
+
+      const card = activeDom.host.findAll((el) => el.dataset.speciesId === 'numeric_habitat_beast')[0];
+      expect(card).toBeDefined();
+      expect(() => card!.click()).not.toThrow();
+      const detailPane = activeDom.host.findByClass('nc-codex-detail-pane');
+      expect(detailPane?.textContent).toContain('数值栖地兽');
+      expect(detailPane?.textContent).not.toContain('出没 · 123');
+
+      // Calling update(undefined) while open must not throw or crash
+      expect(() => modal.update(undefined as unknown as CodexView)).not.toThrow();
+    } finally {
+      modal.destroy();
+    }
+  });
+});
+
+describe('Audit c7395be7 #7: baseCampView.ts sparse species/encounters, non-string title/silhouetteId & NaN baseStats', () => {
+  it('survives sparse content.species/encounters, non-string title/silhouetteId, and NaN baseStats without throwing or leaking NaN', () => {
+    const sampleSpecies = CONTENT_PACK.species[0]!;
+    const malformedSpecies: SpeciesDef = {
+      ...sampleSpecies,
+      id: 'malformed_bc_beast',
+      name: '残缺测试兽',
+      title: 123 as unknown as string,
+      silhouetteId: null as unknown as string,
+      baseStats: {
+        maxHp: Number.NaN,
+        atk: Number.NaN,
+        def: Number.NaN,
+        spd: Number.NaN,
+      },
+    };
+    const malformedContent: ContentPack = {
+      ...CONTENT_PACK,
+      species: [
+        null as unknown as SpeciesDef,
+        undefined as unknown as SpeciesDef,
+        malformedSpecies,
+        sampleSpecies,
+      ],
+      encounters: [
+        null as unknown as ContentPack['encounters'][number],
+        undefined as unknown as ContentPack['encounters'][number],
+        {
+          ...CONTENT_PACK.encounters[0]!,
+          speciesId: 999 as unknown as string,
+          partnerSpeciesId: 456 as unknown as string,
+        },
+        CONTENT_PACK.encounters[0]!,
+      ],
+    };
+
+    const view = buildBaseCampView({
+      content: malformedContent,
+      meta: null as unknown as Parameters<typeof buildBaseCampView>[0]['meta'],
+    });
+
+    const malformedOpt = view.starters.find((s) => s.speciesId === 'malformed_bc_beast');
+    expect(malformedOpt).toBeDefined();
+    expect(Number.isFinite(malformedOpt!.maxHp)).toBe(true);
+    expect(Number.isFinite(malformedOpt!.atk)).toBe(true);
+    expect(Number.isFinite(malformedOpt!.def)).toBe(true);
+    expect(Number.isFinite(malformedOpt!.spd)).toBe(true);
+    expect(malformedOpt!.maxHp).toBeGreaterThanOrEqual(1);
+    expect(malformedOpt!.atk).toBeGreaterThanOrEqual(1);
+    expect(malformedOpt!.def).toBeGreaterThanOrEqual(0);
+    expect(malformedOpt!.spd).toBeGreaterThanOrEqual(1);
+    expect(malformedOpt!.roleLabel.length).toBeGreaterThan(0);
   });
 });

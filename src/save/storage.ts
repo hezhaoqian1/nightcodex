@@ -7041,6 +7041,10 @@ function isValidRunStateShape(
   let corrodeTideSurgeCount = 0;
   let battleRewardEventCount = 0;
   let bossDefeatedCount = 0;
+  let pactAttemptedCount = 0;
+  let pactResolvedCount = 0;
+  let lastPactAttemptedEv: Record<string, unknown> | undefined;
+  let lastPactAttemptedIdx = -1;
   let turnHazardDamage = 0;
   const runFloor = value['floor'] as number;
   const floorBossSpecs = getRegisteredBossSpecsForFloor(runFloor);
@@ -7282,11 +7286,26 @@ function isValidRunStateShape(
           const skill = effectiveSkillsById.get(skillId);
           return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
         });
+        const codexRecordForP3 = value['codex'] as {
+          readonly entries: Readonly<Record<string, { readonly pactedCount: number }>>;
+        };
+        const codexEntriesForP3 = codexRecordForP3.entries;
         const hadPossiblePartyReplacement =
           validatedMembersForP3.length === 3 &&
+          validatedBossState.bossPacted !== true &&
           (battle['pactAttempts'] as number) >= 1 &&
           (stats['pactsSucceeded'] as number) >= 1 &&
-          (battle['enemyEnrageStacks'] as number) < (battle['pactAttempts'] as number);
+          (battle['enemyEnrageStacks'] as number) < (battle['pactAttempts'] as number) &&
+          validatedBattleEnemies !== undefined &&
+          validatedBattleEnemies.some(
+            (e) =>
+              e != null &&
+              e.uid !== validatedBossState.bossUid &&
+              e.hp === 0 &&
+              e.shield === 0 &&
+              Object.prototype.hasOwnProperty.call(codexEntriesForP3, e.speciesId) &&
+              (codexEntriesForP3[e.speciesId]?.pactedCount ?? 0) >= 1,
+          );
         const requiresP2ShieldBreak =
           p2ShieldGain > 0 &&
           !hadPossiblePartyReplacement &&
@@ -7382,9 +7401,107 @@ function isValidRunStateShape(
       }
     }
   }
+  const isKnownPactSpecies = (sid: unknown): sid is string =>
+    typeof sid === 'string' &&
+    (effectiveSpeciesById.has(sid) ||
+      (allowFallbackEncounters && FALLBACK_ENCOUNTER_SPECIES_IDS.has(sid)));
   for (let evIdx = 0; evIdx < rawLastEvents.length; evIdx += 1) {
     const ev = rawLastEvents[evIdx]!;
     const evType = ev['type'];
+    if (evType === 'pact_attempted') {
+      pactAttemptedCount += 1;
+      const evSpeciesId = ev['speciesId'];
+      if (
+        pactAttemptedCount > 1 ||
+        (stats['pactsAttempted'] as number) < 1 ||
+        (phase === 'battle' && isPlainRecord(battle) && (battle['pactAttempts'] as number) < 1) ||
+        !isKnownPactSpecies(evSpeciesId)
+      ) {
+        return false;
+      }
+      lastPactAttemptedEv = ev;
+      lastPactAttemptedIdx = evIdx;
+    }
+    if (evType === 'pact_resolved') {
+      pactResolvedCount += 1;
+      const evSpeciesId = ev['speciesId'];
+      const matchedAttemptEv =
+        lastPactAttemptedEv !== undefined &&
+        lastPactAttemptedIdx === evIdx - 1 &&
+        lastPactAttemptedEv['speciesId'] === evSpeciesId &&
+        lastPactAttemptedEv['chanceBp'] === ev['chanceBp']
+          ? lastPactAttemptedEv
+          : undefined;
+      if (
+        pactResolvedCount > 1 ||
+        (stats['pactsAttempted'] as number) < 1 ||
+        (phase === 'battle' && isPlainRecord(battle) && (battle['pactAttempts'] as number) < 1) ||
+        !isKnownPactSpecies(evSpeciesId) ||
+        matchedAttemptEv === undefined
+      ) {
+        return false;
+      }
+      if (ev['succeeded'] === true) {
+        const codexRecordForPact = value['codex'] as {
+          readonly entries: Readonly<Record<string, { readonly pactedCount: number }>>;
+        };
+        const codexEntriesForPact = codexRecordForPact.entries;
+        if (
+          ev['enraged'] === true ||
+          (stats['pactsSucceeded'] as number) < 1 ||
+          !Object.prototype.hasOwnProperty.call(codexEntriesForPact, evSpeciesId) ||
+          (codexEntriesForPact[evSpeciesId]?.pactedCount ?? 0) < 1
+        ) {
+          return false;
+        }
+      } else if (
+        ev['enraged'] !== true ||
+        (phase === 'battle' &&
+          isPlainRecord(battle) &&
+          (battle['enemyEnrageStacks'] as number) < 1)
+      ) {
+        return false;
+      }
+      if (phase === 'battle') {
+        const evTargetUid = matchedAttemptEv['targetUid'];
+        const matchedPactEnemy =
+          typeof evTargetUid === 'string' && validatedBattleEnemies !== undefined
+            ? validatedBattleEnemies.find(
+                (enemy) => enemy.uid === evTargetUid && enemy.speciesId === evSpeciesId,
+              )
+            : undefined;
+        if (matchedPactEnemy === undefined) {
+          return false;
+        }
+        if (
+          ev['succeeded'] === true &&
+          (matchedPactEnemy.hp !== 0 ||
+            matchedPactEnemy.shield !== 0 ||
+            !isPlainRecord(battle) ||
+            (battle['enemyEnrageStacks'] as number) >= (battle['pactAttempts'] as number))
+        ) {
+          return false;
+        }
+      } else {
+        const hasPostPactPhaseExit = rawLastEvents
+          .slice(evIdx + 1)
+          .some(
+            (laterEv) =>
+              laterEv['type'] === 'phase_changed' &&
+              laterEv['from'] === 'battle' &&
+              laterEv['to'] === phase,
+          );
+        if (!hasPostPactPhaseExit) {
+          return false;
+        }
+        if (
+          (phase === 'explore' || phase === 'victory') &&
+          (stats['battlesWon'] as number) < 1
+        ) {
+          return false;
+        }
+      }
+    }
     if (evType === 'boss_defeated') {
       bossDefeatedCount += 1;
       if (
@@ -8481,6 +8598,9 @@ function isValidRunStateShape(
         return false;
       }
     }
+  }
+  if (pactAttemptedCount !== pactResolvedCount) {
+    return false;
   }
 
   const difficultyId = value['difficultyId'];
@@ -10196,36 +10316,60 @@ export function loadRunSave(
 }
 
 export function hasCodexChanged(prev: CodexSnapshot, next: CodexSnapshot): boolean {
+  if (prev === next) {
+    return false;
+  }
+  const prevIsObj = isPlainRecord(prev);
+  const nextIsObj = isPlainRecord(next);
+  if (!prevIsObj || !nextIsObj) {
+    return prevIsObj !== nextIsObj;
+  }
   if (
-    prev.pactedSpeciesCount !== next.pactedSpeciesCount ||
-    prev.totalSpeciesCount !== next.totalSpeciesCount ||
-    prev.globalBonusBp !== next.globalBonusBp
+    prev['pactedSpeciesCount'] !== next['pactedSpeciesCount'] ||
+    prev['totalSpeciesCount'] !== next['totalSpeciesCount'] ||
+    prev['globalBonusBp'] !== next['globalBonusBp']
   ) {
     return true;
   }
-  const prevKeys = Object.keys(prev.entries);
-  const nextKeys = Object.keys(next.entries);
+  const prevEntriesRaw = prev['entries'];
+  const nextEntriesRaw = next['entries'];
+  const prevEntriesIsObj = isPlainRecord(prevEntriesRaw);
+  const nextEntriesIsObj = isPlainRecord(nextEntriesRaw);
+  if (!prevEntriesIsObj || !nextEntriesIsObj) {
+    return prevEntriesIsObj !== nextEntriesIsObj;
+  }
+  const prevKeys = Object.keys(prevEntriesRaw);
+  const nextKeys = Object.keys(nextEntriesRaw);
   if (prevKeys.length !== nextKeys.length) {
     return true;
   }
   for (const key of nextKeys) {
-    const p = Object.prototype.hasOwnProperty.call(prev.entries, key)
-      ? prev.entries[key]
-      : undefined;
-    const n = next.entries[key];
-    if (p === undefined || n === undefined) {
+    if (!Object.prototype.hasOwnProperty.call(prevEntriesRaw, key)) {
       return true;
     }
+    const p = prevEntriesRaw[key];
+    const n = nextEntriesRaw[key];
+    if (p === n) {
+      continue;
+    }
+    if (!isPlainRecord(p) || !isPlainRecord(n)) {
+      return true;
+    }
+    const pAffixes = Array.isArray(p['discoveredAffixes']) ? p['discoveredAffixes'] : null;
+    const nAffixes = Array.isArray(n['discoveredAffixes']) ? n['discoveredAffixes'] : null;
     if (
-      p.seenCount !== n.seenCount ||
-      p.pactedCount !== n.pactedCount ||
-      p.discoveredAffixes.length !== n.discoveredAffixes.length
+      p['seenCount'] !== n['seenCount'] ||
+      p['pactedCount'] !== n['pactedCount'] ||
+      (pAffixes === null) !== (nAffixes === null) ||
+      (pAffixes !== null && nAffixes !== null && pAffixes.length !== nAffixes.length)
     ) {
       return true;
     }
-    for (let i = 0; i < n.discoveredAffixes.length; i += 1) {
-      if (p.discoveredAffixes[i] !== n.discoveredAffixes[i]) {
-        return true;
+    if (pAffixes !== null && nAffixes !== null) {
+      for (let i = 0; i < nAffixes.length; i += 1) {
+        if (pAffixes[i] !== nAffixes[i]) {
+          return true;
+        }
       }
     }
   }
@@ -10233,11 +10377,29 @@ export function hasCodexChanged(prev: CodexSnapshot, next: CodexSnapshot): boole
 }
 
 export function hasNewRelics(meta: MetaProgress | null, state: RunState): boolean {
-  if (!Array.isArray(state.relics) || state.relics.length === 0) {
+  if (!isPlainRecord(state) || !Array.isArray(state['relics']) || state['relics'].length === 0) {
     return false;
   }
-  const held = new Set(Array.isArray(meta?.unlockedRelicIds) ? meta.unlockedRelicIds : []);
-  return state.relics.some((relic) => !held.has(relic.id));
+  const held = new Set<string>();
+  if (isPlainRecord(meta) && Array.isArray(meta['unlockedRelicIds'])) {
+    for (const raw of meta['unlockedRelicIds']) {
+      if (typeof raw !== 'string') {
+        continue;
+      }
+      const trimmed = raw.trim();
+      if (trimmed.length > 0 && !isUnsafeKey(trimmed)) {
+        held.add(trimmed);
+      }
+    }
+  }
+  for (const relic of state['relics']) {
+    const trimmed =
+      isPlainRecord(relic) && typeof relic['id'] === 'string' ? relic['id'].trim() : '';
+    if (trimmed.length > 0 && !isUnsafeKey(trimmed) && !held.has(trimmed)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function normalizeCodexTotal(

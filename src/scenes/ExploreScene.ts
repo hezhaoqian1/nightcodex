@@ -410,6 +410,7 @@ interface MutableStatusAuraInput {
   size: number;
   isFront: boolean;
   shield: number;
+  hp: number;
   maxHp: number;
   weakness: number;
   statuses: readonly StatusEffectView[] | undefined;
@@ -428,6 +429,7 @@ const SCRATCH_STATUS_AURA_UNDERLAY: MutableStatusAuraInput = {
   size: 128,
   isFront: true,
   shield: 0,
+  hp: 1,
   maxHp: 1,
   weakness: 0,
   statuses: undefined,
@@ -446,6 +448,7 @@ const SCRATCH_STATUS_AURA_OVERLAY: MutableStatusAuraInput = {
   size: 128,
   isFront: true,
   shield: 0,
+  hp: 1,
   maxHp: 1,
   weakness: 0,
   statuses: undefined,
@@ -747,12 +750,18 @@ interface PositionedBattleUnit {
 }
 
 const STAGE_TEXTURE_KEY = 'nightcodex-stage';
-const EMPTY_LINE_DASH: number[] = [];
+
+interface DirectCanvasEventTargetLike {
+  readonly width: number;
+  readonly height: number;
+  addEventListener?(type: string, listener: () => void): void;
+  removeEventListener?(type: string, listener: () => void): void;
+}
 
 interface DirectCanvasRendererLike {
   readonly type: number;
   readonly config?: object | null;
-  readonly gameCanvas?: { readonly width: number; readonly height: number } | null;
+  readonly gameCanvas?: DirectCanvasEventTargetLike | null;
   readonly gameContext?: unknown;
 }
 
@@ -2203,6 +2212,7 @@ export function computeExploreAutoWalkPath(
   maxSteps = MAX_EXPLORE_AUTOWALK_STEPS,
   corrodeTide?: ExploreAutoWalkCorrodeTideLike | null,
   requireVisibleMask = false,
+  trapMode = true,
 ): number {
   if (
     dungeon === null ||
@@ -2320,7 +2330,8 @@ export function computeExploreAutoWalkPath(
   const hazardToken = autoWalkBfsHazardToken;
 
   // Mark intermediate active visible traps as impassable (destination tile remains allowed)
-  const traps = dungeon.traps;
+  const trapEnabled = trapMode !== false;
+  const traps = trapEnabled ? dungeon.traps : null;
   if (Array.isArray(traps)) {
     for (let i = 0; i < traps.length; i += 1) {
       const trap: TrapNode | null | undefined = traps[i];
@@ -2496,6 +2507,7 @@ export interface ClassifyExploreHoverTileParams {
   readonly altarMode?: boolean;
   readonly eliteTrialMode?: boolean;
   readonly secretRoomMode?: boolean;
+  readonly trapMode?: boolean;
   readonly corrodeTide?: ExploreAutoWalkCorrodeTideLike | null;
   readonly floorThemeTurn?: number;
 }
@@ -2512,6 +2524,7 @@ interface MutableExploreHoverParams {
   altarMode: boolean;
   eliteTrialMode: boolean;
   secretRoomMode: boolean;
+  trapMode: boolean;
   corrodeTide: ExploreAutoWalkCorrodeTideLike | null;
   floorThemeTurn: number | undefined;
 }
@@ -2528,6 +2541,7 @@ const SCRATCH_EXPLORE_HOVER_PARAMS: MutableExploreHoverParams = {
   altarMode: false,
   eliteTrialMode: false,
   secretRoomMode: false,
+  trapMode: false,
   corrodeTide: null,
   floorThemeTurn: undefined,
 };
@@ -2623,6 +2637,7 @@ export function classifyExploreHoverTileKind(
   const altarEnabled = params.altarMode !== false;
   const eliteTrialEnabled = params.eliteTrialMode !== false;
   const secretRoomEnabled = params.secretRoomMode !== false;
+  const trapEnabled = params.trapMode !== false;
 
   const px = playerPos.x;
   const py = playerPos.y;
@@ -2703,6 +2718,7 @@ export function classifyExploreHoverTileKind(
         MAX_EXPLORE_AUTOWALK_STEPS,
         params.corrodeTide,
         true,
+        trapEnabled,
       );
       if (computedLen < 2) {
         return 'none';
@@ -2727,7 +2743,7 @@ export function classifyExploreHoverTileKind(
     }
   }
 
-  if (Array.isArray(dungeon.traps)) {
+  if (trapEnabled && Array.isArray(dungeon.traps)) {
     for (let i = 0; i < dungeon.traps.length; i += 1) {
       const trap = dungeon.traps[i];
       if (
@@ -4846,6 +4862,7 @@ export class ExploreScene extends Phaser.Scene {
   private stageImage: Phaser.GameObjects.Image | null = null;
   private usingDirectGameCanvas = false;
   private rendererClearsBeforeRender = true;
+  private directCanvasTarget: DirectCanvasEventTargetLike | null = null;
   private battleBackdropCanvas: HTMLCanvasElement | null = null;
   private battleBackdropKey = '';
   private battleBackdropDungeonRef: UiViewModel['dungeon'] | null = null;
@@ -5447,13 +5464,15 @@ export class ExploreScene extends Phaser.Scene {
     const altarEnabled = state.altarMode === true;
     const eliteTrialEnabled = state.eliteTrialMode === true;
     const secretRoomEnabled = state.secretRoomMode === true;
+    const trapEnabled = state.trapMode === true;
     const modeMask =
       (sanctuaryEnabled ? 1 : 0) |
       (vaultEnabled ? 2 : 0) |
       (altarEnabled ? 4 : 0) |
       (eliteTrialEnabled ? 8 : 0) |
       (secretRoomEnabled ? 16 : 0) |
-      (floorThemeEnabled ? 32 : 0);
+      (floorThemeEnabled ? 32 : 0) |
+      (trapEnabled ? 64 : 0);
 
     const sameContext =
       px === this.exploreHoverOriginX &&
@@ -5511,6 +5530,7 @@ export class ExploreScene extends Phaser.Scene {
           MAX_EXPLORE_AUTOWALK_STEPS,
           activeCorrodeTide,
           true,
+          trapEnabled,
         );
       }
     }
@@ -5526,6 +5546,7 @@ export class ExploreScene extends Phaser.Scene {
     SCRATCH_EXPLORE_HOVER_PARAMS.altarMode = altarEnabled;
     SCRATCH_EXPLORE_HOVER_PARAMS.eliteTrialMode = eliteTrialEnabled;
     SCRATCH_EXPLORE_HOVER_PARAMS.secretRoomMode = secretRoomEnabled;
+    SCRATCH_EXPLORE_HOVER_PARAMS.trapMode = trapEnabled;
     SCRATCH_EXPLORE_HOVER_PARAMS.corrodeTide = activeCorrodeTide;
     SCRATCH_EXPLORE_HOVER_PARAMS.floorThemeTurn = state.floorTheme?.turn;
     let nextKind: ExploreHoverTileKind;
@@ -5622,6 +5643,7 @@ export class ExploreScene extends Phaser.Scene {
     isFinalStep: boolean,
     corrodeTide?: ExploreAutoWalkCorrodeTideLike | null,
     floorThemeTurn?: number,
+    trapMode = true,
   ): boolean {
     if (
       dungeon == null ||
@@ -5651,7 +5673,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return true;
     }
-    if (Array.isArray(dungeon.traps)) {
+    if (trapMode !== false && Array.isArray(dungeon.traps)) {
       for (let i = 0; i < dungeon.traps.length; i += 1) {
         const trap = dungeon.traps[i];
         if (
@@ -5794,6 +5816,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
     const activeCorrodeTide = this.getActiveExploreCorrodeTide(state);
+    const trapEnabled = state.trapMode === true;
     this.ensureExploreAutoWalkBuffers();
     const pathLen = computeExploreAutoWalkPath(
       floor,
@@ -5805,6 +5828,7 @@ export class ExploreScene extends Phaser.Scene {
       MAX_EXPLORE_AUTOWALK_STEPS,
       activeCorrodeTide,
       true,
+      trapEnabled,
     );
     if (pathLen < 2) {
       return null;
@@ -5834,7 +5858,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     let destHadVisibleTrap = false;
-    if (Array.isArray(floor.traps)) {
+    if (trapEnabled && Array.isArray(floor.traps)) {
       for (let i = 0; i < floor.traps.length; i += 1) {
         const trap = floor.traps[i];
         if (
@@ -6427,8 +6451,15 @@ export class ExploreScene extends Phaser.Scene {
     this.flushSaveSilently();
   };
 
+  private readonly handleDirectCanvasContextRestored = (): void => {
+    this.stageDirty = true;
+  };
+
   private readonly handleVisibilityChange = (): void => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    if (document.visibilityState === 'hidden') {
       this.clearExploreAutoWalkPath();
       this.clearExploreHoverPreview();
       this.clearHeldMovement();
@@ -6437,6 +6468,8 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBattleStageHover();
       this.stageSwitchLockRemainingSec = 0;
       this.flushSaveSilently();
+    } else if (document.visibilityState === 'visible' && this.usingDirectGameCanvas === true) {
+      this.stageDirty = true;
     }
   };
 
@@ -6855,8 +6888,9 @@ export class ExploreScene extends Phaser.Scene {
       this.stageImage !== null ||
       this.stageTexture !== null ||
       this.stageCtx !== null ||
-      this.usingDirectGameCanvas ||
-      !this.rendererClearsBeforeRender
+      this.usingDirectGameCanvas === true ||
+      this.rendererClearsBeforeRender === false ||
+      this.directCanvasTarget !== null
     ) {
       this.handleSceneShutdown();
     }
@@ -6878,14 +6912,22 @@ export class ExploreScene extends Phaser.Scene {
       this.textures.remove(STAGE_TEXTURE_KEY);
     }
     this.rendererClearsBeforeRender = this.resolveRendererClearsBeforeRender();
-    const directCtx = this.resolveDirectGameCanvasContext();
-    if (directCtx !== null) {
+    const directBinding = this.resolveDirectGameCanvasBinding();
+    if (directBinding !== null) {
       this.usingDirectGameCanvas = true;
       this.stageTexture = null;
       this.stageImage = null;
-      this.stageCtx = directCtx;
+      this.stageCtx = directBinding.ctx;
+      this.directCanvasTarget = directBinding.canvas;
+      if (typeof directBinding.canvas.addEventListener === 'function') {
+        directBinding.canvas.addEventListener(
+          'contextrestored',
+          this.handleDirectCanvasContextRestored,
+        );
+      }
     } else {
       this.usingDirectGameCanvas = false;
+      this.directCanvasTarget = null;
       const canvasTex =
         this.textures != null
           ? (this.textures.createCanvas(
@@ -6895,7 +6937,7 @@ export class ExploreScene extends Phaser.Scene {
             ) ?? null)
           : null;
       this.stageTexture = canvasTex;
-      this.stageCtx = canvasTex != null ? canvasTex.getContext() : null;
+      this.stageCtx = canvasTex != null ? (canvasTex.getContext() ?? null) : null;
       if (canvasTex != null && this.add != null) {
         this.stageImage = this.add.image(
           VIEWPORT.width / 2,
@@ -7791,6 +7833,7 @@ export class ExploreScene extends Phaser.Scene {
             size: 128,
             isFront: true,
             shield: 24,
+            hp: 20,
             maxHp: 100,
             weakness: 2,
             statuses: [
@@ -8170,6 +8213,7 @@ export class ExploreScene extends Phaser.Scene {
               isFinalStep,
               activeCorrodeTide,
               state.floorTheme?.turn,
+              state.trapMode === true,
             )
           ) {
             this.clearExploreAutoWalkPath();
@@ -8487,7 +8531,10 @@ export class ExploreScene extends Phaser.Scene {
     return true;
   }
 
-  private resolveDirectGameCanvasContext(): CanvasRenderingContext2D | null {
+  private resolveDirectGameCanvasBinding(): {
+    readonly canvas: DirectCanvasEventTargetLike;
+    readonly ctx: CanvasRenderingContext2D;
+  } | null {
     const canvasRenderType: unknown = Phaser.CANVAS;
     if (typeof canvasRenderType !== 'number') {
       return null;
@@ -8508,7 +8555,8 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
 
-    const canvas = renderer.gameCanvas ?? game?.canvas;
+    const canvas: DirectCanvasEventTargetLike | null | undefined =
+      renderer.gameCanvas ?? game?.canvas;
     if (
       canvas == null ||
       canvas.width !== VIEWPORT.width ||
@@ -8522,7 +8570,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
 
-    return candidateCtx;
+    return { canvas, ctx: candidateCtx };
   }
 
   private resolveSelectedTargetIndex(battle: BattleView | null): number {
@@ -8618,15 +8666,12 @@ export class ExploreScene extends Phaser.Scene {
       if (this.bossCoachDismissed) {
         return null;
       }
-      const bossHint = resolveBossBattleTacticalHint(
+      return resolveBossBattleTacticalHint(
         this.runState,
         snapshot,
         CONTENT_PACK,
         this.hasManualTargetSelection,
       );
-      if (bossHint !== null) {
-        return bossHint;
-      }
     }
     return resolveExploreOnboardingHint(
       this.runState,
@@ -14305,7 +14350,7 @@ export class ExploreScene extends Phaser.Scene {
     const ctx = this.stageCtx;
     const tex = this.stageTexture;
     const vm = this.currentVm;
-    if (ctx == null || (!this.usingDirectGameCanvas && tex == null) || vm == null) {
+    if (ctx == null || (this.usingDirectGameCanvas !== true && tex == null) || vm == null) {
       return;
     }
 
@@ -14318,7 +14363,7 @@ export class ExploreScene extends Phaser.Scene {
     } finally {
       ctx.restore();
     }
-    if (tex !== null) {
+    if (tex != null) {
       tex.refresh();
     }
   }
@@ -14330,15 +14375,19 @@ export class ExploreScene extends Phaser.Scene {
     h: number,
   ): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (this.usingDirectGameCanvas || !this.rendererClearsBeforeRender) {
+    if (this.usingDirectGameCanvas === true || this.rendererClearsBeforeRender === false) {
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
-      if (this.usingDirectGameCanvas) {
+      if (this.usingDirectGameCanvas === true) {
         if (typeof ctx.setLineDash === 'function') {
-          ctx.setLineDash(EMPTY_LINE_DASH);
+          ctx.setLineDash(DASH_EMPTY);
         }
-        if (typeof ctx.filter === 'string' && ctx.filter !== 'none') {
-          ctx.filter = 'none';
+        try {
+          if (typeof ctx.filter === 'string' && ctx.filter !== 'none') {
+            ctx.filter = 'none';
+          }
+        } catch {
+          // Ignore non-writable or throwing filter accessors on non-standard Canvas2D contexts.
         }
       }
       ctx.fillStyle = PALETTE.bgAbyss;
@@ -18169,6 +18218,7 @@ export class ExploreScene extends Phaser.Scene {
       SCRATCH_STATUS_AURA_UNDERLAY.size = size;
       SCRATCH_STATUS_AURA_UNDERLAY.isFront = isFront;
       SCRATCH_STATUS_AURA_UNDERLAY.shield = unit.shield;
+      SCRATCH_STATUS_AURA_UNDERLAY.hp = unit.hp;
       SCRATCH_STATUS_AURA_UNDERLAY.maxHp = unit.maxHp;
       SCRATCH_STATUS_AURA_UNDERLAY.weakness = unit.weakness;
       SCRATCH_STATUS_AURA_UNDERLAY.statuses = unit.statuses;
@@ -18216,6 +18266,7 @@ export class ExploreScene extends Phaser.Scene {
       SCRATCH_STATUS_AURA_OVERLAY.size = size;
       SCRATCH_STATUS_AURA_OVERLAY.isFront = isFront;
       SCRATCH_STATUS_AURA_OVERLAY.shield = unit.shield;
+      SCRATCH_STATUS_AURA_OVERLAY.hp = unit.hp;
       SCRATCH_STATUS_AURA_OVERLAY.maxHp = unit.maxHp;
       SCRATCH_STATUS_AURA_OVERLAY.weakness = unit.weakness;
       SCRATCH_STATUS_AURA_OVERLAY.statuses = unit.statuses;
@@ -20035,6 +20086,16 @@ export class ExploreScene extends Phaser.Scene {
     disposeCreatureCaches();
     this.vfx.clear(true);
 
+    if (
+      this.directCanvasTarget !== null &&
+      typeof this.directCanvasTarget.removeEventListener === 'function'
+    ) {
+      this.directCanvasTarget.removeEventListener(
+        'contextrestored',
+        this.handleDirectCanvasContextRestored,
+      );
+    }
+    this.directCanvasTarget = null;
     this.stageImage?.destroy();
     this.stageImage = null;
     this.stageCtx = null;

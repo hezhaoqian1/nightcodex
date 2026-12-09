@@ -563,6 +563,7 @@ function buildControlledRunState(options?: {
   readonly altars?: DungeonFloor['altars'];
   readonly eliteTrials?: DungeonFloor['eliteTrials'];
   readonly allExplored?: boolean;
+  readonly trapMode?: boolean;
 }): RunState {
   const base = createRun(7001, {
     content: CONTENT_PACK,
@@ -573,7 +574,7 @@ function buildControlledRunState(options?: {
     altarMode: true,
     eliteTrialMode: true,
     secretRoomMode: true,
-    trapMode: true,
+    trapMode: options?.trapMode ?? true,
   });
   const width = options?.width ?? 11;
   const height = options?.height ?? 9;
@@ -664,6 +665,8 @@ type ComputeExploreAutoWalkPathFn = (
     readonly phase?: 'calm' | 'warning' | 'surge';
     readonly floodedMask: readonly boolean[];
   } | null,
+  requireVisibleMask?: boolean,
+  trapMode?: boolean,
 ) => number;
 
 type DirCodeToDirectionFn = (code: number) => Direction | null;
@@ -737,6 +740,7 @@ interface ExploreSceneR70Access {
       readonly floodedMask: readonly boolean[];
     } | null,
     floorThemeTurn?: number,
+    trapMode?: boolean,
   ): boolean;
   resolveExploreStageClickAction(stageX: number, stageY: number): unknown;
   isHoveringExploreSelfTileAction(stageX: number, stageY: number): boolean;
@@ -2380,5 +2384,109 @@ describe('R70 Audit Regression Fixes ([P1-1]..[P1-4], [P2-1]..[P2-3], [R69-2], [
         canAct: true,
       }),
     ).toEqual({ type: 'move', dir: 'left' });
+  });
+
+  it('[Audit #10] computeExploreAutoWalkPath and ExploreScene auto-walk honor trapMode=false without detouring or halting on disabled traps', () => {
+    const { compute, codeToDir, maxSteps } = getComputeExploreAutoWalkPath();
+    const outDirs = new Uint8Array(maxSteps);
+    const outX = new Int16Array(maxSteps);
+    const outY = new Int16Array(maxSteps);
+
+    const activeTrap: TrapNode = {
+      id: 'trap_mode_off',
+      kind: 'spike_plate',
+      pos: { x: 3, y: 2 },
+      triggered: false,
+      disarmed: false,
+      visible: true,
+    };
+
+    // 1. Open room: default & trapMode=true detour (len=6); trapMode=false walks straight through (3,2) (len=4)
+    const openState = buildControlledRunState({
+      width: 7,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+      traps: [activeTrap],
+      trapMode: false,
+    });
+    expect(compute(openState.dungeon, 5, 2, outDirs, outX, outY)).toBe(6);
+    expect(compute(openState.dungeon, 5, 2, outDirs, outX, outY, maxSteps, null, true, true)).toBe(6);
+    const directLen = compute(openState.dungeon, 5, 2, outDirs, outX, outY, maxSteps, null, true, false);
+    expect(directLen).toBe(4);
+    expect(replayPath({ x: 1, y: 2 }, outDirs, directLen, codeToDir)).toEqual([
+      { x: 2, y: 2 },
+      { x: 3, y: 2 },
+      { x: 4, y: 2 },
+      { x: 5, y: 2 },
+    ]);
+
+    // 2. Narrow 1-tile corridor blocked by trap at (3,2): trapMode=true returns 0; trapMode=false returns 4
+    const corridorWalls: Point[] = [
+      { x: 2, y: 1 },
+      { x: 3, y: 1 },
+      { x: 4, y: 1 },
+      { x: 2, y: 3 },
+      { x: 3, y: 3 },
+      { x: 4, y: 3 },
+    ];
+    const corridorState = buildControlledRunState({
+      width: 7,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+      walls: corridorWalls,
+      traps: [activeTrap],
+      trapMode: false,
+    });
+    expect(compute(corridorState.dungeon, 5, 2, outDirs, outX, outY, maxSteps, null, true, true)).toBe(0);
+    expect(compute(corridorState.dungeon, 5, 2, outDirs, outX, outY, maxSteps, null, true, false)).toBe(4);
+
+    // 3. Live ExploreScene click-to-walk & hazard-stop wire state.trapMode === true
+    const { scene } = mountHeadlessScene({ search: '?new=1&seed=7001&trap=0' });
+    try {
+      for (const stateVariant of [
+        { ...corridorState, trapMode: false },
+        corridorState, // trapMode omitted (undefined) by createRun when trapMode: false
+      ]) {
+        scene.runState = stateVariant;
+        scene.refreshViewModel();
+
+        // Direct hazard check honors explicit trapMode=false while preserving default trapMode=true
+        expect(scene.isExploreAutoWalkNextStepBlockedByHazard(stateVariant.dungeon, 3, 2, false)).toBe(true);
+        expect(
+          scene.isExploreAutoWalkNextStepBlockedByHazard(
+            stateVariant.dungeon,
+            3,
+            2,
+            false,
+            null,
+            undefined,
+            false,
+          ),
+        ).toBe(false);
+
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 2);
+        scene.handleStagePointerDown({
+          x: destPt.x,
+          y: destPt.y,
+          button: 0,
+          rightButtonDown: () => false,
+          event: { target: mockCanvasObj },
+        });
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 2, y: 2 });
+        expect(scene.hasActiveExploreAutoWalk()).toBe(true);
+        expect(scene.exploreAutoWalkLen).toBe(4);
+
+        // Advance through (3,2) -> (4,2) -> (5,2) without halting on the disabled trap
+        let now = 200;
+        for (let stepIdx = 0; stepIdx < 16 && scene.hasActiveExploreAutoWalk(); stepIdx += 1) {
+          now += 50;
+          scene.update(now, 50);
+        }
+        expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 5, y: 2 });
+      }
+    } finally {
+      scene.dispose();
+    }
   });
 });

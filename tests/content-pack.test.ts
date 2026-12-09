@@ -2428,7 +2428,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // 3. P2-4: docs/CODEX.md live summary ranges & relic_corridor_chime multiplier must match data
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
-    expect(codexDoc, 'CODEX.md must list relic_corridor_chime multiplier as ×2.80').toContain('`回廊编磬`（×2.80）');
+    const corridorChimeVal = CODEX_DATASET.relics.find((r) => r.id === 'relic_corridor_chime')?.benefit.value ?? 0;
+    const corridorChimeMult = (1 + corridorChimeVal).toFixed(2);
+    expect(
+      codexDoc,
+      `CODEX.md must list relic_corridor_chime multiplier as ×${corridorChimeMult}`,
+    ).toContain(`\`回廊编磬\`（×${corridorChimeMult}）`);
     const minHpPctDmg = Math.min(
       ...CODEX_DATASET.skills
         .filter((s) => s.cost.type === 'hp_pct')
@@ -4478,36 +4483,54 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     };
 
     const claimErrors: string[] = [];
+    let checkedClaims = 0;
     for (const line of sec20Lines) {
       const cells = line.split('|').map((c) => c.trim());
       const id = cells[1]!.replace(/`/g, '');
       const selfRelic = relicById.get(id)!;
       const selfMag = benefitMagnitude(selfRelic);
       const positioning = cells[7] ?? '';
-      for (const m of positioning.matchAll(/([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{4})(?:\s*([+-]?\d+)%?)?/g)) {
+      let prevPeerName: string | undefined;
+      let prevPeerMag: number | undefined;
+      let prevMatchEnd = -1;
+      for (const m of positioning.matchAll(/([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{2,6})(?:\s*([+-]?\d+)%?)?/g)) {
         const op = m[1]!;
         const peerName = m[2]!;
         const citedNumStr = m[3];
+        const matchStart = m.index ?? 0;
+        const matchEnd = matchStart + m[0].length;
         const peer = relicByName.get(peerName);
-        if (peer === undefined) continue;
+        if (peer === undefined) {
+          claimErrors.push(`${id}: unresolved peer relic name "${peerName}" in docs/CODEX.md §20.1`);
+          prevPeerName = undefined;
+          prevPeerMag = undefined;
+          prevMatchEnd = -1;
+          continue;
+        }
+        checkedClaims += 1;
         const peerMag = benefitMagnitude(peer);
         if (citedNumStr !== undefined && Math.abs(Number(citedNumStr)) !== peerMag) {
           claimErrors.push(`${id}: cited ${peerName} ${citedNumStr} != actual ${String(peerMag)}`);
         }
-        const prefixBeforeMatch = positioning.slice(0, m.index ?? 0);
-        const lastOpenParen = Math.max(prefixBeforeMatch.lastIndexOf('（'), prefixBeforeMatch.lastIndexOf('('));
-        const segmentSinceParen = lastOpenParen >= 0 ? prefixBeforeMatch.slice(lastOpenParen + 1) : prefixBeforeMatch;
-        const isFirstInChain = !/[<>]/.test(segmentSinceParen);
-        if (isFirstInChain) {
-          if (op === '>' && !(selfMag > peerMag)) {
-            claimErrors.push(`${id}(${String(selfMag)}) claims > ${peerName}(${String(peerMag)})`);
-          }
-          if (op === '<' && !(selfMag < peerMag)) {
-            claimErrors.push(`${id}(${String(selfMag)}) claims < ${peerName}(${String(peerMag)})`);
-          }
+        const between = prevMatchEnd >= 0 ? positioning.slice(prevMatchEnd, matchStart) : undefined;
+        const continuesChain = between !== undefined && /^\s*$/.test(between);
+        const lhsLabel = continuesChain && prevPeerName !== undefined ? prevPeerName : id;
+        const lhsMag = continuesChain && prevPeerMag !== undefined ? prevPeerMag : selfMag;
+        if (op === '>' && !(lhsMag > peerMag)) {
+          claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims > ${peerName}(${String(peerMag)})`);
         }
+        if (op === '<' && !(lhsMag < peerMag)) {
+          claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims < ${peerName}(${String(peerMag)})`);
+        }
+        prevPeerName = peerName;
+        prevPeerMag = peerMag;
+        prevMatchEnd = matchEnd;
       }
     }
+    expect(
+      checkedClaims,
+      'Must inspect > 0 inline > / < numeric claims in docs/CODEX.md §20.1 (prevent vacuous pass)',
+    ).toBeGreaterThan(0);
     expect(claimErrors, 'All inline > / < numeric claims in docs/CODEX.md §20.1 must hold against src/data/relics.ts').toEqual([]);
   });
 
@@ -4522,17 +4545,498 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // [R56 P1-1] No sim.ts Balance Flags bullet may claim all 12 Batch 8A-Part1 relics have 0 alerts while listing a Batch 8A-Part1 relic name
     const batch8aNames = CODEX_DATASET.relics.slice(108, 120).map((r) => r.name);
+    let checkedZeroAlertBullets = 0;
     for (const line of sec1149.split(/\r?\n/)) {
       if (!line.includes('全量 Balance Flags')) continue;
-      if (line.includes('全 12 件 Batch 8A-Part1 新遗物 `0` 告警')) {
+      if (/全\s*12\s*件\s*Batch 8A-Part1\s*新遗物.*`0`\s*告警/.test(line)) {
+        checkedZeroAlertBullets += 1;
         const leaked = batch8aNames.filter((name) => line.includes(name));
         expect(leaked, `[R56 P1-1] Bullet claims 0 Batch 8A-Part1 alerts while citing: ${leaked.join(', ')}`).toEqual([]);
       }
     }
+    expect(
+      checkedZeroAlertBullets,
+      '[Balance-Q1 P2-1] R56 P1-1 guard must inspect >= 2 Balance Flags lines in §11.49 (prevent vacuous pass)',
+    ).toBeGreaterThanOrEqual(2);
 
     // [R56 P1-2] §11.49 item 3 must reconcile relic_watch_clapper's final 666174f orthogonal drawback swap (incoming_damage_mult: 1.09 / copper_gong damage_mult: 0.88)
     const item3 = sec1149.split(/\r?\n/).find((l) => l.startsWith('3. **`[R54 P0-2]`')) ?? '';
     expect(item3, '[R56 P1-2] §11.49 item 3 must cite final relic_watch_clapper incoming_damage_mult: 1.09').toContain('incoming_damage_mult');
     expect(item3, '[R56 P1-2] §11.49 item 3 must cite relic_copper_gong damage_mult: 0.88 swap').toContain('relic_copper_gong');
+  });
+
+  it('[Balance-Q1 P1-1/P1-4] prevents gcd stack overflow on huge encounter weights and sanitizes NaN/Infinity in direct buildContentPack calls', () => {
+    // 1. P1-1: 2-slot + 1-slot encounters in same bucket with huge weight (1e308) must not stack-overflow recursive gcd
+    const hugeWeightPack = buildContentPack({
+      species: CODEX_DATASET.species.slice(0, 4),
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_small',
+          name: '轻权双兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [
+            { speciesId: CODEX_DATASET.species[0]!.id, row: 'front', levelScale: 0.5 },
+            { speciesId: CODEX_DATASET.species[1]!.id, row: 'back', levelScale: 0.5 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_huge',
+          name: '巨权单兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 1e308,
+          enemies: [{ speciesId: CODEX_DATASET.species[2]!.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+    expect(hugeWeightPack.encounters.length).toBeGreaterThanOrEqual(3);
+    for (const entry of hugeWeightPack.encounters) {
+      expect(Number.isSafeInteger(entry.weight) && entry.weight >= 1).toBe(true);
+    }
+
+    // 1b. R2 P1-2: Coprime high-weight bucket exceeding MAX_ENCOUNTER_WEIGHT after LCM must scale proportionally instead of flat-capping to 1:1
+    const propScalePack = buildContentPack({
+      species: CODEX_DATASET.species.slice(0, 4),
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_a',
+          name: '高权单兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 999_999,
+          enemies: [{ speciesId: CODEX_DATASET.species[0]!.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_b',
+          name: '中权单兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 600_000,
+          enemies: [{ speciesId: CODEX_DATASET.species[1]!.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_c',
+          name: '低权双兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 1,
+          enemies: [
+            { speciesId: CODEX_DATASET.species[2]!.id, row: 'front', levelScale: 0.5 },
+            { speciesId: CODEX_DATASET.species[3]!.id, row: 'back', levelScale: 0.5 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+    const entryA = propScalePack.encounters.find((e) => e.encounterId === 'enc_a')!;
+    const entryB = propScalePack.encounters.find((e) => e.encounterId === 'enc_b')!;
+    expect(entryA.weight).toBeLessThanOrEqual(1_000_000);
+    expect(entryB.weight).toBeLessThanOrEqual(1_000_000);
+    expect(entryA.weight / entryB.weight).toBeCloseTo(999_999 / 600_000, 3);
+
+    // 2. P1-4 & R2 P1-3: Direct buildContentPack must never leak NaN/Infinity or collapse power in affixes, bondCondition, skills, relics, or encounter slots
+    const baseAffix = CODEX_DATASET.affixes[0]!;
+    const baseSpecies = CODEX_DATASET.species.find((s) => s.rarity === 'rare')!;
+    const baseSkill = CODEX_DATASET.skills.find((s) => s.trigger === 'active')!;
+    const baseRelic = CODEX_DATASET.relics[0]!;
+    const sanitizedPack = buildContentPack({
+      species: [
+        {
+          ...baseSpecies,
+          startingShield: Number.POSITIVE_INFINITY,
+          bondCondition: { type: 'min_weakness', stacks: Number.NaN, description: '虚弱测试' },
+        },
+      ],
+      skills: [
+        {
+          ...baseSkill,
+          id: 'skill_inf_hits',
+          chargeGain: Number.POSITIVE_INFINITY,
+          effects: [
+            { kind: 'damage', power: 10, hits: Number.POSITIVE_INFINITY, echoRatio: Number.POSITIVE_INFINITY },
+          ],
+        },
+        {
+          ...baseSkill,
+          id: 'skill_nan_hits',
+          effects: [
+            { kind: 'damage', power: 10, hits: Number.NaN },
+            { kind: 'damage', power: Number.NaN, hits: 2 },
+          ],
+        },
+      ],
+      relics: [
+        {
+          ...baseRelic,
+          benefit: { type: 'evade_cost_delta', value: Number.NEGATIVE_INFINITY },
+          drawback: { type: 'hostility_delta', value: Number.NaN },
+        },
+      ],
+      affixes: [
+        {
+          ...baseAffix,
+          statMods: { hp: 10, atk: Number.NaN, spd: 2 },
+          statPctMods: { def: Number.POSITIVE_INFINITY, spd: Number.NaN },
+        },
+      ],
+      encounters: [
+        {
+          id: 'enc_inf_shield',
+          name: '无限护盾测试',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [
+            { speciesId: baseSpecies.id, row: 'front', levelScale: 0.5, extraShield: Number.POSITIVE_INFINITY },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+
+    const mappedAffix = sanitizedPack.affixes[0]!;
+    expect(mappedAffix.statMod?.hpFlat).toBe(10);
+    expect(mappedAffix.statMod?.spdFlat).toBe(2);
+    expect(mappedAffix.statMod?.atkFlat).toBeUndefined();
+    expect(mappedAffix.statMod?.defBp).toBeUndefined();
+    expect(sanitizedPack.species[0]!.startingShield).toBeUndefined();
+    expect(Number.isFinite(sanitizedPack.species[0]!.bondCondition?.value ?? 0)).toBe(true);
+    expect(sanitizedPack.species[0]!.bondCondition?.value).toBe(1);
+    const mappedSkill = sanitizedPack.skills[0]!;
+    expect(mappedSkill.chargeGain === undefined || Number.isFinite(mappedSkill.chargeGain)).toBe(true);
+    expect(mappedSkill.effect).toBe('damage');
+    expect(mappedSkill.power).toBe(80);
+    expect(mappedSkill.basePower).toBe(10);
+    expect(mappedSkill.effects?.[0]?.kind).toBe('damage');
+    if (mappedSkill.effects?.[0]?.kind === 'damage') {
+      expect(mappedSkill.effects[0].hits).toBeUndefined();
+      expect(mappedSkill.effects[0].echoRatioBp).toBeUndefined();
+    }
+    const nanHitsSkill = sanitizedPack.skills[1]!;
+    expect(nanHitsSkill.effect).toBe('damage');
+    expect(nanHitsSkill.power).toBe(80);
+    expect(nanHitsSkill.basePower).toBe(10);
+    expect(sanitizedPack.relics[0]!.dungeonMod).toBeUndefined();
+    expect(sanitizedPack.encounters[0]!.enemySlots?.[0]?.extraShield).toBeUndefined();
+  });
+
+  it('[Balance-Q1c P1-1/P1-2/P2-3/P2-4/P2-5] normalizes overlapping floor buckets per component, blocks partnerSpeciesId bleed, aligns post-round shields/hits, recognizes boss leads, and guards sparse/1e20 inputs', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sp1 = CODEX_DATASET.species[1]!;
+    const sp2 = CODEX_DATASET.species[2]!;
+    const sp3 = CODEX_DATASET.species[3]!;
+
+    // 1. P1-1 Repro A: overlapping floor buckets (1..1 1-slot w=300 vs 1..2 2-slot w=100) -> exact 3:1 Floor-1 total weight ratio
+    const overlapRatioPack = buildContentPack({
+      species: [sp0, sp1, sp2],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_bucket_a',
+          name: '单兽高权',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 300,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_bucket_b',
+          name: '双兽跨层',
+          floorMin: 1,
+          floorMax: 2,
+          kind: 'normal',
+          weight: 100,
+          enemies: [
+            { speciesId: sp1.id, row: 'front', levelScale: 0.5 },
+            { speciesId: sp2.id, row: 'back', levelScale: 0.5 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+    const f1TotalA = overlapRatioPack.encounters
+      .filter((e) => e.encounterId === 'enc_bucket_a' && e.floorMin <= 1 && e.floorMax >= 1)
+      .reduce((acc, e) => acc + e.weight, 0);
+    const f1TotalB = overlapRatioPack.encounters
+      .filter((e) => e.encounterId === 'enc_bucket_b' && e.floorMin <= 1 && e.floorMax >= 1)
+      .reduce((acc, e) => acc + e.weight, 0);
+    expect(f1TotalA).toBeGreaterThan(0);
+    expect(f1TotalB).toBeGreaterThan(0);
+    expect(f1TotalA).toBe(f1TotalB * 3);
+
+    // 1b. P1-1 Repro B: overlapping buckets with maxWeightBig scaling -> exact 1:1 Floor-1 ratio between enc_big_a and enc_other_bucket
+    const overlapBigPack = buildContentPack({
+      species: [sp0, sp1, sp2, sp3],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_big_a',
+          name: '巨权甲兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 999_999,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_big_b',
+          name: '微权双兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 1,
+          enemies: [
+            { speciesId: sp1.id, row: 'front', levelScale: 0.5 },
+            { speciesId: sp2.id, row: 'back', levelScale: 0.5 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_other_bucket',
+          name: '巨权跨层',
+          floorMin: 1,
+          floorMax: 2,
+          kind: 'normal',
+          weight: 999_999,
+          enemies: [{ speciesId: sp3.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+    const bigATotal = overlapBigPack.encounters
+      .filter((e) => e.encounterId === 'enc_big_a' && e.floorMin <= 1 && e.floorMax >= 1)
+      .reduce((acc, e) => acc + e.weight, 0);
+    const otherBucketTotal = overlapBigPack.encounters
+      .filter((e) => e.encounterId === 'enc_other_bucket' && e.floorMin <= 1 && e.floorMax >= 1)
+      .reduce((acc, e) => acc + e.weight, 0);
+    expect(bigATotal).toBeLessThanOrEqual(1_000_000);
+    expect(otherBucketTotal).toBeLessThanOrEqual(1_000_000);
+    expect(bigATotal).toBe(otherBucketTotal);
+
+    // 2. P1-2: Unrelated later encounter sharing speciesId must NEVER contaminate earlier encounter's partnerSpeciesId
+    const partnerBleedPack = buildContentPack({
+      species: [sp0, sp1],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_solo_first',
+          name: '孤影首遇',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_duo_later',
+          name: '双影后遇',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [
+            { speciesId: sp0.id, row: 'front', levelScale: 0.5 },
+            { speciesId: sp1.id, row: 'back', levelScale: 0.5 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+    const soloEntry = partnerBleedPack.encounters.find(
+      (e) => e.encounterId === 'enc_solo_first' && e.speciesId === sp0.id,
+    );
+    expect(soloEntry).toBeDefined();
+    expect(soloEntry?.partnerSpeciesId).toBeUndefined();
+    expect(soloEntry?.enemySlots).toHaveLength(1);
+
+    // 3. P2-3: Post-rounding > 0 check for startingShield / extraShield (0.4 must omit, never emit 0) and aligned eff.hits
+    const baseSkill = CODEX_DATASET.skills.find((s) => s.trigger === 'active')!;
+    const roundingPack = buildContentPack({
+      species: [{ ...sp0, startingShield: 0.4 }],
+      skills: [
+        {
+          ...baseSkill,
+          id: 'skill_frac_hits_low',
+          effects: [{ kind: 'damage', power: 10, hits: 1.4 }],
+        },
+        {
+          ...baseSkill,
+          id: 'skill_frac_hits_high',
+          effects: [{ kind: 'damage', power: 10, hits: 2.6 }],
+        },
+      ],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_frac_shield',
+          name: '微盾测试',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5, extraShield: 0.4 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+    expect('startingShield' in roundingPack.species[0]!).toBe(false);
+    expect('extraShield' in roundingPack.encounters[0]!.enemySlots![0]!).toBe(false);
+    const lowHitsSkill = roundingPack.skills.find((s) => s.id === 'skill_frac_hits_low')!;
+    expect(lowHitsSkill.basePower).toBe(10);
+    expect(lowHitsSkill.power).toBe(80);
+    expect(lowHitsSkill.effects?.[0]?.kind).toBe('damage');
+    if (lowHitsSkill.effects?.[0]?.kind === 'damage') {
+      expect(lowHitsSkill.effects[0].hits).toBeUndefined();
+    }
+    const highHitsSkill = roundingPack.skills.find((s) => s.id === 'skill_frac_hits_high')!;
+    expect(highHitsSkill.basePower).toBe(30);
+    expect(highHitsSkill.power).toBe(240);
+    if (highHitsSkill.effects?.[0]?.kind === 'damage') {
+      expect(highHitsSkill.effects[0].hits).toBe(3);
+    }
+
+    // 4. P2-4: selectEncounterSlotsForTier must recognize 'boss' rarity (not just 'rare') as boss/elite leads
+    const commonSidekick: DataSpeciesDef = { ...sp0, id: 'sp_common_sidekick', rarity: 'common' };
+    const bossLead: DataSpeciesDef = { ...sp1, id: 'sp_boss_lead', rarity: 'boss' };
+    const bossRarityPack = buildContentPack({
+      species: [commonSidekick, bossLead],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: 'enc_boss_rarity_lead',
+          name: '真王测试',
+          floorMin: 3,
+          floorMax: 3,
+          kind: 'boss',
+          weight: 20,
+          enemies: [
+            { speciesId: commonSidekick.id, row: 'front', levelScale: 0.5 },
+            { speciesId: bossLead.id, row: 'back', levelScale: 0.8 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 2,
+        },
+        {
+          id: 'enc_elite_boss_coguardian',
+          name: '精锐伴王',
+          floorMin: 2,
+          floorMax: 2,
+          kind: 'elite',
+          weight: 20,
+          enemies: [
+            { speciesId: commonSidekick.id, row: 'front', levelScale: 0.6 },
+            { speciesId: bossLead.id, row: 'back', levelScale: 0.7 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 2,
+        },
+      ],
+    });
+    const bossEntries = bossRarityPack.encounters.filter((e) => e.encounterId === 'enc_boss_rarity_lead');
+    expect(bossEntries.map((e) => e.speciesId)).toEqual([bossLead.id]);
+    const eliteEntries = bossRarityPack.encounters.filter((e) => e.encounterId === 'enc_elite_boss_coguardian');
+    expect(eliteEntries.map((e) => e.speciesId).sort()).toEqual([bossLead.id, commonSidekick.id].sort());
+
+    // 5. P2-5: Sparse/null entries in effects/enemies/encounters must not throw, and toInt must clamp 1e20 to safe integers
+    const sparseEffects = new Array<typeof baseSkill['effects'][number]>(3);
+    sparseEffects[1] = null as unknown as typeof baseSkill['effects'][number];
+    sparseEffects[2] = { kind: 'damage', power: 1e20 };
+    const sparseEnemies = new Array<CodexDataset['encounters'][number]['enemies'][number]>(3);
+    sparseEnemies[1] = null as unknown as CodexDataset['encounters'][number]['enemies'][number];
+    sparseEnemies[2] = { speciesId: sp0.id, row: 'front', levelScale: 0.5, extraShield: 1e20 };
+    const sparseEncounters = new Array<CodexDataset['encounters'][number]>(3);
+    sparseEncounters[1] = null as unknown as CodexDataset['encounters'][number];
+    sparseEncounters[2] = {
+      id: 'enc_sparse_safe',
+      name: '稀疏安全',
+      floorMin: 1,
+      floorMax: 1,
+      kind: 'normal',
+      weight: 10,
+      enemies: sparseEnemies,
+      allowEvade: true,
+      rewardRelicChoices: 1,
+    };
+    const baseAffix = CODEX_DATASET.affixes[0]!;
+    let sparsePack: ContentPack | undefined;
+    expect(() => {
+      sparsePack = buildContentPack({
+        species: [{ ...sp0, stats: { hp: 1e20, atk: 1e20, def: 1e20, spd: 1e20 }, startingShield: 1e20 }],
+        skills: [{ ...baseSkill, id: 'skill_sparse_safe', effects: sparseEffects }],
+        relics: [],
+        affixes: [{ ...baseAffix, statMods: { hp: 1e20, atk: -1e20 } }],
+        encounters: sparseEncounters,
+      });
+    }).not.toThrow();
+    expect(sparsePack).toBeDefined();
+    expect(sparsePack!.skills[0]!.power).toBe(Number.MAX_SAFE_INTEGER);
+    expect(sparsePack!.species[0]!.baseStats.maxHp).toBe(Number.MAX_SAFE_INTEGER);
+    expect(sparsePack!.species[0]!.startingShield).toBe(Number.MAX_SAFE_INTEGER);
+    expect(sparsePack!.affixes[0]!.statMod?.hpFlat).toBe(Number.MAX_SAFE_INTEGER);
+    expect(sparsePack!.affixes[0]!.statMod?.atkFlat).toBe(-Number.MAX_SAFE_INTEGER);
+    expect(sparsePack!.encounters).toHaveLength(1);
+    expect(sparsePack!.encounters[0]!.enemySlots?.[0]?.extraShield).toBe(Number.MAX_SAFE_INTEGER);
+    // Verify every emitted numeric value is a safe integer
+    const unsafeNums: string[] = [];
+    const scanSafeInts = (val: unknown, path: string): void => {
+      if (typeof val === 'number') {
+        if (!Number.isSafeInteger(val)) unsafeNums.push(`${path}=${String(val)}`);
+        return;
+      }
+      if (Array.isArray(val)) {
+        val.forEach((v, idx) => scanSafeInts(v, `${path}[${String(idx)}]`));
+        return;
+      }
+      if (val !== null && typeof val === 'object') {
+        for (const [k, v] of Object.entries(val)) scanSafeInts(v, `${path}.${k}`);
+      }
+    };
+    scanSafeInts(sparsePack, 'sparsePack');
+    expect(unsafeNums).toEqual([]);
   });
 });
