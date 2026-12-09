@@ -3259,21 +3259,24 @@ function drawHaloText(
   maxWidth?: number,
 ): void {
   ctx.save();
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  ctx.miterLimit = 2;
-  ctx.strokeStyle = PALETTE.inkDeep;
-  ctx.lineWidth = strokeWidth;
-  if (maxWidth !== undefined) {
-    ctx.strokeText(text, x, y, maxWidth);
-    ctx.fillStyle = fillColor;
-    ctx.fillText(text, x, y, maxWidth);
-  } else {
-    ctx.strokeText(text, x, y);
-    ctx.fillStyle = fillColor;
-    ctx.fillText(text, x, y);
+  try {
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.miterLimit = 2;
+    ctx.strokeStyle = PALETTE.inkDeep;
+    ctx.lineWidth = strokeWidth;
+    if (maxWidth !== undefined) {
+      ctx.strokeText(text, x, y, maxWidth);
+      ctx.fillStyle = fillColor;
+      ctx.fillText(text, x, y, maxWidth);
+    } else {
+      ctx.strokeText(text, x, y);
+      ctx.fillStyle = fillColor;
+      ctx.fillText(text, x, y);
+    }
+  } finally {
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 function drawCornerBrackets(
@@ -3286,28 +3289,31 @@ function drawCornerBrackets(
   color: string,
 ): void {
   ctx.save();
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.5;
-  ctx.lineCap = 'square';
-  ctx.beginPath();
-  // Top-left
-  ctx.moveTo(x, y + len);
-  ctx.lineTo(x, y);
-  ctx.lineTo(x + len, y);
-  // Top-right
-  ctx.moveTo(x + w - len, y);
-  ctx.lineTo(x + w, y);
-  ctx.lineTo(x + w, y + len);
-  // Bottom-left
-  ctx.moveTo(x, y + h - len);
-  ctx.lineTo(x, y + h);
-  ctx.lineTo(x + len, y + h);
-  // Bottom-right
-  ctx.moveTo(x + w - len, y + h);
-  ctx.lineTo(x + w, y + h);
-  ctx.lineTo(x + w, y + h - len);
-  ctx.stroke();
-  ctx.restore();
+  try {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = 'square';
+    ctx.beginPath();
+    // Top-left
+    ctx.moveTo(x, y + len);
+    ctx.lineTo(x, y);
+    ctx.lineTo(x + len, y);
+    // Top-right
+    ctx.moveTo(x + w - len, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + len);
+    // Bottom-left
+    ctx.moveTo(x, y + h - len);
+    ctx.lineTo(x, y + h);
+    ctx.lineTo(x + len, y + h);
+    // Bottom-right
+    ctx.moveTo(x + w - len, y + h);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x + w, y + h - len);
+    ctx.stroke();
+  } finally {
+    ctx.restore();
+  }
 }
 
 interface ResolvedBattleUnits {
@@ -7887,18 +7893,39 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropCanvas.width !== VIEWPORT.width ||
       this.battleBackdropCanvas.height !== VIEWPORT.height
     ) {
-      const backdrop = this.battleBackdropCanvas ?? document.createElement('canvas');
-      backdrop.width = VIEWPORT.width;
-      backdrop.height = VIEWPORT.height;
-      const bCtx = typeof backdrop.getContext === 'function' ? backdrop.getContext('2d') : null;
-      if (bCtx !== null) {
-        bCtx.fillStyle = PALETTE.bgAbyss;
-        bCtx.fillRect(0, 0, 1, 1);
-      }
-      this.battleBackdropCanvas = backdrop;
+      const reuse = this.battleBackdropCanvas;
+      this.battleBackdropCanvas = null;
       this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
+      this.battleBackdropDungeonRef = null;
+      this.battleBackdropSeed = '';
+      this.battleBackdropWidth = 0;
+      this.battleBackdropHeight = 0;
+      this.battleBackdropSecretRoomsRef = undefined;
+      this.battleBackdropSecretBits = 0;
+      const backdrop = reuse ?? document.createElement('canvas');
+      if (backdrop != null && typeof backdrop.getContext === 'function') {
+        let ready = false;
+        try {
+          backdrop.width = VIEWPORT.width;
+          backdrop.height = VIEWPORT.height;
+          const bCtx = backdrop.getContext('2d');
+          if (bCtx !== null) {
+            bCtx.fillStyle = PALETTE.bgAbyss;
+            bCtx.fillRect(0, 0, 1, 1);
+            this.battleBackdropCanvas = backdrop;
+            ready = true;
+          }
+        } finally {
+          if (!ready) {
+            try {
+              backdrop.width = 0;
+              backdrop.height = 0;
+            } catch {
+              // Ignore cleanup errors on hostile/read-only canvas stubs
+            }
+          }
+        }
+      }
     }
     (this.vfx as { prewarm?: (w: number, h: number) => void }).prewarm?.(
       VIEWPORT.width,
@@ -17582,13 +17609,26 @@ export class ExploreScene extends Phaser.Scene {
     return bits;
   }
 
-  private bakeBattleBackdropCanvas(width: number, height: number): void {
-    if (
-      typeof document === 'undefined' ||
-      document === null ||
-      typeof document.createElement !== 'function'
-    ) {
-      return;
+  private bakeBattleBackdropCanvas(width: number, height: number): boolean {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      if (this.battleBackdropCanvas !== null) {
+        const stale = this.battleBackdropCanvas;
+        this.battleBackdropCanvas = null;
+        this.battleBackdropKey = '';
+        this.battleBackdropDungeonRef = null;
+        this.battleBackdropSeed = '';
+        this.battleBackdropWidth = 0;
+        this.battleBackdropHeight = 0;
+        this.battleBackdropSecretRoomsRef = undefined;
+        this.battleBackdropSecretBits = 0;
+        try {
+          stale.width = 0;
+          stale.height = 0;
+        } catch {
+          // Ignore cleanup errors on hostile/read-only canvas stubs
+        }
+      }
+      return false;
     }
     const d = this.currentVm.dungeon;
     const seed = this.runState?.seed ?? '';
@@ -17607,7 +17647,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropSecretRoomsRef === secretRooms &&
       this.battleBackdropSecretBits === secretBits
     ) {
-      return;
+      return true;
     }
     const key = this.getBackdropDungeonKey(width, height);
     if (
@@ -17622,7 +17662,14 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropHeight = height;
       this.battleBackdropSecretRoomsRef = secretRooms;
       this.battleBackdropSecretBits = secretBits;
-      return;
+      return true;
+    }
+    if (
+      typeof document === 'undefined' ||
+      document === null ||
+      typeof document.createElement !== 'function'
+    ) {
+      return false;
     }
     const reuse = this.battleBackdropCanvas;
     this.battleBackdropCanvas = null;
@@ -17633,20 +17680,9 @@ export class ExploreScene extends Phaser.Scene {
     this.battleBackdropHeight = 0;
     this.battleBackdropSecretRoomsRef = undefined;
     this.battleBackdropSecretBits = 0;
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-      if (reuse !== null) {
-        try {
-          reuse.width = 0;
-          reuse.height = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
-      }
-      return;
-    }
     const cache = reuse ?? document.createElement('canvas');
     if (cache == null || typeof cache.getContext !== 'function') {
-      return;
+      return false;
     }
     let baked = false;
     try {
@@ -17656,13 +17692,20 @@ export class ExploreScene extends Phaser.Scene {
       }
       const cacheCtx = cache.getContext('2d');
       if (cacheCtx === null) {
-        return;
+        return false;
       }
       drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
       const spotlightOverlay = this.ensureBattleSpotlightCanvas(width, height);
+      let blittedSpotlight = false;
       if (spotlightOverlay !== null && typeof cacheCtx.drawImage === 'function') {
-        cacheCtx.drawImage(spotlightOverlay, 0, 0);
-      } else {
+        try {
+          cacheCtx.drawImage(spotlightOverlay, 0, 0);
+          blittedSpotlight = true;
+        } catch {
+          // Fall back to flat atmospheric veil fill when offscreen drawImage throws
+        }
+      }
+      if (!blittedSpotlight) {
         cacheCtx.fillStyle = BATTLE_VEIL_FALLBACK;
         cacheCtx.fillRect(0, 0, width, height);
       }
@@ -17675,6 +17718,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropSecretRoomsRef = secretRooms;
       this.battleBackdropSecretBits = secretBits;
       baked = true;
+      return true;
     } finally {
       if (!baked) {
         try {
@@ -17693,15 +17737,25 @@ export class ExploreScene extends Phaser.Scene {
     height: number,
   ): void {
     if (typeof ctx.drawImage === 'function') {
-      this.bakeBattleBackdropCanvas(width, height);
+      const ready = this.bakeBattleBackdropCanvas(width, height);
 
-      if (this.battleBackdropCanvas !== null) {
-        ctx.drawImage(this.battleBackdropCanvas, 0, 0);
-        return;
+      if (
+        ready &&
+        this.battleBackdropCanvas !== null &&
+        this.battleBackdropCanvas.width === width &&
+        this.battleBackdropCanvas.height === height &&
+        this.battleBackdropKey !== ''
+      ) {
+        try {
+          ctx.drawImage(this.battleBackdropCanvas, 0, 0);
+          return;
+        } catch {
+          // Fall through to direct viewport + veil render when drawImage throws
+        }
       }
     }
 
-    // Fallback for non-DOM or drawImage-less test contexts
+    // Fallback for non-DOM, drawImage-less, stale-cache, or throwing-drawImage contexts
     drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
     ctx.fillStyle = BATTLE_VEIL_FALLBACK;
     ctx.fillRect(0, 0, width, height);
@@ -17720,14 +17774,21 @@ export class ExploreScene extends Phaser.Scene {
     // Warmup renders directly onto detached warmup ctx (warming tiles.ts caches without touching battleBackdropCanvas/Key).
     if (isWarmup) {
       drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
+      let blittedSpotlight = false;
       if (
         this.battleSpotlightCanvas !== null &&
         this.battleSpotlightCanvas.width === width &&
         this.battleSpotlightCanvas.height === height &&
         typeof ctx.drawImage === 'function'
       ) {
-        ctx.drawImage(this.battleSpotlightCanvas, 0, 0);
-      } else {
+        try {
+          ctx.drawImage(this.battleSpotlightCanvas, 0, 0);
+          blittedSpotlight = true;
+        } catch {
+          // Fall back to flat atmospheric veil fill when warmup drawImage throws
+        }
+      }
+      if (!blittedSpotlight) {
         ctx.fillStyle = BATTLE_VEIL_FALLBACK;
         ctx.fillRect(0, 0, width, height);
       }
@@ -18194,37 +18255,40 @@ export class ExploreScene extends Phaser.Scene {
     const label = resolveFrontTargetReticleLabel(hasAutoBackSnipe);
 
     ctx.save();
-    ctx.font = FONT_MONO_12_BOLD;
-    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, label) + 14;
-    const pillH = 20;
-    const pillX = clamp(
-      Math.round(pos.x - pillW * 0.5),
-      VIEWPORT.safePadding,
-      VIEWPORT.width - VIEWPORT.safePadding - pillW,
-    );
-    const pillY = clamp(
-      Math.round(plinthY + ry + 6),
-      VIEWPORT.safePadding,
-      VIEWPORT.height - VIEWPORT.safePadding - pillH,
-    );
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.amberPrimary;
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
+    try {
+      ctx.font = FONT_MONO_12_BOLD;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, label) + 14;
+      const pillH = 20;
+      const pillX = clamp(
+        Math.round(pos.x - pillW * 0.5),
+        VIEWPORT.safePadding,
+        VIEWPORT.width - VIEWPORT.safePadding - pillW,
+      );
+      const pillY = clamp(
+        Math.round(plinthY + ry + 6),
+        VIEWPORT.safePadding,
+        VIEWPORT.height - VIEWPORT.safePadding - pillH,
+      );
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.amberPrimary;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(
-      ctx,
-      label,
-      pillX + pillW * 0.5,
-      pillY + pillH * 0.5 + 0.5,
-      PALETTE.amberBright,
-      2.2,
-    );
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(
+        ctx,
+        label,
+        pillX + pillW * 0.5,
+        pillY + pillH * 0.5 + 0.5,
+        PALETTE.amberBright,
+        2.2,
+      );
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawBackAllyHoverReticle(
@@ -18511,55 +18575,58 @@ export class ExploreScene extends Phaser.Scene {
         : `${formatBackSnipeKeyPrefix(backSnipeKeys)} 越排满伤`;
 
     ctx.save();
-    ctx.font = FONT_MONO_12_BOLD;
-    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, label) + 14;
-    const pillH = 20;
-    const minPillX = Math.max(VIEWPORT.safePadding, BATTLE_STAGE_SLOTS.foeFront.x + 80);
-    const maxPillX = VIEWPORT.width - VIEWPORT.safePadding - pillW;
-    let pillX = clamp(Math.round(pos.x - pillW * 0.5), minPillX, maxPillX);
-    const minPillY = Math.max(
-      VIEWPORT.safePadding,
-      Math.round(BATTLE_FIXED_ANCHORS.turnOrderRail.y + 24),
-    );
-    const maxPillY = VIEWPORT.height - VIEWPORT.safePadding - pillH;
-    let pillY = clamp(Math.round(pos.y - size * 0.5 - pillH - 10), minPillY, maxPillY);
-    if (
-      synergyHudRect !== undefined &&
-      synergyHudRect !== null &&
-      pillX + pillW > synergyHudRect.x - 4 &&
-      pillX < synergyHudRect.x + synergyHudRect.width + 4 &&
-      pillY + pillH > synergyHudRect.y - 4 &&
-      pillY < synergyHudRect.y + synergyHudRect.height + 4
-    ) {
-      const shiftedX = Math.round(synergyHudRect.x - pillW - 6);
-      if (shiftedX >= minPillX) {
-        pillX = shiftedX;
-      } else {
-        pillY = clamp(Math.round(synergyHudRect.y + synergyHudRect.height + 6), minPillY, maxPillY);
+    try {
+      ctx.font = FONT_MONO_12_BOLD;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, label) + 14;
+      const pillH = 20;
+      const minPillX = Math.max(VIEWPORT.safePadding, BATTLE_STAGE_SLOTS.foeFront.x + 80);
+      const maxPillX = VIEWPORT.width - VIEWPORT.safePadding - pillW;
+      let pillX = clamp(Math.round(pos.x - pillW * 0.5), minPillX, maxPillX);
+      const minPillY = Math.max(
+        VIEWPORT.safePadding,
+        Math.round(BATTLE_FIXED_ANCHORS.turnOrderRail.y + 24),
+      );
+      const maxPillY = VIEWPORT.height - VIEWPORT.safePadding - pillH;
+      let pillY = clamp(Math.round(pos.y - size * 0.5 - pillH - 10), minPillY, maxPillY);
+      if (
+        synergyHudRect !== undefined &&
+        synergyHudRect !== null &&
+        pillX + pillW > synergyHudRect.x - 4 &&
+        pillX < synergyHudRect.x + synergyHudRect.width + 4 &&
+        pillY + pillH > synergyHudRect.y - 4 &&
+        pillY < synergyHudRect.y + synergyHudRect.height + 4
+      ) {
+        const shiftedX = Math.round(synergyHudRect.x - pillW - 6);
+        if (shiftedX >= minPillX) {
+          pillX = shiftedX;
+        } else {
+          pillY = clamp(Math.round(synergyHudRect.y + synergyHudRect.height + 6), minPillY, maxPillY);
+        }
       }
+
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.jadeBright;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+
+      ctx.fillStyle = PALETTE.allyTeal;
+      ctx.fillRect(pillX + 1, pillY + 1, 3, pillH - 2);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(
+        ctx,
+        label,
+        pillX + pillW * 0.5 + 1,
+        pillY + pillH * 0.5 + 0.5,
+        PALETTE.jadeBright,
+        2.2,
+      );
+    } finally {
+      ctx.restore();
     }
-
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.jadeBright;
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
-
-    ctx.fillStyle = PALETTE.allyTeal;
-    ctx.fillRect(pillX + 1, pillY + 1, 3, pillH - 2);
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(
-      ctx,
-      label,
-      pillX + pillW * 0.5 + 1,
-      pillY + pillH * 0.5 + 0.5,
-      PALETTE.jadeBright,
-      2.2,
-    );
-    ctx.restore();
   }
 
   private resolveIntentVisual(intent: EnemyIntentView, isEnraged: boolean): IntentVisual {
@@ -18858,46 +18925,49 @@ export class ExploreScene extends Phaser.Scene {
     const hoveredLiving = isHovered && !isFainted;
 
     ctx.save();
-    ctx.globalAlpha *= safeAlpha;
-    ctx.font = FONT_MONO_12;
-    const textW = this.measureMono12CeilWidth(ctx, label);
-    const rawBadgeW = Math.max(28, textW + ALLY_KEY_BADGE_PAD_X);
-    const badgeW = rawBadgeW % 2 === 0 ? rawBadgeW : rawBadgeW + 1;
-    const badgeH = ALLY_KEY_BADGE_HEIGHT;
-    const baseBadgeX = clamp(
-      Math.round(pos.x - badgeW * 0.5),
-      VIEWPORT.safePadding,
-      VIEWPORT.width - VIEWPORT.safePadding - badgeW,
-    );
-    const badgeX = baseBadgeX + safeSlideX;
-    const badgeY = clamp(
-      Math.round(plinthY + pedestalRy + 5),
-      VIEWPORT.safePadding,
-      ALLY_KEY_BADGE_MAX_BOTTOM_Y - badgeH,
-    );
+    try {
+      ctx.globalAlpha *= safeAlpha;
+      ctx.font = FONT_MONO_12;
+      const textW = this.measureMono12CeilWidth(ctx, label);
+      const rawBadgeW = Math.max(28, textW + ALLY_KEY_BADGE_PAD_X);
+      const badgeW = rawBadgeW % 2 === 0 ? rawBadgeW : rawBadgeW + 1;
+      const badgeH = ALLY_KEY_BADGE_HEIGHT;
+      const baseBadgeX = clamp(
+        Math.round(pos.x - badgeW * 0.5),
+        VIEWPORT.safePadding,
+        VIEWPORT.width - VIEWPORT.safePadding - badgeW,
+      );
+      const badgeX = baseBadgeX + safeSlideX;
+      const badgeY = clamp(
+        Math.round(plinthY + pedestalRy + 5),
+        VIEWPORT.safePadding,
+        ALLY_KEY_BADGE_MAX_BOTTOM_Y - badgeH,
+      );
 
-    traceRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 3);
-    ctx.fillStyle = ALLY_KEY_BADGE_FILL;
-    ctx.fill();
-    ctx.strokeStyle = isFainted
-      ? PALETTE.borderStrong
-      : hoveredLiving
-        ? PALETTE.amberBright
-        : PALETTE.amberPrimary;
-    ctx.lineWidth = hoveredLiving ? 1.8 : 1;
-    ctx.stroke();
+      traceRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 3);
+      ctx.fillStyle = ALLY_KEY_BADGE_FILL;
+      ctx.fill();
+      ctx.strokeStyle = isFainted
+        ? PALETTE.borderStrong
+        : hoveredLiving
+          ? PALETTE.amberBright
+          : PALETTE.amberPrimary;
+      ctx.lineWidth = hoveredLiving ? 1.8 : 1;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(
-      ctx,
-      label,
-      badgeX + badgeW * 0.5,
-      badgeY + badgeH * 0.5 + 0.5,
-      isFainted ? PALETTE.textMuted : PALETTE.amberBright,
-      2,
-    );
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(
+        ctx,
+        label,
+        badgeX + badgeW * 0.5,
+        badgeY + badgeH * 0.5 + 0.5,
+        isFainted ? PALETTE.textMuted : PALETTE.amberBright,
+        2,
+      );
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawUnitClanTelemetryRibbon(
@@ -18972,51 +19042,54 @@ export class ExploreScene extends Phaser.Scene {
     const availableW = maxRowW - (overflowCount > 0 ? overflowW + gap : 0);
 
     ctx.save();
-    ctx.font = FONT_MONO_12;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+    try {
+      ctx.font = FONT_MONO_12;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
 
-    const rawW0 = this.measureMono12CeilWidth(ctx, text0) + 16;
-    const rawW1 = shownCount === 2 ? this.measureMono12CeilWidth(ctx, text1) + 16 : 0;
-    const maxSingleW = shownCount === 2 ? Math.floor((availableW - gap) * 0.56) : availableW;
-    let w0 = Math.min(maxSingleW, Math.max(76, rawW0));
-    let w1 = shownCount === 2 ? Math.min(availableW - gap - w0, Math.max(70, rawW1)) : 0;
-    if (shownCount === 2 && w0 + gap + w1 > availableW) {
-      const scale = (availableW - gap) / (w0 + w1);
-      w0 = Math.floor(w0 * scale);
-      w1 = availableW - gap - w0;
-    }
+      const rawW0 = this.measureMono12CeilWidth(ctx, text0) + 16;
+      const rawW1 = shownCount === 2 ? this.measureMono12CeilWidth(ctx, text1) + 16 : 0;
+      const maxSingleW = shownCount === 2 ? Math.floor((availableW - gap) * 0.56) : availableW;
+      let w0 = Math.min(maxSingleW, Math.max(76, rawW0));
+      let w1 = shownCount === 2 ? Math.min(availableW - gap - w0, Math.max(70, rawW1)) : 0;
+      if (shownCount === 2 && w0 + gap + w1 > availableW) {
+        const scale = (availableW - gap) / (w0 + w1);
+        w0 = Math.floor(w0 * scale);
+        w1 = availableW - gap - w0;
+      }
 
-    const totalW =
-      (shownCount === 2 ? w0 + gap + w1 : w0) + (overflowCount > 0 ? gap + overflowW : 0);
-    const startX = Math.round(centerX - totalW * 0.5);
+      const totalW =
+        (shownCount === 2 ? w0 + gap + w1 : w0) + (overflowCount > 0 ? gap + overflowW : 0);
+      const startX = Math.round(centerX - totalW * 0.5);
 
-    drawCuePill(ctx, startX, pillY, w0, pillH, text0, color0);
-    let cursorX = startX + w0;
-    if (shownCount === 2 && w1 >= 48) {
-      cursorX += gap;
-      drawCuePill(ctx, cursorX, pillY, w1, pillH, text1, color1);
-      cursorX += w1;
+      drawCuePill(ctx, startX, pillY, w0, pillH, text0, color0);
+      let cursorX = startX + w0;
+      if (shownCount === 2 && w1 >= 48) {
+        cursorX += gap;
+        drawCuePill(ctx, cursorX, pillY, w1, pillH, text1, color1);
+        cursorX += w1;
+      }
+      if (overflowCount > 0) {
+        cursorX += gap;
+        traceRoundedRect(ctx, cursorX, pillY, overflowW, pillH, 3);
+        ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = PALETTE.borderStrong;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        drawHaloText(
+          ctx,
+          `+${overflowCount}`,
+          cursorX + overflowW * 0.5,
+          pillY + pillH * 0.5 + 0.5,
+          PALETTE.textPrimary,
+          2,
+          overflowW - 4,
+        );
+      }
+    } finally {
+      ctx.restore();
     }
-    if (overflowCount > 0) {
-      cursorX += gap;
-      traceRoundedRect(ctx, cursorX, pillY, overflowW, pillH, 3);
-      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
-      ctx.fill();
-      ctx.strokeStyle = PALETTE.borderStrong;
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
-      drawHaloText(
-        ctx,
-        `+${overflowCount}`,
-        cursorX + overflowW * 0.5,
-        pillY + pillH * 0.5 + 0.5,
-        PALETTE.textPrimary,
-        2,
-        overflowW - 4,
-      );
-    }
-    ctx.restore();
   }
 
   private releaseCachedTextMetricsForCtx(ctx: CanvasRenderingContext2D): void {
@@ -19670,136 +19743,170 @@ export class ExploreScene extends Phaser.Scene {
               : '我先手';
 
     ctx.save();
-    ctx.font = FONT_MONO_12_BOLD;
-    const turnLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, turnLabel);
-    const tagLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, tagLabel);
-    const leftPad = Math.max(82, turnLabelW + 24);
-    const rightPad = Math.max(74, tagLabelW + 28);
-    const slotCount = Math.max(1, turnOrder.length);
-    const maxCenterW = Math.max(80, 540 - leftPad - rightPad);
-    const slotStride = showSpd
-      ? Math.min(94, Math.max(72, Math.floor((maxCenterW + 10) / slotCount)))
-      : Math.min(56, Math.max(46, Math.floor((maxCenterW + 6) / slotCount)));
-    const slotsWidth = slotCount * slotStride - (showSpd ? 10 : 6);
-    const railW = Math.min(540, Math.max(264, leftPad + slotsWidth + rightPad));
-    const railH = 38;
-    const railX = Math.round(anchor.x - railW * 0.5);
-    const railY = Math.round(anchor.y - railH * 0.5);
+    try {
+      ctx.font = FONT_MONO_12_BOLD;
+      const turnLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, turnLabel);
+      const tagLabelW = this.measureFontCeilWidth(ctx, FONT_MONO_12_BOLD, tagLabel);
+      const leftPad = Math.max(82, turnLabelW + 24);
+      const rightPad = Math.max(74, tagLabelW + 28);
+      const slotCount = Math.max(1, turnOrder.length);
+      const maxCenterW = Math.max(80, 540 - leftPad - rightPad);
+      const slotStride = showSpd
+        ? Math.min(94, Math.max(72, Math.floor((maxCenterW + 10) / slotCount)))
+        : Math.min(56, Math.max(46, Math.floor((maxCenterW + 6) / slotCount)));
+      const slotsWidth = slotCount * slotStride - (showSpd ? 10 : 6);
+      const railW = Math.min(540, Math.max(264, leftPad + slotsWidth + rightPad));
+      const railH = 38;
+      const railX = Math.round(anchor.x - railW * 0.5);
+      const railY = Math.round(anchor.y - railH * 0.5);
 
-    traceRoundedRect(ctx, railX, railY, railW, railH, 4);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
-    ctx.fill();
-    ctx.strokeStyle = enrageStacks > 0 || isBoss ? PALETTE.dangerCoral : PALETTE.borderStrong;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-
-    // Left: Turn counter
-    ctx.font = FONT_MONO_12_BOLD;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    drawHaloText(ctx, turnLabel, railX + 12, anchor.y + 0.5, PALETTE.amberBright, 2.2);
-
-    // Center: SPD-ordered actor badges (我 jade-teal rounded pill + square frame vs 敌 vermilion-coral chamfered badge + diamond frame)
-    const startX = railX + leftPad;
-    const sideBadgeW = 16;
-    const sideBadgeH = 18;
-    const sideBadgeY = Math.round(anchor.y - sideBadgeH * 0.5);
-    for (let i = 0; i < turnOrder.length; i += 1) {
-      const slot = turnOrder[i];
-      if (!slot) continue;
-      const slotLeft = startX + i * slotStride;
-      const sx = slotLeft + 32;
-      const sy = anchor.y + (slot.isCurrent ? 2 : 0);
-      const half = slot.isCurrent ? 13 : 12;
-      const isAllySlot = slot.side === 'ally';
-
-      // High-contrast side badge (我 vs 敌) with shape + luminance + color redundancy
-      ctx.save();
-      if (isAllySlot) {
-        traceRoundedRect(ctx, slotLeft, sideBadgeY, sideBadgeW, sideBadgeH, 3);
-      } else {
-        const bx0 = slotLeft;
-        const bx1 = slotLeft + sideBadgeW;
-        const by0 = sideBadgeY;
-        const by1 = sideBadgeY + sideBadgeH;
-        const ch = 3;
-        ctx.beginPath();
-        ctx.moveTo(bx0 + ch, by0);
-        ctx.lineTo(bx1 - ch, by0);
-        ctx.lineTo(bx1, by0 + ch);
-        ctx.lineTo(bx1, by1 - ch);
-        ctx.lineTo(bx1 - ch, by1);
-        ctx.lineTo(bx0 + ch, by1);
-        ctx.lineTo(bx0, by1 - ch);
-        ctx.lineTo(bx0, by0 + ch);
-        ctx.closePath();
-      }
-      ctx.fillStyle = isAllySlot ? PALETTE.allyTeal : PALETTE.dangerCoral;
+      traceRoundedRect(ctx, railX, railY, railW, railH, 4);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
       ctx.fill();
-      ctx.strokeStyle = slot.isCurrent
-        ? PALETTE.amberBright
-        : isAllySlot
-          ? PALETTE.jadeBright
-          : PALETTE.foeOchre;
-      ctx.lineWidth = slot.isCurrent ? 1.5 : 1.1;
+      ctx.strokeStyle = enrageStacks > 0 || isBoss ? PALETTE.dangerCoral : PALETTE.borderStrong;
+      ctx.lineWidth = 1.4;
       ctx.stroke();
 
-      ctx.font = FONT_SANS_12_BOLD;
-      ctx.textAlign = 'center';
+      // Left: Turn counter
+      ctx.font = FONT_MONO_12_BOLD;
+      ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = PALETTE.textOnAmber;
-      ctx.fillText(isAllySlot ? '我' : '敌', slotLeft + sideBadgeW * 0.5, anchor.y + 0.5);
-      ctx.restore();
+      drawHaloText(ctx, turnLabel, railX + 12, anchor.y + 0.5, PALETTE.amberBright, 2.2);
 
-      ctx.save();
-      if (isAllySlot) {
-        traceRoundedRect(ctx, sx - half, sy - half, half * 2, half * 2, 3);
-      } else {
-        ctx.beginPath();
-        ctx.moveTo(sx, sy - half - 1);
-        ctx.lineTo(sx + half + 1, sy);
-        ctx.lineTo(sx, sy + half + 1);
-        ctx.lineTo(sx - half - 1, sy);
-        ctx.closePath();
-      }
-      ctx.fillStyle = PALETTE.bgIndigo;
-      ctx.fill();
-      ctx.strokeStyle = slot.isBossUltimateDeferred
-        ? PALETTE.dangerCoral
-        : slot.isCurrent
-          ? PALETTE.amberBright
-          : isAllySlot
-            ? PALETTE.allyTeal
-            : PALETTE.dangerCoral;
-      ctx.lineWidth = slot.isCurrent || slot.isBossUltimateDeferred ? 2 : 1.25;
-      ctx.stroke();
+      // Center: SPD-ordered actor badges (我 jade-teal rounded pill + square frame vs 敌 vermilion-coral chamfered badge + diamond frame)
+      const startX = railX + leftPad;
+      const sideBadgeW = 16;
+      const sideBadgeH = 18;
+      const sideBadgeY = Math.round(anchor.y - sideBadgeH * 0.5);
+      for (let i = 0; i < turnOrder.length; i += 1) {
+        const slot = turnOrder[i];
+        if (!slot) continue;
+        const slotLeft = startX + i * slotStride;
+        const sx = slotLeft + 32;
+        const sy = anchor.y + (slot.isCurrent ? 2 : 0);
+        const half = slot.isCurrent ? 13 : 12;
+        const isAllySlot = slot.side === 'ally';
 
-      const railFacing = isAllySlot ? 'right' : 'left';
-      let railBadge: HTMLCanvasElement | undefined;
-      if (!isWarmup) {
-        const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
-        railBadge = this.railSpriteCache.get(railKey);
-        if (
-          railBadge === undefined &&
-          typeof document !== 'undefined' &&
-          document !== null &&
-          typeof document.createElement === 'function'
-        ) {
-          if (this.railSpriteCache.size >= 32) {
-            for (const oldCanvas of this.railSpriteCache.values()) {
-              oldCanvas.width = 0;
-              oldCanvas.height = 0;
-            }
-            this.railSpriteCache.clear();
+        // High-contrast side badge (我 vs 敌) with shape + luminance + color redundancy
+        ctx.save();
+        try {
+          if (isAllySlot) {
+            traceRoundedRect(ctx, slotLeft, sideBadgeY, sideBadgeW, sideBadgeH, 3);
+          } else {
+            const bx0 = slotLeft;
+            const bx1 = slotLeft + sideBadgeW;
+            const by0 = sideBadgeY;
+            const by1 = sideBadgeY + sideBadgeH;
+            const ch = 3;
+            ctx.beginPath();
+            ctx.moveTo(bx0 + ch, by0);
+            ctx.lineTo(bx1 - ch, by0);
+            ctx.lineTo(bx1, by0 + ch);
+            ctx.lineTo(bx1, by1 - ch);
+            ctx.lineTo(bx1 - ch, by1);
+            ctx.lineTo(bx0 + ch, by1);
+            ctx.lineTo(bx0, by1 - ch);
+            ctx.lineTo(bx0, by0 + ch);
+            ctx.closePath();
           }
-          const badgeCanvas = document.createElement('canvas');
-          badgeCanvas.width = 28;
-          badgeCanvas.height = 28;
-          const badgeCtx =
-            typeof badgeCanvas.getContext === 'function' ? badgeCanvas.getContext('2d') : null;
-          if (badgeCtx) {
+          ctx.fillStyle = isAllySlot ? PALETTE.allyTeal : PALETTE.dangerCoral;
+          ctx.fill();
+          ctx.strokeStyle = slot.isCurrent
+            ? PALETTE.amberBright
+            : isAllySlot
+              ? PALETTE.jadeBright
+              : PALETTE.foeOchre;
+          ctx.lineWidth = slot.isCurrent ? 1.5 : 1.1;
+          ctx.stroke();
+
+          ctx.font = FONT_SANS_12_BOLD;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = PALETTE.textOnAmber;
+          ctx.fillText(isAllySlot ? '我' : '敌', slotLeft + sideBadgeW * 0.5, anchor.y + 0.5);
+        } finally {
+          ctx.restore();
+        }
+
+        ctx.save();
+        try {
+          if (isAllySlot) {
+            traceRoundedRect(ctx, sx - half, sy - half, half * 2, half * 2, 3);
+          } else {
+            ctx.beginPath();
+            ctx.moveTo(sx, sy - half - 1);
+            ctx.lineTo(sx + half + 1, sy);
+            ctx.lineTo(sx, sy + half + 1);
+            ctx.lineTo(sx - half - 1, sy);
+            ctx.closePath();
+          }
+          ctx.fillStyle = PALETTE.bgIndigo;
+          ctx.fill();
+          ctx.strokeStyle = slot.isBossUltimateDeferred
+            ? PALETTE.dangerCoral
+            : slot.isCurrent
+              ? PALETTE.amberBright
+              : isAllySlot
+                ? PALETTE.allyTeal
+                : PALETTE.dangerCoral;
+          ctx.lineWidth = slot.isCurrent || slot.isBossUltimateDeferred ? 2 : 1.25;
+          ctx.stroke();
+
+          const railFacing = isAllySlot ? 'right' : 'left';
+          let railBadge: HTMLCanvasElement | undefined;
+          if (!isWarmup) {
+            const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
+            railBadge = this.railSpriteCache.get(railKey);
+            if (
+              railBadge === undefined &&
+              typeof document !== 'undefined' &&
+              document !== null &&
+              typeof document.createElement === 'function'
+            ) {
+              if (this.railSpriteCache.size >= 32) {
+                for (const oldCanvas of this.railSpriteCache.values()) {
+                  oldCanvas.width = 0;
+                  oldCanvas.height = 0;
+                }
+                this.railSpriteCache.clear();
+              }
+              const badgeCanvas = document.createElement('canvas');
+              badgeCanvas.width = 28;
+              badgeCanvas.height = 28;
+              const badgeCtx =
+                typeof badgeCanvas.getContext === 'function' ? badgeCanvas.getContext('2d') : null;
+              if (badgeCtx) {
+                drawCreatureScratch(
+                  badgeCtx,
+                  slot.speciesId,
+                  slot.clan,
+                  slot.element,
+                  undefined,
+                  false,
+                  railFacing,
+                  0,
+                  14,
+                  14,
+                  22,
+                  0,
+                );
+                this.railSpriteCache.set(railKey, badgeCanvas);
+                railBadge = badgeCanvas;
+              }
+            }
+          }
+          let blittedRailBadge = false;
+          if (railBadge !== undefined && typeof ctx.drawImage === 'function') {
+            try {
+              ctx.drawImage(railBadge, Math.round(sx - 14), Math.round(sy - 14));
+              blittedRailBadge = true;
+            } catch {
+              // Fall back to procedural draw on throwing drawImage mocks
+            }
+          }
+          if (!blittedRailBadge) {
             drawCreatureScratch(
-              badgeCtx,
+              ctx,
               slot.speciesId,
               slot.clan,
               slot.element,
@@ -19807,89 +19914,71 @@ export class ExploreScene extends Phaser.Scene {
               false,
               railFacing,
               0,
-              14,
-              14,
+              sx,
+              sy,
               22,
               0,
             );
-            this.railSpriteCache.set(railKey, badgeCanvas);
-            railBadge = badgeCanvas;
           }
+        } finally {
+          ctx.restore();
+        }
+
+        if (showSpd && slot.spd !== undefined) {
+          const isSealSlowed = slot.sealSlow !== undefined && slot.sealSlow > 0;
+          const isDeferredUlt = slot.isBossUltimateDeferred === true;
+          ctx.font = FONT_MONO_12;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          drawHaloText(
+            ctx,
+            isDeferredUlt
+              ? (battle.bossStage?.charge?.remainingTurns ?? 1) > 1
+                ? '蓄力'
+                : '绝技'
+              : isSealSlowed
+                ? `速${safeInt(slot.spd, 0)}↓`
+                : `速${safeInt(slot.spd, 0)}`,
+            sx + 16,
+            anchor.y + 0.5,
+            isDeferredUlt
+              ? PALETTE.dangerCoral
+              : isSealSlowed
+                ? PALETTE.amberBright
+                : slot.isCurrent
+                  ? PALETTE.amberBright
+                  : isAllySlot
+                    ? PALETTE.allyTeal
+                    : PALETTE.textSecondary,
+            2,
+            Math.max(22, slotStride - 60),
+          );
+        }
+
+        if (i < turnOrder.length - 1) {
+          ctx.fillStyle = PALETTE.textMuted;
+          ctx.font = FONT_MONO_12;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const arrowX = slotLeft + slotStride - (showSpd ? 6 : 5);
+          ctx.fillText('›', arrowX, anchor.y + 0.5);
         }
       }
-      if (railBadge !== undefined && typeof ctx.drawImage === 'function') {
-        ctx.drawImage(railBadge, Math.round(sx - 14), Math.round(sy - 14));
-      } else {
-        drawCreatureScratch(
-          ctx,
-          slot.speciesId,
-          slot.clan,
-          slot.element,
-          undefined,
-          false,
-          railFacing,
-          0,
-          sx,
-          sy,
-          22,
-          0,
-        );
-      }
+
+      // Right: Crisp state tag reflecting live SPD initiative / enrage / boss status
+      ctx.font = FONT_SANS_12_BOLD;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      const tagColor =
+        enrageStacks > 0 || isBoss
+          ? PALETTE.dangerCoral
+          : enemyActsFirst || this.lastEncounterInitiatedBy === 'enemy'
+            ? PALETTE.foeOchre
+            : PALETTE.allyTeal;
+      drawHaloText(ctx, tagLabel, railX + railW - 12, anchor.y + 0.5, tagColor, 2.2);
+    } finally {
       ctx.restore();
-
-      if (showSpd && slot.spd !== undefined) {
-        const isSealSlowed = slot.sealSlow !== undefined && slot.sealSlow > 0;
-        const isDeferredUlt = slot.isBossUltimateDeferred === true;
-        ctx.font = FONT_MONO_12;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        drawHaloText(
-          ctx,
-          isDeferredUlt
-            ? (battle.bossStage?.charge?.remainingTurns ?? 1) > 1
-              ? '蓄力'
-              : '绝技'
-            : isSealSlowed
-              ? `速${safeInt(slot.spd, 0)}↓`
-              : `速${safeInt(slot.spd, 0)}`,
-          sx + 16,
-          anchor.y + 0.5,
-          isDeferredUlt
-            ? PALETTE.dangerCoral
-            : isSealSlowed
-              ? PALETTE.amberBright
-              : slot.isCurrent
-                ? PALETTE.amberBright
-                : isAllySlot
-                  ? PALETTE.allyTeal
-                  : PALETTE.textSecondary,
-          2,
-          Math.max(22, slotStride - 60),
-        );
-      }
-
-      if (i < turnOrder.length - 1) {
-        ctx.fillStyle = PALETTE.textMuted;
-        ctx.font = FONT_MONO_12;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        const arrowX = slotLeft + slotStride - (showSpd ? 6 : 5);
-        ctx.fillText('›', arrowX, anchor.y + 0.5);
-      }
     }
-
-    // Right: Crisp state tag reflecting live SPD initiative / enrage / boss status
-    ctx.font = FONT_SANS_12_BOLD;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'middle';
-    const tagColor =
-      enrageStacks > 0 || isBoss
-        ? PALETTE.dangerCoral
-        : enemyActsFirst || this.lastEncounterInitiatedBy === 'enemy'
-          ? PALETTE.foeOchre
-          : PALETTE.allyTeal;
-    drawHaloText(ctx, tagLabel, railX + railW - 12, anchor.y + 0.5, tagColor, 2.2);
-    ctx.restore();
   }
 
   private drawEnemyStatusPlate(
@@ -20265,6 +20354,23 @@ export class ExploreScene extends Phaser.Scene {
     width: number,
     height: number,
   ): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      if (this.settlementBackdropCanvas !== null) {
+        const stale = this.settlementBackdropCanvas;
+        this.settlementBackdropCanvas = null;
+        this.settlementBackdropKey = '';
+        try {
+          stale.width = 0;
+          stale.height = 0;
+        } catch {
+          // Ignore cleanup errors on hostile/read-only canvas stubs
+        }
+      } else {
+        this.settlementBackdropKey = '';
+      }
+      return;
+    }
+
     const key = this.getBackdropDungeonKey(width, height);
     if (
       typeof ctx.drawImage === 'function' &&
@@ -20307,9 +20413,22 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
 
-    if (this.settlementBackdropCanvas !== null && typeof ctx.drawImage === 'function') {
-      ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
-    } else {
+    let blittedBackdrop = false;
+    if (
+      this.settlementBackdropCanvas !== null &&
+      this.settlementBackdropCanvas.width === width &&
+      this.settlementBackdropCanvas.height === height &&
+      this.settlementBackdropKey === key &&
+      typeof ctx.drawImage === 'function'
+    ) {
+      try {
+        ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
+        blittedBackdrop = true;
+      } catch {
+        // Fall back to direct viewport + veil render when drawImage throws
+      }
+    }
+    if (!blittedBackdrop) {
       drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
       ctx.fillStyle = SETTLEMENT_VEIL_FILL;
       ctx.fillRect(0, 0, width, height);
@@ -20362,81 +20481,84 @@ export class ExploreScene extends Phaser.Scene {
     const promptLine = '按 [R] 携带兽谱开启下一夜下潜';
 
     ctx.save();
-    // Outer ink drop glow
-    traceRoundedRect(ctx, tabletX - 4, tabletY - 4, tabletW + 8, tabletH + 8, 6);
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.85);
-    ctx.fill();
+    try {
+      // Outer ink drop glow
+      traceRoundedRect(ctx, tabletX - 4, tabletY - 4, tabletW + 8, tabletH + 8, 6);
+      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.85);
+      ctx.fill();
 
-    // Carved stone tablet body
-    traceRoundedRect(ctx, tabletX, tabletY, tabletW, tabletH, 4);
-    ctx.fillStyle = 'rgba(18, 25, 43, 0.96)';
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.amberPrimary;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+      // Carved stone tablet body
+      traceRoundedRect(ctx, tabletX, tabletY, tabletW, tabletH, 4);
+      ctx.fillStyle = 'rgba(18, 25, 43, 0.96)';
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.amberPrimary;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    // Inner recessed ink border
-    ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.85);
-    ctx.lineWidth = 1;
-    ctx.strokeRect(tabletX + 6.5, tabletY + 6.5, tabletW - 13, tabletH - 13);
+      // Inner recessed ink border
+      ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.85);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tabletX + 6.5, tabletY + 6.5, tabletW - 13, tabletH - 13);
 
-    // Subtle amber corner brackets
-    drawCornerBrackets(ctx, tabletX + 3, tabletY + 3, tabletW - 6, tabletH - 6, 12, accentColor);
+      // Subtle amber corner brackets
+      drawCornerBrackets(ctx, tabletX + 3, tabletY + 3, tabletW - 6, tabletH - 6, 12, accentColor);
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
 
-    // Title (22px serif bold)
-    ctx.font = FONT_SERIF_22_BOLD;
-    drawHaloText(ctx, title, centerX, tabletY + 52, accentColor, 4, tabletW - 40);
+      // Title (22px serif bold)
+      ctx.font = FONT_SERIF_22_BOLD;
+      drawHaloText(ctx, title, centerX, tabletY + 52, accentColor, 4, tabletW - 40);
 
-    // Ornamental divider line
-    ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.55);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(tabletX + 48, tabletY + 86);
-    ctx.lineTo(tabletX + tabletW - 48, tabletY + 86);
-    ctx.stroke();
+      // Ornamental divider line
+      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.55);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(tabletX + 48, tabletY + 86);
+      ctx.lineTo(tabletX + tabletW - 48, tabletY + 86);
+      ctx.stroke();
 
-    // Stats line (13px mono)
-    ctx.font = FONT_MONO_13_MED;
-    drawHaloText(
-      ctx,
-      statsLine,
-      centerX,
-      tabletY + 112,
-      PALETTE.textPrimary,
-      3,
-      tabletW - 36,
-    );
+      // Stats line (13px mono)
+      ctx.font = FONT_MONO_13_MED;
+      drawHaloText(
+        ctx,
+        statsLine,
+        centerX,
+        tabletY + 112,
+        PALETTE.textPrimary,
+        3,
+        tabletW - 36,
+      );
 
-    // Codex persistence line (12px sans)
-    ctx.font = FONT_SANS_12_MED;
-    drawHaloText(
-      ctx,
-      codexLine,
-      centerX,
-      tabletY + 140,
-      PALETTE.jadeBright,
-      2.4,
-      tabletW - 36,
-    );
+      // Codex persistence line (12px sans)
+      ctx.font = FONT_SANS_12_MED;
+      drawHaloText(
+        ctx,
+        codexLine,
+        centerX,
+        tabletY + 140,
+        PALETTE.jadeBright,
+        2.4,
+        tabletW - 36,
+      );
 
-    // Prompt pill (13px)
-    ctx.font = FONT_MONO_13;
-    const promptW = this.measureFontCeilWidth(ctx, FONT_MONO_13, promptLine) + 28;
-    const promptH = 28;
-    const promptX = Math.round(centerX - promptW * 0.5);
-    const promptY = tabletY + 170;
-    traceRoundedRect(ctx, promptX, promptY, promptW, promptH, 3);
-    ctx.fillStyle = PALETTE.inkDeep;
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.amberPrimary;
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
+      // Prompt pill (13px)
+      ctx.font = FONT_MONO_13;
+      const promptW = this.measureFontCeilWidth(ctx, FONT_MONO_13, promptLine) + 28;
+      const promptH = 28;
+      const promptX = Math.round(centerX - promptW * 0.5);
+      const promptY = tabletY + 170;
+      traceRoundedRect(ctx, promptX, promptY, promptW, promptH, 3);
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.fill();
+      ctx.strokeStyle = PALETTE.amberPrimary;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
 
-    drawHaloText(ctx, promptLine, centerX, promptY + promptH * 0.5 + 0.5, PALETTE.amberBright, 2.5);
-    ctx.restore();
+      drawHaloText(ctx, promptLine, centerX, promptY + promptH * 0.5 + 0.5, PALETTE.amberBright, 2.5);
+    } finally {
+      ctx.restore();
+    }
   }
 
   // ===========================================================================

@@ -113,9 +113,11 @@ interface CanvasRecorderOptions {
   readonly omitEllipse?: boolean;
   readonly omitSetLineDash?: boolean;
   readonly omitDrawImage?: boolean;
+  readonly throwOnDrawImage?: boolean | ((src: unknown) => boolean);
   readonly throwOnSetLineDash?: 'never' | 'always' | 'nonEmpty';
   readonly throwOnStrokeAtCall?: number;
   readonly throwOnDashedStroke?: boolean;
+  readonly throwOnStrokeText?: boolean;
 }
 
 interface CanvasRecorder {
@@ -345,6 +347,9 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     },
     strokeText(_text: string, x: number, y: number) {
       check('strokeText', [x, y]);
+      if (options?.throwOnStrokeText === true) {
+        throw new Error('Synthetic strokeText failure');
+      }
     },
     measureText(text: string) {
       return { width: String(text).length * 7.5 };
@@ -375,6 +380,13 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
 
   if (options?.omitDrawImage !== true) {
     ctxObj.drawImage = (src: unknown) => {
+      const shouldThrow =
+        typeof options?.throwOnDrawImage === 'function'
+          ? options.throwOnDrawImage(src)
+          : options?.throwOnDrawImage === true;
+      if (shouldThrow) {
+        throw new Error('Synthetic drawImage failure');
+      }
       drawImageSources.push(src);
     };
   }
@@ -691,6 +703,12 @@ interface SceneAccess {
       readonly size: number;
       readonly isFront: boolean;
     },
+  ): void;
+  drawFixedTurnOrderRail(
+    ctx: CanvasRenderingContext2D,
+    battle: BattleView,
+    primaryFoe: UnitView | null,
+    isWarmup?: boolean,
   ): void;
   dispose(): void;
 }
@@ -1693,6 +1711,77 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
       );
       expect(normalRec.drawImageSources).not.toContain(mismatchedSpotlight);
       expect(normalRec.saveDepth()).toBe(0);
+
+      // (d) [P1-2] Throwing drawImage falls back cleanly across all 4 backdrop/spotlight sites
+      //     (bakeBattleBackdropCanvas, drawCachedBattleBackdrop, renderBattleStage warmup, renderSettlementStage)
+      access.battleSpotlightCanvas = null;
+      const validSpotlight = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(validSpotlight).not.toBeNull();
+
+      // Offscreen backdrop canvas whose cacheCtx.drawImage throws when blitting spotlightOverlay
+      const origCreate = document.createElement.bind(document);
+      const throwingBackdropCanvas = new FakeElement('canvas', {
+        throwOnDrawImage: (src) => src === validSpotlight,
+      });
+      const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+        tag.toLowerCase() === 'canvas'
+          ? (throwingBackdropCanvas as unknown as HTMLElement)
+          : origCreate(tag),
+      );
+      try {
+        access.battleBackdropCanvas = null;
+        access.battleBackdropKey = '';
+        expect(() => {
+          access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+        }).not.toThrow();
+        expect(access.battleBackdropCanvas).toBe(throwingBackdropCanvas);
+        expect(
+          throwingBackdropCanvas.recorder!.fills.length +
+            (throwingBackdropCanvas.recorder!.ctx.fillStyle === withAlpha(PALETTE.bgAbyss, 0.82) ? 1 : 0),
+        ).toBeGreaterThan(0);
+      } finally {
+        createSpy.mockRestore();
+      }
+
+      // Pre-bake valid settlementBackdropCanvas so settlement blit attempts drawImage
+      const seedRec = createCanvasRecorder();
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      access.settlementOverlay = null;
+      access.renderSettlementStage(
+        seedRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      expect(access.settlementBackdropCanvas).not.toBeNull();
+
+      const throwDrawImgRec = createCanvasRecorder({
+        throwOnDrawImage: (src) =>
+          src === access.battleBackdropCanvas ||
+          src === access.battleSpotlightCanvas ||
+          src === access.settlementBackdropCanvas,
+      });
+      expect(() => {
+        access.drawCachedBattleBackdrop(throwDrawImgRec.ctx, VIEWPORT.width, VIEWPORT.height);
+        access.renderBattleStage(
+          throwDrawImgRec.ctx,
+          battle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          null,
+          true,
+        );
+        access.renderSettlementStage(
+          throwDrawImgRec.ctx,
+          { ...access.currentVm, phase: 'victory' },
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).not.toThrow();
+      expect(throwDrawImgRec.saveDepth()).toBe(0);
+      expect(throwDrawImgRec.nonFinite).toEqual([]);
     } finally {
       scene.dispose();
     }
@@ -1750,6 +1839,86 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
       expect(recoveredBg).not.toBe(bg1);
       expect(recoveredBg!.width).toBe(1024);
       expect(recoveredBg!.height).toBe(640);
+
+      // (c) [P2-1] Stale battleBackdropCanvas must NOT be blitted when document disappears & size differs
+      const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+      try {
+        Object.defineProperty(globalThis, 'document', {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
+        const staleRec = createCanvasRecorder();
+        access.drawCachedBattleBackdrop(staleRec.ctx, VIEWPORT.width, VIEWPORT.height);
+        expect(staleRec.drawImageSources).not.toContain(recoveredBg);
+        expect(staleRec.saveDepth()).toBe(0);
+      } finally {
+        if (savedDoc !== undefined) {
+          Object.defineProperty(globalThis, 'document', savedDoc);
+        }
+      }
+
+      // (d) [P2-1] settlementBackdropCanvas resize + null-context + degenerate dimensions (0,0 / NaN,720)
+      const readSettlement = (): FakeElement | null => access.settlementBackdropCanvas;
+      const setRec = createCanvasRecorder();
+      access.settlementOverlay = null;
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      access.renderSettlementStage(
+        setRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      const s1 = readSettlement();
+      expect(s1).not.toBeNull();
+      expect(s1!.width).toBe(VIEWPORT.width);
+      expect(s1!.height).toBe(VIEWPORT.height);
+
+      s1!.getContext = () => null;
+      access.renderSettlementStage(
+        setRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        1024,
+        640,
+      );
+      expect(readSettlement()).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+      expect(s1!.width).toBe(0);
+      expect(s1!.height).toBe(0);
+
+      // Re-bake recovers cleanly at 1024x640
+      access.renderSettlementStage(
+        setRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        1024,
+        640,
+      );
+      const s2 = readSettlement();
+      expect(s2).not.toBeNull();
+      expect(s2).not.toBe(s1);
+      expect(s2!.width).toBe(1024);
+      expect(s2!.height).toBe(640);
+
+      // Degenerate dimensions (0, 0) & (NaN, 720) must detach/zero cached canvas with zero non-finite ops
+      const degSetRec = createCanvasRecorder();
+      access.renderSettlementStage(
+        degSetRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        0,
+        0,
+      );
+      expect(readSettlement()).toBeNull();
+      expect(s2!.width).toBe(0);
+      expect(s2!.height).toBe(0);
+      access.renderSettlementStage(
+        degSetRec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        Number.NaN,
+        720,
+      );
+      expect(degSetRec.nonFinite).toEqual([]);
+      expect(degSetRec.saveDepth()).toBe(0);
     } finally {
       scene.dispose();
     }
@@ -1780,12 +1949,17 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
         isFront: false,
       };
 
-      // (a) Reticles throw mid-stroke while dashed lineDash is active -> saveDepth === 0 & lineDash === []
+      // (a) Reticles throw mid-stroke on solid stroke #1 (drawCornerBrackets) AND while dashed lineDash is active
       for (const invoke of [
         (ctx: CanvasRenderingContext2D) => access.drawTargetLockReticle(ctx, foeEntry),
         (ctx: CanvasRenderingContext2D) => access.drawBackAllyHoverReticle(ctx, backAllyEntry),
         (ctx: CanvasRenderingContext2D) => access.drawBackSnipeIndicator(ctx, foeEntry),
       ] as const) {
+        const solidThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+        expect(() => invoke(solidThrowRec.ctx)).toThrow('Synthetic stroke failure');
+        expect(solidThrowRec.saveDepth()).toBe(0);
+        expect(solidThrowRec.currentLineDash()).toEqual([]);
+
         const dashThrowRec = createCanvasRecorder({ throwOnDashedStroke: true });
         expect(() => invoke(dashThrowRec.ctx)).toThrow('Synthetic dashed stroke failure');
         expect(dashThrowRec.saveDepth()).toBe(0);
@@ -1850,6 +2024,90 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
       }).toThrow('Synthetic dashed stroke failure');
       expect(entranceDashThrowRec.saveDepth()).toBe(0);
       expect(entranceDashThrowRec.currentLineDash()).toEqual([]);
+
+      // (d) [P1-1] Mid-stage throws inside drawFixedTurnOrderRail (outer + inner slot saves),
+      //     pills / ribbon / halo text, and renderSettlementStage canvas tablet all unwind to saveDepth === 0
+      const richBattle = makeBattleView({
+        allies: [
+          {
+            ...battle.allies[0]!,
+            clanTelemetry: {
+              corrodeStacks: 0,
+              corrodeDefShred: 0,
+              corrodeEotDamage: 0,
+              sealStacks: 0,
+              sealSlow: 0,
+              echoStacks: 1,
+              pendingEcho: 12,
+              emberStacks: 2,
+              emberBonusPct: 16,
+            },
+          },
+          battle.allies[1]!,
+        ],
+        foes: [
+          {
+            ...battle.foes[0]!,
+            clanTelemetry: {
+              corrodeStacks: 2,
+              corrodeDefShred: 2,
+              corrodeEotDamage: 14,
+              sealStacks: 0,
+              sealSlow: 0,
+              echoStacks: 0,
+              pendingEcho: 0,
+              emberStacks: 0,
+              emberBonusPct: 0,
+            },
+          },
+          battle.foes[1]!,
+        ],
+      });
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle: richBattle };
+
+      // Throws on stroke #1, #2, #3 inside drawFixedTurnOrderRail hit outer + both per-slot ctx.save() frames
+      for (const callIdx of [1, 2, 3] as const) {
+        const railThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: callIdx });
+        expect(() => {
+          access.drawFixedTurnOrderRail(railThrowRec.ctx, richBattle, richBattle.foes[0]!, true);
+        }).toThrow('Synthetic stroke failure');
+        expect(railThrowRec.saveDepth()).toBe(0);
+      }
+
+      // Throw on strokeText hits drawHaloText inside back-ally key badge / pills / ribbon during renderBattleStage
+      const haloThrowRec = createCanvasRecorder({ throwOnStrokeText: true });
+      expect(() => {
+        access.renderBattleStage(
+          haloThrowRec.ctx,
+          richBattle,
+          VIEWPORT.width,
+          VIEWPORT.height,
+          false,
+          null,
+          false,
+        );
+      }).toThrow('Synthetic strokeText failure');
+      expect(haloThrowRec.saveDepth()).toBe(0);
+
+      // Throw on stroke inside renderSettlementStage canvas tablet fallback (pre-baked backdrop isolates tablet strokes)
+      const warmSetRec = createCanvasRecorder();
+      access.settlementOverlay = null;
+      access.renderSettlementStage(
+        warmSetRec.ctx,
+        { ...access.currentVm, phase: 'gameover' },
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      const tabletThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+      expect(() => {
+        access.renderSettlementStage(
+          tabletThrowRec.ctx,
+          { ...access.currentVm, phase: 'gameover' },
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).toThrow('Synthetic stroke failure');
+      expect(tabletThrowRec.saveDepth()).toBe(0);
     } finally {
       scene.dispose();
     }
