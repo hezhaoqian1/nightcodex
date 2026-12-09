@@ -20,12 +20,14 @@ import {
   computeBaseCampHarvestSchedule,
   mountBaseCampOverlay,
   resolveBaseCampOnboardingGuide,
+  resolveVisibleSelectedStarterIds,
 } from '../src/ui/baseCampOverlay';
 import {
   buildBaseCampView,
   buildLiveBaseCampView,
   createPreviewBaseCampView,
   type BaseCampLastRunView,
+  type BaseCampStarterOptionView,
   type BaseCampUnlockNoticeView,
   type BaseCampView,
 } from '../src/ui/baseCampView';
@@ -1410,6 +1412,29 @@ describe('[P0 Bug] BaseCamp overlay completes 26-card + 17-unlock reveal within 
       expect(skipBtn.disabled).toBe(true);
       expect(skipBtn.writeCount).toBe(2); // hidden=true, disabled=true
       expect(cardsRow.writeCount).toBe(2); // className remove revealing, title=''
+
+      // 3. Repeated idempotent update() with lastRun: null must do 0 DOM writes & 0 replaceChildren on harvest containers
+      const unlockStripEl = activeEnv.container.findByClass('nc-basecamp-unlock-strip')!;
+      const noHarvestView = makeEarlyRunView({ runsAttempted: 0, lastRun: null });
+      ctrl.update(noHarvestView, { isPreview: false, reducedMotion: true });
+      const cardsReplaceSpy = vi.spyOn(cardsRow, 'replaceChildren');
+      const unlockReplaceSpy = vi.spyOn(unlockStripEl, 'replaceChildren');
+      harvestSection.resetWrites();
+      cardsRow.resetWrites();
+      unlockStripEl.resetWrites();
+      skipBtn.resetWrites();
+
+      ctrl.update(noHarvestView, { isPreview: false, reducedMotion: true });
+      ctrl.update(noHarvestView, { isPreview: false, reducedMotion: true });
+
+      expect(harvestSection.writeCount, `lastRun:null harvestSection writes: ${harvestSection.writeOps.join(', ')}`).toBe(0);
+      expect(cardsRow.writeCount, `lastRun:null cardsRow writes: ${cardsRow.writeOps.join(', ')}`).toBe(0);
+      expect(unlockStripEl.writeCount, `lastRun:null unlockStripEl writes: ${unlockStripEl.writeOps.join(', ')}`).toBe(0);
+      expect(skipBtn.writeCount, `lastRun:null skipBtn writes: ${skipBtn.writeOps.join(', ')}`).toBe(0);
+      expect(cardsReplaceSpy).toHaveBeenCalledTimes(0);
+      expect(unlockReplaceSpy).toHaveBeenCalledTimes(0);
+      cardsReplaceSpy.mockRestore();
+      unlockReplaceSpy.mockRestore();
     } finally {
       ctrl.destroy();
     }
@@ -2135,6 +2160,13 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
     }
 
     // Verify fallback toggle-only path on overflow > maxPartySize also swaps visible slot [3] ('ember_candle'), never 'extra_4th'
+    const extra4thToggleStarter = {
+      ...steleStarter,
+      speciesId: 'extra_4th',
+      name: '幽外四号',
+      state: 'unlocked' as const,
+      selectedSlotNumber: null,
+    };
     const toggleOnlyCalls: string[] = [];
     const ctrlToggleOnly = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
       onToggleStarter: (id) => toggleOnlyCalls.push(id),
@@ -2148,9 +2180,10 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
           { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
           { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
           { ...emberStarter, state: 'selected', selectedSlotNumber: 3 },
+          extra4thToggleStarter,
           { ...knellStarter, state: 'unlocked', selectedSlotNumber: null },
         ],
-        unlockedCount: 4,
+        unlockedCount: 5,
         lockedCount: 0,
       };
       ctrlToggleOnly.update(overflowToggleView, { isPreview: false, reducedMotion: true });
@@ -2162,6 +2195,107 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
     } finally {
       ctrlToggleOnly.destroy();
     }
+
+    // (d) R2 audit regressions: sparse/non-array callers to resolveVisibleSelectedStarterIds,
+    // maxPartySize < 3 honored across squad/quick-swap/startBtn, and unlockedJustNow aligned with visibleSelectedIds
+    expect(() =>
+      resolveVisibleSelectedStarterIds(
+        { selectedStarterIds: ['echo_eave', 'corrode_moss'], maxPartySize: 3 },
+        [
+          null as unknown as BaseCampStarterOptionView,
+          undefined as unknown as BaseCampStarterOptionView,
+          { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+        ],
+      ),
+    ).not.toThrow();
+    expect(
+      resolveVisibleSelectedStarterIds(
+        { selectedStarterIds: ['echo_eave', 'corrode_moss'], maxPartySize: 3 },
+        [
+          null as unknown as BaseCampStarterOptionView,
+          undefined as unknown as BaseCampStarterOptionView,
+          { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+        ],
+      ),
+    ).toEqual(['echo_eave']);
+    expect(
+      resolveVisibleSelectedStarterIds(
+        { selectedStarterIds: ['echo_eave'], maxPartySize: 3 },
+        'not-an-array' as unknown as readonly BaseCampStarterOptionView[],
+      ),
+    ).toEqual([]);
+
+    // maxPartySize: 2 must actually cap at 2 (not clamp up to 3)
+    expect(
+      resolveVisibleSelectedStarterIds({
+        ...base,
+        maxPartySize: 2,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+      }),
+    ).toEqual(['echo_eave', 'corrode_moss']);
+
+    const cap2SwapCalls: Array<[string, string]> = [];
+    const cap2StartCalls: Array<readonly string[]> = [];
+    const ctrlCap2 = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSwapStarter: (rem, add) => cap2SwapCalls.push([rem, add]),
+      onStartRun: (ids) => cap2StartCalls.push(ids),
+    });
+    try {
+      const cap2View: BaseCampView = {
+        ...base,
+        maxPartySize: 2,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        starters: [
+          { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+          { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+          { ...emberStarter, state: 'unlocked', selectedSlotNumber: null },
+        ],
+        unlockedCount: 3,
+        lockedCount: 0,
+      };
+      ctrlCap2.update(cap2View, { isPreview: false, reducedMotion: true });
+      const cap2SquadCount = activeEnv.container.findByClass('nc-basecamp-squad-count')!;
+      expect(cap2SquadCount.textContent).toBe('2/2');
+      const emberCardCap2 = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'ember_candle')!;
+      expect(emberCardCap2.textContent).toContain('点击替换 [2] 苔蚀兽');
+      emberCardCap2.click();
+      expect(cap2SwapCalls).toEqual([['corrode_moss', 'ember_candle']]);
+      activeEnv.container.findByClass('nc-basecamp-start-btn')!.click();
+      expect(cap2StartCalls).toEqual([['echo_eave', 'corrode_moss']]);
+    } finally {
+      ctrlCap2.destroy();
+    }
+
+    // unlockedJustNow onboarding guide must respect canonical visibleSelectedIds (not stale raw starter.state)
+    const alreadySelectedStaleStateGuide = resolveBaseCampOnboardingGuide({
+      ...base,
+      runsAttempted: 1,
+      codexBoundCount: 3,
+      selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+      starters: [
+        { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+        { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+        // Raw state says 'unlocked' + unlockedJustNow: true, but ember_candle IS ALREADY selected in visible slot [3]
+        { ...emberStarter, state: 'unlocked', selectedSlotNumber: null, unlockedJustNow: true },
+      ],
+    });
+    expect(alreadySelectedStaleStateGuide).not.toContain('新首发已解锁');
+
+    const unselectedStaleSelectedStateGuide = resolveBaseCampOnboardingGuide({
+      ...base,
+      runsAttempted: 1,
+      codexBoundCount: 3,
+      selectedStarterIds: ['echo_eave', 'corrode_moss'],
+      starters: [
+        { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+        { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+        // Raw state says 'selected', but ember_candle is NOT in visibleSelectedIds and unlockedJustNow is true
+        { ...emberStarter, state: 'selected', selectedSlotNumber: 3, unlockedJustNow: true },
+      ],
+    });
+    expect(unselectedStaleSelectedStateGuide).toContain('新首发已解锁');
   });
 });
 

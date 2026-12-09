@@ -127,15 +127,22 @@ export function resolveVisibleSelectedStarterIds(
   if (!isRecord(view)) {
     return [];
   }
-  const liveStarters = starters ?? safeStarters(view);
+  const liveStarters: readonly unknown[] =
+    starters === undefined ? safeStarters(view) : Array.isArray(starters) ? starters : [];
   if (liveStarters.length === 0) {
     return [];
   }
   const liveIds = new Set<string>();
   for (let i = 0; i < liveStarters.length; i += 1) {
-    liveIds.add(liveStarters[i]!.speciesId);
+    const s = liveStarters[i];
+    if (isRecord(s) && typeof s.speciesId === 'string' && s.speciesId.length > 0) {
+      liveIds.add(s.speciesId);
+    }
   }
-  const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
+  if (liveIds.size === 0) {
+    return [];
+  }
+  const maxParty = safeInt(view.maxPartySize, 1, 3);
   const rawSelectedIds = safeSelectedStarterIds(view);
   const out: string[] = [];
   const seen = new Set<string>();
@@ -161,8 +168,9 @@ function resolveBaseCampOnboardingGuideWithData(
   if (runsAttempted > 2) {
     return null;
   }
+  const visibleSelectedSet = new Set(visibleSelectedIds);
   const hasJustUnlockedStarter = starters.some(
-    (s) => s.unlockedJustNow === true && s.state === 'unlocked',
+    (s) => s.unlockedJustNow === true && s.state !== 'locked' && !visibleSelectedSet.has(s.speciesId),
   );
   if (hasJustUnlockedStarter) {
     return '✦ 新首发已解锁：点击右侧带「✦ 新解锁」标记的夜兽即可换入左侧 [1][2][3] 出征阵容，点「设为主战」定为开场主战。';
@@ -748,7 +756,7 @@ function computeSquadSignature(
     const s = starters[i]!;
     starterMap.set(s.speciesId, s);
   }
-  let out = `${dpr}${SIG_FIELD}${Math.max(1, safeInt(view.maxPartySize, 3))}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${visibleSelectedIds.length}`;
+  let out = `${dpr}${SIG_FIELD}${safeInt(view.maxPartySize, 1, 3)}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${visibleSelectedIds.length}`;
   for (let i = 0; i < visibleSelectedIds.length; i += 1) {
     const id = visibleSelectedIds[i]!;
     const s = starterMap.get(id);
@@ -773,7 +781,7 @@ function computeRosterSignature(
   visibleSelectedIds: readonly string[],
 ): string {
   let out =
-    `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${Math.max(1, safeInt(view.maxPartySize, 3))}` +
+    `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${safeInt(view.maxPartySize, 1, 3)}` +
     `${SIG_FIELD}${safeInt(view.unlockedCount, 0)}${SIG_FIELD}${safeInt(view.lockedCount, 0)}` +
     `${SIG_GROUP}${visibleSelectedIds.length}`;
   for (let i = 0; i < visibleSelectedIds.length; i += 1) {
@@ -1681,10 +1689,16 @@ export function mountBaseCampOverlay(
     clearHarvestTimers();
     cancelHarvestPortraitRaf();
     releaseCanvases(harvestCanvases);
-    clearElementChildren(harvestCardsRow);
-    clearElementChildren(unlockStripEl);
+    if (harvestCardsRow.children.length > 0) {
+      clearElementChildren(harvestCardsRow);
+    }
+    if (unlockStripEl.children.length > 0) {
+      clearElementChildren(unlockStripEl);
+    }
     removeClass(unlockStripEl, 'nc-basecamp-unlock-strip--ding');
-    unlockStripEl.hidden = true;
+    if (!unlockStripEl.hidden) {
+      unlockStripEl.hidden = true;
+    }
     harvestCards = [];
     unlockPills = [];
     unlockTotalCount = 0;
@@ -1744,9 +1758,23 @@ export function mountBaseCampOverlay(
       if (!harvestSection.hidden) {
         harvestSection.hidden = true;
       }
+      const hadHarvestState =
+        lastHarvestSignature !== null ||
+        lastHarvestBaseSignature !== null ||
+        harvestCards.length > 0 ||
+        unlockPills.length > 0 ||
+        harvestCanvases.length > 0 ||
+        pendingTimers.size > 0 ||
+        harvestPortraitRafId !== null ||
+        harvestCardsRow.children.length > 0 ||
+        unlockStripEl.children.length > 0 ||
+        !unlockStripEl.hidden ||
+        lastHarvestSkipPending;
       lastHarvestSignature = null;
       lastHarvestBaseSignature = null;
-      clearHarvestDom();
+      if (hadHarvestState) {
+        clearHarvestDom();
+      }
       return;
     }
 
@@ -1984,7 +2012,7 @@ export function mountBaseCampOverlay(
     runCleanup(squadCleanupFns);
     clearElementChildren(squadSlotsEl);
 
-    const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
+    const maxParty = safeInt(view.maxPartySize, 1, 3);
     const starterById = new Map<string, BaseCampStarterOptionView>();
     const livePortraitKeys = new Set<string>();
     for (const s of starters) {
@@ -2688,7 +2716,7 @@ export function mountBaseCampOverlay(
       const toggle = handlers?.onToggleStarter;
       const swap = handlers?.onSwapStarter;
       if (currentView !== null) {
-        const maxParty = Math.max(1, safeInt(currentView.maxPartySize, 3));
+        const maxParty = safeInt(currentView.maxPartySize, 1, 3);
         const visibleSelectedIds = resolveVisibleSelectedStarterIds(currentView);
         const alreadySelected = visibleSelectedIds.includes(speciesId);
         if (!alreadySelected && visibleSelectedIds.length >= maxParty) {
@@ -2769,7 +2797,7 @@ export function mountBaseCampOverlay(
       }
     }
 
-    const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
+    const maxParty = safeInt(view.maxPartySize, 1, 3);
     const isSquadFull = visibleSelectedIds.length >= maxParty;
     const lastSelectedId =
       isSquadFull && visibleSelectedIds.length > 0
