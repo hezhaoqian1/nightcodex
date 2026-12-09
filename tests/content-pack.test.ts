@@ -4840,6 +4840,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const otherBucketTotal = overlapBigPack.encounters
       .filter((e) => e.encounterId === 'enc_other_bucket' && e.floorMin <= 1 && e.floorMax >= 1)
       .reduce((acc, e) => acc + e.weight, 0);
+    expect(bigATotal).toBeGreaterThan(0);
+    expect(otherBucketTotal).toBeGreaterThan(0);
     expect(bigATotal).toBeLessThanOrEqual(1_000_000);
     expect(otherBucketTotal).toBeLessThanOrEqual(1_000_000);
     expect(bigATotal).toBe(otherBucketTotal);
@@ -4929,6 +4931,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const highHitsSkill = roundingPack.skills.find((s) => s.id === 'skill_frac_hits_high')!;
     expect(highHitsSkill.basePower).toBe(30);
     expect(highHitsSkill.power).toBe(240);
+    expect(highHitsSkill.effects?.[0]?.kind).toBe('damage');
     if (highHitsSkill.effects?.[0]?.kind === 'damage') {
       expect(highHitsSkill.effects[0].hits).toBe(3);
     }
@@ -5033,5 +5036,59 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     };
     scanSafeInts(sparsePack, 'sparsePack');
     expect(unsafeNums).toEqual([]);
+  });
+
+  it('[Q5 P2-2] prevents empty-ID encounter from being half-adopted by a later named encounter sharing speciesId', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sp1 = CODEX_DATASET.species[1]!;
+    const pack = buildContentPack({
+      species: [sp0, sp1],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: '',
+          name: '无名孤影',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_duo',
+          name: '有名双影',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 20,
+          enemies: [
+            { speciesId: sp0.id, row: 'front', levelScale: 0.5 },
+            { speciesId: sp1.id, row: 'back', levelScale: 0.5 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+
+    const entry0 = pack.encounters.find((e) => e.speciesId === sp0.id);
+    expect(entry0).toBeDefined();
+    expect(entry0?.encounterId).toBeUndefined();
+    expect(entry0?.partnerSpeciesId).toBeUndefined();
+    expect(entry0?.enemySlots).toHaveLength(1);
+    expect(entry0?.weight).toBe(10);
+    expect(entry0?.allowEvade).toBeUndefined();
+
+    const entry1 = pack.encounters.find((e) => e.speciesId === sp1.id);
+    expect(entry1).toBeDefined();
+    expect(entry1?.encounterId).toBe('enc_duo');
+    expect(entry1?.partnerSpeciesId).toBe(sp0.id);
+    expect(entry1?.enemySlots).toHaveLength(2);
+    expect(entry1?.weight).toBe(20);
+    expect(entry1?.allowEvade).toBe(false);
   });
 });

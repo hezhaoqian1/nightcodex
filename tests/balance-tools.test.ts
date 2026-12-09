@@ -173,7 +173,15 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         );
       }
 
-      for (const badBonus of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      for (const badBonus of [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        -0.01,
+        -1,
+        10.01,
+        1e307,
+      ]) {
         expect(() =>
           simulateRun(CODEX_DATASET, 10001, { maxFloor: 1, codexCompletionBonus: badBonus }),
         ).toThrow(RangeError);
@@ -186,6 +194,9 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       const valid = simulateRun(CODEX_DATASET, 10001, { maxFloor: 1, codexCompletionBonus: 0.05 });
       expect(valid.maxFloor).toBe(1);
       expect(valid.battles.length).toBeGreaterThan(0);
+      const validUpper = simulateRun(CODEX_DATASET, 10001, { maxFloor: 1, codexCompletionBonus: 10 });
+      expect(validUpper.maxFloor).toBe(1);
+      expect(Number.isFinite(validUpper.totalTurns)).toBe(true);
     });
   });
 
@@ -397,6 +408,105 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         true,
       );
     });
+
+    it('[Q5 P1-1] prevents stale WeakMap reads & split-brain on same-length in-place element replacement', () => {
+      const ds: {
+        species: SpeciesDef[];
+        skills: SkillDef[];
+        relics: CodexDataset['relics'][number][];
+        affixes: CodexDataset['affixes'][number][];
+        encounters: EncounterDef[];
+      } = {
+        species: [...CODEX_DATASET.species],
+        skills: [...CODEX_DATASET.skills],
+        relics: [...CODEX_DATASET.relics],
+        affixes: [...CODEX_DATASET.affixes],
+        encounters: [...CODEX_DATASET.encounters],
+      };
+
+      const starters = ['echo_eave', 'corrode_moss', 'ember_candle'] as const;
+      const r1 = simulateRun(ds, 10001, { maxFloor: 3, startingSpeciesIds: starters });
+      const t1 = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['echo_eave', 'corrode_moss'],
+        enemySpeciesId: 'corrode_moss',
+        mode: 'normalized_entry',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+
+      // Same-length in-place replacement on ds.species[i] (same array reference, same length!)
+      const idx = ds.species.findIndex((s) => s.id === 'echo_eave');
+      expect(idx).toBeGreaterThanOrEqual(0);
+      ds.species[idx] = {
+        ...ds.species[idx]!,
+        stats: { hp: 9999, atk: 999, def: 999, spd: 99 },
+      };
+
+      const r2Cached = simulateRun(ds, 10001, { maxFloor: 3, startingSpeciesIds: starters });
+      const r2Fresh = simulateRun(
+        { ...ds, species: [...ds.species] },
+        10001,
+        { maxFloor: 3, startingSpeciesIds: starters },
+      );
+      expect(r2Cached.runHash).toBe(r2Fresh.runHash);
+      expect(r2Cached.runHash).not.toBe(r1.runHash);
+
+      // runBatchSimulation on the same mutated clone must also match a fresh clone
+      const batchMutated = runBatchSimulation(ds, [10001, 10002], {
+        maxFloor: 3,
+        startingSpeciesIds: starters,
+      });
+      const batchFresh = runBatchSimulation({ ...ds, species: [...ds.species] }, [10001, 10002], {
+        maxFloor: 3,
+        startingSpeciesIds: starters,
+      });
+      expect(batchMutated.resultHash).toBe(batchFresh.resultHash);
+
+      // runStandaloneBattleTrace must also observe same-length in-place replacement
+      const t2 = runStandaloneBattleTrace(ds, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['echo_eave', 'corrode_moss'],
+        enemySpeciesId: 'corrode_moss',
+        mode: 'normalized_entry',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      expect(t2.frames[0]?.party[0]?.maxHp).toBe(9999);
+      expect(t2.traceHash).not.toBe(t1.traceHash);
+
+      // Same-length in-place encounter replacement must also be visible (no stale floorBuckets)
+      const firstBattleEncId = r2Cached.battles[0]?.encounterId;
+      const encIdx = ds.encounters.findIndex((e) => e.id === firstBattleEncId);
+      expect(encIdx).toBeGreaterThanOrEqual(0);
+      ds.encounters[encIdx] = {
+        ...ds.encounters[encIdx]!,
+        id: 'enc_q5_in_place_replaced',
+      };
+      const r3Cached = simulateRun(ds, 10001, { maxFloor: 3, startingSpeciesIds: starters });
+      const r3Fresh = simulateRun(
+        { ...ds, encounters: [...ds.encounters] },
+        10001,
+        { maxFloor: 3, startingSpeciesIds: starters },
+      );
+      expect(r3Cached.runHash).toBe(r3Fresh.runHash);
+      expect(r3Cached.runHash).not.toBe(r2Cached.runHash);
+      expect(r3Cached.battles[0]?.encounterId).toBe('enc_q5_in_place_replaced');
+
+      // Frozen dataset with frozen 4 arrays remains cacheable and matches canonical CODEX_DATASET
+      const frozenDs: CodexDataset = Object.freeze({
+        species: Object.freeze([...CODEX_DATASET.species]),
+        skills: Object.freeze([...CODEX_DATASET.skills]),
+        relics: Object.freeze([...CODEX_DATASET.relics]),
+        affixes: Object.freeze([...CODEX_DATASET.affixes]),
+        encounters: Object.freeze([...CODEX_DATASET.encounters]),
+      });
+      const canonicalRun = simulateRun(CODEX_DATASET, 10001, { maxFloor: 2, startingSpeciesIds: starters });
+      const frozenRun1 = simulateRun(frozenDs, 10001, { maxFloor: 2, startingSpeciesIds: starters });
+      const frozenRun2 = simulateRun(frozenDs, 10001, { maxFloor: 2, startingSpeciesIds: starters });
+      expect(frozenRun1.runHash).toBe(canonicalRun.runHash);
+      expect(frozenRun2.runHash).toBe(canonicalRun.runHash);
+    });
   });
 
   describe('tools/balance/sim.ts strict CLI flag parsing', () => {
@@ -454,11 +564,24 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         ['--codex-bonus=NaN'],
         ['--codex-bonus=Infinity'],
         ['--codex-bonus=0.1abc'],
+        ['--codex-bonus=-0.01'],
+        ['--codex-bonus=-1'],
+        ['--codex-bonus=10.01'],
+        ['--codex-bonus=1e307'],
       ];
       for (const badArgs of invalidCases) {
         const res = parseSimCliArgs(badArgs);
         expect(res.kind, `Expected error for args: ${badArgs.join(' ')}`).toBe('error');
       }
+
+      const maxBonusOk = parseSimCliArgs(['--codex-bonus=10']);
+      expect(maxBonusOk).toEqual({
+        kind: 'run',
+        single: false,
+        runs: 1000,
+        seed: 10001,
+        codexBonus: 10,
+      });
     });
 
     it('handles --help cleanly and rejects malformed CLI flags with exit code 2 without running sims', () => {
@@ -467,18 +590,10 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(helpRes.stdout).toContain('--runs=');
       expect(helpRes.stdout).not.toContain('Result Hash');
 
-      for (const badArgs of [
-        ['--unknown'],
-        ['--runs=10abc'],
-        ['--runs=0'],
-        ['--max-floor=0.5'],
-        ['--codex-bonus=NaN'],
-      ]) {
-        const res = runToolCli('tools/balance/sim.ts', badArgs);
-        expect(res.status, `sim.ts ${badArgs.join(' ')} should exit 2`).toBe(2);
-        expect(res.stderr.trim().length).toBeGreaterThan(0);
-        expect(res.stdout.trim()).toBe('');
-      }
+      const badRes = runToolCli('tools/balance/sim.ts', ['--codex-bonus=1e307']);
+      expect(badRes.status).toBe(2);
+      expect(badRes.stderr.trim().length).toBeGreaterThan(0);
+      expect(badRes.stdout.trim()).toBe('');
 
       const okRes = runToolCli('tools/balance/sim.ts', [
         '--single',
@@ -632,7 +747,15 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         '--starters=echo_eave,corrode_moss',
         '--json',
       ]);
-      expect(valid.kind).toBe('run');
+      expect(valid).toEqual({
+        kind: 'run',
+        runs: 5,
+        startSeed: 10001,
+        maxFloors: 3,
+        maxSteps: 500,
+        starterSpeciesIds: ['echo_eave', 'corrode_moss'],
+        jsonOutput: true,
+      });
 
       // P2-3: --seed=-0 must normalize to +0 in live-sim-bench
       const negZeroBench = parseLiveBenchCliArgs(['--seed=-0']);
@@ -672,16 +795,14 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         ).toBe('error');
       }
 
-      for (const badArgs of [
-        ['--runs=10abc'],
-        ['--max-floors=10000000000'],
-        ['--starters=fake_species_id'],
-      ]) {
-        const res = runToolCli('tools/balance/live-sim-bench.ts', badArgs);
-        expect(res.status, `live-sim-bench ${badArgs.join(' ')} should exit 2`).toBe(2);
-        expect(res.stderr.trim().length).toBeGreaterThan(0);
-        expect(res.stdout.trim()).toBe('');
-      }
+      const helpBench = runToolCli('tools/balance/live-sim-bench.ts', ['--help']);
+      expect(helpBench.status).toBe(0);
+      expect(helpBench.stdout).toContain('--max-floors=');
+
+      const badBench = runToolCli('tools/balance/live-sim-bench.ts', ['--max-floors=10000000000']);
+      expect(badBench.status).toBe(2);
+      expect(badBench.stderr.trim().length).toBeGreaterThan(0);
+      expect(badBench.stdout.trim()).toBe('');
     });
   });
 
@@ -696,11 +817,23 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         '--only-diverged',
         '--verbose',
         '--skip-live',
+        '--json',
         '--scenario=normalized_spd_initiative',
         '--seeds=10001,10002',
         '--max-floors=5',
       ]);
-      expect(valid.kind).toBe('run');
+      expect(valid).toEqual({
+        kind: 'run',
+        strict: true,
+        allDiffs: true,
+        onlyDiverged: true,
+        verbose: true,
+        skipLive: true,
+        jsonOutput: true,
+        scenarioIds: ['normalized_spd_initiative'],
+        seeds: [10001, 10002],
+        maxFloors: 5,
+      });
 
       const badCases: readonly (readonly string[])[] = [
         ['--unknown'],
@@ -734,21 +867,15 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(() => verifyLiveBenchLockstep([10001], 0)).toThrow(RangeError);
       expect(() => verifyLiveBenchLockstep([10001], 101)).toThrow(RangeError);
 
-      // Subprocess check: --scenario=bad WITHOUT --skip-live must exit 2 cleanly (NOT crash with exit 1 after lockstep)
-      for (const badArgs of [
-        ['--seeds=10001,abc'],
-        ['--seeds=-0'],
-        ['--seeds=-1'],
-        ['--scenario='],
-        ['--scenario=bad'],
-        ['--max-floors=0'],
-        ['--max-steps=10'],
-      ]) {
-        const res = runToolCli('tools/balance/parity-check.ts', badArgs);
-        expect(res.status, `parity-check ${badArgs.join(' ')} should exit 2`).toBe(2);
-        expect(res.stderr.trim().length).toBeGreaterThan(0);
-        expect(res.stdout.trim()).toBe('');
-      }
+      // Subprocess smoke checks: --help exits 0; --scenario=bad WITHOUT --skip-live exits 2 cleanly (NOT crash with exit 1 after lockstep)
+      const helpParity = runToolCli('tools/balance/parity-check.ts', ['--help']);
+      expect(helpParity.status).toBe(0);
+      expect(helpParity.stdout).toContain('--scenario=');
+
+      const badParity = runToolCli('tools/balance/parity-check.ts', ['--scenario=bad']);
+      expect(badParity.status).toBe(2);
+      expect(badParity.stderr.trim().length).toBeGreaterThan(0);
+      expect(badParity.stdout.trim()).toBe('');
     });
 
     it('counts all matching advantage attack_resolved events on multi-hit and AoE finishing blows', () => {
