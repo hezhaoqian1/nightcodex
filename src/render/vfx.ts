@@ -2574,11 +2574,14 @@ export class BattleVfxDirector {
           }
         } else if (
           (effect.kind === 'level_up' || effect.kind === 'bind_success') &&
-          effect.ageMs < 0 &&
           effect.suppressCoreFlare !== true &&
           !this.isReducedStimulus()
         ) {
-          this.recordPendingDroppedGlobalFlashClock(this.elapsedClockMs - effect.ageMs);
+          if (effect.ageMs >= 0) {
+            this.recordGlobalFlashClock(this.elapsedClockMs);
+          } else {
+            this.recordPendingDroppedGlobalFlashClock(this.elapsedClockMs - effect.ageMs);
+          }
         }
         return;
       }
@@ -3766,6 +3769,21 @@ export class BattleVfxDirector {
     const rng = createVisualRng(
       hashVisualSeed(`level_up:${safeLevel}:${Math.round(safeAnchor.x)}:${Math.round(safeAnchor.y)}`),
     );
+
+    // Preserve <3Hz flash reservation for any replaced unshown delayed level_up whose ivory motes remain queued
+    if (!this.isReducedStimulus()) {
+      for (let i = 0; i < this.stageEffects.length; i++) {
+        const fx = this.stageEffects[i];
+        if (
+          fx !== undefined &&
+          fx.kind === 'level_up' &&
+          fx.ageMs < 0 &&
+          fx.suppressCoreFlare !== true
+        ) {
+          this.recordPendingDroppedGlobalFlashClock(this.elapsedClockMs - fx.ageMs);
+        }
+      }
+    }
 
     // Replace any prior active level_up effect & callouts so repeated calls never double-stack beams or stale banners
     compactInPlace(this.stageEffects, isNotLevelUp);

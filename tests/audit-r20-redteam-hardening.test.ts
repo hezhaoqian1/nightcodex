@@ -271,7 +271,15 @@ function makeBattleEvent(
 // =============================================================================
 
 describe('[R20 #1 P1] src/render/vfx.ts non-string & nullish event.label hardening', () => {
-  const malformedLabels: readonly unknown[] = [undefined, null, 123, [1, 2, 3], { length: 3 }, true];
+  const malformedLabels: readonly unknown[] = [
+    undefined,
+    null,
+    '   ',
+    123,
+    [1, 2, 3],
+    { length: 3 },
+    true,
+  ];
 
   it('triggerBossIntro falls back to 镇庭首领 when event.label is undefined, null, number, array, or object', () => {
     for (const badLabel of malformedLabels) {
@@ -431,6 +439,25 @@ describe('[R20 #2 P1] src/audio/elementSfx.ts CombatBurstLimiter.pruneAfter edge
     const oneActiveScale = limiter.getAccentGainScale(1.0, 1.0);
     expect(oneActiveScale).toBeGreaterThan(twoActiveScale);
     expect(oneActiveScale).toBeLessThan(1.0);
+
+    // cutoffSec === 0 boundary: retains entries & accents at scheduledSec === 0 and prunes > 1e-6
+    const zeroEntryLimiter = new CombatBurstLimiter();
+    expect(zeroEntryLimiter.tryAcquire('fire', 0, 'normal', 0).allowed).toBe(true);
+    expect(zeroEntryLimiter.tryAcquire('water', 0.05, 'normal', 0).allowed).toBe(true);
+    const twoAtZeroScale = zeroEntryLimiter.getAccentGainScale(0, 0);
+    zeroEntryLimiter.pruneAfter(0);
+    const oneAtZeroScale = zeroEntryLimiter.getAccentGainScale(0, 0);
+    expect(oneAtZeroScale).toBeGreaterThan(twoAtZeroScale);
+    expect(oneAtZeroScale).toBeLessThan(1.0);
+
+    const zeroAccentLimiter = new CombatBurstLimiter();
+    zeroAccentLimiter.recordAccent(0, 0);
+    zeroAccentLimiter.recordAccent(0.05, 0);
+    const twoAccentsAtZeroScale = zeroAccentLimiter.getAccentGainScale(0, 0);
+    zeroAccentLimiter.pruneAfter(0);
+    const oneAccentAtZeroScale = zeroAccentLimiter.getAccentGainScale(0, 0);
+    expect(oneAccentAtZeroScale).toBeGreaterThan(twoAccentsAtZeroScale);
+    expect(oneAccentAtZeroScale).toBeLessThan(1.0);
   });
 });
 
@@ -628,9 +655,19 @@ describe('[R20 #5 P2] src/render/tiles.ts non-degenerate corner ticks & tiny til
         const ripple = rec.strokes.find(
           (s) => s.style === p4.accentBright && s.lineCap === 'round',
         );
-        if (ripple !== undefined) {
-          const hw = ripple.lineWidth * 0.5;
-          for (const seg of ripple.segments) {
+        if (ts <= 3) {
+          expect(
+            ripple,
+            `ts=${ts} t=${sampleT} span <= 2 must suppress surge ripples`,
+          ).toBeUndefined();
+        } else {
+          expect(ripple, `ts=${ts} t=${sampleT} span > 2 must emit surge ripples`).toBeDefined();
+          expect(
+            ripple!.segments.length,
+            `ts=${ts} t=${sampleT} must emit non-empty surge ripple segments`,
+          ).toBeGreaterThan(0);
+          const hw = ripple!.lineWidth * 0.5;
+          for (const seg of ripple!.segments) {
             expect(
               Math.min(seg[0], seg[2]) - hw,
               `ts=${ts} t=${sampleT} left ripple cap must stay >= tx`,
