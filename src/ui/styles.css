@@ -469,6 +469,19 @@
   color: var(--nc-el-earth);
 }
 
+.nc-skill-interrupt-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  line-height: 1.25;
+  vertical-align: baseline;
+}
+
 .nc-battle-actions--dense .nc-battle-action-btn {
   padding: 3px 3px;
   letter-spacing: -0.015em;
@@ -890,6 +903,26 @@
 .nc-skill-slot--inspected > .nc-battle-action-btn:disabled {
   border-color: var(--nc-amber-bright);
   box-shadow: inset 0 0 0 1px rgba(242, 197, 124, 0.35);
+}
+
+.nc-skill-slot--interrupt > .nc-battle-action-btn:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+  background: rgba(54, 36, 16, 0.94);
+  color: var(--nc-amber-bright);
+  box-shadow:
+    inset 0 0 0 1px rgba(242, 197, 124, 0.42),
+    0 0 8px rgba(226, 164, 79, 0.24);
+}
+
+.nc-skill-slot--interrupt > .nc-battle-action-btn:not(:disabled):hover {
+  border-color: var(--nc-text-primary);
+  background: rgba(68, 45, 20, 0.96);
+}
+
+.nc-skill-slot--interrupt > .nc-battle-action-btn:disabled .nc-skill-interrupt-badge {
+  background: rgba(40, 29, 18, 0.96);
+  border: 1px solid var(--nc-amber-primary);
+  color: var(--nc-amber-bright);
 }
 
 .nc-pact-slot {
@@ -1574,12 +1607,41 @@
   background: var(--nc-bg-elevated);
 }
 
+@keyframes nc-party-slot-hit-shake {
+  0% {
+    transform: translate3d(0, var(--nc-slot-lift-y, 0px), 0);
+  }
+  20% {
+    transform: translate3d(-3px, var(--nc-slot-lift-y, 0px), 0);
+  }
+  45% {
+    transform: translate3d(3px, var(--nc-slot-lift-y, 0px), 0);
+  }
+  70% {
+    transform: translate3d(-2px, var(--nc-slot-lift-y, 0px), 0);
+  }
+  100% {
+    transform: translate3d(0, var(--nc-slot-lift-y, 0px), 0);
+  }
+}
+
 .nc-party-slot--active {
+  --nc-slot-lift-y: -2px;
   transform: translateY(-2px);
   padding-top: 20px;
   border-color: var(--nc-amber-primary);
   box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
   background: rgba(34, 46, 74, 0.96);
+}
+
+.nc-party-slot--hit,
+.nc-party-slot--active.nc-party-slot--hit {
+  border-color: var(--nc-text-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--nc-text-primary),
+    0 0 0 1px rgba(237, 230, 214, 0.45),
+    0 0 10px rgba(237, 230, 214, 0.28);
+  animation: nc-party-slot-hit-shake 280ms var(--nc-ease-snappy);
 }
 
 .nc-party-slot:disabled {
@@ -1826,6 +1888,23 @@
   overflow: hidden;
 }
 
+.nc-bar-hp-trail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--nc-text-primary);
+  transform-origin: left center;
+  transition: transform 320ms var(--nc-ease-ink);
+  pointer-events: none;
+}
+
+.nc-bar-hp-trail--instant {
+  transition: none;
+}
+
 .nc-bar-hp {
   position: absolute;
   top: 0;
@@ -2002,6 +2081,24 @@
 
 .nc-switch-badge--lethal {
   border-style: solid;
+  border-color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px var(--nc-ink-deep);
+  background: var(--nc-danger-coral);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-switch-badge--interrupt {
+  border-style: solid;
+  border-color: var(--nc-amber-bright);
+  box-shadow: inset 0 0 0 1px rgba(242, 197, 124, 0.32);
+  background: var(--nc-amber-primary);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-switch-badge--lethal.nc-switch-badge--interrupt {
+  border-style: dashed;
   border-color: var(--nc-amber-bright);
   box-shadow: inset 0 0 0 1px var(--nc-ink-deep);
   background: var(--nc-danger-coral);
@@ -3579,6 +3676,21 @@
   box-shadow: 0 0 0 2px var(--nc-amber-bright);
 }
 
+[data-nc-motion="reduced"] .nc-party-slot--hit,
+.nc-hud--reduced-motion .nc-party-slot--hit,
+.nc-motion--reduced .nc-party-slot--hit {
+  animation: none;
+  border-color: var(--nc-border-strong);
+  box-shadow: inset 0 0 0 1px var(--nc-border-subtle);
+}
+
+[data-nc-motion="reduced"] .nc-party-slot--active.nc-party-slot--hit,
+.nc-hud--reduced-motion .nc-party-slot--active.nc-party-slot--hit,
+.nc-motion--reduced .nc-party-slot--active.nc-party-slot--hit {
+  border-color: var(--nc-amber-primary);
+  box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+}
+
 [data-nc-motion="reduced"] .nc-codex-modal,
 [data-nc-motion="reduced"] .nc-settlement-card,
 [data-nc-motion="reduced"] .nc-shrine-modal,
@@ -3617,12 +3729,14 @@
 [data-nc-motion="reduced"] .nc-codex-progress-fill,
 [data-nc-motion="reduced"] .nc-binding-meter-fill,
 [data-nc-motion="reduced"] .nc-bar-hp,
+[data-nc-motion="reduced"] .nc-bar-hp-trail,
 [data-nc-motion="reduced"] .nc-bar-shield,
 .nc-hud--reduced-motion .nc-btn,
 .nc-hud--reduced-motion .nc-party-slot,
 .nc-hud--reduced-motion .nc-relic-slot,
 .nc-hud--reduced-motion .nc-binding-meter-fill,
 .nc-hud--reduced-motion .nc-bar-hp,
+.nc-hud--reduced-motion .nc-bar-hp-trail,
 .nc-hud--reduced-motion .nc-bar-shield,
 .nc-motion--reduced .nc-btn,
 .nc-motion--reduced .nc-filter-chip,
@@ -3641,6 +3755,7 @@
 .nc-motion--reduced .nc-codex-progress-fill,
 .nc-motion--reduced .nc-binding-meter-fill,
 .nc-motion--reduced .nc-bar-hp,
+.nc-motion--reduced .nc-bar-hp-trail,
 .nc-motion--reduced .nc-bar-shield {
   transition-duration: 0.01ms !important;
 }
@@ -3706,6 +3821,17 @@
     box-shadow: 0 0 0 2px var(--nc-amber-bright);
   }
 
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-party-slot--hit {
+    animation: none;
+    border-color: var(--nc-border-strong);
+    box-shadow: inset 0 0 0 1px var(--nc-border-subtle);
+  }
+
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-party-slot--active.nc-party-slot--hit {
+    border-color: var(--nc-amber-primary);
+    box-shadow: inset 0 0 0 1px var(--nc-amber-primary);
+  }
+
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-modal,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-settlement-backdrop .nc-settlement-card,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-shrine-backdrop .nc-shrine-modal,
@@ -3744,6 +3870,7 @@
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-codex-backdrop .nc-codex-progress-fill,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-binding-meter-fill,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-bar-hp,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-bar-hp-trail,
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-bar-shield {
     transition-duration: 0.01ms !important;
   }
@@ -7066,6 +7193,7 @@
   }
 
   .nc-party-slot--active {
+    --nc-slot-lift-y: 0px;
     transform: none;
     padding-top: 18px;
     padding-bottom: 4px;
@@ -11135,6 +11263,7 @@
   }
 
   .nc-party-slot--active {
+    --nc-slot-lift-y: 0px;
     transform: none;
     padding-top: 17px;
     padding-bottom: 3px;

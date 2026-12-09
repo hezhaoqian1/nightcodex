@@ -72,6 +72,8 @@ const MINIMAP_DESKTOP_H = 126;
 const MINIMAP_COMPACT_W = 152;
 const MINIMAP_COMPACT_H = 112;
 const PARTY_SLOT_COUNT = 3;
+const PARTY_HP_TRAIL_DELAY_MS = 200;
+const PARTY_HIT_FLASH_MS = 300;
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
@@ -843,6 +845,7 @@ interface PartySlotRefs {
   readonly shieldWrap: HTMLSpanElement;
   readonly shieldCanvas: HTMLCanvasElement;
   readonly shieldText: HTMLSpanElement;
+  readonly hpTrailBar: HTMLDivElement;
   readonly hpBar: HTMLDivElement;
   readonly shieldBar: HTMLDivElement;
   readonly weaknessBadge: HTMLSpanElement;
@@ -866,7 +869,16 @@ interface PartySlotRefs {
   eotWarningKey: string;
   statusKey: string;
   hpBarTransform: string;
+  hpTrailTransform: string;
+  hpTrailInstant: boolean;
+  hpTrailRatio: number;
   shieldBarTransform: string;
+  lastUnitId: string;
+  lastHp: number | null;
+  lastHpRatio: number;
+  hpTrailTimer: ReturnType<typeof globalThis.setTimeout> | null;
+  hitFlashTimer: ReturnType<typeof globalThis.setTimeout> | null;
+  hitFlashActive: boolean;
 }
 
 function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySlotRefs {
@@ -944,11 +956,14 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
   vitalBlock.appendChild(vitalReadout);
 
   const barTrack = createEl('div', 'nc-bar-track');
+  const hpTrailBar = createEl('div', 'nc-bar-hp-trail nc-bar-hp-trail--instant');
   const hpBar = createEl('div', 'nc-bar-hp');
   const shieldBar = createEl('div', 'nc-bar-shield');
+  hpTrailBar.style.transform = 'scaleX(0)';
   hpBar.style.transform = 'scaleX(0)';
   shieldBar.style.transform = 'translateX(0%) scaleX(0)';
   shieldBar.hidden = true;
+  barTrack.appendChild(hpTrailBar);
   barTrack.appendChild(hpBar);
   barTrack.appendChild(shieldBar);
   vitalBlock.appendChild(barTrack);
@@ -1014,6 +1029,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     shieldWrap,
     shieldCanvas,
     shieldText,
+    hpTrailBar,
     hpBar,
     shieldBar,
     weaknessBadge,
@@ -1037,7 +1053,16 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     eotWarningKey: '',
     statusKey: '',
     hpBarTransform: 'scaleX(0)',
+    hpTrailTransform: 'scaleX(0)',
+    hpTrailInstant: true,
+    hpTrailRatio: 0,
     shieldBarTransform: 'translateX(0%) scaleX(0)',
+    lastUnitId: '',
+    lastHp: null,
+    lastHpRatio: 0,
+    hpTrailTimer: null,
+    hitFlashTimer: null,
+    hitFlashActive: false,
   };
 }
 
@@ -1102,6 +1127,63 @@ function clearPartySlotEotBadge(slot: PartySlotRefs): void {
   slot.eotBadge.className = 'nc-eot-badge nc-num';
 }
 
+interface PartySlotUpdateOptions {
+  readonly suppressHitFeedback?: boolean;
+  readonly forceSyncTrail?: boolean;
+}
+
+function clearPartySlotHitTimers(slot: PartySlotRefs): void {
+  if (slot.hpTrailTimer !== null) {
+    globalThis.clearTimeout(slot.hpTrailTimer);
+    slot.hpTrailTimer = null;
+  }
+  if (slot.hitFlashTimer !== null) {
+    globalThis.clearTimeout(slot.hitFlashTimer);
+    slot.hitFlashTimer = null;
+  }
+}
+
+function setPartySlotHpTrailInstant(slot: PartySlotRefs, instant: boolean): void {
+  if (slot.hpTrailInstant !== instant) {
+    slot.hpTrailInstant = instant;
+    slot.hpTrailBar.className = instant
+      ? 'nc-bar-hp-trail nc-bar-hp-trail--instant'
+      : 'nc-bar-hp-trail';
+  }
+}
+
+function setPartySlotHpTrailTransform(slot: PartySlotRefs, transform: string): void {
+  if (slot.hpTrailTransform !== transform) {
+    slot.hpTrailTransform = transform;
+    slot.hpTrailBar.style.transform = transform;
+  }
+}
+
+function hasPendingPartySlotHitFeedback(slot: PartySlotRefs): boolean {
+  return (
+    slot.hpTrailTimer !== null ||
+    slot.hitFlashTimer !== null ||
+    slot.hitFlashActive ||
+    slot.hpTrailTransform !== slot.hpBarTransform ||
+    !slot.hpTrailInstant
+  );
+}
+
+function resetPartySlotHitFeedback(
+  slot: PartySlotRefs,
+  syncTransform = slot.hpBarTransform,
+  syncRatio = slot.lastHpRatio,
+): void {
+  clearPartySlotHitTimers(slot);
+  setPartySlotHpTrailInstant(slot, true);
+  slot.hpTrailRatio = syncRatio;
+  setPartySlotHpTrailTransform(slot, syncTransform);
+  if (slot.hitFlashActive) {
+    slot.hitFlashActive = false;
+    slot.button.classList.remove('nc-party-slot--hit');
+  }
+}
+
 function computePartySlotSignature(
   unit: UnitView | undefined,
   index: number,
@@ -1124,7 +1206,7 @@ function computePartySlotSignature(
 
   const fc = unit.switchForecast;
   const fcSig = fc
-    ? `${fc.matchup}\u001d${fc.badgeTone ?? ''}\u001d${fc.lethalRisk ? 1 : 0}\u001d${fc.highRisk ? 1 : 0}\u001d${fc.badgeLabel ?? ''}\u001d${fc.tooltip}`
+    ? `${fc.matchup}\u001d${fc.badgeTone ?? ''}\u001d${fc.lethalRisk ? 1 : 0}\u001d${fc.highRisk ? 1 : 0}\u001d${fc.badgeLabel ?? ''}\u001d${fc.tooltip}\u001d${fc.interruptsBossCharge ? 1 : 0}\u001d${fc.interruptReason ?? ''}`
     : '';
 
   const eot = unit.eotWarning;
@@ -1161,8 +1243,15 @@ function updatePartySlot(
   unit: UnitView | undefined,
   index: number,
   dpr = getHiDpiRatio(),
+  updateOpts?: PartySlotUpdateOptions,
 ): void {
   if (!unit) {
+    clearPartySlotHitTimers(slot);
+    slot.hitFlashActive = false;
+    slot.lastUnitId = '';
+    slot.lastHp = null;
+    slot.lastHpRatio = 0;
+    slot.hpTrailRatio = 0;
     slot.wrap.className = 'nc-party-slot-wrap nc-party-slot-wrap--empty';
     slot.wrap.title = '';
     slot.wrap.tabIndex = -1;
@@ -1182,6 +1271,8 @@ function updatePartySlot(
     slot.shieldWrap.removeAttribute('aria-label');
     slot.chargeBadge.title = '';
     slot.chargeBadge.removeAttribute('aria-label');
+    setPartySlotHpTrailInstant(slot, true);
+    setPartySlotHpTrailTransform(slot, 'scaleX(0)');
     if (slot.hpBarTransform !== 'scaleX(0)') {
       slot.hpBarTransform = 'scaleX(0)';
       slot.hpBar.style.transform = 'scaleX(0)';
@@ -1218,10 +1309,79 @@ function updatePartySlot(
   const safeShield = safeInt(unit.shield, 0);
   const isFainted = safeHp <= 0;
 
+  const denom = Math.max(safeMaxHp, safeHp + safeShield);
+  const hpPct = clampPct((safeHp / denom) * 100);
+  const shieldPct = isFainted ? 0 : clampPct(Math.min(100 - hpPct, (safeShield / denom) * 100));
+  const hpRatio = formatScaleRatio(hpPct / 100);
+  const shieldRatio = formatScaleRatio(Math.min(1 - hpRatio, shieldPct / 100));
+  const nextHpTransform = `scaleX(${hpRatio})`;
+
+  // Delayed HP trail & warm ivory hit feedback (same-unit HP loss only; suppressed under reducedMotion/reducedStimulus/transitions)
+  const suppressHitFeedback = updateOpts?.suppressHitFeedback === true;
+  const forceSyncTrail = updateOpts?.forceSyncTrail === true;
+  const prevUnitId = slot.lastUnitId;
+  const prevHp = slot.lastHp;
+  const sameUnit = prevUnitId !== '' && prevUnitId === unit.instanceId && prevHp !== null;
+  const isFullHp = safeHp >= safeMaxHp;
+  const isHealed = sameUnit && safeHp > prevHp;
+  const isDamaged = sameUnit && safeHp < prevHp;
+  const shouldTriggerHit = isDamaged && !isFullHp && !suppressHitFeedback && !forceSyncTrail;
+  const shouldResetHit =
+    !sameUnit || isHealed || isFullHp || suppressHitFeedback || forceSyncTrail;
+
+  slot.lastUnitId = unit.instanceId;
+  slot.lastHp = safeHp;
+  slot.lastHpRatio = hpRatio;
+
+  if (slot.hpBarTransform !== nextHpTransform) {
+    slot.hpBarTransform = nextHpTransform;
+    slot.hpBar.style.transform = nextHpTransform;
+  }
+
+  if (shouldTriggerHit) {
+    const prevHpScaledRatio = formatScaleRatio(clampPct((prevHp / denom) * 100) / 100);
+    const holdRatio = Math.max(
+      hpRatio,
+      slot.hpTrailTimer !== null
+        ? Math.max(slot.hpTrailRatio, prevHpScaledRatio)
+        : prevHpScaledRatio,
+    );
+    clearPartySlotHitTimers(slot);
+    setPartySlotHpTrailInstant(slot, true);
+    slot.hpTrailRatio = holdRatio;
+    setPartySlotHpTrailTransform(slot, `scaleX(${holdRatio})`);
+    slot.hpTrailTimer = globalThis.setTimeout(() => {
+      slot.hpTrailTimer = null;
+      setPartySlotHpTrailInstant(slot, false);
+      slot.hpTrailRatio = slot.lastHpRatio;
+      setPartySlotHpTrailTransform(slot, slot.hpBarTransform);
+    }, PARTY_HP_TRAIL_DELAY_MS);
+    slot.hitFlashActive = true;
+    slot.hitFlashTimer = globalThis.setTimeout(() => {
+      slot.hitFlashTimer = null;
+      if (slot.hitFlashActive) {
+        slot.hitFlashActive = false;
+        slot.button.classList.remove('nc-party-slot--hit');
+      }
+    }, PARTY_HIT_FLASH_MS);
+  } else if (shouldResetHit) {
+    clearPartySlotHitTimers(slot);
+    slot.hitFlashActive = false;
+    setPartySlotHpTrailInstant(slot, true);
+    slot.hpTrailRatio = hpRatio;
+    setPartySlotHpTrailTransform(slot, nextHpTransform);
+  } else if (slot.hpTrailTimer === null && slot.hpTrailTransform !== nextHpTransform) {
+    slot.hpTrailRatio = hpRatio;
+    setPartySlotHpTrailTransform(slot, nextHpTransform);
+  }
+
   slot.button.disabled = isFainted;
-  slot.button.className = unit.isActive
+  const baseSlotClass = unit.isActive
     ? 'nc-party-slot nc-party-slot--active'
     : 'nc-party-slot';
+  slot.button.className = slot.hitFlashActive
+    ? `${baseSlotClass} nc-party-slot--hit`
+    : baseSlotClass;
   slot.button.setAttribute('aria-pressed', String(unit.isActive));
   const affixDetails =
     unit.affixes.length > 0
@@ -1236,7 +1396,25 @@ function updatePartySlot(
   const forecast = !isFainted && !unit.isActive ? unit.switchForecast : undefined;
   const forecastTooltip =
     forecast !== undefined && forecast.tooltip.trim().length > 0 ? forecast.tooltip.trim() : '';
-  const forecastSummaryAria = forecastTooltip.length > 0 ? `，${forecastTooltip}` : '';
+  const forecastInterruptReason = forecast?.interruptReason?.trim() ?? '';
+  const forecastInterruptTip =
+    forecast?.interruptsBossCharge === true
+      ? forecastInterruptReason.length > 0
+        ? `★ 可打断（${forecastInterruptReason}）`
+        : '★ 可打断首领蓄力'
+      : '';
+  const combinedForecastTip =
+    forecastInterruptTip.length > 0 &&
+    !(
+      forecastInterruptReason.length > 0
+        ? forecastTooltip.includes(forecastInterruptReason) && forecastTooltip.includes('可打断')
+        : forecastTooltip.includes('可打断')
+    )
+      ? forecastTooltip.length > 0
+        ? `${forecastInterruptTip} · ${forecastTooltip}`
+        : forecastInterruptTip
+      : forecastTooltip;
+  const forecastSummaryAria = combinedForecastTip.length > 0 ? `，${combinedForecastTip}` : '';
   const eotWarning = !isFainted ? unit.eotWarning : undefined;
   const eotTooltip =
     eotWarning !== undefined && eotWarning.tooltip.trim().length > 0
@@ -1248,8 +1426,8 @@ function updatePartySlot(
       ? `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
       : `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）`;
   const titleParts: string[] = [baseTitle];
-  if (forecastTooltip.length > 0) {
-    titleParts.push(forecastTooltip);
+  if (combinedForecastTip.length > 0) {
+    titleParts.push(combinedForecastTip);
   }
   if (eotTooltip.length > 0) {
     titleParts.push(eotTooltip);
@@ -1416,17 +1594,6 @@ function updatePartySlot(
     slot.shieldWrap.removeAttribute('aria-label');
   }
 
-  const denom = Math.max(safeMaxHp, safeHp + safeShield);
-  const hpPct = clampPct((safeHp / denom) * 100);
-  const shieldPct = isFainted ? 0 : clampPct(Math.min(100 - hpPct, (safeShield / denom) * 100));
-  const hpRatio = formatScaleRatio(hpPct / 100);
-  const shieldRatio = formatScaleRatio(Math.min(1 - hpRatio, shieldPct / 100));
-
-  const nextHpTransform = `scaleX(${hpRatio})`;
-  if (slot.hpBarTransform !== nextHpTransform) {
-    slot.hpBarTransform = nextHpTransform;
-    slot.hpBar.style.transform = nextHpTransform;
-  }
   slot.hpBar.className = isLowHp ? 'nc-bar-hp nc-bar-hp--low' : 'nc-bar-hp';
 
   const hpOffsetPct = Number((hpRatio * 100).toFixed(2));
@@ -1487,7 +1654,8 @@ function updatePartySlot(
 
   // Compact battle switch-in matchup & incoming-risk badge (living bench allies only; memoized, zero canvases)
   const rawBadgeLabel = forecast?.badgeLabel?.trim() ?? '';
-  if (forecast !== undefined && rawBadgeLabel.length > 0) {
+  const isInterruptSwitch = forecast?.interruptsBossCharge === true;
+  if (forecast !== undefined && (rawBadgeLabel.length > 0 || isInterruptSwitch)) {
     const tone =
       forecast.badgeTone ??
       (forecast.lethalRisk
@@ -1497,18 +1665,47 @@ function updatePartySlot(
           : forecast.matchup === 'advantage'
             ? 'advantage'
             : 'risk');
-    const isAdvantageHighRisk = tone === 'advantage' && forecast.highRisk === true;
-    const displayBadgeLabel = isAdvantageHighRisk ? '克·承压!' : rawBadgeLabel;
-    const badgeClassName = isAdvantageHighRisk
-      ? 'nc-switch-badge nc-switch-badge--advantage nc-switch-badge--high-risk nc-num'
-      : `nc-switch-badge nc-switch-badge--${tone} nc-num`;
-    const resolvedSwitchTip = formatSwitchBadgeTooltip(
-      displayBadgeLabel,
-      tone,
-      isAdvantageHighRisk,
-      forecastTooltip,
-    );
-    const nextSwitchKey = `${tone}|${isAdvantageHighRisk ? '1' : '0'}|${displayBadgeLabel}|${resolvedSwitchTip}`;
+    const isAdvantageHighRisk =
+      !isInterruptSwitch && tone === 'advantage' && forecast.highRisk === true;
+    const displayBadgeLabel = isInterruptSwitch
+      ? forecast.lethalRisk
+        ? '★可打断·危'
+        : '★ 可打断'
+      : isAdvantageHighRisk
+        ? '克·承压!'
+        : rawBadgeLabel;
+    const badgeClassName = isInterruptSwitch
+      ? forecast.lethalRisk
+        ? 'nc-switch-badge nc-switch-badge--lethal nc-switch-badge--interrupt nc-num'
+        : 'nc-switch-badge nc-switch-badge--interrupt nc-num'
+      : isAdvantageHighRisk
+        ? 'nc-switch-badge nc-switch-badge--advantage nc-switch-badge--high-risk nc-num'
+        : `nc-switch-badge nc-switch-badge--${tone} nc-num`;
+    const baseSwitchTip =
+      isInterruptSwitch &&
+      forecastTooltip.length === 0 &&
+      rawBadgeLabel.length === 0 &&
+      !forecast.lethalRisk
+        ? ''
+        : formatSwitchBadgeTooltip(
+            rawBadgeLabel.length > 0 ? rawBadgeLabel : displayBadgeLabel,
+            tone,
+            isAdvantageHighRisk,
+            forecastTooltip,
+          );
+    const resolvedSwitchTip =
+      forecastInterruptTip.length > 0 &&
+      !(
+        forecastInterruptReason.length > 0
+          ? baseSwitchTip.includes(forecastInterruptReason) && baseSwitchTip.includes('可打断')
+          : baseSwitchTip.includes('可打断')
+      )
+        ? baseSwitchTip.length > 0
+          ? `${forecastInterruptTip} · ${baseSwitchTip}`
+          : forecastInterruptTip
+        : baseSwitchTip;
+    const nextSwitchKey =
+      `${tone}|${isAdvantageHighRisk ? '1' : '0'}|${isInterruptSwitch ? '1' : '0'}|${forecast.lethalRisk ? '1' : '0'}|${forecastInterruptReason}|${displayBadgeLabel}|${resolvedSwitchTip}`;
     if (slot.switchForecastKey !== nextSwitchKey) {
       slot.switchForecastKey = nextSwitchKey;
       slot.switchBadge.hidden = false;
@@ -1988,6 +2185,8 @@ export function mountHud(
   let inspectedPartySlot: number | null = null;
   let lastPartyAffixPopoverKey = '';
   const lastPartySlotSigs: string[] = Array.from({ length: PARTY_SLOT_COUNT }, () => '');
+  let lastInBattleForParty: boolean | null = null;
+  let lastSuppressHitFeedback = false;
 
   const root = createEl('div', 'nc-hud');
   root.setAttribute('aria-label', '夜谱常驻状态栏');
@@ -3781,9 +3980,26 @@ export function mountHud(
         factorBonusChip.removeAttribute('aria-label');
         factorBonusChip.className = 'nc-factor-chip nc-num';
       }
-      lastSkillSlotKeys[0] = '';
-      lastSkillSlotKeys[1] = '';
-      lastSkillSlotKeys[2] = '';
+      for (let i = 0; i < skillSlotRefs.length; i += 1) {
+        if (lastSkillSlotKeys[i] !== '') {
+          lastSkillSlotKeys[i] = '';
+          const slot = skillSlotRefs[i];
+          if (slot) {
+            slot.wrap.classList.remove('nc-skill-slot--interrupt');
+            slot.wrap.classList.remove('nc-skill-slot--disabled');
+            slot.wrap.title = '';
+            if (slot.btn.children.length > 0) {
+              slot.btn.replaceChildren();
+            }
+            slot.btn.textContent = '';
+            slot.btn.title = '';
+            slot.btn.removeAttribute('aria-description');
+            delete slot.btn.dataset.skillIndex;
+            delete slot.btn.dataset.skillElement;
+            delete slot.btn.dataset.crossElement;
+          }
+        }
+      }
       lastPactBtnKey = '';
       lastFleeBtnKey = '';
       if (lastTargetBtnKey !== 'hidden') {
@@ -4307,9 +4523,13 @@ export function mountHud(
             lastSkillSlotKeys[i] = 'hidden';
             wrap.hidden = true;
             wrap.classList.remove('nc-skill-slot--disabled');
+            wrap.classList.remove('nc-skill-slot--interrupt');
             wrap.title = '';
             btn.hidden = true;
             btn.disabled = true;
+            if (btn.children.length > 0) {
+              btn.replaceChildren();
+            }
             btn.textContent = '';
             btn.title = '';
             btn.removeAttribute('aria-description');
@@ -4341,6 +4561,8 @@ export function mountHud(
             ? `·${sk.costTag}`
             : '';
         const blocked = sk?.castable === false;
+        const interruptsBossCharge = sk?.interruptsBossCharge === true;
+        const interruptReason = sk?.interruptReason?.trim() ?? '';
         const skillDesc = sk?.description?.trim() ?? '';
         const blockedMsg = sk?.blockedReason?.trim() ?? '';
         const impact = sk?.impactPreview;
@@ -4350,15 +4572,18 @@ export function mountHud(
         const rowTarget = sk?.rowTarget ?? '';
         const skillIndexStr = String(sk?.skillIndex ?? i);
         const nextSlotKey =
-          `v\u0000${keyLabel}\u0000${nameLabel}\u0000${skillEl ?? ''}\u0000${crossEl ?? ''}\u0000${activeAllyElement ?? ''}\u0000${backSuffix}\u0000${costSuffix}\u0000${blocked ? 1 : 0}\u0000${skillIndexStr}\u0000${rowTarget}\u0000${blockedMsg}\u0000${impact !== undefined ? 1 : 0}\u0000${impactTarget}\u0000${impactMatchup}\u0000${impactEffect}\u0000${skillDesc}`;
+          `v\u0000${keyLabel}\u0000${nameLabel}\u0000${skillEl ?? ''}\u0000${crossEl ?? ''}\u0000${activeAllyElement ?? ''}\u0000${backSuffix}\u0000${costSuffix}\u0000${blocked ? 1 : 0}\u0000${interruptsBossCharge ? 1 : 0}\u0000${interruptReason}\u0000${skillIndexStr}\u0000${rowTarget}\u0000${blockedMsg}\u0000${impact !== undefined ? 1 : 0}\u0000${impactTarget}\u0000${impactMatchup}\u0000${impactEffect}\u0000${skillDesc}`;
         if (lastSkillSlotKeys[i] !== nextSlotKey) {
           lastSkillSlotKeys[i] = nextSlotKey;
           wrap.hidden = false;
           btn.hidden = false;
-          btn.textContent =
-            crossEl !== null
-              ? `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`
-              : `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
+          if (btn.children.length > 0) {
+            btn.replaceChildren();
+          }
+          const hasTrailingSpans = crossEl !== null || interruptsBossCharge;
+          btn.textContent = hasTrailingSpans
+            ? `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`
+            : `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
           btn.disabled = blocked;
           if (skillEl !== undefined) {
             btn.dataset.skillElement = skillEl;
@@ -4374,13 +4599,17 @@ export function mountHud(
             );
             elTag.dataset.skillElement = crossEl;
             btn.appendChild(elTag);
-            if (blocked) {
-              btn.appendChild(createEl('span', 'nc-skill-blocked-mark', ' ✕'));
-            }
           } else {
             delete btn.dataset.crossElement;
           }
+          if (interruptsBossCharge) {
+            btn.appendChild(createEl('span', 'nc-skill-interrupt-badge', '★ 可打断'));
+          }
+          if (hasTrailingSpans && blocked) {
+            btn.appendChild(createEl('span', 'nc-skill-blocked-mark', ' ✕'));
+          }
           wrap.classList.toggle('nc-skill-slot--disabled', blocked);
+          wrap.classList.toggle('nc-skill-slot--interrupt', interruptsBossCharge);
           let impactTip = '';
           if (impact !== undefined) {
             if (impactTarget.length > 0) {
@@ -4393,6 +4622,13 @@ export function mountHud(
               impactTip = impactTip.length > 0 ? `${impactTip} · ${impactEffect}` : impactEffect;
             }
           }
+          const interruptTip = interruptsBossCharge
+            ? interruptReason.length > 0
+              ? interruptReason.startsWith('★')
+                ? interruptReason
+                : `★ 可打断：${interruptReason}`
+              : '★ 可打断：可打断首领蓄力'
+            : '';
           const crossElTip =
             crossEl !== null && activeAllyElement !== null
               ? `跨行招式：${ELEMENT_LABELS[crossEl]}行（主战为${ELEMENT_LABELS[activeAllyElement]}行）`
@@ -4404,6 +4640,9 @@ export function mountHud(
           let tipText = '';
           if (blockedMsg.length > 0) {
             tipText = blockedMsg;
+          }
+          if (interruptTip.length > 0) {
+            tipText = tipText.length > 0 ? `${tipText} · ${interruptTip}` : interruptTip;
           }
           if (crossElTip.length > 0) {
             tipText = tipText.length > 0 ? `${tipText} · ${crossElTip}` : crossElTip;
@@ -4889,7 +5128,12 @@ export function mountHud(
     return `${safeFloor}|${dungeon.width}x${dungeon.height}|${safePlayerX},${safePlayerY}|${dungeon.exploredPct ?? ''}|${safeChasing}|${dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
   };
 
-  const syncPartySlots = (party: readonly UnitView[], dpr: number): void => {
+  const syncPartySlots = (
+    party: readonly UnitView[],
+    dpr: number,
+    suppressHitFeedback = lastSuppressHitFeedback,
+    forceSyncTrail = false,
+  ): void => {
     for (let i = 0; i < PARTY_SLOT_COUNT; i++) {
       const slot = partySlots[i];
       if (!slot) {
@@ -4898,10 +5142,16 @@ export function mountHud(
       const unit = party[i];
       const nextSlotSig = computePartySlotSignature(unit, i, dpr);
       if (lastPartySlotSigs[i] === nextSlotSig) {
+        if ((suppressHitFeedback || forceSyncTrail) && hasPendingPartySlotHitFeedback(slot)) {
+          resetPartySlotHitFeedback(slot);
+        }
         continue;
       }
       lastPartySlotSigs[i] = nextSlotSig;
-      updatePartySlot(slot, unit, i, dpr);
+      updatePartySlot(slot, unit, i, dpr, {
+        suppressHitFeedback,
+        forceSyncTrail,
+      });
     }
   };
 
@@ -5446,9 +5696,17 @@ export function mountHud(
     }
 
     // Party 3 fixed slots (per-slot signature memoization skips redundant DOM writes when unchanged)
+    const suppressHitFeedback =
+      isReducedMode ||
+      options?.reducedStimulus === true ||
+      (resolvedOsReduced && options?.reducedStimulus !== false);
+    const inBattleNow = vm.phase === 'battle' || vm.battle !== null;
+    const inBattleChanged = lastInBattleForParty !== null && lastInBattleForParty !== inBattleNow;
+    lastInBattleForParty = inBattleNow;
+    lastSuppressHitFeedback = suppressHitFeedback;
     hasRenderedParty = true;
     lastPartyUnits = vm.party;
-    syncPartySlots(vm.party, dpr);
+    syncPartySlots(vm.party, dpr, suppressHitFeedback, inBattleChanged);
     if (inspectedPartySlot !== null) {
       syncPartyAffixPopover();
     }
@@ -5640,6 +5898,8 @@ export function mountHud(
     lastSecretLegendVisible = false;
     lastLegendDense = false;
     lastPartySlotSigs.fill('');
+    lastInBattleForParty = null;
+    lastSuppressHitFeedback = false;
     currentRelics = [];
     currentActiveSkills = [];
     currentActiveAllyElement = null;
@@ -5650,6 +5910,12 @@ export function mountHud(
       releaseCanvas(canvas);
     }
     for (const slot of partySlots) {
+      clearPartySlotHitTimers(slot);
+      slot.hitFlashActive = false;
+      slot.lastUnitId = '';
+      slot.lastHp = null;
+      slot.lastHpRatio = 0;
+      slot.hpTrailRatio = 0;
       clearPartySlotSwitchBadge(slot);
       clearPartySlotEotBadge(slot);
       releaseCanvas(slot.portraitCanvas);
