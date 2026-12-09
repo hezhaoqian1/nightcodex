@@ -60,6 +60,7 @@ const HARVEST_LEGACY_STAGGER_MAX_CARDS = 6;
 const MAX_HARVEST_FLIP_BUDGET_MS = 1600;
 const MAX_HARVEST_SCHEDULE_CARDS = 1024;
 const MAX_HARVEST_RENDER_CARDS = 48;
+const MAX_HARVEST_UNLOCK_PILLS = 24;
 const HARVEST_PORTRAIT_BATCH_SIZE = 12;
 const MAX_HARVEST_TIMER_BUCKETS = 32;
 const UNLOCK_DING_POST_FLIP_MS = 220;
@@ -140,9 +141,11 @@ export function resolveBaseCampOnboardingGuide(view: BaseCampView): string | nul
     const selectedIds = safeSelectedStarterIds(view).slice(0, maxParty);
     const mossIdx = selectedIds.indexOf('corrode_moss');
     const pactGuide =
-      mossIdx >= 0
-        ? `下局切 [${mossIdx + 1}] 苔蚀兽叠虚弱再按 [P] 结契`
-        : '下局先叠虚弱再按 [P] 结契';
+      mossIdx === 0
+        ? '下局由 [1] 苔蚀兽直接叠虚弱再按 [P] 结契'
+        : mossIdx > 0
+          ? `下局切 [${mossIdx + 1}] 苔蚀兽叠虚弱再按 [P] 结契`
+          : '下局先叠虚弱再按 [P] 结契';
     const codexBoundCount = safeInt(view.codexBoundCount, 0);
     const safeLastRun = normalizeLastRun(view.lastRun);
     const hasZeroNewlyBound =
@@ -653,6 +656,7 @@ function computeHarvestBaseSignature(lastRun: BaseCampLastRunView | null | undef
   const beasts = safeHarvestBeasts(safeLastRun);
   const shownCount = Math.min(beasts.length, MAX_HARVEST_RENDER_CARDS);
   const notices = safeUnlockNotices(safeLastRun);
+  const shownNoticesCount = Math.min(notices.length, MAX_HARVEST_UNLOCK_PILLS);
   const bonusPctAfter =
     typeof safeLastRun.bonusPctAfter === 'number' && Number.isFinite(safeLastRun.bonusPctAfter)
       ? safeLastRun.bonusPctAfter
@@ -669,7 +673,7 @@ function computeHarvestBaseSignature(lastRun: BaseCampLastRunView | null | undef
     out += `${SIG_RECORD}${b.speciesId}${SIG_FIELD}${safeString(b.name, b.speciesId)}${SIG_FIELD}${safeString(b.clan)}${SIG_FIELD}${safeString(b.element)}`;
   }
   out += `${SIG_GROUP}${notices.length}`;
-  for (let i = 0; i < notices.length; i += 1) {
+  for (let i = 0; i < shownNoticesCount; i += 1) {
     const n = notices[i]!;
     out += `${SIG_RECORD}${n.id}${SIG_FIELD}${safeString(n.kind)}${SIG_FIELD}${n.title}${SIG_FIELD}${safeString(n.detail)}${SIG_FIELD}${safeString(n.speciesId)}`;
   }
@@ -811,6 +815,7 @@ export function mountBaseCampOverlay(
   let harvestPortraitQueueCursor = 0;
   let harvestCards: HarvestCardHandle[] = [];
   let unlockPills: HTMLDivElement[] = [];
+  let unlockTotalCount = 0;
   let unlockHighlighted = false;
   let lastHarvestSkipPending = false;
   let firstGuideDismissed = false;
@@ -1570,7 +1575,7 @@ export function mountBaseCampOverlay(
     for (const pill of unlockPills) {
       addClass(pill, 'nc-basecamp-unlock-pill--ding');
     }
-    handlers?.onUnlockHighlight?.(unlockPills.length);
+    handlers?.onUnlockHighlight?.(unlockTotalCount > 0 ? unlockTotalCount : unlockPills.length);
   }
 
   function hasPendingHarvestReveal(): boolean {
@@ -1619,6 +1624,7 @@ export function mountBaseCampOverlay(
     unlockStripEl.hidden = true;
     harvestCards = [];
     unlockPills = [];
+    unlockTotalCount = 0;
     unlockHighlighted = false;
     if (lastHarvestSkipPending || !harvestSkipBtn.hidden || !harvestSkipBtn.disabled) {
       restoreModalFocusFrom(harvestSkipBtn);
@@ -1770,11 +1776,14 @@ export function mountBaseCampOverlay(
     }
     startHarvestPortraitBatches(harvestCards);
 
-    // Render "叮" golden lacquer unlock notice strip
+    // Render "叮" golden lacquer unlock notice strip (bounded to MAX_HARVEST_UNLOCK_PILLS + overflow chip)
     const notices = safeUnlockNotices(safeLastRun);
-    unlockStripEl.hidden = notices.length === 0;
-    for (let i = 0; i < notices.length; i += 1) {
-      const notice = notices[i]!;
+    const shownNotices = notices.slice(0, MAX_HARVEST_UNLOCK_PILLS);
+    const unlockOverflowCount = notices.length - shownNotices.length;
+    unlockTotalCount = notices.length;
+    unlockStripEl.hidden = shownNotices.length === 0;
+    for (let i = 0; i < shownNotices.length; i += 1) {
+      const notice = shownNotices[i]!;
       const safeKind =
         notice.kind === 'starter' || notice.kind === 'resonance' || notice.kind === 'milestone'
           ? notice.kind
@@ -1796,6 +1805,15 @@ export function mountBaseCampOverlay(
       }
       unlockPills.push(pill);
       unlockStripEl.appendChild(pill);
+    }
+    if (unlockOverflowCount > 0) {
+      const unlockOverflowChip = createEl(
+        'span',
+        'nc-basecamp-harvest-overflow nc-basecamp-unlock-overflow nc-num',
+        `+${unlockOverflowCount} 项解锁`,
+      );
+      unlockOverflowChip.title = `本局共触发 ${notices.length} 项解锁，其余 ${unlockOverflowCount} 项可在名录与兽谱中查看`;
+      unlockStripEl.appendChild(unlockOverflowChip);
     }
 
     // Trigger immediate or bounded coalesced staggered reveals

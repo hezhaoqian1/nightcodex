@@ -986,6 +986,85 @@ describe('[P0 Bug] BaseCamp overlay completes 26-card + 17-unlock reveal within 
     expect(activeEnv.createdCanvases.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
   });
 
+  it('[#9] caps 1000-unlock harvest strip to <= 24 pills + "+976 项解锁" overflow chip, bounds DOM nodes, and fires onUnlockHighlight once with total count', () => {
+    vi.useFakeTimers();
+    activeEnv = installFakeDom();
+
+    const onCardReveal = vi.fn();
+    const onUnlockHighlight = vi.fn();
+    const view1000 = makeLargeHarvestView(10, 1000);
+
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onCardReveal,
+      onUnlockHighlight,
+      onToggleStarter: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+
+    try {
+      ctrl.update(view1000, { isPreview: false, reducedMotion: false });
+
+      const unlockStrip = activeEnv.container.findByClass('nc-basecamp-unlock-strip')!;
+      const pills = unlockStrip.findAllByClass('nc-basecamp-unlock-pill');
+      const overflowChip = unlockStrip.findByClass('nc-basecamp-harvest-overflow');
+      const totalUnlockDomNodes = unlockStrip.findAll(() => true).length;
+
+      // 1. Strictly bounded rendered pills (<= 24) + truthful overflow chip (+976 项解锁) + bounded DOM subtree
+      expect(pills.length).toBeLessThanOrEqual(24);
+      expect(pills.length).toBe(24);
+      expect(overflowChip).not.toBeNull();
+      expect(overflowChip!.textContent).toBe('+976 项解锁');
+      expect(overflowChip!.classList.contains('nc-basecamp-unlock-overflow')).toBe(true);
+      assertCleanPlayerCopy(overflowChip!.textContent, 'unlock overflow chip text');
+      assertCleanPlayerCopy(overflowChip!.title, 'unlock overflow chip title');
+      expect(unlockStrip.children).toHaveLength(25);
+      expect(totalUnlockDomNodes).toBeLessThanOrEqual(80);
+      expect(pills.every((p) => !p.classList.contains('nc-basecamp-unlock-pill--ding'))).toBe(true);
+
+      // 2. Cards flip by 1600ms, ding fires once at 1820ms with exact total unlock count (1000)
+      vi.advanceTimersByTime(1600);
+      expect(onCardReveal).toHaveBeenCalledTimes(10);
+      expect(onUnlockHighlight).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(220);
+      expect(unlockStrip.classList.contains('nc-basecamp-unlock-strip--ding')).toBe(true);
+      expect(pills.every((p) => p.classList.contains('nc-basecamp-unlock-pill--ding'))).toBe(true);
+      expect(onUnlockHighlight).toHaveBeenCalledTimes(1);
+      expect(onUnlockHighlight).toHaveBeenCalledWith(1000);
+
+      // 3. Repeated identical update() does not duplicate pills or callbacks
+      ctrl.update(view1000, { isPreview: false, reducedMotion: false });
+      expect(unlockStrip.findAllByClass('nc-basecamp-unlock-pill')).toHaveLength(24);
+      expect(onUnlockHighlight).toHaveBeenCalledTimes(1);
+
+      // 4. Changing total count beyond cap (1000 -> 1001) updates overflow chip & callback cleanly
+      onUnlockHighlight.mockClear();
+      const view1001 = makeLargeHarvestView(10, 1001);
+      ctrl.update(view1001, { isPreview: false, reducedMotion: true });
+      expect(unlockStrip.findAllByClass('nc-basecamp-unlock-pill')).toHaveLength(24);
+      expect(unlockStrip.findByClass('nc-basecamp-harvest-overflow')?.textContent).toBe('+977 项解锁');
+      expect(onUnlockHighlight).toHaveBeenCalledTimes(1);
+      expect(onUnlockHighlight).toHaveBeenCalledWith(1001);
+
+      // 5. Exact boundary check: 24 unlocks -> 24 pills & 0 overflow chip; 25 unlocks -> 24 pills & "+1 项解锁"
+      onUnlockHighlight.mockClear();
+      ctrl.update(makeLargeHarvestView(2, 24), { isPreview: false, reducedMotion: true });
+      expect(unlockStrip.findAllByClass('nc-basecamp-unlock-pill')).toHaveLength(24);
+      expect(unlockStrip.findByClass('nc-basecamp-harvest-overflow')).toBeNull();
+      expect(onUnlockHighlight).toHaveBeenCalledTimes(1);
+      expect(onUnlockHighlight).toHaveBeenCalledWith(24);
+
+      onUnlockHighlight.mockClear();
+      ctrl.update(makeLargeHarvestView(2, 25), { isPreview: false, reducedMotion: true });
+      expect(unlockStrip.findAllByClass('nc-basecamp-unlock-pill')).toHaveLength(24);
+      expect(unlockStrip.findByClass('nc-basecamp-harvest-overflow')?.textContent).toBe('+1 项解锁');
+      expect(onUnlockHighlight).toHaveBeenCalledTimes(1);
+      expect(onUnlockHighlight).toHaveBeenCalledWith(25);
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
   it('[F-01/F-06] handles rAF-unavailable fallback, isPreview large harvest, and destroy() mid-flip timer/rAF/canvas cleanup', () => {
     // 1. rAF unavailable -> draws all rendered harvest cards (<= 48) synchronously without crashing
     activeEnv = installFakeDom({ omitRaf: true });
@@ -1365,11 +1444,11 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
     const zeroPactView = makeEarlyRunView({ runsAttempted: 1, lastRun: zeroPactLastRun });
     const zeroPactCopy = resolveBaseCampOnboardingGuide(zeroPactView);
     expect(zeroPactCopy).toContain('初归灯台');
-    expect(zeroPactCopy).toContain('切 [2] 苔蚀兽叠虚弱再按 [P] 结契');
+    expect(zeroPactCopy).toContain('下局切 [2] 苔蚀兽叠虚弱再按 [P] 结契');
     expect(zeroPactCopy).not.toContain('兽谱共鸣已永久生效');
     assertCleanPlayerCopy(zeroPactCopy!, 'first-return 0-pact guide');
 
-    // 2b. [F-04] corrode_moss promoted to slot [1], swapped out of squad, and Run 2 zero-bound return ("再归灯台")
+    // 2b. [F-04 / #8] corrode_moss promoted to Lead Slot [1], placed in Slot [3], swapped out of squad, and Run 2 zero-bound return ("再归灯台")
     const mossSlot1View = makeEarlyRunView({
       runsAttempted: 1,
       lastRun: zeroPactLastRun,
@@ -1377,9 +1456,22 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
     });
     const mossSlot1Copy = resolveBaseCampOnboardingGuide(mossSlot1View)!;
     expect(mossSlot1Copy).toContain('初归灯台');
-    expect(mossSlot1Copy).toContain('切 [1] 苔蚀兽叠虚弱再按 [P] 结契');
+    expect(mossSlot1Copy).toContain('下局由 [1] 苔蚀兽直接叠虚弱再按 [P] 结契');
+    expect(mossSlot1Copy).not.toContain('切 [1]');
     expect(mossSlot1Copy).not.toContain('[2] 苔蚀兽');
     assertCleanPlayerCopy(mossSlot1Copy, 'moss slot 1 guide');
+
+    const mossSlot3View = makeEarlyRunView({
+      runsAttempted: 1,
+      lastRun: zeroPactLastRun,
+      selectedStarterIds: ['echo_eave', 'ember_candle', 'corrode_moss'],
+    });
+    const mossSlot3Copy = resolveBaseCampOnboardingGuide(mossSlot3View)!;
+    expect(mossSlot3Copy).toContain('初归灯台');
+    expect(mossSlot3Copy).toContain('下局切 [3] 苔蚀兽叠虚弱再按 [P] 结契');
+    expect(mossSlot3Copy).not.toContain('[1] 苔蚀兽');
+    expect(mossSlot3Copy).not.toContain('[2] 苔蚀兽');
+    assertCleanPlayerCopy(mossSlot3Copy, 'moss slot 3 guide');
 
     const noMossView = makeEarlyRunView({
       runsAttempted: 1,
