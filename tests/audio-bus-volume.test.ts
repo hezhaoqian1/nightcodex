@@ -1786,4 +1786,120 @@ describe('Per-bus SFX & Ambience volume controls and dynamic ambience ducking ba
       audio.dispose();
     }
   });
+
+  it.each([false, true])(
+    'resyncs ambienceGain on stopAllSfx when ambienceGainDesynced is true with empty ambienceDuckKnots (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      // 1. First future duck writes an orphan dip then throws -> ambienceGainDesynced = true, ambienceDuckKnots = [].
+      const ctxOrphan = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audioOrphan = new NightcodexAudio({ createContext: () => ctxOrphan.asAudioContext() });
+      expect(audioOrphan.unlock()).toBe(true);
+      const busOrphan = ctxOrphan.getBusNodes();
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+      const origLin = busOrphan.ambienceGain.gain.linearRampToValueAtTime.bind(
+        busOrphan.ambienceGain.gain,
+      );
+      let rampCalls = 0;
+      busOrphan.ambienceGain.gain.linearRampToValueAtTime = (val: number, t: number) => {
+        rampCalls += 1;
+        origLin(val, t);
+        if (rampCalls === 1) {
+          throw new Error('Injected orphan future duck fault');
+        }
+        return busOrphan.ambienceGain.gain;
+      };
+      expect(audioOrphan.playCue('boss-gong', { delaySec: 0.3 })).toBe(true);
+      busOrphan.ambienceGain.gain.linearRampToValueAtTime = origLin;
+
+      // Confirm orphan ramp to 0.125 at t = 2.5 is present before stopAllSfx().
+      expect(busOrphan.ambienceGain.gain.evaluateAt(2.5)).toBeCloseTo(base * 0.5, 6);
+
+      // stopAllSfx() must cancel the orphan automation and settle cleanly at base (0.25).
+      audioOrphan.stopAllSfx();
+      expect(busOrphan.ambienceGain.gain.evaluateAt(2.015)).toBeCloseTo(base, 6);
+      expect(busOrphan.ambienceGain.gain.evaluateAt(2.5)).toBeCloseTo(base, 6);
+      expect(busOrphan.ambienceGain.gain.evaluateAt(3.5)).toBeCloseTo(base, 6);
+
+      // Once resynced (no active duck, not desynced), a subsequent stopAllSfx() must NOT touch an in-flight volume ramp.
+      ctxOrphan.advanceTime(0.1); // t = 2.1
+      audioOrphan.setAmbienceVolume(0.4); // [2.1, 2.115]: 0.25 -> 0.10
+      const eventsBeforeCleanStop = busOrphan.ambienceGain.gain.events.length;
+      ctxOrphan.advanceTime(0.005); // t = 2.105
+      audioOrphan.stopAllSfx();
+      expect(busOrphan.ambienceGain.gain.events).toHaveLength(eventsBeforeCleanStop);
+      expect(busOrphan.ambienceGain.gain.evaluateAt(2.115)).toBeCloseTo(base * 0.4, 6);
+      audioOrphan.dispose();
+
+      // 2. Desynced setAmbienceVolume(0.4) with empty ambienceDuckKnots -> stopAllSfx() resyncs live 0.25 -> 0.10 cleanly.
+      const ctxVol = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audioVol = new NightcodexAudio({ createContext: () => ctxVol.asAudioContext() });
+      expect(audioVol.unlock()).toBe(true);
+      const busVol = ctxVol.getBusNodes();
+
+      const origSet = busVol.ambienceGain.gain.setValueAtTime.bind(busVol.ambienceGain.gain);
+      busVol.ambienceGain.gain.setValueAtTime = () => {
+        throw new Error('Injected setAmbienceVolume fault');
+      };
+      audioVol.setAmbienceVolume(0.4); // target = 0.10, live stays 0.25, ambienceGainDesynced = true
+      busVol.ambienceGain.gain.setValueAtTime = origSet;
+      expect(busVol.ambienceGain.gain.value).toBeCloseTo(base, 6);
+
+      audioVol.stopAllSfx();
+      expect(busVol.ambienceGain.gain.evaluateAt(2.0)).toBeCloseTo(base, 6);
+      expect(busVol.ambienceGain.gain.evaluateAt(2.015)).toBeCloseTo(base * 0.4, 6);
+      audioVol.dispose();
+    },
+  );
+
+  it('reads ctx.currentTime once per getSafeCurrentTime call and isolates applyMasterGain faults', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { masterGain } = mockCtx.getBusNodes();
+
+    // Verify getSafeCurrentTime caches ctx.currentTime (single read prevents torn value across finite/non-negative checks).
+    let reads = 0;
+    let timeBacking = 2.0;
+    Object.defineProperty(mockCtx, 'currentTime', {
+      configurable: true,
+      get() {
+        reads += 1;
+        if (reads === 2) {
+          throw new Error('Unexpected second currentTime read inside single getSafeCurrentTime');
+        }
+        return timeBacking;
+      },
+      set(v: number) {
+        timeBacking = v;
+      },
+    });
+    // Use omit-read path via valueReadOverride so MockAudioParam.value doesn't invoke ctx.currentTime.
+    masterGain.gain.valueReadOverride = () => AUDIO_GAIN_DEFAULTS.master;
+    expect(() => audio.setMasterVolume(0.4)).not.toThrow();
+    expect(reads).toBe(1);
+    expect(masterGain.gain.evaluateAt(2.015)).toBeCloseTo(0.4, 6);
+    masterGain.gain.valueReadOverride = null;
+
+    // Persistent clock throw must not crash setMasterVolume / setMuted / toggleMuted.
+    reads = 1; // next read will be #2 and throw
+    expect(() => audio.setMasterVolume(0.3)).not.toThrow();
+    expect(audio.getMasterVolume()).toBe(0.3);
+    reads = 1;
+    expect(() => audio.setMuted(true)).not.toThrow();
+    expect(audio.isMuted()).toBe(true);
+    reads = 1;
+    expect(() => audio.toggleMuted()).not.toThrow();
+    expect(audio.isMuted()).toBe(false);
+
+    audio.dispose();
+  });
 });
