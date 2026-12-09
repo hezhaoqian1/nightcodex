@@ -123,7 +123,7 @@ class FakeElement {
   public clientHeight = 0;
   public isContentEditable = false;
   public parentNode: FakeElement | null = null;
-  public readonly style: Record<string, string> = {};
+  public readonly style: Record<string, string>;
   public readonly dataset: Record<string, string | undefined> = {};
   public readonly attributes = new Map<string, string>();
   public readonly children: FakeElement[] = [];
@@ -131,6 +131,7 @@ class FakeElement {
   public canvasDrawCount = 0;
   public writeCount = 0;
   public readonly writeOps: string[] = [];
+  private readonly _styleStore: Record<string, string> = {};
   private _className = '';
   private _hidden = false;
   private _disabled = false;
@@ -163,6 +164,17 @@ class FakeElement {
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
+    this.style = new Proxy(this._styleStore, {
+      set: (target, prop, value): boolean => {
+        const key = String(prop);
+        const strVal = String(value);
+        this.writeCount += 1;
+        this.writeOps.push(`style.${key}=${strVal}`);
+        target[key] = strVal;
+        return true;
+      },
+      get: (target, prop): unknown => target[String(prop)],
+    });
     if (this.tagName === 'CANVAS') {
       this.width = 300;
       this.height = 150;
@@ -270,6 +282,8 @@ class FakeElement {
   }
 
   public setAttribute(name: string, value: string): void {
+    this.writeCount += 1;
+    this.writeOps.push(`attr:${name}=${value}`);
     this.attributes.set(name, value);
     if (name === 'id') this.id = value;
   }
@@ -425,6 +439,12 @@ interface InstalledEnv {
   readonly pendingRafs: Map<number, FrameRequestCallback>;
   readonly flushOneRafFrame: () => number;
   readonly flushAllRafFrames: (maxFrames?: number) => number;
+  readonly dispatchWindowKeyDown: (init: {
+    readonly key: string;
+    readonly code?: string;
+    readonly repeat?: boolean;
+    readonly target?: unknown;
+  }) => { readonly defaultPrevented: boolean };
   readonly restore: () => void;
 }
 
@@ -534,6 +554,37 @@ function installFakeDom(options?: { readonly omitRaf?: boolean }): InstalledEnv 
     });
   }
 
+  const dispatchWindowKeyDown = (init: {
+    readonly key: string;
+    readonly code?: string;
+    readonly repeat?: boolean;
+    readonly target?: unknown;
+  }): { readonly defaultPrevented: boolean } => {
+    const event = {
+      key: init.key,
+      code: init.code ?? init.key,
+      repeat: Boolean(init.repeat),
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      isComposing: false,
+      target: init.target ?? fakeDoc.activeElement,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {},
+      stopImmediatePropagation() {},
+    };
+    for (const entry of [...windowListeners]) {
+      if (entry.type === 'keydown') {
+        entry.listener(event);
+      }
+    }
+    return { defaultPrevented: event.defaultPrevented };
+  };
+
   return {
     container,
     doc: fakeDoc,
@@ -543,6 +594,7 @@ function installFakeDom(options?: { readonly omitRaf?: boolean }): InstalledEnv 
     pendingRafs,
     flushOneRafFrame,
     flushAllRafFrames,
+    dispatchWindowKeyDown,
     restore() {
       activeHost = null;
       activeDoc = null;
@@ -1269,7 +1321,7 @@ describe('[P0 Bug] BaseCamp overlay completes 26-card + 17-unlock reveal within 
     }
   });
 
-  it('[R1 P2-1] performs zero redundant DOM writes on unchanged reducedMotion update() and intermediate reveal ticks', () => {
+  it('[R1 P2-1][Audit #8/#9(4)] performs zero redundant DOM writes across header, summary, CTAs, filter chips, harvest skip, and first-guide on unchanged update() and intermediate reveal ticks', () => {
     vi.useFakeTimers();
     activeEnv = installFakeDom();
 
@@ -1278,32 +1330,67 @@ describe('[P0 Bug] BaseCamp overlay completes 26-card + 17-unlock reveal within 
       onCardReveal: vi.fn(),
       onUnlockHighlight: vi.fn(),
       onToggleStarter: vi.fn(),
+      onResetDefaultSquad: vi.fn(),
       onStartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onOpenChronicle: vi.fn(),
     });
 
     try {
-      // 1. Repeated unchanged update() in reducedMotion: true must do 0 writes on harvest skip & first-guide nodes
+      // 1. Repeated unchanged update() in reducedMotion: true must do 0 writes on EVERY static/header/filter/CTA/guide node
       ctrl.update(view, { isPreview: false, reducedMotion: true });
+      const backdrop = activeEnv.container.findByClass('nc-basecamp-backdrop')!;
+      const harvestSection = activeEnv.container.findByClass('nc-basecamp-harvest')!;
+      const careerPillEl = activeEnv.container.findByClass('nc-basecamp-career-pill')!;
+      const resonanceTextEl = activeEnv.container.findByClass('nc-basecamp-resonance-text')!;
+      const resonanceTrack = activeEnv.container.findByClass('nc-basecamp-resonance-track')!;
+      const resonanceFill = activeEnv.container.findByClass('nc-basecamp-resonance-fill')!;
+      const chronicleBtn = activeEnv.container.findByClass('nc-basecamp-chronicle-btn')!;
+      const codexBtn = activeEnv.container.findByClass('nc-basecamp-codex-btn')!;
+      const startBtn = activeEnv.container.findByClass('nc-basecamp-start-btn')!;
+      const resetBtn = activeEnv.container.findByClass('nc-basecamp-reset-btn')!;
+      const rosterSummaryEl = activeEnv.container.findByClass('nc-basecamp-roster-summary')!;
+      const filterChips = activeEnv.container.findAllByClass('nc-filter-chip');
       const skipBtn = activeEnv.container.findByClass('nc-basecamp-harvest-skip')!;
       const cardsRow = activeEnv.container.findByClass('nc-basecamp-harvest-cards')!;
       const guideEl = activeEnv.container.findByClass('nc-basecamp-first-guide')!;
       const guideTextEl = activeEnv.container.findByClass('nc-basecamp-first-guide-text')!;
       const dismissBtn = activeEnv.container.findByClass('nc-basecamp-first-guide-dismiss')!;
 
-      skipBtn.resetWrites();
-      cardsRow.resetWrites();
-      guideEl.resetWrites();
-      guideTextEl.resetWrites();
-      dismissBtn.resetWrites();
+      expect(filterChips.length).toBe(8); // 3 availability buttons + 5 clan filter chips
+
+      const instrumentedNodes: ReadonlyArray<readonly [string, FakeElement]> = [
+        ['backdrop', backdrop],
+        ['harvestSection', harvestSection],
+        ['careerPillEl', careerPillEl],
+        ['resonanceTextEl', resonanceTextEl],
+        ['resonanceTrack', resonanceTrack],
+        ['resonanceFill', resonanceFill],
+        ['chronicleBtn', chronicleBtn],
+        ['codexBtn', codexBtn],
+        ['startBtn', startBtn],
+        ['resetBtn', resetBtn],
+        ['rosterSummaryEl', rosterSummaryEl],
+        ['skipBtn', skipBtn],
+        ['cardsRow', cardsRow],
+        ['guideEl', guideEl],
+        ['guideTextEl', guideTextEl],
+        ['dismissBtn', dismissBtn],
+        ...filterChips.map(
+          (chip) =>
+            [`filterChip(${chip.dataset.filterKind}:${chip.dataset.filterValue})`, chip] as const,
+        ),
+      ];
+      for (const [, el] of instrumentedNodes) {
+        el.resetWrites();
+      }
 
       ctrl.update(view, { isPreview: false, reducedMotion: true });
       ctrl.update(view, { isPreview: false, reducedMotion: true });
 
-      expect(skipBtn.writeCount, `skipBtn writes: ${skipBtn.writeOps.join(', ')}`).toBe(0);
-      expect(cardsRow.writeCount, `cardsRow writes: ${cardsRow.writeOps.join(', ')}`).toBe(0);
-      expect(guideEl.writeCount, `guideEl writes: ${guideEl.writeOps.join(', ')}`).toBe(0);
-      expect(guideTextEl.writeCount, `guideTextEl writes: ${guideTextEl.writeOps.join(', ')}`).toBe(0);
-      expect(dismissBtn.writeCount, `dismissBtn writes: ${dismissBtn.writeOps.join(', ')}`).toBe(0);
+      for (const [label, el] of instrumentedNodes) {
+        expect(el.writeCount, `${label} writes: ${el.writeOps.join(', ')}`).toBe(0);
+      }
 
       // 2. Live reveal intermediate ticks (pending stays true) must do 0 writes on skipBtn & cardsRow
       ctrl.update(null);
@@ -1850,6 +1937,232 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
     expect(activeEnv.pendingRafs.size).toBe(0);
     expect(activeEnv.createdCanvases.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
   });
+
+  it('[Audit #7][P1] keeps squad, onboarding guide, roster hints, quick-swap, startBtn, and Enter strictly synced on stale, empty-live, duplicated, and >maxParty selectedStarterIds', () => {
+    activeEnv = installFakeDom();
+    const onStartRun = vi.fn();
+    const onSwapStarter = vi.fn();
+    const onToggleStarter = vi.fn();
+
+    const base = makeEarlyRunView({
+      runsAttempted: 1,
+      lastRun: {
+        outcome: 'defeat',
+        floorReached: 1,
+        maxFloor: 5,
+        battlesWon: 1,
+        relicsCollected: 0,
+        newlyBoundBeasts: [],
+        codexBoundBefore: 0,
+        codexBoundAfter: 0,
+        codexTotal: CONTENT_PACK.species.length,
+        bonusPctAfter: 0,
+        bonusDeltaLabel: null,
+        unlockNotices: [],
+      },
+      unlockedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'echo_knell', 'seal_stele'],
+    });
+    const echoStarter = base.starters.find((s) => s.speciesId === 'echo_eave')!;
+    const mossStarter = base.starters.find((s) => s.speciesId === 'corrode_moss')!;
+    const emberStarter = base.starters.find((s) => s.speciesId === 'ember_candle')!;
+    const knellStarter = base.starters.find((s) => s.speciesId === 'echo_knell')!;
+    const steleStarter = base.starters.find((s) => s.speciesId === 'seal_stele')!;
+
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onStartRun,
+      onSwapStarter,
+      onToggleStarter,
+    });
+
+    try {
+      // (a) Stale removed ID at slot 0: live starters = [echo_eave, corrode_moss, ember_candle]
+      const staleLeadView: BaseCampView = {
+        ...base,
+        maxPartySize: 3,
+        selectedStarterIds: ['stale_removed_id', 'corrode_moss', 'ember_candle'],
+        starters: [
+          { ...echoStarter, state: 'unlocked', selectedSlotNumber: null },
+          { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+          { ...emberStarter, state: 'selected', selectedSlotNumber: 3 },
+        ],
+        unlockedCount: 3,
+        lockedCount: 0,
+      };
+
+      const staleLeadGuide = resolveBaseCampOnboardingGuide(staleLeadView);
+      expect(staleLeadGuide).toContain('由 [1] 苔蚀兽直接叠虚弱');
+      expect(staleLeadGuide).not.toContain('切 [2]');
+
+      ctrl.update(staleLeadView, { isPreview: false, reducedMotion: true });
+      const squadCountEl = activeEnv.container.findByClass('nc-basecamp-squad-count')!;
+      const filledSlots = activeEnv.container.findAllByClass('nc-basecamp-slot--filled');
+      const emptySlots = activeEnv.container.findAllByClass('nc-basecamp-slot--empty');
+      const guideTextEl = activeEnv.container.findByClass('nc-basecamp-first-guide-text')!;
+      const startBtn = activeEnv.container.findByClass('nc-basecamp-start-btn')!;
+
+      expect(squadCountEl.textContent).toBe('2/3');
+      expect(filledSlots).toHaveLength(2);
+      expect(filledSlots[0]!.dataset.speciesId).toBe('corrode_moss');
+      expect(filledSlots[0]!.textContent).toContain('苔蚀兽');
+      expect(filledSlots[1]!.dataset.speciesId).toBe('ember_candle');
+      expect(emptySlots).toHaveLength(1);
+      expect(guideTextEl.textContent).toContain('由 [1] 苔蚀兽直接叠虚弱');
+      expect(guideTextEl.textContent).not.toContain('切 [2]');
+
+      const echoCardA = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'echo_eave')!;
+      expect(echoCardA.textContent).toContain('点击入队');
+      expect(echoCardA.textContent).not.toContain('点击替换 [3]');
+      expect(echoCardA.dataset.quickSwap).toBeUndefined();
+
+      const mossCardA = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'corrode_moss')!;
+      expect(mossCardA.findByClass('nc-starter-badge')!.textContent).toBe('[1] 主战');
+
+      onStartRun.mockClear();
+      startBtn.click();
+      expect(onStartRun).toHaveBeenCalledTimes(1);
+      expect(onStartRun).toHaveBeenCalledWith(['corrode_moss', 'ember_candle']);
+
+      onStartRun.mockClear();
+      activeEnv.doc.activeElement = null;
+      activeEnv.dispatchWindowKeyDown({ key: 'Enter', code: 'Enter' });
+      expect(onStartRun).toHaveBeenCalledTimes(1);
+      expect(onStartRun).toHaveBeenCalledWith(['corrode_moss', 'ember_candle']);
+
+      // (b) Only stale ID -> 0 visible squad members: startBtn disabled and click/Enter MUST NOT invoke onStartRun
+      const staleOnlyView: BaseCampView = {
+        ...base,
+        maxPartySize: 3,
+        selectedStarterIds: ['stale_removed_id'],
+        starters: [
+          { ...echoStarter, state: 'unlocked', selectedSlotNumber: null },
+          { ...mossStarter, state: 'unlocked', selectedSlotNumber: null },
+          { ...emberStarter, state: 'unlocked', selectedSlotNumber: null },
+        ],
+        unlockedCount: 3,
+        lockedCount: 0,
+      };
+      ctrl.update(staleOnlyView, { isPreview: false, reducedMotion: true });
+      expect(squadCountEl.textContent).toBe('0/3');
+      expect(activeEnv.container.findAllByClass('nc-basecamp-slot--filled')).toHaveLength(0);
+      expect(startBtn.disabled).toBe(true);
+      expect(startBtn.textContent).toBe('请先编入至少 1 只夜兽');
+
+      onStartRun.mockClear();
+      startBtn.click();
+      startBtn.dispatchClickRaw();
+      activeEnv.doc.activeElement = null;
+      activeEnv.dispatchWindowKeyDown({ key: 'Enter', code: 'Enter' });
+      expect(onStartRun).not.toHaveBeenCalled();
+
+      // (c) Overflow > maxPartySize (4 live IDs when maxPartySize = 3): roster & onCardClick operate on visible slot [3] ('ember_candle'), NOT 'extra_4th'
+      const extra4thStarter = {
+        ...steleStarter,
+        speciesId: 'extra_4th',
+        name: '幽外四号',
+        state: 'unlocked' as const,
+        selectedSlotNumber: null,
+      };
+      const overflowView: BaseCampView = {
+        ...base,
+        maxPartySize: 3,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'extra_4th'],
+        starters: [
+          { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+          { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+          { ...emberStarter, state: 'selected', selectedSlotNumber: 3 },
+          extra4thStarter,
+          { ...knellStarter, state: 'unlocked', selectedSlotNumber: null },
+        ],
+        unlockedCount: 5,
+        lockedCount: 0,
+      };
+      ctrl.update(overflowView, { isPreview: false, reducedMotion: true });
+      expect(squadCountEl.textContent).toBe('3/3');
+      const overflowSlots = activeEnv.container.findAllByClass('nc-basecamp-slot--filled');
+      expect(overflowSlots.map((s) => s.dataset.speciesId)).toEqual([
+        'echo_eave',
+        'corrode_moss',
+        'ember_candle',
+      ]);
+
+      const knellCardC = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'echo_knell')!;
+      expect(knellCardC.textContent).toContain('点击替换 [3] 烛烬兽');
+      expect(knellCardC.textContent).not.toContain('点击替换 [4]');
+      expect(knellCardC.textContent).not.toContain('幽外四号');
+
+      onSwapStarter.mockClear();
+      onToggleStarter.mockClear();
+      knellCardC.click();
+      expect(onSwapStarter).toHaveBeenCalledTimes(1);
+      expect(onSwapStarter).toHaveBeenCalledWith('ember_candle', 'echo_knell');
+      expect(onToggleStarter).not.toHaveBeenCalled();
+
+      onStartRun.mockClear();
+      startBtn.click();
+      expect(onStartRun).toHaveBeenCalledWith(['echo_eave', 'corrode_moss', 'ember_candle']);
+
+      // Deduplicated IDs: ['corrode_moss', 'corrode_moss', 'ember_candle'] -> 2/3 (slot [3] empty, not quick-swap)
+      const dedupView: BaseCampView = {
+        ...base,
+        maxPartySize: 3,
+        selectedStarterIds: ['corrode_moss', 'corrode_moss', 'ember_candle'],
+        starters: [
+          { ...echoStarter, state: 'unlocked', selectedSlotNumber: null },
+          { ...mossStarter, state: 'selected', selectedSlotNumber: 1 },
+          { ...emberStarter, state: 'selected', selectedSlotNumber: 3 },
+        ],
+        unlockedCount: 3,
+        lockedCount: 0,
+      };
+      ctrl.update(dedupView, { isPreview: false, reducedMotion: true });
+      expect(squadCountEl.textContent).toBe('2/3');
+      const echoCardDedup = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'echo_eave')!;
+      expect(echoCardDedup.textContent).toContain('点击入队');
+      expect(echoCardDedup.textContent).not.toContain('点击替换');
+      onStartRun.mockClear();
+      startBtn.click();
+      expect(onStartRun).toHaveBeenCalledWith(['corrode_moss', 'ember_candle']);
+    } finally {
+      ctrl.destroy();
+    }
+
+    // Verify fallback toggle-only path on overflow > maxPartySize also swaps visible slot [3] ('ember_candle'), never 'extra_4th'
+    const toggleOnlyCalls: string[] = [];
+    const ctrlToggleOnly = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onToggleStarter: (id) => toggleOnlyCalls.push(id),
+    });
+    try {
+      const overflowToggleView: BaseCampView = {
+        ...base,
+        maxPartySize: 3,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'extra_4th'],
+        starters: [
+          { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+          { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+          { ...emberStarter, state: 'selected', selectedSlotNumber: 3 },
+          { ...knellStarter, state: 'unlocked', selectedSlotNumber: null },
+        ],
+        unlockedCount: 4,
+        lockedCount: 0,
+      };
+      ctrlToggleOnly.update(overflowToggleView, { isPreview: false, reducedMotion: true });
+      const knellCard = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'echo_knell')!;
+      knellCard.click();
+      expect(toggleOnlyCalls).toEqual(['ember_candle', 'echo_knell']);
+    } finally {
+      ctrlToggleOnly.destroy();
+    }
+  });
 });
 
 // =============================================================================
@@ -1857,73 +2170,455 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
 // =============================================================================
 
 describe('Track B Redlines: zero forbidden terms/slang/Math.random and strict styles.css invariants', () => {
-  it('[F-03] enforces 0px skip-hide layout shift and 1280x720 post-run vertical fit with both harvest & first-guide visible', () => {
+  it('[F-03][Audit #9(1)] parses actual styles.css rules (incl. compact <= 6px horizontal scrollbars) and proves dual-visible harvest+guide fits BOTH 1280x720 and 1024x640 with zero overflow', () => {
     const css = stripCssComments(readWorkspaceFile('src/ui/styles.css'));
 
-    // 1. .nc-basecamp-harvest-head pins min-height: 20px so hiding harvestSkipBtn produces 0px shift
-    const harvestHeadMatch = /\.nc-basecamp-harvest-head\s*\{([^}]*)\}/.exec(css);
-    expect(harvestHeadMatch).not.toBeNull();
-    expect(harvestHeadMatch![1]).toMatch(/min-height:\s*20px/);
+    interface CssRuleEntry {
+      readonly selector: string;
+      readonly body: string;
+    }
 
-    // 2. Inside @media (max-width: 1600px) and (max-height: 780px), compound sibling rule caps chips to 82px
-    const mq780Start = css.indexOf('@media (max-width: 1600px) and (max-height: 780px)');
-    expect(mq780Start).toBeGreaterThan(-1);
-    const mq780Open = css.indexOf('{', mq780Start);
-    let depth = 0;
-    let mq780Body = '';
-    for (let i = mq780Open; i < css.length; i += 1) {
-      if (css[i] === '{') depth += 1;
-      else if (css[i] === '}') {
-        depth -= 1;
-        if (depth === 0) {
-          mq780Body = css.slice(mq780Open + 1, i);
-          break;
+    function parseFlatRules(blockCss: string): CssRuleEntry[] {
+      const out: CssRuleEntry[] = [];
+      let i = 0;
+      while (i < blockCss.length) {
+        while (i < blockCss.length && /\s/.test(blockCss[i]!)) i += 1;
+        if (i >= blockCss.length) break;
+        const braceOpen = blockCss.indexOf('{', i);
+        if (braceOpen < 0) break;
+        const header = blockCss.slice(i, braceOpen).trim();
+        let depth = 1;
+        let j = braceOpen + 1;
+        while (j < blockCss.length && depth > 0) {
+          if (blockCss[j] === '{') depth += 1;
+          else if (blockCss[j] === '}') depth -= 1;
+          j += 1;
+        }
+        const body = blockCss.slice(braceOpen + 1, j - 1);
+        if (!header.startsWith('@')) {
+          for (const sel of header.split(',')) {
+            const norm = sel.trim().replace(/\s+/g, ' ');
+            if (norm.length > 0) {
+              out.push({ selector: norm, body });
+            }
+          }
+        }
+        i = j;
+      }
+      return out;
+    }
+
+    function extractAllMediaBodies(source: string, headerPattern: RegExp): string[] {
+      const re = new RegExp(
+        headerPattern.source,
+        headerPattern.flags.includes('g') ? headerPattern.flags : `${headerPattern.flags}g`,
+      );
+      const bodies: string[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(source)) !== null) {
+        const open = source.indexOf('{', m.index);
+        if (open < 0) continue;
+        let depth = 0;
+        for (let k = open; k < source.length; k += 1) {
+          if (source[k] === '{') depth += 1;
+          else if (source[k] === '}') {
+            depth -= 1;
+            if (depth === 0) {
+              bodies.push(source.slice(open + 1, k));
+              break;
+            }
+          }
+        }
+      }
+      return bodies;
+    }
+
+    // Parse :root font-size CSS custom properties directly from styles.css
+    const baseRules = parseFlatRules(css);
+    const rootVars = new Map<string, number>();
+    for (const r of baseRules) {
+      if (r.selector === ':root') {
+        for (const m of r.body.matchAll(/(--nc-[a-z0-9-]+)\s*:\s*(\d+(?:\.\d+)?)px/gi)) {
+          rootVars.set(m[1]!, Number.parseFloat(m[2]!));
         }
       }
     }
-    const dualVisibleRule =
-      /\.nc-basecamp-harvest:not\(\[hidden\]\)\s*~\s*\.nc-basecamp-first-guide:not\(\[hidden\]\)\s*~\s*\.nc-basecamp-body\s+\.nc-basecamp-loadout-chips\s*\{([^}]*)\}/.exec(
-        mq780Body,
-      );
-    expect(dualVisibleRule, 'Missing 720p dual-visible harvest+guide chip cap rule').not.toBeNull();
-    const dualChipsCapPx = Number.parseInt(/max-height:\s*(\d+)px/.exec(dualVisibleRule![1] ?? '')?.[1] ?? '0', 10);
-    expect(dualChipsCapPx).toBe(82);
 
-    // 3. Exact 1280x720 vertical box-model check when BOTH .nc-basecamp-harvest & .nc-basecamp-first-guide are visible
-    const shellInnerH = 720 - 14 * 2 - 2; // 690px
-    const headerH = 51;
-    // harvest at 720p: padding 3*2 + border 1 + 2 gaps (2*2) + head (min-height 20) + cards (38) + unlock (21) = 90px
-    const harvestH = 3 * 2 + 1 + 2 * 2 + 20 + 38 + 21; // 90px
-    // first-guide at 720p: padding 3*2 + border 1 + min-height 20 (single line at 1280px width) = 27px
-    const firstGuideH = 3 * 2 + 1 + 20; // 27px
-    const bodyAvailableH = shellInnerH - headerH - harvestH - firstGuideH; // 522px
-    // squad total with dual-visible 82px chip cap (baseline 472px at 42px chips + 40px delta = 512px)
-    const squadTotalH = 472 + (dualChipsCapPx - 42); // 512px
-    expect(squadTotalH, `1280x720 dual-visible squad height (${squadTotalH}px) must fit body (${bodyAvailableH}px)`).toBeLessThanOrEqual(bodyAvailableH);
-    expect(bodyAvailableH - squadTotalH).toBeGreaterThanOrEqual(8);
-
-    // 4. Inside @media (max-width: 1120px), (max-height: 680px), dual-visible compound rule preserves 66px cap
-    const mq680Start = css.indexOf('@media (max-width: 1120px), (max-height: 680px)', mq780Start);
-    expect(mq680Start).toBeGreaterThan(mq780Start);
-    const mq680Open = css.indexOf('{', mq680Start);
-    let d680 = 0;
-    let mq680Body = '';
-    for (let i = mq680Open; i < css.length; i += 1) {
-      if (css[i] === '{') d680 += 1;
-      else if (css[i] === '}') {
-        d680 -= 1;
-        if (d680 === 0) {
-          mq680Body = css.slice(mq680Open + 1, i);
-          break;
+    function resolveDeclMap(rulesList: readonly CssRuleEntry[], selectorsByPriority: readonly string[]): Map<string, string> {
+      const decls = new Map<string, string>();
+      for (const targetSel of selectorsByPriority) {
+        const normTarget = targetSel.trim().replace(/\s+/g, ' ');
+        for (const rule of rulesList) {
+          if (rule.selector !== normTarget) continue;
+          for (const rawDecl of rule.body.split(';')) {
+            const colon = rawDecl.indexOf(':');
+            if (colon < 0) continue;
+            const prop = rawDecl.slice(0, colon).trim().toLowerCase();
+            const val = rawDecl.slice(colon + 1).replace(/!important/gi, '').trim();
+            if (prop.length > 0 && val.length > 0) {
+              if (prop === 'padding') {
+                decls.delete('padding-top');
+                decls.delete('padding-bottom');
+              } else if (prop === 'gap') {
+                decls.delete('row-gap');
+              } else if (prop === 'border') {
+                decls.delete('border-top');
+                decls.delete('border-bottom');
+              }
+              decls.set(prop, val);
+            }
+          }
         }
       }
+      return decls;
     }
-    const dualVisible640 =
-      /\.nc-basecamp-harvest:not\(\[hidden\]\)\s*~\s*\.nc-basecamp-first-guide:not\(\[hidden\]\)\s*~\s*\.nc-basecamp-body\s+\.nc-basecamp-loadout-chips\s*\{([^}]*)\}/.exec(
-        mq680Body,
+
+    function parsePx(raw: string | undefined, fallback = 0): number {
+      if (!raw) return fallback;
+      const trimmed = raw.trim();
+      if (/^0+(?:\.0+)?(?:\s|$)/.test(trimmed)) return 0;
+      const varMatch = /^var\(\s*(--nc-[a-z0-9-]+)\s*\)$/i.exec(trimmed);
+      if (varMatch) {
+        return rootVars.get(varMatch[1]!) ?? fallback;
+      }
+      const m = /(-?\d+(?:\.\d+)?)px/i.exec(trimmed);
+      return m ? Number.parseFloat(m[1]!) : fallback;
+    }
+
+    function parseVerticalPadding(decls: Map<string, string>): { readonly top: number; readonly bottom: number } {
+      let top = 0;
+      let bottom = 0;
+      const shorthand = decls.get('padding');
+      if (shorthand) {
+        const parts = shorthand.split(/\s+/).map((p) => parsePx(p, 0));
+        if (parts.length === 1) {
+          top = parts[0]!;
+          bottom = parts[0]!;
+        } else if (parts.length === 2) {
+          top = parts[0]!;
+          bottom = parts[0]!;
+        } else if (parts.length === 3) {
+          top = parts[0]!;
+          bottom = parts[2]!;
+        } else if (parts.length >= 4) {
+          top = parts[0]!;
+          bottom = parts[2]!;
+        }
+      }
+      if (decls.has('padding-top')) top = parsePx(decls.get('padding-top'), top);
+      if (decls.has('padding-bottom')) bottom = parsePx(decls.get('padding-bottom'), bottom);
+      return { top, bottom };
+    }
+
+    function parseRowGap(decls: Map<string, string>): number {
+      if (decls.has('row-gap')) return parsePx(decls.get('row-gap'), 0);
+      const gap = decls.get('gap');
+      if (!gap) return 0;
+      const first = gap.split(/\s+/)[0];
+      return parsePx(first, 0);
+    }
+
+    function parseVerticalBorder(decls: Map<string, string>): { readonly top: number; readonly bottom: number } {
+      const all = decls.has('border') ? parsePx(decls.get('border'), 0) : 0;
+      const top = decls.has('border-top') ? parsePx(decls.get('border-top'), 0) : all;
+      const bottom = decls.has('border-bottom') ? parsePx(decls.get('border-bottom'), 0) : all;
+      return { top, bottom };
+    }
+
+    function parseLineHeight(decls: Map<string, string>, fallback = 1.4): number {
+      const raw = decls.get('line-height');
+      if (!raw) return fallback;
+      const n = Number.parseFloat(raw);
+      return Number.isFinite(n) ? n : fallback;
+    }
+
+    // 1. Verify .nc-basecamp-harvest-head pins min-height: 20px (0px skip-hide shift)
+    const harvestHeadBase = resolveDeclMap(baseRules, ['.nc-basecamp-harvest-head']);
+    expect(parsePx(harvestHeadBase.get('min-height'))).toBe(20);
+
+    // 2. Verify compact horizontal scrollbar rules (scrollbar-width: thin + ::-webkit-scrollbar height <= 6px)
+    //    on BOTH .nc-basecamp-harvest-cards and .nc-basecamp-unlock-strip
+    const harvestCardsBase = resolveDeclMap(baseRules, ['.nc-basecamp-harvest-cards']);
+    const unlockStripBase = resolveDeclMap(baseRules, ['.nc-basecamp-unlock-strip']);
+    expect(harvestCardsBase.get('scrollbar-width')).toBe('thin');
+    expect(unlockStripBase.get('scrollbar-width')).toBe('thin');
+
+    const harvestCardsScrollbar = resolveDeclMap(baseRules, ['.nc-basecamp-harvest-cards::-webkit-scrollbar']);
+    const unlockStripScrollbar = resolveDeclMap(baseRules, ['.nc-basecamp-unlock-strip::-webkit-scrollbar']);
+    const harvestScrollbarH = parsePx(harvestCardsScrollbar.get('height'), 0);
+    const unlockScrollbarH = parsePx(unlockStripScrollbar.get('height'), 0);
+    expect(harvestScrollbarH, 'Missing compact ::-webkit-scrollbar height on .nc-basecamp-harvest-cards').toBeGreaterThan(0);
+    expect(harvestScrollbarH).toBeLessThanOrEqual(6);
+    expect(unlockScrollbarH, 'Missing compact ::-webkit-scrollbar height on .nc-basecamp-unlock-strip').toBeGreaterThan(0);
+    expect(unlockScrollbarH).toBeLessThanOrEqual(6);
+
+    // 3. Extract active responsive media blocks in exact CSS cascade order
+    const mq780Bodies = extractAllMediaBodies(css, /@media\s*\(\s*max-width:\s*1600px\s*\)\s*and\s*\(\s*max-height:\s*780px\s*\)/);
+    expect(mq780Bodies.length).toBeGreaterThan(0);
+    const mq680Bodies = extractAllMediaBodies(css, /@media\s*\(\s*max-width:\s*1120px\s*\)\s*,\s*\(\s*max-height:\s*680px\s*\)/);
+    expect(mq680Bodies.length).toBeGreaterThan(0);
+    const mq660Bodies = extractAllMediaBodies(css, /@media\s*\(\s*max-height:\s*660px\s*\)/);
+    expect(mq660Bodies.length).toBeGreaterThan(0);
+
+    const rules720 = [...baseRules, ...mq780Bodies.flatMap(parseFlatRules)];
+    const rules640 = [
+      ...rules720,
+      ...mq680Bodies.flatMap(parseFlatRules),
+      ...mq660Bodies.flatMap(parseFlatRules),
+    ];
+
+    const DUAL_PREFIX =
+      '.nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide:not([hidden]) ~ .nc-basecamp-body';
+
+    function computeDualVisibleBudget(
+      viewportH: number,
+      rules: readonly CssRuleEntry[],
+    ): {
+      readonly shellInnerH: number;
+      readonly headerH: number;
+      readonly harvestH: number;
+      readonly firstGuideH: number;
+      readonly bodyAvailableH: number;
+      readonly dualChipsCapPx: number;
+      readonly squadTotalH: number;
+      readonly headroomPx: number;
+    } {
+      // Shell height
+      const backdropPad = parseVerticalPadding(resolveDeclMap(rules, ['.nc-basecamp-backdrop']));
+      const shellDecls = resolveDeclMap(rules, ['.nc-basecamp-shell']);
+      const shellBorder = parseVerticalBorder(shellDecls);
+      const rawShellH = shellDecls.get('height') ?? '100%';
+      const minCapMatch = /min\(\s*(\d+)px\s*,\s*100%\s*\)/.exec(rawShellH);
+      const availOuter = viewportH - backdropPad.top - backdropPad.bottom;
+      const shellOuterH = minCapMatch
+        ? Math.min(Number.parseInt(minCapMatch[1]!, 10), availOuter)
+        : availOuter;
+      const shellInnerH = shellOuterH - shellBorder.top - shellBorder.bottom;
+
+      // Header height (parsed from padding + border + tallest child)
+      const headerDecls = resolveDeclMap(rules, ['.nc-basecamp-header']);
+      const headerPad = parseVerticalPadding(headerDecls);
+      const headerBorder = parseVerticalBorder(headerDecls);
+      const titleDecls = resolveDeclMap(rules, ['.nc-basecamp-title']);
+      const titleH = Math.ceil(parsePx(titleDecls.get('font-size'), 16) * parseLineHeight(titleDecls, 1.25));
+      const codexBtnH = parsePx(resolveDeclMap(rules, ['.nc-basecamp-codex-btn']).get('min-height'), 32);
+      const resTextDecls = resolveDeclMap(rules, ['.nc-basecamp-resonance-text']);
+      const resTrackH = parsePx(resolveDeclMap(rules, ['.nc-basecamp-resonance-track']).get('height'), 7);
+      const resGap = parseRowGap(resolveDeclMap(rules, ['.nc-basecamp-resonance']));
+      const resH = Math.ceil(parsePx(resTextDecls.get('font-size'), 12) * 1.4) + resGap + resTrackH;
+      const headerH = headerPad.top + headerPad.bottom + headerBorder.top + headerBorder.bottom + Math.max(titleH, codexBtnH, resH);
+
+      // Harvest strip height (parsed from padding + border + 2 gaps + head + cards + unlock + BOTH horizontal scrollbars!)
+      const harvestDecls = resolveDeclMap(rules, ['.nc-basecamp-harvest']);
+      const harvestPad = parseVerticalPadding(harvestDecls);
+      const harvestBorder = parseVerticalBorder(harvestDecls);
+      const harvestGap = parseRowGap(harvestDecls);
+      const headMinH = parsePx(resolveDeclMap(rules, ['.nc-basecamp-harvest-head']).get('min-height'), 20);
+      const cardDecls = resolveDeclMap(rules, ['.nc-basecamp-harvest-card']);
+      const cardPad = parseVerticalPadding(cardDecls);
+      const cardBorder = parseVerticalBorder(cardDecls);
+      const harvestPortraitH = parsePx(resolveDeclMap(rules, ['.nc-basecamp-harvest-portrait']).get('height'), 36);
+      const hNameDecls = resolveDeclMap(rules, ['.nc-basecamp-harvest-name']);
+      const hMetaDecls = resolveDeclMap(rules, ['.nc-basecamp-harvest-meta']);
+      const hInfoGap = parseRowGap(resolveDeclMap(rules, ['.nc-basecamp-harvest-info']));
+      const hInfoH =
+        Math.ceil(parsePx(hNameDecls.get('font-size'), 13) * parseLineHeight(hNameDecls, 1.25)) +
+        hInfoGap +
+        Math.ceil(parsePx(hMetaDecls.get('font-size'), 12) * parseLineHeight(hMetaDecls, 1.25));
+      const harvestCardH = cardPad.top + cardPad.bottom + cardBorder.top + cardBorder.bottom + Math.max(harvestPortraitH, hInfoH);
+      const harvestCardsRowH = harvestCardH + harvestScrollbarH;
+
+      const unlockPillDecls = resolveDeclMap(rules, ['.nc-basecamp-unlock-pill']);
+      const unlockPillPad = parseVerticalPadding(unlockPillDecls);
+      const unlockPillBorder = parseVerticalBorder(unlockPillDecls);
+      const unlockPillTextH = Math.ceil(
+        parsePx(unlockPillDecls.get('font-size'), 12) * parseLineHeight(unlockPillDecls, 1.3),
       );
-    expect(dualVisible640, 'Missing 640p dual-visible harvest+guide 66px chip cap rule').not.toBeNull();
-    expect(dualVisible640![1]).toMatch(/max-height:\s*66px/);
+      const unlockStripRowH =
+        unlockPillPad.top + unlockPillPad.bottom + unlockPillBorder.top + unlockPillBorder.bottom + unlockPillTextH + unlockScrollbarH;
+
+      const harvestH =
+        harvestPad.top +
+        harvestPad.bottom +
+        harvestBorder.top +
+        harvestBorder.bottom +
+        2 * harvestGap +
+        headMinH +
+        harvestCardsRowH +
+        unlockStripRowH;
+
+      // First-guide strip height (parsed from padding + border + max(dismissBtn min-height, 1-line text))
+      const fgDecls = resolveDeclMap(rules, ['.nc-basecamp-first-guide']);
+      const fgPad = parseVerticalPadding(fgDecls);
+      const fgBorder = parseVerticalBorder(fgDecls);
+      const fgDismissH = parsePx(resolveDeclMap(rules, ['.nc-basecamp-first-guide-dismiss']).get('min-height'), 20);
+      const fgTextDecls = resolveDeclMap(rules, ['.nc-basecamp-first-guide-text']);
+      const fgTextH = Math.ceil(parsePx(fgTextDecls.get('font-size'), 12) * parseLineHeight(fgTextDecls, 1.3));
+      const firstGuideH = fgPad.top + fgPad.bottom + fgBorder.top + fgBorder.bottom + Math.max(fgDismissH, fgTextH);
+
+      const bodyAvailableH = shellInnerH - headerH - harvestH - firstGuideH;
+
+      // Left squad column height (parsed strictly from CSS; dual-visible compound selectors have higher specificity!)
+      const squadColDecls = resolveDeclMap(rules, ['.nc-basecamp-squad-col', `${DUAL_PREFIX} .nc-basecamp-squad-col`]);
+      const squadColPad = parseVerticalPadding(squadColDecls);
+      const squadColGap = parseRowGap(squadColDecls);
+
+      const colTitleDecls = resolveDeclMap(rules, ['.nc-basecamp-col-title']);
+      const squadCountDecls = resolveDeclMap(rules, ['.nc-basecamp-squad-count']);
+      const scPad = parseVerticalPadding(squadCountDecls);
+      const scBorder = parseVerticalBorder(squadCountDecls);
+      const colHeadH = Math.max(
+        Math.ceil(parsePx(colTitleDecls.get('font-size'), 14) * 1.4),
+        scPad.top + scPad.bottom + scBorder.top + scBorder.bottom + Math.ceil(parsePx(squadCountDecls.get('font-size'), 12) * 1.4),
+      );
+
+      const slotsGap = parseRowGap(resolveDeclMap(rules, ['.nc-basecamp-squad-slots']));
+      const slotDecls = resolveDeclMap(rules, ['.nc-basecamp-slot', '.nc-basecamp-slot--filled']);
+      const slotPad = parseVerticalPadding(slotDecls);
+      const slotBorder = parseVerticalBorder(slotDecls);
+      const slotRowGap = parseRowGap(slotDecls);
+      const slotRow1H = parsePx(resolveDeclMap(rules, ['.nc-basecamp-promote-btn']).get('min-height'), 20);
+      const slotPortraitH = parsePx(
+        resolveDeclMap(rules, [
+          '.nc-basecamp-slot-portrait',
+          '.nc-basecamp-slot--filled .nc-basecamp-slot-portrait',
+        ]).get('height'),
+        28,
+      );
+      const slotInfoGap = parseRowGap(resolveDeclMap(rules, ['.nc-basecamp-slot-info']));
+      const slotNameDecls = resolveDeclMap(rules, ['.nc-basecamp-slot-name']);
+      const slotPillDecls = resolveDeclMap(rules, ['.nc-basecamp-pill-clan']);
+      const slotPillBorder = parseVerticalBorder(slotPillDecls);
+      const slotPillH =
+        slotPillBorder.top +
+        slotPillBorder.bottom +
+        Math.ceil(parsePx(slotPillDecls.get('font-size'), 12) * parseLineHeight(slotPillDecls, 1.25));
+      const slotStatDecls = resolveDeclMap(rules, ['.nc-basecamp-stat-row']);
+      const slotInfoH =
+        Math.max(
+          Math.ceil(parsePx(slotNameDecls.get('font-size'), 13) * parseLineHeight(slotNameDecls, 1.2)),
+          slotPillH,
+        ) +
+        slotInfoGap +
+        Math.ceil(parsePx(slotStatDecls.get('font-size'), 12) * parseLineHeight(slotStatDecls, 1.2));
+      const filledSlotH =
+        slotPad.top + slotPad.bottom + slotBorder.top + slotBorder.bottom + slotRow1H + slotRowGap + Math.max(slotPortraitH, slotInfoH);
+      const slotsTotalH = 3 * filledSlotH + 2 * slotsGap;
+
+      const synDecls = resolveDeclMap(rules, ['.nc-basecamp-synergy']);
+      const synPad = parseVerticalPadding(synDecls);
+      const synBorder = parseVerticalBorder(synDecls);
+      const synergyWorstH =
+        synPad.top +
+        synPad.bottom +
+        synBorder.top +
+        synBorder.bottom +
+        Math.ceil(2 * parsePx(synDecls.get('font-size'), 12) * parseLineHeight(synDecls, 1.24));
+
+      const loadoutSecDecls = resolveDeclMap(rules, [
+        '.nc-basecamp-loadout-section',
+        `${DUAL_PREFIX} .nc-basecamp-loadout-section`,
+      ]);
+      const loadoutSecPad = parseVerticalPadding(loadoutSecDecls);
+      const loadoutSecBorder = parseVerticalBorder(loadoutSecDecls);
+      const loadoutSecGap = parseRowGap(loadoutSecDecls);
+      const loadoutGroupGap = parseRowGap(resolveDeclMap(rules, ['.nc-basecamp-loadout-group']));
+      const loadoutLabelDecls = resolveDeclMap(rules, ['.nc-basecamp-loadout-label']);
+      const loadoutLabelH = Math.ceil(
+        parsePx(loadoutLabelDecls.get('font-size'), 12) * parseLineHeight(loadoutLabelDecls, 1.2),
+      );
+      const chipsDecls = resolveDeclMap(rules, [
+        '.nc-basecamp-loadout-chips',
+        `${DUAL_PREFIX} .nc-basecamp-loadout-chips`,
+      ]);
+      const chipsPad = parseVerticalPadding(chipsDecls);
+      const chipMinH = parsePx(resolveDeclMap(rules, ['.nc-basecamp-loadout-chip']).get('min-height'), 20);
+      const dualChipsCapPx = parsePx(chipsDecls.get('max-height'), 100);
+      const diffGroupH = loadoutLabelH + loadoutGroupGap + (chipsPad.top + chipsPad.bottom + chipMinH);
+      const relicGroupH = loadoutLabelH + loadoutGroupGap + dualChipsCapPx;
+
+      const detailDecls = resolveDeclMap(rules, [
+        '.nc-basecamp-loadout-detail',
+        '.nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured',
+        `${DUAL_PREFIX} .nc-basecamp-loadout-detail.nc-basecamp-loadout-detail--structured`,
+      ]);
+      const detailPad = parseVerticalPadding(detailDecls);
+      const detailBorder = parseVerticalBorder(detailDecls);
+      const detailGap = parseRowGap(detailDecls);
+      const detailUnbounded4LineH =
+        detailPad.top +
+        detailPad.bottom +
+        detailBorder.top +
+        detailBorder.bottom +
+        Math.ceil(4 * parsePx(detailDecls.get('font-size'), 12) * parseLineHeight(detailDecls, 1.24)) +
+        2 * detailGap;
+      const detailCapPx = detailDecls.has('max-height')
+        ? parsePx(detailDecls.get('max-height'), detailUnbounded4LineH)
+        : detailUnbounded4LineH;
+      const detailH = Math.min(detailUnbounded4LineH, detailCapPx);
+
+      const loadoutSectionH =
+        loadoutSecBorder.top +
+        loadoutSecBorder.bottom +
+        loadoutSecPad.top +
+        loadoutSecPad.bottom +
+        2 * loadoutSecGap +
+        diffGroupH +
+        relicGroupH +
+        detailH;
+
+      const embarkDecls = resolveDeclMap(rules, ['.nc-basecamp-embark-bar']);
+      const embarkPad = parseVerticalPadding(embarkDecls);
+      const embarkBorder = parseVerticalBorder(embarkDecls);
+      const startBtnMinH = parsePx(resolveDeclMap(rules, ['.nc-basecamp-start-btn']).get('min-height'), 32);
+      const embarkBarH =
+        embarkPad.top + embarkPad.bottom + embarkBorder.top + embarkBorder.bottom + startBtnMinH;
+
+      const squadTotalH =
+        squadColPad.top +
+        squadColPad.bottom +
+        4 * squadColGap +
+        colHeadH +
+        slotsTotalH +
+        synergyWorstH +
+        loadoutSectionH +
+        embarkBarH;
+
+      return {
+        shellInnerH,
+        headerH,
+        harvestH,
+        firstGuideH,
+        bodyAvailableH,
+        dualChipsCapPx,
+        squadTotalH,
+        headroomPx: bodyAvailableH - squadTotalH,
+      };
+    }
+
+    // 4. Dual-visible 1280x720 budget (with BOTH horizontal scrollbars active!)
+    const budget720 = computeDualVisibleBudget(720, rules720);
+    expect(budget720.dualChipsCapPx, '1280x720 dual-visible chip cap must show 3 full rows (>= 66px)').toBeGreaterThanOrEqual(66);
+    expect(
+      budget720.squadTotalH,
+      `1280x720 dual-visible squad (${budget720.squadTotalH}px) must fit body (${budget720.bodyAvailableH}px; header=${budget720.headerH}, harvest=${budget720.harvestH}, guide=${budget720.firstGuideH}, chipsCap=${budget720.dualChipsCapPx})`,
+    ).toBeLessThanOrEqual(budget720.bodyAvailableH);
+    expect(
+      budget720.headroomPx,
+      `1280x720 dual-visible headroom (${budget720.headroomPx}px) must be >= 4px`,
+    ).toBeGreaterThanOrEqual(4);
+
+    // 5. Dual-visible 1024x640 budget (with BOTH horizontal scrollbars active!)
+    const budget640 = computeDualVisibleBudget(640, rules640);
+    expect(budget640.dualChipsCapPx, '1024x640 dual-visible chip cap must show 2 full rows (>= 44px)').toBeGreaterThanOrEqual(44);
+    expect(
+      budget640.squadTotalH,
+      `1024x640 dual-visible squad (${budget640.squadTotalH}px) must fit body (${budget640.bodyAvailableH}px; header=${budget640.headerH}, harvest=${budget640.harvestH}, guide=${budget640.firstGuideH}, chipsCap=${budget640.dualChipsCapPx})`,
+    ).toBeLessThanOrEqual(budget640.bodyAvailableH);
+    expect(
+      budget640.headroomPx,
+      `1024x640 dual-visible headroom (${budget640.headroomPx}px) must be >= 4px`,
+    ).toBeGreaterThanOrEqual(4);
   });
   it('enforces copy hygiene on baseCampOverlay.ts and all CSS redlines on styles.css', () => {
     const overlaySrc = readWorkspaceFile('src/ui/baseCampOverlay.ts');
