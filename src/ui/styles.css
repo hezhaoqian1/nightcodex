@@ -9611,6 +9611,7 @@
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  min-height: 20px;
 }
 
 .nc-basecamp-harvest-summary {
@@ -9736,6 +9737,20 @@
   font-size: var(--nc-fs-xs);
   color: var(--nc-jade-bright);
   line-height: 1.25;
+}
+
+.nc-basecamp-harvest-overflow {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--nc-radius);
+  background: var(--nc-ink-deep);
+  border: 1px dashed var(--nc-amber-muted);
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+  white-space: nowrap;
 }
 
 .nc-basecamp-unlock-strip {
@@ -10902,6 +10917,10 @@
     max-height: 114px;
   }
 
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-chips {
+    max-height: 82px;
+  }
+
   .nc-basecamp-roster-grid {
     padding: 8px 14px 30px;
     gap: 7px;
@@ -11038,6 +11057,10 @@
 
   .nc-basecamp-loadout-chips {
     gap: 2px 3px;
+    max-height: 66px;
+  }
+
+  .nc-basecamp-harvest:not([hidden]) ~ .nc-basecamp-first-guide:not([hidden]) ~ .nc-basecamp-body .nc-basecamp-loadout-chips {
     max-height: 66px;
   }
 
