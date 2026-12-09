@@ -5037,7 +5037,8 @@ function compactRelicList(
       entry == null ||
       typeof entry !== 'object' ||
       Array.isArray(entry) ||
-      typeof entry.id !== 'string'
+      typeof entry.id !== 'string' ||
+      entry.id.trim().length === 0
     ) {
       needsCompact = true;
       break;
@@ -5054,7 +5055,8 @@ function compactRelicList(
         entry != null &&
         typeof entry === 'object' &&
         !Array.isArray(entry) &&
-        typeof entry.id === 'string'
+        typeof entry.id === 'string' &&
+        entry.id.trim().length > 0
       ) {
         compacted.push(entry);
       }
@@ -5071,9 +5073,7 @@ function selectBossTrophyRelicCandidates(
     return [];
   }
   const safeRelics = compactRelicList(relics);
-  const heldIds = new Set(
-    safeRelics.filter((relic) => typeof relic.id === 'string').map((relic) => relic.id),
-  );
+  const heldIds = new Set(safeRelics.map((relic) => relic.id));
   const seen = new Set<string>();
   const unowned: RelicDef[] = [];
   for (const relic of content.relics) {
@@ -5392,9 +5392,7 @@ function selectEliteTrialRareRelicId(
     return undefined;
   }
   const safeRelics = compactRelicList(relics);
-  const heldIds = new Set(
-    safeRelics.filter((relic) => typeof relic.id === 'string').map((relic) => relic.id.trim()),
-  );
+  const heldIds = new Set(safeRelics.map((relic) => relic.id.trim()));
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of content.relics) {
     if (typeof relic.id !== 'string') {

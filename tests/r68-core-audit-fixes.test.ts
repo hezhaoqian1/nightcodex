@@ -190,6 +190,7 @@ function buildSynthesizedF5AbyssFumeTurn2P3Save(
   overrides: {
     readonly damageDealt: number;
     readonly enemyShieldBroken: boolean;
+    readonly bossHp?: number;
     readonly brokenEnemyUids?: readonly string[];
     readonly activeIndex?: number;
     readonly partyMembers?: RunState['party']['members'];
@@ -235,7 +236,7 @@ function buildSynthesizedF5AbyssFumeTurn2P3Save(
   };
   const p3Boss = {
     ...boss,
-    hp: p3ThresholdHp,
+    hp: overrides.bossHp ?? p3ThresholdHp,
     shield: Math.max(p3Tr.shieldGain, p3Charge.chargeShieldGain),
     element: 'wood' as const,
     spd: boss.spd + p2Tr.spdDelta + p3Tr.spdDelta,
@@ -1645,6 +1646,89 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
     const badP1OnlyStore = new MemoryStorage();
     writeHashValidSave(badP1OnlyStore, underP1OnlySave);
     expect(loadRunSave(badP1OnlyStore, { content: p1OnlyHpPctPack }).status).toBe('corrupted');
+
+    // 2d. Only P3 has hp_pct skill (corrode_briar): boss enters P3 at p3ThresholdHp and self-damages below it
+    const p3OnlyHpPctPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_briar'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 1500 } }
+          : sk,
+      ),
+    };
+    const startP3Only = enterF5Boss(20001, 'corrode_fume', ['echo_well', 'seal_stele'], {
+      content: p3OnlyHpPctPack,
+    });
+    const bossP3Only = startP3Only.battle!.enemies[0]!;
+    const p3HpP3Only = Math.max(
+      1,
+      Math.floor((bossP3Only.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
+    );
+    const p3SelfDamagedHp = Math.max(1, p3HpP3Only - 15);
+    expect(p3SelfDamagedHp).toBeLessThan(p3HpP3Only);
+    const minP3OnlyDamage = Math.max(1, bossP3Only.maxHp - p3HpP3Only);
+
+    const legalP3OnlySave = buildSynthesizedF5AbyssFumeTurn2P3Save(startP3Only, {
+      damageDealt: minP3OnlyDamage,
+      enemyShieldBroken: true,
+      bossHp: p3SelfDamagedHp,
+      content: p3OnlyHpPctPack,
+    });
+    const okP3OnlyStore = new MemoryStorage();
+    writeHashValidSave(okP3OnlyStore, legalP3OnlySave);
+    expect(loadRunSave(okP3OnlyStore, { content: p3OnlyHpPctPack }).status).toBe('ok');
+
+    // Negative guard: strictly below maxHp - p3ThresholdHp MUST still be rejected
+    const underP3OnlySave = buildSynthesizedF5AbyssFumeTurn2P3Save(startP3Only, {
+      damageDealt: Math.max(0, minP3OnlyDamage - 1),
+      enemyShieldBroken: true,
+      bossHp: p3SelfDamagedHp,
+      content: p3OnlyHpPctPack,
+    });
+    const badP3OnlyStore = new MemoryStorage();
+    writeHashValidSave(badP3OnlyStore, underP3OnlySave);
+    expect(loadRunSave(badP3OnlyStore, { content: p3OnlyHpPctPack }).status).toBe('corrupted');
+
+    // 2e. Both P1 (corrode_haze) and P3 (corrode_briar) have hp_pct skill, while P2 lacks hp_pct:
+    // Boss self-damages P1->P2 and also self-damages below p3ThresholdHp in P3.
+    const p1AndP3HpPctPack: ContentPack = {
+      ...p3OnlyHpPctPack,
+      skills: p3OnlyHpPctPack.skills.map((sk) =>
+        sk.id === 'corrode_haze'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 1500 } }
+          : sk,
+      ),
+    };
+    const startP1P3 = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], {
+      content: p1AndP3HpPctPack,
+    });
+    const bossP1P3 = startP1P3.battle!.enemies[0]!;
+    const p2HpP1P3 = Math.max(1, Math.floor((bossP1P3.maxHp * spec.phaseThresholdsBp[0]!) / 10000));
+    const p3HpP1P3 = Math.max(1, Math.floor((bossP1P3.maxHp * spec.phaseThresholdsBp[1]!) / 10000));
+    const p1P3SelfDamagedHp = Math.max(1, p3HpP1P3 - 15);
+    expect(p1P3SelfDamagedHp).toBeLessThan(p3HpP1P3);
+    const minP1P3Damage = Math.max(1, p2HpP1P3 - p3HpP1P3);
+
+    const legalP1P3Save = buildSynthesizedF5AbyssFumeTurn2P3Save(startP1P3, {
+      damageDealt: minP1P3Damage,
+      enemyShieldBroken: true,
+      bossHp: p1P3SelfDamagedHp,
+      content: p1AndP3HpPctPack,
+    });
+    const okP1P3Store = new MemoryStorage();
+    writeHashValidSave(okP1P3Store, legalP1P3Save);
+    expect(loadRunSave(okP1P3Store, { content: p1AndP3HpPctPack }).status).toBe('ok');
+
+    // Negative guard: strictly below p2ThresholdHp - p3ThresholdHp MUST still be rejected
+    const underP1P3Save = buildSynthesizedF5AbyssFumeTurn2P3Save(startP1P3, {
+      damageDealt: Math.max(0, minP1P3Damage - 1),
+      enemyShieldBroken: true,
+      bossHp: p1P3SelfDamagedHp,
+      content: p1AndP3HpPctPack,
+    });
+    const badP1P3Store = new MemoryStorage();
+    writeHashValidSave(badP1P3Store, underP1P3Save);
+    expect(loadRunSave(badP1P3Store, { content: p1AndP3HpPctPack }).status).toBe('corrupted');
   });
 
   it('[#3][P1] exempts genuine hadPossiblePartyReplacement from partyCanTriggerMultiBossPhaseOnTurn1 false rejection while blocking codex-only and multi-pact Turn-2 bypasses', () => {
@@ -1788,6 +1872,7 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
         expect(relics[i]).toBeDefined();
         expect(relics[i]).not.toBeNull();
         expect(typeof relics[i]?.id).toBe('string');
+        expect(relics[i]!.id.trim().length).toBeGreaterThan(0);
       }
     };
 
@@ -2149,14 +2234,57 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
     );
     assertDenseCleanRelics(altarLeaveNext.relics, 1);
 
-    // 4h. index.ts: claimShrine (shrineChoiceMode: true) with sparse relics & malformed {} object
+    const vitalityAltar = makeAltarNode('altar_r70_vitality', 'vitality_pact');
+    const altarVitalityNext = step(
+      {
+        ...altarBase,
+        altarMode: true,
+        pendingAltarId: vitalityAltar.id,
+        relics: makeSparseRelics(),
+        dungeon: {
+          ...altarBase.dungeon,
+          encounters: altarBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          altars: [vitalityAltar],
+        },
+      },
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(altarVitalityNext.relics, 1);
+    expect(altarVitalityNext.relics[0]).toEqual(validRelic);
+
+    const sightAltar = makeAltarNode('altar_r70_sight', 'sight_pact');
+    const altarSightNext = step(
+      {
+        ...altarBase,
+        altarMode: true,
+        pendingAltarId: sightAltar.id,
+        relics: makeSparseRelics(),
+        dungeon: {
+          ...altarBase.dungeon,
+          encounters: altarBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          altars: [sightAltar],
+        },
+      },
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(altarSightNext.relics, 1);
+    expect(altarSightNext.relics[0]).toEqual(validRelic);
+
+    // 4h. index.ts: claimShrine (shrineChoiceMode: true) with sparse relics, malformed {}, & blank/whitespace id objects
     const shrineChoiceBase = createRun(70407, {
       starterParty: [{ speciesId: 'echo_eave' }],
       content: CONTENT_PACK,
       shrineChoiceMode: true,
     });
     const scShrine = shrineChoiceBase.dungeon.shrines[0]!;
-    const malformedRelicList = [{} as unknown as RelicInstance, validRelic];
+    const malformedRelicList = [
+      {} as unknown as RelicInstance,
+      { id: '' } as unknown as RelicInstance,
+      { id: '   ' } as unknown as RelicInstance,
+      validRelic,
+    ];
     const shrineChoiceNext = step(
       {
         ...shrineChoiceBase,
@@ -2177,7 +2305,7 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
     assertDenseCleanRelics(shrineChoiceNext.relics, 1);
     expect(shrineChoiceNext.relics[0]).toEqual(validRelic);
 
-    // 4i. combat.ts: compactRelicList strips malformed {} relic lacking string id
+    // 4i. combat.ts: compactRelicList strips malformed {} and empty/whitespace id relics
     const bossMalformedRes = resolveBossVictoryRewards({
       bossState,
       party: bossRun.party,
@@ -2196,6 +2324,30 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
     });
     assertDenseCleanRelics(bossMalformedRes.relics, 1);
     expect(bossMalformedRes.relics[0]).toEqual(validRelic);
+
+    const trialBlankIdRes = resolveEliteTrialVictoryRewards({
+      battle: {
+        eliteTrialId: 'trial_r70_blank_id',
+        eliteTrialKind: 'ember_crucible',
+        eliteTrialRewardKind: 'high_bond_sigil',
+      },
+      seed: trialBase.seed,
+      floor: 2,
+      floorHostility: trialBase.floorHostility,
+      dungeon: trialBase.dungeon,
+      party: trialBase.party,
+      relics: [
+        { id: '   ' } as unknown as RelicInstance,
+        { id: '' } as unknown as RelicInstance,
+        validRelic,
+      ],
+      events: [],
+      content: CONTENT_PACK,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    assertDenseCleanRelics(trialBlankIdRes.relics, 1);
+    expect(trialBlankIdRes.relics[0]).toEqual(validRelic);
   });
 
   it('[#5][P2] tightens triggeredEffectCanCauseTurn1EotDamage to actual relics.ts apply_status hooks and empty triggerStatusId', () => {

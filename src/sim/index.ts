@@ -932,7 +932,8 @@ function compactRelicList(
       entry == null ||
       typeof entry !== 'object' ||
       Array.isArray(entry) ||
-      typeof entry.id !== 'string'
+      typeof entry.id !== 'string' ||
+      entry.id.trim().length === 0
     ) {
       needsCompact = true;
       break;
@@ -949,7 +950,8 @@ function compactRelicList(
         entry != null &&
         typeof entry === 'object' &&
         !Array.isArray(entry) &&
-        typeof entry.id === 'string'
+        typeof entry.id === 'string' &&
+        entry.id.trim().length > 0
       ) {
         compacted.push(entry);
       }

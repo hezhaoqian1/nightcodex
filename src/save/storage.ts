@@ -6965,6 +6965,12 @@ function isValidRunStateShape(
           const skill = effectiveSkillsById.get(skillId);
           return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
         });
+        const bossP3SkillIds =
+          activeBossSpec.phaseTransitions?.[3]?.phaseSkillIds ?? bossP2SkillIds;
+        const bossP3HasHpPctSkill = bossP3SkillIds.some((skillId) => {
+          const skill = effectiveSkillsById.get(skillId);
+          return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
+        });
         const minPhase3DamageDealt = bossP2HasHpPctSkill
           ? bossP1HasHpPctSkill
             ? 0
@@ -6973,18 +6979,22 @@ function isValidRunStateShape(
               : 1
           : bossP1HasHpPctSkill
             ? p2ThresholdHp !== null && activeBossEnemy !== undefined
-              ? Math.max(
-                  1,
-                  p2ThresholdHp - activeBossEnemy.hp,
-                  p3ThresholdHp !== null ? p2ThresholdHp - p3ThresholdHp : 1,
-                )
+              ? bossP3HasHpPctSkill
+                ? Math.max(1, p3ThresholdHp !== null ? p2ThresholdHp - p3ThresholdHp : 1)
+                : Math.max(
+                    1,
+                    p2ThresholdHp - activeBossEnemy.hp,
+                    p3ThresholdHp !== null ? p2ThresholdHp - p3ThresholdHp : 1,
+                  )
               : 1
             : activeBossEnemy !== undefined
-              ? Math.max(
-                  1,
-                  activeBossEnemy.maxHp - activeBossEnemy.hp,
-                  p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp : 1,
-                )
+              ? bossP3HasHpPctSkill
+                ? Math.max(1, p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp : 1)
+                : Math.max(
+                    1,
+                    activeBossEnemy.maxHp - activeBossEnemy.hp,
+                    p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp : 1,
+                  )
               : 1;
         const codexRecordForP3 = value['codex'] as {
           readonly entries: Readonly<Record<string, { readonly pactedCount: number }>>;
