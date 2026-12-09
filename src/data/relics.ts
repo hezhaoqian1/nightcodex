@@ -781,13 +781,13 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.07,
+      value: 1.14,
     },
     drawback: {
       type: 'heal_between_floors',
       value: -0.03,
     },
-    benefitText: '幽鸣族所有技能及回声引爆伤害提高 7%，稳步放大越排连斩与「余音震律」输出',
+    benefitText: '幽鸣族所有技能及回声引爆伤害提高 14%，稳步放大越排连斩与「余音震律」输出',
     drawbackText: '急弦脆震暗耗元气，每推进一层时的休整回血削减 3%，幽鸣薄身更须谨慎换阵保血',
     lore: '古琴残轸上剥落的青灰玉栓，轻旋半寸便生急弦杀音，既催锋芒亦损周身护持。',
   },
@@ -1224,13 +1224,13 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.3,
+      value: 1.33,
     },
     drawback: {
       type: 'incoming_damage_mult',
       value: 1.05,
     },
-    benefitText: '幽鸣族所有技能及回声引爆伤害提高 30%，大幅强化越排多段点杀与「余音震律」清场威力',
+    benefitText: '幽鸣族所有技能及回声引爆伤害提高 33%，大幅强化越排多段点杀与「余音震律」清场威力',
     drawbackText: '铜拨激弦破空露隙，全队承受的敌方攻击与回声伤害提高 5%，幽鸣薄身更须勤换阵规避重击',
     lore: '古瑟断槽间寻获的绿锈青铜琴拨，指落弦急声穿石壁，唯杀音过烈令周身门户洞开。',
   },
@@ -1287,10 +1287,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'hostility_delta',
-      value: 14,
+      value: 15,
     },
     benefitText: '石镜聚光化卸直锋，全队承受的敌方攻击与回声伤害降低 6%，稳步放大战内护盾与回复的实际承伤价值',
-    drawbackText: '寒石反光微扰夜兽心神，敌方开场初始敌意提高 14 点，须借叠弱或安抚稳控结契节奏',
+    drawbackText: '寒石反光微扰夜兽心神，敌方开场初始敌意提高 15 点，须借叠弱或安抚稳控结契节奏',
     lore: '残甲胸前卸下的青灰护心石镜，虽微引敌意戒备，却能在暗廊交锋间稳稳化去来袭锐劲。',
   },
   {
