@@ -752,7 +752,7 @@ describe('[R71] mon-core quality audit fixes (R71-1, R71-2, R71-3, R71-4, R71-8)
       }
     });
 
-    it('normalizes non-finite floorHostility to 0 so stateHash(next) never throws, while preserving finite negative & positive values', () => {
+    it('normalizes non-finite, negative, and fractional floorHostility to non-negative integers so stateHash(next) and saveRunState stay valid, while preserving valid non-negative integers', () => {
       const base = createRun(71402, {
         starterParty: [{ speciesId: 'echo_eave' }],
         content: CONTENT_PACK,
@@ -812,9 +812,11 @@ describe('[R71] mon-core quality audit fixes (R71-1, R71-2, R71-3, R71-4, R71-8)
       expect(Number.isFinite(afterPlunder.floorHostility)).toBe(true);
       expect(() => stateHash(afterPlunder)).not.toThrow();
 
-      // Positive control: finite negative and positive floorHostility stay 100% untouched.
+      // R77-3 alignment with storage.ts isBoundedNonNegInt: negative clamps to 0, fractional floors, valid non-negative integers stay untouched.
       const negNext = step({ ...base, floorHostility: -5 }, { type: 'wait' }, CONTENT_PACK);
-      expect(negNext.floorHostility).toBe(-5);
+      expect(negNext.floorHostility).toBe(0);
+      const fracNext = step({ ...base, floorHostility: 3.5 }, { type: 'wait' }, CONTENT_PACK);
+      expect(fracNext.floorHostility).toBe(3);
       const posNext = step({ ...base, floorHostility: 17 }, { type: 'wait' }, CONTENT_PACK);
       expect(posNext.floorHostility).toBe(17);
     });

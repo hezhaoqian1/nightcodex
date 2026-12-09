@@ -306,6 +306,11 @@ export function mountSettlementOverlay(
   nextHook.hidden = true;
   card.appendChild(nextHook);
 
+  // Actionable defeat postmortem takeaway (reuses .nc-settlement-next-hook styling)
+  const postmortemEl = createEl('div', 'nc-settlement-next-hook nc-settlement-postmortem');
+  postmortemEl.hidden = true;
+  card.appendChild(postmortemEl);
+
   // Action footer
   const footer = createEl('div', 'nc-settlement-actions');
   const baseCampBtn = createEl(
@@ -524,8 +529,13 @@ export function mountSettlementOverlay(
     }
     const wasOpen = openState;
     if (settlement === null) {
+      if (!wasOpen && lastRenderSignature === null) {
+        return;
+      }
       openState = false;
       backdrop.hidden = true;
+      postmortemEl.hidden = true;
+      postmortemEl.textContent = '';
       lastRenderSignature = null;
       lastBoundSignature = null;
       unlockHighlightFiredForOpen = false;
@@ -560,7 +570,8 @@ export function mountSettlementOverlay(
     const formattedBonusPct = Number.isInteger(safeBonusPct)
       ? String(safeBonusPct)
       : safeBonusPct.toFixed(1).replace(/\.0$/, '');
-    const deathCause = settlement.deathCauseName?.trim() ?? '';
+    const deathCause =
+      typeof settlement.deathCauseName === 'string' ? settlement.deathCauseName.trim() : '';
     const richBeasts = (
       Array.isArray(settlement.newlyBoundBeasts) ? settlement.newlyBoundBeasts : []
     ).filter(
@@ -577,6 +588,10 @@ export function mountSettlementOverlay(
       .map((name) => name.trim())
       .filter((name) => name.length > 0);
     const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? '';
+    const postmortemText =
+      !isVictory && typeof settlement.defeatPostmortem === 'string'
+        ? settlement.defeatPostmortem.trim()
+        : '';
     const reducedMotion = Boolean(options?.reducedMotion);
     const immediateReveal = isPreview || reducedMotion || typeof window === 'undefined';
     const baseCampDisabled = isPreview || !hasBaseCamp;
@@ -593,13 +608,29 @@ export function mountSettlementOverlay(
     const starterSuffix =
       starterNewlyBound > 0 ? `，含首发首次入谱 ${starterNewlyBound} 种` : '';
     const bonusLabel =
-      settlement.nextRunBonusLabel?.trim() ||
-      (safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%');
-    const deltaLabel = settlement.runBonusDeltaLabel?.trim() || '';
-    const milestoneLabel = settlement.nextMilestoneLabel?.trim() || '';
-    const carryoverLines = (settlement.carryoverBullets ?? []).slice(0, 3);
+      (typeof settlement.nextRunBonusLabel === 'string'
+        ? settlement.nextRunBonusLabel.trim()
+        : '') || (safeBonusPct > 0 ? `+${formattedBonusPct}%` : '+0%');
+    const deltaLabel =
+      typeof settlement.runBonusDeltaLabel === 'string'
+        ? settlement.runBonusDeltaLabel.trim()
+        : '';
+    const milestoneLabel =
+      typeof settlement.nextMilestoneLabel === 'string'
+        ? settlement.nextMilestoneLabel.trim()
+        : '';
+    const carryoverLines = (
+      Array.isArray(settlement.carryoverBullets) ? settlement.carryoverBullets : []
+    )
+      .filter((line): line is string => typeof line === 'string')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .slice(0, 3);
 
-    const unlockTitles = (options?.unlockNoticeTitles ?? [])
+    const unlockTitles = (
+      Array.isArray(options?.unlockNoticeTitles) ? options.unlockNoticeTitles : []
+    )
+      .filter((t): t is string => typeof t === 'string')
       .map((t) => t.trim())
       .filter((t) => t.length > 0);
     let boundSignature =
@@ -623,7 +654,7 @@ export function mountSettlementOverlay(
       `${SIG_FIELD}${battlesWon}${SIG_FIELD}${pactsSucc}${SIG_FIELD}${pactsAtt}${SIG_FIELD}${relics}` +
       `${SIG_FIELD}${boundCount}${SIG_FIELD}${prevBoundCount}${SIG_FIELD}${hasExplicitDiscovered ? discoveredCount : ''}${SIG_FIELD}${totalSpecies}` +
       `${SIG_FIELD}${safeBonusPct}${SIG_FIELD}${bonusLabel}${SIG_FIELD}${deltaLabel}${SIG_FIELD}${milestoneLabel}` +
-      `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}` +
+      `${SIG_FIELD}${deathCause}${SIG_FIELD}${hintText}${SIG_FIELD}${postmortemText}` +
       `${SIG_FIELD}${baseCampDisabled ? '1' : '0'}${SIG_FIELD}${restartDisabled ? '1' : '0'}` +
       `${SIG_FIELD}${codexHidden ? '1' : '0'}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${reducedMotion ? '1' : '0'}` +
       `${SIG_GROUP}${carryoverLines.length}`;
@@ -708,8 +739,8 @@ export function mountSettlementOverlay(
 
     // Render explicit "What changes next run" bullets
     const bullets =
-      settlement.carryoverBullets && settlement.carryoverBullets.length > 0
-        ? settlement.carryoverBullets
+      carryoverLines.length > 0
+        ? carryoverLines
         : [
             hasExplicitDiscovered
               ? totalCodexDelta > 0
@@ -718,11 +749,11 @@ export function mountSettlementOverlay(
               : totalCodexDelta > 0
                 ? `兽谱进度永久继承：${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（本局新增 +${totalCodexDelta} 种）`
                 : `兽谱进度永久保留：${boundCount}/${totalSpecies} 种，重开直接继承`,
-            `下局全局共鸣：${bonusLabel}${deltaLabel.length > 0 ? `（本局 ${deltaLabel}${starterSuffix}）` : ''}${settlement.nextMilestoneLabel ? ` · ${settlement.nextMilestoneLabel}` : ''}`,
+            `下局全局共鸣：${bonusLabel}${deltaLabel.length > 0 ? `（本局 ${deltaLabel}${starterSuffix}）` : ''}${milestoneLabel.length > 0 ? ` · ${milestoneLabel}` : ''}`,
           ];
     growthList.replaceChildren();
     for (const line of bullets.slice(0, 3)) {
-      const trimmed = line.trim();
+      const trimmed = typeof line === 'string' ? line.trim() : '';
       if (trimmed.length > 0) {
         growthList.appendChild(createEl('li', 'nc-settlement-growth-item', trimmed));
       }
@@ -954,6 +985,14 @@ export function mountSettlementOverlay(
       nextHook.textContent = `◎ 下一夜追寻建议：${hintText}`;
     } else {
       nextHook.hidden = true;
+    }
+
+    if (!isVictory && postmortemText.length > 0) {
+      postmortemEl.hidden = false;
+      postmortemEl.textContent = postmortemText;
+    } else {
+      postmortemEl.hidden = true;
+      postmortemEl.textContent = '';
     }
 
     const baseCampIsPrimary = hasBaseCamp && !baseCampDisabled;

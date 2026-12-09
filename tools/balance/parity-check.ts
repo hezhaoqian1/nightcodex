@@ -36,6 +36,7 @@ const DIRECTIONS: readonly Direction[] = ['up', 'right', 'down', 'left'];
 const DIR_DX: readonly number[] = [0, 1, 0, -1];
 const DIR_DY: readonly number[] = [-1, 0, 1, 0];
 const MAX_ENTER_BATTLE_STEPS = 250;
+const MAX_PARITY_FLOORS = 100;
 
 export interface LiveLockstepSeedResult {
   readonly seed: number;
@@ -238,10 +239,15 @@ export function verifyLiveBenchLockstep(
   seeds: readonly number[],
   maxFloors?: number,
 ): LiveLockstepReport {
-  const effectiveMaxFloors =
-    maxFloors !== undefined && Number.isInteger(maxFloors) && maxFloors >= 1
-      ? maxFloors
-      : DEFAULT_MAX_FLOORS;
+  if (
+    maxFloors !== undefined &&
+    (!Number.isInteger(maxFloors) || maxFloors < 1 || maxFloors > MAX_PARITY_FLOORS)
+  ) {
+    throw new RangeError(
+      `Invalid maxFloors: ${String(maxFloors)}. Expected an integer in [1, ${String(MAX_PARITY_FLOORS)}].`,
+    );
+  }
+  const effectiveMaxFloors = maxFloors ?? DEFAULT_MAX_FLOORS;
 
   let totalFrames = 0;
   let matchedFrames = 0;
@@ -645,7 +651,7 @@ function projectRealUnit(unit: CreatureInstance, enrageStacks: number): Canonica
   };
 }
 
-function projectRealBattleFrame(
+export function projectRealBattleFrame(
   state: RunState,
   frameIndex: number,
   lastBattle: BattleState,
@@ -678,14 +684,14 @@ function projectRealBattleFrame(
     const shieldBrokenOnFinish = state.lastEvents.some(
       (ev) => ev.type === 'shield_broken' && enemyUids.has(ev.targetUid),
     );
-    const advantageOnFinish = state.lastEvents.some(
+    const advantageHitsOnFinish = state.lastEvents.filter(
       (ev) =>
         ev.type === 'attack_resolved' &&
         ev.relation === 'advantage' &&
         enemyUids.has(ev.targetUid),
-    );
+    ).length;
     enemyShieldBroken = lastBattle.enemyShieldBroken || shieldBrokenOnFinish;
-    enemyAdvantageHits = lastBattle.enemyAdvantageHits + (advantageOnFinish ? 1 : 0);
+    enemyAdvantageHits = lastBattle.enemyAdvantageHits + advantageHitsOnFinish;
     pactChanceBp = null;
     pactConditionMet = null;
     enemies = lastBattle.enemies.map((e) =>
@@ -1460,45 +1466,36 @@ export function formatParityCompactSummary(
   return lines.join('\n');
 }
 
-function parseListFlag(args: readonly string[], prefix: string): readonly string[] | undefined {
-  for (const arg of args) {
-    if (arg.startsWith(prefix)) {
-      const items = arg
-        .slice(prefix.length)
-        .split(',')
-        .map((part) => part.trim())
-        .filter((part) => part.length > 0);
-      if (items.length > 0) {
-        return items;
-      }
-    }
-  }
-  return undefined;
-}
+const STRICT_INT_RE = /^-?\d+$/;
+const KNOWN_SCENARIO_IDS: ReadonlySet<string> = new Set(
+  LEGACY_PARITY_SCENARIOS.map((scenario) => scenario.id),
+);
 
-function parseSeedsFlag(args: readonly string[]): readonly number[] {
-  const raw = parseListFlag(args, '--seeds=');
-  if (raw !== undefined) {
-    const parsed = raw
-      .map((part) => Number.parseInt(part, 10))
-      .filter((num) => Number.isSafeInteger(num));
-    if (parsed.length > 0) {
-      return parsed;
-    }
-  }
-  return [10001, 10002, 10003];
-}
+export type ParityCliParseResult =
+  | { readonly kind: 'help' }
+  | { readonly kind: 'error'; readonly message: string }
+  | {
+      readonly kind: 'run';
+      readonly verbose: boolean;
+      readonly allDiffs: boolean;
+      readonly onlyDiverged: boolean;
+      readonly jsonOutput: boolean;
+      readonly strict: boolean;
+      readonly skipLive: boolean;
+      readonly seeds: readonly number[];
+      readonly maxFloors: number;
+      readonly scenarioIds?: readonly string[];
+    };
 
-function parseIntFlag(args: readonly string[], prefix: string, fallback: number): number {
-  for (const arg of args) {
-    if (arg.startsWith(prefix)) {
-      const parsed = Number.parseInt(arg.slice(prefix.length), 10);
-      if (Number.isSafeInteger(parsed)) {
-        return parsed;
-      }
-    }
+function parseStrictSafeInt(raw: string, flagName: string): number | string {
+  if (!STRICT_INT_RE.test(raw)) {
+    return `Invalid value for ${flagName}: "${raw}". Expected a base-10 integer.`;
   }
-  return fallback;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed)) {
+    return `Out-of-range integer for ${flagName}: "${raw}".`;
+  }
+  return parsed === 0 ? 0 : parsed;
 }
 
 function printUsage(): void {
@@ -1546,34 +1543,157 @@ export function findUnknownFlags(args: readonly string[]): readonly string[] {
   );
 }
 
-function runCli(): void {
-  const args = process.argv.slice(2);
+export function parseParityCliArgs(args: readonly string[]): ParityCliParseResult {
   if (args.includes('--help') || args.includes('-h')) {
-    printUsage();
-    return;
+    return { kind: 'help' };
   }
 
   const unknownFlags = findUnknownFlags(args);
   if (unknownFlags.length > 0) {
-    console.error(`Unknown option(s): ${unknownFlags.join(', ')}\nRun with --help for usage.`);
+    return { kind: 'error', message: `Unknown option(s): ${unknownFlags.join(', ')}` };
+  }
+
+  let verbose = false;
+  let allDiffs = false;
+  let onlyDiverged = false;
+  let jsonOutput = false;
+  let strict = false;
+  let skipLive = false;
+  let seeds: readonly number[] = [10001, 10002, 10003];
+  let maxFloors = DEFAULT_MAX_FLOORS;
+  let scenarioIds: readonly string[] | undefined;
+
+  for (const arg of args) {
+    if (arg === '--verbose') {
+      verbose = true;
+      continue;
+    }
+    if (arg === '--all-diffs') {
+      allDiffs = true;
+      continue;
+    }
+    if (arg === '--only-diverged') {
+      onlyDiverged = true;
+      continue;
+    }
+    if (arg === '--json') {
+      jsonOutput = true;
+      continue;
+    }
+    if (arg === '--strict') {
+      strict = true;
+      continue;
+    }
+    if (arg === '--skip-live') {
+      skipLive = true;
+      continue;
+    }
+    if (arg.startsWith('--seeds=')) {
+      const raw = arg.slice('--seeds='.length);
+      if (raw.length === 0) {
+        return { kind: 'error', message: 'Invalid value for --seeds: expected comma-separated non-negative integers.' };
+      }
+      const parsedSeeds: number[] = [];
+      for (const part of raw.split(',')) {
+        const trimmed = part.trim();
+        if (trimmed.length === 0) {
+          return { kind: 'error', message: `Invalid value for --seeds: "${raw}" contains an empty seed.` };
+        }
+        if (trimmed.startsWith('-')) {
+          return {
+            kind: 'error',
+            message: `Invalid value for --seeds: "${trimmed}". Expected non-negative integer seed(s).`,
+          };
+        }
+        const parsed = parseStrictSafeInt(trimmed, '--seeds');
+        if (typeof parsed === 'string') {
+          return { kind: 'error', message: parsed };
+        }
+        if (parsed < 0) {
+          return {
+            kind: 'error',
+            message: `Invalid value for --seeds: ${String(parsed)}. Expected non-negative integer seed(s).`,
+          };
+        }
+        parsedSeeds.push(parsed);
+      }
+      seeds = parsedSeeds;
+      continue;
+    }
+    if (arg.startsWith('--max-floors=')) {
+      const parsed = parseStrictSafeInt(arg.slice('--max-floors='.length), '--max-floors');
+      if (typeof parsed === 'string') {
+        return { kind: 'error', message: parsed };
+      }
+      if (parsed < 1 || parsed > MAX_PARITY_FLOORS) {
+        return {
+          kind: 'error',
+          message: `Invalid value for --max-floors: ${String(parsed)}. Expected an integer in [1, ${String(MAX_PARITY_FLOORS)}].`,
+        };
+      }
+      maxFloors = parsed;
+      continue;
+    }
+    if (arg.startsWith('--scenario=')) {
+      const raw = arg.slice('--scenario='.length);
+      if (raw.length === 0) {
+        return { kind: 'error', message: 'Invalid value for --scenario: expected at least one scenario ID.' };
+      }
+      const parsedScenarios: string[] = [];
+      const unknownScenarios: string[] = [];
+      for (const part of raw.split(',')) {
+        const trimmed = part.trim();
+        if (trimmed.length === 0) {
+          return { kind: 'error', message: `Invalid value for --scenario: "${raw}" contains an empty scenario ID.` };
+        }
+        if (!KNOWN_SCENARIO_IDS.has(trimmed)) {
+          unknownScenarios.push(trimmed);
+        } else {
+          parsedScenarios.push(trimmed);
+        }
+      }
+      if (unknownScenarios.length > 0) {
+        return {
+          kind: 'error',
+          message: `Unknown scenario ID(s): ${unknownScenarios.join(', ')}. Available: ${[...KNOWN_SCENARIO_IDS].join(', ')}`,
+        };
+      }
+      scenarioIds = parsedScenarios;
+    }
+  }
+
+  return {
+    kind: 'run',
+    verbose,
+    allDiffs,
+    onlyDiverged,
+    jsonOutput,
+    strict,
+    skipLive,
+    seeds,
+    maxFloors,
+    ...(scenarioIds !== undefined ? { scenarioIds } : {}),
+  };
+}
+
+function runCli(): void {
+  const parsed = parseParityCliArgs(process.argv.slice(2));
+  if (parsed.kind === 'help') {
+    printUsage();
+    return;
+  }
+  if (parsed.kind === 'error') {
+    console.error(`${parsed.message}\nRun with --help for usage.`);
     process.exitCode = 2;
     return;
   }
 
-  const verbose = args.includes('--verbose');
-  const allDiffs = args.includes('--all-diffs');
-  const onlyDiverged = args.includes('--only-diverged');
-  const jsonOutput = args.includes('--json');
-  const strict = args.includes('--strict');
-  const skipLive = args.includes('--skip-live');
-  const seeds = parseSeedsFlag(args);
-  const maxFloors = Math.max(1, parseIntFlag(args, '--max-floors=', DEFAULT_MAX_FLOORS));
-  const scenarioIds = parseListFlag(args, '--scenario=');
+  const liveReport = parsed.skipLive
+    ? null
+    : verifyLiveBenchLockstep(parsed.seeds, parsed.maxFloors);
+  const legacyReport = runLegacyVsRealParitySuite(parsed.scenarioIds);
 
-  const liveReport = skipLive ? null : verifyLiveBenchLockstep(seeds, maxFloors);
-  const legacyReport = runLegacyVsRealParitySuite(scenarioIds);
-
-  if (jsonOutput) {
+  if (parsed.jsonOutput) {
     console.log(
       JSON.stringify(
         {
@@ -1585,20 +1705,20 @@ function runCli(): void {
         2,
       ),
     );
-  } else if (verbose) {
+  } else if (parsed.verbose) {
     console.log(formatParityReportMarkdown(liveReport, legacyReport));
   } else {
     console.log(
       formatParityCompactSummary(liveReport, legacyReport, {
-        onlyDiverged,
-        maxRowsPerScenario: allDiffs ? Number.POSITIVE_INFINITY : 8,
+        onlyDiverged: parsed.onlyDiverged,
+        maxRowsPerScenario: parsed.allDiffs ? Number.POSITIVE_INFINITY : 8,
       }),
     );
   }
 
   if (liveReport !== null && !liveReport.allMatched) {
     process.exitCode = 1;
-  } else if (strict && legacyReport.divergedScenarioCount > 0) {
+  } else if (parsed.strict && legacyReport.divergedScenarioCount > 0) {
     process.exitCode = 1;
   }
 }
