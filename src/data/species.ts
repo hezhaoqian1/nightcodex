@@ -798,7 +798,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '废城颓垣与荒井冷泥聚生之厚甲石兽，碎砖暗渗黑露，站定前阵便令敌群渐失气力。',
     playstyleTip:
-      '蚀渊前排保蚀壁：开场 14 盾，主战回合末触发「夜露暗侵」全阵补 1 蚀抵衰减；先按 [J]「墟砾压蚀」群扫补 9 盾、全阵叠 1 蚀降 6 敌意攒能，攒够 1 充能按 [K]「颓墟倾蚀」群震借蚀化盾（每层 +6 盾、留蚀不清空），全阵压 1 弱开结契口。忌吃木行拆盾穿盾。',
+      '蚀渊前排保蚀壁：开场 14 盾，主战回合末触发「夜露暗侵」全阵补 1 蚀抵衰减；先按 [J]「墟砾压蚀」群扫补 7 盾、全阵叠 1 蚀降 6 敌意攒能，攒够 1 充能按 [K]「颓墟倾蚀」群震借蚀化盾（每层 +6 盾、留蚀不清空），全阵压 1 弱开结契口。忌吃木行拆盾穿盾。',
   },
 
   // --- 刻印族 Batch 4B (+3: fire C, metal U, water R) ---
@@ -1021,9 +1021,9 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'uncommon',
     role: 'support',
     preferredRow: 'back',
-    stats: { hp: 96, atk: 15, def: 12, spd: 17 },
+    stats: { hp: 86, atk: 15, def: 10, spd: 17 },
     skillIds: ['corrode_ooze', 'corrode_fen', 'uni_ink_mist'],
-    weaknessNote: '畏土行壅泽（1.35 倍）；自身无初始护盾且攻 15 防 12 偏薄，乏独立收割技，遭土攻强切或封能断护岚时压力骤增。',
+    weaknessNote: '畏土行壅泽（1.35 倍）；自身无初始护盾，血 86、攻 15、防 10 偏薄，乏独立收割技，遭土攻强切或封能断护岚时压力骤增。',
     weaknessTags: ['earth_weak', 'low_atk', 'low_def', 'team_reliant', 'control_weak'],
     baseBondRate: 0.35,
     baseHostility: 28,

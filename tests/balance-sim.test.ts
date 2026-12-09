@@ -4,6 +4,7 @@ import {
   RELICS_BY_ID,
   SKILLS_BY_ID,
   SPECIES_BY_ID,
+  computeStatBudget,
   getElementMultiplier,
   type CodexDataset,
   type Element,
@@ -3161,12 +3162,13 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       return [prefixW, fullW];
     };
 
-    // 4. Positive archetype lift (> baseline) & monotonic rarity ladders across ALL 10 new Batch 5A relics (N=1000 OOS seeds 92001..93000)
+    // 4. Positive archetype lift (> baseline) & monotonic rarity ladders across ALL 10 new Batch 5A relics (OOS seedStart=92001)
+    // Denoise 1-win binomial edge on echoSq 92001 (N=1k 191 vs 192 -> N=4k 853 vs 784, +69 wins / +1.73pp; N=8k 1680 vs 1565, +115 wins / +1.44pp; exact seedStart & strict >= preserved)
     const echoSq: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'echo_chime'];
-    const echoBase = countWins(echoSq, undefined, 92001, 1000);
-    const amberW = countWins(echoSq, 'relic_amber_chime', 92001, 1000);
-    const echoBellW = countWins(echoSq, 'relic_echo_bell', 92001, 1000);
-    const corrChimeW = countWins(echoSq, 'relic_corridor_chime', 92001, 1000);
+    const echoBase = countWins(echoSq, undefined, 92001, 4000);
+    const amberW = countWins(echoSq, 'relic_amber_chime', 92001, 4000);
+    const echoBellW = countWins(echoSq, 'relic_echo_bell', 92001, 4000);
+    const corrChimeW = countWins(echoSq, 'relic_corridor_chime', 92001, 4000);
     expect(amberW, `Common relic_amber_chime (${String(amberW)}) must beat base (${String(echoBase)})`).toBeGreaterThan(echoBase);
     expect(echoBellW, `Uncommon relic_echo_bell (${String(echoBellW)}) >= Common relic_amber_chime (${String(amberW)})`).toBeGreaterThanOrEqual(amberW);
     expect(corrChimeW, `Rare relic_corridor_chime (${String(corrChimeW)}) >= Uncommon relic_echo_bell (${String(echoBellW)})`).toBeGreaterThanOrEqual(echoBellW);
@@ -6569,4 +6571,52 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(r, `[P0-1] Lifted ${id} Pooled N=8K (${(r * 100).toFixed(2)}%) must stay < seal uncommon mean (${(uncommonRate * 100).toFixed(2)}%)`).toBeLessThan(uncommonRate);
     }
   }, 90_000);
+
+  // =========================================================================
+  // [P0-2] Non-Locked Corrode Gentle Trim Guard (corrode_mire hp/def & corrode_scree shield)
+  // =========================================================================
+  it('[P0-2] locks corrode_mire hp=86/def=10, corrode_scree shield=7 (without touching corrode_ooze/fen or corrode_ruin stats), and zero corrode_mire [dominant_species] on N=4000', () => {
+    const mire = SPECIES_BY_ID.get('corrode_mire')!;
+    const ruin = SPECIES_BY_ID.get('corrode_ruin')!;
+    const scree = SKILLS_BY_ID.get('corrode_scree')!;
+    const ooze = SKILLS_BY_ID.get('corrode_ooze')!;
+    const fen = SKILLS_BY_ID.get('corrode_fen')!;
+
+    // 1. Exact pure-data trim on corrode_mire (budget 97 inside uncommon [88, 106], ooze/fen untouched)
+    expect(mire.stats).toEqual({ hp: 86, atk: 15, def: 10, spd: 17 });
+    expect(computeStatBudget(mire.stats)).toBe(97);
+    expect(mire.weaknessNote).toContain('血 86');
+    expect(mire.weaknessNote).toContain('防 10');
+    expect(ooze.effects.find((e) => e.kind === 'damage')?.power).toBe(8);
+    expect(ooze.effects.find((e) => e.kind === 'heal')?.power).toBe(2);
+    expect(fen.effects.find((e) => e.kind === 'shield')?.power).toBe(10);
+    expect(fen.effects.find((e) => e.kind === 'heal')?.power).toBe(5);
+
+    // 2. Exact pure-data trim on corrode_scree shield (9 -> 7), keeping damage/corrode/calm & corrode_ruin stats intact
+    expect(ruin.stats).toEqual({ hp: 104, atk: 15, def: 15, spd: 9 });
+    expect(ruin.startingShield).toBe(14);
+    expect(ruin.playstyleTip).toContain('补 7 盾');
+    expect(scree.effects.find((e) => e.kind === 'damage')?.power).toBe(6);
+    expect(scree.effects.find((e) => e.kind === 'shield')?.power).toBe(7);
+    expect(scree.effects.find((e) => e.kind === 'apply_status' && e.status?.statusId === 'corrode')?.status?.stacks).toBe(1);
+    expect(scree.effects.find((e) => e.kind === 'calm_hostility')?.hostilityDelta).toBe(-6);
+    expect(scree.description).toContain('自凝 7 点护盾');
+
+    // 3. Zero [dominant_species] flag for corrode_mire across BOTH N=4000 windows (10001 & 50001)
+    for (const seedStart of [10001, 50001] as const) {
+      const rep = runBatchSimulation(CODEX_DATASET, createSeedRange(seedStart, 4000));
+      const mireDom = rep.flags.filter(
+        (f) => f.kind === 'dominant_species' && f.targetId === 'corrode_mire',
+      );
+      expect(
+        mireDom,
+        `[P0-2] corrode_mire must have 0 [dominant_species] flags on N=4000 seed=${String(seedStart)}`,
+      ).toEqual([]);
+      const mireStat = rep.speciesStats.find((s) => s.id === 'corrode_mire')!;
+      expect(
+        mireStat.winRate,
+        `[P0-2] corrode_mire winRate (${(mireStat.winRate * 100).toFixed(1)}%) on N=4000 seed=${String(seedStart)} must stay viable (>= 20.0%)`,
+      ).toBeGreaterThanOrEqual(0.2);
+    }
+  }, 60_000);
 });

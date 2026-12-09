@@ -1669,13 +1669,13 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 6 },
-      { kind: 'shield', power: 9 },
+      { kind: 'shield', power: 7 },
       { kind: 'apply_status', status: { statusId: 'corrode', stacks: 1, target: 'enemy_all' } },
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['generator', 'aoe', 'shield', 'calm', 'bond_setup', 'corrode', 'earth'],
     description:
-      '获 1 充能：崩落墟砾横压敌全阵造成 6 点土行群伤，自凝 9 点护盾、敌全阵挂 1 层「腐蚀」（回合末 -1 层）并平息全阵 6 点敌意，顺势衔接「颓墟倾蚀」。',
+      '获 1 充能：崩落墟砾横压敌全阵造成 6 点土行群伤，自凝 7 点护盾、敌全阵挂 1 层「腐蚀」（回合末 -1 层）并平息全阵 6 点敌意，顺势衔接「颓墟倾蚀」。',
   },
   {
     id: 'corrode_collapse',
