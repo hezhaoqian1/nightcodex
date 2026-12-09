@@ -2729,9 +2729,7 @@ export function classifyExploreHoverTileKind(
     typeof corrodeTide === 'object' &&
     Array.isArray(corrodeTide.floodedMask) &&
     corrodeTide.floodedMask[idx] === true &&
-    (willCorrodeTideSurgeOnNextStep(corrodeTide, params.floorThemeTurn) ||
-      (effectiveSteps > 1 &&
-        willCorrodeTideSurgeAfterSteps(corrodeTide, effectiveSteps, params.floorThemeTurn)))
+    willCorrodeTideSurgeAfterSteps(corrodeTide, effectiveSteps, params.floorThemeTurn)
   ) {
     return 'hazard';
   }
@@ -5592,7 +5590,7 @@ export class ExploreScene extends Phaser.Scene {
    *   `exploreAutoWalkDestEncounterId` so a different roamer swapping onto the tile or appearing on an
    *   originally-empty tile halts 1 tile short). For 4F `corrode_tide`, halts 1 tile short if the
    *   arrival turn surges unless that exact surge arrival turn matches `exploreAutoWalkAllowedSurgeTurn`
-   *   captured from an imminent-warning click.
+   *   captured from a predicted arrival-turn surge click (matching R73 coral hover hazard parity).
    */
   private isExploreAutoWalkNextStepBlockedByHazard(
     dungeon: DungeonFloor,
@@ -5663,7 +5661,8 @@ export class ExploreScene extends Phaser.Scene {
           enc.pos != null &&
           enc.pos.x === nextX &&
           enc.pos.y === nextY &&
-          (!hasVisibleMask || dungeon.visible[idx] === true)
+          hasVisibleMask &&
+          dungeon.visible[idx] === true
         ) {
           if (
             !isFinalStep ||
@@ -5782,6 +5781,7 @@ export class ExploreScene extends Phaser.Scene {
       this.exploreAutoWalkStepY,
       MAX_EXPLORE_AUTOWALK_STEPS,
       activeCorrodeTide,
+      true,
     );
     if (pathLen < 2) {
       return null;
@@ -5793,7 +5793,7 @@ export class ExploreScene extends Phaser.Scene {
     const destIdx = tileY * floor.width + tileX;
     const hasVisibleMask = Array.isArray(floor.visible);
     let destEncounterId: string | null = null;
-    if (Array.isArray(floor.encounters) && (!hasVisibleMask || floor.visible[destIdx] === true)) {
+    if (Array.isArray(floor.encounters) && hasVisibleMask && floor.visible[destIdx] === true) {
       for (let i = 0; i < floor.encounters.length; i += 1) {
         const enc = floor.encounters[i];
         if (
@@ -5833,12 +5833,15 @@ export class ExploreScene extends Phaser.Scene {
     const clickCorrodeTurn = destWasFlooded
       ? resolveExploreCorrodeTideCurrentTurn(activeCorrodeTide, state.floorTheme?.turn)
       : null;
+    const arrivalCorrodeTurn =
+      clickCorrodeTurn !== null && Number.isSafeInteger(clickCorrodeTurn + pathLen)
+        ? clickCorrodeTurn + pathLen
+        : null;
     const allowedSurgeTurn =
       destWasFlooded &&
-      willCorrodeTideSurgeOnNextStep(activeCorrodeTide, state.floorTheme?.turn) &&
-      clickCorrodeTurn !== null &&
-      Number.isSafeInteger(clickCorrodeTurn + 1)
-        ? clickCorrodeTurn + 1
+      arrivalCorrodeTurn !== null &&
+      willCorrodeTideSurgeAfterSteps(activeCorrodeTide, pathLen, state.floorTheme?.turn)
+        ? arrivalCorrodeTurn
         : null;
 
     this.clearExploreHoverPreview(false);

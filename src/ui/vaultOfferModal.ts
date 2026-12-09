@@ -53,18 +53,32 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+function safeInt(value: number, min = 0, fallback = min): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.floor(value));
+}
+
 function buildPromptSignature(prompt: VaultPromptView): string {
+  const safeFloor = safeInt(prompt.floor, 1, 1);
+  const safeFloorHostility = safeInt(prompt.floorHostility, 0, 0);
+  const safePlunderHostilityAfter = safeInt(prompt.plunderHostilityAfter, 0, safeFloorHostility);
+  const safeAlertRadius = safeInt(prompt.alertRadius, 0, 0);
+  const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
+  const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
+  const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
   return [
-    prompt.vaultId,
-    String(prompt.floor),
-    String(prompt.floorHostility),
-    String(prompt.plunderHostilityAfter),
-    String(prompt.alertRadius),
-    String(prompt.nearbyAlertableCount),
+    String(prompt.vaultId ?? ''),
+    String(safeFloor),
+    String(safeFloorHostility),
+    String(safePlunderHostilityAfter),
+    String(safeAlertRadius),
+    String(safeNearbyCount),
     prompt.hasUnownedHighTierRelic ? '1' : '0',
     prompt.hasUnownedCommonRelic ? '1' : '0',
-    String(prompt.plunderFallbackTotalHeal),
-    String(prompt.skimFallbackHeal),
+    String(safePlunderHeal),
+    String(safeSkimHeal),
   ].join('\u001f');
 }
 
@@ -341,7 +355,7 @@ export function mountVaultOfferModal(
       return;
     }
     const wasOpen = openState;
-    if (prompt === null) {
+    if (prompt == null) {
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
         optionsWrap.replaceChildren();
@@ -374,13 +388,21 @@ export function mountVaultOfferModal(
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
 
-    const walkLimit = prompt.alertRadius + 4;
-    const actualHostilityDelta = Math.max(0, prompt.plunderHostilityAfter - prompt.floorHostility);
-    const safeNearbyCount = Number.isFinite(prompt.nearbyAlertableCount)
-      ? Math.max(0, Math.floor(prompt.nearbyAlertableCount))
-      : 0;
+    const safeFloor = safeInt(prompt.floor, 1, 1);
+    const safeAlertRadius = safeInt(prompt.alertRadius, 0, 0);
+    const safeFloorHostility = safeInt(prompt.floorHostility, 0, 0);
+    const safePlunderHostilityAfter = safeInt(
+      prompt.plunderHostilityAfter,
+      0,
+      safeFloorHostility,
+    );
+    const walkLimit = safeAlertRadius + 4;
+    const actualHostilityDelta = Math.max(0, safePlunderHostilityAfter - safeFloorHostility);
+    const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
+    const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
+    const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
 
-    titleEl.textContent = `第 ${prompt.floor} 层 · 藏器宝库`;
+    titleEl.textContent = `第 ${safeFloor} 层 · 藏器宝库`;
     subtitleEl.textContent =
       safeNearbyCount > 0
         ? '青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则稳取常品而无敌意之虞。'
@@ -389,15 +411,15 @@ export function mountVaultOfferModal(
           : '青铜宝匣封印犹存，近邻无游荡敌兽且本层敌意已达上限，破印夺珍可不惊动追击直取稀珍，慎启偏匣则稳取常品。';
     metaEl.textContent =
       safeNearbyCount > 0
-        ? `本层敌意 ${prompt.floorHostility} · 惊动直距 ${prompt.alertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
-        : `本层敌意 ${prompt.floorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
+        ? `本层敌意 ${safeFloorHostility} · 惊动直距 ${safeAlertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
+        : `本层敌意 ${safeFloorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
 
     clearOptionListeners();
     optionsWrap.replaceChildren();
 
     const plunderHealNote =
-      prompt.plunderFallbackTotalHeal > 0
-        ? `预计回复 +${prompt.plunderFallbackTotalHeal} 气血`
+      safePlunderHeal > 0
+        ? `预计回复 +${safePlunderHeal} 气血`
         : '当前存活成员已满血';
     const plunderUpside = prompt.hasUnownedHighTierRelic
       ? '▲ 增益：优先启封稀珍遗物（全拥则全队回血 +25% 并 +1 充能）。'
@@ -407,15 +429,15 @@ export function mountVaultOfferModal(
 
     const hostilityNote =
       actualHostilityDelta > 0
-        ? `且本层敌意 +${actualHostilityDelta}（${prompt.floorHostility} → ${prompt.plunderHostilityAfter}）`
-        : `且本层敌意维持 ${prompt.plunderHostilityAfter}（已达宝库上限）`;
+        ? `且本层敌意 +${actualHostilityDelta}（${safeFloorHostility} → ${safePlunderHostilityAfter}）`
+        : `且本层敌意维持 ${safePlunderHostilityAfter}（已达宝库上限）`;
     const calmHostilityNote =
       actualHostilityDelta > 0
-        ? `仅本层敌意 +${actualHostilityDelta}（${prompt.floorHostility} → ${prompt.plunderHostilityAfter}）`
-        : `且本层敌意维持 ${prompt.plunderHostilityAfter}（已达宝库上限）`;
+        ? `仅本层敌意 +${actualHostilityDelta}（${safeFloorHostility} → ${safePlunderHostilityAfter}）`
+        : `且本层敌意维持 ${safePlunderHostilityAfter}（已达宝库上限）`;
     const plunderDownside =
       safeNearbyCount > 0
-        ? `▼ 风险：惊动直距 ${prompt.alertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
+        ? `▼ 风险：惊动直距 ${safeAlertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
         : `▼ 权衡：近邻无游荡敌兽，开启不会引动追击，${calmHostilityNote}；启封后宝匣即空。`;
 
     const plunderBtn = buildOptionButton({
@@ -430,8 +452,8 @@ export function mountVaultOfferModal(
     });
 
     const skimHealNote =
-      prompt.skimFallbackHeal > 0
-        ? `预计回复 +${prompt.skimFallbackHeal} 气血`
+      safeSkimHeal > 0
+        ? `预计回复 +${safeSkimHeal} 气血`
         : '当前主战已满血';
     const skimUpside = prompt.hasUnownedCommonRelic
       ? '▲ 增益：优先取用常品遗物（全拥则主战回血 +15%）。全程零敌意增幅，适合低血稳健探路。'

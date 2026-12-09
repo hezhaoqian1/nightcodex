@@ -238,8 +238,8 @@ function resolveBaseCampCodexMetrics(
     }
   }
 
-  if (Array.isArray(meta.boundSpeciesIds)) {
-    for (const rawId of meta.boundSpeciesIds) {
+  if (safeMeta !== null && Array.isArray(safeMeta.boundSpeciesIds)) {
+    for (const rawId of safeMeta.boundSpeciesIds) {
       if (typeof rawId !== 'string') {
         continue;
       }
@@ -456,7 +456,11 @@ function deriveLockedCondition(
   discovered: boolean,
   rule: BaseCampUnlockRuleDef | undefined,
 ): { readonly conditionLabel: string; readonly progressLabel: string | null } {
-  if (rule !== undefined && rule.conditionLabel.trim().length > 0) {
+  if (
+    rule !== undefined &&
+    typeof rule.conditionLabel === 'string' &&
+    rule.conditionLabel.trim().length > 0
+  ) {
     let progressLabel: string | null = null;
     if (
       typeof rule.progressCurrent === 'number' &&
@@ -715,7 +719,7 @@ export function buildBaseCampView(input: BuildBaseCampViewInput): BaseCampView {
       unlockProgressLabel = derived.progressLabel;
     } else {
       unlockConditionLabel =
-        rule?.conditionLabel.trim() ||
+        (typeof rule?.conditionLabel === 'string' ? rule.conditionLabel.trim() : '') ||
         (isDefault ? '据点初随 · 默认可出战' : '已结契入谱 · 可编入阵容');
       unlockProgressLabel = null;
     }

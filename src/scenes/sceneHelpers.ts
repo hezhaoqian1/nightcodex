@@ -475,6 +475,7 @@ interface ResolvedWeaknessSkill {
   readonly castable: boolean;
   readonly gate: WeaknessSkillGate;
   readonly requiredStatusId?: string;
+  readonly missesFrontPrimaryFoe?: boolean;
 }
 
 const ACTIVE_SKILL_KEY_HINTS = ['J', 'K', 'L'] as const;
@@ -549,7 +550,9 @@ function buildSkillLookup(content?: ContentPack): ReadonlyMap<string, SkillDef> 
   }
   const map = new Map<string, SkillDef>();
   for (const skill of content.skills) {
-    map.set(skill.id, skill);
+    if (skill != null && typeof skill.id === 'string') {
+      map.set(skill.id, skill);
+    }
   }
   SKILL_LOOKUP_CACHE.set(content, map);
   return map;
@@ -904,6 +907,18 @@ function findPartyUnitView(
   return allies.find((u) => u != null && u.instanceId === unit.uid) ?? (allies[slotIndex] ?? undefined);
 }
 
+function battleHasLivingBackFoeForFrontPrimary(
+  battle: BattleState | null,
+  primaryFoe: CreatureInstance | undefined,
+): boolean {
+  if (primaryFoe?.row !== 'front' || !Array.isArray(battle?.enemies)) {
+    return false;
+  }
+  return battle.enemies.some(
+    (enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0 && enemy.row === 'back',
+  );
+}
+
 function resolveActiveWeaknessSkillsForUnit(
   unit: CreatureInstance | undefined,
   unitView: UnitView | undefined,
@@ -918,9 +933,18 @@ function resolveActiveWeaknessSkillsForUnit(
     return [];
   }
 
+  const rawUnitSkills = unitView?.skills;
+  const unitSkills = Array.isArray(rawUnitSkills) ? rawUnitSkills : null;
+  const hasLivingBackFoe = battleHasLivingBackFoeForFrontPrimary(battle, primaryFoe);
+
   const slotViewById = new Map<string, SkillSlotView>();
-  if (Array.isArray(unitView?.skills)) {
-    for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
+  if (unitSkills !== null) {
+    const maxSlots = Math.min(unitSkills.length, ACTIVE_SKILL_KEY_HINTS.length);
+    for (let i = 0; i < maxSlots; i += 1) {
+      const slot = unitSkills[i];
+      if (slot == null || typeof slot.id !== 'string') {
+        continue;
+      }
       slotViewById.set(slot.id, slot);
     }
   }
@@ -970,6 +994,11 @@ function resolveActiveWeaknessSkillsForUnit(
               content,
             })
           : { castable: slotView?.castable !== false, gate: null as WeaknessSkillGate };
+      const missesFrontPrimaryFoe =
+        hasLivingBackFoe &&
+        (def !== undefined
+          ? def.target !== 'enemy_all' && def.rowTarget === 'back'
+          : slotView?.rowTarget === 'back');
       resolved.push({
         skillId,
         skillName,
@@ -979,14 +1008,20 @@ function resolveActiveWeaknessSkillsForUnit(
         ...(gateInfo.requiredStatusId !== undefined
           ? { requiredStatusId: gateInfo.requiredStatusId }
           : {}),
+        ...(missesFrontPrimaryFoe ? { missesFrontPrimaryFoe: true } : {}),
       });
     }
     return resolved;
   }
 
   // Fallback when ContentPack is omitted: inspect projected SkillSlotView metadata (max 3 slots).
-  if (Array.isArray(unitView?.skills) && unitView.skills.length > 0) {
-    for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
+  if (unitSkills !== null && unitSkills.length > 0) {
+    const maxSlots = Math.min(unitSkills.length, ACTIVE_SKILL_KEY_HINTS.length);
+    for (let i = 0; i < maxSlots; i += 1) {
+      const slot = unitSkills[i];
+      if (slot == null || typeof slot.id !== 'string') {
+        continue;
+      }
       if (NON_WEAKNESS_DESC_SKILL_IDS.has(slot.id)) {
         continue;
       }
@@ -1011,12 +1046,20 @@ function resolveActiveWeaknessSkillsForUnit(
       const gate: WeaknessSkillGate = castable
         ? null
         : inferGateFromBlockedReason(slot.blockedReason);
+      const missesFrontPrimaryFoe = hasLivingBackFoe && slot.rowTarget === 'back';
+      const skillName =
+        typeof slot.name === 'string' && slot.name.trim().length > 0 ? slot.name : slot.id;
+      const keyHint =
+        typeof slot.keyHint === 'string' && slot.keyHint.length > 0
+          ? slot.keyHint
+          : (ACTIVE_SKILL_KEY_HINTS[i] ?? 'J');
       resolved.push({
         skillId: slot.id,
-        skillName: slot.name,
-        keyHint: slot.keyHint,
+        skillName,
+        keyHint,
         castable,
         gate,
+        ...(missesFrontPrimaryFoe ? { missesFrontPrimaryFoe: true } : {}),
       });
     }
     return resolved;
@@ -1062,17 +1105,19 @@ export function unitHasWeaknessSkill(
   return false;
 }
 
-/**
- * WuXing-counter-aware helper checking whether the active ally lacks an immediately usable
- * weakness-applying skill and, if so, selecting a living bench ally whose weakness skill
- * will be ready to cast on switch-in (mirroring sim turn-advance semantics).
- * When multiple bench allies qualify, prefers one NOT countered by any living enemy;
- * otherwise returns the first countered candidate with `counteredByEnemyElement` populated.
- */
-export function findWeaknessBenchAllyWithRisk(
+interface FindWeaknessBenchAllyOptions {
+  readonly skipActiveScan?: boolean;
+  readonly skipLethalSwitch?: boolean;
+  readonly skipBackRowForFrontFoe?: boolean;
+  readonly primaryFoe?: CreatureInstance | undefined;
+  readonly skillById?: ReadonlyMap<string, SkillDef> | null;
+}
+
+function findWeaknessBenchAllyInternal(
   state: RunState,
   snapshot: UiViewModel,
   content?: ContentPack,
+  options?: FindWeaknessBenchAllyOptions,
 ): WeaknessBenchAllyRiskHint | null {
   const members = state.party?.members;
   if (!Array.isArray(members) || members.length === 0) {
@@ -1083,13 +1128,16 @@ export function findWeaknessBenchAllyWithRisk(
   const activeMember = members[activeIndex];
   const activeAlive =
     activeMember != null && Number.isFinite(activeMember.hp) && activeMember.hp > 0;
-  const primaryFoe = resolvePrimaryLivingFoe(
-    state.battle,
-    snapshot.battle?.binding?.targetInstanceId,
-  );
-  const skillById = buildSkillLookup(content);
+  const primaryFoe =
+    options && 'primaryFoe' in options
+      ? options.primaryFoe
+      : resolvePrimaryLivingFoe(state.battle, snapshot?.battle?.binding?.targetInstanceId);
+  const skillById =
+    options && 'skillById' in options ? (options.skillById ?? null) : buildSkillLookup(content);
+  const skipLethalSwitch = options?.skipLethalSwitch !== false;
+  const skipBackRowForFrontFoe = options?.skipBackRowForFrontFoe === true;
 
-  if (activeAlive) {
+  if (activeAlive && options?.skipActiveScan !== true) {
     const activeView = findPartyUnitView(snapshot, activeMember, activeIndex);
     const activeWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
       activeMember,
@@ -1101,7 +1149,11 @@ export function findWeaknessBenchAllyWithRisk(
       state.relics,
       content,
     );
-    if (activeWeaknessSkills.some((sk) => sk.castable)) {
+    if (
+      activeWeaknessSkills.some(
+        (sk) => sk.castable && (!skipBackRowForFrontFoe || sk.missesFrontPrimaryFoe !== true),
+      )
+    ) {
       return null;
     }
   }
@@ -1119,6 +1171,9 @@ export function findWeaknessBenchAllyWithRisk(
       continue;
     }
     const memberView = findPartyUnitView(snapshot, member, idx);
+    if (skipLethalSwitch && switchAdvancesTurn && memberView?.switchForecast?.lethalRisk === true) {
+      continue;
+    }
     const benchWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
       member,
       memberView,
@@ -1129,7 +1184,9 @@ export function findWeaknessBenchAllyWithRisk(
       state.relics,
       content,
     );
-    const readySkill = benchWeaknessSkills.find((sk) => sk.castable);
+    const readySkill = benchWeaknessSkills.find(
+      (sk) => sk.castable && (!skipBackRowForFrontFoe || sk.missesFrontPrimaryFoe !== true),
+    );
     if (readySkill === undefined) {
       continue;
     }
@@ -1159,6 +1216,25 @@ export function findWeaknessBenchAllyWithRisk(
 }
 
 /**
+ * WuXing-counter-aware helper checking whether the active ally lacks an immediately usable
+ * weakness-applying skill and, if so, selecting a living bench ally whose weakness skill
+ * will be ready to cast on switch-in (mirroring sim turn-advance semantics).
+ * When multiple bench allies qualify, prefers one NOT countered by any living enemy;
+ * otherwise returns the first countered candidate with `counteredByEnemyElement` populated.
+ */
+export function findWeaknessBenchAllyWithRisk(
+  state: RunState,
+  snapshot: UiViewModel,
+  content?: ContentPack,
+): WeaknessBenchAllyRiskHint | null {
+  // Preserve low-HP skill-gate inspection semantics for direct callers (e.g. R10-P2-5 hp_pct relic tests);
+  // onboarding coach calls `findWeaknessBenchAllyInternal` with `skipLethalSwitch: true` for living swaps.
+  return findWeaknessBenchAllyInternal(state, snapshot, content, {
+    skipLethalSwitch: false,
+  });
+}
+
+/**
  * Pure helper that checks whether the active ally currently lacks an immediately usable
  * weakness-applying skill and, if so, finds the best living bench ally (preferring one not
  * countered by any living enemy) whose weakness skill will be ready to cast on switch-in.
@@ -1185,6 +1261,7 @@ interface ResolvedStripShieldSkill {
   readonly keyHint: string;
   readonly castable: boolean;
   readonly isAoe: boolean;
+  readonly missesFrontPrimaryFoe?: boolean;
 }
 
 interface StripShieldBenchAllyRiskHint {
@@ -1226,9 +1303,18 @@ function resolveActiveStripShieldSkillsForUnit(
     return [];
   }
 
+  const rawUnitSkills = unitView?.skills;
+  const unitSkills = Array.isArray(rawUnitSkills) ? rawUnitSkills : null;
+  const hasLivingBackFoe = battleHasLivingBackFoeForFrontPrimary(battle, targetFoe);
+
   const slotViewById = new Map<string, SkillSlotView>();
-  if (Array.isArray(unitView?.skills)) {
-    for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
+  if (unitSkills !== null) {
+    const maxSlots = Math.min(unitSkills.length, ACTIVE_SKILL_KEY_HINTS.length);
+    for (let i = 0; i < maxSlots; i += 1) {
+      const slot = unitSkills[i];
+      if (slot == null || typeof slot.id !== 'string') {
+        continue;
+      }
       slotViewById.set(slot.id, slot);
     }
   }
@@ -1264,20 +1350,31 @@ function resolveActiveStripShieldSkillsForUnit(
               requireWeaknessDetonate: false,
             })
           : { castable: slotView?.castable !== false, gate: null as WeaknessSkillGate };
+      const isAoe = def?.target === 'enemy_all';
+      const missesFrontPrimaryFoe =
+        hasLivingBackFoe &&
+        !isAoe &&
+        (def !== undefined ? def.rowTarget === 'back' : slotView?.rowTarget === 'back');
       resolved.push({
         skillId,
         skillName,
         keyHint,
         castable: gateInfo.castable,
-        isAoe: def?.target === 'enemy_all',
+        isAoe,
+        ...(missesFrontPrimaryFoe ? { missesFrontPrimaryFoe: true } : {}),
       });
     }
     return resolved;
   }
 
   // Fallback when ContentPack is omitted: inspect projected SkillSlotView metadata (max 3 slots).
-  if (Array.isArray(unitView?.skills) && unitView.skills.length > 0) {
-    for (const slot of unitView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)) {
+  if (unitSkills !== null && unitSkills.length > 0) {
+    const maxSlots = Math.min(unitSkills.length, ACTIVE_SKILL_KEY_HINTS.length);
+    for (let i = 0; i < maxSlots; i += 1) {
+      const slot = unitSkills[i];
+      if (slot == null || typeof slot.id !== 'string') {
+        continue;
+      }
       if (NON_STRIP_SHIELD_DESC_SKILL_IDS.has(slot.id)) {
         continue;
       }
@@ -1302,12 +1399,21 @@ function resolveActiveStripShieldSkillsForUnit(
           slot.blockedReason.startsWith('冷却'));
       const castable =
         turnAdvance && blockedByCdOnly ? cdRem <= 1 : slot.castable !== false;
+      const isAoe = desc.includes('全阵') || desc.includes('全体') || desc.includes('各敌');
+      const missesFrontPrimaryFoe = hasLivingBackFoe && !isAoe && slot.rowTarget === 'back';
+      const skillName =
+        typeof slot.name === 'string' && slot.name.trim().length > 0 ? slot.name : slot.id;
+      const keyHint =
+        typeof slot.keyHint === 'string' && slot.keyHint.length > 0
+          ? slot.keyHint
+          : (ACTIVE_SKILL_KEY_HINTS[i] ?? 'J');
       resolved.push({
         skillId: slot.id,
-        skillName: slot.name,
-        keyHint: slot.keyHint,
+        skillName,
+        keyHint,
         castable,
-        isAoe: desc.includes('全阵') || desc.includes('全体') || desc.includes('各敌'),
+        isAoe,
+        ...(missesFrontPrimaryFoe ? { missesFrontPrimaryFoe: true } : {}),
       });
     }
   }
@@ -2515,12 +2621,453 @@ export function resolveBossBattleTacticalHint(
   return null;
 }
 
+function readNonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+}
+
+const MAX_RARE_BOND_CONDITION_LABEL_LEN = 28;
+
+function stripWrappingParens(text: string): string {
+  if (text.length < 2) {
+    return text;
+  }
+  const open = text[0];
+  const close = text[text.length - 1];
+  if (!((open === '(' && close === ')') || (open === '（' && close === '）'))) {
+    return text;
+  }
+  let depth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === open) {
+      depth += 1;
+    } else if (ch === close) {
+      depth -= 1;
+      if (depth === 0 && i < text.length - 1) {
+        return text;
+      }
+    }
+  }
+  return depth === 0 ? text.slice(1, -1).trim() : text;
+}
+
+function sanitizeRareBondConditionLabel(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  let cleaned = raw
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  for (let i = 0; i < 3 && cleaned.length > 0; i += 1) {
+    const next = stripWrappingParens(cleaned)
+      .replace(/^稀有结契条件\s*[:：]?\s*/, '')
+      .trim();
+    const unwrapped = stripWrappingParens(next);
+    if (unwrapped === cleaned) {
+      break;
+    }
+    cleaned = unwrapped;
+  }
+  if (
+    cleaned.length === 0 ||
+    cleaned.length > MAX_RARE_BOND_CONDITION_LABEL_LEN ||
+    /^(?:undefined|null|nan)$/i.test(cleaned) ||
+    /\b(?:undefined|NaN|null)\b/i.test(cleaned)
+  ) {
+    return '';
+  }
+  return cleaned;
+}
+
+function isTileExploredIfTracked(
+  dungeon: RunState['dungeon'],
+  x: number,
+  y: number,
+  width: number,
+): boolean {
+  if (Array.isArray(dungeon.explored) && width > 0) {
+    const idx = y * width + x;
+    if (idx >= 0 && idx < dungeon.explored.length) {
+      return dungeon.explored[idx] === true;
+    }
+  }
+  return true;
+}
+
+function isStairsDiscoveredAndUnlocked(
+  state: RunState,
+  snapshot: UiViewModel | null | undefined,
+): boolean {
+  const dungeon = state.dungeon;
+  if (
+    dungeon == null ||
+    dungeon.stairsUnlocked !== true ||
+    snapshot?.dungeon?.stairsUnlocked === false ||
+    snapshot?.dungeon?.floorTelemetry?.stairsStatus !== 'unlocked'
+  ) {
+    return false;
+  }
+  const width =
+    typeof dungeon.width === 'number' && Number.isInteger(dungeon.width) && dungeon.width > 0
+      ? dungeon.width
+      : 0;
+  const height =
+    typeof dungeon.height === 'number' && Number.isInteger(dungeon.height) && dungeon.height > 0
+      ? dungeon.height
+      : 0;
+  const stairsPos = dungeon.stairsPos;
+  if (stairsPos != null) {
+    const sx = stairsPos.x;
+    const sy = stairsPos.y;
+    if (
+      typeof sx !== 'number' ||
+      typeof sy !== 'number' ||
+      !Number.isInteger(sx) ||
+      !Number.isInteger(sy) ||
+      sx < 0 ||
+      sy < 0 ||
+      (width > 0 && sx >= width) ||
+      (height > 0 && sy >= height)
+    ) {
+      return false;
+    }
+    if (!isTileExploredIfTracked(dungeon, sx, sy, width)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isStandingOnUnlockedStairs(
+  state: RunState,
+  snapshot: UiViewModel | null | undefined,
+): boolean {
+  const dungeon = state.dungeon;
+  if (dungeon == null) {
+    return false;
+  }
+  const stairsStatus = snapshot?.dungeon?.floorTelemetry?.stairsStatus;
+  if (
+    dungeon.stairsUnlocked !== true ||
+    snapshot?.dungeon?.stairsUnlocked === false ||
+    stairsStatus === 'locked_boss' ||
+    stairsStatus === 'undiscovered'
+  ) {
+    return false;
+  }
+  const px = dungeon.playerPos?.x;
+  const py = dungeon.playerPos?.y;
+  if (
+    typeof px !== 'number' ||
+    typeof py !== 'number' ||
+    !Number.isInteger(px) ||
+    !Number.isInteger(py) ||
+    px < 0 ||
+    py < 0
+  ) {
+    return false;
+  }
+  const width =
+    typeof dungeon.width === 'number' && Number.isInteger(dungeon.width) && dungeon.width > 0
+      ? dungeon.width
+      : 0;
+  const height =
+    typeof dungeon.height === 'number' && Number.isInteger(dungeon.height) && dungeon.height > 0
+      ? dungeon.height
+      : 0;
+  if ((width > 0 && px >= width) || (height > 0 && py >= height)) {
+    return false;
+  }
+  if (!isTileExploredIfTracked(dungeon, px, py, width)) {
+    return false;
+  }
+  const stairsPos = dungeon.stairsPos;
+  if (
+    stairsPos != null &&
+    typeof stairsPos.x === 'number' &&
+    typeof stairsPos.y === 'number' &&
+    Number.isInteger(stairsPos.x) &&
+    Number.isInteger(stairsPos.y)
+  ) {
+    return stairsPos.x === px && stairsPos.y === py;
+  }
+  if (Array.isArray(dungeon.tiles) && width > 0) {
+    const idx = py * width + px;
+    if (idx >= 0 && idx < dungeon.tiles.length) {
+      return dungeon.tiles[idx] === 'stairs_down';
+    }
+  }
+  return false;
+}
+
+function isNearUnlockedStairs(
+  state: RunState,
+  snapshot: UiViewModel | null | undefined,
+  maxManhattanDist = 2,
+): boolean {
+  const dungeon = state.dungeon;
+  if (dungeon == null) {
+    return false;
+  }
+  if (
+    dungeon.stairsUnlocked !== true ||
+    snapshot?.dungeon?.stairsUnlocked === false ||
+    snapshot?.dungeon?.floorTelemetry?.stairsStatus !== 'unlocked'
+  ) {
+    return false;
+  }
+  const px = dungeon.playerPos?.x;
+  const py = dungeon.playerPos?.y;
+  const sx = dungeon.stairsPos?.x;
+  const sy = dungeon.stairsPos?.y;
+  if (
+    typeof px !== 'number' ||
+    typeof py !== 'number' ||
+    typeof sx !== 'number' ||
+    typeof sy !== 'number' ||
+    !Number.isInteger(px) ||
+    !Number.isInteger(py) ||
+    !Number.isInteger(sx) ||
+    !Number.isInteger(sy) ||
+    px < 0 ||
+    py < 0 ||
+    sx < 0 ||
+    sy < 0
+  ) {
+    return false;
+  }
+  const width =
+    typeof dungeon.width === 'number' && Number.isInteger(dungeon.width) && dungeon.width > 0
+      ? dungeon.width
+      : 0;
+  const height =
+    typeof dungeon.height === 'number' && Number.isInteger(dungeon.height) && dungeon.height > 0
+      ? dungeon.height
+      : 0;
+  if ((width > 0 && (px >= width || sx >= width)) || (height > 0 && (py >= height || sy >= height))) {
+    return false;
+  }
+  if (!isTileExploredIfTracked(dungeon, sx, sy, width)) {
+    return false;
+  }
+  const dist = Math.abs(px - sx) + Math.abs(py - sy);
+  return dist > 0 && dist <= maxManhattanDist;
+}
+
+function resolveRemainingRoamers(
+  state: RunState,
+  snapshot: UiViewModel | null | undefined,
+): number {
+  const telemetryRoamers = snapshot?.dungeon?.floorTelemetry?.remainingRoamers;
+  if (typeof telemetryRoamers === 'number' && Number.isFinite(telemetryRoamers)) {
+    return telemetryRoamers > 0 ? Math.floor(telemetryRoamers) : 0;
+  }
+  const encounters = state.dungeon?.encounters;
+  if (!Array.isArray(encounters)) {
+    return 0;
+  }
+  let count = 0;
+  for (let i = 0; i < encounters.length; i += 1) {
+    const enc = encounters[i];
+    if (enc != null && typeof enc === 'object' && !Array.isArray(enc) && enc.resolved !== true) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function buildFloor1LandmarkHintText(
+  unclaimedRelics: number,
+  unclaimedSanctuaries: number,
+  unopenedVaults: number,
+  unspentAltars: number,
+): string | null {
+  if (unclaimedRelics > 0 && unclaimedSanctuaries > 0) {
+    return '发现遗物神龛与篝火憩息：靠近拾取遗物并整备回血，再探更稳！';
+  }
+  if (unclaimedRelics > 0) {
+    return '发现发光遗物神龛：靠近拾取遗物强化队伍（留意右侧遗物代价），再探更稳！';
+  }
+  if (unclaimedSanctuaries > 0) {
+    return '发现篝火憩息处：靠近可回血复苏或安抚敌意，整备后再继续探路！';
+  }
+  if (unopenedVaults > 0) {
+    return '发现暗库宝匣：靠近可权衡取宝与惊扰敌意，整备后再继续探路！';
+  }
+  if (unspentAltars > 0) {
+    return '发现夜祭古坛：靠近可权衡以气血换取赐福，整备后再继续探路！';
+  }
+  return null;
+}
+
+function resolveFloor1ExploreOnboardingHint(
+  state: RunState,
+  snapshot: UiViewModel | null | undefined,
+  stepsTaken: number,
+  battlesWon: number,
+  hasPactExperience: boolean,
+): OnboardingHintView | null {
+  const floorTelemetry = snapshot?.dungeon?.floorTelemetry;
+  const standingOnStairs = isStandingOnUnlockedStairs(state, snapshot);
+  const stairsDiscoveredUnlocked = isStairsDiscoveredAndUnlocked(state, snapshot);
+  const isFinalFloor =
+    typeof state.maxFloors === 'number' &&
+    Number.isFinite(state.maxFloors) &&
+    state.maxFloors <= 1;
+  const stairsStepTag = isFinalFloor ? '通关出口 · 4/4' : '石阶下探 · 4/4';
+  const unclaimedRelics = readNonNegativeInt(floorTelemetry?.discoveredUnclaimedRelics);
+  const unclaimedSanctuaries = readNonNegativeInt(floorTelemetry?.discoveredUnclaimedSanctuaries);
+  const unopenedVaults = readNonNegativeInt(floorTelemetry?.discoveredUnopenedVaults);
+  const unspentAltars = readNonNegativeInt(floorTelemetry?.altarUnspent);
+  const landmarkHintText = buildFloor1LandmarkHintText(
+    unclaimedRelics,
+    unclaimedSanctuaries,
+    unopenedVaults,
+    unspentAltars,
+  );
+  const remainingRoamers = resolveRemainingRoamers(state, snapshot);
+
+  if (hasPactExperience) {
+    if (standingOnStairs) {
+      return {
+        mode: 'explore',
+        stepTag: stairsStepTag,
+        text: isFinalFloor
+          ? '已立于通关出口：按 [E] 完成本夜探索凯旋归营！'
+          : '已立于石阶：按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏）！',
+        highlightAction: null,
+      };
+    }
+    const hasAnyRelic =
+      Array.isArray(state.relics) && state.relics.some((relic) => relic != null);
+    if (stairsDiscoveredUnlocked && !hasAnyRelic && unclaimedRelics > 0) {
+      return {
+        mode: 'explore',
+        stepTag: '夜墟机缘 · 3/4',
+        text: isFinalFloor
+          ? '凯旋前可先往发光遗物神龛拾取首件遗物，再踏通关出口按 [E] 完成本夜探索！'
+          : '下探前可先往发光遗物神龛拾取首件遗物，再踏石阶按 [E] 下探二层！',
+        highlightAction: null,
+      };
+    }
+    return null;
+  }
+
+  if (battlesWon === 0) {
+    if (stepsTaken <= 6) {
+      return {
+        mode: 'explore',
+        stepTag: '初入夜墟 · 1/2',
+        text: isFinalFloor
+          ? '按 WASD / 方向键提灯探路，靠近游荡异兽开战；踩上通关出口按 [E] 归营，右上 [C] 查兽谱'
+          : '按 WASD / 方向键提灯探路，靠近游荡异兽开战；踩上石阶按 [E] 下探，右上 [C] 查兽谱',
+        highlightAction: null,
+      };
+    }
+    if (standingOnStairs) {
+      return {
+        mode: 'explore',
+        stepTag: stairsStepTag,
+        text: isFinalFloor
+          ? '已立于通关出口：按 [E] 完成本夜探索，也可先绕行结契入谱！'
+          : '已立于石阶：按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏），也可先绕行结契！',
+        highlightAction: null,
+      };
+    }
+    if (stairsDiscoveredUnlocked && isNearUnlockedStairs(state, snapshot, 2)) {
+      return {
+        mode: 'explore',
+        stepTag: stairsStepTag,
+        text: isFinalFloor
+          ? '通关出口已启：踏上石阶按 [E] 完成本夜探索！'
+          : '石阶已启：踏上石阶按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏）！',
+        highlightAction: null,
+      };
+    }
+    if (landmarkHintText !== null) {
+      return {
+        mode: 'explore',
+        stepTag: '夜墟机缘 · 3/4',
+        text: landmarkHintText,
+        highlightAction: null,
+      };
+    }
+    if (stairsDiscoveredUnlocked && remainingRoamers === 0) {
+      return {
+        mode: 'explore',
+        stepTag: stairsStepTag,
+        text: isFinalFloor
+          ? '通关出口已启：踏上石阶按 [E] 完成本夜探索！'
+          : '石阶已启：踏上石阶按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏）！',
+        highlightAction: null,
+      };
+    }
+    return {
+      mode: 'explore',
+      stepTag: '夜墟探路 · 1/4',
+      text: '按 WASD / 方向键或点击格子提灯沿廊前行，靠近游荡夜兽开战以尝试结契入谱！',
+      highlightAction: null,
+    };
+  }
+
+  // Floor 1 post-victory without any pact attempt yet
+  if (standingOnStairs) {
+    return {
+      mode: 'explore',
+      stepTag: stairsStepTag,
+      text: isFinalFloor
+        ? '已立于通关出口：按 [E] 完成本夜探索！'
+        : '已立于石阶：按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏）！',
+      highlightAction: null,
+    };
+  }
+  if (remainingRoamers > 0) {
+    return {
+      mode: 'explore',
+      stepTag: '结契未试 · 3/4',
+      text: isFinalFloor
+        ? '已克首敌！可再寻游荡夜兽叠虚弱按 [P] 结契（永久留存兽谱共鸣），再往通关出口完成本夜探索！'
+        : '已克首敌！可再寻游荡夜兽叠虚弱按 [P] 结契（永久留存兽谱共鸣），再下探二层更稳！',
+      highlightAction: null,
+    };
+  }
+  if (landmarkHintText !== null) {
+    return {
+      mode: 'explore',
+      stepTag: '夜墟机缘 · 3/4',
+      text: landmarkHintText,
+      highlightAction: null,
+    };
+  }
+  if (stairsDiscoveredUnlocked) {
+    return {
+      mode: 'explore',
+      stepTag: stairsStepTag,
+      text: isFinalFloor
+        ? '通关出口已启：踏上石阶按 [E] 完成本夜探索！'
+        : '石阶已启：踏上石阶按 [E] 下探二层（全员升级、存活回血 20%、倒下队友 25% 复苏）！',
+      highlightAction: null,
+    };
+  }
+  return {
+    mode: 'explore',
+    stepTag: isFinalFloor ? '出口寻路 · 4/4' : '石阶寻路 · 4/4',
+    text: isFinalFloor
+      ? '游荡夜兽已清：继续提灯探明余下房间，寻得通关出口按 [E] 完成本夜探索！'
+      : '游荡夜兽已清：继续提灯探明余下房间，寻得石阶按 [E] 下探二层（全员升级并回血复苏）！',
+    highlightAction: null,
+  };
+}
+
 /**
- * Determines whether a brand-new player should see a minimal first-minute explore
- * or first-battle guidance hint, or a Guardian Boss tactical shield/corrode hint.
- * First-minute onboarding retires permanently once the player has attempted
- * a pact, won a battle, expanded their codex, or played any prior run; Boss
- * tactical hints remain active on Guardian Boss encounters unless dismissed.
+ * Determines whether a brand-new Run 1 player should see progressive Floor 1 explore
+ * and battle/pact guidance, or a Guardian Boss tactical shield/corrode hint.
+ * Non-boss onboarding retires on prior runs (`metaRunsAttempted > 0`) and on Floor 2+
+ * once the player has won a battle or tried pacting; Guardian Boss tactical hints
+ * remain active on Boss encounters unless dismissed.
  */
 export function resolveExploreOnboardingHint(
   state: RunState,
@@ -2529,7 +3076,7 @@ export function resolveExploreOnboardingHint(
   dismissed: boolean,
   content?: ContentPack,
 ): OnboardingHintView | null {
-  if (dismissed) {
+  if (dismissed || state == null) {
     return null;
   }
   if (state.phase === 'battle' && state.battle?.isBoss === true) {
@@ -2538,51 +3085,48 @@ export function resolveExploreOnboardingHint(
       return bossHint;
     }
   }
-  const members = Array.isArray(state.party?.members) ? state.party.members : [];
-  const pactedSpeciesCount =
-    typeof state.codex?.pactedSpeciesCount === 'number' &&
-    Number.isFinite(state.codex.pactedSpeciesCount)
-      ? state.codex.pactedSpeciesCount
+  const safeMetaRuns =
+    typeof metaRunsAttempted === 'number' && Number.isFinite(metaRunsAttempted)
+      ? metaRunsAttempted
       : 0;
-  const battlesWon =
-    typeof state.stats?.battlesWon === 'number' && Number.isFinite(state.stats.battlesWon)
-      ? state.stats.battlesWon
-      : 0;
-  const pactsSucceeded =
-    typeof state.stats?.pactsSucceeded === 'number' && Number.isFinite(state.stats.pactsSucceeded)
-      ? state.stats.pactsSucceeded
-      : 0;
-  const pactsAttempted =
-    typeof state.stats?.pactsAttempted === 'number' && Number.isFinite(state.stats.pactsAttempted)
-      ? state.stats.pactsAttempted
-      : 0;
-  const stepsTaken =
-    typeof state.stats?.stepsTaken === 'number' && Number.isFinite(state.stats.stepsTaken)
-      ? state.stats.stepsTaken
-      : 0;
-  if (
-    pactedSpeciesCount > members.length ||
-    battlesWon > 0 ||
-    pactsSucceeded > 0 ||
-    pactsAttempted > 0 ||
-    metaRunsAttempted > 0
-  ) {
+  if (safeMetaRuns > 0) {
     return null;
   }
 
-  if (state.phase === 'explore' && state.floor === 1 && stepsTaken <= 6) {
-    return {
-      mode: 'explore',
-      stepTag: '初入夜墟 · 1/2',
-      text: '按 WASD / 方向键提灯探路，靠近游荡异兽开战；踩上石阶按 [E] 下探，右上 [C] 查兽谱',
-      highlightAction: null,
-    };
+  const members = Array.isArray(state.party?.members) ? state.party.members : [];
+  const pactedSpeciesCount = readNonNegativeInt(state.codex?.pactedSpeciesCount);
+  const battlesWon = readNonNegativeInt(state.stats?.battlesWon);
+  const pactsSucceeded = readNonNegativeInt(state.stats?.pactsSucceeded);
+  const pactsAttempted = readNonNegativeInt(state.stats?.pactsAttempted);
+  const stepsTaken = readNonNegativeInt(state.stats?.stepsTaken);
+  const floor = typeof state.floor === 'number' && Number.isFinite(state.floor) ? state.floor : 0;
+  const hasPactExperience =
+    pactsAttempted > 0 || pactsSucceeded > 0 || pactedSpeciesCount > members.length;
+
+  if (state.phase === 'explore' && floor === 1) {
+    const hasLivingPartyMember = members.some(
+      (m) => m != null && Number.isFinite(m.hp) && m.hp > 0,
+    );
+    if (!hasLivingPartyMember) {
+      return null;
+    }
+    return resolveFloor1ExploreOnboardingHint(
+      state,
+      snapshot,
+      stepsTaken,
+      battlesWon,
+      hasPactExperience,
+    );
   }
 
-  if (state.phase === 'battle' && state.battle !== null) {
+  if (state.phase === 'battle' && state.battle != null) {
+    if (hasPactExperience || (battlesWon > 0 && floor !== 1)) {
+      return null;
+    }
+
     const primaryFoe = resolvePrimaryLivingFoe(
       state.battle,
-      snapshot.battle?.binding?.targetInstanceId,
+      snapshot?.battle?.binding?.targetInstanceId,
     );
     if (primaryFoe === undefined) {
       return null;
@@ -2598,19 +3142,44 @@ export function resolveExploreOnboardingHint(
     }
     const activeFainted = !Number.isFinite(activeMember.hp) || activeMember.hp <= 0;
 
-    const bindingView = snapshot.battle?.binding ?? null;
+    const bindingView = snapshot?.battle?.binding ?? null;
+    const bindingAttemptsRemaining =
+      typeof bindingView?.attemptsRemaining === 'number' &&
+      Number.isFinite(bindingView.attemptsRemaining)
+        ? Math.floor(bindingView.attemptsRemaining)
+        : null;
+    const maxPactAttempts =
+      typeof state.battle.maxPactAttempts === 'number' &&
+      Number.isFinite(state.battle.maxPactAttempts)
+        ? Math.floor(state.battle.maxPactAttempts)
+        : null;
+    const usedPactAttempts = readNonNegativeInt(state.battle.pactAttempts);
+    if (
+      (bindingAttemptsRemaining !== null && bindingAttemptsRemaining <= 0) ||
+      (maxPactAttempts !== null && (maxPactAttempts <= 0 || usedPactAttempts >= maxPactAttempts))
+    ) {
+      return null;
+    }
+
     const conditionMet =
       bindingView !== null
         ? bindingView.conditionMet
         : state.battle.pactFactors?.conditionMet !== false;
     const rawChanceBp = state.battle.pactFactors?.chanceBp ?? 0;
+    const rawBindingChance = bindingView?.chancePct;
     const chancePct =
-      bindingView !== null
-        ? bindingView.chancePct
+      typeof rawBindingChance === 'number' && Number.isFinite(rawBindingChance)
+        ? Math.max(0, Math.min(100, Math.round(rawBindingChance)))
         : Number.isFinite(rawChanceBp)
-          ? Math.round(rawChanceBp / 100)
+          ? Math.max(0, Math.min(100, Math.round(rawChanceBp / 100)))
           : 0;
+    const foeWeakness =
+      typeof primaryFoe.weakness === 'number' && Number.isFinite(primaryFoe.weakness)
+        ? Math.max(0, Math.floor(primaryFoe.weakness))
+        : 0;
     const isUntouched = primaryFoe.hp === primaryFoe.maxHp;
+    const battleAttackTag = battlesWon === 0 ? '首战指引 · 2/2' : '结契补课';
+    const battlePactTag = battlesWon === 0 ? '结契时机 · 2/2' : '结契指引';
 
     // When active ally has fainted, combat.ts rejects skills & [P] (`no_active_creature`) until switched.
     if (activeFainted) {
@@ -2635,9 +3204,14 @@ export function resolveExploreOnboardingHint(
         return null;
       }
       const needsWeaknessSetup =
-        conditionMet === false || (primaryFoe.weakness === 0 && (isUntouched || chancePct < 40));
+        conditionMet === false || (foeWeakness === 0 && (isUntouched || chancePct < 40));
       if (needsWeaknessSetup) {
-        const bench = findWeaknessBenchAllyWithRisk(state, snapshot, content);
+        const bench = findWeaknessBenchAllyInternal(state, snapshot, content, {
+          skipActiveScan: true,
+          skipLethalSwitch: false,
+          skipBackRowForFrontFoe: true,
+          primaryFoe,
+        });
         if (bench !== null) {
           const counterWarn =
             bench.counteredByEnemyElement !== null
@@ -2645,41 +3219,71 @@ export function resolveExploreOnboardingHint(
               : '';
           return {
             mode: 'battle_attack',
-            stepTag: '首战指引 · 2/2',
+            stepTag: battleAttackTag,
             text: `当前主战已倒下：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`,
             highlightAction: null,
           };
         }
         return {
           mode: 'battle_attack',
-          stepTag: '首战指引 · 2/2',
+          stepTag: battleAttackTag,
           text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战，再借挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率）后按 [P] 结契！`,
           highlightAction: null,
         };
       }
       return {
         mode: 'battle_attack',
-        stepTag: '首战指引 · 2/2',
+        stepTag: battleAttackTag,
         text: `当前主战已倒下：先按 [${livingBenchIdx + 1}] 切出存活夜兽接战，再按 [P] 尝试结契入谱！`,
         highlightAction: null,
       };
     }
 
     if (conditionMet === false) {
+      const sanitizedCondLabel = sanitizeRareBondConditionLabel(bindingView?.bondConditionLabel);
+      const foeShield =
+        typeof primaryFoe.shield === 'number' && Number.isFinite(primaryFoe.shield)
+          ? Math.max(0, Math.floor(primaryFoe.shield))
+          : 0;
+      const foeSpeciesDef = buildSpeciesLookup(content)?.get(primaryFoe.speciesId);
+      const conditionTargetsShieldBreak =
+        foeSpeciesDef?.bondCondition?.kind === 'shield_broken' ||
+        sanitizedCondLabel.includes('护盾') ||
+        sanitizedCondLabel.includes('破盾');
+      let highlightAction: OnboardingHintView['highlightAction'] = 'skill0';
+      if (foeShield > 0 && conditionTargetsShieldBreak) {
+        const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+        const skillById = buildSkillLookup(content);
+        const activeStripSkills = resolveActiveStripShieldSkillsForUnit(
+          activeMember,
+          activeView,
+          state.battle,
+          primaryFoe,
+          skillById,
+          false,
+          state.relics,
+          content,
+        );
+        const castableStrip = activeStripSkills.find(
+          (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
+        );
+        if (castableStrip !== undefined) {
+          highlightAction = keyHintToHighlightAction(castableStrip.keyHint);
+        }
+      }
       return {
         mode: 'battle_attack',
-        stepTag: '首战指引 · 2/2',
-        text: '此兽有稀有结契条件：先达成左侧条件并用挂弱技叠高虚弱（每层 +8%），再按 [P] 结契。',
-        highlightAction: 'skill0',
+        stepTag: battleAttackTag,
+        text:
+          sanitizedCondLabel.length > 0
+            ? `此兽有稀有结契条件（${sanitizedCondLabel}）：先达成条件并叠高虚弱（每层 +8%），再按 [P] 结契。`
+            : '此兽有稀有结契条件：先达成左侧条件并用挂弱技叠高虚弱（每层 +8%），再按 [P] 结契。',
+        highlightAction,
       };
     }
 
-    if (primaryFoe.weakness === 0 && (isUntouched || chancePct < 40)) {
-      const bench = findWeaknessBenchAllyWithRisk(state, snapshot, content);
-      const activeView =
-        activeMember !== undefined
-          ? findPartyUnitView(snapshot, activeMember, activePartyIndex)
-          : undefined;
+    if (foeWeakness === 0 && (isUntouched || chancePct < 40)) {
+      const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
       const skillById = buildSkillLookup(content);
       const activeWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
         activeMember,
@@ -2691,6 +3295,19 @@ export function resolveExploreOnboardingHint(
         state.relics,
         content,
       );
+      const activeCastable = activeWeaknessSkills.find(
+        (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
+      );
+      const bench =
+        activeCastable === undefined
+          ? findWeaknessBenchAllyInternal(state, snapshot, content, {
+              skipActiveScan: true,
+              skipLethalSwitch: true,
+              skipBackRowForFrontFoe: true,
+              primaryFoe,
+              skillById,
+            })
+          : null;
 
       if (bench !== null) {
         const counterWarn =
@@ -2704,26 +3321,25 @@ export function resolveExploreOnboardingHint(
             : `当前主战暂无可用挂弱技：按 [${bench.slotNumber}] 切出「${bench.name}」施放「${bench.skillName}」叠高虚弱（每层 +8% 结契率）${counterWarn}，再按 [P] 结契！`;
         return {
           mode: 'battle_attack',
-          stepTag: '首战指引 · 2/2',
+          stepTag: battleAttackTag,
           text,
           highlightAction: 'skill0',
         };
       }
 
-      const activeCastable = activeWeaknessSkills.find((sk) => sk.castable);
       if (activeCastable !== undefined) {
         const text = isUntouched
           ? `先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（双敌按 [Tab] 切目标，每层 +8% 结契率），再按 [P] 结契！`
           : `按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠高虚弱（每层 +8% 结契率），再按 [P] 结契！`;
         return {
           mode: 'battle_attack',
-          stepTag: '首战指引 · 2/2',
+          stepTag: battleAttackTag,
           text,
           highlightAction: keyHintToHighlightAction(activeCastable.keyHint),
         };
       }
 
-      const activeGated = activeWeaknessSkills[0];
+      const activeGated = activeWeaknessSkills.find((sk) => sk.missesFrontPrimaryFoe !== true);
       if (activeGated !== undefined) {
         let text: string;
         if (activeGated.gate === 'charge') {
@@ -2753,7 +3369,7 @@ export function resolveExploreOnboardingHint(
         }
         return {
           mode: 'battle_attack',
-          stepTag: '首战指引 · 2/2',
+          stepTag: battleAttackTag,
           text,
           highlightAction: 'skill0',
         };
@@ -2761,7 +3377,7 @@ export function resolveExploreOnboardingHint(
 
       return {
         mode: 'battle_attack',
-        stepTag: '首战指引 · 2/2',
+        stepTag: battleAttackTag,
         text: isUntouched
           ? '先按 [J] 出招压制（双敌按 [Tab] 切目标）；借助挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率）后，再按 [P] 结契入谱！'
           : '敌兽尚无虚弱（结契率偏低）：先借挂弱技或破盾遗物叠高虚弱（每层 +8% 结契率），再按 [P] 结契入谱！',
@@ -2769,10 +3385,63 @@ export function resolveExploreOnboardingHint(
       };
     }
 
+    if (foeWeakness === 0) {
+      if (chancePct < 100) {
+        const activeView = findPartyUnitView(snapshot, activeMember, activePartyIndex);
+        const skillById = buildSkillLookup(content);
+        const activeWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
+          activeMember,
+          activeView,
+          state.battle,
+          primaryFoe,
+          skillById,
+          false,
+          state.relics,
+          content,
+        );
+        const activeCastable = activeWeaknessSkills.find(
+          (sk) => sk.castable && sk.missesFrontPrimaryFoe !== true,
+        );
+        if (activeCastable !== undefined) {
+          return {
+            mode: 'battle_pact',
+            stepTag: battlePactTag,
+            text: `当前结契率已达 ${chancePct}%：可直接按 [P] 结契，或先按 [${activeCastable.keyHint}] 施放「${activeCastable.skillName}」叠虚弱（每层 +8%）再结契更稳！`,
+            highlightAction: 'pact',
+          };
+        }
+        const bench = findWeaknessBenchAllyInternal(state, snapshot, content, {
+          skipActiveScan: true,
+          skipLethalSwitch: true,
+          skipBackRowForFrontFoe: true,
+          primaryFoe,
+          skillById,
+        });
+        if (bench !== null) {
+          const counterWarn =
+            bench.counteredByEnemyElement !== null
+              ? `（注意遭${ELEMENT_LABELS[bench.counteredByEnemyElement]}行克制）`
+              : '';
+          return {
+            mode: 'battle_pact',
+            stepTag: battlePactTag,
+            text: `当前结契率已达 ${chancePct}%：可直接按 [P] 结契，或先按 [${bench.slotNumber}] 切「${bench.name}」施放「${bench.skillName}」叠虚弱（每层 +8%）${counterWarn}再结契更稳！`,
+            highlightAction: 'pact',
+          };
+        }
+      }
+      return {
+        mode: 'battle_pact',
+        stepTag: battlePactTag,
+        text: `当前结契率已达 ${chancePct}%：可按 [P] 尝试结契入谱（左方金条即真实成功率，结契后永久保留）。`,
+        highlightAction: 'pact',
+      };
+    }
+
     return {
       mode: 'battle_pact',
-      stepTag: '结契时机 · 2/2',
-      text: '敌兽已现破绽！按 [P] 尝试结契入谱（左方金条即真实成功率，结契后永久保留）。',
+      stepTag: battlePactTag,
+      text: `敌兽已现 ${foeWeakness} 层虚弱破绽！按 [P] 尝试结契入谱（左方金条即真实成功率，结契后永久保留）。`,
       highlightAction: 'pact',
     };
   }
@@ -3085,10 +3754,15 @@ export interface BackFoeMiniToken {
 export function buildBackFoeMiniTokens(
   foe: Pick<UnitView, 'weakness' | 'statuses' | 'bondStatusBadge'>,
 ): readonly BackFoeMiniToken[] {
+  if (foe == null) {
+    return [];
+  }
   const allTokens: BackFoeMiniToken[] = [];
   const bondBadge = foe.bondStatusBadge;
   const bondLabel =
-    bondBadge && bondBadge.label.trim().length > 0 ? bondBadge.label.trim() : null;
+    bondBadge != null && typeof bondBadge.label === 'string' && bondBadge.label.trim().length > 0
+      ? bondBadge.label.trim()
+      : null;
   if (bondLabel !== null && bondBadge) {
     allTokens.push({
       text: bondLabel,
@@ -3101,8 +3775,11 @@ export function buildBackFoeMiniTokens(
     allTokens.push({ text: `弱${safeWeak}`, color: PALETTE.weaknessViolet });
   }
 
-  for (const st of foe.statuses ?? []) {
+  const statuses = Array.isArray(foe.statuses) ? foe.statuses : [];
+  for (const st of statuses) {
     if (
+      st == null ||
+      typeof st.shortLabel !== 'string' ||
       st.shortLabel.trim().length === 0 ||
       !Number.isFinite(st.stacks) ||
       Math.floor(st.stacks) <= 0

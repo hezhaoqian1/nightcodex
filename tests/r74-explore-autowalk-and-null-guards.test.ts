@@ -626,8 +626,8 @@ afterEach(() => {
 // =============================================================================
 // [R74-1][P1] 4F corrode_tide cross-cycle surge boolean -> exact allowedSurgeTurn
 // =============================================================================
-describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents future-cycle surge entry', () => {
-  it('halts safely before a future-cycle surge on a multi-step walk initiated during an earlier warning cycle (period=4, 5 steps)', () => {
+describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents unexpected/future-cycle surge entry', () => {
+  it('halts safely before an unexpected surge on a multi-step walk initiated during an earlier warning cycle (period=4, 4 steps -> calm/warning arrival shifted into surge)', () => {
     const { scene } = mountHeadlessScene();
     try {
       const base = buildControlledRunState({
@@ -637,7 +637,7 @@ describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents future-cyc
         playerPos: { x: 1, y: 3 },
       });
       const mask = new Array<boolean>(11 * 7).fill(false);
-      mask[3 * 11 + 6] = true; // (6, 3) is 5 steps away
+      mask[3 * 11 + 5] = true; // (5, 3) is 4 steps away -> arrives turn 6 (warning, safe)
       const startHp = base.party.members[0]!.hp;
 
       scene.runState = {
@@ -645,13 +645,13 @@ describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents future-cyc
         floorThemeMode: true,
         floorTheme: {
           ruleId: 'corrode_tide',
-          turn: 2, // period 4: turn 2 is warning (imminent surge at turn 3)
+          turn: 2, // period 4: turn 2 is warning, arrival turn 6 is warning (safe)
           corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: mask },
         },
       };
       scene.refreshViewModel();
 
-      const destPt = computeTileCenterInViewport(scene.stageDungeonView, 6, 3);
+      const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
       scene.handleStagePointerDown({
         x: destPt.x,
         y: destPt.y,
@@ -659,22 +659,32 @@ describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents future-cyc
         event: { target: mockCanvasObj },
       });
 
-      // Click happened at turn 2 -> allowedSurgeTurn must record exact imminent arrival turn 3
+      // Arrival turn 6 does not surge -> allowedSurgeTurn must remain null
       expect(scene.hasActiveExploreAutoWalk()).toBe(true);
-      const recordedAllowedTurn = scene.exploreAutoWalkAllowedSurgeTurn;
+      expect(scene.exploreAutoWalkAllowedSurgeTurn).toBeNull();
 
-      // Step 0: (1,3)->(2,3) turn 2->3 (surge on dry tile)
-      // Step 1: (2,3)->(3,3) turn 3->4 (calm)
-      // Step 2: (3,3)->(4,3) turn 4->5 (calm)
-      // Step 3: (4,3)->(5,3) turn 5->6 (warning)
-      // Step 4: (5,3)->(6,3) turn 6->7 (FUTURE-CYCLE SURGE!) -> MUST HALT at (5, 3)!
-      for (let i = 0; i < 30; i += 1) {
-        scene.update(50 * (i + 1), 50);
+      // Advance to (4, 3) at turn 5, then shift turn to 6 so landing on (5, 3) surges at turn 7
+      let t = 0;
+      for (let i = 0; i < 20 && scene.runState?.dungeon.playerPos.x !== 4; i += 1) {
+        t += 50;
+        scene.update(t, 50);
+      }
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 4, y: 3 });
+      scene.runState = {
+        ...scene.runState!,
+        floorTheme: {
+          ruleId: 'corrode_tide',
+          turn: 6,
+          corrodeTide: { period: 4, turn: 6, phase: 'warning', floodedMask: mask },
+        },
+      };
+      for (let i = 0; i < 12; i += 1) {
+        t += 50;
+        scene.update(t, 50);
       }
 
-      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 5, y: 3 });
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 4, y: 3 });
       expect(scene.runState?.party.members[0]!.hp).toBe(startHp);
-      expect(recordedAllowedTurn).toBe(3);
       expect(scene.hasActiveExploreAutoWalk()).toBe(false);
       expect(scene.exploreAutoWalkAllowedSurgeTurn).toBeNull();
     } finally {
@@ -682,7 +692,7 @@ describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents future-cyc
     }
   });
 
-  it('halts safely before a future-cycle surge with period=2 (3 steps from warning turn=0 -> future surge turn=3)', () => {
+  it('records exact arrival-turn allowedSurgeTurn and blocks a shifted next-cycle surge with period=2 (2 steps from turn=1 -> arrives turn=3 surge, blocks shifted turn=5)', () => {
     const { scene } = mountHeadlessScene();
     try {
       const base = buildControlledRunState({
@@ -692,7 +702,7 @@ describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents future-cyc
         playerPos: { x: 1, y: 3 },
       });
       const mask = new Array<boolean>(11 * 7).fill(false);
-      mask[3 * 11 + 4] = true; // (4, 3) is 3 steps away
+      mask[3 * 11 + 3] = true; // (3, 3) is 2 steps away
       const startHp = base.party.members[0]!.hp;
 
       scene.runState = {
@@ -700,13 +710,13 @@ describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents future-cyc
         floorThemeMode: true,
         floorTheme: {
           ruleId: 'corrode_tide',
-          turn: 0, // period 2: turn 0 is warning -> turn 1 surge -> turn 2 warning -> turn 3 FUTURE surge
-          corrodeTide: { period: 2, turn: 0, phase: 'warning', floodedMask: mask },
+          turn: 1, // period 2: turn 1 surge -> step0 turn 2 warning -> step1 turn 3 SURGE
+          corrodeTide: { period: 2, turn: 1, phase: 'surge', floodedMask: mask },
         },
       };
       scene.refreshViewModel();
 
-      const destPt = computeTileCenterInViewport(scene.stageDungeonView, 4, 3);
+      const destPt = computeTileCenterInViewport(scene.stageDungeonView, 3, 3);
       scene.handleStagePointerDown({
         x: destPt.x,
         y: destPt.y,
@@ -715,13 +725,23 @@ describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents future-cyc
       });
 
       const recordedAllowedTurn = scene.exploreAutoWalkAllowedSurgeTurn;
-      for (let i = 0; i < 20; i += 1) {
+      expect(recordedAllowedTurn).toBe(3);
+
+      // Shift to next cycle turn=4 (next arrival would be turn=5 FUTURE surge != 3) -> MUST HALT at (2, 3)!
+      scene.runState = {
+        ...scene.runState!,
+        floorTheme: {
+          ruleId: 'corrode_tide',
+          turn: 4,
+          corrodeTide: { period: 2, turn: 4, phase: 'warning', floodedMask: mask },
+        },
+      };
+      for (let i = 0; i < 15; i += 1) {
         scene.update(50 * (i + 1), 50);
       }
 
-      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 3, y: 3 });
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 2, y: 3 });
       expect(scene.runState?.party.members[0]!.hp).toBe(startHp);
-      expect(recordedAllowedTurn).toBe(1);
       expect(scene.hasActiveExploreAutoWalk()).toBe(false);
       expect(scene.exploreAutoWalkAllowedSurgeTurn).toBeNull();
     } finally {
@@ -739,15 +759,15 @@ describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents future-cyc
         playerPos: { x: 1, y: 3 },
       });
       const mask = new Array<boolean>(9 * 7).fill(false);
-      mask[3 * 9 + 3] = true;
+      mask[3 * 9 + 3] = true; // 2 steps away
 
       scene.runState = {
         ...base,
         floorThemeMode: true,
         floorTheme: {
           ruleId: 'corrode_tide',
-          turn: 2,
-          corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: mask },
+          turn: 1, // period 4: 2 steps -> arrives turn 3 SURGE (exact arrival match!)
+          corrodeTide: { period: 4, turn: 1, phase: 'calm', floodedMask: mask },
         },
       };
       scene.refreshViewModel();
@@ -760,7 +780,7 @@ describe('[R74-1][P1] 4F corrode_tide exact allowedSurgeTurn prevents future-cyc
         event: { target: mockCanvasObj },
       });
 
-      // Allowed exact arrival turn is 3 (turn 2 -> 3)
+      // Allowed exact arrival turn is 3 (turn 1 + 2 steps = 3, reached from turn 2 -> 3)
       expect(scene.exploreAutoWalkAllowedSurgeTurn).toBe(3);
       expect(
         scene.isExploreAutoWalkNextStepBlockedByHazard(
