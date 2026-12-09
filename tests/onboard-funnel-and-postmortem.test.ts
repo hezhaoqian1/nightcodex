@@ -28,6 +28,7 @@ import {
   step,
   type Direction,
   type EncounterNode,
+  type Input,
   type RunState,
 } from '../src/sim/index';
 import {
@@ -1452,39 +1453,77 @@ describe('Track C R1 Red-Team regression suite (Findings #1-#14 & ONB-AUD-10/12)
       content: CONTENT_PACK,
     });
     const empty = createEmptyOnboardingFunnel();
+    const storage = new MemoryStorage();
 
-    expect(() => recordFunnelMilestone(null as unknown as OnboardingFunnelState, 'run1_started', { nowMs: 100 })).not.toThrow();
-    expect(() => recordFunnelMilestone(undefined as unknown as OnboardingFunnelState, 'run1_started', undefined as unknown as { nowMs: number })).not.toThrow();
-    expect(() => recordFunnelMilestone(empty, 'run1_started', null as unknown as { nowMs: number })).not.toThrow();
-    expect(() =>
+    const assertSaveableCanonical = (result: OnboardingFunnelState, label: string): void => {
+      expect(saveOnboardingFunnel(result, storage), `${label}: saveOnboardingFunnel`).toBe(true);
+      const summary = summarizeOnboardingFunnel(result);
+      expect(summary.totalSteps, `${label}: totalSteps`).toBe(14);
+      expect(summary.completedCount, `${label}: completedCount`).toBeGreaterThanOrEqual(0);
+      expect(summary.completedCount, `${label}: completedCount <= 14`).toBeLessThanOrEqual(14);
+    };
+
+    assertSaveableCanonical(
+      recordFunnelMilestone(null as unknown as OnboardingFunnelState, 'run1_started', { nowMs: 100 }),
+      'recordFunnelMilestone(null)',
+    );
+    assertSaveableCanonical(
+      recordFunnelMilestone(
+        undefined as unknown as OnboardingFunnelState,
+        'run1_started',
+        undefined as unknown as { nowMs: number },
+      ),
+      'recordFunnelMilestone(undefined, undefined)',
+    );
+    assertSaveableCanonical(
+      recordFunnelMilestone(empty, 'run1_started', null as unknown as { nowMs: number }),
+      'recordFunnelMilestone(empty, null ctx)',
+    );
+    assertSaveableCanonical(
       recordFunnelMilestone(
         { ...empty, milestones: null as unknown as OnboardingFunnelState['milestones'] },
         'run1_started',
         { nowMs: 100 },
       ),
-    ).not.toThrow();
+      'recordFunnelMilestone(null milestones)',
+    );
 
-    expect(() => observeRunStartForFunnel(null as unknown as OnboardingFunnelState, run, 0, 100)).not.toThrow();
-    expect(() => observeRunStartForFunnel(empty, null as unknown as RunState, 0, 100)).not.toThrow();
-    expect(() =>
+    assertSaveableCanonical(
+      observeRunStartForFunnel(null as unknown as OnboardingFunnelState, run, 0, 100),
+      'observeRunStartForFunnel(null funnel)',
+    );
+    assertSaveableCanonical(
+      observeRunStartForFunnel(empty, null as unknown as RunState, 0, 100),
+      'observeRunStartForFunnel(null state)',
+    );
+    assertSaveableCanonical(
       observeRunStartForFunnel(
         undefined as unknown as OnboardingFunnelState,
         undefined as unknown as RunState,
         0,
         100,
       ),
-    ).not.toThrow();
+      'observeRunStartForFunnel(undefined, undefined)',
+    );
 
-    expect(() =>
-      observeRunStepForFunnel(null as unknown as OnboardingFunnelState, undefined as unknown as RunState | null, run, 100),
-    ).not.toThrow();
-    expect(() =>
+    assertSaveableCanonical(
+      observeRunStepForFunnel(
+        null as unknown as OnboardingFunnelState,
+        undefined as unknown as RunState | null,
+        run,
+        100,
+      ),
+      'observeRunStepForFunnel(null funnel)',
+    );
+    assertSaveableCanonical(
       observeRunStepForFunnel(empty, undefined as unknown as RunState | null, run, 100),
-    ).not.toThrow();
-    expect(() =>
+      'observeRunStepForFunnel(undefined prev)',
+    );
+    assertSaveableCanonical(
       observeRunStepForFunnel(empty, run, null as unknown as RunState, 100),
-    ).not.toThrow();
-    expect(() =>
+      'observeRunStepForFunnel(null next)',
+    );
+    assertSaveableCanonical(
       observeRunStepForFunnel(
         empty,
         {
@@ -1501,10 +1540,17 @@ describe('Track C R1 Red-Team regression suite (Findings #1-#14 & ONB-AUD-10/12)
         },
         100,
       ),
-    ).not.toThrow();
+      'observeRunStepForFunnel(null party & undefined battle)',
+    );
 
-    expect(() => observeBaseCampVisitForFunnel(null as unknown as OnboardingFunnelState, 1, 100)).not.toThrow();
-    expect(() => observeBaseCampVisitForFunnel(undefined as unknown as OnboardingFunnelState, 1, 100)).not.toThrow();
+    assertSaveableCanonical(
+      observeBaseCampVisitForFunnel(null as unknown as OnboardingFunnelState, 1, 100),
+      'observeBaseCampVisitForFunnel(null)',
+    );
+    assertSaveableCanonical(
+      observeBaseCampVisitForFunnel(undefined as unknown as OnboardingFunnelState, 1, 100),
+      'observeBaseCampVisitForFunnel(undefined)',
+    );
 
     // liveAdapter createLiveViewModelSource with state.phase === 'battle' && state.battle === undefined
     const malformedBattleState = {
@@ -1937,6 +1983,728 @@ describe('Track C R1 Red-Team regression suite (Findings #1-#14 & ONB-AUD-10/12)
     );
     expect(nullPosVm.latestEventLine).toBeTruthy();
     assertCleanCopy(nullPosVm.latestEventLine!, 'encounter_moved null playerPos');
+  });
+});
+
+// =============================================================================
+// Part 2C: Track C Post-Merge Audit Regressions (F-02, F-03, F-06, F-08, F-10, F-11)
+// =============================================================================
+
+describe('Track C Post-Merge Audit regressions (F-02, F-03, F-06, F-08, F-10, F-11)', () => {
+  it('[F-02][P1] eliminates first_skill_cast FP-A (faster enemy KO skips attempt_pact/switch_active) both with and without input', () => {
+    const run = createRun(20261206, {
+      starterParty: [
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+        { speciesId: 'echo_eave' },
+      ],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const inBattle = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+    const mossUid = inBattle.party.members[0]!.uid;
+
+    // Faster enemy KO's fragile active lead BEFORE player's speed slot; bench is ember_candle (no on_turn_end attack)
+    const fastEnemyKoBattle: RunState = {
+      ...inBattle,
+      party: {
+        ...inBattle.party,
+        activeIndex: 0,
+        members: inBattle.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, hp: 1, shield: 0, def: 0, spd: 1 } : m,
+        ),
+      },
+      battle: {
+        ...inBattle.battle!,
+        enemies: inBattle.battle!.enemies.map((e) => ({ ...e, spd: 99, atk: 80 })),
+      },
+    };
+    const pactInput: Input = { type: 'attempt_pact', targetIndex: 0 };
+    const afterSkippedPact = step(fastEnemyKoBattle, pactInput, CONTENT_PACK);
+    expect(afterSkippedPact.phase).toBe('battle');
+    expect(afterSkippedPact.battle!.turn).toBeGreaterThan(fastEnemyKoBattle.battle!.turn);
+    expect(
+      afterSkippedPact.lastEvents.some(
+        (e) => e.type === 'unit_fainted' && e.side === 'player' && e.uid === mossUid,
+      ),
+    ).toBe(true);
+    expect(afterSkippedPact.lastEvents.some((e) => e.type === 'active_switched')).toBe(true);
+    expect(afterSkippedPact.lastEvents.some((e) => e.type === 'pact_attempted')).toBe(false);
+
+    let baseFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+    baseFunnel = observeRunStepForFunnel(baseFunnel, run, fastEnemyKoBattle, 2_000);
+
+    // Without input (fallback heuristic)
+    const fpANoInput = observeRunStepForFunnel(baseFunnel, fastEnemyKoBattle, afterSkippedPact, 3_000);
+    expect(fpANoInput.milestones.first_skill_cast).toBeUndefined();
+    expect(fpANoInput.milestones.first_party_switch).toBeUndefined();
+
+    // With explicit attempt_pact input
+    const fpAWithInput = observeRunStepForFunnel(
+      baseFunnel,
+      fastEnemyKoBattle,
+      afterSkippedPact,
+      3_000,
+      pactInput,
+    );
+    expect(fpAWithInput.milestones.first_skill_cast).toBeUndefined();
+    expect(fpAWithInput.milestones.first_party_switch).toBeUndefined();
+
+    // Even when replacement is echo_eave (whose on_turn_end passive fires attack_resolved AFTER KO)
+    const echoBenchBattle: RunState = {
+      ...fastEnemyKoBattle,
+      party: {
+        ...fastEnemyKoBattle.party,
+        members: [fastEnemyKoBattle.party.members[0]!, fastEnemyKoBattle.party.members[2]!],
+      },
+    };
+    const afterEchoPromotedSkip = step(echoBenchBattle, pactInput, CONTENT_PACK);
+    expect(afterEchoPromotedSkip.phase).toBe('battle');
+    expect(
+      afterEchoPromotedSkip.lastEvents.some(
+        (e) => e.type === 'attack_resolved' && e.actorUid === echoBenchBattle.party.members[1]!.uid,
+      ),
+    ).toBe(true);
+    const fpAEchoNoInput = observeRunStepForFunnel(
+      baseFunnel,
+      echoBenchBattle,
+      afterEchoPromotedSkip,
+      3_200,
+    );
+    expect(fpAEchoNoInput.milestones.first_skill_cast).toBeUndefined();
+
+    // Faster enemy KO skipping player's use_skill MUST ALSO NOT record first_skill_cast even with input
+    const useSkillInput: Input = { type: 'use_skill', skillIndex: 0, targetIndex: 0 };
+    const afterSkippedSkill = step(fastEnemyKoBattle, useSkillInput, CONTENT_PACK);
+    expect(afterSkippedSkill.battle!.turn).toBeGreaterThan(fastEnemyKoBattle.battle!.turn);
+    const fpASkippedSkillWithInput = observeRunStepForFunnel(
+      baseFunnel,
+      fastEnemyKoBattle,
+      afterSkippedSkill,
+      3_400,
+      useSkillInput,
+    );
+    expect(fpASkippedSkillWithInput.milestones.first_skill_cast).toBeUndefined();
+  });
+
+  it('[F-02][P1] eliminates first_skill_cast FP-B (mid-turn action_ignored: pact_condition_invalidated_mid_turn & stacks_lost_mid_turn)', () => {
+    const run = createRun(20261206, {
+      starterParty: [{ speciesId: 'corrode_moss' }, { speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const inBattle = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+    const baseEnemy = inBattle.battle!.enemies[0]!;
+
+    // 1. Real-sim pact_condition_invalidated_mid_turn:
+    //    ember_kiln starts at 49/100 HP (hp_below_pct: 50 satisfied); faster echo_well heals it via echo_lullaby above 50% HP!
+    const midTurnInvalidBattle: RunState = {
+      ...inBattle,
+      party: {
+        ...inBattle.party,
+        members: inBattle.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, hp: m.maxHp, spd: 1 } : m,
+        ),
+      },
+      battle: {
+        ...inBattle.battle!,
+        enemies: [
+          {
+            ...baseEnemy,
+            uid: 'enemy_kiln_target',
+            speciesId: 'ember_kiln',
+            hp: 49,
+            maxHp: 100,
+            shield: 0,
+            spd: 1,
+            skillIds: ['ember_kindle'],
+          },
+          {
+            ...baseEnemy,
+            uid: 'enemy_well_healer',
+            speciesId: 'echo_well',
+            row: 'back',
+            hp: 20,
+            maxHp: 100,
+            shield: 0,
+            spd: 99,
+            skillIds: ['echo_lullaby'],
+          },
+        ],
+      },
+    };
+    const pactInput: Input = { type: 'attempt_pact', targetIndex: 0 };
+    const afterInvalidatedPact = step(midTurnInvalidBattle, pactInput, CONTENT_PACK);
+    expect(afterInvalidatedPact.phase).toBe('battle');
+    expect(afterInvalidatedPact.battle!.turn).toBeGreaterThan(midTurnInvalidBattle.battle!.turn);
+    expect(
+      afterInvalidatedPact.lastEvents.some(
+        (e) =>
+          e.type === 'action_ignored' &&
+          e.inputType === 'attempt_pact' &&
+          e.reason === 'pact_condition_invalidated_mid_turn',
+      ),
+    ).toBe(true);
+
+    let baseFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+    baseFunnel = observeRunStepForFunnel(baseFunnel, run, midTurnInvalidBattle, 2_000);
+
+    expect(
+      observeRunStepForFunnel(baseFunnel, midTurnInvalidBattle, afterInvalidatedPact, 3_000)
+        .milestones.first_skill_cast,
+    ).toBeUndefined();
+    expect(
+      observeRunStepForFunnel(baseFunnel, midTurnInvalidBattle, afterInvalidatedPact, 3_000, pactInput)
+        .milestones.first_skill_cast,
+    ).toBeUndefined();
+
+    // 2. stacks_lost_mid_turn with battle.turn increment must NOT record first_skill_cast (with or without input)
+    const afterStacksLost: RunState = {
+      ...inBattle,
+      tick: inBattle.tick + 1,
+      battle: {
+        ...inBattle.battle!,
+        turn: inBattle.battle!.turn + 1,
+      },
+      lastEvents: [
+        { type: 'action_ignored', inputType: 'use_skill', reason: 'stacks_lost_mid_turn' },
+      ],
+    };
+    const useSkillInput: Input = { type: 'use_skill', skillIndex: 1, targetIndex: 0 };
+    expect(
+      observeRunStepForFunnel(baseFunnel, inBattle, afterStacksLost, 3_500).milestones.first_skill_cast,
+    ).toBeUndefined();
+    expect(
+      observeRunStepForFunnel(baseFunnel, inBattle, afterStacksLost, 3_500, useSkillInput).milestones
+        .first_skill_cast,
+    ).toBeUndefined();
+  });
+
+  it('[F-02][P1] eliminates FP-C (enemy status_applied on ally -> gameover) and fixes FN-D (echo_well echo_lullaby + same-turn gameover)', () => {
+    // 1. FP-C: Solo ally killed into gameover after enemy applies status_applied on ally during attempt_pact
+    const soloMossRun = createRun(20261206, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const soloBattle = stepIntoEncounter(
+      soloMossRun,
+      soloMossRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const mossUid = soloBattle.party.members[0]!.uid;
+    const baseEnemy = soloBattle.battle!.enemies[0]!;
+    const statusThenKillBattle: RunState = {
+      ...soloBattle,
+      party: {
+        ...soloBattle.party,
+        members: [{ ...soloBattle.party.members[0]!, hp: 5, shield: 0, def: 0, spd: 1 }],
+      },
+      battle: {
+        ...soloBattle.battle!,
+        enemies: [
+          {
+            ...baseEnemy,
+            uid: 'enemy_status_applier',
+            speciesId: 'seal_stele',
+            spd: 99,
+            atk: 10,
+            skillIds: ['seal_bulwark'],
+          },
+          {
+            ...baseEnemy,
+            uid: 'enemy_finisher',
+            row: 'back',
+            spd: 50,
+            atk: 80,
+          },
+        ],
+      },
+    };
+    const pactInput: Input = { type: 'attempt_pact', targetIndex: 0 };
+    const afterStatusGameover = step(statusThenKillBattle, pactInput, CONTENT_PACK);
+    expect(afterStatusGameover.phase).toBe('gameover');
+    expect(afterStatusGameover.battle).toBeNull();
+    expect(
+      afterStatusGameover.lastEvents.some(
+        (e) => e.type === 'status_applied' && e.targetUid === mossUid,
+      ),
+    ).toBe(true);
+    expect(afterStatusGameover.lastEvents.some((e) => e.type === 'pact_attempted')).toBe(false);
+
+    let fpCFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), soloMossRun, 0, 1_000);
+    fpCFunnel = observeRunStepForFunnel(fpCFunnel, soloMossRun, statusThenKillBattle, 2_000);
+
+    expect(
+      observeRunStepForFunnel(fpCFunnel, statusThenKillBattle, afterStatusGameover, 3_000).milestones
+        .first_skill_cast,
+    ).toBeUndefined();
+    expect(
+      observeRunStepForFunnel(fpCFunnel, statusThenKillBattle, afterStatusGameover, 3_000, pactInput)
+        .milestones.first_skill_cast,
+    ).toBeUndefined();
+
+    // 2. FN-D: Solo echo_well casts echo_lullaby (pure support heal_resolved) then dies same turn -> gameover
+    const soloWellRun = createRun(20261206, {
+      starterParty: [{ speciesId: 'echo_well' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const wellBattle = stepIntoEncounter(
+      soloWellRun,
+      soloWellRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const well = wellBattle.party.members[0]!;
+    const lullabyIdx = well.skillIds.indexOf('echo_lullaby');
+    expect(lullabyIdx).toBeGreaterThanOrEqual(0);
+
+    const lullabyGameoverBattle: RunState = {
+      ...wellBattle,
+      party: {
+        ...wellBattle.party,
+        members: [{ ...well, hp: 1, shield: 0, def: 0, spd: 99 }],
+      },
+      battle: {
+        ...wellBattle.battle!,
+        enemies: wellBattle.battle!.enemies.map((e) => ({ ...e, spd: 1, atk: 200 })),
+      },
+    };
+    const lullabyInput: Input = { type: 'use_skill', skillIndex: lullabyIdx, targetIndex: 0 };
+    const afterLullabyGameover = step(lullabyGameoverBattle, lullabyInput, CONTENT_PACK);
+    expect(afterLullabyGameover.phase).toBe('gameover');
+    expect(afterLullabyGameover.battle).toBeNull();
+    expect(
+      afterLullabyGameover.lastEvents.some(
+        (e) => e.type === 'heal_resolved' && e.actorUid === well.uid,
+      ),
+    ).toBe(true);
+    expect(
+      afterLullabyGameover.lastEvents.some(
+        (e) => e.type === 'attack_resolved' && e.actorUid === well.uid,
+      ),
+    ).toBe(false);
+
+    let fnDFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), soloWellRun, 0, 1_000);
+    fnDFunnel = observeRunStepForFunnel(fnDFunnel, soloWellRun, lullabyGameoverBattle, 2_000);
+
+    // Without input
+    const fnDNoInput = observeRunStepForFunnel(
+      fnDFunnel,
+      lullabyGameoverBattle,
+      afterLullabyGameover,
+      3_000,
+    );
+    expect(fnDNoInput.milestones.first_skill_cast).toBeDefined();
+    expect(fnDNoInput.milestones.first_run_ended).toBeDefined();
+
+    // With explicit use_skill input (and also verifying 6-arg input + deathCauseName interoperability)
+    const fnDWithInput = observeRunStepForFunnel(
+      fnDFunnel,
+      lullabyGameoverBattle,
+      afterLullabyGameover,
+      3_000,
+      lullabyInput,
+      '锈甲兽',
+    );
+    expect(fnDWithInput.milestones.first_skill_cast).toBeDefined();
+    expect(fnDWithInput.firstRunDeathCause).toBe('锈甲兽');
+  });
+
+  it('[F-02][P1] supports optional 5th param input?: Input direct classification while preserving 3/4/5-arg backward compatibility', () => {
+    const run = createRun(20261206, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const inBattle = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+    let baseFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+    baseFunnel = observeRunStepForFunnel(baseFunnel, run, inBattle, 2_000);
+
+    // 1. Direct use_skill input records first_skill_cast
+    const skillInput: Input = { type: 'use_skill', skillIndex: 0, targetIndex: 0 };
+    const afterSkill = step(inBattle, skillInput, CONTENT_PACK);
+    const withSkillInput = observeRunStepForFunnel(baseFunnel, inBattle, afterSkill, 3_000, skillInput);
+    expect(withSkillInput.milestones.first_skill_cast).toBeDefined();
+
+    // 2. Direct attempt_pact / switch_active / flee inputs suppress first_skill_cast even if turn advanced
+    const pactInput: Input = { type: 'attempt_pact', targetIndex: 0 };
+    const afterPact = step(inBattle, pactInput, CONTENT_PACK);
+    expect(
+      observeRunStepForFunnel(baseFunnel, inBattle, afterPact, 3_000, pactInput).milestones
+        .first_skill_cast,
+    ).toBeUndefined();
+
+    const switchInput: Input = { type: 'switch_active', memberIndex: 1 };
+    const afterSwitch = step(inBattle, switchInput, CONTENT_PACK);
+    const afterSwitchFunnel = observeRunStepForFunnel(
+      baseFunnel,
+      inBattle,
+      afterSwitch,
+      3_000,
+      switchInput,
+    );
+    expect(afterSwitchFunnel.milestones.first_party_switch).toBeDefined();
+    expect(afterSwitchFunnel.milestones.first_skill_cast).toBeUndefined();
+
+    const fleeInput: Input = { type: 'flee' };
+    const afterFlee = step(inBattle, fleeInput, CONTENT_PACK);
+    expect(
+      observeRunStepForFunnel(baseFunnel, inBattle, afterFlee, 3_000, fleeInput).milestones
+        .first_skill_cast,
+    ).toBeUndefined();
+
+    // 3. Synthetic turn-advance state passed with non-skill input MUST STILL suppress first_skill_cast
+    const turnAdvancedOnly: RunState = {
+      ...inBattle,
+      tick: inBattle.tick + 1,
+      battle: { ...inBattle.battle!, turn: inBattle.battle!.turn + 1 },
+      lastEvents: [],
+    };
+    expect(
+      observeRunStepForFunnel(baseFunnel, inBattle, turnAdvancedOnly, 3_000, pactInput).milestones
+        .first_skill_cast,
+    ).toBeUndefined();
+    expect(
+      observeRunStepForFunnel(baseFunnel, inBattle, turnAdvancedOnly, 3_000, switchInput).milestones
+        .first_skill_cast,
+    ).toBeUndefined();
+    expect(
+      observeRunStepForFunnel(baseFunnel, inBattle, turnAdvancedOnly, 3_000, fleeInput).milestones
+        .first_skill_cast,
+    ).toBeUndefined();
+
+    // 4. 3-arg call remains backward-compatible and saveable
+    const storage = new MemoryStorage();
+    const after3Arg = observeRunStepForFunnel(baseFunnel, inBattle, afterSkill);
+    expect(after3Arg.milestones.first_skill_cast).toBeDefined();
+    expect(saveOnboardingFunnel(after3Arg, storage)).toBe(true);
+  });
+
+  it('[F-03][P1] blocks Run-1 [R] quick-restart from recording second_night_started and isolates same-seed restart from leaking switch/relic milestones', () => {
+    const storage = new MemoryStorage();
+    const validStartingRelicId = CONTENT_PACK.relics[0]!.id;
+    const run1 = createRun(20261206, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      startingRelicIds: [validStartingRelicId],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+
+    // (a) Run-1 [R] quick-restart (new seed, metaRunsAttempted === 0, !first_run_ended) MUST NOT record second_night_started
+    let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run1, 0, 10_000);
+    expect(funnel.milestones.run1_started).toBeDefined();
+    expect(funnel.milestones.second_night_started).toBeUndefined();
+
+    const quickRestarted = step(run1, { type: 'restart' }, CONTENT_PACK);
+    expect(quickRestarted.seed).not.toBe(run1.seed);
+    expect(quickRestarted.lastEvents.some((e) => e.type === 'run_restarted')).toBe(true);
+
+    const afterQuickRestart = observeRunStartForFunnel(funnel, quickRestarted, 0, 15_000);
+    expect(afterQuickRestart.milestones.second_night_started).toBeUndefined();
+    expect(saveOnboardingFunnel(afterQuickRestart, storage)).toBe(true);
+
+    // After first_run_ended (even if metaRunsAttempted === 0), starting a new run DOES record second_night_started
+    const afterRun1Ended = recordFunnelMilestone(afterQuickRestart, 'first_run_ended', {
+      nowMs: 20_000,
+      runNumber: 1,
+      floor: 1,
+    });
+    const afterEndedNextStart = observeRunStartForFunnel(afterRun1Ended, quickRestarted, 0, 25_000);
+    expect(afterEndedNextStart.milestones.second_night_started).toBeDefined();
+
+    // (b) Same-seed restart from activeIndex: 1 -> 0 with startingRelicIds MUST NOT leak first_party_switch or first_relic_claimed
+    const run1Slot1NoRelic: RunState = {
+      ...run1,
+      tick: 5,
+      party: { ...run1.party, activeIndex: 1 },
+      relics: [],
+    };
+    const sameSeedRestarted = step(
+      run1Slot1NoRelic,
+      { type: 'restart', seed: run1.seed },
+      CONTENT_PACK,
+    );
+    expect(sameSeedRestarted.seed).toBe(run1.seed);
+    expect(sameSeedRestarted.party.activeIndex).toBe(0);
+    expect(sameSeedRestarted.relics.length).toBe(1);
+    expect(sameSeedRestarted.lastEvents.some((e) => e.type === 'run_restarted')).toBe(true);
+
+    const afterSameSeedRestart = observeRunStepForFunnel(
+      funnel,
+      run1Slot1NoRelic,
+      sameSeedRestarted,
+      16_000,
+    );
+    expect(afterSameSeedRestart.milestones.first_party_switch).toBeUndefined();
+    expect(afterSameSeedRestart.milestones.first_relic_claimed).toBeUndefined();
+
+    // Also verify same-seed fresh createRun (tick regression: 5 -> 0, even if lastEvents cleared) does NOT leak switch/relic
+    const freshSameSeedNoEvents: RunState = {
+      ...createRun(run1.seed, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        startingRelicIds: [validStartingRelicId],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      }),
+      lastEvents: [],
+    };
+    expect(freshSameSeedNoEvents.relics.length).toBe(1);
+    expect(freshSameSeedNoEvents.tick).toBeLessThan(run1Slot1NoRelic.tick);
+    const afterTickRegression = observeRunStepForFunnel(
+      funnel,
+      run1Slot1NoRelic,
+      freshSameSeedNoEvents,
+      17_000,
+    );
+    expect(afterTickRegression.milestones.first_party_switch).toBeUndefined();
+    expect(afterTickRegression.milestones.first_relic_claimed).toBeUndefined();
+  });
+
+  it('[F-06][F-11][P1] heals poisoned milestones, NaN startedAtMs, and extra keys into strictly valid canonical 7-key states', () => {
+    const storage = new MemoryStorage();
+
+    // (a) Poisoned milestone `{ first_move: {} }` passed to recordFunnelMilestone must heal/overwrite and remain saveable
+    const poisonedMilestoneFunnel = {
+      ...createEmptyOnboardingFunnel(),
+      startedAtMs: 1_000,
+      milestones: {
+        first_move: {} as unknown as OnboardingFunnelState['milestones']['first_move'],
+      },
+    } as OnboardingFunnelState;
+
+    const healedMilestone = recordFunnelMilestone(poisonedMilestoneFunnel, 'first_move', {
+      nowMs: 2_500,
+      runNumber: 1,
+      floor: 1,
+      stepsTaken: 1,
+    });
+    expect(healedMilestone.milestones.first_move).toEqual({
+      reachedAtMs: 2_500,
+      elapsedFromStartMs: 1_500,
+      runNumber: 1,
+      floor: 1,
+      stepsTaken: 1,
+    });
+    expect(saveOnboardingFunnel(healedMilestone, storage)).toBe(true);
+    expect(loadOnboardingFunnel(storage)).toEqual(healedMilestone);
+    expect(summarizeOnboardingFunnel(healedMilestone).completedCount).toBe(1);
+
+    // Even when ctx is invalid, poisoned milestone must be stripped so returned state is canonical & saveable
+    const healedOnBadCtx = recordFunnelMilestone(
+      poisonedMilestoneFunnel,
+      'first_move',
+      null as unknown as { nowMs: number },
+    );
+    expect(saveOnboardingFunnel(healedOnBadCtx, storage)).toBe(true);
+    expect(summarizeOnboardingFunnel(healedOnBadCtx).completedCount).toBe(0);
+
+    // (b) `startedAtMs: NaN` + valid milestone passed to observeRunStartForFunnel must produce a saveable canonical state
+    const run = createRun(20261206, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const nanStartedWithMilestone = {
+      ...createEmptyOnboardingFunnel(),
+      startedAtMs: Number.NaN,
+      runsObserved: 1,
+      milestones: {
+        first_move: {
+          reachedAtMs: 5_000,
+          elapsedFromStartMs: 0,
+          runNumber: 1,
+          floor: 1,
+          stepsTaken: 1,
+        },
+      },
+    } as OnboardingFunnelState;
+
+    // metaRunsAttempted = 1 -> neither run1_started nor second_night_started is recorded, so startedAtMs MUST be healed from milestone!
+    const healedStart = observeRunStartForFunnel(nanStartedWithMilestone, run, 1, 10_000);
+    expect(healedStart.startedAtMs).toBe(5_000);
+    expect(saveOnboardingFunnel(healedStart, storage)).toBe(true);
+    expect(loadOnboardingFunnel(storage)).toEqual(healedStart);
+    expect(summarizeOnboardingFunnel(healedStart).completedCount).toBe(1);
+
+    // Same-seed Run-1 early-return path with startedAtMs: NaN must also return a healed canonical state
+    const nanRun1SameSeed = {
+      ...createEmptyOnboardingFunnel(),
+      startedAtMs: Number.NaN,
+      runsObserved: 1,
+      milestones: {
+        run1_started: {
+          reachedAtMs: 4_000,
+          elapsedFromStartMs: 0,
+          runNumber: 1,
+          floor: 1,
+          stepsTaken: 0,
+          detail: `seed:${run.seed}`,
+        },
+      },
+    } as OnboardingFunnelState;
+    const healedReload = observeRunStartForFunnel(nanRun1SameSeed, run, 0, 12_000);
+    expect(healedReload.startedAtMs).toBe(4_000);
+    expect(saveOnboardingFunnel(healedReload, storage)).toBe(true);
+    expect(summarizeOnboardingFunnel(healedReload).completedCount).toBe(1);
+
+    // (c) Extra top-level keys on input funnel are stripped to explicit 7-key canonical object on defeat path
+    const extraKeyFunnel = {
+      ...recordFunnelMilestone(createEmptyOnboardingFunnel(), 'run1_started', {
+        nowMs: 1_000,
+        runNumber: 1,
+        floor: 1,
+      }),
+      rogueExtraKey: 'must_not_survive',
+    } as unknown as OnboardingFunnelState;
+    const defeatState: RunState = {
+      ...run,
+      phase: 'gameover',
+      battle: null,
+      stats: { ...run.stats, deathFloor: 1, deathCause: 'corrode_moss' },
+    };
+    const afterDefeat = observeRunStepForFunnel(extraKeyFunnel, run, defeatState, 5_000, '苔蚀兽');
+    expect(Object.keys(afterDefeat).sort()).toEqual([
+      'firstRunDeathCause',
+      'firstRunFloorReached',
+      'firstRunOutcome',
+      'milestones',
+      'runsObserved',
+      'schemaVersion',
+      'startedAtMs',
+    ]);
+    expect(saveOnboardingFunnel(afterDefeat, storage)).toBe(true);
+  });
+
+  it('[F-08][P2] rounds duration tenths before splitting minutes so 59_960ms -> "1m 0.0s" and 119_960ms -> "2m 0.0s"', () => {
+    let funnel59 = recordFunnelMilestone(createEmptyOnboardingFunnel(), 'run1_started', {
+      nowMs: 1_000,
+      runNumber: 1,
+      floor: 1,
+    });
+    funnel59 = recordFunnelMilestone(funnel59, 'first_move', {
+      nowMs: 1_000 + 59_960,
+      runNumber: 1,
+      floor: 1,
+      stepsTaken: 1,
+    });
+    const md59 = formatOnboardingFunnelMarkdown(funnel59);
+    expect(md59).toContain('1m 0.0s');
+    expect(md59).not.toContain('60.0s');
+
+    let funnel119 = recordFunnelMilestone(createEmptyOnboardingFunnel(), 'run1_started', {
+      nowMs: 1_000,
+      runNumber: 1,
+      floor: 1,
+    });
+    funnel119 = recordFunnelMilestone(funnel119, 'first_move', {
+      nowMs: 1_000 + 119_960,
+      runNumber: 1,
+      floor: 1,
+      stepsTaken: 1,
+    });
+    const md119 = formatOnboardingFunnelMarkdown(funnel119);
+    expect(md119).toContain('2m 0.0s');
+    expect(md119).not.toContain('1m 60.0s');
+
+    // Non-overflowing boundaries remain accurate
+    let funnel594 = recordFunnelMilestone(createEmptyOnboardingFunnel(), 'run1_started', {
+      nowMs: 1_000,
+      runNumber: 1,
+      floor: 1,
+    });
+    funnel594 = recordFunnelMilestone(funnel594, 'first_move', {
+      nowMs: 1_000 + 59_940,
+      runNumber: 1,
+      floor: 1,
+      stepsTaken: 1,
+    });
+    expect(formatOnboardingFunnelMarkdown(funnel594)).toContain('59.9s');
+  });
+
+  it('[F-10][P2] avoids scanning party.members or battle.enemies on steady explore-to-explore movement steps', () => {
+    const run = createRun(20261206, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const dir = findWalkableMoveDir(run);
+    const moved1 = step(run, { type: 'move', dir }, CONTENT_PACK);
+    const dir2 = findWalkableMoveDir(moved1);
+    const moved2 = step(moved1, { type: 'move', dir: dir2 }, CONTENT_PACK);
+    expect(moved1.phase).toBe('explore');
+    expect(moved2.phase).toBe('explore');
+
+    let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+    funnel = observeRunStepForFunnel(funnel, run, moved1, 2_000);
+    expect(funnel.milestones.first_move).toBeDefined();
+
+    let partyMembersReads = 0;
+    let battleEnemiesReads = 0;
+
+    const spyPartyPrev = { activeIndex: moved1.party.activeIndex, maxSize: moved1.party.maxSize };
+    Object.defineProperty(spyPartyPrev, 'members', {
+      enumerable: true,
+      get() {
+        partyMembersReads += 1;
+        return moved1.party.members;
+      },
+    });
+    const spyPartyNext = { activeIndex: moved2.party.activeIndex, maxSize: moved2.party.maxSize };
+    Object.defineProperty(spyPartyNext, 'members', {
+      enumerable: true,
+      get() {
+        partyMembersReads += 1;
+        return moved2.party.members;
+      },
+    });
+    const spyBattleNext = {};
+    Object.defineProperty(spyBattleNext, 'enemies', {
+      enumerable: true,
+      get() {
+        battleEnemiesReads += 1;
+        return [];
+      },
+    });
+
+    const prevExploreSpy = {
+      ...moved1,
+      party: spyPartyPrev,
+    } as unknown as RunState;
+    const nextExploreSpy = {
+      ...moved2,
+      party: spyPartyNext,
+      battle: spyBattleNext,
+      lastEvents: [
+        ...moved2.lastEvents.filter((e) => e.type === 'moved' || e.type === 'encounter_moved'),
+        {
+          type: 'encounter_moved' as const,
+          encounterId: 'enc_spy',
+          from: { x: 1, y: 1 },
+          to: { x: 2, y: 1 },
+          aiState: 'patrol' as const,
+        },
+      ],
+    } as unknown as RunState;
+
+    const afterSteadyMove = observeRunStepForFunnel(funnel, prevExploreSpy, nextExploreSpy, 3_000);
+    expect(afterSteadyMove).toBe(funnel);
+    expect(partyMembersReads).toBe(0);
+    expect(battleEnemiesReads).toBe(0);
   });
 });
 
