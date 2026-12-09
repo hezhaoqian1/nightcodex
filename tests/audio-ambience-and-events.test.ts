@@ -1009,6 +1009,58 @@ describe('Track 2.2 — Floor-Theme Acoustic Texture (setAmbienceFloorTheme)', (
     },
   );
 
+  it.each([false, true])(
+    'never overshoots Nyquist when setReducedStimulus(true) fires late in an upward morph at low sample rates (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      vi.useFakeTimers();
+
+      // sr = 800 (nyqCap = 360, true Nyquist = 400): corrode_tide (216Hz, depth 86.4Hz) -> stele_mist (360Hz, depth 0Hz) on [3.0, 3.75].
+      // Firing setReducedStimulus(true) at t = 3.625 (0.125s < 0.25s left) must clamp lfoEndSec <= 3.75 so center + depth <= 360 everywhere.
+      const sampleRate = 800;
+      const nyqCap = sampleRate * 0.45; // 360
+      const trueNyquist = sampleRate * 0.5; // 400
+      const ctx = new MockAudioContext({
+        initialTimeSec: 2.0,
+        sampleRate,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({
+        createContext: () => ctx.asAudioContext(),
+        reducedStimulus: false,
+      });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = ctx.getBusNodes();
+      audio.setAmbienceFloorTheme('corrode_tide');
+      expect(audio.startAmbience('normal')).toBe(true);
+      ctx.advanceTime(1.0); // t = 3.0 (settled at 216Hz, lfoDepth = 86.4Hz)
+
+      const { bedFilter, lfoGain, bedGain } = getActiveAmbienceBed(ctx, ambienceGain);
+      expect(bedFilter.frequency.evaluateAt(3.0)).toBeCloseTo(216, 6);
+      expect(lfoGain.gain.evaluateAt(3.0)).toBeCloseTo(86.4, 6);
+
+      // Upward morph corrode_tide -> stele_mist over [3.0, 3.75].
+      audio.setAmbienceFloorTheme('stele_mist');
+      ctx.advanceTime(0.625); // t = 3.625 (0.125s remaining < 0.25s calm ramp)
+      audio.setReducedStimulus(true);
+
+      // Sample densely across [3.625, 4.0]: filterFreq ± lfoDepth must stay within [20, nyqCap] (especially at t = 3.75).
+      for (let step = 0; step <= 40; step += 1) {
+        const t = 3.625 + step * 0.01;
+        const center = bedFilter.frequency.evaluateAt(t);
+        const depth = lfoGain.gain.evaluateAt(t);
+        expect(center - depth).toBeGreaterThanOrEqual(20 - 1e-6);
+        expect(center + depth).toBeLessThanOrEqual(nyqCap + 1e-6);
+        expect(center + depth).toBeLessThan(trueNyquist);
+      }
+
+      expect(bedFilter.frequency.evaluateAt(3.75)).toBeCloseTo(nyqCap, 6);
+      expect(lfoGain.gain.evaluateAt(3.75)).toBeCloseTo(0, 6);
+      expect(bedGain.gain.evaluateAt(3.625 + 0.25)).toBeLessThanOrEqual(0.02);
+
+      audio.dispose();
+    },
+  );
+
   it('keeps morphAmbienceBed LFO frequency strictly positive and finite under degenerate and subnormal sample rates', () => {
     vi.useFakeTimers();
 
@@ -1218,6 +1270,78 @@ describe('Track 2.1 — Smooth Nocturnal <-> Boss Crossfade & Click-Free fadeOut
       expect(bed2.bedGain.gain.evaluateAt(tClamp + 2.0)).toBeCloseTo(0, 6);
       audio.dispose();
       expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each([false, true])(
+    'tears down and remounts cleanly when cancelling fadeOutAmbience encounters a morph fault (no zombie silent bed, omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      vi.useFakeTimers();
+
+      // 1. Recoverable fault on old bed's AudioParam during mid-fade startAmbience() -> tears down zombie bed & remounts audible bed.
+      const ctx = new MockAudioContext({
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = ctx.getBusNodes();
+      expect(audio.startAmbience('normal')).toBe(true);
+      ctx.advanceTime(1.0); // t = 3.0 (settled at 0.035)
+
+      const oldBed = getActiveAmbienceBed(ctx, ambienceGain);
+      audio.fadeOutAmbience(0.4); // ramps old bedGain -> 0 on [3.0, 3.4]
+      expect(vi.getTimerCount()).toBe(1);
+
+      ctx.advanceTime(0.2); // t = 3.2 (mid-fade)
+      oldBed.bedGain.gain.linearRampToValueAtTime = () => {
+        throw new Error('Injected old bed morph fault');
+      };
+
+      expect(audio.startAmbience('boss')).toBe(true);
+      expect(audio.isAmbienceRunning()).toBe(true);
+      expect(oldBed.noiseSource.stopCallCount).toBeGreaterThanOrEqual(1);
+      expect(oldBed.bedGain.activeConnections.size).toBe(0);
+      expect(ctx.liveNodes.size).toBe(9); // 4 bus + 5 fresh bed
+      expect(ctx.runningSources.size).toBe(2);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const newBed = getActiveAmbienceBed(ctx, ambienceGain);
+      expect(newBed.bedGain).not.toBe(oldBed.bedGain);
+      expect(newBed.bedGain.gain.evaluateAt(3.2 + 0.6)).toBeGreaterThan(0.03);
+
+      // Old fade-out window passing must not tear down the remounted bed.
+      vi.advanceTimersByTime(500);
+      expect(audio.isAmbienceRunning()).toBe(true);
+      expect(newBed.noiseSource.stopCallCount).toBe(0);
+      audio.dispose();
+
+      // 2. If remount also fails after mid-fade morph fault, stopAmbience() clears state with 0 leaked nodes/timers.
+      const ctxFail = new MockAudioContext({
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audioFail = new NightcodexAudio({ createContext: () => ctxFail.asAudioContext() });
+      expect(audioFail.unlock()).toBe(true);
+      const busFail = ctxFail.getBusNodes();
+      expect(audioFail.startAmbience('normal')).toBe(true);
+      ctxFail.advanceTime(1.0);
+
+      const failBed = getActiveAmbienceBed(ctxFail, busFail.ambienceGain);
+      audioFail.fadeOutAmbience(0.4);
+      ctxFail.advanceTime(0.2);
+      failBed.bedGain.gain.linearRampToValueAtTime = () => {
+        throw new Error('Injected old bed morph fault');
+      };
+      ctxFail.failOscillatorAfter = 0; // force remount failure
+
+      expect(audioFail.startAmbience('normal')).toBe(false);
+      expect(audioFail.isAmbienceRunning()).toBe(false);
+      expect(ctxFail.liveNodes.size).toBe(4);
+      expect(ctxFail.runningSources.size).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+
+      audioFail.dispose();
     },
   );
 });
