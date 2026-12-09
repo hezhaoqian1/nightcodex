@@ -440,6 +440,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   let pauseEpoch = 0;
   let activeResumeWaitEpoch = -1;
   let activeResumeWaitPromise = null;
+  let cancelActiveResumeWait = null;
   let activePerfPauseStart = null;
   let activePerfResumeTs = null;
   let skipGameplayRafRemaining = 0;
@@ -667,6 +668,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       skipGameplayRafRemaining -= 1;
       if (skipGameplayRafRemaining === 0 && activePerfPauseStart !== null) {
         const resumeFloor = activePerfResumeTs !== null ? activePerfResumeTs : activePerfPauseStart;
+        // Normal rAF #1 drain closes at max(pauseStart, resumeFloor, ts) to mask screenshot
+        // compositor readback tail across the single pause-spanning cooldown rAF (R4 contract);
+        // stalled-rAF waitResumeSettled timeouts close strictly at resumeFloor & bump resumeTimeoutCount.
         perfPauseWindows.push({
           startTs: activePerfPauseStart,
           endTs: Math.max(activePerfPauseStart, resumeFloor, ts),
@@ -1383,6 +1387,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     pausePerfRecording() {
       pauseDepth += 1;
       if (pauseDepth === 1) {
+        if (cancelActiveResumeWait !== null) {
+          const cancel = cancelActiveResumeWait;
+          cancelActiveResumeWait = null;
+          cancel();
+        }
         pauseEpoch += 1;
         activeResumeWaitEpoch = -1;
         activeResumeWaitPromise = null;
@@ -1412,9 +1421,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         pauseDepth -= 1;
         if (pauseDepth === 0) {
           if (prevRafTs !== null) {
-            // Skip ONLY the single pause-spanning rAF delta (ts1 - prevRafTs), closing the
-            // LongTask window at max(pauseStart, resumeNow, ts1) so rAF #2 (ts2 - ts1) is
-            // NEVER blacked out and BeginMainFrame clock skew can NEVER collapse endTs <= startTs.
+            // Skip ONLY the single pause-spanning rAF delta (ts1 - prevRafTs): normal rAF #1 drain
+            // closes the compositor cooldown window at max(pauseStart, resumeNow, ts1) (so rAF #2 is
+            // NEVER blacked out and BeginMainFrame clock skew can NEVER collapse endTs <= startTs),
+            // while stalled-rAF waitResumeSettled timeouts close strictly at resumeNow and increment
+            // resumeTimeoutCount.
             activePerfResumeTs = resumeNow;
             skipGameplayRafRemaining = 1;
           } else {
@@ -1454,6 +1465,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         return activeResumeWaitPromise;
       }
       let settled = false;
+      let finishRef = null;
       const waitPromise = new Promise((resolve) => {
         let timerId = null;
         const finish = (drainedByRaf) => {
@@ -1462,6 +1474,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           if (activeResumeWaitEpoch === myEpoch) {
             activeResumeWaitEpoch = -1;
             activeResumeWaitPromise = null;
+          }
+          if (cancelActiveResumeWait === cancelThisWait) {
+            cancelActiveResumeWait = null;
           }
           if (timerId !== null) {
             clearTimeout(timerId);
@@ -1483,6 +1498,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           }
           resolve(pauseEpoch !== myEpoch ? true : drainedByRaf);
         };
+        const cancelThisWait = () => finish(true);
+        finishRef = cancelThisWait;
         if (typeof setTimeout === 'function') {
           timerId = setTimeout(() => finish(false), limitMs);
         }
@@ -1508,6 +1525,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       if (!settled) {
         activeResumeWaitEpoch = myEpoch;
         activeResumeWaitPromise = waitPromise;
+        cancelActiveResumeWait = finishRef;
       }
       return waitPromise;
     },
@@ -1776,6 +1794,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       longTasks.length = 0;
       completedBattleEntries.length = 0;
       perfPauseWindows.length = 0;
+      if (cancelActiveResumeWait !== null) {
+        const cancel = cancelActiveResumeWait;
+        cancelActiveResumeWait = null;
+        cancel();
+      }
       pauseDepth = 0;
       pauseEpoch += 1;
       activeResumeWaitEpoch = -1;
@@ -2338,6 +2361,22 @@ export async function collectProbeTelemetrySegment(
   };
 }
 
+function sanitizeNonNegCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function isMeasuredFramePacing(fp: FramePacingSummary): boolean {
+  return (
+    sanitizeNonNegCount(fp.totalFrames) > 0 &&
+    typeof fp.medianMs === 'number' &&
+    Number.isFinite(fp.medianMs) &&
+    fp.medianMs > 0 &&
+    typeof fp.effectiveHz === 'number' &&
+    Number.isFinite(fp.effectiveHz) &&
+    fp.effectiveHz > 0
+  );
+}
+
 export function aggregateProbeTelemetry(
   segments: readonly ProbeTelemetrySegment[],
 ): ProbeTelemetrySnapshot {
@@ -2363,17 +2402,18 @@ export function aggregateProbeTelemetry(
   if (segments.length === 1) {
     const sole = segments[0]!;
     const segMedianMs =
-      Number.isFinite(sole.framePacing.medianMs) && sole.framePacing.medianMs > 0
+      typeof sole.framePacing.medianMs === 'number' &&
+      Number.isFinite(sole.framePacing.medianMs) &&
+      sole.framePacing.medianMs > 0
         ? sole.framePacing.medianMs
         : undefined;
     const segEffectiveHz =
-      Number.isFinite(sole.framePacing.effectiveHz) && sole.framePacing.effectiveHz > 0
+      typeof sole.framePacing.effectiveHz === 'number' &&
+      Number.isFinite(sole.framePacing.effectiveHz) &&
+      sole.framePacing.effectiveHz > 0
         ? sole.framePacing.effectiveHz
         : undefined;
-    const soleUnmeasured =
-      sole.framePacing.totalFrames <= 0 ||
-      segMedianMs === undefined ||
-      segEffectiveHz === undefined;
+    const soleUnmeasured = !isMeasuredFramePacing(sole.framePacing);
     const soleWarning = soleUnmeasured
       ? `Segment telemetry incomplete: 1/1 segment recorded ${sole.framePacing.totalFrames} frames / ${Number.isFinite(sole.framePacing.effectiveHz) ? `${sole.framePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${sole.framePacing.medianMs}ms)`
       : undefined;
@@ -2395,7 +2435,7 @@ export function aggregateProbeTelemetry(
             ? { segmentEffectiveHz: segEffectiveHz }
             : {}),
       })),
-      resumeTimeoutCount: sole.resumeTimeoutCount ?? 0,
+      resumeTimeoutCount: sanitizeNonNegCount(sole.resumeTimeoutCount),
       ...(soleWarning !== undefined ? { segmentHzDriftWarning: soleWarning } : {}),
     };
   }
@@ -2419,22 +2459,26 @@ export function aggregateProbeTelemetry(
   const unmeasuredSegmentDetails: string[] = [];
   for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
     const seg = segments[segIdx]!;
-    errors.push(...seg.errors);
-    warnings.push(...seg.warnings);
-    gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
-    bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
-    if (
-      seg.framePacing.totalFrames > 0 &&
-      Number.isFinite(seg.framePacing.effectiveHz) &&
-      seg.framePacing.effectiveHz > 0
-    ) {
+    for (let i = 0; i < seg.errors.length; i += 1) {
+      errors.push(seg.errors[i]!);
+    }
+    for (let i = 0; i < seg.warnings.length; i += 1) {
+      warnings.push(seg.warnings[i]!);
+    }
+    for (let i = 0; i < seg.rawFrames.gameplayFrameDeltas.length; i += 1) {
+      gameplayFrameDeltas.push(seg.rawFrames.gameplayFrameDeltas[i]!);
+    }
+    for (let i = 0; i < seg.rawFrames.bootFrameDeltas.length; i += 1) {
+      bootFrameDeltas.push(seg.rawFrames.bootFrameDeltas[i]!);
+    }
+    if (isMeasuredFramePacing(seg.framePacing)) {
       positiveSegmentHz.push(seg.framePacing.effectiveHz);
     } else {
       const hzLabel = Number.isFinite(seg.framePacing.effectiveHz)
         ? `${seg.framePacing.effectiveHz}Hz`
         : 'NaNHz';
       unmeasuredSegmentDetails.push(
-        `seg#${segIdx + 1}: ${seg.framePacing.totalFrames} frames / ${hzLabel}`,
+        `seg#${segIdx + 1}: ${seg.framePacing.totalFrames} frames / ${hzLabel} (medianMs=${seg.framePacing.medianMs}ms)`,
       );
     }
 
@@ -2446,10 +2490,7 @@ export function aggregateProbeTelemetry(
     gameplayTotalMs += seg.longTasks.gameplayTotalMs;
     totalCount += seg.longTasks.totalCount;
     if (seg.longTasks.maxDurationMs > maxDurationMs) maxDurationMs = seg.longTasks.maxDurationMs;
-    resumeTimeoutCount +=
-      typeof seg.resumeTimeoutCount === 'number' && Number.isFinite(seg.resumeTimeoutCount) && seg.resumeTimeoutCount > 0
-        ? seg.resumeTimeoutCount
-        : 0;
+    resumeTimeoutCount += sanitizeNonNegCount(seg.resumeTimeoutCount);
 
     const segMedianMs =
       Number.isFinite(seg.framePacing.medianMs) && seg.framePacing.medianMs > 0
