@@ -4478,36 +4478,54 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     };
 
     const claimErrors: string[] = [];
+    let checkedClaims = 0;
     for (const line of sec20Lines) {
       const cells = line.split('|').map((c) => c.trim());
       const id = cells[1]!.replace(/`/g, '');
       const selfRelic = relicById.get(id)!;
       const selfMag = benefitMagnitude(selfRelic);
       const positioning = cells[7] ?? '';
-      for (const m of positioning.matchAll(/([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{4})(?:\s*([+-]?\d+)%?)?/g)) {
+      let prevPeerName: string | undefined;
+      let prevPeerMag: number | undefined;
+      let prevMatchEnd = -1;
+      for (const m of positioning.matchAll(/([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{2,6})(?:\s*([+-]?\d+)%?)?/g)) {
         const op = m[1]!;
         const peerName = m[2]!;
         const citedNumStr = m[3];
+        const matchStart = m.index ?? 0;
+        const matchEnd = matchStart + m[0].length;
         const peer = relicByName.get(peerName);
-        if (peer === undefined) continue;
+        if (peer === undefined) {
+          claimErrors.push(`${id}: unresolved peer relic name "${peerName}" in docs/CODEX.md §20.1`);
+          prevPeerName = undefined;
+          prevPeerMag = undefined;
+          prevMatchEnd = -1;
+          continue;
+        }
+        checkedClaims += 1;
         const peerMag = benefitMagnitude(peer);
         if (citedNumStr !== undefined && Math.abs(Number(citedNumStr)) !== peerMag) {
           claimErrors.push(`${id}: cited ${peerName} ${citedNumStr} != actual ${String(peerMag)}`);
         }
-        const prefixBeforeMatch = positioning.slice(0, m.index ?? 0);
-        const lastOpenParen = Math.max(prefixBeforeMatch.lastIndexOf('（'), prefixBeforeMatch.lastIndexOf('('));
-        const segmentSinceParen = lastOpenParen >= 0 ? prefixBeforeMatch.slice(lastOpenParen + 1) : prefixBeforeMatch;
-        const isFirstInChain = !/[<>]/.test(segmentSinceParen);
-        if (isFirstInChain) {
-          if (op === '>' && !(selfMag > peerMag)) {
-            claimErrors.push(`${id}(${String(selfMag)}) claims > ${peerName}(${String(peerMag)})`);
-          }
-          if (op === '<' && !(selfMag < peerMag)) {
-            claimErrors.push(`${id}(${String(selfMag)}) claims < ${peerName}(${String(peerMag)})`);
-          }
+        const between = prevMatchEnd >= 0 ? positioning.slice(prevMatchEnd, matchStart) : undefined;
+        const continuesChain = between !== undefined && /^\s*$/.test(between);
+        const lhsLabel = continuesChain && prevPeerName !== undefined ? prevPeerName : id;
+        const lhsMag = continuesChain && prevPeerMag !== undefined ? prevPeerMag : selfMag;
+        if (op === '>' && !(lhsMag > peerMag)) {
+          claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims > ${peerName}(${String(peerMag)})`);
         }
+        if (op === '<' && !(lhsMag < peerMag)) {
+          claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims < ${peerName}(${String(peerMag)})`);
+        }
+        prevPeerName = peerName;
+        prevPeerMag = peerMag;
+        prevMatchEnd = matchEnd;
       }
     }
+    expect(
+      checkedClaims,
+      'Must inspect > 0 inline > / < numeric claims in docs/CODEX.md §20.1 (prevent vacuous pass)',
+    ).toBeGreaterThan(0);
     expect(claimErrors, 'All inline > / < numeric claims in docs/CODEX.md §20.1 must hold against src/data/relics.ts').toEqual([]);
   });
 

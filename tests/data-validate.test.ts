@@ -4190,6 +4190,8 @@ describe('CodexDataset static validation', () => {
 
     const echoRelics = CODEX_DATASET.relics.filter((r) => r.benefit.type === 'echo_ratio_bonus');
     expect(echoRelics.length).toBeGreaterThanOrEqual(5);
+    let checkedCodexRows = 0;
+    const checkedCodexIds: string[] = [];
     for (const r of echoRelics) {
       expect(
         r.benefitText,
@@ -4201,6 +4203,8 @@ describe('CodexDataset static validation', () => {
       ).not.toContain('跨族');
       const codexRow = sec20Lines.find((l) => l.includes(`\`${r.id}\``));
       if (codexRow !== undefined) {
+        checkedCodexRows += 1;
+        checkedCodexIds.push(r.id);
         expect(
           codexRow,
           `[R51 P1-3] docs/CODEX.md §20.1 row for ${r.id} must not falsely claim 跨族`,
@@ -4211,6 +4215,14 @@ describe('CodexDataset static validation', () => {
         ).toContain('回廊编磬');
       }
     }
+    expect(
+      checkedCodexRows,
+      '[R51 P1-3] Must inspect >= 2 echo_ratio_bonus rows in docs/CODEX.md §20.1 (prevent silent 0-match pass)',
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      checkedCodexIds,
+      '[R51 P1-3] Batch 8A echo relics relic_threshold_buckler and relic_mist_lantern must be present in docs/CODEX.md §20.1',
+    ).toEqual(expect.arrayContaining(['relic_threshold_buckler', 'relic_mist_lantern']));
   });
 
   it('[R54 P1-1/P1-2/P1-4] enforces F5 normal scale/effHp strictly below F5 guardian elites, >=3%/+6 global relic drawback floor, and §3.5 status decay rules', () => {
