@@ -2413,7 +2413,12 @@ export function aggregateProbeTelemetry(
             ? { segmentEffectiveHz: segEffectiveHz }
             : {}),
       })),
-      resumeTimeoutCount: sole.resumeTimeoutCount ?? 0,
+      resumeTimeoutCount:
+        typeof sole.resumeTimeoutCount === 'number' &&
+        Number.isFinite(sole.resumeTimeoutCount) &&
+        sole.resumeTimeoutCount > 0
+          ? sole.resumeTimeoutCount
+          : 0,
       ...(soleWarning !== undefined ? { segmentHzDriftWarning: soleWarning } : {}),
     };
   }

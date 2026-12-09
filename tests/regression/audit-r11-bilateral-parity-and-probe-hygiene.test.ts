@@ -704,7 +704,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
   });
 
   it(
-    'Core [R66-3a/3b] + cycleBattleTarget Bilateral Parity + Default-11 maxSteps=1200 + 100% 5F Boss (f5_abyss_fume): sparse/non-array ExploreScene===BattleUiMirror, living-order Tab cycle & playthrough-aligned seed=7 termination',
+    'Core [R66-3a/3b] + cycleBattleTarget Bilateral Parity + Default-11 maxSteps=1200 + 100% 5F Boss (seed=7 f5_warden_brazier & seed=3 f5_abyss_fume): sparse/non-array ExploreScene===BattleUiMirror, living-order Tab cycle & playthrough-aligned termination',
     () => {
       // (1) True bilateral [R66-3a/3b]: ExploreScene.resolveSelectedTargetIndex === BattleUiMirror on non-array & sparse/null enemies
       const scene = new ExploreScene() as unknown as ExploreSceneTargetAccess;
@@ -812,58 +812,71 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       expect(() => parseCliArgs(['--campaign', '--seed=42'])).toThrow(/--campaign/i);
       expect(() => parseCliArgs(['--campaign', '--seeds=1,2'])).toThrow(/--campaign/i);
 
-      // (4) Exact playthrough.ts-aligned explore loop on seed=7: reaches 5F `f5_abyss_fume` with 0 action_ignored within default maxSteps
-      let st = createShadowRun(7, 5);
-      const runMirror = new BattleUiMirror();
-      const recentExplorePos: string[] = [];
-      let acts = 0;
-      let stepsOnFloor = 0;
-      let battlesOnFloor = 0;
-      let actionIgnoredCount = 0;
-      let saw5FBossArchetype: string | null = null;
-      while (acts < defaultOpts.maxSteps && st.phase !== 'victory' && st.phase !== 'gameover') {
-        const curPosKey = `${st.floor}:${st.dungeon.playerPos.x},${st.dungeon.playerPos.y}`;
-        const isOsc = recentExplorePos.filter((k) => k === curPosKey).length >= 2;
-        const plan =
-          st.phase === 'battle'
-            ? decideBattleAction(st, runMirror)
-            : decideExploreAction(st, { stepsOnFloor, battlesOnFloor, avoidEncounters: !isOsc });
-        const next = stepShadow(st, plan.simInput);
-        if (next.lastEvents.some((ev) => ev.type === 'action_ignored')) {
-          actionIgnoredCount += 1;
-        }
-        const enteringBattle = st.phase !== 'battle' && next.phase === 'battle';
-        const leavingBattle = st.phase === 'battle' && next.phase === 'explore';
-        if (enteringBattle) {
-          runMirror.reset();
-          battlesOnFloor += 1;
-          if (next.floor === 5 && next.battle?.isBoss) {
-            saw5FBossArchetype = next.battle.bossState?.archetypeId ?? null;
+      // (4) Exact playthrough.ts-aligned explore loop: pin deterministic 5F boss archetypes for both
+      //     seed=7 (`f5_warden_brazier`) and seed=3 (`f5_abyss_fume`) with 0 action_ignored within default maxSteps
+      const runShadowCampaignSeed = (seed: number) => {
+        let st = createShadowRun(seed, 5);
+        const runMirror = new BattleUiMirror();
+        const recentExplorePos: string[] = [];
+        let acts = 0;
+        let stepsOnFloor = 0;
+        let battlesOnFloor = 0;
+        let actionIgnoredCount = 0;
+        let saw5FBossArchetype: string | null = null;
+        while (acts < defaultOpts.maxSteps && st.phase !== 'victory' && st.phase !== 'gameover') {
+          const curPosKey = `${st.floor}:${st.dungeon.playerPos.x},${st.dungeon.playerPos.y}`;
+          const isOsc = recentExplorePos.filter((k) => k === curPosKey).length >= 2;
+          const plan =
+            st.phase === 'battle'
+              ? decideBattleAction(st, runMirror)
+              : decideExploreAction(st, { stepsOnFloor, battlesOnFloor, avoidEncounters: !isOsc });
+          const next = stepShadow(st, plan.simInput);
+          if (next.lastEvents.some((ev) => ev.type === 'action_ignored')) {
+            actionIgnoredCount += 1;
           }
-        } else if (leavingBattle) {
-          runMirror.reset();
-        } else if (next.floor > st.floor) {
-          stepsOnFloor = 0;
-          battlesOnFloor = 0;
-          recentExplorePos.length = 0;
-        } else if (st.phase === 'explore' && next.phase === 'explore' && plan.simInput.type === 'move') {
-          stepsOnFloor += 1;
-          const revealedSecret = next.lastEvents.some((ev) => ev.type === 'secret_room_revealed');
-          if (!revealedSecret) {
-            recentExplorePos.push(`${next.floor}:${next.dungeon.playerPos.x},${next.dungeon.playerPos.y}`);
-            if (recentExplorePos.length > 8) {
-              recentExplorePos.shift();
+          const enteringBattle = st.phase !== 'battle' && next.phase === 'battle';
+          const leavingBattle = st.phase === 'battle' && next.phase === 'explore';
+          if (enteringBattle) {
+            runMirror.reset();
+            battlesOnFloor += 1;
+            if (next.floor === 5 && next.battle?.isBoss) {
+              saw5FBossArchetype = next.battle.bossState?.archetypeId ?? null;
+            }
+          } else if (leavingBattle) {
+            runMirror.reset();
+          } else if (next.floor > st.floor) {
+            stepsOnFloor = 0;
+            battlesOnFloor = 0;
+            recentExplorePos.length = 0;
+          } else if (st.phase === 'explore' && next.phase === 'explore' && plan.simInput.type === 'move') {
+            stepsOnFloor += 1;
+            const revealedSecret = next.lastEvents.some((ev) => ev.type === 'secret_room_revealed');
+            if (!revealedSecret) {
+              recentExplorePos.push(`${next.floor}:${next.dungeon.playerPos.x},${next.dungeon.playerPos.y}`);
+              if (recentExplorePos.length > 8) {
+                recentExplorePos.shift();
+              }
             }
           }
+          st = next;
+          acts += 1;
         }
-        st = next;
-        acts += 1;
-      }
-      expect(actionIgnoredCount).toBe(0);
-      expect(st.phase === 'victory' || st.phase === 'gameover').toBe(true);
-      expect(st.floor).toBe(5);
-      expect(acts).toBeLessThan(defaultOpts.maxSteps);
-      expect(['f5_warden_brazier', 'f5_abyss_fume']).toContain(saw5FBossArchetype);
+        return { st, acts, actionIgnoredCount, saw5FBossArchetype };
+      };
+
+      const seed7 = runShadowCampaignSeed(7);
+      expect(seed7.actionIgnoredCount).toBe(0);
+      expect(seed7.st.phase === 'victory' || seed7.st.phase === 'gameover').toBe(true);
+      expect(seed7.st.floor).toBe(5);
+      expect(seed7.acts).toBeLessThan(defaultOpts.maxSteps);
+      expect(seed7.saw5FBossArchetype).toBe('f5_warden_brazier');
+
+      const seed3 = runShadowCampaignSeed(3);
+      expect(seed3.actionIgnoredCount).toBe(0);
+      expect(seed3.st.phase === 'victory' || seed3.st.phase === 'gameover').toBe(true);
+      expect(seed3.st.floor).toBe(5);
+      expect(seed3.acts).toBeLessThan(defaultOpts.maxSteps);
+      expect(seed3.saw5FBossArchetype).toBe('f5_abyss_fume');
     },
     15_000,
   );
