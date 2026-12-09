@@ -151,6 +151,7 @@ const PATROL_LANTERN_HOVER_OUTER_DIST = 0.5;
 const PATROL_LANTERN_HOVER_INNER_DIST = 0.15;
 
 /** Reusable scratch pool and active list for 3F visible patrol lanterns (zero per-frame heap allocations). */
+const MAX_PATROL_LANTERN_POOL = 64;
 const SCRATCH_PATROL_LANTERN_POOL: ResolvedPatrolLantern[] = [];
 const SCRATCH_VISIBLE_PATROL_LANTERNS: ResolvedPatrolLantern[] = [];
 
@@ -2654,7 +2655,10 @@ function getCorridorDepthGradKeys(floor: FloorNumber, tsKey: number): CorridorDe
     mistESoft: `${gradPrefix}mistE:${tsKey}:0.22`,
   });
   if (cache.size >= MAX_CORRIDOR_KEY_CACHE_PER_FLOOR) {
-    cache.clear();
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
   }
   cache.set(tsKey, keys);
   return keys;
@@ -2954,6 +2958,8 @@ function getLanternGlowSprite(): HTMLCanvasElement | null {
   sprite.height = size;
   const sCtx = sprite.getContext('2d');
   if (!sCtx) {
+    sprite.width = 0;
+    sprite.height = 0;
     return null;
   }
   const grad = sCtx.createRadialGradient(half, half, 0, half, half, half);
@@ -3062,7 +3068,8 @@ function drawViewportVignette(
       cachedViewportVignette.height !== height ||
       cachedViewportVignette.floor !== floor
     ) {
-      const canvas = cachedViewportVignette?.canvas ?? document.createElement('canvas');
+      const reusedPrev = cachedViewportVignette?.canvas ?? null;
+      const canvas = reusedPrev ?? document.createElement('canvas');
       if (canvas.width !== width) {
         canvas.width = width;
       }
@@ -3074,6 +3081,12 @@ function drawViewportVignette(
         vCtx.clearRect(0, 0, width, height);
         fillViewportVignetteGradient(vCtx, width, height, floor);
         cachedViewportVignette = { width, height, floor, canvas };
+      } else {
+        canvas.width = 0;
+        canvas.height = 0;
+        if (reusedPrev !== null && cachedViewportVignette?.canvas === reusedPrev) {
+          cachedViewportVignette = null;
+        }
       }
     }
     if (
@@ -3090,6 +3103,7 @@ function drawViewportVignette(
   fillViewportVignetteGradient(ctx, width, height, floor);
 }
 
+const MAX_PLAYER_CLOAK_GRADIENTS_PER_CTX = 16;
 let playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
 
 function getCachedPlayerCloakGradient(
@@ -3111,13 +3125,17 @@ function getCachedPlayerCloakGradient(
   grad.addColorStop(0, PALETTE.bgElevated);
   grad.addColorStop(0.45, PALETTE.bgPanel);
   grad.addColorStop(1, PALETTE.inkDeep);
-  if (cache.size >= 16) {
-    cache.clear();
+  if (cache.size >= MAX_PLAYER_CLOAK_GRADIENTS_PER_CTX) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
   }
   cache.set(key, grad);
   return grad;
 }
 
+const MAX_TILE_LINEAR_GRADIENTS_PER_CTX = 128;
 let tileLinearGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
 
 function getCachedTileLinearGradient(
@@ -3142,8 +3160,11 @@ function getCachedTileLinearGradient(
   for (const [offset, color] of stops) {
     grad.addColorStop(offset, color);
   }
-  if (cache.size >= 128) {
-    cache.clear();
+  if (cache.size >= MAX_TILE_LINEAR_GRADIENTS_PER_CTX) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
   }
   cache.set(key, grad);
   return grad;
@@ -3414,6 +3435,7 @@ interface StaticDungeonCache {
   cellLookup: PackedCellLookup | null;
   readonly dirtyDrawCells: DungeonRenderCell[];
   readonly canvas: HTMLCanvasElement;
+  readonly canvasCtx: CanvasRenderingContext2D | null;
   readonly visibleWalkableCells: DungeonRenderCell[];
   readonly exploredWalkableCells: DungeonRenderCell[];
   readonly visibleWallCells: DungeonRenderCell[];
@@ -3426,28 +3448,31 @@ interface StaticDungeonCache {
 let cachedStaticDungeon: StaticDungeonCache | null = null;
 
 /**
- * Releases module-level offscreen tile/vignette/static-dungeon canvases and compact
- * grid snapshot buffers to avoid retaining backing buffers and detached dungeon views after unmount.
+ * Drops cached Canvas2D tile/player gradients associated with a single rendering context.
  */
-export function disposeTileCaches(): void {
-  playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
-  tileLinearGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
-  CORRIDOR_DEPTH_KEY_CACHES[1].clear();
-  CORRIDOR_DEPTH_KEY_CACHES[2].clear();
-  CORRIDOR_DEPTH_KEY_CACHES[3].clear();
-  CORRIDOR_DEPTH_KEY_CACHES[4].clear();
-  CORRIDOR_DEPTH_KEY_CACHES[5].clear();
-  if (cachedLanternGlowSprite !== null) {
-    cachedLanternGlowSprite.width = 0;
-    cachedLanternGlowSprite.height = 0;
-    cachedLanternGlowSprite = null;
+export function releaseTileContextCaches(ctx: CanvasRenderingContext2D | null | undefined): void {
+  if (ctx != null) {
+    playerCloakGradByCtx.delete(ctx);
+    tileLinearGradByCtx.delete(ctx);
   }
+}
+
+/**
+ * Releases floor-specific static dungeon & viewport vignette offscreen canvases and
+ * transient scratch pools (e.g., on floor transitions or run restarts) while keeping
+ * the tiny 128x128 floor-independent lantern glow sprite warm.
+ */
+export function releaseTileFloorCache(): void {
   if (cachedViewportVignette !== null) {
     cachedViewportVignette.canvas.width = 0;
     cachedViewportVignette.canvas.height = 0;
     cachedViewportVignette = null;
   }
   if (cachedStaticDungeon !== null) {
+    if (cachedStaticDungeon.canvasCtx !== null) {
+      playerCloakGradByCtx.delete(cachedStaticDungeon.canvasCtx);
+      tileLinearGradByCtx.delete(cachedStaticDungeon.canvasCtx);
+    }
     cachedStaticDungeon.canvas.width = 0;
     cachedStaticDungeon.canvas.height = 0;
     cachedStaticDungeon.gridCells.length = 0;
@@ -3472,6 +3497,26 @@ export function disposeTileCaches(): void {
   SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
   SCRATCH_CORRODE_CELL_LOOKUP.clear();
   SCRATCH_STANDALONE_TIDE_CELLS.clear();
+}
+
+/**
+ * Releases module-level offscreen tile/vignette/static-dungeon canvases and compact
+ * grid snapshot buffers to avoid retaining backing buffers and detached dungeon views after unmount.
+ */
+export function disposeTileCaches(): void {
+  releaseTileFloorCache();
+  playerCloakGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+  tileLinearGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
+  CORRIDOR_DEPTH_KEY_CACHES[1].clear();
+  CORRIDOR_DEPTH_KEY_CACHES[2].clear();
+  CORRIDOR_DEPTH_KEY_CACHES[3].clear();
+  CORRIDOR_DEPTH_KEY_CACHES[4].clear();
+  CORRIDOR_DEPTH_KEY_CACHES[5].clear();
+  if (cachedLanternGlowSprite !== null) {
+    cachedLanternGlowSprite.width = 0;
+    cachedLanternGlowSprite.height = 0;
+    cachedLanternGlowSprite = null;
+  }
 }
 
 function isKnownWallCell(neighbor: DungeonRenderCell | undefined): boolean {
@@ -4916,129 +4961,132 @@ function tryIncrementalStaticPatch(
 
   const dirtyDrawCells = prevCache.dirtyDrawCells;
   dirtyDrawCells.length = 0;
+  try {
+    const minGx = Math.max(0, Math.floor(-effDrawOriginX / tileSize));
+    const maxGx = Math.min(gridWidth - 1, Math.ceil((bufW - effDrawOriginX) / tileSize) - 1);
+    const minGy = Math.max(0, Math.floor(-effDrawOriginY / tileSize));
+    const maxGy = Math.min(gridHeight - 1, Math.ceil((bufH - effDrawOriginY) / tileSize) - 1);
 
-  const minGx = Math.max(0, Math.floor(-effDrawOriginX / tileSize));
-  const maxGx = Math.min(gridWidth - 1, Math.ceil((bufW - effDrawOriginX) / tileSize) - 1);
-  const minGy = Math.max(0, Math.floor(-effDrawOriginY / tileSize));
-  const maxGy = Math.min(gridHeight - 1, Math.ceil((bufH - effDrawOriginY) / tileSize) - 1);
+    let dirtyClipCount = 0;
+    let dirtyMinX = bufW;
+    let dirtyMinY = bufH;
+    let dirtyMaxX = 0;
+    let dirtyMaxY = 0;
 
-  let dirtyClipCount = 0;
-  let dirtyMinX = bufW;
-  let dirtyMinY = bufH;
-  let dirtyMaxX = 0;
-  let dirtyMaxY = 0;
+    for (let gy = minGy; gy <= maxGy; gy += 1) {
+      const rowOffset = gy * gridWidth;
+      const ty = effDrawOriginY + gy * tileSize;
+      const visY0 = ty < 0 ? 0 : ty;
+      const visY1 = ty + tileSize > bufH ? bufH : ty + tileSize;
+      if (visY1 <= visY0) continue;
 
-  for (let gy = minGy; gy <= maxGy; gy += 1) {
-    const rowOffset = gy * gridWidth;
-    const ty = effDrawOriginY + gy * tileSize;
-    const visY0 = ty < 0 ? 0 : ty;
-    const visY1 = ty + tileSize > bufH ? bufH : ty + tileSize;
-    if (visY1 <= visY0) continue;
+      for (let gx = minGx; gx <= maxGx; gx += 1) {
+        const idx = rowOffset + gx;
+        const tx = effDrawOriginX + gx * tileSize;
+        const visX0 = tx < 0 ? 0 : tx;
+        const visX1 = tx + tileSize > bufW ? bufW : tx + tileSize;
+        if (visX1 <= visX0) continue;
 
-    for (let gx = minGx; gx <= maxGx; gx += 1) {
-      const idx = rowOffset + gx;
-      const tx = effDrawOriginX + gx * tileSize;
-      const visX0 = tx < 0 ? 0 : tx;
-      const visX1 = tx + tileSize > bufW ? bufW : tx + tileSize;
-      if (visX1 <= visX0) continue;
+        const cell = gridCells[idx];
+        const isNowNonHidden = cell !== undefined && cell !== null && cell.fog !== 'hidden';
+        const wasNonHidden = ((prevStates[idx] ?? 0) & CELL_STATE_FOG_MASK) !== 0;
 
-      const cell = gridCells[idx];
-      const isNowNonHidden = cell !== undefined && cell !== null && cell.fog !== 'hidden';
-      const wasNonHidden = ((prevStates[idx] ?? 0) & CELL_STATE_FOG_MASK) !== 0;
-
-      let isDirty = dirtyFlags[idx] !== 0;
-      if (!isDirty && hasShift && isNowNonHidden) {
-        if (visX0 < validX0 || visX1 > validX1 || visY0 < validY0 || visY1 > validY1) {
-          isDirty = true;
-          dirtyFlags[idx] = 1;
-        }
-      }
-
-      if (!isDirty || (!isNowNonHidden && !wasNonHidden)) {
-        dirtyFlags[idx] = 0;
-        continue;
-      }
-
-      dirtyClipCount += 1;
-      if (visX0 < dirtyMinX) dirtyMinX = visX0;
-      if (visY0 < dirtyMinY) dirtyMinY = visY0;
-      if (visX1 > dirtyMaxX) dirtyMaxX = visX1;
-      if (visY1 > dirtyMaxY) dirtyMaxY = visY1;
-      if (isNowNonHidden) {
-        dirtyDrawCells.push(cell);
-      }
-    }
-  }
-
-  if (
-    onScreenNonHiddenCount > 0 &&
-    dirtyDrawCells.length > onScreenNonHiddenCount * 0.75 &&
-    dirtyDrawCells.length > 16
-  ) {
-    return false;
-  }
-
-  const floor = prevCache.floor;
-  const abyssBg = getFloorTheme(floor).palette.abyssBg;
-
-  if (hasShift) {
-    staticCtx.save();
-    try {
-      staticCtx.drawImage(staticCanvas, shiftX, shiftY);
-      staticCtx.fillStyle = abyssBg;
-      if (shiftX > 0) {
-        staticCtx.fillRect(0, 0, shiftX, bufH);
-      } else if (shiftX < 0) {
-        staticCtx.fillRect(bufW + shiftX, 0, -shiftX, bufH);
-      }
-      if (shiftY > 0) {
-        staticCtx.fillRect(validX0, 0, validX1 - validX0, shiftY);
-      } else if (shiftY < 0) {
-        staticCtx.fillRect(validX0, bufH + shiftY, validX1 - validX0, -shiftY);
-      }
-    } finally {
-      staticCtx.restore();
-    }
-  }
-
-  if (dirtyClipCount > 0) {
-    staticCtx.save();
-    try {
-      if (typeof staticCtx.setLineDash === 'function') {
-        staticCtx.setLineDash(EMPTY_LINE_DASH);
-      }
-      staticCtx.beginPath();
-      for (let gy = minGy; gy <= maxGy; gy += 1) {
-        const rowOffset = gy * gridWidth;
-        const ty = effDrawOriginY + gy * tileSize;
-        for (let gx = minGx; gx <= maxGx; gx += 1) {
-          if (dirtyFlags[rowOffset + gx] !== 0) {
-            staticCtx.rect(effDrawOriginX + gx * tileSize, ty, tileSize, tileSize);
+        let isDirty = dirtyFlags[idx] !== 0;
+        if (!isDirty && hasShift && isNowNonHidden) {
+          if (visX0 < validX0 || visX1 > validX1 || visY0 < validY0 || visY1 > validY1) {
+            isDirty = true;
+            dirtyFlags[idx] = 1;
           }
         }
-      }
-      staticCtx.clip();
-      staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
-      staticCtx.fillStyle = abyssBg;
-      staticCtx.fillRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
 
-      if (dirtyDrawCells.length > 0) {
-        renderStaticTilesToContext(
-          staticCtx,
-          dirtyDrawCells,
-          gridCells,
-          gridWidth,
-          gridHeight,
-          null,
-          effDrawOriginX,
-          effDrawOriginY,
-          tileSize,
-          floor,
-        );
+        if (!isDirty || (!isNowNonHidden && !wasNonHidden)) {
+          dirtyFlags[idx] = 0;
+          continue;
+        }
+
+        dirtyClipCount += 1;
+        if (visX0 < dirtyMinX) dirtyMinX = visX0;
+        if (visY0 < dirtyMinY) dirtyMinY = visY0;
+        if (visX1 > dirtyMaxX) dirtyMaxX = visX1;
+        if (visY1 > dirtyMaxY) dirtyMaxY = visY1;
+        if (isNowNonHidden) {
+          dirtyDrawCells.push(cell);
+        }
       }
-    } finally {
-      staticCtx.restore();
     }
+
+    if (
+      onScreenNonHiddenCount > 0 &&
+      dirtyDrawCells.length > onScreenNonHiddenCount * 0.75 &&
+      dirtyDrawCells.length > 16
+    ) {
+      return false;
+    }
+
+    const floor = prevCache.floor;
+    const abyssBg = getFloorTheme(floor).palette.abyssBg;
+
+    if (hasShift) {
+      staticCtx.save();
+      try {
+        staticCtx.drawImage(staticCanvas, shiftX, shiftY);
+        staticCtx.fillStyle = abyssBg;
+        if (shiftX > 0) {
+          staticCtx.fillRect(0, 0, shiftX, bufH);
+        } else if (shiftX < 0) {
+          staticCtx.fillRect(bufW + shiftX, 0, -shiftX, bufH);
+        }
+        if (shiftY > 0) {
+          staticCtx.fillRect(validX0, 0, validX1 - validX0, shiftY);
+        } else if (shiftY < 0) {
+          staticCtx.fillRect(validX0, bufH + shiftY, validX1 - validX0, -shiftY);
+        }
+      } finally {
+        staticCtx.restore();
+      }
+    }
+
+    if (dirtyClipCount > 0) {
+      staticCtx.save();
+      try {
+        if (typeof staticCtx.setLineDash === 'function') {
+          staticCtx.setLineDash(EMPTY_LINE_DASH);
+        }
+        staticCtx.beginPath();
+        for (let gy = minGy; gy <= maxGy; gy += 1) {
+          const rowOffset = gy * gridWidth;
+          const ty = effDrawOriginY + gy * tileSize;
+          for (let gx = minGx; gx <= maxGx; gx += 1) {
+            if (dirtyFlags[rowOffset + gx] !== 0) {
+              staticCtx.rect(effDrawOriginX + gx * tileSize, ty, tileSize, tileSize);
+            }
+          }
+        }
+        staticCtx.clip();
+        staticCtx.clearRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
+        staticCtx.fillStyle = abyssBg;
+        staticCtx.fillRect(dirtyMinX, dirtyMinY, dirtyMaxX - dirtyMinX, dirtyMaxY - dirtyMinY);
+
+        if (dirtyDrawCells.length > 0) {
+          renderStaticTilesToContext(
+            staticCtx,
+            dirtyDrawCells,
+            gridCells,
+            gridWidth,
+            gridHeight,
+            null,
+            effDrawOriginX,
+            effDrawOriginY,
+            tileSize,
+            floor,
+          );
+        }
+      } finally {
+        staticCtx.restore();
+      }
+    }
+  } finally {
+    dirtyDrawCells.length = 0;
   }
 
   const px = hasValidPlayer ? Math.round(dungeon.playerX) : -1;
@@ -6153,7 +6201,8 @@ function collectVisiblePatrolLanterns(
     }
 
     const slotIdx = SCRATCH_VISIBLE_PATROL_LANTERNS.length;
-    let slot = SCRATCH_PATROL_LANTERN_POOL[slotIdx];
+    let slot =
+      slotIdx < MAX_PATROL_LANTERN_POOL ? SCRATCH_PATROL_LANTERN_POOL[slotIdx] : undefined;
     if (slot === undefined) {
       slot = {
         lightRadius: 3,
@@ -6162,7 +6211,9 @@ function collectVisiblePatrolLanterns(
         renderY: 0,
         renderScale: 1,
       };
-      SCRATCH_PATROL_LANTERN_POOL.push(slot);
+      if (slotIdx < MAX_PATROL_LANTERN_POOL) {
+        SCRATCH_PATROL_LANTERN_POOL.push(slot);
+      }
     }
     const hasMarker = hasKnownRoomMarkerStyle(cell.marker);
     const hasSconce = cell.hasLantern === true;
@@ -6645,6 +6696,12 @@ export function drawDungeonViewport(
         bufW = candidateW;
         bufH = candidateH;
       } else {
+        if (prevCache !== null && staticCanvas === prevCache.canvas) {
+          releaseTileContextCaches(prevCache.canvasCtx);
+          cachedStaticDungeon = null;
+        }
+        staticCanvas.width = 0;
+        staticCanvas.height = 0;
         staticCanvas = null;
       }
     }
@@ -6964,6 +7021,7 @@ export function drawDungeonViewport(
           cellLookup: validGrid ? null : cellLookup,
           dirtyDrawCells,
           canvas: staticCanvas,
+          canvasCtx: staticCtx,
           visibleWalkableCells: visWalk,
           exploredWalkableCells: expWalk,
           visibleWallCells: visWall,
