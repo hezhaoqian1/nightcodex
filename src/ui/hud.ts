@@ -3976,19 +3976,24 @@ export function mountHud(
   }
 
   function findRelicButton(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof Element)) {
+    if (typeof Element === 'undefined' || !(target instanceof Element)) {
       return null;
     }
-    const found = target.closest('button[data-relic-id]');
-    return found instanceof HTMLButtonElement ? found : null;
+    const found = typeof target.closest === 'function' ? target.closest('button[data-relic-id]') : null;
+    return typeof HTMLButtonElement !== 'undefined' && found instanceof HTMLButtonElement
+      ? found
+      : null;
   }
 
   function findSynergyButton(target: EventTarget | null): HTMLButtonElement | null {
-    if (!(target instanceof Element)) {
+    if (typeof Element === 'undefined' || !(target instanceof Element)) {
       return null;
     }
-    const found = target.closest('button[data-synergy-tag]');
-    return found instanceof HTMLButtonElement ? found : null;
+    const found =
+      typeof target.closest === 'function' ? target.closest('button[data-synergy-tag]') : null;
+    return typeof HTMLButtonElement !== 'undefined' && found instanceof HTMLButtonElement
+      ? found
+      : null;
   }
 
   const onRelicClick = (event: MouseEvent): void => {
@@ -4110,8 +4115,7 @@ export function mountHud(
   };
 
   const onRelicPanelPointerOut = (event: MouseEvent): void => {
-    const related = event.relatedTarget;
-    if (related instanceof Node && relicPanel.contains(related)) {
+    if (isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -4132,8 +4136,7 @@ export function mountHud(
   };
 
   const onRelicPanelFocusOut = (event: FocusEvent): void => {
-    const related = event.relatedTarget;
-    if (related instanceof Node && relicPanel.contains(related)) {
+    if (isTargetContainedIn(relicPanel, event.relatedTarget)) {
       return;
     }
     hoveredRelicId = null;
@@ -5079,16 +5082,16 @@ export function mountHud(
 
   const readInspectedSkillSlot = (target: EventTarget | null): number | null => {
     const el =
-      target instanceof Element
+      typeof Element !== 'undefined' && target instanceof Element
         ? target
-        : target instanceof Node
+        : typeof Node !== 'undefined' && target instanceof Node
           ? target.parentElement
           : null;
-    if (!el) {
+    if (!el || typeof el.closest !== 'function') {
       return null;
     }
     const slotEl = el.closest('[data-skill-slot]');
-    if (!(slotEl instanceof HTMLElement)) {
+    if (typeof HTMLElement === 'undefined' || !(slotEl instanceof HTMLElement)) {
       return null;
     }
     const parsed = Number.parseInt(slotEl.dataset.skillSlot ?? '', 10);
@@ -5129,30 +5132,24 @@ export function mountHud(
 
   const readInspectedPartySlot = (target: EventTarget | null): number | null => {
     const el =
-      target instanceof Element
+      typeof Element !== 'undefined' && target instanceof Element
         ? target
-        : target instanceof Node
+        : typeof Node !== 'undefined' && target instanceof Node
           ? target.parentElement
           : null;
-    if (!el) {
+    if (!el || typeof el.closest !== 'function') {
       return null;
     }
     const slotEl = el.closest('[data-slot-index]');
-    if (!(slotEl instanceof HTMLElement)) {
+    if (typeof HTMLElement === 'undefined' || !(slotEl instanceof HTMLElement)) {
       return null;
     }
     const parsed = Number.parseInt(slotEl.dataset.slotIndex ?? '', 10);
     return Number.isInteger(parsed) && parsed >= 0 && parsed < PARTY_SLOT_COUNT ? parsed : null;
   };
 
-  const isInsidePartyAffixPopover = (target: EventTarget | null): boolean => {
-    if (target === null) {
-      return false;
-    }
-    const isNode =
-      target instanceof Element || (typeof Node !== 'undefined' && target instanceof Node);
-    return isNode && partyAffixPopover.contains(target as Node);
-  };
+  const isInsidePartyAffixPopover = (target: EventTarget | null): boolean =>
+    isTargetContainedIn(partyAffixPopover, target);
 
   const onPartyPointerOver = (event: MouseEvent): void => {
     const slotIdx = readInspectedPartySlot(event.target);
@@ -5164,12 +5161,7 @@ export function mountHud(
   };
 
   const onPartyPointerOut = (event: MouseEvent): void => {
-    const related = event.relatedTarget;
-    if (
-      related !== null &&
-      (related instanceof Element || (typeof Node !== 'undefined' && related instanceof Node)) &&
-      partyStrip.contains(related as Node)
-    ) {
+    if (isTargetContainedIn(partyStrip, event.relatedTarget)) {
       return;
     }
     closePartyAffixPopover();

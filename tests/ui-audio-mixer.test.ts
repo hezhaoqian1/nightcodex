@@ -2114,4 +2114,266 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       }
     }
   });
+
+  it('R79-4 (P2): ignores inherited prototype properties in normalizeAudioMixer and createLiveViewModelSource.getSnapshot()', () => {
+    const { state } = walkIntoBattleWithIntentSpy(20261130);
+    const inheritedOnly = Object.create({
+      masterVolume: 0.1,
+      sfxVolume: 0.2,
+      ambienceVolume: 0.3,
+    }) as AudioMixerView;
+
+    const vmProjected = projectRunStateToViewModel(state, {
+      content: CONTENT_PACK,
+      audioMixer: inheritedOnly,
+    });
+    expect(vmProjected.audioMixer).toEqual({
+      masterVolume: 0.55,
+      sfxVolume: 1,
+      ambienceVolume: 1,
+    });
+
+    const partialOwn = Object.assign(
+      Object.create({ masterVolume: 0.1, sfxVolume: 0.2, ambienceVolume: 0.3 }),
+      { sfxVolume: 0.45 },
+    ) as AudioMixerView;
+    const source = createLiveViewModelSource(() => state, {
+      content: CONTENT_PACK,
+      getAudioMixer: () => partialOwn,
+    });
+    const vmLive = source.getSnapshot();
+    expect(vmLive.audioMixer).toEqual({
+      masterVolume: 0.55,
+      sfxVolume: 0.45,
+      ambienceVolume: 1,
+    });
+  });
+
+  it('R79-2 (P1): guards all remaining relic/synergy/skill/party DOM handlers in hud.ts when global Node/Element/HTMLElement/HTMLButtonElement and .contains() are absent', () => {
+    const prevGlobals = new Map<string, PropertyDescriptor | undefined>();
+    for (const key of GLOBAL_DOM_KEYS) {
+      prevGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+
+    const windowListeners: ListenerEntry[] = [];
+    const documentListeners: ListenerEntry[] = [];
+    const createdByClass = new Map<string, MinimalStubEl>();
+
+    interface MinimalStubEl {
+      tagName: string;
+      id: string;
+      className: string;
+      hidden: boolean;
+      disabled: boolean;
+      type: string;
+      value: string;
+      min: string;
+      max: string;
+      step: string;
+      htmlFor: string;
+      tabIndex: number;
+      title: string;
+      textContent: string;
+      width: number;
+      height: number;
+      scrollWidth: number;
+      clientWidth: number;
+      scrollLeft: number;
+      parentNode: MinimalStubEl | null;
+      parentElement: MinimalStubEl | null;
+      children: MinimalStubEl[];
+      style: Record<string, string>;
+      dataset: Record<string, string>;
+      classList: {
+        add: () => void;
+        remove: () => void;
+        contains: () => boolean;
+        toggle: () => boolean;
+      };
+      listeners: ListenerEntry[];
+      appendChild: (child: MinimalStubEl) => MinimalStubEl;
+      removeChild: (child: MinimalStubEl) => void;
+      replaceChildren: (...nodes: MinimalStubEl[]) => void;
+      remove: () => void;
+      setAttribute: (k: string, v: string) => void;
+      getAttribute: () => null;
+      removeAttribute: () => void;
+      addEventListener: (type: string, listener: (e: unknown) => void) => void;
+      removeEventListener: (type: string, listener: (e: unknown) => void) => void;
+      getContext: () => null;
+      focus: () => void;
+      blur: () => void;
+    }
+
+    const makeStub = (tag: string): MinimalStubEl => {
+      let cls = '';
+      const el: MinimalStubEl = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        get className() {
+          return cls;
+        },
+        set className(v: string) {
+          cls = v;
+          for (const tok of v.split(/\s+/).filter(Boolean)) {
+            if (!createdByClass.has(tok)) {
+              createdByClass.set(tok, el);
+            }
+          }
+        },
+        hidden: false,
+        disabled: false,
+        type: '',
+        value: '',
+        min: '',
+        max: '',
+        step: '',
+        htmlFor: '',
+        tabIndex: -1,
+        title: '',
+        textContent: '',
+        width: 0,
+        height: 0,
+        scrollWidth: 0,
+        clientWidth: 0,
+        scrollLeft: 0,
+        parentNode: null,
+        parentElement: null,
+        children: [],
+        style: {},
+        dataset: {},
+        classList: {
+          add: () => {},
+          remove: () => {},
+          contains: () => false,
+          toggle: () => false,
+        },
+        listeners: [],
+        appendChild(child) {
+          child.parentNode = el;
+          child.parentElement = el;
+          el.children.push(child);
+          return child;
+        },
+        removeChild(child) {
+          const i = el.children.indexOf(child);
+          if (i >= 0) {
+            el.children.splice(i, 1);
+            child.parentNode = null;
+            child.parentElement = null;
+          }
+        },
+        replaceChildren(...nodes) {
+          el.children.length = 0;
+          for (const n of nodes) {
+            n.parentNode = el;
+            n.parentElement = el;
+            el.children.push(n);
+          }
+        },
+        remove() {
+          el.parentNode?.removeChild(el);
+        },
+        setAttribute() {},
+        getAttribute: () => null,
+        removeAttribute() {},
+        addEventListener(type, listener) {
+          el.listeners.push({ type, listener });
+        },
+        removeEventListener(type, listener) {
+          const i = el.listeners.findIndex((e) => e.type === type && e.listener === listener);
+          if (i >= 0) el.listeners.splice(i, 1);
+        },
+        getContext: () => null,
+        focus() {},
+        blur() {},
+      };
+      return el;
+    };
+
+    try {
+      for (const k of ['Node', 'Element', 'HTMLElement', 'HTMLButtonElement'] as const) {
+        Reflect.deleteProperty(globalThis, k);
+      }
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: {
+          activeElement: null,
+          createElement: (tag: string) => makeStub(tag),
+          addEventListener: (type: string, listener: (e: unknown) => void) =>
+            documentListeners.push({ type, listener }),
+          removeEventListener: (type: string, listener: (e: unknown) => void) => {
+            const i = documentListeners.findIndex((e) => e.type === type && e.listener === listener);
+            if (i >= 0) documentListeners.splice(i, 1);
+          },
+        },
+      });
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: {
+          innerWidth: 1280,
+          innerHeight: 720,
+          devicePixelRatio: 1,
+          addEventListener: (type: string, listener: (e: unknown) => void) =>
+            windowListeners.push({ type, listener }),
+          removeEventListener: (type: string, listener: (e: unknown) => void) => {
+            const i = windowListeners.findIndex((e) => e.type === type && e.listener === listener);
+            if (i >= 0) windowListeners.splice(i, 1);
+          },
+        },
+      });
+
+      const host = makeStub('div');
+      const hud = mountHud(host as unknown as HTMLElement, {
+        onToggleMute: vi.fn(),
+        onUiSound: vi.fn(),
+      });
+      try {
+        const snap = createPreviewViewModelSource('battle').getSnapshot();
+        hud.update(snap, { isPreview: false });
+
+        const fireOn = (cls: string, type: string, evt: Record<string, unknown>): void => {
+          const el = createdByClass.get(cls);
+          expect(el, `expected element .${cls}`).toBeDefined();
+          for (const entry of [...el!.listeners]) {
+            if (entry.type === type) {
+              entry.listener(evt);
+            }
+          }
+        };
+
+        const dummyTarget = makeStub('span');
+        expect(() => fireOn('nc-relic-list', 'click', { target: dummyTarget })).not.toThrow();
+        expect(() => fireOn('nc-relic-list', 'mouseover', { target: dummyTarget })).not.toThrow();
+        expect(() => fireOn('nc-synergy-strip', 'click', { target: dummyTarget })).not.toThrow();
+        expect(() =>
+          fireOn('nc-relic-panel', 'mouseout', { target: dummyTarget, relatedTarget: dummyTarget }),
+        ).not.toThrow();
+        expect(() =>
+          fireOn('nc-relic-panel', 'focusout', { target: dummyTarget, relatedTarget: dummyTarget }),
+        ).not.toThrow();
+        expect(() => fireOn('nc-battle-actions', 'mouseover', { target: dummyTarget })).not.toThrow();
+        expect(() => fireOn('nc-party-strip', 'mouseover', { target: dummyTarget })).not.toThrow();
+        expect(() =>
+          fireOn('nc-party-strip', 'mouseout', { target: dummyTarget, relatedTarget: dummyTarget }),
+        ).not.toThrow();
+        expect(() =>
+          fireOn('nc-party-strip', 'focusout', { target: dummyTarget, relatedTarget: dummyTarget }),
+        ).not.toThrow();
+      } finally {
+        hud.destroy();
+      }
+    } finally {
+      for (const key of GLOBAL_DOM_KEYS) {
+        const desc = prevGlobals.get(key);
+        if (desc === undefined) {
+          Reflect.deleteProperty(globalThis, key);
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    }
+  });
 });
