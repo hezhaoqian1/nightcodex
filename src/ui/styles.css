@@ -11763,12 +11763,14 @@
 }
 
 [data-nc-motion="reduced"] .nc-audio-mixer-slider::-webkit-slider-thumb,
+.nc-hud--reduced-motion .nc-audio-mixer-slider::-webkit-slider-thumb,
 .nc-motion--reduced .nc-audio-mixer-slider::-webkit-slider-thumb {
   transition-duration: 0.01ms !important;
   transform: none !important;
 }
 
 [data-nc-motion="reduced"] .nc-audio-mixer-slider::-moz-range-thumb,
+.nc-hud--reduced-motion .nc-audio-mixer-slider::-moz-range-thumb,
 .nc-motion--reduced .nc-audio-mixer-slider::-moz-range-thumb {
   transition-duration: 0.01ms !important;
   transform: none !important;
