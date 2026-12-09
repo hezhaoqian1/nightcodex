@@ -3748,23 +3748,15 @@ export function drawCreature(
   let offCtx: OffscreenCanvasRenderingContext2D | null = null;
   try {
     offCanvas = new OffscreenCanvas(pixelBox, pixelBox);
-    if (!offCanvas || typeof offCanvas.getContext !== 'function') {
-      if (offCanvas) {
-        releaseOffscreenCanvas(offCanvas);
-      }
-      drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
-      return;
+    if (offCanvas && typeof offCanvas.getContext === 'function') {
+      offCtx = offCanvas.getContext('2d');
     }
-    offCtx = offCanvas.getContext('2d');
   } catch {
-    if (offCanvas !== null) {
-      releaseOffscreenCanvas(offCanvas);
-    }
-    drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
-    return;
+    offCtx = null;
   }
 
   if (
+    !offCanvas ||
     !offCtx ||
     typeof offCtx.save !== 'function' ||
     typeof offCtx.restore !== 'function' ||
@@ -3772,7 +3764,9 @@ export function drawCreature(
     typeof offCtx.scale !== 'function' ||
     typeof offCtx.beginPath !== 'function'
   ) {
-    releaseOffscreenCanvas(offCanvas);
+    if (offCanvas !== null) {
+      releaseOffscreenCanvas(offCanvas);
+    }
     drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
     return;
   }

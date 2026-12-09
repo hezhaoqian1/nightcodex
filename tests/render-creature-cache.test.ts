@@ -91,6 +91,7 @@ interface MockCanvas2DRecord {
   readonly getMaxPaintedY: () => number;
   readonly getCurrentLineDash: () => readonly number[];
   readonly getGradientCount: () => number;
+  readonly getStrokeAttemptCount: () => number;
   readonly setTransformMatrix: (m: Matrix2D | null) => void;
   readonly reset: () => void;
 }
@@ -544,6 +545,7 @@ function createMockCanvas2D(options?: MockCanvas2DOptions): MockCanvas2DRecord {
     getMaxPaintedY: () => maxPaintedY,
     getCurrentLineDash: () => [...currentLineDash],
     getGradientCount: () => gradientCount,
+    getStrokeAttemptCount: () => strokeCount,
     setTransformMatrix: (next) => {
       transformMatrix = next;
     },
@@ -884,19 +886,36 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
     ]);
     expect(distinctCore.size).toBe(7);
 
-    // 2) Delimiter collision safety ('a|corrode' vs 'a' and affix delimiter payloads)
-    const imgDelimA = drawAndGetImage({ speciesId: 'a|corrode', clan: 'seal', element: 'metal' }, 64);
-    const imgDelimB = drawAndGetImage({ speciesId: 'a', clan: 'corrode', element: 'metal' }, 64);
+    // 2) True delimiter collision safety: pairs that WOULD produce identical keys without length-prefixing
+    const suffixPayload = 'y|corrode|metal|0|0|0|128|2|0|1|0';
+    const speciesSpecA: CreatureRenderSpec = {
+      speciesId: 'a',
+      clan: 'corrode',
+      element: 'metal',
+      affixes: ['x', suffixPayload],
+    };
+    const speciesSpecB: CreatureRenderSpec = {
+      speciesId: `a|corrode|metal|0|0|0|128|2|0|1|2:1:x|${suffixPayload.length}:y`,
+      clan: 'corrode',
+      element: 'metal',
+    };
+    // Prove the unprefixed serialization (without safeSpeciesId.length:) is strictly identical
+    const unprefixedA = `${speciesSpecA.speciesId}|corrode|metal|0|0|0|128|2|0|1|2:1:x|${suffixPayload.length}:${suffixPayload}`;
+    const unprefixedB = `${speciesSpecB.speciesId}|corrode|metal|0|0|0|128|2|0|1|0`;
+    expect(unprefixedA).toBe(unprefixedB);
+    const imgDelimA = drawAndGetImage(speciesSpecA, 64);
+    const imgDelimB = drawAndGetImage(speciesSpecB, 64);
     expect(imgDelimA).not.toBe(imgDelimB);
 
-    const imgAffixDelim1 = drawAndGetImage(
-      { ...base, affixes: ['x|1:y', 'z'] },
-      64,
-    );
-    const imgAffixDelim2 = drawAndGetImage(
-      { ...base, affixes: ['x', 'y|1:z'] },
-      64,
-    );
+    // Affix delimiter collision pairs: ['a|b', 'c'] vs ['a', 'b|c'] (identical naive join 'a|b|c')
+    // and ['x|5:y', 'z'] vs ['x', 'y|1:z'] (identical even if only the 2nd affix were length-prefixed)
+    expect(['a|b', 'c'].join('|')).toBe(['a', 'b|c'].join('|'));
+    const imgAffixPipe1 = drawAndGetImage({ ...base, affixes: ['a|b', 'c'] }, 64);
+    const imgAffixPipe2 = drawAndGetImage({ ...base, affixes: ['a', 'b|c'] }, 64);
+    expect(imgAffixPipe1).not.toBe(imgAffixPipe2);
+
+    const imgAffixDelim1 = drawAndGetImage({ ...base, affixes: ['x|5:y', 'z'] }, 64);
+    const imgAffixDelim2 = drawAndGetImage({ ...base, affixes: ['x', 'y|1:z'] }, 64);
     expect(imgAffixDelim1).not.toBe(imgAffixDelim2);
 
     // 3) Order-sensitive affixes at 64px vs shared at 32px (and ignored when undiscovered)
@@ -1184,6 +1203,63 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
       expect(activeOffscreenStub.canvases[idxThrowRender]!.height).toBe(0);
       expect(activeOffscreenStub.canvases[idxThrowRender]!.ctxRecord.getSaveDepth()).toBe(0);
       activeOffscreenStub.setOffscreenCtxOptions(undefined);
+
+      // 9b) [P1 regression] OffscreenCanvas instance omitting getContext + throwing destination ctx:
+      //     must execute single fallback drawCreatureDirect (outside try/catch), throw once, attempt stroke once, and zero offCanvas once!
+      const savedOffscreenCtor = globalThis.OffscreenCanvas;
+      let zeroWidthCalls = 0;
+      let zeroHeightCalls = 0;
+      let lastNoGetCtxWidth = -1;
+      let lastNoGetCtxHeight = -1;
+      class NoGetContextOffscreenCanvas {
+        private _w: number;
+        private _h: number;
+        constructor(w: number, h: number) {
+          this._w = w;
+          this._h = h;
+          lastNoGetCtxWidth = w;
+          lastNoGetCtxHeight = h;
+        }
+        get width(): number {
+          return this._w;
+        }
+        set width(v: number) {
+          this._w = v;
+          lastNoGetCtxWidth = v;
+          if (v === 0) zeroWidthCalls += 1;
+        }
+        get height(): number {
+          return this._h;
+        }
+        set height(v: number) {
+          this._h = v;
+          lastNoGetCtxHeight = v;
+          if (v === 0) zeroHeightCalls += 1;
+        }
+      }
+      Object.defineProperty(globalThis, 'OffscreenCanvas', {
+        configurable: true,
+        writable: true,
+        value: NoGetContextOffscreenCanvas,
+      });
+      try {
+        const throwingDest = createMockCanvas2D({ throwOnStrokeAfter: 1 });
+        expect(() => drawCreature(throwingDest.ctx, spec, 64, 64, 42, 0)).toThrow(
+          'injected stroke failure',
+        );
+        expect(throwingDest.getStrokeAttemptCount()).toBe(1);
+        expect(throwingDest.getSaveDepth()).toBe(0);
+        expect(lastNoGetCtxWidth).toBe(0);
+        expect(lastNoGetCtxHeight).toBe(0);
+        expect(zeroWidthCalls).toBe(1);
+        expect(zeroHeightCalls).toBe(1);
+      } finally {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', {
+          configurable: true,
+          writable: true,
+          value: savedOffscreenCtor,
+        });
+      }
 
       expect(getCreatureCacheStats().size).toBe(0);
 
