@@ -821,19 +821,17 @@ describe('Audit 957f (#4/#5/#6) + 9e86 (#5) render quality regressions', () => {
           fExt.maxNaive,
           `floor ${marker}@${ts}px naive=${fExt.maxNaive.toFixed(3)} < inlayInner=${floorInlayInner.toFixed(3)}`,
         ).toBeLessThan(floorInlayInner);
-        if (ts < 28 || ts >= 30 || marker !== 'exit') {
-          expect(
-            fExt.maxExact,
-            `floor ${marker}@${ts}px exact=${fExt.maxExact.toFixed(3)} < inlayInner=${floorInlayInner.toFixed(3)}`,
-          ).toBeLessThan(floorInlayInner);
-        }
+        expect(
+          fExt.maxExact,
+          `floor ${marker}@${ts}px exact=${fExt.maxExact.toFixed(3)} < inlayInner=${floorInlayInner.toFixed(3)}`,
+        ).toBeLessThan(floorInlayInner);
 
-        // >= 16px floor 0-ULP bit-identity check
-        if (ts === 16 || ts === 20 || ts === 24 || ts === 28 || ts === 48) {
+        // >= 16px floor 0-ULP bit-identity check (relaxed < 30px stroke floor keeps ts >= 30px 0-ULP identical)
+        if (ts === 16 || ts === 20 || ts === 24 || ts === 28 || ts === 30 || ts === 48) {
           const rawF = ts * 0.48;
           const refF = createSpyCtx();
           drawRoomMarker(refF.ctx, marker, floorCx, floorCy, rawF < 12 ? ts * 0.35 : rawF, {
-            lineWidth: ts < 28 ? Math.max(0.9, 1.7 * scale) : Math.max(1.35, 1.7 * scale),
+            lineWidth: ts < 30 ? Math.max(0.9, 1.7 * scale) : Math.max(1.35, 1.7 * scale),
           });
           expect(fEmblem, `floor ${marker}@${ts}px must stay 0-ULP bit-identical`).toEqual(refF.paints);
         }
