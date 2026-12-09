@@ -12170,9 +12170,44 @@ export class ExploreScene extends Phaser.Scene {
           if (bossFoeUid === '') {
             bossFoeUid = firstFoeUid;
           }
+          let bossDefeatedOutcome: 'slain' | 'pacted' | null = null;
+          for (let i = 0; i < nextEvents.length; i += 1) {
+            const ev = nextEvents[i];
+            if (ev != null && ev.type === 'boss_defeated') {
+              bossDefeatedOutcome = ev.outcome === 'pacted' ? 'pacted' : 'slain';
+              break;
+            }
+          }
+          const bossResolvedInOutro =
+            prevBattleView.bossStage !== undefined &&
+            (faintedUids.has(bossFoeUid) ||
+              prevBattleView.bossStage.hp <= 0 ||
+              pactSucceeded ||
+              bossDefeatedOutcome !== null);
+          const resolvedBossOutcome: 'slain' | 'pacted' =
+            bossDefeatedOutcome !== null
+              ? bossDefeatedOutcome
+              : prevBattleView.bossStage?.resolvedOutcome !== undefined
+                ? prevBattleView.bossStage.resolvedOutcome
+                : prevBattleView.bossStage !== undefined && prevBattleView.bossStage.hp <= 0
+                  ? 'slain'
+                  : pactSucceeded
+                    ? 'pacted'
+                    : 'slain';
           const outroBossStage =
-            prevBattleView.bossStage !== undefined && faintedUids.has(bossFoeUid)
-              ? { ...prevBattleView.bossStage, hp: 0, shield: 0, charge: null }
+            prevBattleView.bossStage !== undefined && bossResolvedInOutro
+              ? {
+                  ...prevBattleView.bossStage,
+                  hp: 0,
+                  shield: 0,
+                  charge: null,
+                  weakness: 0,
+                  enrageStacks: 0,
+                  statuses: [],
+                  isSelectedTarget: false,
+                  intentSummary: resolvedBossOutcome === 'pacted' ? '已结契' : '已伏诛',
+                  resolvedOutcome: resolvedBossOutcome,
+                }
               : prevBattleView.bossStage;
           this.battleOutroView = {
             ...prevBattleView,
@@ -12395,7 +12430,12 @@ export class ExploreScene extends Phaser.Scene {
         ? state.lastEvents
         : EMPTY_SIM_EVENTS;
       const feedbackBattle = vm.battle ?? this.battleOutroView;
+      const hideBossHudInFeedback =
+        vm.battle === null &&
+        this.battleOutroView !== null &&
+        this.battleOutroHideFoePlate;
       const bossHudActiveForFeedback =
+        !hideBossHudInFeedback &&
         feedbackBattle !== null &&
         feedbackBattle.bossStage !== undefined &&
         (feedbackBattle.bossStage.hp > 0 ||

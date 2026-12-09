@@ -627,6 +627,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 46,
           chargeCadenceTurns: 3,
+          firstChargeTurn: 1,
           interruptKinds: ['shield_break'],
           backlashDamageBp: 1200,
           backlashWeakness: 2,
@@ -643,6 +644,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 30,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
           backlashDamageBp: 2000,
           backlashWeakness: 2,
@@ -673,6 +675,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 46,
           chargeCadenceTurns: 3,
+          firstChargeTurn: 1,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 800,
@@ -690,6 +693,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 36,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 800,
@@ -722,6 +726,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 30,
           chargeCadenceTurns: 3,
+          firstChargeTurn: 1,
           interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 1200,
@@ -739,6 +744,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 32,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 1400,
@@ -780,6 +786,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 56,
           chargeCadenceTurns: 3,
+          firstChargeTurn: 1,
           interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
           backlashDamageBp: 800,
           backlashWeakness: 2,
@@ -796,6 +803,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 36,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
           interruptMinWeakness: 2,
           backlashDamageBp: 1200,
@@ -813,6 +821,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 90,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
           backlashDamageBp: 300,
           backlashWeakness: 2,
@@ -859,6 +868,7 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
           chargeTurns: 2,
           chargeShieldGain: 56,
           chargeCadenceTurns: 2,
+          firstChargeTurn: 1,
           interruptKinds: ['clear_adds', 'counter_element'],
           backlashDamageBp: 800,
           backlashWeakness: 2,
@@ -901,6 +911,37 @@ const REGISTERED_BOSS_SAVE_SPECS: Readonly<Partial<Record<BossArchetypeId, Regis
       },
     },
   };
+
+function getEarliestFreshBossChargeStartTurnForSave(
+  spec: RegisteredBossSaveSpec,
+  phaseNum: 1 | 2 | 3,
+  chargeSpec: RegisteredBossPhaseChargeSaveSpec,
+): number {
+  if (chargeSpec.firstChargeTurn !== undefined) {
+    return chargeSpec.firstChargeTurn;
+  }
+  if ((phaseNum === 2 || phaseNum === 3) && spec.phaseTransitions?.[phaseNum]?.chargeOnEnter === true) {
+    return 1;
+  }
+  return chargeSpec.chargeCadenceTurns;
+}
+
+function getEarliestReachableBossChargeStartTurnForSave(
+  spec: RegisteredBossSaveSpec,
+  phaseNum: 1 | 2 | 3,
+): number {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const p of [1, 2, 3] as const) {
+    if (p > phaseNum) {
+      break;
+    }
+    const c = spec.phaseCharges[p];
+    if (c !== undefined) {
+      earliest = Math.min(earliest, getEarliestFreshBossChargeStartTurnForSave(spec, p, c));
+    }
+  }
+  return Number.isFinite(earliest) ? earliest : 1;
+}
 const VALID_PACT_BREAKDOWN_KEYS: ReadonlySet<string> = new Set([
   'baseBp',
   'weaknessBp',
@@ -2297,11 +2338,21 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
     }
   }
 
-  // (A) Preceding boss shield break with a break-weakness relic, breaker synergy, or party on_break weakness passive
-  const hasPriorBossBreak = priorEvents.some(
-    (prevEv) => prevEv['type'] === 'shield_broken' && prevEv['targetUid'] === bossUid,
-  );
-  if (hasPriorBossBreak) {
+  // (A) Preceding player-triggered boss shield break (excluding enemy EOT corrode status_damage breaks)
+  //     with a break-weakness relic, breaker synergy, or the actual breaking ally's on_break weakness passive.
+  const validPlayerBossBreakIndices: number[] = [];
+  for (let i = 0; i < priorEvents.length; i += 1) {
+    const prevEv = priorEvents[i];
+    if (prevEv === undefined || prevEv['type'] !== 'shield_broken' || prevEv['targetUid'] !== bossUid) {
+      continue;
+    }
+    const causeEv = i > 0 ? priorEvents[i - 1] : undefined;
+    if (causeEv !== undefined && causeEv['type'] === 'status_damage' && causeEv['targetUid'] === bossUid) {
+      continue;
+    }
+    validPlayerBossBreakIndices.push(i);
+  }
+  if (validPlayerBossBreakIndices.length > 0) {
     const seenBreakerRelicIds = new Set<string>();
     for (const r of relics) {
       if (!isPlainRecord(r) || r['active'] !== true || typeof r['id'] !== 'string') {
@@ -2333,8 +2384,45 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
         }
       }
     }
+    const postInterruptEventsForBreak = allEvents.slice(priorEvents.length + 1);
+    const breakerActorUids = new Set<string>();
+    let sawNonAttackBreak = false;
+    for (const brIdx of validPlayerBossBreakIndices) {
+      const causeEv = brIdx > 0 ? priorEvents[brIdx - 1] : undefined;
+      if (
+        causeEv !== undefined &&
+        causeEv['type'] === 'attack_resolved' &&
+        causeEv['targetUid'] === bossUid &&
+        typeof causeEv['actorUid'] === 'string' &&
+        partyUidSet.has(causeEv['actorUid'])
+      ) {
+        breakerActorUids.add(causeEv['actorUid']);
+      } else {
+        sawNonAttackBreak = true;
+      }
+    }
+    if (sawNonAttackBreak) {
+      const activeRecForBreak = partyMembers[activeIndex];
+      if (isPlainRecord(activeRecForBreak) && typeof activeRecForBreak['uid'] === 'string') {
+        breakerActorUids.add(activeRecForBreak['uid']);
+      }
+      for (const postEv of postInterruptEventsForBreak) {
+        if (
+          postEv['type'] === 'active_switched' &&
+          typeof postEv['fromIndex'] === 'number' &&
+          Number.isInteger(postEv['fromIndex'])
+        ) {
+          const prevRec = partyMembers[postEv['fromIndex']];
+          if (isPlainRecord(prevRec) && typeof prevRec['uid'] === 'string') {
+            breakerActorUids.add(prevRec['uid']);
+          }
+        }
+      }
+    }
     for (const m of memberRecords) {
       if (
+        typeof m['uid'] === 'string' &&
+        breakerActorUids.has(m['uid']) &&
         Array.isArray(m['skillIds']) &&
         memberHasPassiveWeaknessTriggerForSave(m['skillIds'], 'on_break', effectiveSkillsById)
       ) {
@@ -2393,10 +2481,31 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
 
   // Zero active attack_resolved events before interrupt: must NOT be a voluntary switch or pact turn,
   // and an active / acted-before-replacement party member must own a zero-attack weakness active skill.
-  const hasPriorPlayerFaint = priorEvents.some(
-    (prevEv) => prevEv['type'] === 'unit_fainted' && prevEv['side'] === 'player',
-  );
-  const hasVoluntarySwitch = hasPriorSwitch && !hasPriorPlayerFaint;
+  // A prior active_switched is a forced replacement ONLY if its switched-out fromIndex member fainted before it.
+  let hasVoluntarySwitch = false;
+  for (let i = 0; i < priorEvents.length; i += 1) {
+    const swEv = priorEvents[i];
+    if (swEv === undefined || swEv['type'] !== 'active_switched') {
+      continue;
+    }
+    const fromIdx = swEv['fromIndex'];
+    const fromRec =
+      typeof fromIdx === 'number' && Number.isInteger(fromIdx) ? partyMembers[fromIdx] : undefined;
+    const fromUid =
+      isPlainRecord(fromRec) && typeof fromRec['uid'] === 'string' ? fromRec['uid'] : undefined;
+    const fromFaintedBeforeSwitch =
+      fromUid !== undefined &&
+      priorEvents
+        .slice(0, i)
+        .some(
+          (fEv) =>
+            fEv['type'] === 'unit_fainted' && fEv['side'] === 'player' && fEv['uid'] === fromUid,
+        );
+    if (!fromFaintedBeforeSwitch) {
+      hasVoluntarySwitch = true;
+      break;
+    }
+  }
   const hasPriorPactAttempt = priorEvents.some((prevEv) => prevEv['type'] === 'pact_attempted');
   if (hasVoluntarySwitch || hasPriorPactAttempt) {
     return false;
@@ -2780,7 +2889,11 @@ function isValidBossBattleStateForSave(
     ) {
       return false;
     }
-    const minStartTurn = expectedChargeSpec.firstChargeTurn ?? 1;
+    const phaseKey = phase as 1 | 2 | 3;
+    const minStartTurn =
+      charge.remainingTurns === expectedChargeSpec.chargeTurns
+        ? getEarliestFreshBossChargeStartTurnForSave(spec, phaseKey, expectedChargeSpec)
+        : getEarliestReachableBossChargeStartTurnForSave(spec, phaseKey);
     const minTurnForRemaining =
       minStartTurn + 1 + (expectedChargeSpec.chargeTurns - charge.remainingTurns);
     if (battleTurn < minTurnForRemaining) {
@@ -2800,9 +2913,16 @@ function isValidBossBattleStateForSave(
     }
   } else if (bossEnemy.hp > 0 && bossPacted !== true) {
     const currentChargeSpec = spec.phaseCharges[phase as 1 | 2 | 3];
-    if (battleTurn === 2) {
-      // Turn 1 EOT always initiates first charge when firstChargeTurn === 1 (cannot be interrupted on Turn 1).
-      if (currentChargeSpec !== undefined && (currentChargeSpec.firstChargeTurn ?? 1) === 1) {
+    if (battleTurn === 2 && currentChargeSpec !== undefined) {
+      // Turn 1 EOT always initiates charge when earliest fresh charge start is Turn 1
+      // (explicit firstChargeTurn === 1 or phaseTransitions[phase].chargeOnEnter === true).
+      if (
+        getEarliestFreshBossChargeStartTurnForSave(spec, phase as 1 | 2 | 3, currentChargeSpec) <= 1
+      ) {
+        return false;
+      }
+      // Otherwise Turn 1 EOT incremented turnsSinceCharge from 0 -> 1 (< chargeCadenceTurns).
+      if (turnsSinceCharge < 1 || turnsSinceCharge >= currentChargeSpec.chargeCadenceTurns) {
         return false;
       }
     } else if (battleTurn >= 3 && currentChargeSpec !== undefined) {
@@ -7588,8 +7708,10 @@ function isValidRunStateShape(
             }
             if (phase === 'battle' && isPlainRecord(battle)) {
               const activeCharge = validatedBossState?.charge;
+              const minChargeStartTurn =
+                getEarliestFreshBossChargeStartTurnForSave(spec, pNum as 1 | 2 | 3, c) + 1;
               if (
-                (battle['turn'] as number) < (c.firstChargeTurn ?? 1) + 1 ||
+                (battle['turn'] as number) < minChargeStartTurn ||
                 activeCharge == null ||
                 activeCharge.ultimateId !== ev['ultimateId'] ||
                 activeCharge.element !== ev['element'] ||
@@ -7648,18 +7770,22 @@ function isValidRunStateShape(
           ) {
             return false;
           }
-          const matchedCharge =
+          const matchedSpec =
             pinnedBossSpec !== undefined
-              ? pinnedBossSpec.phaseCharges[evPhase]
-              : floorBossSpecs.find((spec) => spec.phaseCharges[evPhase]?.ultimateId === ev['ultimateId'])
-                  ?.phaseCharges[evPhase];
+              ? pinnedBossSpec
+              : floorBossSpecs.find((spec) => spec.phaseCharges[evPhase]?.ultimateId === ev['ultimateId']);
+          const matchedCharge = matchedSpec?.phaseCharges[evPhase];
           if (
+            matchedSpec === undefined ||
             matchedCharge === undefined ||
             matchedCharge.ultimateId !== ev['ultimateId'] ||
             matchedCharge.element !== ev['element'] ||
             (evTargetRow !== undefined && matchedCharge.targetRow !== evTargetRow) ||
             (battleTurnForUlt !== undefined &&
-              battleTurnForUlt < (matchedCharge.firstChargeTurn ?? 1) + matchedCharge.chargeTurns + 1)
+              battleTurnForUlt <
+                getEarliestReachableBossChargeStartTurnForSave(matchedSpec, evPhase) +
+                  matchedCharge.chargeTurns +
+                  1)
           ) {
             return false;
           }
@@ -7678,7 +7804,10 @@ function isValidRunStateShape(
                 c.element === ev['element'] &&
                 (evTargetRow === undefined || c.targetRow === evTargetRow) &&
                 (battleTurnForUlt === undefined ||
-                  battleTurnForUlt >= (c.firstChargeTurn ?? 1) + c.chargeTurns + 1)
+                  battleTurnForUlt >=
+                    getEarliestReachableBossChargeStartTurnForSave(spec, pNum as 1 | 2 | 3) +
+                      c.chargeTurns +
+                      1)
               );
             });
           if (
@@ -7905,7 +8034,11 @@ function isValidRunStateShape(
         const evPhase = ev['phase'];
         const bossEnemyForBacklash =
           phase === 'battle' ? validatedBattleEnemies?.[0] : undefined;
-        const matchesInterruptCharge = (c: RegisteredBossPhaseChargeSaveSpec): boolean => {
+        const matchesInterruptCharge = (
+          spec: RegisteredBossSaveSpec,
+          pNum: 1 | 2 | 3,
+          c: RegisteredBossPhaseChargeSaveSpec,
+        ): boolean => {
           if (
             c.ultimateId !== ev['ultimateId'] ||
             !c.interruptKinds.includes(ev['reason'] as BossInterruptKind) ||
@@ -7915,10 +8048,10 @@ function isValidRunStateShape(
             return false;
           }
           if (phase === 'battle' && isPlainRecord(battle)) {
+            // Earliest legal interrupt executes on Turn (earliestStart + 1), whose EOT increments battle.turn to earliestStart + 2
+            // regardless of whether bossState.charge is null or a new charge opened at EOT.
             const minInterruptTurn =
-              validatedBossState !== undefined && validatedBossState.charge !== null
-                ? (c.firstChargeTurn ?? 1) + 2
-                : (c.firstChargeTurn ?? 1) + 1;
+              getEarliestReachableBossChargeStartTurnForSave(spec, pNum) + 2;
             if ((battle['turn'] as number) < minInterruptTurn) {
               return false;
             }
@@ -7940,15 +8073,20 @@ function isValidRunStateShape(
           ) {
             return false;
           }
-          const matchedCharge =
+          const matchedSpec =
             pinnedBossSpec !== undefined
-              ? pinnedBossSpec.phaseCharges[evPhase]
+              ? pinnedBossSpec
               : floorBossSpecs.find(
                   (spec) =>
                     spec.phaseCharges[evPhase] !== undefined &&
-                    matchesInterruptCharge(spec.phaseCharges[evPhase]!),
-                )?.phaseCharges[evPhase];
-          if (matchedCharge === undefined || !matchesInterruptCharge(matchedCharge)) {
+                    matchesInterruptCharge(spec, evPhase, spec.phaseCharges[evPhase]!),
+                );
+          const matchedCharge = matchedSpec?.phaseCharges[evPhase];
+          if (
+            matchedSpec === undefined ||
+            matchedCharge === undefined ||
+            !matchesInterruptCharge(matchedSpec, evPhase, matchedCharge)
+          ) {
             return false;
           }
         } else {
@@ -7957,11 +8095,11 @@ function isValidRunStateShape(
             maxPhaseLimit?: number,
           ): boolean =>
             Object.entries(spec.phaseCharges).some(([phaseKey, c]) => {
-              const pNum = Number(phaseKey);
+              const pNum = Number(phaseKey) as 1 | 2 | 3;
               return (
                 c !== undefined &&
                 (maxPhaseLimit === undefined || pNum <= maxPhaseLimit) &&
-                matchesInterruptCharge(c)
+                matchesInterruptCharge(spec, pNum, c)
               );
             });
           if (

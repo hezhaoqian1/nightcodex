@@ -137,7 +137,9 @@ export interface AdvanceBossTurnEndResult {
 }
 
 function findBossIndex(enemies: readonly CreatureInstance[], bossUid: string): number {
-  return enemies.findIndex((enemy) => enemy.uid === bossUid);
+  return Array.isArray(enemies)
+    ? enemies.findIndex((enemy) => enemy != null && enemy.uid === bossUid)
+    : -1;
 }
 
 function clampNonNegInt(value: number, max: number): number {
@@ -274,7 +276,7 @@ export function createInitialBossBattleState(
   encounterId: string,
   leadEnemy: CreatureInstance | undefined,
 ): BossBattleState | undefined {
-  if (leadEnemy === undefined || !isValidNonEmptyId(leadEnemy.uid)) {
+  if (leadEnemy == null || !isValidNonEmptyId(leadEnemy.uid)) {
     return undefined;
   }
   const spec = resolveBossArchetype(floor, encounterId, leadEnemy.speciesId);
@@ -297,12 +299,12 @@ export function clearBossChargeIfDefeated(
   bossState: BossBattleState,
   enemies: readonly CreatureInstance[],
 ): BossBattleState {
-  if (bossState.charge === null) {
+  if (bossState.charge == null) {
     return bossState;
   }
   const bossIdx = findBossIndex(enemies, bossState.bossUid);
   const boss = bossIdx >= 0 ? enemies[bossIdx] : undefined;
-  if (boss === undefined || boss.hp <= 0) {
+  if (boss == null || boss.hp <= 0) {
     return {
       ...bossState,
       turnsSinceCharge: 0,
@@ -317,6 +319,8 @@ export function getNextBossPhaseThresholdHp(
   bossState: BossBattleState,
 ): number | null {
   if (
+    boss == null ||
+    bossState == null ||
     boss.uid !== bossState.bossUid ||
     !Number.isInteger(bossState.phase) ||
     bossState.phase < 1 ||
@@ -327,7 +331,10 @@ export function getNextBossPhaseThresholdHp(
   const spec = getBossArchetypeSpec(bossState.archetypeId);
   if (
     spec === undefined ||
-    !spec.phaseTransitions.some((transition) => transition.phase === bossState.phase + 1)
+    !Array.isArray(spec.phaseTransitions) ||
+    !spec.phaseTransitions.some(
+      (transition) => transition != null && transition.phase === bossState.phase + 1,
+    )
   ) {
     return null;
   }
@@ -353,12 +360,12 @@ export function getBossHpFloor(
   bossState: BossBattleState | undefined,
   enemies: readonly CreatureInstance[],
 ): BossHpFloor | undefined {
-  if (bossState === undefined) {
+  if (bossState == null) {
     return undefined;
   }
   const bossIdx = findBossIndex(enemies, bossState.bossUid);
   const boss = bossIdx >= 0 ? enemies[bossIdx] : undefined;
-  if (boss === undefined || boss.hp <= 0) {
+  if (boss == null || boss.hp <= 0) {
     return undefined;
   }
   const thresholdHp = getNextBossPhaseThresholdHp(boss, bossState);
@@ -468,9 +475,11 @@ export function evaluateBossChargeInterrupt(
         break;
       }
     } else if (kind === 'clear_adds') {
-      const livingAdds = enemies.filter(
-        (enemy) => enemy.uid !== bossState.bossUid && enemy.hp > 0,
-      ).length;
+      const livingAdds = Array.isArray(enemies)
+        ? enemies.filter(
+            (enemy) => enemy != null && enemy.uid !== bossState.bossUid && enemy.hp > 0,
+          ).length
+        : 0;
       if (params.addDefeatedThisAction !== false && livingAdds === 0) {
         triggeredReason = kind;
         break;
@@ -599,7 +608,9 @@ export function applyBossPhaseTransitionIfNeeded(
   }
   const fromPhase: 1 | 2 = bossState.phase;
   const toPhase: 2 | 3 = fromPhase === 1 ? 2 : 3;
-  const transition = spec.phaseTransitions.find((item) => item.phase === toPhase);
+  const transition = Array.isArray(spec.phaseTransitions)
+    ? spec.phaseTransitions.find((item) => item != null && item.phase === toPhase)
+    : undefined;
   if (transition === undefined) {
     return {
       bossState,
@@ -627,7 +638,7 @@ export function applyBossPhaseTransitionIfNeeded(
   const existingCharge = bossState.charge;
   const nextPhaseChargeSpec = spec.phaseCharges[toPhase];
   const carriedCharge: BossChargeState | null =
-    existingCharge !== null && nextPhaseChargeSpec !== undefined
+    existingCharge != null && nextPhaseChargeSpec !== undefined
       ? {
           ultimateId: nextPhaseChargeSpec.ultimateId,
           element: nextPhaseChargeSpec.element,
@@ -676,7 +687,7 @@ export function applyBossPhaseTransitionIfNeeded(
   const spdDelta = clampNonNegInt(transition.spdDelta, MAX_SAFE_BOSS_STAT);
   const defDelta = clampNonNegInt(transition.defDelta ?? 0, MAX_SAFE_BOSS_STAT);
   const nextBossShield =
-    existingCharge !== null && carriedCharge === null
+    existingCharge != null && carriedCharge === null
       ? Math.min(MAX_SAFE_BOSS_STAT, targetShield)
       : Math.min(MAX_SAFE_BOSS_STAT, Math.max(updatedBoss.shield, targetShield));
   const nextBossSpd = Math.min(MAX_SAFE_BOSS_STAT, updatedBoss.spd + spdDelta);
@@ -735,10 +746,10 @@ export function applyBossPhaseTransitionIfNeeded(
   let summonEvent: BossSimEvent | null = null;
 
   if (transition.summon !== undefined) {
-    const livingCount = nextEnemies.filter((enemy) => enemy.hp > 0).length;
-    const summonSpecies = params.content?.species.find(
-      (sp) => sp.id === transition.summon?.speciesId,
-    );
+    const livingCount = nextEnemies.filter((enemy) => enemy != null && enemy.hp > 0).length;
+    const summonSpecies = Array.isArray(params.content?.species)
+      ? params.content.species.find((sp) => sp != null && sp.id === transition.summon?.speciesId)
+      : undefined;
 
     if (
       livingCount < MAX_LIVING_BOSS_ENEMIES &&
@@ -747,7 +758,11 @@ export function applyBossPhaseTransitionIfNeeded(
       summonSpecies !== undefined
     ) {
       const nextSummonOrdinal = currentSummonCount + 1;
-      const usedUids = new Set(nextEnemies.map((enemy) => enemy.uid));
+      const usedUids = new Set(
+        nextEnemies
+          .filter((enemy): enemy is CreatureInstance => enemy != null && typeof enemy.uid === 'string')
+          .map((enemy) => enemy.uid),
+      );
       const created = createSummonedReinforcement(
         summonSpecies,
         updatedBoss,
@@ -775,7 +790,7 @@ export function applyBossPhaseTransitionIfNeeded(
       );
       if (fallbackShield > 0) {
         nextEnemies = nextEnemies.map((enemy) =>
-          enemy.hp > 0
+          enemy != null && enemy.hp > 0
             ? {
                 ...enemy,
                 shield: Math.min(MAX_SAFE_BOSS_STAT, enemy.shield + fallbackShield),
@@ -837,8 +852,8 @@ export function isBossReleasingUltimateThisTurn(
   enemies?: readonly CreatureInstance[],
 ): boolean {
   if (
-    bossState === undefined ||
-    bossState.charge === null ||
+    bossState == null ||
+    bossState.charge == null ||
     bossState.charge.remainingTurns !== 1
   ) {
     return false;
@@ -846,7 +861,7 @@ export function isBossReleasingUltimateThisTurn(
   if (enemies !== undefined) {
     const bossIdx = findBossIndex(enemies, bossState.bossUid);
     const boss = bossIdx >= 0 ? enemies[bossIdx] : undefined;
-    if (boss === undefined || boss.hp <= 0) {
+    if (boss == null || boss.hp <= 0) {
       return false;
     }
   }
@@ -878,9 +893,10 @@ export function resolveBossUltimateExecution(
 
   const charge = bossState.charge;
   if (
-    charge === null ||
+    charge == null ||
     charge.remainingTurns !== 1 ||
-    !partyMembers.some((member) => member.hp > 0)
+    !Array.isArray(partyMembers) ||
+    !partyMembers.some((member) => member != null && member.hp > 0)
   ) {
     return {
       bossState,
@@ -897,7 +913,7 @@ export function resolveBossUltimateExecution(
   }
 
   const activeMember = partyMembers[activeIndex];
-  const hasLivingActive = activeMember !== undefined && activeMember.hp > 0;
+  const hasLivingActive = activeMember != null && activeMember.hp > 0;
 
   const targetPlan: Array<{ readonly index: number; readonly rowWeightBp: number }> = [];
   if (charge.targetRow === 'all') {
@@ -910,7 +926,7 @@ export function resolveBossUltimateExecution(
         continue;
       }
       const member = partyMembers[idx];
-      if (member !== undefined && member.hp > 0) {
+      if (member != null && member.hp > 0) {
         targetPlan.push({ index: idx, rowWeightBp: benchRowWeightBp });
       }
     }
@@ -918,7 +934,7 @@ export function resolveBossUltimateExecution(
     if (hasLivingActive) {
       targetPlan.push({ index: activeIndex, rowWeightBp: FRONT_ROW_DAMAGE_BP });
     } else {
-      const firstLiving = partyMembers.findIndex((member) => member.hp > 0);
+      const firstLiving = partyMembers.findIndex((member) => member != null && member.hp > 0);
       if (firstLiving >= 0) {
         targetPlan.push({ index: firstLiving, rowWeightBp: FRONT_ROW_DAMAGE_BP });
       }
@@ -950,7 +966,7 @@ export function resolveBossUltimateExecution(
 
   for (const planned of targetPlan) {
     const target = nextPartyMembers[planned.index];
-    if (target === undefined || target.hp <= 0) {
+    if (target == null || target.hp <= 0) {
       continue;
     }
 
@@ -1102,12 +1118,12 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
   const { bossState, enemies } = params;
   const bossIdx = findBossIndex(enemies, bossState.bossUid);
   const boss = bossIdx >= 0 ? enemies[bossIdx] : undefined;
-  if (boss === undefined || boss.hp <= 0) {
+  if (boss == null || boss.hp <= 0) {
     let nextEnemies = enemies;
-    if (boss !== undefined && boss.hp <= 0) {
+    if (boss != null && boss.hp <= 0 && Array.isArray(enemies)) {
       let collapsed = false;
       const mapped = enemies.map((enemy) => {
-        if (enemy.uid === bossState.bossUid || enemy.hp <= 0) {
+        if (enemy == null || enemy.uid === bossState.bossUid || enemy.hp <= 0) {
           return enemy;
         }
         const existingVuln = getStatusStacks(enemy, STATUS_VULNERABLE);
@@ -1130,7 +1146,9 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
   }
 
   const specForCap = getBossArchetypeSpec(bossState.archetypeId);
-  const activePhaseTrans = specForCap?.phaseTransitions.find((t) => t.phase === bossState.phase);
+  const activePhaseTrans = Array.isArray(specForCap?.phaseTransitions)
+    ? specForCap.phaseTransitions.find((t) => t != null && t.phase === bossState.phase)
+    : undefined;
   let cappedBoss = boss;
   let workingEnemies = enemies;
   if (activePhaseTrans?.maxSelfEmber !== undefined) {
@@ -1141,7 +1159,7 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
     }
   }
 
-  if (bossState.charge !== null) {
+  if (bossState.charge != null) {
     const currentRemaining = clampNonNegInt(
       bossState.charge.remainingTurns,
       MAX_VALID_CHARGE_TURNS,
@@ -1275,11 +1293,11 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
  */
 export function isBossPhaseLockedForPact(
   bossState: BossBattleState | undefined,
-  target: CreatureInstance | null,
+  target: CreatureInstance | null | undefined,
 ): boolean {
   return (
-    bossState !== undefined &&
-    target !== null &&
+    bossState != null &&
+    target != null &&
     bossState.bossUid === target.uid &&
     bossState.phase < bossState.maxPhases
   );

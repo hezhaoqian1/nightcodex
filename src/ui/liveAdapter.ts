@@ -6462,7 +6462,12 @@ function simulateUnitSwitchIncoming(
           if (interruptVulnApplied > 0) {
             bossSimNow.statuses.set('vulnerable', interruptVulnApplied);
           }
-          const transPreview = BOSS_PHASE_TRANSITION_PREVIEWS[bs.archetypeId]?.[nextPhase];
+          const transPreviewMap =
+            typeof bs.archetypeId === 'string' &&
+            Object.prototype.hasOwnProperty.call(BOSS_PHASE_TRANSITION_PREVIEWS, bs.archetypeId)
+              ? BOSS_PHASE_TRANSITION_PREVIEWS[bs.archetypeId]
+              : undefined;
+          const transPreview = transPreviewMap?.[nextPhase];
           const phaseShieldGain =
             transPreview?.shieldGain ??
             (bs.archetypeId === 'f3_abyss' ? 84 : bs.archetypeId === 'f3_kiln' ? 22 : 58);
@@ -6516,7 +6521,12 @@ function simulateUnitSwitchIncoming(
             }
           }
           if (simBossCharge !== null && !bossChargeConsumed) {
-            const carriedPreview = BOSS_CARRIED_CHARGE_PREVIEWS[bs.archetypeId]?.[nextPhase];
+            const carriedPreviewMap =
+              typeof bs.archetypeId === 'string' &&
+              Object.prototype.hasOwnProperty.call(BOSS_CARRIED_CHARGE_PREVIEWS, bs.archetypeId)
+                ? BOSS_CARRIED_CHARGE_PREVIEWS[bs.archetypeId]
+                : undefined;
+            const carriedPreview = carriedPreviewMap?.[nextPhase];
             if (carriedPreview !== undefined) {
               simBossCharge = {
                 ultimateId: simBossCharge.ultimateId,
@@ -10553,9 +10563,8 @@ function formatLatestWhisper(
         (ev.type === 'boss_defeated' || ev.type === 'boss_ultimate_unleashed'),
     )
   ) {
-    let firstPhaseEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
-    let phaseEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
-    let shiftEv: Extract<SimEvent, { readonly type: 'boss_element_shifted' }> | undefined;
+    const phaseEvs: Array<Extract<SimEvent, { readonly type: 'boss_phase_changed' }>> = [];
+    const shiftEvs: Array<Extract<SimEvent, { readonly type: 'boss_element_shifted' }>> = [];
     let interruptEv: Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }> | undefined;
     let chargeStartEv: Extract<SimEvent, { readonly type: 'boss_charge_started' }> | undefined;
     const summonEvs: Array<Extract<SimEvent, { readonly type: 'boss_summoned' }>> = [];
@@ -10563,24 +10572,38 @@ function formatLatestWhisper(
       const ev = lastEvents[i];
       if (!isRecord(ev)) continue;
       if (ev.type === 'boss_phase_changed') {
-        if (firstPhaseEv === undefined) firstPhaseEv = ev;
-        phaseEv = ev;
+        phaseEvs.push(ev);
       } else if (ev.type === 'boss_summoned') {
         summonEvs.push(ev);
       } else if (ev.type === 'boss_element_shifted') {
-        shiftEv = ev;
+        shiftEvs.push(ev);
       } else if (ev.type === 'boss_charge_interrupted' && interruptEv === undefined) {
         interruptEv = ev;
       } else if (ev.type === 'boss_charge_started') {
         chargeStartEv = ev;
       }
     }
-    if (phaseEv !== undefined && (summonEvs.length > 0 || shiftEv !== undefined || chargeStartEv !== undefined)) {
+    const firstPhaseEv = phaseEvs[0];
+    const phaseEv = phaseEvs.length > 0 ? phaseEvs[phaseEvs.length - 1] : undefined;
+    const shiftEv = shiftEvs.length > 0 ? shiftEvs[shiftEvs.length - 1] : undefined;
+    if (
+      phaseEv !== undefined &&
+      (phaseEvs.length > 1 || summonEvs.length > 0 || shiftEv !== undefined || chargeStartEv !== undefined)
+    ) {
       const meta = getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase);
+      const isDoublePhase =
+        phaseEvs.length > 1 && firstPhaseEv !== undefined && firstPhaseEv.fromPhase < phaseEv.toPhase;
       const phaseNum = phaseEv.toPhase === 3 ? '三' : '二';
+      let totalShieldGained = 0;
+      let totalSpdDelta = 0;
+      for (let i = 0; i < phaseEvs.length; i += 1) {
+        const pe = phaseEvs[i]!;
+        totalShieldGained += safeNonNegInt(pe.shieldGained, 0);
+        totalSpdDelta += safeNonNegInt(pe.spdDelta, 0);
+      }
       const parts: string[] = [];
-      if (phaseEv.shieldGained > 0) parts.push(`护盾 +${phaseEv.shieldGained}`);
-      if (phaseEv.spdDelta > 0) parts.push(`速度 +${phaseEv.spdDelta}`);
+      if (totalShieldGained > 0) parts.push(`护盾 +${totalShieldGained}`);
+      if (totalSpdDelta > 0) parts.push(`速度 +${totalSpdDelta}`);
       const suffix = parts.length > 0 ? `（${parts.join(' · ')}）` : '';
       const summonNames = summonEvs
         .map((s) => `「${resolveNameWithIndex(s.speciesId, index)}」`)
@@ -10593,18 +10616,42 @@ function formatLatestWhisper(
         chargeStartEv !== undefined
           ? `，并开始蓄力「${getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase, chargeStartEv.ultimateId, chargeStartEv.element).ultimateName}」（剩余 ${chargeStartEv.remainingTurns} 回合）`
           : '';
+      const phaseHeadline = isDoublePhase
+        ? `${meta.bossTitle}连破二/三阶段「${meta.phaseTitle}」${suffix}`
+        : `${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}`;
       if (shiftEv !== undefined) {
-        const toLabel = getElementLabelSafe(shiftEv.toElement) ?? '未知';
         const counterLabel = isValidElement(shiftEv.toElement)
           ? getElementCounterLabel(shiftEv.toElement)
           : '克制五行';
+        const toLabel = getElementLabelSafe(shiftEv.toElement) ?? '未知';
         const summonClause = summonEvs.length > 0 ? `并召唤${summonNames}入阵` : '';
-        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}）${chargeStartClause}！`;
+        if (shiftEvs.length > 1) {
+          const chainElements: Element[] = [];
+          for (let i = 0; i < shiftEvs.length; i += 1) {
+            const se = shiftEvs[i]!;
+            if (isValidElement(se.fromElement)) {
+              if (chainElements.length === 0 || chainElements[chainElements.length - 1] !== se.fromElement) {
+                chainElements.push(se.fromElement);
+              }
+            }
+            if (isValidElement(se.toElement)) {
+              if (chainElements.length === 0 || chainElements[chainElements.length - 1] !== se.toElement) {
+                chainElements.push(se.toElement);
+              }
+            }
+          }
+          const chainText =
+            chainElements.length >= 2
+              ? chainElements.map((el) => getElementLabelSafe(el) ?? '未知').join('→')
+              : `${toLabel}行`;
+          return `${prefix}${interruptPrefix}${phaseHeadline}${summonClause}，五行连转${chainText}（改${counterLabel}），现为${toLabel}行${chargeStartClause}！`;
+        }
+        return `${prefix}${interruptPrefix}${phaseHeadline}${summonClause}，五行转为${toLabel}行（改${counterLabel}）${chargeStartClause}！`;
       }
       if (summonEvs.length > 0) {
-        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}并召唤${summonNames}入阵${chargeStartClause}！`;
+        return `${prefix}${interruptPrefix}${phaseHeadline}并召唤${summonNames}入阵${chargeStartClause}！`;
       }
-      return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${chargeStartClause}！`;
+      return `${prefix}${interruptPrefix}${phaseHeadline}${chargeStartClause}！`;
     }
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
@@ -12517,8 +12564,10 @@ function projectBossStageView(
   const hasLivingAdds = safeEnemies.some(
     (e) => isRecord(e) && e.uid !== bossEnemy.uid && Number.isFinite(e.hp) && e.hp > 0,
   );
+  const safeBossHp = safeNonNegInt(bossEnemy.hp, 0);
+  const isBossDefeated = safeBossHp <= 0;
   const charge: BossStageChargeView | null =
-    rawCharge !== null
+    !isBossDefeated && rawCharge !== null
       ? {
           ultimateId: rawCharge.ultimateId,
           ultimateName: getBossPresentationMeta(
@@ -12541,7 +12590,7 @@ function projectBossStageView(
           pierceShield: rawCharge.pierceShield === true,
         }
       : null;
-  const rawStatuses = bossFoeView?.statuses ?? projectStatuses(bossEnemy.statuses);
+  const rawStatuses = isBossDefeated ? [] : (bossFoeView?.statuses ?? projectStatuses(bossEnemy.statuses));
   const statusPriority = (id: string): number =>
     id === 'vulnerable' ? 0 : id === 'charge_lock' ? 1 : id === 'corrode' ? 2 : id === 'seal' ? 3 : 4;
   const statuses = [...rawStatuses]
@@ -12551,33 +12600,37 @@ function projectBossStageView(
       label: st.shortLabel,
       stacks: st.stacks,
     }));
-  const bossIntent = enemyIntents.find((it) => it.actorUid === bossEnemy.uid);
-  const intentSummary =
-    charge === null ? (bossIntent?.shortLabel ?? bossIntent?.label ?? null) : null;
+  const bossIntent = isBossDefeated ? undefined : enemyIntents.find((it) => it.actorUid === bossEnemy.uid);
+  const intentSummary = isBossDefeated
+    ? '已伏诛'
+    : charge === null
+      ? (bossIntent?.shortLabel ?? bossIntent?.label ?? null)
+      : null;
   return {
     archetypeId: bossState.archetypeId,
     bossName: resolveNameWithIndex(bossEnemy.speciesId, index),
     bossTitle: meta.bossTitle,
     clan: safeBossClan,
     element: safeBossElement,
-    hp: safeNonNegInt(bossEnemy.hp, 0),
+    hp: safeBossHp,
     maxHp: Math.max(1, safeNonNegInt(bossEnemy.maxHp, 1)),
-    shield: safeNonNegInt(bossEnemy.shield, 0),
+    shield: isBossDefeated ? 0 : safeNonNegInt(bossEnemy.shield, 0),
     phase: bossState.phase,
     maxPhases: bossState.maxPhases,
     phaseTitle: meta.phaseTitle,
     phaseThresholdsBp: bossState.phaseThresholdsBp,
-    weakness: safeNonNegInt(bossEnemy.weakness, 0),
-    enrageStacks: safeNonNegInt(enrageStacks, 0),
+    weakness: isBossDefeated ? 0 : safeNonNegInt(bossEnemy.weakness, 0),
+    enrageStacks: isBossDefeated ? 0 : safeNonNegInt(enrageStacks, 0),
     effectiveHostility: Math.max(
       0,
       safeNonNegInt(floorHostility, 0) + safeNonNegInt(bossEnemy.hostility, 0),
     ),
-    ...(statuses.length > 0 ? { statuses } : {}),
-    isSelectedTarget: bossEnemy.hp > 0 && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
+    ...(isBossDefeated ? { statuses: [] as const } : statuses.length > 0 ? { statuses } : {}),
+    isSelectedTarget: !isBossDefeated && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
     hasLivingAdds,
     charge,
     intentSummary,
+    ...(isBossDefeated ? { resolvedOutcome: 'slain' as const } : {}),
   };
 }
 
