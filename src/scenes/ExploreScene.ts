@@ -6848,11 +6848,14 @@ export class ExploreScene extends Phaser.Scene {
   };
 
   private readonly handleDirectCanvasContextRestored = (): void => {
+    if (this.cleanedUp || this.usingDirectGameCanvas !== true) {
+      return;
+    }
     this.stageDirty = true;
   };
 
   private readonly handleVisibilityChange = (): void => {
-    if (typeof document === 'undefined') {
+    if (this.cleanedUp || typeof document === 'undefined') {
       return;
     }
     const hidden = document.hidden === true || document.visibilityState === 'hidden';
@@ -7339,12 +7342,18 @@ export class ExploreScene extends Phaser.Scene {
       this.stageTexture = null;
       this.stageImage = null;
       this.stageCtx = directBinding.ctx;
-      this.directCanvasTarget = directBinding.canvas;
+      this.directCanvasTarget = null;
       if (typeof directBinding.canvas.addEventListener === 'function') {
-        directBinding.canvas.addEventListener(
-          'contextrestored',
-          this.handleDirectCanvasContextRestored,
-        );
+        try {
+          directBinding.canvas.addEventListener(
+            'contextrestored',
+            this.handleDirectCanvasContextRestored,
+          );
+          this.directCanvasTarget = directBinding.canvas;
+        } catch {
+          // Ignore restricted/throwing canvas proxies without retaining an unsubscribed ref.
+          this.directCanvasTarget = null;
+        }
       }
     } else {
       this.usingDirectGameCanvas = false;
@@ -7846,6 +7855,7 @@ export class ExploreScene extends Phaser.Scene {
       window.addEventListener('keyup', this.handleKeyUp, false);
     }
     if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
       this.audio?.setBackgroundSuspended?.(
         document.hidden === true || document.visibilityState === 'hidden',
@@ -9018,7 +9028,7 @@ export class ExploreScene extends Phaser.Scene {
     if (typeof document === 'undefined') {
       return null;
     }
-    const parent = this.game.canvas?.parentElement;
+    const parent = this.game?.canvas?.parentElement;
     if (parent instanceof HTMLElement) {
       return parent;
     }
@@ -21002,16 +21012,18 @@ export class ExploreScene extends Phaser.Scene {
     disposeCreatureCaches();
     this.vfx.clear(true);
 
-    if (
-      this.directCanvasTarget !== null &&
-      typeof this.directCanvasTarget.removeEventListener === 'function'
-    ) {
-      this.directCanvasTarget.removeEventListener(
-        'contextrestored',
-        this.handleDirectCanvasContextRestored,
-      );
-    }
+    const directTarget = this.directCanvasTarget;
     this.directCanvasTarget = null;
+    if (directTarget !== null && typeof directTarget.removeEventListener === 'function') {
+      try {
+        directTarget.removeEventListener(
+          'contextrestored',
+          this.handleDirectCanvasContextRestored,
+        );
+      } catch {
+        // Ignore restricted/detached canvas proxies so teardown always clears remaining resources.
+      }
+    }
     this.stageImage?.destroy();
     this.stageImage = null;
     this.stageCtx = null;
