@@ -559,6 +559,7 @@ export interface SettlementView {
   readonly nextMilestoneLabel?: string | null;
   readonly carryoverBullets?: readonly string[];
   readonly nextTargetHint?: string | null;
+  readonly defeatPostmortem?: string | null;
 }
 
 export interface RelicToastView {
