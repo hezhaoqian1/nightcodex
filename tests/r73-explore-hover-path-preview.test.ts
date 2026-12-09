@@ -79,9 +79,13 @@ import {
   MAX_EXPLORE_AUTOWALK_STEPS,
   type ExploreAutoWalkCorrodeTideLike,
 } from '../src/scenes/ExploreScene';
+import { resolveBossBattleTacticalHint } from '../src/scenes/sceneHelpers';
 import { updateFloorVisibility } from '../src/sim/dungeon';
 import {
   createRun,
+  step,
+  type BattleState,
+  type CreatureInstance,
   type Direction,
   type DungeonFloor,
   type EncounterNode,
@@ -93,6 +97,7 @@ import {
   type TileKind,
   type TrapNode,
 } from '../src/sim/index';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import type { UiViewModel } from '../src/ui/viewModel';
 
 // Type alias mirroring expected R73 export so BEFORE-RED fails cleanly at runtime on missing export
@@ -109,6 +114,7 @@ type ClassifyExploreHoverTileFn = (params: {
   readonly altarMode?: boolean;
   readonly eliteTrialMode?: boolean;
   readonly secretRoomMode?: boolean;
+  readonly trapMode?: boolean;
   readonly corrodeTide?: ExploreAutoWalkCorrodeTideLike | null;
   readonly floorThemeTurn?: number;
 }) => ExploreHoverTileKind;
@@ -654,6 +660,7 @@ function buildControlledRunState(options?: {
   readonly allVisible?: boolean;
   readonly floorTheme?: RunState['floorTheme'];
   readonly floorThemeMode?: boolean;
+  readonly trapMode?: boolean;
   readonly tick?: number;
 }): RunState {
   const base = createRun(7301, {
@@ -665,7 +672,7 @@ function buildControlledRunState(options?: {
     altarMode: true,
     eliteTrialMode: true,
     secretRoomMode: true,
-    trapMode: true,
+    trapMode: options?.trapMode ?? true,
   });
   const width = options?.width ?? 11;
   const height = options?.height ?? 7;
@@ -2300,6 +2307,336 @@ describe('R73 Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])', () =>
       hoverOn(3, 3, 1, 'calm'); // turn 1 + 2 = 3 (surge)
       expect(scene.exploreHoverKind).toBe('hazard');
       expect(scene.exploreHoverPathLen).toBe(2);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit #10] classifyExploreHoverTileKind and live ExploreScene hover/modeMask honor trapMode=false', () => {
+    const classify = getClassifyHoverHelper();
+    const corridorWalls: Point[] = [
+      { x: 2, y: 1 },
+      { x: 3, y: 1 },
+      { x: 4, y: 1 },
+      { x: 2, y: 3 },
+      { x: 3, y: 3 },
+      { x: 4, y: 3 },
+    ];
+    const corridorState = buildControlledRunState({
+      width: 9,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+      walls: corridorWalls,
+      traps: [makeTrap('trap_hover_off', 3, 2, { visible: true })],
+      trapMode: false,
+    });
+
+    // 1. Pure classifier: default/true marks active visible trap as 'hazard' and blocks corridor beyond it;
+    //    trapMode: false classifies the trap tile itself as 'safe' AND allows corridor path beyond it!
+    expect(classify({ dungeon: corridorState.dungeon, tileX: 3, tileY: 2 })).toBe('hazard');
+    expect(classify({ dungeon: corridorState.dungeon, tileX: 3, tileY: 2, trapMode: true })).toBe('hazard');
+    expect(classify({ dungeon: corridorState.dungeon, tileX: 3, tileY: 2, trapMode: false })).toBe('safe');
+
+    expect(classify({ dungeon: corridorState.dungeon, tileX: 5, tileY: 2 })).toBe('none');
+    expect(classify({ dungeon: corridorState.dungeon, tileX: 5, tileY: 2, trapMode: true })).toBe('none');
+    expect(classify({ dungeon: corridorState.dungeon, tileX: 5, tileY: 2, trapMode: false })).toBe('safe');
+
+    // 2. Live ExploreScene hover & modeMask cache invalidation when trapMode toggles on same tick/pos/tile
+    const openState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      traps: [makeTrap('trap_open_off', 3, 3, { visible: true })],
+      trapMode: false,
+    });
+    const { scene } = mountHeadlessScene({ search: '?new=1&seed=7301&trap=0' });
+    try {
+      scene.runState = { ...openState, trapMode: false };
+      scene.refreshViewModel();
+
+      // Hover directly on the disabled trap -> 'safe' (not 'hazard')
+      const trapPt = computeTileCenterInViewport(scene.stageDungeonView, 3, 3);
+      scene.handleStagePointerMove({
+        x: trapPt.x,
+        y: trapPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('safe');
+
+      // Flip state.trapMode -> true on the EXACT same tick/pos/tile -> modeMask MUST invalidate cache!
+      scene.runState = { ...openState, trapMode: true };
+      scene.handleStagePointerMove({
+        x: trapPt.x,
+        y: trapPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('hazard');
+
+      // Flip state.trapMode -> undefined (off) on the EXACT same tick/pos/tile -> cache invalidates back to 'safe'
+      scene.runState = openState;
+      scene.handleStagePointerMove({
+        x: trapPt.x,
+        y: trapPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('safe');
+
+      // Hover beyond the disabled trap (5,3): straight 4-step path through (3,3), not a 6-step detour
+      const pastPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+      scene.handleStagePointerMove({
+        x: pastPt.x,
+        y: pastPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('safe');
+      expect(scene.exploreHoverPathLen).toBe(4);
+      const steps: string[] = [];
+      for (let i = 0; i < scene.exploreHoverPathLen; i += 1) {
+        steps.push(`${scene.exploreHoverStepX[i]},${scene.exploreHoverStepY[i]}`);
+      }
+      expect(steps).toEqual(['2,3', '3,3', '4,3', '5,3']);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit #4A] ExploreScene.resolveOnboardingHint evaluates Boss coach at most once without falling through to resolveExploreOnboardingHint', () => {
+    const baseExplore = createRun(7301, {
+      content: CONTENT_PACK,
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      shrineChoiceMode: true,
+    });
+    const enc = baseExplore.dungeon.encounters.find((e) => !e.resolved);
+    expect(enc).toBeDefined();
+    // Place player adjacent to the first unresolved encounter and step into battle
+    const d = baseExplore.dungeon;
+    const adjDirs: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+      { dir: 'right', dx: -1, dy: 0 },
+      { dir: 'left', dx: 1, dy: 0 },
+      { dir: 'down', dx: 0, dy: -1 },
+      { dir: 'up', dx: 0, dy: 1 },
+    ];
+    let battleState: RunState | null = null;
+    for (const entry of adjDirs) {
+      const px = enc!.pos.x + entry.dx;
+      const py = enc!.pos.y + entry.dy;
+      if (px >= 0 && py >= 0 && px < d.width && py < d.height && d.tiles[py * d.width + px] !== 'wall') {
+        const pre: RunState = {
+          ...baseExplore,
+          dungeon: { ...d, playerPos: { x: px, y: py } },
+        };
+        const next = step(pre, { type: 'move', dir: entry.dir }, CONTENT_PACK);
+        if (next.phase === 'battle' && next.battle !== null) {
+          battleState = next;
+          break;
+        }
+      }
+    }
+    expect(battleState?.phase).toBe('battle');
+    expect(battleState?.battle).not.toBeNull();
+
+    const bossDef = CONTENT_PACK.species.find((s) => s.id === 'corrode_abyss')!;
+    const addDef = CONTENT_PACK.species.find((s) => s.id === 'corrode_rust')!;
+    const baseEnemy = battleState!.battle!.enemies[0]!;
+    const bossEnemy: CreatureInstance = {
+      ...baseEnemy,
+      uid: 'foe_boss_audit4a',
+      speciesId: bossDef.id,
+      element: bossDef.element,
+      clan: bossDef.clan,
+      row: 'front',
+      hp: bossDef.baseStats.maxHp,
+      maxHp: bossDef.baseStats.maxHp,
+      shield: 0,
+      weakness: 0,
+      skillIds: bossDef.skillIds,
+    };
+    const addEnemy: CreatureInstance = {
+      ...baseEnemy,
+      uid: 'foe_add_audit4a',
+      speciesId: addDef.id,
+      element: addDef.element,
+      clan: addDef.clan,
+      row: 'back',
+      hp: addDef.baseStats.maxHp,
+      maxHp: addDef.baseStats.maxHp,
+      shield: 0,
+      weakness: 0,
+      skillIds: addDef.skillIds,
+    };
+
+    const makeTrackedBossBattle = (overrides?: {
+      readonly bossShield?: number;
+      readonly isBoss?: boolean;
+      readonly battlesWon?: number;
+      readonly pactsAttempted?: number;
+      readonly selectedTargetIndex?: number;
+    }): {
+      readonly state: RunState;
+      readonly vm: UiViewModel;
+      readonly getIsBossReads: () => number;
+      readonly getEnemiesReads: () => number;
+      readonly resetCounters: () => void;
+    } => {
+      const enemies: readonly CreatureInstance[] = [
+        { ...bossEnemy, shield: overrides?.bossShield ?? 0 },
+        addEnemy,
+      ];
+      const isBossFlag = overrides?.isBoss ?? true;
+      const rawBattle: BattleState = {
+        ...battleState!.battle!,
+        isBoss: isBossFlag,
+        enemies,
+        enemyShieldBroken: (overrides?.bossShield ?? 0) === 0,
+        brokenEnemyUids: (overrides?.bossShield ?? 0) === 0 ? [bossEnemy.uid] : [],
+        pactTargetUid: bossEnemy.uid,
+        pactAttempts: 0,
+        maxPactAttempts: 2,
+        pactFactors: {
+          ...battleState!.battle!.pactFactors,
+          weakness: 0,
+          chanceBp: 2200,
+          conditionMet: false,
+        },
+      };
+      const baseState: RunState = {
+        ...battleState!,
+        floor: 3,
+        stats: {
+          ...battleState!.stats,
+          battlesWon: overrides?.battlesWon ?? 0,
+          pactsAttempted: overrides?.pactsAttempted ?? 0,
+          pactsSucceeded: 0,
+        },
+        battle: rawBattle,
+      };
+      const vm = projectRunStateToViewModel(baseState, {
+        content: CONTENT_PACK,
+        selectedTargetIndex: overrides?.selectedTargetIndex ?? 1,
+      });
+
+      let isBossReads = 0;
+      let enemiesReads = 0;
+      const trackedBattle: BattleState = { ...rawBattle };
+      Object.defineProperty(trackedBattle, 'isBoss', {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          isBossReads += 1;
+          return isBossFlag;
+        },
+      });
+      Object.defineProperty(trackedBattle, 'enemies', {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          enemiesReads += 1;
+          return enemies;
+        },
+      });
+      const trackedState: RunState = {
+        ...baseState,
+        battle: trackedBattle,
+      };
+      return {
+        state: trackedState,
+        vm,
+        getIsBossReads: () => isBossReads,
+        getEnemiesReads: () => enemiesReads,
+        resetCounters: () => {
+          isBossReads = 0;
+          enemiesReads = 0;
+        },
+      };
+    };
+
+    const { scene } = mountHeadlessScene();
+    const internalScene = scene as unknown as HeadlessSceneHandle & {
+      metaProgress: { runsAttempted: number } | null;
+      onboardingDismissed: boolean;
+      bossCoachDismissed: boolean;
+      hasManualTargetSelection: boolean;
+      resolveOnboardingHint(snapshot: UiViewModel): ReturnType<typeof resolveBossBattleTacticalHint>;
+    };
+    try {
+      // Case 1: Veteran Boss battle where resolveBossBattleTacticalHint returns null ->
+      //         MUST evaluate resolveBossBattleTacticalHint ONCE (never double-evaluated via fall-through)
+      const vetCase = makeTrackedBossBattle({
+        bossShield: 0,
+        battlesWon: 4,
+        pactsAttempted: 2,
+        selectedTargetIndex: 1,
+      });
+      expect(resolveBossBattleTacticalHint(vetCase.state, vetCase.vm, CONTENT_PACK, true)).toBeNull();
+      const baselineEnemiesReads = vetCase.getEnemiesReads();
+      const baselineIsBossReads = vetCase.getIsBossReads();
+      expect(baselineEnemiesReads).toBeGreaterThan(0);
+
+      vetCase.resetCounters();
+      internalScene.runState = vetCase.state;
+      internalScene.metaProgress = { runsAttempted: 3 };
+      internalScene.onboardingDismissed = false;
+      internalScene.bossCoachDismissed = false;
+      internalScene.hasManualTargetSelection = true;
+
+      expect(internalScene.resolveOnboardingHint(vetCase.vm)).toBeNull();
+      expect(vetCase.getEnemiesReads()).toBe(baselineEnemiesReads);
+      expect(vetCase.getIsBossReads()).toBe(baselineIsBossReads + 1);
+
+      // Case 2: Run-1 Boss battle (runsAttempted=0, battlesWon=0, pactsAttempted=0) where Boss coach returns null ->
+      //         MUST return null (never leak non-boss '首战指引' onboarding nor double-evaluate Boss coach)
+      const run1BossCase = makeTrackedBossBattle({
+        bossShield: 0,
+        battlesWon: 0,
+        pactsAttempted: 0,
+        selectedTargetIndex: 1,
+      });
+      run1BossCase.resetCounters();
+      internalScene.runState = run1BossCase.state;
+      internalScene.metaProgress = { runsAttempted: 0 };
+      internalScene.onboardingDismissed = false;
+      internalScene.bossCoachDismissed = false;
+      internalScene.hasManualTargetSelection = true;
+
+      expect(internalScene.resolveOnboardingHint(run1BossCase.vm)).toBeNull();
+      expect(run1BossCase.getEnemiesReads()).toBe(baselineEnemiesReads);
+      expect(run1BossCase.getIsBossReads()).toBe(baselineIsBossReads + 1);
+
+      // Case 3: bossCoachDismissed=true on shielded Boss -> returns null immediately without evaluating Boss coach or fallback
+      const dismissedCase = makeTrackedBossBattle({
+        bossShield: 20,
+        battlesWon: 0,
+        pactsAttempted: 0,
+        selectedTargetIndex: 0,
+      });
+      dismissedCase.resetCounters();
+      internalScene.runState = dismissedCase.state;
+      internalScene.metaProgress = { runsAttempted: 0 };
+      internalScene.onboardingDismissed = false;
+      internalScene.bossCoachDismissed = true;
+
+      expect(internalScene.resolveOnboardingHint(dismissedCase.vm)).toBeNull();
+      expect(dismissedCase.getEnemiesReads()).toBe(0);
+
+      // Case 4: Non-boss Run-1 battle still delegates cleanly to resolveExploreOnboardingHint
+      const nonBossCase = makeTrackedBossBattle({
+        isBoss: false,
+        bossShield: 0,
+        battlesWon: 0,
+        pactsAttempted: 0,
+        selectedTargetIndex: 0,
+      });
+      internalScene.runState = { ...nonBossCase.state, floor: 1 };
+      internalScene.metaProgress = { runsAttempted: 0 };
+      internalScene.onboardingDismissed = false;
+      internalScene.bossCoachDismissed = true;
+      const nonBossHint = internalScene.resolveOnboardingHint(nonBossCase.vm);
+      expect(nonBossHint).not.toBeNull();
+      expect(nonBossHint?.stepTag).toBe('首战指引 · 2/2');
     } finally {
       scene.dispose();
     }
