@@ -152,6 +152,7 @@ const BOSS_BADGE_FONT = `700 14px ${FONT_SERIF}`;
 const BOSS_TITLE_FONT = `700 32px ${FONT_SERIF}`;
 
 const BIND_CONVERGE_MS = 420;
+const REDUCED_BIND_DELAY_CAP_MS = 160;
 const BIND_DISSOLVE_HOLD_TOTAL_MS = 880;
 const DEFEAT_COLLAPSE_MS = 380;
 const DEFEAT_HOLD_TOTAL_MS = 900;
@@ -1838,6 +1839,12 @@ export class BattleVfxDirector {
         other.ageMs < 0 &&
         other.suppressCoreFlare !== true
       ) {
+        if (
+          ignorePairedHitFlashAgeMs !== undefined &&
+          Math.abs(other.ageMs - ignorePairedHitFlashAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+        ) {
+          continue;
+        }
         const otherClockMs = this.elapsedClockMs - other.ageMs;
         const diffMs = Math.abs(effectiveClockMs - otherClockMs);
         if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
@@ -2098,95 +2105,127 @@ export class BattleVfxDirector {
           if (candidateAgeMs > prevAgeMs) {
             if (canPullForward) {
               existing.ageMs = candidateAgeMs;
-              // If pulling a delayed impact_flash forward by >30ms, suppress core flares on any
-              // already-queued same-target choreography/frost effects left behind at the superseded beat,
-              // and keep any unshown paired UnitHitFlash synchronized on the pulled-forward beat.
-              if (existing.ageMs - prevAgeMs > UNIT_HIT_FLASH_SAME_BEAT_MS) {
-                for (let j = 0; j < this.stageEffects.length; j++) {
-                  const s = this.stageEffects[j];
-                  if (
-                    s === undefined ||
-                    (s.kind !== 'strike_arc' &&
-                      s.kind !== 'frost_ring' &&
-                      s.kind !== 'cast_sigil' &&
-                      s.kind !== 'element_projectile' &&
-                      s.kind !== 'aoe_sweep' &&
-                      s.kind !== 'element_residue')
-                  ) {
+              // Whenever pulling a delayed impact_flash forward (including <=30ms boundary or chained
+              // pull-forwards), suppress core flares on any already-queued choreography/frost/level_up/
+              // bind_success effects & paired particles left strictly >30ms behind the new beat,
+              // and keep any unshown paired UnitHitFlash synchronized without pushing earlier flashes back.
+              let suppressedLevelUpAtPrevBeat = false;
+              let hasSuppressedBindAtPrevBeat = false;
+              for (let j = 0; j < this.stageEffects.length; j++) {
+                const s = this.stageEffects[j];
+                if (
+                  s === undefined ||
+                  (s.kind !== 'strike_arc' &&
+                    s.kind !== 'frost_ring' &&
+                    s.kind !== 'cast_sigil' &&
+                    s.kind !== 'element_projectile' &&
+                    s.kind !== 'aoe_sweep' &&
+                    s.kind !== 'element_residue' &&
+                    s.kind !== 'level_up' &&
+                    s.kind !== 'bind_success')
+                ) {
+                  continue;
+                }
+                const sSameUnit =
+                  trackedId !== null && s.targetId !== null && s.targetId === trackedId;
+                let sNear: boolean;
+                if (s.kind === 'level_up' || s.kind === 'bind_success') {
+                  sNear = true;
+                } else if (s.kind === 'aoe_sweep') {
+                  const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
+                  const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
+                  const efHasSrcId = effect.sourceId !== undefined && effect.sourceId !== null;
+                  const sameSourceId =
+                    sHasSrcId &&
+                    ((exHasSrcId && s.sourceId === existing.sourceId) ||
+                      (efHasSrcId && s.sourceId === effect.sourceId));
+                  const sourceIdConflict = sHasSrcId && (exHasSrcId || efHasSrcId) && !sameSourceId;
+                  const nearSourcePos =
+                    !sourceIdConflict &&
+                    ((Math.abs(s.sourceX - existing.sourceX) < 2 &&
+                      Math.abs(s.sourceY - existing.sourceY) < 2) ||
+                      (Math.abs(s.sourceX - effect.sourceX) < 2 &&
+                        Math.abs(s.sourceY - effect.sourceY) < 2));
+                  sNear = sameSourceId || nearSourcePos;
+                } else {
+                  const sdx = s.kind === 'cast_sigil' ? s.sourceX - existing.sourceX : s.x - existing.x;
+                  const sdy = s.kind === 'cast_sigil' ? s.sourceY - existing.sourceY : s.y - existing.y;
+                  sNear = sdx * sdx + sdy * sdy <= 24 * 24;
+                }
+                if (
+                  (sSameUnit || sNear) &&
+                  Math.abs(s.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                  Math.abs(s.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+                ) {
+                  s.suppressCoreFlare = true;
+                  if (s.kind === 'level_up') {
+                    suppressedLevelUpAtPrevBeat = true;
+                  } else if (s.kind === 'bind_success') {
+                    hasSuppressedBindAtPrevBeat = true;
+                  }
+                }
+              }
+              for (let j = 0; j < this.hitFlashes.length; j++) {
+                const h = this.hitFlashes[j];
+                if (
+                  h !== undefined &&
+                  h.ageMs < 0 &&
+                  h.ageMs < existing.ageMs &&
+                  (trackedId === null || h.unitId === trackedId) &&
+                  Math.abs(h.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                ) {
+                  h.ageMs = existing.ageMs;
+                  if (h.ageMs >= 0) {
+                    this.recordUnitHitFlashClock(h.unitId, this.elapsedClockMs);
+                  }
+                }
+              }
+              if (this.activeParticleCount > 0) {
+                for (let j = 0; j < this.particleCapacity; j++) {
+                  const p = this.particles[j];
+                  if (p === undefined || !p.active || p.ageMs >= 0) {
                     continue;
                   }
-                  const sSameUnit =
-                    trackedId !== null && s.targetId !== null && s.targetId === trackedId;
-                  let sNear: boolean;
-                  if (s.kind === 'aoe_sweep') {
-                    const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
-                    const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
-                    const efHasSrcId = effect.sourceId !== undefined && effect.sourceId !== null;
-                    const sameSourceId =
-                      sHasSrcId &&
-                      ((exHasSrcId && s.sourceId === existing.sourceId) ||
-                        (efHasSrcId && s.sourceId === effect.sourceId));
-                    const sourceIdConflict = sHasSrcId && (exHasSrcId || efHasSrcId) && !sameSourceId;
-                    const nearSourcePos =
-                      !sourceIdConflict &&
-                      ((Math.abs(s.sourceX - existing.sourceX) < 2 &&
-                        Math.abs(s.sourceY - existing.sourceY) < 2) ||
-                        (Math.abs(s.sourceX - effect.sourceX) < 2 &&
-                          Math.abs(s.sourceY - effect.sourceY) < 2));
-                    sNear = sameSourceId || nearSourcePos;
-                  } else {
-                    const sdx = s.kind === 'cast_sigil' ? s.sourceX - existing.sourceX : s.x - existing.x;
-                    const sdy = s.kind === 'cast_sigil' ? s.sourceY - existing.sourceY : s.y - existing.y;
-                    sNear = sdx * sdx + sdy * sdy <= 24 * 24;
-                  }
                   if (
-                    (sSameUnit || sNear) &&
-                    Math.abs(s.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
-                    Math.abs(s.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+                    Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                    Math.abs(p.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
                   ) {
-                    s.suppressCoreFlare = true;
-                  }
-                }
-                for (let j = 0; j < this.hitFlashes.length; j++) {
-                  const h = this.hitFlashes[j];
-                  if (
-                    h !== undefined &&
-                    h.ageMs < 0 &&
-                    (trackedId === null || h.unitId === trackedId) &&
-                    Math.abs(h.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
-                  ) {
-                    h.ageMs = existing.ageMs;
-                    if (h.ageMs >= 0) {
-                      this.recordUnitHitFlashClock(h.unitId, this.elapsedClockMs);
+                    const pdx = p.x - existing.x;
+                    const pdy = p.y - existing.y;
+                    let shouldSuppressParticle =
+                      pdx * pdx + pdy * pdy <= 72 * 72 ||
+                      (suppressedLevelUpAtPrevBeat && p.isLevelUpMote);
+                    if (!shouldSuppressParticle && hasSuppressedBindAtPrevBeat) {
+                      for (let k = 0; k < this.stageEffects.length; k++) {
+                        const bs = this.stageEffects[k];
+                        if (
+                          bs !== undefined &&
+                          bs.kind === 'bind_success' &&
+                          bs.suppressCoreFlare === true &&
+                          Math.abs(bs.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                        ) {
+                          const bdx = p.x - bs.x;
+                          const bdy = p.y - bs.y;
+                          if (bdx * bdx + bdy * bdy <= 72 * 72) {
+                            shouldSuppressParticle = true;
+                            break;
+                          }
+                        }
+                      }
                     }
-                  }
-                }
-                if (this.activeParticleCount > 0) {
-                  for (let j = 0; j < this.particleCapacity; j++) {
-                    const p = this.particles[j];
-                    if (p === undefined || !p.active || p.ageMs >= 0) {
-                      continue;
-                    }
-                    if (
-                      Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
-                      Math.abs(p.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
-                    ) {
-                      const pdx = p.x - existing.x;
-                      const pdy = p.y - existing.y;
-                      if (pdx * pdx + pdy * pdy <= 72 * 72) {
-                        p.suppressCoreFlare = true;
-                        if (p.color === WARM_IVORY_GLOW) {
-                          p.color =
-                            p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
-                              ? p.accentColor
-                              : PALETTE.amberPrimary;
-                        }
-                        if (p.accentColor === WARM_IVORY_GLOW) {
-                          p.accentColor = PALETTE.amberPrimary;
-                        }
-                        if (p.alpha > 0.65) {
-                          p.alpha = 0.65;
-                        }
+                    if (shouldSuppressParticle) {
+                      p.suppressCoreFlare = true;
+                      if (p.color === WARM_IVORY_GLOW) {
+                        p.color =
+                          p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
+                            ? p.accentColor
+                            : PALETTE.amberPrimary;
+                      }
+                      if (p.accentColor === WARM_IVORY_GLOW) {
+                        p.accentColor = PALETTE.amberPrimary;
+                      }
+                      if (p.alpha > 0.65) {
+                        p.alpha = 0.65;
                       }
                     }
                   }
@@ -2693,16 +2732,85 @@ export class BattleVfxDirector {
       // Purge all active & queued impact_flash stage effects and pending external flash clocks
       // in-place (zero allocations) and stamp suppressCoreFlare on surviving stage effects so
       // toggling reducedMotion false->true->false never resurrects #FFF6DF core flares or poisons <3Hz clocks.
+      // Also re-time queued bind_success / bind_fail_rage VFX, clear timers, dissolve/rage motions,
+      // and bind callouts to <= REDUCED_BIND_DELAY_CAP_MS (160ms) so live reduced-motion toggles stay
+      // synchronized with ExploreScene's 0.16s converge clamp and 0.62s outro window.
       let stageWrite = 0;
       for (let i = 0; i < this.stageEffects.length; i += 1) {
         const fx = this.stageEffects[i];
         if (fx !== undefined && fx.kind !== 'impact_flash') {
           fx.suppressCoreFlare = true;
+          if (
+            (fx.kind === 'bind_success' || fx.kind === 'bind_fail_rage') &&
+            fx.ageMs < -REDUCED_BIND_DELAY_CAP_MS
+          ) {
+            const prevAgeMs = fx.ageMs;
+            const prevRemainingMs = -prevAgeMs;
+            for (let cIdx = 0; cIdx < this.callouts.length; cIdx += 1) {
+              const c = this.callouts[cIdx];
+              if (
+                c !== undefined &&
+                c.ageMs < -REDUCED_BIND_DELAY_CAP_MS &&
+                c.category === 'other' &&
+                c.isLevelUp !== true &&
+                c.targetId === fx.targetId &&
+                Math.abs(c.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+              ) {
+                c.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
+              }
+            }
+            if (fx.kind === 'bind_fail_rage' && fx.targetId !== null) {
+              for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
+                const m = this.unitMotions[mIdx];
+                if (
+                  m !== undefined &&
+                  m.kind === 'rage_surge' &&
+                  m.unitId === fx.targetId &&
+                  m.ageMs < m.delayMs &&
+                  m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
+                  Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                ) {
+                  m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
+                }
+              }
+            }
+            fx.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
+          }
           this.stageEffects[stageWrite] = fx;
           stageWrite += 1;
         }
       }
       this.stageEffects.length = stageWrite;
+      for (let i = 0; i < this.callouts.length; i += 1) {
+        const c = this.callouts[i];
+        if (
+          c !== undefined &&
+          c.ageMs < -REDUCED_BIND_DELAY_CAP_MS &&
+          (c.baseText === '结契成功 · 入谱' ||
+            c.baseText === '结契失败 · 激怒' ||
+            c.text === '结契成功 · 入谱' ||
+            c.text === '结契失败 · 激怒')
+        ) {
+          c.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
+        }
+      }
+      for (let i = 0; i < this.pendingBindClearTimers.length; i += 1) {
+        const timer = this.pendingBindClearTimers[i];
+        if (timer !== undefined && timer.delayRemainingMs > REDUCED_BIND_DELAY_CAP_MS) {
+          timer.delayRemainingMs = REDUCED_BIND_DELAY_CAP_MS;
+        }
+      }
+      for (let i = 0; i < this.unitMotions.length; i += 1) {
+        const m = this.unitMotions[i];
+        if (
+          m !== undefined &&
+          m.kind === 'bind_dissolve' &&
+          m.ageMs < m.delayMs &&
+          m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS
+        ) {
+          m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
+        }
+      }
       this.pendingExternalFlashClocksMs.length = 0;
       this.pendingDroppedFlashClocksMs.length = 0;
       this.pendingDroppedGlobalFlashClocksMs.length = 0;
