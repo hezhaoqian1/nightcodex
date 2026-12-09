@@ -448,7 +448,12 @@ export function resolveBossArchetype(
   encounterId: string,
   leadSpeciesId: string,
 ): BossArchetypeSpec | undefined {
-  if (!Number.isSafeInteger(floor) || floor < 1) {
+  if (
+    !Number.isSafeInteger(floor) ||
+    floor < 1 ||
+    typeof encounterId !== 'string' ||
+    typeof leadSpeciesId !== 'string'
+  ) {
     return undefined;
   }
   const normalizedEncounterId = encounterId.trim();

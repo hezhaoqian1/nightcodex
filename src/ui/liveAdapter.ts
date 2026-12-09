@@ -12565,7 +12565,8 @@ function projectBossStageView(
     (e) => isRecord(e) && e.uid !== bossEnemy.uid && Number.isFinite(e.hp) && e.hp > 0,
   );
   const safeBossHp = safeNonNegInt(bossEnemy.hp, 0);
-  const isBossDefeated = safeBossHp <= 0;
+  const isBossPacted = bossState.bossPacted === true;
+  const isBossDefeated = safeBossHp <= 0 || isBossPacted;
   const charge: BossStageChargeView | null =
     !isBossDefeated && rawCharge !== null
       ? {
@@ -12602,7 +12603,7 @@ function projectBossStageView(
     }));
   const bossIntent = isBossDefeated ? undefined : enemyIntents.find((it) => it.actorUid === bossEnemy.uid);
   const intentSummary = isBossDefeated
-    ? '已伏诛'
+    ? (isBossPacted ? '已结契' : '已伏诛')
     : charge === null
       ? (bossIntent?.shortLabel ?? bossIntent?.label ?? null)
       : null;
@@ -12612,7 +12613,7 @@ function projectBossStageView(
     bossTitle: meta.bossTitle,
     clan: safeBossClan,
     element: safeBossElement,
-    hp: safeBossHp,
+    hp: isBossDefeated ? 0 : safeBossHp,
     maxHp: Math.max(1, safeNonNegInt(bossEnemy.maxHp, 1)),
     shield: isBossDefeated ? 0 : safeNonNegInt(bossEnemy.shield, 0),
     phase: bossState.phase,
@@ -12630,7 +12631,7 @@ function projectBossStageView(
     hasLivingAdds,
     charge,
     intentSummary,
-    ...(isBossDefeated ? { resolvedOutcome: 'slain' as const } : {}),
+    ...(isBossDefeated ? { resolvedOutcome: isBossPacted ? ('pacted' as const) : ('slain' as const) } : {}),
   };
 }
 

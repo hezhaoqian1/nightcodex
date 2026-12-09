@@ -922,4 +922,105 @@ describe('R13 Save Validation & Capture Hotfix Regressions (#1, #3, #4, #8, R78-
     expect(cp.dryRunMilestones.sawDefeat).toBe(true);
     expect(cp.dryRunTurns).toBeGreaterThan(0);
   });
+
+  it('R13b #3 [P1 · Class 5]: rejects Branch-A forged bare shield_broken (enemyShieldBroken:false or non-stripper) and Branch-C post-interrupt bench unit_fainted bypass at weakness===5', () => {
+    // 3a-1. Forged bare shield_broken without enemyShieldBroken===true (and with boss.shield > 0) while active corrode_rust owns uni_iron_break
+    const rustCapState = buildCappedWeaknessF3Fume(
+      ['corrode_rust', 'corrode_moss', 'ember_brazier'],
+      { activeIdxAtCap: 0 },
+    );
+    const rustBoss = rustCapState.battle!.enemies[0]!;
+    const forgedBareBreakNoFlag = withConsistentBattleMeta({
+      ...rustCapState,
+      battle: {
+        ...rustCapState.battle!,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemies: rustCapState.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, shield: Math.max(10, e.shield) } : e,
+        ),
+        bossState: { ...rustCapState.battle!.bossState!, charge: null, turnsSinceCharge: 1 },
+      },
+      lastEvents: [
+        { type: 'shield_broken', targetUid: rustBoss.uid },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: rustBoss.uid,
+          ultimateId: 'fume_blight',
+          reason: 'min_weakness',
+          selfDamage: 0,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: rustCapState.battle!.bossState!.phase,
+        },
+      ],
+    });
+    assertTamperedSaveRejected(
+      forgedBareBreakNoFlag,
+      'R13b #3a-1 forged bare shield_broken with enemyShieldBroken:false must be rejected',
+    );
+
+    // 3a-2. Forged bare shield_broken even with enemyShieldBroken:true + brokenEnemyUids:[bossUid] when active member owns NO strip_shield skill!
+    const forgedBareBreakNoStripper = withConsistentBattleMeta({
+      ...forgedBareBreakNoFlag,
+      battle: {
+        ...forgedBareBreakNoFlag.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [rustBoss.uid],
+      },
+    });
+    assertTamperedSaveRejected(
+      forgedBareBreakNoStripper,
+      'R13b #3a-2 forged bare shield_broken with non-strip_shield active member must be rejected',
+    );
+
+    // 3b. Branch C: active ember_brazier (NO zero-attack weakness skill), bench corrode_bronze (owns uni_moss_dew) faints to enemy AoE in postInterruptEvents (NO active_switched)
+    const benchFaintCapState = buildCappedWeaknessF3Fume(
+      ['ember_brazier', 'corrode_moss', 'corrode_bronze'],
+      { activeIdxAtCap: 0 },
+    );
+    const bfBoss = benchFaintCapState.battle!.enemies[0]!;
+    const bfBench = benchFaintCapState.party.members[2]!;
+    expect(benchFaintCapState.party.members[0]!.speciesId).toBe('ember_brazier');
+    expect(bfBench.skillIds).toContain('uni_moss_dew');
+    const forgedPostBenchFaint = withConsistentBattleMeta({
+      ...benchFaintCapState,
+      stats: {
+        ...benchFaintCapState.stats,
+        damageDealt: Math.max(benchFaintCapState.stats.damageDealt, 10),
+        creaturesLost: benchFaintCapState.stats.creaturesLost + 1,
+      },
+      party: {
+        ...benchFaintCapState.party,
+        activeIndex: 0,
+        members: benchFaintCapState.party.members.map((m, i) =>
+          i === 2 ? { ...m, hp: 0, row: 'back' as const } : m,
+        ),
+      },
+      battle: {
+        ...benchFaintCapState.battle!,
+        enemies: benchFaintCapState.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, hp: Math.max(1, e.hp - 4) } : e,
+        ),
+        bossState: { ...benchFaintCapState.battle!.bossState!, charge: null, turnsSinceCharge: 1 },
+      },
+      lastEvents: [
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: bfBoss.uid,
+          ultimateId: 'fume_blight',
+          reason: 'min_weakness',
+          selfDamage: 4,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: benchFaintCapState.battle!.bossState!.phase,
+        },
+        { type: 'unit_fainted', uid: bfBench.uid, side: 'player' },
+      ],
+    });
+    assertTamperedSaveRejected(
+      forgedPostBenchFaint,
+      'R13b #3b post-interrupt bench unit_fainted must NOT satisfy Branch C zero-attack weakness evidence',
+    );
+  });
 });

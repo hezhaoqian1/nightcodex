@@ -47,11 +47,14 @@ import {
   advanceBossTurnEnd,
   applyBossPhaseTransitionIfNeeded,
   clearBossChargeIfDefeated,
+  createInitialBossBattleState,
   evaluateBossChargeInterrupt,
+  getBossHpFloor,
   isBossPhaseLockedForPact,
   isBossReleasingUltimateThisTurn,
   resolveBossUltimateExecution,
 } from '../src/sim/boss/mechanics';
+import { resolveBossArchetype } from '../src/sim/boss/registry';
 import type { BossBattleState, BossSimEvent } from '../src/sim/boss/types';
 import {
   createRun,
@@ -1317,5 +1320,231 @@ describe('[R78-2][P2] & [R78-3][P2]: BossStage null/undefined guards & invisible
     expect(delDefeatRec.texts.some((t) => t.text.includes('绝技倾泻'))).toBe(false);
     const delDefeatBox = delDefeatRec.texts.find((t) => t.text.includes('镇守伏诛'))!.cardBox!;
     expect(delDefeatBox.minY).toBeCloseTo(soloDefeatBox.minY, 1);
+  });
+});
+
+describe('R13b Strict Audit Fixes (#1 Pacted Boss HUD, #2 Interrupt+ElemShift+Summon Clearance, #4 NaN & Registry Guards)', () => {
+  it('R13b #1 [P1 · Class 2/3]: projectBossStageView labels boss as 已结契 / resolvedOutcome:pacted when bossState.bossPacted===true while adds remain alive', () => {
+    const base = makeFloor3BossBattleState({ bossHp: 0, charging: false });
+    const pactedMidBattle: RunState = {
+      ...base,
+      battle: {
+        ...base.battle!,
+        bossState: {
+          ...base.battle!.bossState!,
+          phase: 2,
+          bossPacted: true,
+        },
+      },
+    };
+    const vm = projectRunStateToViewModel(pactedMidBattle, { content: CONTENT_PACK });
+    expect(vm.battle?.bossStage).toBeDefined();
+    expect(vm.battle!.bossStage!.hp).toBe(0);
+    expect(vm.battle!.bossStage!.intentSummary).toBe('已结契');
+    expect(vm.battle!.bossStage!.resolvedOutcome).toBe('pacted');
+    expect(vm.battle!.bossStage!.charge).toBeNull();
+    expect(vm.battle!.bossStage!.isSelectedTarget).toBe(false);
+    expect(vm.battle!.bossStage!.statuses ?? []).toHaveLength(0);
+  });
+
+  it('R13b #2 [P1 · Class 3]: simultaneous interrupt + phase + elemShift + summon badges have 0px overlap at BOTH 1280x720 and 1024x640', () => {
+    for (const [W, H] of [
+      [1280, 720],
+      [1024, 640],
+    ] as const) {
+      const dir = new BossStageDirector();
+      dir.beginStep();
+      dir.triggerChargeInterrupt({
+        ultimateName: '冥渊覆潮',
+        selfDamage: 24,
+        vulnerableApplied: 0,
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      dir.triggerPhaseChange({
+        fromPhase: 1,
+        toPhase: 2,
+        phaseTitle: '水瘴涌渊',
+        detailTag: '护盾 +40 · 速度 +2',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        viewportWidth: W,
+        viewportHeight: H,
+      });
+      dir.triggerPhaseChange({
+        fromPhase: 2,
+        toPhase: 3,
+        phaseTitle: '终夜归瘴',
+        detailTag: '护盾 +24 · 速度 +2',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        viewportWidth: W,
+        viewportHeight: H,
+      });
+      dir.triggerElementShift({
+        fromElement: 'fire',
+        toElement: 'water',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      dir.triggerElementShift({
+        fromElement: 'water',
+        toElement: 'wood',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      dir.triggerSummonArrival({
+        speciesName: '苔蚀兽',
+        slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+      });
+      dir.update(220);
+
+      const rec = createGeometryRecorder();
+      dir.drawOverlay(rec.ctx, W, H);
+      assertArtCompliance(rec);
+
+      const intBox = rec.texts.find((t) => t.text.includes('打断成功'))?.cardBox;
+      const phaseBox = rec.texts.find((t) => t.text.includes('连破二/三阶'))?.cardBox;
+      const shiftBox = rec.texts.find((t) => t.text.includes('五行转相'))?.cardBox;
+      const sumBox = rec.texts.find((t) => t.text.includes('增援入阵'))?.cardBox;
+      expect(intBox, `interrupt box at ${W}x${H}`).toBeDefined();
+      expect(phaseBox, `phase box at ${W}x${H}`).toBeDefined();
+      expect(shiftBox, `elemShift box at ${W}x${H}`).toBeDefined();
+      expect(sumBox, `summon box at ${W}x${H}`).toBeDefined();
+
+      expect(intBox!.minY, `interrupt >= 192 at ${W}x${H}`).toBeGreaterThanOrEqual(192);
+      expect(phaseBox!.minY, `phase >= 192 at ${W}x${H}`).toBeGreaterThanOrEqual(192);
+      expect(shiftBox!.minY, `elemShift >= 192 at ${W}x${H}`).toBeGreaterThanOrEqual(192);
+      expect(sumBox!.minY, `summon >= 192 at ${W}x${H}`).toBeGreaterThanOrEqual(192);
+
+      type Box2D = { readonly minX: number; readonly maxX: number; readonly minY: number; readonly maxY: number };
+      const overlaps = (a: Box2D, b: Box2D): boolean =>
+        a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY;
+      expect(overlaps(shiftBox!, sumBox!), `elemShift & summon must have 0px overlap at ${W}x${H}`).toBe(false);
+      expect(overlaps(phaseBox!, sumBox!), `phase & summon must have 0px overlap at ${W}x${H}`).toBe(false);
+      expect(overlaps(intBox!, sumBox!), `interrupt & summon must have 0px overlap at ${W}x${H}`).toBe(false);
+      expect(overlaps(intBox!, shiftBox!), `interrupt & elemShift must have 0px overlap at ${W}x${H}`).toBe(false);
+
+      // Also verify interrupt + elemShift + summon when phase is absent (e.g. phase faded or pure shift+summon):
+      const dirNoPhase = new BossStageDirector();
+      dirNoPhase.beginStep();
+      dirNoPhase.triggerChargeInterrupt({
+        ultimateName: '冥渊覆潮',
+        selfDamage: 24,
+        vulnerableApplied: 0,
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      dirNoPhase.triggerElementShift({
+        fromElement: 'fire',
+        toElement: 'water',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      dirNoPhase.triggerElementShift({
+        fromElement: 'water',
+        toElement: 'wood',
+        bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      });
+      dirNoPhase.triggerSummonArrival({
+        speciesName: '苔蚀兽',
+        slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+      });
+      dirNoPhase.update(220);
+      const rec2 = createGeometryRecorder();
+      dirNoPhase.drawOverlay(rec2.ctx, W, H);
+      const shiftBox2 = rec2.texts.find((t) => t.text.includes('五行转相'))?.cardBox;
+      const sumBox2 = rec2.texts.find((t) => t.text.includes('增援入阵'))?.cardBox;
+      expect(shiftBox2, `elemShift box (no phase) at ${W}x${H}`).toBeDefined();
+      expect(sumBox2, `summon box (no phase) at ${W}x${H}`).toBeDefined();
+      expect(
+        overlaps(shiftBox2!, sumBox2!),
+        `elemShift & summon (no phase) must have 0px overlap at ${W}x${H}`,
+      ).toBe(false);
+    }
+  });
+
+  it('R13b #4 [P2 · Class 4]: mechanics.ts blocks NaN HP/shield/stat leakage and resolveBossArchetype guards non-string inputs', () => {
+    // Registry non-string safety
+    expect(() =>
+      resolveBossArchetype(3, null as unknown as string, undefined as unknown as string),
+    ).not.toThrow();
+    expect(resolveBossArchetype(3, null as unknown as string, 'corrode_abyss')).toBeUndefined();
+    expect(() =>
+      createInitialBossBattleState(3, null as unknown as string, {
+        ...makeFloor3BossBattleState().battle!.enemies[0]!,
+        speciesId: undefined as unknown as string,
+      }),
+    ).not.toThrow();
+
+    const base = makeFloor3BossBattleState({ bossHp: 140, charging: true });
+    const boss = base.battle!.enemies[0]!;
+    const bossState: BossBattleState = { ...base.battle!.bossState!, phase: 1 };
+    const nanHpBoss: CreatureInstance = { ...boss, hp: Number.NaN };
+    const nanStatBoss: CreatureInstance = {
+      ...boss,
+      hp: 60,
+      shield: Number.NaN,
+      spd: Number.NaN,
+      def: Number.NaN,
+    };
+
+    // 1. NaN hp boss MUST NOT trigger phantom phase transition, interrupt selfDamage:NaN, hpFloor:NaN, or ultimate
+    const phRes = applyBossPhaseTransitionIfNeeded({
+      bossState,
+      enemies: [nanHpBoss],
+      floor: 3,
+      nextUidSeed: () => 1,
+      content: CONTENT_PACK,
+    });
+    expect(phRes.transitioned).toBe(false);
+    expect(getBossHpFloor(bossState, [nanHpBoss])).toBeUndefined();
+    const intRes = evaluateBossChargeInterrupt({
+      bossState,
+      enemies: [nanHpBoss],
+      bossShieldBrokenThisAction: true,
+      counterElementHitThisAction: true,
+    });
+    expect(intRes.interrupted).toBe(false);
+    expect(Number.isFinite(intRes.selfDamage)).toBe(true);
+
+    // 2. Living boss with NaN shield/spd/def transitioning phases MUST NOT emit NaN stats or event deltas
+    const phStatRes = applyBossPhaseTransitionIfNeeded({
+      bossState,
+      enemies: [nanStatBoss],
+      floor: 3,
+      nextUidSeed: () => 1,
+      content: CONTENT_PACK,
+    });
+    expect(phStatRes.transitioned).toBe(true);
+    const updatedBoss = phStatRes.enemies[0]!;
+    expect(Number.isFinite(updatedBoss.shield)).toBe(true);
+    expect(Number.isFinite(updatedBoss.spd)).toBe(true);
+    expect(Number.isFinite(updatedBoss.def)).toBe(true);
+    const phEv = phStatRes.events.find((e) => e.type === 'boss_phase_changed');
+    expect(phEv && phEv.type === 'boss_phase_changed' && Number.isFinite(phEv.shieldGained)).toBe(true);
+    expect(phEv && phEv.type === 'boss_phase_changed' && Number.isFinite(phEv.spdDelta)).toBe(true);
+
+    // 3. Ultimate vs NaN-shield party member MUST NOT corrupt hp or damageTaken to NaN
+    const nanShieldAlly: CreatureInstance = {
+      ...base.party.members[0]!,
+      hp: 80,
+      maxHp: 100,
+      shield: Number.NaN,
+    };
+    const ultRes = resolveBossUltimateExecution({
+      bossState: {
+        ...bossState,
+        charge: { ...bossState.charge!, remainingTurns: 1 },
+      },
+      enemies: [boss],
+      partyMembers: [nanShieldAlly],
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    expect(Number.isFinite(ultRes.damageTaken)).toBe(true);
+    expect(Number.isFinite(ultRes.partyMembers[0]!.hp)).toBe(true);
+    expect(Number.isFinite(ultRes.partyMembers[0]!.shield)).toBe(true);
+
+    // 4. advanceBossTurnEnd with NaN shield MUST NOT produce NaN shield on charge start
+    const turnEndRes = advanceBossTurnEnd({
+      bossState: { ...bossState, charge: null, turnsSinceCharge: 5 },
+      enemies: [{ ...boss, shield: Number.NaN }],
+      battleTurn: 4,
+    });
+    expect(Number.isFinite(turnEndRes.enemies[0]!.shield)).toBe(true);
   });
 });
