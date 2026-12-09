@@ -35,6 +35,7 @@ import {
 } from '../src/render/bossStage';
 import { BATTLE_STAGE_SLOTS } from '../src/render/coords';
 import * as paletteModule from '../src/render/palette';
+import { PALETTE } from '../src/render/palette';
 import { ExploreScene } from '../src/scenes/ExploreScene';
 import { resolveBossBattleTacticalHint } from '../src/scenes/sceneHelpers';
 import { createRun, type BossSimEvent, type RunState } from '../src/sim/index';
@@ -2650,5 +2651,131 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
     expect(earlyBadge!.y).toBe(lateBadge!.y);
     assertArtCompliance(shiftEarly);
     assertArtCompliance(shiftLate);
+  });
+
+  it('[Audit e2d6ee0a P1-1 + P2-3 + 077fbb60 P2-6] wires ExploreScene Boss HUD delayed HP trail (hit & corrode, u.isBoss lookup, calm suppression), fixes empty-archetype entrance banner & guards fractional/malformed status pills', async () => {
+    interface TrailSceneAccess {
+      reducedMotion: boolean;
+      reducedStimulus: boolean;
+      renderBattleStage(ctx: CanvasRenderingContext2D, battle: BattleView, w: number, h: number): void;
+      updatePresentationState(
+        input: unknown,
+        prev: RunState,
+        next: RunState,
+        prevBattle: BattleView | null,
+      ): void;
+      dispose(): void;
+    }
+
+    const createTrailCapturingCanvas = () => {
+      const base = createMockCanvas();
+      const fillRects: Array<{ x: number; y: number; w: number; h: number; fillStyle: string }> = [];
+      const rawCtx = base.ctx as unknown as {
+        fillStyle: string;
+        fillRect: (x: number, y: number, w: number, h: number) => void;
+      };
+      const origFillRect = rawCtx.fillRect;
+      rawCtx.fillRect = (x: number, y: number, w: number, h: number): void => {
+        fillRects.push({ x, y, w, h, fillStyle: rawCtx.fillStyle });
+        origFillRect(x, y, w, h);
+      };
+      return { ...base, fillRects };
+    };
+
+    const layout = resolveBossHudLayout(1280);
+    const barY = layout.y + 33;
+    const barH = 14;
+    const findBossTrailRects = (
+      rects: ReadonlyArray<{ x: number; y: number; w: number; h: number; fillStyle: string }>,
+      color: string,
+    ) =>
+      rects.filter(
+        (r) =>
+          Math.abs(r.y - barY) <= 1 &&
+          Math.abs(r.h - barH) <= 1 &&
+          r.w > 0 &&
+          r.fillStyle === color,
+      );
+
+    // 1. Live ExploreScene Boss HUD trail wiring (direct hit -> textPrimary, corrode -> jadeBright, calm -> none)
+    const scene = new ExploreScene() as unknown as TrailSceneAccess;
+    try {
+      const prevRun = makeBossRunFixture({ bossHp: 140, bossShield: 0, addHp: 45, charging: false });
+      const prevVm = projectRunStateToViewModel(prevRun, { content: CONTENT_PACK });
+      const hitRun = makeBossRunFixture({ bossHp: 90, bossShield: 0, addHp: 45, charging: false });
+      const hitVm = projectRunStateToViewModel(hitRun, { content: CONTENT_PACK });
+
+      scene.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, prevRun, hitRun, prevVm.battle);
+      const hitRec = createTrailCapturingCanvas();
+      scene.renderBattleStage(hitRec.ctx, hitVm.battle!, 1280, 720);
+      expect(findBossTrailRects(hitRec.fillRects, PALETTE.textPrimary).length).toBeGreaterThan(0);
+
+      // Even when foes array places an add before the boss (non-primaryFoe slot), lookup by foe.isBoss still draws Boss trail
+      const reorderedBattle: BattleView = {
+        ...hitVm.battle!,
+        foes: [...hitVm.battle!.foes].reverse(),
+      };
+      const reorderedRec = createTrailCapturingCanvas();
+      scene.renderBattleStage(reorderedRec.ctx, reorderedBattle, 1280, 720);
+      expect(findBossTrailRects(reorderedRec.fillRects, PALETTE.textPrimary).length).toBeGreaterThan(0);
+
+      // Corrode tick damage uses PALETTE.jadeBright trail tone on Boss HUD bar
+      const corrodeRun: RunState = {
+        ...makeBossRunFixture({ bossHp: 74, bossShield: 0, addHp: 45, charging: false }),
+        lastEvents: [
+          {
+            type: 'status_damage',
+            targetUid: 'foe_boss',
+            statusId: 'corrode',
+            damage: 16,
+            blockedByShield: 0,
+            remainingHp: 74,
+            stacks: 2,
+          },
+        ],
+      };
+      const corrodeVm = projectRunStateToViewModel(corrodeRun, { content: CONTENT_PACK });
+      scene.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, hitRun, corrodeRun, hitVm.battle);
+      const corrodeRec = createTrailCapturingCanvas();
+      scene.renderBattleStage(corrodeRec.ctx, corrodeVm.battle!, 1280, 720);
+      expect(findBossTrailRects(corrodeRec.fillRects, PALETTE.jadeBright).length).toBeGreaterThan(0);
+
+      // Calm mode (reducedMotion or reducedStimulus) suppresses Boss HUD trail
+      scene.reducedMotion = true;
+      const calmRec = createTrailCapturingCanvas();
+      scene.renderBattleStage(calmRec.ctx, corrodeVm.battle!, 1280, 720);
+      expect(findBossTrailRects(calmRec.fillRects, PALETTE.jadeBright)).toHaveLength(0);
+      expect(findBossTrailRects(calmRec.fillRects, PALETTE.textPrimary)).toHaveLength(0);
+    } finally {
+      scene.dispose();
+    }
+
+    // 2. [P2-3] Fresh module drawBossEntranceWarning with empty archetypeId '' MUST populate fallback banner text
+    vi.resetModules();
+    const freshBossStage = await import('../src/render/bossStage');
+    const emptyArchRec = createMockCanvas();
+    freshBossStage.drawBossEntranceWarning(emptyArchRec.ctx, '', 0, true, 1280, 720, 1);
+    expect(emptyArchRec.texts.some((t) => t.text.includes('镇守首领'))).toBe(true);
+    expect(emptyArchRec.texts.some((t) => t.text.includes('⚠'))).toBe(true);
+
+    // 3. [P2-6] drawBossHudBar skips fractional (0, 1) stacks and non-string status ids without drawing ×0 / undefined
+    const statusRec = createMockCanvas();
+    drawBossHudBar(
+      statusRec.ctx,
+      makeAbyssHudView({
+        statuses: [
+          { id: 'vulnerable', label: '易伤', stacks: 0.5 },
+          { id: 123 as unknown as string, label: '', stacks: 2 },
+          { id: 'charge_lock', label: '封能', stacks: 1.9 },
+        ],
+      }),
+      0.4,
+      false,
+      1280,
+    );
+    const statusLabels = statusRec.texts.map((t) => t.text);
+    expect(statusLabels.some((s) => s.includes('×0'))).toBe(false);
+    expect(statusLabels.some((s) => s.includes('123×') || s.includes('undefined×'))).toBe(false);
+    expect(statusLabels).toContain('封能×1');
   });
 });

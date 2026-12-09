@@ -64,6 +64,7 @@ import {
   drawBossHudBar,
   getBossPresentationMeta,
   resolveBossHudLayout,
+  type BossHudHpTrail,
 } from '../render/bossStage';
 import { BattleVfxDirector, type MutableUnitVfxTransform } from '../render/vfx';
 import {
@@ -4812,6 +4813,10 @@ export class ExploreScene extends Phaser.Scene {
   private settlementBackdropKey = '';
   private hasActiveFoeTrail = false;
   private readonly foeTrailToneByUid = new Map<string, 'corrode' | 'hit'>();
+  private readonly scratchBossHudTrail: { hp: number; tone: 'hit' | 'corrode' } = {
+    hp: 0,
+    tone: 'hit',
+  };
   private readonly railSpriteCache = new Map<string, HTMLCanvasElement>();
 
   private elapsedSec = 0;
@@ -17413,7 +17418,29 @@ export class ExploreScene extends Phaser.Scene {
       }
       if (showBossHudBar && !hidePrimaryFoePlate && battle.bossStage !== undefined) {
         const calm = this.reducedMotion || this.reducedStimulus;
-        drawBossHudBar(ctx, battle.bossStage, this.elapsedSec, calm, width);
+        let bossTrail: BossHudHpTrail | undefined;
+        if (!calm && this.foeTrailHpByUid.size > 0) {
+          let bossUid: string | undefined = primaryFoe?.isBoss ? primaryFoe.instanceId : undefined;
+          if (bossUid === undefined && Array.isArray(battle.foes)) {
+            for (let i = 0; i < battle.foes.length; i += 1) {
+              const foe = battle.foes[i];
+              if (foe != null && foe.isBoss) {
+                bossUid = foe.instanceId;
+                break;
+              }
+            }
+          }
+          if (bossUid !== undefined) {
+            const trailHp = this.foeTrailHpByUid.get(bossUid);
+            if (trailHp !== undefined && trailHp > safeInt(battle.bossStage.hp, 0)) {
+              this.scratchBossHudTrail.hp = trailHp;
+              this.scratchBossHudTrail.tone =
+                this.foeTrailToneByUid.get(bossUid) === 'corrode' ? 'corrode' : 'hit';
+              bossTrail = this.scratchBossHudTrail;
+            }
+          }
+        }
+        drawBossHudBar(ctx, battle.bossStage, this.elapsedSec, calm, width, bossTrail);
       }
       ctx.restore();
     }

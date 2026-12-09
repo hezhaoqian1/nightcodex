@@ -372,7 +372,7 @@ const strCache = {
   rawPh: null as string | null, rawIn: null as string | null, hpT: '', shT: '', wkT: '', hsT: '', enT: '', nmL: '', phT: '', inT: '',
   ultName: '', rem: -1, pow: -1, chgL: '', chgCompactL: '', rawTgt: null as string | null, tgtT: '',
   rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制', intCompactT: '打断：按机制反制',
-  entArch: '', entTag: '', entWarn: '',
+  entArch: null as string | null, entTag: '', entWarn: '',
 };
 
 function compactMultiRouteInterruptLabel(label: string): string {
@@ -477,9 +477,13 @@ export function drawBossHudBar(
       let drawn = 0;
       for (let i = 0; i < view.statuses.length && drawn < 3; i += 1) {
         const st = view.statuses[i];
-        if (!st || !Number.isFinite(st.stacks) || st.stacks <= 0) continue;
-        const stLabel = trimStr(st.label) || (st.id === 'vulnerable' ? '易伤' : st.id === 'charge_lock' ? '封能' : st.id);
-        const text = `${stLabel}×${Math.floor(st.stacks)}`;
+        if (!st || !Number.isFinite(st.stacks)) continue;
+        const stacks = Math.floor(st.stacks);
+        if (stacks <= 0) continue;
+        const fallbackId = typeof st.id === 'string' ? st.id.trim() : '';
+        const stLabel = trimStr(st.label) || (fallbackId === 'vulnerable' ? '易伤' : fallbackId === 'charge_lock' ? '封能' : fallbackId);
+        if (stLabel.length === 0) continue;
+        const text = `${stLabel}×${stacks}`;
         const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
         if (rightX - cw < minRightAfterStatus) break;
         const tone = st.id === 'vulnerable' ? PALETTE.dangerCoral : st.id === 'charge_lock' ? PALETTE.weaknessViolet : PALETTE.amberBright;
