@@ -121,6 +121,7 @@ import {
   type MetaChronicleSummary,
 } from '../save/chronicle';
 import {
+  META_SCHEMA_VERSION,
   RUN_STORAGE_KEY,
   buildHubRunLoadout,
   commitSettledRunToStorage,
@@ -995,15 +996,25 @@ const KEY_TO_DIR: Readonly<Record<string, Direction>> = {
 
 const SAVE_WRITE_FAILED_NOTICE_TEXT = '▲ 本地存储不可用 · 进度仅暂存内存';
 
+export interface BootSaveNoticeOptions {
+  readonly metaMigratedFromVersion?: 1;
+  readonly metaBoundCount?: number;
+  readonly metaTotalCount?: number;
+}
+
 export function resolveBootSaveNotice(
   notice: BootSaveNotice,
   metaDegraded: boolean,
   runDegraded: boolean,
   state: RunState,
   persistRun = true,
+  options?: BootSaveNoticeOptions,
 ): SaveNoticeView | null {
   const boundCount = state.codex.pactedSpeciesCount;
   const totalCount = state.codex.totalSpeciesCount;
+  const migratedFrom = options?.metaMigratedFromVersion;
+  const migratedBoundCount = options?.metaBoundCount ?? boundCount;
+  const migratedTotalCount = options?.metaTotalCount ?? totalCount;
 
   if (metaDegraded && notice === 'resumed') {
     return {
@@ -1042,18 +1053,36 @@ export function resolveBootSaveNotice(
         text: '▲ 无法校验兽谱（局内原槽已保护）· 以临时记录启程',
       };
     }
+    if (migratedFrom !== undefined) {
+      return {
+        tone: 'warn',
+        text: `▲ 局内存档异常已清理 · 兽谱已由 v${migratedFrom} 迁移至 v${META_SCHEMA_VERSION}（${migratedBoundCount}/${migratedTotalCount}）`,
+      };
+    }
     return {
       tone: 'warn',
       text: `▲ 局内存档异常已清理 · 保留兽谱 ${boundCount}/${totalCount} 重开`,
     };
   }
   if (notice === 'resumed') {
+    if (migratedFrom !== undefined) {
+      return {
+        tone: 'saved',
+        text: `✓ 已续接存档 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步 · 兽谱已由 v${migratedFrom} 迁移至 v${META_SCHEMA_VERSION}（${migratedBoundCount}/${migratedTotalCount}）`,
+      };
+    }
     return {
       tone: 'saved',
       text: `✓ 已续接存档 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步 · 兽谱 ${boundCount}/${totalCount}`,
     };
   }
   if (notice === 'meta_loaded') {
+    if (migratedFrom !== undefined) {
+      return {
+        tone: 'saved',
+        text: `✓ 兽谱已由 v${migratedFrom} 迁移至 v${META_SCHEMA_VERSION} · 已恢复 ${migratedBoundCount}/${migratedTotalCount} · 提灯启程`,
+      };
+    }
     return {
       tone: 'saved',
       text: `✓ 已恢复兽谱 ${boundCount}/${totalCount} · 提灯启程`,
@@ -7162,6 +7191,10 @@ export class ExploreScene extends Phaser.Scene {
       this.runProtected = !isIsolatedBoot && !bootPlan.persistRun;
       this.bootSeedBase = bootPlan.seed;
       this.metaProgress = metaRes.status === 'ok' ? metaRes.data : null;
+      const metaMigratedFromVersion =
+        this.persistMeta && bootPlan.metaLoaded && metaRes.status === 'ok'
+          ? metaRes.data.migratedFromVersion
+          : undefined;
       this.preRunBestFloor = this.metaProgress?.bestFloor ?? 0;
       this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
 
@@ -7180,22 +7213,38 @@ export class ExploreScene extends Phaser.Scene {
           runRes.status === 'ok' &&
           (bootPlan.resumedState.codex.totalSpeciesCount !==
             runRes.data.state.codex.totalSpeciesCount ||
-            bootPlan.resumedState.codex.globalBonusBp !== runRes.data.state.codex.globalBonusBp);
+            bootPlan.resumedState.codex.globalBonusBp !== runRes.data.state.codex.globalBonusBp ||
+            (runRes.data.migratedLegacyFields !== undefined &&
+              runRes.data.migratedLegacyFields.length > 0));
         if (resumedHealed && this.persistRun) {
-          saveRunState(this.runState, undefined, undefined, {
+          const healedRunWrite = saveRunState(this.runState, undefined, undefined, {
             preRunBaseline: this.getRunPreRunBaseline(),
           });
+          if (!healedRunWrite.ok) {
+            this.saveWriteFailed = true;
+          }
         }
+        const healedResumedMeta =
+          this.metaProgress !== null
+            ? normalizeMetaProgressCodexForPack(this.metaProgress, CONTENT_PACK.species.length)
+            : null;
+        const resumedMetaNeedsSync =
+          this.metaProgress !== null && healedResumedMeta !== this.metaProgress;
         if (
           this.persistMeta &&
           !metaDegraded &&
           this.metaProgress !== null &&
-          this.metaProgress.codex.totalSpeciesCount !== this.runState.codex.totalSpeciesCount
+          (resumedMetaNeedsSync || metaMigratedFromVersion !== undefined)
         ) {
-          this.metaProgress = mergeMetaFromRun(this.metaProgress, this.runState, {
-            authoritativeTotalSpecies: CONTENT_PACK.species.length,
+          if (healedResumedMeta !== null) {
+            this.metaProgress = healedResumedMeta;
+          }
+          const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+            content: CONTENT_PACK,
           });
-          saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK });
+          if (!metaWrite.ok) {
+            this.saveWriteFailed = true;
+          }
         }
       } else {
         const preRunMeta = this.metaProgress;
@@ -7247,10 +7296,10 @@ export class ExploreScene extends Phaser.Scene {
         if (bootIntoBaseCamp) {
           if (this.metaProgress !== null) {
             const healedMeta = normalizeMetaProgressCodexForPack(
-              hubMetaForBoot ?? this.metaProgress,
+              this.metaProgress,
               CONTENT_PACK.species.length,
             );
-            if (healedMeta !== this.metaProgress) {
+            if (healedMeta !== this.metaProgress || metaMigratedFromVersion !== undefined) {
               this.metaProgress = healedMeta;
               if (this.persistMeta && !metaDegraded) {
                 const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
@@ -7275,16 +7324,28 @@ export class ExploreScene extends Phaser.Scene {
               this.saveWriteFailed = true;
             }
           }
+          const freshMetaMissing = this.metaProgress === null;
+          const healedFreshMeta =
+            this.metaProgress !== null
+              ? normalizeMetaProgressCodexForPack(this.metaProgress, CONTENT_PACK.species.length)
+              : null;
+          const freshMetaDenominatorHealed =
+            this.metaProgress !== null && healedFreshMeta !== this.metaProgress;
           if (
             this.persistMeta &&
             !metaDegraded &&
-            (this.metaProgress === null ||
-              this.metaProgress.codex.totalSpeciesCount !== this.runState.codex.totalSpeciesCount)
+            (freshMetaMissing ||
+              freshMetaDenominatorHealed ||
+              metaMigratedFromVersion !== undefined)
           ) {
-            this.metaProgress = mergeMetaFromRun(this.metaProgress, this.runState, {
-              authoritativeTotalSpecies: CONTENT_PACK.species.length,
-            });
-            const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+            if (freshMetaMissing) {
+              this.metaProgress = mergeMetaFromRun(null, this.runState, {
+                authoritativeTotalSpecies: CONTENT_PACK.species.length,
+              });
+            } else if (healedFreshMeta !== null) {
+              this.metaProgress = healedFreshMeta;
+            }
+            const metaWrite = saveMetaProgress(this.metaProgress!, undefined, undefined, {
               content: CONTENT_PACK,
             });
             if (metaWrite.ok) {
@@ -7307,6 +7368,13 @@ export class ExploreScene extends Phaser.Scene {
             runDegraded,
             this.runState,
             this.persistRun,
+            metaMigratedFromVersion !== undefined
+              ? {
+                  metaMigratedFromVersion,
+                  metaBoundCount: this.metaProgress?.codex.pactedSpeciesCount,
+                  metaTotalCount: this.metaProgress?.codex.totalSpeciesCount,
+                }
+              : undefined,
           );
 
       this.vmSource = createLiveViewModelSource(
