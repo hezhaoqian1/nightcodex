@@ -5047,8 +5047,10 @@ export function mountHud(
   const onDocumentPointerDown = (event: MouseEvent): void => {
     if (mixerOpen) {
       const clickedInsideMixer =
+        typeof Node !== 'undefined' &&
         event.target instanceof Node &&
-        (mixerPopover.contains(event.target) || mixerToggleBtn.contains(event.target));
+        ((typeof mixerPopover.contains === 'function' && mixerPopover.contains(event.target)) ||
+          (typeof mixerToggleBtn.contains === 'function' && mixerToggleBtn.contains(event.target)));
       if (!clickedInsideMixer) {
         setMixerOpen(false, { playSound: true });
       }
@@ -5076,7 +5078,11 @@ export function mountHud(
       return;
     }
     const targetInMixer =
-      event.target instanceof Node && mixerPopover.contains(event.target);
+      mixerOpen &&
+      typeof Node !== 'undefined' &&
+      event.target instanceof Node &&
+      typeof mixerPopover.contains === 'function' &&
+      mixerPopover.contains(event.target);
     if (
       event.key === 'Escape' &&
       mixerOpen &&
