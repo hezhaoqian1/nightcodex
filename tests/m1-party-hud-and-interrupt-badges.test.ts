@@ -738,7 +738,7 @@ describe('Phase 1 Slice 2C: [J]/[K]/[L] Skill Buttons & Bench Switch Card Interr
     dom = null;
   });
 
-  it('renders ★ 可打断 badge, .nc-skill-slot--interrupt highlight, tooltip/aria-description, and memoizes via nextSlotKey', () => {
+  it('renders ✦ 可打断 badge, .nc-skill-slot--interrupt highlight, tooltip/aria-description, and memoizes via nextSlotKey', () => {
     dom = installFakeDom();
     const hud = mountHud(dom.host as unknown as HTMLElement, {
       onUseSkill: vi.fn(),
@@ -799,14 +799,14 @@ describe('Phase 1 Slice 2C: [J]/[K]/[L] Skill Buttons & Bench Switch Card Interr
       expect(wrap1.classList.contains('nc-skill-slot--interrupt')).toBe(true);
       const badge1 = btn1.findByClass('nc-skill-interrupt-badge');
       expect(badge1).not.toBeNull();
-      expect(badge1!.textContent).toBe('★ 可打断');
-      expect(btn1.title).toContain('★ 可打断');
+      expect(badge1!.textContent).toBe('✦ 可打断');
+      expect(btn1.title).toContain('✦ 可打断');
       expect(btn1.title).toContain('破盾打断');
       expect(btn1.getAttribute('aria-description')).toContain('破盾打断');
 
       // Slot 2: interrupt badge + highlight + tooltip
       expect(wrap2.classList.contains('nc-skill-slot--interrupt')).toBe(true);
-      expect(btn2.findByClass('nc-skill-interrupt-badge')?.textContent).toBe('★ 可打断');
+      expect(btn2.findByClass('nc-skill-interrupt-badge')?.textContent).toBe('✦ 可打断');
       expect(btn2.title).toContain('克制打断');
 
       // Steady identical frame -> 0 DOM mutations
@@ -853,7 +853,7 @@ describe('Phase 1 Slice 2C: [J]/[K]/[L] Skill Buttons & Bench Switch Card Interr
     }
   });
 
-  it('renders ★ 可打断 and ★可打断·危 on bench .nc-switch-badge with .nc-switch-badge--interrupt, interruptReason tooltip, and memoized cache invalidation', () => {
+  it('renders ✦ 可打断 and ✦可打断·危 on bench .nc-switch-badge with .nc-switch-badge--interrupt, interruptReason tooltip, and memoized cache invalidation', () => {
     dom = installFakeDom();
     const hud = mountHud(dom.host as unknown as HTMLElement);
     try {
@@ -915,14 +915,14 @@ describe('Phase 1 Slice 2C: [J]/[K]/[L] Skill Buttons & Bench Switch Card Interr
 
       // Safe bench interrupt: visible even when raw badgeLabel is null
       expect(badge1.hidden).toBe(false);
-      expect(badge1.textContent).toBe('★ 可打断');
+      expect(badge1.textContent).toBe('✦ 可打断');
       expect(badge1.classList.contains('nc-switch-badge--interrupt')).toBe(true);
       expect(badge1.title).toContain('入场打断');
       expect(badge1.getAttribute('aria-label')).toContain('入场打断');
 
-      // Lethal bench interrupt: shows ★可打断·危 with both --interrupt and --lethal
+      // Lethal bench interrupt: shows ✦可打断·危 with both --interrupt and --lethal
       expect(badge2.hidden).toBe(false);
-      expect(badge2.textContent).toBe('★可打断·危');
+      expect(badge2.textContent).toBe('✦可打断·危');
       expect(badge2.classList.contains('nc-switch-badge--interrupt')).toBe(true);
       expect(badge2.classList.contains('nc-switch-badge--lethal')).toBe(true);
       expect(badge2.title).toContain('上场可打断');
@@ -958,7 +958,7 @@ describe('Phase 1 Slice 2C: [J]/[K]/[L] Skill Buttons & Bench Switch Card Interr
       expect(badge2.classList.contains('nc-switch-badge--interrupt')).toBe(false);
       expect(badge2.classList.contains('nc-switch-badge--lethal')).toBe(true);
 
-      // Empty tooltip fallback preserves rawBadgeLabel (e.g. '克制') without duplicating ★ 可打断
+      // Empty tooltip fallback preserves rawBadgeLabel (e.g. '克制') without duplicating ✦ 可打断
       hud.update(
         makeBattleVm([
           activeAlly,
@@ -978,10 +978,10 @@ describe('Phase 1 Slice 2C: [J]/[K]/[L] Skill Buttons & Bench Switch Card Interr
         ]),
         { isPreview: false },
       );
-      expect(badge1.textContent).toBe('★ 可打断');
-      expect(badge1.title).toContain('★ 可打断（入场打断）');
+      expect(badge1.textContent).toBe('✦ 可打断');
+      expect(badge1.title).toContain('✦ 可打断（入场打断）');
       expect(badge1.title).toContain('换阵提示（克制）');
-      expect(badge1.title.match(/★ 可打断/g)?.length).toBe(1);
+      expect(badge1.title.match(/✦ 可打断/g)?.length).toBe(1);
     } finally {
       hud.destroy();
     }

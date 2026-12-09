@@ -1400,8 +1400,8 @@ function updatePartySlot(
   const forecastInterruptTip =
     forecast?.interruptsBossCharge === true
       ? forecastInterruptReason.length > 0
-        ? `★ 可打断（${forecastInterruptReason}）`
-        : '★ 可打断首领蓄力'
+        ? `✦ 可打断（${forecastInterruptReason}）`
+        : '✦ 可打断首领蓄力'
       : '';
   const combinedForecastTip =
     forecastInterruptTip.length > 0 &&
@@ -1669,8 +1669,8 @@ function updatePartySlot(
       !isInterruptSwitch && tone === 'advantage' && forecast.highRisk === true;
     const displayBadgeLabel = isInterruptSwitch
       ? forecast.lethalRisk
-        ? '★可打断·危'
-        : '★ 可打断'
+        ? '✦可打断·危'
+        : '✦ 可打断'
       : isAdvantageHighRisk
         ? '克·承压!'
         : rawBadgeLabel;
@@ -4603,7 +4603,7 @@ export function mountHud(
             delete btn.dataset.crossElement;
           }
           if (interruptsBossCharge) {
-            btn.appendChild(createEl('span', 'nc-skill-interrupt-badge', '★ 可打断'));
+            btn.appendChild(createEl('span', 'nc-skill-interrupt-badge', '✦ 可打断'));
           }
           if (hasTrailingSpans && blocked) {
             btn.appendChild(createEl('span', 'nc-skill-blocked-mark', ' ✕'));
@@ -4624,10 +4624,10 @@ export function mountHud(
           }
           const interruptTip = interruptsBossCharge
             ? interruptReason.length > 0
-              ? interruptReason.startsWith('★')
+              ? interruptReason.startsWith('✦')
                 ? interruptReason
-                : `★ 可打断：${interruptReason}`
-              : '★ 可打断：可打断首领蓄力'
+                : `✦ 可打断：${interruptReason}`
+              : '✦ 可打断：可打断首领蓄力'
             : '';
           const crossElTip =
             crossEl !== null && activeAllyElement !== null
