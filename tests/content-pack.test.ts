@@ -3594,8 +3594,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('a2dfe1a0');
-    expect(parityDoc).toContain('a2dfe1a0');
+    expect(balanceDoc).toContain('8d9a85ae');
+    expect(parityDoc).toContain('8d9a85ae');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3672,7 +3672,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['684b82708e4eb98d', '253a4a01b3122e4e', 'a2dfe1a0', '714300f7', '138cf57fd5071adb', 'f525378ea6af437a', 'ce1bcb4c8934e2e8', '0333d228de482db6'] as const) {
+    for (const hash of ['684b82708e4eb98d', '253a4a01b3122e4e', '8d9a85ae', '9b7361de', '54cdd7b6b5105e92', 'b37b5b9da6e21e7d', '81ad26c1b7889bfb', '42cf4da424331bcc'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3751,8 +3751,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('714300f7');
-    expect(parityDoc).toContain('714300f7');
+    expect(balanceDoc).toContain('9b7361de');
+    expect(parityDoc).toContain('9b7361de');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4840,6 +4840,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const otherBucketTotal = overlapBigPack.encounters
       .filter((e) => e.encounterId === 'enc_other_bucket' && e.floorMin <= 1 && e.floorMax >= 1)
       .reduce((acc, e) => acc + e.weight, 0);
+    expect(bigATotal).toBeGreaterThan(0);
+    expect(otherBucketTotal).toBeGreaterThan(0);
     expect(bigATotal).toBeLessThanOrEqual(1_000_000);
     expect(otherBucketTotal).toBeLessThanOrEqual(1_000_000);
     expect(bigATotal).toBe(otherBucketTotal);
@@ -4929,6 +4931,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     const highHitsSkill = roundingPack.skills.find((s) => s.id === 'skill_frac_hits_high')!;
     expect(highHitsSkill.basePower).toBe(30);
     expect(highHitsSkill.power).toBe(240);
+    expect(highHitsSkill.effects?.[0]?.kind).toBe('damage');
     if (highHitsSkill.effects?.[0]?.kind === 'damage') {
       expect(highHitsSkill.effects[0].hits).toBe(3);
     }
@@ -5033,5 +5036,59 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     };
     scanSafeInts(sparsePack, 'sparsePack');
     expect(unsafeNums).toEqual([]);
+  });
+
+  it('[Q5 P2-2] prevents empty-ID encounter from being half-adopted by a later named encounter sharing speciesId', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sp1 = CODEX_DATASET.species[1]!;
+    const pack = buildContentPack({
+      species: [sp0, sp1],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: '',
+          name: '无名孤影',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_duo',
+          name: '有名双影',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 20,
+          enemies: [
+            { speciesId: sp0.id, row: 'front', levelScale: 0.5 },
+            { speciesId: sp1.id, row: 'back', levelScale: 0.5 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+
+    const entry0 = pack.encounters.find((e) => e.speciesId === sp0.id);
+    expect(entry0).toBeDefined();
+    expect(entry0?.encounterId).toBeUndefined();
+    expect(entry0?.partnerSpeciesId).toBeUndefined();
+    expect(entry0?.enemySlots).toHaveLength(1);
+    expect(entry0?.weight).toBe(10);
+    expect(entry0?.allowEvade).toBeUndefined();
+
+    const entry1 = pack.encounters.find((e) => e.speciesId === sp1.id);
+    expect(entry1).toBeDefined();
+    expect(entry1?.encounterId).toBe('enc_duo');
+    expect(entry1?.partnerSpeciesId).toBe(sp0.id);
+    expect(entry1?.enemySlots).toHaveLength(2);
+    expect(entry1?.weight).toBe(20);
+    expect(entry1?.allowEvade).toBe(false);
   });
 });

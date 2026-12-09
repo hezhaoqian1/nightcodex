@@ -155,13 +155,17 @@ function safeDisplay(value: unknown): string {
   if (typeof value === 'symbol') {
     return value.toString();
   }
-  if (typeof value === 'object' && Object.getPrototypeOf(value) === null) {
-    return '[Object: null prototype]';
-  }
   try {
+    if (typeof value === 'object' && Object.getPrototypeOf(value) === null) {
+      return '[Object: null prototype]';
+    }
     return String(value);
   } catch {
-    return Object.prototype.toString.call(value);
+    try {
+      return Object.prototype.toString.call(value);
+    } catch {
+      return '[Unprintable Object]';
+    }
   }
 }
 
@@ -267,39 +271,59 @@ export function findForbiddenTerm(text: string): string | null {
   return null;
 }
 
+const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
+
 function scanStringsRecursively(
-  value: unknown,
-  path: string,
+  rootValue: unknown,
+  rootPath: string,
   addError: (code: string, path: string, message: string) => void,
-  seen: WeakSet<object> = new WeakSet<object>(),
 ): void {
-  if (typeof value === 'string') {
-    const matchedRule = findForbiddenTerm(value);
-    if (matchedRule !== null) {
-      addError(
-        'FORBIDDEN_TERM',
-        path,
-        `Originality red line violated (${matchedRule}) at ${path}.`,
-      );
-    }
-    return;
-  }
-  if (value !== null && typeof value === 'object') {
-    if (seen.has(value)) {
-      return;
-    }
-    seen.add(value);
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i += 1) {
-        if (i in value) {
-          scanStringsRecursively(value[i], `${path}[${i}]`, addError, seen);
-        }
+  const seen = new WeakSet<object>();
+  const stack: Array<{ readonly value: unknown; readonly path: string }> = [
+    { value: rootValue, path: rootPath },
+  ];
+
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    const { value, path } = current;
+    if (typeof value === 'string') {
+      const matchedRule = findForbiddenTerm(value);
+      if (matchedRule !== null) {
+        addError(
+          'FORBIDDEN_TERM',
+          path,
+          `Originality red line violated (${matchedRule}) at ${path}.`,
+        );
       }
-      return;
+      continue;
     }
-    for (const [key, entry] of Object.entries(value)) {
-      const nextPath = path.length > 0 ? `${path}.${key}` : key;
-      scanStringsRecursively(entry, nextPath, addError, seen);
+    if (value !== null && typeof value === 'object') {
+      if (seen.has(value)) {
+        continue;
+      }
+      seen.add(value);
+      if (Array.isArray(value)) {
+        // Iterate only populated own keys via Object.keys to avoid O(array.length) sparse-array CPU DoS.
+        // Push in reverse order so DFS traversal preserves left-to-right ordering.
+        const keys = Object.keys(value);
+        for (let k = keys.length - 1; k >= 0; k -= 1) {
+          const key = keys[k]!;
+          const elem: unknown = Reflect.get(value, key);
+          const nextPath = ARRAY_INDEX_KEY_RE.test(key)
+            ? `${path}[${key}]`
+            : path.length > 0
+              ? `${path}.${key}`
+              : key;
+          stack.push({ value: elem, path: nextPath });
+        }
+        continue;
+      }
+      const entries = Object.entries(value);
+      for (let k = entries.length - 1; k >= 0; k -= 1) {
+        const [key, entry] = entries[k]!;
+        const nextPath = path.length > 0 ? `${path}.${key}` : key;
+        stack.push({ value: entry, path: nextPath });
+      }
     }
   }
 }
@@ -308,8 +332,8 @@ function isPositiveFinite(n: number): boolean {
   return typeof n === 'number' && Number.isFinite(n) && n > 0;
 }
 
-function isNonNegativeFinite(n: number): boolean {
-  return typeof n === 'number' && Number.isFinite(n) && n >= 0;
+function isPositiveInteger(n: number): boolean {
+  return Number.isInteger(n) && n > 0;
 }
 
 function validateRelicModifier(
@@ -670,6 +694,13 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           `Effect hits must be an integer >= 1, got ${safeDisplay(eff.hits)}.`,
         );
       }
+      if (eff.pierceShield !== undefined && typeof eff.pierceShield !== 'boolean') {
+        addError(
+          'INVALID_PIERCE_SHIELD',
+          `${effPath}.pierceShield`,
+          `Effect pierceShield must be a boolean when provided, got ${safeDisplay(eff.pierceShield)}.`,
+        );
+      }
       if (
         eff.echoRatio !== undefined &&
         (!Number.isFinite(eff.echoRatio) || eff.echoRatio <= 0 || eff.echoRatio > 1)
@@ -835,11 +866,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         `Species "${spIdLabel}" baseBondRate must be in [0.15, 0.55], got ${safeDisplay(sp.baseBondRate)}.`,
       );
     }
-    if (!Number.isFinite(sp.baseHostility) || sp.baseHostility < 10 || sp.baseHostility > 60) {
+    if (!Number.isInteger(sp.baseHostility) || sp.baseHostility < 10 || sp.baseHostility > 60) {
       addError(
         'INVALID_HOSTILITY',
         `${basePath}.baseHostility`,
-        `Species "${spIdLabel}" baseHostility must be in [10, 60], got ${safeDisplay(sp.baseHostility)}.`,
+        `Species "${spIdLabel}" baseHostility must be an integer in [10, 60], got ${safeDisplay(sp.baseHostility)}.`,
       );
     }
 
@@ -847,8 +878,13 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_STATS', `${basePath}.stats`, `Species "${spIdLabel}" stats must be a non-null object.`);
     } else {
       const { hp, atk, def, spd } = sp.stats;
-      if (!isPositiveFinite(hp) || !isPositiveFinite(atk) || !isPositiveFinite(def) || !isPositiveFinite(spd)) {
-        addError('INVALID_STATS', `${basePath}.stats`, `Species "${spIdLabel}" stats must all be positive finite numbers.`);
+      if (
+        !isPositiveInteger(hp) ||
+        !isPositiveInteger(atk) ||
+        !isPositiveInteger(def) ||
+        !isPositiveInteger(spd)
+      ) {
+        addError('INVALID_STATS', `${basePath}.stats`, `Species "${spIdLabel}" stats must all be positive integers.`);
       } else {
         if (RARITY_SET.has(sp.rarity)) {
           const budget = computeStatBudget(sp.stats);
@@ -916,14 +952,14 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         }
         if (
           sp.bondCondition.type === 'hp_below_pct' &&
-          (!Number.isFinite(sp.bondCondition.pct) ||
+          (!Number.isInteger(sp.bondCondition.pct) ||
             sp.bondCondition.pct <= 0 ||
             sp.bondCondition.pct >= 100)
         ) {
           addError(
             'INVALID_BOND_CONDITION',
             `${basePath}.bondCondition.pct`,
-            `hp_below_pct pct must be in (0, 100).`,
+            `hp_below_pct pct must be an integer in (0, 100), got ${safeDisplay(sp.bondCondition.pct)}.`,
           );
         }
         if (
@@ -1233,11 +1269,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         `Encounter "${encIdLabel}" allowEvade must be a boolean, got ${safeDisplay(enc.allowEvade)}.`,
       );
     }
-    if (!isNonNegativeFinite(enc.rewardRelicChoices)) {
+    if (!Number.isInteger(enc.rewardRelicChoices) || enc.rewardRelicChoices < 0) {
       addError(
         'INVALID_REWARD_CHOICES',
         `${basePath}.rewardRelicChoices`,
-        `Encounter "${encIdLabel}" rewardRelicChoices must be >= 0.`,
+        `Encounter "${encIdLabel}" rewardRelicChoices must be an integer >= 0, got ${safeDisplay(enc.rewardRelicChoices)}.`,
       );
     }
     if (!Array.isArray(enc.enemies) || enc.enemies.length === 0) {
