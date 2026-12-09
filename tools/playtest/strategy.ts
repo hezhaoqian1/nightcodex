@@ -941,6 +941,45 @@ function isSkillOffCooldown(
   return (battle.skillCooldowns?.[key] ?? 0) <= 0;
 }
 
+function resolveSwitchedPreviewMember(
+  switchPreview: RunState,
+  preSwitchMembers: readonly (CreatureInstance | null | undefined)[],
+  targetIndex: number,
+): CreatureInstance | undefined {
+  if (
+    !Number.isInteger(targetIndex) ||
+    targetIndex < 0 ||
+    targetIndex >= preSwitchMembers.length
+  ) {
+    return undefined;
+  }
+  const expectedMember = preSwitchMembers[targetIndex];
+  if (expectedMember == null) {
+    return undefined;
+  }
+  const compactedTargetIdx = preSwitchMembers
+    .slice(0, targetIndex)
+    .filter((m) => m != null).length;
+  const previewMembers = Array.isArray(switchPreview.party?.members)
+    ? switchPreview.party.members
+    : [];
+  if (switchPreview.phase === 'battle' && switchPreview.party?.activeIndex !== compactedTargetIdx) {
+    return undefined;
+  }
+  const activeAfterSwitch = previewMembers[compactedTargetIdx];
+  if (activeAfterSwitch == null) {
+    return undefined;
+  }
+  if (
+    typeof expectedMember.uid === 'string' &&
+    expectedMember.uid.length > 0 &&
+    activeAfterSwitch.uid !== expectedMember.uid
+  ) {
+    return undefined;
+  }
+  return activeAfterSwitch;
+}
+
 function findBenchPactSetupMember(
   state: RunState,
   battle: BattleState,
@@ -1018,7 +1057,7 @@ function findBenchPactSetupMember(
     }
     // Real-sim lookahead: reject setup switches that leave the switched-in ally dead/critically chunked
     // OR accidentally KO the unbound pact target via on_enter damage passives (e.g., echo_chime).
-    const switchedMember = switchPreview.party.members[i];
+    const switchedMember = resolveSwitchedPreviewMember(switchPreview, setupMembers, i);
     const previewPactTarget = switchPreview.battle?.enemies.find((e) => e != null && e.uid === target.uid);
     if (
       switchPreview.phase !== 'battle' ||
@@ -1683,7 +1722,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
     }
     const bossUid = activeBossCharge.boss.uid;
     const immediateInterrupt = cancelsBossCharge(switchPreview, bossUid);
-    const switchedMember = switchPreview.party.members[memberIndex];
+    const switchedMember = resolveSwitchedPreviewMember(switchPreview, partyMembers, memberIndex);
     const survivedHpRatio =
       switchPreview.phase !== 'battle'
         ? 1
@@ -1991,7 +2030,11 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         { type: 'switch_active', memberIndex: candidate.idx },
         CONTENT_PACK,
       );
-      const switchedMember = switchPreview.party.members[candidate.idx];
+      const switchedMember = resolveSwitchedPreviewMember(
+        switchPreview,
+        partyMembers,
+        candidate.idx,
+      );
       const switchSurvives =
         !switchPreview.lastEvents.some((ev) => ev.type === 'action_ignored') &&
         switchPreview.phase !== 'gameover' &&
@@ -2026,9 +2069,9 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
   ) {
     const deepStalemate = battle.turn >= 16;
     const memberMaxDirectPower = (member: CreatureInstance): number => {
+      const skillIds = Array.isArray(member.skillIds) ? member.skillIds : [];
       let maxPow = 0;
-      const memberSkills = Array.isArray(member.skillIds) ? member.skillIds : [];
-      for (const sid of memberSkills) {
+      for (const sid of skillIds) {
         const def = SKILL_BY_ID.get(sid);
         if (
           def === undefined ||
@@ -2054,7 +2097,8 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
       return maxPow;
     };
     const memberHasStripShield = (member: CreatureInstance): boolean =>
-      (Array.isArray(member.skillIds) ? member.skillIds : []).some((sid) => {
+      Array.isArray(member.skillIds) &&
+      member.skillIds.some((sid) => {
         const def = SKILL_BY_ID.get(sid);
         if (
           def === undefined ||
@@ -2112,7 +2156,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
       if (benchEff < bestBreakerEff) continue;
       const switchPreview = step(state, { type: 'switch_active', memberIndex: i }, CONTENT_PACK);
       if (switchPreview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
-      const switchedMember = switchPreview.party.members[i];
+      const switchedMember = resolveSwitchedPreviewMember(switchPreview, partyMembers, i);
       if (
         switchPreview.phase === 'gameover' ||
         (switchPreview.phase === 'battle' &&
@@ -2471,7 +2515,31 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         };
       }
     }
-    const fallbackSlot = activeSlots[0];
+    let fallbackSlot = activeSlots[0];
+    if (
+      fallbackSlot === undefined &&
+      Array.isArray(active.skillIds) &&
+      active.skillIds.length > 0
+    ) {
+      const blindKeyJSlot: ActiveSkillSlot = {
+        slotPosition: 0,
+        keyCode: 'KeyJ',
+        skillId: 'basic_strike',
+        skillIndex: 0,
+        def: undefined,
+        rowTarget: undefined,
+      };
+      if (
+        previewSkillCast(
+          state,
+          blindKeyJSlot,
+          selectedTargetIndex,
+          mirror.hasManualTargetSelection,
+        ) !== null
+      ) {
+        fallbackSlot = blindKeyJSlot;
+      }
+    }
     if (fallbackSlot === undefined) {
       throw new Error(`No castable skill, bench ally, or flee available for ${active.speciesId}`);
     }

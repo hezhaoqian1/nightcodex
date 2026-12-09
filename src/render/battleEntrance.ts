@@ -322,9 +322,19 @@ function traceChamferedRect(
   ctx.closePath();
 }
 
+function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
+  return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+    ? clamp(ctx.globalAlpha, 0, 1)
+    : 1;
+}
+
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
   if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash(segments);
+    try {
+      ctx.setLineDash(segments);
+    } catch {
+      // Degrade cleanly on minimal/strict canvas mocks whose setLineDash throws.
+    }
   }
 }
 
@@ -595,7 +605,7 @@ export class BattleEntranceDirector {
     width: number,
     height: number,
   ): void {
-    if (!this.active || this.snapshot.renderScene !== 'explore') {
+    if (!ctx || !this.active || this.snapshot.renderScene !== 'explore') {
       return;
     }
     if (
@@ -771,7 +781,7 @@ export class BattleEntranceDirector {
    * Draws full-viewport wipe curtain during `'wipe'` and ceremonial round banner during `'arrive'`.
    */
   public drawOverlay(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    if (!this.active || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    if (!ctx || !this.active || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
 
@@ -794,7 +804,7 @@ export class BattleEntranceDirector {
    * while leaving the director's prior state completely intact.
    */
   public prewarm(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    if (!ctx || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
 
@@ -877,6 +887,7 @@ export class BattleEntranceDirector {
       this.roundLabel = prevRoundLabel;
       this.seed = prevSeed;
       this.activeMoteCount = prevActiveMoteCount;
+      this.resetBannerMeasureCache();
       this.populateVisualPools(prevSeed, prevIsBoss);
       this.recomputeSnapshot();
     }
@@ -1123,6 +1134,7 @@ export class BattleEntranceDirector {
     height: number,
     wp: number,
   ): void {
+    const baseAlpha = readBaseAlpha(ctx);
     ctx.save();
     try {
       // Calm low-motion dark-ink cross-dissolve (zero lateral sweep, zero particles, guaranteed opaque at wp=0.5)
@@ -1135,11 +1147,12 @@ export class BattleEntranceDirector {
         veilAlpha = 1 - easeInOutQuad(clamp((wp - 0.56) / 0.44, 0, 1));
       }
       if (veilAlpha > 0.005) {
-        ctx.globalAlpha = clamp(veilAlpha, 0, 1);
+        ctx.globalAlpha = clamp(baseAlpha * veilAlpha, 0, 1);
         ctx.fillStyle = PALETTE.bgAbyss;
         ctx.fillRect(0, 0, width, height);
       }
     } finally {
+      ctx.globalAlpha = baseAlpha;
       ctx.restore();
     }
   }
@@ -1153,6 +1166,7 @@ export class BattleEntranceDirector {
     const baseH = height / BAND_COUNT;
     const overlap = Math.max(4, baseH * 0.14);
     const maxTooth = Math.max(12, width * 0.085);
+    const baseAlpha = readBaseAlpha(ctx);
 
     ctx.save();
     try {
@@ -1160,7 +1174,7 @@ export class BattleEntranceDirector {
 
       // Guaranteed 100% opaque dark-ink coverage across [0..width, 0..height] around the seam (wp === 0.5)
       if (wp >= 0.46 && wp <= 0.54) {
-        ctx.globalAlpha = 1;
+        ctx.globalAlpha = baseAlpha;
         ctx.fillStyle = PALETTE.bgAbyss;
         ctx.fillRect(0, 0, width, height);
       }
@@ -1215,7 +1229,7 @@ export class BattleEntranceDirector {
         const yStep3 = y0 + bandH * 0.58;
         const yStep4 = y0 + bandH * 0.78;
 
-        ctx.globalAlpha = 1;
+        ctx.globalAlpha = baseAlpha;
         ctx.beginPath();
         ctx.moveTo(anchorX, y0);
         ctx.lineTo(p0x, y0);
@@ -1321,16 +1335,20 @@ export class BattleEntranceDirector {
                   : PALETTE.textMuted;
 
           ctx.save();
-          ctx.translate(mx, my);
-          ctx.rotate(rot);
-          ctx.beginPath();
-          traceDiamond(ctx, 0, 0, rx, ry);
-          ctx.fillStyle = withAlpha(moteHex, alpha);
-          ctx.fill();
-          ctx.restore();
+          try {
+            ctx.translate(mx, my);
+            ctx.rotate(rot);
+            ctx.beginPath();
+            traceDiamond(ctx, 0, 0, rx, ry);
+            ctx.fillStyle = withAlpha(moteHex, alpha);
+            ctx.fill();
+          } finally {
+            ctx.restore();
+          }
         }
       }
     } finally {
+      ctx.globalAlpha = baseAlpha;
       ctx.restore();
     }
   }
@@ -1349,10 +1367,11 @@ export class BattleEntranceDirector {
 
     const titleFontPx = safeFontSize(isBoss ? 26 : 24);
     const subtitleFontPx = safeFontSize(14);
+    const baseAlpha = readBaseAlpha(ctx);
 
     ctx.save();
     try {
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
       setLineDashSafe(ctx, EMPTY_DASH);
 
       if (this.bannerMeasureCtx !== ctx) {
@@ -1532,6 +1551,7 @@ export class BattleEntranceDirector {
         );
       }
     } finally {
+      ctx.globalAlpha = baseAlpha;
       ctx.restore();
     }
   }

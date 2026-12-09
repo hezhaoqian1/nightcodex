@@ -207,7 +207,7 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
       accentDark: '#1F4B43',
       accentMid: PALETTE.jadeMid,
       accentBright: PALETTE.clanCorrode,
-      crackInk: '#071110',
+      crackInk: '#020908',
       lanternCorePrimary: PALETTE.amberPrimary,
       lanternCoreBright: PALETTE.amberBright,
       lanternCoreMuted: PALETTE.amberMuted,
@@ -1323,6 +1323,30 @@ function fillLocalEllipse(
   }
 }
 
+function traceRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.rect === 'function') {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  if (typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w, y);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x, y + h);
+    if (typeof ctx.closePath === 'function') {
+      ctx.closePath();
+    } else {
+      ctx.lineTo(x, y);
+    }
+  }
+}
+
 function drawSlabBevel(
   ctx: CanvasRenderingContext2D,
   sx: number,
@@ -1446,7 +1470,7 @@ function drawSteleInlaidPlaque(
   ctx.strokeStyle = withAlpha(p.crackInk, 0.78);
   ctx.lineWidth = borderLW;
   ctx.beginPath();
-  ctx.rect(bedX, bedY, bedW, bedH);
+  traceRectPath(ctx, bedX, bedY, bedW, bedH);
   ctx.stroke();
 
   const gap = Math.min(bedW * 0.17, Math.max(size * 0.05, (borderLW + outlineLW) * 0.5 + 0.2));
@@ -2665,7 +2689,7 @@ function drawSealCourtFloor(
   ctx.lineTo(x + size, y + halfMortar);
   ctx.moveTo(x + halfMortar, y);
   ctx.lineTo(x + halfMortar, y + size);
-  ctx.rect(innerX, innerY, innerS, innerS);
+  traceRectPath(ctx, innerX, innerY, innerS, innerS);
   ctx.stroke();
 
   // 1. Stepped Eastern seal-stamp cartouche frame variation (~42% of room stones, strictly axis-aligned).
@@ -6315,6 +6339,35 @@ function isValidFloorTheme(theme: unknown): theme is FloorThemeSpec {
   return typeof candidate.motif === 'string' && isValidFloorThemePalette(candidate.palette);
 }
 
+function hasBasicFloorCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof c.fillRect === 'function' &&
+    typeof c.beginPath === 'function' &&
+    typeof c.stroke === 'function' &&
+    typeof c.save === 'function' &&
+    typeof c.restore === 'function'
+  );
+}
+
+function hasBasicWallCapCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof c.beginPath === 'function' &&
+    typeof c.stroke === 'function' &&
+    typeof c.fill === 'function' &&
+    typeof c.moveTo === 'function' &&
+    typeof c.lineTo === 'function' &&
+    (typeof c.rect === 'function' || typeof c.closePath === 'function')
+  );
+}
+
 /**
  * Draws the floor-themed walkable surface for Floors 1–5.
  * Optional `corridorAxis` switches all 5 floors between open room paving (`'none'`)
@@ -6331,6 +6384,7 @@ export function drawThemedFloorSurface(
   corridorAxis: CorridorAxis = 'none',
 ): void {
   if (
+    !hasBasicFloorCanvasCtx(ctx) ||
     !isValidFloorTheme(theme) ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
@@ -6376,7 +6430,7 @@ function traceThemedWallCapReliefPath(
     case 'stele_slab': {
       // Carved memorial stele tablet frame + 3 vertical epitaph inscription columns
       // (variant !== 0 is dispatched to drawSteleCloisterWallCapPedimentRelief above).
-      ctx.rect(rx + dx, ry + dy, rw, rh);
+      traceRectPath(ctx, rx + dx, ry + dy, rw, rh);
       const col1 = rx + rw * 0.28 + dx;
       const col2 = rx + rw * 0.5 + dx;
       const col3 = rx + rw * 0.72 + dx;
@@ -6395,8 +6449,14 @@ function traceThemedWallCapReliefPath(
       if (variant === 0) {
         // Concentric double-square bronze seal impression.
         const innerPad = Math.min(rw, rh) * 0.24;
-        ctx.rect(rx + dx, ry + dy, rw, rh);
-        ctx.rect(rx + innerPad + dx, ry + innerPad + dy, rw - innerPad * 2, rh - innerPad * 2);
+        traceRectPath(ctx, rx + dx, ry + dy, rw, rh);
+        traceRectPath(
+          ctx,
+          rx + innerPad + dx,
+          ry + innerPad + dy,
+          rw - innerPad * 2,
+          rh - innerPad * 2,
+        );
       } else {
         // Temple-seal stepped corner-bracket cartouche + recessed orthogonal center cross-stamp.
         const x0 = rx + dx;
@@ -6497,7 +6557,7 @@ function traceThemedWallCapReliefPath(
 
     case 'flagstone':
     default:
-      ctx.rect(rx + dx, ry + dy, rw, rh);
+      traceRectPath(ctx, rx + dx, ry + dy, rw, rh);
       break;
   }
   ctx.stroke();
@@ -6882,6 +6942,7 @@ export function drawThemedWallCapRelief(
   variant: number,
 ): void {
   if (
+    !hasBasicWallCapCanvasCtx(ctx) ||
     !isValidFloorTheme(theme) ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||

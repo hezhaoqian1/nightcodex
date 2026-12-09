@@ -9,7 +9,7 @@
  */
 
 import { SPRITE_SIZES } from '../render/coords';
-import { drawCreature } from '../render/creatures';
+import { drawCreature, releaseCreatureContextCache } from '../render/creatures';
 import { drawClanEmblem, drawElementEmblem } from '../render/emblems';
 import {
   CLAN_LABELS,
@@ -30,6 +30,8 @@ export interface CodexModalController {
   close(): void;
   isOpen(): boolean;
   destroy(): void;
+  /** Immediately releases cached card/detail DOM nodes & canvas backing stores while closed. */
+  releaseClosedCache?(): void;
 }
 
 type ClanFilter = 'all' | ClanId;
@@ -366,6 +368,8 @@ function prepareCanvas(
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
     return null;
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -432,22 +436,26 @@ function drawEntryCreature(
           )
           .map((a) => a.id)
       : [];
-  drawCreature(
-    ctx,
-    {
-      speciesId: entry.speciesId,
-      clan: entry.clan,
-      element: entry.element,
-      affixes: safeAffixIds,
-      isBoss: entry.rarity === 'boss',
-      undiscovered: !revealed,
-      facing: 'right',
-    },
-    size / 2,
-    size / 2,
-    size,
-    0,
-  );
+  try {
+    drawCreature(
+      ctx,
+      {
+        speciesId: entry.speciesId,
+        clan: entry.clan,
+        element: entry.element,
+        affixes: safeAffixIds,
+        isBoss: entry.rarity === 'boss',
+        undiscovered: !revealed,
+        facing: 'right',
+      },
+      size / 2,
+      size / 2,
+      size,
+      0,
+    );
+  } finally {
+    releaseCreatureContextCache(ctx);
+  }
 }
 
 export interface CodexModalOptions {
@@ -509,12 +517,22 @@ export function mountCodexModal(
   let portraitBatchRafId: number | null = null;
   let pendingPortraitQueue: CachedCodexCard[] = [];
   let pendingPortraitCursor = 0;
+  let closedReleaseTimerId: ReturnType<typeof setTimeout> | null = null;
   const skippedSpeciesIds = persistSkipState ? loadSkippedSpecies() : new Set<string>();
 
   function releaseCanvases(canvases: readonly HTMLCanvasElement[]): void {
     for (const canvas of canvases) {
       canvas.width = 0;
       canvas.height = 0;
+    }
+  }
+
+  function cancelClosedReleaseTimer(): void {
+    if (closedReleaseTimerId !== null) {
+      if (typeof clearTimeout === 'function') {
+        clearTimeout(closedReleaseTimerId);
+      }
+      closedReleaseTimerId = null;
     }
   }
 
@@ -2448,10 +2466,53 @@ export function mountCodexModal(
     return pruned;
   }
 
+  function releaseClosedResources(): void {
+    closedReleaseTimerId = null;
+    if (destroyed || openState) {
+      return;
+    }
+    cancelPortraitBatchRaf();
+    cancelDetailScrollRaf();
+    releaseCanvases(detailCanvases);
+    detailCanvases = [];
+    for (const cachedCard of cardCacheBySpecies.values()) {
+      releaseCanvases(cachedCard.canvases);
+    }
+    cardCacheBySpecies.clear();
+    renderedCardButtons = [];
+    invalidateCardGeometryCache();
+    lastSkillCardEl = null;
+    if (lastDetailHasMoreBelow) {
+      setDetailHasMoreBelow(false);
+    }
+    detailPane.replaceChildren();
+    gridContainer.replaceChildren();
+    lastCodexSignature = '';
+    currentCodex = null;
+  }
+
+  function scheduleClosedRelease(): void {
+    cancelClosedReleaseTimer();
+    if (destroyed || openState) {
+      return;
+    }
+    if (typeof setTimeout === 'function') {
+      closedReleaseTimerId = setTimeout(releaseClosedResources, 0);
+    } else {
+      releaseClosedResources();
+    }
+  }
+
+  function releaseClosedCache(): void {
+    cancelClosedReleaseTimer();
+    releaseClosedResources();
+  }
+
   function open(codex: CodexView): void {
     if (destroyed || codex == null || typeof codex !== 'object') {
       return;
     }
+    cancelClosedReleaseTimer();
     const wasClosed = !openState;
     const pruned = pruneBoundFromSkipped(codex);
     const nextSig = computeCodexSignature(codex);
@@ -2483,13 +2544,13 @@ export function mountCodexModal(
       return;
     }
     const pruned = pruneBoundFromSkipped(codex);
-    currentCodex = codex;
     if (!openState) {
       if (pruned) {
         lastCodexSignature = '';
       }
       return;
     }
+    currentCodex = codex;
     const nextSig = computeCodexSignature(codex);
     if (pruned || nextSig !== lastCodexSignature) {
       lastCodexSignature = nextSig;
@@ -2510,6 +2571,7 @@ export function mountCodexModal(
       previouslyFocused.focus();
     }
     previouslyFocused = null;
+    scheduleClosedRelease();
     onClose?.();
   }
 
@@ -2523,6 +2585,7 @@ export function mountCodexModal(
     }
     destroyed = true;
     openState = false;
+    cancelClosedReleaseTimer();
     previouslyFocused = null;
     currentCodex = null;
     filterBar.removeEventListener('click', onFilterClick);
@@ -2553,5 +2616,5 @@ export function mountCodexModal(
     backdrop.remove();
   }
 
-  return { open, update, close, isOpen, destroy };
+  return { open, update, close, isOpen, destroy, releaseClosedCache };
 }
