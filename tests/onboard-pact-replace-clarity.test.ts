@@ -18,7 +18,8 @@ import type { UnitView } from '../src/ui/viewModel';
 const MODERN_SLANG_RE =
   /(?:普攻|掉血|集火|面板|构筑|破防|大招|真伤|吃满|遗物池|血线|气血压线|爆发输出|速攻收割)/;
 const ENGLISH_STAT_RE = /\b(?:HP|ATK|DEF|SPD)\b/;
-const FALSE_HP_PACT_RE = /(?:压血增契|血量越低.{0,4}结契|残血.{0,4}结契率|气血越低.{0,4}结契)/;
+const FALSE_HP_PACT_RE =
+  /(?:压低敌兽血量|血量压低|压低血量|压血增契|血量越低.{0,4}结契|残血.{0,4}结契率|气血越低.{0,4}结契)/;
 
 function approxCjkUnits(line: string): number {
   let units = 0;
@@ -713,12 +714,51 @@ describe('PactReplaceModal keyboard, click, focus-trap & focus-restore parity', 
       expect(activeHarness.doc.activeElement).toBe(cancelBtn);
 
       // ArrowRight wraps cancelBtn -> slots[1] and plays focus cue
+      const soundCallsBeforeArrow = onUiSound.mock.calls.length;
       activeHarness.dispatchKeyDown({ code: 'ArrowRight', key: 'ArrowRight' });
       expect(activeHarness.doc.activeElement).toBe(slots[1]);
+      expect(onUiSound).toHaveBeenCalledTimes(soundCallsBeforeArrow + 1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
 
       // Escape cancels and restores focus to triggerBtn
       activeHarness.dispatchKeyDown({ code: 'Escape', key: 'Escape' });
       expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(modal.isOpen()).toBe(false);
+      expect(activeHarness.doc.activeElement).toBe(triggerBtn);
+
+      // Reopen & press [2] -> confirms bench slot 1 and restores focus
+      modal.open(req);
+      const digit2Res = activeHarness.dispatchKeyDown({ code: 'Digit2', key: '2' });
+      expect(digit2Res.defaultPrevented).toBe(true);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(1, 1);
+      expect(onUiSound).toHaveBeenLastCalledWith('confirm');
+      expect(modal.isOpen()).toBe(false);
+      expect(activeHarness.doc.activeElement).toBe(triggerBtn);
+
+      // Reopen & press [3] -> confirms bench slot 2 and restores focus
+      modal.open(req);
+      const digit3Res = activeHarness.dispatchKeyDown({ code: 'Digit3', key: '3' });
+      expect(digit3Res.defaultPrevented).toBe(true);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(1, 2);
+      expect(onUiSound).toHaveBeenLastCalledWith('confirm');
+      expect(modal.isOpen()).toBe(false);
+      expect(activeHarness.doc.activeElement).toBe(triggerBtn);
+
+      // Reopen & press [Enter] -> confirms focused/recommended slot 2 and restores focus
+      modal.open(req);
+      const enterRes = activeHarness.dispatchKeyDown({ code: 'Enter', key: 'Enter' });
+      expect(enterRes.defaultPrevented).toBe(true);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(1, 2);
+      expect(onUiSound).toHaveBeenLastCalledWith('confirm');
+      expect(modal.isOpen()).toBe(false);
+      expect(activeHarness.doc.activeElement).toBe(triggerBtn);
+
+      // Reopen & press plain [P] -> confirms recommended slot 2 and restores focus
+      modal.open(req);
+      const plainPRes = activeHarness.dispatchKeyDown({ code: 'KeyP', key: 'p', shiftKey: false });
+      expect(plainPRes.defaultPrevented).toBe(true);
+      expect(onSelectSlot).toHaveBeenLastCalledWith(1, 2);
+      expect(onUiSound).toHaveBeenLastCalledWith('confirm');
       expect(modal.isOpen()).toBe(false);
       expect(activeHarness.doc.activeElement).toBe(triggerBtn);
 
