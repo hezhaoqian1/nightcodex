@@ -76,6 +76,7 @@ interface MockCanvasElement {
   readonly widthHistory: number[];
   readonly heightHistory: number[];
   readonly ctxRecord: MockCanvas2DRecord;
+  setThrowOnZeroDimensions(opts: { width?: boolean; height?: boolean }): void;
   getContext(type: string): CanvasRenderingContext2D | null;
 }
 
@@ -383,6 +384,8 @@ interface StubbedDomHandle {
   setReturnNullContext(flag: boolean): void;
   setThrowOnCreateElement(flag: boolean): void;
   setThrowOnGetContext(flag: boolean): void;
+  setThrowOnZeroDimensionsForNew(opts?: { width?: boolean; height?: boolean }): void;
+  setOnGetContext(cb?: (canvas: MockCanvasElement) => void): void;
   setOffscreenCtxOptions(opts?: MockCanvas2DOptions): void;
   restore(): void;
 }
@@ -393,6 +396,8 @@ function installCanvasDocumentStub(): StubbedDomHandle {
   let returnNullContext = false;
   let throwOnCreateElement = false;
   let throwOnGetContext = false;
+  let throwOnZeroForNew: { width?: boolean; height?: boolean } | undefined;
+  let onGetContext: ((canvas: MockCanvasElement) => void) | undefined;
   let offscreenCtxOptions: MockCanvas2DOptions | undefined;
 
   const mockDocument = {
@@ -407,6 +412,8 @@ function installCanvasDocumentStub(): StubbedDomHandle {
       let height = 0;
       let maxW = 0;
       let maxH = 0;
+      let throwOnZeroWidth = throwOnZeroForNew?.width === true;
+      let throwOnZeroHeight = throwOnZeroForNew?.height === true;
       const widthHistory: number[] = [];
       const heightHistory: number[] = [];
       const ctxRecord = createMockCanvas2D(offscreenCtxOptions);
@@ -416,6 +423,9 @@ function installCanvasDocumentStub(): StubbedDomHandle {
           return width;
         },
         set width(v: number) {
+          if (v === 0 && throwOnZeroWidth) {
+            throw new Error('width=0 blocked on hostile canvas stub');
+          }
           width = v;
           widthHistory.push(v);
           if (v > maxW) maxW = v;
@@ -424,6 +434,9 @@ function installCanvasDocumentStub(): StubbedDomHandle {
           return height;
         },
         set height(v: number) {
+          if (v === 0 && throwOnZeroHeight) {
+            throw new Error('height=0 blocked on hostile canvas stub');
+          }
           height = v;
           heightHistory.push(v);
           if (v > maxH) maxH = v;
@@ -433,7 +446,14 @@ function installCanvasDocumentStub(): StubbedDomHandle {
         widthHistory,
         heightHistory,
         ctxRecord,
+        setThrowOnZeroDimensions(opts: { width?: boolean; height?: boolean }) {
+          throwOnZeroWidth = opts.width === true;
+          throwOnZeroHeight = opts.height === true;
+        },
         getContext(type: string) {
+          if (onGetContext !== undefined) {
+            onGetContext(canvas);
+          }
           if (throwOnGetContext) {
             throw new Error('getContext threw in test');
           }
@@ -465,6 +485,12 @@ function installCanvasDocumentStub(): StubbedDomHandle {
     },
     setThrowOnGetContext(flag: boolean) {
       throwOnGetContext = flag;
+    },
+    setThrowOnZeroDimensionsForNew(opts?: { width?: boolean; height?: boolean }) {
+      throwOnZeroForNew = opts;
+    },
+    setOnGetContext(cb?: (canvas: MockCanvasElement) => void) {
+      onGetContext = cb;
     },
     setOffscreenCtxOptions(opts?: MockCanvas2DOptions) {
       offscreenCtxOptions = opts;
@@ -1030,11 +1056,13 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(getEmblemCacheStats().misses).toBe(5);
     expect(getEmblemCacheStats().hits).toBe(0);
 
-    // Empty string & null color overrides on boss and elite must fall back to valid defaults & keep accents
+    // Empty, whitespace-only, & null color overrides on boss and elite must fall back to valid defaults & keep accents
     disposeEmblemCaches();
     dest.reset();
 
     const emptyColorOpts = { color: '' };
+    const spacesColorOpts = { color: '   ' };
+    const tabColorOpts = { color: '\t' };
     const nullColorOpts = { color: null as unknown as string };
 
     drawRoomMarker(dest.ctx, 'boss', 32, 32, 24, emptyColorOpts);
@@ -1043,33 +1071,196 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(bossEmptyCanvas.ctxRecord.strokeStylesPainted).not.toContain('');
     expect(bossEmptyCanvas.ctxRecord.fillStylesPainted).toContain(PALETTE.amberPrimary);
 
-    // null color and omitted options share the exact same default boss cache entry (cache hit)
+    // whitespace-only ('   ', '\t'), null color, and omitted options share the exact same default boss cache entry (cache hit)
     const hitsBeforeBossReuse = getEmblemCacheStats().hits;
+    drawRoomMarker(dest.ctx, 'boss', 32, 32, 24, spacesColorOpts);
+    drawRoomMarker(dest.ctx, 'boss', 32, 32, 24, tabColorOpts);
     drawRoomMarker(dest.ctx, 'boss', 32, 32, 24, nullColorOpts);
     drawRoomMarker(dest.ctx, 'boss', 32, 32, 24);
     expect(dest.drawImages[1]!.image).toBe(bossEmptyCanvas);
     expect(dest.drawImages[2]!.image).toBe(bossEmptyCanvas);
-    expect(getEmblemCacheStats().hits).toBe(hitsBeforeBossReuse + 2);
+    expect(dest.drawImages[3]!.image).toBe(bossEmptyCanvas);
+    expect(dest.drawImages[4]!.image).toBe(bossEmptyCanvas);
+    expect(getEmblemCacheStats().hits).toBe(hitsBeforeBossReuse + 4);
 
-    drawRoomMarker(dest.ctx, 'elite', 32, 32, 24, nullColorOpts);
-    const eliteNullCanvas = dest.drawImages[3]!.image;
-    expect(eliteNullCanvas.ctxRecord.fillStylesPainted).toContain(PALETTE.foeOchre);
-    expect(eliteNullCanvas.ctxRecord.fillStylesPainted).toContain(PALETTE.amberBright);
-    expect(eliteNullCanvas.ctxRecord.fillStylesPainted).not.toContain('');
+    drawRoomMarker(dest.ctx, 'elite', 32, 32, 24, spacesColorOpts);
+    const eliteWhitespaceCanvas = dest.drawImages[5]!.image;
+    expect(eliteWhitespaceCanvas.ctxRecord.fillStylesPainted).toContain(PALETTE.foeOchre);
+    expect(eliteWhitespaceCanvas.ctxRecord.fillStylesPainted).toContain(PALETTE.amberBright);
+    expect(eliteWhitespaceCanvas.ctxRecord.fillStylesPainted).not.toContain('');
+    expect(eliteWhitespaceCanvas.ctxRecord.fillStylesPainted).not.toContain('   ');
 
     const hitsBeforeEliteReuse = getEmblemCacheStats().hits;
+    drawRoomMarker(dest.ctx, 'elite', 32, 32, 24, tabColorOpts);
     drawRoomMarker(dest.ctx, 'elite', 32, 32, 24, emptyColorOpts);
+    drawRoomMarker(dest.ctx, 'elite', 32, 32, 24, nullColorOpts);
     drawRoomMarker(dest.ctx, 'elite', 32, 32, 24);
-    expect(dest.drawImages[4]!.image).toBe(eliteNullCanvas);
-    expect(dest.drawImages[5]!.image).toBe(eliteNullCanvas);
-    expect(getEmblemCacheStats().hits).toBe(hitsBeforeEliteReuse + 2);
+    expect(dest.drawImages[6]!.image).toBe(eliteWhitespaceCanvas);
+    expect(dest.drawImages[7]!.image).toBe(eliteWhitespaceCanvas);
+    expect(dest.drawImages[8]!.image).toBe(eliteWhitespaceCanvas);
+    expect(dest.drawImages[9]!.image).toBe(eliteWhitespaceCanvas);
+    expect(getEmblemCacheStats().hits).toBe(hitsBeforeEliteReuse + 4);
 
-    // Monochrome with empty/null color falls back to PALETTE.textPrimary (never empty string)
+    // Monochrome with empty/whitespace color falls back to PALETTE.textPrimary (never empty or whitespace string)
     drawRoomMarker(dest.ctx, 'boss', 32, 32, 24, { monochrome: true, color: '' });
-    const bossMonoCanvas = dest.drawImages[6]!.image;
+    const bossMonoCanvas = dest.drawImages[10]!.image;
     expect(bossMonoCanvas.ctxRecord.strokeStylesPainted).toContain(PALETTE.textPrimary);
     expect(bossMonoCanvas.ctxRecord.fillStylesPainted).toContain(PALETTE.textPrimary);
     expect(bossMonoCanvas.ctxRecord.fillStylesPainted).not.toContain(PALETTE.amberPrimary);
+    drawRoomMarker(dest.ctx, 'boss', 32, 32, 24, { monochrome: true, color: '   ' });
+    drawRoomMarker(dest.ctx, 'boss', 32, 32, 24, { monochrome: true, color: '\t' });
+    expect(dest.drawImages[11]!.image).toBe(bossMonoCanvas);
+    expect(dest.drawImages[12]!.image).toBe(bossMonoCanvas);
+
+    // Leading/trailing whitespace around a valid custom color is trimmed cleanly and shares the canonical key
+    drawClanEmblem(dest.ctx, 'seal', 32, 32, 24, { color: `  ${PALETTE.allyTeal}\t` });
+    const trimmedCustomCanvas = dest.drawImages[13]!.image;
+    expect(trimmedCustomCanvas.ctxRecord.strokeStylesPainted).toContain(PALETTE.allyTeal);
+    drawClanEmblem(dest.ctx, 'seal', 32, 32, 24, { color: PALETTE.allyTeal });
+    expect(dest.drawImages[14]!.image).toBe(trimmedCustomCanvas);
+  });
+
+  it('safely handles throwing canvas width/height setters during !offCtx fallback, LRU eviction, and disposeEmblemCaches() without leaking state', () => {
+    activeDomStub = installCanvasDocumentStub();
+
+    // 1. !offCtx fallback when width=0 throws (height=0 must still execute independently) and when both throw
+    activeDomStub.setReturnNullContext(true);
+    activeDomStub.setThrowOnZeroDimensionsForNew({ width: true, height: false });
+    const nullCtxRec1 = createMockCanvas2D();
+    expect(() => drawClanEmblem(nullCtxRec1.ctx, 'corrode', 32, 32, 24)).not.toThrow();
+    expect(nullCtxRec1.paintOps.length).toBeGreaterThan(0);
+    expect(nullCtxRec1.drawImages.length).toBe(0);
+    expect(nullCtxRec1.getSaveDepth()).toBe(0);
+    expect(activeDomStub.canvases[0]!.height).toBe(0);
+    expect(getEmblemCacheStats().size).toBe(0);
+    expect(getEmblemCacheStats().bytes).toBe(0);
+
+    activeDomStub.setThrowOnZeroDimensionsForNew({ width: true, height: true });
+    const nullCtxRec2 = createMockCanvas2D();
+    expect(() => drawElementEmblem(nullCtxRec2.ctx, 'fire', 32, 32, 24)).not.toThrow();
+    expect(nullCtxRec2.paintOps.length).toBeGreaterThan(0);
+    expect(nullCtxRec2.drawImages.length).toBe(0);
+    expect(nullCtxRec2.getSaveDepth()).toBe(0);
+    expect(getEmblemCacheStats().size).toBe(0);
+    expect(getEmblemCacheStats().bytes).toBe(0);
+    activeDomStub.setReturnNullContext(false);
+    activeDomStub.setThrowOnZeroDimensionsForNew(undefined);
+
+    // 2. LRU eviction when evicted canvas throws on width=0 / height=0: delete & byte decrement MUST happen before release
+    const dpr2 = createMockCanvas2D({
+      initialTransform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
+    });
+    drawElementEmblem(dpr2.ctx, 'metal', 120, 120, 128, { color: '#aa4422' });
+    const firstEvictCanvas = activeDomStub.canvases[activeDomStub.canvases.length - 1]!;
+    firstEvictCanvas.setThrowOnZeroDimensions({ width: true, height: true });
+
+    // Second dpr=2 size=128 entry exceeds 1.2 MB combined -> must evict first cleanly without throwing or leaking bytes
+    expect(() =>
+      drawElementEmblem(dpr2.ctx, 'metal', 120, 120, 128, { color: '#22aa44' }),
+    ).not.toThrow();
+    const secondCanvas = activeDomStub.canvases[activeDomStub.canvases.length - 1]!;
+    const expectedEntryBytes = secondCanvas.width * secondCanvas.height * 4;
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().bytes).toBe(expectedEntryBytes);
+    expect(getEmblemCacheStats().bytes).toBeLessThanOrEqual(MAX_EMBLEM_CACHE_BYTES);
+
+    // If only width=0 throws on eviction, height=0 still executes independently
+    secondCanvas.setThrowOnZeroDimensions({ width: true, height: false });
+    expect(() =>
+      drawElementEmblem(dpr2.ctx, 'metal', 120, 120, 128, { color: '#2244aa' }),
+    ).not.toThrow();
+    expect(secondCanvas.height).toBe(0);
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().bytes).toBe(expectedEntryBytes);
+
+    // Re-drawing first color is a cache MISS (confirming first entry was truly deleted from cache Map)
+    const missesBeforeRedraw = getEmblemCacheStats().misses;
+    drawElementEmblem(dpr2.ctx, 'metal', 120, 120, 128, { color: '#aa4422' });
+    expect(getEmblemCacheStats().misses).toBe(missesBeforeRedraw + 1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // 3. disposeEmblemCaches() releases all remaining entries and resets Map + counters even when early entries throw
+    disposeEmblemCaches();
+    const dest = createMockCanvas2D();
+    const startIdx = activeDomStub.canvases.length;
+    drawClanEmblem(dest.ctx, 'corrode', 32, 32, 24);
+    drawClanEmblem(dest.ctx, 'seal', 32, 32, 24);
+    drawClanEmblem(dest.ctx, 'echo', 32, 32, 24);
+
+    const c0 = activeDomStub.canvases[startIdx]!;
+    const c1 = activeDomStub.canvases[startIdx + 1]!;
+    const c2 = activeDomStub.canvases[startIdx + 2]!;
+    c0.setThrowOnZeroDimensions({ width: true, height: true });
+    c1.setThrowOnZeroDimensions({ width: true, height: false });
+
+    expect(() => disposeEmblemCaches()).not.toThrow();
+    expect(c1.height).toBe(0);
+    expect(c2.width).toBe(0);
+    expect(c2.height).toBe(0);
+    expect(getEmblemCacheStats()).toEqual({
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    });
+  });
+
+  it('prevents double-counted bytes and releases superseded canvas on re-entrant same-key cache miss', () => {
+    activeDomStub = installCanvasDocumentStub();
+    const dest = createMockCanvas2D();
+
+    let triggeredReentrant = false;
+    activeDomStub.setOnGetContext(() => {
+      if (!triggeredReentrant) {
+        triggeredReentrant = true;
+        // Re-entrant draw for the exact same key while outer draw is mid-construction
+        drawClanEmblem(dest.ctx, 'corrode', 40, 40, 24);
+      }
+    });
+
+    expect(() => drawClanEmblem(dest.ctx, 'corrode', 40, 40, 24)).not.toThrow();
+    activeDomStub.setOnGetContext(undefined);
+
+    expect(triggeredReentrant).toBe(true);
+    expect(activeDomStub.canvases.length).toBe(2);
+    expect(dest.drawImages.length).toBe(2);
+    expect(dest.getSaveDepth()).toBe(0);
+
+    const outerCanvas = activeDomStub.canvases[0]!;
+    const innerSupersededCanvas = activeDomStub.canvases[1]!;
+
+    // Inner canvas was superseded by outer insertion and explicitly released
+    expect(innerSupersededCanvas.width).toBe(0);
+    expect(innerSupersededCanvas.height).toBe(0);
+    // Outer canvas remains live in cache and stats.bytes equals its exact single-entry RGBA footprint
+    expect(outerCanvas.width).toBeGreaterThan(0);
+    expect(outerCanvas.height).toBeGreaterThan(0);
+    const exactBytes = outerCanvas.width * outerCanvas.height * 4;
+    const stats = getEmblemCacheStats();
+    expect(stats.size).toBe(1);
+    expect(stats.bytes).toBe(exactBytes);
+
+    let liveBytes = 0;
+    for (const c of activeDomStub.canvases) {
+      liveBytes += c.width * c.height * 4;
+    }
+    expect(liveBytes).toBe(exactBytes);
+
+    // Subsequent draw hits outerCanvas cleanly
+    const hitsBefore = stats.hits;
+    dest.reset();
+    drawClanEmblem(dest.ctx, 'corrode', 80, 80, 24);
+    expect(getEmblemCacheStats().hits).toBe(hitsBefore + 1);
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().bytes).toBe(exactBytes);
+    expect(dest.drawImages[0]!.image).toBe(outerCanvas);
+
+    disposeEmblemCaches();
+    expect(outerCanvas.width).toBe(0);
+    expect(outerCanvas.height).toBe(0);
+    expect(getEmblemCacheStats().bytes).toBe(0);
   });
 
   it('degrades cleanly on throwing getTransform, document=null, throwing createElement/getContext, throwing setLineDash, and minimal mocks lacking curve methods', () => {

@@ -74,13 +74,25 @@ let emblemCacheBytes = 0;
 let emblemCacheHits = 0;
 let emblemCacheMisses = 0;
 
+function releaseOffscreenCanvas(canvas: HTMLCanvasElement): void {
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore cleanup errors on hostile canvas stubs.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore cleanup errors on hostile canvas stubs.
+  }
+}
+
 /**
  * Releases all cached offscreen emblem canvases and resets cache telemetry counters.
  */
 export function disposeEmblemCaches(): void {
   for (const entry of EMBLEM_BITMAP_CACHE.values()) {
-    entry.canvas.width = 0;
-    entry.canvas.height = 0;
+    releaseOffscreenCanvas(entry.canvas);
   }
   EMBLEM_BITMAP_CACHE.clear();
   emblemCacheBytes = 0;
@@ -142,9 +154,11 @@ function isDrawable(cx: number, cy: number, size: number): boolean {
 }
 
 function resolveCustomColor(options?: EmblemOptions): string | undefined {
-  return typeof options?.color === 'string' && options.color.length > 0
-    ? options.color
-    : undefined;
+  if (typeof options?.color !== 'string') {
+    return undefined;
+  }
+  const trimmed = options.color.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function resolvePrimaryColor(
@@ -320,12 +334,7 @@ function drawCachedEmblem<T extends string>(
     offCanvas.height = pxSize;
     offCtx = offCanvas.getContext('2d');
   } catch {
-    try {
-      offCanvas.width = 0;
-      offCanvas.height = 0;
-    } catch {
-      // Ignore cleanup errors on hostile canvas stubs.
-    }
+    releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
@@ -336,8 +345,7 @@ function drawCachedEmblem<T extends string>(
     typeof offCtx.translate !== 'function' ||
     (scaleFactor !== 1 && typeof offCtx.scale !== 'function')
   ) {
-    offCanvas.width = 0;
-    offCanvas.height = 0;
+    releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
@@ -357,9 +365,15 @@ function drawCachedEmblem<T extends string>(
     }
   } finally {
     if (!rendered) {
-      offCanvas.width = 0;
-      offCanvas.height = 0;
+      releaseOffscreenCanvas(offCanvas);
     }
+  }
+
+  const existing = EMBLEM_BITMAP_CACHE.get(key);
+  if (existing !== undefined) {
+    EMBLEM_BITMAP_CACHE.delete(key);
+    emblemCacheBytes = Math.max(0, emblemCacheBytes - existing.byteSize);
+    releaseOffscreenCanvas(existing.canvas);
   }
 
   while (
@@ -371,12 +385,14 @@ function drawCachedEmblem<T extends string>(
       break;
     }
     const evicted = EMBLEM_BITMAP_CACHE.get(oldestKey);
-    if (evicted !== undefined) {
-      evicted.canvas.width = 0;
-      evicted.canvas.height = 0;
-      emblemCacheBytes = Math.max(0, emblemCacheBytes - evicted.byteSize);
-    }
     EMBLEM_BITMAP_CACHE.delete(oldestKey);
+    if (evicted !== undefined) {
+      emblemCacheBytes = Math.max(0, emblemCacheBytes - evicted.byteSize);
+      releaseOffscreenCanvas(evicted.canvas);
+    }
+  }
+  if (EMBLEM_BITMAP_CACHE.size === 0) {
+    emblemCacheBytes = 0;
   }
 
   const entry: CachedEmblemEntry = {
