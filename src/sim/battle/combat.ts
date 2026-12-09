@@ -1571,7 +1571,7 @@ function isUnsafeBattleKey(key: string): boolean {
 
 function initBrokenEnemyUids(raw: readonly string[] | undefined): Set<string> {
   const out = new Set<string>();
-  if (raw === undefined) {
+  if (!Array.isArray(raw)) {
     return out;
   }
   for (const uid of raw) {
@@ -1605,7 +1605,7 @@ function initEnemyAdvantageHitsByUid(
   raw: Readonly<Record<string, number>> | undefined,
 ): Map<string, number> {
   const out = new Map<string, number>();
-  if (raw === undefined) {
+  if (raw === undefined || raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     return out;
   }
   for (const key of Object.keys(raw)) {
@@ -1666,7 +1666,7 @@ function evaluateBondCondition(
     return true;
   }
   if (condition.kind === 'shield_broken') {
-    if (brokenEnemyUids !== undefined) {
+    if (Array.isArray(brokenEnemyUids)) {
       return targetEnemy !== null && brokenEnemyUids.includes(targetEnemy.uid);
     }
     return enemyShieldBroken;
@@ -1685,7 +1685,7 @@ function evaluateBondCondition(
       condition.value !== undefined && Number.isFinite(condition.value)
         ? Math.max(1, Math.floor(condition.value))
         : 1;
-    if (enemyAdvantageHitsByUid !== undefined) {
+    if (enemyAdvantageHitsByUid !== undefined && enemyAdvantageHitsByUid !== null && typeof enemyAdvantageHitsByUid === 'object' && !Array.isArray(enemyAdvantageHitsByUid)) {
       const rawPerEnemy = Object.prototype.hasOwnProperty.call(
         enemyAdvantageHitsByUid,
         targetEnemy.uid,
@@ -2011,7 +2011,7 @@ function resolveSpeedOrderedBattleTurn(
 
   const newlyAppliedCooldowns = new Map<string, number>();
   const onHitTriggeredUids = new Set<string>();
-  const triggeredOnceKeys = new Set<string>(battle.triggeredOnceKeys ?? []);
+  const triggeredOnceKeys = new Set<string>(Array.isArray(battle.triggeredOnceKeys) ? battle.triggeredOnceKeys.filter((k): k is string => typeof k === 'string') : []);
   const preserveLegacyShieldFallback = battle.enemyShieldBroken && battle.brokenEnemyUids === undefined;
   const preserveLegacyAdvantageFallback = battle.enemyAdvantageHits > 0 && battle.enemyAdvantageHitsByUid === undefined;
   const brokenEnemyUids = initBrokenEnemyUids(battle.brokenEnemyUids);
@@ -3852,7 +3852,7 @@ export function handleUseSkill(
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  if (state.phase !== 'battle' || state.battle === null) {
+  if (state.phase !== 'battle' || state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
@@ -3930,7 +3930,7 @@ export function handleUseSkill(
     actor,
     skillSpec.element,
     content,
-    new Set<string>(battle.triggeredOnceKeys ?? []), state.relicSynergyMode,
+    new Set<string>(Array.isArray(battle.triggeredOnceKeys) ? battle.triggeredOnceKeys.filter((k): k is string => typeof k === 'string') : []), state.relicSynergyMode,
   );
   const hpCost = computeSkillHpCost(actor, skillSpec.cost, useAttackerMod.selfHpCostDeltaBp);
   if (hpCost > 0 && actor.hp <= hpCost) {
@@ -3952,7 +3952,7 @@ export function handleAttemptPact(
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  if (state.phase !== 'battle' || state.battle === null) {
+  if (state.phase !== 'battle' || state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
     return ignoreAction(state, nextTick, input, 'not_in_battle_phase');
   }
 
@@ -4034,18 +4034,18 @@ export function handleBattleSwitch(
   nextTick: number,
   content?: ContentPack,
 ): RunState {
-  if (state.battle === null) {
-    const fromIndex = state.party.activeIndex;
-    const switchedParty: PartyState = {
-      ...state.party,
-      activeIndex: toIndex,
-      members: syncPartyRows(state.party.members, toIndex),
-    };
+  if (state.battle == null || typeof state.battle !== 'object' || Array.isArray(state.battle)) {
+    if (state.party == null || typeof state.party !== 'object' || !Array.isArray(state.party.members) || state.party.members.length === 0 || !Number.isInteger(toIndex) || toIndex < 0 || toIndex >= state.party.members.length || state.party.members[toIndex] == null) {
+      return ignoreAction(state, nextTick, { type: 'switch_active', memberIndex: toIndex }, 'no_active_creature');
+    }
+    const fromIndex = state.party.activeIndex; const switchedParty: PartyState = {
+      ...state.party, activeIndex: toIndex,
+      members: syncPartyRows(state.party.members, toIndex), };
     return {
       ...state,
       tick: nextTick,
       party: switchedParty,
-      lastEvents: Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length ? [{ type: 'active_switched', fromIndex, toIndex }] : [],
+      lastEvents: Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < state.party.members.length && fromIndex !== toIndex ? [{ type: 'active_switched', fromIndex, toIndex }] : [],
     };
   }
 
@@ -4064,8 +4064,8 @@ export function handleBattleSwitch(
     let partyMembers = syncPartyRows(compactedSwitch.members, compactedSwitch.activeIndex);
     let activeIndex = compactedSwitch.activeIndex;
     const fromIndex = Number.isInteger(compactedSwitch.targetIndex) && compactedSwitch.targetIndex >= 0 && compactedSwitch.targetIndex < partyMembers.length ? compactedSwitch.targetIndex : (Number.isInteger(rawFromIndex) && rawFromIndex >= 0 && rawFromIndex < state.party.members.length ? Math.min(rawFromIndex, Math.max(0, partyMembers.length - 1)) : -1);
-    const events: SimEvent[] = Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length && activeIndex >= 0 && activeIndex < partyMembers.length ? [{ type: 'active_switched', fromIndex, toIndex: activeIndex }] : [];
-    const switchTriggeredOnceKeys = new Set<string>(state.battle.triggeredOnceKeys ?? []);
+    const events: SimEvent[] = Number.isInteger(fromIndex) && fromIndex >= 0 && fromIndex < partyMembers.length && activeIndex >= 0 && activeIndex < partyMembers.length && fromIndex !== activeIndex ? [{ type: 'active_switched', fromIndex, toIndex: activeIndex }] : [];
+    const switchTriggeredOnceKeys = new Set<string>(Array.isArray(state.battle.triggeredOnceKeys) ? state.battle.triggeredOnceKeys.filter((k): k is string => typeof k === 'string') : []);
     const preserveLegacySwitchShieldFallback = state.battle.enemyShieldBroken && state.battle.brokenEnemyUids === undefined;
     const preserveLegacySwitchAdvantageFallback = state.battle.enemyAdvantageHits > 0 && state.battle.enemyAdvantageHitsByUid === undefined;
     const switchBrokenEnemyUids = initBrokenEnemyUids(state.battle.brokenEnemyUids);
@@ -5027,7 +5027,7 @@ function selectBossTrophyRelicCandidates(
   if (content === undefined || content.relics.length === 0) {
     return [];
   }
-  const heldIds = new Set(relics.filter((relic) => relic != null && typeof relic.id === 'string').map((relic) => relic.id));
+  const heldIds = new Set((Array.isArray(relics) ? relics : []).filter((relic) => relic != null && typeof relic.id === 'string').map((relic) => relic.id));
   const seen = new Set<string>();
   const unowned: RelicDef[] = [];
   for (const relic of content.relics) {
@@ -5082,7 +5082,7 @@ export function resolveBossVictoryRewards(
   params: ResolveBossVictoryRewardsParams,
 ): ResolveBossVictoryRewardsResult {
   let party = params.party;
-  let relics = params.relics;
+  let relics: readonly RelicInstance[] = Array.isArray(params.relics) ? params.relics.filter((r): r is RelicInstance => r != null) : [];
   let rngState = params.rngState;
   let floorHostility = params.floorHostility;
   let dungeon = params.dungeon;
@@ -5104,7 +5104,7 @@ export function resolveBossVictoryRewards(
         const chosenId = candidates[draw.value % candidates.length];
         if (chosenId !== undefined) {
           relics = [
-            ...(relics.some((r) => r == null) ? relics.filter((r) => r != null) : relics),
+            ...(Array.isArray(relics) ? relics.filter((r): r is RelicInstance => r != null) : []),
             {
               id: chosenId,
               active: true,
@@ -5345,7 +5345,7 @@ function selectEliteTrialRareRelicId(
   if (content === undefined || content.relics.length === 0) {
     return undefined;
   }
-  const heldIds = new Set(relics.filter((relic) => relic != null && typeof relic.id === 'string').map((relic) => relic.id.trim()));
+  const heldIds = new Set((Array.isArray(relics) ? relics : []).filter((relic) => relic != null && typeof relic.id === 'string').map((relic) => relic.id.trim()));
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of content.relics) {
     if (typeof relic.id !== 'string') {
@@ -5424,18 +5424,18 @@ export function resolveEliteTrialVictoryRewards(
     return {
       dungeon: params.dungeon,
       party: params.party,
-      relics: params.relics,
+      relics: Array.isArray(params.relics) ? params.relics.filter((r): r is RelicInstance => r != null) : [],
       floorHostility: params.floorHostility,
     };
   }
-  const matchedNode = params.dungeon.eliteTrials?.find((t) => t != null && t.id === trialId);
+  const matchedNode = (Array.isArray(params.dungeon?.eliteTrials) ? params.dungeon.eliteTrials : []).find((t) => t != null && t.id === trialId);
   const kind: EliteTrialKind | undefined = params.battle.eliteTrialKind ?? matchedNode?.kind;
   const rewardKind: EliteTrialRewardKind | undefined =
     params.battle.eliteTrialRewardKind ?? matchedNode?.rewardKind;
 
   let dungeon = markEliteTrialResolved(params.dungeon, trialId);
   let party = params.party;
-  let relics = params.relics;
+  let relics: readonly RelicInstance[] = Array.isArray(params.relics) ? params.relics.filter((r): r is RelicInstance => r != null) : [];
   let floorHostility = params.floorHostility;
 
   if (kind === undefined || rewardKind === undefined) {
@@ -5477,7 +5477,7 @@ export function resolveEliteTrialVictoryRewards(
     if (chosenId !== undefined) {
       awardedRelicId = chosenId;
       relics = [
-        ...(relics.some((r) => r == null) ? relics.filter((r) => r != null) : relics),
+        ...(Array.isArray(relics) ? relics.filter((r): r is RelicInstance => r != null) : []),
         {
           id: chosenId,
           active: true,

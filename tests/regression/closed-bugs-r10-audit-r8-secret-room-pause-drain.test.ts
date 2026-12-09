@@ -4214,9 +4214,24 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       chipEl!.scrollWidth = 54;
       expect(mountedEnv.readUiLayoutOverflows()).toEqual([]);
 
-      // (5) Audit R12 Finding #3: real mountHud + PASSIVE_PROBE_SCRIPT.readDom() + verifyDomMatchesShadow
-      //     on 5th final boss `f5_abyss_fume` with R64 dual-hostility (floorHostility=18) across P1 lock vs P3 unlock!
+      // (5) Audit R12 Finding #3 + Audit R13 Finding #3 [P1]: real mountHud + PASSIVE_PROBE_SCRIPT.readDom()
+      //     + verifyDomMatchesShadow on 5th final boss `f5_abyss_fume` across P1 lock vs P3 unlock,
+      //     AND a 2-enemy `[f5FumeBoss, add]` sub-case targeting `selectedTargetIndex: 1` (so
+      //     `enemy.uid !== battle.pactTargetUid`, forcing REAL recomputation of R64 dual-hostility
+      //     `max(0, floorHostility + enemy.hostility)` in BOTH `liveAdapter.ts` and `strategy.ts`!).
       const fumeSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_fume')!;
+      const abyssSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_abyss')!;
+      const cleanMembers = baseRaw.party.members.map((m) => ({ ...m, affixes: [] }));
+      const fumeSameClan = cleanMembers.filter((m) => m.hp > 0 && m.clan === fumeSpecies.clan).length;
+      const fumeBaseBp = fumeSpecies.basePactBp ?? 2500;
+      const fumeWeaknessBp = 4 * 800;
+      const fumeSameClanBp = fumeSameClan * 800;
+      const fumeHostility = 18 + 10;
+      const fumeHostilityPenaltyBp = fumeHostility * 50;
+      const fumeChanceBp = Math.max(
+        500,
+        Math.min(9500, fumeBaseBp + fumeWeaknessBp + fumeSameClanBp - fumeHostilityPenaltyBp),
+      );
       const f5FumeBoss: CreatureInstance = {
         ...mkUnit('f5_fume_0', 'corrode_fume', 'front', {
           level: 5,
@@ -4227,6 +4242,16 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
         }),
         skillIds: [...fumeSpecies.skillIds],
       };
+      const f5Add: CreatureInstance = {
+        ...mkUnit('f5_abyss_1', 'corrode_abyss', 'back', {
+          level: 5,
+          maxHp: 140,
+          hp: 110,
+          weakness: 2,
+          hostility: 10,
+        }),
+        skillIds: [...abyssSpecies.skillIds],
+      };
       const f5FumeBase: RunState = {
         ...baseRaw,
         floor: 5,
@@ -4235,21 +4260,26 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
         party: {
           activeIndex: 0,
           maxSize: 3,
-          members: baseRaw.party.members.map((m) => ({ ...m, affixes: [] })),
+          members: cleanMembers,
         },
         battle: {
           encounterId: 'enc_f5_elite_abyss_fume',
           isBoss: true,
           turn: 3,
-          enemies: [f5FumeBoss],
+          enemies: [f5FumeBoss, f5Add],
           enemyIntents: [],
           pactTargetUid: f5FumeBoss.uid,
           pactFactors: {
             weakness: 4,
-            sameClanCount: 1,
-            hostility: 28,
-            chanceBp: 5200,
-            breakdown: { baseBp: 3000, weaknessBp: 2500, sameClanBp: 800, hostilityPenaltyBp: -1100 },
+            sameClanCount: fumeSameClan,
+            hostility: fumeHostility,
+            chanceBp: fumeChanceBp,
+            breakdown: {
+              baseBp: fumeBaseBp,
+              weaknessBp: fumeWeaknessBp,
+              sameClanBp: fumeSameClanBp,
+              hostilityPenaltyBp: fumeHostilityPenaltyBp,
+            },
             bondCondition: fumeSpecies.bondCondition ?? null,
             conditionMet: true,
           },
@@ -4297,6 +4327,46 @@ describe('Round 10 + Audit R9 Regression Guards (11-Mode Default, Probe Integrit
       expect(
         verifyDomMatchesShadow(domF5P3, f5FumeP3, {
           selectedTargetIndex: 0,
+          checkBindingChance: true,
+        }),
+      ).toEqual([]);
+
+      // Non-default target (selectedTargetIndex=1, uid='f5_abyss_1' !== pactTargetUid='f5_fume_0'):
+      // forces live recomputation with positive dual-hostility (floorHostility=18 + enemy.hostility=10 = 28 -> -1400bp)
+      const addSameClan = cleanMembers.filter((m) => m.hp > 0 && m.clan === abyssSpecies.clan).length;
+      const addBaseBp = abyssSpecies.basePactBp ?? 2500;
+      const expectedAddPosPct = Math.round(
+        Math.max(500, Math.min(9500, addBaseBp + 2 * 800 + addSameClan * 800 - (18 + 10) * 50)) / 100,
+      );
+      hud.update(projectRunStateToViewModel(f5FumeP3, { content: CONTENT_PACK, selectedTargetIndex: 1 }));
+      const domAddPos = mountedEnv.readDom();
+      expect(domAddPos.bindingChancePct).toBe(expectedAddPosPct);
+      expect(
+        verifyDomMatchesShadow(domAddPos, f5FumeP3, {
+          selectedTargetIndex: 1,
+          checkBindingChance: true,
+        }),
+      ).toEqual([]);
+      // Negative control: corrupting floorHostility in shadow MUST be caught by verifyDomMatchesShadow!
+      expect(
+        verifyDomMatchesShadow(domAddPos, { ...f5FumeP3, floorHostility: 0 }, {
+          selectedTargetIndex: 1,
+          checkBindingChance: true,
+        }).length,
+      ).toBeGreaterThan(0);
+
+      // Negative floorHostility clamp parity (floorHostility=-15 + enemy.hostility=10 -> max(0, -5) = 0bp penalty)
+      const f5NegHostility: RunState = { ...f5FumeP3, floorHostility: -15 };
+      const expectedAddNegPct = Math.round(
+        Math.max(500, Math.min(9500, addBaseBp + 2 * 800 + addSameClan * 800)) / 100,
+      );
+      expect(expectedAddNegPct).toBeGreaterThan(expectedAddPosPct);
+      hud.update(projectRunStateToViewModel(f5NegHostility, { content: CONTENT_PACK, selectedTargetIndex: 1 }));
+      const domAddNeg = mountedEnv.readDom();
+      expect(domAddNeg.bindingChancePct).toBe(expectedAddNegPct);
+      expect(
+        verifyDomMatchesShadow(domAddNeg, f5NegHostility, {
+          selectedTargetIndex: 1,
           checkBindingChance: true,
         }),
       ).toEqual([]);

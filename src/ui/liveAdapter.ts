@@ -63,6 +63,7 @@ import type {
   AltarKindView,
   AltarOfferMemberCostPreview,
   AltarOfferView,
+  AudioMixerView,
   BattleEventView,
   BattleView,
   BindingTelemetryView,
@@ -112,6 +113,7 @@ import {
 export interface LiveAdapterOptions {
   readonly content?: ContentPack;
   readonly getAudioMuted?: () => boolean;
+  readonly getAudioMixer?: () => AudioMixerView | undefined;
   readonly getSelectedTargetIndex?: () => number | undefined;
   readonly getMetaProgress?: () => SettlementUnlockGoalMeta | null;
 }
@@ -3126,7 +3128,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
   },
   f5_abyss_fume: {
     2: {
-      shieldGain: 28,
+      shieldGain: 40,
       spdDelta: 2,
       defDelta: 10,
       shiftElementTo: 'water',
@@ -3137,7 +3139,7 @@ const BOSS_PHASE_TRANSITION_PREVIEWS: Readonly<
     3: {
       shieldGain: 24,
       spdDelta: 2,
-      defDelta: 6,
+      defDelta: 18,
       shiftElementTo: 'wood',
       phaseSkillIds: ['corrode_briar', 'corrode_gall', 'corrode_bloom'],
     },
@@ -3227,19 +3229,19 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
       interruptKinds: ['counter_element', 'shield_break'],
       backlashDamageBp: 1400,
       backlashWeakness: 2,
-      backlashVulnerable: 2,
+      backlashVulnerable: 0,
       applyCorrode: 2,
       applyWeakness: 1,
     },
     3: {
       element: 'wood',
       targetRow: 'all',
-      basePower: 440,
+      basePower: 500,
       pierceShield: true,
       interruptKinds: ['counter_element', 'shield_break'],
-      backlashDamageBp: 600,
+      backlashDamageBp: 750,
       backlashWeakness: 2,
-      backlashVulnerable: 2,
+      backlashVulnerable: 0,
       applyCorrode: 3,
       applyVulnerable: 2,
     },
@@ -6786,6 +6788,9 @@ function simulateUnitSwitchIncoming(
             }
             simEnemy.hp = Math.max(getSimBossHpFloor(simEnemy), simEnemy.hp - (enemyDot - enemyBlocked));
             simEnemy.statuses.set('corrode', Math.max(0, enemyCorrode - 1));
+            if (isRecord(battle.bossState) && simEnemy.unit.uid === battle.bossState.bossUid) {
+              resolveSimBossPostAction();
+            }
             if (simEnemy.hp <= 0) {
               continue;
             }
@@ -9743,16 +9748,40 @@ function formatWhisperForEvent(
         : `${prefix}迎面遭遇 ${name}`;
     }
     case 'encounter_moved': {
-      if (!isFinitePoint(ev.to)) return null;
+      if (
+        !isFinitePoint(ev.to) ||
+        !isRecord(dungeon) ||
+        typeof dungeon.width !== 'number' ||
+        !Number.isInteger(dungeon.width) ||
+        dungeon.width <= 0 ||
+        !Number.isInteger(ev.to.x) ||
+        !Number.isInteger(ev.to.y) ||
+        ev.to.x < 0 ||
+        ev.to.x >= dungeon.width ||
+        ev.to.y < 0 ||
+        !Array.isArray(dungeon.visible)
+      ) {
+        return null;
+      }
       const toIdx = ev.to.y * dungeon.width + ev.to.x;
-      if (dungeon.visible[toIdx] !== true) return null;
-      const enc = dungeon.encounters.find((e) => e.id === ev.encounterId);
-      const name = resolveNameWithIndex(enc?.speciesId ?? ev.encounterId, index);
-      const dist =
-        Math.abs(ev.to.x - dungeon.playerPos.x) + Math.abs(ev.to.y - dungeon.playerPos.y);
-      return ev.aiState === 'chasing'
-        ? `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y}) · 距 ${dist} 格`
-        : `${prefix}${name} 游荡至 (${ev.to.x}, ${ev.to.y})`;
+      if (toIdx < 0 || toIdx >= dungeon.visible.length || dungeon.visible[toIdx] !== true) {
+        return null;
+      }
+      const encounters = Array.isArray(dungeon.encounters) ? dungeon.encounters : [];
+      const enc = encounters.find((e) => isRecord(e) && e.id === ev.encounterId);
+      const fallbackId = typeof ev.encounterId === 'string' ? ev.encounterId : '';
+      const speciesKey =
+        isRecord(enc) && typeof enc.speciesId === 'string' ? enc.speciesId : fallbackId;
+      const name = resolveNameWithIndex(speciesKey, index);
+      if (ev.aiState === 'chasing') {
+        if (!isFinitePoint(dungeon.playerPos)) {
+          return `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y})`;
+        }
+        const dist =
+          Math.abs(ev.to.x - dungeon.playerPos.x) + Math.abs(ev.to.y - dungeon.playerPos.y);
+        return `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y}) · 距 ${dist} 格`;
+      }
+      return `${prefix}${name} 游荡至 (${ev.to.x}, ${ev.to.y})`;
     }
     case 'pact_resolved': {
       const name = resolveNameWithIndex(ev.speciesId, index);
@@ -12754,6 +12783,270 @@ function resolveDeathCauseLabel(
   return resolveNameWithIndex(rawDeathCause, index);
 }
 
+export interface DefeatPostmortemInput {
+  readonly outcome?: 'victory' | 'defeat';
+  readonly floorReached: number;
+  readonly battlesWon: number;
+  readonly pactsAttempted: number;
+  readonly pactsSucceeded: number;
+  readonly relicsCollected: number;
+  readonly deathCauseName: string | null;
+  readonly wasBossDefeat: boolean;
+  readonly codexBoundCount: number;
+  readonly partySpeciesIds?: readonly string[];
+}
+
+const UNSAFE_POSTMORTEM_CAUSE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+]);
+
+const PURE_STATUS_CAUSE_LABELS: ReadonlySet<string> = new Set(
+  Object.values(STATUS_DEATH_CAUSE_LABELS),
+);
+
+const BOSS_DEFEAT_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'boss_appeared',
+  'boss_phase_changed',
+  'boss_charge_started',
+  'boss_charge_interrupted',
+  'boss_ultimate_unleashed',
+  'boss_summoned',
+  'boss_element_shifted',
+]);
+
+function sanitizePostmortemCauseName(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') {
+    return '';
+  }
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (
+    cleaned.length === 0 ||
+    cleaned === '全队力竭' ||
+    UNSAFE_POSTMORTEM_CAUSE_KEYS.has(cleaned)
+  ) {
+    return '';
+  }
+  return cleaned.slice(0, 64).trim();
+}
+
+function extractPostmortemEnemyName(cleanCause: string, maxLen = 16): string | null {
+  if (cleanCause.length === 0 || PURE_STATUS_CAUSE_LABELS.has(cleanCause)) {
+    return null;
+  }
+  const dotIdx = cleanCause.lastIndexOf('·');
+  if (dotIdx >= 0) {
+    const enemyPart = cleanCause.slice(dotIdx + 1).trim();
+    if (
+      enemyPart.length === 0 ||
+      enemyPart === '全队力竭' ||
+      UNSAFE_POSTMORTEM_CAUSE_KEYS.has(enemyPart) ||
+      PURE_STATUS_CAUSE_LABELS.has(enemyPart)
+    ) {
+      return null;
+    }
+    const bounded = enemyPart.slice(0, maxLen).trim();
+    return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
+  }
+  const bounded = cleanCause.slice(0, maxLen).trim();
+  return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
+}
+
+export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string | null {
+  if (!isRecord(input) || input.outcome === 'victory') {
+    return null;
+  }
+  const floorReached = safeNonNegInt(input.floorReached, 1);
+  const pactsAttempted = safeNonNegInt(input.pactsAttempted, 0);
+  const pactsSucceeded = safeNonNegInt(input.pactsSucceeded, 0);
+  const relicsCollected = safeNonNegInt(input.relicsCollected, 0);
+  const wasBossDefeat = input.wasBossDefeat === true;
+  const cleanCause = sanitizePostmortemCauseName(input.deathCauseName);
+  const enemyName = extractPostmortemEnemyName(cleanCause, 16);
+  void safeNonNegInt(input.battlesWon, 0);
+  void safeNonNegInt(input.codexBoundCount, 0);
+
+  // Case 1: Defeated by a floor Boss
+  if (wasBossDefeat) {
+    const causeTag = enemyName !== null ? `「${enemyName}」时，` : '强敌时，';
+    return `复盘：遇镇守${causeTag}优先用破盾技或五行克制击碎护盾，身中多层侵蚀时按 [1/2/3] 换阵止损。`;
+  }
+
+  // Case 2: Never attempted a pact during the run
+  if (pactsAttempted === 0) {
+    if (Array.isArray(input.partySpeciesIds)) {
+      const cleanParty: string[] = [];
+      for (let i = 0; i < input.partySpeciesIds.length; i += 1) {
+        const rawId = input.partySpeciesIds[i];
+        if (typeof rawId === 'string') {
+          const trimmed = rawId.trim();
+          if (trimmed.length > 0) {
+            cleanParty.push(trimmed);
+          }
+        }
+      }
+      if (cleanParty.length > 0) {
+        const mossIdx = cleanParty.indexOf('corrode_moss');
+        if (mossIdx === 0) {
+          return '复盘：本局尚未尝试结契。下局可由 [1]「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
+        }
+        if (mossIdx > 0 && mossIdx < 3) {
+          return `复盘：本局尚未尝试结契。下局遇敌可先按 [${mossIdx + 1}] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。`;
+        }
+        return '复盘：本局尚未尝试结契。下局可先用挂弱技叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
+      }
+    }
+    return '复盘：本局尚未尝试结契。下局遇敌可先按 [2] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
+  }
+
+  // Case 3: Attempted pact(s) but none succeeded
+  if (pactsAttempted > 0 && pactsSucceeded === 0) {
+    return '复盘：结契暂未成功。直接强契易激怒敌兽，建议先叠 2 层以上「虚弱」把成功率抬高后再按 [P]。';
+  }
+
+  // Case 4: Claimed 0 relics
+  if (relicsCollected === 0) {
+    return '复盘：本局未拾取遗物。下探石阶前可先探索发光祭坛与神龛拿遗物，并借石阶下层自动回血与升级续航。';
+  }
+
+  // Case 5: Defeated on Floor 2 escalation
+  if (floorReached === 2) {
+    return '复盘：第 2 层敌兽攻势陡增。建议第 1 层拿齐遗物再踩石阶升级回血，战中留意五行克制并用 [1/2/3] 换阵避开重击。';
+  }
+
+  // Case 6: Fallback defeat on Floor 1 or Floor 3+
+  if (enemyName !== null) {
+    return `复盘：面对「${enemyName}」可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换人并借神龛整备续航。`;
+  }
+  return '复盘：遇强敌可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换阵并借神龛整备续航。';
+}
+
+function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: string): boolean {
+  const dungeon = state.dungeon;
+  if (!isRecord(dungeon) || !Array.isArray(dungeon.encounters) || dungeon.encounters.length === 0) {
+    return false;
+  }
+  const px = dungeon.playerPos?.x;
+  const py = dungeon.playerPos?.y;
+  if (typeof px !== 'number' || !Number.isFinite(px) || typeof py !== 'number' || !Number.isFinite(py)) {
+    return false;
+  }
+  const battleGameover = hadBattleGameoverEvent(state.lastEvents);
+  const isStatusCause = Object.prototype.hasOwnProperty.call(STATUS_DEATH_CAUSE_LABELS, rawDeathCause);
+  const isUnattributedCause = rawDeathCause.length === 0 || rawDeathCause === 'party_defeated';
+  for (const enc of dungeon.encounters) {
+    if (!isRecord(enc) || enc.resolved || enc.tier !== 'boss') {
+      continue;
+    }
+    const ex = enc.pos?.x;
+    const ey = enc.pos?.y;
+    if (typeof ex !== 'number' || !Number.isFinite(ex) || typeof ey !== 'number' || !Number.isFinite(ey)) {
+      continue;
+    }
+    if (Math.abs(ex - px) + Math.abs(ey - py) > 1) {
+      continue;
+    }
+    const causeMatchesBoss = rawDeathCause.length > 0 && enc.speciesId === rawDeathCause;
+    if (causeMatchesBoss || isStatusCause || (battleGameover && isUnattributedCause)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function detectWasBossDefeat(
+  state: RunState,
+  index: ContentIndex,
+  lastBattleWasBoss?: boolean,
+): boolean {
+  if (state.phase === 'victory') {
+    return false;
+  }
+  if (isRecord(state.battle)) {
+    return state.battle.isBoss === true || isRecord(state.battle.bossState);
+  }
+  if (lastBattleWasBoss === true) {
+    return true;
+  }
+  if (Array.isArray(state.lastEvents)) {
+    for (const ev of state.lastEvents) {
+      if (isRecord(ev) && typeof ev.type === 'string' && BOSS_DEFEAT_EVENT_TYPES.has(ev.type)) {
+        return true;
+      }
+    }
+  }
+  const rawStats = isRecord(state.stats) ? state.stats : null;
+  const rawDeathCause =
+    rawStats !== null && typeof rawStats.deathCause === 'string' ? rawStats.deathCause.trim() : '';
+  if (rawDeathCause === 'boss_ultimate') {
+    return true;
+  }
+  if (lastBattleWasBoss === false) {
+    return false;
+  }
+  if (rawDeathCause.length > 0 && index.speciesById.get(rawDeathCause)?.rarity === 'boss') {
+    return true;
+  }
+  if (hasAdjacentUnresolvedBossEncounter(state, rawDeathCause)) {
+    return true;
+  }
+  if (isRecord(state.dungeon) && Array.isArray(state.dungeon.encounters)) {
+    if (rawDeathCause.length === 0) {
+      return false;
+    }
+    const px = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.x : null;
+    const py = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.y : null;
+    let hasMatchingUnresolvedBoss = false;
+    for (let i = 0; i < state.dungeon.encounters.length; i += 1) {
+      const enc = state.dungeon.encounters[i];
+      if (!isRecord(enc) || enc.resolved) {
+        continue;
+      }
+      if (enc.tier === 'boss') {
+        if (enc.speciesId === rawDeathCause) {
+          if (px === null || py === null) {
+            hasMatchingUnresolvedBoss = true;
+          } else if (
+            isFinitePoint(enc.pos) &&
+            Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) <= 1
+          ) {
+            hasMatchingUnresolvedBoss = true;
+          }
+        }
+        continue;
+      }
+      if (
+        px !== null &&
+        py !== null &&
+        isFinitePoint(enc.pos) &&
+        Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) <= 1
+      ) {
+        return false;
+      }
+    }
+    return hasMatchingUnresolvedBoss;
+  }
+  const deathFloor = safeNonNegInt(
+    rawStats !== null && typeof rawStats.deathFloor === 'number' ? rawStats.deathFloor : state.floor,
+    1,
+  );
+  const isBossFloor =
+    (isRecord(state.dungeon) && state.dungeon.isBossFloor === true) ||
+    deathFloor === 3 ||
+    deathFloor === 5;
+  if (
+    isBossFloor &&
+    rawDeathCause.length > 0 &&
+    index.habitatBySpecies.get(rawDeathCause)?.hasBossEncounter === true
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function resolveSettledSummaryPrevCodexBound(
   meta: SettlementUnlockGoalMeta | null | undefined,
   state: RunState,
@@ -12857,6 +13150,7 @@ function projectSettlement(
   index: ContentIndex,
   meta?: SettlementUnlockGoalMeta | null,
   lastBattleEnemies?: readonly CreatureInstance[],
+  lastBattleWasBoss?: boolean,
 ): SettlementView | null {
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
@@ -13024,17 +13318,56 @@ function projectSettlement(
       : `已解锁全谱目录（已结契 ${boundCount}/${totalSpecies} · 已目击 ${discoveredCount}/${totalSpecies}），下局随时按 [C] 查弱点与出没层`,
   ];
 
+  const floorReached = safeNonNegInt(rawStats !== null ? rawStats.maxFloorReached : 1, 1);
+  let relicsCollected = 0;
+  if (Array.isArray(state.relics)) {
+    for (let i = 0; i < state.relics.length; i += 1) {
+      if (isRecord(state.relics[i])) {
+        relicsCollected += 1;
+      }
+    }
+  }
+  const rawPartyMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const partySpeciesIds: string[] = [];
+  for (let i = 0; i < rawPartyMembers.length; i += 1) {
+    const member = rawPartyMembers[i];
+    if (isRecord(member) && typeof member.speciesId === 'string') {
+      const sid = member.speciesId.trim();
+      if (sid.length > 0) {
+        partySpeciesIds.push(sid);
+      }
+    }
+  }
+  const battlesWon = safeNonNegInt(rawStats !== null ? rawStats.battlesWon : 0, 0);
+  const pactsSucceeded = safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0);
+  const pactsAttempted = safeNonNegInt(rawStats !== null ? rawStats.pactsAttempted : 0, 0);
+  const defeatPostmortem = isVictoryOutcome
+    ? null
+    : buildDefeatPostmortemTip({
+        outcome: 'defeat',
+        floorReached,
+        battlesWon,
+        pactsAttempted,
+        pactsSucceeded,
+        relicsCollected,
+        deathCauseName,
+        wasBossDefeat: detectWasBossDefeat(state, index, lastBattleWasBoss),
+        codexBoundCount: boundCount,
+        partySpeciesIds,
+      });
+
   return {
-    outcome: state.phase === 'victory' ? 'victory' : 'defeat',
-    floorReached: safeNonNegInt(rawStats !== null ? rawStats.maxFloorReached : 1, 1),
+    outcome: isVictoryOutcome ? 'victory' : 'defeat',
+    floorReached,
     maxFloor: safeNonNegInt(state.maxFloors, 1),
     turnsElapsed: safeNonNegInt(rawStats !== null ? rawStats.stepsTaken : 0, 0),
     newlyBoundSpecies: newlyBoundBeasts.map((b) => b.name),
     newlyBoundBeasts,
-    relicsCollected: Array.isArray(state.relics) ? state.relics.length : 0,
-    battlesWon: safeNonNegInt(rawStats !== null ? rawStats.battlesWon : 0, 0),
-    pactsSucceeded: safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0),
-    pactsAttempted: safeNonNegInt(rawStats !== null ? rawStats.pactsAttempted : 0, 0),
+    relicsCollected,
+    battlesWon,
+    pactsSucceeded,
+    pactsAttempted,
     deathCauseName,
     codexBoundCount: boundCount,
     previousCodexBoundCount: prevBoundCount,
@@ -13046,6 +13379,7 @@ function projectSettlement(
     nextMilestoneLabel,
     carryoverBullets,
     nextTargetHint: codexView.nextTarget?.summary ?? null,
+    defeatPostmortem,
   };
 }
 
@@ -13130,6 +13464,43 @@ function computePartyUnchangedOnPact(prevState: RunState | null, nextState: RunS
   return true;
 }
 
+const DEFAULT_AUDIO_MIXER_MASTER = 0.55;
+const DEFAULT_AUDIO_MIXER_SFX = 1;
+const DEFAULT_AUDIO_MIXER_AMBIENCE = 1;
+
+function clampAudioMixerUnit(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return fallback;
+  }
+  const clamped = Math.max(0, Math.min(1, raw));
+  return clamped === 0 ? 0 : clamped;
+}
+
+function readOwnAudioMixerField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function normalizeAudioMixer(mixer: AudioMixerView | undefined): AudioMixerView | undefined {
+  if (!isRecord(mixer)) {
+    return undefined;
+  }
+  const rec = mixer as unknown as Record<string, unknown>;
+  return {
+    masterVolume: clampAudioMixerUnit(
+      readOwnAudioMixerField(rec, 'masterVolume'),
+      DEFAULT_AUDIO_MIXER_MASTER,
+    ),
+    sfxVolume: clampAudioMixerUnit(
+      readOwnAudioMixerField(rec, 'sfxVolume'),
+      DEFAULT_AUDIO_MIXER_SFX,
+    ),
+    ambienceVolume: clampAudioMixerUnit(
+      readOwnAudioMixerField(rec, 'ambienceVolume'),
+      DEFAULT_AUDIO_MIXER_AMBIENCE,
+    ),
+  };
+}
+
 function projectWithIndex(
   state: RunState,
   index: ContentIndex,
@@ -13141,6 +13512,8 @@ function projectWithIndex(
   meta?: SettlementUnlockGoalMeta | null,
   lastBattleEnemies?: readonly CreatureInstance[],
   partyUnchangedOnPact = false,
+  audioMixer?: AudioMixerView,
+  lastBattleWasBoss?: boolean,
 ): UiViewModel {
   const rawBattleEnemies =
     state.phase === 'battle' && isRecord(state.battle) ? state.battle.enemies : undefined;
@@ -13216,8 +13589,16 @@ function projectWithIndex(
     ...(relicSynergies !== undefined ? { relicSynergies } : {}),
     codex,
     battle: projectBattle(state, party, index, selectedTargetIndex),
-    settlement: projectSettlement(state, codex, index, meta, lastBattleEnemies),
+    settlement: projectSettlement(
+      state,
+      codex,
+      index,
+      meta,
+      lastBattleEnemies,
+      lastBattleWasBoss,
+    ),
     audioMuted,
+    ...(audioMixer !== undefined ? { audioMixer } : {}),
     latestEventLine: formatLatestWhisper(state, index, partyUnchangedOnPact),
     ...(shrineOffer !== null ? { shrineOffer } : {}),
     ...(sanctuaryPrompt !== null ? { sanctuaryPrompt } : {}),
@@ -13232,9 +13613,11 @@ export function projectRunStateToViewModel(
   options?: {
     readonly content?: ContentPack;
     readonly audioMuted?: boolean;
+    readonly audioMixer?: AudioMixerView;
     readonly selectedTargetIndex?: number;
     readonly meta?: SettlementUnlockGoalMeta | null;
     readonly lastBattleEnemies?: readonly CreatureInstance[];
+    readonly lastBattleWasBoss?: boolean;
   },
 ): UiViewModel {
   return projectWithIndex(
@@ -13247,6 +13630,9 @@ export function projectRunStateToViewModel(
     undefined,
     options?.meta,
     options?.lastBattleEnemies,
+    false,
+    normalizeAudioMixer(options?.audioMixer),
+    options?.lastBattleWasBoss,
   );
 }
 
@@ -13284,14 +13670,17 @@ export function createLiveViewModelSource(
   let lastVmContentRef: ContentPack | undefined = undefined;
   let lastVmTargetIndex: number | undefined = undefined;
   let lastVmAudioMuted = false;
+  let lastVmAudioMixer: AudioMixerView | undefined = undefined;
   let lastVmMetaRef: SettlementUnlockGoalMeta | null = null;
   let lastVmBattleEnemiesRef: readonly CreatureInstance[] | undefined = undefined;
+  let lastVmBattleWasBoss: boolean | undefined = undefined;
   let lastPactPartyUnchanged = false;
   let cachedViewModel: UiViewModel | null = null;
 
   let lastBattleRunSeed: number | null = null;
   let lastBattleFloor = -1;
   let lastBattleEnemies: readonly CreatureInstance[] | undefined = undefined;
+  let lastBattleWasBoss: boolean | undefined = undefined;
 
   let lastSwitchSimBattleRef: BattleState | null = null;
   let lastSwitchSimPartyRef: RunState['party'] | null = null;
@@ -13308,23 +13697,58 @@ export function createLiveViewModelSource(
       const state = getState();
       const currentContent = options?.content;
       const audioMuted = Boolean(options?.getAudioMuted?.());
+      const rawAudioMixer = options?.getAudioMixer?.();
+      const hasAudioMixer = isRecord(rawAudioMixer);
+      const rawAudioMixerRec = hasAudioMixer
+        ? (rawAudioMixer as unknown as Record<string, unknown>)
+        : null;
+      const nextMasterVolume =
+        rawAudioMixerRec !== null
+          ? clampAudioMixerUnit(
+              readOwnAudioMixerField(rawAudioMixerRec, 'masterVolume'),
+              DEFAULT_AUDIO_MIXER_MASTER,
+            )
+          : 0;
+      const nextSfxVolume =
+        rawAudioMixerRec !== null
+          ? clampAudioMixerUnit(
+              readOwnAudioMixerField(rawAudioMixerRec, 'sfxVolume'),
+              DEFAULT_AUDIO_MIXER_SFX,
+            )
+          : 0;
+      const nextAmbienceVolume =
+        rawAudioMixerRec !== null
+          ? clampAudioMixerUnit(
+              readOwnAudioMixerField(rawAudioMixerRec, 'ambienceVolume'),
+              DEFAULT_AUDIO_MIXER_AMBIENCE,
+            )
+          : 0;
+      const sameAudioMixer = hasAudioMixer
+        ? lastVmAudioMixer !== undefined &&
+          Object.is(nextMasterVolume, lastVmAudioMixer.masterVolume) &&
+          Object.is(nextSfxVolume, lastVmAudioMixer.sfxVolume) &&
+          Object.is(nextAmbienceVolume, lastVmAudioMixer.ambienceVolume)
+        : lastVmAudioMixer === undefined;
       const rawSelectedTargetIndex = options?.getSelectedTargetIndex?.();
       const isTerminalPhase = state.phase === 'gameover' || state.phase === 'victory';
       const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
-      if (state.phase === 'battle' && state.battle !== null) {
+      if (state.phase === 'battle' && isRecord(state.battle)) {
         lastBattleRunSeed = state.seed;
         lastBattleFloor = state.floor;
-        lastBattleEnemies = state.battle.enemies;
+        lastBattleEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : undefined;
+        lastBattleWasBoss = Boolean(state.battle.isBoss || isRecord(state.battle.bossState));
       } else if (
         state.phase === 'explore' ||
         state.seed !== lastBattleRunSeed ||
         state.floor !== lastBattleFloor
       ) {
         lastBattleEnemies = undefined;
+        lastBattleWasBoss = undefined;
       }
       const terminalBattleEnemies = isTerminalPhase ? lastBattleEnemies : undefined;
+      const terminalBattleWasBoss = isTerminalPhase ? lastBattleWasBoss : undefined;
       const effectiveTargetIndex =
-        state.phase === 'battle' && state.battle !== null
+        state.phase === 'battle' && isRecord(state.battle)
           ? rawSelectedTargetIndex === 0
             ? 0
             : rawSelectedTargetIndex
@@ -13336,17 +13760,44 @@ export function createLiveViewModelSource(
         currentContent === lastVmContentRef &&
         Object.is(effectiveTargetIndex, lastVmTargetIndex) &&
         (!isTerminalPhase ||
-          (currentMeta === lastVmMetaRef && terminalBattleEnemies === lastVmBattleEnemiesRef))
+          (currentMeta === lastVmMetaRef &&
+            terminalBattleEnemies === lastVmBattleEnemiesRef &&
+            terminalBattleWasBoss === lastVmBattleWasBoss))
       ) {
-        if (audioMuted === lastVmAudioMuted) {
+        if (audioMuted === lastVmAudioMuted && sameAudioMixer) {
           return cachedViewModel;
         }
-        const nextVm: UiViewModel = {
-          ...cachedViewModel,
-          audioMuted,
-        };
+        const resolvedAudioMixer: AudioMixerView | undefined = sameAudioMixer
+          ? lastVmAudioMixer
+          : hasAudioMixer
+            ? {
+                masterVolume: nextMasterVolume,
+                sfxVolume: nextSfxVolume,
+                ambienceVolume: nextAmbienceVolume,
+              }
+            : undefined;
+        let nextVm: UiViewModel;
+        if (resolvedAudioMixer !== undefined) {
+          nextVm = {
+            ...cachedViewModel,
+            audioMuted,
+            audioMixer: resolvedAudioMixer,
+          };
+        } else if (cachedViewModel.audioMixer !== undefined) {
+          const { audioMixer: _omitted, ...rest } = cachedViewModel;
+          nextVm = {
+            ...rest,
+            audioMuted,
+          };
+        } else {
+          nextVm = {
+            ...cachedViewModel,
+            audioMuted,
+          };
+        }
         cachedViewModel = nextVm;
         lastVmAudioMuted = audioMuted;
+        lastVmAudioMixer = resolvedAudioMixer;
         return nextVm;
       }
 
@@ -13461,6 +13912,17 @@ export function createLiveViewModelSource(
         lastPactPartyUnchanged = computePartyUnchangedOnPact(lastVmStateRef, state);
       }
 
+      const audioMixer: AudioMixerView | undefined =
+        sameAudioMixer && cachedViewModel !== null
+          ? lastVmAudioMixer
+          : hasAudioMixer
+            ? {
+                masterVolume: nextMasterVolume,
+                sfxVolume: nextSfxVolume,
+                ambienceVolume: nextAmbienceVolume,
+              }
+            : undefined;
+
       const nextVm = projectWithIndex(
         state,
         index,
@@ -13472,13 +13934,17 @@ export function createLiveViewModelSource(
         currentMeta,
         terminalBattleEnemies,
         lastPactPartyUnchanged,
+        audioMixer,
+        terminalBattleWasBoss,
       );
       lastVmStateRef = state;
       lastVmContentRef = currentContent;
       lastVmTargetIndex = effectiveTargetIndex;
       lastVmAudioMuted = audioMuted;
+      lastVmAudioMixer = audioMixer;
       lastVmMetaRef = currentMeta;
       lastVmBattleEnemiesRef = terminalBattleEnemies;
+      lastVmBattleWasBoss = terminalBattleWasBoss;
       cachedViewModel = nextVm;
       return nextVm;
     },

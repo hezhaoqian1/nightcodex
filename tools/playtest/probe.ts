@@ -245,6 +245,7 @@ export interface ProbeTelemetrySnapshot {
   readonly framePacing: FramePacingSummary;
   readonly longTasks: LongTaskSummary;
   readonly battleEntries: readonly BattleEntryMetric[];
+  readonly resumeTimeoutCount?: number;
   readonly segmentHzDriftPct?: number;
   readonly segmentHzDriftWarning?: string;
 }
@@ -437,60 +438,106 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   const perfPauseWindows = [];
   let pauseDepth = 0;
   let pauseEpoch = 0;
+  let activeResumeWaitEpoch = -1;
+  let activeResumeWaitPromise = null;
   let activePerfPauseStart = null;
   let activePerfResumeTs = null;
   let skipGameplayRafRemaining = 0;
   let resumeTimeoutCount = 0;
   let prevRafTs = null;
 
-  const matchesPerfPauseRange = (startMs, durationMs, wStart, wEnd) => {
-    if (!(wEnd > wStart)) {
-      return false;
+  const getActivePerfPauseEnd = () => {
+    if (activePerfPauseStart === null) {
+      return null;
     }
-    if (!(durationMs > 0)) {
-      return startMs >= wStart && startMs < wEnd;
+    if (pauseDepth === 0 && activePerfResumeTs !== null) {
+      return Math.max(activePerfPauseStart, activePerfResumeTs);
     }
-    const endMs = startMs + durationMs;
-    const overlapMs = Math.max(0, Math.min(endMs, wEnd) - Math.max(startMs, wStart));
-    return overlapMs > durationMs * 0.5;
+    return Math.max(activePerfPauseStart, performance.now());
+  };
+
+  const collectPauseIntervals = () => {
+    const out = [];
+    for (let i = 0; i < perfPauseWindows.length; i += 1) {
+      const w = perfPauseWindows[i];
+      if (w && Number.isFinite(w.startTs) && Number.isFinite(w.endTs) && w.endTs > w.startTs) {
+        out.push([w.startTs, w.endTs]);
+      }
+    }
+    const activeEnd = getActivePerfPauseEnd();
+    if (
+      activePerfPauseStart !== null &&
+      activeEnd !== null &&
+      Number.isFinite(activePerfPauseStart) &&
+      Number.isFinite(activeEnd) &&
+      activeEnd > activePerfPauseStart
+    ) {
+      out.push([activePerfPauseStart, activeEnd]);
+    }
+    return out;
+  };
+
+  const sumMergedPauseOverlapMs = (startMs, endMs) => {
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || !(endMs > startMs)) {
+      return 0;
+    }
+    const intervals = collectPauseIntervals();
+    const clamped = [];
+    for (let i = 0; i < intervals.length; i += 1) {
+      const pair = intervals[i];
+      const ovStart = Math.max(startMs, pair[0]);
+      const ovEnd = Math.min(endMs, pair[1]);
+      if (ovEnd > ovStart) {
+        clamped.push([ovStart, ovEnd]);
+      }
+    }
+    if (clamped.length === 0) {
+      return 0;
+    }
+    if (clamped.length === 1) {
+      return clamped[0][1] - clamped[0][0];
+    }
+    clamped.sort((a, b) => a[0] - b[0]);
+    let mergedStart = clamped[0][0];
+    let mergedEnd = clamped[0][1];
+    let total = 0;
+    for (let i = 1; i < clamped.length; i += 1) {
+      const cur = clamped[i];
+      if (cur[0] <= mergedEnd) {
+        if (cur[1] > mergedEnd) {
+          mergedEnd = cur[1];
+        }
+      } else {
+        total += mergedEnd - mergedStart;
+        mergedStart = cur[0];
+        mergedEnd = cur[1];
+      }
+    }
+    total += mergedEnd - mergedStart;
+    return total;
   };
 
   const isInPerfPauseWindow = (startMs, durationMs) => {
-    if (activePerfPauseStart !== null) {
-      const activeEnd = Math.max(activePerfPauseStart, performance.now());
-      if (matchesPerfPauseRange(startMs, durationMs, activePerfPauseStart, activeEnd)) {
-        return true;
-      }
+    if (!Number.isFinite(startMs) || !Number.isFinite(durationMs) || durationMs < 0) {
+      return false;
     }
-    for (let i = 0; i < perfPauseWindows.length; i += 1) {
-      const w = perfPauseWindows[i];
-      if (matchesPerfPauseRange(startMs, durationMs, w.startTs, w.endTs)) {
-        return true;
+    if (durationMs === 0) {
+      const intervals = collectPauseIntervals();
+      for (let i = 0; i < intervals.length; i += 1) {
+        if (startMs >= intervals[i][0] && startMs < intervals[i][1]) {
+          return true;
+        }
       }
+      return false;
     }
-    return false;
+    return sumMergedPauseOverlapMs(startMs, startMs + durationMs) > durationMs * 0.5;
   };
 
   const elapsedUnpausedMs = (startTs, endTs) => {
-    if (!(endTs > startTs)) {
+    if (!Number.isFinite(startTs) || !Number.isFinite(endTs) || !(endTs > startTs)) {
       return 0;
     }
-    let paused = 0;
-    for (let i = 0; i < perfPauseWindows.length; i += 1) {
-      const w = perfPauseWindows[i];
-      const ovStart = Math.max(startTs, w.startTs);
-      const ovEnd = Math.min(endTs, w.endTs);
-      if (ovEnd > ovStart) {
-        paused += ovEnd - ovStart;
-      }
-    }
-    if (activePerfPauseStart !== null && endTs > activePerfPauseStart) {
-      const ovStart = Math.max(startTs, activePerfPauseStart);
-      if (endTs > ovStart) {
-        paused += endTs - ovStart;
-      }
-    }
-    return Math.max(0, endTs - startTs - paused);
+    return Math.max(0, endTs - startTs - sumMergedPauseOverlapMs(startTs, endTs));
   };
 
   let activeWalkSession = null;
@@ -801,8 +848,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     let totalCount = 0;
     for (let i = 0; i < longTasks.length; i += 1) {
       const t = longTasks[i];
-      const rawStart = Number.isFinite(t.rawStartTime) ? t.rawStartTime : t.startTime;
-      const rawDur = Number.isFinite(t.rawDuration) ? t.rawDuration : t.duration;
+      const rawStart = typeof t.rawStartTime === 'number' ? t.rawStartTime : t.startTime;
+      const rawDur = typeof t.rawDuration === 'number' ? t.rawDuration : t.duration;
       if (isInPerfPauseWindow(rawStart, rawDur)) {
         continue;
       }
@@ -1296,7 +1343,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     },
 
     awaitGameplayRafAnchor(timeoutMs) {
-      const limitMs = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 500;
+      const limitMs =
+        typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+          ? timeoutMs
+          : 500;
       if (gameplayReadyTs === null) {
         gameplayReadyTs = performance.now();
       }
@@ -1306,30 +1356,39 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       return new Promise((resolve) => {
         const startedAt = performance.now();
         let settled = false;
+        let pollRafId = null;
+        let timer = null;
         const finish = (ok) => {
           if (settled) return;
           settled = true;
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          if (pollRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(pollRafId);
+            pollRafId = null;
+          }
           resolve(ok);
         };
-        const timer = setTimeout(
-          () => finish(prevRafTs !== null && prevRafTs >= gameplayReadyTs),
+        timer = setTimeout(
+          () => finish(gameplayReadyTs !== null && prevRafTs !== null && prevRafTs >= gameplayReadyTs),
           limitMs,
         );
         const poll = () => {
+          pollRafId = null;
           if (settled) return;
-          if (prevRafTs !== null && prevRafTs >= gameplayReadyTs) {
-            clearTimeout(timer);
+          if (gameplayReadyTs !== null && prevRafTs !== null && prevRafTs >= gameplayReadyTs) {
             finish(true);
             return;
           }
           if (performance.now() - startedAt >= limitMs) {
-            clearTimeout(timer);
             finish(false);
             return;
           }
-          requestAnimationFrame(poll);
+          pollRafId = requestAnimationFrame(poll);
         };
-        requestAnimationFrame(poll);
+        pollRafId = requestAnimationFrame(poll);
       });
     },
 
@@ -1337,6 +1396,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       pauseDepth += 1;
       if (pauseDepth === 1) {
         pauseEpoch += 1;
+        activeResumeWaitEpoch = -1;
+        activeResumeWaitPromise = null;
         // [R67-4a]: if a prior pause already resumed (pauseDepth dropped to 0) but the next onRaf
         // has not drained yet, close the prior window at resumeTs before opening the new pause so
         // unpaused gameplay LongTasks in the gap [prevEnd, newStart] are NEVER swallowed.
@@ -1401,26 +1462,37 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         return Promise.resolve(true);
       }
       const myEpoch = pauseEpoch;
-      return new Promise((resolve) => {
-        let settled = false;
+      if (activeResumeWaitPromise !== null && activeResumeWaitEpoch === myEpoch) {
+        return activeResumeWaitPromise;
+      }
+      let settled = false;
+      const waitPromise = new Promise((resolve) => {
         let timerId = null;
+        let pollRafId = null;
         const finish = (drainedByRaf) => {
           if (settled) return;
           settled = true;
+          if (activeResumeWaitEpoch === myEpoch) {
+            activeResumeWaitEpoch = -1;
+            activeResumeWaitPromise = null;
+          }
           if (timerId !== null) {
             clearTimeout(timerId);
             timerId = null;
+          }
+          if (pollRafId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(pollRafId);
+            pollRafId = null;
           }
           if (!drainedByRaf && pauseDepth === 0 && pauseEpoch === myEpoch) {
             resumeTimeoutCount += 1;
             skipGameplayRafRemaining = 0;
             prevRafTs = null;
             if (activePerfPauseStart !== null) {
-              const now = performance.now();
               const resumeFloor = activePerfResumeTs !== null ? activePerfResumeTs : activePerfPauseStart;
               perfPauseWindows.push({
                 startTs: activePerfPauseStart,
-                endTs: Math.max(activePerfPauseStart, resumeFloor, now),
+                endTs: Math.max(activePerfPauseStart, resumeFloor),
               });
               activePerfPauseStart = null;
               activePerfResumeTs = null;
@@ -1433,6 +1505,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
         const deadline = performance.now() + limitMs;
         const poll = () => {
+          pollRafId = null;
           if (settled) return;
           if (
             pauseEpoch !== myEpoch ||
@@ -1446,10 +1519,15 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             finish(false);
             return;
           }
-          requestAnimationFrame(poll);
+          pollRafId = requestAnimationFrame(poll);
         };
-        requestAnimationFrame(poll);
+        pollRafId = requestAnimationFrame(poll);
       });
+      if (!settled) {
+        activeResumeWaitEpoch = myEpoch;
+        activeResumeWaitPromise = waitPromise;
+      }
+      return waitPromise;
     },
 
     getBlitStatus() {
@@ -1666,8 +1744,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       let ltMax = 0;
       for (let i = 0; i < longTasks.length; i += 1) {
         const lt = longTasks[i];
-        const rawStart = Number.isFinite(lt.rawStartTime) ? lt.rawStartTime : lt.startTime;
-        const rawDur = Number.isFinite(lt.rawDuration) ? lt.rawDuration : lt.duration;
+        const rawStart = typeof lt.rawStartTime === 'number' ? lt.rawStartTime : lt.startTime;
+        const rawDur = typeof lt.rawDuration === 'number' ? lt.rawDuration : lt.duration;
         if (isInPerfPauseWindow(rawStart, rawDur)) {
           continue;
         }
@@ -1718,6 +1796,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       perfPauseWindows.length = 0;
       pauseDepth = 0;
       pauseEpoch += 1;
+      activeResumeWaitEpoch = -1;
+      activeResumeWaitPromise = null;
       activePerfPauseStart = null;
       activePerfResumeTs = null;
       skipGameplayRafRemaining = 0;
@@ -1746,6 +1826,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         framePacing: summarizeFrames(),
         longTasks: summarizeLongTasks(),
         battleEntries: completedBattleEntries.slice(),
+        resumeTimeoutCount,
       };
     },
 
@@ -1757,6 +1838,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         framePacing: summarizeFrames(),
         longTasks: summarizeLongTasks(),
         battleEntries: completedBattleEntries.slice(),
+        resumeTimeoutCount,
         rawFrames: {
           gameplayFrameDeltas: gameplaySlice,
           bootFrameDeltas: bootSlice,
@@ -2269,6 +2351,7 @@ export async function collectProbeTelemetrySegment(
     framePacing: probe.framePacing,
     longTasks: probe.longTasks,
     battleEntries: probe.battleEntries,
+    resumeTimeoutCount: probe.resumeTimeoutCount ?? 0,
     rawFrames: probe.rawFrames,
   };
 }
@@ -2292,6 +2375,7 @@ export function aggregateProbeTelemetry(
         maxDurationMs: 0,
       },
       battleEntries: [],
+      resumeTimeoutCount: 0,
     };
   }
   if (segments.length === 1) {
@@ -2329,6 +2413,12 @@ export function aggregateProbeTelemetry(
             ? { segmentEffectiveHz: segEffectiveHz }
             : {}),
       })),
+      resumeTimeoutCount:
+        typeof sole.resumeTimeoutCount === 'number' &&
+        Number.isFinite(sole.resumeTimeoutCount) &&
+        sole.resumeTimeoutCount > 0
+          ? sole.resumeTimeoutCount
+          : 0,
       ...(soleWarning !== undefined ? { segmentHzDriftWarning: soleWarning } : {}),
     };
   }
@@ -2346,6 +2436,7 @@ export function aggregateProbeTelemetry(
   let gameplayTotalMs = 0;
   let totalCount = 0;
   let maxDurationMs = 0;
+  let resumeTimeoutCount = 0;
 
   const positiveSegmentHz: number[] = [];
   const unmeasuredSegmentDetails: string[] = [];
@@ -2378,6 +2469,10 @@ export function aggregateProbeTelemetry(
     gameplayTotalMs += seg.longTasks.gameplayTotalMs;
     totalCount += seg.longTasks.totalCount;
     if (seg.longTasks.maxDurationMs > maxDurationMs) maxDurationMs = seg.longTasks.maxDurationMs;
+    resumeTimeoutCount +=
+      typeof seg.resumeTimeoutCount === 'number' && Number.isFinite(seg.resumeTimeoutCount) && seg.resumeTimeoutCount > 0
+        ? seg.resumeTimeoutCount
+        : 0;
 
     const segMedianMs =
       Number.isFinite(seg.framePacing.medianMs) && seg.framePacing.medianMs > 0
@@ -2441,6 +2536,7 @@ export function aggregateProbeTelemetry(
       maxDurationMs: round2(maxDurationMs),
     },
     battleEntries,
+    resumeTimeoutCount,
     ...(segmentHzDriftPct !== undefined ? { segmentHzDriftPct } : {}),
     ...(segmentHzDriftWarning !== undefined ? { segmentHzDriftWarning } : {}),
   };

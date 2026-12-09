@@ -191,9 +191,9 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_heavy_claw',
     name: '重爪',
     rarity: 'common',
-    statMods: { atk: 3, hp: 10, spd: -1 },
+    statMods: { atk: 3, hp: 12, spd: -1 },
     bonusTag: 'heavy',
-    description: '利爪沉厚势大力沉，攻击 +3、最大气血 +10，速度 -1，小幅放缓先手换取正面重击。',
+    description: '利爪沉厚势大力沉，攻击 +3、最大气血 +12，速度 -1，小幅放缓先手换取正面重击。',
   },
   {
     id: 'affix_moss_armor',
@@ -721,7 +721,7 @@ export const AFFIXES: readonly AffixDef[] = [
     statMods: { hp: 5, spd: 1, def: -2, atk: -1 },
     bonusTag: 'bond',
     description:
-      '气息平缓安抚兽怒，最大气血 +5、速度 +1，防御 -2、攻击 -1；在场尝试结契时成功率额外 +5%。',
+      '气息平缓安抚敌意，最大气血 +5、速度 +1，防御 -2、攻击 -1；在场尝试结契时成功率额外 +5%。',
   },
   {
     id: 'affix_reed_step',
@@ -824,11 +824,11 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_clear_resonance',
     name: '清韵',
     rarity: 'rare',
-    statMods: { hp: 10, atk: 3, spd: 3, def: -4 },
+    statMods: { hp: 12, atk: 3, spd: 3, def: -4 },
     statPctMods: { hp: 0.08, atk: 0.08 },
     bonusTag: 'bond',
     description:
-      '灵韵清越疾行通契，最大气血 +10 且 +8%、攻击 +3 且 +8%、速度 +3，防御 -4；在场尝试结契时成功率额外 +5%。',
+      '灵韵清越疾行通契，最大气血 +12 且 +8%、攻击 +3 且 +8%、速度 +3，防御 -4；在场尝试结契时成功率额外 +5%。',
   },
 
   // ==================== Batch 6B 新增普通词条 (common +4 -> 35) ====================
@@ -893,12 +893,12 @@ export const AFFIXES: readonly AffixDef[] = [
     id: 'affix_cold_thorn',
     name: '寒棘',
     rarity: 'uncommon',
-    statMods: { hp: 9, atk: 4, def: -4, spd: -1 },
+    statMods: { hp: 11, atk: 4, def: -4, spd: -1 },
     statPctMods: { hp: 0.08, atk: 0.08 },
     bonusStatus: 'vulnerable',
     bonusTag: 'breaker',
     description:
-      '寒棘穿隙锐锋破壁，最大气血 +9 且 +8%、攻击 +4 且 +8%，防御 -4、速度 -1；每战首次施加「易伤」额外 +1 层。',
+      '寒棘穿隙锐锋破壁，最大气血 +11 且 +8%、攻击 +4 且 +8%，防御 -4、速度 -1；每战首次施加「易伤」额外 +1 层。',
   },
   {
     id: 'affix_halt_pulse',

@@ -657,9 +657,8 @@ describe('[R65-C2][P1] Residual null/prototype-key hardening across UI adapters 
       } as RunState;
       const exploreVm = projectRunStateToViewModel(malformedExplore, { content: CONTENT_PACK });
       expect(exploreVm.codex.totalSpecies).toBeGreaterThan(0);
-      if (exploreVm.latestEventLine) {
-        assertCleanPlayerCopy(exploreVm.latestEventLine, 'explore whisper with null codex');
-      }
+      expect(exploreVm.latestEventLine).toBeTruthy();
+      assertCleanPlayerCopy(exploreVm.latestEventLine!, 'explore whisper with null codex');
 
       const malformedGameover = {
         ...malformedExplore,
@@ -700,9 +699,8 @@ describe('[R65-C2][P1] Residual null/prototype-key hardening across UI adapters 
     const protoVm = projectRunStateToViewModel(protoRun, { content: protoPack });
     expect(protoVm.codex.nextTarget).not.toBeNull();
     assertCleanPlayerCopy(protoVm.codex.nextTarget!.summary, 'codex nextTarget prototype key');
-    if (protoVm.latestEventLine) {
-      assertCleanPlayerCopy(protoVm.latestEventLine, 'move_blocked prototype dir');
-    }
+    expect(protoVm.latestEventLine).toBeTruthy();
+    assertCleanPlayerCopy(protoVm.latestEventLine!, 'move_blocked prototype dir');
   });
 
   it('settlementOverlay.ts guards CLAN_LABELS/ELEMENT_LABELS prototype keys on newlyBoundBeasts without throwing or leaking function', () => {
@@ -1415,6 +1413,129 @@ describe('[R65-C5][P2 UX] Altar vitality_pact net-HP preview & Vault 0-encounter
 // 6. CSS Structural & Redline Invariants
 // =============================================================================
 
+interface CssRedlineAuditResult {
+  readonly fontScaleTokenCount: number;
+  readonly fontSizeDeclCount: number;
+  readonly fontShorthandDeclCount: number;
+  readonly violations: readonly string[];
+}
+
+function auditStylesCssRedlines(css: string): CssRedlineAuditResult {
+  const violations: string[] = [];
+  const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  const fontScaleTokens = new Map<string, number>();
+
+  // 1. Validate EVERY --nc-fs-* token definition & redefinition (including inside @media blocks)
+  for (const match of cssNoComments.matchAll(
+    /(?:^|[;{])\s*(--nc-fs-[a-z0-9-]+)\s*:\s*([^;}\r\n]+)/gi,
+  )) {
+    const token = match[1]!;
+    const rawValue = match[2]!.replace(/\s*!important\s*$/i, '').trim();
+    const literalMatch = /^([0-9]*\.?[0-9]+)(px|rem)$/i.exec(rawValue);
+    if (!literalMatch) {
+      violations.push(`Non-px/rem typography token ${token}: ${match[0].trim()}`);
+      continue;
+    }
+    const value = Number(literalMatch[1]);
+    const unit = literalMatch[2]!.toLowerCase();
+    if (unit === 'px' && value < 12) {
+      violations.push(`Typography token ${token} below 12px floor: ${match[0].trim()}`);
+      continue;
+    }
+    if (unit === 'rem' && value < 0.75) {
+      violations.push(`Typography token ${token} below 0.75rem floor: ${match[0].trim()}`);
+      continue;
+    }
+    fontScaleTokens.set(token, unit === 'px' ? value : value * 16);
+  }
+
+  const validateSizeExpr = (rawExpr: string, context: string): void => {
+    const rawValue = rawExpr.replace(/\s*!important\s*$/i, '').trim();
+    const literalMatch = /^([0-9]*\.?[0-9]+)(px|rem)$/i.exec(rawValue);
+    if (literalMatch) {
+      const value = Number(literalMatch[1]);
+      const unit = literalMatch[2]!.toLowerCase();
+      if (unit === 'px' && value < 12) {
+        violations.push(`${context} below 12px floor: ${rawValue}`);
+      } else if (unit === 'rem' && value < 0.75) {
+        violations.push(`${context} below 0.75rem floor: ${rawValue}`);
+      }
+      return;
+    }
+    const varMatch =
+      /^var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([0-9]*\.?[0-9]+)(px|rem))?\s*\)$/i.exec(rawValue);
+    if (!varMatch) {
+      violations.push(`Unsupported or unchecked ${context}: ${rawValue}`);
+      return;
+    }
+    const tokenName = varMatch[1]!;
+    if (!fontScaleTokens.has(tokenName)) {
+      violations.push(`Unchecked ${context} token var(${tokenName}): ${rawValue}`);
+    }
+    if (varMatch[2] && varMatch[3]) {
+      const fbValue = Number(varMatch[2]);
+      const fbUnit = varMatch[3].toLowerCase();
+      if (fbUnit === 'px' && fbValue < 12) {
+        violations.push(`${context} fallback below 12px floor: ${rawValue}`);
+      } else if (fbUnit === 'rem' && fbValue < 0.75) {
+        violations.push(`${context} fallback below 0.75rem floor: ${rawValue}`);
+      }
+    }
+  };
+
+  // 2. Validate EVERY font-size declaration
+  let fontSizeDeclCount = 0;
+  for (const match of cssNoComments.matchAll(/(?:^|[;{])\s*font-size\s*:\s*([^;}\r\n]+)/gi)) {
+    fontSizeDeclCount += 1;
+    validateSizeExpr(match[1]!, `font-size (${match[0].trim()})`);
+  }
+
+  // 3. Validate EVERY font shorthand declaration (catch sub-12px or unchecked sizes)
+  const fontPrefixRe =
+    /^(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]\d{0,2}|1000|ultra-condensed|extra-condensed|condensed|semi-condensed|semi-expanded|expanded|extra-expanded|ultra-expanded)$/i;
+  let fontShorthandDeclCount = 0;
+  for (const match of cssNoComments.matchAll(/(?:^|[;{])\s*font\s*:\s*([^;}\r\n]+)/gi)) {
+    fontShorthandDeclCount += 1;
+    const rawValue = match[1]!.replace(/\s*!important\s*$/i, '').trim();
+    if (/^(?:inherit|initial|unset|revert|revert-layer)$/i.test(rawValue)) {
+      continue;
+    }
+    const tokens =
+      rawValue.match(/(?:var\([^)]*\)|calc\([^)]*\)|clamp\([^)]*\)|"[^"]*"|'[^']*'|\S+)/gi) ?? [];
+    let idx = 0;
+    while (idx < tokens.length && fontPrefixRe.test(tokens[idx]!)) {
+      idx += 1;
+    }
+    const rawSizeToken = tokens[idx] ?? '';
+    const sizeToken = rawSizeToken.split('/')[0] ?? '';
+    validateSizeExpr(sizeToken, `font shorthand (${match[0].trim()})`);
+  }
+
+  // 4. Reject 3/4/6/8-digit pure black/white hex tokens
+  for (const match of cssNoComments.matchAll(
+    /#(?:000(?:[0f])?|fff(?:[0f])?|000000(?:ff)?|ffffff(?:ff)?)\b/gi,
+  )) {
+    violations.push(`Forbidden pure black/white hex: ${match[0]}`);
+  }
+
+  // 5. Reject ANY blur( usage (both filter: and backdrop-filter:)
+  for (const match of cssNoComments.matchAll(/\bblur\s*\(/gi)) {
+    violations.push(`Forbidden blur() call: ${match[0]}`);
+  }
+
+  // 6. Reject forbidden star symbol
+  if (css.includes('★')) {
+    violations.push('Forbidden star glyph (★)');
+  }
+
+  return {
+    fontScaleTokenCount: fontScaleTokens.size,
+    fontSizeDeclCount,
+    fontShorthandDeclCount,
+    violations,
+  };
+}
+
 describe('R65-C CSS structural integrity & redlines', () => {
   it('preserves balanced CSS braces, media query ordering, >=12px floor, and zero forbidden visual tokens', () => {
     const css = readWorkspaceFile('src/ui/styles.css');
@@ -1432,9 +1553,61 @@ describe('R65-C CSS structural integrity & redlines', () => {
     expect(first660).toBeGreaterThan(-1);
     expect(last780).toBeLessThan(first660);
 
-    expect(css).not.toMatch(/#(?:ffffff|000000)\b/i);
-    expect(css).not.toMatch(/backdrop-filter\s*:\s*blur\(/i);
-    expect(css).not.toContain('★');
+    const audit = auditStylesCssRedlines(css);
+    expect(audit.fontScaleTokenCount, 'Expected --nc-fs-* typography tokens in src/ui/styles.css').toBeGreaterThan(0);
+    expect(audit.fontSizeDeclCount, 'Expected font-size declarations in src/ui/styles.css').toBeGreaterThan(0);
+    expect(audit.violations).toEqual([]);
+  });
+
+  it('rejects font shorthand <12px, non-px/rem --nc-fs-* redefinitions in @media, 3/4/6/8-digit pure black/white hex, and any blur()', () => {
+    // Valid baseline passes cleanly
+    const cleanCss = `
+      :root { --nc-fs-xs: 12px; --nc-fs-sm: 0.8125rem; }
+      @media (max-width: 960px) { :root { --nc-fs-xs: 12px; } }
+      .ok { font-size: var(--nc-fs-xs); font: 600 12px/1.4 sans-serif; color: #f5f0e6; background: #0d1117; }
+    `;
+    expect(auditStylesCssRedlines(cleanCss).violations).toEqual([]);
+
+    // 1. font: shorthand < 12px / < 0.75rem / non-px/rem
+    expect(auditStylesCssRedlines('.a { font: 10px sans-serif; }').violations.length).toBeGreaterThan(0);
+    expect(auditStylesCssRedlines('.a { font: italic 700 11px/1.3 serif; }').violations.length).toBeGreaterThan(0);
+    expect(auditStylesCssRedlines('.a { font: 600 0.625rem/1.2 sans-serif; }').violations.length).toBeGreaterThan(0);
+    expect(auditStylesCssRedlines('.a { font: 10pt sans-serif; }').violations.length).toBeGreaterThan(0);
+
+    // 2. Non-px/rem or sub-floor --nc-fs-* redefinitions (including inside @media)
+    const mediaBadUnit = `
+      :root { --nc-fs-xs: 12px; }
+      @media (max-width: 900px) { :root { --nc-fs-xs: 0.6em; } }
+      .a { font-size: var(--nc-fs-xs); }
+    `;
+    expect(auditStylesCssRedlines(mediaBadUnit).violations.length).toBeGreaterThan(0);
+    const mediaSubFloor = `
+      :root { --nc-fs-xs: 12px; }
+      @media (max-width: 900px) { :root { --nc-fs-xs: 10px; } }
+    `;
+    expect(auditStylesCssRedlines(mediaSubFloor).violations.length).toBeGreaterThan(0);
+    const mediaClamp = `:root { --nc-fs-xs: clamp(8px, 1vw, 12px); }`;
+    expect(auditStylesCssRedlines(mediaClamp).violations.length).toBeGreaterThan(0);
+
+    // 3. 3/4/6/8-digit pure black/white hex
+    for (const badHex of ['#000', '#fff', '#0000', '#ffff', '#000f', '#000000', '#ffffff', '#000000ff', '#ffffffff']) {
+      expect(
+        auditStylesCssRedlines(`.a { color: ${badHex}; }`).violations.length,
+        `expected ${badHex} to be rejected`,
+      ).toBeGreaterThan(0);
+    }
+
+    // 4. Any blur( usage (filter:, backdrop-filter:, chained functions, whitespace before paren)
+    for (const badBlur of [
+      '.a { filter: blur(4px); }',
+      '.a { backdrop-filter: blur(8px); }',
+      '.a { backdrop-filter: saturate(1.2) blur (3px); }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(badBlur).violations.length,
+        `expected ${badBlur} to be rejected`,
+      ).toBeGreaterThan(0);
+    }
   });
 
   it('meets WCAG 2.1 AA (>= 4.5:1 text / >= 3.0:1 border) across Normal, Protanopia, and Deuteranopia for .nc-altar-net-preview variants', () => {
@@ -1790,5 +1963,21 @@ describe('R65-C CSS structural integrity & redlines', () => {
     expect(hexToRgb('  1A2B3C  ')).toBe(base);
     expect(withAlpha(' #E2A44F ', 0.5)).toBe(withAlpha(PALETTE.amberPrimary, 0.5));
     expect(withAlpha('not-a-hex', 0.5)).toBe(withAlpha(PALETTE.inkDeep, 0.5));
+  });
+
+  it('[Quality-Audit R-P2-2] resolveBattleFrontAllyIndex rejects primitive/array elements and skips non-finite hp consistently on sparse arrays', () => {
+    expect(
+      resolveBattleFrontAllyIndex([42, 'bad', true, []] as unknown as Parameters<
+        typeof resolveBattleFrontAllyIndex
+      >[0]),
+    ).toBe(-1);
+
+    const infHp = { isActive: false, hp: Number.POSITIVE_INFINITY };
+    const living = { isActive: false, hp: 20 };
+    expect(
+      resolveBattleFrontAllyIndex([null, infHp, living] as unknown as Parameters<
+        typeof resolveBattleFrontAllyIndex
+      >[0]),
+    ).toBe(2);
   });
 });

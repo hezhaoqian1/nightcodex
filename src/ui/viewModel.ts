@@ -560,6 +560,7 @@ export interface SettlementView {
   readonly nextMilestoneLabel?: string | null;
   readonly carryoverBullets?: readonly string[];
   readonly nextTargetHint?: string | null;
+  readonly defeatPostmortem?: string | null;
 }
 
 export interface RelicToastView {
@@ -583,6 +584,12 @@ export interface SaveNoticeView {
   readonly text: string;
 }
 
+export interface AudioMixerView {
+  readonly masterVolume: number;
+  readonly sfxVolume: number;
+  readonly ambienceVolume: number;
+}
+
 export interface UiViewModel {
   readonly phase: ScreenPhase;
   readonly seedLabel: string;
@@ -595,6 +602,7 @@ export interface UiViewModel {
   readonly battle: BattleView | null;
   readonly settlement: SettlementView | null;
   readonly audioMuted: boolean;
+  readonly audioMixer?: AudioMixerView;
   readonly latestEventLine?: string | null;
   readonly saveStatusLabel?: string | null;
   readonly saveNotice?: SaveNoticeView | null;
@@ -617,6 +625,10 @@ export interface UiActionHandlers {
   readonly onOpenCodex?: () => void;
   readonly onCloseOverlay?: () => void;
   readonly onToggleMute?: () => void;
+  readonly onSetMasterVolume?: (volume: number) => void;
+  readonly onSetSfxVolume?: (volume: number) => void;
+  readonly onSetAmbienceVolume?: (volume: number) => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
   readonly onToggleMotionMode?: () => void;
   readonly onSelectRelic?: (relicId: string) => void;
   readonly onUseSkill?: (skillIndex: number) => void;

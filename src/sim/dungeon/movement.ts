@@ -1257,17 +1257,18 @@ function computeOpenedVaultLeashFloor(floor: DungeonFloor): number {
   for (const vault of floor.vaults) {
     if (
       !isPlainObject(vault) ||
+      typeof vault.id !== 'string' ||
       vault.opened !== true ||
       typeof vault.alertRadius !== 'number' ||
-      !Number.isFinite(vault.alertRadius) ||
-      vault.alertRadius <= DEFAULT_VAULT_ALERT_RADIUS
+      !Number.isFinite(vault.alertRadius)
     ) {
       continue;
     }
-    const clampedRadius = Math.min(
-      Math.floor(vault.alertRadius),
-      MAX_EXPANDED_VAULT_ALERT_RADIUS,
-    );
+    const floored = Math.floor(vault.alertRadius);
+    if (floored <= DEFAULT_VAULT_ALERT_RADIUS) {
+      continue;
+    }
+    const clampedRadius = Math.min(floored, MAX_EXPANDED_VAULT_ALERT_RADIUS);
     const candidateLeash = clampedRadius + EXPANDED_VAULT_LEASH_BUFFER;
     if (candidateLeash > leashFloor) {
       leashFloor = candidateLeash;
@@ -1317,20 +1318,26 @@ function computeLeashRadius(aggroRadius: number): number {
  *     telegraph alert state without triggering same-turn enemy-initiated combat
  *     or stepping onto the player.
  *   - Already-`'chasing'` non-boss encounters (`enc.tier !== 'boss'`) check a
- *     distance & walk-path leash (`leashRadius = Math.max(effAggroRadius + 6, 12)`,
+ *     distance & walk-path leash (`leashRadius = Math.max(effAggroRadius + 6, 12, openedVaultLeashFloor)`,
  *     `walkLeash = leashRadius + 4`, with non-finite/negative/missing
- *     `aggroRadius` falling back to `6`): if `dist > leashRadius`, there is no
- *     unobstructed wall-free geometric sightline to `floor.playerPos` (lazily
- *     computed once via `computeVisible(..., floor.width + floor.height)`), AND
- *     there is no static obstacle-safe walkable path (respecting walls, active
- *     traps, and active static POIs while ignoring dynamic encounter positions
- *     for array-order invariance) within `walkLeash` steps, the encounter
+ *     `aggroRadius` falling back to `6`, and `openedVaultLeashFloor` raised to
+ *     `Math.min(Math.floor(vault.alertRadius), 64) + 4` across valid opened
+ *     vaults (`typeof vault.id === 'string'` and `vault.opened === true`) whose
+ *     finite floored `alertRadius > 9`, or `0` otherwise so standard
+ *     `Math.floor(alertRadius) <= 9` vaults retain zero leash change): if
+ *     `dist > leashRadius`, there is no unobstructed wall-free geometric
+ *     sightline to `floor.playerPos` (lazily computed once via
+ *     `computeVisible(..., floor.width + floor.height)`), AND there is no
+ *     static obstacle-safe walkable path (respecting walls, active traps, and
+ *     active static POIs while ignoring dynamic encounter positions for
+ *     array-order invariance) within `walkLeash` steps, the encounter
  *     de-aggros back to `'idle'` without moving. Encounters within
  *     `dist <= leashRadius` (including vault-alerted sentinels around U-shaped
- *     wall detours), encounters with direct unobstructed sightline, encounters
- *     with a static walkable detour within `walkLeash` steps, newly awakened
- *     encounters on this turn, and boss encounters (`enc.tier === 'boss'`)
- *     continue chasing.
+ *     wall detours and opened expanded-radius Vault sentinels under
+ *     `openedVaultLeashFloor`), encounters with direct unobstructed sightline,
+ *     encounters with a static walkable detour within `walkLeash` steps, newly
+ *     awakened encounters on this turn, and boss encounters
+ *     (`enc.tier === 'boss'`) continue chasing.
  *   - Remaining `'chasing'` encounters step 1 tile along the shortest
  *     4-directional BFS path toward `floor.playerPos`, treating other unresolved
  *     encounters, active traps (`triggered === false && disarmed === false`),
@@ -1567,10 +1574,10 @@ export function advanceEncounters(floor: DungeonFloor): AdvanceEncountersResult 
       // leashRadius, breaks wall-free geometric sightline, AND no static
       // obstacle-safe walkable path exists within walkLeash (ignoring dynamic
       // encounter positions for array-order invariance), calm back to 'idle'.
-      // When an opened expanded-radius Vault (alertRadius > 9) is active on
-      // the floor, raise the floor leash to alertRadius + 4 so alerted
-      // sentinels persist chasing as the player leaves the Vault room (0
-      // behavioral change for standard alertRadius <= 9 Vaults).
+      // When an opened expanded-radius Vault (Math.floor(alertRadius) > 9) is
+      // active on the floor, raise the floor leash to clampedFloorRadius + 4 so
+      // alerted sentinels persist chasing as the player leaves the Vault room
+      // (0 behavioral change for standard Math.floor(alertRadius) <= 9 Vaults).
       if (!wokeThisTurn && enc.tier !== 'boss') {
         const leashRadius = Math.max(
           computeLeashRadius(enc.aggroRadius),

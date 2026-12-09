@@ -262,7 +262,9 @@ export interface PlaythroughSummary {
   readonly gameplayWallDurationMs: number;
   readonly screenshotPausedMs: number;
   readonly canvasCheckPausedMs?: number;
+  readonly layoutCheckPausedMs?: number;
   readonly reloadPausedMs: number;
+  readonly resumeTimeoutCount?: number;
   readonly motionVerification: MotionVerification;
   readonly framePacing: FramePacingSummary;
   readonly longTasks: LongTaskSummary;
@@ -345,6 +347,22 @@ export async function waitForAppReady(page: CdpPage, timeoutMs = 15000): Promise
   throw new Error(`Timed out waiting for Nightcodex HUD/stage ready after ${timeoutMs}ms`);
 }
 
+export function computeBaseCampRevealTimeoutMs(
+  baseRevealTimeoutMs: number,
+  totalHarvestCards: number,
+): number {
+  const safeBase = Number.isFinite(baseRevealTimeoutMs) && baseRevealTimeoutMs > 0
+    ? Math.floor(baseRevealTimeoutMs)
+    : 4500;
+  const safeCards = Number.isFinite(totalHarvestCards) && totalHarvestCards > 0
+    ? Math.floor(totalHarvestCards)
+    : 0;
+  // BaseCampOverlay staggers harvest cards linearly at 260ms/card + post-flip unlock ding delay.
+  // Scale reveal wait budget proportionally (320ms/card + 2000ms headroom) so 20-30+ card 5F runs
+  // never prematurely time out mid-reveal.
+  return Math.max(safeBase, safeCards * 320 + 2000);
+}
+
 export async function waitForBaseCampOpen(
   page: CdpPage,
   options?: {
@@ -353,11 +371,17 @@ export async function waitForBaseCampOpen(
     readonly revealTimeoutMs?: number;
   },
 ): Promise<BaseCampSnapshot> {
-  const timeoutMs = options?.timeoutMs ?? 15000;
+  const rawTimeoutMs = options?.timeoutMs;
+  const safeTimeoutMs =
+    typeof rawTimeoutMs === 'number' && Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0
+      ? Math.floor(rawTimeoutMs)
+      : 15000;
   const waitHarvestReveal = options?.waitHarvestReveal ?? false;
-  const revealTimeoutMs = options?.revealTimeoutMs ?? 4500;
-  const deadline = Date.now() + timeoutMs;
+  const baseRevealTimeoutMs = options?.revealTimeoutMs ?? 4500;
+  const startedAt = Date.now();
+  let deadline = startedAt + safeTimeoutMs;
   let openedAt: number | null = null;
+  let effectiveRevealTimeoutMs = computeBaseCampRevealTimeoutMs(baseRevealTimeoutMs, 0);
   let lastSnap: BaseCampSnapshot | null = null;
 
   while (Date.now() < deadline) {
@@ -370,8 +394,20 @@ export async function waitForBaseCampOpen(
           if (!waitHarvestReveal) {
             return snap;
           }
+          const totalHarvestCards = snap.sealedHarvestCount + snap.revealedHarvestCount;
+          const scaledRevealMs = computeBaseCampRevealTimeoutMs(
+            baseRevealTimeoutMs,
+            totalHarvestCards,
+          );
+          if (scaledRevealMs > effectiveRevealTimeoutMs) {
+            effectiveRevealTimeoutMs = scaledRevealMs;
+          }
           if (openedAt === null) {
             openedAt = Date.now();
+          }
+          const revealDeadline = openedAt + effectiveRevealTimeoutMs;
+          if (revealDeadline + 1000 > deadline) {
+            deadline = revealDeadline + 1000;
           }
           const harvestDone =
             snap.sealedHarvestCount === 0 &&
@@ -379,7 +415,7 @@ export async function waitForBaseCampOpen(
           if (harvestDone) {
             return snap;
           }
-          if (Date.now() - openedAt >= revealTimeoutMs) {
+          if (Date.now() >= revealDeadline) {
             return snap;
           }
         }
@@ -391,7 +427,7 @@ export async function waitForBaseCampOpen(
   }
 
   throw new Error(
-    `Timed out waiting for Base Camp overlay open after ${timeoutMs}ms (lastOpen=${String(lastSnap?.open)}, sealedHarvest=${String(lastSnap?.sealedHarvestCount)})`,
+    `Timed out waiting for Base Camp overlay open after ${Date.now() - startedAt}ms (baseTimeoutMs=${safeTimeoutMs}, effectiveRevealTimeoutMs=${effectiveRevealTimeoutMs}, lastOpen=${String(lastSnap?.open)}, sealedHarvest=${String(lastSnap?.sealedHarvestCount)})`,
   );
 }
 
@@ -626,7 +662,8 @@ export function validateRunPerfBudget(
   run: Pick<
     PlaythroughSummary,
     'runLabel' | 'framePacing' | 'longTasks' | 'segmentHzDriftWarning' | 'reloadSegments'
-  >,
+  > &
+    Partial<Pick<PlaythroughSummary, 'resumeTimeoutCount'>>,
   reloadSegmentsOverride?: {
     readonly preReload: ReloadSegmentMetrics;
     readonly postReload: ReloadSegmentMetrics;
@@ -637,6 +674,15 @@ export function validateRunPerfBudget(
   const errors: string[] = [];
   if (run.segmentHzDriftWarning !== undefined) {
     errors.push(`${run.runLabel}: ${run.segmentHzDriftWarning}`);
+  }
+  if (
+    typeof run.resumeTimeoutCount === 'number' &&
+    Number.isFinite(run.resumeTimeoutCount) &&
+    run.resumeTimeoutCount > 0
+  ) {
+    errors.push(
+      `${run.runLabel}: probe pause-resume rAF drain timed out ${run.resumeTimeoutCount} time(s) (possible >=600ms post-resume stall)`,
+    );
   }
   if (run.longTasks.gameplayCount > 0) {
     errors.push(
@@ -1487,6 +1533,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   const wallStart = Date.now();
   let screenshotPausedMs = 0;
   let canvasCheckPausedMs = 0;
+  let layoutCheckPausedMs = 0;
   let reloadPausedMs = 0;
   const desyncErrors: string[] = [];
   const screenshots: string[] = [];
@@ -1597,6 +1644,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     if (options.screenshotsDir === null) {
       return;
     }
+    const start = Date.now();
     let paused = false;
     try {
       await pausePerfRecording(page);
@@ -1613,6 +1661,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
           // Ignore resume errors on closed/navigating page
         }
       }
+      layoutCheckPausedMs += Math.max(0, Date.now() - start);
     }
   };
   await sampleVisualCheckpointLayout('initial-explore');
@@ -1626,6 +1675,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   let battleChasePillLeaks = 0;
   let capturedBattleShot = false;
   let capturedBossShot = false;
+  let capturedFinalBossShot = false;
   let capturedShrineShot = false;
   let capturedBattleRewardShot = false;
   let capturedVaultShot = false;
@@ -1977,6 +2027,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       if (isBossBattle && !capturedBossShot) {
         capturedBossShot = true;
         await maybeShot('boss-battle');
+      } else if (isBossBattle && shadow.floor >= 5 && !capturedFinalBossShot) {
+        capturedFinalBossShot = true;
+        await maybeShot('boss-battle-f5');
       } else if (!isBossBattle && !capturedBattleShot) {
         capturedBattleShot = true;
         await maybeShot('battle-ready');
@@ -2324,7 +2377,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
   const wallDurationMs = Date.now() - wallStart;
   const gameplayWallDurationMs = Math.max(
     0,
-    wallDurationMs - screenshotPausedMs - canvasCheckPausedMs - reloadPausedMs,
+    wallDurationMs - screenshotPausedMs - canvasCheckPausedMs - layoutCheckPausedMs - reloadPausedMs,
   );
 
   return {
@@ -2356,7 +2409,9 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     gameplayWallDurationMs,
     screenshotPausedMs,
     canvasCheckPausedMs,
+    ...(layoutCheckPausedMs > 0 ? { layoutCheckPausedMs } : {}),
     reloadPausedMs,
+    resumeTimeoutCount: telemetry.resumeTimeoutCount ?? 0,
     motionVerification: options.motionVerification,
     framePacing: telemetry.framePacing,
     longTasks: telemetry.longTasks,

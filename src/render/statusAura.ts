@@ -27,6 +27,7 @@ export interface UnitStatusAuraInput {
   readonly size: number; // sprite size (typically 128 front, 86 back)
   readonly isFront: boolean;
   readonly shield: number;
+  readonly hp?: number; // current HP (omitted/undefined treated as healthy)
   readonly maxHp: number;
   readonly weakness: number;
   readonly statuses?: readonly StatusEffectView[];
@@ -37,14 +38,27 @@ export interface UnitStatusAuraInput {
   readonly layer?: StatusAuraLayer;
 }
 
-const TWO_PI = Math.PI * 2;
+export const LOW_HP_CRISIS_THRESHOLD = 0.3;
 
-// Module-level dash tables — reused across frames with zero GC churn.
-const DASH_EMPTY: number[] = [];
-const DASH_SHIELD_FACET: number[] = [7, 5];
-const DASH_CORRODE_RING: number[] = [7, 5];
-const DASH_SEAL_SLOW: number[] = [5, 4];
-const DASH_WEAKNESS_CROWN: number[] = [6, 4];
+const TWO_PI = Math.PI * 2;
+const ECHO_BASE_RADIUS_RATIO = 1.06;
+
+// Module-level frozen dash tables — reused across frames with zero GC churn.
+const DASH_EMPTY: readonly number[] = Object.freeze([]);
+const DASH_SHIELD_FACET: readonly number[] = Object.freeze([7, 5]);
+const DASH_CORRODE_RING: readonly number[] = Object.freeze([7, 5]);
+const DASH_SEAL_SLOW: readonly number[] = Object.freeze([5, 4]);
+const DASH_WEAKNESS_CROWN: readonly number[] = Object.freeze([6, 4]);
+const DASH_LOW_HP_CRISIS: readonly number[] = Object.freeze([8, 5]);
+
+// Fixed pre-quantized PALETTE styles for Low-HP Crisis Aura (zero per-frame withAlpha churn).
+const CRISIS_INK_BACKING_STYLE = withAlpha(PALETTE.inkDeep, 0.72);
+const CRISIS_RING_CORAL_STYLE = withAlpha(PALETTE.dangerCoral, 0.88);
+const CRISIS_RING_CORAL_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.76);
+const CRISIS_CHEVRON_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.88);
+const CRISIS_CHEVRON_INK_CALM_DENSE_STYLE = withAlpha(PALETTE.inkDeep, 0.76);
+const CRISIS_CHEVRON_CORAL_STYLE = withAlpha(PALETTE.dangerCoral, 0.92);
+const CRISIS_CHEVRON_CORAL_CALM_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.78);
 
 // Precomputed unit vectors for a flat-top regular hexagon (0°, 60°, 120°, 180°, 240°, 300°).
 // Flat-top geometry contrasts cleanly against circular arcs and diamond target reticles,
@@ -92,9 +106,13 @@ function wrap01(v: number): number {
   return m >= 1 || m < 0 ? 0 : m;
 }
 
-function safeSetLineDash(ctx: CanvasRenderingContext2D, segments: number[]): void {
+function safeSetLineDash(ctx: CanvasRenderingContext2D, segments: readonly number[]): void {
   if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash(segments);
+    try {
+      ctx.setLineDash(segments as number[]);
+    } catch {
+      // Degrade cleanly on restricted/mock Canvas2D contexts without leaking ctx.save().
+    }
   }
 }
 
@@ -234,16 +252,40 @@ function traceTeardrop(
 }
 
 /**
+ * Pure threshold predicate for the Low-HP Crisis Aura (`0 < hp / maxHp <= 0.30`).
+ * Missing/undefined, zero/negative, or non-finite values safely resolve to `false`.
+ */
+export function isLowHpCrisis(
+  hp: number | undefined,
+  maxHp: number | undefined,
+): boolean {
+  return (
+    typeof hp === 'number' &&
+    Number.isFinite(hp) &&
+    hp > 0 &&
+    typeof maxHp === 'number' &&
+    Number.isFinite(maxHp) &&
+    maxHp > 0 &&
+    hp / maxHp <= LOW_HP_CRISIS_THRESHOLD
+  );
+}
+
+/**
  * O(1) fast-path check allowing callers (e.g. ExploreScene) to skip units
  * that have zero active on-creature status visuals.
  */
 export function hasVisibleStatusAura(
-  input: Pick<UnitStatusAuraInput, 'shield' | 'weakness' | 'statuses' | 'clanTelemetry'>,
+  input: Pick<UnitStatusAuraInput, 'shield' | 'weakness' | 'statuses' | 'clanTelemetry' | 'hp'> &
+    Partial<Pick<UnitStatusAuraInput, 'maxHp'>>,
 ): boolean {
   if (!input) {
     return false;
   }
-  if (safeNonNeg(input.shield) > 0 || safeNonNeg(input.weakness) > 0) {
+  if (
+    safeNonNeg(input.shield) > 0 ||
+    safeNonNeg(input.weakness) > 0 ||
+    isLowHpCrisis(input.hp, input.maxHp)
+  ) {
     return true;
   }
   const t = input.clanTelemetry;
@@ -370,6 +412,116 @@ function drawSealSlowShackle(
   safeSetLineDash(ctx, DASH_EMPTY);
 }
 
+function drawLowHpCrisisUnderlay(
+  ctx: CanvasRenderingContext2D,
+  plinthX: number,
+  plinthY: number,
+  size: number,
+  sizeFactor: number,
+  isFront: boolean,
+  animTime: number,
+  calmMotion: boolean,
+  dense: boolean,
+): void {
+  // Tight vertical footprint around plinthY so back-row rings stay strictly clear of mini-nameplates
+  const rx = size * (isFront ? 0.54 : 0.53);
+  const ry = size * (isFront ? 0.18 : 0.135);
+  const inkW = Math.max(1.2, (isFront ? 3.8 : 2.6) * sizeFactor);
+  const coralW = Math.max(0.8, (isFront ? 2.1 : 1.5) * sizeFactor);
+
+  // Two opposing broken plinth flank arcs with front/rear fracture gaps
+  const rightStart = -Math.PI * 0.34;
+  const rightEnd = Math.PI * 0.38;
+  const leftStart = Math.PI * 0.62;
+  const leftEnd = Math.PI * 1.34;
+
+  const hasGlobalAlpha = typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha);
+  const prevGlobalAlpha = hasGlobalAlpha ? ctx.globalAlpha : 1;
+  if (!calmMotion && hasGlobalAlpha) {
+    // Gentle low-frequency breath (~0.35 Hz, zero flashing, zero animated withAlpha floats)
+    const breathAlpha = 0.74 + 0.26 * (0.5 + 0.5 * Math.sin(animTime * 2.2));
+    ctx.globalAlpha = clamp(prevGlobalAlpha * breathAlpha, 0, 1);
+  }
+
+  ctx.lineCap = 'round';
+  safeSetLineDash(ctx, DASH_LOW_HP_CRISIS);
+
+  // Dark ink contrast backing
+  ctx.strokeStyle = CRISIS_INK_BACKING_STYLE;
+  ctx.lineWidth = inkW;
+  traceEllipseArc(ctx, plinthX, plinthY, rx, ry, rightStart, rightEnd);
+  ctx.stroke();
+  traceEllipseArc(ctx, plinthX, plinthY, rx, ry, leftStart, leftEnd);
+  ctx.stroke();
+
+  // Broken dangerCoral crisis ring
+  ctx.strokeStyle = dense ? CRISIS_RING_CORAL_DENSE_STYLE : CRISIS_RING_CORAL_STYLE;
+  ctx.lineWidth = coralW;
+  traceEllipseArc(ctx, plinthX, plinthY, rx, ry, rightStart, rightEnd);
+  ctx.stroke();
+  traceEllipseArc(ctx, plinthX, plinthY, rx, ry, leftStart, leftEnd);
+  ctx.stroke();
+
+  safeSetLineDash(ctx, DASH_EMPTY);
+  if (!calmMotion && hasGlobalAlpha) {
+    ctx.globalAlpha = prevGlobalAlpha;
+  }
+}
+
+function drawLowHpCrisisOverlay(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  sizeFactor: number,
+  isFront: boolean,
+  animTime: number,
+  calmMotion: boolean,
+  dense: boolean,
+): void {
+  const calmDense = calmMotion && dense;
+  const breath = calmMotion ? 0 : Math.sin(animTime * 2.2);
+  const drift = calmMotion ? 0 : breath * (r * 0.018);
+
+  const hasGlobalAlpha = typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha);
+  const prevGlobalAlpha = hasGlobalAlpha ? ctx.globalAlpha : 1;
+  if (!calmMotion && hasGlobalAlpha) {
+    const breathAlpha = 0.76 + 0.24 * (0.5 + 0.5 * breath);
+    ctx.globalAlpha = clamp(prevGlobalAlpha * breathAlpha, 0, 1);
+  }
+
+  const armX = r * 0.13;
+  const armY = r * 0.14;
+  const inkW = Math.max(1.3, (isFront ? 4.0 : 2.9) * sizeFactor);
+  const coralW = Math.max(0.85, (isFront ? 2.0 : 1.45) * sizeFactor);
+
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'square';
+
+  // Two crisp CVD-safe shoulder fracture/warning chevron ticks strictly outside 0.75 * r face core
+  for (let side = -1; side <= 1; side += 2) {
+    const sx = cx + side * (r * 0.78 + drift);
+    const sy = cy - r * 0.5;
+
+    ctx.beginPath();
+    ctx.moveTo(sx - side * armX * 0.65, sy - armY);
+    ctx.lineTo(sx + side * armX, sy - armY * 0.15);
+    ctx.lineTo(sx + side * armX * 0.15, sy + armY);
+
+    ctx.strokeStyle = calmDense ? CRISIS_CHEVRON_INK_CALM_DENSE_STYLE : CRISIS_CHEVRON_INK_STYLE;
+    ctx.lineWidth = inkW;
+    ctx.stroke();
+
+    ctx.strokeStyle = calmDense ? CRISIS_CHEVRON_CORAL_CALM_DENSE_STYLE : CRISIS_CHEVRON_CORAL_STYLE;
+    ctx.lineWidth = coralW;
+    ctx.stroke();
+  }
+
+  if (!calmMotion && hasGlobalAlpha) {
+    ctx.globalAlpha = prevGlobalAlpha;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Layer 2 (Envelope): Echo Resonance Arcs & Shield Hexagonal Barrier Shell
 // ---------------------------------------------------------------------------
@@ -398,7 +550,7 @@ function drawEchoAura(
   ctx.lineCap = 'round';
 
   for (let i = 0; i < rings; i += 1) {
-    const ringR = safeRadius(r * (0.96 + i * 0.14) + pulse);
+    const ringR = safeRadius(r * (ECHO_BASE_RADIUS_RATIO + i * 0.14) + pulse);
     const arcSpan = Math.PI * (0.25 - i * 0.025);
     const alpha = clamp((calmDense ? 0.76 : 0.84) - i * 0.16, 0.28, 0.92);
     const color = i === 1 ? PALETTE.jadeBright : PALETTE.clanEcho;
@@ -444,7 +596,7 @@ function drawEchoAura(
 
   // Stored pendingEcho damage: 4 diamond resonance nodes anchored at primary arc tips
   if (pendingEcho > 0) {
-    const primaryR = safeRadius(r * 0.96 + pulse);
+    const primaryR = safeRadius(r * ECHO_BASE_RADIUS_RATIO + pulse);
     const arcSpan = Math.PI * 0.25;
     const cosA = Math.cos(arcSpan);
     const sinA = Math.sin(arcSpan);
@@ -485,7 +637,7 @@ function drawEchoAura(
   }
 }
 
-function drawShieldBarrier(
+function drawShieldBarrierUnderlay(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
@@ -506,12 +658,12 @@ function drawShieldBarrier(
   const hexR = safeRadius(r * 1.14 * breathScale);
   const innerR = safeRadius(hexR * 0.89);
 
-  // 1. Translucent ice-jade hexagonal crystal dome fill
+  // 1. Soft translucent ice-jade hexagonal crystal backing fill behind creature silhouette
   ctx.fillStyle = withAlpha(PALETTE.elWater, 0.1 + strength * 0.08);
   traceHexagon(ctx, cx, cy, hexR);
   ctx.fill();
 
-  // 2. Crisp outer hexagonal rim (PALETTE.elWater)
+  // 2. Crisp outer hexagonal backing frame (PALETTE.elWater)
   ctx.lineJoin = 'miter';
   ctx.lineCap = 'round';
   ctx.strokeStyle = withAlpha(
@@ -522,15 +674,40 @@ function drawShieldBarrier(
   traceHexagon(ctx, cx, cy, hexR);
   ctx.stroke();
 
-  // 3. Inner dashed hexagonal crystalline ring (PALETTE.jadeBright)
+  // 3. Inner dashed hexagonal crystalline backing ring (behind creature so face remains crisp)
   ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.34 + strength * 0.22 + shimmer * 0.1);
   ctx.lineWidth = Math.max(0.6, (isFront ? 1.15 : 0.85) * sizeFactor);
   safeSetLineDash(ctx, DASH_SHIELD_FACET);
   traceHexagon(ctx, cx, cy, innerR);
   ctx.stroke();
   safeSetLineDash(ctx, DASH_EMPTY);
+}
 
-  // 4. Solid faceted highlight bevels on top-left (3->4->5) and bottom-right (0->1->2) edges
+function drawShieldBarrierOverlay(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  sizeFactor: number,
+  isFront: boolean,
+  shield: number,
+  maxHp: number,
+  animTime: number,
+  calmMotion: boolean,
+  dense: boolean,
+): void {
+  const denom = Math.max(1, safeNonNeg(maxHp) * 0.45);
+  const strength = clamp(shield / denom, 0.2, 1);
+  const calmDense = calmMotion && dense;
+  const shimmer = calmMotion ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 2.6);
+  const breathScale = calmMotion ? 1 : 1 + Math.sin(animTime * 2.2) * 0.015;
+  const hexR = safeRadius(r * 1.14 * breathScale);
+  const innerR = safeRadius(hexR * 0.89);
+
+  // 1. Lightweight foreground specular corner bevels (top-left 3->4->5 & bottom-right 0->1->2)
+  // Positioned along innerR (>= 0.865 * r), keeping the inner 0.75 * r creature face core clear.
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'round';
   ctx.strokeStyle = withAlpha(
     PALETTE.jadeBright,
     calmDense ? 0.6 + strength * 0.18 : 0.72 + strength * 0.2 + shimmer * 0.08,
@@ -553,7 +730,7 @@ function drawShieldBarrier(
     );
     ctx.stroke();
 
-    // Compact colorblind-safe 135° diagonal shimmer hatch ticks (2 batched lines in dense 3+ stacks)
+    // Compact CVD-safe 135° diagonal etch ticks nestled in upper-left corner strictly outside 0.75 * r
     ctx.strokeStyle = withAlpha(
       PALETTE.jadeBright,
       calmDense ? 0.52 + strength * 0.2 : 0.58 + strength * 0.24 + shimmer * 0.08,
@@ -561,10 +738,9 @@ function drawShieldBarrier(
     ctx.lineWidth = Math.max(0.65, (isFront ? 1.45 : 1.05) * sizeFactor);
     ctx.beginPath();
     for (let k = 0; k < 2; k += 1) {
-      const step = k * (innerR * 0.068);
-      const hx = cx - innerR * 0.54 + step;
-      const hy = cy - innerR * 0.62 + step;
-      const hl = innerR * (0.115 - k * 0.01);
+      const hx = cx - innerR * (0.5 - k * 0.012);
+      const hy = cy - innerR * (0.785 - k * 0.052);
+      const hl = innerR * (0.055 + k * 0.011);
       ctx.moveTo(hx - hl, hy + hl);
       ctx.lineTo(hx + hl, hy - hl);
     }
@@ -592,24 +768,23 @@ function drawShieldBarrier(
   );
   ctx.stroke();
 
-  // 5. Colorblind-safe 135° diagonal shimmer hatch ticks inside upper-left corner (ART.md §3.2)
-  // Exact 135° lines satisfy dy = -dx (running bottom-left to top-right, tucked cleanly inside the upper-left corner).
+  // 2. CVD-safe 135° diagonal etch ticks tucked in upper-left crystal corner strictly outside 0.75 * r
+  // Exact 135° lines satisfy dy = -dx (running bottom-left to top-right).
   const hatchCount = strength >= 0.72 ? 4 : strength >= 0.38 ? 3 : 2;
   ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.58 + strength * 0.24 + shimmer * 0.08);
   ctx.lineWidth = Math.max(0.65, (isFront ? 1.45 : 1.05) * sizeFactor);
   for (let k = 0; k < hatchCount; k += 1) {
-    const step = k * (innerR * 0.068);
-    const hx = cx - innerR * 0.54 + step;
-    const hy = cy - innerR * 0.62 + step;
-    const hl = innerR * (0.115 - k * 0.01);
+    const hx = cx - innerR * (0.5 - k * 0.012);
+    const hy = cy - innerR * (0.785 - k * 0.052);
+    const hl = innerR * (0.055 + k * 0.011);
     ctx.beginPath();
     ctx.moveTo(hx - hl, hy + hl);
     ctx.lineTo(hx + hl, hy - hl);
     ctx.stroke();
   }
 
-  // 6. Six bright corner crystal nodes along hexagon vertices
-  const nodeR = Math.max(1.2, (isFront ? 2.8 : 2.0) * sizeFactor * (0.85 + strength * 0.3));
+  // 3. Subtle corner crystal vertex accents along outer hexagon perimeter (1.14 * r)
+  const nodeR = Math.max(1.1, (isFront ? 2.4 : 1.75) * sizeFactor * (0.85 + strength * 0.25));
   ctx.fillStyle = withAlpha(PALETTE.jadeBright, 0.8 + shimmer * 0.18);
   ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.78);
   ctx.lineWidth = Math.max(0.55, (isFront ? 1.0 : 0.8) * sizeFactor);
@@ -1431,6 +1606,7 @@ export function drawUnitStatusAuras(
   const hasWeakness = weakness > 0;
   const hasVulnerable = vulnerableStacks > 0;
   const hasChargeLock = chargeLockStacks > 0;
+  const hasLowHpCrisis = isLowHpCrisis(input.hp, input.maxHp);
 
   const activeCount =
     (hasShield ? 1 : 0) +
@@ -1442,16 +1618,18 @@ export function drawUnitStatusAuras(
     (hasSeal ? 1 : 0) +
     (hasEcho ? 1 : 0);
 
-  if (activeCount === 0) {
+  if (activeCount === 0 && !hasLowHpCrisis) {
     return;
   }
 
   const layer: StatusAuraLayer = input.layer ?? 'all';
   const drawUnderlay = layer !== 'overlay';
   const drawOverlay = layer !== 'underlay';
-  const hasUnderlayVisual = hasEmber || hasCorrode || sealSlow > 0;
+  const hasUnderlayVisual =
+    hasEmber || hasCorrode || sealSlow > 0 || hasShield || hasLowHpCrisis;
   const hasOverlayVisual =
     hasShield ||
+    hasLowHpCrisis ||
     hasEcho ||
     hasCorrode ||
     hasEmber ||
@@ -1510,7 +1688,7 @@ export function drawUnitStatusAuras(
     ctx.miterLimit = 3;
     // Back-to-front visual layering so stacked statuses remain crisp & distinct:
 
-    // Layer 1 (underlay): Ground / plinth auras (anchored to stationary pedestal, drawn behind creature)
+    // Layer 1 (underlay): Ground / plinth auras & shield crystal backing (drawn behind creature)
     if (drawUnderlay) {
       if (hasEmber) {
         drawEmberPlinthHalo(
@@ -1540,12 +1718,40 @@ export function drawUnitStatusAuras(
           calmMotion,
         );
       }
+      if (hasLowHpCrisis) {
+        drawLowHpCrisisUnderlay(
+          ctx,
+          plinthX,
+          plinthY,
+          size,
+          sizeFactor,
+          isFront,
+          animTime,
+          calmMotion,
+          dense,
+        );
+      }
+      if (hasShield) {
+        drawShieldBarrierUnderlay(
+          ctx,
+          cx,
+          cy,
+          r,
+          sizeFactor,
+          isFront,
+          shield,
+          input.maxHp,
+          animTime,
+          calmMotion,
+          dense,
+        );
+      }
     }
 
     if (drawOverlay) {
-      // Layer 2: Translucent hexagonal shield barrier behind crisp outer echo resonance arcs
+      // Layer 2: Lightweight foreground shield specular highlights & outer echo resonance arcs
       if (hasShield) {
-        drawShieldBarrier(
+        drawShieldBarrierOverlay(
           ctx,
           cx,
           cy,
@@ -1655,6 +1861,19 @@ export function drawUnitStatusAuras(
           sizeFactor,
           isFront,
           weakness,
+          animTime,
+          calmMotion,
+          dense,
+        );
+      }
+      if (hasLowHpCrisis) {
+        drawLowHpCrisisOverlay(
+          ctx,
+          cx,
+          cy,
+          r,
+          sizeFactor,
+          isFront,
           animTime,
           calmMotion,
           dense,

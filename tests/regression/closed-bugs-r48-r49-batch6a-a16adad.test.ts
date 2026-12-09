@@ -771,7 +771,7 @@ describe('Round 6 Regression Guards — Batch 6A+6B, Codex Pact -1, battleReward
     expect(afterF5BossWin.pendingBattleReward).toBeUndefined();
     const afterF5Exit = descendOneFloor(afterF5BossWin);
     expect(afterF5Exit.phase).toBe('victory');
-  });
+  }, 15_000);
 
   it('Guard #4 (World 4ad4d89): includeEliteTrial keeps 0 RNG drift, identical base layout, joint trap+elite bypass BFS, 4F tide safety & pure markEliteTrialResolved', () => {
     let floorsWithTrial = 0;

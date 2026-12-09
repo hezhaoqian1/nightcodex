@@ -328,6 +328,8 @@ export function traceEllipseSafe(
   ry: number,
 ): void {
   if (
+    !ctx ||
+    typeof ctx !== 'object' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(rx) ||
@@ -342,10 +344,13 @@ export function traceEllipseSafe(
     return;
   }
   ctx.save();
-  ctx.translate(cx, cy);
-  ctx.scale(1, safeRy / safeRx);
-  ctx.arc(0, 0, safeRx, 0, Math.PI * 2);
-  ctx.restore();
+  try {
+    ctx.translate(cx, cy);
+    ctx.scale(1, safeRy / safeRx);
+    ctx.arc(0, 0, safeRx, 0, Math.PI * 2);
+  } finally {
+    ctx.restore();
+  }
 }
 
 // =============================================================================
@@ -357,6 +362,9 @@ export function drawCastSigil(
   effect: ElementalEffectView,
   opts: ElementalDrawOptions,
 ): void {
+  if (!ctx || typeof ctx !== 'object' || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+    return;
+  }
   const element = effect.element;
   if (!isValidElementId(element) || !isValidTimedEffect(effect)) {
     return;
@@ -385,6 +393,7 @@ export function drawCastSigil(
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();
+  try {
   ctx.translate(effect.x, effect.y);
 
   // Reduced motion: calm, static, non-rotating single-stroke subtle emblem ring (0 fills, alpha <= 0.34)
@@ -410,7 +419,6 @@ export function drawCastSigil(
       ctx.arc(0, 0, r, 0, Math.PI * 2);
     }
     ctx.stroke();
-    ctx.restore();
     return;
   }
 
@@ -418,32 +426,35 @@ export function drawCastSigil(
     case 'metal': {
       // Pure angular sword-draw chevrons + silver diamond crosshair (0 bezier curves, 0 arcs!)
       ctx.save();
-      ctx.rotate(angle);
-      const maxSpan = backRow ? 54 : 74;
-      const layers = isUlt ? 4 : isHeavyTier ? 3 : 2;
-      for (let l = 0; l < layers; l++) {
-        const shift = Math.min(maxSpan - 12, (6 + 13 * e + l * 8.5) * s);
-        const spanY = Math.min(maxSpan * 0.72, (16 + 7 * e + l * 6.5) * s);
-        const tipX = Math.min(maxSpan, shift + (13 + l * 4) * s);
-        const thick = Math.max(2.2, (5.8 - l * 0.9) * s);
-        ctx.beginPath();
-        ctx.moveTo(shift - thick, -spanY);
-        ctx.lineTo(tipX, 0);
-        ctx.lineTo(shift - thick, spanY);
-        ctx.lineTo(shift - thick * 2.0, spanY * 0.72);
-        ctx.lineTo(tipX - thick * 1.35, 0);
-        ctx.lineTo(shift - thick * 2.0, -spanY * 0.72);
-        ctx.closePath();
-        ctx.fillStyle = withAlpha(
-          l % 2 === 0 ? PALETTE.elMetal : PALETTE.amberBright,
-          alpha * (0.8 - l * 0.08) * fillMul,
-        );
-        ctx.fill();
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.9 * strokeMul);
-        ctx.lineWidth = Math.max(1, 1.5 * (1 - t * 0.35));
-        ctx.stroke();
+      try {
+        ctx.rotate(angle);
+        const maxSpan = backRow ? 54 : 74;
+        const layers = isUlt ? 4 : isHeavyTier ? 3 : 2;
+        for (let l = 0; l < layers; l++) {
+          const shift = Math.min(maxSpan - 12, (6 + 13 * e + l * 8.5) * s);
+          const spanY = Math.min(maxSpan * 0.72, (16 + 7 * e + l * 6.5) * s);
+          const tipX = Math.min(maxSpan, shift + (13 + l * 4) * s);
+          const thick = Math.max(2.2, (5.8 - l * 0.9) * s);
+          ctx.beginPath();
+          ctx.moveTo(shift - thick, -spanY);
+          ctx.lineTo(tipX, 0);
+          ctx.lineTo(shift - thick, spanY);
+          ctx.lineTo(shift - thick * 2.0, spanY * 0.72);
+          ctx.lineTo(tipX - thick * 1.35, 0);
+          ctx.lineTo(shift - thick * 2.0, -spanY * 0.72);
+          ctx.closePath();
+          ctx.fillStyle = withAlpha(
+            l % 2 === 0 ? PALETTE.elMetal : PALETTE.amberBright,
+            alpha * (0.8 - l * 0.08) * fillMul,
+          );
+          ctx.fill();
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.9 * strokeMul);
+          ctx.lineWidth = Math.max(1, 1.5 * (1 - t * 0.35));
+          ctx.stroke();
+        }
+      } finally {
+        ctx.restore();
       }
-      ctx.restore();
 
       const dR = Math.min(backRow ? 28 : 38, (15 + 10 * e) * s);
       ctx.beginPath();
@@ -555,28 +566,31 @@ export function drawCastSigil(
         ctx.stroke();
       }
       ctx.save();
-      ctx.rotate(angle);
-      const crestSpan = Math.min(backRow ? 30 : 42, (18 + 8 * e) * s);
-      ctx.beginPath();
-      ctx.moveTo(4 * s, -crestSpan);
-      if (hasQuad) {
-        ctx.quadraticCurveTo(22 * s, 0, 4 * s, crestSpan);
-        ctx.quadraticCurveTo(13 * s, 0, 4 * s, -crestSpan);
-      } else {
-        ctx.lineTo(20 * s, 0);
-        ctx.lineTo(4 * s, crestSpan);
-        ctx.lineTo(12 * s, 0);
+      try {
+        ctx.rotate(angle);
+        const crestSpan = Math.min(backRow ? 30 : 42, (18 + 8 * e) * s);
+        ctx.beginPath();
+        ctx.moveTo(4 * s, -crestSpan);
+        if (hasQuad) {
+          ctx.quadraticCurveTo(22 * s, 0, 4 * s, crestSpan);
+          ctx.quadraticCurveTo(13 * s, 0, 4 * s, -crestSpan);
+        } else {
+          ctx.lineTo(20 * s, 0);
+          ctx.lineTo(4 * s, crestSpan);
+          ctx.lineTo(12 * s, 0);
+        }
+        ctx.closePath();
+        ctx.fillStyle = withAlpha(PALETTE.elWater, alpha * 0.56 * fillMul);
+        ctx.fill();
+        const crestIvoryAlpha = resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
+        if (crestIvoryAlpha > 0.005) {
+          ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, crestIvoryAlpha);
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+      } finally {
+        ctx.restore();
       }
-      ctx.closePath();
-      ctx.fillStyle = withAlpha(PALETTE.elWater, alpha * 0.56 * fillMul);
-      ctx.fill();
-      const crestIvoryAlpha = resolveIvoryAlpha(alpha * 0.88 * coreFlareMul, opts);
-      if (crestIvoryAlpha > 0.005) {
-        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, crestIvoryAlpha);
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-      }
-      ctx.restore();
       break;
     }
 
@@ -690,8 +704,9 @@ export function drawCastSigil(
     default:
       assertNever(element);
   }
-
-  ctx.restore();
+  } finally {
+    ctx.restore();
+  }
 }
 
 // =============================================================================
@@ -703,6 +718,9 @@ export function drawElementProjectile(
   effect: ElementalEffectView,
   opts: ElementalDrawOptions,
 ): void {
+  if (!ctx || typeof ctx !== 'object' || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+    return;
+  }
   const element = effect.element;
   if (
     !isValidElementId(element) ||
@@ -755,16 +773,19 @@ export function drawElementProjectile(
     const padStart = Math.min(14, dist * 0.2);
     const padEnd = Math.min(10, dist * 0.2);
     ctx.save();
-    ctx.translate(effect.sourceX, effect.sourceY);
-    ctx.rotate(Math.atan2(dy, dx));
-    ctx.beginPath();
-    ctx.moveTo(padStart, 0);
-    ctx.lineTo(Math.max(padStart + 1, dist - padEnd), 0);
-    ctx.strokeStyle = withAlpha(ELEMENT_COLORS[element], alpha * 0.38);
-    ctx.lineWidth = Math.max(1.2, (isUlt ? 2.8 : 1.8) * Math.min(1.15, s));
-    ctx.lineCap = 'round';
-    ctx.stroke();
-    ctx.restore();
+    try {
+      ctx.translate(effect.sourceX, effect.sourceY);
+      ctx.rotate(Math.atan2(dy, dx));
+      ctx.beginPath();
+      ctx.moveTo(padStart, 0);
+      ctx.lineTo(Math.max(padStart + 1, dist - padEnd), 0);
+      ctx.strokeStyle = withAlpha(ELEMENT_COLORS[element], alpha * 0.38);
+      ctx.lineWidth = Math.max(1.2, (isUlt ? 2.8 : 1.8) * Math.min(1.15, s));
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    } finally {
+      ctx.restore();
+    }
     return;
   }
 
@@ -780,6 +801,7 @@ export function drawElementProjectile(
     const ny = dx / dist;
 
     ctx.save();
+    try {
     ctx.translate(effect.sourceX, effect.sourceY);
 
     ctx.beginPath();
@@ -853,12 +875,14 @@ export function drawElementProjectile(
       ctx.lineWidth = 1.2;
       ctx.stroke();
     }
-
-    ctx.restore();
+    } finally {
+      ctx.restore();
+    }
     return;
   }
 
   ctx.save();
+  try {
   ctx.translate(effect.sourceX, effect.sourceY);
   ctx.rotate(Math.atan2(dy, dx));
 
@@ -929,20 +953,23 @@ export function drawElementProjectile(
         const tipLen = (14 + (isUlt ? 6 : 2)) * s * (1 - geomT * 0.25);
         const tipW = (4.6 + (isHeavyTier ? 1.2 : 0)) * s;
         ctx.save();
-        ctx.translate(headX, headPy);
-        ctx.rotate(headAng);
-        ctx.beginPath();
-        ctx.moveTo(-tipLen, 0);
-        ctx.lineTo(-tipLen * 0.25, -tipW);
-        ctx.lineTo(tipLen * 0.45, 0);
-        ctx.lineTo(-tipLen * 0.25, tipW);
-        ctx.closePath();
-        ctx.fillStyle = withAlpha(PALETTE.elMetal, alpha * 0.9 * fillMul);
-        ctx.fill();
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88 * strokeMul);
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-        ctx.restore();
+        try {
+          ctx.translate(headX, headPy);
+          ctx.rotate(headAng);
+          ctx.beginPath();
+          ctx.moveTo(-tipLen, 0);
+          ctx.lineTo(-tipLen * 0.25, -tipW);
+          ctx.lineTo(tipLen * 0.45, 0);
+          ctx.lineTo(-tipLen * 0.25, tipW);
+          ctx.closePath();
+          ctx.fillStyle = withAlpha(PALETTE.elMetal, alpha * 0.9 * fillMul);
+          ctx.fill();
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.88 * strokeMul);
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        } finally {
+          ctx.restore();
+        }
 
         // Crisp angular geometric ricochet glint node right at the bend
         if (crossesBend) {
@@ -975,34 +1002,37 @@ export function drawElementProjectile(
         const beamHalfW =
           (i === 1 && isUlt ? 4.8 : isHeavyTier ? 3.8 : 3.2) * s * (1 - geomT * 0.35);
         ctx.save();
-        ctx.translate(0, oy);
-        ctx.rotate(fanA);
-        ctx.beginPath();
-        ctx.moveTo(tailX, 0);
-        ctx.lineTo(tailX + segLen * 0.68, -beamHalfW);
-        ctx.lineTo(headX, 0);
-        ctx.lineTo(tailX + segLen * 0.68, beamHalfW);
-        ctx.closePath();
-        const useIvoryBeam = i % 2 !== 0 && !suppressFlare;
-        ctx.fillStyle = withAlpha(
-          useIvoryBeam ? WARM_IVORY_GLOW : PALETTE.elMetal,
-          useIvoryBeam ? resolveIvoryAlpha(alpha * 0.84, opts) : alpha * 0.84 * fillMul,
-        );
-        ctx.fill();
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85 * strokeMul);
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-
-        const needleIvoryAlpha = resolveIvoryAlpha(alpha * 0.94 * coreFlareMul, opts);
-        if (needleIvoryAlpha > 0.005) {
+        try {
+          ctx.translate(0, oy);
+          ctx.rotate(fanA);
           ctx.beginPath();
           ctx.moveTo(tailX, 0);
+          ctx.lineTo(tailX + segLen * 0.68, -beamHalfW);
           ctx.lineTo(headX, 0);
-          ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, needleIvoryAlpha);
-          ctx.lineWidth = Math.max(0.9, (isHeavyTier ? 2.0 : 1.6) * (1 - t * 0.35));
+          ctx.lineTo(tailX + segLen * 0.68, beamHalfW);
+          ctx.closePath();
+          const useIvoryBeam = i % 2 !== 0 && !suppressFlare;
+          ctx.fillStyle = withAlpha(
+            useIvoryBeam ? WARM_IVORY_GLOW : PALETTE.elMetal,
+            useIvoryBeam ? resolveIvoryAlpha(alpha * 0.84, opts) : alpha * 0.84 * fillMul,
+          );
+          ctx.fill();
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.85 * strokeMul);
+          ctx.lineWidth = 1.2;
           ctx.stroke();
+
+          const needleIvoryAlpha = resolveIvoryAlpha(alpha * 0.94 * coreFlareMul, opts);
+          if (needleIvoryAlpha > 0.005) {
+            ctx.beginPath();
+            ctx.moveTo(tailX, 0);
+            ctx.lineTo(headX, 0);
+            ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, needleIvoryAlpha);
+            ctx.lineWidth = Math.max(0.9, (isHeavyTier ? 2.0 : 1.6) * (1 - t * 0.35));
+            ctx.stroke();
+          }
+        } finally {
+          ctx.restore();
         }
-        ctx.restore();
       }
       break;
     }
@@ -1064,19 +1094,22 @@ export function drawElementProjectile(
             const ly = 2 * u * (1 - u) * rawCurv + vShift + side * (6 + 3.5 * e) * s;
             const lr = (5.0 + (lf % 2) * 1.4) * s * (1 - geomT * 0.25);
             ctx.save();
-            ctx.translate(lx, ly);
-            ctx.rotate(side * (0.45 + 0.25 * t * motionMul));
-            ctx.beginPath();
-            traceLeafShape(ctx, lr, lr * 0.72, lr * 0.55, hasQuad);
-            ctx.fillStyle = withAlpha(
-              lf % 2 === 0 ? PALETTE.jadeBright : PALETTE.elWood,
-              alpha * 0.84 * fillMul,
-            );
-            ctx.fill();
-            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.75 * strokeMul);
-            ctx.lineWidth = 0.9;
-            ctx.stroke();
-            ctx.restore();
+            try {
+              ctx.translate(lx, ly);
+              ctx.rotate(side * (0.45 + 0.25 * t * motionMul));
+              ctx.beginPath();
+              traceLeafShape(ctx, lr, lr * 0.72, lr * 0.55, hasQuad);
+              ctx.fillStyle = withAlpha(
+                lf % 2 === 0 ? PALETTE.jadeBright : PALETTE.elWood,
+                alpha * 0.84 * fillMul,
+              );
+              ctx.fill();
+              ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.75 * strokeMul);
+              ctx.lineWidth = 0.9;
+              ctx.stroke();
+            } finally {
+              ctx.restore();
+            }
           }
           continue;
         }
@@ -1129,19 +1162,22 @@ export function drawElementProjectile(
           const ly = Math.sin(u * Math.PI * 2) * (-amp * 0.42) + side * (7 + 4 * e) * s;
           const lr = (5.2 + (lf % 2) * 1.4) * s * (1 - geomT * 0.25);
           ctx.save();
-          ctx.translate(lx, ly);
-          ctx.rotate(side * (0.45 + 0.25 * t * motionMul));
-          ctx.beginPath();
-          traceLeafShape(ctx, lr, lr * 0.72, lr * 0.55, hasQuad);
-          ctx.fillStyle = withAlpha(
-            lf % 2 === 0 ? PALETTE.jadeBright : PALETTE.elWood,
-            alpha * 0.84 * fillMul,
-          );
-          ctx.fill();
-          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.75 * strokeMul);
-          ctx.lineWidth = 0.9;
-          ctx.stroke();
-          ctx.restore();
+          try {
+            ctx.translate(lx, ly);
+            ctx.rotate(side * (0.45 + 0.25 * t * motionMul));
+            ctx.beginPath();
+            traceLeafShape(ctx, lr, lr * 0.72, lr * 0.55, hasQuad);
+            ctx.fillStyle = withAlpha(
+              lf % 2 === 0 ? PALETTE.jadeBright : PALETTE.elWood,
+              alpha * 0.84 * fillMul,
+            );
+            ctx.fill();
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.75 * strokeMul);
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
+          } finally {
+            ctx.restore();
+          }
         }
       }
       break;
@@ -1450,8 +1486,9 @@ export function drawElementProjectile(
     default:
       assertNever(element);
   }
-
-  ctx.restore();
+  } finally {
+    ctx.restore();
+  }
 }
 
 // =============================================================================
@@ -1466,7 +1503,15 @@ export function drawFireStrike(
   alpha: number,
   opts: ElementalDrawOptions,
 ): void {
-  if (!isValidStrikeInput(effect, t, e, alpha)) {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !effect ||
+    typeof effect !== 'object' ||
+    !opts ||
+    typeof opts !== 'object' ||
+    !isValidStrikeInput(effect, t, e, alpha)
+  ) {
     return;
   }
   const safeT = clamp(t, 0, 1);
@@ -1508,8 +1553,12 @@ export function drawFireStrike(
   const hasBezier = typeof ctx.bezierCurveTo === 'function';
   const motionTime = calm ? 0 : safeT;
   const tilt = resolveStrikeTiltOffset(effect);
-  if (Math.abs(tilt) > 0.0001) {
+  const hasTilt = Math.abs(tilt) > 0.0001;
+  if (hasTilt) {
     ctx.save();
+  }
+  try {
+  if (hasTilt) {
     ctx.rotate(tilt * 0.55);
   }
   for (let i = 0; i < tongueCount; i++) {
@@ -1613,8 +1662,10 @@ export function drawFireStrike(
       }
     }
   }
-  if (Math.abs(tilt) > 0.0001) {
-    ctx.restore();
+  } finally {
+    if (hasTilt) {
+      ctx.restore();
+    }
   }
 }
 
@@ -1626,7 +1677,15 @@ export function drawWaterStrike(
   alpha: number,
   opts: ElementalDrawOptions,
 ): void {
-  if (!isValidStrikeInput(effect, t, e, alpha)) {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !effect ||
+    typeof effect !== 'object' ||
+    !opts ||
+    typeof opts !== 'object' ||
+    !isValidStrikeInput(effect, t, e, alpha)
+  ) {
     return;
   }
   const safeT = clamp(t, 0, 1);
@@ -1665,6 +1724,7 @@ export function drawWaterStrike(
 
   // 2. Sweeping crescent surging wave-crest wrapping across target (branch-cut-free elevation tilt; damped on back row for [J]/[K] clearance)
   ctx.save();
+  try {
   ctx.rotate(
     computeStrikeElevationTilt(effect) -
       0.18 +
@@ -1759,7 +1819,9 @@ export function drawWaterStrike(
     ctx.lineWidth = 1.6;
     ctx.stroke();
   }
-  ctx.restore();
+  } finally {
+    ctx.restore();
+  }
 }
 
 export function drawWoodStrike(
@@ -1770,7 +1832,15 @@ export function drawWoodStrike(
   alpha: number,
   opts: ElementalDrawOptions,
 ): void {
-  if (!isValidStrikeInput(effect, t, e, alpha)) {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !effect ||
+    typeof effect !== 'object' ||
+    !opts ||
+    typeof opts !== 'object' ||
+    !isValidStrikeInput(effect, t, e, alpha)
+  ) {
     return;
   }
   const safeT = clamp(t, 0, 1);
@@ -1791,6 +1861,7 @@ export function drawWoodStrike(
   const lashCount = effect.isHeavy || isUltimate ? 3 : 2;
 
   ctx.save();
+  try {
   ctx.rotate(computeStrikeElevationTilt(effect) + resolveStrikeTiltOffset(effect));
 
   for (let v = 0; v < lashCount; v++) {
@@ -1865,7 +1936,9 @@ export function drawWoodStrike(
     ctx.arc(0, 0, Math.min(backRow ? 44 : 82, whorlR * 1.26), spinB, spinB + Math.PI * 1.15);
     ctx.stroke();
   }
-  ctx.restore();
+  } finally {
+    ctx.restore();
+  }
 }
 
 export function drawMetalStrike(
@@ -1876,7 +1949,15 @@ export function drawMetalStrike(
   alpha: number,
   opts: ElementalDrawOptions,
 ): void {
-  if (!isValidStrikeInput(effect, t, e, alpha)) {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !effect ||
+    typeof effect !== 'object' ||
+    !opts ||
+    typeof opts !== 'object' ||
+    !isValidStrikeInput(effect, t, e, alpha)
+  ) {
     return;
   }
   const safeT = clamp(t, 0, 1);
@@ -1902,6 +1983,7 @@ export function drawMetalStrike(
   for (let i = 0; i < slashOffsets.length; i++) {
     const ang = angle + (slashOffsets[i] ?? 0);
     ctx.save();
+    try {
     ctx.rotate(ang);
 
     ctx.beginPath();
@@ -1950,8 +2032,9 @@ export function drawMetalStrike(
         ctx.stroke();
       }
     }
-
-    ctx.restore();
+    } finally {
+      ctx.restore();
+    }
   }
 
   // 2. Crisp 4-point specular metallic glint right at the X-intersection (stroke-only in reducedMotion or governor-suppressed flare)
@@ -1995,7 +2078,15 @@ export function drawEarthStrike(
   alpha: number,
   opts: ElementalDrawOptions,
 ): void {
-  if (!isValidStrikeInput(effect, t, e, alpha)) {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !effect ||
+    typeof effect !== 'object' ||
+    !opts ||
+    typeof opts !== 'object' ||
+    !isValidStrikeInput(effect, t, e, alpha)
+  ) {
     return;
   }
   const safeT = clamp(t, 0, 1);
@@ -2020,38 +2111,44 @@ export function drawEarthStrike(
   const slamW = Math.min(backRow ? 28 : 38, (22 + 5 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
   const slamH = Math.min(backRow ? 36 : 72, (40 + 8 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
   const tilt = resolveStrikeTiltOffset(effect);
-  if (Math.abs(tilt) > 0.0001) {
+  const hasTilt = Math.abs(tilt) > 0.0001;
+  if (hasTilt) {
     ctx.save();
-    ctx.translate(0, groundY);
-    ctx.rotate(tilt * 0.45);
-    ctx.translate(0, -groundY);
   }
+  try {
+    if (hasTilt) {
+      ctx.translate(0, groundY);
+      ctx.rotate(tilt * 0.45);
+      ctx.translate(0, -groundY);
+    }
 
-  ctx.beginPath();
-  ctx.moveTo(0, groundY + slamY * 0.35);
-  ctx.lineTo(slamW, groundY - slamH * 0.42 + slamY);
-  ctx.lineTo(slamW * 0.65, groundY - slamH + slamY);
-  ctx.lineTo(-slamW * 0.65, groundY - slamH + slamY);
-  ctx.lineTo(-slamW, groundY - slamH * 0.42 + slamY);
-  ctx.closePath();
-  ctx.fillStyle = withAlpha(PALETTE.inkMid, safeAlpha * (rm ? 0.2 : 0.42 * fillMul));
-  ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.5 : 0.94 * strokeMul));
-  ctx.lineWidth = Math.max(1.4, 2.6 * sStrokeClamp * (1 - safeT * 0.35));
-  ctx.stroke();
-
-  // Downward kinetic crush velocity streaks
-  for (let k = -1; k <= 1; k++) {
-    const lx = k * 14 * sClamp;
     ctx.beginPath();
-    ctx.moveTo(lx, groundY - slamH * 1.12);
-    ctx.lineTo(lx, groundY - slamH * 0.25);
-    ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.35 : 0.72 * strokeMul));
-    ctx.lineWidth = k === 0 ? 2.2 : 1.3;
+    ctx.moveTo(0, groundY + slamY * 0.35);
+    ctx.lineTo(slamW, groundY - slamH * 0.42 + slamY);
+    ctx.lineTo(slamW * 0.65, groundY - slamH + slamY);
+    ctx.lineTo(-slamW * 0.65, groundY - slamH + slamY);
+    ctx.lineTo(-slamW, groundY - slamH * 0.42 + slamY);
+    ctx.closePath();
+    ctx.fillStyle = withAlpha(PALETTE.inkMid, safeAlpha * (rm ? 0.2 : 0.42 * fillMul));
+    ctx.fill();
+    ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.5 : 0.94 * strokeMul));
+    ctx.lineWidth = Math.max(1.4, 2.6 * sStrokeClamp * (1 - safeT * 0.35));
     ctx.stroke();
-  }
-  if (Math.abs(tilt) > 0.0001) {
-    ctx.restore();
+
+    // Downward kinetic crush velocity streaks
+    for (let k = -1; k <= 1; k++) {
+      const lx = k * 14 * sClamp;
+      ctx.beginPath();
+      ctx.moveTo(lx, groundY - slamH * 1.12);
+      ctx.lineTo(lx, groundY - slamH * 0.25);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.35 : 0.72 * strokeMul));
+      ctx.lineWidth = k === 0 ? 2.2 : 1.3;
+      ctx.stroke();
+    }
+  } finally {
+    if (hasTilt) {
+      ctx.restore();
+    }
   }
 
   // 2. Fractured basalt ground shockwave ellipse
@@ -2141,7 +2238,15 @@ export function drawUltimateSealRing(
   alpha: number,
   opts: ElementalDrawOptions,
 ): void {
-  if (!isValidStrikeInput(effect, t, e, alpha)) {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !effect ||
+    typeof effect !== 'object' ||
+    !opts ||
+    typeof opts !== 'object' ||
+    !isValidStrikeInput(effect, t, e, alpha)
+  ) {
     return;
   }
   const safeT = clamp(t, 0, 1);
@@ -2209,8 +2314,17 @@ export function drawElementResidue(
   effect: ElementalEffectView,
   opts: ElementalDrawOptions,
 ): void {
+  if (!ctx || typeof ctx !== 'object' || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+    return;
+  }
   const element = effect.element;
-  if (!isValidElementId(element) || !isValidTimedEffect(effect) || effect.ageMs < RESIDUE_ONSET_DELAY_MS) {
+  if (
+    !isValidElementId(element) ||
+    !isValidTimedEffect(effect) ||
+    effect.ageMs < RESIDUE_ONSET_DELAY_MS ||
+    effect.ageMs >= effect.durationMs ||
+    effect.durationMs <= RESIDUE_ONSET_DELAY_MS
+  ) {
     return;
   }
   const activeDurationMs = Math.max(1, effect.durationMs - RESIDUE_ONSET_DELAY_MS);
@@ -2241,6 +2355,7 @@ export function drawElementResidue(
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();
+  try {
   ctx.translate(effect.x, effect.y);
 
   // Reduced motion: subtle static stroke-only ground mark fading smoothly (0 fills, 0 decorative motes)
@@ -2288,7 +2403,6 @@ export function drawElementResidue(
       ctx.lineTo(24 * s, gy + 2);
       ctx.stroke();
     }
-    ctx.restore();
     return;
   }
 
@@ -2367,22 +2481,25 @@ export function drawElementResidue(
         const ly = Math.sin(ang) * drift * 0.55 + (calm ? 6 * s : 14 * t * s);
         const r = (5.5 + (i % 2) * 1.8) * s * (1 - geomT * 0.25);
         ctx.save();
-        ctx.translate(lx, ly);
-        ctx.rotate(ang + t * 2.2 * motionMul);
-        ctx.beginPath();
-        traceLeafShape(ctx, r, r * 0.75, r * 0.55, hasQuad);
-        ctx.fillStyle = withAlpha(
-          i % 2 === 0 ? PALETTE.elWood : PALETTE.jadeBright,
-          alpha * 0.76 * fillMul,
-        );
-        ctx.fill();
-        ctx.beginPath();
-        ctx.moveTo(-r * 0.7, 0);
-        ctx.lineTo(r * 0.7, 0);
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.7 * strokeMul);
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
-        ctx.restore();
+        try {
+          ctx.translate(lx, ly);
+          ctx.rotate(ang + t * 2.2 * motionMul);
+          ctx.beginPath();
+          traceLeafShape(ctx, r, r * 0.75, r * 0.55, hasQuad);
+          ctx.fillStyle = withAlpha(
+            i % 2 === 0 ? PALETTE.elWood : PALETTE.jadeBright,
+            alpha * 0.76 * fillMul,
+          );
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(-r * 0.7, 0);
+          ctx.lineTo(r * 0.7, 0);
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.7 * strokeMul);
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+        } finally {
+          ctx.restore();
+        }
       }
       break;
     }
@@ -2503,8 +2620,9 @@ export function drawElementResidue(
     default:
       assertNever(element);
   }
-
-  ctx.restore();
+  } finally {
+    ctx.restore();
+  }
 }
 
 // =============================================================================
@@ -2516,7 +2634,15 @@ export function drawAoeSweepEffect(
   effect: ElementalEffectView,
   opts: ElementalDrawOptions,
 ): void {
-  if (!isValidTimedEffect(effect)) {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    !effect ||
+    typeof effect !== 'object' ||
+    !opts ||
+    typeof opts !== 'object' ||
+    !isValidTimedEffect(effect)
+  ) {
     return;
   }
 
@@ -2585,6 +2711,7 @@ export function drawAoeSweepEffect(
   const coreFlareMul = suppressFlare ? SUPPRESSED_CORE_FLARE_FACTOR : 1;
 
   ctx.save();
+  try {
   ctx.translate(startX, startY);
   ctx.rotate(sweepAngle);
 
@@ -2593,7 +2720,6 @@ export function drawAoeSweepEffect(
     const calmT = clamp(t / 0.75, 0, 1);
     const calmAlpha = (rm ? 0.32 : 0.35) * (1 - easeOutQuad(calmT));
     if (calmAlpha <= 0.01) {
-      ctx.restore();
       return;
     }
     const calmBand = Math.min(MAX_AOE_SWEEP_HALF_BAND * 0.85, 18 * s);
@@ -2722,7 +2848,6 @@ export function drawAoeSweepEffect(
       ctx.stroke();
     }
 
-    ctx.restore();
     return;
   }
 
@@ -2734,7 +2859,6 @@ export function drawAoeSweepEffect(
       ? 0.84 * (0.85 + 0.15 * (t / 0.16))
       : 0.84 * (1 - easeOutCubic((t - 0.16) / 0.84));
   if (alpha <= 0.01) {
-    ctx.restore();
     return;
   }
 
@@ -2857,13 +2981,16 @@ export function drawAoeSweepEffect(
           maxLocalY - leafPad,
         );
         ctx.save();
-        ctx.translate(bx, leafY);
-        ctx.rotate((b % 2 === 0 ? 0.35 : -0.35));
-        ctx.beginPath();
-        traceLeafShape(ctx, lr, lr * 0.7, lr * 0.52, hasQuad);
-        ctx.fillStyle = withAlpha(b % 2 === 0 ? PALETTE.elWood : PALETTE.jadeBright, alpha * 0.82);
-        ctx.fill();
-        ctx.restore();
+        try {
+          ctx.translate(bx, leafY);
+          ctx.rotate((b % 2 === 0 ? 0.35 : -0.35));
+          ctx.beginPath();
+          traceLeafShape(ctx, lr, lr * 0.7, lr * 0.52, hasQuad);
+          ctx.fillStyle = withAlpha(b % 2 === 0 ? PALETTE.elWood : PALETTE.jadeBright, alpha * 0.82);
+          ctx.fill();
+        } finally {
+          ctx.restore();
+        }
       }
       break;
     }
@@ -3101,6 +3228,7 @@ export function drawAoeSweepEffect(
       break;
     }
   }
-
-  ctx.restore();
+  } finally {
+    ctx.restore();
+  }
 }

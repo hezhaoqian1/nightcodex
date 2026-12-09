@@ -489,7 +489,9 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
             const sanctuaryRooms = sanctuaryList
               .map((s) => withSanctuary.rooms.find((r) => pointInRoom(s.pos, r)))
               .filter((r): r is Room => r !== undefined);
-            const isCompactNoEvict = width <= 18 && height <= 14;
+            const isCompactSub24 = width <= 18 && height <= 14;
+            const isLegacyCompactNoEvict = isCompactSub24 && !useFloorProfile;
+            const isProfiledCompactOpportunistic = isCompactSub24 && useFloorProfile;
 
             for (let ei = 0; ei < baseEncounters.length; ei++) {
               const baseEnc = baseEncounters[ei];
@@ -506,10 +508,12 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
                 !baseEnc.resolved &&
                 baseEnc.tier !== 'boss' &&
                 sanctuaryRooms.some((r) => pointInRoom(baseEnc.pos, r));
+              const encMoved =
+                sancEnc.pos.x !== baseEnc.pos.x || sancEnc.pos.y !== baseEnc.pos.y;
 
-              if (!wasSanctuaryResident || isCompactNoEvict) {
+              if (!wasSanctuaryResident || isLegacyCompactNoEvict) {
                 expect(sancEnc.pos).toEqual(baseEnc.pos);
-              } else {
+              } else if (!isProfiledCompactOpportunistic || encMoved) {
                 for (const sr of sanctuaryRooms) {
                   expect(pointInRoom(sancEnc.pos, sr)).toBe(false);
                 }
@@ -519,7 +523,7 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
               }
             }
 
-            if (!isCompactNoEvict) {
+            if (!isCompactSub24) {
               for (const sr of sanctuaryRooms) {
                 const remainingResidents = sancEncounters.filter(
                   (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, sr),
@@ -890,11 +894,11 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
         readonly config: DungeonConfig;
       }[] = [
         {
-          // Replaced former seed=1942 whose only walkDist 10..13 tile lay inside an elite-guarded
-          // Relic Shrine room (now excluded by 3238219d Defect #1); seed=356 exercises walkDist=13
-          // on a legal non-doorway corridor tile with zero viable walkDist<=9 tiles.
-          label: '28x22 F3 profile seed=356',
-          seed: 356,
+          // Replaced former seed=356 whose room-4 pillar layout shifted under Audit 7384 #1;
+          // seed=87 relocates a sentinel onto a legal non-doorway corridor tile at walkDist=12
+          // (manhattan=8) with zero viable walkDist<=9 external tiles.
+          label: '28x22 F3 profile seed=87',
+          seed: 87,
           config: {
             width: 28,
             height: 22,
@@ -2260,8 +2264,11 @@ describe('audited generator quality regressions (550a4c11 #3 & 1788ebd6 Finding 
           config: { width: 28, height: 22, floorIndex: 3, useFloorProfile: true, includeSanctuary: true, includeVault: true },
         },
         {
-          label: '28x22 F2 profile shrine manhattan=1 seed=2708315',
-          seed: 2708315,
+          // Replaced former seed=2708315 whose room-4 pillar layout shifted under Audit 7384 #1;
+          // seed=20 rejects closer walkDist=7 shrine-adjacent (manhattan=1) tiles in favor of a
+          // clean non-shrine corridor relocation at walkDist=11.
+          label: '28x22 F2 profile shrine manhattan=1 seed=20',
+          seed: 20,
           expectGuarded: true,
           config: { width: 28, height: 22, floorIndex: 2, useFloorProfile: true, includeSanctuary: true, includeVault: true },
         },
