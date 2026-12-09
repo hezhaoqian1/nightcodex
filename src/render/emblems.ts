@@ -144,8 +144,24 @@ function assertNever(_value: never): void {
   void _value;
 }
 
-function isDrawable(cx: number, cy: number, size: number): boolean {
+function isValidCanvasContext(ctx: CanvasRenderingContext2D): boolean {
   return (
+    ctx !== null &&
+    ctx !== undefined &&
+    typeof ctx === 'object' &&
+    typeof ctx.save === 'function' &&
+    typeof ctx.restore === 'function'
+  );
+}
+
+function isDrawable(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+): boolean {
+  return (
+    isValidCanvasContext(ctx) &&
     Number.isFinite(cx) &&
     Number.isFinite(cy) &&
     Number.isFinite(size) &&
@@ -303,16 +319,23 @@ function drawCachedEmblem<T extends string>(
 
   const cached = EMBLEM_BITMAP_CACHE.get(key);
   if (cached !== undefined) {
-    EMBLEM_BITMAP_CACHE.delete(key);
-    EMBLEM_BITMAP_CACHE.set(key, cached);
+    try {
+      ctx.drawImage(
+        cached.canvas,
+        cx - cached.halfBox,
+        cy - cached.halfBox,
+        cached.logicalBox,
+        cached.logicalBox,
+      );
+    } catch {
+      renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+      return;
+    }
+    if (EMBLEM_BITMAP_CACHE.get(key) === cached) {
+      EMBLEM_BITMAP_CACHE.delete(key);
+      EMBLEM_BITMAP_CACHE.set(key, cached);
+    }
     emblemCacheHits += 1;
-    ctx.drawImage(
-      cached.canvas,
-      cx - cached.halfBox,
-      cy - cached.halfBox,
-      cached.logicalBox,
-      cached.logicalBox,
-    );
     return;
   }
 
@@ -363,10 +386,27 @@ function drawCachedEmblem<T extends string>(
     } finally {
       offCtx.restore();
     }
-  } finally {
-    if (!rendered) {
-      releaseOffscreenCanvas(offCanvas);
-    }
+  } catch {
+    rendered = false;
+  }
+  if (!rendered) {
+    releaseOffscreenCanvas(offCanvas);
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
+
+  try {
+    ctx.drawImage(
+      offCanvas,
+      cx - halfBox,
+      cy - halfBox,
+      logicalBox,
+      logicalBox,
+    );
+  } catch {
+    releaseOffscreenCanvas(offCanvas);
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
   }
 
   const existing = EMBLEM_BITMAP_CACHE.get(key);
@@ -404,13 +444,6 @@ function drawCachedEmblem<T extends string>(
   EMBLEM_BITMAP_CACHE.set(key, entry);
   emblemCacheBytes += entryBytes;
   emblemCacheMisses += 1;
-  ctx.drawImage(
-    entry.canvas,
-    cx - entry.halfBox,
-    cy - entry.halfBox,
-    entry.logicalBox,
-    entry.logicalBox,
-  );
 }
 
 function renderClanEmblemVector(
@@ -606,7 +639,7 @@ export function drawClanEmblem(
 ): void {
   if (
     typeof clan !== 'string' ||
-    !isDrawable(cx, cy, size) ||
+    !isDrawable(ctx, cx, cy, size) ||
     !Object.prototype.hasOwnProperty.call(CLAN_COLORS, clan)
   ) {
     return;
@@ -949,7 +982,7 @@ export function drawElementEmblem(
 ): void {
   if (
     typeof element !== 'string' ||
-    !isDrawable(cx, cy, size) ||
+    !isDrawable(ctx, cx, cy, size) ||
     !Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, element)
   ) {
     return;
@@ -1445,7 +1478,7 @@ export function drawRoomMarker(
   if (
     typeof marker !== 'string' ||
     marker === 'none' ||
-    !isDrawable(cx, cy, size) ||
+    !isDrawable(ctx, cx, cy, size) ||
     !Object.prototype.hasOwnProperty.call(ROOM_MARKER_COLORS, marker)
   ) {
     return;
@@ -1622,7 +1655,7 @@ export function drawStatusGlyph(
 ): void {
   if (
     typeof kind !== 'string' ||
-    !isDrawable(cx, cy, size) ||
+    !isDrawable(ctx, cx, cy, size) ||
     !Object.prototype.hasOwnProperty.call(STATUS_GLYPH_COLORS, kind)
   ) {
     return;
@@ -1755,7 +1788,7 @@ export function drawRelicCategoryEmblem(
 ): void {
   if (
     typeof category !== 'string' ||
-    !isDrawable(cx, cy, size) ||
+    !isDrawable(ctx, cx, cy, size) ||
     !Object.prototype.hasOwnProperty.call(RELIC_CATEGORY_COLORS, category)
   ) {
     return;

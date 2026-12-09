@@ -37,6 +37,9 @@ interface RecordedDrawImage {
 
 interface MockCanvas2DOptions {
   omitDrawImage?: boolean;
+  throwOnDrawImage?: boolean;
+  omitBeginPath?: boolean;
+  throwOnBeginPath?: boolean;
   initialTransform?: MockTransformMatrix | null;
   omitGetTransform?: boolean;
   throwOnGetTransform?: boolean;
@@ -269,9 +272,6 @@ function createMockCanvas2D(options?: MockCanvas2DOptions): MockCanvas2DRecord {
     getLineDash() {
       return [...currentLineDash];
     },
-    beginPath() {
-      pathOps.push('beginPath');
-    },
     closePath() {
       pathOps.push('closePath');
     },
@@ -307,6 +307,15 @@ function createMockCanvas2D(options?: MockCanvas2DOptions): MockCanvas2DRecord {
     },
   };
 
+  if (!options?.omitBeginPath) {
+    rawCtx.beginPath = () => {
+      if (options?.throwOnBeginPath) {
+        throw new Error('beginPath failed in mock');
+      }
+      pathOps.push('beginPath');
+    };
+  }
+
   if (!options?.omitCurves) {
     rawCtx.quadraticCurveTo = (cpx: number, cpy: number, x: number, y: number) => {
       pathOps.push('quadraticCurveTo');
@@ -336,6 +345,9 @@ function createMockCanvas2D(options?: MockCanvas2DOptions): MockCanvas2DRecord {
       dw: number,
       dh: number,
     ) => {
+      if (options?.throwOnDrawImage) {
+        throw new Error('drawImage failed in mock');
+      }
       drawImages.push({ image, dx, dy, dw, dh });
     };
   }
@@ -1610,5 +1622,232 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(src).not.toContain('@ts-ignore');
     expect(src).not.toContain('eslint-disable');
     expect(src).not.toMatch(/:\s*any\b|\bas\s+any\b/);
+  });
+
+  it('guards null, undefined, non-object, and partial ctx lacking save/restore on all 5 entry points in both DOM and document=null modes without mutating cache stats', () => {
+    const invalidContexts: readonly unknown[] = [
+      null,
+      undefined,
+      {},
+      { save: () => undefined },
+      { restore: () => undefined },
+      { drawImage: () => undefined },
+      42,
+      'not-a-ctx',
+    ];
+
+    const callAllFive = (ctxCandidate: unknown): void => {
+      const ctx = ctxCandidate as CanvasRenderingContext2D;
+      drawClanEmblem(ctx, 'corrode', 32, 32, 24);
+      drawElementEmblem(ctx, 'fire', 32, 32, 24);
+      drawRoomMarker(ctx, 'boss', 32, 32, 24);
+      drawStatusGlyph(ctx, 'shield', 32, 32, 24);
+      drawRelicCategoryEmblem(ctx, 'combat', 32, 32, 24);
+    };
+
+    // 1. DOM mode: cold cache stays empty, zero offscreen canvases created
+    activeDomStub = installCanvasDocumentStub();
+    for (const badCtx of invalidContexts) {
+      expect(() => callAllFive(badCtx)).not.toThrow();
+    }
+    expect(activeDomStub.canvases.length).toBe(0);
+    expect(getEmblemCacheStats()).toEqual({
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    });
+
+    // 2. DOM mode: warm cache stats & canvases remain untouched even for already-cached keys
+    const validDest = createMockCanvas2D();
+    callAllFive(validDest.ctx);
+    const statsBeforeBadCalls = getEmblemCacheStats();
+    const canvasesBeforeBadCalls = activeDomStub.canvases.length;
+    expect(statsBeforeBadCalls.size).toBe(5);
+    expect(statsBeforeBadCalls.misses).toBe(5);
+
+    for (const badCtx of invalidContexts) {
+      expect(() => callAllFive(badCtx)).not.toThrow();
+    }
+    expect(activeDomStub.canvases.length).toBe(canvasesBeforeBadCalls);
+    expect(getEmblemCacheStats()).toEqual(statsBeforeBadCalls);
+
+    // 3. No-DOM mode (document === null): returns cleanly without throwing or mutating cache stats
+    disposeEmblemCaches();
+    activeDomStub.restore();
+    activeDomStub = null;
+
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: null,
+    });
+    try {
+      for (const badCtx of invalidContexts) {
+        expect(() => callAllFive(badCtx)).not.toThrow();
+      }
+      expect(getEmblemCacheStats()).toEqual({
+        size: 0,
+        maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+        bytes: 0,
+        maxBytes: MAX_EMBLEM_CACHE_BYTES,
+        hits: 0,
+        misses: 0,
+      });
+    } finally {
+      if (prevDocDesc === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      }
+    }
+  });
+
+  it('falls back to direct vector rendering when offscreen renderVector(offCtx) throws or offCtx is partial without leaking canvas or cache stats', () => {
+    activeDomStub = installCanvasDocumentStub();
+
+    // 1a. Throwing offscreen renderVector(offCtx) -> releases offCanvas, balances offCtx saveDepth, falls back to direct ctx draw
+    activeDomStub.setOffscreenCtxOptions({ throwOnBeginPath: true });
+    const throwingOffDest = createMockCanvas2D();
+    expect(() => {
+      drawClanEmblem(throwingOffDest.ctx, 'corrode', 32, 32, 24);
+      drawElementEmblem(throwingOffDest.ctx, 'fire', 32, 32, 24);
+      drawRoomMarker(throwingOffDest.ctx, 'boss', 32, 32, 24);
+      drawStatusGlyph(throwingOffDest.ctx, 'shield', 32, 32, 24);
+      drawRelicCategoryEmblem(throwingOffDest.ctx, 'combat', 32, 32, 24);
+    }).not.toThrow();
+    expect(throwingOffDest.paintOps.length).toBeGreaterThan(0);
+    expect(throwingOffDest.drawImages.length).toBe(0);
+    expect(throwingOffDest.getSaveDepth()).toBe(0);
+    expect(activeDomStub.canvases.length).toBe(5);
+    for (const failedOff of activeDomStub.canvases) {
+      expect(failedOff.maxWidthSet()).toBeGreaterThan(0);
+      expect(failedOff.width).toBe(0);
+      expect(failedOff.height).toBe(0);
+      expect(failedOff.ctxRecord.getSaveDepth()).toBe(0);
+    }
+    expect(getEmblemCacheStats()).toEqual({
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    });
+
+    // 1b. Partial offCtx (has save/restore/translate/scale, omits beginPath) -> releases offCanvas & falls back to direct ctx draw
+    const canvasesBeforePartial = activeDomStub.canvases.length;
+    activeDomStub.setOffscreenCtxOptions({ omitBeginPath: true });
+    const partialOffDest = createMockCanvas2D();
+    expect(() => drawClanEmblem(partialOffDest.ctx, 'echo', 32, 32, 24)).not.toThrow();
+    expect(partialOffDest.paintOps.length).toBeGreaterThan(0);
+    expect(partialOffDest.drawImages.length).toBe(0);
+    expect(partialOffDest.getSaveDepth()).toBe(0);
+    expect(activeDomStub.canvases.length).toBe(canvasesBeforePartial + 1);
+    const failedPartialOff = activeDomStub.canvases[canvasesBeforePartial]!;
+    expect(failedPartialOff.maxWidthSet()).toBeGreaterThan(0);
+    expect(failedPartialOff.width).toBe(0);
+    expect(failedPartialOff.height).toBe(0);
+    expect(failedPartialOff.ctxRecord.getSaveDepth()).toBe(0);
+    expect(getEmblemCacheStats().size).toBe(0);
+    expect(getEmblemCacheStats().misses).toBe(0);
+    activeDomStub.setOffscreenCtxOptions(undefined);
+  });
+
+  it('falls back to direct vector rendering when ctx.drawImage throws on cache miss or hit without evicting entries, mutating stats, or bumping LRU order', () => {
+    activeDomStub = installCanvasDocumentStub();
+
+    // 1. Throwing ctx.drawImage on cache MISS -> releases offCanvas, does NOT evict existing entries or corrupt stats, falls back to direct vector
+    const healthyDpr2 = createMockCanvas2D({
+      initialTransform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
+    });
+    const idxBeforeExisting = activeDomStub.canvases.length;
+    drawElementEmblem(healthyDpr2.ctx, 'metal', 120, 120, 128, { color: '#aa4422' });
+    const existingCanvas = activeDomStub.canvases[idxBeforeExisting]!;
+    const statsBeforeMissThrow = getEmblemCacheStats();
+    expect(statsBeforeMissThrow.size).toBe(1);
+    expect(existingCanvas.width).toBeGreaterThan(0);
+
+    const throwingMissDpr2 = createMockCanvas2D({
+      initialTransform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
+      throwOnDrawImage: true,
+    });
+    const idxBeforeFailedMiss = activeDomStub.canvases.length;
+    expect(() =>
+      drawElementEmblem(throwingMissDpr2.ctx, 'fire', 120, 120, 128, { color: '#22aa44' }),
+    ).not.toThrow();
+    expect(throwingMissDpr2.paintOps.length).toBeGreaterThan(0);
+    expect(throwingMissDpr2.drawImages.length).toBe(0);
+    expect(throwingMissDpr2.getSaveDepth()).toBe(0);
+
+    // Failed miss offscreen canvas was zeroed; existing 128px entry was NOT evicted; stats unchanged
+    const failedMissCanvas = activeDomStub.canvases[idxBeforeFailedMiss]!;
+    expect(failedMissCanvas.maxWidthSet()).toBeGreaterThan(0);
+    expect(failedMissCanvas.width).toBe(0);
+    expect(failedMissCanvas.height).toBe(0);
+    expect(existingCanvas.width).toBeGreaterThan(0);
+    expect(existingCanvas.height).toBeGreaterThan(0);
+    expect(getEmblemCacheStats()).toEqual(statsBeforeMissThrow);
+
+    // Pre-existing entry still serves a normal cache hit on healthy ctx
+    healthyDpr2.reset();
+    drawElementEmblem(healthyDpr2.ctx, 'metal', 120, 120, 128, { color: '#aa4422' });
+    expect(healthyDpr2.drawImages.length).toBe(1);
+    expect(healthyDpr2.drawImages[0]!.image).toBe(existingCanvas);
+    expect(getEmblemCacheStats().hits).toBe(statsBeforeMissThrow.hits + 1);
+
+    // 2. Throwing ctx.drawImage on cache HIT -> falls back to direct vector, does NOT increment hits, does NOT bump LRU order
+    disposeEmblemCaches();
+    const startIdx3 = activeDomStub.canvases.length;
+    // At dpr=2, size=96 each entry is 304x304x4 = 369,664 B -> 3 entries fit (~1.11 MB), 4th evicts oldest
+    drawClanEmblem(healthyDpr2.ctx, 'corrode', 80, 80, 96, { color: '#aa1111' }); // A (oldest)
+    drawClanEmblem(healthyDpr2.ctx, 'corrode', 80, 80, 96, { color: '#11aa11' }); // B
+    drawClanEmblem(healthyDpr2.ctx, 'corrode', 80, 80, 96, { color: '#1111aa' }); // C
+    const canvasA = activeDomStub.canvases[startIdx3]!;
+    const canvasB = activeDomStub.canvases[startIdx3 + 1]!;
+    const canvasC = activeDomStub.canvases[startIdx3 + 2]!;
+    const statsBeforeHitThrow = getEmblemCacheStats();
+    const canvasesBeforeHitThrow = activeDomStub.canvases.length;
+    expect(statsBeforeHitThrow.size).toBe(3);
+
+    const throwingHitDpr2 = createMockCanvas2D({
+      initialTransform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
+      throwOnDrawImage: true,
+    });
+    expect(() =>
+      drawClanEmblem(throwingHitDpr2.ctx, 'corrode', 80, 80, 96, { color: '#aa1111' }),
+    ).not.toThrow();
+    expect(throwingHitDpr2.paintOps.length).toBeGreaterThan(0);
+    expect(throwingHitDpr2.drawImages.length).toBe(0);
+    expect(throwingHitDpr2.getSaveDepth()).toBe(0);
+    expect(activeDomStub.canvases.length).toBe(canvasesBeforeHitThrow);
+    expect(getEmblemCacheStats()).toEqual(statsBeforeHitThrow);
+    expect(canvasA.width).toBeGreaterThan(0);
+    expect(canvasA.height).toBeGreaterThan(0);
+
+    // Insert D on healthy ctx -> A MUST still be evicted (failed hit did not refresh A's LRU recency)
+    drawClanEmblem(healthyDpr2.ctx, 'corrode', 80, 80, 96, { color: '#aaaa11' }); // D
+    expect(canvasA.width).toBe(0);
+    expect(canvasA.height).toBe(0);
+    expect(canvasB.width).toBeGreaterThan(0);
+    expect(canvasB.height).toBeGreaterThan(0);
+    expect(canvasC.width).toBeGreaterThan(0);
+    expect(canvasC.height).toBeGreaterThan(0);
+
+    // Failed hit on B still leaves B healthy for subsequent normal hit
+    throwingHitDpr2.reset();
+    expect(() =>
+      drawClanEmblem(throwingHitDpr2.ctx, 'corrode', 80, 80, 96, { color: '#11aa11' }),
+    ).not.toThrow();
+    expect(throwingHitDpr2.paintOps.length).toBeGreaterThan(0);
+    const hitsBeforeHealthyB = getEmblemCacheStats().hits;
+    healthyDpr2.reset();
+    drawClanEmblem(healthyDpr2.ctx, 'corrode', 80, 80, 96, { color: '#11aa11' });
+    expect(healthyDpr2.drawImages.length).toBe(1);
+    expect(healthyDpr2.drawImages[0]!.image).toBe(canvasB);
+    expect(getEmblemCacheStats().hits).toBe(hitsBeforeHealthyB + 1);
   });
 });
