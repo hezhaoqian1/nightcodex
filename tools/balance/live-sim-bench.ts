@@ -1938,7 +1938,7 @@ function parseStrictSafeInt(raw: string, flagName: string): number | string {
   if (!Number.isSafeInteger(parsed)) {
     return `Out-of-range integer for ${flagName}: "${raw}".`;
   }
-  return parsed;
+  return parsed === 0 ? 0 : parsed;
 }
 
 export type LiveBenchCliParseResult =

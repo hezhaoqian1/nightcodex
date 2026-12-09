@@ -730,6 +730,14 @@ interface FloorEncounterBuckets {
 }
 
 interface DatasetIndex {
+  readonly speciesRef: CodexDataset['species'];
+  readonly speciesLen: number;
+  readonly skillsRef: CodexDataset['skills'];
+  readonly skillsLen: number;
+  readonly relicsRef: CodexDataset['relics'];
+  readonly relicsLen: number;
+  readonly encountersRef: CodexDataset['encounters'];
+  readonly encountersLen: number;
   readonly datasetMaxFloor: number;
   readonly speciesMap: ReadonlyMap<string, SpeciesDef>;
   readonly skillMap: ReadonlyMap<string, SkillDef>;
@@ -768,7 +776,17 @@ function buildFloorEncounterBuckets(
 
 function getDatasetIndex(dataset: CodexDataset): DatasetIndex {
   const cached = datasetIndexCache.get(dataset);
-  if (cached !== undefined) {
+  if (
+    cached !== undefined &&
+    cached.speciesRef === dataset.species &&
+    cached.speciesLen === dataset.species.length &&
+    cached.skillsRef === dataset.skills &&
+    cached.skillsLen === dataset.skills.length &&
+    cached.relicsRef === dataset.relics &&
+    cached.relicsLen === dataset.relics.length &&
+    cached.encountersRef === dataset.encounters &&
+    cached.encountersLen === dataset.encounters.length
+  ) {
     return cached;
   }
   const datasetMaxFloor = getDatasetMaxFloor(dataset);
@@ -785,10 +803,15 @@ function getDatasetIndex(dataset: CodexDataset): DatasetIndex {
     relicMap.set(r.id, r);
   }
   const floorBuckets = new Map<number, FloorEncounterBuckets>();
-  for (let floor = 1; floor <= datasetMaxFloor; floor += 1) {
-    floorBuckets.set(floor, buildFloorEncounterBuckets(dataset, floor));
-  }
   const index: DatasetIndex = {
+    speciesRef: dataset.species,
+    speciesLen: dataset.species.length,
+    skillsRef: dataset.skills,
+    skillsLen: dataset.skills.length,
+    relicsRef: dataset.relics,
+    relicsLen: dataset.relics.length,
+    encountersRef: dataset.encounters,
+    encountersLen: dataset.encounters.length,
     datasetMaxFloor,
     speciesMap,
     skillMap,
@@ -2099,6 +2122,20 @@ function validateSimRunOptions(options?: SimRunOptions): void {
   }
 }
 
+function resolveEffectiveMaxFloor(datasetMaxFloor: number, options?: SimRunOptions): number {
+  const effectiveMaxFloor = options?.maxFloor ?? datasetMaxFloor;
+  if (
+    !Number.isInteger(effectiveMaxFloor) ||
+    effectiveMaxFloor < 1 ||
+    effectiveMaxFloor > MAX_SIM_FLOOR
+  ) {
+    throw new RangeError(
+      `Invalid effective maxFloor: ${String(effectiveMaxFloor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+    );
+  }
+  return effectiveMaxFloor;
+}
+
 export function simulateRun(
   dataset: CodexDataset,
   seed: number,
@@ -2107,7 +2144,7 @@ export function simulateRun(
   validateSimRunOptions(options);
   const rng = createRng(seed);
   const index = getDatasetIndex(dataset);
-  const effectiveMaxFloor = options?.maxFloor ?? index.datasetMaxFloor;
+  const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, options);
   const codexBonus = options?.codexCompletionBonus ?? 0;
   const recordTrace = options?.recordTrace ?? false;
 
@@ -2461,7 +2498,10 @@ export function runBatchSimulation(
   options?: SimRunOptions,
 ): BatchReport {
   validateSimRunOptions(options);
-  const effectiveMaxFloor = options?.maxFloor ?? getDatasetIndex(dataset).datasetMaxFloor;
+  const effectiveMaxFloor = resolveEffectiveMaxFloor(
+    getDatasetIndex(dataset).datasetMaxFloor,
+    options,
+  );
   const seedCount = seeds.length;
 
   let clearedCount = 0;
@@ -3496,7 +3536,7 @@ function parseStrictSafeInt(raw: string, flagName: string): number | string {
   if (!Number.isSafeInteger(parsed)) {
     return `Out-of-range integer for ${flagName}: "${raw}".`;
   }
-  return parsed;
+  return parsed === 0 ? 0 : parsed;
 }
 
 function parseStrictFiniteFloat(raw: string, flagName: string): number | string {
@@ -3507,7 +3547,7 @@ function parseStrictFiniteFloat(raw: string, flagName: string): number | string 
   if (!Number.isFinite(parsed)) {
     return `Non-finite value for ${flagName}: "${raw}".`;
   }
-  return parsed;
+  return parsed === 0 ? 0 : parsed;
 }
 
 export function formatSimHelp(): string {

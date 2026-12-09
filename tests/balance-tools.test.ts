@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { CODEX_DATASET, type CodexDataset, type SkillDef, type SpeciesDef } from '../src/data/index';
+import { CODEX_DATASET, type CodexDataset, type EncounterDef, type SkillDef, type SpeciesDef } from '../src/data/index';
 import { createRun, type BattleState, type RunState } from '../src/sim/index';
 import {
   createSeedRange as createLiveSeedRange,
@@ -21,6 +22,7 @@ import {
   formatSimHelp,
   parseSimCliArgs,
   runBatchSimulation,
+  runStandaloneBattleTrace,
   simulateRun,
 } from '../tools/balance/sim';
 
@@ -264,6 +266,129 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         }),
       ).toThrow(/Unknown starting species ID/);
     });
+
+    it('builds floor encounter buckets lazily (no DoS/OOM on huge floorMax) and guards unbounded default effectiveMaxFloor (P1-1)', () => {
+      const firstEnc = CODEX_DATASET.encounters[0]!;
+      const makeHugeFloorDataset = (hugeFloorMax: number): CodexDataset => ({
+        ...CODEX_DATASET,
+        encounters: [
+          ...CODEX_DATASET.encounters,
+          {
+            ...firstEnc,
+            id: `enc_huge_${String(hugeFloorMax)}`,
+            floorMin: 1,
+            floorMax: hugeFloorMax,
+          },
+        ],
+      });
+
+      // Medium-large floorMax first so eager prebuild fails <500ms cleanly without OOMing worker
+      const mediumHugeDs = makeHugeFloorDataset(500_000);
+      const t0 = performance.now();
+      const medRun = simulateRun(mediumHugeDs, 10001, { maxFloor: 1 });
+      const medTrace = runStandaloneBattleTrace(mediumHugeDs, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['ember_candle', 'corrode_moss'],
+        enemySpeciesId: 'corrode_moss',
+        mode: 'normalized_entry',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      const elapsedMed = performance.now() - t0;
+      expect(medRun.maxFloor).toBe(1);
+      expect(medTrace.frames.length).toBeGreaterThan(0);
+      expect(elapsedMed).toBeLessThan(500);
+
+      // Truly huge / infinite floorMax must also run instantaneously with explicit maxFloor / trace
+      for (const hugeMax of [1e9, Number.POSITIVE_INFINITY]) {
+        const hugeDs = makeHugeFloorDataset(hugeMax);
+        const start = performance.now();
+        const run = simulateRun(hugeDs, 10001, { maxFloor: 1 });
+        const trace = runStandaloneBattleTrace(hugeDs, {
+          seed: 10001,
+          floor: 1,
+          starterSpeciesIds: ['ember_candle', 'corrode_moss'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          actions: [{ type: 'use_skill', skillIndex: 0 }],
+        });
+        expect(performance.now() - start).toBeLessThan(500);
+        expect(run.maxFloor).toBe(1);
+        expect(trace.frames.length).toBeGreaterThan(0);
+
+        // Omitting maxFloor must reject unbounded datasetMaxFloor with RangeError
+        expect(() => simulateRun(hugeDs, 10001)).toThrow(RangeError);
+        expect(() => runBatchSimulation(hugeDs, [])).toThrow(RangeError);
+      }
+    });
+
+    it('invalidates WeakMap dataset cache when species or encounters arrays are mutated or replaced in place (P2-1)', () => {
+      const base = makePrototypeKeyDataset();
+      const mutableSpecies: SpeciesDef[] = [...base.species];
+      const mutableEncounters: EncounterDef[] = [...base.encounters];
+      const mutableDs: {
+        species: SpeciesDef[];
+        skills: readonly SkillDef[];
+        relics: CodexDataset['relics'];
+        affixes: CodexDataset['affixes'];
+        encounters: EncounterDef[];
+      } = {
+        species: mutableSpecies,
+        skills: base.skills,
+        relics: base.relics,
+        affixes: base.affixes,
+        encounters: mutableEncounters,
+      };
+
+      // First run populates WeakMap cache for mutableDs
+      const firstRun = simulateRun(mutableDs, 10001, {
+        maxFloor: 1,
+        startingSpeciesIds: ['toString', 'valueOf', 'constructor'],
+      });
+      expect(firstRun.battles[0]?.encounterId).toBe('enc_proto_f1');
+
+      // 1. In-place push to species must be visible on next run (not rejected as unknown by stale speciesMap)
+      const addedSpecies: SpeciesDef = {
+        ...base.species[0]!,
+        id: 'mutated_added_species',
+        name: 'MutatedAdded',
+      };
+      mutableSpecies.push(addedSpecies);
+      const afterSpeciesPush = simulateRun(mutableDs, 10001, {
+        maxFloor: 1,
+        startingSpeciesIds: ['mutated_added_species', 'valueOf', 'constructor'],
+      });
+      expect(afterSpeciesPush.startingSpeciesIds[0]).toBe('mutated_added_species');
+
+      // 2. Replacing encounters array in-place must invalidate cached floorBuckets
+      mutableDs.encounters = [
+        {
+          ...base.encounters[0]!,
+          id: 'enc_proto_replaced_f1',
+          name: 'Replaced Encounter',
+        },
+      ];
+      const afterEncounterReplace = simulateRun(mutableDs, 10001, {
+        maxFloor: 1,
+        startingSpeciesIds: ['mutated_added_species', 'valueOf', 'constructor'],
+      });
+      expect(afterEncounterReplace.battles[0]?.encounterId).toBe('enc_proto_replaced_f1');
+
+      // 3. In-place push of a Floor 2 encounter must update datasetMaxFloor & floorBuckets
+      mutableDs.encounters.push({
+        ...base.encounters[0]!,
+        id: 'enc_proto_pushed_f2',
+        floorMin: 2,
+        floorMax: 2,
+      });
+      const afterEncounterPush = simulateRun(mutableDs, 10001, {
+        startingSpeciesIds: ['mutated_added_species', 'valueOf', 'constructor'],
+      });
+      expect(afterEncounterPush.maxFloor).toBe(2);
+      expect(afterEncounterPush.battles.some((b) => b.encounterId === 'enc_proto_pushed_f2')).toBe(
+        true,
+      );
+    });
   });
 
   describe('tools/balance/sim.ts strict CLI flag parsing', () => {
@@ -286,6 +411,16 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         expect(validOk.seed).toBe(10001);
         expect(validOk.maxFloor).toBe(3);
         expect(validOk.codexBonus).toBe(0.05);
+      }
+
+      // P2-3: -0 must be normalized to +0 (never leak negative zero)
+      const negZeroSim = parseSimCliArgs(['--seed=-0', '--codex-bonus=-0']);
+      expect(negZeroSim.kind).toBe('run');
+      if (negZeroSim.kind === 'run') {
+        expect(Object.is(negZeroSim.seed, -0)).toBe(false);
+        expect(negZeroSim.seed).toBe(0);
+        expect(Object.is(negZeroSim.codexBonus, -0)).toBe(false);
+        expect(negZeroSim.codexBonus).toBe(0);
       }
 
       const invalidCases: readonly (readonly string[])[] = [
@@ -491,6 +626,14 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       ]);
       expect(valid.kind).toBe('run');
 
+      // P2-3: --seed=-0 must normalize to +0 in live-sim-bench
+      const negZeroBench = parseLiveBenchCliArgs(['--seed=-0']);
+      expect(negZeroBench.kind).toBe('run');
+      if (negZeroBench.kind === 'run') {
+        expect(Object.is(negZeroBench.startSeed, -0)).toBe(false);
+        expect(negZeroBench.startSeed).toBe(0);
+      }
+
       const badCases: readonly (readonly string[])[] = [
         ['--unknown'],
         ['--runs='],
@@ -559,6 +702,8 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         ['--seeds=abc'],
         ['--seeds=10001,abc'],
         ['--seeds=10001xyz'],
+        ['--seeds=-0'],
+        ['--seeds=10001,-0'],
         ['--seeds=-1'],
         ['--seeds=10001,'],
         ['--scenario='],
@@ -584,6 +729,7 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       // Subprocess check: --scenario=bad WITHOUT --skip-live must exit 2 cleanly (NOT crash with exit 1 after lockstep)
       for (const badArgs of [
         ['--seeds=10001,abc'],
+        ['--seeds=-0'],
         ['--seeds=-1'],
         ['--scenario='],
         ['--scenario=bad'],
@@ -713,6 +859,55 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
 
       const aoeFrame = projectRealBattleFrame(finishedAoeState, 3, lastBattle);
       expect(aoeFrame.enemyAdvantageHits).toBe(3);
+    });
+  });
+
+  describe('docs/PARITY.md §6 sim.ts line citation sync (P2-2)', () => {
+    it('matches all 13 cited tools/balance/sim.ts function line numbers exactly', () => {
+      const parityDoc = readFileSync(resolve(WORKSPACE_ROOT, 'docs/PARITY.md'), 'utf8');
+      const simLines = readFileSync(resolve(WORKSPACE_ROOT, 'tools/balance/sim.ts'), 'utf8').split(
+        /\r?\n/,
+      );
+
+      const citedFunctions = [
+        'evaluateBondChance',
+        'applyBondFailure',
+        'createPlayerUnit',
+        'createEnemyUnit',
+        'computeRawSkillDamage',
+        'isSkillAffordable',
+        'effectiveDefTenths',
+        'applyDamageHit',
+        'applyStatusEffect',
+        'executeSkill',
+        'resolveEffect',
+        'processEndOfTurnEffects',
+        'runStandaloneBattleTrace',
+      ] as const;
+
+      for (const fnName of citedFunctions) {
+        const pattern = new RegExp(`^(?:export )?function ${fnName}\\b`);
+        const lineNum = simLines.findIndex((line) => pattern.test(line)) + 1;
+        expect(lineNum, `Could not find function ${fnName} in tools/balance/sim.ts`).toBeGreaterThan(
+          0,
+        );
+        expect(
+          parityDoc,
+          `docs/PARITY.md §6 must cite \`${fnName}\` (\`L${String(lineNum)}\`)`,
+        ).toContain(`\`${fnName}\` (\`L${String(lineNum)}\`)`);
+
+        // Also ensure no stale line number for the same function remains in §6
+        const allMatches = [...parityDoc.matchAll(new RegExp(`\`${fnName}\` \\(\`L(\\d+)\`\\)`, 'g'))];
+        expect(allMatches.length, `Expected at least one §6 citation for ${fnName}`).toBeGreaterThan(
+          0,
+        );
+        for (const m of allMatches) {
+          expect(
+            Number(m[1]),
+            `Stale line citation L${String(m[1])} for ${fnName} in docs/PARITY.md (actual L${String(lineNum)})`,
+          ).toBe(lineNum);
+        }
+      }
     });
   });
 });

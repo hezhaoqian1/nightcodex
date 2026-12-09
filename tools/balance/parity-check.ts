@@ -1495,7 +1495,7 @@ function parseStrictSafeInt(raw: string, flagName: string): number | string {
   if (!Number.isSafeInteger(parsed)) {
     return `Out-of-range integer for ${flagName}: "${raw}".`;
   }
-  return parsed;
+  return parsed === 0 ? 0 : parsed;
 }
 
 function printUsage(): void {
@@ -1598,6 +1598,12 @@ export function parseParityCliArgs(args: readonly string[]): ParityCliParseResul
         const trimmed = part.trim();
         if (trimmed.length === 0) {
           return { kind: 'error', message: `Invalid value for --seeds: "${raw}" contains an empty seed.` };
+        }
+        if (trimmed.startsWith('-')) {
+          return {
+            kind: 'error',
+            message: `Invalid value for --seeds: "${trimmed}". Expected non-negative integer seed(s).`,
+          };
         }
         const parsed = parseStrictSafeInt(trimmed, '--seeds');
         if (typeof parsed === 'string') {
