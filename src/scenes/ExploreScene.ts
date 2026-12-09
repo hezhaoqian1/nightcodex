@@ -747,6 +747,27 @@ interface PositionedBattleUnit {
 }
 
 const STAGE_TEXTURE_KEY = 'nightcodex-stage';
+const EMPTY_LINE_DASH: number[] = [];
+
+interface DirectCanvasRendererLike {
+  readonly type: number;
+  readonly config?: object | null;
+  readonly gameCanvas?: { readonly width: number; readonly height: number } | null;
+  readonly gameContext?: unknown;
+}
+
+function isCanvas2DContextLike(value: unknown): value is CanvasRenderingContext2D {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const candidate = value as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof candidate.fillRect === 'function' &&
+    typeof candidate.save === 'function' &&
+    typeof candidate.restore === 'function' &&
+    typeof candidate.setTransform === 'function'
+  );
+}
 const DEFAULT_SEED = 20261128;
 const DEFAULT_MAX_FLOORS = 5;
 const DEFAULT_STARTER_PARTY: readonly StarterCreatureSpec[] = [
@@ -4823,6 +4844,8 @@ export class ExploreScene extends Phaser.Scene {
   private stageTexture: Phaser.Textures.CanvasTexture | null = null;
   private stageCtx: CanvasRenderingContext2D | null = null;
   private stageImage: Phaser.GameObjects.Image | null = null;
+  private usingDirectGameCanvas = false;
+  private rendererClearsBeforeRender = true;
   private battleBackdropCanvas: HTMLCanvasElement | null = null;
   private battleBackdropKey = '';
   private battleBackdropDungeonRef: UiViewModel['dungeon'] | null = null;
@@ -6830,7 +6853,10 @@ export class ExploreScene extends Phaser.Scene {
       this.uiContainer !== null ||
       this.reducedMotionMql !== null ||
       this.stageImage !== null ||
-      this.stageTexture !== null
+      this.stageTexture !== null ||
+      this.stageCtx !== null ||
+      this.usingDirectGameCanvas ||
+      !this.rendererClearsBeforeRender
     ) {
       this.handleSceneShutdown();
     }
@@ -6848,22 +6874,37 @@ export class ExploreScene extends Phaser.Scene {
 
     this.uiContainer = this.resolveUiContainer();
 
-    if (this.textures.exists(STAGE_TEXTURE_KEY)) {
+    if (this.textures != null && this.textures.exists(STAGE_TEXTURE_KEY)) {
       this.textures.remove(STAGE_TEXTURE_KEY);
     }
-    const canvasTex = this.textures.createCanvas(
-      STAGE_TEXTURE_KEY,
-      VIEWPORT.width,
-      VIEWPORT.height,
-    );
-    this.stageTexture = canvasTex;
-    this.stageCtx = canvasTex !== null ? canvasTex.getContext() : null;
-    if (canvasTex !== null) {
-      this.stageImage = this.add.image(
-        VIEWPORT.width / 2,
-        VIEWPORT.height / 2,
-        STAGE_TEXTURE_KEY,
-      );
+    this.rendererClearsBeforeRender = this.resolveRendererClearsBeforeRender();
+    const directCtx = this.resolveDirectGameCanvasContext();
+    if (directCtx !== null) {
+      this.usingDirectGameCanvas = true;
+      this.stageTexture = null;
+      this.stageImage = null;
+      this.stageCtx = directCtx;
+    } else {
+      this.usingDirectGameCanvas = false;
+      const canvasTex =
+        this.textures != null
+          ? (this.textures.createCanvas(
+              STAGE_TEXTURE_KEY,
+              VIEWPORT.width,
+              VIEWPORT.height,
+            ) ?? null)
+          : null;
+      this.stageTexture = canvasTex;
+      this.stageCtx = canvasTex != null ? canvasTex.getContext() : null;
+      if (canvasTex != null && this.add != null) {
+        this.stageImage = this.add.image(
+          VIEWPORT.width / 2,
+          VIEWPORT.height / 2,
+          STAGE_TEXTURE_KEY,
+        );
+      } else {
+        this.stageImage = null;
+      }
     }
 
     if (this.uiContainer !== null) {
@@ -8429,6 +8470,59 @@ export class ExploreScene extends Phaser.Scene {
     }
     const app = document.getElementById('app');
     return app instanceof HTMLElement ? app : document.body;
+  }
+
+  private resolveRendererClearsBeforeRender(): boolean {
+    const game: Phaser.Game | null | undefined = this.game;
+    const renderer: DirectCanvasRendererLike | null | undefined = game?.renderer;
+    const rawConfig: unknown = renderer?.config;
+    if (
+      typeof rawConfig === 'object' &&
+      rawConfig !== null &&
+      'clearBeforeRender' in rawConfig &&
+      rawConfig.clearBeforeRender === false
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private resolveDirectGameCanvasContext(): CanvasRenderingContext2D | null {
+    const canvasRenderType: unknown = Phaser.CANVAS;
+    if (typeof canvasRenderType !== 'number') {
+      return null;
+    }
+
+    const game: Phaser.Game | null | undefined = this.game;
+    const renderer: DirectCanvasRendererLike | null | undefined = game?.renderer;
+    if (renderer == null || renderer.type !== canvasRenderType) {
+      return null;
+    }
+
+    if (this.resolveRendererClearsBeforeRender()) {
+      return null;
+    }
+
+    const cameras: Phaser.Cameras.Scene2D.CameraManager | null | undefined = this.cameras;
+    if (cameras?.main?.transparent === false) {
+      return null;
+    }
+
+    const canvas = renderer.gameCanvas ?? game?.canvas;
+    if (
+      canvas == null ||
+      canvas.width !== VIEWPORT.width ||
+      canvas.height !== VIEWPORT.height
+    ) {
+      return null;
+    }
+
+    const candidateCtx: unknown = renderer.gameContext ?? game?.context;
+    if (!isCanvas2DContextLike(candidateCtx)) {
+      return null;
+    }
+
+    return candidateCtx;
   }
 
   private resolveSelectedTargetIndex(battle: BattleView | null): number {
@@ -14211,7 +14305,7 @@ export class ExploreScene extends Phaser.Scene {
     const ctx = this.stageCtx;
     const tex = this.stageTexture;
     const vm = this.currentVm;
-    if (ctx == null || tex == null || vm == null) {
+    if (ctx == null || (!this.usingDirectGameCanvas && tex == null) || vm == null) {
       return;
     }
 
@@ -14219,36 +14313,70 @@ export class ExploreScene extends Phaser.Scene {
     const h = VIEWPORT.height;
 
     ctx.save();
+    try {
+      this.drawStageFrame(ctx, vm, w, h);
+    } finally {
+      ctx.restore();
+    }
+    if (tex !== null) {
+      tex.refresh();
+    }
+  }
+
+  private drawStageFrame(
+    ctx: CanvasRenderingContext2D,
+    vm: UiViewModel,
+    w: number,
+    h: number,
+  ): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, w, h);
+    if (this.usingDirectGameCanvas || !this.rendererClearsBeforeRender) {
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      if (this.usingDirectGameCanvas) {
+        if (typeof ctx.setLineDash === 'function') {
+          ctx.setLineDash(EMPTY_LINE_DASH);
+        }
+        if (typeof ctx.filter === 'string' && ctx.filter !== 'none') {
+          ctx.filter = 'none';
+        }
+      }
+      ctx.fillStyle = PALETTE.bgAbyss;
+      ctx.fillRect(0, 0, w, h);
+    } else {
+      ctx.clearRect(0, 0, w, h);
+    }
 
     // Pre-warm GPU texture uploads for warmup + both 1280x720 battle canvases BEFORE the main stage
     // overwrites (0, 0) so CrGpuMain uploads textures at boot with zero visual artifact.
     if (this.gpuWarmupReleaseFrames > 0 && typeof ctx.drawImage === 'function') {
       ctx.save();
-      ctx.globalAlpha = 0.01;
-      if (
-        this.gpuWarmupCanvas !== null &&
-        this.gpuWarmupCanvas.width > 0 &&
-        this.gpuWarmupCanvas.height > 0
-      ) {
-        ctx.drawImage(this.gpuWarmupCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+      try {
+        ctx.globalAlpha = 0.01;
+        if (
+          this.gpuWarmupCanvas !== null &&
+          this.gpuWarmupCanvas.width > 0 &&
+          this.gpuWarmupCanvas.height > 0
+        ) {
+          ctx.drawImage(this.gpuWarmupCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+        }
+        if (
+          this.battleBackdropCanvas !== null &&
+          this.battleBackdropCanvas.width > 0 &&
+          this.battleBackdropCanvas.height > 0
+        ) {
+          ctx.drawImage(this.battleBackdropCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+        }
+        if (
+          this.battleSpotlightCanvas !== null &&
+          this.battleSpotlightCanvas.width > 0 &&
+          this.battleSpotlightCanvas.height > 0
+        ) {
+          ctx.drawImage(this.battleSpotlightCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+        }
+      } finally {
+        ctx.restore();
       }
-      if (
-        this.battleBackdropCanvas !== null &&
-        this.battleBackdropCanvas.width > 0 &&
-        this.battleBackdropCanvas.height > 0
-      ) {
-        ctx.drawImage(this.battleBackdropCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
-      }
-      if (
-        this.battleSpotlightCanvas !== null &&
-        this.battleSpotlightCanvas.width > 0 &&
-        this.battleSpotlightCanvas.height > 0
-      ) {
-        ctx.drawImage(this.battleSpotlightCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
-      }
-      ctx.restore();
     }
 
     const entSnap = this.battleEntrance.getSnapshot();
@@ -14337,9 +14465,6 @@ export class ExploreScene extends Phaser.Scene {
         this.bossStageDirector.drawOverlay(ctx, w, h);
       }
     }
-
-    ctx.restore();
-    tex.refresh();
   }
 
   // ===========================================================================
@@ -19914,6 +20039,8 @@ export class ExploreScene extends Phaser.Scene {
     this.stageImage = null;
     this.stageCtx = null;
     this.stageTexture = null;
+    this.usingDirectGameCanvas = false;
+    this.rendererClearsBeforeRender = true;
 
     if (this.textures != null && this.textures.exists(STAGE_TEXTURE_KEY)) {
       this.textures.remove(STAGE_TEXTURE_KEY);
