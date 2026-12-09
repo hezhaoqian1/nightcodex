@@ -79,13 +79,20 @@ const ROLE_TITLE_ZH: Readonly<Record<SpeciesRole, string>> = {
 };
 
 const CLAN_SET: ReadonlySet<string> = new Set<Clan>(['corrode', 'seal', 'echo', 'ember']);
+const MAX_ENCOUNTER_WEIGHT = 1_000_000;
 
 function toInt(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
   const rounded = Math.round(value);
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
 function toBp(fraction: number): number {
+  if (!Number.isFinite(fraction)) {
+    return 0;
+  }
   return toInt(fraction * BP_SCALE);
 }
 
@@ -144,7 +151,9 @@ function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
       def: Math.max(0, toInt(species.stats.def)),
       spd: Math.max(1, toInt(species.stats.spd)),
     },
-    ...(species.startingShield !== undefined && species.startingShield > 0
+    ...(species.startingShield !== undefined &&
+    Number.isFinite(species.startingShield) &&
+    species.startingShield > 0
       ? { startingShield: toInt(species.startingShield) }
       : {}),
     basePactBp: Math.max(0, toBp(species.baseBondRate)),
@@ -212,9 +221,11 @@ function mapSkillEffects(effects: readonly DataSkillEffect[]): readonly SimSkill
         mapped.push({
           kind: 'damage',
           power: Math.max(1, toInt(eff.power ?? 0)),
-          ...(eff.hits !== undefined && eff.hits > 1 ? { hits: toInt(eff.hits) } : {}),
+          ...(eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1
+            ? { hits: toInt(eff.hits) }
+            : {}),
           ...(eff.pierceShield === true ? { pierceShield: true } : {}),
-          ...(eff.echoRatio !== undefined && eff.echoRatio > 0
+          ...(eff.echoRatio !== undefined && Number.isFinite(eff.echoRatio) && eff.echoRatio > 0
             ? { echoRatioBp: toBp(eff.echoRatio) }
             : {}),
         });
@@ -297,19 +308,24 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
   let primaryStatusId: StatusId | undefined;
   let primaryStatusStacks = 0;
 
+  const finiteNonNeg = (value: number | undefined): number =>
+    value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
+
   for (const eff of skill.effects) {
     switch (eff.kind) {
       case 'strip_shield':
-        stripShieldPower += eff.power ?? 0;
+        stripShieldPower += finiteNonNeg(eff.power);
         break;
-      case 'damage':
-        damagePower += (eff.power ?? 0) * (eff.hits ?? 1);
+      case 'damage': {
+        const effHits = eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1 ? eff.hits : 1;
+        damagePower += finiteNonNeg(eff.power) * effHits;
         break;
+      }
       case 'shield':
-        shieldPower += eff.power ?? 0;
+        shieldPower += finiteNonNeg(eff.power);
         break;
       case 'heal':
-        healPower += eff.power ?? 0;
+        healPower += finiteNonNeg(eff.power);
         break;
       case 'apply_status': {
         if (eff.status !== undefined) {
@@ -346,7 +362,7 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
             skill.cost.type === 'stacks' && skill.cost.statusId === eff.detonate.statusId
               ? Math.max(1, toInt(skill.cost.value))
               : 2;
-          const totalDetonatePower = eff.detonate.powerPerStack * baselineStacks;
+          const totalDetonatePower = finiteNonNeg(eff.detonate.powerPerStack) * baselineStacks;
           if (eff.detonate.bonusEffect === 'shield') {
             detonateShieldPower += totalDetonatePower;
           } else {
@@ -359,7 +375,10 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
         break;
       }
       case 'gain_charge':
-        chargeGainPower += eff.chargeGain ?? 1;
+        chargeGainPower +=
+          eff.chargeGain !== undefined && Number.isFinite(eff.chargeGain) && eff.chargeGain > 0
+            ? eff.chargeGain
+            : 1;
         break;
       case 'calm_hostility':
         hasCalmHostility = true;
@@ -437,7 +456,7 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
     effect,
     power,
     ...(flatAttackPower !== undefined ? { basePower: flatAttackPower } : {}),
-    ...(skill.chargeGain !== undefined && skill.chargeGain > 0
+    ...(skill.chargeGain !== undefined && Number.isFinite(skill.chargeGain) && skill.chargeGain > 0
       ? { chargeGain: toInt(skill.chargeGain) }
       : skill.trigger === 'active' && skill.cost.type === 'none'
         ? { chargeGain: 0 }
@@ -632,6 +651,9 @@ function buildDungeonRelicMod(relic: DataRelicDef): DungeonRelicMod | undefined 
   let floorHostilityDelta = 0;
 
   for (const mod of [relic.benefit, relic.drawback]) {
+    if (!Number.isFinite(mod.value)) {
+      continue;
+    }
     if (mod.type === 'evade_cost_delta') {
       if (mod.value <= -0.09) {
         visionRadiusDelta += 2;
@@ -687,9 +709,9 @@ function mapAffix(affix: DataAffixDef): SimAffixDef {
   const maxHpBp = toBp(affix.statPctMods?.hp ?? 0);
   const atkBp = toBp(affix.statPctMods?.atk ?? 0);
   const defBp = toBp(affix.statPctMods?.def ?? 0);
-  const spdFlat = toInt(
-    (affix.statMods.spd ?? 0) + (affix.statPctMods?.spd ?? 0) * AFFIX_REF_SPD,
-  );
+  const spdBase = Number.isFinite(affix.statMods.spd) ? (affix.statMods.spd ?? 0) : 0;
+  const spdPct = Number.isFinite(affix.statPctMods?.spd) ? (affix.statPctMods?.spd ?? 0) : 0;
+  const spdFlat = toInt(spdBase + spdPct * AFFIX_REF_SPD);
   const pactBonusBp = affix.bonusTag === 'bond' ? AFFIX_BOND_PACT_BP : 0;
 
   const statMod: AffixStatMod = {
@@ -792,7 +814,7 @@ function mapEncounterEnemySlots(
       speciesId,
       row: slot.row,
       levelScaleBp: Math.max(1, toBp(slot.levelScale)),
-      ...(slot.extraShield !== undefined && slot.extraShield > 0
+      ...(slot.extraShield !== undefined && Number.isFinite(slot.extraShield) && slot.extraShield > 0
         ? { extraShield: toInt(slot.extraShield) }
         : {}),
     });
@@ -839,7 +861,7 @@ function mapEncounters(
     const floorMin = Math.max(1, toInt(enc.floorMin));
     const floorMax = Math.max(floorMin, toInt(enc.floorMax));
     const tier = mapEncounterTier(enc.kind);
-    const weight = Math.max(1, toInt(enc.weight));
+    const weight = Math.max(1, Math.min(MAX_ENCOUNTER_WEIGHT, toInt(enc.weight)));
     const authoredSlots = mapEncounterEnemySlots(enc.enemies);
     const encounterId = enc.id.trim();
     if (encounterId.length > 0 && !authoredWeightById.has(encounterId)) {
@@ -894,9 +916,18 @@ function mapEncounters(
 
   // R12 P0-1: Preserve exact authored spawn-weight proportionality across every (floorMin, floorMax, tier)
   // bucket using per-bucket LCM scaling across claimed slot counts (1 or 2), preventing both cross-encounter
-  // weight siphoning and odd-weight integer truncation drift.
-  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
-  const lcm = (a: number, b: number): number => (a / gcd(a, b)) * b;
+  // weight siphoning and odd-weight integer truncation drift. Iterative BigInt gcd/lcm prevents overflow & stack exhaustion.
+  const gcdBig = (a: bigint, b: bigint): bigint => {
+    let x = a < 0n ? -a : a;
+    let y = b < 0n ? -b : b;
+    while (y !== 0n) {
+      const rem = x % y;
+      x = y;
+      y = rem;
+    }
+    return x;
+  };
+  const lcmBig = (a: bigint, b: bigint): bigint => (a === 0n || b === 0n ? 1n : (a / gcdBig(a, b)) * b);
   const entriesByBucket = new Map<string, Map<string, MutableEncounterEntry[]>>();
   for (const entry of deduped.values()) {
     if (entry.encounterId === undefined || !authoredWeightById.has(entry.encounterId)) {
@@ -915,27 +946,35 @@ function mapEncounters(
       encMap.set(entry.encounterId, [entry]);
     }
   }
+  const maxWeightBig = BigInt(MAX_ENCOUNTER_WEIGHT);
   for (const encMap of entriesByBucket.values()) {
-    let bucketLcm = 1;
+    let bucketLcm = 1n;
     for (const list of encMap.values()) {
-      bucketLcm = lcm(bucketLcm, list.length);
+      bucketLcm = lcmBig(bucketLcm, BigInt(Math.max(1, list.length)));
     }
-    const rawWeights = new Map<string, number>();
-    let bucketGcd = 0;
-    let maxRawWeight = 0;
+    const rawWeights = new Map<string, bigint>();
+    let bucketGcd = 0n;
+    let maxRawWeight = 0n;
     for (const [encId, list] of encMap.entries()) {
       const totalWeight = authoredWeightById.get(encId);
       if (totalWeight === undefined) continue;
-      const slotWeight = Math.max(1, (totalWeight * bucketLcm) / list.length);
+      const computed = (BigInt(totalWeight) * bucketLcm) / BigInt(Math.max(1, list.length));
+      const slotWeight = computed > 1n ? computed : 1n;
       rawWeights.set(encId, slotWeight);
       if (slotWeight > maxRawWeight) maxRawWeight = slotWeight;
-      bucketGcd = bucketGcd === 0 ? slotWeight : gcd(bucketGcd, slotWeight);
+      bucketGcd = bucketGcd === 0n ? slotWeight : gcdBig(bucketGcd, slotWeight);
     }
-    const divisor = maxRawWeight > 200 && bucketGcd > 1 ? bucketGcd : 1;
+    const divisor = maxRawWeight > 200n && bucketGcd > 1n ? bucketGcd : 1n;
+    const maxReducedBig = maxRawWeight / divisor;
     for (const [encId, list] of encMap.entries()) {
       const raw = rawWeights.get(encId);
       if (raw === undefined) continue;
-      const reducedWeight = Math.max(1, raw / divisor);
+      const reducedBig = raw / divisor;
+      const bounded =
+        maxReducedBig > maxWeightBig
+          ? Number((reducedBig * maxWeightBig + maxReducedBig / 2n) / maxReducedBig)
+          : Number(reducedBig);
+      const reducedWeight = Math.max(1, bounded);
       for (const item of list) {
         item.weight = reducedWeight;
       }
