@@ -2376,4 +2376,266 @@ describe('R73 Red-Team Audit Regression Fixes ([P1-1], [P1-3], [P2-1])', () => {
     expect(directLen).toBe(2);
     expect(indexReadCount).toBeLessThan(200);
   });
+
+  it('[P1-1 R2] synchronizes hover ghost path detour and hazard tint around visible chasing ambush rings without leaking fog', () => {
+    const classify = getClassifyHoverHelper();
+    const chasingEnc: EncounterNode = {
+      ...makeEncounter('hover_chaser', 2, 2, false),
+      aiState: 'chasing',
+      aggroRadius: 4,
+    };
+
+    const openState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      encounters: [chasingEnc],
+    });
+    const openFloor = openState.dungeon;
+
+    // Pure classifier: dist===2 unblocked visible chasing encounter (2, 2) is blocked at Step-0
+    // (matching R70 click guard -> 'none'), while direct dist===1 ambush-ring tiles remain 'hazard'
+    expect(classify({ dungeon: openFloor, tileX: 2, tileY: 2 })).toBe('none');
+    expect(classify({ dungeon: openFloor, tileX: 2, tileY: 3 })).toBe('hazard');
+    expect(classify({ dungeon: openFloor, tileX: 1, tileY: 2 })).toBe('hazard');
+    expect(classify({ dungeon: openFloor, tileX: 3, tileY: 2 })).toBe('hazard');
+    expect(classify({ dungeon: openFloor, tileX: 5, tileY: 3 })).toBe('safe');
+    // Straight dist===2 visible chasing encounter at (3, 3) is also blocked at Step-0 -> 'none'
+    const straightDist2State = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      encounters: [{ ...chasingEnc, id: 'hover_chaser_dist2', pos: { x: 3, y: 3 } }],
+    });
+    expect(classify({ dungeon: straightDist2State.dungeon, tileX: 3, tileY: 3 })).toBe('none');
+    expect(
+      classify({ dungeon: straightDist2State.dungeon, tileX: 3, tileY: 3, pathLen: 2 }),
+    ).toBe('none');
+    // Wall detour forcing 4-step path to (3, 3) via safe Step-0 (1, 4): MUST keep 'hazard'
+    const wallDetourState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      walls: [{ x: 2, y: 3 }],
+      encounters: [{ ...chasingEnc, id: 'hover_chaser_detour', pos: { x: 3, y: 3 } }],
+    });
+    expect(classify({ dungeon: wallDetourState.dungeon, tileX: 3, tileY: 3 })).toBe('hazard');
+    expect(
+      classify({ dungeon: wallDetourState.dungeon, tileX: 3, tileY: 3, pathLen: 4 }),
+    ).toBe('hazard');
+    // dist===1 direct adjacent chasing encounter & dist===3 distant chasing encounter keep 'hazard'
+    const dist1ChaserState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      encounters: [{ ...chasingEnc, id: 'hover_chaser_dist1', pos: { x: 2, y: 3 } }],
+    });
+    expect(classify({ dungeon: dist1ChaserState.dungeon, tileX: 2, tileY: 3 })).toBe('hazard');
+    const dist3ChaserState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      encounters: [{ ...chasingEnc, id: 'hover_chaser_dist3', pos: { x: 4, y: 3 } }],
+    });
+    expect(classify({ dungeon: dist3ChaserState.dungeon, tileX: 4, tileY: 3 })).toBe('hazard');
+    // dist===2 idle encounter does NOT have an ambush ring -> keeps 'hazard'
+    expect(
+      classify({
+        dungeon: { ...openFloor, encounters: [{ ...chasingEnc, aiState: 'idle' }] },
+        tileX: 2,
+        tileY: 2,
+      }),
+    ).toBe('hazard');
+
+    // Idle or resolved encounter at (2, 2) does NOT mark (2, 3) as hazard
+    expect(
+      classify({
+        dungeon: { ...openFloor, encounters: [{ ...chasingEnc, aiState: 'idle' }] },
+        tileX: 2,
+        tileY: 3,
+      }),
+    ).toBe('safe');
+    expect(
+      classify({
+        dungeon: { ...openFloor, encounters: [{ ...chasingEnc, resolved: true }] },
+        tileX: 2,
+        tileY: 3,
+      }),
+    ).toBe('safe');
+
+    // Fog-of-war control: (2, 2) visible = false OR missing visible array NEVER leaks 'hazard' on (2, 3)
+    const fogVis = [...openFloor.visible];
+    fogVis[2 * 9 + 2] = false;
+    expect(classify({ dungeon: { ...openFloor, visible: fogVis }, tileX: 2, tileY: 3 })).toBe('safe');
+    expect(classify({ dungeon: { ...openFloor, visible: fogVis }, tileX: 2, tileY: 2 })).toBe('safe');
+    expect(classify({ dungeon: { ...openFloor, visible: undefined }, tileX: 2, tileY: 3 })).toBe('safe');
+
+    // Sealed corridor: visible chasing ambush ring blocks (5, 3) -> 'none', while (2, 3) is 'hazard'
+    const corridorWalls: Point[] = [];
+    for (let x = 1; x <= 7; x += 1) {
+      corridorWalls.push({ x, y: 1 }, { x, y: 4 }, { x, y: 5 });
+      if (x >= 3) {
+        corridorWalls.push({ x, y: 2 });
+      }
+    }
+    const corridorState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      walls: corridorWalls,
+      encounters: [chasingEnc],
+    });
+    expect(classify({ dungeon: corridorState.dungeon, tileX: 5, tileY: 3 })).toBe('none');
+    expect(classify({ dungeon: corridorState.dungeon, tileX: 2, tileY: 3 })).toBe('hazard');
+    // Fog control in sealed corridor: unseen chasing monster MUST NOT block (5, 3) or mark (2, 3)
+    const corridorFogVis = [...corridorState.dungeon.visible];
+    corridorFogVis[2 * 9 + 2] = false;
+    expect(
+      classify({ dungeon: { ...corridorState.dungeon, visible: corridorFogVis }, tileX: 5, tileY: 3 }),
+    ).toBe('safe');
+    expect(
+      classify({ dungeon: { ...corridorState.dungeon, visible: corridorFogVis }, tileX: 2, tileY: 3 }),
+    ).toBe('safe');
+
+    // Live ExploreScene hover preview parity with click auto-walk
+    const { scene, spyCtx } = mountHeadlessScene();
+    try {
+      // Open room: hovering (5, 3) detours around (2, 3)/(1, 2) with exact 6-step path matching auto-walk
+      scene.runState = openState;
+      scene.refreshViewModel();
+      const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+      scene.handleStagePointerMove({
+        x: destPt.x,
+        y: destPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('safe');
+      expect(scene.exploreHoverPathLen).toBe(6);
+      const hoverSteps: string[] = [];
+      for (let i = 0; i < scene.exploreHoverPathLen; i += 1) {
+        hoverSteps.push(`${scene.exploreHoverStepX[i]},${scene.exploreHoverStepY[i]}`);
+      }
+      expect(hoverSteps[0]).toBe('1,4');
+      expect(hoverSteps).not.toContain('2,3');
+      expect(hoverSteps).not.toContain('1,2');
+      expect(hoverSteps).not.toContain('2,2');
+      expect(hoverSteps).not.toContain('3,2');
+
+      // Hovering directly over ambush-ring tile (2, 3) renders hazard reticle
+      const ringPt = computeTileCenterInViewport(scene.stageDungeonView, 2, 3);
+      scene.handleStagePointerMove({
+        x: ringPt.x,
+        y: ringPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('hazard');
+      expect(mockCanvasStyle.cursor).toBe('pointer');
+      spyCtx.reset();
+      scene.redrawStage();
+      expect(spyCtx.strokeStyles).toContain(withAlpha(PALETTE.dangerCoral, 0.6));
+
+      // Live hover parity on dist===2 unblocked visible chasing encounter (2, 2): clears preview & cursor
+      const chaserPt = computeTileCenterInViewport(scene.stageDungeonView, 2, 2);
+      scene.handleStagePointerMove({
+        x: chaserPt.x,
+        y: chaserPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.hasActiveExploreHoverPreview()).toBe(false);
+      expect(scene.exploreHoverKind).toBe('none');
+      expect(scene.exploreHoverPathLen).toBe(0);
+      expect(mockCanvasStyle.cursor).toBe('');
+
+      // Live hover parity on straight dist===2 visible chasing encounter (3, 3): clears preview & cursor
+      scene.runState = { ...straightDist2State, tick: straightDist2State.tick + 1 };
+      scene.refreshViewModel();
+      const straightPt = computeTileCenterInViewport(scene.stageDungeonView, 3, 3);
+      scene.handleStagePointerMove({
+        x: straightPt.x,
+        y: straightPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.hasActiveExploreHoverPreview()).toBe(false);
+      expect(scene.exploreHoverKind).toBe('none');
+      expect(scene.exploreHoverPathLen).toBe(0);
+      expect(mockCanvasStyle.cursor).toBe('');
+
+      // Live hover & click parity on wall-detour dist===2 visible chasing encounter (3, 3):
+      // 4-step detour via safe Step-0 (1, 2) keeps 'hazard' + pointer and click starts auto-walk
+      scene.runState = { ...wallDetourState, tick: wallDetourState.tick + 1 };
+      scene.refreshViewModel();
+      const detourPt = computeTileCenterInViewport(scene.stageDungeonView, 3, 3);
+      scene.handleStagePointerMove({
+        x: detourPt.x,
+        y: detourPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('hazard');
+      expect(scene.exploreHoverPathLen).toBe(4);
+      expect(scene.exploreHoverStepX[0]).toBe(1);
+      expect(scene.exploreHoverStepY[0]).toBe(2);
+      expect(mockCanvasStyle.cursor).toBe('pointer');
+      scene.handleStagePointerDown({
+        x: detourPt.x,
+        y: detourPt.y,
+        button: 0,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.runState?.phase).toBe('explore');
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 1, y: 2 });
+      scene.clearExploreAutoWalkPath();
+
+      // Sealed corridor: hovering (5, 3) clears preview ('none'); hovering (2, 3) warns 'hazard'
+      scene.runState = { ...corridorState, tick: corridorState.tick + 1 };
+      scene.refreshViewModel();
+      const corrDestPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+      scene.handleStagePointerMove({
+        x: corrDestPt.x,
+        y: corrDestPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.hasActiveExploreHoverPreview()).toBe(false);
+      expect(scene.exploreHoverKind).toBe('none');
+      expect(scene.exploreHoverPathLen).toBe(0);
+      expect(mockCanvasStyle.cursor).toBe('');
+
+      const corrRingPt = computeTileCenterInViewport(scene.stageDungeonView, 2, 3);
+      scene.handleStagePointerMove({
+        x: corrRingPt.x,
+        y: corrRingPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('hazard');
+      expect(mockCanvasStyle.cursor).toBe('pointer');
+
+      // Live fog control: (2, 2) visible = false -> hovering (5, 3) stays straight (len 4 through (2, 3))
+      scene.runState = {
+        ...openState,
+        tick: openState.tick + 2,
+        dungeon: { ...openFloor, visible: fogVis },
+      };
+      scene.refreshViewModel();
+      scene.handleStagePointerMove({
+        x: destPt.x,
+        y: destPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('safe');
+      expect(scene.exploreHoverPathLen).toBe(4);
+      const fogSteps: string[] = [];
+      for (let i = 0; i < scene.exploreHoverPathLen; i += 1) {
+        fogSteps.push(`${scene.exploreHoverStepX[i]},${scene.exploreHoverStepY[i]}`);
+      }
+      expect(fogSteps).toContain('2,3');
+
+      scene.handleStagePointerMove({
+        x: ringPt.x,
+        y: ringPt.y,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.exploreHoverKind).toBe('safe');
+    } finally {
+      scene.dispose();
+    }
+  });
 });

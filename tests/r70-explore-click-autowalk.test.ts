@@ -2566,4 +2566,235 @@ describe('R70 Red-Team Audit Regression Fixes ([P1-1], [P1-2], [P1-3], [P1-4])',
       scene.dispose();
     }
   });
+
+  it('[P1-1 R2] detours around visible chasing dist<=1 ambush rings in BFS, guards Step-0 in tryStartExploreAutoWalkFromStageClick, blocks sealed corridors, and never leaks fog', () => {
+    const { compute, codeToDir, maxSteps } = getComputeExploreAutoWalkPath();
+    const outDirs = new Uint8Array(maxSteps);
+    const outX = new Int16Array(maxSteps);
+    const outY = new Int16Array(maxSteps);
+
+    // (a) Open room: visible chasing encounter at (2, 2), playerPos = (1, 3), click (5, 3)
+    const openState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      encounters: [
+        {
+          id: 'open_chaser',
+          speciesId: CONTENT_PACK.species[0]!.id,
+          pos: { x: 2, y: 2 },
+          tier: 'common',
+          aiState: 'chasing',
+          aggroRadius: 4,
+          resolved: false,
+        },
+      ],
+    });
+    expect(openState.dungeon.visible[2 * 9 + 2]).toBe(true);
+
+    // Pure BFS must avoid (2, 2) AND its 4 orthogonal ambush-ring neighbors (2, 3), (1, 2), (3, 2), (2, 1)
+    const detourLen = compute(openState.dungeon, 5, 3, outDirs, outX, outY);
+    expect(detourLen).toBe(6);
+    const detourPts = replayPath({ x: 1, y: 3 }, outDirs, detourLen, codeToDir);
+    expect(detourPts[0]).toEqual({ x: 1, y: 4 });
+    expect(detourPts[detourPts.length - 1]).toEqual({ x: 5, y: 3 });
+    for (const p of detourPts) {
+      expect(Math.abs(p.x - 2) + Math.abs(p.y - 2)).toBeGreaterThan(1);
+    }
+
+    // Idle or resolved encounter at (2, 2) does NOT mark (2, 3) as impassable -> straight 4-step path
+    const idleLen = compute(
+      {
+        ...openState.dungeon,
+        encounters: [{ ...openState.dungeon.encounters[0]!, aiState: 'idle' }],
+      },
+      5,
+      3,
+      outDirs,
+      outX,
+      outY,
+    );
+    expect(idleLen).toBe(4);
+    const resolvedLen = compute(
+      {
+        ...openState.dungeon,
+        encounters: [{ ...openState.dungeon.encounters[0]!, resolved: true }],
+      },
+      5,
+      3,
+      outDirs,
+      outX,
+      outY,
+    );
+    expect(resolvedLen).toBe(4);
+
+    // (c) Fog-of-war control: (2, 2) visible = false MUST NOT leak chasing ambush ring
+    const fogVis = [...openState.dungeon.visible];
+    fogVis[2 * 9 + 2] = false;
+    const fogLen = compute({ ...openState.dungeon, visible: fogVis }, 5, 3, outDirs, outX, outY);
+    expect(fogLen).toBe(4);
+    expect(replayPath({ x: 1, y: 3 }, outDirs, fogLen, codeToDir).some((p) => p.x === 2 && p.y === 3)).toBe(
+      true,
+    );
+
+    const { scene } = mountHeadlessScene();
+    try {
+      // Live open room click (5, 3): steps down to (1, 4), detours around (2, 3), NEVER triggers ambush
+      scene.runState = openState;
+      scene.refreshViewModel();
+      const openDestPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+      scene.handleStagePointerDown({
+        x: openDestPt.x,
+        y: openDestPt.y,
+        button: 0,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.runState?.phase).toBe('explore');
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 1, y: 4 });
+      for (let i = 0; i < 12; i += 1) {
+        scene.update(50 * (i + 1), 50);
+      }
+      expect(scene.runState?.phase).toBe('explore');
+
+      // (b) Corridor bottleneck sealed by visible chasing ambush ring at (2, 2)
+      const corridorWalls: Point[] = [];
+      for (let x = 1; x <= 7; x += 1) {
+        corridorWalls.push({ x, y: 1 }, { x, y: 4 }, { x, y: 5 });
+        if (x >= 3) {
+          corridorWalls.push({ x, y: 2 });
+        }
+      }
+      const corridorState = buildControlledRunState({
+        width: 9,
+        height: 7,
+        playerPos: { x: 1, y: 3 },
+        walls: corridorWalls,
+        encounters: [
+          {
+            id: 'corridor_chaser',
+            speciesId: CONTENT_PACK.species[0]!.id,
+            pos: { x: 2, y: 2 },
+            tier: 'common',
+            aiState: 'chasing',
+            aggroRadius: 4,
+            resolved: false,
+          },
+        ],
+      });
+      expect(corridorState.dungeon.visible[2 * 9 + 2]).toBe(true);
+      expect(compute(corridorState.dungeon, 5, 3, outDirs, outX, outY)).toBe(0);
+
+      scene.runState = corridorState;
+      scene.refreshViewModel();
+      const corridorDestPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+      expect(scene.tryStartExploreAutoWalkFromStageClick(corridorDestPt.x, corridorDestPt.y)).toBeNull();
+      scene.handleStagePointerDown({
+        x: corridorDestPt.x,
+        y: corridorDestPt.y,
+        button: 0,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 1, y: 3 });
+      expect(scene.runState?.phase).toBe('explore');
+      expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+
+      // Direct Step-0 guard check: clicking a visible chasing encounter at dist=2 ((3, 3) from (1, 3))
+      // BFS allows targetIdx=(3, 3) (len=2, Step-0=(2, 3)), so tryStartExploreAutoWalkFromStageClick
+      // MUST block Step-0 via isExploreAutoWalkNextStepBlockedByHazard instead of walking into ambush!
+      const dist2ChaserState = buildControlledRunState({
+        width: 9,
+        height: 7,
+        playerPos: { x: 1, y: 3 },
+        encounters: [
+          {
+            id: 'dist2_chaser',
+            speciesId: CONTENT_PACK.species[0]!.id,
+            pos: { x: 3, y: 3 },
+            tier: 'common',
+            aiState: 'chasing',
+            aggroRadius: 4,
+            resolved: false,
+          },
+        ],
+      });
+      scene.runState = dist2ChaserState;
+      scene.refreshViewModel();
+      const chaserDist2Pt = computeTileCenterInViewport(scene.stageDungeonView, 3, 3);
+      expect(scene.tryStartExploreAutoWalkFromStageClick(chaserDist2Pt.x, chaserDist2Pt.y)).toBeNull();
+      scene.handleStagePointerDown({
+        x: chaserDist2Pt.x,
+        y: chaserDist2Pt.y,
+        button: 0,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 1, y: 3 });
+      expect(scene.runState?.phase).toBe('explore');
+      expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+
+      // Clicking a visible chasing encounter at dist=3 ((4, 3) from (1, 3)): Step-0=(2, 3) is safe (dist 2 > 1)
+      const dist3ChaserState = buildControlledRunState({
+        width: 9,
+        height: 7,
+        playerPos: { x: 1, y: 3 },
+        encounters: [
+          {
+            id: 'dist3_chaser',
+            speciesId: CONTENT_PACK.species[0]!.id,
+            pos: { x: 4, y: 3 },
+            tier: 'common',
+            aiState: 'chasing',
+            aggroRadius: 4,
+            resolved: false,
+          },
+        ],
+      });
+      scene.runState = dist3ChaserState;
+      scene.refreshViewModel();
+      const chaserDist3Pt = computeTileCenterInViewport(scene.stageDungeonView, 4, 3);
+      expect(scene.tryStartExploreAutoWalkFromStageClick(chaserDist3Pt.x, chaserDist3Pt.y)).toBe('right');
+      expect(scene.exploreAutoWalkLen).toBe(3);
+      scene.clearExploreAutoWalkPath(false);
+
+      // Direct adjacent click (dist=1) into (2, 3) next to visible chasing (2, 2) preserves R68 single-step
+      scene.runState = openState;
+      scene.refreshViewModel();
+      const adjRingPt = computeTileCenterInViewport(scene.stageDungeonView, 2, 3);
+      scene.handleStagePointerDown({
+        x: adjRingPt.x,
+        y: adjRingPt.y,
+        button: 0,
+        event: { target: mockCanvasObj },
+      });
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 2, y: 3 });
+      scene.dispatch({ type: 'restart' });
+
+      // Live fog-of-war control: (2, 2) visible = false -> tryStartExploreAutoWalkFromStageClick routes straight (len 4)
+      scene.runState = {
+        ...openState,
+        dungeon: { ...openState.dungeon, visible: fogVis },
+      };
+      scene.refreshViewModel();
+      const fogDestPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+      expect(scene.tryStartExploreAutoWalkFromStageClick(fogDestPt.x, fogDestPt.y)).toBe('right');
+      expect(scene.exploreAutoWalkLen).toBe(4);
+      expect(scene.exploreAutoWalkStepX[0]).toBe(2);
+      expect(scene.exploreAutoWalkStepY[0]).toBe(3);
+      scene.clearExploreAutoWalkPath(false);
+
+      // Missing visible array fails closed without leaking chasing ambush ring
+      scene.runState = {
+        ...openState,
+        dungeon: {
+          ...openState.dungeon,
+          visible: undefined as unknown as boolean[],
+        },
+      };
+      scene.refreshViewModel();
+      expect(scene.tryStartExploreAutoWalkFromStageClick(fogDestPt.x, fogDestPt.y)).toBe('right');
+      expect(scene.exploreAutoWalkLen).toBe(4);
+      scene.clearExploreAutoWalkPath(false);
+    } finally {
+      scene.dispose();
+    }
+  });
 });

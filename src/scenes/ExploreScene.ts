@@ -2201,9 +2201,10 @@ export function computeExploreAutoWalkPath(
     }
   }
 
-  // Mark intermediate visible undefeated encounters as impassable (destination tile remains allowed;
-  // when `dungeon.visible` is present, unseen dark-room encounters are skipped to preserve fog honesty,
-  // and when `requireVisibleMask` is true, omitted/non-array `dungeon.visible` also fails closed).
+  // Mark intermediate visible undefeated encounters as impassable (and for visible chasing
+  // encounters whose tile is not the clicked target, also mark their 4 in-bounds orthogonal
+  // ambush-ring neighbors except `startIdx`/`targetIdx` so auto-walk and hover previews detour
+  // around enemy first-strike ambush rings without leaking unseen fog encounters).
   const encounters = dungeon.encounters;
   if (Array.isArray(encounters)) {
     for (let i = 0; i < encounters.length; i += 1) {
@@ -2226,6 +2227,19 @@ export function computeExploreAutoWalkPath(
           (visible !== null ? visible[idx] === true : !requireVisibleMask)
         ) {
           autoWalkBfsHazardStamp[idx] = hazardToken;
+          if (enc.aiState === 'chasing') {
+            for (let dirCode = 0; dirCode < 4; dirCode += 1) {
+              const nx = enc.pos.x + EXPLORE_AUTOWALK_DX[dirCode]!;
+              const ny = enc.pos.y + EXPLORE_AUTOWALK_DY[dirCode]!;
+              if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+                continue;
+              }
+              const nIdx = ny * width + nx;
+              if (nIdx !== startIdx && nIdx !== targetIdx) {
+                autoWalkBfsHazardStamp[nIdx] = hazardToken;
+              }
+            }
+          }
         }
       }
     }
@@ -2545,6 +2559,24 @@ export function classifyExploreHoverTileKind(
         return 'none';
       }
       effectiveSteps = params.pathLen;
+      if (effectiveSteps === 2 && hasVisible && Array.isArray(dungeon.encounters)) {
+        const visibleMask = dungeon.visible!;
+        const encounters = dungeon.encounters;
+        for (let i = 0; i < encounters.length; i += 1) {
+          const enc: EncounterNode | null | undefined = encounters[i];
+          if (
+            enc != null &&
+            enc.resolved !== true &&
+            enc.aiState === 'chasing' &&
+            enc.pos != null &&
+            enc.pos.x === tileX &&
+            enc.pos.y === tileY &&
+            visibleMask[idx] === true
+          ) {
+            return 'none';
+          }
+        }
+      }
     } else {
       const computedLen = computeExploreAutoWalkPath(
         dungeon as ExploreAutoWalkDungeonLike,
@@ -2560,20 +2592,70 @@ export function classifyExploreHoverTileKind(
       if (computedLen < 2) {
         return 'none';
       }
+      if (hasVisible && Array.isArray(dungeon.encounters)) {
+        const firstDirCode = SCRATCH_HOVER_CLASSIFY_DIRS[0]!;
+        const step0X = px + EXPLORE_AUTOWALK_DX[firstDirCode]!;
+        const step0Y = py + EXPLORE_AUTOWALK_DY[firstDirCode]!;
+        const visibleMask = dungeon.visible!;
+        const encounters = dungeon.encounters;
+        for (let i = 0; i < encounters.length; i += 1) {
+          const enc: EncounterNode | null | undefined = encounters[i];
+          if (
+            enc == null ||
+            enc.resolved === true ||
+            enc.aiState !== 'chasing' ||
+            enc.pos == null ||
+            !Number.isInteger(enc.pos.x) ||
+            !Number.isInteger(enc.pos.y) ||
+            enc.pos.x < 0 ||
+            enc.pos.x >= width ||
+            enc.pos.y < 0 ||
+            enc.pos.y >= height
+          ) {
+            continue;
+          }
+          if (
+            visibleMask[enc.pos.y * width + enc.pos.x] === true &&
+            Math.abs(enc.pos.x - step0X) + Math.abs(enc.pos.y - step0Y) <= 1
+          ) {
+            return 'none';
+          }
+        }
+      }
       effectiveSteps = computedLen;
     }
   }
 
-  // Priority 1: Hazard (visible unresolved encounter, explored visible active trap, or surging 4F tide)
-  if (hasVisible && dungeon.visible[idx] === true && Array.isArray(dungeon.encounters)) {
-    for (let i = 0; i < dungeon.encounters.length; i += 1) {
-      const enc = dungeon.encounters[i];
+  // Priority 1: Hazard (visible unresolved encounter, visible chasing ambush ring,
+  // explored visible active trap, or surging 4F tide)
+  if (hasVisible && Array.isArray(dungeon.encounters)) {
+    const visibleMask = dungeon.visible!;
+    const encounters = dungeon.encounters;
+    for (let i = 0; i < encounters.length; i += 1) {
+      const enc: EncounterNode | null | undefined = encounters[i];
       if (
-        enc != null &&
-        enc.resolved !== true &&
-        enc.pos != null &&
-        enc.pos.x === tileX &&
-        enc.pos.y === tileY
+        enc == null ||
+        enc.resolved === true ||
+        enc.pos == null ||
+        !Number.isInteger(enc.pos.x) ||
+        !Number.isInteger(enc.pos.y) ||
+        enc.pos.x < 0 ||
+        enc.pos.x >= width ||
+        enc.pos.y < 0 ||
+        enc.pos.y >= height
+      ) {
+        continue;
+      }
+      const encIdx = enc.pos.y * width + enc.pos.x;
+      if (visibleMask[encIdx] !== true) {
+        continue;
+      }
+      if (enc.pos.x === tileX && enc.pos.y === tileY) {
+        return 'hazard';
+      }
+      if (
+        enc.aiState === 'chasing' &&
+        Math.abs(enc.pos.x - tileX) + Math.abs(enc.pos.y - tileY) <= 1
       ) {
         return 'hazard';
       }
@@ -5348,6 +5430,19 @@ export class ExploreScene extends Phaser.Scene {
           activeCorrodeTide,
           true,
         );
+        if (
+          nextPathLen >= 2 &&
+          this.isExploreAutoWalkNextStepBlockedByHazard(
+            floor,
+            this.exploreHoverStepX[0]!,
+            this.exploreHoverStepY[0]!,
+            false,
+            activeCorrodeTide,
+            state.floorTheme?.turn,
+          )
+        ) {
+          nextPathLen = 0;
+        }
       }
     }
 
@@ -5640,6 +5735,18 @@ export class ExploreScene extends Phaser.Scene {
     }
     const firstDir = exploreAutoWalkDirCodeToDirection(this.exploreAutoWalkDirs[0]!);
     if (firstDir === null) {
+      return null;
+    }
+    if (
+      this.isExploreAutoWalkNextStepBlockedByHazard(
+        floor,
+        this.exploreAutoWalkStepX[0]!,
+        this.exploreAutoWalkStepY[0]!,
+        false,
+        activeCorrodeTide,
+        state.floorTheme?.turn,
+      )
+    ) {
       return null;
     }
     const destIdx = tileY * floor.width + tileX;
