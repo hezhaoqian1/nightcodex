@@ -25,6 +25,7 @@ export interface EmblemOptions {
   readonly color?: string;
   readonly monochrome?: boolean;
   readonly lineWidth?: number;
+  readonly bypassCache?: boolean;
 }
 
 export type StatusGlyphKind = 'shield' | 'weakness' | 'hostility' | 'charge' | 'ally' | 'foe';
@@ -49,16 +50,19 @@ const MAX_EMBLEM_PIXEL_SIZE = 512;
 
 type ActiveRoomMarker = Exclude<RoomMarker, 'none'>;
 type EmblemCacheKind = 'clan' | 'elem' | 'room' | 'status' | 'relic';
+type EmblemCacheSurface = OffscreenCanvas;
+type EmblemDrawContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 interface CachedEmblemEntry {
-  readonly canvas: HTMLCanvasElement;
+  readonly canvas: EmblemCacheSurface;
   readonly logicalBox: number;
   readonly halfBox: number;
   readonly byteSize: number;
+  lastUsed: number;
 }
 
 type EmblemVectorRenderer<T extends string> = (
-  ctx: CanvasRenderingContext2D,
+  ctx: EmblemDrawContext,
   id: T,
   cx: number,
   cy: number,
@@ -73,8 +77,9 @@ const EMBLEM_BITMAP_CACHE = new Map<string, CachedEmblemEntry>();
 let emblemCacheBytes = 0;
 let emblemCacheHits = 0;
 let emblemCacheMisses = 0;
+let emblemCacheAccessTick = 0;
 
-function releaseOffscreenCanvas(canvas: HTMLCanvasElement): void {
+function releaseOffscreenCanvas(canvas: EmblemCacheSurface): void {
   try {
     canvas.width = 0;
   } catch {
@@ -98,6 +103,7 @@ export function disposeEmblemCaches(): void {
   emblemCacheBytes = 0;
   emblemCacheHits = 0;
   emblemCacheMisses = 0;
+  emblemCacheAccessTick = 0;
 }
 
 /**
@@ -200,7 +206,7 @@ function resolveLineWidth(size: number, options?: EmblemOptions): number {
 }
 
 function setupEmblemContext(
-  ctx: CanvasRenderingContext2D,
+  ctx: EmblemDrawContext,
   cx: number,
   cy: number,
   primary: string,
@@ -223,7 +229,7 @@ function setupEmblemContext(
 }
 
 function traceDiamond(
-  ctx: CanvasRenderingContext2D,
+  ctx: EmblemDrawContext,
   cx: number,
   cy: number,
   halfW: number,
@@ -237,12 +243,7 @@ function traceDiamond(
 }
 
 function resolveCacheScaleFactor(ctx: CanvasRenderingContext2D): number {
-  if (
-    typeof document === 'undefined' ||
-    document === null ||
-    typeof document.createElement !== 'function' ||
-    typeof ctx.drawImage !== 'function'
-  ) {
+  if (typeof OffscreenCanvas !== 'function' || typeof ctx.drawImage !== 'function') {
     return 0;
   }
   let m: DOMMatrix | null | undefined = null;
@@ -283,8 +284,13 @@ function drawCachedEmblem<T extends string>(
   lw: number,
   monochrome: boolean,
   hasCustomColor: boolean,
+  bypassCache: boolean,
   renderVector: EmblemVectorRenderer<T>,
 ): void {
+  if (bypassCache) {
+    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+    return;
+  }
   const scaleFactor = resolveCacheScaleFactor(ctx);
   if (scaleFactor === 0) {
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
@@ -332,32 +338,28 @@ function drawCachedEmblem<T extends string>(
       return;
     }
     if (EMBLEM_BITMAP_CACHE.get(key) === cached) {
-      EMBLEM_BITMAP_CACHE.delete(key);
-      EMBLEM_BITMAP_CACHE.set(key, cached);
+      cached.lastUsed = ++emblemCacheAccessTick;
     }
     emblemCacheHits += 1;
     return;
   }
 
-  let offCanvas: HTMLCanvasElement | null = null;
+  let offCanvas: EmblemCacheSurface | null = null;
+  let offCtx: EmblemDrawContext | null = null;
   try {
-    offCanvas = document.createElement('canvas');
-  } catch {
-    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
-    return;
-  }
-  if (!offCanvas || typeof offCanvas.getContext !== 'function') {
-    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
-    return;
-  }
-
-  let offCtx: CanvasRenderingContext2D | null = null;
-  try {
-    offCanvas.width = pxSize;
-    offCanvas.height = pxSize;
+    offCanvas = new OffscreenCanvas(pxSize, pxSize);
+    if (!offCanvas || typeof offCanvas.getContext !== 'function') {
+      if (offCanvas) {
+        releaseOffscreenCanvas(offCanvas);
+      }
+      renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
+      return;
+    }
     offCtx = offCanvas.getContext('2d');
   } catch {
-    releaseOffscreenCanvas(offCanvas);
+    if (offCanvas !== null) {
+      releaseOffscreenCanvas(offCanvas);
+    }
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
@@ -420,16 +422,22 @@ function drawCachedEmblem<T extends string>(
     EMBLEM_BITMAP_CACHE.size >= MAX_EMBLEM_CACHE_ENTRIES ||
     (EMBLEM_BITMAP_CACHE.size > 0 && emblemCacheBytes + entryBytes > MAX_EMBLEM_CACHE_BYTES)
   ) {
-    const oldestKey = EMBLEM_BITMAP_CACHE.keys().next().value;
-    if (oldestKey === undefined) {
+    let oldestKey: string | undefined;
+    let oldestEntry: CachedEmblemEntry | undefined;
+    let oldestTick = Number.POSITIVE_INFINITY;
+    for (const [candidateKey, candidateEntry] of EMBLEM_BITMAP_CACHE) {
+      if (candidateEntry.lastUsed < oldestTick) {
+        oldestTick = candidateEntry.lastUsed;
+        oldestKey = candidateKey;
+        oldestEntry = candidateEntry;
+      }
+    }
+    if (oldestKey === undefined || oldestEntry === undefined) {
       break;
     }
-    const evicted = EMBLEM_BITMAP_CACHE.get(oldestKey);
     EMBLEM_BITMAP_CACHE.delete(oldestKey);
-    if (evicted !== undefined) {
-      emblemCacheBytes = Math.max(0, emblemCacheBytes - evicted.byteSize);
-      releaseOffscreenCanvas(evicted.canvas);
-    }
+    emblemCacheBytes = Math.max(0, emblemCacheBytes - oldestEntry.byteSize);
+    releaseOffscreenCanvas(oldestEntry.canvas);
   }
   if (EMBLEM_BITMAP_CACHE.size === 0) {
     emblemCacheBytes = 0;
@@ -440,6 +448,7 @@ function drawCachedEmblem<T extends string>(
     logicalBox,
     halfBox,
     byteSize: entryBytes,
+    lastUsed: ++emblemCacheAccessTick,
   };
   EMBLEM_BITMAP_CACHE.set(key, entry);
   emblemCacheBytes += entryBytes;
@@ -447,7 +456,7 @@ function drawCachedEmblem<T extends string>(
 }
 
 function renderClanEmblemVector(
-  ctx: CanvasRenderingContext2D,
+  ctx: EmblemDrawContext,
   clan: ClanId,
   cx: number,
   cy: number,
@@ -659,12 +668,13 @@ export function drawClanEmblem(
     lw,
     monochrome,
     false,
+    options?.bypassCache === true,
     renderClanEmblemVector,
   );
 }
 
 function renderElementEmblemVector(
-  ctx: CanvasRenderingContext2D,
+  ctx: EmblemDrawContext,
   element: ElementId,
   cx: number,
   cy: number,
@@ -1002,12 +1012,13 @@ export function drawElementEmblem(
     lw,
     monochrome,
     false,
+    options?.bypassCache === true,
     renderElementEmblemVector,
   );
 }
 
 function renderRoomMarkerVector(
-  ctx: CanvasRenderingContext2D,
+  ctx: EmblemDrawContext,
   marker: ActiveRoomMarker,
   cx: number,
   cy: number,
@@ -1499,12 +1510,13 @@ export function drawRoomMarker(
     lw,
     monochrome,
     hasCustomColor,
+    options?.bypassCache === true,
     renderRoomMarkerVector,
   );
 }
 
 function renderStatusGlyphVector(
-  ctx: CanvasRenderingContext2D,
+  ctx: EmblemDrawContext,
   kind: StatusGlyphKind,
   cx: number,
   cy: number,
@@ -1675,6 +1687,7 @@ export function drawStatusGlyph(
     lw,
     monochrome,
     false,
+    options?.bypassCache === true,
     renderStatusGlyphVector,
   );
 }
@@ -1686,7 +1699,7 @@ const RELIC_CATEGORY_COLORS: Readonly<Record<RelicCategory, string>> = {
 };
 
 function renderRelicCategoryEmblemVector(
-  ctx: CanvasRenderingContext2D,
+  ctx: EmblemDrawContext,
   category: RelicCategory,
   cx: number,
   cy: number,
@@ -1808,6 +1821,7 @@ export function drawRelicCategoryEmblem(
     lw,
     monochrome,
     false,
+    options?.bypassCache === true,
     renderRelicCategoryEmblemVector,
   );
 }

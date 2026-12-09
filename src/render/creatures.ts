@@ -343,9 +343,14 @@ const WARM_IVORY_FLASH = '#FFF6DF';
 registerAlphaTableHex(WARM_IVORY_FLASH);
 const DASH_EMPTY: number[] = [];
 const SCRATCH_DASH_PAIR: [number, number] = [3, 2];
-const SCRATCH_ELEMENT_EMBLEM_OPTS: { color: string; lineWidth: number } = {
+const SCRATCH_ELEMENT_EMBLEM_OPTS: {
+  color: string;
+  lineWidth: number;
+  bypassCache: boolean;
+} = {
   color: PALETTE.textPrimary,
   lineWidth: 1.5,
+  bypassCache: false,
 };
 
 function safeSetLineDash(ctx: CanvasRenderingContext2D, segments: number[]): void {
@@ -3525,6 +3530,7 @@ export function prewarmCreatureRenderer(
     const seen = new Set<string>();
     targetCtx.save();
     try {
+      SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = true;
       targetCtx.beginPath();
       targetCtx.rect(0, 0, 0, 0);
       targetCtx.clip();
@@ -3548,6 +3554,7 @@ export function prewarmCreatureRenderer(
         }
       }
     } finally {
+      SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = false;
       targetCtx.restore();
     }
     return warmed;
@@ -3579,6 +3586,7 @@ export function prewarmCreatureRenderer(
   let warmed = 0;
   const seen = new Set<string>();
   try {
+    SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = true;
     for (const spec of specs) {
       if (!spec || typeof spec !== 'object') {
         continue;
@@ -3598,6 +3606,7 @@ export function prewarmCreatureRenderer(
       warmed += 1;
     }
   } finally {
+    SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = false;
     gradientCacheByCtx.delete(ctx);
     scratch.width = 0;
     scratch.height = 0;

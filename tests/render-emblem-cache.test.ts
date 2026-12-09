@@ -1,8 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { RoomMarker } from '../src/render/coords';
+import {
+  disposeCreatureCaches,
+  drawCreature,
+  prewarmCreatureRenderer,
+  type CreatureRenderSpec,
+} from '../src/render/creatures';
 import {
   MAX_EMBLEM_CACHE_BYTES,
   MAX_EMBLEM_CACHE_ENTRIES,
@@ -391,10 +397,10 @@ function createMockCanvas2D(options?: MockCanvas2DOptions): MockCanvas2DRecord {
   };
 }
 
-interface StubbedDomHandle {
+interface StubbedOffscreenCanvasHandle {
   readonly canvases: MockCanvasElement[];
   setReturnNullContext(flag: boolean): void;
-  setThrowOnCreateElement(flag: boolean): void;
+  setThrowOnConstruct(flag: boolean): void;
   setThrowOnGetContext(flag: boolean): void;
   setThrowOnZeroDimensionsForNew(opts?: { width?: boolean; height?: boolean }): void;
   setOnGetContext(cb?: (canvas: MockCanvasElement) => void): void;
@@ -402,89 +408,95 @@ interface StubbedDomHandle {
   restore(): void;
 }
 
-function installCanvasDocumentStub(): StubbedDomHandle {
-  const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'document');
+function installOffscreenCanvasStub(): StubbedOffscreenCanvasHandle {
+  const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
   const canvases: MockCanvasElement[] = [];
   let returnNullContext = false;
-  let throwOnCreateElement = false;
+  let throwOnConstruct = false;
   let throwOnGetContext = false;
   let throwOnZeroForNew: { width?: boolean; height?: boolean } | undefined;
   let onGetContext: ((canvas: MockCanvasElement) => void) | undefined;
   let offscreenCtxOptions: MockCanvas2DOptions | undefined;
 
-  const mockDocument = {
-    createElement(tag: string): MockCanvasElement {
-      if (throwOnCreateElement) {
-        throw new Error('createElement blocked in test');
+  class MockOffscreenCanvas implements MockCanvasElement {
+    private _width: number;
+    private _height: number;
+    private _maxW: number;
+    private _maxH: number;
+    private throwOnZeroWidth: boolean;
+    private throwOnZeroHeight: boolean;
+    public readonly widthHistory: number[];
+    public readonly heightHistory: number[];
+    public readonly ctxRecord: MockCanvas2DRecord;
+
+    constructor(initialWidth: number, initialHeight: number) {
+      if (throwOnConstruct) {
+        throw new Error('OffscreenCanvas constructor blocked in test');
       }
-      if (tag !== 'canvas') {
-        throw new Error(`Unexpected tag requested: ${tag}`);
+      this._width = initialWidth;
+      this._height = initialHeight;
+      this._maxW = initialWidth;
+      this._maxH = initialHeight;
+      this.throwOnZeroWidth = throwOnZeroForNew?.width === true;
+      this.throwOnZeroHeight = throwOnZeroForNew?.height === true;
+      this.widthHistory = [initialWidth];
+      this.heightHistory = [initialHeight];
+      this.ctxRecord = createMockCanvas2D(offscreenCtxOptions);
+      canvases.push(this);
+    }
+
+    get width(): number {
+      return this._width;
+    }
+
+    set width(v: number) {
+      if (v === 0 && this.throwOnZeroWidth) {
+        throw new Error('width=0 blocked on hostile OffscreenCanvas stub');
       }
-      let width = 0;
-      let height = 0;
-      let maxW = 0;
-      let maxH = 0;
-      let throwOnZeroWidth = throwOnZeroForNew?.width === true;
-      let throwOnZeroHeight = throwOnZeroForNew?.height === true;
-      const widthHistory: number[] = [];
-      const heightHistory: number[] = [];
-      const ctxRecord = createMockCanvas2D(offscreenCtxOptions);
+      this._width = v;
+      this.widthHistory.push(v);
+      if (v > this._maxW) this._maxW = v;
+    }
 
-      const canvas: MockCanvasElement = {
-        get width() {
-          return width;
-        },
-        set width(v: number) {
-          if (v === 0 && throwOnZeroWidth) {
-            throw new Error('width=0 blocked on hostile canvas stub');
-          }
-          width = v;
-          widthHistory.push(v);
-          if (v > maxW) maxW = v;
-        },
-        get height() {
-          return height;
-        },
-        set height(v: number) {
-          if (v === 0 && throwOnZeroHeight) {
-            throw new Error('height=0 blocked on hostile canvas stub');
-          }
-          height = v;
-          heightHistory.push(v);
-          if (v > maxH) maxH = v;
-        },
-        maxWidthSet: () => maxW,
-        maxHeightSet: () => maxH,
-        widthHistory,
-        heightHistory,
-        ctxRecord,
-        setThrowOnZeroDimensions(opts: { width?: boolean; height?: boolean }) {
-          throwOnZeroWidth = opts.width === true;
-          throwOnZeroHeight = opts.height === true;
-        },
-        getContext(type: string) {
-          if (onGetContext !== undefined) {
-            onGetContext(canvas);
-          }
-          if (throwOnGetContext) {
-            throw new Error('getContext threw in test');
-          }
-          if (type !== '2d' || returnNullContext) {
-            return null;
-          }
-          return ctxRecord.ctx;
-        },
-      };
+    get height(): number {
+      return this._height;
+    }
 
-      canvases.push(canvas);
-      return canvas;
-    },
-  };
+    set height(v: number) {
+      if (v === 0 && this.throwOnZeroHeight) {
+        throw new Error('height=0 blocked on hostile OffscreenCanvas stub');
+      }
+      this._height = v;
+      this.heightHistory.push(v);
+      if (v > this._maxH) this._maxH = v;
+    }
 
-  Object.defineProperty(globalThis, 'document', {
+    maxWidthSet = (): number => this._maxW;
+    maxHeightSet = (): number => this._maxH;
+
+    setThrowOnZeroDimensions(opts: { width?: boolean; height?: boolean }): void {
+      this.throwOnZeroWidth = opts.width === true;
+      this.throwOnZeroHeight = opts.height === true;
+    }
+
+    getContext(type: string): CanvasRenderingContext2D | null {
+      if (onGetContext !== undefined) {
+        onGetContext(this);
+      }
+      if (throwOnGetContext) {
+        throw new Error('getContext threw in test');
+      }
+      if (type !== '2d' || returnNullContext) {
+        return null;
+      }
+      return this.ctxRecord.ctx;
+    }
+  }
+
+  Object.defineProperty(globalThis, 'OffscreenCanvas', {
     configurable: true,
     writable: true,
-    value: mockDocument,
+    value: MockOffscreenCanvas,
   });
 
   return {
@@ -492,8 +504,8 @@ function installCanvasDocumentStub(): StubbedDomHandle {
     setReturnNullContext(flag: boolean) {
       returnNullContext = flag;
     },
-    setThrowOnCreateElement(flag: boolean) {
-      throwOnCreateElement = flag;
+    setThrowOnConstruct(flag: boolean) {
+      throwOnConstruct = flag;
     },
     setThrowOnGetContext(flag: boolean) {
       throwOnGetContext = flag;
@@ -509,9 +521,9 @@ function installCanvasDocumentStub(): StubbedDomHandle {
     },
     restore() {
       if (prevDescriptor === undefined) {
-        delete (globalThis as { document?: unknown }).document;
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
       } else {
-        Object.defineProperty(globalThis, 'document', prevDescriptor);
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevDescriptor);
       }
     },
   };
@@ -542,19 +554,20 @@ const ALL_STATUS_GLYPHS: readonly StatusGlyphKind[] = [
 ];
 const ALL_RELIC_CATEGORIES: readonly RelicCategory[] = ['combat', 'dungeon', 'pact'];
 
-let activeDomStub: StubbedDomHandle | null = null;
+let activeOffscreenStub: StubbedOffscreenCanvasHandle | null = null;
 
 afterEach(() => {
   disposeEmblemCaches();
-  if (activeDomStub !== null) {
-    activeDomStub.restore();
-    activeDomStub = null;
+  disposeCreatureCaches();
+  if (activeOffscreenStub !== null) {
+    activeOffscreenStub.restore();
+    activeOffscreenStub = null;
   }
 });
 
 describe('Emblem offscreen bitmap LRU cache pipeline', () => {
   it('caches all 5 emblem categories (all 29 icons) across sizes [11, 12, 16, 24, 32] and monochrome false/true with 0 clipping and 0 destination vector ops on hit', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
     const totalIcons =
       ALL_CLANS.length +
       ALL_ELEMENTS.length +
@@ -571,16 +584,16 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
       label: string,
     ): void => {
       const dest = createMockCanvas2D({ initialGlobalAlpha: 0.45 });
-      const canvasesBefore = activeDomStub!.canvases.length;
+      const canvasesBefore = activeOffscreenStub!.canvases.length;
       const statsBefore = getEmblemCacheStats();
 
       // 1st call -> cache miss: builds 1 offscreen canvas & blits once
       drawFn(dest.ctx, 40, 52);
 
-      expect(activeDomStub!.canvases.length, `${label}: 1 offscreen canvas created`).toBe(
+      expect(activeOffscreenStub!.canvases.length, `${label}: 1 offscreen canvas created`).toBe(
         canvasesBefore + 1,
       );
-      const offCanvas = activeDomStub!.canvases[canvasesBefore]!;
+      const offCanvas = activeOffscreenStub!.canvases[canvasesBefore]!;
       expect(offCanvas.width, `${label}: positive offscreen width`).toBeGreaterThan(0);
       expect(offCanvas.height, `${label}: positive offscreen height`).toBe(offCanvas.width);
       expect(offCanvas.ctxRecord.getSaveDepth(), `${label}: balanced offscreen saveDepth`).toBe(0);
@@ -617,7 +630,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
       dest.reset();
       drawFn(dest.ctx, 88, 96);
 
-      expect(activeDomStub!.canvases.length, `${label}: no new canvas on hit`).toBe(
+      expect(activeOffscreenStub!.canvases.length, `${label}: no new canvas on hit`).toBe(
         canvasesBefore + 1,
       );
       expect(dest.pathOps.length, `${label}: 0 dest path ops on hit`).toBe(0);
@@ -674,7 +687,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
   });
 
   it('isolates LOD buckets (11 vs 12, 16 vs 24, boundary thresholds), monochrome vs color, custom-color accents, scaleFactor 1 vs 2, and custom primary/lineWidth', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
     const dest = createMockCanvas2D();
 
     // 1. 11 vs 12 compact LOD isolation
@@ -763,7 +776,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
   });
 
   it('enforces bounded LRU eviction at MAX_EMBLEM_CACHE_ENTRIES (160), zeroes evicted canvases, preserves recently touched entries, and stays under 1.2 MB', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
     const dest = createMockCanvas2D();
 
     expect(MAX_EMBLEM_CACHE_ENTRIES).toBe(160);
@@ -772,10 +785,10 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     const insertedCanvases: MockCanvasElement[] = [];
     for (let i = 0; i < MAX_EMBLEM_CACHE_ENTRIES; i += 1) {
       const hex = `#${(0x202020 + i * 0x001011).toString(16).padStart(6, '0').slice(0, 6)}`;
-      const before = activeDomStub.canvases.length;
+      const before = activeOffscreenStub.canvases.length;
       drawClanEmblem(dest.ctx, 'corrode', 32, 32, 24, { color: hex });
-      expect(activeDomStub.canvases.length).toBe(before + 1);
-      insertedCanvases.push(activeDomStub.canvases[before]!);
+      expect(activeOffscreenStub.canvases.length).toBe(before + 1);
+      insertedCanvases.push(activeOffscreenStub.canvases[before]!);
     }
 
     expect(getEmblemCacheStats().size).toBe(MAX_EMBLEM_CACHE_ENTRIES);
@@ -816,14 +829,14 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
 
     // Bounded RGBA memory footprint across all live cached entries is well under 1.2 MB
     let liveBytes = 0;
-    for (const c of activeDomStub.canvases) {
+    for (const c of activeOffscreenStub.canvases) {
       liveBytes += c.width * c.height * 4;
     }
     expect(liveBytes).toBeLessThan(1.2 * 1024 * 1024);
   });
 
   it('disposeEmblemCaches() zeroes all cached canvas dimensions and resets stats to zero', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
     const dest = createMockCanvas2D();
 
     for (const clan of ALL_CLANS) {
@@ -836,7 +849,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
 
     const beforeDispose = getEmblemCacheStats();
     let expectedBytes = 0;
-    for (const c of activeDomStub.canvases) {
+    for (const c of activeOffscreenStub.canvases) {
       expectedBytes += c.width * c.height * 4;
     }
     expect(beforeDispose.size).toBe(9);
@@ -846,8 +859,8 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(beforeDispose.maxBytes).toBe(MAX_EMBLEM_CACHE_BYTES);
     expect(beforeDispose.misses).toBe(9);
     expect(beforeDispose.hits).toBe(4);
-    expect(activeDomStub.canvases.length).toBe(9);
-    for (const c of activeDomStub.canvases) {
+    expect(activeOffscreenStub.canvases.length).toBe(9);
+    for (const c of activeOffscreenStub.canvases) {
       expect(c.width).toBeGreaterThan(0);
       expect(c.height).toBeGreaterThan(0);
     }
@@ -863,14 +876,14 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
       hits: 0,
       misses: 0,
     });
-    for (const c of activeDomStub.canvases) {
+    for (const c of activeOffscreenStub.canvases) {
       expect(c.width).toBe(0);
       expect(c.height).toBe(0);
     }
 
     // Subsequent draw rebuilds cleanly and reports exact byte footprint
     drawClanEmblem(dest.ctx, 'seal', 32, 32, 24);
-    const rebuiltCanvas = activeDomStub.canvases[activeDomStub.canvases.length - 1]!;
+    const rebuiltCanvas = activeOffscreenStub.canvases[activeOffscreenStub.canvases.length - 1]!;
     expect(getEmblemCacheStats()).toEqual({
       size: 1,
       maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
@@ -882,7 +895,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
   });
 
   it('strictly enforces MAX_EMBLEM_CACHE_BYTES under HiDPI (dpr=2, size=32 and size=128), zeroes evicted canvases, and bypasses oversized entries via vector fallback', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
     expect(MAX_EMBLEM_CACHE_BYTES).toBe(Math.floor(1.2 * 1024 * 1024));
     expect(MAX_EMBLEM_CACHE_BYTES).toBeLessThan(1.2 * 1024 * 1024);
 
@@ -892,7 +905,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
 
     const sumLiveBytes = (): number => {
       let total = 0;
-      for (const c of activeDomStub!.canvases) {
+      for (const c of activeOffscreenStub!.canvases) {
         total += c.width * c.height * 4;
       }
       return total;
@@ -902,10 +915,10 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     const created32: MockCanvasElement[] = [];
     for (let i = 0; i < 60; i += 1) {
       const hex = `#${(0x112233 + i * 0x001317).toString(16).padStart(6, '0').slice(0, 6)}`;
-      const before = activeDomStub.canvases.length;
+      const before = activeOffscreenStub.canvases.length;
       drawClanEmblem(dpr2.ctx, 'corrode', 48, 48, 32, { color: hex });
-      expect(activeDomStub.canvases.length).toBe(before + 1);
-      created32.push(activeDomStub.canvases[before]!);
+      expect(activeOffscreenStub.canvases.length).toBe(before + 1);
+      created32.push(activeOffscreenStub.canvases[before]!);
 
       const stats = getEmblemCacheStats();
       expect(stats.bytes).toBeLessThanOrEqual(MAX_EMBLEM_CACHE_BYTES);
@@ -949,10 +962,10 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     const created128: MockCanvasElement[] = [];
     for (let i = 0; i < 4; i += 1) {
       const hex = `#${(0x443322 + i * 0x011111).toString(16).padStart(6, '0').slice(0, 6)}`;
-      const before = activeDomStub.canvases.length;
+      const before = activeOffscreenStub.canvases.length;
       drawElementEmblem(dpr2.ctx, 'fire', 120, 120, 128, { color: hex });
-      expect(activeDomStub.canvases.length).toBe(before + 1);
-      created128.push(activeDomStub.canvases[before]!);
+      expect(activeOffscreenStub.canvases.length).toBe(before + 1);
+      created128.push(activeOffscreenStub.canvases[before]!);
 
       const stats = getEmblemCacheStats();
       expect(stats.size).toBe(1);
@@ -968,7 +981,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
 
     // 3. Oversized entries (entryBytes > MAX_EMBLEM_CACHE_BYTES) bypass cache via direct vector fallback
     const statsBeforeOversized = getEmblemCacheStats();
-    const canvasesBeforeOversized = activeDomStub.canvases.length;
+    const canvasesBeforeOversized = activeOffscreenStub.canvases.length;
 
     const dpr3 = createMockCanvas2D({
       initialTransform: { a: 3, b: 0, c: 0, d: 3, e: 0, f: 0 },
@@ -992,12 +1005,12 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(hugeLogical.drawImages.length).toBe(0);
     expect(hugeLogical.getSaveDepth()).toBe(0);
 
-    expect(activeDomStub.canvases.length).toBe(canvasesBeforeOversized);
+    expect(activeOffscreenStub.canvases.length).toBe(canvasesBeforeOversized);
     expect(getEmblemCacheStats()).toEqual(statsBeforeOversized);
   });
 
   it('blocks prototype-pollution keys, object-coercion cache poisoning, and empty/null color overrides on boss/elite markers', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
     const dest = createMockCanvas2D();
 
     const nullProtoObj = Object.create(null) as unknown;
@@ -1027,7 +1040,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(dest.paintOps.length).toBe(0);
     expect(dest.drawImages.length).toBe(0);
     expect(dest.getSaveDepth()).toBe(0);
-    expect(activeDomStub.canvases.length).toBe(0);
+    expect(activeOffscreenStub.canvases.length).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
     expect(getEmblemCacheStats().bytes).toBe(0);
 
@@ -1044,7 +1057,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     drawStatusGlyph(dest.ctx, poisonStatus, 32, 32, 24);
     drawRelicCategoryEmblem(dest.ctx, poisonRelic, 32, 32, 24);
 
-    expect(activeDomStub.canvases.length).toBe(0);
+    expect(activeOffscreenStub.canvases.length).toBe(0);
     expect(dest.drawImages.length).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
     expect(getEmblemCacheStats().misses).toBe(0);
@@ -1055,7 +1068,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     drawRoomMarker(dest.ctx, 'boss', 32, 32, 24);
     drawStatusGlyph(dest.ctx, 'shield', 32, 32, 24);
     drawRelicCategoryEmblem(dest.ctx, 'combat', 32, 32, 24);
-    expect(activeDomStub.canvases.length).toBe(5);
+    expect(activeOffscreenStub.canvases.length).toBe(5);
     expect(dest.drawImages.length).toBe(5);
     for (const blit of dest.drawImages) {
       expect(blit.image.ctxRecord.paintOps.length).toBeGreaterThan(0);
@@ -1133,21 +1146,21 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
   });
 
   it('safely handles throwing canvas width/height setters during !offCtx fallback, LRU eviction, and disposeEmblemCaches() without leaking state', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
 
     // 1. !offCtx fallback when width=0 throws (height=0 must still execute independently) and when both throw
-    activeDomStub.setReturnNullContext(true);
-    activeDomStub.setThrowOnZeroDimensionsForNew({ width: true, height: false });
+    activeOffscreenStub.setReturnNullContext(true);
+    activeOffscreenStub.setThrowOnZeroDimensionsForNew({ width: true, height: false });
     const nullCtxRec1 = createMockCanvas2D();
     expect(() => drawClanEmblem(nullCtxRec1.ctx, 'corrode', 32, 32, 24)).not.toThrow();
     expect(nullCtxRec1.paintOps.length).toBeGreaterThan(0);
     expect(nullCtxRec1.drawImages.length).toBe(0);
     expect(nullCtxRec1.getSaveDepth()).toBe(0);
-    expect(activeDomStub.canvases[0]!.height).toBe(0);
+    expect(activeOffscreenStub.canvases[0]!.height).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
     expect(getEmblemCacheStats().bytes).toBe(0);
 
-    activeDomStub.setThrowOnZeroDimensionsForNew({ width: true, height: true });
+    activeOffscreenStub.setThrowOnZeroDimensionsForNew({ width: true, height: true });
     const nullCtxRec2 = createMockCanvas2D();
     expect(() => drawElementEmblem(nullCtxRec2.ctx, 'fire', 32, 32, 24)).not.toThrow();
     expect(nullCtxRec2.paintOps.length).toBeGreaterThan(0);
@@ -1155,22 +1168,22 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(nullCtxRec2.getSaveDepth()).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
     expect(getEmblemCacheStats().bytes).toBe(0);
-    activeDomStub.setReturnNullContext(false);
-    activeDomStub.setThrowOnZeroDimensionsForNew(undefined);
+    activeOffscreenStub.setReturnNullContext(false);
+    activeOffscreenStub.setThrowOnZeroDimensionsForNew(undefined);
 
     // 2. LRU eviction when evicted canvas throws on width=0 / height=0: delete & byte decrement MUST happen before release
     const dpr2 = createMockCanvas2D({
       initialTransform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
     });
     drawElementEmblem(dpr2.ctx, 'metal', 120, 120, 128, { color: '#aa4422' });
-    const firstEvictCanvas = activeDomStub.canvases[activeDomStub.canvases.length - 1]!;
+    const firstEvictCanvas = activeOffscreenStub.canvases[activeOffscreenStub.canvases.length - 1]!;
     firstEvictCanvas.setThrowOnZeroDimensions({ width: true, height: true });
 
     // Second dpr=2 size=128 entry exceeds 1.2 MB combined -> must evict first cleanly without throwing or leaking bytes
     expect(() =>
       drawElementEmblem(dpr2.ctx, 'metal', 120, 120, 128, { color: '#22aa44' }),
     ).not.toThrow();
-    const secondCanvas = activeDomStub.canvases[activeDomStub.canvases.length - 1]!;
+    const secondCanvas = activeOffscreenStub.canvases[activeOffscreenStub.canvases.length - 1]!;
     const expectedEntryBytes = secondCanvas.width * secondCanvas.height * 4;
     expect(getEmblemCacheStats().size).toBe(1);
     expect(getEmblemCacheStats().bytes).toBe(expectedEntryBytes);
@@ -1194,14 +1207,14 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     // 3. disposeEmblemCaches() releases all remaining entries and resets Map + counters even when early entries throw
     disposeEmblemCaches();
     const dest = createMockCanvas2D();
-    const startIdx = activeDomStub.canvases.length;
+    const startIdx = activeOffscreenStub.canvases.length;
     drawClanEmblem(dest.ctx, 'corrode', 32, 32, 24);
     drawClanEmblem(dest.ctx, 'seal', 32, 32, 24);
     drawClanEmblem(dest.ctx, 'echo', 32, 32, 24);
 
-    const c0 = activeDomStub.canvases[startIdx]!;
-    const c1 = activeDomStub.canvases[startIdx + 1]!;
-    const c2 = activeDomStub.canvases[startIdx + 2]!;
+    const c0 = activeOffscreenStub.canvases[startIdx]!;
+    const c1 = activeOffscreenStub.canvases[startIdx + 1]!;
+    const c2 = activeOffscreenStub.canvases[startIdx + 2]!;
     c0.setThrowOnZeroDimensions({ width: true, height: true });
     c1.setThrowOnZeroDimensions({ width: true, height: false });
 
@@ -1220,11 +1233,11 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
   });
 
   it('prevents double-counted bytes and releases superseded canvas on re-entrant same-key cache miss', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
     const dest = createMockCanvas2D();
 
     let triggeredReentrant = false;
-    activeDomStub.setOnGetContext(() => {
+    activeOffscreenStub.setOnGetContext(() => {
       if (!triggeredReentrant) {
         triggeredReentrant = true;
         // Re-entrant draw for the exact same key while outer draw is mid-construction
@@ -1233,15 +1246,15 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     });
 
     expect(() => drawClanEmblem(dest.ctx, 'corrode', 40, 40, 24)).not.toThrow();
-    activeDomStub.setOnGetContext(undefined);
+    activeOffscreenStub.setOnGetContext(undefined);
 
     expect(triggeredReentrant).toBe(true);
-    expect(activeDomStub.canvases.length).toBe(2);
+    expect(activeOffscreenStub.canvases.length).toBe(2);
     expect(dest.drawImages.length).toBe(2);
     expect(dest.getSaveDepth()).toBe(0);
 
-    const outerCanvas = activeDomStub.canvases[0]!;
-    const innerSupersededCanvas = activeDomStub.canvases[1]!;
+    const outerCanvas = activeOffscreenStub.canvases[0]!;
+    const innerSupersededCanvas = activeOffscreenStub.canvases[1]!;
 
     // Inner canvas was superseded by outer insertion and explicitly released
     expect(innerSupersededCanvas.width).toBe(0);
@@ -1255,7 +1268,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(stats.bytes).toBe(exactBytes);
 
     let liveBytes = 0;
-    for (const c of activeDomStub.canvases) {
+    for (const c of activeOffscreenStub.canvases) {
       liveBytes += c.width * c.height * 4;
     }
     expect(liveBytes).toBe(exactBytes);
@@ -1275,8 +1288,8 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(getEmblemCacheStats().bytes).toBe(0);
   });
 
-  it('degrades cleanly on throwing getTransform, document=null, throwing createElement/getContext, throwing setLineDash, and minimal mocks lacking curve methods', () => {
-    activeDomStub = installCanvasDocumentStub();
+  it('degrades cleanly on throwing getTransform, OffscreenCanvas=null, throwing OffscreenCanvas constructor/getContext, throwing setLineDash, and minimal mocks lacking curve methods', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
 
     // 1. Throwing ctx.getTransform() -> direct vector fallback, saveDepth === 0
     const throwingTransformRec = createMockCanvas2D({ throwOnGetTransform: true });
@@ -1292,34 +1305,34 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(throwingTransformRec.getSaveDepth()).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
 
-    // 2. Throwing document.createElement('canvas') -> direct vector fallback
-    activeDomStub.setThrowOnCreateElement(true);
+    // 2. Throwing new OffscreenCanvas(...) -> direct vector fallback
+    activeOffscreenStub.setThrowOnConstruct(true);
     const throwingCreateRec = createMockCanvas2D();
     expect(() => drawClanEmblem(throwingCreateRec.ctx, 'seal', 32, 32, 24)).not.toThrow();
     expect(throwingCreateRec.paintOps.length).toBeGreaterThan(0);
     expect(throwingCreateRec.drawImages.length).toBe(0);
     expect(throwingCreateRec.getSaveDepth()).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
-    activeDomStub.setThrowOnCreateElement(false);
+    activeOffscreenStub.setThrowOnConstruct(false);
 
     // 3. Throwing offCanvas.getContext('2d') -> zeroes offCanvas dimensions & falls back cleanly
-    const canvasesBeforeThrowCtx = activeDomStub.canvases.length;
-    activeDomStub.setThrowOnGetContext(true);
+    const canvasesBeforeThrowCtx = activeOffscreenStub.canvases.length;
+    activeOffscreenStub.setThrowOnGetContext(true);
     const throwingOffCtxRec = createMockCanvas2D();
     expect(() => drawElementEmblem(throwingOffCtxRec.ctx, 'fire', 32, 32, 24)).not.toThrow();
     expect(throwingOffCtxRec.paintOps.length).toBeGreaterThan(0);
     expect(throwingOffCtxRec.drawImages.length).toBe(0);
     expect(throwingOffCtxRec.getSaveDepth()).toBe(0);
-    expect(activeDomStub.canvases.length).toBe(canvasesBeforeThrowCtx + 1);
-    const failedThrowCanvas = activeDomStub.canvases[canvasesBeforeThrowCtx]!;
+    expect(activeOffscreenStub.canvases.length).toBe(canvasesBeforeThrowCtx + 1);
+    const failedThrowCanvas = activeOffscreenStub.canvases[canvasesBeforeThrowCtx]!;
     expect(failedThrowCanvas.maxWidthSet()).toBeGreaterThan(0);
     expect(failedThrowCanvas.width).toBe(0);
     expect(failedThrowCanvas.height).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
-    activeDomStub.setThrowOnGetContext(false);
+    activeOffscreenStub.setThrowOnGetContext(false);
 
     // 4. Throwing ctx.setLineDash on BOTH offscreen cached ctx and direct fallback ctx
-    activeDomStub.setOffscreenCtxOptions({ throwOnSetLineDash: true });
+    activeOffscreenStub.setOffscreenCtxOptions({ throwOnSetLineDash: true });
     const cachedDashHost = createMockCanvas2D({ throwOnSetLineDash: true });
     expect(() => drawRoomMarker(cachedDashHost.ctx, 'secret', 32, 32, 24)).not.toThrow();
     expect(cachedDashHost.drawImages.length).toBe(1);
@@ -1337,7 +1350,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
 
     // 5. Minimal mock missing bezierCurveTo & quadraticCurveTo on 'water' (small & large) and 'fire'
     disposeEmblemCaches();
-    activeDomStub.setOffscreenCtxOptions({ omitCurves: true });
+    activeOffscreenStub.setOffscreenCtxOptions({ omitCurves: true });
     const minimalCachedDest = createMockCanvas2D();
     expect(() => {
       drawElementEmblem(minimalCachedDest.ctx, 'water', 32, 32, 16);
@@ -1357,43 +1370,43 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
       expect(blit.image.ctxRecord.getMaxPaintedCoord()).toBeLessThanOrEqual(blit.image.width);
     }
 
-    // Also verify missing curves on direct vector fallback (no DOM + document = null)
+    // Also verify missing curves on direct vector fallback (OffscreenCanvas = null)
     disposeEmblemCaches();
-    activeDomStub.setOffscreenCtxOptions(undefined);
-    activeDomStub.restore();
-    activeDomStub = null;
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+    activeOffscreenStub.restore();
+    activeOffscreenStub = null;
 
-    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
-    Object.defineProperty(globalThis, 'document', {
+    const prevOffscreenDesc = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
       configurable: true,
       writable: true,
       value: null,
     });
     try {
-      const minimalNullDocRec = createMockCanvas2D({ omitCurves: true });
+      const minimalNullOffscreenRec = createMockCanvas2D({ omitCurves: true });
       expect(() => {
-        drawElementEmblem(minimalNullDocRec.ctx, 'water', 32, 32, 16);
-        drawElementEmblem(minimalNullDocRec.ctx, 'water', 32, 32, 24);
-        drawElementEmblem(minimalNullDocRec.ctx, 'fire', 32, 32, 24);
+        drawElementEmblem(minimalNullOffscreenRec.ctx, 'water', 32, 32, 16);
+        drawElementEmblem(minimalNullOffscreenRec.ctx, 'water', 32, 32, 24);
+        drawElementEmblem(minimalNullOffscreenRec.ctx, 'fire', 32, 32, 24);
       }).not.toThrow();
-      expect(minimalNullDocRec.paintOps.length).toBeGreaterThan(0);
-      expect(minimalNullDocRec.pathOps).toContain('lineTo');
-      expect(minimalNullDocRec.pathOps).not.toContain('bezierCurveTo');
-      expect(minimalNullDocRec.pathOps).not.toContain('quadraticCurveTo');
-      expect(minimalNullDocRec.drawImages.length).toBe(0);
-      expect(minimalNullDocRec.getSaveDepth()).toBe(0);
+      expect(minimalNullOffscreenRec.paintOps.length).toBeGreaterThan(0);
+      expect(minimalNullOffscreenRec.pathOps).toContain('lineTo');
+      expect(minimalNullOffscreenRec.pathOps).not.toContain('bezierCurveTo');
+      expect(minimalNullOffscreenRec.pathOps).not.toContain('quadraticCurveTo');
+      expect(minimalNullOffscreenRec.drawImages.length).toBe(0);
+      expect(minimalNullOffscreenRec.getSaveDepth()).toBe(0);
       expect(getEmblemCacheStats().size).toBe(0);
     } finally {
-      if (prevDocDesc === undefined) {
-        delete (globalThis as { document?: unknown }).document;
+      if (prevOffscreenDesc === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
       } else {
-        Object.defineProperty(globalThis, 'document', prevDocDesc);
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffscreenDesc);
       }
     }
   });
 
   it('preserves caller ctx state (globalAlpha, composite op, imageSmoothingEnabled, fill/strokeStyle, lineWidth, lineDash) unchanged across miss, hit, and direct fallback', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
 
     const makeStatefulCaller = (initialTransform?: MockTransformMatrix) =>
       createMockCanvas2D({
@@ -1463,8 +1476,8 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     assertStateIntact(fallbackCaller, 'direct vector fallback');
   });
 
-  it('falls back cleanly to direct vector rendering on rotated, skewed, non-uniform, negative, oversized, missing-drawImage, null-2d-context, and no-DOM environments', () => {
-    activeDomStub = installCanvasDocumentStub();
+  it('falls back cleanly to direct vector rendering on rotated, skewed, non-uniform, negative, oversized, missing-drawImage, null-2d-context, and missing-OffscreenCanvas environments', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
 
     const fallbackMatrices: ReadonlyArray<{ label: string; m: MockTransformMatrix }> = [
       {
@@ -1515,34 +1528,34 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(noDrawImageRec.getSaveDepth()).toBe(0);
 
     // getContext('2d') === null zeroes abandoned offscreen canvas and falls back without caching null
-    const canvasesBeforeNull = activeDomStub.canvases.length;
-    activeDomStub.setReturnNullContext(true);
+    const canvasesBeforeNull = activeOffscreenStub.canvases.length;
+    activeOffscreenStub.setReturnNullContext(true);
     const nullCtxRec = createMockCanvas2D();
     drawStatusGlyph(nullCtxRec.ctx, 'weakness', 32, 32, 24);
     expect(nullCtxRec.paintOps.length).toBeGreaterThan(0);
     expect(nullCtxRec.drawImages.length).toBe(0);
     expect(nullCtxRec.getSaveDepth()).toBe(0);
-    expect(activeDomStub.canvases.length).toBe(canvasesBeforeNull + 1);
-    const failedCanvas = activeDomStub.canvases[canvasesBeforeNull]!;
+    expect(activeOffscreenStub.canvases.length).toBe(canvasesBeforeNull + 1);
+    const failedCanvas = activeOffscreenStub.canvases[canvasesBeforeNull]!;
     expect(failedCanvas.width).toBe(0);
     expect(failedCanvas.height).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
 
-    // No-DOM (document === undefined) falls back cleanly to direct vector
-    activeDomStub.restore();
-    activeDomStub = null;
-    expect(typeof document).toBe('undefined');
+    // Missing OffscreenCanvas (undefined) falls back cleanly to direct vector
+    activeOffscreenStub.restore();
+    activeOffscreenStub = null;
+    expect(typeof OffscreenCanvas).toBe('undefined');
 
-    const noDomRec = createMockCanvas2D();
-    drawRelicCategoryEmblem(noDomRec.ctx, 'pact', 32, 32, 24);
-    expect(noDomRec.paintOps.length).toBeGreaterThan(0);
-    expect(noDomRec.drawImages.length).toBe(0);
-    expect(noDomRec.getSaveDepth()).toBe(0);
+    const noOffscreenRec = createMockCanvas2D();
+    drawRelicCategoryEmblem(noOffscreenRec.ctx, 'pact', 32, 32, 24);
+    expect(noOffscreenRec.paintOps.length).toBeGreaterThan(0);
+    expect(noOffscreenRec.drawImages.length).toBe(0);
+    expect(noOffscreenRec.getSaveDepth()).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
   });
 
   it('safely ignores invalid inputs (NaN, 0, negative, Infinity, marker="none", unknown IDs) without throwing or polluting cache', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
     const dest = createMockCanvas2D();
 
     const badSizes = [0, -10, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
@@ -1564,7 +1577,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(dest.paintOps.length).toBe(0);
     expect(dest.drawImages.length).toBe(0);
     expect(dest.getSaveDepth()).toBe(0);
-    expect(activeDomStub.canvases.length).toBe(0);
+    expect(activeOffscreenStub.canvases.length).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
     expect(getEmblemCacheStats().hits).toBe(0);
     expect(getEmblemCacheStats().misses).toBe(0);
@@ -1596,7 +1609,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(directOpsPerFrame).toBeGreaterThan(250);
 
     // Cached steady-state frame (Frame 2 after Frame 1 warmup)
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
     const cachedRec = createMockCanvas2D();
     drawSampleFrame(cachedRec.ctx); // Frame 1 warmup
     cachedRec.reset();
@@ -1619,12 +1632,13 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(src).not.toMatch(/#(?:000000|ffffff|000|fff)\b/i);
     expect(src).not.toMatch(/setLineDash\s*\(\s*\[/);
     expect(src).not.toContain('withEmblemContext');
+    expect(src).not.toContain('document.createElement');
     expect(src).not.toContain('@ts-ignore');
     expect(src).not.toContain('eslint-disable');
     expect(src).not.toMatch(/:\s*any\b|\bas\s+any\b/);
   });
 
-  it('guards null, undefined, non-object, and partial ctx lacking save/restore on all 5 entry points in both DOM and document=null modes without mutating cache stats', () => {
+  it('guards null, undefined, non-object, and partial ctx lacking save/restore on all 5 entry points in both OffscreenCanvas and OffscreenCanvas=null modes without mutating cache stats', () => {
     const invalidContexts: readonly unknown[] = [
       null,
       undefined,
@@ -1646,11 +1660,11 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     };
 
     // 1. DOM mode: cold cache stays empty, zero offscreen canvases created
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
     for (const badCtx of invalidContexts) {
       expect(() => callAllFive(badCtx)).not.toThrow();
     }
-    expect(activeDomStub.canvases.length).toBe(0);
+    expect(activeOffscreenStub.canvases.length).toBe(0);
     expect(getEmblemCacheStats()).toEqual({
       size: 0,
       maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
@@ -1664,23 +1678,23 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     const validDest = createMockCanvas2D();
     callAllFive(validDest.ctx);
     const statsBeforeBadCalls = getEmblemCacheStats();
-    const canvasesBeforeBadCalls = activeDomStub.canvases.length;
+    const canvasesBeforeBadCalls = activeOffscreenStub.canvases.length;
     expect(statsBeforeBadCalls.size).toBe(5);
     expect(statsBeforeBadCalls.misses).toBe(5);
 
     for (const badCtx of invalidContexts) {
       expect(() => callAllFive(badCtx)).not.toThrow();
     }
-    expect(activeDomStub.canvases.length).toBe(canvasesBeforeBadCalls);
+    expect(activeOffscreenStub.canvases.length).toBe(canvasesBeforeBadCalls);
     expect(getEmblemCacheStats()).toEqual(statsBeforeBadCalls);
 
-    // 3. No-DOM mode (document === null): returns cleanly without throwing or mutating cache stats
+    // 3. No-OffscreenCanvas mode (OffscreenCanvas === null): returns cleanly without throwing or mutating cache stats
     disposeEmblemCaches();
-    activeDomStub.restore();
-    activeDomStub = null;
+    activeOffscreenStub.restore();
+    activeOffscreenStub = null;
 
-    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
-    Object.defineProperty(globalThis, 'document', {
+    const prevOffscreenDesc = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
       configurable: true,
       writable: true,
       value: null,
@@ -1698,19 +1712,19 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
         misses: 0,
       });
     } finally {
-      if (prevDocDesc === undefined) {
-        delete (globalThis as { document?: unknown }).document;
+      if (prevOffscreenDesc === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
       } else {
-        Object.defineProperty(globalThis, 'document', prevDocDesc);
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffscreenDesc);
       }
     }
   });
 
   it('falls back to direct vector rendering when offscreen renderVector(offCtx) throws or offCtx is partial without leaking canvas or cache stats', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
 
     // 1a. Throwing offscreen renderVector(offCtx) -> releases offCanvas, balances offCtx saveDepth, falls back to direct ctx draw
-    activeDomStub.setOffscreenCtxOptions({ throwOnBeginPath: true });
+    activeOffscreenStub.setOffscreenCtxOptions({ throwOnBeginPath: true });
     const throwingOffDest = createMockCanvas2D();
     expect(() => {
       drawClanEmblem(throwingOffDest.ctx, 'corrode', 32, 32, 24);
@@ -1722,8 +1736,8 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(throwingOffDest.paintOps.length).toBeGreaterThan(0);
     expect(throwingOffDest.drawImages.length).toBe(0);
     expect(throwingOffDest.getSaveDepth()).toBe(0);
-    expect(activeDomStub.canvases.length).toBe(5);
-    for (const failedOff of activeDomStub.canvases) {
+    expect(activeOffscreenStub.canvases.length).toBe(5);
+    for (const failedOff of activeOffscreenStub.canvases) {
       expect(failedOff.maxWidthSet()).toBeGreaterThan(0);
       expect(failedOff.width).toBe(0);
       expect(failedOff.height).toBe(0);
@@ -1739,34 +1753,34 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     });
 
     // 1b. Partial offCtx (has save/restore/translate/scale, omits beginPath) -> releases offCanvas & falls back to direct ctx draw
-    const canvasesBeforePartial = activeDomStub.canvases.length;
-    activeDomStub.setOffscreenCtxOptions({ omitBeginPath: true });
+    const canvasesBeforePartial = activeOffscreenStub.canvases.length;
+    activeOffscreenStub.setOffscreenCtxOptions({ omitBeginPath: true });
     const partialOffDest = createMockCanvas2D();
     expect(() => drawClanEmblem(partialOffDest.ctx, 'echo', 32, 32, 24)).not.toThrow();
     expect(partialOffDest.paintOps.length).toBeGreaterThan(0);
     expect(partialOffDest.drawImages.length).toBe(0);
     expect(partialOffDest.getSaveDepth()).toBe(0);
-    expect(activeDomStub.canvases.length).toBe(canvasesBeforePartial + 1);
-    const failedPartialOff = activeDomStub.canvases[canvasesBeforePartial]!;
+    expect(activeOffscreenStub.canvases.length).toBe(canvasesBeforePartial + 1);
+    const failedPartialOff = activeOffscreenStub.canvases[canvasesBeforePartial]!;
     expect(failedPartialOff.maxWidthSet()).toBeGreaterThan(0);
     expect(failedPartialOff.width).toBe(0);
     expect(failedPartialOff.height).toBe(0);
     expect(failedPartialOff.ctxRecord.getSaveDepth()).toBe(0);
     expect(getEmblemCacheStats().size).toBe(0);
     expect(getEmblemCacheStats().misses).toBe(0);
-    activeDomStub.setOffscreenCtxOptions(undefined);
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
   });
 
   it('falls back to direct vector rendering when ctx.drawImage throws on cache miss or hit without evicting entries, mutating stats, or bumping LRU order', () => {
-    activeDomStub = installCanvasDocumentStub();
+    activeOffscreenStub = installOffscreenCanvasStub();
 
     // 1. Throwing ctx.drawImage on cache MISS -> releases offCanvas, does NOT evict existing entries or corrupt stats, falls back to direct vector
     const healthyDpr2 = createMockCanvas2D({
       initialTransform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
     });
-    const idxBeforeExisting = activeDomStub.canvases.length;
+    const idxBeforeExisting = activeOffscreenStub.canvases.length;
     drawElementEmblem(healthyDpr2.ctx, 'metal', 120, 120, 128, { color: '#aa4422' });
-    const existingCanvas = activeDomStub.canvases[idxBeforeExisting]!;
+    const existingCanvas = activeOffscreenStub.canvases[idxBeforeExisting]!;
     const statsBeforeMissThrow = getEmblemCacheStats();
     expect(statsBeforeMissThrow.size).toBe(1);
     expect(existingCanvas.width).toBeGreaterThan(0);
@@ -1775,7 +1789,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
       initialTransform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
       throwOnDrawImage: true,
     });
-    const idxBeforeFailedMiss = activeDomStub.canvases.length;
+    const idxBeforeFailedMiss = activeOffscreenStub.canvases.length;
     expect(() =>
       drawElementEmblem(throwingMissDpr2.ctx, 'fire', 120, 120, 128, { color: '#22aa44' }),
     ).not.toThrow();
@@ -1784,7 +1798,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(throwingMissDpr2.getSaveDepth()).toBe(0);
 
     // Failed miss offscreen canvas was zeroed; existing 128px entry was NOT evicted; stats unchanged
-    const failedMissCanvas = activeDomStub.canvases[idxBeforeFailedMiss]!;
+    const failedMissCanvas = activeOffscreenStub.canvases[idxBeforeFailedMiss]!;
     expect(failedMissCanvas.maxWidthSet()).toBeGreaterThan(0);
     expect(failedMissCanvas.width).toBe(0);
     expect(failedMissCanvas.height).toBe(0);
@@ -1801,16 +1815,16 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
 
     // 2. Throwing ctx.drawImage on cache HIT -> falls back to direct vector, does NOT increment hits, does NOT bump LRU order
     disposeEmblemCaches();
-    const startIdx3 = activeDomStub.canvases.length;
+    const startIdx3 = activeOffscreenStub.canvases.length;
     // At dpr=2, size=96 each entry is 304x304x4 = 369,664 B -> 3 entries fit (~1.11 MB), 4th evicts oldest
     drawClanEmblem(healthyDpr2.ctx, 'corrode', 80, 80, 96, { color: '#aa1111' }); // A (oldest)
     drawClanEmblem(healthyDpr2.ctx, 'corrode', 80, 80, 96, { color: '#11aa11' }); // B
     drawClanEmblem(healthyDpr2.ctx, 'corrode', 80, 80, 96, { color: '#1111aa' }); // C
-    const canvasA = activeDomStub.canvases[startIdx3]!;
-    const canvasB = activeDomStub.canvases[startIdx3 + 1]!;
-    const canvasC = activeDomStub.canvases[startIdx3 + 2]!;
+    const canvasA = activeOffscreenStub.canvases[startIdx3]!;
+    const canvasB = activeOffscreenStub.canvases[startIdx3 + 1]!;
+    const canvasC = activeOffscreenStub.canvases[startIdx3 + 2]!;
     const statsBeforeHitThrow = getEmblemCacheStats();
-    const canvasesBeforeHitThrow = activeDomStub.canvases.length;
+    const canvasesBeforeHitThrow = activeOffscreenStub.canvases.length;
     expect(statsBeforeHitThrow.size).toBe(3);
 
     const throwingHitDpr2 = createMockCanvas2D({
@@ -1823,7 +1837,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(throwingHitDpr2.paintOps.length).toBeGreaterThan(0);
     expect(throwingHitDpr2.drawImages.length).toBe(0);
     expect(throwingHitDpr2.getSaveDepth()).toBe(0);
-    expect(activeDomStub.canvases.length).toBe(canvasesBeforeHitThrow);
+    expect(activeOffscreenStub.canvases.length).toBe(canvasesBeforeHitThrow);
     expect(getEmblemCacheStats()).toEqual(statsBeforeHitThrow);
     expect(canvasA.width).toBeGreaterThan(0);
     expect(canvasA.height).toBeGreaterThan(0);
@@ -1849,5 +1863,173 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
     expect(healthyDpr2.drawImages.length).toBe(1);
     expect(healthyDpr2.drawImages[0]!.image).toBe(canvasB);
     expect(getEmblemCacheStats().hits).toBe(hitsBeforeHealthyB + 1);
+  });
+
+  it('performs zero Map.prototype.set / Map.prototype.delete churn on steady-state cache hits while preserving true LRU recency on eviction', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const dpr2 = createMockCanvas2D({
+      initialTransform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
+    });
+
+    // At dpr=2, size=96 each entry is 304x304x4 = 369,664 B -> 3 entries fit (~1.11 MB), 4th evicts LRU
+    drawClanEmblem(dpr2.ctx, 'corrode', 80, 80, 96, { color: '#aa1111' }); // A (oldest)
+    drawClanEmblem(dpr2.ctx, 'corrode', 80, 80, 96, { color: '#11aa11' }); // B
+    drawClanEmblem(dpr2.ctx, 'corrode', 80, 80, 96, { color: '#1111aa' }); // C
+    const canvasA = activeOffscreenStub.canvases[0]!;
+    const canvasB = activeOffscreenStub.canvases[1]!;
+    const canvasC = activeOffscreenStub.canvases[2]!;
+    expect(getEmblemCacheStats().size).toBe(3);
+    expect(getEmblemCacheStats().hits).toBe(0);
+
+    const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+    const mapDeleteSpy = vi.spyOn(Map.prototype, 'delete');
+    try {
+      dpr2.reset();
+      mapSetSpy.mockClear();
+      mapDeleteSpy.mockClear();
+
+      // 20 repeated steady-state cache hits on oldest entry A -> ZERO Map set/delete churn!
+      for (let i = 0; i < 20; i += 1) {
+        drawClanEmblem(dpr2.ctx, 'corrode', 80 + i, 80, 96, { color: '#aa1111' });
+      }
+
+      expect(mapSetSpy).toHaveBeenCalledTimes(0);
+      expect(mapDeleteSpy).toHaveBeenCalledTimes(0);
+      expect(getEmblemCacheStats().hits).toBe(20);
+      expect(getEmblemCacheStats().misses).toBe(3);
+      expect(dpr2.drawImages.length).toBe(20);
+      expect(dpr2.pathOps.length).toBe(0);
+      expect(dpr2.paintOps.length).toBe(0);
+
+      // Insert D -> touched A MUST survive via monotonic lastUsed tick, while untouched B is evicted!
+      drawClanEmblem(dpr2.ctx, 'corrode', 80, 80, 96, { color: '#aaaa11' }); // D
+      expect(canvasA.width).toBeGreaterThan(0);
+      expect(canvasA.height).toBeGreaterThan(0);
+      expect(canvasB.width).toBe(0);
+      expect(canvasB.height).toBe(0);
+      expect(canvasC.width).toBeGreaterThan(0);
+      expect(canvasC.height).toBeGreaterThan(0);
+
+      // Touch C (again with zero Map churn), then insert E -> A (now older than C and D) is evicted while C survives
+      mapSetSpy.mockClear();
+      mapDeleteSpy.mockClear();
+      drawClanEmblem(dpr2.ctx, 'corrode', 80, 80, 96, { color: '#1111aa' }); // hit C
+      expect(mapSetSpy).toHaveBeenCalledTimes(0);
+      expect(mapDeleteSpy).toHaveBeenCalledTimes(0);
+      expect(getEmblemCacheStats().hits).toBe(21);
+
+      drawClanEmblem(dpr2.ctx, 'corrode', 80, 80, 96, { color: '#aa11aa' }); // E
+      expect(canvasA.width).toBe(0);
+      expect(canvasA.height).toBe(0);
+      expect(canvasC.width).toBeGreaterThan(0);
+      expect(canvasC.height).toBeGreaterThan(0);
+    } finally {
+      mapSetSpy.mockRestore();
+      mapDeleteSpy.mockRestore();
+    }
+  });
+
+  it('supports bypassCache: true with zero OffscreenCanvas allocations, never calls document.createElement, and keeps prewarmCreatureRenderer allocation-free', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const createElementSpy = vi.fn(() => {
+      throw new Error('document.createElement must never be called by emblem cache');
+    });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: { createElement: createElementSpy },
+    });
+
+    try {
+      // 1. bypassCache: true across all 5 entry points -> direct vector, 0 OffscreenCanvas, 0 document.createElement
+      const bypassRec = createMockCanvas2D();
+      drawClanEmblem(bypassRec.ctx, 'corrode', 32, 32, 24, { bypassCache: true });
+      drawElementEmblem(bypassRec.ctx, 'fire', 32, 32, 24, { bypassCache: true });
+      drawRoomMarker(bypassRec.ctx, 'boss', 32, 32, 24, { bypassCache: true });
+      drawStatusGlyph(bypassRec.ctx, 'shield', 32, 32, 24, { bypassCache: true });
+      drawRelicCategoryEmblem(bypassRec.ctx, 'combat', 32, 32, 24, { bypassCache: true });
+
+      expect(bypassRec.paintOps.length).toBeGreaterThan(0);
+      expect(bypassRec.drawImages.length).toBe(0);
+      expect(bypassRec.getSaveDepth()).toBe(0);
+      expect(activeOffscreenStub.canvases.length).toBe(0);
+      expect(createElementSpy).toHaveBeenCalledTimes(0);
+      expect(getEmblemCacheStats()).toEqual({
+        size: 0,
+        maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+        bytes: 0,
+        maxBytes: MAX_EMBLEM_CACHE_BYTES,
+        hits: 0,
+        misses: 0,
+      });
+
+      // 2. Normal cached rendering uses OffscreenCanvas and NEVER calls document.createElement
+      const cachedRec = createMockCanvas2D();
+      const drawFive = (ctx: CanvasRenderingContext2D): void => {
+        drawClanEmblem(ctx, 'corrode', 32, 32, 24);
+        drawElementEmblem(ctx, 'fire', 32, 32, 24);
+        drawRoomMarker(ctx, 'boss', 32, 32, 24);
+        drawStatusGlyph(ctx, 'shield', 32, 32, 24);
+        drawRelicCategoryEmblem(ctx, 'combat', 32, 32, 24);
+      };
+      drawFive(cachedRec.ctx); // 5 misses
+      drawFive(cachedRec.ctx); // 5 hits
+      expect(activeOffscreenStub.canvases.length).toBe(5);
+      expect(cachedRec.drawImages.length).toBe(10);
+      expect(cachedRec.paintOps.length).toBe(0);
+      expect(getEmblemCacheStats().size).toBe(5);
+      expect(getEmblemCacheStats().misses).toBe(5);
+      expect(getEmblemCacheStats().hits).toBe(5);
+      expect(createElementSpy).toHaveBeenCalledTimes(0);
+
+      // 3. bypassCache: true even on already-cached keys skips cache lookup/hit counting and renders directly
+      const bypassWarmRec = createMockCanvas2D();
+      drawClanEmblem(bypassWarmRec.ctx, 'corrode', 32, 32, 24, { bypassCache: true });
+      drawElementEmblem(bypassWarmRec.ctx, 'fire', 32, 32, 24, { bypassCache: true });
+      expect(bypassWarmRec.paintOps.length).toBeGreaterThan(0);
+      expect(bypassWarmRec.drawImages.length).toBe(0);
+      expect(activeOffscreenStub.canvases.length).toBe(5);
+      expect(getEmblemCacheStats().hits).toBe(5);
+      expect(getEmblemCacheStats().misses).toBe(5);
+      expect(createElementSpy).toHaveBeenCalledTimes(0);
+
+      // 4. prewarmCreatureRenderer allocates 0 OffscreenCanvas emblem surfaces and restores bypassCache=false afterwards
+      disposeEmblemCaches();
+      const canvasesBeforePrewarm = activeOffscreenStub.canvases.length;
+      const noop = (): void => {};
+      const creatureRec = createMockCanvas2D();
+      const creatureCtx = Object.assign(creatureRec.ctx as unknown as Record<string, unknown>, {
+        rect: noop,
+        clip: noop,
+        clearRect: noop,
+        rotate: noop,
+        ellipse: noop,
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+      }) as unknown as CanvasRenderingContext2D;
+      const specs: readonly CreatureRenderSpec[] = [
+        { speciesId: 'ash_sentinel', clan: 'ember', element: 'fire' },
+        { speciesId: 'jade_warden', clan: 'seal', element: 'water' },
+      ];
+
+      const warmed = prewarmCreatureRenderer(specs, [128], creatureCtx);
+      expect(warmed).toBe(2);
+      expect(activeOffscreenStub.canvases.length).toBe(canvasesBeforePrewarm);
+      expect(getEmblemCacheStats().size).toBe(0);
+      expect(createElementSpy).toHaveBeenCalledTimes(0);
+
+      // After prewarmCreatureRenderer completes, normal drawCreature caches element emblems via OffscreenCanvas
+      drawCreature(creatureCtx, specs[0]!, 64, 64, 128, 0);
+      expect(activeOffscreenStub.canvases.length).toBeGreaterThan(canvasesBeforePrewarm);
+      expect(getEmblemCacheStats().size).toBeGreaterThan(0);
+      expect(createElementSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      if (prevDocDesc === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      }
+    }
   });
 });
