@@ -19,6 +19,7 @@ import {
   type CreatureRenderSpec,
 } from '../render/creatures';
 import {
+  disposeEmblemCaches,
   drawClanEmblem,
   drawElementEmblem,
   drawStatusGlyph,
@@ -3228,13 +3229,23 @@ function traceRoundedRect(
   ctx.beginPath();
   ctx.moveTo(x + r, y);
   ctx.lineTo(x + width - r, y);
-  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
-  ctx.lineTo(x + width, y + height - r);
-  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
-  ctx.lineTo(x + r, y + height);
-  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
+  if (typeof ctx.quadraticCurveTo === 'function') {
+    ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+    ctx.lineTo(x + width, y + height - r);
+    ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+    ctx.lineTo(x + r, y + height);
+    ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+  } else {
+    ctx.lineTo(x + width, y + r);
+    ctx.lineTo(x + width, y + height - r);
+    ctx.lineTo(x + width - r, y + height);
+    ctx.lineTo(x + r, y + height);
+    ctx.lineTo(x, y + height - r);
+    ctx.lineTo(x, y + r);
+    ctx.lineTo(x + r, y);
+  }
   ctx.closePath();
 }
 
@@ -3523,13 +3534,14 @@ function safeSetLineDash(
   }
 }
 
-function traceEllipseSafe(
+export function traceEllipseSafe(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   rx: number,
   ry: number,
 ): void {
+  ctx.beginPath();
   if (
     rx <= 0 ||
     ry <= 0 ||
@@ -3540,7 +3552,6 @@ function traceEllipseSafe(
   ) {
     return;
   }
-  ctx.beginPath();
   if (typeof ctx.ellipse === 'function') {
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     return;
@@ -3555,7 +3566,7 @@ function traceEllipseSafe(
   }
 }
 
-function traceEllipticalArcSafe(
+export function traceEllipticalArcSafe(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
@@ -3564,17 +3575,19 @@ function traceEllipticalArcSafe(
   startAngle: number,
   endAngle: number,
 ): void {
+  ctx.beginPath();
   if (
     rx <= 0 ||
     ry <= 0 ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(rx) ||
-    !Number.isFinite(ry)
+    !Number.isFinite(ry) ||
+    !Number.isFinite(startAngle) ||
+    !Number.isFinite(endAngle)
   ) {
     return;
   }
-  ctx.beginPath();
   if (typeof ctx.ellipse === 'function') {
     ctx.ellipse(cx, cy, rx, ry, 0, startAngle, endAngle);
     return;
@@ -7528,7 +7541,11 @@ export class ExploreScene extends Phaser.Scene {
         onChoose: (choice) => this.handleEliteTrialChoice(choice),
       });
 
-      if (typeof document !== 'undefined') {
+      if (
+        typeof document !== 'undefined' &&
+        document !== null &&
+        typeof document.createElement === 'function'
+      ) {
         const synCompat = document.createElement('div');
         synCompat.className = 'nc-relic-synergy-hud';
         synCompat.hidden = true;
@@ -7733,6 +7750,7 @@ export class ExploreScene extends Phaser.Scene {
   private ensureBattleSpotlightCanvas(width: number, height: number): HTMLCanvasElement | null {
     if (
       typeof document === 'undefined' ||
+      document === null ||
       typeof document.createElement !== 'function' ||
       !Number.isFinite(width) ||
       !Number.isFinite(height) ||
@@ -7836,7 +7854,11 @@ export class ExploreScene extends Phaser.Scene {
       this.audio.prewarm();
     }
 
-    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    if (
+      typeof document === 'undefined' ||
+      document === null ||
+      typeof document.createElement !== 'function'
+    ) {
       return;
     }
 
@@ -8869,7 +8891,7 @@ export class ExploreScene extends Phaser.Scene {
     let livingFoeCount = 0;
     for (let i = 0; i < battle.foes.length; i += 1) {
       const f = battle.foes[i];
-      if (f != null && f.hp > 0) {
+      if (isBattleUnitObject(f) && Number.isFinite(f.hp) && f.hp > 0) {
         livingFoeCount += 1;
       }
     }
@@ -8877,11 +8899,15 @@ export class ExploreScene extends Phaser.Scene {
       this.hasManualTargetSelection = false;
     }
     const current = battle.foes[this.selectedTargetIndex];
-    if (current != null && current.hp > 0) {
+    if (isBattleUnitObject(current) && Number.isFinite(current.hp) && current.hp > 0) {
       return this.selectedTargetIndex;
     }
-    const livingFrontIdx = battle.foes.findIndex((f) => f != null && f.hp > 0 && f.row === 'front');
-    const firstLivingIdx = battle.foes.findIndex((f) => f != null && f.hp > 0);
+    const livingFrontIdx = battle.foes.findIndex(
+      (f) => isBattleUnitObject(f) && Number.isFinite(f.hp) && f.hp > 0 && f.row === 'front',
+    );
+    const firstLivingIdx = battle.foes.findIndex(
+      (f) => isBattleUnitObject(f) && Number.isFinite(f.hp) && f.hp > 0,
+    );
     const nextIdx = livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
     this.selectedTargetIndex = nextIdx;
     this.hasManualTargetSelection = false;
@@ -15850,9 +15876,21 @@ export class ExploreScene extends Phaser.Scene {
     if (this.runState !== null) {
       const dungeon = this.runState.dungeon;
       const sprites: StageEncounterSprite[] = [];
-      if (Array.isArray(dungeon.encounters)) {
+      if (
+        dungeon != null &&
+        Array.isArray(dungeon.encounters) &&
+        Array.isArray(dungeon.visible) &&
+        Number.isInteger(dungeon.width) &&
+        Number.isInteger(dungeon.height) &&
+        dungeon.width > 0 &&
+        dungeon.height > 0
+      ) {
         for (const enc of dungeon.encounters) {
-          if (enc == null || enc.resolved || enc.pos == null) {
+          if (
+            enc == null ||
+            enc.resolved ||
+            !isInBoundsGridPoint(enc.pos, dungeon.width, dungeon.height)
+          ) {
             continue;
           }
           if (dungeon.visible[enc.pos.y * dungeon.width + enc.pos.x] !== true) {
@@ -15946,19 +15984,42 @@ export class ExploreScene extends Phaser.Scene {
     if (!Array.isArray(sanctuaries) || sanctuaries.length === 0) {
       return;
     }
+    const visibleArr = Array.isArray(dungeon.visible) ? dungeon.visible : null;
+    const exploredArr = Array.isArray(dungeon.explored) ? dungeon.explored : null;
+    if (
+      (visibleArr === null && exploredArr === null) ||
+      !Number.isInteger(dungeon.width) ||
+      !Number.isInteger(dungeon.height) ||
+      dungeon.width <= 0 ||
+      dungeon.height <= 0
+    ) {
+      return;
+    }
     const { tileSize, originX, originY } = metrics;
+    if (
+      !Number.isFinite(tileSize) ||
+      tileSize <= 0 ||
+      !Number.isFinite(originX) ||
+      !Number.isFinite(originY)
+    ) {
+      return;
+    }
+    const safeTime = Number.isFinite(animTime) ? animTime : 0;
     const calm = this.reducedMotion || this.reducedStimulus;
-    const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(animTime * 2.8);
+    const pulse = calm ? 0.5 : 0.5 + 0.5 * Math.sin(safeTime * 2.8);
 
     ctx.save();
     try {
       for (const sanctuary of sanctuaries) {
-        if (sanctuary == null || sanctuary.pos == null) {
+        if (
+          sanctuary == null ||
+          !isInBoundsGridPoint(sanctuary.pos, dungeon.width, dungeon.height)
+        ) {
           continue;
         }
         const idx = sanctuary.pos.y * dungeon.width + sanctuary.pos.x;
-        const vis = dungeon.visible[idx] === true;
-        const exp = dungeon.explored[idx] === true;
+        const vis = visibleArr !== null && visibleArr[idx] === true;
+        const exp = exploredArr !== null && exploredArr[idx] === true;
         if (!vis && !exp) {
           continue;
         }
@@ -16084,6 +16145,17 @@ export class ExploreScene extends Phaser.Scene {
     if (!Array.isArray(vaults) || vaults.length === 0) {
       return;
     }
+    const visibleArr = Array.isArray(dungeon.visible) ? dungeon.visible : null;
+    const exploredArr = Array.isArray(dungeon.explored) ? dungeon.explored : null;
+    if (
+      (visibleArr === null && exploredArr === null) ||
+      !Number.isInteger(dungeon.width) ||
+      !Number.isInteger(dungeon.height) ||
+      dungeon.width <= 0 ||
+      dungeon.height <= 0
+    ) {
+      return;
+    }
     const { tileSize, originX, originY } = metrics;
     if (
       !Number.isFinite(tileSize) ||
@@ -16104,12 +16176,12 @@ export class ExploreScene extends Phaser.Scene {
       safeSetLineDash(ctx, DASH_EMPTY);
 
       for (const vault of vaults) {
-        if (vault == null || vault.pos == null) {
+        if (vault == null || !isInBoundsGridPoint(vault.pos, dungeon.width, dungeon.height)) {
           continue;
         }
         const idx = vault.pos.y * dungeon.width + vault.pos.x;
-        const vis = dungeon.visible[idx] === true;
-        const exp = dungeon.explored[idx] === true;
+        const vis = visibleArr !== null && visibleArr[idx] === true;
+        const exp = exploredArr !== null && exploredArr[idx] === true;
         if (!vis && !exp) {
           continue;
         }
@@ -16270,6 +16342,17 @@ export class ExploreScene extends Phaser.Scene {
     if (!Array.isArray(trials) || trials.length === 0) {
       return;
     }
+    const visibleArr = Array.isArray(dungeon.visible) ? dungeon.visible : null;
+    const exploredArr = Array.isArray(dungeon.explored) ? dungeon.explored : null;
+    if (
+      (visibleArr === null && exploredArr === null) ||
+      !Number.isInteger(dungeon.width) ||
+      !Number.isInteger(dungeon.height) ||
+      dungeon.width <= 0 ||
+      dungeon.height <= 0
+    ) {
+      return;
+    }
     const { tileSize, originX, originY } = metrics;
     if (
       !Number.isFinite(tileSize) ||
@@ -16288,24 +16371,14 @@ export class ExploreScene extends Phaser.Scene {
       safeSetLineDash(ctx, DASH_EMPTY);
       for (let i = 0; i < trials.length; i += 1) {
         const trial: EliteTrialNode | undefined = trials[i];
-        if (trial == null || trial.pos == null) {
+        if (trial == null || !isInBoundsGridPoint(trial.pos, dungeon.width, dungeon.height)) {
           continue;
         }
         const tx: number = trial.pos.x;
         const ty: number = trial.pos.y;
-        if (
-          !Number.isInteger(tx) ||
-          !Number.isInteger(ty) ||
-          tx < 0 ||
-          ty < 0 ||
-          tx >= dungeon.width ||
-          ty >= dungeon.height
-        ) {
-          continue;
-        }
         const idx = ty * dungeon.width + tx;
-        const vis = dungeon.visible[idx] === true;
-        const exp = dungeon.explored[idx] === true;
+        const vis = visibleArr !== null && visibleArr[idx] === true;
+        const exp = exploredArr !== null && exploredArr[idx] === true;
         if (!vis && !exp) {
           continue;
         }
@@ -16373,6 +16446,17 @@ export class ExploreScene extends Phaser.Scene {
     if (!Array.isArray(altars) || altars.length === 0) {
       return;
     }
+    const visibleArr = Array.isArray(dungeon.visible) ? dungeon.visible : null;
+    const exploredArr = Array.isArray(dungeon.explored) ? dungeon.explored : null;
+    if (
+      (visibleArr === null && exploredArr === null) ||
+      !Number.isInteger(dungeon.width) ||
+      !Number.isInteger(dungeon.height) ||
+      dungeon.width <= 0 ||
+      dungeon.height <= 0
+    ) {
+      return;
+    }
     const { tileSize, originX, originY } = metrics;
     if (
       !Number.isFinite(tileSize) ||
@@ -16392,24 +16476,14 @@ export class ExploreScene extends Phaser.Scene {
 
       for (let i = 0; i < altars.length; i += 1) {
         const altar: AltarNode | undefined = altars[i];
-        if (altar == null || altar.pos == null) {
+        if (altar == null || !isInBoundsGridPoint(altar.pos, dungeon.width, dungeon.height)) {
           continue;
         }
         const ax: number = altar.pos.x;
         const ay: number = altar.pos.y;
-        if (
-          !Number.isInteger(ax) ||
-          !Number.isInteger(ay) ||
-          ax < 0 ||
-          ay < 0 ||
-          ax >= dungeon.width ||
-          ay >= dungeon.height
-        ) {
-          continue;
-        }
         const idx = ay * dungeon.width + ax;
-        const vis = dungeon.visible[idx] === true;
-        const exp = dungeon.explored[idx] === true;
+        const vis = visibleArr !== null && visibleArr[idx] === true;
+        const exp = exploredArr !== null && exploredArr[idx] === true;
         if (!vis && !exp) {
           continue;
         }
@@ -16655,6 +16729,17 @@ export class ExploreScene extends Phaser.Scene {
     if (!Array.isArray(traps) || traps.length === 0) {
       return;
     }
+    const visibleArr = Array.isArray(dungeon.visible) ? dungeon.visible : null;
+    const exploredArr = Array.isArray(dungeon.explored) ? dungeon.explored : null;
+    if (
+      (visibleArr === null && exploredArr === null) ||
+      !Number.isInteger(dungeon.width) ||
+      !Number.isInteger(dungeon.height) ||
+      dungeon.width <= 0 ||
+      dungeon.height <= 0
+    ) {
+      return;
+    }
     const { tileSize, originX, originY } = metrics;
     if (
       !Number.isFinite(tileSize) ||
@@ -16676,24 +16761,18 @@ export class ExploreScene extends Phaser.Scene {
 
       for (let i = 0; i < traps.length; i += 1) {
         const trap: TrapNode | null | undefined = traps[i];
-        if (trap == null || trap.visible === false || trap.pos == null) {
+        if (
+          trap == null ||
+          trap.visible === false ||
+          !isInBoundsGridPoint(trap.pos, dungeon.width, dungeon.height)
+        ) {
           continue;
         }
         const tx: number = trap.pos.x;
         const ty: number = trap.pos.y;
-        if (
-          !Number.isInteger(tx) ||
-          !Number.isInteger(ty) ||
-          tx < 0 ||
-          ty < 0 ||
-          tx >= dungeon.width ||
-          ty >= dungeon.height
-        ) {
-          continue;
-        }
         const idx = ty * dungeon.width + tx;
-        const vis = dungeon.visible[idx] === true;
-        const exp = dungeon.explored[idx] === true;
+        const vis = visibleArr !== null && visibleArr[idx] === true;
+        const exp = exploredArr !== null && exploredArr[idx] === true;
         if (!vis && !exp) {
           continue;
         }
@@ -16949,46 +17028,72 @@ export class ExploreScene extends Phaser.Scene {
     if (!Array.isArray(dungeon.encounters) || dungeon.encounters.length === 0) {
       return;
     }
-    const { tileSize, originX, originY } = metrics;
-    ctx.save();
-    for (const enc of dungeon.encounters) {
-      if (enc == null || !enc.resolved || enc.pos == null) {
-        continue;
-      }
-      const idx = enc.pos.y * dungeon.width + enc.pos.x;
-      const vis = dungeon.visible[idx] === true;
-      const exp = dungeon.explored[idx] === true;
-      if (!vis && !exp) {
-        continue;
-      }
-      const cx = originX + (enc.pos.x + 0.5) * tileSize;
-      const cy = originY + (enc.pos.y + 0.5) * tileSize;
-      const pactedAlpha = vis ? 0.72 : 0.58;
-      const defeatedAlpha = vis ? 0.84 : 0.76;
-      const wasPacted = this.pactedEncounterIds.has(enc.id);
-      if (wasPacted) {
-        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, pactedAlpha);
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(cx, cy, tileSize * 0.24, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.fillStyle = withAlpha(PALETTE.jadeBright, pactedAlpha * 0.7);
-        ctx.beginPath();
-        ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        const arm = tileSize * 0.16;
-        ctx.strokeStyle = withAlpha(PALETTE.textMuted, defeatedAlpha);
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(cx - arm, cy - arm);
-        ctx.lineTo(cx + arm, cy + arm);
-        ctx.moveTo(cx + arm, cy - arm);
-        ctx.lineTo(cx - arm, cy + arm);
-        ctx.stroke();
-      }
+    const visibleArr = Array.isArray(dungeon.visible) ? dungeon.visible : null;
+    const exploredArr = Array.isArray(dungeon.explored) ? dungeon.explored : null;
+    if (
+      (visibleArr === null && exploredArr === null) ||
+      !Number.isInteger(dungeon.width) ||
+      !Number.isInteger(dungeon.height) ||
+      dungeon.width <= 0 ||
+      dungeon.height <= 0
+    ) {
+      return;
     }
-    ctx.restore();
+    const { tileSize, originX, originY } = metrics;
+    if (
+      !Number.isFinite(tileSize) ||
+      tileSize <= 0 ||
+      !Number.isFinite(originX) ||
+      !Number.isFinite(originY)
+    ) {
+      return;
+    }
+    ctx.save();
+    try {
+      for (const enc of dungeon.encounters) {
+        if (
+          enc == null ||
+          !enc.resolved ||
+          !isInBoundsGridPoint(enc.pos, dungeon.width, dungeon.height)
+        ) {
+          continue;
+        }
+        const idx = enc.pos.y * dungeon.width + enc.pos.x;
+        const vis = visibleArr !== null && visibleArr[idx] === true;
+        const exp = exploredArr !== null && exploredArr[idx] === true;
+        if (!vis && !exp) {
+          continue;
+        }
+        const cx = originX + (enc.pos.x + 0.5) * tileSize;
+        const cy = originY + (enc.pos.y + 0.5) * tileSize;
+        const pactedAlpha = vis ? 0.72 : 0.58;
+        const defeatedAlpha = vis ? 0.84 : 0.76;
+        const wasPacted = this.pactedEncounterIds.has(enc.id);
+        if (wasPacted) {
+          ctx.strokeStyle = withAlpha(PALETTE.jadeBright, pactedAlpha);
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(cx, cy, tileSize * 0.24, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = withAlpha(PALETTE.jadeBright, pactedAlpha * 0.7);
+          ctx.beginPath();
+          ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          const arm = tileSize * 0.16;
+          ctx.strokeStyle = withAlpha(PALETTE.textMuted, defeatedAlpha);
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(cx - arm, cy - arm);
+          ctx.lineTo(cx + arm, cy + arm);
+          ctx.moveTo(cx + arm, cy - arm);
+          ctx.lineTo(cx - arm, cy + arm);
+          ctx.stroke();
+        }
+      }
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawChasingTrails(
@@ -17449,7 +17554,11 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private bakeBattleBackdropCanvas(width: number, height: number): void {
-    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    if (
+      typeof document === 'undefined' ||
+      document === null ||
+      typeof document.createElement !== 'function'
+    ) {
       return;
     }
     const d = this.currentVm.dungeon;
@@ -17572,7 +17681,13 @@ export class ExploreScene extends Phaser.Scene {
     const backSnipeKeys = resolveBackRowSnipeKeys(battle.activeSkills, !isWarmup);
     const hasBackSnipe = backSnipeKeys.length > 0;
     let backSnipeTargetIdx: number | null = null;
-    if (!isWarmup && !this.isPreview && this.currentVm.phase === 'battle' && !hidePrimaryFoePlate) {
+    if (
+      !isWarmup &&
+      !this.isPreview &&
+      this.currentVm.phase === 'battle' &&
+      !hidePrimaryFoePlate &&
+      livingFoeCount >= 2
+    ) {
       SCRATCH_BACK_SNIPE_TARGET_INPUT.enemies = battleFoes;
       SCRATCH_BACK_SNIPE_TARGET_INPUT.primarySkillRowTarget = hasBackSnipe
         ? 'back'
@@ -17645,17 +17760,18 @@ export class ExploreScene extends Phaser.Scene {
       const entry = foes[i];
       if (!entry || entry.isFront) continue;
       const reticleReady = foeBackReticleReady;
+      const isFoeLiving = Number.isFinite(entry.unit.hp) && entry.unit.hp > 0;
       const isTargeted =
         reticleReady &&
         selectedTargetIdx >= 0 &&
         entry.slotIndex === selectedTargetIdx &&
-        entry.unit.hp > 0;
+        isFoeLiving;
       const isBackSnipeTarget =
         reticleReady &&
         !isTargeted &&
         backSnipeTargetIdx !== null &&
         entry.slotIndex === backSnipeTargetIdx &&
-        entry.unit.hp > 0;
+        isFoeLiving;
       this.drawBattleUnitWithPedestal(ctx, entry, entrance);
       if (isTargeted) {
         if (entrance !== null) {
@@ -17692,6 +17808,7 @@ export class ExploreScene extends Phaser.Scene {
         reticleReady &&
         selectedTargetIdx >= 0 &&
         entry.slotIndex === selectedTargetIdx &&
+        Number.isFinite(entry.unit.hp) &&
         entry.unit.hp > 0;
       this.drawBattleUnitWithPedestal(ctx, entry, entrance);
       if (isTargeted) {
@@ -18424,7 +18541,8 @@ export class ExploreScene extends Phaser.Scene {
   ): void {
     const { unit, pos, size, isFront } = entry;
     const plinthY = pos.y + size * 0.37;
-    const isFainted = unit.hp <= 0;
+    const isLiving = Number.isFinite(unit.hp) && unit.hp > 0;
+    const isFainted = !isLiving;
 
     if (unit.side === 'ally') {
       drawOctagonalPlinth(ctx, pos.x, plinthY, size * 0.56, size * 0.19, isFront, isFainted);
@@ -18448,7 +18566,7 @@ export class ExploreScene extends Phaser.Scene {
     if (isBoundDissolved && !tf.isFainting && tf.alpha >= 0.99) {
       return;
     }
-    const useFaintedPose = !tf.isFainting && unit.hp <= 0;
+    const useFaintedPose = !tf.isFainting && isFainted;
     const entranceOffsetX =
       entrance !== null
         ? unit.side === 'ally'
@@ -18470,7 +18588,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     const animTimeSec = this.getAnimTimeSec();
     const drawStatusAuras =
-      unit.hp > 0 &&
+      isLiving &&
       entrance === null &&
       renderAlpha > 0.05 &&
       !isBoundDissolved &&
@@ -18510,7 +18628,7 @@ export class ExploreScene extends Phaser.Scene {
       ctx.scale(renderScaleX, renderScaleY);
 
       // Tight 2-layer concentric faction rim backlight behind living dark-ink silhouettes
-      if (unit.hp > 0) {
+      if (isLiving) {
         const isAlly = unit.side === 'ally';
         traceEllipseSafe(ctx, 0, -size * 0.02, size * 0.42, size * 0.40);
         ctx.fillStyle = isAlly
@@ -19381,7 +19499,7 @@ export class ExploreScene extends Phaser.Scene {
       const railFoes = Array.isArray(battle.foes) ? battle.foes : EMPTY_UNIT_VIEW_ARRAY;
       for (let i = 0; i < railAllies.length; i += 1) {
         const u = railAllies[i];
-        if (u != null && u.isActive && u.hp > 0) {
+        if (isBattleUnitObject(u) && u.isActive && Number.isFinite(u.hp) && u.hp > 0) {
           built.push({
             instanceId: u.instanceId,
             speciesId: u.speciesId,
@@ -19396,7 +19514,7 @@ export class ExploreScene extends Phaser.Scene {
       }
       for (let i = 0; i < railFoes.length; i += 1) {
         const u = railFoes[i];
-        if (u != null && u.hp > 0) {
+        if (isBattleUnitObject(u) && Number.isFinite(u.hp) && u.hp > 0) {
           built.push({
             instanceId: u.instanceId,
             speciesId: u.speciesId,
@@ -19546,7 +19664,12 @@ export class ExploreScene extends Phaser.Scene {
       if (!isWarmup) {
         const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
         railBadge = this.railSpriteCache.get(railKey);
-        if (railBadge === undefined && typeof document !== 'undefined') {
+        if (
+          railBadge === undefined &&
+          typeof document !== 'undefined' &&
+          document !== null &&
+          typeof document.createElement === 'function'
+        ) {
           if (this.railSpriteCache.size >= 32) {
             for (const oldCanvas of this.railSpriteCache.values()) {
               oldCanvas.width = 0;
@@ -19557,7 +19680,8 @@ export class ExploreScene extends Phaser.Scene {
           const badgeCanvas = document.createElement('canvas');
           badgeCanvas.width = 28;
           badgeCanvas.height = 28;
-          const badgeCtx = badgeCanvas.getContext('2d');
+          const badgeCtx =
+            typeof badgeCanvas.getContext === 'function' ? badgeCanvas.getContext('2d') : null;
           if (badgeCtx) {
             drawCreatureScratch(
               badgeCtx,
@@ -19676,331 +19800,344 @@ export class ExploreScene extends Phaser.Scene {
     const plateY = plateAnchor.y;
 
     ctx.save();
-    // Framed nocturnal panel backdrop
-    traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 3);
-    ctx.fillStyle = 'rgba(18, 25, 43, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = isEnraged
-      ? PALETTE.dangerCoral
-      : isSelectedTarget
-        ? PALETTE.amberBright
-        : foe.isBoss
-          ? PALETTE.amberPrimary
-          : PALETTE.borderStrong;
-    ctx.lineWidth = isEnraged || isSelectedTarget ? 1.6 : 1.25;
-    ctx.stroke();
-
-    ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.75);
-    ctx.lineWidth = 1;
-    ctx.strokeRect(plateX + 2.5, plateY + 2.5, plateW - 5, plateH - 5);
-
-    // Left semantic accent stripe
-    ctx.fillStyle =
-      isEnraged || foe.isBoss
+    try {
+      // Framed nocturnal panel backdrop
+      traceRoundedRect(ctx, plateX, plateY, plateW, plateH, 3);
+      ctx.fillStyle = 'rgba(18, 25, 43, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = isEnraged
         ? PALETTE.dangerCoral
         : isSelectedTarget
-          ? PALETTE.amberPrimary
-          : PALETTE.foeOchre;
-    ctx.fillRect(plateX + 1, plateY + 1, 3, plateH - 2);
+          ? PALETTE.amberBright
+          : foe.isBoss
+            ? PALETTE.amberPrimary
+            : PALETTE.borderStrong;
+      ctx.lineWidth = isEnraged || isSelectedTarget ? 1.6 : 1.25;
+      ctx.stroke();
 
-    // Row 1: Clan emblem (16px) + Element emblem (16px) + Name (14px serif bold) + optional tag
-    const row1Y = plateY + 16;
-    const clan: ClanId = foe.clan;
-    const element: ElementId = foe.element;
-    drawClanEmblem(ctx, clan, plateX + 20, row1Y, SPRITE_SIZES.emblemSmall);
-    drawElementEmblem(ctx, element, plateX + 40, row1Y, SPRITE_SIZES.emblemSmall);
+      ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.75);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(plateX + 2.5, plateY + 2.5, plateW - 5, plateH - 5);
 
-    let nameMaxW = plateW - 66;
-    const rightTag = isEnraged ? `激怒×${enrageStacks}` : foe.isBoss ? '镇守' : null;
-    if (rightTag !== null) {
-      const tagW = isEnraged ? 54 : 38;
-      const tagH = 18;
-      const tagX = plateX + plateW - tagW - 10;
-      const tagY = row1Y - tagH * 0.5;
-      traceRoundedRect(ctx, tagX, tagY, tagW, tagH, 2);
-      ctx.fillStyle = PALETTE.dangerCoral;
-      ctx.fill();
+      // Left semantic accent stripe
+      ctx.fillStyle =
+        isEnraged || foe.isBoss
+          ? PALETTE.dangerCoral
+          : isSelectedTarget
+            ? PALETTE.amberPrimary
+            : PALETTE.foeOchre;
+      ctx.fillRect(plateX + 1, plateY + 1, 3, plateH - 2);
 
-      ctx.font = FONT_SANS_12_BOLD;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = PALETTE.textOnAmber;
-      ctx.fillText(rightTag, tagX + tagW * 0.5, row1Y + 0.5);
-      nameMaxW -= tagW + 8;
-    }
+      // Row 1: Clan emblem (16px) + Element emblem (16px) + Name (14px serif bold) + optional tag
+      const row1Y = plateY + 16;
+      const clan: ClanId = foe.clan;
+      const element: ElementId = foe.element;
+      drawClanEmblem(ctx, clan, plateX + 20, row1Y, SPRITE_SIZES.emblemSmall);
+      drawElementEmblem(ctx, element, plateX + 40, row1Y, SPRITE_SIZES.emblemSmall);
 
-    const displayName = isSelectedTarget ? `◎ ${foe.name}` : foe.name;
-    ctx.font = FONT_SERIF_14_BOLD;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    drawHaloText(
-      ctx,
-      displayName,
-      plateX + 54,
-      row1Y + 0.5,
-      isSelectedTarget ? PALETTE.amberBright : PALETTE.textPrimary,
-      2.5,
-      nameMaxW,
-    );
-
-    // Row 2: Tabular HP + Shield readout & bar with 135° hatched shield overlay
-    const barX = plateX + 12;
-    const barW = plateW - 24;
-    const readoutY = plateY + 33;
-    const barY = plateY + 42;
-    const barH = 9;
-
-    ctx.font = FONT_MONO_12;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    const hpLabel = `气血 ${safeHp}/${safeMaxHp}`;
-    drawHaloText(ctx, hpLabel, barX, readoutY, PALETTE.textPrimary, 2.2);
-    const hpRightBound = barX + this.measureMono12CeilWidth(ctx, hpLabel) + 8;
-
-    let rightCursor = barX + barW;
-    if (safeShield > 0) {
-      const shieldLabel = `盾 ${safeShield}`;
-      ctx.textAlign = 'right';
-      drawHaloText(ctx, shieldLabel, rightCursor, readoutY, PALETTE.allyTeal, 2.2);
-      rightCursor -= this.measureMono12CeilWidth(ctx, shieldLabel) + 8;
-    }
-
-    const foeStatusChips = getCachedPrimaryFoeStatusChips(foe.statuses);
-    if (foeStatusChips.length > 0) {
-      let drawnStatuses = 0;
-      const maxDirect = foeStatusChips.length > 2 ? 2 : foeStatusChips.length;
-      const overflowReserve = foeStatusChips.length > 2 ? 26 : 0;
-      for (let i = 0; i < maxDirect; i += 1) {
-        const chip = foeStatusChips[i];
-        if (!chip) continue;
-        const stW = this.measureMono12CeilWidth(ctx, chip.text);
-        const chipW = stW + 8;
-        const chipH = 15;
-        if (rightCursor - chipW - overflowReserve < hpRightBound) {
-          break;
-        }
-        const chipX = rightCursor - chipW;
-        const chipY = Math.round(readoutY - 7);
-        traceRoundedRect(ctx, chipX, chipY, chipW, chipH, 2);
-        ctx.fillStyle = 'rgba(11, 15, 26, 0.9)';
+      let nameMaxW = plateW - 66;
+      const rightTag = isEnraged ? `激怒×${enrageStacks}` : foe.isBoss ? '镇守' : null;
+      if (rightTag !== null) {
+        const tagW = isEnraged ? 54 : 38;
+        const tagH = 18;
+        const tagX = plateX + plateW - tagW - 10;
+        const tagY = row1Y - tagH * 0.5;
+        traceRoundedRect(ctx, tagX, tagY, tagW, tagH, 2);
+        ctx.fillStyle = PALETTE.dangerCoral;
         ctx.fill();
-        ctx.strokeStyle = withAlpha(chip.color, 0.85);
-        ctx.lineWidth = 1;
-        ctx.stroke();
 
+        ctx.font = FONT_SANS_12_BOLD;
         ctx.textAlign = 'center';
-        drawHaloText(ctx, chip.text, chipX + chipW * 0.5, readoutY + 0.5, chip.color, 1.8);
-        rightCursor -= chipW + 4;
-        drawnStatuses += 1;
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = PALETTE.textOnAmber;
+        ctx.fillText(rightTag, tagX + tagW * 0.5, row1Y + 0.5);
+        nameMaxW -= tagW + 8;
       }
-      const hiddenCount = foeStatusChips.length - drawnStatuses;
-      if (hiddenCount > 0) {
+
+      const displayName = isSelectedTarget ? `◎ ${foe.name}` : foe.name;
+      ctx.font = FONT_SERIF_14_BOLD;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      drawHaloText(
+        ctx,
+        displayName,
+        plateX + 54,
+        row1Y + 0.5,
+        isSelectedTarget ? PALETTE.amberBright : PALETTE.textPrimary,
+        2.5,
+        nameMaxW,
+      );
+
+      // Row 2: Tabular HP + Shield readout & bar with 135° hatched shield overlay
+      const barX = plateX + 12;
+      const barW = plateW - 24;
+      const readoutY = plateY + 33;
+      const barY = plateY + 42;
+      const barH = 9;
+
+      ctx.font = FONT_MONO_12;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const hpLabel = `气血 ${safeHp}/${safeMaxHp}`;
+      drawHaloText(ctx, hpLabel, barX, readoutY, PALETTE.textPrimary, 2.2);
+      const hpRightBound = barX + this.measureMono12CeilWidth(ctx, hpLabel) + 8;
+
+      let rightCursor = barX + barW;
+      if (safeShield > 0) {
+        const shieldLabel = `盾 ${safeShield}`;
         ctx.textAlign = 'right';
-        const overflowText = `+${hiddenCount}`;
-        const ovW = this.measureMono12CeilWidth(ctx, overflowText);
-        if (rightCursor - ovW >= hpRightBound) {
-          drawHaloText(ctx, overflowText, rightCursor, readoutY, PALETTE.textSecondary, 2);
+        drawHaloText(ctx, shieldLabel, rightCursor, readoutY, PALETTE.allyTeal, 2.2);
+        rightCursor -= this.measureMono12CeilWidth(ctx, shieldLabel) + 8;
+      }
+
+      const foeStatusChips = getCachedPrimaryFoeStatusChips(foe.statuses);
+      if (foeStatusChips.length > 0) {
+        let drawnStatuses = 0;
+        const maxDirect = foeStatusChips.length > 2 ? 2 : foeStatusChips.length;
+        const overflowReserve = foeStatusChips.length > 2 ? 26 : 0;
+        for (let i = 0; i < maxDirect; i += 1) {
+          const chip = foeStatusChips[i];
+          if (!chip) continue;
+          const stW = this.measureMono12CeilWidth(ctx, chip.text);
+          const chipW = stW + 8;
+          const chipH = 15;
+          if (rightCursor - chipW - overflowReserve < hpRightBound) {
+            break;
+          }
+          const chipX = rightCursor - chipW;
+          const chipY = Math.round(readoutY - 7);
+          traceRoundedRect(ctx, chipX, chipY, chipW, chipH, 2);
+          ctx.fillStyle = 'rgba(11, 15, 26, 0.9)';
+          ctx.fill();
+          ctx.strokeStyle = withAlpha(chip.color, 0.85);
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          ctx.textAlign = 'center';
+          drawHaloText(ctx, chip.text, chipX + chipW * 0.5, readoutY + 0.5, chip.color, 1.8);
+          rightCursor -= chipW + 4;
+          drawnStatuses += 1;
+        }
+        const hiddenCount = foeStatusChips.length - drawnStatuses;
+        if (hiddenCount > 0) {
+          ctx.textAlign = 'right';
+          const overflowText = `+${hiddenCount}`;
+          const ovW = this.measureMono12CeilWidth(ctx, overflowText);
+          if (rightCursor - ovW >= hpRightBound) {
+            drawHaloText(ctx, overflowText, rightCursor, readoutY, PALETTE.textSecondary, 2);
+          }
         }
       }
-    }
 
-    // Track background
-    ctx.fillStyle = PALETTE.inkDeep;
-    ctx.fillRect(barX, barY, barW, barH);
+      // Track background
+      ctx.fillStyle = PALETTE.inkDeep;
+      ctx.fillRect(barX, barY, barW, barH);
 
-    const denom = Math.max(safeMaxHp, safeHp + safeShield);
-    const hpW = Math.round(barW * clamp(safeHp / denom, 0, 1));
-    const rawTrailHp =
-      this.reducedMotion || this.reducedStimulus
-        ? safeHp
-        : (this.foeTrailHpByUid.get(foe.instanceId) ?? safeHp);
-    const trailW = Math.round(barW * clamp(Math.max(safeHp, rawTrailHp) / denom, 0, 1));
-    const shieldW = Math.min(
-      barW - hpW,
-      Math.round(barW * clamp(safeShield / denom, 0, 1)),
-    );
+      const denom = Math.max(safeMaxHp, safeHp + safeShield);
+      const hpW = Math.round(barW * clamp(safeHp / denom, 0, 1));
+      const rawTrailHp =
+        this.reducedMotion || this.reducedStimulus
+          ? safeHp
+          : (this.foeTrailHpByUid.get(foe.instanceId) ?? safeHp);
+      const trailW = Math.round(barW * clamp(Math.max(safeHp, rawTrailHp) / denom, 0, 1));
+      const shieldW = Math.min(
+        barW - hpW,
+        Math.round(barW * clamp(safeShield / denom, 0, 1)),
+      );
 
-    const trailStart = hpW + shieldW;
-    if (trailW > trailStart) {
-      const isCorrodeTrail = this.foeTrailToneByUid.get(foe.instanceId) === 'corrode';
-      ctx.fillStyle = isCorrodeTrail
-        ? withAlpha(PALETTE.jadeBright, 0.88)
-        : withAlpha(PALETTE.amberBright, 0.72);
-      ctx.fillRect(barX + trailStart, barY, trailW - trailStart, barH);
-      if (trailStart > 0) {
-        ctx.fillStyle = PALETTE.inkDeep;
-        ctx.fillRect(barX + trailStart, barY, 1.5, barH);
-      }
-    }
-
-    if (hpW > 0) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(barX, barY, hpW, barH);
-      ctx.clip();
-
-      ctx.fillStyle = PALETTE.foeOchre;
-      ctx.fillRect(barX, barY, hpW, barH);
-
-      // Right-slant dark hatch stripes on enemy HP bar per docs/ART.md §3.2
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.24);
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      for (let d = -barH; d < hpW + barH; d += 8) {
-        ctx.moveTo(barX + d, barY + barH);
-        ctx.lineTo(barX + d + barH, barY);
-      }
-      ctx.stroke();
-
-      // High-contrast (>= 6.5:1) colorblind-safe corrode EOT HP-loss preview with dark cut seam + jade hazard ticks
-      const pendingCorrodeDot = foe.clanTelemetry?.corrodeEotDamage ?? 0;
-      const hpCorrodeLoss = Math.max(0, pendingCorrodeDot - safeShield);
-      if (hpCorrodeLoss > 0) {
-        const dotW = Math.min(
-          hpW,
-          Math.max(6, Math.round(barW * clamp(hpCorrodeLoss / denom, 0, 1))),
-        );
-        const dotX = barX + hpW - dotW;
-        ctx.fillStyle = PALETTE.inkDeep;
-        ctx.fillRect(dotX, barY, dotW, barH);
-
-        ctx.strokeStyle = PALETTE.jadeBright;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        for (let d = -barH; d < dotW + barH; d += 5) {
-          ctx.moveTo(dotX + d, barY + barH);
-          ctx.lineTo(dotX + d + barH, barY);
+      const trailStart = hpW + shieldW;
+      if (trailW > trailStart) {
+        const isCorrodeTrail = this.foeTrailToneByUid.get(foe.instanceId) === 'corrode';
+        ctx.fillStyle = isCorrodeTrail
+          ? withAlpha(PALETTE.jadeBright, 0.88)
+          : withAlpha(PALETTE.amberBright, 0.72);
+        ctx.fillRect(barX + trailStart, barY, trailW - trailStart, barH);
+        if (trailStart > 0) {
+          ctx.fillStyle = PALETTE.inkDeep;
+          ctx.fillRect(barX + trailStart, barY, 1.5, barH);
         }
-        ctx.stroke();
-
-        // Crisp 1.5px dark divider separating surviving HP from impending corrode loss
-        ctx.fillStyle = PALETTE.inkDeep;
-        ctx.fillRect(dotX, barY, 1.5, barH);
       }
-      ctx.restore();
-    }
 
-    if (safeShield > 0 && shieldW > 0) {
-      const shX = barX + hpW;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(shX, barY, shieldW, barH);
-      ctx.clip();
-
-      ctx.fillStyle = PALETTE.allyTeal;
-      ctx.fillRect(shX, barY, shieldW, barH);
-
-      // 135° diagonal hatch lines for colorblind-safe shield redundancy
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.42);
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      for (let d = -barH; d < shieldW + barH; d += 6) {
-        ctx.moveTo(shX + d, barY + barH);
-        ctx.lineTo(shX + d + barH, barY);
-      }
-      ctx.stroke();
+      const canClip = typeof ctx.rect === 'function' && typeof ctx.clip === 'function';
       if (hpW > 0) {
-        ctx.fillStyle = PALETTE.inkDeep;
-        ctx.fillRect(shX, barY, 1.5, barH);
+        ctx.save();
+        try {
+          if (canClip) {
+            ctx.beginPath();
+            ctx.rect(barX, barY, hpW, barH);
+            ctx.clip();
+          }
+
+          ctx.fillStyle = PALETTE.foeOchre;
+          ctx.fillRect(barX, barY, hpW, barH);
+
+          // Right-slant dark hatch stripes on enemy HP bar per docs/ART.md §3.2
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.24);
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          for (let d = -barH; d < hpW + barH; d += 8) {
+            ctx.moveTo(barX + d, barY + barH);
+            ctx.lineTo(barX + d + barH, barY);
+          }
+          ctx.stroke();
+
+          // High-contrast (>= 6.5:1) colorblind-safe corrode EOT HP-loss preview with dark cut seam + jade hazard ticks
+          const pendingCorrodeDot = foe.clanTelemetry?.corrodeEotDamage ?? 0;
+          const hpCorrodeLoss = Math.max(0, pendingCorrodeDot - safeShield);
+          if (hpCorrodeLoss > 0) {
+            const dotW = Math.min(
+              hpW,
+              Math.max(6, Math.round(barW * clamp(hpCorrodeLoss / denom, 0, 1))),
+            );
+            const dotX = barX + hpW - dotW;
+            ctx.fillStyle = PALETTE.inkDeep;
+            ctx.fillRect(dotX, barY, dotW, barH);
+
+            ctx.strokeStyle = PALETTE.jadeBright;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            for (let d = -barH; d < dotW + barH; d += 5) {
+              ctx.moveTo(dotX + d, barY + barH);
+              ctx.lineTo(dotX + d + barH, barY);
+            }
+            ctx.stroke();
+
+            // Crisp 1.5px dark divider separating surviving HP from impending corrode loss
+            ctx.fillStyle = PALETTE.inkDeep;
+            ctx.fillRect(dotX, barY, 1.5, barH);
+          }
+        } finally {
+          ctx.restore();
+        }
       }
-      ctx.restore();
-    }
 
-    ctx.strokeStyle = PALETTE.borderStrong;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+      if (safeShield > 0 && shieldW > 0) {
+        const shX = barX + hpW;
+        ctx.save();
+        try {
+          if (canClip) {
+            ctx.beginPath();
+            ctx.rect(shX, barY, shieldW, barH);
+            ctx.clip();
+          }
 
-    // Row 3: Compact status badges (虚弱 W/5 in weaknessViolet, 敌意 H in foeOchre, 12px)
-    const row3Y = plateY + 62;
-    ctx.font = FONT_MONO_12;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
+          ctx.fillStyle = PALETTE.allyTeal;
+          ctx.fillRect(shX, barY, shieldW, barH);
 
-    drawStatusGlyph(ctx, 'weakness', barX + 7, row3Y, 13, STATUS_GLYPH_WEAKNESS_OPTS);
-    drawHaloText(
-      ctx,
-      `虚弱 ${safeWeak}/5`,
-      barX + 18,
-      row3Y + 0.5,
-      PALETTE.weaknessViolet,
-      2.2,
-    );
+          // 135° diagonal hatch lines for colorblind-safe shield redundancy
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.42);
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          for (let d = -barH; d < shieldW + barH; d += 6) {
+            ctx.moveTo(shX + d, barY + barH);
+            ctx.lineTo(shX + d + barH, barY);
+          }
+          ctx.stroke();
+          if (hpW > 0) {
+            ctx.fillStyle = PALETTE.inkDeep;
+            ctx.fillRect(shX, barY, 1.5, barH);
+          }
+        } finally {
+          ctx.restore();
+        }
+      }
 
-    const safeFloorHostility = Math.max(0, safeInt(baseFloorHostility, 0));
-    const unitHostility = Math.max(0, safeHostility - safeFloorHostility);
-    const showHostilityBreakdown = safeFloorHostility > 0;
-    const hostilityX = showHostilityBreakdown ? plateX + 102 : plateX + 142;
-    drawStatusGlyph(ctx, 'hostility', hostilityX + 7, row3Y, 13, STATUS_GLYPH_HOSTILITY_OPTS);
-    const hostilityText = `敌意 ${safeHostility}`;
-    drawHaloText(
-      ctx,
-      hostilityText,
-      hostilityX + 18,
-      row3Y + 0.5,
-      PALETTE.foeOchre,
-      2.2,
-    );
-    if (showHostilityBreakdown) {
-      const breakdownX = hostilityX + 18 + this.measureMono12CeilWidth(ctx, hostilityText) + 4;
-      const breakdownMaxW = plateX + plateW - 8 - breakdownX;
-      if (breakdownMaxW >= 36) {
+      ctx.strokeStyle = PALETTE.borderStrong;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+
+      // Row 3: Compact status badges (虚弱 W/5 in weaknessViolet, 敌意 H in foeOchre, 12px)
+      const row3Y = plateY + 62;
+      ctx.font = FONT_MONO_12;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+
+      drawStatusGlyph(ctx, 'weakness', barX + 7, row3Y, 13, STATUS_GLYPH_WEAKNESS_OPTS);
+      drawHaloText(
+        ctx,
+        `虚弱 ${safeWeak}/5`,
+        barX + 18,
+        row3Y + 0.5,
+        PALETTE.weaknessViolet,
+        2.2,
+      );
+
+      const safeFloorHostility = Math.max(0, safeInt(baseFloorHostility, 0));
+      const unitHostility = Math.max(0, safeHostility - safeFloorHostility);
+      const showHostilityBreakdown = safeFloorHostility > 0;
+      const hostilityX = showHostilityBreakdown ? plateX + 102 : plateX + 142;
+      drawStatusGlyph(ctx, 'hostility', hostilityX + 7, row3Y, 13, STATUS_GLYPH_HOSTILITY_OPTS);
+      const hostilityText = `敌意 ${safeHostility}`;
+      drawHaloText(
+        ctx,
+        hostilityText,
+        hostilityX + 18,
+        row3Y + 0.5,
+        PALETTE.foeOchre,
+        2.2,
+      );
+      if (showHostilityBreakdown) {
+        const breakdownX = hostilityX + 18 + this.measureMono12CeilWidth(ctx, hostilityText) + 4;
+        const breakdownMaxW = plateX + plateW - 8 - breakdownX;
+        if (breakdownMaxW >= 36) {
+          drawHaloText(
+            ctx,
+            `(层${safeFloorHostility}+兽${unitHostility})`,
+            breakdownX,
+            row3Y + 0.5,
+            PALETTE.textSecondary,
+            2,
+            breakdownMaxW,
+          );
+        }
+      }
+
+      // Row 4: Telegraphed enemy intent strip supporting attack / snipe / sweep / shield / heal / debuff
+      if (intent !== null && safeHp > 0) {
+        const intentY = plateY + 78;
+        const visual = this.resolveIntentVisual(intent, isEnraged);
+        ctx.fillStyle = visual.fill;
+        ctx.fillRect(barX, plateY + 70, barW, 18);
+        ctx.strokeStyle = visual.border;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
+
+        ctx.font = FONT_MONO_12;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
         drawHaloText(
           ctx,
-          `(层${safeFloorHostility}+兽${unitHostility})`,
-          breakdownX,
-          row3Y + 0.5,
-          PALETTE.textSecondary,
+          visual.plateText,
+          plateAnchor.cx,
+          intentY + 1,
+          visual.textColor,
           2,
-          breakdownMaxW,
+          barW - 8,
+        );
+      } else if (safeHp <= 0) {
+        const intentY = plateY + 78;
+        ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.85);
+        ctx.fillRect(barX, plateY + 70, barW, 18);
+        ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.86);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
+
+        ctx.font = FONT_MONO_12;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        drawHaloText(
+          ctx,
+          '已退场',
+          plateAnchor.cx,
+          intentY + 1,
+          PALETTE.textMuted,
+          2,
+          barW - 8,
         );
       }
+    } finally {
+      ctx.restore();
     }
-
-    // Row 4: Telegraphed enemy intent strip supporting attack / snipe / sweep / shield / heal / debuff
-    if (intent !== null && safeHp > 0) {
-      const intentY = plateY + 78;
-      const visual = this.resolveIntentVisual(intent, isEnraged);
-      ctx.fillStyle = visual.fill;
-      ctx.fillRect(barX, plateY + 70, barW, 18);
-      ctx.strokeStyle = visual.border;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
-
-      ctx.font = FONT_MONO_12;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      drawHaloText(
-        ctx,
-        visual.plateText,
-        plateAnchor.cx,
-        intentY + 1,
-        visual.textColor,
-        2,
-        barW - 8,
-      );
-    } else if (safeHp <= 0) {
-      const intentY = plateY + 78;
-      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.85);
-      ctx.fillRect(barX, plateY + 70, barW, 18);
-      ctx.strokeStyle = withAlpha(PALETTE.borderStrong, 0.86);
-      ctx.lineWidth = 1;
-      ctx.strokeRect(barX + 0.5, plateY + 70.5, barW - 1, 17);
-
-      ctx.font = FONT_MONO_12;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      drawHaloText(
-        ctx,
-        '已退场',
-        plateAnchor.cx,
-        intentY + 1,
-        PALETTE.textMuted,
-        2,
-        barW - 8,
-      );
-    }
-
-    ctx.restore();
   }
 
   // ===========================================================================
@@ -20016,6 +20153,8 @@ export class ExploreScene extends Phaser.Scene {
     const key = this.getBackdropDungeonKey(width, height);
     if (
       typeof document !== 'undefined' &&
+      document !== null &&
+      typeof document.createElement === 'function' &&
       (this.settlementBackdropCanvas === null ||
         this.settlementBackdropCanvas.width !== width ||
         this.settlementBackdropCanvas.height !== height ||
@@ -20024,7 +20163,7 @@ export class ExploreScene extends Phaser.Scene {
       const cache = this.settlementBackdropCanvas ?? document.createElement('canvas');
       cache.width = width;
       cache.height = height;
-      const cacheCtx = cache.getContext('2d');
+      const cacheCtx = typeof cache.getContext === 'function' ? cache.getContext('2d') : null;
       if (cacheCtx !== null) {
         drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
         cacheCtx.fillStyle = SETTLEMENT_VEIL_FILL;
@@ -20203,6 +20342,7 @@ export class ExploreScene extends Phaser.Scene {
         }
         disposeTileCaches();
         disposeCreatureCaches();
+        disposeEmblemCaches();
         this.vfx.clear(true);
       }
       return;
@@ -20224,7 +20364,11 @@ export class ExploreScene extends Phaser.Scene {
       window.removeEventListener('keyup', this.handleKeyUp, false);
     }
     this.cachedCodexButtonPos = null;
-    if (typeof document !== 'undefined') {
+    if (
+      typeof document !== 'undefined' &&
+      document !== null &&
+      typeof document.removeEventListener === 'function'
+    ) {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }
     this.clearHeldMovement();
@@ -20384,6 +20528,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     disposeTileCaches();
     disposeCreatureCaches();
+    disposeEmblemCaches();
     this.vfx.clear(true);
 
     this.stageImage?.destroy();

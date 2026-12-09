@@ -1512,6 +1512,11 @@ describe('Art R1 #6 (Batch 1 P2-2): Direct ExploreScene battle render with spars
         foes: sparseFoes as unknown as readonly UnitView[],
       });
 
+      // Exercise live battle phase so livingFoeCount & target-reticle selection run end-to-end
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle: mixedMalformedBattle };
+      const targetReticleSpy = vi.spyOn(access, 'drawTargetLockReticle');
+      const backSnipeSpy = vi.spyOn(access, 'drawBackSnipeIndicator');
+
       const rec = createCanvasRecorder();
       expect(() => {
         access.renderBattleStage(rec.ctx, mixedMalformedBattle, VIEWPORT.width, VIEWPORT.height, false);
@@ -1519,16 +1524,48 @@ describe('Art R1 #6 (Batch 1 P2-2): Direct ExploreScene battle render with spars
       expect(rec.saveDepth()).toBe(0);
       expect(rec.maxShadowBlur()).toBe(0);
       expect(rec.nonFinite).toEqual([]);
-      // Valid living & fainted units still rendered (both faction rim backlight and cracked-seal fainted plinths)
+      // livingFoeCount MUST exclude infHpFoe -> single finite living foe gets NO spurious dual-foe reticle
+      expect(targetReticleSpy).not.toHaveBeenCalled();
+      expect(backSnipeSpy).not.toHaveBeenCalled();
+      // Valid living front units get faction rim backlights; infHp back-row units do NOT (treated as fainted)
       expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.allyTeal, 0.13))).toBe(true);
       expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.foeOchre, 0.14))).toBe(true);
-      expect(rec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.borderSubtle, 0.55))).toBe(true);
+      expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.allyTeal, 0.09))).toBe(false);
+      expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.foeOchre, 0.09))).toBe(false);
+      // All 4 non-living units (infHpAlly, faintedAlly, infHpFoe, faintedFoe) render fainted plinths
+      expect(
+        rec.strokes.filter((s) => s.strokeStyle === withAlpha(PALETTE.borderSubtle, 0.55)),
+      ).toHaveLength(4);
+
+      // Positive control: adding a 2nd finite living foe DOES engage the dual-foe target reticle
+      const secondLivingFoe = makeUnit({
+        instanceId: 'foe_ok_back',
+        speciesId: 'seal_stele',
+        clan: 'seal',
+        element: 'earth',
+        side: 'foe',
+        row: 'back',
+        isActive: false,
+        hp: 45,
+        maxHp: 70,
+      });
+      const dualLivingBattle = makeBattleView({
+        allies: sparseAllies as unknown as readonly UnitView[],
+        foes: [...sparseFoes, secondLivingFoe] as unknown as readonly UnitView[],
+      });
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle: dualLivingBattle };
+      const recDual = createCanvasRecorder();
+      access.renderBattleStage(recDual.ctx, dualLivingBattle, VIEWPORT.width, VIEWPORT.height, false);
+      expect(targetReticleSpy).toHaveBeenCalledTimes(1);
+      expect(recDual.saveDepth()).toBe(0);
+      expect(recDual.nonFinite).toEqual([]);
 
       // Edge case: ONLY malformed / non-object entries in both allies & foes
       const allMalformedBattle = makeBattleView({
         allies: [null, undefined, 7, 'x', []] as unknown as readonly UnitView[],
         foes: [undefined, null, 'y', 0, ['z']] as unknown as readonly UnitView[],
       });
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle: allMalformedBattle };
       const recOnlyBad = createCanvasRecorder();
       expect(() => {
         access.renderBattleStage(recOnlyBad.ctx, allMalformedBattle, VIEWPORT.width, VIEWPORT.height, false);
