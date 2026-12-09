@@ -280,9 +280,12 @@ describe('F-01 [P0] settlementOverlay boundary hardening against malformed settl
       onRestartRun: vi.fn(),
     });
     const backdrop = dom.host.findByClass('nc-settlement-backdrop')!;
+    const nextHook = dom.host.findByClass('nc-settlement-next-hook')!;
     const postmortem = dom.host.findByClass('nc-settlement-postmortem')!;
+    const boundList = dom.host.findByClass('nc-settlement-bound-list')!;
+    const replaceSpy = vi.spyOn(boundList, 'replaceChildren');
 
-    // Fresh closed overlay: undefined / array / primitive must stay closed and not throw
+    // Fresh closed overlay: undefined / array / primitive must stay closed and short-circuit without DOM clears
     expect(() =>
       overlay.update(undefined as unknown as SettlementView | null, codex),
     ).not.toThrow();
@@ -299,30 +302,46 @@ describe('F-01 [P0] settlementOverlay boundary hardening against malformed settl
       overlay.update(42 as unknown as SettlementView | null, codex),
     ).not.toThrow();
     expect(overlay.isOpen()).toBe(false);
+    expect(replaceSpy).toHaveBeenCalledTimes(0);
 
     // Open overlay first, then close with undefined and with []
     overlay.update(validDefeat, codex, false, { reducedMotion: true });
     expect(overlay.isOpen()).toBe(true);
     expect(backdrop.hidden).toBe(false);
+    expect(nextHook.hidden).toBe(false);
     expect(postmortem.hidden).toBe(false);
+    replaceSpy.mockClear();
 
     expect(() =>
       overlay.update(undefined as unknown as SettlementView | null, codex),
     ).not.toThrow();
     expect(overlay.isOpen()).toBe(false);
     expect(backdrop.hidden).toBe(true);
+    expect(nextHook.hidden).toBe(true);
+    expect(nextHook.textContent).toBe('');
     expect(postmortem.hidden).toBe(true);
     expect(postmortem.textContent).toBe('');
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
+
+    // Subsequent closed update(undefined) short-circuits cleanly with zero extra clears
+    expect(() =>
+      overlay.update(undefined as unknown as SettlementView | null, codex),
+    ).not.toThrow();
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
 
     overlay.update(validDefeat, codex, false, { reducedMotion: true });
     expect(overlay.isOpen()).toBe(true);
+    replaceSpy.mockClear();
     expect(() =>
       overlay.update([] as unknown as SettlementView | null, codex),
     ).not.toThrow();
     expect(overlay.isOpen()).toBe(false);
     expect(backdrop.hidden).toBe(true);
+    expect(nextHook.hidden).toBe(true);
+    expect(nextHook.textContent).toBe('');
     expect(postmortem.hidden).toBe(true);
     expect(postmortem.textContent).toBe('');
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
 
     expect(stringifySpy).not.toHaveBeenCalled();
     overlay.destroy();
@@ -336,6 +355,7 @@ describe('F-01 [P0] settlementOverlay boundary hardening against malformed settl
     });
     const backdrop = dom.host.findByClass('nc-settlement-backdrop')!;
     const card = dom.host.findByClass('nc-settlement-card')!;
+    const nextHook = dom.host.findByClass('nc-settlement-next-hook')!;
 
     for (const badCodex of [null, undefined, []] as const) {
       expect(() =>
@@ -346,6 +366,28 @@ describe('F-01 [P0] settlementOverlay boundary hardening against malformed settl
       expect(overlay.isOpen()).toBe(true);
       expect(backdrop.hidden).toBe(false);
       assertCleanPlayerCopy(card.textContent, `settlementOverlay with codex=${String(badCodex)}`);
+
+      expect(() =>
+        overlay.update(
+          { ...validDefeat, nextTargetHint: null },
+          badCodex as unknown as CodexView,
+          false,
+          { reducedMotion: true },
+        ),
+      ).not.toThrow();
+      expect(nextHook.hidden).toBe(true);
+      expect(nextHook.textContent).toBe('');
+
+      expect(() =>
+        overlay.update(
+          { ...validDefeat, nextTargetHint: 42 as unknown as string },
+          badCodex as unknown as CodexView,
+          false,
+          { reducedMotion: true },
+        ),
+      ).not.toThrow();
+      expect(nextHook.hidden).toBe(true);
+      expect(nextHook.textContent).toBe('');
     }
 
     expect(stringifySpy).not.toHaveBeenCalled();
@@ -371,10 +413,10 @@ describe('F-01 [P0] settlementOverlay boundary hardening against malformed settl
       ),
     ).not.toThrow();
     expect(overlay.isOpen()).toBe(true);
-    if (typeof codex.nextTarget?.summary === 'string' && codex.nextTarget.summary.trim().length > 0) {
-      expect(nextHook.hidden).toBe(false);
-      expect(nextHook.textContent).toContain(codex.nextTarget.summary.trim());
-    }
+    const expectedFallbackHint = codex.nextTarget?.summary?.trim() ?? '';
+    expect(expectedFallbackHint.length).toBeGreaterThan(0);
+    expect(nextHook.hidden).toBe(false);
+    expect(nextHook.textContent).toContain(expectedFallbackHint);
 
     // Non-string codex.nextTarget.summary with null nextTargetHint hides nextHook cleanly
     const badCodex: CodexView = {
@@ -394,6 +436,7 @@ describe('F-01 [P0] settlementOverlay boundary hardening against malformed settl
       }),
     ).not.toThrow();
     expect(nextHook.hidden).toBe(true);
+    expect(nextHook.textContent).toBe('');
 
     // Both nextTargetHint: 42 and codex.nextTarget.summary: 99
     expect(() =>
@@ -405,6 +448,7 @@ describe('F-01 [P0] settlementOverlay boundary hardening against malformed settl
       ),
     ).not.toThrow();
     expect(nextHook.hidden).toBe(true);
+    expect(nextHook.textContent).toBe('');
 
     expect(stringifySpy).not.toHaveBeenCalled();
     overlay.destroy();
@@ -516,7 +560,11 @@ describe('F-04 [P1] liveAdapter Boss defeat detection eliminates back-row & adja
       },
     };
     const eliteBrandVm = projectRunStateToViewModel(f3EliteBrandDefeat, { content: CONTENT_PACK });
-    expect(eliteBrandVm.settlement?.defeatPostmortem).not.toContain('镇守');
+    const eliteBrandTip = eliteBrandVm.settlement?.defeatPostmortem;
+    expect(typeof eliteBrandTip).toBe('string');
+    expect(eliteBrandTip).not.toContain('镇守');
+    expect(eliteBrandTip).toContain('尚未尝试结契');
+    expect(eliteBrandTip!.length).toBeLessThanOrEqual(65);
 
     // 3. Floor 5 enc_f5_edict_abyss & enc_f5_chime_fume with distant F5 Boss matching back-row killer
     const f5Base = makeFloorRun(5);
@@ -555,7 +603,11 @@ describe('F-04 [P1] liveAdapter Boss defeat detection eliminates back-row & adja
       lastEvents: [{ type: 'phase_changed', from: 'battle', to: 'gameover' }],
     };
     const f5EdictVm = projectRunStateToViewModel(f5EdictAbyssDefeat, { content: CONTENT_PACK });
-    expect(f5EdictVm.settlement?.defeatPostmortem).not.toContain('镇守');
+    const f5EdictTip = f5EdictVm.settlement?.defeatPostmortem;
+    expect(typeof f5EdictTip).toBe('string');
+    expect(f5EdictTip).not.toContain('镇守');
+    expect(f5EdictTip).toContain('本局未拾取遗物');
+    expect(f5EdictTip!.length).toBeLessThanOrEqual(65);
 
     const f5ChimeFumeDefeat: RunState = {
       ...f5EdictAbyssDefeat,
@@ -582,7 +634,11 @@ describe('F-04 [P1] liveAdapter Boss defeat detection eliminates back-row & adja
       },
     };
     const f5ChimeVm = projectRunStateToViewModel(f5ChimeFumeDefeat, { content: CONTENT_PACK });
-    expect(f5ChimeVm.settlement?.defeatPostmortem).not.toContain('镇守');
+    const f5ChimeTip = f5ChimeVm.settlement?.defeatPostmortem;
+    expect(typeof f5ChimeTip).toBe('string');
+    expect(f5ChimeTip).not.toContain('镇守');
+    expect(f5ChimeTip).toContain('本局未拾取遗物');
+    expect(f5ChimeTip!.length).toBeLessThanOrEqual(65);
   });
 
   it('(b) does NOT classify adjacent normal (corrode_thorn) defeat as Boss defeat even when a Boss (ember_kiln) is also adjacent with battleGameover', () => {
@@ -637,7 +693,11 @@ describe('F-04 [P1] liveAdapter Boss defeat detection eliminates back-row & adja
       lastEvents: [{ type: 'phase_changed', from: 'explore', to: 'gameover' }],
     };
     const trapVm = projectRunStateToViewModel(exploreTrapNextToBoss, { content: CONTENT_PACK });
-    expect(trapVm.settlement?.defeatPostmortem).not.toContain('镇守');
+    const trapTip = trapVm.settlement?.defeatPostmortem;
+    expect(typeof trapTip).toBe('string');
+    expect(trapTip).not.toContain('镇守');
+    expect(trapTip).toContain('尚未尝试结契');
+    expect(trapTip!.length).toBeLessThanOrEqual(65);
   });
 
   it('(c) lets authoritative lastBattleWasBoss === false override static rarity === "boss" species metadata', () => {
@@ -915,6 +975,16 @@ describe('F-05 [P1] party-aware corrode_moss Case 2 prompt and sparse relics fil
     expect(
       buildDefeatPostmortemTip({ ...baseInput, partySpeciesIds: ['echo_eave', 'ember_candle'] }),
     ).toBe('复盘：本局尚未尝试结契。下局可先用挂弱技叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。');
+
+    // Oversized 4+ party array falls back to neutral tip rather than emitting invalid keybind [4]
+    const oversizedTip = buildDefeatPostmortemTip({
+      ...baseInput,
+      partySpeciesIds: ['a', 'b', 'c', 'corrode_moss'],
+    });
+    expect(oversizedTip).toBe(
+      '复盘：本局尚未尝试结契。下局可先用挂弱技叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。',
+    );
+    expect(oversizedTip).not.toContain('[4]');
   });
 
   it('(c) filters sparse [null] relics in projectSettlement so relicsCollected === 0 and Case 4 triggers when pacts succeeded', () => {
@@ -946,8 +1016,12 @@ describe('F-05 [P1] party-aware corrode_moss Case 2 prompt and sparse relics fil
       ],
     };
     const mixedVm = projectRunStateToViewModel(mixedRelicsState, { content: CONTENT_PACK });
+    const mixedTip = mixedVm.settlement?.defeatPostmortem;
     expect(mixedVm.settlement?.relicsCollected).toBe(1);
-    expect(mixedVm.settlement?.defeatPostmortem).not.toContain('本局未拾取遗物');
+    expect(typeof mixedTip).toBe('string');
+    expect(mixedTip).not.toContain('本局未拾取遗物');
+    expect(mixedTip).toContain('第 2 层');
+    expect(mixedTip!.length).toBeLessThanOrEqual(65);
   });
 });
 

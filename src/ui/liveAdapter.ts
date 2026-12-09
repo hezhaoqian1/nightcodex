@@ -12887,7 +12887,7 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
         if (mossIdx === 0) {
           return '复盘：本局尚未尝试结契。下局可由 [1]「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
         }
-        if (mossIdx > 0 && mossIdx < 9) {
+        if (mossIdx > 0 && mossIdx < 3) {
           return `复盘：本局尚未尝试结契。下局遇敌可先按 [${mossIdx + 1}] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。`;
         }
         return '复盘：本局尚未尝试结契。下局可先用挂弱技叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
