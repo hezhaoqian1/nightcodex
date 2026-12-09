@@ -1127,4 +1127,108 @@ describe('R13 Save Validation & Capture Hotfix Regressions (#1, #3, #4, #8, R78-
       'R13b-R2 forged shield_broken ahead of non-strip_shield basic_strike must be rejected',
     );
   });
+
+  it('R13b-R3 [P1 · Class 5]: accepts live composite strip_shield+damage with intervening damage on_break passive (corrode_thorn corrode_briar + uni_root_crack + relic_bone_harpoon) while rejecting forged on_break + basic_strike', () => {
+    // 1. Live stock CONTENT_PACK battle: corrode_thorn (corrode_briar + uni_root_crack) + relic_bone_harpoon
+    //    vs f3_fume charging min_weakness at weakness===5.
+    const thornCap = buildCappedWeaknessF3Fume(
+      ['corrode_thorn', 'corrode_moss', 'corrode_bronze'],
+      { wantBreakWeakRelic: true, activeIdxAtCap: 0 },
+    );
+    expect(thornCap.party.members[0]!.speciesId).toBe('corrode_thorn');
+    expect(thornCap.party.members[0]!.skillIds).toContain('corrode_briar');
+    expect(thornCap.party.members[0]!.skillIds).toContain('uni_root_crack');
+    const stagedThorn: RunState = {
+      ...thornCap,
+      battle: {
+        ...thornCap.battle!,
+        enemies: thornCap.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, shield: 6, hp: Math.max(50, e.hp) } : e,
+        ),
+      },
+    };
+    const afterBriar = step(
+      stagedThorn,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const bossUid = afterBriar.battle!.bossState!.bossUid;
+    const breakIdx = afterBriar.lastEvents.findIndex(
+      (ev) => ev.type === 'shield_broken' && ev.targetUid === bossUid,
+    );
+    const rootCrackIdx = afterBriar.lastEvents.findIndex(
+      (ev) => ev.type === 'attack_resolved' && ev.targetUid === bossUid && ev.skillId === 'uni_root_crack',
+    );
+    const briarIdx = afterBriar.lastEvents.findIndex(
+      (ev) => ev.type === 'attack_resolved' && ev.targetUid === bossUid && ev.skillId === 'corrode_briar',
+    );
+    expect(breakIdx, 'live corrode_briar must emit boss shield_broken').toBeGreaterThanOrEqual(0);
+    expect(rootCrackIdx, 'live uni_root_crack on_break damage must appear after shield_broken').toBeGreaterThan(breakIdx);
+    expect(briarIdx, 'live corrode_briar attack_resolved must appear after uni_root_crack').toBeGreaterThan(rootCrackIdx);
+    expect(
+      afterBriar.lastEvents.some(
+        (ev) => ev.type === 'boss_charge_interrupted' && ev.reason === 'min_weakness',
+      ),
+      'live corrode_briar + relic_bone_harpoon must interrupt min_weakness at weakness===5',
+    ).toBe(true);
+    assertRoundTripAccepted(
+      afterBriar,
+      'R13b-R3 live corrode_thorn corrode_briar + uni_root_crack + relic_bone_harpoon save',
+    );
+
+    // 2. Negative control: forged [shield_broken, attack_resolved(uni_root_crack), attack_resolved(basic_strike)]
+    //    MUST still be rejected!
+    const tBoss = thornCap.battle!.enemies[0]!;
+    const tActive = thornCap.party.members[0]!;
+    const forgedOnBreakBasic = withConsistentBattleMeta({
+      ...thornCap,
+      stats: { ...thornCap.stats, damageDealt: Math.max(thornCap.stats.damageDealt, 20) },
+      battle: {
+        ...thornCap.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [tBoss.uid],
+        enemies: thornCap.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, shield: 0, hp: Math.max(1, e.hp - 4) } : e,
+        ),
+        bossState: { ...thornCap.battle!.bossState!, charge: null, turnsSinceCharge: 1 },
+      },
+      lastEvents: [
+        { type: 'shield_broken', targetUid: tBoss.uid },
+        {
+          type: 'attack_resolved',
+          actorUid: tActive.uid,
+          targetUid: tBoss.uid,
+          skillId: 'uni_root_crack',
+          damage: 1,
+          blockedByShield: 0,
+          relation: 'neutral',
+          isCrit: false,
+        },
+        {
+          type: 'attack_resolved',
+          actorUid: tActive.uid,
+          targetUid: tBoss.uid,
+          skillId: 'basic_strike',
+          damage: 1,
+          blockedByShield: 0,
+          relation: 'neutral',
+          isCrit: false,
+        },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: tBoss.uid,
+          ultimateId: 'fume_blight',
+          reason: 'min_weakness',
+          selfDamage: 4,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: thornCap.battle!.bossState!.phase,
+        },
+      ],
+    });
+    assertTamperedSaveRejected(
+      forgedOnBreakBasic,
+      'R13b-R3 forged shield_broken + uni_root_crack + basic_strike must be rejected',
+    );
+  });
 });

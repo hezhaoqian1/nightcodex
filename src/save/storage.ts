@@ -2495,6 +2495,12 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
               matchedCompositeStrip = true;
               sawAttackBreak = true;
               breakerActorUids.add(candActor);
+              break;
+            }
+            // Damage-dealing on_break passives (e.g. uni_root_crack, echo_knell_ring, corrode_niter_flare)
+            // execute via onImmediateBreakOrHit before the composite strip_shield+damage active skill's damage hit.
+            if (candSkillDef !== undefined && candSkillDef.trigger === 'on_break' && actorOwnsSkill) {
+              continue;
             }
             break;
           }
