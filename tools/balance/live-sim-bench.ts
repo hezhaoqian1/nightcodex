@@ -13,7 +13,6 @@ import {
   type EncounterNode,
   type Input as SimInput,
   type Point,
-  type RelicDef,
   type RunState,
   type ShrineNode,
   type SkillDef,
@@ -24,6 +23,9 @@ import {
 
 export const DEFAULT_MAX_FLOORS = 5;
 export const DEFAULT_MAX_STEPS = 1200;
+const MAX_BENCH_FLOORS = 100;
+const MAX_BENCH_STEPS = 1_000_000;
+const MAX_SEED_RANGE_COUNT = 1_000_000;
 export const DEFAULT_STARTER_SPECIES_IDS: readonly string[] = [
   'echo_eave',
   'corrode_moss',
@@ -52,8 +54,23 @@ const DIR_DY: readonly number[] = [-1, 0, 1, 0];
 const SKILL_BY_ID: ReadonlyMap<string, SkillDef> = new Map(
   CONTENT_PACK.skills.map((skill) => [skill.id, skill]),
 );
-const RELIC_BY_ID: ReadonlyMap<string, RelicDef> = new Map(
-  CONTENT_PACK.relics.map((relic) => [relic.id, relic]),
+const RELIC_EFFECTS_BY_ID: ReadonlyMap<string, readonly TriggeredEffect[]> = new Map(
+  CONTENT_PACK.relics.map((relic) => [
+    relic.id,
+    relic.downside !== undefined ? [...relic.effects, relic.downside] : relic.effects,
+  ]),
+);
+const AFFIX_BY_ID: ReadonlyMap<string, (typeof CONTENT_PACK.affixes)[number]> = (() => {
+  const map = new Map<string, (typeof CONTENT_PACK.affixes)[number]>();
+  for (const affix of CONTENT_PACK.affixes) {
+    if (!map.has(affix.id)) {
+      map.set(affix.id, affix);
+    }
+  }
+  return map;
+})();
+const VALID_SPECIES_IDS: ReadonlySet<string> = new Set(
+  CONTENT_PACK.species.map((species) => species.id),
 );
 
 const BP_UNIT = 10000;
@@ -154,12 +171,10 @@ export function resolveBenchAttackerModifiers(
     if (!inst.active) {
       continue;
     }
-    const def = RELIC_BY_ID.get(inst.id);
-    if (def === undefined) {
+    const relicEffects = RELIC_EFFECTS_BY_ID.get(inst.id);
+    if (relicEffects === undefined) {
       continue;
     }
-    const relicEffects: readonly TriggeredEffect[] =
-      def.downside !== undefined ? [...def.effects, def.downside] : def.effects;
     for (let idx = 0; idx < relicEffects.length; idx += 1) {
       const trig = relicEffects[idx]!;
       const onceKey = `relic:${inst.id}:${String(idx)}`;
@@ -208,7 +223,7 @@ export function resolveBenchAttackerModifiers(
   }
 
   for (const affixId of actor.affixes) {
-    const affixDef = CONTENT_PACK.affixes.find((a) => a.id === affixId);
+    const affixDef = AFFIX_BY_ID.get(affixId);
     if (affixDef === undefined || affixDef.effects === undefined) {
       continue;
     }
@@ -1488,26 +1503,56 @@ export function chooseBattleInput(
   };
 }
 
+function resolveValidatedMaxFloors(maxFloors: number | undefined): number {
+  if (maxFloors === undefined) {
+    return DEFAULT_MAX_FLOORS;
+  }
+  if (!Number.isInteger(maxFloors) || maxFloors < 1 || maxFloors > MAX_BENCH_FLOORS) {
+    throw new RangeError(
+      `Invalid maxFloors: ${String(maxFloors)}. Expected an integer in [1, ${String(MAX_BENCH_FLOORS)}].`,
+    );
+  }
+  return maxFloors;
+}
+
+function resolveValidatedMaxSteps(maxSteps: number | undefined): number {
+  if (maxSteps === undefined) {
+    return DEFAULT_MAX_STEPS;
+  }
+  if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > MAX_BENCH_STEPS) {
+    throw new RangeError(
+      `Invalid maxSteps: ${String(maxSteps)}. Expected an integer in [1, ${String(MAX_BENCH_STEPS)}].`,
+    );
+  }
+  return maxSteps;
+}
+
+function resolveValidatedStarterSpeciesIds(
+  starterSpeciesIds: readonly string[] | undefined,
+): readonly string[] {
+  if (starterSpeciesIds === undefined) {
+    return DEFAULT_STARTER_SPECIES_IDS;
+  }
+  if (starterSpeciesIds.length < 1 || starterSpeciesIds.length > 3) {
+    throw new RangeError(
+      `Invalid starterSpeciesIds length: ${String(starterSpeciesIds.length)}. Expected 1..3 species IDs.`,
+    );
+  }
+  for (const speciesId of starterSpeciesIds) {
+    if (typeof speciesId !== 'string' || !VALID_SPECIES_IDS.has(speciesId)) {
+      throw new RangeError(`Unknown starter species ID "${String(speciesId)}".`);
+    }
+  }
+  return starterSpeciesIds;
+}
+
 export function simulateLiveRun(
   seed: number,
   options?: LiveRunOptions,
 ): LiveRunResult {
-  const maxFloors =
-    options?.maxFloors !== undefined &&
-    Number.isInteger(options.maxFloors) &&
-    options.maxFloors >= 1
-      ? options.maxFloors
-      : DEFAULT_MAX_FLOORS;
-  const maxSteps =
-    options?.maxSteps !== undefined &&
-    Number.isInteger(options.maxSteps) &&
-    options.maxSteps >= 1
-      ? options.maxSteps
-      : DEFAULT_MAX_STEPS;
-  const starterSpeciesIds =
-    options?.starterSpeciesIds !== undefined && options.starterSpeciesIds.length > 0
-      ? options.starterSpeciesIds
-      : DEFAULT_STARTER_SPECIES_IDS;
+  const maxFloors = resolveValidatedMaxFloors(options?.maxFloors);
+  const maxSteps = resolveValidatedMaxSteps(options?.maxSteps);
+  const starterSpeciesIds = resolveValidatedStarterSpeciesIds(options?.starterSpeciesIds);
 
   let state = createRun(seed, {
     starterParty: starterSpeciesIds.map((speciesId) => ({ speciesId })),
@@ -1642,11 +1687,22 @@ export function simulateLiveRun(
 }
 
 export function createSeedRange(startSeed: number, count: number): readonly number[] {
-  const safeCount = Math.max(0, Math.floor(count));
-  const safeStart = Math.floor(startSeed);
+  if (!Number.isSafeInteger(startSeed)) {
+    throw new RangeError(`Invalid startSeed: ${String(startSeed)}. Expected a safe integer.`);
+  }
+  if (!Number.isInteger(count) || count < 0 || count > MAX_SEED_RANGE_COUNT) {
+    throw new RangeError(
+      `Invalid count: ${String(count)}. Expected an integer in [0, ${String(MAX_SEED_RANGE_COUNT)}].`,
+    );
+  }
+  if (count > 0 && startSeed > Number.MAX_SAFE_INTEGER - (count - 1)) {
+    throw new RangeError(
+      `Seed range starting at ${String(startSeed)} with count ${String(count)} exceeds safe integer bounds.`,
+    );
+  }
   const seeds: number[] = [];
-  for (let i = 0; i < safeCount; i += 1) {
-    seeds.push(safeStart + i);
+  for (let i = 0; i < count; i += 1) {
+    seeds.push(startSeed + i);
   }
   return seeds;
 }
@@ -1659,16 +1715,9 @@ export function runLiveEngineBench(
   seeds: readonly number[],
   options?: LiveBenchOptions,
 ): LiveBenchReport {
-  const maxFloors =
-    options?.maxFloors !== undefined &&
-    Number.isInteger(options.maxFloors) &&
-    options.maxFloors >= 1
-      ? options.maxFloors
-      : DEFAULT_MAX_FLOORS;
-  const starterSpeciesIds =
-    options?.starterSpeciesIds !== undefined && options.starterSpeciesIds.length > 0
-      ? [...options.starterSpeciesIds]
-      : [...DEFAULT_STARTER_SPECIES_IDS];
+  const maxFloors = resolveValidatedMaxFloors(options?.maxFloors);
+  const maxSteps = resolveValidatedMaxSteps(options?.maxSteps);
+  const starterSpeciesIds = [...resolveValidatedStarterSpeciesIds(options?.starterSpeciesIds)];
 
   const runCount = seeds.length;
   let clearCount = 0;
@@ -1694,8 +1743,8 @@ export function runLiveEngineBench(
   for (const seed of seeds) {
     const res = simulateLiveRun(seed, {
       maxFloors,
+      maxSteps,
       starterSpeciesIds,
-      ...(options?.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
     });
 
     runHashEntries.push(
@@ -1879,33 +1928,31 @@ export function formatLiveBenchMarkdown(report: LiveBenchReport): string {
   return lines.join('\n');
 }
 
-function parseIntFlag(args: readonly string[], prefix: string, fallback: number): number {
-  for (const arg of args) {
-    if (arg.startsWith(prefix)) {
-      const parsed = Number.parseInt(arg.slice(prefix.length), 10);
-      if (Number.isSafeInteger(parsed)) {
-        return parsed;
-      }
-    }
+const STRICT_INT_RE = /^-?\d+$/;
+
+function parseStrictSafeInt(raw: string, flagName: string): number | string {
+  if (!STRICT_INT_RE.test(raw)) {
+    return `Invalid value for ${flagName}: "${raw}". Expected a base-10 integer.`;
   }
-  return fallback;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed)) {
+    return `Out-of-range integer for ${flagName}: "${raw}".`;
+  }
+  return parsed;
 }
 
-function parseStartersFlag(args: readonly string[]): readonly string[] | undefined {
-  for (const arg of args) {
-    if (arg.startsWith('--starters=')) {
-      const ids = arg
-        .slice('--starters='.length)
-        .split(',')
-        .map((part) => part.trim())
-        .filter((part) => part.length > 0);
-      if (ids.length >= 1 && ids.length <= 3) {
-        return ids;
-      }
-    }
-  }
-  return undefined;
-}
+export type LiveBenchCliParseResult =
+  | { readonly kind: 'help' }
+  | { readonly kind: 'error'; readonly message: string }
+  | {
+      readonly kind: 'run';
+      readonly jsonOutput: boolean;
+      readonly runs: number;
+      readonly startSeed: number;
+      readonly maxFloors: number;
+      readonly maxSteps: number;
+      readonly starterSpeciesIds?: readonly string[];
+    };
 
 const KNOWN_EXACT_LIVE_BENCH_FLAGS = new Set<string>(['--json', '--help', '-h']);
 const KNOWN_PREFIX_LIVE_BENCH_FLAGS = [
@@ -1930,6 +1977,129 @@ export function findUnknownLiveBenchFlags(args: readonly string[]): readonly str
   return unknown;
 }
 
+export function parseLiveBenchCliArgs(args: readonly string[]): LiveBenchCliParseResult {
+  if (args.includes('--help') || args.includes('-h')) {
+    return { kind: 'help' };
+  }
+
+  const unknownFlags = findUnknownLiveBenchFlags(args);
+  if (unknownFlags.length > 0) {
+    return { kind: 'error', message: `Unknown flag(s): ${unknownFlags.join(', ')}` };
+  }
+
+  let jsonOutput = false;
+  let runs = 200;
+  let startSeed = 10001;
+  let maxFloors = DEFAULT_MAX_FLOORS;
+  let maxSteps = DEFAULT_MAX_STEPS;
+  let starterSpeciesIds: readonly string[] | undefined;
+
+  for (const arg of args) {
+    if (arg === '--json') {
+      jsonOutput = true;
+      continue;
+    }
+    if (arg.startsWith('--runs=')) {
+      const parsed = parseStrictSafeInt(arg.slice('--runs='.length), '--runs');
+      if (typeof parsed === 'string') {
+        return { kind: 'error', message: parsed };
+      }
+      if (parsed < 1 || parsed > MAX_SEED_RANGE_COUNT) {
+        return {
+          kind: 'error',
+          message: `Invalid value for --runs: ${String(parsed)}. Expected an integer in [1, ${String(MAX_SEED_RANGE_COUNT)}].`,
+        };
+      }
+      runs = parsed;
+      continue;
+    }
+    if (arg.startsWith('--seed=')) {
+      const parsed = parseStrictSafeInt(arg.slice('--seed='.length), '--seed');
+      if (typeof parsed === 'string') {
+        return { kind: 'error', message: parsed };
+      }
+      startSeed = parsed;
+      continue;
+    }
+    if (arg.startsWith('--max-floors=')) {
+      const parsed = parseStrictSafeInt(arg.slice('--max-floors='.length), '--max-floors');
+      if (typeof parsed === 'string') {
+        return { kind: 'error', message: parsed };
+      }
+      if (parsed < 1 || parsed > MAX_BENCH_FLOORS) {
+        return {
+          kind: 'error',
+          message: `Invalid value for --max-floors: ${String(parsed)}. Expected an integer in [1, ${String(MAX_BENCH_FLOORS)}].`,
+        };
+      }
+      maxFloors = parsed;
+      continue;
+    }
+    if (arg.startsWith('--max-steps=')) {
+      const parsed = parseStrictSafeInt(arg.slice('--max-steps='.length), '--max-steps');
+      if (typeof parsed === 'string') {
+        return { kind: 'error', message: parsed };
+      }
+      if (parsed < 1 || parsed > MAX_BENCH_STEPS) {
+        return {
+          kind: 'error',
+          message: `Invalid value for --max-steps: ${String(parsed)}. Expected an integer in [1, ${String(MAX_BENCH_STEPS)}].`,
+        };
+      }
+      maxSteps = parsed;
+      continue;
+    }
+    if (arg.startsWith('--starters=')) {
+      const raw = arg.slice('--starters='.length);
+      if (raw.length === 0) {
+        return { kind: 'error', message: 'Invalid value for --starters: expected 1..3 species IDs.' };
+      }
+      const parts = raw.split(',');
+      const ids: string[] = [];
+      for (const part of parts) {
+        const trimmed = part.trim();
+        if (trimmed.length === 0) {
+          return {
+            kind: 'error',
+            message: `Invalid value for --starters: "${raw}" contains an empty species ID.`,
+          };
+        }
+        if (!VALID_SPECIES_IDS.has(trimmed)) {
+          return {
+            kind: 'error',
+            message: `Unknown starter species ID "${trimmed}" in --starters.`,
+          };
+        }
+        ids.push(trimmed);
+      }
+      if (ids.length < 1 || ids.length > 3) {
+        return {
+          kind: 'error',
+          message: `Invalid --starters count (${String(ids.length)}): expected 1..3 species IDs.`,
+        };
+      }
+      starterSpeciesIds = ids;
+    }
+  }
+
+  if (startSeed > Number.MAX_SAFE_INTEGER - (runs - 1)) {
+    return {
+      kind: 'error',
+      message: `Seed range starting at ${String(startSeed)} with count ${String(runs)} exceeds safe integer bounds.`,
+    };
+  }
+
+  return {
+    kind: 'run',
+    jsonOutput,
+    runs,
+    startSeed,
+    maxFloors,
+    maxSteps,
+    ...(starterSpeciesIds !== undefined ? { starterSpeciesIds } : {}),
+  };
+}
+
 export function formatLiveBenchHelp(): string {
   return [
     'Nightcodex 真实引擎无头压测工具 (live-sim-bench.ts)',
@@ -1944,7 +2114,7 @@ export function formatLiveBenchHelp(): string {
     '  --max-steps=<N>      单局最大步数熔断阈值（默认 1200）',
     '  --starters=<a,b,c>   自定义 1~3 只首发夜兽 ID（默认 echo_eave,corrode_moss,ember_candle）',
     '  --json               输出机器可读 JSON（不含耗时尾巴，便于脚本比对 reportHash）',
-    '  -h, --help           显示此帮助信息（传入未知参数返回退出码 2）',
+    '  -h, --help           显示此帮助信息（传入未知或非法参数返回退出码 2）',
     '',
     '常用一键复现命令:',
     '  node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --runs=200',
@@ -1955,44 +2125,37 @@ export function formatLiveBenchHelp(): string {
 }
 
 function runCli(): void {
-  const args = process.argv.slice(2);
-  if (args.includes('--help') || args.includes('-h')) {
+  const parsed = parseLiveBenchCliArgs(process.argv.slice(2));
+  if (parsed.kind === 'help') {
     console.log(formatLiveBenchHelp());
     return;
   }
-
-  const unknownFlags = findUnknownLiveBenchFlags(args);
-  if (unknownFlags.length > 0) {
-    console.error(`Unknown flag(s): ${unknownFlags.join(', ')}`);
+  if (parsed.kind === 'error') {
+    console.error(parsed.message);
     console.error('Run with --help to see supported options.');
     process.exitCode = 2;
     return;
   }
 
-  const jsonOutput = args.includes('--json');
-  const runs = Math.max(1, parseIntFlag(args, '--runs=', 200));
-  const startSeed = parseIntFlag(args, '--seed=', 10001);
-  const maxFloors = Math.max(1, parseIntFlag(args, '--max-floors=', DEFAULT_MAX_FLOORS));
-  const maxSteps = Math.max(1, parseIntFlag(args, '--max-steps=', DEFAULT_MAX_STEPS));
-  const starterSpeciesIds = parseStartersFlag(args);
-
-  const seeds = createSeedRange(startSeed, runs);
+  const seeds = createSeedRange(parsed.startSeed, parsed.runs);
   const startedAtMs = performance.now();
   const report = runLiveEngineBench(seeds, {
-    maxFloors,
-    maxSteps,
-    ...(starterSpeciesIds !== undefined ? { starterSpeciesIds } : {}),
+    maxFloors: parsed.maxFloors,
+    maxSteps: parsed.maxSteps,
+    ...(parsed.starterSpeciesIds !== undefined
+      ? { starterSpeciesIds: parsed.starterSpeciesIds }
+      : {}),
   });
   const elapsedMs = performance.now() - startedAtMs;
 
-  if (jsonOutput) {
+  if (parsed.jsonOutput) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
 
   console.log(formatLiveBenchMarkdown(report));
   console.log('');
-  console.log(`Elapsed: ${elapsedMs.toFixed(1)} ms (${(elapsedMs / runs).toFixed(2)} ms/run)`);
+  console.log(`Elapsed: ${elapsedMs.toFixed(1)} ms (${(elapsedMs / parsed.runs).toFixed(2)} ms/run)`);
 }
 
 function isMainModule(): boolean {
