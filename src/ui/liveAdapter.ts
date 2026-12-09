@@ -12787,6 +12787,7 @@ export interface DefeatPostmortemInput {
   readonly deathCauseName: string | null;
   readonly wasBossDefeat: boolean;
   readonly codexBoundCount: number;
+  readonly partySpeciesIds?: readonly string[];
 }
 
 const UNSAFE_POSTMORTEM_CAUSE_KEYS: ReadonlySet<string> = new Set([
@@ -12870,6 +12871,28 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
 
   // Case 2: Never attempted a pact during the run
   if (pactsAttempted === 0) {
+    if (Array.isArray(input.partySpeciesIds)) {
+      const cleanParty: string[] = [];
+      for (let i = 0; i < input.partySpeciesIds.length; i += 1) {
+        const rawId = input.partySpeciesIds[i];
+        if (typeof rawId === 'string') {
+          const trimmed = rawId.trim();
+          if (trimmed.length > 0) {
+            cleanParty.push(trimmed);
+          }
+        }
+      }
+      if (cleanParty.length > 0) {
+        const mossIdx = cleanParty.indexOf('corrode_moss');
+        if (mossIdx === 0) {
+          return '复盘：本局尚未尝试结契。下局可由 [1]「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
+        }
+        if (mossIdx > 0 && mossIdx < 3) {
+          return `复盘：本局尚未尝试结契。下局遇敌可先按 [${mossIdx + 1}] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。`;
+        }
+        return '复盘：本局尚未尝试结契。下局可先用挂弱技叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
+      }
+    }
     return '复盘：本局尚未尝试结契。下局遇敌可先按 [2] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
   }
 
@@ -12907,6 +12930,7 @@ function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: stri
   }
   const battleGameover = hadBattleGameoverEvent(state.lastEvents);
   const isStatusCause = Object.prototype.hasOwnProperty.call(STATUS_DEATH_CAUSE_LABELS, rawDeathCause);
+  const isUnattributedCause = rawDeathCause.length === 0 || rawDeathCause === 'party_defeated';
   for (const enc of dungeon.encounters) {
     if (!isRecord(enc) || enc.resolved || enc.tier !== 'boss') {
       continue;
@@ -12919,7 +12943,8 @@ function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: stri
     if (Math.abs(ex - px) + Math.abs(ey - py) > 1) {
       continue;
     }
-    if (battleGameover || isStatusCause || (rawDeathCause.length > 0 && enc.speciesId === rawDeathCause)) {
+    const causeMatchesBoss = rawDeathCause.length > 0 && enc.speciesId === rawDeathCause;
+    if (causeMatchesBoss || isStatusCause || (battleGameover && isUnattributedCause)) {
       return true;
     }
   }
@@ -12953,11 +12978,11 @@ function detectWasBossDefeat(
   if (rawDeathCause === 'boss_ultimate') {
     return true;
   }
-  if (rawDeathCause.length > 0 && index.speciesById.get(rawDeathCause)?.rarity === 'boss') {
-    return true;
-  }
   if (lastBattleWasBoss === false) {
     return false;
+  }
+  if (rawDeathCause.length > 0 && index.speciesById.get(rawDeathCause)?.rarity === 'boss') {
+    return true;
   }
   if (hasAdjacentUnresolvedBossEncounter(state, rawDeathCause)) {
     return true;
@@ -12976,14 +13001,20 @@ function detectWasBossDefeat(
       }
       if (enc.tier === 'boss') {
         if (enc.speciesId === rawDeathCause) {
-          hasMatchingUnresolvedBoss = true;
+          if (px === null || py === null) {
+            hasMatchingUnresolvedBoss = true;
+          } else if (
+            isFinitePoint(enc.pos) &&
+            Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) <= 1
+          ) {
+            hasMatchingUnresolvedBoss = true;
+          }
         }
         continue;
       }
       if (
         px !== null &&
         py !== null &&
-        enc.speciesId === rawDeathCause &&
         isFinitePoint(enc.pos) &&
         Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) <= 1
       ) {
@@ -13282,7 +13313,26 @@ function projectSettlement(
   ];
 
   const floorReached = safeNonNegInt(rawStats !== null ? rawStats.maxFloorReached : 1, 1);
-  const relicsCollected = Array.isArray(state.relics) ? state.relics.length : 0;
+  let relicsCollected = 0;
+  if (Array.isArray(state.relics)) {
+    for (let i = 0; i < state.relics.length; i += 1) {
+      if (isRecord(state.relics[i])) {
+        relicsCollected += 1;
+      }
+    }
+  }
+  const rawPartyMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const partySpeciesIds: string[] = [];
+  for (let i = 0; i < rawPartyMembers.length; i += 1) {
+    const member = rawPartyMembers[i];
+    if (isRecord(member) && typeof member.speciesId === 'string') {
+      const sid = member.speciesId.trim();
+      if (sid.length > 0) {
+        partySpeciesIds.push(sid);
+      }
+    }
+  }
   const battlesWon = safeNonNegInt(rawStats !== null ? rawStats.battlesWon : 0, 0);
   const pactsSucceeded = safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0);
   const pactsAttempted = safeNonNegInt(rawStats !== null ? rawStats.pactsAttempted : 0, 0);
@@ -13298,6 +13348,7 @@ function projectSettlement(
         deathCauseName,
         wasBossDefeat: detectWasBossDefeat(state, index, lastBattleWasBoss),
         codexBoundCount: boundCount,
+        partySpeciesIds,
       });
 
   return {
