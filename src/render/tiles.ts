@@ -3010,7 +3010,11 @@ let cachedViewportVignette: {
 } | null = null;
 
 function getLanternGlowSprite(): HTMLCanvasElement | null {
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+  if (
+    typeof document !== 'object' ||
+    document === null ||
+    typeof document.createElement !== 'function'
+  ) {
     return null;
   }
   if (cachedLanternGlowSprite !== null) {
@@ -3021,8 +3025,15 @@ function getLanternGlowSprite(): HTMLCanvasElement | null {
   const sprite = document.createElement('canvas');
   sprite.width = size;
   sprite.height = size;
-  const sCtx = sprite.getContext('2d');
+  let sCtx: CanvasRenderingContext2D | null = null;
+  try {
+    sCtx = sprite.getContext('2d');
+  } catch {
+    sCtx = null;
+  }
   if (!sCtx || typeof sCtx.createRadialGradient !== 'function') {
+    sprite.width = 0;
+    sprite.height = 0;
     return null;
   }
   const grad = sCtx.createRadialGradient(half, half, 0, half, half, half);
@@ -3127,7 +3138,8 @@ function drawViewportVignette(
   floor: FloorNumber = 1,
 ): void {
   if (
-    typeof document !== 'undefined' &&
+    typeof document === 'object' &&
+    document !== null &&
     typeof document.createElement === 'function' &&
     typeof ctx.drawImage === 'function'
   ) {
@@ -3138,17 +3150,27 @@ function drawViewportVignette(
       cachedViewportVignette.floor !== floor
     ) {
       const canvas = cachedViewportVignette?.canvas ?? document.createElement('canvas');
+      cachedViewportVignette = null;
       if (canvas.width !== width) {
         canvas.width = width;
       }
       if (canvas.height !== height) {
         canvas.height = height;
       }
-      const vCtx = canvas.getContext('2d');
-      if (vCtx) {
+      let vCtx: CanvasRenderingContext2D | null = null;
+      try {
+        vCtx = canvas.getContext('2d');
+      } catch {
+        vCtx = null;
+      }
+      if (vCtx && typeof vCtx.createRadialGradient === 'function') {
         vCtx.clearRect(0, 0, width, height);
         fillViewportVignetteGradient(vCtx, width, height, floor);
         cachedViewportVignette = { width, height, floor, canvas };
+      } else {
+        canvas.width = 0;
+        canvas.height = 0;
+        cachedViewportVignette = null;
       }
     }
     if (
@@ -5158,7 +5180,8 @@ function tryIncrementalStaticPatch(
 
 function canUseStaticViewportCache(ctx: CanvasRenderingContext2D): boolean {
   return (
-    typeof document !== 'undefined' &&
+    typeof document === 'object' &&
+    document !== null &&
     typeof document.createElement === 'function' &&
     typeof ctx.drawImage === 'function'
   );
@@ -6906,12 +6929,21 @@ export function drawDungeonViewport(
         staticCanvas.height = candidateH;
         canvasResized = true;
       }
-      staticCtx = staticCanvas.getContext('2d');
+      try {
+        staticCtx = staticCanvas.getContext('2d');
+      } catch {
+        staticCtx = null;
+      }
       if (staticCtx !== null) {
         pad = candidatePad;
         bufW = candidateW;
         bufH = candidateH;
       } else {
+        if (cachedStaticDungeon !== null && cachedStaticDungeon.canvas === staticCanvas) {
+          cachedStaticDungeon = null;
+        }
+        staticCanvas.width = 0;
+        staticCanvas.height = 0;
         staticCanvas = null;
       }
     }

@@ -3517,18 +3517,30 @@ function tryDrawWithSourceAtopFlash(
   bodyOffsetY: number,
   basePass: RenderPass,
 ): boolean {
-  if (typeof document === 'undefined' || typeof ctx.drawImage !== 'function') {
+  if (
+    typeof document !== 'object' ||
+    document === null ||
+    typeof document.createElement !== 'function' ||
+    typeof ctx.drawImage !== 'function'
+  ) {
     return false;
   }
 
   let scaleFactor = 1;
   if (typeof ctx.getTransform === 'function') {
-    const tr = ctx.getTransform();
-    const sx = Math.hypot(tr.a, tr.b);
-    const sy = Math.hypot(tr.c, tr.d);
-    const maxScale = Math.max(sx, sy);
-    if (Number.isFinite(maxScale) && maxScale > 0) {
-      scaleFactor = Math.max(1, Math.min(4, Math.ceil(maxScale)));
+    let tr: DOMMatrix | null | undefined = null;
+    try {
+      tr = ctx.getTransform();
+    } catch {
+      return false;
+    }
+    if (tr != null) {
+      const sx = Math.hypot(tr.a, tr.b);
+      const sy = Math.hypot(tr.c, tr.d);
+      const maxScale = Math.max(sx, sy);
+      if (Number.isFinite(maxScale) && maxScale > 0) {
+        scaleFactor = Math.max(1, Math.min(4, Math.ceil(maxScale)));
+      }
     }
   }
 
@@ -3545,8 +3557,16 @@ function tryDrawWithSourceAtopFlash(
     scratch.height = Math.max(scratch.height, pixelDim);
   }
 
-  const sCtx = scratch.getContext('2d');
-  if (!sCtx) {
+  let sCtx: CanvasRenderingContext2D | null = null;
+  try {
+    sCtx = scratch.getContext('2d');
+  } catch {
+    sCtx = null;
+  }
+  if (!sCtx || typeof sCtx.setTransform !== 'function') {
+    scratch.width = 0;
+    scratch.height = 0;
+    sharedFlashScratch = null;
     return false;
   }
 
@@ -3974,7 +3994,11 @@ export function prewarmCreatureRenderer(
     return warmed;
   }
 
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+  if (
+    typeof document !== 'object' ||
+    document === null ||
+    typeof document.createElement !== 'function'
+  ) {
     return 0;
   }
 
@@ -3990,16 +4014,15 @@ export function prewarmCreatureRenderer(
   const scratch = document.createElement('canvas');
   scratch.width = dim;
   scratch.height = dim;
-  const ctx = scratch.getContext('2d');
-  if (!ctx || !isValidCanvasContext(ctx)) {
-    scratch.width = 0;
-    scratch.height = 0;
-    return 0;
-  }
 
+  let ctx: CanvasRenderingContext2D | null = null;
   let warmed = 0;
   const seen = new Set<string>();
   try {
+    ctx = scratch.getContext('2d');
+    if (!ctx || !isValidCanvasContext(ctx)) {
+      return 0;
+    }
     SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = true;
     for (const spec of specs) {
       if (!spec || typeof spec !== 'object') {
@@ -4021,7 +4044,9 @@ export function prewarmCreatureRenderer(
     }
   } finally {
     SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = false;
-    gradientCacheByCtx.delete(ctx);
+    if (ctx) {
+      gradientCacheByCtx.delete(ctx);
+    }
     scratch.width = 0;
     scratch.height = 0;
   }
