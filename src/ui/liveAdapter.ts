@@ -12557,6 +12557,7 @@ function projectBattle(
     enemyIntents,
     turnOrder,
     livingFoeCount,
+    ...(selectedLivingEnemy !== null ? { hasExplicitTarget: true } : {}),
     activeSkills: activeAlly?.skills ?? [],
     ...(bossStage !== undefined ? { bossStage } : {}),
   };
