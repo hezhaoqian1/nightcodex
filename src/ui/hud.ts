@@ -2352,13 +2352,21 @@ export function mountHud(
     return false;
   }
 
+  const MAX_OTHER_DIALOG_SCAN_DEPTH = 8;
+  const MAX_OTHER_DIALOG_SCAN_NODES = 64;
+  let dialogScanBudgetRemaining = 0;
+
   function hasVisibleDialogInBranch(node: unknown, maxDepth: number): boolean {
+    if (dialogScanBudgetRemaining <= 0) {
+      return false;
+    }
     if (node === null || node === undefined || typeof node !== 'object') {
       return false;
     }
     if (node === root || node === relicToastLayer || node === mixerPopover) {
       return false;
     }
+    dialogScanBudgetRemaining -= 1;
     if (isNodeSelfHidden(node)) {
       return false;
     }
@@ -2372,12 +2380,15 @@ export function mountHud(
     ) {
       return true;
     }
-    if (maxDepth <= 0) {
+    if (maxDepth <= 0 || dialogScanBudgetRemaining <= 0) {
       return false;
     }
     const branchChildren = candidate.children;
     if (isIndexableCollection(branchChildren)) {
       for (let i = 0; i < branchChildren.length; i += 1) {
+        if (dialogScanBudgetRemaining <= 0) {
+          return false;
+        }
         if (hasVisibleDialogInBranch(branchChildren[i], maxDepth - 1)) {
           return true;
         }
@@ -2413,13 +2424,17 @@ export function mountHud(
 
   function hasOtherVisibleDialog(): boolean {
     const containerChildren = (container as { children?: unknown }).children;
-    if (isIndexableCollection(containerChildren)) {
+    if (isIndexableCollection(containerChildren) && containerChildren.length > 0) {
+      dialogScanBudgetRemaining = MAX_OTHER_DIALOG_SCAN_NODES;
       for (let i = 0; i < containerChildren.length; i += 1) {
+        if (dialogScanBudgetRemaining <= 0) {
+          break;
+        }
         const child = containerChildren[i];
         if (child === root || child === relicToastLayer || child === mixerPopover) {
           continue;
         }
-        if (hasVisibleDialogInBranch(child, 3)) {
+        if (hasVisibleDialogInBranch(child, MAX_OTHER_DIALOG_SCAN_DEPTH)) {
           return true;
         }
       }
