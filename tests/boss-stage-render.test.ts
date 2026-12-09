@@ -316,41 +316,54 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
   });
 
   it('runs all 5 live BossStageDirector ceremonies with interrupt 易伤 +1 and responsive burst coordinates', () => {
-    const triggerAll = (dir: BossStageDirector): void => {
+    const triggerCombat = (dir: BossStageDirector): void => {
       dir.triggerPhaseChange({ fromPhase: 1, toPhase: 2, phaseTitle: '浊渊唤潮', detailTag: '护盾 +18 · 速度 +1', viewportWidth: 1024, viewportHeight: 640, seed: 7 });
       dir.triggerSummonArrival({ speciesName: '淤蚀兽', slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0] });
       dir.triggerChargeInterrupt({ ultimateName: '渊潮覆坛', selfDamage: 12, vulnerableApplied: 1, bossPos: BATTLE_STAGE_SLOTS.foeFront, seed: 11 });
       dir.triggerUltimateUnleashed({ archetypeId: 'f3_abyss', ultimateId: 'abyss_deluge', element: 'water', totalDamage: 38, targetsHit: 2 });
+    };
+    const triggerDefeat = (dir: BossStageDirector): void => {
       dir.triggerBossDefeated({ isFinalBoss: false, outcome: 'slain', bossName: '渊蚀守坛 · 渊蚀兽', rewardSummary: '全队回血 +24 · 获赠「蚀甲残印」', viewportWidth: 1024, viewportHeight: 640 });
     };
 
     const normal = new BossStageDirector();
-    const recN = createMockCanvas();
-    triggerAll(normal);
+    const recCombat = createMockCanvas();
+    triggerCombat(normal);
     expect(normal.isActive()).toBe(true);
     expect(normal.getActiveShardCount()).toBeGreaterThan(0);
     normal.update(80);
     expect(Math.hypot(normal.getShakeOffset().x, normal.getShakeOffset().y)).toBeGreaterThan(0);
-    normal.drawOverlay(recN.ctx, 1024, 640);
-    const allTexts = recN.texts.map((t) => t.text).join(' | ');
-    expect(allTexts).toContain('浊渊唤潮');
-    expect(allTexts).toContain('淤蚀兽');
-    expect(allTexts).toContain('打断成功 · 反噬 -12 · 易伤 +1');
-    expect(allTexts).toContain('绝技倾泻');
-    expect(allTexts).toContain('镇守伏诛');
-    assertArtCompliance(recN);
+    normal.drawOverlay(recCombat.ctx, 1024, 640);
+    const combatTexts = recCombat.texts.map((t) => t.text).join(' | ');
+    expect(combatTexts).toContain('浊渊唤潮');
+    expect(combatTexts).toContain('淤蚀兽');
+    expect(combatTexts).toContain('打断成功 · 反噬 -12 · 易伤 +1');
+    expect(combatTexts).toContain('绝技倾泻');
+    assertArtCompliance(recCombat);
+
+    // Defeat ceremony clears phase banner unconditionally so victory plaque never overlaps phase plaque
+    const recDefeat = createMockCanvas();
+    triggerDefeat(normal);
+    normal.update(80);
+    normal.drawOverlay(recDefeat.ctx, 1024, 640);
+    const defeatTexts = recDefeat.texts.map((t) => t.text).join(' | ');
+    expect(defeatTexts).toContain('镇守伏诛');
+    expect(defeatTexts).not.toContain('浊渊唤潮');
+    assertArtCompliance(recDefeat);
     normal.update(2000);
     expect(normal.isActive()).toBe(false);
 
     const stim = new BossStageDirector({ reducedStimulus: true });
-    triggerAll(stim);
+    triggerCombat(stim);
+    triggerDefeat(stim);
     expect(stim.getActiveShardCount()).toBeLessThanOrEqual(6);
     stim.update(60);
     expect(Math.abs(stim.getShakeOffset().x)).toBeLessThanOrEqual(1);
     expect(Math.abs(stim.getShakeOffset().y)).toBeLessThanOrEqual(1);
 
     const red = new BossStageDirector({ reducedMotion: true });
-    triggerAll(red);
+    triggerCombat(red);
+    triggerDefeat(red);
     expect(red.getActiveShardCount()).toBe(0);
     red.update(60);
     expect(red.getShakeOffset()).toEqual({ x: 0, y: 0 });

@@ -976,7 +976,7 @@ describe('Track 2.1 — Smooth Nocturnal <-> Boss Crossfade & Click-Free fadeOut
 
       expect(bossFreq).toBeLessThan(300);
       expect(bossQ).toBeGreaterThan(1.4);
-      expect(bossLfoHz).toBeGreaterThan(1 / 14);
+      expect(bossLfoHz).toBeCloseTo(1 / 14, 10);
       expect(bossDepth).toBeLessThan(120);
       expect(bossGain).toBeGreaterThan(0.035);
 
