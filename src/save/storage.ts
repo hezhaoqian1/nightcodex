@@ -6898,6 +6898,49 @@ function isValidRunStateShape(
     }
     if (battleTurnNow === 2 && validatedBossState.phase === 3) {
       if (isNonAdvancingBossEv) {
+        const computeBossTurn1HpPctRecoil = (
+          skillIds: readonly string[],
+          maxHp: number,
+        ): { readonly maxActiveHpCost: number; readonly hasPassiveHpPct: boolean } => {
+          if (!Number.isFinite(maxHp) || maxHp <= 0) {
+            return { maxActiveHpCost: 0, hasPassiveHpPct: false };
+          }
+          const safeMaxHp = Math.max(1, Math.min(1_000_000, Math.floor(maxHp)));
+          let maxActiveHpCost = 0;
+          let hasPassiveHpPct = false;
+          for (const skillId of skillIds) {
+            const skill = effectiveSkillsById.get(skillId);
+            if (
+              skill === undefined ||
+              skill.trigger === 'on_enter' ||
+              skill.cost.type !== 'hp_pct' ||
+              !Number.isFinite(skill.cost.amount)
+            ) {
+              continue;
+            }
+            const bp = Math.min(10000, Math.floor(skill.cost.amount));
+            if (bp <= 0) {
+              continue;
+            }
+            const hpCost = Math.max(1, Math.floor((safeMaxHp * bp) / 10000));
+            if (skill.trigger === 'active') {
+              if (hpCost > maxActiveHpCost) {
+                maxActiveHpCost = hpCost;
+              }
+            } else {
+              hasPassiveHpPct = true;
+            }
+          }
+          return { maxActiveHpCost, hasPassiveHpPct };
+        };
+        const p2ThresholdBp = activeBossSpec.phaseThresholdsBp[0];
+        const p2ThresholdHp =
+          activeBossEnemy !== undefined && p2ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
+            ? Math.max(
+                1,
+                Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p2ThresholdBp) / 10000),
+              )
+            : null;
         const p3ThresholdBp = activeBossSpec.phaseThresholdsBp[1];
         const p3ThresholdHp =
           activeBossEnemy !== undefined && p3ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
@@ -6906,12 +6949,50 @@ function isValidRunStateShape(
                 Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p3ThresholdBp) / 10000),
               )
             : null;
+        const bossSpeciesForP2 =
+          activeBossEnemy !== undefined
+            ? effectiveSpeciesById.get(activeBossEnemy.speciesId)
+            : undefined;
+        const bossP2SkillIds =
+          activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds ??
+          bossSpeciesForP2?.skillIds ??
+          [];
+        const bossP3SkillIds =
+          activeBossSpec.phaseTransitions?.[3]?.phaseSkillIds ??
+          bossSpeciesForP2?.skillIds ??
+          [];
+        const p2HpPctRecoil =
+          activeBossEnemy !== undefined
+            ? computeBossTurn1HpPctRecoil(bossP2SkillIds, activeBossEnemy.maxHp)
+            : { maxActiveHpCost: 0, hasPassiveHpPct: false };
+        const p3HpPctRecoil =
+          activeBossEnemy !== undefined
+            ? computeBossTurn1HpPctRecoil(bossP3SkillIds, activeBossEnemy.maxHp)
+            : { maxActiveHpCost: 0, hasPassiveHpPct: false };
+        const p2ToP3Gap =
+          p2ThresholdHp !== null && p3ThresholdHp !== null
+            ? Math.max(0, p2ThresholdHp - p3ThresholdHp)
+            : 0;
+        const maxP2Recoil = Math.min(
+          p2ToP3Gap,
+          p2HpPctRecoil.hasPassiveHpPct ? p2ToP3Gap : p2HpPctRecoil.maxActiveHpCost,
+        );
+        const bossP2CanSoloReachP3ViaRecoil =
+          maxP2Recoil > 0 && (p2HpPctRecoil.hasPassiveHpPct || maxP2Recoil >= p2ToP3Gap);
+        const maxP3PossibleDrop = p3ThresholdHp !== null ? Math.max(0, p3ThresholdHp - 1) : 0;
+        const maxP3Recoil = p3HpPctRecoil.hasPassiveHpPct
+          ? maxP3PossibleDrop
+          : Math.min(maxP3PossibleDrop, p3HpPctRecoil.maxActiveHpCost);
+        const maxUnloggedTurn1Recoil = maxP2Recoil + maxP3Recoil;
+        // Account for exact sim-matching Turn-1 unlogged P2/P3 hp_pct recoil without ever
+        // allowing forged HP drops (e.g. hp=1 or hp=0) beyond legally recoilable bounds.
         const minPhase3DamageDealt =
           activeBossEnemy !== undefined
             ? Math.max(
                 1,
-                activeBossEnemy.maxHp - activeBossEnemy.hp,
-                p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp : 1,
+                p2ThresholdHp !== null ? activeBossEnemy.maxHp - p2ThresholdHp : 1,
+                activeBossEnemy.maxHp - activeBossEnemy.hp - maxUnloggedTurn1Recoil,
+                p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp - maxP2Recoil : 1,
               )
             : 1;
         const validatedMembersForP3 = members as readonly ValidatedCreatureShape[];
@@ -6936,18 +7017,6 @@ function isValidRunStateShape(
             );
           }),
         );
-        const bossSpeciesForP2 =
-          activeBossEnemy !== undefined
-            ? effectiveSpeciesById.get(activeBossEnemy.speciesId)
-            : undefined;
-        const bossP2SkillIds =
-          activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds ??
-          bossSpeciesForP2?.skillIds ??
-          [];
-        const bossP2HasHpPctSkill = bossP2SkillIds.some((skillId) => {
-          const skill = effectiveSkillsById.get(skillId);
-          return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
-        });
         const hadPossiblePartyReplacement =
           validatedMembersForP3.length === 3 &&
           (battle['pactAttempts'] as number) >= 1 &&
@@ -6957,12 +7026,12 @@ function isValidRunStateShape(
           p2ShieldGain > 0 &&
           !hadPossiblePartyReplacement &&
           !partyHasPierceShieldDamage &&
-          !bossP2HasHpPctSkill;
+          !bossP2CanSoloReachP3ViaRecoil;
         if (
           activeBossEnemy === undefined ||
           (stats['damageDealt'] as number) < minPhase3DamageDealt ||
           (requiresP2ShieldBreak && !bossShieldWasBroken) ||
-          (!bossP2HasHpPctSkill &&
+          (!bossP2CanSoloReachP3ViaRecoil &&
             !partyCanTriggerMultiBossPhaseOnTurn1(
               validatedMembersForP3,
               validatedBattleEnemies ?? [],
