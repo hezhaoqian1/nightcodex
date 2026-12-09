@@ -729,21 +729,45 @@ function evaluateWeaknessSkillGate(
 
   const cdKey = `${unit.uid}:${skill.id}`;
   const cooldowns = battle?.skillCooldowns;
-  const rawCd =
+  const hasCdEntry =
     cooldowns !== undefined &&
     cooldowns !== null &&
-    Object.prototype.hasOwnProperty.call(cooldowns, cdKey)
-      ? (cooldowns[cdKey] ?? 0)
-      : 0;
-  const normalizedCd = Number.isFinite(rawCd) && rawCd > 0 ? Math.floor(rawCd) : 0;
+    Object.prototype.hasOwnProperty.call(cooldowns, cdKey);
+  const rawCd = hasCdEntry ? cooldowns[cdKey] : 0;
+  if (
+    rawCd !== undefined &&
+    rawCd !== null &&
+    (typeof rawCd !== 'number' || !Number.isFinite(rawCd))
+  ) {
+    return { castable: false, gate: 'cooldown' };
+  }
+  const normalizedCd = typeof rawCd === 'number' && rawCd > 0 ? Math.floor(rawCd) : 0;
   const effectiveCd = options.turnAdvance ? Math.max(0, normalizedCd - 1) : normalizedCd;
   if (effectiveCd > 0) {
     return { castable: false, gate: 'cooldown' };
   }
 
   const cost = skill.cost;
+  if (
+    cost !== undefined &&
+    cost.type !== 'none' &&
+    (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount))
+  ) {
+    const reqStatus =
+      cost.type === 'stacks' && typeof cost.statusId === 'string' && cost.statusId.trim().length > 0
+        ? cost.statusId.trim()
+        : undefined;
+    return {
+      castable: false,
+      gate: inferGateFromBlockedReason(undefined, cost.type),
+      ...(reqStatus !== undefined ? { requiredStatusId: reqStatus } : {}),
+    };
+  }
   const amount =
-    cost !== undefined && Number.isFinite(cost.amount) && cost.amount > 0
+    cost !== undefined &&
+    typeof cost.amount === 'number' &&
+    Number.isFinite(cost.amount) &&
+    cost.amount > 0
       ? Math.floor(cost.amount)
       : 0;
   if (amount > 0) {
@@ -751,12 +775,25 @@ function evaluateWeaknessSkillGate(
       case 'none':
       case 'cooldown':
         break;
-      case 'charge':
-        if (unit.charge < amount) {
+      case 'charge': {
+        const safeCharge =
+          typeof unit.charge === 'number' && Number.isFinite(unit.charge) ? unit.charge : -1;
+        if (safeCharge < amount) {
           return { castable: false, gate: 'charge' };
         }
         break;
+      }
       case 'hp_pct': {
+        if (
+          typeof unit.maxHp !== 'number' ||
+          !Number.isFinite(unit.maxHp) ||
+          unit.maxHp <= 0 ||
+          typeof unit.hp !== 'number' ||
+          !Number.isFinite(unit.hp) ||
+          unit.hp <= 0
+        ) {
+          return { castable: false, gate: 'hp_pct' };
+        }
         if (!options.turnAdvance && options.slotView !== undefined) {
           if (options.slotView.castable === false && options.slotView.blockedReason === '气血不足') {
             return { castable: false, gate: 'hp_pct' };
@@ -778,13 +815,13 @@ function evaluateWeaknessSkillGate(
           deltaBp === 0
             ? rawCost
             : Math.max(1, Math.floor((rawCost * (10000 + deltaBp) + 5000) / 10000));
-        if (unit.hp <= hpCost) {
+        if (!Number.isFinite(hpCost) || unit.hp <= hpCost) {
           return { castable: false, gate: 'hp_pct' };
         }
         break;
       }
       case 'stacks': {
-        const statusId = cost.statusId?.trim() ?? '';
+        const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
         if (statusId.length > 0 && cost.from !== undefined) {
           const holder = cost.from === 'self' ? unit : primaryFoe;
           const rawStacks = readStatusStacks(holder, statusId);
@@ -796,8 +833,12 @@ function evaluateWeaknessSkillGate(
           if (effectiveStacks < amount) {
             return { castable: false, gate: 'stacks', requiredStatusId: statusId };
           }
-        } else if (unit.charge < amount) {
-          return { castable: false, gate: 'charge' };
+        } else {
+          const safeCharge =
+            typeof unit.charge === 'number' && Number.isFinite(unit.charge) ? unit.charge : -1;
+          if (safeCharge < amount) {
+            return { castable: false, gate: 'charge' };
+          }
         }
         break;
       }
@@ -906,11 +947,45 @@ function findPartyUnitView(
   unit: CreatureInstance,
   slotIndex: number,
 ): UnitView | undefined {
-  const allies = snapshot?.battle?.allies ?? snapshot?.party;
-  if (!Array.isArray(allies) || allies.length === 0) {
-    return undefined;
+  const battleAllies = snapshot?.battle?.allies;
+  const party = snapshot?.party;
+  if (Array.isArray(battleAllies) && battleAllies.length > 0) {
+    const byBattleId = battleAllies.find((u) => u != null && u.instanceId === unit.uid);
+    if (byBattleId !== undefined) {
+      return byBattleId;
+    }
   }
-  return allies.find((u) => u != null && u.instanceId === unit.uid) ?? (allies[slotIndex] ?? undefined);
+  if (Array.isArray(party) && party.length > 0) {
+    const byPartyId = party.find((u) => u != null && u.instanceId === unit.uid);
+    if (byPartyId !== undefined) {
+      return byPartyId;
+    }
+  }
+  const fallbackList =
+    Array.isArray(battleAllies) && battleAllies.length > 0
+      ? battleAllies
+      : Array.isArray(party) && party.length > 0
+        ? party
+        : null;
+  return fallbackList !== null ? (fallbackList[slotIndex] ?? undefined) : undefined;
+}
+
+function isPartyUnitSwitchLethal(
+  snapshot: UiViewModel,
+  unit: CreatureInstance,
+  resolvedView?: UnitView,
+): boolean {
+  if (resolvedView?.switchForecast?.lethalRisk === true) {
+    return true;
+  }
+  const party = snapshot?.party;
+  if (Array.isArray(party) && party.length > 0 && party !== snapshot?.battle?.allies) {
+    const byPartyId = party.find((u) => u != null && u.instanceId === unit.uid);
+    if (byPartyId?.switchForecast?.lethalRisk === true) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function battleHasLivingBackFoeForFrontPrimary(
@@ -1177,7 +1252,7 @@ function findWeaknessBenchAllyInternal(
       continue;
     }
     const memberView = findPartyUnitView(snapshot, member, idx);
-    if (skipLethalSwitch && switchAdvancesTurn && memberView?.switchForecast?.lethalRisk === true) {
+    if (skipLethalSwitch && switchAdvancesTurn && isPartyUnitSwitchLethal(snapshot, member, memberView)) {
       continue;
     }
     const benchWeaknessSkills = resolveActiveWeaknessSkillsForUnit(
@@ -1281,15 +1356,23 @@ function resolveUnitDisplayName(
   content?: ContentPack,
   fallback = '夜兽',
 ): string {
-  const fromView = unitView?.name?.trim();
-  if (fromView && fromView.length > 0) {
-    return fromView;
+  const rawViewName = unitView?.name;
+  if (typeof rawViewName === 'string') {
+    const fromView = rawViewName.trim();
+    if (fromView.length > 0) {
+      return fromView;
+    }
   }
-  const fromPack = buildSpeciesLookup(content)?.get(unit.speciesId)?.name?.trim();
-  if (fromPack && fromPack.length > 0) {
-    return fromPack;
+  const speciesId = typeof unit?.speciesId === 'string' ? unit.speciesId : '';
+  const rawPackName =
+    speciesId.length > 0 ? buildSpeciesLookup(content)?.get(speciesId)?.name : undefined;
+  if (typeof rawPackName === 'string') {
+    const fromPack = rawPackName.trim();
+    if (fromPack.length > 0) {
+      return fromPack;
+    }
   }
-  const raw = unit.speciesId.trim();
+  const raw = speciesId.trim();
   return raw.length > 0 ? raw : fallback;
 }
 
@@ -1450,7 +1533,7 @@ function findStripShieldBenchAllyWithRisk(
       continue;
     }
     const memberView = findPartyUnitView(snapshot, member, idx);
-    if (turnAdvance && memberView?.switchForecast?.lethalRisk === true) {
+    if (turnAdvance && isPartyUnitSwitchLethal(snapshot, member, memberView)) {
       continue;
     }
     const benchStripSkills = resolveActiveStripShieldSkillsForUnit(
@@ -1658,7 +1741,6 @@ export function resolveBossBattleTacticalHint(
   }
 
   const snapshotFoes = Array.isArray(snapshot?.battle?.foes) ? snapshot.battle.foes : [];
-  const snapshotParty = Array.isArray(snapshot?.party) ? snapshot.party : [];
   const bossView =
     boss != null
       ? (snapshotFoes.find((f) => f != null && f.instanceId === boss.uid) ??
@@ -1783,22 +1865,60 @@ export function resolveBossBattleTacticalHint(
     };
     const isBenchSkillReadyNextTurn = (def: SkillDef, benchMember: CreatureInstance): boolean => {
       const cdKey = `${benchMember.uid}:${def.id}`;
-      const cd = state.battle?.skillCooldowns?.[cdKey] ?? 0;
+      const cooldowns = state.battle?.skillCooldowns;
+      const hasCdEntry =
+        cooldowns !== undefined &&
+        cooldowns !== null &&
+        Object.prototype.hasOwnProperty.call(cooldowns, cdKey);
+      const rawCd = hasCdEntry ? cooldowns[cdKey] : 0;
+      if (
+        rawCd !== undefined &&
+        rawCd !== null &&
+        (typeof rawCd !== 'number' || !Number.isFinite(rawCd))
+      ) {
+        return false;
+      }
+      const cd = typeof rawCd === 'number' && rawCd > 0 ? Math.floor(rawCd) : 0;
       if (cd > 1) return false;
       const cost = def.cost;
-      if (cost === undefined || cost.type === 'none' || cost.amount <= 0) return true;
-      if (cost.type === 'charge') return benchMember.charge >= cost.amount;
+      if (cost === undefined || cost.type === 'none') return true;
+      if (typeof cost.amount !== 'number' || !Number.isFinite(cost.amount)) return false;
+      if (cost.type === 'cooldown') return true;
+      const amount = Math.floor(cost.amount);
+      if (amount <= 0) return true;
+      if (cost.type === 'charge') {
+        return (
+          typeof benchMember.charge === 'number' &&
+          Number.isFinite(benchMember.charge) &&
+          benchMember.charge >= amount
+        );
+      }
       if (cost.type === 'stacks') {
-        if (cost.statusId === undefined || cost.from === undefined) {
-          return benchMember.charge >= cost.amount;
+        const statusId = typeof cost.statusId === 'string' ? cost.statusId.trim() : '';
+        if (statusId.length === 0 || cost.from === undefined) {
+          return (
+            typeof benchMember.charge === 'number' &&
+            Number.isFinite(benchMember.charge) &&
+            benchMember.charge >= amount
+          );
         }
         const holder = cost.from === 'self' ? benchMember : boss;
-        const rawStacks = getUnitStatusStacks(holder, cost.statusId);
-        const effStacks = cost.statusId === 'corrode' ? Math.max(0, rawStacks - 1) : rawStacks;
-        return effStacks >= cost.amount;
+        const rawStacks = getUnitStatusStacks(holder, statusId);
+        const effStacks = statusId === 'corrode' ? Math.max(0, rawStacks - 1) : rawStacks;
+        return effStacks >= amount;
       }
       if (cost.type === 'hp_pct') {
-        const clampedBp = Math.min(10000, Math.floor(cost.amount));
+        if (
+          typeof benchMember.maxHp !== 'number' ||
+          !Number.isFinite(benchMember.maxHp) ||
+          benchMember.maxHp <= 0 ||
+          typeof benchMember.hp !== 'number' ||
+          !Number.isFinite(benchMember.hp) ||
+          benchMember.hp <= 0
+        ) {
+          return false;
+        }
+        const clampedBp = Math.min(10000, amount);
         const rawCost = Math.max(1, Math.floor((benchMember.maxHp * clampedBp) / 10000));
         const deltaBp = computeSelfHpCostDeltaBpForCoach(
           benchMember,
@@ -1811,7 +1931,7 @@ export function resolveBossBattleTacticalHint(
           deltaBp === 0
             ? rawCost
             : Math.max(1, Math.floor((rawCost * (10000 + deltaBp) + 5000) / 10000));
-        return benchMember.hp > hpCost;
+        return Number.isFinite(hpCost) && benchMember.hp > hpCost;
       }
       return true;
     };
@@ -2192,24 +2312,35 @@ export function resolveBossBattleTacticalHint(
           if (idx === activePartyIndex || member == null || !Number.isFinite(member.hp) || member.hp <= 0) {
             return false;
           }
-          const unitView = snapshotParty[idx];
-          if (unitView?.switchForecast?.lethalRisk === true) return false;
+          const unitView = findPartyUnitView(snapshot, member, idx);
+          if (isPartyUnitSwitchLethal(snapshot, member, unitView)) return false;
           const skillIds = getEffectiveSkillIds(member);
-          return skillIds.some((sid: string) => {
+          let activeCount = 0;
+          for (const sid of skillIds) {
             const def = skillById?.get(sid);
-            return (
+            if (def !== undefined && def.trigger !== 'active') {
+              continue;
+            }
+            if (activeCount >= ACTIVE_SKILL_KEY_HINTS.length) {
+              break;
+            }
+            activeCount += 1;
+            if (
               def !== undefined &&
               skillCanPressBoss(def, member, false, true) &&
               isBenchSkillReadyNextTurn(def, member) &&
               getWuXingAdvantageTarget(def.element) === boss.element
-            );
-          });
+            ) {
+              return true;
+            }
+          }
+          return false;
         });
         if (benchCounterIdx >= 0) {
           const benchCounter = members[benchCounterIdx]!;
           const benchName = resolveUnitDisplayName(
             benchCounter,
-            snapshotParty[benchCounterIdx],
+            findPartyUnitView(snapshot, benchCounter, benchCounterIdx),
             content,
           );
           return {
@@ -2251,16 +2382,20 @@ export function resolveBossBattleTacticalHint(
           if (idx === activePartyIndex || member == null || !Number.isFinite(member.hp) || member.hp <= 0) {
             continue;
           }
-          if (snapshotParty[idx]?.switchForecast?.lethalRisk === true) continue;
+          const memberView = findPartyUnitView(snapshot, member, idx);
+          if (isPartyUnitSwitchLethal(snapshot, member, memberView)) continue;
           const skillIds = getEffectiveSkillIds(member);
           let activeCount = 0;
           for (const sid of skillIds) {
             const def = skillById?.get(sid);
-            if (def === undefined || def.trigger !== 'active') {
+            if (def !== undefined && def.trigger !== 'active') {
               continue;
             }
             if (activeCount >= ACTIVE_SKILL_KEY_HINTS.length) break;
             activeCount += 1;
+            if (def === undefined) {
+              continue;
+            }
             if (!isBenchSkillReadyNextTurn(def, member)) {
               continue;
             }
@@ -2302,7 +2437,7 @@ export function resolveBossBattleTacticalHint(
             if (wantsChargeLock && hasLock) {
               benchControlMatch = {
                 slotNumber: idx + 1,
-                name: resolveUnitDisplayName(member, snapshotParty[idx], content),
+                name: resolveUnitDisplayName(member, memberView, content),
                 skillName: def.name,
                 kindLabel: '施加封能',
               };
@@ -2311,7 +2446,7 @@ export function resolveBossBattleTacticalHint(
             if (wantsMinWeakness && weakGain > 0 && curBossWeak + weakGain >= requiredWeak) {
               benchControlMatch = {
                 slotNumber: idx + 1,
-                name: resolveUnitDisplayName(member, snapshotParty[idx], content),
+                name: resolveUnitDisplayName(member, memberView, content),
                 skillName: def.name,
                 kindLabel: '叠满虚弱',
               };
@@ -2340,13 +2475,10 @@ export function resolveBossBattleTacticalHint(
       );
       if (snipeBenchIdx >= 0) {
         const snipeAlly = members[snipeBenchIdx]!;
-        const snipeAllyName = resolveUnitDisplayName(
-          snipeAlly,
-          snapshotParty[snipeBenchIdx],
-          content,
-        );
+        const snipeAllyView = findPartyUnitView(snapshot, snipeAlly, snipeBenchIdx);
+        const snipeAllyName = resolveUnitDisplayName(snipeAlly, snipeAllyView, content);
         const weakToCharge = getWuXingAdvantageTarget(bossCharge.element) === snipeAlly.element;
-        const snipeBenchLethal = snapshotParty[snipeBenchIdx]?.switchForecast?.lethalRisk === true;
+        const snipeBenchLethal = isPartyUnitSwitchLethal(snapshot, snipeAlly, snipeAllyView);
         const snipeMethods: string[] = [];
         if (wantsClearAdds && livingAdd != null) snipeMethods.push(`清除护卫「${addName}」`);
         if (wantsCounterElement) snipeMethods.push(`${counterElemLabel}行克制`);
@@ -2734,6 +2866,9 @@ function isStairsDiscoveredAndUnlocked(
     typeof dungeon.height === 'number' && Number.isInteger(dungeon.height) && dungeon.height > 0
       ? dungeon.height
       : 0;
+  if (width <= 0 || height <= 0) {
+    return false;
+  }
   const stairsPos = dungeon.stairsPos;
   if (stairsPos != null) {
     const sx = stairsPos.x;
@@ -2745,16 +2880,27 @@ function isStairsDiscoveredAndUnlocked(
       !Number.isInteger(sy) ||
       sx < 0 ||
       sy < 0 ||
-      (width > 0 && sx >= width) ||
-      (height > 0 && sy >= height)
+      sx >= width ||
+      sy >= height
     ) {
       return false;
     }
-    if (!isTileExploredIfTracked(dungeon, sx, sy, width)) {
-      return false;
+    return isTileExploredIfTracked(dungeon, sx, sy, width);
+  }
+  if (Array.isArray(dungeon.tiles)) {
+    const limit = Math.min(dungeon.tiles.length, width * height);
+    for (let idx = 0; idx < limit; idx += 1) {
+      if (dungeon.tiles[idx] !== 'stairs_down') {
+        continue;
+      }
+      const tx = idx % width;
+      const ty = Math.floor(idx / width);
+      if (isTileExploredIfTracked(dungeon, tx, ty, width)) {
+        return true;
+      }
     }
   }
-  return true;
+  return false;
 }
 
 function isStandingOnUnlockedStairs(
@@ -3096,10 +3242,7 @@ export function resolveExploreOnboardingHint(
     return null;
   }
   if (state.phase === 'battle' && state.battle?.isBoss === true) {
-    const bossHint = resolveBossBattleTacticalHint(state, snapshot, content);
-    if (bossHint !== null) {
-      return bossHint;
-    }
+    return resolveBossBattleTacticalHint(state, snapshot, content);
   }
   const safeMetaRuns =
     typeof metaRunsAttempted === 'number' && Number.isFinite(metaRunsAttempted)
