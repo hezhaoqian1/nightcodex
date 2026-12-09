@@ -38,6 +38,8 @@ import {
   handleAttemptPact,
   handleBattleSwitch,
   handleUseSkill,
+  resolveBossVictoryRewards,
+  resolveEliteTrialVictoryRewards,
 } from '../src/sim/battle/combat';
 import { computeFleeHostilityDelta } from '../src/sim/battle/relics';
 import { isBossPhaseLockedForPact } from '../src/sim/boss/mechanics';
@@ -46,6 +48,7 @@ import {
   createRun,
   stateHash,
   step,
+  type AltarNode,
   type BattleState,
   type ContentPack,
   type Direction,
@@ -56,6 +59,7 @@ import {
   type RelicInstance,
   type RunState,
   type SecretRoomNode,
+  type SimEvent,
   type VaultNode,
 } from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
@@ -1424,5 +1428,1006 @@ describe('[R69-6][P2] syncMotionStimulusMode guards undefined/non-finite timers 
     battleScene.battleOutroRemainingSec = 1.5;
     battleScene.syncMotionStimulusMode();
     expect(battleScene.battleOutroRemainingSec).toBe(0.62);
+  });
+});
+
+// =============================================================================
+// [R70-Core-Audit] 6 Core Save & Sim Audit Fixes (RED-first)
+// =============================================================================
+
+describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
+  it('[#1][P1] tightens hadPossiblePartyReplacement: rejects forged pactAttempts=1 P2-shield bypass without a pacted dead zero-shield non-boss add in codex', () => {
+    const start3 = enterF5Boss(20001, 'corrode_fume', ['echo_well', 'seal_stele', 'corrode_rust']);
+    const base3 = buildSynthesizedF5AbyssFumeTurn2P3Save(start3, {
+      damageDealt: 100,
+      enemyShieldBroken: false,
+    });
+    const add = base3.battle!.enemies[1]!;
+
+    // 1a. All non-boss adds still alive (hp > 0), yet pactAttempts=1, pactsSucceeded=1, enemyEnrageStacks=0
+    const aliveAddBypass: RunState = {
+      ...base3,
+      stats: { ...base3.stats, pactsAttempted: 1, pactsSucceeded: 1 },
+      battle: { ...base3.battle!, pactAttempts: 1, enemyEnrageStacks: 0 },
+    };
+    const store1a = new MemoryStorage();
+    writeHashValidSave(store1a, aliveAddBypass);
+    expect(loadRunSave(store1a).status).toBe('corrupted');
+
+    // 1b. Non-boss add dead with hp===0 & shield===0, but codex pactedCount===0 (slain, not pacted)
+    const enemiesDeadAdd = base3.battle!.enemies.map((e, idx) =>
+      idx === 1 ? { ...e, hp: 0, shield: 0 } : e,
+    );
+    const boss3 = enemiesDeadAdd[0]!;
+    const intentsDeadAdd = buildEnemyIntents(
+      enemiesDeadAdd,
+      base3.party.members[base3.party.activeIndex],
+      2,
+      CONTENT_PACK,
+      {},
+      2,
+      base3.party.members,
+      0,
+      base3.battle!.bossState!,
+    );
+    const pfDeadAdd = computePactFactors(
+      boss3,
+      base3.party,
+      base3.floorHostility,
+      true,
+      false,
+      2,
+      CONTENT_PACK,
+      0,
+      0,
+      [],
+      {},
+      isBossPhaseLockedForPact(base3.battle!.bossState!, boss3),
+    );
+    const slainNotPactedBypass: RunState = {
+      ...base3,
+      stats: { ...base3.stats, pactsAttempted: 1, pactsSucceeded: 1 },
+      codex: {
+        ...base3.codex,
+        entries: {
+          ...base3.codex.entries,
+          [add.speciesId]: {
+            speciesId: add.speciesId,
+            seenCount: Math.max(1, base3.codex.entries[add.speciesId]?.seenCount ?? 1),
+            pactedCount: 0,
+            discoveredAffixes: base3.codex.entries[add.speciesId]?.discoveredAffixes ?? [],
+          },
+        },
+      },
+      battle: {
+        ...base3.battle!,
+        enemies: enemiesDeadAdd,
+        enemyIntents: intentsDeadAdd,
+        pactAttempts: 1,
+        enemyEnrageStacks: 0,
+        pactFactors: pfDeadAdd,
+      },
+    };
+    const store1b = new MemoryStorage();
+    writeHashValidSave(store1b, slainNotPactedBypass);
+    expect(loadRunSave(store1b).status).toBe('corrupted');
+
+    // 1c. Non-boss add hp===0 but shield > 0 (not zeroed by pact) even with valid codex pactedCount===1
+    const enemiesShieldedDeadAdd = base3.battle!.enemies.map((e, idx) =>
+      idx === 1 ? { ...e, hp: 0, shield: 5 } : e,
+    );
+    const codexWithPactedAdd = (() => {
+      const prev = base3.codex.entries[add.speciesId];
+      const entries = {
+        ...base3.codex.entries,
+        [add.speciesId]: {
+          speciesId: add.speciesId,
+          seenCount: Math.max(1, prev?.seenCount ?? 1),
+          pactedCount: 1,
+          discoveredAffixes: prev?.discoveredAffixes ?? [],
+        },
+      };
+      const pactedSpeciesCount = Object.values(entries).filter((e) => e.pactedCount > 0).length;
+      const globalBonusBp =
+        base3.codex.totalSpeciesCount > 0
+          ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / base3.codex.totalSpeciesCount))
+          : 0;
+      return { ...base3.codex, entries, pactedSpeciesCount, globalBonusBp };
+    })();
+    const shieldedDeadBypass: RunState = {
+      ...slainNotPactedBypass,
+      codex: codexWithPactedAdd,
+      battle: {
+        ...slainNotPactedBypass.battle!,
+        enemies: enemiesShieldedDeadAdd,
+      },
+    };
+    const store1c = new MemoryStorage();
+    writeHashValidSave(store1c, shieldedDeadBypass);
+    expect(loadRunSave(store1c).status).toBe('corrupted');
+  });
+
+  it('[#2][P1] accepts legal bossP2HasHpPctSkill saves with P2-threshold damageDealt (and 0 damageDealt when P1 also has hp_pct skill) without false rejection', () => {
+    const p2HpPctPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_spout'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 1500 } }
+          : sk,
+      ),
+    };
+    const p1AndP2HpPctPack: ContentPack = {
+      ...p2HpPctPack,
+      skills: p2HpPctPack.skills.map((sk) =>
+        sk.id === 'corrode_haze'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 1500 } }
+          : sk,
+      ),
+    };
+
+    const start = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], {
+      content: p2HpPctPack,
+    });
+    const boss = start.battle!.enemies[0]!;
+    const spec = BOSS_ARCHETYPE_REGISTRY.f5_abyss_fume!;
+    const p2ThresholdHp = Math.max(1, Math.floor((boss.maxHp * spec.phaseThresholdsBp[0]!) / 10000));
+    const p3ThresholdHp = Math.max(1, Math.floor((boss.maxHp * spec.phaseThresholdsBp[1]!) / 10000));
+    const minP2Damage = Math.max(1, boss.maxHp - p2ThresholdHp);
+    expect(minP2Damage).toBeLessThan(boss.maxHp - p3ThresholdHp);
+
+    // 2a. Only P2 has hp_pct skill: damageDealt === maxHp - p2ThresholdHp MUST load 'ok'
+    const legalP2Save = buildSynthesizedF5AbyssFumeTurn2P3Save(start, {
+      damageDealt: minP2Damage,
+      enemyShieldBroken: false,
+      content: p2HpPctPack,
+    });
+    const okP2Store = new MemoryStorage();
+    writeHashValidSave(okP2Store, legalP2Save);
+    expect(loadRunSave(okP2Store, { content: p2HpPctPack }).status).toBe('ok');
+
+    // Negative guard: strictly below P2 threshold damage MUST still be rejected when P1 lacks hp_pct
+    const underP2Save = buildSynthesizedF5AbyssFumeTurn2P3Save(start, {
+      damageDealt: Math.max(0, minP2Damage - 1),
+      enemyShieldBroken: false,
+      content: p2HpPctPack,
+    });
+    const badP2Store = new MemoryStorage();
+    writeHashValidSave(badP2Store, underP2Save);
+    expect(loadRunSave(badP2Store, { content: p2HpPctPack }).status).toBe('corrupted');
+
+    // 2b. Both P1 and P2 have hp_pct skill: damageDealt === 0 MUST load 'ok'
+    const startP1P2 = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], {
+      content: p1AndP2HpPctPack,
+    });
+    const legalP1P2Save = buildSynthesizedF5AbyssFumeTurn2P3Save(startP1P2, {
+      damageDealt: 0,
+      enemyShieldBroken: false,
+      content: p1AndP2HpPctPack,
+    });
+    const okP1P2Store = new MemoryStorage();
+    writeHashValidSave(okP1P2Store, legalP1P2Save);
+    expect(loadRunSave(okP1P2Store, { content: p1AndP2HpPctPack }).status).toBe('ok');
+
+    // 2c. Only P1 has hp_pct skill (P2 phaseSkillIds lack hp_pct):
+    // Boss self-damages P1->P2 on Turn 1, then player breaks P2 shield and deals P2->P3 damage (< maxHp - p3ThresholdHp).
+    const p1OnlyHpPctPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_haze'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } }
+          : sk,
+      ),
+    };
+    const startP1Only = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], {
+      content: p1OnlyHpPctPack,
+    });
+    const bossP1Only = startP1Only.battle!.enemies[0]!;
+    const p2HpP1Only = Math.max(1, Math.floor((bossP1Only.maxHp * spec.phaseThresholdsBp[0]!) / 10000));
+    const p3HpP1Only = Math.max(1, Math.floor((bossP1Only.maxHp * spec.phaseThresholdsBp[1]!) / 10000));
+    const minP1OnlyDamage = Math.max(1, p2HpP1Only - p3HpP1Only);
+    expect(minP1OnlyDamage).toBeLessThan(bossP1Only.maxHp - p3HpP1Only);
+
+    const legalP1OnlySave = buildSynthesizedF5AbyssFumeTurn2P3Save(startP1Only, {
+      damageDealt: minP1OnlyDamage,
+      enemyShieldBroken: true,
+      content: p1OnlyHpPctPack,
+    });
+    const okP1OnlyStore = new MemoryStorage();
+    writeHashValidSave(okP1OnlyStore, legalP1OnlySave);
+    expect(loadRunSave(okP1OnlyStore, { content: p1OnlyHpPctPack }).status).toBe('ok');
+
+    // Negative guard: strictly below P2->P3 damage delta MUST still be rejected
+    const underP1OnlySave = buildSynthesizedF5AbyssFumeTurn2P3Save(startP1Only, {
+      damageDealt: Math.max(0, minP1OnlyDamage - 1),
+      enemyShieldBroken: true,
+      content: p1OnlyHpPctPack,
+    });
+    const badP1OnlyStore = new MemoryStorage();
+    writeHashValidSave(badP1OnlyStore, underP1OnlySave);
+    expect(loadRunSave(badP1OnlyStore, { content: p1OnlyHpPctPack }).status).toBe('corrupted');
+  });
+
+  it('[#3][P1] exempts genuine hadPossiblePartyReplacement from partyCanTriggerMultiBossPhaseOnTurn1 false rejection while blocking codex-only and multi-pact Turn-2 bypasses', () => {
+    // Use a ContentPack where the escorted add species (corrode_abyss) has plain skills without Turn-1
+    // multi-phase triggers, so genuine replacement is the SOLE reason the Turn-2 P3 save is accepted.
+    const plainAddPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: CONTENT_PACK.species.map((sp) =>
+        sp.id === 'corrode_abyss'
+          ? { ...sp, skillIds: ['seal_etch', 'seal_bulwark', 'seal_rebound'] }
+          : sp,
+      ),
+    };
+    const buildPactTurn2Save = (
+      starterSpecies: readonly string[],
+      pactAttempts: number,
+      enemyEnrageStacks: number,
+      pactsAttempted = pactAttempts,
+    ): RunState => {
+      const start = enterF5Boss(20001, 'corrode_fume', starterSpecies, { content: plainAddPack });
+      const base = buildSynthesizedF5AbyssFumeTurn2P3Save(start, {
+        damageDealt: 100,
+        enemyShieldBroken: false,
+        content: plainAddPack,
+      });
+      const add = base.battle!.enemies[1]!;
+      const enemiesAfterPact = base.battle!.enemies.map((e, idx) =>
+        idx === 1 ? { ...e, hp: 0, shield: 0 } : e,
+      );
+      const boss = enemiesAfterPact[0]!;
+      const intentsAfterPact = buildEnemyIntents(
+        enemiesAfterPact,
+        base.party.members[base.party.activeIndex],
+        2,
+        plainAddPack,
+        {},
+        2,
+        base.party.members,
+        enemyEnrageStacks,
+        base.battle!.bossState!,
+      );
+      const pfAfterPact = computePactFactors(
+        boss,
+        base.party,
+        base.floorHostility,
+        true,
+        false,
+        1,
+        plainAddPack,
+        0,
+        0,
+        [],
+        {},
+        isBossPhaseLockedForPact(base.battle!.bossState!, boss),
+      );
+      const codexWithPactedAdd = (() => {
+        const prev = base.codex.entries[add.speciesId];
+        const entries = {
+          ...base.codex.entries,
+          [add.speciesId]: {
+            speciesId: add.speciesId,
+            seenCount: Math.max(1, prev?.seenCount ?? 1),
+            pactedCount: 1,
+            discoveredAffixes: prev?.discoveredAffixes ?? [],
+          },
+        };
+        const pactedSpeciesCount = Object.values(entries).filter((e) => e.pactedCount > 0).length;
+        const globalBonusBp =
+          base.codex.totalSpeciesCount > 0
+            ? Math.min(1000, Math.floor((pactedSpeciesCount * 1000) / base.codex.totalSpeciesCount))
+            : 0;
+        return { ...base.codex, entries, pactedSpeciesCount, globalBonusBp };
+      })();
+      return {
+        ...base,
+        stats: { ...base.stats, pactsAttempted, pactsSucceeded: 1 },
+        codex: codexWithPactedAdd,
+        battle: {
+          ...base.battle!,
+          enemies: enemiesAfterPact,
+          enemyIntents: intentsAfterPact,
+          pactAttempts,
+          enemyEnrageStacks,
+          pactFactors: pfAfterPact,
+        },
+      };
+    };
+
+    // 3a. Genuine replacement: add.speciesId ('corrode_abyss') IS present in 3-member party,
+    // pactAttempts === 1, enemyEnrageStacks === 0 -> MUST load 'ok'.
+    const genuineReplacedSave = buildPactTurn2Save(['seal_stele', 'seal_ink', 'corrode_abyss'], 1, 0);
+    const okStore = new MemoryStorage();
+    writeHashValidSave(okStore, genuineReplacedSave);
+    expect(loadRunSave(okStore, { content: plainAddPack }).status).toBe('ok');
+
+    // 3b. Negative guard (codex-only / unreplaced party): add.speciesId NOT in party.members -> MUST be 'corrupted'.
+    const codexOnlyBypass = buildPactTurn2Save(['seal_stele', 'seal_ink', 'seal_tile'], 1, 0);
+    const badCodexOnlyStore = new MemoryStorage();
+    writeHashValidSave(badCodexOnlyStore, codexOnlyBypass);
+    expect(loadRunSave(badCodexOnlyStore, { content: plainAddPack }).status).toBe('corrupted');
+
+    // 3c. Negative guard (impossible Turn-2 multi-pact): pactAttempts === 2, enemyEnrageStacks === 1 -> MUST be 'corrupted'.
+    const multiPactBypass = buildPactTurn2Save(['seal_stele', 'seal_ink', 'corrode_abyss'], 2, 1);
+    const badMultiPactStore = new MemoryStorage();
+    writeHashValidSave(badMultiPactStore, multiPactBypass);
+    expect(loadRunSave(badMultiPactStore, { content: plainAddPack }).status).toBe('corrupted');
+  });
+
+  it('[#4][P1] compacts sparse and non-array relics across boss rewards, elite trial rewards, and secret-room / vault / shrine fallback paths', () => {
+    const validRelic: RelicInstance = {
+      id: 'relic_wayfarer_pack',
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    };
+    const makeSparseRelics = (): readonly RelicInstance[] => {
+      const sp = new Array<RelicInstance>(2);
+      sp[1] = validRelic;
+      return sp;
+    };
+    const makeAllOwnedSparseRelics = (): readonly RelicInstance[] => {
+      const all = CONTENT_PACK.relics.map((r) => ({
+        id: r.id,
+        active: true,
+        charges: 0,
+        maxCharges: null,
+        triggeredCount: 0,
+      }));
+      const sp = new Array<RelicInstance>(all.length + 1);
+      for (let i = 0; i < all.length; i += 1) {
+        sp[i + 1] = all[i]!;
+      }
+      return sp;
+    };
+    const assertDenseCleanRelics = (relics: readonly RelicInstance[], expectedLen: number): void => {
+      expect(Array.isArray(relics)).toBe(true);
+      expect(relics).toHaveLength(expectedLen);
+      for (let i = 0; i < relics.length; i += 1) {
+        expect(i in relics).toBe(true);
+        expect(relics[i]).toBeDefined();
+        expect(relics[i]).not.toBeNull();
+        expect(typeof relics[i]?.id).toBe('string');
+      }
+    };
+
+    // 4a. combat.ts: resolveBossVictoryRewards with sparse relics, null relics, and fallback/final-floor early exit
+    const bossRun = enterF5Boss(20001, 'corrode_fume', ['echo_well', 'seal_stele']);
+    const bossState = bossRun.battle!.bossState!;
+    const bossSparseEvents: SimEvent[] = [];
+    const bossSparseRes = resolveBossVictoryRewards({
+      bossState,
+      party: bossRun.party,
+      relics: makeSparseRelics(),
+      rngState: bossRun.rngState,
+      floor: 3,
+      maxFloors: 5,
+      floorHostility: bossRun.floorHostility,
+      bossPacted: false,
+      standardHealAmount: 0,
+      events: bossSparseEvents,
+      content: CONTENT_PACK,
+      dungeon: bossRun.dungeon,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    assertDenseCleanRelics(bossSparseRes.relics, 2);
+    expect(bossSparseRes.relics[0]).toEqual(validRelic);
+
+    const bossNullEvents: SimEvent[] = [];
+    const bossNullRes = resolveBossVictoryRewards({
+      bossState,
+      party: bossRun.party,
+      relics: null as unknown as readonly RelicInstance[],
+      rngState: bossRun.rngState,
+      floor: 3,
+      maxFloors: 5,
+      floorHostility: bossRun.floorHostility,
+      bossPacted: false,
+      standardHealAmount: 0,
+      events: bossNullEvents,
+      content: CONTENT_PACK,
+      dungeon: bossRun.dungeon,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    assertDenseCleanRelics(bossNullRes.relics, 1);
+
+    const bossFinalFloorEvents: SimEvent[] = [];
+    const bossFinalFloorRes = resolveBossVictoryRewards({
+      bossState,
+      party: bossRun.party,
+      relics: makeSparseRelics(),
+      rngState: bossRun.rngState,
+      floor: 5,
+      maxFloors: 5,
+      floorHostility: bossRun.floorHostility,
+      bossPacted: false,
+      standardHealAmount: 0,
+      events: bossFinalFloorEvents,
+      content: CONTENT_PACK,
+      dungeon: bossRun.dungeon,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    assertDenseCleanRelics(bossFinalFloorRes.relics, 1);
+    expect(bossFinalFloorRes.relics[0]).toEqual(validRelic);
+
+    // 4b. combat.ts: resolveEliteTrialVictoryRewards with sparse relics, null relics, and early-exit/sigil paths
+    const trialBase = createRun(70401, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const trialSparseRes = resolveEliteTrialVictoryRewards({
+      battle: {
+        eliteTrialId: 'trial_r70_sparse',
+        eliteTrialKind: 'iron_gauntlet',
+        eliteTrialRewardKind: 'rare_relic',
+      },
+      seed: trialBase.seed,
+      floor: 2,
+      floorHostility: trialBase.floorHostility,
+      dungeon: trialBase.dungeon,
+      party: trialBase.party,
+      relics: makeSparseRelics(),
+      events: [],
+      content: CONTENT_PACK,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    assertDenseCleanRelics(trialSparseRes.relics, 2);
+    expect(trialSparseRes.relics[0]).toEqual(validRelic);
+
+    const trialNullRes = resolveEliteTrialVictoryRewards({
+      battle: {
+        eliteTrialId: 'trial_r70_null',
+        eliteTrialKind: 'iron_gauntlet',
+        eliteTrialRewardKind: 'rare_relic',
+      },
+      seed: trialBase.seed,
+      floor: 2,
+      floorHostility: trialBase.floorHostility,
+      dungeon: trialBase.dungeon,
+      party: trialBase.party,
+      relics: null as unknown as readonly RelicInstance[],
+      events: [],
+      content: CONTENT_PACK,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    assertDenseCleanRelics(trialNullRes.relics, 1);
+
+    const trialSigilRes = resolveEliteTrialVictoryRewards({
+      battle: {
+        eliteTrialId: 'trial_r70_sigil',
+        eliteTrialKind: 'ember_crucible',
+        eliteTrialRewardKind: 'high_bond_sigil',
+      },
+      seed: trialBase.seed,
+      floor: 2,
+      floorHostility: trialBase.floorHostility,
+      dungeon: trialBase.dungeon,
+      party: trialBase.party,
+      relics: makeSparseRelics(),
+      events: [],
+      content: CONTENT_PACK,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    assertDenseCleanRelics(trialSigilRes.relics, 1);
+    expect(trialSigilRes.relics[0]).toEqual(validRelic);
+
+    // 4c. index.ts: claimSecretRoom shrine_alcove & fallback branches with sparse relics
+    const srBase = createRun(70402, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      secretRoomMode: true,
+    });
+    const srPos = srBase.dungeon.playerPos;
+    const shrineAlcoveRoom: SecretRoomNode = {
+      id: 'sr_r70_shrine_alcove',
+      kind: 'shrine_alcove',
+      pos: srPos,
+      crackedWallPos: { x: Math.max(0, srPos.x - 1), y: srPos.y },
+      chamberTiles: [srPos],
+      revealed: true,
+      claimed: false,
+    };
+    const srAlcoveNext = step(
+      {
+        ...srBase,
+        secretRoomMode: true,
+        relics: makeSparseRelics(),
+        dungeon: {
+          ...srBase.dungeon,
+          encounters: srBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          shrines: srBase.dungeon.shrines.map((s) => ({ ...s, claimed: true })),
+          secretRooms: [shrineAlcoveRoom],
+        },
+      },
+      { type: 'interact' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(srAlcoveNext.relics, 1);
+    expect(srAlcoveNext.relics[0]).toEqual(validRelic);
+
+    // 4d. index.ts: handleChooseVault fallback (all relics owned) & leave with sparse relics
+    const vaultBase = createRun(70403, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      vaultMode: true,
+    });
+    const vPos = vaultBase.dungeon.playerPos;
+    const vaultNode: VaultNode = {
+      id: 'vault_r70_fallback',
+      pos: vPos,
+      opened: false,
+      alertRadius: 4,
+    };
+    const vaultFallbackNext = step(
+      {
+        ...vaultBase,
+        vaultMode: true,
+        pendingVaultId: vaultNode.id,
+        relics: makeAllOwnedSparseRelics(),
+        dungeon: {
+          ...vaultBase.dungeon,
+          encounters: vaultBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          vaults: [vaultNode],
+        },
+      },
+      { type: 'choose_vault', choice: 'skim' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(vaultFallbackNext.relics, CONTENT_PACK.relics.length);
+
+    const vaultLeaveNext = step(
+      {
+        ...vaultBase,
+        vaultMode: true,
+        pendingVaultId: vaultNode.id,
+        relics: makeSparseRelics(),
+        dungeon: {
+          ...vaultBase.dungeon,
+          encounters: vaultBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          vaults: [vaultNode],
+        },
+      },
+      { type: 'choose_vault', choice: 'leave' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(vaultLeaveNext.relics, 1);
+
+    // 4e. index.ts: applyShrineBlessing fallback (all relics owned) with sparse relics
+    const shrineBase = createRun(70404, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      shrineChoiceMode: false,
+    });
+    const shrine = shrineBase.dungeon.shrines[0]!;
+    const shrineFallbackNext = step(
+      {
+        ...shrineBase,
+        relics: makeAllOwnedSparseRelics(),
+        dungeon: {
+          ...shrineBase.dungeon,
+          playerPos: shrine.pos,
+          encounters: shrineBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          shrines: shrineBase.dungeon.shrines.map((s) =>
+            s.id === shrine.id ? { ...s, claimed: false } : { ...s, claimed: true },
+          ),
+        },
+      },
+      { type: 'interact' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(shrineFallbackNext.relics, CONTENT_PACK.relics.length);
+
+    // 4f. index.ts: choose_reward (acquireExploreRelic) with sparse holes and malformed {} entry
+    const rewardBase = createRun(70405, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      battleRewardMode: true,
+    });
+    const extraRelicId = CONTENT_PACK.relics.find((r) => r.id !== validRelic.id)!.id;
+    const rewardNext = step(
+      {
+        ...rewardBase,
+        battleRewardMode: true,
+        relics: makeSparseRelics(),
+        pendingBattleReward: {
+          encounterId: 'enc_r70_sparse_reward',
+          source: 'elite',
+          relicIds: [extraRelicId],
+        },
+      },
+      { type: 'choose_reward', optionIndex: 0 },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(rewardNext.relics, 2);
+    expect(rewardNext.relics[0]).toEqual(validRelic);
+    expect(rewardNext.relics[1]?.id).toBe(extraRelicId);
+
+    const rewardAlreadyHeldNext = step(
+      {
+        ...rewardBase,
+        battleRewardMode: true,
+        relics: makeSparseRelics(),
+        pendingBattleReward: {
+          encounterId: 'enc_r70_sparse_held',
+          source: 'elite',
+          relicIds: [validRelic.id],
+        },
+      },
+      { type: 'choose_reward', optionIndex: 0 },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(rewardAlreadyHeldNext.relics, 1);
+    expect(rewardAlreadyHeldNext.relics[0]).toEqual(validRelic);
+
+    // 4g. index.ts: handleChooseAltar (charge_pact null/sparse + fallback + leave/vitality/sight sparse)
+    const altarBase = createRun(70406, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      altarMode: true,
+    });
+    const aPos = altarBase.dungeon.playerPos;
+    const makeAltarNode = (id: string, kind: AltarNode['kind']): AltarNode => ({
+      id,
+      pos: aPos,
+      kind,
+      used: false,
+      hpCostPct: 20,
+    });
+    const chargeAltar = makeAltarNode('altar_r70_charge', 'charge_pact');
+    const altarNullNext = step(
+      {
+        ...altarBase,
+        altarMode: true,
+        pendingAltarId: chargeAltar.id,
+        relics: null as unknown as readonly RelicInstance[],
+        dungeon: {
+          ...altarBase.dungeon,
+          encounters: altarBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          altars: [chargeAltar],
+        },
+      },
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(altarNullNext.relics, 1);
+
+    const altarSparseNext = step(
+      {
+        ...altarBase,
+        altarMode: true,
+        pendingAltarId: chargeAltar.id,
+        relics: makeSparseRelics(),
+        dungeon: {
+          ...altarBase.dungeon,
+          encounters: altarBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          altars: [chargeAltar],
+        },
+      },
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(altarSparseNext.relics, 2);
+    expect(altarSparseNext.relics[0]).toEqual(validRelic);
+
+    const altarFallbackNext = step(
+      {
+        ...altarBase,
+        altarMode: true,
+        pendingAltarId: chargeAltar.id,
+        relics: makeAllOwnedSparseRelics(),
+        dungeon: {
+          ...altarBase.dungeon,
+          encounters: altarBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          altars: [chargeAltar],
+        },
+      },
+      { type: 'choose_altar', choice: 'offer' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(altarFallbackNext.relics, CONTENT_PACK.relics.length);
+
+    const altarLeaveNext = step(
+      {
+        ...altarBase,
+        altarMode: true,
+        pendingAltarId: chargeAltar.id,
+        relics: makeSparseRelics(),
+        dungeon: {
+          ...altarBase.dungeon,
+          encounters: altarBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          altars: [chargeAltar],
+        },
+      },
+      { type: 'choose_altar', choice: 'leave' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(altarLeaveNext.relics, 1);
+
+    // 4h. index.ts: claimShrine (shrineChoiceMode: true) with sparse relics & malformed {} object
+    const shrineChoiceBase = createRun(70407, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      shrineChoiceMode: true,
+    });
+    const scShrine = shrineChoiceBase.dungeon.shrines[0]!;
+    const malformedRelicList = [{} as unknown as RelicInstance, validRelic];
+    const shrineChoiceNext = step(
+      {
+        ...shrineChoiceBase,
+        shrineChoiceMode: true,
+        relics: malformedRelicList,
+        dungeon: {
+          ...shrineChoiceBase.dungeon,
+          playerPos: scShrine.pos,
+          encounters: shrineChoiceBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          shrines: shrineChoiceBase.dungeon.shrines.map((s) =>
+            s.id === scShrine.id ? { ...s, claimed: false } : { ...s, claimed: true },
+          ),
+        },
+      },
+      { type: 'interact' },
+      CONTENT_PACK,
+    );
+    assertDenseCleanRelics(shrineChoiceNext.relics, 1);
+    expect(shrineChoiceNext.relics[0]).toEqual(validRelic);
+
+    // 4i. combat.ts: compactRelicList strips malformed {} relic lacking string id
+    const bossMalformedRes = resolveBossVictoryRewards({
+      bossState,
+      party: bossRun.party,
+      relics: malformedRelicList,
+      rngState: bossRun.rngState,
+      floor: 5,
+      maxFloors: 5,
+      floorHostility: bossRun.floorHostility,
+      bossPacted: false,
+      standardHealAmount: 0,
+      events: [],
+      content: CONTENT_PACK,
+      dungeon: bossRun.dungeon,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    assertDenseCleanRelics(bossMalformedRes.relics, 1);
+    expect(bossMalformedRes.relics[0]).toEqual(validRelic);
+  });
+
+  it('[#5][P2] tightens triggeredEffectCanCauseTurn1EotDamage to actual relics.ts apply_status hooks and empty triggerStatusId', () => {
+    const runRelicCase = (
+      relicId: string,
+      effect: ContentPack['relics'][number]['effects'][number],
+    ): ReturnType<typeof loadRunSave>['status'] => {
+      const pack: ContentPack = {
+        ...CONTENT_PACK,
+        relics: [
+          ...CONTENT_PACK.relics,
+          {
+            id: relicId,
+            name: 'Audit Test Relic',
+            description: 'Audit test relic',
+            category: 'combat',
+            rarity: 'common',
+            synergyTags: ['corrode'],
+            upsideSummary: 'test',
+            downsideSummary: 'none',
+            effects: [effect],
+          },
+        ],
+      };
+      const start = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], {
+        content: pack,
+      });
+      const save = buildSynthesizedF5AbyssFumeTurn2P3Save(
+        {
+          ...start,
+          relics: [
+            {
+              id: relicId,
+              active: true,
+              charges: 0,
+              maxCharges: null,
+              triggeredCount: 0,
+            },
+          ],
+        },
+        { damageDealt: 100, enemyShieldBroken: true, content: pack },
+      );
+      const store = new MemoryStorage();
+      writeHashValidSave(store, save);
+      return loadRunSave(store, { content: pack }).status;
+    };
+
+    const runAffixCase = (
+      effect: NonNullable<ContentPack['affixes'][number]['effects']>[number],
+    ): ReturnType<typeof loadRunSave>['status'] => {
+      const targetAffixId = 'affix_night_stride';
+      const pack: ContentPack = {
+        ...CONTENT_PACK,
+        affixes: CONTENT_PACK.affixes.map((a) =>
+          a.id === targetAffixId
+            ? {
+                id: targetAffixId,
+                name: 'Audit Test Affix',
+                description: 'Audit test affix',
+                rarity: 'common' as const,
+                effects: [effect],
+              }
+            : a,
+        ),
+      };
+      const start = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], {
+        content: pack,
+      });
+      const partyWithAffix = start.party.members.map((m, idx) =>
+        idx === 0 ? { ...m, affixes: [targetAffixId] } : m,
+      );
+      const save = buildSynthesizedF5AbyssFumeTurn2P3Save(start, {
+        damageDealt: 100,
+        enemyShieldBroken: true,
+        partyMembers: partyWithAffix,
+        content: pack,
+      });
+      const store = new MemoryStorage();
+      writeHashValidSave(store, save);
+      return loadRunSave(store, { content: pack }).status;
+    };
+
+    // 5a. Non-executing relic hook (on_break / on_turn_end) with apply_status corrode -> MUST reject
+    expect(
+      runRelicCase('relic_r70_on_break_corrode', {
+        hook: 'on_break',
+        op: { op: 'apply_status', statusId: 'corrode', stacks: 1, duration: 2, target: 'enemy' },
+      }),
+    ).toBe('corrupted');
+
+    // 5b. on_hit relic with non-empty triggerStatusId ('vulnerable') -> only adds bonus stacks, NEVER applies corrode -> MUST reject
+    expect(
+      runRelicCase('relic_r70_triggered_bonus_only', {
+        hook: 'on_hit',
+        triggerStatusId: 'vulnerable',
+        op: { op: 'apply_status', statusId: 'corrode', stacks: 1, duration: 2, target: 'enemy' },
+      }),
+    ).toBe('corrupted');
+
+    // 5c. Affix on_battle_start apply_status corrode -> relics.ts only runs add_shield for affix on_battle_start -> MUST reject
+    expect(
+      runAffixCase({
+        hook: 'on_battle_start',
+        op: { op: 'apply_status', statusId: 'corrode', stacks: 1, duration: 2, target: 'enemy' },
+      }),
+    ).toBe('corrupted');
+
+    // 5d. Affix on_hit with non-empty triggerStatusId ('vulnerable') -> bonus-only -> MUST reject
+    expect(
+      runAffixCase({
+        hook: 'on_hit',
+        triggerStatusId: 'vulnerable',
+        op: { op: 'apply_status', statusId: 'corrode', stacks: 1, duration: 2, target: 'enemy' },
+      }),
+    ).toBe('corrupted');
+
+    // 5e. Positive controls: real executing hooks MUST load 'ok'
+    expect(
+      runRelicCase('relic_r70_battle_start_corrode', {
+        hook: 'on_battle_start',
+        op: { op: 'apply_status', statusId: 'corrode', stacks: 1, duration: 2, target: 'enemy' },
+      }),
+    ).toBe('ok');
+    expect(
+      runRelicCase('relic_r70_battle_start_echo', {
+        hook: 'on_battle_start',
+        op: { op: 'apply_status', statusId: 'pending_echo', stacks: 1, duration: 2, target: 'self' },
+      }),
+    ).toBe('ok');
+    expect(
+      runAffixCase({
+        hook: 'on_hit',
+        op: { op: 'apply_status', statusId: 'corrode', stacks: 1, duration: 2, target: 'enemy' },
+      }),
+    ).toBe('ok');
+  });
+
+  it('[#6][P2] binds clear_adds pact_resolved to matching pact_attempted targetUid/chanceBp and rejects { succeeded: false, enraged: false } in isValidSimEvent', () => {
+    // 6a. isValidSimEvent rejects { succeeded: false, enraged: false }
+    const normalBattle = enterFirstNormalBattle(70601);
+    const enemy = normalBattle.battle!.enemies[0]!;
+    const nonEnragedFailedPact: RunState = {
+      ...normalBattle,
+      stats: { ...normalBattle.stats, pactsAttempted: 1, pactsSucceeded: 0 },
+      battle: { ...normalBattle.battle!, pactAttempts: 1 },
+      lastEvents: [
+        {
+          type: 'pact_attempted',
+          speciesId: enemy.speciesId,
+          targetUid: enemy.uid,
+          chanceBp: 4000,
+        },
+        {
+          type: 'pact_resolved',
+          speciesId: enemy.speciesId,
+          succeeded: false,
+          chanceBp: 4000,
+          enraged: false,
+        },
+      ],
+    };
+    const store6a = new MemoryStorage();
+    writeHashValidSave(store6a, nonEnragedFailedPact);
+    expect(loadRunSave(store6a).status).toBe('corrupted');
+
+    // 6b. clear_adds pact_resolved binding to pact_attempted.targetUid & chanceBp on genuine add-pact state
+    const pactStart = enterF5Boss(20001, 'corrode_fume', ['echo_well', 'seal_stele']);
+    const pactT2 = step(pactStart, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK);
+    expect(pactT2.battle?.bossState?.charge).not.toBeNull();
+    let genuineAddPactState: RunState | null = null;
+    for (let lane = 1; lane <= 40; lane += 1) {
+      const cand = step(
+        {
+          ...pactT2,
+          rngState: [lane, lane * 3 + 1, lane * 7 + 2, lane * 11 + 3],
+          floorHostility: 0,
+          battle: {
+            ...pactT2.battle!,
+            enemies: pactT2.battle!.enemies.map((e, idx) =>
+              idx === 1 ? { ...e, hp: 10, shield: 0, weakness: 5, hostility: 0 } : e,
+            ),
+          },
+        },
+        { type: 'attempt_pact', targetIndex: 1 },
+        CONTENT_PACK,
+      );
+      if (
+        cand.phase === 'battle' &&
+        cand.lastEvents.some(
+          (ev) => ev.type === 'boss_charge_interrupted' && ev.reason === 'clear_adds',
+        )
+      ) {
+        genuineAddPactState = cand;
+        break;
+      }
+    }
+    expect(genuineAddPactState).not.toBeNull();
+    const bossUid = genuineAddPactState!.battle!.bossState!.bossUid;
+
+    // Mutate ONLY pact_attempted.targetUid -> bossUid (must reject!)
+    const bossTargetUidSpoof: RunState = {
+      ...genuineAddPactState!,
+      lastEvents: genuineAddPactState!.lastEvents.map((ev) =>
+        ev.type === 'pact_attempted' ? { ...ev, targetUid: bossUid } : ev,
+      ),
+    };
+    const store6b1 = new MemoryStorage();
+    writeHashValidSave(store6b1, bossTargetUidSpoof);
+    expect(loadRunSave(store6b1).status).toBe('corrupted');
+
+    // Mutate ONLY pact_attempted.targetUid -> nonexistent ghost UID (must reject!)
+    const ghostTargetUidSpoof: RunState = {
+      ...genuineAddPactState!,
+      lastEvents: genuineAddPactState!.lastEvents.map((ev) =>
+        ev.type === 'pact_attempted' ? { ...ev, targetUid: 'enemy_ghost_r70' } : ev,
+      ),
+    };
+    const store6b2 = new MemoryStorage();
+    writeHashValidSave(store6b2, ghostTargetUidSpoof);
+    expect(loadRunSave(store6b2).status).toBe('corrupted');
+
+    // Mutate ONLY pact_attempted.chanceBp so it disagrees with pact_resolved.chanceBp (must reject!)
+    const mismatchedChanceSpoof: RunState = {
+      ...genuineAddPactState!,
+      lastEvents: genuineAddPactState!.lastEvents.map((ev) =>
+        ev.type === 'pact_attempted'
+          ? { ...ev, chanceBp: ev.chanceBp === 9999 ? 9998 : 9999 }
+          : ev,
+      ),
+    };
+    const store6b3 = new MemoryStorage();
+    writeHashValidSave(store6b3, mismatchedChanceSpoof);
+    expect(loadRunSave(store6b3).status).toBe('corrupted');
   });
 });

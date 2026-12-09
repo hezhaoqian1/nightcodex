@@ -915,6 +915,49 @@ function pickDeterministicRelicsFromBucket(
   return picked;
 }
 
+function compactRelicList(
+  relics: readonly RelicInstance[] | null | undefined,
+): readonly RelicInstance[] {
+  if (!Array.isArray(relics)) {
+    return [];
+  }
+  let needsCompact = false;
+  for (let i = 0; i < relics.length; i += 1) {
+    if (!(i in relics)) {
+      needsCompact = true;
+      break;
+    }
+    const entry = relics[i];
+    if (
+      entry == null ||
+      typeof entry !== 'object' ||
+      Array.isArray(entry) ||
+      typeof entry.id !== 'string'
+    ) {
+      needsCompact = true;
+      break;
+    }
+  }
+  if (!needsCompact) {
+    return relics;
+  }
+  const compacted: RelicInstance[] = [];
+  for (let i = 0; i < relics.length; i += 1) {
+    if (i in relics) {
+      const entry = relics[i];
+      if (
+        entry != null &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        typeof entry.id === 'string'
+      ) {
+        compacted.push(entry);
+      }
+    }
+  }
+  return compacted;
+}
+
 function collectHeldRelicIds(
   relics: readonly RelicInstance[] | undefined,
   trim = false,
@@ -1239,11 +1282,7 @@ function acquireExploreRelic(
   readonly party: PartyState;
   readonly relics: readonly RelicInstance[];
 } {
-  const sourceRelics = Array.isArray(state.relics) ? state.relics : [];
-  const hasNullRelic = sourceRelics.some((r) => r == null || typeof r.id !== 'string');
-  const cleanRelics = hasNullRelic
-    ? sourceRelics.filter((r): r is RelicInstance => r != null && typeof r.id === 'string')
-    : sourceRelics;
+  const cleanRelics = compactRelicList(state.relics);
   const alreadyHeld = cleanRelics.some((r) => r.id === chosenId);
   if (alreadyHeld) {
     return {
@@ -1872,10 +1911,11 @@ function claimSecretRoom(
   priorEvents: readonly SimEvent[],
   content?: ContentPack,
 ): RunState {
+  const safeRelics = compactRelicList(state.relics);
   const claimedFloor = markSecretRoomClaimed(floor, secretRoom.id);
   if (claimedFloor === floor) {
     return advanceEncountersAndMaybeEngage(
-      state,
+      safeRelics !== state.relics ? { ...state, relics: safeRelics } : state,
       floor,
       state.rngState,
       nextTick,
@@ -1885,7 +1925,6 @@ function claimSecretRoom(
     );
   }
 
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const events: SimEvent[] = [...priorEvents];
   let nextParty = state.party;
   let nextRelics: readonly RelicInstance[] = safeRelics;
@@ -1903,7 +1942,7 @@ function claimSecretRoom(
     const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
     if (chosenId !== undefined) {
       nextRelics = [
-        ...safeRelics.filter((r): r is RelicInstance => r != null),
+        ...safeRelics,
         {
           id: chosenId,
           active: true,
@@ -1972,7 +2011,7 @@ function claimSecretRoom(
     const chosenId = candidates.length > 0 ? candidates[drawHash % candidates.length] : undefined;
     if (chosenId !== undefined) {
       nextRelics = [
-        ...safeRelics.filter((r): r is RelicInstance => r != null),
+        ...safeRelics,
         {
           id: chosenId,
           active: true,
@@ -2142,9 +2181,11 @@ function handleChooseVault(
     return withIgnored(state, nextTick, input, 'invalid_vault_choice');
   }
 
+  const safeRelics = compactRelicList(state.relics);
   if (choice === 'leave') {
     return {
       ...omitPendingVaultId(state),
+      ...(safeRelics !== state.relics ? { relics: safeRelics } : {}),
       tick: nextTick,
       lastEvents: [
         {
@@ -2158,7 +2199,6 @@ function handleChooseVault(
     };
   }
 
-  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const events: SimEvent[] = [];
   const openedDungeon = markVaultOpened(state.dungeon, vaultId);
   const candidates = collectVaultRelicCandidates(safeRelics, choice, content);
@@ -2176,7 +2216,7 @@ function handleChooseVault(
     if (chosenId !== undefined) {
       awardedRelicId = chosenId;
       nextRelics = [
-        ...safeRelics.filter((r): r is RelicInstance => r != null),
+        ...safeRelics,
         {
           id: chosenId,
           active: true,
@@ -2380,9 +2420,11 @@ function handleChooseAltar(
     return withIgnored(state, nextTick, input, 'invalid_altar_choice');
   }
 
+  const safeRelics = compactRelicList(state.relics);
   if (choice === 'leave') {
     return {
       ...omitPendingAltarId(state),
+      ...(safeRelics !== state.relics ? { relics: safeRelics } : {}),
       tick: nextTick,
       lastEvents: [
         {
@@ -2447,6 +2489,7 @@ function handleChooseAltar(
     });
     return {
       ...omitPendingAltarId(state),
+      ...(safeRelics !== state.relics ? { relics: safeRelics } : {}),
       tick: nextTick,
       dungeon: usedDungeon,
       party: { ...state.party, members: boostedMembers },
@@ -2476,7 +2519,7 @@ function handleChooseAltar(
         : { ...member, charge: member.maxCharge };
     });
     let nextParty: PartyState = { ...state.party, members: chargedMembers };
-    const candidates = collectVaultRelicCandidates(state.relics, 'plunder', content);
+    const candidates = collectVaultRelicCandidates(safeRelics, 'plunder', content);
     if (candidates.length > 0) {
       const drawHash = hashEncounterSelectionUint32(
         state.seed,
@@ -2487,7 +2530,7 @@ function handleChooseAltar(
       const chosenId = candidates[drawHash % candidates.length];
       if (chosenId !== undefined) {
         const nextRelics: readonly RelicInstance[] = [
-          ...state.relics,
+          ...safeRelics,
           {
             id: chosenId,
             active: true,
@@ -2540,6 +2583,7 @@ function handleChooseAltar(
     });
     return {
       ...omitPendingAltarId(state),
+      ...(safeRelics !== state.relics ? { relics: safeRelics } : {}),
       tick: nextTick,
       dungeon: usedDungeon,
       party: { ...state.party, members: fallbackMembers },
@@ -2733,6 +2777,7 @@ function handleChooseAltar(
 
   return {
     ...omitPendingAltarId(state),
+    ...(safeRelics !== state.relics ? { relics: safeRelics } : {}),
     tick: nextTick,
     dungeon: finalDungeon,
     party: { ...state.party, members: sacrificedMembers },
@@ -3334,7 +3379,7 @@ function applyShrineBlessing(
   readonly relics: readonly RelicInstance[];
   readonly rngState: RngState;
 } {
-  const safeRelics = Array.isArray(relics) ? relics : [];
+  const safeRelics = compactRelicList(relics);
   let nextParty = healPartyAtShrine(party, events);
   const available = collectAvailableShrineRelicIds(safeRelics, content);
 
@@ -3346,7 +3391,7 @@ function applyShrineBlessing(
     const chosenId = available[draw.value % available.length];
     if (chosenId !== undefined) {
       nextRelics = [
-        ...safeRelics.filter((r): r is RelicInstance => r != null),
+        ...safeRelics,
         {
           id: chosenId,
           active: true,
@@ -3409,11 +3454,13 @@ function claimShrine(
     const calmedHostility = Math.max(0, state.floorHostility - SHRINE_HOSTILITY_RELIEF);
     const healedParty = healPartyAtShrine(state.party, events);
     events.push(...movedEncounterEvents);
-    const available = collectAvailableShrineRelicIds(state.relics, content);
+    const safeRelics = compactRelicList(state.relics);
+    const available = collectAvailableShrineRelicIds(safeRelics, content);
     if (available.length > 0) {
       const sampled = sampleShrineOfferRelicIds(available, state.rngState);
       return {
         ...omitPendingShrineOffer(state),
+        ...(safeRelics !== state.relics ? { relics: safeRelics } : {}),
         tick: nextTick,
         rngState: sampled.rngState,
         floorHostility: calmedHostility,
@@ -3433,6 +3480,7 @@ function claimShrine(
 
     return {
       ...omitPendingShrineOffer(state),
+      ...(safeRelics !== state.relics ? { relics: safeRelics } : {}),
       tick: nextTick,
       rngState: state.rngState,
       floorHostility: calmedHostility,

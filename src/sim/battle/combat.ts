@@ -5020,6 +5020,49 @@ function healLivingPartyByBp(
   };
 }
 
+function compactRelicList(
+  relics: readonly RelicInstance[] | null | undefined,
+): readonly RelicInstance[] {
+  if (!Array.isArray(relics)) {
+    return [];
+  }
+  let needsCompact = false;
+  for (let i = 0; i < relics.length; i += 1) {
+    if (!(i in relics)) {
+      needsCompact = true;
+      break;
+    }
+    const entry = relics[i];
+    if (
+      entry == null ||
+      typeof entry !== 'object' ||
+      Array.isArray(entry) ||
+      typeof entry.id !== 'string'
+    ) {
+      needsCompact = true;
+      break;
+    }
+  }
+  if (!needsCompact) {
+    return relics;
+  }
+  const compacted: RelicInstance[] = [];
+  for (let i = 0; i < relics.length; i += 1) {
+    if (i in relics) {
+      const entry = relics[i];
+      if (
+        entry != null &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        typeof entry.id === 'string'
+      ) {
+        compacted.push(entry);
+      }
+    }
+  }
+  return compacted;
+}
+
 function selectBossTrophyRelicCandidates(
   relics: readonly RelicInstance[],
   content?: ContentPack,
@@ -5027,7 +5070,10 @@ function selectBossTrophyRelicCandidates(
   if (content === undefined || content.relics.length === 0) {
     return [];
   }
-  const heldIds = new Set(relics.filter((relic) => relic != null && typeof relic.id === 'string').map((relic) => relic.id));
+  const safeRelics = compactRelicList(relics);
+  const heldIds = new Set(
+    safeRelics.filter((relic) => typeof relic.id === 'string').map((relic) => relic.id),
+  );
   const seen = new Set<string>();
   const unowned: RelicDef[] = [];
   for (const relic of content.relics) {
@@ -5082,7 +5128,7 @@ export function resolveBossVictoryRewards(
   params: ResolveBossVictoryRewardsParams,
 ): ResolveBossVictoryRewardsResult {
   let party = params.party;
-  let relics = params.relics;
+  let relics = compactRelicList(params.relics);
   let rngState = params.rngState;
   let floorHostility = params.floorHostility;
   let dungeon = params.dungeon;
@@ -5104,7 +5150,7 @@ export function resolveBossVictoryRewards(
         const chosenId = candidates[draw.value % candidates.length];
         if (chosenId !== undefined) {
           relics = [
-            ...(relics.some((r) => r == null) ? relics.filter((r) => r != null) : relics),
+            ...relics,
             {
               id: chosenId,
               active: true,
@@ -5345,7 +5391,10 @@ function selectEliteTrialRareRelicId(
   if (content === undefined || content.relics.length === 0) {
     return undefined;
   }
-  const heldIds = new Set(relics.filter((relic) => relic != null && typeof relic.id === 'string').map((relic) => relic.id.trim()));
+  const safeRelics = compactRelicList(relics);
+  const heldIds = new Set(
+    safeRelics.filter((relic) => typeof relic.id === 'string').map((relic) => relic.id.trim()),
+  );
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of content.relics) {
     if (typeof relic.id !== 'string') {
@@ -5419,12 +5468,13 @@ export interface ResolveEliteTrialVictoryRewardsResult {
 export function resolveEliteTrialVictoryRewards(
   params: ResolveEliteTrialVictoryRewardsParams,
 ): ResolveEliteTrialVictoryRewardsResult {
+  let relics = compactRelicList(params.relics);
   const trialId = params.battle.eliteTrialId;
   if (typeof trialId !== 'string' || trialId.trim().length === 0) {
     return {
       dungeon: params.dungeon,
       party: params.party,
-      relics: params.relics,
+      relics,
       floorHostility: params.floorHostility,
     };
   }
@@ -5435,7 +5485,6 @@ export function resolveEliteTrialVictoryRewards(
 
   let dungeon = markEliteTrialResolved(params.dungeon, trialId);
   let party = params.party;
-  let relics = params.relics;
   let floorHostility = params.floorHostility;
 
   if (kind === undefined || rewardKind === undefined) {
@@ -5477,7 +5526,7 @@ export function resolveEliteTrialVictoryRewards(
     if (chosenId !== undefined) {
       awardedRelicId = chosenId;
       relics = [
-        ...(relics.some((r) => r == null) ? relics.filter((r) => r != null) : relics),
+        ...relics,
         {
           id: chosenId,
           active: true,

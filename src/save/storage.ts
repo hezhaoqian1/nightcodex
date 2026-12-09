@@ -2838,15 +2838,29 @@ function partyCanDamageOnEnter(
   return false;
 }
 
-function triggeredEffectCanCauseTurn1EotDamage(trig: RelicDef['effects'][number]): boolean {
-  if (trig.op.op !== 'apply_status' || trig.op.stacks <= 0) {
+function triggeredEffectCanCauseTurn1EotDamage(
+  trig: RelicDef['effects'][number],
+  isRelic: boolean,
+): boolean {
+  if (
+    trig.op.op !== 'apply_status' ||
+    !Number.isFinite(trig.op.stacks) ||
+    Math.floor(trig.op.stacks) <= 0
+  ) {
     return false;
   }
-  if (trig.op.statusId === 'corrode' && trig.op.target === 'enemy') {
-    return trig.triggerStatusId !== 'corrode';
+  const statusId = trig.op.statusId.trim();
+  const isEotStatus =
+    (statusId === 'corrode' && trig.op.target === 'enemy') ||
+    (statusId === 'pending_echo' && trig.op.target === 'self');
+  if (!isEotStatus) {
+    return false;
   }
-  if (trig.op.statusId === 'pending_echo' && trig.op.target === 'self') {
-    return trig.triggerStatusId !== 'pending_echo';
+  if (trig.hook === 'on_hit') {
+    return trig.triggerStatusId === undefined || trig.triggerStatusId.trim().length === 0;
+  }
+  if (isRelic && trig.hook === 'on_battle_start') {
+    return true;
   }
   return false;
 }
@@ -2928,10 +2942,9 @@ function partyCanTriggerMultiBossPhaseOnTurn1(
       if (affix === undefined) {
         continue;
       }
-      if (affix.effects?.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig)) === true) {
-        return true;
-      }
-      if (affix.downside !== undefined && triggeredEffectCanCauseTurn1EotDamage(affix.downside)) {
+      if (
+        affix.effects?.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, false)) === true
+      ) {
         return true;
       }
     }
@@ -2944,12 +2957,12 @@ function partyCanTriggerMultiBossPhaseOnTurn1(
     if (relicDef === undefined) {
       continue;
     }
-    if (relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig))) {
+    if (relicDef.effects.some((trig) => triggeredEffectCanCauseTurn1EotDamage(trig, true))) {
       return true;
     }
     if (
       relicDef.downside !== undefined &&
-      triggeredEffectCanCauseTurn1EotDamage(relicDef.downside)
+      triggeredEffectCanCauseTurn1EotDamage(relicDef.downside, true)
     ) {
       return true;
     }
@@ -6898,6 +6911,14 @@ function isValidRunStateShape(
     }
     if (battleTurnNow === 2 && validatedBossState.phase === 3) {
       if (isNonAdvancingBossEv) {
+        const p2ThresholdBp = activeBossSpec.phaseThresholdsBp[0];
+        const p2ThresholdHp =
+          activeBossEnemy !== undefined && p2ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
+            ? Math.max(
+                1,
+                Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p2ThresholdBp) / 10000),
+              )
+            : null;
         const p3ThresholdBp = activeBossSpec.phaseThresholdsBp[1];
         const p3ThresholdHp =
           activeBossEnemy !== undefined && p3ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
@@ -6906,14 +6927,6 @@ function isValidRunStateShape(
                 Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p3ThresholdBp) / 10000),
               )
             : null;
-        const minPhase3DamageDealt =
-          activeBossEnemy !== undefined
-            ? Math.max(
-                1,
-                activeBossEnemy.maxHp - activeBossEnemy.hp,
-                p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp : 1,
-              )
-            : 1;
         const validatedMembersForP3 = members as readonly ValidatedCreatureShape[];
         const validatedRelicsForP3 = relics as readonly {
           readonly id: string;
@@ -6940,6 +6953,10 @@ function isValidRunStateShape(
           activeBossEnemy !== undefined
             ? effectiveSpeciesById.get(activeBossEnemy.speciesId)
             : undefined;
+        const bossP1HasHpPctSkill = (bossSpeciesForP2?.skillIds ?? []).some((skillId) => {
+          const skill = effectiveSkillsById.get(skillId);
+          return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
+        });
         const bossP2SkillIds =
           activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds ??
           bossSpeciesForP2?.skillIds ??
@@ -6948,11 +6965,46 @@ function isValidRunStateShape(
           const skill = effectiveSkillsById.get(skillId);
           return skill !== undefined && skill.cost.type === 'hp_pct' && skill.cost.amount > 0;
         });
+        const minPhase3DamageDealt = bossP2HasHpPctSkill
+          ? bossP1HasHpPctSkill
+            ? 0
+            : p2ThresholdHp !== null && activeBossEnemy !== undefined
+              ? Math.max(1, activeBossEnemy.maxHp - p2ThresholdHp)
+              : 1
+          : bossP1HasHpPctSkill
+            ? p2ThresholdHp !== null && activeBossEnemy !== undefined
+              ? Math.max(
+                  1,
+                  p2ThresholdHp - activeBossEnemy.hp,
+                  p3ThresholdHp !== null ? p2ThresholdHp - p3ThresholdHp : 1,
+                )
+              : 1
+            : activeBossEnemy !== undefined
+              ? Math.max(
+                  1,
+                  activeBossEnemy.maxHp - activeBossEnemy.hp,
+                  p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp : 1,
+                )
+              : 1;
+        const codexRecordForP3 = value['codex'] as {
+          readonly entries: Readonly<Record<string, { readonly pactedCount: number }>>;
+        };
+        const codexEntriesForP3 = codexRecordForP3.entries;
         const hadPossiblePartyReplacement =
           validatedMembersForP3.length === 3 &&
-          (battle['pactAttempts'] as number) >= 1 &&
+          (battle['pactAttempts'] as number) === 1 &&
+          (battle['enemyEnrageStacks'] as number) === 0 &&
           (stats['pactsSucceeded'] as number) >= 1 &&
-          (battle['enemyEnrageStacks'] as number) < (battle['pactAttempts'] as number);
+          validatedBattleEnemies !== undefined &&
+          validatedBattleEnemies.some(
+            (enemy) =>
+              enemy.uid !== validatedBossState.bossUid &&
+              enemy.hp === 0 &&
+              enemy.shield === 0 &&
+              Object.prototype.hasOwnProperty.call(codexEntriesForP3, enemy.speciesId) &&
+              (codexEntriesForP3[enemy.speciesId]?.pactedCount ?? 0) >= 1 &&
+              validatedMembersForP3.some((member) => member.speciesId === enemy.speciesId),
+          );
         const requiresP2ShieldBreak =
           p2ShieldGain > 0 &&
           !hadPossiblePartyReplacement &&
@@ -6962,7 +7014,9 @@ function isValidRunStateShape(
           activeBossEnemy === undefined ||
           (stats['damageDealt'] as number) < minPhase3DamageDealt ||
           (requiresP2ShieldBreak && !bossShieldWasBroken) ||
-          (!bossP2HasHpPctSkill &&
+          (!bossP1HasHpPctSkill &&
+            !bossP2HasHpPctSkill &&
+            !hadPossiblePartyReplacement &&
             !partyCanTriggerMultiBossPhaseOnTurn1(
               validatedMembersForP3,
               validatedBattleEnemies ?? [],
@@ -7379,20 +7433,25 @@ function isValidRunStateShape(
                   prevEv['speciesId'],
                 ) &&
                 (codexEntriesForClearAdds[prevEv['speciesId']]?.pactedCount ?? 0) >= 1 &&
-                precedingBossEvents
-                  .slice(0, prevIdx)
-                  .some(
-                    (attEv) =>
-                      attEv['type'] === 'pact_attempted' &&
-                      attEv['speciesId'] === prevEv['speciesId'],
-                  ) &&
-                validatedBattleEnemies.some(
-                  (enemy) =>
-                    enemy.uid !== validatedBossState.bossUid &&
-                    enemy.hp === 0 &&
-                    enemy.shield === 0 &&
-                    enemy.speciesId === prevEv['speciesId'],
-                )),
+                prevIdx > 0 &&
+                (() => {
+                  const attEv = precedingBossEvents[prevIdx - 1];
+                  return (
+                    attEv !== undefined &&
+                    attEv['type'] === 'pact_attempted' &&
+                    attEv['speciesId'] === prevEv['speciesId'] &&
+                    attEv['chanceBp'] === prevEv['chanceBp'] &&
+                    typeof attEv['targetUid'] === 'string' &&
+                    attEv['targetUid'] !== validatedBossState.bossUid &&
+                    validatedBattleEnemies.some(
+                      (enemy) =>
+                        enemy.uid === attEv['targetUid'] &&
+                        enemy.hp === 0 &&
+                        enemy.shield === 0 &&
+                        enemy.speciesId === prevEv['speciesId'],
+                    )
+                  );
+                })()),
           );
           if (!hasPrecedingAddCleared) {
             return false;
@@ -8481,7 +8540,7 @@ function isValidSimEvent(
         typeof value['succeeded'] === 'boolean' &&
         isBoundedNonNegInt(value['chanceBp'], 10000) &&
         typeof value['enraged'] === 'boolean' &&
-        !(value['succeeded'] === true && value['enraged'] === true)
+        value['enraged'] !== value['succeeded']
       );
     case 'unit_fainted':
       return (
