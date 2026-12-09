@@ -657,9 +657,8 @@ describe('[R65-C2][P1] Residual null/prototype-key hardening across UI adapters 
       } as RunState;
       const exploreVm = projectRunStateToViewModel(malformedExplore, { content: CONTENT_PACK });
       expect(exploreVm.codex.totalSpecies).toBeGreaterThan(0);
-      if (exploreVm.latestEventLine) {
-        assertCleanPlayerCopy(exploreVm.latestEventLine, 'explore whisper with null codex');
-      }
+      expect(exploreVm.latestEventLine).toBeTruthy();
+      assertCleanPlayerCopy(exploreVm.latestEventLine!, 'explore whisper with null codex');
 
       const malformedGameover = {
         ...malformedExplore,
@@ -700,9 +699,8 @@ describe('[R65-C2][P1] Residual null/prototype-key hardening across UI adapters 
     const protoVm = projectRunStateToViewModel(protoRun, { content: protoPack });
     expect(protoVm.codex.nextTarget).not.toBeNull();
     assertCleanPlayerCopy(protoVm.codex.nextTarget!.summary, 'codex nextTarget prototype key');
-    if (protoVm.latestEventLine) {
-      assertCleanPlayerCopy(protoVm.latestEventLine, 'move_blocked prototype dir');
-    }
+    expect(protoVm.latestEventLine).toBeTruthy();
+    assertCleanPlayerCopy(protoVm.latestEventLine!, 'move_blocked prototype dir');
   });
 
   it('settlementOverlay.ts guards CLAN_LABELS/ELEMENT_LABELS prototype keys on newlyBoundBeasts without throwing or leaking function', () => {
@@ -1432,6 +1430,53 @@ describe('R65-C CSS structural integrity & redlines', () => {
     expect(first660).toBeGreaterThan(-1);
     expect(last780).toBeLessThan(first660);
 
+    const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const fontScaleTokens = new Map<string, number>();
+    for (const match of cssNoComments.matchAll(
+      /(--nc-fs-[a-z0-9-]+)\s*:\s*([0-9]*\.?[0-9]+)(px|rem)\b/gi,
+    )) {
+      const token = match[1]!;
+      const value = Number(match[2]);
+      const unit = match[3]!.toLowerCase();
+      if (unit === 'px') {
+        expect(value, `Typography token ${token} below 12px floor: ${match[0]}`).toBeGreaterThanOrEqual(12);
+      } else {
+        expect(value, `Typography token ${token} below 0.75rem floor: ${match[0]}`).toBeGreaterThanOrEqual(0.75);
+      }
+      fontScaleTokens.set(token, unit === 'px' ? value : value * 16);
+    }
+    expect(fontScaleTokens.size, 'Expected --nc-fs-* typography tokens in src/ui/styles.css').toBeGreaterThan(0);
+
+    const allFontSizeDecls = [...cssNoComments.matchAll(/font-size\s*:\s*([^;}\r\n]+)/gi)];
+    expect(allFontSizeDecls.length, 'Expected font-size declarations in src/ui/styles.css').toBeGreaterThan(0);
+    for (const match of allFontSizeDecls) {
+      const rawValue = match[1]!.replace(/\s*!important\s*$/i, '').trim();
+      const literalMatch = /^([0-9]*\.?[0-9]+)(px|rem)$/i.exec(rawValue);
+      if (literalMatch) {
+        const value = Number(literalMatch[1]);
+        const unit = literalMatch[2]!.toLowerCase();
+        if (unit === 'px') {
+          expect(value, `font-size below 12px floor: ${match[0]}`).toBeGreaterThanOrEqual(12);
+        } else {
+          expect(value, `font-size below 0.75rem floor: ${match[0]}`).toBeGreaterThanOrEqual(0.75);
+        }
+        continue;
+      }
+      const varMatch = /^var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([0-9]*\.?[0-9]+)(px|rem))?\s*\)$/i.exec(rawValue);
+      expect(varMatch, `Unsupported or unchecked font-size declaration: ${match[0]}`).not.toBeNull();
+      const tokenName = varMatch![1]!;
+      expect(fontScaleTokens.has(tokenName), `Unchecked font-size token var(${tokenName})`).toBe(true);
+      if (varMatch![2] && varMatch![3]) {
+        const fbValue = Number(varMatch![2]);
+        const fbUnit = varMatch![3].toLowerCase();
+        if (fbUnit === 'px') {
+          expect(fbValue, `font-size fallback below 12px floor: ${match[0]}`).toBeGreaterThanOrEqual(12);
+        } else {
+          expect(fbValue, `font-size fallback below 0.75rem floor: ${match[0]}`).toBeGreaterThanOrEqual(0.75);
+        }
+      }
+    }
+
     expect(css).not.toMatch(/#(?:ffffff|000000)\b/i);
     expect(css).not.toMatch(/backdrop-filter\s*:\s*blur\(/i);
     expect(css).not.toContain('★');
@@ -1788,5 +1833,21 @@ describe('R65-C CSS structural integrity & redlines', () => {
     expect(hexToRgb('  1A2B3C  ')).toBe(base);
     expect(withAlpha(' #E2A44F ', 0.5)).toBe(withAlpha(PALETTE.amberPrimary, 0.5));
     expect(withAlpha('not-a-hex', 0.5)).toBe(withAlpha(PALETTE.inkDeep, 0.5));
+  });
+
+  it('[Quality-Audit R-P2-2] resolveBattleFrontAllyIndex rejects primitive/array elements and skips non-finite hp consistently on sparse arrays', () => {
+    expect(
+      resolveBattleFrontAllyIndex([42, 'bad', true, []] as unknown as Parameters<
+        typeof resolveBattleFrontAllyIndex
+      >[0]),
+    ).toBe(-1);
+
+    const infHp = { isActive: false, hp: Number.POSITIVE_INFINITY };
+    const living = { isActive: false, hp: 20 };
+    expect(
+      resolveBattleFrontAllyIndex([null, infHp, living] as unknown as Parameters<
+        typeof resolveBattleFrontAllyIndex
+      >[0]),
+    ).toBe(2);
   });
 });

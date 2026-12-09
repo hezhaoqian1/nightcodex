@@ -37,6 +37,7 @@ export interface EliteTrialModalView {
 
 export interface EliteTrialModalCallbacks {
   readonly onChoose: (choice: EliteTrialChoice) => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface EliteTrialModalController {
@@ -420,7 +421,13 @@ export function mountEliteTrialModal(
       const curIdx = focusables.indexOf(active as HTMLButtonElement);
       const nextIdx =
         curIdx === -1 ? 0 : (curIdx + delta + focusables.length) % focusables.length;
-      focusables[nextIdx]?.focus?.();
+      const targetBtn = focusables[nextIdx];
+      if (targetBtn) {
+        targetBtn.focus?.();
+        if (focusables.length > 1 || targetBtn !== active) {
+          callbacks.onUiSound?.('focus');
+        }
+      }
       return;
     }
 

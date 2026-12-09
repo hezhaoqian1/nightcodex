@@ -37,6 +37,7 @@ export interface ChronicleModalCallbacks {
     mode: MetaBackupImportMode,
   ) => ChronicleImportCallbackResult;
   readonly onClose?: () => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface ChronicleModalOpenOptions {
@@ -568,6 +569,7 @@ export function mountChronicleModal(
     const rawCode = typeof backupInput.value === 'string' ? backupInput.value.trim() : '';
     if (rawCode.length === 0) {
       setBackupStatus(formatBackupImportError('empty'), 'error');
+      callbacks.onUiSound?.('focus');
       return;
     }
     const res = callbacks.onImportBackup(rawCode, mode);

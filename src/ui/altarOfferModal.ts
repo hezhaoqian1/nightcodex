@@ -38,6 +38,7 @@ export interface AltarOfferModalView {
 
 export interface AltarOfferModalCallbacks {
   readonly onChoose: (choice: 'offer' | 'leave') => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface AltarOfferModalController {
@@ -375,7 +376,13 @@ export function mountAltarOfferModal(
       const curIdx = focusables.indexOf(active as HTMLButtonElement);
       const nextIdx =
         curIdx === -1 ? 0 : (curIdx + delta + focusables.length) % focusables.length;
-      focusables[nextIdx]?.focus?.();
+      const targetBtn = focusables[nextIdx];
+      if (targetBtn) {
+        targetBtn.focus?.();
+        if (focusables.length > 1 || targetBtn !== active) {
+          callbacks.onUiSound?.('focus');
+        }
+      }
       return;
     }
 

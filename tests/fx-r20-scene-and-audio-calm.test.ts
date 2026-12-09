@@ -459,6 +459,12 @@ interface BootedSceneAccess {
     elapsedSec: number;
     durationSec: number;
   } | null;
+  altarBurst: {
+    x: number;
+    y: number;
+    elapsedSec: number;
+    durationSec: number;
+  } | null;
   syncMotionStimulusMode(): void;
   refreshViewModel(): void;
   renderExploreStage(
@@ -1018,6 +1024,57 @@ describe('[R20 F5-A][P1] Live reducedStimulus mid-outro clamp in syncMotionStimu
       scene.dispose();
     }
   });
+
+  it('[Quality-Audit R-P2-1] clamps non-staged pact outro (0.82s) to <= 0.64s under live reducedStimulus and <= 0.46s under live reducedMotion', () => {
+    const { scene, triggerOsReducedMotion } = bootExploreScene({ osReducedMotion: false });
+    try {
+      const baseState = scene.runState!;
+      const prevState = {
+        ...baseState,
+        phase: 'battle' as const,
+        battle: {
+          turn: 1,
+          allies: [],
+          foes: [],
+          activeAllyIndex: 0,
+        },
+      } as unknown as RunState;
+      const nextState = {
+        ...baseState,
+        phase: 'explore' as const,
+        battle: null,
+        lastEvents: [
+          { type: 'pact_resolved', succeeded: true, targetId: 'foe_1' },
+        ],
+      } as unknown as RunState;
+      const prevBattleView = {
+        turn: 1,
+        allies: [],
+        foes: [],
+        activeSkills: [],
+      } as unknown as BattleView;
+
+      // Full-motion non-staged pact outro starts at 0.82s (no bind_attempt event)
+      scene.updatePresentationState({ type: 'attempt_pact' }, prevState, nextState, prevBattleView);
+      expect(scene.battleOutroHideFoePlate).toBe(true);
+      expect(scene.boundOutroConvergeRemainingSec).toBe(0);
+      expect(scene.battleOutroRemainingSec).toBeCloseTo(0.82, 4);
+
+      // Switching OS reducedStimulus ON mid-outro clamps 0.82s -> 0.64s
+      triggerOsReducedMotion(true);
+      expect(scene.reducedMotion).toBe(false);
+      expect(scene.reducedStimulus).toBe(true);
+      expect(scene.battleOutroRemainingSec).toBeCloseTo(0.64, 4);
+
+      // Switching explicit reducedMotion ON mid-outro clamps 0.64s -> 0.46s
+      scene.storedMotionChoice = 'reduced';
+      scene.syncMotionStimulusMode();
+      expect(scene.reducedMotion).toBe(true);
+      expect(scene.battleOutroRemainingSec).toBeCloseTo(0.46, 4);
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
@@ -1119,6 +1176,50 @@ describe('[R20 F5-B][P1] trapBurst & tideSurgeBurst calm-stimulus alpha softenin
       expect(r49Added).toHaveLength(4);
       expect(r49Added[0]!.strokeStyle).toBe(withAlpha(PALETTE.inkDeep, 0.92));
       expect(r49Added[1]!.strokeStyle).toBe(withAlpha(PALETTE.dangerCoral, 0.88));
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Quality-Audit R-P1-2] trapBurst, tideSurgeBurst, and altarBurst render cleanly on minimal Canvas2D mock missing setLineDash with balanced saveDepth===0', () => {
+    const { scene } = bootExploreScene({
+      search: '?new=1&seed=20261201&trap=1&floorTheme=1',
+      osReducedMotion: true,
+    });
+    try {
+      const pPos = scene.runState!.dungeon.playerPos;
+      const makeNoDashRecorder = () => {
+        const rec = createStrokeRecorder();
+        delete (rec.ctx as unknown as Record<string, unknown>).setLineDash;
+        return rec;
+      };
+
+      scene.trapBurst = { x: pPos.x, y: pPos.y, kind: 'spike_plate', elapsedSec: 0.05, durationSec: 0.24 };
+      scene.tideSurgeBurst = null;
+      scene.altarBurst = null;
+      const recTrap = makeNoDashRecorder();
+      expect(() =>
+        scene.renderExploreStage(recTrap.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      expect(recTrap.saveDepth()).toBe(0);
+
+      scene.trapBurst = null;
+      scene.tideSurgeBurst = { x: pPos.x, y: pPos.y, elapsedSec: 0.05, durationSec: 0.24 };
+      scene.altarBurst = null;
+      const recTide = makeNoDashRecorder();
+      expect(() =>
+        scene.renderExploreStage(recTide.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      expect(recTide.saveDepth()).toBe(0);
+
+      scene.trapBurst = null;
+      scene.tideSurgeBurst = null;
+      scene.altarBurst = { x: pPos.x, y: pPos.y, elapsedSec: 0.05, durationSec: 0.24 };
+      const recAltar = makeNoDashRecorder();
+      expect(() =>
+        scene.renderExploreStage(recAltar.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      expect(recAltar.saveDepth()).toBe(0);
     } finally {
       scene.dispose();
     }

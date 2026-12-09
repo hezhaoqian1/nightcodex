@@ -143,26 +143,38 @@ function getSafePolarityLabel(polarity: unknown): string {
   return '词条';
 }
 
+function getSafeCodexEntries(codex: CodexView): readonly CodexEntryView[] {
+  return Array.isArray(codex.entries)
+    ? codex.entries.filter((e): e is CodexEntryView => e != null)
+    : [];
+}
+
 function entryHasWeaknessSkill(entry: CodexEntryView): boolean {
   const revealed = entry.discovered || safeInt(entry.boundCount, 0) > 0;
   if (!revealed || !Array.isArray(entry.skills) || entry.skills.length === 0) {
     return false;
   }
   return entry.skills.some((sk) => {
-    if (sk.trigger !== 'active') {
+    if (sk == null || sk.trigger !== 'active') {
       return false;
     }
     if (NON_WEAKNESS_DESC_SKILL_IDS.has(sk.id)) {
       return false;
     }
-    return sk.id === 'probe_weakness' || sk.description.includes('虚弱');
+    return (
+      sk.id === 'probe_weakness' ||
+      (typeof sk.description === 'string' && sk.description.includes('虚弱'))
+    );
   });
 }
 
 function extractRevealedPlaystyleTip(entry: CodexEntryView): string {
-  const explicit = entry.playstyleTip?.trim() ?? '';
+  const explicit = typeof entry.playstyleTip === 'string' ? entry.playstyleTip.trim() : '';
   if (explicit.length > 0) {
     return explicit;
+  }
+  if (typeof entry.lore !== 'string') {
+    return '';
   }
   let cleanLore = entry.lore.trim();
   const weakStart = cleanLore.lastIndexOf('（弱点：');
@@ -183,11 +195,11 @@ function entryMatchesSearchQuery(entry: CodexEntryView, normalizedQuery: string)
   const revealed = entry.discovered || safeInt(entry.boundCount, 0) > 0;
   const clanName = getSafeClanMeta(entry.clan).name;
   const elementLabel = `${getSafeElementLabel(entry.element)}行`;
-  const habitat = entry.habitatLabel ?? '';
+  const habitat = typeof entry.habitatLabel === 'string' ? entry.habitatLabel : '';
   const compactQuery = normalizedQuery.replace(/\s+/g, '');
 
   const matchesText = (raw: string | undefined): boolean => {
-    if (!raw || raw.length === 0) {
+    if (typeof raw !== 'string' || raw.length === 0) {
       return false;
     }
     return raw.toLowerCase().includes(normalizedQuery);
@@ -214,7 +226,7 @@ function entryMatchesSearchQuery(entry: CodexEntryView, normalizedQuery: string)
 
   if (Array.isArray(entry.skills)) {
     for (const sk of entry.skills) {
-      if (matchesText(sk.name) || matchesText(sk.description)) {
+      if (sk != null && (matchesText(sk.name) || matchesText(sk.description))) {
         return true;
       }
     }
@@ -250,10 +262,10 @@ function saveSkippedSpecies(ids: ReadonlySet<string>): void {
 }
 
 function entryMatchesFloor(entry: CodexEntryView, floorNum: number): boolean {
-  if (entry.floors && entry.floors.length > 0) {
+  if (Array.isArray(entry.floors) && entry.floors.length > 0) {
     return entry.floors.includes(floorNum);
   }
-  const habitat = entry.habitatLabel ?? '';
+  const habitat = typeof entry.habitatLabel === 'string' ? entry.habitatLabel : '';
   const bodyMatch = /第\s*([^层]+?)\s*层/.exec(habitat);
   if (bodyMatch && bodyMatch[1]) {
     const segments = bodyMatch[1]
@@ -404,13 +416,23 @@ function drawEntryCreature(
     return;
   }
   const revealed = entry.discovered || safeInt(entry.boundCount, 0) > 0;
+  const safeAffixIds: readonly string[] =
+    revealed && Array.isArray(entry.signatureAffixes)
+      ? entry.signatureAffixes
+          .filter(
+            (
+              a: CodexEntryView['signatureAffixes'][number],
+            ): a is CodexEntryView['signatureAffixes'][number] => a != null,
+          )
+          .map((a) => a.id)
+      : [];
   drawCreature(
     ctx,
     {
       speciesId: entry.speciesId,
       clan: entry.clan,
       element: entry.element,
-      affixes: revealed ? entry.signatureAffixes.map((a) => a.id) : [],
+      affixes: safeAffixIds,
       isBoss: entry.rarity === 'boss',
       undiscovered: !revealed,
       facing: 'right',
@@ -819,8 +841,14 @@ export function mountCodexModal(
   }
 
   function getFilteredEntries(entries: readonly CodexEntryView[]): readonly CodexEntryView[] {
+    if (!Array.isArray(entries)) {
+      return [];
+    }
     const normalizedQuery = searchQuery.trim().toLowerCase();
     return entries.filter((entry) => {
+      if (entry == null) {
+        return false;
+      }
       if (floorFilter !== 'all') {
         const floorNum = Number.parseInt(floorFilter, 10);
         if (!entryMatchesFloor(entry, floorNum)) {
@@ -863,7 +891,7 @@ export function mountCodexModal(
     if (base !== null && !skippedSpeciesIds.has(base.speciesId)) {
       return base;
     }
-    const candidate = codex.entries.find(
+    const candidate = getSafeCodexEntries(codex).find(
       (e) => safeInt(e.boundCount, 0) <= 0 && !skippedSpeciesIds.has(e.speciesId),
     );
     if (!candidate) {
@@ -1238,11 +1266,14 @@ export function mountCodexModal(
     }
 
     // Extract playstyleTip & weaknessNote (explicit fields or fallback parse) and display ABOVE skills above the fold
-    let displayLore = entry.lore;
-    let displayPlaystyle = entry.playstyleTip?.trim() ?? '';
-    let displayWeakness = entry.weaknessNote?.trim() ?? '';
+    const rawLore = typeof entry.lore === 'string' ? entry.lore : '';
+    let displayLore = rawLore;
+    let displayPlaystyle =
+      typeof entry.playstyleTip === 'string' ? entry.playstyleTip.trim() : '';
+    let displayWeakness =
+      typeof entry.weaknessNote === 'string' ? entry.weaknessNote.trim() : '';
     if (revealed) {
-      let cleanLore = entry.lore.trim();
+      let cleanLore = rawLore.trim();
       const weakStart = cleanLore.lastIndexOf('（弱点：');
       if (weakStart >= 0 && cleanLore.endsWith('）')) {
         if (!displayWeakness) {
@@ -1257,7 +1288,7 @@ export function mountCodexModal(
         }
         cleanLore = cleanLore.slice(0, playIdx).trim();
       }
-      displayLore = cleanLore.length > 0 ? cleanLore : entry.lore;
+      displayLore = cleanLore.length > 0 ? cleanLore : rawLore;
     }
 
     if (revealed && (displayPlaystyle.length > 0 || displayWeakness.length > 0)) {
@@ -1277,11 +1308,15 @@ export function mountCodexModal(
       detailPane.appendChild(playSection);
     }
 
-    if (revealed && entry.skills !== undefined && entry.skills.length > 0) {
+    const validSkills =
+      revealed && Array.isArray(entry.skills)
+        ? entry.skills.filter((sk): sk is NonNullable<CodexEntryView['skills']>[number] => sk != null)
+        : [];
+    if (validSkills.length > 0) {
       const skillsSection = createEl('section', 'nc-detail-section');
       skillsSection.appendChild(createEl('h4', 'nc-detail-section-title', '固有技能'));
       const skillList = createEl('div', 'nc-codex-skill-list');
-      for (const sk of entry.skills) {
+      for (const sk of validSkills) {
         const skCard = createEl(
           'div',
           sk.trigger === 'passive'
@@ -1303,14 +1338,16 @@ export function mountCodexModal(
         if (sk.rowTarget === 'back') {
           skTags.appendChild(createEl('span', 'nc-codex-skill-tag nc-codex-skill-tag--back', '越排'));
         }
-        if (sk.costTag && sk.costTag.trim().length > 0) {
+        if (typeof sk.costTag === 'string' && sk.costTag.trim().length > 0) {
           skTags.appendChild(
             createEl('span', 'nc-codex-skill-tag nc-codex-skill-tag--cost nc-num', sk.costTag),
           );
         }
         skHead.appendChild(skTags);
         skCard.appendChild(skHead);
-        skCard.appendChild(createEl('p', 'nc-codex-skill-desc', sk.description));
+        skCard.appendChild(
+          createEl('p', 'nc-codex-skill-desc', typeof sk.description === 'string' ? sk.description : ''),
+        );
         skillList.appendChild(skCard);
         lastSkillCardEl = skCard;
       }
@@ -1336,6 +1373,14 @@ export function mountCodexModal(
     affixSection.appendChild(createEl('h4', 'nc-detail-section-title', '特征词条'));
     const affixList = createEl('div', 'nc-affix-list');
 
+    const validSignatureAffixes: readonly CodexEntryView['signatureAffixes'][number][] =
+      Array.isArray(entry.signatureAffixes)
+        ? entry.signatureAffixes.filter(
+            (
+              affix: CodexEntryView['signatureAffixes'][number],
+            ): affix is CodexEntryView['signatureAffixes'][number] => affix != null,
+          )
+        : [];
     if (!revealed) {
       const hiddenAffix = createEl('div', 'nc-affix-card');
       hiddenAffix.appendChild(createEl('span', 'nc-affix-name', '未识词条'));
@@ -1343,7 +1388,7 @@ export function mountCodexModal(
         createEl('p', 'nc-affix-summary', '首次遭遇此兽后将揭示其代表性词条组合。'),
       );
       affixList.appendChild(hiddenAffix);
-    } else if (entry.signatureAffixes.length === 0) {
+    } else if (validSignatureAffixes.length === 0) {
       affixList.appendChild(
         createEl(
           'p',
@@ -1352,7 +1397,7 @@ export function mountCodexModal(
         ),
       );
     } else {
-      for (const affix of entry.signatureAffixes) {
+      for (const affix of validSignatureAffixes) {
         const card = createEl('div', `nc-affix-card nc-affix-card--${affix.polarity}`);
         const head = createEl('div', 'nc-affix-head');
         head.appendChild(createEl('span', 'nc-affix-name', affix.name));
@@ -1378,7 +1423,7 @@ export function mountCodexModal(
     if (!currentCodex) {
       return;
     }
-    const filtered = getFilteredEntries(currentCodex.entries);
+    const filtered = getFilteredEntries(getSafeCodexEntries(currentCodex));
     const renderedIds = new Set(
       renderedCardButtons
         .map((card) => card.dataset.speciesId)
@@ -1430,8 +1475,17 @@ export function mountCodexModal(
     const isSeen = boundCount <= 0 && !isSkipped && entry.discovered;
     const isUndiscovered = boundCount <= 0 && !isSkipped && !entry.discovered;
     const stateTag = boundCount > 0 ? 'b' : isSkipped ? 'k' : isSeen ? 's' : 'u';
-    const affixKey = entry.signatureAffixes.map((a) => `${a.id}:${a.polarity}`).join(',');
-    const floorsKey = (entry.floors ?? []).join(',');
+    const affixKey = Array.isArray(entry.signatureAffixes)
+      ? entry.signatureAffixes
+          .filter(
+            (
+              a: CodexEntryView['signatureAffixes'][number],
+            ): a is CodexEntryView['signatureAffixes'][number] => a != null,
+          )
+          .map((a) => `${a.id}:${a.polarity}`)
+          .join(',')
+      : '';
+    const floorsKey = Array.isArray(entry.floors) ? entry.floors.join(',') : '';
     const dprKey = String(getHiDpiRatio());
     const cacheKey = `${entry.speciesId}|${entry.name}|${entry.clan}|${entry.element}|${entry.rarity}|${revealed ? '1' : '0'}|${stateTag}|${boundCount}|${entry.habitatLabel ?? ''}|${floorsKey}|${entry.bondHint ? '1' : '0'}|${affixKey}|${dprKey}`;
     const cached = cardCacheBySpecies.get(entry.speciesId);
@@ -1609,9 +1663,11 @@ export function mountCodexModal(
 
     cancelPortraitBatchRaf();
 
+    const safeEntries = getSafeCodexEntries(currentCodex);
+
     // Prune cached cards for species no longer present in the active codex snapshot.
     if (cardCacheBySpecies.size > 0) {
-      const liveSpeciesIds = new Set(currentCodex.entries.map((e) => e.speciesId));
+      const liveSpeciesIds = new Set(safeEntries.map((e) => e.speciesId));
       for (const [speciesId, cachedCard] of cardCacheBySpecies) {
         if (!liveSpeciesIds.has(speciesId)) {
           releaseCanvases(cachedCard.canvases);
@@ -1646,7 +1702,7 @@ export function mountCodexModal(
 
     // Guide bar: next unbound (and non-skipped) target & floor
     const nextTarget = resolvePreferredNextTarget(currentCodex);
-    const skippedCount = currentCodex.entries.filter(
+    const skippedCount = safeEntries.filter(
       (e) => safeInt(e.boundCount, 0) <= 0 && skippedSpeciesIds.has(e.speciesId),
     ).length;
     const wantedMissingCount = Math.max(0, missingCount - skippedCount);
@@ -1680,7 +1736,7 @@ export function mountCodexModal(
 
     syncFilterChipStates();
 
-    const filtered = getFilteredEntries(currentCodex.entries);
+    const filtered = getFilteredEntries(safeEntries);
     renderedCardButtons = [];
     invalidateCardGeometryCache();
     gridContainer.replaceChildren();
@@ -2336,15 +2392,31 @@ export function mountCodexModal(
   // =========================================================================
   function computeCodexSignature(codex: CodexView): string {
     let sig = `${codex.boundSpeciesCount}/${codex.totalSpecies}:${codex.discoveredCount}:${codex.completionPct}:${codex.globalBonusSummary}:${codex.nextTarget?.speciesId ?? ''}:${codex.nextTarget?.floorLabel ?? ''}:${codex.nextTarget?.summary ?? ''}`;
-    for (const e of codex.entries) {
-      const affixSig = e.signatureAffixes.map((a) => `${a.id}:${a.polarity}`).join(',');
+    for (const e of getSafeCodexEntries(codex)) {
+      const affixSig = Array.isArray(e.signatureAffixes)
+        ? e.signatureAffixes
+            .filter(
+              (
+                a: CodexEntryView['signatureAffixes'][number],
+              ): a is CodexEntryView['signatureAffixes'][number] => a != null,
+            )
+            .map((a) => `${a.id}:${a.polarity}`)
+            .join(',')
+        : '';
       const statSig = e.baseStats
         ? `${e.baseStats.maxHp}/${e.baseStats.atk}/${e.baseStats.def}/${e.baseStats.spd}`
         : '';
-      const skillSig = (e.skills ?? [])
-        .map((s) => `${s.id}:${s.trigger}:${s.costTag ?? ''}:${s.rowTarget ?? ''}`)
-        .join(',');
-      const floorsSig = (e.floors ?? []).join(',');
+      const skillSig = Array.isArray(e.skills)
+        ? e.skills
+            .filter(
+              (
+                s: NonNullable<CodexEntryView['skills']>[number],
+              ): s is NonNullable<CodexEntryView['skills']>[number] => s != null,
+            )
+            .map((s) => `${s.id}:${s.trigger}:${s.costTag ?? ''}:${s.rowTarget ?? ''}`)
+            .join(',')
+        : '';
+      const floorsSig = Array.isArray(e.floors) ? e.floors.join(',') : '';
       sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${e.habitatLabel ?? ''}:${floorsSig}:${affixSig}:${statSig}:${skillSig}:${e.playstyleTip ?? ''}:${e.weaknessNote ?? ''}`;
     }
     return sig;
@@ -2352,8 +2424,8 @@ export function mountCodexModal(
 
   function pruneBoundFromSkipped(codex: CodexView): boolean {
     let pruned = false;
-    for (const e of codex.entries) {
-      if (e.boundCount > 0 && skippedSpeciesIds.delete(e.speciesId)) {
+    for (const e of getSafeCodexEntries(codex)) {
+      if (safeInt(e.boundCount, 0) > 0 && skippedSpeciesIds.delete(e.speciesId)) {
         pruned = true;
       }
     }
