@@ -179,6 +179,8 @@ describe('Package manifest and lockfile invariants', () => {
 
     expect(packageJson.scripts['build:release']).toContain('tools/balance/ts-loader.mjs');
     expect(packageJson.scripts['build:release']).toContain('tools/release/build.ts');
+    expect(packageJson.scripts['test']).toContain('--maxWorkers=2');
+    expect(packageJson.scripts['test:watch']).toContain('--maxWorkers=2');
     expect(packageJson.scripts['parity:strict']).toContain('--strict');
     expect(packageJson.scripts['validate:data']).toContain('tools/balance/validate.ts');
   });

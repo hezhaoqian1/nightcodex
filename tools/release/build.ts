@@ -141,14 +141,22 @@ interface PreparedBuildContext {
   readonly metadata: ReleasePackageMetadata;
 }
 
-let cachedViteModule: Promise<ViteRuntimeModule> | null = null;
-
-function loadViteModule(): Promise<ViteRuntimeModule> {
-  if (cachedViteModule === null) {
-    cachedViteModule = import('vite');
-  }
-  return cachedViteModule;
+export function createRetryableSingletonLoader<T>(loader: () => Promise<T>): () => Promise<T> {
+  let cached: Promise<T> | null = null;
+  return (): Promise<T> => {
+    if (cached === null) {
+      cached = Promise.resolve()
+        .then(loader)
+        .catch((err: unknown) => {
+          cached = null;
+          throw err;
+        });
+    }
+    return cached;
+  };
 }
+
+const loadViteModule = createRetryableSingletonLoader<ViteRuntimeModule>(() => import('vite'));
 
 export function compareAscii(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -931,12 +939,55 @@ export function parseBuildCliArgs(
   };
 }
 
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+function assertSafeWindowsPathSegments(rawOrResolved: string, displayLabel: string): void {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  if (/^[/\\]{2}[?.][/\\]/.test(rawOrResolved)) {
+    throw new Error(
+      `Refusing unsafe outDir "${displayLabel}": Windows device/extended-length path prefixes are forbidden.`,
+    );
+  }
+  const parsed = path.parse(rawOrResolved);
+  const remainder = rawOrResolved.slice(parsed.root.length);
+  const rawSegments = remainder.split(/[/\\]+/).filter((seg) => seg.length > 0);
+  for (const seg of rawSegments) {
+    if (seg === '.' || seg === '..') {
+      continue;
+    }
+    if (seg.trim().length === 0) {
+      throw new Error(
+        `Refusing unsafe outDir "${displayLabel}": whitespace-only path segment is forbidden on Windows.`,
+      );
+    }
+    if (/[.\s]$/.test(seg)) {
+      throw new Error(
+        `Refusing unsafe outDir "${displayLabel}": path segment "${seg}" ending with a dot or whitespace is forbidden on Windows.`,
+      );
+    }
+    if (seg.includes(':')) {
+      throw new Error(
+        `Refusing unsafe outDir "${displayLabel}": colon/NTFS stream in segment "${seg}" is forbidden on Windows.`,
+      );
+    }
+    if (WINDOWS_RESERVED_DEVICE_RE.test(seg)) {
+      throw new Error(
+        `Refusing unsafe outDir "${displayLabel}": Windows reserved device name "${seg}" is forbidden.`,
+      );
+    }
+  }
+}
+
 export function assertSafeOutDir(outDir: string, repoRoot: string = REPO_ROOT): string {
   if (outDir.trim().length === 0 || outDir.includes('\0')) {
     throw new Error('Refusing unsafe outDir: path must be a non-empty string without null bytes.');
   }
+  assertSafeWindowsPathSegments(outDir, outDir);
 
   const target = path.resolve(outDir);
+  assertSafeWindowsPathSegments(target, target);
   const root = path.resolve(repoRoot);
   const tmpRoot = path.resolve(os.tmpdir());
   const homeDir = path.resolve(os.homedir());
@@ -974,6 +1025,7 @@ export function assertSafeOutDir(outDir: string, repoRoot: string = REPO_ROOT): 
   }
 
   const canonicalTarget = resolveCanonicalThroughExistingAncestor(target, 'outDir');
+  assertSafeWindowsPathSegments(canonicalTarget, target);
 
   for (const candidate of [target, canonicalTarget]) {
     if (pathsEqual(path.parse(candidate).root, candidate)) {
@@ -991,11 +1043,13 @@ export function assertSafeOutDir(outDir: string, repoRoot: string = REPO_ROOT): 
     if (
       isStrictSubpath(candidate, root) ||
       isStrictSubpath(candidate, realRoot) ||
+      isStrictSubpath(candidate, homeDir) ||
+      isStrictSubpath(candidate, realHomeDir) ||
       isStrictSubpath(candidate, tmpRoot) ||
       isStrictSubpath(candidate, realTmpRoot)
     ) {
       throw new Error(
-        `Refusing unsafe outDir "${target}": cannot target an ancestor of repository root or temp root.`,
+        `Refusing unsafe outDir "${target}": cannot target an ancestor of repository root, user home directory, or temp root.`,
       );
     }
   }
@@ -1726,17 +1780,9 @@ function collectSortedRelativeFiles(currentDir: string, resolvedOutDir: string, 
   }
 }
 
-function resolveVitePackageJsonPath(repoRoot: string): string {
-  const localPath = path.join(repoRoot, 'node_modules', 'vite', 'package.json');
-  if (fs.existsSync(localPath)) {
-    return localPath;
-  }
-  try {
-    const repoRequire = createRequire(path.join(repoRoot, 'package.json'));
-    return repoRequire.resolve('vite/package.json');
-  } catch {
-    return localPath;
-  }
+function resolveVitePackageJsonPath(): string {
+  const toolRequire = createRequire(import.meta.url);
+  return toolRequire.resolve('vite/package.json');
 }
 
 function readReleasePackageMetadata(repoRoot: string): ReleasePackageMetadata {
@@ -1769,7 +1815,13 @@ function readReleasePackageMetadata(repoRoot: string): ReleasePackageMetadata {
     throw new Error(`Invalid package.json metadata at "${pkgPath}".`);
   }
 
-  const vitePkgPath = resolveVitePackageJsonPath(repoRoot);
+  let vitePkgPath: string;
+  try {
+    vitePkgPath = resolveVitePackageJsonPath();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid installed Vite package metadata: ${msg}`);
+  }
   let rawVitePkg: unknown;
   try {
     rawVitePkg = JSON.parse(fs.readFileSync(vitePkgPath, 'utf8'));

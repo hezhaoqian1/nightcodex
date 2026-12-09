@@ -12,6 +12,7 @@ import {
   classifyArtifactKind,
   compareAscii,
   compareBuildPasses,
+  createRetryableSingletonLoader,
   formatHumanReport,
   parseBuildCliArgs,
   runReleaseBuild,
@@ -289,6 +290,50 @@ describe('assertSafeOutDir', () => {
       ).toThrow(/not a directory/i);
     } finally {
       fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks Windows device prefixes, trailing dot/space segments, NTFS ADS, and os.homedir() ancestors (Holistic P0 & P2)', () => {
+    const fakeRepo = makeTempDir('nightcodex-win-guard-repo-');
+    try {
+      // P2: Targeting an ancestor of os.homedir() (e.g. CI HOME inside os.tmpdir()) must be rejected
+      const mockedHomeParent = path.join(os.tmpdir(), 'nightcodex-ci-home-parent');
+      const mockedHome = path.join(mockedHomeParent, 'home');
+      const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(mockedHome);
+      try {
+        expect(() => assertSafeOutDir(mockedHomeParent, REPO_ROOT)).toThrow(
+          /ancestor of .*home/i,
+        );
+      } finally {
+        homedirSpy.mockRestore();
+      }
+
+      if (process.platform === 'win32') {
+        // P0: Windows \\?\ extended-length prefixes & trailing dot/space segments must never bypass safety guards
+        expect(() => assertSafeOutDir(`\\\\?\\${REPO_ROOT}\\src.`, REPO_ROOT)).toThrow(
+          /Refusing unsafe outDir/i,
+        );
+        expect(() => assertSafeOutDir(`\\\\?\\${REPO_ROOT}\\ `, REPO_ROOT)).toThrow(
+          /Refusing unsafe outDir/i,
+        );
+        expect(() => assertSafeOutDir(`\\\\?\\${os.tmpdir()}\\ `, REPO_ROOT)).toThrow(
+          /Refusing unsafe outDir/i,
+        );
+        expect(() => assertSafeOutDir(`\\\\.\\${REPO_ROOT}\\dist`, REPO_ROOT)).toThrow(
+          /Refusing unsafe outDir/i,
+        );
+        expect(() => assertSafeOutDir(path.join(fakeRepo, 'src.'), fakeRepo)).toThrow(
+          /Refusing unsafe outDir/i,
+        );
+        expect(() => assertSafeOutDir(path.join(fakeRepo, 'dist '), fakeRepo)).toThrow(
+          /Refusing unsafe outDir/i,
+        );
+        expect(() => assertSafeOutDir(path.join(fakeRepo, 'dist:ads'), fakeRepo)).toThrow(
+          /Refusing unsafe outDir/i,
+        );
+      }
+    } finally {
+      fs.rmSync(fakeRepo, { recursive: true, force: true });
     }
   });
 });
@@ -1288,6 +1333,17 @@ describe('buildArtifactManifest metadata validation', () => {
       expect(() => buildArtifactManifest(fakeRepo, outDir, verification, './')).toThrow(
         /Invalid package\.json metadata/i,
       );
+
+      // Holistic P1: Valid isolated repoRoot without local node_modules/vite must resolve tool's installed Vite
+      fs.writeFileSync(
+        path.join(fakeRepo, 'package.json'),
+        JSON.stringify({ name: 'isolated-demo', version: '1.2.3', dependencies: { phaser: '3.90.0' } }),
+        'utf8',
+      );
+      const isolatedManifest = buildArtifactManifest(fakeRepo, outDir, verification, './');
+      expect(isolatedManifest.packageName).toBe('isolated-demo');
+      expect(isolatedManifest.packageVersion).toBe('1.2.3');
+      expect(isolatedManifest.viteVersion).toMatch(/^\d+\.\d+\.\d+/);
     } finally {
       fs.rmSync(fakeRepo, { recursive: true, force: true });
     }
@@ -1365,9 +1421,27 @@ describe('runSingleCleanBuild preflight & lazy Vite loading (Findings #5 & #7)',
     }
   });
 
-  it('lazy-loads vite instead of eagerly importing it at module top level (Finding #7)', () => {
+  it('lazy-loads vite instead of eagerly importing it at module top level (Finding #7 & Holistic P2)', () => {
     const buildSrc = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'release', 'build.ts'), 'utf8');
-    expect(buildSrc).not.toMatch(/^\s*import\s+(?!type\b)[^;\n]*from\s+['"]vite['"]/m);
+    // Catch single-line, multi-line, and side-effect eager imports of 'vite' as well as require('vite')
+    expect(buildSrc).not.toMatch(/^\s*import\s+(?!type\b)(?:[^;]*?\bfrom\s+)?['"]vite['"]/m);
+    expect(buildSrc).not.toMatch(/\brequire\(\s*['"]vite['"]\s*\)/);
+  });
+
+  it('evicts rejected promises from createRetryableSingletonLoader so transient failures can retry (Holistic P2)', async () => {
+    let calls = 0;
+    const load = createRetryableSingletonLoader<string>(async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw new Error('transient import failure');
+      }
+      return 'vite-runtime-ok';
+    });
+
+    await expect(load()).rejects.toThrow(/transient import failure/);
+    expect(await load()).toBe('vite-runtime-ok');
+    expect(await load()).toBe('vite-runtime-ok');
+    expect(calls).toBe(2);
   });
 });
 
