@@ -118,29 +118,67 @@ export function computeBaseCampHarvestSchedule(cardCount: number): BaseCampHarve
 }
 
 /**
- * Resolves compact first-return / early-run Base Camp contextual guidance copy (M3-2).
- * Returns `null` for veterans (`runsAttempted > 2`) or malformed inputs so experienced players see zero extra chrome.
+ * Resolves the canonical ordered list of visible squad starter IDs for a `BaseCampView`:
+ * deduplicated, filtered to species present in live `starters`, and capped to `maxPartySize`.
  */
-export function resolveBaseCampOnboardingGuide(view: BaseCampView): string | null {
+export function resolveVisibleSelectedStarterIds(
+  view: unknown,
+  starters?: readonly BaseCampStarterOptionView[],
+): string[] {
   if (!isRecord(view)) {
-    return null;
+    return [];
   }
+  const liveStarters: readonly unknown[] =
+    starters === undefined ? safeStarters(view) : Array.isArray(starters) ? starters : [];
+  if (liveStarters.length === 0) {
+    return [];
+  }
+  const liveIds = new Set<string>();
+  for (let i = 0; i < liveStarters.length; i += 1) {
+    const s = liveStarters[i];
+    if (isRecord(s) && typeof s.speciesId === 'string' && s.speciesId.length > 0) {
+      liveIds.add(s.speciesId);
+    }
+  }
+  if (liveIds.size === 0) {
+    return [];
+  }
+  const maxParty = safeInt(view.maxPartySize, 1, 3);
+  const rawSelectedIds = safeSelectedStarterIds(view);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < rawSelectedIds.length; i += 1) {
+    const id = rawSelectedIds[i]!;
+    if (liveIds.has(id) && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+      if (out.length >= maxParty) {
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function resolveBaseCampOnboardingGuideWithData(
+  view: BaseCampView,
+  starters: readonly BaseCampStarterOptionView[],
+  visibleSelectedIds: readonly string[],
+): string | null {
   const runsAttempted = safeInt(view.runsAttempted, 0);
   if (runsAttempted > 2) {
     return null;
   }
-  const starters = safeStarters(view);
+  const visibleSelectedSet = new Set(visibleSelectedIds);
   const hasJustUnlockedStarter = starters.some(
-    (s) => s.unlockedJustNow === true && s.state === 'unlocked',
+    (s) => s.unlockedJustNow === true && s.state !== 'locked' && !visibleSelectedSet.has(s.speciesId),
   );
   if (hasJustUnlockedStarter) {
     return '✦ 新首发已解锁：点击右侧带「✦ 新解锁」标记的夜兽即可换入左侧 [1][2][3] 出征阵容，点「设为主战」定为开场主战。';
   }
   if (runsAttempted >= 1) {
     const returnLead = runsAttempted === 1 ? '初归灯台' : '再归灯台';
-    const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
-    const selectedIds = safeSelectedStarterIds(view).slice(0, maxParty);
-    const mossIdx = selectedIds.indexOf('corrode_moss');
+    const mossIdx = visibleSelectedIds.indexOf('corrode_moss');
     const pactGuide =
       mossIdx === 0
         ? '下局由 [1] 苔蚀兽直接叠虚弱再按 [P] 结契'
@@ -165,6 +203,19 @@ export function resolveBaseCampOnboardingGuide(view: BaseCampView): string | nul
     return `${returnLead}：当前兽谱尚未收录夜兽。右侧可查各夜兽解锁条件——${pactGuide}，即可开启兽谱共鸣并壮大编队！`;
   }
   return '出征前可调整 [1][2][3] 首发阵容（[1] 号位为开场主战）；整备完毕按 [Enter] 提灯进入第 1 层。';
+}
+
+/**
+ * Resolves compact first-return / early-run Base Camp contextual guidance copy (M3-2).
+ * Returns `null` for veterans (`runsAttempted > 2`) or malformed inputs so experienced players see zero extra chrome.
+ */
+export function resolveBaseCampOnboardingGuide(view: BaseCampView): string | null {
+  if (!isRecord(view)) {
+    return null;
+  }
+  const starters = safeStarters(view);
+  const visibleSelectedIds = resolveVisibleSelectedStarterIds(view, starters);
+  return resolveBaseCampOnboardingGuideWithData(view, starters, visibleSelectedIds);
 }
 
 const SIG_FIELD = '\u001f';
@@ -218,6 +269,9 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
 function addClass(el: HTMLElement, token: string): void {
   if (!token) return;
   if (el.classList && typeof el.classList.add === 'function') {
+    if (typeof el.classList.contains === 'function' && el.classList.contains(token)) {
+      return;
+    }
     el.classList.add(token);
     return;
   }
@@ -231,11 +285,16 @@ function addClass(el: HTMLElement, token: string): void {
 function removeClass(el: HTMLElement, token: string): void {
   if (!token) return;
   if (el.classList && typeof el.classList.remove === 'function') {
+    if (typeof el.classList.contains === 'function' && !el.classList.contains(token)) {
+      return;
+    }
     el.classList.remove(token);
     return;
   }
-  const tokens = el.className.split(/\s+/).filter((t) => t.length > 0 && t !== token);
-  el.className = tokens.join(' ');
+  const tokens = el.className.split(/\s+/).filter(Boolean);
+  if (tokens.includes(token)) {
+    el.className = tokens.filter((t) => t !== token).join(' ');
+  }
 }
 
 function toggleClass(el: HTMLElement, token: string, force: boolean): void {
@@ -686,17 +745,21 @@ function computeHarvestSignature(lastRun: BaseCampLastRunView | null | undefined
   return base === null ? null : `${base}${SIG_FIELD}${dpr}`;
 }
 
-function computeSquadSignature(view: BaseCampView, isPreview: boolean, dpr: number): string {
-  const starters = safeStarters(view);
-  const selectedIds = safeSelectedStarterIds(view);
+function computeSquadSignature(
+  view: BaseCampView,
+  isPreview: boolean,
+  dpr: number,
+  starters: readonly BaseCampStarterOptionView[],
+  visibleSelectedIds: readonly string[],
+): string {
   const starterMap = new Map<string, BaseCampStarterOptionView>();
   for (let i = 0; i < starters.length; i += 1) {
     const s = starters[i]!;
     starterMap.set(s.speciesId, s);
   }
-  let out = `${dpr}${SIG_FIELD}${Math.max(1, safeInt(view.maxPartySize, 3))}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${selectedIds.length}`;
-  for (let i = 0; i < selectedIds.length; i += 1) {
-    const id = selectedIds[i]!;
+  let out = `${dpr}${SIG_FIELD}${safeInt(view.maxPartySize, 1, 3)}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${visibleSelectedIds.length}`;
+  for (let i = 0; i < visibleSelectedIds.length; i += 1) {
+    const id = visibleSelectedIds[i]!;
     const s = starterMap.get(id);
     if (s) {
       out +=
@@ -715,15 +778,15 @@ function computeRosterSignature(
   clan: ClanFilter,
   isPreview: boolean,
   dpr: number,
+  starters: readonly BaseCampStarterOptionView[],
+  visibleSelectedIds: readonly string[],
 ): string {
-  const starters = safeStarters(view);
-  const selectedIds = safeSelectedStarterIds(view);
   let out =
-    `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${Math.max(1, safeInt(view.maxPartySize, 3))}` +
+    `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${safeInt(view.maxPartySize, 1, 3)}` +
     `${SIG_FIELD}${safeInt(view.unlockedCount, 0)}${SIG_FIELD}${safeInt(view.lockedCount, 0)}` +
-    `${SIG_GROUP}${selectedIds.length}`;
-  for (let i = 0; i < selectedIds.length; i += 1) {
-    out += `${SIG_FIELD}${selectedIds[i]!}`;
+    `${SIG_GROUP}${visibleSelectedIds.length}`;
+  for (let i = 0; i < visibleSelectedIds.length; i += 1) {
+    out += `${SIG_FIELD}${visibleSelectedIds[i]!}`;
   }
   out += `${SIG_GROUP}${starters.length}`;
   for (let i = 0; i < starters.length; i += 1) {
@@ -1477,7 +1540,7 @@ export function mountBaseCampOverlay(
 
   const onStartClick = (): void => {
     if (destroyed || startBtn.disabled || currentView === null) return;
-    const selectedIds = safeSelectedStarterIds(currentView);
+    const selectedIds = resolveVisibleSelectedStarterIds(currentView);
     if (selectedIds.length === 0) return;
     startBtn.blur?.();
     handlers?.onStartRun?.([...selectedIds]);
@@ -1527,28 +1590,36 @@ export function mountBaseCampOverlay(
     for (const [val, btn] of availabilityButtons) {
       const active = val === availabilityFilter;
       toggleClass(btn, 'nc-filter-chip--active', active);
-      btn.setAttribute('aria-pressed', String(active));
+      const nextPressed = String(active);
+      if (btn.getAttribute('aria-pressed') !== nextPressed) {
+        btn.setAttribute('aria-pressed', nextPressed);
+      }
     }
     for (const [val, btn] of clanButtons) {
       const active = val === clanFilter;
       toggleClass(btn, 'nc-filter-chip--active', active);
-      btn.setAttribute('aria-pressed', String(active));
+      const nextPressed = String(active);
+      if (btn.getAttribute('aria-pressed') !== nextPressed) {
+        btn.setAttribute('aria-pressed', nextPressed);
+      }
     }
   }
 
-  function updateAvailabilityCounts(view: BaseCampView): void {
+  function updateAvailabilityCounts(view: BaseCampView, startersCount: number): void {
     const allBtn = availabilityButtons.get('all');
     const unlockedBtn = availabilityButtons.get('unlocked');
     const lockedBtn = availabilityButtons.get('locked');
-    const startersCount = safeStarters(view).length;
-    if (allBtn) {
-      allBtn.textContent = `全部 (${startersCount})`;
+    const nextAllText = `全部 (${startersCount})`;
+    if (allBtn && allBtn.textContent !== nextAllText) {
+      allBtn.textContent = nextAllText;
     }
-    if (unlockedBtn) {
-      unlockedBtn.textContent = `可选 (${safeInt(view.unlockedCount, 0)})`;
+    const nextUnlockedText = `可选 (${safeInt(view.unlockedCount, 0)})`;
+    if (unlockedBtn && unlockedBtn.textContent !== nextUnlockedText) {
+      unlockedBtn.textContent = nextUnlockedText;
     }
-    if (lockedBtn) {
-      lockedBtn.textContent = `未解锁 (${safeInt(view.lockedCount, 0)})`;
+    const nextLockedText = `未解锁 (${safeInt(view.lockedCount, 0)})`;
+    if (lockedBtn && lockedBtn.textContent !== nextLockedText) {
+      lockedBtn.textContent = nextLockedText;
     }
   }
 
@@ -1621,10 +1692,16 @@ export function mountBaseCampOverlay(
     clearHarvestTimers();
     cancelHarvestPortraitRaf();
     releaseCanvases(harvestCanvases);
-    clearElementChildren(harvestCardsRow);
-    clearElementChildren(unlockStripEl);
+    if (harvestCardsRow.children.length > 0) {
+      clearElementChildren(harvestCardsRow);
+    }
+    if (unlockStripEl.children.length > 0) {
+      clearElementChildren(unlockStripEl);
+    }
     removeClass(unlockStripEl, 'nc-basecamp-unlock-strip--ding');
-    unlockStripEl.hidden = true;
+    if (!unlockStripEl.hidden) {
+      unlockStripEl.hidden = true;
+    }
     harvestCards = [];
     unlockPills = [];
     unlockTotalCount = 0;
@@ -1639,9 +1716,17 @@ export function mountBaseCampOverlay(
     lastHarvestSkipPending = false;
   }
 
-  function syncFirstGuide(view: BaseCampView, isPreview: boolean): boolean {
+  function syncFirstGuide(
+    view: BaseCampView,
+    isPreview: boolean,
+    starters: readonly BaseCampStarterOptionView[],
+    visibleSelectedIds: readonly string[],
+  ): boolean {
     const prevHidden = firstGuideEl.hidden;
-    const guideText = isPreview || firstGuideDismissed ? null : resolveBaseCampOnboardingGuide(view);
+    const guideText =
+      isPreview || firstGuideDismissed
+        ? null
+        : resolveBaseCampOnboardingGuideWithData(view, starters, visibleSelectedIds);
     if (guideText === null) {
       if (!firstGuideEl.hidden) {
         restoreModalFocusFrom(firstGuideDismissBtn);
@@ -1673,14 +1758,32 @@ export function mountBaseCampOverlay(
     const nextBaseSig = computeHarvestBaseSignature(safeLastRun);
     const nextSig = computeHarvestSignature(safeLastRun, dpr);
     if (nextSig === null || nextBaseSig === null || safeLastRun === null) {
-      harvestSection.hidden = true;
+      if (!harvestSection.hidden) {
+        harvestSection.hidden = true;
+      }
+      const hadHarvestState =
+        lastHarvestSignature !== null ||
+        lastHarvestBaseSignature !== null ||
+        harvestCards.length > 0 ||
+        unlockPills.length > 0 ||
+        harvestCanvases.length > 0 ||
+        pendingTimers.size > 0 ||
+        harvestPortraitRafId !== null ||
+        harvestCardsRow.children.length > 0 ||
+        unlockStripEl.children.length > 0 ||
+        !unlockStripEl.hidden ||
+        lastHarvestSkipPending;
       lastHarvestSignature = null;
       lastHarvestBaseSignature = null;
-      clearHarvestDom();
+      if (hadHarvestState) {
+        clearHarvestDom();
+      }
       return;
     }
 
-    harvestSection.hidden = false;
+    if (harvestSection.hidden) {
+      harvestSection.hidden = false;
+    }
 
     if (nextSig === lastHarvestSignature) {
       if (instantReveal && hasPendingHarvestReveal()) {
@@ -1888,9 +1991,14 @@ export function mountBaseCampOverlay(
   // =========================================================================
   // Left Column: 3-Slot Squad Tray & Synergy Coverage
   // =========================================================================
-  function renderSquad(view: BaseCampView, isPreview: boolean): void {
+  function renderSquad(
+    view: BaseCampView,
+    isPreview: boolean,
+    starters: readonly BaseCampStarterOptionView[],
+    visibleSelectedIds: readonly string[],
+  ): void {
     const dpr = getHiDpiRatio();
-    const nextSig = computeSquadSignature(view, isPreview, dpr);
+    const nextSig = computeSquadSignature(view, isPreview, dpr, starters, visibleSelectedIds);
     if (nextSig === lastSquadSignature) {
       return;
     }
@@ -1907,9 +2015,7 @@ export function mountBaseCampOverlay(
     runCleanup(squadCleanupFns);
     clearElementChildren(squadSlotsEl);
 
-    const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
-    const starters = safeStarters(view);
-    const selectedIds = safeSelectedStarterIds(view);
+    const maxParty = safeInt(view.maxPartySize, 1, 3);
     const starterById = new Map<string, BaseCampStarterOptionView>();
     const livePortraitKeys = new Set<string>();
     for (const s of starters) {
@@ -1918,14 +2024,17 @@ export function mountBaseCampOverlay(
     }
 
     const selectedOptions: BaseCampStarterOptionView[] = [];
-    for (const id of selectedIds.slice(0, maxParty)) {
-      const found = starterById.get(id);
+    for (let i = 0; i < visibleSelectedIds.length; i += 1) {
+      const found = starterById.get(visibleSelectedIds[i]!);
       if (found) {
         selectedOptions.push(found);
       }
     }
 
-    squadCountEl.textContent = `${selectedOptions.length}/${maxParty}`;
+    const nextSquadCount = `${selectedOptions.length}/${maxParty}`;
+    if (squadCountEl.textContent !== nextSquadCount) {
+      squadCountEl.textContent = nextSquadCount;
+    }
     const usedClanCounts = new Map<ClanId, number>();
     const usedElementCounts = new Map<ElementId, number>();
     const activePortraitKeys = new Set<string>();
@@ -2612,11 +2721,11 @@ export function mountBaseCampOverlay(
       const toggle = handlers?.onToggleStarter;
       const swap = handlers?.onSwapStarter;
       if (currentView !== null) {
-        const maxParty = Math.max(1, safeInt(currentView.maxPartySize, 3));
-        const selectedIds = safeSelectedStarterIds(currentView);
-        const alreadySelected = selectedIds.includes(speciesId);
-        if (!alreadySelected && selectedIds.length >= maxParty) {
-          const removeId = selectedIds[selectedIds.length - 1];
+        const maxParty = safeInt(currentView.maxPartySize, 1, 3);
+        const visibleSelectedIds = resolveVisibleSelectedStarterIds(currentView);
+        const alreadySelected = visibleSelectedIds.includes(speciesId);
+        if (!alreadySelected && visibleSelectedIds.length >= maxParty) {
+          const removeId = visibleSelectedIds[visibleSelectedIds.length - 1];
           if (removeId !== undefined && removeId !== speciesId) {
             if (swap !== undefined) {
               swap(removeId, speciesId);
@@ -2655,16 +2764,29 @@ export function mountBaseCampOverlay(
     return entry;
   }
 
-  function renderRoster(view: BaseCampView, isPreview: boolean): boolean {
+  function renderRoster(
+    view: BaseCampView,
+    isPreview: boolean,
+    precomputedStarters?: readonly BaseCampStarterOptionView[],
+    precomputedVisibleSelectedIds?: readonly string[],
+  ): boolean {
     const dpr = getHiDpiRatio();
-    const nextSig = computeRosterSignature(view, availabilityFilter, clanFilter, isPreview, dpr);
+    const starters = precomputedStarters ?? safeStarters(view);
+    const visibleSelectedIds =
+      precomputedVisibleSelectedIds ?? resolveVisibleSelectedStarterIds(view, starters);
+    const nextSig = computeRosterSignature(
+      view,
+      availabilityFilter,
+      clanFilter,
+      isPreview,
+      dpr,
+      starters,
+      visibleSelectedIds,
+    );
     if (nextSig === lastRosterSignature) {
       return false;
     }
     lastRosterSignature = nextSig;
-
-    const starters = safeStarters(view);
-    const selectedIds = safeSelectedStarterIds(view);
 
     // Prune cached roster cards for species no longer present in the active snapshot
     if (rosterCardCache.size > 0) {
@@ -2680,17 +2802,17 @@ export function mountBaseCampOverlay(
       }
     }
 
-    const maxParty = Math.max(1, safeInt(view.maxPartySize, 3));
-    const isSquadFull = selectedIds.length >= maxParty;
+    const maxParty = safeInt(view.maxPartySize, 1, 3);
+    const isSquadFull = visibleSelectedIds.length >= maxParty;
     const lastSelectedId =
-      isSquadFull && selectedIds.length > 0
-        ? selectedIds[selectedIds.length - 1]
+      isSquadFull && visibleSelectedIds.length > 0
+        ? visibleSelectedIds[visibleSelectedIds.length - 1]
         : undefined;
     const lastSelectedStarter =
       lastSelectedId !== undefined
         ? starters.find((s) => s.speciesId === lastSelectedId)
         : undefined;
-    const lastSlotNum = selectedIds.length;
+    const lastSlotNum = visibleSelectedIds.length;
     const lastSelectedName = safeString(lastSelectedStarter?.name).trim();
     const quickSwapHint =
       lastSelectedName.length > 0
@@ -2781,7 +2903,9 @@ export function mountBaseCampOverlay(
       // Selected or Unlocked interactive starter button (patched in place)
       const entry = getOrCreateInteractiveRosterCard(starter, dpr);
       activeRosterEntries.add(entry);
-      const isSelected = starter.state === 'selected';
+      const visibleSlotIdx = visibleSelectedIds.indexOf(starter.speciesId);
+      const visibleSlotNumber = visibleSlotIdx >= 0 ? visibleSlotIdx + 1 : null;
+      const isSelected = visibleSlotNumber !== null;
       const isQuickSwap = !isSelected && isSquadFull;
       const classes = ['nc-starter-card'];
       if (isSelected) {
@@ -2796,7 +2920,7 @@ export function mountBaseCampOverlay(
         }
       }
       entry.el.className = classes.join(' ');
-      entry.el.dataset.starterState = starter.state;
+      entry.el.dataset.starterState = isSelected ? 'selected' : 'unlocked';
       if (isQuickSwap) {
         entry.el.dataset.quickSwap = 'true';
       } else {
@@ -2804,7 +2928,7 @@ export function mountBaseCampOverlay(
       }
       entry.el.setAttribute('aria-pressed', String(isSelected));
 
-      const isSoleSelected = isSelected && selectedIds.length <= 1;
+      const isSoleSelected = isSelected && visibleSelectedIds.length <= 1;
       const canActivateCard = isQuickSwap
         ? handlers?.onSwapStarter !== undefined || handlers?.onToggleStarter !== undefined
         : handlers?.onToggleStarter !== undefined;
@@ -2825,18 +2949,18 @@ export function mountBaseCampOverlay(
           ? `点击将「${starterName}」移出出征阵容`
           : isQuickSwap
             ? lastSelectedName.length > 0
-              ? `阵容已满 ${selectedIds.length}/${maxParty}：点击用「${starterName}」替换 [${lastSlotNum}]「${lastSelectedName}」`
-              : `阵容已满 ${selectedIds.length}/${maxParty}：点击用「${starterName}」替换末位后排`
+              ? `阵容已满 ${visibleSelectedIds.length}/${maxParty}：点击用「${starterName}」替换 [${lastSlotNum}]「${lastSelectedName}」`
+              : `阵容已满 ${visibleSelectedIds.length}/${maxParty}：点击用「${starterName}」替换末位后排`
             : `点击将「${starterName}」编入出征阵容`;
 
       let badgeText: string;
       let badgeClass: string;
       if (isSelected) {
         badgeText =
-          starter.selectedSlotNumber === 1 ||
-          starter.selectedSlotNumber === 2 ||
-          starter.selectedSlotNumber === 3
-            ? CARD_SLOT_BADGES[starter.selectedSlotNumber]
+          visibleSlotNumber === 1 ||
+          visibleSlotNumber === 2 ||
+          visibleSlotNumber === 3
+            ? CARD_SLOT_BADGES[visibleSlotNumber]
             : '已编入';
         badgeClass = 'nc-starter-badge nc-starter-badge--selected';
       } else if (starter.unlockedJustNow) {
@@ -3038,7 +3162,8 @@ export function mountBaseCampOverlay(
       if (isButtonOrLinkElement(active) || isButtonOrLinkElement(event.target)) {
         return;
       }
-      const keySelectedIds = currentView !== null ? safeSelectedStarterIds(currentView) : [];
+      const keySelectedIds =
+        currentView !== null ? resolveVisibleSelectedStarterIds(currentView) : [];
       if (
         !startBtn.disabled &&
         keySelectedIds.length > 0 &&
@@ -3110,47 +3235,83 @@ export function mountBaseCampOverlay(
     openState = true;
     currentView = view;
     currentIsPreview = isPreview;
-    backdrop.hidden = false;
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
     attachRosterScrollListener();
 
-    // Header stats & resonance meter
+    // Compute canonical live starters & visible selected squad IDs once per update()
+    const starters = safeStarters(view);
+    const visibleSelectedIds = resolveVisibleSelectedStarterIds(view, starters);
+
+    // Header stats & resonance meter (equality-guarded for 0-write idempotent updates)
     const runsAttempted = safeInt(view.runsAttempted, 0);
     const runsCompleted = safeInt(view.runsCompleted, 0);
     const bestFloor = safeInt(view.bestFloor, 0);
-    careerPillEl.textContent = `已潜 ${runsAttempted} 局 · 通关 ${runsCompleted} 局 · 最高第 ${bestFloor} 层`;
+    const nextCareerText = `已潜 ${runsAttempted} 局 · 通关 ${runsCompleted} 局 · 最高第 ${bestFloor} 层`;
+    if (careerPillEl.textContent !== nextCareerText) {
+      careerPillEl.textContent = nextCareerText;
+    }
 
     const boundCount = safeInt(view.codexBoundCount, 0);
     const totalSpecies = Math.max(1, safeInt(view.codexTotalSpecies, 1));
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
     const bonusStr = formatBonusPct(view.globalBonusPct);
-    resonanceTextEl.textContent = `兽谱 ${boundCount}/${totalSpecies} · 下局全员 +${bonusStr}%`;
-    resonanceTextEl.title = safeString(view.globalBonusSummary);
+    const nextResonanceText = `兽谱 ${boundCount}/${totalSpecies} · 下局全员 +${bonusStr}%`;
+    if (resonanceTextEl.textContent !== nextResonanceText) {
+      resonanceTextEl.textContent = nextResonanceText;
+    }
+    const nextBonusSummary = safeString(view.globalBonusSummary);
+    if (resonanceTextEl.title !== nextBonusSummary) {
+      resonanceTextEl.title = nextBonusSummary;
+    }
     const completionRatio = Math.max(0, Math.min(1, completionPct / 100));
-    resonanceTrack.setAttribute('aria-valuenow', String(completionPct));
-    if (resonanceFill.style) {
-      resonanceFill.style.transform = `scaleX(${completionRatio})`;
+    const nextCompletionStr = String(completionPct);
+    if (resonanceTrack.getAttribute('aria-valuenow') !== nextCompletionStr) {
+      resonanceTrack.setAttribute('aria-valuenow', nextCompletionStr);
+    }
+    const nextFillTransform = `scaleX(${completionRatio})`;
+    if (resonanceFill.style && resonanceFill.style.transform !== nextFillTransform) {
+      resonanceFill.style.transform = nextFillTransform;
     }
 
     const hasChronicle = handlers?.onOpenChronicle !== undefined;
-    chronicleBtn.hidden = !hasChronicle;
-    chronicleBtn.disabled = !hasChronicle;
-    codexBtn.hidden = handlers?.onOpenCodex === undefined;
+    if (chronicleBtn.hidden !== !hasChronicle) {
+      chronicleBtn.hidden = !hasChronicle;
+    }
+    if (chronicleBtn.disabled !== !hasChronicle) {
+      chronicleBtn.disabled = !hasChronicle;
+    }
+    const hideCodex = handlers?.onOpenCodex === undefined;
+    if (codexBtn.hidden !== hideCodex) {
+      codexBtn.hidden = hideCodex;
+    }
 
     // Embark & reset CTA states
-    const selectedIds = safeSelectedStarterIds(view);
-    const starters = safeStarters(view);
-    const hasSquad = selectedIds.length > 0;
-    startBtn.disabled = !hasSquad || isPreview || handlers?.onStartRun === undefined;
-    startBtn.textContent = isPreview
+    const hasSquad = visibleSelectedIds.length > 0;
+    const nextStartDisabled = !hasSquad || isPreview || handlers?.onStartRun === undefined;
+    if (startBtn.disabled !== nextStartDisabled) {
+      startBtn.disabled = nextStartDisabled;
+    }
+    const nextStartText = isPreview
       ? '预览模式 · 出征阵容展示'
       : hasSquad
         ? '[Enter] 提灯出征 · 第 1 层'
         : '请先编入至少 1 只夜兽';
-    resetBtn.disabled = isPreview || handlers?.onResetDefaultSquad === undefined;
+    if (startBtn.textContent !== nextStartText) {
+      startBtn.textContent = nextStartText;
+    }
+    const nextResetDisabled = isPreview || handlers?.onResetDefaultSquad === undefined;
+    if (resetBtn.disabled !== nextResetDisabled) {
+      resetBtn.disabled = nextResetDisabled;
+    }
 
     // Roster summary & availability tab counts
-    rosterSummaryEl.textContent = `已解锁 ${safeInt(view.unlockedCount, 0)}/${starters.length} · 未解锁 ${safeInt(view.lockedCount, 0)}`;
-    updateAvailabilityCounts(view);
+    const nextRosterSummary = `已解锁 ${safeInt(view.unlockedCount, 0)}/${starters.length} · 未解锁 ${safeInt(view.lockedCount, 0)}`;
+    if (rosterSummaryEl.textContent !== nextRosterSummary) {
+      rosterSummaryEl.textContent = nextRosterSummary;
+    }
+    updateAvailabilityCounts(view, starters.length);
     syncFilterChipStates();
 
     // Capture focused control identity before DOM reconciliation so keyboard focus never drops to body (R39 P2-10)
@@ -3179,13 +3340,13 @@ export function mountBaseCampOverlay(
     // Render Harvest, First-Return Guide, Squad, Loadout (Difficulty & Starting Relic), and Roster
     const prevHarvestSig = lastHarvestSignature;
     renderHarvest(view.lastRun, instantReveal);
-    const firstGuideChanged = syncFirstGuide(view, isPreview);
-    renderSquad(view, isPreview);
+    const firstGuideChanged = syncFirstGuide(view, isPreview, starters, visibleSelectedIds);
+    renderSquad(view, isPreview, starters, visibleSelectedIds);
     const loadoutRendered = renderLoadout(view, isPreview);
     if (loadoutRendered || lastHarvestSignature !== prevHarvestSig || firstGuideChanged || !wasOpen) {
       loadoutRelicScrollHintDirty = true;
     }
-    const rosterRendered = renderRoster(view, isPreview);
+    const rosterRendered = renderRoster(view, isPreview, starters, visibleSelectedIds);
     if (
       !rosterRendered &&
       (loadoutRendered || lastHarvestSignature !== prevHarvestSig || firstGuideChanged || !wasOpen)

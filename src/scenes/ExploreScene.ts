@@ -15177,7 +15177,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.runState !== null) {
       const d = this.runState.dungeon;
       const traps = d.traps;
-      if (Array.isArray(traps)) {
+      if (this.runState.trapMode === true && Array.isArray(traps)) {
         for (let i = 0; i < traps.length; i += 1) {
           const trap = traps[i];
           if (trap != null && trap.visible !== false && trap.pos != null && samePoint(trap.pos, playerPos)) {
@@ -15186,7 +15186,7 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       }
-      if (!hasPlayerOnFloorLandmark && Array.isArray(d.vaults)) {
+      if (!hasPlayerOnFloorLandmark && this.runState.vaultMode === true && Array.isArray(d.vaults)) {
         for (let i = 0; i < d.vaults.length; i += 1) {
           const vault = d.vaults[i];
           if (vault != null && vault.pos != null && samePoint(vault.pos, playerPos)) {
@@ -15195,7 +15195,7 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       }
-      if (!hasPlayerOnFloorLandmark && Array.isArray(d.sanctuaries)) {
+      if (!hasPlayerOnFloorLandmark && this.runState.sanctuaryMode === true && Array.isArray(d.sanctuaries)) {
         for (let i = 0; i < d.sanctuaries.length; i += 1) {
           const sanc = d.sanctuaries[i];
           if (sanc != null && sanc.pos != null && samePoint(sanc.pos, playerPos)) {
@@ -15204,7 +15204,7 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       }
-      if (!hasPlayerOnFloorLandmark && Array.isArray(d.altars)) {
+      if (!hasPlayerOnFloorLandmark && this.runState.altarMode === true && Array.isArray(d.altars)) {
         for (let i = 0; i < d.altars.length; i += 1) {
           const altar = d.altars[i];
           if (altar != null && altar.pos != null && samePoint(altar.pos, playerPos)) {
@@ -15213,7 +15213,7 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       }
-      if (!hasPlayerOnFloorLandmark && Array.isArray(d.eliteTrials)) {
+      if (!hasPlayerOnFloorLandmark && this.runState.eliteTrialMode === true && Array.isArray(d.eliteTrials)) {
         for (let i = 0; i < d.eliteTrials.length; i += 1) {
           const trial = d.eliteTrials[i];
           if (trial != null && trial.pos != null && samePoint(trial.pos, playerPos)) {
@@ -15313,11 +15313,21 @@ export class ExploreScene extends Phaser.Scene {
     // Pass A0: Resolved encounter remnants (ash cross for defeated, jade seal ring for pacted), sanctuary hearths, vaults, blood-pact altars & corridor traps
     if (this.runState !== null) {
       this.drawResolvedRemnants(ctx, this.runState.dungeon, metrics);
-      this.drawSanctuaryHearths(ctx, this.runState.dungeon, metrics, animTime);
-      this.drawVaultLandmark(ctx, this.runState.dungeon, metrics, animTime);
-      this.drawAltarLandmark(ctx, this.runState.dungeon, metrics, animTime);
-      this.drawEliteTrialLandmark(ctx, this.runState.dungeon, metrics, animTime);
-      this.drawTrapLandmark(ctx, this.runState.dungeon, metrics, animTime);
+      if (this.runState.sanctuaryMode === true) {
+        this.drawSanctuaryHearths(ctx, this.runState.dungeon, metrics, animTime);
+      }
+      if (this.runState.vaultMode === true) {
+        this.drawVaultLandmark(ctx, this.runState.dungeon, metrics, animTime);
+      }
+      if (this.runState.altarMode === true) {
+        this.drawAltarLandmark(ctx, this.runState.dungeon, metrics, animTime);
+      }
+      if (this.runState.eliteTrialMode === true) {
+        this.drawEliteTrialLandmark(ctx, this.runState.dungeon, metrics, animTime);
+      }
+      if (this.runState.trapMode === true) {
+        this.drawTrapLandmark(ctx, this.runState.dungeon, metrics, animTime);
+      }
     }
 
     // Pass A: Chasing beast movement trails (strictly clipped to currently visible tiles)
@@ -16301,6 +16311,9 @@ export class ExploreScene extends Phaser.Scene {
     metrics: ViewportMetrics,
     animTime: number,
   ): void {
+    if (this.runState?.sanctuaryMode !== true) {
+      return;
+    }
     const sanctuaries = dungeon.sanctuaries;
     if (!Array.isArray(sanctuaries) || sanctuaries.length === 0) {
       return;
@@ -16439,6 +16452,9 @@ export class ExploreScene extends Phaser.Scene {
     metrics: ViewportMetrics,
     animTime: number,
   ): void {
+    if (this.runState?.vaultMode !== true) {
+      return;
+    }
     const vaults = dungeon.vaults;
     if (!Array.isArray(vaults) || vaults.length === 0) {
       return;
@@ -16625,6 +16641,9 @@ export class ExploreScene extends Phaser.Scene {
     metrics: ViewportMetrics,
     animTime: number,
   ): void {
+    if (this.runState?.eliteTrialMode !== true) {
+      return;
+    }
     const trials = dungeon.eliteTrials;
     if (!Array.isArray(trials) || trials.length === 0) {
       return;
@@ -16728,6 +16747,9 @@ export class ExploreScene extends Phaser.Scene {
     metrics: ViewportMetrics,
     animTime: number,
   ): void {
+    if (this.runState?.altarMode !== true) {
+      return;
+    }
     const altars = dungeon.altars;
     if (!Array.isArray(altars) || altars.length === 0) {
       return;
@@ -17010,6 +17032,9 @@ export class ExploreScene extends Phaser.Scene {
     metrics: ViewportMetrics,
     animTime: number,
   ): void {
+    if (this.runState?.trapMode !== true) {
+      return;
+    }
     const traps = dungeon.traps;
     if (!Array.isArray(traps) || traps.length === 0) {
       return;
