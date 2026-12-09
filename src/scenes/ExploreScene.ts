@@ -3439,9 +3439,153 @@ function getCachedPrimaryFoeStatusChips(
 let lastResolvedBattleRef: BattleView | null = null;
 let lastResolvedBattleUnits: ResolvedBattleUnits | null = null;
 
-function safeSetLineDash(ctx: CanvasRenderingContext2D, segments: number[]): void {
-  if (typeof ctx.setLineDash === 'function') {
-    ctx.setLineDash(segments);
+const BACKDROP_VIEWPORT_OPTS = Object.freeze({ skipPlayerToken: true });
+
+// Pre-computed battle stage depth veil, dueling dais, plinth, faction rim & roamer cushion styles
+// (all derived once from registered PALETTE tokens for zero per-frame withAlpha() or cache churn).
+const BATTLE_VEIL_SKY_TOP = withAlpha(PALETTE.bgAbyss, 0.88);
+const BATTLE_VEIL_SKY_UPPER = withAlpha(PALETTE.bgAbyss, 0.84);
+const BATTLE_VEIL_HORIZON_MID = withAlpha(PALETTE.bgAbyss, 0.76);
+const BATTLE_VEIL_FOREGROUND_BOT = withAlpha(PALETTE.bgAbyss, 0.85);
+const BATTLE_VEIL_CLEAR = withAlpha(PALETTE.bgAbyss, 0);
+const BATTLE_VEIL_VIGNETTE_MID = withAlpha(PALETTE.bgAbyss, 0.22);
+const BATTLE_VEIL_VIGNETTE_EDGE = withAlpha(PALETTE.bgAbyss, 0.68);
+const BATTLE_VEIL_FALLBACK = withAlpha(PALETTE.bgAbyss, 0.82);
+const SETTLEMENT_VEIL_FILL = withAlpha(PALETTE.bgAbyss, 0.78);
+
+const BATTLE_COURT_TRAY_OUTER = withAlpha(PALETTE.inkDeep, 0.54);
+const BATTLE_COURT_TRAY_MID = withAlpha(PALETTE.bgIndigo, 0.30);
+const BATTLE_COURT_TRAY_INNER = withAlpha(PALETTE.inkDeep, 0.28);
+const BATTLE_COURT_TRAY_RIM = withAlpha(PALETTE.borderSubtle, 0.24);
+
+const BATTLE_DAIS_FLOOR_FILL = withAlpha(PALETTE.inkDeep, 0.24);
+const BATTLE_DAIS_OUTER_RING = withAlpha(PALETTE.borderSubtle, 0.44);
+const BATTLE_DAIS_INNER_RING = withAlpha(PALETTE.borderSubtle, 0.26);
+const BATTLE_DAIS_NOTCH_STROKE = withAlpha(PALETTE.borderStrong, 0.34);
+const BATTLE_DAIS_ALLY_RIM = withAlpha(PALETTE.allyTeal, 0.12);
+const BATTLE_DAIS_FOE_RIM = withAlpha(PALETTE.foeOchre, 0.12);
+
+const BATTLE_BOSS_ALTAR_CREST = withAlpha(PALETTE.amberMuted, 0.28);
+const BATTLE_BOSS_ALTAR_PHASE2 = withAlpha(PALETTE.amberPrimary, 0.22);
+const BATTLE_BOSS_ALTAR_PHASE2_INNER = withAlpha(PALETTE.amberPrimary, 0.14);
+const BATTLE_BOSS_ALTAR_CHARGE_HALO = withAlpha(PALETTE.dangerCoral, 0.14);
+
+const PLINTH_FRONT_CONTACT_SHADOW = withAlpha(PALETTE.inkDeep, 0.42);
+const PLINTH_SHADOW_FRONT = withAlpha(PALETTE.bgAbyss, 0.76);
+const PLINTH_SHADOW_BACK = withAlpha(PALETTE.bgAbyss, 0.58);
+const PLINTH_SHADOW_FAINTED = withAlpha(PALETTE.bgAbyss, 0.54);
+const PLINTH_FACE_FRONT = withAlpha(PALETTE.bgPanel, 0.95);
+const PLINTH_FACE_BACK = withAlpha(PALETTE.bgPanel, 0.80);
+const PLINTH_FACE_FAINTED = withAlpha(PALETTE.bgIndigo, 0.80);
+const PLINTH_BORDER_FAINTED = withAlpha(PALETTE.borderSubtle, 0.55);
+const PLINTH_CRACK_INK = withAlpha(PALETTE.inkDeep, 0.55);
+const PLINTH_CRACK_HIGHLIGHT = withAlpha(PALETTE.borderStrong, 0.35);
+
+const PLINTH_ALLY_BORDER_FRONT = withAlpha(PALETTE.allyTeal, 0.94);
+const PLINTH_ALLY_BORDER_BACK = withAlpha(PALETTE.allyTeal, 0.54);
+const PLINTH_ALLY_INNER_FRONT = withAlpha(PALETTE.jadeMid, 0.66);
+const PLINTH_ALLY_INNER_BACK = withAlpha(PALETTE.jadeMid, 0.36);
+const PLINTH_ALLY_CHEVRON = withAlpha(PALETTE.allyTeal, 0.90);
+
+const PLINTH_BOSS_AURA = withAlpha(PALETTE.amberPrimary, 0.42);
+const PLINTH_BOSS_BORDER_FRONT = withAlpha(PALETTE.amberBright, 0.95);
+const PLINTH_BOSS_BORDER_BACK = withAlpha(PALETTE.amberBright, 0.56);
+const PLINTH_FOE_BORDER_FRONT = withAlpha(PALETTE.foeOchre, 0.94);
+const PLINTH_FOE_BORDER_BACK = withAlpha(PALETTE.foeOchre, 0.52);
+const PLINTH_FOE_INNER_FRONT = withAlpha(PALETTE.foeOchre, 0.58);
+const PLINTH_FOE_INNER_BACK = withAlpha(PALETTE.foeOchre, 0.30);
+
+const FACTION_RIM_ALLY_OUTER_FRONT = withAlpha(PALETTE.allyTeal, 0.13);
+const FACTION_RIM_ALLY_OUTER_BACK = withAlpha(PALETTE.allyTeal, 0.09);
+const FACTION_RIM_ALLY_CORE_FRONT = withAlpha(PALETTE.jadeBright, 0.08);
+const FACTION_RIM_ALLY_CORE_BACK = withAlpha(PALETTE.jadeBright, 0.05);
+const FACTION_RIM_FOE_OUTER_FRONT = withAlpha(PALETTE.foeOchre, 0.14);
+const FACTION_RIM_FOE_OUTER_BACK = withAlpha(PALETTE.foeOchre, 0.09);
+const FACTION_RIM_FOE_CORE_FRONT = withAlpha(PALETTE.amberPrimary, 0.09);
+const FACTION_RIM_FOE_CORE_BACK = withAlpha(PALETTE.amberPrimary, 0.05);
+
+const ENCOUNTER_FLOOR_RING_NORMAL_CUSHION = withAlpha(PALETTE.foeOchre, 0.12);
+const ENCOUNTER_FLOOR_RING_NORMAL_STROKE = withAlpha(PALETTE.foeOchre, 0.78);
+
+function safeSetLineDash(
+  ctx: CanvasRenderingContext2D | null | undefined,
+  segments: number[],
+): void {
+  if (ctx == null) {
+    return;
+  }
+  try {
+    if (typeof ctx.setLineDash === 'function') {
+      ctx.setLineDash(segments);
+    }
+  } catch {
+    // Degrade cleanly on minimal or throwing canvas mocks so finally blocks always restore ctx.
+  }
+}
+
+function traceEllipseSafe(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+): void {
+  if (
+    rx <= 0 ||
+    ry <= 0 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(rx) ||
+    !Number.isFinite(ry)
+  ) {
+    return;
+  }
+  ctx.beginPath();
+  if (typeof ctx.ellipse === 'function') {
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    return;
+  }
+  ctx.save();
+  try {
+    ctx.translate(cx, cy);
+    ctx.scale(rx, ry);
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+  } finally {
+    ctx.restore();
+  }
+}
+
+function traceEllipticalArcSafe(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  startAngle: number,
+  endAngle: number,
+): void {
+  if (
+    rx <= 0 ||
+    ry <= 0 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(rx) ||
+    !Number.isFinite(ry)
+  ) {
+    return;
+  }
+  ctx.beginPath();
+  if (typeof ctx.ellipse === 'function') {
+    ctx.ellipse(cx, cy, rx, ry, 0, startAngle, endAngle);
+    return;
+  }
+  ctx.save();
+  try {
+    ctx.translate(cx, cy);
+    ctx.scale(rx, ry);
+    ctx.arc(0, 0, 1, startAngle, endAngle);
+  } finally {
+    ctx.restore();
   }
 }
 
@@ -3581,7 +3725,7 @@ function traceOctagon(
   ctx.closePath();
 }
 
-function drawOctagonalPlinth(
+function drawFaintedPlinthCrackSeal(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
@@ -3589,45 +3733,121 @@ function drawOctagonalPlinth(
   ry: number,
   isFront: boolean,
 ): void {
+  const x0 = cx - rx * 0.46;
+  const y0 = cy - ry * 0.42;
+  const x1 = cx - rx * 0.08;
+  const y1 = cy + ry * 0.05;
+  const x2 = cx + rx * 0.14;
+  const y2 = cy - ry * 0.06;
+  const x3 = cx + rx * 0.48;
+  const y3 = cy + ry * 0.42;
+  const bx = cx - rx * 0.24;
+  const by = cy + ry * 0.40;
+
+  // Weathered moonlit bevel along the upper lip of the fissure
+  ctx.strokeStyle = PLINTH_CRACK_HIGHLIGHT;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x0, y0 - 1);
+  ctx.lineTo(x1, y1 - 1);
+  ctx.lineTo(x2, y2 - 1);
+  ctx.lineTo(x3, y3 - 1);
+  ctx.moveTo(x1, y1 - 1);
+  ctx.lineTo(bx, by - 1);
+  ctx.stroke();
+
+  // Deep cracked-ink diagonal seal across the extinguished stele face
+  ctx.strokeStyle = PLINTH_CRACK_INK;
+  ctx.lineWidth = isFront ? 1.9 : 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.lineTo(x3, y3);
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(bx, by);
+  ctx.stroke();
+}
+
+function drawOctagonalPlinth(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  isFront: boolean,
+  isFainted = false,
+): void {
   const chamferX = rx * 0.56;
   const chamferY = ry * 0.56;
 
   ctx.save();
-  // Ground shadow
-  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1.08, 1.12, 6);
-  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
-  ctx.fill();
+  try {
+    // Deeper grounded ink contact shadow ellipse anchors living foreground units
+    if (isFront && !isFainted) {
+      traceEllipseSafe(ctx, cx, cy + 7, rx * 1.16, ry * 1.24);
+      ctx.fillStyle = PLINTH_FRONT_CONTACT_SHADOW;
+      ctx.fill();
+    }
 
-  // Carved stone base thickness
-  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 4);
-  ctx.fillStyle = PALETTE.inkDeep;
-  ctx.fill();
-
-  // Top face
-  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 0);
-  ctx.fillStyle = withAlpha(PALETTE.bgPanel, isFront ? 0.94 : 0.84);
-  ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.allyTeal, isFront ? 0.92 : 0.65);
-  ctx.lineWidth = isFront ? 2 : 1.4;
-  ctx.stroke();
-
-  // Inner carved jade ring
-  traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 0.76, 0.74, 0);
-  ctx.strokeStyle = withAlpha(PALETTE.jadeMid, isFront ? 0.62 : 0.42);
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  // Subtle ally chevron marker on front rim for shape redundancy
-  if (isFront) {
-    ctx.fillStyle = withAlpha(PALETTE.allyTeal, 0.88);
-    ctx.beginPath();
-    ctx.moveTo(cx, cy + ry - 2);
-    ctx.lineTo(cx + 6, cy + ry - 8);
-    ctx.lineTo(cx - 6, cy + ry - 8);
-    ctx.closePath();
+    // Cast stone shadow (tighter for back-row & fainted steles to reinforce front/back depth)
+    if (isFainted) {
+      traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1.04, 1.06, 4);
+      ctx.fillStyle = PLINTH_SHADOW_FAINTED;
+    } else if (isFront) {
+      traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1.09, 1.14, 6);
+      ctx.fillStyle = PLINTH_SHADOW_FRONT;
+    } else {
+      traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1.03, 1.06, 4);
+      ctx.fillStyle = PLINTH_SHADOW_BACK;
+    }
     ctx.fill();
+
+    // Carved stone base thickness
+    traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, isFainted ? 3 : isFront ? 4.5 : 3.5);
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.fill();
+
+    // Top face
+    traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 1, 1, 0);
+    ctx.fillStyle = isFainted
+      ? PLINTH_FACE_FAINTED
+      : isFront
+        ? PLINTH_FACE_FRONT
+        : PLINTH_FACE_BACK;
+    ctx.fill();
+    ctx.strokeStyle = isFainted
+      ? PLINTH_BORDER_FAINTED
+      : isFront
+        ? PLINTH_ALLY_BORDER_FRONT
+        : PLINTH_ALLY_BORDER_BACK;
+    ctx.lineWidth = isFainted ? (isFront ? 1.5 : 1.15) : isFront ? 2.1 : 1.3;
+    ctx.stroke();
+
+    if (isFainted) {
+      // Lights-out weathered stele: omit active jade ring & chevron, carve cracked-ink seal
+      drawFaintedPlinthCrackSeal(ctx, cx, cy, rx, ry, isFront);
+    } else {
+      // Inner carved jade ring
+      traceOctagon(ctx, cx, cy, rx, ry, chamferX, chamferY, 0.76, 0.74, 0);
+      ctx.strokeStyle = isFront ? PLINTH_ALLY_INNER_FRONT : PLINTH_ALLY_INNER_BACK;
+      ctx.lineWidth = isFront ? 1.1 : 0.9;
+      ctx.stroke();
+
+      // Subtle ally chevron marker on front rim for shape redundancy
+      if (isFront) {
+        ctx.fillStyle = PLINTH_ALLY_CHEVRON;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy + ry - 2);
+        ctx.lineTo(cx + 6, cy + ry - 8);
+        ctx.lineTo(cx - 6, cy + ry - 8);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  } finally {
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 function traceDiamond(
@@ -3659,45 +3879,196 @@ function drawDiamondPlinth(
   ry: number,
   isFront: boolean,
   isBoss: boolean,
+  isFainted = false,
 ): void {
   ctx.save();
-  // Ground shadow
-  traceDiamond(ctx, cx, cy, rx, ry, 1.1, 1.14, 6);
-  ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
-  ctx.fill();
+  try {
+    // Deeper grounded ink contact shadow ellipse anchors living foreground units
+    if (isFront && !isFainted) {
+      traceEllipseSafe(ctx, cx, cy + 7, rx * 1.12, ry * 1.24);
+      ctx.fillStyle = PLINTH_FRONT_CONTACT_SHADOW;
+      ctx.fill();
+    }
 
-  // Boss aura ring
-  if (isBoss) {
-    traceDiamond(ctx, cx, cy, rx, ry, 1.16, 1.18, 0);
-    ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.42);
-    ctx.lineWidth = 1.5;
-    safeSetLineDash(ctx, DASH_RETICLE_WIDE);
+    // Cast stone shadow (tighter for back-row & fainted steles to reinforce front/back depth)
+    if (isFainted) {
+      traceDiamond(ctx, cx, cy, rx, ry, 1.05, 1.07, 4);
+      ctx.fillStyle = PLINTH_SHADOW_FAINTED;
+    } else if (isFront) {
+      traceDiamond(ctx, cx, cy, rx, ry, 1.11, 1.16, 6);
+      ctx.fillStyle = PLINTH_SHADOW_FRONT;
+    } else {
+      traceDiamond(ctx, cx, cy, rx, ry, 1.04, 1.07, 4);
+      ctx.fillStyle = PLINTH_SHADOW_BACK;
+    }
+    ctx.fill();
+
+    // Boss aura ring (living boss only; omitted when fainted)
+    if (isBoss && !isFainted) {
+      traceDiamond(ctx, cx, cy, rx, ry, 1.16, 1.18, 0);
+      ctx.strokeStyle = PLINTH_BOSS_AURA;
+      ctx.lineWidth = 1.5;
+      safeSetLineDash(ctx, DASH_RETICLE_WIDE);
+      try {
+        ctx.stroke();
+      } finally {
+        safeSetLineDash(ctx, DASH_EMPTY);
+      }
+    }
+
+    // Stone base thickness
+    traceDiamond(ctx, cx, cy, rx, ry, 1, 1, isFainted ? 3 : isFront ? 4.5 : 3.5);
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.fill();
+
+    // Top face
+    traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 0);
+    ctx.fillStyle = isFainted
+      ? PLINTH_FACE_FAINTED
+      : isFront
+        ? PLINTH_FACE_FRONT
+        : PLINTH_FACE_BACK;
+    ctx.fill();
+    ctx.strokeStyle = isFainted
+      ? PLINTH_BORDER_FAINTED
+      : isFront
+        ? isBoss
+          ? PLINTH_BOSS_BORDER_FRONT
+          : PLINTH_FOE_BORDER_FRONT
+        : isBoss
+          ? PLINTH_BOSS_BORDER_BACK
+          : PLINTH_FOE_BORDER_BACK;
+    ctx.lineWidth = isFainted ? (isFront ? 1.5 : 1.15) : isFront ? 2.1 : 1.3;
     ctx.stroke();
-    safeSetLineDash(ctx, DASH_EMPTY);
+
+    if (isFainted) {
+      // Lights-out weathered stele: omit active facet ring, carve cracked-ink diagonal seal
+      drawFaintedPlinthCrackSeal(ctx, cx, cy, rx, ry, isFront);
+    } else {
+      // Inner carved facet
+      traceDiamond(ctx, cx, cy, rx, ry, 0.72, 0.7, 0);
+      ctx.strokeStyle = isFront ? PLINTH_FOE_INNER_FRONT : PLINTH_FOE_INNER_BACK;
+      ctx.lineWidth = isFront ? 1.1 : 0.9;
+      ctx.stroke();
+    }
+  } finally {
+    ctx.restore();
   }
+}
 
-  // Stone base thickness
-  traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 4);
-  ctx.fillStyle = PALETTE.inkDeep;
-  ctx.fill();
+function drawBattleDuelingDais(
+  ctx: CanvasRenderingContext2D,
+  battle: BattleView,
+  animTimeSec: number,
+  calmMode: boolean,
+): void {
+  const cx = 605;
+  const cy = 356;
+  const rx = 330;
+  const ry = 62;
+  const innerRx = 278;
+  const innerRy = 49;
 
-  // Top face
-  traceDiamond(ctx, cx, cy, rx, ry, 1, 1, 0);
-  ctx.fillStyle = withAlpha(PALETTE.bgPanel, isFront ? 0.94 : 0.84);
-  ctx.fill();
-  ctx.strokeStyle = withAlpha(
-    isBoss ? PALETTE.amberBright : PALETTE.foeOchre,
-    isFront ? 0.94 : 0.65,
-  );
-  ctx.lineWidth = isFront ? 2 : 1.4;
-  ctx.stroke();
+  ctx.save();
+  try {
+    // 1. Twin-ring carved stone dueling dais grounded on the mid-ground horizon tray
+    traceEllipseSafe(ctx, cx, cy, rx, ry);
+    ctx.fillStyle = BATTLE_DAIS_FLOOR_FILL;
+    ctx.fill();
 
-  // Inner carved facet
-  traceDiamond(ctx, cx, cy, rx, ry, 0.72, 0.7, 0);
-  ctx.strokeStyle = withAlpha(PALETTE.foeOchre, isFront ? 0.56 : 0.36);
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.restore();
+    ctx.strokeStyle = BATTLE_DAIS_OUTER_RING;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    traceEllipseSafe(ctx, cx, cy, innerRx, innerRy);
+    ctx.strokeStyle = BATTLE_DAIS_INNER_RING;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 4 cardinal architectural stone notch ticks linking outer & inner court rings
+    ctx.strokeStyle = BATTLE_DAIS_NOTCH_STROKE;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - ry - 4);
+    ctx.lineTo(cx, cy - innerRy + 2);
+    ctx.moveTo(cx, cy + innerRy - 2);
+    ctx.lineTo(cx, cy + ry + 4);
+    ctx.moveTo(cx - rx - 7, cy);
+    ctx.lineTo(cx - innerRx + 4, cy);
+    ctx.moveTo(cx + innerRx - 4, cy);
+    ctx.lineTo(cx + rx + 7, cy);
+    ctx.stroke();
+
+    // Restrained left-ally (allyTeal@0.12) & right-foe (foeOchre@0.12) side-rim floor accents
+    traceEllipticalArcSafe(ctx, cx, cy, rx - 4, ry - 1.5, Math.PI * 0.72, Math.PI * 1.28);
+    ctx.strokeStyle = BATTLE_DAIS_ALLY_RIM;
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
+    traceEllipticalArcSafe(ctx, cx, cy, rx - 4, ry - 1.5, -Math.PI * 0.28, Math.PI * 0.28);
+    ctx.strokeStyle = BATTLE_DAIS_FOE_RIM;
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
+    // 2. Boss ancient-altar outer diamond-crest floor inscription beneath units
+    const bossStage = battle.bossStage;
+    if (bossStage !== undefined) {
+      // Phase I calm base ancient-altar diamond crest
+      traceDiamond(ctx, cx, cy, 368, 76, 1, 1, 0);
+      ctx.strokeStyle = BATTLE_BOSS_ALTAR_CREST;
+      ctx.lineWidth = 1.35;
+      ctx.stroke();
+
+      // Subtle cardinal altar vertex brackets
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, cy - 76);
+      ctx.lineTo(cx + 8, cy - 76);
+      ctx.moveTo(cx - 8, cy + 76);
+      ctx.lineTo(cx + 8, cy + 76);
+      ctx.moveTo(cx - 374, cy);
+      ctx.lineTo(cx - 362, cy);
+      ctx.moveTo(cx + 362, cy);
+      ctx.lineTo(cx + 374, cy);
+      ctx.stroke();
+
+      // Phase II+ outer double-diamond altar engraving
+      if ((bossStage.phase ?? 1) >= 2) {
+        traceDiamond(ctx, cx, cy, 396, 84, 1, 1, 0);
+        ctx.strokeStyle = BATTLE_BOSS_ALTAR_PHASE2;
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+
+        traceDiamond(ctx, cx, cy, 344, 69, 1, 1, 0);
+        ctx.strokeStyle = BATTLE_BOSS_ALTAR_PHASE2_INNER;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      // Active boss charge: low-frequency dangerCoral outer warning halo (<= 0.14 alpha; static in calm mode)
+      if ((bossStage.hp ?? 1) > 0 && bossStage.charge != null) {
+        const chargeAlphaScale = calmMode
+          ? 1
+          : 0.72 + 0.28 * (0.5 + 0.5 * Math.sin(animTimeSec * 2.2));
+        ctx.save();
+        try {
+          ctx.globalAlpha *= chargeAlphaScale;
+          traceDiamond(ctx, cx, cy, 412, 88, 1, 1, 0);
+          ctx.strokeStyle = BATTLE_BOSS_ALTAR_CHARGE_HALO;
+          ctx.lineWidth = 3.6;
+          ctx.stroke();
+
+          traceEllipseSafe(ctx, cx, cy, rx + 12, ry + 4);
+          ctx.strokeStyle = BATTLE_BOSS_ALTAR_CHARGE_HALO;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        } finally {
+          ctx.restore();
+        }
+      }
+    }
+  } finally {
+    ctx.restore();
+  }
 }
 
 function drawCuePill(
@@ -7360,7 +7731,14 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private ensureBattleSpotlightCanvas(width: number, height: number): HTMLCanvasElement | null {
-    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    if (
+      typeof document === 'undefined' ||
+      typeof document.createElement !== 'function' ||
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width <= 0 ||
+      height <= 0
+    ) {
       return null;
     }
     if (
@@ -7377,18 +7755,68 @@ export class ExploreScene extends Phaser.Scene {
     if (sCtx === null) {
       return null;
     }
-    sCtx.clearRect(0, 0, width, height);
-    sCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
-    sCtx.fillRect(0, 0, width, height);
+    sCtx.save();
+    try {
+      sCtx.clearRect(0, 0, width, height);
 
-    const spotCx = 605;
-    const spotCy = 312;
-    const spotlight = sCtx.createRadialGradient(spotCx, spotCy, 36, spotCx, spotCy, 460);
-    spotlight.addColorStop(0, withAlpha(PALETTE.inkWash, 0.28));
-    spotlight.addColorStop(0.55, withAlpha(PALETTE.amberPrimary, 0.06));
-    spotlight.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0));
-    sCtx.fillStyle = spotlight;
-    sCtx.fillRect(0, 0, width, height);
+      // Layer 1 (a): Vertical atmospheric night-ruin depth veil
+      if (typeof sCtx.createLinearGradient === 'function') {
+        const verticalVeil = sCtx.createLinearGradient(0, 0, 0, height);
+        verticalVeil.addColorStop(0, BATTLE_VEIL_SKY_TOP);
+        verticalVeil.addColorStop(0.28, BATTLE_VEIL_SKY_UPPER);
+        verticalVeil.addColorStop(0.52, BATTLE_VEIL_HORIZON_MID);
+        verticalVeil.addColorStop(1, BATTLE_VEIL_FOREGROUND_BOT);
+        sCtx.fillStyle = verticalVeil;
+      } else {
+        sCtx.fillStyle = BATTLE_VEIL_FALLBACK;
+      }
+      sCtx.fillRect(0, 0, width, height);
+
+      // Layer 2 (b): Elliptical peripheral vignette containment muting exposed wall grids behind back rows
+      if (typeof sCtx.createRadialGradient === 'function') {
+        const vigCx = width * 0.48;
+        const vigCy = height * 0.50;
+        const vigRx = Math.max(1, width * 0.56);
+        const vigRy = Math.max(1, height * 0.52);
+        const aspectY = vigRy / vigRx;
+        sCtx.save();
+        try {
+          sCtx.translate(vigCx, vigCy);
+          sCtx.scale(1, aspectY);
+          const vignette = sCtx.createRadialGradient(0, 0, vigRx * 0.34, 0, 0, vigRx);
+          vignette.addColorStop(0, BATTLE_VEIL_CLEAR);
+          vignette.addColorStop(0.62, BATTLE_VEIL_VIGNETTE_MID);
+          vignette.addColorStop(1, BATTLE_VEIL_VIGNETTE_EDGE);
+          sCtx.fillStyle = vignette;
+          sCtx.fillRect(-vigCx, -vigCy / aspectY, width, height / aspectY);
+        } finally {
+          sCtx.restore();
+        }
+      }
+
+      // Layer 3 (c): Pre-baked mid-ground stone-court horizon tray centered on dueling court
+      const scaleX = width / 1280;
+      const scaleY = height / 720;
+      const courtCx = width * (605 / 1280);
+      const courtCy = height * (356 / 720);
+
+      traceEllipseSafe(sCtx, courtCx, courtCy + 6 * scaleY, 448 * scaleX, 92 * scaleY);
+      sCtx.fillStyle = BATTLE_COURT_TRAY_OUTER;
+      sCtx.fill();
+
+      traceEllipseSafe(sCtx, courtCx, courtCy + 2 * scaleY, 376 * scaleX, 74 * scaleY);
+      sCtx.fillStyle = BATTLE_COURT_TRAY_MID;
+      sCtx.fill();
+      sCtx.strokeStyle = BATTLE_COURT_TRAY_RIM;
+      sCtx.lineWidth = 1;
+      sCtx.stroke();
+
+      traceEllipseSafe(sCtx, courtCx, courtCy, 338 * scaleX, 64 * scaleY);
+      sCtx.fillStyle = BATTLE_COURT_TRAY_INNER;
+      sCtx.fill();
+    } finally {
+      sCtx.restore();
+    }
     this.battleSpotlightCanvas = canvas;
     return canvas;
   }
@@ -16739,15 +17167,24 @@ export class ExploreScene extends Phaser.Scene {
       ctx.arc(cx, cy, tileSize * 0.42, 0, Math.PI * 2);
       ctx.stroke();
     } else {
-      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.28);
+      const ringR = tileSize * 0.39;
+      // Warm ochre floor cushion lifts 32px dark-ink roamers off dark dungeon stone
+      ctx.fillStyle = ENCOUNTER_FLOOR_RING_NORMAL_CUSHION;
       ctx.beginPath();
-      ctx.arc(cx, cy, tileSize * 0.39, 0, Math.PI * 2);
+      ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = withAlpha(PALETTE.foeOchre, 0.78);
+      // Dark-ink contrast backing ring strictly before foeOchre outer ring
+      ctx.strokeStyle = ENCOUNTER_FLOOR_RING_INK_BACKING;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = ENCOUNTER_FLOOR_RING_NORMAL_STROKE;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(cx, cy, tileSize * 0.39, 0, Math.PI * 2);
+      ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
       ctx.stroke();
     }
     ctx.restore();
@@ -17056,12 +17493,12 @@ export class ExploreScene extends Phaser.Scene {
     }
     const cacheCtx = typeof cache.getContext === 'function' ? cache.getContext('2d') : null;
     if (cacheCtx !== null) {
-      drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
+      drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
       const spotlightOverlay = this.ensureBattleSpotlightCanvas(width, height);
       if (spotlightOverlay !== null) {
         cacheCtx.drawImage(spotlightOverlay, 0, 0);
       } else {
-        cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+        cacheCtx.fillStyle = BATTLE_VEIL_FALLBACK;
         cacheCtx.fillRect(0, 0, width, height);
       }
       this.battleBackdropCanvas = cache;
@@ -17088,8 +17525,8 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Fallback for non-DOM test contexts
-    drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0);
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+    drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
+    ctx.fillStyle = BATTLE_VEIL_FALLBACK;
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -17102,14 +17539,14 @@ export class ExploreScene extends Phaser.Scene {
     entrance: BattleEntranceSnapshot | null = null,
     isWarmup = false,
   ): void {
-    // 1. Cached nocturnal ruin floor + dim veil + radial combat spotlight (1 blit/frame)
+    // 1. Cached nocturnal ruin floor + 3-layer night-ruin depth veil & stone-court tray (1 blit/frame)
     // Warmup renders directly onto detached warmup ctx (warming tiles.ts caches without touching battleBackdropCanvas/Key).
     if (isWarmup) {
-      drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0);
+      drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
       if (this.battleSpotlightCanvas !== null) {
         ctx.drawImage(this.battleSpotlightCanvas, 0, 0);
       } else {
-        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+        ctx.fillStyle = BATTLE_VEIL_FALLBACK;
         ctx.fillRect(0, 0, width, height);
       }
     } else {
@@ -17120,7 +17557,8 @@ export class ExploreScene extends Phaser.Scene {
     const battleFoes = Array.isArray(battle.foes) ? battle.foes : EMPTY_UNIT_VIEW_ARRAY;
     let livingFoeCount = 0;
     for (let i = 0; i < battleFoes.length; i += 1) {
-      if ((battleFoes[i]?.hp ?? 0) > 0) {
+      const foe = battleFoes[i];
+      if (isBattleUnitObject(foe) && Number.isFinite(foe.hp) && foe.hp > 0) {
         livingFoeCount += 1;
       }
     }
@@ -17163,14 +17601,13 @@ export class ExploreScene extends Phaser.Scene {
     ctx.save();
     ctx.translate(camX, camY);
 
-    // Subtle carved stage arena ring linking front positions
-    ctx.save();
-    ctx.strokeStyle = withAlpha(PALETTE.borderSubtle, 0.34);
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.ellipse(605, 356, 330, 62, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+    // Mid-ground twin-ring carved stone dueling dais + boss ancient-altar diamond crest
+    drawBattleDuelingDais(
+      ctx,
+      battle,
+      this.getAnimTimeSec(),
+      this.reducedMotion || this.reducedStimulus,
+    );
 
     const allowBackAllyHover =
       !isWarmup &&
@@ -17987,9 +18424,10 @@ export class ExploreScene extends Phaser.Scene {
   ): void {
     const { unit, pos, size, isFront } = entry;
     const plinthY = pos.y + size * 0.37;
+    const isFainted = unit.hp <= 0;
 
     if (unit.side === 'ally') {
-      drawOctagonalPlinth(ctx, pos.x, plinthY, size * 0.56, size * 0.19, isFront);
+      drawOctagonalPlinth(ctx, pos.x, plinthY, size * 0.56, size * 0.19, isFront, isFainted);
     } else {
       drawDiamondPlinth(
         ctx,
@@ -17999,6 +18437,7 @@ export class ExploreScene extends Phaser.Scene {
         size * 0.21,
         isFront,
         unit.isBoss,
+        isFainted,
       );
     }
 
@@ -18065,25 +18504,59 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     ctx.save();
-    ctx.globalAlpha *= renderAlpha;
-    ctx.translate(pos.x + renderOffsetX, pos.y + renderOffsetY);
-    ctx.scale(renderScaleX, renderScaleY);
+    try {
+      ctx.globalAlpha *= renderAlpha;
+      ctx.translate(pos.x + renderOffsetX, pos.y + renderOffsetY);
+      ctx.scale(renderScaleX, renderScaleY);
 
-    drawCreatureScratch(
-      ctx,
-      unit.speciesId,
-      unit.clan,
-      unit.element,
-      getCachedAffixIds(unit.affixes),
-      unit.isBoss,
-      unit.side === 'ally' ? 'right' : 'left',
-      tf.hitFlash,
-      0,
-      0,
-      size,
-      animTimeSec,
-    );
-    ctx.restore();
+      // Tight 2-layer concentric faction rim backlight behind living dark-ink silhouettes
+      if (unit.hp > 0) {
+        const isAlly = unit.side === 'ally';
+        traceEllipseSafe(ctx, 0, -size * 0.02, size * 0.42, size * 0.40);
+        ctx.fillStyle = isAlly
+          ? isFront
+            ? FACTION_RIM_ALLY_OUTER_FRONT
+            : FACTION_RIM_ALLY_OUTER_BACK
+          : isFront
+            ? FACTION_RIM_FOE_OUTER_FRONT
+            : FACTION_RIM_FOE_OUTER_BACK;
+        ctx.fill();
+
+        traceEllipseSafe(ctx, 0, -size * 0.03, size * 0.27, size * 0.25);
+        ctx.fillStyle = isAlly
+          ? isFront
+            ? FACTION_RIM_ALLY_CORE_FRONT
+            : FACTION_RIM_ALLY_CORE_BACK
+          : isFront
+            ? FACTION_RIM_FOE_CORE_FRONT
+            : FACTION_RIM_FOE_CORE_BACK;
+        ctx.fill();
+      }
+
+      if (typeof ctx.ellipse === 'function') {
+        drawCreatureScratch(
+          ctx,
+          unit.speciesId,
+          unit.clan,
+          unit.element,
+          getCachedAffixIds(unit.affixes),
+          unit.isBoss,
+          unit.side === 'ally' ? 'right' : 'left',
+          tf.hitFlash,
+          0,
+          0,
+          size,
+          animTimeSec,
+        );
+      } else {
+        // Minimal Canvas2D fallback when ctx.ellipse is unavailable
+        traceEllipseSafe(ctx, 0, 0, size * 0.24, size * 0.28);
+        ctx.fillStyle = PALETTE.inkDeep;
+        ctx.fill();
+      }
+    } finally {
+      ctx.restore();
+    }
 
     if (drawStatusAuras) {
       SCRATCH_STATUS_AURA_OVERLAY.x = pos.x + renderOffsetX;
@@ -19553,8 +20026,8 @@ export class ExploreScene extends Phaser.Scene {
       cache.height = height;
       const cacheCtx = cache.getContext('2d');
       if (cacheCtx !== null) {
-        drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
-        cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
+        drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
+        cacheCtx.fillStyle = SETTLEMENT_VEIL_FILL;
         cacheCtx.fillRect(0, 0, width, height);
         this.settlementBackdropCanvas = cache;
         this.settlementBackdropKey = key;
@@ -19564,8 +20037,8 @@ export class ExploreScene extends Phaser.Scene {
     if (this.settlementBackdropCanvas !== null) {
       ctx.drawImage(this.settlementBackdropCanvas, 0, 0);
     } else {
-      drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0);
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
+      drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
+      ctx.fillStyle = SETTLEMENT_VEIL_FILL;
       ctx.fillRect(0, 0, width, height);
     }
 
