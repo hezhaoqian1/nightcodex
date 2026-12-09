@@ -10,6 +10,7 @@
 import { CONTENT_PACK } from '../data/content-pack';
 import type {
   AffixView,
+  AudioMixerView,
   BattleEventView,
   BattleView,
   CodexEntryView,
@@ -852,6 +853,12 @@ const PREVIEW_SETTLEMENT: SettlementView = {
     PREVIEW_CODEX.nextTarget?.summary ?? '第 1–3 层可遇「锈蚀兽」（曾遭遇未结契，战中按 [P] 结契）',
 };
 
+const PREVIEW_AUDIO_MIXER: AudioMixerView = {
+  masterVolume: 0.55,
+  sfxVolume: 1,
+  ambienceVolume: 1,
+};
+
 const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFreeze({
   dungeon: {
     phase: 'explore',
@@ -863,6 +870,7 @@ const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFr
     battle: null,
     settlement: null,
     audioMuted: false,
+    audioMixer: PREVIEW_AUDIO_MIXER,
   },
   battle: {
     phase: 'battle',
@@ -874,6 +882,7 @@ const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFr
     battle: PREVIEW_BATTLE,
     settlement: null,
     audioMuted: false,
+    audioMixer: PREVIEW_AUDIO_MIXER,
   },
   settlement: {
     phase: 'victory',
@@ -885,6 +894,7 @@ const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFr
     battle: null,
     settlement: PREVIEW_SETTLEMENT,
     audioMuted: false,
+    audioMixer: PREVIEW_AUDIO_MIXER,
   },
   base_camp: {
     phase: 'explore',
@@ -896,6 +906,7 @@ const PREVIEW_SNAPSHOTS: Readonly<Record<PreviewScenario, UiViewModel>> = deepFr
     battle: null,
     settlement: null,
     audioMuted: false,
+    audioMixer: PREVIEW_AUDIO_MIXER,
   },
 });
 

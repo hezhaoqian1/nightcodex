@@ -1050,7 +1050,7 @@ describe('R73 pure helper classifyExploreHoverTileKind', () => {
     expect(classify({ dungeon: floor, tileX: 2, tileY: 4 })).toBe('safe');
     expect(classify({ dungeon: floor, tileX: 2, tileY: 2 })).toBe('safe');
 
-    // 4F corrode_tide flooded tile: imminent next-step surge OR arrival-turn surge -> 'hazard'
+    // 4F corrode_tide flooded tile: arrival-turn surge after effectiveSteps -> 'hazard'
     const cleanFloor = buildControlledRunState({
       width: 11,
       height: 5,
@@ -1062,7 +1062,7 @@ describe('R73 pure helper classifyExploreHoverTileKind', () => {
     floodedMask[2 * cleanFloor.width + 4] = true; // dist 3
 
     // Period 4: mod 0/1 calm, mod 2 warning, mod 3 surge
-    // Turn 2 (warning -> next step surges): any reachable flooded tile is hazard
+    // Turn 2 (warning -> next step surges): adjacent (dist 1) flooded tile arrives on surge -> 'hazard'
     const tideWarning: ExploreAutoWalkCorrodeTideLike = { period: 4, turn: 2, floodedMask };
     expect(
       classify({ dungeon: cleanFloor, tileX: 2, tileY: 2, corrodeTide: tideWarning }),
@@ -2139,6 +2139,282 @@ describe('R73 Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])', () =>
       expect(scene.hasActiveExploreHoverPreview()).toBe(false);
       expect(mockCanvasStyle.cursor).toBe('');
       expect(scene.stageDirty).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[ONB-AUD-1] evaluates 4F corrode_tide hover hazard solely on arrival turn (no false coral hazard on safe multi-step routes during warning turn)', () => {
+    const classify = getClassifyHoverHelper();
+    const width = 11;
+    const height = 7;
+    const baseState = buildControlledRunState({
+      width,
+      height,
+      playerPos: { x: 1, y: 3 },
+    });
+    const floor = baseState.dungeon;
+
+    const maskAt = (tx: number, ty: number): boolean[] => {
+      const m = new Array<boolean>(width * height).fill(false);
+      m[ty * width + tx] = true;
+      return m;
+    };
+
+    // Pure classifier with period=4, turn=2 (warning):
+    // dist 1 -> arrival turn 3 (surge) -> 'hazard'
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 2,
+        tileY: 3,
+        corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: maskAt(2, 3) },
+        floorThemeTurn: 2,
+      }),
+    ).toBe('hazard');
+    // dist 2 (dry (2,3), flooded (3,3)) -> arrival turn 4 (calm) -> 'safe' (NOT false 'hazard'!)
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 3,
+        corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: maskAt(3, 3) },
+        floorThemeTurn: 2,
+      }),
+    ).toBe('safe');
+    // dist 3 -> arrival turn 5 (calm) -> 'safe'
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 4,
+        tileY: 3,
+        corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: maskAt(4, 3) },
+        floorThemeTurn: 2,
+      }),
+    ).toBe('safe');
+    // dist 4 -> arrival turn 6 (warning) -> 'safe'
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 5,
+        tileY: 3,
+        corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: maskAt(5, 3) },
+        floorThemeTurn: 2,
+      }),
+    ).toBe('safe');
+    // dist 5 -> arrival turn 7 (next-cycle surge) -> 'hazard'
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 6,
+        tileY: 3,
+        corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: maskAt(6, 3) },
+        floorThemeTurn: 2,
+      }),
+    ).toBe('hazard');
+
+    // Period=4, turn=1 (calm): dist 2 -> arrival turn 3 (surge) -> 'hazard'
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 3,
+        corrodeTide: { period: 4, turn: 1, phase: 'calm', floodedMask: maskAt(3, 3) },
+        floorThemeTurn: 1,
+      }),
+    ).toBe('hazard');
+
+    // floorThemeTurn overrides corrodeTide.turn consistently for multi-step arrival
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 3,
+        corrodeTide: { period: 4, turn: 1, floodedMask: maskAt(3, 3) },
+        floorThemeTurn: 2, // 2 + 2 = 4 (calm) -> 'safe'
+      }),
+    ).toBe('safe');
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 3,
+        corrodeTide: { period: 4, turn: 2, floodedMask: maskAt(3, 3) },
+        floorThemeTurn: 1, // 1 + 2 = 3 (surge) -> 'hazard'
+      }),
+    ).toBe('hazard');
+
+    // Phase-only fallback without period: dist 1 warning -> 'hazard'; dist 2 (unknown cycle) -> 'safe'
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 2,
+        tileY: 3,
+        corrodeTide: { phase: 'warning', floodedMask: maskAt(2, 3) },
+      }),
+    ).toBe('hazard');
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 3,
+        corrodeTide: { phase: 'warning', floodedMask: maskAt(3, 3) },
+      }),
+    ).toBe('safe');
+
+    // Live ExploreScene hover integration on 4F corrode_tide
+    const { scene } = mountHeadlessScene();
+    try {
+      const hoverOn = (tx: number, ty: number, turn: number, phase: 'calm' | 'warning' | 'surge') => {
+        const floodedMask = maskAt(tx, ty);
+        scene.runState = {
+          ...baseState,
+          floorThemeMode: true,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn,
+            corrodeTide: { period: 4, turn, phase, floodedMask },
+          },
+        };
+        scene.refreshViewModel();
+        const pt = computeTileCenterInViewport(scene.stageDungeonView, tx, ty);
+        scene.handleStagePointerMove({
+          x: pt.x,
+          y: pt.y,
+          event: { target: mockCanvasObj },
+        });
+      };
+
+      hoverOn(3, 3, 2, 'warning'); // turn 2 + 2 = 4 (calm)
+      expect(scene.exploreHoverKind).toBe('safe');
+      expect(scene.exploreHoverPathLen).toBe(2);
+
+      hoverOn(5, 3, 2, 'warning'); // turn 2 + 4 = 6 (warning)
+      expect(scene.exploreHoverKind).toBe('safe');
+      expect(scene.exploreHoverPathLen).toBe(4);
+
+      hoverOn(6, 3, 2, 'warning'); // turn 2 + 5 = 7 (surge)
+      expect(scene.exploreHoverKind).toBe('hazard');
+      expect(scene.exploreHoverPathLen).toBe(5);
+
+      hoverOn(3, 3, 1, 'calm'); // turn 1 + 2 = 3 (surge)
+      expect(scene.exploreHoverKind).toBe('hazard');
+      expect(scene.exploreHoverPathLen).toBe(2);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit R73-1] does not false-positive tint multi-step calm-arrival flooded tiles as hazard during warning turn', () => {
+    const classify = getClassifyHoverHelper();
+    const floor = buildControlledRunState({
+      width: 11,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+    }).dungeon;
+    const floodedMask = new Array<boolean>(floor.width * floor.height).fill(false);
+    floodedMask[2 * floor.width + 2] = true; // dist 1 -> arrival turn 3 (surge)
+    floodedMask[2 * floor.width + 3] = true; // dist 2 -> arrival turn 4 (calm)
+    floodedMask[2 * floor.width + 4] = true; // dist 3 -> arrival turn 5 (calm)
+    floodedMask[2 * floor.width + 6] = true; // dist 5 -> arrival turn 7 (surge)
+
+    // Period 4, turn 2 (warning): only steps arriving on surge (turn % 4 === 3) should be 'hazard'
+    const tideWarning: ExploreAutoWalkCorrodeTideLike = { period: 4, turn: 2, floodedMask };
+    expect(
+      classify({ dungeon: floor, tileX: 2, tileY: 2, corrodeTide: tideWarning }),
+    ).toBe('hazard');
+    expect(
+      classify({ dungeon: floor, tileX: 3, tileY: 2, pathLen: 2, corrodeTide: tideWarning }),
+    ).toBe('safe');
+    expect(
+      classify({ dungeon: floor, tileX: 4, tileY: 2, pathLen: 3, corrodeTide: tideWarning }),
+    ).toBe('safe');
+    expect(
+      classify({ dungeon: floor, tileX: 6, tileY: 2, pathLen: 5, corrodeTide: tideWarning }),
+    ).toBe('hazard');
+    // Phase-only fallback without period: dist 1 stays hazard, multi-step without known period stays safe
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 2,
+        tileY: 2,
+        corrodeTide: { phase: 'warning', floodedMask },
+      }),
+    ).toBe('hazard');
+    expect(
+      classify({
+        dungeon: floor,
+        tileX: 3,
+        tileY: 2,
+        pathLen: 2,
+        corrodeTide: { phase: 'warning', floodedMask },
+      }),
+    ).toBe('safe');
+  });
+
+  it('[Audit R73-2] keeps hover ghost path and live click auto-walk path in parity when floor.visible is missing or non-array', () => {
+    const openState = buildControlledRunState({
+      width: 9,
+      height: 7,
+      playerPos: { x: 1, y: 3 },
+      encounters: [makeEncounter('enc_mid_click', 3, 3)],
+    });
+    const missingVisibleVariants: readonly unknown[] = [undefined, null, { bad: true }];
+
+    const { scene } = mountHeadlessScene();
+    const walkAccess = scene as unknown as {
+      exploreAutoWalkLen: number;
+      exploreAutoWalkStepX: Int16Array;
+      exploreAutoWalkStepY: Int16Array;
+      clearExploreAutoWalkPath(markDirty?: boolean): void;
+      isExploreAutoWalkNextStepBlockedByHazard(
+        dungeon: DungeonFloor,
+        nextX: number,
+        nextY: number,
+        isFinalStep: boolean,
+      ): boolean;
+    };
+    try {
+      for (const rawVisible of missingVisibleVariants) {
+        walkAccess.clearExploreAutoWalkPath(false);
+        const noVisFloor = {
+          ...openState.dungeon,
+          visible: rawVisible as unknown as boolean[],
+        };
+        scene.runState = {
+          ...openState,
+          dungeon: noVisFloor,
+        };
+        scene.refreshViewModel();
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+
+        // Hover preview goes straight (len 4 through (3,3))
+        scene.handleStagePointerMove({
+          x: destPt.x,
+          y: destPt.y,
+          event: { target: mockCanvasObj },
+        });
+        expect(scene.exploreHoverPathLen).toBe(4);
+
+        // Left-clicking the same tile must match the hover path (len 4, NOT 6 detour!)
+        scene.handleStagePointerDown({
+          x: destPt.x,
+          y: destPt.y,
+          button: 0,
+          event: { target: mockCanvasObj },
+        });
+        expect(walkAccess.exploreAutoWalkLen).toBe(4);
+        const walkSteps: string[] = [];
+        for (let i = 0; i < walkAccess.exploreAutoWalkLen; i += 1) {
+          walkSteps.push(`${walkAccess.exploreAutoWalkStepX[i]},${walkAccess.exploreAutoWalkStepY[i]}`);
+        }
+        expect(walkSteps).toContain('3,3');
+
+        // Mid-walk hazard guard also fails closed on missing visible mask
+        expect(
+          walkAccess.isExploreAutoWalkNextStepBlockedByHazard(noVisFloor, 3, 3, false),
+        ).toBe(false);
+      }
     } finally {
       scene.dispose();
     }
