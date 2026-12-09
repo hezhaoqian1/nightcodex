@@ -2,11 +2,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build as viteBuild } from 'vite';
+import { build as viteBuild, type UserConfig } from 'vite';
 import { describe, expect, it } from 'vitest';
 import { verifyBuildOutput } from '../tools/release/build';
 import viteConfig from '../vite.config';
 import vitestConfig from '../vitest.config';
+
+function resolveViteConfigForTest(command: 'serve' | 'build', mode: string): UserConfig {
+  if (typeof viteConfig === 'function') {
+    const resolved = viteConfig({ command, mode, isSsrBuild: false, isPreview: false });
+    if (resolved instanceof Promise) {
+      throw new Error('vite.config.ts must export a synchronous config function');
+    }
+    return resolved;
+  }
+  return viteConfig;
+}
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(THIS_DIR, '..');
@@ -37,6 +48,44 @@ interface ViteManifestEntry {
   readonly src?: string;
   readonly isEntry?: boolean;
   readonly css?: readonly string[];
+  readonly imports?: readonly string[];
+  readonly dynamicImports?: readonly string[];
+}
+
+function findManifestImportCycles(
+  manifest: Readonly<Record<string, ViteManifestEntry>>,
+): readonly string[] {
+  // 0 = unvisited, 1 = visiting (on active DFS stack), 2 = visited
+  const color = new Map<string, 0 | 1 | 2>();
+  const stack: string[] = [];
+  const cycles: string[] = [];
+
+  const visit = (node: string): void => {
+    color.set(node, 1);
+    stack.push(node);
+    const entry = manifest[node];
+    for (const dep of entry?.imports ?? []) {
+      if (!Object.prototype.hasOwnProperty.call(manifest, dep)) {
+        continue;
+      }
+      const depColor = color.get(dep) ?? 0;
+      if (depColor === 1) {
+        const startIdx = stack.indexOf(dep);
+        cycles.push([...stack.slice(startIdx), dep].join(' -> '));
+      } else if (depColor === 0) {
+        visit(dep);
+      }
+    }
+    stack.pop();
+    color.set(node, 2);
+  };
+
+  for (const key of Object.keys(manifest).sort()) {
+    if ((color.get(key) ?? 0) === 0) {
+      visit(key);
+    }
+  }
+  return cycles;
 }
 
 function readJsonFile<T>(filePath: string): T {
@@ -112,20 +161,159 @@ describe('Vitest config stability invariants', () => {
 });
 
 describe('Vite config reproducibility invariants', () => {
-  it('sets relative base path, preserves loopback server/preview ports and outDir guard, and enables reproducible build artifacts', () => {
-    expect(viteConfig.base).toBe('./');
+  it('sets relative base path, preserves loopback server/preview ports and outDir guard, enables reproducible artifacts, and scopes phaser-core slimming to build mode only', () => {
+    const serveCfg = resolveViteConfigForTest('serve', 'development');
+    const buildCfg = resolveViteConfigForTest('build', 'production');
 
-    expect(viteConfig.server?.host).toBe('127.0.0.1');
-    expect(viteConfig.server?.port).toBe(16780);
-    expect(viteConfig.server?.strictPort).toBe(true);
+    for (const cfg of [serveCfg, buildCfg]) {
+      expect(cfg.base).toBe('./');
 
-    expect(viteConfig.preview?.host).toBe('127.0.0.1');
-    expect(viteConfig.preview?.port).toBe(16780);
-    expect(viteConfig.preview?.strictPort).toBe(true);
+      expect(cfg.server?.host).toBe('127.0.0.1');
+      expect(cfg.server?.port).toBe(16780);
+      expect(cfg.server?.strictPort).toBe(true);
 
-    expect(viteConfig.build?.emptyOutDir).toBeUndefined();
-    expect(viteConfig.build?.manifest).toBe(true);
-    expect(viteConfig.build?.license).toBe(true);
+      expect(cfg.preview?.host).toBe('127.0.0.1');
+      expect(cfg.preview?.port).toBe(16780);
+      expect(cfg.preview?.strictPort).toBe(true);
+
+      expect(cfg.build?.emptyOutDir).toBeUndefined();
+      expect(cfg.build?.manifest).toBe(true);
+      expect(cfg.build?.license).toBe(true);
+      expect(cfg.build?.chunkSizeWarningLimit).toBe(550);
+    }
+
+    // Serve mode must NOT alias phaser or inject build-only defines
+    expect(serveCfg.resolve?.alias).toBeUndefined();
+    expect(serveCfg.define).toBeUndefined();
+
+    // Build mode must alias exact 'phaser' (and NOT subpaths or prefix siblings) to phaser-core.js
+    const aliasList = Array.isArray(buildCfg.resolve?.alias) ? buildCfg.resolve.alias : [];
+    const phaserAlias = aliasList.find(
+      (entry) =>
+        entry.find instanceof RegExp &&
+        entry.find.test('phaser') &&
+        !entry.find.test('phaser-extra') &&
+        !entry.find.test('phaser/src/phaser-core.js'),
+    );
+    expect(phaserAlias).toBeDefined();
+    expect(phaserAlias?.replacement.replace(/\\/g, '/')).toMatch(
+      /\/node_modules\/phaser\/src\/phaser-core\.js$/,
+    );
+    expect(fs.existsSync(phaserAlias?.replacement ?? '')).toBe(true);
+
+    // Build mode defines must set all 9 CANVAS-only / globalThis constants with 'typeof ' keys
+    expect(buildCfg.define?.['global']).toBe('globalThis');
+    expect(buildCfg.define?.['typeof CANVAS_RENDERER']).toBe('true');
+    expect(buildCfg.define?.['typeof WEBGL_RENDERER']).toBe('false');
+    expect(buildCfg.define?.['typeof WEBGL_DEBUG']).toBe('false');
+    expect(buildCfg.define?.['typeof EXPERIMENTAL']).toBe('false');
+    expect(buildCfg.define?.['typeof PLUGIN_3D']).toBe('false');
+    expect(buildCfg.define?.['typeof PLUGIN_CAMERA3D']).toBe('false');
+    expect(buildCfg.define?.['typeof PLUGIN_FBINSTANT']).toBe('false');
+    expect(buildCfg.define?.['typeof FEATURE_SOUND']).toBe('false');
+
+    // Rolldown 10-chunk acyclic codeSplitting groups must declare strict bottom-up priorities
+    // and cross-platform POSIX/Windows path matchers (keeping src/ui/styles.css in index entry)
+    const output = buildCfg.build?.rolldownOptions?.output;
+    const singleOutput = Array.isArray(output) ? output[0] : output;
+    const codeSplitting =
+      singleOutput && typeof singleOutput.codeSplitting === 'object'
+        ? singleOutput.codeSplitting
+        : undefined;
+    const groups = codeSplitting?.groups ?? [];
+    const expectedGroupSpecs: ReadonlyArray<{
+      readonly name: string;
+      readonly priority: number;
+      readonly posixSample: string;
+      readonly winSample: string;
+      readonly rejectedSamples?: readonly string[];
+    }> = [
+      {
+        name: 'vendor-phaser',
+        priority: 100,
+        posixSample: '/repo/node_modules/phaser/src/phaser-core.js',
+        winSample: 'D:\\repo\\node_modules\\eventemitter3\\index.js',
+      },
+      {
+        name: 'data-codex',
+        priority: 90,
+        posixSample: '/repo/src/data/species.ts',
+        winSample: 'D:\\repo\\src\\data\\relics.ts',
+      },
+      {
+        name: 'sim-core',
+        priority: 80,
+        posixSample: '/repo/src/sim/index.ts',
+        winSample: 'D:\\repo\\src\\sim\\dungeon\\generator.ts',
+      },
+      {
+        name: 'save-meta',
+        priority: 70,
+        posixSample: '/repo/src/save/storage.ts',
+        winSample: 'D:\\repo\\src\\save\\progression.ts',
+      },
+      {
+        name: 'audio-synth',
+        priority: 65,
+        posixSample: '/repo/src/audio/synth.ts',
+        winSample: 'D:\\repo\\src\\audio\\elementSfx.ts',
+      },
+      {
+        name: 'render-world',
+        priority: 60,
+        posixSample: '/repo/src/render/tiles.ts',
+        winSample: 'D:\\repo\\src\\render\\creatures.ts',
+      },
+      {
+        name: 'render-fx',
+        priority: 55,
+        posixSample: '/repo/src/render/vfx.ts',
+        winSample: 'D:\\repo\\src\\render\\bossStage.ts',
+      },
+      {
+        name: 'ui-adapters',
+        priority: 45,
+        posixSample: '/repo/src/ui/liveAdapter.ts',
+        winSample: 'D:\\repo\\src\\scenes\\sceneHelpers.ts',
+      },
+      {
+        name: 'ui-hud',
+        priority: 40,
+        posixSample: '/repo/src/ui/hud.ts',
+        winSample: 'D:\\repo\\src\\ui\\codexModal.ts',
+        rejectedSamples: ['/repo/src/ui/styles.css', 'C:\\repo\\src\\ui\\styles.css'],
+      },
+      {
+        name: 'scenes-explore',
+        priority: 20,
+        posixSample: '/repo/src/scenes/ExploreScene.ts',
+        winSample: 'D:\\repo\\src\\scenes\\ExploreScene.ts',
+        rejectedSamples: ['/repo/src/scenes/index.ts', 'D:\\repo\\src\\scenes\\index.ts'],
+      },
+    ];
+
+    expect(groups.map((g) => (typeof g.name === 'string' ? g.name : ''))).toEqual(
+      expectedGroupSpecs.map((s) => s.name),
+    );
+    expect(groups.map((g) => g.priority)).toEqual(expectedGroupSpecs.map((s) => s.priority));
+
+    for (let idx = 0; idx < expectedGroupSpecs.length; idx += 1) {
+      const spec = expectedGroupSpecs[idx];
+      const group = groups[idx];
+      expect(spec).toBeDefined();
+      expect(group?.test instanceof RegExp).toBe(true);
+      if (spec && group?.test instanceof RegExp) {
+        expect(group.test.test(spec.posixSample), `${spec.name} should match ${spec.posixSample}`).toBe(
+          true,
+        );
+        expect(group.test.test(spec.winSample), `${spec.name} should match ${spec.winSample}`).toBe(
+          true,
+        );
+        for (const rejected of spec.rejectedSamples ?? []) {
+          expect(group.test.test(rejected), `${spec.name} must NOT match ${rejected}`).toBe(false);
+        }
+      }
+    }
   });
 });
 
@@ -208,6 +396,47 @@ describe('Programmatic clean Vite production build', () => {
       expect(verification.scripts.length).toBeGreaterThanOrEqual(1);
       expect(verification.stylesheets.length).toBeGreaterThanOrEqual(1);
 
+      const emittedJsFiles = fs
+        .readdirSync(path.join(tmpOutDir, 'assets'))
+        .filter((name) => name.endsWith('.js'));
+      const expectedChunkPrefixes = [
+        'index-',
+        'vendor-phaser-',
+        'data-codex-',
+        'sim-core-',
+        'save-meta-',
+        'audio-synth-',
+        'render-world-',
+        'render-fx-',
+        'ui-adapters-',
+        'ui-hud-',
+        'scenes-explore-',
+      ];
+      for (const prefix of expectedChunkPrefixes) {
+        expect(
+          emittedJsFiles.some((name) => name.startsWith(prefix)),
+          `Missing expected split JS chunk with prefix "${prefix}" in [${emittedJsFiles.join(', ')}]`,
+        ).toBe(true);
+      }
+
+      // Every emitted JS chunk must stay within chunkSizeWarningLimit (550 kB decimal = 550,000 B)
+      for (const jsFile of emittedJsFiles) {
+        const jsSize = fs.lstatSync(path.join(tmpOutDir, 'assets', jsFile)).size;
+        expect(
+          jsSize,
+          `Chunk "${jsFile}" exceeded 550 kB warning limit (${jsSize} bytes)`,
+        ).toBeLessThanOrEqual(550_000);
+      }
+
+      // Verify Phaser WebGL / Sound / FBInstant subsystems were genuinely folded out of vendor-phaser
+      const vendorPhaserFile = emittedJsFiles.find((name) => name.startsWith('vendor-phaser-'));
+      expect(vendorPhaserFile).toBeDefined();
+      const vendorCode = fs.readFileSync(
+        path.join(tmpOutDir, 'assets', vendorPhaserFile ?? ''),
+        'utf8',
+      );
+      expect(vendorCode).not.toMatch(/WebGLRenderer|WebAudioSoundManager|FacebookInstantGamesPlugin/);
+
       for (const assetRef of [...verification.scripts, ...verification.stylesheets]) {
         expect(assetRef.startsWith('./assets/')).toBe(true);
         assertFileExistsAndNonEmpty(tmpOutDir, assetRef);
@@ -216,6 +445,9 @@ describe('Programmatic clean Vite production build', () => {
       const manifestPath = path.join(tmpOutDir, '.vite', 'manifest.json');
       expect(fs.existsSync(manifestPath)).toBe(true);
       const manifest = readJsonFile<Record<string, ViteManifestEntry>>(manifestPath);
+
+      // Verify emitted chunk import graph in .vite/manifest.json is strictly acyclic (0 cycles)
+      expect(findManifestImportCycles(manifest)).toEqual([]);
 
       const htmlEntry = manifest['index.html'];
       expect(htmlEntry).toBeDefined();
@@ -226,6 +458,7 @@ describe('Programmatic clean Vite production build', () => {
 
       const cssEntries = htmlEntry?.css ?? [];
       expect(cssEntries.length).toBeGreaterThanOrEqual(1);
+      expect(cssEntries.some((f) => /^assets\/index-.*\.css$/.test(f))).toBe(true);
       for (const cssFile of cssEntries) {
         assertFileExistsAndNonEmpty(tmpOutDir, cssFile);
       }

@@ -51,26 +51,53 @@ npm run build:release -- --out-dir .tmp-release-dist --verify-reproducible
 
 ---
 
-## 3. 干净目录构建实测基线
+## 3. 干净目录构建实测基线与分包瘦身对比
 
 > **体积单位口径声明**：本文档与 `dist/build-manifest.json` 中的 `kB` 统一采用**十进制 `kB = bytes / 1000`**（保留 2 位小数），与 Vite 构建报告器口径完全一致（**非**二进制 `KiB = bytes / 1024`）。压缩体积采用确定性 Node `zlib.gzipSync(buf, { level: 9 })`（`gzip9`，略优于 Vite 默认 zlib level 6 报告值）。
 
-以下为本机（`Node v26.13.1` / `npm 11.20.0` / `Vite 8.4.0` / `Phaser 3.90.0`）执行 `npm run build:release -- --verify-reproducible` 的真实基线输出：
+### 3.1 优化前后同机实测对比（`Node v26.13.1` / `Vite 8.4.0` / `Phaser 3.90.0`）
 
-- **构建耗时**：`pass1 = 488.32 ms` ｜ `pass2 = 434.67 ms`
+`vite.config.ts` 在 `command === 'build'` 时启用两项零玩法改动优化（`vite dev` 与 `vitest` 保持原默认预构建入口不变）：
+
+1. **Build-only `phaser/src/phaser-core.js` CANVAS-only 裁剪**：通过 `resolve.alias` 精确匹配 `/^phaser$/` 并以 `'typeof ...'` 常量折叠关闭未使用的 WebGL / 3D / Phaser Sound 等子系统（游戏运行于 `Phaser.CANVAS` + 自研 WebAudio 合成器），同时定义 `global: 'globalThis'`。
+2. **Rolldown 10 块无环分包（`build.rolldownOptions.output.codeSplitting.groups`）**：按依赖 DAG 自底向上分块（`vendor-phaser`、`data-codex`、`sim-core`、`save-meta`、`audio-synth`、`render-world`、`render-fx`、`ui-adapters`、`ui-hud`、`scenes-explore`），`chunkSizeWarningLimit: 550`，彻底消除 500 kB 构建告警与单行代码改动导致的 3.5 MB 缓存雪崩。
+
+| 指标 | 优化前基线（单体全量 Phaser，`5f05b31`） | 当前实测（`phaser-core.js` + 10 块分包） | 变化 |
+|---|---:|---:|---:|
+| **总 JS 原始体积** | `3,502,788 B`（`3,502.79 kB`） | **`2,808,377 B`（`2,808.38 kB`）** | **`-694.41 kB`（`-19.82%`）** |
+| **总 JS Gzip9 体积** | `930,466 B`（`930.47 kB`） | **`751,476 B`（`751.48 kB`）** | **`-178.99 kB`（`-19.24%`）** |
+| **产物总原始体积** | `3,706,363 B`（`3,706.36 kB`，`5` 文件） | **`3,016,218 B`（`3,016.22 kB`，`16` 文件）** | **`-690.15 kB`（`-18.62%`）** |
+| **产物总 Gzip9 体积** | `958,255 B`（`958.26 kB`） | **`779,968 B`（`779.97 kB`）** | **`-178.29 kB`（`-18.61%`）** |
+| **最大业务 JS 分块** | `3,502.79 kB`（单体） | **`360.67 kB`**（`sim-core`） | **`-89.70%`（零构建告警）** |
+| **干净构建耗时** | `440–568 ms` / `379–440 ms` | **`217–339 ms` / `153–268 ms`** | **提速 ~2x** |
+
+### 3.2 当前生产构建产物明细（`npm run build:release -- --verify-reproducible`）
+
+- **构建耗时**：`pass1 = 339.48 ms` ｜ `pass2 = 267.96 ms`（热构建 `vite build` `195 ms`，`0` 告警）
 - **双次重建校验**：**`VERIFIED (pass1 === pass2, 100% byte-identical)`**
 
 | 产物路径（POSIX） | 类型 (`kind`) | 原始字节 (`rawBytes`) | 十进制体积 (`decimalKb`) | Gzip9 字节 (`gzipBytes`) | Gzip9 (`gzipDecimalKb`) | SHA-256（全 64 位） |
 |---|---:|---:|---:|---:|---:|---|
-| `.vite/license.md` | `license` | `1,225 B` | `1.23 kB` | `745 B` | `0.75 kB` | `19a38b88aedb3ebc83a9e0fabc232545d361cd417a57be45b351273b70a46c1b` |
-| `.vite/manifest.json` | `manifest` | `185 B` | `0.19 kB` | `142 B` | `0.14 kB` | `10d962c666146b1b793d2736bd9824b51f7bd1f2b182824fdf254aa47d8e60b0` |
+| `.vite/license.md` | `license` | `2,340 B` | `2.34 kB` | `871 B` | `0.87 kB` | `e668f1dcfd4188ff13619b13b621c4838739599603bc86be196db4147a20eb94` |
+| `.vite/manifest.json` | `manifest` | `2,425 B` | `2.42 kB` | `518 B` | `0.52 kB` | `ac04a461b58dbbae520b549b569195721d518d21ac6f865ee8bfc885c65aaff7` |
+| `assets/audio-synth-BxA1JYfE.js` | `js` | `82,819 B` | `82.82 kB` | `21,121 B` | `21.12 kB` | `c41c5370a06ab721e0f60b49616c599ecaa692a51a35ce08f74864346ecd920d` |
+| `assets/data-codex-Dp7J5yro.js` | `js` | `359,372 B` | `359.37 kB` | `83,662 B` | `83.66 kB` | `cda48433c3d65a500f99320a45f84d3478c8d34fcaf29ee7cc19106fc7320892` |
 | `assets/index-C4b0p_wy.css` | `css` | `200,992 B` | `200.99 kB` | `26,185 B` | `26.19 kB` | `b0b1284d707ae01f8f47c65164606a1da97c17658c5e9461b4a63464a6d1130d` |
-| `assets/index-D0wyqvmN.js` | `js` | `3,502,788 B` | `3,502.79 kB` | `930,466 B` | `930.47 kB` | `c10eda84cd73314e5c128a3fdf254e858cd2a27352085c94f8ed474ab25b1b8c` |
-| `index.html` | `html` | `1,173 B` | `1.17 kB` | `717 B` | `0.72 kB` | `0bd9166c2640ca92c9e4bf69adc647c279d2f6056c5d64b629b977259bc32aef` |
-| **总计（`5` 文件）** | — | **`3,706,363 B`** | **`3,706.36 kB`** | **`958,255 B`** | **`958.26 kB`** | **`aggregateSha256`**: `0eaa6ea630f1ba1775a3cf10717b4dbb73c899ddb8acd916209cf2eef772e5c0` |
+| `assets/index-CGoYj3c_.js` | `js` | `1,494 B` | `1.49 kB` | `817 B` | `0.82 kB` | `92923920db105cf72b4dbcbac40d5bcb06be3581084adb4423c134d569c60344` |
+| `assets/render-fx-DOaxAbbs.js` | `js` | `284,795 B` | `284.80 kB` | `77,640 B` | `77.64 kB` | `d6edcad9c49ef732ce019a4304f24476255d9c7441c4433df34889acaf8cceca` |
+| `assets/render-world-DFlKkEaw.js` | `js` | `220,505 B` | `220.51 kB` | `58,389 B` | `58.39 kB` | `13857e2e44e5290212583dd495ddcb701409831ea924168ef180ff935cfa258b` |
+| `assets/rolldown-runtime-Dl_DZoUm.js` | `js` | `590 B` | `0.59 kB` | `356 B` | `0.36 kB` | `7a1c0346b11423c38dcbc809c9d58e8fe4ec9729b5485a68ba43b83bcbff0a89` |
+| `assets/save-meta-TEpcts7O.js` | `js` | `168,997 B` | `169.00 kB` | `46,021 B` | `46.02 kB` | `3a41e9d22dc65cb8a86802a7991e7a0e04e51906fdfbace731b21a8730c85eff` |
+| `assets/scenes-explore-B8gVr5i3.js` | `js` | `304,671 B` | `304.67 kB` | `76,154 B` | `76.15 kB` | `5f6f6821e78ff171f3ab3d59d35f57a00ac08fa02228200d275c80ff29c8a947` |
+| `assets/sim-core-DT7whDen.js` | `js` | `360,674 B` | `360.67 kB` | `97,619 B` | `97.62 kB` | `964f6618c837457642a634e871defe0f19cea1f04253c3897ee7fc29f19a1d84` |
+| `assets/ui-adapters-CL7MxBNJ.js` | `js` | `261,762 B` | `261.76 kB` | `78,791 B` | `78.79 kB` | `466dcff3e94c6608a67eb036992d374de7a5fc0caf74cf0e4e18938ee159a48f` |
+| `assets/ui-hud-D_unqI29.js` | `js` | `261,290 B` | `261.29 kB` | `76,801 B` | `76.80 kB` | `5780cac6d5890c09508c2dab027163321d1b1f12288530f659b75d9f66454adb` |
+| `assets/vendor-phaser-Cum6xjuD.js` | `js` | `501,408 B` | `501.41 kB` | `134,105 B` | `134.10 kB` | `257de79619538b9576de89a5903e8ab5c2b8d6117a8e4f3fed37c3f0fb38677f` |
+| `index.html` | `html` | `2,084 B` | `2.08 kB` | `918 B` | `0.92 kB` | `cb087fcb664a9cccbe66c2914bcac51a85232797a5b5e30d6d1669539abcadc1` |
+| **总计（`16` 文件）** | — | **`3,016,218 B`** | **`3,016.22 kB`** | **`779,968 B`** | **`779.97 kB`** | **`aggregateSha256`**: `8d82833d898c2c6f72d827eae1ef6b6099cd1676ab2800896ab665b4e17e75fa` |
 
-- **分类汇总**：JS `3,502,788 B`（gzip9 `930,466 B`）｜ CSS `200,992 B`（gzip9 `26,185 B`）｜ HTML `1,173 B`（gzip9 `717 B`）
-- **`dist/build-manifest.json` 自身 SHA-256**：`b16314f6adc5847012e5e15aa5ff2c7c1abeae9ae325fc9f208623ad78b6eb69`
+- **分类汇总**：JS `2,808,377 B`（gzip9 `751,476 B`）｜ CSS `200,992 B`（gzip9 `26,185 B`）｜ HTML `2,084 B`（gzip9 `918 B`）
+- **`dist/build-manifest.json` 自身 SHA-256**：`49e7bb0fbb1dc36128d269d4ec081f37de123eff421fda8405c4697d8b9b880b`
 
 ---
 
