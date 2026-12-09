@@ -1789,4 +1789,20 @@ describe('R65-C CSS structural integrity & redlines', () => {
     expect(withAlpha(' #E2A44F ', 0.5)).toBe(withAlpha(PALETTE.amberPrimary, 0.5));
     expect(withAlpha('not-a-hex', 0.5)).toBe(withAlpha(PALETTE.inkDeep, 0.5));
   });
+
+  it('[Quality-Audit R-P2-2] resolveBattleFrontAllyIndex rejects primitive/array elements and skips non-finite hp consistently on sparse arrays', () => {
+    expect(
+      resolveBattleFrontAllyIndex([42, 'bad', true, []] as unknown as Parameters<
+        typeof resolveBattleFrontAllyIndex
+      >[0]),
+    ).toBe(-1);
+
+    const infHp = { isActive: false, hp: Number.POSITIVE_INFINITY };
+    const living = { isActive: false, hp: 20 };
+    expect(
+      resolveBattleFrontAllyIndex([null, infHp, living] as unknown as Parameters<
+        typeof resolveBattleFrontAllyIndex
+      >[0]),
+    ).toBe(2);
+  });
 });

@@ -3202,19 +3202,25 @@ export const FAINTED_RESTING_POSE = Object.freeze({
  * (`hp <= 0`), so a bench creature is never visually promoted before the player executes
  * `switch_active`.
  */
+function isUnitViewObject(u: unknown): u is UnitView {
+  return u != null && typeof u === 'object' && !Array.isArray(u);
+}
+
 export function resolveBattleFrontAllyIndex(allies: readonly UnitView[]): number {
   if (!Array.isArray(allies) || allies.length === 0) {
     return -1;
   }
-  const activeIdx = allies.findIndex((u) => u != null && u.isActive === true);
+  const activeIdx = allies.findIndex((u) => isUnitViewObject(u) && u.isActive === true);
   if (activeIdx >= 0) {
     return activeIdx;
   }
-  const firstLivingIdx = allies.findIndex((u) => u != null && Number.isFinite(u.hp) && u.hp > 0);
+  const firstLivingIdx = allies.findIndex(
+    (u) => isUnitViewObject(u) && Number.isFinite(u.hp) && u.hp > 0,
+  );
   if (firstLivingIdx >= 0) {
     return firstLivingIdx;
   }
-  return allies.findIndex((u) => u != null);
+  return allies.findIndex((u) => isUnitViewObject(u));
 }
 
 /**
