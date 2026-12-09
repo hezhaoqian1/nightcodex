@@ -70,6 +70,15 @@ export interface MutableUnitVfxTransform {
   isFainting?: boolean;
 }
 
+export type VfxTacticalHighlight = 'detonate' | 'exploit';
+
+export interface BossChargeInterruptOptions {
+  readonly element?: ElementId;
+  readonly selfDamage?: number;
+  readonly seed?: number;
+  readonly label?: string;
+}
+
 export interface VfxTriggerContext {
   readonly sourcePos?: Point2D;
   readonly targetPos?: Point2D;
@@ -99,6 +108,8 @@ export interface VfxTriggerContext {
   readonly aoeTargetCount?: number;
   /** Optional farthest target anchor for cross-row AoE sweep geometry. */
   readonly aoeSpanPos?: Point2D;
+  /** Optional deterministic tactical highlight routing hit visuals to crit-grade impact with 引爆▲ / 破绽▲ label. */
+  readonly tacticalHighlight?: VfxTacticalHighlight;
 }
 
 export interface VfxDirectorOptions {
@@ -107,6 +118,8 @@ export interface VfxDirectorOptions {
   readonly maxParticles?: number; // default 80
   readonly calloutClarity?: boolean;
   readonly maxVisibleCallouts?: number;
+  /** Optional: keep cyan echo_discharge callouts separate from direct hit/crit consolidation (default false). */
+  readonly preserveEchoCallout?: boolean;
 }
 
 export type BattleVfxDirectorOptions = VfxDirectorOptions;
@@ -188,7 +201,9 @@ const STATUS_CALLOUT_COALESCE_WINDOW_MS = 120;
 const MINOR_CALLOUT_DURATION_MS = 560;
 const DEFAULT_CLARITY_MAX_VISIBLE_CALLOUTS = 4;
 const CLARITY_SAME_BEAT_WINDOW_MS = 90;
+const CLARITY_STAGGER_SEPARATION_MS = 35;
 const CLARITY_SHIELD_BREAK_DEDUP_WINDOW_MS = 80;
+const INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS = 180;
 const CLARITY_MINOR_DURATION_MS = 400;
 const CLARITY_MINOR_ALPHA_MUL = 0.56;
 const STACK_DELTA_CALLOUT_RE = /^(印|鸣|蚀|弱|烬)(\s*)\+(\d+)$/;
@@ -283,6 +298,7 @@ interface ParticleSlot {
   accentColor: string;
   alpha: number;
   freezeDuringHitstop: boolean;
+  syncDelayWithHitstop: boolean;
   suppressCoreFlare: boolean;
 }
 
@@ -294,6 +310,7 @@ type StageEffectKind =
   | 'impact_flash'
   | 'element_residue'
   | 'defeat_ring'
+  | 'boss_interrupt_ring'
   | 'miss_ghost'
   | 'frost_ring'
   | 'shield_absorb'
@@ -317,6 +334,7 @@ interface StageEffect {
   ageMs: number;
   durationMs: number;
   freezeDuringHitstop: boolean;
+  syncDelayWithHitstop?: boolean;
   x: number;
   y: number;
   sourceX: number;
@@ -366,6 +384,8 @@ interface CalloutSpawnMeta {
   readonly effectiveness: CalloutEffectiveness;
   readonly compactTokens?: string[];
   readonly isLevelUp?: boolean;
+  readonly multiHitIndex?: number;
+  readonly tacticalHighlight?: VfxTacticalHighlight | null;
 }
 
 interface FloatingCallout {
@@ -392,6 +412,8 @@ interface FloatingCallout {
   effectiveness: CalloutEffectiveness;
   compactTokens?: string[];
   readonly isLevelUp?: boolean;
+  multiHitIndex?: number;
+  tacticalHighlight?: VfxTacticalHighlight | null;
   insertionOrder: number;
   cachedTextWidth?: number;
   cachedText?: string;
@@ -445,6 +467,7 @@ interface UnitHitFlash {
 interface PendingHitstop {
   delayRemainingMs: number;
   readonly durationMs: number;
+  readonly syncWithHitstop: boolean;
 }
 
 interface PendingBindClear {
@@ -540,6 +563,7 @@ function createEmptyParticleSlot(): ParticleSlot {
     accentColor: PALETTE.inkDeep,
     alpha: 1,
     freezeDuringHitstop: false,
+    syncDelayWithHitstop: false,
     suppressCoreFlare: false,
   };
 }
@@ -786,6 +810,7 @@ function getStageEffectPriority(kind: StageEffectKind): number {
     case 'swap_pedestal':
       return 3;
     case 'defeat_ring':
+    case 'boss_interrupt_ring':
     case 'frost_ring':
     case 'bind_attempt':
     case 'bind_success':
@@ -1523,6 +1548,7 @@ export class BattleVfxDirector {
   private reducedStimulusExplicit: boolean;
   private bossHudActive = false;
   private readonly calloutClarity: boolean;
+  private readonly preserveEchoCallout: boolean;
   private readonly maxVisibleCallouts: number;
   private nextCalloutSeq = 0;
   private calloutBudgetDirty = false;
@@ -1763,7 +1789,11 @@ export class BattleVfxDirector {
     }
     for (let i = this.stageEffects.length - 1; i >= 0; i--) {
       const existing = this.stageEffects[i];
-      if (existing === undefined || existing.kind !== 'impact_flash') {
+      if (
+        existing === undefined ||
+        existing.kind !== 'impact_flash' ||
+        existing.suppressCoreFlare === true
+      ) {
         continue;
       }
       const sameUnit =
@@ -1830,7 +1860,7 @@ export class BattleVfxDirector {
       if (other === undefined) {
         continue;
       }
-      if (other.kind === 'impact_flash') {
+      if (other.kind === 'impact_flash' && other.suppressCoreFlare !== true) {
         const otherClockMs = this.elapsedClockMs - other.ageMs;
         if (Math.abs(effectiveClockMs - otherClockMs) < IMPACT_FLASH_MIN_INTERVAL_MS) {
           return false;
@@ -1931,7 +1961,7 @@ export class BattleVfxDirector {
       const other = this.stageEffects[j];
       if (
         other === undefined ||
-        (other.kind !== 'impact_flash' &&
+        (!(other.kind === 'impact_flash' && other.suppressCoreFlare !== true) &&
           !(
             (other.kind === 'level_up' || other.kind === 'bind_success') &&
             other.ageMs < 0 &&
@@ -1971,6 +2001,14 @@ export class BattleVfxDirector {
   }
 
   private pushStageEffect(effect: StageEffect): void {
+    if (
+      effect.syncDelayWithHitstop === undefined &&
+      effect.freezeDuringHitstop &&
+      effect.ageMs < 0 &&
+      -effect.ageMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS
+    ) {
+      effect.syncDelayWithHitstop = true;
+    }
     // 1. Coalesce noisy per-beat elemental sigils, flashes, projectiles, strikes & residues in place before cap checks
     if (effect.kind === 'cast_sigil' && effect.element) {
       for (let i = this.stageEffects.length - 1; i >= 0; i--) {
@@ -2009,7 +2047,11 @@ export class BattleVfxDirector {
       //     follow-up cross-beat event hijack an earlier beat's impact_flash before its own beat lands.
       for (let i = this.stageEffects.length - 1; i >= 0; i--) {
         const existing = this.stageEffects[i];
-        if (existing === undefined || existing.kind !== 'impact_flash') {
+        if (
+          existing === undefined ||
+          existing.kind !== 'impact_flash' ||
+          existing.suppressCoreFlare === true
+        ) {
           continue;
         }
         const sameUnit =
@@ -2095,6 +2137,7 @@ export class BattleVfxDirector {
                     s === undefined ||
                     (s.kind !== 'strike_arc' &&
                       s.kind !== 'frost_ring' &&
+                      s.kind !== 'boss_interrupt_ring' &&
                       s.kind !== 'cast_sigil' &&
                       s.kind !== 'element_projectile' &&
                       s.kind !== 'aoe_sweep' &&
@@ -2600,7 +2643,7 @@ export class BattleVfxDirector {
     }
 
     this.stageEffects.push(effect);
-    if (effect.kind === 'impact_flash' && effect.ageMs >= 0) {
+    if (effect.kind === 'impact_flash' && effect.suppressCoreFlare !== true && effect.ageMs >= 0) {
       this.recordImpactFlashClock(effect.targetId, this.elapsedClockMs);
     } else if (
       (effect.kind === 'level_up' || effect.kind === 'bind_success') &&
@@ -2616,6 +2659,7 @@ export class BattleVfxDirector {
     this.reducedMotion = options?.reducedMotion === true;
     this.reducedStimulusExplicit = options?.reducedStimulus === true;
     this.calloutClarity = options?.calloutClarity === true;
+    this.preserveEchoCallout = options?.preserveEchoCallout === true;
     this.maxVisibleCallouts = resolveMaxVisibleCallouts(
       this.calloutClarity,
       options?.maxVisibleCallouts,
@@ -2772,7 +2816,7 @@ export class BattleVfxDirector {
       const other = this.stageEffects[j];
       if (
         other === undefined ||
-        (other.kind !== 'impact_flash' &&
+        (!(other.kind === 'impact_flash' && other.suppressCoreFlare !== true) &&
           !(
             (other.kind === 'level_up' || other.kind === 'bind_success') &&
             other.ageMs < 0 &&
@@ -2858,6 +2902,7 @@ export class BattleVfxDirector {
         fx.ageMs < 0 &&
         (fx.kind === 'strike_arc' ||
           fx.kind === 'frost_ring' ||
+          fx.kind === 'boss_interrupt_ring' ||
           fx.kind === 'cast_sigil' ||
           fx.kind === 'element_projectile' ||
           fx.kind === 'aoe_sweep' ||
@@ -3000,6 +3045,19 @@ export class BattleVfxDirector {
       Number.isFinite(ctx.multiHitIndex)
         ? Math.max(0, Math.floor(ctx.multiHitIndex))
         : 0;
+    const calloutMultiHitIndex: number | undefined =
+      safeMultiHitTotal > 1
+        ? safeMultiHitIndex
+        : ctx?.multiHitTotal === undefined &&
+            ctx?.multiHitIndex !== undefined &&
+            Number.isFinite(ctx.multiHitIndex) &&
+            ctx.multiHitIndex >= 0
+          ? Math.floor(ctx.multiHitIndex)
+          : undefined;
+    const tacticalHighlight: VfxTacticalHighlight | undefined =
+      ctx?.tacticalHighlight === 'detonate' || ctx?.tacticalHighlight === 'exploit'
+        ? ctx.tacticalHighlight
+        : undefined;
     const safeAoeTargetCount =
       ctx?.aoeTargetCount !== undefined && Number.isFinite(ctx.aoeTargetCount)
         ? Math.max(0, Math.floor(ctx.aoeTargetCount))
@@ -3011,23 +3069,45 @@ export class BattleVfxDirector {
 
     switch (kind) {
       case 'hit':
-        this.triggerHit(
-          event,
-          sourcePos,
-          targetPos,
-          dir,
-          element,
-          rng,
-          safeDelay,
-          skillTier,
-          isAoe,
-          isDetonate,
-          safeMultiHitIndex,
-          safeMultiHitTotal,
-          safeAoeTargetCount,
-          safeAoeSpanPos,
-          safeShieldAbsorbed > 0 || piercesShield,
-        );
+        if (tacticalHighlight !== undefined) {
+          this.triggerCrit(
+            event,
+            sourcePos,
+            targetPos,
+            dir,
+            element,
+            rng,
+            safeDelay,
+            skillTier,
+            isAoe,
+            isDetonate,
+            safeMultiHitIndex,
+            safeMultiHitTotal,
+            safeAoeTargetCount,
+            safeAoeSpanPos,
+            calloutMultiHitIndex,
+            tacticalHighlight,
+          );
+        } else {
+          this.triggerHit(
+            event,
+            sourcePos,
+            targetPos,
+            dir,
+            element,
+            rng,
+            safeDelay,
+            skillTier,
+            isAoe,
+            isDetonate,
+            safeMultiHitIndex,
+            safeMultiHitTotal,
+            safeAoeTargetCount,
+            safeAoeSpanPos,
+            safeShieldAbsorbed > 0 || piercesShield,
+            calloutMultiHitIndex,
+          );
+        }
         this.triggerShieldImpactOverlay(
           event,
           sourcePos,
@@ -3057,6 +3137,8 @@ export class BattleVfxDirector {
           safeMultiHitTotal,
           safeAoeTargetCount,
           safeAoeSpanPos,
+          calloutMultiHitIndex,
+          undefined,
         );
         this.triggerShieldImpactOverlay(
           event,
@@ -3213,10 +3295,16 @@ export class BattleVfxDirector {
 
     // 2. Advance pending delayed hitstops BEFORE computing simDtMs so any delayed beat
     //    landing on or before realDtMs freezes its own beat immediately on the crossing frame.
+    //    2a. Cross-beat (non-synced) delayed hitstops count down in wall-clock realDtMs.
     if (this.pendingHitstops.length > 0) {
+      let hasSyncedPending = false;
       for (let i = 0; i < this.pendingHitstops.length; i++) {
         const pending = this.pendingHitstops[i];
         if (pending === undefined) {
+          continue;
+        }
+        if (pending.syncWithHitstop) {
+          hasSyncedPending = true;
           continue;
         }
         const triggerTau = pending.delayRemainingMs;
@@ -3235,6 +3323,60 @@ export class BattleVfxDirector {
           }
         }
       }
+
+      // 2b. Intra-beat (synced) delayed hitstops count down strictly in unfrozen sim time
+      //     so follow-up multi-hit crits never prematurely trigger during Hit #0's hitstop.
+      if (hasSyncedPending) {
+        this.normalizeFrameFreezeIntervals();
+        for (;;) {
+          const availUnfrozenMs = this.computeUnfrozenDurationMs(0, realDtMs);
+          let earliestIdx = -1;
+          let earliestDelay = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < this.pendingHitstops.length; i++) {
+            const pending = this.pendingHitstops[i];
+            if (
+              pending !== undefined &&
+              pending.syncWithHitstop &&
+              pending.delayRemainingMs > TIME_EPSILON_MS &&
+              pending.delayRemainingMs <= availUnfrozenMs + TIME_EPSILON_MS &&
+              pending.delayRemainingMs < earliestDelay
+            ) {
+              earliestDelay = pending.delayRemainingMs;
+              earliestIdx = i;
+            }
+          }
+          if (earliestIdx < 0) {
+            break;
+          }
+          const fired = this.pendingHitstops[earliestIdx]!;
+          const startTau = this.findRealOffsetForUnfrozenMs(fired.delayRemainingMs, realDtMs);
+          fired.delayRemainingMs = 0;
+          const endTau = startTau + fired.durationMs;
+          const remainingAfterFrame = endTau - realDtMs;
+          if (remainingAfterFrame > nextHitstopRemainingMs) {
+            nextHitstopRemainingMs = remainingAfterFrame;
+          }
+          const freezeEnd = Math.min(endTau, realDtMs);
+          if (freezeEnd > startTau + TIME_EPSILON_MS) {
+            this.frameFreezeStarts.push(startTau);
+            this.frameFreezeEnds.push(freezeEnd);
+            this.normalizeFrameFreezeIntervals();
+          }
+        }
+
+        const finalSyncedUnfrozenMs = this.computeUnfrozenDurationMs(0, realDtMs);
+        for (let i = 0; i < this.pendingHitstops.length; i++) {
+          const pending = this.pendingHitstops[i];
+          if (
+            pending !== undefined &&
+            pending.syncWithHitstop &&
+            pending.delayRemainingMs > TIME_EPSILON_MS
+          ) {
+            pending.delayRemainingMs -= finalSyncedUnfrozenMs;
+          }
+        }
+      }
+
       compactInPlace(this.pendingHitstops, isPendingHitstopActive);
     }
 
@@ -3347,6 +3489,7 @@ export class BattleVfxDirector {
         slot.active = false;
         slot.ageMs = 0;
         slot.suppressCoreFlare = false;
+        slot.syncDelayWithHitstop = false;
       }
     }
     this.activeParticleCount = 0;
@@ -3748,7 +3891,201 @@ export class BattleVfxDirector {
         slot.accentColor = PALETTE.inkDeep;
         slot.alpha = 0.92;
         slot.freezeDuringHitstop = true;
+        slot.syncDelayWithHitstop = safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
       }
+    }
+  }
+
+  /**
+   * Triggers boss charge-interrupt feedback: heavy stagger recoil motion on the boss slot,
+   * amber/warm-ivory interrupt shockwave ring, break-grade hitstop, damped camera shake,
+   * and shatter shards — strictly governed by `<3Hz` flash-rate & reducedMotion/reducedStimulus rules.
+   */
+  public triggerBossChargeInterrupt(
+    bossUid: string,
+    pos: Point2D = BATTLE_STAGE_SLOTS.foeFront,
+    delayMs = 0,
+    options?: BossChargeInterruptOptions,
+  ): void {
+    if (!bossUid) {
+      return;
+    }
+    const safePos: Point2D = isFinitePoint(pos) ? pos : BATTLE_STAGE_SLOTS.foeFront;
+    const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
+    const startAge = safeDelay > 0 ? -safeDelay : 0;
+    const safeElement: ElementId | null = isValidElementId(options?.element)
+      ? options.element
+      : null;
+    const safeSelfDamage =
+      options?.selfDamage !== undefined && Number.isFinite(options.selfDamage) && options.selfDamage > 0
+        ? options.selfDamage
+        : 0;
+    const seedTag =
+      options?.seed !== undefined && Number.isFinite(options.seed)
+        ? String(Math.floor(options.seed))
+        : '0';
+    const rng = createVisualRng(
+      hashVisualSeed(
+        `boss_interrupt:${bossUid}:${Math.round(safePos.x)}:${Math.round(safePos.y)}:${seedTag}`,
+      ),
+    );
+    const dir = normalizeDirection(
+      BATTLE_STAGE_SLOTS.allyFront.x,
+      BATTLE_STAGE_SLOTS.allyFront.y,
+      safePos.x,
+      safePos.y,
+    );
+    const rm = this.reducedMotion;
+    const calm = rm || this.isReducedStimulus();
+    const syncedDelayShiftMs =
+      safeDelay > 0 &&
+      safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS &&
+      this.hitstopRemainingMs > 0
+        ? this.hitstopRemainingMs
+        : 0;
+    const effectiveFlashStartAge = startAge - syncedDelayShiftMs;
+
+    if (!rm) {
+      this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay);
+      this.addCameraShake(7.2, 220, rng, safeDelay);
+      this.setUnitHitFlash(bossUid, VFX_TIMING_MS.hitFlash, safeDelay + syncedDelayShiftMs);
+    }
+
+    this.pushUnitMotion({
+      unitId: bossUid,
+      kind: 'recoil',
+      ageMs: 0,
+      durationMs: rm ? RECOIL_TOTAL_MS : 220,
+      delayMs: safeDelay,
+      dirX: dir.x,
+      dirY: dir.y,
+      distance: rm ? 12 : safeSelfDamage > 0 ? 24 : 22,
+      arcHeight: 0,
+      seedPhase: 0,
+      freezeDuringHitstop: true,
+    });
+
+    const rowScale = targetRowScale(safePos);
+    const backRow = isBackRowX(safePos.x);
+    const secondaryColor =
+      safeElement !== null ? ELEMENT_COLORS[safeElement] : PALETTE.amberPrimary;
+    const flashAllowed =
+      !calm &&
+      this.isImpactFlashAllowedAt(safePos.x, safePos.y, bossUid, effectiveFlashStartAge);
+    const suppressCoreFlare = calm || !flashAllowed;
+
+    this.pushStageEffect({
+      kind: 'boss_interrupt_ring',
+      ageMs: startAge,
+      durationMs: 420,
+      freezeDuringHitstop: true,
+      x: safePos.x,
+      y: safePos.y,
+      sourceX: safePos.x,
+      sourceY: safePos.y,
+      auxX: dir.x,
+      auxY: dir.y,
+      color: PALETTE.amberBright,
+      secondaryColor,
+      angle: rng() * Math.PI * 2,
+      scale: 1.15 * rowScale,
+      seedPhase: rng() * Math.PI * 2,
+      bindChancePct: 0,
+      targetId: bossUid,
+      label: '',
+      isHeavy: true,
+      element: safeElement,
+      isBackRow: backRow,
+      isBoss: true,
+      suppressCoreFlare,
+    });
+
+    if (flashAllowed) {
+      this.pushStageEffect({
+        kind: 'impact_flash',
+        ageMs: effectiveFlashStartAge,
+        durationMs: 145,
+        freezeDuringHitstop: false,
+        x: safePos.x,
+        y: safePos.y,
+        sourceX: safePos.x,
+        sourceY: safePos.y,
+        auxX: dir.x,
+        auxY: dir.y,
+        color: PALETTE.amberBright,
+        secondaryColor,
+        angle: rng() * Math.PI * 2,
+        scale: 1.45 * rowScale,
+        seedPhase: rng() * Math.PI * 2,
+        bindChancePct: 0,
+        targetId: bossUid,
+        label: '',
+        isHeavy: true,
+        element: safeElement,
+        isBackRow: backRow,
+        isBoss: true,
+      });
+    }
+
+    const shardCount = this.resolveParticleBurstCount(14);
+    const syncParticleDelay =
+      safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
+    for (let i = 0; i < shardCount; i++) {
+      const slot = this.acquireParticleSlot();
+      if (!slot) break;
+      const angle = (i / Math.max(1, shardCount)) * Math.PI * 2 + (rng() - 0.5) * 0.24;
+      const speed = (130 + rng() * 210) * rowScale;
+      slot.kind = i % 3 === 0 ? 'diamond' : 'shard';
+      slot.ageMs = startAge;
+      slot.durationMs = 400;
+      slot.x = safePos.x + Math.cos(angle) * (18 + rng() * 18) * rowScale;
+      slot.y = safePos.y + Math.sin(angle) * (18 + rng() * 18) * rowScale;
+      slot.vx = Math.cos(angle) * speed;
+      slot.vy = Math.sin(angle) * speed - 32;
+      slot.ay = 210;
+      slot.drag = 2.4;
+      slot.size = (5.0 + rng() * 4.0) * rowScale;
+      slot.angle = angle;
+      slot.spin = (rng() - 0.5) * 10;
+      slot.color =
+        i % 4 === 0
+          ? suppressCoreFlare
+            ? PALETTE.amberPrimary
+            : WARM_IVORY_GLOW
+          : i % 2 === 0
+            ? PALETTE.amberBright
+            : secondaryColor;
+      slot.accentColor = PALETTE.inkDeep;
+      slot.alpha = suppressCoreFlare ? 0.65 : 1;
+      slot.freezeDuringHitstop = true;
+      slot.suppressCoreFlare = suppressCoreFlare;
+      slot.syncDelayWithHitstop = syncParticleDelay;
+    }
+
+    const customLabel =
+      typeof options?.label === 'string' ? normalizeEventLabel(options.label) : '';
+    if (customLabel.length > 0) {
+      this.spawnCallout(
+        safePos.x,
+        safePos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
+        customLabel,
+        26,
+        PALETTE.amberBright,
+        safeElement,
+        false,
+        rng,
+        bossUid,
+        'major',
+        undefined,
+        safeDelay,
+        {
+          category: 'break',
+          priority: 5,
+          numericTotal: null,
+          damageKind: null,
+          effectiveness: null,
+        },
+      );
     }
   }
 
@@ -4524,6 +4861,8 @@ export class BattleVfxDirector {
           slot.alpha = 0.9;
           slot.freezeDuringHitstop = true;
           slot.suppressCoreFlare = true;
+          slot.syncDelayWithHitstop =
+            startAge < 0 && -startAge < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
         }
       }
       return;
@@ -4597,6 +4936,8 @@ export class BattleVfxDirector {
         slot.alpha = 0.88;
         slot.freezeDuringHitstop = true;
         slot.suppressCoreFlare = true;
+        slot.syncDelayWithHitstop =
+          startAge < 0 && -startAge < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
       }
     }
   }
@@ -4617,6 +4958,7 @@ export class BattleVfxDirector {
     aoeTargetCount = 0,
     aoeSpanPos?: Point2D,
     hasShieldOverlay = false,
+    calloutMultiHitIndex?: number,
   ): void {
     const isAdvantage = event.effectiveness === 'advantage';
     const isDisadvantage = event.effectiveness === 'disadvantage';
@@ -4952,6 +5294,7 @@ export class BattleVfxDirector {
           numericTotal: positiveHitVal,
           damageKind: 'hit',
           effectiveness: 'advantage',
+          multiHitIndex: calloutMultiHitIndex,
         },
       );
     } else if (isDisadvantage) {
@@ -4974,6 +5317,7 @@ export class BattleVfxDirector {
           numericTotal: positiveHitVal,
           damageKind: 'hit',
           effectiveness: 'disadvantage',
+          multiHitIndex: calloutMultiHitIndex,
         },
       );
     } else {
@@ -5002,6 +5346,7 @@ export class BattleVfxDirector {
           numericTotal: positiveHitVal,
           damageKind: 'hit',
           effectiveness: 'neutral',
+          multiHitIndex: calloutMultiHitIndex,
         },
       );
     }
@@ -5022,6 +5367,8 @@ export class BattleVfxDirector {
     multiHitTotal = 0,
     aoeTargetCount = 0,
     aoeSpanPos?: Point2D,
+    calloutMultiHitIndex?: number,
+    tacticalHighlight?: VfxTacticalHighlight,
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
@@ -5261,13 +5608,26 @@ export class BattleVfxDirector {
         ? String(positiveCritVal)
         : ''
       : formatCalloutNumber(event.value);
+    const highlightTag =
+      tacticalHighlight === 'detonate'
+        ? '引爆▲'
+        : tacticalHighlight === 'exploit'
+          ? '破绽▲'
+          : null;
     const relSuffix =
       event.effectiveness === 'advantage'
         ? ' 克▲'
         : event.effectiveness === 'disadvantage'
           ? ' 阻▼'
           : '';
-    const text = valStr ? `${valStr} 暴击${relSuffix}` : `暴击${relSuffix}`;
+    const text =
+      highlightTag !== null
+        ? valStr
+          ? `${valStr} ${highlightTag}`
+          : highlightTag
+        : valStr
+          ? `${valStr} 暴击${relSuffix}`
+          : `暴击${relSuffix}`;
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
@@ -5285,8 +5645,10 @@ export class BattleVfxDirector {
         category: 'damage',
         priority: 5,
         numericTotal: positiveCritVal,
-        damageKind: 'crit',
+        damageKind: highlightTag !== null ? 'hit' : 'crit',
         effectiveness: event.effectiveness ?? 'neutral',
+        multiHitIndex: calloutMultiHitIndex,
+        tacticalHighlight: tacticalHighlight ?? null,
       },
     );
   }
@@ -5334,6 +5696,8 @@ export class BattleVfxDirector {
       slot.alpha = suppressCoreFlare ? 0.65 : 1;
       slot.freezeDuringHitstop = true;
       slot.suppressCoreFlare = suppressCoreFlare;
+      slot.syncDelayWithHitstop =
+        startAge < 0 && -startAge < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
 
       if (element === 'fire') {
         const horiz = (rng() - 0.5) * (isCrit ? 190 : 120) + Math.cos(baseAngle) * (isCrit ? 75 : 42);
@@ -5654,6 +6018,8 @@ export class BattleVfxDirector {
       slot.alpha = suppressCoreFlare ? 0.65 : 1;
       slot.freezeDuringHitstop = true;
       slot.suppressCoreFlare = suppressCoreFlare;
+      slot.syncDelayWithHitstop =
+        startAge < 0 && -startAge < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
     }
 
     this.spawnCallout(
@@ -6087,6 +6453,8 @@ export class BattleVfxDirector {
       slot.accentColor = PALETTE.inkDeep;
       slot.alpha = 0.96;
       slot.freezeDuringHitstop = true;
+      slot.syncDelayWithHitstop =
+        startAge < 0 && -startAge < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
     }
 
     const valStr = formatCalloutNumber(event.value);
@@ -6878,6 +7246,7 @@ export class BattleVfxDirector {
       this.pendingHitstops.push({
         delayRemainingMs: delayMs,
         durationMs,
+        syncWithHitstop: delayMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
       });
       return;
     }
@@ -7805,6 +8174,14 @@ export class BattleVfxDirector {
     const numericTotal: number | null = meta?.numericTotal ?? null;
     const damageKind: CalloutDamageKind = meta?.damageKind ?? null;
     const effectiveness: CalloutEffectiveness = meta?.effectiveness ?? null;
+    const incomingMultiHitIndex: number | undefined =
+      meta?.multiHitIndex !== undefined && Number.isFinite(meta.multiHitIndex)
+        ? Math.max(0, Math.floor(meta.multiHitIndex))
+        : undefined;
+    const incomingTacticalHighlight: VfxTacticalHighlight | null =
+      meta?.tacticalHighlight === 'detonate' || meta?.tacticalHighlight === 'exploit'
+        ? meta.tacticalHighlight
+        : null;
     const compactTokens: string[] | undefined =
       meta?.compactTokens !== undefined ? [...meta.compactTokens] : undefined;
 
@@ -7932,7 +8309,7 @@ export class BattleVfxDirector {
         }
       }
 
-      // B. Same-target, same-beat damage consolidation (sum numbers, promote crit > advantage > neutral > disadvantage, merge echo into hit/crit or echo+echo, sum corrode+corrode)
+      // B. Same-target, same-beat damage consolidation (sum numbers, promote crit > tacticalHighlight > advantage > neutral > disadvantage, merge echo into hit/crit or echo+echo, sum corrode+corrode)
       if (category === 'damage' && damageKind !== null) {
         for (let i = this.callouts.length - 1; i >= 0; i--) {
           const existing = this.callouts[i];
@@ -7940,12 +8317,34 @@ export class BattleVfxDirector {
             existing === undefined ||
             existing.category !== 'damage' ||
             existing.damageKind === null ||
-            !isSameClarityTarget(existing, targetId, x, y) ||
-            Math.abs(existing.ageMs - startAge) > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS
+            !isSameClarityTarget(existing, targetId, x, y)
           ) {
             continue;
           }
+          const ageDeltaMs = Math.abs(existing.ageMs - startAge);
+          if (ageDeltaMs > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS) {
+            continue;
+          }
+          const isMultiHitDistinct =
+            (incomingMultiHitIndex !== undefined &&
+              existing.multiHitIndex !== undefined &&
+              incomingMultiHitIndex !== existing.multiHitIndex) ||
+            ((incomingMultiHitIndex !== undefined || existing.multiHitIndex !== undefined) &&
+              ageDeltaMs >= CLARITY_STAGGER_SEPARATION_MS - TIME_EPSILON_MS);
+          if (isMultiHitDistinct) {
+            continue;
+          }
           const exKind = existing.damageKind;
+          const isCrossEchoMix = (exKind === 'echo') !== (damageKind === 'echo');
+          if (
+            isCrossEchoMix &&
+            (this.preserveEchoCallout ||
+              ageDeltaMs >= CLARITY_STAGGER_SEPARATION_MS - TIME_EPSILON_MS ||
+              incomingMultiHitIndex !== undefined ||
+              existing.multiHitIndex !== undefined)
+          ) {
+            continue;
+          }
           const bothCorrode = exKind === 'corrode' && damageKind === 'corrode';
           const compatibleDirectOrEcho = exKind !== 'corrode' && damageKind !== 'corrode';
           if (!bothCorrode && !compatibleDirectOrEcho) {
@@ -7959,6 +8358,7 @@ export class BattleVfxDirector {
           let nextPriority: number;
           let nextElement: ElementId | null;
           let nextText: string;
+          let nextHighlight: VfxTacticalHighlight | null = null;
 
           if (bothCorrode) {
             nextDamageKind = 'corrode';
@@ -7978,6 +8378,12 @@ export class BattleVfxDirector {
             nextText = nextTotal !== null ? `回声 ${nextTotal}` : '回声';
           } else {
             const nextIsCrit = exKind === 'crit' || damageKind === 'crit';
+            const exHighlight = existing.tacticalHighlight ?? null;
+            nextHighlight = nextIsCrit
+              ? null
+              : incomingTacticalHighlight === 'detonate' || exHighlight === 'detonate'
+                ? 'detonate'
+                : (incomingTacticalHighlight ?? exHighlight);
             nextDamageKind = nextIsCrit ? 'crit' : 'hit';
             const exEff = exKind === 'echo' ? null : existing.effectiveness;
             const inEff = damageKind === 'echo' ? null : effectiveness;
@@ -7985,25 +8391,29 @@ export class BattleVfxDirector {
               getEffectivenessRank(inEff) >= getEffectivenessRank(exEff)
                 ? (inEff ?? exEff ?? 'neutral')
                 : (exEff ?? 'neutral');
-            nextFs = nextIsCrit
-              ? 30
-              : nextEff === 'advantage'
-                ? 26
-                : nextEff === 'disadvantage'
-                  ? 17
-                  : 20;
+            nextFs =
+              nextIsCrit || nextHighlight !== null
+                ? 30
+                : nextEff === 'advantage'
+                  ? 26
+                  : nextEff === 'disadvantage'
+                    ? 17
+                    : 20;
             nextColor =
-              nextIsCrit || nextEff === 'advantage'
+              nextIsCrit || nextHighlight !== null || nextEff === 'advantage'
                 ? PALETTE.amberBright
                 : nextEff === 'disadvantage'
                   ? PALETTE.textSecondary
                   : PALETTE.textPrimary;
-            nextPriority = nextIsCrit ? 5 : nextEff === 'advantage' ? 4 : 3;
+            nextPriority =
+              nextIsCrit || nextHighlight !== null ? 5 : nextEff === 'advantage' ? 4 : 3;
             const incomingPromotes =
               (damageKind === 'crit' && exKind !== 'crit') ||
+              (incomingTacticalHighlight !== null && exHighlight === null) ||
+              (incomingTacticalHighlight === 'detonate' && exHighlight === 'exploit') ||
               getEffectivenessRank(inEff) > getEffectivenessRank(exEff);
             nextElement =
-              nextIsCrit || nextEff === 'advantage'
+              nextIsCrit || nextHighlight !== null || nextEff === 'advantage'
                 ? incomingPromotes
                   ? (safeElement ?? existing.element)
                   : (existing.element ?? safeElement)
@@ -8012,6 +8422,9 @@ export class BattleVfxDirector {
               const relSuffix =
                 nextEff === 'advantage' ? ' 克▲' : nextEff === 'disadvantage' ? ' 阻▼' : '';
               nextText = nextTotal !== null ? `${nextTotal} 暴击${relSuffix}` : `暴击${relSuffix}`;
+            } else if (nextHighlight !== null) {
+              const highlightTag = nextHighlight === 'detonate' ? '引爆▲' : '破绽▲';
+              nextText = nextTotal !== null ? `${nextTotal} ${highlightTag}` : highlightTag;
             } else if (nextEff === 'advantage') {
               nextText = nextTotal !== null ? `${nextTotal} 克▲` : '克▲';
             } else if (nextEff === 'disadvantage') {
@@ -8025,6 +8438,7 @@ export class BattleVfxDirector {
           existing.numericTotal = nextTotal;
           existing.damageKind = nextDamageKind;
           existing.effectiveness = nextEff;
+          existing.tacticalHighlight = nextHighlight;
           if (existing.fontSize !== nextFs) {
             existing.fontSize = nextFs;
             existing.font = buildCalloutFont(
@@ -8447,6 +8861,8 @@ export class BattleVfxDirector {
       numericTotal,
       damageKind,
       effectiveness,
+      ...(incomingMultiHitIndex !== undefined ? { multiHitIndex: incomingMultiHitIndex } : {}),
+      ...(incomingTacticalHighlight !== null ? { tacticalHighlight: incomingTacticalHighlight } : {}),
       ...(compactTokens !== undefined ? { compactTokens } : {}),
       isLevelUp: meta?.isLevelUp === true,
       insertionOrder,
@@ -8555,8 +8971,14 @@ export class BattleVfxDirector {
     const maxX = Math.min(VIEWPORT.width - 64, VIEWPORT.width - candHalfW - VIEWPORT.safePadding);
     const jitterX = isLevelUp ? 0 : (rng() * 2 - 1) * 10;
     const baseX = clamp(x + jitterX, minX, maxX);
-    // Keep back-row foe burst callouts elevated clear of `[J] 越排目标` pill (y=262..282) & crown (y <= 236)
-    const baseY = !isLevelUp && baseX > 880 ? Math.min(y, 236) : y;
+    // Keep back-row foe burst callouts elevated clear of `[J] 越排目标` pill (y=262..282) & crown (y <= 236),
+    // and vertically stagger multi-hit combo segments so rapid 2-3 hit popups climb cleanly without stacking.
+    const multiHitStaggerY =
+      incomingMultiHitIndex !== undefined && incomingMultiHitIndex > 0
+        ? -Math.min(incomingMultiHitIndex, 3) * 26
+        : 0;
+    const rawBaseY = y + multiHitStaggerY;
+    const baseY = !isLevelUp && baseX > 880 ? Math.min(rawBaseY, 236) : rawBaseY;
     const resolved = this.findClearPosition(
       baseX,
       baseY,
@@ -8623,6 +9045,7 @@ export class BattleVfxDirector {
         slot.active = true;
         slot.ageMs = 0;
         slot.suppressCoreFlare = false;
+        slot.syncDelayWithHitstop = false;
         this.activeParticleCount++;
         this.particleCursor = (idx + 1) % this.particleCapacity;
         return slot;
@@ -8651,6 +9074,7 @@ export class BattleVfxDirector {
     recycled.active = true;
     recycled.ageMs = 0;
     recycled.suppressCoreFlare = false;
+    recycled.syncDelayWithHitstop = false;
     this.particleCursor = (oldestIdx + 1) % this.particleCapacity;
     return recycled;
   }
@@ -8789,6 +9213,27 @@ export class BattleVfxDirector {
     return unfrozen > TIME_EPSILON_MS ? unfrozen : 0;
   }
 
+  private findRealOffsetForUnfrozenMs(targetUnfrozenMs: number, maxRealMs: number): number {
+    let rem = targetUnfrozenMs;
+    let cursor = 0;
+    const count = this.frameFreezeStarts.length;
+    for (let i = 0; i < count; i++) {
+      const fStart = this.frameFreezeStarts[i]!;
+      const fEnd = this.frameFreezeEnds[i]!;
+      if (fStart > cursor) {
+        const gap = fStart - cursor;
+        if (rem <= gap + TIME_EPSILON_MS) {
+          return clamp(cursor + rem, 0, maxRealMs);
+        }
+        rem -= gap;
+      }
+      if (fEnd > cursor) {
+        cursor = fEnd;
+      }
+    }
+    return clamp(cursor + rem, 0, maxRealMs);
+  }
+
   private updateUnitMotions(realDtMs: number, simDtMs: number): void {
     if (this.unitMotions.length === 0) {
       return;
@@ -8800,7 +9245,15 @@ export class BattleVfxDirector {
       }
       if (motion.ageMs < motion.delayMs) {
         const waitRem = motion.delayMs - motion.ageMs;
-        if (realDtMs + TIME_EPSILON_MS < waitRem) {
+        const syncWait =
+          motion.freezeDuringHitstop && motion.delayMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
+        if (syncWait) {
+          if (simDtMs + TIME_EPSILON_MS < waitRem) {
+            motion.ageMs += simDtMs;
+          } else {
+            motion.ageMs = motion.delayMs + Math.max(0, simDtMs - waitRem);
+          }
+        } else if (realDtMs + TIME_EPSILON_MS < waitRem) {
           motion.ageMs += realDtMs;
         } else {
           const crossOffset = clamp(waitRem, 0, realDtMs);
@@ -8827,7 +9280,14 @@ export class BattleVfxDirector {
       }
       if (effect.ageMs < 0) {
         const waitRem = -effect.ageMs;
-        if (realDtMs + TIME_EPSILON_MS < waitRem) {
+        const syncWait = effect.freezeDuringHitstop && effect.syncDelayWithHitstop === true;
+        if (syncWait) {
+          if (simDtMs + TIME_EPSILON_MS < waitRem) {
+            effect.ageMs += simDtMs;
+          } else {
+            effect.ageMs = Math.max(0, simDtMs - waitRem);
+          }
+        } else if (realDtMs + TIME_EPSILON_MS < waitRem) {
           effect.ageMs += realDtMs;
         } else {
           const crossOffset = clamp(waitRem, 0, realDtMs);
@@ -8836,7 +9296,7 @@ export class BattleVfxDirector {
             : Math.max(0, realDtMs - crossOffset);
           effect.ageMs = activeAdvance;
           if (!this.reducedMotion && effect.ageMs + TIME_EPSILON_MS < effect.durationMs) {
-            if (effect.kind === 'impact_flash') {
+            if (effect.kind === 'impact_flash' && effect.suppressCoreFlare !== true) {
               const crossClockMs = frameStartClockMs + crossOffset;
               this.recordImpactFlashClock(effect.targetId, crossClockMs);
             } else if (
@@ -8871,15 +9331,25 @@ export class BattleVfxDirector {
       let activeStepMs: number;
       if (p.ageMs < 0) {
         const waitRem = -p.ageMs;
-        if (realDtMs + TIME_EPSILON_MS < waitRem) {
-          p.ageMs += realDtMs;
-          continue;
+        const syncWait = p.freezeDuringHitstop && p.syncDelayWithHitstop;
+        if (syncWait) {
+          if (simDtMs + TIME_EPSILON_MS < waitRem) {
+            p.ageMs += simDtMs;
+            continue;
+          }
+          activeStepMs = Math.max(0, simDtMs - waitRem);
+          p.ageMs = activeStepMs;
+        } else {
+          if (realDtMs + TIME_EPSILON_MS < waitRem) {
+            p.ageMs += realDtMs;
+            continue;
+          }
+          const crossOffset = clamp(waitRem, 0, realDtMs);
+          activeStepMs = p.freezeDuringHitstop
+            ? this.computeUnfrozenDurationMs(crossOffset, realDtMs)
+            : Math.max(0, realDtMs - crossOffset);
+          p.ageMs = activeStepMs;
         }
-        const crossOffset = clamp(waitRem, 0, realDtMs);
-        activeStepMs = p.freezeDuringHitstop
-          ? this.computeUnfrozenDurationMs(crossOffset, realDtMs)
-          : Math.max(0, realDtMs - crossOffset);
-        p.ageMs = activeStepMs;
       } else {
         activeStepMs = p.freezeDuringHitstop ? simDtMs : realDtMs;
         if (activeStepMs <= 0) {
@@ -9257,6 +9727,9 @@ export class BattleVfxDirector {
         break;
       case 'frost_ring':
         this.drawFrostRing(ctx, effect);
+        break;
+      case 'boss_interrupt_ring':
+        this.drawBossInterruptRing(ctx, effect);
         break;
       case 'shield_absorb':
         this.drawShieldAbsorb(ctx, effect);
@@ -10913,6 +11386,133 @@ export class BattleVfxDirector {
     ctx.restore();
   }
 
+  private drawBossInterruptRing(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0
+    ) {
+      return;
+    }
+    const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
+    const rm = this.reducedMotion;
+    const rs = this.isReducedStimulus();
+    const calm = rm || rs;
+    const elemOpts = getElementalDrawOptions(rm, rs);
+    const alphaScale = rm ? 0.56 : rs ? 0.72 : 1;
+    const rawAlpha = t < 0.16 ? 1 : 1 - easeInOutQuad((t - 0.16) / 0.84);
+    const alpha = rawAlpha * alphaScale;
+    if (alpha <= 0.01) {
+      return;
+    }
+
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxOuterR = backRow ? 42 : 66;
+    const maxInnerR = backRow ? 32 : 50;
+    const s = effect.scale;
+    const e = calm ? 0.45 : easeOutCubic(t);
+    const outerR = Math.min(maxOuterR, (36 + 38 * e) * s);
+    const innerR = Math.min(maxInnerR, (22 + 28 * e) * s);
+    const suppressFlare = effect.suppressCoreFlare === true || calm;
+    const coreFlareMul = suppressFlare ? 0 : 1;
+
+    ctx.save();
+    ctx.translate(effect.x, effect.y);
+    ctx.rotate(calm ? effect.angle : effect.angle + t * 0.28);
+
+    // 1. Expanding amber charge-rupture shockwave ring (stroke-only in reducedMotion)
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+    if (!rm) {
+      ctx.fillStyle = withAlpha(effect.color, alpha * 0.12);
+      ctx.fill();
+    }
+    ctx.strokeStyle = withAlpha(effect.color, alpha * 0.96);
+    ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 4.0) * (1 - t * 0.55));
+    ctx.stroke();
+
+    // 2. Inner broken-seal resonance ring
+    ctx.beginPath();
+    ctx.arc(0, 0, innerR, 0, Math.PI * 2);
+    ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.86);
+    ctx.lineWidth = Math.max(1.1, (rm ? 1.5 : 2.5) * (1 - t * 0.5));
+    ctx.stroke();
+
+    // 3. Eight crisp amber / warm-ivory rupture spokes (omitted in reducedMotion; zero #FFF6DF in calm or <3Hz-throttled mode)
+    if (!rm) {
+      ctx.lineCap = 'round';
+      const ivoryAlpha = resolveIvoryAlpha(rawAlpha * 0.9 * coreFlareMul, elemOpts);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const cosA = Math.cos(a);
+        const sinA = Math.sin(a);
+        const spokeStart = Math.max(6, innerR * 0.48);
+        const spokeEnd = Math.min(maxOuterR, outerR * (i % 2 === 0 ? 1 : 0.84));
+        ctx.beginPath();
+        ctx.moveTo(cosA * spokeStart, sinA * spokeStart);
+        ctx.lineTo(cosA * spokeEnd, sinA * spokeEnd);
+        ctx.strokeStyle = withAlpha(
+          i % 2 === 0 ? effect.color : effect.secondaryColor,
+          alpha * 0.9,
+        );
+        ctx.lineWidth = Math.max(1.1, (i % 2 === 0 ? 2.8 : 2.0) * (1 - t * 0.48));
+        ctx.stroke();
+
+        if (i % 2 === 0 && ivoryAlpha > 0.005) {
+          ctx.beginPath();
+          ctx.moveTo(cosA * spokeStart, sinA * spokeStart);
+          ctx.lineTo(cosA * (spokeStart + (spokeEnd - spokeStart) * 0.72), sinA * (spokeStart + (spokeEnd - spokeStart) * 0.72));
+          ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, ivoryAlpha);
+          ctx.lineWidth = Math.max(0.9, 1.4 * (1 - t * 0.48));
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 4. Four shattered charge-sigil arcs pushed outward cleanly within maxOuterR
+    const tipPeakOffset = 5 * s;
+    const splitOffset = Math.min(
+      Math.max(0, maxOuterR - innerR - tipPeakOffset),
+      (calm ? 3 : 11 * e) * s,
+    );
+    const tipR = Math.min(maxOuterR - splitOffset, innerR + tipPeakOffset);
+    for (let q = 0; q < 4; q++) {
+      const midA = (q / 4) * Math.PI * 2 + Math.PI * 0.25;
+      const a0 = midA - 0.36;
+      const a1 = midA + 0.36;
+      const ox = Math.cos(midA) * splitOffset;
+      const oy = Math.sin(midA) * splitOffset;
+
+      if (!rm) {
+        ctx.beginPath();
+        ctx.moveTo(ox + Math.cos(a0) * innerR, oy + Math.sin(a0) * innerR);
+        ctx.lineTo(ox + Math.cos(midA) * tipR, oy + Math.sin(midA) * tipR);
+        ctx.lineTo(ox + Math.cos(a1) * innerR, oy + Math.sin(a1) * innerR);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.82);
+        ctx.lineWidth = Math.max(1.5, 4.0 * (1 - t * 0.45));
+        ctx.stroke();
+      }
+
+      const arcIvory = resolveIvoryAlpha(rawAlpha * 0.92 * coreFlareMul, elemOpts);
+      ctx.beginPath();
+      ctx.moveTo(ox + Math.cos(a0) * innerR, oy + Math.sin(a0) * innerR);
+      ctx.lineTo(ox + Math.cos(midA) * tipR, oy + Math.sin(midA) * tipR);
+      ctx.lineTo(ox + Math.cos(a1) * innerR, oy + Math.sin(a1) * innerR);
+      ctx.strokeStyle =
+        arcIvory > 0.005
+          ? withAlpha(WARM_IVORY_GLOW, arcIvory)
+          : withAlpha(effect.color, alpha * 0.92);
+      ctx.lineWidth = Math.max(1.1, (rm ? 1.5 : 2.3) * (1 - t * 0.45));
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   private drawWeaknessGlyph(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
     if (
       !Number.isFinite(effect.x) ||
@@ -12497,6 +13097,7 @@ export class BattleVfxDirector {
     const isClimaxPop =
       callout.category === 'break' ||
       callout.damageKind === 'crit' ||
+      callout.tacticalHighlight != null ||
       callout.fontSize >= 28;
     const isAdvantagePop =
       !isClimaxPop &&

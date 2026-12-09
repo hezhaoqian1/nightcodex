@@ -1,0 +1,1195 @@
+import { describe, expect, it } from 'vitest';
+import { BATTLE_STAGE_SLOTS, VIEWPORT, type Point2D } from '../src/render/coords';
+import { PALETTE, hexToRgb, type ElementId } from '../src/render/palette';
+import {
+  BattleVfxDirector,
+  VFX_TIMING_MS,
+  type BattleVfxDirectorOptions,
+  type VfxTriggerContext,
+} from '../src/render/vfx';
+import type { BattleEventKind, BattleEventView } from '../src/ui/viewModel';
+
+interface RecordedTextDraw {
+  readonly op: 'fillText' | 'strokeText';
+  readonly text: string;
+  readonly originX: number;
+  readonly originY: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly fontSize: number;
+  readonly fillStyle: string;
+  readonly strokeStyle: string;
+  readonly globalAlpha: number;
+}
+
+interface RecordedPaint {
+  readonly op: 'fill' | 'stroke' | 'fillRect' | 'strokeRect';
+  readonly style: string;
+  readonly effectiveAlpha: number;
+}
+
+interface RecordedArc {
+  readonly worldX: number;
+  readonly worldY: number;
+  readonly worldRadius: number;
+}
+
+interface RecordedSegment {
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+}
+
+interface CanvasRecorder {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly fillTexts: RecordedTextDraw[];
+  readonly paints: RecordedPaint[];
+  readonly arcs: RecordedArc[];
+  readonly segments: RecordedSegment[];
+  readonly nonFiniteCalls: string[];
+  readonly domainViolations: string[];
+  readonly saveDepth: () => number;
+  readonly minSaveDepth: () => number;
+}
+
+interface InternalStageEffect {
+  readonly kind: string;
+  ageMs: number;
+  readonly durationMs: number;
+  readonly targetId: string | null;
+  readonly isCrit?: boolean;
+  readonly suppressCoreFlare?: boolean;
+  readonly multiHitIndex?: number;
+}
+
+interface DirectorInternals {
+  readonly stageEffects: InternalStageEffect[];
+  readonly unitMotions: Array<{
+    readonly unitId: string;
+    readonly kind: string;
+    readonly ageMs: number;
+    readonly delayMs: number;
+    readonly durationMs: number;
+  }>;
+  readonly hitFlashes: Array<{
+    readonly unitId: string;
+    readonly ageMs: number;
+    readonly durationMs: number;
+  }>;
+  readonly shakes: Array<{ readonly ageMs: number; readonly durationMs: number; readonly amplitude: number }>;
+  readonly pendingHitstops: Array<{ readonly delayRemainingMs: number; readonly durationMs: number }>;
+  readonly particles: Array<{ readonly active: boolean; readonly ageMs: number; readonly color: string }>;
+}
+
+function getInternals(dir: BattleVfxDirector): DirectorInternals {
+  return dir as unknown as DirectorInternals;
+}
+
+function makeEvent(
+  overrides: Partial<BattleEventView> & { readonly id: string; readonly kind: BattleEventKind },
+): BattleEventView {
+  return {
+    sourceId: 'ally_1',
+    targetId: 'foe_1',
+    value: 20,
+    effectiveness: 'neutral',
+    label: '',
+    ...overrides,
+  };
+}
+
+function parseFontPx(font: string): number {
+  const m = /(\d+(?:\.\d+)?)px/.exec(font);
+  return m?.[1] !== undefined ? Number.parseFloat(m[1]) : 0;
+}
+
+function parseColorAlpha(style: string): number {
+  const m = /rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)/i.exec(style);
+  return m?.[1] !== undefined ? Number.parseFloat(m[1]) : 1;
+}
+
+function matchesHexRgb(style: string, hex: string): boolean {
+  const clean = style.trim().toLowerCase().replace(/\s+/g, '');
+  if (clean === hex.trim().toLowerCase()) {
+    return true;
+  }
+  const { r, g, b } = hexToRgb(hex);
+  const m = /^rgba?\((\d+),(\d+),(\d+)/.exec(clean);
+  return m !== null && Number(m[1]) === r && Number(m[2]) === g && Number(m[3]) === b;
+}
+
+function isForbiddenPureBlackOrWhite(style: string): boolean {
+  const clean = style.trim().toLowerCase().replace(/\s+/g, '');
+  if (
+    clean === '#fff' ||
+    clean === '#ffffff' ||
+    clean === 'white' ||
+    clean === '#000' ||
+    clean === '#000000' ||
+    clean === 'black'
+  ) {
+    return true;
+  }
+  return matchesHexRgb(style, '#FFFFFF') || matchesHexRgb(style, '#000000');
+}
+
+function isWarmIvory(style: string): boolean {
+  const clean = style.trim().toLowerCase().replace(/\s+/g, '');
+  return clean === '#fff6df' || matchesHexRgb(style, '#FFF6DF');
+}
+
+function createRecorder(): CanvasRecorder {
+  let fillStyle: string = PALETTE.inkDeep;
+  let strokeStyle: string = PALETTE.inkDeep;
+  let font = '400 12px sans-serif';
+  let globalAlpha = 1;
+  let lineWidth = 1;
+  let lineCap = 'butt';
+  let lineJoin = 'miter';
+  let miterLimit = 10;
+  let mat = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+
+  const stack: Array<{
+    fillStyle: string;
+    strokeStyle: string;
+    font: string;
+    globalAlpha: number;
+    lineWidth: number;
+    lineCap: string;
+    lineJoin: string;
+    miterLimit: number;
+    mat: typeof mat;
+  }> = [];
+
+  let depth = 0;
+  let minDepth = 0;
+  let penX = 0;
+  let penY = 0;
+  let subStartX = 0;
+  let subStartY = 0;
+  let hasPen = false;
+
+  const fillTexts: RecordedTextDraw[] = [];
+  const paints: RecordedPaint[] = [];
+  const arcs: RecordedArc[] = [];
+  const segments: RecordedSegment[] = [];
+  const nonFiniteCalls: string[] = [];
+  const domainViolations: string[] = [];
+
+  const toWorld = (x: number, y: number): Point2D => ({
+    x: mat.a * x + mat.c * y + mat.e,
+    y: mat.b * x + mat.d * y + mat.f,
+  });
+
+  const checkFinite = (label: string, vals: readonly number[]): void => {
+    for (let i = 0; i < vals.length; i += 1) {
+      const v = vals[i];
+      if (v === undefined || !Number.isFinite(v)) {
+        nonFiniteCalls.push(`${label}[${i}]=${String(v)}`);
+      }
+    }
+  };
+
+  const ctx = {
+    get fillStyle(): string {
+      return fillStyle;
+    },
+    set fillStyle(v: string) {
+      fillStyle = String(v);
+    },
+    get strokeStyle(): string {
+      return strokeStyle;
+    },
+    set strokeStyle(v: string) {
+      strokeStyle = String(v);
+    },
+    get font(): string {
+      return font;
+    },
+    set font(v: string) {
+      font = String(v);
+    },
+    get globalAlpha(): number {
+      return globalAlpha;
+    },
+    set globalAlpha(v: number) {
+      checkFinite('globalAlpha', [v]);
+      if (v < 0 || v > 1) domainViolations.push(`globalAlpha:${v}`);
+      globalAlpha = v;
+    },
+    get lineWidth(): number {
+      return lineWidth;
+    },
+    set lineWidth(v: number) {
+      checkFinite('lineWidth', [v]);
+      if (v <= 0) domainViolations.push(`lineWidth:${v}`);
+      lineWidth = v;
+    },
+    get lineCap(): string {
+      return lineCap;
+    },
+    set lineCap(v: string) {
+      lineCap = v;
+    },
+    get lineJoin(): string {
+      return lineJoin;
+    },
+    set lineJoin(v: string) {
+      lineJoin = v;
+    },
+    get miterLimit(): number {
+      return miterLimit;
+    },
+    set miterLimit(v: number) {
+      checkFinite('miterLimit', [v]);
+      miterLimit = v;
+    },
+    textAlign: 'center',
+    textBaseline: 'middle',
+    globalCompositeOperation: 'source-over',
+    save(): void {
+      depth += 1;
+      stack.push({
+        fillStyle,
+        strokeStyle,
+        font,
+        globalAlpha,
+        lineWidth,
+        lineCap,
+        lineJoin,
+        miterLimit,
+        mat: { ...mat },
+      });
+    },
+    restore(): void {
+      depth -= 1;
+      if (depth < minDepth) minDepth = depth;
+      const top = stack.pop();
+      if (top !== undefined) {
+        fillStyle = top.fillStyle;
+        strokeStyle = top.strokeStyle;
+        font = top.font;
+        globalAlpha = top.globalAlpha;
+        lineWidth = top.lineWidth;
+        lineCap = top.lineCap;
+        lineJoin = top.lineJoin;
+        miterLimit = top.miterLimit;
+        mat = top.mat;
+      }
+    },
+    translate(x: number, y: number): void {
+      checkFinite('translate', [x, y]);
+      mat = {
+        ...mat,
+        e: mat.a * x + mat.c * y + mat.e,
+        f: mat.b * x + mat.d * y + mat.f,
+      };
+    },
+    scale(sx: number, sy: number): void {
+      checkFinite('scale', [sx, sy]);
+      mat = {
+        a: mat.a * sx,
+        b: mat.b * sx,
+        c: mat.c * sy,
+        d: mat.d * sy,
+        e: mat.e,
+        f: mat.f,
+      };
+    },
+    rotate(rad: number): void {
+      checkFinite('rotate', [rad]);
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      mat = {
+        a: mat.a * c + mat.c * s,
+        b: mat.b * c + mat.d * s,
+        c: mat.c * c - mat.a * s,
+        d: mat.d * c - mat.b * s,
+        e: mat.e,
+        f: mat.f,
+      };
+    },
+    beginPath(): void {
+      hasPen = false;
+    },
+    closePath(): void {
+      if (hasPen && (penX !== subStartX || penY !== subStartY)) {
+        segments.push({ x0: penX, y0: penY, x1: subStartX, y1: subStartY });
+        penX = subStartX;
+        penY = subStartY;
+      }
+    },
+    moveTo(x: number, y: number): void {
+      checkFinite('moveTo', [x, y]);
+      const w = toWorld(x, y);
+      penX = w.x;
+      penY = w.y;
+      subStartX = w.x;
+      subStartY = w.y;
+      hasPen = true;
+    },
+    lineTo(x: number, y: number): void {
+      checkFinite('lineTo', [x, y]);
+      const w = toWorld(x, y);
+      if (hasPen) {
+        segments.push({ x0: penX, y0: penY, x1: w.x, y1: w.y });
+      }
+      penX = w.x;
+      penY = w.y;
+      hasPen = true;
+    },
+    quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+      checkFinite('quadraticCurveTo', [cpx, cpy, x, y]);
+      const w = toWorld(x, y);
+      penX = w.x;
+      penY = w.y;
+      hasPen = true;
+    },
+    bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number): void {
+      checkFinite('bezierCurveTo', [cp1x, cp1y, cp2x, cp2y, x, y]);
+      const w = toWorld(x, y);
+      penX = w.x;
+      penY = w.y;
+      hasPen = true;
+    },
+    arc(x: number, y: number, r: number, sa: number, ea: number): void {
+      checkFinite('arc', [x, y, r, sa, ea]);
+      if (r < 0) domainViolations.push(`arc:${r}`);
+      const c = toWorld(x, y);
+      const sx = Math.hypot(mat.a, mat.b);
+      arcs.push({ worldX: c.x, worldY: c.y, worldRadius: r * sx });
+    },
+    ellipse(x: number, y: number, rx: number, ry: number, rot: number, sa: number, ea: number): void {
+      checkFinite('ellipse', [x, y, rx, ry, rot, sa, ea]);
+      if (rx < 0 || ry < 0) domainViolations.push(`ellipse:${rx},${ry}`);
+    },
+    rect(x: number, y: number, w: number, h: number): void {
+      checkFinite('rect', [x, y, w, h]);
+    },
+    clip(): void {},
+    fill(): void {
+      paints.push({
+        op: 'fill',
+        style: fillStyle,
+        effectiveAlpha: globalAlpha * parseColorAlpha(fillStyle),
+      });
+    },
+    stroke(): void {
+      paints.push({
+        op: 'stroke',
+        style: strokeStyle,
+        effectiveAlpha: globalAlpha * parseColorAlpha(strokeStyle),
+      });
+    },
+    fillRect(x: number, y: number, w: number, h: number): void {
+      checkFinite('fillRect', [x, y, w, h]);
+      paints.push({
+        op: 'fillRect',
+        style: fillStyle,
+        effectiveAlpha: globalAlpha * parseColorAlpha(fillStyle),
+      });
+    },
+    strokeRect(x: number, y: number, w: number, h: number): void {
+      checkFinite('strokeRect', [x, y, w, h]);
+      paints.push({
+        op: 'strokeRect',
+        style: strokeStyle,
+        effectiveAlpha: globalAlpha * parseColorAlpha(strokeStyle),
+      });
+    },
+    setLineDash(segs: readonly number[]): void {
+      checkFinite('setLineDash', segs);
+    },
+    measureText(text: string): { readonly width: number } {
+      const fs = Math.max(VIEWPORT.minFontPx, parseFontPx(font));
+      return { width: text.length * fs * 0.65 };
+    },
+    strokeText(_text: string, x: number, y: number): void {
+      checkFinite('strokeText', [x, y]);
+    },
+    fillText(text: string, x: number, y: number): void {
+      checkFinite('fillText', [x, y]);
+      fillTexts.push({
+        op: 'fillText',
+        text,
+        originX: mat.e,
+        originY: mat.f,
+        scaleX: Math.hypot(mat.a, mat.b),
+        scaleY: Math.hypot(mat.c, mat.d),
+        fontSize: parseFontPx(font),
+        fillStyle,
+        strokeStyle,
+        globalAlpha,
+      });
+    },
+    createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
+      checkFinite('linearGrad', [x0, y0, x1, y1]);
+      return {
+        addColorStop(offset: number, color: string): void {
+          checkFinite('addColorStop', [offset]);
+          if (isForbiddenPureBlackOrWhite(color)) {
+            domainViolations.push(`forbiddenGradColor:${color}`);
+          }
+        },
+      };
+    },
+    createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number) {
+      checkFinite('radialGrad', [x0, y0, r0, x1, y1, r1]);
+      return {
+        addColorStop(offset: number, color: string): void {
+          checkFinite('addColorStop', [offset]);
+          if (isForbiddenPureBlackOrWhite(color)) {
+            domainViolations.push(`forbiddenGradColor:${color}`);
+          }
+        },
+      };
+    },
+  } as unknown as CanvasRenderingContext2D;
+
+  return {
+    ctx,
+    fillTexts,
+    paints,
+    arcs,
+    segments,
+    nonFiniteCalls,
+    domainViolations,
+    saveDepth: () => depth,
+    minSaveDepth: () => minDepth,
+  };
+}
+
+function assertCleanCanvas(rec: CanvasRecorder, label: string): void {
+  expect(rec.saveDepth(), `${label}: balanced save/restore`).toBe(0);
+  expect(rec.minSaveDepth(), `${label}: save stack never underflows`).toBe(0);
+  expect(rec.nonFiniteCalls, `${label}: zero non-finite Canvas2D args`).toEqual([]);
+  expect(rec.domainViolations, `${label}: zero domain violations`).toEqual([]);
+  for (const p of rec.paints) {
+    expect(
+      isForbiddenPureBlackOrWhite(p.style),
+      `${label}: forbidden pure #FFFFFF/#000000 paint (${p.style})`,
+    ).toBe(false);
+  }
+  for (const t of rec.fillTexts) {
+    expect(t.fontSize, `${label}: font >= 12px`).toBeGreaterThanOrEqual(VIEWPORT.minFontPx);
+    expect(
+      isForbiddenPureBlackOrWhite(t.fillStyle),
+      `${label}: forbidden pure #FFFFFF/#000000 text (${t.fillStyle})`,
+    ).toBe(false);
+  }
+}
+
+describe('Phase 1 Slice 1A — Deliverable 1: Multi-Hit Callouts & Cyan Echo Style Protection', () => {
+  it('pops 3-hit 45ms staggered damage callouts independently at 0/45/90ms under calloutClarity without swallowing into a single sum at t=0ms', () => {
+    const dir = new BattleVfxDirector({ calloutClarity: true });
+    const hits = [
+      { delayMs: 0, value: 18 },
+      { delayMs: 45, value: 21 },
+      { delayMs: 90, value: 24 },
+    ] as const;
+
+    for (let i = 0; i < hits.length; i += 1) {
+      const h = hits[i]!;
+      dir.trigger(
+        makeEvent({
+          id: `m1_mh_${i}`,
+          kind: 'hit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: h.value,
+          effectiveness: 'neutral',
+        }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'water',
+          skillTier: 'light',
+          delayMs: h.delayMs,
+          multiHitIndex: i,
+          multiHitTotal: 3,
+        },
+      );
+    }
+
+    // t=0ms: ONLY Hit #0 ('18') is visible — Hits #1 & #2 MUST NOT be prematurely merged at t=0ms!
+    const rec0 = createRecorder();
+    dir.draw(rec0.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertCleanCanvas(rec0, '3-hit t=0ms');
+    expect(rec0.fillTexts.map((f) => f.text)).toEqual(['18']);
+
+    // t=50ms: Hit #0 ('18') & Hit #1 ('21') are both visible independently
+    dir.update(0.05);
+    const rec50 = createRecorder();
+    dir.draw(rec50.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertCleanCanvas(rec50, '3-hit t=50ms');
+    expect(rec50.fillTexts.map((f) => f.text).sort()).toEqual(['18', '21']);
+
+    // t=95ms: All 3 segments ('18', '21', '24') visible and spatially separated (no pixel overlap)
+    dir.update(0.045);
+    const rec95 = createRecorder();
+    dir.draw(rec95.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertCleanCanvas(rec95, '3-hit t=95ms');
+    expect(rec95.fillTexts.map((f) => f.text).sort()).toEqual(['18', '21', '24']);
+    for (let i = 0; i < rec95.fillTexts.length; i += 1) {
+      for (let j = i + 1; j < rec95.fillTexts.length; j += 1) {
+        const a = rec95.fillTexts[i]!;
+        const b = rec95.fillTexts[j]!;
+        const separated = Math.abs(a.originX - b.originX) >= 36 || Math.abs(a.originY - b.originY) >= 18;
+        expect(
+          separated,
+          `Multi-hit callouts "${a.text}" and "${b.text}" overlapped at (${a.originX},${a.originY}) vs (${b.originX},${b.originY})`,
+        ).toBe(true);
+      }
+    }
+
+    // Regression guard: non-multi-hit same-beat hits still consolidate cleanly
+    const sameBeatDir = new BattleVfxDirector({ calloutClarity: true });
+    sameBeatDir.trigger(
+      makeEvent({ id: 'm1_sb_1', kind: 'hit', targetId: 'foe_1', value: 10, effectiveness: 'neutral' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    sameBeatDir.trigger(
+      makeEvent({ id: 'm1_sb_2', kind: 'hit', targetId: 'foe_1', value: 12, effectiveness: 'neutral' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    const sbRec = createRecorder();
+    sameBeatDir.draw(sbRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(sbRec.fillTexts.map((f) => f.text)).toEqual(['22']);
+  });
+
+  it('protects cyan 回声 callout color & label under preserveEchoCallout: true (both hit+echo and echo+crit), keeps legacy default merge, and protects staggered/multi-hit echo by default', () => {
+    // 1. preserveEchoCallout: true protects cyan '回声 11' even at exact delayMs = 0 alongside advantage hit
+    const opts: BattleVfxDirectorOptions = { calloutClarity: true, preserveEchoCallout: true };
+    const hitThenEcho = new BattleVfxDirector(opts);
+    hitThenEcho.trigger(
+      makeEvent({ id: 'm1_pe_hit', kind: 'hit', targetId: 'foe_1', value: 14, effectiveness: 'advantage' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water' },
+    );
+    hitThenEcho.trigger(
+      makeEvent({ id: 'm1_pe_echo', kind: 'echo_discharge', targetId: 'foe_1', value: 11, label: '回声 11' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    hitThenEcho.update(0.04);
+    const hteRec = createRecorder();
+    hitThenEcho.draw(hteRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertCleanCanvas(hteRec, 'preserveEchoCallout hit+echo');
+    expect(hteRec.fillTexts.map((f) => f.text).sort()).toEqual(['14 克▲', '回声 11']);
+    const echoDraw = hteRec.fillTexts.find((f) => f.text === '回声 11')!;
+    expect(echoDraw.fillStyle).toBe(PALETTE.clanEcho);
+
+    // 2. preserveEchoCallout: true also protects cyan '回声 19' when echo fires before crit
+    const echoThenCrit = new BattleVfxDirector(opts);
+    echoThenCrit.trigger(
+      makeEvent({ id: 'm1_pe_rev_echo', kind: 'echo_discharge', targetId: 'foe_1', value: 19, label: '回声 19' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    echoThenCrit.trigger(
+      makeEvent({ id: 'm1_pe_rev_crit', kind: 'crit', targetId: 'foe_1', value: 28, effectiveness: 'advantage' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+    );
+    echoThenCrit.update(0.04);
+    const etcRec = createRecorder();
+    echoThenCrit.draw(etcRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    assertCleanCanvas(etcRec, 'preserveEchoCallout echo+crit');
+    expect(etcRec.fillTexts.map((f) => f.text).sort()).toEqual(['28 暴击 克▲', '回声 19']);
+    expect(etcRec.fillTexts.find((f) => f.text === '回声 19')!.fillStyle).toBe(PALETTE.clanEcho);
+
+    // 3. Same-target echo + echo still consolidates cleanly in cyan under preserveEchoCallout: true
+    const echoPlusEcho = new BattleVfxDirector(opts);
+    echoPlusEcho.trigger(
+      makeEvent({ id: 'm1_pe_ee1', kind: 'echo_discharge', targetId: 'foe_1', value: 9, label: '回声 9' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    echoPlusEcho.trigger(
+      makeEvent({ id: 'm1_pe_ee2', kind: 'echo_discharge', targetId: 'foe_1', value: 7, label: '回声 7' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    echoPlusEcho.update(0.04);
+    const eeRec = createRecorder();
+    echoPlusEcho.draw(eeRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(eeRec.fillTexts.map((f) => f.text)).toEqual(['回声 16']);
+    expect(eeRec.fillTexts[0]!.fillStyle).toBe(PALETTE.clanEcho);
+
+    // 4. Default (preserveEchoCallout omitted / false): preserves legacy delayMs=0 merge contract
+    const legacyDefault = new BattleVfxDirector({ calloutClarity: true });
+    legacyDefault.trigger(
+      makeEvent({ id: 'm1_leg_hit', kind: 'hit', targetId: 'foe_1', value: 14, effectiveness: 'advantage' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'water' },
+    );
+    legacyDefault.trigger(
+      makeEvent({ id: 'm1_leg_echo', kind: 'echo_discharge', targetId: 'foe_1', value: 11, label: '回声 11' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront },
+    );
+    legacyDefault.update(0.04);
+    const legRec = createRecorder();
+    legacyDefault.draw(legRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(legRec.fillTexts.map((f) => f.text)).toEqual(['25 克▲']);
+
+    // 5. Even with default preserveEchoCallout: false, staggered (>=35ms) or multi-hit echo keeps cyan style!
+    const staggeredEcho = new BattleVfxDirector({ calloutClarity: true });
+    staggeredEcho.trigger(
+      makeEvent({ id: 'm1_stag_hit', kind: 'hit', targetId: 'foe_1', value: 14, effectiveness: 'neutral' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    staggeredEcho.trigger(
+      makeEvent({ id: 'm1_stag_echo', kind: 'echo_discharge', targetId: 'foe_1', value: 11, label: '回声 11' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 45 },
+    );
+    staggeredEcho.update(0.05);
+    const stagRec = createRecorder();
+    staggeredEcho.draw(stagRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(stagRec.fillTexts.map((f) => f.text).sort()).toEqual(['14', '回声 11']);
+    expect(stagRec.fillTexts.find((f) => f.text === '回声 11')!.fillStyle).toBe(PALETTE.clanEcho);
+
+    const multiHitEcho = new BattleVfxDirector({ calloutClarity: true });
+    multiHitEcho.trigger(
+      makeEvent({ id: 'm1_mhe_0', kind: 'hit', targetId: 'foe_1', value: 12, effectiveness: 'neutral' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0, multiHitIndex: 0, multiHitTotal: 2 },
+    );
+    multiHitEcho.trigger(
+      makeEvent({ id: 'm1_mhe_echo', kind: 'echo_discharge', targetId: 'foe_1', value: 9, label: '回声 9' }),
+      { targetPos: BATTLE_STAGE_SLOTS.foeFront, delayMs: 0 },
+    );
+    multiHitEcho.update(0.04);
+    const mheRec = createRecorder();
+    multiHitEcho.draw(mheRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(mheRec.fillTexts.map((f) => f.text).sort()).toEqual(['12', '回声 9']);
+    expect(mheRec.fillTexts.find((f) => f.text === '回声 9')!.fillStyle).toBe(PALETTE.clanEcho);
+  });
+});
+
+describe('Phase 1 Slice 1A — Deliverable 2: Delayed Motion & defeat_fade Hitstop simDtMs Sync', () => {
+  it('syncs same-beat defeat_fade (delayMs=35), defeat_ring, and ash particles to simDtMs during Beat 0 hitstop so they never steal countdown or burst mid-freeze', () => {
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'm1_lethal_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 88 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire', delayMs: 0 },
+    );
+    dir.triggerUnitDefeat('foe_1', BATTLE_STAGE_SLOTS.foeFront, 35, { element: 'fire' });
+    expect(dir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopCrit); // 75ms
+
+    // t=50ms (inside 75ms hitstop, past raw 35ms real time):
+    // defeat_fade delay MUST NOT have counted down during hitstop; defeat_ring must still have ageMs === -35!
+    dir.update(0.05);
+    expect(dir.getHitstopRemainingMs()).toBeCloseTo(25, 4);
+    const internals = getInternals(dir);
+    const defeatMotion = internals.unitMotions.find((m) => m.kind === 'defeat_fade')!;
+    const defeatRing = internals.stageEffects.find((e) => e.kind === 'defeat_ring')!;
+    const defeatParticles = internals.particles.filter((p) => p.active && p.ageMs < 0);
+    expect(defeatMotion.ageMs).toBeCloseTo(0, 4);
+    expect(defeatRing.ageMs).toBeCloseTo(-35, 4);
+    expect(defeatParticles.length).toBeGreaterThanOrEqual(10);
+    for (const p of defeatParticles) {
+      expect(p.ageMs).toBeCloseTo(-35, 4);
+    }
+
+    // t=85ms (10ms AFTER 75ms hitstop ended — still 25ms left on the 35ms post-hitstop defeat delay!):
+    // target MUST NOT have started fading/collapsing yet!
+    dir.update(0.035);
+    expect(dir.getHitstopRemainingMs()).toBe(0);
+    expect(defeatMotion.ageMs).toBeCloseTo(10, 4);
+    expect(defeatRing.ageMs).toBeCloseTo(-25, 4);
+    const tf85 = dir.getUnitTransform('foe_1');
+    expect(tf85.isFainting).toBe(true);
+    expect(tf85.offsetY).toBeCloseTo(0, 4);
+    expect(tf85.alpha).toBeCloseTo(1, 4);
+
+    // t=125ms (75ms hitstop + 35ms delay + 15ms active collapse): defeat_fade & defeat_ring now active!
+    dir.update(0.04);
+    expect(defeatMotion.ageMs).toBeCloseTo(50, 4);
+    expect(defeatRing.ageMs).toBeCloseTo(15, 4);
+    expect(dir.getUnitTransform('foe_1').offsetY).toBeGreaterThan(0);
+  });
+
+  it('prevents delayed multi-hit Hit #1 (45ms) & Hit #2 (90ms) motions, effects, and pending hitstop from colliding into Hit #0 during Hit #0 hitstop while keeping Beat 1 (200ms) on schedule', () => {
+    const dir = new BattleVfxDirector();
+    // Hit #0: crit (75ms hitstop) at 0ms
+    dir.trigger(
+      makeEvent({ id: 'm1_sync_h0', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 42 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 0,
+        multiHitIndex: 0,
+        multiHitTotal: 3,
+      },
+    );
+    // Hit #1: crit (75ms pending hitstop) at 45ms
+    dir.trigger(
+      makeEvent({ id: 'm1_sync_h1', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 38 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 45,
+        multiHitIndex: 1,
+        multiHitTotal: 3,
+      },
+    );
+    // Hit #2: hit at 90ms
+    dir.trigger(
+      makeEvent({ id: 'm1_sync_h2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 24 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 90,
+        multiHitIndex: 2,
+        multiHitTotal: 3,
+      },
+    );
+    // Separate Beat 1 enemy counter-attack at 200ms (must bypass Beat 0 hitstop!)
+    dir.trigger(
+      makeEvent({ id: 'm1_sync_b1', kind: 'hit', sourceId: 'foe_2', targetId: 'ally_2', value: 16 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        element: 'earth',
+        delayMs: 200,
+      },
+    );
+
+    const foeRecoilAt0 = dir.getUnitTransform('foe_1').offsetX;
+    const internals = getInternals(dir);
+
+    // At t=55ms (inside Hit #0's 75ms hitstop, past raw 45ms):
+    // - Hit #1 MUST NOT stack recoil on top of Hit #0's frozen recoil!
+    // - Hit #1's pending hitstop MUST NOT have prematurely fired at t=45ms!
+    // - Hit #1 & Hit #2 strike_arcs stay frozen at -45ms and -90ms!
+    dir.update(0.055);
+    expect(dir.getHitstopRemainingMs()).toBeCloseTo(20, 4);
+    expect(dir.getUnitTransform('foe_1').offsetX).toBeCloseTo(foeRecoilAt0, 5);
+    const strike1 = internals.stageEffects.find((e) => e.kind === 'strike_arc' && e.multiHitIndex === 1)!;
+    const strike2 = internals.stageEffects.find((e) => e.kind === 'strike_arc' && e.multiHitIndex === 2)!;
+    expect(strike1.ageMs).toBeCloseTo(-45, 4);
+    expect(strike2.ageMs).toBeCloseTo(-90, 4);
+    expect(internals.pendingHitstops.length).toBe(2); // Hit #1 crit + Beat 1 hit still queued
+
+    // Finish Hit #0 hitstop (+20ms -> t=75ms) + advance 45ms sim time (+45ms -> t=120ms):
+    // Hit #1 now lands cleanly AND triggers its own 75ms crit hitstop right at t=120ms!
+    dir.update(0.065);
+    expect(strike1.ageMs).toBeCloseTo(0, 4);
+    expect(strike2.ageMs).toBeCloseTo(-45, 4);
+    expect(dir.getHitstopRemainingMs()).toBeCloseTo(VFX_TIMING_MS.hitstopCrit, 4);
+
+    // Regression guard: Beat 1 (delayMs=200) lands identically at t=200ms under BOTH single-step update(0.2)
+    // and 10ms sub-frame stepping (20 x update(0.01)) even with Hit #0 (0ms crit) + Hit #1 (45ms crit) active!
+    const setupCrossBeatCombo = (): BattleVfxDirector => {
+      const d = new BattleVfxDirector();
+      d.trigger(
+        makeEvent({ id: 'm1_b0_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 60 }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'metal',
+          skillTier: 'heavy',
+          delayMs: 0,
+          multiHitIndex: 0,
+          multiHitTotal: 2,
+        },
+      );
+      d.trigger(
+        makeEvent({ id: 'm1_b0_crit2', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 48 }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+          targetPos: BATTLE_STAGE_SLOTS.foeFront,
+          element: 'metal',
+          skillTier: 'heavy',
+          delayMs: 45,
+          multiHitIndex: 1,
+          multiHitTotal: 2,
+        },
+      );
+      d.trigger(
+        makeEvent({ id: 'm1_b1_hit', kind: 'hit', sourceId: 'foe_2', targetId: 'ally_2', value: 18 }),
+        {
+          sourcePos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+          targetPos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+          element: 'earth',
+          delayMs: 200,
+        },
+      );
+      return d;
+    };
+
+    const singleStepDir = setupCrossBeatCombo();
+    singleStepDir.update(0.2);
+
+    const subFrameDir = setupCrossBeatCombo();
+    for (let step = 0; step < 20; step += 1) {
+      subFrameDir.update(0.01);
+    }
+
+    expect(singleStepDir.getHitstopRemainingMs()).toBeCloseTo(VFX_TIMING_MS.hitstopLight, 4);
+    expect(subFrameDir.getHitstopRemainingMs()).toBeCloseTo(VFX_TIMING_MS.hitstopLight, 4);
+    const singleTf = singleStepDir.getUnitTransform('ally_2');
+    const subTf = subFrameDir.getUnitTransform('ally_2');
+    expect(Math.hypot(singleTf.offsetX, singleTf.offsetY)).toBeGreaterThan(0);
+    expect(Math.hypot(subTf.offsetX, subTf.offsetY)).toBeGreaterThan(0);
+    expect(subTf.offsetX).toBeCloseTo(singleTf.offsetX, 4);
+    expect(subTf.offsetY).toBeCloseTo(singleTf.offsetY, 4);
+
+    const singleB1Strike = getInternals(singleStepDir).stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.targetId === 'ally_2',
+    )!;
+    const subB1Strike = getInternals(subFrameDir).stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.targetId === 'ally_2',
+    )!;
+    expect(singleB1Strike.ageMs).toBeGreaterThanOrEqual(0);
+    expect(subB1Strike.ageMs).toBeGreaterThanOrEqual(0);
+    expect(subB1Strike.ageMs).toBeCloseTo(singleB1Strike.ageMs, 4);
+  });
+});
+
+describe('Phase 1 Slice 1A — Deliverable 3: Boss Charge Interrupt API & Tactical Highlight (破绽▲ / 引爆▲)', () => {
+  it('triggers boss stagger recoil, amber/warm-ivory interrupt shock ring, hitstopBreak, and <3Hz/reducedMotion/reducedStimulus safeguards via triggerBossChargeInterrupt()', () => {
+    // 1. Full mode
+    const fullDir = new BattleVfxDirector();
+    fullDir.triggerBossChargeInterrupt('boss_1', BATTLE_STAGE_SLOTS.foeFront, 0, {
+      element: 'fire',
+      selfDamage: 24,
+      seed: 1024,
+    });
+
+    expect(fullDir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopBreak);
+    expect(fullDir.getUnitTransform('boss_1').offsetX).toBeGreaterThan(10);
+    expect(fullDir.getUnitTransform('boss_1').hitFlash).toBeGreaterThan(0);
+    expect(Math.hypot(fullDir.getCameraOffset().x, fullDir.getCameraOffset().y)).toBeGreaterThan(0.5);
+    expect(fullDir.getActiveParticleCount()).toBeGreaterThanOrEqual(10);
+
+    const fullInternals = getInternals(fullDir);
+    const ring = fullInternals.stageEffects.find((e) => e.kind === 'boss_interrupt_ring');
+    expect(ring).toBeDefined();
+    expect(ring!.suppressCoreFlare).toBe(false);
+
+    // Draw across active lifetime with zero #FFFFFF/#000000 and clean expiry
+    const recFull = createRecorder();
+    fullDir.draw(recFull.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(recFull, 'boss_interrupt full t=0');
+    expect(recFull.arcs.length).toBeGreaterThanOrEqual(1);
+    expect(recFull.paints.some((p) => matchesHexRgb(p.style, PALETTE.amberBright))).toBe(true);
+
+    // 2. <3Hz refractory guard: second interrupt within 120ms (< 334ms) MUST suppress ivory flare & impact_flash
+    fullDir.update(0.12);
+    const flashesBefore = fullInternals.stageEffects.filter((e) => e.kind === 'impact_flash').length;
+    fullDir.triggerBossChargeInterrupt('boss_1', BATTLE_STAGE_SLOTS.foeFront, 0, {
+      element: 'fire',
+      seed: 2048,
+    });
+    const ringsAfter = fullInternals.stageEffects.filter((e) => e.kind === 'boss_interrupt_ring');
+    const latestRing = ringsAfter[ringsAfter.length - 1]!;
+    expect(latestRing.suppressCoreFlare).toBe(true);
+    expect(
+      fullInternals.stageEffects.filter((e) => e.kind === 'impact_flash').length,
+      '<3Hz governor must reject second impact_flash inside 334ms refractory',
+    ).toBe(flashesBefore);
+
+    // Clean expiry
+    fullDir.update(1.0);
+    expect(fullDir.getActiveEffectCount()).toBe(0);
+    expect(fullDir.getActiveParticleCount()).toBe(0);
+    expect(fullDir.getHitstopRemainingMs()).toBe(0);
+
+    // 3. reducedMotion: 0 hitstop, 0 shake, 0 hitFlash, 0 particles, 0 #FFF6DF, statically frozen ring, calm positional recoil
+    const rmDir = new BattleVfxDirector({ reducedMotion: true });
+    rmDir.triggerBossChargeInterrupt('boss_1', BATTLE_STAGE_SLOTS.foeFront, 0, { element: 'earth' });
+    expect(rmDir.getHitstopRemainingMs()).toBe(0);
+    expect(rmDir.getCameraOffset()).toEqual({ x: 0, y: 0 });
+    expect(rmDir.getUnitTransform('boss_1').hitFlash).toBe(0);
+    expect(rmDir.getUnitTransform('boss_1').offsetX).toBeGreaterThan(0);
+    expect(rmDir.getActiveParticleCount()).toBe(0);
+
+    rmDir.update(0.06);
+    const rmEarly = createRecorder();
+    rmDir.draw(rmEarly.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rmEarly, 'boss_interrupt rm early');
+    for (const p of rmEarly.paints) {
+      expect(isWarmIvory(p.style), 'reducedMotion must emit 0 #FFF6DF ivory flare').toBe(false);
+    }
+
+    rmDir.update(0.14);
+    const rmLate = createRecorder();
+    rmDir.draw(rmLate.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rmLate, 'boss_interrupt rm late');
+    expect(rmLate.arcs.map((a) => a.worldRadius.toFixed(2))).toEqual(
+      rmEarly.arcs.map((a) => a.worldRadius.toFixed(2)),
+    );
+
+    // 4. reducedStimulus: 0 #FFF6DF ivory flare, statically frozen ring geometry with alpha fade
+    const rsDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: true, maxParticles: 0 });
+    rsDir.triggerBossChargeInterrupt('boss_1', BATTLE_STAGE_SLOTS.foeFront, 0, { element: 'water' });
+    rsDir.update(0.12); // past hitstop
+    const rsEarly = createRecorder();
+    rsDir.draw(rsEarly.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rsEarly, 'boss_interrupt rs early');
+    for (const p of rsEarly.paints) {
+      expect(isWarmIvory(p.style), 'reducedStimulus must emit 0 #FFF6DF ivory flare').toBe(false);
+    }
+    rsDir.update(0.14);
+    const rsLate = createRecorder();
+    rsDir.draw(rsLate.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rsLate, 'boss_interrupt rs late');
+    expect(rsLate.arcs.map((a) => a.worldRadius.toFixed(2))).toEqual(
+      rsEarly.arcs.map((a) => a.worldRadius.toFixed(2)),
+    );
+
+    // 5. [P1-2] Retroactive recordExternalFlash(0) MUST suppress queued delayed boss_interrupt_ring core flare & emit 0 #FFF6DF
+    const extDir = new BattleVfxDirector();
+    extDir.triggerBossChargeInterrupt('boss_1', BATTLE_STAGE_SLOTS.foeFront, 200, {
+      element: 'fire',
+      seed: 4096,
+    });
+    extDir.recordExternalFlash(0);
+    extDir.update(0.2);
+    const extRing = getInternals(extDir).stageEffects.find((e) => e.kind === 'boss_interrupt_ring');
+    expect(extRing).toBeDefined();
+    expect(extRing!.suppressCoreFlare).toBe(true);
+    const extRec = createRecorder();
+    extDir.draw(extRec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(extRec, 'boss_interrupt retroactive recordExternalFlash');
+    for (const p of extRec.paints) {
+      expect(
+        isWarmIvory(p.style),
+        'retroactive recordExternalFlash(0) must suppress all #FFF6DF paints on queued boss_interrupt_ring',
+      ).toBe(false);
+    }
+
+    // 6. [P2] Small intra-beat delay (20ms) queued during an active 75ms hitstop accounts for hitstopRemainingMs (effective 95ms)
+    //    so boss_interrupt_ring never double-flashes #FFF6DF inside the (30ms, 334ms) refractory window!
+    const syncFlashDir = new BattleVfxDirector();
+    syncFlashDir.trigger(
+      makeEvent({ id: 'm1_int_lead_crit', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 45 }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire', delayMs: 0 },
+    );
+    const syncFlashesBefore = getInternals(syncFlashDir).stageEffects.filter(
+      (e) => e.kind === 'impact_flash',
+    ).length;
+    syncFlashDir.triggerBossChargeInterrupt('boss_1', BATTLE_STAGE_SLOTS.foeFront, 20, {
+      element: 'fire',
+      seed: 8192,
+    });
+    const syncRing = getInternals(syncFlashDir).stageEffects.find(
+      (e) => e.kind === 'boss_interrupt_ring',
+    );
+    expect(syncRing).toBeDefined();
+    expect(
+      syncRing!.suppressCoreFlare,
+      '20ms synced interrupt during 75ms hitstop lands at 95ms (<334ms) and must suppress core flare',
+    ).toBe(true);
+    expect(
+      getInternals(syncFlashDir).stageEffects.filter((e) => e.kind === 'impact_flash').length,
+    ).toBe(syncFlashesBefore);
+  });
+
+  it('routes hit events with tacticalHighlight detonate/exploit to crit-grade impact & hitstop with 引爆▲ / 破绽▲ labels (never 暴击) without altering regular hit/crit', () => {
+    const cases: ReadonlyArray<{
+      readonly highlight: 'detonate' | 'exploit';
+      readonly expectedTag: string;
+      readonly value: number;
+      readonly element: ElementId;
+    }> = [
+      { highlight: 'detonate', expectedTag: '引爆▲', value: 64, element: 'fire' },
+      { highlight: 'exploit', expectedTag: '破绽▲', value: 52, element: 'metal' },
+    ];
+
+    for (const c of cases) {
+      const dir = new BattleVfxDirector({ calloutClarity: true });
+      const ctx: VfxTriggerContext = {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: c.element,
+        skillTier: 'heavy',
+        tacticalHighlight: c.highlight,
+      };
+      dir.trigger(
+        makeEvent({
+          id: `m1_hl_${c.highlight}`,
+          kind: 'hit',
+          sourceId: 'ally_1',
+          targetId: 'foe_1',
+          value: c.value,
+          effectiveness: 'neutral',
+        }),
+        ctx,
+      );
+
+      // Crit-grade hitstop (75ms), heavy crit particles (>= 18), and isCrit strike_arc
+      expect(dir.getHitstopRemainingMs(), `${c.highlight}: crit-grade hitstop`).toBe(VFX_TIMING_MS.hitstopCrit);
+      expect(dir.getActiveParticleCount(), `${c.highlight}: crit-grade particles`).toBeGreaterThanOrEqual(18);
+      const strike = getInternals(dir).stageEffects.find((e) => e.kind === 'strike_arc');
+      expect(strike?.isCrit, `${c.highlight}: routes to crit-grade strike_arc`).toBe(true);
+
+      // At peak pop frame (50ms): 30px amberBright climax pop-scale (>1.4x) with exact tactical tag, ZERO '暴击'
+      dir.update(0.05);
+      const rec = createRecorder();
+      dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      assertCleanCanvas(rec, `tacticalHighlight ${c.highlight}`);
+      expect(rec.fillTexts).toHaveLength(1);
+      const txt = rec.fillTexts[0]!;
+      expect(txt.text).toBe(`${c.value} ${c.expectedTag}`);
+      expect(txt.text).not.toContain('暴击');
+      expect(txt.fontSize).toBe(30);
+      expect(txt.fillStyle).toBe(PALETTE.amberBright);
+      expect(txt.scaleX).toBeGreaterThan(1.4);
+
+      // Consolidating a same-beat normal hit into a tacticalHighlight callout keeps tactical tag and NEVER forges '暴击'
+      const mergeDir = new BattleVfxDirector({ calloutClarity: true });
+      mergeDir.trigger(
+        makeEvent({ id: `m1_hlm_a_${c.highlight}`, kind: 'hit', targetId: 'foe_1', value: 10, effectiveness: 'neutral' }),
+        { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: c.element },
+      );
+      mergeDir.trigger(
+        makeEvent({ id: `m1_hlm_b_${c.highlight}`, kind: 'hit', targetId: 'foe_1', value: c.value, effectiveness: 'neutral' }),
+        ctx,
+      );
+      mergeDir.update(0.05);
+      const mergeRec = createRecorder();
+      mergeDir.draw(mergeRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      expect(mergeRec.fillTexts.map((f) => f.text)).toEqual([`${c.value + 10} ${c.expectedTag}`]);
+      expect(mergeRec.fillTexts[0]!.text).not.toContain('暴击');
+    }
+
+    // Regression guard: regular kind='hit' (45ms light hitstop, 20px plain) and kind='crit' ('77 暴击') untouched
+    const regHitDir = new BattleVfxDirector({ calloutClarity: true });
+    regHitDir.trigger(
+      makeEvent({ id: 'm1_reg_hit', kind: 'hit', value: 22, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'wood' },
+    );
+    expect(regHitDir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopLight);
+    regHitDir.update(0.05);
+    const regHitRec = createRecorder();
+    regHitDir.draw(regHitRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(regHitRec.fillTexts.map((f) => f.text)).toEqual(['22']);
+    expect(regHitRec.fillTexts[0]!.fontSize).toBe(20);
+
+    const regCritDir = new BattleVfxDirector({ calloutClarity: true });
+    regCritDir.trigger(
+      makeEvent({ id: 'm1_reg_crit', kind: 'crit', value: 77, effectiveness: 'neutral' }),
+      { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront, element: 'fire' },
+    );
+    expect(regCritDir.getHitstopRemainingMs()).toBe(VFX_TIMING_MS.hitstopCrit);
+    regCritDir.update(0.05);
+    const regCritRec = createRecorder();
+    regCritDir.draw(regCritRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+    expect(regCritRec.fillTexts.map((f) => f.text)).toEqual(['77 暴击']);
+  });
+
+  it('[P1-3 / Bug #5] suppressed delayed impact_flash never poisons <3Hz flash clocks or blocks subsequent unsuppressed crits after setReducedStimulus(true)->(false)', () => {
+    // 1. Delayed 200ms crit (targetId: null isolates impact_flash) suppressed via live setReducedStimulus(true)->(false)
+    const dir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+    dir.trigger(
+      makeEvent({
+        id: 'm1_p1_3_delayed_crit',
+        kind: 'crit',
+        sourceId: 'ally_1',
+        targetId: null,
+        value: 54,
+        effectiveness: 'advantage',
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 200,
+      },
+    );
+
+    dir.setReducedStimulus(true);
+    dir.setReducedStimulus(false);
+
+    // Suppressed delayed impact_flash at 200ms MUST NOT trigger <3Hz refractory at 100ms
+    expect(
+      dir.wouldExceedFlashRateAt(100),
+      'suppressed delayed impact_flash must not block wouldExceedFlashRateAt(100)',
+    ).toBe(false);
+
+    // Advance 250ms so the suppressed delayed impact_flash crosses 0 at 200ms (ageMs = +50ms):
+    // Crossing MUST NOT record lastShownImpactFlashClockMs or lastShownGlobalFlashClockMs!
+    dir.update(0.25);
+    expect(
+      dir.wouldExceedFlashRateAt(0),
+      'crossing of suppressed delayed impact_flash must not poison <3Hz clock at t=250ms',
+    ).toBe(false);
+
+    // Immediate fresh crit at t=250ms MUST spawn a fresh unsuppressed impact_flash & strike_arc cleanly
+    dir.trigger(
+      makeEvent({
+        id: 'm1_p1_3_fresh_crit',
+        kind: 'crit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 68,
+        effectiveness: 'advantage',
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+
+    expect(dir.wouldExceedFlashRateAt(0)).toBe(false);
+    const internals = getInternals(dir);
+    const freshFlash = internals.stageEffects.find(
+      (e) => e.kind === 'impact_flash' && e.ageMs === 0 && e.suppressCoreFlare !== true,
+    );
+    expect(
+      freshFlash,
+      'fresh crit at t=250ms must emit an unsuppressed impact_flash',
+    ).toBeDefined();
+    const freshStrike = internals.stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.targetId === 'foe_1' && e.ageMs === 0,
+    );
+    expect(freshStrike?.suppressCoreFlare).toBe(false);
+    expect(dir.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
+
+    // 2. UnitHitFlash scheduling at t=100ms is also NOT blocked by a suppressed delayed impact_flash at t=200ms
+    const unitDir = new BattleVfxDirector({ reducedMotion: false, reducedStimulus: false });
+    unitDir.trigger(
+      makeEvent({
+        id: 'm1_p1_3_unit_delayed',
+        kind: 'crit',
+        sourceId: 'ally_1',
+        targetId: null,
+        value: 40,
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        delayMs: 200,
+      },
+    );
+    unitDir.setReducedStimulus(true);
+    unitDir.setReducedStimulus(false);
+    unitDir.update(0.1); // t=100ms, suppressed impact_flash sits at ageMs = -100ms
+    unitDir.trigger(
+      makeEvent({
+        id: 'm1_p1_3_unit_hit',
+        kind: 'hit',
+        sourceId: 'ally_1',
+        targetId: 'foe_2',
+        value: 16,
+      }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    expect(
+      unitDir.getUnitTransform('foe_2').hitFlash,
+      'canScheduleUnitHitFlashAt must ignore suppressed delayed impact_flash',
+    ).toBeGreaterThan(0);
+  });
+});
