@@ -410,6 +410,7 @@ interface MutableStatusAuraInput {
   size: number;
   isFront: boolean;
   shield: number;
+  hp: number;
   maxHp: number;
   weakness: number;
   statuses: readonly StatusEffectView[] | undefined;
@@ -428,6 +429,7 @@ const SCRATCH_STATUS_AURA_UNDERLAY: MutableStatusAuraInput = {
   size: 128,
   isFront: true,
   shield: 0,
+  hp: 1,
   maxHp: 1,
   weakness: 0,
   statuses: undefined,
@@ -446,6 +448,7 @@ const SCRATCH_STATUS_AURA_OVERLAY: MutableStatusAuraInput = {
   size: 128,
   isFront: true,
   shield: 0,
+  hp: 1,
   maxHp: 1,
   weakness: 0,
   statuses: undefined,
@@ -7791,6 +7794,7 @@ export class ExploreScene extends Phaser.Scene {
             size: 128,
             isFront: true,
             shield: 24,
+            hp: 20,
             maxHp: 100,
             weakness: 2,
             statuses: [
@@ -18169,6 +18173,7 @@ export class ExploreScene extends Phaser.Scene {
       SCRATCH_STATUS_AURA_UNDERLAY.size = size;
       SCRATCH_STATUS_AURA_UNDERLAY.isFront = isFront;
       SCRATCH_STATUS_AURA_UNDERLAY.shield = unit.shield;
+      SCRATCH_STATUS_AURA_UNDERLAY.hp = unit.hp;
       SCRATCH_STATUS_AURA_UNDERLAY.maxHp = unit.maxHp;
       SCRATCH_STATUS_AURA_UNDERLAY.weakness = unit.weakness;
       SCRATCH_STATUS_AURA_UNDERLAY.statuses = unit.statuses;
@@ -18216,6 +18221,7 @@ export class ExploreScene extends Phaser.Scene {
       SCRATCH_STATUS_AURA_OVERLAY.size = size;
       SCRATCH_STATUS_AURA_OVERLAY.isFront = isFront;
       SCRATCH_STATUS_AURA_OVERLAY.shield = unit.shield;
+      SCRATCH_STATUS_AURA_OVERLAY.hp = unit.hp;
       SCRATCH_STATUS_AURA_OVERLAY.maxHp = unit.maxHp;
       SCRATCH_STATUS_AURA_OVERLAY.weakness = unit.weakness;
       SCRATCH_STATUS_AURA_OVERLAY.statuses = unit.statuses;
