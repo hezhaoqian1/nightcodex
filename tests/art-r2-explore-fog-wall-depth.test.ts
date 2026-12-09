@@ -64,6 +64,9 @@ interface RecordingCtxOptions {
   readonly omitRect?: boolean;
   readonly omitClip?: boolean;
   readonly omitDrawImage?: boolean;
+  readonly omitCreateLinearGradient?: boolean;
+  readonly nullCreateLinearGradient?: boolean;
+  readonly malformedCreateLinearGradient?: boolean;
   readonly throwOn?: 'fillRect' | 'createLinearGradient' | 'rect' | 'clip' | 'stroke' | 'drawImage';
 }
 
@@ -320,22 +323,6 @@ function createRecordingCtx(options: RecordingCtxOptions = {}): RecordingCtxHand
       });
       commands.push(`S:${formatStyleSig(strokeStyle)}:${lineWidth.toFixed(2)}:${globalAlpha.toFixed(3)}`);
     },
-    createLinearGradient: (x0: number, y0: number, x1: number, y1: number) => {
-      if (options.throwOn === 'createLinearGradient') {
-        throw new Error('injected createLinearGradient throw');
-      }
-      const grad: RecordedGradient & { addColorStop: (offset: number, color: string) => void } = {
-        kind: 'linear',
-        args: [x0, y0, x1, y1],
-        stops: [],
-        addColorStop(offset: number, color: string) {
-          captureRgba(color);
-          this.stops.push({ offset, color });
-        },
-      };
-      linearGradients.push(grad);
-      return grad;
-    },
     createRadialGradient: (
       x0: number,
       y0: number,
@@ -357,6 +344,31 @@ function createRecordingCtx(options: RecordingCtxOptions = {}): RecordingCtxHand
       return grad;
     },
   };
+
+  if (options.omitCreateLinearGradient !== true) {
+    raw.createLinearGradient = (x0: number, y0: number, x1: number, y1: number) => {
+      if (options.throwOn === 'createLinearGradient') {
+        throw new Error('injected createLinearGradient throw');
+      }
+      if (options.nullCreateLinearGradient === true) {
+        return null;
+      }
+      if (options.malformedCreateLinearGradient === true) {
+        return {};
+      }
+      const grad: RecordedGradient & { addColorStop: (offset: number, color: string) => void } = {
+        kind: 'linear',
+        args: [x0, y0, x1, y1],
+        stops: [],
+        addColorStop(offset: number, color: string) {
+          captureRgba(color);
+          this.stops.push({ offset, color });
+        },
+      };
+      linearGradients.push(grad);
+      return grad;
+    };
+  }
 
   if (options.omitRect !== true) {
     raw.rect = (x: number, y: number, w: number, h: number) => {
@@ -1324,22 +1336,32 @@ describe('5. Cache stability (20-frame + 5-floor descent <= 256 grads, 0 evictio
     const dom = installMockDom();
     try {
       const buildRichFloorView = (floor: FloorNumber): DungeonRenderView =>
-        buildRoomGrid(10, 8, floor, {
-          playerX: 4,
+        buildRoomGrid(11, 9, floor, {
+          playerX: 5,
           playerY: 4,
-          // Include visible, explored, hidden, wall sconces, floor sconces, doorway corridor, secret wall
+          // Exercise ALL 29 linear-gradient keys per floor (3 wall + 2 southFacade + 4 north/west shadows +
+          // 8 abyssMist + 4 twilightMist + 8 inner mist = 29 x 5 floors = 145 keys > old 128 cap, <= 256):
+          // - Hidden pocket (4,3) ringed by visible -> N/S/W/E abyssMistVis + mist*Strong
+          // - Explored pocket (6,3) ringed by visible -> N/S/W/E twilightMist + mist*Soft
+          // - Hidden pocket (2,6) ringed by explored -> N/S/W/E abyssMistExp + mist*Soft
+          // - Visible walls (2,2)/(3,2) & explored walls (2,5)/(3,5) with walkable south & east -> southFacade + north/west shadows
           walkableAt: (x, y) => {
-            if (x === 0 || y === 0 || x === 9 || y === 7) return false;
-            if (x === 5 && (y === 1 || y === 2 || y === 4 || y === 5 || y === 6)) return false;
+            if (x === 0 || y === 0 || x === 10 || y === 8) return false;
+            if ((y === 2 || y === 5) && (x === 2 || x === 3 || x === 7 || x === 8)) return false;
             return true;
           },
           fogAt: (x, y) => {
-            if (x >= 8 || y >= 7) return 'hidden';
-            if (x >= 6) return 'explored';
+            if ((x === 4 && y === 3) || (x === 2 && y === 6)) return 'hidden';
+            if (
+              (x === 6 && y === 3) ||
+              (x >= 1 && x <= 4 && y >= 5 && y <= 7)
+            ) {
+              return 'explored';
+            }
             return 'visible';
           },
-          lanternAt: (x, y) => (x === 3 && y === 0) || (x === 2 && y === 4),
-          markerAt: (x, y) => (x === 3 && y === 3 ? 'exit' : x === 5 && y === 2 ? 'secret' : 'none'),
+          lanternAt: (x, y) => (x === 3 && y === 0) || (x === 5 && y === 2),
+          markerAt: (x, y) => (x === 6 && y === 4 ? 'exit' : x === 7 && y === 2 ? 'secret' : 'none'),
         });
 
       const main = createRecordingCtx();
@@ -1391,7 +1413,10 @@ describe('5. Cache stability (20-frame + 5-floor descent <= 256 grads, 0 evictio
       if (sharedStatic === undefined) return;
 
       const firstPassGradCount = sharedStatic.ctxHandle.linearGradients.length;
-      expect(firstPassGradCount).toBeGreaterThan(0);
+      expect(
+        firstPassGradCount,
+        `5-floor descent linear gradient count (${firstPassGradCount}) must exceed the old 128 cap so cache growth to 256 is genuinely exercised`,
+      ).toBeGreaterThan(128);
       expect(
         firstPassGradCount,
         `5-floor descent linear gradient count (${firstPassGradCount}) must stay <= 256`,
@@ -1562,6 +1587,103 @@ describe('5. Cache stability (20-frame + 5-floor descent <= 256 grads, 0 evictio
       ).toThrow();
       expect(rec.getSaveDepth(), `drawDungeonViewport saveDepth on ${throwOn} throw`).toBe(0);
       expect(rec.getMinSaveDepth()).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('[RedTeam P1] degrades cleanly without throwing when ctx.createLinearGradient is omitted, returns null, or lacks addColorStop while preserving wall rims and doorway sills', () => {
+    const tileSize = 48;
+    // Exposed wall + corridor doorway + visible/explored/hidden borders across 5x4 grid
+    const width = 5;
+    const height = 4;
+    const cells: DungeonRenderCell[] = [];
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const isCorr = y === 2 && (x === 1 || x === 2);
+        const isRoom = x >= 3 && x <= 4 && y >= 1 && y <= 3;
+        const walkable = isCorr || isRoom;
+        const fog: FogState =
+          x === 0 && y === 2
+            ? 'hidden'
+            : x === 3 && y === 2
+              ? 'explored'
+              : 'visible';
+        cells.push(
+          makeCell(x, y, walkable, fog, {
+            isCorridor: isCorr ? true : isRoom ? false : undefined,
+          }),
+        );
+      }
+    }
+    const exposedWall = cells[1 * width + 1]; // wall at (1,1) above walkable corridor (1,2)
+    const doorwayCorridor = cells[2 * width + 2]; // horizontal corridor at (2,2) bordering explored room mouth (3,2)
+    expect(exposedWall).toBeDefined();
+    expect(doorwayCorridor).toBeDefined();
+
+    const view: DungeonRenderView = {
+      floor: 2,
+      width,
+      height,
+      playerX: 2,
+      playerY: 2,
+      cells,
+    };
+
+    const mockModes: readonly { readonly label: string; readonly opts: RecordingCtxOptions }[] = [
+      { label: 'omitCreateLinearGradient', opts: { omitCreateLinearGradient: true, omitDrawImage: true } },
+      { label: 'nullCreateLinearGradient', opts: { nullCreateLinearGradient: true, omitDrawImage: true } },
+      { label: 'malformedCreateLinearGradient', opts: { malformedCreateLinearGradient: true, omitDrawImage: true } },
+    ];
+
+    for (const mode of mockModes) {
+      // 1. Exposed wall in drawCorridorDepthPass: 0 throws, saveDepth === 0, 0 stale gradient fills, moonlit rim STILL strokes
+      const wallRec = createRecordingCtx(mode.opts);
+      if (exposedWall !== undefined) {
+        expect(
+          () => drawCorridorDepthPass(wallRec.ctx, [exposedWall], cells, width, height, null, 0, 0, tileSize, 2),
+          `${mode.label}: exposed wall drawCorridorDepthPass must not throw`,
+        ).not.toThrow();
+      }
+      expect(wallRec.getSaveDepth(), `${mode.label}: wall saveDepth`).toBe(0);
+      expect(wallRec.getMinSaveDepth(), `${mode.label}: wall minSaveDepth`).toBeGreaterThanOrEqual(0);
+      expect(
+        wallRec.fillRects,
+        `${mode.label}: exposed wall must skip southFacade gradient fill without leaking stale fillStyle`,
+      ).toHaveLength(0);
+      expect(
+        wallRec.strokes.length,
+        `${mode.label}: exposed wall moonlit rim must still render`,
+      ).toBeGreaterThanOrEqual(1);
+
+      // 2. Doorway corridor tile in drawCorridorDepthPass: 0 throws, saveDepth === 0, doorway threshold sill STILL paints
+      const doorRec = createRecordingCtx(mode.opts);
+      if (doorwayCorridor !== undefined) {
+        expect(
+          () => drawCorridorDepthPass(doorRec.ctx, [doorwayCorridor], cells, width, height, null, 0, 0, tileSize, 2),
+          `${mode.label}: doorway corridor drawCorridorDepthPass must not throw`,
+        ).not.toThrow();
+      }
+      expect(doorRec.getSaveDepth(), `${mode.label}: doorway saveDepth`).toBe(0);
+      expect(doorRec.getMinSaveDepth(), `${mode.label}: doorway minSaveDepth`).toBeGreaterThanOrEqual(0);
+      expect(
+        doorRec.fillRects.some((fr) => typeof fr.style === 'string'),
+        `${mode.label}: doorway sill solid substrate/backing must still render`,
+      ).toBe(true);
+      expect(
+        doorRec.strokes.length,
+        `${mode.label}: doorway sill relief strokes must still render`,
+      ).toBeGreaterThanOrEqual(1);
+
+      // 3. Full drawDungeonViewport on mixed wall/corridor/fog scene: 0 throws & saveDepth === 0
+      const vpRec = createRecordingCtx(mode.opts);
+      expect(
+        () =>
+          drawDungeonViewport(vpRec.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.3, {
+            skipPlayerToken: true,
+          }),
+        `${mode.label}: drawDungeonViewport must not throw`,
+      ).not.toThrow();
+      expect(vpRec.getSaveDepth(), `${mode.label}: viewport saveDepth`).toBe(0);
+      expect(vpRec.getMinSaveDepth(), `${mode.label}: viewport minSaveDepth`).toBeGreaterThanOrEqual(0);
     }
   });
 

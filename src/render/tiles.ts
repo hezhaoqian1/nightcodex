@@ -3460,7 +3460,10 @@ function getCachedTileLinearGradient(
   x1: number,
   y1: number,
   stops: readonly (readonly [number, string])[],
-): CanvasGradient {
+): CanvasGradient | null {
+  if (typeof ctx.createLinearGradient !== 'function') {
+    return null;
+  }
   let cache = tileLinearGradByCtx.get(ctx);
   if (cache === undefined) {
     cache = new Map<string, CanvasGradient>();
@@ -3471,6 +3474,9 @@ function getCachedTileLinearGradient(
     return existing;
   }
   const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+  if (grad === null || grad === undefined || typeof grad.addColorStop !== 'function') {
+    return null;
+  }
   for (const [offset, color] of stops) {
     grad.addColorStop(offset, color);
   }
@@ -3489,8 +3495,11 @@ function fillLocalLinearGradientRect(
   ry: number,
   rw: number,
   rh: number,
-  grad: CanvasGradient,
+  grad: CanvasGradient | null,
 ): void {
+  if (grad === null) {
+    return;
+  }
   ctx.save();
   try {
     ctx.translate(originX, originY);
