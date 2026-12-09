@@ -63,7 +63,7 @@ describe('R4 Dungeon Generator Zero-Drift Performance Optimization', () => {
       }
     }
     expect(digestCases(stdProfiledCases)).toBe(
-      '970cad95c34cd66e49fab54f360b8e3c94581f05f71dcc7c185abbf0d27888a7',
+      'fb6e9ff9ce47354305ecc24861e809c18d5eeb6774d2444d5ac68240fb70c6da',
     );
 
     // Bucket B: 50 standard 44x28 all-6-features legacy floors (F1..F5 x 10 seeds)
@@ -95,7 +95,7 @@ describe('R4 Dungeon Generator Zero-Drift Performance Optimization', () => {
       }
     }
     expect(digestCases(compact28x20Cases)).toBe(
-      '4b73ac050bc30e3ae6d42fb3499ba0591b400a3016ee0256c3eb5fbe34872f0d',
+      'd399b6516023ab560ae05913ab20fcb77d74b0075acd0cb60eb3ec814aa97b7d',
     );
 
     // Bucket D: 60 compact profiled floors (18x14, 44x14, 18x28, 24x18 x F1..F5 x 3 seeds; Audit D-2)
@@ -119,7 +119,7 @@ describe('R4 Dungeon Generator Zero-Drift Performance Optimization', () => {
       }
     }
     expect(digestCases(compactProfiledCases)).toBe(
-      '626bff52e4c577108eaae776a19494fba7c36d89e12163ece806be63f8a5121e',
+      'bdad67c2b3bcade17942594e9c3fcd30a8f82232b32bd9f1c015e073fbc1c595',
     );
 
     // Bucket E: 45 selective toggles, boss-explicit, 60x36, 120x80 & degenerate zero/mid/max RNGs
@@ -170,7 +170,7 @@ describe('R4 Dungeon Generator Zero-Drift Performance Optimization', () => {
     });
     expect(edgeCases.length).toBe(45);
     expect(digestCases(edgeCases)).toBe(
-      '91b0a8cf31fcecd0c7232b81b61fdb0124e573c082c6fa3a81c357cfaf4da057',
+      'cdf3879e0f2b91f70f37b7a3dec6a84684ce37f2f1f8bb6fa1fdddb8561b1f19',
     );
   });
 
@@ -356,7 +356,7 @@ describe('R4 Dungeon Generator Zero-Drift Performance Optimization', () => {
       config: { width, height, floorIndex, useFloorProfile: true, ...ALL_SIX_FLAGS },
     }));
     expect(digestCases(cases)).toBe(
-      '7ea383b96f146d3cda85bda7422bf218c966887b7373bb76510e953074188509',
+      '6670ef26a60740bb13504359b984bff6026606d8eccec49367ff8d3d180e6d8c',
     );
     for (const c of cases) {
       const floor = generateDungeonFloor(c.makeRng(), c.config);

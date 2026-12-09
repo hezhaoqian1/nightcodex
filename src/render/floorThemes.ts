@@ -6364,7 +6364,7 @@ function hasBasicWallCapCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D
     typeof c.fill === 'function' &&
     typeof c.moveTo === 'function' &&
     typeof c.lineTo === 'function' &&
-    typeof c.rect === 'function'
+    (typeof c.rect === 'function' || typeof c.closePath === 'function')
   );
 }
 
