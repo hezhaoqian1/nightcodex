@@ -4799,4 +4799,202 @@ describe('CodexDataset static validation', () => {
     expect(nullProtoRes.ok).toBe(false);
     expect(nullProtoRes.errors.length).toBeGreaterThan(0);
   });
+
+  it('[Balance-Q4 P1-3] rejects non-boolean eff.pierceShield and rejects clan_status_bonus omitting both clan and statusId', () => {
+    const pierceDs = cloneDataset(CODEX_DATASET);
+    const dmgSkillIdx = pierceDs.skills.findIndex((s) => s.effects.some((ef) => ef.kind === 'damage'));
+    const dmgSkillIdx2 = pierceDs.skills.findIndex(
+      (s, idx) => idx !== dmgSkillIdx && s.effects.some((ef) => ef.kind === 'damage'),
+    );
+    const dmgSkillIdx3 = pierceDs.skills.findIndex(
+      (s, idx) => idx !== dmgSkillIdx && idx !== dmgSkillIdx2 && s.effects.some((ef) => ef.kind === 'damage'),
+    );
+    expect(dmgSkillIdx).toBeGreaterThanOrEqual(0);
+    expect(dmgSkillIdx2).toBeGreaterThanOrEqual(0);
+    expect(dmgSkillIdx3).toBeGreaterThanOrEqual(0);
+
+    const effIdx1 = pierceDs.skills[dmgSkillIdx]!.effects.findIndex((ef) => ef.kind === 'damage');
+    const effIdx2 = pierceDs.skills[dmgSkillIdx2]!.effects.findIndex((ef) => ef.kind === 'damage');
+    const effIdx3 = pierceDs.skills[dmgSkillIdx3]!.effects.findIndex((ef) => ef.kind === 'damage');
+
+    pierceDs.skills[dmgSkillIdx] = {
+      ...pierceDs.skills[dmgSkillIdx]!,
+      effects: pierceDs.skills[dmgSkillIdx]!.effects.map((ef, j) =>
+        j === effIdx1 ? { ...ef, pierceShield: 'false' as unknown as boolean } : ef,
+      ),
+    };
+    pierceDs.skills[dmgSkillIdx2] = {
+      ...pierceDs.skills[dmgSkillIdx2]!,
+      effects: pierceDs.skills[dmgSkillIdx2]!.effects.map((ef, j) =>
+        j === effIdx2 ? { ...ef, pierceShield: 1 as unknown as boolean } : ef,
+      ),
+    };
+    pierceDs.skills[dmgSkillIdx3] = {
+      ...pierceDs.skills[dmgSkillIdx3]!,
+      effects: pierceDs.skills[dmgSkillIdx3]!.effects.map((ef, j) =>
+        j === effIdx3 ? { ...ef, pierceShield: null as unknown as boolean } : ef,
+      ),
+    };
+    // Also verify clan_status_bonus omitting BOTH clan and statusId is rejected with MISSING_RELIC_STATUS_ID
+    pierceDs.relics[0] = {
+      ...pierceDs.relics[0]!,
+      benefit: { type: 'clan_status_bonus', value: 1 },
+    };
+
+    const res = validateDataset(pierceDs);
+    expect(res.ok).toBe(false);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'INVALID_PIERCE_SHIELD' &&
+          e.path === `skills[${dmgSkillIdx}].effects[${effIdx1}].pierceShield`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'INVALID_PIERCE_SHIELD' &&
+          e.path === `skills[${dmgSkillIdx2}].effects[${effIdx2}].pierceShield`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'INVALID_PIERCE_SHIELD' &&
+          e.path === `skills[${dmgSkillIdx3}].effects[${effIdx3}].pierceShield`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'MISSING_RELIC_STATUS_ID' && e.path === 'relics[0].benefit.statusId',
+      ),
+    ).toBe(true);
+
+    // Explicit boolean true/false remain accepted
+    const validBoolDs = cloneDataset(CODEX_DATASET);
+    validBoolDs.skills[dmgSkillIdx] = {
+      ...validBoolDs.skills[dmgSkillIdx]!,
+      effects: validBoolDs.skills[dmgSkillIdx]!.effects.map((ef, j) =>
+        j === effIdx1 ? { ...ef, pierceShield: false } : ef,
+      ),
+    };
+    validBoolDs.skills[dmgSkillIdx2] = {
+      ...validBoolDs.skills[dmgSkillIdx2]!,
+      effects: validBoolDs.skills[dmgSkillIdx2]!.effects.map((ef, j) =>
+        j === effIdx2 ? { ...ef, pierceShield: true } : ef,
+      ),
+    };
+    expect(validateDataset(validBoolDs).ok).toBe(true);
+  });
+
+  it('[Q5 P2-1] enforces integer validation on baseHostility, stats.{hp,atk,def,spd}, hp_below_pct.pct, and rewardRelicChoices', () => {
+    const fracDs = cloneDataset(CODEX_DATASET);
+    const hpBelowIdx = fracDs.species.findIndex((s) => s.bondCondition?.type === 'hp_below_pct');
+    expect(hpBelowIdx).toBeGreaterThanOrEqual(0);
+
+    // Pick distinct species indices for baseHostility & each stat field (avoiding overlap with hpBelowIdx if needed)
+    fracDs.species[0] = { ...fracDs.species[0]!, baseHostility: 20.6 };
+    fracDs.species[1] = { ...fracDs.species[1]!, stats: { ...fracDs.species[1]!.stats, hp: 90.4 } };
+    fracDs.species[2] = { ...fracDs.species[2]!, stats: { ...fracDs.species[2]!.stats, atk: 15.5 } };
+    fracDs.species[3] = { ...fracDs.species[3]!, stats: { ...fracDs.species[3]!.stats, def: 10.5 } };
+    fracDs.species[4] = { ...fracDs.species[4]!, stats: { ...fracDs.species[4]!.stats, spd: 11.5 } };
+    const hpBelowSp = fracDs.species[hpBelowIdx]!;
+    if (hpBelowSp.bondCondition?.type === 'hp_below_pct') {
+      fracDs.species[hpBelowIdx] = {
+        ...hpBelowSp,
+        bondCondition: { ...hpBelowSp.bondCondition, pct: 50.5 },
+      };
+    }
+    fracDs.encounters[0] = { ...fracDs.encounters[0]!, rewardRelicChoices: 1.5 };
+
+    const res = validateDataset(fracDs);
+    expect(res.ok).toBe(false);
+    expect(
+      res.errors.some((e) => e.code === 'INVALID_HOSTILITY' && e.path === 'species[0].baseHostility'),
+    ).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_STATS' && e.path === 'species[1].stats')).toBe(
+      true,
+    );
+    expect(res.errors.some((e) => e.code === 'INVALID_STATS' && e.path === 'species[2].stats')).toBe(
+      true,
+    );
+    expect(res.errors.some((e) => e.code === 'INVALID_STATS' && e.path === 'species[3].stats')).toBe(
+      true,
+    );
+    expect(res.errors.some((e) => e.code === 'INVALID_STATS' && e.path === 'species[4].stats')).toBe(
+      true,
+    );
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'INVALID_BOND_CONDITION' &&
+          e.path === `species[${String(hpBelowIdx)}].bondCondition.pct`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_REWARD_CHOICES' && e.path === 'encounters[0].rewardRelicChoices',
+      ),
+    ).toBe(true);
+  });
+
+  it('[Q5 P2-5] resists sparse-array CPU DoS, 15,000-deep nesting stack overflow, and hostile Symbol.toStringTag throws', () => {
+    const forbiddenEn = ['po', 'ke', 'mon'].join('');
+
+    // 1. Sparse-array CPU DoS: a[50_000_000] = forbiddenEn must finish in < 100ms AND detect FORBIDDEN_TERM
+    const sparseDs = cloneDataset(CODEX_DATASET);
+    const sparseArr: unknown[] = [];
+    sparseArr[50_000_000] = forbiddenEn;
+    (sparseDs.species[0] as unknown as Record<string, unknown>).sparsePayload = sparseArr;
+    const t0 = performance.now();
+    const sparseRes = validateDataset(sparseDs);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(100);
+    expect(sparseRes.ok).toBe(false);
+    expect(
+      sparseRes.errors.some(
+        (e) => e.code === 'FORBIDDEN_TERM' && e.path === 'species[0].sparsePayload[50000000]',
+      ),
+    ).toBe(true);
+
+    // 2. 15,000-deep nested object must complete iteratively without RangeError stack overflow and still detect leaf forbidden term
+    const deepDs = cloneDataset(CODEX_DATASET);
+    let nested: Record<string, unknown> = { leaf: forbiddenEn };
+    for (let depth = 0; depth < 15_000; depth += 1) {
+      nested = { child: nested };
+    }
+    (deepDs.species[0] as unknown as Record<string, unknown>).deepPayload = nested;
+    let deepRes: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      deepRes = validateDataset(deepDs);
+    }).not.toThrow();
+    expect(deepRes?.ok).toBe(false);
+    expect(deepRes?.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+
+    // 3. Hostile toString + [Symbol.toStringTag] getter must never throw inside safeDisplay
+    const hostileDs = cloneDataset(CODEX_DATASET);
+    const hostileObj = {
+      toString(): string {
+        throw new Error('hostile toString');
+      },
+      [Symbol.toPrimitive](): string {
+        throw new Error('hostile toPrimitive');
+      },
+      get [Symbol.toStringTag](): string {
+        throw new Error('hostile toStringTag');
+      },
+    };
+    (hostileDs.skills[0] as unknown as Record<string, unknown>).id = hostileObj;
+    (hostileDs.species[0] as unknown as Record<string, unknown>).clan = hostileObj;
+    (hostileDs.relics[0] as unknown as { benefit: Record<string, unknown> }).benefit = {
+      type: hostileObj,
+      value: hostileObj,
+    };
+    let hostileRes: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      hostileRes = validateDataset(hostileDs);
+    }).not.toThrow();
+    expect(hostileRes?.ok).toBe(false);
+    expect(hostileRes?.errors.some((e) => e.message.includes('[Unprintable Object]'))).toBe(true);
+  });
 });
