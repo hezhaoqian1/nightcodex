@@ -1388,6 +1388,13 @@ export class NightcodexAudio {
     const prevGain = this.getEffectiveSfxGain();
     this.sfxVolume = clamped;
     this.applySfxGain(prevGain);
+    if (
+      this.sfxVolume <= 0 &&
+      !this.sfxGainDesynced &&
+      (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)
+    ) {
+      this.cancelAmbienceDucksAndRecover();
+    }
   }
 
   public getSfxVolume(): number {
@@ -2655,6 +2662,47 @@ export class NightcodexAudio {
       return;
     }
 
+    if (earliestPrunedDuckSec === null && this.ambienceGainDesynced) {
+      const survivingKnots: AmbienceDuckKnot[] = [];
+      for (let i = 0; i < knots.length; i++) {
+        const knot = knots[i];
+        if (knot !== undefined && knot.time > nowCtx + 1e-6) {
+          survivingKnots.push(knot);
+        }
+      }
+      const gainEps = getGainEps(base);
+      const lastSurviving = survivingKnots[survivingKnots.length - 1];
+      if (lastSurviving === undefined || Math.abs(lastSurviving.value - base) > gainEps) {
+        const lastTime = lastSurviving !== undefined ? lastSurviving.time : nowCtx;
+        survivingKnots.push({
+          time: Math.max(nowCtx + 0.015, lastTime + 0.8),
+          value: base,
+          kind: 'linear',
+        });
+      }
+      if (this.ambienceGain !== null) {
+        try {
+          const param = this.ambienceGain.gain;
+          const heldAtNow = anchorAndCancelParam(param, nowCtx, base, undefined);
+          for (const knot of survivingKnots) {
+            if (knot.kind === 'set') {
+              setParamValue(param, knot.value, knot.time);
+            } else {
+              linearRampParam(param, knot.value, knot.time);
+            }
+          }
+          knots.length = 0;
+          knots.push({ time: nowCtx, value: heldAtNow, kind: 'set' }, ...survivingKnots);
+          this.ambienceVolumeRamp = null;
+          this.ambienceGainDesynced = false;
+        } catch {
+          this.ambienceGainDesynced = true;
+          // Non-fatal: keep ambienceGainDesynced true if resync replay throws.
+        }
+      }
+      return;
+    }
+
     // Immediate duck (<= cancelCutoffSec) is still playing; preserve it while stripping
     // cancelled future re-dips starting at effectivePruneSec and recovering cleanly to base.
     const trackedAtPrune = this.evaluateTrackedDuckState(effectivePruneSec, base);
@@ -2691,22 +2739,7 @@ export class NightcodexAudio {
     );
   }
 
-  /**
-   * Immediately stops and disconnects all active SFX and secret-reveal voices and resets
-   * transient burst, onset, throttle, anti-stack, and ambience-ducking lookahead queues
-   * without disturbing persistent ambience managed by `stopAmbience()`.
-   * Safe and idempotent across null, closed, or disposed contexts.
-   */
-  public stopAllSfx(): void {
-    for (const voice of [...this.activeVoices]) {
-      if (this.ambienceVoices.has(voice)) {
-        continue;
-      }
-      this.disposeVoice(voice);
-      this.activeVoices.delete(voice);
-    }
-    this.disposeAllSecretRevealVoices();
-
+  private cancelAmbienceDucksAndRecover(): void {
     const hadAmbienceDucking = this.ambienceDuckKnots.length > 0;
     const needsAmbienceResync = hadAmbienceDucking || this.ambienceGainDesynced;
     const earliestDuckKnotSec = hadAmbienceDucking
@@ -2749,20 +2782,10 @@ export class NightcodexAudio {
       }
     }
 
-    this.lastCueTime.clear();
-    this.lastEventTime.clear();
-    this.cueStackEntries.clear();
-    this.lastCueStackCtxSec = 0;
-    this.combatOnsetTimesSec.length = 0;
-    this.elementalOnsetTimesSec.length = 0;
-    this.lastCombatOnsetCtxSec = 0;
     this.recentElementalDuckTimesSec.length = 0;
     this.recentDeepDuckTimesSec.length = 0;
-    this.combatLimiter.reset();
     this.ambienceDuckKnots.length = 0;
     this.lastDuckCtxSec = 0;
-    this.recentSecretRevealTimesSec.length = 0;
-    this.lastSecretRevealCtxSec = 0;
 
     if (this.disposed || this.ctx === null || this.ctx.state === 'closed') {
       this.ambienceVolumeRamp = null;
@@ -2814,6 +2837,36 @@ export class NightcodexAudio {
         // Non-fatal: transient queues are already cleared; never throw during teardown.
       }
     }
+  }
+
+  /**
+   * Immediately stops and disconnects all active SFX and secret-reveal voices and resets
+   * transient burst, onset, throttle, anti-stack, and ambience-ducking lookahead queues
+   * without disturbing persistent ambience managed by `stopAmbience()`.
+   * Safe and idempotent across null, closed, or disposed contexts.
+   */
+  public stopAllSfx(): void {
+    for (const voice of [...this.activeVoices]) {
+      if (this.ambienceVoices.has(voice)) {
+        continue;
+      }
+      this.disposeVoice(voice);
+      this.activeVoices.delete(voice);
+    }
+    this.disposeAllSecretRevealVoices();
+
+    this.lastCueTime.clear();
+    this.lastEventTime.clear();
+    this.cueStackEntries.clear();
+    this.lastCueStackCtxSec = 0;
+    this.combatOnsetTimesSec.length = 0;
+    this.elementalOnsetTimesSec.length = 0;
+    this.lastCombatOnsetCtxSec = 0;
+    this.combatLimiter.reset();
+    this.recentSecretRevealTimesSec.length = 0;
+    this.lastSecretRevealCtxSec = 0;
+
+    this.cancelAmbienceDucksAndRecover();
   }
 
   /**
@@ -3676,7 +3729,13 @@ export class NightcodexAudio {
           preservedEndSec,
           preservedHoldUntilSec + 0.8,
         );
-        if (knot.time > effectiveEndSec + 0.2 + eps) {
+        const isSpanningActiveTrough =
+          i === nextIdx &&
+          prev !== undefined &&
+          knot.kind === 'linear' &&
+          knot.value < base - troughEps &&
+          knot.value <= gain + gainEps;
+        if (!isSpanningActiveTrough && knot.time > effectiveEndSec + 0.2 + eps) {
           break;
         }
         if (knot.value < base - troughEps && knot.kind === 'linear' && knot.value <= prevVal + gainEps) {
@@ -3753,11 +3812,20 @@ export class NightcodexAudio {
     const desyncPrefixKnots: AmbienceDuckKnot[] = [];
     const trailingKnots: AmbienceDuckKnot[] = [];
     if (!wasDesynced) {
+      const gainEps = getGainEps(base);
       for (let i = 0; i < this.ambienceDuckKnots.length; i++) {
         const knot = this.ambienceDuckKnots[i];
-        if (knot !== undefined && knot.time > recoveryEndSec + 1e-6) {
-          trailingKnots.push(knot);
+        if (knot === undefined || knot.time <= recoveryEndSec + 1e-6) {
+          continue;
         }
+        if (
+          trailingKnots.length === 0 &&
+          knot.kind !== 'set' &&
+          Math.abs(knot.value - base) > gainEps
+        ) {
+          continue;
+        }
+        trailingKnots.push(knot);
       }
     }
 
