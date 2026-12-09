@@ -131,6 +131,19 @@ const RELIC_MODIFIER_ALLOWED_SCOPES: Readonly<
 function isRecord<T>(value: T): value is NonNullable<T> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+function hasOnlyNonEmptyStrings(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length === 0) {
+    return false;
+  }
+  for (let k = 0; k < value.length; k += 1) {
+    const item: unknown = value[k];
+    if (typeof item !== 'string' || item.trim().length === 0) {
+      return false;
+    }
+  }
+  return true;
+}
 const TARGET_SET: ReadonlySet<string> = new Set(SKILL_TARGETS);
 const RELIC_CATEGORY_SET: ReadonlySet<string> = new Set(['combat', 'dungeon', 'bond']);
 const ENCOUNTER_KIND_SET: ReadonlySet<string> = new Set(['normal', 'elite', 'boss']);
@@ -336,10 +349,12 @@ function validateRelicModifier(
   const allowedScopes = Object.prototype.hasOwnProperty.call(RELIC_MODIFIER_ALLOWED_SCOPES, mod.type)
     ? RELIC_MODIFIER_ALLOWED_SCOPES[mod.type]
     : undefined;
+  const statusIdAllowed =
+    allowedScopes?.statusId === true && !(mod.type === 'clan_status_bonus' && (role === 'drawback' || mod.value < 0));
   if (
     (mod.clan !== undefined && allowedScopes?.clan !== true) ||
     (mod.element !== undefined && allowedScopes?.element !== true) ||
-    (mod.statusId !== undefined && allowedScopes?.statusId !== true)
+    (mod.statusId !== undefined && !statusIdAllowed)
   ) {
     addError(
       'UNSUPPORTED_RELIC_SCOPE',
@@ -603,11 +618,11 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
         }
       }
       if (eff.kind === 'gain_charge') {
-        if (eff.chargeGain === undefined || !isPositiveFinite(eff.chargeGain)) {
+        if (eff.chargeGain === undefined || !Number.isInteger(eff.chargeGain) || eff.chargeGain < 1) {
           addError(
             'INVALID_CHARGE_GAIN',
             `${effPath}.chargeGain`,
-            `gain_charge effect requires finite chargeGain > 0, got ${String(eff.chargeGain)}.`,
+            `gain_charge effect requires integer chargeGain >= 1, got ${String(eff.chargeGain)}.`,
           );
         }
       }
@@ -722,11 +737,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     if (typeof sp.weaknessNote !== 'string' || sp.weaknessNote.trim().length === 0) {
       addError('MISSING_WEAKNESS_NOTE', `${basePath}.weaknessNote`, `Species "${sp.id}" must declare weaknessNote.`);
     }
-    if (
-      !Array.isArray(sp.weaknessTags) ||
-      sp.weaknessTags.length === 0 ||
-      sp.weaknessTags.some((tag) => typeof tag !== 'string' || tag.trim().length === 0)
-    ) {
+    if (!hasOnlyNonEmptyStrings(sp.weaknessTags)) {
       addError('MISSING_WEAKNESS_TAGS', `${basePath}.weaknessTags`, `Species "${sp.id}" must have >= 1 non-empty weaknessTags.`);
     }
     if (typeof sp.lore !== 'string' || sp.lore.trim().length === 0) {
@@ -958,11 +969,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     if (!NON_BOSS_RARITY_SET.has(relic.rarity)) {
       addError('INVALID_RELIC_RARITY', `${basePath}.rarity`, `Invalid relic rarity "${String(relic.rarity)}".`);
     }
-    if (
-      !Array.isArray(relic.synergyTags) ||
-      relic.synergyTags.length === 0 ||
-      relic.synergyTags.some((t) => typeof t !== 'string' || t.trim().length === 0)
-    ) {
+    if (!hasOnlyNonEmptyStrings(relic.synergyTags)) {
       addError('MISSING_SYNERGY_TAGS', `${basePath}.synergyTags`, `Relic "${relic.id}" must have >= 1 synergy tag.`);
     }
     if (typeof relic.benefitText !== 'string' || relic.benefitText.trim().length === 0) {
@@ -1130,11 +1137,19 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     } else if (floorMinValid && enc.floorMax > maxFloor) {
       maxFloor = enc.floorMax;
     }
-    if (!isPositiveFinite(enc.weight) || enc.weight > MAX_ENCOUNTER_WEIGHT) {
+    const weightValid = Number.isInteger(enc.weight) && enc.weight >= 1 && enc.weight <= MAX_ENCOUNTER_WEIGHT;
+    if (!weightValid) {
       addError(
         'INVALID_ENCOUNTER_WEIGHT',
         `${basePath}.weight`,
-        `Encounter "${enc.id}" weight must be in (0, ${String(MAX_ENCOUNTER_WEIGHT)}].`,
+        `Encounter "${enc.id}" weight must be an integer in [1, ${String(MAX_ENCOUNTER_WEIGHT)}].`,
+      );
+    }
+    if (typeof enc.allowEvade !== 'boolean') {
+      addError(
+        'INVALID_ALLOW_EVADE',
+        `${basePath}.allowEvade`,
+        `Encounter "${enc.id}" allowEvade must be a boolean, got ${String(enc.allowEvade)}.`,
       );
     }
     if (!isNonNegativeFinite(enc.rewardRelicChoices)) {
@@ -1174,13 +1189,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
 
     // Mirror content-pack.ts slot selection to detect fully shadowed encounters that would vanish from CONTENT_PACK.encounters
-    if (
-      floorMinValid &&
-      floorMaxValid &&
-      ENCOUNTER_KIND_SET.has(enc.kind) &&
-      isPositiveFinite(enc.weight) &&
-      enc.weight <= MAX_ENCOUNTER_WEIGHT
-    ) {
+    if (floorMinValid && floorMaxValid && ENCOUNTER_KIND_SET.has(enc.kind) && weightValid) {
       const isNamedSlot = (slot: (typeof enc.enemies)[number]): boolean =>
         isRecord(slot) && typeof slot.speciesId === 'string' && slot.speciesId.trim().length > 0;
       const rawSelected =
@@ -1244,7 +1253,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       );
     }
     for (const enc of nonBosses) {
-      if (!enc.allowEvade && nonBosses.length < 2) {
+      if (enc.allowEvade === false && nonBosses.length < 2) {
         addError(
           'UNSOLVABLE_NON_BOSS_CHOICE',
           `encounters`,

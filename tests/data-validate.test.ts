@@ -4190,6 +4190,8 @@ describe('CodexDataset static validation', () => {
 
     const echoRelics = CODEX_DATASET.relics.filter((r) => r.benefit.type === 'echo_ratio_bonus');
     expect(echoRelics.length).toBeGreaterThanOrEqual(5);
+    let checkedCodexRows = 0;
+    const checkedCodexIds: string[] = [];
     for (const r of echoRelics) {
       expect(
         r.benefitText,
@@ -4201,6 +4203,8 @@ describe('CodexDataset static validation', () => {
       ).not.toContain('跨族');
       const codexRow = sec20Lines.find((l) => l.includes(`\`${r.id}\``));
       if (codexRow !== undefined) {
+        checkedCodexRows += 1;
+        checkedCodexIds.push(r.id);
         expect(
           codexRow,
           `[R51 P1-3] docs/CODEX.md §20.1 row for ${r.id} must not falsely claim 跨族`,
@@ -4211,6 +4215,14 @@ describe('CodexDataset static validation', () => {
         ).toContain('回廊编磬');
       }
     }
+    expect(
+      checkedCodexRows,
+      '[R51 P1-3] Must inspect >= 2 echo_ratio_bonus rows in docs/CODEX.md §20.1 (prevent silent 0-match pass)',
+    ).toBeGreaterThanOrEqual(2);
+    expect(
+      checkedCodexIds,
+      '[R51 P1-3] Batch 8A echo relics relic_threshold_buckler and relic_mist_lantern must be present in docs/CODEX.md §20.1',
+    ).toEqual(expect.arrayContaining(['relic_threshold_buckler', 'relic_mist_lantern']));
   });
 
   it('[R54 P1-1/P1-2/P1-4] enforces F5 normal scale/effHp strictly below F5 guardian elites, >=3%/+6 global relic drawback floor, and §3.5 status decay rules', () => {
@@ -4524,5 +4536,57 @@ describe('CodexDataset static validation', () => {
     expect(malformedRes.errors.some((e) => e.code === 'INVALID_STATS')).toBe(true);
     expect(malformedRes.errors.some((e) => e.code === 'INVALID_SKILL_COUNT')).toBe(true);
     expect(malformedRes.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path.includes('statPctMods'))).toBe(true);
+  });
+
+  it('[Balance-Q1b P2-1..P2-3] rejects sparse tag arrays, clan_status_bonus drawback statusId scope, and fractional/non-boolean cross-engine coercions', () => {
+    // 1. P2-1: Sparse array holes in weaknessTags / synergyTags must not bypass validation via Array.prototype.some
+    const sparseDs = cloneDataset(CODEX_DATASET);
+    const sparseWeak = new Array<string>(2);
+    sparseWeak[1] = '破盾';
+    const sparseSyn = new Array<string>(2);
+    sparseDs.species[0] = { ...sparseDs.species[0]!, weaknessTags: sparseWeak };
+    sparseDs.relics[0] = { ...sparseDs.relics[0]!, synergyTags: sparseSyn };
+    const sparseRes = validateDataset(sparseDs);
+    expect(sparseRes.ok).toBe(false);
+    expect(sparseRes.errors.some((e) => e.code === 'MISSING_WEAKNESS_TAGS' && e.path === 'species[0].weaknessTags')).toBe(true);
+    expect(sparseRes.errors.some((e) => e.code === 'MISSING_SYNERGY_TAGS' && e.path === 'relics[0].synergyTags')).toBe(true);
+
+    // 2. P2-2: clan_status_bonus drawback (value < 0) must reject statusId scope (content-pack ignores triggerStatusId on drawback)
+    const drawbackScopeDs = cloneDataset(CODEX_DATASET);
+    drawbackScopeDs.relics[0] = {
+      ...drawbackScopeDs.relics[0]!,
+      drawback: { type: 'clan_status_bonus', value: -1, clan: 'corrode', statusId: 'corrode' },
+    };
+    const drawbackScopeRes = validateDataset(drawbackScopeDs);
+    expect(drawbackScopeRes.ok).toBe(false);
+    expect(
+      drawbackScopeRes.errors.some((e) => e.code === 'UNSUPPORTED_RELIC_SCOPE' && e.path === 'relics[0].drawback'),
+    ).toBe(true);
+
+    // 3. P2-3: Fractional gain_charge.chargeGain, fractional enc.weight, and non-boolean enc.allowEvade must be rejected
+    const coercionDs = cloneDataset(CODEX_DATASET);
+    const chargeSkillIdx = coercionDs.skills.findIndex((s) => s.effects.some((ef) => ef.kind === 'gain_charge'));
+    expect(chargeSkillIdx).toBeGreaterThanOrEqual(0);
+    const chargeSkill = coercionDs.skills[chargeSkillIdx]!;
+    coercionDs.skills[chargeSkillIdx] = {
+      ...chargeSkill,
+      effects: chargeSkill.effects.map((ef) => (ef.kind === 'gain_charge' ? { ...ef, chargeGain: 0.4 } : ef)),
+    };
+    coercionDs.encounters[0] = {
+      ...coercionDs.encounters[0]!,
+      weight: 0.4,
+      allowEvade: 0 as unknown as boolean,
+    };
+    const coercionRes = validateDataset(coercionDs);
+    expect(coercionRes.ok).toBe(false);
+    expect(
+      coercionRes.errors.some((e) => e.code === 'INVALID_CHARGE_GAIN' && e.path.startsWith(`skills[${chargeSkillIdx}].effects`)),
+    ).toBe(true);
+    expect(
+      coercionRes.errors.some((e) => e.code === 'INVALID_ENCOUNTER_WEIGHT' && e.path === 'encounters[0].weight'),
+    ).toBe(true);
+    expect(
+      coercionRes.errors.some((e) => e.code === 'INVALID_ALLOW_EVADE' && e.path === 'encounters[0].allowEvade'),
+    ).toBe(true);
   });
 });
