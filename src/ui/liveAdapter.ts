@@ -9759,14 +9759,17 @@ function summarizeFloorDescentRecovery(
   if (partyUids.size === 0) {
     return { revivedCount: 0, healedCount: 0 };
   }
-  const descendIndex = lastEvents.indexOf(descendEvent);
+  const descendIndex = lastEvents.lastIndexOf(descendEvent);
   const endIndex = descendIndex >= 0 ? descendIndex : lastEvents.length;
   const revivedUids = new Set<string>();
   const healedUids = new Set<string>();
-  for (let i = 0; i < endIndex; i += 1) {
+  for (let i = endIndex - 1; i >= 0; i -= 1) {
     const item = lastEvents[i];
-    if (!isRecord(item) || item.type !== 'heal_resolved') {
+    if (!isRecord(item)) {
       continue;
+    }
+    if (item.type !== 'heal_resolved') {
+      break;
     }
     const targetUid = item.targetUid;
     if (typeof targetUid !== 'string' || !partyUids.has(targetUid)) {
@@ -10410,7 +10413,7 @@ function formatWhisperForEvent(
       const safeFloor =
         typeof ev.floor === 'number' && Number.isFinite(ev.floor)
           ? Math.max(1, Math.floor(ev.floor))
-          : safeNonNegInt(state.floor, 1);
+          : Math.max(1, safeNonNegInt(state.floor, 1));
       const { revivedCount, healedCount } = summarizeFloorDescentRecovery(state, ev);
       if (revivedCount > 0 || healedCount > 0) {
         const bossTag = ev.isBossFloor ? '（镇庭首领层）' : '';

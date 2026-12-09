@@ -869,4 +869,86 @@ describe('[R75-Play-8] liveAdapter floor-descent auto-revive & living-heal whisp
     expect(dupVm.latestEventLine).toBe('#30 已下探至 2F · 1只复苏、1只回血');
     expect((dupVm.latestEventLine ?? '').length).toBeLessThanOrEqual(WHISPER_MAX_CHARS);
   });
+
+  it('[R83-P2] scopes descent heals strictly to the contiguous heal_resolved tail before the latest floor_descended and clamps invalid ev.floor with state.floor <= 0 to >= 1', () => {
+    const base = buildThreeMemberRunOnStairs({ floor: 1, tick: 35, memberHps: [-1, -1, -1] });
+    const p0 = base.party.members[0]!.uid;
+    const p1 = base.party.members[1]!.uid;
+
+    // 1a. Unrelated earlier heal separated by sanctuary_resolved must NOT leak into floor_descended
+    const separatedBySanctuaryState: RunState = {
+      ...base,
+      floor: 2,
+      lastEvents: [
+        { type: 'heal_resolved', actorUid: p0, targetUid: p0, amount: 10, resultingHp: 10 },
+        {
+          type: 'sanctuary_resolved',
+          sanctuaryId: 'sanc_1',
+          choice: 'rest',
+          healedTotal: 10,
+          hostilityDelta: 0,
+        } as unknown as SimEvent,
+        { type: 'floor_descended', floor: 2, isBossFloor: false },
+      ],
+    };
+    const sanctuarySepVm = projectRunStateToViewModel(separatedBySanctuaryState, {
+      content: CONTENT_PACK,
+    });
+    expect(sanctuarySepVm.latestEventLine).toBe('#35 沿石阶下探至第 2 层');
+
+    // 1b. Earlier floor_descended heals must NOT leak into a later floor_descended
+    const twoDescendsState: RunState = {
+      ...base,
+      floor: 3,
+      lastEvents: [
+        { type: 'heal_resolved', actorUid: p0, targetUid: p0, amount: 10, resultingHp: 10 },
+        { type: 'floor_descended', floor: 2, isBossFloor: false },
+        { type: 'floor_descended', floor: 3, isBossFloor: true },
+      ],
+    };
+    const twoDescendsVm = projectRunStateToViewModel(twoDescendsState, { content: CONTENT_PACK });
+    expect(twoDescendsVm.latestEventLine).toBe('#35 沿石阶下探至第 3 层（镇庭首领层）');
+
+    // 1c. Duplicate reference to the same floor_descended object uses lastIndexOf + contiguous backward scan
+    const sharedDescendEv: SimEvent = { type: 'floor_descended', floor: 2, isBossFloor: false };
+    const sharedRefState: RunState = {
+      ...base,
+      floor: 2,
+      lastEvents: [
+        { type: 'heal_resolved', actorUid: p0, targetUid: p0, amount: 10, resultingHp: 10 },
+        sharedDescendEv,
+        null as unknown as SimEvent,
+        { type: 'heal_resolved', actorUid: p1, targetUid: p1, amount: 6, resultingHp: 22 },
+        sharedDescendEv,
+      ],
+    };
+    const sharedRefVm = projectRunStateToViewModel(sharedRefState, { content: CONTENT_PACK });
+    expect(sharedRefVm.latestEventLine).toBe('#35 已下探至 2F · 1只同伴休整回血');
+
+    // 2. Invalid ev.floor (NaN / undefined) with state.floor <= 0 clamps cleanly to floor 1 (never 0F / 第 0 层)
+    const zeroFloorWithHealState: RunState = {
+      ...base,
+      floor: 0,
+      lastEvents: [
+        { type: 'heal_resolved', actorUid: p0, targetUid: p0, amount: 8, resultingHp: 8 },
+        { type: 'floor_descended', floor: Number.NaN, isBossFloor: false },
+      ],
+    };
+    const zeroFloorHealVm = projectRunStateToViewModel(zeroFloorWithHealState, {
+      content: CONTENT_PACK,
+    });
+    expect(zeroFloorHealVm.latestEventLine).toBe('#35 已下探至 1F · 1只阵亡同伴复苏');
+
+    const zeroFloorNoHealState: RunState = {
+      ...base,
+      floor: 0,
+      lastEvents: [
+        { type: 'floor_descended', floor: undefined as unknown as number, isBossFloor: false },
+      ],
+    };
+    const zeroFloorNoHealVm = projectRunStateToViewModel(zeroFloorNoHealState, {
+      content: CONTENT_PACK,
+    });
+    expect(zeroFloorNoHealVm.latestEventLine).toBe('#35 沿石阶下探至第 1 层');
+  });
 });
