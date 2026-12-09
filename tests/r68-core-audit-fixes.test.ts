@@ -48,6 +48,7 @@ import {
   createRun,
   stateHash,
   step,
+  type AffixDef,
   type AltarNode,
   type BattleState,
   type ContentPack,
@@ -56,10 +57,12 @@ import {
   type EncounterNode,
   type Input,
   type Point,
+  type RelicDef,
   type RelicInstance,
   type RunState,
   type SecretRoomNode,
   type SimEvent,
+  type SpeciesDef,
   type VaultNode,
 } from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
@@ -2581,5 +2584,619 @@ describe('[R70-Core-Audit] Core Save & Sim red-team audit fixes', () => {
     const store6b3 = new MemoryStorage();
     writeHashValidSave(store6b3, mismatchedChanceSpoof);
     expect(loadRunSave(store6b3).status).toBe('corrupted');
+  });
+});
+
+// =============================================================================
+// [R71][P0/P1] Custom ContentPack save validation & relic list normalization / sparse content.relics guards
+// =============================================================================
+
+describe('[R71] core audit fixes: custom ContentPack save validation + relic compact/trim/dedup & sparse content.relics', () => {
+  it('[#1][P0] saves and loads custom ContentPack runs (custom speciesId, custom affix with pactBonusBp & oncePerBattle, overridden basePactBp/bondCondition, boss baseStats, preRunBaseline)', () => {
+    const customSpeciesId = 'custom_r71_glimmer_moth';
+    const customAffixId = 'affix_r71_oath_seal';
+    const baseMoss = CONTENT_PACK.species.find((sp) => sp.id === 'corrode_moss')!;
+    const customSpecies: SpeciesDef = {
+      id: customSpeciesId,
+      name: '微光蛾',
+      title: '幽鸣·游击',
+      description: '测试自定义物种（弱点：火）',
+      element: 'water',
+      clan: 'echo',
+      rarity: 'common',
+      preferredRow: 'front',
+      baseStats: { maxHp: 64, atk: 16, def: 8, spd: 12 },
+      startingShield: 6,
+      basePactBp: 4200,
+      skillIds: ['echo_bell', 'echo_lullaby'],
+      baseHostility: 10,
+      bondCondition: { kind: 'min_weakness', value: 2 },
+      visualSeed: 71001,
+      silhouetteId: 'echo_skirmisher',
+      accentToken: 'clan_echo_water',
+    };
+    const customAffix: AffixDef = {
+      id: customAffixId,
+      name: '契印初鸣',
+      description: '自定义测试词条：契约概率+6%，首击附易伤（每战一次）',
+      rarity: 'uncommon',
+      statMod: { pactBonusBp: 600 },
+      effects: [
+        {
+          hook: 'on_hit',
+          oncePerBattle: true,
+          op: { op: 'apply_status', statusId: 'vulnerable', stacks: 1, duration: 2, target: 'enemy' },
+        },
+      ],
+    };
+
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      species: [
+        ...CONTENT_PACK.species.map((sp) => {
+          if (sp.id === 'corrode_moss') {
+            return {
+              ...sp,
+              basePactBp: 5500,
+              bondCondition: { kind: 'hp_below_pct' as const, value: 60 },
+            };
+          }
+          if (sp.id === 'corrode_fume') {
+            return {
+              ...sp,
+              baseStats: { ...sp.baseStats, spd: 4, def: 2 },
+            };
+          }
+          return sp;
+        }),
+        customSpecies,
+      ],
+      affixes: [...CONTENT_PACK.affixes, customAffix],
+      encounters: [
+        {
+          floorMin: 1,
+          floorMax: 1,
+          speciesId: customSpeciesId,
+          weight: 50,
+          tier: 'common',
+        },
+        {
+          floorMin: 1,
+          floorMax: 1,
+          speciesId: baseMoss.id,
+          weight: 50,
+          tier: 'common',
+        },
+        ...CONTENT_PACK.encounters.filter((e) => e.floorMin > 1),
+      ],
+    };
+
+    // 1a. Explore state with custom starter species + custom affix + custom encounter node + preRunBaseline
+    const rawExploreRun = createRun(71001, {
+      starterParty: [
+        { speciesId: customSpeciesId, affixes: [customAffixId] },
+        { speciesId: 'seal_stele' },
+      ],
+      content: customPack,
+      maxFloors: 5,
+    });
+    const firstEnc = rawExploreRun.dungeon.encounters.find((e) => !e.resolved && e.tier !== 'boss');
+    expect(firstEnc).toBeDefined();
+    const exploreRun: RunState = {
+      ...rawExploreRun,
+      dungeon: {
+        ...rawExploreRun.dungeon,
+        encounters: rawExploreRun.dungeon.encounters.map((e, idx) =>
+          idx === 0 ? { ...e, speciesId: customSpeciesId } : e,
+        ),
+      },
+    };
+    const exploreStorage = new MemoryStorage();
+    const exploreSave = saveRunState(exploreRun, exploreStorage, undefined, {
+      content: customPack,
+      preRunBaseline: {
+        bestFloor: 1,
+        unlockedRelicIds: [],
+        unboundStarterIds: [customSpeciesId],
+      },
+    });
+    expect(exploreSave).toEqual({ ok: true });
+    const exploreLoad = loadRunSave(exploreStorage, { content: customPack });
+    expect(exploreLoad.status).toBe('ok');
+    if (exploreLoad.status === 'ok') {
+      expect(exploreLoad.data.preRunBaseline?.unboundStarterIds).toEqual([customSpeciesId]);
+    }
+
+    // 1b. Battle state Turn 1 against custom species (checks isValidCreatureInstance, Turn-1 bondCondition, pactFactors basePactBp/bondCondition/affix pactBonusBp)
+    const customEnc = exploreRun.dungeon.encounters[0]!;
+    const { from: customFrom, dir: customDir } = findAdjacentMoveToTarget(
+      exploreRun.dungeon,
+      customEnc.pos,
+    );
+    const customBattleT1 = step(
+      {
+        ...exploreRun,
+        dungeon: { ...exploreRun.dungeon, playerPos: customFrom },
+      },
+      { type: 'move', dir: customDir },
+      customPack,
+    );
+    expect(customBattleT1.phase).toBe('battle');
+    expect(customBattleT1.battle?.enemies[0]?.speciesId).toBe(customSpeciesId);
+    expect(customBattleT1.battle?.pactFactors.breakdown.baseBp).toBe(4200);
+    expect(customBattleT1.battle?.pactFactors.bondCondition).toEqual({
+      kind: 'min_weakness',
+      value: 2,
+    });
+    expect(customBattleT1.battle?.pactFactors.breakdown.bonusBp).toBe(600);
+
+    const battleT1Storage = new MemoryStorage();
+    expect(saveRunState(customBattleT1, battleT1Storage, undefined, { content: customPack })).toEqual({
+      ok: true,
+    });
+    expect(loadRunSave(battleT1Storage, { content: customPack }).status).toBe('ok');
+
+    // 1c. Battle state Turn 2 after consuming custom affix's oncePerBattle: true trigger (checks isValidCanonicalOnceKeyEntry)
+    const leadUid = customBattleT1.party.members[0]!.uid;
+    const expectedOnceKey = `${leadUid}:affix:${customAffixId}:0`;
+    const durableBattleT1: RunState = {
+      ...customBattleT1,
+      battle: {
+        ...customBattleT1.battle!,
+        enemies: customBattleT1.battle!.enemies.map((e, idx) =>
+          idx === 0 ? { ...e, hp: 200, maxHp: 200 } : e,
+        ),
+      },
+    };
+    const customBattleT2 = step(
+      durableBattleT1,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      customPack,
+    );
+    expect(customBattleT2.phase).toBe('battle');
+    expect(customBattleT2.battle?.triggeredOnceKeys).toContain(expectedOnceKey);
+
+    const battleT2Storage = new MemoryStorage();
+    expect(saveRunState(customBattleT2, battleT2Storage, undefined, { content: customPack })).toEqual({
+      ok: true,
+    });
+    expect(loadRunSave(battleT2Storage, { content: customPack }).status).toBe('ok');
+
+    // 1d. Battle against existing species with overridden basePactBp & bondCondition in customPack
+    const mossExplore: RunState = {
+      ...rawExploreRun,
+      dungeon: {
+        ...rawExploreRun.dungeon,
+        encounters: rawExploreRun.dungeon.encounters.map((e, idx) =>
+          idx === 0 ? { ...e, speciesId: 'corrode_moss' } : e,
+        ),
+      },
+    };
+    const mossEnc = mossExplore.dungeon.encounters[0]!;
+    const { from: mossFrom, dir: mossDir } = findAdjacentMoveToTarget(
+      mossExplore.dungeon,
+      mossEnc.pos,
+    );
+    const mossBattle = step(
+      {
+        ...mossExplore,
+        dungeon: { ...mossExplore.dungeon, playerPos: mossFrom },
+      },
+      { type: 'move', dir: mossDir },
+      customPack,
+    );
+    expect(mossBattle.phase).toBe('battle');
+    expect(mossBattle.battle?.pactFactors.breakdown.baseBp).toBe(5500);
+    expect(mossBattle.battle?.pactFactors.bondCondition).toEqual({
+      kind: 'hp_below_pct',
+      value: 60,
+    });
+    const mossStorage = new MemoryStorage();
+    expect(saveRunState(mossBattle, mossStorage, undefined, { content: customPack })).toEqual({
+      ok: true,
+    });
+    expect(loadRunSave(mossStorage, { content: customPack }).status).toBe('ok');
+
+    // 1e. Floor-5 Boss Phase 2 with overridden baseStats.spd/def in customPack (checks isValidBossBattleStateForSave)
+    const customBossStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['echo_well', 'seal_stele', 'corrode_rust'],
+      { content: customPack },
+    );
+    const customBossLead = customBossStart.battle!.enemies[0]!;
+    const p2TriggerBattle: RunState = {
+      ...customBossStart,
+      battle: {
+        ...customBossStart.battle!,
+        enemies: customBossStart.battle!.enemies.map((e, idx) =>
+          idx === 0
+            ? {
+                ...e,
+                hp: Math.max(1, Math.floor((e.maxHp * 7200) / 10000)),
+                shield: 0,
+              }
+            : e,
+        ),
+      },
+    };
+    const customBossP2 = step(
+      p2TriggerBattle,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      customPack,
+    );
+    expect(customBossP2.phase).toBe('battle');
+    expect(customBossP2.battle?.bossState?.phase).toBe(2);
+    expect(customBossP2.battle?.enemies[0]?.spd).toBeLessThan(
+      CONTENT_PACK.species.find((sp) => sp.id === 'corrode_fume')!.baseStats.spd,
+    );
+    expect(customBossLead.spd).toBeLessThanOrEqual(5);
+    const customBossStorage = new MemoryStorage();
+    expect(saveRunState(customBossP2, customBossStorage, undefined, { content: customPack })).toEqual(
+      { ok: true },
+    );
+    expect(loadRunSave(customBossStorage, { content: customPack }).status).toBe('ok');
+  });
+
+  it('[#2a][P1] trims and deduplicates dirty/whitespace state.relics across Boss trophy, Vault, Shrine, and acquireExploreRelic without duplicate grants, producing save-valid states', () => {
+    const lanternDef = CONTENT_PACK.relics.find((r) => r.id === 'relic_night_lantern')!;
+    const mistLanternDef = CONTENT_PACK.relics.find((r) => r.id === 'relic_mist_lantern')!;
+    const mirrorDef = CONTENT_PACK.relics.find((r) => r.id === 'relic_fracture_mirror')!;
+    const customLanternDef: RelicDef = { ...lanternDef, id: 'relic_lantern', rarity: 'rare' };
+
+    const makeDirtyRelics = (id: string): readonly RelicInstance[] => [
+      { id: ` ${id} `, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id: `  ${id}\t`, active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+    ];
+
+    const assertUniqueTrimmedRelics = (relics: readonly RelicInstance[]): void => {
+      const seen = new Set<string>();
+      for (let i = 0; i < relics.length; i += 1) {
+        expect(i in relics).toBe(true);
+        const r = relics[i]!;
+        expect(r.id).toBe(r.id.trim());
+        expect(r.id.length).toBeGreaterThan(0);
+        expect(seen.has(r.id)).toBe(false);
+        seen.add(r.id);
+      }
+    };
+
+    // Single-relic pack containing ONLY `relic_lantern` (rare) so any non-trimmed heldIds check would re-award it!
+    const singleLanternPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [customLanternDef],
+    };
+    const twoRelicPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [customLanternDef, mirrorDef],
+    };
+
+    // 2a-1. Boss trophy reward: never re-awards 'relic_lantern' when held as ' relic_lantern ' + duplicate
+    const bossRunBase = enterF5Boss(20001, 'corrode_fume', ['echo_well', 'seal_stele']);
+    const bossState = bossRunBase.battle!.bossState!;
+    const bossNoDupEvents: SimEvent[] = [];
+    const bossNoDupRes = resolveBossVictoryRewards({
+      bossState,
+      party: bossRunBase.party,
+      relics: makeDirtyRelics('relic_lantern'),
+      rngState: bossRunBase.rngState,
+      floor: 3,
+      maxFloors: 5,
+      floorHostility: bossRunBase.floorHostility,
+      bossPacted: false,
+      standardHealAmount: 0,
+      events: bossNoDupEvents,
+      content: singleLanternPack,
+      dungeon: bossRunBase.dungeon,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    assertUniqueTrimmedRelics(bossNoDupRes.relics);
+    expect(bossNoDupRes.relics.map((r) => r.id)).toEqual(['relic_lantern']);
+    const bossNoDupEv = bossNoDupEvents.find((ev) => ev.type === 'boss_defeated');
+    expect(bossNoDupEv?.type === 'boss_defeated' && bossNoDupEv.relicRewardGranted).toBe(false);
+
+    // Boss trophy with 2 relics: awards the OTHER relic, compacts dirty relics, and passes save/load!
+    const bossAwardEvents: SimEvent[] = [];
+    const bossAwardRes = resolveBossVictoryRewards({
+      bossState,
+      party: bossRunBase.party,
+      relics: makeDirtyRelics('relic_mist_lantern'),
+      rngState: bossRunBase.rngState,
+      floor: 3,
+      maxFloors: 5,
+      floorHostility: bossRunBase.floorHostility,
+      bossPacted: false,
+      standardHealAmount: 0,
+      events: bossAwardEvents,
+      content: { ...CONTENT_PACK, relics: [mistLanternDef, mirrorDef] },
+      dungeon: bossRunBase.dungeon,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    assertUniqueTrimmedRelics(bossAwardRes.relics);
+    expect(bossAwardRes.relics.map((r) => r.id)).toEqual([
+      'relic_mist_lantern',
+      'relic_fracture_mirror',
+    ]);
+    // Verify boss victory explore state with compacted relics passes saveRunState + loadRunSave
+    const bossExploreBase = createRun(71201, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const bossSaveState: RunState = {
+      ...bossExploreBase,
+      relics: bossAwardRes.relics,
+    };
+    const bossSaveStore = new MemoryStorage();
+    expect(saveRunState(bossSaveState, bossSaveStore)).toEqual({ ok: true });
+    expect(loadRunSave(bossSaveStore).status).toBe('ok');
+
+    // 2a-2. Vault (skim & plunder): trims/dedups dirty ' relic_lantern ', never re-awards it, passes save/load
+    let realVaultBase: RunState | null = null;
+    for (let seed = 71210; seed < 71260; seed += 1) {
+      const cand = createRun(seed, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+        vaultMode: true,
+      });
+      if ((cand.dungeon.vaults?.length ?? 0) > 0) {
+        realVaultBase = cand;
+        break;
+      }
+    }
+    expect(realVaultBase).not.toBeNull();
+    const realVault = realVaultBase!.dungeon.vaults![0]!;
+    const vaultMove = findAdjacentMoveToTarget(realVaultBase!.dungeon, realVault.pos);
+    const atVault = step(
+      {
+        ...realVaultBase!,
+        dungeon: {
+          ...realVaultBase!.dungeon,
+          playerPos: vaultMove.from,
+          encounters: realVaultBase!.dungeon.encounters.map((e) =>
+            e.tier === 'boss' ? e : { ...e, resolved: true },
+          ),
+        },
+      },
+      { type: 'move', dir: vaultMove.dir },
+      CONTENT_PACK,
+    );
+    expect(atVault.pendingVaultId).toBe(realVault.id);
+    const vaultStateSingle: RunState = {
+      ...atVault,
+      relics: makeDirtyRelics('relic_lantern'),
+    };
+    const vaultNoDupPlunder = step(
+      vaultStateSingle,
+      { type: 'choose_vault', choice: 'plunder' },
+      singleLanternPack,
+    );
+    assertUniqueTrimmedRelics(vaultNoDupPlunder.relics);
+    expect(vaultNoDupPlunder.relics.map((r) => r.id)).toEqual(['relic_lantern']);
+    const vaultStore1 = new MemoryStorage();
+    expect(
+      saveRunState(vaultNoDupPlunder, vaultStore1, undefined, { content: singleLanternPack }),
+    ).toEqual({ ok: true });
+    expect(loadRunSave(vaultStore1, { content: singleLanternPack }).status).toBe('ok');
+
+    const vaultAwardNext = step(
+      vaultStateSingle,
+      { type: 'choose_vault', choice: 'plunder' },
+      twoRelicPack,
+    );
+    assertUniqueTrimmedRelics(vaultAwardNext.relics);
+    expect(vaultAwardNext.relics.map((r) => r.id)).toEqual([
+      'relic_lantern',
+      'relic_fracture_mirror',
+    ]);
+    const vaultStore2 = new MemoryStorage();
+    expect(
+      saveRunState(vaultAwardNext, vaultStore2, undefined, { content: twoRelicPack }),
+    ).toEqual({ ok: true });
+    expect(loadRunSave(vaultStore2, { content: twoRelicPack }).status).toBe('ok');
+
+    // 2a-3. Shrine (direct blessing + shrineChoiceMode + acquireExploreRelic): trims/dedups & never re-awards
+    const shrineBase = createRun(71203, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      shrineChoiceMode: false,
+    });
+    const shrine = shrineBase.dungeon.shrines[0]!;
+    const shrineMove = findAdjacentMoveToTarget(shrineBase.dungeon, shrine.pos);
+    const shrineDirtyState: RunState = {
+      ...shrineBase,
+      relics: makeDirtyRelics('relic_lantern'),
+      dungeon: {
+        ...shrineBase.dungeon,
+        playerPos: shrineMove.from,
+        encounters: shrineBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+        shrines: shrineBase.dungeon.shrines.map((s) =>
+          s.id === shrine.id ? { ...s, claimed: false } : { ...s, claimed: true },
+        ),
+      },
+    };
+    const shrineNoDupNext = step(
+      shrineDirtyState,
+      { type: 'move', dir: shrineMove.dir },
+      singleLanternPack,
+    );
+    assertUniqueTrimmedRelics(shrineNoDupNext.relics);
+    expect(shrineNoDupNext.relics.map((r) => r.id)).toEqual(['relic_lantern']);
+    const shrineStore1 = new MemoryStorage();
+    expect(
+      saveRunState(shrineNoDupNext, shrineStore1, undefined, { content: singleLanternPack }),
+    ).toEqual({ ok: true });
+    expect(loadRunSave(shrineStore1, { content: singleLanternPack }).status).toBe('ok');
+
+    const shrineAwardNext = step(
+      shrineDirtyState,
+      { type: 'move', dir: shrineMove.dir },
+      twoRelicPack,
+    );
+    assertUniqueTrimmedRelics(shrineAwardNext.relics);
+    expect(shrineAwardNext.relics.map((r) => r.id)).toEqual([
+      'relic_lantern',
+      'relic_fracture_mirror',
+    ]);
+    const shrineStore2 = new MemoryStorage();
+    expect(
+      saveRunState(shrineAwardNext, shrineStore2, undefined, { content: twoRelicPack }),
+    ).toEqual({ ok: true });
+    expect(loadRunSave(shrineStore2, { content: twoRelicPack }).status).toBe('ok');
+
+    // Shrine choice mode + acquireExploreRelic when dirty state already holds ' relic_lantern '
+    const shrineChoiceBase = createRun(71204, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      shrineChoiceMode: true,
+    });
+    const scShrine = shrineChoiceBase.dungeon.shrines[0]!;
+    const scMove = findAdjacentMoveToTarget(shrineChoiceBase.dungeon, scShrine.pos);
+    const shrineChoiceOfferNext = step(
+      {
+        ...shrineChoiceBase,
+        shrineChoiceMode: true,
+        relics: makeDirtyRelics('relic_lantern'),
+        dungeon: {
+          ...shrineChoiceBase.dungeon,
+          playerPos: scMove.from,
+          encounters: shrineChoiceBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+          shrines: shrineChoiceBase.dungeon.shrines.map((s) =>
+            s.id === scShrine.id ? { ...s, claimed: false } : { ...s, claimed: true },
+          ),
+        },
+      },
+      { type: 'move', dir: scMove.dir },
+      twoRelicPack,
+    );
+    assertUniqueTrimmedRelics(shrineChoiceOfferNext.relics);
+    expect(shrineChoiceOfferNext.relics.map((r) => r.id)).toEqual(['relic_lantern']);
+    expect(shrineChoiceOfferNext.pendingShrineOffer?.relicIds).toEqual(['relic_fracture_mirror']);
+
+    // Direct acquireExploreRelic guard when choose_reward targets already-held untrimmed relic
+    const acquireAlreadyHeldNext = step(
+      {
+        ...shrineChoiceOfferNext,
+        relics: makeDirtyRelics('relic_lantern'),
+        pendingShrineOffer: {
+          shrineId: scShrine.id,
+          relicIds: ['relic_lantern'],
+        },
+      },
+      { type: 'choose_reward', optionIndex: 0 },
+      twoRelicPack,
+    );
+    assertUniqueTrimmedRelics(acquireAlreadyHeldNext.relics);
+    expect(acquireAlreadyHeldNext.relics.map((r) => r.id)).toEqual(['relic_lantern']);
+    const acquireStore = new MemoryStorage();
+    expect(
+      saveRunState(acquireAlreadyHeldNext, acquireStore, undefined, { content: twoRelicPack }),
+    ).toEqual({ ok: true });
+    expect(loadRunSave(acquireStore, { content: twoRelicPack }).status).toBe('ok');
+  });
+
+  it('[#2b][P1] does not throw TypeError when content.relics contains sparse holes, null, or non-string id across Boss victory, Vault, and Shrine', () => {
+    const validRareRelic = CONTENT_PACK.relics.find((r) => r.id === 'relic_fracture_mirror')!;
+    const malformedRelics = new Array<RelicDef>(4);
+    malformedRelics[0] = null as unknown as RelicDef;
+    // index 1 intentionally left as sparse hole
+    malformedRelics[2] = { id: 123, rarity: 'rare' } as unknown as RelicDef;
+    malformedRelics[3] = validRareRelic;
+    const malformedPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: malformedRelics,
+    };
+
+    // 1. Boss victory reward
+    const bossRun = enterF5Boss(20001, 'corrode_fume', ['echo_well', 'seal_stele']);
+    const bossEvents: SimEvent[] = [];
+    let bossRes: ReturnType<typeof resolveBossVictoryRewards> | undefined;
+    expect(() => {
+      bossRes = resolveBossVictoryRewards({
+        bossState: bossRun.battle!.bossState!,
+        party: bossRun.party,
+        relics: [],
+        rngState: bossRun.rngState,
+        floor: 3,
+        maxFloors: 5,
+        floorHostility: bossRun.floorHostility,
+        bossPacted: false,
+        standardHealAmount: 0,
+        events: bossEvents,
+        content: malformedPack,
+        dungeon: bossRun.dungeon,
+        floorThemeMode: false,
+        battleRewardMode: false,
+      });
+    }).not.toThrow();
+    expect(bossRes?.relics.map((r) => r.id)).toEqual(['relic_fracture_mirror']);
+
+    // 2. Vault (plunder & skim)
+    const vaultBase = createRun(71301, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      vaultMode: true,
+    });
+    const vPos = vaultBase.dungeon.playerPos;
+    const vaultNode: VaultNode = {
+      id: 'vault_r71_malformed_pool',
+      pos: vPos,
+      opened: false,
+      alertRadius: 4,
+    };
+    const vaultReady: RunState = {
+      ...vaultBase,
+      vaultMode: true,
+      pendingVaultId: vaultNode.id,
+      relics: [],
+      dungeon: {
+        ...vaultBase.dungeon,
+        encounters: vaultBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+        vaults: [vaultNode],
+      },
+    };
+    let vaultPlunderRes: RunState | undefined;
+    let vaultSkimRes: RunState | undefined;
+    expect(() => {
+      vaultPlunderRes = step(vaultReady, { type: 'choose_vault', choice: 'plunder' }, malformedPack);
+      vaultSkimRes = step(vaultReady, { type: 'choose_vault', choice: 'skim' }, malformedPack);
+    }).not.toThrow();
+    expect(vaultPlunderRes?.relics.map((r) => r.id)).toEqual(['relic_fracture_mirror']);
+    expect(vaultSkimRes?.relics.map((r) => r.id)).toEqual(['relic_fracture_mirror']);
+
+    // 3. Shrine (direct blessing & shrineChoiceMode)
+    const shrineBase = createRun(71302, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      shrineChoiceMode: false,
+    });
+    const shrine = shrineBase.dungeon.shrines[0]!;
+    const shrineReady: RunState = {
+      ...shrineBase,
+      relics: [],
+      dungeon: {
+        ...shrineBase.dungeon,
+        playerPos: shrine.pos,
+        encounters: shrineBase.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+        shrines: shrineBase.dungeon.shrines.map((s) =>
+          s.id === shrine.id ? { ...s, claimed: false } : { ...s, claimed: true },
+        ),
+      },
+    };
+    let shrineDirectRes: RunState | undefined;
+    let shrineChoiceRes: RunState | undefined;
+    expect(() => {
+      shrineDirectRes = step(shrineReady, { type: 'interact' }, malformedPack);
+      shrineChoiceRes = step(
+        { ...shrineReady, shrineChoiceMode: true },
+        { type: 'interact' },
+        malformedPack,
+      );
+    }).not.toThrow();
+    expect(shrineDirectRes?.relics.map((r) => r.id)).toEqual(['relic_fracture_mirror']);
+    expect(shrineChoiceRes?.pendingShrineOffer?.relicIds).toEqual(['relic_fracture_mirror']);
   });
 });

@@ -1284,9 +1284,10 @@ function clampEncounterEntryWeightForSave(weight: number): number {
 function resolveContentPackEffectiveEncounterFloorForSave(
   floorIndex: number,
   tierFilter?: string,
+  packEncounters: readonly FloorEncounterEntry[] = CONTENT_PACK.encounters,
 ): number {
   let maxEncounterFloor = -Infinity;
-  for (const entry of CONTENT_PACK.encounters) {
+  for (const entry of packEncounters) {
     if (tierFilter !== undefined && entry.tier !== tierFilter) {
       continue;
     }
@@ -1433,10 +1434,15 @@ function doesContentPackEncounterRequireNoEvade(
   seed: number,
   encounter: { readonly id: string; readonly speciesId: string; readonly tier: string },
   enemies: readonly { readonly uid: string; readonly speciesId: string }[],
+  packEncounters: readonly FloorEncounterEntry[] = CONTENT_PACK.encounters,
 ): boolean {
   const leadSpeciesId = encounter.speciesId.trim();
-  const effectiveFloor = resolveContentPackEffectiveEncounterFloorForSave(floor);
-  const activeWithSlots = CONTENT_PACK.encounters.filter(
+  const effectiveFloor = resolveContentPackEffectiveEncounterFloorForSave(
+    floor,
+    undefined,
+    packEncounters,
+  );
+  const activeWithSlots = packEncounters.filter(
     (entry) =>
       entry.floorMin <= effectiveFloor &&
       effectiveFloor <= entry.floorMax &&
@@ -1454,9 +1460,13 @@ function doesContentPackEncounterRequireNoEvade(
       matchedTier = 'elite';
       matchingEntries = eliteFallback;
     } else {
-      const clampedBossFloor = resolveContentPackEffectiveEncounterFloorForSave(floor, 'boss');
+      const clampedBossFloor = resolveContentPackEffectiveEncounterFloorForSave(
+        floor,
+        'boss',
+        packEncounters,
+      );
       if (clampedBossFloor !== effectiveFloor) {
-        const clampedBossEntries = CONTENT_PACK.encounters.filter(
+        const clampedBossEntries = packEncounters.filter(
           (entry) =>
             entry.tier === 'boss' &&
             entry.floorMin <= clampedBossFloor &&
@@ -1764,6 +1774,8 @@ function isValidCreatureInstance(
   allowFallbackEncounters = false,
   allowedElements?: ReadonlySet<string>,
   skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+  speciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
+  affixesById: ReadonlyMap<string, AffixDef> = KNOWN_AFFIXES_BY_ID,
 ): value is ValidatedCreatureShape {
   if (!isPlainRecord(value) || !hasOnlyAllowedKeys(value, VALID_CREATURE_KEYS)) {
     return false;
@@ -1786,7 +1798,7 @@ function isValidCreatureInstance(
   if (
     !isValidNonEmptyId(value['uid']) ||
     !isValidNonEmptyId(speciesId) ||
-    (!KNOWN_SPECIES_IDS.has(speciesId) && !isFallbackStarter && !isFallbackEncounter) ||
+    (!speciesById.has(speciesId) && !isFallbackStarter && !isFallbackEncounter) ||
     typeof value['element'] !== 'string' ||
     !VALID_ELEMENTS.has(value['element']) ||
     typeof value['clan'] !== 'string' ||
@@ -1818,13 +1830,13 @@ function isValidCreatureInstance(
           !value['skillIds'].every((id) => id === 'basic_strike' || skillsById.has(id))) ||
     !isValidSafeIdArray(value['affixes'], true) ||
     (isFallbackEncounter && value['affixes'].length !== 0) ||
-    !value['affixes'].every((id) => KNOWN_AFFIX_IDS.has(id)) ||
+    !value['affixes'].every((id) => affixesById.has(id)) ||
     !Array.isArray(value['statuses']) ||
     value['statuses'].length > MAX_UNIT_STATUSES
   ) {
     return false;
   }
-  const knownSpec = KNOWN_SPECIES_BY_ID.get(speciesId);
+  const knownSpec = speciesById.get(speciesId);
   if (knownSpec !== undefined) {
     const element = value['element'];
     const elementAllowed =
@@ -2148,6 +2160,7 @@ function isValidBossBattleStateForSave(
   battleTurn: number,
   rawLastEvents?: unknown,
   hasCustomContent = false,
+  speciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
 ): value is BossBattleState {
   if (!isPlainRecord(value) || !hasOnlyAllowedRecordKeys(value, VALID_BOSS_STATE_KEYS)) {
     return false;
@@ -2218,7 +2231,7 @@ function isValidBossBattleStateForSave(
   }
 
   const activePhaseTr = phase >= 2 ? spec.phaseTransitions?.[phase as 2 | 3] : undefined;
-  const bossSpeciesDef = KNOWN_SPECIES_BY_ID.get(bossEnemy.speciesId);
+  const bossSpeciesDef = speciesById.get(bossEnemy.speciesId);
   let overriddenPhaseSkillIds: readonly string[] | undefined;
   for (let p = phase; p >= 2; p -= 1) {
     const trSkills = spec.phaseTransitions?.[p as 2 | 3]?.phaseSkillIds;
@@ -2551,11 +2564,12 @@ function computeExpectedPactBonusBp(
   activeMember: ValidatedCreatureShape | undefined,
   relicSynergyMode = false,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  affixesById: ReadonlyMap<string, AffixDef> = KNOWN_AFFIXES_BY_ID,
 ): number {
   let pactBonusBp = 0;
   if (activeMember !== undefined && activeMember.hp > 0) {
     for (const affixId of activeMember.affixes) {
-      const bonus = KNOWN_AFFIXES_BY_ID.get(affixId)?.statMod?.pactBonusBp;
+      const bonus = affixesById.get(affixId)?.statMod?.pactBonusBp;
       if (bonus !== undefined && Number.isFinite(bonus)) {
         pactBonusBp += clampSaveInt(bonus, -MAX_PACT_BONUS_BP_SAVE, MAX_PACT_BONUS_BP_SAVE);
       }
@@ -3358,13 +3372,14 @@ function isValidEncounterNode(
   height: number,
   tiles: readonly string[],
   allowFallbackEncounters = false,
+  speciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
 ): boolean {
   if (
     !isPlainRecord(value) ||
     !hasOnlyAllowedKeys(value, VALID_ENCOUNTER_NODE_KEYS) ||
     !isValidNonEmptyId(value['id']) ||
     !isValidNonEmptyId(value['speciesId']) ||
-    (!KNOWN_SPECIES_IDS.has(value['speciesId']) &&
+    (!speciesById.has(value['speciesId']) &&
       (!allowFallbackEncounters || !FALLBACK_ENCOUNTER_SPECIES_IDS.has(value['speciesId']))) ||
     !isPointInBounds(value['pos'], width, height) ||
     typeof value['tier'] !== 'string' ||
@@ -3926,6 +3941,7 @@ function isValidCanonicalOnceKeyEntry(
   heldRelicIds: ReadonlySet<string>,
   participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  affixesById: ReadonlyMap<string, AffixDef> = KNOWN_AFFIXES_BY_ID,
 ): boolean {
   const parts = key.split(':');
   if (parts.length === 3) {
@@ -3967,7 +3983,7 @@ function isValidCanonicalOnceKeyEntry(
     if (ownedAffixes === undefined || !ownedAffixes.has(affixId)) {
       return false;
     }
-    const affixDef = KNOWN_AFFIXES_BY_ID.get(affixId);
+    const affixDef = affixesById.get(affixId);
     if (affixDef?.effects === undefined) {
       return false;
     }
@@ -3985,6 +4001,7 @@ function isValidCanonicalOnceKeys(
   heldRelicIds: ReadonlySet<string>,
   participantAffixesByUid: ReadonlyMap<string, ReadonlySet<string>>,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  affixesById: ReadonlyMap<string, AffixDef> = KNOWN_AFFIXES_BY_ID,
 ): boolean {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ONCE_KEYS) {
     return false;
@@ -3994,7 +4011,13 @@ function isValidCanonicalOnceKeys(
     const key = value[i];
     if (
       !isValidNonEmptyId(key) ||
-      !isValidCanonicalOnceKeyEntry(key, heldRelicIds, participantAffixesByUid, relicsById)
+      !isValidCanonicalOnceKeyEntry(
+        key,
+        heldRelicIds,
+        participantAffixesByUid,
+        relicsById,
+        affixesById,
+      )
     ) {
       return false;
     }
@@ -4482,6 +4505,22 @@ function isValidRunStateShape(
   const effectiveSpeciesById: ReadonlyMap<string, SpeciesDef> = hasCustomContent
     ? new Map(options.content!.species.map((s) => [s.id, s]))
     : KNOWN_SPECIES_BY_ID;
+  const effectiveKnownSpeciesIds: ReadonlySet<string> | undefined = hasCustomContent
+    ? new Set(effectiveSpeciesById.keys())
+    : undefined;
+  const effectiveKnownAffixIds: ReadonlySet<string> | undefined = hasCustomContent
+    ? new Set(effectiveAffixesById.keys())
+    : undefined;
+  const effectiveEncounters: readonly FloorEncounterEntry[] = hasCustomContent
+    ? options.content!.encounters
+    : CONTENT_PACK.encounters;
+  const effectiveNonStandardDifficultyIds: ReadonlySet<string> = hasCustomContent
+    ? new Set(
+        resolvePackDifficulties(options.content!)
+          .map((d) => d.id)
+          .filter((id) => id !== 'standard'),
+      )
+    : KNOWN_NON_STANDARD_DIFFICULTY_IDS;
   const effectiveRelicsList: readonly RelicDef[] = hasCustomContent
     ? options.content!.relics
     : CONTENT_PACK.relics;
@@ -4609,6 +4648,7 @@ function isValidRunStateShape(
         height,
         tiles as readonly string[],
         allowFallbackEncounters,
+        effectiveSpeciesById,
       ),
     ) ||
     !Array.isArray(dungeon['shrines']) ||
@@ -4656,7 +4696,7 @@ function isValidRunStateShape(
   let hasKnownEncounterSpecies = false;
   let hasFallbackEncounterSpecies = false;
   for (const encounter of encounters) {
-    if (KNOWN_SPECIES_IDS.has(encounter.speciesId)) {
+    if (effectiveSpeciesById.has(encounter.speciesId)) {
       hasKnownEncounterSpecies = true;
     } else if (FALLBACK_ENCOUNTER_SPECIES_IDS.has(encounter.speciesId)) {
       hasFallbackEncounterSpecies = true;
@@ -4733,6 +4773,8 @@ function isValidRunStateShape(
         allowFallbackEncountersInParty,
         undefined,
         effectiveSkillsById,
+        effectiveSpeciesById,
+        effectiveAffixesById,
       )
     ) {
       return false;
@@ -4809,8 +4851,8 @@ function isValidRunStateShape(
     !relics.every((r) => isValidRelicInstance(r, effectiveRelicsById)) ||
     !isValidCodexSnapshot(
       value['codex'],
-      undefined,
-      undefined,
+      effectiveKnownSpeciesIds,
+      effectiveKnownAffixIds,
       allowedPactedFallbackSpeciesIds,
       allowFallbackEncountersInParty ? FALLBACK_ENCOUNTER_SPECIES_IDS : undefined,
     )
@@ -4890,6 +4932,8 @@ function isValidRunStateShape(
           allowFallbackBattleEnemies,
           idx === 0 ? leadBossAllowedElements : undefined,
           effectiveSkillsById,
+          effectiveSpeciesById,
+          effectiveAffixesById,
         ),
       ) ||
       !(battle['enemies'] as readonly { readonly hp: number }[]).some((e) => e.hp > 0) ||
@@ -4950,6 +4994,7 @@ function isValidRunStateShape(
           seenRelicIds,
           participantAffixesByUid,
           effectiveRelicsById,
+          effectiveAffixesById,
         )
       ) {
         return false;
@@ -5002,6 +5047,7 @@ function isValidRunStateShape(
           value['seed'] as number,
           matchedEnc,
           validatedEnemies,
+          effectiveEncounters,
         )
       ) {
         return false;
@@ -5026,6 +5072,7 @@ function isValidRunStateShape(
           battle['turn'] as number,
           value['lastEvents'],
           hasCustomContent,
+          effectiveSpeciesById,
         )
       ) {
         return false;
@@ -5129,7 +5176,7 @@ function isValidRunStateShape(
         effectiveSkillsById,
       );
       for (const enemy of validatedEnemies) {
-        const enemySpec = KNOWN_SPECIES_BY_ID.get(enemy.speciesId);
+        const enemySpec = effectiveSpeciesById.get(enemy.speciesId);
         const isBossLead = battle['isBoss'] === true && validatedEnemies[0]?.uid === enemy.uid;
         const enemyBondCond: PactConditionDef | null =
           enemySpec?.bondCondition !== undefined
@@ -5194,7 +5241,7 @@ function isValidRunStateShape(
     ) {
       return false;
     }
-    const knownTargetSpecies = KNOWN_SPECIES_BY_ID.get(pactTargetEnemy.speciesId);
+    const knownTargetSpecies = effectiveSpeciesById.get(pactTargetEnemy.speciesId);
     const isAllowedFallbackTarget =
       knownTargetSpecies === undefined &&
       allowFallbackBattleEnemies &&
@@ -5232,6 +5279,7 @@ function isValidRunStateShape(
         activeBattleMember,
         value['relicSynergyMode'] === true,
         effectiveRelicsById,
+        effectiveAffixesById,
       ) + eliteTrialPactBonusBp,
       -MAX_PACT_BONUS_BP_SAVE,
       MAX_PACT_BONUS_BP_SAVE,
@@ -5359,7 +5407,9 @@ function isValidRunStateShape(
   if (
     !Array.isArray(value['lastEvents']) ||
     value['lastEvents'].length > MAX_LAST_EVENTS ||
-    !value['lastEvents'].every((ev) => isValidSimEvent(ev, effectiveRelicsById))
+    !value['lastEvents'].every((ev) =>
+      isValidSimEvent(ev, effectiveRelicsById, effectiveSpeciesById),
+    )
   ) {
     return false;
   }
@@ -8040,7 +8090,7 @@ function isValidRunStateShape(
   const difficultyId = value['difficultyId'];
   if (
     difficultyId !== undefined &&
-    (!isValidNonEmptyId(difficultyId) || !KNOWN_NON_STANDARD_DIFFICULTY_IDS.has(difficultyId))
+    (!isValidNonEmptyId(difficultyId) || !effectiveNonStandardDifficultyIds.has(difficultyId))
   ) {
     return false;
   }
@@ -8068,6 +8118,7 @@ function isValidRunStateShape(
 function isValidSimEvent(
   value: unknown,
   relicsById: ReadonlyMap<string, RelicDef> = KNOWN_RELICS_BY_ID,
+  speciesById: ReadonlyMap<string, SpeciesDef> = KNOWN_SPECIES_BY_ID,
 ): boolean {
   if (!isPlainRecord(value) || typeof value['type'] !== 'string') {
     return false;
@@ -8676,7 +8727,7 @@ function isValidSimEvent(
         isValidNonEmptyId(value['bossUid']) &&
         isValidNonEmptyId(value['summonedUid']) &&
         isValidNonEmptyId(value['speciesId']) &&
-        KNOWN_SPECIES_IDS.has(value['speciesId']) &&
+        speciesById.has(value['speciesId']) &&
         value['row'] === 'back' &&
         isBoundedPositiveInt(value['scaleBp'], MAX_BOSS_POWER_SCALE_BP_SAVE)
       );
@@ -9429,6 +9480,7 @@ function isValidRunPreRunBaseline(
   value: unknown,
   state: RunState,
   allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
+  allowedSpeciesIds: ReadonlySet<string> = KNOWN_SPECIES_IDS,
 ): value is RunPreRunBaseline {
   if (!isPlainRecord(value)) {
     return false;
@@ -9455,7 +9507,7 @@ function isValidRunPreRunBaseline(
   }
   const codexEntries = state.codex.entries;
   return unboundStarterIds.every((sid) => {
-    if (!KNOWN_SPECIES_BY_ID.has(sid) && !FALLBACK_STARTER_SPECIES_IDS.has(sid)) {
+    if (!allowedSpeciesIds.has(sid) && !FALLBACK_STARTER_SPECIES_IDS.has(sid)) {
       return false;
     }
     const entry = Object.prototype.hasOwnProperty.call(codexEntries, sid)
@@ -9469,6 +9521,7 @@ function sanitizeRunPreRunBaseline(
   baseline: RunPreRunBaseline | undefined,
   state: RunState,
   allowedRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
+  allowedSpeciesIds: ReadonlySet<string> = KNOWN_SPECIES_IDS,
 ): RunPreRunBaseline | undefined {
   if (baseline === undefined || !isPlainRecord(baseline)) {
     return undefined;
@@ -9499,7 +9552,7 @@ function sanitizeRunPreRunBaseline(
       if (
         trimmed.length > 0 &&
         !isUnsafeKey(trimmed) &&
-        (KNOWN_SPECIES_BY_ID.has(trimmed) || FALLBACK_STARTER_SPECIES_IDS.has(trimmed)) &&
+        (allowedSpeciesIds.has(trimmed) || FALLBACK_STARTER_SPECIES_IDS.has(trimmed)) &&
         codexEntries !== undefined &&
         Object.prototype.hasOwnProperty.call(codexEntries, trimmed) &&
         (codexEntries[trimmed]?.pactedCount ?? 0) >= 1 &&
@@ -9574,14 +9627,19 @@ export function saveRunState(
   }
   try {
     const hash = stateHash(state);
-    const baselineAllowedRelicIds =
-      options?.content !== undefined && options.content !== CONTENT_PACK
-        ? new Set(options.content.relics.map((r) => r.id))
-        : KNOWN_RELIC_IDS;
+    const hasCustomContent =
+      options?.content !== undefined && options.content !== CONTENT_PACK;
+    const baselineAllowedRelicIds = hasCustomContent
+      ? new Set(options.content!.relics.map((r) => r.id))
+      : KNOWN_RELIC_IDS;
+    const baselineAllowedSpeciesIds = hasCustomContent
+      ? new Set(options.content!.species.map((s) => s.id))
+      : KNOWN_SPECIES_IDS;
     const cleanBaseline = sanitizeRunPreRunBaseline(
       options?.preRunBaseline,
       state,
       baselineAllowedRelicIds,
+      baselineAllowedSpeciesIds,
     );
     const payload: RunSavePayload = {
       schemaVersion: SAVE_SCHEMA_VERSION,
@@ -9661,10 +9719,14 @@ export function loadRunSave(
   const rawState = parsed['state'];
   const rawBaseline = parsed['preRunBaseline'];
   const rawBaselineHash = parsed['baselineHash'];
-  const baselineAllowedRelicIds =
-    options?.content !== undefined && options.content !== CONTENT_PACK
-      ? new Set(options.content.relics.map((r) => r.id))
-      : KNOWN_RELIC_IDS;
+  const hasCustomContent =
+    options?.content !== undefined && options.content !== CONTENT_PACK;
+  const baselineAllowedRelicIds = hasCustomContent
+    ? new Set(options.content!.relics.map((r) => r.id))
+    : KNOWN_RELIC_IDS;
+  const baselineAllowedSpeciesIds = hasCustomContent
+    ? new Set(options.content!.species.map((s) => s.id))
+    : KNOWN_SPECIES_IDS;
   if (
     !isNonNegSafeInt(savedAt) ||
     typeof expectedHash !== 'string' ||
@@ -9675,7 +9737,12 @@ export function loadRunSave(
     ) ||
     (rawBaseline === undefined && rawBaselineHash !== undefined) ||
     (rawBaseline !== undefined &&
-      (!isValidRunPreRunBaseline(rawBaseline, rawState, baselineAllowedRelicIds) ||
+      (!isValidRunPreRunBaseline(
+        rawBaseline,
+        rawState,
+        baselineAllowedRelicIds,
+        baselineAllowedSpeciesIds,
+      ) ||
         typeof rawBaselineHash !== 'string' ||
         rawBaselineHash.length === 0))
   ) {

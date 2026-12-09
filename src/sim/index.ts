@@ -97,6 +97,7 @@ import type {
   PartyState,
   Point,
   Rarity,
+  RelicDef,
   RelicInstance,
   RngState,
   RunState,
@@ -551,10 +552,12 @@ function createStarterCreature(
 }
 
 function resolveRelicMaxHpDeltaBp(relicId: string, content?: ContentPack): number {
-  if (content === undefined || content.relics.length === 0) {
+  if (content === undefined || !Array.isArray(content.relics) || content.relics.length === 0) {
     return 0;
   }
-  const def = content.relics.find((r) => r.id === relicId);
+  const def = content.relics.find(
+    (r) => r != null && typeof r.id === 'string' && r.id.trim() === relicId,
+  );
   if (def === undefined) {
     return 0;
   }
@@ -922,6 +925,7 @@ function compactRelicList(
     return [];
   }
   let needsCompact = false;
+  const probeSeen = new Set<string>();
   for (let i = 0; i < relics.length; i += 1) {
     if (!(i in relics)) {
       needsCompact = true;
@@ -932,17 +936,23 @@ function compactRelicList(
       entry == null ||
       typeof entry !== 'object' ||
       Array.isArray(entry) ||
-      typeof entry.id !== 'string' ||
-      entry.id.trim().length === 0
+      typeof entry.id !== 'string'
     ) {
       needsCompact = true;
       break;
     }
+    const trimmed = entry.id.trim();
+    if (trimmed.length === 0 || entry.id !== trimmed || probeSeen.has(trimmed)) {
+      needsCompact = true;
+      break;
+    }
+    probeSeen.add(trimmed);
   }
   if (!needsCompact) {
     return relics;
   }
   const compacted: RelicInstance[] = [];
+  const seen = new Set<string>();
   for (let i = 0; i < relics.length; i += 1) {
     if (i in relics) {
       const entry = relics[i];
@@ -950,28 +960,69 @@ function compactRelicList(
         entry != null &&
         typeof entry === 'object' &&
         !Array.isArray(entry) &&
-        typeof entry.id === 'string' &&
-        entry.id.trim().length > 0
+        typeof entry.id === 'string'
       ) {
-        compacted.push(entry);
+        const trimmed = entry.id.trim();
+        if (trimmed.length > 0 && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          compacted.push(entry.id === trimmed ? entry : { ...entry, id: trimmed });
+        }
       }
     }
   }
   return compacted;
 }
 
+function sanitizeRelicContentPack(content?: ContentPack): ContentPack | undefined {
+  if (content === undefined || !Array.isArray(content.relics)) {
+    return content;
+  }
+  const raw = content.relics;
+  let needsCompact = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (!(i in raw)) {
+      needsCompact = true;
+      break;
+    }
+    const r = raw[i];
+    if (r == null || typeof r !== 'object' || Array.isArray(r) || typeof r.id !== 'string') {
+      needsCompact = true;
+      break;
+    }
+  }
+  if (!needsCompact) {
+    return content;
+  }
+  const cleanRelics: RelicDef[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (i in raw) {
+      const r = raw[i];
+      if (r != null && typeof r === 'object' && !Array.isArray(r) && typeof r.id === 'string') {
+        cleanRelics.push(r);
+      }
+    }
+  }
+  return { ...content, relics: cleanRelics };
+}
+
 function collectHeldRelicIds(
   relics: readonly RelicInstance[] | undefined,
-  trim = false,
+  trim = true,
 ): Set<string> {
   const held = new Set<string>();
   if (!Array.isArray(relics)) {
     return held;
   }
   for (let i = 0; i < relics.length; i += 1) {
+    if (!(i in relics)) {
+      continue;
+    }
     const r = relics[i];
     if (r != null && typeof r.id === 'string') {
-      held.add(trim ? r.id.trim() : r.id);
+      const id = trim ? r.id.trim() : r.id;
+      if (id.length > 0) {
+        held.add(id);
+      }
     }
   }
   return held;
@@ -986,13 +1037,13 @@ function buildBattleRewardRelicIds(
   content?: ContentPack,
   rarePreferred = false,
 ): readonly string[] {
-  if (content === undefined || content.relics.length === 0) {
+  if (content === undefined || !Array.isArray(content.relics) || content.relics.length === 0) {
     return [];
   }
   const heldIds = collectHeldRelicIds(relics, true);
   const rawEntries: { readonly id: string; readonly rarity: Rarity }[] = [];
   for (const relic of content.relics) {
-    if (typeof relic.id !== 'string') {
+    if (relic == null || typeof relic.id !== 'string') {
       continue;
     }
     const trimmed = relic.id.trim();
@@ -1284,9 +1335,11 @@ function acquireExploreRelic(
   readonly party: PartyState;
   readonly relics: readonly RelicInstance[];
 } {
+  const safeContent = sanitizeRelicContentPack(content);
   const cleanRelics = compactRelicList(state.relics);
-  const alreadyHeld = cleanRelics.some((r) => r.id === chosenId);
-  if (alreadyHeld) {
+  const normalizedChosenId = chosenId.trim();
+  const alreadyHeld = cleanRelics.some((r) => r.id === normalizedChosenId);
+  if (normalizedChosenId.length === 0 || alreadyHeld) {
     return {
       dungeon: state.dungeon,
       party: state.party,
@@ -1296,19 +1349,19 @@ function acquireExploreRelic(
   const nextRelics: readonly RelicInstance[] = [
     ...cleanRelics,
     {
-      id: chosenId,
+      id: normalizedChosenId,
       active: true,
       charges: 0,
       maxCharges: null,
       triggeredCount: 0,
     },
   ];
-  const nextParty = applyRelicPickupMaxHpMod(state.party, chosenId, content);
+  const nextParty = applyRelicPickupMaxHpMod(state.party, normalizedChosenId, safeContent);
   const nextDungeon = applyRelicVisionRadius(
     state.dungeon,
     nextRelics,
     nextParty,
-    content,
+    safeContent,
     state.floorThemeMode === true,
     state.floorTheme,
     state.altarMode === true,
@@ -2089,12 +2142,15 @@ function collectVaultRelicCandidates(
   choice: 'skim' | 'plunder',
   content?: ContentPack,
 ): readonly string[] {
-  if (content === undefined || content.relics.length === 0) {
+  if (content === undefined || !Array.isArray(content.relics) || content.relics.length === 0) {
     return [];
   }
-  const heldIds = collectHeldRelicIds(relics, false);
+  const heldIds = collectHeldRelicIds(relics, true);
   const rawEntries: { readonly id: string; readonly rarity: Rarity }[] = [];
   for (const relic of content.relics) {
+    if (relic == null || typeof relic.id !== 'string') {
+      continue;
+    }
     const trimmed = relic.id.trim();
     if (trimmed.length === 0 || isUnsafeCodexKey(trimmed) || heldIds.has(trimmed)) {
       continue;
@@ -3287,18 +3343,32 @@ function collectAvailableShrineRelicIds(
   relics: readonly RelicInstance[],
   content?: ContentPack,
 ): readonly string[] {
-  const heldIds = collectHeldRelicIds(relics, false);
-  const rawPool =
-    content !== undefined && content.relics.length > 0
-      ? content.relics.map((r) => r.id)
-      : FALLBACK_SHRINE_RELIC_IDS;
+  const heldIds = collectHeldRelicIds(relics, true);
   const available: string[] = [];
   const seenCandidates = new Set<string>();
-  for (const rawId of rawPool) {
-    const trimmed = rawId.trim();
-    if (trimmed.length > 0 && !heldIds.has(trimmed) && !seenCandidates.has(trimmed)) {
-      seenCandidates.add(trimmed);
-      available.push(trimmed);
+  if (content !== undefined && Array.isArray(content.relics) && content.relics.length > 0) {
+    for (const relic of content.relics) {
+      if (relic == null || typeof relic.id !== 'string') {
+        continue;
+      }
+      const trimmed = relic.id.trim();
+      if (
+        trimmed.length > 0 &&
+        !isUnsafeCodexKey(trimmed) &&
+        !heldIds.has(trimmed) &&
+        !seenCandidates.has(trimmed)
+      ) {
+        seenCandidates.add(trimmed);
+        available.push(trimmed);
+      }
+    }
+  } else {
+    for (const rawId of FALLBACK_SHRINE_RELIC_IDS) {
+      const trimmed = rawId.trim();
+      if (trimmed.length > 0 && !heldIds.has(trimmed) && !seenCandidates.has(trimmed)) {
+        seenCandidates.add(trimmed);
+        available.push(trimmed);
+      }
     }
   }
   available.sort(compareCodeUnits);
@@ -3340,7 +3410,11 @@ function applyRelicVisionRadius(
   floorTheme?: FloorThemeRuntimeState,
   altarMode = false,
 ): DungeonFloor {
-  const shrineRelicProfile = computeRelicCombatProfile(relics, party, content);
+  const shrineRelicProfile = computeRelicCombatProfile(
+    relics,
+    party,
+    sanitizeRelicContentPack(content),
+  );
   const usedSightAltars =
     altarMode && Array.isArray(floor.altars)
       ? floor.altars.filter((a) => a != null && a.used && a.kind === 'sight_pact').length
@@ -4230,8 +4304,12 @@ function sanitizeStartingRelicIds(
     return [];
   }
   const validIds =
-    content !== undefined
-      ? new Set<string>(content.relics.map((relic) => relic.id.trim()))
+    content !== undefined && Array.isArray(content.relics)
+      ? new Set<string>(
+          content.relics
+            .filter((relic): relic is RelicDef => relic != null && typeof relic.id === 'string')
+            .map((relic) => relic.id.trim()),
+        )
       : undefined;
   const result: string[] = [];
   for (const raw of rawIds) {
@@ -6007,16 +6085,17 @@ export function createRun(seed: number, loadout: Loadout): RunState {
     }
   }
 
-  const startingRelicIds = sanitizeStartingRelicIds(loadout.startingRelicIds, loadout.content);
+  const safeRelicContent = sanitizeRelicContentPack(loadout.content);
+  const startingRelicIds = sanitizeStartingRelicIds(loadout.startingRelicIds, safeRelicContent);
   const startingRelics = createStartingRelicInstances(startingRelicIds);
   let party = createInitialParty(members);
   for (const relicId of startingRelicIds) {
-    party = applyRelicPickupMaxHpMod(party, relicId, loadout.content);
+    party = applyRelicPickupMaxHpMod(party, relicId, safeRelicContent);
   }
   const startRelicProfile = computeRelicCombatProfile(
     startingRelics,
     party,
-    loadout.content,
+    safeRelicContent,
     loadout.relicSynergyMode,
   );
 
@@ -6131,11 +6210,12 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
     const baseTick = Number.isFinite(state.tick) ? state.tick : 0;
     return sanitizeStepOutput(withUnknownInputIgnored(state, baseTick + 1));
   }
+  const safeContent = sanitizeRelicContentPack(content);
   if (input.type === 'restart') {
     if (input.seed === undefined && !isValidRngState(rawState.rngState)) {
       return rawState;
     }
-    return sanitizeStepOutput(stepInternal(rawState, input, content));
+    return sanitizeStepOutput(stepInternal(rawState, input, safeContent));
   }
   if (
     !hasValidDungeonCore(rawState.dungeon) ||
@@ -6149,7 +6229,7 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
     rawState.phase === 'explore' &&
     input.type !== 'switch_active';
   const state = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
-  return sanitizeStepOutput(stepInternal(state, input, content));
+  return sanitizeStepOutput(stepInternal(state, input, safeContent));
 }
 
 function stepInternal(state: RunState, input: Input, content?: ContentPack): RunState {

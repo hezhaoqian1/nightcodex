@@ -5027,6 +5027,7 @@ function compactRelicList(
     return [];
   }
   let needsCompact = false;
+  const probeSeen = new Set<string>();
   for (let i = 0; i < relics.length; i += 1) {
     if (!(i in relics)) {
       needsCompact = true;
@@ -5037,17 +5038,23 @@ function compactRelicList(
       entry == null ||
       typeof entry !== 'object' ||
       Array.isArray(entry) ||
-      typeof entry.id !== 'string' ||
-      entry.id.trim().length === 0
+      typeof entry.id !== 'string'
     ) {
       needsCompact = true;
       break;
     }
+    const trimmed = entry.id.trim();
+    if (trimmed.length === 0 || entry.id !== trimmed || probeSeen.has(trimmed)) {
+      needsCompact = true;
+      break;
+    }
+    probeSeen.add(trimmed);
   }
   if (!needsCompact) {
     return relics;
   }
   const compacted: RelicInstance[] = [];
+  const seen = new Set<string>();
   for (let i = 0; i < relics.length; i += 1) {
     if (i in relics) {
       const entry = relics[i];
@@ -5055,28 +5062,66 @@ function compactRelicList(
         entry != null &&
         typeof entry === 'object' &&
         !Array.isArray(entry) &&
-        typeof entry.id === 'string' &&
-        entry.id.trim().length > 0
+        typeof entry.id === 'string'
       ) {
-        compacted.push(entry);
+        const trimmed = entry.id.trim();
+        if (trimmed.length > 0 && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          compacted.push(entry.id === trimmed ? entry : { ...entry, id: trimmed });
+        }
       }
     }
   }
   return compacted;
 }
 
+function sanitizeRelicContentPack(content?: ContentPack): ContentPack | undefined {
+  if (content === undefined || !Array.isArray(content.relics)) {
+    return content;
+  }
+  const raw = content.relics;
+  let needsCompact = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    if (!(i in raw)) {
+      needsCompact = true;
+      break;
+    }
+    const r = raw[i];
+    if (r == null || typeof r !== 'object' || Array.isArray(r) || typeof r.id !== 'string') {
+      needsCompact = true;
+      break;
+    }
+  }
+  if (!needsCompact) {
+    return content;
+  }
+  const cleanRelics: RelicDef[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    if (i in raw) {
+      const r = raw[i];
+      if (r != null && typeof r === 'object' && !Array.isArray(r) && typeof r.id === 'string') {
+        cleanRelics.push(r);
+      }
+    }
+  }
+  return { ...content, relics: cleanRelics };
+}
+
 function selectBossTrophyRelicCandidates(
   relics: readonly RelicInstance[],
   content?: ContentPack,
 ): readonly string[] {
-  if (content === undefined || content.relics.length === 0) {
+  if (content === undefined || !Array.isArray(content.relics) || content.relics.length === 0) {
     return [];
   }
   const safeRelics = compactRelicList(relics);
-  const heldIds = new Set(safeRelics.map((relic) => relic.id));
+  const heldIds = new Set(safeRelics.map((relic) => relic.id.trim()));
   const seen = new Set<string>();
   const unowned: RelicDef[] = [];
   for (const relic of content.relics) {
+    if (relic == null || typeof relic.id !== 'string') {
+      continue;
+    }
     const trimmed = relic.id.trim();
     if (trimmed.length === 0 || isUnsafeAffixKey(trimmed) || heldIds.has(trimmed) || seen.has(trimmed)) {
       continue;
@@ -5127,6 +5172,7 @@ interface ResolveBossVictoryRewardsResult {
 export function resolveBossVictoryRewards(
   params: ResolveBossVictoryRewardsParams,
 ): ResolveBossVictoryRewardsResult {
+  const safeContent = sanitizeRelicContentPack(params.content);
   let party = params.party;
   let relics = compactRelicList(params.relics);
   let rngState = params.rngState;
@@ -5143,7 +5189,7 @@ export function resolveBossVictoryRewards(
     floorHostility = Math.max(0, floorHostility - BOSS_TROPHY_HOSTILITY_RELIEF);
 
     if (params.battleRewardMode !== true) {
-      const candidates = selectBossTrophyRelicCandidates(relics, params.content);
+      const candidates = selectBossTrophyRelicCandidates(relics, safeContent);
       if (candidates.length > 0) {
         const draw = nextUint32(rngState);
         rngState = draw.state;
@@ -5159,10 +5205,10 @@ export function resolveBossVictoryRewards(
               triggeredCount: 0,
             },
           ];
-          party = applyRelicPickupMaxHpMod(party, chosenId, params.content);
+          party = applyRelicPickupMaxHpMod(party, chosenId, safeContent);
           relicRewardGranted = true;
           awardedRelicId = chosenId;
-          const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
+          const nextRelicProfile = computeRelicCombatProfile(relics, party, safeContent);
           const usedSightAltars =
             params.altarMode === true && Array.isArray(dungeon.altars)
               ? dungeon.altars.filter((a) => a != null && a.used && a.kind === 'sight_pact').length
@@ -5388,14 +5434,14 @@ function selectEliteTrialRareRelicId(
   relics: readonly RelicInstance[],
   content?: ContentPack,
 ): string | undefined {
-  if (content === undefined || content.relics.length === 0) {
+  if (content === undefined || !Array.isArray(content.relics) || content.relics.length === 0) {
     return undefined;
   }
   const safeRelics = compactRelicList(relics);
   const heldIds = new Set(safeRelics.map((relic) => relic.id.trim()));
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of content.relics) {
-    if (typeof relic.id !== 'string') {
+    if (relic == null || typeof relic.id !== 'string') {
       continue;
     }
     const trimmed = relic.id.trim();
@@ -5466,6 +5512,7 @@ export interface ResolveEliteTrialVictoryRewardsResult {
 export function resolveEliteTrialVictoryRewards(
   params: ResolveEliteTrialVictoryRewardsParams,
 ): ResolveEliteTrialVictoryRewardsResult {
+  const safeContent = sanitizeRelicContentPack(params.content);
   let relics = compactRelicList(params.relics);
   const trialId = params.battle.eliteTrialId;
   if (typeof trialId !== 'string' || trialId.trim().length === 0) {
@@ -5519,7 +5566,7 @@ export function resolveEliteTrialVictoryRewards(
       params.floor,
       trialId,
       relics,
-      params.content,
+      safeContent,
     );
     if (chosenId !== undefined) {
       awardedRelicId = chosenId;
@@ -5533,8 +5580,8 @@ export function resolveEliteTrialVictoryRewards(
           triggeredCount: 0,
         },
       ];
-      party = applyRelicPickupMaxHpMod(party, chosenId, params.content);
-      const nextRelicProfile = computeRelicCombatProfile(relics, party, params.content);
+      party = applyRelicPickupMaxHpMod(party, chosenId, safeContent);
+      const nextRelicProfile = computeRelicCombatProfile(relics, party, safeContent);
       const usedSightAltars =
         params.altarMode === true && Array.isArray(dungeon.altars)
           ? dungeon.altars.filter((a) => a != null && a.used && a.kind === 'sight_pact').length
