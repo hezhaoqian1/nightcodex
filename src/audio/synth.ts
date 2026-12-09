@@ -961,9 +961,13 @@ function generateWhiteNoiseBuffer(ctx: AudioContext, durationSec: number): Audio
   const buffer = ctx.createBuffer(1, length, sampleRate);
   if (typeof buffer.getChannelData === 'function') {
     const channel = buffer.getChannelData(0);
-    const rng = createPresentationRng(0x57484954);
-    for (let i = 0; i < channel.length; i++) {
-      channel[i] = rng() * 2 - 1;
+    let state = 0x57484954 >>> 0;
+    const n = channel.length;
+    for (let i = 0; i < n; i++) {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      channel[i] = (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
     }
   }
   return buffer;
@@ -983,8 +987,9 @@ function generatePinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioB
   }
 
   const channel = buffer.getChannelData(0);
+  const n = channel.length;
   const fadeLen = Math.min(2048, Math.floor(length / 8));
-  const rng = createPresentationRng(0x50494e4b);
+  let state = 0x50494e4b >>> 0;
 
   let b0 = 0;
   let b1 = 0;
@@ -994,45 +999,61 @@ function generatePinkNoiseBuffer(ctx: AudioContext, durationSec: number): AudioB
   let b5 = 0;
   let b6 = 0;
 
-  const nextPink = (): number => {
-    const white = rng() * 2 - 1;
+  // Warm up filter state to eliminate startup transient
+  for (let i = 0; i < 256; i++) {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const white = (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
     b0 = 0.99886 * b0 + white * 0.0555179;
     b1 = 0.99332 * b1 + white * 0.0750759;
     b2 = 0.969 * b2 + white * 0.153852;
     b3 = 0.8665 * b3 + white * 0.3104856;
     b4 = 0.55 * b4 + white * 0.5329522;
     b5 = -0.7616 * b5 - white * 0.016898;
-    const out = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
     b6 = white * 0.115926;
-    return out;
-  };
-
-  // Warm up filter state to eliminate startup transient
-  for (let i = 0; i < 256; i++) {
-    nextPink();
   }
 
-  for (let i = 0; i < channel.length; i++) {
-    channel[i] = nextPink();
+  for (let i = 0; i < n; i++) {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const white = (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.969 * b2 + white * 0.153852;
+    b3 = 0.8665 * b3 + white * 0.3104856;
+    b4 = 0.55 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.016898;
+    channel[i] = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
+    b6 = white * 0.115926;
   }
 
-  // Generate overlap tail for click-free looping in `ambience-night`
-  const tail = new Float32Array(fadeLen);
+  // Generate overlap tail inline and apply equal-power cosine/sine crossfade for click-free looping
+  let sum = 0;
+  const fadeDenom = fadeLen - 1;
   for (let i = 0; i < fadeLen; i++) {
-    tail[i] = nextPink();
-  }
-
-  // Equal-power cosine/sine crossfade maintains constant RMS energy across the loop boundary
-  for (let i = 0; i < fadeLen; i++) {
-    const phase = fadeLen > 1 ? (i / (fadeLen - 1)) * (Math.PI * 0.5) : Math.PI * 0.5;
-    const headSample = channel[i] ?? 0;
-    const tailSample = tail[i] ?? 0;
-    channel[i] = headSample * Math.sin(phase) + tailSample * Math.cos(phase);
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    const white = (((t ^ (t >>> 14)) >>> 0) / 4294967296) * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.969 * b2 + white * 0.153852;
+    b3 = 0.8665 * b3 + white * 0.3104856;
+    b4 = 0.55 * b4 + white * 0.5329522;
+    b5 = -0.7616 * b5 - white * 0.016898;
+    const tailSample = Math.fround(b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362);
+    b6 = white * 0.115926;
+    const phase = fadeLen > 1 ? (i / fadeDenom) * (Math.PI * 0.5) : Math.PI * 0.5;
+    channel[i] = (channel[i] ?? 0) * Math.sin(phase) + tailSample * Math.cos(phase);
+    if (i < n) {
+      sum += channel[i] ?? 0;
+    }
   }
 
   // Compute post-crossfade DC mean, remove DC offset, and normalize safely inside [-0.9, 0.9]
-  let sum = 0;
-  for (let i = 0; i < channel.length; i++) {
+  for (let i = fadeLen; i < n; i++) {
     sum += channel[i] ?? 0;
   }
   const mean = channel.length > 0 ? sum / channel.length : 0;
@@ -4742,7 +4763,12 @@ export class NightcodexAudio {
     }
 
     for (const source of voice.sources) {
+      let handled = false;
       source.onended = () => {
+        if (handled) {
+          return;
+        }
+        handled = true;
         source.onended = null;
         safeDisconnect(source);
         if (voice.disposed) {
