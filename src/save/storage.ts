@@ -2361,9 +2361,11 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
   } = params;
   const memberRecords = partyMembers.filter((m): m is Record<string, unknown> => isPlainRecord(m));
   const partyUidSet = new Set<string>();
+  const memberByUid = new Map<string, Record<string, unknown>>();
   for (const m of memberRecords) {
     if (typeof m['uid'] === 'string') {
       partyUidSet.add(m['uid']);
+      memberByUid.set(m['uid'], m);
     }
   }
 
@@ -2442,7 +2444,6 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
     let sawNonAttackBreak = false;
     for (const brIdx of validPlayerBossBreakIndices) {
       const prevEv = brIdx > 0 ? priorEvents[brIdx - 1] : undefined;
-      const nextEv = brIdx + 1 < priorEvents.length ? priorEvents[brIdx + 1] : undefined;
       if (
         prevEv !== undefined &&
         prevEv['type'] === 'attack_resolved' &&
@@ -2452,18 +2453,54 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
       ) {
         sawAttackBreak = true;
         breakerActorUids.add(prevEv['actorUid']);
-      } else if (
-        nextEv !== undefined &&
-        nextEv['type'] === 'attack_resolved' &&
-        nextEv['targetUid'] === bossUid &&
-        typeof nextEv['actorUid'] === 'string' &&
-        partyUidSet.has(nextEv['actorUid'])
-      ) {
-        // Composite strip_shield + damage skills (e.g. corrode_rend / corrode_dissolve) emit shield_broken
-        // immediately before attack_resolved within the same action.
-        sawAttackBreak = true;
-        breakerActorUids.add(nextEv['actorUid']);
-      } else {
+        continue;
+      }
+      // Bounded forward scan for composite strip_shield + damage skills (e.g. seal_sear AoE or seal_engrave +
+      // onImmediateBreakOrHit cascades) where intervening break/status events occur before boss attack_resolved.
+      let matchedCompositeStrip = false;
+      for (let j = brIdx + 1; j < priorEvents.length; j += 1) {
+        const candEv = priorEvents[j];
+        if (candEv === undefined) {
+          continue;
+        }
+        const candType = candEv['type'];
+        if (
+          candType === 'active_switched' ||
+          candType === 'pact_attempted' ||
+          (candType === 'status_damage' && candEv['statusId'] === 'corrode')
+        ) {
+          break;
+        }
+        if (candType === 'attack_resolved') {
+          const candActor = candEv['actorUid'];
+          if (typeof candActor !== 'string' || !partyUidSet.has(candActor)) {
+            break;
+          }
+          if (candEv['targetUid'] === bossUid) {
+            const candSkillId = candEv['skillId'];
+            const candSkillDef =
+              typeof candSkillId === 'string' ? effectiveSkillsById.get(candSkillId) : undefined;
+            const actorRec = memberByUid.get(candActor);
+            const hasStripEffect =
+              candSkillDef !== undefined &&
+              (candSkillDef.effect === 'strip_shield' ||
+                (Array.isArray(candSkillDef.effects) &&
+                  candSkillDef.effects.some((eff) => eff.kind === 'strip_shield')));
+            const actorOwnsSkill =
+              actorRec !== undefined &&
+              Array.isArray(actorRec['skillIds']) &&
+              typeof candSkillId === 'string' &&
+              actorRec['skillIds'].includes(candSkillId);
+            if (hasStripEffect && actorOwnsSkill) {
+              matchedCompositeStrip = true;
+              sawAttackBreak = true;
+              breakerActorUids.add(candActor);
+            }
+            break;
+          }
+        }
+      }
+      if (!matchedCompositeStrip) {
         sawNonAttackBreak = true;
       }
     }

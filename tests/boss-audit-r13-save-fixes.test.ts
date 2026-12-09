@@ -1023,4 +1023,108 @@ describe('R13 Save Validation & Capture Hotfix Regressions (#1, #3, #4, #8, R78-
       'R13b #3b post-interrupt bench unit_fainted must NOT satisfy Branch C zero-attack weakness evidence',
     );
   });
+
+  it('R13b-R2 [P1 · Class 5]: accepts live composite strip_shield+damage AoE break (seal_brand seal_sear with intervening add shield_broken) while rejecting forged shield_broken ahead of non-strip_shield attack', () => {
+    // 1. Genuine LIVE stock CONTENT_PACK battle: seal_brand (seal_sear: AoE [strip_shield(12), damage(11)] + uni_iron_break)
+    //    vs f3_fume (charging min_weakness, weakness===5, boss shield<=12 AND living add shield<=12, 0 relics!).
+    const liveCap = buildCappedWeaknessF3Fume(
+      ['seal_brand', 'corrode_moss', 'corrode_bronze'],
+      { activeIdxAtCap: 0 },
+    );
+    expect(liveCap.party.members[0]!.speciesId).toBe('seal_brand');
+    expect(liveCap.battle!.enemies.length).toBeGreaterThanOrEqual(2);
+    const stagedAoEBreak: RunState = {
+      ...liveCap,
+      battle: {
+        ...liveCap.battle!,
+        enemies: liveCap.battle!.enemies.map((e, idx) =>
+          idx === 0
+            ? { ...e, shield: 6, hp: Math.max(40, e.hp) }
+            : { ...e, hp: Math.max(20, e.hp), shield: 6 },
+        ),
+      },
+    };
+    const afterSealSear = step(
+      stagedAoEBreak,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    const bossUid = afterSealSear.battle!.bossState!.bossUid;
+    const bossBreakIdx = afterSealSear.lastEvents.findIndex(
+      (ev) => ev.type === 'shield_broken' && ev.targetUid === bossUid,
+    );
+    const bossAtkIdx = afterSealSear.lastEvents.findIndex(
+      (ev) => ev.type === 'attack_resolved' && ev.targetUid === bossUid && ev.skillId === 'seal_sear',
+    );
+    expect(bossBreakIdx, 'live seal_sear must emit boss shield_broken').toBeGreaterThanOrEqual(0);
+    expect(
+      bossAtkIdx,
+      'live seal_sear must emit intervening add break/weakness events before boss attack_resolved',
+    ).toBeGreaterThan(bossBreakIdx + 1);
+    expect(
+      afterSealSear.lastEvents.some(
+        (ev) => ev.type === 'boss_charge_interrupted' && ev.reason === 'min_weakness',
+      ),
+      'live seal_sear + uni_iron_break must trigger min_weakness interrupt at weakness===5',
+    ).toBe(true);
+    expect(
+      afterSealSear.lastEvents.some(
+        (ev) => ev.type === 'weakness_applied' && ev.targetUid === bossUid,
+      ),
+      'capped weakness===5 emits no boss weakness_applied',
+    ).toBe(false);
+    assertRoundTripAccepted(
+      afterSealSear,
+      'R13b-R2 live seal_brand seal_sear AoE strip_shield+damage break at weakness===5',
+    );
+
+    // 2. Companion tamper test: forged shield_broken(bossUid) immediately BEFORE non-strip_shield basic_strike
+    //    (with enemyShieldBroken: true carried from earlier turn) MUST be rejected!
+    const nonStripCap = buildCappedWeaknessF3Fume(
+      ['corrode_rust', 'corrode_moss', 'ember_brazier'],
+      { activeIdxAtCap: 0 },
+    );
+    const nsBoss = nonStripCap.battle!.enemies[0]!;
+    const nsActive = nonStripCap.party.members[0]!;
+    const forgedPreAttackBreak = withConsistentBattleMeta({
+      ...nonStripCap,
+      stats: { ...nonStripCap.stats, damageDealt: Math.max(nonStripCap.stats.damageDealt, 20) },
+      battle: {
+        ...nonStripCap.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [nsBoss.uid],
+        enemies: nonStripCap.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, shield: 0, hp: Math.max(1, e.hp - 4) } : e,
+        ),
+        bossState: { ...nonStripCap.battle!.bossState!, charge: null, turnsSinceCharge: 1 },
+      },
+      lastEvents: [
+        { type: 'shield_broken', targetUid: nsBoss.uid },
+        {
+          type: 'attack_resolved',
+          actorUid: nsActive.uid,
+          targetUid: nsBoss.uid,
+          skillId: 'basic_strike',
+          damage: 1,
+          blockedByShield: 0,
+          relation: 'neutral',
+          isCrit: false,
+        },
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: nsBoss.uid,
+          ultimateId: 'fume_blight',
+          reason: 'min_weakness',
+          selfDamage: 4,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: nonStripCap.battle!.bossState!.phase,
+        },
+      ],
+    });
+    assertTamperedSaveRejected(
+      forgedPreAttackBreak,
+      'R13b-R2 forged shield_broken ahead of non-strip_shield basic_strike must be rejected',
+    );
+  });
 });
