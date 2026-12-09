@@ -9743,16 +9743,40 @@ function formatWhisperForEvent(
         : `${prefix}迎面遭遇 ${name}`;
     }
     case 'encounter_moved': {
-      if (!isFinitePoint(ev.to)) return null;
+      if (
+        !isFinitePoint(ev.to) ||
+        !isRecord(dungeon) ||
+        typeof dungeon.width !== 'number' ||
+        !Number.isInteger(dungeon.width) ||
+        dungeon.width <= 0 ||
+        !Number.isInteger(ev.to.x) ||
+        !Number.isInteger(ev.to.y) ||
+        ev.to.x < 0 ||
+        ev.to.x >= dungeon.width ||
+        ev.to.y < 0 ||
+        !Array.isArray(dungeon.visible)
+      ) {
+        return null;
+      }
       const toIdx = ev.to.y * dungeon.width + ev.to.x;
-      if (dungeon.visible[toIdx] !== true) return null;
-      const enc = dungeon.encounters.find((e) => e.id === ev.encounterId);
-      const name = resolveNameWithIndex(enc?.speciesId ?? ev.encounterId, index);
-      const dist =
-        Math.abs(ev.to.x - dungeon.playerPos.x) + Math.abs(ev.to.y - dungeon.playerPos.y);
-      return ev.aiState === 'chasing'
-        ? `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y}) · 距 ${dist} 格`
-        : `${prefix}${name} 游荡至 (${ev.to.x}, ${ev.to.y})`;
+      if (toIdx < 0 || toIdx >= dungeon.visible.length || dungeon.visible[toIdx] !== true) {
+        return null;
+      }
+      const encounters = Array.isArray(dungeon.encounters) ? dungeon.encounters : [];
+      const enc = encounters.find((e) => isRecord(e) && e.id === ev.encounterId);
+      const fallbackId = typeof ev.encounterId === 'string' ? ev.encounterId : '';
+      const speciesKey =
+        isRecord(enc) && typeof enc.speciesId === 'string' ? enc.speciesId : fallbackId;
+      const name = resolveNameWithIndex(speciesKey, index);
+      if (ev.aiState === 'chasing') {
+        if (!isFinitePoint(dungeon.playerPos)) {
+          return `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y})`;
+        }
+        const dist =
+          Math.abs(ev.to.x - dungeon.playerPos.x) + Math.abs(ev.to.y - dungeon.playerPos.y);
+        return `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y}) · 距 ${dist} 格`;
+      }
+      return `${prefix}${name} 游荡至 (${ev.to.x}, ${ev.to.y})`;
     }
     case 'pact_resolved': {
       const name = resolveNameWithIndex(ev.speciesId, index);
@@ -12799,21 +12823,29 @@ function sanitizePostmortemCauseName(raw: string | null | undefined): string {
   ) {
     return '';
   }
-  return cleaned.slice(0, 24);
+  return cleaned.slice(0, 64).trim();
 }
 
-function resolveBossPostmortemTag(cleanCause: string): string {
+function extractPostmortemEnemyName(cleanCause: string, maxLen = 16): string | null {
   if (cleanCause.length === 0 || PURE_STATUS_CAUSE_LABELS.has(cleanCause)) {
-    return '强敌时，';
+    return null;
   }
   const dotIdx = cleanCause.lastIndexOf('·');
   if (dotIdx >= 0) {
     const enemyPart = cleanCause.slice(dotIdx + 1).trim();
-    if (enemyPart.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(enemyPart)) {
-      return `「${enemyPart.slice(0, 16)}」时，`;
+    if (
+      enemyPart.length === 0 ||
+      enemyPart === '全队力竭' ||
+      UNSAFE_POSTMORTEM_CAUSE_KEYS.has(enemyPart) ||
+      PURE_STATUS_CAUSE_LABELS.has(enemyPart)
+    ) {
+      return null;
     }
+    const bounded = enemyPart.slice(0, maxLen).trim();
+    return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
   }
-  return `「${cleanCause.slice(0, 16)}」时，`;
+  const bounded = cleanCause.slice(0, maxLen).trim();
+  return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
 }
 
 export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string | null {
@@ -12826,12 +12858,13 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
   const relicsCollected = safeNonNegInt(input.relicsCollected, 0);
   const wasBossDefeat = input.wasBossDefeat === true;
   const cleanCause = sanitizePostmortemCauseName(input.deathCauseName);
+  const enemyName = extractPostmortemEnemyName(cleanCause, 16);
   void safeNonNegInt(input.battlesWon, 0);
   void safeNonNegInt(input.codexBoundCount, 0);
 
   // Case 1: Defeated by a floor Boss
   if (wasBossDefeat) {
-    const causeTag = resolveBossPostmortemTag(cleanCause);
+    const causeTag = enemyName !== null ? `「${enemyName}」时，` : '强敌时，';
     return `复盘：遇镇守${causeTag}优先用破盾技或五行克制击碎护盾，身中多层侵蚀时按 [1/2/3] 换阵止损。`;
   }
 
@@ -12856,8 +12889,8 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
   }
 
   // Case 6: Fallback defeat on Floor 1 or Floor 3+
-  if (cleanCause.length > 0) {
-    return `复盘：面对「${cleanCause}」可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换人并借神龛整备续航。`;
+  if (enemyName !== null) {
+    return `复盘：面对「${enemyName}」可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换人并借神龛整备续航。`;
   }
   return '复盘：遇强敌可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换阵并借神龛整备续航。';
 }
@@ -12928,6 +12961,36 @@ function detectWasBossDefeat(
   }
   if (hasAdjacentUnresolvedBossEncounter(state, rawDeathCause)) {
     return true;
+  }
+  if (isRecord(state.dungeon) && Array.isArray(state.dungeon.encounters)) {
+    if (rawDeathCause.length === 0) {
+      return false;
+    }
+    const px = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.x : null;
+    const py = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.y : null;
+    let hasMatchingUnresolvedBoss = false;
+    for (let i = 0; i < state.dungeon.encounters.length; i += 1) {
+      const enc = state.dungeon.encounters[i];
+      if (!isRecord(enc) || enc.resolved) {
+        continue;
+      }
+      if (enc.tier === 'boss') {
+        if (enc.speciesId === rawDeathCause) {
+          hasMatchingUnresolvedBoss = true;
+        }
+        continue;
+      }
+      if (
+        px !== null &&
+        py !== null &&
+        enc.speciesId === rawDeathCause &&
+        isFinitePoint(enc.pos) &&
+        Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) <= 1
+      ) {
+        return false;
+      }
+    }
+    return hasMatchingUnresolvedBoss;
   }
   const deathFloor = safeNonNegInt(
     rawStats !== null && typeof rawStats.deathFloor === 'number' ? rawStats.deathFloor : state.floor,
@@ -13538,10 +13601,10 @@ export function createLiveViewModelSource(
       const rawSelectedTargetIndex = options?.getSelectedTargetIndex?.();
       const isTerminalPhase = state.phase === 'gameover' || state.phase === 'victory';
       const currentMeta = isTerminalPhase ? (options?.getMetaProgress?.() ?? null) : null;
-      if (state.phase === 'battle' && state.battle !== null) {
+      if (state.phase === 'battle' && isRecord(state.battle)) {
         lastBattleRunSeed = state.seed;
         lastBattleFloor = state.floor;
-        lastBattleEnemies = state.battle.enemies;
+        lastBattleEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : undefined;
         lastBattleWasBoss = Boolean(state.battle.isBoss || isRecord(state.battle.bossState));
       } else if (
         state.phase === 'explore' ||
@@ -13554,7 +13617,7 @@ export function createLiveViewModelSource(
       const terminalBattleEnemies = isTerminalPhase ? lastBattleEnemies : undefined;
       const terminalBattleWasBoss = isTerminalPhase ? lastBattleWasBoss : undefined;
       const effectiveTargetIndex =
-        state.phase === 'battle' && state.battle !== null
+        state.phase === 'battle' && isRecord(state.battle)
           ? rawSelectedTargetIndex === 0
             ? 0
             : rawSelectedTargetIndex
