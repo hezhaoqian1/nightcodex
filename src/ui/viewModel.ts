@@ -74,6 +74,8 @@ export interface SkillSlotView {
   readonly description?: string | null;
   readonly rowTarget?: RowPosition;
   readonly impactPreview?: SkillImpactPreviewView;
+  readonly interruptsBossCharge?: boolean;
+  readonly interruptReason?: string;
 }
 
 export type StatusTone = 'corrode' | 'seal' | 'echo' | 'ember' | 'debuff';
@@ -118,6 +120,8 @@ export interface UnitSwitchForecastView {
   readonly badgeLabel: string | null;
   readonly badgeTone: SwitchBadgeTone | null;
   readonly tooltip: string;
+  readonly interruptsBossCharge?: boolean;
+  readonly interruptReason?: string;
 }
 
 export interface UnitEotWarningView {
@@ -485,7 +489,7 @@ export interface BattleEventView {
   readonly label: string;
 }
 
-export type EnemyIntentKind = 'attack' | 'snipe' | 'sweep' | 'shield' | 'heal' | 'debuff';
+export type EnemyIntentKind = 'attack' | 'snipe' | 'sweep' | 'shield' | 'heal' | 'debuff' | 'charge';
 
 export interface EnemyIntentView {
   readonly actorUid: string;
@@ -495,6 +499,8 @@ export interface EnemyIntentView {
   readonly kind?: EnemyIntentKind;
   readonly skillName?: string;
   readonly shortLabel?: string;
+  readonly actsFirst?: boolean;
+  readonly remainingTurns?: number;
 }
 
 export interface TurnOrderSlotView {

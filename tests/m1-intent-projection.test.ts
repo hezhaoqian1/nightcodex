@@ -1,0 +1,1651 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {},
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { PALETTE, withAlpha } from '../src/render/palette';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import {
+  createRun,
+  step,
+  type BossBattleState,
+  type BossChargeState,
+  type CreatureInstance,
+  type EnemyIntent,
+  type RunState,
+  type SkillDef,
+} from '../src/sim/index';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import type { EnemyIntentView } from '../src/ui/viewModel';
+
+function makeUnit(
+  overrides: Partial<CreatureInstance> & Pick<CreatureInstance, 'uid' | 'speciesId'>,
+): CreatureInstance {
+  const species = CONTENT_PACK.species.find((s) => s.id === overrides.speciesId);
+  return {
+    uid: overrides.uid,
+    speciesId: overrides.speciesId,
+    element: overrides.element ?? species?.element ?? 'water',
+    clan: overrides.clan ?? species?.clan ?? 'corrode',
+    row: overrides.row ?? 'front',
+    level: overrides.level ?? 1,
+    hp: overrides.hp ?? 100,
+    maxHp: overrides.maxHp ?? 100,
+    shield: overrides.shield ?? 0,
+    atk: overrides.atk ?? 20,
+    def: overrides.def ?? 10,
+    spd: overrides.spd ?? 10,
+    charge: overrides.charge ?? 2,
+    maxCharge: overrides.maxCharge ?? 4,
+    weakness: overrides.weakness ?? 0,
+    hostility: overrides.hostility ?? 10,
+    skillIds: overrides.skillIds ?? species?.skillIds ?? ['basic_strike'],
+    affixes: overrides.affixes ?? [],
+    statuses: overrides.statuses ?? [],
+    ...(overrides.powerScaleBp !== undefined ? { powerScaleBp: overrides.powerScaleBp } : {}),
+  };
+}
+
+function makeBattleRun(opts: {
+  readonly party: readonly CreatureInstance[];
+  readonly activeIndex?: number;
+  readonly enemies: readonly CreatureInstance[];
+  readonly enemyIntents: readonly EnemyIntent[];
+  readonly isBoss?: boolean;
+  readonly enemyEnrageStacks?: number;
+  readonly bossState?: BossBattleState;
+  readonly skillCooldowns?: Readonly<Record<string, number>>;
+  readonly turn?: number;
+}): RunState {
+  const base = createRun(20261209, {
+    starterParty: [{ speciesId: 'echo_eave' }],
+    content: CONTENT_PACK,
+  });
+  const firstLivingFoe = opts.enemies.find((e) => e.hp > 0) ?? opts.enemies[0] ?? null;
+  return {
+    ...base,
+    phase: 'battle',
+    party: {
+      ...base.party,
+      members: opts.party,
+      activeIndex: opts.activeIndex ?? 0,
+    },
+    battle: {
+      encounterId: opts.isBoss ? 'enc_f3_boss_abyss' : 'enc_test_m1',
+      isBoss: opts.isBoss ?? false,
+      turn: opts.turn ?? 2,
+      enemies: opts.enemies,
+      enemyIntents: opts.enemyIntents,
+      enemyEnrageStacks: opts.enemyEnrageStacks ?? 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: opts.skillCooldowns ?? {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: firstLivingFoe?.uid ?? null,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 10,
+        chanceBp: 2500,
+        breakdown: {
+          baseBp: 3000,
+          weaknessBp: 0,
+          sameClanBp: 0,
+          hostilityPenaltyBp: 500,
+        },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      ...(opts.bossState !== undefined ? { bossState: opts.bossState } : {}),
+    },
+  };
+}
+
+function makeBossCharge(overrides: Partial<BossChargeState> = {}): BossChargeState {
+  return {
+    ultimateId: overrides.ultimateId ?? 'abyss_deluge',
+    element: overrides.element ?? 'water',
+    targetRow: overrides.targetRow ?? 'all',
+    basePower: overrides.basePower ?? 180,
+    pierceShield: overrides.pierceShield ?? false,
+    remainingTurns: overrides.remainingTurns ?? 2,
+    totalTurns: overrides.totalTurns ?? 2,
+    interruptKinds: overrides.interruptKinds ?? ['shield_break', 'counter_element'],
+    ...(overrides.interruptMinWeakness !== undefined
+      ? { interruptMinWeakness: overrides.interruptMinWeakness }
+      : {}),
+    backlashDamageBp: overrides.backlashDamageBp ?? 1200,
+    backlashWeakness: overrides.backlashWeakness ?? 2,
+    backlashVulnerable: overrides.backlashVulnerable ?? 2,
+    ...(overrides.applyCorrode !== undefined ? { applyCorrode: overrides.applyCorrode } : {}),
+    ...(overrides.applySeal !== undefined ? { applySeal: overrides.applySeal } : {}),
+    ...(overrides.applyWeakness !== undefined ? { applyWeakness: overrides.applyWeakness } : {}),
+    ...(overrides.applyVulnerable !== undefined ? { applyVulnerable: overrides.applyVulnerable } : {}),
+    ...(overrides.applySelfEmber !== undefined ? { applySelfEmber: overrides.applySelfEmber } : {}),
+  };
+}
+
+function makeBossState(overrides: Partial<BossBattleState> = {}): BossBattleState {
+  return {
+    archetypeId: overrides.archetypeId ?? 'f3_abyss',
+    bossUid: overrides.bossUid ?? 'boss_0',
+    phase: overrides.phase ?? 1,
+    maxPhases: overrides.maxPhases ?? 2,
+    phaseThresholdsBp: overrides.phaseThresholdsBp ?? [5000],
+    turnsSinceCharge: overrides.turnsSinceCharge ?? 1,
+    summonCount: overrides.summonCount ?? 0,
+    charge: overrides.charge !== undefined ? overrides.charge : makeBossCharge(),
+  };
+}
+
+describe('Phase 1 Slice 2B — A. Boss charging intent kind & timing clarity', () => {
+  it('projects charging boss ultimate (remainingTurns > 1, estDmg = 0) as kind=charge with remainingTurns instead of shield', () => {
+    const ally = makeUnit({ uid: 'ally_0', speciesId: 'echo_eave', spd: 10 });
+    const boss = makeUnit({
+      uid: 'boss_0',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      spd: 24,
+      hp: 200,
+      maxHp: 200,
+      shield: 40,
+    });
+    const charge = makeBossCharge({
+      ultimateId: 'abyss_deluge',
+      remainingTurns: 2,
+      totalTurns: 2,
+      targetRow: 'all',
+      pierceShield: false,
+    });
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [boss],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: boss.uid, charge }),
+      enemyIntents: [
+        {
+          actorUid: boss.uid,
+          skillId: charge.ultimateId,
+          targetSide: 'player',
+          targetRow: charge.targetRow,
+          estimatedDamage: 0,
+        },
+      ],
+    });
+
+    const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+    const intent = vm.battle?.enemyIntents?.[0];
+    expect(intent).toBeDefined();
+    expect(intent?.kind).toBe('charge');
+    expect(intent?.remainingTurns).toBe(2);
+    expect(intent?.label).toContain('剩余 2 回合');
+    expect(intent?.label).not.toContain('本回合释放');
+    expect(intent?.shortLabel).toBe('▲ 蓄力 · 渊潮覆坛');
+    // Charging boss is deferred in turnOrder even with higher SPD, so actsFirst must NOT be set.
+    expect(intent?.actsFirst).toBeUndefined();
+  });
+
+  it('distinguishes release-turn boss ultimate (remainingTurns = 1) with 本回合释放 and remainingTurns = 1', () => {
+    const ally = makeUnit({ uid: 'ally_0', speciesId: 'echo_eave', spd: 10 });
+    const boss = makeUnit({
+      uid: 'boss_0',
+      speciesId: 'ember_kiln',
+      element: 'earth',
+      spd: 20,
+      hp: 200,
+      maxHp: 200,
+    });
+    const charge = makeBossCharge({
+      ultimateId: 'kiln_inferno',
+      element: 'earth',
+      remainingTurns: 1,
+      totalTurns: 2,
+      targetRow: 'all',
+      pierceShield: true,
+      applyVulnerable: 2,
+    });
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [boss],
+      isBoss: true,
+      bossState: makeBossState({
+        archetypeId: 'f3_kiln',
+        bossUid: boss.uid,
+        charge,
+      }),
+      enemyIntents: [
+        {
+          actorUid: boss.uid,
+          skillId: charge.ultimateId,
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 38,
+        },
+      ],
+    });
+
+    const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+    const intent = vm.battle?.enemyIntents?.[0];
+    expect(intent).toBeDefined();
+    expect(intent?.kind).toBe('sweep');
+    expect(intent?.remainingTurns).toBe(1);
+    expect(intent?.label).toContain('群攻穿盾');
+    expect(intent?.label).toContain('本回合释放');
+    expect(intent?.label).toContain('易伤');
+    expect(intent?.label).not.toContain('剩余');
+    expect(intent?.shortLabel).toContain('穿盾群攻');
+    expect(intent?.actsFirst).toBeUndefined();
+  });
+
+  it('handles remainingTurns = 3 and estDmg = 0 with remainingTurns = 1 cleanly under kind=charge', () => {
+    const ally = makeUnit({ uid: 'ally_0', speciesId: 'echo_eave' });
+    const boss = makeUnit({ uid: 'boss_0', speciesId: 'corrode_abyss' });
+
+    const rem3Run = makeBattleRun({
+      party: [ally],
+      enemies: [boss],
+      isBoss: true,
+      bossState: makeBossState({
+        bossUid: boss.uid,
+        charge: makeBossCharge({ remainingTurns: 3, totalTurns: 3 }),
+      }),
+      enemyIntents: [
+        {
+          actorUid: boss.uid,
+          skillId: 'abyss_deluge',
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 0,
+        },
+      ],
+    });
+    const rem3Intent = projectRunStateToViewModel(rem3Run, { content: CONTENT_PACK }).battle?.enemyIntents?.[0];
+    expect(rem3Intent?.kind).toBe('charge');
+    expect(rem3Intent?.remainingTurns).toBe(3);
+    expect(rem3Intent?.label).toContain('剩余 3 回合');
+
+    const rem1ZeroDmgRun = makeBattleRun({
+      party: [ally],
+      enemies: [boss],
+      isBoss: true,
+      bossState: makeBossState({
+        bossUid: boss.uid,
+        charge: makeBossCharge({ remainingTurns: 1, totalTurns: 2 }),
+      }),
+      enemyIntents: [
+        {
+          actorUid: boss.uid,
+          skillId: 'abyss_deluge',
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 0,
+        },
+      ],
+    });
+    const rem1ZeroIntent = projectRunStateToViewModel(rem1ZeroDmgRun, { content: CONTENT_PACK }).battle?.enemyIntents?.[0];
+    expect(rem1ZeroIntent?.kind).toBe('charge');
+    expect(rem1ZeroIntent?.remainingTurns).toBe(1);
+    expect(rem1ZeroIntent?.label).toContain('本回合释放');
+  });
+});
+
+describe('Phase 1 Slice 2B — B. Regular enemy intent details & actsFirst initiative', () => {
+  it('surfaces multi-hit (×2 / ×3), pierceShield (穿盾), and all 6 hostile status tags without leaking self statuses', () => {
+    const allyFront = makeUnit({ uid: 'ally_0', speciesId: 'echo_eave', row: 'front', spd: 20 });
+    const allyBack = makeUnit({ uid: 'ally_1', speciesId: 'corrode_moss', row: 'back', spd: 12 });
+
+    const foeBell = makeUnit({ uid: 'foe_bell', speciesId: 'echo_eave', spd: 10 }); // echo_bell: ×2 + echo
+    const foeFlute = makeUnit({ uid: 'foe_flute', speciesId: 'echo_eave', spd: 10 }); // echo_flute: ×3 + echo
+    const foeFurnace = makeUnit({ uid: 'foe_furnace', speciesId: 'ember_kiln', spd: 10 }); // ember_furnace: pierceShield + vulnerable (+ self ember)
+    const foeShackle = makeUnit({ uid: 'foe_shackle', speciesId: 'seal_jade', spd: 10 }); // seal_shackle: charge_lock + seal
+    const foeMiasma = makeUnit({ uid: 'foe_miasma', speciesId: 'corrode_abyss', spd: 10 }); // corrode_miasma: corrode + weakness
+
+    const run = makeBattleRun({
+      party: [allyFront, allyBack],
+      enemies: [foeBell, foeFlute, foeFurnace, foeShackle, foeMiasma],
+      enemyIntents: [
+        { actorUid: foeBell.uid, skillId: 'echo_bell', targetSide: 'player', targetRow: 'back', estimatedDamage: 14 },
+        { actorUid: foeFlute.uid, skillId: 'echo_flute', targetSide: 'player', targetRow: 'front', estimatedDamage: 15 },
+        { actorUid: foeFurnace.uid, skillId: 'ember_furnace', targetSide: 'player', targetRow: 'front', estimatedDamage: 24 },
+        { actorUid: foeShackle.uid, skillId: 'seal_shackle', targetSide: 'player', targetRow: 'front', estimatedDamage: 19 },
+        { actorUid: foeMiasma.uid, skillId: 'corrode_miasma', targetSide: 'player', targetRow: 'all', estimatedDamage: 18 },
+      ],
+    });
+
+    const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+    const intents = vm.battle?.enemyIntents ?? [];
+    expect(intents).toHaveLength(5);
+
+    // ×2 + 鸣
+    expect(intents[0]?.label).toContain('×2');
+    expect(intents[0]?.label).toContain('鸣');
+    expect(intents[0]?.shortLabel).toContain('×2');
+    expect(intents[0]?.shortLabel).toContain('鸣');
+
+    // ×3 + 鸣
+    expect(intents[1]?.label).toContain('×3');
+    expect(intents[1]?.label).toContain('鸣');
+    expect(intents[1]?.shortLabel).toContain('×3');
+
+    // 穿盾 + 易伤 (and NOT self-only 烬)
+    expect(intents[2]?.label).toContain('穿盾');
+    expect(intents[2]?.label).toContain('易伤');
+    expect(intents[2]?.label).not.toContain('烬');
+    expect(intents[2]?.shortLabel).toContain('穿盾');
+    expect(intents[2]?.shortLabel).toContain('易伤');
+
+    // 封能 + 印
+    expect(intents[3]?.label).toContain('封能');
+    expect(intents[3]?.label).toContain('印');
+    expect(intents[3]?.shortLabel).toContain('封能');
+    expect(intents[3]?.shortLabel).toContain('印');
+
+    // 蚀 + 弱
+    expect(intents[4]?.label).toContain('蚀');
+    expect(intents[4]?.label).toContain('弱');
+    expect(intents[4]?.shortLabel).toContain('蚀');
+    expect(intents[4]?.shortLabel).toContain('弱');
+  });
+
+  it('surfaces shield/heal amounts scaled by actor.powerScaleBp and scope (全体 vs 自身), falling back gracefully without actor', () => {
+    const ally = makeUnit({ uid: 'ally_0', speciesId: 'echo_eave', spd: 20 });
+    const foeShield = makeUnit({
+      uid: 'foe_shield',
+      speciesId: 'seal_jade',
+      spd: 10,
+      powerScaleBp: 15000, // seal_bulwark shield 22 * 1.5 = 33
+    });
+    const foeHeal = makeUnit({
+      uid: 'foe_heal',
+      speciesId: 'echo_eave',
+      spd: 10,
+      powerScaleBp: 10000, // echo_lullaby heal 16 (ally_all)
+    });
+
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [foeShield, foeHeal],
+      enemyIntents: [
+        { actorUid: foeShield.uid, skillId: 'seal_bulwark', targetSide: 'player', targetRow: 'front', estimatedDamage: 0 },
+        { actorUid: foeHeal.uid, skillId: 'echo_lullaby', targetSide: 'enemy', targetRow: 'all', estimatedDamage: 0 },
+        // Ghost actorUid (no matching actor in battle.enemies) -> must gracefully omit number without NaN/0
+        { actorUid: 'ghost_shield_uid', skillId: 'seal_bulwark', targetSide: 'enemy', targetRow: 'front', estimatedDamage: 0 },
+        { actorUid: 'ghost_heal_uid', skillId: 'echo_lullaby', targetSide: 'enemy', targetRow: 'all', estimatedDamage: 0 },
+      ],
+    });
+
+    const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+    const intents = vm.battle?.enemyIntents ?? [];
+    expect(intents).toHaveLength(4);
+
+    // Shield self + scaled 33 + attached 印
+    expect(intents[0]?.kind).toBe('shield');
+    expect(intents[0]?.label).toContain('自身');
+    expect(intents[0]?.label).toContain('33');
+    expect(intents[0]?.label).toContain('印');
+    expect(intents[0]?.shortLabel).toContain('自身');
+    expect(intents[0]?.shortLabel).toContain('33');
+
+    // Heal all + 16
+    expect(intents[1]?.kind).toBe('heal');
+    expect(intents[1]?.label).toContain('全体');
+    expect(intents[1]?.label).toContain('16');
+    expect(intents[1]?.shortLabel).toContain('全体');
+    expect(intents[1]?.shortLabel).toContain('16');
+
+    // Missing actor: graceful fallback, scope preserved, never NaN or 0
+    expect(intents[2]?.kind).toBe('shield');
+    expect(intents[2]?.label).toContain('自身');
+    expect(intents[2]?.label).not.toContain('NaN');
+    expect(intents[2]?.label).not.toMatch(/[+＋]0|\b0\b/);
+    expect(intents[2]?.shortLabel).not.toContain('NaN');
+    expect(intents[2]?.shortLabel).not.toMatch(/[+＋]0|盾0/);
+
+    expect(intents[3]?.kind).toBe('heal');
+    expect(intents[3]?.label).toContain('全体');
+    expect(intents[3]?.label).not.toContain('NaN');
+    expect(intents[3]?.label).not.toMatch(/[+＋]0|\b0\b/);
+    expect(intents[3]?.shortLabel).not.toContain('NaN');
+    expect(intents[3]?.shortLabel).not.toMatch(/[+＋]0|回0/);
+  });
+
+  it('sets actsFirst=true strictly for enemies ahead of the first living ally in turnOrder, including boss and enraged turns', () => {
+    const ally = makeUnit({ uid: 'ally_0', speciesId: 'echo_eave', spd: 12 });
+    const fastFoe = makeUnit({ uid: 'foe_fast', speciesId: 'corrode_moss', spd: 18 });
+    const tiedFoe = makeUnit({ uid: 'foe_tied', speciesId: 'seal_jade', spd: 12 });
+    const slowFoe = makeUnit({ uid: 'foe_slow', speciesId: 'ember_candle', spd: 8 });
+
+    // Boss + enraged turn: top rail shows 镇守 / 激怒, but fast boss & fast escort MUST still carry actsFirst & 先手
+    const bossEnragedRun = makeBattleRun({
+      party: [ally],
+      enemies: [fastFoe, tiedFoe, slowFoe],
+      isBoss: true,
+      enemyEnrageStacks: 2,
+      bossState: makeBossState({ bossUid: fastFoe.uid, charge: null }),
+      enemyIntents: [
+        { actorUid: fastFoe.uid, skillId: 'corrode_spore', targetSide: 'player', targetRow: 'front', estimatedDamage: 14 },
+        { actorUid: tiedFoe.uid, skillId: 'seal_etch', targetSide: 'player', targetRow: 'front', estimatedDamage: 12 },
+        { actorUid: slowFoe.uid, skillId: 'ember_kindle', targetSide: 'player', targetRow: 'front', estimatedDamage: 10 },
+      ],
+    });
+    const vm = projectRunStateToViewModel(bossEnragedRun, { content: CONTENT_PACK });
+    const intents = vm.battle?.enemyIntents ?? [];
+    expect(intents[0]?.actsFirst).toBe(true);
+    expect(intents[0]?.label).toContain('先手');
+    expect(intents[0]?.shortLabel).toContain('先手');
+
+    // Tied SPD loses to ally; slower SPD acts after ally
+    expect(intents[1]?.actsFirst).toBeUndefined();
+    expect(intents[1]?.label).not.toContain('先手');
+    expect(intents[2]?.actsFirst).toBeUndefined();
+    expect(intents[2]?.label).not.toContain('先手');
+
+    // Forced switch (active ally fainted): no enemy acts this turn -> actsFirst must NOT be set
+    const forcedRun = makeBattleRun({
+      party: [{ ...ally, hp: 0 }, makeUnit({ uid: 'ally_1', speciesId: 'corrode_moss', row: 'back', spd: 5 })],
+      activeIndex: 0,
+      enemies: [fastFoe],
+      enemyIntents: [
+        { actorUid: fastFoe.uid, skillId: 'corrode_spore', targetSide: 'player', targetRow: 'front', estimatedDamage: 14 },
+      ],
+    });
+    const forcedVm = projectRunStateToViewModel(forcedRun, { content: CONTENT_PACK });
+    expect(forcedVm.battle?.enemyIntents?.[0]?.actsFirst).toBeUndefined();
+
+    // Charging boss (SPD 99) is deferred, while fast escort add (SPD 18 > ally 12) still gets actsFirst=true
+    const chargingBoss = makeUnit({ uid: 'boss_chg', speciesId: 'corrode_abyss', spd: 99, hp: 200, maxHp: 200 });
+    const escortFast = makeUnit({ uid: 'escort_fast', speciesId: 'corrode_moss', row: 'back', spd: 18 });
+    const chargingWithFastEscort = makeBattleRun({
+      party: [ally],
+      enemies: [chargingBoss, escortFast],
+      isBoss: true,
+      bossState: makeBossState({
+        bossUid: chargingBoss.uid,
+        charge: makeBossCharge({ remainingTurns: 2, totalTurns: 2 }),
+      }),
+      enemyIntents: [
+        { actorUid: chargingBoss.uid, skillId: 'abyss_deluge', targetSide: 'player', targetRow: 'all', estimatedDamage: 0 },
+        { actorUid: escortFast.uid, skillId: 'corrode_spore', targetSide: 'player', targetRow: 'front', estimatedDamage: 12 },
+      ],
+    });
+    const chgEscortIntents = projectRunStateToViewModel(chargingWithFastEscort, { content: CONTENT_PACK }).battle?.enemyIntents ?? [];
+    expect(chgEscortIntents[0]?.kind).toBe('charge');
+    expect(chgEscortIntents[0]?.actsFirst).toBeUndefined();
+    expect(chgEscortIntents[1]?.actsFirst).toBe(true);
+    expect(chgEscortIntents[1]?.label).toContain('先手');
+  });
+});
+
+describe('Phase 1 Slice 2B — C. Skill [J]/[K]/[L] & bench switch boss-charge interrupt projection', () => {
+  it('marks interruptsBossCharge accurately for counter_element and ignores non-damage or uncastable skills', () => {
+    const ally = makeUnit({
+      uid: 'ally_0',
+      speciesId: 'echo_eave',
+      element: 'water',
+      charge: 2,
+      // echo_ripple (water damage -> interrupts fire boss), echo_lullaby (water heal -> no hit -> must NOT interrupt),
+      // corrode_miasma (water damage, cost 2 charge -> interrupts when castable, NOT when on cooldown / low charge)
+      skillIds: ['echo_ripple', 'echo_lullaby', 'corrode_miasma'],
+    });
+    const fireBoss = makeUnit({
+      uid: 'boss_0',
+      speciesId: 'ember_kiln',
+      element: 'fire',
+      hp: 200,
+      maxHp: 200,
+    });
+    const charge = makeBossCharge({
+      ultimateId: 'kiln_inferno',
+      element: 'fire',
+      interruptKinds: ['counter_element'],
+    });
+
+    const castableRun = makeBattleRun({
+      party: [ally],
+      enemies: [fireBoss],
+      isBoss: true,
+      bossState: makeBossState({ archetypeId: 'f3_kiln', bossUid: fireBoss.uid, charge }),
+      enemyIntents: [],
+    });
+    const skills = projectRunStateToViewModel(castableRun, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    expect(skills[0]?.id).toBe('echo_ripple');
+    expect(skills[0]?.interruptsBossCharge).toBe(true);
+    expect(skills[0]?.interruptReason).toBeTruthy();
+
+    // Water heal does NOT deal damage to boss -> must NOT mark interrupt
+    expect(skills[1]?.id).toBe('echo_lullaby');
+    expect(skills[1]?.interruptsBossCharge).toBeUndefined();
+
+    // Castable AoE water skill interrupts
+    expect(skills[2]?.id).toBe('corrode_miasma');
+    expect(skills[2]?.interruptsBossCharge).toBe(true);
+
+    // When corrode_miasma is uncastable (charge = 0), interruptsBossCharge must NOT be set
+    const lowChargeRun = makeBattleRun({
+      party: [{ ...ally, charge: 0 }],
+      enemies: [fireBoss],
+      isBoss: true,
+      bossState: makeBossState({ archetypeId: 'f3_kiln', bossUid: fireBoss.uid, charge }),
+      enemyIntents: [],
+    });
+    const lowChargeSkills = projectRunStateToViewModel(lowChargeRun, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    expect(lowChargeSkills[2]?.castable).toBe(false);
+    expect(lowChargeSkills[2]?.interruptsBossCharge).toBeUndefined();
+
+    // When boss is NOT charging, no skill marks interruptsBossCharge
+    const noChargeRun = makeBattleRun({
+      party: [ally],
+      enemies: [fireBoss],
+      isBoss: true,
+      bossState: makeBossState({ archetypeId: 'f3_kiln', bossUid: fireBoss.uid, charge: null }),
+      enemyIntents: [],
+    });
+    const noChargeSkills = projectRunStateToViewModel(noChargeRun, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    expect(noChargeSkills.every((s) => s.interruptsBossCharge === undefined)).toBe(true);
+  });
+
+  it('marks interruptsBossCharge accurately for shield_break, min_weakness, charge_lock, and clear_adds', () => {
+    // 1. shield_break: breaks 20 shield vs cannot break 80 shield vs piercing ignores shield vs 0 shield
+    const breakerAlly = makeUnit({
+      uid: 'ally_0',
+      speciesId: 'corrode_moss',
+      atk: 24,
+      charge: 2,
+      skillIds: ['corrode_dissolve', 'ember_furnace', 'basic_strike'],
+    });
+    const shieldedBoss = makeUnit({
+      uid: 'boss_0',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      hp: 200,
+      maxHp: 200,
+      shield: 20,
+      def: 10,
+    });
+    const breakCharge = makeBossCharge({ interruptKinds: ['shield_break'] });
+    const breakRun = makeBattleRun({
+      party: [breakerAlly],
+      enemies: [shieldedBoss],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: breakCharge }),
+      enemyIntents: [],
+    });
+    const breakSkills = projectRunStateToViewModel(breakRun, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    expect(breakSkills[0]?.id).toBe('corrode_dissolve');
+    expect(breakSkills[0]?.interruptsBossCharge).toBe(true);
+    expect(breakSkills[0]?.interruptReason).toBeTruthy();
+    // Piercing skill does NOT strip/reduce shield -> must NOT mark shield_break
+    expect(breakSkills[1]?.id).toBe('ember_furnace');
+    expect(breakSkills[1]?.interruptsBossCharge).toBeUndefined();
+
+    // If boss shield is already 0, shield_break CANNOT trigger
+    const zeroShieldRun = makeBattleRun({
+      party: [breakerAlly],
+      enemies: [{ ...shieldedBoss, shield: 0 }],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: breakCharge }),
+      enemyIntents: [],
+    });
+    const zeroShieldSkills = projectRunStateToViewModel(zeroShieldRun, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    expect(zeroShieldSkills[0]?.interruptsBossCharge).toBeUndefined();
+
+    // 2. min_weakness (required = 2): 0+1=1 (NO), 1+1=2 (YES), 2+0 (NO), 5+1 at cap (YES)
+    const weakAlly = makeUnit({
+      uid: 'ally_0',
+      speciesId: 'corrode_moss',
+      charge: 2,
+      skillIds: ['corrode_miasma', 'basic_strike'],
+    });
+    const weakCharge = makeBossCharge({ interruptKinds: ['min_weakness'], interruptMinWeakness: 2 });
+
+    const weak0Run = makeBattleRun({
+      party: [weakAlly],
+      enemies: [{ ...shieldedBoss, shield: 0, weakness: 0 }],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: weakCharge }),
+      enemyIntents: [],
+    });
+    expect(projectRunStateToViewModel(weak0Run, { content: CONTENT_PACK }).battle?.activeSkills?.[0]?.interruptsBossCharge).toBeUndefined();
+
+    const weak1Run = makeBattleRun({
+      party: [weakAlly],
+      enemies: [{ ...shieldedBoss, shield: 0, weakness: 1 }],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: weakCharge }),
+      enemyIntents: [],
+    });
+    const weak1Skills = projectRunStateToViewModel(weak1Run, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    expect(weak1Skills[0]?.interruptsBossCharge).toBe(true);
+    expect(weak1Skills[1]?.interruptsBossCharge).toBeUndefined();
+
+    const weak2Run = makeBattleRun({
+      party: [weakAlly],
+      enemies: [{ ...shieldedBoss, shield: 0, weakness: 2 }],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: weakCharge }),
+      enemyIntents: [],
+    });
+    // basic_strike does NOT apply weakness -> must NOT interrupt even when boss already has 2 weakness!
+    expect(projectRunStateToViewModel(weak2Run, { content: CONTENT_PACK }).battle?.activeSkills?.[1]?.interruptsBossCharge).toBeUndefined();
+
+    const weak5Run = makeBattleRun({
+      party: [weakAlly],
+      enemies: [{ ...shieldedBoss, shield: 0, weakness: 5 }],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: weakCharge }),
+      enemyIntents: [],
+    });
+    // At cap 5, weakness-applying skill STILL triggers per combat.ts:4840
+    expect(projectRunStateToViewModel(weak5Run, { content: CONTENT_PACK }).battle?.activeSkills?.[0]?.interruptsBossCharge).toBe(true);
+
+    // 3. charge_lock: seal_shackle hits boss -> YES; hits back add via Tab -> NO
+    const lockAlly = makeUnit({
+      uid: 'ally_0',
+      speciesId: 'seal_jade',
+      charge: 2,
+      skillIds: ['seal_shackle', 'basic_strike'],
+    });
+    const backAdd = makeUnit({
+      uid: 'add_0',
+      speciesId: 'corrode_moss',
+      row: 'back',
+      hp: 8,
+      maxHp: 40,
+      def: 2,
+    });
+    const lockCharge = makeBossCharge({ interruptKinds: ['charge_lock'] });
+    const lockRun = makeBattleRun({
+      party: [lockAlly],
+      enemies: [{ ...shieldedBoss, shield: 0 }, backAdd],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: lockCharge }),
+      enemyIntents: [],
+    });
+    const lockSkillsOnBoss = projectRunStateToViewModel(lockRun, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    expect(lockSkillsOnBoss[0]?.interruptsBossCharge).toBe(true);
+    expect(lockSkillsOnBoss[1]?.interruptsBossCharge).toBeUndefined();
+
+    const lockSkillsOnAdd = projectRunStateToViewModel(lockRun, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    }).battle?.activeSkills ?? [];
+    expect(lockSkillsOnAdd[0]?.interruptsBossCharge).toBeUndefined();
+
+    // 4. clear_adds: back-row snipe kills sole low-HP add -> YES; single-target front hit on boss -> NO; 2 adds -> single kill NO
+    const clearAlly = makeUnit({
+      uid: 'ally_0',
+      speciesId: 'echo_eave',
+      atk: 30,
+      charge: 2,
+      skillIds: ['echo_bell', 'basic_strike'],
+    });
+    const clearCharge = makeBossCharge({ interruptKinds: ['clear_adds'] });
+    const clearOneAddRun = makeBattleRun({
+      party: [clearAlly],
+      enemies: [{ ...shieldedBoss, shield: 0 }, backAdd],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: clearCharge }),
+      enemyIntents: [],
+    });
+    const clearOneSkills = projectRunStateToViewModel(clearOneAddRun, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    expect(clearOneSkills[0]?.id).toBe('echo_bell');
+    expect(clearOneSkills[0]?.interruptsBossCharge).toBe(true);
+    expect(clearOneSkills[1]?.id).toBe('basic_strike');
+    expect(clearOneSkills[1]?.interruptsBossCharge).toBeUndefined();
+
+    // With 2 living adds, killing only 1 back add must NOT mark clear_adds
+    const backAdd2 = makeUnit({ uid: 'add_1', speciesId: 'corrode_moss', row: 'back', hp: 30, maxHp: 40 });
+    const clearTwoAddsRun = makeBattleRun({
+      party: [clearAlly],
+      enemies: [{ ...shieldedBoss, shield: 0 }, backAdd, backAdd2],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: clearCharge }),
+      enemyIntents: [],
+    });
+    const clearTwoSkills = projectRunStateToViewModel(clearTwoAddsRun, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    expect(clearTwoSkills[0]?.interruptsBossCharge).toBeUndefined();
+  });
+
+  it('marks switchForecast.interruptsBossCharge ONLY for on_enter interrupt (入场打断) or forced switch with interrupt skill (上场可打断), never on normal rem=1 switch', () => {
+    // Water boss charging with counter_element (earth counters water!)
+    const waterBoss = makeUnit({
+      uid: 'boss_0',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      hp: 240,
+      maxHp: 240,
+      shield: 40,
+      def: 10,
+      spd: 10,
+    });
+    const activeAlly = makeUnit({
+      uid: 'ally_0',
+      speciesId: 'ember_candle',
+      element: 'fire',
+      row: 'front',
+      hp: 90,
+      maxHp: 100,
+      spd: 12,
+      skillIds: ['ember_kindle'],
+    });
+    // Bench 1: has earth `on_enter` passive (`echo_toll`) -> interrupts water boss immediately on entry!
+    const onEnterBench = makeUnit({
+      uid: 'ally_1',
+      speciesId: 'echo_chime',
+      element: 'earth',
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      atk: 24,
+      spd: 11,
+      skillIds: ['echo_toll', 'basic_strike'],
+    });
+    // Bench 2: has earth ACTIVE skill (`seal_etch`), NO `on_enter` passive -> cannot interrupt on normal rem=1 switch!
+    const activeSkillOnlyBench = makeUnit({
+      uid: 'ally_2',
+      speciesId: 'seal_jade',
+      element: 'earth',
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      atk: 24,
+      spd: 11,
+      charge: 2,
+      skillIds: ['seal_etch'],
+    });
+
+    const rem1Charge = makeBossCharge({
+      ultimateId: 'abyss_deluge',
+      element: 'water',
+      remainingTurns: 1,
+      totalTurns: 2,
+      interruptKinds: ['counter_element'],
+    });
+    const normalRem1Run = makeBattleRun({
+      party: [activeAlly, onEnterBench, activeSkillOnlyBench],
+      activeIndex: 0,
+      enemies: [waterBoss],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: waterBoss.uid, charge: rem1Charge }),
+      enemyIntents: [
+        {
+          actorUid: waterBoss.uid,
+          skillId: rem1Charge.ultimateId,
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 34,
+        },
+      ],
+    });
+
+    const normalRem1Vm = projectRunStateToViewModel(normalRem1Run, { content: CONTENT_PACK });
+    // Bench 1: on_enter earth AoE interrupts water boss -> 入场打断
+    expect(normalRem1Vm.party[1]?.switchForecast?.interruptsBossCharge).toBe(true);
+    expect(normalRem1Vm.party[1]?.switchForecast?.interruptReason).toBe('入场打断');
+
+    // Bench 2: normal switch on rem=1 with only an active earth skill MUST NOT be marked!
+    expect(normalRem1Vm.party[2]?.switchForecast?.interruptsBossCharge).toBeUndefined();
+    expect(normalRem1Vm.party[2]?.switchForecast?.interruptReason).toBeUndefined();
+
+    // Parity verification against real sim step():
+    const steppedOnEnter = step(normalRem1Run, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(steppedOnEnter.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(true);
+    const steppedActiveOnly = step(normalRem1Run, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
+    expect(steppedActiveOnly.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(false);
+
+    // Forced switch (active ally hp = 0):
+    // - bench 1 (`onEnterBench`) has `on_enter` passive (`echo_toll`) that interrupts immediately -> MUST be '入场打断' (not '上场可打断')!
+    // - bench 2 (`activeSkillOnlyBench`) has no `on_enter`, only castable `seal_etch` -> '上场可打断'!
+    const forcedSwitchRun = makeBattleRun({
+      party: [{ ...activeAlly, hp: 0 }, onEnterBench, activeSkillOnlyBench],
+      activeIndex: 0,
+      enemies: [waterBoss],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: waterBoss.uid, charge: rem1Charge }),
+      enemyIntents: [
+        {
+          actorUid: waterBoss.uid,
+          skillId: rem1Charge.ultimateId,
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 34,
+        },
+      ],
+    });
+    const forcedVm = projectRunStateToViewModel(forcedSwitchRun, { content: CONTENT_PACK });
+    expect(forcedVm.party[1]?.switchForecast?.isForcedSwitch).toBe(true);
+    expect(forcedVm.party[1]?.switchForecast?.interruptsBossCharge).toBe(true);
+    expect(forcedVm.party[1]?.switchForecast?.interruptReason).toBe('入场打断');
+    expect(forcedVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    expect(forcedVm.party[1]?.switchForecast?.estimatedNetDamage).toBe(0);
+    expect(forcedVm.party[2]?.switchForecast?.isForcedSwitch).toBe(true);
+    expect(forcedVm.party[2]?.switchForecast?.interruptsBossCharge).toBe(true);
+    expect(forcedVm.party[2]?.switchForecast?.interruptReason).toBe('上场可打断');
+
+    // Parity verification against real sim step() for forced switch:
+    const steppedForcedOnEnter = step(
+      forcedSwitchRun,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(steppedForcedOnEnter.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(
+      true,
+    );
+    expect(steppedForcedOnEnter.battle?.bossState?.charge).toBeNull();
+    const steppedForcedActiveOnly = step(
+      forcedSwitchRun,
+      { type: 'switch_active', memberIndex: 2 },
+      CONTENT_PACK,
+    );
+    expect(
+      steppedForcedActiveOnly.lastEvents.some((e) => e.type === 'boss_charge_interrupted'),
+    ).toBe(false);
+    // Forced switch did not consume the turn, so casting `seal_etch` immediately interrupts the boss!
+    const steppedForcedThenCast = step(
+      steppedForcedActiveOnly,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(steppedForcedThenCast.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(
+      true,
+    );
+
+    // Forced switch with a bench unit that ONLY has an `on_enter` passive (`echo_toll`) and NO active interrupt skill:
+    // Must STILL surface `interruptsBossCharge: true, interruptReason: '入场打断'` and match real `step()`.
+    const onEnterOnlyNoActiveBench = makeUnit({
+      uid: 'ally_enter_only',
+      speciesId: 'echo_chime',
+      element: 'water',
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      atk: 24,
+      spd: 11,
+      charge: 2,
+      skillIds: ['echo_toll', 'echo_lullaby'],
+    });
+    const forcedEnterOnlyRun = makeBattleRun({
+      party: [{ ...activeAlly, hp: 0 }, onEnterOnlyNoActiveBench],
+      activeIndex: 0,
+      enemies: [waterBoss],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: waterBoss.uid, charge: rem1Charge }),
+      enemyIntents: [
+        {
+          actorUid: waterBoss.uid,
+          skillId: rem1Charge.ultimateId,
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 34,
+        },
+      ],
+    });
+    const forcedEnterOnlyVm = projectRunStateToViewModel(forcedEnterOnlyRun, {
+      content: CONTENT_PACK,
+    });
+    expect(
+      forcedEnterOnlyVm.party[1]?.skills?.every((s) => s.interruptsBossCharge === undefined),
+    ).toBe(true);
+    expect(forcedEnterOnlyVm.party[1]?.switchForecast?.isForcedSwitch).toBe(true);
+    expect(forcedEnterOnlyVm.party[1]?.switchForecast?.interruptsBossCharge).toBe(true);
+    expect(forcedEnterOnlyVm.party[1]?.switchForecast?.interruptReason).toBe('入场打断');
+    expect(forcedEnterOnlyVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    const steppedForcedEnterOnly = step(
+      forcedEnterOnlyRun,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(
+      steppedForcedEnterOnly.lastEvents.some((e) => e.type === 'boss_charge_interrupted'),
+    ).toBe(true);
+
+    // Forced switch `on_enter` shield_break interrupt parity with real `step()`
+    const lowShieldBoss = makeUnit({
+      uid: 'boss_low_shield',
+      speciesId: 'corrode_abyss',
+      element: 'earth',
+      hp: 240,
+      maxHp: 240,
+      shield: 5,
+      def: 8,
+      spd: 10,
+    });
+    const forcedShieldBreakRun = makeBattleRun({
+      party: [{ ...activeAlly, hp: 0 }, onEnterOnlyNoActiveBench],
+      activeIndex: 0,
+      enemies: [lowShieldBoss],
+      isBoss: true,
+      bossState: makeBossState({
+        bossUid: lowShieldBoss.uid,
+        charge: makeBossCharge({
+          ultimateId: 'abyss_deluge',
+          element: 'earth',
+          remainingTurns: 1,
+          totalTurns: 2,
+          interruptKinds: ['shield_break'],
+        }),
+      }),
+      enemyIntents: [],
+    });
+    const forcedShieldBreakVm = projectRunStateToViewModel(forcedShieldBreakRun, {
+      content: CONTENT_PACK,
+    });
+    expect(forcedShieldBreakVm.party[1]?.switchForecast?.interruptsBossCharge).toBe(true);
+    expect(forcedShieldBreakVm.party[1]?.switchForecast?.interruptReason).toBe('入场打断');
+    const steppedForcedShieldBreak = step(
+      forcedShieldBreakRun,
+      { type: 'switch_active', memberIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(
+      steppedForcedShieldBreak.lastEvents.some((e) => e.type === 'boss_charge_interrupted'),
+    ).toBe(true);
+
+    // Forced switch when bench 2's interrupt skill is on cooldown -> must NOT be marked!
+    const forcedCdRun = makeBattleRun({
+      party: [{ ...activeAlly, hp: 0 }, onEnterBench, activeSkillOnlyBench],
+      activeIndex: 0,
+      enemies: [waterBoss],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: waterBoss.uid, charge: rem1Charge }),
+      skillCooldowns: { [`${activeSkillOnlyBench.uid}:seal_etch`]: 2 },
+      enemyIntents: [],
+    });
+    const forcedCdVm = projectRunStateToViewModel(forcedCdRun, { content: CONTENT_PACK });
+    expect(forcedCdVm.party[2]?.switchForecast?.interruptsBossCharge).toBeUndefined();
+
+    // Normal switch on rem=2 with only an active counter skill (no on_enter/EOT interrupt) MUST NOT be marked!
+    const normalRem2Run = makeBattleRun({
+      party: [activeAlly, onEnterBench, activeSkillOnlyBench],
+      activeIndex: 0,
+      enemies: [waterBoss],
+      isBoss: true,
+      bossState: makeBossState({
+        bossUid: waterBoss.uid,
+        charge: makeBossCharge({
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          remainingTurns: 2,
+          totalTurns: 2,
+          interruptKinds: ['counter_element'],
+        }),
+      }),
+      enemyIntents: [
+        {
+          actorUid: waterBoss.uid,
+          skillId: 'abyss_deluge',
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 0,
+        },
+      ],
+    });
+    const normalRem2Vm = projectRunStateToViewModel(normalRem2Run, { content: CONTENT_PACK });
+    expect(normalRem2Vm.party[1]?.switchForecast?.interruptsBossCharge).toBe(true);
+    expect(normalRem2Vm.party[1]?.switchForecast?.interruptReason).toBe('入场打断');
+    expect(normalRem2Vm.party[2]?.switchForecast?.interruptsBossCharge).toBeUndefined();
+
+    // Phase-1 boss HP floor vs Final-phase lethal kill alignment with evaluateBossChargeInterrupt
+    const nukeAlly = makeUnit({
+      uid: 'ally_nuke',
+      speciesId: 'seal_jade',
+      element: 'earth',
+      atk: 999,
+      skillIds: ['seal_etch'],
+    });
+    const lowHpWaterBoss = makeUnit({
+      uid: 'boss_low',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      hp: 10,
+      maxHp: 200,
+      def: 1,
+    });
+    const phase1ClampedRun = makeBattleRun({
+      party: [nukeAlly],
+      enemies: [lowHpWaterBoss],
+      isBoss: true,
+      bossState: makeBossState({
+        bossUid: lowHpWaterBoss.uid,
+        phase: 1,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        charge: rem1Charge,
+      }),
+      enemyIntents: [],
+    });
+    // Phase 1 boss clamps at phase threshold -> survives hit -> interrupts charge (parity with step())
+    expect(
+      projectRunStateToViewModel(phase1ClampedRun, { content: CONTENT_PACK }).battle?.activeSkills?.[0]
+        ?.interruptsBossCharge,
+    ).toBe(true);
+    const steppedPhase1Clamp = step(
+      phase1ClampedRun,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(steppedPhase1Clamp.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(
+      true,
+    );
+
+    const finalPhaseKillRun = makeBattleRun({
+      party: [nukeAlly],
+      enemies: [lowHpWaterBoss],
+      isBoss: true,
+      bossState: makeBossState({
+        bossUid: lowHpWaterBoss.uid,
+        phase: 2,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        charge: rem1Charge,
+      }),
+      enemyIntents: [],
+    });
+    // Final phase lethal hit kills boss (hp -> 0) -> matches evaluateBossChargeInterrupt (interrupted: false)
+    expect(
+      projectRunStateToViewModel(finalPhaseKillRun, { content: CONTENT_PACK }).battle?.activeSkills?.[0]
+        ?.interruptsBossCharge,
+    ).toBeUndefined();
+    const steppedFinalPhaseKill = step(
+      finalPhaseKillRun,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(steppedFinalPhaseKill.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(
+      false,
+    );
+  });
+
+  it('matches real sim step() across all 5 use_skill boss-charge interrupt kinds', () => {
+    // 1. counter_element
+    const counterAlly = makeUnit({
+      uid: 'ally_counter',
+      speciesId: 'echo_eave',
+      element: 'water',
+      spd: 30,
+      charge: 2,
+      skillIds: ['echo_ripple', 'echo_lullaby', 'corrode_miasma'],
+    });
+    const fireBoss = makeUnit({
+      uid: 'boss_fire',
+      speciesId: 'ember_kiln',
+      element: 'fire',
+      spd: 10,
+      hp: 200,
+      maxHp: 200,
+    });
+    const counterRun = makeBattleRun({
+      party: [counterAlly],
+      enemies: [fireBoss],
+      isBoss: true,
+      bossState: makeBossState({
+        archetypeId: 'f3_kiln',
+        bossUid: fireBoss.uid,
+        charge: makeBossCharge({
+          ultimateId: 'kiln_inferno',
+          element: 'fire',
+          remainingTurns: 2,
+          interruptKinds: ['counter_element'],
+        }),
+      }),
+      enemyIntents: [],
+    });
+    const counterVmSkills =
+      projectRunStateToViewModel(counterRun, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    for (const [idx, expected] of [
+      [0, true],
+      [1, false],
+      [2, true],
+    ] as const) {
+      expect(Boolean(counterVmSkills[idx]?.interruptsBossCharge)).toBe(expected);
+      const stepped = step(counterRun, { type: 'use_skill', skillIndex: idx }, CONTENT_PACK);
+      expect(stepped.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(expected);
+    }
+
+    // 2. shield_break
+    const breakerAlly = makeUnit({
+      uid: 'ally_breaker',
+      speciesId: 'corrode_moss',
+      atk: 24,
+      spd: 30,
+      charge: 2,
+      skillIds: ['corrode_dissolve', 'ember_furnace', 'basic_strike'],
+    });
+    const shieldedBoss = makeUnit({
+      uid: 'boss_shield',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      spd: 10,
+      hp: 200,
+      maxHp: 200,
+      shield: 20,
+      def: 10,
+    });
+    const breakCharge = makeBossCharge({ remainingTurns: 2, interruptKinds: ['shield_break'] });
+    const breakRun = makeBattleRun({
+      party: [breakerAlly],
+      enemies: [shieldedBoss],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: breakCharge }),
+      enemyIntents: [],
+    });
+    const breakVmSkills =
+      projectRunStateToViewModel(breakRun, { content: CONTENT_PACK }).battle?.activeSkills ?? [];
+    for (const [idx, expected] of [
+      [0, true],
+      [1, false],
+    ] as const) {
+      expect(Boolean(breakVmSkills[idx]?.interruptsBossCharge)).toBe(expected);
+      const stepped = step(breakRun, { type: 'use_skill', skillIndex: idx }, CONTENT_PACK);
+      expect(stepped.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(expected);
+    }
+    const zeroShieldRun = makeBattleRun({
+      party: [breakerAlly],
+      enemies: [{ ...shieldedBoss, shield: 0 }],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: breakCharge }),
+      enemyIntents: [],
+    });
+    expect(
+      projectRunStateToViewModel(zeroShieldRun, { content: CONTENT_PACK }).battle?.activeSkills?.[0]
+        ?.interruptsBossCharge,
+    ).toBeUndefined();
+    expect(
+      step(zeroShieldRun, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK).lastEvents.some(
+        (e) => e.type === 'boss_charge_interrupted',
+      ),
+    ).toBe(false);
+
+    // 3. min_weakness (required = 2, including cap 5)
+    const weakAlly = makeUnit({
+      uid: 'ally_weak',
+      speciesId: 'corrode_moss',
+      spd: 30,
+      charge: 2,
+      skillIds: ['corrode_miasma', 'basic_strike'],
+    });
+    const weakCharge = makeBossCharge({
+      remainingTurns: 2,
+      interruptKinds: ['min_weakness'],
+      interruptMinWeakness: 2,
+    });
+    for (const scenario of [
+      { weakness: 0, skillIndex: 0, expected: false },
+      { weakness: 1, skillIndex: 0, expected: true },
+      { weakness: 2, skillIndex: 1, expected: false },
+      { weakness: 5, skillIndex: 0, expected: true },
+    ]) {
+      const run = makeBattleRun({
+        party: [weakAlly],
+        enemies: [{ ...shieldedBoss, shield: 0, weakness: scenario.weakness }],
+        isBoss: true,
+        bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: weakCharge }),
+        enemyIntents: [],
+      });
+      const vmSkill = projectRunStateToViewModel(run, { content: CONTENT_PACK }).battle
+        ?.activeSkills?.[scenario.skillIndex];
+      expect(Boolean(vmSkill?.interruptsBossCharge)).toBe(scenario.expected);
+      const stepped = step(
+        run,
+        { type: 'use_skill', skillIndex: scenario.skillIndex },
+        CONTENT_PACK,
+      );
+      expect(stepped.lastEvents.some((e) => e.type === 'boss_charge_interrupted')).toBe(
+        scenario.expected,
+      );
+    }
+
+    // 4. charge_lock
+    const lockAlly = makeUnit({
+      uid: 'ally_lock',
+      speciesId: 'seal_jade',
+      spd: 30,
+      charge: 2,
+      skillIds: ['seal_shackle', 'basic_strike'],
+    });
+    const lowHpAdd = makeUnit({
+      uid: 'add_low',
+      speciesId: 'corrode_moss',
+      row: 'back',
+      spd: 8,
+      hp: 8,
+      maxHp: 40,
+      def: 2,
+    });
+    const lockRun = makeBattleRun({
+      party: [lockAlly],
+      enemies: [{ ...shieldedBoss, shield: 0 }, lowHpAdd],
+      isBoss: true,
+      bossState: makeBossState({
+        bossUid: shieldedBoss.uid,
+        charge: makeBossCharge({ remainingTurns: 2, interruptKinds: ['charge_lock'] }),
+      }),
+      enemyIntents: [],
+    });
+    // Target boss (index 0) -> interrupts
+    expect(
+      projectRunStateToViewModel(lockRun, { content: CONTENT_PACK, selectedTargetIndex: 0 }).battle
+        ?.activeSkills?.[0]?.interruptsBossCharge,
+    ).toBe(true);
+    expect(
+      step(lockRun, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK).lastEvents.some(
+        (e) => e.type === 'boss_charge_interrupted',
+      ),
+    ).toBe(true);
+    // Target back add (index 1) -> does NOT interrupt
+    expect(
+      projectRunStateToViewModel(lockRun, { content: CONTENT_PACK, selectedTargetIndex: 1 }).battle
+        ?.activeSkills?.[0]?.interruptsBossCharge,
+    ).toBeUndefined();
+    expect(
+      step(lockRun, { type: 'use_skill', skillIndex: 0, targetIndex: 1 }, CONTENT_PACK).lastEvents.some(
+        (e) => e.type === 'boss_charge_interrupted',
+      ),
+    ).toBe(false);
+
+    // 5. clear_adds
+    const clearAlly = makeUnit({
+      uid: 'ally_clear',
+      speciesId: 'echo_eave',
+      atk: 30,
+      spd: 30,
+      charge: 2,
+      skillIds: ['echo_bell', 'basic_strike'],
+    });
+    const clearCharge = makeBossCharge({ remainingTurns: 2, interruptKinds: ['clear_adds'] });
+    const clearOneAddRun = makeBattleRun({
+      party: [clearAlly],
+      enemies: [{ ...shieldedBoss, shield: 0 }, lowHpAdd],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: clearCharge }),
+      enemyIntents: [],
+    });
+    expect(
+      projectRunStateToViewModel(clearOneAddRun, { content: CONTENT_PACK }).battle?.activeSkills?.[0]
+        ?.interruptsBossCharge,
+    ).toBe(true);
+    expect(
+      step(clearOneAddRun, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK).lastEvents.some(
+        (e) => e.type === 'boss_charge_interrupted',
+      ),
+    ).toBe(true);
+    expect(
+      projectRunStateToViewModel(clearOneAddRun, { content: CONTENT_PACK }).battle?.activeSkills?.[1]
+        ?.interruptsBossCharge,
+    ).toBeUndefined();
+    expect(
+      step(clearOneAddRun, { type: 'use_skill', skillIndex: 1 }, CONTENT_PACK).lastEvents.some(
+        (e) => e.type === 'boss_charge_interrupted',
+      ),
+    ).toBe(false);
+
+    const add2 = makeUnit({
+      uid: 'add_2',
+      speciesId: 'corrode_moss',
+      row: 'back',
+      spd: 8,
+      hp: 30,
+      maxHp: 40,
+    });
+    const clearTwoAddsRun = makeBattleRun({
+      party: [clearAlly],
+      enemies: [{ ...shieldedBoss, shield: 0 }, lowHpAdd, add2],
+      isBoss: true,
+      bossState: makeBossState({ bossUid: shieldedBoss.uid, charge: clearCharge }),
+      enemyIntents: [],
+    });
+    expect(
+      projectRunStateToViewModel(clearTwoAddsRun, { content: CONTENT_PACK }).battle?.activeSkills?.[0]
+        ?.interruptsBossCharge,
+    ).toBeUndefined();
+    expect(
+      step(clearTwoAddsRun, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK).lastEvents.some(
+        (e) => e.type === 'boss_charge_interrupted',
+      ),
+    ).toBe(false);
+  });
+
+  it('projects echo_wall enemy intent as 自身 (self-shield) rather than 全体 and matches real sim step()', () => {
+    const ally = makeUnit({
+      uid: 'ally_0',
+      speciesId: 'echo_eave',
+      spd: 10,
+      charge: 2,
+      skillIds: ['echo_lullaby'],
+    });
+    const foeWall = makeUnit({
+      uid: 'foe_wall',
+      speciesId: 'echo_eave',
+      row: 'front',
+      spd: 25,
+      charge: 2,
+      shield: 0,
+      powerScaleBp: 10000,
+      skillIds: ['echo_wall'],
+    });
+    const foePartner = makeUnit({
+      uid: 'foe_partner',
+      speciesId: 'corrode_moss',
+      row: 'back',
+      spd: 5,
+      shield: 0,
+      skillIds: ['basic_strike'],
+    });
+
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [foeWall, foePartner],
+      enemyIntents: [
+        {
+          actorUid: foeWall.uid,
+          skillId: 'echo_wall',
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 0,
+        },
+        {
+          actorUid: foePartner.uid,
+          skillId: 'basic_strike',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 10,
+        },
+      ],
+    });
+
+    const vm = projectRunStateToViewModel(run, { content: CONTENT_PACK });
+    const wallIntent = vm.battle?.enemyIntents?.[0];
+    expect(wallIntent?.kind).toBe('shield');
+    expect(wallIntent?.label).toContain('自身 +6');
+    expect(wallIntent?.label).toContain('+1弱');
+    expect(wallIntent?.label).not.toContain('全体');
+    expect(wallIntent?.shortLabel).toContain('自身盾+6');
+    expect(wallIntent?.shortLabel).not.toContain('全体');
+
+    // Real sim step() parity: ONLY foeWall gains shield (+6), foePartner stays at 0 shield!
+    const afterStep = step(run, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const wallAfter = afterStep.battle?.enemies.find((e) => e.uid === foeWall.uid);
+    const partnerAfter = afterStep.battle?.enemies.find((e) => e.uid === foePartner.uid);
+    expect(wallAfter?.shield).toBe(6);
+    expect(partnerAfter?.shield).toBe(0);
+
+    // Also verify the native intent generated by buildEnemyIntents for next turn projects as 自身!
+    const nextVm = projectRunStateToViewModel(afterStep, { content: CONTENT_PACK });
+    const nextWallIntent = nextVm.battle?.enemyIntents?.find((i) => i.actorUid === foeWall.uid);
+    expect(nextWallIntent?.kind).toBe('shield');
+    expect(nextWallIntent?.label).toContain('自身 +6');
+    expect(nextWallIntent?.label).not.toContain('全体');
+  });
+
+  it('clamps multi-hit intent count to 1..10, treats apply_status target=undefined as target, and surfaces detonate_status weakness', () => {
+    const customHighHitsAndDefaultTarget: SkillDef = {
+      id: 'test_high_hits_default_target',
+      name: '狂岚连击',
+      description: '测试多段上限与默认目标状态',
+      element: 'wood',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 10,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'damage', power: 5, hits: 25 },
+        { kind: 'apply_status', statusId: 'corrode', stacks: 2 } as unknown as NonNullable<
+          SkillDef['effects']
+        >[number],
+      ],
+    };
+    const customPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, customHighHitsAndDefaultTarget],
+    };
+    const allyWithSeal = makeUnit({
+      uid: 'ally_0',
+      speciesId: 'echo_eave',
+      spd: 20,
+      statuses: [{ id: 'seal', stacks: 2, duration: -1 }],
+    });
+    const foeHits = makeUnit({ uid: 'foe_hits', speciesId: 'corrode_moss', spd: 10 });
+    const foeDetonateTarget = makeUnit({ uid: 'foe_det_target', speciesId: 'seal_jade', spd: 10 });
+    const foeDetonateSelf = makeUnit({
+      uid: 'foe_det_self',
+      speciesId: 'ember_kiln',
+      spd: 10,
+      statuses: [{ id: 'ember', stacks: 4, duration: -1 }],
+    });
+    const foeDetonateEmpty = makeUnit({
+      uid: 'foe_det_empty',
+      speciesId: 'ember_kiln',
+      spd: 10,
+      statuses: [],
+    });
+
+    const run = makeBattleRun({
+      party: [allyWithSeal],
+      enemies: [foeHits, foeDetonateTarget, foeDetonateSelf, foeDetonateEmpty],
+      enemyIntents: [
+        {
+          actorUid: foeHits.uid,
+          skillId: customHighHitsAndDefaultTarget.id,
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 20,
+        },
+        {
+          actorUid: foeDetonateTarget.uid,
+          skillId: 'seal_smelt', // detonate target seal -> bonusEffect: 'weakness' (+2弱)
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 24,
+        },
+        {
+          actorUid: foeDetonateSelf.uid,
+          skillId: 'ember_slag', // detonate self ember (4 stacks -> clamped to +3弱)
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 22,
+        },
+        {
+          actorUid: foeDetonateEmpty.uid,
+          skillId: 'ember_slag', // 0 self ember -> NO detonate weakness tag
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 14,
+        },
+      ],
+    });
+
+    const intents =
+      projectRunStateToViewModel(run, { content: customPack }).battle?.enemyIntents ?? [];
+    expect(intents[0]?.label).toContain('(×10)');
+    expect(intents[0]?.label).not.toContain('×25');
+    expect(intents[0]?.label).toContain('+2蚀');
+
+    expect(intents[1]?.label).toContain('+2弱');
+    expect(intents[2]?.label).toContain('+3弱');
+    expect(intents[3]?.label).not.toContain('弱');
+  });
+
+  it('renders charge intent and rich heal/shield/debuff labels cleanly in ExploreScene.resolveIntentVisual while staying compatible with legacy short labels', () => {
+    const resolveIntentVisual = (
+      ExploreScene.prototype as unknown as {
+        resolveIntentVisual(
+          intent: EnemyIntentView,
+          isEnraged: boolean,
+        ): {
+          readonly fill: string;
+          readonly border: string;
+          readonly textColor: string;
+          readonly plateText: string;
+          readonly miniText: string;
+        };
+      }
+    ).resolveIntentVisual;
+
+    // 1. Charge intent (explicit label/shortLabel)
+    const chargeIntent: EnemyIntentView = {
+      actorUid: 'boss_0',
+      targetRow: 'all',
+      estimatedDamage: 0,
+      kind: 'charge',
+      skillName: '渊潮覆坛',
+      label: '蓄力中 · 渊潮覆坛（剩余 2 回合）',
+      shortLabel: '▲ 蓄力 · 渊潮覆坛',
+      remainingTurns: 2,
+    };
+    const chargeVis = resolveIntentVisual(chargeIntent, false);
+    expect(chargeVis.fill).toBe(withAlpha(PALETTE.dangerCoral, 0.22));
+    expect(chargeVis.border).toBe(PALETTE.dangerCoral);
+    expect(chargeVis.textColor).toBe(PALETTE.amberBright);
+    expect(chargeVis.plateText).toBe('▲ 蓄力中 · 渊潮覆坛（剩余 2 回合）');
+    expect(chargeVis.miniText).toBe('▲ 蓄力 · 渊潮覆坛');
+
+    // Charge intent fallback when label/shortLabel are empty/omitted
+    const chargeFallbackVis = resolveIntentVisual(
+      {
+        actorUid: 'boss_0',
+        targetRow: 'all',
+        estimatedDamage: 0,
+        kind: 'charge',
+        label: '',
+      },
+      false,
+    );
+    expect(chargeFallbackVis.plateText).toBe('▲ 蓄力中 · 即将施放绝技');
+    expect(chargeFallbackVis.miniText).toBe('▲ 蓄力中');
+
+    // 2. Rich shield/heal/debuff labels from liveAdapter MUST be preserved (not overwritten to xxx · skillName · 无直伤)
+    const richShieldVis = resolveIntentVisual(
+      {
+        actorUid: 'foe_wall',
+        targetRow: 'all',
+        estimatedDamage: 0,
+        kind: 'shield',
+        skillName: '敛韵筑壁',
+        label: '先手 · 叠盾 · 敛韵筑壁（自身 +6，+1弱，本回合无直伤）',
+        shortLabel: '■ 自身盾+6 · 敛韵筑壁 +1弱 · 先手',
+        actsFirst: true,
+      },
+      false,
+    );
+    expect(richShieldVis.plateText).toBe(
+      '■ 先手 · 叠盾 · 敛韵筑壁（自身 +6，+1弱，本回合无直伤）',
+    );
+    expect(richShieldVis.miniText).toBe('■ 自身盾+6 · 敛韵筑壁 +1弱 · 先手');
+
+    const richHealVis = resolveIntentVisual(
+      {
+        actorUid: 'foe_heal',
+        targetRow: 'all',
+        estimatedDamage: 0,
+        kind: 'heal',
+        skillName: '抚魂曲',
+        label: '回复 · 抚魂曲（全体 +16，本回合无直伤）',
+        shortLabel: '+ 全体回16 · 抚魂曲',
+      },
+      false,
+    );
+    expect(richHealVis.plateText).toBe('+ 回复 · 抚魂曲（全体 +16，本回合无直伤）');
+
+    const richDebuffVis = resolveIntentVisual(
+      {
+        actorUid: 'foe_debuff',
+        targetRow: 'front',
+        estimatedDamage: 0,
+        kind: 'debuff',
+        skillName: '蚀雾',
+        label: '削弱 · 蚀雾（+2蚀，本回合无直伤）',
+        shortLabel: '◆ 削弱 · 蚀雾 +2蚀',
+      },
+      false,
+    );
+    expect(richDebuffVis.plateText).toBe('◆ 削弱 · 蚀雾（+2蚀，本回合无直伤）');
+
+    // 3. Legacy short labels (e.g. { skillName: '石甲', label: '叠盾' }) keep full backward compatibility
+    expect(
+      resolveIntentVisual(
+        {
+          actorUid: 'legacy_shield',
+          targetRow: 'front',
+          estimatedDamage: 0,
+          kind: 'shield',
+          skillName: '石甲',
+          label: '叠盾',
+        },
+        false,
+      ).plateText,
+    ).toBe('■ 叠盾 · 石甲 · 无直伤');
+    expect(
+      resolveIntentVisual(
+        {
+          actorUid: 'legacy_heal',
+          targetRow: 'front',
+          estimatedDamage: 0,
+          kind: 'heal',
+          skillName: '苔息',
+          label: '回复',
+        },
+        false,
+      ).plateText,
+    ).toBe('+ 回复 · 苔息 · 无直伤');
+    expect(
+      resolveIntentVisual(
+        {
+          actorUid: 'legacy_debuff',
+          targetRow: 'front',
+          estimatedDamage: 0,
+          kind: 'debuff',
+          skillName: '蚀雾',
+          label: '削弱',
+        },
+        false,
+      ).plateText,
+    ).toBe('◆ 削弱 · 蚀雾 · 无直伤');
+  });
+
+  it('respects custom legacy/zero-power skill defs without crashing or emitting NaN', () => {
+    const customSkill: SkillDef = {
+      id: 'test_zero_shield',
+      name: '空盾术',
+      description: '测试边界',
+      element: 'earth',
+      trigger: 'active',
+      target: 'self',
+      effect: 'shield',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'shield', power: 0 }],
+    };
+    const customPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, customSkill],
+    };
+    const ally = makeUnit({ uid: 'ally_0', speciesId: 'echo_eave' });
+    const foe = makeUnit({ uid: 'foe_0', speciesId: 'seal_jade', powerScaleBp: Number.NaN });
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [foe],
+      enemyIntents: [
+        { actorUid: foe.uid, skillId: customSkill.id, targetSide: 'enemy', targetRow: 'front', estimatedDamage: 0 },
+      ],
+    });
+    const vm = projectRunStateToViewModel(run, { content: customPack });
+    const intent = vm.battle?.enemyIntents?.[0];
+    expect(intent?.kind).toBe('shield');
+    expect(intent?.label).toContain('自身');
+    expect(intent?.label).not.toContain('NaN');
+    expect(intent?.label).not.toContain('+0');
+  });
+});

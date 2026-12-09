@@ -17855,10 +17855,37 @@ export class ExploreScene extends Phaser.Scene {
             : 'attack');
     const estDmg = safeInt(intent.estimatedDamage, 0);
 
+    const resolveSupportCore = (fallbackVerb: string): string => {
+      const trimmedLabel = intent.label.trim();
+      const hasRichLabel =
+        trimmedLabel.length > 0 &&
+        (trimmedLabel.includes('（') ||
+          trimmedLabel.includes('(') ||
+          trimmedLabel.includes('先手') ||
+          (intent.skillName !== undefined &&
+            intent.skillName.length > 0 &&
+            trimmedLabel.includes(intent.skillName)));
+      if (hasRichLabel) {
+        return trimmedLabel;
+      }
+      return intent.skillName
+        ? `${fallbackVerb} · ${intent.skillName} · 无直伤`
+        : trimmedLabel || fallbackVerb;
+    };
+
     let visual: IntentVisual;
     switch (kind) {
+      case 'charge':
+        visual = {
+          fill: withAlpha(PALETTE.dangerCoral, 0.22),
+          border: PALETTE.dangerCoral,
+          textColor: PALETTE.amberBright,
+          plateText: `▲ ${intent.label || '蓄力中 · 即将施放绝技'}`,
+          miniText: intent.shortLabel ?? '▲ 蓄力中',
+        };
+        break;
       case 'heal': {
-        const core = intent.skillName ? `回复 · ${intent.skillName} · 无直伤` : intent.label;
+        const core = resolveSupportCore('回复');
         visual = {
           fill: withAlpha(PALETTE.jadeBright, 0.14),
           border: PALETTE.jadeBright,
@@ -17869,7 +17896,7 @@ export class ExploreScene extends Phaser.Scene {
         break;
       }
       case 'shield': {
-        const core = intent.skillName ? `叠盾 · ${intent.skillName} · 无直伤` : intent.label;
+        const core = resolveSupportCore('叠盾');
         visual = {
           fill: withAlpha(PALETTE.allyTeal, 0.14),
           border: PALETTE.allyTeal,
@@ -17880,7 +17907,7 @@ export class ExploreScene extends Phaser.Scene {
         break;
       }
       case 'debuff': {
-        const core = intent.skillName ? `削弱 · ${intent.skillName} · 无直伤` : intent.label;
+        const core = resolveSupportCore('削弱');
         visual = {
           fill: withAlpha(PALETTE.weaknessViolet, 0.16),
           border: PALETTE.weaknessViolet,
