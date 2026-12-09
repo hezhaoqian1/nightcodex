@@ -71,6 +71,7 @@ const MINIMAP_DESKTOP_W = 164;
 const MINIMAP_DESKTOP_H = 126;
 const MINIMAP_COMPACT_W = 152;
 const MINIMAP_COMPACT_H = 112;
+const MAX_MINIMAP_CELLS = 65536;
 const PARTY_SLOT_COUNT = 3;
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
@@ -358,6 +359,10 @@ function safeSignedInt(value: number, fallback = 0): number {
   return Math.round(value);
 }
 
+function safeTrim(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function isEditableEventTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
@@ -620,6 +625,10 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
 
   const cols = safeInt(dungeon.width, 1);
   const rows = safeInt(dungeon.height, 1);
+  const totalCells = cols * rows;
+  if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
+    return;
+  }
   const pad = 6;
   const rawCellSize = Math.min((minimapW - pad * 2) / cols, (minimapH - pad * 2) / rows);
   const cellSize = rawCellSize >= 4 ? Math.floor(rawCellSize) : Math.max(1, rawCellSize);
@@ -632,7 +641,6 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   drawMinimapSurveyFrame(ctx, minimapW, minimapH, offsetX, offsetY, gridW, gridH);
 
   // Pre-index walkable state into a reusable scratch grid (zero per-redraw Uint8Array churn)
-  const totalCells = cols * rows;
   if (minimapWalkableGridScratch.length < totalCells) {
     minimapWalkableGridScratch = new Uint8Array(totalCells);
   } else {
@@ -643,8 +651,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   for (const cell of cells) {
     if (
       cell == null ||
-      !Number.isFinite(cell.x) ||
-      !Number.isFinite(cell.y) ||
+      !Number.isInteger(cell.x) ||
+      !Number.isInteger(cell.y) ||
       cell.x < 0 ||
       cell.x >= cols ||
       cell.y < 0 ||
@@ -663,8 +671,8 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     for (const cell of cells) {
       if (
         cell == null ||
-        !Number.isFinite(cell.x) ||
-        !Number.isFinite(cell.y) ||
+        !Number.isInteger(cell.x) ||
+        !Number.isInteger(cell.y) ||
         cell.x < 0 ||
         cell.x >= cols ||
         cell.y < 0 ||
@@ -1250,14 +1258,10 @@ function updatePartySlot(
       : '';
   const affixSummaryAria = affixDetails.length > 0 ? `，词条：${affixDetails}` : '';
   const forecast = !isFainted && !unit.isActive ? unit.switchForecast : undefined;
-  const forecastTooltip =
-    forecast !== undefined && forecast.tooltip.trim().length > 0 ? forecast.tooltip.trim() : '';
+  const forecastTooltip = forecast != null ? safeTrim(forecast.tooltip) : '';
   const forecastSummaryAria = forecastTooltip.length > 0 ? `，${forecastTooltip}` : '';
   const eotWarning = !isFainted ? unit.eotWarning : undefined;
-  const eotTooltip =
-    eotWarning !== undefined && eotWarning.tooltip.trim().length > 0
-      ? eotWarning.tooltip.trim()
-      : '';
+  const eotTooltip = eotWarning != null ? safeTrim(eotWarning.tooltip) : '';
   const eotSummaryAria = eotTooltip.length > 0 ? `，${eotTooltip}` : '';
   const baseTitle =
     affixDetails.length > 0
@@ -1503,8 +1507,8 @@ function updatePartySlot(
   }
 
   // Compact battle switch-in matchup & incoming-risk badge (living bench allies only; memoized, zero canvases)
-  const rawBadgeLabel = forecast?.badgeLabel?.trim() ?? '';
-  if (forecast !== undefined && rawBadgeLabel.length > 0) {
+  const rawBadgeLabel = forecast != null ? safeTrim(forecast.badgeLabel) : '';
+  if (forecast != null && rawBadgeLabel.length > 0) {
     const tone =
       forecast.badgeTone ??
       (forecast.lethalRisk
@@ -1539,8 +1543,8 @@ function updatePartySlot(
   }
 
   // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
-  const rawEotLabel = eotWarning?.badgeLabel?.trim() ?? '';
-  if (eotWarning !== undefined && rawEotLabel.length > 0 && eotWarning.totalDamage > 0) {
+  const rawEotLabel = eotWarning != null ? safeTrim(eotWarning.badgeLabel) : '';
+  if (eotWarning != null && rawEotLabel.length > 0 && eotWarning.totalDamage > 0) {
     const isEotLethal = eotWarning.lethalRisk === true;
     const resolvedEotTip = formatEotBadgeTooltip(eotWarning, eotTooltip);
     const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${resolvedEotTip}`;
@@ -2185,7 +2189,7 @@ export function mountHud(
     floorTheme: FloorThemeView | undefined,
   ): void {
     const validTheme =
-      floorTheme !== undefined &&
+      floorTheme != null &&
       typeof floorTheme.chipLabel === 'string' &&
       floorTheme.chipLabel.trim().length > 0
         ? floorTheme
@@ -2215,16 +2219,16 @@ export function mountHud(
       return;
     }
 
-    const themeChipLabel = validTheme?.chipLabel.trim() ?? '';
-    const themeTitle = validTheme?.title.trim() ?? '';
-    const themeDetail = validTheme?.detail.trim() ?? '';
+    const themeChipLabel = safeTrim(validTheme?.chipLabel);
+    const themeTitle = safeTrim(validTheme?.title);
+    const themeDetail = safeTrim(validTheme?.detail);
     const themeTone: FloorThemeTone =
       validTheme !== undefined &&
       Object.prototype.hasOwnProperty.call(FLOOR_THEME_TONE_CLASSES, validTheme.tone)
         ? validTheme.tone
         : 'neutral';
-    const themeRuleId = validTheme?.ruleId ?? '';
-    const themeTidePhase = validTheme?.tidePhase ?? '';
+    const themeRuleId = typeof validTheme?.ruleId === 'string' ? validTheme.ruleId : '';
+    const themeTidePhase = typeof validTheme?.tidePhase === 'string' ? validTheme.tidePhase : '';
     const themeSig =
       validTheme !== undefined
         ? `${themeRuleId}|${safeInt(validTheme.turn, 0)}|${themeChipLabel}|${themeTone}|${themeTitle}|${themeDetail}|${themeTidePhase}`
@@ -2263,7 +2267,7 @@ export function mountHud(
         : stairsStatus === 'locked_boss'
           ? '石阶·镇守锁'
           : '石阶·未寻';
-    const rawLabel = telemetry?.stairsLabel?.trim() ?? '';
+    const rawLabel = safeTrim(telemetry?.stairsLabel);
     const safeStairsLabel = rawLabel.length > 0 ? rawLabel : fallbackStairsLabel;
 
     const telemetrySig = telemetry
@@ -4117,22 +4121,22 @@ export function mountHud(
       validAllyCount === 0 ? false : activeAllyUnit === undefined || activeAllyUnit.hp > 0;
     const attemptsExhausted = attemptsRem !== undefined && attemptsRem <= 0;
 
-    const rawBondConditionLabel = binding.bondConditionLabel?.trim() ?? '';
+    const rawBondConditionLabel = safeTrim(binding.bondConditionLabel);
     const hasBondCondition = rawBondConditionLabel.length > 0;
-    const progressText = binding.bondConditionProgress?.trim() ?? '';
+    const progressText = safeTrim(binding.bondConditionProgress);
     const hasBondProgress = progressText.length > 0;
     const progressSuffix = hasBondProgress ? `（${progressText}）` : '';
     const conditionText = hasBondCondition
       ? binding.conditionMet
         ? activeAllyAlive || attemptsExhausted
-          ? `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}`
-          : `✓ 条件达成：${binding.bondConditionLabel}${progressSuffix}（需先换存活主战）`
-        : `✕ 未满足：${binding.bondConditionLabel}${progressSuffix}`
+          ? `✓ 条件达成：${rawBondConditionLabel}${progressSuffix}`
+          : `✓ 条件达成：${rawBondConditionLabel}${progressSuffix}（需先换存活主战）`
+        : `✕ 未满足：${rawBondConditionLabel}${progressSuffix}`
       : '';
 
-    const { breakdown } = binding;
+    const breakdown = binding.breakdown ?? null;
     const bonusPct =
-      breakdown.relicAffixBonusPct !== undefined
+      breakdown !== null && breakdown.relicAffixBonusPct !== undefined
         ? safeSignedInt(breakdown.relicAffixBonusPct, 0)
         : 0;
     const hasBonus = bonusPct !== 0;
@@ -4146,7 +4150,7 @@ export function mountHud(
     }
 
     const basePctVal =
-      breakdown.basePct !== undefined ? safeInt(breakdown.basePct, 0) : null;
+      breakdown !== null && breakdown.basePct !== undefined ? safeInt(breakdown.basePct, 0) : null;
     const nextFactorBaseKey =
       basePctVal !== null ? `${basePctVal}|${useCompactLabels ? 1 : 0}` : 'hidden';
     if (nextFactorBaseKey !== lastFactorBaseKey) {
@@ -4167,10 +4171,11 @@ export function mountHud(
       }
     }
 
-    const weakBonus = safeSignedInt(breakdown.weaknessBonusPct, 0);
-    const sameClanCount = safeInt(breakdown.sameClanCount, 0);
-    const sameClanBonus = safeSignedInt(breakdown.sameClanBonusPct, 0);
-    const hostilityPenalty = Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0));
+    const weakBonus = breakdown !== null ? safeSignedInt(breakdown.weaknessBonusPct, 0) : 0;
+    const sameClanCount = breakdown !== null ? safeInt(breakdown.sameClanCount, 0) : 0;
+    const sameClanBonus = breakdown !== null ? safeSignedInt(breakdown.sameClanBonusPct, 0) : 0;
+    const hostilityPenalty =
+      breakdown !== null ? Math.abs(safeSignedInt(breakdown.hostilityPenaltyPct, 0)) : 0;
 
     const weakSigned = weakBonus >= 0 ? `+${weakBonus}` : String(weakBonus);
     const nextFactorWeakKey = `${weakBonus}|${useCompactLabels ? 1 : 0}`;
@@ -4196,8 +4201,8 @@ export function mountHud(
       factorClanChip.setAttribute('aria-label', clanTip);
     }
 
-    const rawFloorHostility = breakdown.floorHostility;
-    const rawTargetHostility = breakdown.targetHostility;
+    const rawFloorHostility = breakdown?.floorHostility;
+    const rawTargetHostility = breakdown?.targetHostility;
     const hasDetailedHostility =
       (rawFloorHostility !== undefined && Number.isFinite(rawFloorHostility)) ||
       (rawTargetHostility !== undefined && Number.isFinite(rawTargetHostility));
@@ -4239,9 +4244,12 @@ export function mountHud(
       factorHostChip.setAttribute('aria-label', hostTip);
     }
 
-    const rawBonusDetails = (
-      breakdown as typeof breakdown & { readonly relicAffixBonusDetails?: readonly string[] }
-    ).relicAffixBonusDetails;
+    const rawBonusDetails =
+      breakdown !== null
+        ? (
+            breakdown as typeof breakdown & { readonly relicAffixBonusDetails?: readonly string[] }
+          ).relicAffixBonusDetails
+        : undefined;
     const bonusDetails: string[] = [];
     if (Array.isArray(rawBonusDetails)) {
       for (let i = 0; i < rawBonusDetails.length; i += 1) {
@@ -4313,7 +4321,7 @@ export function mountHud(
     const canPact = activeAllyAlive && binding.conditionMet && !attemptsExhausted;
     const isPartyFull = validAllyCount >= 3;
 
-    const rawPactHint = suppressPactHint ? '' : (binding.pactSetupHint?.trim() ?? '');
+    const rawPactHint = suppressPactHint ? '' : safeTrim(binding.pactSetupHint);
     const effectivePactHint =
       rawPactHint.length > 0
         ? rawPactHint
@@ -5284,7 +5292,8 @@ export function mountHud(
       vm.dungeon.chasingCount !== undefined ? safeInt(vm.dungeon.chasingCount, 0) : 0;
     const showChasing = vm.phase === 'explore' && safeChasing > 0;
     const isPreviewMode = options?.isPreview === true;
-    const rawSaveLabel = vm.saveStatusLabel ?? '';
+    const rawSaveLabel = typeof vm.saveStatusLabel === 'string' ? vm.saveStatusLabel : '';
+    const safeSeedLabel = typeof vm.seedLabel === 'string' ? vm.seedLabel : '';
     const saveTone = vm.saveNotice?.tone ?? '';
     const hasExplicitMotion =
       options?.motionMode !== undefined || options?.reducedStimulus !== undefined;
@@ -5308,7 +5317,7 @@ export function mountHud(
     const isReducedMode = motionMode === 'reduced';
     const nextTopBarKey =
       `${safeFloor}/${safeMaxFloor}\u0000${vm.dungeon.floorTitle}\u0000${safeTurn}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
-      `\u0000${vm.seedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
+      `\u0000${safeSeedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
       `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vm.audioMuted ? 1 : 0}`;
     if (nextTopBarKey !== lastTopBarKey) {
@@ -5330,11 +5339,11 @@ export function mountHud(
         chasingPill.textContent = `▲ 追击 ${safeChasing} 只`;
       }
 
-      seedPill.textContent = vm.seedLabel;
-      seedPill.hidden = vm.seedLabel.trim().length === 0;
+      seedPill.textContent = safeSeedLabel;
+      seedPill.hidden = safeTrim(safeSeedLabel).length === 0;
 
       previewBadge.hidden = !isPreviewMode;
-      if (!isPreviewMode && rawSaveLabel.trim().length > 0) {
+      if (!isPreviewMode && safeTrim(rawSaveLabel).length > 0) {
         const normalizedSaveLabel = rawSaveLabel.replace(/^⚠[\uFE0E\uFE0F]?\s*/, '▲ ');
         saveBtn.hidden = false;
         saveBtn.textContent = normalizedSaveLabel;
@@ -5383,17 +5392,19 @@ export function mountHud(
     let nextWhisperKey: string;
     let nextWhisperText = '';
     let nextWhisperClass = 'nc-whisper-bar';
+    const saveNoticeText = vm.saveNotice != null ? safeTrim(vm.saveNotice.text) : '';
+    const latestEventText = safeTrim(vm.latestEventLine);
     if (hasExploreBlockingModal) {
       nextWhisperKey = 'hidden';
-    } else if (vm.saveNotice && vm.saveNotice.text.trim().length > 0) {
+    } else if (vm.saveNotice != null && saveNoticeText.length > 0) {
       nextWhisperText = vm.saveNotice.text;
       nextWhisperClass =
         vm.saveNotice.tone === 'warn'
           ? 'nc-whisper-bar nc-whisper-bar--warn'
           : 'nc-whisper-bar nc-whisper-bar--saved';
       nextWhisperKey = `notice\u0000${vm.saveNotice.tone ?? ''}\u0000${nextWhisperText}`;
-    } else if (vm.latestEventLine && vm.latestEventLine.trim().length > 0) {
-      nextWhisperText = vm.latestEventLine;
+    } else if (latestEventText.length > 0) {
+      nextWhisperText = vm.latestEventLine as string;
       nextWhisperKey = `event\u0000${nextWhisperText}`;
     } else {
       nextWhisperKey = 'hidden';
@@ -5529,9 +5540,13 @@ export function mountHud(
     renderRelicSynergies(vm.relicSynergies);
 
     // First-minute onboarding coach strip & action button pulse highlight
-    const rawOnboarding = options?.isPreview === true ? null : (vm.onboarding ?? null);
+    const rawOnboarding =
+      options?.isPreview === true || (hasExploreBlockingModal && vm.onboarding?.mode === 'explore')
+        ? null
+        : (vm.onboarding ?? null);
+    const onboardingText = rawOnboarding !== null ? safeTrim(rawOnboarding.text) : '';
     const activeOnboarding =
-      rawOnboarding !== null && rawOnboarding.text.trim().length > 0 ? rawOnboarding : null;
+      rawOnboarding !== null && onboardingText.length > 0 ? rawOnboarding : null;
     const isBattleCoach = activeOnboarding !== null && activeOnboarding.mode !== 'explore';
 
     // Contextual Battle Binding Telemetry & Actions (suppress pact hint while Battle-1 coach is visible)
@@ -5539,9 +5554,10 @@ export function mountHud(
 
     // Shrine relic acquisition toast (non-blocking top-center banner; suppressed while explore blocking modals are open; memoized)
     const activeRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
-    const hasRelicToast = activeRelicToast !== null && activeRelicToast.name.trim().length > 0;
+    const relicToastNameText = activeRelicToast !== null ? safeTrim(activeRelicToast.name) : '';
+    const hasRelicToast = activeRelicToast !== null && relicToastNameText.length > 0;
     const nextRelicToastKey = hasRelicToast
-      ? `${activeRelicToast.category}\u0000${activeRelicToast.name.trim()}\u0000${safeInt(activeRelicToast.totalRelics, 1)}\u0000${activeRelicToast.upside}\u0000${activeRelicToast.downside}`
+      ? `${activeRelicToast.category}\u0000${relicToastNameText}\u0000${safeInt(activeRelicToast.totalRelics, 1)}\u0000${activeRelicToast.upside}\u0000${activeRelicToast.downside}`
       : 'hidden';
     if (nextRelicToastKey !== lastRelicToastKey) {
       lastRelicToastKey = nextRelicToastKey;
@@ -5549,7 +5565,7 @@ export function mountHud(
         relicToastEl.hidden = false;
         relicToastEl.className = `nc-relic-toast nc-relic-toast--${activeRelicToast.category} nc-panel-frame`;
         relicToastTag.textContent = `❖ 启封遗物 · ${getSafeRelicCategoryLabel(activeRelicToast.category)}`;
-        relicToastName.textContent = `「${activeRelicToast.name.trim()}」`;
+        relicToastName.textContent = `「${relicToastNameText}」`;
         relicToastCount.textContent = `第 ${safeInt(activeRelicToast.totalRelics, 1)} 件`;
         relicToastUpside.textContent = `▲ 增益：${activeRelicToast.upside}`;
         relicToastDownside.textContent = `▼ 代价：${activeRelicToast.downside}`;
@@ -5559,9 +5575,13 @@ export function mountHud(
       root.classList.toggle('nc-hud--relic-toast-open', hasRelicToast);
     }
 
+    const onboardingStepTag =
+      activeOnboarding !== null && typeof activeOnboarding.stepTag === 'string'
+        ? activeOnboarding.stepTag
+        : '';
     const nextCoachKey =
       activeOnboarding !== null
-        ? `${activeOnboarding.mode}\u0000${activeOnboarding.stepTag}\u0000${activeOnboarding.text.trim()}`
+        ? `${activeOnboarding.mode}\u0000${onboardingStepTag}\u0000${onboardingText}`
         : 'hidden';
     if (nextCoachKey !== lastCoachKey) {
       lastCoachKey = nextCoachKey;
@@ -5571,8 +5591,8 @@ export function mountHud(
           activeOnboarding.mode === 'explore'
             ? 'nc-coach-strip nc-coach-strip--explore'
             : 'nc-coach-strip nc-coach-strip--battle';
-        coachTag.textContent = activeOnboarding.stepTag;
-        coachText.textContent = activeOnboarding.text.trim();
+        coachTag.textContent = onboardingStepTag;
+        coachText.textContent = onboardingText;
       } else {
         coachStrip.hidden = true;
       }
