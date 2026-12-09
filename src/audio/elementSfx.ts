@@ -493,11 +493,23 @@ export class CombatBurstLimiter {
   }
 
   public pruneAfter(cutoffSec: number): void {
-    const safeCutoff = sanitizeTime(cutoffSec);
+    if (
+      typeof cutoffSec !== 'number' ||
+      Number.isNaN(cutoffSec) ||
+      cutoffSec === Number.POSITIVE_INFINITY
+    ) {
+      return;
+    }
+    if (cutoffSec === Number.NEGATIVE_INFINITY) {
+      this.entries.length = 0;
+      this.accentEntries.length = 0;
+      return;
+    }
+    const maxRetainedSec = cutoffSec + 1e-6;
     let entryWrite = 0;
     for (let i = 0; i < this.entries.length; i++) {
       const entry = this.entries[i];
-      if (entry !== undefined && entry.scheduledSec <= safeCutoff + 1e-6) {
+      if (entry !== undefined && entry.scheduledSec <= maxRetainedSec) {
         this.entries[entryWrite] = entry;
         entryWrite += 1;
       }
@@ -507,7 +519,7 @@ export class CombatBurstLimiter {
     let accentWrite = 0;
     for (let i = 0; i < this.accentEntries.length; i++) {
       const ts = this.accentEntries[i];
-      if (ts !== undefined && ts <= safeCutoff + 1e-6) {
+      if (ts !== undefined && ts <= maxRetainedSec) {
         this.accentEntries[accentWrite] = ts;
         accentWrite += 1;
       }
@@ -523,6 +535,9 @@ export class CombatBurstLimiter {
 }
 
 export function resolveCombatPriority(params: ElementalCombatSfxParams): CombatBurstPriority {
+  if (params == null || typeof params !== 'object') {
+    return 'normal';
+  }
   const tier = sanitizeTier(params.tier);
   const relation = sanitizeRelation(params.relation);
   if (params.isCrit === true || tier === 'ultimate' || relation === 'advantage') {

@@ -238,8 +238,8 @@ function resolveBaseCampCodexMetrics(
     }
   }
 
-  if (Array.isArray(meta.boundSpeciesIds)) {
-    for (const rawId of meta.boundSpeciesIds) {
+  if (safeMeta !== null && Array.isArray(safeMeta.boundSpeciesIds)) {
+    for (const rawId of safeMeta.boundSpeciesIds) {
       if (typeof rawId !== 'string') {
         continue;
       }

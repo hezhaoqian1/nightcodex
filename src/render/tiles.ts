@@ -5216,24 +5216,48 @@ export function traceCorrodeTideCornerTicks(
     const brX = clampCorrodeTickArm(tickX, dxR, dyB, halfLw, clearRadius);
     const brY = clampCorrodeTickArm(tickY, dyB, dxR, halfLw, clearRadius);
 
-    if (tlX > 0 || tlY > 0) {
+    if (tlX > 0 && tlY > 0) {
       ctx.moveTo(x0, y0 + tlY);
       ctx.lineTo(x0, y0);
       ctx.lineTo(x0 + tlX, y0);
+    } else if (tlY > 0) {
+      ctx.moveTo(x0, y0 + tlY);
+      ctx.lineTo(x0, y0);
+    } else if (tlX > 0) {
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x0 + tlX, y0);
     }
-    if (trX > 0 || trY > 0) {
+    if (trX > 0 && trY > 0) {
       ctx.moveTo(x1 - trX, y0);
       ctx.lineTo(x1, y0);
       ctx.lineTo(x1, y0 + trY);
+    } else if (trX > 0) {
+      ctx.moveTo(x1 - trX, y0);
+      ctx.lineTo(x1, y0);
+    } else if (trY > 0) {
+      ctx.moveTo(x1, y0);
+      ctx.lineTo(x1, y0 + trY);
     }
-    if (blX > 0 || blY > 0) {
+    if (blX > 0 && blY > 0) {
       ctx.moveTo(x0, y1 - blY);
       ctx.lineTo(x0, y1);
       ctx.lineTo(x0 + blX, y1);
+    } else if (blY > 0) {
+      ctx.moveTo(x0, y1 - blY);
+      ctx.lineTo(x0, y1);
+    } else if (blX > 0) {
+      ctx.moveTo(x0, y1);
+      ctx.lineTo(x0 + blX, y1);
     }
-    if (brX > 0 || brY > 0) {
+    if (brX > 0 && brY > 0) {
       ctx.moveTo(x1 - brX, y1);
       ctx.lineTo(x1, y1);
+      ctx.lineTo(x1, y1 - brY);
+    } else if (brX > 0) {
+      ctx.moveTo(x1 - brX, y1);
+      ctx.lineTo(x1, y1);
+    } else if (brY > 0) {
+      ctx.moveTo(x1, y1);
       ctx.lineTo(x1, y1 - brY);
     }
   }
@@ -5910,7 +5934,7 @@ function drawCorrodeTideOverlayInternal(
 
       // Layer 3: Stronger animated horizontal liquid ripples wrapped strictly inside [tx + pad, tx + tileSize - pad]
       // (and inset further inside sill-bearing doorway edges so round endcaps strictly clear both the 0.13*tileSize sill and inset rim).
-      const pad = tileSize * 0.14;
+      const pad = Math.max(tileSize * 0.14, 0.5);
       const span = tileSize - pad * 2;
       if (span > 2) {
         const ripplePulse = 0.5 + 0.5 * Math.sin(safeT * 3.8);

@@ -570,8 +570,12 @@ function extractPositiveInt(value: number | null): number | null {
   return rounded > 0 ? rounded : null;
 }
 
+function normalizeEventLabel(label: string | undefined): string {
+  return typeof label === 'string' ? label.trim() : '';
+}
+
 function extractLabelNumberSum(label: string | undefined): number | null {
-  if (!label) {
+  if (typeof label !== 'string' || label.length === 0) {
     return null;
   }
   const matches = label.match(CALLOUT_POSITIVE_NUM_RE);
@@ -4955,11 +4959,12 @@ export class BattleVfxDirector {
         },
       );
     } else {
+      const safeLabel = normalizeEventLabel(event.label);
       const neutralText =
         valStr ||
         (this.calloutClarity && event.value !== null && positiveHitVal === null
           ? '命中'
-          : event.label || '命中');
+          : safeLabel || '命中');
       this.spawnCallout(
         targetPos.x,
         calloutBaseY,
@@ -5668,7 +5673,7 @@ export class BattleVfxDirector {
       event.value !== null && Number.isFinite(event.value)
         ? Math.max(1, Math.round(event.value))
         : 1;
-    const customLabel = event.label?.trim() ?? '';
+    const customLabel = normalizeEventLabel(event.label);
     let matchedStatusColor: string | undefined;
     for (let i = 0; i < STATUS_COLOR_MAP.length; i += 1) {
       const entry = STATUS_COLOR_MAP[i]!;
@@ -5945,16 +5950,17 @@ export class BattleVfxDirector {
       slot.freezeDuringHitstop = false;
     }
 
+    const safeLabel = normalizeEventLabel(event.label);
     const corrodeNum =
       event.value === null
-        ? extractLabelNumberSum(event.label)
+        ? extractLabelNumberSum(safeLabel)
         : extractPositiveInt(event.value);
     const valStr = formatCalloutNumber(event.value);
     const text = this.calloutClarity
       ? corrodeNum !== null
         ? `蚀 -${corrodeNum}`
         : '蚀'
-      : event.label?.trim() || (valStr ? `蚀 -${valStr}` : '蚀');
+      : safeLabel || (valStr ? `蚀 -${valStr}` : '蚀');
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 4,
@@ -5988,9 +5994,10 @@ export class BattleVfxDirector {
   ): void {
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
+    const safeLabel = normalizeEventLabel(event.label);
     const echoNum =
       event.value === null
-        ? extractLabelNumberSum(event.label)
+        ? extractLabelNumberSum(safeLabel)
         : extractPositiveInt(event.value);
     const isHeavyEcho = echoNum === null || echoNum >= 10;
     this.scheduleHitstop(VFX_TIMING_MS.hitstopLight, safeDelay);
@@ -6069,7 +6076,7 @@ export class BattleVfxDirector {
       ? echoNum !== null
         ? `回声 ${echoNum}`
         : '回声'
-      : event.label?.trim() || (valStr ? `余响 ${valStr}` : '余响');
+      : safeLabel || (valStr ? `余响 ${valStr}` : '余响');
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 6,
@@ -6174,7 +6181,7 @@ export class BattleVfxDirector {
 
     const emberNum = extractPositiveInt(event.value);
     const valStr = formatCalloutNumber(event.value);
-    const text = event.label?.trim() || (valStr ? `燃血 -${valStr}` : '燃血');
+    const text = normalizeEventLabel(event.label) || (valStr ? `燃血 -${valStr}` : '燃血');
     this.spawnCallout(
       targetPos.x,
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 2,
@@ -6814,7 +6821,7 @@ export class BattleVfxDirector {
       seedPhase: rng() * Math.PI * 2,
       bindChancePct: 0,
       targetId: event.targetId,
-      label: event.label.trim() || '镇庭首领',
+      label: normalizeEventLabel(event.label) || '镇庭首领',
       isHeavy: true,
     });
   }
