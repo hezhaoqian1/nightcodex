@@ -76,18 +76,66 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-function safeInt(value: number, min = 0, fallback = min): number {
-  if (!Number.isFinite(value)) {
+function safeInt(value: unknown, min = 0, fallback = min): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
   return Math.max(min, Math.round(value));
 }
 
-function clampPct(value: number): number {
-  if (!Number.isFinite(value)) {
+function clampPct(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return 0;
   }
   return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function resolveSafeName(value: unknown, fallback = '未知异兽'): string {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : fallback;
+}
+
+function resolveSafeTargetIndex(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function isRenderableSlot(
+  slot: PactReplaceSlotOption | null | undefined,
+): slot is PactReplaceSlotOption {
+  return (
+    slot != null &&
+    typeof slot === 'object' &&
+    !Array.isArray(slot) &&
+    typeof slot.slotIndex === 'number' &&
+    Number.isInteger(slot.slotIndex) &&
+    slot.slotIndex >= 0 &&
+    slot.unit != null &&
+    typeof slot.unit === 'object' &&
+    !Array.isArray(slot.unit)
+  );
+}
+
+function hasAnyFiniteBaseStat(stats: unknown): stats is PactReplaceTargetBaseStats {
+  if (stats == null || typeof stats !== 'object' || Array.isArray(stats)) {
+    return false;
+  }
+  const candidate = stats as Partial<PactReplaceTargetBaseStats>;
+  return (
+    (typeof candidate.maxHp === 'number' && Number.isFinite(candidate.maxHp)) ||
+    (typeof candidate.atk === 'number' && Number.isFinite(candidate.atk)) ||
+    (typeof candidate.def === 'number' && Number.isFinite(candidate.def)) ||
+    (typeof candidate.spd === 'number' && Number.isFinite(candidate.spd))
+  );
+}
+
+function resolveUnitHpState(unit: UnitView): {
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly isFainted: boolean;
+} {
+  const maxHp = Math.max(1, safeInt(unit.maxHp, 1));
+  const rawHp = unit.hp;
+  const hp = rawHp === Number.POSITIVE_INFINITY ? maxHp : safeInt(rawHp, 0);
+  return { hp, maxHp, isFainted: hp <= 0 };
 }
 
 function getHiDpiRatio(): number {
@@ -302,10 +350,110 @@ const SPECIES_PREVIEW_BY_ID: ReadonlyMap<string, SpeciesPreviewMeta> = new Map(
 
 const CODEX_ONLY_DEFAULT_LABEL = '[0] 仅结契入谱（保留当前三兽）';
 const CODEX_ONLY_RECOMMENDED_LABEL = '◆ 推荐仅入谱 · [0] 仅结契入谱（保留当前三兽）';
+const CODEX_ONLY_DEFAULT_TITLE =
+  '结契成功后仅收录进兽谱，保留当前全部三兽不换阵（弹窗内按 [0]；战中按 [Shift+P] 可跳过本窗直接仅入谱）';
+const CODEX_ONLY_NEW_SPECIES_TITLE =
+  '结契成功后永久收录新种进兽谱并计入共鸣，保留当前全部三兽不换阵（弹窗内按 [0]；战中按 [Shift+P] 可跳过本窗直接仅入谱）';
+const CODEX_ONLY_BOUND_SPECIES_TITLE =
+  '该异兽已入兽谱；按 [0] 仅结契保留当前全部三兽不换阵（战中按 [Shift+P] 可跳过本窗直接仅入谱）';
 const CODEX_ONLY_DEFAULT_ARIA =
   '仅结契入谱，保留当前三兽（弹窗内快捷键 0；战中按 Shift+P 可跳过本窗直接仅入谱）';
 const CODEX_ONLY_RECOMMENDED_ARIA =
   '推荐仅结契入谱，保留当前三兽（弹窗内快捷键 0、Enter 或 P；战中按 Shift+P 可跳过本窗直接仅入谱）';
+
+interface PactReplaceRecommendation {
+  readonly effectiveRecommendedSlot: number;
+  readonly isCodexOnlyRecommended: boolean;
+  readonly hasMatchingLivingSlot: boolean;
+}
+
+function resolvePactReplaceRecommendation(
+  request: PactReplaceRequest,
+): PactReplaceRecommendation {
+  const safeSlots = Array.isArray(request.slots) ? request.slots : [];
+  const normalizedTargetSpeciesId =
+    typeof request.targetSpeciesId === 'string' ? request.targetSpeciesId.trim() : '';
+
+  const isExplicitCodexOnly = request.recommendedSlotIndex === -1;
+  let effectiveRecommendedSlot = -1;
+  let isCodexOnlyRecommended = false;
+
+  if (isExplicitCodexOnly) {
+    effectiveRecommendedSlot = -1;
+    isCodexOnlyRecommended = true;
+  } else {
+    const recommendedCandidate =
+      typeof request.recommendedSlotIndex === 'number' &&
+      Number.isInteger(request.recommendedSlotIndex) &&
+      request.recommendedSlotIndex >= 0
+        ? safeSlots.find(
+            (s) =>
+              isRenderableSlot(s) &&
+              s.slotIndex === request.recommendedSlotIndex &&
+              !s.isLivingActive,
+          )
+        : safeSlots.find(
+            (s) => isRenderableSlot(s) && Boolean(s.isRecommended) && !s.isLivingActive,
+          );
+    const fallbackSelectable = safeSlots.find((s) => isRenderableSlot(s) && !s.isLivingActive);
+    effectiveRecommendedSlot =
+      recommendedCandidate?.slotIndex ?? fallbackSelectable?.slotIndex ?? -1;
+    isCodexOnlyRecommended = effectiveRecommendedSlot === -1;
+  }
+
+  const hasMatchingLivingSlot =
+    normalizedTargetSpeciesId.length > 0 &&
+    safeSlots.some(
+      (s) =>
+        isRenderableSlot(s) &&
+        (Boolean(s.isLivingActive) || (typeof s.unit.hp === 'number' && s.unit.hp > 0)) &&
+        typeof s.unit.speciesId === 'string' &&
+        s.unit.speciesId.trim() === normalizedTargetSpeciesId,
+    );
+
+  return {
+    effectiveRecommendedSlot,
+    isCodexOnlyRecommended,
+    hasMatchingLivingSlot,
+  };
+}
+
+/**
+ * Resolves a concise, player-facing guidance cue for full-party (3/3) pact replacement:
+ * - Reassures first-night players on new species that replacing only changes this run's active
+ *   squad (existing Codex entries remain permanently) while `[0]` keeps all 3 beasts and still
+ *   permanently binds the new species to the Codex & resonance.
+ * - Clarifies already-bound species replacements are purely for this run's combat/affixes.
+ * - Preserves duplicate-species and no-replaceable-slot `[0]` recommendation copy.
+ */
+export function resolvePactReplaceGuidanceNote(
+  request: PactReplaceRequest | null | undefined,
+): string {
+  if (request == null || typeof request !== 'object' || Array.isArray(request)) {
+    return '';
+  }
+  const { isCodexOnlyRecommended, hasMatchingLivingSlot } =
+    resolvePactReplaceRecommendation(request);
+
+  if (isCodexOnlyRecommended) {
+    if (hasMatchingLivingSlot) {
+      return request.targetAlreadyInCodex === false
+        ? '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位；保留当前三兽并永久收录新种、计入共鸣'
+        : '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位';
+    }
+    return request.targetAlreadyInCodex === false
+      ? '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱；保留当前三兽并永久收录新种、计入共鸣'
+      : '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱';
+  }
+
+  if (request.targetAlreadyInCodex === false) {
+    return '◇ 换位仅调整本局阵容，已入谱异兽永久保留；按 [0] 留当前三兽，仍永久收录新种并计入共鸣。';
+  }
+  if (request.targetAlreadyInCodex === true) {
+    return '◇ 该异兽已入兽谱，换位仅调本局战阵与词条（原入谱永久保留）；按 [0] 可留当前三兽。';
+  }
+  return '◇ 换位仅调整本局阵容，已入谱异兽永久保留；按 [0] 留当前三兽，仍可将目标结契入谱。';
+}
 
 export function mountPactReplaceModal(
   container: HTMLElement,
@@ -371,12 +519,23 @@ export function mountPactReplaceModal(
   targetStatsBar.appendChild(targetStatsText);
   targetStatsBar.appendChild(targetCodexBadge);
 
+  const guidanceNoteEl = createEl('p', 'nc-pact-replace-guidance', '');
+  guidanceNoteEl.hidden = true;
+  guidanceNoteEl.style.margin = '0';
+  guidanceNoteEl.style.padding = '4px 9px';
+  guidanceNoteEl.style.borderRadius = 'var(--nc-radius)';
+  guidanceNoteEl.style.fontSize = 'var(--nc-fs-xs)';
+  guidanceNoteEl.style.fontWeight = '500';
+  guidanceNoteEl.style.lineHeight = '1.35';
+  guidanceNoteEl.style.color = 'var(--nc-text-primary)';
+
   const recommendNoteEl = createEl('p', 'nc-pact-replace-recommend-note', '');
   recommendNoteEl.hidden = true;
 
   header.appendChild(titleRow);
   header.appendChild(subtitleEl);
   header.appendChild(targetStatsBar);
+  header.appendChild(guidanceNoteEl);
   header.appendChild(recommendNoteEl);
   card.appendChild(header);
 
@@ -404,8 +563,7 @@ export function mountPactReplaceModal(
   codexOnlyBtn.type = 'button';
   codexOnlyBtn.dataset.slotIndex = '-1';
   codexOnlyBtn.dataset.action = 'codex-only';
-  codexOnlyBtn.title =
-    '结契成功后仅收录进兽谱，保留当前全部三兽不换阵（弹窗内按 [0]；战中按 [Shift+P] 可跳过本窗直接仅入谱）';
+  codexOnlyBtn.title = CODEX_ONLY_DEFAULT_TITLE;
   codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_DEFAULT_ARIA);
   const cancelBtn = createEl('button', 'nc-btn nc-pact-replace-cancel', '取消 [Esc]');
   cancelBtn.type = 'button';
@@ -431,7 +589,11 @@ export function mountPactReplaceModal(
   }
 
   function restoreFocus(): void {
-    if (previouslyFocused && previouslyFocused.isConnected) {
+    if (
+      previouslyFocused &&
+      previouslyFocused.isConnected &&
+      typeof previouslyFocused.focus === 'function'
+    ) {
       previouslyFocused.focus();
     }
     previouslyFocused = null;
@@ -443,14 +605,13 @@ export function mountPactReplaceModal(
     currentRequest = null;
     effectiveRecommendedSlot = -1;
     renderedSlotButtons = [];
+    guidanceNoteEl.hidden = true;
+    guidanceNoteEl.textContent = '';
+    delete guidanceNoteEl.dataset.guidanceTone;
+    recommendNoteEl.hidden = true;
+    recommendNoteEl.textContent = '';
     releaseRenderedCanvases();
     restoreFocus();
-  }
-
-  function isRenderableSlot(
-    slot: PactReplaceSlotOption | null | undefined,
-  ): slot is PactReplaceSlotOption {
-    return slot != null && typeof slot === 'object' && slot.unit != null && typeof slot.unit === 'object';
   }
 
   function confirmSlot(slotIndex: number): void {
@@ -458,22 +619,26 @@ export function mountPactReplaceModal(
       return;
     }
     if (slotIndex === -1) {
-      const targetIndex = currentRequest.targetIndex;
+      const targetIndex = resolveSafeTargetIndex(currentRequest.targetIndex);
       closeInternal();
-      handlers.onUiSound?.('confirm');
-      handlers.onSelectSlot(targetIndex, -1);
+      handlers?.onUiSound?.('confirm');
+      handlers?.onSelectSlot?.(targetIndex, -1);
+      return;
+    }
+    if (!Number.isInteger(slotIndex) || slotIndex < 0) {
+      handlers?.onUiSound?.('focus');
       return;
     }
     const safeSlots = Array.isArray(currentRequest.slots) ? currentRequest.slots : [];
     const slot = safeSlots.find((s) => isRenderableSlot(s) && s.slotIndex === slotIndex);
-    if (!slot || slot.isLivingActive) {
-      handlers.onUiSound?.('focus');
+    if (!slot || Boolean(slot.isLivingActive)) {
+      handlers?.onUiSound?.('focus');
       return;
     }
-    const targetIndex = currentRequest.targetIndex;
+    const targetIndex = resolveSafeTargetIndex(currentRequest.targetIndex);
     closeInternal();
-    handlers.onUiSound?.('confirm');
-    handlers.onSelectSlot(targetIndex, slotIndex);
+    handlers?.onUiSound?.('confirm');
+    handlers?.onSelectSlot?.(targetIndex, slotIndex);
   }
 
   function cancelModal(): void {
@@ -481,7 +646,7 @@ export function mountPactReplaceModal(
       return;
     }
     closeInternal();
-    handlers.onCancel?.();
+    handlers?.onCancel?.();
   }
 
   function getModalFocusables(): HTMLButtonElement[] {
@@ -734,7 +899,7 @@ export function mountPactReplaceModal(
           ? 0
           : (curIdx + delta + focusables.length) % focusables.length;
       focusables[nextIdx]?.focus();
-      handlers.onUiSound?.('focus');
+      handlers?.onUiSound?.('focus');
     }
   };
 
@@ -749,7 +914,8 @@ export function mountPactReplaceModal(
 
   function renderSlots(request: PactReplaceRequest): void {
     const safeChance = clampPct(request.chancePct);
-    titleEl.textContent = `满编结契 · 选择替换位（目标：「${request.targetName}」 ${safeChance}%）`;
+    const safeTargetName = resolveSafeName(request.targetName);
+    titleEl.textContent = `满编结契 · 选择替换位（目标：「${safeTargetName}」 ${safeChance}%）`;
 
     const safeTargetClan = resolveSafeClan(request.targetClan);
     const safeTargetElement = resolveSafeElement(request.targetElement);
@@ -765,16 +931,18 @@ export function mountPactReplaceModal(
       targetMetaBadge.textContent = '';
     }
 
+    const normalizedTargetSpeciesId =
+      typeof request.targetSpeciesId === 'string' ? request.targetSpeciesId.trim() : '';
+
     if (
-      typeof request.targetSpeciesId === 'string' &&
-      request.targetSpeciesId.trim().length > 0 &&
+      normalizedTargetSpeciesId.length > 0 &&
       safeTargetClan !== null &&
       safeTargetElement !== null
     ) {
       targetSpriteCanvas.hidden = false;
       drawMiniSprite(
         targetSpriteCanvas,
-        request.targetSpeciesId,
+        normalizedTargetSpeciesId,
         safeTargetClan,
         safeTargetElement,
         'left',
@@ -785,8 +953,6 @@ export function mountPactReplaceModal(
       targetSpriteCanvas.height = 0;
     }
 
-    const normalizedTargetSpeciesId =
-      typeof request.targetSpeciesId === 'string' ? request.targetSpeciesId.trim() : '';
     const speciesPreview =
       normalizedTargetSpeciesId.length > 0
         ? SPECIES_PREVIEW_BY_ID.get(normalizedTargetSpeciesId)
@@ -801,17 +967,20 @@ export function mountPactReplaceModal(
             Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
           ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
           : '';
-    const baseStats = request.targetBaseStats ?? speciesPreview;
+    const rawBaseStats = hasAnyFiniteBaseStat(request.targetBaseStats)
+      ? request.targetBaseStats
+      : undefined;
+    const baseStats = rawBaseStats ?? speciesPreview;
     const statParts: string[] = [];
     if (roleShort.length > 0) {
       statParts.push(`定位：${roleShort}`);
     }
     if (baseStats !== undefined) {
       statParts.push(
-        `气血 ${safeInt(baseStats.maxHp, 1)}`,
-        `攻 ${safeInt(baseStats.atk, 1)}`,
-        `防 ${safeInt(baseStats.def, 0)}`,
-        `速 ${safeInt(baseStats.spd, 1)}`,
+        `气血 ${safeInt(baseStats.maxHp, 1, speciesPreview?.maxHp ?? 1)}`,
+        `攻 ${safeInt(baseStats.atk, 1, speciesPreview?.atk ?? 1)}`,
+        `防 ${safeInt(baseStats.def, 0, speciesPreview?.def ?? 0)}`,
+        `速 ${safeInt(baseStats.spd, 1, speciesPreview?.spd ?? 1)}`,
       );
     }
     if (statParts.length > 0) {
@@ -831,7 +1000,7 @@ export function mountPactReplaceModal(
       targetCodexBadge.textContent = alreadyBound ? '✓ 兽谱已收录' : '✦ 新种未入谱';
       targetCodexBadge.title = alreadyBound
         ? '该异兽已收录于兽谱，重复结契不会新增兽谱共鸣'
-        : '该异兽尚未收录于兽谱，结契成功将计入新种收录';
+        : '该异兽尚未收录于兽谱，结契成功（换位或按 [0] 仅入谱）均将永久计入新种收录与共鸣';
     } else {
       targetCodexBadge.hidden = true;
       targetCodexBadge.className = 'nc-pact-replace-codex-badge';
@@ -840,48 +1009,29 @@ export function mountPactReplaceModal(
     }
     targetStatsBar.hidden = targetStatsText.hidden && targetCodexBadge.hidden;
 
+    codexOnlyBtn.title =
+      request.targetAlreadyInCodex === false
+        ? CODEX_ONLY_NEW_SPECIES_TITLE
+        : request.targetAlreadyInCodex === true
+          ? CODEX_ONLY_BOUND_SPECIES_TITLE
+          : CODEX_ONLY_DEFAULT_TITLE;
+
     const safeSlots = Array.isArray(request.slots) ? request.slots : [];
-    const isExplicitCodexOnly = request.recommendedSlotIndex === -1;
-    let isCodexOnlyRecommended = false;
-    if (isExplicitCodexOnly) {
-      effectiveRecommendedSlot = -1;
-      isCodexOnlyRecommended = true;
-    } else {
-      const recommendedCandidate =
-        typeof request.recommendedSlotIndex === 'number' &&
-        Number.isInteger(request.recommendedSlotIndex) &&
-        request.recommendedSlotIndex >= 0
-          ? safeSlots.find(
-              (s) =>
-                isRenderableSlot(s) &&
-                s.slotIndex === request.recommendedSlotIndex &&
-                !s.isLivingActive,
-            )
-          : safeSlots.find((s) => isRenderableSlot(s) && s.isRecommended && !s.isLivingActive);
-      const fallbackSelectable = safeSlots.find((s) => isRenderableSlot(s) && !s.isLivingActive);
-      effectiveRecommendedSlot =
-        recommendedCandidate?.slotIndex ?? fallbackSelectable?.slotIndex ?? -1;
-      isCodexOnlyRecommended = effectiveRecommendedSlot === -1;
-    }
+    const recommendation = resolvePactReplaceRecommendation(request);
+    effectiveRecommendedSlot = recommendation.effectiveRecommendedSlot;
+    const isCodexOnlyRecommended = recommendation.isCodexOnlyRecommended;
+    const guidanceNote = resolvePactReplaceGuidanceNote(request);
 
     if (isCodexOnlyRecommended) {
       codexOnlyBtn.classList.add('nc-pact-replace-codex-btn--recommended');
       codexOnlyBtn.setAttribute('aria-current', 'true');
       codexOnlyBtn.textContent = CODEX_ONLY_RECOMMENDED_LABEL;
       codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_RECOMMENDED_ARIA);
-      const hasMatchingLivingSlot =
-        normalizedTargetSpeciesId.length > 0 &&
-        safeSlots.some(
-          (s) =>
-            s != null &&
-            s.unit != null &&
-            (s.isLivingActive || s.unit.hp > 0) &&
-            s.unit.speciesId === normalizedTargetSpeciesId,
-        );
       recommendNoteEl.hidden = false;
-      recommendNoteEl.textContent = hasMatchingLivingSlot
-        ? '◆ 队内已有同名夜兽，建议 [0] 仅结契入谱不换位'
-        : '◆ 当前无建议替换席位，推荐 [0] 仅结契入谱';
+      recommendNoteEl.textContent = guidanceNote;
+      guidanceNoteEl.hidden = true;
+      guidanceNoteEl.textContent = '';
+      delete guidanceNoteEl.dataset.guidanceTone;
     } else {
       codexOnlyBtn.classList.remove('nc-pact-replace-codex-btn--recommended');
       codexOnlyBtn.removeAttribute?.('aria-current');
@@ -889,6 +1039,18 @@ export function mountPactReplaceModal(
       codexOnlyBtn.setAttribute('aria-label', CODEX_ONLY_DEFAULT_ARIA);
       recommendNoteEl.hidden = true;
       recommendNoteEl.textContent = '';
+      guidanceNoteEl.hidden = guidanceNote.length === 0;
+      guidanceNoteEl.textContent = guidanceNote;
+      if (request.targetAlreadyInCodex === false) {
+        guidanceNoteEl.dataset.guidanceTone = 'new-species';
+        guidanceNoteEl.style.background = 'rgba(16, 38, 42, 0.92)';
+        guidanceNoteEl.style.border = '1px solid var(--nc-ally-teal)';
+      } else {
+        guidanceNoteEl.dataset.guidanceTone =
+          request.targetAlreadyInCodex === true ? 'already-bound' : 'general';
+        guidanceNoteEl.style.background = 'var(--nc-ink-deep)';
+        guidanceNoteEl.style.border = '1px solid var(--nc-border-strong)';
+      }
     }
 
     renderedSlotButtons = [];
@@ -903,9 +1065,11 @@ export function mountPactReplaceModal(
       const slot = safeSlots[displayIdx];
       if (!isRenderableSlot(slot)) continue;
       const displaySlotNumber = displayIdx + 1;
-      const { unit, slotIndex, isLivingActive } = slot;
+      const { unit, slotIndex } = slot;
+      const isLivingActive = Boolean(slot.isLivingActive);
       const isRecommended = !isLivingActive && slotIndex === effectiveRecommendedSlot;
-      const isFainted = unit.hp <= 0;
+      const { hp, maxHp, isFainted } = resolveUnitHpState(unit);
+      const safeUnitName = resolveSafeName(unit.name);
 
       const btn = createEl('button', 'nc-pact-replace-slot');
       btn.type = 'button';
@@ -927,9 +1091,9 @@ export function mountPactReplaceModal(
       const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
       const isDuplicateRecommended =
         isRecommended &&
-        typeof request.targetSpeciesId === 'string' &&
-        request.targetSpeciesId.length > 0 &&
-        unit.speciesId === request.targetSpeciesId;
+        normalizedTargetSpeciesId.length > 0 &&
+        typeof unit.speciesId === 'string' &&
+        unit.speciesId.trim() === normalizedTargetSpeciesId;
       const badgeText = isLivingActive
         ? '当前主战（不可替换）'
         : isDuplicateRecommended
@@ -964,7 +1128,7 @@ export function mountPactReplaceModal(
       const safeUnitElement = resolveSafeElement(unit.element);
       drawMiniSprite(
         spriteCanvas,
-        typeof unit.speciesId === 'string' ? unit.speciesId : '',
+        typeof unit.speciesId === 'string' ? unit.speciesId.trim() : '',
         safeUnitClan ?? 'corrode',
         safeUnitElement ?? 'metal',
         'right',
@@ -972,7 +1136,7 @@ export function mountPactReplaceModal(
       renderedSlotCanvases.push(spriteCanvas);
 
       const infoCol = createEl('div', 'nc-pact-replace-info');
-      infoCol.appendChild(createEl('strong', 'nc-pact-replace-name', unit.name));
+      infoCol.appendChild(createEl('strong', 'nc-pact-replace-name', safeUnitName));
       infoCol.appendChild(
         createEl(
           'span',
@@ -985,8 +1149,6 @@ export function mountPactReplaceModal(
       btn.appendChild(identityRow);
 
       // HP & shield bar
-      const hp = safeInt(unit.hp, 0);
-      const maxHp = Math.max(1, safeInt(unit.maxHp, 1));
       const shield = safeInt(unit.shield, 0);
       const hpPct = clampPct((hp / maxHp) * 100);
       const hpWrap = createEl('div', 'nc-pact-replace-hp-wrap');
@@ -1074,7 +1236,8 @@ export function mountPactReplaceModal(
         summaryEl.style.overflow = 'visible';
         summaryEl.style.webkitLineClamp = 'unset';
         for (let i = 0; i < affixSummaryEntries.length; i += 1) {
-          const entry = affixSummaryEntries[i]!;
+          const entry = affixSummaryEntries[i];
+          if (!entry) continue;
           const lineText =
             i < affixSummaryEntries.length - 1 ? `${entry.compactLine}\n` : entry.compactLine;
           const lineEl = createEl('div', 'nc-pact-replace-affix-line', lineText);
@@ -1091,8 +1254,8 @@ export function mountPactReplaceModal(
       btn.setAttribute(
         'aria-label',
         isLivingActive
-          ? `席位 ${displaySlotNumber} ${unit.name}，当前主战不可替换`
-          : `替换席位 ${displaySlotNumber} ${unit.name}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}`,
+          ? `席位 ${displaySlotNumber} ${safeUnitName}，当前主战不可替换`
+          : `替换席位 ${displaySlotNumber} ${safeUnitName}，${isFainted ? '已力竭，' : ''}气血 ${hp}/${maxHp}${isDuplicateRecommended ? '，同名推荐替换' : isRecommended ? '，推荐替换' : ''}`,
       );
 
       renderedSlotButtons.push({
@@ -1105,7 +1268,7 @@ export function mountPactReplaceModal(
   }
 
   function open(request: PactReplaceRequest): void {
-    if (destroyed) {
+    if (destroyed || request == null || typeof request !== 'object' || Array.isArray(request)) {
       return;
     }
     if (!openState) {
