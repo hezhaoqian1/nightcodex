@@ -98,6 +98,8 @@ export function fnv1aHash(input: string): string {
 
 const MAX_SEED_RANGE_COUNT = 1_000_000;
 const MAX_SIM_FLOOR = 100;
+const MIN_CODEX_COMPLETION_BONUS = 0;
+const MAX_CODEX_COMPLETION_BONUS = 10;
 
 export function createSeedRange(start: number, count: number): number[] {
   if (!Number.isSafeInteger(start)) {
@@ -730,14 +732,6 @@ interface FloorEncounterBuckets {
 }
 
 interface DatasetIndex {
-  readonly speciesRef: CodexDataset['species'];
-  readonly speciesLen: number;
-  readonly skillsRef: CodexDataset['skills'];
-  readonly skillsLen: number;
-  readonly relicsRef: CodexDataset['relics'];
-  readonly relicsLen: number;
-  readonly encountersRef: CodexDataset['encounters'];
-  readonly encountersLen: number;
   readonly datasetMaxFloor: number;
   readonly speciesMap: ReadonlyMap<string, SpeciesDef>;
   readonly skillMap: ReadonlyMap<string, SkillDef>;
@@ -774,21 +768,20 @@ function buildFloorEncounterBuckets(
   return { covering, normals, elites, nonBosses, bosses };
 }
 
-function getDatasetIndex(dataset: CodexDataset): DatasetIndex {
-  const cached = datasetIndexCache.get(dataset);
-  if (
-    cached !== undefined &&
-    cached.speciesRef === dataset.species &&
-    cached.speciesLen === dataset.species.length &&
-    cached.skillsRef === dataset.skills &&
-    cached.skillsLen === dataset.skills.length &&
-    cached.relicsRef === dataset.relics &&
-    cached.relicsLen === dataset.relics.length &&
-    cached.encountersRef === dataset.encounters &&
-    cached.encountersLen === dataset.encounters.length
-  ) {
-    return cached;
+function isCacheableImmutableDataset(dataset: CodexDataset): boolean {
+  if (dataset === CODEX_DATASET) {
+    return true;
   }
+  return (
+    Object.isFrozen(dataset) &&
+    Object.isFrozen(dataset.species) &&
+    Object.isFrozen(dataset.skills) &&
+    Object.isFrozen(dataset.relics) &&
+    Object.isFrozen(dataset.encounters)
+  );
+}
+
+function buildDatasetIndex(dataset: CodexDataset): DatasetIndex {
   const datasetMaxFloor = getDatasetMaxFloor(dataset);
   const speciesMap = new Map<string, SpeciesDef>();
   for (const sp of dataset.species) {
@@ -802,22 +795,24 @@ function getDatasetIndex(dataset: CodexDataset): DatasetIndex {
   for (const r of dataset.relics) {
     relicMap.set(r.id, r);
   }
-  const floorBuckets = new Map<number, FloorEncounterBuckets>();
-  const index: DatasetIndex = {
-    speciesRef: dataset.species,
-    speciesLen: dataset.species.length,
-    skillsRef: dataset.skills,
-    skillsLen: dataset.skills.length,
-    relicsRef: dataset.relics,
-    relicsLen: dataset.relics.length,
-    encountersRef: dataset.encounters,
-    encountersLen: dataset.encounters.length,
+  return {
     datasetMaxFloor,
     speciesMap,
     skillMap,
     relicMap,
-    floorBuckets,
+    floorBuckets: new Map<number, FloorEncounterBuckets>(),
   };
+}
+
+function getDatasetIndex(dataset: CodexDataset): DatasetIndex {
+  if (!isCacheableImmutableDataset(dataset)) {
+    return buildDatasetIndex(dataset);
+  }
+  const cached = datasetIndexCache.get(dataset);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const index = buildDatasetIndex(dataset);
   datasetIndexCache.set(dataset, index);
   return index;
 }
@@ -2114,10 +2109,12 @@ function validateSimRunOptions(options?: SimRunOptions): void {
   if (
     options?.codexCompletionBonus !== undefined &&
     (typeof options.codexCompletionBonus !== 'number' ||
-      !Number.isFinite(options.codexCompletionBonus))
+      !Number.isFinite(options.codexCompletionBonus) ||
+      options.codexCompletionBonus < MIN_CODEX_COMPLETION_BONUS ||
+      options.codexCompletionBonus > MAX_CODEX_COMPLETION_BONUS)
   ) {
     throw new RangeError(
-      `Invalid codexCompletionBonus: ${String(options.codexCompletionBonus)}. Expected a finite number.`,
+      `Invalid codexCompletionBonus: ${String(options.codexCompletionBonus)}. Expected a finite number in [${String(MIN_CODEX_COMPLETION_BONUS)}, ${String(MAX_CODEX_COMPLETION_BONUS)}].`,
     );
   }
 }
@@ -2142,8 +2139,17 @@ export function simulateRun(
   options?: SimRunOptions,
 ): RunResult {
   validateSimRunOptions(options);
-  const rng = createRng(seed);
   const index = getDatasetIndex(dataset);
+  return simulateRunWithIndex(dataset, seed, options, index);
+}
+
+function simulateRunWithIndex(
+  dataset: CodexDataset,
+  seed: number,
+  options: SimRunOptions | undefined,
+  index: DatasetIndex,
+): RunResult {
+  const rng = createRng(seed);
   const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, options);
   const codexBonus = options?.codexCompletionBonus ?? 0;
   const recordTrace = options?.recordTrace ?? false;
@@ -2498,10 +2504,8 @@ export function runBatchSimulation(
   options?: SimRunOptions,
 ): BatchReport {
   validateSimRunOptions(options);
-  const effectiveMaxFloor = resolveEffectiveMaxFloor(
-    getDatasetIndex(dataset).datasetMaxFloor,
-    options,
-  );
+  const index = buildDatasetIndex(dataset);
+  const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, options);
   const seedCount = seeds.length;
 
   let clearedCount = 0;
@@ -2534,9 +2538,10 @@ export function runBatchSimulation(
   const skillDmg = new Map<string, number>();
 
   const runHashes: string[] = [];
+  const batchRunOptions: SimRunOptions = { ...options, recordTrace: false };
 
   for (const seed of seeds) {
-    const res = simulateRun(dataset, seed, { ...options, recordTrace: false });
+    const res = simulateRunWithIndex(dataset, seed, batchRunOptions, index);
     runHashes.push(res.runHash);
 
     for (let floor = 1; floor <= Math.min(effectiveMaxFloor, res.floorReached); floor += 1) {
@@ -3561,7 +3566,7 @@ export function formatSimHelp(): string {
     `  --runs=<N>             Number of batch seeds to run (default 1000, integer in 1..${String(MAX_SEED_RANGE_COUNT)})`,
     '  --seed=<N>             Starting seed (default 10001, safe integer)',
     `  --max-floor=<N>        Max floor override (optional, integer in 1..${String(MAX_SIM_FLOOR)})`,
-    '  --codex-bonus=<float>  Codex completion stat bonus (default 0, finite number)',
+    `  --codex-bonus=<float>  Codex completion stat bonus (default 0, finite number in ${String(MIN_CODEX_COMPLETION_BONUS)}..${String(MAX_CODEX_COMPLETION_BONUS)})`,
     '  --single               Run a single traced simulation for --seed instead of batch report',
     '  -h, --help             Show this help message (invalid/unknown options exit with code 2)',
     '',
@@ -3624,6 +3629,12 @@ export function parseSimCliArgs(args: readonly string[]): SimCliParseResult {
       const parsed = parseStrictFiniteFloat(arg.slice('--codex-bonus='.length), '--codex-bonus');
       if (typeof parsed === 'string') {
         return { kind: 'error', message: parsed };
+      }
+      if (parsed < MIN_CODEX_COMPLETION_BONUS || parsed > MAX_CODEX_COMPLETION_BONUS) {
+        return {
+          kind: 'error',
+          message: `Invalid value for --codex-bonus: ${String(parsed)}. Expected a finite number in [${String(MIN_CODEX_COMPLETION_BONUS)}, ${String(MAX_CODEX_COMPLETION_BONUS)}].`,
+        };
       }
       codexBonus = parsed;
       continue;

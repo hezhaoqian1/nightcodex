@@ -299,11 +299,12 @@ describe('Nightcodex frame-by-frame engine parity harness', () => {
     }
   });
 
-  it('enforces strict src/sim/index-only import boundary across parity-check, live-sim-bench, sim, and sim-parity tests', () => {
+  it('enforces strict src/sim/index-only import boundary across parity-check, live-sim-bench, boss-bench, sim, and sim-parity tests', () => {
     const rootDir = process.cwd();
     const filesToCheck: readonly { readonly relPath: string; readonly mustImportSim: boolean }[] = [
       { relPath: 'tools/balance/parity-check.ts', mustImportSim: true },
       { relPath: 'tools/balance/live-sim-bench.ts', mustImportSim: true },
+      { relPath: 'tools/balance/boss-bench.ts', mustImportSim: true },
       { relPath: 'tools/balance/sim.ts', mustImportSim: false },
       { relPath: 'tests/sim-parity.test.ts', mustImportSim: false },
     ];
