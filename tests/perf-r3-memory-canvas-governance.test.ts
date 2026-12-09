@@ -159,6 +159,7 @@ class FakeElement {
   public readonly listeners: ListenerRecord[] = [];
   public canvasSpy: SpyCanvas2D | null = null;
   public forceNullContext = false;
+  public forceUndefinedContext = false;
   private _className = '';
   private _textContent = '';
 
@@ -388,6 +389,9 @@ class FakeElement {
 
   public getContext(kind: string): CanvasRenderingContext2D | null {
     if (this.tagName === 'CANVAS' && kind === '2d') {
+      if (this.forceUndefinedContext) {
+        return undefined as unknown as CanvasRenderingContext2D | null;
+      }
       if (this.forceNullContext || forceGlobalNullCanvasContext) {
         return null;
       }
@@ -434,7 +438,10 @@ interface InstalledEnv {
   readonly host: FakeElement;
   readonly createdCanvases: FakeElement[];
   readonly pendingRafs: Map<number, FrameRequestCallback>;
-  readonly doc: { activeElement: FakeElement | null };
+  readonly doc: {
+    activeElement: FakeElement | null;
+    createElement(tag: string): FakeElement;
+  };
   flushAllRafFrames(maxSteps?: number): number;
   restore(): void;
 }
@@ -1001,6 +1008,41 @@ describe('[R3-2] creatures.ts bounded scratch canvas, per-context cache release 
     drawCreature(spy.ctx, sampleSpec, 48, 48, 96, 0);
     expect(spy.linearGradCalls + spy.radialGradCalls).toBeGreaterThan(0);
   });
+
+  it('falls back cleanly to vector hit-flash when minimal document lacks createElement or scratch canvas lacks getContext', () => {
+    disposeCreatureCaches();
+    const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    try {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: {
+          visibilityState: 'visible',
+          addEventListener: () => {},
+          removeEventListener: () => {},
+        },
+      });
+      const spy = createSpyCanvas2D();
+      expect(() =>
+        drawCreature(
+          spy.ctx,
+          { ...sampleSpec, hitFlash: 0.8 },
+          64,
+          64,
+          84,
+          0,
+        ),
+      ).not.toThrow();
+      expect(spy.drawCount).toBeGreaterThan(0);
+      expect(spy.saveDepth).toBe(0);
+    } finally {
+      if (savedDoc) {
+        Object.defineProperty(globalThis, 'document', savedDoc);
+      } else {
+        delete (globalThis as Record<string, unknown>).document;
+      }
+    }
+  });
 });
 
 // =============================================================================
@@ -1054,8 +1096,11 @@ describe('[R3-3] tiles.ts bounded oldest-key eviction, floor cache release & zer
     }
     drawPlayerToken(ctxB.ctx, 64, 64, 48, 0);
 
-    // Recent entry (size 84) MUST still hit cache (proves no full cache.clear() wipe!)
+    // Pre-threshold survivors (size 24 = i=1 and size 80 = i=15) AND latest (size 84 = i=16) MUST still hit cache!
+    // (Under old full cache.clear(), i=16 wiped 20..80 so size 24 & 80 would miss.)
     ctxA.reset();
+    drawPlayerToken(ctxA.ctx, 64, 64, 24, 0);
+    drawPlayerToken(ctxA.ctx, 64, 64, 80, 0);
     drawPlayerToken(ctxA.ctx, 64, 64, 84, 0);
     expect(ctxA.linearGradCalls).toBe(0);
 
@@ -1074,8 +1119,17 @@ describe('[R3-3] tiles.ts bounded oldest-key eviction, floor cache release & zer
         0,
       );
     }
-    // Latest tile size (24 + 43 * 2 = 110) MUST still hit cache (0 new linear gradients!)
+    // Pre-threshold survivor (i=41 -> size 106) AND latest (i=43 -> size 110) MUST hit cache (0 new linear gradients!)
+    // (Under old full cache.clear(), i=42 wiped i=0..41 so size 106 would rebuild 3 gradients.)
     ctxA.reset();
+    drawDungeonTile(
+      ctxA.ctx,
+      { floor: 1, gridX: 0, gridY: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
+      0,
+      0,
+      24 + 41 * 2,
+      0,
+    );
     drawDungeonTile(
       ctxA.ctx,
       { floor: 1, gridX: 0, gridY: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
@@ -1085,6 +1139,17 @@ describe('[R3-3] tiles.ts bounded oldest-key eviction, floor cache release & zer
       0,
     );
     expect(ctxA.linearGradCalls).toBe(0);
+
+    // Oldest tile size (i=0 -> size 24) WAS evicted -> rebuilds all 3 wall linear gradients (falsifies disabled eviction!)
+    drawDungeonTile(
+      ctxA.ctx,
+      { floor: 1, gridX: 0, gridY: 0, walkable: false, fog: 'visible', marker: 'none', hasLantern: false },
+      0,
+      0,
+      24,
+      0,
+    );
+    expect(ctxA.linearGradCalls).toBe(3);
 
     // releaseTileContextCaches(ctxA) clears ONLY ctxA while leaving ctxB cached
     releaseTileContextCaches(ctxA.ctx);
@@ -1146,30 +1211,121 @@ describe('[R3-3] tiles.ts bounded oldest-key eviction, floor cache release & zer
     expect(staticCanvas.canvasSpy!.saveDepth).toBe(0);
     expect(stage.saveDepth).toBe(0);
 
-    // 2b. Flip >75% (>16) of cells -> hits tryIncrementalStaticPatch() early return-false abort + full rebuild on same canvas
+    // 2b. Flip ONLY 13 dominating-set cells (20.6% <= 40% pre-check!) whose cardinal neighbor fan-out
+    // dirties 57/63 (90.5% > 75% and > 16) cells -> enters try { dirtyDrawCells.push(...) }, aborts at >75%,
+    // executes finally { dirtyDrawCells.length = 0 }, and falls back to full rebuild on the same canvas.
     const v3: DungeonRenderView = {
       ...v2,
       cells: v2.cells.map((cell) =>
-        cell.x === 4 && cell.y === 3 ? cell : { ...cell, fog: 'explored' as const },
+        (cell.x + 2 * cell.y) % 5 === 0
+          ? { ...cell, fog: cell.fog === 'visible' ? ('explored' as const) : ('visible' as const) }
+          : cell,
       ),
     };
+    const trackedCellArrays = new Map<unknown[], { count: number; sawWall: boolean; sawExplored: boolean }>();
+    const origArrayPush = Array.prototype.push;
+    const arrayPushSpy = vi.spyOn(Array.prototype, 'push').mockImplementation(function (
+      this: unknown[],
+      ...items: unknown[]
+    ): number {
+      for (const item of items) {
+        if (
+          typeof item === 'object' &&
+          item !== null &&
+          'fog' in item &&
+          'walkable' in item &&
+          'marker' in item
+        ) {
+          const rec = trackedCellArrays.get(this) ?? { count: 0, sawWall: false, sawExplored: false };
+          rec.count += 1;
+          const cellItem = item as DungeonRenderCell;
+          if (!cellItem.walkable) rec.sawWall = true;
+          if (cellItem.fog === 'explored') rec.sawExplored = true;
+          trackedCellArrays.set(this, rec);
+        }
+      }
+      return origArrayPush.apply(this, items);
+    });
     staticCanvas.canvasSpy!.reset();
-    drawDungeonViewport(stage.ctx, v3, VIEWPORT.width, VIEWPORT.height, 0.4);
+    try {
+      drawDungeonViewport(stage.ctx, v3, VIEWPORT.width, VIEWPORT.height, 0.4);
+    } finally {
+      arrayPushSpy.mockRestore();
+    }
+    const dirtyDrawEntries = [...trackedCellArrays.entries()].filter(
+      ([, rec]) =>
+        rec.sawWall &&
+        rec.sawExplored &&
+        rec.count > Math.floor(v3.cells.length * 0.75) &&
+        rec.count > 16 &&
+        rec.count < v3.cells.length,
+    );
+    expect(dirtyDrawEntries).toHaveLength(1);
+    expect(dirtyDrawEntries[0]![1].count).toBe(57);
+    // Proves try/finally actually ran and emptied dirtyDrawCells after the >75% abort
+    expect(dirtyDrawEntries[0]![0]).toHaveLength(0);
     expect(activeEnv.createdCanvases.length).toBe(canvasCountAfterV1);
     expect(staticCanvas.canvasSpy!.clearRectCalls).toBe(0);
     expect(staticCanvas.canvasSpy!.drawCount).toBeGreaterThan(0);
     expect(staticCanvas.canvasSpy!.saveDepth).toBe(0);
     expect(stage.saveDepth).toBe(0);
 
-    // 3. Reused-canvas lost-context (getContext('2d') -> null) during floor transition zeroes BOTH old static & vignette canvases and falls back cleanly
-    staticCanvas.forceNullContext = true;
-    vignetteCanvas.forceNullContext = true;
+    // 2c. Reused static canvas whose getContext('2d') starts returning `undefined` on a same-floor delta
+    // MUST NOT crash tryIncrementalStaticPatch and MUST zero the orphaned backing store cleanly
+    staticCanvas.forceUndefinedContext = true;
     stage.reset();
-    drawDungeonViewport(stage.ctx, buildSmallDungeonView(2), VIEWPORT.width, VIEWPORT.height, 0.6);
+    const v4: DungeonRenderView = {
+      ...v3,
+      cells: v3.cells.map((cell) => (cell.x === 3 && cell.y === 3 ? { ...cell, marker: 'relic' as const } : cell)),
+    };
+    expect(() =>
+      drawDungeonViewport(stage.ctx, v4, VIEWPORT.width, VIEWPORT.height, 0.5),
+    ).not.toThrow();
     expect(staticCanvas.width).toBe(0);
     expect(staticCanvas.height).toBe(0);
-    expect(vignetteCanvas.width).toBe(0);
-    expect(vignetteCanvas.height).toBe(0);
+    expect(stage.drawCount).toBeGreaterThan(0);
+    expect(stage.saveDepth).toBe(0);
+
+    // Cold static canvas whose getContext('2d') returns `undefined` also zeroes backing store and never blits blank offscreen canvas
+    disposeTileCaches();
+    const origCreate = activeEnv.doc.createElement.bind(activeEnv.doc);
+    const createSpy = vi.spyOn(activeEnv.doc, 'createElement').mockImplementation((tag: string) => {
+      const el = origCreate(tag);
+      if (tag.toLowerCase() === 'canvas') {
+        el.forceUndefinedContext = true;
+      }
+      return el;
+    });
+    try {
+      stage.reset();
+      expect(() =>
+        drawDungeonViewport(stage.ctx, buildSmallDungeonView(1), VIEWPORT.width, VIEWPORT.height, 0.55),
+      ).not.toThrow();
+      expect(stage.saveDepth).toBe(0);
+      expect(stage.drawCount).toBeGreaterThan(0);
+      expect(activeEnv.createdCanvases.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
+    } finally {
+      createSpy.mockRestore();
+    }
+
+    // Re-prime static & vignette canvases for the null-context transition test below
+    drawDungeonViewport(stage.ctx, v1, VIEWPORT.width, VIEWPORT.height, 0.58);
+    const liveStaticCanvas = activeEnv.createdCanvases.find((c) => c.width > VIEWPORT.width)!;
+    const liveVignetteCanvas = activeEnv.createdCanvases.find(
+      (c) => c.width === VIEWPORT.width && c.height === VIEWPORT.height,
+    )!;
+    expect(liveStaticCanvas).toBeDefined();
+    expect(liveVignetteCanvas).toBeDefined();
+
+    // 3. Reused-canvas lost-context (getContext('2d') -> null) during floor transition zeroes BOTH old static & vignette canvases and falls back cleanly
+    liveStaticCanvas.forceNullContext = true;
+    liveVignetteCanvas.forceNullContext = true;
+    stage.reset();
+    drawDungeonViewport(stage.ctx, buildSmallDungeonView(2), VIEWPORT.width, VIEWPORT.height, 0.6);
+    expect(liveStaticCanvas.width).toBe(0);
+    expect(liveStaticCanvas.height).toBe(0);
+    expect(liveVignetteCanvas.width).toBe(0);
+    expect(liveVignetteCanvas.height).toBe(0);
     expect(stage.drawCount).toBeGreaterThan(0);
     expect(stage.saveDepth).toBe(0);
 
@@ -1194,23 +1350,31 @@ describe('[R3-3] tiles.ts bounded oldest-key eviction, floor cache release & zer
     const corridorCtx = createSpyCanvas2D();
     const mapClearSpy = vi.spyOn(Map.prototype, 'clear');
     const mapDeleteSpy = vi.spyOn(Map.prototype, 'delete');
+    const numericDeletes = (): number[] =>
+      mapDeleteSpy.mock.calls
+        .map((args) => args[0])
+        .filter((k): k is number => typeof k === 'number');
     try {
       for (let i = 0; i < 36; i += 1) {
         drawCorridorDepthPass(corridorCtx.ctx, corridorCells, corridorCells, 3, 3, null, 0, 0, 24 + i * 2, 1);
       }
       expect(mapClearSpy).not.toHaveBeenCalled();
-      expect(mapDeleteSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+      // Isolates CORRIDOR_DEPTH_KEY_CACHES numeric tsKey deletions from tileLinearGradByCtx string-key deletions!
+      expect(numericDeletes()).toEqual([240, 260, 280, 300]);
 
-      // Latest tileSize (94) hits both corridor key cache and tile linear gradient cache (0 new grads, 0 deletes)
-      const deletesBeforeRecent = mapDeleteSpy.mock.calls.length;
+      // Pre-threshold survivor tileSize=32 (tsKey=320, i=4) AND latest tileSize=94 (tsKey=940, i=35)
+      // MUST hit CORRIDOR_DEPTH_KEY_CACHES with 0 new numeric evictions!
+      drawCorridorDepthPass(corridorCtx.ctx, corridorCells, corridorCells, 3, 3, null, 0, 0, 32, 1);
+      expect(numericDeletes()).toEqual([240, 260, 280, 300]);
+
       corridorCtx.reset();
       drawCorridorDepthPass(corridorCtx.ctx, corridorCells, corridorCells, 3, 3, null, 0, 0, 94, 1);
       expect(corridorCtx.linearGradCalls).toBe(0);
-      expect(mapDeleteSpy.mock.calls.length).toBe(deletesBeforeRecent);
+      expect(numericDeletes()).toEqual([240, 260, 280, 300]);
 
-      // Oldest tileSize (24) was evicted from CORRIDOR_DEPTH_KEY_CACHES[1] -> re-inserting evicts 1 entry
+      // Oldest tileSize=24 (tsKey=240) was evicted -> re-inserting evicts the exact next oldest key tsKey=320
       drawCorridorDepthPass(corridorCtx.ctx, corridorCells, corridorCells, 3, 3, null, 0, 0, 24, 1);
-      expect(mapDeleteSpy.mock.calls.length).toBeGreaterThan(deletesBeforeRecent);
+      expect(numericDeletes()).toEqual([240, 260, 280, 300, 320]);
     } finally {
       mapClearSpy.mockRestore();
       mapDeleteSpy.mockRestore();

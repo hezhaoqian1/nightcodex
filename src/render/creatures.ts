@@ -3233,7 +3233,11 @@ function tryDrawWithSourceAtopFlash(
   bodyOffsetY: number,
   basePass: RenderPass,
 ): boolean {
-  if (typeof document === 'undefined' || typeof ctx.drawImage !== 'function') {
+  if (
+    typeof document === 'undefined' ||
+    typeof document.createElement !== 'function' ||
+    typeof ctx.drawImage !== 'function'
+  ) {
     return false;
   }
 
@@ -3264,7 +3268,7 @@ function tryDrawWithSourceAtopFlash(
     scratch.height = Math.max(scratch.height, pixelDim);
   }
 
-  const sCtx = scratch.getContext('2d');
+  const sCtx = typeof scratch.getContext === 'function' ? (scratch.getContext('2d') ?? null) : null;
   if (!sCtx) {
     releaseSharedFlashScratch();
     return false;

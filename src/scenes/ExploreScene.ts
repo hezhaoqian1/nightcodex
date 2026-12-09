@@ -7077,7 +7077,7 @@ export class ExploreScene extends Phaser.Scene {
         onChoose: (choice) => this.handleEliteTrialChoice(choice),
       });
 
-      if (typeof document !== 'undefined') {
+      if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
         const synCompat = document.createElement('div');
         synCompat.className = 'nc-relic-synergy-hud';
         synCompat.hidden = true;
@@ -7233,8 +7233,20 @@ export class ExploreScene extends Phaser.Scene {
       window.addEventListener('keyup', this.handleKeyUp, false);
     }
     if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      if (typeof document.removeEventListener === 'function') {
+        try {
+          document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+        } catch {
+          // Ignore partial/stub document listeners.
+        }
+      }
+      if (typeof document.addEventListener === 'function') {
+        try {
+          document.addEventListener('visibilitychange', this.handleVisibilityChange);
+        } catch {
+          // Ignore partial/stub document listeners.
+        }
+      }
     }
     const mql = safeMatchMedia('(prefers-reduced-motion: reduce)');
     if (mql !== null) {
@@ -8328,12 +8340,13 @@ export class ExploreScene extends Phaser.Scene {
     if (typeof document === 'undefined') {
       return null;
     }
+    const hasHtmlEl = typeof HTMLElement === 'function';
     const parent = this.game?.canvas?.parentElement;
-    if (parent instanceof HTMLElement) {
+    if (hasHtmlEl && parent instanceof HTMLElement) {
       return parent;
     }
-    const app = document.getElementById('app');
-    return app instanceof HTMLElement ? app : document.body;
+    const app = typeof document.getElementById === 'function' ? document.getElementById('app') : null;
+    return hasHtmlEl && app instanceof HTMLElement ? app : (document.body ?? null);
   }
 
   private resolveRendererClearsBeforeRender(): boolean {
@@ -18927,7 +18940,11 @@ export class ExploreScene extends Phaser.Scene {
       if (!isWarmup) {
         const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
         railBadge = this.railSpriteCache.get(railKey);
-        if (railBadge === undefined && typeof document !== 'undefined') {
+        if (
+          railBadge === undefined &&
+          typeof document !== 'undefined' &&
+          typeof document.createElement === 'function'
+        ) {
           if (this.railSpriteCache.size >= 32) {
             for (const oldCanvas of this.railSpriteCache.values()) {
               oldCanvas.width = 0;
@@ -18938,8 +18955,9 @@ export class ExploreScene extends Phaser.Scene {
           const badgeCanvas = document.createElement('canvas');
           badgeCanvas.width = 28;
           badgeCanvas.height = 28;
-          const badgeCtx = badgeCanvas.getContext('2d');
-          if (badgeCtx) {
+          const badgeCtx =
+            typeof badgeCanvas.getContext === 'function' ? (badgeCanvas.getContext('2d') ?? null) : null;
+          if (badgeCtx !== null) {
             drawCreatureScratch(
               badgeCtx,
               slot.speciesId,
@@ -18956,6 +18974,9 @@ export class ExploreScene extends Phaser.Scene {
             );
             this.railSpriteCache.set(railKey, badgeCanvas);
             railBadge = badgeCanvas;
+          } else {
+            badgeCanvas.width = 0;
+            badgeCanvas.height = 0;
           }
         }
       }
@@ -19397,6 +19418,7 @@ export class ExploreScene extends Phaser.Scene {
     const key = this.getBackdropDungeonKey(width, height);
     if (
       typeof document !== 'undefined' &&
+      typeof document.createElement === 'function' &&
       (this.settlementBackdropCanvas === null ||
         this.settlementBackdropCanvas.width !== width ||
         this.settlementBackdropCanvas.height !== height ||
@@ -19405,13 +19427,21 @@ export class ExploreScene extends Phaser.Scene {
       const cache = this.settlementBackdropCanvas ?? document.createElement('canvas');
       cache.width = width;
       cache.height = height;
-      const cacheCtx = cache.getContext('2d');
+      const cacheCtx =
+        typeof cache.getContext === 'function' ? (cache.getContext('2d') ?? null) : null;
       if (cacheCtx !== null) {
         drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0);
         cacheCtx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.78);
         cacheCtx.fillRect(0, 0, width, height);
         this.settlementBackdropCanvas = cache;
         this.settlementBackdropKey = key;
+      } else {
+        cache.width = 0;
+        cache.height = 0;
+        if (this.settlementBackdropCanvas === cache) {
+          this.settlementBackdropCanvas = null;
+          this.settlementBackdropKey = '';
+        }
       }
     }
 
@@ -19605,8 +19635,12 @@ export class ExploreScene extends Phaser.Scene {
       window.removeEventListener('keyup', this.handleKeyUp, false);
     }
     this.cachedCodexButtonPos = null;
-    if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      try {
+        document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+      } catch {
+        // Continue teardown even if document listener removal throws.
+      }
     }
     this.clearHeldMovement();
     this.clearBufferedBattleEntranceAction();

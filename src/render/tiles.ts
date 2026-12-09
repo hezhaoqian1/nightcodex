@@ -3469,10 +3469,7 @@ export function releaseTileFloorCache(): void {
     cachedViewportVignette = null;
   }
   if (cachedStaticDungeon !== null) {
-    if (cachedStaticDungeon.canvasCtx !== null) {
-      playerCloakGradByCtx.delete(cachedStaticDungeon.canvasCtx);
-      tileLinearGradByCtx.delete(cachedStaticDungeon.canvasCtx);
-    }
+    releaseTileContextCaches(cachedStaticDungeon.canvasCtx);
     cachedStaticDungeon.canvas.width = 0;
     cachedStaticDungeon.canvas.height = 0;
     cachedStaticDungeon.gridCells.length = 0;
@@ -6690,7 +6687,8 @@ export function drawDungeonViewport(
         staticCanvas.height = candidateH;
         canvasResized = true;
       }
-      staticCtx = staticCanvas.getContext('2d');
+      staticCtx =
+        typeof staticCanvas.getContext === 'function' ? (staticCanvas.getContext('2d') ?? null) : null;
       if (staticCtx !== null) {
         pad = candidatePad;
         bufW = candidateW;
