@@ -2641,4 +2641,405 @@ describe('R73 Audit R1 Regression Fixes ([P1-1], [P2-1], [P2-2], [P2-3])', () =>
       scene.dispose();
     }
   });
+
+  it('[Audit #1/#9(2)] renderExploreStage and landmark drawers suppress disabled traps (trapMode=false/undefined) and disabled sibling landmarks without deferring player Z-order', () => {
+    type StageRenderInternals = HeadlessSceneHandle & {
+      playerGlideFrom: Point | null;
+      playerGlideTo: Point | null;
+      playerWallBump: unknown;
+      shrineBurst: unknown;
+      trapBurst: unknown;
+      tideSurgeBurst: unknown;
+      altarBurst: unknown;
+      renderExploreStage(
+        ctx: CanvasRenderingContext2D,
+        vm: UiViewModel,
+        width: number,
+        height: number,
+      ): void;
+      drawResolvedRemnants(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+      ): void;
+      drawTrapLandmark(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+        animTime: number,
+      ): void;
+      drawSanctuaryHearths(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+        animTime: number,
+      ): void;
+      drawVaultLandmark(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+        animTime: number,
+      ): void;
+      drawAltarLandmark(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+        animTime: number,
+      ): void;
+      drawEliteTrialLandmark(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+        animTime: number,
+      ): void;
+    };
+
+    const totalOps = (h: SpyCtxHandle): number =>
+      h.strokeCount() + h.fillCount() + h.arcCount();
+
+    const clearTransientStageState = (s: StageRenderInternals): void => {
+      s.clearExploreAutoWalkPath(false);
+      s.clearExploreHoverPreview(false, false);
+      s.playerGlideFrom = null;
+      s.playerGlideTo = null;
+      s.playerWallBump = null;
+      s.shrineBurst = null;
+      s.trapBurst = null;
+      s.tideSurgeBurst = null;
+      s.altarBurst = null;
+      s.secretRevealBurst = null;
+    };
+
+    const metrics = { tileSize: 48, originX: 0, originY: 0 };
+    const { scene: rawScene } = mountHeadlessScene({ search: '?new=1&seed=7301&trap=0' });
+    const scene = rawScene as unknown as StageRenderInternals;
+
+    try {
+      // 1. Disabled traps (trapMode: false & trapMode: undefined): stepping onto (3,3) renders 0 trap calls,
+      //    does NOT defer player token Z-order (hasPlayerOnFloorLandmark === false), and direct drawTrapLandmark draws 0 ops.
+      const baseTrapStepState = buildControlledRunState({
+        width: 11,
+        height: 7,
+        playerPos: { x: 2, y: 3 },
+        stairsPos: { x: 9, y: 5 },
+        stairsUnlocked: true,
+        traps: [makeTrap('trap_disabled_stage', 3, 3, { visible: true })],
+        trapMode: false,
+      });
+      const trapOmittedState: RunState = { ...baseTrapStepState };
+      delete (trapOmittedState as { trapMode?: boolean }).trapMode;
+
+      const trapOffVariants: ReadonlyArray<{ readonly label: string; readonly state: RunState }> = [
+        { label: 'trapMode=false', state: { ...baseTrapStepState, trapMode: false } },
+        { label: 'trapMode=undefined', state: trapOmittedState },
+      ];
+
+      for (const variant of trapOffVariants) {
+        scene.runState = variant.state;
+        scene.refreshViewModel();
+        // Player actually steps onto the disabled trap tile (3,3)
+        scene.dispatch({ type: 'move', dir: 'right' });
+        expect(scene.runState?.dungeon.playerPos, `${variant.label} stepped onto (3,3)`).toEqual({
+          x: 3,
+          y: 3,
+        });
+        expect(scene.trapBurst, `${variant.label} no trapBurst`).toBeNull();
+
+        clearTransientStageState(scene);
+        scene.refreshViewModel();
+
+        const stageSpy = createCanvasSpyCtx();
+        let opsAtRemnantsEnd = -1;
+        const origRemnants = scene.drawResolvedRemnants.bind(scene);
+        const remnantsSpy = vi
+          .spyOn(scene, 'drawResolvedRemnants')
+          .mockImplementation((ctx, dungeon, m) => {
+            origRemnants(ctx, dungeon, m);
+            opsAtRemnantsEnd = totalOps(stageSpy);
+          });
+        const trapSpy = vi.spyOn(scene, 'drawTrapLandmark');
+        try {
+          scene.renderExploreStage(stageSpy.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
+          expect(trapSpy, `${variant.label} must not invoke drawTrapLandmark`).toHaveBeenCalledTimes(0);
+          expect(opsAtRemnantsEnd, `${variant.label} baseline floor+player ops`).toBeGreaterThan(0);
+          // Zero draws after Pass A0 start proves neither trap nor Pass-C deferred player token drew
+          expect(
+            totalOps(stageSpy),
+            `${variant.label} must not defer player Z-order to Pass C`,
+          ).toBe(opsAtRemnantsEnd);
+          expect(stageSpy.nonFinite).toEqual([]);
+        } finally {
+          trapSpy.mockRestore();
+          remnantsSpy.mockRestore();
+        }
+
+        // Defense-in-depth: direct drawTrapLandmark call while trapMode !== true draws 0 canvas ops
+        const directSpy = createCanvasSpyCtx();
+        scene.drawTrapLandmark(directSpy.ctx, scene.runState!.dungeon, metrics, 0.5);
+        expect(
+          totalOps(directSpy),
+          `${variant.label} direct drawTrapLandmark must draw 0 ops`,
+        ).toBe(0);
+      }
+
+      // 2. Control: trapMode === true MUST invoke drawTrapLandmark once AND defer player token to Pass C
+      const trapEnabledState = buildControlledRunState({
+        width: 11,
+        height: 7,
+        playerPos: { x: 3, y: 3 },
+        stairsPos: { x: 9, y: 5 },
+        stairsUnlocked: true,
+        traps: [makeTrap('trap_enabled_stage', 3, 3, { visible: true })],
+        trapMode: true,
+      });
+      scene.runState = trapEnabledState;
+      clearTransientStageState(scene);
+      scene.refreshViewModel();
+
+      const trapOnStageSpy = createCanvasSpyCtx();
+      let opsAtRemnantsOn = -1;
+      let opsAtTrapEnd = -1;
+      const origRemnantsOn = scene.drawResolvedRemnants.bind(scene);
+      const remnantsSpyOn = vi
+        .spyOn(scene, 'drawResolvedRemnants')
+        .mockImplementation((ctx, dungeon, m) => {
+          origRemnantsOn(ctx, dungeon, m);
+          opsAtRemnantsOn = totalOps(trapOnStageSpy);
+        });
+      const origDrawTrap = scene.drawTrapLandmark.bind(scene);
+      const trapSpyOn = vi
+        .spyOn(scene, 'drawTrapLandmark')
+        .mockImplementation((ctx, dungeon, m, t) => {
+          origDrawTrap(ctx, dungeon, m, t);
+          opsAtTrapEnd = totalOps(trapOnStageSpy);
+        });
+      try {
+        scene.renderExploreStage(
+          trapOnStageSpy.ctx,
+          scene.currentVm,
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+        expect(trapSpyOn).toHaveBeenCalledTimes(1);
+        expect(opsAtRemnantsOn).toBeGreaterThan(0);
+        expect(opsAtTrapEnd).toBeGreaterThan(opsAtRemnantsOn);
+        // Player token drawn strictly AFTER drawTrapLandmark in Pass C
+        expect(totalOps(trapOnStageSpy)).toBeGreaterThan(opsAtTrapEnd);
+        expect(trapOnStageSpy.nonFinite).toEqual([]);
+      } finally {
+        trapSpyOn.mockRestore();
+        remnantsSpyOn.mockRestore();
+      }
+
+      const directOnSpy = createCanvasSpyCtx();
+      scene.drawTrapLandmark(directOnSpy.ctx, trapEnabledState.dungeon, metrics, 0.5);
+      expect(totalOps(directOnSpy)).toBeGreaterThan(0);
+
+      // 3. Sibling landmark mode gating: sanctuaryMode, vaultMode, altarMode, eliteTrialMode
+      const siblingCases: ReadonlyArray<{
+        readonly label: string;
+        readonly modeKey: 'sanctuaryMode' | 'vaultMode' | 'altarMode' | 'eliteTrialMode';
+        readonly method:
+          | 'drawSanctuaryHearths'
+          | 'drawVaultLandmark'
+          | 'drawAltarLandmark'
+          | 'drawEliteTrialLandmark';
+        readonly makeActiveFloor: (base: RunState) => RunState;
+        readonly makeSpentFloor: (base: RunState) => RunState;
+      }> = [
+        {
+          label: 'sanctuaryMode',
+          modeKey: 'sanctuaryMode',
+          method: 'drawSanctuaryHearths',
+          makeActiveFloor: (base) => ({
+            ...base,
+            dungeon: {
+              ...base.dungeon,
+              sanctuaries: [{ id: 'sanc_gate_active', pos: { x: 3, y: 3 }, used: false }],
+            },
+          }),
+          makeSpentFloor: (base) => ({
+            ...base,
+            dungeon: {
+              ...base.dungeon,
+              sanctuaries: [{ id: 'sanc_gate_spent', pos: { x: 3, y: 3 }, used: true }],
+            },
+          }),
+        },
+        {
+          label: 'vaultMode',
+          modeKey: 'vaultMode',
+          method: 'drawVaultLandmark',
+          makeActiveFloor: (base) => ({
+            ...base,
+            dungeon: {
+              ...base.dungeon,
+              vaults: [{ id: 'vault_gate_active', pos: { x: 3, y: 3 }, opened: false, alertRadius: 3 }],
+            },
+          }),
+          makeSpentFloor: (base) => ({
+            ...base,
+            dungeon: {
+              ...base.dungeon,
+              vaults: [{ id: 'vault_gate_spent', pos: { x: 3, y: 3 }, opened: true, alertRadius: 3 }],
+            },
+          }),
+        },
+        {
+          label: 'altarMode',
+          modeKey: 'altarMode',
+          method: 'drawAltarLandmark',
+          makeActiveFloor: (base) => ({
+            ...base,
+            dungeon: {
+              ...base.dungeon,
+              altars: [
+                {
+                  id: 'altar_gate_active',
+                  pos: { x: 3, y: 3 },
+                  kind: 'vitality_pact',
+                  used: false,
+                  hpCostPct: 20,
+                },
+              ],
+            },
+          }),
+          makeSpentFloor: (base) => ({
+            ...base,
+            dungeon: {
+              ...base.dungeon,
+              altars: [
+                {
+                  id: 'altar_gate_spent',
+                  pos: { x: 3, y: 3 },
+                  kind: 'vitality_pact',
+                  used: true,
+                  hpCostPct: 20,
+                },
+              ],
+            },
+          }),
+        },
+        {
+          label: 'eliteTrialMode',
+          modeKey: 'eliteTrialMode',
+          method: 'drawEliteTrialLandmark',
+          makeActiveFloor: (base) => ({
+            ...base,
+            dungeon: {
+              ...base.dungeon,
+              eliteTrials: [
+                {
+                  id: 'trial_gate_active',
+                  pos: { x: 3, y: 3 },
+                  kind: 'iron_gauntlet',
+                  rewardKind: 'rare_relic',
+                  resolved: false,
+                },
+              ],
+            },
+          }),
+          makeSpentFloor: (base) => ({
+            ...base,
+            dungeon: {
+              ...base.dungeon,
+              eliteTrials: [
+                {
+                  id: 'trial_gate_spent',
+                  pos: { x: 3, y: 3 },
+                  kind: 'iron_gauntlet',
+                  rewardKind: 'rare_relic',
+                  resolved: true,
+                },
+              ],
+            },
+          }),
+        },
+      ];
+
+      const cleanBase = buildControlledRunState({
+        width: 11,
+        height: 7,
+        playerPos: { x: 3, y: 3 },
+        stairsPos: { x: 9, y: 5 },
+        stairsUnlocked: true,
+        trapMode: false,
+      });
+
+      for (const sc of siblingCases) {
+        const activeState = sc.makeActiveFloor(cleanBase);
+        const omittedState: RunState = { ...activeState };
+        delete (omittedState as Partial<Record<typeof sc.modeKey, boolean>>)[sc.modeKey];
+
+        for (const [tag, stateVariant] of [
+          [`${sc.label}=false`, { ...activeState, [sc.modeKey]: false } as RunState],
+          [`${sc.label}=undefined`, omittedState],
+        ] as const) {
+          scene.runState = stateVariant;
+          clearTransientStageState(scene);
+          scene.refreshViewModel();
+
+          const offSpy = createCanvasSpyCtx();
+          let opsAtRemnants = -1;
+          const origRem = scene.drawResolvedRemnants.bind(scene);
+          const remSpy = vi
+            .spyOn(scene, 'drawResolvedRemnants')
+            .mockImplementation((ctx, dungeon, m) => {
+              origRem(ctx, dungeon, m);
+              opsAtRemnants = totalOps(offSpy);
+            });
+          const drawSpy = vi.spyOn(scene, sc.method);
+          try {
+            scene.renderExploreStage(offSpy.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
+            expect(drawSpy, `${tag} must not call ${sc.method}`).toHaveBeenCalledTimes(0);
+            expect(opsAtRemnants).toBeGreaterThan(0);
+            expect(totalOps(offSpy), `${tag} must not defer player Z-order`).toBe(opsAtRemnants);
+          } finally {
+            drawSpy.mockRestore();
+            remSpy.mockRestore();
+          }
+
+          const directOff = createCanvasSpyCtx();
+          scene[sc.method](directOff.ctx, stateVariant.dungeon, metrics, 0.5);
+          expect(totalOps(directOff), `${tag} direct ${sc.method} must draw 0 ops`).toBe(0);
+        }
+
+        // Control: mode === true on spent landmark (no Pass D pill) draws landmark & defers player token to Pass C
+        const spentOnState = { ...sc.makeSpentFloor(cleanBase), [sc.modeKey]: true } as RunState;
+        scene.runState = spentOnState;
+        clearTransientStageState(scene);
+        scene.refreshViewModel();
+
+        const onSpy = createCanvasSpyCtx();
+        let opsAtRemOn = -1;
+        let opsAtLandmarkEnd = -1;
+        const origRemOn = scene.drawResolvedRemnants.bind(scene);
+        const remSpyOn = vi
+          .spyOn(scene, 'drawResolvedRemnants')
+          .mockImplementation((ctx, dungeon, m) => {
+            origRemOn(ctx, dungeon, m);
+            opsAtRemOn = totalOps(onSpy);
+          });
+        const origDraw = scene[sc.method].bind(scene);
+        const drawSpyOn = vi.spyOn(scene, sc.method).mockImplementation((ctx, dungeon, m, t) => {
+          origDraw(ctx, dungeon, m, t);
+          opsAtLandmarkEnd = totalOps(onSpy);
+        });
+        try {
+          scene.renderExploreStage(onSpy.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
+          expect(drawSpyOn, `${sc.label}=true must call ${sc.method}`).toHaveBeenCalledTimes(1);
+          expect(opsAtLandmarkEnd).toBeGreaterThan(opsAtRemOn);
+          expect(
+            totalOps(onSpy),
+            `${sc.label}=true must defer player token to Pass C`,
+          ).toBeGreaterThan(opsAtLandmarkEnd);
+        } finally {
+          drawSpyOn.mockRestore();
+          remSpyOn.mockRestore();
+        }
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
 });
