@@ -37,6 +37,7 @@ export interface BaseCampOverlayHandlers {
   readonly onOpenChronicle?: () => void;
   readonly onCardReveal?: (index: number, speciesId: string) => void;
   readonly onUnlockHighlight?: (unlockCount: number) => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface BaseCampUpdateOptions {
@@ -908,6 +909,7 @@ export function mountBaseCampOverlay(
       } else {
         queueRosterScrollCue();
       }
+      handlers?.onUiSound?.('focus');
     };
     btn.addEventListener('click', onClick);
     dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
@@ -943,6 +945,7 @@ export function mountBaseCampOverlay(
       } else {
         queueRosterScrollCue();
       }
+      handlers?.onUiSound?.('focus');
     };
     btn.addEventListener('click', onClick);
     dynamicCleanupFns.push(() => btn.removeEventListener('click', onClick));
@@ -1780,6 +1783,7 @@ export function mountBaseCampOverlay(
           if (!diff.unlocked) {
             pinnedDetail = infoDetail;
             setDetailContent(infoDetail, true);
+            handlers?.onUiSound?.('focus');
             return;
           }
           if (!canSelect || btn.disabled) return;
@@ -1923,6 +1927,7 @@ export function mountBaseCampOverlay(
           if (!relic.unlocked) {
             pinnedDetail = infoDetail;
             setDetailContent(infoDetail, true);
+            handlers?.onUiSound?.('focus');
             return;
           }
           if (!canSelect || btn.disabled) return;

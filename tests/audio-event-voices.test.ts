@@ -1,0 +1,1773 @@
+import { describe, expect, it } from 'vitest';
+import type { ProceduralVoiceResources } from '../src/audio/elementSfx';
+import {
+  buildBlockedThudVoice,
+  buildBossChargeVoice,
+  buildBossElementShiftVoice,
+  buildBossInterruptPayoffVoice,
+  buildBuffGainVoice,
+  buildCorrodeTideSurgeVoice,
+  buildDefeatStingerVoice,
+  buildEncounterStartVoice,
+  buildShieldGainVoice,
+  buildVaultAlarmVoice,
+  buildVictoryFanfareVoice,
+  buildWaitSettleVoice,
+  type EventVoiceResult,
+} from '../src/audio/eventVoices';
+import type { ElementId } from '../src/render/palette';
+
+// =============================================================================
+// Spec-Checked Mock WebAudio Harness
+// =============================================================================
+
+type ParamEventKind =
+  | 'setValueAtTime'
+  | 'linearRampToValueAtTime'
+  | 'exponentialRampToValueAtTime';
+
+interface RecordedParamEvent {
+  readonly kind: ParamEventKind;
+  readonly value: number;
+  readonly time: number;
+}
+
+interface ScheduledPoint {
+  readonly kind: 'set' | 'linear' | 'exp';
+  readonly value: number;
+  readonly time: number;
+}
+
+class MockAudioParam {
+  public readonly name: string;
+  public readonly events: RecordedParamEvent[] = [];
+  private readonly enforceStrictlyPositive: boolean;
+  private intrinsicValue: number;
+  private schedule: ScheduledPoint[] = [];
+
+  constructor(name: string, defaultValue: number, enforceStrictlyPositive = false) {
+    this.name = name;
+    this.intrinsicValue = defaultValue;
+    this.enforceStrictlyPositive = enforceStrictlyPositive;
+  }
+
+  public get value(): number {
+    return this.intrinsicValue;
+  }
+
+  public set value(next: number) {
+    if (!Number.isFinite(next)) {
+      throw new RangeError(`Non-finite AudioParam.value (${next}) on ${this.name}`);
+    }
+    if (this.enforceStrictlyPositive && next <= 0) {
+      throw new RangeError(`Non-positive AudioParam.value (${next}) on ${this.name}`);
+    }
+    this.intrinsicValue = next;
+  }
+
+  public setValueAtTime(value: number, startTime: number): MockAudioParam {
+    if (!Number.isFinite(value) || !Number.isFinite(startTime) || startTime < 0) {
+      throw new RangeError(`Invalid setValueAtTime(${value}, ${startTime}) on ${this.name}`);
+    }
+    if (this.enforceStrictlyPositive && value <= 0) {
+      throw new RangeError(`Non-positive setValueAtTime(${value}, ${startTime}) on ${this.name}`);
+    }
+    this.insertPoint({ kind: 'set', value, time: startTime });
+    this.events.push({ kind: 'setValueAtTime', value, time: startTime });
+    return this;
+  }
+
+  public linearRampToValueAtTime(value: number, endTime: number): MockAudioParam {
+    if (!Number.isFinite(value) || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(
+        `Invalid linearRampToValueAtTime(${value}, ${endTime}) on ${this.name}`,
+      );
+    }
+    if (this.enforceStrictlyPositive && value <= 0) {
+      throw new RangeError(
+        `Non-positive linearRampToValueAtTime(${value}, ${endTime}) on ${this.name}`,
+      );
+    }
+    this.requirePrecedingPointForRamp('linearRampToValueAtTime', value, endTime);
+    this.insertPoint({ kind: 'linear', value, time: endTime });
+    this.events.push({ kind: 'linearRampToValueAtTime', value, time: endTime });
+    return this;
+  }
+
+  public exponentialRampToValueAtTime(value: number, endTime: number): MockAudioParam {
+    if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(
+        `Invalid exponentialRampToValueAtTime(${value}, ${endTime}) on ${this.name}`,
+      );
+    }
+    const prev = this.requirePrecedingPointForRamp('exponentialRampToValueAtTime', value, endTime);
+    if (!Number.isFinite(prev.value) || prev.value <= 0) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime(${value}, ${endTime}) on ${this.name} requires strictly positive preceding value, got ${prev.value}`,
+      );
+    }
+    this.insertPoint({ kind: 'exp', value, time: endTime });
+    this.events.push({ kind: 'exponentialRampToValueAtTime', value, time: endTime });
+    return this;
+  }
+
+  public evaluateAt(timeSec: number): number {
+    const safeTime = Number.isFinite(timeSec) && timeSec >= 0 ? timeSec : 0;
+    let prevValue = this.intrinsicValue;
+    let prevTime = 0;
+
+    for (const point of this.schedule) {
+      if (point.time <= safeTime) {
+        prevValue = point.value;
+        prevTime = point.time;
+        continue;
+      }
+      if (point.kind === 'linear') {
+        if (point.time <= prevTime) {
+          return point.value;
+        }
+        const frac = (safeTime - prevTime) / (point.time - prevTime);
+        return prevValue + (point.value - prevValue) * frac;
+      }
+      if (point.kind === 'exp') {
+        if (point.time <= prevTime || prevValue <= 0 || point.value <= 0) {
+          return point.value;
+        }
+        const frac = (safeTime - prevTime) / (point.time - prevTime);
+        return prevValue * Math.pow(point.value / prevValue, frac);
+      }
+      return prevValue;
+    }
+
+    return prevValue;
+  }
+
+  public getAllScheduledValues(): number[] {
+    const out: number[] = [this.intrinsicValue];
+    for (const ev of this.events) {
+      out.push(ev.value);
+    }
+    return out;
+  }
+
+  private requirePrecedingPointForRamp(
+    methodName: string,
+    value: number,
+    endTime: number,
+  ): ScheduledPoint {
+    if (this.schedule.length === 0) {
+      throw new RangeError(
+        `${methodName}(${value}, ${endTime}) on ${this.name} requires a preceding scheduled event`,
+      );
+    }
+    const prev = this.schedule[this.schedule.length - 1]!;
+    if (!(prev.time < endTime)) {
+      throw new RangeError(
+        `${methodName}(${value}, ${endTime}) on ${this.name} requires strictly earlier preceding event time (${prev.time})`,
+      );
+    }
+    return prev;
+  }
+
+  private insertPoint(point: ScheduledPoint): void {
+    this.schedule.push(point);
+    this.schedule.sort((a, b) => a.time - b.time);
+  }
+}
+
+type MockNodeKind = 'gain' | 'biquadFilter' | 'oscillator' | 'bufferSource';
+
+class MockAudioNode {
+  public readonly nodeKind: MockNodeKind;
+  public readonly connections: MockAudioNode[] = [];
+  public disconnectCount = 0;
+
+  constructor(nodeKind: MockNodeKind) {
+    this.nodeKind = nodeKind;
+  }
+
+  public connect<T extends MockAudioNode>(destination: T): T {
+    this.connections.push(destination);
+    return destination;
+  }
+
+  public disconnect(): void {
+    this.disconnectCount += 1;
+    this.connections.length = 0;
+  }
+}
+
+class MockGainNode extends MockAudioNode {
+  public readonly gain = new MockAudioParam('gain', 1, false);
+
+  constructor() {
+    super('gain');
+  }
+}
+
+class MockBiquadFilterNode extends MockAudioNode {
+  public type: BiquadFilterType = 'lowpass';
+  public readonly frequency = new MockAudioParam('frequency', 350, true);
+  public readonly Q = new MockAudioParam('Q', 1, true);
+
+  constructor() {
+    super('biquadFilter');
+  }
+}
+
+class MockAudioBuffer {
+  public readonly numberOfChannels: number;
+  public readonly length: number;
+  public readonly sampleRate: number;
+  public readonly duration: number;
+  public readonly label: string;
+
+  constructor(
+    durationSec: number,
+    sampleRate: number,
+    label = 'noise',
+    explicitLength?: number,
+  ) {
+    this.numberOfChannels = 1;
+    this.sampleRate = sampleRate;
+    if (explicitLength !== undefined) {
+      this.length = explicitLength;
+      this.duration = durationSec;
+    } else if (!Number.isFinite(durationSec) || durationSec <= 0) {
+      this.length = 0;
+      this.duration = durationSec;
+    } else {
+      this.length = Math.max(1, Math.round(durationSec * sampleRate));
+      this.duration = this.length / sampleRate;
+    }
+    this.label = label;
+  }
+}
+
+type BeforeStartHook = (source: MockOscillatorNode | MockAudioBufferSourceNode) => void;
+
+class MockOscillatorNode extends MockAudioNode {
+  public type: OscillatorType = 'sine';
+  public readonly frequency = new MockAudioParam('frequency', 440, true);
+  public onended: ((this: AudioScheduledSourceNode, ev: Event) => unknown) | null = null;
+  public started = false;
+  public startTime: number | null = null;
+  public stopTime: number | null = null;
+  private readonly onBeforeStart: BeforeStartHook | undefined;
+
+  constructor(onBeforeStart?: BeforeStartHook) {
+    super('oscillator');
+    this.onBeforeStart = onBeforeStart;
+  }
+
+  public start(when = 0): void {
+    this.onBeforeStart?.(this);
+    if (this.started) {
+      throw new Error('OscillatorNode cannot be started twice');
+    }
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid oscillator start(${when})`);
+    }
+    this.started = true;
+    this.startTime = when;
+  }
+
+  public stop(when?: number): void {
+    if (!this.started) {
+      throw new Error('OscillatorNode cannot be stopped before start');
+    }
+    if (when === undefined || !Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid oscillator stop(${String(when)})`);
+    }
+    if (this.startTime !== null && when <= this.startTime) {
+      throw new RangeError(
+        `OscillatorNode stop(${when}) must be strictly greater than start(${this.startTime})`,
+      );
+    }
+    this.stopTime = when;
+  }
+
+  public get effectiveStopTime(): number | null {
+    return this.stopTime;
+  }
+}
+
+class MockAudioBufferSourceNode extends MockAudioNode {
+  public buffer: MockAudioBuffer | null = null;
+  public onended: ((this: AudioScheduledSourceNode, ev: Event) => unknown) | null = null;
+  public started = false;
+  public startTime: number | null = null;
+  public startOffset: number | null = null;
+  public startDuration: number | null = null;
+  public stopTime: number | null = null;
+  private readonly onBeforeStart: BeforeStartHook | undefined;
+
+  constructor(onBeforeStart?: BeforeStartHook) {
+    super('bufferSource');
+    this.onBeforeStart = onBeforeStart;
+  }
+
+  public start(when = 0, offset = 0, duration?: number): void {
+    this.onBeforeStart?.(this);
+    if (this.started) {
+      throw new Error('AudioBufferSourceNode cannot be started twice');
+    }
+    if (this.buffer === null) {
+      throw new Error('AudioBufferSourceNode started with null buffer');
+    }
+    if (!Number.isFinite(this.buffer.length) || this.buffer.length <= 0) {
+      throw new RangeError(
+        `AudioBufferSourceNode started with unusable buffer.length=${this.buffer.length}`,
+      );
+    }
+    if (!Number.isFinite(this.buffer.duration) || this.buffer.duration <= 0) {
+      throw new RangeError(
+        `AudioBufferSourceNode started with unusable buffer.duration=${this.buffer.duration}`,
+      );
+    }
+    if (!Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid bufferSource start when=${when}`);
+    }
+    if (!Number.isFinite(offset) || offset < 0) {
+      throw new RangeError(`Invalid bufferSource start offset=${offset}`);
+    }
+    if (duration === undefined || !Number.isFinite(duration) || duration <= 0) {
+      throw new RangeError(`Invalid bufferSource start duration=${String(duration)}`);
+    }
+    if (offset + duration > this.buffer.duration + 1e-9) {
+      throw new RangeError(
+        `bufferSource slice [${offset}, ${offset + duration}] exceeds buffer.duration (${this.buffer.duration})`,
+      );
+    }
+    this.started = true;
+    this.startTime = when;
+    this.startOffset = offset;
+    this.startDuration = duration;
+  }
+
+  public stop(when?: number): void {
+    if (!this.started) {
+      throw new Error('AudioBufferSourceNode cannot be stopped before start');
+    }
+    if (when !== undefined && (!Number.isFinite(when) || when < 0)) {
+      throw new RangeError(`Invalid bufferSource stop(${when})`);
+    }
+    this.stopTime = when ?? this.effectiveStopTime;
+  }
+
+  public get effectiveStopTime(): number | null {
+    if (this.stopTime !== null) {
+      return this.stopTime;
+    }
+    if (this.startTime !== null && this.startDuration !== null) {
+      return this.startTime + this.startDuration;
+    }
+    return null;
+  }
+}
+
+interface MockAudioContextOptions {
+  readonly sampleRate?: number;
+  readonly trackedSources?: readonly AudioScheduledSourceNode[];
+  readonly failOnGainIndex?: number;
+  readonly failOnFilterIndex?: number;
+  readonly failOnOscIndex?: number;
+  readonly failOnBufferSourceIndex?: number;
+  readonly failOnStartIndex?: number;
+  readonly failOnOscStartIndex?: number;
+  readonly failOnBufferSourceStartIndex?: number;
+}
+
+class MockAudioContext {
+  public readonly sampleRate: number;
+  public currentTime = 0;
+  public readonly createdGains: MockGainNode[] = [];
+  public readonly createdFilters: MockBiquadFilterNode[] = [];
+  public readonly createdOscillators: MockOscillatorNode[] = [];
+  public readonly createdBufferSources: MockAudioBufferSourceNode[] = [];
+  private readonly trackedSources: readonly AudioScheduledSourceNode[] | undefined;
+  private readonly failOnGainIndex: number | undefined;
+  private readonly failOnFilterIndex: number | undefined;
+  private readonly failOnOscIndex: number | undefined;
+  private readonly failOnBufferSourceIndex: number | undefined;
+  private readonly failOnStartIndex: number | undefined;
+  private readonly failOnOscStartIndex: number | undefined;
+  private readonly failOnBufferSourceStartIndex: number | undefined;
+  private gainCounter = 0;
+  private filterCounter = 0;
+  private oscCounter = 0;
+  private bufferSourceCounter = 0;
+  private startCounter = 0;
+  private oscStartCounter = 0;
+  private bufferSourceStartCounter = 0;
+
+  constructor(opts?: MockAudioContextOptions) {
+    this.sampleRate = opts?.sampleRate ?? 44100;
+    this.trackedSources = opts?.trackedSources;
+    this.failOnGainIndex = opts?.failOnGainIndex;
+    this.failOnFilterIndex = opts?.failOnFilterIndex;
+    this.failOnOscIndex = opts?.failOnOscIndex;
+    this.failOnBufferSourceIndex = opts?.failOnBufferSourceIndex;
+    this.failOnStartIndex = opts?.failOnStartIndex;
+    this.failOnOscStartIndex = opts?.failOnOscStartIndex;
+    this.failOnBufferSourceStartIndex = opts?.failOnBufferSourceStartIndex;
+  }
+
+  public createGain(): MockGainNode {
+    this.gainCounter += 1;
+    if (this.failOnGainIndex !== undefined && this.gainCounter === this.failOnGainIndex) {
+      throw new Error(`Injected createGain failure #${this.gainCounter}`);
+    }
+    const node = new MockGainNode();
+    this.createdGains.push(node);
+    return node;
+  }
+
+  public createBiquadFilter(): MockBiquadFilterNode {
+    this.filterCounter += 1;
+    if (this.failOnFilterIndex !== undefined && this.filterCounter === this.failOnFilterIndex) {
+      throw new Error(`Injected createBiquadFilter failure #${this.filterCounter}`);
+    }
+    const node = new MockBiquadFilterNode();
+    this.createdFilters.push(node);
+    return node;
+  }
+
+  public createOscillator(): MockOscillatorNode {
+    this.oscCounter += 1;
+    if (this.failOnOscIndex !== undefined && this.oscCounter === this.failOnOscIndex) {
+      throw new Error(`Injected createOscillator failure #${this.oscCounter}`);
+    }
+    const osc = new MockOscillatorNode((src) => this.handleBeforeSourceStart(src));
+    this.createdOscillators.push(osc);
+    return osc;
+  }
+
+  public createBufferSource(): MockAudioBufferSourceNode {
+    this.bufferSourceCounter += 1;
+    if (
+      this.failOnBufferSourceIndex !== undefined &&
+      this.bufferSourceCounter === this.failOnBufferSourceIndex
+    ) {
+      throw new Error(`Injected createBufferSource failure #${this.bufferSourceCounter}`);
+    }
+    const src = new MockAudioBufferSourceNode((s) => this.handleBeforeSourceStart(s));
+    this.createdBufferSources.push(src);
+    return src;
+  }
+
+  private handleBeforeSourceStart(source: MockOscillatorNode | MockAudioBufferSourceNode): void {
+    if (
+      this.trackedSources !== undefined &&
+      !this.trackedSources.includes(source as unknown as AudioScheduledSourceNode)
+    ) {
+      throw new Error(
+        `${source.nodeKind}.start() called before source was registered in resources.sources`,
+      );
+    }
+    this.startCounter += 1;
+    if (this.failOnStartIndex !== undefined && this.startCounter === this.failOnStartIndex) {
+      throw new Error(`Injected start failure #${this.startCounter}`);
+    }
+    if (source instanceof MockOscillatorNode) {
+      this.oscStartCounter += 1;
+      if (
+        this.failOnOscStartIndex !== undefined &&
+        this.oscStartCounter === this.failOnOscStartIndex
+      ) {
+        throw new Error(`Injected oscillator start failure #${this.oscStartCounter}`);
+      }
+    } else {
+      this.bufferSourceStartCounter += 1;
+      if (
+        this.failOnBufferSourceStartIndex !== undefined &&
+        this.bufferSourceStartCounter === this.failOnBufferSourceStartIndex
+      ) {
+        throw new Error(
+          `Injected bufferSource start failure #${this.bufferSourceStartCounter}`,
+        );
+      }
+    }
+  }
+}
+
+interface HarnessOptions {
+  readonly sampleRate?: number;
+  readonly startTimeSec?: number;
+  readonly whiteNoiseDurationSec?: number | null;
+  readonly pinkNoiseDurationSec?: number | null;
+  readonly whiteNoiseBuffer?: MockAudioBuffer | null | undefined;
+  readonly pinkNoiseBuffer?: MockAudioBuffer | null | undefined;
+  readonly rng?: () => number;
+  readonly failOnGainIndex?: number;
+  readonly failOnFilterIndex?: number;
+  readonly failOnOscIndex?: number;
+  readonly failOnBufferSourceIndex?: number;
+  readonly failOnStartIndex?: number;
+  readonly failOnOscStartIndex?: number;
+  readonly failOnBufferSourceStartIndex?: number;
+}
+
+interface VoiceHarness {
+  readonly ctx: MockAudioContext;
+  readonly dest: MockGainNode;
+  readonly resources: ProceduralVoiceResources;
+  readonly whiteNoiseBuffer: MockAudioBuffer | null | undefined;
+  readonly pinkNoiseBuffer: MockAudioBuffer | null | undefined;
+}
+
+function createHarness(opts?: HarnessOptions): VoiceHarness {
+  const sampleRate = opts?.sampleRate ?? 44100;
+  const sources: AudioScheduledSourceNode[] = [];
+  const nodes: AudioNode[] = [];
+
+  const ctx = new MockAudioContext({
+    sampleRate,
+    trackedSources: sources,
+    failOnGainIndex: opts?.failOnGainIndex,
+    failOnFilterIndex: opts?.failOnFilterIndex,
+    failOnOscIndex: opts?.failOnOscIndex,
+    failOnBufferSourceIndex: opts?.failOnBufferSourceIndex,
+    failOnStartIndex: opts?.failOnStartIndex,
+    failOnOscStartIndex: opts?.failOnOscStartIndex,
+    failOnBufferSourceStartIndex: opts?.failOnBufferSourceStartIndex,
+  });
+  // Create shared destination bus outside tracked voice gains
+  const dest = new MockGainNode();
+  const safeBufferSr = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
+  const whiteDur = opts?.whiteNoiseDurationSec === undefined ? 1.5 : opts.whiteNoiseDurationSec;
+  const pinkDur = opts?.pinkNoiseDurationSec === undefined ? 2.0 : opts.pinkNoiseDurationSec;
+  const whiteNoiseBuffer =
+    opts && 'whiteNoiseBuffer' in opts
+      ? opts.whiteNoiseBuffer
+      : whiteDur !== null
+        ? new MockAudioBuffer(whiteDur, safeBufferSr, 'white')
+        : null;
+  const pinkNoiseBuffer =
+    opts && 'pinkNoiseBuffer' in opts
+      ? opts.pinkNoiseBuffer
+      : pinkDur !== null
+        ? new MockAudioBuffer(pinkDur, safeBufferSr, 'pink')
+        : null;
+
+  const resources: ProceduralVoiceResources = {
+    ctx: ctx as unknown as AudioContext,
+    dest: dest as unknown as GainNode,
+    startTimeSec: opts?.startTimeSec ?? 1.25,
+    whiteNoiseBuffer: whiteNoiseBuffer as unknown as AudioBuffer | null,
+    pinkNoiseBuffer: pinkNoiseBuffer as unknown as AudioBuffer | null,
+    rng: opts?.rng ?? (() => 0.37),
+    sources,
+    nodes,
+  };
+
+  return { ctx, dest, resources, whiteNoiseBuffer, pinkNoiseBuffer };
+}
+
+// =============================================================================
+// Graph Analysis & Spec Assertion Helpers
+// =============================================================================
+
+function collectSourcePathsToDest(
+  node: MockAudioNode,
+  dest: MockGainNode,
+  pathGains: MockGainNode[],
+  out: MockGainNode[][],
+  visited = new Set<MockAudioNode>(),
+): void {
+  if (node === dest) {
+    out.push([...pathGains]);
+    return;
+  }
+  if (visited.has(node)) {
+    return;
+  }
+  visited.add(node);
+  const nextGains = node instanceof MockGainNode ? [...pathGains, node] : pathGains;
+  for (const next of node.connections) {
+    collectSourcePathsToDest(next, dest, nextGains, out, visited);
+  }
+  visited.delete(node);
+}
+
+/**
+ * Evaluates the exact summed instantaneous envelope amplitude across all concurrent
+ * audio paths reaching `dest` over `[startSec, endTimeSec]`, sampling BOTH a fine
+ * time grid AND every exact `AudioParam` event timestamp so narrow off-grid peaks
+ * are never under-sampled.
+ */
+function computeInstantaneousPeakGain(
+  harness: VoiceHarness,
+  startSec: number,
+  endTimeSec: number,
+  stepSec = 0.001,
+): number {
+  const allSources: (MockOscillatorNode | MockAudioBufferSourceNode)[] = [
+    ...harness.ctx.createdOscillators,
+    ...harness.ctx.createdBufferSources,
+  ];
+  const sourceChains = allSources.map((src) => {
+    const paths: MockGainNode[][] = [];
+    collectSourcePathsToDest(src, harness.dest, [], paths);
+    return {
+      start: src.startTime ?? 0,
+      stop: src.effectiveStopTime ?? 0,
+      paths,
+    };
+  });
+
+  const safeStart = Number.isFinite(startSec) && startSec >= 0 ? startSec : 0;
+  const safeEnd = Math.max(safeStart + stepSec, endTimeSec);
+
+  const sampleTimes = new Set<number>();
+  for (let tau = safeStart; tau <= safeEnd + 1e-9; tau += stepSec) {
+    sampleTimes.add(tau);
+  }
+  sampleTimes.add(safeEnd);
+
+  for (const gain of harness.ctx.createdGains) {
+    for (const ev of gain.gain.events) {
+      if (
+        Number.isFinite(ev.time) &&
+        ev.time >= safeStart - 1e-9 &&
+        ev.time <= safeEnd + 1e-9
+      ) {
+        sampleTimes.add(ev.time);
+      }
+    }
+  }
+  for (const chain of sourceChains) {
+    if (
+      Number.isFinite(chain.start) &&
+      chain.start >= safeStart - 1e-9 &&
+      chain.start <= safeEnd + 1e-9
+    ) {
+      sampleTimes.add(chain.start);
+    }
+    if (
+      Number.isFinite(chain.stop) &&
+      chain.stop >= safeStart - 1e-9 &&
+      chain.stop <= safeEnd + 1e-9
+    ) {
+      sampleTimes.add(chain.stop);
+    }
+  }
+
+  let maxSum = 0;
+  for (const tau of sampleTimes) {
+    let sum = 0;
+    for (const chain of sourceChains) {
+      if (tau < chain.start - 1e-9 || tau > chain.stop + 1e-9) {
+        continue;
+      }
+      for (const gains of chain.paths) {
+        let branchGain = 1.0;
+        for (const g of gains) {
+          branchGain *= g.gain.evaluateAt(tau);
+        }
+        sum += branchGain;
+      }
+    }
+    if (sum > maxSum) {
+      maxSum = sum;
+    }
+  }
+
+  return maxSum;
+}
+
+function assertMonotonicParamSchedule(param: MockAudioParam): void {
+  const events = param.events;
+  expect(events.length).toBeGreaterThan(0);
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i]!;
+    expect(Number.isFinite(ev.time)).toBe(true);
+    expect(ev.time).toBeGreaterThanOrEqual(0);
+    if (i === 0) {
+      expect(ev.kind).toBe('setValueAtTime');
+    } else {
+      const prev = events[i - 1]!;
+      if (
+        ev.kind === 'linearRampToValueAtTime' ||
+        ev.kind === 'exponentialRampToValueAtTime'
+      ) {
+        expect(ev.time).toBeGreaterThan(prev.time);
+      } else {
+        expect(ev.time).toBeGreaterThanOrEqual(prev.time);
+      }
+    }
+  }
+}
+
+function assertAllCreatedResourcesTracked(harness: VoiceHarness): void {
+  const createdNodes: MockAudioNode[] = [
+    ...harness.ctx.createdGains,
+    ...harness.ctx.createdFilters,
+  ];
+  const createdSources: MockAudioNode[] = [
+    ...harness.ctx.createdOscillators,
+    ...harness.ctx.createdBufferSources,
+  ];
+
+  expect(harness.resources.nodes.length).toBe(createdNodes.length);
+  const nodeSet = new Set<unknown>(harness.resources.nodes);
+  expect(nodeSet.size).toBe(createdNodes.length);
+  expect(nodeSet.has(harness.dest)).toBe(false);
+  for (const node of createdNodes) {
+    expect(nodeSet.has(node)).toBe(true);
+  }
+
+  expect(harness.resources.sources.length).toBe(createdSources.length);
+  const sourceSet = new Set<unknown>(harness.resources.sources);
+  expect(sourceSet.size).toBe(createdSources.length);
+  for (const src of createdSources) {
+    expect(sourceSet.has(src)).toBe(true);
+  }
+}
+
+function getMasterLowpassInitialHz(harness: VoiceHarness): number {
+  const masterLp = harness.ctx.createdFilters.find(
+    (f) => f.type === 'lowpass' && f.connections.includes(harness.dest),
+  );
+  if (masterLp === undefined) {
+    throw new Error('Expected a master lowpass filter connected directly to dest');
+  }
+  return masterLp.frequency.value;
+}
+
+function assertVoiceSpecCompliance(
+  harness: VoiceHarness,
+  result: EventVoiceResult,
+  maxPeakGain: number,
+): void {
+  const { ctx, dest, resources } = harness;
+  const sr = ctx.sampleRate;
+  const nyquistCap = Number.isFinite(sr) && sr > 0 ? Math.min(18000, sr * 0.45) : 18000;
+
+  // 1. Finite positive endTimeSec
+  expect(Number.isFinite(result.endTimeSec)).toBe(true);
+  const safeStart =
+    Number.isFinite(resources.startTimeSec) && resources.startTimeSec >= 0
+      ? resources.startTimeSec
+      : 0;
+  expect(result.endTimeSec).toBeGreaterThan(safeStart);
+
+  // 2. Exact node registration: every created GainNode/BiquadFilterNode is in `nodes` (no dest, no duplicates)
+  const createdProcessingNodes: MockAudioNode[] = [...ctx.createdGains, ...ctx.createdFilters];
+  expect(resources.nodes.length).toBe(createdProcessingNodes.length);
+  const nodeSet = new Set<unknown>(resources.nodes);
+  expect(nodeSet.size).toBe(resources.nodes.length);
+  expect(nodeSet.has(dest)).toBe(false);
+  for (const node of createdProcessingNodes) {
+    expect(nodeSet.has(node)).toBe(true);
+  }
+
+  // 3. Exact source registration: every created OscillatorNode/BufferSourceNode is in `sources`
+  const createdSources: (MockOscillatorNode | MockAudioBufferSourceNode)[] = [
+    ...ctx.createdOscillators,
+    ...ctx.createdBufferSources,
+  ];
+  expect(createdSources.length).toBeGreaterThan(0);
+  expect(resources.sources.length).toBe(createdSources.length);
+  const sourceSet = new Set<unknown>(resources.sources);
+  expect(sourceSet.size).toBe(resources.sources.length);
+  for (const src of createdSources) {
+    expect(sourceSet.has(src)).toBe(true);
+  }
+
+  // 4. Every source is started, stops strictly after startTime and strictly before endTimeSec, and reaches dest
+  for (const src of createdSources) {
+    expect(src.started).toBe(true);
+    expect(src.startTime).not.toBeNull();
+    expect(src.startTime!).toBeGreaterThanOrEqual(0);
+    const stop = src.effectiveStopTime;
+    expect(stop).not.toBeNull();
+    expect(stop!).toBeGreaterThan(src.startTime!);
+    expect(stop!).toBeLessThan(result.endTimeSec);
+
+    const paths: MockGainNode[][] = [];
+    collectSourcePathsToDest(src, dest, [], paths);
+    expect(paths.length).toBeGreaterThan(0);
+  }
+
+  // 5. Aesthetic craft: zero square/sawtooth oscillators; strictly positive Nyquist-safe frequencies & monotonic ramps
+  for (const osc of ctx.createdOscillators) {
+    expect(osc.type === 'sine' || osc.type === 'triangle').toBe(true);
+    assertMonotonicParamSchedule(osc.frequency);
+    for (const hz of osc.frequency.getAllScheduledValues()) {
+      expect(Number.isFinite(hz)).toBe(true);
+      expect(hz).toBeGreaterThan(0);
+      expect(hz).toBeLessThanOrEqual(nyquistCap + 1e-6);
+      if (nyquistCap >= 20) {
+        expect(hz).toBeGreaterThanOrEqual(20 - 1e-6);
+      }
+    }
+  }
+
+  // 6. Strictly positive Nyquist-safe filter frequencies, monotonic ramps & positive finite Q
+  for (const filter of ctx.createdFilters) {
+    assertMonotonicParamSchedule(filter.frequency);
+    for (const hz of filter.frequency.getAllScheduledValues()) {
+      expect(Number.isFinite(hz)).toBe(true);
+      expect(hz).toBeGreaterThan(0);
+      expect(hz).toBeLessThanOrEqual(nyquistCap + 1e-6);
+      if (nyquistCap >= 20) {
+        expect(hz).toBeGreaterThanOrEqual(20 - 1e-6);
+      }
+    }
+    for (const q of filter.Q.getAllScheduledValues()) {
+      expect(Number.isFinite(q)).toBe(true);
+      expect(q).toBeGreaterThan(0);
+      expect(q).toBeLessThanOrEqual(20);
+    }
+  }
+
+  // 7. Exponential ramp floor >= MIN_EXP_GAIN (0.0001) & monotonic schedule on all gains
+  for (const gain of ctx.createdGains) {
+    assertMonotonicParamSchedule(gain.gain);
+    for (const ev of gain.gain.events) {
+      if (ev.kind === 'exponentialRampToValueAtTime') {
+        expect(ev.value).toBeGreaterThanOrEqual(0.0001);
+      }
+    }
+  }
+
+  // 8. Peak gain strictly bounded within headroom ceiling
+  const peak = computeInstantaneousPeakGain(harness, safeStart, result.endTimeSec);
+  expect(peak).toBeGreaterThan(0.001);
+  expect(peak).toBeLessThanOrEqual(maxPeakGain);
+}
+
+// =============================================================================
+// Parameterized Registry of All 12 Event Voice Builders
+// =============================================================================
+
+interface VoiceBuilderEntry {
+  readonly name: string;
+  readonly maxPeakGain: number;
+  readonly minDurSec: number;
+  readonly maxDurSec: number;
+  readonly invoke: (
+    resources: ProceduralVoiceResources,
+    opts?: { reducedStimulus?: boolean; gainScale?: number },
+  ) => EventVoiceResult;
+}
+
+const ALL_12_VOICE_BUILDERS: readonly VoiceBuilderEntry[] = [
+  {
+    name: 'buildVictoryFanfareVoice (normal)',
+    maxPeakGain: 0.34,
+    minDurSec: 1.35,
+    maxDurSec: 1.6,
+    invoke: (r, o) => buildVictoryFanfareVoice(r, { isFinalBoss: false, ...o }),
+  },
+  {
+    name: 'buildVictoryFanfareVoice (isFinalBoss)',
+    maxPeakGain: 0.34,
+    minDurSec: 1.55,
+    maxDurSec: 1.85,
+    invoke: (r, o) => buildVictoryFanfareVoice(r, { isFinalBoss: true, ...o }),
+  },
+  {
+    name: 'buildDefeatStingerVoice',
+    maxPeakGain: 0.3,
+    minDurSec: 1.1,
+    maxDurSec: 1.35,
+    invoke: (r, o) => buildDefeatStingerVoice(r, o),
+  },
+  {
+    name: 'buildShieldGainVoice',
+    maxPeakGain: 0.3,
+    minDurSec: 0.22,
+    maxDurSec: 0.34,
+    invoke: (r, o) => buildShieldGainVoice(r, { element: 'wood', ...o }),
+  },
+  {
+    name: 'buildBuffGainVoice',
+    maxPeakGain: 0.3,
+    minDurSec: 0.2,
+    maxDurSec: 0.32,
+    invoke: (r, o) => buildBuffGainVoice(r, { statusId: 'ember', ...o }),
+  },
+  {
+    name: 'buildBossChargeVoice',
+    maxPeakGain: 0.3,
+    minDurSec: 0.48,
+    maxDurSec: 0.62,
+    invoke: (r, o) => buildBossChargeVoice(r, { element: 'fire', ...o }),
+  },
+  {
+    name: 'buildBossElementShiftVoice',
+    maxPeakGain: 0.3,
+    minDurSec: 0.35,
+    maxDurSec: 0.48,
+    invoke: (r, o) => buildBossElementShiftVoice(r, { toElement: 'water', ...o }),
+  },
+  {
+    name: 'buildBossInterruptPayoffVoice',
+    maxPeakGain: 0.3,
+    minDurSec: 0.38,
+    maxDurSec: 0.52,
+    invoke: (r, o) => buildBossInterruptPayoffVoice(r, { element: 'metal', ...o }),
+  },
+  {
+    name: 'buildBlockedThudVoice (wall)',
+    maxPeakGain: 0.14,
+    minDurSec: 0.06,
+    maxDurSec: 0.13,
+    invoke: (r, o) => buildBlockedThudVoice(r, { kind: 'wall', ...o }),
+  },
+  {
+    name: 'buildBlockedThudVoice (rejected)',
+    maxPeakGain: 0.14,
+    minDurSec: 0.09,
+    maxDurSec: 0.16,
+    invoke: (r, o) => buildBlockedThudVoice(r, { kind: 'rejected', ...o }),
+  },
+  {
+    name: 'buildEncounterStartVoice (normal)',
+    maxPeakGain: 0.3,
+    minDurSec: 0.2,
+    maxDurSec: 0.32,
+    invoke: (r, o) => buildEncounterStartVoice(r, { tier: 'normal', initiatedBy: 'player', ...o }),
+  },
+  {
+    name: 'buildEncounterStartVoice (elite)',
+    maxPeakGain: 0.3,
+    minDurSec: 0.3,
+    maxDurSec: 0.42,
+    invoke: (r, o) => buildEncounterStartVoice(r, { tier: 'elite', initiatedBy: 'player', ...o }),
+  },
+  {
+    name: 'buildEncounterStartVoice (elite ambush)',
+    maxPeakGain: 0.3,
+    minDurSec: 0.36,
+    maxDurSec: 0.48,
+    invoke: (r, o) => buildEncounterStartVoice(r, { tier: 'elite', initiatedBy: 'enemy', ...o }),
+  },
+  {
+    name: 'buildEncounterStartVoice (enemy ambush)',
+    maxPeakGain: 0.3,
+    minDurSec: 0.26,
+    maxDurSec: 0.38,
+    invoke: (r, o) => buildEncounterStartVoice(r, { tier: 'normal', initiatedBy: 'enemy', ...o }),
+  },
+  {
+    name: 'buildEncounterStartVoice (boss player)',
+    maxPeakGain: 0.3,
+    minDurSec: 0.36,
+    maxDurSec: 0.48,
+    invoke: (r, o) => buildEncounterStartVoice(r, { tier: 'boss', initiatedBy: 'player', ...o }),
+  },
+  {
+    name: 'buildEncounterStartVoice (boss ambush)',
+    maxPeakGain: 0.3,
+    minDurSec: 0.4,
+    maxDurSec: 0.56,
+    invoke: (r, o) => buildEncounterStartVoice(r, { tier: 'boss', initiatedBy: 'enemy', ...o }),
+  },
+  {
+    name: 'buildVaultAlarmVoice (plunder)',
+    maxPeakGain: 0.3,
+    minDurSec: 0.35,
+    maxDurSec: 0.48,
+    invoke: (r, o) => buildVaultAlarmVoice(r, { kind: 'plunder', ...o }),
+  },
+  {
+    name: 'buildVaultAlarmVoice (chase)',
+    maxPeakGain: 0.3,
+    minDurSec: 0.19,
+    maxDurSec: 0.3,
+    invoke: (r, o) => buildVaultAlarmVoice(r, { kind: 'chase', ...o }),
+  },
+  {
+    name: 'buildCorrodeTideSurgeVoice',
+    maxPeakGain: 0.3,
+    minDurSec: 0.38,
+    maxDurSec: 0.52,
+    invoke: (r, o) => buildCorrodeTideSurgeVoice(r, o),
+  },
+  {
+    name: 'buildWaitSettleVoice',
+    maxPeakGain: 0.08,
+    minDurSec: 0.07,
+    maxDurSec: 0.14,
+    invoke: (r, o) => buildWaitSettleVoice(r, o),
+  },
+];
+
+const ALL_ELEMENTS: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+
+// =============================================================================
+// Test Suites
+// =============================================================================
+
+describe('Procedural Event Voice Builders (Track 2.3 + Track 3)', () => {
+  describe('Universal WebAudio spec, registration, timing & headroom invariants', () => {
+    for (const entry of ALL_12_VOICE_BUILDERS) {
+      it(`${entry.name}: passes normal-mode spec, registration, duration & headroom checks at 44100Hz`, () => {
+        const harness = createHarness({ sampleRate: 44100, startTimeSec: 2.5 });
+        const result = entry.invoke(harness.resources);
+
+        assertVoiceSpecCompliance(harness, result, entry.maxPeakGain);
+
+        const duration = result.endTimeSec - harness.resources.startTimeSec;
+        expect(duration).toBeGreaterThanOrEqual(entry.minDurSec);
+        expect(duration).toBeLessThanOrEqual(entry.maxDurSec);
+      });
+
+      it(`${entry.name}: enforces Nyquist bounds at low 8000Hz and extreme sampleRates (0, -1, 96000, NaN)`, () => {
+        for (const sr of [8000, 0, -1, 96000, Number.NaN]) {
+          const harness = createHarness({ sampleRate: sr, startTimeSec: 0.5 });
+          const result = entry.invoke(harness.resources);
+
+          assertVoiceSpecCompliance(harness, result, entry.maxPeakGain);
+        }
+      });
+
+      it(`${entry.name}: supports reducedStimulus with gentler peak gain (~0.55x–0.70x) & warmer LP filter`, () => {
+        const normalHarness = createHarness({ sampleRate: 44100, startTimeSec: 1.0 });
+        const normalResult = entry.invoke(normalHarness.resources, { reducedStimulus: false });
+        const normalPeak = computeInstantaneousPeakGain(
+          normalHarness,
+          1.0,
+          normalResult.endTimeSec,
+        );
+        const normalLpHz = getMasterLowpassInitialHz(normalHarness);
+
+        const calmHarness = createHarness({ sampleRate: 44100, startTimeSec: 1.0 });
+        const calmResult = entry.invoke(calmHarness.resources, { reducedStimulus: true });
+        assertVoiceSpecCompliance(calmHarness, calmResult, entry.maxPeakGain);
+
+        const calmPeak = computeInstantaneousPeakGain(calmHarness, 1.0, calmResult.endTimeSec);
+        const calmLpHz = getMasterLowpassInitialHz(calmHarness);
+
+        expect(calmPeak).toBeLessThanOrEqual(normalPeak * 0.7);
+        expect(calmPeak).toBeGreaterThanOrEqual(normalPeak * 0.54);
+        expect(calmLpHz).toBeLessThan(normalLpHz * 0.8);
+
+        // Verify gainScale attenuation (~0.5x instantaneous peak; slight >0.5x on overlapping tails decaying to fixed -80dB floor)
+        const halfHarness = createHarness({ sampleRate: 44100, startTimeSec: 1.0 });
+        const halfResult = entry.invoke(halfHarness.resources, { gainScale: 0.5 });
+        assertVoiceSpecCompliance(halfHarness, halfResult, entry.maxPeakGain);
+        const halfPeak = computeInstantaneousPeakGain(halfHarness, 1.0, halfResult.endTimeSec);
+        expect(halfPeak / normalPeak).toBeGreaterThanOrEqual(0.49);
+        expect(halfPeak / normalPeak).toBeLessThanOrEqual(0.54);
+      });
+
+      it(`${entry.name}: degrades gracefully with null, undefined, 0-duration, 0-length, and ultra-short noise buffers`, () => {
+        const nullHarness = createHarness({
+          whiteNoiseDurationSec: null,
+          pinkNoiseDurationSec: null,
+          startTimeSec: 0.25,
+        });
+        const nullResult = entry.invoke(nullHarness.resources);
+        assertVoiceSpecCompliance(nullHarness, nullResult, entry.maxPeakGain);
+        expect(nullHarness.ctx.createdBufferSources.length).toBe(0);
+        expect(nullHarness.ctx.createdOscillators.length).toBeGreaterThan(0);
+
+        const undefinedHarness = createHarness({
+          whiteNoiseBuffer: undefined,
+          pinkNoiseBuffer: undefined,
+          startTimeSec: 0.25,
+        });
+        const undefinedResult = entry.invoke(undefinedHarness.resources);
+        assertVoiceSpecCompliance(undefinedHarness, undefinedResult, entry.maxPeakGain);
+        expect(undefinedHarness.ctx.createdBufferSources.length).toBe(0);
+
+        const zeroDurHarness = createHarness({
+          whiteNoiseBuffer: new MockAudioBuffer(0, 44100, 'white-zero-dur'),
+          pinkNoiseBuffer: new MockAudioBuffer(0, 44100, 'pink-zero-dur'),
+          startTimeSec: 0.25,
+        });
+        const zeroDurResult = entry.invoke(zeroDurHarness.resources);
+        assertVoiceSpecCompliance(zeroDurHarness, zeroDurResult, entry.maxPeakGain);
+        expect(zeroDurHarness.ctx.createdBufferSources.length).toBe(0);
+
+        const zeroLenPosDurHarness = createHarness({
+          whiteNoiseBuffer: new MockAudioBuffer(1.0, 44100, 'white-zero-len', 0),
+          pinkNoiseBuffer: new MockAudioBuffer(1.0, 44100, 'pink-zero-len', 0),
+          startTimeSec: 0.25,
+        });
+        const zeroLenPosDurResult = entry.invoke(zeroLenPosDurHarness.resources);
+        assertVoiceSpecCompliance(zeroLenPosDurHarness, zeroLenPosDurResult, entry.maxPeakGain);
+        expect(zeroLenPosDurHarness.ctx.createdBufferSources.length).toBe(0);
+
+        // Primary unusable (0-duration or 0-length) falls back to valid secondary buffer
+        const fallbackCases: readonly {
+          readonly white: MockAudioBuffer | null | undefined;
+          readonly pink: MockAudioBuffer | null | undefined;
+          readonly expectedLabel: string;
+        }[] = [
+          {
+            white: new MockAudioBuffer(0, 44100, 'white-zero-dur'),
+            pink: new MockAudioBuffer(1.5, 44100, 'pink-valid'),
+            expectedLabel: 'pink-valid',
+          },
+          {
+            white: new MockAudioBuffer(1.0, 44100, 'white-zero-len', 0),
+            pink: new MockAudioBuffer(1.5, 44100, 'pink-valid'),
+            expectedLabel: 'pink-valid',
+          },
+          {
+            white: new MockAudioBuffer(1.5, 44100, 'white-valid'),
+            pink: new MockAudioBuffer(0, 44100, 'pink-zero-dur'),
+            expectedLabel: 'white-valid',
+          },
+          {
+            white: new MockAudioBuffer(1.5, 44100, 'white-valid'),
+            pink: new MockAudioBuffer(1.0, 44100, 'pink-zero-len', 0),
+            expectedLabel: 'white-valid',
+          },
+        ];
+        for (const fc of fallbackCases) {
+          const fbHarness = createHarness({
+            whiteNoiseBuffer: fc.white,
+            pinkNoiseBuffer: fc.pink,
+            startTimeSec: 0.25,
+          });
+          const fbResult = entry.invoke(fbHarness.resources);
+          assertVoiceSpecCompliance(fbHarness, fbResult, entry.maxPeakGain);
+          expect(fbHarness.ctx.createdBufferSources.length).toBeGreaterThan(0);
+          for (const src of fbHarness.ctx.createdBufferSources) {
+            expect(src.buffer?.label).toBe(fc.expectedLabel);
+          }
+        }
+
+        const shortHarness = createHarness({
+          whiteNoiseDurationSec: 0.015,
+          pinkNoiseDurationSec: 0.015,
+          startTimeSec: 0.25,
+        });
+        const shortResult = entry.invoke(shortHarness.resources);
+        assertVoiceSpecCompliance(shortHarness, shortResult, entry.maxPeakGain);
+      });
+
+      it(`${entry.name}: sanitizes non-finite gainScale, -0, startTimeSec, and extreme rng values safely`, () => {
+        const badGainValues = [
+          Number.NaN,
+          Number.POSITIVE_INFINITY,
+          Number.NEGATIVE_INFINITY,
+          -3,
+          -0,
+          0,
+          12,
+        ];
+        for (const badGain of badGainValues) {
+          const harness = createHarness({
+            startTimeSec: Number.NaN,
+            rng: () => Number.NaN,
+          });
+          const result = entry.invoke(harness.resources, { gainScale: badGain });
+          assertVoiceSpecCompliance(harness, result, entry.maxPeakGain);
+        }
+
+        const badRngs: readonly (() => number)[] = [
+          () => -1,
+          () => Number.POSITIVE_INFINITY,
+          () => Number.NEGATIVE_INFINITY,
+          () => 5.5,
+        ];
+        for (const badRng of badRngs) {
+          const harness = createHarness({
+            startTimeSec: 0.5,
+            rng: badRng,
+          });
+          const result = entry.invoke(harness.resources, { gainScale: 0.5 });
+          assertVoiceSpecCompliance(harness, result, entry.maxPeakGain);
+          for (const src of harness.ctx.createdBufferSources) {
+            expect(src.startOffset).not.toBeNull();
+            expect(src.startOffset!).toBeGreaterThanOrEqual(0);
+          }
+        }
+
+        const badTimes = [-5, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY];
+        for (const badTime of badTimes) {
+          const harness = createHarness({
+            startTimeSec: badTime,
+            rng: () => 5.5,
+          });
+          const result = entry.invoke(harness.resources, { gainScale: 0.5 });
+          assertVoiceSpecCompliance(harness, result, entry.maxPeakGain);
+          for (const osc of harness.ctx.createdOscillators) {
+            expect(osc.startTime).toBeGreaterThanOrEqual(0);
+          }
+        }
+      });
+    }
+  });
+
+  describe('WuXing 5-Element Spectral Distinctiveness', () => {
+    const elementBuilders: readonly {
+      readonly name: string;
+      readonly build: (resources: ProceduralVoiceResources, element: ElementId) => EventVoiceResult;
+    }[] = [
+      {
+        name: 'buildShieldGainVoice',
+        build: (r, el) => buildShieldGainVoice(r, { element: el }),
+      },
+      {
+        name: 'buildBuffGainVoice',
+        build: (r, el) => buildBuffGainVoice(r, { element: el }),
+      },
+      {
+        name: 'buildBossChargeVoice',
+        build: (r, el) => buildBossChargeVoice(r, { element: el }),
+      },
+      {
+        name: 'buildBossElementShiftVoice',
+        build: (r, el) => buildBossElementShiftVoice(r, { toElement: el }),
+      },
+      {
+        name: 'buildBossInterruptPayoffVoice',
+        build: (r, el) => buildBossInterruptPayoffVoice(r, { element: el }),
+      },
+    ];
+
+    for (const builder of elementBuilders) {
+      it(`${builder.name}: produces 5 pairwise-distinct WuXing spectral signatures across all 5 ElementIds`, () => {
+        const signatures = new Set<string>();
+        const oscSignatures = new Set<string>();
+        const filterSignatures = new Set<string>();
+
+        for (const el of ALL_ELEMENTS) {
+          const harness = createHarness({ sampleRate: 44100, startTimeSec: 0 });
+          const result = builder.build(harness.resources, el);
+          assertVoiceSpecCompliance(harness, result, 0.3);
+
+          const oscKey = harness.ctx.createdOscillators
+            .map((o) => o.frequency.getAllScheduledValues().map((v) => Math.round(v)).join('->'))
+            .join('|');
+          const filterKey = harness.ctx.createdFilters
+            .map((f) => `${f.type}:${Math.round(f.frequency.value)}`)
+            .join('|');
+
+          oscSignatures.add(oscKey);
+          filterSignatures.add(filterKey);
+          signatures.add(`${oscKey}##${filterKey}`);
+        }
+
+        expect(signatures.size).toBe(5);
+        expect(oscSignatures.size).toBe(5);
+        expect(filterSignatures.size).toBe(5);
+      });
+
+      it(`${builder.name}: safely falls back when element is omitted, invalid, or prototype-polluted at runtime`, () => {
+        const omittedHarness = createHarness({ startTimeSec: 0 });
+        const omittedRes = builder.build(
+          omittedHarness.resources,
+          undefined as unknown as ElementId,
+        );
+        assertVoiceSpecCompliance(omittedHarness, omittedRes, 0.3);
+        const neutralOscFreqs = omittedHarness.ctx.createdOscillators.map((o) => o.frequency.value);
+
+        const invalidInputs = ['invalid-element', '__proto__', 'constructor', 'toString'];
+        for (const rawInput of invalidInputs) {
+          const invalidHarness = createHarness({ startTimeSec: 0 });
+          const invalidRes = builder.build(
+            invalidHarness.resources,
+            rawInput as unknown as ElementId,
+          );
+          assertVoiceSpecCompliance(invalidHarness, invalidRes, 0.3);
+          expect(invalidHarness.ctx.createdOscillators.map((o) => o.frequency.value)).toEqual(
+            neutralOscFreqs,
+          );
+        }
+      });
+    }
+  });
+
+  describe('Acoustic Craft & Variant Distinctions', () => {
+    it('buildVictoryFanfareVoice: normal D4->F4->A4->D5 arpeggio vs richer isFinalBoss 5-note harmonic bloom + bronze swell', () => {
+      const normalH = createHarness({ startTimeSec: 0 });
+      const normalRes = buildVictoryFanfareVoice(normalH.resources, { isFinalBoss: false });
+      const normalFreqs = normalH.ctx.createdOscillators.map((o) => Math.round(o.frequency.value));
+
+      // Contains D4 (294), F4 (349), A4 (440), D5 (587)
+      expect(normalFreqs).toContain(294);
+      expect(normalFreqs).toContain(349);
+      expect(normalFreqs).toContain(440);
+      expect(normalFreqs).toContain(587);
+
+      const finalH = createHarness({ startTimeSec: 0 });
+      const finalRes = buildVictoryFanfareVoice(finalH.resources, { isFinalBoss: true });
+      const finalFreqs = finalH.ctx.createdOscillators.map((o) => Math.round(o.frequency.value));
+
+      // Final boss adds C5 (523), bronze swell partials (D3 147, A3 220, ~313), and A5 (880) crown
+      expect(finalFreqs).toContain(523);
+      expect(finalFreqs).toContain(147);
+      expect(finalFreqs).toContain(220);
+      expect(finalFreqs).toContain(880);
+      expect(finalH.ctx.createdOscillators.length).toBeGreaterThan(
+        normalH.ctx.createdOscillators.length,
+      );
+      expect(finalRes.endTimeSec).toBeGreaterThan(normalRes.endTimeSec);
+      expect(finalRes.endTimeSec).toBeLessThanOrEqual(1.85);
+    });
+
+    it('buildDefeatStingerVoice: solemn descending D4->C4->A3 + low A2 toll under dark LP veil', () => {
+      const h = createHarness({ startTimeSec: 0 });
+      const res = buildDefeatStingerVoice(h.resources);
+      const freqs = h.ctx.createdOscillators.map((o) => Math.round(o.frequency.value));
+
+      expect(freqs).toContain(294); // D4
+      expect(freqs).toContain(262); // C4
+      expect(freqs).toContain(220); // A3
+      expect(freqs).toContain(110); // A2 muted low stone toll
+      expect(getMasterLowpassInitialHz(h)).toBeLessThanOrEqual(1300);
+      expect(res.endTimeSec).toBeGreaterThanOrEqual(1.1);
+      expect(res.endTimeSec).toBeLessThanOrEqual(1.3);
+    });
+
+    it('buildShieldGainVoice: warm rising perfect fifth (3:2 ratio) + filtered shimmer', () => {
+      const h = createHarness({ startTimeSec: 0 });
+      buildShieldGainVoice(h.resources);
+      const rootHz = h.ctx.createdOscillators[0]!.frequency.value;
+      const fifthHz = h.ctx.createdOscillators[1]!.frequency.value;
+
+      expect(fifthHz / rootHz).toBeCloseTo(1.5, 2);
+      expect(h.ctx.createdOscillators[1]!.startTime!).toBeGreaterThan(
+        h.ctx.createdOscillators[0]!.startTime!,
+      );
+      expect(h.ctx.createdBufferSources.length).toBe(1);
+    });
+
+    it('buildBuffGainVoice: clearly ascending 3-step hearth-chime distinct from downcast weakness-add', () => {
+      const h = createHarness({ startTimeSec: 0 });
+      buildBuffGainVoice(h.resources, { statusId: 'ember' });
+
+      const stepOscs = h.ctx.createdOscillators.slice(0, 3);
+      expect(stepOscs.length).toBe(3);
+      expect(stepOscs[1]!.frequency.value).toBeGreaterThan(stepOscs[0]!.frequency.value);
+      expect(stepOscs[2]!.frequency.value).toBeGreaterThan(stepOscs[1]!.frequency.value);
+      expect(stepOscs[1]!.startTime!).toBeGreaterThan(stepOscs[0]!.startTime!);
+      expect(stepOscs[2]!.startTime!).toBeGreaterThan(stepOscs[1]!.startTime!);
+      // Significantly warmer/brighter than weakness-add's dark 700Hz LP cap
+      expect(getMasterLowpassInitialHz(h)).toBeGreaterThan(1500);
+
+      // Default positive buff vs ember buff both ascend cleanly with distinct hearth tuning
+      const genericH = createHarness({ startTimeSec: 0 });
+      buildBuffGainVoice(genericH.resources);
+      const genericOscs = genericH.ctx.createdOscillators.slice(0, 3);
+      expect(genericOscs[1]!.frequency.value).toBeGreaterThan(genericOscs[0]!.frequency.value);
+      expect(genericOscs[2]!.frequency.value).toBeGreaterThan(genericOscs[1]!.frequency.value);
+      expect(genericOscs[0]!.frequency.value).not.toBe(stepOscs[0]!.frequency.value);
+    });
+
+    it('buildBossChargeVoice: rising pitch bow tension + rising LP filter + WuXing BP resonance', () => {
+      const h = createHarness({ startTimeSec: 0 });
+      buildBossChargeVoice(h.resources, { element: 'fire' });
+
+      const bowOsc = h.ctx.createdOscillators[0]!;
+      const bowVals = bowOsc.frequency.getAllScheduledValues();
+      expect(bowVals[bowVals.length - 1]!).toBeGreaterThan(bowOsc.frequency.value);
+
+      const masterLp = h.ctx.createdFilters.find((f) => f.type === 'lowpass')!;
+      const lpVals = masterLp.frequency.getAllScheduledValues();
+      expect(lpVals[lpVals.length - 1]!).toBeGreaterThan(masterLp.frequency.value);
+
+      const bp = h.ctx.createdFilters.find((f) => f.type === 'bandpass');
+      expect(bp).toBeDefined();
+    });
+
+    it('buildBossElementShiftVoice: glides into target element anchor frequency', () => {
+      const metalH = createHarness({ startTimeSec: 0 });
+      buildBossElementShiftVoice(metalH.resources, { toElement: 'metal' });
+      const metalPivotVals = metalH.ctx.createdOscillators[0]!.frequency.getAllScheduledValues();
+      expect(Math.round(metalPivotVals[metalPivotVals.length - 1]!)).toBe(587); // D5
+
+      const earthH = createHarness({ startTimeSec: 0 });
+      buildBossElementShiftVoice(earthH.resources, { toElement: 'earth' });
+      const earthPivotVals = earthH.ctx.createdOscillators[0]!.frequency.getAllScheduledValues();
+      expect(Math.round(earthPivotVals[earthPivotVals.length - 1]!)).toBe(294); // D4
+    });
+
+    it('buildBossInterruptPayoffVoice: ascending triumphant crystalline fifth interval', () => {
+      const h = createHarness({ startTimeSec: 0 });
+      buildBossInterruptPayoffVoice(h.resources, { element: 'water' });
+      const step1 = h.ctx.createdOscillators[0]!;
+      const step2 = h.ctx.createdOscillators[1]!;
+
+      expect(step2.startTime!).toBeGreaterThan(step1.startTime!);
+      expect(step2.frequency.value / step1.frequency.value).toBeCloseTo(1.5, 2);
+    });
+
+    it('buildBlockedThudVoice: wall single tap (~0.09s) vs rejected double-tap (~0.12s), both <= 0.14 peak', () => {
+      const wallH = createHarness({ startTimeSec: 0 });
+      const wallRes = buildBlockedThudVoice(wallH.resources, { kind: 'wall' });
+      const wallPeak = computeInstantaneousPeakGain(wallH, 0, wallRes.endTimeSec);
+
+      const rejH = createHarness({ startTimeSec: 0 });
+      const rejRes = buildBlockedThudVoice(rejH.resources, { kind: 'rejected' });
+      const rejPeak = computeInstantaneousPeakGain(rejH, 0, rejRes.endTimeSec);
+
+      expect(wallH.ctx.createdOscillators.length).toBe(1);
+      expect(rejH.ctx.createdOscillators.length).toBe(2);
+      expect(rejH.ctx.createdOscillators[1]!.startTime!).toBeGreaterThan(
+        rejH.ctx.createdOscillators[0]!.startTime!,
+      );
+      expect(rejRes.endTimeSec).toBeGreaterThan(wallRes.endTimeSec);
+      expect(wallPeak).toBeLessThanOrEqual(0.14);
+      expect(rejPeak).toBeLessThanOrEqual(0.14);
+    });
+
+    it('buildEncounterStartVoice: distinct normal, elite bronze accent, boss, and enemy ambush double-pulse', () => {
+      const normalH = createHarness({ startTimeSec: 0 });
+      const normalRes = buildEncounterStartVoice(normalH.resources, {
+        tier: 'normal',
+        initiatedBy: 'player',
+      });
+
+      const eliteH = createHarness({ startTimeSec: 0 });
+      const eliteRes = buildEncounterStartVoice(eliteH.resources, {
+        tier: 'elite',
+        initiatedBy: 'player',
+      });
+
+      const ambushH = createHarness({ startTimeSec: 0 });
+      const ambushRes = buildEncounterStartVoice(ambushH.resources, {
+        tier: 'normal',
+        initiatedBy: 'enemy',
+      });
+
+      // Elite has deeper bronze accent oscillators and longer sustain than normal
+      expect(eliteH.ctx.createdOscillators.length).toBeGreaterThan(
+        normalH.ctx.createdOscillators.length,
+      );
+      expect(eliteRes.endTimeSec).toBeGreaterThan(normalRes.endTimeSec);
+      expect(eliteH.ctx.createdOscillators[0]!.frequency.value).toBeLessThan(
+        normalH.ctx.createdOscillators[0]!.frequency.value,
+      );
+
+      // Enemy ambush has urgent double-pulse (2 noise snaps + staggered drum hits)
+      expect(ambushH.ctx.createdBufferSources.length).toBe(2);
+      expect(ambushH.ctx.createdBufferSources[1]!.startTime!).toBeGreaterThan(
+        ambushH.ctx.createdBufferSources[0]!.startTime!,
+      );
+      expect(ambushRes.endTimeSec).toBeGreaterThan(normalRes.endTimeSec);
+
+      // Elite enemy ambush combines urgent double-pulse with deeper bronze ritual accent
+      const eliteAmbushH = createHarness({ startTimeSec: 0 });
+      const eliteAmbushRes = buildEncounterStartVoice(eliteAmbushH.resources, {
+        tier: 'elite',
+        initiatedBy: 'enemy',
+      });
+      assertVoiceSpecCompliance(eliteAmbushH, eliteAmbushRes, 0.3);
+      expect(eliteAmbushH.ctx.createdBufferSources.length).toBe(2);
+      expect(eliteAmbushH.ctx.createdOscillators.length).toBeGreaterThan(
+        ambushH.ctx.createdOscillators.length,
+      );
+      expect(eliteAmbushRes.endTimeSec).toBeGreaterThan(ambushRes.endTimeSec);
+    });
+
+    it('buildVaultAlarmVoice: plunder resonant double bronze warning (~0.42s) vs chase taut alert ping (~0.24s)', () => {
+      const plunderH = createHarness({ startTimeSec: 0 });
+      const plunderRes = buildVaultAlarmVoice(plunderH.resources, { kind: 'plunder' });
+
+      const chaseH = createHarness({ startTimeSec: 0 });
+      const chaseRes = buildVaultAlarmVoice(chaseH.resources, { kind: 'chase' });
+
+      expect(plunderRes.endTimeSec).toBeGreaterThan(chaseRes.endTimeSec);
+      expect(plunderH.ctx.createdBufferSources.length).toBe(2);
+      expect(chaseH.ctx.createdBufferSources.length).toBe(1);
+      expect(chaseH.ctx.createdOscillators[0]!.frequency.value).toBeGreaterThan(
+        plunderH.ctx.createdOscillators[0]!.frequency.value,
+      );
+    });
+
+    it('buildCorrodeTideSurgeVoice: prioritizes pinkNoiseBuffer with crest-and-ebb BP sweep + low water-bell', () => {
+      const h = createHarness({ startTimeSec: 0 });
+      buildCorrodeTideSurgeVoice(h.resources);
+
+      expect(h.ctx.createdBufferSources.length).toBe(1);
+      expect(h.ctx.createdBufferSources[0]!.buffer).toBe(h.pinkNoiseBuffer);
+
+      const bp = h.ctx.createdFilters.find((f) => f.type === 'bandpass')!;
+      const bpVals = bp.frequency.getAllScheduledValues();
+      // Sweeps up from ~280Hz to crest ~1080Hz then ebbs down to ~340Hz
+      const maxBp = Math.max(...bpVals);
+      expect(maxBp).toBeGreaterThan(bp.frequency.value * 2);
+      expect(bpVals[bpVals.length - 1]!).toBeLessThan(maxBp);
+
+      // Low water-bell undertone around D3 (147Hz)
+      const oscFreqs = h.ctx.createdOscillators.map((o) => Math.round(o.frequency.value));
+      expect(oscFreqs).toContain(147);
+
+      // Falls back to whiteNoiseBuffer when pinkNoiseBuffer is null
+      const whiteFallbackH = createHarness({
+        startTimeSec: 0,
+        pinkNoiseDurationSec: null,
+        whiteNoiseDurationSec: 1.5,
+      });
+      const whiteFallbackRes = buildCorrodeTideSurgeVoice(whiteFallbackH.resources);
+      assertVoiceSpecCompliance(whiteFallbackH, whiteFallbackRes, 0.3);
+      expect(whiteFallbackH.ctx.createdBufferSources.length).toBe(1);
+      expect(whiteFallbackH.ctx.createdBufferSources[0]!.buffer).toBe(
+        whiteFallbackH.whiteNoiseBuffer,
+      );
+    });
+
+    it('buildWaitSettleVoice: ultra-subtle calm stone/breath settle (~0.10s, peak <= 0.08)', () => {
+      const h = createHarness({ startTimeSec: 0 });
+      const res = buildWaitSettleVoice(h.resources);
+      const peak = computeInstantaneousPeakGain(h, 0, res.endTimeSec);
+
+      expect(res.endTimeSec).toBeGreaterThanOrEqual(0.08);
+      expect(res.endTimeSec).toBeLessThanOrEqual(0.13);
+      expect(peak).toBeLessThanOrEqual(0.08);
+    });
+
+    it('primary 0-duration, 0-length, or undefined noise buffer falls back to valid secondary buffer on buildShieldGainVoice and buildCorrodeTideSurgeVoice', () => {
+      const badBuffers: readonly (MockAudioBuffer | undefined)[] = [
+        new MockAudioBuffer(0, 44100, 'zero-dur'),
+        new MockAudioBuffer(1.0, 44100, 'zero-len-pos-dur', 0),
+        undefined,
+      ];
+
+      for (const badPrimary of badBuffers) {
+        // buildShieldGainVoice prefers whiteNoiseBuffer, falls back to pinkNoiseBuffer
+        const validPink = new MockAudioBuffer(1.5, 44100, 'valid-pink');
+        const shieldH = createHarness({
+          startTimeSec: 0,
+          whiteNoiseBuffer: badPrimary,
+          pinkNoiseBuffer: validPink,
+        });
+        const shieldRes = buildShieldGainVoice(shieldH.resources, { element: 'metal' });
+        assertVoiceSpecCompliance(shieldH, shieldRes, 0.3);
+        expect(shieldH.ctx.createdBufferSources.length).toBe(1);
+        expect(shieldH.ctx.createdBufferSources[0]!.buffer).toBe(validPink);
+
+        // buildCorrodeTideSurgeVoice prefers pinkNoiseBuffer, falls back to whiteNoiseBuffer
+        const validWhite = new MockAudioBuffer(1.5, 44100, 'valid-white');
+        const tideH = createHarness({
+          startTimeSec: 0,
+          pinkNoiseBuffer: badPrimary,
+          whiteNoiseBuffer: validWhite,
+        });
+        const tideRes = buildCorrodeTideSurgeVoice(tideH.resources);
+        assertVoiceSpecCompliance(tideH, tideRes, 0.3);
+        expect(tideH.ctx.createdBufferSources.length).toBe(1);
+        expect(tideH.ctx.createdBufferSources[0]!.buffer).toBe(validWhite);
+      }
+    });
+
+    it('handles prototype-polluted and invalid runtime option strings safely across statusId, tier, kind, and initiatedBy', () => {
+      const poisonedStrings = ['__proto__', 'constructor', 'toString', 'unexpected-value'];
+
+      for (const bad of poisonedStrings) {
+        const buffH = createHarness({ startTimeSec: 0 });
+        const buffRes = buildBuffGainVoice(buffH.resources, {
+          statusId: bad,
+          element: bad as unknown as ElementId,
+        });
+        assertVoiceSpecCompliance(buffH, buffRes, 0.3);
+
+        const encounterH = createHarness({ startTimeSec: 0 });
+        const encounterRes = buildEncounterStartVoice(encounterH.resources, {
+          tier: bad as unknown as 'normal',
+          initiatedBy: bad as unknown as 'player',
+        });
+        assertVoiceSpecCompliance(encounterH, encounterRes, 0.3);
+
+        const thudH = createHarness({ startTimeSec: 0 });
+        const thudRes = buildBlockedThudVoice(thudH.resources, {
+          kind: bad as unknown as 'wall',
+        });
+        assertVoiceSpecCompliance(thudH, thudRes, 0.14);
+
+        const alarmH = createHarness({ startTimeSec: 0 });
+        const alarmRes = buildVaultAlarmVoice(alarmH.resources, {
+          kind: bad as unknown as 'plunder',
+        });
+        assertVoiceSpecCompliance(alarmH, alarmRes, 0.3);
+      }
+    });
+  });
+
+  describe('Spec Harness Invariants & Mid-voice Rollback Guarantees', () => {
+    it('enforces strict AudioParam anchor & monotonic ramp timing in MockAudioParam', () => {
+      const unanchoredLinear = new MockAudioParam('gain', 1, false);
+      expect(() => unanchoredLinear.linearRampToValueAtTime(0.5, 0.1)).toThrow(RangeError);
+
+      const unanchoredExp = new MockAudioParam('gain', 1, false);
+      expect(() => unanchoredExp.exponentialRampToValueAtTime(0.5, 0.1)).toThrow(RangeError);
+
+      const equalTimeLinear = new MockAudioParam('gain', 1, false);
+      equalTimeLinear.setValueAtTime(0.2, 1.0);
+      expect(() => equalTimeLinear.linearRampToValueAtTime(0.5, 1.0)).toThrow(RangeError);
+      expect(() => equalTimeLinear.linearRampToValueAtTime(0.5, 0.5)).toThrow(RangeError);
+
+      const equalTimeExp = new MockAudioParam('frequency', 440, true);
+      equalTimeExp.setValueAtTime(440, 1.0);
+      expect(() => equalTimeExp.exponentialRampToValueAtTime(220, 1.0)).toThrow(RangeError);
+      expect(() => equalTimeExp.exponentialRampToValueAtTime(220, 0.5)).toThrow(RangeError);
+
+      const zeroAnchorExp = new MockAudioParam('gain', 0, false);
+      zeroAnchorExp.setValueAtTime(0, 0.0);
+      expect(() => zeroAnchorExp.exponentialRampToValueAtTime(0.5, 0.1)).toThrow(RangeError);
+    });
+
+    it('rejects starting an OscillatorNode or AudioBufferSourceNode before registration in resources.sources', () => {
+      const h = createHarness({ startTimeSec: 0 });
+      const unregisteredOsc = h.ctx.createOscillator();
+      expect(() => unregisteredOsc.start(0)).toThrow(/registered in resources\.sources/);
+
+      const unregisteredBufSrc = h.ctx.createBufferSource();
+      unregisteredBufSrc.buffer = new MockAudioBuffer(1.0, 44100, 'test');
+      expect(() => unregisteredBufSrc.start(0, 0, 0.1)).toThrow(
+        /registered in resources\.sources/,
+      );
+    });
+
+    it('computeInstantaneousPeakGain captures narrow off-grid AudioParam event peaks accurately', () => {
+      const h = createHarness({ startTimeSec: 0 });
+      const osc = h.ctx.createOscillator();
+      h.resources.sources.push(osc as unknown as AudioScheduledSourceNode);
+      const gain = h.ctx.createGain();
+      h.resources.nodes.push(gain as unknown as AudioNode);
+
+      // Peak sits at t = 0.0005, strictly between the 0.000 and 0.001 grid ticks
+      gain.gain.setValueAtTime(0.0001, 0.0);
+      gain.gain.linearRampToValueAtTime(0.8, 0.0005);
+      gain.gain.linearRampToValueAtTime(0.0001, 0.001);
+      osc.connect(gain);
+      gain.connect(h.dest);
+      osc.start(0);
+      osc.stop(0.01);
+
+      const peak = computeInstantaneousPeakGain(h, 0, 0.01, 0.001);
+      expect(peak).toBeCloseTo(0.8, 5);
+    });
+
+    it('registers every previously created node & source before throwing on createOscillator failure (tonal path)', () => {
+      const h = createHarness({ failOnOscIndex: 3, startTimeSec: 0 });
+      expect(() => buildVictoryFanfareVoice(h.resources, { isFinalBoss: true })).toThrow(
+        /Injected createOscillator failure #3/,
+      );
+
+      expect(h.ctx.createdGains.length + h.ctx.createdFilters.length).toBeGreaterThan(0);
+      expect(h.ctx.createdOscillators.length).toBeGreaterThan(0);
+      assertAllCreatedResourcesTracked(h);
+    });
+
+    it('registers every previously created node & source before throwing on createGain failure (tonal & filtered-noise paths)', () => {
+      // Tonal path: createGain fails after osc #2 has been created and registered
+      const tonalH = createHarness({ failOnGainIndex: 2, startTimeSec: 0 });
+      expect(() => buildVictoryFanfareVoice(tonalH.resources, { isFinalBoss: true })).toThrow(
+        /Injected createGain failure #2/,
+      );
+      expect(tonalH.ctx.createdOscillators.length).toBe(2);
+      assertAllCreatedResourcesTracked(tonalH);
+
+      // Filtered-noise path (noise first): createGain #1 fails after master LP, bufferSource, and BP filter
+      const noiseFirstH = createHarness({ failOnGainIndex: 1, startTimeSec: 0 });
+      expect(() => buildCorrodeTideSurgeVoice(noiseFirstH.resources)).toThrow(
+        /Injected createGain failure #1/,
+      );
+      expect(noiseFirstH.ctx.createdBufferSources.length).toBe(1);
+      expect(noiseFirstH.ctx.createdFilters.length).toBe(2);
+      assertAllCreatedResourcesTracked(noiseFirstH);
+
+      // Filtered-noise path (after tonal layers): createGain #4 fails inside shield shimmer noise layer
+      const noiseAfterTonalH = createHarness({ failOnGainIndex: 4, startTimeSec: 0 });
+      expect(() => buildShieldGainVoice(noiseAfterTonalH.resources, { element: 'wood' })).toThrow(
+        /Injected createGain failure #4/,
+      );
+      expect(noiseAfterTonalH.ctx.createdOscillators.length).toBe(3);
+      expect(noiseAfterTonalH.ctx.createdBufferSources.length).toBe(1);
+      assertAllCreatedResourcesTracked(noiseAfterTonalH);
+    });
+
+    it('registers every previously created node & source before throwing on createBiquadFilter failure (tonal & filtered-noise paths)', () => {
+      // Master filter failure (#1): zero nodes or sources leaked
+      const masterFailH = createHarness({ failOnFilterIndex: 1, startTimeSec: 0 });
+      expect(() => buildShieldGainVoice(masterFailH.resources, { element: 'water' })).toThrow(
+        /Injected createBiquadFilter failure #1/,
+      );
+      expect(masterFailH.ctx.createdFilters.length).toBe(0);
+      assertAllCreatedResourcesTracked(masterFailH);
+
+      // Noise bandpass filter failure (#2) on noise-first voice: bufferSource already registered
+      const noiseBpH = createHarness({ failOnFilterIndex: 2, startTimeSec: 0 });
+      expect(() => buildCorrodeTideSurgeVoice(noiseBpH.resources)).toThrow(
+        /Injected createBiquadFilter failure #2/,
+      );
+      expect(noiseBpH.ctx.createdFilters.length).toBe(1);
+      expect(noiseBpH.ctx.createdBufferSources.length).toBe(1);
+      assertAllCreatedResourcesTracked(noiseBpH);
+
+      // Noise bandpass filter failure (#2) after tonal layers: all prior tonal layers + bufferSource registered
+      const shieldBpH = createHarness({ failOnFilterIndex: 2, startTimeSec: 0 });
+      expect(() => buildShieldGainVoice(shieldBpH.resources, { element: 'fire' })).toThrow(
+        /Injected createBiquadFilter failure #2/,
+      );
+      expect(shieldBpH.ctx.createdOscillators.length).toBe(3);
+      expect(shieldBpH.ctx.createdBufferSources.length).toBe(1);
+      assertAllCreatedResourcesTracked(shieldBpH);
+    });
+
+    it('registers every previously created node & source before throwing on createBufferSource failure', () => {
+      const tideH = createHarness({ failOnBufferSourceIndex: 1, startTimeSec: 0 });
+      expect(() => buildCorrodeTideSurgeVoice(tideH.resources)).toThrow(
+        /Injected createBufferSource failure #1/,
+      );
+      expect(tideH.ctx.createdFilters.length).toBe(1);
+      expect(tideH.ctx.createdBufferSources.length).toBe(0);
+      assertAllCreatedResourcesTracked(tideH);
+
+      const shieldH = createHarness({ failOnBufferSourceIndex: 1, startTimeSec: 0 });
+      expect(() => buildShieldGainVoice(shieldH.resources, { element: 'earth' })).toThrow(
+        /Injected createBufferSource failure #1/,
+      );
+      expect(shieldH.ctx.createdOscillators.length).toBe(3);
+      expect(shieldH.ctx.createdBufferSources.length).toBe(0);
+      assertAllCreatedResourcesTracked(shieldH);
+    });
+
+    it('registers every previously created node & source before throwing on source start() failure (oscillator & bufferSource)', () => {
+      // Oscillator start() failure on tonal path
+      const oscStartH = createHarness({ failOnOscStartIndex: 2, startTimeSec: 0 });
+      expect(() => buildShieldGainVoice(oscStartH.resources, { element: 'metal' })).toThrow(
+        /Injected oscillator start failure #2/,
+      );
+      expect(oscStartH.ctx.createdOscillators.length).toBe(2);
+      expect(oscStartH.ctx.createdGains.length).toBe(2);
+      assertAllCreatedResourcesTracked(oscStartH);
+
+      // BufferSource start() failure on noise-first path
+      const tideStartH = createHarness({ failOnBufferSourceStartIndex: 1, startTimeSec: 0 });
+      expect(() => buildCorrodeTideSurgeVoice(tideStartH.resources)).toThrow(
+        /Injected bufferSource start failure #1/,
+      );
+      expect(tideStartH.ctx.createdBufferSources.length).toBe(1);
+      expect(tideStartH.ctx.createdFilters.length).toBe(2);
+      expect(tideStartH.ctx.createdGains.length).toBe(1);
+      assertAllCreatedResourcesTracked(tideStartH);
+
+      // BufferSource start() failure after tonal layers
+      const shieldStartH = createHarness({ failOnBufferSourceStartIndex: 1, startTimeSec: 0 });
+      expect(() => buildShieldGainVoice(shieldStartH.resources, { element: 'water' })).toThrow(
+        /Injected bufferSource start failure #1/,
+      );
+      expect(shieldStartH.ctx.createdOscillators.length).toBe(3);
+      expect(shieldStartH.ctx.createdBufferSources.length).toBe(1);
+      assertAllCreatedResourcesTracked(shieldStartH);
+
+      // Generic start() failure on mixed climax voice
+      const mixedStartH = createHarness({ failOnStartIndex: 4, startTimeSec: 0 });
+      expect(() => buildVictoryFanfareVoice(mixedStartH.resources, { isFinalBoss: false })).toThrow(
+        /Injected start failure #4/,
+      );
+      expect(mixedStartH.resources.sources.length).toBe(4);
+      assertAllCreatedResourcesTracked(mixedStartH);
+    });
+
+    it('handles extreme AudioContext sampleRates (0, -1, 96000, NaN) with full spec compliance', () => {
+      for (const sampleRate of [0, -1, 96000, Number.NaN]) {
+        const h = createHarness({ sampleRate, startTimeSec: 0 });
+        const res = buildShieldGainVoice(h.resources, { element: 'metal' });
+        assertVoiceSpecCompliance(h, res, 0.3);
+      }
+    });
+  });
+});

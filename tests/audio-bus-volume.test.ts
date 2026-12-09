@@ -1,0 +1,1675 @@
+import { describe, expect, it } from 'vitest';
+import { AUDIO_GAIN_DEFAULTS, NightcodexAudio } from '../src/audio/synth';
+
+type ParamEventKind =
+  | 'setValueAtTime'
+  | 'linearRampToValueAtTime'
+  | 'exponentialRampToValueAtTime'
+  | 'cancelAndHoldAtTime'
+  | 'cancelScheduledValues';
+
+interface RecordedParamEvent {
+  readonly kind: ParamEventKind;
+  readonly value: number | null;
+  readonly time: number;
+}
+
+interface ScheduledPoint {
+  readonly kind: 'set' | 'linear' | 'exp' | 'hold';
+  readonly value: number;
+  readonly time: number;
+}
+
+class MockAudioParam {
+  public readonly name: string;
+  public readonly events: RecordedParamEvent[] = [];
+  public cancelAndHoldAtTime?: (cancelTime: number) => MockAudioParam;
+  public valueReadOverride: (() => number) | null = null;
+
+  private readonly getCurrentTime: () => number;
+  private intrinsicValue: number;
+  private schedule: ScheduledPoint[] = [];
+
+  constructor(
+    name: string,
+    defaultValue: number,
+    getCurrentTime: () => number,
+    omitCancelAndHold = false,
+  ) {
+    this.name = name;
+    this.intrinsicValue = defaultValue;
+    this.getCurrentTime = getCurrentTime;
+
+    if (!omitCancelAndHold) {
+      this.cancelAndHoldAtTime = (cancelTime: number): MockAudioParam => {
+        if (!Number.isFinite(cancelTime) || cancelTime < 0) {
+          throw new RangeError(`Invalid cancelAndHoldAtTime(${cancelTime}) on ${this.name}`);
+        }
+        // W3C Web Audio API §1.13.3: inspect only the immediately next event strictly after cancelTime;
+        // cancel all events strictly after cancelTime and non-ramp events at cancelTime; only truncate
+        // a ramp if the immediately next event is a ramp spanning across cancelTime.
+        const held = this.evaluateAt(cancelTime);
+        const hasEventAtCancelTime = this.schedule.some((pt) => pt.time === cancelTime);
+        const nextEvent = this.schedule.find((pt) => pt.time > cancelTime);
+        const spansRamp =
+          !hasEventAtCancelTime &&
+          nextEvent !== undefined &&
+          (nextEvent.kind === 'linear' || nextEvent.kind === 'exp');
+        this.schedule = this.schedule.filter(
+          (pt) =>
+            pt.time < cancelTime ||
+            (pt.time === cancelTime && (pt.kind === 'linear' || pt.kind === 'exp')),
+        );
+        if (spansRamp && nextEvent !== undefined) {
+          this.insertPoint({
+            kind: nextEvent.kind,
+            value: held,
+            time: cancelTime,
+          });
+        }
+        this.events.push({ kind: 'cancelAndHoldAtTime', value: null, time: cancelTime });
+        return this;
+      };
+    }
+  }
+
+  public get value(): number {
+    if (this.valueReadOverride !== null) {
+      return this.valueReadOverride();
+    }
+    return this.evaluateAt(this.getCurrentTime());
+  }
+
+  public set value(next: number) {
+    if (!Number.isFinite(next)) {
+      throw new RangeError(`Invalid AudioParam.value assignment (${next}) on ${this.name}`);
+    }
+    this.intrinsicValue = next;
+  }
+
+  public setValueAtTime(value: number, startTime: number): MockAudioParam {
+    if (!Number.isFinite(value) || !Number.isFinite(startTime) || startTime < 0) {
+      throw new RangeError(`Invalid setValueAtTime(${value}, ${startTime}) on ${this.name}`);
+    }
+    this.insertPoint({ kind: 'set', value, time: startTime });
+    this.events.push({ kind: 'setValueAtTime', value, time: startTime });
+    return this;
+  }
+
+  public linearRampToValueAtTime(value: number, endTime: number): MockAudioParam {
+    if (!Number.isFinite(value) || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(
+        `Invalid linearRampToValueAtTime(${value}, ${endTime}) on ${this.name}`,
+      );
+    }
+    this.insertPoint({ kind: 'linear', value, time: endTime });
+    this.events.push({ kind: 'linearRampToValueAtTime', value, time: endTime });
+    return this;
+  }
+
+  public exponentialRampToValueAtTime(value: number, endTime: number): MockAudioParam {
+    if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(
+        `Invalid exponentialRampToValueAtTime(${value}, ${endTime}) on ${this.name}`,
+      );
+    }
+    const prevValue = this.getPrecedingValueBefore(endTime);
+    if (prevValue <= 0) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime(${value}, ${endTime}) on ${this.name} requires a strictly positive preceding value, got ${prevValue}`,
+      );
+    }
+    this.insertPoint({ kind: 'exp', value, time: endTime });
+    this.events.push({ kind: 'exponentialRampToValueAtTime', value, time: endTime });
+    return this;
+  }
+
+  public cancelScheduledValues(cancelTime: number): MockAudioParam {
+    if (!Number.isFinite(cancelTime) || cancelTime < 0) {
+      throw new RangeError(`Invalid cancelScheduledValues(${cancelTime}) on ${this.name}`);
+    }
+    this.schedule = this.schedule.filter((pt) => pt.time < cancelTime);
+    this.events.push({ kind: 'cancelScheduledValues', value: null, time: cancelTime });
+    return this;
+  }
+
+  public evaluateAt(timeSec: number): number {
+    const safeTime = Number.isFinite(timeSec) && timeSec >= 0 ? timeSec : 0;
+    let prevValue = this.intrinsicValue;
+    let prevTime = 0;
+
+    for (const point of this.schedule) {
+      if (point.time <= safeTime) {
+        prevValue = point.value;
+        prevTime = point.time;
+        continue;
+      }
+
+      if (point.kind === 'linear') {
+        if (point.time <= prevTime) {
+          return point.value;
+        }
+        const frac = (safeTime - prevTime) / (point.time - prevTime);
+        return prevValue + (point.value - prevValue) * frac;
+      }
+
+      if (point.kind === 'exp') {
+        if (point.time <= prevTime || prevValue <= 0 || point.value <= 0) {
+          return point.value;
+        }
+        const frac = (safeTime - prevTime) / (point.time - prevTime);
+        return prevValue * Math.pow(point.value / prevValue, frac);
+      }
+
+      return prevValue;
+    }
+
+    return prevValue;
+  }
+
+  private getPrecedingValueBefore(endTime: number): number {
+    let prevValue = this.intrinsicValue;
+    for (const point of this.schedule) {
+      if (point.time <= endTime) {
+        prevValue = point.value;
+      } else {
+        break;
+      }
+    }
+    return prevValue;
+  }
+
+  private insertPoint(point: ScheduledPoint): void {
+    this.schedule.push(point);
+    this.schedule.sort((a, b) => a.time - b.time);
+  }
+}
+
+type ConnectionTarget = MockAudioNode | MockAudioParam;
+type MockNodeKind =
+  | 'destination'
+  | 'gain'
+  | 'compressor'
+  | 'biquadFilter'
+  | 'oscillator'
+  | 'bufferSource';
+
+class MockAudioNode {
+  public readonly nodeKind: MockNodeKind;
+  public readonly activeConnections = new Set<ConnectionTarget>();
+  public readonly connectionHistory: ConnectionTarget[] = [];
+
+  constructor(nodeKind: MockNodeKind) {
+    this.nodeKind = nodeKind;
+  }
+
+  public connect<T extends ConnectionTarget>(destination: T): T {
+    this.activeConnections.add(destination);
+    this.connectionHistory.push(destination);
+    return destination;
+  }
+
+  public disconnect(): void {
+    this.activeConnections.clear();
+  }
+}
+
+class MockDestinationNode extends MockAudioNode {
+  constructor() {
+    super('destination');
+  }
+}
+
+class MockGainNode extends MockAudioNode {
+  public readonly gain: MockAudioParam;
+
+  constructor(getCurrentTime: () => number, omitCancelAndHold: boolean) {
+    super('gain');
+    this.gain = new MockAudioParam('gain', 1, getCurrentTime, omitCancelAndHold);
+  }
+}
+
+class MockDynamicsCompressorNode extends MockAudioNode {
+  public readonly threshold: MockAudioParam;
+  public readonly knee: MockAudioParam;
+  public readonly ratio: MockAudioParam;
+  public readonly attack: MockAudioParam;
+  public readonly release: MockAudioParam;
+
+  constructor(getCurrentTime: () => number, omitCancelAndHold: boolean) {
+    super('compressor');
+    this.threshold = new MockAudioParam('threshold', -24, getCurrentTime, omitCancelAndHold);
+    this.knee = new MockAudioParam('knee', 30, getCurrentTime, omitCancelAndHold);
+    this.ratio = new MockAudioParam('ratio', 12, getCurrentTime, omitCancelAndHold);
+    this.attack = new MockAudioParam('attack', 0.003, getCurrentTime, omitCancelAndHold);
+    this.release = new MockAudioParam('release', 0.25, getCurrentTime, omitCancelAndHold);
+  }
+}
+
+class MockBiquadFilterNode extends MockAudioNode {
+  public type: BiquadFilterType = 'lowpass';
+  public readonly frequency: MockAudioParam;
+  public readonly Q: MockAudioParam;
+
+  constructor(getCurrentTime: () => number, omitCancelAndHold: boolean) {
+    super('biquadFilter');
+    this.frequency = new MockAudioParam('frequency', 350, getCurrentTime, omitCancelAndHold);
+    this.Q = new MockAudioParam('Q', 1, getCurrentTime, omitCancelAndHold);
+  }
+}
+
+class MockOscillatorNode extends MockAudioNode {
+  public type: OscillatorType = 'sine';
+  public readonly frequency: MockAudioParam;
+  public onended: ((this: AudioScheduledSourceNode, ev: Event) => unknown) | null = null;
+  public started = false;
+  public stopTime: number | null = null;
+
+  private readonly getCurrentTime: () => number;
+
+  constructor(getCurrentTime: () => number, omitCancelAndHold: boolean) {
+    super('oscillator');
+    this.getCurrentTime = getCurrentTime;
+    this.frequency = new MockAudioParam('frequency', 440, getCurrentTime, omitCancelAndHold);
+  }
+
+  public start(when = 0): void {
+    if (this.started || !Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid oscillator start(${when})`);
+    }
+    this.started = true;
+  }
+
+  public stop(when?: number): void {
+    if (!this.started) {
+      throw new Error('MockOscillatorNode cannot be stopped before start');
+    }
+    this.stopTime = when ?? this.getCurrentTime();
+  }
+}
+
+class MockAudioBuffer {
+  public readonly numberOfChannels: number;
+  public readonly length: number;
+  public readonly sampleRate: number;
+  public readonly duration: number;
+  private readonly channels: Float32Array[];
+
+  constructor(numberOfChannels: number, length: number, sampleRate: number) {
+    this.numberOfChannels = numberOfChannels;
+    this.length = length;
+    this.sampleRate = sampleRate;
+    this.duration = length / sampleRate;
+    this.channels = Array.from({ length: numberOfChannels }, () => new Float32Array(length));
+  }
+
+  public getChannelData(channel: number): Float32Array {
+    const data = this.channels[channel];
+    if (data === undefined) {
+      throw new RangeError(`Channel index ${channel} out of bounds`);
+    }
+    return data;
+  }
+}
+
+class MockAudioBufferSourceNode extends MockAudioNode {
+  public buffer: MockAudioBuffer | null = null;
+  public loop = false;
+  public onended: ((this: AudioScheduledSourceNode, ev: Event) => unknown) | null = null;
+  public started = false;
+  public stopTime: number | null = null;
+
+  private readonly getCurrentTime: () => number;
+
+  constructor(getCurrentTime: () => number) {
+    super('bufferSource');
+    this.getCurrentTime = getCurrentTime;
+  }
+
+  public start(when = 0): void {
+    if (this.started || !Number.isFinite(when) || when < 0) {
+      throw new RangeError(`Invalid bufferSource start(${when})`);
+    }
+    this.started = true;
+  }
+
+  public stop(when?: number): void {
+    if (!this.started) {
+      throw new Error('MockAudioBufferSourceNode cannot be stopped before start');
+    }
+    this.stopTime = when ?? this.getCurrentTime();
+  }
+}
+
+interface BusNodes {
+  readonly sfxGain: MockGainNode;
+  readonly ambienceGain: MockGainNode;
+  readonly masterGain: MockGainNode;
+  readonly compressor: MockDynamicsCompressorNode;
+}
+
+class MockAudioContext {
+  public state: AudioContextState;
+  public currentTime: number;
+  public readonly sampleRate: number;
+  public readonly destination = new MockDestinationNode();
+
+  public readonly gains: MockGainNode[] = [];
+  public readonly compressors: MockDynamicsCompressorNode[] = [];
+
+  private readonly omitCancelAndHold: boolean;
+
+  constructor(options?: {
+    readonly initialState?: AudioContextState;
+    readonly initialTimeSec?: number;
+    readonly sampleRate?: number;
+    readonly omitCancelAndHold?: boolean;
+  }) {
+    this.state = options?.initialState ?? 'running';
+    this.currentTime = options?.initialTimeSec ?? 2.0;
+    this.sampleRate = options?.sampleRate ?? 44100;
+    this.omitCancelAndHold = options?.omitCancelAndHold ?? false;
+  }
+
+  public asAudioContext(): AudioContext {
+    return this as unknown as AudioContext;
+  }
+
+  public advanceTime(deltaSec: number): void {
+    this.currentTime += deltaSec;
+  }
+
+  public resume(): Promise<void> {
+    if (this.state !== 'closed') {
+      this.state = 'running';
+    }
+    return Promise.resolve();
+  }
+
+  public close(): Promise<void> {
+    this.state = 'closed';
+    return Promise.resolve();
+  }
+
+  public createGain(): MockGainNode {
+    const node = new MockGainNode(() => this.currentTime, this.omitCancelAndHold);
+    this.gains.push(node);
+    return node;
+  }
+
+  public createDynamicsCompressor(): MockDynamicsCompressorNode {
+    const node = new MockDynamicsCompressorNode(() => this.currentTime, this.omitCancelAndHold);
+    this.compressors.push(node);
+    return node;
+  }
+
+  public createBiquadFilter(): MockBiquadFilterNode {
+    return new MockBiquadFilterNode(() => this.currentTime, this.omitCancelAndHold);
+  }
+
+  public createOscillator(): MockOscillatorNode {
+    return new MockOscillatorNode(() => this.currentTime, this.omitCancelAndHold);
+  }
+
+  public createBuffer(
+    numberOfChannels: number,
+    length: number,
+    sampleRate: number,
+  ): MockAudioBuffer {
+    return new MockAudioBuffer(numberOfChannels, length, sampleRate);
+  }
+
+  public createBufferSource(): MockAudioBufferSourceNode {
+    return new MockAudioBufferSourceNode(() => this.currentTime);
+  }
+
+  public getBusNodes(): BusNodes {
+    expect(this.compressors).toHaveLength(1);
+    const compressor = requireDefined(this.compressors[0], 'compressor');
+    const masterFeeders = this.gains.filter((g) => g.connectionHistory.includes(compressor));
+    expect(masterFeeders).toHaveLength(1);
+    const masterGain = requireDefined(masterFeeders[0], 'masterGain');
+
+    const busFeeders = this.gains.filter(
+      (g) => g !== masterGain && g.connectionHistory.includes(masterGain),
+    );
+    expect(busFeeders).toHaveLength(2);
+
+    const sfxGain = requireDefined(busFeeders[0], 'sfxGain');
+    const ambienceGain = requireDefined(busFeeders[1], 'ambienceGain');
+    expect(sfxGain).not.toBe(ambienceGain);
+    return { sfxGain, ambienceGain, masterGain, compressor };
+  }
+}
+
+function requireDefined<T>(value: T | undefined | null, label: string): T {
+  if (value === undefined || value === null) {
+    throw new Error(`Expected ${label} to be defined`);
+  }
+  return value;
+}
+
+describe('Per-bus SFX & Ambience volume controls and dynamic ambience ducking base', () => {
+  it('defaults sfxVolume and ambienceVolume to 1.0 with exact backward-compatible bus gains', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+
+    expect(audio.getSfxVolume()).toBe(1);
+    expect(audio.getAmbienceVolume()).toBe(1);
+    expect(audio.getMasterVolume()).toBe(AUDIO_GAIN_DEFAULTS.master);
+
+    expect(audio.unlock()).toBe(true);
+    const { sfxGain, ambienceGain, masterGain } = mockCtx.getBusNodes();
+
+    expect(sfxGain.gain.value).toBe(AUDIO_GAIN_DEFAULTS.sfx);
+    expect(ambienceGain.gain.value).toBe(AUDIO_GAIN_DEFAULTS.ambience);
+    expect(masterGain.gain.value).toBe(AUDIO_GAIN_DEFAULTS.master);
+    expect(sfxGain.gain.events).toHaveLength(0);
+    expect(ambienceGain.gain.events).toHaveLength(0);
+
+    // Operationally verify SFX traffic enters sfxGain and ambience enters ambienceGain.
+    const gainsBeforeCue = mockCtx.gains.length;
+    expect(audio.playCue('ui-click')).toBe(true);
+    const cueGains = mockCtx.gains.slice(gainsBeforeCue);
+    expect(cueGains.some((g) => g.connectionHistory.includes(sfxGain))).toBe(true);
+    expect(cueGains.some((g) => g.connectionHistory.includes(ambienceGain))).toBe(false);
+
+    const gainsBeforeAmb = mockCtx.gains.length;
+    expect(audio.startAmbience('normal')).toBe(true);
+    const ambGains = mockCtx.gains.slice(gainsBeforeAmb);
+    expect(ambGains.some((g) => g.connectionHistory.includes(ambienceGain))).toBe(true);
+
+    audio.dispose();
+  });
+
+  it('applies, clamps, and sanitizes constructor sfxVolume and ambienceVolume options', () => {
+    const ctxValid = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const audioValid = new NightcodexAudio({
+      createContext: () => ctxValid.asAudioContext(),
+      sfxVolume: 0.6,
+      ambienceVolume: 0.4,
+    });
+    expect(audioValid.getSfxVolume()).toBe(0.6);
+    expect(audioValid.getAmbienceVolume()).toBe(0.4);
+    expect(audioValid.prewarm()).toBe(true);
+    const busValid = ctxValid.getBusNodes();
+    expect(busValid.sfxGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.6, 6);
+    expect(busValid.ambienceGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.4, 6);
+    expect(busValid.sfxGain.gain.events).toHaveLength(0);
+    expect(busValid.ambienceGain.gain.events).toHaveLength(0);
+    audioValid.dispose();
+
+    const ctxClamped = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const audioClamped = new NightcodexAudio({
+      createContext: () => ctxClamped.asAudioContext(),
+      sfxVolume: -0.75,
+      ambienceVolume: 3.5,
+    });
+    expect(Object.is(audioClamped.getSfxVolume(), 0)).toBe(true);
+    expect(audioClamped.getAmbienceVolume()).toBe(1);
+    expect(audioClamped.unlock()).toBe(true);
+    const busClamped = ctxClamped.getBusNodes();
+    expect(busClamped.sfxGain.gain.value).toBe(0);
+    expect(busClamped.ambienceGain.gain.value).toBe(AUDIO_GAIN_DEFAULTS.ambience);
+    audioClamped.dispose();
+
+    const audioNegZero = new NightcodexAudio({
+      createContext: () => null,
+      sfxVolume: -0,
+      ambienceVolume: -0,
+    });
+    expect(Object.is(audioNegZero.getSfxVolume(), 0)).toBe(true);
+    expect(Object.is(audioNegZero.getAmbienceVolume(), 0)).toBe(true);
+    audioNegZero.dispose();
+
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const audioBad = new NightcodexAudio({
+        createContext: () => null,
+        sfxVolume: bad,
+        ambienceVolume: bad,
+      });
+      expect(audioBad.getSfxVolume()).toBe(1);
+      expect(audioBad.getAmbienceVolume()).toBe(1);
+      audioBad.dispose();
+    }
+  });
+
+  it('stores pre-unlock setter values, ramps smoothly with anchored 15ms automation (including mid-ramp interruption), suppresses no-ops, ignores non-finite, and stays independent of mute', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({
+      createContext: () => mockCtx.asAudioContext(),
+      muted: true,
+    });
+
+    // Setting before prewarm/unlock stores volumes and applies them cleanly on graph init.
+    audio.setSfxVolume(0.5);
+    audio.setAmbienceVolume(0.4);
+    expect(audio.getSfxVolume()).toBe(0.5);
+    expect(audio.getAmbienceVolume()).toBe(0.4);
+
+    expect(audio.unlock()).toBe(true);
+    const { sfxGain, ambienceGain, masterGain } = mockCtx.getBusNodes();
+    expect(masterGain.gain.value).toBe(0);
+    expect(sfxGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.5, 6);
+    expect(ambienceGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.4, 6);
+    expect(sfxGain.gain.events).toHaveLength(0);
+    expect(ambienceGain.gain.events).toHaveLength(0);
+
+    // Updating both bus volumes while muted updates bus gains without lifting masterGain above 0.
+    const masterEventsBeforeBusChange = masterGain.gain.events.length;
+    audio.setSfxVolume(1.0);
+    audio.setAmbienceVolume(0.8);
+    expect(audio.getSfxVolume()).toBe(1.0);
+    expect(audio.getAmbienceVolume()).toBe(0.8);
+    expect(masterGain.gain.value).toBe(0);
+    expect(masterGain.gain.events.length).toBe(masterEventsBeforeBusChange);
+
+    expect(sfxGain.gain.events).toEqual([
+      { kind: 'cancelAndHoldAtTime', value: null, time: 2.0 },
+      { kind: 'setValueAtTime', value: AUDIO_GAIN_DEFAULTS.sfx * 0.5, time: 2.0 },
+      { kind: 'linearRampToValueAtTime', value: AUDIO_GAIN_DEFAULTS.sfx, time: 2.015 },
+    ]);
+    expect(ambienceGain.gain.events).toEqual([
+      { kind: 'cancelAndHoldAtTime', value: null, time: 2.0 },
+      { kind: 'setValueAtTime', value: AUDIO_GAIN_DEFAULTS.ambience * 0.4, time: 2.0 },
+      { kind: 'linearRampToValueAtTime', value: AUDIO_GAIN_DEFAULTS.ambience * 0.8, time: 2.015 },
+    ]);
+
+    // Mid-ramp interruption at +0.0075s anchors exact in-flight values with zero step click.
+    mockCtx.advanceTime(0.0075);
+    const inFlightSfx = sfxGain.gain.value;
+    const inFlightAmb = ambienceGain.gain.value;
+    expect(inFlightSfx).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.75, 6);
+    expect(inFlightAmb).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.6, 6);
+
+    audio.setSfxVolume(0.2);
+    audio.setAmbienceVolume(0.2);
+    expect(sfxGain.gain.events.slice(3)).toEqual([
+      { kind: 'cancelAndHoldAtTime', value: null, time: 2.0075 },
+      { kind: 'setValueAtTime', value: inFlightSfx, time: 2.0075 },
+      { kind: 'linearRampToValueAtTime', value: AUDIO_GAIN_DEFAULTS.sfx * 0.2, time: 2.0225 },
+    ]);
+    expect(ambienceGain.gain.events.slice(3)).toEqual([
+      { kind: 'cancelAndHoldAtTime', value: null, time: 2.0075 },
+      { kind: 'setValueAtTime', value: inFlightAmb, time: 2.0075 },
+      { kind: 'linearRampToValueAtTime', value: AUDIO_GAIN_DEFAULTS.ambience * 0.2, time: 2.0225 },
+    ]);
+
+    mockCtx.advanceTime(0.02);
+    expect(sfxGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.2, 6);
+    expect(ambienceGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.2, 6);
+
+    // Unmuting restores masterGain cleanly while keeping updated bus gains intact.
+    audio.setMuted(false);
+    mockCtx.advanceTime(0.02);
+    expect(masterGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.master, 6);
+    expect(sfxGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.2, 6);
+    expect(ambienceGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.2, 6);
+
+    // Redundant calls and non-finite inputs schedule zero extra automation.
+    const sfxCount = sfxGain.gain.events.length;
+    const ambCount = ambienceGain.gain.events.length;
+    audio.setSfxVolume(0.2);
+    audio.setAmbienceVolume(0.2);
+    audio.setSfxVolume(Number.NaN);
+    audio.setSfxVolume(Number.POSITIVE_INFINITY);
+    audio.setSfxVolume(Number.NEGATIVE_INFINITY);
+    audio.setAmbienceVolume(Number.NaN);
+    audio.setAmbienceVolume(Number.POSITIVE_INFINITY);
+    audio.setAmbienceVolume(Number.NEGATIVE_INFINITY);
+    expect(sfxGain.gain.events).toHaveLength(sfxCount);
+    expect(ambienceGain.gain.events).toHaveLength(ambCount);
+
+    // Clamping upper/lower bounds and redundant clamped calls.
+    audio.setSfxVolume(99);
+    audio.setAmbienceVolume(-5);
+    expect(audio.getSfxVolume()).toBe(1);
+    expect(Object.is(audio.getAmbienceVolume(), 0)).toBe(true);
+    const sfxAfterClamp = sfxGain.gain.events.length;
+    const ambAfterClamp = ambienceGain.gain.events.length;
+    audio.setSfxVolume(4.2);
+    audio.setAmbienceVolume(-0);
+    expect(sfxGain.gain.events).toHaveLength(sfxAfterClamp);
+    expect(ambienceGain.gain.events).toHaveLength(ambAfterClamp);
+
+    mockCtx.advanceTime(0.02);
+    expect(sfxGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx, 6);
+    expect(ambienceGain.gain.value).toBe(0);
+
+    audio.dispose();
+  });
+
+  it('uses cancelScheduledValues + setValueAtTime fallback smoothly (including mid-ramp interruption) when cancelAndHoldAtTime is absent', () => {
+    const mockCtx = new MockAudioContext({
+      initialState: 'running',
+      initialTimeSec: 3.0,
+      omitCancelAndHold: true,
+    });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    const { sfxGain, ambienceGain } = mockCtx.getBusNodes();
+    expect(sfxGain.gain.cancelAndHoldAtTime).toBeUndefined();
+    expect(ambienceGain.gain.cancelAndHoldAtTime).toBeUndefined();
+
+    audio.setSfxVolume(0.0);
+    audio.setAmbienceVolume(0.0);
+    expect(sfxGain.gain.events).toEqual([
+      { kind: 'cancelScheduledValues', value: null, time: 3.0 },
+      { kind: 'setValueAtTime', value: AUDIO_GAIN_DEFAULTS.sfx, time: 3.0 },
+      { kind: 'linearRampToValueAtTime', value: 0, time: 3.015 },
+    ]);
+    expect(ambienceGain.gain.events).toEqual([
+      { kind: 'cancelScheduledValues', value: null, time: 3.0 },
+      { kind: 'setValueAtTime', value: AUDIO_GAIN_DEFAULTS.ambience, time: 3.0 },
+      { kind: 'linearRampToValueAtTime', value: 0, time: 3.015 },
+    ]);
+
+    mockCtx.advanceTime(0.0075);
+    const midSfx = sfxGain.gain.value;
+    const midAmb = ambienceGain.gain.value;
+    expect(midSfx).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.5, 6);
+    expect(midAmb).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.5, 6);
+
+    audio.setSfxVolume(1.0);
+    audio.setAmbienceVolume(0.8);
+    expect(sfxGain.gain.events.slice(3)).toEqual([
+      { kind: 'cancelScheduledValues', value: null, time: 3.0075 },
+      { kind: 'setValueAtTime', value: midSfx, time: 3.0075 },
+      { kind: 'linearRampToValueAtTime', value: AUDIO_GAIN_DEFAULTS.sfx, time: 3.0225 },
+    ]);
+    expect(ambienceGain.gain.events.slice(3)).toEqual([
+      { kind: 'cancelScheduledValues', value: null, time: 3.0075 },
+      { kind: 'setValueAtTime', value: midAmb, time: 3.0075 },
+      { kind: 'linearRampToValueAtTime', value: AUDIO_GAIN_DEFAULTS.ambience * 0.8, time: 3.0225 },
+    ]);
+
+    mockCtx.advanceTime(0.02);
+    expect(sfxGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx, 6);
+    expect(ambienceGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.8, 6);
+
+    audio.dispose();
+  });
+
+  it('handles externally closed context and post-dispose calls without throwing or scheduling automation', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 1.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { sfxGain, ambienceGain } = mockCtx.getBusNodes();
+
+    mockCtx.state = 'closed';
+    const sfxEventsClosed = sfxGain.gain.events.length;
+    const ambEventsClosed = ambienceGain.gain.events.length;
+
+    expect(() => audio.setSfxVolume(0.3)).not.toThrow();
+    expect(() => audio.setAmbienceVolume(0.3)).not.toThrow();
+    expect(audio.getSfxVolume()).toBe(0.3);
+    expect(audio.getAmbienceVolume()).toBe(0.3);
+    expect(sfxGain.gain.events).toHaveLength(sfxEventsClosed);
+    expect(ambienceGain.gain.events).toHaveLength(ambEventsClosed);
+
+    audio.dispose();
+    expect(() => audio.setSfxVolume(0.7)).not.toThrow();
+    expect(() => audio.setAmbienceVolume(0.7)).not.toThrow();
+    expect(sfxGain.gain.events).toHaveLength(sfxEventsClosed);
+    expect(ambienceGain.gain.events).toHaveLength(ambEventsClosed);
+  });
+
+  it('scales boss-gong, shield-break, and elemental crit ducking around AUDIO_GAIN_DEFAULTS.ambience * ambienceVolume', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({
+      createContext: () => mockCtx.asAudioContext(),
+      ambienceVolume: 0.4,
+    });
+    expect(audio.unlock()).toBe(true);
+
+    const { ambienceGain } = mockCtx.getBusNodes();
+    const scaledBase = AUDIO_GAIN_DEFAULTS.ambience * 0.4; // 0.10
+
+    // 1. Deep duck (boss-gong): 0.10 -> 0.05 at +0.2s -> 0.10 at +1.0s (never overshooting to 0.25)
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(2.0)).toBeCloseTo(scaledBase, 6);
+    expect(ambienceGain.gain.evaluateAt(2.1)).toBeCloseTo(scaledBase * 0.75, 6);
+    expect(ambienceGain.gain.evaluateAt(2.2)).toBeCloseTo(scaledBase * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(2.6)).toBeCloseTo(scaledBase * 0.75, 6);
+    expect(ambienceGain.gain.evaluateAt(3.0)).toBeCloseTo(scaledBase, 6);
+    expect(ambienceGain.gain.evaluateAt(3.5)).toBeCloseTo(scaledBase, 6);
+
+    // 2. Elemental crit duck (duckRatio = 0.72): 0.10 -> 0.072 at +0.2s -> 0.10 at +1.0s
+    mockCtx.advanceTime(2.0); // t = 4.0
+    expect(
+      audio.playElementalCombatSfx({
+        element: 'fire',
+        tier: 'heavy',
+        relation: 'advantage',
+        isCrit: true,
+      }),
+    ).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(4.0)).toBeCloseTo(scaledBase, 6);
+    expect(ambienceGain.gain.evaluateAt(4.2)).toBeCloseTo(scaledBase * 0.72, 6);
+    expect(ambienceGain.gain.evaluateAt(5.0)).toBeCloseTo(scaledBase, 6);
+
+    // 3. Mid-duck overlap (shield-break -> boss-gong +0.1s) after raising ambienceVolume to 0.5 (base 0.125)
+    mockCtx.advanceTime(2.0); // t = 6.0
+    audio.setAmbienceVolume(0.5);
+    mockCtx.advanceTime(0.05); // t = 6.05
+    const halfBase = AUDIO_GAIN_DEFAULTS.ambience * 0.5; // 0.125
+    expect(ambienceGain.gain.value).toBeCloseTo(halfBase, 6);
+
+    expect(audio.playCue('shield-break', { element: 'metal' })).toBe(true);
+    mockCtx.advanceTime(0.1); // t = 6.15 (mid-duck = 0.125 * 0.75 = 0.09375)
+    expect(ambienceGain.gain.value).toBeCloseTo(halfBase * 0.75, 6);
+
+    // Redundant setAmbienceVolume(0.5) mid-duck MUST NOT cancel or disturb the active duck.
+    const eventsBeforeRedundant = ambienceGain.gain.events.length;
+    audio.setAmbienceVolume(0.5);
+    expect(ambienceGain.gain.events).toHaveLength(eventsBeforeRedundant);
+    expect(ambienceGain.gain.evaluateAt(6.25)).toBeCloseTo(halfBase * 0.5, 6);
+
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(6.15)).toBeCloseTo(halfBase * 0.75, 6);
+    expect(ambienceGain.gain.evaluateAt(6.35)).toBeCloseTo(halfBase * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(7.15)).toBeCloseTo(halfBase, 6);
+
+    audio.dispose();
+  });
+
+  it.each([false, true])(
+    'cancels stale duck recovery knots and ramps cleanly to new base when setAmbienceVolume is called mid-duck (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      const mockCtx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const { ambienceGain } = mockCtx.getBusNodes();
+      const origBase = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+      // Trigger boss-gong duck (2.0 -> 2.2 @ 0.125 -> 3.0 @ 0.25).
+      expect(audio.playCue('boss-gong')).toBe(true);
+      mockCtx.advanceTime(0.1); // t = 2.1, gain = 0.1875
+      const midDuck = ambienceGain.gain.value;
+      expect(midDuck).toBeCloseTo(origBase * 0.75, 6);
+
+      // Lower ambienceVolume to 0.2 (nextBase = 0.05) mid-duck.
+      const nextBase = origBase * 0.2; // 0.05
+      audio.setAmbienceVolume(0.2);
+
+      // Smooth anchored 15ms ramp from 0.1875 to 0.05; never jumps back to 0.25!
+      expect(ambienceGain.gain.evaluateAt(2.1)).toBeCloseTo(midDuck, 6);
+      expect(ambienceGain.gain.evaluateAt(2.1075)).toBeCloseTo((midDuck + nextBase) * 0.5, 6);
+      expect(ambienceGain.gain.evaluateAt(2.115)).toBeCloseTo(nextBase, 6);
+      expect(ambienceGain.gain.evaluateAt(2.2)).toBeCloseTo(nextBase, 6);
+      expect(ambienceGain.gain.evaluateAt(2.6)).toBeCloseTo(nextBase, 6);
+      expect(ambienceGain.gain.evaluateAt(3.0)).toBeCloseTo(nextBase, 6);
+      expect(ambienceGain.gain.evaluateAt(3.5)).toBeCloseTo(nextBase, 6);
+
+      // Subsequent cue ducks cleanly around nextBase (0.05 -> 0.025 -> 0.05).
+      mockCtx.advanceTime(0.05); // t = 2.15
+      expect(audio.playCue('shield-break')).toBe(true);
+      expect(ambienceGain.gain.evaluateAt(2.15)).toBeCloseTo(nextBase, 6);
+      expect(ambienceGain.gain.evaluateAt(2.35)).toBeCloseTo(nextBase * 0.5, 6);
+      expect(ambienceGain.gain.evaluateAt(3.15)).toBeCloseTo(nextBase, 6);
+
+      // Future delayed duck is also cancelled cleanly when setAmbienceVolume changes before it fires.
+      mockCtx.advanceTime(2.0); // t = 4.15
+      expect(audio.playCue('boss-gong', { delaySec: 0.3 })).toBe(true); // scheduled at 4.45..5.45
+      audio.setAmbienceVolume(0.6); // nextBase = 0.15 over [4.15, 4.165]
+      const thirdBase = origBase * 0.6;
+      expect(ambienceGain.gain.evaluateAt(4.165)).toBeCloseTo(thirdBase, 6);
+      expect(ambienceGain.gain.evaluateAt(4.65)).toBeCloseTo(thirdBase, 6);
+      expect(ambienceGain.gain.evaluateAt(5.45)).toBeCloseTo(thirdBase, 6);
+
+      audio.dispose();
+    },
+  );
+
+  it.each([false, true])(
+    'anchors continuously when a duck starts mid-way through a 15ms setAmbienceVolume ramp (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      const mockCtx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+
+      const { ambienceGain } = mockCtx.getBusNodes();
+      const origBase = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+      const nextBase = origBase * 0.4; // 0.10
+
+      // Start 15ms ramp 0.25 -> 0.10 over [2.000, 2.015].
+      audio.setAmbienceVolume(0.4);
+      mockCtx.advanceTime(0.005); // t = 2.005 -> gain is 0.20
+      const expectedMid = origBase + (nextBase - origBase) * (0.005 / 0.015);
+      expect(ambienceGain.gain.value).toBeCloseTo(expectedMid, 6);
+
+      // Trigger boss-gong right in the middle of the volume ramp.
+      expect(audio.playCue('boss-gong')).toBe(true);
+      const expectedPreSplice = origBase + (nextBase - origBase) * ((0.005 - 1e-4) / 0.015);
+      const expectedPostSplice = expectedMid + (nextBase * 0.5 - expectedMid) * (1e-4 / 0.2);
+      expect(ambienceGain.gain.evaluateAt(2.005 - 1e-4)).toBeCloseTo(expectedPreSplice, 6);
+      expect(ambienceGain.gain.evaluateAt(2.005 - 1e-6)).toBeCloseTo(expectedMid, 4);
+      expect(ambienceGain.gain.evaluateAt(2.005)).toBeCloseTo(expectedMid, 6);
+      expect(ambienceGain.gain.evaluateAt(2.005 + 1e-6)).toBeCloseTo(expectedMid, 4);
+      expect(ambienceGain.gain.evaluateAt(2.005 + 1e-4)).toBeCloseTo(expectedPostSplice, 6);
+      expect(ambienceGain.gain.evaluateAt(2.205)).toBeCloseTo(nextBase * 0.5, 6);
+      expect(ambienceGain.gain.evaluateAt(3.005)).toBeCloseTo(nextBase, 6);
+
+      // Also verify upward ramp (0 -> 1.0) interrupted mid-ramp by boss-gong + pre-scheduled future duck:
+      // must remain continuous across the splice with zero upward snap to 0.25.
+      mockCtx.advanceTime(2.0); // t = 4.005
+      audio.setAmbienceVolume(0);
+      mockCtx.advanceTime(0.02); // t = 4.025 (settled at 0)
+      expect(ambienceGain.gain.value).toBe(0);
+
+      audio.setAmbienceVolume(1.0); // 0 -> 0.25 over [4.025, 4.040]
+      expect(audio.playCue('boss-gong', { delaySec: 0.4 })).toBe(true); // future duck at 4.425..5.425
+      mockCtx.advanceTime(0.005); // t = 4.030 -> gain is 0.25 / 3 = 0.083333...
+      const expectedUpMid = origBase * (0.005 / 0.015);
+      expect(ambienceGain.gain.value).toBeCloseTo(expectedUpMid, 6);
+
+      expect(audio.playCue('shield-break')).toBe(true);
+      expect(ambienceGain.gain.evaluateAt(4.03 - 1e-6)).toBeCloseTo(expectedUpMid, 4);
+      expect(ambienceGain.gain.evaluateAt(4.03)).toBeCloseTo(expectedUpMid, 6);
+      expect(ambienceGain.gain.evaluateAt(4.03 + 1e-6)).toBeCloseTo(expectedUpMid, 4);
+      // Holds active floor (0.083333 < 0.125), preserves future 4.425..5.425 duck tail, recovers to 0.25.
+      expect(ambienceGain.gain.evaluateAt(4.23)).toBeCloseTo(expectedUpMid, 6);
+      expect(ambienceGain.gain.evaluateAt(5.425)).toBeCloseTo(origBase, 6);
+
+      audio.dispose();
+    },
+  );
+
+  it('treats duckAmbience as a strict no-op when ambienceVolume is 0 and resumes normal ducking once raised', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({
+      createContext: () => mockCtx.asAudioContext(),
+      ambienceVolume: 0,
+    });
+    expect(audio.unlock()).toBe(true);
+
+    const { ambienceGain } = mockCtx.getBusNodes();
+    expect(ambienceGain.gain.value).toBe(0);
+    expect(ambienceGain.gain.events).toHaveLength(0);
+
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(audio.playCue('shield-break')).toBe(true);
+    expect(audio.playLevelUpCue()).toBe(true);
+    expect(
+      audio.playElementalCombatSfx({
+        element: 'fire',
+        tier: 'ultimate',
+        relation: 'advantage',
+        isCrit: true,
+      }),
+    ).toBe(true);
+
+    // Zero ducking automation scheduled and ambienceGain never lifts above 0.
+    expect(ambienceGain.gain.events).toHaveLength(0);
+    for (const t of [2.0, 2.1, 2.2, 2.6, 3.0, 4.0]) {
+      expect(ambienceGain.gain.evaluateAt(t)).toBe(0);
+    }
+
+    // Raising ambienceVolume from 0 -> 0.5 restores smooth ducking around 0.125.
+    mockCtx.advanceTime(0.5); // t = 2.5
+    audio.setAmbienceVolume(0.5);
+    mockCtx.advanceTime(0.05); // t = 2.55
+    const halfBase = AUDIO_GAIN_DEFAULTS.ambience * 0.5;
+    expect(ambienceGain.gain.value).toBeCloseTo(halfBase, 6);
+
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(2.75)).toBeCloseTo(halfBase * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(3.55)).toBeCloseTo(halfBase, 6);
+
+    // Lowering back to 0 mid-duck settles cleanly at 0 and suppresses further ducks.
+    mockCtx.advanceTime(0.1); // t = 2.65
+    audio.setAmbienceVolume(0);
+    mockCtx.advanceTime(0.02); // t = 2.67
+    expect(ambienceGain.gain.value).toBe(0);
+    const eventsAtZero = ambienceGain.gain.events.length;
+    expect(audio.playCue('shield-break')).toBe(true);
+    expect(ambienceGain.gain.events).toHaveLength(eventsAtZero);
+    expect(ambienceGain.gain.evaluateAt(2.87)).toBe(0);
+    expect(ambienceGain.gain.evaluateAt(3.67)).toBe(0);
+
+    audio.dispose();
+  });
+
+  it('recovers stopAllSfx() to scaled ambience base rather than hardcoded 0.25 and leaves non-duck volume ramps intact', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({
+      createContext: () => mockCtx.asAudioContext(),
+      ambienceVolume: 0.4,
+    });
+    expect(audio.unlock()).toBe(true);
+    expect(audio.startAmbience('normal')).toBe(true);
+
+    const { ambienceGain } = mockCtx.getBusNodes();
+    const scaledBase = AUDIO_GAIN_DEFAULTS.ambience * 0.4; // 0.10
+
+    expect(audio.playCue('boss-gong')).toBe(true);
+    mockCtx.advanceTime(0.2); // t = 2.2 (peak duck = 0.05)
+    expect(ambienceGain.gain.value).toBeCloseTo(scaledBase * 0.5, 6);
+
+    audio.stopAllSfx();
+    expect(ambienceGain.gain.evaluateAt(2.2)).toBeCloseTo(scaledBase * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(2.2075)).toBeCloseTo(scaledBase * 0.75, 6);
+    expect(ambienceGain.gain.evaluateAt(2.215)).toBeCloseTo(scaledBase, 6);
+    expect(ambienceGain.gain.evaluateAt(3.2)).toBeCloseTo(scaledBase, 6);
+
+    // Calling stopAllSfx() without any active duck must NOT interrupt an in-flight setAmbienceVolume ramp.
+    mockCtx.advanceTime(0.5); // t = 2.7
+    audio.setAmbienceVolume(0.8); // 0.10 -> 0.20 over [2.7, 2.715]
+    const eventsBeforeStop = ambienceGain.gain.events.length;
+    mockCtx.advanceTime(0.005); // t = 2.705
+    audio.stopAllSfx();
+    expect(ambienceGain.gain.events).toHaveLength(eventsBeforeStop);
+    expect(ambienceGain.gain.evaluateAt(2.715)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.8, 6);
+
+    audio.dispose();
+  });
+
+  it.each([false, true])(
+    'recovers setReducedStimulus(true) future-duck pruning to scaled ambience base for both future-only and immediate+future ducks (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      const scaledBase = AUDIO_GAIN_DEFAULTS.ambience * 0.4; // 0.10
+
+      // 1. Future-only ducks cancelled on setReducedStimulus(true) stay at scaledBase (0.10, never 0.25).
+      const ctx1 = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio1 = new NightcodexAudio({
+        createContext: () => ctx1.asAudioContext(),
+        ambienceVolume: 0.4,
+        reducedStimulus: false,
+      });
+      expect(audio1.unlock()).toBe(true);
+      expect(audio1.startAmbience('normal')).toBe(true);
+      const bus1 = ctx1.getBusNodes();
+
+      expect(
+        audio1.playElementalCombatSfx({
+          element: 'fire',
+          tier: 'ultimate',
+          relation: 'advantage',
+          isCrit: true,
+          delaySec: 0.3,
+        }),
+      ).toBe(true);
+      expect(audio1.playLevelUpCue(0.35)).toBe(true);
+      expect(bus1.ambienceGain.gain.evaluateAt(2.55)).toBeLessThan(scaledBase * 0.7);
+
+      audio1.setReducedStimulus(true);
+      expect(bus1.ambienceGain.gain.evaluateAt(2.015)).toBeCloseTo(scaledBase, 6);
+      expect(bus1.ambienceGain.gain.evaluateAt(2.55)).toBeCloseTo(scaledBase, 6);
+      expect(bus1.ambienceGain.gain.evaluateAt(3.5)).toBeCloseTo(scaledBase, 6);
+      audio1.dispose();
+
+      // 2. Active immediate duck (boss-gong @ 2.0) + cancelled future duck (level-up @ 2.35):
+      // preserves immediate dip (0.05 @ 2.2) and recovers cleanly to scaledBase (0.10, never 0.25).
+      const ctx2 = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio2 = new NightcodexAudio({
+        createContext: () => ctx2.asAudioContext(),
+        ambienceVolume: 0.4,
+        reducedStimulus: false,
+      });
+      expect(audio2.unlock()).toBe(true);
+      expect(audio2.startAmbience('normal')).toBe(true);
+      const bus2 = ctx2.getBusNodes();
+
+      expect(audio2.playCue('boss-gong')).toBe(true);
+      expect(audio2.playLevelUpCue(0.35)).toBe(true);
+      audio2.setReducedStimulus(true);
+
+      expect(bus2.ambienceGain.gain.evaluateAt(2.2)).toBeCloseTo(scaledBase * 0.5, 6);
+      expect(bus2.ambienceGain.gain.evaluateAt(2.55)).toBeGreaterThan(scaledBase * 0.75);
+      expect(bus2.ambienceGain.gain.evaluateAt(2.66)).toBeCloseTo(scaledBase, 6);
+      expect(bus2.ambienceGain.gain.evaluateAt(3.5)).toBeCloseTo(scaledBase, 6);
+      audio2.dispose();
+    },
+  );
+
+  it('preserves duck trough detection and setReducedStimulus pruning even at tiny positive ambienceVolume', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({
+      createContext: () => mockCtx.asAudioContext(),
+      ambienceVolume: 0.0004, // base = 0.0001
+      reducedStimulus: false,
+    });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+    const tinyBase = AUDIO_GAIN_DEFAULTS.ambience * 0.0004;
+
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(audio.playLevelUpCue(0.35)).toBe(true);
+    audio.setReducedStimulus(true);
+
+    // Immediate duck trough (0.00005) preserved despite base <= 1e-4, recovering cleanly to tinyBase.
+    expect(ambienceGain.gain.evaluateAt(2.2)).toBeCloseTo(tinyBase * 0.5, 8);
+    expect(ambienceGain.gain.evaluateAt(2.66)).toBeCloseTo(tinyBase, 8);
+
+    audio.dispose();
+  });
+
+  it('handles prewarmed suspended updates and setAmbienceVolume followed by setReducedStimulus(true) cleanly', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'suspended', initialTimeSec: 1.0 });
+    const audio = new NightcodexAudio({
+      createContext: () => mockCtx.asAudioContext(),
+      reducedStimulus: false,
+    });
+
+    expect(audio.prewarm()).toBe(true);
+    const { sfxGain, ambienceGain } = mockCtx.getBusNodes();
+    audio.setSfxVolume(0.5);
+    audio.setAmbienceVolume(0.6);
+    expect(audio.unlock()).toBe(true);
+    mockCtx.advanceTime(0.02); // t = 1.02
+    expect(sfxGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.5, 6);
+    expect(ambienceGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.6, 6);
+
+    // Schedule immediate + future ducks, change ambienceVolume mid-duck, then toggle reducedStimulus:
+    // setReducedStimulus must not disturb the 15ms volume ramp or restore the old 0.15 base.
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(audio.playLevelUpCue(0.35)).toBe(true);
+    mockCtx.advanceTime(0.05); // t = 1.07
+    audio.setAmbienceVolume(0.2); // target = 0.05 over [1.07, 1.085]
+    const eventsAfterVolChange = ambienceGain.gain.events.length;
+
+    mockCtx.advanceTime(0.005); // t = 1.075 (mid-ramp)
+    audio.setReducedStimulus(true);
+    expect(ambienceGain.gain.events).toHaveLength(eventsAfterVolChange);
+    expect(ambienceGain.gain.evaluateAt(1.085)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.2, 6);
+    expect(ambienceGain.gain.evaluateAt(2.5)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.2, 6);
+
+    audio.dispose();
+  });
+
+  it.each([false, true])(
+    'preserves volume-ramp prefix continuity when a delayed duck inside the 15ms ramp is interrupted before its start by setAmbienceVolume, stopAllSfx, or a staggered duck (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      const origBase = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+      const nextBase = origBase * 0.4; // 0.10
+
+      // 1. Downward ramp 0.25 -> 0.10 over [2.0, 2.015], delayed boss-gong spliced at 2.010 (0.15),
+      // then interrupted at t = 2.005 by setAmbienceVolume(0.2) (nextBase = 0.05):
+      // must anchor at live prefix gain 0.20 (NOT snap to 0.10!).
+      const ctxDown = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audioDown = new NightcodexAudio({ createContext: () => ctxDown.asAudioContext() });
+      expect(audioDown.unlock()).toBe(true);
+      const busDown = ctxDown.getBusNodes();
+
+      audioDown.setAmbienceVolume(0.4); // [2.0, 2.015]: 0.25 -> 0.10
+      expect(audioDown.playCue('boss-gong', { delaySec: 0.01 })).toBe(true); // spliced at 2.010 (0.15)
+
+      ctxDown.advanceTime(0.005); // t = 2.005 -> live gain is 0.20
+      const expectedMidDown = origBase + (nextBase - origBase) * (0.005 / 0.015);
+      expect(busDown.ambienceGain.gain.evaluateAt(2.005)).toBeCloseTo(expectedMidDown, 6);
+
+      audioDown.setAmbienceVolume(0.2); // target 0.05 over [2.005, 2.020]
+      expect(busDown.ambienceGain.gain.evaluateAt(2.005)).toBeCloseTo(expectedMidDown, 6);
+      expect(busDown.ambienceGain.gain.evaluateAt(2.0125)).toBeCloseTo(
+        (expectedMidDown + origBase * 0.2) * 0.5,
+        6,
+      );
+      expect(busDown.ambienceGain.gain.evaluateAt(2.02)).toBeCloseTo(origBase * 0.2, 6);
+      expect(busDown.ambienceGain.gain.evaluateAt(3.0)).toBeCloseTo(origBase * 0.2, 6);
+      audioDown.dispose();
+
+      // 2. Upward ramp 0.0 -> 0.25 over [2.0, 2.015], delayed boss-gong spliced at 2.010 (0.16667),
+      // then interrupted at t = 2.002 by stopAllSfx(): must anchor at 0.033333 (NOT snap up to 0.25!).
+      const ctxUp = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audioUp = new NightcodexAudio({
+        createContext: () => ctxUp.asAudioContext(),
+        ambienceVolume: 0,
+      });
+      expect(audioUp.unlock()).toBe(true);
+      const busUp = ctxUp.getBusNodes();
+
+      audioUp.setAmbienceVolume(1.0); // [2.0, 2.015]: 0.0 -> 0.25
+      expect(audioUp.playCue('boss-gong', { delaySec: 0.01 })).toBe(true); // spliced at 2.010
+
+      ctxUp.advanceTime(0.002); // t = 2.002 -> live gain is 0.25 * (2 / 15) = 0.033333...
+      const expectedMidUp = origBase * (0.002 / 0.015);
+      expect(busUp.ambienceGain.gain.evaluateAt(2.002)).toBeCloseTo(expectedMidUp, 6);
+
+      audioUp.stopAllSfx(); // recovers smoothly from 0.033333 -> 0.25 over [2.002, 2.017]
+      expect(busUp.ambienceGain.gain.evaluateAt(2.002)).toBeCloseTo(expectedMidUp, 6);
+      expect(busUp.ambienceGain.gain.evaluateAt(2.0095)).toBeCloseTo(
+        (expectedMidUp + origBase) * 0.5,
+        6,
+      );
+      expect(busUp.ambienceGain.gain.evaluateAt(2.017)).toBeCloseTo(origBase, 6);
+      expect(busUp.ambienceGain.gain.evaluateAt(3.0)).toBeCloseTo(origBase, 6);
+      audioUp.dispose();
+
+      // 3. Delayed crit duck inside [2.0, 2.015] followed by staggered boss-gong stays continuous across all splices.
+      const ctxStagger = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audioStagger = new NightcodexAudio({
+        createContext: () => ctxStagger.asAudioContext(),
+      });
+      expect(audioStagger.unlock()).toBe(true);
+      const busStagger = ctxStagger.getBusNodes();
+
+      audioStagger.setAmbienceVolume(0.4); // [2.0, 2.015]: 0.25 -> 0.10
+      expect(
+        audioStagger.playElementalCombatSfx({
+          element: 'fire',
+          tier: 'heavy',
+          relation: 'advantage',
+          isCrit: true,
+          delaySec: 0.01,
+        }),
+      ).toBe(true); // spliced at 2.010 (0.15) -> 0.072 at 2.210
+      ctxStagger.advanceTime(0.005); // t = 2.005
+      expect(audioStagger.playCue('boss-gong')).toBe(true); // micro-staggers 2x22ms to 2.049 (clear of 20ms collision with 2.010)
+      for (const s of [2.01, 2.049]) {
+        const left = busStagger.ambienceGain.gain.evaluateAt(s - 1e-5);
+        const mid = busStagger.ambienceGain.gain.evaluateAt(s);
+        const right = busStagger.ambienceGain.gain.evaluateAt(s + 1e-5);
+        expect(Math.abs(mid - left)).toBeLessThan(2e-4);
+        expect(Math.abs(right - mid)).toBeLessThan(2e-4);
+      }
+      expect(busStagger.ambienceGain.gain.evaluateAt(2.249)).toBeCloseTo(nextBase * 0.5, 6);
+      expect(busStagger.ambienceGain.gain.evaluateAt(3.049)).toBeCloseTo(nextBase, 6);
+      audioStagger.dispose();
+    },
+  );
+
+  it('invalidates stale ambienceVolumeRamp on AudioContext clock regression after setAmbienceVolume or stopAllSfx', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 5.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+    const scaledBase = AUDIO_GAIN_DEFAULTS.ambience * 0.4; // 0.10
+
+    // Change ambienceVolume at t = 5.0 without any prior duck (lastDuckCtxSec is still 0).
+    audio.setAmbienceVolume(0.4); // ramp [5.0, 5.015]: 0.25 -> 0.10
+
+    // Simulate AudioContext clock regression to t = 2.0 before firing a duck.
+    mockCtx.currentTime = 2.0;
+    expect(audio.playCue('boss-gong')).toBe(true);
+
+    // Must NOT jump back to old pre-change 0.25; must duck cleanly from 0.10 -> 0.05 -> 0.10.
+    expect(ambienceGain.gain.evaluateAt(2.0)).toBeCloseTo(scaledBase, 6);
+    expect(ambienceGain.gain.evaluateAt(2.2)).toBeCloseTo(scaledBase * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(3.0)).toBeCloseTo(scaledBase, 6);
+
+    // Also test clock regression immediately after stopAllSfx() recovery ramp at t = 8.0.
+    mockCtx.currentTime = 8.0;
+    expect(audio.playCue('shield-break')).toBe(true);
+    mockCtx.advanceTime(0.2); // t = 8.2 (gain = 0.05)
+    audio.stopAllSfx(); // schedules recovery ramp [8.2, 8.215]: 0.05 -> 0.10
+
+    mockCtx.currentTime = 4.0;
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(4.0)).toBeCloseTo(scaledBase, 6);
+    expect(ambienceGain.gain.evaluateAt(4.2)).toBeCloseTo(scaledBase * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(5.0)).toBeCloseTo(scaledBase, 6);
+
+    audio.dispose();
+  });
+
+  it.each([false, true])(
+    'leaves an in-flight setAmbienceVolume ramp intact when setReducedStimulus(true) or stopAllSfx() cancels future-only ducks (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      const fullBase = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+      // 1. setReducedStimulus(true) cancels future duck at 2.35 while volume ramp [2.0, 2.015] is in flight.
+      const ctx1 = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio1 = new NightcodexAudio({
+        createContext: () => ctx1.asAudioContext(),
+        ambienceVolume: 0,
+        reducedStimulus: false,
+      });
+      expect(audio1.unlock()).toBe(true);
+      const bus1 = ctx1.getBusNodes();
+
+      audio1.setAmbienceVolume(1.0); // [2.0, 2.015]: 0.0 -> 0.25
+      expect(audio1.playLevelUpCue(0.35)).toBe(true); // future duck at 2.35..3.35
+      ctx1.advanceTime(0.005); // t = 2.005 -> gain is 0.083333...
+      const expectedAtMid = fullBase * (0.005 / 0.015);
+
+      audio1.setReducedStimulus(true);
+      expect(bus1.ambienceGain.gain.evaluateAt(2.005 - 1e-6)).toBeCloseTo(expectedAtMid, 4);
+      expect(bus1.ambienceGain.gain.evaluateAt(2.005)).toBeCloseTo(expectedAtMid, 6);
+      expect(bus1.ambienceGain.gain.evaluateAt(2.005 + 1e-6)).toBeCloseTo(expectedAtMid, 4);
+      expect(bus1.ambienceGain.gain.evaluateAt(2.015)).toBeCloseTo(fullBase, 6);
+      expect(bus1.ambienceGain.gain.evaluateAt(2.55)).toBeCloseTo(fullBase, 6);
+      audio1.dispose();
+
+      // 2. stopAllSfx() cancels future duck at 2.35 while volume ramp [2.0, 2.015] is in flight.
+      const ctx2 = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio2 = new NightcodexAudio({
+        createContext: () => ctx2.asAudioContext(),
+        ambienceVolume: 0,
+      });
+      expect(audio2.unlock()).toBe(true);
+      const bus2 = ctx2.getBusNodes();
+
+      audio2.setAmbienceVolume(1.0); // [2.0, 2.015]: 0.0 -> 0.25
+      expect(audio2.playLevelUpCue(0.35)).toBe(true); // future duck at 2.35..3.35
+      ctx2.advanceTime(0.005); // t = 2.005
+
+      audio2.stopAllSfx();
+      expect(bus2.ambienceGain.gain.evaluateAt(2.005 - 1e-6)).toBeCloseTo(expectedAtMid, 4);
+      expect(bus2.ambienceGain.gain.evaluateAt(2.005)).toBeCloseTo(expectedAtMid, 6);
+      expect(bus2.ambienceGain.gain.evaluateAt(2.005 + 1e-6)).toBeCloseTo(expectedAtMid, 4);
+      expect(bus2.ambienceGain.gain.evaluateAt(2.015)).toBeCloseTo(fullBase, 6);
+      expect(bus2.ambienceGain.gain.evaluateAt(2.55)).toBeCloseTo(fullBase, 6);
+      audio2.dispose();
+    },
+  );
+
+  it('anchors analytically when AudioParam.value lags or returns NaN mid-ramp/mid-duck, handles same-timestamp toggles, and isolates AudioParam faults in volume setters', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { sfxGain, ambienceGain } = mockCtx.getBusNodes();
+    const origBase = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+    // 1. Mid-ramp setAmbienceVolume & setSfxVolume with NaN param.value use exact analytical mid-ramp fallback, NOT prevBase (0).
+    audio.setAmbienceVolume(0.0); // [2.0, 2.015]: 0.25 -> 0.0
+    audio.setSfxVolume(0.0); // [2.0, 2.015]: 0.7 -> 0.0
+    mockCtx.advanceTime(0.0075); // t = 2.0075 -> analytical gains = 0.125 and 0.35
+    ambienceGain.gain.valueReadOverride = () => Number.NaN;
+    sfxGain.gain.valueReadOverride = () => Number.NaN;
+    audio.setAmbienceVolume(0.8); // [2.0075, 2.0225]: 0.125 -> 0.20
+    audio.setSfxVolume(0.8); // [2.0075, 2.0225]: 0.35 -> 0.56
+    ambienceGain.gain.valueReadOverride = null;
+    sfxGain.gain.valueReadOverride = null;
+
+    expect(ambienceGain.gain.evaluateAt(2.0075)).toBeCloseTo(origBase * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(2.0225)).toBeCloseTo(origBase * 0.8, 6);
+    expect(sfxGain.gain.evaluateAt(2.0075)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.5, 6);
+    expect(sfxGain.gain.evaluateAt(2.0225)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.8, 6);
+
+    // 2. Lagging/stale param.value mid-duck (stuck at 0.25 while duck is at 0.10): must anchor at analytical 0.10!
+    mockCtx.advanceTime(0.1); // t = 2.1075 (settled at 0.20)
+    expect(audio.playCue('boss-gong')).toBe(true); // 0.20 -> 0.10 at 2.3075 -> 0.20 at 3.1075
+    mockCtx.advanceTime(0.2); // t = 2.3075 (at trough 0.10)
+    ambienceGain.gain.valueReadOverride = () => origBase; // simulate stale/stubbed AudioParam stuck at 0.25
+    audio.setAmbienceVolume(0.2); // nextBase = 0.05 over [2.3075, 2.3225]
+    ambienceGain.gain.valueReadOverride = null;
+
+    expect(ambienceGain.gain.evaluateAt(2.3075)).toBeCloseTo(origBase * 0.8 * 0.5, 6); // 0.10, NOT stale 0.25
+    expect(ambienceGain.gain.evaluateAt(2.3225)).toBeCloseTo(origBase * 0.2, 6);
+
+    // 3. Same-timestamp rapid toggle sequence: setAmbienceVolume(0.6) -> setAmbienceVolume(0.8) -> boss-gong at identical t.
+    // Anchors at settled 0.05 (NOT intermediate 0.15!), holds deeper 0.05 floor during boss-gong attack, then recovers to 0.20.
+    mockCtx.advanceTime(0.1); // t = 2.4075 (settled at 0.05)
+    ambienceGain.gain.valueReadOverride = () => Number.NaN;
+    audio.setAmbienceVolume(0.6); // 0.05 -> 0.15
+    audio.setAmbienceVolume(0.8); // 0.05 -> 0.20 (same timestamp!)
+    ambienceGain.gain.valueReadOverride = null;
+    expect(audio.playCue('boss-gong')).toBe(true);
+    expect(ambienceGain.gain.evaluateAt(2.4075)).toBeCloseTo(origBase * 0.2, 6);
+    expect(ambienceGain.gain.evaluateAt(2.6075)).toBeCloseTo(origBase * 0.2, 6);
+    expect(ambienceGain.gain.evaluateAt(3.4075)).toBeCloseTo(origBase * 0.8, 6);
+
+    // 4. Fault-injected AudioParam methods throwing synchronously must NOT throw out of setSfxVolume / setAmbienceVolume.
+    mockCtx.advanceTime(2.0); // t = 4.4075
+    const origSfxCancel = sfxGain.gain.cancelAndHoldAtTime;
+    const origAmbCancel = ambienceGain.gain.cancelAndHoldAtTime;
+    sfxGain.gain.cancelAndHoldAtTime = () => {
+      throw new Error('Injected sfxGain param fault');
+    };
+    ambienceGain.gain.cancelAndHoldAtTime = () => {
+      throw new Error('Injected ambienceGain param fault');
+    };
+
+    expect(() => audio.setSfxVolume(0.35)).not.toThrow();
+    expect(() => audio.setAmbienceVolume(0.45)).not.toThrow();
+    expect(audio.getSfxVolume()).toBe(0.35);
+    expect(audio.getAmbienceVolume()).toBe(0.45);
+
+    sfxGain.gain.cancelAndHoldAtTime = origSfxCancel;
+    ambienceGain.gain.cancelAndHoldAtTime = origAmbCancel;
+
+    audio.setSfxVolume(0.5);
+    audio.setAmbienceVolume(0.5);
+    mockCtx.advanceTime(0.02);
+    expect(sfxGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.sfx * 0.5, 6);
+    expect(ambienceGain.gain.value).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.5, 6);
+
+    audio.dispose();
+  });
+
+  it('tracks volume ramps and preserves multi-duck recovery tails cleanly at ultra-tiny positive ambienceVolume (1e-6)', () => {
+    const tinyVol = 1e-6;
+    const tinyBase = AUDIO_GAIN_DEFAULTS.ambience * tinyVol; // 2.5e-7
+
+    // 1. Mid-ramp duck continuity from 0 -> tinyVol (delta = 2.5e-7 < 1e-6!).
+    const ctx1 = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio1 = new NightcodexAudio({
+      createContext: () => ctx1.asAudioContext(),
+      ambienceVolume: 0,
+    });
+    expect(audio1.unlock()).toBe(true);
+    const bus1 = ctx1.getBusNodes();
+
+    audio1.setAmbienceVolume(tinyVol); // [2.0, 2.015]: 0 -> 2.5e-7
+    ctx1.advanceTime(0.005); // t = 2.005 -> gain is tinyBase / 3
+    expect(audio1.playCue('boss-gong')).toBe(true);
+    expect(bus1.ambienceGain.gain.evaluateAt(2.005)).toBeCloseTo(tinyBase / 3, 12);
+    expect(bus1.ambienceGain.gain.evaluateAt(3.005)).toBeCloseTo(tinyBase, 12);
+    audio1.dispose();
+
+    // 2. Overlapping future duck recovery tail preservation at tinyVol (must not truncate recovery at 2.6!).
+    const ctx2 = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio2 = new NightcodexAudio({
+      createContext: () => ctx2.asAudioContext(),
+      ambienceVolume: tinyVol,
+    });
+    expect(audio2.unlock()).toBe(true);
+    const bus2 = ctx2.getBusNodes();
+
+    expect(audio2.playCue('boss-gong')).toBe(true); // 2.0..3.0
+    expect(audio2.playLevelUpCue(0.4)).toBe(true); // 2.4..3.4
+    ctx2.advanceTime(0.05); // t = 2.05
+    expect(audio2.playCue('shield-break')).toBe(true); // earlier overlapping duck at 2.05; must preserve tail to 3.4!
+
+    expect(bus2.ambienceGain.gain.evaluateAt(2.6)).toBeCloseTo(tinyBase * 0.5, 12);
+    expect(bus2.ambienceGain.gain.evaluateAt(3.0)).toBeCloseTo(tinyBase * 0.75, 12);
+    expect(bus2.ambienceGain.gain.evaluateAt(3.4)).toBeCloseTo(tinyBase, 12);
+    audio2.dispose();
+  });
+
+  it.each([false, true])(
+    'anchors setSfxVolume analytically under lagging/stale finite AudioParam.value mid-ramp and same-timestamp toggles (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      const mockCtx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { sfxGain } = mockCtx.getBusNodes();
+      const fullSfx = AUDIO_GAIN_DEFAULTS.sfx; // 0.7
+
+      // 1. Mid-ramp interruption at t = 2.0075 (true gain = 0.35) while browser AudioParam.value lags 5ms at 0.583333.
+      audio.setSfxVolume(0.0); // [2.0, 2.015]: 0.7 -> 0.0
+      mockCtx.advanceTime(0.0075); // t = 2.0075
+      sfxGain.gain.valueReadOverride = () => fullSfx * (1 - 0.0025 / 0.015); // 5ms lag = 0.583333
+      audio.setSfxVolume(0.8); // target = 0.56 over [2.0075, 2.0225]
+      sfxGain.gain.valueReadOverride = null;
+
+      expect(sfxGain.gain.evaluateAt(2.0075)).toBeCloseTo(fullSfx * 0.5, 6);
+      expect(sfxGain.gain.evaluateAt(2.015)).toBeCloseTo((fullSfx * 0.5 + fullSfx * 0.8) * 0.5, 6);
+      expect(sfxGain.gain.evaluateAt(2.0225)).toBeCloseTo(fullSfx * 0.8, 6);
+
+      // 2. Same-timestamp rapid toggle with stale param.value stuck at old 0.7 -> must anchor at settled 0.56.
+      mockCtx.advanceTime(0.1); // t = 2.1075 (settled at 0.56)
+      sfxGain.gain.valueReadOverride = () => fullSfx;
+      audio.setSfxVolume(0.2);
+      audio.setSfxVolume(0.4);
+      sfxGain.gain.valueReadOverride = null;
+
+      expect(sfxGain.gain.evaluateAt(2.1075)).toBeCloseTo(fullSfx * 0.8, 6);
+      expect(sfxGain.gain.evaluateAt(2.1225)).toBeCloseTo(fullSfx * 0.4, 6);
+
+      audio.dispose();
+    },
+  );
+
+  it.each([false, true])(
+    'anchors setAmbienceVolume analytically under lagging finite AudioParam.value after ramp prune and stopAllSfx (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      const mockCtx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+      const origBase = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+      const settledBase = origBase * 0.4; // 0.10
+
+      // Ramp 0.25 -> 0.10 over [2.000, 2.015], then at 2.016 prune ramp via delayed cue + stopAllSfx.
+      audio.setAmbienceVolume(0.4);
+      mockCtx.advanceTime(0.016); // t = 2.016 (1ms post-ramp, true gain = 0.10)
+      expect(audio.playCue('boss-gong', { delaySec: 0.2 })).toBe(true);
+      audio.stopAllSfx();
+
+      // Simulate 5ms render-quantum lag on AudioParam.value (still reads 0.14 instead of 0.10).
+      ambienceGain.gain.valueReadOverride = () => 0.14;
+      audio.setAmbienceVolume(0.0); // must ramp smoothly 0.10 -> 0.0 over [2.016, 2.031] with zero upward step click!
+      ambienceGain.gain.valueReadOverride = null;
+
+      expect(ambienceGain.gain.evaluateAt(2.016)).toBeCloseTo(settledBase, 6);
+      expect(ambienceGain.gain.evaluateAt(2.0235)).toBeCloseTo(settledBase * 0.5, 6);
+      expect(ambienceGain.gain.evaluateAt(2.031)).toBeCloseTo(0, 6);
+
+      audio.dispose();
+    },
+  );
+
+  it('never throws from stopAllSfx, setSfxVolume, or setAmbienceVolume if ctx.currentTime getter throws, and still clears transient queues', () => {
+    const mockCtx = new MockAudioContext({ initialState: 'running', initialTimeSec: 2.0 });
+    const audio = new NightcodexAudio({ createContext: () => mockCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { ambienceGain } = mockCtx.getBusNodes();
+
+    expect(audio.playCue('boss-gong')).toBe(true);
+
+    let throwClock = true;
+    let timeBacking = 2.1;
+    Object.defineProperty(mockCtx, 'currentTime', {
+      configurable: true,
+      get() {
+        if (throwClock) {
+          throw new Error('Injected AudioContext.currentTime getter fault');
+        }
+        return timeBacking;
+      },
+      set(v: number) {
+        timeBacking = v;
+      },
+    });
+
+    expect(() => audio.stopAllSfx()).not.toThrow();
+    expect(() => audio.setSfxVolume(0.35)).not.toThrow();
+    expect(() => audio.setAmbienceVolume(0.45)).not.toThrow();
+    expect(audio.getSfxVolume()).toBe(0.35);
+    expect(audio.getAmbienceVolume()).toBe(0.45);
+
+    // Restore clock and confirm transient queues (throttle + ducking) were cleared by stopAllSfx(),
+    // AND immediate duckAmbience recovery anchors at live param.value (0.1875) with zero step click!
+    throwClock = false;
+    timeBacking = 2.1;
+    expect(audio.playCue('boss-gong')).toBe(true); // would be throttled if lastCueTime was not cleared!
+    expect(ambienceGain.gain.evaluateAt(2.1 - 1e-6)).toBeCloseTo(0.1875, 4);
+    expect(ambienceGain.gain.evaluateAt(2.1)).toBeCloseTo(0.1875, 6);
+    expect(ambienceGain.gain.evaluateAt(2.3)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.45 * 0.5, 6);
+    expect(ambienceGain.gain.evaluateAt(3.1)).toBeCloseTo(AUDIO_GAIN_DEFAULTS.ambience * 0.45, 6);
+
+    audio.dispose();
+  });
+
+  it.each([false, true])(
+    'recovers continuously from AudioParam/clock faults across sfxGain, future duckAmbience, and pruneFutureScheduledStateAfter (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      // 1. sfxGainDesynced recovery -> live param.value resync -> restored analytical anchoring under lag.
+      const ctxSfx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audioSfx = new NightcodexAudio({ createContext: () => ctxSfx.asAudioContext() });
+      expect(audioSfx.unlock()).toBe(true);
+      const busSfx = ctxSfx.getBusNodes();
+      const fullSfx = AUDIO_GAIN_DEFAULTS.sfx; // 0.7
+
+      const origSetValue = busSfx.sfxGain.gain.setValueAtTime.bind(busSfx.sfxGain.gain);
+      busSfx.sfxGain.gain.setValueAtTime = () => {
+        throw new Error('Injected sfx fault');
+      };
+      audioSfx.setSfxVolume(0.2); // fails to schedule; live sfxGain stays at 0.7; sfxGainDesynced = true
+      busSfx.sfxGain.gain.setValueAtTime = origSetValue;
+
+      // Next call must read live 0.7 (not stale analytical 0.14!), ramp 0.7 -> 0.35, and clear sfxGainDesynced.
+      audioSfx.setSfxVolume(0.5);
+      expect(busSfx.sfxGain.gain.evaluateAt(2.0)).toBeCloseTo(fullSfx, 6);
+      expect(busSfx.sfxGain.gain.evaluateAt(2.0075)).toBeCloseTo((fullSfx + fullSfx * 0.5) * 0.5, 6);
+
+      // Now mid-ramp at 2.0075 (true = 0.525) with lagging param.value = 0.7, analytical anchoring is restored!
+      ctxSfx.advanceTime(0.0075);
+      busSfx.sfxGain.gain.valueReadOverride = () => fullSfx;
+      audioSfx.setSfxVolume(0.0);
+      busSfx.sfxGain.gain.valueReadOverride = null;
+      expect(busSfx.sfxGain.gain.evaluateAt(2.0075)).toBeCloseTo(fullSfx * 0.75, 6);
+      expect(busSfx.sfxGain.gain.evaluateAt(2.0225)).toBeCloseTo(0, 6);
+      audioSfx.dispose();
+
+      // 2. ambienceGainDesynced -> future duckAmbience resyncs smoothly from ctxNow using live param.value.
+      const ctxFut = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audioFut = new NightcodexAudio({ createContext: () => ctxFut.asAudioContext() });
+      expect(audioFut.unlock()).toBe(true);
+      const busFut = ctxFut.getBusNodes();
+
+      expect(audioFut.playCue('boss-gong')).toBe(true); // [2.0, 2.2]: 0.25 -> 0.125
+      ctxFut.advanceTime(0.1); // t = 2.1, live gain = 0.1875
+
+      const origAmbSet = busFut.ambienceGain.gain.setValueAtTime.bind(busFut.ambienceGain.gain);
+      busFut.ambienceGain.gain.setValueAtTime = () => {
+        throw new Error('Injected amb fault');
+      };
+      audioFut.setAmbienceVolume(0.4); // target base = 0.10, fails to schedule -> ambienceGainDesynced = true
+      busFut.ambienceGain.gain.setValueAtTime = origAmbSet;
+      const liveAfterFault = busFut.ambienceGain.gain.value; // 0.1875 (Chrome) or 0.25 (Safari after cancelScheduledValues)
+
+      // Delayed duck at +0.3s (2.4): must smoothly ramp liveAfterFault -> 0.10 over [2.1, 2.115],
+      // stay continuous across 2.1 and 2.4, then duck 0.10 -> 0.05 -> 0.10 and clear ambienceGainDesynced!
+      expect(audioFut.playCue('boss-gong', { delaySec: 0.3 })).toBe(true);
+      expect(busFut.ambienceGain.gain.evaluateAt(2.1 - 1e-6)).toBeCloseTo(liveAfterFault, 4);
+      expect(busFut.ambienceGain.gain.evaluateAt(2.1)).toBeCloseTo(liveAfterFault, 6);
+      expect(busFut.ambienceGain.gain.evaluateAt(2.115)).toBeCloseTo(0.1, 6);
+      expect(busFut.ambienceGain.gain.evaluateAt(2.4)).toBeCloseTo(0.1, 6);
+      expect(busFut.ambienceGain.gain.evaluateAt(2.6)).toBeCloseTo(0.05, 6);
+      expect(busFut.ambienceGain.gain.evaluateAt(3.4)).toBeCloseTo(0.1, 6);
+      audioFut.dispose();
+
+      // 3. pruneFutureScheduledStateAfter (hasActiveImmediateDuck) must NOT falsely clear ambienceGainDesynced.
+      const ctxPrune = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audioPrune = new NightcodexAudio({
+        createContext: () => ctxPrune.asAudioContext(),
+        reducedStimulus: false,
+      });
+      expect(audioPrune.unlock()).toBe(true);
+      const busPrune = ctxPrune.getBusNodes();
+
+      expect(audioPrune.playCue('boss-gong')).toBe(true); // immediate at 2.0..3.0
+      expect(audioPrune.playLevelUpCue(0.35)).toBe(true); // future at 2.35..3.35
+      // Inject fault on a second future duck (outside recent deep-duck dedupe window) so ambienceGainDesynced
+      // becomes true while immediate duck knots remain intact.
+      let duckFaultHit = false;
+      const origPruneLin = busPrune.ambienceGain.gain.linearRampToValueAtTime.bind(
+        busPrune.ambienceGain.gain,
+      );
+      busPrune.ambienceGain.gain.linearRampToValueAtTime = () => {
+        duckFaultHit = true;
+        throw new Error('Injected duck fault');
+      };
+      audioPrune.playCue('shield-break', { delaySec: 0.65 }); // caught internally, sets ambienceGainDesynced = true
+      busPrune.ambienceGain.gain.linearRampToValueAtTime = origPruneLin;
+      expect(duckFaultHit).toBe(true);
+
+      // Simulate hardware value drifting/holding at 0.22 while pruning future duck at 2.35:
+      ctxPrune.advanceTime(0.05); // t = 2.05
+      audioPrune.setReducedStimulus(true); // prunes at 2.35 (future); must NOT mark ambienceGain synced!
+
+      // Subsequent setAmbienceVolume(0.2) must still respect live param.value (0.22) instead of stale analytical curve.
+      busPrune.ambienceGain.gain.valueReadOverride = () => 0.22;
+      audioPrune.setAmbienceVolume(0.2);
+      busPrune.ambienceGain.gain.valueReadOverride = null;
+      expect(busPrune.ambienceGain.gain.evaluateAt(2.05)).toBeCloseTo(0.22, 6);
+      expect(busPrune.ambienceGain.gain.evaluateAt(2.065)).toBeCloseTo(0.05, 6);
+      audioPrune.dispose();
+    },
+  );
+
+  it.each([false, true])(
+    'preserves an active immediate duck during a downward setAmbienceVolume ramp when setReducedStimulus(true) prunes a future duck (omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      const mockCtx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 2.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({
+        createContext: () => mockCtx.asAudioContext(),
+        reducedStimulus: false,
+      });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = mockCtx.getBusNodes();
+      const nextBase = AUDIO_GAIN_DEFAULTS.ambience * 0.4; // 0.10
+
+      audio.setAmbienceVolume(0.4); // [2.000, 2.015]: 0.25 -> 0.10
+      mockCtx.advanceTime(0.005); // t = 2.005 (live gain = 0.20)
+
+      // Immediate boss-gong (ramps 0.20 -> 0.05 over [2.005, 2.205]) + future crit at +50ms (2.055).
+      expect(audio.playCue('boss-gong')).toBe(true);
+      expect(
+        audio.playElementalCombatSfx({
+          element: 'fire',
+          tier: 'heavy',
+          relation: 'advantage',
+          isCrit: true,
+          delaySec: 0.05,
+        }),
+      ).toBe(true);
+
+      // At t = 2.005, gain(2.005)=0.20 > 0.10 and gain(2.055)=0.1625 > 0.10; setReducedStimulus(true)
+      // MUST still classify the immediate boss-gong duck as active and preserve [2.005, 2.055]
+      // instead of snapping down to 0.10 over 15ms!
+      audio.setReducedStimulus(true);
+
+      const expectedAt2020 = 0.2 + (0.05 - 0.2) * (0.015 / 0.2); // 0.18875
+      expect(ambienceGain.gain.evaluateAt(2.02)).toBeCloseTo(expectedAt2020, 4);
+      expect(ambienceGain.gain.evaluateAt(2.055)).toBeCloseTo(0.1625, 4);
+      expect(ambienceGain.gain.evaluateAt(2.6)).toBeCloseTo(nextBase, 6);
+
+      audio.dispose();
+    },
+  );
+});
