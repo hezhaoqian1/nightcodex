@@ -4941,7 +4941,7 @@ describe('CodexDataset static validation', () => {
   it('[Q5 P2-5] resists sparse-array CPU DoS, 15,000-deep nesting stack overflow, and hostile Symbol.toStringTag throws', () => {
     const forbiddenEn = ['po', 'ke', 'mon'].join('');
 
-    // 1. Sparse-array CPU DoS: a[50_000_000] = 'pokemon' must finish in < 100ms AND detect FORBIDDEN_TERM
+    // 1. Sparse-array CPU DoS: a[50_000_000] = forbiddenEn must finish in < 100ms AND detect FORBIDDEN_TERM
     const sparseDs = cloneDataset(CODEX_DATASET);
     const sparseArr: unknown[] = [];
     sparseArr[50_000_000] = forbiddenEn;
