@@ -17743,6 +17743,7 @@ export class ExploreScene extends Phaser.Scene {
           allowBackAllyHover &&
           this.hoveredBackAllyPartyIndex !== null &&
           !entry.unit.isActive &&
+          Number.isFinite(entry.unit.hp) &&
           entry.unit.hp > 0 &&
           this.resolveBackAllyPartySlotIndex(entry) === this.hoveredBackAllyPartyIndex
         ) {
@@ -17856,6 +17857,7 @@ export class ExploreScene extends Phaser.Scene {
               allowBackAllyHover &&
               this.hoveredBackAllyPartyIndex !== null &&
               !entry.unit.isActive &&
+              Number.isFinite(entry.unit.hp) &&
               entry.unit.hp > 0 &&
               this.resolveBackAllyPartySlotIndex(entry) === this.hoveredBackAllyPartyIndex;
             this.drawBackAllyKeyBadge(ctx, entry, allyBadgeSlideX, allyBadgeAlpha, isHovered);
@@ -17877,14 +17879,26 @@ export class ExploreScene extends Phaser.Scene {
 
       for (let i = 0; i < allies.length; i += 1) {
         const entry = allies[i];
-        if (entry && entry.isFront && entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
+        if (
+          entry &&
+          entry.isFront &&
+          Number.isFinite(entry.unit.hp) &&
+          entry.unit.hp > 0 &&
+          entry.unit.clanTelemetry !== undefined
+        ) {
           this.drawUnitClanTelemetryRibbon(ctx, entry);
         }
       }
       if (!hidePrimaryFoePlate && !showBossHudBar) {
         for (let i = 0; i < foes.length; i += 1) {
           const entry = foes[i];
-          if (entry && entry.isFront && entry.unit.hp > 0 && entry.unit.clanTelemetry !== undefined) {
+          if (
+            entry &&
+            entry.isFront &&
+            Number.isFinite(entry.unit.hp) &&
+            entry.unit.hp > 0 &&
+            entry.unit.clanTelemetry !== undefined
+          ) {
             this.drawUnitClanTelemetryRibbon(ctx, entry);
           }
         }
@@ -17894,7 +17908,12 @@ export class ExploreScene extends Phaser.Scene {
       let hasLivingFrontFoe = false;
       for (let i = 0; i < battleFoes.length; i += 1) {
         const foe = battleFoes[i];
-        if (foe && foe.row === 'front' && foe.hp > 0) {
+        if (
+          isBattleUnitObject(foe) &&
+          foe.row === 'front' &&
+          Number.isFinite(foe.hp) &&
+          foe.hp > 0
+        ) {
           hasLivingFrontFoe = true;
           break;
         }
@@ -17909,10 +17928,11 @@ export class ExploreScene extends Phaser.Scene {
         ) {
           continue;
         }
+        const isBackFoeLiving = Number.isFinite(entry.unit.hp) && entry.unit.hp > 0;
         const isTargeted =
-          selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && entry.unit.hp > 0;
+          selectedTargetIdx >= 0 && entry.slotIndex === selectedTargetIdx && isBackFoeLiving;
         let backIntent: EnemyIntentView | null = null;
-        if (entry.unit.hp > 0 && intents !== undefined) {
+        if (isBackFoeLiving && intents !== undefined) {
           for (let j = 0; j < intents.length; j += 1) {
             const it = intents[j];
             if (it !== undefined && it.actorUid === entry.unit.instanceId) {
@@ -17953,10 +17973,13 @@ export class ExploreScene extends Phaser.Scene {
             break;
           }
         }
+        const isPrimaryFoeLiving = Number.isFinite(primaryFoe.hp) && primaryFoe.hp > 0;
         const isPrimaryTargeted =
-          selectedTargetIdx >= 0 && primaryFoeSlotIdx === selectedTargetIdx && primaryFoe.hp > 0;
+          selectedTargetIdx >= 0 &&
+          primaryFoeSlotIdx === selectedTargetIdx &&
+          isPrimaryFoeLiving;
         let leadIntent: EnemyIntentView | null = null;
-        if (primaryFoe.hp > 0 && intents !== undefined) {
+        if (isPrimaryFoeLiving && intents !== undefined) {
           for (let j = 0; j < intents.length; j += 1) {
             const it = intents[j];
             if (it !== undefined && it.actorUid === primaryFoe.instanceId) {

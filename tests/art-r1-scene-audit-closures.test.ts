@@ -444,6 +444,25 @@ class FakeElement {
   }
 }
 
+class FakeOffscreenCanvas {
+  public width: number;
+  public height: number;
+  public recorder: CanvasRecorder | null = null;
+
+  public constructor(width = 0, height = 0) {
+    this.width = width;
+    this.height = height;
+  }
+
+  public getContext(kind: string): CanvasRenderingContext2D | null {
+    if (kind !== '2d') return null;
+    if (this.recorder === null) {
+      this.recorder = createCanvasRecorder();
+    }
+    return this.recorder.ctx;
+  }
+}
+
 const DOM_GLOBALS = [
   'document',
   'window',
@@ -451,6 +470,7 @@ const DOM_GLOBALS = [
   'Element',
   'HTMLElement',
   'HTMLButtonElement',
+  'OffscreenCanvas',
 ] as const;
 
 interface InstalledDom {
@@ -486,6 +506,11 @@ function installFakeDom(search = '?new=1&seed=94001'): InstalledDom {
   Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
   Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
   Object.defineProperty(globalThis, 'HTMLButtonElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'OffscreenCanvas', {
+    value: FakeOffscreenCanvas,
+    configurable: true,
+    writable: true,
+  });
   Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
   Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
 
