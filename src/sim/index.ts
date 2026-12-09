@@ -1329,6 +1329,19 @@ function initializeFloorTheme(
   };
 }
 
+function isDenseBooleanMask(mask: unknown, expectedLength: number): mask is readonly boolean[] {
+  if (!Array.isArray(mask) || mask.length !== expectedLength) {
+    return false;
+  }
+  for (let i = 0; i < expectedLength; i += 1) {
+    const cell = mask[i];
+    if (cell !== true && cell !== false) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function advanceFloorThemeStep(
   state: RunState,
   nextFloor: DungeonFloor,
@@ -1377,10 +1390,10 @@ function advanceFloorThemeStep(
       typeof prevTide === 'object' &&
       !Array.isArray(prevTide) &&
       typeof prevTide.period === 'number' &&
-      Number.isFinite(prevTide.period) &&
+      Number.isInteger(prevTide.period) &&
+      Number.isSafeInteger(prevTide.period) &&
       prevTide.period > 1 &&
-      Array.isArray(prevTide.floodedMask) &&
-      prevTide.floodedMask.length === expectedTiles
+      isDenseBooleanMask(prevTide.floodedMask, expectedTiles)
         ? advanceCorrodeTide(prevTide, nextTurn)
         : evaluateCorrodeTide(nextFloor, nextTurn);
     const nextFloorTheme: FloorThemeRuntimeState = {
@@ -6127,6 +6140,10 @@ function sanitizeExplorePartyState(state: RunState): RunState {
   };
 }
 
+function sanitizeFloorHostility(value: unknown): number {
+  return safeFiniteInt(typeof value === 'number' ? value : undefined, 0, MAX_SAFE_STAT);
+}
+
 function sanitizeStepOutput(state: RunState): RunState {
   let next = state;
   if (hasMalformedNonNullCreature(next.party?.members)) {
@@ -6141,8 +6158,9 @@ function sanitizeStepOutput(state: RunState): RunState {
   if (isValidBattleObject(next.battle) && hasMalformedPartyMember(next.battle.enemies)) {
     next = sanitizeBattleEnemiesState(next).state;
   }
-  if (typeof next.floorHostility !== 'number' || !Number.isFinite(next.floorHostility)) {
-    next = { ...next, floorHostility: 0 };
+  const sanitizedHostility = sanitizeFloorHostility(next.floorHostility);
+  if (!Object.is(next.floorHostility, sanitizedHostility)) {
+    next = { ...next, floorHostility: sanitizedHostility };
   }
   return next;
 }
@@ -6175,10 +6193,10 @@ export function step(rawState: RunState, input: Input, content?: ContentPack): R
     rawState.phase === 'explore' &&
     input.type !== 'switch_active';
   const exploreState = preSanitizeExplore ? sanitizeExplorePartyState(rawState) : rawState;
-  const state =
-    typeof exploreState.floorHostility !== 'number' || !Number.isFinite(exploreState.floorHostility)
-      ? { ...exploreState, floorHostility: 0 }
-      : exploreState;
+  const sanitizedHostility = sanitizeFloorHostility(exploreState.floorHostility);
+  const state = Object.is(exploreState.floorHostility, sanitizedHostility)
+    ? exploreState
+    : { ...exploreState, floorHostility: sanitizedHostility };
   return sanitizeStepOutput(stepInternal(state, input, content));
 }
 
