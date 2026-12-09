@@ -549,6 +549,29 @@ describe('Phase 1 Slice 2C: Party HUD HP Trail & Hit Flash/Shake', () => {
       dom.counters.reset();
       hud.update(damagedVm, { isPreview: false, motionMode: 'full', reducedStimulus: true });
       expect(dom.counters.total).toBe(0);
+
+      // (d) [P2] Shield gain after prior hit (>=350ms later, HP unchanged, hp + shield > maxHp) snaps trail with --instant (zero fake damage trail)
+      hud.update(makeBattleVm([{ ...ally0, hp: 100, maxHp: 100, shield: 0 }]), {
+        isPreview: false,
+        motionMode: 'full',
+      });
+      hud.update(makeBattleVm([{ ...ally0, hp: 60, maxHp: 100, shield: 0 }]), {
+        isPreview: false,
+        motionMode: 'full',
+      });
+      vi.advanceTimersByTime(350);
+      expect(trailBar.style.transform).toBe('scaleX(0.6)');
+      expect(trailBar.classList.contains('nc-bar-hp-trail--instant')).toBe(false);
+      expect(slot0Btn.classList.contains('nc-party-slot--hit')).toBe(false);
+
+      hud.update(makeBattleVm([{ ...ally0, hp: 60, maxHp: 100, shield: 60 }]), {
+        isPreview: false,
+        motionMode: 'full',
+      });
+      expect(hpBar.style.transform).toBe('scaleX(0.5)');
+      expect(trailBar.style.transform).toBe('scaleX(0.5)');
+      expect(trailBar.classList.contains('nc-bar-hp-trail--instant')).toBe(true);
+      expect(slot0Btn.classList.contains('nc-party-slot--hit')).toBe(false);
     } finally {
       hud.destroy();
     }
@@ -795,11 +818,18 @@ describe('Phase 1 Slice 2C: [J]/[K]/[L] Skill Buttons & Bench Switch Card Interr
       expect(wrap0.classList.contains('nc-skill-slot--interrupt')).toBe(false);
       expect(btn0.findByClass('nc-skill-interrupt-badge')).toBeNull();
 
-      // Slot 1: interrupt badge + highlight + tooltip & aria-description
+      // Slot 1: interrupt badge + highlight + tooltip & aria-description + .nc-skill-btn-label before badge
       expect(wrap1.classList.contains('nc-skill-slot--interrupt')).toBe(true);
+      expect(btn1.classList.contains('nc-battle-action-btn--has-badge')).toBe(true);
+      const label1 = btn1.findByClass('nc-skill-btn-label');
       const badge1 = btn1.findByClass('nc-skill-interrupt-badge');
+      expect(label1).not.toBeNull();
       expect(badge1).not.toBeNull();
+      expect(label1!.textContent).toBe('[K] 炽焰压制·充能1');
+      expect(btn1.children.indexOf(label1!)).toBeGreaterThanOrEqual(0);
+      expect(btn1.children.indexOf(label1!)).toBeLessThan(btn1.children.indexOf(badge1!));
       expect(badge1!.textContent).toBe('✦ 可打断');
+      expect(btn1.textContent).toBe('[K] 炽焰压制·充能1✦ 可打断');
       expect(btn1.title).toContain('✦ 可打断');
       expect(btn1.title).toContain('破盾打断');
       expect(btn1.getAttribute('aria-description')).toContain('破盾打断');
@@ -1015,5 +1045,24 @@ describe('Phase 1 Slice 2C: [J]/[K]/[L] Skill Buttons & Bench Switch Card Interr
     const activeRuleMatch = /\.nc-party-slot--active\s*\{([^}]*)\}/.exec(compactSlice);
     expect(activeRuleMatch).not.toBeNull();
     expect(activeRuleMatch?.[1] ?? '').toMatch(/--nc-slot-lift-y:\s*0px/);
+
+    // [P1] Skill action button flex badge protection: inline-flex button + shrinking ellipsis label + non-shrinking interrupt/blocked badges
+    expect(stripped).toMatch(
+      /\.nc-battle-action-btn--has-badge\s*\{[^}]*display:\s*inline-flex[^}]*\}/,
+    );
+    const skillLabelRule = /\.nc-skill-btn-label\s*\{([^}]*)\}/.exec(stripped)?.[1] ?? '';
+    expect(skillLabelRule).toMatch(/min-width:\s*0/);
+    expect(skillLabelRule).toMatch(/overflow:\s*hidden/);
+    expect(skillLabelRule).toMatch(/text-overflow:\s*ellipsis/);
+    expect(skillLabelRule).toMatch(/white-space:\s*nowrap/);
+    const interruptBadgeRule = /\.nc-skill-interrupt-badge\s*\{([^}]*)\}/.exec(stripped)?.[1] ?? '';
+    expect(interruptBadgeRule).toMatch(/flex-shrink:\s*0/);
+    const blockedMarkRule = /\.nc-skill-blocked-mark\s*\{([^}]*)\}/.exec(stripped)?.[1] ?? '';
+    expect(blockedMarkRule).toMatch(/flex-shrink:\s*0/);
+    const denseInterruptRule =
+      /\.nc-battle-actions--dense\s+\.nc-skill-interrupt-badge\s*\{([^}]*)\}/.exec(stripped)?.[1] ??
+      '';
+    expect(denseInterruptRule).toMatch(/margin-left:\s*2px/);
+    expect(denseInterruptRule).toMatch(/padding:\s*0\s+3px/);
   });
 });

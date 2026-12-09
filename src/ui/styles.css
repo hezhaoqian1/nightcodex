@@ -419,6 +419,20 @@
   text-overflow: ellipsis;
 }
 
+.nc-battle-action-btn--has-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.nc-skill-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nc-battle-action-btn[data-cross-element="metal"] {
   border-left: 2px solid var(--nc-el-metal);
 }
@@ -440,13 +454,18 @@
 }
 
 .nc-skill-el-tag {
-  display: inline;
+  display: inline-block;
+  flex-shrink: 0;
   margin-left: 2px;
   padding: 0 3px;
   border-radius: 2px;
   background: var(--nc-ink-deep);
   font-size: var(--nc-fs-xs);
   font-weight: 700;
+}
+
+.nc-battle-action-btn--has-badge .nc-skill-el-tag {
+  margin-left: 0;
 }
 
 .nc-skill-el-tag--metal {
@@ -471,6 +490,7 @@
 
 .nc-skill-interrupt-badge {
   display: inline-block;
+  flex-shrink: 0;
   margin-left: 4px;
   padding: 0 4px;
   border-radius: 2px;
@@ -482,11 +502,20 @@
   vertical-align: baseline;
 }
 
+.nc-skill-blocked-mark {
+  flex-shrink: 0;
+}
+
 .nc-battle-actions--dense .nc-battle-action-btn {
   padding: 3px 3px;
   letter-spacing: -0.015em;
   font-family: var(--nc-font-sans);
   font-variant-numeric: tabular-nums;
+}
+
+.nc-battle-actions--dense .nc-skill-interrupt-badge {
+  margin-left: 2px;
+  padding: 0 3px;
 }
 
 .nc-battle-action-btn--pact,

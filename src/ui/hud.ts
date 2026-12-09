@@ -1371,6 +1371,7 @@ function updatePartySlot(
     slot.hpTrailRatio = hpRatio;
     setPartySlotHpTrailTransform(slot, nextHpTransform);
   } else if (slot.hpTrailTimer === null && slot.hpTrailTransform !== nextHpTransform) {
+    setPartySlotHpTrailInstant(slot, true);
     slot.hpTrailRatio = hpRatio;
     setPartySlotHpTrailTransform(slot, nextHpTransform);
   }
@@ -3988,6 +3989,7 @@ export function mountHud(
             slot.wrap.classList.remove('nc-skill-slot--interrupt');
             slot.wrap.classList.remove('nc-skill-slot--disabled');
             slot.wrap.title = '';
+            slot.btn.classList.remove('nc-battle-action-btn--has-badge');
             if (slot.btn.children.length > 0) {
               slot.btn.replaceChildren();
             }
@@ -4527,6 +4529,7 @@ export function mountHud(
             wrap.title = '';
             btn.hidden = true;
             btn.disabled = true;
+            btn.classList.remove('nc-battle-action-btn--has-badge');
             if (btn.children.length > 0) {
               btn.replaceChildren();
             }
@@ -4581,9 +4584,21 @@ export function mountHud(
             btn.replaceChildren();
           }
           const hasTrailingSpans = crossEl !== null || interruptsBossCharge;
-          btn.textContent = hasTrailingSpans
-            ? `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`
-            : `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
+          btn.classList.toggle('nc-battle-action-btn--has-badge', interruptsBossCharge);
+          if (interruptsBossCharge) {
+            btn.textContent = '';
+            btn.appendChild(
+              createEl(
+                'span',
+                'nc-skill-btn-label',
+                `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`,
+              ),
+            );
+          } else {
+            btn.textContent = hasTrailingSpans
+              ? `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`
+              : `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
+          }
           btn.disabled = blocked;
           if (skillEl !== undefined) {
             btn.dataset.skillElement = skillEl;
