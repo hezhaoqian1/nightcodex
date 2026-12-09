@@ -1050,7 +1050,7 @@ describe('R73 pure helper classifyExploreHoverTileKind', () => {
     expect(classify({ dungeon: floor, tileX: 2, tileY: 4 })).toBe('safe');
     expect(classify({ dungeon: floor, tileX: 2, tileY: 2 })).toBe('safe');
 
-    // 4F corrode_tide flooded tile: imminent next-step surge OR arrival-turn surge -> 'hazard'
+    // 4F corrode_tide flooded tile: arrival-turn surge -> 'hazard'
     const cleanFloor = buildControlledRunState({
       width: 11,
       height: 5,
@@ -1062,7 +1062,7 @@ describe('R73 pure helper classifyExploreHoverTileKind', () => {
     floodedMask[2 * cleanFloor.width + 4] = true; // dist 3
 
     // Period 4: mod 0/1 calm, mod 2 warning, mod 3 surge
-    // Turn 2 (warning -> next step surges): any reachable flooded tile is hazard
+    // Turn 2 (warning -> turn+1=3 surges): dist 1 flooded tile arrives on surge and is hazard
     const tideWarning: ExploreAutoWalkCorrodeTideLike = { period: 4, turn: 2, floodedMask };
     expect(
       classify({ dungeon: cleanFloor, tileX: 2, tileY: 2, corrodeTide: tideWarning }),
