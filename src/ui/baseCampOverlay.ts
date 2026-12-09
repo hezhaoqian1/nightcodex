@@ -2416,8 +2416,14 @@ export function mountBaseCampOverlay(
     if (hasHigherVisibleDialog()) {
       return;
     }
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    if (event.isComposing === true || event.key === 'Process') {
+      return;
+    }
 
-    if (event.key === 'Tab') {
+    if (event.key === 'Tab' || event.code === 'Tab') {
       const focusables = collectFocusableButtons();
       if (focusables.length === 0) {
         event.preventDefault?.();
@@ -2453,12 +2459,6 @@ export function mountBaseCampOverlay(
       return;
     }
 
-    if (event.ctrlKey || event.metaKey || event.altKey) {
-      return;
-    }
-    if (event.isComposing === true || event.key === 'Process') {
-      return;
-    }
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     if (isEditableTarget(active) || isEditableTarget(event.target)) {
       return;
@@ -2525,7 +2525,7 @@ export function mountBaseCampOverlay(
       return;
     }
     const wasOpen = openState;
-    if (view === null) {
+    if (view == null) {
       openState = false;
       currentView = null;
       backdrop.hidden = true;

@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { createDefaultMetaProgress, summarizeMetaChronicle } from '../src/save/storage';
 import {
   mountAltarOfferModal,
   type AltarOfferModalView,
 } from '../src/ui/altarOfferModal';
+import { mountBaseCampOverlay } from '../src/ui/baseCampOverlay';
+import { buildBaseCampView } from '../src/ui/baseCampView';
+import { mountChronicleModal } from '../src/ui/chronicleModal';
+import { mountCodexModal } from '../src/ui/codexModal';
 import {
   mountEliteTrialModal,
   type EliteTrialModalView,
@@ -12,10 +18,14 @@ import {
   type PactReplaceRequest,
 } from '../src/ui/pactReplaceModal';
 import { mountSanctuaryModal } from '../src/ui/sanctuaryModal';
+import { mountSettlementOverlay } from '../src/ui/settlementOverlay';
 import { mountShrineOfferModal } from '../src/ui/shrineOfferModal';
 import { mountVaultOfferModal } from '../src/ui/vaultOfferModal';
 import type {
+  CodexEntryView,
+  CodexView,
   SanctuaryPromptView,
+  SettlementView,
   ShrineOfferView,
   UnitView,
   VaultPromptView,
@@ -39,9 +49,14 @@ class FakeElement {
   public disabled = false;
   public type = '';
   public title = '';
+  public value = '';
+  public placeholder = '';
   public tabIndex = -1;
   public width = 0;
   public height = 0;
+  public scrollTop = 0;
+  public scrollHeight = 0;
+  public clientHeight = 0;
   public isContentEditable = false;
   public parentNode: FakeElement | null = null;
   public readonly style: Record<string, string> = {};
@@ -88,6 +103,10 @@ class FakeElement {
     this._text = value;
     for (const c of this.children) c.parentNode = null;
     this.children.length = 0;
+  }
+
+  public get parentElement(): FakeElement | null {
+    return this.parentNode;
   }
 
   public get isConnected(): boolean {
@@ -165,8 +184,14 @@ class FakeElement {
     if (activeDoc && activeDoc.activeElement === this) activeDoc.activeElement = null;
   }
 
-  public getContext(): null {
-    return null;
+  public select(): void {}
+
+  public getClientRects(): readonly object[] {
+    return this.hidden || this.closest('[hidden]') !== null ? [] : [{}];
+  }
+
+  public getContext(): CanvasRenderingContext2D | null {
+    return activeCanvasCtx;
   }
 
   public contains(target: unknown): boolean {
@@ -181,8 +206,18 @@ class FakeElement {
     if (sel === 'button[data-slot-index]') {
       return this.tagName === 'BUTTON' && this.dataset.slotIndex !== undefined;
     }
+    if (sel === 'button:not([disabled])') return this.tagName === 'BUTTON' && !this.disabled;
+    if (sel === 'input:not([disabled])') return this.tagName === 'INPUT' && !this.disabled;
+    if (sel === 'select:not([disabled])') return this.tagName === 'SELECT' && !this.disabled;
+    if (sel === 'textarea:not([disabled])') return this.tagName === 'TEXTAREA' && !this.disabled;
+    if (sel === '[tabindex]:not([tabindex="-1"])') return this.tabIndex >= 0;
+    if (sel === '[href]') return this.getAttribute('href') !== null;
     if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
     return this.tagName === sel.toUpperCase();
+  }
+
+  public querySelector(selector: string): FakeElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
   }
 
   public closest(selector: string): FakeElement | null {
@@ -251,14 +286,54 @@ const DOM_KEYS = [
 let activeHost: FakeElement | null = null;
 let activeDoc: { activeElement: FakeElement | null } | null = null;
 let activeDom: InstalledDom | null = null;
+let activeCanvasCtx: CanvasRenderingContext2D | null = null;
 
-function installFakeDom(): InstalledDom {
+function createNoopCanvasCtx(): CanvasRenderingContext2D {
+  const noop = (): void => {};
+  return new Proxy(
+    {
+      fillStyle: '',
+      strokeStyle: '',
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      font: '12px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+    },
+    {
+      get(target, prop) {
+        if (prop in target) return (target as Record<PropertyKey, unknown>)[prop];
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
+          return () => ({ addColorStop: noop });
+        }
+        if (prop === 'measureText') {
+          return (text: string) => ({ width: text.length * 7 });
+        }
+        if (prop === 'getTransform') {
+          return () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+        }
+        return noop;
+      },
+      set(target, prop, value) {
+        (target as Record<PropertyKey, unknown>)[prop] = value;
+        return true;
+      },
+    },
+  ) as unknown as CanvasRenderingContext2D;
+}
+
+function installFakeDom(options?: { readonly withCanvasCtx?: boolean }): InstalledDom {
   const saved = new Map<string, PropertyDescriptor | undefined>();
   for (const key of DOM_KEYS) {
     saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
   }
   const host = new FakeElement('div');
   activeHost = host;
+  activeCanvasCtx = options?.withCanvasCtx ? createNoopCanvasCtx() : null;
   const windowListeners: ListenerEntry[] = [];
 
   const doc = {
@@ -336,6 +411,7 @@ function installFakeDom(): InstalledDom {
     restore() {
       activeHost = null;
       activeDoc = null;
+      activeCanvasCtx = null;
       for (const key of DOM_KEYS) {
         const desc = saved.get(key);
         if (desc === undefined) Reflect.deleteProperty(globalThis, key);
@@ -963,5 +1039,506 @@ describe('Audit Bug #4c [P1]: 4 exploration/reward modals ignore IME Process and
     expect(onChoose).not.toHaveBeenCalled();
 
     modal.destroy();
+  });
+});
+
+// =============================================================================
+// Red-Team Audit (26788b81) Bug #2 / #4 / #5 [P1] Fixtures & Regression Suite
+// =============================================================================
+
+function makeCodexEntry(overrides?: Partial<CodexEntryView>): CodexEntryView {
+  return {
+    speciesId: overrides?.speciesId ?? 'moss_gnawer',
+    name: overrides?.name ?? '苔蚀兽',
+    clan: overrides?.clan ?? 'corrode',
+    element: overrides?.element ?? 'wood',
+    rarity: overrides?.rarity ?? 'common',
+    discovered: overrides?.discovered ?? true,
+    boundCount: overrides?.boundCount ?? 1,
+    bondHint: overrides?.bondHint ?? null,
+    lore: overrides?.lore ?? '栖息于苔阶石隙的夜兽。【玩法说明】擅长叠毒削甲。（弱点：惧怕金行锐攻）',
+    signatureAffixes: overrides?.signatureAffixes ?? [
+      { id: 'keen_fang', name: '锐牙', polarity: 'positive', summary: '攻击 +10%' },
+    ],
+    habitatLabel: overrides?.habitatLabel ?? '第 1 层',
+    minFloor: overrides?.minFloor ?? 1,
+    floors: overrides?.floors ?? [1],
+    skills: overrides?.skills ?? [
+      {
+        id: 'probe_weakness',
+        name: '识隙',
+        trigger: 'active',
+        description: '对目标施加 2 层虚弱。',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeCodexView(entries?: readonly CodexEntryView[]): CodexView {
+  const safeList = entries ?? [
+    makeCodexEntry({ speciesId: 'moss_gnawer', name: '苔蚀兽', boundCount: 1 }),
+    makeCodexEntry({ speciesId: 'stone_seal', name: '石印兽', clan: 'seal', element: 'earth', boundCount: 0, discovered: true }),
+  ];
+  return {
+    totalSpecies: safeList.length,
+    discoveredCount: safeList.length,
+    boundSpeciesCount: 1,
+    completionPct: 50,
+    globalBonusPct: 4,
+    globalBonusSummary: '全队基础属性 +4%',
+    entries: safeList,
+  };
+}
+
+function makeSettlementView(overrides?: Partial<SettlementView>): SettlementView {
+  return {
+    outcome: 'defeat',
+    floorReached: 2,
+    maxFloor: 5,
+    turnsElapsed: 32,
+    battlesWon: 3,
+    pactsSucceeded: 1,
+    pactsAttempted: 2,
+    newlyBoundSpecies: [],
+    relicsCollected: 1,
+    ...overrides,
+  };
+}
+
+// =============================================================================
+// Bug #2 [P1]: shrineOfferModal 0-card empty modal & sparse optionIndex hotkeys
+// =============================================================================
+
+describe('Audit Bug #2 [P1]: shrineOfferModal sparse/all-null options hardening', () => {
+  it('closes and hides cleanly (no 0-card empty modal) when all options are null/undefined or sparse holes', () => {
+    activeDom = installFakeDom();
+    const triggerBtn = new FakeElement('button');
+    activeDom.host.appendChild(triggerBtn);
+    triggerBtn.focus();
+
+    const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick: vi.fn(),
+      onSkip: vi.fn(),
+    });
+    const backdrop = activeDom.host.findByClass('nc-shrine-backdrop')!;
+
+    // Directly opening with [null, undefined] must NOT open a 0-card modal
+    modal.update({
+      shrineId: 'shrine_all_null',
+      source: 'shrine',
+      options: [null, undefined] as unknown as ShrineOfferView['options'],
+    });
+    expect(modal.isOpen()).toBe(false);
+    expect(backdrop.hidden).toBe(true);
+    expect(activeDom.host.findAll((el) => el.classList.contains('nc-shrine-card'))).toHaveLength(0);
+
+    // Sparse array of 3 holes must also stay closed
+    const sparseEmpty = new Array(3) as unknown as ShrineOfferView['options'];
+    modal.update({
+      shrineId: 'shrine_sparse_empty',
+      source: 'shrine',
+      options: sparseEmpty,
+    });
+    expect(modal.isOpen()).toBe(false);
+    expect(backdrop.hidden).toBe(true);
+
+    // Opening with valid options then updating to all-null must close, hide, and restore focus
+    modal.update(makeShrineOffer());
+    expect(modal.isOpen()).toBe(true);
+    expect(backdrop.hidden).toBe(false);
+
+    modal.update({
+      shrineId: 'shrine_now_empty',
+      source: 'shrine',
+      options: [null, undefined, null] as unknown as ShrineOfferView['options'],
+    });
+    expect(modal.isOpen()).toBe(false);
+    expect(backdrop.hidden).toBe(true);
+    expect(activeDom.host.findAll((el) => el.classList.contains('nc-shrine-card'))).toHaveLength(0);
+    expect(activeDom.doc.activeElement).toBe(triggerBtn);
+
+    modal.destroy();
+  });
+
+  it('matches Digit1/Digit2/Digit3 against real visible optionIndex for sparse [null, relicB, relicC] and [relicA, null, relicC]', () => {
+    activeDom = installFakeDom();
+    const onPick = vi.fn();
+    const onSkip = vi.fn();
+    const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick,
+      onSkip,
+    });
+    const base = makeShrineOffer();
+    const relicA = base.options[0]!;
+    const relicB = base.options[1]!;
+    const relicC = {
+      id: 'relic_c',
+      name: '裂石玄镜',
+      category: 'pact' as const,
+      upside: '结契率 +12%',
+      downside: '首回合防御 -2',
+      charges: null,
+      active: false,
+    };
+
+    // Case 1: [null, relicB, relicC] -> only optionIndex 1 (Digit2) and 2 (Digit3) are valid
+    modal.update({
+      shrineId: 'shrine_sparse_1',
+      source: 'shrine',
+      options: [null, relicB, relicC] as unknown as ShrineOfferView['options'],
+    });
+    expect(modal.isOpen()).toBe(true);
+    const cards1 = activeDom.host.findAll((el) => el.classList.contains('nc-shrine-card'));
+    expect(cards1.map((c) => c.dataset.optionIndex)).toEqual(['1', '2']);
+
+    // Digit1 must NOT mis-fire onPick(0) for the null slot
+    expect(activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' })).toEqual(NOT_INTERCEPTED);
+    expect(activeDom.dispatchWindowKeyDown({ code: 'Numpad1', key: '1' })).toEqual(NOT_INTERCEPTED);
+    expect(onPick).not.toHaveBeenCalled();
+
+    // Digit2 triggers optionIndex 1
+    const res2 = activeDom.dispatchWindowKeyDown({ code: 'Digit2', key: '2' });
+    expect(res2.defaultPrevented).toBe(true);
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick).toHaveBeenLastCalledWith(1);
+
+    // Digit3 triggers optionIndex 2 (previously dead because currentCardButtons.length was 2)
+    const res3 = activeDom.dispatchWindowKeyDown({ code: 'Digit3', key: '3' });
+    expect(res3.defaultPrevented).toBe(true);
+    expect(onPick).toHaveBeenCalledTimes(2);
+    expect(onPick).toHaveBeenLastCalledWith(2);
+
+    // Case 2: [relicA, null, relicC] -> optionIndex 0 (Digit1) and 2 (Digit3) are valid; Digit2 is dead
+    onPick.mockClear();
+    modal.update({
+      shrineId: 'shrine_sparse_2',
+      source: 'shrine',
+      options: [relicA, null, relicC] as unknown as ShrineOfferView['options'],
+    });
+    expect(activeDom.dispatchWindowKeyDown({ code: 'Digit2', key: '2' })).toEqual(NOT_INTERCEPTED);
+    expect(onPick).not.toHaveBeenCalled();
+
+    expect(activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' }).defaultPrevented).toBe(true);
+    expect(onPick).toHaveBeenLastCalledWith(0);
+
+    expect(activeDom.dispatchWindowKeyDown({ code: 'Digit3', key: '3' }).defaultPrevented).toBe(true);
+    expect(onPick).toHaveBeenLastCalledWith(2);
+
+    modal.destroy();
+  });
+});
+
+// =============================================================================
+// Bug #4 [P1]: codexModal higher-dialog/IME guards & malformed payload resilience
+// =============================================================================
+
+describe('Audit Bug #4 [P1]: codexModal keyboard guards & malformed codex/entry resilience', () => {
+  it('yields Escape / Tab / "/" / Arrow keys to a later-mounted visible [role="dialog"] without intercepting or stealing focus, and resumes once closed', () => {
+    activeDom = installFakeDom();
+    const onClose = vi.fn();
+    const modal = mountCodexModal(
+      activeDom.host as unknown as HTMLElement,
+      onClose,
+      { persistSkipState: false },
+    );
+    modal.open(makeCodexView());
+    expect(modal.isOpen()).toBe(true);
+
+    // Mount a later-mounted higher dialog (e.g. chronicleModal)
+    const higherBackdrop = new FakeElement('div');
+    const higherDialog = new FakeElement('section');
+    higherDialog.setAttribute('role', 'dialog');
+    const higherCloseBtn = new FakeElement('button');
+    higherDialog.appendChild(higherCloseBtn);
+    higherBackdrop.appendChild(higherDialog);
+    activeDom.host.appendChild(higherBackdrop);
+
+    // Even before focus enters higherDialog, codexModal must yield all hotkeys
+    for (const ev of [
+      { key: 'Escape', code: 'Escape' },
+      { key: 'Tab', code: 'Tab' },
+      { key: 'Tab', code: 'Tab', shiftKey: true },
+      { key: '/', code: 'Slash' },
+      { key: 'ArrowRight', code: 'ArrowRight' },
+      { key: 'ArrowDown', code: 'ArrowDown' },
+      { key: 'Home', code: 'Home' },
+      { key: 'End', code: 'End' },
+    ]) {
+      expect(activeDom.dispatchWindowKeyDown(ev), `sibling open ${ev.key}`).toEqual(NOT_INTERCEPTED);
+    }
+    expect(modal.isOpen()).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // With focus inside higherDialog, codexModal must not intercept or steal focus
+    higherCloseBtn.focus();
+    for (const ev of [
+      { key: 'Escape', code: 'Escape' },
+      { key: 'Tab', code: 'Tab' },
+      { key: '/', code: 'Slash' },
+      { key: 'ArrowRight', code: 'ArrowRight' },
+    ]) {
+      expect(activeDom.dispatchWindowKeyDown(ev), `focused higher ${ev.key}`).toEqual(NOT_INTERCEPTED);
+      expect(activeDom.doc.activeElement, `focus preserved after ${ev.key}`).toBe(higherCloseBtn);
+    }
+    expect(modal.isOpen()).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Close higher dialog -> codexModal ignores IME & Ctrl/Alt/Meta+Tab, then resumes Escape cleanly
+    higherBackdrop.hidden = true;
+    for (const ev of [
+      { key: 'Process', code: 'Escape', isComposing: false },
+      { key: 'Escape', code: 'Escape', isComposing: true },
+      { key: 'Tab', code: 'Tab', ctrlKey: true },
+      { key: 'Tab', code: 'Tab', metaKey: true },
+      { key: 'Tab', code: 'Tab', altKey: true },
+    ]) {
+      expect(activeDom.dispatchWindowKeyDown(ev), `guard ${ev.key}`).toEqual(NOT_INTERCEPTED);
+    }
+    expect(modal.isOpen()).toBe(true);
+
+    const escRes = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+    expect(escRes.defaultPrevented).toBe(true);
+    expect(modal.isOpen()).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    modal.destroy();
+  });
+
+  it('tolerates null/undefined codex, non-array entries, sparse/null entries, missing/non-array signatureAffixes, and non-string lore in open(), update(), signature & render', () => {
+    activeDom = installFakeDom({ withCanvasCtx: true });
+    const onClose = vi.fn();
+    const modal = mountCodexModal(
+      activeDom.host as unknown as HTMLElement,
+      onClose,
+      { persistSkipState: false },
+    );
+    const backdrop = activeDom.host.findByClass('nc-codex-backdrop')!;
+
+    // open(null / undefined) must not throw and must stay closed
+    expect(() => modal.open(null as unknown as CodexView)).not.toThrow();
+    expect(() => modal.open(undefined as unknown as CodexView)).not.toThrow();
+    expect(modal.isOpen()).toBe(false);
+    expect(backdrop.hidden).toBe(true);
+
+    // Non-array entries must not throw
+    expect(() =>
+      modal.open({
+        ...makeCodexView([]),
+        entries: null as unknown as CodexView['entries'],
+      }),
+    ).not.toThrow();
+    expect(modal.isOpen()).toBe(true);
+
+    // Sparse array + null/undefined entries + missing/non-array signatureAffixes + non-string lore
+    const malformedEntryA = makeCodexEntry({
+      speciesId: 'malformed_a',
+      name: '残卷兽甲',
+      discovered: true,
+      boundCount: 1,
+      signatureAffixes: undefined as unknown as CodexEntryView['signatureAffixes'],
+      lore: null as unknown as string,
+      skills: null as unknown as CodexEntryView['skills'],
+      floors: 'bad' as unknown as readonly number[],
+    });
+    const malformedEntryB = makeCodexEntry({
+      speciesId: 'malformed_b',
+      name: '残卷兽乙',
+      discovered: true,
+      boundCount: 0,
+      signatureAffixes: 'not-array' as unknown as CodexEntryView['signatureAffixes'],
+      lore: 404 as unknown as string,
+    });
+    const sparseEntries = new Array<CodexEntryView>(4);
+    sparseEntries[0] = null as unknown as CodexEntryView;
+    sparseEntries[1] = malformedEntryA;
+    // index 2 intentionally left as sparse hole
+    sparseEntries[3] = malformedEntryB;
+
+    expect(() =>
+      modal.update({
+        ...makeCodexView([]),
+        totalSpecies: 2,
+        discoveredCount: 2,
+        boundSpeciesCount: 1,
+        entries: sparseEntries,
+      }),
+    ).not.toThrow();
+    const cards = activeDom.host.findAll((el) => el.classList.contains('nc-codex-card'));
+    expect(cards.map((c) => c.dataset.speciesId)).toEqual(['malformed_a', 'malformed_b']);
+
+    // update(null / undefined) while open must not throw and must hide cleanly without spurious onClose
+    expect(() => modal.update(undefined as unknown as CodexView)).not.toThrow();
+    expect(modal.isOpen()).toBe(false);
+    expect(backdrop.hidden).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+
+    modal.open(makeCodexView());
+    expect(() => modal.update(null as unknown as CodexView)).not.toThrow();
+    expect(modal.isOpen()).toBe(false);
+    expect(backdrop.hidden).toBe(true);
+
+    modal.destroy();
+  });
+});
+
+// =============================================================================
+// Bug #5 [P1]: settlementOverlay, chronicleModal, baseCampOverlay hardening
+// =============================================================================
+
+describe('Audit Bug #5 [P1]: settlementOverlay, chronicleModal & baseCampOverlay update(undefined) & Tab trap guards', () => {
+  it('settlementOverlay hides safely on update(undefined) without TypeError', () => {
+    activeDom = installFakeDom();
+    const codex = makeCodexView();
+    const settlement = mountSettlementOverlay(activeDom.host as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+      onRestartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+    });
+    const settleBackdrop = activeDom.host.findByClass('nc-settlement-backdrop')!;
+    settlement.update(makeSettlementView(), codex, true);
+    expect(settlement.isOpen()).toBe(true);
+    expect(() => settlement.update(undefined as unknown as null, codex, true)).not.toThrow();
+    expect(settlement.isOpen()).toBe(false);
+    expect(settleBackdrop.hidden).toBe(true);
+    settlement.destroy();
+  });
+
+  it('chronicleModal hides safely on update(undefined) without TypeError', () => {
+    activeDom = installFakeDom();
+    const chronicle = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: vi.fn(),
+    });
+    const chronicleBackdrop = activeDom.host.findByClass('nc-chronicle-backdrop')!;
+    const summary = summarizeMetaChronicle(createDefaultMetaProgress());
+    chronicle.open(summary);
+    expect(chronicle.isOpen()).toBe(true);
+    expect(() => chronicle.update(undefined as unknown as null)).not.toThrow();
+    expect(chronicle.isOpen()).toBe(false);
+    expect(chronicleBackdrop.hidden).toBe(true);
+    chronicle.destroy();
+  });
+
+  it('baseCampOverlay hides safely on update(undefined) without TypeError', () => {
+    activeDom = installFakeDom();
+    const baseCamp = mountBaseCampOverlay(activeDom.host as unknown as HTMLElement, {
+      onStartRun: vi.fn(),
+    });
+    const baseCampBackdrop = activeDom.host.findByClass('nc-basecamp-backdrop')!;
+    const baseCampView = buildBaseCampView({
+      content: CONTENT_PACK,
+      meta: createDefaultMetaProgress(),
+    });
+    baseCamp.update(baseCampView, { reducedMotion: true });
+    expect(baseCamp.isOpen()).toBe(true);
+    expect(() => baseCamp.update(undefined as unknown as null)).not.toThrow();
+    expect(baseCamp.isOpen()).toBe(false);
+    expect(baseCampBackdrop.hidden).toBe(true);
+    baseCamp.destroy();
+  });
+
+  it('baseCampOverlay guards IME (isComposing / Process) and modifier keys (Ctrl/Meta/Alt) BEFORE Tab focus trap', () => {
+    activeDom = installFakeDom();
+    const overlay = mountBaseCampOverlay(activeDom.host as unknown as HTMLElement, {
+      onStartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onOpenChronicle: vi.fn(),
+    });
+    overlay.update(
+      buildBaseCampView({ content: CONTENT_PACK, meta: createDefaultMetaProgress() }),
+      { reducedMotion: true },
+    );
+    expect(overlay.isOpen()).toBe(true);
+
+    for (const ev of [
+      { key: 'Tab', code: 'Tab', ctrlKey: true },
+      { key: 'Tab', code: 'Tab', metaKey: true },
+      { key: 'Tab', code: 'Tab', altKey: true },
+      { key: 'Tab', code: 'Tab', isComposing: true },
+      { key: 'Process', code: 'Tab', isComposing: false },
+    ]) {
+      expect(
+        activeDom.dispatchWindowKeyDown(ev),
+        `baseCamp Tab guard ${JSON.stringify(ev)}`,
+      ).toEqual(NOT_INTERCEPTED);
+    }
+
+    // Plain Tab still traps focus normally
+    const outsideBtn = new FakeElement('button');
+    outsideBtn.focus();
+    const plainTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+    expect(plainTab.defaultPrevented).toBe(true);
+    expect(activeDom.doc.activeElement).not.toBe(outsideBtn);
+
+    overlay.destroy();
+  });
+
+  it('settlementOverlay Tab trap guards IME, modifier keys, hidden activeDialog, and strictly later-mounted visible [role="dialog"]', () => {
+    activeDom = installFakeDom();
+    const codex = makeCodexView();
+
+    const overlay = mountSettlementOverlay(activeDom.host as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+      onRestartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+    });
+    overlay.update(makeSettlementView(), codex, false, { reducedMotion: true });
+    expect(overlay.isOpen()).toBe(true);
+
+    // 1. IME and Ctrl/Meta/Alt modifiers must NOT be intercepted (with no other dialogs mounted)
+    for (const ev of [
+      { key: 'Tab', code: 'Tab', ctrlKey: true },
+      { key: 'Tab', code: 'Tab', metaKey: true },
+      { key: 'Tab', code: 'Tab', altKey: true },
+      { key: 'Tab', code: 'Tab', isComposing: true },
+      { key: 'Process', code: 'Tab', isComposing: false },
+    ]) {
+      expect(
+        activeDom.dispatchWindowKeyDown(ev),
+        `settlement Tab guard ${JSON.stringify(ev)}`,
+      ).toEqual(NOT_INTERCEPTED);
+    }
+
+    // 2. Stale focus inside a HIDDEN dialog must NOT disable settlementOverlay's Tab trap
+    const hiddenBackdrop = new FakeElement('div');
+    hiddenBackdrop.hidden = true;
+    const hiddenDialog = new FakeElement('section');
+    hiddenDialog.setAttribute('role', 'dialog');
+    const hiddenBtn = new FakeElement('button');
+    hiddenDialog.appendChild(hiddenBtn);
+    hiddenBackdrop.appendChild(hiddenDialog);
+    activeDom.host.appendChild(hiddenBackdrop);
+
+    hiddenBtn.focus();
+    const trapOverHidden = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+    expect(trapOverHidden.defaultPrevented).toBe(true);
+    expect(activeDom.doc.activeElement).not.toBe(hiddenBtn);
+
+    // 3. Visible LATER-mounted dialog (e.g. codexModal / chronicleModal) MUST yield Tab, and resume once hidden
+    const outsideBtn = new FakeElement('button');
+    hiddenBackdrop.hidden = false;
+    outsideBtn.focus();
+    expect(activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' })).toEqual(NOT_INTERCEPTED);
+    expect(activeDom.doc.activeElement).toBe(outsideBtn);
+
+    hiddenBackdrop.hidden = true;
+    const resumed = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+    expect(resumed.defaultPrevented).toBe(true);
+    expect(activeDom.doc.activeElement).not.toBe(outsideBtn);
+
+    // 4. Visible EARLIER-mounted dialog (before settlementOverlay in DOM) must NOT disable settlementOverlay's Tab trap
+    const lowerBackdrop = new FakeElement('div');
+    const lowerDialog = new FakeElement('section');
+    lowerDialog.setAttribute('role', 'dialog');
+    lowerBackdrop.appendChild(lowerDialog);
+    activeDom.host.children.unshift(lowerBackdrop);
+    lowerBackdrop.parentNode = activeDom.host;
+
+    outsideBtn.focus();
+    const trapOverLower = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+    expect(trapOverLower.defaultPrevented).toBe(true);
+    expect(activeDom.doc.activeElement).not.toBe(outsideBtn);
+
+    overlay.destroy();
   });
 });

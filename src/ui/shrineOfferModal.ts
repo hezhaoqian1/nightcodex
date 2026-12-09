@@ -121,6 +121,7 @@ export function mountShrineOfferModal(
   let lastRenderSignature: string | null = null;
   let cardListenerCleanups: (() => void)[] = [];
   let currentCardButtons: HTMLButtonElement[] = [];
+  let currentValidOptionIndices = new Set<number>();
   let previouslyFocused: FocusableLike | null = null;
 
   const syncCompactClass = (compact: boolean): void => {
@@ -145,6 +146,7 @@ export function mountShrineOfferModal(
     }
     cardListenerCleanups = [];
     currentCardButtons = [];
+    currentValidOptionIndices = new Set<number>();
   };
 
   const getModalFocusables = (): readonly HTMLButtonElement[] => {
@@ -310,31 +312,20 @@ export function mountShrineOfferModal(
       return;
     }
 
-    const optionCount = currentCardButtons.length;
-    if ((code === 'Digit1' || code === 'Numpad1' || key === '1') && optionCount >= 1) {
-      event.preventDefault();
-      event.stopPropagation?.();
-      event.stopImmediatePropagation?.();
-      if (!event.repeat) {
-        callbacks.onPick(0);
-      }
-      return;
+    let targetOptionIndex = -1;
+    if (code === 'Digit1' || code === 'Numpad1' || key === '1') {
+      targetOptionIndex = 0;
+    } else if (code === 'Digit2' || code === 'Numpad2' || key === '2') {
+      targetOptionIndex = 1;
+    } else if (code === 'Digit3' || code === 'Numpad3' || key === '3') {
+      targetOptionIndex = 2;
     }
-    if ((code === 'Digit2' || code === 'Numpad2' || key === '2') && optionCount >= 2) {
+    if (targetOptionIndex >= 0 && currentValidOptionIndices.has(targetOptionIndex)) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       if (!event.repeat) {
-        callbacks.onPick(1);
-      }
-      return;
-    }
-    if ((code === 'Digit3' || code === 'Numpad3' || key === '3') && optionCount >= 3) {
-      event.preventDefault();
-      event.stopPropagation?.();
-      event.stopImmediatePropagation?.();
-      if (!event.repeat) {
-        callbacks.onPick(2);
+        callbacks.onPick(targetOptionIndex);
       }
       return;
     }
@@ -371,7 +362,21 @@ export function mountShrineOfferModal(
       return;
     }
     const wasOpen = openState;
-    if (offer == null || !isReadonlyArray(offer.options) || offer.options.length === 0) {
+    type ValidOfferOption = {
+      readonly optionIndex: number;
+      readonly relic: NonNullable<ShrineOfferView['options'][number]>;
+    };
+    const validOptions: ValidOfferOption[] = [];
+    if (offer != null && isReadonlyArray(offer.options)) {
+      const maxSlots = Math.min(3, offer.options.length);
+      for (let i = 0; i < maxSlots; i += 1) {
+        const opt = offer.options[i];
+        if (opt != null && typeof opt === 'object') {
+          validOptions.push({ optionIndex: i, relic: opt });
+        }
+      }
+    }
+    if (offer == null || validOptions.length === 0) {
       if (openState || lastRenderSignature !== null) {
         clearCardListeners();
         cardsRow.replaceChildren();
@@ -391,14 +396,11 @@ export function mountShrineOfferModal(
     const source: ShrineOfferSource =
       rawSource === 'elite' || rawSource === 'boss' ? rawSource : 'shrine';
 
-    const optionCount = Math.min(3, offer.options.length);
-    let signature = `${offer.shrineId}${SIG_FIELD}${source}${SIG_RECORD}${optionCount}`;
-    for (let i = 0; i < optionCount; i += 1) {
-      const opt = offer.options[i];
-      if (opt == null) {
-        continue;
-      }
-      signature += `${SIG_RECORD}${opt.id}${SIG_FIELD}${opt.name}${SIG_FIELD}${opt.category}${SIG_FIELD}${opt.upside}${SIG_FIELD}${opt.downside}`;
+    const validCount = validOptions.length;
+    let signature = `${offer.shrineId}${SIG_FIELD}${source}${SIG_RECORD}${validCount}`;
+    for (let i = 0; i < validCount; i += 1) {
+      const { optionIndex, relic: opt } = validOptions[i]!;
+      signature += `${SIG_RECORD}${optionIndex}${SIG_FIELD}${opt.id}${SIG_FIELD}${opt.name}${SIG_FIELD}${opt.category}${SIG_FIELD}${opt.upside}${SIG_FIELD}${opt.downside}`;
       const previews = Array.isArray(opt.synergyPreviews) ? opt.synergyPreviews : [];
       signature += `${SIG_FIELD}${previews.length}`;
       for (let j = 0; j < previews.length; j += 1) {
@@ -421,7 +423,7 @@ export function mountShrineOfferModal(
 
     openState = true;
     backdrop.hidden = false;
-    syncCompactClass(optionCount <= 2);
+    syncCompactClass(validCount <= 2);
 
     if (signature === lastRenderSignature) {
       return;
@@ -439,18 +441,16 @@ export function mountShrineOfferModal(
     titleEl.textContent = headerCopy.title;
     subtitleEl.textContent = headerCopy.subtitle;
     dialog.dataset.offerSource = source;
-    cardsRow.dataset.count = String(optionCount);
+    cardsRow.dataset.count = String(validCount);
 
     clearCardListeners();
     cardsRow.replaceChildren();
 
     const nextCardButtons: HTMLButtonElement[] = [];
-    for (let i = 0; i < optionCount; i += 1) {
-      const relic = offer.options[i];
-      if (relic == null) {
-        continue;
-      }
-      const optionIndex = i;
+    const nextValidOptionIndices = new Set<number>();
+    for (let i = 0; i < validCount; i += 1) {
+      const { optionIndex, relic } = validOptions[i]!;
+      nextValidOptionIndices.add(optionIndex);
       const isKnownCategory = Object.prototype.hasOwnProperty.call(
         RELIC_CATEGORY_LABELS,
         relic.category,
@@ -674,6 +674,7 @@ export function mountShrineOfferModal(
     }
 
     currentCardButtons = nextCardButtons;
+    currentValidOptionIndices = nextValidOptionIndices;
 
     if (!wasOpen) {
       (currentCardButtons[0] ?? skipBtn).focus?.();

@@ -362,33 +362,70 @@ export function mountSettlementOverlay(
     handlers?.onOpenCodex?.();
   };
 
+  function hasVisibleDialogAfterSelf(root: {
+    querySelectorAll?: (selector: string) => ArrayLike<Element>;
+  }): boolean {
+    if (typeof root.querySelectorAll !== 'function') {
+      return false;
+    }
+    const dialogs = root.querySelectorAll('[role="dialog"]');
+    let seenSelf = false;
+    for (let i = 0; i < dialogs.length; i += 1) {
+      const dlg = dialogs[i] as HTMLElement | undefined;
+      if (!dlg) {
+        continue;
+      }
+      if (dlg === card) {
+        seenSelf = true;
+        continue;
+      }
+      if (!seenSelf) {
+        continue;
+      }
+      const hiddenAncestor =
+        typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
+      if (!dlg.hidden && hiddenAncestor === null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (event.defaultPrevented) {
       return;
     }
-    if (!openState || destroyed || backdrop.hidden || event.key !== 'Tab') {
+    if (!openState || destroyed || backdrop.hidden) {
+      return;
+    }
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
+      return;
+    }
+    if (event.key !== 'Tab' && event.code !== 'Tab') {
       return;
     }
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]');
+      const activeDialog = (active as Element).closest('[role="dialog"]') as HTMLElement | null;
       if (activeDialog !== null && activeDialog !== card) {
-        return;
-      }
-    }
-    if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
-      for (let i = 0; i < dialogs.length; i += 1) {
-        const dlg = dialogs[i] as HTMLElement | undefined;
-        if (!dlg || dlg === card) {
-          continue;
-        }
         const hiddenAncestor =
-          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-        if (!dlg.hidden && hiddenAncestor === null) {
+          typeof activeDialog.closest === 'function' ? activeDialog.closest('[hidden]') : null;
+        if (!activeDialog.hidden && hiddenAncestor === null) {
           return;
         }
       }
+    }
+    if (
+      hasVisibleDialogAfterSelf(container) ||
+      (typeof document !== 'undefined' && hasVisibleDialogAfterSelf(document))
+    ) {
+      return;
     }
     const focusables: HTMLButtonElement[] = [];
     if (!baseCampBtn.hidden && !baseCampBtn.disabled) {
@@ -523,7 +560,7 @@ export function mountSettlementOverlay(
       return;
     }
     const wasOpen = openState;
-    if (settlement === null) {
+    if (settlement == null) {
       openState = false;
       backdrop.hidden = true;
       lastRenderSignature = null;
@@ -545,17 +582,20 @@ export function mountSettlementOverlay(
     const pactsAtt = safeInt(settlement.pactsAttempted ?? 0, 0);
     const relics = safeInt(settlement.relicsCollected, 0);
 
-    const boundCount = safeInt(settlement.codexBoundCount ?? codex.boundSpeciesCount, 0);
-    const totalSpecies = Math.max(1, safeInt(settlement.codexTotalSpecies ?? codex.totalSpecies, 1));
+    const boundCount = safeInt(settlement.codexBoundCount ?? codex?.boundSpeciesCount ?? 0, 0);
+    const totalSpecies = Math.max(
+      1,
+      safeInt(settlement.codexTotalSpecies ?? codex?.totalSpecies ?? 1, 1),
+    );
     const hasExplicitDiscovered =
       settlement.codexDiscoveredCount !== undefined &&
       Number.isFinite(settlement.codexDiscoveredCount);
     const discoveredCount = hasExplicitDiscovered
       ? Math.max(boundCount, safeInt(settlement.codexDiscoveredCount!, boundCount))
-      : Math.max(boundCount, safeInt(codex.discoveredCount, boundCount));
+      : Math.max(boundCount, safeInt(codex?.discoveredCount ?? boundCount, boundCount));
     const missingCount = Math.max(0, totalSpecies - boundCount);
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
-    const rawBonusPct = settlement.nextRunBonusPct ?? codex.globalBonusPct ?? 0;
+    const rawBonusPct = settlement.nextRunBonusPct ?? codex?.globalBonusPct ?? 0;
     const safeBonusPct = Number.isFinite(rawBonusPct) && rawBonusPct > 0 ? Math.round(rawBonusPct * 10) / 10 : 0;
     const formattedBonusPct = Number.isInteger(safeBonusPct)
       ? String(safeBonusPct)
@@ -576,7 +616,7 @@ export function mountSettlementOverlay(
       .filter((name): name is string => typeof name === 'string')
       .map((name) => name.trim())
       .filter((name) => name.length > 0);
-    const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? '';
+    const hintText = settlement.nextTargetHint ?? codex?.nextTarget?.summary ?? '';
     const reducedMotion = Boolean(options?.reducedMotion);
     const immediateReveal = isPreview || reducedMotion || typeof window === 'undefined';
     const baseCampDisabled = isPreview || !hasBaseCamp;

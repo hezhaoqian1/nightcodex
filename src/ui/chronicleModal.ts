@@ -948,7 +948,7 @@ export function mountChronicleModal(
     if (destroyed) {
       return;
     }
-    if (summary === null) {
+    if (summary == null) {
       currentSummary = null;
       lastRenderSignature = null;
       hideSilently();
