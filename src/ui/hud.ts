@@ -206,14 +206,19 @@ function getSafeAffixPolarityLabel(polarity: unknown): string {
   return '词条';
 }
 
-function getSafeRelicCategoryLabel(category: unknown): string {
+function getSafeRelicCategory(category: unknown): RelicView['category'] | null {
   if (
     typeof category === 'string' &&
     Object.prototype.hasOwnProperty.call(RELIC_CATEGORY_LABELS, category)
   ) {
-    return RELIC_CATEGORY_LABELS[category as RelicView['category']];
+    return category as RelicView['category'];
   }
-  return '遗物';
+  return null;
+}
+
+function getSafeRelicCategoryLabel(category: unknown): string {
+  const safeCategory = getSafeRelicCategory(category);
+  return safeCategory !== null ? RELIC_CATEGORY_LABELS[safeCategory] : '遗物';
 }
 
 function getSafeFloorThemeToneClass(tone: unknown): string {
@@ -651,6 +656,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   for (const cell of cells) {
     if (
       cell == null ||
+      typeof cell !== 'object' ||
       !Number.isInteger(cell.x) ||
       !Number.isInteger(cell.y) ||
       cell.x < 0 ||
@@ -671,6 +677,7 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
     for (const cell of cells) {
       if (
         cell == null ||
+        typeof cell !== 'object' ||
         !Number.isInteger(cell.x) ||
         !Number.isInteger(cell.y) ||
         cell.x < 0 ||
@@ -1761,28 +1768,65 @@ export function encodeMinimapMarkerCode(marker: string | undefined): number {
   }
 }
 
-export function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): number {
+export function hashMinimapCells(
+  cells: readonly DungeonView['cells'][number][],
+  width?: number,
+  height?: number,
+): number {
   let h = 0x811c9dc5;
   if (!Array.isArray(cells)) {
     return h >>> 0;
   }
+  const hasCols = width !== undefined;
+  const hasRows = height !== undefined;
+  const cols = hasCols ? safeInt(width, 1) : 0;
+  const rows = hasRows ? safeInt(height, 1) : 0;
+  if (hasCols && hasRows) {
+    const totalCells = cols * rows;
+    if (!Number.isFinite(totalCells) || totalCells <= 0 || totalCells > MAX_MINIMAP_CELLS) {
+      return h >>> 0;
+    }
+  }
   for (let i = 0; i < cells.length; i += 1) {
     const c = cells[i];
-    if (!c) continue;
+    if (
+      c == null ||
+      typeof c !== 'object' ||
+      !Number.isInteger(c.x) ||
+      !Number.isInteger(c.y) ||
+      c.x < 0 ||
+      c.y < 0 ||
+      (hasCols && c.x >= cols) ||
+      (hasRows && c.y >= rows)
+    ) {
+      continue;
+    }
     const fogCode = c.fog === 'visible' ? 2 : c.fog === 'explored' ? 1 : 0;
     const markerCode = encodeMinimapMarkerCode(c.marker);
-    // 26-bit non-overlapping packing (zero allocation, fits positive 31-bit Smi):
+    // Zero-allocation FNV-1a over full integer x/y (no & 255 aliasing) + 10-bit flags:
     // bit 0: chasing, bit 1: walkable, bits 2..6: marker (5-bit, 0..31),
-    // bits 7..8: fog (2-bit), bit 9: hasLantern, bits 10..17: y, bits 18..25: x
-    const packed =
-      ((c.x & 255) << 18) |
-      ((c.y & 255) << 10) |
+    // bits 7..8: fog (2-bit), bit 9: hasLantern
+    const flags =
       (c.hasLantern ? 512 : 0) |
       (fogCode << 7) |
       ((markerCode & 31) << 2) |
       (c.walkable ? 2 : 0) |
       (c.chasing ? 1 : 0);
-    h ^= packed;
+    const xLo = c.x | 0;
+    const yLo = c.y | 0;
+    h ^= xLo;
+    h = Math.imul(h, 0x01000193);
+    if (c.x !== xLo) {
+      h ^= Math.floor(c.x / 0x100000000) | 0;
+      h = Math.imul(h, 0x01000193);
+    }
+    h ^= yLo;
+    h = Math.imul(h, 0x01000193);
+    if (c.y !== yLo) {
+      h ^= Math.floor(c.y / 0x100000000) | 0;
+      h = Math.imul(h, 0x01000193);
+    }
+    h ^= flags;
     h = Math.imul(h, 0x01000193);
   }
   return h >>> 0;
@@ -4532,7 +4576,7 @@ export function mountHud(
         battle.selectedTargetName !== null &&
         battle.selectedTargetName !== binding.targetName;
       const densePactLabel = visibleSkillCount >= 3 ? 1 : 0;
-      const condLabelForTip = binding.bondConditionLabel ?? '';
+      const condLabelForTip = rawBondConditionLabel;
       const nextPactBtnKey = `${canPact ? 1 : 0}\u0000${attemptsExhausted ? 1 : 0}\u0000${activeAllyAlive ? 1 : 0}\u0000${binding.conditionMet ? 1 : 0}\u0000${targetDiffersFromPact ? 1 : 0}\u0000${densePactLabel}\u0000${isPartyFull ? 1 : 0}\u0000${chance}\u0000${binding.targetName}\u0000${condLabelForTip}`;
       if (lastPactBtnKey !== nextPactBtnKey) {
         lastPactBtnKey = nextPactBtnKey;
@@ -4556,7 +4600,7 @@ export function mountHud(
             ? '本战结契次数已耗尽，无法再次尝试结契'
             : !activeAllyAlive
               ? '当前主战已倒下，请先按 [1]/[2]/[3] 切换存活夜兽后再结契'
-              : `尚未满足结契条件：${binding.bondConditionLabel ?? '请先达成目标结契条件'}`;
+              : `尚未满足结契条件：${rawBondConditionLabel.length > 0 ? rawBondConditionLabel : '请先达成目标结契条件'}`;
         pactBtn.title = pactTooltip;
         pactBtn.setAttribute('aria-label', pactTooltip);
         pactBtn.setAttribute('aria-description', pactTooltip);
@@ -4963,7 +5007,11 @@ export function mountHud(
     const safePlayerY = safeInt(dungeon.playerY, 0);
     const safeChasing =
       dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
-    const cellsHash = hashMinimapCells(dungeon.cells);
+    const cellsHash = hashMinimapCells(
+      dungeon.cells,
+      safeInt(dungeon.width, 1),
+      safeInt(dungeon.height, 1),
+    );
     return `${safeFloor}|${dungeon.width}x${dungeon.height}|${safePlayerX},${safePlayerY}|${dungeon.exploredPct ?? ''}|${safeChasing}|${dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
   };
 
@@ -5553,22 +5601,44 @@ export function mountHud(
     renderBinding(vm.battle, isBattleCoach, vm.codex);
 
     // Shrine relic acquisition toast (non-blocking top-center banner; suppressed while explore blocking modals are open; memoized)
-    const activeRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
+    const rawRelicToast = hasExploreBlockingModal ? null : (vm.relicToast ?? null);
+    const activeRelicToast =
+      rawRelicToast !== null && typeof rawRelicToast === 'object' ? rawRelicToast : null;
     const relicToastNameText = activeRelicToast !== null ? safeTrim(activeRelicToast.name) : '';
     const hasRelicToast = activeRelicToast !== null && relicToastNameText.length > 0;
+    const safeRelicToastCategory = hasRelicToast
+      ? getSafeRelicCategory(activeRelicToast.category)
+      : null;
+    const relicToastUpsideText = hasRelicToast ? safeTrim(activeRelicToast.upside) : '';
+    const relicToastDownsideText = hasRelicToast ? safeTrim(activeRelicToast.downside) : '';
     const nextRelicToastKey = hasRelicToast
-      ? `${activeRelicToast.category}\u0000${relicToastNameText}\u0000${safeInt(activeRelicToast.totalRelics, 1)}\u0000${activeRelicToast.upside}\u0000${activeRelicToast.downside}`
+      ? `${safeRelicToastCategory ?? ''}\u0000${relicToastNameText}\u0000${safeInt(activeRelicToast.totalRelics, 1)}\u0000${relicToastUpsideText}\u0000${relicToastDownsideText}`
       : 'hidden';
     if (nextRelicToastKey !== lastRelicToastKey) {
       lastRelicToastKey = nextRelicToastKey;
       if (hasRelicToast) {
         relicToastEl.hidden = false;
-        relicToastEl.className = `nc-relic-toast nc-relic-toast--${activeRelicToast.category} nc-panel-frame`;
-        relicToastTag.textContent = `❖ 启封遗物 · ${getSafeRelicCategoryLabel(activeRelicToast.category)}`;
+        relicToastEl.className =
+          safeRelicToastCategory !== null
+            ? `nc-relic-toast nc-relic-toast--${safeRelicToastCategory} nc-panel-frame`
+            : 'nc-relic-toast nc-panel-frame';
+        relicToastTag.textContent = `❖ 启封遗物 · ${getSafeRelicCategoryLabel(safeRelicToastCategory)}`;
         relicToastName.textContent = `「${relicToastNameText}」`;
         relicToastCount.textContent = `第 ${safeInt(activeRelicToast.totalRelics, 1)} 件`;
-        relicToastUpside.textContent = `▲ 增益：${activeRelicToast.upside}`;
-        relicToastDownside.textContent = `▼ 代价：${activeRelicToast.downside}`;
+        if (relicToastUpsideText.length > 0) {
+          relicToastUpside.hidden = false;
+          relicToastUpside.textContent = `▲ 增益：${relicToastUpsideText}`;
+        } else {
+          relicToastUpside.hidden = true;
+          relicToastUpside.textContent = '';
+        }
+        if (relicToastDownsideText.length > 0) {
+          relicToastDownside.hidden = false;
+          relicToastDownside.textContent = `▼ 代价：${relicToastDownsideText}`;
+        } else {
+          relicToastDownside.hidden = true;
+          relicToastDownside.textContent = '';
+        }
       } else {
         relicToastEl.hidden = true;
       }
