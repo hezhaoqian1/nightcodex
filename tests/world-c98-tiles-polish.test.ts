@@ -2568,4 +2568,61 @@ describe('Commit 98 tiles.ts & floorThemes.ts polish (Audit a5978c61 #1/#2/#3, 9
       }
     }
   });
+
+  it('[Quality-Audit R-P1-1] traceCorrodeTideSurgeRim & traceCorrodeTideCornerTicks tolerate null/undefined ctx and minimal ctx missing rect()', () => {
+    expect(() =>
+      traceCorrodeTideSurgeRim(
+        null as unknown as CanvasRenderingContext2D,
+        0,
+        0,
+        48,
+        2.88,
+        7.645,
+        0.925,
+        0,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      traceCorrodeTideCornerTicks(
+        undefined as unknown as CanvasRenderingContext2D,
+        0,
+        0,
+        48,
+        3.84,
+        6.72,
+        7.36,
+        0.64,
+        0,
+      ),
+    ).not.toThrow();
+
+    const segs: Array<readonly [number, number, number, number]> = [];
+    let penX = 0;
+    let penY = 0;
+    const minimalCtx = {
+      moveTo(x: number, y: number) {
+        penX = x;
+        penY = y;
+      },
+      lineTo(x: number, y: number) {
+        segs.push([penX, penY, x, y]);
+        penX = x;
+        penY = y;
+      },
+      closePath() {},
+    } as unknown as CanvasRenderingContext2D;
+
+    expect(() =>
+      traceCorrodeTideSurgeRim(minimalCtx, 0, 0, 48, 2.88, 7.645, 0.925, 0),
+    ).not.toThrow();
+    expect(segs.length).toBeGreaterThanOrEqual(4);
+
+    // Minimal ctx lacking both rect and moveTo/lineTo must return silently without throwing
+    expect(() =>
+      traceCorrodeTideSurgeRim({} as unknown as CanvasRenderingContext2D, 0, 0, 48, 2.88, 7.645, 0.925, 1),
+    ).not.toThrow();
+    expect(() =>
+      traceCorrodeTideCornerTicks({} as unknown as CanvasRenderingContext2D, 0, 0, 48, 3.84, 6.72, 7.36, 0.64, 1),
+    ).not.toThrow();
+  });
 });
