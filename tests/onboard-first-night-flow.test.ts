@@ -10,7 +10,14 @@ import {
   resolveBossBattleTacticalHint,
   resolveExploreOnboardingHint,
 } from '../src/scenes/sceneHelpers';
-import { createRun, step, type Direction, type RunState } from '../src/sim/index';
+import {
+  createRun,
+  step,
+  type ContentPack,
+  type Direction,
+  type RunState,
+  type SkillDef,
+} from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import type {
   FloorTelemetryView,
@@ -1887,6 +1894,624 @@ describe('First-Night Run 1 Progressive Onboarding Flow (resolveExploreOnboardin
         ],
       });
       expect(tokens.map((t) => t.text)).toEqual(['弱1', '印3↓']);
+    });
+
+    it('[AUD-c7395be7 #1a] guards sparse content.species in resolveExploreOnboardingHint (conditionMet: false)', () => {
+      const battle = walkIntoFirstBattle();
+      const sparseSpeciesPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: [
+          null as unknown as ContentPack['species'][number],
+          undefined as unknown as ContentPack['species'][number],
+          ...CONTENT_PACK.species,
+        ],
+      };
+
+      const rareCase = withBattleOverrides(battle, {
+        foeWeakness: 0,
+        conditionMet: false,
+        bondConditionLabel: '先击碎护盾',
+      });
+      const rareHint = assertCleanOnboardingHint(
+        resolveExploreOnboardingHint(rareCase.state, rareCase.snapshot, 0, false, sparseSpeciesPack),
+        'sparse species in resolveExploreOnboardingHint',
+      );
+      expect(rareHint.mode).toBe('battle_attack');
+    });
+
+    it('[AUD-c7395be7 #1a-boss] guards sparse content.species in resolveBossBattleTacticalHint', () => {
+      const battle = walkIntoFirstBattle();
+      const sparseSpeciesPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: [
+          null as unknown as ContentPack['species'][number],
+          undefined as unknown as ContentPack['species'][number],
+          ...CONTENT_PACK.species,
+        ],
+      };
+
+      const foe0 = battle.battle!.enemies[0]!;
+      const bossState: RunState = {
+        ...battle,
+        battle: {
+          ...battle.battle!,
+          isBoss: true,
+          enemies: [{ ...foe0, row: 'front', shield: 20, maxHp: 120, hp: 120 }],
+        },
+      };
+      const bossVm = projectRunStateToViewModel(bossState, { content: CONTENT_PACK });
+      const bossHint = assertCleanOnboardingHint(
+        resolveBossBattleTacticalHint(bossState, bossVm, sparseSpeciesPack),
+        'sparse species in resolveBossBattleTacticalHint',
+      );
+      expect(bossHint.stepTag).toBe('镇守破盾');
+    });
+
+    it('[AUD-c7395be7 #1b] guards sparse content.species in findWeaknessBenchAllyInternal', () => {
+      const battle = walkIntoFirstBattle();
+      const sparseSpeciesPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: [
+          null as unknown as ContentPack['species'][number],
+          undefined as unknown as ContentPack['species'][number],
+          ...CONTENT_PACK.species,
+        ],
+      };
+
+      const benchCase = withBattleOverrides(battle, {
+        activeIndex: 0, // echo_eave (no immediate weakness skill) while slot 2 is corrode_moss
+        foeWeakness: 0,
+        chanceBp: 3000,
+        conditionMet: true,
+      });
+      const activeUid = benchCase.state.party.members[0]!.uid;
+      const strippedBenchVm: UiViewModel = {
+        ...benchCase.snapshot,
+        party: benchCase.snapshot.party.filter((u) => u.instanceId === activeUid),
+        battle: benchCase.snapshot.battle
+          ? {
+              ...benchCase.snapshot.battle,
+              allies: benchCase.snapshot.battle.allies.filter((u) => u.instanceId === activeUid),
+            }
+          : null,
+      };
+      const benchAlly = findWeaknessBenchAllyWithRisk(
+        benchCase.state,
+        strippedBenchVm,
+        sparseSpeciesPack,
+      );
+      expect(benchAlly).not.toBeNull();
+      expect(benchAlly!.slotNumber).toBe(2);
+      expect(benchAlly!.name).toBe('苔蚀兽');
+    });
+
+    it('[AUD-c7395be7 #1c] blocks Object.prototype leakage in STATUS_DISPLAY_LABELS (statusId=toString) and WUXING_COUNTER_BY_DEFENDER (element=toString)', () => {
+      const battle = walkIntoFirstBattle();
+      const foe0 = battle.battle!.enemies[0]!;
+      const baseCase = withBattleOverrides(battle, {
+        foeWeakness: 0,
+        chanceBp: 2800,
+        conditionMet: true,
+      });
+
+      // (c1) prototype key statusId: 'toString' in STATUS_DISPLAY_LABELS must NOT leak 'function toString()'
+      const protoStacksSkill: SkillDef = {
+        id: 'audit_proto_stacks_weak',
+        name: '幽契叠弱',
+        description: '需前置层数方可施加虚弱。',
+        element: 'water',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'apply_weakness',
+        power: 8,
+        weaknessStacks: 1,
+        cost: { type: 'stacks', statusId: 'toString', amount: 2, from: 'self' },
+      };
+      const protoPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, protoStacksSkill],
+      };
+      const protoActive = {
+        ...battle.party.members[0]!,
+        skillIds: ['audit_proto_stacks_weak'],
+        statuses: [],
+      };
+      const protoBattleState: RunState = {
+        ...baseCase.state,
+        party: {
+          ...baseCase.state.party,
+          activeIndex: 0,
+          members: [
+            protoActive,
+            ...baseCase.state.party.members.slice(1).map((m) => ({ ...m, hp: 0 })),
+          ],
+        },
+        battle: {
+          ...baseCase.state.battle!,
+          pactFactors: {
+            ...baseCase.state.battle!.pactFactors,
+            chanceBp: 2800,
+            conditionMet: true,
+          },
+        },
+      };
+      const protoVmBase = projectRunStateToViewModel(protoBattleState, { content: protoPack });
+      const protoVm: UiViewModel = {
+        ...protoVmBase,
+        battle: protoVmBase.battle
+          ? {
+              ...protoVmBase.battle,
+              binding: protoVmBase.battle.binding
+                ? {
+                    ...protoVmBase.battle.binding,
+                    chancePct: 28,
+                    conditionMet: true,
+                  }
+                : null,
+            }
+          : null,
+      };
+      const protoHint = assertCleanOnboardingHint(
+        resolveExploreOnboardingHint(protoBattleState, protoVm, 0, false, protoPack),
+        'prototype key in STATUS_DISPLAY_LABELS',
+      );
+      expect(protoHint.text).toContain('前置状态');
+      expect(protoHint.text).not.toContain('toString');
+      expect(protoHint.text).not.toContain('function');
+
+      // (c2) prototype key element: 'toString' / '__proto__' / 'constructor' in WUXING_COUNTER_BY_DEFENDER
+      for (const badElement of ['toString', '__proto__', 'constructor'] as const) {
+        const protoBossState: RunState = {
+          ...battle,
+          battle: {
+            ...battle.battle!,
+            isBoss: true,
+            enemies: [
+              {
+                ...foe0,
+                row: 'front',
+                shield: 0,
+                maxHp: 120,
+                hp: 120,
+                element: badElement as unknown as typeof foe0.element,
+              },
+            ],
+            bossState: {
+              archetypeId: 'f3_abyss',
+              bossUid: foe0.uid,
+              phase: 1,
+              maxPhases: 2,
+              phaseThresholdsBp: [5000],
+              turnsSinceCharge: 0,
+              summonCount: 0,
+              charge: {
+                ultimateId: 'abyss_deluge',
+                element: 'water',
+                targetRow: 'front',
+                basePower: 30,
+                pierceShield: false,
+                remainingTurns: 1,
+                totalTurns: 2,
+                interruptKinds: ['counter_element'],
+                backlashDamageBp: 1500,
+                backlashWeakness: 2,
+                backlashVulnerable: 1,
+              },
+            },
+          },
+        };
+        const protoBossVm = projectRunStateToViewModel(protoBossState, { content: CONTENT_PACK });
+        const protoBossHint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(protoBossState, protoBossVm, CONTENT_PACK),
+          `prototype key ${badElement} in WUXING_COUNTER_BY_DEFENDER`,
+        );
+        expect(protoBossHint.text).toContain('水行');
+        expect(protoBossHint.text).not.toContain(badElement);
+        expect(protoBossHint.text).not.toContain('function');
+      }
+    });
+
+    it('[AUD-c7395be7 #2a] fails closed on truncated dungeon.explored=[] (never spoils unexplored stairs)', () => {
+      const base = makeFreshExploreRun();
+      const stairsPos = base.dungeon.stairsPos;
+      expect(stairsPos).not.toBeNull();
+      const farPlayerPos = {
+        x: stairsPos!.x === 0 ? 1 : 0,
+        y: stairsPos!.y === 0 ? 1 : 0,
+      };
+      const basePostWin = withExploreOverrides(base, {
+        stepsTaken: 16,
+        battlesWon: 1,
+        playerPos: farPlayerPos,
+        stairsUnlocked: true,
+        stairsExplored: true,
+        telemetry: {
+          remainingRoamers: 0,
+          discoveredUnclaimedRelics: 0,
+          discoveredUnclaimedSanctuaries: 0,
+          stairsStatus: 'unlocked',
+        },
+      });
+      const truncHint = assertCleanOnboardingHint(
+        resolveExploreOnboardingHint(
+          {
+            ...basePostWin.state,
+            dungeon: { ...basePostWin.state.dungeon, explored: [] },
+          },
+          basePostWin.snapshot,
+          0,
+          false,
+          CONTENT_PACK,
+        ),
+        'truncated dungeon.explored=[]',
+      );
+      expect(truncHint.stepTag).toBe('石阶寻路 · 4/4');
+      expect(truncHint.stepTag).not.toBe('石阶下探 · 4/4');
+      expect(truncHint.text).not.toContain('石阶已启');
+
+      const nearPlayerPos = {
+        x: stairsPos!.x > 0 ? stairsPos!.x - 1 : stairsPos!.x + 1,
+        y: stairsPos!.y,
+      };
+      const baseNear = withExploreOverrides(base, {
+        stepsTaken: 10,
+        battlesWon: 0,
+        playerPos: nearPlayerPos,
+        stairsUnlocked: true,
+        stairsExplored: true,
+        telemetry: {
+          remainingRoamers: 2,
+          discoveredUnclaimedRelics: 0,
+          discoveredUnclaimedSanctuaries: 0,
+          stairsStatus: 'unlocked',
+        },
+      });
+      const nearHint = assertCleanOnboardingHint(
+        resolveExploreOnboardingHint(
+          {
+            ...baseNear.state,
+            dungeon: { ...baseNear.state.dungeon, explored: [] },
+          },
+          baseNear.snapshot,
+          0,
+          false,
+          CONTENT_PACK,
+        ),
+        'near stairs with dungeon.explored=[]',
+      );
+      expect(nearHint.stepTag).toBe('夜墟探路 · 1/4');
+      expect(nearHint.stepTag).not.toBe('石阶下探 · 4/4');
+
+      const baseOnStairs = withExploreOverrides(base, {
+        stepsTaken: 16,
+        battlesWon: 1,
+        playerPos: stairsPos!,
+        stairsUnlocked: true,
+        stairsExplored: true,
+        telemetry: {
+          remainingRoamers: 0,
+          discoveredUnclaimedRelics: 0,
+          discoveredUnclaimedSanctuaries: 0,
+          stairsStatus: 'unlocked',
+        },
+      });
+      const standHint = assertCleanOnboardingHint(
+        resolveExploreOnboardingHint(
+          {
+            ...baseOnStairs.state,
+            dungeon: { ...baseOnStairs.state.dungeon, explored: [] },
+          },
+          baseOnStairs.snapshot,
+          0,
+          false,
+          CONTENT_PACK,
+        ),
+        'standing on stairs with dungeon.explored=[]',
+      );
+      expect(standHint.stepTag).toBe('石阶寻路 · 4/4');
+      expect(standHint.text).not.toContain('已立于石阶');
+    });
+
+    it('[AUD-c7395be7 #2b] fails closed on invalid dungeon.width=0 with tracked explored array (never spoils unexplored stairs)', () => {
+      const base = makeFreshExploreRun();
+      const stairsPos = base.dungeon.stairsPos;
+      expect(stairsPos).not.toBeNull();
+      const farPlayerPos = {
+        x: stairsPos!.x === 0 ? 1 : 0,
+        y: stairsPos!.y === 0 ? 1 : 0,
+      };
+      const basePostWin = withExploreOverrides(base, {
+        stepsTaken: 16,
+        battlesWon: 1,
+        playerPos: farPlayerPos,
+        stairsUnlocked: true,
+        stairsExplored: true,
+        telemetry: {
+          remainingRoamers: 0,
+          discoveredUnclaimedRelics: 0,
+          discoveredUnclaimedSanctuaries: 0,
+          stairsStatus: 'unlocked',
+        },
+      });
+      const widthHint = assertCleanOnboardingHint(
+        resolveExploreOnboardingHint(
+          {
+            ...basePostWin.state,
+            dungeon: { ...basePostWin.state.dungeon, width: 0 },
+          },
+          basePostWin.snapshot,
+          0,
+          false,
+          CONTENT_PACK,
+        ),
+        'invalid dungeon.width=0',
+      );
+      expect(widthHint.stepTag).toBe('石阶寻路 · 4/4');
+      expect(widthHint.stepTag).not.toBe('石阶下探 · 4/4');
+      expect(widthHint.text).not.toContain('石阶已启');
+
+      const nearPlayerPos = {
+        x: stairsPos!.x > 0 ? stairsPos!.x - 1 : stairsPos!.x + 1,
+        y: stairsPos!.y,
+      };
+      const baseNear = withExploreOverrides(base, {
+        stepsTaken: 10,
+        battlesWon: 0,
+        playerPos: nearPlayerPos,
+        stairsUnlocked: true,
+        stairsExplored: true,
+        telemetry: {
+          remainingRoamers: 2,
+          discoveredUnclaimedRelics: 0,
+          discoveredUnclaimedSanctuaries: 0,
+          stairsStatus: 'unlocked',
+        },
+      });
+      const nearHint = assertCleanOnboardingHint(
+        resolveExploreOnboardingHint(
+          {
+            ...baseNear.state,
+            dungeon: { ...baseNear.state.dungeon, width: 0 },
+          },
+          baseNear.snapshot,
+          0,
+          false,
+          CONTENT_PACK,
+        ),
+        'near stairs with dungeon.width=0',
+      );
+      expect(nearHint.stepTag).toBe('夜墟探路 · 1/4');
+      expect(nearHint.stepTag).not.toBe('石阶下探 · 4/4');
+
+      const baseOnStairs = withExploreOverrides(base, {
+        stepsTaken: 16,
+        battlesWon: 1,
+        playerPos: stairsPos!,
+        stairsUnlocked: true,
+        stairsExplored: true,
+        telemetry: {
+          remainingRoamers: 0,
+          discoveredUnclaimedRelics: 0,
+          discoveredUnclaimedSanctuaries: 0,
+          stairsStatus: 'unlocked',
+        },
+      });
+      const standHint = assertCleanOnboardingHint(
+        resolveExploreOnboardingHint(
+          {
+            ...baseOnStairs.state,
+            dungeon: { ...baseOnStairs.state.dungeon, width: 0 },
+          },
+          baseOnStairs.snapshot,
+          0,
+          false,
+          CONTENT_PACK,
+        ),
+        'standing on stairs with dungeon.width=0',
+      );
+      expect(standHint.stepTag).toBe('石阶寻路 · 4/4');
+      expect(standHint.text).not.toContain('已立于石阶');
+    });
+
+    describe('[AUD-c7395be7 #3] Boss strip_shield skips single-target rowTarget=back when front Boss has living back-row add', () => {
+      const backSnipeStripSkill: SkillDef = {
+        id: 'audit_back_snipe_strip',
+        name: '越排裂盾箭',
+        description: '直击后排单体并剥除护盾。',
+        element: 'metal',
+        trigger: 'active',
+        target: 'enemy_active',
+        rowTarget: 'back',
+        effect: 'strip_shield',
+        power: 10,
+        cost: { type: 'none', amount: 0 },
+        effects: [
+          { kind: 'damage', power: 10 },
+          { kind: 'strip_shield', power: 18 },
+        ],
+      };
+      const customPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, backSnipeStripSkill],
+      };
+
+      function buildBossStripScenario(opts: {
+        readonly activeHasBackStrip: boolean;
+        readonly benchHasBackStrip: boolean;
+        readonly charging: boolean;
+        readonly backAddAlive: boolean;
+      }): { readonly state: RunState; readonly snapshot: UiViewModel } {
+        const battle = walkIntoFirstBattle();
+        const foe0 = battle.battle!.enemies[0]!;
+        const frontBoss = {
+          ...foe0,
+          uid: 'boss_front_1',
+          row: 'front' as const,
+          element: 'metal' as const,
+          maxHp: 140,
+          hp: 140,
+          shield: 24,
+        };
+        const backAdd = {
+          ...foe0,
+          uid: 'add_back_1',
+          row: 'back' as const,
+          element: 'metal' as const,
+          maxHp: 50,
+          hp: opts.backAddAlive ? 50 : 0,
+          shield: 0,
+        };
+        const m0 = {
+          ...battle.party.members[0]!,
+          element: 'metal' as const,
+          hp: battle.party.members[0]!.maxHp,
+          skillIds: opts.activeHasBackStrip ? ['audit_back_snipe_strip'] : ['basic_strike'],
+        };
+        const m1 = {
+          ...battle.party.members[1]!,
+          element: 'metal' as const,
+          hp: opts.benchHasBackStrip ? battle.party.members[1]!.maxHp : 0,
+          skillIds: opts.benchHasBackStrip ? ['audit_back_snipe_strip'] : ['basic_strike'],
+        };
+        const m2 = {
+          ...battle.party.members[2]!,
+          hp: 0,
+        };
+        const state: RunState = {
+          ...battle,
+          party: {
+            ...battle.party,
+            activeIndex: 0,
+            members: [m0, m1, m2],
+          },
+          battle: {
+            ...battle.battle!,
+            isBoss: true,
+            brokenEnemyUids: [],
+            enemyShieldBroken: false,
+            pactTargetUid: frontBoss.uid,
+            enemies: [frontBoss, backAdd],
+            ...(opts.charging
+              ? {
+                  bossState: {
+                    archetypeId: 'f3_abyss' as const,
+                    bossUid: frontBoss.uid,
+                    phase: 1 as const,
+                    maxPhases: 2 as const,
+                    phaseThresholdsBp: [5000],
+                    turnsSinceCharge: 0,
+                    summonCount: 1,
+                    charge: {
+                      ultimateId: 'abyss_deluge',
+                      element: 'metal' as const,
+                      targetRow: 'front' as const,
+                      basePower: 30,
+                      pierceShield: false,
+                      remainingTurns: 2,
+                      totalTurns: 2,
+                      interruptKinds: ['shield_break' as const],
+                      backlashDamageBp: 1500,
+                      backlashWeakness: 2,
+                      backlashVulnerable: 1,
+                    },
+                  },
+                }
+              : { bossState: undefined }),
+          },
+        };
+        const snapshot = projectRunStateToViewModel(state, { content: customPack });
+        return { state, snapshot };
+      }
+
+      it('Priority 0.5 charging Boss (shield_break): skips active rowTarget=back strip_shield when back add is alive', () => {
+        const scenario = buildBossStripScenario({
+          activeHasBackStrip: true,
+          benchHasBackStrip: false,
+          charging: true,
+          backAddAlive: true,
+        });
+        const hint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(scenario.state, scenario.snapshot, customPack),
+          'Priority 0.5 active back-row strip_shield',
+        );
+        expect(hint.stepTag).toBe('蓄力打断');
+        expect(hint.text).not.toContain('越排裂盾箭');
+      });
+
+      it('Priority 0.5 charging Boss (shield_break): skips bench rowTarget=back strip_shield when back add is alive', () => {
+        const scenario = buildBossStripScenario({
+          activeHasBackStrip: false,
+          benchHasBackStrip: true,
+          charging: true,
+          backAddAlive: true,
+        });
+        const hint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(scenario.state, scenario.snapshot, customPack),
+          'Priority 0.5 bench back-row strip_shield',
+        );
+        expect(hint.stepTag).toBe('蓄力打断');
+        expect(hint.text).not.toContain('越排裂盾箭');
+        expect(hint.text).not.toContain('切出');
+      });
+
+      it('Priority 1 intact Boss shield: skips active rowTarget=back strip_shield when back add is alive', () => {
+        const scenario = buildBossStripScenario({
+          activeHasBackStrip: true,
+          benchHasBackStrip: false,
+          charging: false,
+          backAddAlive: true,
+        });
+        const hint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(scenario.state, scenario.snapshot, customPack),
+          'Priority 1 active back-row strip_shield',
+        );
+        expect(hint.stepTag).toBe('镇守破盾');
+        expect(hint.text).not.toContain('越排裂盾箭');
+        expect(hint.highlightAction).toBeNull();
+      });
+
+      it('Priority 1 intact Boss shield: skips bench rowTarget=back strip_shield when back add is alive', () => {
+        const scenario = buildBossStripScenario({
+          activeHasBackStrip: false,
+          benchHasBackStrip: true,
+          charging: false,
+          backAddAlive: true,
+        });
+        const hint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(scenario.state, scenario.snapshot, customPack),
+          'Priority 1 bench back-row strip_shield',
+        );
+        expect(hint.stepTag).toBe('镇守破盾');
+        expect(hint.text).not.toContain('越排裂盾箭');
+        expect(hint.text).not.toContain('切出');
+      });
+
+      it('control: recommends rowTarget=back strip_shield (active & bench) once back-row add is defeated', () => {
+        const p05Control = buildBossStripScenario({
+          activeHasBackStrip: true,
+          benchHasBackStrip: false,
+          charging: true,
+          backAddAlive: false,
+        });
+        const p05Hint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(p05Control.state, p05Control.snapshot, customPack),
+          'Priority 0.5 control (no living back add)',
+        );
+        expect(p05Hint.text).toContain('越排裂盾箭');
+
+        const p1Control = buildBossStripScenario({
+          activeHasBackStrip: false,
+          benchHasBackStrip: true,
+          charging: false,
+          backAddAlive: false,
+        });
+        const p1Hint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(p1Control.state, p1Control.snapshot, customPack),
+          'Priority 1 control bench (no living back add)',
+        );
+        expect(p1Hint.text).toContain('越排裂盾箭');
+        expect(p1Hint.text).toContain('切出');
+      });
     });
 
     it('source guard: sceneHelpers.ts keeps exact 5-arg signature, zero Math.random, zero forbidden terms, zero slang, and zero false HP-pact claims', () => {

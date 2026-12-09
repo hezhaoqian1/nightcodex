@@ -2212,6 +2212,7 @@ export function computeExploreAutoWalkPath(
   maxSteps = MAX_EXPLORE_AUTOWALK_STEPS,
   corrodeTide?: ExploreAutoWalkCorrodeTideLike | null,
   requireVisibleMask = false,
+  trapMode = true,
 ): number {
   if (
     dungeon === null ||
@@ -2329,7 +2330,8 @@ export function computeExploreAutoWalkPath(
   const hazardToken = autoWalkBfsHazardToken;
 
   // Mark intermediate active visible traps as impassable (destination tile remains allowed)
-  const traps = dungeon.traps;
+  const trapEnabled = trapMode !== false;
+  const traps = trapEnabled ? dungeon.traps : null;
   if (Array.isArray(traps)) {
     for (let i = 0; i < traps.length; i += 1) {
       const trap: TrapNode | null | undefined = traps[i];
@@ -2505,6 +2507,7 @@ export interface ClassifyExploreHoverTileParams {
   readonly altarMode?: boolean;
   readonly eliteTrialMode?: boolean;
   readonly secretRoomMode?: boolean;
+  readonly trapMode?: boolean;
   readonly corrodeTide?: ExploreAutoWalkCorrodeTideLike | null;
   readonly floorThemeTurn?: number;
 }
@@ -2521,6 +2524,7 @@ interface MutableExploreHoverParams {
   altarMode: boolean;
   eliteTrialMode: boolean;
   secretRoomMode: boolean;
+  trapMode: boolean;
   corrodeTide: ExploreAutoWalkCorrodeTideLike | null;
   floorThemeTurn: number | undefined;
 }
@@ -2537,6 +2541,7 @@ const SCRATCH_EXPLORE_HOVER_PARAMS: MutableExploreHoverParams = {
   altarMode: false,
   eliteTrialMode: false,
   secretRoomMode: false,
+  trapMode: false,
   corrodeTide: null,
   floorThemeTurn: undefined,
 };
@@ -2632,6 +2637,7 @@ export function classifyExploreHoverTileKind(
   const altarEnabled = params.altarMode !== false;
   const eliteTrialEnabled = params.eliteTrialMode !== false;
   const secretRoomEnabled = params.secretRoomMode !== false;
+  const trapEnabled = params.trapMode !== false;
 
   const px = playerPos.x;
   const py = playerPos.y;
@@ -2712,6 +2718,7 @@ export function classifyExploreHoverTileKind(
         MAX_EXPLORE_AUTOWALK_STEPS,
         params.corrodeTide,
         true,
+        trapEnabled,
       );
       if (computedLen < 2) {
         return 'none';
@@ -2736,7 +2743,7 @@ export function classifyExploreHoverTileKind(
     }
   }
 
-  if (Array.isArray(dungeon.traps)) {
+  if (trapEnabled && Array.isArray(dungeon.traps)) {
     for (let i = 0; i < dungeon.traps.length; i += 1) {
       const trap = dungeon.traps[i];
       if (
@@ -5457,13 +5464,15 @@ export class ExploreScene extends Phaser.Scene {
     const altarEnabled = state.altarMode === true;
     const eliteTrialEnabled = state.eliteTrialMode === true;
     const secretRoomEnabled = state.secretRoomMode === true;
+    const trapEnabled = state.trapMode === true;
     const modeMask =
       (sanctuaryEnabled ? 1 : 0) |
       (vaultEnabled ? 2 : 0) |
       (altarEnabled ? 4 : 0) |
       (eliteTrialEnabled ? 8 : 0) |
       (secretRoomEnabled ? 16 : 0) |
-      (floorThemeEnabled ? 32 : 0);
+      (floorThemeEnabled ? 32 : 0) |
+      (trapEnabled ? 64 : 0);
 
     const sameContext =
       px === this.exploreHoverOriginX &&
@@ -5521,6 +5530,7 @@ export class ExploreScene extends Phaser.Scene {
           MAX_EXPLORE_AUTOWALK_STEPS,
           activeCorrodeTide,
           true,
+          trapEnabled,
         );
       }
     }
@@ -5536,6 +5546,7 @@ export class ExploreScene extends Phaser.Scene {
     SCRATCH_EXPLORE_HOVER_PARAMS.altarMode = altarEnabled;
     SCRATCH_EXPLORE_HOVER_PARAMS.eliteTrialMode = eliteTrialEnabled;
     SCRATCH_EXPLORE_HOVER_PARAMS.secretRoomMode = secretRoomEnabled;
+    SCRATCH_EXPLORE_HOVER_PARAMS.trapMode = trapEnabled;
     SCRATCH_EXPLORE_HOVER_PARAMS.corrodeTide = activeCorrodeTide;
     SCRATCH_EXPLORE_HOVER_PARAMS.floorThemeTurn = state.floorTheme?.turn;
     let nextKind: ExploreHoverTileKind;
@@ -5632,6 +5643,7 @@ export class ExploreScene extends Phaser.Scene {
     isFinalStep: boolean,
     corrodeTide?: ExploreAutoWalkCorrodeTideLike | null,
     floorThemeTurn?: number,
+    trapMode = true,
   ): boolean {
     if (
       dungeon == null ||
@@ -5661,7 +5673,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return true;
     }
-    if (Array.isArray(dungeon.traps)) {
+    if (trapMode !== false && Array.isArray(dungeon.traps)) {
       for (let i = 0; i < dungeon.traps.length; i += 1) {
         const trap = dungeon.traps[i];
         if (
@@ -5804,6 +5816,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
     const activeCorrodeTide = this.getActiveExploreCorrodeTide(state);
+    const trapEnabled = state.trapMode === true;
     this.ensureExploreAutoWalkBuffers();
     const pathLen = computeExploreAutoWalkPath(
       floor,
@@ -5815,6 +5828,7 @@ export class ExploreScene extends Phaser.Scene {
       MAX_EXPLORE_AUTOWALK_STEPS,
       activeCorrodeTide,
       true,
+      trapEnabled,
     );
     if (pathLen < 2) {
       return null;
@@ -5844,7 +5858,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     let destHadVisibleTrap = false;
-    if (Array.isArray(floor.traps)) {
+    if (trapEnabled && Array.isArray(floor.traps)) {
       for (let i = 0; i < floor.traps.length; i += 1) {
         const trap = floor.traps[i];
         if (
@@ -8199,6 +8213,7 @@ export class ExploreScene extends Phaser.Scene {
               isFinalStep,
               activeCorrodeTide,
               state.floorTheme?.turn,
+              state.trapMode === true,
             )
           ) {
             this.clearExploreAutoWalkPath();
@@ -8651,15 +8666,12 @@ export class ExploreScene extends Phaser.Scene {
       if (this.bossCoachDismissed) {
         return null;
       }
-      const bossHint = resolveBossBattleTacticalHint(
+      return resolveBossBattleTacticalHint(
         this.runState,
         snapshot,
         CONTENT_PACK,
         this.hasManualTargetSelection,
       );
-      if (bossHint !== null) {
-        return bossHint;
-      }
     }
     return resolveExploreOnboardingHint(
       this.runState,
