@@ -53,6 +53,10 @@ export interface BossHudLayout {
   readonly barHeight: number; readonly chargeHeight: number;
   readonly chargeStripY: number; readonly totalHeightWithCharge: number;
 }
+export interface BossHudHpTrail {
+  readonly hp: number;
+  readonly tone?: 'hit' | 'corrode';
+}
 export interface BossStageDirectorOptions { readonly reducedMotion?: boolean; readonly reducedStimulus?: boolean }
 
 // --- 2. Responsive Layout (`1280×720` & `1024×640`) & Boss Presentation Catalog ---
@@ -400,10 +404,12 @@ function stripDeadClearAddsClause(label: string): string {
 
 export function drawBossHudBar(
   ctx: CanvasRenderingContext2D, view: BossStageHudView, timeSec: number, reducedMotion: boolean, viewportWidth: number = VIEWPORT.width,
+  trail?: BossHudHpTrail,
 ): void {
   const safeTime = Number.isFinite(timeSec) ? timeSec : 0;
   const layout = resolveBossHudLayout(viewportWidth);
-  const maxHp = Math.max(1, nonNegInt(view.maxHp, 1)); const hp = clamp(nonNegInt(view.hp, 0), 0, maxHp);
+  const rawMaxHp = nonNegInt(view.maxHp, 0);
+  const maxHp = Math.max(1, rawMaxHp || 1); const hp = clamp(nonNegInt(view.hp, 0), 0, maxHp);
   const shield = nonNegInt(view.shield, 0); const weak = nonNegInt(view.weakness, 0);
   const enrage = nonNegInt(view.enrageStacks, 0); const host = nonNegInt(view.effectiveHostility, 0);
   const maxPh: 2 | 3 = view.maxPhases === 3 ? 3 : 2; const rawPh = Number.isFinite(view.phase) ? Math.floor(view.phase) : 1;
@@ -454,11 +460,20 @@ export function drawBossHudBar(
 
     let leftX = leftBase + 62; let rightX = contentRight;
     const counterTag = getElementCounterLabel(view.element); const counterW = measurePx(ctx, FONT_SANS_12_B, counterTag, 12) + 12;
+    const nmW = strCache.nmL.length > 0 ? measurePx(ctx, FONT_SERIF_14, strCache.nmL, 14) : 0;
+    const phW = strCache.phT.length > 0 ? measurePx(ctx, FONT_SANS_12_M, strCache.phT, 12) : 0;
+    const hasRegularIntent = !hasCharge && strCache.inT.length > 0;
+    const idealIntentW = hasRegularIntent
+      ? Math.min(168, Math.max(52, measurePx(ctx, FONT_SANS_12_M, strCache.inT, 12) + 14))
+      : 0;
+    const minIntentW = hasRegularIntent ? Math.min(idealIntentW, 84) : 0;
+    const minLeftFloor = nmW > 0 ? Math.min(nmW, 72) : 0;
     if (enrage > 0) {
       const cw = Math.min(72, measurePx(ctx, FONT_SANS_12_B, strCache.enT, 12) + 12);
       drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, PALETTE.dangerCoral, null, strCache.enT, PALETTE.textOnAmber, FONT_SANS_12_B, false); rightX -= cw + 6;
     }
     if (Array.isArray(view.statuses) && view.statuses.length > 0) {
+      const minRightAfterStatus = leftX + counterW + (hasRegularIntent ? 12 + minIntentW + minLeftFloor + 5 : 96);
       let drawn = 0;
       for (let i = 0; i < view.statuses.length && drawn < 3; i += 1) {
         const st = view.statuses[i];
@@ -466,24 +481,46 @@ export function drawBossHudBar(
         const stLabel = trimStr(st.label) || (st.id === 'vulnerable' ? '易伤' : st.id === 'charge_lock' ? '封能' : st.id);
         const text = `${stLabel}×${Math.floor(st.stacks)}`;
         const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
-        if (rightX - cw < leftX + counterW + 96) break;
+        if (rightX - cw < minRightAfterStatus) break;
         const tone = st.id === 'vulnerable' ? PALETTE.dangerCoral : st.id === 'charge_lock' ? PALETTE.weaknessViolet : PALETTE.amberBright;
         drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, tone, text, tone, FONT_SANS_12_B, true);
         rightX -= cw + 5; drawn += 1;
       }
     }
-    if (!hasCharge && strCache.inT.length > 0) {
-      const cw = Math.min(168, Math.max(52, measurePx(ctx, FONT_SANS_12_M, strCache.inT, 12) + 14));
-      if (rightX - cw >= leftX + counterW + 170) { drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, PALETTE.borderStrong, strCache.inT, PALETTE.textSecondary, FONT_SANS_12_M, true); rightX -= cw + 6; }
+    if (hasRegularIntent) {
+      const sharedAvail = rightX - leftX - counterW - 12;
+      const comfortNmW = Math.min(nmW, 180);
+      const fullLeftNeed = comfortNmW + (comfortNmW > 0 && phW > 0 ? 6 + phW : phW);
+      const minFloorIntentW = Math.min(idealIntentW, 52);
+      const preferredIntentMin = Math.min(idealIntentW, 96);
+      const maxIntentAllowed = sharedAvail - minLeftFloor;
+      if (maxIntentAllowed >= minFloorIntentW) {
+        let cw = idealIntentW;
+        if (sharedAvail < fullLeftNeed + cw) {
+          const availKeepingFullLeft = sharedAvail - fullLeftNeed;
+          if (availKeepingFullLeft >= preferredIntentMin) {
+            cw = availKeepingFullLeft;
+          } else {
+            cw = sharedAvail - preferredIntentMin >= minLeftFloor ? preferredIntentMin : maxIntentAllowed;
+          }
+        }
+        cw = clamp(Math.floor(cw), minFloorIntentW, idealIntentW);
+        if (rightX - cw - 6 >= leftX + counterW + 6 + minLeftFloor) {
+          drawPill(ctx, rightX - cw, row1Y - 9, cw, 18, CHIP_BG, PALETTE.borderStrong, strCache.inT, PALETTE.textSecondary, FONT_SANS_12_M, true);
+          rightX -= cw + 6;
+        }
+      }
     }
     const maxLeftEnd = rightX - counterW - 6; const availLeft = maxLeftEnd - leftX;
     if (strCache.nmL.length > 0 && availLeft > 20) {
-      const nmW = measurePx(ctx, FONT_SERIF_14, strCache.nmL, 14);
-      const drawW = Math.min(strCache.phT.length > 0 && availLeft > 110 ? Math.min(nmW, Math.floor(availLeft * 0.62)) : nmW, availLeft);
+      const nmBudget = strCache.phT.length > 0 && availLeft > 110
+        ? Math.max(Math.floor(availLeft * 0.62), availLeft - Math.max(phW, 36) - 6)
+        : nmW;
+      const drawW = Math.min(nmW, nmBudget, availLeft);
       if (drawW > 16) { drawText(ctx, FONT_SERIF_14, strCache.nmL, leftX, row1Y + 0.5, sel ? PALETTE.amberBright : PALETTE.textPrimary, 'left', 2.4, drawW); leftX += drawW + 6; }
     }
     if (strCache.phT.length > 0 && maxLeftEnd - leftX >= 36) {
-      const pw = Math.min(measurePx(ctx, FONT_SANS_12_M, strCache.phT, 12), maxLeftEnd - leftX);
+      const pw = Math.min(phW, maxLeftEnd - leftX);
       drawText(ctx, FONT_SANS_12_M, strCache.phT, leftX, row1Y + 0.5, isPhase3Climax ? PALETTE.amberBright : PALETTE.textSecondary, 'left', 2.0, pw); leftX += pw + 6;
     }
     if (leftX + counterW <= rightX + 1) drawPill(ctx, leftX, row1Y - 9, counterW, 18, CHIP_BG, isPhase3Climax ? PALETTE.amberPrimary : PALETTE.borderStrong, counterTag, PALETTE.amberBright, FONT_SANS_12_B, true);
@@ -497,6 +534,13 @@ export function drawBossHudBar(
     ctx.fillStyle = PALETTE.inkDeep; ctx.fillRect(barX, barY, barW, barH);
 
     const hpPx = hp > 0 ? Math.max(1, Math.round(barW * clamp(hp / maxHp, 0, 1))) : 0;
+    if (!reducedMotion && trail != null && Number.isFinite(trail.hp) && trail.hp > hp && rawMaxHp > 0) {
+      const trailPx = Math.min(barW, Math.max(hp < maxHp ? hpPx + 1 : hpPx, Math.round(barW * clamp(trail.hp / maxHp, 0, 1))));
+      if (trailPx > hpPx) {
+        ctx.fillStyle = trail.tone === 'corrode' ? PALETTE.jadeBright : PALETTE.textPrimary;
+        ctx.fillRect(barX + hpPx, barY, trailPx - hpPx, barH);
+      }
+    }
     drawHatchedBar(ctx, barX, barY, hpPx, barH, isPhase3Climax ? PALETTE.dangerCoral : PALETTE.foeOchre, INK_HATCH, 8, 1.5, false);
     if (shield > 0) {
       const natW = Math.max(2, Math.round(barW * clamp(shield / maxHp, 0, 1)));
