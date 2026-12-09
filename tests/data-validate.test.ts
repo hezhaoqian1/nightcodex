@@ -4295,12 +4295,22 @@ describe('CodexDataset static validation', () => {
       )
       .map((r) => r.id);
     expect(fakeDungeonRelics, '[R58 P1-1] Every dungeon relic must have universal dungeon mechanics').toEqual([]);
+    const combatCount = CODEX_DATASET.relics.filter((r) => r.category === 'combat').length;
+    const dungeonCount = CODEX_DATASET.relics.filter((r) => r.category === 'dungeon').length;
+    const bondCount = CODEX_DATASET.relics.filter((r) => r.category === 'bond').length;
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const sec20Heading = codexDoc.split(/\r?\n/).find((l) => l.startsWith('### 20.1 ')) ?? '';
+    expect(
+      sec20Heading,
+      `[R58 P1-1] CODEX.md §20.1 heading must match live category counts (${String(combatCount)}/${String(dungeonCount)}/${String(bondCount)})`,
+    ).toContain(`战斗 ${String(combatCount)} / 地牢 ${String(dungeonCount)} / 结契 ${String(bondCount)}`);
   });
 
   it('[R58 P1-2] enforces echo_ratio_bonus +200% / ×3.00 stack cap parity in sim.ts and disclosure in relics/CODEX', () => {
     const corridorChime = CODEX_DATASET.relics.find((r) => r.id === 'relic_corridor_chime');
     const mistLantern = CODEX_DATASET.relics.find((r) => r.id === 'relic_mist_lantern');
     const thresholdBuckler = CODEX_DATASET.relics.find((r) => r.id === 'relic_threshold_buckler');
+    const amberChime = CODEX_DATASET.relics.find((r) => r.id === 'relic_amber_chime');
     expect(corridorChime?.benefitText ?? '', '[R58 P1-2] relic_corridor_chime must disclose +200% / ×3.00 cap').toMatch(
       /\+200%|3\.00/,
     );
@@ -4308,6 +4318,9 @@ describe('CodexDataset static validation', () => {
       /\+200%|3\.00/,
     );
     expect(thresholdBuckler?.benefitText ?? '', '[R58 P1-2] relic_threshold_buckler must disclose +200% / ×3.00 cap').toMatch(
+      /\+200%|3\.00/,
+    );
+    expect(amberChime?.benefitText ?? '', '[R58 P1-2] relic_amber_chime must disclose +200% / ×3.00 cap').toMatch(
       /\+200%|3\.00/,
     );
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');

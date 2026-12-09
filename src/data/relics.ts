@@ -781,13 +781,13 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.14,
+      value: 1.07,
     },
     drawback: {
       type: 'heal_between_floors',
       value: -0.03,
     },
-    benefitText: '幽鸣族所有技能及回声引爆伤害提高 14%，稳步放大越排连斩与「余音震律」输出',
+    benefitText: '幽鸣族所有技能及回声引爆伤害提高 7%，稳步放大越排连斩与「余音震律」输出',
     drawbackText: '急弦脆震暗耗元气，每推进一层时的休整回血削减 3%，幽鸣薄身更须谨慎换阵保血',
     lore: '古琴残轸上剥落的青灰玉栓，轻旋半寸便生急弦杀音，既催锋芒亦损周身护持。',
   },
@@ -819,13 +819,13 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'echo_ratio_bonus',
       clan: 'echo',
-      value: 1.8,
+      value: 1.9,
     },
     drawback: {
       type: 'heal_between_floors',
       value: -0.03,
     },
-    benefitText: '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 180%（×2.80；多件回声增幅叠加至多 +200% / ×3.00）且保留完整气血上限，将高频轮换推至清场顶峰',
+    benefitText: '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 190%（×2.90；多件回声增幅叠加至多 +200% / ×3.00）且保留完整气血上限，将高频轮换推至清场顶峰',
     drawbackText: '石磬清振久绕难息，每推进一层时的休整回血削减 3%，须凭高额回声余响速结战局减少损耗',
     lore: '悬于残殿长廊尽头的半列青石古磬，一击未绝而数响叠加，空谷回音足以震裂石甲。',
   },
@@ -960,7 +960,7 @@ export const RELICS: readonly RelicDef[] = [
       value: 1.03,
     },
     benefitText:
-      '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 55%（×1.55），补强前期高频轮换的余韵补刀',
+      '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 55%（×1.55；多件回声增幅叠加至多 +200% / ×3.00），补强前期高频轮换的余韵补刀',
     drawbackText:
       '残珀轻脆难护周身，全队承受的敌方攻击与回声伤害提高 3%，须借换阵与先手压低正面承伤',
     lore: '旧窗棂边拾得的琥珀小铎，虽已半裂，摇动时仍能替幽鸣余韵续上一缕轻响。',
@@ -1224,13 +1224,13 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.33,
+      value: 1.36,
     },
     drawback: {
       type: 'incoming_damage_mult',
       value: 1.05,
     },
-    benefitText: '幽鸣族所有技能及回声引爆伤害提高 33%，大幅强化越排多段点杀与「余音震律」清场威力',
+    benefitText: '幽鸣族所有技能及回声引爆伤害提高 36%，大幅强化越排多段点杀与「余音震律」清场威力',
     drawbackText: '铜拨激弦破空露隙，全队承受的敌方攻击与回声伤害提高 5%，幽鸣薄身更须勤换阵规避重击',
     lore: '古瑟断槽间寻获的绿锈青铜琴拨，指落弦急声穿石壁，唯杀音过烈令周身门户洞开。',
   },
@@ -1512,14 +1512,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.4,
+      value: 1.45,
     },
     drawback: {
       type: 'max_hp_mult',
       value: 0.91,
     },
     benefitText:
-      '幽鸣族所有技能及回声引爆伤害提高 40%，把越排连袭、换阵震响与「余音震律」推至收割顶峰',
+      '幽鸣族所有技能及回声引爆伤害提高 45%，把越排连袭、换阵震响与「余音震律」推至收割顶峰',
     drawbackText:
       '孤桐清绝暗耗持者精气，全队最大气血上限降低 9%，幽鸣薄身更须频繁换阵规避集火',
     lore: '断楼梁间悬存的焦尾孤桐古瑟，虽仅余半弦，拨动时清音裂空，专助幽鸣一族疾斩破阵。',
