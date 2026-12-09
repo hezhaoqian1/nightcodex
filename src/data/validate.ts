@@ -670,6 +670,13 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           `Effect hits must be an integer >= 1, got ${safeDisplay(eff.hits)}.`,
         );
       }
+      if (eff.pierceShield !== undefined && typeof eff.pierceShield !== 'boolean') {
+        addError(
+          'INVALID_PIERCE_SHIELD',
+          `${effPath}.pierceShield`,
+          `Effect pierceShield must be a boolean when provided, got ${safeDisplay(eff.pierceShield)}.`,
+        );
+      }
       if (
         eff.echoRatio !== undefined &&
         (!Number.isFinite(eff.echoRatio) || eff.echoRatio <= 0 || eff.echoRatio > 1)

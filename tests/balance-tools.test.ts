@@ -1,10 +1,18 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { CODEX_DATASET, type CodexDataset, type EncounterDef, type SkillDef, type SpeciesDef } from '../src/data/index';
 import { createRun, type BattleState, type RunState } from '../src/sim/index';
+import {
+  runBossBenchmark,
+  summarizeBossBenchRows,
+  type BossBenchOptions,
+  type BossBenchRow,
+  type BossCaseId,
+} from '../tools/balance/boss-bench';
 import {
   createSeedRange as createLiveSeedRange,
   parseLiveBenchCliArgs,
@@ -908,6 +916,113 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
           ).toBe(lineNum);
         }
       }
+    });
+  });
+
+  describe('tools/balance/ts-loader.mjs and boss-bench.ts hardening (Q4 P2-6)', () => {
+    it('resolves ?query/#hash relative .ts & /index.ts imports, bare . and .., and skips directories via statSync.isFile()', () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'nightcodex-ts-loader-q4-'));
+      try {
+        const subDir = join(tmpRoot, 'sub');
+        const dirTsFolder = join(subDir, 'dir.ts');
+        const dirPkg = join(subDir, 'dir');
+        mkdirSync(dirTsFolder, { recursive: true });
+        mkdirSync(dirPkg, { recursive: true });
+
+        writeFileSync(
+          join(tmpRoot, 'index.ts'),
+          "export const tag = 'parent-index';\nexport const url = import.meta.url;\n",
+          'utf8',
+        );
+        writeFileSync(
+          join(subDir, 'index.ts'),
+          "export const tag = 'dot-index';\nexport const url = import.meta.url;\n",
+          'utf8',
+        );
+        writeFileSync(
+          join(dirPkg, 'index.ts'),
+          "export const tag = 'dir-index-not-dir-ts';\nexport const url = import.meta.url;\n",
+          'utf8',
+        );
+        writeFileSync(
+          join(subDir, 'mod.ts'),
+          "export const tag = 'mod-ts';\nexport const url = import.meta.url;\n",
+          'utf8',
+        );
+        writeFileSync(
+          join(subDir, 'entry.ts'),
+          [
+            "import { tag as dotTag, url as dotUrl } from '.';",
+            "import { tag as dotQTag, url as dotQUrl } from '.?q=dot#h1';",
+            "import { tag as parentTag, url as parentUrl } from '..';",
+            "import { tag as parentQTag, url as parentQUrl } from '..?q=parent#h2';",
+            "import { tag as modTag, url as modUrl } from './mod?x=1#frag';",
+            "import { tag as dirTag, url as dirUrl } from './dir?x=2#frag2';",
+            'console.log(JSON.stringify({ dotTag, dotUrl, dotQTag, dotQUrl, parentTag, parentUrl, parentQTag, parentQUrl, modTag, modUrl, dirTag, dirUrl }));',
+          ].join('\n'),
+          'utf8',
+        );
+
+        const proc = spawnSync(
+          process.execPath,
+          ['--import', './tools/balance/ts-loader.mjs', join(subDir, 'entry.ts')],
+          {
+            cwd: WORKSPACE_ROOT,
+            encoding: 'utf8',
+            timeout: 20_000,
+          },
+        );
+        if (proc.error !== undefined) {
+          throw proc.error;
+        }
+        expect(proc.status, `ts-loader entry.ts failed:\n${proc.stderr}`).toBe(0);
+        const out = JSON.parse(proc.stdout.trim()) as Record<string, string>;
+        expect(out.dotTag).toBe('dot-index');
+        expect(out.dotUrl).toMatch(/\/sub\/index\.ts$/);
+        expect(out.dotQTag).toBe('dot-index');
+        expect(out.dotQUrl).toMatch(/\/sub\/index\.ts\?q=dot(?:#h1)?$/);
+        expect(out.parentTag).toBe('parent-index');
+        expect(out.parentUrl).toMatch(/\/index\.ts$/);
+        expect(out.parentQTag).toBe('parent-index');
+        expect(out.parentQUrl).toMatch(/\/index\.ts\?q=parent(?:#h2)?$/);
+        expect(out.modTag).toBe('mod-ts');
+        expect(out.modUrl).toMatch(/\/sub\/mod\.ts\?x=1(?:#frag)?$/);
+        expect(out.dirTag).toBe('dir-index-not-dir-ts');
+        expect(out.dirUrl).toMatch(/\/sub\/dir\/index\.ts\?x=2(?:#frag2)?$/);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects null/non-object/array options in runBossBenchmark and invalid rows in summarizeBossBenchRows with RangeError', () => {
+      for (const badOpts of [null, [], 'bad', 42, true]) {
+        expect(() => runBossBenchmark(badOpts as unknown as BossBenchOptions)).toThrow(RangeError);
+      }
+      expect(() =>
+        runBossBenchmark({ bossIds: 'f3_abyss' as unknown as readonly BossCaseId[] }),
+      ).toThrow(RangeError);
+      expect(() =>
+        runBossBenchmark({ profiles: 'blind' as unknown as BossBenchOptions['profiles'] }),
+      ).toThrow(RangeError);
+
+      for (const badRows of [null, undefined, {}, 'rows', 123]) {
+        expect(() => summarizeBossBenchRows(badRows as unknown as readonly BossBenchRow[])).toThrow(
+          RangeError,
+        );
+      }
+      for (const badRowEntry of [null, undefined, [], 'row', 0]) {
+        expect(() =>
+          summarizeBossBenchRows([badRowEntry] as unknown as readonly BossBenchRow[]),
+        ).toThrow(RangeError);
+      }
+      expect(() =>
+        summarizeBossBenchRows(new Array(1) as unknown as readonly BossBenchRow[]),
+      ).toThrow(RangeError);
+
+      // Valid empty rows remains accepted
+      const emptySummary = summarizeBossBenchRows([]);
+      expect(emptySummary.totalFights).toBe(0);
+      expect(emptySummary.winRate).toBe(0);
     });
   });
 });
