@@ -23,6 +23,7 @@ import {
   type SanctuaryNode,
   type SecretRoomNode,
   type ShrineNode,
+  type SimEvent,
   type SkillDef,
   type SkillTarget,
   type SpeciesDef,
@@ -282,12 +283,23 @@ function cmpCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function isNoviceArchetypeId(value: string): value is NoviceArchetypeId {
+function isNoviceArchetypeId(value: unknown): value is NoviceArchetypeId {
   return (
     value === 'blind_j' ||
     value === 'explorer_no_pact' ||
     value === 'guided_pact_and_switch'
   );
+}
+
+function normalizeArchetypeId(value: unknown): NoviceArchetypeId {
+  return isNoviceArchetypeId(value) ? value : 'blind_j';
+}
+
+function getArchetypeLabel(archetype: NoviceArchetypeId): string {
+  return isNoviceArchetypeId(archetype) &&
+    Object.prototype.hasOwnProperty.call(ARCHETYPE_LABELS, archetype)
+    ? ARCHETYPE_LABELS[archetype]
+    : ARCHETYPE_LABELS.blind_j;
 }
 
 export function normalizeBenchmarkOptions(
@@ -1437,14 +1449,14 @@ function chooseExploreDecision(
   scratch: BfsScratch,
   floorExploreSteps: number,
 ): { readonly input: SimInput; readonly isManualSwitch: boolean } {
-  const emergencyIdx = findEmergencyLivingMemberIndex(state);
-  if (emergencyIdx !== -1 && emergencyIdx !== state.party.activeIndex) {
-    return { input: { type: 'switch_active', memberIndex: emergencyIdx }, isManualSwitch: false };
-  }
-
   const pendingInput = choosePendingPromptInput(state, archetype);
   if (pendingInput !== null) {
     return { input: pendingInput, isManualSwitch: false };
+  }
+
+  const emergencyIdx = findEmergencyLivingMemberIndex(state);
+  if (emergencyIdx !== -1 && emergencyIdx !== state.party.activeIndex) {
+    return { input: { type: 'switch_active', memberIndex: emergencyIdx }, isManualSwitch: false };
   }
 
   const floor = state.dungeon;
@@ -1721,6 +1733,20 @@ function chooseExploreDecision(
   }
 
   return { input: { type: 'wait' }, isManualSwitch: false };
+}
+
+export function selectExploreStepInput(
+  state: RunState,
+  archetype: NoviceArchetypeId,
+  floorExploreSteps = 1,
+): { readonly input: SimInput; readonly isManualSwitch: boolean } {
+  const safeArchetype = normalizeArchetypeId(archetype);
+  const scratch = createBfsScratch(state.dungeon.width * state.dungeon.height);
+  const safeSteps =
+    typeof floorExploreSteps === 'number' && Number.isFinite(floorExploreSteps)
+      ? Math.max(0, Math.floor(floorExploreSteps))
+      : 1;
+  return chooseExploreDecision(state, safeArchetype, scratch, safeSteps);
 }
 
 function resolvePrimaryEnemy(
@@ -2235,6 +2261,101 @@ function resolveKillerSpeciesId(
   return 'unknown';
 }
 
+export function isPreTurnActionIgnored(
+  events: readonly SimEvent[] | null | undefined,
+): boolean {
+  return (
+    Array.isArray(events) &&
+    events.length === 1 &&
+    events[0] != null &&
+    events[0].type === 'action_ignored'
+  );
+}
+
+export function didManualSwitchExecute(
+  events: readonly SimEvent[] | null | undefined,
+  prevActiveIndex: number,
+  targetMemberIndex: number,
+  prevActiveUid: string | null,
+): boolean {
+  if (!Array.isArray(events) || events.length === 0) {
+    return false;
+  }
+  if (events.some((ev) => ev != null && ev.type === 'action_ignored')) {
+    return false;
+  }
+  for (const ev of events) {
+    if (ev == null) {
+      continue;
+    }
+    if (
+      prevActiveUid !== null &&
+      ev.type === 'unit_fainted' &&
+      ev.side === 'player' &&
+      ev.uid === prevActiveUid
+    ) {
+      return false;
+    }
+    if (
+      ev.type === 'active_switched' &&
+      ev.fromIndex === prevActiveIndex &&
+      ev.toIndex === targetMemberIndex
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function didActiveSkillExecute(
+  events: readonly SimEvent[] | null | undefined,
+  prevActiveUid: string | null,
+  enemyUids?: ReadonlySet<string>,
+): boolean {
+  if (!Array.isArray(events) || prevActiveUid === null || prevActiveUid.length === 0) {
+    return false;
+  }
+  if (events.some((ev) => ev != null && ev.type === 'action_ignored')) {
+    return false;
+  }
+  let actedBeforeFaint = false;
+  for (const ev of events) {
+    if (ev == null) {
+      continue;
+    }
+    if (
+      ev.type === 'unit_fainted' &&
+      ev.side === 'player' &&
+      ev.uid === prevActiveUid
+    ) {
+      return actedBeforeFaint;
+    }
+    if (
+      ((ev.type === 'attack_resolved' ||
+        ev.type === 'attack_missed' ||
+        ev.type === 'heal_resolved') &&
+        ev.actorUid === prevActiveUid) ||
+      (ev.type === 'status_damage' &&
+        ev.statusId === 'ember_recoil' &&
+        ev.targetUid === prevActiveUid) ||
+      (ev.type === 'weakness_applied' &&
+        (enemyUids !== undefined ? enemyUids.has(ev.targetUid) : ev.targetUid !== prevActiveUid))
+    ) {
+      actedBeforeFaint = true;
+    }
+  }
+  return true;
+}
+
+export function didAchieveFiveFloorVictory(cleared: boolean, maxFloors: number): boolean {
+  return (
+    cleared === true &&
+    typeof maxFloors === 'number' &&
+    Number.isFinite(maxFloors) &&
+    maxFloors >= 5
+  );
+}
+
 function didClearFloor(cleared: boolean, maxFloorReached: number, maxFloors: number, floor: number): boolean {
   if (floor > maxFloors) {
     return false;
@@ -2250,6 +2371,7 @@ export function simulateNoviceRun(
   seed: number,
   options?: NoviceRunOptions,
 ): NoviceRunResult {
+  const safeArchetype = normalizeArchetypeId(archetype);
   const maxFloors =
     options?.maxFloors === undefined ||
     typeof options.maxFloors !== 'number' ||
@@ -2342,7 +2464,7 @@ export function simulateNoviceRun(
       const decision = chooseBattleDecision(
         state,
         state.battle,
-        archetype,
+        safeArchetype,
         switchedInCurrentBattle,
         switchedForPactInBattle,
         lastStalemateSwitchTurn,
@@ -2369,18 +2491,25 @@ export function simulateNoviceRun(
       lastBattleState = null;
       floorExploreSteps += 1;
 
-      const decision = chooseExploreDecision(state, archetype, scratch, floorExploreSteps);
+      const decision = chooseExploreDecision(state, safeArchetype, scratch, floorExploreSteps);
       nextInput = decision.input;
       isManualSwitch = decision.isManualSwitch;
     } else {
       nextInput = { type: 'choose_reward', optionIndex: 0 };
     }
 
-    let nextState = step(state, nextInput, CONTENT_PACK);
-    const wasIgnored = nextState.lastEvents.some((ev) => ev.type === 'action_ignored');
+    const prevActiveIndex = state.party.activeIndex;
+    const prevActiveUid = state.party.members[prevActiveIndex]?.uid ?? null;
+    const prevEnemyUids =
+      state.phase === 'battle' && state.battle !== null
+        ? new Set(state.battle.enemies.map((e) => e.uid))
+        : undefined;
 
-    // Defensive recovery if an unexpected edge case caused action_ignored
-    if (wasIgnored) {
+    let nextState = step(state, nextInput, CONTENT_PACK);
+    const wasPreTurnIgnored = isPreTurnActionIgnored(nextState.lastEvents);
+
+    // Defensive recovery ONLY on pre-turn rejection (never rewind a resolved turn or gameover)
+    if (wasPreTurnIgnored) {
       let fallbackInput: SimInput | null = null;
       if (state.phase === 'battle' && state.battle !== null) {
         const emergencyIdx = findEmergencyLivingMemberIndex(state);
@@ -2390,7 +2519,7 @@ export function simulateNoviceRun(
           fallbackInput = { type: 'use_skill', skillIndex: 0 };
         }
       } else if (state.phase === 'explore') {
-        fallbackInput = choosePendingPromptInput(state, archetype) ?? { type: 'wait' };
+        fallbackInput = choosePendingPromptInput(state, safeArchetype) ?? { type: 'wait' };
       }
       if (fallbackInput !== null) {
         isManualSwitch = false;
@@ -2402,14 +2531,23 @@ export function simulateNoviceRun(
       }
     }
 
-    const accepted = !nextState.lastEvents.some((ev) => ev.type === 'action_ignored');
-    if (accepted) {
-      if (nextInput.type === 'use_skill') {
-        firstSkillCast = true;
-      }
-      if (nextInput.type === 'switch_active' && isManualSwitch) {
-        firstPartySwitch = true;
-      }
+    if (
+      nextInput.type === 'use_skill' &&
+      didActiveSkillExecute(nextState.lastEvents, prevActiveUid, prevEnemyUids)
+    ) {
+      firstSkillCast = true;
+    }
+    if (
+      nextInput.type === 'switch_active' &&
+      isManualSwitch &&
+      didManualSwitchExecute(
+        nextState.lastEvents,
+        prevActiveIndex,
+        nextInput.memberIndex,
+        prevActiveUid,
+      )
+    ) {
+      firstPartySwitch = true;
     }
     if (
       nextState.phase === 'battle' ||
@@ -2447,11 +2585,11 @@ export function simulateNoviceRun(
     first_relic_claimed: firstRelicClaimed,
     f1_cleared_f2_entered: didClearFloor(cleared, maxFloorReached, maxFloors, 1),
     f2_cleared_f3_entered: didClearFloor(cleared, maxFloorReached, maxFloors, 2),
-    f5_victory: didClearFloor(cleared, maxFloorReached, maxFloors, 5),
+    f5_victory: didAchieveFiveFloorVictory(cleared, maxFloors),
   };
 
   return {
-    archetype,
+    archetype: safeArchetype,
     seed: state.seed,
     maxFloors,
     cleared,
@@ -2477,11 +2615,18 @@ export function aggregateArchetypeMetrics(
   results: readonly NoviceRunResult[],
   maxFloors: number,
 ): ArchetypeFunnelMetrics {
+  const safeArchetype = normalizeArchetypeId(archetype);
   const safeMaxFloors =
     typeof maxFloors === 'number' && Number.isFinite(maxFloors)
       ? Math.max(1, Math.min(MAX_BOUNDED_FLOORS, Math.floor(maxFloors)))
       : DEFAULT_MAX_FLOORS;
-  const runs = results.length;
+  const safeResults: NoviceRunResult[] = Array.isArray(results)
+    ? results.filter(
+        (entry): entry is NoviceRunResult =>
+          entry != null && typeof entry === 'object' && !Array.isArray(entry),
+      )
+    : [];
+  const runs = safeResults.length;
 
   let clearCount = 0;
   let gameoverCount = 0;
@@ -2521,59 +2666,107 @@ export function aggregateArchetypeMetrics(
 
   const runHashEntries: string[] = [];
 
-  for (const res of results) {
+  for (const res of safeResults) {
+    const seed =
+      typeof res.seed === 'number' && Number.isFinite(res.seed)
+        ? Math.max(0, Math.trunc(res.seed)) >>> 0
+        : 0;
+    const cleared = res.cleared === true;
+    const gameover = !cleared && res.gameover === true;
+    const resMaxFloors =
+      typeof res.maxFloors === 'number' && Number.isFinite(res.maxFloors)
+        ? Math.max(1, Math.min(MAX_BOUNDED_FLOORS, Math.floor(res.maxFloors)))
+        : safeMaxFloors;
+    const maxFloorReached =
+      typeof res.maxFloorReached === 'number' && Number.isFinite(res.maxFloorReached)
+        ? Math.max(1, Math.floor(res.maxFloorReached))
+        : 1;
+    const battlesWon =
+      typeof res.battlesWon === 'number' && Number.isFinite(res.battlesWon)
+        ? Math.max(0, Math.floor(res.battlesWon))
+        : 0;
+    const stepsTaken =
+      typeof res.stepsTaken === 'number' && Number.isFinite(res.stepsTaken)
+        ? Math.max(0, Math.floor(res.stepsTaken))
+        : 0;
+    const relicsCollected =
+      typeof res.relicsCollected === 'number' && Number.isFinite(res.relicsCollected)
+        ? Math.max(0, Math.floor(res.relicsCollected))
+        : 0;
+    const pactsAttempted =
+      typeof res.pactsAttempted === 'number' && Number.isFinite(res.pactsAttempted)
+        ? Math.max(0, Math.floor(res.pactsAttempted))
+        : 0;
+    const pactsSucceeded =
+      typeof res.pactsSucceeded === 'number' && Number.isFinite(res.pactsSucceeded)
+        ? Math.max(0, Math.floor(res.pactsSucceeded))
+        : 0;
+    const finalHash = typeof res.finalStateHash === 'string' ? res.finalStateHash : '';
+
     runHashEntries.push(
-      `${String(res.seed)}:${res.finalStateHash}:${res.cleared ? 'V' : res.gameover ? 'D' : 'T'}:${String(res.maxFloorReached)}`,
+      `${String(seed)}:${finalHash}:${cleared ? 'V' : gameover ? 'D' : 'T'}:${String(maxFloorReached)}`,
     );
 
-    if (res.cleared) {
+    if (cleared) {
       clearCount += 1;
-    } else if (res.gameover) {
+    } else if (gameover) {
       gameoverCount += 1;
     } else {
       timeoutCount += 1;
     }
 
-    if (didClearFloor(res.cleared, res.maxFloorReached, res.maxFloors, 1)) {
+    if (didClearFloor(cleared, maxFloorReached, resMaxFloors, 1)) {
       f1Clears += 1;
     }
-    if (didClearFloor(res.cleared, res.maxFloorReached, res.maxFloors, 2)) {
+    if (didClearFloor(cleared, maxFloorReached, resMaxFloors, 2)) {
       f2Clears += 1;
     }
-    if (didClearFloor(res.cleared, res.maxFloorReached, res.maxFloors, 3)) {
+    if (didClearFloor(cleared, maxFloorReached, resMaxFloors, 3)) {
       f3Clears += 1;
     }
-    if (didClearFloor(res.cleared, res.maxFloorReached, res.maxFloors, 5)) {
+    if (didClearFloor(cleared, maxFloorReached, resMaxFloors, 5)) {
       f5Clears += 1;
     }
 
-    totalMaxFloor += res.maxFloorReached;
-    totalBattlesWon += res.battlesWon;
-    totalSteps += res.stepsTaken;
-    totalRelics += res.relicsCollected;
-    totalPactsAttempted += res.pactsAttempted;
-    totalPactsSucceeded += res.pactsSucceeded;
+    totalMaxFloor += maxFloorReached;
+    totalBattlesWon += battlesWon;
+    totalSteps += stepsTaken;
+    totalRelics += relicsCollected;
+    totalPactsAttempted += pactsAttempted;
+    totalPactsSucceeded += pactsSucceeded;
 
-    const cappedFloor = Math.min(safeMaxFloors, res.maxFloorReached);
+    const cappedFloor = Math.min(safeMaxFloors, maxFloorReached);
     for (let f = 1; f <= cappedFloor; f += 1) {
       floorEntered[f] = (floorEntered[f] ?? 0) + 1;
-      if (didClearFloor(res.cleared, res.maxFloorReached, res.maxFloors, f)) {
+      if (didClearFloor(cleared, maxFloorReached, resMaxFloors, f)) {
         floorSurvived[f] = (floorSurvived[f] ?? 0) + 1;
       }
     }
 
-    if (res.deathFloor !== null && res.deathFloor >= 1 && res.deathFloor <= safeMaxFloors) {
+    if (
+      typeof res.deathFloor === 'number' &&
+      Number.isInteger(res.deathFloor) &&
+      res.deathFloor >= 1 &&
+      res.deathFloor <= safeMaxFloors
+    ) {
       floorDeaths[res.deathFloor] = (floorDeaths[res.deathFloor] ?? 0) + 1;
-      const killerKey = res.killerSpeciesId ?? 'unknown';
+      const killerKey =
+        typeof res.killerSpeciesId === 'string' && res.killerSpeciesId.trim().length > 0
+          ? res.killerSpeciesId.trim()
+          : 'unknown';
       const killerMap = killersByFloor[res.deathFloor];
       if (killerMap !== undefined) {
         killerMap.set(killerKey, (killerMap.get(killerKey) ?? 0) + 1);
       }
     }
 
-    for (const milestoneId of FUNNEL_MILESTONE_IDS) {
-      if (res.milestones[milestoneId]) {
-        milestoneCounts[milestoneId] += 1;
+    const milestonesObj =
+      res.milestones != null && typeof res.milestones === 'object' ? res.milestones : null;
+    if (milestonesObj !== null) {
+      for (const milestoneId of FUNNEL_MILESTONE_IDS) {
+        if (milestonesObj[milestoneId] === true) {
+          milestoneCounts[milestoneId] += 1;
+        }
       }
     }
   }
@@ -2618,12 +2811,12 @@ export function aggregateArchetypeMetrics(
   };
 
   const archetypeStateHash = fnv1aHash(
-    `${archetype}|N=${String(runs)}|MF=${String(safeMaxFloors)}|${runHashEntries.join(',')}`,
+    `${safeArchetype}|N=${String(runs)}|MF=${String(safeMaxFloors)}|${runHashEntries.join(',')}`,
   );
 
   return {
-    archetype,
-    label: ARCHETYPE_LABELS[archetype],
+    archetype: safeArchetype,
+    label: getArchetypeLabel(safeArchetype),
     runs,
     clearCount,
     gameoverCount,
@@ -2801,59 +2994,64 @@ export function parseNoviceFunnelCliArgs(args: readonly string[]): ParsedCliArgs
   let help = false;
   const unknownFlags: string[] = [];
 
-  for (const arg of args) {
-    if (arg === '--json') {
-      json = true;
-      continue;
-    }
-    if (arg === '--help' || arg === '-h') {
-      help = true;
-      continue;
-    }
-    if (arg.startsWith('--runs=')) {
-      runs = parseNumberFlag(arg.slice('--runs='.length));
-      continue;
-    }
-    if (arg.startsWith('--seedStart=')) {
-      seedStart = parseNumberFlag(arg.slice('--seedStart='.length));
-      continue;
-    }
-    if (arg.startsWith('--seed=')) {
-      seedStart = parseNumberFlag(arg.slice('--seed='.length));
-      continue;
-    }
-    if (arg.startsWith('--maxStepsPerRun=')) {
-      maxStepsPerRun = parseNumberFlag(arg.slice('--maxStepsPerRun='.length));
-      continue;
-    }
-    if (arg.startsWith('--max-steps=')) {
-      maxStepsPerRun = parseNumberFlag(arg.slice('--max-steps='.length));
-      continue;
-    }
-    if (arg.startsWith('--maxFloors=')) {
-      maxFloors = parseNumberFlag(arg.slice('--maxFloors='.length));
-      continue;
-    }
-    if (arg.startsWith('--max-floors=')) {
-      maxFloors = parseNumberFlag(arg.slice('--max-floors='.length));
-      continue;
-    }
-    if (arg.startsWith('--archetypes=')) {
-      const parsed = arg
-        .slice('--archetypes='.length)
-        .split(',')
-        .map((part) => part.trim())
-        .filter((part): part is NoviceArchetypeId => isNoviceArchetypeId(part));
-      if (parsed.length > 0) {
-        archetypes = parsed;
+  if (Array.isArray(args)) {
+    for (const arg of args) {
+      if (typeof arg !== 'string') {
+        continue;
       }
-      continue;
-    }
-    if (
-      !KNOWN_EXACT_FLAGS.has(arg) &&
-      !KNOWN_PREFIX_FLAGS.some((prefix) => arg.startsWith(prefix))
-    ) {
-      unknownFlags.push(arg);
+      if (arg === '--json') {
+        json = true;
+        continue;
+      }
+      if (arg === '--help' || arg === '-h') {
+        help = true;
+        continue;
+      }
+      if (arg.startsWith('--runs=')) {
+        runs = parseNumberFlag(arg.slice('--runs='.length));
+        continue;
+      }
+      if (arg.startsWith('--seedStart=')) {
+        seedStart = parseNumberFlag(arg.slice('--seedStart='.length));
+        continue;
+      }
+      if (arg.startsWith('--seed=')) {
+        seedStart = parseNumberFlag(arg.slice('--seed='.length));
+        continue;
+      }
+      if (arg.startsWith('--maxStepsPerRun=')) {
+        maxStepsPerRun = parseNumberFlag(arg.slice('--maxStepsPerRun='.length));
+        continue;
+      }
+      if (arg.startsWith('--max-steps=')) {
+        maxStepsPerRun = parseNumberFlag(arg.slice('--max-steps='.length));
+        continue;
+      }
+      if (arg.startsWith('--maxFloors=')) {
+        maxFloors = parseNumberFlag(arg.slice('--maxFloors='.length));
+        continue;
+      }
+      if (arg.startsWith('--max-floors=')) {
+        maxFloors = parseNumberFlag(arg.slice('--max-floors='.length));
+        continue;
+      }
+      if (arg.startsWith('--archetypes=')) {
+        const parsed = arg
+          .slice('--archetypes='.length)
+          .split(',')
+          .map((part) => part.trim())
+          .filter((part): part is NoviceArchetypeId => isNoviceArchetypeId(part));
+        if (parsed.length > 0) {
+          archetypes = parsed;
+        }
+        continue;
+      }
+      if (
+        !KNOWN_EXACT_FLAGS.has(arg) &&
+        !KNOWN_PREFIX_FLAGS.some((prefix) => arg.startsWith(prefix))
+      ) {
+        unknownFlags.push(arg);
+      }
     }
   }
 
