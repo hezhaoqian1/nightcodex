@@ -207,7 +207,7 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
       accentDark: '#1F4B43',
       accentMid: PALETTE.jadeMid,
       accentBright: PALETTE.clanCorrode,
-      crackInk: '#071110',
+      crackInk: '#020908',
       lanternCorePrimary: PALETTE.amberPrimary,
       lanternCoreBright: PALETTE.amberBright,
       lanternCoreMuted: PALETTE.amberMuted,
@@ -6315,6 +6315,35 @@ function isValidFloorTheme(theme: unknown): theme is FloorThemeSpec {
   return typeof candidate.motif === 'string' && isValidFloorThemePalette(candidate.palette);
 }
 
+function hasBasicFloorCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof c.fillRect === 'function' &&
+    typeof c.beginPath === 'function' &&
+    typeof c.stroke === 'function' &&
+    typeof c.save === 'function' &&
+    typeof c.restore === 'function'
+  );
+}
+
+function hasBasicWallCapCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof c.beginPath === 'function' &&
+    typeof c.stroke === 'function' &&
+    typeof c.fill === 'function' &&
+    typeof c.moveTo === 'function' &&
+    typeof c.lineTo === 'function' &&
+    typeof c.rect === 'function'
+  );
+}
+
 /**
  * Draws the floor-themed walkable surface for Floors 1–5.
  * Optional `corridorAxis` switches all 5 floors between open room paving (`'none'`)
@@ -6331,6 +6360,7 @@ export function drawThemedFloorSurface(
   corridorAxis: CorridorAxis = 'none',
 ): void {
   if (
+    !hasBasicFloorCanvasCtx(ctx) ||
     !isValidFloorTheme(theme) ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
@@ -6882,6 +6912,7 @@ export function drawThemedWallCapRelief(
   variant: number,
 ): void {
   if (
+    !hasBasicWallCapCanvasCtx(ctx) ||
     !isValidFloorTheme(theme) ||
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
