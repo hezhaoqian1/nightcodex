@@ -1109,7 +1109,7 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
     `[${r.runLabel}] seed=${r.seed} motion=${r.motion} (HUD="${r.motionVerification.motionBtnText}", osReduced=${r.motionVerification.osReducedMedia}, attr=${String(r.motionVerification.motionAttr)})`,
   );
   console.log(
-    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${(r.eliteTrialsResolved ?? 0) > 0 ? ` trials=${r.eliteTrialsResolved}` : ''}${(r.secretRoomsRevealed ?? 0) > 0 || (r.secretRoomsClaimed ?? 0) > 0 ? ` secretRooms=${r.secretRoomsClaimed ?? 0}/${r.secretRoomsRevealed ?? 0}` : ''}${(r.maxRelicSynergiesActive ?? 0) > 0 ? ` synergies=${r.maxRelicSynergiesActive}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${(r.layoutCheckPausedMs ?? 0) > 0 ? ` layoutPause=${r.layoutCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}`,
+    `  outcome=${r.outcome} phase=${r.finalPhase} floor=${r.finalFloor}/${r.floors} (maxReached=${r.floorReached})${r.deathCause !== null ? ` death=${r.deathCause}@F${String(r.deathFloor)}` : ''} steps=${r.stepsTaken} battles=${r.battlesWon}/${r.battlesEntered} pacts=${r.pactsSucceeded}/${r.pactsAttempted} relics=${r.relicsCollected}${r.vaultsResolved > 0 ? ` vaults=${r.vaultsResolved}` : ''}${(r.altarsResolved ?? 0) > 0 ? ` altars=${r.altarsResolved}` : ''}${(r.eliteTrialsResolved ?? 0) > 0 ? ` trials=${r.eliteTrialsResolved}` : ''}${(r.secretRoomsRevealed ?? 0) > 0 || (r.secretRoomsClaimed ?? 0) > 0 ? ` secretRooms=${r.secretRoomsClaimed ?? 0}/${r.secretRoomsRevealed ?? 0}` : ''}${(r.maxRelicSynergiesActive ?? 0) > 0 ? ` synergies=${r.maxRelicSynergiesActive}` : ''}${r.trapsTriggered > 0 ? ` traps=${r.trapsTriggered}` : ''}${r.floorThemeRulesSeen.length > 0 ? ` themes=[${r.floorThemeRulesSeen.join(',')}]` : ''}${r.corrodeTideSurges > 0 ? ` tideSurges=${r.corrodeTideSurges}(-${r.corrodeTideDamage}hp)` : ''}${r.pactHintSeenCount > 0 ? ` pactHints=${r.pactHintSeenCount}` : ''} hash=${r.finalStateHash} domDigest=${r.browserDomDigest} wall=${r.wallDurationMs}ms gameplayWall=${r.gameplayWallDurationMs}ms${r.screenshotPausedMs > 0 ? ` shotPause=${r.screenshotPausedMs}ms` : ''}${(r.canvasCheckPausedMs ?? 0) > 0 ? ` canvasPause=${r.canvasCheckPausedMs}ms` : ''}${(r.layoutCheckPausedMs ?? 0) > 0 ? ` layoutPause=${r.layoutCheckPausedMs}ms` : ''}${r.reloadPausedMs > 0 ? ` reloadPause=${r.reloadPausedMs}ms` : ''}${(r.resumeTimeoutCount ?? 0) > 0 ? ` resumeTimeouts=${r.resumeTimeoutCount}` : ''}`,
   );
   console.log(formatFramePacingLine(r.framePacing, constituentLowHz, r.screenshotsEnabled));
   console.log(formatBattleEntryLine(r));
@@ -1571,6 +1571,11 @@ async function main(): Promise<void> {
       } else {
         if (campaigns.length > 1) {
           console.log(formatEnvironmentLine(campaignEnv));
+          if (campaignPerfComparabilityNotes.length > 0) {
+            for (const note of campaignPerfComparabilityNotes) {
+              console.log(`PerfNote: ${note}`);
+            }
+          }
         }
         for (const campReport of campaigns) {
           printCampaignHumanReport(campReport);

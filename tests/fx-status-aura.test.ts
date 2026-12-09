@@ -1380,7 +1380,7 @@ describe('On-Creature Status Aura Renderer (src/render/statusAura.ts)', () => {
   });
 
   describe('6. Layer split, high-stack density budget, back-row clearance, and reducedStimulus contract', () => {
-    it('splits layer="underlay" (plinth ground rings only) and layer="overlay" (foreground body auras only) whose paint counts sum cleanly to layer="all"', () => {
+    it('splits layer="underlay" (plinth ground rings + shield backing hex) and layer="overlay" (foreground body auras only) whose paint counts sum cleanly to layer="all"', () => {
       const layers: readonly StatusAuraLayer[] = ['underlay', 'overlay', 'all'];
       expect(layers).toHaveLength(3);
 
@@ -1400,34 +1400,53 @@ describe('On-Creature Status Aura Renderer (src/render/statusAura.ts)', () => {
         assertCleanRecorder(overlayRec, `layer-overlay-${isFront ? 'front' : 'back'}`);
         assertCleanRecorder(allRec, `layer-all-${isFront ? 'front' : 'back'}`);
 
-        // Underlay draws ONLY plinth ground rings/halos (every paint is a plinth ellipse, 0 foreground paths)
+        // Underlay draws plinth ground rings/halos + shield hexagonal backing behind creature silhouette
         expect(underlayRec.paints.length).toBeGreaterThan(0);
+        let underlayPlinthEllipses = 0;
+        let underlayShieldHexes = 0;
         for (const p of underlayRec.paints) {
-          expect(p.path.ellipses).toHaveLength(1);
-          expect(p.path.points).toHaveLength(0);
-          expect(p.path.arcs).toHaveLength(0);
-          expect(p.path.quadratics).toHaveLength(0);
-          expect(p.path.ellipses[0]!.x).toBeCloseTo(base.plinthX, 1);
-          expect(p.path.ellipses[0]!.y).toBeCloseTo(base.plinthY, 1);
+          if (p.path.ellipses.length === 1) {
+            expect(p.path.points).toHaveLength(0);
+            expect(p.path.arcs).toHaveLength(0);
+            expect(p.path.quadratics).toHaveLength(0);
+            expect(p.path.ellipses[0]!.x).toBeCloseTo(base.plinthX, 1);
+            expect(p.path.ellipses[0]!.y).toBeCloseTo(base.plinthY, 1);
+            underlayPlinthEllipses += 1;
+          } else {
+            expect(p.path.closed).toBe(true);
+            expect(p.path.points).toHaveLength(6);
+            expect(p.path.arcs).toHaveLength(0);
+            expect(p.path.quadratics).toHaveLength(0);
+            const avgX = p.path.points.reduce((acc, pt) => acc + pt.x, 0) / 6;
+            const avgY = p.path.points.reduce((acc, pt) => acc + pt.y, 0) / 6;
+            expect(avgX).toBeCloseTo(base.x, 1);
+            expect(avgY).toBeCloseTo(base.y, 1);
+            underlayShieldHexes += 1;
+          }
         }
+        expect(underlayPlinthEllipses).toBeGreaterThan(0);
+        expect(underlayShieldHexes).toBe(3);
 
-        // Overlay draws ONLY foreground body auras (0 plinth ellipses anchored at plinthY)
+        // Overlay draws ONLY foreground body auras (0 plinth ellipses anchored at plinthY, 0 full-face closed shield hexes)
         expect(overlayRec.paints.length).toBeGreaterThan(0);
         const overlayPlinthEllipses = overlayRec.paints.filter((p) =>
           p.path.ellipses.some((e) => Math.abs(e.y - base.plinthY) < 1),
         );
         expect(overlayPlinthEllipses).toHaveLength(0);
+        const overlayClosedHexes = overlayRec.paints.filter(
+          (p) => p.path.closed && p.path.points.length === 6,
+        );
+        expect(overlayClosedHexes).toHaveLength(0);
 
         // Underlay + Overlay paint counts sum cleanly to layer="all"
         expect(underlayRec.paints.length + overlayRec.paints.length).toBe(allRec.paints.length);
       }
 
-      // Overlay-only statuses emit 0 ops when layer="underlay"
+      // Overlay-only statuses (without shield/plinth auras) emit 0 ops when layer="underlay"
       const overlayOnlyUnderlay = createCanvasRecorder();
       drawUnitStatusAuras(
         overlayOnlyUnderlay.ctx,
         makeBaseInput({
-          shield: 30,
           weakness: 2,
           statuses: [makeStatus('vulnerable', 2), makeStatus('charge_lock', 1)],
           layer: 'underlay',
@@ -1435,6 +1454,18 @@ describe('On-Creature Status Aura Renderer (src/render/statusAura.ts)', () => {
       );
       expect(overlayOnlyUnderlay.paints).toHaveLength(0);
       expect(overlayOnlyUnderlay.saveCount()).toBe(0);
+
+      // Shield renders hexagonal crystal backing in layer="underlay"
+      const shieldUnderlay = createCanvasRecorder();
+      drawUnitStatusAuras(
+        shieldUnderlay.ctx,
+        makeBaseInput({
+          shield: 30,
+          layer: 'underlay',
+        }),
+      );
+      expect(shieldUnderlay.paints).toHaveLength(3);
+      expect(shieldUnderlay.saveCount()).toBe(1);
 
       // sealSlow-only unit emits 0 ops when layer="overlay"
       const plinthOnlyOverlay = createCanvasRecorder();

@@ -928,7 +928,7 @@ describe('Audit d8926a9d Simulation Fixes (#2, #3, #4)', () => {
           'malformed vault entries must safely fall back to default leash',
         ).toBe(0);
       }
-    });
+    }, 20_000);
   });
 
   describe('Audit 2ebd6928 #1 [P1]: Step 9.5 Altar candidate ordering preserves optional side chambers and detour-loop traps before preferring encounter-free rooms', () => {

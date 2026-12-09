@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as dungeonModule from '../src/sim/dungeon';
 import {
   advanceEncounters,
+  alertEncountersNear,
   computeVisible,
   findPath,
   generateDungeonFloor,
@@ -2409,7 +2410,44 @@ describe('audit #4 & #5 regressions: real shortcut step-savings, key-doorway & e
                   if (span.maxDist < 4 || (span.maxDist <= 4 && span.minDist <= 2)) continue;
                   const pathFromSpawn = findPath(floor, floor.playerPos, p);
                   if (pathFromSpawn !== null && pathFromSpawn.length - 1 >= 3) {
-                    hasEligibleTile = true;
+                    // Audit 6b89 #1: on profiled floors, Step 10 intentionally rejects
+                    // corridor tiles that sever the last alerted sentinel of a Vault
+                    // with 0 in-room sentinels (beyond alertRadius + 4 walk steps).
+                    let breaksSoleVaultSentinel = false;
+                    if (useFloorProfile && (floor.vaults?.length ?? 0) > 0) {
+                      const blockedFloor: DungeonFloor = {
+                        ...floor,
+                        tiles: floor.tiles.map((t, ti) => (ti === idx ? 'wall' : t)),
+                      };
+                      for (const v of floor.vaults ?? []) {
+                        const vr = floor.rooms.find((r) => pointInRoom(v.pos, r));
+                        const alert = alertEncountersNear(floor, v.pos, v.alertRadius);
+                        const sentinels = alert.alertedIds
+                          .map((id) => floor.encounters.find((e) => e.id === id))
+                          .filter(
+                            (e): e is EncounterNode =>
+                              e !== undefined && !e.resolved && e.tier !== 'boss',
+                          );
+                        if (sentinels.length === 0) continue;
+                        const inRoomCount =
+                          vr !== undefined
+                            ? sentinels.filter((e) => pointInRoom(e.pos, vr)).length
+                            : 0;
+                        if (inRoomCount > 0) continue;
+                        const maxWalk = v.alertRadius + 4;
+                        const remainingReachable = sentinels.filter((e) => {
+                          const pTrap = findPath(blockedFloor, e.pos, v.pos);
+                          return pTrap !== null && pTrap.length - 1 <= maxWalk;
+                        }).length;
+                        if (remainingReachable === 0) {
+                          breaksSoleVaultSentinel = true;
+                          break;
+                        }
+                      }
+                    }
+                    if (!breaksSoleVaultSentinel) {
+                      hasEligibleTile = true;
+                    }
                   }
                 }
               }

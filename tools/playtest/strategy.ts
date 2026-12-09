@@ -654,7 +654,7 @@ function evaluateBondConditionForEnemy(
     return true;
   }
   if (condition.kind === 'shield_broken') {
-    if (battle.brokenEnemyUids !== undefined) {
+    if (Array.isArray(battle.brokenEnemyUids)) {
       return battle.brokenEnemyUids.includes(enemy.uid);
     }
     return battle.enemyShieldBroken;
@@ -671,7 +671,7 @@ function evaluateBondConditionForEnemy(
   if (condition.kind === 'advantage_hits') {
     const req = Math.max(1, Math.floor(condition.value ?? 1));
     const byUid = battle.enemyAdvantageHitsByUid;
-    if (byUid !== undefined) {
+    if (byUid != null && typeof byUid === 'object' && !Array.isArray(byUid)) {
       const cur = Object.prototype.hasOwnProperty.call(byUid, enemy.uid) ? (byUid[enemy.uid] ?? 0) : 0;
       return cur >= req;
     }
@@ -941,6 +941,45 @@ function isSkillOffCooldown(
   return (battle.skillCooldowns?.[key] ?? 0) <= 0;
 }
 
+function resolveSwitchedPreviewMember(
+  switchPreview: RunState,
+  preSwitchMembers: readonly (CreatureInstance | null | undefined)[],
+  targetIndex: number,
+): CreatureInstance | undefined {
+  if (
+    !Number.isInteger(targetIndex) ||
+    targetIndex < 0 ||
+    targetIndex >= preSwitchMembers.length
+  ) {
+    return undefined;
+  }
+  const expectedMember = preSwitchMembers[targetIndex];
+  if (expectedMember == null) {
+    return undefined;
+  }
+  const compactedTargetIdx = preSwitchMembers
+    .slice(0, targetIndex)
+    .filter((m) => m != null).length;
+  const previewMembers = Array.isArray(switchPreview.party?.members)
+    ? switchPreview.party.members
+    : [];
+  if (switchPreview.phase === 'battle' && switchPreview.party?.activeIndex !== compactedTargetIdx) {
+    return undefined;
+  }
+  const activeAfterSwitch = previewMembers[compactedTargetIdx];
+  if (activeAfterSwitch == null) {
+    return undefined;
+  }
+  if (
+    typeof expectedMember.uid === 'string' &&
+    expectedMember.uid.length > 0 &&
+    activeAfterSwitch.uid !== expectedMember.uid
+  ) {
+    return undefined;
+  }
+  return activeAfterSwitch;
+}
+
 function findBenchPactSetupMember(
   state: RunState,
   battle: BattleState,
@@ -1018,7 +1057,7 @@ function findBenchPactSetupMember(
     }
     // Real-sim lookahead: reject setup switches that leave the switched-in ally dead/critically chunked
     // OR accidentally KO the unbound pact target via on_enter damage passives (e.g., echo_chime).
-    const switchedMember = switchPreview.party.members[i];
+    const switchedMember = resolveSwitchedPreviewMember(switchPreview, setupMembers, i);
     const previewPactTarget = switchPreview.battle?.enemies.find((e) => e != null && e.uid === target.uid);
     if (
       switchPreview.phase !== 'battle' ||
@@ -1567,11 +1606,11 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         activeBossCharge.charge.interruptKinds.includes('shield_break') &&
         activeBossCharge.boss.shield > 0
       ) {
-        const previewBoss = preview.battle?.enemies.find(
-          (e) => e.uid === activeBossCharge.boss.uid,
-        );
+        const previewBoss = Array.isArray(preview.battle?.enemies)
+          ? preview.battle.enemies.find((e) => e != null && e.uid === activeBossCharge.boss.uid)
+          : undefined;
         const shieldDmg =
-          preview.phase === 'battle' && previewBoss !== undefined && previewBoss.hp > 0
+          preview.phase === 'battle' && previewBoss != null && previewBoss.hp > 0
             ? Math.max(0, activeBossCharge.boss.shield - previewBoss.shield)
             : slotInterrupts
               ? activeBossCharge.boss.shield
@@ -1683,7 +1722,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
     }
     const bossUid = activeBossCharge.boss.uid;
     const immediateInterrupt = cancelsBossCharge(switchPreview, bossUid);
-    const switchedMember = switchPreview.party.members[memberIndex];
+    const switchedMember = resolveSwitchedPreviewMember(switchPreview, partyMembers, memberIndex);
     const survivedHpRatio =
       switchPreview.phase !== 'battle'
         ? 1
@@ -1991,7 +2030,11 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         { type: 'switch_active', memberIndex: candidate.idx },
         CONTENT_PACK,
       );
-      const switchedMember = switchPreview.party.members[candidate.idx];
+      const switchedMember = resolveSwitchedPreviewMember(
+        switchPreview,
+        partyMembers,
+        candidate.idx,
+      );
       const switchSurvives =
         !switchPreview.lastEvents.some((ev) => ev.type === 'action_ignored') &&
         switchPreview.phase !== 'gameover' &&
@@ -2026,9 +2069,9 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
   ) {
     const deepStalemate = battle.turn >= 16;
     const memberMaxDirectPower = (member: CreatureInstance): number => {
+      const skillIds = Array.isArray(member.skillIds) ? member.skillIds : [];
       let maxPow = 0;
-      const memberSkills = Array.isArray(member.skillIds) ? member.skillIds : [];
-      for (const sid of memberSkills) {
+      for (const sid of skillIds) {
         const def = SKILL_BY_ID.get(sid);
         if (
           def === undefined ||
@@ -2054,7 +2097,8 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
       return maxPow;
     };
     const memberHasStripShield = (member: CreatureInstance): boolean =>
-      (Array.isArray(member.skillIds) ? member.skillIds : []).some((sid) => {
+      Array.isArray(member.skillIds) &&
+      member.skillIds.some((sid) => {
         const def = SKILL_BY_ID.get(sid);
         if (
           def === undefined ||
@@ -2112,7 +2156,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
       if (benchEff < bestBreakerEff) continue;
       const switchPreview = step(state, { type: 'switch_active', memberIndex: i }, CONTENT_PACK);
       if (switchPreview.lastEvents.some((ev) => ev.type === 'action_ignored')) continue;
-      const switchedMember = switchPreview.party.members[i];
+      const switchedMember = resolveSwitchedPreviewMember(switchPreview, partyMembers, i);
       if (
         switchPreview.phase === 'gameover' ||
         (switchPreview.phase === 'battle' &&
@@ -2247,9 +2291,11 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         const setup = getSkillPactSetupInfo(def, active, effTarget);
 
         // Score weakness/calm pact setup whenever unbound foe has chanceBp < 6500 AND skill won't kill it.
-        const previewEffTarget = preview.battle?.enemies.find((e) => e.uid === effTarget.uid);
+        const previewEffTarget = Array.isArray(preview.battle?.enemies)
+          ? preview.battle.enemies.find((e) => e != null && e.uid === effTarget.uid)
+          : undefined;
         const killsEffTarget =
-          preview.phase !== 'battle' || previewEffTarget === undefined || previewEffTarget.hp <= 0;
+          preview.phase !== 'battle' || previewEffTarget == null || previewEffTarget.hp <= 0;
         const effEnemyHostility = Math.max(0, effTarget.hostility ?? 0);
         if (effFactors.chanceBp < 6500 && !killsEffTarget) {
           const usefulWeak =
@@ -2469,7 +2515,31 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         };
       }
     }
-    const fallbackSlot = activeSlots[0];
+    let fallbackSlot = activeSlots[0];
+    if (
+      fallbackSlot === undefined &&
+      Array.isArray(active.skillIds) &&
+      active.skillIds.length > 0
+    ) {
+      const blindKeyJSlot: ActiveSkillSlot = {
+        slotPosition: 0,
+        keyCode: 'KeyJ',
+        skillId: 'basic_strike',
+        skillIndex: 0,
+        def: undefined,
+        rowTarget: undefined,
+      };
+      if (
+        previewSkillCast(
+          state,
+          blindKeyJSlot,
+          selectedTargetIndex,
+          mirror.hasManualTargetSelection,
+        ) !== null
+      ) {
+        fallbackSlot = blindKeyJSlot;
+      }
+    }
     if (fallbackSlot === undefined) {
       throw new Error(`No castable skill, bench ally, or flee available for ${active.speciesId}`);
     }
@@ -2711,11 +2781,33 @@ export function chooseBestShrineOptionIndex(
           }
           return false;
         });
+      const memberHasEchoSkill = (member: CreatureInstance): boolean => {
+        const skillIds = Array.isArray(member.skillIds) ? member.skillIds : [];
+        if (skillIds.length === 0) {
+          return member.clan === 'echo';
+        }
+        return skillIds.some((sid) => {
+          const sk = SKILL_BY_ID.get(sid);
+          return sk?.effects?.some((e) => e.kind === 'damage' && (e.echoRatioBp ?? 0) > 0) === true;
+        });
+      };
+      const memberHasHpPctSkill = (member: CreatureInstance): boolean =>
+        (Array.isArray(member.skillIds) ? member.skillIds : []).some((sid) => {
+          const sk = SKILL_BY_ID.get(sid);
+          return sk?.cost?.type === 'hp_pct';
+        });
       for (const eff of def.effects) {
+        const isEchoOnly =
+          (eff.hook === 'on_turn_end' && eff.op.op === 'add_damage_bp' && eff.op.value > 0) ||
+          (eff.op.op === 'modify_echo_ratio_bp' && eff.op.value > 0);
+        const isHpCostOnly =
+          eff.op.op === 'modify_self_hp_cost_bp' && eff.op.value < 0;
         const hasFilter =
           eff.clanFilter !== undefined ||
           eff.elementFilter !== undefined ||
-          eff.triggerStatusId !== undefined;
+          eff.triggerStatusId !== undefined ||
+          isEchoOnly ||
+          isHpCostOnly;
         const requireDamageForElement = eff.op.op === 'add_damage_bp';
         let fullMatches = 0;
         let partialMatches = 0;
@@ -2730,7 +2822,9 @@ export function chooseBestShrineOptionIndex(
             const statusOk =
               eff.triggerStatusId === undefined ||
               memberAppliesStatus(member, eff.triggerStatusId);
-            if (clanOk && statusOk) {
+            const echoOk = !isEchoOnly || memberHasEchoSkill(member);
+            const hpCostOk = !isHpCostOnly || memberHasHpPctSkill(member);
+            if (clanOk && statusOk && echoOk && hpCostOk) {
               if (elStrength === 'primary') {
                 fullMatches += 1;
               } else if (elStrength === 'secondary') {
