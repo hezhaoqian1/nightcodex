@@ -68,6 +68,7 @@ interface RecordingMock {
   getRectCalls: () => number;
   getClipCalls: () => number;
   getLineToCalls: () => number;
+  getQuadraticCurveToCalls: () => number;
 }
 
 function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
@@ -88,6 +89,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   let rectCalls = 0;
   let clipCalls = 0;
   let lineToCalls = 0;
+  let quadraticCurveToCalls = 0;
 
   const stack: Array<{ alpha: number; dash: number[]; font: string }> = [];
   const noop = (): void => {};
@@ -217,7 +219,9 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     raw.createRadialGradient = () => grad;
   }
   if (!options.omitQuadraticCurveTo) {
-    raw.quadraticCurveTo = noop;
+    raw.quadraticCurveTo = () => {
+      quadraticCurveToCalls += 1;
+    };
   }
 
   return {
@@ -232,6 +236,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     getRectCalls: () => rectCalls,
     getClipCalls: () => clipCalls,
     getLineToCalls: () => lineToCalls,
+    getQuadraticCurveToCalls: () => quadraticCurveToCalls,
   };
 }
 
@@ -1026,12 +1031,13 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
     });
 
     it('[tiles-P1-2] 5F doorway sills fall back cleanly to lineTo when quadraticCurveTo is absent on minimal mocks', () => {
-      // 5x5 Floor 5 cross-doorway layout exercising E, W, N, and S doorway thresholds
+      // 5x5 Floor 5 cross-doorway layout: central room (2,2) joined by 4 wall-flanked cardinal corridor arms,
+      // firing all 4 doorway sills (E, W, N, S) -> 8 thresholdQuadCurveTo calls!
       const cells: DungeonRenderCell[] = [];
       for (let y = 0; y < 5; y += 1) {
         for (let x = 0; x < 5; x += 1) {
-          const isCenterCorridor = x === 2 && y === 2;
-          const isCardinalRoom =
+          const isCenterRoom = x === 2 && y === 2;
+          const isCardinalCorridor =
             (x === 1 && y === 2) ||
             (x === 3 && y === 2) ||
             (x === 2 && y === 1) ||
@@ -1039,11 +1045,11 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
           cells.push({
             x,
             y,
-            walkable: isCenterCorridor || isCardinalRoom,
+            walkable: isCenterRoom || isCardinalCorridor,
             fog: 'visible',
             marker: 'none',
             hasLantern: false,
-            isCorridor: isCenterCorridor,
+            isCorridor: isCardinalCorridor,
           });
         }
       }
@@ -1056,10 +1062,15 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
         cells,
       };
 
+      const fullQuadRec = createRecordingMock();
+      drawDungeonViewport(fullQuadRec.ctx, f5Doorway, 640, 480, 0.25);
+      expect(fullQuadRec.getQuadraticCurveToCalls()).toBe(8);
+      expect(fullQuadRec.getSaveDepth()).toBe(0);
+
       const noQuadRec = createRecordingMock({ omitQuadraticCurveTo: true });
       expect(() => drawDungeonViewport(noQuadRec.ctx, f5Doorway, 640, 480, 0.25)).not.toThrow();
       expect(noQuadRec.getSaveDepth()).toBe(0);
-      expect(noQuadRec.getLineToCalls()).toBeGreaterThan(12);
+      expect(noQuadRec.getLineToCalls()).toBe(fullQuadRec.getLineToCalls() + 8);
     });
   });
 
@@ -1150,7 +1161,9 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
         label: '火',
       };
       dir.trigger(dmgEvent, makeVfxContext('fire'));
-      dir.update(0.15);
+      // Advance into callout fade-out phase (alpha < 1, composedAlpha < 0.5) so restoreAlpha=false
+      // strictly proves finally's ctx.globalAlpha = baseAlpha restoration on mid-draw throw.
+      dir.update(0.62);
 
       // Force an unswallowed throw inside drawCallout (arc backing circle / drawElementEmblem)
       // after drawCallout's ctx.save() — independent of emblems.ts catching setLineDash.
@@ -1162,6 +1175,8 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
       expect(() => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).toThrow(
         'arc unsupported',
       );
+      expect(rec.ops.length).toBeGreaterThan(0);
+      expect(rec.ops.some((op) => op.alpha < 0.5 - 1e-3)).toBe(true);
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.ctx.globalAlpha).toBeCloseTo(0.5, 6);
     });
