@@ -81,12 +81,19 @@ const ROLE_TITLE_ZH: Readonly<Record<SpeciesRole, string>> = {
 const CLAN_SET: ReadonlySet<string> = new Set<Clan>(['corrode', 'seal', 'echo', 'ember']);
 const MAX_ENCOUNTER_WEIGHT = 1_000_000;
 
+function isRecord<T>(value: T): value is NonNullable<T> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function toInt(value: number): number {
   if (!Number.isFinite(value)) {
     return 0;
   }
   const rounded = Math.round(value);
-  return Object.is(rounded, -0) ? 0 : rounded;
+  if (Object.is(rounded, -0)) {
+    return 0;
+  }
+  return Math.max(-Number.MAX_SAFE_INTEGER, Math.min(Number.MAX_SAFE_INTEGER, rounded));
 }
 
 function toBp(fraction: number): number {
@@ -136,6 +143,11 @@ function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
       ? `${baseLore}（弱点：${species.weaknessNote}）`
       : baseLore;
 
+  const startingShield =
+    species.startingShield !== undefined && Number.isFinite(species.startingShield)
+      ? toInt(species.startingShield)
+      : 0;
+
   const mapped: SimSpeciesDef = {
     id: species.id,
     name: species.name,
@@ -151,11 +163,7 @@ function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
       def: Math.max(0, toInt(species.stats.def)),
       spd: Math.max(1, toInt(species.stats.spd)),
     },
-    ...(species.startingShield !== undefined &&
-    Number.isFinite(species.startingShield) &&
-    species.startingShield > 0
-      ? { startingShield: toInt(species.startingShield) }
-      : {}),
+    ...(startingShield > 0 ? { startingShield } : {}),
     basePactBp: Math.max(0, toBp(species.baseBondRate)),
     skillIds: [...species.skillIds],
     baseHostility: Math.max(0, toInt(species.baseHostility)),
@@ -215,21 +223,28 @@ function mapSkillCost(cost: DataSkillCost): SimSkillCost {
 
 function mapSkillEffects(effects: readonly DataSkillEffect[]): readonly SimSkillEffect[] {
   const mapped: SimSkillEffect[] = [];
-  for (const eff of effects) {
+  const safeEffects: readonly DataSkillEffect[] = Array.isArray(effects) ? effects : [];
+  for (const eff of safeEffects) {
+    if (!isRecord(eff)) {
+      continue;
+    }
     switch (eff.kind) {
-      case 'damage':
+      case 'damage': {
+        const effHits =
+          eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1
+            ? Math.max(1, toInt(eff.hits))
+            : 1;
         mapped.push({
           kind: 'damage',
           power: Math.max(1, toInt(eff.power ?? 0)),
-          ...(eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1
-            ? { hits: toInt(eff.hits) }
-            : {}),
+          ...(effHits > 1 ? { hits: effHits } : {}),
           ...(eff.pierceShield === true ? { pierceShield: true } : {}),
           ...(eff.echoRatio !== undefined && Number.isFinite(eff.echoRatio) && eff.echoRatio > 0
             ? { echoRatioBp: toBp(eff.echoRatio) }
             : {}),
         });
         break;
+      }
       case 'shield':
         mapped.push({
           kind: 'shield',
@@ -243,7 +258,7 @@ function mapSkillEffects(effects: readonly DataSkillEffect[]): readonly SimSkill
         });
         break;
       case 'apply_status':
-        if (eff.status !== undefined) {
+        if (isRecord(eff.status)) {
           mapped.push({
             kind: 'apply_status',
             statusId: eff.status.statusId,
@@ -253,7 +268,7 @@ function mapSkillEffects(effects: readonly DataSkillEffect[]): readonly SimSkill
         }
         break;
       case 'detonate_status':
-        if (eff.detonate !== undefined) {
+        if (isRecord(eff.detonate)) {
           mapped.push({
             kind: 'detonate_status',
             statusId: eff.detonate.statusId,
@@ -311,13 +326,21 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
   const finiteNonNeg = (value: number | undefined): number =>
     value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
 
-  for (const eff of skill.effects) {
+  const rawEffects: readonly DataSkillEffect[] = Array.isArray(skill.effects) ? skill.effects : [];
+
+  for (const eff of rawEffects) {
+    if (!isRecord(eff)) {
+      continue;
+    }
     switch (eff.kind) {
       case 'strip_shield':
         stripShieldPower += finiteNonNeg(eff.power);
         break;
       case 'damage': {
-        const effHits = eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1 ? eff.hits : 1;
+        const effHits =
+          eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1
+            ? Math.max(1, toInt(eff.hits))
+            : 1;
         damagePower += finiteNonNeg(eff.power) * effHits;
         break;
       }
@@ -328,7 +351,7 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
         healPower += finiteNonNeg(eff.power);
         break;
       case 'apply_status': {
-        if (eff.status !== undefined) {
+        if (isRecord(eff.status)) {
           const stacks = Math.max(0, toInt(eff.status.stacks));
           if (eff.status.statusId === 'weakness') {
             weaknessStacks += stacks;
@@ -357,7 +380,7 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
         break;
       }
       case 'detonate_status': {
-        if (eff.detonate !== undefined) {
+        if (isRecord(eff.detonate)) {
           const baselineStacks =
             skill.cost.type === 'stacks' && skill.cost.statusId === eff.detonate.statusId
               ? Math.max(1, toInt(skill.cost.value))
@@ -391,7 +414,7 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
     }
   }
 
-  const firstEffectKind = skill.effects[0]?.kind;
+  const firstEffectKind = rawEffects.find((eff) => isRecord(eff))?.kind;
   let effect: SkillEffectKind;
   let power: number;
 
@@ -442,7 +465,11 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
       : effect === 'damage'
         ? Math.max(1, toInt(damagePower + detonateDamagePower))
         : undefined;
-  const mappedEffects = mapSkillEffects(skill.effects);
+  const mappedEffects = mapSkillEffects(rawEffects);
+  const mappedChargeGain =
+    skill.chargeGain !== undefined && Number.isFinite(skill.chargeGain)
+      ? toInt(skill.chargeGain)
+      : 0;
 
   return {
     id: skill.id,
@@ -456,8 +483,8 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
     effect,
     power,
     ...(flatAttackPower !== undefined ? { basePower: flatAttackPower } : {}),
-    ...(skill.chargeGain !== undefined && Number.isFinite(skill.chargeGain) && skill.chargeGain > 0
-      ? { chargeGain: toInt(skill.chargeGain) }
+    ...(mappedChargeGain > 0
+      ? { chargeGain: mappedChargeGain }
       : skill.trigger === 'active' && skill.cost.type === 'none'
         ? { chargeGain: 0 }
         : {}),
@@ -804,42 +831,64 @@ interface MutableEncounterEntry {
 function mapEncounterEnemySlots(
   enemies: readonly DataEncounterDef['enemies'][number][],
 ): readonly FloorEncounterEnemySlot[] {
+  const safeEnemies: readonly DataEncounterDef['enemies'][number][] = Array.isArray(enemies) ? enemies : [];
   const slots: FloorEncounterEnemySlot[] = [];
-  for (const slot of enemies) {
+  for (const slot of safeEnemies) {
+    if (!isRecord(slot) || typeof slot.speciesId !== 'string') {
+      continue;
+    }
     const speciesId = slot.speciesId.trim();
     if (speciesId.length === 0) {
       continue;
     }
+    const extraShield =
+      slot.extraShield !== undefined && Number.isFinite(slot.extraShield)
+        ? toInt(slot.extraShield)
+        : 0;
     slots.push({
       speciesId,
       row: slot.row,
       levelScaleBp: Math.max(1, toBp(slot.levelScale)),
-      ...(slot.extraShield !== undefined && Number.isFinite(slot.extraShield) && slot.extraShield > 0
-        ? { extraShield: toInt(slot.extraShield) }
-        : {}),
+      ...(extraShield > 0 ? { extraShield } : {}),
     });
   }
   return slots;
+}
+
+function isHighTierLeadRarity(rarity: DataSpeciesDef['rarity'] | undefined): boolean {
+  return rarity === 'rare' || rarity === 'boss';
 }
 
 function selectEncounterSlotsForTier(
   enc: DataEncounterDef,
   rarityById: ReadonlyMap<string, DataSpeciesDef['rarity']>,
 ): readonly DataEncounterDef['enemies'][number][] {
-  if (enc.kind === 'normal' || enc.enemies.length <= 1) {
-    return enc.enemies;
+  const safeEnemies: readonly DataEncounterDef['enemies'][number][] = Array.isArray(enc.enemies)
+    ? enc.enemies
+    : [];
+  const validEnemies: DataEncounterDef['enemies'][number][] = [];
+  for (let i = 0; i < safeEnemies.length; i += 1) {
+    const slot = safeEnemies[i];
+    if (isRecord(slot) && typeof slot.speciesId === 'string') {
+      validEnemies.push(slot);
+    }
+  }
+  if (enc.kind === 'normal' || validEnemies.length <= 1) {
+    return validEnemies;
   }
   if (enc.kind === 'boss') {
-    const rareLeads = enc.enemies.filter((slot) => rarityById.get(slot.speciesId.trim()) === 'rare');
-    if (rareLeads.length > 0) {
-      return rareLeads;
+    const highTierLeads = validEnemies.filter((slot) =>
+      isHighTierLeadRarity(rarityById.get(slot.speciesId.trim())),
+    );
+    if (highTierLeads.length > 0) {
+      return highTierLeads;
     }
-    const first = enc.enemies[0];
+    const first = validEnemies[0];
     return first !== undefined ? [first] : [];
   }
-  // enc.kind === 'elite': keep primary lead (index 0) and any rare co-guardians; exclude common/uncommon sidekicks
-  return enc.enemies.filter(
-    (slot, index) => index === 0 || rarityById.get(slot.speciesId.trim()) === 'rare',
+  // enc.kind === 'elite': keep primary lead (index 0) and any rare/boss co-guardians; exclude common/uncommon sidekicks
+  return validEnemies.filter(
+    (slot, index) => index === 0 || isHighTierLeadRarity(rarityById.get(slot.speciesId.trim())),
   );
 }
 
@@ -849,13 +898,15 @@ function mapEncounters(
 ): readonly FloorEncounterEntry[] {
   const rarityById = new Map<string, DataSpeciesDef['rarity']>();
   for (const sp of species) {
-    rarityById.set(sp.id, sp.rarity);
+    if (isRecord(sp) && typeof sp.id === 'string') {
+      rarityById.set(sp.id, sp.rarity);
+    }
   }
   const deduped = new Map<string, MutableEncounterEntry>();
   const authoredWeightById = new Map<string, number>();
 
   for (const enc of encounters) {
-    if (!Number.isFinite(enc.weight) || enc.weight <= 0) {
+    if (!isRecord(enc) || !Number.isFinite(enc.weight) || enc.weight <= 0) {
       continue;
     }
     const floorMin = Math.max(1, toInt(enc.floorMin));
@@ -863,22 +914,34 @@ function mapEncounters(
     const tier = mapEncounterTier(enc.kind);
     const weight = Math.max(1, Math.min(MAX_ENCOUNTER_WEIGHT, toInt(enc.weight)));
     const authoredSlots = mapEncounterEnemySlots(enc.enemies);
-    const encounterId = enc.id.trim();
+    const encounterId = typeof enc.id === 'string' ? enc.id.trim() : '';
     if (encounterId.length > 0 && !authoredWeightById.has(encounterId)) {
       authoredWeightById.set(encounterId, weight);
     }
+    const validEnemyIds = Array.isArray(enc.enemies)
+      ? enc.enemies
+          .filter(
+            (other): other is DataEncounterDef['enemies'][number] =>
+              isRecord(other) && typeof other.speciesId === 'string',
+          )
+          .map((other) => other.speciesId.trim())
+          .filter((otherId) => otherId.length > 0)
+      : [];
 
     for (const slot of selectEncounterSlotsForTier(enc, rarityById)) {
+      if (!isRecord(slot) || typeof slot.speciesId !== 'string') {
+        continue;
+      }
       const speciesId = slot.speciesId.trim();
       if (speciesId.length === 0) {
         continue;
       }
-      const companion = enc.enemies
-        .map((other) => other.speciesId.trim())
-        .find((otherId) => otherId.length > 0 && otherId !== speciesId);
+      const companion = validEnemyIds.find((otherId) => otherId !== speciesId);
       const key = `${String(floorMin)}|${String(floorMax)}|${speciesId}|${tier}`;
       const existing = deduped.get(key);
       if (existing !== undefined) {
+        const sameOrUnowned =
+          existing.encounterId === undefined || existing.encounterId === encounterId;
         // R12 P0-1: Never siphon spawn weight from a different encounterId onto an unrelated earlier encounter.
         if (existing.encounterId === encounterId) {
           existing.weight += weight;
@@ -886,17 +949,20 @@ function mapEncounters(
             existing.allowEvade = false;
           }
         }
-        if (existing.partnerSpeciesId === undefined && companion !== undefined) {
-          existing.partnerSpeciesId = companion;
-        }
-        if (existing.encounterId === undefined && encounterId.length > 0) {
-          existing.encounterId = encounterId;
-          if (enc.allowEvade === false) {
-            existing.allowEvade = false;
+        // Balance-Q1c P1-2: Never let an unrelated later encounter contaminate existing.partnerSpeciesId/enemySlots.
+        if (sameOrUnowned) {
+          if (existing.partnerSpeciesId === undefined && companion !== undefined) {
+            existing.partnerSpeciesId = companion;
           }
-        }
-        if (existing.enemySlots === undefined && authoredSlots.length > 0) {
-          existing.enemySlots = authoredSlots;
+          if (existing.encounterId === undefined && encounterId.length > 0) {
+            existing.encounterId = encounterId;
+            if (enc.allowEvade === false) {
+              existing.allowEvade = false;
+            }
+          }
+          if (existing.enemySlots === undefined && authoredSlots.length > 0) {
+            existing.enemySlots = authoredSlots;
+          }
         }
       } else {
         deduped.set(key, {
@@ -914,9 +980,10 @@ function mapEncounters(
     }
   }
 
-  // R12 P0-1: Preserve exact authored spawn-weight proportionality across every (floorMin, floorMax, tier)
-  // bucket using per-bucket LCM scaling across claimed slot counts (1 or 2), preventing both cross-encounter
-  // weight siphoning and odd-weight integer truncation drift. Iterative BigInt gcd/lcm prevents overflow & stack exhaustion.
+  // R12 P0-1 + Balance-Q1c P1-1: Preserve exact authored spawn-weight proportionality across connected components
+  // of overlapping [floorMin, floorMax] intervals per tier using per-component LCM/GCD and proportional maxWeightBig
+  // scaling, preventing cross-bucket weight inversion on shared floors as well as cross-encounter weight siphoning
+  // and odd-weight truncation drift. Iterative BigInt gcd/lcm prevents overflow & stack exhaustion.
   const gcdBig = (a: bigint, b: bigint): bigint => {
     let x = a < 0n ? -a : a;
     let y = b < 0n ? -b : b;
@@ -928,55 +995,99 @@ function mapEncounters(
     return x;
   };
   const lcmBig = (a: bigint, b: bigint): bigint => (a === 0n || b === 0n ? 1n : (a / gcdBig(a, b)) * b);
-  const entriesByBucket = new Map<string, Map<string, MutableEncounterEntry[]>>();
+  interface EncounterIntervalGroup {
+    readonly floorMin: number;
+    readonly floorMax: number;
+    readonly tier: EncounterTier;
+    readonly encounterId: string;
+    readonly list: MutableEncounterEntry[];
+  }
+  const groupsByTier = new Map<EncounterTier, Map<string, EncounterIntervalGroup>>();
   for (const entry of deduped.values()) {
     if (entry.encounterId === undefined || !authoredWeightById.has(entry.encounterId)) {
       continue;
     }
-    const bucketKey = `${String(entry.floorMin)}|${String(entry.floorMax)}|${entry.tier}`;
-    let encMap = entriesByBucket.get(bucketKey);
-    if (encMap === undefined) {
-      encMap = new Map<string, MutableEncounterEntry[]>();
-      entriesByBucket.set(bucketKey, encMap);
+    let tierGroups = groupsByTier.get(entry.tier);
+    if (tierGroups === undefined) {
+      tierGroups = new Map<string, EncounterIntervalGroup>();
+      groupsByTier.set(entry.tier, tierGroups);
     }
-    const list = encMap.get(entry.encounterId);
-    if (list !== undefined) {
-      list.push(entry);
+    const groupKey = `${String(entry.floorMin)}|${String(entry.floorMax)}|${entry.encounterId}`;
+    const existingGroup = tierGroups.get(groupKey);
+    if (existingGroup !== undefined) {
+      existingGroup.list.push(entry);
     } else {
-      encMap.set(entry.encounterId, [entry]);
+      tierGroups.set(groupKey, {
+        floorMin: entry.floorMin,
+        floorMax: entry.floorMax,
+        tier: entry.tier,
+        encounterId: entry.encounterId,
+        list: [entry],
+      });
     }
   }
   const maxWeightBig = BigInt(MAX_ENCOUNTER_WEIGHT);
-  for (const encMap of entriesByBucket.values()) {
-    let bucketLcm = 1n;
-    for (const list of encMap.values()) {
-      bucketLcm = lcmBig(bucketLcm, BigInt(Math.max(1, list.length)));
+  for (const tierGroups of groupsByTier.values()) {
+    const sorted = [...tierGroups.values()].sort(
+      (a, b) => a.floorMin - b.floorMin || a.floorMax - b.floorMax,
+    );
+    const components: EncounterIntervalGroup[][] = [];
+    let currentComponent: EncounterIntervalGroup[] = [];
+    let componentMaxFloor = -1;
+    for (const group of sorted) {
+      if (currentComponent.length === 0) {
+        currentComponent = [group];
+        componentMaxFloor = group.floorMax;
+      } else if (group.floorMin <= componentMaxFloor) {
+        currentComponent.push(group);
+        if (group.floorMax > componentMaxFloor) {
+          componentMaxFloor = group.floorMax;
+        }
+      } else {
+        components.push(currentComponent);
+        currentComponent = [group];
+        componentMaxFloor = group.floorMax;
+      }
     }
-    const rawWeights = new Map<string, bigint>();
-    let bucketGcd = 0n;
-    let maxRawWeight = 0n;
-    for (const [encId, list] of encMap.entries()) {
-      const totalWeight = authoredWeightById.get(encId);
-      if (totalWeight === undefined) continue;
-      const computed = (BigInt(totalWeight) * bucketLcm) / BigInt(Math.max(1, list.length));
-      const slotWeight = computed > 1n ? computed : 1n;
-      rawWeights.set(encId, slotWeight);
-      if (slotWeight > maxRawWeight) maxRawWeight = slotWeight;
-      bucketGcd = bucketGcd === 0n ? slotWeight : gcdBig(bucketGcd, slotWeight);
+    if (currentComponent.length > 0) {
+      components.push(currentComponent);
     }
-    const divisor = maxRawWeight > 200n && bucketGcd > 1n ? bucketGcd : 1n;
-    const maxReducedBig = maxRawWeight / divisor;
-    for (const [encId, list] of encMap.entries()) {
-      const raw = rawWeights.get(encId);
-      if (raw === undefined) continue;
-      const reducedBig = raw / divisor;
-      const bounded =
-        maxReducedBig > maxWeightBig
-          ? Number((reducedBig * maxWeightBig + maxReducedBig / 2n) / maxReducedBig)
-          : Number(reducedBig);
-      const reducedWeight = Math.max(1, bounded);
-      for (const item of list) {
-        item.weight = reducedWeight;
+
+    for (const component of components) {
+      let componentLcm = 1n;
+      for (const group of component) {
+        componentLcm = lcmBig(componentLcm, BigInt(Math.max(1, group.list.length)));
+      }
+      const rawWeights: bigint[] = [];
+      let componentGcd = 0n;
+      let maxRawWeight = 0n;
+      for (const group of component) {
+        const totalWeight = authoredWeightById.get(group.encounterId);
+        if (totalWeight === undefined) {
+          rawWeights.push(0n);
+          continue;
+        }
+        const computed = (BigInt(totalWeight) * componentLcm) / BigInt(Math.max(1, group.list.length));
+        const slotWeight = computed > 1n ? computed : 1n;
+        rawWeights.push(slotWeight);
+        if (slotWeight > maxRawWeight) maxRawWeight = slotWeight;
+        componentGcd = componentGcd === 0n ? slotWeight : gcdBig(componentGcd, slotWeight);
+      }
+      const divisor = maxRawWeight > 200n && componentGcd > 1n ? componentGcd : 1n;
+      const maxReducedBig = maxRawWeight / divisor;
+      for (let idx = 0; idx < component.length; idx += 1) {
+        const raw = rawWeights[idx];
+        const group = component[idx];
+        if (raw === undefined || raw <= 0n || group === undefined) continue;
+        const reducedBig = raw / divisor;
+        const bounded =
+          maxReducedBig > maxWeightBig
+            ? Number((reducedBig * maxWeightBig + maxReducedBig / 2n) / maxReducedBig)
+            : Number(reducedBig);
+        const reducedWeight = Math.max(1, bounded);
+        for (const item of group.list) {
+          item.weight = reducedWeight;
+        }
       }
     }
   }

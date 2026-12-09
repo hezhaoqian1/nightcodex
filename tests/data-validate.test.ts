@@ -4589,4 +4589,214 @@ describe('CodexDataset static validation', () => {
       coercionRes.errors.some((e) => e.code === 'INVALID_ALLOW_EVADE' && e.path === 'encounters[0].allowEvade'),
     ).toBe(true);
   });
+
+  it('[Balance-Q1c P2-3/P2-4/P2-5] rejects fractional integer-coerced fields, closes boss-rarity/skill-tags/clan_status_bonus gaps, and guards cycles & null-proto objects', () => {
+    // 1. P2-3: Fractional values on integer-coerced fields across relics, skills, affixes, species, encounters
+    const fracDs = cloneDataset(CODEX_DATASET);
+    const rShieldIdx = fracDs.relics.findIndex((r) => r.benefit.type === 'start_shield');
+    const rChargeIdx = fracDs.relics.findIndex((r) => r.benefit.type === 'start_charge');
+    const rHostilityIdx = fracDs.relics.findIndex((r) => r.drawback.type === 'hostility_delta');
+    const rClanStatusIdx = fracDs.relics.findIndex((r) => r.benefit.type === 'clan_status_bonus');
+    const rWeakBreakIdx = fracDs.relics.findIndex((r) => r.benefit.type === 'weakness_on_break');
+    expect(rShieldIdx).toBeGreaterThanOrEqual(0);
+    expect(rChargeIdx).toBeGreaterThanOrEqual(0);
+    expect(rHostilityIdx).toBeGreaterThanOrEqual(0);
+    expect(rClanStatusIdx).toBeGreaterThanOrEqual(0);
+    expect(rWeakBreakIdx).toBeGreaterThanOrEqual(0);
+    fracDs.relics[rShieldIdx] = { ...fracDs.relics[rShieldIdx]!, benefit: { ...fracDs.relics[rShieldIdx]!.benefit, value: 5.5 } };
+    fracDs.relics[rChargeIdx] = { ...fracDs.relics[rChargeIdx]!, benefit: { ...fracDs.relics[rChargeIdx]!.benefit, value: 1.5 } };
+    fracDs.relics[rHostilityIdx] = { ...fracDs.relics[rHostilityIdx]!, drawback: { ...fracDs.relics[rHostilityIdx]!.drawback, value: 5.5 } };
+    fracDs.relics[rClanStatusIdx] = { ...fracDs.relics[rClanStatusIdx]!, benefit: { ...fracDs.relics[rClanStatusIdx]!.benefit, value: 1.5 } };
+    fracDs.relics[rWeakBreakIdx] = { ...fracDs.relics[rWeakBreakIdx]!, benefit: { ...fracDs.relics[rWeakBreakIdx]!.benefit, value: 1.5 } };
+
+    const dmgSkillIdx = fracDs.skills.findIndex((s) => s.effects.some((ef) => ef.kind === 'damage'));
+    const calmSkillIdx = fracDs.skills.findIndex((s) => s.effects.some((ef) => ef.kind === 'calm_hostility'));
+    const detSkillIdx = fracDs.skills.findIndex((s) => s.effects.some((ef) => ef.kind === 'detonate_status'));
+    expect(dmgSkillIdx).toBeGreaterThanOrEqual(0);
+    expect(calmSkillIdx).toBeGreaterThanOrEqual(0);
+    expect(detSkillIdx).toBeGreaterThanOrEqual(0);
+    fracDs.skills[dmgSkillIdx] = {
+      ...fracDs.skills[dmgSkillIdx]!,
+      effects: fracDs.skills[dmgSkillIdx]!.effects.map((ef) =>
+        ef.kind === 'damage' ? { ...ef, power: 12.5, hits: 1.5 } : ef,
+      ),
+    };
+    fracDs.skills[calmSkillIdx] = {
+      ...fracDs.skills[calmSkillIdx]!,
+      effects: fracDs.skills[calmSkillIdx]!.effects.map((ef) =>
+        ef.kind === 'calm_hostility' ? { ...ef, hostilityDelta: -5.5 } : ef,
+      ),
+    };
+    fracDs.skills[detSkillIdx] = {
+      ...fracDs.skills[detSkillIdx]!,
+      effects: fracDs.skills[detSkillIdx]!.effects.map((ef) =>
+        ef.kind === 'detonate_status' && ef.detonate !== undefined
+          ? { ...ef, detonate: { ...ef.detonate, powerPerStack: 6.5 } }
+          : ef,
+      ),
+    };
+
+    fracDs.affixes[0] = { ...fracDs.affixes[0]!, statMods: { hp: 2.5 } };
+    fracDs.species[0] = { ...fracDs.species[0]!, startingShield: 0.4 };
+    fracDs.encounters[0] = {
+      ...fracDs.encounters[0]!,
+      enemies: fracDs.encounters[0]!.enemies.map((sl, idx) => (idx === 0 ? { ...sl, extraShield: 0.4 } : sl)),
+    };
+
+    const fracRes = validateDataset(fracDs);
+    expect(fracRes.ok).toBe(false);
+    expect(fracRes.errors.filter((e) => e.code === 'INVALID_RELIC_MODIFIER_VALUE').length).toBeGreaterThanOrEqual(5);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_EFFECT_POWER' && e.path.startsWith(`skills[${dmgSkillIdx}]`))).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_EFFECT_HITS' && e.path.startsWith(`skills[${dmgSkillIdx}]`))).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_HOSTILITY_DELTA' && e.path.startsWith(`skills[${calmSkillIdx}]`))).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_DETONATE_POWER' && e.path.startsWith(`skills[${detSkillIdx}]`))).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statMods.hp')).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_STARTING_SHIELD' && e.path === 'species[0].startingShield')).toBe(true);
+    expect(fracRes.errors.some((e) => e.code === 'INVALID_EXTRA_SHIELD' && e.path === 'encounters[0].enemies[0].extraShield')).toBe(true);
+
+    // 2. P2-4: 'boss' rarity recognized in SHADOWED_ENCOUNTER (boss & elite), SkillDef.tags validated, clan_status_bonus requires statusId on benefit and rejects drawback
+    const contractDs = cloneDataset(CODEX_DATASET);
+    const commonSpA = contractDs.species.find((s) => s.rarity === 'common')!;
+    const commonSpB = contractDs.species.find((s) => s.rarity === 'common' && s.id !== commonSpA.id)!;
+    const rareTemplate = contractDs.species.find((s) => s.rarity === 'rare')!;
+    const bossSp: SpeciesDef = {
+      ...rareTemplate,
+      id: 'corrode_overlord_boss',
+      name: '渊王蚀兽',
+      clan: 'corrode',
+      rarity: 'boss',
+      stats: { hp: 108, atk: 20, def: 15, spd: 10 },
+    };
+    contractDs.species.push(bossSp);
+    // Two boss encounters on (6..6, boss) with different common sidekicks at index 0 and the same 'boss' rarity species at index 1 -> second MUST be shadowed!
+    contractDs.encounters.push(
+      {
+        id: 'enc_f6_boss_a',
+        name: '王座甲遇',
+        floorMin: 6,
+        floorMax: 6,
+        kind: 'boss',
+        weight: 10,
+        enemies: [
+          { speciesId: commonSpA.id, row: 'front', levelScale: 0.6 },
+          { speciesId: bossSp.id, row: 'back', levelScale: 0.9 },
+        ],
+        allowEvade: false,
+        rewardRelicChoices: 2,
+      },
+      {
+        id: 'enc_f6_boss_b_shadowed',
+        name: '王座乙遇',
+        floorMin: 6,
+        floorMax: 6,
+        kind: 'boss',
+        weight: 10,
+        enemies: [
+          { speciesId: commonSpB.id, row: 'front', levelScale: 0.6 },
+          { speciesId: bossSp.id, row: 'back', levelScale: 0.9 },
+        ],
+        allowEvade: false,
+        rewardRelicChoices: 2,
+      },
+      // Elite encounter E1 has [commonSpA, bossSp] so E1 claims BOTH commonSpA and bossSp; E2 [bossSp] MUST be shadowed!
+      {
+        id: 'enc_f6_elite_a',
+        name: '伴王精锐',
+        floorMin: 6,
+        floorMax: 6,
+        kind: 'elite',
+        weight: 10,
+        enemies: [
+          { speciesId: commonSpA.id, row: 'front', levelScale: 0.6 },
+          { speciesId: bossSp.id, row: 'back', levelScale: 0.8 },
+        ],
+        allowEvade: true,
+        rewardRelicChoices: 2,
+      },
+      {
+        id: 'enc_f6_elite_b_shadowed',
+        name: '孤王精锐',
+        floorMin: 6,
+        floorMax: 6,
+        kind: 'elite',
+        weight: 10,
+        enemies: [{ speciesId: bossSp.id, row: 'front', levelScale: 0.8 }],
+        allowEvade: true,
+        rewardRelicChoices: 2,
+      },
+    );
+    // SkillDef.tags validation (empty + sparse)
+    contractDs.skills[0] = { ...contractDs.skills[0]!, tags: [] };
+    const sparseTags = new Array<string>(2);
+    sparseTags[1] = 'corrode';
+    contractDs.skills[1] = { ...contractDs.skills[1]!, tags: sparseTags };
+    // clan_status_bonus benefit omitting statusId + clan_status_bonus drawback without statusId
+    contractDs.relics[0] = {
+      ...contractDs.relics[0]!,
+      benefit: { type: 'clan_status_bonus', clan: 'corrode', value: 1 },
+    };
+    contractDs.relics[1] = {
+      ...contractDs.relics[1]!,
+      drawback: { type: 'clan_status_bonus', clan: 'corrode', value: -1 },
+    };
+    const contractRes = validateDataset(contractDs);
+    expect(contractRes.ok).toBe(false);
+    expect(
+      contractRes.errors.some(
+        (e) => e.code === 'SHADOWED_ENCOUNTER' && e.message.includes('enc_f6_boss_b_shadowed'),
+      ),
+    ).toBe(true);
+    expect(
+      contractRes.errors.some(
+        (e) => e.code === 'SHADOWED_ENCOUNTER' && e.message.includes('enc_f6_elite_b_shadowed'),
+      ),
+    ).toBe(true);
+    expect(contractRes.errors.some((e) => e.code === 'MISSING_SKILL_TAGS' && e.path === 'skills[0].tags')).toBe(true);
+    expect(contractRes.errors.some((e) => e.code === 'MISSING_SKILL_TAGS' && e.path === 'skills[1].tags')).toBe(true);
+    expect(
+      contractRes.errors.some((e) => e.code === 'MISSING_RELIC_STATUS_ID' && e.path === 'relics[0].benefit.statusId'),
+    ).toBe(true);
+    expect(
+      contractRes.errors.some((e) => e.code === 'UNSUPPORTED_RELIC_DRAWBACK' && e.path === 'relics[1].drawback'),
+    ).toBe(true);
+
+    // 3. P2-5: Circular references and Object.create(null) / Symbol in untrusted fields must NEVER throw RangeError/TypeError
+    const cyclicDs = cloneDataset(CODEX_DATASET);
+    const forbiddenEn = ['po', 'ke', 'mon'].join('');
+    (cyclicDs.species[0] as unknown as Record<string, unknown>).selfCycle = cyclicDs.species[0];
+    const cyclicArr: unknown[] = [];
+    cyclicArr.push(cyclicArr);
+    (cyclicDs.relics[0] as unknown as Record<string, unknown>).cycleArr = cyclicArr;
+    cyclicDs.relics[1] = { ...cyclicDs.relics[1]!, lore: `循环仍须拦截 ${forbiddenEn} 红线。` };
+    expect(() => validateDataset(cyclicDs)).not.toThrow();
+    const cyclicRes = validateDataset(cyclicDs);
+    expect(cyclicRes.ok).toBe(false);
+    expect(cyclicRes.errors.some((e) => e.code === 'FORBIDDEN_TERM')).toBe(true);
+
+    const nullProtoDs = cloneDataset(CODEX_DATASET);
+    const nullObj = Object.create(null) as unknown;
+    (nullProtoDs.skills[0] as unknown as Record<string, unknown>).id = nullObj;
+    (nullProtoDs.skills[0] as unknown as Record<string, unknown>).name = nullObj;
+    (nullProtoDs.skills[0] as unknown as Record<string, unknown>).clan = nullObj;
+    (nullProtoDs.skills[0] as unknown as Record<string, unknown>).description = nullObj;
+    (nullProtoDs.skills[0] as unknown as { cost: Record<string, unknown> }).cost = { type: nullObj };
+    (nullProtoDs.species[0] as unknown as Record<string, unknown>).id = nullObj;
+    (nullProtoDs.species[0] as unknown as Record<string, unknown>).skillIds = [nullObj, Symbol('bad_skill'), 'missing'];
+    (nullProtoDs.relics[0] as unknown as { benefit: Record<string, unknown> }).benefit = {
+      type: nullObj,
+      value: nullObj,
+    };
+    (nullProtoDs.relics[1] as unknown as { benefit: Record<string, unknown> }).benefit = {
+      type: nullObj,
+      value: 1,
+    };
+    (nullProtoDs.affixes[0] as unknown as Record<string, unknown>).id = nullObj;
+    (nullProtoDs.affixes[0] as unknown as { statMods: Record<string, unknown> }).statMods = { hp: nullObj };
+    (nullProtoDs.encounters[0] as unknown as Record<string, unknown>).id = nullObj;
+    (nullProtoDs.encounters[0]!.enemies[0] as unknown as Record<string, unknown>).speciesId = nullObj;
+    expect(() => validateDataset(nullProtoDs)).not.toThrow();
+    const nullProtoRes = validateDataset(nullProtoDs);
+    expect(nullProtoRes.ok).toBe(false);
+    expect(nullProtoRes.errors.length).toBeGreaterThan(0);
+  });
 });

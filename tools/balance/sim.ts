@@ -96,7 +96,23 @@ export function fnv1aHash(input: string): string {
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
+const MAX_SEED_RANGE_COUNT = 1_000_000;
+const MAX_SIM_FLOOR = 100;
+
 export function createSeedRange(start: number, count: number): number[] {
+  if (!Number.isSafeInteger(start)) {
+    throw new RangeError(`Invalid startSeed: ${String(start)}. Expected a safe integer.`);
+  }
+  if (!Number.isInteger(count) || count < 0 || count > MAX_SEED_RANGE_COUNT) {
+    throw new RangeError(
+      `Invalid count: ${String(count)}. Expected an integer in [0, ${String(MAX_SEED_RANGE_COUNT)}].`,
+    );
+  }
+  if (count > 0 && start > Number.MAX_SAFE_INTEGER - (count - 1)) {
+    throw new RangeError(
+      `Seed range starting at ${String(start)} with count ${String(count)} exceeds safe integer bounds.`,
+    );
+  }
   const seeds: number[] = [];
   for (let i = 0; i < count; i += 1) {
     seeds.push(start + i);
@@ -705,16 +721,138 @@ function getDatasetMaxFloor(dataset: CodexDataset): number {
   return maxFloor;
 }
 
+interface FloorEncounterBuckets {
+  readonly covering: readonly EncounterDef[];
+  readonly normals: readonly EncounterDef[];
+  readonly elites: readonly EncounterDef[];
+  readonly nonBosses: readonly EncounterDef[];
+  readonly bosses: readonly EncounterDef[];
+}
+
+interface DatasetIndex {
+  readonly speciesRef: CodexDataset['species'];
+  readonly speciesLen: number;
+  readonly skillsRef: CodexDataset['skills'];
+  readonly skillsLen: number;
+  readonly relicsRef: CodexDataset['relics'];
+  readonly relicsLen: number;
+  readonly encountersRef: CodexDataset['encounters'];
+  readonly encountersLen: number;
+  readonly datasetMaxFloor: number;
+  readonly speciesMap: ReadonlyMap<string, SpeciesDef>;
+  readonly skillMap: ReadonlyMap<string, SkillDef>;
+  readonly relicMap: ReadonlyMap<string, RelicDef>;
+  readonly floorBuckets: Map<number, FloorEncounterBuckets>;
+}
+
+const datasetIndexCache = new WeakMap<CodexDataset, DatasetIndex>();
+
+function buildFloorEncounterBuckets(
+  dataset: CodexDataset,
+  floor: number,
+): FloorEncounterBuckets {
+  const covering: EncounterDef[] = [];
+  const normals: EncounterDef[] = [];
+  const elites: EncounterDef[] = [];
+  const nonBosses: EncounterDef[] = [];
+  const bosses: EncounterDef[] = [];
+  for (const e of dataset.encounters) {
+    if (e.floorMin <= floor && floor <= e.floorMax) {
+      covering.push(e);
+      if (e.kind === 'boss') {
+        bosses.push(e);
+      } else {
+        nonBosses.push(e);
+        if (e.kind === 'normal') {
+          normals.push(e);
+        } else if (e.kind === 'elite') {
+          elites.push(e);
+        }
+      }
+    }
+  }
+  return { covering, normals, elites, nonBosses, bosses };
+}
+
+function getDatasetIndex(dataset: CodexDataset): DatasetIndex {
+  const cached = datasetIndexCache.get(dataset);
+  if (
+    cached !== undefined &&
+    cached.speciesRef === dataset.species &&
+    cached.speciesLen === dataset.species.length &&
+    cached.skillsRef === dataset.skills &&
+    cached.skillsLen === dataset.skills.length &&
+    cached.relicsRef === dataset.relics &&
+    cached.relicsLen === dataset.relics.length &&
+    cached.encountersRef === dataset.encounters &&
+    cached.encountersLen === dataset.encounters.length
+  ) {
+    return cached;
+  }
+  const datasetMaxFloor = getDatasetMaxFloor(dataset);
+  const speciesMap = new Map<string, SpeciesDef>();
+  for (const sp of dataset.species) {
+    speciesMap.set(sp.id, sp);
+  }
+  const skillMap = new Map<string, SkillDef>();
+  for (const sk of dataset.skills) {
+    skillMap.set(sk.id, sk);
+  }
+  const relicMap = new Map<string, RelicDef>();
+  for (const r of dataset.relics) {
+    relicMap.set(r.id, r);
+  }
+  const floorBuckets = new Map<number, FloorEncounterBuckets>();
+  const index: DatasetIndex = {
+    speciesRef: dataset.species,
+    speciesLen: dataset.species.length,
+    skillsRef: dataset.skills,
+    skillsLen: dataset.skills.length,
+    relicsRef: dataset.relics,
+    relicsLen: dataset.relics.length,
+    encountersRef: dataset.encounters,
+    encountersLen: dataset.encounters.length,
+    datasetMaxFloor,
+    speciesMap,
+    skillMap,
+    relicMap,
+    floorBuckets,
+  };
+  datasetIndexCache.set(dataset, index);
+  return index;
+}
+
+function getFloorEncounterBuckets(
+  dataset: CodexDataset,
+  index: DatasetIndex,
+  floor: number,
+): FloorEncounterBuckets {
+  const cached = index.floorBuckets.get(floor);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const built = buildFloorEncounterBuckets(dataset, floor);
+  index.floorBuckets.set(floor, built);
+  return built;
+}
+
 function draftStartingSquad(
   dataset: CodexDataset,
   rng: SeededRng,
   startingIds?: readonly [string, string, string],
+  speciesMap?: ReadonlyMap<string, SpeciesDef>,
 ): readonly SpeciesDef[] {
-  const byId = new Map<string, SpeciesDef>();
-  for (const sp of dataset.species) {
-    byId.set(sp.id, sp);
-  }
   if (startingIds !== undefined) {
+    let byId: ReadonlyMap<string, SpeciesDef>;
+    if (speciesMap !== undefined) {
+      byId = speciesMap;
+    } else {
+      const built = new Map<string, SpeciesDef>();
+      for (const sp of dataset.species) {
+        built.set(sp.id, sp);
+      }
+      byId = built;
+    }
     const resolved: SpeciesDef[] = [];
     for (const id of startingIds) {
       const sp = byId.get(id);
@@ -867,8 +1005,16 @@ interface BattleContext {
   readonly bondedSpecies: SpeciesDef[];
 }
 
+function createCounterRecord(): Record<string, number> {
+  return Object.create(null) as Record<string, number>;
+}
+
+function readCounterRecord(record: Readonly<Record<string, number>>, key: string): number {
+  return Object.prototype.hasOwnProperty.call(record, key) ? (record[key] ?? 0) : 0;
+}
+
 function addDamageRecord(record: Record<string, number>, key: string, amount: number): void {
-  record[key] = (record[key] ?? 0) + amount;
+  record[key] = readCounterRecord(record, key) + amount;
 }
 
 function getActivePlayer(ctx: BattleContext): CombatUnit | undefined {
@@ -1212,7 +1358,7 @@ function executeSkill(
   }
 
   if (caster.side === 'player') {
-    ctx.skillUseCount[skill.id] = (ctx.skillUseCount[skill.id] ?? 0) + 1;
+    addDamageRecord(ctx.skillUseCount, skill.id, 1);
   }
 
   if (ctx.recordTrace && depth === 0) {
@@ -1831,8 +1977,7 @@ function runBattle(
         // 1. Check tactical swap
         const swapIdx = chooseSwapTargetIndex(ctx, actor);
         if (swapIdx !== -1) {
-          ctx.speciesActiveTurns[actor.species.id] =
-            (ctx.speciesActiveTurns[actor.species.id] ?? 0) + 1;
+          addDamageRecord(ctx.speciesActiveTurns, actor.species.id, 1);
           dischargeEcho(ctx, actor, 0);
           ctx.activePlayerIndex = swapIdx;
           const incoming = ctx.playerSquad[swapIdx];
@@ -1848,8 +1993,7 @@ function runBattle(
         // 2. Check bonding opportunity
         const bondCandidate = chooseBondCandidate(ctx, actor, encounter.kind);
         if (bondCandidate !== undefined) {
-          ctx.speciesActiveTurns[actor.species.id] =
-            (ctx.speciesActiveTurns[actor.species.id] ?? 0) + 1;
+          addDamageRecord(ctx.speciesActiveTurns, actor.species.id, 1);
           battleBondAttempts += 1;
           ctx.bondAttempts += 1;
           const success = ctx.rng.next() < bondCandidate.evaluation.chance;
@@ -1878,8 +2022,7 @@ function runBattle(
         // 3. Cast best active skill
         const chosenSkill = chooseBestActiveSkill(ctx, actor, ctx.enemies);
         if (chosenSkill !== undefined) {
-          ctx.speciesActiveTurns[actor.species.id] =
-            (ctx.speciesActiveTurns[actor.species.id] ?? 0) + 1;
+          addDamageRecord(ctx.speciesActiveTurns, actor.species.id, 1);
           executeSkill(ctx, actor, chosenSkill, 0);
         }
       } else {
@@ -1957,30 +2100,62 @@ export function computeEvadeDecisionThreshold(evadeCostDelta: number): {
   return { evadeCostBp, hpRatioThreshold, fleeHostilityDelta, visionRadiusDelta };
 }
 
+function validateSimRunOptions(options?: SimRunOptions): void {
+  if (
+    options?.maxFloor !== undefined &&
+    (!Number.isInteger(options.maxFloor) ||
+      options.maxFloor < 1 ||
+      options.maxFloor > MAX_SIM_FLOOR)
+  ) {
+    throw new RangeError(
+      `Invalid maxFloor: ${String(options.maxFloor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+    );
+  }
+  if (
+    options?.codexCompletionBonus !== undefined &&
+    (typeof options.codexCompletionBonus !== 'number' ||
+      !Number.isFinite(options.codexCompletionBonus))
+  ) {
+    throw new RangeError(
+      `Invalid codexCompletionBonus: ${String(options.codexCompletionBonus)}. Expected a finite number.`,
+    );
+  }
+}
+
+function resolveEffectiveMaxFloor(datasetMaxFloor: number, options?: SimRunOptions): number {
+  const effectiveMaxFloor = options?.maxFloor ?? datasetMaxFloor;
+  if (
+    !Number.isInteger(effectiveMaxFloor) ||
+    effectiveMaxFloor < 1 ||
+    effectiveMaxFloor > MAX_SIM_FLOOR
+  ) {
+    throw new RangeError(
+      `Invalid effective maxFloor: ${String(effectiveMaxFloor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+    );
+  }
+  return effectiveMaxFloor;
+}
+
 export function simulateRun(
   dataset: CodexDataset,
   seed: number,
   options?: SimRunOptions,
 ): RunResult {
+  validateSimRunOptions(options);
   const rng = createRng(seed);
-  const effectiveMaxFloor = options?.maxFloor ?? getDatasetMaxFloor(dataset);
+  const index = getDatasetIndex(dataset);
+  const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, options);
   const codexBonus = options?.codexCompletionBonus ?? 0;
   const recordTrace = options?.recordTrace ?? false;
 
-  const speciesMap = new Map<string, SpeciesDef>();
-  for (const sp of dataset.species) {
-    speciesMap.set(sp.id, sp);
-  }
-  const skillMap = new Map<string, SkillDef>();
-  for (const sk of dataset.skills) {
-    skillMap.set(sk.id, sk);
-  }
-  const relicMap = new Map<string, RelicDef>();
-  for (const r of dataset.relics) {
-    relicMap.set(r.id, r);
-  }
+  const { speciesMap, skillMap, relicMap } = index;
 
-  const startingSpecies = draftStartingSquad(dataset, rng, options?.startingSpeciesIds);
+  const startingSpecies = draftStartingSquad(
+    dataset,
+    rng,
+    options?.startingSpeciesIds,
+    speciesMap,
+  );
   const playerSquad: CombatUnit[] = startingSpecies.map((sp, idx) =>
     createPlayerUnit(idx, sp, rollAffixesForBeast(dataset, rng), skillMap, codexBonus),
   );
@@ -2002,10 +2177,10 @@ export function simulateRun(
 
   const trace: string[] = [];
   const battles: RunBattleSummary[] = [];
-  const speciesDamageDealt: Record<string, number> = {};
-  const speciesActiveTurns: Record<string, number> = {};
-  const skillUseCount: Record<string, number> = {};
-  const skillDamageDealt: Record<string, number> = {};
+  const speciesDamageDealt = createCounterRecord();
+  const speciesActiveTurns = createCounterRecord();
+  const skillUseCount = createCounterRecord();
+  const skillDamageDealt = createCounterRecord();
   const bondedSpeciesIds: string[] = [];
   const squadSpeciesHistory = new Set<string>(startingSpecies.map((s) => s.id));
 
@@ -2053,13 +2228,11 @@ export function simulateRun(
 
   for (let floor = 1; floor <= effectiveMaxFloor; floor += 1) {
     floorReached = floor;
-    const covering = dataset.encounters.filter(
-      (e) => e.floorMin <= floor && floor <= e.floorMax,
+    const { normals, elites, nonBosses, bosses } = getFloorEncounterBuckets(
+      dataset,
+      index,
+      floor,
     );
-    const normals = covering.filter((e) => e.kind === 'normal');
-    const elites = covering.filter((e) => e.kind === 'elite');
-    const nonBosses = covering.filter((e) => e.kind !== 'boss');
-    const bosses = covering.filter((e) => e.kind === 'boss');
 
     // Mirror src/sim/index.ts: floors divisible by 3 use explicit kind:'boss', while terminal floor (Floor 5)
     // promotes an elite encounter to Guardian Boss so every full run clears a real Guardian Boss fight.
@@ -2324,7 +2497,11 @@ export function runBatchSimulation(
   seeds: readonly number[],
   options?: SimRunOptions,
 ): BatchReport {
-  const effectiveMaxFloor = options?.maxFloor ?? getDatasetMaxFloor(dataset);
+  validateSimRunOptions(options);
+  const effectiveMaxFloor = resolveEffectiveMaxFloor(
+    getDatasetIndex(dataset).datasetMaxFloor,
+    options,
+  );
   const seedCount = seeds.length;
 
   let clearedCount = 0;
@@ -2407,7 +2584,7 @@ export function runBatchSimulation(
       }
     }
     for (const spId of starterSet) {
-      const activeTurns = res.speciesActiveTurns[spId] ?? 0;
+      const activeTurns = readCounterRecord(res.speciesActiveTurns, spId);
       if (activeTurns > 0) {
         totalStarterOnFieldRuns += 1;
         speciesOnFieldRuns.set(spId, (speciesOnFieldRuns.get(spId) ?? 0) + 1);
@@ -2870,14 +3047,7 @@ export function runStandaloneBattleTrace(
     throw new Error('runStandaloneBattleTrace requires at least one starterSpeciesId.');
   }
 
-  const speciesMap = new Map<string, SpeciesDef>();
-  for (const sp of dataset.species) {
-    speciesMap.set(sp.id, sp);
-  }
-  const skillMap = new Map<string, SkillDef>();
-  for (const sk of dataset.skills) {
-    skillMap.set(sk.id, sk);
-  }
+  const { speciesMap, skillMap } = getDatasetIndex(dataset);
 
   const starterSpecies: SpeciesDef[] = [];
   for (const id of config.starterSpeciesIds) {
@@ -2979,10 +3149,10 @@ export function runStandaloneBattleTrace(
     rng,
     trace: [],
     recordTrace: false,
-    speciesDamageDealt: {},
-    speciesActiveTurns: {},
-    skillUseCount: {},
-    skillDamageDealt: {},
+    speciesDamageDealt: createCounterRecord(),
+    speciesActiveTurns: createCounterRecord(),
+    skillUseCount: createCounterRecord(),
+    skillDamageDealt: createCounterRecord(),
     bondAttempts: 0,
     bondSuccesses: 0,
     bondedSpecies: [],
@@ -3343,33 +3513,162 @@ export function runStandaloneBattleTrace(
   };
 }
 
-function parseNumericFlag(args: readonly string[], prefix: string, fallback: number): number {
-  for (const arg of args) {
-    if (arg.startsWith(prefix)) {
-      const parsed = Number(arg.slice(prefix.length));
-      if (Number.isFinite(parsed)) {
-        return parsed;
-      }
-    }
+export type SimCliParseResult =
+  | { readonly kind: 'help' }
+  | { readonly kind: 'error'; readonly message: string }
+  | {
+      readonly kind: 'run';
+      readonly single: boolean;
+      readonly runs: number;
+      readonly seed: number;
+      readonly maxFloor?: number;
+      readonly codexBonus: number;
+    };
+
+const STRICT_INT_RE = /^-?\d+$/;
+const STRICT_FINITE_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function parseStrictSafeInt(raw: string, flagName: string): number | string {
+  if (!STRICT_INT_RE.test(raw)) {
+    return `Invalid value for ${flagName}: "${raw}". Expected a base-10 integer.`;
   }
-  return fallback;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed)) {
+    return `Out-of-range integer for ${flagName}: "${raw}".`;
+  }
+  return parsed === 0 ? 0 : parsed;
+}
+
+function parseStrictFiniteFloat(raw: string, flagName: string): number | string {
+  if (!STRICT_FINITE_NUMBER_RE.test(raw)) {
+    return `Invalid value for ${flagName}: "${raw}". Expected a finite number.`;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) {
+    return `Non-finite value for ${flagName}: "${raw}".`;
+  }
+  return parsed === 0 ? 0 : parsed;
+}
+
+export function formatSimHelp(): string {
+  return [
+    'Nightcodex Standalone Balance Simulator (sim.ts)',
+    '',
+    'Usage:',
+    '  node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts [options]',
+    '',
+    'Options:',
+    `  --runs=<N>             Number of batch seeds to run (default 1000, integer in 1..${String(MAX_SEED_RANGE_COUNT)})`,
+    '  --seed=<N>             Starting seed (default 10001, safe integer)',
+    `  --max-floor=<N>        Max floor override (optional, integer in 1..${String(MAX_SIM_FLOOR)})`,
+    '  --codex-bonus=<float>  Codex completion stat bonus (default 0, finite number)',
+    '  --single               Run a single traced simulation for --seed instead of batch report',
+    '  -h, --help             Show this help message (invalid/unknown options exit with code 2)',
+    '',
+  ].join('\n');
+}
+
+export function parseSimCliArgs(args: readonly string[]): SimCliParseResult {
+  if (args.includes('--help') || args.includes('-h')) {
+    return { kind: 'help' };
+  }
+
+  let single = false;
+  let runs = 1000;
+  let seed = 10001;
+  let maxFloor: number | undefined;
+  let codexBonus = 0;
+
+  for (const arg of args) {
+    if (arg === '--single') {
+      single = true;
+      continue;
+    }
+    if (arg.startsWith('--runs=')) {
+      const parsed = parseStrictSafeInt(arg.slice('--runs='.length), '--runs');
+      if (typeof parsed === 'string') {
+        return { kind: 'error', message: parsed };
+      }
+      if (parsed < 1 || parsed > MAX_SEED_RANGE_COUNT) {
+        return {
+          kind: 'error',
+          message: `Invalid value for --runs: ${String(parsed)}. Expected an integer in [1, ${String(MAX_SEED_RANGE_COUNT)}].`,
+        };
+      }
+      runs = parsed;
+      continue;
+    }
+    if (arg.startsWith('--seed=')) {
+      const parsed = parseStrictSafeInt(arg.slice('--seed='.length), '--seed');
+      if (typeof parsed === 'string') {
+        return { kind: 'error', message: parsed };
+      }
+      seed = parsed;
+      continue;
+    }
+    if (arg.startsWith('--max-floor=')) {
+      const parsed = parseStrictSafeInt(arg.slice('--max-floor='.length), '--max-floor');
+      if (typeof parsed === 'string') {
+        return { kind: 'error', message: parsed };
+      }
+      if (parsed < 1 || parsed > MAX_SIM_FLOOR) {
+        return {
+          kind: 'error',
+          message: `Invalid value for --max-floor: ${String(parsed)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+        };
+      }
+      maxFloor = parsed;
+      continue;
+    }
+    if (arg.startsWith('--codex-bonus=')) {
+      const parsed = parseStrictFiniteFloat(arg.slice('--codex-bonus='.length), '--codex-bonus');
+      if (typeof parsed === 'string') {
+        return { kind: 'error', message: parsed };
+      }
+      codexBonus = parsed;
+      continue;
+    }
+    return { kind: 'error', message: `Unknown flag: ${arg}` };
+  }
+
+  if (!single && seed > Number.MAX_SAFE_INTEGER - (runs - 1)) {
+    return {
+      kind: 'error',
+      message: `Seed range starting at ${String(seed)} with count ${String(runs)} exceeds safe integer bounds.`,
+    };
+  }
+
+  return {
+    kind: 'run',
+    single,
+    runs,
+    seed,
+    ...(maxFloor !== undefined ? { maxFloor } : {}),
+    codexBonus,
+  };
 }
 
 function runCli(): void {
-  const args = process.argv.slice(2);
-  const single = args.includes('--single');
-  const runs = Math.max(1, Math.floor(parseNumericFlag(args, '--runs=', 1000)));
-  const seed = Math.floor(parseNumericFlag(args, '--seed=', 10001));
-  const maxFloorArg = parseNumericFlag(args, '--max-floor=', 0);
-  const codexBonus = parseNumericFlag(args, '--codex-bonus=', 0);
+  const parsed = parseSimCliArgs(process.argv.slice(2));
+  if (parsed.kind === 'help') {
+    console.log(formatSimHelp());
+    return;
+  }
+  if (parsed.kind === 'error') {
+    console.error(parsed.message);
+    console.error('Run with --help to see supported options.');
+    process.exitCode = 2;
+    return;
+  }
+
   const options: SimRunOptions = {
-    ...(maxFloorArg > 0 ? { maxFloor: Math.floor(maxFloorArg) } : {}),
-    codexCompletionBonus: codexBonus,
-    recordTrace: single,
+    ...(parsed.maxFloor !== undefined ? { maxFloor: parsed.maxFloor } : {}),
+    codexCompletionBonus: parsed.codexBonus,
+    recordTrace: parsed.single,
   };
 
-  if (single) {
-    const res = simulateRun(CODEX_DATASET, seed, options);
+  if (parsed.single) {
+    const res = simulateRun(CODEX_DATASET, parsed.seed, options);
     console.log(`=== Single Run Trace (seed=${res.seed}, hash=${res.runHash}) ===`);
     console.log(
       `Cleared: ${res.cleared} | Floor: ${res.floorReached}/${res.maxFloor} | Squad: ${res.squadSpeciesIds.join(', ')} | Relics: ${res.acquiredRelicIds.join(', ') || 'none'}`,
@@ -3380,7 +3679,7 @@ function runCli(): void {
     return;
   }
 
-  const seeds = createSeedRange(seed, runs);
+  const seeds = createSeedRange(parsed.seed, parsed.runs);
   const report = runBatchSimulation(CODEX_DATASET, seeds, options);
   console.log(formatReportMarkdown(report));
 }
