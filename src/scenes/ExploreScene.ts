@@ -5318,7 +5318,32 @@ export class ExploreScene extends Phaser.Scene {
     this.onKeyUp(event);
   };
 
-  private readonly handleWindowBlur = (): void => {
+  private isStageCanvasEventTarget(target: unknown): boolean {
+    if (target === undefined || target === null) {
+      return false;
+    }
+    const gameCanvas = this.game?.canvas;
+    if (gameCanvas != null && target === gameCanvas) {
+      return true;
+    }
+    return this.directCanvasTarget !== null && target === this.directCanvasTarget;
+  }
+
+  private readonly handleWindowBlur = (event?: Event): void => {
+    if (event != null && typeof event === 'object') {
+      const rawEvent = event as {
+        readonly type?: unknown;
+        readonly target?: unknown;
+        preventDefault?: unknown;
+      };
+      if (
+        (rawEvent.type === 'contextmenu' || rawEvent.type === undefined) &&
+        this.isStageCanvasEventTarget(rawEvent.target) &&
+        typeof rawEvent.preventDefault === 'function'
+      ) {
+        (rawEvent as { preventDefault: () => void }).preventDefault();
+      }
+    }
     this.clearExploreAutoWalkPath();
     this.clearExploreHoverPreview();
     this.clearHeldMovement();
