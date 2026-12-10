@@ -878,16 +878,14 @@ function setFontSafe(ctx: CanvasRenderingContext2D, font: string): boolean {
 }
 
 function applyFontSafe(ctx: CanvasRenderingContext2D, targetFont: string): boolean {
-  let currentFont: unknown;
-  try {
-    currentFont = ctx.font;
-  } catch {
-    currentFont = undefined;
-  }
-  if (currentFont === targetFont) {
+  if (setFontSafe(ctx, targetFont)) {
     return true;
   }
-  return setFontSafe(ctx, targetFont);
+  try {
+    return ctx.font === targetFont;
+  } catch {
+    return false;
+  }
 }
 
 function hasVfxPathOps(ctx: CanvasRenderingContext2D): boolean {
@@ -985,26 +983,59 @@ function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
     : 1;
 }
 
+const MAX_TEXT_WIDTH_CACHE = 256;
+const TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
 function measureTextWidthExact(
   ctx: CanvasRenderingContext2D,
   text: string,
+  font?: string,
 ): number | null {
-  if (typeof ctx.measureText === 'function') {
-    try {
-      const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
-      if (
-        metrics != null &&
-        typeof metrics.width === 'number' &&
-        Number.isFinite(metrics.width) &&
-        (text.length === 0 ? metrics.width >= 0 : metrics.width > 0)
-      ) {
-        return metrics.width;
-      }
-    } catch {
-      // Degrade cleanly on restricted/mock Canvas2D contexts.
+  if (text.length === 0) {
+    return 0;
+  }
+  if (typeof ctx.measureText !== 'function') {
+    return null;
+  }
+  const fontKey = font !== undefined ? font : typeof ctx.font === 'string' ? ctx.font : '';
+  const cacheKey = `${fontKey}\0${text}`;
+  let cache = TEXT_WIDTH_CACHE.get(ctx);
+  if (cache !== undefined) {
+    const cached = cache.get(cacheKey);
+    if (cached !== undefined) {
+      cache.delete(cacheKey);
+      cache.set(cacheKey, cached);
+      return cached;
     }
   }
-  return null;
+  let measured: number | null = null;
+  try {
+    const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+    if (
+      metrics != null &&
+      typeof metrics.width === 'number' &&
+      Number.isFinite(metrics.width) &&
+      metrics.width > 0
+    ) {
+      measured = metrics.width;
+    }
+  } catch {
+    // Degrade cleanly on restricted/mock Canvas2D contexts.
+  }
+  if (measured === null) {
+    return null;
+  }
+  if (cache === undefined) {
+    cache = new Map<string, number>();
+    TEXT_WIDTH_CACHE.set(ctx, cache);
+  } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) {
+      cache.delete(oldest);
+    }
+  }
+  cache.set(cacheKey, measured);
+  return measured;
 }
 
 function estimateTextWidthFallback(text: string, fontSize: number): number {
@@ -1013,6 +1044,19 @@ function estimateTextWidthFallback(text: string, fontSize: number): number {
     units += text.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
   }
   return units * fontSize;
+}
+
+function measureTextWidthSafe(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  fontSize: number,
+  font?: string,
+): number {
+  if (text.length === 0) {
+    return 0;
+  }
+  const measured = measureTextWidthExact(ctx, text, font);
+  return measured !== null ? measured : estimateTextWidthFallback(text, fontSize);
 }
 
 function drawOutlinedText(
@@ -3755,7 +3799,6 @@ export class BattleVfxDirector {
           }
           offCtx.fillStyle = grad;
           offCtx.fillRect(0, 0, width, height);
-          this.vignetteOffscreenFailures = 0;
           this.bossVignetteCache = { canvas: off, w: width, h: height };
           return;
         }
@@ -9965,8 +10008,10 @@ export class BattleVfxDirector {
         default: {
           // Fallback calligraphic dark-ink slash arc
           const fallbackTilt =
-            effect.strikeTiltOffsetRad !== undefined && Number.isFinite(effect.strikeTiltOffsetRad)
-              ? effect.strikeTiltOffsetRad
+            !calm &&
+            effect.strikeTiltOffsetRad !== undefined &&
+            Number.isFinite(effect.strikeTiltOffsetRad)
+              ? clamp(effect.strikeTiltOffsetRad, -Math.PI * 0.5, Math.PI * 0.5)
               : 0;
           ctx.save();
           try {
@@ -10405,6 +10450,8 @@ export class BattleVfxDirector {
     const rm = opts.reducedMotion;
     const rs = opts.reducedStimulus;
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const suppressFlare = effect.suppressCoreFlare === true;
+    const suppressIvory = suppressFlare || rs;
 
     const maxOuterR = backRow ? 44 : 68;
     const maxInnerR = backRow ? 34 : 52;
@@ -10423,17 +10470,20 @@ export class BattleVfxDirector {
     ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 3.4) * (1 - t * 0.55));
     ctx.stroke();
 
+    const innerRingColor =
+      (rm || suppressIvory) && effect.secondaryColor === WARM_IVORY_GLOW
+        ? PALETTE.amberPrimary
+        : effect.secondaryColor;
     ctx.beginPath();
     ctx.arc(0, 0, innerRingR, 0, Math.PI * 2);
     ctx.strokeStyle = withAlpha(
-      effect.secondaryColor,
+      innerRingColor,
       rm ? Math.min(0.38, alpha * 0.38) : alpha * (rs ? 0.52 : 0.78),
     );
     ctx.lineWidth = Math.max(1, (rm ? 1.4 : 2.0) * (1 - t * 0.5));
     ctx.stroke();
 
-    // 2. 8-point radiant starburst cross-flare (calm stroke-only accent in reducedMotion or governor-suppressed flare)
-    const suppressFlare = effect.suppressCoreFlare === true;
+    // 2. 8-point radiant starburst cross-flare (calm stroke-only accent in reducedMotion or full-mode governor-suppressed flare)
     const longR = Math.min(maxLongR, (42 + 24 * e) * s);
     const diagR = longR * 0.62;
     const innerR = longR * 0.17;
@@ -10447,32 +10497,42 @@ export class BattleVfxDirector {
       else ctx.lineTo(px, py);
     }
     ctx.closePath();
-    if (!rm && !suppressFlare) {
+    if (!rm && (rs || !suppressFlare)) {
       ctx.fillStyle = withAlpha(PALETTE.amberBright, alpha * (rs ? 0.24 : 0.52));
       ctx.fill();
     }
-    const starIvoryAlpha = suppressFlare ? 0 : resolveIvoryAlpha(alpha * 0.92, opts);
+    const starIvoryAlpha = suppressIvory ? 0 : resolveIvoryAlpha(alpha * 0.92, opts);
     if (starIvoryAlpha > 0.005) {
       ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, starIvoryAlpha);
     } else {
       ctx.strokeStyle = withAlpha(
         PALETTE.amberBright,
-        alpha * (rm ? 0.36 : suppressFlare ? 0.42 : 0.55),
+        alpha * (rm ? 0.36 : suppressIvory ? 0.42 : 0.55),
       );
     }
     ctx.lineWidth = rm ? 1.2 : 1.6;
     ctx.stroke();
 
-    // Crisp hot warm-ivory 4-point core flare (suppressed in reducedMotion or when <3Hz governor suppresses impact_flash)
-    if (!rm && !suppressFlare) {
-      const coreIvoryAlpha = resolveIvoryAlpha(alpha * 0.84, opts);
-      if (coreIvoryAlpha > 0.005) {
-        const coreR = longR * 0.45;
-        const coreIn = coreR * 0.2;
-        ctx.beginPath();
-        traceFourPointStar(ctx, 0, 0, coreR, coreIn);
-        ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, coreIvoryAlpha);
-        ctx.fill();
+    // Crisp hot warm-ivory 4-point core flare (damped non-ivory amber core in reducedStimulus for comfortFills &
+    // steady/live parity; suppressed in reducedMotion or when <3Hz governor suppresses impact_flash in full mode)
+    if (!rm && (rs || !suppressFlare)) {
+      const coreR = longR * 0.45;
+      const coreIn = coreR * 0.2;
+      if (rs) {
+        if (Number.isFinite(alpha) && alpha * 0.84 > 0.005) {
+          ctx.beginPath();
+          traceFourPointStar(ctx, 0, 0, coreR, coreIn);
+          ctx.fillStyle = withAlpha(PALETTE.amberPrimary, alpha * 0.24);
+          ctx.fill();
+        }
+      } else {
+        const coreIvoryAlpha = resolveIvoryAlpha(alpha * 0.84, opts);
+        if (coreIvoryAlpha > 0.005) {
+          ctx.beginPath();
+          traceFourPointStar(ctx, 0, 0, coreR, coreIn);
+          ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, coreIvoryAlpha);
+          ctx.fill();
+        }
       }
     }
   }
@@ -13351,11 +13411,18 @@ export class BattleVfxDirector {
             this.bossVignetteCache.h === height &&
             typeof ctx.drawImage === 'function'
           ) {
+            const cachedVignette = this.bossVignetteCache;
             ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
             try {
-              ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
+              ctx.drawImage(cachedVignette.canvas, 0, 0);
+              this.vignetteOffscreenFailures = 0;
               drewCached = true;
             } catch {
+              if (this.bossVignetteCache === cachedVignette) {
+                this.bossVignetteCache = null;
+              }
+              this.recordVignetteOffscreenFailure(false);
+              zeroCanvasSafe(cachedVignette.canvas);
               ctx.globalAlpha = vignetteBaseAlpha;
               drewCached = false;
             }
@@ -13477,7 +13544,7 @@ export class BattleVfxDirector {
         effect.cachedBadgeFont !== badgeFont ||
         effect.cachedBadgeCtx !== ctx
       ) {
-        const measuredBadgeW = badgeFontApplied ? measureTextWidthExact(ctx, badgeText) : null;
+        const measuredBadgeW = badgeFontApplied ? measureTextWidthExact(ctx, badgeText, badgeFont) : null;
         if (measuredBadgeW !== null) {
           badgeTextW = measuredBadgeW;
           effect.cachedBadgeWidth = measuredBadgeW;
@@ -13685,7 +13752,7 @@ export class BattleVfxDirector {
         callout.cachedFont !== font ||
         callout.cachedCtx !== ctx
       ) {
-        const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text) : null;
+        const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text, font) : null;
         if (measuredTextW !== null) {
           textW = measuredTextW;
           callout.cachedTextWidth = measuredTextW;

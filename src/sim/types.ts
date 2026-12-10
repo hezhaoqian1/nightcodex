@@ -457,7 +457,7 @@ export interface BattleState {
   readonly isBoss: boolean;
   /** Canonical sorted per-battle `oncePerBattle` consumption keys (`<uid>:affix:<id>:<idx>` / `relic:<id>:<idx>`). */
   readonly triggeredOnceKeys?: readonly string[];
-  /** Canonical UTF-16 code-unit sorted unique enemy UIDs whose shield was broken in this battle (direct attack, `strip_shield`, `echo_discharge`, or `corrode` DoT; omitted when empty). */
+  /** Canonical UTF-16 code-unit sorted unique enemy UIDs whose shield was broken in this battle (direct attack, `strip_shield`, `echo_discharge`, `corrode` DoT, or post-boss-death escort collapse; omitted when empty). */
   readonly brokenEnemyUids?: readonly string[];
   /** Canonical UTF-16 code-unit key-sorted positive WuXing-advantage hit counts per enemy UID (omitted when empty). */
   readonly enemyAdvantageHitsByUid?: Readonly<Record<string, number>>;

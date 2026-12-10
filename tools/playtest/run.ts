@@ -957,21 +957,28 @@ export function formatFramePacingLine(
 }
 
 function formatPerfAttributionItem(durationMs: number, attr: PerfSpikeAttribution): string {
+  const segPart =
+    attr.segmentIndex !== undefined && Number.isFinite(attr.segmentIndex)
+      ? `S${attr.segmentIndex}/`
+      : '';
   const floorPart = attr.floor !== null ? `F${attr.floor}` : 'F?';
   const stepPart = attr.step !== null ? ` step=${attr.step}` : '';
   const screenPart =
     attr.screen === 'battle' && attr.battleTurn !== null && attr.battleTurn !== undefined
       ? ` screen=battle(T${attr.battleTurn})`
       : ` screen=${attr.screen}`;
-  const keyPart =
-    attr.lastKey !== null
-      ? ` key=${attr.lastKey}${attr.msSinceLastKey !== null && Number.isFinite(attr.msSinceLastKey) ? `+${attr.msSinceLastKey}ms` : ''}`
+  const keyOffsetPart =
+    attr.msSinceLastKey !== null && Number.isFinite(attr.msSinceLastKey)
+      ? attr.msSinceLastKey < 0
+        ? `@+${Math.abs(attr.msSinceLastKey)}ms`
+        : `+${attr.msSinceLastKey}ms`
       : '';
+  const keyPart = attr.lastKey !== null ? ` key=${attr.lastKey}${keyOffsetPart}` : '';
   const whisperPart =
     attr.whisper !== null && attr.whisper.length > 0
       ? ` whisper=${JSON.stringify(attr.whisper)}`
       : '';
-  return `${durationMs}ms @ ${floorPart}${stepPart}${screenPart}${keyPart}${whisperPart}`;
+  return `${durationMs}ms @ ${segPart}${floorPart}${stepPart}${screenPart}${keyPart}${whisperPart}`;
 }
 
 export function formatPerfAttributionLines(

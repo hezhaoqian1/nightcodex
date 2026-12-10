@@ -3,7 +3,7 @@
  * Floor 3 bosses: `f3_abyss` (渊蚀守坛 · 渊蚀兽), `f3_kiln` (古窑残主 · 窑烬兽), & `f3_fume` (赤瘴荆坛 · 瘴蚀兽).
  * Floor 5 climax 3-phase bosses: `f5_warden_brazier` (镇渊古炉 · 炉烬兽) & `f5_abyss_fume` (双瘴渊主 · 瘴蚀兽).
  * `docs/ART.md` compliant: locked PALETTE tokens (zero `#000000`/`#FFFFFF`),
- * fonts >= 12px, zero animated `withAlpha()`, bounded `measureText` cache (`<= 128`),
+ * fonts >= 12px, zero animated `withAlpha()`, bounded LRU `measureText` cache (`<= 256`),
  * `reducedMotion` & `reducedStimulus` safe, responsive at `1280×720` & `1024×640`.
  */
 
@@ -377,6 +377,7 @@ const WAVE_FILLS: Readonly<Record<ElementId, string>> = {
 };
 const DASH_EMPTY: number[] = []; const DASH_SUMMON: number[] = [5, 4];
 const PHASE_SEAL_BG: readonly [string, string, string] = [PALETTE.amberPrimary, PALETTE.foeOchre, PALETTE.dangerCoral];
+const MAX_TEXT_WIDTH_CACHE = 256;
 const WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
 
 const easeOutCubic = (t: number): number => 1 - (1 - clamp(t, 0, 1)) ** 3;
@@ -422,37 +423,36 @@ const resolveBannerSafeBottomY = (h: number, halfH: number): number =>
 
 function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fontPx: number): number {
   if (text.length === 0) return 0;
-  let cache = WIDTH_CACHE.get(ctx);
   const key = `${font}\0${text}`;
-  const hit = cache?.get(key);
-  if (hit !== undefined) return hit;
+  let cache = WIDTH_CACHE.get(ctx);
+  if (cache !== undefined) {
+    const hit = cache.get(key);
+    if (hit !== undefined) {
+      if (cache.size >= 128) {
+        cache.delete(key);
+        cache.set(key, hit);
+      }
+      return hit;
+    }
+  }
   let width = -1;
   if (typeof ctx.measureText === 'function') {
-    let prevFont: string | undefined;
-    let changedFont = false;
-    let fontReady = false;
-    try {
-      const currentFont = ctx.font;
-      if (typeof currentFont === 'string') {
-        prevFont = currentFont;
-      }
-      if (currentFont === font) {
-        fontReady = true;
-      }
-    } catch { /* degrade cleanly on throwing/read-only font getters */ }
+    let fontReady = setFontSafe(ctx, font);
     if (!fontReady) {
-      changedFont = setFontSafe(ctx, font);
-      fontReady = changedFont;
+      try {
+        fontReady = ctx.font === font;
+      } catch {
+        fontReady = false;
+      }
     }
     if (fontReady) {
       try {
-        const m = ctx.measureText(text);
-        if (m != null && typeof m.width === 'number' && Number.isFinite(m.width) && m.width > 0) width = m.width;
-      } catch { /* degrade cleanly to deterministic CJK estimate on hostile/throwing stubs */ }
-      finally {
-        if (changedFont && prevFont !== undefined) {
-          setFontSafe(ctx, prevFont);
+        const m = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+        if (m != null && typeof m.width === 'number' && Number.isFinite(m.width) && m.width > 0) {
+          width = m.width;
         }
+      } catch {
+        width = -1;
       }
     }
   }
@@ -460,9 +460,16 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
     let u = 0; for (let i = 0; i < text.length; i += 1) u += text.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
     return Math.ceil(u * Math.max(VIEWPORT.minFontPx, fontPx));
   }
-  if (cache === undefined) { cache = new Map(); WIDTH_CACHE.set(ctx, cache); }
-  if (cache.size >= 128) { const oldest = cache.keys().next().value; if (oldest !== undefined) cache.delete(oldest); }
-  const ceiled = Math.ceil(width); cache.set(key, ceiled); return ceiled;
+  if (cache === undefined) {
+    cache = new Map();
+    WIDTH_CACHE.set(ctx, cache);
+  } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  const ceiled = Math.ceil(width);
+  cache.set(key, ceiled);
+  return ceiled;
 }
 
 function traceChamfer(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
@@ -898,17 +905,17 @@ export function drawBossEntranceWarning(
     ctx.globalAlpha = clamp(baseAlpha * alpha * pulse, 0, 1); setDash(ctx, DASH_EMPTY);
     const pad = VIEWPORT.safePadding; const maxW = Math.max(160, width - pad * 2);
     const stripW = clamp(Math.max(measurePx(ctx, FONT_SANS_13_B, strCache.entTag, 13), measurePx(ctx, FONT_SANS_14_B, strCache.entWarn, 14)) + 64, Math.min(340, maxW), maxW);
-    const stripH = 50; const stripX = Math.round((width - stripW) * 0.5);
+    const stripH = 42; const stripX = Math.round((width - stripW) * 0.5);
     const stripY = height <= 650
-      ? clamp(Math.min(Math.round(height * 0.42) + 46, height - 256 - stripH), pad, Math.max(pad, height - 256 - stripH))
-      : clamp(Math.round(height * 0.42) + 34, pad, Math.max(pad, height - 332 - stripH));
+      ? clamp(Math.min(Math.round(height * 0.42) + 73, height - 256 - stripH), pad, Math.max(pad, height - 256 - stripH))
+      : clamp(Math.round(height * 0.42) + 52, pad, Math.max(pad, height - 324 - stripH));
     traceChamfer(ctx, stripX, stripY, stripW, stripH, 5); paint(ctx, BANNER_BG);
     ctx.fillStyle = PALETTE.amberPrimary; ctx.fillRect(stripX + 4, stripY, stripW - 8, 1); ctx.fillRect(stripX + 4, stripY + stripH - 1, stripW - 8, 1);
     traceDiamond(ctx, stripX + 12, stripY + stripH * 0.5, 4, 4); paint(ctx, PALETTE.dangerCoral);
     traceDiamond(ctx, stripX + stripW - 12, stripY + stripH * 0.5, 4, 4); paint(ctx, PALETTE.dangerCoral);
     const maxTW = Math.max(60, stripW - 44);
-    drawText(ctx, FONT_SANS_13_B, strCache.entTag, width * 0.5, stripY + 15, PALETTE.dangerCoral, 'center', 2.4, maxTW);
-    drawText(ctx, FONT_SANS_14_B, strCache.entWarn, width * 0.5, stripY + 35, PALETTE.amberBright, 'center', 2.6, maxTW);
+    drawText(ctx, FONT_SANS_13_B, strCache.entTag, width * 0.5, stripY + 13, PALETTE.dangerCoral, 'center', 2.4, maxTW);
+    drawText(ctx, FONT_SANS_14_B, strCache.entWarn, width * 0.5, stripY + 30, PALETTE.amberBright, 'center', 2.6, maxTW);
   } finally { ctx.globalAlpha = baseAlpha; ctx.restore(); }
 }
 

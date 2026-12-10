@@ -3335,7 +3335,28 @@ export function shouldAcceptEliteTrial(
   return true;
 }
 
-function hasActivePendingShrineOffer(state: RunState): boolean {
+export type PendingExploreOfferState = Pick<
+  RunState,
+  | 'phase'
+  | 'pendingShrineOffer'
+  | 'pendingBattleReward'
+  | 'pendingSanctuaryId'
+  | 'pendingVaultId'
+  | 'pendingAltarId'
+  | 'pendingEliteTrialId'
+  | 'battleRewardMode'
+  | 'sanctuaryMode'
+  | 'vaultMode'
+  | 'altarMode'
+  | 'eliteTrialMode'
+> & {
+  readonly dungeon?: Pick<
+    RunState['dungeon'],
+    'sanctuaries' | 'vaults' | 'altars' | 'eliteTrials'
+  >;
+};
+
+function hasActivePendingShrineOffer(state: PendingExploreOfferState): boolean {
   const offer = state?.pendingShrineOffer;
   return (
     offer != null &&
@@ -3346,7 +3367,7 @@ function hasActivePendingShrineOffer(state: RunState): boolean {
   );
 }
 
-function hasActivePendingBattleReward(state: RunState): boolean {
+function hasActivePendingBattleReward(state: PendingExploreOfferState): boolean {
   const reward = state?.pendingBattleReward;
   return (
     state?.battleRewardMode === true &&
@@ -3359,32 +3380,50 @@ function hasActivePendingBattleReward(state: RunState): boolean {
   );
 }
 
-function hasActivePendingSanctuary(state: RunState): boolean {
+function hasActivePendingSanctuary(
+  state: PendingExploreOfferState,
+  allowMissingDungeon = false,
+): boolean {
   if (state?.sanctuaryMode !== true || typeof state.pendingSanctuaryId !== 'string') {
     return false;
   }
   const id = state.pendingSanctuaryId.trim();
   if (id.length === 0) return false;
+  if (state.dungeon === undefined && allowMissingDungeon) {
+    return true;
+  }
   const sanctuaries = Array.isArray(state.dungeon?.sanctuaries) ? state.dungeon.sanctuaries : [];
   return sanctuaries.some((s) => s != null && s.id === id && !s.used);
 }
 
-function hasActivePendingVault(state: RunState): boolean {
+function hasActivePendingVault(
+  state: PendingExploreOfferState,
+  allowMissingDungeon = false,
+): boolean {
   if (state?.vaultMode !== true || typeof state.pendingVaultId !== 'string') {
     return false;
   }
   const id = state.pendingVaultId.trim();
   if (id.length === 0) return false;
+  if (state.dungeon === undefined && allowMissingDungeon) {
+    return true;
+  }
   const vaults = Array.isArray(state.dungeon?.vaults) ? state.dungeon.vaults : [];
   return vaults.some((v) => v != null && v.id === id && !v.opened);
 }
 
-function hasActivePendingAltar(state: RunState): boolean {
+function hasActivePendingAltar(
+  state: PendingExploreOfferState,
+  allowMissingDungeon = false,
+): boolean {
   if (state?.altarMode !== true || typeof state.pendingAltarId !== 'string') {
     return false;
   }
   const id = state.pendingAltarId.trim();
   if (id.length === 0) return false;
+  if (state.dungeon === undefined && allowMissingDungeon) {
+    return true;
+  }
   const altars = Array.isArray(state.dungeon?.altars) ? state.dungeon.altars : [];
   return altars.some(
     (a) =>
@@ -3395,14 +3434,41 @@ function hasActivePendingAltar(state: RunState): boolean {
   );
 }
 
-function hasActivePendingEliteTrial(state: RunState): boolean {
+function hasActivePendingEliteTrial(
+  state: PendingExploreOfferState,
+  allowMissingDungeon = false,
+): boolean {
   if (state?.eliteTrialMode !== true || typeof state.pendingEliteTrialId !== 'string') {
     return false;
   }
   const id = state.pendingEliteTrialId.trim();
   if (id.length === 0) return false;
+  if (state.dungeon === undefined && allowMissingDungeon) {
+    return true;
+  }
   const trials = Array.isArray(state.dungeon?.eliteTrials) ? state.dungeon.eliteTrials : [];
   return trials.some((t) => t != null && t.id === id && !t.resolved);
+}
+
+/**
+ * Returns true iff `state` is in explore phase with an active blocking modal offer
+ * (shrine, elite/boss battle reward, sanctuary, vault, blood-pact altar, or elite trial).
+ * Enforces strict `=== true` mode gates, non-empty trimmed IDs, valid relic IDs, and
+ * node liveness when `state.dungeon` is present (falling back to mode + trimmed ID
+ * only for minimal partial test stubs that omit `dungeon`).
+ */
+export function hasActivePendingExploreOffer(state: PendingExploreOfferState): boolean {
+  if (state?.phase !== 'explore') {
+    return false;
+  }
+  return (
+    hasActivePendingShrineOffer(state) ||
+    hasActivePendingBattleReward(state) ||
+    hasActivePendingSanctuary(state, true) ||
+    hasActivePendingVault(state, true) ||
+    hasActivePendingAltar(state, true) ||
+    hasActivePendingEliteTrial(state, true)
+  );
 }
 
 export function decideExploreAction(

@@ -43,7 +43,7 @@ export function resolveEffectiveMeasuredHz(fp: {
 }): number {
   const reportedHz =
     typeof fp.effectiveHz === 'number' && Number.isFinite(fp.effectiveHz) && fp.effectiveHz > 0
-      ? Math.round(fp.effectiveHz)
+      ? Math.max(1, Math.round(fp.effectiveHz))
       : 0;
   if (fp.medianMs !== undefined) {
     if (!Number.isFinite(fp.medianMs) || fp.medianMs <= 0) {
@@ -97,7 +97,7 @@ export function attachMeasuredHzToEnvironment(
   ) {
     return env;
   }
-  const roundedHz = Math.round(measuredHz);
+  const roundedHz = Math.max(1, Math.round(measuredHz));
   const base: PlaytestEnvironmentInfo = {
     gitSha: env.gitSha,
     chromeVersion: env.chromeVersion,
