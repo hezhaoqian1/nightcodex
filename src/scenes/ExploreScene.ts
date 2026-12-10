@@ -7145,7 +7145,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     if (
-      calm &&
+      enteredCalm &&
       Array.isArray(this.pendingDelayedBossAudio) &&
       this.pendingDelayedBossAudio.length > 0
     ) {
@@ -7153,13 +7153,11 @@ export class ExploreScene extends Phaser.Scene {
       for (let i = 0; i < this.pendingDelayedBossAudio.length; i += 1) {
         const entry = this.pendingDelayedBossAudio[i]!;
         const prevRemainingSec = entry.remainingSec;
-        if (Number.isFinite(entry.remainingSec) && entry.remainingSec > ceremonyCapSec) {
-          entry.remainingSec = ceremonyCapSec;
-        }
-        if (enteredCalm && Number.isFinite(prevRemainingSec) && prevRemainingSec > 0.02 + 1e-6) {
-          const nextAudioDelaySec = Number.isFinite(entry.remainingSec)
-            ? Math.max(0, Math.min(0.85, entry.remainingSec))
-            : 0;
+        if (Number.isFinite(prevRemainingSec) && prevRemainingSec > 0.02 + 1e-6) {
+          const nextAudioDelaySec = Math.max(
+            0,
+            Math.min(0.85, Math.min(prevRemainingSec, ceremonyCapSec)),
+          );
           entry.remainingSec = nextAudioDelaySec;
           entry.rescheduleAudio(nextAudioDelaySec);
         }
@@ -9514,7 +9512,7 @@ export class ExploreScene extends Phaser.Scene {
     if (targetChanged) {
       this.lastDispatchedBattleTurnAction = null;
     }
-    this.audio.playCue('ui-click', { variant: 'focus' });
+    this.audio?.playCue?.('ui-click', { variant: 'focus' });
     this.refreshViewModel();
     this.stageDirty = false;
     this.redrawStage();
@@ -10005,7 +10003,7 @@ export class ExploreScene extends Phaser.Scene {
               tone: 'saved',
               text: `✓ 进度已保存 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步 · 兽谱 ${boundCount}/${totalCount}`,
             };
-      this.audio.playCue('ui-click', { variant: 'confirm' });
+      this.audio?.playCue?.('ui-click', { variant: 'confirm' });
     } else if (!anyWriteAttempted && isTerminal && runOk && (this.metaProtected || !this.persistMeta)) {
       this.saveWriteFailed = false;
       this.saveNotice = this.metaProtected
@@ -10354,7 +10352,7 @@ export class ExploreScene extends Phaser.Scene {
       speciesNameById: SPECIES_NAME_BY_ID,
     });
     this.syncEliteTrialOverlay();
-    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.audio?.playCue?.('ui-click', { variant: 'confirm' });
   }
 
   private syncEliteTrialOverlay(): void {
@@ -10401,9 +10399,9 @@ export class ExploreScene extends Phaser.Scene {
     const meta = this.metaProgress ?? createDefaultMetaProgress(CONTENT_PACK);
     const result = exportMetaBackupCode(meta, { content: CONTENT_PACK });
     if (result.ok) {
-      this.audio.playCue('ui-click', { variant: 'confirm' });
+      this.audio?.playCue?.('ui-click', { variant: 'confirm' });
     } else {
-      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
     }
     return result;
   }
@@ -10416,7 +10414,7 @@ export class ExploreScene extends Phaser.Scene {
       return { ok: false, reason: 'storage_unavailable' };
     }
     if (!this.persistMeta && !this.metaProtected) {
-      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
       return { ok: false, reason: 'storage_unavailable' };
     }
     const result = importMetaBackupToStorage(code, resolveDefaultStorage(), {
@@ -10448,9 +10446,9 @@ export class ExploreScene extends Phaser.Scene {
         };
       }
       this.refreshViewModel();
-      this.audio.playCue('unlock-chime');
+      this.audio?.playCue?.('unlock-chime');
     } else {
-      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
     }
     return result;
   }
@@ -10568,7 +10566,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.clearTransientFloorAndBattleRefs();
     this.vfx.clear();
-    this.audio.stopAllSfx?.();
+    this.audio?.stopAllSfx?.();
     this.stageSwitchLockRemainingSec = 0;
     this.hud?.clearSkillInspect?.();
     this.ensureBaseCampMeta();
@@ -10579,7 +10577,7 @@ export class ExploreScene extends Phaser.Scene {
     this.observeFunnelBaseCampVisit(
       Math.max(this.metaProgress?.runsAttempted ?? 0, isTerminal ? 1 : 0),
     );
-    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.audio?.playCue?.('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
   }
 
@@ -10593,24 +10591,24 @@ export class ExploreScene extends Phaser.Scene {
     let nextIds: string[];
     if (existingIdx >= 0) {
       if (current.length <= 1) {
-        this.audio.playCue('ui-click', { variant: 'focus' });
+        this.audio?.playCue?.('ui-click', { variant: 'focus' });
         return;
       }
       nextIds = current.filter((id) => id !== speciesId);
     } else {
       if (current.length >= 3) {
-        this.audio.playCue('ui-click', { variant: 'focus' });
+        this.audio?.playCue?.('ui-click', { variant: 'focus' });
         return;
       }
       nextIds = [...current, speciesId];
     }
     const updated = updateHubSelection(meta, { starterIds: nextIds }, CONTENT_PACK);
     if (!updated.ok) {
-      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
       return;
     }
     this.persistHubMetaIfAllowed(updated.meta);
-    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.audio?.playCue?.('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
   }
 
@@ -10619,24 +10617,24 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (removeSpeciesId === addSpeciesId) {
-      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
       return;
     }
     const meta = this.ensureBaseCampMeta();
     const current = [...(meta.selectedStarterIds ?? resolveDefaultStarterSpeciesIds(CONTENT_PACK))];
     const removeIdx = current.indexOf(removeSpeciesId);
     if (removeIdx < 0 || current.includes(addSpeciesId)) {
-      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
       return;
     }
     const nextIds = current.map((id, idx) => (idx === removeIdx ? addSpeciesId : id));
     const updated = updateHubSelection(meta, { starterIds: nextIds }, CONTENT_PACK);
     if (!updated.ok) {
-      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
       return;
     }
     this.persistHubMetaIfAllowed(updated.meta);
-    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.audio?.playCue?.('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
   }
 
@@ -10656,7 +10654,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     this.persistHubMetaIfAllowed(updated.meta);
-    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.audio?.playCue?.('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
   }
 
@@ -10671,7 +10669,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     this.persistHubMetaIfAllowed(updated.meta);
-    this.audio.playCue('ui-click', { variant: 'focus' });
+    this.audio?.playCue?.('ui-click', { variant: 'focus' });
     this.refreshViewModel();
   }
 
@@ -10682,11 +10680,11 @@ export class ExploreScene extends Phaser.Scene {
     const meta = this.ensureBaseCampMeta();
     const updated = updateHubSelection(meta, { startingRelicId: relicId }, CONTENT_PACK);
     if (!updated.ok) {
-      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
       return;
     }
     this.persistHubMetaIfAllowed(updated.meta);
-    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.audio?.playCue?.('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
   }
 
@@ -10697,11 +10695,11 @@ export class ExploreScene extends Phaser.Scene {
     const meta = this.ensureBaseCampMeta();
     const updated = updateHubSelection(meta, { difficultyId }, CONTENT_PACK);
     if (!updated.ok) {
-      this.audio.playCue('ui-click', { variant: 'focus' });
+      this.audio?.playCue?.('ui-click', { variant: 'focus' });
       return;
     }
     this.persistHubMetaIfAllowed(updated.meta);
-    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.audio?.playCue?.('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
   }
 
@@ -10864,7 +10862,7 @@ export class ExploreScene extends Phaser.Scene {
     this.railSpriteCache.clear();
     this.prewarmedFloorTag = '';
     this.vfx.clear();
-    this.audio.stopAllSfx?.();
+    this.audio?.stopAllSfx?.();
     this.bossStageDirector?.reset();
     this.clearPendingBossCeremonies();
     this.battleEntrance.reset();
@@ -10900,7 +10898,7 @@ export class ExploreScene extends Phaser.Scene {
     );
     this.observeFunnelRunStart(freshRun, effectiveMetaRuns);
 
-    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.audio?.playCue?.('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
     this.syncAmbience();
     this.stageDirty = false;
@@ -10941,7 +10939,7 @@ export class ExploreScene extends Phaser.Scene {
     this.stageSwitchLockRemainingSec = 0;
     this.codexModal.open(this.currentVm.codex);
     this.syncEliteTrialOverlay();
-    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.audio?.playCue?.('ui-click', { variant: 'confirm' });
   }
 
   private requestAttemptPact(options?: { readonly codexOnly?: boolean }): void {
@@ -11136,7 +11134,7 @@ export class ExploreScene extends Phaser.Scene {
       slots,
       recommendedSlotIndex,
     });
-    this.audio.playCue('ui-click', { variant: 'confirm' });
+    this.audio?.playCue?.('ui-click', { variant: 'confirm' });
   }
 
   private clearHeldMovement(): void {
@@ -11514,12 +11512,6 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    if (event.code === 'KeyM' && !event.repeat) {
-      event.preventDefault();
-      this.toggleMute();
-      return;
-    }
-
     const codexOpen = this.codexModal?.isOpen() === true;
     const chronicleOpen = this.chronicleModal?.isOpen() === true;
     const settlementOpen = this.settlementOverlay?.isOpen() === true;
@@ -11530,6 +11522,27 @@ export class ExploreScene extends Phaser.Scene {
     const eliteTrialOpen =
       this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
+
+    if (
+      event.code === 'KeyM' &&
+      !event.repeat &&
+      !(
+        codexOpen ||
+        chronicleOpen ||
+        settlementOpen ||
+        shrineOfferOpen ||
+        sanctuaryOpen ||
+        vaultOpen ||
+        altarOpen ||
+        eliteTrialOpen ||
+        pactReplaceOpen ||
+        this.isBaseCampBlocking()
+      )
+    ) {
+      event.preventDefault();
+      this.toggleMute();
+      return;
+    }
     const isInteractiveTarget =
       (typeof HTMLButtonElement !== 'undefined' &&
         event.target instanceof HTMLButtonElement &&
@@ -11573,13 +11586,13 @@ export class ExploreScene extends Phaser.Scene {
       if (!event.repeat && !this.isPreview) {
         if (event.code === 'Digit1' || event.code === 'Numpad1') {
           event.preventDefault();
-          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.audio?.playCue?.('ui-click', { variant: 'confirm' });
           this.dispatch({ type: 'choose_vault', choice: 'plunder' });
           return;
         }
         if (event.code === 'Digit2' || event.code === 'Numpad2') {
           event.preventDefault();
-          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.audio?.playCue?.('ui-click', { variant: 'confirm' });
           this.dispatch({ type: 'choose_vault', choice: 'skim' });
           return;
         }
@@ -11590,7 +11603,7 @@ export class ExploreScene extends Phaser.Scene {
           event.code === 'Escape'
         ) {
           event.preventDefault();
-          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.dispatch({ type: 'choose_vault', choice: 'leave' });
           return;
         }
@@ -11619,13 +11632,13 @@ export class ExploreScene extends Phaser.Scene {
       if (!event.repeat && !this.isPreview) {
         if (event.code === 'Digit1' || event.code === 'Numpad1') {
           event.preventDefault();
-          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.audio?.playCue?.('ui-click', { variant: 'confirm' });
           this.dispatch({ type: 'choose_sanctuary', choice: 'kindle' });
           return;
         }
         if (event.code === 'Digit2' || event.code === 'Numpad2') {
           event.preventDefault();
-          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.audio?.playCue?.('ui-click', { variant: 'confirm' });
           this.dispatch({ type: 'choose_sanctuary', choice: 'meditate' });
           return;
         }
@@ -11636,7 +11649,7 @@ export class ExploreScene extends Phaser.Scene {
           event.code === 'Escape'
         ) {
           event.preventDefault();
-          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.dispatch({ type: 'choose_sanctuary', choice: 'leave' });
           return;
         }
@@ -11666,13 +11679,13 @@ export class ExploreScene extends Phaser.Scene {
       if (!event.repeat && !this.isPreview) {
         if ((event.code === 'Digit1' || event.code === 'Numpad1') && optionCount >= 1) {
           event.preventDefault();
-          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.audio?.playCue?.('ui-click', { variant: 'confirm' });
           this.dispatch({ type: 'choose_reward', optionIndex: 0 });
           return;
         }
         if ((event.code === 'Digit2' || event.code === 'Numpad2') && optionCount >= 2) {
           event.preventDefault();
-          this.audio.playCue('ui-click', { variant: 'confirm' });
+          this.audio?.playCue?.('ui-click', { variant: 'confirm' });
           this.dispatch({ type: 'choose_reward', optionIndex: 1 });
           return;
         }
@@ -11886,7 +11899,7 @@ export class ExploreScene extends Phaser.Scene {
       const hasSkills = (this.currentVm.battle?.activeSkills?.length ?? 0) > 0;
       this.hud?.cycleSkillInspect?.();
       if (hasSkills) {
-        this.audio.playCue('ui-click', { variant: 'focus' });
+        this.audio?.playCue?.('ui-click', { variant: 'focus' });
       }
       return;
     }
@@ -12207,7 +12220,7 @@ export class ExploreScene extends Phaser.Scene {
     readonly preserveVictoryCeremonies?: boolean;
     readonly flushVictoryCeremonies?: boolean;
   }): void {
-    if (options?.preserveVictoryCeremonies !== true && Array.isArray(this.pendingDelayedBossAudio)) {
+    if (Array.isArray(this.pendingDelayedBossAudio)) {
       this.pendingDelayedBossAudio.length = 0;
     }
     if (!Array.isArray(this.pendingBossCeremonies) || this.pendingBossCeremonies.length === 0) {
@@ -12349,7 +12362,7 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBattleOutroState(input.type === 'restart' ? 'clear' : 'preserve');
       if (!preserveBossVictoryOutro) {
         this.bossStageDirector?.reset();
-        this.audio.stopAllSfx?.();
+        this.audio?.stopAllSfx?.();
       }
       this.vfx.clear();
     }
@@ -12771,7 +12784,7 @@ export class ExploreScene extends Phaser.Scene {
         this.baseCampOpen = false;
         this.openBaseCampOnCreate = false;
       }
-      this.audio.stopAllSfx?.();
+      this.audio?.stopAllSfx?.();
       this.battleEntrance.reset();
       this.bossStageDirector.reset();
       this.clearPendingBossCeremonies();
@@ -14848,15 +14861,153 @@ export class ExploreScene extends Phaser.Scene {
         if (shouldCheckShieldGain) {
           let playedAllyShieldGain = false;
           let playedFoeShieldGain = false;
-          let hasAllyBeatActor = false;
-          let hasFoeBeatActor = false;
-          for (const actorUid of this.scratchLastActorDelayMsByUid.keys()) {
-            if (this.scratchFoeUids.has(actorUid)) {
-              hasFoeBeatActor = true;
-            } else {
-              hasAllyBeatActor = true;
+          const prevTurnOrder = Array.isArray(prevBattleView?.turnOrder)
+            ? prevBattleView.turnOrder
+            : null;
+          const nextBattleForOrder = vm.battle ?? feedbackBattle;
+          const resolveTurnOrderSlotIdx = (targetUid: string, targetIsFoe: boolean): number => {
+            if (prevTurnOrder === null || prevTurnOrder.length === 0) {
+              return -1;
             }
-          }
+            for (let i = 0; i < prevTurnOrder.length; i += 1) {
+              const slot = prevTurnOrder[i];
+              if (slot != null && slot.instanceId === targetUid) {
+                return i;
+              }
+            }
+            if (!targetIsFoe) {
+              for (let i = 0; i < prevTurnOrder.length; i += 1) {
+                const slot = prevTurnOrder[i];
+                if (slot != null && slot.side === 'ally') {
+                  return i;
+                }
+              }
+            }
+            return -1;
+          };
+          const resolveUnitOrderRank = (
+            targetUid: string,
+            targetIsFoe: boolean,
+          ): { readonly spd: number; readonly isFoe: boolean; readonly slotIndex: number } | null => {
+            const readList = (battleView: BattleView | null): readonly UnitView[] | null => {
+              if (battleView == null) return null;
+              const list = targetIsFoe ? battleView.foes : battleView.allies;
+              return Array.isArray(list) ? list : null;
+            };
+            const findInList = (
+              list: readonly UnitView[] | null,
+            ): { readonly spd: number; readonly isFoe: boolean; readonly slotIndex: number } | null => {
+              if (list === null) return null;
+              if (!targetIsFoe) {
+                // Player turn-queue slot uses the start-of-turn active ally's speed (combat.ts buildSpeedTurnQueue).
+                for (let i = 0; i < list.length; i += 1) {
+                  const u = list[i];
+                  if (
+                    u != null &&
+                    u.isActive === true &&
+                    typeof u.spd === 'number' &&
+                    Number.isFinite(u.spd)
+                  ) {
+                    return { spd: u.spd, isFoe: false, slotIndex: i };
+                  }
+                }
+              }
+              for (let i = 0; i < list.length; i += 1) {
+                const u = list[i];
+                if (
+                  u != null &&
+                  u.instanceId === targetUid &&
+                  typeof u.spd === 'number' &&
+                  Number.isFinite(u.spd)
+                ) {
+                  return { spd: u.spd, isFoe: targetIsFoe, slotIndex: i };
+                }
+              }
+              return null;
+            };
+            const fromPrev = findInList(readList(prevBattleView));
+            if (fromPrev !== null) {
+              return fromPrev;
+            }
+            const fromNext = findInList(readList(nextBattleForOrder));
+            if (fromNext !== null) {
+              return fromNext;
+            }
+            const stateUnits = targetIsFoe ? state.battle?.enemies : state.party?.members;
+            if (Array.isArray(stateUnits)) {
+              for (let i = 0; i < stateUnits.length; i += 1) {
+                const u = stateUnits[i];
+                if (
+                  u != null &&
+                  u.uid === targetUid &&
+                  typeof u.spd === 'number' &&
+                  Number.isFinite(u.spd)
+                ) {
+                  let sealStacks = 0;
+                  if (Array.isArray(u.statuses)) {
+                    for (let s = 0; s < u.statuses.length; s += 1) {
+                      const st = u.statuses[s];
+                      if (st != null && st.id === 'seal' && Number.isFinite(st.stacks)) {
+                        sealStacks = st.stacks;
+                        break;
+                      }
+                    }
+                  }
+                  const slow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
+                  return {
+                    spd: Math.max(1, Math.floor(u.spd) - slow),
+                    isFoe: targetIsFoe,
+                    slotIndex: i,
+                  };
+                }
+              }
+            }
+            return null;
+          };
+          const didBeatActorActBeforeShield = (
+            actorUid: string,
+            shieldUid: string,
+            shieldIsFoe: boolean,
+            shieldPrev: number,
+          ): boolean => {
+            // 1. Direct sim-event proof: if the unit had no prior shield and this actor's attack was blocked by shield,
+            //    the shield gain MUST have occurred before this actor's attack.
+            if (shieldPrev <= 0) {
+              for (let i = 0; i < lastEvents.length; i += 1) {
+                const ev = lastEvents[i];
+                if (
+                  ev != null &&
+                  ev.type === 'attack_resolved' &&
+                  ev.actorUid === actorUid &&
+                  ev.targetUid === shieldUid &&
+                  ev.blockedByShield > 0
+                ) {
+                  return false;
+                }
+              }
+            }
+            const actorIsFoe = this.scratchFoeUids.has(actorUid);
+            // 2. Explicit start-of-turn speed queue from prevBattleView.turnOrder.
+            const actorOrderIdx = resolveTurnOrderSlotIdx(actorUid, actorIsFoe);
+            const shieldOrderIdx = resolveTurnOrderSlotIdx(shieldUid, shieldIsFoe);
+            if (actorOrderIdx >= 0 && shieldOrderIdx >= 0) {
+              return actorOrderIdx < shieldOrderIdx;
+            }
+            // 3. Speed-based turn order fallback mirroring combat.ts buildSpeedTurnQueue (SPD desc -> ally wins tie -> slot asc).
+            const actorRank = resolveUnitOrderRank(actorUid, actorIsFoe);
+            const shieldRank = resolveUnitOrderRank(shieldUid, shieldIsFoe);
+            if (actorRank !== null && shieldRank !== null) {
+              if (actorRank.spd !== shieldRank.spd) {
+                return actorRank.spd > shieldRank.spd;
+              }
+              if (actorRank.isFoe !== shieldRank.isFoe) {
+                return !actorRank.isFoe;
+              }
+              return actorRank.slotIndex < shieldRank.slotIndex;
+            }
+            // 4. Last-resort fallback when neither turnOrder nor unit SPD metadata is available.
+            return actorIsFoe !== shieldIsFoe;
+          };
           for (const [uid, nextShield] of this.scratchNextShield) {
             if (!this.scratchPrevShield.has(uid)) {
               continue;
@@ -14890,15 +15041,26 @@ export class ExploreScene extends Phaser.Scene {
             const rawShieldElem = this.scratchMergedElem.get(uid);
             const shieldElem = isValidElementId(rawShieldElem) ? rawShieldElem : undefined;
             const directActorDelayMs = this.scratchLastActorDelayMsByUid.get(uid);
-            const hasOpposingBeatActor = isFoeUid ? hasAllyBeatActor : hasFoeBeatActor;
-            const shieldDelayMs =
-              directActorDelayMs !== undefined
-                ? directActorDelayMs
-                : maxStepMotionDelayMs > 0
-                  ? Math.min(800, maxStepMotionDelayMs + 45)
-                  : hasOpposingBeatActor
-                    ? 200
-                    : 0;
+            let shieldDelayMs: number;
+            if (directActorDelayMs !== undefined) {
+              shieldDelayMs = directActorDelayMs;
+            } else {
+              let hasPriorBeatActor = false;
+              let maxPriorActorDelayMs = 0;
+              for (const [actorUid, actorDelayMs] of this.scratchLastActorDelayMsByUid) {
+                if (didBeatActorActBeforeShield(actorUid, uid, isFoeUid, prevShield)) {
+                  hasPriorBeatActor = true;
+                  if (actorDelayMs > maxPriorActorDelayMs) {
+                    maxPriorActorDelayMs = actorDelayMs;
+                  }
+                }
+              }
+              shieldDelayMs = !hasPriorBeatActor
+                ? 0
+                : maxPriorActorDelayMs > 0
+                  ? Math.min(800, maxPriorActorDelayMs + 45)
+                  : 200;
+            }
             const shieldDelaySec =
               shieldDelayMs > 0 ? Math.min(0.85, shieldDelayMs / 1000) : undefined;
             if (shieldElem !== undefined || shieldDelaySec !== undefined) {

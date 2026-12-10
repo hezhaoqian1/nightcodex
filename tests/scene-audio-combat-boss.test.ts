@@ -182,6 +182,7 @@ interface SceneInternals {
   storedMotionChoice: 'full' | 'reduced';
   battleOutroView: BattleView | null;
   pendingBossCeremonies: Array<{ remainingSec: number; audioRemainingSec?: number }>;
+  pendingDelayedBossAudio: Array<{ remainingSec: number; rescheduleAudio: (nextDelaySec: number) => void }>;
   readonly scratchAudioMixer: {
     masterVolume: number;
     sfxVolume: number;
@@ -192,7 +193,10 @@ interface SceneInternals {
   flushDeferredAoeWaveSfx(): void;
   flushPendingBattleStartFeedback(): void;
   teardownResources(disposeAudio: boolean): void;
-  clearPendingBossCeremonies(options?: { readonly flushVictoryCeremonies?: boolean }): void;
+  clearPendingBossCeremonies(options?: {
+    readonly preserveVictoryCeremonies?: boolean;
+    readonly flushVictoryCeremonies?: boolean;
+  }): void;
   triggerFeedbackForStep(
     state: RunState,
     vm: UiViewModel,
@@ -1315,6 +1319,207 @@ describe('Wave 2A [2] — Hook 2: non-boss positive shield delta -> playShieldGa
       scene.dispose();
     }
   });
+
+  it('R7 #5 (P2): plays Beat-0 faster-ally pure shield chime at 0ms before slower foe Beat-1 attack(s) while keeping Beat-1 pure shield delayed', () => {
+    const scene = createBootedScene();
+    try {
+      const shieldSpy = vi.spyOn(scene.audio, 'playShieldGainSfx');
+      const runBase = makeRunBase(2205);
+
+      // (a) Beat-0 faster ally pure shield (a0 spd 15) + Beat-1 slower foe attack (f0 spd 8) -> ally shield plays at 0ms (no delaySec)
+      const prevFasterAlly = makeBattleView({
+        allies: [makeUnit({ instanceId: 'a0', element: 'earth', spd: 15, shield: 0, isActive: true })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', spd: 8, shield: 0 })],
+      });
+      const nextFasterAlly = makeBattleView({
+        allies: [makeUnit({ instanceId: 'a0', element: 'earth', spd: 15, shield: 18, isActive: true })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', spd: 8, shield: 0 })],
+        recentEvents: [
+          {
+            id: 'sim_50_0',
+            kind: 'hit',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 6,
+            effectiveness: 'neutral',
+            label: '6',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 50,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'corrode_spores',
+              damage: 0,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 6,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: nextFasterAlly },
+        prevFasterAlly,
+      );
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      expect(shieldSpy).toHaveBeenCalledWith({ element: 'earth' });
+
+      // (b) Beat-0 faster ally pure shield (a0 spd 15) + TWO slower foes attacking (f0 spd 9 at 0ms, f1 spd 8 at 200ms) -> still 0ms (not 245ms)
+      shieldSpy.mockClear();
+      const prevTwoSlowerFoes = makeBattleView({
+        allies: [makeUnit({ instanceId: 'a0', element: 'earth', spd: 15, shield: 0, isActive: true })],
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', spd: 9, shield: 0 }),
+          makeUnit({ instanceId: 'f1', side: 'foe', element: 'water', spd: 8, row: 'back', isActive: false, shield: 0 }),
+        ],
+      });
+      const nextTwoSlowerFoes = makeBattleView({
+        allies: [makeUnit({ instanceId: 'a0', element: 'earth', spd: 15, shield: 12, isActive: true })],
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', spd: 9, shield: 0 }),
+          makeUnit({ instanceId: 'f1', side: 'foe', element: 'water', spd: 8, row: 'back', isActive: false, shield: 0 }),
+        ],
+        recentEvents: [
+          {
+            id: 'sim_51_0',
+            kind: 'hit',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 5,
+            effectiveness: 'neutral',
+            label: '5',
+          },
+          {
+            id: 'sim_51_1',
+            kind: 'hit',
+            sourceId: 'f1',
+            targetId: 'a0',
+            value: 5,
+            effectiveness: 'neutral',
+            label: '5',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 51, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextTwoSlowerFoes },
+        prevTwoSlowerFoes,
+      );
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      expect(shieldSpy).toHaveBeenCalledWith({ element: 'earth' });
+
+      // (c) Speed tie (a0 spd 12 vs f0 spd 12, player wins tie): Beat-0 ally pure shield + Beat-1 foe attack -> 0ms
+      shieldSpy.mockClear();
+      const prevTieAlly = makeBattleView({
+        allies: [makeUnit({ instanceId: 'a0', element: 'earth', spd: 12, shield: 0, isActive: true })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', spd: 12, shield: 0 })],
+      });
+      const nextTieAlly = makeBattleView({
+        allies: [makeUnit({ instanceId: 'a0', element: 'earth', spd: 12, shield: 18, isActive: true })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', spd: 12, shield: 0 })],
+        recentEvents: [
+          {
+            id: 'sim_52_0',
+            kind: 'hit',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 8,
+            effectiveness: 'neutral',
+            label: '8',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 52, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextTieAlly },
+        prevTieAlly,
+      );
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      expect(shieldSpy).toHaveBeenCalledWith({ element: 'earth' });
+
+      // (d) Beat-0 faster foe attack (f0 spd 16) + Beat-1 slower ally pure shield (a0 spd 9) -> delayed to 0.2s
+      shieldSpy.mockClear();
+      const prevFasterFoe = makeBattleView({
+        allies: [makeUnit({ instanceId: 'a0', element: 'earth', spd: 9, shield: 0, isActive: true })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', spd: 16, shield: 0 })],
+      });
+      const nextFasterFoe = makeBattleView({
+        allies: [makeUnit({ instanceId: 'a0', element: 'earth', spd: 9, shield: 18, isActive: true })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', spd: 16, shield: 0 })],
+        recentEvents: [
+          {
+            id: 'sim_53_0',
+            kind: 'hit',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 10,
+            effectiveness: 'neutral',
+            label: '10',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 53, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextFasterFoe },
+        prevFasterFoe,
+      );
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      expect(shieldSpy).toHaveBeenCalledWith({ element: 'earth', delaySec: 0.2 });
+
+      // (e) Omitted unit spd fallback: lastEvents attack_resolved with blockedByShield > 0 when prevShield === 0 proves Beat-0 ally shield -> 0ms
+      shieldSpy.mockClear();
+      const prevNoSpd = makeBattleView({
+        allies: [makeUnit({ instanceId: 'a0', element: 'earth', spd: undefined, shield: 0, isActive: true })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', spd: undefined, shield: 0 })],
+      });
+      const nextNoSpd = makeBattleView({
+        allies: [makeUnit({ instanceId: 'a0', element: 'earth', spd: undefined, shield: 14, isActive: true })],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', spd: undefined, shield: 0 })],
+        recentEvents: [
+          {
+            id: 'sim_54_0',
+            kind: 'hit',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 0,
+            effectiveness: 'neutral',
+            label: '0',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 54,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'corrode_spores',
+              damage: 0,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 8,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: nextNoSpd },
+        prevNoSpd,
+      );
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      expect(shieldSpy).toHaveBeenCalledWith({ element: 'earth' });
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
@@ -2329,6 +2534,29 @@ describe('Wave 2A [5] — Partial audio stubs & R74 null/malformed input guards'
       // R6 #7: toggleMotionMode() with empty {} audio stub never throws
       scene.audio = {} as unknown as NightcodexAudio;
       expect(() => scene.toggleMotionMode()).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('28368ff6 P3 polish: clearPendingBossCeremonies unconditionally clears pendingDelayedBossAudio and already-calm syncMotionStimulusMode does not clamp remainingSec', () => {
+    const scene = createBootedScene();
+    try {
+      const rescheduleSpy = vi.fn();
+      // 1. Already calm (!enteredCalm) must NOT clamp pendingDelayedBossAudio[i].remainingSec
+      scene.storedMotionChoice = 'reduced';
+      scene.syncMotionStimulusMode();
+      scene.pendingDelayedBossAudio.push({
+        remainingSec: 0.5,
+        rescheduleAudio: rescheduleSpy,
+      });
+      scene.syncMotionStimulusMode();
+      expect(rescheduleSpy).not.toHaveBeenCalled();
+      expect(scene.pendingDelayedBossAudio[0]?.remainingSec).toBeCloseTo(0.5, 5);
+
+      // 2. clearPendingBossCeremonies({ preserveVictoryCeremonies: true }) still clears non-victory pendingDelayedBossAudio
+      scene.clearPendingBossCeremonies({ preserveVictoryCeremonies: true });
+      expect(scene.pendingDelayedBossAudio).toHaveLength(0);
     } finally {
       scene.dispose();
     }
