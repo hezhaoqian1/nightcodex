@@ -650,6 +650,7 @@ export interface UiActionHandlers {
   readonly onCycleTarget?: () => void;
   readonly onAttemptPact?: () => void;
   readonly onFlee?: () => void;
+  readonly onSkipBattleEntrance?: () => void;
   readonly onManualSave?: () => void;
   readonly onDismissOnboarding?: () => void;
   readonly onDismissRelicToast?: () => void;

@@ -3833,6 +3833,7 @@ export function resolveSkillDispatchTargetIndex(input: {
 const BATTLE_OUTRO_BLOCKED_KEY_CODES: ReadonlySet<string> = new Set([
   'Space',
   'Enter',
+  'NumpadEnter',
   'KeyJ',
   'KeyK',
   'KeyL',
