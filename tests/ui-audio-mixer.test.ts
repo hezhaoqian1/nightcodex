@@ -2679,6 +2679,8 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
 
       // Also detects a 5-level deep visible dialog mounted AFTER the 120-node sibling
       modalBackdrop.hidden = true;
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
       const w1 = new FakeElement('div');
       const w2 = new FakeElement('div');
       const w3 = new FakeElement('div');
@@ -2694,9 +2696,6 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       w2.appendChild(w3);
       w1.appendChild(w2);
       activeDom.host.appendChild(w1);
-
-      toggleBtn.dispatch('click');
-      expect(popover.hidden).toBe(false);
       deepBtn.focus();
       qsaSpy.mockClear();
 
@@ -2923,6 +2922,47 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(popover.hidden).toBe(true);
       expect(toggleBtn.focusCalls).toBe(focusBeforeKeyClose + 1);
       expect(activeDom.docState.activeElement).toBe(toggleBtn);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R7 #3 (P2): refuses to open mixerPopover or steal focus while another visible role=dialog modal is open', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onUiSound,
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      const modal = new FakeElement('div');
+      modal.setAttribute('role', 'dialog');
+      const modalBtn = new FakeElement('button');
+      modal.appendChild(modalBtn);
+      activeDom.host.appendChild(modal);
+      modalBtn.focus();
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      onUiSound.mockClear();
+
+      // Clicking toggle while a blocking dialog is visible must NOT open popover or steal focus
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(activeDom.docState.activeElement).toBe(modalBtn);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Once the blocking dialog hides, toggle opens mixer cleanly
+      modal.hidden = true;
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(onUiSound).toHaveBeenCalledWith('focus');
     } finally {
       hud.destroy();
     }

@@ -2893,6 +2893,9 @@ export function mountHud(
     if (mixerOpen === nextOpen) {
       return;
     }
+    if (nextOpen && hasOtherVisibleDialog()) {
+      return;
+    }
     mixerOpen = nextOpen;
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
