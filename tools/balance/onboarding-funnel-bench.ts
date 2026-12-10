@@ -3210,6 +3210,13 @@ export function didActiveSkillExecute(
   ) {
     return false;
   }
+  const prevPartyMembers = Array.isArray(prevState?.party?.members)
+    ? prevState.party.members
+    : undefined;
+  const prevMember = findUnitByUid(prevPartyMembers, prevActiveUid);
+  if (isUnitFainted(prevMember)) {
+    return false;
+  }
   if (events.length === 0) {
     return didActiveSkillCauseStateDelta(
       prevActiveUid,
@@ -3225,9 +3232,6 @@ export function didActiveSkillExecute(
     );
   }
 
-  const prevPartyMembers = Array.isArray(prevState?.party?.members)
-    ? prevState.party.members
-    : undefined;
   const nextPartyMembers = Array.isArray(nextState?.party?.members)
     ? nextState.party.members
     : undefined;
@@ -3285,10 +3289,7 @@ export function didActiveSkillExecute(
             !prevActiveFaintedInEvents &&
             ev.targetUid === prevActiveUid &&
             typeof ev.actorUid === 'string' &&
-            ev.actorUid.length > 0 &&
-            (enemyUids === undefined ||
-              enemyUids.has(ev.actorUid) ||
-              findUnitByUid(prevEnemies, ev.actorUid) !== undefined)
+            ev.actorUid.length > 0
           ) {
             if (inPostTurnQueuePhase) {
               prevActiveFaintCauseKind = 'end_of_turn_dot';
@@ -3426,11 +3427,6 @@ export function didActiveSkillExecute(
 
   if (!prevActiveFaintedInEvents) {
     return hasValidEvent;
-  }
-
-  const prevMember = findUnitByUid(prevPartyMembers, prevActiveUid);
-  if (isUnitFainted(prevMember)) {
-    return false;
   }
 
   // Compute speed-order relation between prevActive and the lethal action (matches sim turn queue)

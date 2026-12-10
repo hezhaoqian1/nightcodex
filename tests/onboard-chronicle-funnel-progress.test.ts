@@ -728,6 +728,227 @@ describe('M4-2B: Night Chronicle 14-Step Onboarding Progress Bar', () => {
     }
   });
 
+  it('[9da28ff5 P2-3a] truncates surrogate-pair step labels at index 32 without leaving a lone high surrogate', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const summary = buildFreshChronicleSummary();
+      const baseReport = buildFunnelReportWithFirstNSteps(3);
+
+      // 31 BMP chars + 1 surrogate pair (UTF-16 length 33) -> slice(0, 32) cuts inside pair, must strip lone high surrogate
+      const splitSurrogateLabel = `${'夜'.repeat(31)}\u{1F525}`;
+      expect(splitSurrogateLabel.length).toBe(33);
+      const splitSteps = baseReport.steps.map((s) =>
+        s.stepId === baseReport.firstMissingStep ? { ...s, label: splitSurrogateLabel } : s,
+      );
+      modal.open(summary, {
+        onboardingFunnel: { ...baseReport, steps: splitSteps },
+      });
+
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+      expect(nextEl.textContent).toBe(`下一步可体验：${'夜'.repeat(31)}`);
+      const renderedLabel = nextEl.textContent.replace('下一步可体验：', '');
+      expect(renderedLabel.length).toBe(31);
+      expect(renderedLabel).not.toMatch(/[\uD800-\uDFFF]/);
+
+      // Exact boundary: 30 BMP chars + 1 surrogate pair (UTF-16 length 32) stays intact
+      const exactFitLabel = `${'夜'.repeat(30)}\u{1F525}`;
+      expect(exactFitLabel.length).toBe(32);
+      const exactSteps = baseReport.steps.map((s) =>
+        s.stepId === baseReport.firstMissingStep ? { ...s, label: exactFitLabel } : s,
+      );
+      modal.update(summary, {
+        onboardingFunnel: { ...baseReport, steps: exactSteps },
+      });
+      expect(nextEl.textContent).toBe(`下一步可体验：${'夜'.repeat(30)}\u{1F525}`);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[9da28ff5 P2-1 / P2-3b] resolves next step via second-pass fallback (null/unmatched/already-reached firstMissingStep & sparse steps) and bounds scan to MAX_ONBOARDING_STEPS (64)', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const summary = buildFreshChronicleSummary();
+      const baseReport = buildFunnelReportWithFirstNSteps(3);
+      const reachedStep = baseReport.steps[0]!;
+      const unreachedStep = baseReport.steps[3]!;
+      const laterUnreachedStep = baseReport.steps[4]!;
+
+      modal.open(summary, { onboardingFunnel: baseReport });
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+
+      // 1. firstMissingStep === null + sparse steps [null, undefined, reached, unreached] -> second-pass fallback
+      modal.update(summary, {
+        onboardingFunnel: {
+          ...baseReport,
+          firstMissingStep: null,
+          steps: [
+            null as unknown as OnboardingFunnelReport['steps'][number],
+            undefined as unknown as OnboardingFunnelReport['steps'][number],
+            reachedStep,
+            unreachedStep,
+          ],
+        },
+      });
+      expect(nextEl.textContent).toBe(`下一步可体验：${unreachedStep.label}`);
+
+      // 2. Unmatched firstMissingStep + sparse steps [null, laterUnreachedStep] -> second-pass fallback
+      modal.update(summary, {
+        onboardingFunnel: {
+          ...baseReport,
+          firstMissingStep: 'nonexistent_step_id' as OnboardingFunnelReport['firstMissingStep'],
+          steps: [
+            null as unknown as OnboardingFunnelReport['steps'][number],
+            laterUnreachedStep,
+          ],
+        },
+      });
+      expect(nextEl.textContent).toBe(`下一步可体验：${laterUnreachedStep.label}`);
+
+      // 3. firstMissingStep points to an already-reached step -> skips it and falls back to first unreached step
+      modal.update(summary, {
+        onboardingFunnel: {
+          ...baseReport,
+          firstMissingStep: reachedStep.stepId,
+          steps: [
+            reachedStep,
+            null as unknown as OnboardingFunnelReport['steps'][number],
+            unreachedStep,
+          ],
+        },
+      });
+      expect(nextEl.textContent).toBe(`下一步可体验：${unreachedStep.label}`);
+
+      // 4. Positive boundary: unreached step at index 63 (64th item, inside MAX_ONBOARDING_STEPS) IS resolved
+      const stepsWithinLimit: Array<OnboardingFunnelReport['steps'][number] | null> = new Array(64).fill(
+        reachedStep,
+      );
+      stepsWithinLimit[63] = { ...unreachedStep, label: '边界节点六四', reached: false };
+      modal.update(summary, {
+        onboardingFunnel: {
+          ...baseReport,
+          firstMissingStep: unreachedStep.stepId,
+          steps: stepsWithinLimit as OnboardingFunnelReport['steps'],
+        },
+      });
+      expect(nextEl.textContent).toBe('下一步可体验：边界节点六四');
+
+      // 5. Oversized steps array (length 10,000) with unreached step at index 64 -> scan MUST stop at index 63 (scanLimit = 64)
+      const backingOversized: Array<OnboardingFunnelReport['steps'][number] | null> = new Array(
+        10_000,
+      ).fill(reachedStep);
+      backingOversized[64] = { ...unreachedStep, label: '越界节点', reached: false };
+      let maxIndexAccessed = -1;
+      const trackedOversizedSteps = new Proxy(backingOversized, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && /^(?:0|[1-9]\d*)$/.test(prop)) {
+            const idx = Number(prop);
+            if (idx > maxIndexAccessed) {
+              maxIndexAccessed = idx;
+            }
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      }) as unknown as OnboardingFunnelReport['steps'];
+
+      // 5a. First-pass lookup with firstMissingStep matching index 64 must NOT read past index 63
+      modal.update(summary, {
+        onboardingFunnel: {
+          ...baseReport,
+          firstMissingStep: unreachedStep.stepId,
+          steps: trackedOversizedSteps,
+        },
+      });
+      expect(nextEl.textContent).toBe('继续探索夜墟以解锁剩余上手节点');
+      expect(maxIndexAccessed).toBeLessThan(64);
+
+      // 5b. Second-pass lookup with firstMissingStep: null must also NOT read past index 63
+      maxIndexAccessed = -1;
+      modal.update(summary, {
+        onboardingFunnel: {
+          ...baseReport,
+          completedCount: 2,
+          firstMissingStep: null,
+          steps: trackedOversizedSteps,
+        },
+      });
+      expect(nextEl.textContent).toBe('继续探索夜墟以解锁剩余上手节点');
+      expect(maxIndexAccessed).toBeLessThan(64);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[9da28ff5 P2-2 / P2-3c] restores visibility on close() -> open(sameSummary, sameReport) and performs 0 onboardingSection DOM writes on summary-only update() while hidden', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const summary1 = buildFreshChronicleSummary();
+      const summary2: MetaChronicleSummary = {
+        ...summary1,
+        totalRuns: summary1.totalRuns + 1,
+        bestFloor: summary1.bestFloor + 1,
+      };
+      const summary3: MetaChronicleSummary = {
+        ...summary2,
+        totalRuns: summary2.totalRuns + 1,
+        bestFloor: summary2.bestFloor + 1,
+      };
+      const report3 = buildFunnelReportWithFirstNSteps(3);
+
+      const dialog = activeDom.host.findByClass('nc-chronicle-card')!;
+      const onboarding = activeDom.host.findByClass('nc-chronicle-onboarding')!;
+      const countEl = activeDom.host.findByClass('nc-chronicle-onboarding-count')!;
+      const trackEl = activeDom.host.findByClass('nc-chronicle-onboarding-track')!;
+      const fillEl = activeDom.host.findByClass('nc-chronicle-onboarding-fill')!;
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+
+      // 1. close() -> open(sameSummary, { onboardingFunnel: sameReport }) restores visibility cleanly
+      modal.open(summary1, { onboardingFunnel: report3 });
+      expect(onboarding.hidden).toBe(false);
+      expect(countEl.textContent).toBe('3/14 · 21%');
+
+      modal.close();
+      expect(modal.isOpen()).toBe(false);
+      expect(onboarding.hidden).toBe(true);
+
+      modal.open(summary1, { onboardingFunnel: report3 });
+      expect(modal.isOpen()).toBe(true);
+      expect(onboarding.hidden).toBe(false);
+      expect(countEl.textContent).toBe('3/14 · 21%');
+      expect(trackEl.getAttribute('aria-valuenow')).toBe('3');
+      expect(fillEl.style.width).toBe('21%');
+      expect(nextEl.textContent).toBe('下一步可体验：首次施放技能');
+
+      // 2. Visible -> hidden via update({ onboardingFunnel: null }), then summary-only update(summary2) performs 0 DOM writes on onboardingSection
+      modal.update(summary1, { onboardingFunnel: null });
+      expect(onboarding.hidden).toBe(true);
+
+      dialog.resetWriteStatsDeep();
+      modal.update(summary2);
+      expect(dialog.totalWritesDeep()).toBeGreaterThan(0);
+      expect(onboarding.totalWritesDeep()).toBe(0);
+      expect(onboarding.hidden).toBe(true);
+
+      // 3. Reopen without onboardingFunnel (already reset after close), then summary-only update(summary3) also performs 0 DOM writes on onboardingSection
+      modal.close();
+      dialog.resetWriteStatsDeep();
+      modal.open(summary2);
+      expect(onboarding.hidden).toBe(true);
+      expect(onboarding.totalWritesDeep()).toBe(0);
+
+      dialog.resetWriteStatsDeep();
+      modal.update(summary3);
+      expect(dialog.totalWritesDeep()).toBeGreaterThan(0);
+      expect(onboarding.totalWritesDeep()).toBe(0);
+      expect(onboarding.hidden).toBe(true);
+    } finally {
+      modal.destroy();
+    }
+  });
+
   it('satisfies auditStylesCssRedlines, required .nc-chronicle-onboarding-* CSS rules, zero runtime funnel imports, zero innerHTML, and zero forbidden terms/slang', () => {
     const css = readWorkspaceFile('src/ui/styles.css');
     const strippedCss = stripCssCommentsAndStrings(css);

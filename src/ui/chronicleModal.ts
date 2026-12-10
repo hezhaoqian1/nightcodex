@@ -280,9 +280,10 @@ function resolveNextOnboardingStepLabel(report: OnboardingFunnelReport): string 
     typeof report.firstMissingStep === 'string' && report.firstMissingStep.length > 0
       ? report.firstMissingStep
       : null;
+  const scanLimit = Math.min(steps.length, MAX_ONBOARDING_STEPS);
 
   if (firstMissingId !== null) {
-    for (let i = 0; i < steps.length; i += 1) {
+    for (let i = 0; i < scanLimit; i += 1) {
       const candidate = steps[i];
       if (
         candidate !== null &&
@@ -296,7 +297,7 @@ function resolveNextOnboardingStepLabel(report: OnboardingFunnelReport): string 
     }
   }
 
-  for (let i = 0; i < steps.length; i += 1) {
+  for (let i = 0; i < scanLimit; i += 1) {
     const candidate = steps[i];
     if (
       candidate !== null &&
@@ -438,6 +439,7 @@ export function mountChronicleModal(
   let currentIsPreview = false;
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
   let currentOnboardingFunnel: OnboardingFunnelReport | null = null;
+  let onboardingRendered = false;
   let lastRenderSignature: string | null = null;
   let lastBackupControlsPreview: boolean | null = null;
   let previouslyFocused: FocusableLike | null = null;
@@ -855,6 +857,10 @@ export function mountChronicleModal(
   };
 
   const resetOnboardingProgress = (): void => {
+    if (!onboardingRendered) {
+      return;
+    }
+    onboardingRendered = false;
     onboardingSection.hidden = true;
     onboardingSection.classList.remove('nc-chronicle-onboarding--complete');
     onboardingCountEl.textContent = '';
@@ -870,6 +876,7 @@ export function mountChronicleModal(
       resetOnboardingProgress();
       return;
     }
+    onboardingRendered = true;
     onboardingSection.hidden = false;
     onboardingSection.classList.toggle('nc-chronicle-onboarding--complete', normalized.isComplete);
     onboardingCountEl.textContent = normalized.countText;

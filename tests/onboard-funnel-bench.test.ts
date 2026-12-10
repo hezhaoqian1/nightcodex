@@ -2808,4 +2808,273 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       expect(decision.input.type).toBe('use_skill');
     }
   });
+
+  it('[f93cfd32 P2-1] returns false when prevActive is already fainted (hp <= 0) before step even on phase_changed->gameover or empty events with state delta', () => {
+    const baseRun = createRun(20261210, {
+      starterParty: [{ speciesId: 'echo_well' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const faintedLead: CreatureInstance = {
+      ...baseRun.party.members[0]!,
+      uid: 'ally_already_fainted',
+      hp: 0,
+      maxHp: 40,
+      charge: 2,
+      maxCharge: 4,
+    };
+    const benchAlly: CreatureInstance = {
+      ...baseRun.party.members[1]!,
+      uid: 'ally_bench_p2_1',
+      hp: 40,
+      maxHp: 40,
+      charge: 1,
+      maxCharge: 4,
+    };
+    const enemy: CreatureInstance = {
+      uid: 'enemy_p2_1',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+      level: 1,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 10,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 30,
+      skillIds: ['seal_etch'],
+      affixes: [],
+      statuses: [],
+    };
+    const battle: BattleState = {
+      turn: 1,
+      encounterId: 'enc-f93cfd32-p2-1',
+      enemies: [enemy],
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: enemy.uid,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 30,
+        chanceBp: 2500,
+        breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      isBoss: false,
+    };
+    const prevState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relics: [],
+      party: { ...baseRun.party, activeIndex: 0, members: [faintedLead, benchAlly] },
+      battle,
+    };
+    const gameoverState: RunState = {
+      ...prevState,
+      phase: 'gameover',
+      battle: null,
+    };
+    const enemyUids = new Set([enemy.uid]);
+
+    // 1. Already-fainted active (hp: 0) + non-empty phase_changed->gameover (no unit_fainted in events) MUST return false
+    const phaseChangedEvents: readonly SimEvent[] = [
+      { type: 'phase_changed', from: 'battle', to: 'gameover' },
+    ];
+    expect(
+      didActiveSkillExecute(phaseChangedEvents, faintedLead.uid, enemyUids, prevState, gameoverState),
+    ).toBe(false);
+    expect(
+      didActiveSkillExecute(phaseChangedEvents, faintedLead.uid, undefined, prevState, gameoverState),
+    ).toBe(false);
+
+    // 2. Already-fainted active (hp: 0) + empty events with incidental state delta MUST also return false
+    const nextStateWithIncidentalDelta: RunState = {
+      ...prevState,
+      party: {
+        ...prevState.party,
+        members: [faintedLead, { ...benchAlly, charge: benchAlly.charge + 1 }],
+      },
+      battle: {
+        ...battle,
+        skillCooldowns: { [`${faintedLead.uid}:echo_lullaby`]: 2 },
+      },
+    };
+    expect(
+      didActiveSkillExecute([], faintedLead.uid, enemyUids, prevState, nextStateWithIncidentalDelta),
+    ).toBe(false);
+
+    // 3. Non-finite hp (NaN) on prevActive is also treated as fainted -> false
+    const nanHpState: RunState = {
+      ...prevState,
+      party: {
+        ...prevState.party,
+        members: [{ ...faintedLead, hp: Number.NaN }, benchAlly],
+      },
+    };
+    expect(
+      didActiveSkillExecute(phaseChangedEvents, faintedLead.uid, enemyUids, nanHpState, gameoverState),
+    ).toBe(false);
+  });
+
+  it('[f93cfd32 P2-2] credits zero-event cast when a mid-turn summoned add (outside turn-start enemyUids/prevEnemies) KOs slow active via EOT attack_resolved', () => {
+    const baseRun = createRun(20261210, {
+      starterParty: [{ speciesId: 'echo_well' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const slowWell: CreatureInstance = {
+      ...baseRun.party.members[0]!,
+      uid: 'ally_solo_well_p2_2',
+      hp: 5,
+      maxHp: 5,
+      shield: 0,
+      def: 0,
+      spd: 1,
+      charge: baseRun.party.members[0]!.maxCharge,
+      statuses: [],
+    };
+    const fastBoss: CreatureInstance = {
+      uid: 'enemy_fast_boss_p2_2',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+      level: 3,
+      hp: 150,
+      maxHp: 150,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 99,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 30,
+      skillIds: ['seal_etch'],
+      affixes: [],
+      statuses: [],
+    };
+    const battle: BattleState = {
+      turn: 1,
+      encounterId: 'enc-f93cfd32-p2-2',
+      enemies: [fastBoss],
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: fastBoss.uid,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 30,
+        chanceBp: 2500,
+        breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      isBoss: true,
+    };
+    const prevState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relics: [],
+      party: { ...baseRun.party, activeIndex: 0, members: [slowWell] },
+      battle,
+    };
+    const nextState: RunState = {
+      ...prevState,
+      phase: 'gameover',
+      battle: null,
+      party: {
+        ...prevState.party,
+        members: [{ ...slowWell, hp: 0 }],
+      },
+    };
+
+    // Explicit turn-start enemyUids Set contains ONLY fastBoss — NOT the mid-turn summoned add
+    const turnStartEnemyUids = new Set([fastBoss.uid]);
+    const summonedAddUid = 'enemy_summoned_add_p2_2';
+
+    // 1. Fast boss chips slowWell during turn queue, slowWell casts zero-event echo_lullaby, then summoned add KOs slowWell via EOT corrode_seep
+    const chipThenSummonedAddEotEvents: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: fastBoss.uid,
+        targetUid: slowWell.uid,
+        skillId: 'seal_etch',
+        damage: 2,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      {
+        type: 'attack_resolved',
+        actorUid: summonedAddUid,
+        targetUid: slowWell.uid,
+        skillId: 'corrode_seep',
+        damage: 10,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: slowWell.uid, side: 'player' },
+      { type: 'phase_changed', from: 'battle', to: 'gameover' },
+    ];
+    expect(
+      didActiveSkillExecute(
+        chipThenSummonedAddEotEvents,
+        slowWell.uid,
+        turnStartEnemyUids,
+        prevState,
+        nextState,
+      ),
+    ).toBe(true);
+
+    // 2. Summoned add alone KOs slowWell via EOT echo_discharge (no prior fastBoss hit) with explicit turn-start enemyUids Set
+    const summonedAddEotOnlyEvents: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: summonedAddUid,
+        targetUid: slowWell.uid,
+        skillId: 'echo_discharge',
+        damage: 10,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: slowWell.uid, side: 'player' },
+      { type: 'phase_changed', from: 'battle', to: 'gameover' },
+    ];
+    expect(
+      didActiveSkillExecute(
+        summonedAddEotOnlyEvents,
+        slowWell.uid,
+        turnStartEnemyUids,
+        prevState,
+        nextState,
+      ),
+    ).toBe(true);
+  });
 });
