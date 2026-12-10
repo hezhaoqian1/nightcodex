@@ -666,4 +666,40 @@ describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () 
     const overrunDelays = overrunSpy.mock.calls.map(([, ctx]) => (ctx as VfxTriggerContext | undefined)?.delayMs ?? 0);
     expect(overrunDelays).toEqual([0, 200, 400, 445, 490, 535, 625]);
   });
+
+  it('10. [Audit c910e9b2 P2-A] highlights hybrid detonate hit #2 even when stacks were gained mid-turn or prevBattleView is null', () => {
+    const scene = createScene();
+    const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+    const sfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+
+    // Ally starts turn with ember=0 (e.g. gains ember mid-turn via ember_flare on_hit before casting ember_cauldron)
+    const zeroEmberAlly = makeUnit({ instanceId: 'ally_1', element: 'fire', isActive: true, statuses: [] });
+    const foe = makeUnit({ instanceId: 'foe_1', element: 'wood', isActive: true, statuses: [] });
+
+    const midTurnEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 18, effectiveness: 'neutral', label: '18' },
+      { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 28, effectiveness: 'neutral', label: '28' },
+    ];
+    const simEvs: SimEvent[] = [
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'ember_cauldron', damage: 18 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'ember_cauldron', damage: 28 } as unknown as SimEvent,
+    ];
+    const prevBattle = makeBattleView({ allies: [zeroEmberAlly], foes: [foe] });
+    const nextBattle = makeBattleView({ allies: [zeroEmberAlly], foes: [foe], recentEvents: midTurnEvents });
+
+    scene.triggerFeedbackForStep(makeBattleRunState(simEvs), makeVm(nextBattle), prevBattle);
+    expect((vfxSpy.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect((vfxSpy.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+    expect(sfxSpy.mock.calls[0]?.[0]?.isCrit).toBe(false);
+    expect(sfxSpy.mock.calls[1]?.[0]?.isCrit).toBe(true);
+
+    // Opening turn (prevBattleView === null): 2-hit ember_cauldron still highlights detonate hit #2 (never base hit #1)
+    vfxSpy.mockClear();
+    sfxSpy.mockClear();
+    scene.triggerFeedbackForStep(makeBattleRunState(simEvs), makeVm(nextBattle), null);
+    expect((vfxSpy.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect((vfxSpy.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+    expect(sfxSpy.mock.calls[0]?.[0]?.isCrit).toBe(false);
+    expect(sfxSpy.mock.calls[1]?.[0]?.isCrit).toBe(true);
+  });
 });

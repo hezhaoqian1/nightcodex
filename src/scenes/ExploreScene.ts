@@ -767,28 +767,41 @@ interface StageHudRect {
 const SKILL_VFX_CATALOG = buildSkillVfxCatalog(CONTENT_PACK.skills);
 interface SkillDetonateHighlightMeta {
   readonly baseDamageHitsBeforeDetonate: number;
+  readonly hasPostDetonateDamage: boolean;
   readonly offensiveDetonate: { readonly statusId: string; readonly from: 'self' | 'target' } | null;
 }
 const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHighlightMeta> = new Map(
   CONTENT_PACK.skills.map((sk) => {
     const effects = Array.isArray(sk.effects) ? sk.effects : [];
     let baseDamageHitsBeforeDetonate = 0;
+    let hasPostDetonateDamage = false;
+    let sawDetonate = false;
     let offensiveDetonate: { readonly statusId: string; readonly from: 'self' | 'target' } | null =
       null;
     for (let i = 0; i < effects.length; i += 1) {
       const e = effects[i];
       if (e == null) continue;
       if (e.kind === 'detonate_status') {
-        if (e.bonusEffect !== 'shield') {
-          offensiveDetonate = { statusId: e.statusId, from: e.from };
+        if (!sawDetonate) {
+          sawDetonate = true;
+          if (e.bonusEffect !== 'shield') {
+            offensiveDetonate = { statusId: e.statusId, from: e.from };
+          }
         }
-        break;
+        continue;
       }
       if (e.kind === 'damage') {
-        baseDamageHitsBeforeDetonate += Math.max(1, Math.floor(e.hits ?? 1));
+        if (!sawDetonate) {
+          baseDamageHitsBeforeDetonate += Math.max(1, Math.floor(e.hits ?? 1));
+        } else {
+          hasPostDetonateDamage = true;
+        }
       }
     }
-    return [sk.id, { baseDamageHitsBeforeDetonate, offensiveDetonate }] as const;
+    return [
+      sk.id,
+      { baseDamageHitsBeforeDetonate, hasPostDetonateDamage, offensiveDetonate },
+    ] as const;
   }),
 );
 const SHIELD_GRANTING_SKILL_IDS: ReadonlySet<string> = new Set(
@@ -13257,29 +13270,32 @@ export class ExploreScene extends Phaser.Scene {
                   const seenHybridHits =
                     (this.scratchDetonateHitsSeenByCastKey?.get(detCastKey) ?? 0) + 1;
                   this.scratchDetonateHitsSeenByCastKey?.set(detCastKey, seenHybridHits);
-                  if (
-                    seenHybridHits > detMeta.baseDamageHitsBeforeDetonate &&
-                    prevBattleView !== null
-                  ) {
-                    const ownerUid =
-                      detMeta.offensiveDetonate.from === 'self'
-                        ? battleEv.sourceId
-                        : battleEv.targetId;
-                    if (ownerUid !== null) {
-                      const preOwner =
-                        prevBattleView.foes.find((u) => u != null && u.instanceId === ownerUid) ??
-                        prevBattleView.allies.find((u) => u != null && u.instanceId === ownerUid);
-                      if (
-                        preOwner !== undefined &&
-                        Array.isArray(preOwner.statuses) &&
-                        preOwner.statuses.some(
-                          (s) =>
-                            s != null &&
-                            s.id === detMeta.offensiveDetonate!.statusId &&
-                            s.stacks > 0,
-                        )
-                      ) {
-                        tacticalHighlight = 'detonate';
+                  if (seenHybridHits > detMeta.baseDamageHitsBeforeDetonate) {
+                    if (!detMeta.hasPostDetonateDamage) {
+                      tacticalHighlight = 'detonate';
+                    } else if (prevBattleView !== null) {
+                      const ownerUid =
+                        detMeta.offensiveDetonate.from === 'self'
+                          ? battleEv.sourceId
+                          : battleEv.targetId;
+                      if (ownerUid !== null) {
+                        const preOwner =
+                          prevBattleView.foes.find((u) => u != null && u.instanceId === ownerUid) ??
+                          prevBattleView.allies.find(
+                            (u) => u != null && u.instanceId === ownerUid,
+                          );
+                        if (
+                          preOwner !== undefined &&
+                          Array.isArray(preOwner.statuses) &&
+                          preOwner.statuses.some(
+                            (s) =>
+                              s != null &&
+                              s.id === detMeta.offensiveDetonate!.statusId &&
+                              s.stacks > 0,
+                          )
+                        ) {
+                          tacticalHighlight = 'detonate';
+                        }
                       }
                     }
                   }
