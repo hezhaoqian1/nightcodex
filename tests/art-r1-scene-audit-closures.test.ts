@@ -1160,7 +1160,8 @@ describe('Audit Closure #4 (4e573b81 P2-1/P2-2): traceEllipseSafe/traceElliptica
     const access = scene as unknown as SceneAuditAccess;
 
     try {
-      // (a) End-to-end stale-path proof via drawBattleUnitWithPedestal with degenerate size=0
+      // (a) Stricter [P2-1] contract: drawBattleUnitWithPedestal with degenerate size=0 cleanly no-ops
+      //     (0 fills, 0 strokes) so the pre-existing stale (11,22)->(77,88) path is never painted.
       const rec = createCanvasRecorder();
       rec.ctx.beginPath();
       rec.ctx.moveTo(11, 22);
@@ -1175,12 +1176,8 @@ describe('Audit Closure #4 (4e573b81 P2-1/P2-2): traceEllipseSafe/traceElliptica
         isFront: true,
       });
 
-      const contactShadowFill = rec.fills.find(
-        (f) => f.fillStyle === withAlpha(PALETTE.inkDeep, 0.42),
-      );
-      expect(contactShadowFill).toBeDefined();
-      // Must NOT repaint the stale (11,22)->(77,88) path!
-      expect(contactShadowFill!.pathPoints).toEqual([]);
+      expect(rec.fills).toHaveLength(0);
+      expect(rec.strokes).toHaveLength(0);
       expect(rec.saveDepth()).toBe(0);
       expect(rec.nonFinite).toEqual([]);
 

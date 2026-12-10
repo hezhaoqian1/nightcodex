@@ -3692,6 +3692,20 @@ function isBattleUnitObject(u: unknown): u is UnitView {
   return u != null && typeof u === 'object' && !Array.isArray(u);
 }
 
+function normalizeBossStage(
+  bossStage: BattleView['bossStage'] | null | undefined,
+): NonNullable<BattleView['bossStage']> | null {
+  return bossStage != null && typeof bossStage === 'object' && !Array.isArray(bossStage)
+    ? bossStage
+    : null;
+}
+
+function getFiniteGlobalAlpha(ctx: CanvasRenderingContext2D): number {
+  return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+    ? clamp(ctx.globalAlpha, 0, 1)
+    : 1;
+}
+
 function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBattleUnits {
   if (lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
     return lastResolvedBattleUnits;
@@ -4110,8 +4124,8 @@ function drawBattleDuelingDais(
     ctx.stroke();
 
     // 2. Boss ancient-altar outer diamond-crest floor inscription beneath units
-    const bossStage = battle.bossStage;
-    if (bossStage !== undefined) {
+    const bossStage = normalizeBossStage(battle.bossStage);
+    if (bossStage !== null) {
       // Phase I calm base ancient-altar diamond crest
       traceDiamond(ctx, cx, cy, 368, 76, 1, 1, 0);
       ctx.strokeStyle = BATTLE_BOSS_ALTAR_CREST;
@@ -4144,13 +4158,18 @@ function drawBattleDuelingDais(
       }
 
       // Active boss charge: low-frequency dangerCoral outer warning halo (<= 0.14 alpha; static in calm mode)
-      if ((bossStage.hp ?? 1) > 0 && bossStage.charge != null) {
+      const bossAlive =
+        bossStage.hp === undefined ||
+        (typeof bossStage.hp === 'number' && Number.isFinite(bossStage.hp) && bossStage.hp > 0);
+      if (bossAlive && bossStage.charge != null) {
+        const safeTime = Number.isFinite(animTimeSec) ? animTimeSec : 0;
         const chargeAlphaScale = calmMode
           ? 1
-          : 0.72 + 0.28 * (0.5 + 0.5 * Math.sin(animTimeSec * 2.2));
+          : 0.72 + 0.28 * (0.5 + 0.5 * Math.sin(safeTime * 2.2));
+        const baseAlpha = getFiniteGlobalAlpha(ctx);
         ctx.save();
         try {
-          ctx.globalAlpha *= chargeAlphaScale;
+          ctx.globalAlpha = baseAlpha * chargeAlphaScale;
           traceDiamond(ctx, cx, cy, 412, 88, 1, 1, 0);
           ctx.strokeStyle = BATTLE_BOSS_ALTAR_CHARGE_HALO;
           ctx.lineWidth = 3.6;
@@ -4161,6 +4180,7 @@ function drawBattleDuelingDais(
           ctx.lineWidth = 1.4;
           ctx.stroke();
         } finally {
+          ctx.globalAlpha = baseAlpha;
           ctx.restore();
         }
       }
@@ -15589,9 +15609,10 @@ export class ExploreScene extends Phaser.Scene {
     } else if (vm.phase === 'battle' && vm.battle !== null) {
       this.renderBattleStage(ctx, vm.battle, w, h, false, entSnap.active ? entSnap : null);
       if (entSnap.active) {
+        const battleBossStage = normalizeBossStage(vm.battle.bossStage);
         if (entSnap.phase === 'arrive') {
           const bannerLayout =
-            vm.battle.bossStage !== undefined
+            battleBossStage !== null
               ? computeBossArriveBannerLayout(w, h)
               : computeBattleArriveBannerLayout(w, h);
           ctx.save();
@@ -15607,11 +15628,11 @@ export class ExploreScene extends Phaser.Scene {
         } else {
           this.battleEntrance.drawOverlay(ctx, w, h);
         }
-        if (vm.battle.bossStage !== undefined && entSnap.bannerAlpha > 0.01) {
+        if (battleBossStage !== null && entSnap.bannerAlpha > 0.01) {
           const calm = this.reducedMotion || this.reducedStimulus;
           drawBossEntranceWarning(
             ctx,
-            vm.battle.bossStage.archetypeId,
+            battleBossStage.archetypeId,
             this.elapsedSec,
             calm,
             w,
@@ -18665,10 +18686,17 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // 2. Combat stage world (subject to damped camera shake, clamped to ±6px combined)
-    const drawStagePlates = entrance === null || entrance.plateAlpha > 0.01;
+    const safePlateAlpha =
+      entrance !== null && Number.isFinite(entrance.plateAlpha)
+        ? clamp(entrance.plateAlpha, 0, 1)
+        : 1;
+    const drawStagePlates = entrance === null || (Number.isFinite(entrance.plateAlpha) && entrance.plateAlpha > 0.01);
+    const bossStage = normalizeBossStage(battle.bossStage);
     const showBossHudBar =
-      battle.bossStage !== undefined &&
-      (battle.bossStage.hp > 0 || primaryFoe === null || primaryFoe.isBoss);
+      bossStage !== null &&
+      ((Number.isFinite(bossStage.hp) && bossStage.hp > 0) ||
+        primaryFoe === null ||
+        primaryFoe.isBoss);
     ctx.save();
     try {
       ctx.translate(camX, camY);
@@ -18733,11 +18761,13 @@ export class ExploreScene extends Phaser.Scene {
         this.drawBattleUnitWithPedestal(ctx, entry, entrance);
         if (isTargeted) {
           if (entrance !== null) {
+            const baseAlpha = getFiniteGlobalAlpha(ctx);
             ctx.save();
             try {
-              ctx.globalAlpha *= entrance.plateAlpha;
+              ctx.globalAlpha = baseAlpha * safePlateAlpha;
               this.drawTargetLockReticle(ctx, entry);
             } finally {
+              ctx.globalAlpha = baseAlpha;
               ctx.restore();
             }
           } else {
@@ -18745,11 +18775,13 @@ export class ExploreScene extends Phaser.Scene {
           }
         } else if (isBackSnipeTarget) {
           if (entrance !== null) {
+            const baseAlpha = getFiniteGlobalAlpha(ctx);
             ctx.save();
             try {
-              ctx.globalAlpha *= entrance.plateAlpha;
+              ctx.globalAlpha = baseAlpha * safePlateAlpha;
               this.drawBackSnipeIndicator(ctx, entry);
             } finally {
+              ctx.globalAlpha = baseAlpha;
               ctx.restore();
             }
           } else {
@@ -18777,11 +18809,13 @@ export class ExploreScene extends Phaser.Scene {
         this.drawBattleUnitWithPedestal(ctx, entry, entrance);
         if (isTargeted) {
           if (entrance !== null) {
+            const baseAlpha = getFiniteGlobalAlpha(ctx);
             ctx.save();
             try {
-              ctx.globalAlpha *= entrance.plateAlpha;
+              ctx.globalAlpha = baseAlpha * safePlateAlpha;
               this.drawTargetLockReticle(ctx, entry);
             } finally {
+              ctx.globalAlpha = baseAlpha;
               ctx.restore();
             }
           } else {
@@ -18827,11 +18861,12 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
 
+        const plateBaseAlpha = entrance !== null ? getFiniteGlobalAlpha(ctx) : 1;
         ctx.save();
         try {
           if (entrance !== null) {
             ctx.translate(0, entrance.plateOffsetY);
-            ctx.globalAlpha *= entrance.plateAlpha;
+            ctx.globalAlpha = plateBaseAlpha * safePlateAlpha;
           }
           if (backSnipeEntry !== null) {
             this.drawBackSnipePill(ctx, backSnipeEntry, backSnipeKeys, activeSynergyHudRect);
@@ -18984,6 +19019,9 @@ export class ExploreScene extends Phaser.Scene {
             );
           }
         } finally {
+          if (entrance !== null) {
+            ctx.globalAlpha = plateBaseAlpha;
+          }
           ctx.restore();
         }
       }
@@ -18995,20 +19033,24 @@ export class ExploreScene extends Phaser.Scene {
     // Drawn BEFORE overlay VFX so callouts & boss intro banner never get buried behind drawBossHudBar.
     // Suppressed during post-pact outro (hidePrimaryFoePlate) so bound foe never lingers alive on the rail.
     if (drawStagePlates) {
+      const railBaseAlpha = entrance !== null ? getFiniteGlobalAlpha(ctx) : 1;
       ctx.save();
       try {
         if (entrance !== null) {
           ctx.translate(0, entrance.plateOffsetY);
-          ctx.globalAlpha *= entrance.plateAlpha;
+          ctx.globalAlpha = railBaseAlpha * safePlateAlpha;
         }
         if (!hidePrimaryFoePlate) {
           this.drawFixedTurnOrderRail(ctx, battle, primaryFoe, isWarmup);
         }
-        if (showBossHudBar && !hidePrimaryFoePlate && battle.bossStage !== undefined) {
+        if (showBossHudBar && !hidePrimaryFoePlate && bossStage !== null) {
           const calm = this.reducedMotion || this.reducedStimulus;
-          drawBossHudBar(ctx, battle.bossStage, this.elapsedSec, calm, width);
+          drawBossHudBar(ctx, bossStage, this.elapsedSec, calm, width);
         }
       } finally {
+        if (entrance !== null) {
+          ctx.globalAlpha = railBaseAlpha;
+        }
         ctx.restore();
       }
     }
@@ -19546,7 +19588,21 @@ export class ExploreScene extends Phaser.Scene {
     entry: PositionedBattleUnit,
     entrance: BattleEntranceSnapshot | null = null,
   ): void {
+    if (entry == null || typeof entry !== 'object') {
+      return;
+    }
     const { unit, pos, size, isFront } = entry;
+    if (
+      !isBattleUnitObject(unit) ||
+      pos == null ||
+      typeof pos !== 'object' ||
+      !Number.isFinite(pos.x) ||
+      !Number.isFinite(pos.y) ||
+      !Number.isFinite(size) ||
+      size <= 0
+    ) {
+      return;
+    }
     const plinthY = pos.y + size * 0.37;
     const isLiving = Number.isFinite(unit.hp) && unit.hp > 0;
     const isFainted = !isLiving;
@@ -19590,14 +19646,15 @@ export class ExploreScene extends Phaser.Scene {
     const renderScaleX = useFaintedPose ? FAINTED_RESTING_POSE.scaleX : tf.scaleX;
     const renderScaleY = useFaintedPose ? FAINTED_RESTING_POSE.scaleY : tf.scaleY;
     const renderAlpha = (useFaintedPose ? FAINTED_RESTING_POSE.alpha : tf.alpha) * entranceAlpha;
-    if (renderAlpha <= 0.01) {
+    if (!Number.isFinite(renderAlpha) || renderAlpha <= 0.01) {
       return;
     }
+    const safeRenderAlpha = clamp(renderAlpha, 0, 1);
     const animTimeSec = this.getAnimTimeSec();
     const drawStatusAuras =
       isLiving &&
       entrance === null &&
-      renderAlpha > 0.05 &&
+      safeRenderAlpha > 0.05 &&
       !isBoundDissolved &&
       hasVisibleStatusAura(unit);
 
@@ -19617,20 +19674,23 @@ export class ExploreScene extends Phaser.Scene {
       SCRATCH_STATUS_AURA_UNDERLAY.animTimeSec = animTimeSec;
       SCRATCH_STATUS_AURA_UNDERLAY.reducedMotion = this.reducedMotion;
       SCRATCH_STATUS_AURA_UNDERLAY.reducedStimulus = this.reducedStimulus;
+      const underlayBaseAlpha = getFiniteGlobalAlpha(ctx);
       ctx.save();
       try {
-        ctx.globalAlpha *= renderAlpha;
+        ctx.globalAlpha = underlayBaseAlpha * safeRenderAlpha;
         drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_UNDERLAY);
       } finally {
         SCRATCH_STATUS_AURA_UNDERLAY.statuses = undefined;
         SCRATCH_STATUS_AURA_UNDERLAY.clanTelemetry = undefined;
+        ctx.globalAlpha = underlayBaseAlpha;
         ctx.restore();
       }
     }
 
+    const bodyBaseAlpha = getFiniteGlobalAlpha(ctx);
     ctx.save();
     try {
-      ctx.globalAlpha *= renderAlpha;
+      ctx.globalAlpha = bodyBaseAlpha * safeRenderAlpha;
       ctx.translate(pos.x + renderOffsetX, pos.y + renderOffsetY);
       ctx.scale(renderScaleX, renderScaleY);
 
@@ -19673,6 +19733,7 @@ export class ExploreScene extends Phaser.Scene {
         animTimeSec,
       );
     } finally {
+      ctx.globalAlpha = bodyBaseAlpha;
       ctx.restore();
     }
 
@@ -19692,13 +19753,15 @@ export class ExploreScene extends Phaser.Scene {
       SCRATCH_STATUS_AURA_OVERLAY.animTimeSec = animTimeSec;
       SCRATCH_STATUS_AURA_OVERLAY.reducedMotion = this.reducedMotion;
       SCRATCH_STATUS_AURA_OVERLAY.reducedStimulus = this.reducedStimulus;
+      const overlayBaseAlpha = getFiniteGlobalAlpha(ctx);
       ctx.save();
       try {
-        ctx.globalAlpha *= renderAlpha;
+        ctx.globalAlpha = overlayBaseAlpha * safeRenderAlpha;
         drawUnitStatusAuras(ctx, SCRATCH_STATUS_AURA_OVERLAY);
       } finally {
         SCRATCH_STATUS_AURA_OVERLAY.statuses = undefined;
         SCRATCH_STATUS_AURA_OVERLAY.clanTelemetry = undefined;
+        ctx.globalAlpha = overlayBaseAlpha;
         ctx.restore();
       }
     }
@@ -19742,9 +19805,10 @@ export class ExploreScene extends Phaser.Scene {
     const safeSlideX = Number.isFinite(slideX) ? slideX : 0;
     const hoveredLiving = isHovered && !isFainted;
 
+    const badgeBaseAlpha = getFiniteGlobalAlpha(ctx);
     ctx.save();
     try {
-      ctx.globalAlpha *= safeAlpha;
+      ctx.globalAlpha = badgeBaseAlpha * safeAlpha;
       ctx.font = FONT_MONO_12;
       const textW = this.measureMono12CeilWidth(ctx, label);
       const rawBadgeW = Math.max(28, textW + ALLY_KEY_BADGE_PAD_X);
@@ -19784,6 +19848,7 @@ export class ExploreScene extends Phaser.Scene {
         2,
       );
     } finally {
+      ctx.globalAlpha = badgeBaseAlpha;
       ctx.restore();
     }
   }
