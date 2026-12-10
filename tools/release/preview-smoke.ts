@@ -1,0 +1,2935 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  DEFAULT_BROWSER_RUN_MODE_FLAGS,
+  resolveBrowserRunModeFlags,
+  type BrowserRunModeFlags,
+} from '../../src/save/browserModes';
+import {
+  RUN_STORAGE_KEY,
+  loadRunSave,
+  type StorageLike,
+} from '../../src/save/storage';
+import {
+  attachMeasuredHzToEnvironment,
+  killProcessTree,
+  launchManagedChrome,
+  removeDirWithRetry,
+  resolvePlaytestEnvironment,
+  resolveTmpRoot,
+  sleep,
+  startViteServer,
+  type BrowserErrorEvent,
+  type CdpBrowserClient,
+  type CdpPage,
+  type ManagedChromeHandle,
+  type PlaytestEnvironmentInfo,
+  type ViteServerHandle,
+} from '../playtest/cdp';
+import {
+  configureMotionPreset,
+  playRunOnPage,
+  validateBattleEntries,
+  validateRunPerfBudget,
+  waitForAppReady,
+  waitForDomSync,
+  type PlaythroughSummary,
+} from '../playtest/playthrough';
+import {
+  collectProbeTelemetry,
+  installPassiveProbe,
+  markGameplayReadyAndAnchor,
+  readDomSnapshot,
+  verifyCanvasNonBlank,
+  type FramePacingSummary,
+  type LongTaskSummary,
+} from '../playtest/probe';
+import {
+  DIR_TO_KEY,
+  createShadowRun,
+  hashShadow,
+  serializeBrowserRunModeQuery,
+  stepShadow,
+} from '../playtest/strategy';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const THIS_DIR = path.dirname(THIS_FILE);
+export const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
+
+export const DEFAULT_PREVIEW_SMOKE_PORT = 16780;
+export const DEFAULT_PREVIEW_SMOKE_SEED = 42;
+export const DEFAULT_PREVIEW_SMOKE_FLOORS = 5;
+export const DEFAULT_PREVIEW_SMOKE_SUBPATH = '/nightcodex/v0.1.0/';
+export const MIN_SCREENSHOT_BYTES = 10_000;
+
+const PLAYTHROUGH_MAX_STEPS = 1200;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+const RESPONSIVE_BREAKPOINTS: ReadonlyArray<{ readonly width: number; readonly height: number }> = [
+  { width: 1024, height: 640 },
+  { width: 1440, height: 900 },
+  { width: 1280, height: 720 },
+];
+
+const MIME_TYPES_BY_EXT: Readonly<Record<string, string>> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.wasm': 'application/wasm',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/plain; charset=utf-8',
+};
+
+export interface PreviewSmokeOptions {
+  readonly repoRoot: string;
+  readonly distDir: string;
+  readonly port: number;
+  readonly seed: number;
+  readonly floors: number;
+  readonly subpath: string;
+  readonly screenshotsDir: string | null;
+  readonly skipDevParity: boolean;
+  readonly json: boolean;
+  readonly help: boolean;
+}
+
+export interface PreviewSmokeRunOptions {
+  readonly repoRoot?: string;
+  readonly distDir?: string;
+  readonly port: number;
+  readonly seed: number;
+  readonly floors: number;
+  readonly subpath: string;
+  readonly screenshotsDir: string | null;
+  readonly skipDevParity: boolean;
+  readonly json?: boolean;
+  readonly help?: boolean;
+  readonly signal?: AbortSignal;
+}
+
+export type SubpathStaticFileResolution =
+  | { readonly status: 200; readonly filePath: string; readonly contentType: string }
+  | { readonly status: 404 };
+
+export interface NetworkHttpError {
+  readonly url: string;
+  readonly status: number;
+  readonly mimeType: string;
+}
+
+export interface NetworkLoadingFailure {
+  readonly url: string;
+  readonly errorText: string;
+  readonly canceled: boolean;
+}
+
+export interface ResizeCheckpointReport {
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly canvasVisible: boolean;
+  readonly canvasRectWidth: number;
+  readonly canvasRectHeight: number;
+  readonly fitsViewport: boolean;
+  readonly aspectRatioOk: boolean;
+  readonly canvasNonBlank: boolean;
+  readonly ready: boolean;
+  readonly errorCount: number;
+  readonly passed: boolean;
+}
+
+export interface PageHideSaveCheckReport {
+  readonly passed: boolean;
+  readonly actionKey: string;
+  readonly rawPresent: boolean;
+  readonly status: string;
+  readonly stateHash: string | null;
+  readonly expectedStateHash: string;
+  readonly hashMatched: boolean;
+  readonly stepsTaken: number | null;
+  readonly expectedStepsTaken: number;
+  readonly reason?: string;
+}
+
+export interface RootSmokeCheckReport {
+  readonly ok: boolean;
+  readonly url: string;
+  readonly canvasWidth: number;
+  readonly canvasHeight: number;
+  readonly canvasNonBlank: boolean;
+  readonly emittedChunkUrls: readonly string[];
+  readonly emittedChunkCount: number;
+  readonly jsChunkCount: number;
+  readonly cssChunkCount: number;
+  readonly httpErrors: readonly NetworkHttpError[];
+  readonly loadingFailures: readonly NetworkLoadingFailure[];
+  readonly resizeChecks: readonly ResizeCheckpointReport[];
+  readonly pagehideSave: PageHideSaveCheckReport;
+  readonly unloadErrorCount: number;
+  readonly errors: readonly BrowserErrorEvent[];
+  readonly failureReasons: readonly string[];
+}
+
+export interface PreviewPlaythroughDigest {
+  readonly runLabel: string;
+  readonly url: string;
+  readonly seed: number;
+  readonly floors: number;
+  readonly outcome: PlaythroughSummary['outcome'];
+  readonly finalPhase: string;
+  readonly finalStateHash: string;
+  readonly browserDomDigest: string;
+  readonly floorReached: number;
+  readonly finalFloor: number;
+  readonly stepsTaken: number;
+  readonly battlesWon: number;
+  readonly pactsSucceeded: number;
+  readonly relicsCollected: number;
+  readonly emittedChunkUrls: readonly string[];
+  readonly emittedChunkCount: number;
+  readonly httpErrors: readonly NetworkHttpError[];
+  readonly loadingFailures: readonly NetworkLoadingFailure[];
+  readonly framePacing: FramePacingSummary;
+  readonly longTasks: LongTaskSummary;
+  readonly perfBudgetNotes: readonly string[];
+  readonly errorCount: number;
+  readonly desyncErrorCount: number;
+  readonly errors: readonly BrowserErrorEvent[];
+  readonly desyncErrors: readonly string[];
+  readonly passed: boolean;
+}
+
+export interface ScreenshotArtifactEntry {
+  readonly kind: 'explore' | 'battle' | 'final';
+  readonly filename: string;
+  readonly filePath: string;
+  readonly sourceTag: string;
+  readonly bytes: number;
+}
+
+export interface ScreenshotPassReport {
+  readonly passed: boolean;
+  readonly timestamp: string;
+  readonly outputDir: string;
+  readonly files: readonly ScreenshotArtifactEntry[];
+  readonly errorCount: number;
+  readonly desyncErrorCount: number;
+  readonly failureReasons: readonly string[];
+}
+
+export interface ParityComparisonReport {
+  readonly passed: boolean;
+  readonly diffs: readonly string[];
+}
+
+export interface DestroyLifecycleReport {
+  readonly passed: boolean;
+  readonly url: string;
+  readonly mounted: boolean;
+  readonly canvasNonBlankBeforeDestroy: boolean;
+  readonly stageShellPresentAfterDestroy: boolean;
+  readonly canvasCountAfterDestroy: number;
+  readonly testRootChildCountAfterDestroy: number;
+  readonly errors: readonly BrowserErrorEvent[];
+  readonly failureReasons: readonly string[];
+}
+
+export interface SubpathVerificationReport {
+  readonly ok: boolean;
+  readonly url: string;
+  readonly subpathPrefix: string;
+  readonly rootAsset404Verified: boolean;
+  readonly rootIndex404Verified: boolean;
+  readonly canvasNonBlank: boolean;
+  readonly playthrough: PreviewPlaythroughDigest;
+  readonly parityVsRootPreview: ParityComparisonReport;
+  readonly failureReasons: readonly string[];
+}
+
+export interface DevParityVerificationReport {
+  readonly ok: boolean;
+  readonly url: string;
+  readonly playthrough: PreviewPlaythroughDigest;
+  readonly parityVsRootPreview: ParityComparisonReport;
+  readonly parityVsSubpath: ParityComparisonReport;
+  readonly destroyLifecycle: DestroyLifecycleReport;
+  readonly failureReasons: readonly string[];
+}
+
+export interface PreviewSmokeReport {
+  readonly ok: boolean;
+  readonly environment: PlaytestEnvironmentInfo;
+  readonly options: {
+    readonly port: number;
+    readonly seed: number;
+    readonly floors: number;
+    readonly subpath: string;
+    readonly distDir: string;
+    readonly screenshotsDir: string | null;
+    readonly skipDevParity: boolean;
+  };
+  readonly rootPreview: {
+    readonly ok: boolean;
+    readonly url: string;
+    readonly smoke: RootSmokeCheckReport;
+    readonly playthrough: PreviewPlaythroughDigest;
+    readonly screenshots: ScreenshotPassReport | null;
+    readonly failureReasons: readonly string[];
+  };
+  readonly subpath: SubpathVerificationReport;
+  readonly devParitySkipped: boolean;
+  readonly devParity: DevParityVerificationReport | null;
+  readonly wallDurationMs: number;
+  readonly failureReasons: readonly string[];
+}
+
+export interface SubpathServerHandle {
+  readonly url: string;
+  readonly port: number;
+  stop(): Promise<void>;
+}
+
+export interface NetworkResponseRecord {
+  readonly url: string;
+  readonly status: number;
+  readonly mimeType: string;
+}
+
+export interface CanonicalScreenshotSelection {
+  readonly kind: 'explore' | 'battle' | 'final';
+  readonly filename: string;
+  readonly tag: string;
+  readonly sourcePath: string;
+}
+
+export interface PlaythroughStageFailureInput {
+  readonly stageLabel: string;
+  readonly expectedAssetPrefix: string | null;
+  readonly digest: PreviewPlaythroughDigest;
+  readonly canvasNonBlank: boolean;
+  readonly wrongPrefixAssetUrls: readonly string[];
+  readonly non200AssetUrls: readonly string[];
+  readonly jsChunkCount: number;
+  readonly cssChunkCount: number;
+}
+
+interface NetworkTrackerSnapshot {
+  readonly responses: readonly NetworkResponseRecord[];
+  readonly httpErrors: readonly NetworkHttpError[];
+  readonly loadingFailures: readonly NetworkLoadingFailure[];
+}
+
+interface NetworkTrackerHandle {
+  getSnapshot(): NetworkTrackerSnapshot;
+  stop(): Promise<void>;
+}
+
+function normalizePathForCompare(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  const rootPrefix = path.parse(resolved).root;
+  let normalized = resolved;
+  while (normalized.length > rootPrefix.length && normalized.endsWith(path.sep)) {
+    normalized = normalized.slice(0, -1);
+  }
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function pathsEqual(a: string, b: string): boolean {
+  return normalizePathForCompare(a) === normalizePathForCompare(b);
+}
+
+function isStrictSubpath(parent: string, child: string): boolean {
+  const normParent = normalizePathForCompare(parent);
+  const normChild = normalizePathForCompare(child);
+  if (normParent === normChild) {
+    return false;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normChild.startsWith(prefix);
+}
+
+function safeRealpath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    try {
+      return fs.realpathSync(resolved);
+    } catch {
+      return resolved;
+    }
+  }
+}
+
+function resolveStrictRealpath(targetPath: string): string {
+  try {
+    return fs.realpathSync.native(targetPath);
+  } catch {
+    return fs.realpathSync(targetPath);
+  }
+}
+
+function stripAnsi(text: string): string {
+  return text.replace(/\x1b\[[0-9;]*m/g, '');
+}
+
+function isValidSubpathPrefix(subpath: string): boolean {
+  if (
+    subpath.length <= 1 ||
+    !subpath.startsWith('/') ||
+    !subpath.endsWith('/') ||
+    subpath.includes('\0') ||
+    subpath.includes('\\') ||
+    subpath.includes('?') ||
+    subpath.includes('#') ||
+    /\s/.test(subpath) ||
+    /%2f|%5c/i.test(subpath)
+  ) {
+    return false;
+  }
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(subpath);
+  } catch {
+    return false;
+  }
+
+  if (
+    !decoded.startsWith('/') ||
+    !decoded.endsWith('/') ||
+    decoded.includes('\0') ||
+    decoded.includes('\\') ||
+    decoded.includes('?') ||
+    decoded.includes('#') ||
+    decoded.includes('..') ||
+    /\s/.test(decoded)
+  ) {
+    return false;
+  }
+
+  const rawInner = subpath.slice(1, -1);
+  const decodedInner = decoded.slice(1, -1);
+  if (rawInner.length === 0 || decodedInner.length === 0) {
+    return false;
+  }
+
+  for (const segment of rawInner.split('/')) {
+    if (segment.length === 0 || segment === '.' || segment === '..') {
+      return false;
+    }
+  }
+  for (const segment of decodedInner.split('/')) {
+    if (segment.length === 0 || segment === '.' || segment === '..' || segment.includes(':')) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function parseStrictBoundedInt(raw: string, flagName: string, min: number, max: number): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${flagName}="${raw}" (expected integer in [${min}, ${max}]).`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new Error(`Invalid ${flagName}="${raw}" (expected integer in [${min}, ${max}]).`);
+  }
+  return parsed;
+}
+
+function parseStrictNonNegSeed(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid --seed="${raw}" (expected non-negative safe integer).`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error(`Invalid --seed="${raw}" (expected non-negative safe integer).`);
+  }
+  return parsed;
+}
+
+export function parsePreviewSmokeArgs(
+  argv: readonly string[],
+  repoRoot: string = REPO_ROOT,
+): PreviewSmokeOptions {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const distDir = path.resolve(resolvedRepoRoot, 'dist');
+  let port = DEFAULT_PREVIEW_SMOKE_PORT;
+  let seed = DEFAULT_PREVIEW_SMOKE_SEED;
+  let floors = DEFAULT_PREVIEW_SMOKE_FLOORS;
+  let subpath = DEFAULT_PREVIEW_SMOKE_SUBPATH;
+  let screenshotsDir: string | null = null;
+  let skipDevParity = false;
+  let json = false;
+  let help = false;
+
+  const consumeValue = (flagName: string, index: number): { readonly value: string; readonly nextIndex: number } => {
+    const next = argv[index + 1];
+    if (next === undefined) {
+      throw new Error(`Option ${flagName} requires a value.`);
+    }
+    return { value: next, nextIndex: index + 1 };
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+    } else if (arg === '--skip-dev-parity') {
+      skipDevParity = true;
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '--port') {
+      const { value, nextIndex } = consumeValue('--port', i);
+      port = parseStrictBoundedInt(value, '--port', 1024, 65535);
+      i = nextIndex;
+    } else if (arg.startsWith('--port=')) {
+      port = parseStrictBoundedInt(arg.slice('--port='.length), '--port', 1024, 65535);
+    } else if (arg === '--seed') {
+      const { value, nextIndex } = consumeValue('--seed', i);
+      seed = parseStrictNonNegSeed(value);
+      i = nextIndex;
+    } else if (arg.startsWith('--seed=')) {
+      seed = parseStrictNonNegSeed(arg.slice('--seed='.length));
+    } else if (arg === '--floors') {
+      const { value, nextIndex } = consumeValue('--floors', i);
+      floors = parseStrictBoundedInt(value, '--floors', 1, 5);
+      i = nextIndex;
+    } else if (arg.startsWith('--floors=')) {
+      floors = parseStrictBoundedInt(arg.slice('--floors='.length), '--floors', 1, 5);
+    } else if (arg === '--subpath') {
+      const { value, nextIndex } = consumeValue('--subpath', i);
+      if (!isValidSubpathPrefix(value)) {
+        throw new Error(
+          `Invalid --subpath="${value}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+        );
+      }
+      subpath = value;
+      i = nextIndex;
+    } else if (arg.startsWith('--subpath=')) {
+      const value = arg.slice('--subpath='.length);
+      if (!isValidSubpathPrefix(value)) {
+        throw new Error(
+          `Invalid --subpath="${value}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+        );
+      }
+      subpath = value;
+    } else if (arg === '--screenshots-dir') {
+      const { value, nextIndex } = consumeValue('--screenshots-dir', i);
+      if (value.trim().length === 0 || value.startsWith('-') || value.includes('\0')) {
+        throw new Error('Option --screenshots-dir requires a non-empty directory path.');
+      }
+      screenshotsDir = path.resolve(resolvedRepoRoot, value);
+      i = nextIndex;
+    } else if (arg.startsWith('--screenshots-dir=')) {
+      const value = arg.slice('--screenshots-dir='.length);
+      if (value.trim().length === 0 || value.includes('\0')) {
+        throw new Error('Option --screenshots-dir requires a non-empty directory path.');
+      }
+      screenshotsDir = path.resolve(resolvedRepoRoot, value);
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown CLI flag: ${arg}`);
+    } else {
+      throw new Error(`Unexpected positional argument: ${arg}`);
+    }
+  }
+
+  return {
+    repoRoot: resolvedRepoRoot,
+    distDir,
+    port,
+    seed,
+    floors,
+    subpath,
+    screenshotsDir,
+    skipDevParity,
+    json,
+    help,
+  };
+}
+
+function resolveMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  return MIME_TYPES_BY_EXT[ext] ?? 'application/octet-stream';
+}
+
+function canonicalizeSubpathPrefix(subpathPrefix: string): string {
+  return new URL(subpathPrefix, 'http://127.0.0.1').pathname;
+}
+
+function stripSubpathPrefix(requestPathname: string, subpathPrefix: string): string | null {
+  if (!requestPathname.startsWith('/') || /%2f|%5c/i.test(requestPathname)) {
+    return null;
+  }
+  if (requestPathname.startsWith(subpathPrefix)) {
+    return requestPathname.slice(subpathPrefix.length);
+  }
+  const canonicalPrefix = canonicalizeSubpathPrefix(subpathPrefix);
+  if (requestPathname.startsWith(canonicalPrefix)) {
+    return requestPathname.slice(canonicalPrefix.length);
+  }
+
+  // Case-insensitive percent-encoded segment matching (e.g. /app/caf%c3%a9/ vs /app/café/)
+  const decodedPrefixSegments = subpathPrefix
+    .slice(1, -1)
+    .split('/')
+    .map((seg) => decodeURIComponent(seg));
+  const reqSegments = requestPathname.slice(1).split('/');
+  // Trailing slash after prefix requires at least prefixSegments.length + 1 entries
+  if (reqSegments.length < decodedPrefixSegments.length + 1) {
+    return null;
+  }
+  for (let i = 0; i < decodedPrefixSegments.length; i += 1) {
+    const rawSeg = reqSegments[i];
+    if (rawSeg === undefined || rawSeg.length === 0 || rawSeg === '.' || rawSeg === '..') {
+      return null;
+    }
+    let decodedSeg: string;
+    try {
+      decodedSeg = decodeURIComponent(rawSeg);
+    } catch {
+      return null;
+    }
+    if (decodedSeg !== decodedPrefixSegments[i]) {
+      return null;
+    }
+  }
+  return reqSegments.slice(decodedPrefixSegments.length).join('/');
+}
+
+export function resolveSubpathStaticFile(
+  distDir: string,
+  subpathPrefix: string,
+  requestPathname: string,
+): SubpathStaticFileResolution {
+  if (
+    typeof distDir !== 'string' ||
+    distDir.trim().length === 0 ||
+    distDir.includes('\0') ||
+    !isValidSubpathPrefix(subpathPrefix) ||
+    typeof requestPathname !== 'string' ||
+    requestPathname.includes('\0') ||
+    requestPathname.includes('\\') ||
+    requestPathname.includes('?') ||
+    requestPathname.includes('#')
+  ) {
+    return { status: 404 };
+  }
+
+  const rawRelPath = stripSubpathPrefix(requestPathname, subpathPrefix);
+  if (rawRelPath === null) {
+    return { status: 404 };
+  }
+  if (/%2f|%5c/i.test(rawRelPath)) {
+    return { status: 404 };
+  }
+
+  let decodedRelPath: string;
+  try {
+    decodedRelPath = decodeURIComponent(rawRelPath);
+  } catch {
+    return { status: 404 };
+  }
+
+  if (
+    decodedRelPath.includes('\0') ||
+    decodedRelPath.includes('\\') ||
+    decodedRelPath.includes('?') ||
+    decodedRelPath.includes('#')
+  ) {
+    return { status: 404 };
+  }
+
+  if (rawRelPath.length > 0) {
+    for (const seg of rawRelPath.split('/')) {
+      if (seg.length === 0 || seg === '.' || seg === '..') {
+        return { status: 404 };
+      }
+    }
+  }
+
+  const segments: readonly string[] =
+    decodedRelPath.length === 0 ? ['index.html'] : decodedRelPath.split('/');
+
+  for (const seg of segments) {
+    if (
+      seg.length === 0 ||
+      seg === '.' ||
+      seg === '..' ||
+      seg.startsWith('.') ||
+      seg.includes(':')
+    ) {
+      return { status: 404 };
+    }
+  }
+
+  const resolvedDistDir = path.resolve(distDir);
+  let distLstat: fs.Stats;
+  try {
+    distLstat = fs.lstatSync(resolvedDistDir);
+  } catch {
+    return { status: 404 };
+  }
+  if (distLstat.isSymbolicLink() || !distLstat.isDirectory()) {
+    return { status: 404 };
+  }
+
+  let realDistDir: string;
+  try {
+    realDistDir = resolveStrictRealpath(resolvedDistDir);
+  } catch {
+    return { status: 404 };
+  }
+
+  let cursor = resolvedDistDir;
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (seg === undefined) {
+      return { status: 404 };
+    }
+    cursor = path.join(cursor, seg);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(cursor);
+    } catch {
+      return { status: 404 };
+    }
+    if (st.isSymbolicLink()) {
+      return { status: 404 };
+    }
+    const isLast = i === segments.length - 1;
+    if (isLast) {
+      if (!st.isFile()) {
+        return { status: 404 };
+      }
+    } else if (!st.isDirectory()) {
+      return { status: 404 };
+    }
+  }
+
+  let realFilePath: string;
+  try {
+    realFilePath = resolveStrictRealpath(cursor);
+  } catch {
+    return { status: 404 };
+  }
+
+  if (!isStrictSubpath(realDistDir, realFilePath)) {
+    return { status: 404 };
+  }
+
+  return {
+    status: 200,
+    filePath: cursor,
+    contentType: resolveMimeType(cursor),
+  };
+}
+
+export function comparePreviewPlaythroughParity(
+  baseline: Pick<
+    PreviewPlaythroughDigest,
+    | 'finalStateHash'
+    | 'browserDomDigest'
+    | 'outcome'
+    | 'floorReached'
+    | 'finalFloor'
+    | 'stepsTaken'
+    | 'battlesWon'
+    | 'pactsSucceeded'
+    | 'relicsCollected'
+  >,
+  candidate: Pick<
+    PreviewPlaythroughDigest,
+    | 'finalStateHash'
+    | 'browserDomDigest'
+    | 'outcome'
+    | 'floorReached'
+    | 'finalFloor'
+    | 'stepsTaken'
+    | 'battlesWon'
+    | 'pactsSucceeded'
+    | 'relicsCollected'
+  >,
+): ParityComparisonReport {
+  const diffs: string[] = [];
+  const check = <T>(label: string, a: T, b: T): void => {
+    if (a !== b) {
+      diffs.push(`${label}: ${String(a)} !== ${String(b)}`);
+    }
+  };
+  check('finalStateHash', baseline.finalStateHash, candidate.finalStateHash);
+  check('browserDomDigest', baseline.browserDomDigest, candidate.browserDomDigest);
+  check('outcome', baseline.outcome, candidate.outcome);
+  check('floorReached', baseline.floorReached, candidate.floorReached);
+  check('finalFloor', baseline.finalFloor, candidate.finalFloor);
+  check('stepsTaken', baseline.stepsTaken, candidate.stepsTaken);
+  check('battlesWon', baseline.battlesWon, candidate.battlesWon);
+  check('pactsSucceeded', baseline.pactsSucceeded, candidate.pactsSucceeded);
+  check('relicsCollected', baseline.relicsCollected, candidate.relicsCollected);
+  return {
+    passed: diffs.length === 0,
+    diffs,
+  };
+}
+
+async function assertPortAvailable(port: number): Promise<void> {
+  // Bind exclusive listener first so busy ports fail immediately (<1ms) without waiting on connect timeout.
+  await new Promise<void>((resolve, reject) => {
+    const probeServer = net.createServer();
+    probeServer.unref();
+    probeServer.once('error', (err: NodeJS.ErrnoException) => {
+      const code = err.code ?? 'UNKNOWN';
+      reject(
+        new Error(
+          `Port ${port} on 127.0.0.1 is already in use (${code}); refusing to attach to an existing server.`,
+        ),
+      );
+    });
+    probeServer.once('listening', () => {
+      probeServer.close((closeErr) => {
+        if (closeErr !== undefined) {
+          reject(closeErr);
+        } else {
+          resolve();
+        }
+      });
+    });
+    probeServer.listen({ host: '127.0.0.1', port, exclusive: true });
+  });
+
+  // Secondary fast loopback connect probe catches non-exclusive/dual-stack listeners on Windows.
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const sock = net.createConnection({ host: '127.0.0.1', port });
+    const done = (err?: Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      sock.removeAllListeners();
+      // Keep a no-op error listener so teardown errors after destroy() never become uncaught.
+      sock.on('error', () => {});
+      sock.destroy();
+      if (err !== undefined) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+    sock.setTimeout(50);
+    sock.once('connect', () => {
+      done(
+        new Error(
+          `Port ${port} on 127.0.0.1 is already responding; refusing to attach to an existing server.`,
+        ),
+      );
+    });
+    sock.once('timeout', () => {
+      done();
+    });
+    sock.once('error', () => {
+      done();
+    });
+  });
+}
+
+async function waitForPortFree(
+  port: number,
+  timeoutMs = 5000,
+  signal?: AbortSignal,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: Error | null = null;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) {
+      throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
+    }
+    try {
+      await assertPortAvailable(port);
+      return;
+    } catch (err: unknown) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      await sleep(100);
+    }
+  }
+  if (signal?.aborted) {
+    throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
+  }
+  throw lastError ?? new Error(`Port ${port} on 127.0.0.1 remained busy after ${timeoutMs}ms.`);
+}
+
+async function startVitePreviewServer(options: {
+  readonly repoRoot: string;
+  readonly distDir: string;
+  readonly port: number;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}): Promise<ViteServerHandle> {
+  const timeoutMs = options.timeoutMs ?? 20000;
+  const viteBin = path.resolve(options.repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+  if (!fs.existsSync(viteBin)) {
+    throw new Error(`Vite binary not found at "${viteBin}".`);
+  }
+  if (options.signal?.aborted) {
+    throw new Error('Vite preview startup aborted before spawn.');
+  }
+
+  await waitForPortFree(options.port, 5000, options.signal);
+
+  if (options.signal?.aborted) {
+    throw new Error('Vite preview startup aborted after port availability check.');
+  }
+
+  const defaultDistDir = path.resolve(options.repoRoot, 'dist');
+  const args = [
+    viteBin,
+    'preview',
+    '--host',
+    '127.0.0.1',
+    '--port',
+    String(options.port),
+    '--strictPort',
+    ...(pathsEqual(options.distDir, defaultDistDir) ? [] : ['--outDir', options.distDir]),
+  ];
+
+  const logs: string[] = [];
+  let stdoutAcc = '';
+  let previewReadyLineSeen = false;
+  const localPortPattern = new RegExp(`Local:\\s+http://[^\\s]*:${options.port}\\b`);
+
+  const child: ChildProcess = spawn(process.execPath, args, {
+    cwd: options.repoRoot,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+
+  const spawnState: { error: Error | null } = { error: null };
+  child.once('error', (err) => {
+    spawnState.error = err;
+  });
+
+  const collectLog = (chunk: Buffer, isStdout: boolean): void => {
+    const text = chunk.toString('utf8');
+    logs.push(text);
+    if (logs.length > 40) {
+      logs.shift();
+    }
+    if (isStdout && !previewReadyLineSeen) {
+      stdoutAcc += stripAnsi(text);
+      if (stdoutAcc.length > 8192) {
+        stdoutAcc = stdoutAcc.slice(-4096);
+      }
+      if (stdoutAcc.includes(`127.0.0.1:${options.port}`) || localPortPattern.test(stdoutAcc)) {
+        previewReadyLineSeen = true;
+      }
+    }
+  };
+  child.stdout?.on('data', (chunk: Buffer) => collectLog(chunk, true));
+  child.stderr?.on('data', (chunk: Buffer) => collectLog(chunk, false));
+
+  let exitedEarly = false;
+  let exitCode: number | null = null;
+  child.once('exit', (code) => {
+    exitedEarly = true;
+    exitCode = code;
+  });
+
+  const url = `http://127.0.0.1:${options.port}`;
+  let stopPromise: Promise<void> | null = null;
+  const stop = (): Promise<void> => {
+    if (stopPromise === null) {
+      stopPromise = killProcessTree(child);
+    }
+    return stopPromise;
+  };
+
+  try {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (options.signal?.aborted) {
+        throw new Error(`Vite preview startup aborted on port ${options.port}.`);
+      }
+      if (spawnState.error !== null) {
+        throw new Error(`Failed to spawn Vite preview on port ${options.port}: ${spawnState.error.message}`);
+      }
+      if (exitedEarly || child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(
+          `Vite preview exited early with code ${String(exitCode ?? child.exitCode)} on port ${options.port}.\n${logs.join('')}`,
+        );
+      }
+      if (previewReadyLineSeen) {
+        try {
+          const fetchSignal =
+            options.signal !== undefined
+              ? AbortSignal.any([AbortSignal.timeout(1000), options.signal])
+              : AbortSignal.timeout(1000);
+          const res = await fetch(`${url}/`, { signal: fetchSignal });
+          const resOk = res.ok;
+          await res.body?.cancel().catch(() => {});
+          if (
+            resOk &&
+            !exitedEarly &&
+            child.exitCode === null &&
+            child.signalCode === null &&
+            !options.signal?.aborted
+          ) {
+            return {
+              url,
+              port: options.port,
+              pid: child.pid,
+              stop,
+            };
+          }
+        } catch {
+          // Preview socket still binding after printing banner.
+        }
+      }
+      await sleep(100);
+    }
+
+    throw new Error(`Timed out waiting for Vite preview on ${url} after ${timeoutMs}ms.\n${logs.join('')}`);
+  } catch (err) {
+    try {
+      await stop();
+    } catch {
+      // Preserve startup error.
+    }
+    throw err;
+  }
+}
+
+export async function startSubpathStaticServer(options: {
+  readonly distDir: string;
+  readonly subpathPrefix: string;
+  readonly port: number;
+  readonly signal?: AbortSignal;
+}): Promise<SubpathServerHandle> {
+  if (!isValidSubpathPrefix(options.subpathPrefix)) {
+    throw new Error(
+      `Invalid subpath "${options.subpathPrefix}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+    );
+  }
+  if (options.signal?.aborted) {
+    throw new Error('Subpath static server startup aborted before bind.');
+  }
+  await waitForPortFree(options.port, 5000, options.signal);
+  if (options.signal?.aborted) {
+    throw new Error('Subpath static server startup aborted after port check.');
+  }
+
+  const canonicalSubpath = canonicalizeSubpathPrefix(options.subpathPrefix);
+
+  const server = http.createServer((req, res) => {
+    const method = (req.method ?? 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Method Not Allowed');
+      return;
+    }
+
+    const rawUrl = req.url ?? '/';
+    const rawPathname = rawUrl.split('?', 1)[0]?.split('#', 1)[0] ?? '/';
+    const resolved = resolveSubpathStaticFile(options.distDir, options.subpathPrefix, rawPathname);
+    if (resolved.status !== 200) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Not Found');
+      return;
+    }
+
+    try {
+      const body = fs.readFileSync(resolved.filePath);
+      res.writeHead(200, {
+        'Content-Type': resolved.contentType,
+        'Content-Length': String(body.byteLength),
+        'Cache-Control': 'no-store',
+      });
+      if (method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(body);
+      }
+    } catch {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Not Found');
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error): void => {
+      server.removeListener('listening', onListening);
+      reject(err);
+    };
+    const onListening = (): void => {
+      server.removeListener('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen({ host: '127.0.0.1', port: options.port, exclusive: true });
+  });
+
+  let stopPromise: Promise<void> | null = null;
+  const stop = (): Promise<void> => {
+    if (stopPromise === null) {
+      stopPromise = new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+        server.closeAllConnections();
+      });
+    }
+    return stopPromise;
+  };
+
+  if (options.signal?.aborted) {
+    await stop();
+    throw new Error('Subpath static server startup aborted during bind.');
+  }
+
+  return {
+    url: `http://127.0.0.1:${options.port}${canonicalSubpath}`,
+    port: options.port,
+    stop,
+  };
+}
+
+async function attachNetworkTracker(page: CdpPage): Promise<NetworkTrackerHandle> {
+  await page.send('Network.enable');
+  const requestUrls = new Map<string, string>();
+  const responses: NetworkResponseRecord[] = [];
+  const httpErrors: NetworkHttpError[] = [];
+  const loadingFailures: NetworkLoadingFailure[] = [];
+
+  const unsubReq = page.on('Network.requestWillBeSent', (params) => {
+    const requestId = typeof params.requestId === 'string' ? params.requestId : '';
+    const request = params.request as { readonly url?: string } | undefined;
+    const url = typeof request?.url === 'string' ? request.url : '';
+    if (requestId.length > 0 && url.length > 0) {
+      requestUrls.set(requestId, url);
+    }
+  });
+
+  const unsubRes = page.on('Network.responseReceived', (params) => {
+    const response = params.response as
+      | { readonly url?: string; readonly status?: number; readonly mimeType?: string }
+      | undefined;
+    const url = typeof response?.url === 'string' ? response.url : '';
+    const status = typeof response?.status === 'number' ? response.status : 0;
+    const mimeType = typeof response?.mimeType === 'string' ? response.mimeType : '';
+    responses.push({ url, status, mimeType });
+    if (status >= 400) {
+      httpErrors.push({ url, status, mimeType });
+    }
+  });
+
+  const unsubFail = page.on('Network.loadingFailed', (params) => {
+    const requestId = typeof params.requestId === 'string' ? params.requestId : '';
+    const url = requestUrls.get(requestId) ?? requestId;
+    const errorText = typeof params.errorText === 'string' ? params.errorText : 'loadingFailed';
+    const canceled = params.canceled === true;
+    loadingFailures.push({ url, errorText, canceled });
+  });
+
+  let stopped = false;
+  return {
+    getSnapshot(): NetworkTrackerSnapshot {
+      return {
+        responses: [...responses],
+        httpErrors: [...httpErrors],
+        loadingFailures: [...loadingFailures],
+      };
+    },
+    async stop(): Promise<void> {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      unsubReq();
+      unsubRes();
+      unsubFail();
+      try {
+        await page.send('Network.disable');
+      } catch {
+        // Ignore if page/socket already closed.
+      }
+    },
+  };
+}
+
+export function extractAssetChunkUrls(
+  responses: readonly NetworkResponseRecord[],
+  expectedAssetUrlPrefix: string,
+): {
+  readonly allAssetUrls: readonly string[];
+  readonly jsChunkUrls: readonly string[];
+  readonly cssChunkUrls: readonly string[];
+  readonly wrongPrefixAssetUrls: readonly string[];
+  readonly non200AssetUrls: readonly string[];
+} {
+  let normalizedExpectedPrefix = expectedAssetUrlPrefix;
+  try {
+    const expParsed = new URL(expectedAssetUrlPrefix);
+    normalizedExpectedPrefix = `${expParsed.origin}${expParsed.pathname}`;
+  } catch {
+    // Preserve raw expectedAssetUrlPrefix if non-URL passed directly in tests.
+  }
+  const baseEntryPrefix = normalizedExpectedPrefix.endsWith('/assets/')
+    ? normalizedExpectedPrefix.slice(0, -'assets/'.length)
+    : null;
+
+  const allSet = new Set<string>();
+  const jsSet = new Set<string>();
+  const cssSet = new Set<string>();
+  const wrongPrefixSet = new Set<string>();
+  const non200Set = new Set<string>();
+
+  for (const res of responses) {
+    if (!/^https?:\/\//i.test(res.url)) {
+      continue;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(res.url);
+    } catch {
+      continue;
+    }
+    const cleanUrl = `${parsed.origin}${parsed.pathname}`;
+    const isJsOrCss = /\.(?:js|mjs|css)$/i.test(parsed.pathname);
+    // Exclude the HTML document entry itself when the deployment subpath contains "/assets/" (e.g. "/assets/v1/").
+    if (
+      !isJsOrCss &&
+      baseEntryPrefix !== null &&
+      (cleanUrl === baseEntryPrefix || cleanUrl === `${baseEntryPrefix}index.html`)
+    ) {
+      continue;
+    }
+    const mentionsAssets = parsed.pathname.includes('/assets/');
+    if (!isJsOrCss && !mentionsAssets) {
+      continue;
+    }
+    if (!cleanUrl.startsWith(normalizedExpectedPrefix)) {
+      if (mentionsAssets || isJsOrCss) {
+        wrongPrefixSet.add(cleanUrl);
+      }
+      continue;
+    }
+    if (res.status !== 200) {
+      non200Set.add(`${cleanUrl} (status=${res.status})`);
+      continue;
+    }
+    allSet.add(cleanUrl);
+    if (/\.(?:js|mjs)$/i.test(parsed.pathname)) {
+      jsSet.add(cleanUrl);
+    } else if (/\.css$/i.test(parsed.pathname)) {
+      cssSet.add(cleanUrl);
+    }
+  }
+
+  return {
+    allAssetUrls: Array.from(allSet).sort(),
+    jsChunkUrls: Array.from(jsSet).sort(),
+    cssChunkUrls: Array.from(cssSet).sort(),
+    wrongPrefixAssetUrls: Array.from(wrongPrefixSet).sort(),
+    non200AssetUrls: Array.from(non200Set).sort(),
+  };
+}
+
+export function evaluatePlaythroughStageFailures(
+  input: PlaythroughStageFailureInput,
+): readonly string[] {
+  const { stageLabel, expectedAssetPrefix, digest } = input;
+  const reasons: string[] = [];
+
+  if (digest.httpErrors.length > 0) {
+    reasons.push(
+      `${stageLabel} had ${digest.httpErrors.length} HTTP >= 400 response(s): ${digest.httpErrors.map((e) => `${e.status} ${e.url}`).join(', ')}`,
+    );
+  }
+  if (digest.loadingFailures.length > 0) {
+    reasons.push(
+      `${stageLabel} had ${digest.loadingFailures.length} loading failure(s): ${digest.loadingFailures.map((f) => `${f.url} (${f.errorText})`).join(', ')}`,
+    );
+  }
+  if (expectedAssetPrefix !== null) {
+    if (input.wrongPrefixAssetUrls.length > 0) {
+      reasons.push(
+        `${stageLabel} leaked asset request(s) outside "${expectedAssetPrefix}": ${input.wrongPrefixAssetUrls.join(', ')}`,
+      );
+    }
+    if (input.non200AssetUrls.length > 0) {
+      reasons.push(
+        `${stageLabel} had non-200 asset response(s): ${input.non200AssetUrls.join(', ')}`,
+      );
+    }
+    if (input.jsChunkCount === 0 || input.cssChunkCount === 0) {
+      reasons.push(
+        `${stageLabel} expected >=1 JS & >=1 CSS under "${expectedAssetPrefix}", got js=${input.jsChunkCount}, css=${input.cssChunkCount}.`,
+      );
+    }
+    if (digest.emittedChunkCount === 0) {
+      reasons.push(`${stageLabel} loaded 0 emitted chunks under "${expectedAssetPrefix}".`);
+    }
+  }
+  if (!input.canvasNonBlank) {
+    reasons.push(`${stageLabel} canvas appeared blank.`);
+  }
+  if (digest.errorCount > 0) {
+    reasons.push(`${stageLabel} had ${digest.errorCount} browser error(s).`);
+  }
+  if (digest.desyncErrorCount > 0) {
+    reasons.push(`${stageLabel} had ${digest.desyncErrorCount} DOM desync error(s).`);
+  }
+  if (digest.outcome !== 'victory' && digest.outcome !== 'gameover') {
+    reasons.push(`${stageLabel} ended with non-terminal outcome "${digest.outcome}".`);
+  }
+  if (reasons.length === 0 && !digest.passed) {
+    reasons.push(`${stageLabel} reported passed=false.`);
+  }
+
+  return reasons;
+}
+
+function createMemoryStorage(initialEntries: Readonly<Record<string, string | null>>): StorageLike {
+  const map = new Map<string, string>();
+  for (const [key, value] of Object.entries(initialEntries)) {
+    if (value !== null) {
+      map.set(key, value);
+    }
+  }
+  return {
+    getItem(key: string): string | null {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string): void {
+      map.set(key, value);
+    },
+    removeItem(key: string): void {
+      map.delete(key);
+    },
+  };
+}
+
+function chooseSafeExploreStep(
+  initialShadow: ReturnType<typeof createShadowRun>,
+): { readonly key: string; readonly nextShadow: ReturnType<typeof createShadowRun> } {
+  const dirs: readonly ('right' | 'left' | 'down' | 'up')[] = ['right', 'left', 'down', 'up'];
+  for (const dir of dirs) {
+    const next = stepShadow(initialShadow, { type: 'move', dir });
+    if (
+      next.phase === 'explore' &&
+      next.stats.stepsTaken > initialShadow.stats.stepsTaken &&
+      next.pendingShrineOffer == null &&
+      next.pendingBattleReward == null &&
+      next.pendingSanctuaryId == null &&
+      next.pendingVaultId == null &&
+      next.pendingAltarId == null &&
+      next.pendingEliteTrialId == null
+    ) {
+      return {
+        key: DIR_TO_KEY[dir],
+        nextShadow: next,
+      };
+    }
+  }
+  return {
+    key: 'Space',
+    nextShadow: stepShadow(initialShadow, { type: 'wait' }),
+  };
+}
+
+function buildRunUrl(
+  baseWithTrailingSlash: string,
+  seed: number,
+  floors: number,
+  browserModes: BrowserRunModeFlags,
+  extraParams?: string,
+): string {
+  const modeQuery = serializeBrowserRunModeQuery(browserModes);
+  const queryParts = [`seed=${seed}`, `floors=${floors}`];
+  if (modeQuery.length > 0) {
+    queryParts.push(modeQuery);
+  }
+  if (extraParams !== undefined && extraParams.length > 0) {
+    queryParts.push(extraParams);
+  }
+  return `${baseWithTrailingSlash}?${queryParts.join('&')}`;
+}
+
+async function runRootSmokePage(options: {
+  readonly browser: CdpBrowserClient;
+  readonly baseUrl: string;
+  readonly seed: number;
+  readonly floors: number;
+}): Promise<RootSmokeCheckReport> {
+  const page = await options.browser.createIsolatedPage({ width: 1280, height: 720 });
+  const failureReasons: string[] = [];
+  let netTracker: NetworkTrackerHandle | null = null;
+
+  try {
+    netTracker = await attachNetworkTracker(page);
+    await installPassiveProbe(page);
+    await page.setReducedMotionMedia(false);
+
+    // Note: ExploreScene disables persistRun on isolated `?seed=` boots unless `&resume=1` is supplied.
+    // On a fresh isolated BrowserContext (empty localStorage), `&resume=1` starts a fresh run with the
+    // exact requested seed/floors while keeping `persistRun=true` so `pagehide` flushes `nightcodex.run.v1`.
+    const bootUrl = buildRunUrl(
+      `${options.baseUrl}/`,
+      options.seed,
+      options.floors,
+      DEFAULT_BROWSER_RUN_MODE_FLAGS,
+      'resume=1',
+    );
+    await page.navigate(bootUrl);
+    await waitForAppReady(page);
+    await markGameplayReadyAndAnchor(page);
+    await sleep(60);
+
+    const bootNetSnap = netTracker.getSnapshot();
+    const bootAssetAudit = extractAssetChunkUrls(bootNetSnap.responses, `${options.baseUrl}/assets/`);
+
+    if (bootNetSnap.httpErrors.length > 0) {
+      failureReasons.push(
+        `Root preview smoke had ${bootNetSnap.httpErrors.length} HTTP >= 400 response(s): ${bootNetSnap.httpErrors.map((e) => `${e.status} ${e.url}`).join(', ')}`,
+      );
+    }
+    if (bootNetSnap.loadingFailures.length > 0) {
+      failureReasons.push(
+        `Root preview smoke had ${bootNetSnap.loadingFailures.length} Network.loadingFailed event(s): ${bootNetSnap.loadingFailures.map((f) => `${f.url} (${f.errorText})`).join(', ')}`,
+      );
+    }
+    if (bootAssetAudit.wrongPrefixAssetUrls.length > 0) {
+      failureReasons.push(
+        `Root preview smoke leaked asset request(s) outside "${options.baseUrl}/assets/": ${bootAssetAudit.wrongPrefixAssetUrls.join(', ')}`,
+      );
+    }
+    if (bootAssetAudit.non200AssetUrls.length > 0) {
+      failureReasons.push(
+        `Root preview smoke had non-200 asset response(s): ${bootAssetAudit.non200AssetUrls.join(', ')}`,
+      );
+    }
+    if (bootAssetAudit.jsChunkUrls.length === 0) {
+      failureReasons.push('Root preview smoke loaded 0 JS chunks under ./assets/.');
+    }
+    if (bootAssetAudit.cssChunkUrls.length === 0) {
+      failureReasons.push('Root preview smoke loaded 0 CSS stylesheets under ./assets/.');
+    }
+
+    const canvasInfo = await page.evaluate<{
+      readonly found: boolean;
+      readonly width: number;
+      readonly height: number;
+    }>(`(() => {
+      const c = document.querySelector('.nc-stage-canvas-host canvas');
+      if (!(c instanceof HTMLCanvasElement)) {
+        return { found: false, width: 0, height: 0 };
+      }
+      return { found: true, width: c.width, height: c.height };
+    })()`);
+    const canvasNonBlank = await verifyCanvasNonBlank(page);
+    if (!canvasInfo.found || canvasInfo.width !== 1280 || canvasInfo.height !== 720) {
+      failureReasons.push(
+        `Root preview smoke expected 1280x720 canvas inside .nc-stage-canvas-host, got found=${String(canvasInfo.found)} ${canvasInfo.width}x${canvasInfo.height}.`,
+      );
+    }
+    if (!canvasNonBlank) {
+      failureReasons.push('Root preview smoke main canvas appears blank on boot.');
+    }
+
+    const initialTelemetry = await collectProbeTelemetry(page);
+    if (initialTelemetry.errors.length > 0) {
+      failureReasons.push(
+        `Root preview smoke recorded ${initialTelemetry.errors.length} boot console/runtime/probe error(s).`,
+      );
+    }
+
+    // Responsive resize verification across 1024x640, 1440x900, 1280x720
+    const resizeChecks: ResizeCheckpointReport[] = [];
+    for (const bp of RESPONSIVE_BREAKPOINTS) {
+      await page.send('Emulation.setDeviceMetricsOverride', {
+        width: bp.width,
+        height: bp.height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await page.evaluate<void>(
+        `new Promise((resolve) => {
+          window.dispatchEvent(new Event('resize'));
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        })`,
+        true,
+      );
+      await sleep(50);
+      await page.waitAnimationFrame();
+
+      const rect = await page.evaluate<{
+        readonly found: boolean;
+        readonly width: number;
+        readonly height: number;
+        readonly left: number;
+        readonly top: number;
+        readonly right: number;
+        readonly bottom: number;
+      }>(`(() => {
+        const c = document.querySelector('.nc-stage-canvas-host canvas');
+        if (!(c instanceof HTMLCanvasElement)) {
+          return { found: false, width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0 };
+        }
+        const r = c.getBoundingClientRect();
+        return {
+          found: true,
+          width: Math.round(r.width * 100) / 100,
+          height: Math.round(r.height * 100) / 100,
+          left: Math.round(r.left * 100) / 100,
+          top: Math.round(r.top * 100) / 100,
+          right: Math.round(r.right * 100) / 100,
+          bottom: Math.round(r.bottom * 100) / 100,
+        };
+      })()`);
+
+      const bpCanvasNonBlank = await verifyCanvasNonBlank(page);
+      const bpDom = await readDomSnapshot(page);
+      const bpTelemetry = await collectProbeTelemetry(page);
+      const canvasVisible = rect.found && rect.width > 0 && rect.height > 0;
+      const fitsViewport =
+        canvasVisible &&
+        rect.left >= -2 &&
+        rect.top >= -2 &&
+        rect.right <= bp.width + 2 &&
+        rect.bottom <= bp.height + 2;
+      const aspectRatio = rect.height > 0 ? rect.width / rect.height : 0;
+      const aspectRatioOk = canvasVisible && Math.abs(aspectRatio - 16 / 9) < 0.08;
+      const passed =
+        canvasVisible &&
+        fitsViewport &&
+        aspectRatioOk &&
+        bpCanvasNonBlank &&
+        bpDom.ready &&
+        bpTelemetry.errors.length === 0;
+
+      resizeChecks.push({
+        viewportWidth: bp.width,
+        viewportHeight: bp.height,
+        canvasVisible,
+        canvasRectWidth: rect.width,
+        canvasRectHeight: rect.height,
+        fitsViewport,
+        aspectRatioOk,
+        canvasNonBlank: bpCanvasNonBlank,
+        ready: bpDom.ready,
+        errorCount: bpTelemetry.errors.length,
+        passed,
+      });
+
+      if (!passed) {
+        failureReasons.push(
+          `Responsive resize ${bp.width}x${bp.height} failed (visible=${String(canvasVisible)}, rect=${rect.width}x${rect.height}, fits=${String(fitsViewport)}, ratioOk=${String(aspectRatioOk)}, nonBlank=${String(bpCanvasNonBlank)}, ready=${String(bpDom.ready)}, errors=${bpTelemetry.errors.length}).`,
+        );
+      }
+    }
+
+    // 1 key press + pagehide -> verify localStorage['nightcodex.run.v1'] parses via loadRunSave
+    const initialShadow = createShadowRun(options.seed, options.floors, {
+      browserModes: resolveBrowserRunModeFlags(bootUrl),
+    });
+    const chosenStep = chooseSafeExploreStep(initialShadow);
+    await page.pressKey(chosenStep.key);
+    await page.waitAnimationFrame();
+
+    const syncAfterMove = await waitForDomSync(page, chosenStep.nextShadow, {
+      checkCoords: true,
+      context: 'prod-root-smoke/post-move',
+    });
+    if (syncAfterMove.errors.length > 0) {
+      failureReasons.push(
+        `Root preview smoke post-move DOM sync failed: ${syncAfterMove.errors.join('; ')}`,
+      );
+    }
+
+    await page.evaluate<void>("window.dispatchEvent(new Event('pagehide'))");
+    await page.waitAnimationFrame();
+
+    const rawRunSave = await page.evaluate<string | null>(
+      `window.localStorage.getItem(${JSON.stringify(RUN_STORAGE_KEY)})`,
+    );
+    const expectedStateHash = hashShadow(chosenStep.nextShadow);
+    const expectedStepsTaken = chosenStep.nextShadow.stats.stepsTaken;
+    const loadedSave = loadRunSave(createMemoryStorage({ [RUN_STORAGE_KEY]: rawRunSave }));
+
+    let pagehideSave: PageHideSaveCheckReport;
+    if (loadedSave.status === 'ok') {
+      const hashMatched = loadedSave.data.stateHash === expectedStateHash;
+      const stepsMatched = loadedSave.data.state.stats.stepsTaken === expectedStepsTaken;
+      const passed = rawRunSave !== null && hashMatched && stepsMatched;
+      pagehideSave = {
+        passed,
+        actionKey: chosenStep.key,
+        rawPresent: rawRunSave !== null,
+        status: loadedSave.status,
+        stateHash: loadedSave.data.stateHash,
+        expectedStateHash,
+        hashMatched,
+        stepsTaken: loadedSave.data.state.stats.stepsTaken,
+        expectedStepsTaken,
+        ...(!hashMatched
+          ? { reason: `stateHash mismatch (${loadedSave.data.stateHash} !== ${expectedStateHash})` }
+          : !stepsMatched
+            ? {
+                reason: `stepsTaken mismatch (${loadedSave.data.state.stats.stepsTaken} !== ${expectedStepsTaken})`,
+              }
+            : {}),
+      };
+      if (!passed) {
+        failureReasons.push(
+          `pagehide localStorage[${RUN_STORAGE_KEY}] verification failed: ${pagehideSave.reason ?? 'unknown'}.`,
+        );
+      }
+    } else {
+      const reason =
+        loadedSave.status === 'corrupted'
+          ? loadedSave.reason
+          : loadedSave.status === 'empty'
+            ? (loadedSave.reason ?? 'empty')
+            : `version_mismatch(${String(loadedSave.foundVersion)})`;
+      pagehideSave = {
+        passed: false,
+        actionKey: chosenStep.key,
+        rawPresent: rawRunSave !== null,
+        status: loadedSave.status,
+        stateHash: null,
+        expectedStateHash,
+        hashMatched: false,
+        stepsTaken: null,
+        expectedStepsTaken,
+        reason,
+      };
+      failureReasons.push(
+        `pagehide localStorage[${RUN_STORAGE_KEY}] loadRunSave failed: status=${loadedSave.status} (${reason}).`,
+      );
+    }
+
+    const preUnloadTelemetry = await collectProbeTelemetry(page);
+    const cdpErrorsBeforeUnload = page.getCdpErrors().length;
+
+    // Re-snapshot network tracker right before stopping so post-boot resize/move/pagehide errors are never lost.
+    const finalNetSnap = netTracker.getSnapshot();
+    const finalAssetAudit = extractAssetChunkUrls(
+      finalNetSnap.responses,
+      `${options.baseUrl}/assets/`,
+    );
+    await netTracker.stop();
+    netTracker = null;
+
+    if (finalNetSnap.httpErrors.length > bootNetSnap.httpErrors.length) {
+      const postBootHttp = finalNetSnap.httpErrors.slice(bootNetSnap.httpErrors.length);
+      failureReasons.push(
+        `Root preview smoke had ${postBootHttp.length} post-boot HTTP >= 400 response(s): ${postBootHttp.map((e) => `${e.status} ${e.url}`).join(', ')}`,
+      );
+    }
+    if (finalNetSnap.loadingFailures.length > bootNetSnap.loadingFailures.length) {
+      const postBootFails = finalNetSnap.loadingFailures.slice(bootNetSnap.loadingFailures.length);
+      failureReasons.push(
+        `Root preview smoke had ${postBootFails.length} post-boot Network.loadingFailed event(s): ${postBootFails.map((f) => `${f.url} (${f.errorText})`).join(', ')}`,
+      );
+    }
+    const bootWrongSet = new Set(bootAssetAudit.wrongPrefixAssetUrls);
+    const postBootWrong = finalAssetAudit.wrongPrefixAssetUrls.filter((u) => !bootWrongSet.has(u));
+    if (postBootWrong.length > 0) {
+      failureReasons.push(
+        `Root preview smoke leaked post-boot asset request(s) outside "${options.baseUrl}/assets/": ${postBootWrong.join(', ')}`,
+      );
+    }
+    const bootNon200Set = new Set(bootAssetAudit.non200AssetUrls);
+    const postBootNon200 = finalAssetAudit.non200AssetUrls.filter((u) => !bootNon200Set.has(u));
+    if (postBootNon200.length > 0) {
+      failureReasons.push(
+        `Root preview smoke had post-boot non-200 asset response(s): ${postBootNon200.join(', ')}`,
+      );
+    }
+
+    // Navigate to about:blank and assert 0 unload/teardown errors
+    await page.navigate('about:blank');
+    await sleep(50);
+
+    const postUnloadCdpErrors = page.getCdpErrors().slice(cdpErrorsBeforeUnload);
+    if (postUnloadCdpErrors.length > 0) {
+      failureReasons.push(
+        `Navigation to about:blank produced ${postUnloadCdpErrors.length} unload error(s): ${postUnloadCdpErrors.map((e) => e.message).join('; ')}`,
+      );
+    }
+
+    const allErrors: readonly BrowserErrorEvent[] = [
+      ...preUnloadTelemetry.errors,
+      ...postUnloadCdpErrors,
+    ];
+    if (preUnloadTelemetry.errors.length > 0 && initialTelemetry.errors.length === 0) {
+      failureReasons.push(
+        `Root preview smoke recorded ${preUnloadTelemetry.errors.length} runtime/console/probe error(s) before unload.`,
+      );
+    }
+
+    return {
+      ok: failureReasons.length === 0,
+      url: bootUrl,
+      canvasWidth: canvasInfo.width,
+      canvasHeight: canvasInfo.height,
+      canvasNonBlank,
+      emittedChunkUrls: finalAssetAudit.allAssetUrls,
+      emittedChunkCount: finalAssetAudit.allAssetUrls.length,
+      jsChunkCount: finalAssetAudit.jsChunkUrls.length,
+      cssChunkCount: finalAssetAudit.cssChunkUrls.length,
+      httpErrors: finalNetSnap.httpErrors,
+      loadingFailures: finalNetSnap.loadingFailures,
+      resizeChecks,
+      pagehideSave,
+      unloadErrorCount: postUnloadCdpErrors.length,
+      errors: allErrors,
+      failureReasons,
+    };
+  } finally {
+    if (netTracker !== null) {
+      await netTracker.stop();
+    }
+    await page.close();
+  }
+}
+
+async function runPlaythroughOnOrigin(options: {
+  readonly browser: CdpBrowserClient;
+  readonly baseWithTrailingSlash: string;
+  readonly expectedAssetPrefix: string | null;
+  readonly seed: number;
+  readonly floors: number;
+  readonly runLabel: string;
+  readonly screenshotsDir: string | null;
+}): Promise<{
+  readonly digest: PreviewPlaythroughDigest;
+  readonly summary: PlaythroughSummary;
+  readonly canvasNonBlank: boolean;
+  readonly wrongPrefixAssetUrls: readonly string[];
+  readonly non200AssetUrls: readonly string[];
+  readonly jsChunkCount: number;
+  readonly cssChunkCount: number;
+}> {
+  const page = await options.browser.createIsolatedPage({ width: 1280, height: 720 });
+  let netTracker: NetworkTrackerHandle | null = null;
+
+  try {
+    if (options.expectedAssetPrefix !== null) {
+      netTracker = await attachNetworkTracker(page);
+    }
+    await installPassiveProbe(page);
+    await page.setReducedMotionMedia(false);
+
+    const url = buildRunUrl(
+      options.baseWithTrailingSlash,
+      options.seed,
+      options.floors,
+      DEFAULT_BROWSER_RUN_MODE_FLAGS,
+    );
+    await page.navigate(url);
+    await waitForAppReady(page);
+    const motionVerification = await configureMotionPreset(page, 'normal');
+    await sleep(60);
+
+    const canvasNonBlank = await verifyCanvasNonBlank(page);
+    const anchored = await markGameplayReadyAndAnchor(page);
+    if (!anchored) {
+      throw new Error(`markGameplayReadyAndAnchor timed out for ${options.runLabel}.`);
+    }
+
+    const initialShadow = createShadowRun(options.seed, options.floors, {
+      browserModes: resolveBrowserRunModeFlags(url),
+    });
+
+    const summary = await playRunOnPage({
+      page,
+      initialShadow,
+      seed: options.seed,
+      floors: options.floors,
+      preset: 'normal',
+      runLabel: options.runLabel,
+      motionVerification,
+      stopAfterFloor: null,
+      targetFloor: null,
+      maxSteps: PLAYTHROUGH_MAX_STEPS,
+      screenshotsDir: options.screenshotsDir,
+    });
+
+    let emittedChunkUrls: readonly string[] = [];
+    let httpErrors: readonly NetworkHttpError[] = [];
+    let loadingFailures: readonly NetworkLoadingFailure[] = [];
+    let wrongPrefixAssetUrls: readonly string[] = [];
+    let non200AssetUrls: readonly string[] = [];
+    let jsChunkCount = 0;
+    let cssChunkCount = 0;
+
+    if (netTracker !== null && options.expectedAssetPrefix !== null) {
+      // Snapshot after full gameplay so any lazy/dynamic chunk or runtime asset failure is also caught.
+      const netSnap = netTracker.getSnapshot();
+      httpErrors = netSnap.httpErrors;
+      loadingFailures = netSnap.loadingFailures;
+      const assetAudit = extractAssetChunkUrls(netSnap.responses, options.expectedAssetPrefix);
+      emittedChunkUrls = assetAudit.allAssetUrls;
+      wrongPrefixAssetUrls = assetAudit.wrongPrefixAssetUrls;
+      non200AssetUrls = assetAudit.non200AssetUrls;
+      jsChunkCount = assetAudit.jsChunkUrls.length;
+      cssChunkCount = assetAudit.cssChunkUrls.length;
+      await netTracker.stop();
+      netTracker = null;
+    }
+
+    const perfBudgetNotes: readonly string[] =
+      options.screenshotsDir === null
+        ? [
+            ...validateRunPerfBudget(summary, summary.reloadSegments, {
+              requireCanonical60Hz: true,
+            }),
+            ...validateBattleEntries([summary], 'normal', { requireCanonical60Hz: true }),
+          ]
+        : [];
+
+    const isTerminal = summary.outcome === 'victory' || summary.outcome === 'gameover';
+    const passed =
+      summary.errors.length === 0 &&
+      summary.desyncErrors.length === 0 &&
+      isTerminal &&
+      canvasNonBlank &&
+      httpErrors.length === 0 &&
+      loadingFailures.length === 0 &&
+      wrongPrefixAssetUrls.length === 0 &&
+      non200AssetUrls.length === 0;
+
+    const digest: PreviewPlaythroughDigest = {
+      runLabel: summary.runLabel,
+      url,
+      seed: summary.seed,
+      floors: summary.floors,
+      outcome: summary.outcome,
+      finalPhase: summary.finalPhase,
+      finalStateHash: summary.finalStateHash,
+      browserDomDigest: summary.browserDomDigest,
+      floorReached: summary.floorReached,
+      finalFloor: summary.finalFloor,
+      stepsTaken: summary.stepsTaken,
+      battlesWon: summary.battlesWon,
+      pactsSucceeded: summary.pactsSucceeded,
+      relicsCollected: summary.relicsCollected,
+      emittedChunkUrls,
+      emittedChunkCount: emittedChunkUrls.length,
+      httpErrors,
+      loadingFailures,
+      framePacing: summary.framePacing,
+      longTasks: summary.longTasks,
+      perfBudgetNotes,
+      errorCount: summary.errors.length,
+      desyncErrorCount: summary.desyncErrors.length,
+      errors: summary.errors,
+      desyncErrors: summary.desyncErrors,
+      passed,
+    };
+
+    return {
+      digest,
+      summary,
+      canvasNonBlank,
+      wrongPrefixAssetUrls,
+      non200AssetUrls,
+      jsChunkCount,
+      cssChunkCount,
+    };
+  } finally {
+    if (netTracker !== null) {
+      await netTracker.stop();
+    }
+    await page.close();
+  }
+}
+
+function formatUtcTimestamp(date: Date = new Date()): string {
+  return date.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+}
+
+function pickFirstDistinctScreenshot(
+  tmpShotDir: string,
+  safeLabel: string,
+  candidateTags: readonly string[],
+  usedSourcePaths: ReadonlySet<string>,
+  usedTags: ReadonlySet<string>,
+): { readonly tag: string; readonly sourcePath: string } | null {
+  for (const tag of candidateTags) {
+    if (usedTags.has(tag)) {
+      continue;
+    }
+    const candidatePath = path.join(tmpShotDir, `${safeLabel}-${tag}.png`);
+    const normalizedPath = normalizePathForCompare(candidatePath);
+    if (usedSourcePaths.has(normalizedPath)) {
+      continue;
+    }
+    if (fs.existsSync(candidatePath)) {
+      return { tag, sourcePath: candidatePath };
+    }
+  }
+  return null;
+}
+
+export function selectCanonicalScreenshots(
+  tmpShotDir: string,
+  safeLabel: string,
+  timestamp: string,
+): {
+  readonly selections: readonly CanonicalScreenshotSelection[];
+  readonly missingReasons: readonly string[];
+} {
+  const targets: ReadonlyArray<{
+    readonly kind: 'explore' | 'battle' | 'final';
+    readonly filename: string;
+    readonly candidateTags: readonly string[];
+  }> = [
+    {
+      kind: 'explore',
+      filename: `prod-explore-${timestamp}.png`,
+      candidateTags: ['explore-start'],
+    },
+    {
+      kind: 'battle',
+      filename: `prod-battle-${timestamp}.png`,
+      candidateTags: ['battle-ready', 'boss-battle', 'boss-battle-f5'],
+    },
+    {
+      kind: 'final',
+      filename: `prod-final-${timestamp}.png`,
+      candidateTags: ['final', 'boss-battle-f5', 'boss-battle'],
+    },
+  ];
+
+  const usedSourcePaths = new Set<string>();
+  const usedTags = new Set<string>();
+  const selections: CanonicalScreenshotSelection[] = [];
+  const missingReasons: string[] = [];
+
+  for (const target of targets) {
+    const picked = pickFirstDistinctScreenshot(
+      tmpShotDir,
+      safeLabel,
+      target.candidateTags,
+      usedSourcePaths,
+      usedTags,
+    );
+    if (picked === null) {
+      missingReasons.push(
+        `Screenshot pass missing distinct candidate PNG for ${target.filename} (tried unused tags: ${target.candidateTags.join(', ')}).`,
+      );
+      continue;
+    }
+    usedTags.add(picked.tag);
+    usedSourcePaths.add(normalizePathForCompare(picked.sourcePath));
+    selections.push({
+      kind: target.kind,
+      filename: target.filename,
+      tag: picked.tag,
+      sourcePath: picked.sourcePath,
+    });
+  }
+
+  return { selections, missingReasons };
+}
+
+async function runScreenshotPass(options: {
+  readonly browser: CdpBrowserClient;
+  readonly baseUrl: string;
+  readonly seed: number;
+  readonly floors: number;
+  readonly outputDir: string;
+  readonly onTempDirCreated: (dir: string | null) => void;
+}): Promise<ScreenshotPassReport> {
+  const timestamp = formatUtcTimestamp();
+  const runLabel = `prod-shots-seed${options.seed}`;
+  const safeLabel = runLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const tmpRoot = resolveTmpRoot();
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  const tmpShotDir = path.join(
+    tmpRoot,
+    `preview-smoke-shots-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
+  fs.mkdirSync(tmpShotDir, { recursive: true });
+  options.onTempDirCreated(tmpShotDir);
+
+  const failureReasons: string[] = [];
+  const files: ScreenshotArtifactEntry[] = [];
+
+  try {
+    const playRes = await runPlaythroughOnOrigin({
+      browser: options.browser,
+      baseWithTrailingSlash: `${options.baseUrl}/`,
+      expectedAssetPrefix: null,
+      seed: options.seed,
+      floors: options.floors,
+      runLabel,
+      screenshotsDir: tmpShotDir,
+    });
+    const { summary, canvasNonBlank, digest } = playRes;
+
+    if (!canvasNonBlank) {
+      failureReasons.push('Screenshot pass canvas appeared blank.');
+    }
+    if (summary.errors.length > 0) {
+      failureReasons.push(
+        `Screenshot pass recorded ${summary.errors.length} browser error(s).`,
+      );
+    }
+    if (summary.desyncErrors.length > 0) {
+      failureReasons.push(
+        `Screenshot pass recorded ${summary.desyncErrors.length} desync error(s).`,
+      );
+    }
+    if (summary.outcome !== 'victory' && summary.outcome !== 'gameover') {
+      failureReasons.push(
+        `Screenshot pass ended with non-terminal outcome "${summary.outcome}".`,
+      );
+    }
+    if (failureReasons.length === 0 && !digest.passed) {
+      failureReasons.push('Screenshot pass playthrough reported passed=false.');
+    }
+
+    fs.mkdirSync(options.outputDir, { recursive: true });
+
+    const { selections, missingReasons } = selectCanonicalScreenshots(
+      tmpShotDir,
+      safeLabel,
+      timestamp,
+    );
+    failureReasons.push(...missingReasons);
+
+    for (const picked of selections) {
+      const destPath = path.join(options.outputDir, picked.filename);
+      fs.copyFileSync(picked.sourcePath, destPath);
+      if (!fs.existsSync(destPath)) {
+        failureReasons.push(`Screenshot output file missing after copy: "${destPath}".`);
+        continue;
+      }
+      const buf = fs.readFileSync(destPath);
+      const hasPngHeader = buf.byteLength >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE);
+      if (!hasPngHeader) {
+        failureReasons.push(`Screenshot output "${picked.filename}" does not have a valid PNG signature.`);
+      }
+      if (buf.byteLength <= MIN_SCREENSHOT_BYTES) {
+        failureReasons.push(
+          `Screenshot output "${picked.filename}" is ${buf.byteLength} bytes (must be > ${MIN_SCREENSHOT_BYTES} bytes).`,
+        );
+      }
+      files.push({
+        kind: picked.kind,
+        filename: picked.filename,
+        filePath: destPath,
+        sourceTag: picked.tag,
+        bytes: buf.byteLength,
+      });
+    }
+
+    if (files.length !== 3) {
+      failureReasons.push(`Expected 3 distinct canonical screenshot PNGs, wrote ${files.length}.`);
+    }
+
+    return {
+      passed: failureReasons.length === 0,
+      timestamp,
+      outputDir: options.outputDir,
+      files,
+      errorCount: summary.errors.length,
+      desyncErrorCount: summary.desyncErrors.length,
+      failureReasons,
+    };
+  } finally {
+    await removeDirWithRetry(tmpShotDir);
+    options.onTempDirCreated(null);
+  }
+}
+
+async function runExplicitDestroyLifecycleCheck(options: {
+  readonly browser: CdpBrowserClient;
+  readonly devBaseUrl: string;
+  readonly seed: number;
+  readonly floors: number;
+}): Promise<DestroyLifecycleReport> {
+  const page = await options.browser.createIsolatedPage({ width: 1280, height: 720 });
+  const failureReasons: string[] = [];
+  const mainEntryPrefix = `${options.devBaseUrl}/src/main.ts`;
+  const destroyUrl = `${options.devBaseUrl}/?seed=${options.seed}&floors=${options.floors}`;
+  let unsubFetch: (() => void) | null = null;
+  let fetchEnabled = false;
+
+  try {
+    await installPassiveProbe(page);
+    await page.setReducedMotionMedia(false);
+    // Stub only /src/main.ts so index.html loads directly from 127.0.0.1 (preserving Loopback IP address space
+    // for Vite dev HMR WebSocket under Chrome Local Network Access checks) without auto-mounting #app.
+    await page.send('Fetch.enable', {
+      patterns: [{ urlPattern: `${mainEntryPrefix}*`, requestStage: 'Request' }],
+    });
+    fetchEnabled = true;
+
+    const stubModuleBase64 = Buffer.from('export {};\n', 'utf8').toString('base64');
+    let mainEntryIntercepted = false;
+
+    unsubFetch = page.on('Fetch.requestPaused', (params) => {
+      const requestId = typeof params.requestId === 'string' ? params.requestId : '';
+      if (requestId.length === 0) {
+        return;
+      }
+      const req = params.request as { readonly url?: string } | undefined;
+      const reqUrl = typeof req?.url === 'string' ? req.url : '';
+      if (reqUrl === mainEntryPrefix || reqUrl.startsWith(`${mainEntryPrefix}?`)) {
+        mainEntryIntercepted = true;
+        void page
+          .send('Fetch.fulfillRequest', {
+            requestId,
+            responseCode: 200,
+            responsePhrase: 'OK',
+            responseHeaders: [
+              { name: 'Content-Type', value: 'application/javascript; charset=utf-8' },
+              { name: 'Cache-Control', value: 'no-store' },
+            ],
+            body: stubModuleBase64,
+          })
+          .catch(() => {
+            // Ignore if target closed while fulfilling.
+          });
+      } else {
+        void page.send('Fetch.continueRequest', { requestId }).catch(() => {
+          // Ignore if target closed while continuing.
+        });
+      }
+    });
+
+    await page.navigate(destroyUrl);
+
+    unsubFetch();
+    unsubFetch = null;
+    await page.send('Fetch.disable');
+    fetchEnabled = false;
+
+    if (!mainEntryIntercepted) {
+      failureReasons.push(
+        `Fetch stub did not intercept "${mainEntryPrefix}"; index.html entry script may have drifted.`,
+      );
+    }
+
+    const mounted = await page.evaluate<boolean>(
+      `(async () => {
+        const mod = await import('/src/scenes/index.ts');
+        if (typeof mod.mountNightcodexApp !== 'function') {
+          return false;
+        }
+        const root = document.getElementById('app');
+        const handle = mod.mountNightcodexApp(root);
+        if (!handle || typeof handle.destroy !== 'function') {
+          return false;
+        }
+        window.__ncDestroyTestHandle = handle;
+        return true;
+      })()`,
+      true,
+    );
+
+    if (!mounted) {
+      failureReasons.push('Dynamic import / mountNightcodexApp(#app) failed during destroy lifecycle check.');
+      const mountFailTelemetry = await collectProbeTelemetry(page);
+      return {
+        passed: false,
+        url: destroyUrl,
+        mounted: false,
+        canvasNonBlankBeforeDestroy: false,
+        stageShellPresentAfterDestroy: false,
+        canvasCountAfterDestroy: 0,
+        testRootChildCountAfterDestroy: -1,
+        errors: mountFailTelemetry.errors,
+        failureReasons,
+      };
+    }
+
+    await waitForAppReady(page);
+    await sleep(60);
+
+    const preDestroyState = await page.evaluate<{
+      readonly hasStageShell: boolean;
+      readonly hasCanvas: boolean;
+      readonly hasFloorBadge: boolean;
+    }>(`(() => ({
+      hasStageShell: document.querySelector('.nc-stage-shell') !== null,
+      hasCanvas: document.querySelector('.nc-stage-canvas-host canvas') !== null,
+      hasFloorBadge: document.querySelector('.nc-floor-badge') !== null,
+    }))()`);
+
+    const canvasNonBlankBeforeDestroy = await verifyCanvasNonBlank(page);
+    if (!preDestroyState.hasStageShell || !preDestroyState.hasCanvas || !preDestroyState.hasFloorBadge) {
+      failureReasons.push(
+        `Destroy test mount incomplete before destroy() (shell=${String(preDestroyState.hasStageShell)}, canvas=${String(preDestroyState.hasCanvas)}, floorBadge=${String(preDestroyState.hasFloorBadge)}).`,
+      );
+    }
+    if (!canvasNonBlankBeforeDestroy) {
+      failureReasons.push('Destroy test canvas appears blank before calling handle.destroy().');
+    }
+
+    const destroyedInvoked = await page.evaluate<boolean>(`(() => {
+      const h = window.__ncDestroyTestHandle;
+      if (!h || typeof h.destroy !== 'function') {
+        return false;
+      }
+      h.destroy();
+      delete window.__ncDestroyTestHandle;
+      return true;
+    })()`);
+    if (!destroyedInvoked) {
+      failureReasons.push('Failed to invoke appHandle.destroy() on #app.');
+    }
+
+    // Wait 2 rAFs, then dispatch resize + keydown events to ensure zero lingering listeners throw.
+    await page.evaluate<void>(
+      `new Promise((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            window.dispatchEvent(new Event('resize'));
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true }));
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', code: 'KeyC', bubbles: true }));
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+          });
+        });
+      })`,
+      true,
+    );
+
+    await page.pressKey('ArrowRight');
+    await page.pressKey('KeyC');
+    await page.pressKey('Escape');
+    await page.waitAnimationFrame();
+
+    const postDestroyDom = await page.evaluate<{
+      readonly stageShellPresent: boolean;
+      readonly canvasCount: number;
+      readonly testRootChildCount: number;
+    }>(`(() => {
+      const root = document.getElementById('app');
+      return {
+        stageShellPresent: document.querySelector('.nc-stage-shell') !== null,
+        canvasCount: document.querySelectorAll('canvas').length,
+        testRootChildCount: root ? root.childElementCount : -1,
+      };
+    })()`);
+
+    const telemetry = await collectProbeTelemetry(page);
+
+    if (postDestroyDom.stageShellPresent) {
+      failureReasons.push('Expected document.querySelector(".nc-stage-shell") === null after handle.destroy().');
+    }
+    if (postDestroyDom.canvasCount !== 0) {
+      failureReasons.push(
+        `Expected 0 <canvas> elements after handle.destroy(), found ${postDestroyDom.canvasCount}.`,
+      );
+    }
+    if (postDestroyDom.testRootChildCount !== 0) {
+      failureReasons.push(
+        `Expected #app to be empty after handle.destroy(), found childElementCount=${postDestroyDom.testRootChildCount}.`,
+      );
+    }
+    if (telemetry.errors.length > 0) {
+      failureReasons.push(
+        `handle.destroy() lifecycle check recorded ${telemetry.errors.length} error(s): ${telemetry.errors.map((e) => e.message).join('; ')}`,
+      );
+    }
+
+    return {
+      passed: failureReasons.length === 0,
+      url: destroyUrl,
+      mounted,
+      canvasNonBlankBeforeDestroy,
+      stageShellPresentAfterDestroy: postDestroyDom.stageShellPresent,
+      canvasCountAfterDestroy: postDestroyDom.canvasCount,
+      testRootChildCountAfterDestroy: postDestroyDom.testRootChildCount,
+      errors: telemetry.errors,
+      failureReasons,
+    };
+  } finally {
+    if (unsubFetch !== null) {
+      unsubFetch();
+    }
+    if (fetchEnabled) {
+      try {
+        await page.send('Fetch.disable');
+      } catch {
+        // Ignore if target closed.
+      }
+    }
+    await page.close();
+  }
+}
+
+function findFirstDistAssetFilename(distDir: string, emittedChunkUrls: readonly string[]): string | null {
+  for (const url of emittedChunkUrls) {
+    const idx = url.lastIndexOf('/assets/');
+    if (idx >= 0) {
+      const name = url.slice(idx + '/assets/'.length).trim();
+      if (name.length > 0 && !name.includes('/')) {
+        return name;
+      }
+    }
+  }
+  const assetsDir = path.join(distDir, 'assets');
+  try {
+    const entries = fs.readdirSync(assetsDir);
+    const jsFile = entries.find((name) => name.endsWith('.js'));
+    if (jsFile !== undefined) {
+      return jsFile;
+    }
+    return entries[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function runPreviewSmoke(
+  rawOptions: PreviewSmokeRunOptions,
+): Promise<PreviewSmokeReport> {
+  const wallStart = Date.now();
+  const repoRoot = path.resolve(rawOptions.repoRoot ?? REPO_ROOT);
+  const distDir = path.resolve(rawOptions.distDir ?? path.join(repoRoot, 'dist'));
+  const options: PreviewSmokeOptions = {
+    repoRoot,
+    distDir,
+    port: rawOptions.port,
+    seed: rawOptions.seed,
+    floors: rawOptions.floors,
+    subpath: rawOptions.subpath,
+    screenshotsDir: rawOptions.screenshotsDir !== null ? path.resolve(repoRoot, rawOptions.screenshotsDir) : null,
+    skipDevParity: rawOptions.skipDevParity,
+    json: rawOptions.json ?? false,
+    help: rawOptions.help ?? false,
+  };
+
+  if (!Number.isSafeInteger(options.port) || options.port < 1024 || options.port > 65535) {
+    throw new Error(`Invalid port "${String(options.port)}" (expected integer in [1024, 65535]).`);
+  }
+  if (!Number.isSafeInteger(options.seed) || options.seed < 0) {
+    throw new Error(`Invalid seed "${String(options.seed)}" (expected non-negative safe integer).`);
+  }
+  if (!Number.isSafeInteger(options.floors) || options.floors < 1 || options.floors > 5) {
+    throw new Error(`Invalid floors "${String(options.floors)}" (expected integer in [1, 5]).`);
+  }
+  if (!isValidSubpathPrefix(options.subpath)) {
+    throw new Error(
+      `Invalid subpath "${options.subpath}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
+    );
+  }
+
+  const distIndexPath = path.join(options.distDir, 'index.html');
+  let indexStat: fs.Stats | null = null;
+  try {
+    indexStat = fs.statSync(distIndexPath);
+  } catch {
+    indexStat = null;
+  }
+  if (indexStat === null || !indexStat.isFile()) {
+    throw new Error(
+      `Missing production bundle entry "${distIndexPath}". Run "npm run build:release" before running preview smoke.`,
+    );
+  }
+
+  const abortController = new AbortController();
+  let aborted = false;
+  const externalSignal = rawOptions.signal;
+  const onExternalAbort = (): void => {
+    aborted = true;
+    abortController.abort();
+  };
+  if (externalSignal !== undefined) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  let activeChrome: ManagedChromeHandle | null = null;
+  let activePreview: ViteServerHandle | null = null;
+  let activeSubpathServer: SubpathServerHandle | null = null;
+  let activeViteDev: ViteServerHandle | null = null;
+  let activeTempShotDir: string | null = null;
+
+  let pendingChromeLaunch: Promise<ManagedChromeHandle> | null = null;
+  let pendingPreviewLaunch: Promise<ViteServerHandle> | null = null;
+  let pendingSubpathLaunch: Promise<SubpathServerHandle> | null = null;
+  let pendingViteDevLaunch: Promise<ViteServerHandle> | null = null;
+
+  let activeCleanupRun: Promise<void> | null = null;
+  const hasHandlesToClean = (): boolean =>
+    pendingChromeLaunch !== null ||
+    pendingPreviewLaunch !== null ||
+    pendingSubpathLaunch !== null ||
+    pendingViteDevLaunch !== null ||
+    activeChrome !== null ||
+    activePreview !== null ||
+    activeSubpathServer !== null ||
+    activeViteDev !== null ||
+    activeTempShotDir !== null;
+
+  const cleanup = async (): Promise<void> => {
+    while (activeCleanupRun !== null || hasHandlesToClean()) {
+      if (activeCleanupRun !== null) {
+        await activeCleanupRun;
+        continue;
+      }
+      activeCleanupRun = (async () => {
+        const pendingChrome = pendingChromeLaunch;
+        const pendingPreview = pendingPreviewLaunch;
+        const pendingSubpath = pendingSubpathLaunch;
+        const pendingDev = pendingViteDevLaunch;
+        pendingChromeLaunch = null;
+        pendingPreviewLaunch = null;
+        pendingSubpathLaunch = null;
+        pendingViteDevLaunch = null;
+
+        let resolvedChrome: ManagedChromeHandle | null = null;
+        let resolvedPreview: ViteServerHandle | null = null;
+        let resolvedSubpath: SubpathServerHandle | null = null;
+        let resolvedDev: ViteServerHandle | null = null;
+
+        if (pendingChrome !== null) {
+          try {
+            resolvedChrome = await pendingChrome;
+          } catch {
+            // Launch failed and cleaned itself up.
+          }
+        }
+        if (pendingPreview !== null) {
+          try {
+            resolvedPreview = await pendingPreview;
+          } catch {
+            // Launch failed and cleaned itself up.
+          }
+        }
+        if (pendingSubpath !== null) {
+          try {
+            resolvedSubpath = await pendingSubpath;
+          } catch {
+            // Launch failed and cleaned itself up.
+          }
+        }
+        if (pendingDev !== null) {
+          try {
+            resolvedDev = await pendingDev;
+          } catch {
+            // Launch failed and cleaned itself up.
+          }
+        }
+
+        const chromeToClose = activeChrome ?? resolvedChrome;
+        const previewToStop = activePreview ?? resolvedPreview;
+        const subpathToStop = activeSubpathServer ?? resolvedSubpath;
+        const devToStop = activeViteDev ?? resolvedDev;
+        const tmpShotToRemove = activeTempShotDir;
+
+        activeChrome = null;
+        activePreview = null;
+        activeSubpathServer = null;
+        activeViteDev = null;
+        activeTempShotDir = null;
+
+        await Promise.allSettled([
+          chromeToClose !== null ? chromeToClose.close() : Promise.resolve(),
+          previewToStop !== null ? previewToStop.stop() : Promise.resolve(),
+          subpathToStop !== null ? subpathToStop.stop() : Promise.resolve(),
+          devToStop !== null ? devToStop.stop() : Promise.resolve(),
+          tmpShotToRemove !== null ? removeDirWithRetry(tmpShotToRemove) : Promise.resolve(),
+        ]);
+      })();
+      try {
+        await activeCleanupRun;
+      } finally {
+        activeCleanupRun = null;
+      }
+    }
+  };
+
+  const checkAborted = (stage: string): void => {
+    if (aborted || abortController.signal.aborted) {
+      throw new Error(`Preview smoke aborted by signal during ${stage}.`);
+    }
+  };
+
+  try {
+    checkAborted('initialization');
+
+    pendingChromeLaunch = launchManagedChrome({
+      disableGpu: true,
+      signal: abortController.signal,
+    });
+    const launchedChrome = await pendingChromeLaunch;
+    pendingChromeLaunch = null;
+    activeChrome = launchedChrome;
+    checkAborted('Chrome launch');
+
+    const baseEnvironment = resolvePlaytestEnvironment({
+      repoRoot: options.repoRoot,
+      chromeVersion: activeChrome.chromeVersion,
+      gpuDisabled: activeChrome.gpuDisabled,
+      viewport: '1280x720',
+      devicePixelRatio: 1,
+    });
+
+    // -------------------------------------------------------------------------
+    // Step 1: Root `vite preview` at http://127.0.0.1:<port>/
+    // -------------------------------------------------------------------------
+    pendingPreviewLaunch = startVitePreviewServer({
+      repoRoot: options.repoRoot,
+      distDir: options.distDir,
+      port: options.port,
+      signal: abortController.signal,
+    });
+    const startedPreview = await pendingPreviewLaunch;
+    pendingPreviewLaunch = null;
+    activePreview = startedPreview;
+    checkAborted('vite preview startup');
+
+    const rootFailureReasons: string[] = [];
+
+    const rootSmoke = await runRootSmokePage({
+      browser: activeChrome.browser,
+      baseUrl: activePreview.url,
+      seed: options.seed,
+      floors: options.floors,
+    });
+    rootFailureReasons.push(...rootSmoke.failureReasons);
+    checkAborted('Step 1 smoke check');
+
+    const rootExpectedAssetPrefix = `${activePreview.url}/assets/`;
+    const rootPlayRes = await runPlaythroughOnOrigin({
+      browser: activeChrome.browser,
+      baseWithTrailingSlash: `${activePreview.url}/`,
+      expectedAssetPrefix: rootExpectedAssetPrefix,
+      seed: options.seed,
+      floors: options.floors,
+      runLabel: `prod-root-seed${options.seed}`,
+      screenshotsDir: null,
+    });
+    const prodRootRun = rootPlayRes.digest;
+    rootFailureReasons.push(
+      ...evaluatePlaythroughStageFailures({
+        stageLabel: 'Step 1 playthrough',
+        expectedAssetPrefix: rootExpectedAssetPrefix,
+        digest: prodRootRun,
+        canvasNonBlank: rootPlayRes.canvasNonBlank,
+        wrongPrefixAssetUrls: rootPlayRes.wrongPrefixAssetUrls,
+        non200AssetUrls: rootPlayRes.non200AssetUrls,
+        jsChunkCount: rootPlayRes.jsChunkCount,
+        cssChunkCount: rootPlayRes.cssChunkCount,
+      }),
+    );
+    checkAborted('Step 1 playthrough');
+
+    let screenshotReport: ScreenshotPassReport | null = null;
+    if (options.screenshotsDir !== null) {
+      screenshotReport = await runScreenshotPass({
+        browser: activeChrome.browser,
+        baseUrl: activePreview.url,
+        seed: options.seed,
+        floors: options.floors,
+        outputDir: options.screenshotsDir,
+        onTempDirCreated: (dir) => {
+          activeTempShotDir = dir;
+        },
+      });
+      rootFailureReasons.push(...screenshotReport.failureReasons);
+      checkAborted('Step 1 screenshot pass');
+    }
+
+    await activePreview.stop();
+    activePreview = null;
+    await waitForPortFree(options.port, 5000, abortController.signal);
+    checkAborted('Step 1 preview shutdown');
+
+    // -------------------------------------------------------------------------
+    // Step 2: Subpath static server at http://127.0.0.1:<port><subpath>
+    // -------------------------------------------------------------------------
+    pendingSubpathLaunch = startSubpathStaticServer({
+      distDir: options.distDir,
+      subpathPrefix: options.subpath,
+      port: options.port,
+      signal: abortController.signal,
+    });
+    const subpathServer = await pendingSubpathLaunch;
+    pendingSubpathLaunch = null;
+    activeSubpathServer = subpathServer;
+    checkAborted('Step 2 subpath server startup');
+
+    const subpathFailureReasons: string[] = [];
+
+    const sampleAssetName = findFirstDistAssetFilename(options.distDir, prodRootRun.emittedChunkUrls);
+    let rootAsset404Verified = false;
+    let rootIndex404Verified = false;
+    try {
+      const rootIndexRes = await fetch(`http://127.0.0.1:${options.port}/`, {
+        signal: AbortSignal.any([AbortSignal.timeout(3000), abortController.signal]),
+      });
+      try {
+        rootIndex404Verified = rootIndexRes.status === 404;
+        if (!rootIndex404Verified) {
+          subpathFailureReasons.push(
+            `Subpath server expected HTTP 404 on root "/", got ${rootIndexRes.status}.`,
+          );
+        }
+      } finally {
+        await rootIndexRes.body?.cancel().catch(() => {});
+      }
+      const probeAssetPath =
+        sampleAssetName !== null ? `/assets/${sampleAssetName}` : '/assets/index.js';
+      const rootAssetRes = await fetch(`http://127.0.0.1:${options.port}${probeAssetPath}`, {
+        signal: AbortSignal.any([AbortSignal.timeout(3000), abortController.signal]),
+      });
+      try {
+        rootAsset404Verified = rootAssetRes.status === 404;
+        if (!rootAsset404Verified) {
+          subpathFailureReasons.push(
+            `Subpath server expected HTTP 404 on root "${probeAssetPath}", got ${rootAssetRes.status}.`,
+          );
+        }
+      } finally {
+        await rootAssetRes.body?.cancel().catch(() => {});
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      subpathFailureReasons.push(`Failed to probe root 404 isolation on subpath server: ${msg}`);
+    }
+
+    const subpathExpectedAssetPrefix = `${subpathServer.url}assets/`;
+    const subpathPlayRes = await runPlaythroughOnOrigin({
+      browser: activeChrome.browser,
+      baseWithTrailingSlash: subpathServer.url,
+      expectedAssetPrefix: subpathExpectedAssetPrefix,
+      seed: options.seed,
+      floors: options.floors,
+      runLabel: `prod-subpath-seed${options.seed}`,
+      screenshotsDir: null,
+    });
+    const subpathRun = subpathPlayRes.digest;
+    subpathFailureReasons.push(
+      ...evaluatePlaythroughStageFailures({
+        stageLabel: 'Step 2 subpath run',
+        expectedAssetPrefix: subpathExpectedAssetPrefix,
+        digest: subpathRun,
+        canvasNonBlank: subpathPlayRes.canvasNonBlank,
+        wrongPrefixAssetUrls: subpathPlayRes.wrongPrefixAssetUrls,
+        non200AssetUrls: subpathPlayRes.non200AssetUrls,
+        jsChunkCount: subpathPlayRes.jsChunkCount,
+        cssChunkCount: subpathPlayRes.cssChunkCount,
+      }),
+    );
+
+    const subpathParity = comparePreviewPlaythroughParity(prodRootRun, subpathRun);
+    if (!subpathParity.passed) {
+      subpathFailureReasons.push(
+        `Subpath vs Root Preview parity mismatch: ${subpathParity.diffs.join('; ')}`,
+      );
+    }
+
+    await subpathServer.stop();
+    activeSubpathServer = null;
+    await waitForPortFree(options.port, 5000, abortController.signal);
+    checkAborted('Step 2 subpath verification');
+
+    const subpathReport: SubpathVerificationReport = {
+      ok: subpathFailureReasons.length === 0,
+      url: subpathServer.url,
+      subpathPrefix: options.subpath,
+      rootAsset404Verified,
+      rootIndex404Verified,
+      canvasNonBlank: subpathPlayRes.canvasNonBlank,
+      playthrough: subpathRun,
+      parityVsRootPreview: subpathParity,
+      failureReasons: subpathFailureReasons,
+    };
+
+    // -------------------------------------------------------------------------
+    // Step 3: (unless --skip-dev-parity) `vite dev` parity + appHandle.destroy()
+    // -------------------------------------------------------------------------
+    let devParityReport: DevParityVerificationReport | null = null;
+    if (!options.skipDevParity) {
+      checkAborted('Step 3 vite dev startup');
+      pendingViteDevLaunch = startViteServer({
+        repoRoot: options.repoRoot,
+        port: options.port,
+        signal: abortController.signal,
+      });
+      const startedDev = await pendingViteDevLaunch;
+      pendingViteDevLaunch = null;
+      activeViteDev = startedDev;
+      checkAborted('Step 3 vite dev startup');
+
+      const devFailureReasons: string[] = [];
+
+      const devPlayRes = await runPlaythroughOnOrigin({
+        browser: activeChrome.browser,
+        baseWithTrailingSlash: `${activeViteDev.url}/`,
+        expectedAssetPrefix: null,
+        seed: options.seed,
+        floors: options.floors,
+        runLabel: `dev-seed${options.seed}`,
+        screenshotsDir: null,
+      });
+      const devRun = devPlayRes.digest;
+      devFailureReasons.push(
+        ...evaluatePlaythroughStageFailures({
+          stageLabel: 'Step 3 vite dev playthrough',
+          expectedAssetPrefix: null,
+          digest: devRun,
+          canvasNonBlank: devPlayRes.canvasNonBlank,
+          wrongPrefixAssetUrls: [],
+          non200AssetUrls: [],
+          jsChunkCount: 0,
+          cssChunkCount: 0,
+        }),
+      );
+
+      const parityVsRootPreview = comparePreviewPlaythroughParity(prodRootRun, devRun);
+      if (!parityVsRootPreview.passed) {
+        devFailureReasons.push(
+          `Dev vs Root Preview parity mismatch: ${parityVsRootPreview.diffs.join('; ')}`,
+        );
+      }
+      const parityVsSubpath = comparePreviewPlaythroughParity(subpathRun, devRun);
+      if (!parityVsSubpath.passed) {
+        devFailureReasons.push(
+          `Dev vs Subpath parity mismatch: ${parityVsSubpath.diffs.join('; ')}`,
+        );
+      }
+      checkAborted('Step 3 dev parity playthrough');
+
+      const destroyLifecycle = await runExplicitDestroyLifecycleCheck({
+        browser: activeChrome.browser,
+        devBaseUrl: activeViteDev.url,
+        seed: options.seed,
+        floors: options.floors,
+      });
+      devFailureReasons.push(...destroyLifecycle.failureReasons);
+
+      await activeViteDev.stop();
+      activeViteDev = null;
+      await waitForPortFree(options.port, 5000, abortController.signal);
+
+      devParityReport = {
+        ok: devFailureReasons.length === 0,
+        url: `${startedDev.url}/`,
+        playthrough: devRun,
+        parityVsRootPreview,
+        parityVsSubpath,
+        destroyLifecycle,
+        failureReasons: devFailureReasons,
+      };
+    }
+
+    const measuredHzCandidates = [
+      prodRootRun.framePacing.effectiveHz,
+      subpathRun.framePacing.effectiveHz,
+      ...(devParityReport !== null ? [devParityReport.playthrough.framePacing.effectiveHz] : []),
+    ].filter((hz) => Number.isFinite(hz) && hz > 0);
+    const environment = attachMeasuredHzToEnvironment(
+      baseEnvironment,
+      measuredHzCandidates.length > 0 ? Math.min(...measuredHzCandidates) : null,
+    );
+
+    const allFailureReasons = [
+      ...rootFailureReasons,
+      ...subpathReport.failureReasons,
+      ...(devParityReport !== null ? devParityReport.failureReasons : []),
+    ];
+
+    return {
+      ok: allFailureReasons.length === 0,
+      environment,
+      options: {
+        port: options.port,
+        seed: options.seed,
+        floors: options.floors,
+        subpath: options.subpath,
+        distDir: options.distDir,
+        screenshotsDir: options.screenshotsDir,
+        skipDevParity: options.skipDevParity,
+      },
+      rootPreview: {
+        ok: rootFailureReasons.length === 0,
+        url: `http://127.0.0.1:${options.port}/`,
+        smoke: rootSmoke,
+        playthrough: prodRootRun,
+        screenshots: screenshotReport,
+        failureReasons: rootFailureReasons,
+      },
+      subpath: subpathReport,
+      devParitySkipped: options.skipDevParity,
+      devParity: devParityReport,
+      wallDurationMs: Date.now() - wallStart,
+      failureReasons: allFailureReasons,
+    };
+  } finally {
+    if (externalSignal !== undefined) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+    await cleanup();
+  }
+}
+
+export function formatPreviewSmokeUsage(): string {
+  return [
+    'Usage: node --import ./tools/balance/ts-loader.mjs tools/release/preview-smoke.ts [options]',
+    '',
+    'Options:',
+    `  --port <number>            Local server port (default: ${DEFAULT_PREVIEW_SMOKE_PORT}, integer 1024..65535)`,
+    `  --seed <number>            Deterministic run seed (default: ${DEFAULT_PREVIEW_SMOKE_SEED}, non-negative integer)`,
+    `  --floors <number>          Dungeon floor count (default: ${DEFAULT_PREVIEW_SMOKE_FLOORS}, integer 1..5)`,
+    `  --subpath <path>           Subpath mount prefix (default: ${DEFAULT_PREVIEW_SMOKE_SUBPATH}, must start & end with "/")`,
+    '  --screenshots-dir <path>   Optional output dir for 3 timestamped PNGs (prod-explore/battle/final)',
+    '  --skip-dev-parity          Skip Step 3 (vite dev parity & appHandle.destroy() check)',
+    '  --json                     Emit machine-readable JSON report to stdout',
+    '  -h, --help                 Show this help message',
+  ].join('\n');
+}
+
+export function formatPreviewSmokeHumanReport(report: PreviewSmokeReport): string {
+  const lines: string[] = [];
+  const env = report.environment;
+  lines.push(
+    `Nightcodex Preview Smoke — ${report.ok ? 'PASS' : 'FAIL'} (${report.wallDurationMs}ms) | Chrome=${env.chromeVersion} | git=${env.gitSha} | renderer=${env.rendererMode}${env.measuredHz !== undefined ? ` (${env.measuredHz}Hz)` : ''}`,
+  );
+  lines.push(
+    `Config: port=${report.options.port} seed=${report.options.seed} floors=${report.options.floors} subpath=${report.options.subpath} skipDevParity=${String(report.options.skipDevParity)}`,
+  );
+  lines.push('');
+
+  const { smoke, playthrough: rootRun, screenshots } = report.rootPreview;
+  lines.push(
+    `[Step 1] Root vite preview (${report.rootPreview.url}): ${report.rootPreview.ok ? 'PASS' : 'FAIL'}`,
+  );
+  lines.push(
+    `  smoke: canvas=${smoke.canvasWidth}x${smoke.canvasHeight} nonBlank=${String(smoke.canvasNonBlank)} chunks=${smoke.emittedChunkCount} (js=${smoke.jsChunkCount}, css=${smoke.cssChunkCount}) httpErrors=${smoke.httpErrors.length} loadFail=${smoke.loadingFailures.length} resize=${smoke.resizeChecks.filter((r) => r.passed).length}/${smoke.resizeChecks.length} pagehideSave=${smoke.pagehideSave.passed ? 'OK' : 'FAIL'} unloadErrors=${smoke.unloadErrorCount}`,
+  );
+  lines.push(
+    `  playthrough: outcome=${rootRun.outcome} floor=${rootRun.floorReached}/${rootRun.floors} (final=${rootRun.finalFloor}) steps=${rootRun.stepsTaken} battlesWon=${rootRun.battlesWon} pacts=${rootRun.pactsSucceeded} relics=${rootRun.relicsCollected} chunks=${rootRun.emittedChunkCount} hash=${rootRun.finalStateHash} domDigest=${rootRun.browserDomDigest} rAF=${rootRun.framePacing.effectiveHz}Hz(max=${rootRun.framePacing.maxFrameMs}ms,lt=${rootRun.longTasks.gameplayCount})`,
+  );
+  if (rootRun.perfBudgetNotes.length > 0) {
+    lines.push(`  perfNotes: ${rootRun.perfBudgetNotes.join(' | ')}`);
+  }
+  if (screenshots !== null) {
+    lines.push(
+      `  screenshots: ${screenshots.passed ? 'PASS' : 'FAIL'} (${screenshots.files.map((f) => `${f.filename}=${f.bytes}B`).join(', ')})`,
+    );
+  }
+
+  const sub = report.subpath;
+  lines.push(`[Step 2] Subpath (${sub.url}): ${sub.ok ? 'PASS' : 'FAIL'}`);
+  lines.push(
+    `  isolation: rootIndex404=${String(sub.rootIndex404Verified)} rootAsset404=${String(sub.rootAsset404Verified)} canvasNonBlank=${String(sub.canvasNonBlank)} chunks=${sub.playthrough.emittedChunkCount}`,
+  );
+  lines.push(
+    `  playthrough: outcome=${sub.playthrough.outcome} hash=${sub.playthrough.finalStateHash} domDigest=${sub.playthrough.browserDomDigest} parityVsRoot=${sub.parityVsRootPreview.passed ? 'EXACT' : `DIFF(${sub.parityVsRootPreview.diffs.join(', ')})`}`,
+  );
+
+  if (report.devParitySkipped || report.devParity === null) {
+    lines.push('[Step 3] Vite dev parity & destroy lifecycle: SKIPPED (--skip-dev-parity)');
+  } else {
+    const dev = report.devParity;
+    lines.push(`[Step 3] Vite dev parity & destroy (${dev.url}): ${dev.ok ? 'PASS' : 'FAIL'}`);
+    lines.push(
+      `  playthrough: outcome=${dev.playthrough.outcome} hash=${dev.playthrough.finalStateHash} domDigest=${dev.playthrough.browserDomDigest} vsRoot=${dev.parityVsRootPreview.passed ? 'EXACT' : 'DIFF'} vsSubpath=${dev.parityVsSubpath.passed ? 'EXACT' : 'DIFF'}`,
+    );
+    lines.push(
+      `  destroy(): ${dev.destroyLifecycle.passed ? 'PASS' : 'FAIL'} (mounted=${String(dev.destroyLifecycle.mounted)}, preNonBlank=${String(dev.destroyLifecycle.canvasNonBlankBeforeDestroy)}, postShell=${String(dev.destroyLifecycle.stageShellPresentAfterDestroy)}, postCanvas=${dev.destroyLifecycle.canvasCountAfterDestroy}, postRootChildren=${dev.destroyLifecycle.testRootChildCountAfterDestroy}, errors=${dev.destroyLifecycle.errors.length})`,
+    );
+  }
+
+  if (report.failureReasons.length > 0) {
+    lines.push('');
+    lines.push(`Failures (${report.failureReasons.length}):`);
+    for (const reason of report.failureReasons) {
+      lines.push(`  - ${reason}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function isMainModule(): boolean {
+  const entryArg = process.argv[1];
+  if (entryArg === undefined) {
+    return false;
+  }
+  return pathsEqual(safeRealpath(entryArg), safeRealpath(THIS_FILE));
+}
+
+async function runCli(): Promise<void> {
+  const cliAbortController = new AbortController();
+  let receivedSignal: NodeJS.Signals | null = null;
+  const onSigInt = (): void => {
+    receivedSignal = 'SIGINT';
+    cliAbortController.abort();
+  };
+  const onSigTerm = (): void => {
+    receivedSignal = 'SIGTERM';
+    cliAbortController.abort();
+  };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
+
+  try {
+    const options = parsePreviewSmokeArgs(process.argv.slice(2), REPO_ROOT);
+    if (options.help) {
+      process.stdout.write(`${formatPreviewSmokeUsage()}\n`);
+      return;
+    }
+
+    const report = await runPreviewSmoke({
+      ...options,
+      signal: cliAbortController.signal,
+    });
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatPreviewSmokeHumanReport(report)}\n`);
+    }
+
+    if (!report.ok) {
+      process.exitCode = 1;
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`Error: ${message}\n`);
+    if (receivedSignal === 'SIGTERM') {
+      process.exitCode = 143;
+    } else if (receivedSignal === 'SIGINT') {
+      process.exitCode = 130;
+    } else {
+      process.exitCode = 1;
+    }
+  } finally {
+    process.removeListener('SIGINT', onSigInt);
+    process.removeListener('SIGTERM', onSigTerm);
+  }
+}
+
+if (isMainModule()) {
+  void runCli();
+}

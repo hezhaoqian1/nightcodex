@@ -1,9 +1,7 @@
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { defineConfig } from 'vite';
 
-const PHASER_CORE_ENTRY = fileURLToPath(
-  new URL('./node_modules/phaser/src/phaser-core.js', import.meta.url),
-);
+const PHASER_CORE_ENTRY = createRequire(import.meta.url).resolve('phaser/src/phaser-core.js');
 
 export default defineConfig(({ command }) => {
   const isBuild = command === 'build';
@@ -59,47 +57,47 @@ export default defineConfig(({ command }) => {
               {
                 name: 'data-codex',
                 priority: 90,
-                test: /[\\/]src[\\/]data[\\/]/,
+                test: /^(?!.*(?:^|[\\/])node_modules[\\/])(?:.*[\\/])?src[\\/]data[\\/]/,
               },
               {
                 name: 'sim-core',
                 priority: 80,
-                test: /[\\/]src[\\/]sim[\\/]/,
+                test: /^(?!.*(?:^|[\\/])node_modules[\\/])(?:.*[\\/])?src[\\/]sim[\\/]/,
               },
               {
                 name: 'save-meta',
                 priority: 70,
-                test: /[\\/]src[\\/]save[\\/]/,
+                test: /^(?!.*(?:^|[\\/])node_modules[\\/])(?:.*[\\/])?src[\\/]save[\\/]/,
               },
               {
                 name: 'audio-synth',
                 priority: 65,
-                test: /[\\/]src[\\/]audio[\\/]/,
+                test: /^(?!.*(?:^|[\\/])node_modules[\\/])(?:.*[\\/])?src[\\/]audio[\\/]/,
               },
               {
                 name: 'render-world',
                 priority: 60,
-                test: /[\\/]src[\\/]render[\\/](?:coords|palette|emblems|floorThemes|tiles|creatures)\./,
+                test: /^(?!.*(?:^|[\\/])node_modules[\\/])(?:.*[\\/])?src[\\/]render[\\/](?:coords|palette|emblems|floorThemes|tiles|creatures)\./,
               },
               {
                 name: 'render-fx',
                 priority: 55,
-                test: /[\\/]src[\\/]render[\\/]/,
+                test: /^(?!.*(?:^|[\\/])node_modules[\\/])(?:.*[\\/])?src[\\/]render[\\/]/,
               },
               {
                 name: 'ui-adapters',
                 priority: 45,
-                test: /[\\/]src[\\/](?:ui[\\/](?:liveAdapter|previewAdapter|baseCampView)|scenes[\\/]sceneHelpers)\./,
+                test: /^(?!.*(?:^|[\\/])node_modules[\\/])(?:.*[\\/])?src[\\/](?:ui[\\/](?:liveAdapter|previewAdapter|baseCampView)|scenes[\\/]sceneHelpers)\./,
               },
               {
                 name: 'ui-hud',
                 priority: 40,
-                test: /[\\/]src[\\/]ui[\\/].*\.[cm]?[jt]sx?$/,
+                test: /^(?!.*(?:^|[\\/])node_modules[\\/])(?:.*[\\/])?src[\\/]ui[\\/].*\.[cm]?[jt]sx?(?:$|\?)/,
               },
               {
                 name: 'scenes-explore',
                 priority: 20,
-                test: /[\\/]src[\\/]scenes[\\/]ExploreScene\./,
+                test: /^(?!.*(?:^|[\\/])node_modules[\\/])(?:.*[\\/])?src[\\/]scenes[\\/]ExploreScene\./,
               },
             ],
           },

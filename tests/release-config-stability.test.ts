@@ -52,20 +52,28 @@ interface ViteManifestEntry {
   readonly dynamicImports?: readonly string[];
 }
 
-function findManifestImportCycles(
+interface ManifestGraphAudit {
+  readonly cycles: readonly string[];
+  readonly danglingRefs: readonly string[];
+}
+
+function auditManifestImportGraph(
   manifest: Readonly<Record<string, ViteManifestEntry>>,
-): readonly string[] {
+): ManifestGraphAudit {
   // 0 = unvisited, 1 = visiting (on active DFS stack), 2 = visited
   const color = new Map<string, 0 | 1 | 2>();
   const stack: string[] = [];
   const cycles: string[] = [];
+  const danglingRefs: string[] = [];
 
   const visit = (node: string): void => {
     color.set(node, 1);
     stack.push(node);
     const entry = manifest[node];
-    for (const dep of entry?.imports ?? []) {
+    const allDeps = [...(entry?.imports ?? []), ...(entry?.dynamicImports ?? [])];
+    for (const dep of allDeps) {
       if (!Object.prototype.hasOwnProperty.call(manifest, dep)) {
+        danglingRefs.push(`${node} -> ${dep}`);
         continue;
       }
       const depColor = color.get(dep) ?? 0;
@@ -85,7 +93,7 @@ function findManifestImportCycles(
       visit(key);
     }
   }
-  return cycles;
+  return { cycles, danglingRefs };
 }
 
 function readJsonFile<T>(filePath: string): T {
@@ -212,8 +220,14 @@ describe('Vite config reproducibility invariants', () => {
     expect(buildCfg.define?.['typeof PLUGIN_FBINSTANT']).toBe('false');
     expect(buildCfg.define?.['typeof FEATURE_SOUND']).toBe('false');
 
+    // vite.config.ts must resolve phaser-core.js via Node module resolution (createRequire), not hardcoded ./node_modules
+    const viteConfigSrc = fs.readFileSync(path.join(REPO_ROOT, 'vite.config.ts'), 'utf8');
+    expect(viteConfigSrc).toMatch(/createRequire\s*\(\s*import\.meta\.url\s*\)\.resolve\(\s*['"]phaser\/src\/phaser-core\.js['"]\s*\)/);
+    expect(viteConfigSrc).not.toContain('./node_modules/phaser/src/phaser-core.js');
+
     // Rolldown 10-chunk acyclic codeSplitting groups must declare strict bottom-up priorities
-    // and cross-platform POSIX/Windows path matchers (keeping src/ui/styles.css in index entry)
+    // and cross-platform POSIX/Windows path matchers (keeping src/ui/styles.css in index entry
+    // and excluding node_modules paths that happen to contain /src/... segments)
     const output = buildCfg.build?.rolldownOptions?.output;
     const singleOutput = Array.isArray(output) ? output[0] : output;
     const codeSplitting =
@@ -226,6 +240,7 @@ describe('Vite config reproducibility invariants', () => {
       readonly priority: number;
       readonly posixSample: string;
       readonly winSample: string;
+      readonly extraMatchedSamples?: readonly string[];
       readonly rejectedSamples?: readonly string[];
     }> = [
       {
@@ -239,56 +254,76 @@ describe('Vite config reproducibility invariants', () => {
         priority: 90,
         posixSample: '/repo/src/data/species.ts',
         winSample: 'D:\\repo\\src\\data\\relics.ts',
+        rejectedSamples: ['/repo/node_modules/some-pkg/src/data/index.js'],
       },
       {
         name: 'sim-core',
         priority: 80,
         posixSample: '/repo/src/sim/index.ts',
         winSample: 'D:\\repo\\src\\sim\\dungeon\\generator.ts',
+        rejectedSamples: ['D:\\repo\\node_modules\\some-pkg\\src\\sim\\index.js'],
       },
       {
         name: 'save-meta',
         priority: 70,
         posixSample: '/repo/src/save/storage.ts',
         winSample: 'D:\\repo\\src\\save\\progression.ts',
+        rejectedSamples: ['/repo/node_modules/some-pkg/src/save/store.js'],
       },
       {
         name: 'audio-synth',
         priority: 65,
         posixSample: '/repo/src/audio/synth.ts',
         winSample: 'D:\\repo\\src\\audio\\elementSfx.ts',
+        rejectedSamples: ['/repo/node_modules/some-pkg/src/audio/index.js'],
       },
       {
         name: 'render-world',
         priority: 60,
         posixSample: '/repo/src/render/tiles.ts',
         winSample: 'D:\\repo\\src\\render\\creatures.ts',
+        rejectedSamples: ['/repo/node_modules/some-pkg/src/render/tiles.js'],
       },
       {
         name: 'render-fx',
         priority: 55,
         posixSample: '/repo/src/render/vfx.ts',
         winSample: 'D:\\repo\\src\\render\\bossStage.ts',
+        rejectedSamples: ['D:\\repo\\node_modules\\some-pkg\\src\\render\\vfx.js'],
       },
       {
         name: 'ui-adapters',
         priority: 45,
         posixSample: '/repo/src/ui/liveAdapter.ts',
         winSample: 'D:\\repo\\src\\scenes\\sceneHelpers.ts',
+        rejectedSamples: ['/repo/node_modules/some-pkg/src/ui/liveAdapter.js'],
       },
       {
         name: 'ui-hud',
         priority: 40,
         posixSample: '/repo/src/ui/hud.ts',
         winSample: 'D:\\repo\\src\\ui\\codexModal.ts',
-        rejectedSamples: ['/repo/src/ui/styles.css', 'C:\\repo\\src\\ui\\styles.css'],
+        extraMatchedSamples: [
+          '/repo/src/ui/hud.ts?commonjs-es-import',
+          'D:\\repo\\src\\ui\\hud.ts?raw',
+        ],
+        rejectedSamples: [
+          '/repo/src/ui/styles.css',
+          'C:\\repo\\src\\ui\\styles.css',
+          '/repo/src/ui/styles.css?direct',
+          '/repo/node_modules/some-pkg/src/ui/hud.js',
+        ],
       },
       {
         name: 'scenes-explore',
         priority: 20,
         posixSample: '/repo/src/scenes/ExploreScene.ts',
         winSample: 'D:\\repo\\src\\scenes\\ExploreScene.ts',
-        rejectedSamples: ['/repo/src/scenes/index.ts', 'D:\\repo\\src\\scenes\\index.ts'],
+        rejectedSamples: [
+          '/repo/src/scenes/index.ts',
+          'D:\\repo\\src\\scenes\\index.ts',
+          '/repo/node_modules/some-pkg/src/scenes/ExploreScene.js',
+        ],
       },
     ];
 
@@ -309,6 +344,9 @@ describe('Vite config reproducibility invariants', () => {
         expect(group.test.test(spec.winSample), `${spec.name} should match ${spec.winSample}`).toBe(
           true,
         );
+        for (const extra of spec.extraMatchedSamples ?? []) {
+          expect(group.test.test(extra), `${spec.name} should match ${extra}`).toBe(true);
+        }
         for (const rejected of spec.rejectedSamples ?? []) {
           expect(group.test.test(rejected), `${spec.name} must NOT match ${rejected}`).toBe(false);
         }
@@ -350,6 +388,7 @@ describe('Package manifest and lockfile invariants', () => {
       'dev',
       'build',
       'build:release',
+      'smoke:preview',
       'preview',
       'typecheck',
       'test',
@@ -367,6 +406,8 @@ describe('Package manifest and lockfile invariants', () => {
 
     expect(packageJson.scripts['build:release']).toContain('tools/balance/ts-loader.mjs');
     expect(packageJson.scripts['build:release']).toContain('tools/release/build.ts');
+    expect(packageJson.scripts['smoke:preview']).toContain('tools/balance/ts-loader.mjs');
+    expect(packageJson.scripts['smoke:preview']).toContain('tools/release/preview-smoke.ts');
     expect(packageJson.scripts['test']).toContain('--maxWorkers=2');
     expect(packageJson.scripts['test:watch']).toContain('--maxWorkers=2');
     expect(packageJson.scripts['parity:strict']).toContain('--strict');
@@ -379,6 +420,7 @@ describe('Programmatic clean Vite production build', () => {
     const tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nightcodex-r1-build-'));
 
     try {
+      const buildWarnings: string[] = [];
       await viteBuild({
         root: REPO_ROOT,
         configFile: path.resolve(REPO_ROOT, 'vite.config.ts'),
@@ -387,8 +429,15 @@ describe('Programmatic clean Vite production build', () => {
           outDir: tmpOutDir,
           emptyOutDir: false,
           reportCompressedSize: false,
+          rolldownOptions: {
+            onwarn(warning) {
+              const code = typeof warning.code === 'string' ? `${warning.code}: ` : '';
+              buildWarnings.push(`${code}${warning.message}`);
+            },
+          },
         },
       });
+      expect(buildWarnings, `Unexpected Vite/Rolldown build warning(s):\n${buildWarnings.join('\n')}`).toEqual([]);
 
       const verification = verifyBuildOutput(tmpOutDir);
       expect(verification.ok, verification.errors.join('\n')).toBe(true);
@@ -420,22 +469,20 @@ describe('Programmatic clean Vite production build', () => {
       }
 
       // Every emitted JS chunk must stay within chunkSizeWarningLimit (550 kB decimal = 550,000 B)
+      // and none may contain folded Phaser WebGL / Sound / FBInstant subsystems
       for (const jsFile of emittedJsFiles) {
-        const jsSize = fs.lstatSync(path.join(tmpOutDir, 'assets', jsFile)).size;
+        const fullJsPath = path.join(tmpOutDir, 'assets', jsFile);
+        const jsSize = fs.lstatSync(fullJsPath).size;
         expect(
           jsSize,
           `Chunk "${jsFile}" exceeded 550 kB warning limit (${jsSize} bytes)`,
         ).toBeLessThanOrEqual(550_000);
+        const jsCode = fs.readFileSync(fullJsPath, 'utf8');
+        expect(
+          jsCode,
+          `Chunk "${jsFile}" unexpectedly retained folded Phaser WebGL/Sound/FBInstant subsystem`,
+        ).not.toMatch(/WebGLRenderer|WebAudioSoundManager|FacebookInstantGamesPlugin/);
       }
-
-      // Verify Phaser WebGL / Sound / FBInstant subsystems were genuinely folded out of vendor-phaser
-      const vendorPhaserFile = emittedJsFiles.find((name) => name.startsWith('vendor-phaser-'));
-      expect(vendorPhaserFile).toBeDefined();
-      const vendorCode = fs.readFileSync(
-        path.join(tmpOutDir, 'assets', vendorPhaserFile ?? ''),
-        'utf8',
-      );
-      expect(vendorCode).not.toMatch(/WebGLRenderer|WebAudioSoundManager|FacebookInstantGamesPlugin/);
 
       for (const assetRef of [...verification.scripts, ...verification.stylesheets]) {
         expect(assetRef.startsWith('./assets/')).toBe(true);
@@ -446,8 +493,20 @@ describe('Programmatic clean Vite production build', () => {
       expect(fs.existsSync(manifestPath)).toBe(true);
       const manifest = readJsonFile<Record<string, ViteManifestEntry>>(manifestPath);
 
-      // Verify emitted chunk import graph in .vite/manifest.json is strictly acyclic (0 cycles)
-      expect(findManifestImportCycles(manifest)).toEqual([]);
+      // Verify emitted chunk import graph (static + dynamic) is strictly acyclic and has 0 dangling refs
+      const graphAudit = auditManifestImportGraph(manifest);
+      expect(graphAudit.danglingRefs).toEqual([]);
+      expect(graphAudit.cycles).toEqual([]);
+
+      // Verify EVERY manifest entry's emitted file and CSS files exist and are non-empty on disk
+      for (const [entryKey, entry] of Object.entries(manifest)) {
+        expect(typeof entry.file, `manifest["${entryKey}"].file must be string`).toBe('string');
+        expect(entry.file.length, `manifest["${entryKey}"].file must be non-empty`).toBeGreaterThan(0);
+        assertFileExistsAndNonEmpty(tmpOutDir, entry.file);
+        for (const cssFile of entry.css ?? []) {
+          assertFileExistsAndNonEmpty(tmpOutDir, cssFile);
+        }
+      }
 
       const htmlEntry = manifest['index.html'];
       expect(htmlEntry).toBeDefined();

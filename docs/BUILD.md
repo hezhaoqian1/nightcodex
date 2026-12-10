@@ -126,15 +126,21 @@ npm run build:release -- --out-dir .tmp-release-dist --verify-reproducible
 
 ## 5. 本地预览与子路径静态部署
 
-### 5.1 本地预览
+### 5.1 本地预览与自动化生产包真机冒烟（`smoke:preview`）
 
 ```bash
-# 先执行干净发布构建，再启动本地静态预览服务（固定回环地址 127.0.0.1:16780）
+# 1. 执行干净发布构建，并启动本地静态预览服务（固定回环地址 127.0.0.1:16780）
 npm run build:release
 npm run preview
+
+# 2. 生产包自动化真机冒烟（根路径 vite preview + 子路径隔离 404 + vite dev 终局哈希一致 + handle.destroy()）
+npm run smoke:preview -- --port 16794
+# 仅跑根路径与子路径（跳过 vite dev 对账）或输出 JSON / 截图：
+npm run smoke:preview -- --port 16794 --skip-dev-parity --json
+npm run smoke:preview -- --port 16794 --screenshots-dir docs/screens
 ```
 
-浏览器访问 `http://127.0.0.1:16780/` 即可验证生产包。`vite.config.ts` 已对 `server` 与 `preview` 均锁定 `host: '127.0.0.1'`、`port: 16780`、`strictPort: true`。
+浏览器访问 `http://127.0.0.1:16780/` 即可验证生产包。`vite.config.ts` 已对 `server` 与 `preview` 均锁定 `host: '127.0.0.1'`、`port: 16780`、`strictPort: true`；当本机默认端口 `16780` 已被开发服务占用时，可对 `npm run smoke:preview` 传入 `--port <1024..65535>` 在隔离回环端口完成验证。
 
 ### 5.2 子路径静态托管
 
@@ -155,8 +161,9 @@ npm run preview
 | **类型检查** | `npm run typecheck` | `tsc --noEmit` 退出码 `0`（`strict` + `noUncheckedIndexedAccess` + `noImplicitOverride` + `isolatedModules`） |
 | **内容库静态校验** | `npm run validate:data` | 退出码 `0`（全内容包 0 错 0 警） |
 | **逐帧锁步校验** | `npm run parity:strict` | 退出码 `0`（单模拟器全帧锁步 + 7/7 ZERO-DIFF） |
-| **可复现发布构建** | `npm run build:release -- --verify-reproducible` | 退出码 `0`（产物完整性全通 + 两次干净重建 100% 字节一致） |
-| **全仓自动化测试** | `npm test`（内部锁定 `--maxWorkers=2`） | 退出码 `0`（含 `tests/release-build.test.ts`、`tests/release-config-stability.test.ts`、`tests/sim-core.test.ts` 等全量通过） |
+| **可复现发布构建** | `npm run build:release -- --verify-reproducible` | 退出码 `0`（产物完整性全通 + 体积预算全通 + 两次干净重建 100% 字节一致） |
+| **生产包真机冒烟** | `npm run smoke:preview -- --port 16794` | 退出码 `0`（根路径/子路径/dev 三路终局哈希与 DOM 摘要一致、零错误、`handle.destroy()` 零残留） |
+| **全仓自动化测试** | `npm test`（内部锁定 `--maxWorkers=2`） | 退出码 `0`（含 `tests/release-build.test.ts`、`tests/release-config-stability.test.ts`、`tests/release-preview-smoke.test.ts`、`tests/sim-core.test.ts` 等全量通过） |
 
 ---
 
