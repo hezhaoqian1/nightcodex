@@ -1352,6 +1352,11 @@ export class NightcodexAudio {
 
     if (next) {
       this.syncAmbienceBedLifecycle();
+      try {
+        this.stopAllSfx();
+      } catch {
+        // Non-fatal: still suspend the AudioContext even if SFX teardown faults.
+      }
       if (this.ctx !== null) {
         safeSuspendContext(this.ctx);
       }
