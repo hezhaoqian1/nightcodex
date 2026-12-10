@@ -58,19 +58,109 @@ const OFFER_HEADER_COPY: Readonly<Record<ShrineOfferSource, ShrineOfferHeaderCop
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+
 interface FocusableLike {
-  focus?: () => void;
+  focus?: (options?: FocusOptions) => void;
   readonly isConnected?: boolean;
 }
 
-function isFocusableLike(value: unknown): value is FocusableLike {
-  if (typeof value !== 'object' || value === null) {
+function isDocumentRootElement(value: unknown): boolean {
+  if (typeof document === 'undefined' || value === null || value === undefined) {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
-    return value instanceof HTMLElement;
+  return value === document.body || value === document.documentElement;
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
   }
-  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+  if (target === root) {
+    return true;
+  }
+  if (typeof root.contains === 'function') {
+    try {
+      return root.contains(target as Node);
+    } catch {
+      // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
+    }
+  }
+  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    depth += 1;
+  }
+  return false;
+}
+
+function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const list = (parent as { readonly children?: ArrayLike<Element> | null }).children;
+  const hasList = list != null && typeof list.length === 'number';
+  if (typeof parent.replaceChildren === 'function') {
+    parent.replaceChildren(...children);
+    if (!hasList || children.length === 0 || list.length === children.length) {
+      return;
+    }
+  } else if (hasList) {
+    while (list.length > 0) {
+      const prevLen = list.length;
+      const last = list[prevLen - 1];
+      if (!last) {
+        break;
+      }
+      if (typeof last.remove === 'function') {
+        last.remove();
+      }
+      if (list.length >= prevLen && typeof parent.removeChild === 'function') {
+        parent.removeChild(last);
+      }
+      if (list.length >= prevLen) {
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child !== undefined) {
+      parent.appendChild(child);
+    }
+  }
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as FocusableLike).focus === 'function'
+  );
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -128,12 +218,21 @@ export function mountShrineOfferModal(
     setElementClassFlag(dialog, 'nc-shrine-modal--compact', compact);
   };
 
-  const restoreFocus = (): void => {
+  const captureShouldRestoreFocusBeforeClose = (): boolean => {
+    if (typeof document === 'undefined') {
+      return true;
+    }
+    const active: unknown = document.activeElement ?? null;
+    return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+  };
+
+  const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
-      target.focus?.();
+    if (!shouldRestore || target === null || isDocumentRootElement(target)) {
+      return;
     }
+    focusElementSafely(target);
   };
 
   const clearCardListeners = (): void => {
@@ -201,7 +300,7 @@ export function mountShrineOfferModal(
     if (destroyed || !openState) {
       return;
     }
-    skipBtn.blur();
+    skipBtn.blur?.();
     callbacks.onSkip();
   };
 
@@ -276,7 +375,7 @@ export function mountShrineOfferModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        dialog.focus?.();
+        focusElementSafely(dialog);
         return;
       }
       const first = focusables[0];
@@ -284,7 +383,7 @@ export function mountShrineOfferModal(
       if (!first || !last) {
         return;
       }
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       const activeIndex = focusables.indexOf(active as HTMLButtonElement);
       const insideModal = activeIndex >= 0 || active === dialog;
       if (event.shiftKey) {
@@ -292,7 +391,7 @@ export function mountShrineOfferModal(
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus?.();
+          focusElementSafely(last);
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
@@ -301,7 +400,7 @@ export function mountShrineOfferModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus?.();
+        focusElementSafely(first);
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
@@ -379,16 +478,22 @@ export function mountShrineOfferModal(
     }
 
     if (offer == null || validOptions.length === 0) {
+      if (!wasOpen && lastRenderSignature === null && backdrop.hidden) {
+        return;
+      }
+      const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
       if (openState || lastRenderSignature !== null) {
         clearCardListeners();
-        cardsRow.replaceChildren();
+        replaceElementChildren(cardsRow, []);
       }
       openState = false;
-      backdrop.hidden = true;
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
       syncCompactClass(false);
       lastRenderSignature = null;
       if (wasOpen) {
-        restoreFocus();
+        restoreFocus(shouldRestore);
       }
       return;
     }
@@ -410,7 +515,7 @@ export function mountShrineOfferModal(
         if (preview === undefined || preview === null) {
           continue;
         }
-        const sigTagLabel = typeof preview.tagLabel === 'string' ? preview.tagLabel.trim() : '';
+        const sigTagLabel = typeof preview.tagLabel === 'string' ? preview.tagLabel : '';
         const sigChip = typeof preview.chipLabel === 'string' ? preview.chipLabel.trim() : '';
         const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
         const sigTeaser =
@@ -419,25 +524,40 @@ export function mountShrineOfferModal(
       }
     }
 
-    if (!wasOpen && typeof document !== 'undefined') {
-      const active: unknown = document.activeElement;
-      previouslyFocused = isFocusableLike(active) ? active : null;
+    if (!wasOpen) {
+      if (typeof document !== 'undefined') {
+        const active: unknown = document.activeElement ?? null;
+        previouslyFocused =
+          isFocusableLike(active) &&
+          !isDocumentRootElement(active) &&
+          !isNodeInside(backdrop, active)
+            ? active
+            : null;
+      }
     }
 
     openState = true;
-    backdrop.hidden = false;
     syncCompactClass(validCount <= 2);
 
     if (signature === lastRenderSignature) {
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
       return;
     }
     lastRenderSignature = signature;
 
-    const activeBeforeRender = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeBeforeRender =
+      typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     const prevFocusedCardIdx = currentCardButtons.indexOf(
       activeBeforeRender as HTMLButtonElement,
     );
     const hadFocusOnSkip = activeBeforeRender === skipBtn;
+    const activeOwnedByExternal =
+      wasOpen &&
+      activeBeforeRender !== null &&
+      !isDocumentRootElement(activeBeforeRender) &&
+      !isNodeInside(backdrop, activeBeforeRender);
 
     const headerCopy = OFFER_HEADER_COPY[source];
     badge.textContent = headerCopy.badge;
@@ -447,7 +567,6 @@ export function mountShrineOfferModal(
     cardsRow.dataset.count = String(validCount);
 
     clearCardListeners();
-    cardsRow.replaceChildren();
 
     const nextCardButtons: HTMLButtonElement[] = [];
     for (let idx = 0; idx < validCount; idx += 1) {
@@ -624,7 +743,6 @@ export function mountShrineOfferModal(
           moreChip.title = collapsedDetails.join('；');
           synergyRow.appendChild(moreChip);
         }
-
         // Cap inline bonus clutter so multi-tag cards never push `▲ 增益` vertically below siblings:
         // render at most the single highest-priority activating inline bonus (Tier-2 > Tier-1),
         // keeping full details in every chip's tooltip & card aria-label.
@@ -668,7 +786,7 @@ export function mountShrineOfferModal(
           }
         }
 
-        if (synergyRow.children.length > 0) {
+        if (validPreviews.length > 0) {
           card.appendChild(synergyRow);
         }
       }
@@ -713,27 +831,29 @@ export function mountShrineOfferModal(
         if (destroyed || !openState) {
           return;
         }
-        card.blur();
+        card.blur?.();
         callbacks.onPick(optionIndex);
       };
       card.addEventListener('click', handlePick);
       cardListenerCleanups.push(() => {
         card.removeEventListener('click', handlePick);
       });
-
-      cardsRow.appendChild(card);
     }
 
+    replaceElementChildren(cardsRow, nextCardButtons);
     currentCardButtons = nextCardButtons;
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
 
     if (!wasOpen) {
-      (currentCardButtons[0] ?? skipBtn).focus?.();
-    } else if (!hadFocusOnSkip) {
+      focusElementSafely(currentCardButtons[0] ?? skipBtn);
+    } else if (!hadFocusOnSkip && !activeOwnedByExternal) {
       const clampedIdx =
         prevFocusedCardIdx >= 0
           ? Math.min(prevFocusedCardIdx, Math.max(0, currentCardButtons.length - 1))
           : 0;
-      (currentCardButtons[clampedIdx] ?? skipBtn).focus?.();
+      focusElementSafely(currentCardButtons[clampedIdx] ?? skipBtn);
     }
   }
 
@@ -746,6 +866,7 @@ export function mountShrineOfferModal(
       return;
     }
     const wasOpen = openState;
+    const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
     destroyed = true;
     openState = false;
     syncCompactClass(false);
@@ -761,7 +882,7 @@ export function mountShrineOfferModal(
     }
     backdrop.remove();
     if (wasOpen) {
-      restoreFocus();
+      restoreFocus(shouldRestore);
     }
   }
 
