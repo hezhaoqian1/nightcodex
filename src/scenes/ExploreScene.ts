@@ -766,23 +766,29 @@ interface StageHudRect {
 
 const SKILL_VFX_CATALOG = buildSkillVfxCatalog(CONTENT_PACK.skills);
 interface SkillDetonateHighlightMeta {
-  readonly hasBaseDamage: boolean;
+  readonly baseDamageHitsBeforeDetonate: number;
   readonly offensiveDetonate: { readonly statusId: string; readonly from: 'self' | 'target' } | null;
 }
 const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHighlightMeta> = new Map(
   CONTENT_PACK.skills.map((sk) => {
     const effects = Array.isArray(sk.effects) ? sk.effects : [];
-    const hasBaseDamage = effects.some((e) => e != null && e.kind === 'damage');
+    let baseDamageHitsBeforeDetonate = 0;
     let offensiveDetonate: { readonly statusId: string; readonly from: 'self' | 'target' } | null =
       null;
     for (let i = 0; i < effects.length; i += 1) {
       const e = effects[i];
-      if (e != null && e.kind === 'detonate_status' && e.bonusEffect !== 'shield') {
-        offensiveDetonate = { statusId: e.statusId, from: e.from };
+      if (e == null) continue;
+      if (e.kind === 'detonate_status') {
+        if (e.bonusEffect !== 'shield') {
+          offensiveDetonate = { statusId: e.statusId, from: e.from };
+        }
         break;
       }
+      if (e.kind === 'damage') {
+        baseDamageHitsBeforeDetonate += Math.max(1, Math.floor(e.hits ?? 1));
+      }
     }
-    return [sk.id, { hasBaseDamage, offensiveDetonate }] as const;
+    return [sk.id, { baseDamageHitsBeforeDetonate, offensiveDetonate }] as const;
   }),
 );
 const SHIELD_GRANTING_SKILL_IDS: ReadonlySet<string> = new Set(
@@ -4686,6 +4692,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchBossUltSkillIds = new Set<string>();
   private readonly scratchWeaknessCueKeys = new Set<string>();
   private readonly scratchPierceHitsSeenByCastKey = new Map<string, number>();
+  private readonly scratchDetonateHitsSeenByCastKey = new Map<string, number>();
   private readonly scratchMultiHitCountByKey = new Map<string, number>();
   private readonly scratchMultiHitSeenByKey = new Map<string, number>();
   private readonly scratchPreMultiHitSeenByKey = new Map<string, number>();
@@ -12251,6 +12258,7 @@ export class ExploreScene extends Phaser.Scene {
     this.scratchBossUltSkillIds.clear();
     this.scratchWeaknessCueKeys.clear();
     this.scratchPierceHitsSeenByCastKey.clear();
+    this.scratchDetonateHitsSeenByCastKey.clear();
     this.scratchMultiHitCountByKey.clear();
     this.scratchMultiHitSeenByKey.clear();
     this.scratchPreMultiHitSeenByKey.clear();
@@ -12674,6 +12682,7 @@ export class ExploreScene extends Phaser.Scene {
           let beatDelayFloorMs = 0;
           let currentBeatMaxDelayMs = 0;
           let currentBeatHadMultiHitStagger = false;
+          let currentBeatWasPushedByFloor = false;
           let currentBeatLastMultiHitSkillId: string | null = null;
           let currentBeatLastMultiHitMaxDelayMs = 0;
           let lastAttackActorId: string | null = null;
@@ -12741,13 +12750,19 @@ export class ExploreScene extends Phaser.Scene {
                   );
                 } else if (
                   !calmMultiHitStagger &&
-                  beatDelayFloorMs > 0 &&
-                  currentBeatMaxDelayMs >= beatDelayFloorMs
+                  currentBeatWasPushedByFloor &&
+                  beatDelayFloorMs > 0
                 ) {
-                  beatDelayFloorMs = Math.min(800, currentBeatMaxDelayMs + 90);
+                  beatDelayFloorMs = Math.min(
+                    800,
+                    Math.max(beatDelayFloorMs, currentBeatMaxDelayMs) + 90,
+                  );
+                } else {
+                  beatDelayFloorMs = 0;
                 }
                 currentBeatMaxDelayMs = 0;
                 currentBeatHadMultiHitStagger = false;
+                currentBeatWasPushedByFloor = false;
                 currentBeatLastMultiHitSkillId = null;
                 currentBeatLastMultiHitMaxDelayMs = 0;
                 exchangeBeat += 1;
@@ -12772,6 +12787,9 @@ export class ExploreScene extends Phaser.Scene {
             } else if (battleEv.kind === 'bind_success' || battleEv.kind === 'bind_fail_rage') {
               motionDelayMs = sawBindAttemptInStep ? (this.reducedMotion ? 160 : 440) : 0;
             } else {
+              if (!calmMultiHitStagger && beatDelayFloorMs > baseMotionDelayMs) {
+                currentBeatWasPushedByFloor = true;
+              }
               motionDelayMs = Math.min(
                 800,
                 Math.max(baseMotionDelayMs, postBindDelayFloorMs, beatDelayFloorMs),
@@ -13232,28 +13250,37 @@ export class ExploreScene extends Phaser.Scene {
             if (battleEv.kind === 'hit' && skillId !== null) {
               const detMeta = SKILL_DETONATE_HIGHLIGHT_META_BY_ID.get(skillId);
               if (detMeta?.offensiveDetonate != null) {
-                if (!detMeta.hasBaseDamage) {
+                if (detMeta.baseDamageHitsBeforeDetonate === 0) {
                   tacticalHighlight = 'detonate';
-                } else if (prevBattleView !== null) {
-                  const ownerUid =
-                    detMeta.offensiveDetonate.from === 'self'
-                      ? battleEv.sourceId
-                      : battleEv.targetId;
-                  if (ownerUid !== null) {
-                    const preOwner =
-                      prevBattleView.foes.find((u) => u != null && u.instanceId === ownerUid) ??
-                      prevBattleView.allies.find((u) => u != null && u.instanceId === ownerUid);
-                    if (
-                      preOwner !== undefined &&
-                      Array.isArray(preOwner.statuses) &&
-                      preOwner.statuses.some(
-                        (s) =>
-                          s != null &&
-                          s.id === detMeta.offensiveDetonate!.statusId &&
-                          s.stacks > 0,
-                      )
-                    ) {
-                      tacticalHighlight = 'detonate';
+                } else {
+                  const detCastKey = `${exchangeBeat}|${battleEv.sourceId ?? ''}|${battleEv.targetId ?? ''}|${skillId}`;
+                  const seenHybridHits =
+                    (this.scratchDetonateHitsSeenByCastKey?.get(detCastKey) ?? 0) + 1;
+                  this.scratchDetonateHitsSeenByCastKey?.set(detCastKey, seenHybridHits);
+                  if (
+                    seenHybridHits > detMeta.baseDamageHitsBeforeDetonate &&
+                    prevBattleView !== null
+                  ) {
+                    const ownerUid =
+                      detMeta.offensiveDetonate.from === 'self'
+                        ? battleEv.sourceId
+                        : battleEv.targetId;
+                    if (ownerUid !== null) {
+                      const preOwner =
+                        prevBattleView.foes.find((u) => u != null && u.instanceId === ownerUid) ??
+                        prevBattleView.allies.find((u) => u != null && u.instanceId === ownerUid);
+                      if (
+                        preOwner !== undefined &&
+                        Array.isArray(preOwner.statuses) &&
+                        preOwner.statuses.some(
+                          (s) =>
+                            s != null &&
+                            s.id === detMeta.offensiveDetonate!.statusId &&
+                            s.stacks > 0,
+                        )
+                      ) {
+                        tacticalHighlight = 'detonate';
+                      }
                     }
                   }
                 }
@@ -13526,7 +13553,7 @@ export class ExploreScene extends Phaser.Scene {
           if (unitPos === undefined) continue;
           const prevStatusDelay = this.scratchStatusMaxDelayByUid.get(nextUnit.instanceId);
           let unitStaggerMs =
-            prevStatusDelay !== undefined ? Math.min(690, prevStatusDelay + 110) : 0;
+            prevStatusDelay !== undefined ? Math.min(800, prevStatusDelay + 110) : 0;
           const deltaShield = safeInt(nextUnit.shield, 0) - safeInt(prevUnit.shield, 0);
           if (deltaShield > 0 && !bossShieldSuppressedUids.has(nextUnit.instanceId)) {
             ensureBeginTurnStepForUtility();

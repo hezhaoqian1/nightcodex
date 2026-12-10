@@ -485,15 +485,17 @@ describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () 
     const recentEvents: BattleEventView[] = [
       // 0: corrode_gall on 0-corrode foe -> NO detonate highlight
       { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 22, effectiveness: 'neutral', label: '22' },
-      // 1: corrode_gall on corroded foe (stacks=2) -> YES detonate highlight
-      { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 42, effectiveness: 'neutral', label: '42' },
-      // 2: ember_char (bonusEffect: 'shield') even with 3 ember on caster -> NO detonate highlight
-      { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 26, effectiveness: 'neutral', label: '26' },
+      // 1-2: corrode_gall on corroded foe (stacks=2) emits [base pierce hit, detonate hit] -> ONLY hit #2 is 'detonate'!
+      { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 18, effectiveness: 'neutral', label: '18' },
+      { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 42, effectiveness: 'neutral', label: '42' },
+      // 3: ember_char (bonusEffect: 'shield') even with 3 ember on caster -> NO detonate highlight
+      { id: 'sim_12_3', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 26, effectiveness: 'neutral', label: '26' },
     ];
     const prevBattle = makeBattleView({ allies: [emberAlly], foes: [cleanFoe, corrodedFoe] });
     const nextBattle = makeBattleView({ allies: [emberAlly], foes: [cleanFoe, corrodedFoe], recentEvents });
     const state = makeBattleRunState([
       { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'corrode_gall', damage: 22 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: 'corrode_gall', damage: 18 } as unknown as SimEvent,
       { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: 'corrode_gall', damage: 42 } as unknown as SimEvent,
       { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'ember_char', damage: 26 } as unknown as SimEvent,
     ]);
@@ -501,11 +503,13 @@ describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () 
     scene.triggerFeedbackForStep(state, makeVm(nextBattle), prevBattle);
 
     expect((vfxSpy.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
-    expect((vfxSpy.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
-    expect((vfxSpy.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect((vfxSpy.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect((vfxSpy.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+    expect((vfxSpy.mock.calls[3]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
     expect(sfxSpy.mock.calls[0]?.[0]?.isCrit).toBe(false);
-    expect(sfxSpy.mock.calls[1]?.[0]?.isCrit).toBe(true);
-    expect(sfxSpy.mock.calls[2]?.[0]?.isCrit).toBe(false);
+    expect(sfxSpy.mock.calls[1]?.[0]?.isCrit).toBe(false);
+    expect(sfxSpy.mock.calls[2]?.[0]?.isCrit).toBe(true);
+    expect(sfxSpy.mock.calls[3]?.[0]?.isCrit).toBe(false);
 
     // Opening turn (prevBattleView === null): echo_spark_in applies vulnerable: 2 AFTER advantage hit -> MUST NOT trigger 'exploit'!
     vfxSpy.mockClear();
@@ -581,5 +585,85 @@ describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () 
     healScene.update(1000, 16);
     expect(healScene.foeTrailHpByUid.get('foe_1')).toBe(110);
     expect(healScene.foeTrailHoldRemainingSecByUid?.has('foe_1')).toBe(false);
+  });
+
+  it('9. [Audit b7a7ab7f P1-2/P2-1] prevents non-overrunning Beat-0 multi-hit from snowballing Beat 3/4/5 and staggers Beat-5 silent shield past 600ms status window', () => {
+    // 9a. Beat-0 2-hit echo_bell (0 / 45ms) does NOT overrun Beat 1 (200ms) -> Beats 1..5 MUST stay 200/400/420/510/600ms
+    const scene = createScene();
+    const triggerSpy = vi.spyOn(scene.vfx, 'trigger');
+    const a1 = makeUnit({ instanceId: 'ally_1', isActive: true, row: 'front' });
+    const a2 = makeUnit({ instanceId: 'ally_2', isActive: false, row: 'back' });
+    const f1 = makeUnit({ instanceId: 'foe_1', isActive: true, row: 'front', hp: 100, maxHp: 100 });
+    const f2 = makeUnit({ instanceId: 'foe_2', isActive: false, row: 'back', hp: 80, maxHp: 80 });
+    const f3 = makeUnit({ instanceId: 'foe_3', isActive: false, row: 'back', hp: 80, maxHp: 80 });
+
+    const recentEvents: BattleEventView[] = [
+      // Beat 0: ally_1 2-hit echo_bell (0ms, 45ms) -> floor=90ms (<= 200ms Beat 1, NO overrun!)
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 8, effectiveness: 'neutral', label: '8' },
+      { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 8, effectiveness: 'neutral', label: '8' },
+      // Beat 1: foe_1 -> 200ms
+      { id: 'sim_12_2', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 10, effectiveness: 'neutral', label: '10' },
+      // Beat 2: foe_2 -> 400ms
+      { id: 'sim_12_3', kind: 'hit', sourceId: 'foe_2', targetId: 'ally_1', value: 10, effectiveness: 'neutral', label: '10' },
+      // Beat 3: foe_3 -> MUST remain 420ms (NOT 490ms!)
+      { id: 'sim_12_4', kind: 'hit', sourceId: 'foe_3', targetId: 'ally_1', value: 10, effectiveness: 'neutral', label: '10' },
+      // Beat 4: ally_2 -> MUST remain 510ms (NOT 580ms!)
+      { id: 'sim_12_5', kind: 'hit', sourceId: 'ally_2', targetId: 'foe_1', value: 10, effectiveness: 'neutral', label: '10' },
+      // Beat 5: foe_1 -> MUST remain 600ms (NOT 670ms!), plus 2 debuffs on ally_1 at 600ms
+      { id: 'sim_12_6', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 10, effectiveness: 'neutral', label: '10' },
+      { id: 'sim_12_7', kind: 'weakness_add', sourceId: 'foe_1', targetId: 'ally_1', value: 2, effectiveness: null, label: '蚀+2' },
+      { id: 'sim_12_8', kind: 'weakness_add', sourceId: 'foe_1', targetId: 'ally_1', value: 2, effectiveness: null, label: '易+2' },
+    ];
+    const simEvents: SimEvent[] = [
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'echo_bell', damage: 8 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'echo_bell', damage: 8 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'foe_1', targetUid: 'ally_1', skillId: 'basic_strike', damage: 10 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'foe_2', targetUid: 'ally_1', skillId: 'basic_strike', damage: 10 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'foe_3', targetUid: 'ally_1', skillId: 'basic_strike', damage: 10 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_2', targetUid: 'foe_1', skillId: 'basic_strike', damage: 10 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'foe_1', targetUid: 'ally_1', skillId: 'basic_strike', damage: 10 } as unknown as SimEvent,
+    ];
+    const prevBattle = makeBattleView({ allies: [a1, a2], foes: [f1, f2, f3], recentEvents: [] });
+    const nextBattle = makeBattleView({
+      allies: [{ ...a1, shield: 22 }, a2],
+      foes: [f1, f2, f3],
+      recentEvents,
+    });
+    scene.triggerFeedbackForStep(makeBattleRunState(simEvents), makeVm(nextBattle), prevBattle);
+
+    const hitDelays = triggerSpy.mock.calls.slice(0, 7).map(([, ctx]) => (ctx as VfxTriggerContext | undefined)?.delayMs ?? 0);
+    expect(hitDelays).toEqual([0, 45, 200, 400, 420, 510, 600]);
+
+    // 9b. [P2-1] Silent 盾+22 after 600ms debuff pair MUST stagger to 710ms (> 600 + 90ms merge window) and survive as jadeBright callout!
+    const synthCall = triggerSpy.mock.calls.find(([ev]) => (ev as BattleEventView).label === '盾+22');
+    expect((synthCall?.[1] as VfxTriggerContext | undefined)?.delayMs).toBe(710);
+    const callouts = (scene.vfx as unknown as { callouts: Array<{ text: string; color: string }> }).callouts;
+    expect(callouts.some((c) => c.text === '盾+22' && c.color === PALETTE.jadeBright)).toBe(true);
+
+    // 9c. True overrun: Beat-2 3-hit echo_flute (400/445/490ms) pushes Beat 3 to 535ms AND cascades Beat 4 to 625ms (zero 535ms collision)
+    const overrunScene = createScene();
+    const overrunSpy = vi.spyOn(overrunScene.vfx, 'trigger');
+    const overrunEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 8, effectiveness: 'neutral', label: '8' },
+      { id: 'sim_12_1', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 8, effectiveness: 'neutral', label: '8' },
+      { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 6, effectiveness: 'neutral', label: '6' },
+      { id: 'sim_12_3', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 6, effectiveness: 'neutral', label: '6' },
+      { id: 'sim_12_4', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 6, effectiveness: 'neutral', label: '6' },
+      { id: 'sim_12_5', kind: 'hit', sourceId: 'foe_2', targetId: 'ally_1', value: 9, effectiveness: 'neutral', label: '9' },
+      { id: 'sim_12_6', kind: 'hit', sourceId: 'ally_2', targetId: 'foe_1', value: 9, effectiveness: 'neutral', label: '9' },
+    ];
+    const overrunSim: SimEvent[] = [
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'basic_strike', damage: 8 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'foe_1', targetUid: 'ally_1', skillId: 'basic_strike', damage: 8 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'echo_flute', damage: 6 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'echo_flute', damage: 6 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'echo_flute', damage: 6 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'foe_2', targetUid: 'ally_1', skillId: 'basic_strike', damage: 9 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_2', targetUid: 'foe_1', skillId: 'basic_strike', damage: 9 } as unknown as SimEvent,
+    ];
+    const overrunBattle = makeBattleView({ allies: [a1, a2], foes: [f1, f2, f3], recentEvents: overrunEvents });
+    overrunScene.triggerFeedbackForStep(makeBattleRunState(overrunSim), makeVm(overrunBattle), prevBattle);
+    const overrunDelays = overrunSpy.mock.calls.map(([, ctx]) => (ctx as VfxTriggerContext | undefined)?.delayMs ?? 0);
+    expect(overrunDelays).toEqual([0, 200, 400, 445, 490, 535, 625]);
   });
 });
