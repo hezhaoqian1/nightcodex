@@ -463,6 +463,8 @@ interface UnitHitFlash {
   unitId: string;
   ageMs: number;
   durationMs: number;
+  rawDelayMs?: number;
+  syncDelayWithHitstop?: boolean;
 }
 
 interface PendingHitstop {
@@ -868,6 +870,9 @@ const STATUS_COLOR_MAP: readonly (readonly [string, string])[] = [
   ['烬', PALETTE.clanEmber],
   ['易', PALETTE.dangerCoral],
   ['封', PALETTE.dangerCoral],
+  ['盾', PALETTE.jadeBright],
+  ['充能', PALETTE.amberBright],
+  ['剥盾', PALETTE.amberPrimary],
 ];
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
@@ -1784,6 +1789,7 @@ export class BattleVfxDirector {
     y: number,
     targetId: string | null,
     startAge: number,
+    rawStartAge?: number,
   ): boolean {
     if (this.reducedMotion) {
       return false;
@@ -1802,7 +1808,15 @@ export class BattleVfxDirector {
       const dx = existing.x - x;
       const dy = existing.y - y;
       const withinRadius = dx * dx + dy * dy <= 24 * 24;
-      if ((sameUnit || withinRadius) && Math.abs(existing.ageMs - startAge) <= 80) {
+      const matchesRawCoalesceWindow =
+        existing.syncDelayWithHitstop === true &&
+        existing.rawDelayMs !== undefined &&
+        rawStartAge !== undefined &&
+        Math.abs(-existing.rawDelayMs - rawStartAge) <= 80;
+      if (
+        (sameUnit || withinRadius) &&
+        (Math.abs(existing.ageMs - startAge) <= 80 || matchesRawCoalesceWindow)
+      ) {
         if (existing.ageMs > 0) {
           return false;
         }
@@ -2089,9 +2103,17 @@ export class BattleVfxDirector {
         const ageDiffMs = Math.abs(existing.ageMs - effect.ageMs);
         const rawUpgradeDiffMs =
           existing.ageMs === 0 && effect.rawDelayMs !== undefined ? effect.rawDelayMs : ageDiffMs;
+        const rawPullDiffMs =
+          existing.syncDelayWithHitstop === true &&
+          existing.rawDelayMs !== undefined &&
+          effect.rawDelayMs !== undefined
+            ? Math.abs(existing.rawDelayMs - effect.rawDelayMs)
+            : ageDiffMs;
         const isSameBeat = ageDiffMs <= UNIT_HIT_FLASH_SAME_BEAT_MS;
         const isEarlierPullForward =
-          existing.ageMs < 0 && effect.ageMs > existing.ageMs && ageDiffMs <= 80;
+          existing.ageMs < 0 &&
+          effect.ageMs > existing.ageMs &&
+          Math.min(ageDiffMs, rawPullDiffMs) <= 80;
         const isDelayedCrossBeatHijack =
           !isSameBeat &&
           effect.ageMs < existing.ageMs &&
@@ -2158,11 +2180,14 @@ export class BattleVfxDirector {
               const prevRawAgeMs =
                 existing.rawDelayMs !== undefined ? -existing.rawDelayMs : prevAgeMs;
               const prevRealAgeMs =
-                prevRawAgeMs < 0 && -prevRawAgeMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS
+                existing.syncDelayWithHitstop === true &&
+                prevRawAgeMs < 0 &&
+                -prevRawAgeMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS
                   ? -this.projectRealDelayForUnfrozenMs(-prevRawAgeMs)
                   : prevRawAgeMs;
               existing.ageMs = candidateAgeMs;
               existing.rawDelayMs = effect.rawDelayMs;
+              existing.syncDelayWithHitstop = effect.syncDelayWithHitstop;
               // If pulling a delayed impact_flash forward by >30ms (in raw or hitstop-projected wall-clock time),
               // suppress core flares on any already-queued choreography/frost effects & delayed particles left behind
               // at the superseded beat, and keep any unshown paired UnitHitFlash synchronized on the pulled-forward beat.
@@ -2231,6 +2256,8 @@ export class BattleVfxDirector {
                     Math.abs(h.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
                   ) {
                     h.ageMs = existing.ageMs;
+                    h.rawDelayMs = existing.rawDelayMs;
+                    h.syncDelayWithHitstop = existing.syncDelayWithHitstop;
                     if (h.ageMs >= 0) {
                       this.recordUnitHitFlashClock(h.unitId, this.elapsedClockMs);
                     }
@@ -3553,7 +3580,7 @@ export class BattleVfxDirector {
     this.normalizeFrameFreezeIntervals();
     const simDtMs = this.computeUnfrozenDurationMs(0, realDtMs);
 
-    this.advanceHitFlashes(realDtMs, frameStartClockMs);
+    this.advanceHitFlashes(realDtMs, simDtMs, frameStartClockMs);
     if (this.reducedMotion) {
       this.shakes.length = 0;
     } else {
@@ -4134,7 +4161,7 @@ export class BattleVfxDirector {
       safeElement !== null ? ELEMENT_COLORS[safeElement] : PALETTE.amberPrimary;
     const flashAllowed =
       !calm &&
-      this.isImpactFlashAllowedAt(safePos.x, safePos.y, bossUid, effectiveFlashStartAge);
+      this.isImpactFlashAllowedAt(safePos.x, safePos.y, bossUid, effectiveFlashStartAge, startAge);
     const suppressCoreFlare = calm || !flashAllowed;
 
     this.pushStageEffect({
@@ -4168,6 +4195,7 @@ export class BattleVfxDirector {
         kind: 'impact_flash',
         ageMs: effectiveFlashStartAge,
         rawDelayMs: safeDelay,
+        syncDelayWithHitstop: safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
         durationMs: 145,
         freezeDuringHitstop: false,
         x: safePos.x,
@@ -5243,7 +5271,13 @@ export class BattleVfxDirector {
       (isAdvantage || effectiveTier !== 'light');
     const flashAllowed =
       emitImpactFlash &&
-      this.isImpactFlashAllowedAt(targetPos.x, targetPos.y, event.targetId, effectiveFlashStartAge);
+      this.isImpactFlashAllowedAt(
+        targetPos.x,
+        targetPos.y,
+        event.targetId,
+        effectiveFlashStartAge,
+        startAge,
+      );
     const suppressCoreFlare = isMultiHitFollowUp || isCalmMultiHit || !flashAllowed;
 
     const strikeSeedPhase = rng() * Math.PI * 2;
@@ -5376,6 +5410,7 @@ export class BattleVfxDirector {
         kind: 'impact_flash',
         ageMs: effectiveFlashStartAge,
         rawDelayMs: safeDelay,
+        syncDelayWithHitstop: safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
         durationMs: isAdvantage ? 115 : 95,
         freezeDuringHitstop: false,
         x: targetPos.x,
@@ -5624,7 +5659,13 @@ export class BattleVfxDirector {
     const emitImpactFlash = !isMultiHitFollowUp && !isCalmMultiHit;
     const flashAllowed =
       emitImpactFlash &&
-      this.isImpactFlashAllowedAt(targetPos.x, targetPos.y, event.targetId, effectiveFlashStartAge);
+      this.isImpactFlashAllowedAt(
+        targetPos.x,
+        targetPos.y,
+        event.targetId,
+        effectiveFlashStartAge,
+        startAge,
+      );
     const suppressCoreFlare = isMultiHitFollowUp || isCalmMultiHit || !flashAllowed;
 
     const critSeedPhase = rng() * Math.PI * 2;
@@ -5719,6 +5760,7 @@ export class BattleVfxDirector {
         kind: 'impact_flash',
         ageMs: effectiveFlashStartAge,
         rawDelayMs: safeDelay,
+        syncDelayWithHitstop: safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
         durationMs: 145,
         freezeDuringHitstop: false,
         x: targetPos.x,
@@ -6103,6 +6145,7 @@ export class BattleVfxDirector {
       targetPos.y,
       event.targetId,
       effectiveFlashStartAge,
+      startAge,
     );
     const suppressCoreFlare = !flashAllowed;
 
@@ -6136,6 +6179,7 @@ export class BattleVfxDirector {
         kind: 'impact_flash',
         ageMs: effectiveFlashStartAge,
         rawDelayMs: safeDelay,
+        syncDelayWithHitstop: safeDelay > 0 && safeDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
         durationMs: 160,
         freezeDuringHitstop: false,
         x: targetPos.x,
@@ -7414,7 +7458,284 @@ export class BattleVfxDirector {
     }
   }
 
+  private suppressSplitBeatChoreographyAndParticles(
+    targetId: string | null,
+    x: number,
+    y: number,
+    rawStartAgeMs: number,
+    flashAgeMs: number,
+    sourceId?: string | null,
+    sourceX?: number,
+    sourceY?: number,
+  ): void {
+    for (let j = 0; j < this.stageEffects.length; j++) {
+      const s = this.stageEffects[j];
+      if (
+        s === undefined ||
+        (s.kind !== 'strike_arc' &&
+          s.kind !== 'frost_ring' &&
+          s.kind !== 'boss_interrupt_ring' &&
+          s.kind !== 'cast_sigil' &&
+          s.kind !== 'element_projectile' &&
+          s.kind !== 'aoe_sweep' &&
+          s.kind !== 'element_residue')
+      ) {
+        continue;
+      }
+      const sSameUnit = targetId !== null && s.targetId !== null && s.targetId === targetId;
+      let sNear: boolean;
+      if (s.kind === 'aoe_sweep') {
+        const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
+        const hasSrcId = sourceId !== undefined && sourceId !== null;
+        const sameSourceId = sHasSrcId && hasSrcId && s.sourceId === sourceId;
+        const sourceIdConflict = sHasSrcId && hasSrcId && !sameSourceId;
+        const nearSourcePos =
+          !sourceIdConflict &&
+          sourceX !== undefined &&
+          sourceY !== undefined &&
+          Math.abs(s.sourceX - sourceX) < 2 &&
+          Math.abs(s.sourceY - sourceY) < 2;
+        const nearTargetPos =
+          !sourceIdConflict && Math.abs(s.x - x) <= 36 && Math.abs(s.y - y) <= 36;
+        sNear = sameSourceId || nearSourcePos || nearTargetPos;
+      } else if (s.kind === 'cast_sigil') {
+        sNear =
+          sourceX !== undefined &&
+          sourceY !== undefined &&
+          Math.abs(s.sourceX - sourceX) <= 24 &&
+          Math.abs(s.sourceY - sourceY) <= 24;
+      } else {
+        sNear = targetId === null && Math.abs(s.x - x) <= 36 && Math.abs(s.y - y) <= 36;
+      }
+      if (!sSameUnit && !sNear) {
+        continue;
+      }
+      const sRealAgeMs = this.resolveEffectiveStageEffectAgeMs(s);
+      if (
+        Math.abs(s.ageMs - rawStartAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
+        Math.abs(sRealAgeMs - flashAgeMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+      ) {
+        s.suppressCoreFlare = true;
+      }
+    }
+    if (this.activeParticleCount > 0) {
+      for (let j = 0; j < this.particleCapacity; j++) {
+        const p = this.particles[j];
+        if (p === undefined || !p.active || p.ageMs >= 0 || p.suppressCoreFlare) {
+          continue;
+        }
+        const pRealAgeMs = p.syncDelayWithHitstop
+          ? -this.projectRealDelayForUnfrozenMs(-p.ageMs)
+          : p.ageMs;
+        if (
+          Math.abs(p.ageMs - rawStartAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
+          Math.abs(pRealAgeMs - flashAgeMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+        ) {
+          p.suppressCoreFlare = true;
+        }
+      }
+    }
+  }
+
+  private canShiftSyncedFlashTo(
+    nextClockMs: number,
+    unitId: string | null,
+    prevAgeMs: number,
+    skipStageIdx: number,
+    skipHitFlashIdx: number,
+  ): boolean {
+    if (!this.isAllowedByGlobalFlashClock(nextClockMs)) {
+      return false;
+    }
+    if (
+      skipStageIdx >= 0 &&
+      nextClockMs - this.lastShownImpactFlashClockMs < IMPACT_FLASH_MIN_INTERVAL_MS
+    ) {
+      return false;
+    }
+    if (unitId !== null) {
+      const prevUnitMs = this.lastShownUnitHitFlashMs.get(unitId);
+      if (prevUnitMs !== undefined && nextClockMs - prevUnitMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+      const prevTargetMs = this.lastShownImpactFlashByTargetMs.get(unitId);
+      if (
+        skipStageIdx >= 0 &&
+        prevTargetMs !== undefined &&
+        nextClockMs - prevTargetMs < IMPACT_FLASH_MIN_INTERVAL_MS
+      ) {
+        return false;
+      }
+    }
+    for (let j = 0; j < this.stageEffects.length; j++) {
+      if (j === skipStageIdx) {
+        continue;
+      }
+      const other = this.stageEffects[j];
+      if (other === undefined) {
+        continue;
+      }
+      if (other.kind === 'impact_flash' && other.suppressCoreFlare !== true) {
+        if (
+          other.ageMs < 0 &&
+          other.syncDelayWithHitstop === true &&
+          Math.abs(other.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+        ) {
+          continue;
+        }
+        const otherClockMs = this.elapsedClockMs - other.ageMs;
+        const diffMs = Math.abs(nextClockMs - otherClockMs);
+        if (
+          skipStageIdx >= 0
+            ? diffMs < IMPACT_FLASH_MIN_INTERVAL_MS
+            : diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS
+        ) {
+          return false;
+        }
+      } else if (
+        (other.kind === 'level_up' || other.kind === 'bind_success') &&
+        other.ageMs < 0 &&
+        other.suppressCoreFlare !== true
+      ) {
+        const otherClockMs = this.elapsedClockMs - other.ageMs;
+        const diffMs = Math.abs(nextClockMs - otherClockMs);
+        if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+          return false;
+        }
+      }
+    }
+    for (let j = 0; j < this.hitFlashes.length; j++) {
+      if (j === skipHitFlashIdx) {
+        continue;
+      }
+      const other = this.hitFlashes[j];
+      if (other === undefined) {
+        continue;
+      }
+      if (
+        other.ageMs < 0 &&
+        other.syncDelayWithHitstop === true &&
+        Math.abs(other.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+      ) {
+        continue;
+      }
+      const otherClockMs = this.elapsedClockMs - other.ageMs;
+      const diffMs = Math.abs(nextClockMs - otherClockMs);
+      if (unitId !== null && other.unitId === unitId && skipHitFlashIdx >= 0) {
+        if (diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+          return false;
+        }
+      } else if (
+        diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS &&
+        diffMs < IMPACT_FLASH_MIN_INTERVAL_MS
+      ) {
+        return false;
+      }
+    }
+    for (let j = 0; j < this.pendingExternalFlashClocksMs.length; j++) {
+      const extClock = this.pendingExternalFlashClocksMs[j]!;
+      const diffMs = Math.abs(nextClockMs - extClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
+    for (let j = 0; j < this.pendingDroppedFlashClocksMs.length; j++) {
+      const dropClock = this.pendingDroppedFlashClocksMs[j]!;
+      if (Math.abs(nextClockMs - dropClock) < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
+    for (let j = 0; j < this.pendingDroppedGlobalFlashClocksMs.length; j++) {
+      const dropClock = this.pendingDroppedGlobalFlashClocksMs[j]!;
+      const diffMs = Math.abs(nextClockMs - dropClock);
+      if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private reprojectSyncedPendingFlashes(allowShift: boolean): void {
+    for (let i = 0; i < this.stageEffects.length; i++) {
+      const effect = this.stageEffects[i];
+      if (
+        effect === undefined ||
+        effect.kind !== 'impact_flash' ||
+        effect.ageMs >= 0 ||
+        effect.syncDelayWithHitstop !== true ||
+        effect.rawDelayMs === undefined ||
+        effect.rawDelayMs <= TIME_EPSILON_MS
+      ) {
+        continue;
+      }
+      const nextDelay = this.projectRealDelayForUnfrozenMs(effect.rawDelayMs);
+      const nextAge = -nextDelay;
+      if (nextAge < effect.ageMs) {
+        const canShift =
+          allowShift &&
+          this.canShiftSyncedFlashTo(
+            this.elapsedClockMs + nextDelay,
+            effect.targetId,
+            effect.ageMs,
+            i,
+            -1,
+          );
+        if (canShift) {
+          effect.ageMs = nextAge;
+        } else if (effect.ageMs - nextAge > UNIT_HIT_FLASH_SAME_BEAT_MS) {
+          this.suppressSplitBeatChoreographyAndParticles(
+            effect.targetId,
+            effect.x,
+            effect.y,
+            -effect.rawDelayMs,
+            effect.ageMs,
+            effect.sourceId,
+            effect.sourceX,
+            effect.sourceY,
+          );
+        }
+      }
+    }
+    for (let i = 0; i < this.hitFlashes.length; i++) {
+      const flash = this.hitFlashes[i];
+      if (
+        flash === undefined ||
+        flash.ageMs >= 0 ||
+        flash.syncDelayWithHitstop !== true ||
+        flash.rawDelayMs === undefined ||
+        flash.rawDelayMs <= TIME_EPSILON_MS
+      ) {
+        continue;
+      }
+      const nextDelay = this.projectRealDelayForUnfrozenMs(flash.rawDelayMs);
+      const nextAge = -nextDelay;
+      if (nextAge < flash.ageMs) {
+        const canShift =
+          allowShift &&
+          this.canShiftSyncedFlashTo(
+            this.elapsedClockMs + nextDelay,
+            flash.unitId,
+            flash.ageMs,
+            -1,
+            i,
+          );
+        if (canShift) {
+          flash.ageMs = nextAge;
+        } else if (flash.ageMs - nextAge > UNIT_HIT_FLASH_SAME_BEAT_MS) {
+          this.suppressSplitBeatChoreographyAndParticles(
+            flash.unitId,
+            0,
+            0,
+            -flash.rawDelayMs,
+            flash.ageMs,
+          );
+        }
+      }
+    }
+  }
+
   private scheduleHitstop(durationMs: number, delayMs = 0): void {
+    const allowShift = this.isAllowedByGlobalFlashClock(this.elapsedClockMs + Math.max(0, delayMs));
     if (delayMs > 0) {
       while (this.pendingHitstops.length >= BattleVfxDirector.MAX_PENDING_HITSTOPS) {
         this.pendingHitstops.shift();
@@ -7424,9 +7745,11 @@ export class BattleVfxDirector {
         durationMs,
         syncWithHitstop: delayMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS,
       });
+      this.reprojectSyncedPendingFlashes(allowShift);
       return;
     }
     this.applyHitstop(durationMs);
+    this.reprojectSyncedPendingFlashes(allowShift);
   }
 
   private setUnitHitFlash(
@@ -7439,7 +7762,10 @@ export class BattleVfxDirector {
       return;
     }
     const startAge = delayMs > 0 ? -delayMs : 0;
-    const rawStartAge = rawDelayMs !== undefined && rawDelayMs > 0 ? -rawDelayMs : startAge;
+    const effectiveRawDelay = rawDelayMs !== undefined ? Math.max(0, rawDelayMs) : Math.max(0, delayMs);
+    const rawStartAge = effectiveRawDelay > 0 ? -effectiveRawDelay : 0;
+    const syncWithHitstop =
+      effectiveRawDelay > 0 && effectiveRawDelay < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS;
     for (let i = 0; i < this.hitFlashes.length; i++) {
       const existing = this.hitFlashes[i];
       const matchesActiveSameUnitContinuation =
@@ -7458,6 +7784,8 @@ export class BattleVfxDirector {
           // advancing both per-unit and global flash clocks so the next dark->bright peak obeys >=334ms.
           existing.ageMs = 0;
           existing.durationMs = durationMs;
+          existing.rawDelayMs = 0;
+          existing.syncDelayWithHitstop = false;
           this.recordUnitHitFlashClock(unitId, this.elapsedClockMs);
         } else {
           const prevAge = existing.ageMs;
@@ -7466,9 +7794,15 @@ export class BattleVfxDirector {
             const candidateClockMs = this.elapsedClockMs + Math.max(0, -candidateAge);
             if (this.canScheduleUnitHitFlashAt(unitId, candidateClockMs, i)) {
               existing.ageMs = candidateAge;
+              existing.rawDelayMs = effectiveRawDelay;
+              existing.syncDelayWithHitstop = syncWithHitstop;
             }
           } else {
             existing.ageMs = candidateAge;
+            if (candidateAge >= 0) {
+              existing.rawDelayMs = 0;
+              existing.syncDelayWithHitstop = false;
+            }
           }
           existing.durationMs = Math.max(existing.durationMs, durationMs);
           if ((prevAge < 0 || existing.ageMs < prevAge) && existing.ageMs >= 0) {
@@ -7495,6 +7829,8 @@ export class BattleVfxDirector {
       unitId,
       ageMs: startAge,
       durationMs,
+      rawDelayMs: effectiveRawDelay,
+      syncDelayWithHitstop: syncWithHitstop,
     });
     if (startAge >= 0) {
       this.recordUnitHitFlashClock(unitId, this.elapsedClockMs);
@@ -9271,7 +9607,7 @@ export class BattleVfxDirector {
   // In-Place Update Passes (Zero Per-Frame Array Allocations)
   // ---------------------------------------------------------------------------
 
-  private advanceHitFlashes(dtMs: number, frameStartClockMs: number): void {
+  private advanceHitFlashes(dtMs: number, simDtMs: number, frameStartClockMs: number): void {
     if (this.hitFlashes.length === 0) {
       return;
     }
@@ -9282,6 +9618,17 @@ export class BattleVfxDirector {
       }
       const prevAgeMs = flash.ageMs;
       flash.ageMs += dtMs;
+      if (
+        prevAgeMs < 0 &&
+        flash.ageMs < 0 &&
+        flash.rawDelayMs !== undefined &&
+        flash.rawDelayMs > 0
+      ) {
+        flash.rawDelayMs = Math.max(
+          0,
+          flash.rawDelayMs - (flash.syncDelayWithHitstop === true ? simDtMs : dtMs),
+        );
+      }
       if (
         !this.reducedMotion &&
         prevAgeMs < 0 &&
@@ -9575,7 +9922,10 @@ export class BattleVfxDirector {
             effect.rawDelayMs !== undefined &&
             effect.rawDelayMs > 0
           ) {
-            effect.rawDelayMs = Math.max(0, effect.rawDelayMs - simDtMs);
+            effect.rawDelayMs = Math.max(
+              0,
+              effect.rawDelayMs - (effect.syncDelayWithHitstop === true ? simDtMs : realDtMs),
+            );
           }
         } else {
           const crossOffset = clamp(waitRem, 0, realDtMs);

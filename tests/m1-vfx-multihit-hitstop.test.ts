@@ -1705,4 +1705,266 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
     assertCleanCanvas(rec65, 'c43eacc6 P1-2 t=65ms');
     expect(rec65.paints.filter((p) => isWarmIvory(p.style)).length).toBeGreaterThan(0);
   });
+
+  it('RedTeam 5553ceee [P1-1]: reverse-order crit(20ms/45ms) + hit(0ms, light) re-projects queued impact_flash & UnitHitFlash with new hitstop (0 multi-peak strobe across t=0/20/45/65/90ms)', () => {
+    // Path A: crit(20ms, fire, heavy) followed by hit(0ms, fire, light, 45ms hitstop)
+    // All flash peaks (UnitHitFlash + impact_flash + strike_arc + particles) MUST align on single beat t=65ms!
+    const dir20 = new BattleVfxDirector();
+    dir20.trigger(
+      makeEvent({ id: 'rt_555_c20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 64 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    dir20.trigger(
+      makeEvent({ id: 'rt_555_l0a', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 16 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+
+    // t=0ms: 0 UnitHitFlash and 0 #FFF6DF
+    expect(dir20.getUnitTransform('foe_1').hitFlash, 't=0ms hitFlash must not fire prematurely').toBe(0);
+    const r0 = createRecorder();
+    dir20.draw(r0.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(r0, '5553ceee P1-1A t=0ms');
+    expect(r0.paints.filter((p) => isWarmIvory(p.style))).toHaveLength(0);
+
+    // t=20ms (mid-hitstop, 25ms remaining): 0 UnitHitFlash and 0 #FFF6DF (impact_flash must NOT fire early!)
+    dir20.update(0.02);
+    expect(dir20.getUnitTransform('foe_1').hitFlash, 't=20ms hitFlash must wait for t=65ms').toBe(0);
+    const r20 = createRecorder();
+    dir20.draw(r20.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(r20, '5553ceee P1-1A t=20ms');
+    expect(
+      r20.paints.filter((p) => isWarmIvory(p.style)),
+      't=20ms must emit 0 #FFF6DF while hitstop pushes crit(20ms) to t=65ms',
+    ).toHaveLength(0);
+
+    // t=65ms: single unified peak (impact_flash + UnitHitFlash + strike_arc + particles all land together)
+    dir20.update(0.045);
+    expect(dir20.getUnitTransform('foe_1').hitFlash, 't=65ms unified UnitHitFlash fires').toBeGreaterThan(0);
+    const r65 = createRecorder();
+    dir20.draw(r65.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(r65, '5553ceee P1-1A t=65ms');
+    expect(r65.paints.filter((p) => isWarmIvory(p.style)).length).toBeGreaterThan(0);
+
+    // Path B: crit(45ms, fire, heavy) followed by hit(0ms, fire, light, 45ms hitstop) -> lands cleanly at t=90ms!
+    const dir45 = new BattleVfxDirector();
+    dir45.trigger(
+      makeEvent({ id: 'rt_555_c45', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 64 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 45,
+      },
+    );
+    dir45.trigger(
+      makeEvent({ id: 'rt_555_l0b', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 16 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+
+    expect(dir45.getUnitTransform('foe_1').hitFlash, 'Path B t=0ms hitFlash=0').toBe(0);
+    dir45.update(0.045); // t=45ms: must NOT fire early!
+    expect(dir45.getUnitTransform('foe_1').hitFlash, 'Path B t=45ms hitFlash=0').toBe(0);
+    const r45 = createRecorder();
+    dir45.draw(r45.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(r45, '5553ceee P1-1B t=45ms');
+    expect(
+      r45.paints.filter((p) => isWarmIvory(p.style)),
+      'Path B t=45ms must emit 0 #FFF6DF while hitstop pushes crit(45ms) to t=90ms',
+    ).toHaveLength(0);
+
+    dir45.update(0.045); // t=90ms: single unified peak
+    expect(dir45.getUnitTransform('foe_1').hitFlash, 'Path B t=90ms unified hitFlash').toBeGreaterThan(0);
+    const r90 = createRecorder();
+    dir45.draw(r90.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(r90, '5553ceee P1-1B t=90ms');
+    expect(r90.paints.filter((p) => isWarmIvory(p.style)).length).toBeGreaterThan(0);
+  });
+
+  it('RedTeam 5553ceee [P2-3a]: cross-beat impact_flash (delayMs >= 180) keeps wall-clock rawDelayMs aligned with ageMs across active hitstop and is never mis-reprojected', () => {
+    const dir = new BattleVfxDirector();
+    // Active 45ms hitstop on beat 0 (targetId: null -> no UnitHitFlash so beat 1 at 200ms is <3Hz allowed)
+    dir.trigger(
+      makeEvent({ id: 'rt_555_cb0_lead', kind: 'hit', sourceId: 'ally_2', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'rt_555_cb200', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 60 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        skillTier: 'heavy',
+        delayMs: 200,
+      },
+    );
+    // Advance 30ms DURING active hitstop (simDtMs=0, realDtMs=30): ageMs=-170 AND rawDelayMs MUST also tick to 170!
+    dir.update(0.03);
+    // Inject another 45ms light hitstop now that rawDelayMs is 170 (< 180): cross-beat flash MUST keep ticking by realDtMs!
+    dir.trigger(
+      makeEvent({ id: 'rt_555_cb0_late', kind: 'hit', sourceId: 'ally_2', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    const flashes = (
+      dir as unknown as {
+        stageEffects: Array<{ kind: string; ageMs: number; rawDelayMs?: number }>;
+      }
+    ).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(flashes).toHaveLength(1);
+    expect(flashes[0]?.ageMs).toBeCloseTo(-170, 4);
+    expect(flashes[0]?.rawDelayMs).toBeCloseTo(170, 4);
+
+    // Advance 30ms during the second 45ms hitstop: cross-beat flash must advance by realDtMs (30ms -> -140), NOT freeze!
+    dir.update(0.03);
+    expect(flashes[0]?.ageMs).toBeCloseTo(-140, 4);
+    expect(flashes[0]?.rawDelayMs).toBeCloseTo(140, 4);
+  });
+
+  it('RedTeam 5553ceee R2 [P1-1]: reprojectSyncedPendingFlashes never pushes an earlier flash into <334ms conflict with a later queued flash, and suppresses split choreography', () => {
+    const dir = new BattleVfxDirector();
+    // 1. crit(20ms, foe_1) + crit(360ms, foe_2) are 340ms apart (>= 334ms -> both legally queued)
+    dir.trigger(
+      makeEvent({ id: 'r2_p1_c20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 60 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'r2_p1_c360', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_2', value: 62 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 360,
+      },
+    );
+    // 2. Inject light hit(0ms, 45ms hitstop): shifting crit(20ms) to -65ms would compress gap to 295ms (< 334ms, 3.39Hz)!
+    dir.trigger(
+      makeEvent({ id: 'r2_p1_l0', kind: 'hit', sourceId: 'ally_1', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+
+    const flashes = (
+      dir as unknown as { stageEffects: Array<{ kind: string; targetId: string | null; ageMs: number }> }
+    ).stageEffects.filter((e) => e.kind === 'impact_flash');
+    expect(flashes).toHaveLength(2);
+    const f1 = flashes.find((e) => e.targetId === 'foe_1')!;
+    const f2 = flashes.find((e) => e.targetId === 'foe_2')!;
+    expect(
+      Math.abs(f2.ageMs - f1.ageMs),
+      're-projection must never compress queued impact_flash gap below 334ms',
+    ).toBeGreaterThanOrEqual(334);
+
+    // Because crit(20ms) flash stayed at t=20ms while its strike_arc shifted to t=65ms, its strike_arc must suppressCoreFlare!
+    const f1Strike = (
+      dir as unknown as {
+        stageEffects: Array<{ kind: string; targetId: string | null; suppressCoreFlare?: boolean }>;
+      }
+    ).stageEffects.find((e) => e.kind === 'strike_arc' && e.targetId === 'foe_1');
+    expect(f1Strike?.suppressCoreFlare).toBe(true);
+  });
+
+  it('RedTeam 5553ceee R2 [P1-2]: pull-forward syncs UnitHitFlash rawDelayMs & syncDelayWithHitstop so a second hitstop never bounces it into a 20Hz split double-flash', () => {
+    const dir = new BattleVfxDirector();
+    // 1. Lead light hit(0ms, 45ms hitstop, targetId: null) + crit(70ms, foe_1) + crit(20ms, foe_1)
+    dir.trigger(
+      makeEvent({ id: 'r2_p2_l0a', kind: 'hit', sourceId: 'ally_2', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'r2_p2_c70', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 64 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 70,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'r2_p2_c20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 68 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+
+    // 2. Advance 45ms (simDtMs=0 during lead hitstop): both impact_flash & UnitHitFlash tick to -20ms
+    dir.update(0.045);
+
+    // 3. Inject a second 45ms light hitstop at t=45ms: BOTH impact_flash & UnitHitFlash MUST shift together to -65ms (never -115ms bounce!)
+    dir.trigger(
+      makeEvent({ id: 'r2_p2_l0b', kind: 'hit', sourceId: 'ally_2', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+
+    const internals = dir as unknown as {
+      stageEffects: Array<{ kind: string; targetId: string | null; ageMs: number }>;
+      hitFlashes: Array<{ unitId: string; ageMs: number }>;
+    };
+    const impact = internals.stageEffects.find((e) => e.kind === 'impact_flash' && e.targetId === 'foe_1')!;
+    const hitFlash = internals.hitFlashes.find((h) => h.unitId === 'foe_1')!;
+    expect(impact).toBeDefined();
+    expect(hitFlash).toBeDefined();
+    expect(
+      Math.abs(impact.ageMs - hitFlash.ageMs),
+      'impact_flash and paired UnitHitFlash must stay aligned on the exact same beat after second hitstop',
+    ).toBeLessThanOrEqual(1);
+  });
 });
