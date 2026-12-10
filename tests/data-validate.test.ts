@@ -5423,6 +5423,8 @@ describe('CodexDataset static validation', () => {
     }
     expect(codexDoc, '[R63 P1-1] CODEX §9.5 must mention damage_mult ×0.25–×3.00 stacking clamp').toMatch(/伤害(?:倍率|增减).*×0\.25.*×3\.00|伤害(?:倍率|增减).*-75%.*\+200%/);
     expect(parityDoc, '[R63 P1-1] PARITY §5 must disclose sim.ts multiplicative unclamped damage_mult / incoming_damage_mult stacking').toMatch(/damage_mult.*(?:乘算|无上限)|(?:乘算|无上限).*damage_mult/);
+    expect(parityDoc, '[R63-R2] PARITY §5 must NOT falsely lump self_hp_cost_mult into [2500, 30000] / 无上限').not.toContain('（含 `self_hp_cost_mult`）');
+    expect(parityDoc, '[R63-R2] PARITY §5 must separately document self_hp_cost_mult [2500, 20000] clamp in both src/sim and sim.ts:945').toMatch(/self_hp_cost_mult[^\n]*20000/);
 
     // 2. [R63 P1-2] rewardRelicChoices parity & CODEX encounter table clarification
     expect(parityDoc, '[R63 P1-2] PARITY §5 must disclose rewardRelicChoices (sim.ts F1-F3 normal drops vs src/sim elite/boss-only + shrine economy)').toMatch(/rewardRelicChoices/);
@@ -5452,7 +5454,7 @@ describe('CodexDataset static validation', () => {
     expect(cellsOf('relic_beacon_brazier')[5] ?? '', '[R63 P1-4] CODEX relic_beacon_brazier must state 含首战基础 1 点可达 4/4').toContain('含首战基础 1 点可达 4/4');
     expect(parityDoc, '[R63 P1-4] PARITY §5 must disclose heal_between_floors sim.ts 22% [0%,65%] living-only vs src/sim 20% [0%,70%] + 25% revive').toMatch(/heal_between_floors.*22%.*65%|22%.*65%.*heal_between_floors/);
     expect(parityDoc, '[R63 P1-4] PARITY §5 must disclose bond_rate_bonus sim.ts unclamped vs src/sim ±50% clamp').toMatch(/bond_rate_bonus.*±50%|±50%.*bond_rate_bonus/);
-    expect(parityDoc, '[R63 P1-4] PARITY §5 must disclose start_charge sim.ts reset vs src/sim carry-over + 4/4 cap').toMatch(/start_charge.*(?:重置|归零).*(?:继承|结转)|start_charge.*4\/4/);
+    expect(parityDoc, '[R63 P1-4][R63-R2] PARITY §5 must disclose start_charge carry-over/4/4 vs sim.ts reset').toMatch(/start_charge[^\n]*(?:继承|4\/4)[^\n]*(?:重置|归零)|start_charge[^\n]*(?:重置|归零)[^\n]*(?:继承|4\/4)/);
     expect(parityDoc, '[R63 P1-4] PARITY §5 must disclose sameClanCount living-only vs sim.ts full squad').toMatch(/sameClanCount.*存活|存活.*sameClanCount/);
 
     // 5. [R63 P2-1] Document inert affix bonusTag values & CONTENT_PACK.affixes[].clanAffinity catalog metadata clearly
