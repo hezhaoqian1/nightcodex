@@ -5750,7 +5750,7 @@ function enterBattle(
       lastEvents: events,
     };
     return attachBattleRewardForVictory(
-      wonState,
+      refreshSteleBrazierVisibilityOnExploreReturn(wonState),
       encounter.id,
       content,
       eliteTrialContext?.trial.rewardKind,

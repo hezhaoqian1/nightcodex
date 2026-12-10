@@ -863,4 +863,265 @@ describe('[R95-Play-3] 2F Stele Mist-Brazier Live End-to-End Wiring', () => {
     expect(traceA).toEqual(traceB);
     expect(new Set(traceA).size).toBe(traceA.length);
   });
+
+  it('7. [R2 P1] enforces floorTheme.turn temporal bounds and unique lit turnsRemaining across steleBraziers in storage.ts', () => {
+    const storage = createMemoryStorage();
+    const writeTampered = (tamperedState: unknown) => {
+      storage.map.clear();
+      const computedHash = stateHash(tamperedState as RunState);
+      storage.setItem(
+        RUN_STORAGE_KEY,
+        JSON.stringify({
+          schemaVersion: SAVE_SCHEMA_VERSION,
+          savedAt: 1700000000000,
+          stateHash: computedHash,
+          state: tamperedState,
+        }),
+      );
+      return loadRunSave(storage);
+    };
+
+    // Find a 2F run with at least 2 braziers so we can test multi-brazier lit uniqueness + staggered ignitions
+    let f2Multi: RunState | null = null;
+    for (let seed = 20260960; seed < 20260990; seed += 1) {
+      const candidate = create2FThemedRun(seed);
+      if ((candidate.floorTheme?.steleBraziers?.length ?? 0) >= 2) {
+        f2Multi = candidate;
+        break;
+      }
+    }
+    expect(f2Multi).not.toBeNull();
+    const baseF2 = f2Multi!;
+    const braziers = baseF2.floorTheme!.steleBraziers!;
+    const b0 = braziers[0]!;
+    const b1 = braziers[1]!;
+
+    // 7a. Tampered temporal/uniqueness vectors MUST be rejected
+    const badTemporalCases: readonly { readonly label: string; readonly state: unknown }[] = [
+      {
+        label: 'Turn-0 lit brazier (all-lit cheat on floor entry)',
+        state: {
+          ...baseF2,
+          floorTheme: {
+            ...baseF2.floorTheme!,
+            turn: 0,
+            steleBraziers: braziers.map((b) => ({
+              ...b,
+              state: 'lit' as const,
+              turnsRemaining: STELE_BRAZIER_DURATION_TURNS,
+            })),
+          },
+        },
+      },
+      {
+        label: 'Lit brazier with turnsRemaining=4 at turn=2 (minTurnForLit=3 > 2)',
+        state: {
+          ...baseF2,
+          stats: { ...baseF2.stats, stepsTaken: Math.max(baseF2.stats.stepsTaken, 2) },
+          floorTheme: {
+            ...baseF2.floorTheme!,
+            turn: 2,
+            steleBraziers: braziers.map((b, idx) =>
+              idx === 0 ? { ...b, state: 'lit' as const, turnsRemaining: 4 } : b,
+            ),
+          },
+        },
+      },
+      {
+        label: 'Two lit braziers sharing identical turnsRemaining=6 at turn=2',
+        state: {
+          ...baseF2,
+          stats: { ...baseF2.stats, stepsTaken: Math.max(baseF2.stats.stepsTaken, 2) },
+          floorTheme: {
+            ...baseF2.floorTheme!,
+            turn: 2,
+            steleBraziers: braziers.map((b, idx) =>
+              idx < 2 ? { ...b, state: 'lit' as const, turnsRemaining: 6 } : b,
+            ),
+          },
+        },
+      },
+      {
+        label: 'Premature spent brazier at turn=0',
+        state: {
+          ...baseF2,
+          floorTheme: {
+            ...baseF2.floorTheme!,
+            turn: 0,
+            steleBraziers: braziers.map((b, idx) =>
+              idx === 0 ? { ...b, state: 'spent' as const, turnsRemaining: 0 } : b,
+            ),
+          },
+        },
+      },
+      {
+        label: 'Premature spent brazier at turn=6 (must be >= 7)',
+        state: {
+          ...baseF2,
+          stats: { ...baseF2.stats, stepsTaken: Math.max(baseF2.stats.stepsTaken, 6) },
+          floorTheme: {
+            ...baseF2.floorTheme!,
+            turn: 6,
+            steleBraziers: braziers.map((b, idx) =>
+              idx === 0 ? { ...b, state: 'spent' as const, turnsRemaining: 0 } : b,
+            ),
+          },
+        },
+      },
+    ];
+
+    for (const tc of badTemporalCases) {
+      expect(writeTampered(tc.state), tc.label).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+    }
+
+    // 7b. Positive controls: consecutive-turn staggered ignitions (turnsRemaining 5 & 6 at turn >= 2) AND spent at turn=7 load OK!
+    const validStaggeredLit: RunState = {
+      ...baseF2,
+      stats: { ...baseF2.stats, stepsTaken: Math.max(baseF2.stats.stepsTaken, 2) },
+      floorTheme: {
+        ...baseF2.floorTheme!,
+        turn: 2,
+        steleBraziers: braziers.map((b) =>
+          b.id === b0.id
+            ? { ...b, state: 'lit' as const, turnsRemaining: 5 }
+            : b.id === b1.id
+              ? { ...b, state: 'lit' as const, turnsRemaining: 6 }
+              : b,
+        ),
+      },
+    };
+    expect(writeTampered(validStaggeredLit).status, 'valid staggered lit braziers at turn=2').toBe('ok');
+
+    const validSpentTurn7: RunState = {
+      ...baseF2,
+      stats: { ...baseF2.stats, stepsTaken: Math.max(baseF2.stats.stepsTaken, 7) },
+      floorTheme: {
+        ...baseF2.floorTheme!,
+        turn: 7,
+        steleBraziers: braziers.map((b) =>
+          b.id === b0.id ? { ...b, state: 'spent' as const, turnsRemaining: 0 } : b,
+        ),
+      },
+    };
+    expect(writeTampered(validSpentTurn7).status, 'valid spent brazier at turn=7').toBe('ok');
+  });
+
+  it('8. [R2 P2] preserves lit Stele Mist-Brazier visibility after an instant battle-start Elite Trial victory awarding a vision-modifying relic', () => {
+    // Find a 2F floor with both a Stele Mist-Brazier and an Elite Trial far enough apart that brazier FOV illuminates tiles outside player's boosted radius-6 FOV.
+    let chosenState: RunState | null = null;
+    let chosenBrazier: SteleBrazierNode | null = null;
+    let chosenTrialId: string | null = null;
+
+    for (let seed = 20260970; seed < 20261030 && chosenState === null; seed += 1) {
+      const f2 = create2FThemedRun(seed, { battleRewardMode: false });
+      const braziers = f2.floorTheme?.steleBraziers ?? [];
+      const trials = f2.dungeon.eliteTrials ?? [];
+      for (const trial of trials) {
+        if (trial.resolved) continue;
+        for (const b of braziers) {
+          const dist = Math.abs(b.pos.x - trial.pos.x) + Math.abs(b.pos.y - trial.pos.y);
+          if (dist >= 8) {
+            chosenState = f2;
+            chosenBrazier = b;
+            chosenTrialId = trial.id;
+            break;
+          }
+        }
+        if (chosenState !== null) break;
+      }
+    }
+    expect(chosenState).not.toBeNull();
+    expect(chosenBrazier).not.toBeNull();
+    expect(chosenTrialId).not.toBeNull();
+
+    const baseF2 = chosenState!;
+    const brazier = chosenBrazier!;
+    const trial = baseF2.dungeon.eliteTrials!.find((t) => t.id === chosenTrialId)!;
+
+    // Craft a custom content pack with an on_enter instant-KO skill and a single rare +1 vision relic so resolveEliteTrialVictoryRewards MUST award it!
+    const customVisionRelic = {
+      ...CONTENT_PACK.relics.find((r) => r.id === 'relic_night_lantern')!,
+      id: 'relic_r95_rare_sight',
+      rarity: 'rare' as const,
+      dungeonMod: { visionRadiusDelta: 1 },
+    };
+    const instantKoSkill = {
+      ...CONTENT_PACK.skills[0]!,
+      id: 'skill_r95_instant_enter_ko',
+      trigger: 'on_enter' as const,
+      target: 'enemy_all' as const,
+      effect: 'damage' as const,
+      power: 9999,
+      cost: { type: 'none' as const, amount: 0 },
+    };
+    const customPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, instantKoSkill],
+      relics: [customVisionRelic],
+    };
+
+    // Place player on the Elite Trial with pendingEliteTrialId, a lit brazier far away (turnsRemaining = 4), and instant-KO on_enter passive
+    const litBraziers: readonly SteleBrazierNode[] = baseF2.floorTheme!.steleBraziers!.map((b) =>
+      b.id === brazier.id ? { ...b, state: 'lit' as const, turnsRemaining: 4 } : b,
+    );
+    const activeLeader = {
+      ...baseF2.party.members[baseF2.party.activeIndex]!,
+      atk: 500,
+      skillIds: [instantKoSkill.id],
+    };
+    const readyState: RunState = deepFreeze({
+      ...baseF2,
+      battleRewardMode: undefined,
+      pendingEliteTrialId: trial.id,
+      relics: [],
+      party: {
+        ...baseF2.party,
+        members: baseF2.party.members.map((m, idx) =>
+          idx === baseF2.party.activeIndex ? activeLeader : m,
+        ),
+      },
+      dungeon: {
+        ...baseF2.dungeon,
+        playerPos: { ...trial.pos },
+        visionRadius: 5,
+        eliteTrials: baseF2.dungeon.eliteTrials!.map((t) =>
+          t.id === trial.id ? { ...t, rewardKind: 'rare_relic' as const, resolved: false } : t,
+        ),
+      },
+      floorTheme: {
+        ruleId: 'stele_mist',
+        turn: 3,
+        steleBraziers: litBraziers,
+      },
+    });
+
+    const afterTrial = step(
+      readyState,
+      { type: 'choose_elite_trial', choice: 'accept' },
+      customPack,
+    );
+
+    // Confirm instant battle-start victory occurred (returned straight to explore with +1 battle won and visionRadius bumped 5 -> 6)
+    expect(afterTrial.phase).toBe('explore');
+    expect(afterTrial.battle).toBeNull();
+    expect(afterTrial.stats.battlesWon).toBe(readyState.stats.battlesWon + 1);
+    expect(afterTrial.relics.some((r) => r.id === customVisionRelic.id)).toBe(true);
+    expect(afterTrial.dungeon.visionRadius).toBe(6);
+
+    // Crucial [P2] check: lit brazier's own tile (far beyond player's radius 6) MUST still be visible!
+    const playerOnlyVis = computeVisible(
+      afterTrial.dungeon.width,
+      afterTrial.dungeon.height,
+      afterTrial.dungeon.tiles,
+      afterTrial.dungeon.playerPos,
+      afterTrial.dungeon.visionRadius,
+    );
+    const brazierIdx = brazier.pos.y * afterTrial.dungeon.width + brazier.pos.x;
+    expect(playerOnlyVis[brazierIdx]).toBe(false);
+    expect(afterTrial.dungeon.visible[brazierIdx]).toBe(true);
+    expect(afterTrial.dungeon.explored[brazierIdx]).toBe(true);
+  });
 });

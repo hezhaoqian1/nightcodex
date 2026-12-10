@@ -5522,8 +5522,18 @@ function isValidFloorThemeRuntimeState(
     const seenBrazierIds = new Set<string>();
     const seenBrazierTiles = new Set<number>();
     const seenBrazierRooms = new Set<number>();
+    const seenLitTurns = new Set<number>();
     for (const node of steleBraziers) {
       if (!isValidSteleBrazierNode(node, width, height, tiles, reachable, roomsById)) {
+        return false;
+      }
+      if (node.state === 'lit') {
+        const minTurnForLit = STELE_BRAZIER_DURATION_TURNS_SAVE - node.turnsRemaining + 1;
+        if (turn < minTurnForLit || seenLitTurns.has(node.turnsRemaining)) {
+          return false;
+        }
+        seenLitTurns.add(node.turnsRemaining);
+      } else if (node.state === 'spent' && turn <= STELE_BRAZIER_DURATION_TURNS_SAVE) {
         return false;
       }
       const tileIdx = node.pos.y * width + node.pos.x;
