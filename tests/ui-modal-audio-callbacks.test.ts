@@ -17,6 +17,17 @@ import {
   mountEliteTrialModal,
   type EliteTrialModalView,
 } from '../src/ui/eliteTrialModal';
+import { mountSanctuaryModal } from '../src/ui/sanctuaryModal';
+import { mountSettlementOverlay } from '../src/ui/settlementOverlay';
+import { mountShrineOfferModal } from '../src/ui/shrineOfferModal';
+import { mountVaultOfferModal } from '../src/ui/vaultOfferModal';
+import type {
+  CodexView,
+  SanctuaryPromptView,
+  SettlementView,
+  ShrineOfferView,
+  VaultPromptView,
+} from '../src/ui/viewModel';
 
 // =============================================================================
 // Minimal Headless DOM Harness
@@ -264,6 +275,8 @@ interface SyntheticKeyEvent {
   readonly isComposing?: boolean;
   readonly target?: EventTarget | null;
   defaultPrevented: boolean;
+  propagationStopped: boolean;
+  immediatePropagationStopped: boolean;
   preventDefault(): void;
   stopPropagation(): void;
   stopImmediatePropagation(): void;
@@ -281,6 +294,7 @@ interface InstalledDom {
     readonly altKey?: boolean;
     readonly repeat?: boolean;
     readonly isComposing?: boolean;
+    readonly defaultPrevented?: boolean;
     readonly target?: EventTarget | null;
   }): SyntheticKeyEvent;
   restore(): void;
@@ -359,13 +373,18 @@ function installFakeDom(): InstalledDom {
         repeat: init.repeat ?? false,
         isComposing: init.isComposing ?? false,
         target: init.target ?? (doc.activeElement as unknown as EventTarget | null) ?? null,
-        defaultPrevented: false,
+        defaultPrevented: init.defaultPrevented ?? false,
+        propagationStopped: false,
+        immediatePropagationStopped: false,
         preventDefault() {
           ev.defaultPrevented = true;
         },
-        stopPropagation() {},
+        stopPropagation() {
+          ev.propagationStopped = true;
+        },
         stopImmediatePropagation() {
           stoppedImmediate = true;
+          ev.immediatePropagationStopped = true;
         },
       };
       for (const l of [...winListeners]) {
@@ -569,6 +588,103 @@ function createEliteTrialFixture(): EliteTrialModalView {
 
 function createChronicleFixture(): MetaChronicleSummary {
   return summarizeMetaChronicle(createDefaultMetaProgress(CONTENT_PACK), CONTENT_PACK);
+}
+
+function createSanctuaryFixture(): SanctuaryPromptView {
+  return {
+    sanctuaryId: 'sanctuary_audio_1',
+    floor: 2,
+    floorHostility: 18,
+    livingCount: 2,
+    faintedCount: 1,
+    partyCount: 3,
+    kindleLivingHealPct: 45,
+    kindleRevivePct: 35,
+    kindleHostilityDelta: 10,
+    kindleTotalHeal: 48,
+    meditateHostilityRelief: 15,
+    meditateActualHostilityDelta: -15,
+    meditateLivingHealPct: 15,
+    meditateTotalHeal: 16,
+    meditateChargeGain: 1,
+  };
+}
+
+function createVaultFixture(): VaultPromptView {
+  return {
+    vaultId: 'vault_audio_1',
+    floor: 2,
+    floorHostility: 12,
+    plunderHostilityAfter: 24,
+    alertRadius: 4,
+    nearbyAlertableCount: 2,
+    hasUnownedHighTierRelic: true,
+    hasUnownedUncommonRelic: true,
+    hasUnownedCommonRelic: true,
+    plunderFallbackTotalHeal: 24,
+    skimFallbackHeal: 12,
+  };
+}
+
+function createShrineFixture(): ShrineOfferView {
+  return {
+    shrineId: 'shrine_audio_1',
+    source: 'shrine',
+    options: [
+      {
+        id: 'relic_a',
+        name: '寒泉玉佩',
+        category: 'combat',
+        upside: '全队攻势 +10%',
+        downside: '敌意 +3',
+        charges: null,
+        active: true,
+      },
+      {
+        id: 'relic_b',
+        name: '古铜铎',
+        category: 'dungeon',
+        upside: '视野 +1 格',
+        downside: '初始气血 -4%',
+        charges: null,
+        active: true,
+      },
+    ],
+  };
+}
+
+function createSettlementFixture(): SettlementView {
+  return {
+    outcome: 'defeat',
+    floorReached: 3,
+    maxFloor: 5,
+    turnsElapsed: 42,
+    battlesWon: 5,
+    pactsSucceeded: 2,
+    pactsAttempted: 3,
+    newlyBoundSpecies: ['檐鸣兽'],
+    relicsCollected: 2,
+    codexBoundCount: 7,
+    previousCodexBoundCount: 6,
+    codexDiscoveredCount: 10,
+    codexTotalSpecies: 48,
+    nextRunBonusPct: 1.4,
+    nextRunBonusLabel: '+1.4%',
+    runBonusDeltaLabel: '+0.2%',
+  };
+}
+
+function createCodexFixture(): CodexView {
+  return {
+    totalSpecies: 48,
+    discoveredCount: 10,
+    boundSpeciesCount: 7,
+    completionPct: 15,
+    globalBonusSummary: '已结契 7/48，全员属性 +1.4%',
+    globalBonusPct: 1.4,
+    nextTarget: null,
+    entries: [],
+  };
 }
 
 afterEach(() => {
@@ -1051,17 +1167,643 @@ describe('ChronicleModal onUiSound callbacks', () => {
 });
 
 // =============================================================================
-// 5. Architecture & Redline Guardrails Across Owned Modal Files
+// 5. SanctuaryModal onUiSound callbacks
+// =============================================================================
+
+describe('SanctuaryModal onUiSound callbacks', () => {
+  it('fires onUiSound("focus") on Tab/Shift+Tab (wrapping & non-wrapping) and Arrow navigation without double-firing on choices', () => {
+    activeDom = installFakeDom();
+    const onChoose = vi.fn();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+      onChoose,
+      onUiSound,
+    });
+
+    try {
+      // Closed modal: Tab and Arrow keys stay silent
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      modal.update(createSanctuaryFixture());
+      const dialog = activeDom.host.findByClass('nc-sanctuary-modal')!;
+      const cards = activeDom.host.findAllByClass('nc-sanctuary-card');
+      const leaveBtn = activeDom.host.findByClass('nc-sanctuary-leave-btn')!;
+      expect(cards).toHaveLength(2);
+      expect(activeDom.doc.activeElement).toBe(cards[0]);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Non-wrapping forward Tab from cards[0] -> stops propagation (no preventDefault) & fires focus
+      const nonWrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(nonWrapFwd.defaultPrevented).toBe(false);
+      expect(nonWrapFwd.propagationStopped).toBe(true);
+      expect(nonWrapFwd.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Non-wrapping Shift+Tab from cards[1] -> stops propagation (no preventDefault) & fires focus
+      cards[1]!.focus();
+      const nonWrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(nonWrapBack.defaultPrevented).toBe(false);
+      expect(nonWrapBack.propagationStopped).toBe(true);
+      expect(nonWrapBack.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Wrapping Shift+Tab from cards[0] -> prevents default, focuses leaveBtn & fires focus
+      cards[0]!.focus();
+      const wrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Wrapping forward Tab from leaveBtn -> prevents default, focuses cards[0] & fires focus
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(cards[0]);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+
+      // ArrowRight / ArrowDown / ArrowLeft / ArrowUp traversal -> each fires focus
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      expect(activeDom.doc.activeElement).toBe(cards[1]);
+      expect(onUiSound).toHaveBeenCalledTimes(5);
+
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowDown', code: 'ArrowDown' });
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(6);
+
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowLeft', code: 'ArrowLeft' });
+      expect(activeDom.doc.activeElement).toBe(cards[1]);
+      expect(onUiSound).toHaveBeenCalledTimes(7);
+
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowUp', code: 'ArrowUp' });
+      expect(activeDom.doc.activeElement).toBe(cards[0]);
+      expect(onUiSound).toHaveBeenCalledTimes(8);
+      expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
+
+      // Single focusable already focused -> Tab, Shift+Tab, ArrowRight stay silent
+      cards[0]!.disabled = true;
+      cards[1]!.disabled = true;
+      leaveBtn.focus();
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Single focusable when focus starts on dialog -> moving into sole button DOES fire focus
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Zero focusables -> stays silent
+      leaveBtn.disabled = true;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Re-enable & verify choice shortcuts/clicks NEVER double-fire onUiSound
+      cards[0]!.disabled = false;
+      cards[1]!.disabled = false;
+      leaveBtn.disabled = false;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: '1', code: 'Digit1' });
+      activeDom.dispatchWindowKeyDown({ key: '2', code: 'Digit2' });
+      activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      cards[0]!.click();
+      leaveBtn.click();
+      expect(onChoose).toHaveBeenCalledTimes(5);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('stays silent and safe under higher dialog, defaultPrevented, IME isComposing/Process, omitted onUiSound, and undefined HTMLElement', () => {
+    activeDom = installFakeDom();
+    const onChoose = vi.fn();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+      onChoose,
+      onUiSound,
+    });
+
+    try {
+      modal.update(createSanctuaryFixture());
+      onUiSound.mockClear();
+
+      // defaultPrevented & IME guards
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', defaultPrevented: true });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight', defaultPrevented: true });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', isComposing: true });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight', isComposing: true });
+      activeDom.dispatchWindowKeyDown({ key: 'Process', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'Process', code: 'ArrowRight' });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', ctrlKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Higher visible dialog yields cleanly and stays silent
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+
+    // Omitted onUiSound & undefined HTMLElement headless safety
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    const bareModal = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      bareModal.update(createSanctuaryFixture());
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+        activeDom!.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      }).not.toThrow();
+    } finally {
+      bareModal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 6. VaultOfferModal onUiSound callbacks
+// =============================================================================
+
+describe('VaultOfferModal onUiSound callbacks', () => {
+  it('fires onUiSound("focus") on Tab/Shift+Tab (wrapping & non-wrapping) without double-firing on choices', () => {
+    activeDom = installFakeDom();
+    const onChoose = vi.fn();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose,
+      onUiSound,
+    });
+
+    try {
+      // Closed modal: Tab stays silent
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      modal.update(createVaultFixture());
+      const dialog = activeDom.host.findByClass('nc-vault-card')!;
+      const options = activeDom.host.findAllByClass('nc-vault-option');
+      const leaveBtn = activeDom.host.findByClass('nc-vault-leave-btn')!;
+      expect(options).toHaveLength(2);
+      expect(activeDom.doc.activeElement).toBe(options[0]);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Non-wrapping forward Tab from options[0]
+      const nonWrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(nonWrapFwd.defaultPrevented).toBe(false);
+      expect(nonWrapFwd.propagationStopped).toBe(true);
+      expect(nonWrapFwd.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Non-wrapping Shift+Tab from options[1]
+      options[1]!.focus();
+      const nonWrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(nonWrapBack.defaultPrevented).toBe(false);
+      expect(nonWrapBack.propagationStopped).toBe(true);
+      expect(nonWrapBack.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Wrapping Shift+Tab from options[0] -> focuses leaveBtn
+      options[0]!.focus();
+      const wrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Wrapping forward Tab from leaveBtn -> focuses options[0]
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(options[0]);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+      expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
+
+      // Single focusable already focused -> Tab & Shift+Tab stay silent
+      options[0]!.disabled = true;
+      options[1]!.disabled = true;
+      leaveBtn.focus();
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Single focusable when focus starts outside / on dialog -> moving into sole button fires focus
+      activeDom.doc.activeElement = null;
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Zero focusables -> stays silent
+      leaveBtn.disabled = true;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Re-enable & verify choice shortcuts/clicks NEVER double-fire onUiSound
+      options[0]!.disabled = false;
+      options[1]!.disabled = false;
+      leaveBtn.disabled = false;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: '1', code: 'Digit1' });
+      activeDom.dispatchWindowKeyDown({ key: '2', code: 'Digit2' });
+      activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      options[0]!.click();
+      leaveBtn.click();
+      expect(onChoose).toHaveBeenCalledTimes(5);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('stays silent and safe under higher dialog, defaultPrevented, IME isComposing/Process, omitted onUiSound, and undefined HTMLElement', () => {
+    activeDom = installFakeDom();
+    const onChoose = vi.fn();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose,
+      onUiSound,
+    });
+
+    try {
+      modal.update(createVaultFixture());
+      onUiSound.mockClear();
+
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', defaultPrevented: true });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', isComposing: true });
+      activeDom.dispatchWindowKeyDown({ key: 'Process', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', altKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    const bareModal = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      bareModal.update(createVaultFixture());
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      }).not.toThrow();
+    } finally {
+      bareModal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 7. ShrineOfferModal onUiSound callbacks
+// =============================================================================
+
+describe('ShrineOfferModal onUiSound callbacks', () => {
+  it('fires onUiSound("focus") on Tab/Shift+Tab (wrapping & non-wrapping) without double-firing on pick/skip', () => {
+    activeDom = installFakeDom();
+    const onPick = vi.fn();
+    const onSkip = vi.fn();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick,
+      onSkip,
+      onUiSound,
+    });
+
+    try {
+      // Closed modal: Tab stays silent
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      modal.update(createShrineFixture());
+      const dialog = activeDom.host.findByClass('nc-shrine-modal')!;
+      const cards = activeDom.host.findAllByClass('nc-shrine-card');
+      const skipBtn = activeDom.host.findByClass('nc-shrine-skip-btn')!;
+      expect(cards).toHaveLength(2);
+      expect(activeDom.doc.activeElement).toBe(cards[0]);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Non-wrapping forward Tab from cards[0]
+      const nonWrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(nonWrapFwd.defaultPrevented).toBe(false);
+      expect(nonWrapFwd.propagationStopped).toBe(true);
+      expect(nonWrapFwd.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Non-wrapping Shift+Tab from cards[1]
+      cards[1]!.focus();
+      const nonWrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(nonWrapBack.defaultPrevented).toBe(false);
+      expect(nonWrapBack.propagationStopped).toBe(true);
+      expect(nonWrapBack.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Wrapping Shift+Tab from cards[0] -> focuses skipBtn
+      cards[0]!.focus();
+      const wrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(skipBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Wrapping forward Tab from skipBtn -> focuses cards[0]
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(cards[0]);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+      expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
+
+      // Single focusable already focused -> stays silent
+      cards[0]!.disabled = true;
+      cards[1]!.disabled = true;
+      skipBtn.focus();
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Single focusable when focus starts on dialog -> moving into sole button fires focus
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(activeDom.doc.activeElement).toBe(skipBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Zero focusables -> stays silent
+      skipBtn.disabled = true;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Re-enable & verify pick/skip shortcuts and clicks NEVER double-fire onUiSound
+      cards[0]!.disabled = false;
+      cards[1]!.disabled = false;
+      skipBtn.disabled = false;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: '1', code: 'Digit1' });
+      activeDom.dispatchWindowKeyDown({ key: '2', code: 'Digit2' });
+      activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      cards[0]!.click();
+      skipBtn.click();
+      expect(onPick).toHaveBeenCalledTimes(3);
+      expect(onSkip).toHaveBeenCalledTimes(2);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('stays silent and safe under higher dialog, defaultPrevented, IME isComposing/Process, omitted onUiSound, and undefined HTMLElement', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick: vi.fn(),
+      onSkip: vi.fn(),
+      onUiSound,
+    });
+
+    try {
+      modal.update(createShrineFixture());
+      onUiSound.mockClear();
+
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', defaultPrevented: true });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', isComposing: true });
+      activeDom.dispatchWindowKeyDown({ key: 'Process', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', metaKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    const bareModal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick: vi.fn(),
+      onSkip: vi.fn(),
+    });
+    try {
+      bareModal.update(createShrineFixture());
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      }).not.toThrow();
+    } finally {
+      bareModal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 8. SettlementOverlay onUiSound callbacks
+// =============================================================================
+
+describe('SettlementOverlay onUiSound callbacks', () => {
+  it('fires onUiSound("focus") on Tab/Shift+Tab (wrapping & non-wrapping) without double-firing on action clicks', () => {
+    activeDom = installFakeDom();
+    const onReturnToBaseCamp = vi.fn();
+    const onRestartRun = vi.fn();
+    const onOpenCodex = vi.fn();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const overlay = mountSettlementOverlay(activeDom.host as unknown as HTMLElement, {
+      onReturnToBaseCamp,
+      onRestartRun,
+      onOpenCodex,
+      onUiSound,
+    });
+
+    try {
+      // Closed overlay: Tab stays silent
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      overlay.update(createSettlementFixture(), createCodexFixture(), false, {
+        reducedMotion: true,
+      });
+      const card = activeDom.host.findByClass('nc-settlement-card')!;
+      const baseCampBtn = activeDom.host.findByClass('nc-settlement-basecamp-btn')!;
+      const restartBtn = activeDom.host.findByClass('nc-settlement-restart-btn')!;
+      const codexBtn = activeDom.host.findByClass('nc-settlement-codex-btn')!;
+      expect(activeDom.doc.activeElement).toBe(baseCampBtn);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Non-wrapping forward Tab from baseCampBtn
+      const nonWrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(nonWrapFwd.defaultPrevented).toBe(false);
+      expect(nonWrapFwd.propagationStopped).toBe(true);
+      expect(nonWrapFwd.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Non-wrapping Shift+Tab from restartBtn
+      restartBtn.focus();
+      const nonWrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(nonWrapBack.defaultPrevented).toBe(false);
+      expect(nonWrapBack.propagationStopped).toBe(true);
+      expect(nonWrapBack.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Wrapping Shift+Tab from baseCampBtn -> focuses codexBtn
+      baseCampBtn.focus();
+      const wrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(codexBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Wrapping forward Tab from codexBtn -> focuses baseCampBtn
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(baseCampBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+      expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
+
+      // Single focusable (preview disables baseCampBtn & restartBtn, leaving only codexBtn)
+      overlay.update(createSettlementFixture(), createCodexFixture(), true, {
+        reducedMotion: true,
+      });
+      codexBtn.focus();
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Single focusable when focus starts on card -> moving into codexBtn fires focus
+      card.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+
+      card.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(activeDom.doc.activeElement).toBe(codexBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Zero focusables -> focuses card and stays silent
+      codexBtn.hidden = true;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(activeDom.doc.activeElement).toBe(card);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Restore live mode & verify action clicks NEVER double-fire onUiSound
+      codexBtn.hidden = false;
+      overlay.update(createSettlementFixture(), createCodexFixture(), false, {
+        reducedMotion: true,
+      });
+      onUiSound.mockClear();
+      baseCampBtn.click();
+      restartBtn.click();
+      codexBtn.click();
+      expect(onReturnToBaseCamp).toHaveBeenCalledTimes(1);
+      expect(onRestartRun).toHaveBeenCalledTimes(1);
+      expect(onOpenCodex).toHaveBeenCalledTimes(1);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      overlay.destroy();
+    }
+  });
+
+  it('stays silent and safe under higher dialog, defaultPrevented, IME isComposing/Process, omitted handlers, and undefined HTMLElement', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const overlay = mountSettlementOverlay(activeDom.host as unknown as HTMLElement, {
+      onReturnToBaseCamp: vi.fn(),
+      onRestartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onUiSound,
+    });
+
+    try {
+      overlay.update(createSettlementFixture(), createCodexFixture(), false, {
+        reducedMotion: true,
+      });
+      onUiSound.mockClear();
+
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', defaultPrevented: true });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', isComposing: true });
+      activeDom.dispatchWindowKeyDown({ key: 'Process', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', ctrlKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      overlay.destroy();
+    }
+
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    const bareOverlay = mountSettlementOverlay(activeDom.host as unknown as HTMLElement);
+    try {
+      bareOverlay.update(createSettlementFixture(), createCodexFixture(), false, {
+        reducedMotion: true,
+      });
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      }).not.toThrow();
+    } finally {
+      bareOverlay.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 9. Architecture & Redline Guardrails Across Owned Modal Files
 // =============================================================================
 
 describe('Modal audio callback guardrails', () => {
-  it('enforces zero forbidden terms, zero Math.random, and zero deep ../sim/* imports across all 4 modal files', () => {
+  it('enforces zero forbidden terms, zero Math.random, and zero deep ../sim/* imports across all 8 modal files', () => {
     const worktreeRoot = path.resolve(__dirname, '..');
     const files = [
       'src/ui/baseCampOverlay.ts',
       'src/ui/altarOfferModal.ts',
       'src/ui/eliteTrialModal.ts',
       'src/ui/chronicleModal.ts',
+      'src/ui/sanctuaryModal.ts',
+      'src/ui/vaultOfferModal.ts',
+      'src/ui/shrineOfferModal.ts',
+      'src/ui/settlementOverlay.ts',
     ] as const;
 
     for (const rel of files) {
