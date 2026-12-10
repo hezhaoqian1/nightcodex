@@ -929,6 +929,7 @@ export class NightcodexAudio {
     readonly filter: BiquadFilterNode;
   }> | null = null;
   private pendingStaticFilterSeenKeys: string[] | null = null;
+  private staticFilterTxDepth = 0;
 
   private whiteNoiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
@@ -3132,8 +3133,43 @@ export class NightcodexAudio {
     }
     this.staticSfxFilters.clear();
     this.staticSfxFilterSeenKeys.clear();
+    if (this.pendingStaticFilterSeenKeys !== null) {
+      this.pendingStaticFilterSeenKeys.length = 0;
+    }
     this.staticSfxFilterCtx = null;
     this.staticSfxFilterDest = null;
+  }
+
+  private recordPendingStaticFilterPromotion(key: string, filter: BiquadFilterNode): void {
+    if (this.staticFilterTxDepth <= 0) {
+      return;
+    }
+    if (this.pendingStaticFilterPromotions === null) {
+      this.pendingStaticFilterPromotions = [];
+    }
+    this.pendingStaticFilterPromotions.push({ key, filter });
+  }
+
+  private recordPendingStaticFilterSeenKey(key: string): void {
+    if (this.staticFilterTxDepth <= 0) {
+      this.staticSfxFilterSeenKeys.add(key);
+      return;
+    }
+    if (this.pendingStaticFilterSeenKeys === null) {
+      this.pendingStaticFilterSeenKeys = [];
+    }
+    this.pendingStaticFilterSeenKeys.push(key);
+  }
+
+  private getPendingStaticFilterPromotions(): Array<{
+    readonly key: string;
+    readonly filter: BiquadFilterNode;
+  }> | null {
+    return this.pendingStaticFilterPromotions;
+  }
+
+  private getPendingStaticFilterSeenKeys(): string[] | null {
+    return this.pendingStaticFilterSeenKeys;
   }
 
   private createTransientStaticFilter(
@@ -3207,9 +3243,7 @@ export class NightcodexAudio {
         throw error;
       }
       this.staticSfxFilters.set(key, filter);
-      if (this.pendingStaticFilterPromotions !== null) {
-        this.pendingStaticFilterPromotions.push({ key, filter });
-      }
+      this.recordPendingStaticFilterPromotion(key, filter);
       return filter;
     }
 
@@ -3218,11 +3252,7 @@ export class NightcodexAudio {
       this.staticSfxFilters.size < NightcodexAudio.MAX_STATIC_SFX_FILTERS &&
       this.staticSfxFilterSeenKeys.size < NightcodexAudio.MAX_STATIC_SFX_FILTER_SEEN_KEYS
     ) {
-      if (this.pendingStaticFilterSeenKeys !== null) {
-        this.pendingStaticFilterSeenKeys.push(key);
-      } else {
-        this.staticSfxFilterSeenKeys.add(key);
-      }
+      this.recordPendingStaticFilterSeenKey(key);
     }
     return transient;
   }
@@ -3320,30 +3350,35 @@ export class NightcodexAudio {
     const nodes: AudioNode[] = [];
     const prevPromotions = this.pendingStaticFilterPromotions;
     const prevSeenKeys = this.pendingStaticFilterSeenKeys;
-    const promotions: Array<{ readonly key: string; readonly filter: BiquadFilterNode }> = [];
-    const seenKeys: string[] = [];
-    this.pendingStaticFilterPromotions = promotions;
-    this.pendingStaticFilterSeenKeys = seenKeys;
+    this.pendingStaticFilterPromotions = null;
+    this.pendingStaticFilterSeenKeys = null;
+    this.staticFilterTxDepth += 1;
     try {
       build(sources, nodes);
       const voice = this.trackVoice(sources, nodes, isAmbience, startSec);
-      for (let i = 0; i < seenKeys.length; i++) {
-        const key = seenKeys[i];
-        if (
-          key !== undefined &&
-          this.staticSfxFilters.size < NightcodexAudio.MAX_STATIC_SFX_FILTERS &&
-          this.staticSfxFilterSeenKeys.size < NightcodexAudio.MAX_STATIC_SFX_FILTER_SEEN_KEYS
-        ) {
-          this.staticSfxFilterSeenKeys.add(key);
+      const seenKeys = this.getPendingStaticFilterSeenKeys();
+      if (!this.disposed && seenKeys !== null) {
+        for (let i = 0; i < seenKeys.length; i++) {
+          const key = seenKeys[i];
+          if (
+            key !== undefined &&
+            this.staticSfxFilters.size < NightcodexAudio.MAX_STATIC_SFX_FILTERS &&
+            this.staticSfxFilterSeenKeys.size < NightcodexAudio.MAX_STATIC_SFX_FILTER_SEEN_KEYS
+          ) {
+            this.staticSfxFilterSeenKeys.add(key);
+          }
         }
       }
       return voice;
     } catch (error) {
-      for (let i = promotions.length - 1; i >= 0; i--) {
-        const entry = promotions[i];
-        if (entry !== undefined && this.staticSfxFilters.get(entry.key) === entry.filter) {
-          this.staticSfxFilters.delete(entry.key);
-          safeDisconnect(entry.filter);
+      const promotions = this.getPendingStaticFilterPromotions();
+      if (promotions !== null) {
+        for (let i = promotions.length - 1; i >= 0; i--) {
+          const entry = promotions[i];
+          if (entry !== undefined && this.staticSfxFilters.get(entry.key) === entry.filter) {
+            this.staticSfxFilters.delete(entry.key);
+            safeDisconnect(entry.filter);
+          }
         }
       }
       for (const source of sources) {
@@ -3356,6 +3391,7 @@ export class NightcodexAudio {
       }
       throw error;
     } finally {
+      this.staticFilterTxDepth -= 1;
       this.pendingStaticFilterPromotions = prevPromotions;
       this.pendingStaticFilterSeenKeys = prevSeenKeys;
     }

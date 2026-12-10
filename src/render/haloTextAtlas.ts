@@ -24,6 +24,7 @@ const EXTRA_CELL_PAD = 3;
 const FALLBACK_FONT_SIZE_PX = 14;
 const MIN_FONT_SIZE_PX = 4;
 const MAX_FONT_SIZE_PX = 256;
+const TRANSFORM_IDENTITY_EPS = 1e-3;
 
 const FONT_SIZE_PX_RE = /(?:^|\s)(\d+(?:\.\d+)?)px(?=$|[\s/,])/i;
 
@@ -73,12 +74,35 @@ interface GlyphLayout {
 }
 
 function isBlankString(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    if (value.charCodeAt(i) > 32) {
+  return value.trim().length === 0;
+}
+
+function isTargetContextCompatible(targetCtx: CanvasRenderingContext2D): boolean {
+  try {
+    if ((targetCtx as { readonly direction?: unknown }).direction === 'rtl') {
       return false;
     }
+    if (typeof targetCtx.getTransform === 'function') {
+      const m = targetCtx.getTransform();
+      if (m !== null && m !== undefined) {
+        if (
+          !Number.isFinite(m.a) ||
+          !Number.isFinite(m.b) ||
+          !Number.isFinite(m.c) ||
+          !Number.isFinite(m.d) ||
+          Math.abs(m.a - 1) > TRANSFORM_IDENTITY_EPS ||
+          Math.abs(m.d - 1) > TRANSFORM_IDENTITY_EPS ||
+          Math.abs(m.b) > TRANSFORM_IDENTITY_EPS ||
+          Math.abs(m.c) > TRANSFORM_IDENTITY_EPS
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
+  } catch {
+    return false;
   }
-  return true;
 }
 
 function sanitizePositiveInt(value: number | undefined, fallback: number): number {
@@ -226,6 +250,10 @@ export class HaloTextAtlas {
       return false;
     }
 
+    if (!isTargetContextCompatible(targetCtx)) {
+      return false;
+    }
+
     const {
       text,
       x,
@@ -242,7 +270,8 @@ export class HaloTextAtlas {
     if (
       typeof text !== 'string' ||
       text.length === 0 ||
-      text.length > MAX_HALO_TEXT_LENGTH
+      text.length > MAX_HALO_TEXT_LENGTH ||
+      isBlankString(text)
     ) {
       return false;
     }
@@ -426,7 +455,11 @@ export class HaloTextAtlas {
     if (this.unavailable) {
       return null;
     }
-    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    if (
+      typeof document === 'undefined' ||
+      document === null ||
+      typeof document.createElement !== 'function'
+    ) {
       return null;
     }
 
