@@ -18,23 +18,21 @@
 
 import { CONTENT_PACK } from '../data/content-pack';
 import type { ContentPack } from '../sim/index';
-import {
-  MAX_PENDING_META_PAYLOAD_CHARS,
-  classifyStandardLoadResult,
-  loadWithShadowBackupFallback,
-  parseSettlementTxn,
-  type ShadowBackupLoadOutcome,
-} from './atomicStorage';
+import { parseSettlementTxn } from './atomicStorage';
 import {
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
   loadMetaSave,
   loadRunSave,
   resolveDefaultStorage,
+  resolveValidatedMetaKnownSets,
+  resolveValidatedRunContentLookups,
   type LoadResult,
   type MetaSavePayload,
   type RunSavePayload,
   type StorageLike,
+  type ValidatedMetaKnownSets,
+  type ValidatedRunContentLookups,
 } from './storage';
 
 export const SAVE_SLOT_COUNT = 3 as const;
@@ -269,20 +267,6 @@ function createReadOnlyStorageProxy(baseStorage: StorageLike): StorageLike {
   };
 }
 
-function createSingleKeySnapshotProxy(targetKey: string, rawValue: string): StorageLike {
-  return {
-    getItem(key: string): string | null {
-      return key === targetKey ? rawValue : null;
-    },
-    setItem(_key: string, _value: string): void {
-      // Non-mutating snapshot used solely for validating a single raw payload.
-    },
-    removeItem(_key: string): void {
-      // Non-mutating snapshot used solely for validating a single raw payload.
-    },
-  };
-}
-
 function createSlotSnapshotProxy(
   rawMeta: string | null,
   rawMetaBackup: string | null,
@@ -314,38 +298,114 @@ function createSlotSnapshotProxy(
   };
 }
 
+interface SlotReadOnlyContentContext {
+  readonly invalidCustomContent: boolean;
+  readonly validatedMetaKnown: ValidatedMetaKnownSets | null;
+  readonly validatedRunLookups: ValidatedRunContentLookups | null;
+  readonly defaultTotalSpecies: number;
+}
+
+function resolveSlotReadOnlyContentContext(content?: ContentPack): SlotReadOnlyContentContext {
+  if (content === undefined || content === CONTENT_PACK) {
+    return {
+      invalidCustomContent: false,
+      validatedMetaKnown: null,
+      validatedRunLookups: null,
+      defaultTotalSpecies: CONTENT_PACK.species.length,
+    };
+  }
+  let validatedRunLookups: ValidatedRunContentLookups | null = null;
+  let validatedMetaKnown: ValidatedMetaKnownSets | null = null;
+  try {
+    validatedRunLookups = resolveValidatedRunContentLookups(content);
+    if (validatedRunLookups !== null) {
+      validatedMetaKnown = resolveValidatedMetaKnownSets({ content });
+    }
+  } catch {
+    validatedRunLookups = null;
+    validatedMetaKnown = null;
+  }
+  if (validatedRunLookups === null || validatedMetaKnown === null) {
+    return {
+      invalidCustomContent: true,
+      validatedMetaKnown: null,
+      validatedRunLookups: null,
+      defaultTotalSpecies: CONTENT_PACK.species.length,
+    };
+  }
+  return {
+    invalidCustomContent: false,
+    validatedMetaKnown,
+    validatedRunLookups,
+    defaultTotalSpecies: validatedRunLookups.totalSpeciesCount,
+  };
+}
+
+const MAX_META_SLOT_PAYLOAD_CHARS = 256 * 1024;
+const MAX_RUN_SLOT_PAYLOAD_CHARS = 1024 * 1024;
+
+function isBoundedBlankPayload(value: string | null, maxChars: number): boolean {
+  return value === null || (value.length <= maxChars && value.trim().length === 0);
+}
+
 function loadMetaWithBackupReadOnly(
   storage: StorageLike,
-  options?: { readonly content?: ContentPack },
-): ShadowBackupLoadOutcome<LoadResult<MetaSavePayload>> {
-  return loadWithShadowBackupFallback<LoadResult<MetaSavePayload>>({
-    storage,
-    primaryKey: META_STORAGE_KEY,
-    parseAndValidate: (raw) =>
-      safeLoadMetaSave(createSingleKeySnapshotProxy(META_STORAGE_KEY, raw), options),
-    classifyResult: classifyStandardLoadResult,
-    unavailableResult: { status: 'empty', reason: 'storage_unavailable' },
-    notFoundResult: { status: 'empty', reason: 'not_found' },
-    oversizedResult: { status: 'corrupted', reason: 'oversized_payload' },
-    maxPayloadChars: MAX_PENDING_META_PAYLOAD_CHARS,
+  ctx: SlotReadOnlyContentContext,
+  rawContent?: ContentPack,
+): LoadResult<MetaSavePayload> {
+  if (ctx.invalidCustomContent) {
+    const prim = safeGetItem(storage, META_STORAGE_KEY);
+    if (!prim.ok) {
+      return { status: 'empty', reason: 'storage_unavailable' };
+    }
+    if (prim.value !== null && prim.value.length > MAX_META_SLOT_PAYLOAD_CHARS) {
+      return { status: 'corrupted', reason: 'oversized_payload' };
+    }
+    const bak = safeGetItem(storage, META_BACKUP_STORAGE_KEY);
+    if (
+      isBoundedBlankPayload(prim.value, MAX_META_SLOT_PAYLOAD_CHARS) &&
+      (!bak.ok || isBoundedBlankPayload(bak.value, MAX_META_SLOT_PAYLOAD_CHARS))
+    ) {
+      return { status: 'empty', reason: 'not_found' };
+    }
+    return safeLoadMetaSave(storage, { content: rawContent, healPrimaryOnRecovery: false });
+  }
+  return safeLoadMetaSave(storage, {
     healPrimaryOnRecovery: false,
+    ...(ctx.validatedMetaKnown !== null ? { validatedKnown: ctx.validatedMetaKnown } : {}),
   });
 }
 
 function loadRunWithBackupReadOnly(
   storage: StorageLike,
-  options?: { readonly content?: ContentPack },
-): ShadowBackupLoadOutcome<LoadResult<RunSavePayload>> {
-  return loadWithShadowBackupFallback<LoadResult<RunSavePayload>>({
-    storage,
-    primaryKey: RUN_STORAGE_KEY,
-    parseAndValidate: (raw) =>
-      safeLoadRunSave(createSingleKeySnapshotProxy(RUN_STORAGE_KEY, raw), options),
-    classifyResult: classifyStandardLoadResult,
-    unavailableResult: { status: 'empty', reason: 'storage_unavailable' },
-    notFoundResult: { status: 'empty', reason: 'not_found' },
-    oversizedResult: { status: 'corrupted', reason: 'oversized_payload' },
+  ctx: SlotReadOnlyContentContext,
+  rawContent?: ContentPack,
+): LoadResult<RunSavePayload> {
+  if (ctx.invalidCustomContent) {
+    const prim = safeGetItem(storage, RUN_STORAGE_KEY);
+    if (!prim.ok) {
+      return { status: 'empty', reason: 'storage_unavailable' };
+    }
+    if (prim.value !== null && prim.value.length > MAX_RUN_SLOT_PAYLOAD_CHARS) {
+      return { status: 'corrupted', reason: 'oversized_payload' };
+    }
+    const bak = safeGetItem(storage, RUN_BACKUP_STORAGE_KEY);
+    if (
+      isBoundedBlankPayload(prim.value, MAX_RUN_SLOT_PAYLOAD_CHARS) &&
+      (!bak.ok || isBoundedBlankPayload(bak.value, MAX_RUN_SLOT_PAYLOAD_CHARS))
+    ) {
+      return { status: 'empty', reason: 'not_found' };
+    }
+    return safeLoadRunSave(storage, {
+      content: rawContent,
+      healPrimaryOnRecovery: false,
+      cleanupOnError: false,
+    });
+  }
+  return safeLoadRunSave(storage, {
     healPrimaryOnRecovery: false,
+    cleanupOnError: false,
+    ...(ctx.validatedRunLookups !== null ? { validatedLookups: ctx.validatedRunLookups } : {}),
   });
 }
 
@@ -403,7 +463,7 @@ function resolveCombinedSlotStatus(
 
 function safeLoadMetaSave(
   storage: StorageLike,
-  options?: { readonly content?: ContentPack },
+  options?: Parameters<typeof loadMetaSave>[1],
 ): LoadResult<MetaSavePayload> {
   try {
     return loadMetaSave(storage, options);
@@ -414,43 +474,12 @@ function safeLoadMetaSave(
 
 function safeLoadRunSave(
   storage: StorageLike,
-  options?: { readonly content?: ContentPack },
+  options?: Parameters<typeof loadRunSave>[1],
 ): LoadResult<RunSavePayload> {
   try {
     return loadRunSave(storage, options);
   } catch {
     return { status: 'corrupted', reason: 'invalid_content_pack' };
-  }
-}
-
-function resolveDefaultTotalSpecies(content?: ContentPack): number {
-  if (content === undefined || content === CONTENT_PACK) {
-    return CONTENT_PACK.species.length;
-  }
-  try {
-    if (!isPlainObject(content)) {
-      return CONTENT_PACK.species.length;
-    }
-    const species: unknown = (content as { readonly species?: unknown }).species;
-    if (!Array.isArray(species) || species.length === 0) {
-      return CONTENT_PACK.species.length;
-    }
-    for (let i = 0; i < species.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(species, i)) {
-        return CONTENT_PACK.species.length;
-      }
-      const item: unknown = species[i];
-      if (!isPlainObject(item)) {
-        return CONTENT_PACK.species.length;
-      }
-      const id: unknown = (item as { readonly id?: unknown }).id;
-      if (typeof id !== 'string' || id.trim().length === 0) {
-        return CONTENT_PACK.species.length;
-      }
-    }
-    return species.length;
-  } catch {
-    return CONTENT_PACK.species.length;
   }
 }
 
@@ -620,7 +649,8 @@ export function listSaveSlots(
 ): readonly SaveSlotSummary[] {
   const target = resolveStorage(storage);
   const content = options?.content;
-  const defaultTotalSpecies = resolveDefaultTotalSpecies(content);
+  const contentCtx = resolveSlotReadOnlyContentContext(content);
+  const defaultTotalSpecies = contentCtx.defaultTotalSpecies;
 
   if (target === null) {
     return SAVE_SLOT_IDS.map((slotId) => ({
@@ -645,18 +675,19 @@ export function listSaveSlots(
 
   const readOnlyTarget = createReadOnlyStorageProxy(target);
   const activeSlot = readActiveSaveSlotFromTarget(readOnlyTarget);
-  const loadOpts = content !== undefined ? { content } : undefined;
 
   return SAVE_SLOT_IDS.map((slotId): SaveSlotSummary => {
     const scoped = buildSlotScopedStorage(readOnlyTarget, slotId);
     const metaResult: LoadResult<MetaSavePayload> = loadMetaWithBackupReadOnly(
       scoped,
-      loadOpts,
-    ).result;
+      contentCtx,
+      content,
+    );
     const runResult: LoadResult<RunSavePayload> = loadRunWithBackupReadOnly(
       scoped,
-      loadOpts,
-    ).result;
+      contentCtx,
+      content,
+    );
 
     const metaStatus = mapLoadResultStatus(metaResult);
     const runStatus = mapLoadResultStatus(runResult);
@@ -765,17 +796,15 @@ export function copySaveSlot(
   }
 
   const content = options?.content;
-  const loadOpts = content !== undefined ? { content } : undefined;
+  const contentCtx = resolveSlotReadOnlyContentContext(content);
   const snapshotProxy = createSlotSnapshotProxy(
     rawSourceMetaRes.value,
     rawSourceMetaBakRes.value,
     rawSourceRunRes.value,
     rawSourceRunBakRes.value,
   );
-  const sourceMetaOutcome = loadMetaWithBackupReadOnly(snapshotProxy, loadOpts);
-  const sourceRunOutcome = loadRunWithBackupReadOnly(snapshotProxy, loadOpts);
-  const sourceMetaResult = sourceMetaOutcome.result;
-  const sourceRunResult = sourceRunOutcome.result;
+  const sourceMetaResult = loadMetaWithBackupReadOnly(snapshotProxy, contentCtx, content);
+  const sourceRunResult = loadRunWithBackupReadOnly(snapshotProxy, contentCtx, content);
 
   const sourceMetaStatus = mapLoadResultStatus(sourceMetaResult);
   const sourceRunStatus = mapLoadResultStatus(sourceRunResult);
@@ -794,13 +823,13 @@ export function copySaveSlot(
 
   const rawSourceMeta =
     sourceMetaResult.status === 'ok'
-      ? sourceMetaOutcome.recoveredFromBackup
+      ? sourceMetaResult.recoveredFromBackup === true
         ? rawSourceMetaBakRes.value
         : rawSourceMetaRes.value
       : null;
   const rawSourceRun =
     sourceRunResult.status === 'ok'
-      ? sourceRunOutcome.recoveredFromBackup
+      ? sourceRunResult.recoveredFromBackup === true
         ? rawSourceRunBakRes.value
         : rawSourceRunRes.value
       : null;

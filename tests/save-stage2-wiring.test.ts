@@ -1097,4 +1097,487 @@ describe('Stage 2.3 Wiring — Atomic Shadow-Backup, WAL Settlement & ExploreSce
       }
     }
   });
+
+  it('[Post-Stage-2.3 Audit Findings 1..4] protects RUN on terminal pagehide/manual flush failure, aligns backup rotation validators with loaders, guards unresolved WAL on boot, and keeps pre-WAL inspection read-only & fail-closed', () => {
+    const { run1, run2 } = makeMovedExploreRun(41015);
+    const metaOld = mergeMetaFromRun(null, run1, {
+      authoritativeTotalSpecies: CONTENT_PACK.species.length,
+    });
+    const metaMid: MetaProgress = { ...metaOld, bestFloor: 3, runsAttempted: 2 };
+    const terminalVictory: RunState = {
+      ...run2,
+      phase: 'victory',
+      floor: 5,
+      maxFloors: 5,
+      stats: { ...run2.stats, battlesWon: 7, maxFloorReached: 5 },
+    };
+
+    // --- Finding 1: flushSaveSilently (pagehide/visibilitychange) & flushSaveManually MUST NOT delete RUN before meta succeeds ---
+    {
+      const env = installBrowserEnv('');
+      expect(saveMetaProgress(metaOld, env.storage, () => 1799300001000)).toEqual({ ok: true });
+      expect(saveRunState(run1, env.storage, () => 1799300002000)).toEqual({ ok: true });
+      const runRawBefore = env.storage.store.get(RUN_STORAGE_KEY)!;
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as {
+        runState: RunState | null;
+        saveWriteFailed: boolean;
+        persistProgressAfterStep(prev: RunState, next: RunState, input: { type: 'wait' }): void;
+        flushSaveSilently(): void;
+        flushSaveManually(): void;
+      };
+      try {
+        env.storage.failOnSetKeys.add(META_STORAGE_KEY);
+        priv.runState = terminalVictory;
+        priv.persistProgressAfterStep(run1, terminalVictory, { type: 'wait' });
+        expect(priv.saveWriteFailed).toBe(true);
+        expect(env.storage.store.get(RUN_STORAGE_KEY)).toBe(runRawBefore);
+
+        // Firing pagehide/visibilitychange (`flushSaveSilently`) or manual save MUST NOT pre-clear RUN while META still fails!
+        priv.flushSaveSilently();
+        expect(env.storage.store.get(RUN_STORAGE_KEY)).toBe(runRawBefore);
+        expect(priv.saveWriteFailed).toBe(true);
+
+        priv.flushSaveManually();
+        expect(env.storage.store.get(RUN_STORAGE_KEY)).toBe(runRawBefore);
+        expect(priv.saveWriteFailed).toBe(true);
+
+        // Once storage recovers, silent flush retries pending terminal WAL settlement cleanly!
+        env.storage.failOnSetKeys.clear();
+        priv.flushSaveSilently();
+        expect(priv.saveWriteFailed).toBe(false);
+        expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(false);
+        expect(env.storage.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(false);
+        const reloaded = loadMetaSave(env.storage);
+        expect(reloaded.status).toBe('ok');
+        if (reloaded.status === 'ok') {
+          expect(reloaded.data.runsCompleted).toBe(1);
+          expect(reloaded.data.bestFloor).toBe(5);
+        }
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- Finding 2: Backup rotation validator parity (rejects corrupt v1/v2 meta & tampered explore run; accepts legacy unsorted v2 meta) ---
+    {
+      const s = new TrackedStorage();
+      expect(saveRunState(run1, s, () => 1799300010000)).toEqual({ ok: true });
+      const validRunBak = s.store.get(RUN_STORAGE_KEY)!;
+      s.store.set(RUN_BACKUP_STORAGE_KEY, validRunBak);
+      // Corrupt/tampered `phase: 'explore'` primary with forged hash MUST NOT overwrite valid `.bak`!
+      s.store.set(
+        RUN_STORAGE_KEY,
+        JSON.stringify({
+          schemaVersion: 1,
+          savedAt: 1,
+          stateHash: 'forged_explore_hash_000000000000',
+          state: {
+            version: 1,
+            phase: 'explore',
+            party: { members: [{ hp: 10 }] },
+            dungeon: {},
+            codex: {},
+            stats: {},
+            rngState: [],
+          },
+        }),
+      );
+      expect(saveRunState(run2, s, () => 1799300011000)).toEqual({ ok: true });
+      expect(s.store.get(RUN_BACKUP_STORAGE_KEY)).toBe(validRunBak);
+
+      // Corrupt v1 meta MUST NOT overwrite intact META.bak
+      expect(saveMetaProgress(metaOld, s, () => 1799300012000)).toEqual({ ok: true });
+      const validMetaBak = s.store.get(META_STORAGE_KEY)!;
+      s.store.set(META_BACKUP_STORAGE_KEY, validMetaBak);
+      s.store.set(
+        META_STORAGE_KEY,
+        JSON.stringify({
+          schemaVersion: 1,
+          savedAt: 1,
+          codex: {
+            entries: { bad: 123 },
+            pactedSpeciesCount: 999,
+            totalSpeciesCount: 1,
+            globalBonusBp: 999999,
+          },
+          unlockedRelicIds: [null],
+          bestFloor: 0,
+          runsCompleted: 0,
+          runsAttempted: 0,
+        }),
+      );
+      expect(saveMetaProgress(metaMid, s, () => 1799300013000)).toEqual({ ok: true });
+      expect(s.store.get(META_BACKUP_STORAGE_KEY)).toBe(validMetaBak);
+
+      // Corrupt v2 meta with non-string/non-null selectedStartingRelicId (coercion trap) MUST NOT overwrite valid META.bak
+      const validV2Obj = JSON.parse(validMetaBak) as Record<string, unknown>;
+      s.store.set(
+        META_STORAGE_KEY,
+        JSON.stringify({ ...validV2Obj, selectedStartingRelicId: 123 }),
+      );
+      expect(saveMetaProgress(metaMid, s, () => 1799300014000)).toEqual({ ok: true });
+      expect(s.store.get(META_BACKUP_STORAGE_KEY)).toBe(validMetaBak);
+
+      // Valid legacy v2 meta with unsorted `unlockedRelicIds` AND legacy raw-order metaHash MUST still rotate into META.bak!
+      const relicIds = CONTENT_PACK.relics.slice(0, 2).map((r) => r.id);
+      const unsortedRelics = relicIds[0]! < relicIds[1]! ? [relicIds[1]!, relicIds[0]!] : [relicIds[0]!, relicIds[1]!];
+      const legacyStore = new TrackedStorage();
+      expect(
+        saveMetaProgress(
+          { ...metaOld, unlockedRelicIds: unsortedRelics },
+          legacyStore,
+          () => 1799300014500,
+        ),
+      ).toEqual({ ok: true });
+      const canonicalV2 = JSON.parse(legacyStore.store.get(META_STORAGE_KEY)!) as Record<string, unknown>;
+      // Compute pre-R18 raw-order FNV-1a 64-bit hash over unsorted unlockedRelicIds
+      const computeRawOrderHash = (obj: Record<string, unknown>): string => {
+        const FNV_OFFSET = 0xcbf29ce484222325n;
+        const FNV_PRIME = 0x100000001b3n;
+        const FNV_MASK = 0xffffffffffffffffn;
+        let h = FNV_OFFSET;
+        const u8 = (b: number) => {
+          h = ((h ^ BigInt(b & 0xff)) * FNV_PRIME) & FNV_MASK;
+        };
+        const uAscii = (str: string) => {
+          for (let i = 0; i < str.length; i += 1) u8(str.charCodeAt(i) & 0xff);
+        };
+        const uUtf16 = (str: string) => {
+          for (let i = 0; i < str.length; i += 1) {
+            const c = str.charCodeAt(i);
+            u8(c & 0xff);
+            u8((c >>> 8) & 0xff);
+          }
+        };
+        const feed = (val: unknown): void => {
+          if (val === null) {
+            uAscii('N;');
+            return;
+          }
+          if (typeof val === 'undefined') {
+            uAscii('U;');
+            return;
+          }
+          if (typeof val === 'boolean') {
+            uAscii(val ? 'B1;' : 'B0;');
+            return;
+          }
+          if (typeof val === 'number') {
+            const n = !Number.isFinite(val) || Object.is(val, -0) ? 0 : val;
+            uAscii(`D${String(n)};`);
+            return;
+          }
+          if (typeof val === 'string') {
+            uAscii(`S${String(val.length)}:`);
+            uUtf16(val);
+            uAscii(';');
+            return;
+          }
+          if (Array.isArray(val)) {
+            uAscii(`A${String(val.length)}[`);
+            for (const item of val) {
+              feed(item);
+              uAscii(',');
+            }
+            uAscii(']');
+            return;
+          }
+          const rec = val as Record<string, unknown>;
+          const ks = Object.keys(rec).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+          uAscii(`O${String(ks.length)}{`);
+          for (const k of ks) {
+            if (rec[k] === undefined) continue;
+            uAscii(`K${String(k.length)}:`);
+            uUtf16(k);
+            uAscii('=');
+            feed(rec[k]);
+            uAscii(',');
+          }
+          uAscii('}');
+        };
+        feed(obj);
+        return h.toString(16).padStart(16, '0');
+      };
+      const legacyBody: Record<string, unknown> = { ...canonicalV2, unlockedRelicIds: unsortedRelics };
+      delete legacyBody['savedAt'];
+      delete legacyBody['metaHash'];
+      const legacyRawHash = computeRawOrderHash(legacyBody);
+      expect(legacyRawHash).not.toBe(canonicalV2['metaHash']);
+      const legacyV2Raw = JSON.stringify({
+        ...canonicalV2,
+        unlockedRelicIds: unsortedRelics,
+        metaHash: legacyRawHash,
+      });
+      legacyStore.store.set(META_STORAGE_KEY, legacyV2Raw);
+      expect(loadMetaSave(legacyStore).status).toBe('ok');
+      expect(saveMetaProgress(metaMid, legacyStore, () => 1799300014600)).toEqual({ ok: true });
+      expect(legacyStore.store.get(META_BACKUP_STORAGE_KEY)).toBe(legacyV2Raw);
+    }
+
+    // --- Finding 3: Unresolved WAL (`roll_forward_write_failed`) protects run & meta on boot, and `persistRun: false` settlement protects RUN ---
+    {
+      const env = installBrowserEnv('');
+      expect(saveMetaProgress(metaOld, env.storage, () => 1799300020000)).toEqual({ ok: true });
+      const metaOldRaw = env.storage.store.get(META_STORAGE_KEY)!;
+      expect(saveRunState(run1, env.storage, () => 1799300021000)).toEqual({ ok: true });
+
+      // Simulate settlement crash: torn META_STORAGE_KEY, valid META.bak = metaOld, WAL with pendingMetaPayload
+      env.storage.store.set(META_BACKUP_STORAGE_KEY, metaOldRaw);
+      env.storage.tearOnSetKeyOnce = META_STORAGE_KEY;
+      const crashed = commitSettledRunToStorage(
+        metaOld,
+        terminalVictory,
+        CONTENT_PACK,
+        env.storage,
+        () => 1799300022000,
+        { useTransactionLog: true },
+      );
+      expect(crashed.metaWrite.ok).toBe(false);
+      expect(env.storage.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(true);
+      const tornMetaRaw = env.storage.store.get(META_STORAGE_KEY)!;
+
+      // On next boot, block writes to META_STORAGE_KEY so roll-forward fails (`roll_forward_write_failed`)
+      env.storage.failOnSetKeys.add(META_STORAGE_KEY);
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as {
+        runState: RunState | null;
+        persistRun: boolean;
+        persistMeta: boolean;
+        saveWriteFailed: boolean;
+      };
+      try {
+        expect(priv.saveWriteFailed).toBe(true);
+        expect(priv.persistRun).toBe(false);
+        expect(priv.persistMeta).toBe(false);
+        // Must NOT resume the already-settled `run1` and must NOT heal/clobber torn primary over pending WAL!
+        expect(stateHash(priv.runState!)).not.toBe(stateHash(run1));
+        expect(env.storage.store.get(META_STORAGE_KEY)).toBe(tornMetaRaw);
+        expect(env.storage.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(true);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+    // `persistRun: false` settlement (`clearRun: false`) MUST NOT wipe protected RUN_STORAGE_KEY!
+    {
+      const s = new TrackedStorage();
+      expect(saveMetaProgress(metaOld, s, () => 1799300030000)).toEqual({ ok: true });
+      expect(saveRunState(run1, s, () => 1799300031000)).toEqual({ ok: true });
+      const protectedRunRaw = s.store.get(RUN_STORAGE_KEY)!;
+      const res = commitSettledRunToStorage(
+        metaOld,
+        terminalVictory,
+        CONTENT_PACK,
+        s,
+        () => 1799300032000,
+        { useTransactionLog: false, clearRun: false },
+      );
+      expect(res.metaWrite).toEqual({ ok: true });
+      expect(s.store.get(RUN_STORAGE_KEY)).toBe(protectedRunRaw);
+    }
+
+    // --- Finding 4: commitSettledRunToStorage pre-WAL inspection does NOT mutate META before txnKey, and fails closed on invalid pack / hostile state ---
+    {
+      const s = new TrackedStorage();
+      expect(saveMetaProgress(metaOld, s, () => 1799300040000)).toEqual({ ok: true });
+      const metaOldRaw = s.store.get(META_STORAGE_KEY)!;
+      s.store.set(META_BACKUP_STORAGE_KEY, metaOldRaw);
+      s.store.set(META_STORAGE_KEY, '{torn_before_settle');
+      expect(saveRunState(run1, s, () => 1799300041000)).toEqual({ ok: true });
+
+      s.ops.length = 0;
+      const settled = commitSettledRunToStorage(
+        metaOld,
+        terminalVictory,
+        CONTENT_PACK,
+        s,
+        () => 1799300042000,
+        { useTransactionLog: true },
+      );
+      expect(settled.metaWrite).toEqual({ ok: true });
+      // First storage write MUST be SETTLEMENT_TXN_STORAGE_KEY (no pre-WAL heal write to META_STORAGE_KEY!)
+      const firstSetOp = s.ops.find((op) => op.startsWith('set:'));
+      expect(firstSetOp).toBe(`set:${SETTLEMENT_TXN_STORAGE_KEY}`);
+
+      // Invalid custom ContentPack & hostile terminalState getter MUST NOT throw!
+      const badPack = { ...CONTENT_PACK, species: null } as unknown as typeof CONTENT_PACK;
+      expect(() =>
+        commitSettledRunToStorage(metaOld, terminalVictory, badPack, s, () => 1799300043000, {
+          useTransactionLog: true,
+        }),
+      ).not.toThrow();
+      expect(
+        commitSettledRunToStorage(metaOld, terminalVictory, badPack, s, () => 1799300043000, {
+          useTransactionLog: true,
+        }).metaWrite.ok,
+      ).toBe(false);
+
+      const hostileTerminal = Object.defineProperty({}, 'phase', {
+        enumerable: true,
+        get() {
+          throw new Error('terminal_phase_boom');
+        },
+      }) as unknown as RunState;
+      expect(() =>
+        commitSettledRunToStorage(metaOld, hostileTerminal, CONTENT_PACK, s, () => 1799300044000, {
+          useTransactionLog: true,
+        }),
+      ).not.toThrow();
+      expect(
+        commitSettledRunToStorage(metaOld, hostileTerminal, CONTENT_PACK, s, () => 1799300044000, {
+          useTransactionLog: true,
+        }).metaWrite.ok,
+      ).toBe(false);
+    }
+  });
+
+  it('[Post-Stage-2.3 R2-1..R2-3] rejects unbranded validatedKnown, blocks future-schema WAL overwrite, clears stale pendingTerminalSettlementBaseline on launchHubRun, and preserves saveWriteFailed while settlementCleanupBlocked', () => {
+    const { run1 } = makeMovedExploreRun(41013);
+    const meta0 = mergeMetaFromRun(null, run1, {
+      authoritativeTotalSpecies: CONTENT_PACK.species.length,
+    });
+    const terminalVictory: RunState = {
+      ...run1,
+      phase: 'victory',
+      floor: 5,
+      maxFloors: 5,
+      stats: { ...run1.stats, battlesWon: 6, maxFloorReached: 5 },
+    };
+
+    // --- R2-1: Forged unbranded validatedKnown passed to loadMetaSave MUST fail closed ---
+    {
+      const s = new TrackedStorage();
+      expect(saveMetaProgress(meta0, s, () => 1799500001000)).toEqual({ ok: true });
+      const forgedKnown = {
+        pack: CONTENT_PACK,
+        knownSpeciesIds: new Set(['echo_eave']),
+        knownAffixIds: new Set<string>(),
+        knownRelicIds: new Set<string>(),
+      };
+      const forgedLoad = loadMetaSave(s, {
+        validatedKnown: forgedKnown as unknown as NonNullable<
+          Parameters<typeof loadMetaSave>[1]
+        >['validatedKnown'],
+      });
+      expect(forgedLoad).toEqual({ status: 'corrupted', reason: 'invalid_meta_fields' });
+    }
+
+    // --- R2-2: Future-schema nightcodex.txn.v1 MUST block writes, avoid resuming run, and stay untouched ---
+    {
+      const env = installBrowserEnv('');
+      expect(saveMetaProgress(meta0, env.storage, () => 1799500010000)).toEqual({ ok: true });
+      expect(saveRunState(run1, env.storage, () => 1799500011000)).toEqual({ ok: true });
+      const futureWalRaw = JSON.stringify({
+        schemaVersion: 2,
+        txnId: 'future0000000001',
+        phase: 'prepared',
+      });
+      env.storage.store.set(SETTLEMENT_TXN_STORAGE_KEY, futureWalRaw);
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as {
+        runState: RunState | null;
+        persistRun: boolean;
+        persistMeta: boolean;
+        metaProtected: boolean;
+        runProtected: boolean;
+        settlementCleanupBlocked: boolean;
+        saveWriteFailed: boolean;
+      };
+      try {
+        expect(priv.settlementCleanupBlocked).toBe(true);
+        expect(priv.saveWriteFailed).toBe(true);
+        expect(priv.persistRun).toBe(false);
+        expect(priv.persistMeta).toBe(false);
+        expect(priv.metaProtected).toBe(true);
+        expect(priv.runProtected).toBe(true);
+        expect(stateHash(priv.runState!)).not.toBe(stateHash(run1));
+        expect(env.storage.store.get(SETTLEMENT_TXN_STORAGE_KEY)).toBe(futureWalRaw);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- R2-3a: Secondary writes (Base Camp manual save, persistHubMetaIfAllowed, terminal manual save) MUST NOT clear saveWriteFailed while settlementCleanupBlocked ---
+    {
+      const env = installBrowserEnv('');
+      expect(saveMetaProgress(meta0, env.storage, () => 1799500020000)).toEqual({ ok: true });
+      expect(saveRunState(run1, env.storage, () => 1799500021000)).toEqual({ ok: true });
+      env.storage.failOnRemoveKey = RUN_STORAGE_KEY;
+      const partial = commitSettledRunToStorage(
+        meta0,
+        terminalVictory,
+        CONTENT_PACK,
+        env.storage,
+        () => 1799500022000,
+        { useTransactionLog: true },
+      );
+      expect(partial.metaWrite.ok).toBe(true);
+      expect(env.storage.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(true);
+
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as {
+        metaProgress: MetaProgress | null;
+        settlementCleanupBlocked: boolean;
+        saveWriteFailed: boolean;
+        persistMeta: boolean;
+        openBaseCampOnCreate: boolean;
+        persistHubMetaIfAllowed: (nextMeta: MetaProgress) => void;
+        flushSaveManually: () => void;
+      };
+      try {
+        expect(priv.settlementCleanupBlocked).toBe(true);
+        expect(priv.persistMeta).toBe(true);
+        expect(priv.saveWriteFailed).toBe(true);
+
+        // Secondary Base Camp hub meta write succeeds -> saveWriteFailed MUST STAY true!
+        priv.persistHubMetaIfAllowed(priv.metaProgress!);
+        expect(priv.saveWriteFailed).toBe(true);
+
+        // Manual save while in Base Camp succeeds on meta -> saveWriteFailed MUST STAY true!
+        priv.openBaseCampOnCreate = true;
+        priv.flushSaveManually();
+        expect(priv.saveWriteFailed).toBe(true);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- R2-3b: launchHubRun MUST clear stale pendingTerminalSettlementBaseline ---
+    {
+      const env = installBrowserEnv('');
+      expect(saveMetaProgress(meta0, env.storage, () => 1799500030000)).toEqual({ ok: true });
+      expect(saveRunState(run1, env.storage, () => 1799500031000)).toEqual({ ok: true });
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as {
+        runState: RunState | null;
+        pendingTerminalSettlementBaseline: MetaProgress | null;
+        launchHubRun: (opts?: { ensureMeta?: boolean }) => void;
+      };
+      try {
+        priv.runState = terminalVictory;
+        priv.pendingTerminalSettlementBaseline = meta0;
+        priv.launchHubRun({ ensureMeta: true });
+        expect(priv.pendingTerminalSettlementBaseline).toBeNull();
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+  });
 });

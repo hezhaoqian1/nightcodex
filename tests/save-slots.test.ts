@@ -2281,5 +2281,107 @@ describe('Stage 4.1 Multi-Slot Save Manager (src/save/slots.ts)', () => {
       expect(backing2.get(ACTIVE_SAVE_SLOT_KEY)).toBe('2');
       expect(backing2.get(slot2Keys.metaKey)).toBe('{"meta":"slot2"}');
     });
+
+    it('[Post-Stage-2.3 Audit Finding 5] avoids redundant custom ContentPack re-validation across 3 slots in listSaveSlots and copySaveSlot', () => {
+      const storage = new TrackedMemoryStorage();
+      const customPackBase = { ...CONTENT_PACK };
+      // Seed all 3 slots with valid meta + run + `.bak` (and tear Slot 1 primary to force `.bak` fallback)
+      for (const slotId of SAVE_SLOT_IDS) {
+        const scoped = createSlotScopedStorage(storage, slotId);
+        const meta = createDefaultMetaProgress(CONTENT_PACK);
+        const run1 = createRun(5000 + slotId, {
+          starterParty: [{ speciesId: 'echo_eave' }],
+          maxFloors: 5,
+          content: CONTENT_PACK,
+        });
+        const run2 = createRun(6000 + slotId, {
+          starterParty: [{ speciesId: 'echo_eave' }],
+          maxFloors: 5,
+          content: CONTENT_PACK,
+        });
+        expect(saveMetaProgress(meta, scoped, () => 1799400001000 + slotId)).toEqual({ ok: true });
+        expect(saveMetaProgress({ ...meta, bestFloor: 2, runsAttempted: 1 }, scoped, () => 1799400002000 + slotId)).toEqual({ ok: true });
+        expect(saveRunState(run1, scoped, () => 1799400003000 + slotId)).toEqual({ ok: true });
+        expect(saveRunState(run2, scoped, () => 1799400004000 + slotId)).toEqual({ ok: true });
+      }
+      const slot1Keys = getSlotStorageKeys(1);
+      storage.setItem(slot1Keys.metaKey, '{torn_slot1_meta');
+      storage.setItem(slot1Keys.runKey, '{torn_slot1_run');
+
+      let speciesReads = 0;
+      let encountersReads = 0;
+      const countedPack = { ...customPackBase };
+      Object.defineProperty(countedPack, 'species', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          speciesReads += 1;
+          return CONTENT_PACK.species;
+        },
+      });
+      Object.defineProperty(countedPack, 'encounters', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          encountersReads += 1;
+          return CONTENT_PACK.encounters;
+        },
+      });
+
+      const summaries = listSaveSlots(storage, { content: countedPack as unknown as typeof CONTENT_PACK });
+      expect(summaries).toHaveLength(3);
+      expect(summaries.every((s) => s.status === 'ok' && s.hasMeta && s.hasActiveRun)).toBe(true);
+      // Must NOT re-validate the custom ContentPack 12 times across 3 slots × 2 kinds × primary+.bak!
+      // `encounters` is read only during structural validation & lookup building (<= 3 across all 3 slots).
+      expect(encountersReads).toBeLessThanOrEqual(3);
+      expect(speciesReads).toBeLessThanOrEqual(12);
+      // listSaveSlots MUST remain strictly read-only (torn Slot 1 primaries untouched!)
+      expect(storage.getItem(slot1Keys.metaKey)).toBe('{torn_slot1_meta');
+      expect(storage.getItem(slot1Keys.runKey)).toBe('{torn_slot1_run');
+
+      // Also verify copySaveSlot validates custom ContentPack once & recovers Slot 1 from `.bak` cleanly
+      encountersReads = 0;
+      const copied = copySaveSlot(1, 2, storage, {
+        overwrite: true,
+        content: countedPack as unknown as typeof CONTENT_PACK,
+      });
+      expect(copied).toEqual({
+        ok: true,
+        sourceSlot: 1,
+        targetSlot: 2,
+        copiedMeta: true,
+        copiedRun: true,
+      });
+      expect(encountersReads).toBeLessThanOrEqual(3);
+    });
+
+    it('[Post-Stage-2.3 R2-4] rejects oversized whitespace bombs under invalid custom ContentPack as corrupted instead of empty', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot1Keys = getSlotStorageKeys(1);
+      const slot2Keys = getSlotStorageKeys(2);
+      storage.setItem(slot1Keys.metaKey, ' '.repeat(256 * 1024 + 8));
+      storage.setItem(slot2Keys.runKey, ' '.repeat(1024 * 1024 + 8));
+
+      const invalidPack = { ...CONTENT_PACK, species: [] } as unknown as typeof CONTENT_PACK;
+      const summaries = listSaveSlots(storage, { content: invalidPack });
+      const s0 = summaries.find((s) => s.slotId === 0)!;
+      const s1 = summaries.find((s) => s.slotId === 1)!;
+      const s2 = summaries.find((s) => s.slotId === 2)!;
+
+      expect(s0.status).toBe('empty');
+      expect(s1.metaStatus).toBe('corrupted');
+      expect(s1.status).toBe('corrupted');
+      expect(s2.runStatus).toBe('corrupted');
+      expect(s2.status).toBe('corrupted');
+
+      expect(copySaveSlot(1, 0, storage, { overwrite: true, content: invalidPack })).toEqual({
+        ok: false,
+        reason: 'source_unreadable',
+      });
+      expect(copySaveSlot(2, 0, storage, { overwrite: true, content: invalidPack })).toEqual({
+        ok: false,
+        reason: 'source_unreadable',
+      });
+    });
   });
 });

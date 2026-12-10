@@ -850,6 +850,10 @@ function readValidatedMetaKnownSets(value: unknown): InternalValidatedMetaKnownS
   return VALIDATED_META_KNOWN_SETS_STORE.get(value as ValidatedMetaKnownSets) ?? null;
 }
 
+export function isValidatedMetaKnownSets(value: unknown): value is ValidatedMetaKnownSets {
+  return readValidatedMetaKnownSets(value) !== null;
+}
+
 function tryResolveEffectiveKnownSets(options?: ValidateMetaProgressOptions): ValidatedMetaKnownSets | null {
   return resolveValidatedMetaKnownSets(options);
 }

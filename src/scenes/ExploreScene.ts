@@ -4774,6 +4774,8 @@ export class ExploreScene extends Phaser.Scene {
   private saveNotice: SaveNoticeView | null = null;
   private hasSavedProgress = false;
   private saveWriteFailed = false;
+  private settlementCleanupBlocked = false;
+  private pendingTerminalSettlementBaseline: MetaProgress | null = null;
   private runSaveDirty = false;
   private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -6536,20 +6538,35 @@ export class ExploreScene extends Phaser.Scene {
         !isIsolatedBoot && bootStorage !== undefined && bootStorage !== null
           ? recoverPendingSettlementInStorage(bootStorage, { content: CONTENT_PACK })
           : null;
-      const settlementRunCleanupFailed =
-        settlementRecovery !== null && settlementRecovery.reason === 'run_cleanup_failed';
+      const settlementTxnVersionMismatch =
+        settlementRecovery !== null && settlementRecovery.reason === 'version_mismatch';
+      const settlementWalUnresolved =
+        settlementTxnVersionMismatch ||
+        (settlementRecovery !== null &&
+          settlementRecovery.status !== 'none' &&
+          settlementRecovery.txnCleared === false);
+      const settlementMetaBlocked =
+        settlementTxnVersionMismatch ||
+        (settlementWalUnresolved &&
+          (settlementRecovery.reason === 'roll_forward_write_failed' ||
+            settlementRecovery.reason === 'meta_unreadable' ||
+            settlementRecovery.reason === 'meta_version_mismatch'));
       const settlementRecovered =
         settlementRecovery !== null &&
-        !settlementRunCleanupFailed &&
+        !settlementWalUnresolved &&
         (settlementRecovery.status === 'rolled_forward' ||
           settlementRecovery.status === 'completed_cleanup');
+      // When WAL roll-forward/meta inspection is unresolved, read meta without `.bak` healing
+      // so we never clobber the torn primary over a pending WAL.
       const metaRes = isIsolatedBoot
         ? ({ status: 'empty', reason: 'not_found' } as const)
-        : loadMetaSave(bootStorage);
-      // Never load/resume the lingering already-settled run when WAL cleanup failed on boot;
-      // keep WAL intact and mark `saveWriteFailed` so next healthy boot finishes cleanup.
+        : loadMetaSave(bootStorage, {
+            healPrimaryOnRecovery: !settlementMetaBlocked,
+          });
+      // Never load/resume the lingering already-settled run when any WAL state is unresolved;
+      // keep WAL intact and mark `saveWriteFailed` so next healthy boot finishes recovery.
       const runRes =
-        isIsolatedBoot || settlementRunCleanupFailed
+        isIsolatedBoot || settlementWalUnresolved
           ? ({ status: 'empty', reason: 'not_found' } as const)
           : loadRunSave(bootStorage);
       const metaRecoveredFromBackup = metaRes.status === 'ok' && metaRes.recoveredFromBackup === true;
@@ -6573,11 +6590,12 @@ export class ExploreScene extends Phaser.Scene {
         runRes.status === 'version_mismatch' ||
         bootPlan.notice === 'run_degraded';
 
-      this.persistRun = bootPlan.persistRun && !settlementRunCleanupFailed;
-      this.persistMeta = bootPlan.persistMeta && !metaDegraded;
-      this.metaProtected = metaDegraded;
-      this.runProtected = !isIsolatedBoot && (!bootPlan.persistRun || settlementRunCleanupFailed);
-      if (settlementRunCleanupFailed) {
+      this.persistRun = bootPlan.persistRun && !settlementWalUnresolved;
+      this.persistMeta = bootPlan.persistMeta && !metaDegraded && !settlementMetaBlocked;
+      this.metaProtected = metaDegraded || settlementMetaBlocked;
+      this.runProtected = !isIsolatedBoot && (!bootPlan.persistRun || settlementWalUnresolved);
+      this.settlementCleanupBlocked = settlementWalUnresolved;
+      if (settlementWalUnresolved) {
         this.saveWriteFailed = true;
       }
       this.bootSeedBase = bootPlan.seed;
@@ -8800,8 +8818,8 @@ export class ExploreScene extends Phaser.Scene {
       if (write.ok) {
         const wasFailed = this.saveWriteFailed;
         this.hasSavedProgress = true;
-        this.saveWriteFailed = false;
-        if (wasFailed) {
+        this.saveWriteFailed = this.settlementCleanupBlocked;
+        if (wasFailed && !this.settlementCleanupBlocked) {
           this.saveNotice = null;
           this.refreshViewModel();
         }
@@ -8828,6 +8846,35 @@ export class ExploreScene extends Phaser.Scene {
     const state = this.runState;
     const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
     let anyFailed = false;
+    if (isTerminal && this.persistMeta) {
+      // Never pre-clear `RUN_STORAGE_KEY` before terminal meta commits: retry pending WAL
+      // settlement atomically so pagehide/visibilitychange cannot reopen the pre-clear window.
+      if (this.pendingTerminalSettlementBaseline !== null) {
+        const committed = commitSettledRunToStorage(
+          this.pendingTerminalSettlementBaseline,
+          state,
+          CONTENT_PACK,
+          undefined,
+          undefined,
+          { useTransactionLog: this.persistRun, clearRun: this.persistRun },
+        );
+        this.metaProgress = committed.meta;
+        if (committed.metaWrite.ok) {
+          this.pendingTerminalSettlementBaseline = null;
+          this.hasSavedProgress = true;
+        } else {
+          anyFailed = true;
+        }
+      } else if (this.metaProgress !== null) {
+        if (saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK }).ok) {
+          this.hasSavedProgress = true;
+        } else {
+          anyFailed = true;
+        }
+      }
+      this.saveWriteFailed = anyFailed || this.settlementCleanupBlocked;
+      return;
+    }
     if (this.persistRun) {
       if (isTerminal) {
         if (!this.tryClearRunSave()) {
@@ -8853,7 +8900,7 @@ export class ExploreScene extends Phaser.Scene {
         anyFailed = true;
       }
     }
-    this.saveWriteFailed = anyFailed;
+    this.saveWriteFailed = anyFailed || this.settlementCleanupBlocked;
   }
 
   private tryClearRunSave(): boolean {
@@ -8891,7 +8938,7 @@ export class ExploreScene extends Phaser.Scene {
         });
         if (write.ok) {
           this.hasSavedProgress = true;
-          this.saveWriteFailed = false;
+          this.saveWriteFailed = this.settlementCleanupBlocked;
         } else {
           this.saveWriteFailed = true;
         }
@@ -8907,28 +8954,51 @@ export class ExploreScene extends Phaser.Scene {
     let metaAttempted = false;
     let metaOk = true;
 
-    if (this.persistRun) {
-      if (isTerminal) {
-        runOk = this.tryClearRunSave();
-      } else {
-        runAttempted = true;
-        runOk = saveRunState(state, undefined, undefined, {
-          preRunBaseline: this.getRunPreRunBaseline(),
+    if (isTerminal && this.persistMeta) {
+      metaAttempted = true;
+      if (this.pendingTerminalSettlementBaseline !== null) {
+        const committed = commitSettledRunToStorage(
+          this.pendingTerminalSettlementBaseline,
+          state,
+          CONTENT_PACK,
+          undefined,
+          undefined,
+          { useTransactionLog: this.persistRun, clearRun: this.persistRun },
+        );
+        this.metaProgress = committed.meta;
+        metaOk = committed.metaWrite.ok;
+        if (metaOk) {
+          this.pendingTerminalSettlementBaseline = null;
+        }
+      } else if (this.metaProgress !== null) {
+        metaOk = saveMetaProgress(this.metaProgress, undefined, undefined, {
+          content: CONTENT_PACK,
+        }).ok;
+      }
+    } else {
+      if (this.persistRun) {
+        if (isTerminal) {
+          runOk = this.tryClearRunSave();
+        } else {
+          runAttempted = true;
+          runOk = saveRunState(state, undefined, undefined, {
+            preRunBaseline: this.getRunPreRunBaseline(),
+          }).ok;
+        }
+      }
+      if (this.persistMeta) {
+        metaAttempted = true;
+        this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
+          authoritativeTotalSpecies: CONTENT_PACK.species.length,
+        });
+        metaOk = saveMetaProgress(this.metaProgress, undefined, undefined, {
+          content: CONTENT_PACK,
         }).ok;
       }
     }
-    if (this.persistMeta) {
-      metaAttempted = true;
-      this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
-        authoritativeTotalSpecies: CONTENT_PACK.species.length,
-      });
-      metaOk = saveMetaProgress(this.metaProgress, undefined, undefined, {
-        content: CONTENT_PACK,
-      }).ok;
-    }
 
     const anyWriteAttempted = runAttempted || metaAttempted;
-    const allWritesOk = runOk && metaOk;
+    const allWritesOk = runOk && metaOk && !this.settlementCleanupBlocked;
 
     if (anyWriteAttempted && allWritesOk) {
       this.hasSavedProgress = true;
@@ -8950,7 +9020,13 @@ export class ExploreScene extends Phaser.Scene {
               text: `✓ 进度已保存 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步 · 兽谱 ${boundCount}/${totalCount}`,
             };
       this.audio.playCue('ui-click', { variant: 'confirm' });
-    } else if (!anyWriteAttempted && isTerminal && runOk && (this.metaProtected || !this.persistMeta)) {
+    } else if (
+      !anyWriteAttempted &&
+      isTerminal &&
+      runOk &&
+      !this.settlementCleanupBlocked &&
+      (this.metaProtected || !this.persistMeta)
+    ) {
       this.saveWriteFailed = false;
       this.saveNotice = this.metaProtected
         ? {
@@ -9187,7 +9263,7 @@ export class ExploreScene extends Phaser.Scene {
       const write = saveMetaProgress(nextMeta, undefined, undefined, { content: CONTENT_PACK });
       if (write.ok) {
         this.hasSavedProgress = true;
-        this.saveWriteFailed = false;
+        this.saveWriteFailed = this.settlementCleanupBlocked;
       } else {
         this.saveWriteFailed = true;
       }
@@ -9353,10 +9429,10 @@ export class ExploreScene extends Phaser.Scene {
       this.metaProtected = false;
       this.persistMeta = true;
       this.hasSavedProgress = true;
-      this.saveWriteFailed = false;
+      this.saveWriteFailed = this.settlementCleanupBlocked;
       this.lastRunPrevCodexCount = null;
       this.lastRunRelicsCollected = null;
-      if (wasMetaProtected && !this.runProtected) {
+      if (wasMetaProtected && !this.runProtected && !this.settlementCleanupBlocked) {
         this.saveNotice = null;
       }
       if (
@@ -9587,7 +9663,7 @@ export class ExploreScene extends Phaser.Scene {
       });
       if (metaWrite.ok) {
         this.hasSavedProgress = true;
-        this.saveWriteFailed = false;
+        this.saveWriteFailed = this.settlementCleanupBlocked;
       } else {
         this.saveWriteFailed = true;
       }
@@ -9644,6 +9720,7 @@ export class ExploreScene extends Phaser.Scene {
 
     this.cancelPendingRunSave();
     this.runSaveDirty = false;
+    this.pendingTerminalSettlementBaseline = null;
     this.baseCampOpen = false;
     this.openBaseCampOnCreate = false;
     this.lastRunPrevCodexCount = null;
@@ -9722,8 +9799,10 @@ export class ExploreScene extends Phaser.Scene {
       });
       if (runWrite.ok) {
         this.hasSavedProgress = true;
-        this.saveWriteFailed = false;
-        this.saveNotice = null;
+        this.saveWriteFailed = this.settlementCleanupBlocked;
+        if (!this.settlementCleanupBlocked) {
+          this.saveNotice = null;
+        }
       } else {
         this.saveWriteFailed = true;
       }
@@ -11125,7 +11204,7 @@ export class ExploreScene extends Phaser.Scene {
           CONTENT_PACK,
           undefined,
           undefined,
-          { useTransactionLog: this.persistRun },
+          { useTransactionLog: this.persistRun, clearRun: this.persistRun },
         );
         this.metaProgress = committed.meta;
         this.lastRunPrevCodexCount =
@@ -11135,12 +11214,17 @@ export class ExploreScene extends Phaser.Scene {
             : 0);
         this.preRunUnboundStarterIds = [];
         if (committed.metaWrite.ok) {
+          this.pendingTerminalSettlementBaseline = null;
           this.hasSavedProgress = true;
           anyWriteSucceeded = true;
         } else {
+          this.pendingTerminalSettlementBaseline = settlementBaseline;
           anyWriteFailed = true;
         }
       } else {
+        if (input.type === 'restart') {
+          this.pendingTerminalSettlementBaseline = null;
+        }
         const shouldPersistMeta =
           input.type === 'restart' ||
           hasCodexChanged(prevState.codex, nextState.codex) ||
@@ -11180,12 +11264,14 @@ export class ExploreScene extends Phaser.Scene {
       this.preRunUnboundStarterIds = [];
     }
 
-    if (anyWriteFailed) {
+    if (anyWriteFailed || this.settlementCleanupBlocked) {
       this.saveWriteFailed = true;
-      this.saveNotice = {
-        tone: 'warn',
-        text: SAVE_WRITE_FAILED_NOTICE_TEXT,
-      };
+      if (anyWriteFailed) {
+        this.saveNotice = {
+          tone: 'warn',
+          text: SAVE_WRITE_FAILED_NOTICE_TEXT,
+        };
+      }
     } else if (anyWriteSucceeded) {
       this.saveWriteFailed = false;
       this.saveNotice = null;

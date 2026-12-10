@@ -111,6 +111,7 @@ import {
   isValidMetaUnlockNotice,
   isValidMetaUnlockNotices,
   isValidRunChronicle,
+  isValidatedMetaKnownSets,
   mergeMetaProgressMonotonicWithValidatedSets,
   normalizeValidatedMetaProgress,
   resolveValidatedMetaKnownSets,
@@ -1717,6 +1718,39 @@ function buildSafeIdMap<T extends { readonly id: string }>(
     }
   }
   return map;
+}
+
+declare const VALIDATED_RUN_CONTENT_LOOKUPS_BRAND: unique symbol;
+
+export interface ValidatedRunContentLookups {
+  readonly [VALIDATED_RUN_CONTENT_LOOKUPS_BRAND]: true;
+  readonly totalSpeciesCount: number;
+}
+
+const VALIDATED_RUN_CONTENT_LOOKUPS_STORE = new WeakMap<
+  ValidatedRunContentLookups,
+  ContentLookupContext
+>();
+
+export function resolveValidatedRunContentLookups(
+  content?: ContentPack,
+): ValidatedRunContentLookups | null {
+  const lookups = resolveContentLookupContext(content);
+  if (lookups === null) {
+    return null;
+  }
+  const token = Object.freeze({
+    totalSpeciesCount: lookups.pack.species.length,
+  }) as ValidatedRunContentLookups;
+  VALIDATED_RUN_CONTENT_LOOKUPS_STORE.set(token, lookups);
+  return token;
+}
+
+function readValidatedRunContentLookups(value: unknown): ContentLookupContext | null {
+  if (value === null || typeof value !== 'object') {
+    return null;
+  }
+  return VALIDATED_RUN_CONTENT_LOOKUPS_STORE.get(value as ValidatedRunContentLookups) ?? null;
 }
 
 function resolveContentLookupContext(content?: ContentPack): ContentLookupContext | null {
@@ -9147,7 +9181,21 @@ function isValidRunHashToken(value: unknown): value is string {
   return typeof value === 'string' && RUN_HASH_TOKEN_REGEX.test(value) && !isUnsafeKey(value);
 }
 
-function isValidExistingMetaPrimaryForBackup(raw: string): boolean {
+function makeExistingMetaPrimaryValidator(
+  knownSpeciesIds?: ReadonlySet<string>,
+  knownAffixIds: ReadonlySet<string> = KNOWN_AFFIX_IDS,
+  knownRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
+): (raw: string) => boolean {
+  return (raw: string): boolean =>
+    isValidExistingMetaPrimaryForBackup(raw, knownSpeciesIds, knownAffixIds, knownRelicIds);
+}
+
+function isValidExistingMetaPrimaryForBackup(
+  raw: string,
+  knownSpeciesIds?: ReadonlySet<string>,
+  knownAffixIds: ReadonlySet<string> = KNOWN_AFFIX_IDS,
+  knownRelicIds: ReadonlySet<string> = KNOWN_RELIC_IDS,
+): boolean {
   if (raw.length === 0 || raw.length > MAX_META_SAVE_CHARS || raw.trim().length === 0) {
     return false;
   }
@@ -9165,37 +9213,52 @@ function isValidExistingMetaPrimaryForBackup(raw: string): boolean {
     return false;
   }
   const codex = parsed['codex'];
+  const unlockedRelicIds = parsed['unlockedRelicIds'];
   const bestFloor = parsed['bestFloor'];
   const runsCompleted = parsed['runsCompleted'];
   const runsAttempted = parsed['runsAttempted'];
   if (
     !isNonNegSafeInt(parsed['savedAt']) ||
-    !isPlainRecord(codex) ||
-    !isPlainRecord(codex['entries']) ||
-    !isNonNegSafeInt(codex['pactedSpeciesCount']) ||
-    !isPositiveSafeInt(codex['totalSpeciesCount']) ||
-    !isNonNegSafeInt(codex['globalBonusBp']) ||
-    !Array.isArray(parsed['unlockedRelicIds']) ||
     !isBoundedNonNegInt(bestFloor, 1000) ||
     !isBoundedNonNegInt(runsCompleted) ||
     !isBoundedNonNegInt(runsAttempted) ||
-    runsCompleted > runsAttempted
+    runsCompleted > runsAttempted ||
+    !isValidSafeIdArray(unlockedRelicIds, true) ||
+    !unlockedRelicIds.every((id) => knownRelicIds.has(id)) ||
+    !isValidCodexSnapshot(codex, knownSpeciesIds, knownAffixIds)
   ) {
     return false;
   }
   if (version === META_SCHEMA_VERSION) {
     const expectedHash = parsed['metaHash'];
+    const unlockedStarterIds = parsed['unlockedStarterIds'];
+    const unlockedStartingRelicIds = parsed['unlockedStartingRelicIds'];
+    const unlockedDifficultyIds = parsed['unlockedDifficultyIds'];
+    const unlockedRuleIds = parsed['unlockedRuleIds'];
+    const selectedStarterIds = parsed['selectedStarterIds'];
+    const selectedStartingRelicId = parsed['selectedStartingRelicId'];
+    const selectedDifficultyId = parsed['selectedDifficultyId'];
+    const lastRunSummary = parsed['lastRunSummary'];
+    const lastRunUnlocks = parsed['lastRunUnlocks'];
+    const chronicle = parsed['chronicle'];
+    const difficultyRecords = parsed['difficultyRecords'];
     if (
       typeof expectedHash !== 'string' ||
       !META_HASH_HEX_REGEX.test(expectedHash) ||
-      !Array.isArray(parsed['unlockedStarterIds']) ||
-      !Array.isArray(parsed['unlockedStartingRelicIds']) ||
-      !Array.isArray(parsed['unlockedDifficultyIds']) ||
-      !Array.isArray(parsed['unlockedRuleIds']) ||
-      !Array.isArray(parsed['selectedStarterIds']) ||
-      parsed['selectedStarterIds'].length < 1 ||
-      typeof parsed['selectedDifficultyId'] !== 'string' ||
-      !Array.isArray(parsed['lastRunUnlocks'])
+      !isValidSafeIdArray(unlockedStarterIds, true) ||
+      !isValidSafeIdArray(unlockedStartingRelicIds, true) ||
+      !isValidSafeIdArray(unlockedDifficultyIds, true) ||
+      !isValidSafeIdArray(unlockedRuleIds, true) ||
+      !isValidSafeIdArray(selectedStarterIds, true) ||
+      selectedStarterIds.length < 1 ||
+      selectedStarterIds.length > 3 ||
+      (selectedStartingRelicId !== null && !isValidNonEmptyId(selectedStartingRelicId)) ||
+      !isValidNonEmptyId(selectedDifficultyId) ||
+      !Object.prototype.hasOwnProperty.call(parsed, 'lastRunSummary') ||
+      (lastRunSummary !== null && !isValidHubLastRunSummary(lastRunSummary)) ||
+      !isValidMetaUnlockNotices(lastRunUnlocks) ||
+      (chronicle !== undefined && !isValidRunChronicle(chronicle)) ||
+      (difficultyRecords !== undefined && !isValidDifficultyRecords(difficultyRecords))
     ) {
       return false;
     }
@@ -9205,31 +9268,28 @@ function isValidExistingMetaPrimaryForBackup(raw: string): boolean {
     try {
       const hashInput: MetaHashInput = {
         schemaVersion: META_SCHEMA_VERSION,
-        codex: codex as unknown as CodexSnapshot,
-        unlockedRelicIds: parsed['unlockedRelicIds'] as readonly string[],
+        codex,
+        unlockedRelicIds,
         bestFloor,
         runsCompleted,
         runsAttempted,
-        unlockedStarterIds: parsed['unlockedStarterIds'] as readonly string[],
-        unlockedStartingRelicIds: parsed['unlockedStartingRelicIds'] as readonly string[],
-        unlockedDifficultyIds: parsed['unlockedDifficultyIds'] as readonly string[],
-        unlockedRuleIds: parsed['unlockedRuleIds'] as readonly string[],
-        selectedStarterIds: parsed['selectedStarterIds'] as readonly string[],
-        selectedStartingRelicId:
-          typeof parsed['selectedStartingRelicId'] === 'string'
-            ? parsed['selectedStartingRelicId']
-            : null,
-        selectedDifficultyId: parsed['selectedDifficultyId'],
-        lastRunSummary: (parsed['lastRunSummary'] ?? null) as HubLastRunSummary | null,
-        lastRunUnlocks: parsed['lastRunUnlocks'] as readonly MetaUnlockNotice[],
-        ...(parsed['chronicle'] !== undefined
-          ? { chronicle: parsed['chronicle'] as readonly RunChronicleEntry[] }
-          : {}),
-        ...(parsed['difficultyRecords'] !== undefined
-          ? { difficultyRecords: parsed['difficultyRecords'] as DifficultyRecordsMap }
-          : {}),
+        unlockedStarterIds,
+        unlockedStartingRelicIds,
+        unlockedDifficultyIds,
+        unlockedRuleIds,
+        selectedStarterIds,
+        selectedStartingRelicId,
+        selectedDifficultyId,
+        lastRunSummary,
+        lastRunUnlocks,
+        ...(chronicle !== undefined ? { chronicle } : {}),
+        ...(difficultyRecords !== undefined ? { difficultyRecords } : {}),
       };
-      return computeMetaHash(hashInput) === expectedHash;
+      // Mirror `parseMetaSavePayloadRaw`: accept both canonical sorted and legacy unsorted v2 hashes.
+      return (
+        computeMetaHash(hashInput) === expectedHash ||
+        computeMetaHashInternal(hashInput, false) === expectedHash
+      );
     } catch {
       return false;
     }
@@ -9250,11 +9310,12 @@ function isValidExistingRunPrimaryForBackup(raw: string): boolean {
   if (!isPlainRecord(parsed)) {
     return false;
   }
-  // Check O(1) top-level fields BEFORE deep `containsUnsafeOwnKey` traversal.
+  // Check O(1) top-level fields BEFORE deep `containsUnsafeOwnKey` / `stateHash` traversal.
+  const expectedHash = parsed['stateHash'];
   if (
     parsed['schemaVersion'] !== SAVE_SCHEMA_VERSION ||
     !isNonNegSafeInt(parsed['savedAt']) ||
-    !isValidRunHashToken(parsed['stateHash'])
+    !isValidRunHashToken(expectedHash)
   ) {
     return false;
   }
@@ -9274,7 +9335,45 @@ function isValidExistingRunPrimaryForBackup(raw: string): boolean {
   ) {
     return false;
   }
-  return !containsUnsafeOwnKey(parsed);
+  const rawMembers = st['party']['members'];
+  let hasLivingMember = false;
+  for (let i = 0; i < rawMembers.length; i += 1) {
+    const member = rawMembers[i];
+    if (
+      !Object.prototype.hasOwnProperty.call(rawMembers, i) ||
+      !isPlainRecord(member) ||
+      typeof member['hp'] !== 'number' ||
+      !Number.isFinite(member['hp'])
+    ) {
+      return false;
+    }
+    if (member['hp'] > 0) {
+      hasLivingMember = true;
+    }
+  }
+  if (!hasLivingMember || containsUnsafeOwnKey(parsed)) {
+    return false;
+  }
+  try {
+    if (stateHash(st as unknown as RunState) !== expectedHash) {
+      return false;
+    }
+    const rawBaseline = parsed['preRunBaseline'];
+    if (rawBaseline !== undefined) {
+      const rawBaselineHash = parsed['baselineHash'];
+      if (
+        !isPlainRecord(rawBaseline) ||
+        typeof rawBaselineHash !== 'string' ||
+        computePreRunBaselineHash(expectedHash, rawBaseline as unknown as RunPreRunBaseline) !==
+          rawBaselineHash
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function clearRunSaveWithStatus(storage?: StorageLike | null): boolean {
@@ -9294,18 +9393,23 @@ export function clearRunSave(storage?: StorageLike | null): void {
 }
 
 type BuildMetaPayloadResult =
-  | { readonly ok: true; readonly serialized: string; readonly metaHash: string }
+  | {
+      readonly ok: true;
+      readonly serialized: string;
+      readonly metaHash: string;
+      readonly lookups: ContentLookupContext;
+    }
   | { readonly ok: false; readonly reason: 'invalid_meta_fields' };
 
 function buildSerializedMetaPayload(
   meta: MetaProgress,
   now?: () => number,
-  options?: { readonly content?: ContentPack },
+  options?: { readonly content?: ContentPack; readonly preResolvedLookups?: ContentLookupContext },
 ): BuildMetaPayloadResult {
   if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) {
     return { ok: false, reason: 'invalid_meta_fields' };
   }
-  const lookups = resolveContentLookupContext(options?.content);
+  const lookups = options?.preResolvedLookups ?? resolveContentLookupContext(options?.content);
   if (lookups === null) {
     return { ok: false, reason: 'invalid_meta_fields' };
   }
@@ -9537,7 +9641,7 @@ function buildSerializedMetaPayload(
     if (serialized.length > MAX_META_SAVE_CHARS) {
       return { ok: false, reason: 'invalid_meta_fields' };
     }
-    return { ok: true, serialized, metaHash };
+    return { ok: true, serialized, metaHash, lookups };
   } catch {
     return { ok: false, reason: 'invalid_meta_fields' };
   }
@@ -9561,7 +9665,11 @@ export function saveMetaProgress(
     storage: target,
     primaryKey: META_STORAGE_KEY,
     nextPayload: built.serialized,
-    validateExistingPrimary: isValidExistingMetaPrimaryForBackup,
+    validateExistingPrimary: makeExistingMetaPrimaryValidator(
+      built.lookups.knownSpeciesIds,
+      built.lookups.knownAffixIds,
+      built.lookups.knownRelicIds,
+    ),
     reclaimBackupOnQuota: true,
   });
   return writeRes.ok ? { ok: true } : { ok: false, reason: 'quota_or_write_error' };
@@ -9599,21 +9707,42 @@ export function loadMetaSave(
     readonly knownAffixIds?: ReadonlySet<string>;
     readonly knownRelicIds?: ReadonlySet<string>;
     readonly content?: ContentPack;
+    readonly healPrimaryOnRecovery?: boolean;
+    readonly validatedKnown?: ValidatedMetaKnownSets;
   },
 ): LoadResult<MetaSavePayload> {
-  return loadMetaSaveInternal(storage, () => resolveValidatedMetaKnownSets(options));
+  const healPrimaryOnRecovery = options?.healPrimaryOnRecovery !== false;
+  let cachedKnown: ValidatedMetaKnownSets | null | undefined;
+  const resolveKnownOnce = (): ValidatedMetaKnownSets | null => {
+    if (cachedKnown === undefined) {
+      try {
+        const providedValidatedKnown = options?.validatedKnown;
+        cachedKnown =
+          providedValidatedKnown !== undefined
+            ? isValidatedMetaKnownSets(providedValidatedKnown)
+              ? providedValidatedKnown
+              : null
+            : resolveValidatedMetaKnownSets(options);
+      } catch {
+        cachedKnown = null;
+      }
+    }
+    return cachedKnown;
+  };
+  return loadMetaSaveInternal(storage, resolveKnownOnce, healPrimaryOnRecovery);
 }
 
 function loadMetaSaveWithValidatedSets(
   storage: StorageLike | null | undefined,
   validatedKnown: ValidatedMetaKnownSets,
 ): LoadResult<MetaSavePayload> {
-  return loadMetaSaveInternal(storage, () => validatedKnown);
+  return loadMetaSaveInternal(storage, () => validatedKnown, true);
 }
 
 function loadMetaSaveInternal(
   storage: StorageLike | null | undefined,
   resolveKnown: () => ValidatedMetaKnownSets | null,
+  healPrimaryOnRecovery = true,
 ): LoadResult<MetaSavePayload> {
   const target = getStorage(storage);
   if (target === null) {
@@ -9629,7 +9758,7 @@ function loadMetaSaveInternal(
     notFoundResult: { status: 'empty', reason: 'not_found' },
     oversizedResult: { status: 'corrupted', reason: 'oversized_payload' },
     parseErrorResult: { status: 'corrupted', reason: 'invalid_meta_fields' },
-    healPrimaryOnRecovery: true,
+    healPrimaryOnRecovery,
   });
   if (outcome.recoveredFromBackup && outcome.result.status === 'ok') {
     return {
@@ -10101,7 +10230,18 @@ export function recoverPendingSettlementInStorage(
     inspectCurrentMeta,
     inspectCurrentRun,
     validatePendingMetaPayload,
-    validateExistingMeta: isValidExistingMetaPrimaryForBackup,
+    validateExistingMeta: (raw: string): boolean => {
+      const known = resolveKnownOnce();
+      if (known === null) {
+        return false;
+      }
+      return isValidExistingMetaPrimaryForBackup(
+        raw,
+        known.knownSpeciesIds,
+        known.knownAffixIds,
+        known.knownRelicIds,
+      );
+    },
   });
 }
 
@@ -10114,19 +10254,56 @@ export function commitSettledRunToStorage(
   options?: {
     readonly alreadyCountedAttempt?: boolean;
     readonly useTransactionLog?: boolean;
+    readonly clearRun?: boolean;
   },
 ): CommitSettledRunResult {
-  if (
-    !isPlainRecord(terminalState) ||
-    (terminalState.phase !== 'victory' && terminalState.phase !== 'gameover')
-  ) {
-    const normalizedPrevMeta = settleRunToMeta(prevMeta, terminalState, content, options);
+  const lookups = resolveContentLookupContext(content);
+  if (lookups === null) {
+    return {
+      meta: prevMeta !== null && isPlainRecord(prevMeta) ? prevMeta : createDefaultMetaProgress(),
+      metaWrite: { ok: false, reason: 'invalid_meta_fields' },
+    };
+  }
+  let terminalPhase: unknown;
+  try {
+    terminalPhase = isPlainRecord(terminalState) ? terminalState.phase : undefined;
+  } catch {
+    return {
+      meta:
+        prevMeta !== null && isPlainRecord(prevMeta)
+          ? prevMeta
+          : createDefaultMetaProgress(lookups.pack),
+      metaWrite: { ok: false, reason: 'invalid_phase' },
+    };
+  }
+  if (terminalPhase !== 'victory' && terminalPhase !== 'gameover') {
+    let normalizedPrevMeta: MetaProgress;
+    try {
+      normalizedPrevMeta = settleRunToMeta(prevMeta, terminalState, lookups.pack, options);
+    } catch {
+      normalizedPrevMeta =
+        prevMeta !== null && isPlainRecord(prevMeta)
+          ? prevMeta
+          : createDefaultMetaProgress(lookups.pack);
+    }
     return {
       meta: normalizedPrevMeta,
       metaWrite: { ok: false, reason: 'invalid_phase' },
     };
   }
-  const settled = settleRunToMeta(prevMeta, terminalState, content, options);
+  let settled: MetaProgress;
+  try {
+    settled = settleRunToMeta(prevMeta, terminalState, lookups.pack, options);
+  } catch {
+    return {
+      meta:
+        prevMeta !== null && isPlainRecord(prevMeta)
+          ? prevMeta
+          : createDefaultMetaProgress(lookups.pack),
+      metaWrite: { ok: false, reason: 'invalid_meta_fields' },
+    };
+  }
+  const shouldClearRun = options?.clearRun !== false;
   if (options?.useTransactionLog === true) {
     const target = getStorage(storage);
     if (target === null) {
@@ -10135,7 +10312,7 @@ export function commitSettledRunToStorage(
         metaWrite: { ok: false, reason: 'unavailable' },
       };
     }
-    const built = buildSerializedMetaPayload(settled, now, { content });
+    const built = buildSerializedMetaPayload(settled, now, { preResolvedLookups: lookups });
     if (!built.ok) {
       return {
         meta: settled,
@@ -10145,29 +10322,43 @@ export function commitSettledRunToStorage(
     let cachedKnown: ValidatedMetaKnownSets | null | undefined;
     const resolveKnownOnce = (): ValidatedMetaKnownSets | null => {
       if (cachedKnown === undefined) {
-        cachedKnown = resolveValidatedMetaKnownSets({ content });
+        cachedKnown = resolveValidatedMetaKnownSets({ content: lookups.pack });
       }
       return cachedKnown;
     };
-    const existingMetaRes = loadMetaSaveInternal(target, resolveKnownOnce);
-    const metaHashBefore = existingMetaRes.status === 'ok' ? existingMetaRes.data.metaHash : null;
-    let runStateHash = readPersistedRunStateHash(target);
-    if (runStateHash === null) {
-      try {
-        runStateHash = stateHash(terminalState);
-      } catch {
-        return {
-          meta: settled,
-          metaWrite: { ok: false, reason: 'invalid_run_fields' },
-        };
+    // Read-only pre-WAL inspection of primary `META_STORAGE_KEY` ONLY (never trigger `.bak`
+    // fallback or primary healing writes before writing `SETTLEMENT_TXN_STORAGE_KEY`).
+    const primaryMetaRead = safeGetItem(target, META_STORAGE_KEY);
+    let metaHashBefore: string | null = null;
+    if (primaryMetaRead.ok && primaryMetaRead.value !== null) {
+      const parsedPrimary = parseMetaSavePayloadRaw(primaryMetaRead.value, resolveKnownOnce);
+      if (parsedPrimary.status === 'ok') {
+        metaHashBefore = parsedPrimary.data.metaHash;
       }
+    }
+    let runStateHash = readPersistedRunStateHash(target);
+    let seed: number;
+    let floor: number;
+    let tick: number;
+    try {
+      if (runStateHash === null) {
+        runStateHash = stateHash(terminalState);
+      }
+      seed = terminalState.seed;
+      floor = terminalState.floor;
+      tick = terminalState.tick;
+    } catch {
+      return {
+        meta: settled,
+        metaWrite: { ok: false, reason: 'invalid_run_fields' },
+      };
     }
     const txnId = computeSettlementFingerprint({
       runStateHash,
-      seed: terminalState.seed,
-      floor: terminalState.floor,
-      phase: terminalState.phase,
-      tick: terminalState.tick,
+      seed,
+      floor,
+      phase: terminalPhase,
+      tick,
       metaHashAfter: built.metaHash,
     });
     const txnRes = executeTransactionalSettlement({
@@ -10181,7 +10372,11 @@ export function commitSettledRunToStorage(
       metaHashAfter: built.metaHash,
       metaPayload: built.serialized,
       createdAt: safeTimestamp(now),
-      validateExistingMeta: isValidExistingMetaPrimaryForBackup,
+      validateExistingMeta: makeExistingMetaPrimaryValidator(
+        lookups.knownSpeciesIds,
+        lookups.knownAffixIds,
+        lookups.knownRelicIds,
+      ),
       meta: settled,
     });
     return {
@@ -10194,12 +10389,41 @@ export function commitSettledRunToStorage(
           },
     };
   }
-  let metaWrite = saveMetaProgress(settled, storage, now, { content });
-  if (!metaWrite.ok && metaWrite.reason === 'quota_or_write_error') {
-    clearRunSave(storage);
-    metaWrite = saveMetaProgress(settled, storage, now, { content });
-  } else if (metaWrite.ok) {
-    clearRunSave(storage);
+  const target = getStorage(storage);
+  if (target === null) {
+    return {
+      meta: settled,
+      metaWrite: { ok: false, reason: 'unavailable' },
+    };
+  }
+  const built = buildSerializedMetaPayload(settled, now, { preResolvedLookups: lookups });
+  if (!built.ok) {
+    return {
+      meta: settled,
+      metaWrite: { ok: false, reason: built.reason },
+    };
+  }
+  const validateExistingMeta = makeExistingMetaPrimaryValidator(
+    lookups.knownSpeciesIds,
+    lookups.knownAffixIds,
+    lookups.knownRelicIds,
+  );
+  const writeMetaOnce = (): SaveWriteResult => {
+    const wr = atomicWriteWithShadowBackup({
+      storage: target,
+      primaryKey: META_STORAGE_KEY,
+      nextPayload: built.serialized,
+      validateExistingPrimary: validateExistingMeta,
+      reclaimBackupOnQuota: true,
+    });
+    return wr.ok ? { ok: true } : { ok: false, reason: 'quota_or_write_error' };
+  };
+  let metaWrite = writeMetaOnce();
+  if (!metaWrite.ok && metaWrite.reason === 'quota_or_write_error' && shouldClearRun) {
+    clearRunSave(target);
+    metaWrite = writeMetaOnce();
+  } else if (metaWrite.ok && shouldClearRun) {
+    clearRunSave(target);
   }
   return {
     meta: settled,
@@ -10610,12 +10834,19 @@ function parseRunSavePayloadRaw(
 
 export function loadRunSave(
   storage?: StorageLike | null,
-  options?: { readonly content?: ContentPack },
+  options?: {
+    readonly content?: ContentPack;
+    readonly healPrimaryOnRecovery?: boolean;
+    readonly cleanupOnError?: boolean;
+    readonly validatedLookups?: ValidatedRunContentLookups;
+  },
 ): LoadResult<RunSavePayload> {
   const target = getStorage(storage);
   if (target === null) {
     return { status: 'empty', reason: 'storage_unavailable' };
   }
+  const healPrimaryOnRecovery = options?.healPrimaryOnRecovery !== false;
+  const cleanupOnError = options?.cleanupOnError !== false;
   let cachedLookups:
     | { readonly ok: true; readonly lookups: ContentLookupContext }
     | { readonly ok: false }
@@ -10625,15 +10856,21 @@ export function loadRunSave(
     | { readonly ok: false } => {
     if (cachedLookups === undefined) {
       try {
-        const lookups = resolveContentLookupContext(options?.content);
-        cachedLookups = lookups !== null ? { ok: true, lookups } : { ok: false };
+        const providedValidatedLookups = options?.validatedLookups;
+        if (providedValidatedLookups !== undefined) {
+          const branded = readValidatedRunContentLookups(providedValidatedLookups);
+          cachedLookups = branded !== null ? { ok: true, lookups: branded } : { ok: false };
+        } else {
+          const lookups = resolveContentLookupContext(options?.content);
+          cachedLookups = lookups !== null ? { ok: true, lookups } : { ok: false };
+        }
       } catch {
         cachedLookups = { ok: false };
       }
     }
     return cachedLookups;
   };
-  let skipCleanup = false;
+  let skipCleanup = !cleanupOnError;
   const outcome = loadWithShadowBackupFallback<LoadResult<RunSavePayload>>({
     storage: target,
     primaryKey: RUN_STORAGE_KEY,
@@ -10655,7 +10892,7 @@ export function loadRunSave(
     notFoundResult: { status: 'empty', reason: 'not_found' },
     oversizedResult: { status: 'corrupted', reason: 'oversized_payload' },
     parseErrorResult: { status: 'corrupted', reason: 'invalid_run_fields' },
-    healPrimaryOnRecovery: true,
+    healPrimaryOnRecovery,
   });
   if (outcome.recoveredFromBackup && outcome.result.status === 'ok') {
     return {
@@ -11228,7 +11465,11 @@ export function importMetaBackupToStorage(
     storage: target,
     primaryKey: META_STORAGE_KEY,
     nextPayload: serialized,
-    validateExistingPrimary: isValidExistingMetaPrimaryForBackup,
+    validateExistingPrimary: makeExistingMetaPrimaryValidator(
+      validatedKnown.knownSpeciesIds,
+      validatedKnown.knownAffixIds,
+      validatedKnown.knownRelicIds,
+    ),
     reclaimBackupOnQuota: true,
   });
   if (!writeRes.ok) {
@@ -11268,6 +11509,7 @@ export {
   mergeDifficultyRecords,
   mergeMetaProgressMonotonic,
   recordRunChronicleEntry,
+  resolveValidatedMetaKnownSets,
   summarizeMetaChronicle,
   updateDifficultyRecords,
   type DifficultyClearRecord,
@@ -11283,4 +11525,5 @@ export {
   type RunChronicleEntry,
   type RunChronicleOutcome,
   type ValidateMetaProgressOptions,
+  type ValidatedMetaKnownSets,
 } from './chronicle';
