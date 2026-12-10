@@ -947,6 +947,315 @@ describe('R6-B LiveAdapter ViewModel Projection Optimization', () => {
     }
   });
 
+  it('invalidates cached ContentIndex & ViewModel on in-place mutations to skills, affixes, species, relics, and shallow-frozen custom ContentPacks (Audit P1 #1)', () => {
+    type DeepMutable<T> = T extends readonly (infer U)[]
+      ? DeepMutable<U>[]
+      : T extends object
+        ? { -readonly [K in keyof T]: DeepMutable<T[K]> }
+        : T;
+
+    const battleTrace = collectBattleTrace(3, 9912);
+    expect(battleTrace.length).toBeGreaterThan(0);
+    const baseBattle = battleTrace[0]!;
+    const lead = baseBattle.party.members[0]!;
+    const leadAffixId = CONTENT_PACK.affixes[0]!.id;
+    const state: RunState = {
+      ...baseBattle,
+      party: {
+        ...baseBattle.party,
+        members: baseBattle.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, affixes: [leadAffixId] } : m,
+        ),
+      },
+      relics: [
+        { id: CONTENT_PACK.relics[0]!.id, active: true, charges: 1, maxCharges: 3, triggeredCount: 0 },
+      ],
+    };
+
+    const mutablePack = structuredClone(CONTENT_PACK) as DeepMutable<ContentPack>;
+    const src = createLiveViewModelSource(() => state, { content: mutablePack });
+
+    const assertMutableParity = (): ReturnType<typeof src.getSnapshot> => {
+      const live = src.getSnapshot();
+      const fresh = projectRunStateToViewModel(state, { content: mutablePack });
+      expect(live).toEqual(fresh);
+      return live;
+    };
+
+    // Warm caches on mutablePack
+    assertMutableParity();
+
+    // 1. skills: mutate name, description, trigger, cost, rowTarget, target, element, effects, power, chargeGain
+    const leadSkillId = lead.skillIds[0]!;
+    const mutSkill = mutablePack.skills.find((sk) => sk.id === leadSkillId)!;
+    expect(mutSkill).toBeDefined();
+
+    mutSkill.name = '原地改名技能';
+    const vmSkillName = assertMutableParity();
+    expect(vmSkillName.party[0]?.skills?.[0]?.name).toBe('原地改名技能');
+
+    mutSkill.description = '原地修改技能描述文本';
+    assertMutableParity();
+
+    mutSkill.power = (mutSkill.power ?? 100) + 45;
+    assertMutableParity();
+
+    mutSkill.chargeGain = (mutSkill.chargeGain ?? 0) + 2;
+    assertMutableParity();
+
+    mutSkill.cost.amount += 1;
+    assertMutableParity();
+
+    mutSkill.element = mutSkill.element === 'fire' ? 'water' : 'fire';
+    assertMutableParity();
+
+    mutSkill.target = mutSkill.target === 'enemy_all' ? 'enemy_active' : 'enemy_all';
+    assertMutableParity();
+
+    mutSkill.rowTarget = mutSkill.rowTarget === 'back' ? 'front' : 'back';
+    assertMutableParity();
+
+    if (mutSkill.effects && mutSkill.effects.length > 0) {
+      mutSkill.effects = [...mutSkill.effects, { kind: 'shield', power: 9 }];
+    } else {
+      mutSkill.effects = [{ kind: 'shield', power: 9 }];
+    }
+    assertMutableParity();
+
+    mutSkill.trigger = mutSkill.trigger === 'active' ? 'on_turn_end' : 'active';
+    assertMutableParity();
+
+    // 2. affixes: mutate name, description, statMod, effects, downside
+    const mutAffix = mutablePack.affixes.find((af) => af.id === leadAffixId)!;
+    expect(mutAffix).toBeDefined();
+
+    mutAffix.name = '原地改名词缀';
+    const vmAffixName = assertMutableParity();
+    expect(vmAffixName.party[0]?.affixes[0]?.name).toBe('原地改名词缀');
+
+    mutAffix.description = '原地修改词缀说明';
+    assertMutableParity();
+
+    mutAffix.statMod = { ...(mutAffix.statMod ?? {}), atkBp: 1200 };
+    assertMutableParity();
+
+    mutAffix.effects = [{ hook: 'on_battle_start', op: { op: 'add_shield', amount: 8, target: 'self' } }];
+    assertMutableParity();
+
+    mutAffix.downside = { hook: 'on_turn_end', op: { op: 'drain_hp_bp', value: 500, target: 'self' } };
+    assertMutableParity();
+
+    // 3. species: mutate clan, element, rarity, description, baseStats, skillIds, bondCondition, basePactBp
+    const mutSpecies = mutablePack.species.find((sp) => sp.id === lead.speciesId)!;
+    expect(mutSpecies).toBeDefined();
+
+    mutSpecies.description = '原地修改兽谱志怪录描述（弱点：惧烈焰）';
+    const vmSpeciesDesc = assertMutableParity();
+    expect(vmSpeciesDesc.codex.entries.find((e) => e.speciesId === lead.speciesId)?.lore).toBe(
+      mutSpecies.description,
+    );
+
+    mutSpecies.clan = mutSpecies.clan === 'ember' ? 'seal' : 'ember';
+    assertMutableParity();
+
+    mutSpecies.element = mutSpecies.element === 'fire' ? 'water' : 'fire';
+    assertMutableParity();
+
+    mutSpecies.rarity = mutSpecies.rarity === 'rare' ? 'common' : 'rare';
+    assertMutableParity();
+
+    mutSpecies.baseStats.maxHp += 25;
+    assertMutableParity();
+
+    const altSkillId = mutablePack.skills.find((sk) => sk.id !== mutSpecies.skillIds[0])!.id;
+    mutSpecies.skillIds[0] = altSkillId;
+    assertMutableParity();
+
+    mutSpecies.bondCondition = { kind: 'hp_below_pct', value: 45 };
+    assertMutableParity();
+
+    mutSpecies.basePactBp = (mutSpecies.basePactBp ?? 2500) + 600;
+    assertMutableParity();
+
+    // 4. relics: mutate effects, downside (affects battle pact/damage projection), and rarity (affects pendingVault projection)
+    const mutRelic = mutablePack.relics.find((rl) => rl.id === state.relics[0]!.id)!;
+    expect(mutRelic).toBeDefined();
+
+    mutRelic.effects = [{ hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: 1500 } }];
+    assertMutableParity();
+
+    mutRelic.downside = { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -400 } };
+    assertMutableParity();
+
+    // Vault prompt directly projects `relic.rarity` into `hasUnownedHighTierRelic` / `hasUnownedCommonRelic`
+    const vaultBase = makeFullModeRun(9913, 0);
+    const firstVault = vaultBase.dungeon.vaults?.[0];
+    expect(firstVault).toBeDefined();
+    if (firstVault) {
+      const vaultMutablePack = structuredClone(CONTENT_PACK) as DeepMutable<ContentPack>;
+      vaultMutablePack.relics = [{ ...vaultMutablePack.relics[0]!, rarity: 'common' }];
+      const vaultState: RunState = {
+        ...vaultBase,
+        relics: [],
+        pendingVaultId: firstVault.id,
+      };
+      const vaultSrc = createLiveViewModelSource(() => vaultState, { content: vaultMutablePack });
+      const vaultVm0 = vaultSrc.getSnapshot();
+      expect(vaultVm0).toEqual(projectRunStateToViewModel(vaultState, { content: vaultMutablePack }));
+      expect(vaultVm0.pendingVault?.hasUnownedCommonRelic).toBe(true);
+      expect(vaultVm0.pendingVault?.hasUnownedHighTierRelic).toBe(false);
+
+      vaultMutablePack.relics[0]!.rarity = 'rare';
+      const vaultVm1 = vaultSrc.getSnapshot();
+      expect(vaultVm1).toEqual(projectRunStateToViewModel(vaultState, { content: vaultMutablePack }));
+      expect(vaultVm1.pendingVault?.hasUnownedCommonRelic).toBe(false);
+      expect(vaultVm1.pendingVault?.hasUnownedHighTierRelic).toBe(true);
+    }
+
+    // 5. Shallow-frozen pack with mutable nested entries must NOT fool the immutable fast-path
+    const shallowMutableSkills = structuredClone(CONTENT_PACK.skills) as DeepMutable<ContentPack['skills']>;
+    const shallowFrozenPack = Object.freeze({
+      ...CONTENT_PACK,
+      skills: shallowMutableSkills,
+    }) as ContentPack;
+    const shallowSrc = createLiveViewModelSource(() => state, { content: shallowFrozenPack });
+    expect(shallowSrc.getSnapshot()).toEqual(
+      projectRunStateToViewModel(state, { content: shallowFrozenPack }),
+    );
+    const shallowSkill = shallowMutableSkills.find((sk) => sk.id === leadSkillId)!;
+    shallowSkill.name = '浅冻结嵌套改名技能';
+    const shallowAfter = shallowSrc.getSnapshot();
+    expect(shallowAfter).toEqual(projectRunStateToViewModel(state, { content: shallowFrozenPack }));
+    expect(shallowAfter.party[0]?.skills?.[0]?.name).toBe('浅冻结嵌套改名技能');
+  });
+
+  it('deep-freezes standard CONTENT_PACK and keeps repeated same-state getSnapshot() strictly O(1) without 5-table rescans (Audit P2 #2)', () => {
+    // 1. Standard CONTENT_PACK and nested tables/defs must be deeply frozen
+    expect(Object.isFrozen(CONTENT_PACK)).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.species)).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.species[0])).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.species[0]!.baseStats)).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.species[0]!.skillIds)).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.skills)).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.skills[0])).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.skills[0]!.cost)).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.affixes)).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.affixes[0])).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.relics)).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.relics[0])).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.encounters)).toBe(true);
+    expect(Object.isFrozen(CONTENT_PACK.encounters[0])).toBe(true);
+
+    // 2. Repeated same-state getSnapshot() with standard CONTENT_PACK must hit O(1) fast-path
+    const state = makeFullModeRun(5202, 6);
+    const frozenSrc = createLiveViewModelSource(() => state, { content: CONTENT_PACK });
+    const firstVm = frozenSrc.getSnapshot();
+
+    // Warmup
+    for (let i = 0; i < 2000; i += 1) {
+      expect(frozenSrc.getSnapshot()).toBe(firstVm);
+    }
+
+    const FROZEN_ITERS = 20_000;
+    const tFrozen0 = performance.now();
+    for (let i = 0; i < FROZEN_ITERS; i += 1) {
+      if (frozenSrc.getSnapshot() !== firstVm) {
+        throw new Error('Expected exact cached UiViewModel reference');
+      }
+    }
+    const frozenMs = performance.now() - tFrozen0;
+
+    // Compare against a fully mutable deep-clone pack (which must validate contents)
+    const mutablePack = structuredClone(CONTENT_PACK) as ContentPack;
+    const mutableSrc = createLiveViewModelSource(() => state, { content: mutablePack });
+    const mutableVm = mutableSrc.getSnapshot();
+    const MUTABLE_ITERS = 30;
+    const tMutable0 = performance.now();
+    for (let i = 0; i < MUTABLE_ITERS; i += 1) {
+      if (mutableSrc.getSnapshot() !== mutableVm) {
+        throw new Error('Expected cached UiViewModel for unchanged mutable pack');
+      }
+    }
+    const mutableMs = performance.now() - tMutable0;
+
+    const frozenUsPerCall = (frozenMs * 1000) / FROZEN_ITERS;
+    const mutableUsPerCall = (mutableMs * 1000) / MUTABLE_ITERS;
+
+    // O(1) frozen fast-path should be orders of magnitude faster than mutable pack scan & sub-2us/call
+    expect(frozenUsPerCall).toBeLessThan(2);
+    expect(frozenUsPerCall).toBeLessThan(mutableUsPerCall / 5);
+  });
+
+  it('invalidates cachedCodexView when same-reference partyMembers mutates an uncovered species or its clan/element/affixes in place (Audit P2 #3)', () => {
+    const base = makeFullModeRun(7303, 2);
+    const mutableMembers = base.party.members.map((m) => ({
+      ...m,
+      affixes: [...m.affixes],
+      skillIds: [...m.skillIds],
+      statuses: m.statuses.map((st) => ({ ...st })),
+    }));
+    let current: RunState = {
+      ...base,
+      party: {
+        ...base.party,
+        members: mutableMembers,
+      },
+    };
+    const source = createLiveViewModelSource(() => current, { content: CONTENT_PACK });
+
+    const vm0 = source.getSnapshot();
+    expect(vm0.codex).toEqual(projectRunStateToViewModel(current, { content: CONTENT_PACK }).codex);
+
+    const assertCodexParity = (): ReturnType<typeof source.getSnapshot> => {
+      // Keep the EXACT same `partyMembers` array reference; only replace outer RunState shell
+      current = { ...current, tick: current.tick + 1 };
+      expect(current.party.members).toBe(mutableMembers);
+      const live = source.getSnapshot();
+      const fresh = projectRunStateToViewModel(current, { content: CONTENT_PACK });
+      expect(live.codex).toEqual(fresh.codex);
+      expect(live).toEqual(fresh);
+      return live;
+    };
+
+    // 1. Mutate speciesId in place to an uncovered species (not in CONTENT_PACK.species or codex.entries)
+    mutableMembers[0]!.speciesId = 'uncovered_phantom_beast';
+    const vmUncovered = assertCodexParity();
+    expect(vmUncovered.codex).not.toBe(vm0.codex);
+    expect(vmUncovered.codex.entries.some((e) => e.speciesId === 'uncovered_phantom_beast')).toBe(true);
+
+    // 2. Mutate uncovered member's clan in place (same partyMembers array ref!)
+    mutableMembers[0]!.clan = mutableMembers[0]!.clan === 'ember' ? 'seal' : 'ember';
+    const vmClan = assertCodexParity();
+    expect(vmClan.codex).not.toBe(vmUncovered.codex);
+    expect(
+      vmClan.codex.entries.find((e) => e.speciesId === 'uncovered_phantom_beast')?.clan,
+    ).toBe(mutableMembers[0]!.clan);
+
+    // 3. Mutate uncovered member's element in place (same partyMembers array ref!)
+    mutableMembers[0]!.element = mutableMembers[0]!.element === 'fire' ? 'water' : 'fire';
+    const vmElement = assertCodexParity();
+    expect(vmElement.codex).not.toBe(vmClan.codex);
+    expect(
+      vmElement.codex.entries.find((e) => e.speciesId === 'uncovered_phantom_beast')?.element,
+    ).toBe(mutableMembers[0]!.element);
+
+    // 4. Mutate uncovered member's affixes array in place (same partyMembers & affixes refs!)
+    const extraAffixId = CONTENT_PACK.affixes[0]!.id;
+    mutableMembers[0]!.affixes.push(extraAffixId);
+    const vmAffix = assertCodexParity();
+    expect(vmAffix.codex).not.toBe(vmElement.codex);
+    expect(
+      vmAffix.codex.entries
+        .find((e) => e.speciesId === 'uncovered_phantom_beast')
+        ?.signatureAffixes.some((a) => a.id === extraAffixId),
+    ).toBe(true);
+
+    // 5. HP-only in-place mutation on the same uncovered member must STILL reuse cachedCodexView
+    mutableMembers[0]!.hp = Math.max(1, mutableMembers[0]!.hp - 3);
+    const vmHpOnly = assertCodexParity();
+    expect(vmHpOnly.codex).toBe(vmAffix.codex);
+  });
+
   it('delivers measurable micro-benchmark speedup on createLiveViewModelSource vs uncached fresh projection across 200 explore + 200 battle steps', () => {
     const exploreTrace = collectExploreTrace(200, 1512);
     const battleTrace = collectBattleTrace(200, 1612);

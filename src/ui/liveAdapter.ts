@@ -135,25 +135,33 @@ interface ContentIndex {
   readonly activeSynergyEval?: RelicSynergyEvaluation;
 }
 
-interface ContentPackSnap {
+type DeepValueSnap =
+  | { readonly kind: 'prim'; readonly value: unknown }
+  | { readonly kind: 'immutable'; readonly ref: object }
+  | {
+      readonly kind: 'array';
+      readonly ref: readonly unknown[];
+      readonly present: readonly boolean[];
+      readonly items: readonly DeepValueSnap[];
+    }
+  | {
+      readonly kind: 'object';
+      readonly ref: object;
+      readonly proto: object | null;
+      readonly keys: readonly (string | symbol)[];
+      readonly values: readonly DeepValueSnap[];
+    };
+
+interface MutableContentPackSnap {
   readonly index: ContentIndex;
   readonly clean: boolean;
-  readonly sp: unknown; readonly sk: unknown; readonly af: unknown; readonly rl: unknown; readonly en: unknown;
-  readonly spRefs: readonly SpeciesDef[]; readonly spIds: readonly string[]; readonly spNames: readonly string[];
-  readonly skRefs: readonly SkillDef[]; readonly skIds: readonly string[];
-  readonly afRefs: readonly AffixDef[]; readonly afIds: readonly string[];
-  readonly rlRefs: readonly RelicDef[]; readonly rlIds: readonly string[]; readonly rlNames: readonly string[];
-  readonly rlCats: readonly unknown[]; readonly rlUp: readonly unknown[]; readonly rlDown: readonly unknown[];
-  readonly rlTagRefs: readonly unknown[];
-  readonly rlTags: readonly { readonly arr: readonly unknown[]; readonly items: readonly unknown[] }[];
-  readonly enRefs: readonly ContentPack['encounters'][number][];
-  readonly enSp: readonly unknown[]; readonly enPartner: readonly unknown[];
-  readonly enMin: readonly number[]; readonly enMax: readonly number[];
-  readonly enTier: readonly unknown[]; readonly enSlotRefs: readonly unknown[];
-  readonly enSlots: readonly { readonly arr: readonly unknown[]; readonly refs: readonly unknown[]; readonly sp: readonly unknown[]; readonly row: readonly unknown[] }[];
+  readonly root: DeepValueSnap | null;
 }
 
-const CONTENT_INDEX_CACHE = new WeakMap<ContentPack, ContentPackSnap>();
+const DEEP_IMMUTABLE_OBJECTS = new WeakSet<object>();
+const IMMUTABLE_CONTENT_INDEX_CACHE = new WeakMap<ContentPack, ContentIndex>();
+const MUTABLE_CONTENT_INDEX_CACHE = new WeakMap<ContentPack, MutableContentPackSnap>();
+const CONTENT_SNAP_NODE_BUDGET = 100_000;
 const EMPTY_CONTENT_INDEX: ContentIndex = Object.freeze({
   speciesById: new Map(), skillsById: new Map(), affixesById: new Map(),
   relicsById: new Map(), synergyDefsById: new Map(), habitatBySpecies: new Map(),
@@ -315,123 +323,234 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
   };
 }
 
-function captureContentPackSnap(c: ContentPack, index: ContentIndex): ContentPackSnap {
-  const sp = c.species; const sk = c.skills; const af = c.affixes; const rl = c.relics; const en = c.encounters;
-  const spRefs: SpeciesDef[] = []; const spIds: string[] = []; const spNames: string[] = [];
-  const skRefs: SkillDef[] = []; const skIds: string[] = [];
-  const afRefs: AffixDef[] = []; const afIds: string[] = [];
-  const rlRefs: RelicDef[] = []; const rlIds: string[] = []; const rlNames: string[] = [];
-  const rlCats: unknown[] = []; const rlUp: unknown[] = []; const rlDown: unknown[] = [];
-  const rlTagRefs: unknown[] = []; const rlTags: { readonly arr: readonly unknown[]; readonly items: readonly unknown[] }[] = [];
-  const enRefs: ContentPack['encounters'][number][] = [];
-  const enSp: unknown[] = []; const enPartner: unknown[] = []; const enMin: number[] = []; const enMax: number[] = [];
-  const enTier: unknown[] = []; const enSlotRefs: unknown[] = [];
-  const enSlots: { readonly arr: readonly unknown[]; readonly refs: readonly unknown[]; readonly sp: readonly unknown[]; readonly row: readonly unknown[] }[] = [];
-  let clean = Array.isArray(sp) && Array.isArray(sk) && Array.isArray(af) && Array.isArray(rl) && Array.isArray(en);
-  if (clean) {
-    for (let i = 0; i < sp.length; i += 1) {
-      const x = sp[i];
-      if (!isRecord(x)) { clean = false; break; }
-      spRefs.push(x); spIds.push(x.id); spNames.push(x.name);
+function isDeeplyImmutableGraph(root: object): boolean {
+  if (DEEP_IMMUTABLE_OBJECTS.has(root)) {
+    return true;
+  }
+  const visiting = new Set<object>();
+  const stack: object[] = [root];
+  while (stack.length > 0) {
+    const obj = stack.pop()!;
+    if (DEEP_IMMUTABLE_OBJECTS.has(obj) || visiting.has(obj)) {
+      continue;
     }
-    for (let i = 0; clean && i < sk.length; i += 1) {
-      const x = sk[i];
-      if (!isRecord(x)) { clean = false; break; }
-      skRefs.push(x); skIds.push(x.id);
+    if (!Object.isFrozen(obj)) {
+      return false;
     }
-    for (let i = 0; clean && i < af.length; i += 1) {
-      const x = af[i];
-      if (!isRecord(x)) { clean = false; break; }
-      afRefs.push(x); afIds.push(x.id);
+    if (!Array.isArray(obj)) {
+      const proto: unknown = Object.getPrototypeOf(obj);
+      if (proto !== Object.prototype && proto !== null) {
+        return false;
+      }
     }
-    for (let i = 0; clean && i < rl.length; i += 1) {
-      const x = rl[i];
-      if (!isRecord(x)) { clean = false; break; }
-      rlRefs.push(x); rlIds.push(x.id); rlNames.push(x.name);
-      rlCats.push(x.category); rlUp.push(x.upsideSummary); rlDown.push(x.downsideSummary);
-      rlTagRefs.push(x.synergyTags);
-      if (Array.isArray(x.synergyTags)) rlTags.push({ arr: x.synergyTags, items: x.synergyTags.slice() });
-    }
-    for (let i = 0; clean && i < en.length; i += 1) {
-      const x = en[i];
-      if (!isRecord(x) || !Number.isFinite(x.floorMin) || !Number.isFinite(x.floorMax)) { clean = false; break; }
-      enRefs.push(x); enSp.push(x.speciesId); enPartner.push(x.partnerSpeciesId);
-      enMin.push(x.floorMin); enMax.push(x.floorMax); enTier.push(x.tier); enSlotRefs.push(x.enemySlots);
-      if (Array.isArray(x.enemySlots)) {
-        const refs: unknown[] = []; const slSp: unknown[] = []; const slRow: unknown[] = [];
-        for (let j = 0; j < x.enemySlots.length; j += 1) {
-          const sl = x.enemySlots[j];
-          if (!isRecord(sl)) { clean = false; break; }
-          refs.push(sl); slSp.push(sl.speciesId); slRow.push(sl.row);
+    visiting.add(obj);
+    const keys = Reflect.ownKeys(obj);
+    for (let i = 0; i < keys.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
+      if (
+        desc === undefined ||
+        desc.get !== undefined ||
+        desc.set !== undefined ||
+        desc.writable ||
+        desc.configurable
+      ) {
+        return false;
+      }
+      const val: unknown = desc.value;
+      if (val !== null) {
+        const t = typeof val;
+        if (t === 'function') {
+          return false;
         }
-        enSlots.push({ arr: x.enemySlots, refs, sp: slSp, row: slRow });
+        if (t === 'object') {
+          const child = val as object;
+          if (!DEEP_IMMUTABLE_OBJECTS.has(child) && !visiting.has(child)) {
+            stack.push(child);
+          }
+        }
       }
     }
   }
-  return {
-    index, clean, sp, sk, af, rl, en, spRefs, spIds, spNames, skRefs, skIds, afRefs, afIds,
-    rlRefs, rlIds, rlNames, rlCats, rlUp, rlDown, rlTagRefs, rlTags,
-    enRefs, enSp, enPartner, enMin, enMax, enTier, enSlotRefs, enSlots,
-  };
-}
-
-function matchContentPackSnap(c: ContentPack, s: ContentPackSnap): boolean {
-  if (!s.clean || c.species !== s.sp || c.skills !== s.sk || c.affixes !== s.af || c.relics !== s.rl || c.encounters !== s.en) return false;
-  const sp = c.species; const sk = c.skills; const af = c.affixes; const rl = c.relics; const en = c.encounters;
-  if (
-    sp.length !== s.spRefs.length || sk.length !== s.skRefs.length ||
-    af.length !== s.afRefs.length || rl.length !== s.rlRefs.length || en.length !== s.enRefs.length
-  ) return false;
-  for (let i = 0; i < sp.length; i += 1) {
-    const x = sp[i]!;
-    if (x !== s.spRefs[i] || x.id !== s.spIds[i] || x.name !== s.spNames[i]) return false;
-  }
-  for (let i = 0; i < sk.length; i += 1) {
-    const x = sk[i]!;
-    if (x !== s.skRefs[i] || x.id !== s.skIds[i]) return false;
-  }
-  for (let i = 0; i < af.length; i += 1) {
-    const x = af[i]!;
-    if (x !== s.afRefs[i] || x.id !== s.afIds[i]) return false;
-  }
-  for (let i = 0; i < rl.length; i += 1) {
-    const x = rl[i]!;
-    if (
-      x !== s.rlRefs[i] || x.id !== s.rlIds[i] || x.name !== s.rlNames[i] ||
-      x.category !== s.rlCats[i] || x.upsideSummary !== s.rlUp[i] ||
-      x.downsideSummary !== s.rlDown[i] || x.synergyTags !== s.rlTagRefs[i]
-    ) return false;
-  }
-  for (let i = 0; i < s.rlTags.length; i += 1) {
-    const entry = s.rlTags[i]!;
-    if (entry.arr.length !== entry.items.length) return false;
-    for (let j = 0; j < entry.items.length; j += 1) if (entry.arr[j] !== entry.items[j]) return false;
-  }
-  for (let i = 0; i < en.length; i += 1) {
-    const x = en[i]!;
-    if (
-      x !== s.enRefs[i] || x.speciesId !== s.enSp[i] || x.partnerSpeciesId !== s.enPartner[i] ||
-      x.floorMin !== s.enMin[i] || x.floorMax !== s.enMax[i] ||
-      x.tier !== s.enTier[i] || x.enemySlots !== s.enSlotRefs[i]
-    ) return false;
-  }
-  for (let i = 0; i < s.enSlots.length; i += 1) {
-    const entry = s.enSlots[i]!;
-    if (entry.arr.length !== entry.refs.length) return false;
-    for (let j = 0; j < entry.refs.length; j += 1) {
-      const sl = entry.arr[j] as { readonly speciesId: unknown; readonly row: unknown };
-      if (sl !== entry.refs[j] || sl.speciesId !== entry.sp[j] || sl.row !== entry.row[j]) return false;
-    }
+  for (const verified of visiting) {
+    DEEP_IMMUTABLE_OBJECTS.add(verified);
   }
   return true;
 }
 
+function captureDeepValueSnap(
+  value: unknown,
+  visiting: Set<object>,
+  budget: { remaining: number },
+): DeepValueSnap | null {
+  if (budget.remaining <= 0) {
+    return null;
+  }
+  budget.remaining -= 1;
+  if (value === null) {
+    return { kind: 'prim', value };
+  }
+  const t = typeof value;
+  if (t !== 'object') {
+    if (t === 'function') {
+      return null;
+    }
+    return { kind: 'prim', value };
+  }
+  const obj = value as object;
+  if (DEEP_IMMUTABLE_OBJECTS.has(obj) || (Object.isFrozen(obj) && isDeeplyImmutableGraph(obj))) {
+    return { kind: 'immutable', ref: obj };
+  }
+  if (visiting.has(obj)) {
+    return null;
+  }
+  visiting.add(obj);
+  if (Array.isArray(obj)) {
+    const ownKeys = Reflect.ownKeys(obj);
+    const len = obj.length;
+    const present = new Array<boolean>(len);
+    const items = new Array<DeepValueSnap>(len);
+    let indexKeyCount = 0;
+    for (let i = 0; i < len; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(obj, i);
+      if (desc === undefined) {
+        present[i] = false;
+        items[i] = { kind: 'prim', value: undefined };
+      } else {
+        if (desc.get !== undefined || desc.set !== undefined) {
+          visiting.delete(obj);
+          return null;
+        }
+        indexKeyCount += 1;
+        present[i] = true;
+        const childSnap = captureDeepValueSnap(desc.value, visiting, budget);
+        if (childSnap === null) {
+          visiting.delete(obj);
+          return null;
+        }
+        items[i] = childSnap;
+      }
+    }
+    if (ownKeys.length !== indexKeyCount + 1) {
+      visiting.delete(obj);
+      return null;
+    }
+    visiting.delete(obj);
+    return { kind: 'array', ref: obj, present, items };
+  }
+
+  const proto: unknown = Object.getPrototypeOf(obj);
+  if (proto !== Object.prototype && proto !== null) {
+    visiting.delete(obj);
+    return null;
+  }
+  const keys = Reflect.ownKeys(obj);
+  const values = new Array<DeepValueSnap>(keys.length);
+  for (let i = 0; i < keys.length; i += 1) {
+    const desc = Object.getOwnPropertyDescriptor(obj, keys[i]!);
+    if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+      visiting.delete(obj);
+      return null;
+    }
+    const childSnap = captureDeepValueSnap(desc.value, visiting, budget);
+    if (childSnap === null) {
+      visiting.delete(obj);
+      return null;
+    }
+    values[i] = childSnap;
+  }
+  visiting.delete(obj);
+  return { kind: 'object', ref: obj, proto: proto as object | null, keys, values };
+}
+
+function matchDeepValueSnap(value: unknown, snap: DeepValueSnap): boolean {
+  switch (snap.kind) {
+    case 'prim':
+      return Object.is(value, snap.value);
+    case 'immutable':
+      return value === snap.ref;
+    case 'array': {
+      if (value !== snap.ref || !Array.isArray(value)) {
+        return false;
+      }
+      const len = snap.present.length;
+      if (value.length !== len) {
+        return false;
+      }
+      let indexKeyCount = 0;
+      for (let i = 0; i < len; i += 1) {
+        const desc = Object.getOwnPropertyDescriptor(value, i);
+        if (snap.present[i]) {
+          if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+            return false;
+          }
+          indexKeyCount += 1;
+          if (!matchDeepValueSnap(desc.value, snap.items[i]!)) {
+            return false;
+          }
+        } else if (desc !== undefined) {
+          return false;
+        }
+      }
+      return Reflect.ownKeys(value).length === indexKeyCount + 1;
+    }
+    case 'object': {
+      if (value !== snap.ref || typeof value !== 'object' || value === null) {
+        return false;
+      }
+      if (Object.getPrototypeOf(value) !== snap.proto) {
+        return false;
+      }
+      const currKeys = Reflect.ownKeys(value);
+      const savedKeys = snap.keys;
+      if (currKeys.length !== savedKeys.length) {
+        return false;
+      }
+      for (let i = 0; i < savedKeys.length; i += 1) {
+        const key = savedKeys[i]!;
+        if (currKeys[i] !== key) {
+          return false;
+        }
+        const desc = Object.getOwnPropertyDescriptor(value, key);
+        if (desc === undefined || desc.get !== undefined || desc.set !== undefined) {
+          return false;
+        }
+        if (!matchDeepValueSnap(desc.value, snap.values[i]!)) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+}
+
+function isImmutableContentRef(content?: ContentPack): boolean {
+  return !isRecord(content) || IMMUTABLE_CONTENT_INDEX_CACHE.has(content);
+}
+
 function getOrBuildContentIndex(content?: ContentPack): ContentIndex {
   if (!isRecord(content)) return EMPTY_CONTENT_INDEX;
-  const c = CONTENT_INDEX_CACHE.get(content);
-  if (c !== undefined && matchContentPackSnap(content, c)) return c.index;
+  const immutableIndex = IMMUTABLE_CONTENT_INDEX_CACHE.get(content);
+  if (immutableIndex !== undefined) return immutableIndex;
+  if (Object.isFrozen(content) && isDeeplyImmutableGraph(content)) {
+    const index = buildContentIndex(content);
+    IMMUTABLE_CONTENT_INDEX_CACHE.set(content, index);
+    MUTABLE_CONTENT_INDEX_CACHE.delete(content);
+    return index;
+  }
+  const cachedMutable = MUTABLE_CONTENT_INDEX_CACHE.get(content);
+  if (
+    cachedMutable !== undefined &&
+    cachedMutable.clean &&
+    cachedMutable.root !== null &&
+    matchDeepValueSnap(content, cachedMutable.root)
+  ) {
+    return cachedMutable.index;
+  }
   const index = buildContentIndex(content);
-  CONTENT_INDEX_CACHE.set(content, captureContentPackSnap(content, index));
+  const root = captureDeepValueSnap(content, new Set<object>(), {
+    remaining: CONTENT_SNAP_NODE_BUDGET,
+  });
+  MUTABLE_CONTENT_INDEX_CACHE.set(content, { index, clean: root !== null, root });
   return index;
 }
 
@@ -13243,7 +13362,9 @@ function computeUncoveredPartyCodexKey(
     const speciesId = member.speciesId;
     if (
       index.speciesById.has(speciesId) ||
-      (safeEntries !== null && Object.prototype.hasOwnProperty.call(safeEntries, speciesId))
+      (safeEntries !== null &&
+        Object.prototype.hasOwnProperty.call(safeEntries, speciesId) &&
+        isRecord(safeEntries[speciesId]))
     ) {
       continue;
     }
@@ -13254,13 +13375,17 @@ function computeUncoveredPartyCodexKey(
     }
     seen.add(speciesId);
     const affixes = Array.isArray(member.affixes) ? member.affixes : [];
-    let affixPart = `${affixes.length}:`;
+    let affixCount = 0;
+    let affixPart = '';
     for (let j = 0; j < affixes.length; j += 1) {
       const rawAffix = affixes[j];
-      const affixId = typeof rawAffix === 'string' ? rawAffix : '';
-      affixPart += `${affixId.length}:${affixId},`;
+      if (typeof rawAffix !== 'string') continue;
+      affixCount += 1;
+      affixPart += `${rawAffix.length}:${rawAffix},`;
     }
-    key += `${speciesId.length}:${speciesId}|${member.clan}|${member.element}|${affixPart};`;
+    const clanStr = typeof member.clan === 'string' ? member.clan : '';
+    const elemStr = typeof member.element === 'string' ? member.element : '';
+    key += `${speciesId.length}:${speciesId}|${clanStr.length}:${clanStr}|${elemStr.length}:${elemStr}|${affixCount}:${affixPart};`;
   }
   return key;
 }
@@ -13489,6 +13614,7 @@ export function createLiveViewModelSource(
 ): UiViewModelSource {
   let lastContentRef: ContentPack | undefined = options?.content;
   let index = getOrBuildContentIndex(lastContentRef);
+  let lastContentImmutable = isImmutableContentRef(lastContentRef);
   let lastDungeonRef: RunState['dungeon'] | null = null;
   let lastFloor = -1;
   let lastMaxFloors = -1;
@@ -13509,7 +13635,6 @@ export function createLiveViewModelSource(
   let lastCodexPactedCount = -1;
   let lastCodexTotalCount = -1;
   let lastCodexGlobalBonusBp = -1;
-  let lastCodexPartyMembersRef: RunState['party']['members'] | null = null;
   let lastUncoveredPartyCodexKey = '';
   let cachedCodexView: CodexView | null = null;
 
@@ -13573,11 +13698,14 @@ export function createLiveViewModelSource(
             : rawSelectedTargetIndex
           : undefined;
 
-      const nextIndex = getOrBuildContentIndex(currentContent);
+      const nextIndex =
+        Object.is(currentContent, lastContentRef) && lastContentImmutable
+          ? index
+          : getOrBuildContentIndex(currentContent);
       if (
         cachedViewModel !== null &&
         state === lastVmStateRef &&
-        currentContent === lastVmContentRef &&
+        Object.is(currentContent, lastVmContentRef) &&
         nextIndex === index &&
         Object.is(effectiveTargetIndex, lastVmTargetIndex) &&
         (!isTerminalPhase ||
@@ -13595,9 +13723,10 @@ export function createLiveViewModelSource(
         return nextVm;
       }
 
-      if (currentContent !== lastContentRef || nextIndex !== index) {
+      if (!Object.is(currentContent, lastContentRef) || nextIndex !== index) {
         lastContentRef = currentContent;
         index = nextIndex;
+        lastContentImmutable = isImmutableContentRef(currentContent);
         cachedCodexView = null;
       }
       const stepsTaken =
@@ -13651,18 +13780,12 @@ export function createLiveViewModelSource(
         !Object.is(codexTotalCount, lastCodexTotalCount) ||
         !Object.is(codexGlobalBonusBp, lastCodexGlobalBonusBp);
 
-      let nextUncoveredPartyKey = lastUncoveredPartyCodexKey;
-      if (codexDirty || partyMembers !== lastCodexPartyMembersRef) {
-        nextUncoveredPartyKey = computeUncoveredPartyCodexKey(
-          partyMembers ?? undefined,
-          codexEntries ?? undefined,
-          index,
-        );
-        if (!codexDirty && nextUncoveredPartyKey !== lastUncoveredPartyCodexKey) {
-          codexDirty = true;
-        } else if (!codexDirty) {
-          lastCodexPartyMembersRef = partyMembers;
-        }
+      const nextUncoveredPartyKey =
+        partyMembers !== null
+          ? computeUncoveredPartyCodexKey(partyMembers, codexEntries ?? undefined, index)
+          : '';
+      if (!codexDirty && nextUncoveredPartyKey !== lastUncoveredPartyCodexKey) {
+        codexDirty = true;
       }
 
       if (cachedCodexView === null || codexDirty) {
@@ -13672,7 +13795,6 @@ export function createLiveViewModelSource(
         lastCodexPactedCount = codexPactedCount;
         lastCodexTotalCount = codexTotalCount;
         lastCodexGlobalBonusBp = codexGlobalBonusBp;
-        lastCodexPartyMembersRef = partyMembers;
         lastUncoveredPartyCodexKey = nextUncoveredPartyKey;
         cachedCodexView = nextCodexView;
       }
