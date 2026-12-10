@@ -3416,6 +3416,7 @@ export class BattleVfxDirector {
   }
 
   private bossVignetteCache: { canvas: HTMLCanvasElement; w: number; h: number } | null = null;
+  private bossVignetteCacheUnavailable = false;
 
   /**
    * Pre-allocates and rasterizes the static boss-intro vignette offscreen canvas
@@ -3427,6 +3428,7 @@ export class BattleVfxDirector {
 
   private ensureBossVignetteCache(width: number, height: number): void {
     if (
+      this.bossVignetteCacheUnavailable ||
       typeof document === 'undefined' ||
       typeof document.createElement !== 'function' ||
       !Number.isFinite(width) ||
@@ -3443,22 +3445,45 @@ export class BattleVfxDirector {
     ) {
       return;
     }
-    const off = this.bossVignetteCache?.canvas ?? document.createElement('canvas');
-    off.width = width;
-    off.height = height;
-    const offCtx = off.getContext('2d');
-    if (offCtx && typeof offCtx.createRadialGradient === 'function') {
-      const cx = width * 0.5;
-      const cy = height * 0.5;
-      const innerR = Math.min(width, height) * 0.24;
-      const outerR = Math.hypot(cx, cy);
-      const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
-      offCtx.clearRect(0, 0, width, height);
-      offCtx.fillStyle = grad;
-      offCtx.fillRect(0, 0, width, height);
-      this.bossVignetteCache = { canvas: off, w: width, h: height };
+    let off: HTMLCanvasElement | null = this.bossVignetteCache?.canvas ?? null;
+    let cached = false;
+    try {
+      if (off === null) {
+        off = document.createElement('canvas');
+      }
+      if (off && typeof off === 'object') {
+        off.width = width;
+        off.height = height;
+        const offCtx = typeof off.getContext === 'function' ? off.getContext('2d') : null;
+        if (offCtx && typeof offCtx.createRadialGradient === 'function') {
+          const cx = width * 0.5;
+          const cy = height * 0.5;
+          const innerR = Math.min(width, height) * 0.24;
+          const outerR = Math.hypot(cx, cy);
+          const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+          grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+          grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
+          offCtx.clearRect(0, 0, width, height);
+          offCtx.fillStyle = grad;
+          offCtx.fillRect(0, 0, width, height);
+          this.bossVignetteCache = { canvas: off, w: width, h: height };
+          cached = true;
+        }
+      }
+    } catch {
+      cached = false;
+    }
+    if (!cached) {
+      if (off !== null && typeof off === 'object') {
+        try {
+          off.width = 0;
+          off.height = 0;
+        } catch {
+          // Ignore backing-store cleanup errors on degraded canvas stubs.
+        }
+      }
+      this.bossVignetteCache = null;
+      this.bossVignetteCacheUnavailable = true;
     }
   }
 
@@ -3487,10 +3512,13 @@ export class BattleVfxDirector {
     this.shakes.length = 0;
     this.unitMotions.length = 0;
     this.hitFlashes.length = 0;
-    if (releaseCaches && this.bossVignetteCache !== null) {
-      this.bossVignetteCache.canvas.width = 0;
-      this.bossVignetteCache.canvas.height = 0;
-      this.bossVignetteCache = null;
+    if (releaseCaches) {
+      if (this.bossVignetteCache !== null) {
+        this.bossVignetteCache.canvas.width = 0;
+        this.bossVignetteCache.canvas.height = 0;
+        this.bossVignetteCache = null;
+      }
+      this.bossVignetteCacheUnavailable = false;
     }
 
     for (let i = 0; i < this.particleCapacity; i++) {
