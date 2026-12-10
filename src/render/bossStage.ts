@@ -512,7 +512,7 @@ const THRESHOLD_LABEL_SPANS = new Float64Array(8);
 const strCache = {
   hp: -1, maxHp: -1, shield: -1, weak: -1, host: -1, enrage: -1, title: '', name: '', sel: false,
   rawPh: null as string | null, rawIn: null as string | null, hpT: '', shT: '', wkT: '', hsT: '', enT: '', nmL: '', phT: '', inT: '',
-  ultName: '', rem: -1, pow: -1, chgL: '', chgCompactL: '', rawTgt: null as string | null, tgtT: '',
+  ultName: '', rem: -1, pow: -1, powTgtRow: '', chgL: '', chgCompactL: '', rawTgt: null as string | null, tgtT: '',
   rawInt: null as string | null, intShield: -1, intHasAdds: true, intT: '打断：按机制反制', intCompactT: '打断：按机制反制', intUltraCompactT: '打断：按机制反制',
   entArch: '', entTag: '', entWarn: '',
 };
@@ -785,13 +785,24 @@ function drawBossChargeStrip(
   const rawRem = Number.isFinite(charge.remainingTurns) ? Math.floor(charge.remainingTurns) : 1;
   const remKey = rawRem <= 0 ? 0 : Math.max(1, rawRem);
   const power = charge.estimatedPower !== undefined ? nonNegInt(charge.estimatedPower, 0) : 0;
-  if (strCache.ultName !== charge.ultimateName || strCache.rem !== remKey || strCache.pow !== power) {
-    strCache.ultName = charge.ultimateName; strCache.rem = remKey; strCache.pow = power;
+  const powTgtRow = charge.targetRow === 'back' ? 'back' : 'front';
+  const fullSubject = powTgtRow === 'back' ? '后排' : '对主战';
+  const compactSubject = powTgtRow === 'back' ? '后排' : '主战';
+  if (
+    strCache.ultName !== charge.ultimateName ||
+    strCache.rem !== remKey ||
+    strCache.pow !== power ||
+    strCache.powTgtRow !== powTgtRow
+  ) {
+    strCache.ultName = charge.ultimateName;
+    strCache.rem = remKey;
+    strCache.pow = power;
+    strCache.powTgtRow = powTgtRow;
     const cleanUlt = trimStr(charge.ultimateName);
     const turnPart = remKey <= 1 ? '本回合释放' : `剩余 ${remKey} 回合`;
-    const shortTurnPart = remKey <= 1 ? '本回合释放' : `余${remKey}`;
-    strCache.chgL = `⚠ 蓄力中（${turnPart}）${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `· 预计 ${power} 伤` : ''}`;
-    strCache.chgCompactL = `⚠ 蓄力(${shortTurnPart})${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `·${power}伤` : ''}`;
+    const compactLead = remKey <= 1 ? '⚠ 本回合释放' : `⚠ 蓄力(余${remKey})`;
+    strCache.chgL = `⚠ 蓄力中（${turnPart}）${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `· ${fullSubject}预计 ${power} 伤` : ''}`;
+    strCache.chgCompactL = `${compactLead}${cleanUlt.length > 0 ? `·「${cleanUlt}」` : ''}${power > 0 ? `·${compactSubject}${power}伤` : ''}`;
   }
   if (strCache.rawTgt !== charge.targetSummary) { strCache.rawTgt = charge.targetSummary; strCache.tgtT = trimStr(charge.targetSummary); }
   if (strCache.rawInt !== charge.interruptLabel || strCache.intShield !== bossShield || strCache.intHasAdds !== hasLivingAdds) {
