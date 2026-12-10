@@ -805,6 +805,8 @@ interface SceneAccess {
   battleEntrance: {
     getSnapshot(): Record<string, unknown>;
     drawOverlay(ctx: CanvasRenderingContext2D, w: number, h: number): void;
+    getFloor?(): number | null;
+    start?(options: Record<string, unknown>): void;
   };
   redrawStage(): void;
   prewarmFloorAssets(): void;
@@ -6083,8 +6085,8 @@ describe('Red-Team Audit 7111aad3: ExploreScene [F6D-1] breaker null-safety, [F6
       expect(battleAudioSpy.mock.calls.find(([ev]) => ev.id === 'sim_63_1')?.[2]).toBeCloseTo(0.44, 5);
       expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_63_2')?.[1]?.delayMs, 'non-ult enraged hit keeps 600ms').toBe(600);
 
-      // C) Prior-hit monotonicity guard: if target a0 already took a non-ult hit at 400ms (Beat 2) before
-      //    a clamped Beat-3 boss ult (280ms) kills a0, unit_fainted must wait until >= 400 + 35 = 435ms.
+      // C) Strict monotonic beat compression on 4-beat step under reducedStimulus && !reducedMotion:
+      //    Beat 0 (0ms) < Beat 1 (93ms) < Beat 2 (187ms) < Beat 3 boss ult (280ms) < unit_fainted (315ms).
       ultVisSpy.mockClear();
       elemSfxSpy.mockClear();
       battleAudioSpy.mockClear();
@@ -6128,10 +6130,339 @@ describe('Red-Team Audit 7111aad3: ExploreScene [F6D-1] breaker null-safety, [F6
         makeBattleView({ isBoss: true, allies: [ally0, ally1], foes: [bossUnit, addUnit], bossStage }),
       );
 
-      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_64_2')?.[1]?.delayMs).toBe(400);
-      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_64_3')?.[1]?.delayMs).toBe(280);
-      expect(defeatSpy.mock.calls.find(([uid]) => uid === 'a0')?.[2], 'unit_fainted never fires before prior 400ms hit on same target').toBe(435);
-      expect(cueSpy.mock.calls.find(([cue]) => cue === 'unit-defeat')?.[1]?.delaySec).toBeCloseTo(0.435, 5);
+      const d64_0 = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_64_0')?.[1]?.delayMs ?? 0;
+      const d64_1 = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_64_1')?.[1]?.delayMs ?? -1;
+      const d64_2 = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_64_2')?.[1]?.delayMs ?? -1;
+      const d64_3 = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_64_3')?.[1]?.delayMs ?? -1;
+      const defeat64 = defeatSpy.mock.calls.find(([uid]) => uid === 'a0')?.[2] ?? -1;
+      expect(d64_0, 'Beat 0 compresses to 0ms').toBe(0);
+      expect(d64_1, 'Beat 1 compresses to 93ms').toBe(93);
+      expect(d64_2, 'Beat 2 compresses to 187ms (< Beat 3 boss ult 280ms)').toBe(187);
+      expect(d64_3, 'Beat 3 boss ult lands at 280ms').toBe(280);
+      expect(d64_0).toBeLessThan(d64_1);
+      expect(d64_1).toBeLessThan(d64_2);
+      expect(d64_2).toBeLessThan(d64_3);
+      expect(d64_3).toBeLessThan(defeat64);
+      expect(ultVisSpy.mock.calls[0]?.[0]?.delayMs).toBe(280);
+      expect(elemSfxSpy.mock.calls.find(([p]) => p.tier === 'ultimate')?.[0]?.delaySec).toBeCloseTo(0.28, 5);
+      expect(defeat64, 'unit_fainted fires strictly after Beat-3 boss ult at 280 + 35 = 315ms').toBe(315);
+      expect(cueSpy.mock.calls.find(([cue]) => cue === 'unit-defeat')?.[1]?.delaySec).toBeCloseTo(0.315, 5);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit-F3][P1] keeps Beat-3 boss-ult shield_break VFX+SFX locked to 280ms/0.28s after Beat-2 hit on same target and preserves Beat-2 boss-ult weakness_add causality (< unit_fainted)', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=71117' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const ultVisSpy = vi.spyOn(access.bossStageDirector, 'triggerUltimateUnleashed');
+      const elemSfxSpy = vi.spyOn(access.audio, 'playElementalCombatSfx');
+      const battleAudioSpy = vi.spyOn(access.audio, 'playBattleEvent');
+      const cueSpy = vi.spyOn(access.audio, 'playCue');
+      const vfxSpy = vi.spyOn(access.vfx, 'trigger');
+      const defeatSpy = vi.spyOn(access.vfx, 'triggerUnitDefeat');
+      const runBase = createRun(71117, {
+        starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'ember_candle' }],
+        content: CONTENT_PACK,
+      });
+
+      const bossUnit = makeUnit({
+        instanceId: 'boss_0',
+        speciesId: 'corrode_abyss',
+        name: '渊蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+        isBoss: true,
+        hp: 150,
+        maxHp: 220,
+      });
+      const addUnit = makeUnit({
+        instanceId: 'f1',
+        speciesId: 'corrode_newt',
+        name: '蚀螈',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'back',
+        isActive: false,
+        hp: 60,
+        maxHp: 60,
+      });
+      const ally0 = makeUnit({
+        instanceId: 'a0',
+        element: 'metal',
+        row: 'front',
+        isActive: true,
+        shield: 12,
+      });
+      const ally1 = makeUnit({
+        instanceId: 'a1',
+        speciesId: 'ember_candle',
+        name: '烛烬兽',
+        clan: 'ember',
+        element: 'fire',
+        row: 'back',
+        isActive: false,
+        hp: 20,
+      });
+      const bossStage = {
+        archetypeId: 'f3_abyss' as const,
+        bossName: '渊蚀兽',
+        bossTitle: '渊蚀守坛',
+        clan: 'corrode' as const,
+        element: 'water' as const,
+        hp: 150,
+        maxHp: 220,
+        shield: 0,
+        phase: 1 as const,
+        maxPhases: 2 as const,
+        phaseTitle: '渊潮凝盾',
+        phaseThresholdsBp: [5000],
+        weakness: 0,
+        enrageStacks: 0,
+        effectiveHostility: 20,
+        statuses: [],
+        charge: null,
+        intentSummary: null,
+      };
+
+      // (1) Beat-3 boss-ult shield_break after Beat-2 hit on a0 under reducedStimulus && !reducedMotion
+      access.reducedMotion = false;
+      access.reducedStimulus = true;
+      const beat3ShieldBreakBattle = makeBattleView({
+        isBoss: true,
+        allies: [{ ...ally0, shield: 0, hp: 0 }, ally1],
+        foes: [bossUnit, addUnit],
+        bossStage,
+        recentEvents: [
+          { id: 'sim_65_0', kind: 'hit', sourceId: 'a0', targetId: 'f1', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'sim_65_1', kind: 'hit', sourceId: 'a1', targetId: 'f1', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'sim_65_2', kind: 'hit', sourceId: 'f1', targetId: 'a0', value: 0, effectiveness: 'neutral', label: '0' },
+          { id: 'sim_65_3', kind: 'hit', sourceId: 'boss_0', targetId: 'a0', value: 28, effectiveness: 'neutral', label: '28' },
+          { id: 'sim_65_4', kind: 'shield_break', sourceId: null, targetId: 'a0', value: null, effectiveness: null, label: '破盾' },
+        ],
+      });
+      const beat3ShieldBreakSimEvents: SimEvent[] = [
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'f1', skillId: 'echo_bell', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a1', targetUid: 'f1', skillId: 'ember_flick', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'f1', targetUid: 'a0', skillId: 'corrode_seep', damage: 0, relation: 'neutral', isCrit: false, blockedByShield: 6 },
+        { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a0', skillId: 'abyss_deluge', damage: 28, relation: 'neutral', isCrit: false, blockedByShield: 6 },
+        { type: 'shield_broken', targetUid: 'a0' },
+        { type: 'unit_fainted', uid: 'a0', side: 'player' },
+        {
+          type: 'boss_ultimate_unleashed',
+          bossUid: 'boss_0',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          totalDamage: 28,
+          targetsHit: 1,
+          phase: 1,
+          targetRow: 'all',
+        },
+      ];
+
+      access.triggerFeedbackForStep(
+        { ...runBase, tick: 65, phase: 'battle', lastEvents: beat3ShieldBreakSimEvents },
+        { ...access.currentVm, phase: 'battle', battle: beat3ShieldBreakBattle },
+        makeBattleView({ isBoss: true, allies: [ally0, ally1], foes: [bossUnit, addUnit], bossStage }),
+      );
+
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_65_0')?.[1]?.delayMs ?? 0).toBe(0);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_65_1')?.[1]?.delayMs).toBe(93);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_65_2')?.[1]?.delayMs).toBe(187);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_65_3')?.[1]?.delayMs).toBe(280);
+      expect(
+        vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_65_4')?.[1]?.delayMs,
+        'Beat-3 boss-ult shield_break VFX must stay locked to 280ms after Beat-2 hit on a0',
+      ).toBe(280);
+      expect(
+        battleAudioSpy.mock.calls.find(([ev]) => ev.id === 'sim_65_4')?.[2],
+        'Beat-3 boss-ult shield_break SFX must stay locked to 0.28s after Beat-2 hit on a0',
+      ).toBeCloseTo(0.28, 5);
+      expect(
+        cueSpy.mock.calls.find(([cue]) => cue === 'shield-break')?.[1]?.delaySec,
+        'Beat-3 shield-break cue must lockstep at 0.28s',
+      ).toBeCloseTo(0.28, 5);
+      expect(ultVisSpy.mock.calls[0]?.[0]?.delayMs).toBe(280);
+      expect(elemSfxSpy.mock.calls.find(([p]) => p.tier === 'ultimate')?.[0]?.delaySec).toBeCloseTo(0.28, 5);
+      expect(defeatSpy.mock.calls.find(([uid]) => uid === 'a0')?.[2]).toBe(315);
+      expect(cueSpy.mock.calls.find(([cue]) => cue === 'unit-defeat')?.[1]?.delaySec).toBeCloseTo(0.315, 5);
+
+      // (2) Beat-2 boss-ult weakness_add (weakness_applied, skillId === null) + unit_fainted under reducedStimulus && !reducedMotion:
+      //     weakness_add VFX+SFX must fire at 280ms / 0.28s, strictly before unit_fainted at 315ms / 0.315s.
+      ultVisSpy.mockClear();
+      elemSfxSpy.mockClear();
+      battleAudioSpy.mockClear();
+      cueSpy.mockClear();
+      vfxSpy.mockClear();
+      defeatSpy.mockClear();
+
+      const beat2WeaknessBattle = makeBattleView({
+        isBoss: true,
+        allies: [ally0, { ...ally1, hp: 0 }],
+        foes: [bossUnit],
+        bossStage,
+        recentEvents: [
+          { id: 'sim_66_0', kind: 'hit', sourceId: 'boss_0', targetId: 'a0', value: 6, effectiveness: 'neutral', label: '6' },
+          { id: 'sim_66_1', kind: 'hit', sourceId: 'a0', targetId: 'boss_0', value: 16, effectiveness: 'neutral', label: '16' },
+          { id: 'sim_66_2', kind: 'hit', sourceId: 'boss_0', targetId: 'a0', value: 20, effectiveness: 'neutral', label: '20' },
+          { id: 'sim_66_3', kind: 'weakness_add', sourceId: null, targetId: 'a0', value: 1, effectiveness: null, label: '虚弱 +1' },
+          { id: 'sim_66_4', kind: 'hit', sourceId: 'boss_0', targetId: 'a1', value: 26, effectiveness: 'neutral', label: '26' },
+        ],
+      });
+      const beat2WeaknessSimEvents: SimEvent[] = [
+        { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a0', skillId: 'corrode_seep', damage: 6, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'a0', targetUid: 'boss_0', skillId: 'echo_bell', damage: 16, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a0', skillId: 'abyss_deluge', damage: 20, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'weakness_applied', targetUid: 'a0', stacks: 1, totalWeakness: 1 },
+        { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a1', skillId: 'abyss_deluge', damage: 26, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+        { type: 'unit_fainted', uid: 'a1', side: 'player' },
+        {
+          type: 'boss_ultimate_unleashed',
+          bossUid: 'boss_0',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          totalDamage: 46,
+          targetsHit: 2,
+          phase: 1,
+          targetRow: 'all',
+        },
+      ];
+
+      access.triggerFeedbackForStep(
+        { ...runBase, tick: 66, phase: 'battle', lastEvents: beat2WeaknessSimEvents },
+        { ...access.currentVm, phase: 'battle', battle: beat2WeaknessBattle },
+        makeBattleView({ isBoss: true, allies: [ally0, ally1], foes: [bossUnit], bossStage }),
+      );
+
+      const weakVfxMs = vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_66_3')?.[1]?.delayMs ?? -1;
+      const weakAudioSec = battleAudioSpy.mock.calls.find(([ev]) => ev.id === 'sim_66_3')?.[2] ?? -1;
+      const weakCueSec = cueSpy.mock.calls.find(([cue]) => cue === 'weakness-add')?.[1]?.delaySec ?? -1;
+      const weakDefeatMs = defeatSpy.mock.calls.find(([uid]) => uid === 'a1')?.[2] ?? -1;
+      const weakDefeatSec = cueSpy.mock.calls.find(([cue]) => cue === 'unit-defeat')?.[1]?.delaySec ?? -1;
+
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_66_0')?.[1]?.delayMs ?? 0).toBe(0);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_66_1')?.[1]?.delayMs).toBe(140);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_66_2')?.[1]?.delayMs).toBe(280);
+      expect(weakVfxMs, 'Beat-2 boss-ult weakness_add VFX must align to 280ms').toBe(280);
+      expect(weakAudioSec, 'Beat-2 boss-ult weakness_add battle SFX must align to 0.28s').toBeCloseTo(0.28, 5);
+      expect(weakCueSec, 'Beat-2 boss-ult weakness-add cue must align to 0.28s').toBeCloseTo(0.28, 5);
+      expect(weakDefeatMs, 'Beat-2 boss-ult unit_fainted VFX must fire at 315ms').toBe(315);
+      expect(weakDefeatSec, 'Beat-2 boss-ult unit-defeat SFX must fire at 0.315s').toBeCloseTo(0.315, 5);
+      expect(weakVfxMs, 'weakness_add VFX must fire strictly before unit_fainted').toBeLessThan(weakDefeatMs);
+      expect(weakCueSec, 'weakness_add SFX must fire strictly before unit-defeat SFX').toBeLessThan(weakDefeatSec);
+
+      // (3) Full-mode regression check: reducedStimulus=false keeps Beat-2 weakness_add at 400ms and unit_fainted at 435ms
+      ultVisSpy.mockClear();
+      elemSfxSpy.mockClear();
+      battleAudioSpy.mockClear();
+      cueSpy.mockClear();
+      vfxSpy.mockClear();
+      defeatSpy.mockClear();
+      access.reducedStimulus = false;
+
+      access.triggerFeedbackForStep(
+        { ...runBase, tick: 66, phase: 'battle', lastEvents: beat2WeaknessSimEvents },
+        { ...access.currentVm, phase: 'battle', battle: beat2WeaknessBattle },
+        makeBattleView({ isBoss: true, allies: [ally0, ally1], foes: [bossUnit], bossStage }),
+      );
+
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_66_1')?.[1]?.delayMs).toBe(200);
+      expect(vfxSpy.mock.calls.find(([ev]) => ev.id === 'sim_66_3')?.[1]?.delayMs).toBe(400);
+      expect(battleAudioSpy.mock.calls.find(([ev]) => ev.id === 'sim_66_3')?.[2]).toBeCloseTo(0.4, 5);
+      expect(defeatSpy.mock.calls.find(([uid]) => uid === 'a1')?.[2]).toBe(435);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit-F5][P2] wires active floor into battleEntrance.start() on explore->battle transitions for Floor 3 and Floor 5', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=71118' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const baseRun =
+        access.runState ??
+        createRun(71118, {
+          starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'ember_candle' }],
+          content: CONTENT_PACK,
+        });
+      const startSpy = vi.spyOn(
+        access.battleEntrance as unknown as { start: (opts: Record<string, unknown>) => void },
+        'start',
+      );
+
+      for (const targetFloor of [3, 5] as const) {
+        startSpy.mockClear();
+        const prevState: RunState = {
+          ...baseRun,
+          phase: 'explore',
+          floor: targetFloor,
+          battle: null,
+          lastEvents: [],
+        };
+        const encounterId = `enc_floor_${targetFloor}`;
+        const nextState: RunState = {
+          ...baseRun,
+          phase: 'battle',
+          floor: targetFloor,
+          tick: baseRun.tick + targetFloor,
+          battle: {
+            encounterId,
+            isBoss: targetFloor === 5,
+            enemies: [
+              {
+                uid: `foe_f${targetFloor}`,
+                speciesId: targetFloor === 5 ? 'corrode_abyss' : 'corrode_newt',
+                level: targetFloor + 2,
+                hp: 80,
+                maxHp: 80,
+                shield: 0,
+                maxShield: 0,
+                atk: 14,
+                def: 8,
+                spd: 10,
+                weakness: 0,
+                enrageStacks: 0,
+                statuses: [],
+                skillIds: ['corrode_seep'],
+                isBoss: targetFloor === 5,
+                row: 'front',
+              },
+            ],
+            turn: 1,
+            activePartyIndex: 0,
+            selectedTargetIndex: 0,
+            fleeAttempts: 0,
+            pactAttempted: false,
+          } as unknown as NonNullable<RunState['battle']>,
+          lastEvents: [],
+        };
+
+        access.updatePresentationState({ type: 'move', dir: 'right' }, prevState, nextState, null);
+
+        expect(startSpy, `Floor ${targetFloor} transition must call battleEntrance.start`).toHaveBeenCalledTimes(1);
+        expect(startSpy.mock.calls[0]?.[0], `Floor ${targetFloor} must pass floor into battleEntrance.start`).toMatchObject({
+          floor: targetFloor,
+        });
+        expect(
+          access.battleEntrance.getFloor?.(),
+          `battleEntrance.getFloor() must return ${targetFloor} after Floor ${targetFloor} transition`,
+        ).toBe(targetFloor);
+      }
     } finally {
       scene.dispose();
     }
