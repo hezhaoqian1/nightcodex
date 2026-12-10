@@ -1787,6 +1787,10 @@ export function hashMinimapCells(
       return h >>> 0;
     }
   }
+  // When bounded by cols * rows <= MAX_MINIMAP_CELLS (65536) with cols, rows >= 1,
+  // every valid integer cell satisfies 0 <= c.x, c.y <= 65535, so (c.x << 16) | c.y
+  // packs both coordinates losslessly into one 32-bit FNV-1a mix.
+  const bounded16 = hasCols && hasRows && cols <= 65536 && rows <= 65536;
   for (let i = 0; i < cells.length; i += 1) {
     const c = cells[i];
     if (
@@ -1812,19 +1816,24 @@ export function hashMinimapCells(
       ((markerCode & 31) << 2) |
       (c.walkable ? 2 : 0) |
       (c.chasing ? 1 : 0);
-    const xLo = c.x | 0;
-    const yLo = c.y | 0;
-    h ^= xLo;
-    h = Math.imul(h, 0x01000193);
-    if (c.x !== xLo) {
-      h ^= Math.floor(c.x / 0x100000000) | 0;
+    if (bounded16) {
+      h ^= (c.x << 16) | c.y;
       h = Math.imul(h, 0x01000193);
-    }
-    h ^= yLo;
-    h = Math.imul(h, 0x01000193);
-    if (c.y !== yLo) {
-      h ^= Math.floor(c.y / 0x100000000) | 0;
+    } else {
+      const xLo = c.x | 0;
+      const yLo = c.y | 0;
+      h ^= xLo;
       h = Math.imul(h, 0x01000193);
+      if (c.x !== xLo) {
+        h ^= Math.floor(c.x / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
+      h ^= yLo;
+      h = Math.imul(h, 0x01000193);
+      if (c.y !== yLo) {
+        h ^= Math.floor(c.y / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
     }
     h ^= flags;
     h = Math.imul(h, 0x01000193);

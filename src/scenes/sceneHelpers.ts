@@ -670,7 +670,8 @@ function computeSelfHpCostDeltaBpForCoach(
   const safeTriggeredOnceKeys = Array.isArray(triggeredOnceKeys) ? triggeredOnceKeys : undefined;
   let deltaBp = 0;
   let emberSynergyCount = 0;
-  const seenSynergyRelicIds = relicSynergyMode === true ? new Set<string>() : null;
+  let emberId0: string | null = null;
+  let emberId1: string | null = null;
   for (const relic of relics) {
     if (
       relic == null ||
@@ -706,10 +707,22 @@ function computeSelfHpCostDeltaBpForCoach(
         safeTriggeredOnceKeys,
       );
     }
-    if (seenSynergyRelicIds !== null && !seenSynergyRelicIds.has(relic.id)) {
-      seenSynergyRelicIds.add(relic.id);
-      if (Array.isArray(def.synergyTags) && def.synergyTags.includes('ember')) {
-        emberSynergyCount += 1;
+    if (
+      relicSynergyMode === true &&
+      emberSynergyCount < 3 &&
+      Array.isArray(def.synergyTags) &&
+      def.synergyTags.includes('ember')
+    ) {
+      if (emberId0 === null) {
+        emberId0 = relic.id;
+        emberSynergyCount = 1;
+      } else if (relic.id !== emberId0) {
+        if (emberId1 === null) {
+          emberId1 = relic.id;
+          emberSynergyCount = 2;
+        } else if (relic.id !== emberId1) {
+          emberSynergyCount = 3;
+        }
       }
     }
   }
@@ -2942,7 +2955,7 @@ export function isStandingOnUnlockedStairs(
   state: RunState,
   snapshot: UiViewModel | null | undefined,
 ): boolean {
-  const dungeon = state.dungeon;
+  const dungeon = state?.dungeon;
   if (dungeon == null) {
     return false;
   }
@@ -3008,7 +3021,7 @@ export function isNearUnlockedStairs(
   snapshot: UiViewModel | null | undefined,
   maxManhattanDist = 2,
 ): boolean {
-  const dungeon = state.dungeon;
+  const dungeon = state?.dungeon;
   if (dungeon == null) {
     return false;
   }
