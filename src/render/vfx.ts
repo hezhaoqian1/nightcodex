@@ -10044,6 +10044,7 @@ export class BattleVfxDirector {
 
     if (isCrit) {
       this.drawCritImpactOverlay(ctx, effect, t, e, alpha, elemOpts);
+      this.drawCritBreakthroughSlash(ctx, effect, t, e, alpha, elemOpts);
     } else if (effect.isHeavy && effect.isDisadvantage !== true) {
       // Crisp 4-point star-diamond impact spark on advantage/ultimate hits
       // (stroke-only in reducedMotion or governor-suppressed flare, attenuated in reducedStimulus)
@@ -10534,6 +10535,179 @@ export class BattleVfxDirector {
           ctx.fill();
         }
       }
+    }
+  }
+
+  private drawCritBreakthroughSlash(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    t: number,
+    e: number,
+    alpha: number,
+    opts: ElementalDrawOptions,
+  ): void {
+    // Moment F: Asymmetric piercing breakthrough long slash + counter-diagonal fracture + 3 outward back-side sparks.
+    // Strictly gated to full unsuppressed mode (!rm && !rs && !suppressFlare), pure stroke() (0 ctx.fill() so
+    // comfortFills === fullFills holds 100%), zero temporary allocations, zero shadowBlur, hard front/back HUD caps.
+    const rm = opts.reducedMotion;
+    const rs = opts.reducedStimulus;
+    const suppressFlare = effect.suppressCoreFlare === true;
+    if (rm || rs || suppressFlare) {
+      return;
+    }
+
+    const s = effect.scale;
+    if (
+      !Number.isFinite(s) ||
+      s <= 0 ||
+      !Number.isFinite(t) ||
+      t < 0 ||
+      t >= 0.58 ||
+      !Number.isFinite(e) ||
+      !Number.isFinite(alpha) ||
+      alpha <= 0.01
+    ) {
+      return;
+    }
+
+    // Crisp kinetic impact snap window (holds peak across hitstop/recoil t <= 0.24, smoothly dissipates by t = 0.58)
+    const fadeU = t <= 0.24 ? 0 : clamp((t - 0.24) / 0.34, 0, 1);
+    const slashAlpha = clamp(alpha, 0, 1) * (1 - fadeU * fadeU);
+    if (!Number.isFinite(slashAlpha) || slashAlpha <= 0.01) {
+      return;
+    }
+
+    const safeE = clamp(e, 0, 1);
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxOuterR = backRow ? 44 : 68;
+    const outerRingR = Math.min(maxOuterR, (34 + 66 * safeE) * s);
+    const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const dirSign = Math.cos(safeAngle) >= 0 ? 1 : -1;
+    const accentColor = effect.secondaryColor || PALETTE.amberPrimary;
+    const widthDecay = 1 - t * 0.45;
+
+    // 1. Asymmetric piercing breakthrough long slash (collinear through origin, shallow diagonal tilt)
+    const entryReach = backRow ? Math.min(50, 40 * s) : Math.min(78, 62 * s);
+    const exitReach = backRow
+      ? Math.min(76, (56 + 20 * safeE) * s)
+      : Math.min(122, (88 + 34 * safeE) * s);
+    const mainMaxY = backRow ? 34 : 58;
+    const mainX0 = -dirSign * entryReach;
+    const mainY0 = -Math.min(mainMaxY, entryReach * 0.38);
+    const mainX1 = dirSign * exitReach;
+    const mainY1 = Math.min(mainMaxY, exitReach * 0.38);
+
+    // 2. Counter-diagonal secondary fracture short slash
+    const crossReach = backRow ? Math.min(48, 40 * s) : Math.min(76, 62 * s);
+    const crossMaxY = backRow ? 36 : 60;
+    const crossX0 = -dirSign * crossReach;
+    const crossY0 = Math.min(crossMaxY, crossReach * 0.72);
+    const crossX1 = dirSign * crossReach;
+    const crossY1 = -crossY0;
+
+    // 3. Three piercing back-side outward-flung spark trails (1.45x..1.85x outerRingR, zero temporary allocations)
+    const sparkMaxY = backRow ? 38 : 62;
+    const sp0Cos = Math.cos(-0.44);
+    const sp0Sin = Math.sin(-0.44);
+    const sp0R0 = outerRingR * (1.02 + 0.08 * safeE);
+    const sp0R1 = outerRingR * (1.46 + 0.16 * safeE);
+    const sp0X0 = dirSign * sp0Cos * sp0R0;
+    const sp0Y0 = clamp(sp0Sin * sp0R0, -sparkMaxY, sparkMaxY);
+    const sp0X1 = dirSign * sp0Cos * sp0R1;
+    const sp0Y1 = clamp(sp0Sin * sp0R1, -sparkMaxY, sparkMaxY);
+
+    const sp1Cos = Math.cos(-0.1);
+    const sp1Sin = Math.sin(-0.1);
+    const sp1R0 = outerRingR * (1.06 + 0.1 * safeE);
+    const sp1R1 = outerRingR * (1.58 + 0.27 * safeE);
+    const sp1X0 = dirSign * sp1Cos * sp1R0;
+    const sp1Y0 = clamp(sp1Sin * sp1R0, -sparkMaxY, sparkMaxY);
+    const sp1X1 = dirSign * sp1Cos * sp1R1;
+    const sp1Y1 = clamp(sp1Sin * sp1R1, -sparkMaxY, sparkMaxY);
+
+    const sp2Cos = Math.cos(0.5);
+    const sp2Sin = Math.sin(0.5);
+    const sp2R0 = outerRingR * (1.0 + 0.08 * safeE);
+    const sp2R1 = outerRingR * (1.45 + 0.2 * safeE);
+    const sp2X0 = dirSign * sp2Cos * sp2R0;
+    const sp2Y0 = clamp(sp2Sin * sp2R0, -sparkMaxY, sparkMaxY);
+    const sp2X1 = dirSign * sp2Cos * sp2R1;
+    const sp2Y1 = clamp(sp2Sin * sp2R1, -sparkMaxY, sparkMaxY);
+
+    ctx.save();
+    try {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'miter';
+
+      // A. Counter-diagonal cross fracture short slash (inkDeep backing -> secondaryColor sharp edge)
+      ctx.beginPath();
+      ctx.moveTo(crossX0, crossY0);
+      ctx.lineTo(crossX1, crossY1);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.84);
+      ctx.lineWidth = Math.max(2.4, (backRow ? 3.8 : 5.2) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(crossX0, crossY0);
+      ctx.lineTo(crossX1, crossY1);
+      ctx.strokeStyle = withAlpha(accentColor, slashAlpha * 0.92);
+      ctx.lineWidth = Math.max(1.2, (backRow ? 1.9 : 2.6) * widthDecay);
+      ctx.stroke();
+
+      // B. Three back-side outward-flung spark trails (inkDeep backing -> amberBright flank pair + accent jet)
+      ctx.beginPath();
+      ctx.moveTo(sp0X0, sp0Y0);
+      ctx.lineTo(sp0X1, sp0Y1);
+      ctx.moveTo(sp1X0, sp1Y0);
+      ctx.lineTo(sp1X1, sp1Y1);
+      ctx.moveTo(sp2X0, sp2Y0);
+      ctx.lineTo(sp2X1, sp2Y1);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.86);
+      ctx.lineWidth = Math.max(2.0, (backRow ? 3.2 : 4.2) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(sp0X0, sp0Y0);
+      ctx.lineTo(sp0X1, sp0Y1);
+      ctx.moveTo(sp2X0, sp2Y0);
+      ctx.lineTo(sp2X1, sp2Y1);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, slashAlpha * 0.95);
+      ctx.lineWidth = Math.max(1.1, (backRow ? 1.6 : 2.2) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(sp1X0, sp1Y0);
+      ctx.lineTo(sp1X1, sp1Y1);
+      ctx.strokeStyle = withAlpha(accentColor, slashAlpha * 0.95);
+      ctx.lineWidth = Math.max(1.2, (backRow ? 1.8 : 2.4) * widthDecay);
+      ctx.stroke();
+
+      // C. Primary asymmetric piercing breakthrough long slash (inkDeep -> amberBright -> warm ivory hot core)
+      ctx.beginPath();
+      ctx.moveTo(mainX0, mainY0);
+      ctx.lineTo(mainX1, mainY1);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.9);
+      ctx.lineWidth = Math.max(3.6, (backRow ? 5.6 : 7.8) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(mainX0, mainY0);
+      ctx.lineTo(mainX1, mainY1);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, slashAlpha * 0.96);
+      ctx.lineWidth = Math.max(2.0, (backRow ? 3.2 : 4.4) * widthDecay);
+      ctx.stroke();
+
+      const slashIvoryAlpha = resolveIvoryAlpha(slashAlpha * 0.94, opts);
+      if (slashIvoryAlpha > 0.005) {
+        ctx.beginPath();
+        ctx.moveTo(mainX0 * 0.88, mainY0 * 0.88);
+        ctx.lineTo(mainX1 * 0.92, mainY1 * 0.92);
+        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, slashIvoryAlpha);
+        ctx.lineWidth = Math.max(1.0, (backRow ? 1.3 : 1.8) * widthDecay);
+        ctx.stroke();
+      }
+    } finally {
+      ctx.restore();
     }
   }
 
