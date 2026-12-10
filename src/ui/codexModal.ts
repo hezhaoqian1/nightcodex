@@ -2319,7 +2319,9 @@ export function mountCodexModal(
       !event.ctrlKey &&
       !event.metaKey
     ) {
-      if (isEditableElement(document.activeElement) || isEditableElement(event.target)) {
+      const activeEl: unknown =
+        typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+      if (isEditableElement(activeEl) || isEditableElement(event.target)) {
         return;
       }
       event.preventDefault();

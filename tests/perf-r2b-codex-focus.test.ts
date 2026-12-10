@@ -1215,6 +1215,39 @@ describe('R2-B CodexModal & EliteTrialAndSynergyOverlay preventScroll focus gove
     modalCtrl3.destroy();
     expect(activeEnv.stats.focusCalls).toHaveLength(0);
     expect(activeEnv.doc.activeElement).toBe(outsideBtn);
+
+    // 10. [Audit Finding 7] '/' shortcut in minimal/SSR environment where document is undefined must not throw
+    const modalCtrl4 = mountCodexModal(host, vi.fn(), { persistSkipState: false });
+    modalCtrl4.open(codexView);
+    const searchInput4 = activeEnv.host.findByClass('nc-codex-search-input')!;
+    const savedDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    activeEnv.resetCounters();
+    try {
+      Reflect.deleteProperty(globalThis, 'document');
+      const res = activeEnv.dispatchWindowKeyDown({
+        key: '/',
+        code: 'Slash',
+        target: activeEnv.body,
+      });
+      expect(res.defaultPrevented).toBe(true);
+      expect(activeEnv.stats.focusCalls).toHaveLength(1);
+      expect(activeEnv.stats.focusCalls[0]!.target).toBe(searchInput4);
+      expect(activeEnv.stats.focusCalls[0]!.options).toEqual({ preventScroll: true });
+
+      activeEnv.resetCounters();
+      const resEditable = activeEnv.dispatchWindowKeyDown({
+        key: '/',
+        code: 'Slash',
+        target: searchInput4,
+      });
+      expect(resEditable.defaultPrevented).toBe(false);
+      expect(activeEnv.stats.focusCalls).toHaveLength(0);
+    } finally {
+      if (savedDocDesc !== undefined) {
+        Object.defineProperty(globalThis, 'document', savedDocDesc);
+      }
+      modalCtrl4.destroy();
+    }
   });
 
   it('produces 0 focus calls and 0 DOM writes on closed-state update() and identical open-state update()', () => {
