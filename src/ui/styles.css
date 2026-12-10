@@ -763,6 +763,7 @@
 }
 
 .nc-audio-mixer-slider {
+  --nc-slider-pct: 0%;
   appearance: none;
   -webkit-appearance: none;
   width: 100%;
@@ -777,7 +778,13 @@
 .nc-audio-mixer-slider::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 3px;
-  background: var(--nc-bg-elevated);
+  background: linear-gradient(
+    to right,
+    var(--nc-amber-primary) 0%,
+    var(--nc-amber-primary) var(--nc-slider-pct, 0%),
+    var(--nc-bg-elevated) var(--nc-slider-pct, 0%),
+    var(--nc-bg-elevated) 100%
+  );
   border: 1px solid var(--nc-border-strong);
 }
 
@@ -839,6 +846,16 @@
 .nc-audio-mixer-popover--muted .nc-audio-mixer-slider::-moz-range-thumb {
   background: var(--nc-text-secondary);
   box-shadow: 0 0 0 1px var(--nc-border-strong);
+}
+
+.nc-audio-mixer-popover--muted .nc-audio-mixer-slider::-webkit-slider-runnable-track {
+  background: linear-gradient(
+    to right,
+    var(--nc-border-strong) 0%,
+    var(--nc-border-strong) var(--nc-slider-pct, 0%),
+    var(--nc-bg-elevated) var(--nc-slider-pct, 0%),
+    var(--nc-bg-elevated) 100%
+  );
 }
 
 .nc-audio-mixer-popover--muted .nc-audio-mixer-slider::-moz-range-progress {
@@ -3563,6 +3580,24 @@
   padding-bottom: 28px;
 }
 
+/* R69-B6B: Soft feathered gradient veil & 44px bottom clearance on Codex detail pane (preserves R62 baseline rules above) */
+.nc-codex-detail-wrap > .nc-codex-scroll-cue {
+  height: 34px;
+  padding-top: 10px;
+  border-top: none;
+  box-shadow: none;
+  background: linear-gradient(
+    to bottom,
+    rgba(14, 20, 34, 0) 0%,
+    rgba(19, 27, 46, 0.92) 34%,
+    var(--nc-bg-panel) 62%
+  );
+}
+
+.nc-codex-detail-wrap > .nc-codex-detail-pane {
+  padding-bottom: 44px;
+}
+
 .nc-codex-detail-pane:focus-visible {
   outline: 2px solid var(--nc-amber-bright);
   outline-offset: -2px;
@@ -4038,6 +4073,17 @@
     right: max(var(--nc-safe-pad), (100% - 1560px) / 2);
     width: min(540px, calc(min(100% - var(--nc-safe-pad) * 2, 1560px) - 836px));
     max-width: min(540px, calc(min(100% - var(--nc-safe-pad) * 2, 1560px) - 836px));
+  }
+}
+
+/* R69-B6B: Lift battle party-affix popover & battle coach strip above 170px synergy relic panel at 961-1439px x >=781px (12+170=182px < 188px) */
+@media (min-width: 961px) and (max-width: 1439px) and (min-height: 781px) {
+  .nc-hud .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    bottom: calc(100% + 40px);
+  }
+
+  .nc-hud > .nc-coach-strip--battle {
+    bottom: 188px;
   }
 }
 
