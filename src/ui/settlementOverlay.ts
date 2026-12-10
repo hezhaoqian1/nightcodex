@@ -834,17 +834,26 @@ export function mountSettlementOverlay(
       ? `夜墟深坛已净 · 踏破第 ${floorReached} 层`
       : `止步第 ${floorReached}/${maxFloor} 层${deathCause.length > 0 ? ` · 败于「${deathCause}」` : ''}`;
 
-    const hasNewProgress = unlockTitles.length > 0 || newlyBoundCount > 0;
+    const hasNewUnlocks = unlockTitles.length > 0;
+    const hasNewlyBound = newlyBoundCount > 0;
     subtitleEl.textContent = isVictory
-      ? hasBaseCamp && !isPreview && hasNewProgress
-        ? '所有兽谱收录与全局共鸣已永久刻录——按 [B] 返回据点整备新解锁阵容与遗物，继续深潜补齐余下异兽。'
+      ? hasBaseCamp && !isPreview
+        ? hasNewUnlocks
+          ? '所有兽谱收录与全局共鸣已永久刻录——按 [B] 返回据点整备新解锁阵容与遗物，继续深潜补齐余下异兽。'
+          : hasNewlyBound
+            ? '所有兽谱收录与全局共鸣已永久刻录——本局新入谱夜兽已提升共鸣并推进据点解锁，可按 [B] 返回据点整备或继续下潜。'
+            : '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。'
         : '所有兽谱收录与全局共鸣已永久刻录，可继续下潜补齐余下异兽。'
       : hasBaseCamp && !isPreview
-        ? hasNewProgress
+        ? hasNewUnlocks
           ? '你的兽谱收录与全局共鸣已永久保留——按 [B] 返回据点整备新解锁阵容与遗物，下一夜开局即继承全部加成。'
-          : restartDisabled
-            ? '你的兽谱收录与全局共鸣已永久保留——可按 [B] 返回据点调整首发与起始遗物。'
-            : '你的兽谱收录与全局共鸣已永久保留——可按 [B] 返回据点调整首发与起始遗物，或按 [R] 原阵再战。'
+          : hasNewlyBound
+            ? restartDisabled
+              ? '你的兽谱收录与全局共鸣已永久保留——本局新入谱夜兽已提升共鸣并推进据点解锁，可按 [B] 返回据点整备。'
+              : '你的兽谱收录与全局共鸣已永久保留——本局新入谱夜兽已提升共鸣并推进据点解锁，可按 [B] 返回据点整备，或按 [R] 原阵再战。'
+            : restartDisabled
+              ? '你的兽谱收录与全局共鸣已永久保留——可按 [B] 返回据点调整首发与起始遗物。'
+              : '你的兽谱收录与全局共鸣已永久保留——可按 [B] 返回据点调整首发与起始遗物，或按 [R] 原阵再战。'
         : '你的兽谱收录与全局共鸣已永久保留——下一夜开局即继承全部共鸣加成。';
 
     floorVal.textContent = `第 ${floorReached}/${maxFloor} 层`;
