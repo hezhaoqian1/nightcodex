@@ -9724,6 +9724,52 @@ export function formatSecretRoomWhisperFromEvents(
   return formatSecretRoomEventWhisper(target, prefix, resolveRelicName);
 }
 
+function resolveFloorDescendedThemeCue(state: RunState): string | null {
+  if (!isRecord(state) || state.floorThemeMode !== true || !isRecord(state.floorTheme)) {
+    return null;
+  }
+  switch (state.floorTheme.ruleId) {
+    case 'stele_mist':
+      return '碑廊薄雾：视野缩至 5 格，停步慎行';
+    case 'patrol_lantern':
+      return '镇印巡灯：借灯影窥探敌踪';
+    case 'corrode_tide':
+      return '蚀潮漫阶：留意涨潮预警，干道可绕行';
+    case 'bell_echo':
+      return '钟廊回响：声波放大行迹，敌警 +1';
+    default:
+      return null;
+  }
+}
+
+function formatFloorDescendedFeedLine(
+  state: RunState,
+  ev: Extract<SimEvent, { readonly type: 'floor_descended' }>,
+  prefix: string,
+): string {
+  const safeFloor = Math.max(1, safeNonNegInt(ev.floor, 1));
+  const isBossFloor = ev.isBossFloor === true;
+  const safePrefix = typeof prefix === 'string' ? prefix : '';
+  const base = `${safePrefix}沿石阶下探至第 ${safeFloor} 层${isBossFloor ? '（镇庭首领层）' : ''}`;
+  const themeCue = resolveFloorDescendedThemeCue(state);
+
+  if (themeCue !== null) {
+    return isBossFloor
+      ? `${base} · ${themeCue} · 先整备遗物再战镇守`
+      : `${base} · ${themeCue}`;
+  }
+  if (isBossFloor) {
+    return `${base} · 备齐遗物再战镇守，留心破盾与换阵`;
+  }
+  if (safeFloor === 2) {
+    return `${base} · 全员升级回血，敌势陡增善用五行克制与 [1/2/3] 换阵`;
+  }
+  if (safeFloor >= 3) {
+    return `${base} · 深层强敌环伺，善用神龛整备与 [1/2/3] 换阵续航`;
+  }
+  return base;
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
@@ -10334,7 +10380,7 @@ function formatWhisperForEvent(
       return `${prefix}蚀潮涌漫 · ${actorName} 1 血保底未损`;
     }
     case 'floor_descended':
-      return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
+      return formatFloorDescendedFeedLine(state, ev, prefix);
     case 'fled':
       return ev.succeeded
         ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}）`
