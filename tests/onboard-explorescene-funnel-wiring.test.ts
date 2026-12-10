@@ -125,21 +125,37 @@ class FakeElement {
   public readonly tagName: string;
   public id = '';
   public className = '';
-  public hidden = false;
   public disabled = false;
+  public readOnly = false;
   public type = '';
   public title = '';
+  public value = '';
+  public placeholder = '';
+  public rows = 0;
   public tabIndex = -1;
   public width = 0;
   public height = 0;
   public isContentEditable = false;
   public parentNode: FakeElement | null = null;
-  public readonly style: Record<string, string> = {};
+  public readonly style: Record<string, string>;
   public readonly dataset: Record<string, string> = {};
   public readonly attributes = new Map<string, string>();
   public readonly children: FakeElement[] = [];
   public readonly listeners = new Map<string, Set<(ev: unknown) => void>>();
+  private _hidden = false;
   private _text = '';
+  private readonly _styleBacking: Record<string, string> = {};
+
+  public writeStats = {
+    textContent: 0,
+    hidden: 0,
+    setAttribute: 0,
+    removeAttribute: 0,
+    style: 0,
+    replaceChildren: 0,
+    appendChild: 0,
+    classToggle: 0,
+  };
 
   public readonly classList = {
     add: (...tokens: string[]) => {
@@ -149,6 +165,7 @@ class FakeElement {
       for (const t of tokens) this.classList.toggle(t, false);
     },
     toggle: (token: string, force?: boolean) => {
+      this.writeStats.classToggle += 1;
       const list = this.className.split(/\s+/).filter(Boolean);
       const has = list.includes(token);
       const want = force === undefined ? !has : force;
@@ -162,6 +179,23 @@ class FakeElement {
 
   constructor(tag: string) {
     this.tagName = tag.toUpperCase();
+    this.style = new Proxy(this._styleBacking, {
+      set: (target, prop, value) => {
+        this.writeStats.style += 1;
+        target[String(prop)] = String(value);
+        return true;
+      },
+      get: (target, prop) => target[String(prop)],
+    });
+  }
+
+  public get hidden(): boolean {
+    return this._hidden;
+  }
+
+  public set hidden(v: boolean) {
+    this.writeStats.hidden += 1;
+    this._hidden = Boolean(v);
   }
 
   public get textContent(): string {
@@ -171,12 +205,47 @@ class FakeElement {
   }
 
   public set textContent(v: string) {
+    this.writeStats.textContent += 1;
     this._text = v;
     for (const c of this.children) c.parentNode = null;
     this.children.length = 0;
   }
 
+  public resetWriteStatsDeep(): void {
+    this.writeStats = {
+      textContent: 0,
+      hidden: 0,
+      setAttribute: 0,
+      removeAttribute: 0,
+      style: 0,
+      replaceChildren: 0,
+      appendChild: 0,
+      classToggle: 0,
+    };
+    for (const c of this.children) {
+      c.resetWriteStatsDeep();
+    }
+  }
+
+  public totalWritesDeep(): number {
+    const s = this.writeStats;
+    let sum =
+      s.textContent +
+      s.hidden +
+      s.setAttribute +
+      s.removeAttribute +
+      s.style +
+      s.replaceChildren +
+      s.appendChild +
+      s.classToggle;
+    for (const c of this.children) {
+      sum += c.totalWritesDeep();
+    }
+    return sum;
+  }
+
   public appendChild<T extends FakeElement>(c: T): T {
+    this.writeStats.appendChild += 1;
     c.parentNode = this;
     this.children.push(c);
     return c;
@@ -191,6 +260,7 @@ class FakeElement {
   }
 
   public replaceChildren(...nodes: FakeElement[]): void {
+    this.writeStats.replaceChildren += 1;
     for (const c of this.children) c.parentNode = null;
     this.children.length = 0;
     this._text = '';
@@ -202,6 +272,7 @@ class FakeElement {
   }
 
   public setAttribute(k: string, v: string): void {
+    this.writeStats.setAttribute += 1;
     this.attributes.set(k, String(v));
   }
 
@@ -210,6 +281,7 @@ class FakeElement {
   }
 
   public removeAttribute(k: string): void {
+    this.writeStats.removeAttribute += 1;
     this.attributes.delete(k);
   }
 
@@ -228,6 +300,7 @@ class FakeElement {
 
   public focus(): void {}
   public blur(): void {}
+  public select(): void {}
   public getBoundingClientRect(): { left: number; top: number; width: number; height: number; right: number; bottom: number } {
     return { left: 0, top: 0, width: 1280, height: 720, right: 1280, bottom: 720 };
   }
@@ -251,6 +324,20 @@ class FakeElement {
     };
     visit(this);
     return out;
+  }
+
+  public findAll(pred: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (n: FakeElement): void => {
+      if (pred(n)) out.push(n);
+      for (const c of n.children) visit(c);
+    };
+    visit(this);
+    return out;
+  }
+
+  public findByClass(token: string): FakeElement | null {
+    return this.findAll((el) => el.classList.contains(token))[0] ?? null;
   }
 
   public getContext(): CanvasRenderingContext2D {
@@ -426,8 +513,11 @@ interface HeadlessExploreSceneHandle {
   embarkFromBaseCamp(): void;
   handleRestartRequest(seedOverride?: number): void;
   launchHubRun(options?: { readonly ensureMeta?: boolean; readonly seedOverride?: number }): void;
+  openChronicle(): void;
   refreshViewModel(): void;
   getOnboardingFunnelState(): OnboardingFunnelState | null;
+  getOnboardingFunnelReportForChronicle?(): unknown;
+  chronicleModal: { isOpen(): boolean; close(): void } | null;
   currentVm: UiViewModel;
   runState: RunState | null;
   metaProgress: MetaProgress | null;
@@ -1148,5 +1238,151 @@ describe('M5-1 ExploreScene 14-step local onboarding funnel wiring (F-09)', () =
     expect(afterDisposeRecreate?.milestones.run1_started).toBeUndefined();
     expect(afterDisposeRecreate?.runsObserved).toBe(0);
     expect(afterDisposeRecreate).toEqual(loadOnboardingFunnel(env.storage.api));
+  });
+
+  // ===========================================================================
+  // 7. M4-2C: Live 14-Step Onboarding Funnel Wiring into [H] 夜行志 Chronicle Modal
+  // ===========================================================================
+
+  it('wires memoized 14-step onboarding funnel report into Chronicle modal on open/refresh, hides it in preview/isolated boots, and clears cache on shutdown', () => {
+    let nowMs = 1_700_040_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+
+    // (a) Persistent mode: boot -> openChronicle() -> 1/14 · 7% & 首次移动探索 -> live move update -> 2/14 · 14% -> zero redundant DOM writes
+    const env = installHeadlessEnv({ search: '' });
+    const scene = mountScene(env);
+
+    expect(scene.isPreview).toBe(false);
+    expect(scene.persistMeta).toBe(true);
+
+    scene.openChronicle();
+    expect(scene.chronicleModal?.isOpen()).toBe(true);
+
+    const dialog = env.host.findByClass('nc-chronicle-card')!;
+    const onboarding = env.host.findByClass('nc-chronicle-onboarding')!;
+    const countEl = env.host.findByClass('nc-chronicle-onboarding-count')!;
+    const trackEl = env.host.findByClass('nc-chronicle-onboarding-track')!;
+    const fillEl = env.host.findByClass('nc-chronicle-onboarding-fill')!;
+    const nextEl = env.host.findByClass('nc-chronicle-onboarding-next')!;
+
+    expect(onboarding).not.toBeNull();
+    expect(onboarding.hidden).toBe(false);
+    expect(countEl.textContent).toBe('1/14 · 7%');
+    expect(trackEl.getAttribute('aria-valuemin')).toBe('0');
+    expect(trackEl.getAttribute('aria-valuemax')).toBe('14');
+    expect(trackEl.getAttribute('aria-valuenow')).toBe('1');
+    expect(fillEl.style.width).toBe('7%');
+    expect(nextEl.textContent).toBe('下一步可体验：首次移动探索');
+
+    // Reference memoization & zero redundant DOM writes on repeated refreshViewModel() while open
+    const memoReportBefore = scene.getOnboardingFunnelReportForChronicle?.();
+    expect(memoReportBefore).not.toBeNull();
+    dialog.resetWriteStatsDeep();
+    scene.refreshViewModel();
+    scene.refreshViewModel();
+    scene.refreshViewModel();
+    expect(onboarding.totalWritesDeep()).toBe(0);
+    expect(dialog.totalWritesDeep()).toBe(0);
+    expect(scene.getOnboardingFunnelReportForChronicle?.()).toBe(memoReportBefore);
+
+    // Moving 1 step while Chronicle stays open updates live via refreshViewModel() -> 2/14 · 14%
+    nowMs += 1_500;
+    const dir1 = findSafeExploreMoveDir(scene.runState!);
+    scene.dispatch({ type: 'move', dir: dir1 });
+
+    expect(onboarding.hidden).toBe(false);
+    expect(countEl.textContent).toBe('2/14 · 14%');
+    expect(trackEl.getAttribute('aria-valuenow')).toBe('2');
+    expect(fillEl.style.width).toBe('14%');
+    expect(nextEl.textContent).toBe('下一步可体验：首次遭遇战斗');
+
+    // Memoized reference updates cleanly and repeated refreshViewModel() does 0 redundant DOM writes
+    const memoReportAfterMove = scene.getOnboardingFunnelReportForChronicle?.();
+    expect(memoReportAfterMove).not.toBe(memoReportBefore);
+    dialog.resetWriteStatsDeep();
+    scene.refreshViewModel();
+    scene.refreshViewModel();
+    expect(onboarding.totalWritesDeep()).toBe(0);
+    expect(dialog.totalWritesDeep()).toBe(0);
+    expect(scene.getOnboardingFunnelReportForChronicle?.()).toBe(memoReportAfterMove);
+
+    // Close and reopen via openChronicle() -> preserves live 2/14 · 14% cleanly
+    scene.chronicleModal!.close();
+    expect(scene.chronicleModal?.isOpen()).toBe(false);
+    expect(onboarding.hidden).toBe(true);
+
+    scene.openChronicle();
+    expect(scene.chronicleModal?.isOpen()).toBe(true);
+    expect(onboarding.hidden).toBe(false);
+    expect(countEl.textContent).toBe('2/14 · 14%');
+    expect(nextEl.textContent).toBe('下一步可体验：首次遭遇战斗');
+
+    // (c) handleSceneShutdown() -> clearOnboardingFunnel() -> create() -> openChronicle() shows fresh 0/14 · 0%
+    scene.handleSceneShutdown();
+    expect(clearOnboardingFunnel(env.storage.api)).toBe(true);
+    expect(env.storage.data.has(ONBOARDING_FUNNEL_STORAGE_KEY)).toBe(false);
+
+    nowMs += 5_000;
+    scene.create();
+    scene.openChronicle();
+    expect(scene.chronicleModal?.isOpen()).toBe(true);
+
+    const freshOnboarding = env.host.findByClass('nc-chronicle-onboarding')!;
+    const freshCountEl = env.host.findByClass('nc-chronicle-onboarding-count')!;
+    const freshTrackEl = env.host.findByClass('nc-chronicle-onboarding-track')!;
+    const freshFillEl = env.host.findByClass('nc-chronicle-onboarding-fill')!;
+    const freshNextEl = env.host.findByClass('nc-chronicle-onboarding-next')!;
+
+    expect(freshOnboarding.hidden).toBe(false);
+    expect(freshCountEl.textContent).toBe('0/14 · 0%');
+    expect(freshTrackEl.getAttribute('aria-valuenow')).toBe('0');
+    expect(freshFillEl.style.width).toBe('0%');
+    expect(freshNextEl.textContent).toBe('下一步可体验：首夜启程');
+
+    // Moving after fresh create (with Chronicle closed) then reopening updates cleanly to 1/14 · 7%
+    scene.chronicleModal!.close();
+    nowMs += 1_000;
+    scene.dispatch({ type: 'move', dir: findSafeExploreMoveDir(scene.runState!) });
+    scene.openChronicle();
+    expect(freshOnboarding.hidden).toBe(false);
+    expect(freshCountEl.textContent).toBe('1/14 · 7%');
+
+    env.restore();
+    activeEnv = null;
+
+    // (b) Preview mode (isPreview: true) & isolated ?seed= / ?fresh=1 boots:
+    //     opening Chronicle keeps .nc-chronicle-onboarding hidden with 0 funnel storage reads/writes
+    const sentinel = JSON.stringify({ sentinel: true });
+    for (const isolatedCase of [
+      { search: '?preview=dungeon', expectPreview: true },
+      { search: '?preview=base_camp', expectPreview: true },
+      { search: '?seed=7001', expectPreview: false },
+      { search: '?fresh=1', expectPreview: false },
+    ]) {
+      const storage = createTrackedStorage({ [ONBOARDING_FUNNEL_STORAGE_KEY]: sentinel });
+      const isolatedEnv = installHeadlessEnv({ search: isolatedCase.search, storage });
+      const isolatedScene = mountScene(isolatedEnv);
+
+      expect(isolatedScene.isPreview).toBe(isolatedCase.expectPreview);
+      expect(isolatedScene.persistMeta).toBe(false);
+
+      isolatedScene.openChronicle();
+      expect(isolatedScene.chronicleModal?.isOpen()).toBe(true);
+
+      const isolatedOnboarding = isolatedEnv.host.findByClass('nc-chronicle-onboarding')!;
+      expect(isolatedOnboarding).not.toBeNull();
+      expect(isolatedOnboarding.hidden).toBe(true);
+
+      isolatedScene.refreshViewModel();
+      expect(isolatedOnboarding.hidden).toBe(true);
+
+      expect(storage.getKeys.filter((k) => k === ONBOARDING_FUNNEL_STORAGE_KEY)).toEqual([]);
+      expect(storage.setKeys.filter((k) => k === ONBOARDING_FUNNEL_STORAGE_KEY)).toEqual([]);
+      expect(storage.removeKeys.filter((k) => k === ONBOARDING_FUNNEL_STORAGE_KEY)).toEqual([]);
+      expect(storage.data.get(ONBOARDING_FUNNEL_STORAGE_KEY)).toBe(sentinel);
+
+      isolatedEnv.restore();
+      activeEnv = null;
+    }
   });
 });
