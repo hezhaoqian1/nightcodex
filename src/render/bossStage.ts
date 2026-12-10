@@ -898,17 +898,17 @@ export function drawBossEntranceWarning(
     ctx.globalAlpha = clamp(baseAlpha * alpha * pulse, 0, 1); setDash(ctx, DASH_EMPTY);
     const pad = VIEWPORT.safePadding; const maxW = Math.max(160, width - pad * 2);
     const stripW = clamp(Math.max(measurePx(ctx, FONT_SANS_13_B, strCache.entTag, 13), measurePx(ctx, FONT_SANS_14_B, strCache.entWarn, 14)) + 64, Math.min(340, maxW), maxW);
-    const stripH = 50; const stripX = Math.round((width - stripW) * 0.5);
+    const stripH = 42; const stripX = Math.round((width - stripW) * 0.5);
     const stripY = height <= 650
-      ? clamp(Math.min(Math.round(height * 0.42) + 46, height - 256 - stripH), pad, Math.max(pad, height - 256 - stripH))
-      : clamp(Math.round(height * 0.42) + 34, pad, Math.max(pad, height - 332 - stripH));
+      ? clamp(Math.min(Math.round(height * 0.42) + 73, height - 256 - stripH), pad, Math.max(pad, height - 256 - stripH))
+      : clamp(Math.round(height * 0.42) + 52, pad, Math.max(pad, height - 324 - stripH));
     traceChamfer(ctx, stripX, stripY, stripW, stripH, 5); paint(ctx, BANNER_BG);
     ctx.fillStyle = PALETTE.amberPrimary; ctx.fillRect(stripX + 4, stripY, stripW - 8, 1); ctx.fillRect(stripX + 4, stripY + stripH - 1, stripW - 8, 1);
     traceDiamond(ctx, stripX + 12, stripY + stripH * 0.5, 4, 4); paint(ctx, PALETTE.dangerCoral);
     traceDiamond(ctx, stripX + stripW - 12, stripY + stripH * 0.5, 4, 4); paint(ctx, PALETTE.dangerCoral);
     const maxTW = Math.max(60, stripW - 44);
-    drawText(ctx, FONT_SANS_13_B, strCache.entTag, width * 0.5, stripY + 15, PALETTE.dangerCoral, 'center', 2.4, maxTW);
-    drawText(ctx, FONT_SANS_14_B, strCache.entWarn, width * 0.5, stripY + 35, PALETTE.amberBright, 'center', 2.6, maxTW);
+    drawText(ctx, FONT_SANS_13_B, strCache.entTag, width * 0.5, stripY + 13, PALETTE.dangerCoral, 'center', 2.4, maxTW);
+    drawText(ctx, FONT_SANS_14_B, strCache.entWarn, width * 0.5, stripY + 30, PALETTE.amberBright, 'center', 2.6, maxTW);
   } finally { ctx.globalAlpha = baseAlpha; ctx.restore(); }
 }
 
