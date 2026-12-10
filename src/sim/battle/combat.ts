@@ -3407,19 +3407,19 @@ function resolveSpeedOrderedBattleTurn(
     const ultRes = resolveBossUltimateExecution({ bossState, enemies, partyMembers, activeIndex, defenseBp: relicProfile.defenseBp });
     bossState = ultRes.bossState; enemies = syncEnemyRows(ultRes.enemies); partyMembers = ultRes.partyMembers;
     damageTaken += ultRes.damageTaken; creaturesLost += ultRes.creaturesLost; events.push(...ultRes.events);
-    let effectiveUltBroken = ultRes.brokenTargetIndices;
-    const prevUltActiveIdx = activeIndex;
     if (ultRes.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
       const over = promoteReplacementOrGameover(ultRes.bossSpeciesId || 'boss_ultimate');
       if (over !== null) return over;
-      effectiveUltBroken = ultRes.brokenTargetIndices.map((idx) => (idx === prevUltActiveIdx ? activeIndex : idx));
     }
+    const effectiveUltBroken = resolveEffectiveBossUltBrokenIndices(
+      ultRes.brokenTargetIndices, partyMembers, activeIndex,
+    );
     const ultBossIdx = enemies.findIndex((e) => e.uid === bossState!.bossUid);
     if (content !== undefined && ultBossIdx >= 0 && (ultRes.damagedTargetIndices.length > 0 || effectiveUltBroken.length > 0)) {
       const ultCascade = triggerHitAndBreakPassives({
         state: buildPassiveState(), attackerSide: 'enemy', attackerIndex: ultBossIdx,
         brokenTargetIndices: (enemies[ultBossIdx]?.hp ?? 0) > 0 ? effectiveUltBroken : [],
-        damagedTargetIndices: ultRes.damagedTargetIndices, depth: 0, content,
+        damagedTargetIndices: ultRes.damagedTargetIndices, depth: 1, content,
       });
       if (applyPassiveState(ultCascade) || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
         const over = promoteReplacementOrGameover(ultRes.bossSpeciesId || 'boss_ultimate');
@@ -5663,4 +5663,48 @@ export function resolveEliteTrialVictoryRewards(
   });
 
   return { dungeon, party, relics, floorHostility };
+}
+
+function resolveEffectiveBossUltBrokenIndices(
+  brokenTargetIndices: readonly number[],
+  partyMembers: readonly CreatureInstance[],
+  activeIndex: number,
+): readonly number[] {
+  if (brokenTargetIndices.length === 0 || partyMembers.length === 0) {
+    return [];
+  }
+  const activeLiving =
+    Number.isInteger(activeIndex) &&
+    activeIndex >= 0 &&
+    activeIndex < partyMembers.length &&
+    (partyMembers[activeIndex]?.hp ?? 0) > 0
+      ? activeIndex
+      : partyMembers.findIndex(
+          (member) => member != null && Number.isFinite(member.hp) && member.hp > 0,
+        );
+  const deduped: number[] = [];
+  const seenIndices = new Set<number>();
+  const seenUids = new Set<string>();
+  for (const rawIdx of brokenTargetIndices) {
+    if (!Number.isInteger(rawIdx) || rawIdx < 0 || rawIdx >= partyMembers.length) {
+      continue;
+    }
+    const rawUnit = partyMembers[rawIdx];
+    const resolvedIdx =
+      rawUnit != null && Number.isFinite(rawUnit.hp) && rawUnit.hp > 0 ? rawIdx : activeLiving;
+    if (resolvedIdx < 0 || resolvedIdx >= partyMembers.length) {
+      continue;
+    }
+    const resolvedUnit = partyMembers[resolvedIdx];
+    if (resolvedUnit == null || !Number.isFinite(resolvedUnit.hp) || resolvedUnit.hp <= 0) {
+      continue;
+    }
+    if (seenIndices.has(resolvedIdx) || seenUids.has(resolvedUnit.uid)) {
+      continue;
+    }
+    seenIndices.add(resolvedIdx);
+    seenUids.add(resolvedUnit.uid);
+    deduped.push(resolvedIdx);
+  }
+  return deduped;
 }
