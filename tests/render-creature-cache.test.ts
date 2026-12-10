@@ -2301,4 +2301,136 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
     const creaturesSrc = fs.readFileSync(path.resolve(__dirname, '../src/render/creatures.ts'), 'utf8');
     expect(creaturesSrc).not.toContain('=>');
   });
+
+  it('11. [R87-5] latches degraded tryDrawWithSourceAtopFlash scratch canvases after bounded consecutive failures while allowing transient recovery & disposeCreatureCaches reset', () => {
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const flashSpec: CreatureRenderSpec = {
+      speciesId: 'r87_5_flash_latch',
+      clan: 'corrode',
+      element: 'water',
+      facing: 'right',
+      hitFlash: 0.8,
+    };
+
+    try {
+      // 1) Transient 1-2 consecutive null getContext failures recover on the SAME document.createElement without disposeCreatureCaches()
+      let transientFail = true;
+      const transientCreateElement = () => {
+        const scratchCtx = createMockCanvas2D();
+        return {
+          width: 0,
+          height: 0,
+          getContext: (kind: string) => {
+            if (kind !== '2d') return null;
+            return transientFail ? null : scratchCtx.ctx;
+          },
+        };
+      };
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: { createElement: transientCreateElement },
+      });
+
+      const transientRec1 = createMockCanvas2D();
+      drawCreature(transientRec1.ctx, flashSpec, 64, 64, 96, 0.1);
+      expect(transientRec1.drawImages).toHaveLength(0);
+      expect(transientRec1.paintOps.length).toBeGreaterThan(5);
+      expect(transientRec1.getSaveDepth()).toBe(0);
+
+      transientFail = false;
+      const transientRec2 = createMockCanvas2D();
+      drawCreature(transientRec2.ctx, flashSpec, 64, 64, 96, 0.2);
+      expect(transientRec2.drawImages).toHaveLength(1);
+      expect(transientRec2.getSaveDepth()).toBe(0);
+
+      // 2) Permanently degraded modes (null getContext, throwing getContext, hostile width setter, throwing createElement)
+      // latch after bounded probes (3..5), allocate 0 canvases afterwards, and reset on disposeCreatureCaches()
+      for (const mode of ['null-ctx', 'throw-ctx', 'hostile-setter', 'throw-createElement'] as const) {
+        disposeCreatureCaches();
+        let createCalls = 0;
+        let degraded = true;
+        const created: Array<{ width: number; height: number }> = [];
+        const sharedCreateElement = () => {
+          createCalls += 1;
+          if (degraded && mode === 'throw-createElement') {
+            throw new Error('flash-createElement-broken');
+          }
+          const scratchCtx = createMockCanvas2D();
+          let w = 0;
+          let h = 0;
+          const canvas = {
+            get width() {
+              return w;
+            },
+            set width(v: number) {
+              if (degraded && mode === 'hostile-setter' && v > 0) {
+                throw new Error('flash-hostile-width-setter');
+              }
+              w = v;
+            },
+            get height() {
+              return h;
+            },
+            set height(v: number) {
+              h = v;
+            },
+            getContext: (kind: string) => {
+              if (kind !== '2d') return null;
+              if (degraded) {
+                if (mode === 'null-ctx') return null;
+                if (mode === 'throw-ctx') throw new Error('flash-getContext-broken');
+              }
+              return scratchCtx.ctx;
+            },
+          };
+          created.push(canvas);
+          return canvas;
+        };
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          writable: true,
+          value: { createElement: sharedCreateElement },
+        });
+
+        for (let i = 0; i < 15; i += 1) {
+          const rec = createMockCanvas2D();
+          expect(() => drawCreature(rec.ctx, flashSpec, 64, 64, 96, i * 0.1)).not.toThrow();
+          expect(rec.drawImages).toHaveLength(0);
+          expect(rec.paintOps.length).toBeGreaterThan(5);
+          expect(rec.getSaveDepth()).toBe(0);
+        }
+        expect(createCalls, `${mode}: flash scratch probes bounded 3..5`).toBeGreaterThanOrEqual(3);
+        expect(createCalls, `${mode}: flash scratch probes bounded 3..5`).toBeLessThanOrEqual(5);
+
+        const latchedCalls = createCalls;
+        for (let i = 0; i < 10; i += 1) {
+          const rec = createMockCanvas2D();
+          drawCreature(rec.ctx, flashSpec, 64, 64, 96, i * 0.1);
+          expect(rec.drawImages).toHaveLength(0);
+          expect(rec.paintOps.length).toBeGreaterThan(5);
+        }
+        expect(createCalls, `${mode}: latched -> 0 new allocations`).toBe(latchedCalls);
+        for (const c of created) {
+          expect(c.width).toBe(0);
+          expect(c.height).toBe(0);
+        }
+
+        // 3) disposeCreatureCaches() clears the latch so the same createElement resumes source-atop caching
+        degraded = false;
+        disposeCreatureCaches();
+        const afterDisposeRec = createMockCanvas2D();
+        expect(() => drawCreature(afterDisposeRec.ctx, flashSpec, 64, 64, 96, 0.3)).not.toThrow();
+        expect(afterDisposeRec.drawImages, `${mode}: source-atop recovers after disposeCreatureCaches()`).toHaveLength(1);
+        expect(afterDisposeRec.getSaveDepth()).toBe(0);
+      }
+    } finally {
+      disposeCreatureCaches();
+      if (prevDocDesc === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      }
+    }
+  });
 });
