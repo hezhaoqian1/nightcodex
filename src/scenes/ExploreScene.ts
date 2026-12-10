@@ -43,6 +43,7 @@ import {
 } from '../render/fxSkillCatalog';
 import {
   ELEMENT_COLORS,
+  ELEMENT_LABELS,
   PALETTE,
   registerAlphaTableHex,
   withAlpha,
@@ -5504,6 +5505,8 @@ export class ExploreScene extends Phaser.Scene {
   private battleTurnCadenceStateKey: string | null = null;
   private deferredBattleTurnAction: DeferredBattleTurnAction | null = null;
   private lastDispatchedBattleTurnAction: DeferredBattleTurnAction | null = null;
+  private lastDispatchedBattleActorUid: string | null = null;
+  private lastDispatchedPactAttemptConsumed = false;
   private activeDispatchBattleTurnAction: DeferredBattleTurnAction | null = null;
   private battleEntranceExploreVm: UiViewModel | null = null;
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
@@ -6042,11 +6045,41 @@ export class ExploreScene extends Phaser.Scene {
     return `${state.seed}:${state.floor}:${state.battle.encounterId}:${state.battle.turn}:${state.tick}`;
   }
 
+  private getActiveLivingBattleActorUid(
+    state: RunState | null | undefined = this.runState,
+  ): string | null {
+    if (
+      state == null ||
+      state.phase !== 'battle' ||
+      state.battle == null ||
+      !Array.isArray(state.party?.members)
+    ) {
+      return null;
+    }
+    const activeIdx = state.party.activeIndex;
+    if (!Number.isInteger(activeIdx) || activeIdx < 0 || activeIdx >= state.party.members.length) {
+      return null;
+    }
+    const member = state.party.members[activeIdx];
+    if (
+      member == null ||
+      !Number.isFinite(member.hp) ||
+      member.hp <= 0 ||
+      typeof member.uid !== 'string' ||
+      member.uid.length === 0
+    ) {
+      return null;
+    }
+    return member.uid;
+  }
+
   private syncBattleTurnCadenceStateValidity(): void {
     if (
-      this.battleTurnCadenceRemainingSec <= 0 &&
-      this.deferredBattleTurnAction === null &&
-      this.lastDispatchedBattleTurnAction === null
+      !(this.battleTurnCadenceRemainingSec > 0) &&
+      this.deferredBattleTurnAction == null &&
+      this.lastDispatchedBattleTurnAction == null &&
+      this.lastDispatchedBattleActorUid == null &&
+      this.lastDispatchedPactAttemptConsumed !== true
     ) {
       this.battleTurnCadenceStateKey = null;
       return;
@@ -6060,10 +6093,17 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private armBattleTurnCadence(dispatchedAction: DeferredBattleTurnAction | null = null): void {
+  private armBattleTurnCadence(
+    dispatchedAction: DeferredBattleTurnAction | null = null,
+    dispatchedActorUid: string | null = this.getActiveLivingBattleActorUid(),
+    pactAttemptConsumed = false,
+  ): void {
     this.battleTurnCadenceRemainingSec = this.getBattleTurnCadenceSec();
     this.deferredBattleTurnAction = null;
     this.lastDispatchedBattleTurnAction = dispatchedAction;
+    this.lastDispatchedBattleActorUid = dispatchedAction !== null ? dispatchedActorUid : null;
+    this.lastDispatchedPactAttemptConsumed =
+      dispatchedAction?.kind === 'pact' && pactAttemptConsumed === true;
     this.battleTurnCadenceStateKey = this.getBattleTurnCadenceStateKey();
   }
 
@@ -6073,6 +6113,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleTurnCadenceRemainingSec = 0;
       this.battleTurnCadenceStateKey = null;
       this.lastDispatchedBattleTurnAction = null;
+      this.lastDispatchedBattleActorUid = null;
+      this.lastDispatchedPactAttemptConsumed = false;
     }
   }
 
@@ -6138,9 +6180,27 @@ export class ExploreScene extends Phaser.Scene {
     this.syncBattleTurnCadenceStateValidity();
     this.hud?.clearSkillInspect?.();
     if (this.battleTurnCadenceRemainingSec > 0) {
+      const currentActorUid = this.getActiveLivingBattleActorUid();
+      const actorSubstituted =
+        this.lastDispatchedBattleActorUid != null &&
+        currentActorUid !== null &&
+        currentActorUid !== this.lastDispatchedBattleActorUid;
+      const switchTarget =
+        action.kind === 'switch' && Array.isArray(this.runState.party?.members)
+          ? this.runState.party.members[action.memberIndex]
+          : undefined;
+      const isDuplicateSwitchBounce =
+        action.kind === 'switch' &&
+        (this.runState.party?.activeIndex === action.memberIndex ||
+          switchTarget == null ||
+          !Number.isFinite(switchTarget.hp) ||
+          switchTarget.hp <= 0);
+      const isConsumedPactBounce =
+        action.kind === 'pact' && this.lastDispatchedPactAttemptConsumed === true;
       if (
-        this.deferredBattleTurnAction === null &&
-        isSameBattleTurnAction(action, this.lastDispatchedBattleTurnAction)
+        this.deferredBattleTurnAction == null &&
+        isSameBattleTurnAction(action, this.lastDispatchedBattleTurnAction) &&
+        (!actorSubstituted || isDuplicateSwitchBounce || isConsumedPactBounce)
       ) {
         // Absorb accidental duplicate bounce inside the cadence window so double-tap / double-click
         // never auto-replays a surprise 2nd attack or burns a 2nd scarce pact attempt.
@@ -9581,8 +9641,10 @@ export class ExploreScene extends Phaser.Scene {
 
     if (
       this.battleTurnCadenceRemainingSec > 0 ||
-      this.deferredBattleTurnAction !== null ||
-      this.lastDispatchedBattleTurnAction !== null
+      this.deferredBattleTurnAction != null ||
+      this.lastDispatchedBattleTurnAction != null ||
+      this.lastDispatchedBattleActorUid != null ||
+      this.lastDispatchedPactAttemptConsumed === true
     ) {
       this.syncBattleTurnCadenceStateValidity();
       if (
@@ -9600,6 +9662,8 @@ export class ExploreScene extends Phaser.Scene {
         }
         if (this.battleTurnCadenceRemainingSec <= 0) {
           this.lastDispatchedBattleTurnAction = null;
+          this.lastDispatchedBattleActorUid = null;
+          this.lastDispatchedPactAttemptConsumed = false;
           if (
             this.deferredBattleTurnAction !== null &&
             !this.isBattleEntranceInputLocked()
@@ -9883,6 +9947,8 @@ export class ExploreScene extends Phaser.Scene {
     this.hasManualTargetSelection = true;
     if (targetChanged) {
       this.lastDispatchedBattleTurnAction = null;
+      this.lastDispatchedBattleActorUid = null;
+      this.lastDispatchedPactAttemptConsumed = false;
     }
     this.audio.playCue('ui-click', { variant: 'focus' });
     this.refreshViewModel();
@@ -12732,6 +12798,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
+    const prevActiveBattleActorUid = this.getActiveLivingBattleActorUid(prevState);
     const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
     if (
@@ -12749,8 +12816,15 @@ export class ExploreScene extends Phaser.Scene {
       nextState.battle !== null &&
       nextState.battle.turn > prevState.battle.turn
     ) {
+      const dispatchedAction =
+        this.activeDispatchBattleTurnAction ?? toBattleTurnActionFromInput(input);
+      const pactAttemptConsumed =
+        dispatchedAction?.kind === 'pact' &&
+        nextState.battle.pactAttempts > prevState.battle.pactAttempts;
       this.armBattleTurnCadence(
-        this.activeDispatchBattleTurnAction ?? toBattleTurnActionFromInput(input),
+        dispatchedAction,
+        prevActiveBattleActorUid,
+        pactAttemptConsumed,
       );
     }
     if (
@@ -21404,6 +21478,16 @@ export class ExploreScene extends Phaser.Scene {
 
     const intentVisual = intent !== null ? this.resolveIntentVisual(intent, false) : null;
     const tokenGap = 8;
+    const hasOwnElemColor =
+      typeof foe.element === 'string' &&
+      Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, foe.element);
+    const elemColor = hasOwnElemColor ? ELEMENT_COLORS[foe.element] : PALETTE.textPrimary;
+    const hasOwnElemLabel =
+      typeof foe.element === 'string' &&
+      Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, foe.element);
+    const elemLabel = hasOwnElemLabel ? ELEMENT_LABELS[foe.element] : '';
+    const elemSlotOffset = hasOwnElemLabel ? 33 : 19;
+    const elemSlotPad = hasOwnElemLabel ? 39 : 25;
     if (!isWarmup && this.backFoeMiniLayoutCtx !== ctx) {
       this.backFoeMiniLayoutCache.clear();
       this.backFoeMiniLayoutCtx = ctx;
@@ -21549,12 +21633,19 @@ export class ExploreScene extends Phaser.Scene {
           intentVisual !== null
             ? this.measureMono12CeilWidth(ctx, intentVisual.miniText)
             : 0;
-        const hasSecondaryRow = hasIntent || rawTokens.length > 0;
+        const isStatusOnlyRow = !hasIntent && rawTokens.length > 0;
+        const statusRowElemPad = hasOwnElemLabel ? 34 : 25;
+        const rowTokenGap = isStatusOnlyRow && hasOwnElemLabel ? 4 : tokenGap;
+        let effectiveRawTotalW = rawTotalW;
+        if (rowTokenGap !== tokenGap && rawTokens.length > 1) {
+          effectiveRawTotalW -= (tokenGap - rowTokenGap) * (rawTokens.length - 1);
+        }
+        const headerRowPad = hasIntent || rawTokens.length > 0 ? 14 : elemSlotPad;
         const pillW = clamp(
           Math.max(
-            hasSecondaryRow ? headerW + 14 : headerW + 25,
-            hasIntent ? intentW + 25 : 0,
-            rawTotalW + (!hasIntent && rawTokens.length > 0 ? 25 : 18),
+            headerW + headerRowPad,
+            hasIntent ? intentW + elemSlotPad : 0,
+            effectiveRawTotalW + (isStatusOnlyRow ? statusRowElemPad : 18),
           ),
           148,
           178,
@@ -21563,15 +21654,15 @@ export class ExploreScene extends Phaser.Scene {
         const displayTokens = fitBackFoeMiniTokens(
           rawTokens,
           rawWidths,
-          pillW - (!hasIntent && rawTokens.length > 0 ? 25 : 16),
-          tokenGap,
+          pillW - (isStatusOnlyRow ? statusRowElemPad : 16),
+          rowTokenGap,
           plusBadgeW,
         );
         let tokenWidths: readonly number[];
         let tokensTotalW = 0;
         if (displayTokens === rawTokens) {
           tokenWidths = rawWidths;
-          tokensTotalW = rawTotalW;
+          tokensTotalW = effectiveRawTotalW;
         } else {
           const fittedWidths: number[] = [];
           for (let i = 0; i < displayTokens.length; i += 1) {
@@ -21581,7 +21672,7 @@ export class ExploreScene extends Phaser.Scene {
             tokensTotalW += w;
           }
           if (displayTokens.length > 1) {
-            tokensTotalW += tokenGap * (displayTokens.length - 1);
+            tokensTotalW += rowTokenGap * (displayTokens.length - 1);
           }
           tokenWidths = fittedWidths;
         }
@@ -21674,16 +21765,12 @@ export class ExploreScene extends Phaser.Scene {
     ctx.fillStyle = isSelectedTarget ? PALETTE.amberPrimary : PALETTE.foeOchre;
     ctx.fillRect(pillX + 1, pillY + 1, 3, pillH - 2);
 
-    // 12px WuXing element emblem: docks in Row-2 left slot (intent row, or status row when intent is null) so Row-1 keeps full 164px (R61 <=1.08x) & >=5px inset; falls back to Row-1 only on single-row plates
+    // 12px WuXing element emblem + explicit text WuXing tag (`金`/`木`/`水`/`火`/`土`): docks in Row-2 left slot (intent row, or status row when intent is null) so Row-1 keeps full 164px (R61 <=1.08x) & >=5px inset; falls back to Row-1 only on single-row plates
     const hasIntentRow = intentVisual !== null;
     const emblemInStatusRow = !hasIntentRow && hasStatuses;
     const emblemInHeaderRow = !hasIntentRow && !hasStatuses;
     const emblemCx = pillX + 11;
     const emblemCy = hasIntentRow ? pillY + 32 : emblemInStatusRow ? pillY + 31.5 : pillY + 12;
-    const hasOwnElemColor =
-      typeof foe.element === 'string' &&
-      Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, foe.element);
-    const elemColor = hasOwnElemColor ? ELEMENT_COLORS[foe.element] : PALETTE.textPrimary;
     ctx.beginPath();
     ctx.arc(emblemCx, emblemCy, 5, 0, Math.PI * 2);
     ctx.fillStyle = PALETTE.bgAbyss;
@@ -21695,10 +21782,16 @@ export class ExploreScene extends Phaser.Scene {
       drawElementEmblem(ctx, foe.element, emblemCx, emblemCy, 12);
     }
 
-    const headerMaxW = emblemInHeaderRow ? pillW - 25 : pillW - 14;
-    const headerCenterX = (emblemInHeaderRow ? pillX + 19 : pillX + 8) + headerMaxW * 0.5;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    if (elemLabel.length > 0) {
+      const elemLabelX = emblemInStatusRow ? pillX + 23 : pillX + 24;
+      drawHaloText(ctx, elemLabel, elemLabelX, emblemCy, elemColor, 2, 13);
+    }
+
+    const headerMaxW = emblemInHeaderRow ? pillW - elemSlotPad : pillW - 14;
+    const headerLeftX = emblemInHeaderRow ? pillX + elemSlotOffset : pillX + 8;
+    const headerCenterX = headerLeftX + headerMaxW * 0.5;
     drawHaloText(
       ctx,
       headerText,
@@ -21718,11 +21811,11 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
-      const intentMaxW = pillW - 25;
+      const intentMaxW = pillW - elemSlotPad;
       drawHaloText(
         ctx,
         intentVisual.miniText,
-        pillX + 19 + intentMaxW * 0.5,
+        pillX + elemSlotOffset + intentMaxW * 0.5,
         nextRowY + 10.5,
         intentVisual.textColor,
         2,
@@ -21739,9 +21832,17 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
-      const statusLeftBound = emblemInStatusRow ? pillX + 19 : pillX + 10;
-      const statusSpanW = emblemInStatusRow ? pillW - 25 : pillW - 2;
-      const statusBaseX = emblemInStatusRow ? pillX + 19 : pillX + 2;
+      const rowTokenGap = emblemInStatusRow && hasOwnElemLabel ? 4 : tokenGap;
+      const statusLeftBound = emblemInStatusRow
+        ? pillX + (hasOwnElemLabel ? 30 : 19)
+        : pillX + 10;
+      const statusSpanW = emblemInStatusRow
+        ? pillW - (hasOwnElemLabel ? 34 : 25)
+        : pillW - 2;
+      const statusBaseX = emblemInStatusRow
+        ? pillX + (hasOwnElemLabel ? 30 : 19)
+        : pillX + 2;
+      const statusRightPad = emblemInStatusRow && hasOwnElemLabel ? 4 : 6;
       let cursorX = Math.max(
         statusLeftBound,
         Math.round(statusBaseX + (statusSpanW - tokensTotalW) * 0.5),
@@ -21753,7 +21854,7 @@ export class ExploreScene extends Phaser.Scene {
           continue;
         }
         const w = tokenWidths[i] ?? 0;
-        const maxRemainingW = pillX + pillW - 6 - cursorX;
+        const maxRemainingW = pillX + pillW - statusRightPad - cursorX;
         if (i > 0 && w > maxRemainingW) {
           break;
         }
@@ -21766,7 +21867,7 @@ export class ExploreScene extends Phaser.Scene {
           2,
           Math.max(20, maxRemainingW),
         );
-        cursorX += Math.min(w, maxRemainingW) + tokenGap;
+        cursorX += Math.min(w, maxRemainingW) + rowTokenGap;
       }
     }
     } finally {

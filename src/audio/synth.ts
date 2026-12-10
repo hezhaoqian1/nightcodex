@@ -1500,6 +1500,7 @@ export class NightcodexAudio {
     const prevTarget = this.muted ? 0 : this.masterVolume;
     this.masterVolume = clamped;
     this.applyMasterGain(prevTarget);
+    this.syncAmbienceBedLifecycle();
   }
 
   public getMasterVolume(): number {
@@ -1554,6 +1555,20 @@ export class NightcodexAudio {
   public setReducedStimulus(enabled: boolean): void {
     const next = Boolean(enabled);
     if (this.reducedStimulus === next) {
+      if (
+        next &&
+        this.ambienceGainDesynced &&
+        !this.disposed &&
+        this.ctx !== null &&
+        this.ctx.state !== 'closed'
+      ) {
+        try {
+          const nowCtx = this.getSafeCurrentTime(this.ctx);
+          this.resyncDesyncedAmbienceGain(nowCtx);
+        } catch {
+          // Non-fatal: still resync ambience bed if ctx.currentTime throws.
+        }
+      }
       if (this.ambienceBed?.desynced === true && !this.ambienceFadingOut) {
         this.applyAmbienceReducedStimulus();
       }
@@ -2491,7 +2506,7 @@ export class NightcodexAudio {
   /**
    * Starts (or smoothly crossfades mode / cancels an in-flight fade-out of) the nocturnal
    * courtyard ambience: pink-noise LFO breeze + sparse guqin pentatonic harmonics (6–14s).
-   * Releases idle DSP bed nodes while muted, zero ambience volume, or background-suspended
+   * Releases idle DSP bed nodes while muted, zero master/ambience volume, or background-suspended
    * and seamlessly restores them once audible again.
    */
   public startAmbience(mode: AmbienceMode = 'normal'): boolean {
@@ -2516,7 +2531,12 @@ export class NightcodexAudio {
     this.ambienceMode = nextMode;
     this.ambienceDesired = true;
 
-    if (this.muted || this.ambienceVolume <= 0 || this.backgroundSuspended) {
+    if (
+      this.muted ||
+      this.masterVolume <= 0 ||
+      this.ambienceVolume <= 0 ||
+      this.backgroundSuspended
+    ) {
       if (this.ambienceFadingOut) {
         this.clearAmbienceFadeOutTimer();
       }
@@ -2580,6 +2600,7 @@ export class NightcodexAudio {
       this.ctx === null ||
       this.ctx.state === 'closed' ||
       this.muted ||
+      this.masterVolume <= 0 ||
       this.ambienceVolume <= 0 ||
       this.backgroundSuspended
     ) {
@@ -2962,6 +2983,95 @@ export class NightcodexAudio {
       { time: effectivePruneSec, value: trackedAtPrune.gain, kind: 'linear' },
       { time: recoverEndSec, value: base, kind: 'linear' },
     );
+  }
+
+  /**
+   * Re-synchronizes a desynced `ambienceGain` AudioParam against already-committed
+   * `ambienceDuckKnots` without pruning throttle/anti-stack/limiter/duck state of
+   * still-live calm-mode delayed voices.
+   */
+  private resyncDesyncedAmbienceGain(nowCtx: number): void {
+    if (!this.ambienceGainDesynced || this.ambienceGain === null) {
+      return;
+    }
+    const base = this.getEffectiveAmbienceBaseGain();
+    const knots = this.ambienceDuckKnots;
+    const clockRegressed = this.hasAmbienceClockRegressed(nowCtx);
+    if (clockRegressed) {
+      knots.length = 0;
+      this.ambienceVolumeRamp = null;
+    }
+
+    const futureKnots: AmbienceDuckKnot[] = [];
+    for (let i = 0; i < knots.length; i++) {
+      const knot = knots[i];
+      if (knot !== undefined && knot.time > nowCtx + 1e-6) {
+        futureKnots.push(knot);
+      }
+    }
+
+    const gainEps = getGainEps(base);
+    if (futureKnots.length === 0) {
+      try {
+        const param = this.ambienceGain.gain;
+        const heldAtNow = anchorAndCancelParam(param, nowCtx, base, undefined);
+        linearRampParam(param, base, nowCtx + 0.015);
+        knots.length = 0;
+        const rampEps = getGainEps(Math.max(heldAtNow, base));
+        this.ambienceVolumeRamp =
+          Math.abs(heldAtNow - base) > rampEps
+            ? { startSec: nowCtx, startGain: heldAtNow, endSec: nowCtx + 0.015, endGain: base }
+            : null;
+        this.ambienceGainDesynced = false;
+      } catch {
+        this.ambienceGainDesynced = true;
+      }
+      return;
+    }
+
+    const lastFuture = futureKnots[futureKnots.length - 1]!;
+    if (lastFuture.kind !== 'linear' || Math.abs(lastFuture.value - base) > gainEps) {
+      futureKnots.push({
+        time: Math.max(nowCtx + 0.015, lastFuture.time + 0.8),
+        value: base,
+        kind: 'linear',
+      });
+    }
+
+    try {
+      const param = this.ambienceGain.gain;
+      const heldAtNow = anchorAndCancelParam(param, nowCtx, base, undefined);
+      const replayedKnots: AmbienceDuckKnot[] = [];
+      const firstFuture = futureKnots[0]!;
+      const holdEps = getGainEps(Math.max(heldAtNow, base));
+      if (
+        firstFuture.kind === 'set' &&
+        firstFuture.time > nowCtx + 0.015 + 1e-6 &&
+        Math.abs(heldAtNow - base) > holdEps
+      ) {
+        const recoverKnot: AmbienceDuckKnot = {
+          time: nowCtx + 0.015,
+          value: base,
+          kind: 'linear',
+        };
+        linearRampParam(param, recoverKnot.value, recoverKnot.time);
+        replayedKnots.push(recoverKnot);
+      }
+      for (const knot of futureKnots) {
+        if (knot.kind === 'set') {
+          setParamValue(param, knot.value, knot.time);
+        } else {
+          linearRampParam(param, knot.value, knot.time);
+        }
+        replayedKnots.push(knot);
+      }
+      knots.length = 0;
+      knots.push({ time: nowCtx, value: heldAtNow, kind: 'set' }, ...replayedKnots);
+      this.ambienceVolumeRamp = null;
+      this.ambienceGainDesynced = false;
+    } catch {
+      this.ambienceGainDesynced = true;
+    }
   }
 
   private cancelAmbienceDucksAndRecover(): void {
@@ -3485,6 +3595,7 @@ export class NightcodexAudio {
       this.unlocked &&
       !this.muted &&
       !this.backgroundSuspended &&
+      this.masterVolume > 0 &&
       this.ambienceVolume > 0 &&
       this.ctx !== null &&
       this.ctx.state !== 'closed' &&
@@ -3666,7 +3777,11 @@ export class NightcodexAudio {
     if (this.disposed) {
       return;
     }
-    const shouldSilence = this.muted || this.ambienceVolume <= 0 || this.backgroundSuspended;
+    const shouldSilence =
+      this.muted ||
+      this.masterVolume <= 0 ||
+      this.ambienceVolume <= 0 ||
+      this.backgroundSuspended;
     if (shouldSilence) {
       if (this.ambienceFadingOut) {
         this.stopAmbience();
@@ -4041,7 +4156,11 @@ export class NightcodexAudio {
       return false;
     }
     const base = this.getEffectiveAmbienceBaseGain();
-    if (base <= 0 || (this.sfxVolume <= 0 && !this.sfxGainDesynced)) {
+    if (
+      base <= 0 ||
+      (this.sfxVolume <= 0 && !this.sfxGainDesynced) ||
+      (this.masterVolume <= 0 && !this.masterGainDesynced)
+    ) {
       return false;
     }
     const safeRatio = Number.isFinite(duckRatio) ? clampUnit(duckRatio) : 0.5;
@@ -4358,8 +4477,8 @@ export class NightcodexAudio {
       baseCtxSec: currentCtxSec,
       wallTimeMs: nowWallMs,
     });
-    if (stamps.length > 16) {
-      stamps.splice(0, stamps.length - 16);
+    if (stamps.length > 64) {
+      stamps.splice(0, stamps.length - 64);
     }
   }
 
@@ -7220,6 +7339,7 @@ export class NightcodexAudio {
       this.ambienceFadingOut ||
       this.ambienceBed === null ||
       this.muted ||
+      this.masterVolume <= 0 ||
       this.ambienceVolume <= 0 ||
       this.backgroundSuspended ||
       this.disposed ||
@@ -7261,6 +7381,7 @@ export class NightcodexAudio {
         this.unlocked &&
         !this.muted &&
         !this.backgroundSuspended &&
+        this.masterVolume > 0 &&
         this.ambienceVolume > 0 &&
         !isPausedForPlayback &&
         this.ambienceGain !== null
