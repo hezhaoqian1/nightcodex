@@ -1035,6 +1035,46 @@ describe('[R3-2] creatures.ts bounded scratch canvas, per-context cache release 
       ).not.toThrow();
       expect(spy.drawCount).toBeGreaterThan(0);
       expect(spy.saveDepth).toBe(0);
+
+      // Sub-scenario 2: document.createElement returns a stub canvas WITHOUT .getContext ->
+      // tryDrawWithSourceAtopFlash falls back cleanly AND zeroes stub canvas;
+      // renderCreatureToCanvas throws the normalized error (not raw TypeError) AND zeroes stub canvas.
+      disposeCreatureCaches();
+      const stubCanvases: Array<{ width: number; height: number }> = [];
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: {
+          createElement: () => {
+            const stub = { width: 0, height: 0 };
+            stubCanvases.push(stub);
+            return stub;
+          },
+        },
+      });
+      const spy2 = createSpyCanvas2D();
+      expect(() =>
+        drawCreature(
+          spy2.ctx,
+          { ...sampleSpec, hitFlash: 0.8 },
+          64,
+          64,
+          84,
+          0,
+        ),
+      ).not.toThrow();
+      expect(spy2.drawCount).toBeGreaterThan(0);
+      expect(spy2.saveDepth).toBe(0);
+      expect(stubCanvases).toHaveLength(1);
+      expect(stubCanvases[0]!.width).toBe(0);
+      expect(stubCanvases[0]!.height).toBe(0);
+
+      expect(() => renderCreatureToCanvas(sampleSpec, 64, 0)).toThrow(
+        'Failed to acquire 2D rendering context for creature canvas.',
+      );
+      expect(stubCanvases).toHaveLength(2);
+      expect(stubCanvases[1]!.width).toBe(0);
+      expect(stubCanvases[1]!.height).toBe(0);
     } finally {
       if (savedDoc) {
         Object.defineProperty(globalThis, 'document', savedDoc);
@@ -1083,6 +1123,48 @@ describe('[R3-3] tiles.ts bounded oldest-key eviction, floor cache release & zer
     // Full disposeTileCaches() zeroes EVERY tile offscreen canvas including glow sprite
     disposeTileCaches();
     expect(activeEnv.createdCanvases.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
+
+    // Partial/SSR stub canvas without .getContext method must never throw in staticCanvas,
+    // getLanternGlowSprite, or drawViewportVignette, and must zero every allocated stub canvas
+    activeEnv.restore();
+    activeEnv = null;
+    const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const noCtxStubs: Array<{ width: number; height: number }> = [];
+    try {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: {
+          createElement: () => {
+            const stub = { width: 0, height: 0 };
+            noCtxStubs.push(stub);
+            return stub;
+          },
+        },
+      });
+      disposeTileCaches();
+      const liveStage = createSpyCanvas2D();
+      expect(() =>
+        drawDungeonViewport(
+          liveStage.ctx,
+          buildSmallDungeonView(3, { patrolCount: 8 }),
+          VIEWPORT.width,
+          VIEWPORT.height,
+          0.3,
+        ),
+      ).not.toThrow();
+      expect(liveStage.drawCount).toBeGreaterThan(0);
+      expect(liveStage.saveDepth).toBe(0);
+      expect(noCtxStubs.length).toBeGreaterThanOrEqual(3);
+      expect(noCtxStubs.filter((c) => c.width > 0 || c.height > 0)).toHaveLength(0);
+    } finally {
+      if (savedDoc) {
+        Object.defineProperty(globalThis, 'document', savedDoc);
+      } else {
+        delete (globalThis as Record<string, unknown>).document;
+      }
+      disposeTileCaches();
+    }
   });
 
   it('evicts single oldest entries instead of full cache.clear() in tile & player-cloak gradient caches and supports releaseTileContextCaches()', () => {

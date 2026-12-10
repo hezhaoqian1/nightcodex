@@ -2956,7 +2956,8 @@ function getLanternGlowSprite(): HTMLCanvasElement | null {
   const sprite = document.createElement('canvas');
   sprite.width = size;
   sprite.height = size;
-  const sCtx = sprite.getContext('2d');
+  const sCtx =
+    typeof sprite.getContext === 'function' ? (sprite.getContext('2d') ?? null) : null;
   if (!sCtx) {
     sprite.width = 0;
     sprite.height = 0;
@@ -3076,7 +3077,8 @@ function drawViewportVignette(
       if (canvas.height !== height) {
         canvas.height = height;
       }
-      const vCtx = canvas.getContext('2d');
+      const vCtx =
+        typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
       if (vCtx) {
         vCtx.clearRect(0, 0, width, height);
         fillViewportVignetteGradient(vCtx, width, height, floor);

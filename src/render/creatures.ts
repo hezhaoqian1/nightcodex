@@ -3385,7 +3385,7 @@ export function renderCreatureToCanvas(
   canvas.width = pixelSize;
   canvas.height = pixelSize;
 
-  const ctx = canvas.getContext('2d');
+  const ctx = typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
   if (!ctx) {
     canvas.width = 0;
     canvas.height = 0;
