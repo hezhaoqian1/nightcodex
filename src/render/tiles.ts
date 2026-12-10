@@ -8369,9 +8369,7 @@ export function drawDungeonViewport(
   }
   } finally {
     activeViewportDepth = Math.max(0, activeViewportDepth - 1);
-    if (activeViewportDepth === 0) {
-      activeViewportLanternGlowFailed = false;
-    }
+    if (activeViewportDepth === 0) activeViewportLanternGlowFailed = false;
     SCRATCH_VISIBLE_PATROL_LANTERNS.length = 0;
     ctx.restore();
   }
