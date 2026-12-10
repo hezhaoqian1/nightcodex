@@ -10548,7 +10548,7 @@ export class BattleVfxDirector {
   ): void {
     // Moment F: Asymmetric piercing breakthrough long slash + counter-diagonal fracture + 3 outward back-side sparks.
     // Strictly gated to full unsuppressed mode (!rm && !rs && !suppressFlare), pure stroke() (0 ctx.fill() so
-    // comfortFills === fullFills holds 100%), zero temporary allocations, zero shadowBlur, hard front/back HUD caps.
+    // comfortFills === fullFills holds 100%), zero temporary allocations, zero blur glow, hard front/back HUD caps.
     const rm = opts.reducedMotion;
     const rs = opts.reducedStimulus;
     const suppressFlare = effect.suppressCoreFlare === true;
