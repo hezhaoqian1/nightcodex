@@ -14664,6 +14664,8 @@ export class ExploreScene extends Phaser.Scene {
           let passedSwap = false;
           let passedBindSuccess = false;
           let lastBindAttemptTargetId: string | null = null;
+          let bindSuccessTargetId: string | null = null;
+          let bindSuccessTargetDelayMs = 0;
           let hitLightBatchIdx = 0;
           let sawBindAttemptInStep = false;
           let postBindDelayFloorMs = 0;
@@ -15294,6 +15296,15 @@ export class ExploreScene extends Phaser.Scene {
             } else if (battleEv.kind === 'bind_success') {
               passedBindSuccess = true;
               if (motionDelayMs > 0) {
+                const resolvedBindTargetId =
+                  battleEv.targetId ??
+                  fallbackBindTargetId ??
+                  layoutBattle.binding?.targetInstanceId ??
+                  null;
+                if (resolvedBindTargetId !== null && motionDelayMs >= bindSuccessTargetDelayMs) {
+                  bindSuccessTargetId = resolvedBindTargetId;
+                  bindSuccessTargetDelayMs = motionDelayMs;
+                }
                 postBindDelayFloorMs = Math.min(
                   620,
                   motionDelayMs + (this.reducedMotion ? 80 : 120),
@@ -15367,11 +15378,22 @@ export class ExploreScene extends Phaser.Scene {
               const toPos = this.scratchNextPos.get(nextPrimaryFoe.instanceId);
               const prevFoeHitDelayMs =
                 this.scratchLastHitDelayMsByUid.get(prevPrimaryFoe.instanceId) ?? 0;
-              const promoteDelayMs =
+              const hitPromoteDelayMs =
                 prevFoeHitDelayMs > 0
                   ? (this.scratchDefeatDelayByUid.get(prevPrimaryFoe.instanceId) ??
                     prevFoeHitDelayMs)
                   : 0;
+              const prevFoeBindDelayMs =
+                bindSuccessTargetId !== null
+                  ? bindSuccessTargetId === prevPrimaryFoe.instanceId
+                    ? bindSuccessTargetDelayMs
+                    : 0
+                  : hadPactSuccess &&
+                      bindSuccessDelayMs > 0 &&
+                      !this.scratchFaintedOrRemovedUids.has(prevPrimaryFoe.instanceId)
+                    ? bindSuccessDelayMs
+                    : 0;
+              const promoteDelayMs = Math.max(hitPromoteDelayMs, prevFoeBindDelayMs);
               this.vfx.triggerUnitSwap(nextPrimaryFoe.instanceId, 'in', {
                 ...(fromPos !== undefined ? { fromPos } : {}),
                 ...(toPos !== undefined ? { toPos } : {}),
