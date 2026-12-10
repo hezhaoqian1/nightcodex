@@ -1336,28 +1336,28 @@ const AUTOWALK_DEST_INK_FULL = withAlpha(PALETTE.inkDeep, 0.78);
 const AUTOWALK_DEST_BRACKET_FULL = withAlpha(PALETTE.amberBright, 0.72);
 const AUTOWALK_DEST_INK_CALM = withAlpha(PALETTE.inkDeep, 0.74);
 const AUTOWALK_DEST_BRACKET_CALM = withAlpha(PALETTE.amberPrimary, 0.58);
-const HOVER_PATH_DOT_INK_FULL = withAlpha(PALETTE.inkDeep, 0.52);
-const HOVER_PATH_DOT_INK_CALM = withAlpha(PALETTE.inkDeep, 0.44);
-const HOVER_PATH_DOT_SAFE_FULL = withAlpha(PALETTE.amberPrimary, 0.36);
-const HOVER_PATH_DOT_SAFE_CALM = withAlpha(PALETTE.amberPrimary, 0.28);
-const HOVER_PATH_DOT_SAFE_HALO = withAlpha(PALETTE.amberPrimary, 0.14);
-const HOVER_PATH_DOT_INTERACT_FULL = withAlpha(PALETTE.amberBright, 0.42);
-const HOVER_PATH_DOT_INTERACT_CALM = withAlpha(PALETTE.amberBright, 0.32);
-const HOVER_PATH_DOT_INTERACT_HALO = withAlpha(PALETTE.amberBright, 0.16);
-const HOVER_PATH_DOT_HAZARD_FULL = withAlpha(PALETTE.dangerCoral, 0.4);
-const HOVER_PATH_DOT_HAZARD_CALM = withAlpha(PALETTE.dangerCoral, 0.3);
-const HOVER_PATH_DOT_HAZARD_HALO = withAlpha(PALETTE.dangerCoral, 0.15);
-const HOVER_RETICLE_INK_FULL = withAlpha(PALETTE.inkDeep, 0.62);
-const HOVER_RETICLE_INK_CALM = withAlpha(PALETTE.inkDeep, 0.52);
-const HOVER_RETICLE_SAFE_FULL = withAlpha(PALETTE.amberPrimary, 0.5);
-const HOVER_RETICLE_SAFE_CALM = withAlpha(PALETTE.amberPrimary, 0.4);
-const HOVER_RETICLE_SAFE_FILL = withAlpha(PALETTE.amberPrimary, 0.08);
-const HOVER_RETICLE_INTERACT_FULL = withAlpha(PALETTE.amberBright, 0.62);
-const HOVER_RETICLE_INTERACT_CALM = withAlpha(PALETTE.amberBright, 0.48);
-const HOVER_RETICLE_INTERACT_FILL = withAlpha(PALETTE.amberBright, 0.1);
-const HOVER_RETICLE_HAZARD_FULL = withAlpha(PALETTE.dangerCoral, 0.6);
-const HOVER_RETICLE_HAZARD_CALM = withAlpha(PALETTE.dangerCoral, 0.48);
-const HOVER_RETICLE_HAZARD_FILL = withAlpha(PALETTE.dangerCoral, 0.1);
+const HOVER_PATH_DOT_INK_FULL = withAlpha(PALETTE.inkDeep, 0.92);
+const HOVER_PATH_DOT_INK_CALM = withAlpha(PALETTE.inkDeep, 0.9);
+const HOVER_PATH_DOT_SAFE_FULL = withAlpha(PALETTE.amberPrimary, 0.94);
+const HOVER_PATH_DOT_SAFE_CALM = withAlpha(PALETTE.amberPrimary, 0.86);
+const HOVER_PATH_DOT_SAFE_HALO = withAlpha(PALETTE.amberPrimary, 0.24);
+const HOVER_PATH_DOT_INTERACT_FULL = withAlpha(PALETTE.amberBright, 0.96);
+const HOVER_PATH_DOT_INTERACT_CALM = withAlpha(PALETTE.amberBright, 0.88);
+const HOVER_PATH_DOT_INTERACT_HALO = withAlpha(PALETTE.amberBright, 0.24);
+const HOVER_PATH_DOT_HAZARD_FULL = withAlpha(PALETTE.dangerCoral, 0.98);
+const HOVER_PATH_DOT_HAZARD_CALM = withAlpha(PALETTE.dangerCoral, 0.94);
+const HOVER_PATH_DOT_HAZARD_HALO = withAlpha(PALETTE.dangerCoral, 0.24);
+const HOVER_RETICLE_INK_FULL = withAlpha(PALETTE.inkDeep, 0.92);
+const HOVER_RETICLE_INK_CALM = withAlpha(PALETTE.inkDeep, 0.88);
+const HOVER_RETICLE_SAFE_FULL = withAlpha(PALETTE.amberPrimary, 0.94);
+const HOVER_RETICLE_SAFE_CALM = withAlpha(PALETTE.amberPrimary, 0.86);
+const HOVER_RETICLE_SAFE_FILL = withAlpha(PALETTE.amberPrimary, 0.12);
+const HOVER_RETICLE_INTERACT_FULL = withAlpha(PALETTE.amberBright, 0.96);
+const HOVER_RETICLE_INTERACT_CALM = withAlpha(PALETTE.amberBright, 0.88);
+const HOVER_RETICLE_INTERACT_FILL = withAlpha(PALETTE.amberBright, 0.14);
+const HOVER_RETICLE_HAZARD_FULL = withAlpha(PALETTE.dangerCoral, 0.98);
+const HOVER_RETICLE_HAZARD_CALM = withAlpha(PALETTE.dangerCoral, 0.94);
+const HOVER_RETICLE_HAZARD_FILL = withAlpha(PALETTE.dangerCoral, 0.14);
 const ALTAR_RING_INK_BACKING = withAlpha(PALETTE.inkDeep, 0.82);
 const ALTAR_RING_EXPLORED_STROKE = withAlpha(PALETTE.weaknessViolet, 0.78);
 const ALTAR_RING_INNER_AMBER_VIS = withAlpha(PALETTE.amberBright, 0.84);
@@ -4169,6 +4169,19 @@ function getFiniteGlobalAlpha(ctx: CanvasRenderingContext2D): number {
   return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
     ? clamp(ctx.globalAlpha, 0, 1)
     : 1;
+}
+
+function zeroCanvasSafe(canvas: HTMLCanvasElement): void {
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore cleanup errors on hostile/read-only canvas stubs
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore cleanup errors on hostile/read-only canvas stubs
+  }
 }
 
 function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBattleUnits {
@@ -8695,19 +8708,17 @@ export class ExploreScene extends Phaser.Scene {
     }
     const reuse = this.battleSpotlightCanvas;
     this.battleSpotlightCanvas = null;
-    const canvas = reuse ?? document.createElement('canvas');
+    let canvas: HTMLCanvasElement | null = reuse;
+    if (canvas == null) {
+      try {
+        canvas = document.createElement('canvas');
+      } catch {
+        return null;
+      }
+    }
     if (canvas == null || typeof canvas.getContext !== 'function') {
       if (canvas != null && typeof canvas === 'object') {
-        try {
-          canvas.width = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
-        try {
-          canvas.height = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
+        zeroCanvasSafe(canvas);
       }
       return null;
     }
@@ -8726,19 +8737,23 @@ export class ExploreScene extends Phaser.Scene {
       }
       sCtx.save();
       try {
-        sCtx.clearRect(0, 0, width, height);
+        if (typeof sCtx.clearRect === 'function') {
+          sCtx.clearRect(0, 0, width, height);
+        }
 
         // Layer 1 (a): Vertical atmospheric night-ruin depth veil
+        let verticalFill: string | CanvasGradient = BATTLE_VEIL_FALLBACK;
         if (typeof sCtx.createLinearGradient === 'function') {
           const verticalVeil = sCtx.createLinearGradient(0, 0, 0, height);
-          verticalVeil.addColorStop(0, BATTLE_VEIL_SKY_TOP);
-          verticalVeil.addColorStop(0.28, BATTLE_VEIL_SKY_UPPER);
-          verticalVeil.addColorStop(0.52, BATTLE_VEIL_HORIZON_MID);
-          verticalVeil.addColorStop(1, BATTLE_VEIL_FOREGROUND_BOT);
-          sCtx.fillStyle = verticalVeil;
-        } else {
-          sCtx.fillStyle = BATTLE_VEIL_FALLBACK;
+          if (verticalVeil != null && typeof verticalVeil.addColorStop === 'function') {
+            verticalVeil.addColorStop(0, BATTLE_VEIL_SKY_TOP);
+            verticalVeil.addColorStop(0.28, BATTLE_VEIL_SKY_UPPER);
+            verticalVeil.addColorStop(0.52, BATTLE_VEIL_HORIZON_MID);
+            verticalVeil.addColorStop(1, BATTLE_VEIL_FOREGROUND_BOT);
+            verticalFill = verticalVeil;
+          }
         }
+        sCtx.fillStyle = verticalFill;
         sCtx.fillRect(0, 0, width, height);
 
         // Layer 2 (b): Elliptical peripheral vignette containment muting exposed wall grids behind back rows
@@ -8753,11 +8768,13 @@ export class ExploreScene extends Phaser.Scene {
             sCtx.translate(vigCx, vigCy);
             sCtx.scale(1, aspectY);
             const vignette = sCtx.createRadialGradient(0, 0, vigRx * 0.34, 0, 0, vigRx);
-            vignette.addColorStop(0, BATTLE_VEIL_CLEAR);
-            vignette.addColorStop(0.62, BATTLE_VEIL_VIGNETTE_MID);
-            vignette.addColorStop(1, BATTLE_VEIL_VIGNETTE_EDGE);
-            sCtx.fillStyle = vignette;
-            sCtx.fillRect(-vigCx, -vigCy / aspectY, width, height / aspectY);
+            if (vignette != null && typeof vignette.addColorStop === 'function') {
+              vignette.addColorStop(0, BATTLE_VEIL_CLEAR);
+              vignette.addColorStop(0.62, BATTLE_VEIL_VIGNETTE_MID);
+              vignette.addColorStop(1, BATTLE_VEIL_VIGNETTE_EDGE);
+              sCtx.fillStyle = vignette;
+              sCtx.fillRect(-vigCx, -vigCy / aspectY, width, height / aspectY);
+            }
           } finally {
             sCtx.restore();
           }
@@ -8789,18 +8806,11 @@ export class ExploreScene extends Phaser.Scene {
       this.battleSpotlightCanvas = canvas;
       baked = true;
       return canvas;
+    } catch {
+      return null;
     } finally {
       if (!baked) {
-        try {
-          canvas.width = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
-        try {
-          canvas.height = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
+        zeroCanvasSafe(canvas);
       }
     }
   }
@@ -8844,27 +8854,31 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropHeight = 0;
       this.battleBackdropSecretRoomsRef = undefined;
       this.battleBackdropSecretBits = 0;
-      const backdrop = reuse ?? document.createElement('canvas');
+      let backdrop: HTMLCanvasElement | null = reuse;
+      if (backdrop == null) {
+        try {
+          backdrop = document.createElement('canvas');
+        } catch {
+          backdrop = null;
+        }
+      }
       if (backdrop != null && typeof backdrop.getContext === 'function') {
         let ready = false;
         try {
           backdrop.width = VIEWPORT.width;
           backdrop.height = VIEWPORT.height;
           const bCtx = backdrop.getContext('2d');
-          if (bCtx !== null) {
+          if (bCtx != null) {
             bCtx.fillStyle = PALETTE.bgAbyss;
             bCtx.fillRect(0, 0, 1, 1);
             this.battleBackdropCanvas = backdrop;
             ready = true;
           }
+        } catch {
+          // Ignore offscreen backdrop prewarm failures; stage falls back to direct rendering
         } finally {
           if (!ready) {
-            try {
-              backdrop.width = 0;
-              backdrop.height = 0;
-            } catch {
-              // Ignore cleanup errors on hostile/read-only canvas stubs
-            }
+            zeroCanvasSafe(backdrop);
           }
         }
       }
@@ -8910,7 +8924,11 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     // Warm species genomes + Canvas2D gradient caches across explore & battle sprite sizes
-    prewarmCreatureRenderer(specs, [42, 64, 84, 128], this.stageCtx ?? undefined);
+    try {
+      prewarmCreatureRenderer(specs, [42, 64, 84, 128], this.stageCtx ?? undefined);
+    } catch {
+      // Ignore creature prewarm failures in degraded canvas environments
+    }
 
     // Pre-populate turn-order rail sprite badges (28x28) so battle entry allocates 0 canvases
     for (const spec of specs) {
@@ -8919,13 +8937,30 @@ export class ExploreScene extends Phaser.Scene {
       if (this.railSpriteCache.has(railKey) || this.railSpriteCache.size >= 32) {
         continue;
       }
-      const badgeCanvas = document.createElement('canvas');
-      badgeCanvas.width = 28;
-      badgeCanvas.height = 28;
-      const badgeCtx = badgeCanvas.getContext('2d');
-      if (badgeCtx !== null) {
-        drawCreature(badgeCtx, spec, 14, 14, 22, 0);
-        this.railSpriteCache.set(railKey, badgeCanvas);
+      let badgeCanvas: HTMLCanvasElement | null = null;
+      try {
+        badgeCanvas = document.createElement('canvas');
+      } catch {
+        badgeCanvas = null;
+      }
+      if (badgeCanvas != null && typeof badgeCanvas.getContext === 'function') {
+        let badgeReady = false;
+        try {
+          badgeCanvas.width = 28;
+          badgeCanvas.height = 28;
+          const badgeCtx = badgeCanvas.getContext('2d');
+          if (badgeCtx != null) {
+            drawCreature(badgeCtx, spec, 14, 14, 22, 0);
+            this.railSpriteCache.set(railKey, badgeCanvas);
+            badgeReady = true;
+          }
+        } catch {
+          // Ignore rail badge prewarm failures; turn-order rail falls back to direct draw
+        } finally {
+          if (!badgeReady) {
+            zeroCanvasSafe(badgeCanvas);
+          }
+        }
       }
     }
 
@@ -8938,13 +8973,21 @@ export class ExploreScene extends Phaser.Scene {
       this.fontAtlasPrewarmed = true;
       const warmW = 640;
       const warmH = 360;
-      const warmCanvas = document.createElement('canvas');
-      warmCanvas.width = warmW;
-      warmCanvas.height = warmH;
-      const wCtx = warmCanvas.getContext('2d');
-      if (wCtx !== null) {
-        wCtx.save();
+      let warmCanvas: HTMLCanvasElement | null = null;
+      try {
+        warmCanvas = document.createElement('canvas');
+      } catch {
+        warmCanvas = null;
+      }
+      if (warmCanvas != null && typeof warmCanvas.getContext === 'function') {
+        let warmReady = false;
         try {
+          warmCanvas.width = warmW;
+          warmCanvas.height = warmH;
+          const wCtx = warmCanvas.getContext('2d');
+          if (wCtx != null) {
+            wCtx.save();
+            try {
           wCtx.scale(warmW / VIEWPORT.width, warmH / VIEWPORT.height);
 
           // 4a. Warm battle stage GPU shaders (backdrop, plinths, 4 clans, clipped hatch plates, rail, reticle)
@@ -9220,16 +9263,22 @@ export class ExploreScene extends Phaser.Scene {
 
           // 4e. Warm Boss HUD bar, entrance warning, and BossStageDirector CJK glyphs/paths in two passes on Frame 0
           prewarmBossStageGraphics(wCtx, VIEWPORT.width, VIEWPORT.height);
+            } finally {
+              wCtx.restore();
+              // Release any text/layout cache references to detached warmup wCtx so warmCanvas can be GC'd cleanly
+              this.releaseCachedTextMetricsForCtx(wCtx);
+            }
+            this.gpuWarmupCanvas = warmCanvas;
+            this.gpuWarmupReleaseFrames = 2;
+            warmReady = true;
+          }
+        } catch {
+          // Ignore GPU/font atlas prewarm failures in degraded canvas environments
         } finally {
-          wCtx.restore();
-          // Release any text/layout cache references to detached warmup wCtx so warmCanvas can be GC'd cleanly
-          this.releaseCachedTextMetricsForCtx(wCtx);
+          if (!warmReady) {
+            zeroCanvasSafe(warmCanvas);
+          }
         }
-        this.gpuWarmupCanvas = warmCanvas;
-        this.gpuWarmupReleaseFrames = 2;
-      } else {
-        warmCanvas.width = 0;
-        warmCanvas.height = 0;
       }
     }
   }
@@ -10994,11 +11043,15 @@ export class ExploreScene extends Phaser.Scene {
     this.pactedEncounterIds?.clear();
     this.encounterGlides?.clear();
     if (this.railSpriteCache != null) {
-      for (const badgeCanvas of this.railSpriteCache.values()) {
-        badgeCanvas.width = 0;
-        badgeCanvas.height = 0;
+      try {
+        for (const badgeCanvas of this.railSpriteCache.values()) {
+          if (badgeCanvas != null) {
+            zeroCanvasSafe(badgeCanvas);
+          }
+        }
+      } finally {
+        this.railSpriteCache.clear();
       }
-      this.railSpriteCache.clear();
     }
     this.clearTransientFloorAndBattleRefs();
     this.vfx.clear();
@@ -11291,11 +11344,17 @@ export class ExploreScene extends Phaser.Scene {
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
     this.clearTransientFloorAndBattleRefs();
-    for (const badgeCanvas of this.railSpriteCache.values()) {
-      badgeCanvas.width = 0;
-      badgeCanvas.height = 0;
+    if (this.railSpriteCache != null) {
+      try {
+        for (const badgeCanvas of this.railSpriteCache.values()) {
+          if (badgeCanvas != null) {
+            zeroCanvasSafe(badgeCanvas);
+          }
+        }
+      } finally {
+        this.railSpriteCache.clear();
+      }
     }
-    this.railSpriteCache.clear();
     this.prewarmedFloorTag = '';
     this.vfx.clear();
     this.audio?.stopAllSfx?.();
@@ -12794,7 +12853,7 @@ export class ExploreScene extends Phaser.Scene {
         (this.pendingBossCeremonies.some((entry) => entry.isVictoryCeremony) ||
           (Array.isArray(prevState.lastEvents) &&
             prevState.lastEvents.some((ev) => ev != null && ev.type === 'boss_defeated')) ||
-          this.battleOutroView?.bossStage !== undefined);
+          normalizeBossStage(this.battleOutroView?.bossStage) !== null);
       this.clearBattleOutroState(input.type === 'restart' ? 'clear' : 'preserve');
       if (!preserveBossVictoryOutro) {
         this.bossStageDirector?.reset();
@@ -13184,6 +13243,17 @@ export class ExploreScene extends Phaser.Scene {
       this.clearHeldMovement();
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(true);
+      if (this.railSpriteCache != null) {
+        try {
+          for (const badgeCanvas of this.railSpriteCache.values()) {
+            if (badgeCanvas != null) {
+              zeroCanvasSafe(badgeCanvas);
+            }
+          }
+        } finally {
+          this.railSpriteCache.clear();
+        }
+      }
       this.chasingTrails.clear();
       this.knownChasingEncounterIds?.clear?.();
       this.pendingNewChaseAlert = false;
@@ -13208,11 +13278,6 @@ export class ExploreScene extends Phaser.Scene {
       this.relicToastRemainingSec = 0;
       this.battleBackdropKey = '';
       this.pendingBattleBackdropPrebake = false;
-      for (const badgeCanvas of this.railSpriteCache.values()) {
-        badgeCanvas.width = 0;
-        badgeCanvas.height = 0;
-      }
-      this.railSpriteCache.clear();
       this.releaseSettlementBackdropCanvas();
       this.clearTransientFloorAndBattleRefs();
       this.battleBackdropDungeonRef = null;
@@ -13940,6 +14005,7 @@ export class ExploreScene extends Phaser.Scene {
           if (bossFoeUid === '') {
             bossFoeUid = firstFoeUid;
           }
+          const prevBossStage = normalizeBossStage(prevBattleView.bossStage);
           let bossDefeatedOutcome: 'slain' | 'pacted' | null = null;
           for (let i = 0; i < nextEvents.length; i += 1) {
             const ev = nextEvents[i];
@@ -13949,25 +14015,25 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
           const bossResolvedInOutro =
-            prevBattleView.bossStage !== undefined &&
+            prevBossStage !== null &&
             (faintedUids.has(bossFoeUid) ||
-              prevBattleView.bossStage.hp <= 0 ||
+              prevBossStage.hp <= 0 ||
               pactSucceeded ||
               bossDefeatedOutcome !== null);
           const resolvedBossOutcome: 'slain' | 'pacted' =
             bossDefeatedOutcome !== null
               ? bossDefeatedOutcome
-              : prevBattleView.bossStage?.resolvedOutcome !== undefined
-                ? prevBattleView.bossStage.resolvedOutcome
-                : prevBattleView.bossStage !== undefined && prevBattleView.bossStage.hp <= 0
+              : prevBossStage?.resolvedOutcome !== undefined
+                ? prevBossStage.resolvedOutcome
+                : prevBossStage !== null && prevBossStage.hp <= 0
                   ? 'slain'
                   : pactSucceeded
                     ? 'pacted'
                     : 'slain';
           const outroBossStage =
-            prevBattleView.bossStage !== undefined && bossResolvedInOutro
+            prevBossStage !== null && bossResolvedInOutro
               ? {
-                  ...prevBattleView.bossStage,
+                  ...prevBossStage,
                   hp: 0,
                   shield: 0,
                   charge: null,
@@ -13978,13 +14044,14 @@ export class ExploreScene extends Phaser.Scene {
                   intentSummary: resolvedBossOutcome === 'pacted' ? '已结契' : '已伏诛',
                   resolvedOutcome: resolvedBossOutcome,
                 }
-              : prevBattleView.bossStage;
+              : prevBossStage;
+          const { bossStage: _prevBossStage, ...prevBattleBase } = prevBattleView;
           this.battleOutroView = {
-            ...prevBattleView,
+            ...prevBattleBase,
             allies: outroAllies,
             foes: outroFoes,
             recentEvents: closingEvents,
-            ...(outroBossStage !== undefined ? { bossStage: outroBossStage } : {}),
+            ...(outroBossStage !== null ? { bossStage: outroBossStage } : {}),
           };
           let sawAttemptBeforeSuccess = false;
           let hasStagedBindConverge = false;
@@ -14264,11 +14331,13 @@ export class ExploreScene extends Phaser.Scene {
         vm.battle === null &&
         this.battleOutroView !== null &&
         this.battleOutroHideFoePlate;
+      const feedbackBossStage =
+        feedbackBattle !== null ? normalizeBossStage(feedbackBattle.bossStage) : null;
       const bossHudActiveForFeedback =
         !hideBossHudInFeedback &&
         feedbackBattle !== null &&
-        feedbackBattle.bossStage !== undefined &&
-        (feedbackBattle.bossStage.hp > 0 ||
+        feedbackBossStage !== null &&
+        ((Number.isFinite(feedbackBossStage.hp) && feedbackBossStage.hp > 0) ||
           resolveBattleUnits(feedbackBattle).primaryFoe === null ||
           resolveBattleUnits(feedbackBattle).primaryFoe?.isBoss === true);
       this.vfx.setBossHudActive(bossHudActiveForFeedback);
@@ -16846,6 +16915,7 @@ export class ExploreScene extends Phaser.Scene {
     // Pre-warm GPU texture uploads for warmup + both 1280x720 battle canvases BEFORE the main stage
     // overwrites (0, 0) so CrGpuMain uploads textures at boot with zero visual artifact.
     if (this.gpuWarmupReleaseFrames > 0 && typeof ctx.drawImage === 'function') {
+      const prevWarmupAlpha = getFiniteGlobalAlpha(ctx);
       ctx.save();
       try {
         ctx.globalAlpha = 0.01;
@@ -16854,23 +16924,36 @@ export class ExploreScene extends Phaser.Scene {
           this.gpuWarmupCanvas.width > 0 &&
           this.gpuWarmupCanvas.height > 0
         ) {
-          ctx.drawImage(this.gpuWarmupCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+          try {
+            ctx.drawImage(this.gpuWarmupCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+          } catch {
+            // Ignore warmup drawImage errors so stage render proceeds cleanly
+          }
         }
         if (
           this.battleBackdropCanvas !== null &&
           this.battleBackdropCanvas.width > 0 &&
           this.battleBackdropCanvas.height > 0
         ) {
-          ctx.drawImage(this.battleBackdropCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+          try {
+            ctx.drawImage(this.battleBackdropCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+          } catch {
+            // Ignore warmup drawImage errors so stage render proceeds cleanly
+          }
         }
         if (
           this.battleSpotlightCanvas !== null &&
           this.battleSpotlightCanvas.width > 0 &&
           this.battleSpotlightCanvas.height > 0
         ) {
-          ctx.drawImage(this.battleSpotlightCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+          try {
+            ctx.drawImage(this.battleSpotlightCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
+          } catch {
+            // Ignore warmup drawImage errors so stage render proceeds cleanly
+          }
         }
       } finally {
+        ctx.globalAlpha = prevWarmupAlpha;
         ctx.restore();
       }
     }
@@ -17089,26 +17172,39 @@ export class ExploreScene extends Phaser.Scene {
     const deferPlayerTokenToPassC =
       hasAdjacentEncounter || isStepGliding || hasWallBump || hasPlayerOnFloorLandmark;
 
-    const hasSecretRevealShake =
+    const activeSecretRevealBurst =
       entranceOpts === undefined &&
       !this.reducedMotion &&
       !this.reducedStimulus &&
       this.secretRevealBurst !== null &&
-      this.secretRevealBurst.elapsedSec < SECRET_REVEAL_SHAKE_DURATION_SEC;
-    if (hasSecretRevealShake && this.secretRevealBurst !== null) {
+      Number.isFinite(this.secretRevealBurst.elapsedSec) &&
+      this.secretRevealBurst.elapsedSec < SECRET_REVEAL_SHAKE_DURATION_SEC
+        ? this.secretRevealBurst
+        : null;
+    const hasSecretRevealShake = activeSecretRevealBurst !== null;
+    let shakeX = 0;
+    let shakeY = 0;
+    if (activeSecretRevealBurst !== null) {
       const shakeP = clamp(
-        this.secretRevealBurst.elapsedSec / SECRET_REVEAL_SHAKE_DURATION_SEC,
+        activeSecretRevealBurst.elapsedSec / SECRET_REVEAL_SHAKE_DURATION_SEC,
         0,
         1,
       );
       const shakeAmp = (1 - shakeP) * (1 - shakeP) * 2.5;
-      const shakeX = Math.sin(shakeP * Math.PI * 6) * shakeAmp;
-      const shakeY = Math.cos(shakeP * Math.PI * 4) * shakeAmp * 0.6;
+      shakeX = Math.sin(shakeP * Math.PI * 6) * shakeAmp;
+      shakeY = Math.cos(shakeP * Math.PI * 4) * shakeAmp * 0.6;
       ctx.save();
-      ctx.translate(shakeX, shakeY);
     }
 
     try {
+      if (
+        hasSecretRevealShake &&
+        typeof ctx.translate === 'function' &&
+        Number.isFinite(shakeX) &&
+        Number.isFinite(shakeY)
+      ) {
+        ctx.translate(shakeX, shakeY);
+      }
     SCRATCH_DUNGEON_VIEWPORT_OPTS.skipPlayerToken = deferPlayerTokenToPassC;
     SCRATCH_DUNGEON_VIEWPORT_OPTS.cameraX = cameraPos.x;
     SCRATCH_DUNGEON_VIEWPORT_OPTS.cameraY = cameraPos.y;
@@ -17134,13 +17230,17 @@ export class ExploreScene extends Phaser.Scene {
         const sx = originX + (stairsPos.x + 0.5) * tileSize;
         const sy = originY + (stairsPos.y + 0.5) * tileSize;
         ctx.save();
-        ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.85);
-        ctx.lineWidth = 1.6;
-        safeSetLineDash(ctx, DASH_STAIRS_LOCKED);
-        ctx.beginPath();
-        ctx.arc(sx, sy, tileSize * 0.42, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+        try {
+          ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.85);
+          ctx.lineWidth = 1.6;
+          safeSetLineDash(ctx, DASH_STAIRS_LOCKED);
+          ctx.beginPath();
+          ctx.arc(sx, sy, tileSize * 0.42, 0, Math.PI * 2);
+          ctx.stroke();
+        } finally {
+          safeSetLineDash(ctx, DASH_EMPTY);
+          ctx.restore();
+        }
       }
     }
 
@@ -17338,9 +17438,9 @@ export class ExploreScene extends Phaser.Scene {
           const stepX = this.exploreHoverStepX;
           const stepY = this.exploreHoverStepY;
           const lastIdx = hoverLen - 1;
-          const haloR = tileSize * 0.095;
-          const inkR = tileSize * (calmHover ? 0.056 : 0.062);
-          const dotR = tileSize * (calmHover ? 0.04 : 0.045);
+          const haloR = tileSize * 0.115;
+          const inkR = tileSize * (calmHover ? 0.076 : 0.082);
+          const dotR = tileSize * (calmHover ? 0.052 : 0.058);
           for (let i = 0; i < lastIdx; i += 1) {
             const tx = stepX[i]!;
             const ty = stepY[i]!;
@@ -17407,10 +17507,10 @@ export class ExploreScene extends Phaser.Scene {
           ctx.lineTo(x1, y1);
           ctx.lineTo(x1, y1 - arm);
           ctx.strokeStyle = reticleInkColor;
-          ctx.lineWidth = calmHover ? 1.9 : 2.2;
+          ctx.lineWidth = calmHover ? 3.2 : 3.6;
           ctx.stroke();
           ctx.strokeStyle = reticleStrokeColor;
-          ctx.lineWidth = calmHover ? 1.05 : 1.2;
+          ctx.lineWidth = calmHover ? 1.55 : 1.8;
           ctx.stroke();
         }
       } finally {
@@ -17657,14 +17757,17 @@ export class ExploreScene extends Phaser.Scene {
           0.34 * (1 - clamp(this.playerGlideElapsedSec / Math.max(0.01, this.playerGlideDurationSec), 0, 1));
         if (wakeAlpha > 0.02) {
           ctx.save();
-          ctx.strokeStyle = withAlpha(PALETTE.amberBright, wakeAlpha);
-          ctx.lineWidth = Math.max(2, tileSize * 0.06);
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(fromCx, fromCy);
-          ctx.lineTo(playerCx, playerCy);
-          ctx.stroke();
-          ctx.restore();
+          try {
+            ctx.strokeStyle = withAlpha(PALETTE.amberBright, wakeAlpha);
+            ctx.lineWidth = Math.max(2, tileSize * 0.06);
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(fromCx, fromCy);
+            ctx.lineTo(playerCx, playerCy);
+            ctx.stroke();
+          } finally {
+            ctx.restore();
+          }
         }
       }
 
@@ -17677,34 +17780,40 @@ export class ExploreScene extends Phaser.Scene {
       const sy = originY + (this.shrineBurst.y + 0.5) * tileSize;
       if (this.reducedStimulus) {
         ctx.save();
-        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.62);
-        ctx.lineWidth = 2.0;
-        ctx.beginPath();
-        ctx.arc(sx, sy, tileSize * 0.44, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.5);
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.arc(sx, sy, tileSize * 0.3, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+        try {
+          ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.62);
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(sx, sy, tileSize * 0.44, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.5);
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.arc(sx, sy, tileSize * 0.3, 0, Math.PI * 2);
+          ctx.stroke();
+        } finally {
+          ctx.restore();
+        }
       } else {
         const p = clamp(this.shrineBurst.elapsedSec / this.shrineBurst.durationSec, 0, 1);
         const easeOut = 1 - (1 - p) * (1 - p);
         const alpha = (1 - p) * 0.88;
         if (alpha > 0.02) {
           ctx.save();
-          ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
-          ctx.lineWidth = 2.2;
-          ctx.beginPath();
-          ctx.arc(sx, sy, tileSize * (0.32 + easeOut * 0.82), 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.8);
-          ctx.lineWidth = 1.4;
-          ctx.beginPath();
-          ctx.arc(sx, sy, tileSize * (0.2 + easeOut * 0.52), 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
+          try {
+            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(sx, sy, tileSize * (0.32 + easeOut * 0.82), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.8);
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(sx, sy, tileSize * (0.2 + easeOut * 0.52), 0, Math.PI * 2);
+            ctx.stroke();
+          } finally {
+            ctx.restore();
+          }
         }
       }
     }
@@ -18382,23 +18491,26 @@ export class ExploreScene extends Phaser.Scene {
     const accent = PALETTE.jadeBright;
 
     ctx.save();
-    ctx.font = FONT_MONO_13;
-    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
-    const pillH = 30;
-    const pillX = Math.round((width - pillW) * 0.5);
-    const pillY = 486 - Math.round(pillH * 0.5);
+    try {
+      ctx.font = FONT_MONO_13;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+      const pillH = 30;
+      const pillX = Math.round((width - pillW) * 0.5);
+      const pillY = 486 - Math.round(pillH * 0.5);
 
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    } finally {
+      ctx.restore();
+    }
   }
 
   private isPlayerOnUnopenedVault(vm: UiViewModel): boolean {
@@ -18904,23 +19016,26 @@ export class ExploreScene extends Phaser.Scene {
     const accent = PALETTE.weaknessViolet;
 
     ctx.save();
-    ctx.font = FONT_MONO_13;
-    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
-    const pillH = 30;
-    const pillX = Math.round((width - pillW) * 0.5);
-    const pillY = 486 - Math.round(pillH * 0.5);
+    try {
+      ctx.font = FONT_MONO_13;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+      const pillH = 30;
+      const pillX = Math.round((width - pillW) * 0.5);
+      const pillY = 486 - Math.round(pillH * 0.5);
 
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
-    ctx.fillStyle = ALTAR_PROMPT_PILL_BG;
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+      ctx.fillStyle = ALTAR_PROMPT_PILL_BG;
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawEliteTrialPromptPill(ctx: CanvasRenderingContext2D, width: number): void {
@@ -19298,23 +19413,26 @@ export class ExploreScene extends Phaser.Scene {
     const accent = PALETTE.amberBright;
 
     ctx.save();
-    ctx.font = FONT_MONO_13;
-    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
-    const pillH = 30;
-    const pillX = Math.round((width - pillW) * 0.5);
-    const pillY = 486 - Math.round(pillH * 0.5);
+    try {
+      ctx.font = FONT_MONO_13;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+      const pillH = 30;
+      const pillX = Math.round((width - pillW) * 0.5);
+      const pillY = 486 - Math.round(pillH * 0.5);
 
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawResolvedRemnants(
@@ -19689,140 +19807,143 @@ export class ExploreScene extends Phaser.Scene {
     hasRelicToast = false,
   ): void {
     ctx.save();
-    ctx.font = FONT_MONO_12;
-    const textW = this.measureMono12CeilWidth(ctx, scout.label);
-    const emblemPadLeft = 26;
-    const padRight = 10;
-    const pillW = Math.min(
-      viewportWidth - VIEWPORT.safePadding * 2,
-      textW + emblemPadLeft + padRight,
-    );
-    const pillH = 24;
-    const hasStatusPill = scout.isChasing || scout.isBoss;
-    const cachedRect = this.cachedRoamerScoutPillRect;
-    let rect: StageBoxRect;
-    if (
-      cachedRect !== null &&
-      cachedRect.roamerX === scout.pos.x &&
-      cachedRect.roamerY === scout.pos.y &&
-      cachedRect.playerX === playerPos.x &&
-      cachedRect.playerY === playerPos.y &&
-      cachedRect.roamerCenterX === roamerCenterX &&
-      cachedRect.roamerCenterY === roamerCenterY &&
-      cachedRect.tileSize === tileSize &&
-      cachedRect.hasStatusPill === hasStatusPill &&
-      cachedRect.pillWidth === pillW &&
-      cachedRect.pillHeight === pillH &&
-      cachedRect.viewportWidth === viewportWidth &&
-      cachedRect.viewportHeight === viewportHeight &&
-      cachedRect.hasTopBanner === hasTopBanner &&
-      cachedRect.hasRelicToast === hasRelicToast &&
-      cachedRect.hasBottomPromptPill === hasBottomPromptPill
-    ) {
-      rect = cachedRect.rect;
-    } else {
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = scout.pos;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = playerPos;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterX = roamerCenterX;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterY = roamerCenterY;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.tileSize = tileSize;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasStatusPill = hasStatusPill;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillWidth = pillW;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillHeight = pillH;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportWidth = viewportWidth;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportHeight = viewportHeight;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = hasTopBanner;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = hasRelicToast;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = hasBottomPromptPill;
-      try {
-        rect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
-      } finally {
-        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = ZERO_POINT;
-        SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = ZERO_POINT;
-      }
-      if (cachedRect === null) {
-        this.cachedRoamerScoutPillRect = {
-          roamerX: scout.pos.x,
-          roamerY: scout.pos.y,
-          playerX: playerPos.x,
-          playerY: playerPos.y,
-          roamerCenterX,
-          roamerCenterY,
-          tileSize,
-          hasStatusPill,
-          pillWidth: pillW,
-          pillHeight: pillH,
-          viewportWidth,
-          viewportHeight,
-          hasTopBanner,
-          hasRelicToast,
-          hasBottomPromptPill,
-          rect,
-        };
+    try {
+      ctx.font = FONT_MONO_12;
+      const textW = this.measureMono12CeilWidth(ctx, scout.label);
+      const emblemPadLeft = 26;
+      const padRight = 10;
+      const pillW = Math.min(
+        viewportWidth - VIEWPORT.safePadding * 2,
+        textW + emblemPadLeft + padRight,
+      );
+      const pillH = 24;
+      const hasStatusPill = scout.isChasing || scout.isBoss;
+      const cachedRect = this.cachedRoamerScoutPillRect;
+      let rect: StageBoxRect;
+      if (
+        cachedRect !== null &&
+        cachedRect.roamerX === scout.pos.x &&
+        cachedRect.roamerY === scout.pos.y &&
+        cachedRect.playerX === playerPos.x &&
+        cachedRect.playerY === playerPos.y &&
+        cachedRect.roamerCenterX === roamerCenterX &&
+        cachedRect.roamerCenterY === roamerCenterY &&
+        cachedRect.tileSize === tileSize &&
+        cachedRect.hasStatusPill === hasStatusPill &&
+        cachedRect.pillWidth === pillW &&
+        cachedRect.pillHeight === pillH &&
+        cachedRect.viewportWidth === viewportWidth &&
+        cachedRect.viewportHeight === viewportHeight &&
+        cachedRect.hasTopBanner === hasTopBanner &&
+        cachedRect.hasRelicToast === hasRelicToast &&
+        cachedRect.hasBottomPromptPill === hasBottomPromptPill
+      ) {
+        rect = cachedRect.rect;
       } else {
-        cachedRect.roamerX = scout.pos.x;
-        cachedRect.roamerY = scout.pos.y;
-        cachedRect.playerX = playerPos.x;
-        cachedRect.playerY = playerPos.y;
-        cachedRect.roamerCenterX = roamerCenterX;
-        cachedRect.roamerCenterY = roamerCenterY;
-        cachedRect.tileSize = tileSize;
-        cachedRect.hasStatusPill = hasStatusPill;
-        cachedRect.pillWidth = pillW;
-        cachedRect.pillHeight = pillH;
-        cachedRect.viewportWidth = viewportWidth;
-        cachedRect.viewportHeight = viewportHeight;
-        cachedRect.hasTopBanner = hasTopBanner;
-        cachedRect.hasRelicToast = hasRelicToast;
-        cachedRect.hasBottomPromptPill = hasBottomPromptPill;
-        cachedRect.rect = rect;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = scout.pos;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = playerPos;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterX = roamerCenterX;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterY = roamerCenterY;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.tileSize = tileSize;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasStatusPill = hasStatusPill;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillWidth = pillW;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillHeight = pillH;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportWidth = viewportWidth;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportHeight = viewportHeight;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = hasTopBanner;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = hasRelicToast;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = hasBottomPromptPill;
+        try {
+          rect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
+        } finally {
+          SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = ZERO_POINT;
+          SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = ZERO_POINT;
+        }
+        if (cachedRect === null) {
+          this.cachedRoamerScoutPillRect = {
+            roamerX: scout.pos.x,
+            roamerY: scout.pos.y,
+            playerX: playerPos.x,
+            playerY: playerPos.y,
+            roamerCenterX,
+            roamerCenterY,
+            tileSize,
+            hasStatusPill,
+            pillWidth: pillW,
+            pillHeight: pillH,
+            viewportWidth,
+            viewportHeight,
+            hasTopBanner,
+            hasRelicToast,
+            hasBottomPromptPill,
+            rect,
+          };
+        } else {
+          cachedRect.roamerX = scout.pos.x;
+          cachedRect.roamerY = scout.pos.y;
+          cachedRect.playerX = playerPos.x;
+          cachedRect.playerY = playerPos.y;
+          cachedRect.roamerCenterX = roamerCenterX;
+          cachedRect.roamerCenterY = roamerCenterY;
+          cachedRect.tileSize = tileSize;
+          cachedRect.hasStatusPill = hasStatusPill;
+          cachedRect.pillWidth = pillW;
+          cachedRect.pillHeight = pillH;
+          cachedRect.viewportWidth = viewportWidth;
+          cachedRect.viewportHeight = viewportHeight;
+          cachedRect.hasTopBanner = hasTopBanner;
+          cachedRect.hasRelicToast = hasRelicToast;
+          cachedRect.hasBottomPromptPill = hasBottomPromptPill;
+          cachedRect.rect = rect;
+        }
       }
+
+      const borderColor =
+        scout.tone === 'advantage'
+          ? PALETTE.allyTeal
+          : scout.tone === 'danger'
+            ? PALETTE.dangerCoral
+            : scout.counterSlotNumber !== null
+              ? PALETTE.amberPrimary
+              : PALETTE.borderStrong;
+      const textColor =
+        scout.tone === 'advantage'
+          ? PALETTE.jadeBright
+          : scout.tone === 'danger'
+            ? PALETTE.dangerCoral
+            : scout.counterSlotNumber !== null
+              ? PALETTE.amberBright
+              : PALETTE.textPrimary;
+
+      traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 4);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Left semantic accent stripe
+      ctx.fillStyle = borderColor;
+      ctx.fillRect(rect.x + 1, rect.y + 1, 3, rect.height - 2);
+
+      // Colorblind-safe WuXing geometric emblem
+      const midY = rect.y + rect.height * 0.5;
+      drawElementEmblem(ctx, scout.element, rect.x + 14, midY, 14);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      drawHaloText(
+        ctx,
+        scout.label,
+        rect.x + emblemPadLeft,
+        midY + 0.5,
+        textColor,
+        2.4,
+        rect.width - emblemPadLeft - padRight + 2,
+      );
+    } finally {
+      ctx.restore();
     }
-
-    const borderColor =
-      scout.tone === 'advantage'
-        ? PALETTE.allyTeal
-        : scout.tone === 'danger'
-          ? PALETTE.dangerCoral
-          : scout.counterSlotNumber !== null
-            ? PALETTE.amberPrimary
-            : PALETTE.borderStrong;
-    const textColor =
-      scout.tone === 'advantage'
-        ? PALETTE.jadeBright
-        : scout.tone === 'danger'
-          ? PALETTE.dangerCoral
-          : scout.counterSlotNumber !== null
-            ? PALETTE.amberBright
-            : PALETTE.textPrimary;
-
-    traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 4);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = borderColor;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-
-    // Left semantic accent stripe
-    ctx.fillStyle = borderColor;
-    ctx.fillRect(rect.x + 1, rect.y + 1, 3, rect.height - 2);
-
-    // Colorblind-safe WuXing geometric emblem
-    const midY = rect.y + rect.height * 0.5;
-    drawElementEmblem(ctx, scout.element, rect.x + 14, midY, 14);
-
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    drawHaloText(
-      ctx,
-      scout.label,
-      rect.x + emblemPadLeft,
-      midY + 0.5,
-      textColor,
-      2.4,
-      rect.width - emblemPadLeft - padRight + 2,
-    );
-    ctx.restore();
   }
 
   private drawStairsPromptPill(
@@ -19836,23 +19957,26 @@ export class ExploreScene extends Phaser.Scene {
     const accent = unlocked ? PALETTE.jadeBright : PALETTE.dangerCoral;
 
     ctx.save();
-    ctx.font = FONT_MONO_13;
-    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
-    const pillH = 30;
-    const pillX = Math.round((width - pillW) * 0.5);
-    const pillY = 486 - Math.round(pillH * 0.5);
+    try {
+      ctx.font = FONT_MONO_13;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+      const pillH = 30;
+      const pillX = Math.round((width - pillW) * 0.5);
+      const pillY = 486 - Math.round(pillH * 0.5);
 
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    } finally {
+      ctx.restore();
+    }
   }
 
   // ===========================================================================
@@ -19906,12 +20030,7 @@ export class ExploreScene extends Phaser.Scene {
         this.battleBackdropHeight = 0;
         this.battleBackdropSecretRoomsRef = undefined;
         this.battleBackdropSecretBits = 0;
-        try {
-          stale.width = 0;
-          stale.height = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
+        zeroCanvasSafe(stale);
       }
       return false;
     }
@@ -19965,7 +20084,14 @@ export class ExploreScene extends Phaser.Scene {
     this.battleBackdropHeight = 0;
     this.battleBackdropSecretRoomsRef = undefined;
     this.battleBackdropSecretBits = 0;
-    const cache = reuse ?? document.createElement('canvas');
+    let cache: HTMLCanvasElement | null = reuse;
+    if (cache == null) {
+      try {
+        cache = document.createElement('canvas');
+      } catch {
+        return false;
+      }
+    }
     if (cache == null || typeof cache.getContext !== 'function') {
       return false;
     }
@@ -19976,7 +20102,7 @@ export class ExploreScene extends Phaser.Scene {
         cache.height = height;
       }
       const cacheCtx = cache.getContext('2d');
-      if (cacheCtx === null) {
+      if (cacheCtx == null) {
         return false;
       }
       drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
@@ -20004,14 +20130,11 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropSecretBits = secretBits;
       baked = true;
       return true;
+    } catch {
+      return false;
     } finally {
       if (!baked) {
-        try {
-          cache.width = 0;
-          cache.height = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
+        zeroCanvasSafe(cache);
       }
     }
   }
@@ -21441,30 +21564,33 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private releaseGpuWarmupCanvas(): void {
-    if (this.gpuWarmupCanvas === null) {
-      this.gpuWarmupReleaseFrames = 0;
-      return;
-    }
-    const warmCtx =
-      typeof this.gpuWarmupCanvas.getContext === 'function'
-        ? this.gpuWarmupCanvas.getContext('2d')
-        : null;
-    if (warmCtx !== null) {
-      this.releaseCachedTextMetricsForCtx(warmCtx);
-    }
-    this.gpuWarmupCanvas.width = 0;
-    this.gpuWarmupCanvas.height = 0;
+    const canvas = this.gpuWarmupCanvas;
     this.gpuWarmupCanvas = null;
     this.gpuWarmupReleaseFrames = 0;
+    if (canvas == null) {
+      return;
+    }
+    let warmCtx: CanvasRenderingContext2D | null | undefined = null;
+    try {
+      if (typeof canvas.getContext === 'function') {
+        warmCtx = canvas.getContext('2d');
+      }
+    } catch {
+      warmCtx = null;
+    }
+    if (warmCtx != null) {
+      this.releaseCachedTextMetricsForCtx(warmCtx);
+    }
+    zeroCanvasSafe(canvas);
   }
 
   private releaseSettlementBackdropCanvas(): void {
-    if (this.settlementBackdropCanvas != null) {
-      this.settlementBackdropCanvas.width = 0;
-      this.settlementBackdropCanvas.height = 0;
-      this.settlementBackdropCanvas = null;
-    }
+    const canvas = this.settlementBackdropCanvas;
+    this.settlementBackdropCanvas = null;
     this.settlementBackdropKey = '';
+    if (canvas != null) {
+      zeroCanvasSafe(canvas);
+    }
   }
 
   private clearTransientFloorAndBattleRefs(): void {
@@ -21506,6 +21632,13 @@ export class ExploreScene extends Phaser.Scene {
     font: string,
     text: string,
   ): number {
+    if (text.length === 0) {
+      return 0;
+    }
+    const fallbackWidth = text.length * 10;
+    if (ctx == null || typeof ctx.measureText !== 'function') {
+      return fallbackWidth;
+    }
     if (this.stageTextWidthCtx !== ctx) {
       this.stageTextWidthCache.clear();
       this.stageTextWidthCount = 0;
@@ -21518,21 +21651,45 @@ export class ExploreScene extends Phaser.Scene {
         return cached;
       }
     }
-    if (ctx.font !== font) {
-      ctx.font = font;
-    }
-    let rawWidth = text.length * 10;
-    if (typeof ctx.measureText === 'function') {
-      try {
-        const measured = ctx.measureText(text);
-        if (measured != null && Number.isFinite(measured.width) && measured.width >= 0) {
-          rawWidth = measured.width;
+    let measured = Number.NaN;
+    let prevFont: string | undefined;
+    let changedFont = false;
+    try {
+      const currentFont = ctx.font;
+      if (currentFont !== font) {
+        prevFont = typeof currentFont === 'string' ? currentFont : undefined;
+        try {
+          ctx.font = font;
+          changedFont = true;
+        } catch {
+          // Continue measuring even on read-only/minimal mock contexts.
         }
-      } catch {
-        // Minimal/stubbed Canvas2D contexts may throw from measureText; fall back safely
+      }
+      const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+      if (
+        metrics !== null &&
+        metrics !== undefined &&
+        typeof metrics.width === 'number' &&
+        Number.isFinite(metrics.width) &&
+        metrics.width > 0
+      ) {
+        measured = metrics.width;
+      }
+    } catch {
+      // Degrade cleanly on restricted/mock Canvas2D contexts.
+    } finally {
+      if (changedFont && prevFont !== undefined) {
+        try {
+          ctx.font = prevFont;
+        } catch {
+          // Ignore throwing/read-only font setters on minimal canvas mocks.
+        }
       }
     }
-    const width = Math.ceil(rawWidth);
+    if (!Number.isFinite(measured) || measured <= 0) {
+      return fallbackWidth;
+    }
+    const width = Math.ceil(measured);
     if (this.stageTextWidthCount >= MAX_STAGE_TEXT_WIDTH_CACHE) {
       this.stageTextWidthCache.clear();
       this.stageTextWidthCount = 0;
@@ -22235,33 +22392,48 @@ export class ExploreScene extends Phaser.Scene {
             ) {
               if (this.railSpriteCache.size >= 32) {
                 for (const oldCanvas of this.railSpriteCache.values()) {
-                  oldCanvas.width = 0;
-                  oldCanvas.height = 0;
+                  zeroCanvasSafe(oldCanvas);
                 }
                 this.railSpriteCache.clear();
               }
-              const badgeCanvas = document.createElement('canvas');
-              badgeCanvas.width = 28;
-              badgeCanvas.height = 28;
-              const badgeCtx =
-                typeof badgeCanvas.getContext === 'function' ? badgeCanvas.getContext('2d') : null;
-              if (badgeCtx) {
-                drawCreatureScratch(
-                  badgeCtx,
-                  slot.speciesId,
-                  slot.clan,
-                  slot.element,
-                  undefined,
-                  false,
-                  railFacing,
-                  0,
-                  14,
-                  14,
-                  22,
-                  0,
-                );
-                this.railSpriteCache.set(railKey, badgeCanvas);
-                railBadge = badgeCanvas;
+              let badgeCanvas: HTMLCanvasElement | null = null;
+              try {
+                badgeCanvas = document.createElement('canvas');
+              } catch {
+                badgeCanvas = null;
+              }
+              if (badgeCanvas != null && typeof badgeCanvas.getContext === 'function') {
+                let badgeBaked = false;
+                try {
+                  badgeCanvas.width = 28;
+                  badgeCanvas.height = 28;
+                  const badgeCtx = badgeCanvas.getContext('2d');
+                  if (badgeCtx != null) {
+                    drawCreatureScratch(
+                      badgeCtx,
+                      slot.speciesId,
+                      slot.clan,
+                      slot.element,
+                      undefined,
+                      false,
+                      railFacing,
+                      0,
+                      14,
+                      14,
+                      22,
+                      0,
+                    );
+                    this.railSpriteCache.set(railKey, badgeCanvas);
+                    railBadge = badgeCanvas;
+                    badgeBaked = true;
+                  }
+                } catch {
+                  // Fall back to direct drawCreatureScratch when offscreen badge bake fails
+                } finally {
+                  if (!badgeBaked) {
+                    zeroCanvasSafe(badgeCanvas);
+                  }
+                }
               }
             }
           }
@@ -22729,12 +22901,7 @@ export class ExploreScene extends Phaser.Scene {
         const stale = this.settlementBackdropCanvas;
         this.settlementBackdropCanvas = null;
         this.settlementBackdropKey = '';
-        try {
-          stale.width = 0;
-          stale.height = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
+        zeroCanvasSafe(stale);
       } else {
         this.settlementBackdropKey = '';
       }
@@ -22755,14 +22922,21 @@ export class ExploreScene extends Phaser.Scene {
       const reuse = this.settlementBackdropCanvas;
       this.settlementBackdropCanvas = null;
       this.settlementBackdropKey = '';
-      const cache = reuse ?? document.createElement('canvas');
+      let cache: HTMLCanvasElement | null = reuse;
+      if (cache == null) {
+        try {
+          cache = document.createElement('canvas');
+        } catch {
+          cache = null;
+        }
+      }
       if (cache != null && typeof cache.getContext === 'function') {
         let baked = false;
         try {
           cache.width = width;
           cache.height = height;
           const cacheCtx = cache.getContext('2d');
-          if (cacheCtx !== null) {
+          if (cacheCtx != null) {
             drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
             cacheCtx.fillStyle = SETTLEMENT_VEIL_FILL;
             cacheCtx.fillRect(0, 0, width, height);
@@ -22770,14 +22944,11 @@ export class ExploreScene extends Phaser.Scene {
             this.settlementBackdropKey = key;
             baked = true;
           }
+        } catch {
+          // Fall back to direct viewport + veil render when offscreen settlement bake fails
         } finally {
           if (!baked) {
-            try {
-              cache.width = 0;
-              cache.height = 0;
-            } catch {
-              // Ignore cleanup errors on hostile/read-only canvas stubs
-            }
+            zeroCanvasSafe(cache);
           }
         }
       }
@@ -23113,11 +23284,17 @@ export class ExploreScene extends Phaser.Scene {
     this.knownChasingEncounterIds?.clear?.();
     this.pendingNewChaseAlert = false;
     this.pactedEncounterIds.clear();
-    for (const badgeCanvas of this.railSpriteCache.values()) {
-      badgeCanvas.width = 0;
-      badgeCanvas.height = 0;
+    if (this.railSpriteCache != null) {
+      try {
+        for (const badgeCanvas of this.railSpriteCache.values()) {
+          if (badgeCanvas != null) {
+            zeroCanvasSafe(badgeCanvas);
+          }
+        }
+      } finally {
+        this.railSpriteCache.clear();
+      }
     }
-    this.railSpriteCache.clear();
     this.playerGlideFrom = null;
     this.playerGlideTo = null;
     this.playerGlideElapsedSec = 0;
@@ -23138,18 +23315,18 @@ export class ExploreScene extends Phaser.Scene {
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
     this.backAllyHitTargetsScratch.length = 0;
-    if (this.battleBackdropCanvas !== null) {
-      this.battleBackdropCanvas.width = 0;
-      this.battleBackdropCanvas.height = 0;
-      this.battleBackdropCanvas = null;
-    }
+    const battleBackdrop = this.battleBackdropCanvas;
+    this.battleBackdropCanvas = null;
     this.battleBackdropKey = '';
     this.battleBackdropDungeonRef = null;
     this.battleBackdropSecretRoomsRef = undefined;
-    if (this.battleSpotlightCanvas !== null) {
-      this.battleSpotlightCanvas.width = 0;
-      this.battleSpotlightCanvas.height = 0;
-      this.battleSpotlightCanvas = null;
+    if (battleBackdrop != null) {
+      zeroCanvasSafe(battleBackdrop);
+    }
+    const battleSpotlight = this.battleSpotlightCanvas;
+    this.battleSpotlightCanvas = null;
+    if (battleSpotlight != null) {
+      zeroCanvasSafe(battleSpotlight);
     }
     this.releaseGpuWarmupCanvas();
     this.prewarmedFloorTag = '';

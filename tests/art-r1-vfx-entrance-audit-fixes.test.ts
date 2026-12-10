@@ -5,6 +5,7 @@ import {
   type BattleEntranceStartOptions,
 } from '../src/render/battleEntrance';
 import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
+import { PALETTE } from '../src/render/palette';
 import {
   drawUnitStatusAuras,
   type UnitStatusAuraInput,
@@ -42,11 +43,13 @@ interface MockCanvasOptions {
   readonly omitQuadraticCurveTo?: boolean;
   readonly omitClearRect?: boolean;
   readonly omitFillRect?: boolean;
+  readonly omitStrokeRect?: boolean;
   readonly omitCreateLinearGradient?: boolean;
   readonly omitCreateRadialGradient?: boolean;
   readonly createLinearGradientImpl?: () => unknown;
   readonly createRadialGradientImpl?: () => unknown;
   readonly throwOnFillRect?: boolean;
+  readonly throwOnDrawImage?: boolean;
   readonly measureTextImpl?: (text: string) => unknown;
 }
 
@@ -157,6 +160,9 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     clip: noop,
     drawImage: () => {
       drawImageCalls += 1;
+      if (options.throwOnDrawImage) {
+        throw new Error('drawImage failed');
+      }
       recordOp('drawImage');
     },
     fill: () => {
@@ -182,7 +188,6 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
       }
       recordOp('stroke');
     },
-    strokeRect: () => recordOp('strokeRect'),
     fillText: (text: string) => recordOp('fillText', { text }),
     strokeText: (text: string) => recordOp('strokeText', { text }),
     measureText: (text: string) => {
@@ -204,6 +209,9 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
       }
       recordOp('fillRect', { rectW: w, rectH: h });
     };
+  }
+  if (!options.omitStrokeRect) {
+    raw.strokeRect = () => recordOp('strokeRect');
   }
   if (!options.omitCreateLinearGradient) {
     raw.createLinearGradient = () => {
@@ -1888,5 +1896,376 @@ describe('Deep Audit f3be14ab Fixes — vfx.ts, battleEntrance.ts, statusAura.ts
         }
       },
     );
+
+    it('[62ab881f P2-2] BattleVfxDirector.clear(true) detaches bossVignetteCache first, zeroes canvas safely on hostile width/height setters, and still clears active particles', () => {
+      for (const throwOnHeight of [false, true] as const) {
+        let w = 0;
+        let h = 0;
+        let throwZeroW = false;
+        let throwZeroH = false;
+        const offRec = createRecordingMock();
+        const hostileCanvas = {
+          get width() {
+            return w;
+          },
+          set width(v: number) {
+            if (v === 0 && throwZeroW) {
+              throw new Error('hostile-vignette-width-zero');
+            }
+            w = v;
+          },
+          get height() {
+            return h;
+          },
+          set height(v: number) {
+            if (v === 0 && throwZeroH) {
+              throw new Error('hostile-vignette-height-zero');
+            }
+            h = v;
+          },
+          getContext: (kind: string) => (kind === '2d' ? offRec.ctx : null),
+        };
+        setGlobalDocument({
+          createElement: () => hostileCanvas,
+        });
+
+        const dir = new BattleVfxDirector();
+        dir.prewarm(1280, 720);
+        expect(w).toBe(1280);
+        expect(h).toBe(720);
+
+        // Spawn active particles so we prove clear(true) still resets particle pool after hostile cache teardown
+        dir.trigger(
+          {
+            id: `ev_clear_hostile_${String(throwOnHeight)}`,
+            kind: 'hit',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 18,
+            effectiveness: 'neutral',
+            label: '',
+          },
+          makeVfxContext({ element: 'fire', skillTier: 'heavy' }),
+        );
+        expect(dir.getActiveParticleCount()).toBeGreaterThan(0);
+
+        throwZeroW = true;
+        throwZeroH = throwOnHeight;
+        expect(() => dir.clear(true)).not.toThrow();
+
+        if (!throwOnHeight) {
+          expect(h, 'height=0 must still run when width=0 throws').toBe(0);
+        }
+        expect(dir.getActiveParticleCount(), 'particles must still be cleared after hostile cache release').toBe(0);
+
+        // Verify bossVignetteCache was detached: subsequent boss_intro with document=null falls back directly (0 drawImage)
+        setGlobalDocument(null);
+        dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        dir.update(0.25);
+        const drawRec = createRecordingMock();
+        expect(() => dir.draw(drawRec.ctx, 1280, 720, 'overlay')).not.toThrow();
+        expect(drawRec.getDrawImageCalls()).toBe(0);
+        expect(drawRec.getRadialGradientCalls()).toBeGreaterThanOrEqual(1);
+        expect(drawRec.getSaveDepth()).toBe(0);
+      }
+    });
+  });
+
+  describe('[83b670dd P1-6] vfx.ts drawBossIntro drawImage try/catch fallback and strokeRectSafe guards in drawBossIntro & drawBindSuccess', () => {
+    it('falls back cleanly from throwing ctx.drawImage in drawBossIntro to direct radial/solid fill without crashing, double-attenuating globalAlpha, or leaking saveDepth', () => {
+      for (const omitRadial of [false, true] as const) {
+        const offRec = createRecordingMock();
+        setGlobalDocument({
+          createElement: () => ({
+            width: 0,
+            height: 0,
+            getContext: () => offRec.ctx,
+          }),
+        });
+
+        const dir = new BattleVfxDirector();
+        dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        // age = 120ms (< 350ms vignette ramp, so vignetteAlpha / 0.72 < 1 to detect double-attenuation)
+        dir.update(0.12);
+
+        const rec = createRecordingMock({
+          initialAlpha: 0.6,
+          restoreAlpha: false,
+          throwOnDrawImage: true,
+          omitCreateRadialGradient: omitRadial,
+        });
+
+        expect(
+          () => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay'),
+          `throwing drawImage (omitRadial=${String(omitRadial)})`,
+        ).not.toThrow();
+        expect(rec.getDrawImageCalls(), `attempted cached drawImage first`).toBe(1);
+        expect(rec.getSaveDepth(), `balanced ctx.save()`).toBe(0);
+        expect(rec.getMinSaveDepth(), `no save underflow`).toBe(0);
+        expect(rec.ctx.globalAlpha, `globalAlpha restored`).toBeCloseTo(0.6, 6);
+
+        const vignetteFills = rec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectW === VIEWPORT.width && op.rectH === VIEWPORT.height,
+        );
+        expect(vignetteFills, `fallback fillRect executed`).toHaveLength(1);
+        expect(
+          vignetteFills[0]!.alpha,
+          `fallback fillRect must restore vignetteBaseAlpha (0.6) instead of double-attenuating`,
+        ).toBeCloseTo(0.6, 6);
+        if (!omitRadial) {
+          expect(rec.getRadialGradientCalls(), `direct radial gradient fallback used`).toBeGreaterThanOrEqual(1);
+        } else {
+          expect(typeof vignetteFills[0]!.fillStyle, `solid fillStyle fallback when createRadialGradient missing`).toBe(
+            'string',
+          );
+        }
+      }
+    });
+
+    it('guards ctx.strokeRect in drawBossIntro and drawBindSuccess (normal + reducedMotion) on minimal Canvas2D mocks omitting strokeRect', () => {
+      // 1) drawBossIntro badge frame (age=500ms renders band + badge border)
+      setGlobalDocument(null);
+      const bossDir = new BattleVfxDirector();
+      bossDir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+      bossDir.update(0.5);
+
+      const bossFull = createRecordingMock({ initialAlpha: 0.75, restoreAlpha: false });
+      bossDir.draw(bossFull.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      const bossFullStrokeRects = bossFull.ops.filter((op) => op.op === 'strokeRect').length;
+      expect(bossFullStrokeRects, 'drawBossIntro uses native strokeRect when available').toBe(1);
+
+      const bossMinimal = createRecordingMock({
+        initialAlpha: 0.75,
+        restoreAlpha: false,
+        omitStrokeRect: true,
+      });
+      expect(() => bossDir.draw(bossMinimal.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).not.toThrow();
+      expect(bossMinimal.getStrokeCount(), 'drawBossIntro falls back to path stroke when strokeRect omitted').toBe(
+        bossFull.getStrokeCount() + bossFullStrokeRects,
+      );
+      expect(bossMinimal.getSaveDepth()).toBe(0);
+      expect(bossMinimal.getMinSaveDepth()).toBe(0);
+      expect(bossMinimal.ctx.globalAlpha).toBeCloseTo(0.75, 6);
+
+      // 2) drawBindSuccess seal frames (normal mode has 2 strokeRects; reducedMotion has 3 strokeRects)
+      for (const reducedMotion of [false, true] as const) {
+        const bindDir = new BattleVfxDirector({ reducedMotion });
+        bindDir.trigger(
+          {
+            id: `ev_bind_success_stroke_rect_${String(reducedMotion)}`,
+            kind: 'bind_success',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 0,
+            effectiveness: 'neutral',
+            label: '缔契成功',
+          },
+          makeVfxContext({ element: 'wood' }),
+        );
+        bindDir.update(0.18);
+
+        const bindFull = createRecordingMock({ initialAlpha: 0.7, restoreAlpha: false, restoreDash: false });
+        bindDir.draw(bindFull.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+        const fullStrokeRects = bindFull.ops.filter((op) => op.op === 'strokeRect').length;
+        expect(
+          fullStrokeRects,
+          `drawBindSuccess(reducedMotion=${String(reducedMotion)}) native strokeRect count`,
+        ).toBe(reducedMotion ? 3 : 2);
+
+        const bindMin = createRecordingMock({
+          initialAlpha: 0.7,
+          restoreAlpha: false,
+          restoreDash: false,
+          omitStrokeRect: true,
+        });
+        expect(
+          () => bindDir.draw(bindMin.ctx, VIEWPORT.width, VIEWPORT.height, 'world'),
+          `drawBindSuccess(reducedMotion=${String(reducedMotion)}) without strokeRect`,
+        ).not.toThrow();
+        expect(
+          bindMin.getStrokeCount(),
+          `drawBindSuccess(reducedMotion=${String(reducedMotion)}) stroke fallback replaces all strokeRects`,
+        ).toBe(bindFull.getStrokeCount() + fullStrokeRects);
+        expect(bindMin.getSaveDepth()).toBe(0);
+        expect(bindMin.getMinSaveDepth()).toBe(0);
+        expect(bindMin.getLastDash()).toEqual([]);
+        expect(bindMin.ctx.globalAlpha).toBeCloseTo(0.7, 6);
+      }
+    });
+  });
+
+  describe('[e72b-P2-7] vfx.ts drawBossIntro & drawCallout do not poison cachedBadgeWidth / cachedTextWidth on transient measureText failure', () => {
+    const transientFaults: ReadonlyArray<{
+      readonly label: string;
+      readonly fail: () => unknown;
+    }> = [
+      {
+        label: 'throws Error',
+        fail: () => {
+          throw new Error('transient measureText failure');
+        },
+      },
+      { label: 'returns null', fail: () => null },
+      { label: 'returns zero width', fail: () => ({ width: 0 }) },
+      { label: 'returns negative width', fail: () => ({ width: -90 }) },
+      { label: 'returns NaN width', fail: () => ({ width: Number.NaN }) },
+    ];
+
+    it('recovers drawBossIntro cachedBadgeWidth after frame-1 measureText failure and caches genuine width on frame 2+', () => {
+      setGlobalDocument(null);
+
+      for (const fault of transientFaults) {
+        let shouldFail = true;
+        const recoveredBadgeTextW = 132;
+        const dir = new BattleVfxDirector();
+        dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        dir.update(0.5);
+
+        const rec = createRecordingMock({
+          initialAlpha: 0.8,
+          restoreAlpha: false,
+          measureTextImpl: () => (shouldFail ? fault.fail() : { width: recoveredBadgeTextW }),
+        });
+
+        // Frame 1: transient measureText fault -> uses deterministic fallback (badgeW = max(82, round(56 + 22)) = 82)
+        expect(
+          () => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay'),
+          `bossIntro frame 1 (${fault.label})`,
+        ).not.toThrow();
+        expect(rec.getMeasureTextCalls(), `bossIntro frame 1 (${fault.label})`).toBe(1);
+        const frame1Badges = rec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectH === 24 && op.fillStyle === PALETTE.dangerCoral,
+        );
+        expect(frame1Badges, `bossIntro frame 1 badge (${fault.label})`).toHaveLength(1);
+        expect(frame1Badges[0]!.rectW, `bossIntro frame 1 fallback badgeW (${fault.label})`).toBe(82);
+
+        // Frame 2: measureText recovers -> MUST re-measure and expand badgeW to round(132 + 22) = 154
+        shouldFail = false;
+        rec.ops.length = 0;
+        dir.update(0.016);
+        dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          rec.getMeasureTextCalls(),
+          `bossIntro frame 2 must re-measure after transient fault (${fault.label})`,
+        ).toBe(2);
+        const frame2Badges = rec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectH === 24 && op.fillStyle === PALETTE.dangerCoral,
+        );
+        expect(frame2Badges, `bossIntro frame 2 badge (${fault.label})`).toHaveLength(1);
+        expect(frame2Badges[0]!.rectW, `bossIntro frame 2 recovered badgeW (${fault.label})`).toBe(
+          Math.round(recoveredBadgeTextW + 22),
+        );
+
+        // Frame 3: steady-state cache hit -> zero additional measureText calls, badgeW stays 154
+        rec.ops.length = 0;
+        dir.update(0.016);
+        dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          rec.getMeasureTextCalls(),
+          `bossIntro frame 3 hits cached genuine badge width (${fault.label})`,
+        ).toBe(2);
+        const frame3Badges = rec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectH === 24 && op.fillStyle === PALETTE.dangerCoral,
+        );
+        expect(frame3Badges[0]!.rectW, `bossIntro frame 3 cached badgeW (${fault.label})`).toBe(
+          Math.round(recoveredBadgeTextW + 22),
+        );
+      }
+    });
+
+    it('recovers drawCallout cachedTextWidth on both banner and pill callouts after frame-1 measureText failure and caches genuine width on frame 2+', () => {
+      for (const fault of transientFaults) {
+        // 1) Banner callout (via triggerLevelUp; pass empty statsNote for single clean banner or track exact callout count)
+        let shouldFail = true;
+        const recoveredBannerTextW = 224;
+        const bannerDir = new BattleVfxDirector();
+        bannerDir.triggerLevelUp(4, BATTLE_STAGE_SLOTS.allyFront, '');
+        bannerDir.update(0.15);
+
+        const bannerRec = createRecordingMock({
+          initialAlpha: 0.75,
+          restoreAlpha: false,
+          measureTextImpl: () => (shouldFail ? fault.fail() : { width: recoveredBannerTextW }),
+        });
+
+        bannerDir.draw(bannerRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        const frame1BannerCalls = bannerRec.getMeasureTextCalls();
+        expect(frame1BannerCalls, `banner frame 1 (${fault.label})`).toBeGreaterThanOrEqual(1);
+        const frame1Rects = bannerRec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectW !== undefined && op.rectH !== undefined && op.rectH > 2,
+        );
+        expect(frame1Rects.length, `banner frame 1 rect (${fault.label})`).toBeGreaterThanOrEqual(1);
+        expect(frame1Rects[0]!.rectW, `banner frame 1 fallback width (${fault.label})`).not.toBe(
+          recoveredBannerTextW + 36,
+        );
+
+        shouldFail = false;
+        bannerRec.ops.length = 0;
+        bannerDir.update(0.016);
+        bannerDir.draw(bannerRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          bannerRec.getMeasureTextCalls(),
+          `banner frame 2 must re-measure after transient fault (${fault.label})`,
+        ).toBe(frame1BannerCalls * 2);
+        const frame2Rects = bannerRec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectW !== undefined && op.rectH !== undefined && op.rectH > 2,
+        );
+        expect(frame2Rects[0]!.rectW, `banner frame 2 recovered boxW (${fault.label})`).toBe(
+          recoveredBannerTextW + 36,
+        );
+
+        bannerRec.ops.length = 0;
+        bannerDir.update(0.016);
+        bannerDir.draw(bannerRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          bannerRec.getMeasureTextCalls(),
+          `banner frame 3 hits cached genuine width (${fault.label})`,
+        ).toBe(frame1BannerCalls * 2);
+        const frame3Rects = bannerRec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectW !== undefined && op.rectH !== undefined && op.rectH > 2,
+        );
+        expect(frame3Rects[0]!.rectW, `banner frame 3 cached boxW (${fault.label})`).toBe(
+          recoveredBannerTextW + 36,
+        );
+
+        // 2) Standard damage pill callout
+        let pillFail = true;
+        const pillDir = new BattleVfxDirector();
+        pillDir.trigger(
+          {
+            id: `ev_callout_recover_${fault.label}`,
+            kind: 'hit',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 38,
+            effectiveness: 'neutral',
+            label: '',
+          },
+          makeVfxContext({ element: 'fire', skillTier: 'light' }),
+        );
+        pillDir.update(0.08);
+
+        const pillRec = createRecordingMock({
+          measureTextImpl: () => (pillFail ? fault.fail() : { width: 148 }),
+        });
+        pillDir.draw(pillRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(pillRec.getMeasureTextCalls(), `pill frame 1 (${fault.label})`).toBe(1);
+
+        pillFail = false;
+        pillDir.update(0.016);
+        pillDir.draw(pillRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          pillRec.getMeasureTextCalls(),
+          `pill frame 2 must re-measure after transient fault (${fault.label})`,
+        ).toBe(2);
+
+        pillDir.update(0.016);
+        pillDir.draw(pillRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(
+          pillRec.getMeasureTextCalls(),
+          `pill frame 3 hits cached genuine width (${fault.label})`,
+        ).toBe(2);
+      }
+    });
   });
 });

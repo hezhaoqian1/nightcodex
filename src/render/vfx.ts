@@ -866,17 +866,36 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): voi
   }
 }
 
+function strokeRectSafe(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.strokeRect === 'function') {
+    ctx.strokeRect(x, y, w, h);
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.stroke();
+}
+
 function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
   return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
     ? clamp(ctx.globalAlpha, 0, 1)
     : 1;
 }
 
-function measureTextWidthSafe(
+function measureTextWidthExact(
   ctx: CanvasRenderingContext2D,
   text: string,
-  fontSize: number,
-): number {
+): number | null {
   if (typeof ctx.measureText === 'function') {
     try {
       const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
@@ -892,6 +911,10 @@ function measureTextWidthSafe(
       // Degrade cleanly on restricted/mock Canvas2D contexts.
     }
   }
+  return null;
+}
+
+function estimateTextWidthFallback(text: string, fontSize: number): number {
   let units = 0;
   for (let i = 0; i < text.length; i++) {
     units += text.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
@@ -1543,6 +1566,22 @@ const considerSweepRow = (
     }
   }
 };
+
+function zeroCanvasSafe(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas || typeof canvas !== 'object') {
+    return;
+  }
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore restricted/hostile canvas width setter.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore restricted/hostile canvas height setter.
+  }
+}
 
 /**
  * Pure presentation battle VFX coordinator driving hitstop, warm hit-flash,
@@ -2540,17 +2579,29 @@ export class BattleVfxDirector {
             mergedAgeMs,
           );
           existing.ageMs = mergedAgeMs;
+          const existingHasResistedAccent =
+            existing.element !== null &&
+            existing.element !== undefined &&
+            existing.skillTier === 'heavy';
           if (
             existing.isCrit === true ||
             existing.isHeavy === true ||
-            existing.isDisadvantage !== true
+            existing.isDisadvantage !== true ||
+            existingHasResistedAccent
           ) {
             this.pruneSameBeatResistedDeflect(existing);
           }
           return;
         }
       }
-      if (effect.isCrit === true || effect.isHeavy === true || effect.isDisadvantage !== true) {
+      const effectHasResistedAccent =
+        effect.element !== null && effect.element !== undefined && effect.skillTier === 'heavy';
+      if (
+        effect.isCrit === true ||
+        effect.isHeavy === true ||
+        effect.isDisadvantage !== true ||
+        effectHasResistedAccent
+      ) {
         this.pruneSameBeatResistedDeflect(effect);
       }
     } else if (effect.kind === 'element_residue') {
@@ -2582,6 +2633,9 @@ export class BattleVfxDirector {
           existing.scale = Math.max(existing.scale, effect.scale);
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
+          existing.isCrit = existing.isCrit === true || effect.isCrit === true || undefined;
+          existing.isDisadvantage =
+            (existing.isDisadvantage === true && effect.isDisadvantage === true) || undefined;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
           existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
@@ -2627,7 +2681,12 @@ export class BattleVfxDirector {
             other.kind === 'shield_absorb' || other.kind === 'shield_pierce';
           const isUpgradedStrikeConflict =
             other.kind === 'strike_arc' &&
-            (other.isCrit === true || other.isHeavy === true || other.isDisadvantage !== true);
+            (other.isCrit === true ||
+              other.isHeavy === true ||
+              other.isDisadvantage !== true ||
+              (other.element !== null &&
+                other.element !== undefined &&
+                other.skillTier === 'heavy'));
           if (!isShieldConflict && !isUpgradedStrikeConflict) {
             continue;
           }
@@ -3466,21 +3525,6 @@ export class BattleVfxDirector {
     ) {
       return;
     }
-    const zeroCanvasSafe = (canvas: HTMLCanvasElement | null | undefined): void => {
-      if (!canvas || typeof canvas !== 'object') {
-        return;
-      }
-      try {
-        canvas.width = 0;
-      } catch {
-        // Ignore restricted/hostile canvas width setter.
-      }
-      try {
-        canvas.height = 0;
-      } catch {
-        // Ignore restricted/hostile canvas height setter.
-      }
-    };
     const prevCache = this.bossVignetteCache;
     let off: HTMLCanvasElement | null = prevCache?.canvas ?? null;
     // Detach cache immediately BEFORE mutating canvas dimensions so any throw/failure never leaves stale metadata.
@@ -3560,9 +3604,9 @@ export class BattleVfxDirector {
     this.hitFlashes.length = 0;
     if (releaseCaches) {
       if (this.bossVignetteCache !== null) {
-        this.bossVignetteCache.canvas.width = 0;
-        this.bossVignetteCache.canvas.height = 0;
+        const prevVignette = this.bossVignetteCache;
         this.bossVignetteCache = null;
+        zeroCanvasSafe(prevVignette.canvas);
       }
       this.bossVignetteCacheUnavailable = false;
     }
@@ -4430,6 +4474,8 @@ export class BattleVfxDirector {
         targetId,
         label: '',
         isHeavy: isUltimate || isCrit,
+        isCrit: isCrit || undefined,
+        isDisadvantage: isDisadvantage || undefined,
         element,
         skillTier: effectiveTier,
         isDetonate,
@@ -5060,7 +5106,15 @@ export class BattleVfxDirector {
       strikeTiltOffsetRad,
     });
 
-    if (isDisadvantage && !hasShieldOverlay && multiHitIndex === 0 && !isHeavyStrike) {
+    const hasElementalResistedAccent =
+      safeElement !== null && (effectiveTier === 'heavy' || isHeavyStrike);
+    if (
+      isDisadvantage &&
+      !hasShieldOverlay &&
+      multiHitIndex === 0 &&
+      !isHeavyStrike &&
+      !hasElementalResistedAccent
+    ) {
       this.pushStageEffect({
         kind: 'resisted_deflect',
         ageMs: startAge,
@@ -5253,6 +5307,7 @@ export class BattleVfxDirector {
     aoeTargetCount = 0,
     aoeSpanPos?: Point2D,
   ): void {
+    const isDisadvantage = event.effectiveness === 'disadvantage';
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const effectiveTier: SkillVisualTier | undefined = isDetonate ? 'ultimate' : skillTier;
@@ -5354,7 +5409,7 @@ export class BattleVfxDirector {
         isAoe,
         isDetonate,
         true,
-        false,
+        isDisadvantage,
         critSeedPhase,
         suppressCoreFlare,
         isMultiHitFollowUp,
@@ -5377,7 +5432,7 @@ export class BattleVfxDirector {
         effectiveTier,
         isDetonate,
         true,
-        false,
+        isDisadvantage,
         critSeedPhase,
         suppressCoreFlare,
       );
@@ -5415,6 +5470,7 @@ export class BattleVfxDirector {
       targetId: event.targetId,
       label: '',
       isHeavy: true,
+      isDisadvantage,
       element: safeElement,
       skillTier: effectiveTier,
       isDetonate,
@@ -9666,7 +9722,7 @@ export class BattleVfxDirector {
 
     if (isCrit) {
       this.drawCritImpactOverlay(ctx, effect, t, e, alpha, elemOpts);
-    } else if (effect.isHeavy) {
+    } else if (effect.isHeavy && effect.isDisadvantage !== true) {
       // Crisp 4-point star-diamond impact spark on advantage/ultimate hits
       // (stroke-only in reducedMotion or governor-suppressed flare, attenuated in reducedStimulus)
       const suppressFlare = effect.suppressCoreFlare === true;
@@ -12504,12 +12560,12 @@ export class BattleVfxDirector {
 
         ctx.strokeStyle = PALETTE.jadeBright;
         ctx.lineWidth = 1.6;
-        ctx.strokeRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
+        strokeRectSafe(ctx, -half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
 
         if (rm) {
           ctx.strokeStyle = effect.color;
           ctx.lineWidth = 1.6;
-          ctx.strokeRect(-half, -half, half * 2, half * 2);
+          strokeRectSafe(ctx, -half, -half, half * 2, half * 2);
         } else {
           ctx.fillStyle = rs ? withAlpha(effect.color, 0.55) : effect.color;
           ctx.fillRect(-half, -half, half * 2, half * 2);
@@ -12517,7 +12573,8 @@ export class BattleVfxDirector {
 
         ctx.strokeStyle = rm ? PALETTE.amberBright : PALETTE.textOnAmber;
         ctx.lineWidth = rm ? 1.4 : 2;
-        ctx.strokeRect(
+        strokeRectSafe(
+          ctx,
           -half + innerInset,
           -half + innerInset,
           (half - innerInset) * 2,
@@ -12768,8 +12825,13 @@ export class BattleVfxDirector {
             typeof ctx.drawImage === 'function'
           ) {
             ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
-            ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
-            drewCached = true;
+            try {
+              ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
+              drewCached = true;
+            } catch {
+              ctx.globalAlpha = vignetteBaseAlpha;
+              drewCached = false;
+            }
           }
         }
         if (!drewCached) {
@@ -12882,10 +12944,18 @@ export class BattleVfxDirector {
         effect.cachedBadgeFont !== badgeFont ||
         effect.cachedBadgeCtx !== ctx
       ) {
-        badgeTextW = measureTextWidthSafe(ctx, badgeText, badgeFontSize);
-        effect.cachedBadgeWidth = badgeTextW;
-        effect.cachedBadgeFont = badgeFont;
-        effect.cachedBadgeCtx = ctx;
+        const measuredBadgeW = measureTextWidthExact(ctx, badgeText);
+        if (measuredBadgeW !== null) {
+          badgeTextW = measuredBadgeW;
+          effect.cachedBadgeWidth = measuredBadgeW;
+          effect.cachedBadgeFont = badgeFont;
+          effect.cachedBadgeCtx = ctx;
+        } else {
+          badgeTextW = estimateTextWidthFallback(badgeText, badgeFontSize);
+          effect.cachedBadgeWidth = undefined;
+          effect.cachedBadgeFont = undefined;
+          effect.cachedBadgeCtx = undefined;
+        }
       }
       const badgeW = Math.max(82, Math.round(badgeTextW + 22));
       const badgeH = 24;
@@ -12896,7 +12966,8 @@ export class BattleVfxDirector {
       ctx.fillRect(badgeLeft, Math.round(badgeY - badgeH * 0.5), badgeW, badgeH);
       ctx.strokeStyle = PALETTE.amberBright;
       ctx.lineWidth = 1;
-      ctx.strokeRect(
+      strokeRectSafe(
+        ctx,
         badgeLeft - 2,
         Math.round(badgeY - badgeH * 0.5) - 2,
         badgeW + 4,
@@ -13078,11 +13149,20 @@ export class BattleVfxDirector {
         callout.cachedFont !== font ||
         callout.cachedCtx !== ctx
       ) {
-        textW = measureTextWidthSafe(ctx, callout.text, fontSize);
-        callout.cachedTextWidth = textW;
-        callout.cachedText = callout.text;
-        callout.cachedFont = font;
-        callout.cachedCtx = ctx;
+        const measuredTextW = measureTextWidthExact(ctx, callout.text);
+        if (measuredTextW !== null) {
+          textW = measuredTextW;
+          callout.cachedTextWidth = measuredTextW;
+          callout.cachedText = callout.text;
+          callout.cachedFont = font;
+          callout.cachedCtx = ctx;
+        } else {
+          textW = estimateTextWidthFallback(callout.text, fontSize);
+          callout.cachedTextWidth = undefined;
+          callout.cachedText = undefined;
+          callout.cachedFont = undefined;
+          callout.cachedCtx = undefined;
+        }
       }
       const padX = 18;
       const calloutElement: ElementId | null = isValidElementId(callout.element)

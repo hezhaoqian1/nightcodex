@@ -367,6 +367,7 @@ const ALLY_UNLEASH_SLOTS: readonly Point2D[] = [BATTLE_STAGE_SLOTS.allyFront, BA
 const PANEL_BG = withAlpha(PALETTE.bgPanel, 0.94); const CHIP_BG = withAlpha(PALETTE.bgIndigo, 0.94);
 const BANNER_BG = withAlpha(PALETTE.bgAbyss, 0.90); const SHADOW_BG = withAlpha(PALETTE.bgAbyss, 0.72);
 const INK_HATCH = withAlpha(PALETTE.inkDeep, 0.22); const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.42);
+const THRESHOLD_PILL_BG = withAlpha(PALETTE.inkDeep, 0.88);
 const SEAL_INSET = withAlpha(PALETTE.inkDeep, 0.55); const AMBER_INNER = withAlpha(PALETTE.amberPrimary, 0.60);
 const CORAL_INNER = withAlpha(PALETTE.dangerCoral, 0.68); const CHARGE_TINT = withAlpha(PALETTE.dangerCoral, 0.10);
 const SUMMON_FILL = withAlpha(PALETTE.foeOchre, 0.18); const JADE_GLOW = withAlpha(PALETTE.jadeBright, 0.16);
@@ -385,11 +386,24 @@ const envelopeAlpha = (age: number, dur: number, inMs: number, outStart: number)
   const t = clamp((age - outStart) / Math.max(1, dur - outStart), 0, 1);
   return clamp(1 - (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 * 0.5), 0, 1);
 };
+const hasBasicCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D =>
+  hasCanvasDrawCtx(ctx) && typeof ctx.fillText === 'function';
+const hasOverlayCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D =>
+  hasBasicCanvasContext(ctx) && hasEmblemCtx(ctx);
 const readBaseAlpha = (ctx: CanvasRenderingContext2D): number =>
   typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? clamp(ctx.globalAlpha, 0, 1) : 1;
 const setDash = (ctx: CanvasRenderingContext2D, segs: number[]): void => {
   if (typeof ctx.setLineDash === 'function') {
     try { ctx.setLineDash(segs); } catch { /* degrade cleanly on minimal/strict mocks */ }
+  }
+};
+const setFontSafe = (ctx: CanvasRenderingContext2D, font: string): boolean => {
+  try {
+    ctx.font = font;
+    return true;
+  } catch {
+    /* degrade cleanly on read-only/minimal mock contexts */
+    return false;
   }
 };
 const paint = (ctx: CanvasRenderingContext2D, fill: string | null, stroke?: string | null, lw = 1): void => {
@@ -407,19 +421,37 @@ const resolveBannerSafeBottomY = (h: number, halfH: number): number =>
   Math.max(BOSS_HUD_SAFE_TOP_Y + halfH * 2, h - HUD_BANDS.bottomDockHeight - 8);
 
 function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fontPx: number): number {
-  ctx.font = font;
   if (text.length === 0) return 0;
   let cache = WIDTH_CACHE.get(ctx);
-  if (cache === undefined) { cache = new Map(); WIDTH_CACHE.set(ctx, cache); }
   const key = `${font}\0${text}`;
-  const hit = cache.get(key);
+  const hit = cache?.get(key);
   if (hit !== undefined) return hit;
   let width = -1;
-  if (typeof ctx.measureText === 'function') { const m = ctx.measureText(text); if (m && Number.isFinite(m.width) && m.width >= 0) width = m.width; }
+  if (typeof ctx.measureText === 'function') {
+    let prevFont: string | undefined;
+    let changedFont = false;
+    try {
+      const currentFont = ctx.font;
+      if (currentFont !== font) {
+        prevFont = typeof currentFont === 'string' ? currentFont : undefined;
+        changedFont = setFontSafe(ctx, font);
+      }
+    } catch { /* degrade cleanly on throwing/read-only font getters */ }
+    try {
+      const m = ctx.measureText(text);
+      if (m != null && typeof m.width === 'number' && Number.isFinite(m.width) && m.width > 0) width = m.width;
+    } catch { /* degrade cleanly to deterministic width heuristic */ }
+    finally {
+      if (changedFont && prevFont !== undefined) {
+        setFontSafe(ctx, prevFont);
+      }
+    }
+  }
   if (width < 0) {
     let u = 0; for (let i = 0; i < text.length; i += 1) u += text.charCodeAt(i) > 0x2e7f ? 1 : 0.62;
-    width = u * Math.max(VIEWPORT.minFontPx, fontPx);
+    return Math.ceil(u * Math.max(VIEWPORT.minFontPx, fontPx));
   }
+  if (cache === undefined) { cache = new Map(); WIDTH_CACHE.set(ctx, cache); }
   if (cache.size >= 128) { const oldest = cache.keys().next().value; if (oldest !== undefined) cache.delete(oldest); }
   const ceiled = Math.ceil(width); cache.set(key, ceiled); return ceiled;
 }
@@ -436,7 +468,7 @@ function traceDiamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, hw:
 }
 function drawText(ctx: CanvasRenderingContext2D, font: string, text: string, x: number, y: number, fill: string, align: CanvasTextAlign, sw: number, maxW?: number): void {
   if (text.length === 0) return;
-  ctx.font = font; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  setFontSafe(ctx, font); ctx.textAlign = align; ctx.textBaseline = 'middle';
   const bounded = maxW !== undefined && Number.isFinite(maxW) && maxW > 0;
   if (sw > 0 && typeof ctx.strokeText === 'function') {
     ctx.strokeStyle = PALETTE.inkDeep; ctx.lineWidth = sw; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.miterLimit = 2;
@@ -501,7 +533,7 @@ export function drawBossHudBar(
   ctx: CanvasRenderingContext2D, view: BossStageHudView, timeSec: number, reducedMotion: boolean, viewportWidth: number = VIEWPORT.width,
 ): void {
   if (
-    !hasCanvasDrawCtx(ctx) ||
+    !hasBasicCanvasContext(ctx) ||
     view == null ||
     typeof view !== 'object'
   ) {
@@ -588,9 +620,11 @@ export function drawBossHudBar(
         let drawn = 0;
         for (let i = 0; i < view.statuses.length && drawn < 3; i += 1) {
           const st = view.statuses[i];
-          if (!st || !Number.isFinite(st.stacks) || st.stacks <= 0) continue;
+          if (!st || !Number.isFinite(st.stacks)) continue;
+          const stacks = Math.floor(st.stacks);
+          if (stacks <= 0) continue;
           const stLabel = trimStr(st.label) || (st.id === 'vulnerable' ? '易伤' : st.id === 'charge_lock' ? '封能' : trimStr(st.id));
-          const text = `${stLabel}×${Math.floor(st.stacks)}`;
+          const text = `${stLabel}×${stacks}`;
           const cw = Math.min(74, measurePx(ctx, FONT_SANS_12_B, text, 12) + 12);
           if (rightX - cw < leftX + counterW + 96) break;
           const tone = st.id === 'vulnerable' ? PALETTE.dangerCoral : st.id === 'charge_lock' ? PALETTE.weaknessViolet : PALETTE.amberBright;
@@ -652,21 +686,25 @@ export function drawBossHudBar(
           const pctText = `${Math.round(bp / 100)}%`;
           const pctW = measurePx(ctx, FONT_MONO_12, pctText, 12);
           let lx = nx + 5;
-          if (lx + pctW > barX + barW - 4) {
+          if (lx + pctW + 2 > barX + barW - 4) {
             lx = nx - 4 - pctW;
           }
-          const rx = lx + pctW;
-          let overlaps = lx < barX + 2 || rx > barX + barW - 4;
+          const pillX = lx - 2;
+          const pillW = pctW + 4;
+          const pillR = pillX + pillW;
+          let overlaps = pillX < barX + 2 || pillR > barX + barW - 4;
           for (let s = 0; !overlaps && s < spanCount; s += 1) {
             const sL = THRESHOLD_LABEL_SPANS[s * 2]!;
             const sR = THRESHOLD_LABEL_SPANS[s * 2 + 1]!;
-            if (lx < sR + 4 && rx + 4 > sL) overlaps = true;
+            if (pillX < sR + 4 && pillR + 4 > sL) overlaps = true;
           }
           if (!overlaps) {
+            ctx.fillStyle = THRESHOLD_PILL_BG;
+            ctx.fillRect(pillX, barY + 1, pillW, Math.max(8, barH - 2));
             drawText(ctx, FONT_MONO_12, pctText, lx, barY + barH * 0.5 + 0.5, PALETTE.amberBright, 'left', 2.6, pctW);
             if (spanCount < 4) {
-              THRESHOLD_LABEL_SPANS[spanCount * 2] = lx;
-              THRESHOLD_LABEL_SPANS[spanCount * 2 + 1] = rx;
+              THRESHOLD_LABEL_SPANS[spanCount * 2] = pillX;
+              THRESHOLD_LABEL_SPANS[spanCount * 2 + 1] = pillR;
               spanCount += 1;
             }
           }
@@ -806,7 +844,7 @@ export function drawBossEntranceWarning(
   ctx: CanvasRenderingContext2D, archetypeId: BossStageArchetypeId | string, timeSec: number,
   reducedMotion: boolean, width: number = VIEWPORT.width, height: number = VIEWPORT.height, alpha = 1,
 ): void {
-  if (!hasCanvasDrawCtx(ctx) || !Number.isFinite(alpha) || alpha <= 0.005 || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  if (!hasBasicCanvasContext(ctx) || !Number.isFinite(alpha) || alpha <= 0.005 || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
   const safeTime = Number.isFinite(timeSec) ? timeSec : 0;
   const archKey = typeof archetypeId === 'string' ? archetypeId : '';
   if (strCache.entArch !== archKey || strCache.entWarn.length === 0) {
@@ -1210,7 +1248,7 @@ export class BossStageDirector {
   }
 
   public drawOverlay(ctx: CanvasRenderingContext2D, width: number = VIEWPORT.width, height: number = VIEWPORT.height): void {
-    if (!hasCanvasDrawCtx(ctx) || !this.isActive() || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+    if (!hasOverlayCanvasContext(ctx) || !this.isActive() || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
     ctx.save();
     try {
       setDash(ctx, DASH_EMPTY);
@@ -1369,7 +1407,8 @@ export class BossStageDirector {
 
   private shardCap(): number { return this.reducedMotion ? 0 : this.reducedStimulus ? 6 : 16; }
   private trimShards(cap: number): void {
-    const safeCap = Math.max(0, Math.floor(cap));
+    const safeCap = Math.max(0, Math.min(SHARD_POOL_CAP, Math.floor(cap)));
+    // Pass 1: evict out-of-cap slots (>= safeCap) downward so fresh reduced-stimulus shards in 0..safeCap-1 survive.
     for (let i = SHARD_POOL_CAP - 1; i >= safeCap && this.activeShards > safeCap; i -= 1) {
       const s = this.shards[i];
       if (s !== undefined && s.active) {
@@ -1377,6 +1416,7 @@ export class BossStageDirector {
         this.activeShards -= 1;
       }
     }
+    // Pass 2: if still over cap, evict remaining excess from 0..safeCap-1.
     for (let i = 0; i < safeCap && this.activeShards > safeCap; i += 1) {
       const s = this.shards[i];
       if (s !== undefined && s.active) {
