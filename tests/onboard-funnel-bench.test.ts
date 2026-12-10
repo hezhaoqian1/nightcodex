@@ -2123,4 +2123,689 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       expect(cand.estDamage).toBe(directStrike.totalDamage);
     }
   });
+
+  it('[31a96347 P1-2 FP] returns false when outsped slow active triggers on_hit passives (uni_tide_calm, uni_rubble_ward, seal_glare, corrode_lime) before second faster enemy KO', () => {
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly speciesId: string;
+      readonly expectEventType: 'heal_resolved' | 'weakness_applied' | 'status_applied';
+    }> = [
+      { label: 'uni_tide_calm', speciesId: 'echo_tide', expectEventType: 'heal_resolved' },
+      { label: 'uni_rubble_ward', speciesId: 'corrode_salt', expectEventType: 'weakness_applied' },
+      { label: 'seal_glare', speciesId: 'seal_mirror', expectEventType: 'status_applied' },
+      { label: 'corrode_lime', speciesId: 'corrode_loam', expectEventType: 'status_applied' },
+    ];
+
+    const makeBattleEnvelope = (
+      baseRun: RunState,
+      members: readonly CreatureInstance[],
+      enemies: readonly CreatureInstance[],
+    ): RunState => {
+      const firstEnemy = enemies[0]!;
+      const battle: BattleState = {
+        turn: 1,
+        encounterId: 'enc-d2-p1-2-fp',
+        enemies,
+        enemyIntents: [],
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        skillCooldowns: {},
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: firstEnemy.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: firstEnemy.hostility,
+          chanceBp: 2500,
+          breakdown: {
+            baseBp: 2500,
+            weaknessBp: 0,
+            sameClanBp: 0,
+            hostilityPenaltyBp: firstEnemy.hostility * 50,
+          },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        awaitingAction: 'player',
+        isBoss: false,
+      };
+      return {
+        ...baseRun,
+        phase: 'battle',
+        relics: [],
+        party: {
+          ...baseRun.party,
+          activeIndex: 0,
+          members,
+        },
+        battle,
+      };
+    };
+
+    for (const tc of cases) {
+      const baseRun = createRun(20261210, {
+        starterParty: [{ speciesId: tc.speciesId }, { speciesId: 'ember_candle' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        rollStarterAffixes: false,
+        ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+      });
+      const lead = baseRun.party.members[0]!;
+      const bench = baseRun.party.members[1]!;
+
+      const slowLead: CreatureInstance = {
+        ...lead,
+        hp: 40,
+        maxHp: 60,
+        shield: 0,
+        def: 10,
+        spd: 1,
+        charge: 0,
+        statuses: [],
+      };
+      const healthyBench: CreatureInstance = {
+        ...bench,
+        hp: bench.maxHp,
+      };
+      const chipEnemy: CreatureInstance = {
+        uid: `enemy_chip_${tc.label}`,
+        speciesId: 'seal_stele',
+        element: 'earth',
+        clan: 'seal',
+        row: 'front',
+        level: 1,
+        hp: 120,
+        maxHp: 120,
+        shield: 0,
+        atk: 1,
+        def: 10,
+        spd: 20,
+        charge: 0,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: 30,
+        skillIds: ['seal_etch'],
+        affixes: [],
+        statuses: [],
+      };
+      const lethalEnemy: CreatureInstance = {
+        ...chipEnemy,
+        uid: `enemy_lethal_${tc.label}`,
+        row: 'back',
+        atk: 500,
+        spd: 15,
+      };
+
+      const battleState = makeBattleEnvelope(
+        baseRun,
+        [slowLead, healthyBench],
+        [chipEnemy, lethalEnemy],
+      );
+      const after = step(battleState, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+
+      expect(after.phase, `${tc.label}: battle continues`).toBe('battle');
+      expect(after.party.activeIndex, `${tc.label}: bench promoted`).toBe(1);
+      expect(
+        after.lastEvents.some(
+          (ev) => ev.type === 'unit_fainted' && ev.side === 'player' && ev.uid === slowLead.uid,
+        ),
+        `${tc.label}: slow lead fainted`,
+      ).toBe(true);
+      expect(
+        after.lastEvents.some((ev) => ev.type === 'attack_resolved' && ev.actorUid === slowLead.uid),
+        `${tc.label}: outsped slow lead never attacked`,
+      ).toBe(false);
+      expect(
+        after.lastEvents.some((ev) => ev.type === tc.expectEventType),
+        `${tc.label}: on_hit passive emitted ${tc.expectEventType}`,
+      ).toBe(true);
+
+      const enemyUidSet = new Set([chipEnemy.uid, lethalEnemy.uid]);
+      expect(
+        didActiveSkillExecute(after.lastEvents, slowLead.uid, enemyUidSet, battleState, after),
+        `${tc.label}: outsped on_hit passive must NOT count as active skill execution`,
+      ).toBe(false);
+      expect(
+        didActiveSkillExecute(after.lastEvents, slowLead.uid, undefined, battleState, after),
+        `${tc.label}: omitted enemyUids must also return false`,
+      ).toBe(false);
+    }
+
+    // Effective speed with seal >= 3 slow: base spd 10 with 4 seal stacks -> effective spd 8, outsped by E1 (20) & E2 (9)
+    const sealSlowRun = createRun(20261210, {
+      starterParty: [{ speciesId: 'echo_tide' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const sealSlowLead: CreatureInstance = {
+      ...sealSlowRun.party.members[0]!,
+      hp: 40,
+      maxHp: 60,
+      shield: 0,
+      def: 10,
+      spd: 10,
+      charge: 0,
+      statuses: [{ id: 'seal', stacks: 4, duration: 0 }],
+    };
+    const e1Fast: CreatureInstance = {
+      uid: 'enemy_seal_slow_chip',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+      level: 1,
+      hp: 120,
+      maxHp: 120,
+      shield: 0,
+      atk: 1,
+      def: 10,
+      spd: 20,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 30,
+      skillIds: ['seal_etch'],
+      affixes: [],
+      statuses: [],
+    };
+    const e2FasterThanSlowed: CreatureInstance = {
+      ...e1Fast,
+      uid: 'enemy_seal_slow_ko',
+      row: 'back',
+      atk: 500,
+      spd: 9,
+    };
+    const sealSlowState = makeBattleEnvelope(
+      sealSlowRun,
+      [sealSlowLead, sealSlowRun.party.members[1]!],
+      [e1Fast, e2FasterThanSlowed],
+    );
+    const afterSealSlow = step(
+      sealSlowState,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(afterSealSlow.lastEvents.some((ev) => ev.type === 'heal_resolved')).toBe(true);
+    expect(
+      didActiveSkillExecute(
+        afterSealSlow.lastEvents,
+        sealSlowLead.uid,
+        new Set([e1Fast.uid, e2FasterThanSlowed.uid]),
+        sealSlowState,
+        afterSealSlow,
+      ),
+    ).toBe(false);
+
+    // Malformed spd: 0 / NaN clamps to 1 (matching sim effectiveUnitSpd) so outsped seal_decree promotion stays false
+    const decreeSpecies = CONTENT_PACK.species.find((sp) => sp.skillIds.includes('seal_decree'))!;
+    expect(decreeSpecies).toBeDefined();
+    for (const badSpd of [0, Number.NaN] as const) {
+      const badSpdRun = createRun(20261210, {
+        starterParty: [{ speciesId: 'echo_well' }, { speciesId: decreeSpecies.id }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        rollStarterAffixes: false,
+        ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+      });
+      const wellLead: CreatureInstance = {
+        ...badSpdRun.party.members[0]!,
+        hp: 1,
+        shield: 0,
+        def: 0,
+        spd: badSpd,
+        charge: 0,
+        statuses: [],
+      };
+      const decreeBench: CreatureInstance = {
+        ...badSpdRun.party.members[1]!,
+      };
+      const fastKiller: CreatureInstance = {
+        ...e1Fast,
+        uid: `enemy_bad_spd_${String(badSpd)}`,
+        spd: 99,
+        atk: 500,
+        hostility: 30,
+      };
+      const badSpdState = makeBattleEnvelope(badSpdRun, [wellLead, decreeBench], [fastKiller]);
+      const lullabyIdx = wellLead.skillIds.indexOf('echo_lullaby');
+      const afterBadSpd = step(
+        badSpdState,
+        { type: 'use_skill', skillIndex: lullabyIdx, targetIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(afterBadSpd.phase).toBe('battle');
+      expect(afterBadSpd.party.activeIndex).toBe(1);
+      expect(afterBadSpd.battle!.enemies[0]!.hostility).toBeLessThan(30);
+      expect(
+        didActiveSkillExecute(
+          afterBadSpd.lastEvents,
+          wellLead.uid,
+          new Set([fastKiller.uid]),
+          badSpdState,
+          afterBadSpd,
+        ),
+        `badSpd=${String(badSpd)} must clamp to 1 and return false`,
+      ).toBe(false);
+    }
+
+    // Positive control: slow active genuinely executes active attack_resolved before dying to faster enemy counter
+    const counterEvents: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: sealSlowLead.uid,
+        targetUid: e2FasterThanSlowed.uid,
+        skillId: 'echo_surge',
+        damage: 12,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      {
+        type: 'attack_resolved',
+        actorUid: e2FasterThanSlowed.uid,
+        targetUid: sealSlowLead.uid,
+        skillId: 'counter_strike',
+        damage: 20,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: sealSlowLead.uid, side: 'player' },
+    ];
+    expect(
+      didActiveSkillExecute(
+        counterEvents,
+        sealSlowLead.uid,
+        new Set([e1Fast.uid, e2FasterThanSlowed.uid]),
+        sealSlowState,
+        afterSealSlow,
+      ),
+    ).toBe(true);
+  });
+
+  it('[31a96347 P1-2 FN-1] returns true when solo full-HP maxCharge echo_well casts echo_lullaby and is KOed into gameover by slower/tied enemy or EOT echo_discharge/corrode_seep/echo_wind', () => {
+    const baseRun = createRun(20261210, {
+      starterParty: [{ speciesId: 'echo_well' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const baseWell = baseRun.party.members[0]!;
+    const lullabyIdx = baseWell.skillIds.indexOf('echo_lullaby');
+    expect(lullabyIdx).toBeGreaterThanOrEqual(0);
+    const lullabyInput = { type: 'use_skill' as const, skillIndex: lullabyIdx, targetIndex: 0 };
+
+    const makeSoloBattle = (
+      wellOverrides: Partial<CreatureInstance>,
+      enemyOverrides: Partial<CreatureInstance>,
+    ): { readonly state: RunState; readonly wellUid: string; readonly enemyUid: string } => {
+      const well: CreatureInstance = {
+        ...baseWell,
+        hp: 5,
+        maxHp: 5,
+        shield: 0,
+        def: 0,
+        spd: 1,
+        charge: baseWell.maxCharge,
+        statuses: [],
+        ...wellOverrides,
+      };
+      const enemy: CreatureInstance = {
+        uid: 'enemy_fn1',
+        speciesId: 'seal_stele',
+        element: 'earth',
+        clan: 'seal',
+        row: 'front',
+        level: 3,
+        hp: 120,
+        maxHp: 120,
+        shield: 0,
+        atk: 500,
+        def: 10,
+        spd: 1,
+        charge: 0,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: 30,
+        skillIds: ['seal_etch'],
+        affixes: [],
+        statuses: [],
+        ...enemyOverrides,
+      };
+      const battle: BattleState = {
+        turn: 1,
+        encounterId: 'enc-d2-p1-2-fn1',
+        enemies: [enemy],
+        enemyIntents: [],
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        skillCooldowns: {},
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: enemy.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: enemy.hostility,
+          chanceBp: 2500,
+          breakdown: {
+            baseBp: 2500,
+            weaknessBp: 0,
+            sameClanBp: 0,
+            hostilityPenaltyBp: enemy.hostility * 50,
+          },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        awaitingAction: 'player',
+        isBoss: false,
+      };
+      return {
+        state: {
+          ...baseRun,
+          phase: 'battle',
+          relics: [],
+          party: { ...baseRun.party, activeIndex: 0, members: [well] },
+          battle,
+        },
+        wellUid: well.uid,
+        enemyUid: enemy.uid,
+      };
+    };
+
+    // 1. Slower / tied-speed enemy KO into gameover (spd 1 vs spd 1, player wins ties; and spd 10 vs spd 1)
+    for (const pair of [
+      { label: 'tied_spd_1v1', wellSpd: 1, enemySpd: 1 },
+      { label: 'slower_enemy_10v1', wellSpd: 10, enemySpd: 1 },
+    ] as const) {
+      const setup = makeSoloBattle(
+        { spd: pair.wellSpd, charge: baseWell.maxCharge },
+        { uid: `enemy_${pair.label}`, spd: pair.enemySpd, atk: 500, skillIds: ['seal_etch'] },
+      );
+      const after = step(setup.state, lullabyInput, CONTENT_PACK);
+      expect(after.phase, `${pair.label}: gameover`).toBe('gameover');
+      expect(after.battle, `${pair.label}: battle null`).toBeNull();
+      expect(
+        after.lastEvents.some((ev) => ev.type === 'heal_resolved' || ev.type === 'status_applied'),
+        `${pair.label}: full-HP echo_lullaby emits zero events`,
+      ).toBe(false);
+      expect(
+        didActiveSkillExecute(
+          after.lastEvents,
+          setup.wellUid,
+          new Set([setup.enemyUid]),
+          setup.state,
+          after,
+        ),
+        `${pair.label}: solo full-HP maxCharge echo_lullaby -> gameover must return true`,
+      ).toBe(true);
+    }
+
+    // 2. Faster echo_eave (spd 99) hits well's shield with echo_bell (0 HP dmg), slow well (spd 1) casts full-HP maxCharge echo_lullaby, then EOT echo_discharge KOs well into gameover
+    const echoDischargeSetup = makeSoloBattle(
+      { hp: 5, maxHp: 5, shield: 25, def: 10, spd: 1, charge: baseWell.maxCharge },
+      {
+        uid: 'enemy_echo_discharge_fn1',
+        speciesId: 'echo_eave',
+        element: 'metal',
+        clan: 'echo',
+        skillIds: ['echo_bell'],
+        spd: 99,
+        atk: 20,
+      },
+    );
+    const afterDischarge = step(echoDischargeSetup.state, lullabyInput, CONTENT_PACK);
+    expect(afterDischarge.phase).toBe('gameover');
+    expect(afterDischarge.battle).toBeNull();
+    expect(afterDischarge.lastEvents.some((ev) => ev.type === 'heal_resolved')).toBe(false);
+    expect(
+      afterDischarge.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_bell' && ev.damage === 0,
+      ),
+    ).toBe(true);
+    expect(
+      afterDischarge.lastEvents.some(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'echo_discharge' && ev.damage > 0,
+      ),
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(
+        afterDischarge.lastEvents,
+        echoDischargeSetup.wellUid,
+        new Set([echoDischargeSetup.enemyUid]),
+        echoDischargeSetup.state,
+        afterDischarge,
+      ),
+    ).toBe(true);
+
+    // 3. Faster enemy (spd 99) casts seal_bulwark in turn queue, slow well (spd 1) casts full-HP maxCharge echo_lullaby, then EOT corrode_seep / echo_wind KOs well into gameover
+    for (const ep of [
+      { speciesId: 'corrode_abyss', passiveId: 'corrode_seep', element: 'water' as const, clan: 'corrode' as const },
+      { speciesId: 'echo_eave', passiveId: 'echo_wind', element: 'metal' as const, clan: 'echo' as const },
+    ] as const) {
+      const eotSetup = makeSoloBattle(
+        { hp: 5, maxHp: 5, shield: 0, def: 0, spd: 1, charge: baseWell.maxCharge },
+        {
+          uid: `enemy_eot_${ep.passiveId}`,
+          speciesId: ep.speciesId,
+          element: ep.element,
+          clan: ep.clan,
+          skillIds: ['seal_bulwark', ep.passiveId],
+          spd: 99,
+          atk: 100,
+        },
+      );
+      const afterEot = step(eotSetup.state, lullabyInput, CONTENT_PACK);
+      expect(afterEot.phase, `${ep.passiveId}: gameover`).toBe('gameover');
+      expect(afterEot.battle, `${ep.passiveId}: battle null`).toBeNull();
+      expect(afterEot.lastEvents.some((ev) => ev.type === 'heal_resolved')).toBe(false);
+      expect(
+        afterEot.lastEvents.some(
+          (ev) => ev.type === 'attack_resolved' && ev.skillId === ep.passiveId && ev.damage > 0,
+        ),
+        `${ep.passiveId}: EOT passive dealt lethal damage`,
+      ).toBe(true);
+      expect(
+        didActiveSkillExecute(
+          afterEot.lastEvents,
+          eotSetup.wellUid,
+          new Set([eotSetup.enemyUid]),
+          eotSetup.state,
+          afterEot,
+        ),
+        `${ep.passiveId}: solo full-HP maxCharge echo_lullaby -> EOT gameover must return true`,
+      ).toBe(true);
+    }
+  });
+
+  it('[31a96347 P1-2 FN-2] returns true when faster enemy chips slow shielded solo caster (maxCharge), caster executes seal_bulwark, and EOT echo_discharge KOs caster into gameover', () => {
+    const baseRun = createRun(20261210, {
+      starterParty: [{ speciesId: 'seal_stele' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const baseStele = baseRun.party.members[0]!;
+    const soloCaster: CreatureInstance = {
+      ...baseStele,
+      uid: 'ally_solo_bulwark',
+      hp: 5,
+      maxHp: 40,
+      shield: 85,
+      def: 10,
+      spd: 1,
+      charge: 4,
+      maxCharge: 4,
+      skillIds: ['seal_bulwark'],
+      statuses: [],
+    };
+    const fastEchoEnemy: CreatureInstance = {
+      uid: 'enemy_fast_echo_fn2',
+      speciesId: 'echo_eave',
+      element: 'metal',
+      clan: 'echo',
+      row: 'front',
+      level: 3,
+      hp: 120,
+      maxHp: 120,
+      shield: 0,
+      atk: 140,
+      def: 10,
+      spd: 99,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 30,
+      skillIds: ['echo_bell'],
+      affixes: [],
+      statuses: [],
+    };
+    const battle: BattleState = {
+      turn: 1,
+      encounterId: 'enc-d2-p1-2-fn2',
+      enemies: [fastEchoEnemy],
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: fastEchoEnemy.uid,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 30,
+        chanceBp: 2500,
+        breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      isBoss: false,
+    };
+    const battleState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relics: [],
+      party: { ...baseRun.party, activeIndex: 0, members: [soloCaster] },
+      battle,
+    };
+
+    const after = step(battleState, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    expect(after.phase).toBe('gameover');
+    expect(after.battle).toBeNull();
+    const bellIdx = after.lastEvents.findIndex(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === fastEchoEnemy.uid && ev.skillId === 'echo_bell',
+    );
+    const sealIdx = after.lastEvents.findIndex(
+      (ev) => ev.type === 'status_applied' && ev.targetUid === fastEchoEnemy.uid && ev.statusId === 'seal',
+    );
+    const dischargeIdx = after.lastEvents.findIndex(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === fastEchoEnemy.uid && ev.skillId === 'echo_discharge' && ev.damage > 0,
+    );
+    expect(bellIdx).toBeGreaterThanOrEqual(0);
+    expect(sealIdx).toBeGreaterThan(bellIdx);
+    expect(dischargeIdx).toBeGreaterThan(sealIdx);
+
+    expect(
+      didActiveSkillExecute(
+        after.lastEvents,
+        soloCaster.uid,
+        new Set([fastEchoEnemy.uid]),
+        battleState,
+        after,
+      ),
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(after.lastEvents, soloCaster.uid, undefined, battleState, after),
+    ).toBe(true);
+  });
+
+  it('[31a96347 P2-3] guards null/undefined/malformed battle.skillCooldowns in buildCastableSkillCandidates and chooseBattleDecision without throwing', () => {
+    const baseRun = createRun(20261210, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const actor: CreatureInstance = {
+      ...baseRun.party.members[0]!,
+      uid: 'ally_p2_3',
+      hp: 100,
+      maxHp: 100,
+      charge: 4,
+      maxCharge: 4,
+      skillIds: ['corrode_spore', 'seal_etch'],
+    };
+    const enemy: CreatureInstance = {
+      ...actor,
+      uid: 'enemy_p2_3',
+      speciesId: 'wild_seal_01',
+      clan: 'seal',
+      element: 'earth',
+      skillIds: ['seal_etch'],
+    };
+    const baseBattle: BattleState = {
+      turn: 1,
+      encounterId: 'enc-d2-p2-3',
+      enemies: [enemy],
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: enemy.uid,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 0,
+        chanceBp: 2500,
+        breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      isBoss: false,
+    };
+
+    const malformedCooldownValues: readonly unknown[] = [null, undefined, 42, 'bad', []];
+    for (const badCooldowns of malformedCooldownValues) {
+      const battleWithBadCd: BattleState = {
+        ...baseBattle,
+        skillCooldowns: badCooldowns as unknown as BattleState['skillCooldowns'],
+      };
+      const stateWithBadCd: RunState = {
+        ...baseRun,
+        phase: 'battle',
+        relics: [],
+        party: { ...baseRun.party, activeIndex: 0, members: [actor] },
+        battle: battleWithBadCd,
+      };
+      const cands = buildCastableSkillCandidates(stateWithBadCd, battleWithBadCd, actor, 0, enemy);
+      expect(cands.length).toBeGreaterThan(0);
+      expect(cands.map((c) => c.skillId)).toContain('corrode_spore');
+
+      const decision = chooseBattleDecision(
+        stateWithBadCd,
+        battleWithBadCd,
+        'guided_pact_and_switch',
+        false,
+        false,
+        -100,
+        0,
+      );
+      expect(decision.input.type).toBe('use_skill');
+    }
+  });
 });
