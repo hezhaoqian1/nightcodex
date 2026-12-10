@@ -28,6 +28,7 @@ import { mountVaultOfferModal } from '../src/ui/vaultOfferModal';
 import {
   auditStylesCssRedlines,
   checkCssBraceBalance,
+  checkStrippedCssBraceBalance,
   stripCssCommentsAndStrings,
 } from './helpers/stylesCssRedlines';
 import type {
@@ -625,6 +626,92 @@ describe('ONB-AUD-6 / ONB-AUD-7: r65-c weakened assertion hardening', () => {
     expect(
       auditStylesCssRedlines(':root { font-size: 100%; } .a { font-size: 0.75rem; }').violations,
     ).toEqual([]);
+  });
+
+  it('[164566cc P1-4 / P2-2] catches :is/:where/:matches root selectors, nested @media/@supports in root rules, and case-sensitive --* mismatches, while using single-strip brace checks', () => {
+    const css = readWorkspaceFile('src/ui/styles.css');
+    expect(auditStylesCssRedlines(css).violations).toEqual([]);
+
+    // 1. Root <16px bypass #1: :is() / :where() / :matches() selectors targeting html or :root
+    for (const badPseudoRoot of [
+      ':is(:root) { font-size: 12px; }',
+      ':where(html) { font-size: 12px; }',
+      ':is(html, body) { font-size: 12px; }',
+      ':matches(:root, body) { font-size: 14px; }',
+      ':where(:is(html.dark), .card) { font-size: 12px; }',
+      'html:is(.dark) { font-size: 14px; }',
+      ':root:where(.dark) { font-size: 12px; }',
+      ':is(:root) { font: 600 14px/1.2 sans-serif; }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(badPseudoRoot).violations.length,
+        `expected root pseudo-selector violation for: ${badPseudoRoot}`,
+      ).toBeGreaterThan(0);
+    }
+    // Non-root descendant / :not(:root) / valid >=16px pseudo-root selectors remain accepted
+    for (const okPseudoRoot of [
+      ':is(html, body) .child { font-size: 12px; }',
+      'div:not(:root) { font-size: 12px; }',
+      ':is(:root) { font-size: 16px; }',
+      ':where(html) { font-size: 100%; }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(okPseudoRoot).violations,
+        `expected clean pass for: ${okPseudoRoot}`,
+      ).toEqual([]);
+    }
+
+    // 2. Root <16px bypass #2: nested @media / @supports and non-leading compound & inside html or :root rules
+    for (const badNestedRoot of [
+      'html { @media (max-width: 900px) { font-size: 14px; } }',
+      ':root { @supports (display: grid) { font-size: 12px; } }',
+      'html { @media (max-width: 900px) { @supports (display: grid) { font-size: 14px; } } }',
+      'html { .dark& { font-size: 12px; } }',
+      ':root { [data-theme="dark"]& { font-size: 12px; } }',
+      'html { :not(.light)& { font-size: 14px; } }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(badNestedRoot).violations.length,
+        `expected nested @media/@supports/compound-& root violation for: ${badNestedRoot}`,
+      ).toBeGreaterThan(0);
+    }
+    // Nested non-root child or valid >=16px nested root rule remain accepted
+    expect(
+      auditStylesCssRedlines('html { @media (max-width: 900px) { .child { font-size: 12px; } } }')
+        .violations,
+    ).toEqual([]);
+    expect(
+      auditStylesCssRedlines('html { @media (max-width: 900px) { font-size: 16px; } }').violations,
+    ).toEqual([]);
+
+    // 3. Case-sensitive CSS custom properties (--*): mismatched case must NOT resolve to a lowercase token
+    for (const badCaseVar of [
+      ':root { --nc-fs-xs: 12px; } .a { font-size: var(--NC-FS-XS); }',
+      ':root { --NC-FS-XS: 12px; } .a { font-size: var(--nc-fs-xs); }',
+      ':root { --nc-fs-base: 16px; } html { font-size: var(--NC-FS-BASE); }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(badCaseVar).violations.length,
+        `expected case-sensitive custom-property violation for: ${badCaseVar}`,
+      ).toBeGreaterThan(0);
+    }
+    // Standard CSS property names remain case-insensitive while exact-case custom properties pass
+    expect(
+      auditStylesCssRedlines(':root { --nc-fs-xs: 12px; } .a { FONT-SIZE: var(--nc-fs-xs); }')
+        .violations,
+    ).toEqual([]);
+
+    // 4. [P2-2] Single-strip CSS reuse in stylesCssRedlines.ts and r65-c
+    const strippedRealCss = stripCssCommentsAndStrings(css);
+    expect(checkStrippedCssBraceBalance(strippedRealCss).balanced).toBe(true);
+    expect(auditStylesCssRedlines(css, strippedRealCss).violations).toEqual([]);
+    expect(checkStrippedCssBraceBalance('.a { color: #e2a44f;').balanced).toBe(false);
+    expect(checkStrippedCssBraceBalance('.a { color: #e2a44f; } }').balanced).toBe(false);
+    const helperSrc = readWorkspaceFile('tests/helpers/stylesCssRedlines.ts');
+    expect(helperSrc).toContain('export function checkStrippedCssBraceBalance(');
+    expect(helperSrc).not.toMatch(/auditStylesCssRedlines[\s\S]*checkCssBraceBalance\(/);
+    const r65cSrc = readWorkspaceFile('tests/r65-c-defensive-and-ux-polish.test.ts');
+    expect(r65cSrc).toContain('checkStrippedCssBraceBalance(strippedCss)');
   });
 
   it('[ONB-AUD-7] r65-c liveAdapter test asserts exploreVm.latestEventLine and protoVm.latestEventLine unconditionally', () => {
@@ -1427,6 +1514,38 @@ describe('Audit c7395be7 #5: hud.ts non-string fields, null breakdown, huge mini
           2,
         ),
       );
+      // Bounded 16+16-bit boundary coords: max valid index 65535 on 65536x1 and 1x65536 never aliases with 0
+      expect(
+        hashMinimapCells(
+          [{ x: 65535, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          65536,
+          1,
+        ),
+      ).not.toBe(
+        hashMinimapCells(
+          [{ x: 0, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          65536,
+          1,
+        ),
+      );
+      expect(
+        hashMinimapCells(
+          [{ x: 0, y: 65535, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          1,
+          65536,
+        ),
+      ).not.toBe(
+        hashMinimapCells(
+          [{ x: 0, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          1,
+          65536,
+        ),
+      );
+      // Bounded 16+16-bit fast path present in hud.ts
+      const hudSrc = readWorkspaceFile('src/ui/hud.ts');
+      const hashFnStart = hudSrc.indexOf('export function hashMinimapCells(');
+      const hashFnEnd = hudSrc.indexOf('\nfunction dungeonHasVault(', hashFnStart);
+      expect(hudSrc.slice(hashFnStart, hashFnEnd)).toContain('(c.x << 16) | c.y');
     } finally {
       hud.destroy();
     }
@@ -1653,7 +1772,47 @@ describe('Audit c7395be7 #6: codexModal.ts null/undefined open/update & non-stri
         expect(guideText.textContent).not.toContain('-3');
       }
 
-      // 3. Valid integer minFloor >= 1 renders '第 3 层'
+      // 3. [164566cc P1-2] Updating ONLY minFloor (1.5 -> 3) or ONLY name on the EXACT SAME speciesId
+      // must invalidate computeCodexSignature and refresh the guide bar immediately
+      modal.update({
+        ...baseCodex,
+        nextTarget: null,
+        entries: [badFloorEntry],
+      });
+      expect(guideText.textContent).toContain('深层夜墟');
+      expect(guideText.textContent).toContain('空属残档兽');
+
+      modal.update({
+        ...baseCodex,
+        nextTarget: null,
+        entries: [
+          {
+            ...badFloorEntry,
+            // Exact same speciesId ('p2_2_null_stats_beast'), only minFloor changes: 1.5 -> 3
+            minFloor: 3,
+          },
+        ],
+      });
+      expect(guideText.textContent).toContain('第 3 层');
+      expect(guideText.textContent).not.toContain('深层夜墟');
+      expect(guideLocateBtn.textContent).toContain('第 3 层');
+
+      modal.update({
+        ...baseCodex,
+        nextTarget: null,
+        entries: [
+          {
+            ...badFloorEntry,
+            // Exact same speciesId ('p2_2_null_stats_beast'), only name changes
+            minFloor: 3,
+            name: '更名残档兽',
+          },
+        ],
+      });
+      expect(guideText.textContent).toContain('更名残档兽');
+      expect(guideText.textContent).not.toContain('空属残档兽');
+
+      // 4. Valid integer minFloor >= 1 with array baseStats also renders '第 3 层'
       modal.update({
         ...baseCodex,
         nextTarget: null,

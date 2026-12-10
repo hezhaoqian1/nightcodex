@@ -100,7 +100,7 @@ export interface FloorThemeSpec {
 }
 
 const SLAB_WASH_ALPHAS = [0, 0.28, 0.56] as const;
-const STELE_ROOM_WASH_ALPHAS = [0, 0.36, 0.68] as const;
+const STELE_ROOM_WASH_ALPHAS = [0, 0.56, 0.98] as const;
 const BELL_CORRIDOR_WAVE_SWEEP = Math.PI * 0.4;
 const BELL_CORRIDOR_WAVE_COS = Math.cos(BELL_CORRIDOR_WAVE_SWEEP);
 const BELL_CORRIDOR_WAVE_SIN = Math.sin(BELL_CORRIDOR_WAVE_SWEEP);
@@ -194,12 +194,12 @@ export const FLOOR_THEMES: Readonly<Record<FloorNumber, FloorThemeSpec>> = Objec
     englishTitle: 'Corroding Abyss Aqueduct',
     motif: 'aqueduct_grate',
     palette: Object.freeze({
-      abyssBg: '#040E0D',
+      abyssBg: '#030A09',
       abyssGlint: '#17302E',
-      floorBase: '#041413',
+      floorBase: '#061615',
       floorWash: '#0F2220',
-      wallFace: '#122725',
-      wallCap: '#21403C',
+      wallFace: '#132827',
+      wallCap: '#1F413C',
       wallShadowInk: '#051110',
       wallTrimSubtle: '#2A4F4A',
       wallTrimStrong: '#599789',
@@ -1311,6 +1311,13 @@ function fillLocalEllipse(
   if (rx <= 0 || ry <= 0) {
     return;
   }
+  if (typeof ctx.translate !== 'function' || typeof ctx.scale !== 'function') {
+    const r = Math.min(rx, ry);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
   ctx.save();
   try {
     ctx.translate(cx, cy);
@@ -1320,6 +1327,35 @@ function fillLocalEllipse(
     ctx.fill();
   } finally {
     ctx.restore();
+  }
+}
+
+function traceUpperSemiArch(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+): void {
+  if (typeof ctx.arc === 'function') {
+    ctx.arc(cx, cy, r, Math.PI, 0, false);
+    return;
+  }
+  const diag = r * Math.SQRT1_2;
+  ctx.lineTo(cx - diag, cy - diag);
+  ctx.lineTo(cx, cy - r);
+  ctx.lineTo(cx + diag, cy - diag);
+  ctx.lineTo(cx + r, cy);
+}
+
+function closeSubpathOrLineTo(
+  ctx: CanvasRenderingContext2D,
+  startX: number,
+  startY: number,
+): void {
+  if (typeof ctx.closePath === 'function') {
+    ctx.closePath();
+  } else {
+    ctx.lineTo(startX, startY);
   }
 }
 
@@ -1777,8 +1813,8 @@ function drawSteleCloisterFloor(
 
   // Crisp weathered ash-limestone bevel hairlines along the long horizontal plinth courses.
   const bevelInset = mortarW * 0.85;
-  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.52);
-  ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+  ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.56);
+  ctx.lineWidth = Math.max(0.85, 1.08 * scale);
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'miter';
   drawSlabBevel(ctx, x, y, topJointX - x, row1H, bevelInset);
@@ -1869,7 +1905,61 @@ function drawSteleCloisterFloor(
     }
   }
 
-  // Deterministic cloister details on plain flagstones: incised epitaph ticks (~56%), fractured crack (~46%), moss-lichen (~38%).
+  // Plain 2F flagstones (size >= 16): recessed carved stele-course inner bezel frame +
+  // creeping horizontal-seam celadon-lichen patina (strictly <= 0.022 L, deltaL <= 0.022,
+  // and >= 4.5:1 Normal + Machado P/D/T CVD across all substrates & foreground tokens).
+  if (size >= 16) {
+    const slabLeft = parity === 0 ? midJointX : x;
+    const slabRight = parity === 0 ? x + size : midJointX;
+    const bezelPadX = Math.max(mortarW + 1.5 * scale, size * 0.06);
+    const bezelPadY = Math.max(mortarW + 1.2 * scale, row2H * 0.14);
+    const bx0 = slabLeft + bezelPadX;
+    const bx1 = slabRight - bezelPadX;
+    const by0 = row1Y + bezelPadY;
+    const by1 = row2Y - bezelPadY;
+    if (bx1 > bx0 + 2 && by1 > by0 + 1.4) {
+      const bezelLipOff = Math.min(0.75 * scale, (by1 - by0) * 0.25);
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      ctx.strokeStyle = withAlpha(p.wallTrimSubtle, 0.22);
+      ctx.lineWidth = Math.max(0.7, 0.85 * scale);
+      ctx.beginPath();
+      ctx.moveTo(bx0 + bezelLipOff, by1 + bezelLipOff);
+      ctx.lineTo(bx1 + bezelLipOff, by1 + bezelLipOff);
+      ctx.lineTo(bx1 + bezelLipOff, by0 + bezelLipOff);
+      ctx.stroke();
+
+      ctx.strokeStyle = withAlpha(p.abyssBg, 0.72);
+      ctx.lineWidth = Math.max(0.75, 0.9 * scale);
+      ctx.beginPath();
+      traceRectPath(ctx, bx0, by0, bx1 - bx0, by1 - by0);
+      ctx.stroke();
+    }
+
+    const seamMossH = Math.min(Math.max(1.2, 2.0 * scale), size * 0.045);
+    const seamMossHalfW = size * 0.11;
+    const smMinX = x + size * 0.12 + seamMossHalfW;
+    const smMaxX = x + size * 0.88 - seamMossHalfW;
+    if (smMaxX >= smMinX) {
+      const sm1X = clampCoord(topJointX, smMinX, smMaxX);
+      const sm2X = clampCoord(botJointX, smMinX, smMaxX);
+      ctx.fillStyle = withAlpha(p.accentDark, 0.16);
+      ctx.fillRect(sm1X - seamMossHalfW, row1Y - seamMossH * 0.5, seamMossHalfW * 2, seamMossH);
+      ctx.fillRect(sm2X - seamMossHalfW, row2Y - seamMossH * 0.5, seamMossHalfW * 2, seamMossH);
+
+      const smFilHalfW = size * 0.065;
+      ctx.strokeStyle = withAlpha(p.accentMid, 0.08);
+      ctx.lineWidth = Math.max(0.7, 0.85 * scale);
+      ctx.beginPath();
+      ctx.moveTo(sm1X - smFilHalfW, row1Y);
+      ctx.lineTo(sm1X + smFilHalfW, row1Y);
+      ctx.moveTo(sm2X - smFilHalfW, row2Y);
+      ctx.lineTo(sm2X + smFilHalfW, row2Y);
+      ctx.stroke();
+    }
+  }
+
+  // Deterministic cloister details on plain flagstones: incised epitaph ticks (~56%), fractured crack (~46%), moss-lichen (~52%).
   const epitaphRoll = nextTileRng();
   const crackRoll = nextTileRng();
   const lichenRoll = nextTileRng();
@@ -1888,7 +1978,7 @@ function drawSteleCloisterFloor(
 
       // Crisp pale limestone highlight lip beside carved stele header & vertical epitaph strokes.
       ctx.strokeStyle = withAlpha(p.wallTrimStrong, 0.3);
-      ctx.lineWidth = Math.max(0.85, 1.0 * scale);
+      ctx.lineWidth = Math.max(0.9, 1.15 * scale);
       ctx.beginPath();
       ctx.moveTo(firstTickX - stepX * 0.25 + 0.85 * scale, tickTop + 0.85 * scale);
       ctx.lineTo(lastTickX + stepX * 0.25 + 0.85 * scale, tickTop + 0.85 * scale);
@@ -1900,7 +1990,7 @@ function drawSteleCloisterFloor(
       ctx.stroke();
 
       ctx.strokeStyle = withAlpha(p.abyssBg, 0.76);
-      ctx.lineWidth = Math.max(0.95, 1.15 * scale);
+      ctx.lineWidth = Math.max(1.0, 1.3 * scale);
       ctx.beginPath();
       ctx.moveTo(firstTickX - stepX * 0.25, tickTop);
       ctx.lineTo(lastTickX + stepX * 0.25, tickTop);
@@ -1962,7 +2052,7 @@ function drawSteleCloisterFloor(
     ctx.lineCap = 'butt';
   }
 
-  if (size >= 10 && lichenRoll < 0.38) {
+  if (size >= 10 && lichenRoll < 0.52) {
     // Layered pale moss-lichen clusters tucked into horizontal limestone slab seams.
     const anchorPick = Math.floor(nextTileRng() * 3);
     const lx = anchorPick === 0 ? topJointX : anchorPick === 1 ? midJointX : botJointX;
@@ -3867,7 +3957,13 @@ function drawAqueductFloor(
     // Crisp incised stone drainage frame border.
     ctx.strokeStyle = withAlpha(p.crackInk, 0.78);
     ctx.lineWidth = mortarW;
-    ctx.strokeRect(fx, fy, fw, fh);
+    if (typeof ctx.strokeRect === 'function') {
+      ctx.strokeRect(fx, fy, fw, fh);
+    } else {
+      ctx.beginPath();
+      traceRectPath(ctx, fx, fy, fw, fh);
+      ctx.stroke();
+    }
 
     // Four subtle corner collar anchor rivets centered in the clear collar band between
     // 4F corrodeTide warning corner L-brackets (0.08*size) and the recessed grate frame + lip (size >= 24).
@@ -6345,11 +6441,16 @@ function hasBasicFloorCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D {
   }
   const c = ctx as Partial<CanvasRenderingContext2D>;
   return (
+    typeof c.save === 'function' &&
+    typeof c.restore === 'function' &&
     typeof c.fillRect === 'function' &&
     typeof c.beginPath === 'function' &&
-    typeof c.stroke === 'function' &&
-    typeof c.save === 'function' &&
-    typeof c.restore === 'function'
+    typeof c.moveTo === 'function' &&
+    typeof c.lineTo === 'function' &&
+    typeof c.closePath === 'function' &&
+    typeof c.arc === 'function' &&
+    typeof c.fill === 'function' &&
+    typeof c.stroke === 'function'
   );
 }
 
@@ -6363,8 +6464,7 @@ function hasBasicWallCapCanvasCtx(ctx: unknown): ctx is CanvasRenderingContext2D
     typeof c.stroke === 'function' &&
     typeof c.fill === 'function' &&
     typeof c.moveTo === 'function' &&
-    typeof c.lineTo === 'function' &&
-    (typeof c.rect === 'function' || typeof c.closePath === 'function')
+    typeof c.lineTo === 'function'
   );
 }
 
@@ -6518,7 +6618,7 @@ function traceThemedWallCapReliefPath(
 
         // Centered vaulted sluice-gate arch + horizontal weir crossbar spanning the sluice opening.
         ctx.moveTo(cx - archR, archBaseY);
-        ctx.arc(cx, archBaseY, archR, Math.PI, 0, false);
+        traceUpperSemiArch(ctx, cx, archBaseY, archR);
         ctx.moveTo(cx - archR, archBaseY);
         ctx.lineTo(cx + archR, archBaseY);
       }
@@ -6533,7 +6633,7 @@ function traceThemedWallCapReliefPath(
         const archR = Math.min(rw * 0.44, rh * 0.78);
         const clapperBotOffset = Math.min(rh * 0.1, archR * 0.14);
         ctx.moveTo(cx - archR, baseY);
-        ctx.arc(cx, baseY, archR, Math.PI, 0, false);
+        traceUpperSemiArch(ctx, cx, baseY, archR);
         ctx.moveTo(cx, baseY - archR * 0.72);
         ctx.lineTo(cx, baseY - clapperBotOffset);
       } else {
@@ -6544,9 +6644,9 @@ function traceThemedWallCapReliefPath(
         const rightRibX = rx + rw + dx;
         const ribTopY = baseY - outerR * 0.9;
         ctx.moveTo(cx - outerR, baseY);
-        ctx.arc(cx, baseY, outerR, Math.PI, 0, false);
+        traceUpperSemiArch(ctx, cx, baseY, outerR);
         ctx.moveTo(cx - innerR, baseY);
-        ctx.arc(cx, baseY, innerR, Math.PI, 0, false);
+        traceUpperSemiArch(ctx, cx, baseY, innerR);
         ctx.moveTo(leftRibX, ribTopY);
         ctx.lineTo(leftRibX, baseY);
         ctx.moveTo(rightRibX, ribTopY);
@@ -6625,9 +6725,9 @@ function drawCourtyardWallCapNicheRelief(
     ctx.beginPath();
     ctx.moveTo(cx - archR, sillY);
     ctx.lineTo(cx - archR, springY);
-    ctx.arc(cx, springY, archR, Math.PI, 0, false);
+    traceUpperSemiArch(ctx, cx, springY, archR);
     ctx.lineTo(cx + archR, sillY);
-    ctx.closePath();
+    closeSubpathOrLineTo(ctx, cx - archR, sillY);
     ctx.fill();
 
     // 2. Subtle inner coping catchlight strictly nested inside the recessed niche (wallTrimStrong@0.30),
@@ -6645,7 +6745,7 @@ function drawCourtyardWallCapNicheRelief(
       ctx.lineWidth = catchW;
       ctx.beginPath();
       ctx.moveTo(cx - innerArchR, springY);
-      ctx.arc(cx, springY, innerArchR, Math.PI, 0, false);
+      traceUpperSemiArch(ctx, cx, springY, innerArchR);
       if (hasSillCatch) {
         ctx.moveTo(cx - innerArchR, sillCatchY);
         ctx.lineTo(cx + innerArchR, sillCatchY);
@@ -6668,7 +6768,7 @@ function drawCourtyardWallCapNicheRelief(
           ctx.lineTo(cx + bowlRimHalf, bowlTopY);
           ctx.lineTo(cx + bowlFootHalf, cavBot);
           ctx.lineTo(cx - bowlFootHalf, cavBot);
-          ctx.closePath();
+          closeSubpathOrLineTo(ctx, cx - bowlRimHalf, bowlTopY);
           ctx.fill();
 
           // Subtle sleeping-ember glow diamond strictly above the bowl rim inside the dark vault cavity
@@ -6685,7 +6785,7 @@ function drawCourtyardWallCapNicheRelief(
             ctx.lineTo(cx + emberHalfW, emberMidY);
             ctx.lineTo(cx, emberBotY);
             ctx.lineTo(cx - emberHalfW, emberMidY);
-            ctx.closePath();
+            closeSubpathOrLineTo(ctx, cx, emberTopY);
             ctx.fill();
           }
         }
@@ -6716,9 +6816,9 @@ function drawCourtyardWallCapNicheRelief(
     // Central carved recessed arched lantern-niche frame.
     ctx.moveTo(cx - archR, sillY);
     ctx.lineTo(cx - archR, springY);
-    ctx.arc(cx, springY, archR, Math.PI, 0, false);
+    traceUpperSemiArch(ctx, cx, springY, archR);
     ctx.lineTo(cx + archR, sillY);
-    ctx.closePath();
+    closeSubpathOrLineTo(ctx, cx - archR, sillY);
     ctx.stroke();
   } finally {
     ctx.lineCap = prevLineCap;
@@ -6797,13 +6897,13 @@ function drawSteleCloisterWallCapPedimentRelief(
     ctx.lineTo(earL, plinthY);
     ctx.lineTo(earL, springY);
     ctx.lineTo(cx - crownR, springY);
-    ctx.arc(cx, springY, crownR, Math.PI, 0, false);
+    traceUpperSemiArch(ctx, cx, springY, crownR);
     ctx.lineTo(earR - chipX, springY);
     ctx.lineTo(earR, springY + chipY);
     ctx.lineTo(earR, plinthY);
     ctx.lineTo(x1, plinthY);
     ctx.lineTo(x1, y1);
-    ctx.closePath();
+    closeSubpathOrLineTo(ctx, x0, y1);
     ctx.fill();
 
     // 2. Weathered celadon-lichen patina wash nested inside the stepped pediment basin (accentDark@0.38).
@@ -6822,7 +6922,7 @@ function drawSteleCloisterWallCapPedimentRelief(
       ctx.lineTo(washMidX, washTop);
       ctx.lineTo(washRight, washSlopeY);
       ctx.lineTo(washRight, washBot);
-      ctx.closePath();
+      closeSubpathOrLineTo(ctx, washLeft, washBot);
       ctx.fill();
     }
 
@@ -6840,7 +6940,7 @@ function drawSteleCloisterWallCapPedimentRelief(
       ctx.beginPath();
       if (canDrawCrown) {
         ctx.moveTo(cx - innerCrownR, springY);
-        ctx.arc(cx, springY, innerCrownR, Math.PI, 0, false);
+        traceUpperSemiArch(ctx, cx, springY, innerCrownR);
       }
       if (canDrawBar) {
         ctx.moveTo(barX0, barY);
@@ -6878,13 +6978,13 @@ function drawSteleCloisterWallCapPedimentRelief(
     ctx.lineTo(earL, plinthY);
     ctx.lineTo(earL, springY);
     ctx.lineTo(cx - crownR, springY);
-    ctx.arc(cx, springY, crownR, Math.PI, 0, false);
+    traceUpperSemiArch(ctx, cx, springY, crownR);
     ctx.lineTo(earR - chipX, springY);
     ctx.lineTo(earR, springY + chipY);
     ctx.lineTo(earR, plinthY);
     ctx.lineTo(x1, plinthY);
     ctx.lineTo(x1, y1);
-    ctx.closePath();
+    closeSubpathOrLineTo(ctx, x0, y1);
     ctx.stroke();
 
     // 6. Crisp diagonal cleavage notch across the upper-right shoulder (crackInk@0.52 + subtle wallTrimSubtle bevel).

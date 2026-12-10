@@ -10,6 +10,7 @@ import {
   type CdpPage,
 } from './cdp';
 import {
+  MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   aggregateProbeTelemetry,
   beginBattleEntry,
   collectProbeTelemetrySegment,
@@ -311,6 +312,21 @@ export interface MidRunReloadHookResult {
   readonly passed: boolean;
   readonly errors: readonly string[];
   readonly resumedDom: DomSnapshot | null;
+  readonly reloadPausedMs?: number;
+}
+
+export function resolveReloadPausedMs(
+  hookReloadPausedMs: number | undefined,
+  fallbackElapsedMs: number,
+): number {
+  if (
+    typeof hookReloadPausedMs === 'number' &&
+    Number.isFinite(hookReloadPausedMs) &&
+    hookReloadPausedMs >= 0
+  ) {
+    return hookReloadPausedMs;
+  }
+  return Number.isFinite(fallbackElapsedMs) ? Math.max(0, fallbackElapsedMs) : 0;
 }
 
 export interface PlayRunOnPageOptions {
@@ -357,9 +373,9 @@ export function computeBaseCampRevealTimeoutMs(
   const safeCards = Number.isFinite(totalHarvestCards) && totalHarvestCards > 0
     ? Math.floor(totalHarvestCards)
     : 0;
-  // BaseCampOverlay staggers harvest cards linearly at 260ms/card + post-flip unlock ding delay.
-  // Scale reveal wait budget proportionally (320ms/card + 2000ms headroom) so 20-30+ card 5F runs
-  // never prematurely time out mid-reveal.
+  // `baseCampOverlay.ts` now compresses >6 harvest cards into a fixed 1600ms/1820ms reveal window,
+  // while keeping the generous linear fallback margin (320ms/card + 2000ms headroom) so slow
+  // machines and legacy mock tests that stagger cards linearly never prematurely time out mid-reveal.
   return Math.max(safeBase, safeCards * 320 + 2000);
 }
 
@@ -740,7 +756,9 @@ export function validateRunPerfBudget(
         errors.push(`${segLabel}: had ${seg.gameplayLongTasks} gameplay LongTask(s)`);
       }
       if (!unmeasured) {
-        const segBelowCanonical = seg.effectiveHz < CANONICAL_MIN_60HZ;
+        const segBelowCanonical =
+          seg.effectiveHz < CANONICAL_MIN_60HZ ||
+          (Number.isFinite(seg.medianMs) && seg.medianMs > 0 && isLowHzMedianMs(seg.medianMs));
         if (requireCanonical60Hz && segBelowCanonical) {
           errors.push(
             `${segLabel}: canonical 60Hz reload segment degraded to ${seg.effectiveHz}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${seg.medianMs}ms)`,
@@ -830,8 +848,9 @@ export function validateBattleEntries(
         entry.segmentMedianMs !== undefined &&
         Number.isFinite(entry.segmentMedianMs) &&
         entry.segmentMedianMs > 0;
+      const hasPositiveEntryMedian = Number.isFinite(entry.medianMs) && entry.medianMs > 0;
       const hasOwnEntryMedian =
-        Number.isFinite(entry.medianMs) && entry.medianMs > 0 && entry.frameCount > 0;
+        hasPositiveEntryMedian && entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ;
       const entryMedianMs = hasSegmentMedian
         ? entry.segmentMedianMs!
         : runMedianMs > 0
@@ -839,7 +858,7 @@ export function validateBattleEntries(
           : hasOwnEntryMedian
             ? entry.medianMs
             : 0;
-      if (entry.frameCount > 0 && (!hasOwnEntryMedian || entryMedianMs <= 0)) {
+      if (entry.frameCount > 0 && (!hasPositiveEntryMedian || entryMedianMs <= 0)) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had unmeasured 0Hz frame pacing (medianMs=${entry.medianMs}ms, baseline=${entryMedianMs}ms)`,
         );
@@ -867,16 +886,11 @@ export function validateBattleEntries(
       if (Number.isFinite(entryMedianMs) && entryMedianMs > 0) {
         presetMedianSamples[run.motion].push(entryMedianMs);
       }
-      if (hasOwnEntryMedian && entry.frameCount >= 1) {
+      if (hasOwnEntryMedian) {
         presetMedianSamples[run.motion].push(entry.medianMs);
       }
       const baselineMedianMs = hasSegmentMedian ? entry.segmentMedianMs! : runMedianMs;
-      if (
-        hasOwnEntryMedian &&
-        Number.isFinite(baselineMedianMs) &&
-        baselineMedianMs > 0 &&
-        entry.frameCount >= 1
-      ) {
+      if (hasOwnEntryMedian && Number.isFinite(baselineMedianMs) && baselineMedianMs > 0) {
         const ownHz = effectiveHzFromMedianMs(entry.medianMs);
         const baselineHz = effectiveHzFromMedianMs(baselineMedianMs);
         if (ownHz > 0 && baselineHz > 0) {
@@ -1551,16 +1565,13 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     if (options.screenshotsDir === null) {
       return;
     }
-    if (settleBeforeMs > 0) {
-      await sleep(settleBeforeMs);
-    }
     const shotStart = Date.now();
     const outPath = await captureTaggedScreenshot(
       page,
       options.screenshotsDir,
       options.runLabel,
       tag,
-      0,
+      settleBeforeMs,
     );
     screenshotPausedMs += Math.max(0, Date.now() - shotStart);
     if (outPath !== null) {
@@ -1775,7 +1786,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       actionsTaken,
       capturePreReloadSegment,
     });
-    reloadPausedMs += Math.max(0, Date.now() - reloadStart);
+    reloadPausedMs += resolveReloadPausedMs(hookResult.reloadPausedMs, Date.now() - reloadStart);
     battleCadence.reset();
     cachedStartupRafPeriodMs = null;
     if (!capturedPreReload) {

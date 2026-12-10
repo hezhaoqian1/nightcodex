@@ -1527,11 +1527,23 @@ function resolveValidatedMaxSteps(maxSteps: number | undefined): number {
   return maxSteps;
 }
 
+function normalizeValidUint32Seed(seed: number, label = 'seed'): number {
+  if (typeof seed !== 'number' || !Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff) {
+    throw new RangeError(
+      `Invalid ${label}: ${String(seed)}. Expected an integer in [0, 4294967295].`,
+    );
+  }
+  return seed === 0 ? 0 : seed;
+}
+
 function resolveValidatedStarterSpeciesIds(
   starterSpeciesIds: readonly string[] | undefined,
 ): readonly string[] {
   if (starterSpeciesIds === undefined) {
     return DEFAULT_STARTER_SPECIES_IDS;
+  }
+  if (!Array.isArray(starterSpeciesIds)) {
+    throw new RangeError('starterSpeciesIds must be an array of 1..3 species IDs.');
   }
   if (starterSpeciesIds.length < 1 || starterSpeciesIds.length > 3) {
     throw new RangeError(
@@ -1550,11 +1562,12 @@ export function simulateLiveRun(
   seed: number,
   options?: LiveRunOptions,
 ): LiveRunResult {
+  const validSeed = normalizeValidUint32Seed(seed);
   const maxFloors = resolveValidatedMaxFloors(options?.maxFloors);
   const maxSteps = resolveValidatedMaxSteps(options?.maxSteps);
   const starterSpeciesIds = resolveValidatedStarterSpeciesIds(options?.starterSpeciesIds);
 
-  let state = createRun(seed, {
+  let state = createRun(validSeed, {
     starterParty: starterSpeciesIds.map((speciesId) => ({ speciesId })),
     content: CONTENT_PACK,
     maxFloors,
@@ -1687,22 +1700,20 @@ export function simulateLiveRun(
 }
 
 export function createSeedRange(startSeed: number, count: number): readonly number[] {
-  if (!Number.isSafeInteger(startSeed)) {
-    throw new RangeError(`Invalid startSeed: ${String(startSeed)}. Expected a safe integer.`);
-  }
+  const validStart = normalizeValidUint32Seed(startSeed, 'startSeed');
   if (!Number.isInteger(count) || count < 0 || count > MAX_SEED_RANGE_COUNT) {
     throw new RangeError(
       `Invalid count: ${String(count)}. Expected an integer in [0, ${String(MAX_SEED_RANGE_COUNT)}].`,
     );
   }
-  if (count > 0 && startSeed > Number.MAX_SAFE_INTEGER - (count - 1)) {
+  if (count > 0 && validStart > 0xffffffff - (count - 1)) {
     throw new RangeError(
-      `Seed range starting at ${String(startSeed)} with count ${String(count)} exceeds safe integer bounds.`,
+      `Seed range starting at ${String(validStart)} with count ${String(count)} exceeds uint32 bounds (4294967295).`,
     );
   }
   const seeds: number[] = [];
   for (let i = 0; i < count; i += 1) {
-    seeds.push(startSeed + i);
+    seeds.push(validStart + i);
   }
   return seeds;
 }
@@ -1715,11 +1726,18 @@ export function runLiveEngineBench(
   seeds: readonly number[],
   options?: LiveBenchOptions,
 ): LiveBenchReport {
+  if (!Array.isArray(seeds)) {
+    throw new RangeError('seeds must be an array of uint32 integers.');
+  }
+  const normalizedSeeds: number[] = [];
+  for (let i = 0; i < seeds.length; i += 1) {
+    normalizedSeeds.push(normalizeValidUint32Seed(seeds[i]!, `seeds[${String(i)}]`));
+  }
   const maxFloors = resolveValidatedMaxFloors(options?.maxFloors);
   const maxSteps = resolveValidatedMaxSteps(options?.maxSteps);
   const starterSpeciesIds = [...resolveValidatedStarterSpeciesIds(options?.starterSpeciesIds)];
 
-  const runCount = seeds.length;
+  const runCount = normalizedSeeds.length;
   let clearCount = 0;
   let gameoverCount = 0;
   let timeoutCount = 0;
@@ -1740,7 +1758,7 @@ export function runLiveEngineBench(
   const distinctRelicsSet = new Set<string>();
   const runHashEntries: string[] = [];
 
-  for (const seed of seeds) {
+  for (const seed of normalizedSeeds) {
     const res = simulateLiveRun(seed, {
       maxFloors,
       maxSteps,
@@ -2018,6 +2036,12 @@ export function parseLiveBenchCliArgs(args: readonly string[]): LiveBenchCliPars
       if (typeof parsed === 'string') {
         return { kind: 'error', message: parsed };
       }
+      if (parsed < 0 || parsed > 0xffffffff) {
+        return {
+          kind: 'error',
+          message: `Invalid value for --seed: ${String(parsed)}. Expected an integer in [0, 4294967295].`,
+        };
+      }
       startSeed = parsed;
       continue;
     }
@@ -2082,10 +2106,10 @@ export function parseLiveBenchCliArgs(args: readonly string[]): LiveBenchCliPars
     }
   }
 
-  if (startSeed > Number.MAX_SAFE_INTEGER - (runs - 1)) {
+  if (startSeed > 0xffffffff - (runs - 1)) {
     return {
       kind: 'error',
-      message: `Seed range starting at ${String(startSeed)} with count ${String(runs)} exceeds safe integer bounds.`,
+      message: `Seed range starting at ${String(startSeed)} with count ${String(runs)} exceeds uint32 bounds (4294967295).`,
     };
   }
 

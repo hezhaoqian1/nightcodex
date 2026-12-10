@@ -1767,6 +1767,9 @@ function updatePartySlot(
             : 'nc-affix-chip nc-affix-chip--more nc-num',
           `+${extraCount}词`,
         );
+        if (hasHiddenCursed) {
+          moreChip.dataset.cursedGlyph = '▼';
+        }
         moreChip.title = fullTooltip;
         moreChip.setAttribute(
           'aria-label',
@@ -2163,6 +2166,10 @@ export function hashMinimapCells(
       return h >>> 0;
     }
   }
+  // When bounded by cols * rows <= MAX_MINIMAP_CELLS (65536) with cols, rows >= 1,
+  // every valid integer cell satisfies 0 <= c.x, c.y <= 65535, so (c.x << 16) | c.y
+  // packs both coordinates losslessly into one 32-bit FNV-1a mix.
+  const bounded16 = hasCols && hasRows && cols <= 65536 && rows <= 65536;
   for (let i = 0; i < cells.length; i += 1) {
     const c = cells[i];
     if (
@@ -2188,19 +2195,24 @@ export function hashMinimapCells(
       ((markerCode & 31) << 2) |
       (c.walkable ? 2 : 0) |
       (c.chasing ? 1 : 0);
-    const xLo = c.x | 0;
-    const yLo = c.y | 0;
-    h ^= xLo;
-    h = Math.imul(h, 0x01000193);
-    if (c.x !== xLo) {
-      h ^= Math.floor(c.x / 0x100000000) | 0;
+    if (bounded16) {
+      h ^= (c.x << 16) | c.y;
       h = Math.imul(h, 0x01000193);
-    }
-    h ^= yLo;
-    h = Math.imul(h, 0x01000193);
-    if (c.y !== yLo) {
-      h ^= Math.floor(c.y / 0x100000000) | 0;
+    } else {
+      const xLo = c.x | 0;
+      const yLo = c.y | 0;
+      h ^= xLo;
       h = Math.imul(h, 0x01000193);
+      if (c.x !== xLo) {
+        h ^= Math.floor(c.x / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
+      h ^= yLo;
+      h = Math.imul(h, 0x01000193);
+      if (c.y !== yLo) {
+        h ^= Math.floor(c.y / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
     }
     h ^= flags;
     h = Math.imul(h, 0x01000193);
@@ -2724,48 +2736,12 @@ export function mountHud(
 
   const MAX_OTHER_DIALOG_SCAN_DEPTH = 8;
   const MAX_OTHER_DIALOG_SCAN_NODES = 64;
-  let dialogScanBudgetRemaining = 0;
-
-  function hasVisibleDialogInBranch(node: unknown, maxDepth: number): boolean {
-    if (dialogScanBudgetRemaining <= 0) {
-      return false;
-    }
-    if (node === null || node === undefined || typeof node !== 'object') {
-      return false;
-    }
-    if (node === root || node === relicToastLayer || node === mixerPopover) {
-      return false;
-    }
-    dialogScanBudgetRemaining -= 1;
-    if (isNodeSelfHidden(node)) {
-      return false;
-    }
-    const candidate = node as {
-      getAttribute?: unknown;
-      children?: unknown;
-    };
-    if (
-      typeof candidate.getAttribute === 'function' &&
-      (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
-    ) {
-      return true;
-    }
-    if (maxDepth <= 0 || dialogScanBudgetRemaining <= 0) {
-      return false;
-    }
-    const branchChildren = candidate.children;
-    if (isIndexableCollection(branchChildren)) {
-      for (let i = 0; i < branchChildren.length; i += 1) {
-        if (dialogScanBudgetRemaining <= 0) {
-          return false;
-        }
-        if (hasVisibleDialogInBranch(branchChildren[i], maxDepth - 1)) {
-          return true;
-        }
-      }
-    }
-    return false;
+  interface DialogScanBranch {
+    readonly nodes: unknown[];
+    readonly depths: number[];
+    head: number;
   }
+  const dialogScanBranches: DialogScanBranch[] = [];
 
   function isDialogElementHidden(el: HTMLElement): boolean {
     if (isNodeSelfHidden(el)) {
@@ -2795,20 +2771,107 @@ export function mountHud(
   function hasOtherVisibleDialog(): boolean {
     const containerChildren = (container as { children?: unknown }).children;
     if (isIndexableCollection(containerChildren) && containerChildren.length > 0) {
-      dialogScanBudgetRemaining = MAX_OTHER_DIALOG_SCAN_NODES;
-      for (let i = 0; i < containerChildren.length; i += 1) {
-        if (dialogScanBudgetRemaining <= 0) {
-          break;
+      let activeBranchCount = 0;
+      try {
+        for (
+          let i = 0;
+          i < containerChildren.length && activeBranchCount < MAX_OTHER_DIALOG_SCAN_NODES;
+          i += 1
+        ) {
+          const child = containerChildren[i];
+          if (
+            child === null ||
+            child === undefined ||
+            typeof child !== 'object' ||
+            child === root ||
+            child === relicToastLayer ||
+            child === mixerPopover
+          ) {
+            continue;
+          }
+          let branch = dialogScanBranches[activeBranchCount];
+          if (branch === undefined) {
+            branch = { nodes: [], depths: [], head: 0 };
+            dialogScanBranches[activeBranchCount] = branch;
+          } else {
+            branch.nodes.length = 0;
+            branch.depths.length = 0;
+            branch.head = 0;
+          }
+          branch.nodes.push(child);
+          branch.depths.push(0);
+          activeBranchCount += 1;
         }
-        const child = containerChildren[i];
-        if (child === root || child === relicToastLayer || child === mixerPopover) {
-          continue;
+        if (activeBranchCount === 0) {
+          return false;
         }
-        if (hasVisibleDialogInBranch(child, MAX_OTHER_DIALOG_SCAN_DEPTH)) {
-          return true;
+        let remaining = MAX_OTHER_DIALOG_SCAN_NODES;
+        let hasActiveBranch = true;
+        while (remaining > 0 && hasActiveBranch) {
+          hasActiveBranch = false;
+          for (let b = 0; b < activeBranchCount && remaining > 0; b += 1) {
+            const branch = dialogScanBranches[b]!;
+            if (branch.head >= branch.nodes.length) {
+              continue;
+            }
+            const node = branch.nodes[branch.head];
+            const depth = branch.depths[branch.head]!;
+            branch.nodes[branch.head] = undefined;
+            branch.head += 1;
+            remaining -= 1;
+
+            if (!isNodeSelfHidden(node)) {
+              const candidate = node as {
+                getAttribute?: unknown;
+                children?: unknown;
+              };
+              if (
+                typeof candidate.getAttribute === 'function' &&
+                (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
+              ) {
+                return true;
+              }
+              if (
+                depth < MAX_OTHER_DIALOG_SCAN_DEPTH &&
+                branch.nodes.length - branch.head < remaining
+              ) {
+                const branchChildren = candidate.children;
+                if (isIndexableCollection(branchChildren)) {
+                  for (
+                    let c = 0;
+                    c < branchChildren.length && branch.nodes.length - branch.head < remaining;
+                    c += 1
+                  ) {
+                    const childNode = branchChildren[c];
+                    if (
+                      childNode !== null &&
+                      childNode !== undefined &&
+                      typeof childNode === 'object' &&
+                      childNode !== root &&
+                      childNode !== relicToastLayer &&
+                      childNode !== mixerPopover
+                    ) {
+                      branch.nodes.push(childNode);
+                      branch.depths.push(depth + 1);
+                    }
+                  }
+                }
+              }
+            }
+            if (branch.head < branch.nodes.length) {
+              hasActiveBranch = true;
+            }
+          }
+        }
+        return false;
+      } finally {
+        for (let b = 0; b < activeBranchCount; b += 1) {
+          const branch = dialogScanBranches[b]!;
+          branch.nodes.length = 0;
+          branch.depths.length = 0;
+          branch.head = 0;
         }
       }
-      return false;
     }
     if (typeof container.querySelectorAll !== 'function') {
       return false;
@@ -2830,10 +2893,16 @@ export function mountHud(
     if (mixerOpen === nextOpen) {
       return;
     }
+    if (nextOpen && hasOtherVisibleDialog()) {
+      return;
+    }
     mixerOpen = nextOpen;
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
     syncAudioMixerDom(lastAudioMuted, mixerMasterPct, mixerSfxPct, mixerAmbiencePct);
+    if (!nextOpen) {
+      handlers?.onCommitAudioPreferences?.();
+    }
     if (opts?.playSound === true) {
       handlers?.onUiSound?.('focus');
     }
@@ -3711,8 +3780,29 @@ export function mountHud(
     partyStrip.appendChild(slot.wrap);
   }
 
+  function hasElementClass(el: HTMLElement, token: string): boolean {
+    if (el.classList && typeof el.classList.contains === 'function') {
+      return el.classList.contains(token);
+    }
+    return typeof el.className === 'string' && el.className.split(/\s+/).includes(token);
+  }
+
+  function syncInspectedPartySlotClass(activeIdx: number | null): void {
+    for (let i = 0; i < partySlots.length; i += 1) {
+      const wrap = partySlots[i]!.wrap;
+      const shouldHave = activeIdx === i;
+      const hasClass = hasElementClass(wrap, 'nc-party-slot--affix-inspected');
+      if (shouldHave && !hasClass) {
+        wrap.classList.add('nc-party-slot--affix-inspected');
+      } else if (!shouldHave && hasClass) {
+        wrap.classList.remove('nc-party-slot--affix-inspected');
+      }
+    }
+  }
+
   function closePartyAffixPopover(): void {
     inspectedPartySlot = null;
+    syncInspectedPartySlotClass(null);
     lastPartyAffixAnchorKey = '';
     if (lastPartyAffixPopLeft !== '') {
       lastPartyAffixPopLeft = '';
@@ -3792,6 +3882,7 @@ export function mountHud(
       partyAffixPopover.hidden = false;
       root.classList.add('nc-hud--party-affix-open');
     }
+    syncInspectedPartySlotClass(inspectedPartySlot);
     const viewportW =
       typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
         ? Math.round(window.innerWidth)
@@ -3862,6 +3953,10 @@ export function mountHud(
   popDownsideRow.appendChild(popDownsideTag);
   popDownsideRow.appendChild(popDownsideDesc);
 
+  const popDownsideLedgerList = createEl('ul', 'nc-downside-ledger-list');
+  popDownsideLedgerList.setAttribute('aria-label', '累计遗物代价明细');
+  popDownsideLedgerList.hidden = true;
+
   const popFoot = createEl('div', 'nc-relic-pop-foot nc-num');
   const popChargeInfo = createEl('span');
   const popStateInfo = createEl('span');
@@ -3871,6 +3966,7 @@ export function mountHud(
   relicPopover.appendChild(popHead);
   relicPopover.appendChild(popUpsideRow);
   relicPopover.appendChild(popDownsideRow);
+  relicPopover.appendChild(popDownsideLedgerList);
   relicPopover.appendChild(popFoot);
 
   relicPanel.appendChild(relicPopover);
@@ -3983,6 +4079,11 @@ export function mountHud(
       popName.textContent = relic.name;
       popCat.textContent = getSafeRelicCategoryLabel(relic.category);
       popUpsideRow.hidden = false;
+      popDownsideRow.hidden = false;
+      popDownsideLedgerList.replaceChildren();
+      popDownsideLedgerList.hidden = true;
+      relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+      relicPopover.classList.remove('nc-relic-popover--downside-grid');
       popUpsideTag.textContent = '▲ 增益';
       popUpsideDesc.textContent = relic.upside;
       popDownsideTag.textContent = '▼ 代价';
@@ -4024,6 +4125,11 @@ export function mountHud(
       popName.textContent = `${isTier2 ? '❖ ' : '✦ '}${synergy.label}共鸣（${safeCount}件）`;
       popCat.textContent = isTier2 ? '3件 · 极鸣' : '2件 · 共鸣';
       popUpsideRow.hidden = false;
+      popDownsideRow.hidden = false;
+      popDownsideLedgerList.replaceChildren();
+      popDownsideLedgerList.hidden = true;
+      relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+      relicPopover.classList.remove('nc-relic-popover--downside-grid');
       popUpsideTag.textContent = '▲ 生效加成';
       popUpsideDesc.textContent =
         typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
@@ -4056,10 +4162,28 @@ export function mountHud(
       popName.textContent = '▼ 遗物代价总览';
       popCat.textContent = `生效 ${count} 项`;
       popUpsideRow.hidden = true;
+      popDownsideRow.hidden = true;
+      popDownsideLedgerList.hidden = false;
+      relicPopover.classList.add('nc-relic-popover--downside-ledger');
+      if (count >= 4) {
+        relicPopover.classList.add('nc-relic-popover--downside-grid');
+      } else {
+        relicPopover.classList.remove('nc-relic-popover--downside-grid');
+      }
+      const ledgerItems: HTMLLIElement[] = [];
+      const summaryParts: string[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const activeRelic = currentActiveDownsides[i]!;
+        const downsideText = activeRelic.downside.trim();
+        summaryParts.push(`「${activeRelic.name}」${downsideText}`);
+        const row = createEl('li', 'nc-downside-ledger-item');
+        row.appendChild(createEl('span', 'nc-downside-ledger-name', `「${activeRelic.name}」`));
+        row.appendChild(createEl('span', 'nc-downside-ledger-desc', downsideText));
+        ledgerItems.push(row);
+      }
+      popDownsideLedgerList.replaceChildren(...ledgerItems);
       popDownsideTag.textContent = '▼ 累计代价';
-      popDownsideDesc.textContent = currentActiveDownsides
-        .map((r) => `「${r.name}」${r.downside.trim()}`)
-        .join('；');
+      popDownsideDesc.textContent = summaryParts.join('；');
       popChargeInfo.textContent = `已生效双刃遗物：${count} 件`;
       popStateInfo.textContent = '按 [Esc] 或点击别处关闭';
       if (inspectedSkillSlot !== null) {
@@ -4078,6 +4202,11 @@ export function mountHud(
     }
 
     popUpsideRow.hidden = false;
+    popDownsideRow.hidden = false;
+    popDownsideLedgerList.replaceChildren();
+    popDownsideLedgerList.hidden = true;
+    relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+    relicPopover.classList.remove('nc-relic-popover--downside-grid');
     relicPopover.hidden = true;
     root.classList.remove('nc-hud--relic-open');
     lastRenderedRelicPopoverId = null;
@@ -5284,6 +5413,7 @@ export function mountHud(
             wrap.title = '';
             btn.hidden = true;
             btn.disabled = true;
+            btn.classList.remove('nc-battle-action-btn--structured');
             btn.textContent = '';
             btn.title = '';
             btn.removeAttribute('aria-description');
@@ -5329,30 +5459,53 @@ export function mountHud(
           lastSkillSlotKeys[i] = nextSlotKey;
           wrap.hidden = false;
           btn.hidden = false;
-          btn.textContent =
-            crossEl !== null
-              ? `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`
-              : `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
           btn.disabled = blocked;
           if (skillEl !== undefined) {
             btn.dataset.skillElement = skillEl;
           } else {
             delete btn.dataset.skillElement;
           }
-          if (crossEl !== null) {
-            btn.dataset.crossElement = crossEl;
-            const elTag = createEl(
-              'span',
-              `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
-              `·${ELEMENT_LABELS[crossEl]}`,
-            );
-            elTag.dataset.skillElement = crossEl;
-            btn.appendChild(elTag);
+          const hasStructuredTags = costSuffix.length > 0 || blocked;
+          btn.classList.toggle('nc-battle-action-btn--structured', hasStructuredTags);
+          if (hasStructuredTags) {
+            btn.textContent = '';
+            btn.appendChild(createEl('span', 'nc-skill-key', `[${keyLabel}] `));
+            btn.appendChild(createEl('span', 'nc-skill-name', nameLabel));
+            if (backSuffix.length > 0) {
+              btn.appendChild(createEl('span', 'nc-skill-meta', backSuffix));
+            }
+            if (costSuffix.length > 0) {
+              btn.appendChild(createEl('span', 'nc-skill-cost', costSuffix));
+            }
+            if (crossEl !== null) {
+              btn.dataset.crossElement = crossEl;
+              const elTag = createEl(
+                'span',
+                `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
+                `·${ELEMENT_LABELS[crossEl]}`,
+              );
+              elTag.dataset.skillElement = crossEl;
+              btn.appendChild(elTag);
+            } else {
+              delete btn.dataset.crossElement;
+            }
             if (blocked) {
               btn.appendChild(createEl('span', 'nc-skill-blocked-mark', ' ✕'));
             }
           } else {
-            delete btn.dataset.crossElement;
+            btn.textContent = `[${keyLabel}] ${nameLabel}${backSuffix}`;
+            if (crossEl !== null) {
+              btn.dataset.crossElement = crossEl;
+              const elTag = createEl(
+                'span',
+                `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
+                `·${ELEMENT_LABELS[crossEl]}`,
+              );
+              elTag.dataset.skillElement = crossEl;
+              btn.appendChild(elTag);
+            } else {
+              delete btn.dataset.crossElement;
+            }
           }
           wrap.classList.toggle('nc-skill-slot--disabled', blocked);
           let impactTip = '';
@@ -5557,12 +5710,16 @@ export function mountHud(
   };
 
   const onMuteClick = (): void => {
-    muteBtn.blur();
+    if (typeof muteBtn.blur === 'function') {
+      muteBtn.blur();
+    }
     handlers?.onToggleMute?.();
   };
 
   const onMixerToggleClick = (): void => {
-    mixerToggleBtn.blur();
+    if (typeof mixerToggleBtn.blur === 'function') {
+      mixerToggleBtn.blur();
+    }
     setMixerOpen(!mixerOpen, { playSound: true });
   };
 
@@ -5570,9 +5727,12 @@ export function mountHud(
     handlers?.onToggleMute?.();
   };
 
-  const onMixerCloseClick = (): void => {
-    mixerCloseBtn.blur();
-    setMixerOpen(false, { playSound: true, restoreFocus: true });
+  const onMixerCloseClick = (event?: MouseEvent): void => {
+    if (typeof mixerCloseBtn.blur === 'function') {
+      mixerCloseBtn.blur();
+    }
+    const restoreFocus = !(typeof event?.detail === 'number' && event.detail > 0);
+    setMixerOpen(false, { playSound: true, restoreFocus });
   };
 
   const onMasterSliderInput = (): void => {
@@ -5603,6 +5763,7 @@ export function mountHud(
   };
 
   const onMixerSliderChange = (): void => {
+    handlers?.onCommitAudioPreferences?.();
     handlers?.onUiSound?.('focus');
   };
 
@@ -5685,10 +5846,27 @@ export function mountHud(
     return Number.isInteger(parsed) && parsed >= 0 && parsed < PARTY_SLOT_COUNT ? parsed : null;
   };
 
+  const isInsideBadgeTooltipTarget = (target: EventTarget | null): boolean => {
+    const el =
+      typeof Element !== 'undefined' && target instanceof Element
+        ? target
+        : typeof Node !== 'undefined' && target instanceof Node
+          ? target.parentElement
+          : null;
+    if (!el || typeof el.closest !== 'function') {
+      return false;
+    }
+    return el.closest('.nc-eot-badge') !== null || el.closest('.nc-switch-badge') !== null;
+  };
+
   const isInsidePartyAffixPopover = (target: EventTarget | null): boolean =>
     isTargetContainedIn(partyAffixPopover, target);
 
   const onPartyPointerOver = (event: MouseEvent): void => {
+    if (isInsideBadgeTooltipTarget(event.target)) {
+      closePartyAffixPopover();
+      return;
+    }
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
       return;
@@ -5705,6 +5883,10 @@ export function mountHud(
   };
 
   const onPartyFocusIn = (event: FocusEvent): void => {
+    if (isInsideBadgeTooltipTarget(event.target)) {
+      closePartyAffixPopover();
+      return;
+    }
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
       return;
@@ -5852,8 +6034,14 @@ export function mountHud(
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    const mixerInteractive = mixerOpen && !hasOtherVisibleDialog();
-    if (mixerInteractive && event.key === 'Tab') {
+    let cachedOtherDialogOpen: boolean | null = null;
+    const isOtherDialogOpen = (): boolean => {
+      if (cachedOtherDialogOpen === null) {
+        cachedOtherDialogOpen = hasOtherVisibleDialog();
+      }
+      return cachedOtherDialogOpen;
+    };
+    if (mixerOpen && event.key === 'Tab' && !isOtherDialogOpen()) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
@@ -5890,7 +6078,8 @@ export function mountHud(
     if (event.repeat) {
       return;
     }
-    if (mixerInteractive) {
+    const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+    if (mixerOpen && (event.key === 'Escape' || keyLower === 'm') && !isOtherDialogOpen()) {
       const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
       if (
         event.key === 'Escape' &&
@@ -5904,7 +6093,7 @@ export function mountHud(
       }
       if (
         (targetInMixer || !isEditableEventTarget(event.target)) &&
-        event.key.toLowerCase() === 'm'
+        keyLower === 'm'
       ) {
         event.preventDefault();
         event.stopPropagation?.();
@@ -5955,14 +6144,19 @@ export function mountHud(
       return;
     }
 
-    const keyLower = event.key.toLowerCase();
     if (keyLower === 'c') {
+      if (isOtherDialogOpen()) {
+        return;
+      }
       event.preventDefault();
       if (mixerOpen) {
         setMixerOpen(false);
       }
       handlers?.onOpenCodex?.();
     } else if (keyLower === 'm') {
+      if (isOtherDialogOpen()) {
+        return;
+      }
       event.preventDefault();
       handlers?.onToggleMute?.();
     }
@@ -6802,6 +6996,10 @@ export function mountHud(
     currentActiveDownsides = [];
     lastRelicDownsideKey = 'hidden';
     relicDownsideBadge.hidden = true;
+    popDownsideLedgerList.replaceChildren();
+    popDownsideLedgerList.hidden = true;
+    relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+    relicPopover.classList.remove('nc-relic-popover--downside-grid');
     relicPanel.classList.remove('nc-relic-panel--has-synergies');
     pinnedRelicId = null;
     hoveredRelicId = null;

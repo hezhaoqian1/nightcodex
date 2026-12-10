@@ -479,7 +479,7 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
       t2.party,
       t2.floorHostility,
       true,
-      false,
+      true,
       3,
       CONTENT_PACK,
       0,
@@ -501,8 +501,14 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
     );
     const validT2P3Control: RunState = {
       ...t2,
+      stats: {
+        ...t2.stats,
+        damageDealt: Math.max(t2.stats.damageDealt, t2Boss.maxHp - 1),
+      },
       battle: {
         ...t2.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [bossUid],
         enemies: p3LiveEnemies,
         bossState: p3BossState,
         pactFactors: p3PactLive,
@@ -510,6 +516,35 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
       },
       lastEvents: [
         ...t2.lastEvents.filter((e) => e.type !== 'boss_charge_started'),
+        {
+          type: 'attack_resolved',
+          actorUid: t2.party.members[0]!.uid,
+          targetUid: bossUid,
+          skillId: t2.party.members[0]!.skillIds[0]!,
+          damage: 30,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'boss_phase_changed',
+          bossUid,
+          archetypeId: 'f5_warden_brazier',
+          fromPhase: 1,
+          toPhase: 2,
+          shieldGained: 40,
+          spdDelta: 7,
+        } satisfies BossSimEvent,
+        {
+          type: 'attack_resolved',
+          actorUid: t2.party.members[0]!.uid,
+          targetUid: bossUid,
+          skillId: t2.party.members[0]!.skillIds[0]!,
+          damage: 45,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 40,
+        },
         {
           type: 'boss_phase_changed',
           bossUid,
@@ -553,7 +588,7 @@ describe('Red Team 5-Class Audit R7 (5836b0f0) Regression Suite', () => {
       t2.party,
       t2.floorHostility,
       true,
-      false,
+      true,
       2,
       CONTENT_PACK,
       0,

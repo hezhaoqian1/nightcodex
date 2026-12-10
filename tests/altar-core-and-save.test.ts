@@ -705,15 +705,15 @@ describe('Opt-In Blood-Pact Altar Core Mode (altarMode)', () => {
       });
       const offeredOneHp = step(oneHpSole, { type: 'choose_altar', choice: 'offer' }, CONTENT_PACK);
       expect(offeredOneHp.phase).toBe('explore');
-      expect(offeredOneHp.party.members[0]!.hp).toBeGreaterThanOrEqual(1);
+      expect(offeredOneHp.pendingAltarId).toBe(altar.id);
+      expect(offeredOneHp.dungeon.altars?.find((a) => a.id === altar.id)?.used).toBe(false);
+      expect(offeredOneHp.party.members[0]!.hp).toBe(1);
       expect(offeredOneHp.party.members[1]!.hp).toBe(0);
       expect(offeredOneHp.party.members[2]!.hp).toBe(0);
       expect(offeredOneHp.stats.damageTaken).toBe(oneHpSole.stats.damageTaken);
-      const ev1 = offeredOneHp.lastEvents[0];
-      expect(ev1?.type).toBe('altar_resolved');
-      if (ev1?.type === 'altar_resolved') {
-        expect(ev1.hpSacrificed).toBe(0);
-      }
+      expect(offeredOneHp.lastEvents).toEqual([
+        { type: 'action_ignored', inputType: 'choose_altar', reason: 'insufficient_hp' },
+      ]);
 
       // Low-HP (hp = 3) clamps sacrifice to 2 HP so member survives at >= 1 HP
       const lowHpSole: RunState = deepFreeze({

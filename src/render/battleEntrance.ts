@@ -216,7 +216,10 @@ const bannerGradientCacheByCtx = new WeakMap<
 function getCachedBannerBgGradient(
   ctx: CanvasRenderingContext2D,
   halfH: number,
-): CanvasGradient {
+): CanvasGradient | null {
+  if (typeof ctx.createLinearGradient !== 'function') {
+    return null;
+  }
   const qHalfH = Math.round(halfH * 2) / 2;
   const key = `banner:${qHalfH}`;
   let cache = bannerGradientCacheByCtx.get(ctx);
@@ -228,9 +231,17 @@ function getCachedBannerBgGradient(
   if (existing !== undefined) {
     return existing;
   }
-  const grad = ctx.createLinearGradient(0, -qHalfH, 0, qHalfH);
-  grad.addColorStop(0, withAlpha(PALETTE.inkDeep, 0.96));
-  grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.94));
+  let grad: CanvasGradient | null | undefined;
+  try {
+    grad = ctx.createLinearGradient(0, -qHalfH, 0, qHalfH) as CanvasGradient | null | undefined;
+    if (grad == null || typeof grad.addColorStop !== 'function') {
+      return null;
+    }
+    grad.addColorStop(0, withAlpha(PALETTE.inkDeep, 0.96));
+    grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.94));
+  } catch {
+    return null;
+  }
   if (cache.size >= MAX_CACHED_BANNER_GRADIENTS_PER_CTX) {
     cache.clear();
   }
@@ -1499,11 +1510,8 @@ export class BattleEntranceDirector {
 
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW, -halfH, tabletW, tabletH, chamfer);
-      if (typeof ctx.createLinearGradient === 'function') {
-        ctx.fillStyle = getCachedBannerBgGradient(ctx, halfH);
-      } else {
-        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.94);
-      }
+      const bannerBgGrad = getCachedBannerBgGradient(ctx, halfH);
+      ctx.fillStyle = bannerBgGrad ?? PALETTE.bgPanel;
       ctx.fill();
 
       // Outer gilded / crimson-gold rim

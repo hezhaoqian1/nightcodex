@@ -569,7 +569,12 @@ interface PendingBossCeremonyEntry {
   audioCue?: SfxCueId;
   audioElement?: ElementId;
   audioRemainingSec?: number;
-  replaySecondaryAudio?: (nextDelaySec: number) => void;
+  rescheduleAudio?: (delaySec: number) => void;
+}
+
+interface PendingDelayedBossAudioEntry {
+  remainingSec: number;
+  rescheduleAudio: (delaySec: number) => void;
 }
 
 interface BootedSceneAccess {
@@ -586,6 +591,7 @@ interface BootedSceneAccess {
   battleOutroView: BattleView | null;
   battleOutroRemainingSec: number;
   pendingBossCeremonies: PendingBossCeremonyEntry[];
+  pendingDelayedBossAudio: PendingDelayedBossAudioEntry[];
   syncMotionStimulusMode(): void;
   clearPendingBossCeremonies(options?: {
     readonly preserveVictoryCeremonies?: boolean;
@@ -599,7 +605,7 @@ interface BootedSceneAccess {
       readonly audioCue?: SfxCueId;
       readonly audioElement?: ElementId;
       readonly audioDelaySec?: number;
-      readonly replaySecondaryAudio?: (nextDelaySec: number) => void;
+      readonly rescheduleAudio?: (delaySec: number) => void;
     },
   ): void;
   updatePresentationState(
@@ -1286,11 +1292,13 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
         combinedBattle,
       );
 
-      // Verify all 3 secondary-only entries have audioCue === undefined yet scheduled cleanly
+      // Verify all 3 secondary-only boss audio entries are scheduled cleanly
+      // (interrupt + element_shift on pendingBossCeremonies with audioCue=undefined, charge on pendingDelayedBossAudio)
       const secondaryOnlyEntries = scene.pendingBossCeremonies.filter(
-        (e) => e.audioCue === undefined && e.replaySecondaryAudio !== undefined,
+        (e) => e.audioCue === undefined && e.rescheduleAudio !== undefined,
       );
-      expect(secondaryOnlyEntries).toHaveLength(3);
+      expect(secondaryOnlyEntries).toHaveLength(2);
+      expect(scene.pendingDelayedBossAudio).toHaveLength(1);
 
       const originalFutureVoices = listLiveFutureSfxVoices(
         mockAudio.internals,
@@ -1326,6 +1334,9 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
       for (const entry of scene.pendingBossCeremonies) {
         expect(entry.remainingSec).toBeCloseTo(0.28, 4);
         expect(entry.audioRemainingSec).toBeCloseTo(0.28, 4);
+      }
+      for (const delayedEntry of scene.pendingDelayedBossAudio) {
+        expect(delayedEntry.remainingSec).toBeCloseTo(0.28, 4);
       }
 
       for (const oldVoice of originalFutureVoices) {
@@ -1390,7 +1401,8 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
       expect(playCueSpy).toHaveBeenCalledWith('boss-gong', { delaySec: 0.16 });
       expect(chargeSfxSpy).toHaveBeenCalledTimes(1);
       expect(chargeSfxSpy).toHaveBeenCalledWith({ element: 'water', delaySec: 0.16 });
-      expect(scene.pendingBossCeremonies[0]!.audioRemainingSec).toBeCloseTo(0.16, 4);
+      expect(scene.pendingDelayedBossAudio).toHaveLength(1);
+      expect(scene.pendingDelayedBossAudio[0]!.remainingSec).toBeCloseTo(0.16, 4);
 
       expect(mockAudio.ctx.violations).toEqual([]);
     } finally {
@@ -1505,10 +1517,8 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
         ultBattle,
       );
 
-      expect(scene.pendingBossCeremonies).toHaveLength(1);
-      expect(scene.pendingBossCeremonies[0]!.audioCue).toBeUndefined();
-      expect(scene.pendingBossCeremonies[0]!.remainingSec).toBeCloseTo(0.6, 3);
-      expect(scene.pendingBossCeremonies[0]!.audioRemainingSec).toBeCloseTo(0.6, 3);
+      expect(scene.pendingDelayedBossAudio).toHaveLength(1);
+      expect(scene.pendingDelayedBossAudio[0]!.remainingSec).toBeCloseTo(0.6, 3);
 
       const originalFutureVoices = listLiveFutureSfxVoices(
         mockAudio.internals,
@@ -1532,8 +1542,7 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
         shieldAbsorbed: true,
         delaySec: 0.28,
       });
-      expect(scene.pendingBossCeremonies[0]!.remainingSec).toBeCloseTo(0.28, 4);
-      expect(scene.pendingBossCeremonies[0]!.audioRemainingSec).toBeCloseTo(0.28, 4);
+      expect(scene.pendingDelayedBossAudio[0]!.remainingSec).toBeCloseTo(0.28, 4);
 
       for (const oldVoice of originalFutureVoices) {
         expect(oldVoice.disposed).toBe(true);
@@ -1569,8 +1578,7 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
         shieldAbsorbed: true,
         delaySec: 0.16,
       });
-      expect(scene.pendingBossCeremonies[0]!.remainingSec).toBeCloseTo(0.16, 4);
-      expect(scene.pendingBossCeremonies[0]!.audioRemainingSec).toBeCloseTo(0.16, 4);
+      expect(scene.pendingDelayedBossAudio[0]!.remainingSec).toBeCloseTo(0.16, 4);
       expect(mockAudio.ctx.violations).toEqual([]);
     } finally {
       mockAudio.restore();
@@ -1595,7 +1603,7 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
       scene.scheduleBossCeremony(80, () => {}, {
         isVictoryCeremony: true,
         audioDelaySec: 0.08,
-        replaySecondaryAudio: replayShort,
+        rescheduleAudio: replayShort,
       });
       mockAudio.audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.08 });
 
@@ -1605,7 +1613,7 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
       });
       scene.scheduleBossCeremony(20, () => {}, {
         audioDelaySec: 0.02,
-        replaySecondaryAudio: replayBoundary,
+        rescheduleAudio: replayBoundary,
       });
       mockAudio.audio.playBossInterruptPayoffSfx({ element: 'fire', delaySec: 0.02 });
 
@@ -1614,7 +1622,7 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
       });
       scene.scheduleBossCeremony(15, () => {}, {
         audioDelaySec: 0.015,
-        replaySecondaryAudio: replayImmediate,
+        rescheduleAudio: replayImmediate,
       });
 
       // 3. Drifted >0.85s capped audio whose audioRemainingSec has reached 0.01s (<= 0.02s) MUST NOT replay
@@ -1625,7 +1633,7 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
         remainingSec: 0.16,
         run: () => {},
         audioRemainingSec: 0.01,
-        replaySecondaryAudio: replayDrifted,
+        rescheduleAudio: replayDrifted,
       });
 
       // 4. Real end-to-end final-boss defeat whose remainingSec has elapsed down to <= 0.02s before toggle
@@ -1775,7 +1783,9 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
           stubMidBattle,
         );
         scene.pendingBossCeremonies.push(...defeatCeremonies);
-        expect(scene.pendingBossCeremonies.length).toBeGreaterThanOrEqual(4);
+        expect(
+          scene.pendingBossCeremonies.length + scene.pendingDelayedBossAudio.length,
+        ).toBeGreaterThanOrEqual(4);
 
         scene.audio = stub as unknown as NightcodexAudio;
         expect(() => {
@@ -1784,6 +1794,9 @@ describe('[R24 F2][P1] ExploreScene syncMotionStimulusMode() preserves paired bo
         }).not.toThrow();
         for (const entry of scene.pendingBossCeremonies) {
           expect(entry.remainingSec).toBeLessThanOrEqual(0.16 + 1e-6);
+        }
+        for (const delayedEntry of scene.pendingDelayedBossAudio) {
+          expect(delayedEntry.remainingSec).toBeLessThanOrEqual(0.16 + 1e-6);
         }
       }
 

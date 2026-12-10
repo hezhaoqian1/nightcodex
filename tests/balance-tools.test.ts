@@ -9,6 +9,7 @@ import { createRun, type BattleState, type RunState } from '../src/sim/index';
 import {
   runBossBenchmark,
   summarizeBossBenchRows,
+  type BenchProfileId,
   type BossBenchOptions,
   type BossBenchRow,
   type BossCaseId,
@@ -32,6 +33,7 @@ import {
   runBatchSimulation,
   runStandaloneBattleTrace,
   simulateRun,
+  usesCanonicalIndexedTables,
 } from '../tools/balance/sim';
 
 const WORKSPACE_ROOT = process.cwd();
@@ -245,11 +247,22 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
     });
   });
 
-  describe('tools/balance/sim.ts WeakMap cache & draft equivalence', () => {
+  describe('tools/balance/sim.ts canonical DatasetIndex cache & draft equivalence', () => {
+    const cloneFreshIndexedDataset = (): CodexDataset => ({
+      ...CODEX_DATASET,
+      species: [...CODEX_DATASET.species],
+      skills: [...CODEX_DATASET.skills],
+      relics: [...CODEX_DATASET.relics],
+      encounters: [...CODEX_DATASET.encounters],
+    });
+
     it('produces bit-identical results across cached dataset reuse, fresh clones, and varied maxFloor values', () => {
       const seeds = createSimSeedRange(10001, 25);
-      const freshCloneA: CodexDataset = { ...CODEX_DATASET };
-      const freshCloneB: CodexDataset = { ...CODEX_DATASET };
+      const freshCloneA = cloneFreshIndexedDataset();
+      const freshCloneB = cloneFreshIndexedDataset();
+      expect(usesCanonicalIndexedTables(CODEX_DATASET)).toBe(true);
+      expect(usesCanonicalIndexedTables(freshCloneA)).toBe(false);
+      expect(usesCanonicalIndexedTables(freshCloneB)).toBe(false);
 
       const reportCached1 = runBatchSimulation(CODEX_DATASET, seeds);
       const reportCached2 = runBatchSimulation(CODEX_DATASET, seeds);
@@ -265,7 +278,7 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(f3Cached.runHash).toBe(f3Fresh.runHash);
 
       const f7Cached = simulateRun(CODEX_DATASET, 10001, { maxFloor: 7 });
-      const f7Fresh = simulateRun({ ...CODEX_DATASET }, 10001, { maxFloor: 7 });
+      const f7Fresh = simulateRun(cloneFreshIndexedDataset(), 10001, { maxFloor: 7 });
       expect(f7Cached.runHash).toBe(f7Fresh.runHash);
 
       // Explicit startingSpeciesIds draft matches & rejects unknown species
@@ -273,7 +286,7 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         maxFloor: 2,
         startingSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
       });
-      const explicitB = simulateRun({ ...CODEX_DATASET }, 10001, {
+      const explicitB = simulateRun(cloneFreshIndexedDataset(), 10001, {
         maxFloor: 2,
         startingSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
       });
@@ -493,7 +506,7 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(r3Cached.runHash).not.toBe(r2Cached.runHash);
       expect(r3Cached.battles[0]?.encounterId).toBe('enc_q5_in_place_replaced');
 
-      // Frozen dataset with frozen 4 arrays remains cacheable and matches canonical CODEX_DATASET
+      // Frozen dataset with frozen 4 arrays matches canonical CODEX_DATASET
       const frozenDs: CodexDataset = Object.freeze({
         species: Object.freeze([...CODEX_DATASET.species]),
         skills: Object.freeze([...CODEX_DATASET.skills]),
@@ -506,6 +519,99 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       const frozenRun2 = simulateRun(frozenDs, 10001, { maxFloor: 2, startingSpeciesIds: starters });
       expect(frozenRun1.runHash).toBe(canonicalRun.runHash);
       expect(frozenRun2.runHash).toBe(canonicalRun.runHash);
+    });
+
+    it('[Q6 P2-2] prevents stale floorBuckets split-brain when an encounter element inside a shallow-frozen dataset array is mutated', () => {
+      const starters: readonly [string, string, string] = ['echo_eave', 'corrode_moss', 'ember_candle'];
+      const probe = simulateRun(CODEX_DATASET, 10001, { maxFloor: 3, startingSpeciesIds: starters });
+      const firstBattleEncId = probe.battles[0]?.encounterId;
+      expect(firstBattleEncId).toBeDefined();
+      const encIdx = CODEX_DATASET.encounters.findIndex((e) => e.id === firstBattleEncId);
+      expect(encIdx).toBeGreaterThanOrEqual(0);
+
+      const mutableEnc = { ...CODEX_DATASET.encounters[encIdx]! };
+      const encountersCopy = [...CODEX_DATASET.encounters];
+      encountersCopy[encIdx] = mutableEnc;
+      const shallowFrozenDs: CodexDataset = Object.freeze({
+        species: Object.freeze([...CODEX_DATASET.species]),
+        skills: Object.freeze([...CODEX_DATASET.skills]),
+        relics: Object.freeze([...CODEX_DATASET.relics]),
+        affixes: Object.freeze([...CODEX_DATASET.affixes]),
+        encounters: Object.freeze(encountersCopy),
+      });
+
+      // Prime any dataset index cache on shallowFrozenDs
+      const beforeMut = simulateRun(shallowFrozenDs, 10001, { maxFloor: 3, startingSpeciesIds: starters });
+      expect(beforeMut.battles[0]?.encounterId).toBe(firstBattleEncId);
+
+      // Mutate element property in place (allowed despite Object.freeze on outer array!)
+      (mutableEnc as { id: string; floorMin: number }).id = 'enc_q6_shallow_frozen_mutated';
+      (mutableEnc as { id: string; floorMin: number }).floorMin = 99;
+
+      const afterSim = simulateRun(shallowFrozenDs, 10001, { maxFloor: 3, startingSpeciesIds: starters });
+      const afterFresh = simulateRun(
+        { ...shallowFrozenDs, encounters: [...shallowFrozenDs.encounters] },
+        10001,
+        { maxFloor: 3, startingSpeciesIds: starters },
+      );
+      const batchAfter = runBatchSimulation(shallowFrozenDs, [10001], {
+        maxFloor: 3,
+        startingSpeciesIds: starters,
+      });
+      const batchFresh = runBatchSimulation(
+        { ...shallowFrozenDs, encounters: [...shallowFrozenDs.encounters] },
+        [10001],
+        { maxFloor: 3, startingSpeciesIds: starters },
+      );
+
+      expect(afterSim.battles[0]?.encounterId).not.toBe('enc_q6_shallow_frozen_mutated');
+      expect(afterSim.battles[0]?.encounterId).not.toBe(firstBattleEncId);
+      expect(afterSim.runHash).toBe(afterFresh.runHash);
+      expect(batchAfter.resultHash).toBe(batchFresh.resultHash);
+    });
+
+    it('[Q6 P1-1] reuses canonical DatasetIndex for affix-only spreads of CODEX_DATASET while refusing non-canonical or shallow-frozen clones', () => {
+      const singleAffixSpread: CodexDataset = {
+        ...CODEX_DATASET,
+        affixes: [CODEX_DATASET.affixes[0]!],
+      };
+      const allAffixesSpread: CodexDataset = {
+        ...CODEX_DATASET,
+        affixes: [...CODEX_DATASET.affixes],
+      };
+      expect(usesCanonicalIndexedTables(CODEX_DATASET)).toBe(true);
+      expect(usesCanonicalIndexedTables(singleAffixSpread)).toBe(true);
+      expect(usesCanonicalIndexedTables(allAffixesSpread)).toBe(true);
+
+      // Replacing any of the 4 indexed tables must bypass canonical index reuse
+      expect(usesCanonicalIndexedTables({ ...CODEX_DATASET, species: [...CODEX_DATASET.species] })).toBe(false);
+      expect(usesCanonicalIndexedTables({ ...CODEX_DATASET, skills: [...CODEX_DATASET.skills] })).toBe(false);
+      expect(usesCanonicalIndexedTables({ ...CODEX_DATASET, relics: [...CODEX_DATASET.relics] })).toBe(false);
+      expect(usesCanonicalIndexedTables({ ...CODEX_DATASET, encounters: [...CODEX_DATASET.encounters] })).toBe(false);
+
+      const shallowFrozenClone: CodexDataset = Object.freeze({
+        species: Object.freeze([...CODEX_DATASET.species]),
+        skills: Object.freeze([...CODEX_DATASET.skills]),
+        relics: Object.freeze([...CODEX_DATASET.relics]),
+        affixes: Object.freeze([...CODEX_DATASET.affixes]),
+        encounters: Object.freeze([...CODEX_DATASET.encounters]),
+      });
+      expect(usesCanonicalIndexedTables(shallowFrozenClone)).toBe(false);
+
+      // Bit-identical simulation parity across canonical CODEX_DATASET and affix-only spreads
+      const canonRun = simulateRun(CODEX_DATASET, 10001, { maxFloor: 5 });
+      const spreadSameRun = simulateRun(allAffixesSpread, 10001, { maxFloor: 5 });
+      expect(spreadSameRun.runHash).toBe(canonRun.runHash);
+
+      const singleAffixSingle = simulateRun(singleAffixSpread, 10001, { maxFloor: 5 });
+      const singleAffixBatch = runBatchSimulation(singleAffixSpread, [10001], { maxFloor: 5 });
+      const singleAffixFresh = runBatchSimulation(
+        { ...singleAffixSpread, species: [...CODEX_DATASET.species] },
+        [10001],
+        { maxFloor: 5 },
+      );
+      expect(singleAffixBatch.resultHash).toBe(singleAffixFresh.resultHash);
+      expect(singleAffixSingle.cleared).toBe(singleAffixBatch.clearRate === 1);
     });
   });
 
@@ -1150,6 +1256,292 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       const emptySummary = summarizeBossBenchRows([]);
       expect(emptySummary.totalFights).toBe(0);
       expect(emptySummary.winRate).toBe(0);
+    });
+  });
+
+  describe('terminal-floor promoted Guardian Elite phantom relic guard (Q6 P2-6)', () => {
+    it('does not log [Relic] or award a phantom post-victory relic after clearing promoted Floor 4 Guardian Elite', () => {
+      const run10003 = simulateRun(CODEX_DATASET, 10003, { maxFloor: 4, recordTrace: true });
+      expect(run10003.cleared).toBe(true);
+      expect(run10003.floorReached).toBe(4);
+      const lastBattle = run10003.battles[run10003.battles.length - 1];
+      expect(lastBattle?.floor).toBe(4);
+      expect(lastBattle?.kind).toBe('elite');
+      expect(lastBattle?.outcome).toBe('win');
+
+      // Find the trace marker for the final Floor 4 elite battle and assert zero [Relic] lines follow it
+      let lastBattleTraceIdx = -1;
+      for (let i = run10003.trace.length - 1; i >= 0; i -= 1) {
+        if (run10003.trace[i]!.startsWith('Floor 4 [elite]')) {
+          lastBattleTraceIdx = i;
+          break;
+        }
+      }
+      expect(lastBattleTraceIdx).toBeGreaterThanOrEqual(0);
+      const postFinalBattleRelics = run10003.trace
+        .slice(lastBattleTraceIdx)
+        .filter((line) => line.includes('[Relic]'));
+      expect(postFinalBattleRelics).toEqual([]);
+
+      // Across multiple cleared maxFloor:4 runs, acquiredRelicIds must never include a phantom relic from the terminal F4 Guardian Elite
+      let clearedF4Runs = 0;
+      for (const seed of createSimSeedRange(10001, 40)) {
+        const res = simulateRun(CODEX_DATASET, seed, { maxFloor: 4, recordTrace: true });
+        if (!res.cleared) continue;
+        clearedF4Runs += 1;
+        expect(
+          res.trace[res.trace.length - 1] ?? '',
+          `Seed ${String(seed)} maxFloor:4 cleared run must not end trace with a phantom [Relic] award`,
+        ).not.toContain('[Relic]');
+        const relicLines = res.trace.filter((line) => line.includes('[Relic]'));
+        expect(res.acquiredRelicIds.length).toBe(relicLines.length);
+      }
+      expect(clearedF4Runs).toBeGreaterThan(0);
+    });
+  });
+
+  describe('Q7 retrospective audit hardening (enemyAdvantageHits parity, seed/row/lockstep/CLI guards)', () => {
+    it('[Q7-3] matches src/sim enemyAdvantageHits on non-damage detonate_status (echo_wall -> +0) and 2-enemy AoE advantage (corrode_scree -> +2)', () => {
+      // 1. echo_ocarina casts echo_hum (slot 0, gains 1 charge), then echo_wall (slot 1, earth detonate_status -> shield, ZERO damage) vs water corrode_abyss
+      const wallTrace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['echo_ocarina'],
+        enemySpeciesId: 'corrode_abyss',
+        mode: 'normalized_entry',
+        actions: [
+          { type: 'use_skill', skillIndex: 0 },
+          { type: 'use_skill', skillIndex: 1 },
+        ],
+      });
+      const hitsBeforeWall = wallTrace.frames[1]!.enemyAdvantageHits;
+      const hitsAfterWall = wallTrace.frames[2]!.enemyAdvantageHits;
+      expect(hitsAfterWall - hitsBeforeWall).toBe(0);
+
+      // 2. corrode_ruin casts corrode_scree (slot 0, earth enemy_all damage) vs 2 water corrode_abyss enemies -> +2 advantage hits
+      const twoWaterDs: CodexDataset = {
+        ...CODEX_DATASET,
+        encounters: [
+          {
+            id: 'enc_q7_two_water',
+            name: '双水测试',
+            floorMin: 1,
+            floorMax: 1,
+            kind: 'normal',
+            weight: 10,
+            enemies: [
+              { speciesId: 'corrode_abyss', row: 'front', levelScale: 0.7 },
+              { speciesId: 'corrode_abyss', row: 'back', levelScale: 0.7 },
+            ],
+            allowEvade: true,
+            rewardRelicChoices: 0,
+          },
+        ],
+      };
+      const aoeTrace = runStandaloneBattleTrace(twoWaterDs, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['corrode_ruin'],
+        enemySpeciesId: 'corrode_abyss',
+        encounterId: 'enc_q7_two_water',
+        mode: 'raw_encounter',
+        actions: [{ type: 'use_skill', skillIndex: 0 }],
+      });
+      expect(aoeTrace.frames[1]!.enemyAdvantageHits).toBe(2);
+    });
+
+    it('[Q7-5b] rejects malformed boss-bench rows (no NaN summary), normalizes -0 seed, and clones bossIds/profiles', () => {
+      expect(() => summarizeBossBenchRows([{} as unknown as BossBenchRow])).toThrow(RangeError);
+      expect(() =>
+        summarizeBossBenchRows([
+          {
+            bossId: 'f3_abyss',
+            floor: 3,
+            leadSpeciesId: 'corrode_abyss',
+            profile: 'blind',
+            fights: NaN,
+            wins: 0,
+            losses: 0,
+            timeouts: 0,
+            winRate: 0,
+            avgTurns: 0,
+            avgPartyDamage: 0,
+            avgPartyFainted: 0,
+            phase2Rate: 0,
+            phase3Rate: 0,
+            ultimatesTelegraphed: 0,
+            ultimatesInterrupted: 0,
+            ultimatesUnleashed: 0,
+            interruptRate: 0,
+            rowStateHash: '0',
+          },
+        ]),
+      ).toThrow(RangeError);
+
+      const bossIds: BossCaseId[] = ['f3_abyss'];
+      const profiles: BenchProfileId[] = ['blind'];
+      const rep = runBossBenchmark({ runs: 1, seed: -0, bossIds, profiles });
+      expect(Object.is(rep.seed, -0)).toBe(false);
+      expect(rep.seed).toBe(0);
+      expect(rep.bossIds).not.toBe(bossIds);
+      expect(rep.profiles).not.toBe(profiles);
+    });
+
+    it('[Q7-5c] rejects non-safe-integer seeds (NaN/Infinity/float) in simulateRun, runBatchSimulation, and runStandaloneBattleTrace', () => {
+      for (const badSeed of [NaN, Infinity, -Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1] as const) {
+        expect(() => simulateRun(CODEX_DATASET, badSeed, { maxFloor: 1 })).toThrow(RangeError);
+        expect(() => runBatchSimulation(CODEX_DATASET, [badSeed], { maxFloor: 1 })).toThrow(RangeError);
+        expect(() =>
+          runStandaloneBattleTrace(CODEX_DATASET, {
+            seed: badSeed,
+            floor: 1,
+            starterSpeciesIds: ['echo_eave'],
+            enemySpeciesId: 'corrode_moss',
+            mode: 'normalized_entry',
+            actions: [],
+          }),
+        ).toThrow(RangeError);
+      }
+      // -0 must normalize cleanly to +0
+      const zeroRun = simulateRun(CODEX_DATASET, -0, { maxFloor: 1 });
+      expect(Object.is(zeroRun.seed, -0)).toBe(false);
+      expect(zeroRun.seed).toBe(0);
+    });
+
+    it('[Q7-5d] rejects empty/negative/fractional seeds in verifyLiveBenchLockstep and negative --seed in parseLiveBenchCliArgs', () => {
+      expect(() => verifyLiveBenchLockstep([])).toThrow(RangeError);
+      expect(() => verifyLiveBenchLockstep([-1])).toThrow(RangeError);
+      expect(() => verifyLiveBenchLockstep([1.5])).toThrow(RangeError);
+      expect(() => verifyLiveBenchLockstep([NaN])).toThrow(RangeError);
+      expect(() => verifyLiveBenchLockstep([0xffffffff + 1])).toThrow(RangeError);
+
+      const negSeedCli = parseLiveBenchCliArgs(['--seed=-1']);
+      expect(negSeedCli.kind).toBe('error');
+      const hugeSeedCli = parseLiveBenchCliArgs(['--seed=4294967296']);
+      expect(hugeSeedCli.kind).toBe('error');
+
+      // [Q7 RT P1-1 & P1-2] Reject uint32 seed overflow in parity-check --seeds and uint32 wraparound in live-sim-bench --seed/--runs
+      expect(parseParityCliArgs(['--seeds=4294967296']).kind).toBe('error');
+      const parityHugeCli = runToolCli('tools/balance/parity-check.ts', [
+        '--seeds=4294967296',
+        '--max-floors=1',
+      ]);
+      expect(parityHugeCli.status).toBe(2);
+
+      const liveWrapCli = parseLiveBenchCliArgs(['--seed=4294967295', '--runs=2']);
+      expect(liveWrapCli.kind).toBe('error');
+      // Exact boundary (4294967295 with runs=1) stays valid
+      expect(parseLiveBenchCliArgs(['--seed=4294967295', '--runs=1']).kind).toBe('run');
+    });
+
+    it('[Q8-2] enforces uint32 [0, 0xffffffff] seed bounds and Array.isArray checks in live-sim-bench programmatic APIs', () => {
+      for (const badSeed of [-1, 1.5, NaN, 0x1_0000_0000] as const) {
+        expect(() => simulateLiveRun(badSeed, { maxFloors: 1, maxSteps: 5 })).toThrow(RangeError);
+        expect(() => runLiveEngineBench([badSeed], { maxFloors: 1, maxSteps: 5 })).toThrow(RangeError);
+      }
+      expect(() => createLiveSeedRange(-1, 2)).toThrow(RangeError);
+      expect(() => createLiveSeedRange(0xffffffff, 2)).toThrow(RangeError);
+      expect(createLiveSeedRange(0xffffffff, 1)).toEqual([0xffffffff]);
+      expect(() => runLiveEngineBench(null as unknown as readonly number[])).toThrow(RangeError);
+      expect(() =>
+        simulateLiveRun(10001, {
+          maxFloors: 1,
+          maxSteps: 5,
+          starterSpeciesIds: { length: 1 } as unknown as readonly string[],
+        }),
+      ).toThrow(RangeError);
+
+      const negZeroLive = simulateLiveRun(-0, { maxFloors: 1, maxSteps: 5 });
+      expect(Object.is(negZeroLive.seed, -0)).toBe(false);
+      expect(negZeroLive.seed).toBe(0);
+    });
+
+    it('[Q8-5] validates floor & normalizes -0 seed in runStandaloneBattleTrace/verifyLiveBenchLockstep and rejects empty/oversized startingSpeciesIds', () => {
+      for (const badFloor of [NaN, -5, 0, 1.5, 101] as const) {
+        expect(() =>
+          runStandaloneBattleTrace(CODEX_DATASET, {
+            seed: 10001,
+            floor: badFloor,
+            starterSpeciesIds: ['echo_eave'],
+            enemySpeciesId: 'corrode_moss',
+            mode: 'normalized_entry',
+            actions: [],
+          }),
+        ).toThrow(RangeError);
+      }
+
+      const traceNegZero = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: -0,
+        floor: 1,
+        starterSpeciesIds: ['echo_eave'],
+        enemySpeciesId: 'corrode_moss',
+        mode: 'normalized_entry',
+        actions: [],
+      });
+      expect(Object.is(traceNegZero.seed, -0)).toBe(false);
+      expect(traceNegZero.seed).toBe(0);
+
+      const lockstepNegZero = verifyLiveBenchLockstep([-0], 1);
+      expect(Object.is(lockstepNegZero.seeds[0], -0)).toBe(false);
+      expect(lockstepNegZero.seeds[0]).toBe(0);
+
+      expect(() =>
+        simulateRun(CODEX_DATASET, 10001, {
+          maxFloor: 1,
+          startingSpeciesIds: [] as unknown as readonly [string, string, string],
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        simulateRun(CODEX_DATASET, 10001, {
+          maxFloor: 1,
+          startingSpeciesIds: [
+            'echo_eave',
+            'corrode_moss',
+            'ember_candle',
+            'seal_stele',
+          ] as unknown as readonly [string, string, string],
+        }),
+      ).toThrow(RangeError);
+    });
+
+    it('[Q8-6] rejects Infinity overflow and out-of-range phase rates in summarizeBossBenchRows', () => {
+      const validRow: BossBenchRow = {
+        bossId: 'f3_abyss',
+        floor: 3,
+        leadSpeciesId: 'corrode_abyss',
+        profile: 'blind',
+        fights: 10,
+        wins: 0,
+        losses: 10,
+        timeouts: 0,
+        winRate: 0,
+        avgTurns: 5,
+        avgPartyDamage: 100,
+        avgPartyFainted: 3,
+        phase2Rate: 0.5,
+        phase3Rate: 0,
+        ultimatesTelegraphed: 5,
+        ultimatesInterrupted: 2,
+        ultimatesUnleashed: 3,
+        interruptRate: 0.4,
+        rowStateHash: '0',
+      };
+      expect(() => summarizeBossBenchRows([{ ...validRow, avgTurns: 1e308 }])).toThrow(RangeError);
+      expect(() => summarizeBossBenchRows([{ ...validRow, avgPartyDamage: 1e308 }])).toThrow(RangeError);
+      expect(() => summarizeBossBenchRows([{ ...validRow, phase2Rate: 1.5 }])).toThrow(RangeError);
+      expect(() => summarizeBossBenchRows([{ ...validRow, phase3Rate: 1.5 }])).toThrow(RangeError);
+      // [Q8 RT P2] Reject integer accumulator overflow on secondary counters (wins / ultimates)
+      expect(() =>
+        summarizeBossBenchRows([
+          { ...validRow, fights: 1, wins: Number.MAX_SAFE_INTEGER },
+          { ...validRow, fights: 1, wins: 1 },
+        ]),
+      ).toThrow(RangeError);
+      expect(() =>
+        summarizeBossBenchRows([
+          { ...validRow, fights: 1, ultimatesInterrupted: Number.MAX_SAFE_INTEGER, ultimatesUnleashed: 1 },
+        ]),
+      ).toThrow(RangeError);
     });
   });
 });

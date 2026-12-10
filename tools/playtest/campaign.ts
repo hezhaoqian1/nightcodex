@@ -28,6 +28,7 @@ import {
   type PlaytestEnvironmentInfo,
 } from './cdp';
 import {
+  MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   deduplicateBrowserErrors,
   installPassiveProbe,
   markGameplayReadyAndAnchor,
@@ -778,7 +779,9 @@ export function resolveCampaignMeasuredHz(
       if (entry.segmentMedianMs !== undefined) {
         pushPositive(effectiveHzFromMedianMs(entry.segmentMedianMs));
       }
-      pushPositive(effectiveHzFromMedianMs(entry.medianMs));
+      if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
+        pushPositive(effectiveHzFromMedianMs(entry.medianMs));
+      }
     }
   }
   return positiveHz.length > 0 ? Math.min(...positiveHz) : null;
@@ -1516,8 +1519,9 @@ export async function runBaseCampCampaign(
       midRunReloadOnce: async ({ shadow, trigger, capturePreReloadSegment }) => {
         const reloadErrors: string[] = [];
         const expectedHash = hashShadow(shadow);
-        // Plain explore moves use ExploreScene.scheduleDebouncedRunSave(); wait briefly for the
-        // debounced auto-save timer to flush `expectedHash` before reading pre-F5 storage.
+        // Plain explore moves use ExploreScene.scheduleDebouncedRunSave(); keep perf recording
+        // unpaused while waiting for the debounced auto-save timer to flush `expectedHash` so
+        // debounced serialization/localStorage write LongTasks stay budgeted under gameplay.
         const preReloadSave =
           trigger === 'explore_checkpoint'
             ? await pollUntil(
@@ -1565,10 +1569,12 @@ export async function runBaseCampCampaign(
 
         // Capture pre-reload telemetry immediately before page.reload() so zero probe errors/frames are dropped.
         await capturePreReloadSegment();
+        const reloadWallStart = Date.now();
         await page.reload();
         let resumedDom: DomSnapshot | null = null;
         let resumedWithoutBaseCamp = false;
         let domSyncedAfterReload = false;
+        let exactReloadPausedMs: number | null = null;
 
         try {
           const readyDom = await waitForAppReady(page, 15000);
@@ -1595,6 +1601,7 @@ export async function runBaseCampCampaign(
           // ExploreScene.manualSave() serialization + localStorage write + HUD redraw are budgeted
           // under gameplay (never leaked into unbudgeted `boot`).
           const anchoredPostF5 = await markGameplayReadyAndAnchor(page);
+          exactReloadPausedMs = Math.max(0, Date.now() - reloadWallStart);
           if (!anchoredPostF5) {
             reloadErrors.push(
               `[${label}-run2/midRunF5/${trigger}] markGameplayReadyAndAnchor timed out before post-F5 manual save`,
@@ -1605,6 +1612,11 @@ export async function runBaseCampCampaign(
           // its in-memory restored preRunBaseline with a strictly newer savedAt timestamp.
           await sleep(10);
           const clickedSavePill = await page.clickSelector('.nc-save-pill');
+          if (clickedSavePill) {
+            await page.evaluate<void>(
+              '(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()',
+            );
+          }
           const postReloadSave = clickedSavePill
             ? await pollUntil(
                 async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page))),
@@ -1634,7 +1646,10 @@ export async function runBaseCampCampaign(
           reloadErrors.push(`[${label}-run2/midRunF5/${trigger}] Reload readiness failed: ${msg}`);
         }
 
-        await sleep(60);
+        const finalReloadPausedMs =
+          exactReloadPausedMs !== null
+            ? exactReloadPausedMs
+            : Math.max(0, Date.now() - reloadWallStart);
 
         midRunCheck = {
           triggered: true,
@@ -1659,6 +1674,7 @@ export async function runBaseCampCampaign(
           passed: midRunCheck.passed,
           errors: reloadErrors,
           resumedDom,
+          reloadPausedMs: finalReloadPausedMs,
         };
       },
     });
@@ -1695,7 +1711,7 @@ export async function runBaseCampCampaign(
     const campaignHzSamples: MeasuredHzSample[] = [];
     const pushBattleEntryHzSamples = (run: PlaythroughSummary): void => {
       for (const entry of run.battleEntries) {
-        if (entry.frameCount >= 1) {
+        if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
           const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
           campaignHzSamples.push({
             label: `${run.runLabel}/battle#${entry.battleIndex}`,

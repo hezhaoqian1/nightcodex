@@ -3098,5 +3098,226 @@ describe('Save Migration, Custom ContentPack Round-Trip & Corrupted Save Hardeni
         reason: 'invalid_run_fields',
       });
     });
+
+    it('[R75-1][P1] enforces capability and Turn-1 upper-bound anti-tamper validation on battle.hostilityReliefByUid', () => {
+      // Find a starter species with ZERO calm_hostility skills (e.g. ember_candle)
+      const nonCalmStarter = CONTENT_PACK.species.find(
+        (sp) =>
+          sp.id === 'ember_candle' &&
+          !sp.skillIds.some((sid) =>
+            CONTENT_PACK.skills
+              .find((sk) => sk.id === sid)
+              ?.effects?.some((ef) => ef.kind === 'calm_hostility'),
+          ),
+      );
+      expect(nonCalmStarter).toBeDefined();
+
+      const enterNormal = (
+        seed: number,
+        partyIds: readonly string[],
+        relicIds: readonly string[] = [],
+        relicSynergyMode = false,
+      ): RunState => {
+        const base = createRun(seed, {
+          starterParty: partyIds.map((speciesId) => ({ speciesId })),
+          content: CONTENT_PACK,
+          maxFloors: 5,
+          ...(relicSynergyMode ? { relicSynergyMode: true } : {}),
+        });
+        const withRelics: RunState =
+          relicIds.length > 0
+            ? {
+                ...base,
+                relics: relicIds.map((id) => ({
+                  id,
+                  active: true,
+                  charges: 0,
+                  maxCharges: null,
+                  triggeredCount: 0,
+                })),
+              }
+            : base;
+        const enc = withRelics.dungeon.encounters.find((e) => !e.resolved && e.tier !== 'boss')!;
+        const dirs: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+          { dir: 'up', dx: 0, dy: -1 },
+          { dir: 'down', dx: 0, dy: 1 },
+          { dir: 'left', dx: -1, dy: 0 },
+          { dir: 'right', dx: 1, dy: 0 },
+        ];
+        for (const d of dirs) {
+          const x = enc.pos.x - d.dx;
+          const y = enc.pos.y - d.dy;
+          if (
+            x >= 0 &&
+            y >= 0 &&
+            x < withRelics.dungeon.width &&
+            y < withRelics.dungeon.height &&
+            withRelics.dungeon.tiles[y * withRelics.dungeon.width + x] !== 'wall' &&
+            !withRelics.dungeon.encounters.some((e) => !e.resolved && e.pos.x === x && e.pos.y === y)
+          ) {
+            const entered = step(
+              {
+                ...withRelics,
+                dungeon: updateFloorVisibility({ ...withRelics.dungeon, playerPos: { x, y } }),
+              },
+              { type: 'move', dir: d.dir },
+              CONTENT_PACK,
+            );
+            expect(entered.phase).toBe('battle');
+            return entered;
+          }
+        }
+        throw new Error(`No walkable neighbor for encounter in seed=${String(seed)}`);
+      };
+
+      // 1. Forged Turn-1 hostilityReliefByUid: { [uid]: 1000 } (and 1) with ZERO relief relics and ZERO calm_hostility skills MUST be rejected!
+      const noCapBattle = enterNormal(86101, ['ember_candle']);
+      const enemy0 = noCapBattle.battle!.enemies[0]!;
+      const zeroedEnemy0 = { ...enemy0, hostility: 0 };
+      const zeroedEnemies = noCapBattle.battle!.enemies.map((e, idx) =>
+        idx === 0 ? zeroedEnemy0 : e,
+      );
+      const zeroedPactFactors = computePactFactors(
+        zeroedEnemy0,
+        noCapBattle.party,
+        noCapBattle.floorHostility,
+        false,
+        noCapBattle.battle!.enemyShieldBroken,
+        zeroedEnemies.filter((e) => e.hp > 0).length,
+        CONTENT_PACK,
+        noCapBattle.battle!.enemyAdvantageHits,
+        0,
+        noCapBattle.battle!.brokenEnemyUids,
+        noCapBattle.battle!.enemyAdvantageHitsByUid,
+      );
+      for (const forgedCredit of [1, 1000]) {
+        const forgedNoCap: RunState = {
+          ...noCapBattle,
+          battle: {
+            ...noCapBattle.battle!,
+            enemies: zeroedEnemies,
+            pactFactors: zeroedPactFactors,
+            hostilityReliefByUid: { [enemy0.uid]: forgedCredit },
+          },
+        };
+        const badStore = new MemoryStorage();
+        writeRawRunPayload(badStore, forgedNoCap);
+        expect(
+          loadRunSave(badStore),
+          `forged Turn-1 relief=${String(forgedCredit)} with zero capability`,
+        ).toEqual({
+          status: 'corrupted',
+          reason: 'invalid_run_fields',
+        });
+      }
+
+      // 2. Legitimate Turn-1 relic_soothe_chime (-48) relief save MUST load 'ok', while forged over-bound relief (expected+1 / 1000) MUST reject!
+      const sootheBattle = enterNormal(86102, ['ember_candle'], ['relic_soothe_chime']);
+      const sootheEnemy0 = sootheBattle.battle!.enemies[0]!;
+      const legitimateRelief = sootheBattle.battle!.hostilityReliefByUid![sootheEnemy0.uid]!;
+      expect(legitimateRelief).toBeGreaterThan(0);
+      expect(legitimateRelief).toBeLessThan(48);
+
+      const okSootheStore = new MemoryStorage();
+      expect(saveRunState(sootheBattle, okSootheStore).ok).toBe(true);
+      expect(loadRunSave(okSootheStore).status).toBe('ok');
+
+      for (const overCredit of [legitimateRelief + 1, 48, 1000]) {
+        const forgedOverBound: RunState = {
+          ...sootheBattle,
+          battle: {
+            ...sootheBattle.battle!,
+            hostilityReliefByUid: {
+              ...sootheBattle.battle!.hostilityReliefByUid!,
+              [sootheEnemy0.uid]: overCredit,
+            },
+          },
+        };
+        const overStore = new MemoryStorage();
+        writeRawRunPayload(overStore, forgedOverBound);
+        expect(
+          loadRunSave(overStore),
+          `forged Turn-1 over-bound relief=${String(overCredit)} with relic_soothe_chime (max=${String(legitimateRelief)})`,
+        ).toEqual({
+          status: 'corrupted',
+          reason: 'invalid_run_fields',
+        });
+      }
+
+      // 3. Legitimate Turn-1 bond 3pc synergy (-8) + relic_blunt_chisel (-24) = -32 relief save MUST load 'ok'!
+      const bond3Relics = [
+        'relic_blunt_chisel',
+        ...CONTENT_PACK.relics
+          .filter(
+            (r) =>
+              r.id !== 'relic_blunt_chisel' &&
+              r.synergyTags.includes('bond') &&
+              !r.effects.some((e) => e.op.op === 'modify_hostility') &&
+              r.downside?.op.op !== 'modify_hostility',
+          )
+          .slice(0, 2)
+          .map((r) => r.id),
+      ];
+      expect(bond3Relics).toHaveLength(3);
+      const synergyBattle = enterNormal(86103, ['ember_candle'], bond3Relics, true);
+      expect(synergyBattle.battle!.hostilityReliefByUid).toBeDefined();
+      const okSynergyStore = new MemoryStorage();
+      expect(saveRunState(synergyBattle, okSynergyStore).ok).toBe(true);
+      expect(loadRunSave(okSynergyStore).status).toBe('ok');
+
+      // 4. Legitimate Turn-2 post-calm-skill save (corrode_moss casts uni_moss_dew -10 after relic_soothe_chime) MUST load 'ok'!
+      const calmStart = enterNormal(86104, ['corrode_moss', 'ember_candle'], ['relic_soothe_chime']);
+      const calmAfterT1 = step(
+        calmStart,
+        { type: 'use_skill', skillIndex: 2, targetIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(calmAfterT1.phase).toBe('battle');
+      expect(calmAfterT1.battle!.turn).toBe(2);
+      const calmEnemy0 = calmAfterT1.battle!.enemies[0]!;
+      expect(calmAfterT1.battle!.hostilityReliefByUid![calmEnemy0.uid]).toBe(
+        calmStart.battle!.hostilityReliefByUid![calmEnemy0.uid]! + 10,
+      );
+      const okCalmStore = new MemoryStorage();
+      expect(saveRunState(calmAfterT1, okCalmStore).ok).toBe(true);
+      expect(loadRunSave(okCalmStore).status).toBe('ok');
+
+      // 5. Legitimate post-pact-replacement save: calm_hostility ally banks relief on Turn 1, then gets replaced
+      //    by a non-calm enemy via successful pact on Turn 2 (leaving pactAttempts=1 > enemyEnrageStacks=0) -> MUST load 'ok'!
+      const calmReplaceStart = enterNormal(86105, ['corrode_moss', 'ember_candle', 'ember_candle']);
+      expect(calmReplaceStart.battle!.enemies.length).toBeGreaterThanOrEqual(2);
+      // Cast uni_moss_dew on enemy0 (or weaken & calm) until enemy1 has banked relief after relic_soothe_chime or calm
+      const calmSoothe2 = enterNormal(86105, ['corrode_moss', 'ember_candle', 'ember_candle'], ['relic_soothe_chime']);
+      const afterCalmT1 = step(
+        calmSoothe2,
+        { type: 'use_skill', skillIndex: 2, targetIndex: 1 },
+        CONTENT_PACK,
+      );
+      expect(afterCalmT1.phase).toBe('battle');
+      // Now pact enemy0 replacing slot 0 (corrode_moss, the ONLY calm_hostility party member!), leaving enemy1 alive with banked relief > battleStart bound!
+      let postReplace: RunState | undefined;
+      for (let lane = 1; lane <= 120; lane += 1) {
+        const cand = step(
+          {
+            ...afterCalmT1,
+            rngState: [lane * 13 + 1, lane * 29 + 3, lane * 43 + 5, lane * 59 + 7],
+          },
+          { type: 'attempt_pact', targetIndex: 0, replaceSlotIndex: 0 },
+          CONTENT_PACK,
+        );
+        const ev = cand.lastEvents.find((e) => e.type === 'pact_resolved');
+        if (ev !== undefined && ev.type === 'pact_resolved' && ev.succeeded && cand.phase === 'battle') {
+          postReplace = cand;
+          break;
+        }
+      }
+      expect(postReplace).toBeDefined();
+      expect(postReplace!.battle!.pactAttempts).toBe(1);
+      expect(postReplace!.battle!.enemyEnrageStacks).toBe(0);
+      expect(postReplace!.battle!.hostilityReliefByUid).toBeDefined();
+      const okReplaceStore = new MemoryStorage();
+      expect(saveRunState(postReplace!, okReplaceStore).ok).toBe(true);
+      expect(loadRunSave(okReplaceStore).status).toBe('ok');
+    });
   });
 });

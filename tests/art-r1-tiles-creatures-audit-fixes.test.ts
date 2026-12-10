@@ -7,6 +7,7 @@ import {
   type CreatureRenderSpec,
 } from '../src/render/creatures';
 import type { FloorNumber } from '../src/render/floorThemes';
+import { PALETTE } from '../src/render/palette';
 import {
   disposeTileCaches,
   drawDungeonViewport,
@@ -19,12 +20,35 @@ interface DrawImageRecord {
   readonly image: unknown;
   readonly width: number;
   readonly height: number;
+  readonly dx: number | undefined;
+  readonly dy: number | undefined;
+  readonly dw: number | undefined;
+  readonly dh: number | undefined;
+}
+
+interface DrawCompositeRecord {
+  readonly op: 'fill' | 'stroke' | 'fillRect';
+  readonly composite: string;
+  readonly alpha: number;
 }
 
 interface AuditCanvasMockOptions {
   readonly omitCreateRadialGradient?: boolean;
+  readonly nullCreateRadialGradient?: boolean;
+  readonly malformedCreateRadialGradient?: boolean;
+  readonly omitCreateLinearGradient?: boolean;
+  readonly nullCreateLinearGradient?: boolean;
+  readonly malformedCreateLinearGradient?: boolean;
   readonly omitSetTransform?: boolean;
   readonly omitDrawImage?: boolean;
+  readonly omitClearRect?: boolean;
+  readonly omitSave?: boolean;
+  readonly omitRestore?: boolean;
+  readonly omitFillRect?: boolean;
+  readonly omitTranslate?: boolean;
+  readonly throwOnDrawImage?: boolean;
+  readonly throwOnFillRect?: boolean;
+  readonly throwOnClearRect?: boolean;
   readonly getTransformMode?: 'identity' | 'null' | 'undefined' | 'throw';
 }
 
@@ -32,6 +56,8 @@ interface AuditCanvasMock {
   readonly ctx: CanvasRenderingContext2D;
   readonly drawOps: string[];
   readonly drawImages: DrawImageRecord[];
+  readonly fillStyles: unknown[];
+  readonly drawComposites: DrawCompositeRecord[];
   readonly getSaveDepth: () => number;
   readonly getMinSaveDepth: () => number;
   readonly getRadialGradientCalls: () => number;
@@ -47,6 +73,8 @@ interface TrackedMockCanvas {
 function createAuditCanvasMock(opts: AuditCanvasMockOptions = {}): AuditCanvasMock {
   const drawOps: string[] = [];
   const drawImages: DrawImageRecord[] = [];
+  const fillStyles: unknown[] = [];
+  const drawComposites: DrawCompositeRecord[] = [];
   let saveDepth = 0;
   let minSaveDepth = 0;
   let radialGradientCalls = 0;
@@ -67,16 +95,6 @@ function createAuditCanvasMock(opts: AuditCanvasMockOptions = {}): AuditCanvasMo
     font: '600 12px sans-serif',
     textAlign: 'left',
     textBaseline: 'middle',
-    save: () => {
-      saveDepth += 1;
-    },
-    restore: () => {
-      saveDepth -= 1;
-      if (saveDepth < minSaveDepth) {
-        minSaveDepth = saveDepth;
-      }
-    },
-    translate: noop,
     scale: noop,
     rotate: noop,
     resetTransform: noop,
@@ -90,17 +108,23 @@ function createAuditCanvasMock(opts: AuditCanvasMockOptions = {}): AuditCanvasMo
     ellipse: noop,
     rect: noop,
     clip: noop,
-    clearRect: noop,
     setLineDash: noop,
-    createLinearGradient: () => grad,
     fill: () => {
+      fillStyles.push(raw.fillStyle);
+      drawComposites.push({
+        op: 'fill',
+        composite: String(raw.globalCompositeOperation),
+        alpha: Number(raw.globalAlpha),
+      });
       drawOps.push('fill');
     },
     stroke: () => {
+      drawComposites.push({
+        op: 'stroke',
+        composite: String(raw.globalCompositeOperation),
+        alpha: Number(raw.globalAlpha),
+      });
       drawOps.push('stroke');
-    },
-    fillRect: () => {
-      drawOps.push('fillRect');
     },
     strokeRect: () => {
       drawOps.push('strokeRect');
@@ -114,9 +138,56 @@ function createAuditCanvasMock(opts: AuditCanvasMockOptions = {}): AuditCanvasMo
     measureText: (text: string) => ({ width: text.length * 8 }),
   };
 
+  if (!opts.omitSave) {
+    raw.save = () => {
+      saveDepth += 1;
+    };
+  }
+  if (!opts.omitRestore) {
+    raw.restore = () => {
+      saveDepth -= 1;
+      if (saveDepth < minSaveDepth) {
+        minSaveDepth = saveDepth;
+      }
+    };
+  }
+  if (!opts.omitTranslate) {
+    raw.translate = noop;
+  }
+  if (!opts.omitClearRect) {
+    raw.clearRect = () => {
+      if (opts.throwOnClearRect) {
+        throw new Error('injected-clearRect-failure');
+      }
+    };
+  }
+  if (!opts.omitFillRect) {
+    raw.fillRect = () => {
+      if (opts.throwOnFillRect) {
+        throw new Error('injected-fillRect-failure');
+      }
+      drawComposites.push({
+        op: 'fillRect',
+        composite: String(raw.globalCompositeOperation),
+        alpha: Number(raw.globalAlpha),
+      });
+      drawOps.push('fillRect');
+    };
+  }
+
+  if (!opts.omitCreateLinearGradient) {
+    raw.createLinearGradient = () => {
+      if (opts.nullCreateLinearGradient) return null;
+      if (opts.malformedCreateLinearGradient) return {};
+      return grad;
+    };
+  }
+
   if (!opts.omitCreateRadialGradient) {
     raw.createRadialGradient = () => {
       radialGradientCalls += 1;
+      if (opts.nullCreateRadialGradient) return null;
+      if (opts.malformedCreateRadialGradient) return {};
       return grad;
     };
   }
@@ -126,12 +197,37 @@ function createAuditCanvasMock(opts: AuditCanvasMockOptions = {}): AuditCanvasMo
   }
 
   if (!opts.omitDrawImage) {
-    raw.drawImage = (image: unknown) => {
+    raw.drawImage = (image: unknown, ...args: number[]) => {
+      if (opts.throwOnDrawImage) {
+        throw new Error('injected-drawImage-failure');
+      }
       const sized = image as { width?: number; height?: number } | null;
+      let dx: number | undefined;
+      let dy: number | undefined;
+      let dw: number | undefined;
+      let dh: number | undefined;
+      if (args.length >= 8) {
+        dx = args[4];
+        dy = args[5];
+        dw = args[6];
+        dh = args[7];
+      } else if (args.length >= 4) {
+        dx = args[0];
+        dy = args[1];
+        dw = args[2];
+        dh = args[3];
+      } else if (args.length >= 2) {
+        dx = args[0];
+        dy = args[1];
+      }
       drawImages.push({
         image,
         width: typeof sized?.width === 'number' ? sized.width : -1,
         height: typeof sized?.height === 'number' ? sized.height : -1,
+        dx,
+        dy,
+        dw,
+        dh,
       });
       drawOps.push('drawImage');
     };
@@ -154,12 +250,16 @@ function createAuditCanvasMock(opts: AuditCanvasMockOptions = {}): AuditCanvasMo
     ctx: raw as unknown as CanvasRenderingContext2D,
     drawOps,
     drawImages,
+    fillStyles,
+    drawComposites,
     getSaveDepth: () => saveDepth,
     getMinSaveDepth: () => minSaveDepth,
     getRadialGradientCalls: () => radialGradientCalls,
     resetCounts: () => {
       drawOps.length = 0;
       drawImages.length = 0;
+      fillStyles.length = 0;
+      drawComposites.length = 0;
       radialGradientCalls = 0;
     },
   };
@@ -594,6 +694,514 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
       expect(createdScratch).toHaveLength(1);
       expect(createdScratch[0]!.width).toBe(0);
       expect(createdScratch[0]!.height).toBe(0);
+    });
+  });
+
+  describe('Deep audit f3be14ab closures (tiles.ts & creatures.ts)', () => {
+    describe('[P1-1] (@mon-core [R83-4]) drawDungeonViewport offscreen staticCtx undefined/incomplete/hostile guards', () => {
+      it('2-frame getContext("2d") === undefined: Frame 1 zeroes canvas & draws directly; Frame 2 state change never throws or blits unpainted canvas', () => {
+        const created: Array<{ width: number; height: number; getContext: () => unknown }> = [];
+        installDocument({
+          createElement: () => {
+            const canvas = {
+              width: 0,
+              height: 0,
+              getContext: () => undefined,
+            };
+            created.push(canvas);
+            return canvas;
+          },
+        });
+
+        const main = createAuditCanvasMock();
+
+        // Frame 1: must NOT misclassify undefined as valid staticCtx, must zero canvas and draw directly
+        expect(() => drawDungeonViewport(main.ctx, makeSmallDungeon(1, false), 640, 480, 0.1)).not.toThrow();
+        expect(created.length).toBeGreaterThanOrEqual(1);
+        for (const c of created) {
+          expect(c.width).toBe(0);
+          expect(c.height).toBe(0);
+        }
+        expect(main.drawImages).toHaveLength(0);
+        expect(main.drawOps.length).toBeGreaterThan(20);
+        expect(main.getSaveDepth()).toBe(0);
+        expect(main.getMinSaveDepth()).toBe(0);
+
+        // Frame 2: state change must NOT throw (previously crashed in tryIncrementalStaticPatch with undefined staticCtx)
+        main.resetCounts();
+        expect(() => drawDungeonViewport(main.ctx, makeSmallDungeon(1, true), 640, 480, 0.2)).not.toThrow();
+        for (const c of created) {
+          expect(c.width).toBe(0);
+          expect(c.height).toBe(0);
+        }
+        expect(main.drawImages).toHaveLength(0);
+        expect(main.drawOps.length).toBeGreaterThan(20);
+        expect(main.getSaveDepth()).toBe(0);
+        expect(main.getMinSaveDepth()).toBe(0);
+      });
+
+      it('stale-cache Frame 3b: calling makeSmallDungeon(1, false) after failed null/undefined resize or content invalidation never blits wiped 0x0 cache', () => {
+        for (const failReturn of [null, undefined] as const) {
+          disposeTileCaches();
+          const created: Array<{ width: number; height: number; getContext: (k: string) => unknown }> = [];
+          let failStatic = false;
+          installDocument({
+            createElement: () => {
+              const idx = created.length;
+              const offCtx = createAuditCanvasMock();
+              const canvas = {
+                width: 0,
+                height: 0,
+                getContext: (kind: string) => {
+                  if (kind !== '2d') return null;
+                  if (idx === 0 && failStatic) return failReturn;
+                  return offCtx.ctx;
+                },
+              };
+              created.push(canvas);
+              return canvas;
+            },
+          });
+
+          const main = createAuditCanvasMock();
+          // Frame 1: populate valid cache for makeSmallDungeon(1, false) at 640x480
+          drawDungeonViewport(main.ctx, makeSmallDungeon(1, false), 640, 480, 0);
+          expect(created[0]!.width).toBeGreaterThan(640);
+          expect(created[0]!.height).toBeGreaterThan(480);
+
+          // Frame 2: viewport resize (800x600) while staticCanvas.getContext returns null/undefined -> zeroes canvas & clears cache
+          failStatic = true;
+          main.resetCounts();
+          expect(() => drawDungeonViewport(main.ctx, makeSmallDungeon(1, true), 800, 600, 0)).not.toThrow();
+          expect(created[0]!.width, `${String(failReturn)}: resized failed static canvas width`).toBe(0);
+          expect(created[0]!.height, `${String(failReturn)}: resized failed static canvas height`).toBe(0);
+          expect(
+            main.drawImages.some((rec) => rec.image === created[0]),
+            `${String(failReturn)}: must not blit failed resized canvas`,
+          ).toBe(false);
+
+          // Frame 3b: return to Frame 1's exact makeSmallDungeon(1, false) at 640x480 -> must NOT hit stale cache or blit 0x0 canvas
+          main.resetCounts();
+          expect(() => drawDungeonViewport(main.ctx, makeSmallDungeon(1, false), 640, 480, 0)).not.toThrow();
+          expect(
+            main.drawImages.some((rec) => rec.image === created[0] && (rec.width === 0 || rec.height === 0)),
+            `${String(failReturn)}: Frame 3b must never blit wiped 0x0 canvas`,
+          ).toBe(false);
+          expect(main.getSaveDepth()).toBe(0);
+        }
+      });
+
+      it('drawDungeonViewport catches throwing/null/malformed createElement and rejects staticCtx lacking save/restore/fillRect', () => {
+        const scenarios: readonly { readonly label: string; readonly createElement: () => unknown }[] = [
+          {
+            label: 'createElement throws',
+            createElement: () => {
+              throw new Error('injected-createElement-failure');
+            },
+          },
+          {
+            label: 'createElement returns null',
+            createElement: () => null,
+          },
+          {
+            label: 'createElement returns object lacking getContext',
+            createElement: () => ({ width: 0, height: 0 }),
+          },
+          {
+            label: 'staticCtx lacks save',
+            createElement: () => {
+              const badCtx = createAuditCanvasMock({ omitSave: true });
+              return { width: 0, height: 0, getContext: () => badCtx.ctx };
+            },
+          },
+          {
+            label: 'staticCtx lacks restore',
+            createElement: () => {
+              const badCtx = createAuditCanvasMock({ omitRestore: true });
+              return { width: 0, height: 0, getContext: () => badCtx.ctx };
+            },
+          },
+          {
+            label: 'staticCtx lacks fillRect',
+            createElement: () => {
+              const badCtx = createAuditCanvasMock({ omitFillRect: true });
+              return { width: 0, height: 0, getContext: () => badCtx.ctx };
+            },
+          },
+        ];
+
+        for (const sc of scenarios) {
+          disposeTileCaches();
+          installDocument({ createElement: sc.createElement });
+          const main = createAuditCanvasMock();
+          expect(
+            () => drawDungeonViewport(main.ctx, makeSmallDungeon(1, false), 640, 480, 0.25),
+            `${sc.label}: must fall back cleanly without throwing`,
+          ).not.toThrow();
+          expect(main.getSaveDepth(), `${sc.label}: saveDepth`).toBe(0);
+          expect(main.getMinSaveDepth(), `${sc.label}: minSaveDepth`).toBe(0);
+          expect(main.drawOps.length, `${sc.label}: direct draw ops`).toBeGreaterThan(20);
+        }
+      });
+    });
+
+    describe('[P1-2] getCachedPlayerCloakGradient & drawPlayerToken linear-gradient fallback', () => {
+      it('drawPlayerToken and default drawDungeonViewport fall back to solid PALETTE.bgPanel when createLinearGradient is missing, null, or malformed', () => {
+        const modes: readonly { readonly label: string; readonly opts: AuditCanvasMockOptions }[] = [
+          { label: 'omitCreateLinearGradient', opts: { omitCreateLinearGradient: true, omitDrawImage: true } },
+          { label: 'nullCreateLinearGradient', opts: { nullCreateLinearGradient: true, omitDrawImage: true } },
+          { label: 'malformedCreateLinearGradient', opts: { malformedCreateLinearGradient: true, omitDrawImage: true } },
+        ];
+
+        for (const mode of modes) {
+          disposeTileCaches();
+          const tokenMock = createAuditCanvasMock(mode.opts);
+          expect(
+            () => drawPlayerToken(tokenMock.ctx, 120, 120, 48, 0.3),
+            `${mode.label}: drawPlayerToken must not throw`,
+          ).not.toThrow();
+          expect(tokenMock.getSaveDepth(), `${mode.label}: token saveDepth`).toBe(0);
+          expect(tokenMock.getMinSaveDepth(), `${mode.label}: token minSaveDepth`).toBe(0);
+          expect(
+            tokenMock.fillStyles,
+            `${mode.label}: cloak must fall back to solid PALETTE.bgPanel`,
+          ).toContain(PALETTE.bgPanel);
+
+          const vpMock = createAuditCanvasMock(mode.opts);
+          expect(
+            () => drawDungeonViewport(vpMock.ctx, makeSmallDungeon(1, false), 640, 480, 0.3),
+            `${mode.label}: default drawDungeonViewport (with Pass 5 player token) must not throw`,
+          ).not.toThrow();
+          expect(vpMock.getSaveDepth(), `${mode.label}: viewport saveDepth`).toBe(0);
+          expect(vpMock.getMinSaveDepth(), `${mode.label}: viewport minSaveDepth`).toBe(0);
+          expect(
+            vpMock.fillStyles,
+            `${mode.label}: viewport Pass 5 player cloak must fall back to PALETTE.bgPanel`,
+          ).toContain(PALETTE.bgPanel);
+        }
+      });
+    });
+
+    describe('[P1-6] tryDrawWithSourceAtopFlash rim-aware pad, crash resilience, and stale source-atop reset', () => {
+      it('sizes logicalDim with rim-aware padding so ember bodyForm 1/2 mitered rim backer never clips at size=32 (-18.34px) or size=24 (-14.42px)', () => {
+        const emberSpecs: readonly CreatureRenderSpec[] = [
+          { speciesId: 'ember_rim_probe_17', clan: 'ember', element: 'fire', facing: 'right', hitFlash: 0.8 },
+          { speciesId: 'ember_rim_probe_1', clan: 'ember', element: 'fire', facing: 'right', hitFlash: 0.8 },
+        ];
+        const testCases: readonly { readonly size: number; readonly minHalfDim: number; readonly expectedDim: number }[] = [
+          { size: 24, minHalfDim: 17, expectedDim: 34 },
+          { size: 32, minHalfDim: 21, expectedDim: 42 },
+        ];
+
+        for (const tc of testCases) {
+          for (const spec of emberSpecs) {
+            disposeCreatureCaches();
+            installDocument({
+              createElement: () => {
+                const sMock = createAuditCanvasMock();
+                return {
+                  width: 0,
+                  height: 0,
+                  getContext: (kind: string) => (kind === '2d' ? sMock.ctx : null),
+                };
+              },
+            });
+
+            const main = createAuditCanvasMock();
+            drawCreature(main.ctx, spec, 64, 64, tc.size, 0);
+            expect(main.drawImages).toHaveLength(1);
+            const rec = main.drawImages[0]!;
+            expect(rec.dw, `${spec.speciesId} @ ${tc.size}px logicalDim`).toBe(tc.expectedDim);
+            expect(rec.dh, `${spec.speciesId} @ ${tc.size}px logicalDim height`).toBe(tc.expectedDim);
+            expect((rec.dw ?? 0) / 2, `${spec.speciesId} @ ${tc.size}px halfDim clears miter apex`).toBeGreaterThanOrEqual(
+              tc.minHalfDim,
+            );
+            expect(rec.dx).toBe(-tc.expectedDim / 2);
+            expect(rec.dy).toBe(-tc.expectedDim / 2);
+            expect(main.getSaveDepth()).toBe(0);
+          }
+        }
+      });
+
+      it('catches createElement/hostile-setter/missing-sCtx-methods/mid-render-throw/ctx.drawImage-throw and falls back cleanly to vector flash', () => {
+        const scenarios: readonly {
+          readonly label: string;
+          readonly createElement: () => unknown;
+          readonly mainOpts?: AuditCanvasMockOptions;
+        }[] = [
+          {
+            label: 'createElement throws',
+            createElement: () => {
+              throw new Error('injected-flash-createElement');
+            },
+          },
+          {
+            label: 'createElement returns null',
+            createElement: () => null,
+          },
+          {
+            label: 'createElement returns stub without getContext',
+            createElement: () => ({ width: 0, height: 0 }),
+          },
+          {
+            label: 'sCtx omits save',
+            createElement: () => {
+              const sMock = createAuditCanvasMock({ omitSave: true });
+              return { width: 0, height: 0, getContext: () => sMock.ctx };
+            },
+          },
+          {
+            label: 'sCtx omits restore',
+            createElement: () => {
+              const sMock = createAuditCanvasMock({ omitRestore: true });
+              return { width: 0, height: 0, getContext: () => sMock.ctx };
+            },
+          },
+          {
+            label: 'sCtx omits clearRect',
+            createElement: () => {
+              const sMock = createAuditCanvasMock({ omitClearRect: true });
+              return { width: 0, height: 0, getContext: () => sMock.ctx };
+            },
+          },
+          {
+            label: 'sCtx omits fillRect',
+            createElement: () => {
+              const sMock = createAuditCanvasMock({ omitFillRect: true });
+              return { width: 0, height: 0, getContext: () => sMock.ctx };
+            },
+          },
+          {
+            label: 'sCtx omits translate',
+            createElement: () => {
+              const sMock = createAuditCanvasMock({ omitTranslate: true });
+              return { width: 0, height: 0, getContext: () => sMock.ctx };
+            },
+          },
+          {
+            label: 'hostile width/height setters throw',
+            createElement: () => ({
+              get width() {
+                return 0;
+              },
+              set width(_v: number) {
+                throw new Error('hostile-width-setter');
+              },
+              get height() {
+                return 0;
+              },
+              set height(_v: number) {
+                throw new Error('hostile-height-setter');
+              },
+              getContext: () => createAuditCanvasMock().ctx,
+            }),
+          },
+          {
+            label: 'sCtx.clearRect throws mid-render',
+            createElement: () => {
+              const sMock = createAuditCanvasMock({ throwOnClearRect: true });
+              return { width: 0, height: 0, getContext: () => sMock.ctx };
+            },
+          },
+          {
+            label: 'sCtx.fillRect throws during source-atop overlay',
+            createElement: () => {
+              const sMock = createAuditCanvasMock({ throwOnFillRect: true });
+              return { width: 0, height: 0, getContext: () => sMock.ctx };
+            },
+          },
+          {
+            label: 'ctx.drawImage throws on final blit',
+            createElement: () => {
+              const sMock = createAuditCanvasMock();
+              return { width: 0, height: 0, getContext: () => sMock.ctx };
+            },
+            mainOpts: { throwOnDrawImage: true },
+          },
+        ];
+
+        for (const sc of scenarios) {
+          disposeCreatureCaches();
+          installDocument({ createElement: sc.createElement });
+          const main = createAuditCanvasMock(sc.mainOpts);
+          expect(
+            () => drawCreature(main.ctx, makeFlashingSpec(), 64, 64, 96, 0.2),
+            `${sc.label}: drawCreature must fall back to vector flash without throwing`,
+          ).not.toThrow();
+          expect(main.getSaveDepth(), `${sc.label}: saveDepth`).toBe(0);
+          expect(main.getMinSaveDepth(), `${sc.label}: minSaveDepth`).toBe(0);
+          expect(main.drawImages, `${sc.label}: must not succeed drawImage`).toHaveLength(0);
+          expect(main.drawOps.length, `${sc.label}: vector flash fallback must paint`).toBeGreaterThan(5);
+        }
+      });
+
+      it('resets sCtx.globalCompositeOperation to source-over before renderCreatureLayers and in finally across consecutive hitFlash frames on non-snapshotting mocks', () => {
+        // createAuditCanvasMock().restore() intentionally does NOT snapshot/restore globalCompositeOperation.
+        const scratchCtx = createAuditCanvasMock();
+        installDocument({
+          createElement: () => ({
+            width: 0,
+            height: 0,
+            getContext: (kind: string) => (kind === '2d' ? scratchCtx.ctx : null),
+          }),
+        });
+
+        const main = createAuditCanvasMock();
+
+        // Frame 1
+        drawCreature(main.ctx, makeFlashingSpec(), 64, 64, 96, 0.1);
+        const frame1LayerOps = scratchCtx.drawComposites.filter((c) => c.op === 'fill' || c.op === 'stroke');
+        const frame1OverlayOps = scratchCtx.drawComposites.filter((c) => c.op === 'fillRect');
+        expect(frame1LayerOps.length).toBeGreaterThan(0);
+        expect(frame1LayerOps.every((c) => c.composite === 'source-over')).toBe(true);
+        expect(frame1OverlayOps.some((c) => c.composite === 'source-atop')).toBe(true);
+        expect(scratchCtx.ctx.globalCompositeOperation).toBe('source-over');
+
+        // Frame 2 (reuses sharedFlashScratch): creature layers must STILL paint in source-over, NOT stale source-atop!
+        scratchCtx.resetCounts();
+        drawCreature(main.ctx, makeFlashingSpec(), 64, 64, 96, 0.2);
+        const frame2LayerOps = scratchCtx.drawComposites.filter((c) => c.op === 'fill' || c.op === 'stroke');
+        const frame2OverlayOps = scratchCtx.drawComposites.filter((c) => c.op === 'fillRect');
+        expect(frame2LayerOps.length).toBeGreaterThan(0);
+        expect(frame2LayerOps.every((c) => c.composite === 'source-over')).toBe(true);
+        expect(frame2OverlayOps.some((c) => c.composite === 'source-atop')).toBe(true);
+        expect(scratchCtx.ctx.globalCompositeOperation).toBe('source-over');
+        expect(main.getSaveDepth()).toBe(0);
+      });
+    });
+
+    describe('[P2-2] tiles.ts & creatures.ts secondary radial-gradient, vignette, and prewarm guards', () => {
+      it('tiles.ts guards null/malformed createRadialGradient across drawPlayerToken, getLanternGlowSprite, drawLanternLightPool, and fillViewportVignetteGradient', () => {
+        for (const mode of [
+          { label: 'nullCreateRadialGradient', opts: { nullCreateRadialGradient: true, omitDrawImage: true } },
+          { label: 'malformedCreateRadialGradient', opts: { malformedCreateRadialGradient: true, omitDrawImage: true } },
+        ] as const) {
+          disposeTileCaches();
+          const mock = createAuditCanvasMock(mode.opts);
+          expect(() => drawPlayerToken(mock.ctx, 120, 120, 48, 0.3), `${mode.label}: drawPlayerToken`).not.toThrow();
+          expect(() => drawDungeonViewport(mock.ctx, makeEmptyDungeon(1), 640, 480, 0), `${mode.label}: vignette`).not.toThrow();
+          expect(() => drawDungeonViewport(mock.ctx, makeSmallDungeon(1, false), 640, 480, 0.3), `${mode.label}: dungeon`).not.toThrow();
+          expect(mock.getSaveDepth()).toBe(0);
+          expect(mock.getMinSaveDepth()).toBe(0);
+
+          // Offscreen getLanternGlowSprite when sCtx.createRadialGradient returns null/malformed -> must zero 128x128 sprite & fall back
+          disposeTileCaches();
+          const createdSprites: TrackedMockCanvas[] = [];
+          installDocument({
+            createElement: () => {
+              const badGradCtx = createAuditCanvasMock({
+                nullCreateRadialGradient: mode.opts.nullCreateRadialGradient,
+                malformedCreateRadialGradient: mode.opts.malformedCreateRadialGradient,
+              });
+              const canvas: TrackedMockCanvas = {
+                width: 0,
+                height: 0,
+                getContext: (kind: string) => (kind === '2d' ? badGradCtx.ctx : null),
+              };
+              createdSprites.push(canvas);
+              return canvas;
+            },
+          });
+          const main = createAuditCanvasMock();
+          expect(() => drawPlayerToken(main.ctx, 120, 120, 48, 0.3), `${mode.label}: sprite fallback`).not.toThrow();
+          expect(createdSprites).toHaveLength(1);
+          expect(createdSprites[0]!.width).toBe(0);
+          expect(createdSprites[0]!.height).toBe(0);
+          expect(main.drawImages).toHaveLength(0);
+          expect(main.getSaveDepth()).toBe(0);
+        }
+      });
+
+      it('tiles.ts drawViewportVignette & getLanternGlowSprite guard throwing createElement, missing vCtx.clearRect, and throwing vignette rasterization', () => {
+        // 1. Throwing createElement
+        installDocument({
+          createElement: () => {
+            throw new Error('injected-tiles-createElement-failure');
+          },
+        });
+        const m1 = createAuditCanvasMock();
+        expect(() => drawPlayerToken(m1.ctx, 120, 120, 48, 0.2)).not.toThrow();
+        expect(() => drawDungeonViewport(m1.ctx, makeEmptyDungeon(1), 640, 480, 0)).not.toThrow();
+        expect(m1.getRadialGradientCalls()).toBeGreaterThanOrEqual(2);
+        expect(m1.getSaveDepth()).toBe(0);
+
+        // 2. vCtx omitting clearRect -> vignette still rasterizes cleanly
+        disposeTileCaches();
+        installDocument({
+          createElement: () => {
+            const noClearCtx = createAuditCanvasMock({ omitClearRect: true });
+            return {
+              width: 0,
+              height: 0,
+              getContext: (kind: string) => (kind === '2d' ? noClearCtx.ctx : null),
+            };
+          },
+        });
+        const m2 = createAuditCanvasMock();
+        expect(() => drawDungeonViewport(m2.ctx, makeEmptyDungeon(1), 640, 480, 0)).not.toThrow();
+        expect(m2.drawImages).toHaveLength(1);
+        expect(m2.getSaveDepth()).toBe(0);
+
+        // 3. Throwing vignette fillRect -> zeroes canvas, clears cachedViewportVignette, falls back to ctx
+        disposeTileCaches();
+        const vigCanvases: TrackedMockCanvas[] = [];
+        installDocument({
+          createElement: () => {
+            const throwingVCtx = createAuditCanvasMock({ throwOnFillRect: true });
+            const canvas: TrackedMockCanvas = {
+              width: 0,
+              height: 0,
+              getContext: (kind: string) => (kind === '2d' ? throwingVCtx.ctx : null),
+            };
+            vigCanvases.push(canvas);
+            return canvas;
+          },
+        });
+        const m3 = createAuditCanvasMock();
+        expect(() => drawDungeonViewport(m3.ctx, makeEmptyDungeon(1), 640, 480, 0)).not.toThrow();
+        expect(vigCanvases).toHaveLength(1);
+        expect(vigCanvases[0]!.width).toBe(0);
+        expect(vigCanvases[0]!.height).toBe(0);
+        expect(m3.drawImages).toHaveLength(0);
+        expect(m3.getRadialGradientCalls()).toBe(1);
+        expect(m3.getSaveDepth()).toBe(0);
+      });
+
+      it('creatures.ts prewarmCreatureRenderer guards throwing/null/malformed createElement and optional ctx.clearRect', () => {
+        // 1. Throwing createElement -> returns 0 cleanly
+        installDocument({
+          createElement: () => {
+            throw new Error('injected-prewarm-createElement');
+          },
+        });
+        expect(prewarmCreatureRenderer([makeFlashingSpec()], [64])).toBe(0);
+
+        // 2. Null or stub without getContext -> returns 0 cleanly
+        installDocument({ createElement: () => null });
+        expect(prewarmCreatureRenderer([makeFlashingSpec()], [64])).toBe(0);
+
+        installDocument({ createElement: () => ({ width: 0, height: 0 }) });
+        expect(prewarmCreatureRenderer([makeFlashingSpec()], [64])).toBe(0);
+
+        // 3. Valid 2D ctx without clearRect -> warms cleanly without throwing and zeroes scratch
+        const created: TrackedMockCanvas[] = [];
+        installDocument({
+          createElement: () => {
+            const noClearCtx = createAuditCanvasMock({ omitClearRect: true });
+            const canvas: TrackedMockCanvas = {
+              width: 0,
+              height: 0,
+              getContext: (kind: string) => (kind === '2d' ? noClearCtx.ctx : null),
+            };
+            created.push(canvas);
+            return canvas;
+          },
+        });
+        expect(prewarmCreatureRenderer([makeFlashingSpec()], [64])).toBe(1);
+        expect(created).toHaveLength(1);
+        expect(created[0]!.width).toBe(0);
+        expect(created[0]!.height).toBe(0);
+      });
     });
   });
 });

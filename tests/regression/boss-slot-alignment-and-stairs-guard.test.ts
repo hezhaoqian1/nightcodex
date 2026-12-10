@@ -279,7 +279,8 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
       if (
         seedIdx >= baselineSeeds.length &&
         sawUnswapped &&
-        ((sawSwapped && matchedPair !== null) || allRegisteredF5Observed)
+        ((sawSwapped && matchedPair !== null) ||
+          (!hasUnregisteredMultiSlotF5Boss && (allRegisteredF5Observed || visitedSeeds >= 20)))
       ) {
         break;
       }
@@ -539,12 +540,64 @@ describe('Regression Guard #3: Floor 3 & Floor 5 Boss lead-slot alignment, scali
         'when 100% of live 5F Boss encounters are registered, scan must exit early instead of brute-forcing 300 seeds',
       ).toBeLessThanOrEqual(40);
       expect(sawSwapped).toBe(false);
+      expect(observedF5Archetypes.size).toBeGreaterThan(0);
+
+      // Deterministic verification of EVERY registered 5F Boss encounter directly from CONTENT_PACK.encounters
+      // so adding low-weight 3rd/4th 5F bosses can NEVER cause an RNG-quota flake while still proving 100% coverage.
+      const detBaseF5 = descendToFloor(42, 5, 5);
+      const detBaseBossNode = detBaseF5.dungeon.encounters.find(
+        (e) => e.tier === 'boss' && !e.resolved,
+      )!;
+      const detObservedF5Archetypes = new Set<string>();
+      for (let idx = 0; idx < floor5BossPool.length; idx += 1) {
+        const entry = floor5BossPool[idx]!;
+        const frontId = (entry.enemySlots?.[0]?.speciesId ?? entry.speciesId).trim();
+        const expectedSpec = resolveBossArchetype(5, entry.encounterId ?? '', frontId);
+        if (expectedSpec === undefined) continue;
+        const detBossNode: EncounterNode = {
+          ...detBaseBossNode,
+          id: `det_f5_boss_${expectedSpec.archetypeId}_${idx}`,
+          speciesId: frontId,
+          tier: 'boss',
+          resolved: false,
+        };
+        const detFloor5: RunState = {
+          ...detBaseF5,
+          dungeon: {
+            ...detBaseF5.dungeon,
+            encounters: detBaseF5.dungeon.encounters.map((e) =>
+              e.id === detBaseBossNode.id ? detBossNode : e,
+            ),
+          },
+        };
+        const singleEntryPack: ContentPack = {
+          ...CONTENT_PACK,
+          encounters: [entry],
+        };
+        const detBattle = stepIntoEncounter(detFloor5, detBossNode, singleEntryPack);
+        expect(detBattle.battle?.isBoss, `det 5F boss ${expectedSpec.archetypeId} isBoss`).toBe(
+          true,
+        );
+        expect(
+          detBattle.battle?.bossState?.archetypeId,
+          `det 5F boss ${expectedSpec.archetypeId} archetypeId`,
+        ).toBe(expectedSpec.archetypeId);
+        expect(
+          detBattle.battle?.enemies[0]?.speciesId,
+          `det 5F boss ${expectedSpec.archetypeId} canonical lead speciesId`,
+        ).toBe(frontId);
+        expect(detBattle.battle?.enemies[0]?.row).toBe('front');
+        if (detBattle.battle?.bossState?.archetypeId !== undefined) {
+          detObservedF5Archetypes.add(detBattle.battle.bossState.archetypeId);
+        }
+      }
       for (const expectedArchId of expectedRegisteredF5Archetypes) {
         expect(
-          observedF5Archetypes.has(expectedArchId),
-          `expected registered 5F Boss archetype ${expectedArchId} to be observed in live scan`,
+          detObservedF5Archetypes.has(expectedArchId),
+          `expected registered 5F Boss archetype ${expectedArchId} to activate deterministically`,
         ).toBe(true);
       }
+
       for (const seed of [1, 2, 3, 7, 11, 17, 23, 29, 42, 99]) {
         const f5 = descendToFloor(seed, 5);
         const node = f5.dungeon.encounters.find((e) => e.tier === 'boss' && !e.resolved)!;

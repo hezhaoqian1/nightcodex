@@ -1851,15 +1851,20 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
     activeBossCharge.charge.remainingTurns <= 1 &&
     !activeInterruptsBossCharge
   ) {
+    const urgentLethalBossCharge =
+      activeBossCharge.charge.pierceShield === true ||
+      activeBossCharge.charge.targetRow === 'all';
+    const urgentMinEntryHpRatio = urgentLethalBossCharge ? 0.35 : 0.45;
+    const urgentMinSurvivedHpRatio = urgentLethalBossCharge ? 0.25 : 0.4;
     let bestUrgentScore = -Infinity;
     for (let i = 0; i < partyMembers.length; i += 1) {
       if (i === activeIndex) continue;
       const bench = partyMembers[i];
       if (bench == null || bench.hp <= 0) continue;
       const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
-      if (benchHpRatio < 0.45) continue;
+      if (benchHpRatio < urgentMinEntryHpRatio) continue;
       const ev = evaluateBenchBossInterrupt(i);
-      if (!ev.valid || !ev.immediateInterrupt || ev.survivedHpRatio < 0.4) continue;
+      if (!ev.valid || !ev.immediateInterrupt || ev.survivedHpRatio < urgentMinSurvivedHpRatio) continue;
       const score =
         Math.round(benchHpRatio * 100) +
         (getWuXingMatchup(bench.element, activeBossCharge.boss.element) === 'advantage' ? 80 : 0);
@@ -1889,19 +1894,28 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
     const wantsShieldBreak =
       activeBossCharge.charge.interruptKinds.includes('shield_break') &&
       activeBossCharge.boss.shield > 0;
+    const lethalBossCharge =
+      activeBossCharge.charge.pierceShield === true ||
+      activeBossCharge.charge.targetRow === 'all';
+    const minEntryHpRatio = lethalBossCharge ? 0.35 : 0.55;
     let bestInterrupterScore = -Infinity;
     for (let i = 0; i < partyMembers.length; i += 1) {
       if (i === activeIndex) continue;
       const bench = partyMembers[i];
       if (bench == null || bench.hp <= 0) continue;
       const benchHpRatio = bench.hp / Math.max(1, bench.maxHp);
-      if (benchHpRatio < 0.55) continue;
+      if (benchHpRatio < minEntryHpRatio) continue;
       const benchCounteredByAnyFoe = livingEnemies.some(
         (foe) => getWuXingMatchup(foe.element, bench.element) === 'advantage',
       );
       const ev = evaluateBenchBossInterrupt(i);
-      if (!ev.valid || ev.survivedHpRatio < 0.45) continue;
+      if (!ev.valid) continue;
       const benchInterrupts = ev.immediateInterrupt || ev.followInterrupt;
+      if (benchInterrupts && lethalBossCharge) {
+        if (ev.survivedHpRatio < 0.25) continue;
+      } else if (benchHpRatio < 0.55 || ev.survivedHpRatio < 0.45) {
+        continue;
+      }
       // Do not let a non-boss add's WuXing advantage (e.g. earth `seal_edict` vs water `echo_well`
       // countering fire Phase-2 `f5_warden_brazier`) veto a real-sim-confirmed safe boss interrupt;
       // keep the veto only for non-interrupting shield-strip switches, and prefer uncountered ties.
@@ -2787,13 +2801,19 @@ export function chooseBestShrineOptionIndex(
         if (skillIds.length === 0) {
           return member.element === el ? 'primary' : 'none';
         }
-        let hasAnyMatchingSkill = false;
+        let hasAnyActiveMatchingSkill = false;
         let hasZeroCostMatchingSkill = false;
+        let hasAnyPassiveMatchingSkill = false;
         for (const sid of skillIds) {
           const sk = SKILL_BY_ID.get(sid);
+          const isActiveTrigger = sk?.trigger === 'active';
+          const isPassiveTrigger =
+            sk?.trigger === 'on_enter' ||
+            sk?.trigger === 'on_turn_end' ||
+            sk?.trigger === 'on_break';
           if (
             sk !== undefined &&
-            sk.trigger === 'active' &&
+            (isActiveTrigger || isPassiveTrigger) &&
             (sk.target === 'enemy_active' || sk.target === 'enemy_all') &&
             sk.element === el
           ) {
@@ -2810,16 +2830,20 @@ export function chooseBestShrineOptionIndex(
             if (!dealsDamage) {
               continue;
             }
-            hasAnyMatchingSkill = true;
-            if (sk.cost.type === 'none') {
-              hasZeroCostMatchingSkill = true;
+            if (isActiveTrigger) {
+              hasAnyActiveMatchingSkill = true;
+              if (sk.cost.type === 'none') {
+                hasZeroCostMatchingSkill = true;
+              }
+            } else {
+              hasAnyPassiveMatchingSkill = true;
             }
           }
         }
-        if (!hasAnyMatchingSkill) {
-          return 'none';
+        if (hasAnyActiveMatchingSkill) {
+          return member.element === el || hasZeroCostMatchingSkill ? 'primary' : 'secondary';
         }
-        return member.element === el || hasZeroCostMatchingSkill ? 'primary' : 'secondary';
+        return hasAnyPassiveMatchingSkill ? 'secondary' : 'none';
       };
       const memberAppliesStatus = (member: CreatureInstance, statusId: string): boolean =>
         (Array.isArray(member.skillIds) ? member.skillIds : []).some((sid) => {
@@ -2933,7 +2957,9 @@ export function chooseBestShrineOptionIndex(
               break;
             case 'add_damage_bp':
               if (eff.op.value > 0) {
-                const rawDmgBonus = Math.min(26, Math.round((eff.op.value / 100) * 0.45));
+                const rawDmgBonus = isEchoOnly
+                  ? Math.min(48, Math.round((eff.op.value / 100) * 0.25))
+                  : Math.min(26, Math.round((eff.op.value / 100) * 0.45));
                 score += secondaryElementOnly ? Math.round(rawDmgBonus * 0.5) : rawDmgBonus;
               }
               break;
@@ -3138,7 +3164,10 @@ export function shouldAcceptBloodPactAltar(
   const hasVisionRelic = altarRelics.some(
     (r) => r != null && r.active && (r.id === 'relic_night_lantern' || r.id === 'relic_shadow_compass'),
   );
-  if (altar.kind === 'sight_pact' && hasVisionRelic) {
+  if (
+    altar.kind === 'sight_pact' &&
+    (hasVisionRelic || (state.dungeon.visionRadius ?? 0) >= 10)
+  ) {
     return false;
   }
   const altarSanctuaries = Array.isArray(state.dungeon.sanctuaries) ? state.dungeon.sanctuaries : [];
@@ -3394,7 +3423,16 @@ export function decideExploreAction(
     const pendingAltar = (Array.isArray(state.dungeon?.altars) ? state.dungeon.altars : []).find(
       (a) => a != null && a.id === altarId && !a.used,
     );
-    if (pendingAltar !== undefined && shouldAcceptBloodPactAltar(state, pendingAltar)) {
+    const altarOfferRejected =
+      Array.isArray(state.lastEvents) &&
+      state.lastEvents.some(
+        (ev) => ev != null && ev.type === 'action_ignored' && ev.inputType === 'choose_altar',
+      );
+    if (
+      !altarOfferRejected &&
+      pendingAltar !== undefined &&
+      shouldAcceptBloodPactAltar(state, pendingAltar)
+    ) {
       return {
         keys: ['Digit1'],
         simInput: { type: 'choose_altar', choice: 'offer' },
@@ -4359,7 +4397,8 @@ export function verifyDomMatchesShadow(
         // fleeable encounters MUST keep it enabled.
         const expectFleeDisabled =
           shadow.battle.isBoss ||
-          (typeof shadow.battle.eliteTrialId === 'string' && shadow.battle.eliteTrialId.length > 0) ||
+          (typeof shadow.battle.eliteTrialId === 'string' &&
+            shadow.battle.eliteTrialId.trim().length > 0) ||
           shadow.battle.allowEvade === false;
         if (dom.battleFleeDisabled !== expectFleeDisabled) {
           errors.push(
