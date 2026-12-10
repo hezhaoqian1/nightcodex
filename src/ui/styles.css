@@ -5836,7 +5836,7 @@
     opacity 140ms var(--nc-ease-ink);
 }
 
-.nc-altar-option:hover,
+.nc-altar-option:hover:not(:disabled),
 .nc-altar-option:focus-visible {
   transform: translateY(-2px);
 }
@@ -5847,8 +5847,13 @@
   outline-offset: 2px;
 }
 
-.nc-altar-option:active {
+.nc-altar-option:active:not(:disabled) {
   transform: translateY(0);
+}
+
+.nc-altar-option:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
 }
 
 .nc-altar-option--offer {
@@ -5856,7 +5861,7 @@
   background: linear-gradient(180deg, rgba(43, 27, 54, 0.96) 0%, rgba(22, 18, 36, 0.98) 100%);
 }
 
-.nc-altar-option--offer:hover,
+.nc-altar-option--offer:hover:not(:disabled),
 .nc-altar-option--offer:focus-visible {
   border-color: var(--nc-amber-bright);
   box-shadow:

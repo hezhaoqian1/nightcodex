@@ -1612,6 +1612,11 @@ export async function runBaseCampCampaign(
           // its in-memory restored preRunBaseline with a strictly newer savedAt timestamp.
           await sleep(10);
           const clickedSavePill = await page.clickSelector('.nc-save-pill');
+          if (clickedSavePill) {
+            await page.evaluate<void>(
+              '(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()',
+            );
+          }
           const postReloadSave = clickedSavePill
             ? await pollUntil(
                 async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page))),

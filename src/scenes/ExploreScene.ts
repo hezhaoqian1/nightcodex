@@ -153,6 +153,14 @@ import {
   type BrowserRunModeFlags,
 } from '../save/browserModes';
 import {
+  loadOnboardingFunnel,
+  observeBaseCampVisitForFunnel,
+  observeRunStartForFunnel,
+  observeRunStepForFunnel,
+  saveOnboardingFunnel,
+  type OnboardingFunnelState,
+} from '../save/onboardingFunnel';
+import {
   createRun,
   step,
   type AltarChoice,
@@ -5293,6 +5301,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly secretRoomModeEnabled: boolean;
   private readonly bootSeedBase: number;
   private metaProgress: MetaProgress | null = null;
+  private onboardingFunnel: OnboardingFunnelState | null = null;
   private preRunBestFloor: number | null = null;
   private preRunUnlockedRelicIds: readonly string[] | null = null;
   private preRunUnboundStarterIds: readonly string[] = [];
@@ -5301,6 +5310,8 @@ export class ExploreScene extends Phaser.Scene {
   private saveWriteFailed = false;
   private runSaveDirty = false;
   private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private audioPrefsDirty = false;
+  private pendingAudioPrefsTimer: ReturnType<typeof setTimeout> | null = null;
 
   private uiContainer: HTMLElement | null = null;
   private cachedCodexButtonPos: Point2D | null = null;
@@ -6941,6 +6952,7 @@ export class ExploreScene extends Phaser.Scene {
   };
 
   private readonly handlePageHide = (): void => {
+    this.flushPendingAudioPreferences();
     this.flushSaveSilently();
   };
 
@@ -6966,9 +6978,10 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBattleStageHover();
       this.stageSwitchLockRemainingSec = 0;
       if (!this.isPreview) {
+        this.flushPendingAudioPreferences();
         this.flushSaveSilently();
       }
-    } else if (document.visibilityState === 'visible' && this.usingDirectGameCanvas === true) {
+    } else if (this.usingDirectGameCanvas === true) {
       this.stageDirty = true;
     }
   };
@@ -7285,6 +7298,20 @@ export class ExploreScene extends Phaser.Scene {
             this.saveWriteFailed = true;
           }
         }
+        if (this.canTrackOnboardingFunnel()) {
+          const funnel = this.ensureOnboardingFunnelLoaded();
+          if (funnel !== null) {
+            const metaRuns = this.metaProgress?.runsAttempted ?? 0;
+            const needsRun1Start = metaRuns === 0 && funnel.milestones.run1_started === undefined;
+            const needsSecondNightStart =
+              funnel.milestones.run1_started !== undefined &&
+              funnel.milestones.second_night_started === undefined &&
+              (metaRuns >= 1 || funnel.milestones.first_run_ended !== undefined);
+            if (needsRun1Start || needsSecondNightStart) {
+              this.observeFunnelRunStart(this.runState, metaRuns);
+            }
+          }
+        }
       } else {
         const preRunMeta = this.metaProgress;
         const useHubLoadout = !isIsolatedBoot && preRunMeta !== null;
@@ -7352,6 +7379,7 @@ export class ExploreScene extends Phaser.Scene {
           }
           this.openBaseCampOnCreate = true;
           this.hasSavedProgress = true;
+          this.observeFunnelBaseCampVisit();
         } else {
           if (this.persistRun) {
             const runWrite = saveRunState(this.runState, undefined, undefined, {
@@ -7393,6 +7421,7 @@ export class ExploreScene extends Phaser.Scene {
               this.saveWriteFailed = true;
             }
           }
+          this.observeFunnelRunStart(this.runState);
         }
       }
 
@@ -7630,13 +7659,16 @@ export class ExploreScene extends Phaser.Scene {
           this.toggleMute();
         },
         onSetMasterVolume: (volume: number) => {
-          this.setMasterVolume(volume);
+          this.setMasterVolume(volume, true);
         },
         onSetSfxVolume: (volume: number) => {
-          this.setSfxVolume(volume);
+          this.setSfxVolume(volume, true);
         },
         onSetAmbienceVolume: (volume: number) => {
-          this.setAmbienceVolume(volume);
+          this.setAmbienceVolume(volume, true);
+        },
+        onCommitAudioPreferences: () => {
+          this.flushPendingAudioPreferences();
         },
         onUiSound: (variant: 'focus' | 'confirm') => {
           this.unlockAudioIfNeeded();
@@ -7751,7 +7783,7 @@ export class ExploreScene extends Phaser.Scene {
           } else {
             this.onboardingDismissed = true;
           }
-          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.refreshViewModel();
         },
         onDismissRelicToast: () => {
@@ -7759,7 +7791,7 @@ export class ExploreScene extends Phaser.Scene {
           if (this.relicToast !== null) {
             this.relicToast = null;
             this.relicToastRemainingSec = 0;
-            this.audio.playCue('ui-click', { variant: 'focus' });
+            this.audio?.playCue?.('ui-click', { variant: 'focus' });
             this.refreshViewModel();
           }
         },
@@ -7792,7 +7824,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.codexModal?.isOpen() &&
             !this.settlementOverlay?.isOpen()
           ) {
-            this.audio.playCue('ui-click', { variant: 'confirm' });
+            this.audio?.playCue?.('ui-click', { variant: 'confirm' });
             this.dispatch({ type: 'choose_reward', optionIndex: index });
           }
         },
@@ -7804,7 +7836,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.codexModal?.isOpen() &&
             !this.settlementOverlay?.isOpen()
           ) {
-            this.audio.playCue('ui-click', { variant: 'focus' });
+            this.audio?.playCue?.('ui-click', { variant: 'focus' });
             this.dispatch({ type: 'choose_reward', optionIndex: -1 });
           }
         },
@@ -7819,7 +7851,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.codexModal?.isOpen() &&
             !this.settlementOverlay?.isOpen()
           ) {
-            this.audio.playCue('ui-click', {
+            this.audio?.playCue?.('ui-click', {
               variant: choice === 'leave' ? 'focus' : 'confirm',
             });
             this.dispatch({ type: 'choose_sanctuary', choice });
@@ -7836,7 +7868,7 @@ export class ExploreScene extends Phaser.Scene {
             !this.codexModal?.isOpen() &&
             !this.settlementOverlay?.isOpen()
           ) {
-            this.audio.playCue('ui-click', {
+            this.audio?.playCue?.('ui-click', {
               variant: choice === 'leave' ? 'focus' : 'confirm',
             });
             this.dispatch({ type: 'choose_vault', choice });
@@ -7895,10 +7927,10 @@ export class ExploreScene extends Phaser.Scene {
           if ((this.reducedMotion || this.reducedStimulus) && index > 0) {
             return;
           }
-          this.audio.playCue('card-flip');
+          this.audio?.playCue?.('card-flip');
         },
         onUnlockHighlight: () => {
-          this.audio.playCue('unlock-chime');
+          this.audio?.playCue?.('unlock-chime');
         },
       });
 
@@ -7943,10 +7975,10 @@ export class ExploreScene extends Phaser.Scene {
           if ((this.reducedMotion || this.reducedStimulus) && index > 0) {
             return;
           }
-          this.audio.playCue('card-flip');
+          this.audio?.playCue?.('card-flip');
         },
         onUnlockHighlight: () => {
-          this.audio.playCue('unlock-chime');
+          this.audio?.playCue?.('unlock-chime');
         },
         onUiSound: (variant) => {
           this.unlockAudioIfNeeded();
@@ -7973,25 +8005,25 @@ export class ExploreScene extends Phaser.Scene {
           }
         },
         onCancel: () => {
-          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.stageDirty = true;
         },
         onUiSound: (variant) => {
           this.unlockAudioIfNeeded();
-          this.audio.playCue('ui-click', { variant });
+          this.audio?.playCue?.('ui-click', { variant });
         },
       });
 
       this.codexModal = mountCodexModal(
         this.uiContainer,
         () => {
-          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.syncEliteTrialOverlay();
         },
         {
           onUiSound: (variant) => {
             this.unlockAudioIfNeeded();
-            this.audio.playCue('ui-click', { variant });
+            this.audio?.playCue?.('ui-click', { variant });
           },
           persistSkipState: !this.isPreview && this.persistMeta,
         },
@@ -8001,7 +8033,7 @@ export class ExploreScene extends Phaser.Scene {
         onExportBackup: () => this.handleExportMetaBackup(),
         onImportBackup: (code, mode) => this.handleImportMetaBackup(code, mode),
         onClose: () => {
-          this.audio.playCue('ui-click', { variant: 'focus' });
+          this.audio?.playCue?.('ui-click', { variant: 'focus' });
           this.stageDirty = true;
           this.syncEliteTrialOverlay();
         },
@@ -8054,7 +8086,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     }
-    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
+    this.audio?.setReducedStimulus?.(this.reducedMotion || this.reducedStimulus);
     this.syncContainerMotionClasses();
 
     this.input.on('pointerdown', this.handleStagePointerDown);
@@ -8221,7 +8253,7 @@ export class ExploreScene extends Phaser.Scene {
 
     // 1. Pre-create AudioContext & deterministic white/pink noise buffers (suspended, zero autoplay)
     if (!this.isPreview && !this.audioDisposed) {
-      this.audio.prewarm();
+      this.audio?.prewarm?.();
     }
 
     if (
@@ -10099,6 +10131,11 @@ export class ExploreScene extends Phaser.Scene {
     this.stageDirty = true;
   }
 
+  private refreshAudioViewModel(): void {
+    this.currentVm = this.readSnapshot();
+    this.syncHudPresentation();
+  }
+
   private getAnimTimeSec(): number {
     return this.reducedMotion || this.reducedStimulus ? 0 : this.elapsedSec;
   }
@@ -10353,6 +10390,85 @@ export class ExploreScene extends Phaser.Scene {
     return result;
   }
 
+  private canTrackOnboardingFunnel(): boolean {
+    return this.isPreview === false && this.persistMeta === true;
+  }
+
+  private ensureOnboardingFunnelLoaded(): OnboardingFunnelState | null {
+    if (!this.canTrackOnboardingFunnel()) {
+      return null;
+    }
+    if (this.onboardingFunnel == null) {
+      this.onboardingFunnel = loadOnboardingFunnel();
+    }
+    return this.onboardingFunnel;
+  }
+
+  private commitOnboardingFunnel(next: OnboardingFunnelState): void {
+    if (!this.canTrackOnboardingFunnel()) {
+      return;
+    }
+    if (next !== this.onboardingFunnel) {
+      this.onboardingFunnel = next;
+      // Optional local telemetry: never set `this.saveWriteFailed` on funnel storage failure.
+      saveOnboardingFunnel(next);
+    }
+  }
+
+  private observeFunnelRunStart(state: RunState, metaRunsAttemptedOverride?: number): void {
+    const funnel = this.ensureOnboardingFunnelLoaded();
+    if (funnel === null) {
+      return;
+    }
+    const metaRunsAttempted =
+      metaRunsAttemptedOverride !== undefined
+        ? metaRunsAttemptedOverride
+        : (this.metaProgress?.runsAttempted ?? 0);
+    const next = observeRunStartForFunnel(funnel, state, metaRunsAttempted, Date.now());
+    this.commitOnboardingFunnel(next);
+  }
+
+  private observeFunnelStep(
+    prevState: RunState,
+    nextState: RunState,
+    input: Input,
+    deathCauseName?: string | null,
+  ): void {
+    const funnel = this.ensureOnboardingFunnelLoaded();
+    if (funnel === null) {
+      return;
+    }
+    const next = observeRunStepForFunnel(
+      funnel,
+      prevState,
+      nextState,
+      Date.now(),
+      deathCauseName ?? null,
+      input,
+    );
+    this.commitOnboardingFunnel(next);
+  }
+
+  private observeFunnelBaseCampVisit(runsAttemptedOverride?: number): void {
+    const funnel = this.ensureOnboardingFunnelLoaded();
+    if (funnel === null) {
+      return;
+    }
+    const runsAttempted =
+      runsAttemptedOverride !== undefined
+        ? runsAttemptedOverride
+        : (this.metaProgress?.runsAttempted ?? 0);
+    const next = observeBaseCampVisitForFunnel(funnel, runsAttempted, Date.now());
+    this.commitOnboardingFunnel(next);
+  }
+
+  public getOnboardingFunnelState(): OnboardingFunnelState | null {
+    if (!this.canTrackOnboardingFunnel()) {
+      return null;
+    }
+    return this.ensureOnboardingFunnelLoaded();
+  }
+
   private openBaseCampFromSettlement(): void {
     if (this.isPreview) {
       return;
@@ -10390,6 +10506,12 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.ensureBaseCampMeta();
     this.baseCampOpen = true;
+    const isTerminal =
+      this.runState !== null &&
+      (this.runState.phase === 'victory' || this.runState.phase === 'gameover');
+    this.observeFunnelBaseCampVisit(
+      Math.max(this.metaProgress?.runsAttempted ?? 0, isTerminal ? 1 : 0),
+    );
     this.audio.playCue('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
   }
@@ -10702,6 +10824,12 @@ export class ExploreScene extends Phaser.Scene {
         this.saveWriteFailed = true;
       }
     }
+
+    const effectiveMetaRuns = Math.max(
+      meta?.runsAttempted ?? 0,
+      wasTerminal || wasAwaitingBaseCampEmbark ? 1 : 0,
+    );
+    this.observeFunnelRunStart(freshRun, effectiveMetaRuns);
 
     this.audio.playCue('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
@@ -11099,35 +11227,132 @@ export class ExploreScene extends Phaser.Scene {
     });
   }
 
+  private cancelPendingAudioPreferencesPersist(): void {
+    if (this.pendingAudioPrefsTimer !== null) {
+      clearTimeout(this.pendingAudioPrefsTimer);
+      this.pendingAudioPrefsTimer = null;
+    }
+  }
+
+  private scheduleDebouncedAudioPreferencesPersist(): void {
+    if (this.isPreview || this.cleanedUp) {
+      return;
+    }
+    this.audioPrefsDirty = true;
+    this.cancelPendingAudioPreferencesPersist();
+    this.pendingAudioPrefsTimer = setTimeout(() => {
+      this.pendingAudioPrefsTimer = null;
+      if (this.cleanedUp || !this.audioPrefsDirty) {
+        return;
+      }
+      this.audioPrefsDirty = false;
+      this.persistAudioPreferences();
+    }, 150);
+  }
+
+  private flushPendingAudioPreferences(): void {
+    this.cancelPendingAudioPreferencesPersist();
+    if (!this.audioPrefsDirty) {
+      return;
+    }
+    this.audioPrefsDirty = false;
+    this.persistAudioPreferences();
+  }
+
   private toggleMute(): void {
+    this.cancelPendingAudioPreferencesPersist();
+    this.audioPrefsDirty = false;
     const muted = this.audio?.toggleMuted?.() ?? false;
     this.persistAudioPreferences();
     if (!muted) {
       this.syncAmbience();
       this.audio?.playCue?.('ui-click', { variant: 'focus' });
     }
-    this.refreshViewModel();
+    this.refreshAudioViewModel();
   }
 
-  private setMasterVolume(volume: number): void {
+  private setMasterVolume(volume: number, deferPersist = false): void {
+    if (typeof volume !== 'number' || !Number.isFinite(volume)) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(1, volume));
+    const wasUnlocked = this.audio?.isUnlocked?.() ?? false;
     this.unlockAudioIfNeeded();
-    this.audio?.setMasterVolume?.(volume);
-    this.persistAudioPreferences();
-    this.refreshViewModel();
+    const prev = this.audio?.getMasterVolume?.();
+    if (typeof prev === 'number' && Number.isFinite(prev) && Math.abs(prev - clamped) <= 1e-6) {
+      if (!deferPersist && this.audioPrefsDirty) {
+        this.flushPendingAudioPreferences();
+      }
+      if (!wasUnlocked && (this.audio?.isUnlocked?.() ?? false)) {
+        this.refreshAudioViewModel();
+      }
+      return;
+    }
+    this.audio?.setMasterVolume?.(clamped);
+    if (deferPersist) {
+      this.scheduleDebouncedAudioPreferencesPersist();
+    } else {
+      this.cancelPendingAudioPreferencesPersist();
+      this.audioPrefsDirty = false;
+      this.persistAudioPreferences();
+    }
+    this.refreshAudioViewModel();
   }
 
-  private setSfxVolume(volume: number): void {
+  private setSfxVolume(volume: number, deferPersist = false): void {
+    if (typeof volume !== 'number' || !Number.isFinite(volume)) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(1, volume));
+    const wasUnlocked = this.audio?.isUnlocked?.() ?? false;
     this.unlockAudioIfNeeded();
-    this.audio?.setSfxVolume?.(volume);
-    this.persistAudioPreferences();
-    this.refreshViewModel();
+    const prev = this.audio?.getSfxVolume?.();
+    if (typeof prev === 'number' && Number.isFinite(prev) && Math.abs(prev - clamped) <= 1e-6) {
+      if (!deferPersist && this.audioPrefsDirty) {
+        this.flushPendingAudioPreferences();
+      }
+      if (!wasUnlocked && (this.audio?.isUnlocked?.() ?? false)) {
+        this.refreshAudioViewModel();
+      }
+      return;
+    }
+    this.audio?.setSfxVolume?.(clamped);
+    if (deferPersist) {
+      this.scheduleDebouncedAudioPreferencesPersist();
+    } else {
+      this.cancelPendingAudioPreferencesPersist();
+      this.audioPrefsDirty = false;
+      this.persistAudioPreferences();
+    }
+    this.refreshAudioViewModel();
   }
 
-  private setAmbienceVolume(volume: number): void {
+  private setAmbienceVolume(volume: number, deferPersist = false): void {
+    if (typeof volume !== 'number' || !Number.isFinite(volume)) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(1, volume));
+    const wasUnlocked = this.audio?.isUnlocked?.() ?? false;
     this.unlockAudioIfNeeded();
-    this.audio?.setAmbienceVolume?.(volume);
-    this.persistAudioPreferences();
-    this.refreshViewModel();
+    const prev = this.audio?.getAmbienceVolume?.();
+    if (typeof prev === 'number' && Number.isFinite(prev) && Math.abs(prev - clamped) <= 1e-6) {
+      if (!deferPersist && this.audioPrefsDirty) {
+        this.flushPendingAudioPreferences();
+      }
+      if (!wasUnlocked && (this.audio?.isUnlocked?.() ?? false)) {
+        this.refreshAudioViewModel();
+      }
+      return;
+    }
+    this.audio?.setAmbienceVolume?.(clamped);
+    if (deferPersist) {
+      this.scheduleDebouncedAudioPreferencesPersist();
+    } else {
+      this.cancelPendingAudioPreferencesPersist();
+      this.audioPrefsDirty = false;
+      this.persistAudioPreferences();
+    }
+    this.refreshAudioViewModel();
   }
 
   private onKeyDown(event: KeyboardEvent): void {
@@ -12078,6 +12303,12 @@ export class ExploreScene extends Phaser.Scene {
       this.clearPendingBossCeremonies({ flushVictoryCeremonies: true });
     }
     this.refreshViewModel();
+    this.observeFunnelStep(
+      prevState,
+      nextState,
+      input,
+      nextState.phase === 'gameover' ? (this.currentVm?.settlement?.deathCauseName ?? null) : null,
+    );
     this.triggerFeedbackForStep(nextState, this.currentVm, prevBattleView);
     this.syncAmbience();
     if (isRepeat) {
@@ -13294,7 +13525,7 @@ export class ExploreScene extends Phaser.Scene {
       const entry = this.scratchDeferredAoeWaveSfx[i];
       if (entry === undefined) continue;
       if (entry.kind === 'elemental') {
-        this.audio.playElementalCombatSfx(entry.params);
+        this.audio?.playElementalCombatSfx?.(entry.params);
       } else if (entry.kind === 'buff_gain') {
         const buffElem = isValidElementId(entry.element) ? entry.element : undefined;
         this.audio?.playBuffGainSfx?.({
@@ -13303,7 +13534,7 @@ export class ExploreScene extends Phaser.Scene {
           ...(entry.audioDelaySec !== undefined ? { delaySec: entry.audioDelaySec } : {}),
         });
       } else {
-        this.audio.playBattleEvent(entry.battleEv, entry.element, entry.audioDelaySec);
+        this.audio?.playBattleEvent?.(entry.battleEv, entry.element, entry.audioDelaySec);
       }
     }
     this.scratchDeferredAoeWaveSfx.length = 0;
@@ -13376,7 +13607,7 @@ export class ExploreScene extends Phaser.Scene {
     isDeferredBattleStartFlush = false,
   ): void {
     this.clearFeedbackScratch();
-    this.audio.setReducedStimulus(this.reducedMotion || this.reducedStimulus);
+    this.audio?.setReducedStimulus?.(this.reducedMotion || this.reducedStimulus);
     try {
       let playedBattleAudio = false;
       let playedBossGong = false;
@@ -13530,7 +13761,7 @@ export class ExploreScene extends Phaser.Scene {
             if (battleEv.kind === 'boss_intro') {
               const mappedCue = mapBattleEventToSfx(battleEv);
               const audioDelaySec = computeBattleAudioDelaySec(0, mappedCue, 0);
-              this.audio.playBattleEvent(
+              this.audio?.playBattleEvent?.(
                 battleEv,
                 this.scratchMergedElem.get(battleEv.sourceId ?? '') ?? undefined,
                 audioDelaySec,
@@ -14067,7 +14298,7 @@ export class ExploreScene extends Phaser.Scene {
 
             if (battleEv.kind === 'boss_intro' && this.battleEntrance.isActive()) {
               if (!skipAudio) {
-                this.audio.playBattleEvent(
+                this.audio?.playBattleEvent?.(
                   battleEv,
                   this.scratchMergedElem.get(battleEv.sourceId ?? '') ?? undefined,
                   audioDelaySec,
@@ -14422,7 +14653,7 @@ export class ExploreScene extends Phaser.Scene {
             const ev = lastEvents[i];
             if (ev != null && ev.type === 'unit_fainted') {
               const delayMs = this.scratchDefeatDelayByUid.get(ev.uid) ?? 0;
-              this.audio.playCue(
+              this.audio?.playCue?.(
                 'unit-defeat',
                 delayMs > 0 ? { delaySec: Math.min(0.85, delayMs / 1000) } : undefined,
               );
@@ -14431,6 +14662,17 @@ export class ExploreScene extends Phaser.Scene {
         }
 
         if (shouldCheckShieldGain) {
+          let playedAllyShieldGain = false;
+          let playedFoeShieldGain = false;
+          let hasAllyBeatActor = false;
+          let hasFoeBeatActor = false;
+          for (const actorUid of this.scratchLastActorDelayMsByUid.keys()) {
+            if (this.scratchFoeUids.has(actorUid)) {
+              hasFoeBeatActor = true;
+            } else {
+              hasAllyBeatActor = true;
+            }
+          }
           for (const [uid, nextShield] of this.scratchNextShield) {
             if (!this.scratchPrevShield.has(uid)) {
               continue;
@@ -14457,9 +14699,22 @@ export class ExploreScene extends Phaser.Scene {
             if (isBossUid) {
               continue;
             }
+            const isFoeUid = this.scratchFoeUids.has(uid);
+            if ((isFoeUid && playedFoeShieldGain) || (!isFoeUid && playedAllyShieldGain)) {
+              continue;
+            }
             const rawShieldElem = this.scratchMergedElem.get(uid);
             const shieldElem = isValidElementId(rawShieldElem) ? rawShieldElem : undefined;
-            const shieldDelayMs = this.scratchLastActorDelayMsByUid.get(uid) ?? 0;
+            const directActorDelayMs = this.scratchLastActorDelayMsByUid.get(uid);
+            const hasOpposingBeatActor = isFoeUid ? hasAllyBeatActor : hasFoeBeatActor;
+            const shieldDelayMs =
+              directActorDelayMs !== undefined
+                ? directActorDelayMs
+                : maxStepMotionDelayMs > 0
+                  ? Math.min(800, maxStepMotionDelayMs + 45)
+                  : hasOpposingBeatActor
+                    ? 200
+                    : 0;
             const shieldDelaySec =
               shieldDelayMs > 0 ? Math.min(0.85, shieldDelayMs / 1000) : undefined;
             if (shieldElem !== undefined || shieldDelaySec !== undefined) {
@@ -14470,14 +14725,36 @@ export class ExploreScene extends Phaser.Scene {
             } else {
               this.audio?.playShieldGainSfx?.();
             }
-            break;
+            if (isFoeUid) {
+              playedFoeShieldGain = true;
+            } else {
+              playedAllyShieldGain = true;
+            }
+            if (playedAllyShieldGain && playedFoeShieldGain) {
+              break;
+            }
           }
         }
       }
 
       if (deferBattleStartEvents) {
-        if (hasBossStageEvents && this.pendingBattleStartFeedback === null) {
-          this.pendingBattleStartFeedback = { state, vm, prevBattleView };
+        if (hasBossStageEvents) {
+          if (this.pendingBattleStartFeedback === null) {
+            this.pendingBattleStartFeedback = { state, vm, prevBattleView };
+          }
+          if (
+            this.pendingBattleStartFeedback?.state === state &&
+            lastEvents.some(
+              (e) =>
+                e != null &&
+                e.type === 'boss_defeated' &&
+                typeof e.floor === 'number' &&
+                typeof state.maxFloors === 'number' &&
+                e.floor >= state.maxFloors,
+            )
+          ) {
+            playedVictoryFanfare = true;
+          }
         }
       } else if (hasBossStageEvents) {
         // Cancel any un-fired prior-turn ceremonies and advance stepGen before scheduling this turn's ceremonies.
@@ -14592,11 +14869,11 @@ export class ExploreScene extends Phaser.Scene {
               );
               if (!playedBossGong) {
                 if (bossPhaseDelayMs > 0) {
-                  this.audio.playCue('boss-gong', {
+                  this.audio?.playCue?.('boss-gong', {
                     delaySec: phaseAudioDelaySec,
                   });
                 } else {
-                  this.audio.playCue('boss-gong');
+                  this.audio?.playCue?.('boss-gong');
                 }
                 playedBossGong = true;
               }
@@ -14605,11 +14882,11 @@ export class ExploreScene extends Phaser.Scene {
             case 'boss_charge_started': {
               if (!playedBossGong) {
                 if (maxStepMotionDelayMs > 0) {
-                  this.audio.playCue('boss-gong', {
+                  this.audio?.playCue?.('boss-gong', {
                     delaySec: Math.min(0.85, maxStepMotionDelayMs / 1000),
                   });
                 } else {
-                  this.audio.playCue('boss-gong');
+                  this.audio?.playCue?.('boss-gong');
                 }
                 playedBossGong = true;
               }
@@ -14715,12 +14992,12 @@ export class ExploreScene extends Phaser.Scene {
               );
               if (!playedShieldBreakInStep) {
                 if (interruptBossElem !== undefined || interruptDelayMs > 0) {
-                  this.audio.playCue('shield-break', {
+                  this.audio?.playCue?.('shield-break', {
                     ...(interruptBossElem !== undefined ? { element: interruptBossElem } : {}),
                     ...(interruptDelayMs > 0 ? { delaySec: interruptAudioDelaySec } : {}),
                   });
                 } else {
-                  this.audio.playCue('shield-break');
+                  this.audio?.playCue?.('shield-break');
                 }
                 playedShieldBreakInStep = true;
               }
@@ -14807,7 +15084,7 @@ export class ExploreScene extends Phaser.Scene {
                 ...(ultVisualDelayMs > 0 ? { delayMs: ultVisualDelayMs } : {}),
                 ...(suppressBossUltFlash ? { suppressFlash: true } : {}),
               });
-              this.audio.playElementalCombatSfx({
+              this.audio?.playElementalCombatSfx?.({
                 element: ev.element,
                 tier: 'ultimate',
                 ...(ultTargetRow === 'all' ? { isAoe: true } : {}),
@@ -14865,12 +15142,12 @@ export class ExploreScene extends Phaser.Scene {
                   : undefined,
               );
               if (summonElem !== undefined || summonDelayMs > 0) {
-                this.audio.playCue('unit-swap', {
+                this.audio?.playCue?.('unit-swap', {
                   ...(summonElem !== undefined ? { element: summonElem } : {}),
                   ...(summonDelayMs > 0 ? { delaySec: summonAudioDelaySec } : {}),
                 });
               } else {
-                this.audio.playCue('unit-swap');
+                this.audio?.playCue?.('unit-swap');
               }
               break;
             }
@@ -14911,11 +15188,11 @@ export class ExploreScene extends Phaser.Scene {
               );
               if (!playedBossGong) {
                 if (shiftDelayMs > 0) {
-                  this.audio.playCue('boss-gong', {
+                  this.audio?.playCue?.('boss-gong', {
                     delaySec: shiftAudioDelaySec,
                   });
                 } else {
-                  this.audio.playCue('boss-gong');
+                  this.audio?.playCue?.('boss-gong');
                 }
                 playedBossGong = true;
               }
@@ -14985,11 +15262,11 @@ export class ExploreScene extends Phaser.Scene {
                 },
               );
               if (bossDefeatCueDelayMs > 0) {
-                this.audio.playCue('unlock-chime', {
+                this.audio?.playCue?.('unlock-chime', {
                   delaySec: defeatAudioDelaySec,
                 });
               } else {
-                this.audio.playCue('unlock-chime');
+                this.audio?.playCue?.('unlock-chime');
               }
               if (
                 typeof ev.floor === 'number' &&
@@ -15035,55 +15312,55 @@ export class ExploreScene extends Phaser.Scene {
             }
             break;
           case 'moved':
-            this.audio.playCue('footstep');
+            this.audio?.playCue?.('footstep');
             break;
           case 'shrine_claimed':
             if (!lastEvents.some((e) => e != null && e.type === 'reward_chosen')) {
-              this.audio.playCue('heal');
+              this.audio?.playCue?.('heal');
             }
             break;
           case 'battle_reward_claimed':
             if (state.battleRewardMode === true) {
-              this.audio.playCue('unlock-chime');
+              this.audio?.playCue?.('unlock-chime');
             }
             break;
           case 'battle_reward_skipped':
             if (state.battleRewardMode === true) {
-              this.audio.playCue('ui-click', { variant: 'focus' });
+              this.audio?.playCue?.('ui-click', { variant: 'focus' });
             }
             break;
           case 'sanctuary_entered':
             if (state.sanctuaryMode === true) {
-              this.audio.playCue('ui-click', { variant: 'confirm' });
+              this.audio?.playCue?.('ui-click', { variant: 'confirm' });
             }
             break;
           case 'sanctuary_resolved':
             if (state.sanctuaryMode === true && (ev.choice === 'kindle' || ev.choice === 'meditate')) {
-              this.audio.playCue('heal');
+              this.audio?.playCue?.('heal');
             }
             break;
           case 'vault_entered':
             if (state.vaultMode === true) {
-              this.audio.playCue('ui-click', { variant: 'confirm' });
+              this.audio?.playCue?.('ui-click', { variant: 'confirm' });
             }
             break;
           case 'vault_resolved':
             if (state.vaultMode === true && (ev.choice === 'plunder' || ev.choice === 'skim')) {
               if (ev.relicId) {
-                this.audio.playCue('unlock-chime');
+                this.audio?.playCue?.('unlock-chime');
               } else if ((ev.healed ?? 0) > 0) {
-                this.audio.playCue('heal');
+                this.audio?.playCue?.('heal');
               }
             }
             break;
           case 'altar_entered':
             if (state.altarMode === true) {
-              this.audio.playCue('ui-click', { variant: 'focus' });
+              this.audio?.playCue?.('ui-click', { variant: 'focus' });
             }
             break;
           case 'elite_trial_entered':
             if (state.eliteTrialMode === true) {
-              this.audio.playCue('ui-click', { variant: 'confirm' });
+              this.audio?.playCue?.('ui-click', { variant: 'confirm' });
             }
             break;
           case 'elite_trial_resolved':
@@ -15107,11 +15384,11 @@ export class ExploreScene extends Phaser.Scene {
             ) {
               const trialCueDelayMs = Math.max(maxDefeatDelayMs, bindSuccessDelayMs);
               if (trialCueDelayMs > 0) {
-                this.audio.playCue('unlock-chime', {
+                this.audio?.playCue?.('unlock-chime', {
                   delaySec: Math.min(0.85, trialCueDelayMs / 1000),
                 });
               } else {
-                this.audio.playCue('unlock-chime');
+                this.audio?.playCue?.('unlock-chime');
               }
             }
             break;
@@ -15120,9 +15397,9 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             if (ev.effect === 'left') {
-              this.audio.playCue('ui-click', { variant: 'focus' });
+              this.audio?.playCue?.('ui-click', { variant: 'focus' });
             } else {
-              this.audio.playCue('unlock-chime');
+              this.audio?.playCue?.('unlock-chime');
               const altarNode = Array.isArray(state.dungeon.altars)
                 ? state.dungeon.altars.find((a) => a != null && a.id === ev.altarId)
                 : undefined;
@@ -15145,18 +15422,18 @@ export class ExploreScene extends Phaser.Scene {
             }
             break;
           case 'secret_room_revealed':
-            if (state.secretRoomMode === true && !this.audio.isMuted()) {
-              this.audio.playSecretRevealSfx();
+            if (state.secretRoomMode === true && !(this.audio?.isMuted?.() ?? false)) {
+              this.audio?.playSecretRevealSfx?.();
             }
             break;
           case 'secret_room_claimed':
-            if (state.secretRoomMode === true && !this.audio.isMuted()) {
+            if (state.secretRoomMode === true && !(this.audio?.isMuted?.() ?? false)) {
               if (typeof ev.relicId === 'string' && ev.relicId.trim().length > 0) {
-                this.audio.playCue('unlock-chime');
+                this.audio?.playCue?.('unlock-chime');
               } else if (typeof ev.healAmount === 'number' && ev.healAmount > 0) {
-                this.audio.playCue('heal');
+                this.audio?.playCue?.('heal');
               } else {
-                this.audio.playCue('ui-click', { variant: 'confirm' });
+                this.audio?.playCue?.('ui-click', { variant: 'confirm' });
               }
             }
             break;
@@ -15165,11 +15442,11 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             if (ev.kind === 'spike_plate') {
-              this.audio.playCue('hit-light', { element: 'metal' });
+              this.audio?.playCue?.('hit-light', { element: 'metal' });
             } else if (ev.kind === 'ember_vent') {
-              this.audio.playCue('hit-light', { element: 'fire' });
+              this.audio?.playCue?.('hit-light', { element: 'fire' });
             } else {
-              this.audio.playCue('weakness-add', { element: 'wood' });
+              this.audio?.playCue?.('weakness-add', { element: 'wood' });
             }
             if (
               state.phase === 'explore' &&
@@ -15193,7 +15470,7 @@ export class ExploreScene extends Phaser.Scene {
             if (state.floorThemeMode !== true) {
               break;
             }
-            this.audio.playCue('weakness-add', { element: 'water' });
+            this.audio?.playCue?.('weakness-add', { element: 'water' });
             if (
               state.phase === 'explore' &&
               Number.isFinite(ev.pos?.x) &&
@@ -15213,7 +15490,7 @@ export class ExploreScene extends Phaser.Scene {
           }
           case 'unit_fainted': {
             if (feedbackBattle === null) {
-              this.audio.playCue('unit-defeat');
+              this.audio?.playCue?.('unit-defeat');
             }
             break;
           }
@@ -15239,13 +15516,13 @@ export class ExploreScene extends Phaser.Scene {
             const levelUpDelayMs = ev.isBossFloor ? 420 : 0;
             this.vfx.triggerLevelUp(newLevel, anchorPos, undefined, levelUpDelayMs);
             if (ev.isBossFloor) {
-              this.audio.playCue('boss-gong');
+              this.audio?.playCue?.('boss-gong');
             }
-            this.audio.playLevelUpCue(ev.isBossFloor ? 0.42 : 0);
+            this.audio?.playLevelUpCue?.(ev.isBossFloor ? 0.42 : 0);
             break;
           }
           case 'fled':
-            this.audio.playCue(ev.succeeded ? 'unit-swap' : 'ui-click', {
+            this.audio?.playCue?.(ev.succeeded ? 'unit-swap' : 'ui-click', {
               variant: 'focus',
             });
             break;
@@ -15258,26 +15535,26 @@ export class ExploreScene extends Phaser.Scene {
                   ? switchedMember.element
                   : undefined;
               if (switchedElement !== undefined) {
-                this.audio.playCue('unit-swap', { element: switchedElement });
+                this.audio?.playCue?.('unit-swap', { element: switchedElement });
               } else {
-                this.audio.playCue('unit-swap');
+                this.audio?.playCue?.('unit-swap');
               }
             }
             break;
           case 'encounter_triggered':
             if (ev.tier !== 'boss' && !playedBattleAudio) {
-              this.audio.playCue('ui-click', { variant: 'confirm' });
+              this.audio?.playCue?.('ui-click', { variant: 'confirm' });
             }
             break;
           case 'run_restarted':
-            this.audio.playCue('ui-click', { variant: 'confirm' });
+            this.audio?.playCue?.('ui-click', { variant: 'confirm' });
             break;
           case 'action_ignored':
             if (
               ev.reason === 'pact_condition_not_met' ||
               ev.reason === 'pact_attempts_exhausted'
             ) {
-              this.audio.playCue('ui-click', { variant: 'focus' });
+              this.audio?.playCue?.('ui-click', { variant: 'focus' });
             }
             break;
           default:
@@ -15436,7 +15713,7 @@ export class ExploreScene extends Phaser.Scene {
               params: sfxParams,
             });
           } else {
-            this.audio.playElementalCombatSfx(sfxParams);
+            this.audio?.playElementalCombatSfx?.(sfxParams);
           }
         }
       } else if (isEmberBuff) {
@@ -15471,7 +15748,7 @@ export class ExploreScene extends Phaser.Scene {
           audioDelaySec,
         });
       } else {
-        this.audio.playBattleEvent(battleEv, resolvedElement, audioDelaySec);
+        this.audio?.playBattleEvent?.(battleEv, resolvedElement, audioDelaySec);
       }
     }
   }
@@ -21488,17 +21765,19 @@ export class ExploreScene extends Phaser.Scene {
     if (disposeAudio) {
       this.events?.off(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy);
     }
+    this.flushPendingAudioPreferences();
     if (this.runSaveDirty) {
       this.flushSaveSilently();
     } else {
       this.cancelPendingRunSave();
     }
+    this.onboardingFunnel = null;
 
     if (this.cleanedUp) {
       this.sceneCreated = false;
       if (disposeAudio) {
         if (!this.audioDisposed) {
-          this.audio.dispose();
+          this.audio?.dispose?.();
           this.audioDisposed = true;
         }
         disposeTileCaches();
@@ -21682,11 +21961,11 @@ export class ExploreScene extends Phaser.Scene {
     this.releaseSettlementBackdropCanvas();
 
     if (disposeAudio) {
-      this.audio.dispose();
+      this.audio?.dispose?.();
       this.audioDisposed = true;
     } else {
-      this.audio.stopAmbience();
-      this.audio.stopAllSfx?.();
+      this.audio?.stopAmbience?.();
+      this.audio?.stopAllSfx?.();
     }
     disposeTileCaches();
     disposeCreatureCaches();

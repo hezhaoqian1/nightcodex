@@ -3164,7 +3164,10 @@ export function shouldAcceptBloodPactAltar(
   const hasVisionRelic = altarRelics.some(
     (r) => r != null && r.active && (r.id === 'relic_night_lantern' || r.id === 'relic_shadow_compass'),
   );
-  if (altar.kind === 'sight_pact' && hasVisionRelic) {
+  if (
+    altar.kind === 'sight_pact' &&
+    (hasVisionRelic || (state.dungeon.visionRadius ?? 0) >= 10)
+  ) {
     return false;
   }
   const altarSanctuaries = Array.isArray(state.dungeon.sanctuaries) ? state.dungeon.sanctuaries : [];
@@ -3420,7 +3423,16 @@ export function decideExploreAction(
     const pendingAltar = (Array.isArray(state.dungeon?.altars) ? state.dungeon.altars : []).find(
       (a) => a != null && a.id === altarId && !a.used,
     );
-    if (pendingAltar !== undefined && shouldAcceptBloodPactAltar(state, pendingAltar)) {
+    const altarOfferRejected =
+      Array.isArray(state.lastEvents) &&
+      state.lastEvents.some(
+        (ev) => ev != null && ev.type === 'action_ignored' && ev.inputType === 'choose_altar',
+      );
+    if (
+      !altarOfferRejected &&
+      pendingAltar !== undefined &&
+      shouldAcceptBloodPactAltar(state, pendingAltar)
+    ) {
       return {
         keys: ['Digit1'],
         simInput: { type: 'choose_altar', choice: 'offer' },
