@@ -2015,7 +2015,7 @@ export function resolveBossBattleTacticalHint(
           if (!skillCanPressBoss(def, activeMember, false, true)) {
             return false;
           }
-          return getWuXingAdvantageTarget(def.element) === boss.element;
+          return getWuXingAdvantageTarget(def.element ?? activeMember.element) === boss.element;
         }
         if (
           slot.rowTarget === 'back' &&
@@ -2122,7 +2122,7 @@ export function resolveBossBattleTacticalHint(
           if (!skillCanPressBoss(def, activeMember, true, false)) {
             return false;
           }
-          return getWuXingAdvantageTarget(def.element) === boss.element;
+          return getWuXingAdvantageTarget(def.element ?? activeMember.element) === boss.element;
         }
         if (
           slot.rowTarget === 'back' &&
@@ -2412,7 +2412,7 @@ export function resolveBossBattleTacticalHint(
               def !== undefined &&
               skillCanPressBoss(def, member, false, true) &&
               isBenchSkillReadyNextTurn(def, member) &&
-              getWuXingAdvantageTarget(def.element) === boss.element
+              getWuXingAdvantageTarget(def.element ?? member.element) === boss.element
             ) {
               return true;
             }

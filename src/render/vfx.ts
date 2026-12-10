@@ -2946,6 +2946,20 @@ export class BattleVfxDirector {
                   m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
                 }
               }
+            } else if (fx.kind === 'bind_success') {
+              // Keep paired back-row promotion swap_enter motions locked to the clamped bind_success beat.
+              for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
+                const m = this.unitMotions[mIdx];
+                if (
+                  m !== undefined &&
+                  m.kind === 'swap_enter' &&
+                  m.ageMs < m.delayMs &&
+                  m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
+                  Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                ) {
+                  m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
+                }
+              }
             }
             fx.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
           }
@@ -4528,11 +4542,12 @@ export class BattleVfxDirector {
       return;
     }
     const hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
-    // Preserve explicit polygonal water-ripple fallback in drawDefeatRing when ctx.arc is
-    // omitted on a 'world'-only context that still provides ctx.ellipse + path ops.
+    // Preserve explicit polygonal water-ripple fallback in drawDefeatRing (plus arc-free
+    // pooled particles and overlay pass on 'all') when ctx.arc is omitted on a 'world' or
+    // 'all' context that still provides ctx.ellipse + path ops (and fillRect for 'all').
     const canDrawArcFreeDefeatRing =
       !hasFullLayerContext &&
-      layer === 'world' &&
+      (layer === 'world' || (layer === 'all' && typeof ctx.fillRect === 'function')) &&
       hasVfxPathOps(ctx) &&
       typeof ctx.ellipse === 'function' &&
       this.hasActiveDefeatRing();
@@ -4560,10 +4575,8 @@ export class BattleVfxDirector {
           }
         }
 
-        // 2. Pooled geometric particles
-        if (!canDrawArcFreeDefeatRing) {
-          this.drawParticles(ctx);
-        }
+        // 2. Pooled geometric particles (all 11 particle kinds are strictly arc-free)
+        this.drawParticles(ctx);
       }
 
       if (layer === 'all' || layer === 'overlay') {

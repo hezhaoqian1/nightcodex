@@ -6,7 +6,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '蚀铜残炉',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['corrode', 'breaker', 'debuff', 'detonate', 'break'],
+    synergyTags: ['corrode', 'breaker', 'debuff', 'detonate'],
     benefit: {
       type: 'clan_status_bonus',
       clan: 'corrode',
@@ -56,7 +56,8 @@ export const RELICS: readonly RelicDef[] = [
       type: 'bond_rate_bonus',
       value: -0.01,
     },
-    benefitText: '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 60%（×1.60）',
+    benefitText:
+      '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 60%（×1.60；多件回声增幅叠加至多 +200% / ×3.00）',
     drawbackText: '断铎凄鸣微扰夜兽灵息，结契成功率降低 1%，更偏重高频换人回声清场推进',
     lore: '断檐下悬了百年的缺口铜铃，风停后余响仍绕梁三息。',
   },
@@ -147,13 +148,13 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.13,
+      value: -0.15,
     },
     benefitText: '全队任意夜兽施加「虚弱」时额外 +3 层，单发挂弱技即可直逼 5 层封顶减攻压制敌阵火力',
-    drawbackText: '裂镜映煞扰乱灵息，全队结契成功率降低 13%，须舍弃频繁结契、转向强控压攻推进',
+    drawbackText: '裂镜映煞扰乱灵息，全队结契成功率降低 15%，须舍弃频繁结契、转向强控压攻推进',
     lore: '半面龟裂的青铜古镜，能照见敌势虚实放大其破绽，镜面裂纹却会惊散灵兽亲和。',
   },
-  // ==================== 扩充遗物池 (全池 120 件：combat 64 / dungeon 29 / bond 27) ====================
+  // ==================== 扩充遗物池 (全池 120 件：combat 67 / dungeon 26 / bond 27) ====================
   {
     id: 'relic_bronze_ruler',
     name: '青铜镇尺',
@@ -204,7 +205,8 @@ export const RELICS: readonly RelicDef[] = [
       type: 'max_hp_mult',
       value: 0.97,
     },
-    benefitText: '所有消耗自身气血比例的技能血耗降低 55%（×0.45），让高危燃血重击变为可连发的控血引擎',
+    benefitText:
+      '所有消耗自身气血比例的技能血耗降低 55%（×0.45；多件血耗减免叠加至多 -75% / ×0.25，至少耗 1 血），让高危燃血重击变为可连发的控血引擎',
     drawbackText: '浅腹瓷盏难蓄长气，全队最大气血上限降低 3%，必须精算控血区间稳住容错',
     lore: '荒祠供桌下的裂釉浅瓷灯盏，盏底凝着暗红残脂，以半滴心血即可引燃烈焰。',
   },
@@ -347,7 +349,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '缚盾铁网',
     category: 'bond',
     rarity: 'uncommon',
-    synergyTags: ['bond', 'breaker', 'break', 'shield_break', 'weakness'],
+    synergyTags: ['bond', 'breaker', 'weakness'],
     benefit: {
       type: 'weakness_on_break',
       value: 2,
@@ -441,7 +443,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '蚀盐陶罐',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['corrode', 'debuff', 'detonate', 'break'],
+    synergyTags: ['corrode', 'burst', 'debuff', 'detonate'],
     benefit: {
       type: 'clan_status_bonus',
       clan: 'corrode',
@@ -545,10 +547,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'damage_mult',
-      value: 0.89,
+      value: 0.88,
     },
     benefitText: '铜鼎镇气卸去重锋，全队承受的敌方攻击与回声伤害降低 12%，抬高多回合缠斗与首领持久战容错',
-    drawbackText: '鼎重滞兵微敛疾锋，全队直接伤害降低 11%（引爆结算不受此减成），更宜围绕腐蚀毒耗与状态引爆构建铁壁耗战阵',
+    drawbackText: '鼎重滞兵微敛疾锋，全队直接伤害降低 12%（引爆结算不受此减成），更宜围绕腐蚀毒耗与状态引爆构建铁壁耗战阵',
     lore: '三足覆锈的旧朝青铜小鼎，沉浑厚重，置于阵前便如古岳镇潮、稳承烈锋。',
   },
   {
@@ -556,7 +558,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '玄铁古钟',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['tank', 'bruiser', 'sustain', 'ember', 'heal'],
+    synergyTags: ['tank', 'bruiser', 'sustain', 'ember'],
     benefit: {
       type: 'max_hp_mult',
       value: 1.18,
@@ -684,7 +686,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '碎甲骨钩',
     category: 'bond',
     rarity: 'common',
-    synergyTags: ['bond', 'breaker', 'break', 'shield_break', 'weakness'],
+    synergyTags: ['bond', 'breaker', 'weakness'],
     benefit: {
       type: 'weakness_on_break',
       value: 1,
@@ -819,13 +821,13 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'echo_ratio_bonus',
       clan: 'echo',
-      value: 1.8,
+      value: 1.9,
     },
     drawback: {
       type: 'heal_between_floors',
       value: -0.03,
     },
-    benefitText: '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 180%（×2.80）且保留完整气血上限，将高频轮换推至清场顶峰',
+    benefitText: '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 190%（×2.90；多件回声增幅叠加至多 +200% / ×3.00）且保留完整气血上限，将高频轮换推至清场顶峰',
     drawbackText: '石磬清振久绕难息，每推进一层时的休整回血削减 3%，须凭高额回声余响速结战局减少损耗',
     lore: '悬于残殿长廊尽头的半列青石古磬，一击未绝而数响叠加，空谷回音足以震裂石甲。',
   },
@@ -843,7 +845,8 @@ export const RELICS: readonly RelicDef[] = [
       type: 'bond_rate_bonus',
       value: -0.1,
     },
-    benefitText: '所有消耗自身气血比例的技能血耗降低 65%（×0.35）且保留完整气血上限，让燃血重击近乎无损连发',
+    benefitText:
+      '所有消耗自身气血比例的技能血耗降低 65%（×0.35；多件血耗减免叠加至多 -75% / ×0.25，至少耗 1 血）且保留完整气血上限，让燃血重击近乎无损连发',
     drawbackText: '血玉煞气微扰灵契共鸣，全队结契成功率降低 10%，更宜偏重残薪重焰强推推进',
     lore: '旧祭台地砖下掘出的暗红玉卮，杯壁浸满千年赤脂，能代持器者承去大半燃血反噬。',
   },
@@ -890,7 +893,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '启更梆子',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'charge', 'tempo', 'control', 'detonate', 'burst'],
+    synergyTags: ['dungeon', 'charge', 'tempo', 'control', 'burst'],
     benefit: {
       type: 'start_charge',
       value: 1,
@@ -929,7 +932,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '裂障玄锁',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['breaker', 'break', 'shield_break', 'weakness', 'control'],
+    synergyTags: ['breaker', 'weakness', 'control'],
     benefit: {
       type: 'weakness_on_break',
       value: 3,
@@ -953,14 +956,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'echo_ratio_bonus',
       clan: 'echo',
-      value: 0.55,
+      value: 0.44,
     },
     drawback: {
       type: 'incoming_damage_mult',
       value: 1.03,
     },
     benefitText:
-      '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 55%（×1.55），补强前期高频轮换的余韵补刀',
+      '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 44%（×1.44；多件回声增幅叠加至多 +200% / ×3.00），补强前期高频轮换的余韵补刀',
     drawbackText:
       '残珀轻脆难护周身，全队承受的敌方攻击与回声伤害提高 3%，须借换阵与先手压低正面承伤',
     lore: '旧窗棂边拾得的琥珀小铎，虽已半裂，摇动时仍能替幽鸣余韵续上一缕轻响。',
@@ -980,7 +983,7 @@ export const RELICS: readonly RelicDef[] = [
       value: -0.03,
     },
     benefitText:
-      '所有消耗自身气血比例的技能血耗降低 35%（×0.65），让前期燃血起手与控血续航更从容可控',
+      '所有消耗自身气血比例的技能血耗降低 35%（×0.65；多件血耗减免叠加至多 -75% / ×0.25，至少耗 1 血），让前期燃血起手与控血续航更从容可控',
     drawbackText:
       '冷灰敛息略滞沿途休养，每推进一层时的休整回血削减 3%，更宜以高频燃血与战内护盾推进',
     lore: '古窑炉膛边遗落的短柄铜灰勺，勺腹久经炭火炙烤，可替持器者分去逾三成燃血反噬。',
@@ -1224,13 +1227,13 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'damage_mult',
       clan: 'echo',
-      value: 1.3,
+      value: 1.36,
     },
     drawback: {
       type: 'incoming_damage_mult',
       value: 1.05,
     },
-    benefitText: '幽鸣族所有技能及回声引爆伤害提高 30%，大幅强化越排多段点杀与「余音震律」清场威力',
+    benefitText: '幽鸣族所有技能及回声引爆伤害提高 36%，大幅强化越排多段点杀与「余音震律」清场威力',
     drawbackText: '铜拨激弦破空露隙，全队承受的敌方攻击与回声伤害提高 5%，幽鸣薄身更须勤换阵规避重击',
     lore: '古瑟断槽间寻获的绿锈青铜琴拨，指落弦急声穿石壁，唯杀音过烈令周身门户洞开。',
   },
@@ -1287,10 +1290,10 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'hostility_delta',
-      value: 14,
+      value: 15,
     },
     benefitText: '石镜聚光化卸直锋，全队承受的敌方攻击与回声伤害降低 6%，稳步放大战内护盾与回复的实际承伤价值',
-    drawbackText: '寒石反光微扰夜兽心神，敌方开场初始敌意提高 14 点，须借叠弱或安抚稳控结契节奏',
+    drawbackText: '寒石反光微扰夜兽心神，敌方开场初始敌意提高 15 点，须借叠弱或安抚稳控结契节奏',
     lore: '残甲胸前卸下的青灰护心石镜，虽微引敌意戒备，却能在暗廊交锋间稳稳化去来袭锐劲。',
   },
   {
@@ -1298,7 +1301,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '暗廊铜锣',
     category: 'dungeon',
     rarity: 'common',
-    synergyTags: ['dungeon', 'charge', 'tempo', 'burst'],
+    synergyTags: ['dungeon', 'charge', 'tempo', 'detonate', 'burst'],
     benefit: {
       type: 'start_charge',
       value: 1,
@@ -1431,13 +1434,13 @@ export const RELICS: readonly RelicDef[] = [
       value: 1,
     },
     drawback: {
-      type: 'max_hp_mult',
-      value: 0.97,
+      type: 'heal_between_floors',
+      value: -0.03,
     },
     benefitText:
-      '幽鸣族每次施加「回声」额外 +1 层，加速前期「余音震律」与「断弦绝响」叠层收官',
+      '幽鸣族每次施加「回声」额外 +1 层且保留完整血池，加速前期「余音震律」与「断弦绝响」叠层收官',
     drawbackText:
-      '枯竹清啸微耗元气，全队最大气血上限降低 3%，幽鸣薄身须借换阵规避正面重击',
+      '枯竹清啸微滞沿途调息，每推进一层时的休整回血削减 3%，须借高频换阵与回声爆发速决战局',
     lore: '枯竹截段削成的旧夜哨，吹响时细韵绕梁，能替幽鸣夜兽多留一缕可引爆的回声。',
   },
   {
@@ -1968,12 +1971,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'hostility_delta',
-      value: 8,
+      value: 6,
     },
     benefitText:
       '刻印族每次施加「易伤」时额外 +2 层（4 层封顶易伤增幅）且保留完整血池与过层休整，单轮即可逼近易伤增伤上限，放大刻印破甲重击与印记引爆爆发',
     drawbackText:
-      '悬铎金石锐音轻扰暗廊兽群，敌方开场初始敌意提高 8 点，更宜依托刻印先手破壁速决战局',
+      '悬铎金石锐音轻扰暗廊兽群，敌方开场初始敌意提高 6 点，更宜依托刻印先手破壁速决战局',
     lore: '残楼檐角垂挂的素面古铜长铎，清音贯石之际能震开敌甲裂隙，却也惊动周遭夜兽戾气。',
   },
   {
@@ -2093,12 +2096,12 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'bond_rate_bonus',
-      value: -0.4,
+      value: -0.45,
     },
     benefitText:
       '每场战斗开场为首发主战夜兽提供 16 点护盾且保留完整气血上限、火力与过层休整，稳稳挡下高阶首轮重击与精英猛攻',
     drawbackText:
-      '关防重铁煞气凛冽隔绝灵契，全队结契成功率骤降 40%，彻底舍弃沿途结契、专凭铁盾纯战强推',
+      '关防重铁煞气凛冽隔绝灵契，全队结契成功率骤降 45%，彻底舍弃沿途结契、专凭铁盾纯战强推',
     lore: '坍塌边关门楼下掘出的厚胎玄铁方盾，盾面尚存戍火焦痕，持之开阵如城门横前。',
   },
 
@@ -2135,14 +2138,14 @@ export const RELICS: readonly RelicDef[] = [
       type: 'clan_status_bonus',
       clan: 'seal',
       statusId: 'charge_lock',
-      value: 3,
+      value: 4,
     },
     drawback: {
       type: 'hostility_delta',
       value: 6,
     },
     benefitText:
-      '刻印族每次施加「封能」时额外 +3 层且保留完整血池、火力与过层休整，配合「古篆封能」「玉圭裂篆」或「镇玺重压」长时锁断强敌蓄势杀招、稳开安抚结契窗口',
+      '刻印族每次施加「封能」时额外 +4 层且保留完整血池、火力与过层休整，配合「古篆封能」「玉圭裂篆」或「镇玺重压」长时锁断强敌蓄势杀招、稳开安抚结契窗口',
     drawbackText:
       '玉坠初振镇脉微引兽群警觉，敌方开场初始敌意提高 6 点，须凭长时封能与安抚叠弱稳步平息敌意入契',
     lore: '枯井古亭下起出的水纹素白玉坠，静澜微荡可长久锁滞夜兽真息，令暴烈蓄势归于沉寂。',
@@ -2292,20 +2295,20 @@ export const RELICS: readonly RelicDef[] = [
     },
     drawback: {
       type: 'max_hp_mult',
-      value: 0.91,
+      value: 0.93,
     },
     benefitText:
       '所有木行技能与木行引爆伤害提高 44% 且保留完整过层休整与结契窗口（非木行技能不享受此加成），以跨族木行终极爆发压制土行强敌',
     drawbackText:
-      '古槐灵气峻烈折损根基，全队最大气血上限降低 9%，须靠护盾控场与高额木行速杀化解脆身风险',
+      '古槐灵气峻烈折损根基，全队最大气血上限降低 7%，须靠护盾控场与高额木行速杀化解脆身风险',
     lore: '古道残槐树心雕琢而成的苍绿玉圭，木气沛然勃发，催动木行攻势如老根破石。',
   },
 
-  // ==================== Batch 8A-Part1 新增地牢遗物 (dungeon +3 -> 29；零视野负向、全正交) ====================
+  // ==================== Batch 8A-Part1 新增战斗专精遗物 ([R58 P1-1] 正名归类为 combat，零视野负向、全正交) ====================
   {
     id: 'relic_stone_girdle',
     name: '负岩束带',
-    category: 'dungeon',
+    category: 'combat',
     rarity: 'common',
     synergyTags: ['seal'],
     benefit: {
@@ -2327,19 +2330,19 @@ export const RELICS: readonly RelicDef[] = [
   {
     id: 'relic_threshold_buckler',
     name: '守槛木牌',
-    category: 'dungeon',
+    category: 'combat',
     rarity: 'common',
     synergyTags: ['echo', 'burst'],
     benefit: {
       type: 'echo_ratio_bonus',
-      value: 0.58,
+      value: 0.5,
     },
     drawback: {
       type: 'hostility_delta',
       value: 6,
     },
     benefitText:
-      '回合末与换阵待发「回声」余响伤害提高 58%（当前仅幽鸣族技能附带回声）且保留完整血池、视野、直伤与过层休整，加速幽鸣回声连击节奏',
+      '回合末与换阵待发「回声」余响伤害提高 50%（当前仅幽鸣族技能附带回声；多件回声增幅叠加至多 +200% / ×3.00）且保留完整血池、视野、直伤与过层休整，加速幽鸣回声连击节奏',
     drawbackText:
       '木牌回振惊动暗廊兽群，敌方开场初始敌意提高 6 点，更宜凭高频回声速决战局',
     lore: '坍塌驿站门槛下挖出的包铜铁木手牌，牌面空腔能聚音回荡，令阵间余响倍增。',
@@ -2347,19 +2350,19 @@ export const RELICS: readonly RelicDef[] = [
   {
     id: 'relic_mist_lantern',
     name: '藏雾提灯',
-    category: 'dungeon',
+    category: 'combat',
     rarity: 'rare',
     synergyTags: ['echo', 'burst'],
     benefit: {
       type: 'echo_ratio_bonus',
-      value: 1.7,
+      value: 1.5,
     },
     drawback: {
       type: 'damage_mult',
       value: 0.97,
     },
     benefitText:
-      '回合末与换阵待发「回声」余响伤害提高 170%（当前仅幽鸣族技能附带回声）且保留完整血池、视野、过层休整与结契率，铸就幽鸣高额余响清场核心',
+      '回合末与换阵待发「回声」余响伤害提高 150%（×2.50；当前仅幽鸣族技能附带回声，多件回声增幅叠加至多 +200% / ×3.00）且保留完整血池、视野、过层休整与结契率，铸就幽鸣高额余响清场核心',
     drawbackText:
       '暗灯敛光微抑直锋杀意，全队直接伤害降低 3%（引爆结算不受此减成），更宜依托高频回声与状态引爆稳步推进',
     lore: '青纱罩面的薄铜藏雾灯，灯罩微震回响不绝，能将阵中每一次回声余波倍增扩散。',

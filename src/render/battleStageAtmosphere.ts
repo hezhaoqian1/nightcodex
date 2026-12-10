@@ -82,6 +82,16 @@ const BREATH_PERIOD_SEC = TWO_PI / BREATH_OMEGA;
 const CAUSTIC_OMEGA = 0.85;
 const CAUSTIC_PERIOD_SEC = TWO_PI / CAUSTIC_OMEGA;
 const ALL_FLOORS: readonly FloorNumber[] = Object.freeze([1, 2, 3, 4, 5]);
+const AMBIENT_WASH_FLOOR_SLOTS = 5;
+const MAX_CONSECUTIVE_AMBIENT_WASH_GRADIENT_FAILURES = 5;
+
+// Per-context cached unit-circle ambient dais wash radial gradients (5 fixed floor slots 0..4).
+const AMBIENT_WASH_GRADIENT_CACHE = new WeakMap<
+  CanvasRenderingContext2D,
+  Array<CanvasGradient | undefined>
+>();
+// Per-context consecutive gradient creation/stop failure latch (resets on success).
+const AMBIENT_WASH_GRADIENT_FAILURES = new WeakMap<CanvasRenderingContext2D, number>();
 
 // Pre-allocated frozen dash patterns — zero per-frame allocations.
 const EMPTY_DASH: readonly number[] = Object.freeze([]);
@@ -439,6 +449,67 @@ function fillDiamond(
   ctx.fill();
 }
 
+function recordAmbientWashGradientFailure(ctx: CanvasRenderingContext2D): void {
+  const next = (AMBIENT_WASH_GRADIENT_FAILURES.get(ctx) ?? 0) + 1;
+  AMBIENT_WASH_GRADIENT_FAILURES.set(ctx, next);
+}
+
+function resetAmbientWashGradientFailures(ctx: CanvasRenderingContext2D): void {
+  if (AMBIENT_WASH_GRADIENT_FAILURES.has(ctx)) {
+    AMBIENT_WASH_GRADIENT_FAILURES.delete(ctx);
+  }
+}
+
+function getOrCreateAmbientWashGradient(
+  ctx: CanvasRenderingContext2D,
+  palette: FloorBattleAtmospherePalette,
+): CanvasGradient | null {
+  const floorIdx = palette.floor - 1;
+  const existingSlots = AMBIENT_WASH_GRADIENT_CACHE.get(ctx);
+  if (existingSlots !== undefined) {
+    const cached = existingSlots[floorIdx];
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
+
+  if (
+    (AMBIENT_WASH_GRADIENT_FAILURES.get(ctx) ?? 0) >=
+    MAX_CONSECUTIVE_AMBIENT_WASH_GRADIENT_FAILURES
+  ) {
+    return null;
+  }
+
+  try {
+    if (typeof ctx.createRadialGradient !== 'function') {
+      return null;
+    }
+    const candidate = ctx.createRadialGradient(0, 0, 0.08, 0, 0, 1) as
+      | CanvasGradient
+      | null
+      | undefined;
+    if (candidate == null || typeof candidate.addColorStop !== 'function') {
+      recordAmbientWashGradientFailure(ctx);
+      return null;
+    }
+    candidate.addColorStop(0, palette.ambientInnerFill);
+    candidate.addColorStop(0.62, palette.ambientMidFill);
+    candidate.addColorStop(1, palette.ambientEdgeClear);
+
+    let slots = existingSlots;
+    if (slots === undefined) {
+      slots = new Array<CanvasGradient | undefined>(AMBIENT_WASH_FLOOR_SLOTS);
+      AMBIENT_WASH_GRADIENT_CACHE.set(ctx, slots);
+    }
+    slots[floorIdx] = candidate;
+    resetAmbientWashGradientFailures(ctx);
+    return candidate;
+  } catch {
+    recordAmbientWashGradientFailure(ctx);
+    return null;
+  }
+}
+
 function drawAmbientDaisWash(
   ctx: CanvasRenderingContext2D,
   palette: FloorBattleAtmospherePalette,
@@ -452,23 +523,7 @@ function drawAmbientDaisWash(
     ctx.translate(cx, cy);
     ctx.scale(washRx, washRy);
 
-    let grad: CanvasGradient | null = null;
-    if (typeof ctx.createRadialGradient === 'function') {
-      try {
-        const candidate = ctx.createRadialGradient(0, 0, 0.08, 0, 0, 1) as
-          | CanvasGradient
-          | null
-          | undefined;
-        if (candidate != null && typeof candidate.addColorStop === 'function') {
-          candidate.addColorStop(0, palette.ambientInnerFill);
-          candidate.addColorStop(0.62, palette.ambientMidFill);
-          candidate.addColorStop(1, palette.ambientEdgeClear);
-          grad = candidate;
-        }
-      } catch {
-        grad = null;
-      }
-    }
+    const grad = getOrCreateAmbientWashGradient(ctx, palette);
 
     ctx.beginPath();
     ctx.arc(0, 0, 1, 0, TWO_PI);

@@ -69,6 +69,10 @@ import {
   type BattleEntranceSnapshot,
 } from '../render/battleEntrance';
 import {
+  drawFloorBattleDaisAtmosphere,
+  type BattleStageAtmosphereParams,
+} from '../render/battleStageAtmosphere';
+import {
   BossStageDirector,
   drawBossEntranceWarning,
   drawBossHudBar,
@@ -4071,6 +4075,26 @@ const BATTLE_DAIS_NOTCH_STROKE = withAlpha(PALETTE.borderStrong, 0.34);
 const BATTLE_DAIS_ALLY_RIM = withAlpha(PALETTE.allyTeal, 0.12);
 const BATTLE_DAIS_FOE_RIM = withAlpha(PALETTE.foeOchre, 0.12);
 
+type MutableBattleStageAtmosphereParams = {
+  -readonly [K in keyof BattleStageAtmosphereParams]: BattleStageAtmosphereParams[K];
+};
+
+const BATTLE_DAIS_ATMOSPHERE_SCRATCH: MutableBattleStageAtmosphereParams = {
+  floor: 1,
+  width: VIEWPORT.width,
+  height: VIEWPORT.height,
+  daisCx: 605,
+  daisCy: 356,
+  outerRx: 330,
+  outerRy: 62,
+  innerRx: 278,
+  innerRy: 49,
+  elapsedSec: 0,
+  reducedMotion: false,
+  reducedStimulus: false,
+  isBoss: false,
+};
+
 const BATTLE_BOSS_ALTAR_CREST = withAlpha(PALETTE.amberMuted, 0.28);
 const BATTLE_BOSS_ALTAR_PHASE2 = withAlpha(PALETTE.amberPrimary, 0.22);
 const BATTLE_BOSS_ALTAR_PHASE2_INNER = withAlpha(PALETTE.amberPrimary, 0.14);
@@ -4683,7 +4707,11 @@ function drawBattleDuelingDais(
   ctx: CanvasRenderingContext2D,
   battle: BattleView,
   animTimeSec: number,
-  calmMode: boolean,
+  floor: number,
+  stageWidth: number,
+  stageHeight: number,
+  reducedMotion: boolean,
+  reducedStimulus: boolean,
 ): void {
   const cx = 605;
   const cy = 356;
@@ -4691,6 +4719,8 @@ function drawBattleDuelingDais(
   const ry = 62;
   const innerRx = 278;
   const innerRy = 49;
+  const calmMode = reducedMotion || reducedStimulus;
+  const bossStage = normalizeBossStage(battle.bossStage);
 
   ctx.save();
   try {
@@ -4699,6 +4729,32 @@ function drawBattleDuelingDais(
     ctx.fillStyle = BATTLE_DAIS_FLOOR_FILL;
     ctx.fill();
 
+    // 1b. Floor-specific procedural architectural atmosphere & ambient rim depth (strictly beneath twin stone rings & units)
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.floor = floor;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.width = stageWidth;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.height = stageHeight;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.daisCx = cx;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.daisCy = cy;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.outerRx = rx;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.outerRy = ry;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.innerRx = innerRx;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.innerRy = innerRy;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.elapsedSec = animTimeSec;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.reducedMotion = reducedMotion;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.reducedStimulus = reducedStimulus;
+    BATTLE_DAIS_ATMOSPHERE_SCRATCH.isBoss = bossStage !== null;
+    const preAtmoAlpha = getFiniteGlobalAlpha(ctx);
+    try {
+      drawFloorBattleDaisAtmosphere(ctx, BATTLE_DAIS_ATMOSPHERE_SCRATCH);
+    } finally {
+      try {
+        ctx.globalAlpha = preAtmoAlpha;
+      } catch {
+        // Degrade cleanly on read-only/throwing canvas mocks.
+      }
+    }
+
+    traceEllipseSafe(ctx, cx, cy, rx, ry);
     ctx.strokeStyle = BATTLE_DAIS_OUTER_RING;
     ctx.lineWidth = 1.4;
     ctx.stroke();
@@ -4734,7 +4790,6 @@ function drawBattleDuelingDais(
     ctx.stroke();
 
     // 2. Boss ancient-altar outer diamond-crest floor inscription beneath units
-    const bossStage = normalizeBossStage(battle.bossStage);
     if (bossStage !== null) {
       // Phase I calm base ancient-altar diamond crest
       traceDiamond(ctx, cx, cy, 368, 76, 1, 1, 0);
@@ -20560,7 +20615,10 @@ export class ExploreScene extends Phaser.Scene {
   // ===========================================================================
 
   private getBackdropDungeonKey(width: number, height: number): string {
-    const d = this.currentVm.dungeon;
+    const d = this.currentVm?.dungeon ?? null;
+    if (d == null) {
+      return '';
+    }
     const seed = this.runState?.seed ?? '';
     const secretRooms =
       this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
@@ -20604,23 +20662,33 @@ export class ExploreScene extends Phaser.Scene {
     this.battleBackdropHeight = 0;
     this.battleBackdropSecretRoomsRef = undefined;
     this.battleBackdropSecretBits = 0;
-    if (stale != null) {
+    if (stale != null && typeof stale === 'object') {
       zeroCanvasSafe(stale);
     }
   }
 
-  private bakeBattleBackdropCanvas(width: number, height: number): boolean {
+  private bakeBattleBackdropCanvas(
+    width: number,
+    height: number,
+    resetBreakerOnSuccess = true,
+  ): boolean {
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       this.clearBattleBackdropCache();
       return false;
     }
-    const d = this.currentVm.dungeon;
+    const d = this.currentVm?.dungeon ?? null;
+    if (d == null) {
+      this.clearBattleBackdropCache();
+      return false;
+    }
     const seed = this.runState?.seed ?? '';
     const secretRooms =
       this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
     const secretBits = this.computeBackdropSecretBits(secretRooms);
     if (
-      this.battleBackdropCanvas !== null &&
+      this.battleBackdropCanvas != null &&
+      typeof this.battleBackdropCanvas === 'object' &&
+      typeof this.battleBackdropKey === 'string' &&
       this.battleBackdropKey !== '' &&
       this.battleBackdropDungeonRef === d &&
       this.battleBackdropSeed === seed &&
@@ -20635,9 +20703,11 @@ export class ExploreScene extends Phaser.Scene {
     }
     const key = this.getBackdropDungeonKey(width, height);
     if (
-      this.battleBackdropCanvas !== null &&
+      this.battleBackdropCanvas != null &&
+      typeof this.battleBackdropCanvas === 'object' &&
       this.battleBackdropCanvas.width === width &&
       this.battleBackdropCanvas.height === height &&
+      key !== '' &&
       this.battleBackdropKey === key
     ) {
       this.battleBackdropDungeonRef = d;
@@ -20661,7 +20731,7 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBattleBackdropCache();
       return false;
     }
-    const reuse = this.battleBackdropCanvas;
+    const reuse = this.battleBackdropCanvas ?? null;
     this.battleBackdropCanvas = null;
     this.battleBackdropKey = '';
     this.battleBackdropDungeonRef = null;
@@ -20679,8 +20749,8 @@ export class ExploreScene extends Phaser.Scene {
         return false;
       }
     }
-    if (cache == null || typeof cache.getContext !== 'function') {
-      if (cache != null) {
+    if (cache == null || typeof cache !== 'object' || typeof cache.getContext !== 'function') {
+      if (cache != null && typeof cache === 'object') {
         zeroCanvasSafe(cache);
       }
       recordOffscreenBreakerFailure(this.battleBackdropBreaker, createElement);
@@ -20699,7 +20769,11 @@ export class ExploreScene extends Phaser.Scene {
       drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
       const spotlightOverlay = this.ensureBattleSpotlightCanvas(width, height);
       let blittedSpotlight = false;
-      if (spotlightOverlay !== null && typeof cacheCtx.drawImage === 'function') {
+      if (
+        spotlightOverlay != null &&
+        typeof spotlightOverlay === 'object' &&
+        typeof cacheCtx.drawImage === 'function'
+      ) {
         try {
           cacheCtx.drawImage(spotlightOverlay, 0, 0);
           blittedSpotlight = true;
@@ -20719,7 +20793,9 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropHeight = height;
       this.battleBackdropSecretRoomsRef = secretRooms;
       this.battleBackdropSecretBits = secretBits;
-      recordOffscreenBreakerSuccess(this.battleBackdropBreaker, createElement);
+      if (resetBreakerOnSuccess) {
+        recordOffscreenBreakerSuccess(this.battleBackdropBreaker, createElement);
+      }
       baked = true;
       return true;
     } catch {
@@ -20736,21 +20812,36 @@ export class ExploreScene extends Phaser.Scene {
     ctx: CanvasRenderingContext2D,
     width: number,
     height: number,
-  ): void {
+  ): boolean {
     if (typeof ctx.drawImage === 'function') {
-      const ready = this.bakeBattleBackdropCanvas(width, height);
+      const ready = this.bakeBattleBackdropCanvas(width, height, false);
 
       if (
         ready &&
-        this.battleBackdropCanvas !== null &&
+        this.battleBackdropCanvas != null &&
+        typeof this.battleBackdropCanvas === 'object' &&
         this.battleBackdropCanvas.width === width &&
         this.battleBackdropCanvas.height === height &&
+        typeof this.battleBackdropKey === 'string' &&
         this.battleBackdropKey !== ''
       ) {
+        const createElement =
+          typeof document !== 'undefined' &&
+          document !== null &&
+          typeof document.createElement === 'function'
+            ? document.createElement
+            : null;
         try {
           ctx.drawImage(this.battleBackdropCanvas, 0, 0);
-          return;
+          if (createElement !== null) {
+            recordOffscreenBreakerSuccess(this.battleBackdropBreaker, createElement);
+          }
+          return true;
         } catch {
+          this.clearBattleBackdropCache();
+          if (createElement !== null) {
+            recordOffscreenBreakerFailure(this.battleBackdropBreaker, createElement);
+          }
           // Fall through to direct viewport + veil render when drawImage throws
         }
       }
@@ -20760,6 +20851,7 @@ export class ExploreScene extends Phaser.Scene {
     drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
     ctx.fillStyle = BATTLE_VEIL_FALLBACK;
     ctx.fillRect(0, 0, width, height);
+    return false;
   }
 
   private renderBattleStage(
@@ -20777,7 +20869,8 @@ export class ExploreScene extends Phaser.Scene {
       drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
       let blittedSpotlight = false;
       if (
-        this.battleSpotlightCanvas !== null &&
+        this.battleSpotlightCanvas != null &&
+        typeof this.battleSpotlightCanvas === 'object' &&
         this.battleSpotlightCanvas.width === width &&
         this.battleSpotlightCanvas.height === height &&
         typeof ctx.drawImage === 'function'
@@ -20862,16 +20955,25 @@ export class ExploreScene extends Phaser.Scene {
       ((Number.isFinite(bossStage.hp) && bossStage.hp > 0) ||
         primaryFoe === null ||
         primaryFoe.isBoss);
+    const stageFloor =
+      typeof this.currentVm?.dungeon?.floor === 'number' &&
+      Number.isFinite(this.currentVm.dungeon.floor)
+        ? this.currentVm.dungeon.floor
+        : (this.runState?.floor ?? 1);
     ctx.save();
     try {
       ctx.translate(camX, camY);
 
-      // Mid-ground twin-ring carved stone dueling dais + boss ancient-altar diamond crest
+      // Mid-ground twin-ring carved stone dueling dais + 5-floor procedural atmosphere + boss ancient-altar diamond crest
       drawBattleDuelingDais(
         ctx,
         battle,
         this.getAnimTimeSec(),
-        this.reducedMotion || this.reducedStimulus,
+        stageFloor,
+        width,
+        height,
+        this.reducedMotion,
+        this.reducedStimulus,
       );
 
       const allowBackAllyHover =

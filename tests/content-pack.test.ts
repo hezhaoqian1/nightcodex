@@ -584,7 +584,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1300 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1500 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -2501,7 +2501,12 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
 
     // 3. P2-4: docs/CODEX.md live summary ranges & relic_corridor_chime multiplier must match data
     const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
-    expect(codexDoc, 'CODEX.md must list relic_corridor_chime multiplier as ×2.80').toContain('`回廊编磬`（×2.80）');
+    const corridorChimeVal = CODEX_DATASET.relics.find((r) => r.id === 'relic_corridor_chime')?.benefit.value ?? 0;
+    const corridorChimeMult = (1 + corridorChimeVal).toFixed(2);
+    expect(
+      codexDoc,
+      `CODEX.md must list relic_corridor_chime multiplier as ×${corridorChimeMult}`,
+    ).toContain(`\`回廊编磬\`（×${corridorChimeMult}）`);
     const minHpPctDmg = Math.min(
       ...CODEX_DATASET.skills
         .filter((s) => s.cost.type === 'hp_pct')
@@ -3668,8 +3673,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('4edf72f1');
-    expect(parityDoc).toContain('4edf72f1');
+    expect(balanceDoc).toContain('36a22d4a');
+    expect(parityDoc).toContain('36a22d4a');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3746,7 +3751,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '4edf72f1', '0121af30', '0f6cbb61e4568091', 'e05502977c5e958b', 'abbdbc3fc964904d', '2dfbdad6a0abb994'] as const) {
+    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '36a22d4a', '2db500f6', 'be6de5e6fd45145c', 'cbf1b2dad291d834', '1a109861ed67f957', '13d76a5a27abac5c'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3825,8 +3830,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('0121af30');
-    expect(parityDoc).toContain('0121af30');
+    expect(balanceDoc).toContain('2db500f6');
+    expect(parityDoc).toContain('2db500f6');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -4488,23 +4493,23 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(liveRelicById.get('relic_locust_gui')).toMatchObject({
       category: 'combat',
       effects: [{ hook: 'on_hit', elementFilter: 'wood', op: { op: 'add_damage_bp', value: 4400 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -900 } },
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -700 } },
     });
     expect(liveRelicById.get('relic_stone_girdle')).toMatchObject({
-      category: 'dungeon',
+      category: 'combat',
       effects: [{ hook: 'on_hit', clanFilter: 'seal', triggerStatusId: 'charge_lock', op: { op: 'apply_status', statusId: 'charge_lock', stacks: 2 } }],
       downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_threshold_buckler')).toMatchObject({
-      category: 'dungeon',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 5800 } }],
+      category: 'combat',
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 5000 } }],
       dungeonMod: { floorHostilityDelta: 6 },
     });
     expect(liveRelicById.get('relic_threshold_buckler')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_mist_lantern')).toMatchObject({
-      category: 'dungeon',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 17000 } }],
+      category: 'combat',
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 15000 } }],
       downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_mist_lantern')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
@@ -5647,5 +5652,94 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
         expect(op && 'value' in op ? op.value : undefined).toBe(0);
       }
     }
+  });
+
+  it('[Q10d-2] guards Symbol/null-proto enc.kind & unknown enum defaults, deduplicates skills/relics/affixes first-wins, isolates throwing getters, and enforces pure-F5 allowEvade=false', () => {
+    const enc0 = CODEX_DATASET.encounters[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const af0 = CODEX_DATASET.affixes[0]!;
+
+    // 1. Symbol / null-proto enc.kind & bogus relic modifier type must not throw TypeError or leak raw primitives
+    let badPack: ReturnType<typeof buildContentPack> | undefined;
+    expect(() => {
+      badPack = buildContentPack({
+        species: [CODEX_DATASET.species[0]!],
+        skills: [
+          {
+            ...sk0,
+            id: 'sk_q10d_bad',
+            target: Symbol('tgt') as unknown as typeof sk0.target,
+            cost: { type: 'bogus_cost' } as unknown as typeof sk0.cost,
+          },
+        ],
+        affixes: [],
+        relics: [
+          {
+            ...rl0,
+            id: 'rl_q10d_bad',
+            category: 'bogus_cat' as unknown as typeof rl0.category,
+            benefit: { type: 'bogus_mod' as unknown as typeof rl0.benefit.type, value: 1 },
+            drawback: { type: Symbol('bad') as unknown as typeof rl0.drawback.type, value: 1 },
+          },
+        ],
+        encounters: [
+          { ...enc0, id: 'enc_sym_kind', kind: Symbol('k') as unknown as typeof enc0.kind },
+          { ...enc0, id: 'enc_np_kind', kind: Object.create(null) as unknown as typeof enc0.kind },
+        ],
+      });
+    }).not.toThrow();
+    expect(typeof badPack?.relics[0]?.effects[0]).toBe('object');
+    expect(typeof badPack?.relics[0]?.downside).toBe('object');
+    expect(badPack?.relics[0]?.category).toBe('combat');
+    expect(badPack?.skills[0]?.target).toBe('enemy_active');
+    expect(badPack?.skills[0]?.cost).toEqual({ type: 'none', amount: 0 });
+
+    // 2. First-wins ID deduplication across skills, relics, and affixes
+    const dupPack = buildContentPack({
+      species: [],
+      skills: [{ ...sk0, name: '首技能' }, { ...sk0, name: '次技能' }],
+      relics: [{ ...rl0, name: '首遗物' }, { ...rl0, name: '次遗物' }],
+      affixes: [{ ...af0, name: '首词条' }, { ...af0, name: '次词条' }],
+      encounters: [],
+    });
+    expect(dupPack.skills).toHaveLength(1);
+    expect(dupPack.skills[0]?.name).toBe('首技能');
+    expect(dupPack.relics).toHaveLength(1);
+    expect(dupPack.relics[0]?.name).toBe('首遗物');
+    expect(dupPack.affixes).toHaveLength(1);
+    expect(dupPack.affixes[0]?.name).toBe('首词条');
+
+    // 3. Pure Floor 5 non-boss encounter with allowEvade: true still emits allowEvade: false in CONTENT_PACK
+    const pureF5Pack = buildContentPack({
+      species: CODEX_DATASET.species,
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          ...enc0,
+          id: 'enc_pure_f5_evade',
+          floorMin: 5,
+          floorMax: 5,
+          kind: 'normal',
+          allowEvade: true,
+        },
+      ],
+    });
+    expect(pureF5Pack.encounters.length).toBeGreaterThan(0);
+    expect(pureF5Pack.encounters.every((e) => e.allowEvade === false)).toBe(true);
+
+    // 4. Throwing top-level and nested getters are isolated instead of crashing buildContentPack
+    const hostileDs = {
+      get species(): never {
+        throw new Error('BOOM_SPECIES');
+      },
+      skills: [{ get id(): never { throw new Error('BOOM_SKILL'); } }],
+      relics: [],
+      affixes: [],
+      encounters: [],
+    } as unknown as CodexDataset;
+    expect(() => buildContentPack(hostileDs)).not.toThrow();
   });
 });

@@ -148,8 +148,11 @@ interface MockCanvasOptions {
   readonly omitEllipse?: boolean;
   readonly omitRadialGradient?: boolean;
   readonly nullRadialGradient?: boolean;
+  readonly shouldReturnNullRadialGradient?: (callCount: number) => boolean;
   readonly throwOnRadialGradient?: boolean;
+  readonly shouldThrowOnRadialGradient?: (callCount: number) => boolean;
   readonly throwOnAddColorStop?: boolean;
+  readonly shouldThrowOnAddColorStop?: (gradCallCount: number, stopIndex: number) => boolean;
   readonly omitSetLineDash?: boolean;
   readonly throwOnSetLineDash?: boolean;
   readonly throwOnGlobalAlphaGet?: boolean;
@@ -442,22 +445,29 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
       y1: number,
       r1: number,
     ) => {
-      bump('createRadialGradient');
+      const gradCall = bump('createRadialGradient');
       checkNums('createRadialGradient', [x0, y0, r0, x1, y1, r1]);
-      if (options.throwOnRadialGradient) {
+      if (options.throwOnRadialGradient || options.shouldThrowOnRadialGradient?.(gradCall)) {
         throw new Error('Injected createRadialGradient failure');
       }
-      if (options.nullRadialGradient) {
+      if (options.nullRadialGradient || options.shouldReturnNullRadialGradient?.(gradCall)) {
         return null;
       }
       const stops: Array<{ readonly offset: number; readonly color: string }> = [];
+      let stopIndex = 0;
       const grad: RecordedGradient = {
         kind: 'radial',
         args: [x0, y0, r0, x1, y1, r1],
         stops,
         addColorStop(offset: number, color: string) {
+          bump('addColorStop');
+          const currentStopIndex = stopIndex;
+          stopIndex += 1;
           checkNums('addColorStop', [offset]);
-          if (options.throwOnAddColorStop) {
+          if (
+            options.throwOnAddColorStop ||
+            options.shouldThrowOnAddColorStop?.(gradCall, currentStopIndex)
+          ) {
             throw new Error('Injected addColorStop failure');
           }
           stops.push({ offset, color });
@@ -1335,5 +1345,245 @@ describe('Art R10 #6: Zero WITH_ALPHA_CACHE churn, zero Math.random, zero shadow
     const drawEntryIdx = src.indexOf('function drawAmbientDaisWash');
     expect(drawEntryIdx).toBeGreaterThan(0);
     expect(src.slice(drawEntryIdx)).not.toContain('withAlpha(');
+  });
+});
+
+// =============================================================================
+// 9. Per-Context Ambient Dais Wash Gradient Caching & 5-Failure Breaker (R94-2)
+// =============================================================================
+
+describe('Art R94-2: Per-context ambient dais wash gradient caching & 5-failure breaker', () => {
+  it('invokes createRadialGradient exactly 1 time across 60 consecutive frames on the same (ctx, floor)', () => {
+    const rec = createRecordingCtx({ initialAlpha: 0.72 });
+    const pal = getFloorBattleAtmospherePalette(3);
+    const washStyles: Array<string | RecordedGradient> = [];
+
+    for (let frame = 0; frame < 60; frame += 1) {
+      const paintStart = rec.paints.length;
+      const ok = drawFloorBattleDaisAtmosphere(
+        rec.ctx,
+        makeParams({
+          floor: 3,
+          elapsedSec: frame / 60,
+          outerRx: 320 + (frame % 5) * 4,
+          outerRy: 60 + (frame % 3) * 2,
+          isBoss: frame % 2 === 0,
+        }),
+      );
+      expect(ok).toBe(true);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.ctx.globalAlpha).toBeCloseTo(0.72, 9);
+
+      const frameWashFill = rec.paints.slice(paintStart).find((p) => p.kind === 'fill');
+      expect(frameWashFill).toBeDefined();
+      washStyles.push(frameWashFill!.style);
+    }
+
+    expect(rec.opCounts.createRadialGradient).toBe(1);
+    expect(rec.opCounts.addColorStop).toBe(3);
+    expect(rec.gradients.length).toBe(1);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+
+    const cachedGrad = rec.gradients[0]!;
+    expect(cachedGrad.args).toEqual([0, 0, 0.08, 0, 0, 1]);
+    expect(cachedGrad.stops).toEqual([
+      { offset: 0, color: pal.ambientInnerFill },
+      { offset: 0.62, color: pal.ambientMidFill },
+      { offset: 1, color: pal.ambientEdgeClear },
+    ]);
+    for (const style of washStyles) {
+      expect(style).toBe(cachedGrad);
+    }
+  });
+
+  it('creates exactly 5 distinct cached gradients (1 per floor) on the same ctx across 5 x 20 = 100 frames', () => {
+    const rec = createRecordingCtx();
+    const gradByFloor = new Map<FloorNumber, RecordedGradient>();
+
+    for (let round = 0; round < 20; round += 1) {
+      for (const floor of ALL_FLOORS) {
+        const paintStart = rec.paints.length;
+        const ok = drawFloorBattleDaisAtmosphere(
+          rec.ctx,
+          makeParams({ floor, elapsedSec: round * 0.25 + floor * 0.1 }),
+        );
+        expect(ok).toBe(true);
+        expect(rec.getSaveDepth()).toBe(0);
+
+        const washFill = rec.paints.slice(paintStart).find((p) => p.kind === 'fill');
+        expect(washFill).toBeDefined();
+        expect(isRecordedGradient(washFill!.style)).toBe(true);
+        const grad = washFill!.style as RecordedGradient;
+
+        const existing = gradByFloor.get(floor);
+        if (existing === undefined) {
+          gradByFloor.set(floor, grad);
+        } else {
+          expect(grad).toBe(existing);
+        }
+      }
+    }
+
+    expect(rec.opCounts.createRadialGradient).toBe(5);
+    expect(rec.opCounts.addColorStop).toBe(15);
+    expect(rec.gradients.length).toBe(5);
+    expect(new Set(gradByFloor.values()).size).toBe(5);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+
+    for (const floor of ALL_FLOORS) {
+      const pal = getFloorBattleAtmospherePalette(floor);
+      expect(gradByFloor.get(floor)?.stops).toEqual([
+        { offset: 0, color: pal.ambientInnerFill },
+        { offset: 0.62, color: pal.ambientMidFill },
+        { offset: 1, color: pal.ambientEdgeClear },
+      ]);
+    }
+  });
+
+  it('isolates cached CanvasGradient instances and failure latches across distinct contexts', () => {
+    const recA = createRecordingCtx();
+    const recB = createRecordingCtx();
+
+    for (let frame = 0; frame < 10; frame += 1) {
+      expect(drawFloorBattleDaisAtmosphere(recA.ctx, makeParams({ floor: 2, elapsedSec: frame }))).toBe(true);
+      expect(drawFloorBattleDaisAtmosphere(recB.ctx, makeParams({ floor: 2, elapsedSec: frame }))).toBe(true);
+    }
+
+    expect(recA.opCounts.createRadialGradient).toBe(1);
+    expect(recB.opCounts.createRadialGradient).toBe(1);
+    expect(recA.gradients.length).toBe(1);
+    expect(recB.gradients.length).toBe(1);
+    expect(recA.gradients[0]).not.toBe(recB.gradients[0]);
+
+    // Tripping the 5-failure latch on a broken ctx must never affect a healthy sibling ctx
+    const broken = createRecordingCtx({ throwOnRadialGradient: true });
+    for (let frame = 0; frame < 10; frame += 1) {
+      expect(drawFloorBattleDaisAtmosphere(broken.ctx, makeParams({ floor: 1 }))).toBe(true);
+    }
+    expect(broken.opCounts.createRadialGradient).toBe(5);
+
+    const healthy = createRecordingCtx();
+    expect(drawFloorBattleDaisAtmosphere(healthy.ctx, makeParams({ floor: 1 }))).toBe(true);
+    expect(healthy.opCounts.createRadialGradient).toBe(1);
+    expect(healthy.gradients.length).toBe(1);
+  });
+
+  it('never poisons cache on transient createRadialGradient, partial addColorStop, or null failures and recovers cleanly', () => {
+    // 1. Transient createRadialGradient throws for first 3 calls, recovers on 4th
+    const transientCreateRec = createRecordingCtx({
+      initialAlpha: 0.85,
+      shouldThrowOnRadialGradient: (call) => call <= 3,
+    });
+    const pal1 = getFloorBattleAtmospherePalette(1);
+    const createWashStyles: Array<string | RecordedGradient> = [];
+    for (let frame = 0; frame < 12; frame += 1) {
+      const paintStart = transientCreateRec.paints.length;
+      expect(
+        drawFloorBattleDaisAtmosphere(transientCreateRec.ctx, makeParams({ floor: 1, elapsedSec: frame })),
+      ).toBe(true);
+      expect(transientCreateRec.getSaveDepth()).toBe(0);
+      expect(transientCreateRec.ctx.globalAlpha).toBeCloseTo(0.85, 9);
+      createWashStyles.push(
+        transientCreateRec.paints.slice(paintStart).find((p) => p.kind === 'fill')!.style,
+      );
+    }
+    expect(transientCreateRec.opCounts.createRadialGradient).toBe(4);
+    expect(transientCreateRec.opCounts.addColorStop).toBe(3);
+    expect(transientCreateRec.gradients.length).toBe(1);
+    for (let i = 0; i < 3; i += 1) {
+      expect(createWashStyles[i]).toBe(pal1.ambientFallbackFill);
+    }
+    for (let i = 3; i < 12; i += 1) {
+      expect(createWashStyles[i]).toBe(transientCreateRec.gradients[0]);
+    }
+
+    // 2. Transient partial addColorStop throw on stop #2 (index 1) for first 2 calls — never caches partial gradient
+    const transientStopRec = createRecordingCtx({
+      shouldThrowOnAddColorStop: (gradCall, stopIdx) => gradCall <= 2 && stopIdx === 1,
+    });
+    const pal4 = getFloorBattleAtmospherePalette(4);
+    const stopWashStyles: Array<string | RecordedGradient> = [];
+    for (let frame = 0; frame < 12; frame += 1) {
+      const paintStart = transientStopRec.paints.length;
+      expect(
+        drawFloorBattleDaisAtmosphere(transientStopRec.ctx, makeParams({ floor: 4, elapsedSec: frame })),
+      ).toBe(true);
+      expect(transientStopRec.getSaveDepth()).toBe(0);
+      stopWashStyles.push(
+        transientStopRec.paints.slice(paintStart).find((p) => p.kind === 'fill')!.style,
+      );
+    }
+    expect(transientStopRec.opCounts.createRadialGradient).toBe(3);
+    expect(transientStopRec.opCounts.addColorStop).toBe(7); // 2 failed calls x 2 stops + 1 complete call x 3 stops
+    const goodGrad = transientStopRec.gradients[2]!;
+    expect(goodGrad.stops.length).toBe(3);
+    for (let i = 0; i < 2; i += 1) {
+      expect(stopWashStyles[i]).toBe(pal4.ambientFallbackFill);
+    }
+    for (let i = 2; i < 12; i += 1) {
+      expect(stopWashStyles[i]).toBe(goodGrad);
+    }
+
+    // 3. Transient null return for first 2 calls, recovers on 3rd
+    const transientNullRec = createRecordingCtx({
+      shouldReturnNullRadialGradient: (call) => call <= 2,
+    });
+    const pal2 = getFloorBattleAtmospherePalette(2);
+    const nullWashStyles: Array<string | RecordedGradient> = [];
+    for (let frame = 0; frame < 10; frame += 1) {
+      const paintStart = transientNullRec.paints.length;
+      expect(
+        drawFloorBattleDaisAtmosphere(transientNullRec.ctx, makeParams({ floor: 2, elapsedSec: frame })),
+      ).toBe(true);
+      expect(transientNullRec.getSaveDepth()).toBe(0);
+      nullWashStyles.push(
+        transientNullRec.paints.slice(paintStart).find((p) => p.kind === 'fill')!.style,
+      );
+    }
+    expect(transientNullRec.opCounts.createRadialGradient).toBe(3);
+    expect(transientNullRec.opCounts.addColorStop).toBe(3);
+    for (let i = 0; i < 2; i += 1) {
+      expect(nullWashStyles[i]).toBe(pal2.ambientFallbackFill);
+    }
+    for (let i = 2; i < 10; i += 1) {
+      expect(nullWashStyles[i]).toBe(transientNullRec.gradients[0]);
+    }
+  });
+
+  it('latches cleanly after 5 permanent gradient failures and falls back to ambientFallbackFill with balanced ctx state', () => {
+    const permanentFailureModes: ReadonlyArray<{
+      readonly label: string;
+      readonly opts: MockCanvasOptions;
+    }> = [
+      { label: 'throwOnRadialGradient', opts: { throwOnRadialGradient: true, initialAlpha: 0.65 } },
+      { label: 'throwOnAddColorStop', opts: { throwOnAddColorStop: true, initialAlpha: 0.65 } },
+      { label: 'nullRadialGradient', opts: { nullRadialGradient: true, initialAlpha: 0.65 } },
+    ];
+
+    for (const mode of permanentFailureModes) {
+      const rec = createRecordingCtx(mode.opts);
+
+      for (let frame = 0; frame < 25; frame += 1) {
+        const floor = ALL_FLOORS[frame % ALL_FLOORS.length]!;
+        const pal = getFloorBattleAtmospherePalette(floor);
+        const paintStart = rec.paints.length;
+
+        expect(
+          drawFloorBattleDaisAtmosphere(
+            rec.ctx,
+            makeParams({ floor, elapsedSec: frame * 0.1, isBoss: frame % 3 === 0 }),
+          ),
+          `${mode.label} frame=${frame}`,
+        ).toBe(true);
+        expect(rec.getSaveDepth(), `${mode.label} frame=${frame}`).toBe(0);
+        expect(rec.ctx.globalAlpha).toBeCloseTo(0.65, 9);
+
+        const washFill = rec.paints.slice(paintStart).find((p) => p.kind === 'fill');
+        expect(washFill?.style, `${mode.label} frame=${frame}`).toBe(pal.ambientFallbackFill);
+      }
+
+      expect(rec.opCounts.createRadialGradient, `${mode.label} must latch after 5 attempts`).toBe(5);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+    }
   });
 });

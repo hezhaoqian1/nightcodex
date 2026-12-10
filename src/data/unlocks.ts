@@ -203,7 +203,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 20 },
     title: '裂檐铜铎',
     conditionLabel: '兽谱累计入谱 20 种夜兽',
-    detail: '开局遗物（罕见·战斗）：幽鸣族回声余响额外放大 60%，结契成功率降低 1%。',
+    detail: '开局遗物（罕见·战斗）：幽鸣族回声余响额外放大 60%（多件回声增幅叠加至多 +200% / ×3.00），结契成功率降低 1%。',
   },
   {
     id: 'starter_corrode_abyss',

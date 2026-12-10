@@ -4099,6 +4099,44 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
         ['sample-shot.png'],
       ),
     ).toEqual([]);
+    // e996caef Finding #6 [P2]: dotted PNG filenames, directory prefix validation, and inline bash `#` comments
+    expect(
+      auditPlaytestDocSyntax(
+        'node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=42 --port=16788 # quick repro\nSee `v1.2-boss.png` and `tools/playtest/screens/seed42.final.png`',
+        ['v1.2-boss.png', 'seed42.final.png'],
+      ),
+    ).toEqual([]);
+    expect(
+      auditPlaytestDocSyntax(
+        'node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=42 --screenshots="../.tmp/shot#1" --json # trailing comment',
+        [],
+      ),
+    ).toEqual([]);
+    expect(
+      auditPlaytestDocSyntax(
+        'See `docs/wrong-dir/seed42-normal-run1-final.png`',
+        ['seed42-normal-run1-final.png'],
+      ).some((e) => e.includes('invalid screenshot directory prefix')),
+    ).toBe(true);
+    // 58e3084e P1: absolute POSIX/Windows paths, double-slash paths, leading _/- PNGs must be caught; .bak/digit suffixes ignored
+    for (const badDoc of [
+      'See `/tmp/missing.png`',
+      'See `D:/learn-data/missing.png`',
+      'See `C:\\Users\\dev\\missing.png`',
+      'See `tools/playtest/screens//missing.png`',
+      'See `_missing.png` and `-missing.png`',
+    ]) {
+      expect(auditPlaytestDocSyntax(badDoc, []).length, `should flag ${badDoc}`).toBeGreaterThan(0);
+    }
+    expect(
+      auditPlaytestDocSyntax(
+        'See `/wrong/dir/seed42-normal-run1-final.png` and `seed42-normal-run1-final.png`',
+        ['seed42-normal-run1-final.png'],
+      ).some((e) => e.includes('invalid screenshot directory prefix')),
+    ).toBe(true);
+    expect(
+      auditPlaytestDocSyntax('Ignore `foo.png.bak` and `foo.png2`; keep `v1.2-boss.png`.', ['v1.2-boss.png']),
+    ).toEqual([]);
 
     // === (4) Finding #5: 4F corrode_tide warning dry-tile 1-step escape ===
     const baseState = createShadowRun(42, 5);

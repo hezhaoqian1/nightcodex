@@ -13,9 +13,12 @@ import {
   createRun,
   step,
   type BossArchetypeId,
+  type ContentPack,
   type CreatureInstance,
+  type Element,
   type RunState,
   type SimEvent,
+  type SkillDef,
   type StarterCreatureSpec,
 } from '../src/sim/index';
 import {
@@ -1091,5 +1094,1663 @@ describe('R14 Track B #5: Switch-forecast boss parity (single-transition per ste
     const forecast = vm.party[1]?.switchForecast;
     expect(forecast).toBeDefined();
     expect(forecast!.estimatedNetDamage).toBe(liveBenchHpLoss);
+  });
+});
+
+// =============================================================================
+// Audit cbb999eb Closures (#2, #3, #5b)
+// =============================================================================
+
+describe('Audit cbb999eb #2/#3/#5b: Boss whisper ult+phase retention, switch-forecast parity, and tactical hint element fallback', () => {
+  it('#2 [P1] formatLatestWhisper preserves Boss Ultimate + Phase Transition + Element Shift + Charge Start in same turn (live step() parity & <= 55 CJK-em)', () => {
+    const base = enterFirstBattle(14601, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'seal_stele' },
+    ]);
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p2Charge = spec.phaseCharges[2]!;
+
+    // 1. Live step() parity: f5_abyss_fume in Phase 2 (Water) at 46/100 HP with corrode:1 unleashes P2 ultimate
+    // 「冥渊覆潮」, then EOT corrode pushes it to 45 (P2->P3 threshold) -> boss_phase_changed(2->3) +
+    // boss_element_shifted(water->wood) + chargeOnEnter boss_charge_started(破晓毒渊). Party survives.
+    const fumeBoss = makeCreature('corrode_fume', 'boss_f5_ult_then_p3', 'front', {
+      element: 'water',
+      hp: 46,
+      maxHp: 100,
+      atk: 20,
+      def: 14,
+      spd: 6,
+      shield: 0,
+      statuses: [{ id: 'corrode', stacks: 1, duration: 1 }],
+      powerScaleBp: 10000,
+    });
+    const leadUnit = makeCreature('echo_eave', base.party.members[0]!.uid, 'front', {
+      hp: 500,
+      maxHp: 500,
+      def: 20,
+      spd: 20,
+      shield: 40,
+    });
+    const benchUnit = makeCreature('seal_stele', base.party.members[1]!.uid, 'back', {
+      element: 'earth',
+      hp: 500,
+      maxHp: 500,
+      def: 20,
+      spd: 10,
+      shield: 40,
+    });
+    const liveState: RunState = {
+      ...base,
+      tick: 42,
+      floor: 5,
+      relics: [],
+      party: {
+        ...base.party,
+        activeIndex: 0,
+        members: [leadUnit, benchUnit],
+      },
+      battle: {
+        ...base.battle!,
+        turn: 4,
+        isBoss: true,
+        encounterId: 'enc_f5_boss_abyss_fume',
+        pactTargetUid: fumeBoss.uid,
+        enemies: [fumeBoss],
+        enemyIntents: [
+          {
+            actorUid: fumeBoss.uid,
+            skillId: p2Charge.ultimateId,
+            targetSide: 'player',
+            targetRow: 'all',
+            estimatedDamage: 60,
+          },
+        ],
+        bossState: {
+          archetypeId: 'f5_abyss_fume',
+          bossUid: fumeBoss.uid,
+          phase: 2,
+          maxPhases: 3,
+          phaseThresholdsBp: [7000, 4500],
+          turnsSinceCharge: 0,
+          summonCount: 1,
+          charge: {
+            ultimateId: p2Charge.ultimateId,
+            element: p2Charge.element,
+            targetRow: p2Charge.targetRow,
+            basePower: p2Charge.basePower,
+            pierceShield: p2Charge.pierceShield,
+            remainingTurns: 1,
+            totalTurns: 2,
+            interruptKinds: [...p2Charge.interruptKinds],
+            backlashDamageBp: p2Charge.backlashDamageBp,
+            backlashWeakness: p2Charge.backlashWeakness,
+            backlashVulnerable: p2Charge.backlashVulnerable,
+            applyCorrode: p2Charge.applyCorrode,
+            applyWeakness: p2Charge.applyWeakness,
+          },
+        },
+      },
+    };
+
+    const after = step(liveState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.phase).toBe('battle');
+    expect(after.lastEvents.some((e) => e.type === 'boss_ultimate_unleashed')).toBe(true);
+    expect(after.lastEvents.some((e) => e.type === 'boss_phase_changed' && e.toPhase === 3)).toBe(true);
+    expect(after.lastEvents.some((e) => e.type === 'boss_element_shifted' && e.toElement === 'wood')).toBe(true);
+    expect(after.lastEvents.some((e) => e.type === 'boss_charge_started' && e.element === 'wood')).toBe(true);
+
+    const liveVm = projectRunStateToViewModel(after, { content: CONTENT_PACK });
+    const liveLine = liveVm.latestEventLine ?? '';
+    expect(liveLine, `Dropped ultimate in "${liveLine}"`).toContain('冥渊覆潮');
+    expect(liveLine, `Missing phase title in "${liveLine}"`).toContain('终夜归瘴');
+    expect(liveLine, `Missing element shift in "${liveLine}"`).toContain('转木行');
+    expect(liveLine, `Missing counter guidance in "${liveLine}"`).toContain('改惧金');
+    expect(liveLine, `Missing P3 chargeOnEnter in "${liveLine}"`).toContain('蓄力「破晓毒渊」2回');
+    expect(measureCjkEm(liveLine), `Whisper too wide (${measureCjkEm(liveLine)} em): "${liveLine}"`).toBeLessThanOrEqual(55);
+    assertCleanPlayerCopy(liveLine, 'Audit cbb999eb #2 live ult+P3+shift+charge');
+
+    // 2. Non-dense ult + phase-only (f3_abyss summon blocked) uses compact `绝技「渊潮覆坛」后·`
+    const nonDenseVm = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 15,
+        lastEvents: [
+          {
+            type: 'boss_ultimate_unleashed',
+            bossUid: 'boss_f3_abyss_ult',
+            ultimateId: 'abyss_deluge',
+            element: 'water',
+            totalDamage: 32,
+            targetsHit: 2,
+            phase: 1,
+            targetRow: 'all',
+          },
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'boss_f3_abyss_ult',
+            archetypeId: 'f3_abyss',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 84,
+            spdDelta: 1,
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    const nonDenseLine = nonDenseVm.latestEventLine ?? '';
+    expect(nonDenseLine).toContain('绝技「渊潮覆坛」后·');
+    expect(nonDenseLine).toContain('浊渊唤潮');
+    expect(measureCjkEm(nonDenseLine)).toBeLessThanOrEqual(55);
+    assertCleanPlayerCopy(nonDenseLine, 'Audit cbb999eb #2 non-dense ult+phase');
+
+    // 3. Max-dense double-phase + summon + double shift + chargeStart + ultimate stays <= 55 CJK-em even at #999
+    const maxDenseVm = projectRunStateToViewModel(
+      {
+        ...base,
+        tick: 999,
+        lastEvents: [
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'boss_f5_max',
+            archetypeId: 'f5_abyss_fume',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 40,
+            spdDelta: 2,
+          },
+          {
+            type: 'boss_element_shifted',
+            bossUid: 'boss_f5_max',
+            fromElement: 'fire',
+            toElement: 'water',
+            phase: 2,
+          },
+          {
+            type: 'boss_summoned',
+            bossUid: 'boss_f5_max',
+            summonedUid: 'add_moss_max',
+            speciesId: 'corrode_moss',
+            row: 'back',
+            scaleBp: 4800,
+          },
+          {
+            type: 'boss_ultimate_unleashed',
+            bossUid: 'boss_f5_max',
+            ultimateId: 'abyss_fume_cataclysm',
+            element: 'water',
+            totalDamage: 54,
+            targetsHit: 2,
+            phase: 2,
+            targetRow: 'all',
+          },
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'boss_f5_max',
+            archetypeId: 'f5_abyss_fume',
+            fromPhase: 2,
+            toPhase: 3,
+            shieldGained: 24,
+            spdDelta: 2,
+          },
+          {
+            type: 'boss_element_shifted',
+            bossUid: 'boss_f5_max',
+            fromElement: 'water',
+            toElement: 'wood',
+            phase: 3,
+          },
+          {
+            type: 'boss_charge_started',
+            bossUid: 'boss_f5_max',
+            ultimateId: 'abyss_fume_cataclysm',
+            element: 'wood',
+            remainingTurns: 2,
+            shieldGained: 44,
+            interruptKinds: ['counter_element', 'shield_break'],
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    const maxDenseLine = maxDenseVm.latestEventLine ?? '';
+    expect(maxDenseLine).toContain('「冥渊覆潮」后·');
+    expect(maxDenseLine).toContain('连破三阶');
+    expect(maxDenseLine).toContain('召「苔蚀兽」');
+    expect(maxDenseLine).toContain('转火→水→木（改惧金）');
+    expect(maxDenseLine).toContain('蓄力「破晓毒渊」2回');
+    expect(measureCjkEm(maxDenseLine), `Max-dense ult whisper too wide (${measureCjkEm(maxDenseLine)} em): "${maxDenseLine}"`).toBeLessThanOrEqual(55);
+    assertCleanPlayerCopy(maxDenseLine, 'Audit cbb999eb #2 max-dense ult+double-phase');
+
+    // 4. Gameover wipe with phase + ult keeps existing wipe ultimate whisper unchanged
+    const wipeVm = projectRunStateToViewModel(
+      {
+        ...base,
+        phase: 'gameover',
+        battle: null,
+        lastEvents: [
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'boss_f3_fume_wipe',
+            archetypeId: 'f3_fume',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 58,
+            spdDelta: 1,
+          },
+          {
+            type: 'boss_ultimate_unleashed',
+            bossUid: 'boss_f3_fume_wipe',
+            ultimateId: 'fume_blight',
+            element: 'fire',
+            totalDamage: 62,
+            targetsHit: 2,
+            phase: 2,
+            targetRow: 'all',
+          },
+        ],
+      },
+      { content: CONTENT_PACK },
+    );
+    expect(wipeVm.latestEventLine ?? '').toContain('首领倾泻绝技「焦瘴覆阵」');
+    expect(wipeVm.latestEventLine ?? '').toContain('62');
+  });
+
+  it('#3a [P1] switchForecast mirrors live boss ultimate snapshot/post-loop on_hit, applySelfEmber, and promoted on_break timing', () => {
+    // 3a-i: Mid-AoE on_hit weakness snapshot parity — faster foe kills slot0 so slot1 (uni_rubble_ward)
+    // is promoted to front before boss AoE ultimate; slot1's on_hit must NOT weaken boss before hitting slot2!
+    const base = enterFirstBattle(14501, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'seal_stele' },
+      { speciesId: 'corrode_moss' },
+    ]);
+    const abyssSpec = getBossArchetypeSpec('f3_abyss')!;
+    const p1Ult = abyssSpec.phaseCharges[1]!;
+
+    const boss = makeCreature('corrode_abyss', 'boss_f3_ult_timing', 'front', {
+      element: 'water',
+      hp: 200,
+      maxHp: 200,
+      atk: 34,
+      def: 14,
+      spd: 6,
+      shield: 0,
+      powerScaleBp: 10000,
+    });
+    const fastAdd = makeCreature('corrode_moss', 'add_fast_killer', 'back', {
+      hp: 60,
+      maxHp: 60,
+      atk: 30,
+      def: 10,
+      spd: 30,
+      skillIds: ['corrode_spore'],
+      powerScaleBp: 10000,
+    });
+    const slot0 = makeCreature('echo_eave', base.party.members[0]!.uid, 'front', {
+      hp: 1,
+      maxHp: 100,
+      def: 10,
+      spd: 15,
+      shield: 0,
+    });
+    const slot1 = makeCreature('seal_stele', base.party.members[1]!.uid, 'back', {
+      element: 'earth',
+      hp: 300,
+      maxHp: 300,
+      def: 14,
+      spd: 10,
+      shield: 0,
+      skillIds: ['seal_gavel', 'uni_rubble_ward'],
+    });
+    const slot2 = makeCreature('corrode_moss', base.party.members[2]!.uid, 'back', {
+      element: 'wood',
+      hp: 300,
+      maxHp: 300,
+      def: 12,
+      spd: 8,
+      shield: 0,
+      skillIds: ['corrode_spore'],
+    });
+    const fastSkill = CONTENT_PACK.skills.find((s) => s.id === 'corrode_spore')!;
+    const fastAddDmg = computeIntegerSkillDamage({
+      attackerAtk: fastAdd.atk,
+      skillPower: 100,
+      basePower: fastSkill.effects!.find((e) => e.kind === 'damage')!.power,
+      powerScaleBp: 10000,
+      attackElement: fastSkill.element,
+      defenderDef: slot0.def,
+      defenderElement: slot0.element,
+      defenderRow: 'front',
+      attackerClan: fastAdd.clan,
+      attackerHp: fastAdd.hp,
+      attackerMaxHp: fastAdd.maxHp,
+      defenseBp: 10000,
+    }).totalDamage;
+
+    const onHitState: RunState = {
+      ...base,
+      floor: 3,
+      relics: [],
+      party: { ...base.party, activeIndex: 0, members: [slot0, slot1, slot2] },
+      battle: {
+        ...base.battle!,
+        turn: 3,
+        isBoss: true,
+        encounterId: 'enc_f3_boss_abyss',
+        pactTargetUid: boss.uid,
+        enemies: [boss, fastAdd],
+        enemyIntents: [
+          {
+            actorUid: boss.uid,
+            skillId: p1Ult.ultimateId,
+            targetSide: 'player',
+            targetRow: 'all',
+            estimatedDamage: 60,
+          },
+          {
+            actorUid: fastAdd.uid,
+            skillId: 'corrode_spore',
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: fastAddDmg,
+          },
+        ],
+        bossState: {
+          archetypeId: 'f3_abyss',
+          bossUid: boss.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: p1Ult.ultimateId,
+            element: p1Ult.element,
+            targetRow: p1Ult.targetRow,
+            basePower: p1Ult.basePower,
+            pierceShield: p1Ult.pierceShield,
+            remainingTurns: 1,
+            totalTurns: 2,
+            interruptKinds: [...p1Ult.interruptKinds],
+            backlashDamageBp: p1Ult.backlashDamageBp,
+            backlashWeakness: p1Ult.backlashWeakness,
+            backlashVulnerable: p1Ult.backlashVulnerable,
+            applyCorrode: p1Ult.applyCorrode,
+            applyWeakness: p1Ult.applyWeakness,
+          },
+        },
+      },
+    };
+
+    const liveOnHit = step(onHitState, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
+    const liveSlot2Loss = slot2.hp - liveOnHit.party.members.find((m) => m.uid === slot2.uid)!.hp;
+    const vmOnHit = projectRunStateToViewModel(onHitState, { content: CONTENT_PACK });
+    expect(vmOnHit.party[2]?.switchForecast?.estimatedNetDamage).toBe(liveSlot2Loss);
+
+    // 3a-ii: Boss ultimate with applyVulnerable + applySelfEmber + on_break passive AND active faint
+    // promotion remapping effectiveUltBroken -> promoted replacement takes on_break damage with ember+vuln!
+    const brazierSpec = getBossArchetypeSpec('f5_warden_brazier')!;
+    const brazierP1 = brazierSpec.phaseCharges[1]!;
+    const brazierBoss = makeCreature('ember_kiln', 'boss_f5_brazier_break', 'front', {
+      element: 'metal',
+      clan: 'ember',
+      hp: 200,
+      maxHp: 200,
+      atk: 32,
+      def: 16,
+      spd: 6,
+      shield: 0,
+      skillIds: ['ember_furnace', 'uni_root_crack'],
+      powerScaleBp: 10000,
+    });
+    const leadAlive = makeCreature('echo_eave', base.party.members[0]!.uid, 'front', {
+      hp: 400,
+      maxHp: 400,
+      def: 14,
+      spd: 20,
+      shield: 0,
+    });
+    const shieldBench = makeCreature('seal_stele', base.party.members[1]!.uid, 'back', {
+      element: 'earth',
+      hp: 400,
+      maxHp: 400,
+      def: 14,
+      spd: 10,
+      shield: 5,
+    });
+    const brazierState: RunState = {
+      ...base,
+      floor: 5,
+      relics: [],
+      party: { ...base.party, activeIndex: 0, members: [leadAlive, shieldBench] },
+      battle: {
+        ...base.battle!,
+        turn: 3,
+        isBoss: true,
+        encounterId: 'enc_f5_boss_warden_brazier',
+        pactTargetUid: brazierBoss.uid,
+        enemies: [brazierBoss],
+        enemyIntents: [
+          {
+            actorUid: brazierBoss.uid,
+            skillId: brazierP1.ultimateId,
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: 70,
+          },
+        ],
+        bossState: {
+          archetypeId: 'f5_warden_brazier',
+          bossUid: brazierBoss.uid,
+          phase: 1,
+          maxPhases: 3,
+          phaseThresholdsBp: [6500, 3000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: brazierP1.ultimateId,
+            element: brazierP1.element,
+            targetRow: brazierP1.targetRow,
+            basePower: brazierP1.basePower,
+            pierceShield: brazierP1.pierceShield,
+            remainingTurns: 1,
+            totalTurns: 2,
+            interruptKinds: [...brazierP1.interruptKinds],
+            backlashDamageBp: brazierP1.backlashDamageBp,
+            backlashWeakness: brazierP1.backlashWeakness,
+            backlashVulnerable: brazierP1.backlashVulnerable,
+            applyVulnerable: brazierP1.applyVulnerable,
+            applySelfEmber: brazierP1.applySelfEmber,
+          },
+        },
+      },
+    };
+    const liveBrazier = step(brazierState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    const liveBenchBrazierLoss =
+      shieldBench.hp - liveBrazier.party.members.find((m) => m.uid === shieldBench.uid)!.hp;
+    const vmBrazier = projectRunStateToViewModel(brazierState, { content: CONTENT_PACK });
+    expect(vmBrazier.party[1]?.switchForecast?.estimatedNetDamage).toBe(liveBenchBrazierLoss);
+
+    // 3a-iii: Active faints with shield broken during ultimate -> effectiveUltBroken remaps to promoted slot2!
+    const breakBoss = makeCreature('corrode_abyss', 'boss_f3_break_promote', 'front', {
+      element: 'water',
+      hp: 200,
+      maxHp: 200,
+      atk: 30,
+      def: 14,
+      spd: 6,
+      shield: 0,
+      skillIds: ['corrode_spout', 'uni_root_crack'],
+      powerScaleBp: 10000,
+    });
+    const fragileLead = makeCreature('echo_eave', base.party.members[0]!.uid, 'front', {
+      hp: 1,
+      maxHp: 100,
+      def: 10,
+      spd: 15,
+      shield: 0,
+    });
+    const fragileMid = makeCreature('seal_stele', base.party.members[1]!.uid, 'back', {
+      element: 'earth',
+      hp: 5,
+      maxHp: 100,
+      def: 10,
+      spd: 10,
+      shield: 1,
+      skillIds: ['seal_gavel'],
+    });
+    const survivorSlot2 = makeCreature('corrode_moss', base.party.members[2]!.uid, 'back', {
+      element: 'wood',
+      hp: 400,
+      maxHp: 400,
+      def: 12,
+      spd: 8,
+      shield: 0,
+      skillIds: ['corrode_spore'],
+    });
+    const promoteState: RunState = {
+      ...onHitState,
+      party: { ...base.party, activeIndex: 0, members: [fragileLead, fragileMid, survivorSlot2] },
+      battle: {
+        ...onHitState.battle!,
+        pactTargetUid: breakBoss.uid,
+        enemies: [breakBoss, fastAdd],
+        enemyIntents: [
+          {
+            actorUid: breakBoss.uid,
+            skillId: p1Ult.ultimateId,
+            targetSide: 'player',
+            targetRow: 'all',
+            estimatedDamage: 60,
+          },
+          {
+            actorUid: fastAdd.uid,
+            skillId: 'corrode_spore',
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: fastAddDmg,
+          },
+        ],
+        bossState: {
+          ...onHitState.battle!.bossState!,
+          bossUid: breakBoss.uid,
+        },
+      },
+    };
+    const livePromote = step(promoteState, { type: 'switch_active', memberIndex: 2 }, CONTENT_PACK);
+    const livePromoteSlot2Loss =
+      survivorSlot2.hp - livePromote.party.members.find((m) => m.uid === survivorSlot2.uid)!.hp;
+    const vmPromote = projectRunStateToViewModel(promoteState, { content: CONTENT_PACK });
+    expect(vmPromote.party[2]?.switchForecast?.estimatedNetDamage).toBe(livePromoteSlot2Loss);
+  });
+
+  it('#3b [P1] switchForecast clamps f3_kiln hp_pct recoil at boss phase HP floor (matching combat.ts:2965)', () => {
+    const base = enterFirstBattle(14502, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'seal_stele' },
+    ]);
+    // f3_kiln at 52/100 HP (Phase 1, threshold 50%) casts ember_furnace (11% hp_pct recoil).
+    // Live combat.ts:2965 clamps recoil at 50 HP (missingHpBp = 5000), NOT 41 HP (missingHpBp = 5900).
+    const kilnBoss = makeCreature('ember_kiln', 'boss_f3_kiln_recoil', 'front', {
+      element: 'earth',
+      clan: 'ember',
+      hp: 52,
+      maxHp: 100,
+      atk: 34,
+      def: 14,
+      spd: 6,
+      shield: 0,
+      skillIds: ['ember_furnace'],
+      powerScaleBp: 10000,
+    });
+    const leadUnit = makeCreature('echo_eave', base.party.members[0]!.uid, 'front', {
+      hp: 300,
+      maxHp: 300,
+      def: 12,
+      spd: 20,
+      shield: 0,
+    });
+    const benchUnit = makeCreature('seal_stele', base.party.members[1]!.uid, 'back', {
+      element: 'earth',
+      hp: 300,
+      maxHp: 300,
+      def: 12,
+      spd: 10,
+      shield: 50,
+    });
+    const furnaceSkill = CONTENT_PACK.skills.find((s) => s.id === 'ember_furnace')!;
+    const furnacePower = furnaceSkill.effects!.find((e) => e.kind === 'damage')!.power;
+    // Mirror combat.ts:542-544 turn-start intent estimate (unclamped 52 - 11 = 41)
+    const intentEstDmg = computeIntegerSkillDamage({
+      attackerAtk: kilnBoss.atk,
+      skillPower: 100,
+      basePower: furnacePower,
+      powerScaleBp: 10000,
+      attackElement: furnaceSkill.element,
+      defenderDef: leadUnit.def,
+      defenderElement: leadUnit.element,
+      defenderRow: 'front',
+      attackerClan: kilnBoss.clan,
+      skillClan: furnaceSkill.clan,
+      attackerHp: 41,
+      attackerMaxHp: 100,
+      defenseBp: 10000,
+    }).totalDamage;
+
+    const kilnState: RunState = {
+      ...base,
+      floor: 3,
+      relics: [],
+      party: { ...base.party, activeIndex: 0, members: [leadUnit, benchUnit] },
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        isBoss: true,
+        encounterId: 'enc_f3_boss_kiln',
+        pactTargetUid: kilnBoss.uid,
+        enemies: [kilnBoss],
+        enemyIntents: [
+          {
+            actorUid: kilnBoss.uid,
+            skillId: 'ember_furnace',
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: intentEstDmg,
+          },
+        ],
+        bossState: {
+          archetypeId: 'f3_kiln',
+          bossUid: kilnBoss.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: null,
+        },
+      },
+    };
+
+    const liveKiln = step(kilnState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(liveKiln.battle?.enemies[0]?.hp).toBe(50);
+    const liveBenchLoss =
+      benchUnit.hp - liveKiln.party.members.find((m) => m.uid === benchUnit.uid)!.hp;
+
+    const vmKiln = projectRunStateToViewModel(kilnState, { content: CONTENT_PACK });
+    expect(vmKiln.party[1]?.switchForecast?.estimatedNetDamage).toBe(liveBenchLoss);
+  });
+
+  it('#3c [P1] switchForecast materializes Phase-2 boss summon in simEnemies so clear_adds does not falsely interrupt', () => {
+    const base = enterFirstBattle(14604, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'corrode_silt' },
+    ]);
+    const fumeSpec = getBossArchetypeSpec('f3_fume')!;
+    const p1Charge = fumeSpec.phaseCharges[1]!;
+
+    // f3_fume (Phase 1, 50/100 HP at P2 threshold) is charging fume_blight (remainingTurns: 1, clear_adds).
+    // Fast add (spd 25 > lead spd 12, 3 HP) acts first -> post-action transitions boss P1->P2 and summons
+    // a 2nd back-row corrode_moss! Then player switches to corrode_silt whose on_enter corrode_ambush kills
+    // only the 3-HP fast add. The newly summoned corrode_moss remains alive so clear_adds MUST NOT interrupt!
+    const fumeBoss = makeCreature('corrode_fume', 'boss_f3_fume_summon_sim', 'front', {
+      element: 'fire',
+      hp: 50,
+      maxHp: 100,
+      atk: 26,
+      def: 12,
+      spd: 6,
+      shield: 0,
+      powerScaleBp: 10000,
+    });
+    const fragileAdd = makeCreature('corrode_moss', 'add_fast_3hp', 'back', {
+      hp: 3,
+      maxHp: 84,
+      atk: 12,
+      def: 8,
+      spd: 25,
+      shield: 0,
+      skillIds: ['corrode_spore'],
+      powerScaleBp: 10000,
+    });
+    const leadUnit = makeCreature('echo_eave', base.party.members[0]!.uid, 'front', {
+      hp: 300,
+      maxHp: 300,
+      def: 14,
+      spd: 12,
+      shield: 0,
+    });
+    const siltBench = makeCreature('corrode_silt', base.party.members[1]!.uid, 'back', {
+      hp: 300,
+      maxHp: 300,
+      atk: 18,
+      def: 12,
+      spd: 10,
+      shield: 0,
+      skillIds: ['corrode_spout', 'corrode_ambush'],
+    });
+    const sporeSkill = CONTENT_PACK.skills.find((s) => s.id === 'corrode_spore')!;
+    const sporeDmg = computeIntegerSkillDamage({
+      attackerAtk: fragileAdd.atk,
+      skillPower: 100,
+      basePower: sporeSkill.effects!.find((e) => e.kind === 'damage')!.power,
+      powerScaleBp: 10000,
+      attackElement: sporeSkill.element,
+      defenderDef: leadUnit.def,
+      defenderElement: leadUnit.element,
+      defenderRow: 'front',
+      attackerClan: fragileAdd.clan,
+      attackerHp: fragileAdd.hp,
+      attackerMaxHp: fragileAdd.maxHp,
+      defenseBp: 10000,
+    }).totalDamage;
+
+    const summonState: RunState = {
+      ...base,
+      floor: 3,
+      relics: [],
+      party: { ...base.party, activeIndex: 0, members: [leadUnit, siltBench] },
+      battle: {
+        ...base.battle!,
+        turn: 3,
+        isBoss: true,
+        encounterId: 'enc_f3_boss_fume',
+        pactTargetUid: fumeBoss.uid,
+        enemies: [fumeBoss, fragileAdd],
+        enemyIntents: [
+          {
+            actorUid: fumeBoss.uid,
+            skillId: p1Charge.ultimateId,
+            targetSide: 'player',
+            targetRow: 'back',
+            estimatedDamage: 60,
+          },
+          {
+            actorUid: fragileAdd.uid,
+            skillId: 'corrode_spore',
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: sporeDmg,
+          },
+        ],
+        bossState: {
+          archetypeId: 'f3_fume',
+          bossUid: fumeBoss.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: p1Charge.ultimateId,
+            element: p1Charge.element,
+            targetRow: p1Charge.targetRow,
+            basePower: p1Charge.basePower,
+            pierceShield: p1Charge.pierceShield,
+            remainingTurns: 1,
+            totalTurns: 2,
+            interruptKinds: [...p1Charge.interruptKinds],
+            interruptMinWeakness: p1Charge.interruptMinWeakness,
+            backlashDamageBp: p1Charge.backlashDamageBp,
+            backlashWeakness: p1Charge.backlashWeakness,
+            backlashVulnerable: p1Charge.backlashVulnerable,
+            applyCorrode: p1Charge.applyCorrode,
+          },
+        },
+      },
+    };
+
+    const liveSummon = step(summonState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(liveSummon.lastEvents.some((e) => e.type === 'boss_summoned')).toBe(true);
+    expect(liveSummon.lastEvents.some((e) => e.type === 'boss_ultimate_unleashed')).toBe(true);
+    const liveBenchLoss =
+      siltBench.hp - liveSummon.party.members.find((m) => m.uid === siltBench.uid)!.hp;
+    expect(liveBenchLoss).toBeGreaterThan(20);
+
+    const vmSummon = projectRunStateToViewModel(summonState, { content: CONTENT_PACK });
+    expect(vmSummon.party[1]?.switchForecast?.estimatedNetDamage).toBe(liveBenchLoss);
+  });
+
+  it('#5b [P2] resolveBossBattleTacticalHint falls back to caster element when SkillDef.element is undefined (L2018, L2125, L2415)', () => {
+    const base = enterFirstBattle(14605, [
+      { speciesId: 'corrode_silt' },
+      { speciesId: 'seal_stele' },
+    ]);
+    // Custom active skill omitting `element` (inherits caster's element per combat.ts:428).
+    const elementlessStrike = {
+      id: 'test_elementless_strike',
+      name: '无相直击',
+      description: '以本命五行挥击目标。',
+      element: undefined as unknown as Element,
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 100,
+      basePower: 16,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 16 }],
+    } satisfies SkillDef;
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, elementlessStrike],
+    };
+
+    const fireBoss = makeCreature('ember_kiln', 'boss_f3_kiln_elem_fallback', 'front', {
+      element: 'fire',
+      hp: 160,
+      maxHp: 200,
+      atk: 20,
+      def: 12,
+      spd: 6,
+      shield: 0,
+    });
+    const waterActive = makeCreature('corrode_silt', base.party.members[0]!.uid, 'front', {
+      element: 'water',
+      hp: 200,
+      maxHp: 200,
+      skillIds: ['test_elementless_strike'],
+    });
+    const earthBench = makeCreature('seal_stele', base.party.members[1]!.uid, 'back', {
+      element: 'earth',
+      hp: 200,
+      maxHp: 200,
+      skillIds: ['seal_gavel'],
+    });
+
+    // (a) L2018: Active counter-element interrupt with elementless skill on Water caster vs Fire boss
+    const activeCounterState: RunState = {
+      ...base,
+      floor: 3,
+      relics: [],
+      party: { ...base.party, activeIndex: 0, members: [waterActive, earthBench] },
+      battle: {
+        ...base.battle!,
+        isBoss: true,
+        encounterId: 'enc_f3_boss_kiln',
+        pactTargetUid: fireBoss.uid,
+        enemies: [fireBoss],
+        enemyIntents: [
+          {
+            actorUid: fireBoss.uid,
+            skillId: 'kiln_inferno',
+            targetSide: 'player',
+            targetRow: 'all',
+            estimatedDamage: 40,
+          },
+        ],
+        bossState: {
+          archetypeId: 'f3_kiln',
+          bossUid: fireBoss.uid,
+          phase: 2,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: 'kiln_inferno',
+            element: 'fire',
+            targetRow: 'all',
+            basePower: 300,
+            pierceShield: true,
+            remainingTurns: 1,
+            totalTurns: 2,
+            interruptKinds: ['counter_element'],
+            backlashDamageBp: 800,
+            backlashWeakness: 2,
+            backlashVulnerable: 2,
+          },
+        },
+      },
+    };
+    const vmActiveCounter = projectRunStateToViewModel(activeCounterState, { content: customPack });
+    const hintActiveCounter = resolveBossBattleTacticalHint(
+      activeCounterState,
+      vmActiveCounter,
+      customPack,
+    );
+    expect(hintActiveCounter?.text ?? '').toContain('水行克制技「无相直击」');
+    expect(hintActiveCounter?.highlightAction).toBe('skill0');
+
+    // (b) L2125: Active shield-break counter-element fallback with elementless skill vs shielded Fire boss
+    const shieldedFireBoss: CreatureInstance = { ...fireBoss, shield: 30 };
+    const shieldCounterState: RunState = {
+      ...activeCounterState,
+      battle: {
+        ...activeCounterState.battle!,
+        enemies: [shieldedFireBoss],
+        bossState: {
+          ...activeCounterState.battle!.bossState!,
+          charge: {
+            ...activeCounterState.battle!.bossState!.charge!,
+            pierceShield: false,
+            interruptKinds: ['shield_break'],
+          },
+        },
+      },
+    };
+    const vmShieldCounter = projectRunStateToViewModel(shieldCounterState, { content: customPack });
+    const hintShieldCounter = resolveBossBattleTacticalHint(
+      shieldCounterState,
+      vmShieldCounter,
+      customPack,
+    );
+    expect(hintShieldCounter?.text ?? '').toContain('施放克制技「无相直击」优先压盾破壁');
+    expect(hintShieldCounter?.highlightAction).toBe('skill0');
+
+    // (c) L2415: Bench counter-element switch hint with elementless skill on Water bench vs Fire boss
+    const earthActive = makeCreature('seal_stele', base.party.members[0]!.uid, 'front', {
+      element: 'earth',
+      hp: 200,
+      maxHp: 200,
+      skillIds: ['seal_gavel'],
+    });
+    const waterBench = makeCreature('corrode_silt', base.party.members[1]!.uid, 'back', {
+      element: 'water',
+      hp: 200,
+      maxHp: 200,
+      skillIds: ['test_elementless_strike'],
+    });
+    const benchCounterState: RunState = {
+      ...activeCounterState,
+      party: { ...base.party, activeIndex: 0, members: [earthActive, waterBench] },
+      battle: {
+        ...activeCounterState.battle!,
+        bossState: {
+          ...activeCounterState.battle!.bossState!,
+          charge: {
+            ...activeCounterState.battle!.bossState!.charge!,
+            remainingTurns: 2,
+            interruptKinds: ['counter_element'],
+          },
+        },
+      },
+    };
+    const vmBenchCounter = projectRunStateToViewModel(benchCounterState, { content: customPack });
+    const hintBenchCounter = resolveBossBattleTacticalHint(
+      benchCounterState,
+      vmBenchCounter,
+      customPack,
+    );
+    expect(hintBenchCounter?.text ?? '').toContain('按 [2] 切出');
+    expect(hintBenchCounter?.text ?? '').toContain('以水行克制技打断');
+  });
+});
+
+// =============================================================================
+// Audit f47fb983 R2 Closures (#1 [P1], #2 [P2], #3 [P2])
+// =============================================================================
+
+describe('Audit f47fb983 R2 #1/#2/#3: Causal whisper order, interleaved phase fallback, and summon scale/slotIndex parity', () => {
+  it('#1 [P1] formatLatestWhisper preserves causal order when phase transition precedes carried ultimate in the same turn (live step() & all 5 bosses <= 55 CJK-em)', () => {
+    const base = enterFirstBattle(14601, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'seal_stele' },
+    ]);
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p1Charge = spec.phaseCharges[1]!;
+
+    // Live step(): f5_abyss_fume in Phase 1 (Fire) at 70/100 HP (P2 threshold 7000) with carried charge rem=1.
+    // Player lead (spd 20 > boss spd 6) switches to bench -> post-action transitions P1->P2 FIRST (inheriting
+    // charge as P2 Water), then Boss unleashes P2 ultimate 「冥渊覆潮」 later in the same turn!
+    const fumeBoss = makeCreature('corrode_fume', 'boss_f5_p1_to_p2_then_ult', 'front', {
+      element: 'fire',
+      hp: 70,
+      maxHp: 100,
+      atk: 20,
+      def: 14,
+      spd: 6,
+      shield: 0,
+      powerScaleBp: 10000,
+    });
+    const leadUnit = makeCreature('echo_eave', base.party.members[0]!.uid, 'front', {
+      hp: 500,
+      maxHp: 500,
+      def: 20,
+      spd: 20,
+      shield: 40,
+    });
+    const benchUnit = makeCreature('seal_stele', base.party.members[1]!.uid, 'back', {
+      element: 'earth',
+      hp: 500,
+      maxHp: 500,
+      def: 20,
+      spd: 10,
+      shield: 40,
+    });
+    const liveState: RunState = {
+      ...base,
+      tick: 58,
+      floor: 5,
+      relics: [],
+      party: { ...base.party, activeIndex: 0, members: [leadUnit, benchUnit] },
+      battle: {
+        ...base.battle!,
+        turn: 3,
+        isBoss: true,
+        encounterId: 'enc_f5_boss_abyss_fume',
+        pactTargetUid: fumeBoss.uid,
+        enemies: [fumeBoss],
+        enemyIntents: [
+          {
+            actorUid: fumeBoss.uid,
+            skillId: p1Charge.ultimateId,
+            targetSide: 'player',
+            targetRow: 'back',
+            estimatedDamage: 60,
+          },
+        ],
+        bossState: {
+          archetypeId: 'f5_abyss_fume',
+          bossUid: fumeBoss.uid,
+          phase: 1,
+          maxPhases: 3,
+          phaseThresholdsBp: [7000, 4500],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: p1Charge.ultimateId,
+            element: p1Charge.element,
+            targetRow: p1Charge.targetRow,
+            basePower: p1Charge.basePower,
+            pierceShield: p1Charge.pierceShield,
+            remainingTurns: 1,
+            totalTurns: 2,
+            interruptKinds: [...p1Charge.interruptKinds],
+            backlashDamageBp: p1Charge.backlashDamageBp,
+            backlashWeakness: p1Charge.backlashWeakness,
+            backlashVulnerable: p1Charge.backlashVulnerable,
+            applyCorrode: p1Charge.applyCorrode,
+            applyVulnerable: p1Charge.applyVulnerable,
+          },
+        },
+      },
+    };
+
+    const after = step(liveState, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(after.phase).toBe('battle');
+    const phaseIdx = after.lastEvents.findIndex(
+      (e) => e.type === 'boss_phase_changed' && e.fromPhase === 1 && e.toPhase === 2,
+    );
+    const ultIdx = after.lastEvents.findIndex(
+      (e) => e.type === 'boss_ultimate_unleashed' && e.phase === 2,
+    );
+    expect(phaseIdx).toBeGreaterThanOrEqual(0);
+    expect(ultIdx).toBeGreaterThan(phaseIdx);
+
+    const liveVm = projectRunStateToViewModel(after, { content: CONTENT_PACK });
+    const liveLine = liveVm.latestEventLine ?? '';
+    expect(liveLine, `Causally inverted whisper: "${liveLine}"`).not.toContain('后·');
+    expect(liveLine).toContain('浊潮返噬');
+    expect(liveLine).toContain('冥渊覆潮');
+    expect(liveLine.indexOf('浊潮返噬')).toBeLessThan(liveLine.indexOf('冥渊覆潮'));
+    expect(liveLine).toMatch(/(?:释|倾泻)「冥渊覆潮」/);
+    expect(
+      measureCjkEm(liveLine),
+      `Whisper too wide (${measureCjkEm(liveLine)} em): "${liveLine}"`,
+    ).toBeLessThanOrEqual(55);
+    assertCleanPlayerCopy(liveLine, 'Audit f47fb983 #1 live phase->ult causal whisper');
+
+    // All 5 boss archetypes at #999 (dense & non-dense summon-blocked) stay causal and <= 55 CJK-em
+    const allBossCombos: ReadonlyArray<{
+      readonly label: string;
+      readonly events: readonly SimEvent[];
+      readonly expectedPhaseToken: string;
+      readonly expectedUltName: string;
+    }> = [
+      {
+        label: 'f5_abyss_fume P1->P2+shift+summon->ult',
+        events: [
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'b1',
+            archetypeId: 'f5_abyss_fume',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 40,
+            spdDelta: 2,
+          },
+          {
+            type: 'boss_element_shifted',
+            bossUid: 'b1',
+            fromElement: 'fire',
+            toElement: 'water',
+            phase: 2,
+          },
+          {
+            type: 'boss_summoned',
+            bossUid: 'b1',
+            summonedUid: 's1',
+            speciesId: 'corrode_moss',
+            row: 'back',
+            scaleBp: 4800,
+          },
+          {
+            type: 'boss_ultimate_unleashed',
+            bossUid: 'b1',
+            ultimateId: 'abyss_fume_cataclysm',
+            element: 'water',
+            totalDamage: 48,
+            targetsHit: 2,
+            phase: 2,
+            targetRow: 'all',
+          },
+        ],
+        expectedPhaseToken: '浊潮返噬',
+        expectedUltName: '冥渊覆潮',
+      },
+      {
+        label: 'f5_warden_brazier P1->P2+shift+summon->ult',
+        events: [
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'b2',
+            archetypeId: 'f5_warden_brazier',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 40,
+            spdDelta: 2,
+          },
+          {
+            type: 'boss_element_shifted',
+            bossUid: 'b2',
+            fromElement: 'metal',
+            toElement: 'fire',
+            phase: 2,
+          },
+          {
+            type: 'boss_summoned',
+            bossUid: 'b2',
+            summonedUid: 's2',
+            speciesId: 'ember_candle',
+            row: 'back',
+            scaleBp: 5400,
+          },
+          {
+            type: 'boss_ultimate_unleashed',
+            bossUid: 'b2',
+            ultimateId: 'brazier_cataclysm',
+            element: 'fire',
+            totalDamage: 52,
+            targetsHit: 2,
+            phase: 2,
+            targetRow: 'all',
+          },
+        ],
+        expectedPhaseToken: '赤炉焚渊',
+        expectedUltName: '焚渊赤炉',
+      },
+      {
+        label: 'f3_fume P1->P2+summon->ult',
+        events: [
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'b3',
+            archetypeId: 'f3_fume',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 58,
+            spdDelta: 1,
+          },
+          {
+            type: 'boss_summoned',
+            bossUid: 'b3',
+            summonedUid: 's3',
+            speciesId: 'corrode_moss',
+            row: 'back',
+            scaleBp: 7200,
+          },
+          {
+            type: 'boss_ultimate_unleashed',
+            bossUid: 'b3',
+            ultimateId: 'fume_blight',
+            element: 'fire',
+            totalDamage: 38,
+            targetsHit: 2,
+            phase: 2,
+            targetRow: 'all',
+          },
+        ],
+        expectedPhaseToken: '焦瘴合围',
+        expectedUltName: '焦瘴覆阵',
+      },
+      {
+        label: 'f3_kiln P1->P2+shift->ult',
+        events: [
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'b4',
+            archetypeId: 'f3_kiln',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 22,
+            spdDelta: 9,
+          },
+          {
+            type: 'boss_element_shifted',
+            bossUid: 'b4',
+            fromElement: 'earth',
+            toElement: 'fire',
+            phase: 2,
+          },
+          {
+            type: 'boss_ultimate_unleashed',
+            bossUid: 'b4',
+            ultimateId: 'kiln_inferno',
+            element: 'fire',
+            totalDamage: 46,
+            targetsHit: 2,
+            phase: 2,
+            targetRow: 'all',
+          },
+        ],
+        expectedPhaseToken: '开窑焚火',
+        expectedUltName: '窑烬焚坛',
+      },
+      {
+        label: 'f3_abyss P1->P2 summon-blocked->ult (non-dense)',
+        events: [
+          {
+            type: 'boss_phase_changed',
+            bossUid: 'b5',
+            archetypeId: 'f3_abyss',
+            fromPhase: 1,
+            toPhase: 2,
+            shieldGained: 84,
+            spdDelta: 1,
+          },
+          {
+            type: 'boss_ultimate_unleashed',
+            bossUid: 'b5',
+            ultimateId: 'abyss_deluge',
+            element: 'water',
+            totalDamage: 36,
+            targetsHit: 2,
+            phase: 2,
+            targetRow: 'all',
+          },
+        ],
+        expectedPhaseToken: '浊渊唤潮',
+        expectedUltName: '渊潮覆坛',
+      },
+    ];
+
+    for (const combo of allBossCombos) {
+      const vm = projectRunStateToViewModel(
+        { ...base, tick: 999, lastEvents: combo.events },
+        { content: CONTENT_PACK },
+      );
+      const line = vm.latestEventLine ?? '';
+      expect(line, `${combo.label}: inverted 后· in "${line}"`).not.toContain('后·');
+      expect(line, `${combo.label}: missing phase in "${line}"`).toContain(combo.expectedPhaseToken);
+      expect(line, `${combo.label}: missing ult in "${line}"`).toContain(combo.expectedUltName);
+      expect(
+        line.indexOf(combo.expectedPhaseToken),
+        `${combo.label}: phase must precede ult in "${line}"`,
+      ).toBeLessThan(line.indexOf(combo.expectedUltName));
+      expect(
+        measureCjkEm(line),
+        `${combo.label}: width ${measureCjkEm(line)} em > 55 in "${line}"`,
+      ).toBeLessThanOrEqual(55);
+      assertCleanPlayerCopy(line, `Audit f47fb983 #1 ${combo.label}`);
+    }
+  });
+
+  it('#2 [P2] formatLatestWhisper resolves Phase-2 ultimate name when boss_ultimate_unleashed omits phase between P1->P2 and P2->P3', () => {
+    const base = enterFirstBattle(14702);
+    const bossUid = 'boss_f5_interleaved_no_phase';
+
+    const interleavedEvents: SimEvent[] = [
+      {
+        type: 'boss_phase_changed',
+        bossUid,
+        archetypeId: 'f5_abyss_fume',
+        fromPhase: 1,
+        toPhase: 2,
+        shieldGained: 40,
+        spdDelta: 2,
+      },
+      {
+        type: 'boss_element_shifted',
+        bossUid,
+        fromElement: 'fire',
+        toElement: 'water',
+        phase: 2,
+      },
+      {
+        type: 'boss_summoned',
+        bossUid,
+        summonedUid: 'add_moss_interleaved',
+        speciesId: 'corrode_moss',
+        row: 'back',
+        scaleBp: 4800,
+      },
+      {
+        type: 'boss_ultimate_unleashed',
+        bossUid,
+        ultimateId: 'abyss_fume_cataclysm',
+        element: 'water',
+        totalDamage: 52,
+        targetsHit: 2,
+        targetRow: 'all',
+        // phase deliberately omitted to verify chronological fallback resolves Phase 2 (not Phase 1)
+      },
+      {
+        type: 'boss_phase_changed',
+        bossUid,
+        archetypeId: 'f5_abyss_fume',
+        fromPhase: 2,
+        toPhase: 3,
+        shieldGained: 24,
+        spdDelta: 2,
+      },
+      {
+        type: 'boss_element_shifted',
+        bossUid,
+        fromElement: 'water',
+        toElement: 'wood',
+        phase: 3,
+      },
+      {
+        type: 'boss_charge_started',
+        bossUid,
+        ultimateId: 'abyss_fume_cataclysm',
+        element: 'wood',
+        remainingTurns: 2,
+        shieldGained: 44,
+        interruptKinds: ['counter_element', 'shield_break'],
+      },
+    ];
+
+    const vm = projectRunStateToViewModel(
+      { ...base, tick: 999, lastEvents: interleavedEvents },
+      { content: CONTENT_PACK },
+    );
+    const line = vm.latestEventLine ?? '';
+    expect(line, `Wrongly resolved Phase-1 ult in "${line}"`).toContain('冥渊覆潮');
+    expect(line, `Must NOT resolve Phase-1 双瘴狙渊 in "${line}"`).not.toContain('双瘴狙渊');
+    expect(measureCjkEm(line), `Interleaved whisper too wide: "${line}"`).toBeLessThanOrEqual(55);
+    assertCleanPlayerCopy(line, 'Audit f47fb983 #2 f5_abyss_fume interleaved no-phase ult');
+
+    // Also verify f5_warden_brazier P1->P2 -> ult(phase: undefined) -> P2->P3 resolves Phase-2 「焚渊赤炉」
+    const brazierInterleaved: SimEvent[] = [
+      {
+        type: 'boss_phase_changed',
+        bossUid: 'boss_f5_brazier_interleaved',
+        archetypeId: 'f5_warden_brazier',
+        fromPhase: 1,
+        toPhase: 2,
+        shieldGained: 40,
+        spdDelta: 2,
+      },
+      {
+        type: 'boss_element_shifted',
+        bossUid: 'boss_f5_brazier_interleaved',
+        fromElement: 'metal',
+        toElement: 'fire',
+        phase: 2,
+      },
+      {
+        type: 'boss_ultimate_unleashed',
+        bossUid: 'boss_f5_brazier_interleaved',
+        ultimateId: 'brazier_cataclysm',
+        element: 'fire',
+        totalDamage: 50,
+        targetsHit: 2,
+        targetRow: 'all',
+      },
+      {
+        type: 'boss_phase_changed',
+        bossUid: 'boss_f5_brazier_interleaved',
+        archetypeId: 'f5_warden_brazier',
+        fromPhase: 2,
+        toPhase: 3,
+        shieldGained: 28,
+        spdDelta: 2,
+      },
+      {
+        type: 'boss_element_shifted',
+        bossUid: 'boss_f5_brazier_interleaved',
+        fromElement: 'fire',
+        toElement: 'earth',
+        phase: 3,
+      },
+    ];
+    const brazierVm = projectRunStateToViewModel(
+      { ...base, tick: 999, lastEvents: brazierInterleaved },
+      { content: CONTENT_PACK },
+    );
+    const brazierLine = brazierVm.latestEventLine ?? '';
+    expect(brazierLine).toContain('焚渊赤炉');
+    expect(brazierLine).not.toContain('熔铜镇压');
+    expect(measureCjkEm(brazierLine)).toBeLessThanOrEqual(55);
+    assertCleanPlayerCopy(brazierLine, 'Audit f47fb983 #2 f5_warden_brazier interleaved no-phase ult');
+  });
+
+  it('#3 [P2] switchForecast aligns Phase-2 summon scale clamp (2500..100000, bossScaleBp=7000 -> scaleBp=3360) and sparse [null, boss] slotIndex with live step()', () => {
+    const base = enterFirstBattle(14703, [
+      { speciesId: 'echo_eave' },
+      { speciesId: 'corrode_silt' },
+    ]);
+
+    // Part A: Low scaling (bossScaleBp=7000 * f5_abyss_fume ratio 4800 -> scaleBp=3360 < 4000).
+    // With customPack giving corrode_moss startingShield: 100, live scaleBp=3360 yields sShield=34
+    // (old clamped 4000 yielded sShield=40). Bench corrode_ambush deals 36 damage: breaks 34 shield
+    // and triggers seal_shatter_mark (+4 shield reducing incoming P2 Water ultimate damage by 4),
+    // whereas old clamp 4000 failed to break 40 shield and overestimated net damage by 4!
+    const lowScalePack: ContentPack = {
+      ...CONTENT_PACK,
+      species: CONTENT_PACK.species.map((sp) =>
+        sp.id === 'corrode_moss' ? { ...sp, startingShield: 100 } : sp,
+      ),
+    };
+    const f5Spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const f5P1Charge = f5Spec.phaseCharges[1]!;
+    const lowScaleBoss = makeCreature('corrode_fume', 'boss_f5_low_scale', 'front', {
+      element: 'fire',
+      hp: 70,
+      maxHp: 100,
+      atk: 26,
+      def: 12,
+      spd: 6,
+      shield: 0,
+      powerScaleBp: 7000,
+    });
+    const frontFastAdd = makeCreature('corrode_moss', 'add_front_trigger', 'front', {
+      hp: 50,
+      maxHp: 84,
+      atk: 12,
+      def: 8,
+      spd: 25,
+      shield: 0,
+      skillIds: ['corrode_spore'],
+      powerScaleBp: 10000,
+    });
+    const leadA = makeCreature('echo_eave', base.party.members[0]!.uid, 'front', {
+      hp: 400,
+      maxHp: 400,
+      def: 14,
+      spd: 12,
+      shield: 0,
+    });
+    const sporeSkill = CONTENT_PACK.skills.find((s) => s.id === 'corrode_spore')!;
+    const sporeDmgA = computeIntegerSkillDamage({
+      attackerAtk: frontFastAdd.atk,
+      skillPower: 100,
+      basePower: sporeSkill.effects!.find((e) => e.kind === 'damage')!.power,
+      powerScaleBp: 10000,
+      attackElement: sporeSkill.element,
+      defenderDef: leadA.def,
+      defenderElement: leadA.element,
+      defenderRow: 'front',
+      attackerClan: frontFastAdd.clan,
+      attackerHp: frontFastAdd.hp,
+      attackerMaxHp: frontFastAdd.maxHp,
+      defenseBp: 10000,
+    }).totalDamage;
+    // Choose bench atk so corrode_ambush (power 8, water vs wood, back row full dmg) deals between 34 and 39:
+    // At sDef=3 (scaleBp=3360) vs sDef=4 (old 4000), find exact atk in [10..200] where dmg >= 34 and dmg < 40.
+    const ambushSkill = CONTENT_PACK.skills.find((s) => s.id === 'corrode_ambush')!;
+    const ambushPower = ambushSkill.effects!.find((e) => e.kind === 'damage')!.power;
+    let tunedBenchAtk = 45;
+    for (let candidateAtk = 10; candidateAtk <= 200; candidateAtk += 1) {
+      const dmgAt3360 = computeIntegerSkillDamage({
+        attackerAtk: candidateAtk,
+        skillPower: 100,
+        basePower: ambushPower,
+        powerScaleBp: 10000,
+        attackElement: ambushSkill.element,
+        defenderDef: 3,
+        defenderElement: 'wood',
+        defenderRow: 'front',
+        attackerClan: 'corrode',
+        attackerHp: 400,
+        attackerMaxHp: 400,
+        defenseBp: 10000,
+      }).totalDamage;
+      const dmgAt4000 = computeIntegerSkillDamage({
+        attackerAtk: candidateAtk,
+        skillPower: 100,
+        basePower: ambushPower,
+        powerScaleBp: 10000,
+        attackElement: ambushSkill.element,
+        defenderDef: 4,
+        defenderElement: 'wood',
+        defenderRow: 'front',
+        attackerClan: 'corrode',
+        attackerHp: 400,
+        attackerMaxHp: 400,
+        defenseBp: 10000,
+      }).totalDamage;
+      if (dmgAt3360 >= 34 && dmgAt4000 < 40) {
+        tunedBenchAtk = candidateAtk;
+        break;
+      }
+    }
+    const benchA = makeCreature('corrode_silt', base.party.members[1]!.uid, 'back', {
+      hp: 400,
+      maxHp: 400,
+      atk: tunedBenchAtk,
+      def: 12,
+      spd: 10,
+      shield: 0,
+      skillIds: ['corrode_spout', 'corrode_ambush', 'seal_shatter_mark'],
+    });
+    const lowScaleState: RunState = {
+      ...base,
+      floor: 5,
+      relics: [],
+      party: { ...base.party, activeIndex: 0, members: [leadA, benchA] },
+      battle: {
+        ...base.battle!,
+        turn: 3,
+        isBoss: true,
+        encounterId: 'enc_f5_boss_abyss_fume',
+        pactTargetUid: lowScaleBoss.uid,
+        enemies: [lowScaleBoss, frontFastAdd],
+        enemyIntents: [
+          {
+            actorUid: lowScaleBoss.uid,
+            skillId: f5P1Charge.ultimateId,
+            targetSide: 'player',
+            targetRow: 'back',
+            estimatedDamage: 60,
+          },
+          {
+            actorUid: frontFastAdd.uid,
+            skillId: 'corrode_spore',
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: sporeDmgA,
+          },
+        ],
+        bossState: {
+          archetypeId: 'f5_abyss_fume',
+          bossUid: lowScaleBoss.uid,
+          phase: 1,
+          maxPhases: 3,
+          phaseThresholdsBp: [7000, 4500],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: {
+            ultimateId: f5P1Charge.ultimateId,
+            element: f5P1Charge.element,
+            targetRow: f5P1Charge.targetRow,
+            basePower: f5P1Charge.basePower,
+            pierceShield: f5P1Charge.pierceShield,
+            remainingTurns: 1,
+            totalTurns: 2,
+            interruptKinds: [...f5P1Charge.interruptKinds],
+            backlashDamageBp: f5P1Charge.backlashDamageBp,
+            backlashWeakness: f5P1Charge.backlashWeakness,
+            backlashVulnerable: f5P1Charge.backlashVulnerable,
+            applyCorrode: f5P1Charge.applyCorrode,
+            applyVulnerable: f5P1Charge.applyVulnerable,
+          },
+        },
+      },
+    };
+    const liveLowScale = step(lowScaleState, { type: 'switch_active', memberIndex: 1 }, lowScalePack);
+    const summonEvA = liveLowScale.lastEvents.find((e) => e.type === 'boss_summoned');
+    expect(summonEvA?.type === 'boss_summoned' ? summonEvA.scaleBp : -1).toBe(3360);
+    const liveBenchALoss =
+      benchA.hp - liveLowScale.party.members.find((m) => m.uid === benchA.uid)!.hp;
+    const vmLowScale = projectRunStateToViewModel(lowScaleState, { content: lowScalePack });
+    expect(vmLowScale.party[1]?.switchForecast?.estimatedNetDamage).toBe(liveBenchALoss);
+
+    // Part B: Sparse battle.enemies = [null, boss] (boss at raw slotIndex 1, simEnemies.length === 1).
+    // Boss (f3_fume with corrode_lime on_hit) acts first -> transitions P1->P2 and summons corrode_moss
+    // at raw slot 2 (NOT colliding with boss slotIndex 1!). Bench enters with corrode_ambush (breaks
+    // summon shield, leaving summon alive) + uni_root_crack (on_break targeting summon.slotIndex).
+    // If summon collided with boss.slotIndex === 1, uni_root_crack would falsely hit boss and trigger
+    // boss's corrode_lime -> EOT corrode damage on bench (> 0), diverging from live step() (0)!
+    const sparsePack: ContentPack = {
+      ...CONTENT_PACK,
+      species: CONTENT_PACK.species.map((sp) =>
+        sp.id === 'corrode_moss'
+          ? { ...sp, baseStats: { ...sp.baseStats, maxHp: 1000 }, startingShield: 10 }
+          : sp,
+      ),
+    };
+    const sparseBoss = makeCreature('corrode_fume', 'boss_f3_sparse_slot', 'front', {
+      element: 'fire',
+      hp: 500,
+      maxHp: 1000,
+      atk: 16,
+      def: 10,
+      spd: 25,
+      shield: 0,
+      skillIds: ['corrode_spore', 'corrode_lime'],
+      powerScaleBp: 10000,
+    });
+    const leadB = makeCreature('echo_eave', base.party.members[0]!.uid, 'front', {
+      hp: 400,
+      maxHp: 400,
+      def: 14,
+      spd: 12,
+      shield: 0,
+    });
+    const benchB = makeCreature('corrode_silt', base.party.members[1]!.uid, 'back', {
+      hp: 300,
+      maxHp: 300,
+      atk: 350,
+      def: 12,
+      spd: 10,
+      shield: 0,
+      skillIds: ['corrode_spout', 'corrode_ambush', 'uni_root_crack'],
+    });
+    const bossSporeDmg = computeIntegerSkillDamage({
+      attackerAtk: sparseBoss.atk,
+      skillPower: 100,
+      basePower: sporeSkill.effects!.find((e) => e.kind === 'damage')!.power,
+      powerScaleBp: 10000,
+      attackElement: sporeSkill.element,
+      defenderDef: leadB.def,
+      defenderElement: leadB.element,
+      defenderRow: 'front',
+      attackerClan: sparseBoss.clan,
+      attackerHp: sparseBoss.hp,
+      attackerMaxHp: sparseBoss.maxHp,
+      defenseBp: 10000,
+    }).totalDamage;
+    const sparseState: RunState = {
+      ...base,
+      floor: 3,
+      relics: [],
+      party: { ...base.party, activeIndex: 0, members: [leadB, benchB] },
+      battle: {
+        ...base.battle!,
+        turn: 2,
+        isBoss: true,
+        encounterId: 'enc_f3_boss_fume',
+        pactTargetUid: sparseBoss.uid,
+        enemies: [null as unknown as CreatureInstance, sparseBoss],
+        enemyIntents: [
+          {
+            actorUid: sparseBoss.uid,
+            skillId: 'corrode_spore',
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: bossSporeDmg,
+          },
+        ],
+        bossState: {
+          archetypeId: 'f3_fume',
+          bossUid: sparseBoss.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [5000],
+          turnsSinceCharge: 0,
+          summonCount: 0,
+          charge: null,
+        },
+      },
+    };
+    const liveSparse = step(sparseState, { type: 'switch_active', memberIndex: 1 }, sparsePack);
+    expect(liveSparse.lastEvents.some((e) => e.type === 'boss_summoned')).toBe(true);
+    const liveBenchBLoss =
+      benchB.hp - liveSparse.party.members.find((m) => m.uid === benchB.uid)!.hp;
+    expect(liveBenchBLoss).toBe(0);
+
+    const vmSparse = projectRunStateToViewModel(sparseState, { content: sparsePack });
+    expect(vmSparse.party[1]?.switchForecast?.estimatedNetDamage).toBe(liveBenchBLoss);
   });
 });
