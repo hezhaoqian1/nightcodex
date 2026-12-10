@@ -3673,18 +3673,18 @@ function buildBossArriveBannerLayout(
   const safePad = VIEWPORT.safePadding;
   const bossHud = resolveBossHudLayout(safeW);
   const bossHudBottom = bossHud.y + bossHud.totalHeightWithCharge;
-  const warningStripH = 50;
+  const warningStripH = 42;
   const warningTop =
     safeH <= 650
       ? clamp(
-          Math.min(Math.round(safeH * 0.42) + 46, safeH - 256 - warningStripH),
+          Math.min(Math.round(safeH * 0.42) + 73, safeH - 256 - warningStripH),
           safePad,
           Math.max(safePad, safeH - 256 - warningStripH),
         )
       : clamp(
           Math.round(safeH * 0.42) + 52,
           safePad,
-          Math.max(safePad, safeH - 294 - warningStripH),
+          Math.max(safePad, safeH - 324 - warningStripH),
         );
 
   const scale = BATTLE_BOSS_ARRIVE_BANNER_SCALE;
@@ -3708,9 +3708,10 @@ function buildBossArriveBannerLayout(
         );
 
   const centerX = safeW * 0.5;
-  // Compact box trims lateral flanking bars so allyFront, allyBack & foeBack stay 100% clear even at 1.18x peak.
+  // Compact box trims lateral flanking bars & width so allyFront, allyBack, foeBack stay 100% clear
+  // and foeFront's boss silhouette stays cleanly readable even during pre-unlock arrive hold.
   const maxAvailBoxW = Math.max(160, safeW - safePad * 2);
-  const boxWidth = Math.min(maxAvailBoxW, 344 * scale);
+  const boxWidth = Math.min(maxAvailBoxW, 296 * scale);
   const directorWidth = boxWidth / scale;
   const boxLeft = centerX - boxWidth * 0.5;
 
@@ -3747,6 +3748,44 @@ export function computeBossArriveBannerLayout(
     return DEFAULT_BOSS_ARRIVE_BANNER_LAYOUT;
   }
   return buildBossArriveBannerLayout(viewportWidth, viewportHeight);
+}
+
+const BOSS_ARRIVE_WIPE_END_MS = 880;
+const BOSS_ARRIVE_OVERLAY_FADE_START_MS = 200; // elapsed = 1080ms (preserves 0.89s & 1.08s arrive holds at 1.0)
+const BOSS_ARRIVE_OVERLAY_FADE_END_MS = 320; // elapsed = 1200ms (0.0 at Turn-1 inputLocked===false unlock)
+
+export function computeBossArriveOverlayAlphaScale(
+  entSnap: BattleEntranceSnapshot | null | undefined,
+): number {
+  if (entSnap == null || !entSnap.active || entSnap.phase !== 'arrive') {
+    return 1;
+  }
+  // Once Turn-1 interactive input unlocks (`inputLocked === false`, e.g. boss @ 1200ms
+  // or reduced @ 340ms), keep boss entrance overlays completely clear so the boss silhouette
+  // has 0% occlusion at the first interactive frame. Strict `=== false` preserves partial
+  // synthetic test snapshots that omit `inputLocked`.
+  if (entSnap.inputLocked === false) {
+    return 0;
+  }
+  if (
+    entSnap.mode === 'boss' &&
+    typeof entSnap.elapsedMs === 'number' &&
+    Number.isFinite(entSnap.elapsedMs)
+  ) {
+    const arriveElapsed = entSnap.elapsedMs - BOSS_ARRIVE_WIPE_END_MS;
+    if (arriveElapsed <= BOSS_ARRIVE_OVERLAY_FADE_START_MS) {
+      return 1;
+    }
+    if (arriveElapsed >= BOSS_ARRIVE_OVERLAY_FADE_END_MS) {
+      return 0;
+    }
+    const t =
+      (arriveElapsed - BOSS_ARRIVE_OVERLAY_FADE_START_MS) /
+      (BOSS_ARRIVE_OVERLAY_FADE_END_MS - BOSS_ARRIVE_OVERLAY_FADE_START_MS);
+    const eased = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) * (-2 * t + 2) * 0.5;
+    return clamp(1 - eased, 0, 1);
+  }
+  return 1;
 }
 
 export function projectFallbackBattleRewardOffer(state: RunState | null): ShrineOfferView | null {
@@ -6455,6 +6494,7 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return;
     }
+    this.dismissActiveBattleEntranceOnAction(false);
     this.syncBattleTurnCadenceStateValidity();
     this.hud?.clearSkillInspect?.();
     if (this.battleTurnCadenceRemainingSec > 0) {
@@ -8631,6 +8671,7 @@ export class ExploreScene extends Phaser.Scene {
             return;
           }
           if (!this.isPreview && !this.isAnyModalOrPendingChoiceOpen()) {
+            this.dismissActiveBattleEntranceOnAction(false);
             this.clearDeferredBattleTurnAction(true);
             this.dispatch({ type: 'flee' });
           }
@@ -10449,6 +10490,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview || this.runState?.phase !== 'battle' || this.runState.battle === null) {
       return;
     }
+    this.dismissActiveBattleEntranceOnAction();
     const enemies = this.runState.battle.enemies;
     if (!Array.isArray(enemies)) {
       this.hasManualTargetSelection = false;
@@ -10479,6 +10521,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.isPreview || this.runState?.phase !== 'battle' || this.runState.battle === null) {
       return;
     }
+    this.dismissActiveBattleEntranceOnAction();
     const enemies = this.runState.battle.enemies;
     const target = Array.isArray(enemies) ? enemies[targetIndex] : undefined;
     if (
@@ -11067,7 +11110,7 @@ export class ExploreScene extends Phaser.Scene {
     this.stageDirty = true;
   }
 
-  private skipBattleEntrance(): void {
+  private skipBattleEntrance(redrawNow = true): void {
     if (!this.battleEntrance.skip()) {
       return;
     }
@@ -11075,11 +11118,30 @@ export class ExploreScene extends Phaser.Scene {
     this.battleEntranceExploreDungeonView = null;
     this.battleEntranceExploreSprites = [];
     this.vfx.skipBossIntro();
-    this.syncHudPresentation();
+    if (redrawNow || this.lastSyncedBattleHudAlpha < 1) {
+      this.syncHudPresentation();
+    }
     this.flushPendingBattleStartFeedback();
     this.stageDirty = true;
     this.frameAccumSec = 0;
-    this.redrawStage();
+    if (redrawNow) {
+      this.redrawStage();
+    }
+  }
+
+  private dismissActiveBattleEntranceOnAction(redrawNow = true): void {
+    if (this.isBattleEntranceInputLocked()) {
+      return;
+    }
+    if (
+      this.battleEntrance != null &&
+      typeof this.battleEntrance.isActive === 'function' &&
+      this.battleEntrance.isActive()
+    ) {
+      this.skipBattleEntrance(redrawNow);
+    } else if (typeof this.vfx?.skipBossIntro === 'function') {
+      this.vfx.skipBossIntro();
+    }
   }
 
   private refreshViewModel(): void {
@@ -12880,7 +12942,7 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(false);
       this.hud?.clearSkillInspect?.();
-      this.vfx.skipBossIntro();
+      this.dismissActiveBattleEntranceOnAction();
       this.stageDirty = true;
       return;
     }
@@ -12977,6 +13039,7 @@ export class ExploreScene extends Phaser.Scene {
           return;
         }
         if (input.type === 'flee') {
+          this.dismissActiveBattleEntranceOnAction(false);
           this.clearDeferredBattleTurnAction(true);
           this.dispatch(input, event.repeat);
           return;
@@ -13442,9 +13505,13 @@ export class ExploreScene extends Phaser.Scene {
       this.battleEntrance.isActive()
     ) {
       this.battleEntrance.reset();
+      this.battleEntranceExploreVm = null;
+      this.battleEntranceExploreDungeonView = null;
       this.battleEntranceExploreSprites = [];
       this.lastSyncedBattleHudAlpha = 1;
       this.hud?.setBattleHudAlpha?.(1);
+      this.pendingBattleStartFeedback = null;
+      this.vfx.skipBossIntro();
     }
     if (!this.saveWriteFailed) {
       this.saveNotice = null;
@@ -17648,25 +17715,43 @@ export class ExploreScene extends Phaser.Scene {
       this.renderBattleStage(ctx, vm.battle, w, h, false, entSnap.active ? entSnap : null);
       if (entSnap.active) {
         const battleBossStage = normalizeBossStage(vm.battle.bossStage);
+        const bossOverlayScale =
+          battleBossStage !== null ? computeBossArriveOverlayAlphaScale(entSnap) : 1;
         if (entSnap.phase === 'arrive') {
-          const bannerLayout =
-            battleBossStage !== null
-              ? computeBossArriveBannerLayout(w, h)
-              : computeBattleArriveBannerLayout(w, h);
-          ctx.save();
-          try {
-            ctx.translate(bannerLayout.translateX, bannerLayout.translateY);
-            if (bannerLayout.scale !== 1) {
-              ctx.scale(bannerLayout.scale, bannerLayout.scale);
+          const effectiveBannerAlpha = entSnap.bannerAlpha * bossOverlayScale;
+          if (effectiveBannerAlpha > 0.01) {
+            const bannerLayout =
+              battleBossStage !== null
+                ? computeBossArriveBannerLayout(w, h)
+                : computeBattleArriveBannerLayout(w, h);
+            const applyFadeAlpha = bossOverlayScale < 0.999;
+            const prevGlobalAlpha = applyFadeAlpha
+              ? typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+                ? clamp(ctx.globalAlpha, 0, 1)
+                : 1
+              : 1;
+            ctx.save();
+            try {
+              if (applyFadeAlpha) {
+                ctx.globalAlpha = clamp(prevGlobalAlpha * bossOverlayScale, 0, 1);
+              }
+              ctx.translate(bannerLayout.translateX, bannerLayout.translateY);
+              if (bannerLayout.scale !== 1) {
+                ctx.scale(bannerLayout.scale, bannerLayout.scale);
+              }
+              this.battleEntrance.drawOverlay(ctx, bannerLayout.directorWidth, h);
+            } finally {
+              if (applyFadeAlpha) {
+                ctx.globalAlpha = prevGlobalAlpha;
+              }
+              ctx.restore();
             }
-            this.battleEntrance.drawOverlay(ctx, bannerLayout.directorWidth, h);
-          } finally {
-            ctx.restore();
           }
         } else {
           this.battleEntrance.drawOverlay(ctx, w, h);
         }
-        if (battleBossStage !== null && entSnap.bannerAlpha > 0.01) {
+        const warningAlpha = entSnap.bannerAlpha * bossOverlayScale;
+        if (battleBossStage !== null && warningAlpha > 0.01) {
           const calm = this.reducedMotion || this.reducedStimulus;
           drawBossEntranceWarning(
             ctx,
@@ -17675,7 +17760,7 @@ export class ExploreScene extends Phaser.Scene {
             calm,
             w,
             h,
-            entSnap.bannerAlpha,
+            warningAlpha,
           );
         }
       }
