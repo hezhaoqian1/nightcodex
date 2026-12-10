@@ -43,6 +43,7 @@ import {
   resolveSimEventSkillId,
   type SkillVfxProfile,
 } from '../render/fxSkillCatalog';
+import { HaloTextAtlas, canUseRealCanvasHaloAtlas } from '../render/haloTextAtlas';
 import {
   ELEMENT_COLORS,
   ELEMENT_LABELS,
@@ -3975,6 +3976,54 @@ function traceRoundedRect(
   ctx.closePath();
 }
 
+let activeHaloTextAtlas: HaloTextAtlas | null = null;
+let activeHaloTextAtlasCtx: CanvasRenderingContext2D | null = null;
+
+function tryDrawHaloTextViaActiveAtlas(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  fillColor: string,
+  strokeWidth: number,
+  maxWidth: number | undefined,
+): boolean {
+  const atlas = activeHaloTextAtlas;
+  if (atlas === null || activeHaloTextAtlasCtx !== ctx) {
+    return false;
+  }
+  let font: string;
+  let textAlign: CanvasTextAlign;
+  let textBaseline: CanvasTextBaseline;
+  try {
+    const rawFont: unknown = ctx.font;
+    if (typeof rawFont !== 'string' || rawFont.length === 0) {
+      return false;
+    }
+    font = rawFont;
+    textAlign = ctx.textAlign;
+    textBaseline = ctx.textBaseline;
+  } catch {
+    return false;
+  }
+  try {
+    return atlas.tryDrawHaloText(ctx, {
+      text,
+      x,
+      y,
+      font,
+      fillColor,
+      strokeColor: PALETTE.inkDeep,
+      strokeWidth,
+      textAlign,
+      textBaseline,
+      ...(maxWidth !== undefined ? { maxWidth } : {}),
+    });
+  } catch {
+    return false;
+  }
+}
+
 function drawHaloText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -3985,6 +4034,9 @@ function drawHaloText(
   maxWidth?: number,
 ): void {
   if (ctx == null || typeof ctx !== 'object' || typeof ctx.fillText !== 'function') {
+    return;
+  }
+  if (tryDrawHaloTextViaActiveAtlas(ctx, text, x, y, fillColor, strokeWidth, maxWidth)) {
     return;
   }
   const hasSaveRestore =
@@ -4036,6 +4088,9 @@ function drawHaloTextInPlace(
   maxWidth?: number,
 ): void {
   if (ctx == null || typeof ctx !== 'object' || typeof ctx.fillText !== 'function') {
+    return;
+  }
+  if (tryDrawHaloTextViaActiveAtlas(ctx, text, x, y, fillColor, strokeWidth, maxWidth)) {
     return;
   }
   const hasStrokeText = typeof ctx.strokeText === 'function';
@@ -5895,6 +5950,22 @@ function normalizeMetaProgressCodexForPack(
   };
 }
 
+function safeZeroCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (canvas == null) {
+    return;
+  }
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore restricted/detached canvas proxies that throw when zeroing width.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore restricted/detached canvas proxies that throw when zeroing height.
+  }
+}
+
 export class ExploreScene extends Phaser.Scene {
   private readonly uiContainerOption: HTMLElement | undefined;
   private readonly previewScenario: PreviewScenario | null;
@@ -5908,6 +5979,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly vfx: BattleVfxDirector;
   private readonly bossStageDirector: BossStageDirector;
   private readonly battleEntrance = new BattleEntranceDirector();
+  private readonly haloTextAtlas = new HaloTextAtlas();
   private bufferedBattleEntranceAction: BufferedBattleEntranceAction | null = null;
   private battleTurnCadenceRemainingSec = 0;
   private battleTurnCadenceStateKey: string | null = null;
@@ -8005,10 +8077,22 @@ export class ExploreScene extends Phaser.Scene {
       releaseTileContextCaches(this.stageCtx);
     }
     releaseTileFloorCache();
+    this.haloTextAtlas?.dispose();
     if (this.prewarmedStageCreatureKeys instanceof Set) {
       this.prewarmedStageCreatureKeys.clear();
     }
     this.prewarmedStageCreatureCtx = null;
+    safeZeroCanvas(this.battleSpotlightCanvas);
+    this.battleSpotlightCanvas = null;
+    safeZeroCanvas(this.battleBackdropCanvas);
+    this.battleBackdropCanvas = null;
+    this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
+    this.battleBackdropSeed = '';
+    this.battleBackdropWidth = 0;
+    this.battleBackdropHeight = 0;
+    this.battleBackdropSecretBits = 0;
     this.battleSurfacePrewarmAttempted = false;
     this.lastFlushedBattleCombatantSig = '';
     if (this.stageCtx != null) {
@@ -8619,6 +8703,7 @@ export class ExploreScene extends Phaser.Scene {
     this.synergyOverflowWatchFrames = 0;
     this.pendingExploreSynergyHudMeasure = false;
     this.viewportResizeSeq = 0;
+    this.haloTextAtlas?.clear();
 
     this.uiContainer = this.resolveUiContainer();
 
@@ -9286,6 +9371,9 @@ export class ExploreScene extends Phaser.Scene {
     this.redrawStage();
     if (deferExploreSynergyAfterCreate) {
       this.pendingExploreSynergyHudMeasure = true;
+      if (this.pendingGpuWarmupStage <= 0) {
+        this.stageDirty = true;
+      }
     }
   }
 
@@ -10006,6 +10094,16 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private abortGpuWarmup(): void {
+    this.releaseGpuWarmupCanvas();
+    this.fontAtlasPrewarmed = true;
+    this.pendingGpuWarmupStage = 0;
+    this.gpuWarmupReleaseFrames = 0;
+    if (this.pendingExploreSynergyHudMeasure) {
+      this.stageDirty = true;
+    }
+  }
+
   private runGpuWarmupStage(stage: number): boolean {
     if (stage === 1) {
       try {
@@ -10039,18 +10137,12 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
         if (!surfaceOk) {
-          this.releaseGpuWarmupCanvas();
-          this.fontAtlasPrewarmed = true;
-          this.pendingGpuWarmupStage = 0;
-          this.gpuWarmupReleaseFrames = 0;
+          this.abortGpuWarmup();
           return false;
         }
         return true;
       } catch {
-        this.releaseGpuWarmupCanvas();
-        this.fontAtlasPrewarmed = true;
-        this.pendingGpuWarmupStage = 0;
-        this.gpuWarmupReleaseFrames = 0;
+        this.abortGpuWarmup();
         return false;
       }
     }
@@ -10064,10 +10156,7 @@ export class ExploreScene extends Phaser.Scene {
 
       wCtx = this.ensureGpuWarmupCanvasAndContext();
       if (wCtx === null) {
-        this.releaseGpuWarmupCanvas();
-        this.fontAtlasPrewarmed = true;
-        this.pendingGpuWarmupStage = 0;
-        this.gpuWarmupReleaseFrames = 0;
+        this.abortGpuWarmup();
         return false;
       }
 
@@ -10355,10 +10444,7 @@ export class ExploreScene extends Phaser.Scene {
       if (wCtx !== null) {
         this.releaseCachedTextMetricsForCtx(wCtx);
       }
-      this.releaseGpuWarmupCanvas();
-      this.fontAtlasPrewarmed = true;
-      this.pendingGpuWarmupStage = 0;
-      this.gpuWarmupReleaseFrames = 0;
+      this.abortGpuWarmup();
       return false;
     } finally {
       if (wCtx !== null) {
@@ -10392,10 +10478,16 @@ export class ExploreScene extends Phaser.Scene {
     const stage = Math.floor(rawStage);
     if (stage <= 0 || stage > GPU_WARMUP_TOTAL_STAGES) {
       this.pendingGpuWarmupStage = 0;
+      if (this.pendingExploreSynergyHudMeasure) {
+        this.stageDirty = true;
+      }
       return false;
     }
     if (this.fontAtlasPrewarmed) {
       this.pendingGpuWarmupStage = 0;
+      if (this.pendingExploreSynergyHudMeasure) {
+        this.stageDirty = true;
+      }
       return false;
     }
     const ok = this.runGpuWarmupStage(stage);
@@ -10480,6 +10572,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.stageTextWidthCount = 0;
     this.stageTextWidthCtx = null;
+    this.haloTextAtlas?.clear();
     releaseTileFloorCache(
       typeof nextFloor === 'number' && Number.isInteger(nextFloor) && nextFloor > 0
         ? { preserveCanvasBacking: true, keepVignetteFloor: nextFloor }
@@ -18693,6 +18786,28 @@ export class ExploreScene extends Phaser.Scene {
     w: number,
     h: number,
   ): void {
+    const prevAtlas = activeHaloTextAtlas;
+    const prevAtlasCtx = activeHaloTextAtlasCtx;
+    const useAtlas =
+      this.isLiveRafLoopRunning() &&
+      this.haloTextAtlas != null &&
+      canUseRealCanvasHaloAtlas(ctx);
+    activeHaloTextAtlas = useAtlas ? this.haloTextAtlas : null;
+    activeHaloTextAtlasCtx = useAtlas ? ctx : null;
+    try {
+      this.drawStageFrameBody(ctx, vm, w, h);
+    } finally {
+      activeHaloTextAtlas = prevAtlas;
+      activeHaloTextAtlasCtx = prevAtlasCtx;
+    }
+  }
+
+  private drawStageFrameBody(
+    ctx: CanvasRenderingContext2D,
+    vm: UiViewModel,
+    w: number,
+    h: number,
+  ): void {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (this.usingDirectGameCanvas === true || this.rendererClearsBeforeRender === false) {
       ctx.globalAlpha = 1;
@@ -25599,6 +25714,7 @@ export class ExploreScene extends Phaser.Scene {
         safeRun(() => disposeTileCaches());
         safeRun(() => disposeCreatureCaches());
         safeRun(() => disposeEmblemCaches());
+        safeRun(() => this.haloTextAtlas?.dispose());
         safeRun(() => {
           if (this.vfx != null) {
             this.vfx.clear(true);
@@ -25867,6 +25983,7 @@ export class ExploreScene extends Phaser.Scene {
     safeRun(() => disposeTileCaches());
     safeRun(() => disposeCreatureCaches());
     safeRun(() => disposeEmblemCaches());
+    safeRun(() => this.haloTextAtlas?.dispose());
     safeRun(() => {
       if (this.vfx != null) {
         this.vfx.clear(true);

@@ -1169,6 +1169,14 @@ describe('HaloTextAtlas boundary guards, error resilience, and SSR safety', () =
       expect(atlas.tryDrawHaloText(target.ctx, makeParams())).toBe(false);
       expect(atlas.getStats().hasCanvas).toBe(false);
 
+      // A3: globalThis.document === null must return false cleanly without throwing TypeError
+      globalRecord['document'] = null;
+      expect(() => atlas.tryDrawHaloText(target.ctx, makeParams())).not.toThrow();
+      expect(atlas.tryDrawHaloText(target.ctx, makeParams())).toBe(false);
+      expect(atlas.getStats().hasCanvas).toBe(false);
+      expect(() => canUseRealCanvasHaloAtlas(target.ctx)).not.toThrow();
+      expect(canUseRealCanvasHaloAtlas(target.ctx)).toBe(false);
+
       // Once valid DOM is installed, atlas activates cleanly without requiring dispose()
       activeDom = installMockDom();
       expect(atlas.tryDrawHaloText(target.ctx, makeParams())).toBe(true);
@@ -1510,6 +1518,124 @@ describe('HaloTextAtlas boundary guards, error resilience, and SSR safety', () =
         delete globalRecord['HTMLCanvasElement'];
       }
     }
+  });
+
+  it('rejects Unicode whitespace (\\u3000, \\u00A0, \\uFEFF) in text, font, fillColor, and strokeColor without inserting or bleeding stale entries (A4)', () => {
+    activeDom = installMockDom();
+    const target = createMockContext();
+    const atlas = new HaloTextAtlas();
+
+    // Seed valid entry A so stale font/fillStyle/strokeStyle reside on atlasCtx
+    expect(atlas.tryDrawHaloText(target.ctx, makeParams({ text: '有效标签A' }))).toBe(true);
+    expect(atlas.getStats().entries).toBe(1);
+    const atlasCtx = activeDom.createdCanvases[0]!.ctxHandle;
+    const initialStrokeCalls = atlasCtx.counts.strokeText;
+    const initialFillCalls = atlasCtx.counts.fillText;
+
+    const unicodeBlanks = ['\u3000', '\u00A0', '\uFEFF', '\u3000\u00A0\uFEFF'] as const;
+    for (const ws of unicodeBlanks) {
+      expect(atlas.tryDrawHaloText(target.ctx, makeParams({ text: ws }))).toBe(false);
+      expect(atlas.tryDrawHaloText(target.ctx, makeParams({ text: `F_${ws.length}`, font: ws }))).toBe(
+        false,
+      );
+      expect(
+        atlas.tryDrawHaloText(target.ctx, makeParams({ text: `C_${ws.length}`, fillColor: ws })),
+      ).toBe(false);
+      expect(
+        atlas.tryDrawHaloText(
+          target.ctx,
+          makeParams({ text: `S_${ws.length}`, strokeColor: ws, strokeWidth: 2 }),
+        ),
+      ).toBe(false);
+    }
+
+    // Zero new entries inserted and zero raster draws attempted on atlasCtx
+    expect(atlas.getStats().entries).toBe(1);
+    expect(atlas.getStats().misses).toBe(1);
+    expect(atlasCtx.counts.strokeText).toBe(initialStrokeCalls);
+    expect(atlasCtx.counts.fillText).toBe(initialFillCalls);
+  });
+
+  it('falls back cleanly on RTL direction, non-identity scale/rotation/skew transforms, and throwing getTransform(), while allowing pure translation (A5)', () => {
+    activeDom = installMockDom();
+    const atlas = new HaloTextAtlas();
+
+    const makeCtxWithTransform = (opts: {
+      readonly direction?: CanvasDirection;
+      readonly matrix?: { a: number; b: number; c: number; d: number; e: number; f: number };
+      readonly throwOnGetTransform?: boolean;
+    }): MockContextHandle => {
+      const handle = createMockContext();
+      const rawCtx = handle.ctx as unknown as Record<string, unknown>;
+      if (opts.direction !== undefined) {
+        rawCtx['direction'] = opts.direction;
+      }
+      if (opts.throwOnGetTransform) {
+        rawCtx['getTransform'] = () => {
+          throw new Error('injected getTransform failure');
+        };
+      } else if (opts.matrix !== undefined) {
+        const m = opts.matrix;
+        rawCtx['getTransform'] = () => m;
+      }
+      return handle;
+    };
+
+    // (a) RTL direction returns false before allocating an offscreen canvas
+    const rtlCtx = makeCtxWithTransform({ direction: 'rtl' });
+    expect(atlas.tryDrawHaloText(rtlCtx.ctx, makeParams({ textAlign: 'start' }))).toBe(false);
+    expect(atlas.tryDrawHaloText(rtlCtx.ctx, makeParams({ textAlign: 'end' }))).toBe(false);
+    expect(rtlCtx.counts.drawImage).toBe(0);
+    expect(atlas.getStats().hasCanvas).toBe(false);
+
+    // (b) HiDPI / zoom (scale 2x), rotation (90 deg), skew, and non-finite matrix return false
+    const zoomCtx = makeCtxWithTransform({
+      matrix: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
+    });
+    const rotatedCtx = makeCtxWithTransform({
+      matrix: { a: 0, b: 1, c: -1, d: 0, e: 0, f: 0 },
+    });
+    const skewedCtx = makeCtxWithTransform({
+      matrix: { a: 1, b: 0.25, c: 0, d: 1, e: 0, f: 0 },
+    });
+    const nanMatrixCtx = makeCtxWithTransform({
+      matrix: { a: Number.NaN, b: 0, c: 0, d: 1, e: 0, f: 0 },
+    });
+    expect(atlas.tryDrawHaloText(zoomCtx.ctx, makeParams())).toBe(false);
+    expect(atlas.tryDrawHaloText(rotatedCtx.ctx, makeParams())).toBe(false);
+    expect(atlas.tryDrawHaloText(skewedCtx.ctx, makeParams())).toBe(false);
+    expect(atlas.tryDrawHaloText(nanMatrixCtx.ctx, makeParams())).toBe(false);
+    expect(zoomCtx.counts.drawImage).toBe(0);
+    expect(rotatedCtx.counts.drawImage).toBe(0);
+    expect(atlas.getStats().hasCanvas).toBe(false);
+
+    // (d) Throwing getTransform() safely returns false without throwing
+    const throwingTransformCtx = makeCtxWithTransform({ throwOnGetTransform: true });
+    expect(() => atlas.tryDrawHaloText(throwingTransformCtx.ctx, makeParams())).not.toThrow();
+    expect(atlas.tryDrawHaloText(throwingTransformCtx.ctx, makeParams())).toBe(false);
+    expect(atlas.getStats().hasCanvas).toBe(false);
+
+    // (c) Pure translation { a: 1, b: 0, c: 0, d: 1, e: 120, f: 45 } STILL hits atlas and returns true
+    const translatedCtx = makeCtxWithTransform({
+      direction: 'ltr',
+      matrix: { a: 1, b: 0, c: 0, d: 1, e: 120, f: 45 },
+    });
+    expect(atlas.tryDrawHaloText(translatedCtx.ctx, makeParams())).toBe(true);
+    expect(atlas.tryDrawHaloText(translatedCtx.ctx, makeParams())).toBe(true);
+    expect(translatedCtx.counts.drawImage).toBe(2);
+    expect(atlas.getStats().entries).toBe(1);
+    expect(atlas.getStats().hits).toBe(1);
+    expect(atlas.getStats().misses).toBe(1);
+
+    // Even AFTER entry is cached, RTL / scaled / rotated / throwing contexts STILL return false without blitting
+    expect(atlas.tryDrawHaloText(rtlCtx.ctx, makeParams())).toBe(false);
+    expect(atlas.tryDrawHaloText(zoomCtx.ctx, makeParams())).toBe(false);
+    expect(atlas.tryDrawHaloText(rotatedCtx.ctx, makeParams())).toBe(false);
+    expect(atlas.tryDrawHaloText(throwingTransformCtx.ctx, makeParams())).toBe(false);
+    expect(rtlCtx.counts.drawImage).toBe(0);
+    expect(zoomCtx.counts.drawImage).toBe(0);
+    expect(rotatedCtx.counts.drawImage).toBe(0);
+    expect(atlas.getStats().hits).toBe(1);
   });
 });
 
