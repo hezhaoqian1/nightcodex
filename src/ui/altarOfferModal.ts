@@ -154,7 +154,7 @@ function buildOfferSignature(offer: AltarOfferModalView): string {
     offer.blessingHeadline,
     offer.blessingDetail,
     offer.fallbackNote ?? '',
-    offer.offerBlockedReason ?? '',
+    typeof offer.offerBlockedReason === 'string' ? offer.offerBlockedReason.trim() : '',
     String(previews.length),
   ];
   for (let i = 0; i < previews.length; i += 1) {

@@ -461,8 +461,10 @@ export function mountVaultOfferModal(
     const skimUpside = prompt.hasUnownedCommonRelic
       ? '▲ 增益：优先取用常品遗物（全拥则主战回血 +15%）。全程零敌意增幅，适合低血稳健探路。'
       : hasSkimFallbackRelic
-        ? '▲ 增益：常品遗物已全拥，改取未持良阶遗物（全拥则主战回血 +15%）。稳健取珍而无敌意增幅。'
-        : `▲ 增益：偏匣遗物已尽收，主战回血 +15%（${skimHealNote}）。全程零敌意增幅，稳健休整。`;
+        ? '▲ 增益：常品遗物已全拥，改取未持遗物（全拥则主战回血 +15%）。稳健取珍而无敌意增幅。'
+        : prompt.hasUnownedHighTierRelic
+          ? `▲ 增益：偏匣已尽，主战回血 +15%（${skimHealNote}）。全程零敌意增幅，稳健休整。`
+          : `▲ 增益：遗物已尽收，主战回血 +15%（${skimHealNote}）。全程零敌意增幅，稳健休整。`;
 
     const skimCalmLead =
       safeNearbyCount > 0 ? '零敌意增幅、不惊动周边异兽' : '零敌意增幅';

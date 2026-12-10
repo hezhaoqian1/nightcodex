@@ -1192,6 +1192,25 @@ describe('R85 Cross-Layer Caller Contract Fixes (ab455b29 P1-1..P2-2)', () => {
       activeFakeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
       expect(chosen).toEqual(['leave', 'offer']);
 
+      // Malformed / null-prototype offerBlockedReason never throws during signature join
+      const nullProtoObj = Object.create(null) as unknown as string;
+      expect(() =>
+        modal.update({
+          ...vmHealthy.altarOffer!,
+          offerBlockedReason: nullProtoObj,
+        }),
+      ).not.toThrow();
+
+      // Disabled altar card CSS guard: hover/active gated with :not(:disabled) and explicit :disabled style
+      const stylesCss = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/ui/styles.css'),
+        'utf8',
+      );
+      expect(stylesCss).toContain('.nc-altar-option:hover:not(:disabled)');
+      expect(stylesCss).toContain('.nc-altar-option:active:not(:disabled)');
+      expect(stylesCss).toContain('.nc-altar-option--offer:hover:not(:disabled)');
+      expect(stylesCss).toContain('.nc-altar-option:disabled');
+
       modal.destroy();
     });
   });
@@ -1256,8 +1275,8 @@ describe('R85 Cross-Layer Caller Contract Fixes (ab455b29 P1-1..P2-2)', () => {
       const skimText = activeFakeDom.host.findByClass('nc-vault-option--skim')!.textContent;
 
       expect(plunderText).toContain('优先启封稀珍遗物');
+      expect(skimText).toContain('偏匣已尽，主战回血 +15%');
       expect(skimText).toContain(`+${String(vmOnlyRareLeft.pendingVault!.skimFallbackHeal)}`);
-      expect(skimText).toContain('主战回血 +15%');
       expect(skimText).not.toContain('改取未持');
 
       modal.destroy();
