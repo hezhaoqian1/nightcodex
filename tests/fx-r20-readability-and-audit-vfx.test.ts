@@ -1257,13 +1257,21 @@ describe('R20 Readability & Audit VFX/StatusAura Fixes (F1, F2, F3, F4)', () => 
       const statsCallout = getInternals(lvlDir).callouts.find((c) => c.tier === 'minor');
       expect(statsCallout).toBeDefined();
       expect(statsCallout!.durationMs).toBe(1050);
-      // At 840ms (< 850ms): must still hold full 0.56 opacity (would have faded early under raw 0.76 * 1050 = 798ms!)
+      // At 840ms (< 850ms): must still hold full 1.0 level-up subtitle plateau (would have faded early under raw 0.76 * 1050 = 798ms!)
       statsCallout!.ageMs = 840;
       const lvl840 = createRecorder();
       lvlDir.draw(lvl840.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
       const statsTxt840 = lvl840.fillTexts.find((t) => t.text === '气血+6 攻+2');
       expect(statsTxt840).toBeDefined();
-      expect(statsTxt840!.globalAlpha).toBeCloseTo(0.56, 3);
+      expect(statsTxt840!.globalAlpha).toBeCloseTo(1, 3);
+
+      // At 860ms (> 850ms): enters the 200ms fade-out tail strictly below 1.0
+      statsCallout!.ageMs = 860;
+      const lvl860 = createRecorder();
+      lvlDir.draw(lvl860.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+      const statsTxt860 = lvl860.fillTexts.find((t) => t.text === '气血+6 攻+2');
+      expect(statsTxt860).toBeDefined();
+      expect(statsTxt860!.globalAlpha).toBeLessThan(1);
     });
   });
 
