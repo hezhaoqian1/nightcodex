@@ -33,6 +33,7 @@ export interface EliteTrialModalView {
   readonly modifierHeadline?: string;
   readonly modifierDetail?: string;
   readonly enemyPreviewNames?: readonly string[];
+  readonly hasUnownedRelic?: boolean;
 }
 
 export interface EliteTrialModalCallbacks {
@@ -114,13 +115,15 @@ const MAX_ELITE_TRIAL_FLOOR = 99;
 const MAX_ELITE_TRIAL_HOSTILITY = 999_999;
 const MAX_ENEMY_PREVIEW_SCAN = 16;
 const MAX_ENEMY_PREVIEW_COUNT = 6;
-const UNSAFE_PREVIEW_NAME_KEYS: ReadonlySet<string> = new Set([
-  '__proto__',
-  'constructor',
-  'prototype',
-  'toString',
-  'valueOf',
-]);
+const MAX_OPTIONAL_COPY_CHARS = 120;
+const UNSAFE_PREVIEW_NAME_RE =
+  /(?:__proto__|constructor|prototype|\b(?:hasOwnProperty|toString|valueOf|undefined|NaN|Infinity|null)\b)/i;
+
+function getOwnProp(obj: object, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key)
+    ? (obj as Record<string, unknown>)[key]
+    : undefined;
+}
 
 function isTrialRecord(value: unknown): value is EliteTrialModalView {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -169,11 +172,15 @@ function safeInt(
   return rounded === 0 ? 0 : rounded;
 }
 
-function sanitizeOptionalCopy(value: unknown): string {
+function sanitizeOptionalCopy(value: unknown, maxLength = MAX_OPTIONAL_COPY_CHARS): string {
   if (typeof value !== 'string') {
     return '';
   }
-  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= maxLength) {
+    return cleaned;
+  }
+  return cleaned.slice(0, maxLength).trimEnd();
 }
 
 function sanitizeEnemyPreviewNames(raw: unknown): readonly string[] {
@@ -187,7 +194,7 @@ function sanitizeEnemyPreviewNames(raw: unknown): readonly string[] {
       continue;
     }
     const cleaned = sanitizeOptionalCopy(raw[i]);
-    if (cleaned.length === 0 || UNSAFE_PREVIEW_NAME_KEYS.has(cleaned)) {
+    if (cleaned.length === 0 || UNSAFE_PREVIEW_NAME_RE.test(cleaned)) {
       continue;
     }
     out.push(cleaned);
@@ -201,26 +208,50 @@ export function resolveEliteTrialDecisionAdvice(
   if (!isTrialRecord(trial)) {
     return '';
   }
-  const rawKind: unknown = trial.kind;
+  const rawKind: unknown = getOwnProp(trial, 'kind');
   const isKnownKind =
     typeof rawKind === 'string' &&
     Object.prototype.hasOwnProperty.call(ELITE_TRIAL_KIND_META, rawKind);
   if (!isKnownKind) {
     return '建议：双精锐守阵厚赏且战中不可撤退，未整备妥当可按 [2] 暂离保留，稍后再战。';
   }
-  const isHighBond = trial.rewardKind === 'high_bond_sigil';
+  const rawRewardKind: unknown = getOwnProp(trial, 'rewardKind');
+  const isHighBond = rawRewardKind === 'high_bond_sigil';
+  const rawFloorHostility: unknown = getOwnProp(trial, 'floorHostility');
+  const safeHostility =
+    typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
+      ? safeInt(rawFloorHostility, 0, MAX_ELITE_TRIAL_HOSTILITY)
+      : null;
+  const isZeroHostility = safeHostility === 0;
+  const isRelicPoolExhausted = getOwnProp(trial, 'hasUnownedRelic') === false;
+
   if (rawKind === 'iron_gauntlet') {
-    return isHighBond
-      ? '建议：敌重盾 +6 宜破盾克制，高契 +15% 胜后回血降敌意；未备妥按 [2] 暂离。'
+    if (isHighBond) {
+      return isZeroHostility
+        ? '建议：敌重盾 +6 宜破盾克制，高契 +15% 胜后回血，敌意已归零；[2] 暂离。'
+        : '建议：敌重盾 +6 宜破盾克制，高契 +15% 胜后回血降敌意；未备妥按 [2] 暂离。';
+    }
+    return isRelicPoolExhausted
+      ? '建议：遗物已收齐胜后仅常规休整，敌重盾 +6 宜破盾克制；无需迎战可 [2] 暂离。'
       : '建议：敌重盾 +6 宜破盾克制夺稀珍遗物；未稳可按 [2] 暂离，先觅遗物或火盆回血。';
   }
   if (rawKind === 'ember_crucible') {
-    return isHighBond
-      ? '建议：烈攻 +10% 宜克制、[1/2/3] 换阵，高契 +15% 回血降敌意；[2] 暂离。'
+    if (isHighBond) {
+      return isZeroHostility
+        ? '建议：烈攻 +10% [1/2/3] 换阵，高契 +15% 回血，敌意已归零；[2] 暂离。'
+        : '建议：烈攻 +10% 宜克制、[1/2/3] 换阵，高契 +15% 回血降敌意；[2] 暂离。';
+    }
+    return isRelicPoolExhausted
+      ? '建议：遗物已收齐胜后仅常规休整，烈攻 +10% 宜 [1/2/3] 换阵；可 [2] 暂离。'
       : '建议：烈攻 +10% 宜克制与 [1/2/3] 换阵夺稀珍遗物；残血按 [2] 暂离先回血。';
   }
-  return isHighBond
-    ? '建议：敌速充能 +2，健康首发 [1/2/3] 换阵，高契 +15% 回血降敌意；[2] 暂离。'
+  if (isHighBond) {
+    return isZeroHostility
+      ? '建议：敌速充能 +2 [1/2/3] 换阵，高契 +15% 回血，敌意已归零；[2] 暂离。'
+      : '建议：敌速充能 +2，健康首发 [1/2/3] 换阵，高契 +15% 回血降敌意；[2] 暂离。';
+  }
+  return isRelicPoolExhausted
+    ? '建议：遗物已收齐胜后仅常规休整，敌速充能 +2 宜 [1/2/3] 换阵；可 [2] 暂离。'
     : '建议：敌速充能 +2 抢先出技，健康首发 [1/2/3] 换阵夺稀珍遗物；[2] 暂离整备。';
 }
 
@@ -257,20 +288,24 @@ function buildTrialSignature(
   safeHostility: number | null,
   previewNames: readonly string[],
 ): string {
+  const rawHasUnownedRelic = getOwnProp(trial, 'hasUnownedRelic');
+  const hasUnownedRelicFlag =
+    rawHasUnownedRelic === false ? '0' : rawHasUnownedRelic === true ? '1' : '';
   const parts: string[] = [
-    sanitizeOptionalCopy(trial.eliteTrialId),
+    sanitizeOptionalCopy(getOwnProp(trial, 'eliteTrialId')),
     String(safeFloor),
-    sanitizeOptionalCopy(trial.kind),
-    sanitizeOptionalCopy(trial.rewardKind),
-    sanitizeOptionalCopy(trial.title),
-    sanitizeOptionalCopy(trial.subtitle),
-    sanitizeOptionalCopy(trial.tag),
-    sanitizeOptionalCopy(trial.rewardBadge),
+    sanitizeOptionalCopy(getOwnProp(trial, 'kind')),
+    sanitizeOptionalCopy(getOwnProp(trial, 'rewardKind')),
+    hasUnownedRelicFlag,
+    sanitizeOptionalCopy(getOwnProp(trial, 'title')),
+    sanitizeOptionalCopy(getOwnProp(trial, 'subtitle')),
+    sanitizeOptionalCopy(getOwnProp(trial, 'tag')),
+    sanitizeOptionalCopy(getOwnProp(trial, 'rewardBadge')),
     safeHostility !== null ? String(safeHostility) : '',
-    sanitizeOptionalCopy(trial.rewardHeadline),
-    sanitizeOptionalCopy(trial.rewardDetail),
-    sanitizeOptionalCopy(trial.modifierHeadline),
-    sanitizeOptionalCopy(trial.modifierDetail),
+    sanitizeOptionalCopy(getOwnProp(trial, 'rewardHeadline')),
+    sanitizeOptionalCopy(getOwnProp(trial, 'rewardDetail')),
+    sanitizeOptionalCopy(getOwnProp(trial, 'modifierHeadline')),
+    sanitizeOptionalCopy(getOwnProp(trial, 'modifierDetail')),
     adviceText,
     String(previewNames.length),
   ];
@@ -346,16 +381,6 @@ export function mountEliteTrialModal(
   const metaEl = createEl('p', 'nc-elite-trial-meta nc-num', '');
   const adviceEl = createEl('p', 'nc-elite-trial-advice', '');
   adviceEl.hidden = true;
-  if (adviceEl.style !== undefined && adviceEl.style !== null) {
-    adviceEl.style.fontSize = 'var(--nc-fs-xs)';
-    adviceEl.style.lineHeight = '1.4';
-    adviceEl.style.margin = '4px 0 0';
-    adviceEl.style.padding = '5px 9px';
-    adviceEl.style.borderRadius = '5px';
-    adviceEl.style.color = 'var(--nc-amber-bright)';
-    adviceEl.style.background = 'rgba(212, 168, 83, 0.08)';
-    adviceEl.style.border = '1px solid rgba(212, 168, 83, 0.28)';
-  }
 
   dialog.appendChild(eyebrowEl);
   dialog.appendChild(titleEl);
@@ -580,7 +605,7 @@ export function mountEliteTrialModal(
     btn.type = 'button';
     btn.dataset.choice = 'accept';
 
-    const resolvedTag = sanitizeOptionalCopy(trial.tag) || kindMeta.tag;
+    const resolvedTag = sanitizeOptionalCopy(getOwnProp(trial, 'tag')) || kindMeta.tag;
     const head = createEl('div', 'nc-elite-trial-option-head');
     head.appendChild(createEl('span', 'nc-elite-trial-option-key nc-num', '[1]'));
     head.appendChild(createEl('span', 'nc-elite-trial-option-tag', resolvedTag));
@@ -588,8 +613,10 @@ export function mountEliteTrialModal(
 
     btn.appendChild(createEl('div', 'nc-elite-trial-option-name', '迎战精锐试炼'));
 
-    const rewardHeadline = sanitizeOptionalCopy(trial.rewardHeadline) || rewardMeta.headline;
-    const rewardDetail = sanitizeOptionalCopy(trial.rewardDetail) || rewardMeta.detail;
+    const rewardHeadline =
+      sanitizeOptionalCopy(getOwnProp(trial, 'rewardHeadline')) || rewardMeta.headline;
+    const rewardDetail =
+      sanitizeOptionalCopy(getOwnProp(trial, 'rewardDetail')) || rewardMeta.detail;
 
     const upsideBox = createEl('div', 'nc-elite-trial-upside');
     upsideBox.appendChild(
@@ -603,8 +630,10 @@ export function mountEliteTrialModal(
     upsideBox.appendChild(createEl('p', 'nc-elite-trial-reward-detail', rewardDetail));
     btn.appendChild(upsideBox);
 
-    const modifierHeadline = sanitizeOptionalCopy(trial.modifierHeadline) || kindMeta.modifierHeadline;
-    const modifierDetail = sanitizeOptionalCopy(trial.modifierDetail) || kindMeta.modifierDetail;
+    const modifierHeadline =
+      sanitizeOptionalCopy(getOwnProp(trial, 'modifierHeadline')) || kindMeta.modifierHeadline;
+    const modifierDetail =
+      sanitizeOptionalCopy(getOwnProp(trial, 'modifierDetail')) || kindMeta.modifierDetail;
 
     const downsideBox = createEl('div', 'nc-elite-trial-downside');
     downsideBox.appendChild(
@@ -725,12 +754,16 @@ export function mountEliteTrialModal(
       return;
     }
 
-    const safeFloor = Math.min(MAX_ELITE_TRIAL_FLOOR, safeInt(validTrial.floor, 1, MAX_ELITE_TRIAL_FLOOR));
+    const safeFloor = Math.min(
+      MAX_ELITE_TRIAL_FLOOR,
+      safeInt(getOwnProp(validTrial, 'floor'), 1, MAX_ELITE_TRIAL_FLOOR),
+    );
+    const rawFloorHostility = getOwnProp(validTrial, 'floorHostility');
     const safeHostility =
-      typeof validTrial.floorHostility === 'number' && Number.isFinite(validTrial.floorHostility)
-        ? safeInt(validTrial.floorHostility, 0, MAX_ELITE_TRIAL_HOSTILITY)
+      typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
+        ? safeInt(rawFloorHostility, 0, MAX_ELITE_TRIAL_HOSTILITY)
         : null;
-    const previewNames = sanitizeEnemyPreviewNames(validTrial.enemyPreviewNames);
+    const previewNames = sanitizeEnemyPreviewNames(getOwnProp(validTrial, 'enemyPreviewNames'));
     const adviceText = resolveEliteTrialDecisionAdvice(validTrial);
     const signature = buildTrialSignature(
       validTrial,
@@ -759,16 +792,17 @@ export function mountEliteTrialModal(
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
 
-    const kindMeta = resolveKindMeta(validTrial.kind);
-    const rewardMeta = resolveRewardMeta(validTrial.rewardKind);
+    const kindMeta = resolveKindMeta(getOwnProp(validTrial, 'kind') as EliteTrialKind);
+    const rewardMeta = resolveRewardMeta(getOwnProp(validTrial, 'rewardKind') as EliteTrialRewardKind);
     const hostilitySuffix = safeHostility !== null ? ` · 本层敌意 ${safeHostility}` : '';
 
-    const resolvedTitle = sanitizeOptionalCopy(validTrial.title) || kindMeta.title;
+    const resolvedTitle = sanitizeOptionalCopy(getOwnProp(validTrial, 'title')) || kindMeta.title;
     const resolvedSubtitle =
-      sanitizeOptionalCopy(validTrial.subtitle) || DEFAULT_ELITE_TRIAL_SUBTITLE;
-    const resolvedRewardBadge = sanitizeOptionalCopy(validTrial.rewardBadge) || rewardMeta.label;
+      sanitizeOptionalCopy(getOwnProp(validTrial, 'subtitle')) || DEFAULT_ELITE_TRIAL_SUBTITLE;
+    const resolvedRewardBadge =
+      sanitizeOptionalCopy(getOwnProp(validTrial, 'rewardBadge')) || rewardMeta.label;
     const resolvedRuleSummary =
-      sanitizeOptionalCopy(validTrial.modifierHeadline) || kindMeta.shortRule;
+      sanitizeOptionalCopy(getOwnProp(validTrial, 'modifierHeadline')) || kindMeta.shortRule;
 
     titleEl.textContent = `第 ${safeFloor} 层 · 精锐试炼坛（${resolvedTitle}）`;
     subtitleEl.textContent = resolvedSubtitle;

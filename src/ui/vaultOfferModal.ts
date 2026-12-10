@@ -94,9 +94,9 @@ export function resolveVaultDecisionAdvice(
   }
   if (hasHigh && !hasCommon) {
     if (safeNearby > 0) {
-      return `提示：常品已齐，破印惊动 ${cappedNearby} 处；直接选 [2] 慎启偏匣零惊动零敌意直取高阶遗物。`;
+      return `提示：常品已齐，[1] 锁稀珍惊动 ${cappedNearby} 处涨敌意；[2] 零惊动零敌意直取高阶（精良/稀珍）。`;
     }
-    return '提示：常品遗物已齐，直接选 [2] 慎启偏匣即可零惊动零敌意直取未持高阶遗物。';
+    return '提示：常品已齐，[2] 零敌意直取高阶（精良/稀珍）；欲锁稀珍选 [1] 破印（敌意 +8）。';
   }
   if (safeNearby > 0) {
     return `提示：破印将惊动周边 ${cappedNearby} 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。`;

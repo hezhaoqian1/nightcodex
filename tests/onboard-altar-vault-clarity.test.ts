@@ -683,6 +683,124 @@ describe('W5 Altar Decision Clarity (src/ui/altarOfferModal.ts)', () => {
       modal.destroy();
     }
   });
+
+  it('[H1 P1-3] bounds memberPreviews scan against 10_000_000 sparse arrays + Array.prototype[0] pollution, caps count & vitality heal, and sanitizes control chars & unsafe member keys', () => {
+    activeDom = installFakeDom();
+    const modal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      const hugeSparse: AltarOfferModalView['memberPreviews'][number][] = new Array(10_000_000);
+      hugeSparse[1] = {
+        name: '  苔蚀兽\u001f\n ',
+        currentHp: 60,
+        maxHp: 80,
+        hpLoss: 16,
+        hpAfter: 44,
+      };
+      hugeSparse[2] = {
+        name: 'ToString',
+        currentHp: 50,
+        maxHp: 70,
+        hpLoss: 14,
+        hpAfter: 36,
+      };
+      hugeSparse[3] = {
+        name: '__proto__ 兽',
+        currentHp: 40,
+        maxHp: 60,
+        hpLoss: 12,
+        hpAfter: 28,
+      };
+      hugeSparse[20] = {
+        name: '越界夜兽',
+        currentHp: 80,
+        maxHp: 80,
+        hpLoss: 16,
+        hpAfter: 64,
+      };
+
+      Object.defineProperty(Array.prototype, 0, {
+        value: {
+          name: '恶意原型兽',
+          currentHp: 90,
+          maxHp: 90,
+          hpLoss: 18,
+          hpAfter: 72,
+        },
+        configurable: true,
+        writable: true,
+      });
+      try {
+        const started = performance.now();
+        expect(() =>
+          modal.update({
+            ...BASE_ALTAR_OFFER,
+            altarId: 'altar_sparse\u001f_trap',
+            memberPreviews: hugeSparse,
+          }),
+        ).not.toThrow();
+        expect(performance.now() - started).toBeLessThan(1000);
+
+        const stripEl = activeDom.host.findByClass('nc-altar-member-strip')!;
+        expect(stripEl).not.toBeNull();
+        expect(stripEl.textContent).toContain('苔蚀兽 60→44');
+        expect(stripEl.textContent).toContain('夜兽 50→36');
+        expect(stripEl.textContent).toContain('夜兽 40→28');
+        expect(stripEl.textContent).not.toContain('恶意原型兽');
+        expect(stripEl.textContent).not.toContain('越界夜兽');
+        expect(stripEl.textContent).not.toContain('ToString');
+        expect(stripEl.textContent).not.toContain('__proto__');
+        expect(stripEl.textContent).not.toMatch(/[\u0000-\u001f\u007f]/);
+      } finally {
+        Reflect.deleteProperty(Array.prototype, 0);
+      }
+
+      // Control characters inside altarId/blessingHeadline cannot collide across distinct fields in signature
+      modal.update({
+        ...BASE_ALTAR_OFFER,
+        altarId: 'altar_sig_a',
+        blessingHeadline: '赐福甲\u001f段',
+        blessingDetail: '详情一',
+      });
+      const headBefore = activeDom.host.findByClass('nc-altar-blessing-headline')!.textContent;
+      modal.update({
+        ...BASE_ALTAR_OFFER,
+        altarId: 'altar_sig_a',
+        blessingHeadline: '赐福乙',
+        blessingDetail: '详情一',
+      });
+      expect(activeDom.host.findByClass('nc-altar-blessing-headline')!.textContent).not.toBe(
+        headBefore,
+      );
+
+      // More than 6 valid members are bounded to MAX_MEMBER_PREVIEW_COUNT = 6
+      const manyMembers = Array.from({ length: 12 }, (_, idx) => ({
+        name: `夜兽甲${idx + 1}`,
+        currentHp: 500_000,
+        maxHp: 800_000,
+        hpLoss: 100_000,
+        hpAfter: 400_000,
+      }));
+      modal.update({
+        ...BASE_ALTAR_OFFER,
+        altarId: 'altar_many_members',
+        kind: 'vitality_pact',
+        totalHpSacrificed: 600_000,
+        totalHpHealed: undefined,
+        memberPreviews: manyMembers,
+      });
+      const boundedStrip = activeDom.host.findByClass('nc-altar-member-strip')!;
+      expect(boundedStrip.textContent).toContain('夜兽甲6');
+      expect(boundedStrip.textContent).not.toContain('夜兽甲7');
+      const netEl = activeDom.host.findByClass('nc-altar-net-preview')!;
+      const healMatch = /回 \+(\d+)/.exec(netEl.textContent);
+      expect(healMatch).not.toBeNull();
+      expect(Number(healMatch![1])).toBeLessThanOrEqual(1_000_000);
+    } finally {
+      modal.destroy();
+    }
+  });
 });
 
 // =============================================================================
@@ -758,7 +876,7 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
     expect(safeCommonAdvice).not.toContain('[1]');
     assertCleanAdviceCopy(safeCommonAdvice, 'vault calm common only');
 
-    // 2c. hasHigh && !hasCommon (all common relics owned; [2] falls back to unowned high-tier with 0 alert & 0 hostility, strictly dominating [1])
+    // 2c. [H1 P2-1] hasHigh && !hasCommon (all common relics owned; [1] locks rare with alarm & +8 hostility, [2] draws unowned high-tier uncommon/rare with 0 alert & 0 hostility)
     const highOnlyDangerAdvice = resolveVaultDecisionAdvice({
       ...BASE_VAULT_PROMPT,
       nearbyAlertableCount: 3,
@@ -766,7 +884,7 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
       hasUnownedCommonRelic: false,
     });
     expect(highOnlyDangerAdvice).toBe(
-      '提示：常品已齐，破印惊动 3 处；直接选 [2] 慎启偏匣零惊动零敌意直取高阶遗物。',
+      '提示：常品已齐，[1] 锁稀珍惊动 3 处涨敌意；[2] 零惊动零敌意直取高阶（精良/稀珍）。',
     );
     assertCleanAdviceCopy(highOnlyDangerAdvice, 'vault high-only nearby=3');
 
@@ -777,7 +895,7 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
       hasUnownedCommonRelic: false,
     });
     expect(highOnlyCappedDangerAdvice).toBe(
-      '提示：常品已齐，破印惊动 99 处；直接选 [2] 慎启偏匣零惊动零敌意直取高阶遗物。',
+      '提示：常品已齐，[1] 锁稀珍惊动 99 处涨敌意；[2] 零惊动零敌意直取高阶（精良/稀珍）。',
     );
     assertCleanAdviceCopy(highOnlyCappedDangerAdvice, 'vault high-only nearby=1e25 capped');
 
@@ -789,9 +907,12 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
         hasUnownedCommonRelic: false,
       });
       expect(highOnlyCalmAdvice).toBe(
-        '提示：常品遗物已齐，直接选 [2] 慎启偏匣即可零惊动零敌意直取未持高阶遗物。',
+        '提示：常品已齐，[2] 零敌意直取高阶（精良/稀珍）；欲锁稀珍选 [1] 破印（敌意 +8）。',
       );
-      expect(highOnlyCalmAdvice).not.toContain('[1]');
+      expect(highOnlyCalmAdvice).toContain('[2]');
+      expect(highOnlyCalmAdvice).toContain('[1]');
+      expect(highOnlyCalmAdvice).toContain('敌意 +8');
+      expect(highOnlyCalmAdvice).not.toContain('+12');
       assertCleanAdviceCopy(highOnlyCalmAdvice, `vault high-only calm (${String(calmCount)})`);
     }
 
@@ -1169,8 +1290,9 @@ describe('W5 Source Hygiene Guardrails', () => {
       expect(vaultModal.isOpen()).toBe(true);
       expect(vaultAdviceEl.hidden).toBe(false);
       expect(vaultAdviceEl.textContent).toBe(resolveVaultDecisionAdvice(vaultVm.pendingVault!));
-      expect(vaultAdviceEl.textContent).toContain('[2] 慎启偏匣');
-      expect(vaultAdviceEl.textContent).toContain('高阶遗物');
+      expect(vaultAdviceEl.textContent).toContain('[2]');
+      expect(vaultAdviceEl.textContent).toContain('[1]');
+      expect(vaultAdviceEl.textContent).toContain('精良/稀珍');
       assertCleanAdviceCopy(vaultAdviceEl.textContent, 'real sim vault projection');
     } finally {
       vaultModal.destroy();

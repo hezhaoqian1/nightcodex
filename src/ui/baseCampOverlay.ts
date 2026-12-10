@@ -226,6 +226,35 @@ function sanitizeStartingRelicGuideName(raw: unknown): string | null {
   return `${truncated}…`;
 }
 
+function collectSafeStartingRelicOptions(
+  rawOptions: unknown,
+): readonly NonNullable<BaseCampView['startingRelicOptions']>[number][] {
+  if (!Array.isArray(rawOptions) || rawOptions.length === 0) {
+    return [];
+  }
+  const out: NonNullable<BaseCampView['startingRelicOptions']>[number][] = [];
+  const scanLimit = Math.min(rawOptions.length, MAX_STARTING_RELIC_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawOptions, i)) {
+      continue;
+    }
+    const raw = rawOptions[i];
+    if (!isRecord(raw) || !Object.prototype.hasOwnProperty.call(raw, 'id')) {
+      continue;
+    }
+    const rawId = raw.id;
+    if (typeof rawId !== 'string') {
+      continue;
+    }
+    const id = rawId.trim();
+    if (id.length === 0 || isUnsafeRelicGuideToken(id)) {
+      continue;
+    }
+    out.push(raw as unknown as NonNullable<BaseCampView['startingRelicOptions']>[number]);
+  }
+  return out;
+}
+
 function resolveUnequippedStartingRelic(view: BaseCampView): UnequippedStartingRelicState {
   const rawOptions = (view as { readonly startingRelicOptions?: unknown }).startingRelicOptions;
   if (!Array.isArray(rawOptions) || rawOptions.length === 0) {
@@ -294,6 +323,7 @@ function resolveBaseCampOnboardingGuideWithData(
   view: BaseCampView,
   starters: readonly BaseCampStarterOptionView[],
   visibleSelectedIds: readonly string[],
+  canSelectStartingRelic = true,
 ): string | null {
   const runsAttempted = safeInt(view.runsAttempted, 0);
   if (runsAttempted > 2) {
@@ -306,15 +336,17 @@ function resolveBaseCampOnboardingGuideWithData(
     return '✦ 新首发已解锁：点击右侧带「✦ 新解锁」标记的夜兽即可换入左侧 [1][2][3] 出征阵容，点「设为主战」定为开场主战。';
   }
   if (runsAttempted >= 1) {
-    const unequippedRelic = resolveUnequippedStartingRelic(view);
-    if (unequippedRelic.hasUnlockedUnequipped) {
-      if (unequippedRelic.firstUnlockedName !== null) {
-        if (unequippedRelic.unlockedCount > 1) {
-          return `✦ 起始遗物已就绪：左侧整备栏可选携「${unequippedRelic.firstUnlockedName}」等开局（悬停查增益与代价，亦可轻装），定好按 [Enter] 出征。`;
+    if (canSelectStartingRelic) {
+      const unequippedRelic = resolveUnequippedStartingRelic(view);
+      if (unequippedRelic.hasUnlockedUnequipped) {
+        if (unequippedRelic.firstUnlockedName !== null) {
+          if (unequippedRelic.unlockedCount > 1) {
+            return `✦ 起始遗物已就绪：左侧整备栏可选携「${unequippedRelic.firstUnlockedName}」等开局（悬停查增益与代价，亦可轻装），定好按 [Enter] 出征。`;
+          }
+          return `✦ 起始遗物已就绪：左侧整备栏可选携「${unequippedRelic.firstUnlockedName}」开局（悬停查增益与代价，亦可轻装），定好按 [Enter] 出征。`;
         }
-        return `✦ 起始遗物已就绪：左侧整备栏可选携「${unequippedRelic.firstUnlockedName}」开局（悬停查增益与代价，亦可轻装），定好按 [Enter] 出征。`;
+        return '✦ 起始遗物已就绪：左侧整备栏可选携已解锁起始遗物开局（悬停查增益与代价，亦可轻装），定好按 [Enter] 出征。';
       }
-      return '✦ 起始遗物已就绪：左侧整备栏可选携已解锁起始遗物开局（悬停查增益与代价，亦可轻装），定好按 [Enter] 出征。';
     }
     const returnLead = runsAttempted === 1 ? '初归灯台' : '再归灯台';
     const mossIdx = visibleSelectedIds.indexOf('corrode_moss');
@@ -1933,10 +1965,16 @@ export function mountBaseCampOverlay(
     visibleSelectedIds: readonly string[],
   ): boolean {
     const prevHidden = firstGuideEl.hidden;
+    const canSelectStartingRelic = typeof handlers?.onSelectStartingRelic === 'function';
     const guideText =
       isPreview || firstGuideDismissed
         ? null
-        : resolveBaseCampOnboardingGuideWithData(view, starters, visibleSelectedIds);
+        : resolveBaseCampOnboardingGuideWithData(
+            view,
+            starters,
+            visibleSelectedIds,
+            canSelectStartingRelic,
+          );
     if (guideText === null) {
       if (!firstGuideEl.hidden) {
         restoreModalFocusFrom(firstGuideDismissBtn);
@@ -2441,12 +2479,7 @@ export function mountBaseCampOverlay(
   }
 
   function renderLoadout(view: BaseCampView, isPreview: boolean): boolean {
-    const relics = Array.isArray(view.startingRelicOptions)
-      ? view.startingRelicOptions.filter(
-          (r): r is NonNullable<BaseCampView['startingRelicOptions']>[number] =>
-            isRecord(r) && typeof r.id === 'string' && r.id.length > 0,
-        )
-      : [];
+    const relics = collectSafeStartingRelicOptions(view.startingRelicOptions);
     const diffs = Array.isArray(view.difficultyOptions)
       ? view.difficultyOptions.filter(
           (d): d is NonNullable<BaseCampView['difficultyOptions']>[number] =>
