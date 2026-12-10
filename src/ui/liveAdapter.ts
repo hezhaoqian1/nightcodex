@@ -128,9 +128,36 @@ interface ContentIndex {
   readonly skillsById: ReadonlyMap<string, SkillDef>;
   readonly affixesById: ReadonlyMap<string, AffixDef>;
   readonly relicsById: ReadonlyMap<string, RelicDef>;
+  readonly synergyDefsById: ReadonlyMap<string, RelicDef>;
   readonly habitatBySpecies: ReadonlyMap<string, SpeciesHabitatInfo>;
   readonly content?: ContentPack;
+  readonly activeSynergyRelics?: readonly RelicInstance[];
+  readonly activeSynergyEval?: RelicSynergyEvaluation;
 }
+
+interface ContentPackSnap {
+  readonly index: ContentIndex;
+  readonly clean: boolean;
+  readonly sp: unknown; readonly sk: unknown; readonly af: unknown; readonly rl: unknown; readonly en: unknown;
+  readonly spRefs: readonly SpeciesDef[]; readonly spIds: readonly string[]; readonly spNames: readonly string[];
+  readonly skRefs: readonly SkillDef[]; readonly skIds: readonly string[];
+  readonly afRefs: readonly AffixDef[]; readonly afIds: readonly string[];
+  readonly rlRefs: readonly RelicDef[]; readonly rlIds: readonly string[]; readonly rlNames: readonly string[];
+  readonly rlCats: readonly unknown[]; readonly rlUp: readonly unknown[]; readonly rlDown: readonly unknown[];
+  readonly rlTagRefs: readonly unknown[];
+  readonly rlTags: readonly { readonly arr: readonly unknown[]; readonly items: readonly unknown[] }[];
+  readonly enRefs: readonly ContentPack['encounters'][number][];
+  readonly enSp: readonly unknown[]; readonly enPartner: readonly unknown[];
+  readonly enMin: readonly number[]; readonly enMax: readonly number[];
+  readonly enTier: readonly unknown[]; readonly enSlotRefs: readonly unknown[];
+  readonly enSlots: readonly { readonly arr: readonly unknown[]; readonly refs: readonly unknown[]; readonly sp: readonly unknown[]; readonly row: readonly unknown[] }[];
+}
+
+const CONTENT_INDEX_CACHE = new WeakMap<ContentPack, ContentPackSnap>();
+const EMPTY_CONTENT_INDEX: ContentIndex = Object.freeze({
+  speciesById: new Map(), skillsById: new Map(), affixesById: new Map(),
+  relicsById: new Map(), synergyDefsById: new Map(), habitatBySpecies: new Map(),
+});
 
 const FLOOR_TITLES: readonly string[] = [
   '残灯外庭',
@@ -189,10 +216,12 @@ function formatTenthsPct(tenths: number): string {
 }
 
 function buildContentIndex(content?: ContentPack): ContentIndex {
+  if (!isRecord(content)) return EMPTY_CONTENT_INDEX;
   const speciesById = new Map<string, SpeciesDef>();
   const skillsById = new Map<string, SkillDef>();
   const affixesById = new Map<string, AffixDef>();
   const relicsById = new Map<string, RelicDef>();
+  const synergyDefsById = new Map<string, RelicDef>();
   const mutableHabitat = new Map<
     string,
     { minFloor: number; maxFloor: number; floorSet: Set<number>; hasBossEncounter: boolean }
@@ -224,28 +253,41 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     }
   };
 
-  if (content) {
-    for (const sp of content.species) {
-      speciesById.set(sp.id, sp);
-    }
-    for (const sk of content.skills) {
-      skillsById.set(sk.id, sk);
-    }
-    for (const afx of content.affixes) {
-      affixesById.set(afx.id, afx);
-    }
-    for (const rel of content.relics) {
-      relicsById.set(rel.id, rel);
-    }
-    for (const enc of content.encounters) {
-      const isBoss = enc.tier === 'boss';
-      recordHabitat(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
-      if (enc.partnerSpeciesId) {
-        recordHabitat(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
+  if (isRecord(content)) {
+    if (Array.isArray(content.species)) {
+      for (const sp of content.species) {
+        if (isRecord(sp) && typeof sp.id === 'string') speciesById.set(sp.id, sp);
       }
-      if (enc.enemySlots) {
-        for (const slot of enc.enemySlots) {
-          recordHabitat(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+    }
+    if (Array.isArray(content.skills)) {
+      for (const sk of content.skills) {
+        if (isRecord(sk) && typeof sk.id === 'string') skillsById.set(sk.id, sk);
+      }
+    }
+    if (Array.isArray(content.affixes)) {
+      for (const afx of content.affixes) {
+        if (isRecord(afx) && typeof afx.id === 'string') affixesById.set(afx.id, afx);
+      }
+    }
+    if (Array.isArray(content.relics)) {
+      for (const rel of content.relics) {
+        if (!isRecord(rel) || typeof rel.id !== 'string') continue;
+        relicsById.set(rel.id, rel);
+        if (rel.id.length > 0 && !synergyDefsById.has(rel.id)) synergyDefsById.set(rel.id, rel);
+      }
+    }
+    if (Array.isArray(content.encounters)) {
+      for (const enc of content.encounters) {
+        if (!isRecord(enc)) continue;
+        const isBoss = enc.tier === 'boss';
+        if (typeof enc.speciesId === 'string') recordHabitat(enc.speciesId, enc.floorMin, enc.floorMax, isBoss);
+        if (typeof enc.partnerSpeciesId === 'string') recordHabitat(enc.partnerSpeciesId, enc.floorMin, enc.floorMax, false);
+        if (Array.isArray(enc.enemySlots)) {
+          for (const slot of enc.enemySlots) {
+            if (isRecord(slot) && typeof slot.speciesId === 'string') {
+              recordHabitat(slot.speciesId, enc.floorMin, enc.floorMax, isBoss && slot.row === 'front');
+            }
+          }
         }
       }
     }
@@ -267,9 +309,130 @@ function buildContentIndex(content?: ContentPack): ContentIndex {
     skillsById,
     affixesById,
     relicsById,
+    synergyDefsById,
     habitatBySpecies,
     ...(content !== undefined ? { content } : {}),
   };
+}
+
+function captureContentPackSnap(c: ContentPack, index: ContentIndex): ContentPackSnap {
+  const sp = c.species; const sk = c.skills; const af = c.affixes; const rl = c.relics; const en = c.encounters;
+  const spRefs: SpeciesDef[] = []; const spIds: string[] = []; const spNames: string[] = [];
+  const skRefs: SkillDef[] = []; const skIds: string[] = [];
+  const afRefs: AffixDef[] = []; const afIds: string[] = [];
+  const rlRefs: RelicDef[] = []; const rlIds: string[] = []; const rlNames: string[] = [];
+  const rlCats: unknown[] = []; const rlUp: unknown[] = []; const rlDown: unknown[] = [];
+  const rlTagRefs: unknown[] = []; const rlTags: { readonly arr: readonly unknown[]; readonly items: readonly unknown[] }[] = [];
+  const enRefs: ContentPack['encounters'][number][] = [];
+  const enSp: unknown[] = []; const enPartner: unknown[] = []; const enMin: number[] = []; const enMax: number[] = [];
+  const enTier: unknown[] = []; const enSlotRefs: unknown[] = [];
+  const enSlots: { readonly arr: readonly unknown[]; readonly refs: readonly unknown[]; readonly sp: readonly unknown[]; readonly row: readonly unknown[] }[] = [];
+  let clean = Array.isArray(sp) && Array.isArray(sk) && Array.isArray(af) && Array.isArray(rl) && Array.isArray(en);
+  if (clean) {
+    for (let i = 0; i < sp.length; i += 1) {
+      const x = sp[i];
+      if (!isRecord(x)) { clean = false; break; }
+      spRefs.push(x); spIds.push(x.id); spNames.push(x.name);
+    }
+    for (let i = 0; clean && i < sk.length; i += 1) {
+      const x = sk[i];
+      if (!isRecord(x)) { clean = false; break; }
+      skRefs.push(x); skIds.push(x.id);
+    }
+    for (let i = 0; clean && i < af.length; i += 1) {
+      const x = af[i];
+      if (!isRecord(x)) { clean = false; break; }
+      afRefs.push(x); afIds.push(x.id);
+    }
+    for (let i = 0; clean && i < rl.length; i += 1) {
+      const x = rl[i];
+      if (!isRecord(x)) { clean = false; break; }
+      rlRefs.push(x); rlIds.push(x.id); rlNames.push(x.name);
+      rlCats.push(x.category); rlUp.push(x.upsideSummary); rlDown.push(x.downsideSummary);
+      rlTagRefs.push(x.synergyTags);
+      if (Array.isArray(x.synergyTags)) rlTags.push({ arr: x.synergyTags, items: x.synergyTags.slice() });
+    }
+    for (let i = 0; clean && i < en.length; i += 1) {
+      const x = en[i];
+      if (!isRecord(x) || !Number.isFinite(x.floorMin) || !Number.isFinite(x.floorMax)) { clean = false; break; }
+      enRefs.push(x); enSp.push(x.speciesId); enPartner.push(x.partnerSpeciesId);
+      enMin.push(x.floorMin); enMax.push(x.floorMax); enTier.push(x.tier); enSlotRefs.push(x.enemySlots);
+      if (Array.isArray(x.enemySlots)) {
+        const refs: unknown[] = []; const slSp: unknown[] = []; const slRow: unknown[] = [];
+        for (let j = 0; j < x.enemySlots.length; j += 1) {
+          const sl = x.enemySlots[j];
+          if (!isRecord(sl)) { clean = false; break; }
+          refs.push(sl); slSp.push(sl.speciesId); slRow.push(sl.row);
+        }
+        enSlots.push({ arr: x.enemySlots, refs, sp: slSp, row: slRow });
+      }
+    }
+  }
+  return {
+    index, clean, sp, sk, af, rl, en, spRefs, spIds, spNames, skRefs, skIds, afRefs, afIds,
+    rlRefs, rlIds, rlNames, rlCats, rlUp, rlDown, rlTagRefs, rlTags,
+    enRefs, enSp, enPartner, enMin, enMax, enTier, enSlotRefs, enSlots,
+  };
+}
+
+function matchContentPackSnap(c: ContentPack, s: ContentPackSnap): boolean {
+  if (!s.clean || c.species !== s.sp || c.skills !== s.sk || c.affixes !== s.af || c.relics !== s.rl || c.encounters !== s.en) return false;
+  const sp = c.species; const sk = c.skills; const af = c.affixes; const rl = c.relics; const en = c.encounters;
+  if (
+    sp.length !== s.spRefs.length || sk.length !== s.skRefs.length ||
+    af.length !== s.afRefs.length || rl.length !== s.rlRefs.length || en.length !== s.enRefs.length
+  ) return false;
+  for (let i = 0; i < sp.length; i += 1) {
+    const x = sp[i]!;
+    if (x !== s.spRefs[i] || x.id !== s.spIds[i] || x.name !== s.spNames[i]) return false;
+  }
+  for (let i = 0; i < sk.length; i += 1) {
+    const x = sk[i]!;
+    if (x !== s.skRefs[i] || x.id !== s.skIds[i]) return false;
+  }
+  for (let i = 0; i < af.length; i += 1) {
+    const x = af[i]!;
+    if (x !== s.afRefs[i] || x.id !== s.afIds[i]) return false;
+  }
+  for (let i = 0; i < rl.length; i += 1) {
+    const x = rl[i]!;
+    if (
+      x !== s.rlRefs[i] || x.id !== s.rlIds[i] || x.name !== s.rlNames[i] ||
+      x.category !== s.rlCats[i] || x.upsideSummary !== s.rlUp[i] ||
+      x.downsideSummary !== s.rlDown[i] || x.synergyTags !== s.rlTagRefs[i]
+    ) return false;
+  }
+  for (let i = 0; i < s.rlTags.length; i += 1) {
+    const entry = s.rlTags[i]!;
+    if (entry.arr.length !== entry.items.length) return false;
+    for (let j = 0; j < entry.items.length; j += 1) if (entry.arr[j] !== entry.items[j]) return false;
+  }
+  for (let i = 0; i < en.length; i += 1) {
+    const x = en[i]!;
+    if (
+      x !== s.enRefs[i] || x.speciesId !== s.enSp[i] || x.partnerSpeciesId !== s.enPartner[i] ||
+      x.floorMin !== s.enMin[i] || x.floorMax !== s.enMax[i] ||
+      x.tier !== s.enTier[i] || x.enemySlots !== s.enSlotRefs[i]
+    ) return false;
+  }
+  for (let i = 0; i < s.enSlots.length; i += 1) {
+    const entry = s.enSlots[i]!;
+    if (entry.arr.length !== entry.refs.length) return false;
+    for (let j = 0; j < entry.refs.length; j += 1) {
+      const sl = entry.arr[j] as { readonly speciesId: unknown; readonly row: unknown };
+      if (sl !== entry.refs[j] || sl.speciesId !== entry.sp[j] || sl.row !== entry.row[j]) return false;
+    }
+  }
+  return true;
+}
+
+function getOrBuildContentIndex(content?: ContentPack): ContentIndex {
+  if (!isRecord(content)) return EMPTY_CONTENT_INDEX;
+  const c = CONTENT_INDEX_CACHE.get(content);
+  if (c !== undefined && matchContentPackSnap(content, c)) return c.index;
+  const index = buildContentIndex(content);
+  CONTENT_INDEX_CACHE.set(content, captureContentPackSnap(content, index));
+  return index;
 }
 
 function formatFloorRuns(sortedFloors: readonly number[]): string {
@@ -7377,7 +7540,7 @@ let scratchDungeonMarkerGrid: (RoomMarker | undefined)[] = [];
 let scratchDungeonChasingGrid = new Uint8Array(0);
 let scratchDungeonLanternGrid = new Uint8Array(0);
 
-function projectDungeon(state: RunState): DungeonView {
+function projectDungeon(state: RunState, prevCells?: readonly MinimapCellView[]): DungeonView {
   const rawDungeon = isRecord(state.dungeon) ? state.dungeon : null;
   const rawWidth =
     rawDungeon !== null &&
@@ -7636,7 +7799,8 @@ function projectDungeon(state: RunState): DungeonView {
     }
   }
 
-  const cells: MinimapCellView[] = new Array<MinimapCellView>(totalCells);
+  const canReusePrev = prevCells !== undefined && prevCells.length === totalCells;
+  let cells: MinimapCellView[] | null = canReusePrev ? null : new Array<MinimapCellView>(totalCells);
   let idx = 0;
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -7652,17 +7816,22 @@ function projectDungeon(state: RunState): DungeonView {
             ? 'exit'
             : gridMarker;
       const isChasing = chasingGrid[idx] === 1;
-
-      cells[idx] = {
-        x,
-        y,
-        walkable: tile !== 'wall',
-        fog,
-        marker,
-        hasLantern: tile === 'wall' && lanternGrid[idx] === 1,
-        isCorridor: tile === 'corridor',
-        ...(isChasing ? { chasing: true } : {}),
-      };
+      const walkable = tile !== 'wall';
+      const hasLantern = !walkable && lanternGrid[idx] === 1;
+      const isCorridor = tile === 'corridor';
+      if (canReusePrev) {
+        const prev = prevCells[idx];
+        if (
+          prev !== undefined &&
+          prev.x === x && prev.y === y && prev.walkable === walkable && prev.fog === fog &&
+          prev.marker === marker && prev.hasLantern === hasLantern &&
+          prev.isCorridor === isCorridor && (prev.chasing === true) === isChasing
+        ) { idx += 1; continue; }
+        if (cells === null) cells = prevCells.slice(0);
+      }
+      cells![idx] = isChasing
+        ? { x, y, walkable, fog, marker, hasLantern, isCorridor, chasing: true }
+        : { x, y, walkable, fog, marker, hasLantern, isCorridor };
       idx += 1;
     }
   }
@@ -7731,7 +7900,7 @@ function projectDungeon(state: RunState): DungeonView {
     stairsUnlocked,
     floorTelemetry,
     ...(floorTheme !== undefined ? { floorTheme } : {}),
-    cells,
+    cells: cells ?? prevCells!,
   };
 }
 
@@ -7890,7 +8059,7 @@ export function evaluateRelicSynergiesReadOnly(
   if (
     !Array.isArray(relics) ||
     relics.length === 0 ||
-    content === undefined ||
+    !isRecord(content) ||
     !Array.isArray(content.relics) ||
     content.relics.length === 0
   ) {
@@ -7909,9 +8078,18 @@ export function evaluateRelicSynergiesReadOnly(
       defsById.set(def.id, def);
     }
   }
-  if (defsById.size === 0) {
-    return EMPTY_SYNERGY_EVALUATION_VIEW;
-  }
+  return evaluateRelicSynergiesWithDefs(relics, defsById);
+}
+
+function evaluateRelicSynergiesWithIndex(relics: readonly RelicInstance[] | undefined, index: ContentIndex): RelicSynergyEvaluation {
+  if (!Array.isArray(relics) || relics.length === 0 || index.synergyDefsById.size === 0) return EMPTY_SYNERGY_EVALUATION_VIEW;
+  return relics === index.activeSynergyRelics && index.activeSynergyEval !== undefined
+    ? index.activeSynergyEval
+    : evaluateRelicSynergiesWithDefs(relics, index.synergyDefsById);
+}
+
+function evaluateRelicSynergiesWithDefs(relics: readonly RelicInstance[], defsById: ReadonlyMap<string, RelicDef>): RelicSynergyEvaluation {
+  if (relics.length === 0 || defsById.size === 0) return EMPTY_SYNERGY_EVALUATION_VIEW;
 
   const counts: Record<RelicSynergyTag, number> = {
     corrode: 0,
@@ -7945,17 +8123,13 @@ export function evaluateRelicSynergiesReadOnly(
       continue;
     }
 
-    const seenTagsOnRelic = new Set<RelicSynergyTag>();
+    let seenTagMask = 0;
     for (let j = 0; j < def.synergyTags.length; j += 1) {
       const rawTag = def.synergyTags[j];
-      if (
-        typeof rawTag !== 'string' ||
-        !isCanonicalRelicSynergyTag(rawTag) ||
-        seenTagsOnRelic.has(rawTag)
-      ) {
-        continue;
-      }
-      seenTagsOnRelic.add(rawTag);
+      if (typeof rawTag !== 'string' || !isCanonicalRelicSynergyTag(rawTag)) continue;
+      const bit = 1 << RELIC_SYNERGY_TAG_ORDER_INDEX[rawTag];
+      if ((seenTagMask & bit) !== 0) continue;
+      seenTagMask |= bit;
       counts[rawTag] += 1;
     }
   }
@@ -8053,7 +8227,7 @@ function resolveActiveRelicSynergyBonuses(
   if (relicSynergyMode !== true || !Array.isArray(relics) || relics.length === 0) {
     return EMPTY_SYNERGY_BONUSES_VIEW;
   }
-  return evaluateRelicSynergiesReadOnly(relics, index.content).bonuses;
+  return evaluateRelicSynergiesWithIndex(relics, index).bonuses;
 }
 
 /**
@@ -8125,9 +8299,12 @@ export function formatRelicSynergyBonusSummary(bonus: RelicSynergyTierBonus | un
   return parts.join(' · ');
 }
 
+const RELIC_SYNERGY_TIER_SUMMARY_BY_KEY: ReadonlyMap<string, string> = new Map(
+  RELIC_SYNERGY_TIER_RULES_VIEW.map((r) => [`${r.tag}:${String(r.tier)}`, formatRelicSynergyBonusSummary(r.bonus)]),
+);
+
 function getTierRuleBonusSummary(tag: RelicSynergyTag, tier: RelicSynergyTier): string {
-  const rule = RELIC_SYNERGY_RULE_BY_KEY.get(`${tag}:${String(tier)}`);
-  return rule !== undefined ? formatRelicSynergyBonusSummary(rule.bonus) : '';
+  return RELIC_SYNERGY_TIER_SUMMARY_BY_KEY.get(`${tag}:${String(tier)}`) ?? '';
 }
 
 /**
@@ -8162,7 +8339,7 @@ function projectRelicSynergies(
   if (state.relicSynergyMode !== true) {
     return undefined;
   }
-  const evaluation = evaluateRelicSynergiesReadOnly(state.relics, index.content);
+  const evaluation = evaluateRelicSynergiesWithIndex(state.relics, index);
   const badges: RelicSynergyBadgeView[] = [];
   for (let i = 0; i < RELIC_SYNERGY_TAG_ORDER.length; i += 1) {
     const tag = RELIC_SYNERGY_TAG_ORDER[i]!;
@@ -8234,7 +8411,7 @@ function buildOfferSynergyPreviews(
     maxCharges: null,
     triggeredCount: 0,
   };
-  const nextEval = evaluateRelicSynergiesReadOnly([...currentRelics, syntheticRelic], index.content);
+  const nextEval = evaluateRelicSynergiesWithIndex([...currentRelics, syntheticRelic], index);
   const previews: RelicOfferSynergyPreview[] = [];
 
   for (let i = 0; i < canonicalTags.length; i += 1) {
@@ -8349,15 +8526,17 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
   if (state.phase !== 'explore') {
     return null;
   }
+  const offer = state.pendingShrineOffer;
+  const battleReward = state.battleRewardMode === true ? state.pendingBattleReward : undefined;
+  if (!isRecord(offer) && !isRecord(battleReward)) return null;
   const safeRelics = Array.isArray(state.relics) ? state.relics : [];
   const synergyContext =
     state.relicSynergyMode === true
       ? {
           relics: safeRelics,
-          currentEval: evaluateRelicSynergiesReadOnly(safeRelics, index.content),
+          currentEval: evaluateRelicSynergiesWithIndex(safeRelics, index),
         }
       : undefined;
-  const offer = state.pendingShrineOffer;
   if (isRecord(offer)) {
     const shrineId = typeof offer.shrineId === 'string' ? offer.shrineId.trim() : '';
     if (shrineId.length > 0 && Array.isArray(offer.relicIds)) {
@@ -8370,7 +8549,6 @@ function projectShrineOffer(state: RunState, index: ContentIndex): ShrineOfferVi
       }
     }
   }
-  const battleReward = state.battleRewardMode === true ? state.pendingBattleReward : undefined;
   if (isRecord(battleReward)) {
     const encounterId =
       typeof battleReward.encounterId === 'string' ? battleReward.encounterId.trim() : '';
@@ -10909,7 +11087,7 @@ function collectRelicAndAffixPactBonusDetailsView(
   }
 
   if (state.relicSynergyMode === true && safeRelics.length > 0) {
-    const evalRes = evaluateRelicSynergiesReadOnly(safeRelics, index.content);
+    const evalRes = evaluateRelicSynergiesWithIndex(safeRelics, index);
     for (let i = 0; i < evalRes.activeTiers.length; i += 1) {
       const entry = evalRes.activeTiers[i];
       if (!entry) continue;
@@ -13129,18 +13307,55 @@ function computePartyUnchangedOnPact(prevState: RunState | null, nextState: RunS
   return true;
 }
 
-function projectWithIndex(
-  state: RunState,
-  index: ContentIndex,
-  audioMuted: boolean,
-  selectedTargetIndex?: number,
-  precomputedDungeon?: DungeonView,
-  precomputedCodex?: CodexView,
+function walkRelicsSnap(relics: readonly RelicInstance[], prev: readonly unknown[] | null, out: unknown[] | null): boolean {
+  let k = 0;
+  const emit = (v: unknown): boolean =>
+    out !== null ? (out.push(v), true) : prev !== null && k < prev.length && Object.is(prev[k++], v);
+  if (!emit(relics.length)) return false;
+  for (let i = 0; i < relics.length; i += 1) {
+    const r = relics[i];
+    if (!emit(r) || (isRecord(r) && (!emit(r.id) || !emit(r.active) || !emit(r.charges) || !emit(r.maxCharges)))) return false;
+  }
+  return out !== null || (prev !== null && k === prev.length);
+}
+
+function walkExplorePartySnap(members: readonly unknown[], prev: readonly unknown[] | null, out: unknown[] | null): boolean {
+  let k = 0;
+  const emit = (v: unknown): boolean =>
+    out !== null ? (out.push(v), true) : prev !== null && k < prev.length && Object.is(prev[k++], v);
+  const emitArr = (arr: unknown): boolean => {
+    if (!emit(arr)) return false;
+    if (!Array.isArray(arr)) return true;
+    if (!emit(arr.length)) return false;
+    for (let j = 0; j < arr.length; j += 1) if (!emit(arr[j])) return false;
+    return true;
+  };
+  if (!emit(members.length)) return false;
+  for (let i = 0; i < members.length; i += 1) {
+    const m = members[i];
+    if (!emit(m)) return false;
+    if (!isRecord(m)) continue;
+    if (
+      !emit(m.uid) || !emit(m.speciesId) || !emit(m.clan) || !emit(m.element) || !emit(m.row) ||
+      !emit(m.hp) || !emit(m.maxHp) || !emit(m.def) || !emit(m.shield) || !emit(m.weakness) ||
+      !emit(m.hostility) || !emit(m.charge) || !emit(m.maxCharge) || !emit(m.spd) || !emit(m.statuses)
+    ) return false;
+    if (Array.isArray(m.statuses)) {
+      if (!emit(m.statuses.length)) return false;
+      for (let j = 0; j < m.statuses.length; j += 1) {
+        const st = m.statuses[j];
+        if (!emit(st) || (isRecord(st) && (!emit(st.id) || !emit(st.stacks) || !emit(st.duration)))) return false;
+      }
+    }
+    if (!emitArr(m.affixes) || !emitArr(m.skillIds)) return false;
+  }
+  return out !== null || (prev !== null && k === prev.length);
+}
+
+function projectPartyUnits(
+  state: RunState, index: ContentIndex, selectedTargetIndex?: number,
   switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
-  meta?: SettlementUnlockGoalMeta | null,
-  lastBattleEnemies?: readonly CreatureInstance[],
-  partyUnchangedOnPact = false,
-): UiViewModel {
+): readonly UnitView[] {
   const rawBattleEnemies =
     state.phase === 'battle' && isRecord(state.battle) ? state.battle.enemies : undefined;
   const battleEnemies = Array.isArray(rawBattleEnemies) ? rawBattleEnemies : [];
@@ -13198,20 +13413,39 @@ function projectWithIndex(
       ),
     );
   }
+  return party;
+}
+
+function projectWithIndex(
+  state: RunState, index: ContentIndex, audioMuted: boolean, selectedTargetIndex?: number,
+  precomputedDungeon?: DungeonView, precomputedCodex?: CodexView,
+  switchIncomingSimCache?: Map<CreatureInstance, SwitchIncomingSimResult>,
+  meta?: SettlementUnlockGoalMeta | null, lastBattleEnemies?: readonly CreatureInstance[],
+  partyUnchangedOnPact = false,
+  precomputedSlices?: {
+    readonly party?: readonly UnitView[]; readonly relics: readonly RelicView[];
+    readonly synergyEval: RelicSynergyEvaluation; readonly relicSynergies: readonly RelicSynergyBadgeView[] | undefined;
+  },
+): UiViewModel {
+  const safeRelics = Array.isArray(state.relics) ? state.relics : [];
+  if (state.relicSynergyMode === true && safeRelics.length > 0 && index.synergyDefsById.size > 0) {
+    index = { ...index, activeSynergyRelics: safeRelics, activeSynergyEval: precomputedSlices?.synergyEval ?? evaluateRelicSynergiesWithDefs(safeRelics, index.synergyDefsById) };
+  }
+  const party = precomputedSlices?.party ?? projectPartyUnits(state, index, selectedTargetIndex, switchIncomingSimCache);
   const codex = precomputedCodex ?? projectCodex(state, index);
   const shrineOffer = projectShrineOffer(state, index);
   const sanctuaryPrompt = projectSanctuaryPrompt(state);
   const pendingVault = projectVaultPrompt(state, index);
   const altarOffer = projectAltarOffer(state, index);
   const eliteTrialOffer = projectEliteTrialOffer(state, index);
-  const relicSynergies = projectRelicSynergies(state, index);
+  const relicSynergies = precomputedSlices !== undefined ? precomputedSlices.relicSynergies : projectRelicSynergies(state, index);
 
   return {
     phase: state.phase,
     seedLabel: `种子 · ${String(state.seed)}`,
     dungeon: precomputedDungeon ?? projectDungeon(state),
     party,
-    relics: projectRelics(state, index),
+    relics: precomputedSlices?.relics ?? projectRelics(state, index),
     ...(relicSynergies !== undefined ? { relicSynergies } : {}),
     codex,
     battle: projectBattle(state, party, index, selectedTargetIndex),
@@ -13238,7 +13472,7 @@ export function projectRunStateToViewModel(
 ): UiViewModel {
   return projectWithIndex(
     state,
-    buildContentIndex(options?.content),
+    getOrBuildContentIndex(options?.content),
     Boolean(options?.audioMuted),
     options?.selectedTargetIndex,
     undefined,
@@ -13254,7 +13488,7 @@ export function createLiveViewModelSource(
   options?: LiveAdapterOptions,
 ): UiViewModelSource {
   let lastContentRef: ContentPack | undefined = options?.content;
-  let index = buildContentIndex(lastContentRef);
+  let index = getOrBuildContentIndex(lastContentRef);
   let lastDungeonRef: RunState['dungeon'] | null = null;
   let lastFloor = -1;
   let lastMaxFloors = -1;
@@ -13298,8 +13532,18 @@ export function createLiveViewModelSource(
   let lastSwitchSimActiveIndex = -1;
   let lastSwitchSimRelicsRef: RunState['relics'] | null = null;
   let lastSwitchSimRelicSynergyMode: boolean | undefined = undefined;
-  let lastSwitchSimContentRef: ContentPack | undefined = undefined;
+  let lastSwitchSimIndexRef: ContentIndex | null = null;
   const cachedSwitchSimByBenchUnit = new Map<CreatureInstance, SwitchIncomingSimResult>();
+
+  const relicCache = {
+    indexRef: null as ContentIndex | null, synergyMode: undefined as boolean | undefined,
+    snap: null as readonly unknown[] | null, version: 0, relics: null as readonly RelicView[] | null,
+    synergyEval: EMPTY_SYNERGY_EVALUATION_VIEW, synergies: undefined as readonly RelicSynergyBadgeView[] | undefined,
+  };
+  const explorePartyCache = {
+    indexRef: null as ContentIndex | null, relicsVersion: -1, activeIndex: -1,
+    snap: null as readonly unknown[] | null, party: null as readonly UnitView[] | null,
+  };
 
   return Object.freeze({
     mode: 'live' as const,
@@ -13329,10 +13573,12 @@ export function createLiveViewModelSource(
             : rawSelectedTargetIndex
           : undefined;
 
+      const nextIndex = getOrBuildContentIndex(currentContent);
       if (
         cachedViewModel !== null &&
         state === lastVmStateRef &&
         currentContent === lastVmContentRef &&
+        nextIndex === index &&
         Object.is(effectiveTargetIndex, lastVmTargetIndex) &&
         (!isTerminalPhase ||
           (currentMeta === lastVmMetaRef && terminalBattleEnemies === lastVmBattleEnemiesRef))
@@ -13349,9 +13595,9 @@ export function createLiveViewModelSource(
         return nextVm;
       }
 
-      if (currentContent !== lastContentRef) {
+      if (currentContent !== lastContentRef || nextIndex !== index) {
         lastContentRef = currentContent;
-        index = buildContentIndex(currentContent);
+        index = nextIndex;
         cachedCodexView = null;
       }
       const stepsTaken =
@@ -13387,7 +13633,7 @@ export function createLiveViewModelSource(
         lastAltarMode = state.altarMode;
         lastEliteTrialMode = state.eliteTrialMode;
         lastSecretRoomMode = state.secretRoomMode;
-        cachedDungeonView = projectDungeon(state);
+        cachedDungeonView = projectDungeon(state, cachedDungeonView?.cells);
       }
 
       const codex = isRecord(state.codex) ? state.codex : null;
@@ -13444,7 +13690,7 @@ export function createLiveViewModelSource(
         !Object.is(activePartyIndex, lastSwitchSimActiveIndex) ||
         state.relics !== lastSwitchSimRelicsRef ||
         state.relicSynergyMode !== lastSwitchSimRelicSynergyMode ||
-        currentContent !== lastSwitchSimContentRef
+        index !== lastSwitchSimIndexRef
       ) {
         lastSwitchSimBattleRef = activeBattle;
         lastSwitchSimPartyRef = activeBattle !== null && isRecord(state.party) ? state.party : null;
@@ -13452,7 +13698,7 @@ export function createLiveViewModelSource(
         lastSwitchSimActiveIndex = activeBattle !== null ? activePartyIndex : -1;
         lastSwitchSimRelicsRef = activeBattle !== null && Array.isArray(state.relics) ? state.relics : null;
         lastSwitchSimRelicSynergyMode = activeBattle !== null ? state.relicSynergyMode : undefined;
-        lastSwitchSimContentRef = currentContent;
+        lastSwitchSimIndexRef = index;
         cachedSwitchSimByBenchUnit.clear();
       }
 
@@ -13460,6 +13706,32 @@ export function createLiveViewModelSource(
         lastPactPartyUnchanged = computePartyUnchangedOnPact(lastVmStateRef, state);
       }
 
+      const rawRelics = Array.isArray(state.relics) ? state.relics : null;
+      const synergyEnabled = state.relicSynergyMode === true;
+      if (
+        rawRelics === null || relicCache.relics === null || index !== relicCache.indexRef ||
+        synergyEnabled !== relicCache.synergyMode || !walkRelicsSnap(rawRelics, relicCache.snap, null)
+      ) {
+        const hasSyn = synergyEnabled && rawRelics !== null && rawRelics.length > 0;
+        const nextEval = hasSyn ? evaluateRelicSynergiesWithDefs(rawRelics, index.synergyDefsById) : EMPTY_SYNERGY_EVALUATION_VIEW;
+        const evalIdx = hasSyn ? { ...index, activeSynergyRelics: rawRelics, activeSynergyEval: nextEval } : index;
+        const nextRelics = projectRelics(state, evalIdx);
+        const nextSynergies = projectRelicSynergies(state, evalIdx);
+        let nextSnap: readonly unknown[] | null = null;
+        if (rawRelics !== null) { const s: unknown[] = []; walkRelicsSnap(rawRelics, null, s); nextSnap = s; }
+        relicCache.version += 1;
+        relicCache.synergyEval = nextEval;
+        relicCache.relics = nextRelics;
+        relicCache.synergies = nextSynergies;
+        relicCache.indexRef = index;
+        relicCache.synergyMode = synergyEnabled;
+        relicCache.snap = nextSnap;
+      }
+      const canCacheParty = state.phase !== 'battle' && !isRecord(state.battle) && partyMembers !== null;
+      const partyHit =
+        canCacheParty && explorePartyCache.party !== null &&
+        relicCache.version === explorePartyCache.relicsVersion && index === explorePartyCache.indexRef &&
+        Object.is(activePartyIndex, explorePartyCache.activeIndex) && walkExplorePartySnap(partyMembers, explorePartyCache.snap, null);
       const nextVm = projectWithIndex(
         state,
         index,
@@ -13471,7 +13743,14 @@ export function createLiveViewModelSource(
         currentMeta,
         terminalBattleEnemies,
         lastPactPartyUnchanged,
+        { ...(partyHit ? { party: explorePartyCache.party! } : {}), relics: relicCache.relics!, synergyEval: relicCache.synergyEval, relicSynergies: relicCache.synergies },
       );
+      if (canCacheParty && !partyHit) {
+        const s: unknown[] = []; walkExplorePartySnap(partyMembers, null, s);
+        explorePartyCache.party = nextVm.party; explorePartyCache.snap = s;
+        explorePartyCache.activeIndex = activePartyIndex; explorePartyCache.relicsVersion = relicCache.version;
+        explorePartyCache.indexRef = index;
+      }
       lastVmStateRef = state;
       lastVmContentRef = currentContent;
       lastVmTargetIndex = effectiveTargetIndex;
