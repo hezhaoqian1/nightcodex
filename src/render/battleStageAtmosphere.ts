@@ -200,6 +200,7 @@ const SEAL_AXIS_TICKS: readonly number[] = Object.freeze([0.36, 0.58, 0.78]);
       p.accentMid,
       p.accentBright,
       p.lanternCorePrimary,
+      p.lanternCoreMuted,
     );
   }
   registerAlphaTableHexes(hexesToRegister);
@@ -211,21 +212,21 @@ function buildFloorBattleAtmospherePalette(floor: FloorNumber): FloorBattleAtmos
 
   switch (floor) {
     case 1:
-      // 1F 残灯外庭: deep indigo flagstones + restrained warm amber courtyard lantern reflections
+      // 1F 残灯外庭: deep indigo flagstones + warm amber courtyard lantern reflections
       return Object.freeze({
         floor: spec.floor,
         themeId: spec.id,
         motif: spec.motif,
-        ambientInnerFill: withAlpha(p.floorWash, 0.24),
-        ambientMidFill: withAlpha(p.accentDark, 0.14),
+        ambientInnerFill: withAlpha(p.lanternCoreMuted, 0.11),
+        ambientMidFill: withAlpha(p.lanternCoreMuted, 0.06),
         ambientEdgeClear: withAlpha(p.floorBase, 0),
-        ambientFallbackFill: withAlpha(p.floorWash, 0.18),
-        primaryStroke: withAlpha(p.wallTrimSubtle, 0.34),
-        secondaryStroke: withAlpha(p.wallTrimStrong, 0.18),
+        ambientFallbackFill: withAlpha(p.lanternCoreMuted, 0.075),
+        primaryStroke: withAlpha(p.lanternCoreMuted, 0.23),
+        secondaryStroke: withAlpha(p.wallTrimStrong, 0.2),
         inlayFill: withAlpha(p.accentDark, 0.16),
-        accentStroke: withAlpha(p.lanternCorePrimary, 0.14),
-        ambientRimStroke: withAlpha(p.lanternCorePrimary, 0.11),
-        accentGlintFill: withAlpha(p.lanternCorePrimary, 0.15),
+        accentStroke: withAlpha(p.lanternCorePrimary, 0.16),
+        ambientRimStroke: withAlpha(p.lanternCorePrimary, 0.125),
+        accentGlintFill: withAlpha(p.lanternCorePrimary, 0.16),
         bossOuterRim: withAlpha(p.lanternCorePrimary, 0.1),
         bossInnerAccent: withAlpha(p.wallTrimStrong, 0.18),
         bossFinialFill: withAlpha(p.lanternCorePrimary, 0.095),
@@ -578,12 +579,14 @@ function drawFloor1CourtyardAtmosphere(
   }
   ctx.stroke();
 
-  // 3. Four courtyard lantern corner brackets + warm amber reflection glints
-  const bxOff = outerRx * 0.72;
-  const byOff = outerRy * 0.82;
-  const armX = Math.max(8, outerRx * 0.055);
-  const armY = Math.max(5, outerRy * 0.14);
-  const glintR = Math.max(2.5, Math.min(4.2, outerRy * 0.065));
+  // 3. Four courtyard lantern corner brackets in clear outer sightlines + warm amber glints
+  const bxOff = outerRx * 0.91;
+  const byOff = outerRy * 1.08;
+  const armX = Math.min(Math.max(8, outerRx * 0.045), outerRx * 0.22);
+  const armY = Math.min(Math.max(5, outerRy * 0.13), outerRy * 0.28);
+  const glintR = Math.max(2.6, Math.min(4.2, outerRy * 0.065));
+  const threshXOff = outerRx * 0.24;
+  const threshYOff = outerRy * 1.07;
 
   ctx.strokeStyle = palette.accentStroke;
   ctx.lineWidth = 1.3;
@@ -606,9 +609,16 @@ function drawFloor1CourtyardAtmosphere(
     for (let i = 0; i < 4; i += 1) {
       const sx = QUAD_SIGN_X[i]!;
       const sy = QUAD_SIGN_Y[i]!;
-      const gx = cx + sx * (bxOff - armX * 0.38);
-      const gy = cy + sy * (byOff - armY * 0.42);
-      fillDiamond(ctx, gx, gy, glintR * 1.15, glintR * 0.65);
+      const gx = cx + sx * (bxOff - armX * 0.36);
+      const gy = cy + sy * (byOff - armY * 0.34);
+      fillDiamond(ctx, gx, gy, glintR * 1.12, glintR * 0.62);
+    }
+
+    // Paired north/south warm amber courtyard threshold glints in the unobstructed central gap
+    for (let i = 0; i < 4; i += 1) {
+      const sx = QUAD_SIGN_X[i]!;
+      const sy = QUAD_SIGN_Y[i]!;
+      fillDiamond(ctx, cx + sx * threshXOff, cy + sy * threshYOff, glintR * 0.95, glintR * 0.54);
     }
 
     // 4. Faint warm amber floor-edge reflection arcs along front/back courtyard rim
@@ -635,19 +645,27 @@ function drawFloor2CloisterAtmosphere(
   baseAlpha: number,
   breath: number,
 ): void {
-  // 1. Symmetrical moonlit carved stele hairline tablet borders flanking west & east dais margins
-  const slabW = Math.max(14, outerRx * 0.085);
-  const slabHalfH = Math.max(18, outerRy * 0.64);
-  const bevel = Math.min(4, slabW * 0.25);
+  // 1. Paired horizontal carved stele epigraph tablets along unobstructed north & south central corridor
+  const slabHalfW = outerRx * 0.24;
+  const slabHalfH = Math.max(3.6, Math.min(4.8, outerRy * 0.075));
+  const steleOffsetY = outerRy * 1.11;
+  const bevel = Math.min(3.2, slabHalfW * 0.22, slabHalfH * 0.65);
+  const insetX = Math.min(Math.max(3.5, slabHalfW * 0.06), slabHalfW * 0.42);
+  const insetY = Math.min(Math.max(1.4, slabHalfH * 0.32), slabHalfH * 0.45);
+  const innerHalfW = slabHalfW - insetX;
+  const rowOff = Math.max(0.75, (slabHalfH - insetY) * 0.42);
+  const capGap = Math.min(4.5, outerRx * 0.014);
+  const capW = Math.min(5.5, outerRx * 0.018);
+  const capHalfH = slabHalfH * 0.62;
 
-  for (let side = -1; side <= 1; side += 2) {
-    const sx = cx + side * (outerRx * 1.055);
-    const x0 = sx - slabW * 0.5;
-    const x1 = sx + slabW * 0.5;
-    const y0 = cy - slabHalfH;
-    const y1 = cy + slabHalfH;
+  for (let dir = -1; dir <= 1; dir += 2) {
+    const sy = cy + dir * steleOffsetY;
+    const x0 = cx - slabHalfW;
+    const x1 = cx + slabHalfW;
+    const y0 = sy - slabHalfH;
+    const y1 = sy + slabHalfH;
 
-    // Stele recessed slate interior
+    // Stele recessed chamfered slate body
     ctx.beginPath();
     ctx.moveTo(x0 + bevel, y0);
     ctx.lineTo(x1 - bevel, y0);
@@ -664,55 +682,89 @@ function drawFloor2CloisterAtmosphere(
     ctx.lineWidth = 1.15;
     ctx.stroke();
 
-    // Inner stele hairline tablet frame (clamped on both axes to prevent inversion at extreme aspect ratios)
-    const inset = Math.min(Math.max(2.5, slabW * 0.16), slabW * 0.4, slabHalfH * 0.45);
+    // Inner stele hairline tablet frame (clamped on both axes so left < right & top < bottom at extreme aspect ratios)
     ctx.beginPath();
-    ctx.moveTo(x0 + inset, y0 + inset);
-    ctx.lineTo(x1 - inset, y0 + inset);
-    ctx.lineTo(x1 - inset, y1 - inset);
-    ctx.lineTo(x0 + inset, y1 - inset);
+    ctx.moveTo(x0 + insetX, y0 + insetY);
+    ctx.lineTo(x1 - insetX, y0 + insetY);
+    ctx.lineTo(x1 - insetX, y1 - insetY);
+    ctx.lineTo(x0 + insetX, y1 - insetY);
     ctx.closePath();
     ctx.strokeStyle = palette.primaryStroke;
     ctx.lineWidth = 0.9;
     ctx.stroke();
 
-    // Three horizontal carved epigraph inscription hairlines
+    // Two horizontal carved epigraph chisel strokes + flanking chamfer end-caps
     ctx.strokeStyle = palette.secondaryStroke;
     ctx.lineWidth = 0.85;
     ctx.beginPath();
-    for (let row = -1; row <= 1; row += 1) {
-      const ry = cy + row * (slabHalfH * 0.34);
-      const halfSpan = slabW * (row === 0 ? 0.26 : 0.2);
-      ctx.moveTo(sx - halfSpan, ry);
-      ctx.lineTo(sx + halfSpan, ry);
-    }
+    ctx.moveTo(cx - innerHalfW * 0.72, sy - rowOff);
+    ctx.lineTo(cx + innerHalfW * 0.72, sy - rowOff);
+    ctx.moveTo(cx - innerHalfW * 0.54, sy + rowOff);
+    ctx.lineTo(cx + innerHalfW * 0.54, sy + rowOff);
+    // West flanking chamfer end-cap chevron
+    ctx.moveTo(x0 - capGap, sy - capHalfH);
+    ctx.lineTo(x0 - capGap - capW, sy);
+    ctx.lineTo(x0 - capGap, sy + capHalfH);
+    // East flanking chamfer end-cap chevron
+    ctx.moveTo(x1 + capGap, sy - capHalfH);
+    ctx.lineTo(x1 + capGap + capW, sy);
+    ctx.lineTo(x1 + capGap, sy + capHalfH);
     ctx.stroke();
   }
 
-  // 2. Longitudinal cloister dashed gallery curbs flanking north & south margins
+  // 2. Longitudinal cloister dashed gallery curbs flanking the north & south stele tablets
   const curbHalfW = outerRx * 0.66;
-  const curbOffsetY = outerRy * 1.09;
+  const curbGapHalfW = outerRx * 0.305;
   ctx.strokeStyle = palette.primaryStroke;
   ctx.lineWidth = 1.1;
   setLineDashSafe(ctx, STELE_CURB_DASH);
   try {
     ctx.beginPath();
-    ctx.moveTo(cx - curbHalfW, cy - curbOffsetY);
-    ctx.lineTo(cx + curbHalfW, cy - curbOffsetY);
-    ctx.moveTo(cx - curbHalfW, cy + curbOffsetY);
-    ctx.lineTo(cx + curbHalfW, cy + curbOffsetY);
+    for (let dir = -1; dir <= 1; dir += 2) {
+      const cyCurb = cy + dir * steleOffsetY;
+      ctx.moveTo(cx - curbHalfW, cyCurb);
+      ctx.lineTo(cx - curbGapHalfW, cyCurb);
+      ctx.moveTo(cx + curbGapHalfW, cyCurb);
+      ctx.lineTo(cx + curbHalfW, cyCurb);
+    }
     ctx.stroke();
   } finally {
     setLineDashSafe(ctx, EMPTY_DASH);
   }
 
-  // 3. Subtle jade-silver mineral vein fractures & elliptical rim arcs
+  // 3. Four crisp outer-corner jade-slate stele corner pins in clear outer sightlines
+  const pinXOff = outerRx * 0.91;
+  const pinYOff = outerRy * 1.08;
+  const pinRx = Math.max(2.6, Math.min(4.4, outerRx * 0.013));
+  const pinRy = Math.max(2.4, Math.min(3.8, outerRy * 0.058));
+  const mountX = Math.min(Math.max(6, outerRx * 0.03), outerRx * 0.14);
+  const mountY = Math.min(Math.max(4.5, outerRy * 0.115), outerRy * 0.24);
+  const mountPadX = Math.min(2.6, outerRx * 0.01);
+  const mountPadY = Math.min(2.2, outerRy * 0.04);
+
+  ctx.fillStyle = palette.accentGlintFill;
+  for (let i = 0; i < 4; i += 1) {
+    const sx = QUAD_SIGN_X[i]!;
+    const sy = QUAD_SIGN_Y[i]!;
+    fillDiamond(ctx, cx + sx * pinXOff, cy + sy * pinYOff, pinRx, pinRy);
+  }
+
+  // 4. Jade-slate corner stele mount ticks + mineral vein fractures & elliptical rim arcs
   const bandRx = outerRx * 0.5 + innerRx * 0.5;
   const bandRy = outerRy * 0.5 + innerRy * 0.5;
 
   ctx.strokeStyle = palette.accentStroke;
   ctx.lineWidth = 1.15;
   ctx.beginPath();
+  for (let i = 0; i < 4; i += 1) {
+    const sx = QUAD_SIGN_X[i]!;
+    const sy = QUAD_SIGN_Y[i]!;
+    const mx = cx + sx * (pinXOff + mountPadX);
+    const my = cy + sy * (pinYOff + mountPadY);
+    ctx.moveTo(mx - sx * mountX, my);
+    ctx.lineTo(mx, my);
+    ctx.lineTo(mx, my - sy * mountY);
+  }
   // Northwest-to-north mineral vein
   ctx.moveTo(cx - outerRx * 0.62, cy - outerRy * 0.68);
   ctx.lineTo(cx - bandRx * 0.38, cy - bandRy * 0.82);
@@ -1118,10 +1170,10 @@ function drawBossCeremonialElevation(
   }
   ctx.stroke();
 
-  // 3. Four cardinal ceremonial finial diamonds nudged cleanly outside the outer aura ring
+  // 3. Four cardinal ceremonial finial diamonds nudged cleanly outside the outer aura ring & altar apex
   const finRx = Math.max(3.5, Math.min(5.5, outerRx * 0.015));
   const finRy = Math.max(2.6, Math.min(4.2, outerRy * 0.062));
-  const finOffsetY = auraRy + finRy * 1.35;
+  const finOffsetY = auraRy + finRy * 2.4;
   const finOffsetX = auraRx + finRx * 1.55;
   ctx.fillStyle = palette.bossFinialFill;
   fillDiamond(ctx, cx, cy - finOffsetY, finRx, finRy);
@@ -1176,9 +1228,9 @@ export function drawFloorBattleDaisAtmosphere(
     return false;
   }
 
-  // Reject extreme finite radii/origins whose scaled outer bounds would overflow IEEE-754 finite space.
-  const boundRx = Math.max(outerRx * 1.25, 24);
-  const boundRy = Math.max(outerRy * 1.25, 24);
+  // Reject extreme finite radii/origins whose scaled outer bounds (including Boss finials) would overflow IEEE-754 finite space.
+  const boundRx = Math.max(outerRx * 1.25, outerRx * 1.18 + 16, 28);
+  const boundRy = Math.max(outerRy * 1.35, outerRy * 1.24 + 16, 28);
   if (
     !Number.isFinite(boundRx) ||
     !Number.isFinite(boundRy) ||

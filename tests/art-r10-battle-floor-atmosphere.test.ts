@@ -744,35 +744,39 @@ describe('Art R10 #2: Five-floor distinct geometry, colors, boss elevation & fal
   });
 
   it('keeps Floor 2 inner stele tablet frame uninverted (top < bottom, left < right) at extreme aspect ratios', () => {
-    const rec = createRecordingCtx();
-    expect(
-      drawFloorBattleDaisAtmosphere(
-        rec.ctx,
-        makeParams({
-          floor: 2,
-          outerRx: 2000,
-          outerRy: 20,
-          innerRx: 1700,
-          innerRy: 15,
-          isBoss: false,
-        }),
-      ),
-    ).toBe(true);
-    expect(rec.getSaveDepth()).toBe(0);
-    expect(rec.getNonFiniteArgs()).toEqual([]);
+    const aspectCases = [
+      { outerRx: 2000, outerRy: 20, innerRx: 1700, innerRy: 15 },
+      { outerRx: 20, outerRy: 2000, innerRx: 15, innerRy: 1700 },
+    ] as const;
 
-    // Floor 2 emits 2 closed 4-point inner stele hairline frames (west and east)
-    const innerSteleFrames = rec.paints.filter(
-      (p) => p.kind === 'stroke' && p.pathClosed && p.pathPoints.length === 4,
-    );
-    expect(innerSteleFrames.length).toBe(2);
-    for (const frame of innerSteleFrames) {
-      const p0 = frame.pathPoints[0]!;
-      const p1 = frame.pathPoints[1]!;
-      const p2 = frame.pathPoints[2]!;
-      // Top-left (p0) to top-right (p1) to bottom-right (p2)
-      expect(p0.x).toBeLessThan(p1.x);
-      expect(p0.y).toBeLessThan(p2.y);
+    for (const dims of aspectCases) {
+      const rec = createRecordingCtx();
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          rec.ctx,
+          makeParams({
+            floor: 2,
+            ...dims,
+            isBoss: false,
+          }),
+        ),
+      ).toBe(true);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+
+      // Floor 2 emits 2 closed 4-point inner stele hairline frames (north and south)
+      const innerSteleFrames = rec.paints.filter(
+        (p) => p.kind === 'stroke' && p.pathClosed && p.pathPoints.length === 4,
+      );
+      expect(innerSteleFrames.length).toBe(2);
+      for (const frame of innerSteleFrames) {
+        const p0 = frame.pathPoints[0]!;
+        const p1 = frame.pathPoints[1]!;
+        const p2 = frame.pathPoints[2]!;
+        // Top-left (p0) to top-right (p1) to bottom-right (p2)
+        expect(p0.x).toBeLessThan(p1.x);
+        expect(p0.y).toBeLessThan(p2.y);
+      }
     }
   });
 });
@@ -1584,6 +1588,230 @@ describe('Art R94-2: Per-context ambient dais wash gradient caching & 5-failure 
 
       expect(rec.opCounts.createRadialGradient, `${mode.label} must latch after 5 attempts`).toBe(5);
       expect(rec.getNonFiniteArgs()).toEqual([]);
+    }
+  });
+});
+
+// =============================================================================
+// 10. Stage 6 R8-C Pixel-Verified Battle-Stage Sightline Clearance (1F, 2F, Boss)
+// =============================================================================
+
+describe('Art R10 #7: Stage 6 R8-C battle-stage sightline clearance (1F, 2F, Boss)', () => {
+  const DAIS_CX = 605;
+  const DAIS_CY = 356;
+  const ALLY_BACK_1 = { x: 256, y: 318 } as const;
+  const FOE_BACK_0 = { x: 966, y: 334 } as const;
+
+  function polygonCentroid(
+    pts: ReadonlyArray<{ readonly x: number; readonly y: number }>,
+  ): { readonly x: number; readonly y: number } {
+    let sx = 0;
+    let sy = 0;
+    for (const pt of pts) {
+      sx += pt.x;
+      sy += pt.y;
+    }
+    return { x: sx / pts.length, y: sy / pts.length };
+  }
+
+  function dist2D(a: { readonly x: number; readonly y: number }, b: { readonly x: number; readonly y: number }): number {
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  it('places 1F warm amber corner brackets & glints outside front-row occlusion boxes and adds paired north/south threshold glints', () => {
+    const rec = createRecordingCtx();
+    const pal = getFloorBattleAtmospherePalette(1);
+    expect(
+      drawFloorBattleDaisAtmosphere(
+        rec.ctx,
+        makeParams({ floor: 1, isBoss: false, reducedMotion: true }),
+      ),
+    ).toBe(true);
+    expect(rec.getSaveDepth()).toBe(0);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+
+    // 1. 1F ambient wash leans visibly warm amber (r > b) vs cool slate 2F
+    const innerRgba = parseCanvasColor(pal.ambientInnerFill);
+    const midRgba = parseCanvasColor(pal.ambientMidFill);
+    expect(innerRgba.r).toBeGreaterThan(innerRgba.b);
+    expect(midRgba.r).toBeGreaterThan(midRgba.b);
+
+    // 2. Four 1F amber corner brackets sit strictly outside front-row occlusion boxes
+    const bracketStrokes = rec.paints.filter(
+      (p) => p.kind === 'stroke' && p.style === pal.accentStroke && !p.pathClosed,
+    );
+    expect(bracketStrokes.length).toBeGreaterThanOrEqual(1);
+    const bracketPts = bracketStrokes[0]!.pathPoints;
+    expect(bracketPts.length).toBe(12); // 4 L-brackets x 3 vertices
+    for (const pt of bracketPts) {
+      expect(Math.abs(pt.x - DAIS_CX)).toBeGreaterThanOrEqual(285);
+    }
+    const cornerVertices = [bracketPts[1]!, bracketPts[4]!, bracketPts[7]!, bracketPts[10]!];
+    const bracketQuads = new Set<string>();
+    for (const v of cornerVertices) {
+      expect(Math.abs(v.x - DAIS_CX)).toBeGreaterThanOrEqual(285);
+      expect(Math.abs(v.y - DAIS_CY)).toBeGreaterThanOrEqual(64);
+      bracketQuads.add(`${v.x < DAIS_CX ? 'W' : 'E'}${v.y < DAIS_CY ? 'N' : 'S'}`);
+    }
+    expect(bracketQuads.size).toBe(4);
+
+    // 3. Four corner amber diamond glints + four paired north/south central threshold glints
+    const glintDiamonds = rec.paints.filter(
+      (p) =>
+        p.kind === 'fill' &&
+        p.style === pal.accentGlintFill &&
+        p.pathClosed &&
+        p.pathPoints.length === 4,
+    );
+    expect(glintDiamonds.length).toBe(8);
+
+    const cornerGlints: Array<{ readonly x: number; readonly y: number }> = [];
+    const thresholdGlints: Array<{ readonly x: number; readonly y: number }> = [];
+    for (const g of glintDiamonds) {
+      const c = polygonCentroid(g.pathPoints);
+      // Zero glints may fall inside front-row unit occlusion zones (x in [355, 505] or [705, 855])
+      const inAllyFrontBox = c.x >= 355 && c.x <= 505;
+      const inFoeFrontBox = c.x >= 705 && c.x <= 855;
+      expect(inAllyFrontBox || inFoeFrontBox).toBe(false);
+
+      if (Math.abs(c.x - DAIS_CX) >= 285) {
+        cornerGlints.push(c);
+      } else {
+        thresholdGlints.push(c);
+      }
+    }
+
+    expect(cornerGlints.length).toBe(4);
+    for (const c of cornerGlints) {
+      expect(Math.abs(c.x - DAIS_CX)).toBeGreaterThanOrEqual(285);
+      expect(Math.abs(c.y - DAIS_CY)).toBeGreaterThanOrEqual(64);
+    }
+
+    expect(thresholdGlints.length).toBe(4);
+    const northThresh = thresholdGlints.filter((c) => c.y < DAIS_CY);
+    const southThresh = thresholdGlints.filter((c) => c.y > DAIS_CY);
+    expect(northThresh.length).toBe(2);
+    expect(southThresh.length).toBe(2);
+    for (const c of thresholdGlints) {
+      expect(Math.abs(c.x - DAIS_CX)).toBeLessThanOrEqual(115);
+      expect(Math.abs(c.x - DAIS_CX)).toBeGreaterThanOrEqual(50);
+      expect(Math.abs(c.y - DAIS_CY)).toBeGreaterThanOrEqual(64);
+    }
+  });
+
+  it('places 2F carved stele epigraph tablets in the unobstructed north/south central corridor and adds 4 clear outer-corner stele pins', () => {
+    const rec = createRecordingCtx();
+    const pal = getFloorBattleAtmospherePalette(2);
+    expect(
+      drawFloorBattleDaisAtmosphere(
+        rec.ctx,
+        makeParams({ floor: 2, isBoss: false, reducedMotion: true }),
+      ),
+    ).toBe(true);
+    expect(rec.getSaveDepth()).toBe(0);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+
+    // 1. Two chamfered horizontal carved stele tablet bodies (north & south)
+    const steleBodies = rec.paints.filter(
+      (p) => p.kind === 'fill' && p.style === pal.inlayFill && p.pathClosed && p.pathPoints.length === 8,
+    );
+    expect(steleBodies.length).toBe(2);
+
+    // 2. Two closed 4-point inner stele hairline frames
+    const innerFrames = rec.paints.filter(
+      (p) =>
+        p.kind === 'stroke' &&
+        p.style === pal.primaryStroke &&
+        p.pathClosed &&
+        p.pathPoints.length === 4,
+    );
+    expect(innerFrames.length).toBe(2);
+
+    // 3. Two epigraph chisel + flanking end-cap stroke passes
+    const epigraphStrokes = rec.paints.filter(
+      (p) => p.kind === 'stroke' && p.style === pal.secondaryStroke && !p.pathClosed,
+    );
+    expect(epigraphStrokes.length).toBe(2);
+
+    const bodyCenters = steleBodies.map((b) => polygonCentroid(b.pathPoints));
+    expect(bodyCenters.some((c) => c.y < DAIS_CY)).toBe(true);
+    expect(bodyCenters.some((c) => c.y > DAIS_CY)).toBe(true);
+
+    for (const paint of [...steleBodies, ...innerFrames, ...epigraphStrokes]) {
+      for (const pt of paint.pathPoints) {
+        expect(Math.abs(pt.x - DAIS_CX)).toBeLessThanOrEqual(115);
+        expect(Math.abs(pt.y - DAIS_CY)).toBeGreaterThanOrEqual(64);
+        expect(dist2D(pt, ALLY_BACK_1)).toBeGreaterThanOrEqual(200);
+        expect(dist2D(pt, FOE_BACK_0)).toBeGreaterThanOrEqual(200);
+      }
+    }
+
+    // 4. Four outer-corner jade-slate stele corner pins in clear outer sightlines
+    const cornerPins = rec.paints.filter(
+      (p) =>
+        p.kind === 'fill' &&
+        p.style === pal.accentGlintFill &&
+        p.pathClosed &&
+        p.pathPoints.length === 4,
+    );
+    expect(cornerPins.length).toBe(4);
+    const pinQuads = new Set<string>();
+    for (const pin of cornerPins) {
+      const c = polygonCentroid(pin.pathPoints);
+      expect(Math.abs(c.x - DAIS_CX)).toBeGreaterThanOrEqual(285);
+      expect(Math.abs(c.y - DAIS_CY)).toBeGreaterThanOrEqual(64);
+      expect(dist2D(c, ALLY_BACK_1)).toBeGreaterThanOrEqual(45);
+      expect(dist2D(c, FOE_BACK_0)).toBeGreaterThanOrEqual(45);
+      pinQuads.add(`${c.x < DAIS_CX ? 'W' : 'E'}${c.y < DAIS_CY ? 'N' : 'S'}`);
+    }
+    expect(pinQuads.size).toBe(4);
+  });
+
+  it('positions Boss ceremonial north/south finials >= 5px clear of the cy +/- 76 altar apex (|finY - 356| >= 81) across all 5 floors', () => {
+    for (const floor of ALL_FLOORS) {
+      const rec = createRecordingCtx();
+      const pal = getFloorBattleAtmospherePalette(floor);
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          rec.ctx,
+          makeParams({ floor, isBoss: true, reducedMotion: true }),
+        ),
+      ).toBe(true);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toEqual([]);
+
+      const finials = rec.paints.filter(
+        (p) =>
+          p.kind === 'fill' &&
+          p.style === pal.bossFinialFill &&
+          p.pathClosed &&
+          p.pathPoints.length === 4,
+      );
+      expect(finials.length).toBe(4);
+
+      const cardinalNS = finials.filter(
+        (f) => Math.abs(polygonCentroid(f.pathPoints).x - DAIS_CX) < 1e-6,
+      );
+      expect(cardinalNS.length).toBe(2);
+
+      const north = cardinalNS.find((f) => polygonCentroid(f.pathPoints).y < DAIS_CY);
+      const south = cardinalNS.find((f) => polygonCentroid(f.pathPoints).y > DAIS_CY);
+      expect(north).toBeDefined();
+      expect(south).toBeDefined();
+
+      for (const finial of [north!, south!]) {
+        const center = polygonCentroid(finial.pathPoints);
+        expect(
+          Math.abs(center.y - DAIS_CY),
+          `F${floor} boss finial center clearance`,
+        ).toBeGreaterThanOrEqual(81);
+        for (const pt of finial.pathPoints) {
+          expect(
+            Math.abs(pt.y - DAIS_CY),
+            `F${floor} boss finial vertex must clear cy +/- 76 altar apex`,
+          ).toBeGreaterThan(76);
+        }
+      }
     }
   });
 });

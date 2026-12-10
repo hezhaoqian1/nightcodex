@@ -3799,7 +3799,6 @@ export class BattleVfxDirector {
           }
           offCtx.fillStyle = grad;
           offCtx.fillRect(0, 0, width, height);
-          this.vignetteOffscreenFailures = 0;
           this.bossVignetteCache = { canvas: off, w: width, h: height };
           return;
         }
@@ -13412,11 +13411,18 @@ export class BattleVfxDirector {
             this.bossVignetteCache.h === height &&
             typeof ctx.drawImage === 'function'
           ) {
+            const cachedVignette = this.bossVignetteCache;
             ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
             try {
-              ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
+              ctx.drawImage(cachedVignette.canvas, 0, 0);
+              this.vignetteOffscreenFailures = 0;
               drewCached = true;
             } catch {
+              if (this.bossVignetteCache === cachedVignette) {
+                this.bossVignetteCache = null;
+              }
+              this.recordVignetteOffscreenFailure(false);
+              zeroCanvasSafe(cachedVignette.canvas);
               ctx.globalAlpha = vignetteBaseAlpha;
               drewCached = false;
             }
