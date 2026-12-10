@@ -3686,12 +3686,19 @@ export function runStandaloneBattleTrace(
     if (actionConsumedTurn && resolvePhase() === 'battle') {
       runEnemyList(slowerEnemies);
 
-      const endActive = getActivePlayer(ctx);
-      if (endActive !== undefined) {
-        processEndOfTurnEffects(ctx, endActive);
-      }
-      for (const enemy of ctx.enemies) {
-        processEndOfTurnEffects(ctx, enemy);
+      if (resolvePhase() === 'battle') {
+        const endActive = getActivePlayer(ctx);
+        if (endActive !== undefined && resolvePhase() === 'battle') {
+          processEndOfTurnEffects(ctx, endActive);
+        }
+        if (resolvePhase() === 'battle') {
+          for (const enemy of ctx.enemies) {
+            if (resolvePhase() !== 'battle') {
+              break;
+            }
+            processEndOfTurnEffects(ctx, enemy);
+          }
+        }
       }
 
       getActivePlayer(ctx);
@@ -3815,7 +3822,19 @@ export function formatSimHelp(): string {
   ].join('\n');
 }
 
+function assertValidSimCliArgs(args: unknown): asserts args is readonly string[] {
+  if (!Array.isArray(args) || args.length > 1024) {
+    throw new RangeError('Invalid args: expected a dense array of string arguments.');
+  }
+  for (let i = 0; i < args.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(args, i) || typeof args[i] !== 'string') {
+      throw new RangeError(`Invalid args[${String(i)}]: expected a string.`);
+    }
+  }
+}
+
 export function parseSimCliArgs(args: readonly string[]): SimCliParseResult {
+  assertValidSimCliArgs(args);
   if (args.includes('--help') || args.includes('-h')) {
     return { kind: 'help' };
   }
