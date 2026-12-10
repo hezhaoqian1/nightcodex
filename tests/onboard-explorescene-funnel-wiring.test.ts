@@ -732,9 +732,8 @@ describe('M5-1 ExploreScene 14-step local onboarding funnel wiring (F-09)', () =
     expect(afterRun1End.firstRunDeathCause).toBe(expectedLocalizedDeathCause);
     expect(afterRun1End.firstRunDeathCause).toMatch(/[\u4e00-\u9fff]/);
     expect(afterRun1End.firstRunDeathCause).not.toMatch(/^[a-z][a-z0-9_]*$/);
-    if (scene.runState!.stats.deathCause) {
-      expect(afterRun1End.firstRunDeathCause).not.toBe(scene.runState!.stats.deathCause);
-    }
+    expect(scene.runState!.stats.deathCause).toBeTruthy();
+    expect(afterRun1End.firstRunDeathCause).not.toBe(scene.runState!.stats.deathCause);
     expect(afterRun1End.milestones.first_basecamp_visited).toBeUndefined();
     expect(afterRun1End.milestones.second_night_started).toBeUndefined();
 
@@ -784,43 +783,57 @@ describe('M5-1 ExploreScene 14-step local onboarding funnel wiring (F-09)', () =
     const scene = mountScene(env);
     const run1Seed = scene.runState!.seed;
 
-    expect(loadOnboardingFunnel(env.storage.api).milestones.run1_started).toBeDefined();
-    expect(loadOnboardingFunnel(env.storage.api).milestones.second_night_started).toBeUndefined();
+    const afterInitialBoot = loadOnboardingFunnel(env.storage.api);
+    expect(afterInitialBoot.runsObserved).toBe(1);
+    expect(afterInitialBoot.milestones.run1_started).toBeDefined();
+    expect(afterInitialBoot.milestones.run1_started?.detail).toBe(`seed:${run1Seed}`);
+    expect(afterInitialBoot.milestones.second_night_started).toBeUndefined();
 
     // Mid-Run-1 [R] quick restart via dispatch({ type: 'restart' })
+    env.storage.resetCounts();
     nowMs += 2_000;
     scene.dispatch({ type: 'restart' });
     expect(scene.runState!.seed).not.toBe(run1Seed);
     expect(scene.metaProgress?.runsAttempted ?? 0).toBe(0);
+    expect(env.storage.setKeys.filter((k) => k === ONBOARDING_FUNNEL_STORAGE_KEY)).toEqual([]);
 
     const afterRestart1 = loadOnboardingFunnel(env.storage.api);
-    expect(afterRestart1.milestones.run1_started).toBeDefined();
+    expect(afterRestart1.runsObserved).toBe(1);
+    expect(afterRestart1.milestones.run1_started).toEqual(afterInitialBoot.milestones.run1_started);
     expect(afterRestart1.milestones.first_run_ended).toBeUndefined();
     expect(afterRestart1.milestones.second_night_started).toBeUndefined();
 
     // Mid-Run-1 restart via handleRestartRequest()
+    env.storage.resetCounts();
     nowMs += 2_000;
     scene.handleRestartRequest();
+    expect(env.storage.setKeys.filter((k) => k === ONBOARDING_FUNNEL_STORAGE_KEY)).toEqual([]);
     const afterRestart2 = loadOnboardingFunnel(env.storage.api);
+    expect(afterRestart2.runsObserved).toBe(1);
+    expect(afterRestart2.milestones.run1_started).toEqual(afterInitialBoot.milestones.run1_started);
     expect(afterRestart2.milestones.second_night_started).toBeUndefined();
 
     // Same-seed restart while Run 1 is still active
+    env.storage.resetCounts();
     nowMs += 2_000;
     scene.dispatch({ type: 'restart', seed: run1Seed });
+    expect(env.storage.setKeys.filter((k) => k === ONBOARDING_FUNNEL_STORAGE_KEY)).toEqual([]);
     const afterSameSeedRestart = loadOnboardingFunnel(env.storage.api);
+    expect(afterSameSeedRestart.runsObserved).toBe(1);
     expect(afterSameSeedRestart.milestones.second_night_started).toBeUndefined();
     expect(afterSameSeedRestart.milestones.first_party_switch).toBeUndefined();
     expect(afterSameSeedRestart.milestones.first_relic_claimed).toBeUndefined();
 
     // Page reload resuming active Run 1 MUST NOT bump runsObserved or write redundantly
     const runsObservedBeforeResume = afterSameSeedRestart.runsObserved;
+    expect(runsObservedBeforeResume).toBe(1);
     scene.dispose();
     env.storage.resetCounts();
     nowMs += 2_000;
     const resumedScene = mountScene(env, '');
     expect(resumedScene.runState!.seed).toBe(run1Seed);
     expect(env.storage.setKeys.filter((k) => k === ONBOARDING_FUNNEL_STORAGE_KEY)).toEqual([]);
-    expect(loadOnboardingFunnel(env.storage.api).runsObserved).toBe(runsObservedBeforeResume);
+    expect(loadOnboardingFunnel(env.storage.api).runsObserved).toBe(1);
     expect(loadOnboardingFunnel(env.storage.api).milestones.second_night_started).toBeUndefined();
 
     // End Run 1 -> clear run save -> boot a fresh session into Base Camp (bootIntoBaseCamp === true)
@@ -856,21 +869,23 @@ describe('M5-1 ExploreScene 14-step local onboarding funnel wiring (F-09)', () =
     expect(afterBootBaseCamp.milestones.first_basecamp_visited).toBeDefined();
     expect(afterBootBaseCamp.milestones.second_night_started).toBeUndefined();
 
-    // Clicking Embark from Base Camp now records second_night_started!
+    // Clicking Embark from Base Camp now records second_night_started with exact Run-2 metadata!
     nowMs += 2_000;
     baseCampBootScene.embarkFromBaseCamp();
     const afterEmbark = loadOnboardingFunnel(env.storage.api);
+    expect(afterEmbark.runsObserved).toBe(2);
     expect(afterEmbark.milestones.second_night_started).toBeDefined();
+    expect(afterEmbark.milestones.second_night_started?.runNumber).toBe(2);
+    expect(afterEmbark.milestones.second_night_started?.detail).toBe('run:2');
 
     // Reloading mid-Run-2 MUST NOT falsely inflate runsObserved!
-    const runsObservedRun2 = afterEmbark.runsObserved;
     baseCampBootScene.dispose();
     env.storage.resetCounts();
     nowMs += 2_000;
     const resumedRun2 = mountScene(env, '');
     expect(resumedRun2.baseCampOpen).toBe(false);
     expect(env.storage.setKeys.filter((k) => k === ONBOARDING_FUNNEL_STORAGE_KEY)).toEqual([]);
-    expect(loadOnboardingFunnel(env.storage.api).runsObserved).toBe(runsObservedRun2);
+    expect(loadOnboardingFunnel(env.storage.api).runsObserved).toBe(2);
   });
 
   // ===========================================================================

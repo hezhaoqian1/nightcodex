@@ -702,7 +702,7 @@ export function observeRunStartForFunnel(
     safeMetaRuns === 0 &&
     !hasCanonicalMilestone(safeFunnel, 'first_run_ended') &&
     existingRun1 !== undefined &&
-    existingRun1.detail === seedDetail
+    safeFunnel.runsObserved >= 1
   ) {
     return safeFunnel;
   }
@@ -831,12 +831,16 @@ function isMemberFaintedRecord(member: unknown): boolean {
   );
 }
 
-const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
-  'echo_discharge',
+const STRICT_ON_TURN_END_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
   'corrode_seep',
   'echo_wind',
   'seal_flutter',
   'ember_glimmer',
+]);
+
+const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
+  'echo_discharge',
+  ...STRICT_ON_TURN_END_ATTACK_SKILL_IDS,
 ]);
 
 function computeEffectiveUnitSpd(unit: unknown): number | null {
@@ -1149,7 +1153,9 @@ export function observeRunStepForFunnel(
   let prevActiveFaintedInEvents = false;
   let hasPrevActiveDirectActionBeforeFaint = false;
   let hasPrevActiveActiveAttackBeforeFaint = false;
+  let hasPrevActiveHealBeforeFaint = false;
   let hasEnemyNonEmberStatusBeforeFaint = false;
+  let echoDischargeBreakTargetUid: string | undefined;
   let prevActiveTookHpDamageBeforeFaint = false;
   let prevActiveSurvivedHpHitBeforeFaint = false;
   let prevActiveShieldConsumedBeforeFirstHpHit = 0;
@@ -1164,6 +1170,9 @@ export function observeRunStepForFunnel(
     const ev = events[i];
     if (!isPlainRecord(ev) || typeof ev.type !== 'string') {
       continue;
+    }
+    if (ev.type !== 'shield_broken' && ev.type !== 'weakness_applied') {
+      echoDischargeBreakTargetUid = undefined;
     }
     switch (ev.type) {
       case 'moved':
@@ -1189,16 +1198,28 @@ export function observeRunStepForFunnel(
       case 'attack_resolved':
       case 'attack_missed':
         if (typeof ev.actorUid === 'string' && getAllyUids().has(ev.actorUid)) {
-          hasAllyAttackEvent = true;
+          const skillId = typeof ev.skillId === 'string' ? ev.skillId : undefined;
           const isEotPassiveAttack =
-            typeof ev.skillId === 'string' && END_OF_TURN_ATTACK_SKILL_IDS.has(ev.skillId);
-          if (
-            !prevActiveFaintedInEvents &&
-            !isEotPassiveAttack &&
-            (prevActiveUid === undefined || ev.actorUid === prevActiveUid)
+            skillId !== undefined && END_OF_TURN_ATTACK_SKILL_IDS.has(skillId);
+          if (skillId !== undefined && STRICT_ON_TURN_END_ATTACK_SKILL_IDS.has(skillId)) {
+            inPostTurnQueuePhase = true;
+          } else if (
+            ev.type === 'attack_resolved' &&
+            skillId === 'echo_discharge' &&
+            typeof ev.targetUid === 'string' &&
+            ev.targetUid.length > 0
           ) {
-            hasPrevActiveDirectActionBeforeFaint = true;
-            hasPrevActiveActiveAttackBeforeFaint = true;
+            echoDischargeBreakTargetUid = ev.targetUid;
+          }
+          if (!isEotPassiveAttack) {
+            hasAllyAttackEvent = true;
+            if (
+              !prevActiveFaintedInEvents &&
+              (prevActiveUid === undefined || ev.actorUid === prevActiveUid)
+            ) {
+              hasPrevActiveDirectActionBeforeFaint = true;
+              hasPrevActiveActiveAttackBeforeFaint = true;
+            }
           }
         } else if (ev.type === 'attack_resolved') {
           const isEotEnemyAttack =
@@ -1246,9 +1267,10 @@ export function observeRunStepForFunnel(
           hasAllyHealEvent = true;
           if (
             !prevActiveFaintedInEvents &&
+            !inPostTurnQueuePhase &&
             (prevActiveUid === undefined || ev.actorUid === prevActiveUid)
           ) {
-            hasPrevActiveDirectActionBeforeFaint = true;
+            hasPrevActiveHealBeforeFaint = true;
           }
         }
         break;
@@ -1258,7 +1280,11 @@ export function observeRunStepForFunnel(
           (getEnemyUids().has(ev.targetUid) || !getAllyUids().has(ev.targetUid))
         ) {
           hasEnemyShieldBrokenEvent = true;
-          if (!prevActiveFaintedInEvents) {
+          if (
+            !prevActiveFaintedInEvents &&
+            !inPostTurnQueuePhase &&
+            ev.targetUid !== echoDischargeBreakTargetUid
+          ) {
             hasPrevActiveDirectActionBeforeFaint = true;
           }
         } else if (
@@ -1276,7 +1302,11 @@ export function observeRunStepForFunnel(
           (getEnemyUids().has(ev.targetUid) || !getAllyUids().has(ev.targetUid))
         ) {
           hasEnemyWeaknessEvent = true;
-          if (!prevActiveFaintedInEvents) {
+          if (
+            !prevActiveFaintedInEvents &&
+            !inPostTurnQueuePhase &&
+            ev.targetUid !== echoDischargeBreakTargetUid
+          ) {
             hasPrevActiveDirectActionBeforeFaint = true;
           }
         }
@@ -1289,7 +1319,7 @@ export function observeRunStepForFunnel(
           ev.statusId !== 'ember'
         ) {
           hasEnemyStatusAppliedEvent = true;
-          if (!prevActiveFaintedInEvents) {
+          if (!prevActiveFaintedInEvents && !inPostTurnQueuePhase) {
             hasEnemyNonEmberStatusBeforeFaint = true;
           }
         }
@@ -1533,7 +1563,14 @@ export function observeRunStepForFunnel(
         return false;
       }
 
-      if (hasPrevActiveDirectActionBeforeFaint || hasEnemyNonEmberStatusBeforeFaint) {
+      if (hasPrevActiveDirectActionBeforeFaint) {
+        return true;
+      }
+
+      if (
+        (hasPrevActiveHealBeforeFaint || hasEnemyNonEmberStatusBeforeFaint) &&
+        (allowAllPhaseSpeedFallback || !otherAllyFaintedBeforePrevActive)
+      ) {
         return true;
       }
 
@@ -1561,7 +1598,11 @@ export function observeRunStepForFunnel(
         if (nextCharge < prevCharge) {
           return true;
         }
-        if (nextCharge > prevCharge && !wasOutspedBeforeFaint) {
+        if (
+          nextCharge > prevCharge &&
+          !wasOutspedBeforeFaint &&
+          (allowAllPhaseSpeedFallback || !otherAllyFaintedBeforePrevActive)
+        ) {
           return true;
         }
       }
@@ -1668,7 +1709,9 @@ export function observeRunStepForFunnel(
         } else {
           // safePrev === null: require explicit battle-action evidence rather than bare !isInBattle
           skillCastDuringBattle =
-            hasPrevActiveDirectActionBeforeFaint || hasEnemyNonEmberStatusBeforeFaint;
+            hasPrevActiveDirectActionBeforeFaint ||
+            hasPrevActiveHealBeforeFaint ||
+            hasEnemyNonEmberStatusBeforeFaint;
         }
       }
     } else if (wasInBattle) {
