@@ -343,8 +343,8 @@ export const ENCOUNTERS: readonly EncounterDef[] = [
     kind: 'normal',
     weight: 16,
     enemies: [
-      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.58, extraShield: 6 },
-      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.5 },
+      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.56, extraShield: 2 },
+      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.48 },
     ],
     allowEvade: false,
     rewardRelicChoices: 0,

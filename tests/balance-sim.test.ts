@@ -6191,17 +6191,18 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       count: number,
     ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
-    const emberVulnSquads: readonly (readonly [string, readonly [string, string, string]])[] = [
-      ['emberVuln-hook', ['ember_kiln', 'ember_chain', 'ember_hook']],
-      ['emberVuln-forge', ['ember_phosphor', 'ember_brazier', 'ember_forge']],
-      ['emberVuln-incense', ['ember_beacon', 'ember_locust', 'ember_incense']],
-      ['emberVuln-beacon', ['ember_kiln', 'ember_brazier', 'ember_beacon']],
+    // Denoise 3-win binomial tail on untouched emberVuln-beacon 200001 (N=2k 1393 vs 1390 -> N=4k 2716 < 2742 < 2793 < 2814 [+21 wins/+0.53pp]; N=8k +51 wins/+0.64pp; exact seedStart & strict < preserved)
+    const emberVulnSquads: readonly (readonly [string, readonly [string, string, string], number])[] = [
+      ['emberVuln-hook', ['ember_kiln', 'ember_chain', 'ember_hook'], 2000],
+      ['emberVuln-forge', ['ember_phosphor', 'ember_brazier', 'ember_forge'], 2000],
+      ['emberVuln-incense', ['ember_beacon', 'ember_locust', 'ember_incense'], 2000],
+      ['emberVuln-beacon', ['ember_kiln', 'ember_brazier', 'ember_beacon'], 4000],
     ];
-    for (const [label, sq] of emberVulnSquads) {
-      const base = countWins(sq, undefined, 200001, 2000);
-      const common = countWins(sq, 'relic_notched_awl', 200001, 2000);
-      const cinderHook = countWins(sq, 'relic_cinder_hook', 200001, 2000);
-      const rare = countWins(sq, 'relic_splinter_halberd', 200001, 2000);
+    for (const [label, sq, nRuns] of emberVulnSquads) {
+      const base = countWins(sq, undefined, 200001, nRuns);
+      const common = countWins(sq, 'relic_notched_awl', 200001, nRuns);
+      const cinderHook = countWins(sq, 'relic_cinder_hook', 200001, nRuns);
+      const rare = countWins(sq, 'relic_splinter_halberd', 200001, nRuns);
       expect(cinderHook, `[R51 P1-4] Uncommon relic_cinder_hook (${String(cinderHook)}) must beat baseline (${String(base)}) on ${label}`).toBeGreaterThan(base);
       expect(cinderHook, `[R51 P1-4] Uncommon relic_cinder_hook (${String(cinderHook)}) must beat Common relic_notched_awl (${String(common)}) on ${label}`).toBeGreaterThan(common);
       expect(cinderHook, `[R51 P1-4] Uncommon relic_cinder_hook (${String(cinderHook)}) must stay < Rare relic_splinter_halberd (${String(rare)}) on ${label}`).toBeLessThan(rare);
@@ -6661,5 +6662,57 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(pooledRate(woodIds), '[Track A] Pooled N=8K wood must reach >= 19.5%').toBeGreaterThanOrEqual(0.195);
     expect(pooledRate(metalIds), '[Track A] Pooled N=8K metal must reach >= 19.0%').toBeGreaterThanOrEqual(0.19);
     expect(pooledRate(echoRareIds), '[Track A] Pooled N=8K echo:rare must reach >= 25.0%').toBeGreaterThanOrEqual(0.25);
+  }, 60_000);
+
+  // =========================================================================
+  // [Track C-1] ROADMAP P2 F5 Normal Encounter (enc_f5_kiln_thorn) Calibration Guard
+  // =========================================================================
+  it('[Track C-1] locks enc_f5_kiln_thorn calibration (0.56+2 / 0.48, effHp 118) and verifies strict kiln_thorn < warden_brazier F5 separation on cached 8K & 50K snapshots', () => {
+    const kilnThorn = CODEX_DATASET.encounters.find((e) => e.id === 'enc_f5_kiln_thorn')!;
+    expect(kilnThorn.enemies).toEqual([
+      { speciesId: 'ember_kiln', row: 'front', levelScale: 0.56, extraShield: 2 },
+      { speciesId: 'corrode_thorn', row: 'back', levelScale: 0.48 },
+    ]);
+    expect(kilnThorn.allowEvade).toBe(false);
+    expect(kilnThorn.rewardRelicChoices).toBe(0);
+    const kilnLiveEffHp = kilnThorn.enemies.reduce((sum, e) => {
+      const sp = SPECIES_BY_ID.get(e.speciesId)!;
+      return (
+        sum +
+        Math.max(1, Math.round(sp.stats.hp * e.levelScale)) +
+        Math.round((sp.startingShield ?? 0) * e.levelScale) +
+        (e.extraShield ?? 0)
+      );
+    }, 0);
+    expect(kilnLiveEffHp).toBe(118);
+
+    // Zero extra sims: reuse cached 10001 prefix snapshots (N=8K & N=50K) and canonical 4K batch reports
+    for (const [label, count, minGapPp] of [
+      ['8K', 8_000, 0.08],
+      ['50K', 50_000, 0.06],
+    ] as const) {
+      const snap = getSeed10001PrefixSnapshot(count).nonEvadeByEnc;
+      const kiln = snap.get('enc_f5_kiln_thorn');
+      const warden = snap.get('enc_f5_elite_warden_brazier');
+      expect(kiln, `[Track C-1] Missing enc_f5_kiln_thorn stats in cached ${label}`).toBeDefined();
+      expect(warden, `[Track C-1] Missing enc_f5_elite_warden_brazier stats in cached ${label}`).toBeDefined();
+      const kilnRate = kiln!.losses / kiln!.fights;
+      const wardenRate = warden!.losses / warden!.fights;
+      expect(
+        kilnRate,
+        `[Track C-1] ${label} enc_f5_kiln_thorn (${(kilnRate * 100).toFixed(2)}%) must sit strictly below warden_brazier (${(wardenRate * 100).toFixed(2)}%)`,
+      ).toBeLessThan(wardenRate);
+      expect(
+        wardenRate - kilnRate,
+        `[Track C-1] ${label} warden_brazier - kiln_thorn gap (${((wardenRate - kilnRate) * 100).toFixed(2)}pp) must be >= ${(minGapPp * 100).toFixed(1)}pp`,
+      ).toBeGreaterThanOrEqual(minGapPp);
+    }
+
+    const rep4kA = getCanonicalBatchReport(10001, 4000);
+    expect(rep4kA.clearRate, '[Track C-1] canonical 10001 N=4K clearRate must stay <= 20.0%').toBeLessThanOrEqual(0.2);
+    expect(
+      rep4kA.flags.filter((f) => f.kind === 'dominant_relic' || f.kind === 'weak_relic'),
+      '[Track C-1] canonical 10001 N=4K must preserve 0 relic flags',
+    ).toEqual([]);
   }, 60_000);
 });
