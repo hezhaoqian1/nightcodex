@@ -1488,8 +1488,15 @@ const WARMUP_FONT_TABLE: readonly FontWarmupEntry[] = [
   { font: `700 26px ${FONT_CALLOUT_NUM}`, glyphs: WARMUP_CALLOUT_NUM_GLYPHS, stroke: true },
   { font: `700 30px ${FONT_CALLOUT_NUM}`, glyphs: WARMUP_CALLOUT_NUM_GLYPHS, stroke: true },
 ];
-const WARMUP_FONT_TABLE_SPLIT_INDEX = 6;
-const GPU_WARMUP_TOTAL_STAGES = 6;
+const WARMUP_ALL_CLAN_SPECS: readonly CreatureRenderSpec[] = [
+  { speciesId: 'corrode_moss', clan: 'corrode', element: 'wood', facing: 'left' },
+  { speciesId: 'seal_stele', clan: 'seal', element: 'earth', facing: 'left', isBoss: true },
+  { speciesId: 'echo_eave', clan: 'echo', element: 'metal', facing: 'right' },
+  { speciesId: 'ember_candle', clan: 'ember', element: 'fire', facing: 'right' },
+];
+const WARMUP_ELEMENT_IDS: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
+const GPU_WARMUP_CANVAS_START_STAGE = 4;
+const GPU_WARMUP_TOTAL_STAGES = 26;
 const ALLY_KEY_LABELS = ['[1]', '[2]', '[3]'] as const;
 const ALLY_FAINT_KEY_LABELS = ['[1] ✕', '[2] ✕', '[3] ✕'] as const;
 const ALLY_KEY_BADGE_FILL = 'rgba(14, 20, 34, 0.92)';
@@ -9785,11 +9792,10 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private ensureBattleSurfacePrewarm(): void {
+  private ensureBattleBackdropBackingPrewarm(): void {
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
       return;
     }
-    this.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
     if (
       this.battleBackdropCanvas == null ||
       this.battleBackdropCanvas.width !== VIEWPORT.width ||
@@ -9845,6 +9851,9 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     }
+  }
+
+  private ensureBattleVfxPrewarm(): void {
     if (!this.battleVfxPrewarmed) {
       const vfxPrewarm = (
         this.vfx as { prewarm?: (w: number, h: number) => void } | null | undefined
@@ -9854,6 +9863,15 @@ export class ExploreScene extends Phaser.Scene {
         this.battleVfxPrewarmed = true;
       }
     }
+  }
+
+  private ensureBattleSurfacePrewarm(): void {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return;
+    }
+    this.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+    this.ensureBattleBackdropBackingPrewarm();
+    this.ensureBattleVfxPrewarm();
   }
 
   private ensureGpuWarmupCanvasAndContext(): CanvasRenderingContext2D | null {
@@ -9939,55 +9957,88 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private runGpuWarmupStage(stage: number): boolean {
+    const abortWarmup = (): false => {
+      this.releaseGpuWarmupCanvas();
+      this.fontAtlasPrewarmed = true;
+      this.pendingGpuWarmupStage = 0;
+      this.gpuWarmupReleaseFrames = 0;
+      return false;
+    };
+
     if (stage === 1) {
+      // Micro-stage 1: battle spotlight 1280x720 radial gradient ONLY (isolated from VFX vignette & FSL)
       try {
-        if (
-          this.battleSpotlightCanvas == null ||
-          this.battleBackdropCanvas == null ||
-          !this.battleVfxPrewarmed
-        ) {
-          this.ensureBattleSurfacePrewarm();
+        if (this.battleSpotlightCanvas == null) {
+          this.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
         }
         if (
           typeof document === 'object' &&
           document !== null &&
           typeof document.createElement === 'function' &&
-          (this.battleSpotlightCanvas === null || this.battleBackdropCanvas === null)
+          this.battleSpotlightCanvas === null
         ) {
-          this.releaseGpuWarmupCanvas();
-          this.fontAtlasPrewarmed = true;
-          this.pendingGpuWarmupStage = 0;
-          this.gpuWarmupReleaseFrames = 0;
-          return false;
+          return abortWarmup();
         }
+        return true;
+      } catch {
+        return abortWarmup();
+      }
+    }
+
+    if (stage === 2) {
+      // Micro-stage 2: battle backdrop 1280x720 backing + BattleVfxDirector boss vignette prewarm
+      try {
+        if (
+          this.battleBackdropCanvas == null ||
+          this.battleBackdropCanvas.width !== VIEWPORT.width ||
+          this.battleBackdropCanvas.height !== VIEWPORT.height
+        ) {
+          this.ensureBattleBackdropBackingPrewarm();
+        }
+        if (!this.battleVfxPrewarmed) {
+          this.ensureBattleVfxPrewarm();
+        }
+        if (
+          typeof document === 'object' &&
+          document !== null &&
+          typeof document.createElement === 'function' &&
+          this.battleBackdropCanvas === null
+        ) {
+          return abortWarmup();
+        }
+        return true;
+      } catch {
+        return abortWarmup();
+      }
+    }
+
+    if (stage === 3) {
+      // Micro-stage 3: deferred codex button DOM rect probe ONLY (zero canvas work on same tick)
+      try {
         if (this.pendingCodexButtonPosResolve) {
           this.pendingCodexButtonPosResolve = false;
           this.resolveCodexButtonCanvasPos();
         }
         return true;
       } catch {
-        this.releaseGpuWarmupCanvas();
-        this.fontAtlasPrewarmed = true;
-        this.pendingGpuWarmupStage = 0;
-        this.gpuWarmupReleaseFrames = 0;
-        return false;
+        return abortWarmup();
       }
     }
 
     let wCtx: CanvasRenderingContext2D | null = null;
     let savedCtx = false;
     try {
-      if (stage === 2 && this.gpuWarmupCanvas != null && this.gpuWarmupReleaseFrames > 0) {
+      if (
+        stage === GPU_WARMUP_CANVAS_START_STAGE &&
+        this.gpuWarmupCanvas != null &&
+        this.gpuWarmupReleaseFrames > 0
+      ) {
         this.releaseGpuWarmupCanvas();
       }
 
       wCtx = this.ensureGpuWarmupCanvasAndContext();
       if (wCtx === null) {
-        this.releaseGpuWarmupCanvas();
-        this.fontAtlasPrewarmed = true;
-        this.pendingGpuWarmupStage = 0;
-        this.gpuWarmupReleaseFrames = 0;
-        return false;
+        return abortWarmup();
       }
 
       const warmW = 640;
@@ -9996,7 +10047,7 @@ export class ExploreScene extends Phaser.Scene {
       savedCtx = true;
       wCtx.scale(warmW / VIEWPORT.width, warmH / VIEWPORT.height);
 
-      if (stage === 2) {
+      if (stage === 4) {
         if (typeof wCtx.createRadialGradient === 'function') {
           wCtx.createRadialGradient(0, 0, 0, 0, 0, 1);
         }
@@ -10013,7 +10064,7 @@ export class ExploreScene extends Phaser.Scene {
             true,
           );
         }
-      } else if (stage === 3) {
+      } else if (stage === 5) {
         // 4b. Warm explore roamer ring, chasing dashed trail, encounter status & threat scout pill shaders
         this.drawEncounterFloorRing(wCtx, 220, 220, 48, 'common', true);
         this.drawEncounterFloorRing(wCtx, 320, 220, 48, 'boss', false);
@@ -10060,34 +10111,29 @@ export class ExploreScene extends Phaser.Scene {
         } finally {
           wCtx.restore();
         }
-
-        // 4c (part 1). Warm all 4 clans + boss + 5 elements & compact HUD/CJK font rows
-        const allClanSpecs: readonly CreatureRenderSpec[] = [
-          { speciesId: 'corrode_moss', clan: 'corrode', element: 'wood', facing: 'left' },
-          { speciesId: 'seal_stele', clan: 'seal', element: 'earth', facing: 'left', isBoss: true },
-          { speciesId: 'echo_eave', clan: 'echo', element: 'metal', facing: 'right' },
-          { speciesId: 'ember_candle', clan: 'ember', element: 'fire', facing: 'right' },
-        ];
-        for (let i = 0; i < allClanSpecs.length; i += 1) {
-          drawCreature(wCtx, allClanSpecs[i]!, 140 + i * 110, 310, 42, 0.25);
+      } else if (stage >= 6 && stage <= 9) {
+        // 4c (creatures). Warm all 4 clans + boss strictly 1 creature per tick
+        const clanIdx = stage - 6;
+        const spec = WARMUP_ALL_CLAN_SPECS[clanIdx];
+        if (spec !== undefined) {
+          drawCreature(wCtx, spec, 140 + clanIdx * 110, 310, 42, 0.25);
         }
-
-        this.drawWarmupFontTableSlice(wCtx, 0, WARMUP_FONT_TABLE_SPLIT_INDEX);
-        const elements: readonly ElementId[] = ['metal', 'wood', 'water', 'fire', 'earth'];
-        for (let i = 0; i < elements.length; i += 1) {
-          drawElementEmblem(wCtx, elements[i]!, 40 + i * 24, 260, 14);
+      } else if (stage === 10) {
+        // 4c (emblems/status glyphs). Warm all 5 element emblems + status glyphs
+        for (let i = 0; i < WARMUP_ELEMENT_IDS.length; i += 1) {
+          drawElementEmblem(wCtx, WARMUP_ELEMENT_IDS[i]!, 40 + i * 24, 260, 14);
         }
         drawStatusGlyph(wCtx, 'weakness', 40, 290, 13, STATUS_GLYPH_WEAKNESS_OPTS);
         drawStatusGlyph(wCtx, 'hostility', 64, 290, 13, STATUS_GLYPH_HOSTILITY_OPTS);
-      } else if (stage === 4) {
-        // 4c (part 2). Warm large-pt stroked battle callout CJK font glyph atlases
-        this.drawWarmupFontTableSlice(wCtx, WARMUP_FONT_TABLE_SPLIT_INDEX, WARMUP_FONT_TABLE.length);
-      } else if (stage === 5) {
-        // 4d. Warm BattleVfxDirector (all 5 elements + residue > 95ms hitstop + R6 AoE/curved ricochet + R7 shield absorb/pierce + ultimate seal + shield_break + defeat)
+      } else if (stage >= 11 && stage <= 16) {
+        // 4c (CJK font glyph atlas). Micro-slice 11 font rows at <= 2 rows/tick (30px stroked row alone)
+        const sliceStart = (stage - 11) * 2;
+        this.drawWarmupFontTableSlice(wCtx, sliceStart, sliceStart + 2);
+      } else if (stage === 17) {
+        // 4d (part 1). Warm BattleVfxDirector Batch 1 (metal/wood/water + AoE/ricochet/shield_break/defeat)
         const warmVfx = new BattleVfxDirector({ reducedMotion: false });
         try {
           warmVfx.prewarm(VIEWPORT.width, VIEWPORT.height);
-          // Batch 1 (20 <= 24 stageEffects, zero eviction): metal/wood/water + R6 AoE/curved metal ricochet + R7 shield absorb/pierce + ultimate seal + shield_break + defeat
           warmVfx.trigger(
             {
               id: 'warm-el-metal',
@@ -10172,9 +10218,13 @@ export class ExploreScene extends Phaser.Scene {
           warmVfx.update(0.06);
           warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'world');
           warmVfx.draw(wCtx, VIEWPORT.width, VIEWPORT.height, 'overlay');
-
-          // Batch 2 (10 <= 24 stageEffects, zero eviction): fire/earth elemental hits + residue (>=55ms) + advantage/disadvantage callouts
-          warmVfx.clear(false);
+        } finally {
+          warmVfx.clear(true);
+        }
+      } else if (stage === 18) {
+        // 4d (part 2). Warm BattleVfxDirector Batch 2 (fire/earth elemental hits + residue + callouts)
+        const warmVfx = new BattleVfxDirector({ reducedMotion: false });
+        try {
           warmVfx.trigger(
             {
               id: 'warm-el-fire',
@@ -10219,7 +10269,8 @@ export class ExploreScene extends Phaser.Scene {
         } finally {
           warmVfx.clear(true);
         }
-
+      } else if (stage === 19) {
+        // 4d (part 3). Warm status auras + clan telemetry underlay/overlay shaders
         drawUnitStatusAuras(wCtx, {
           x: BATTLE_STAGE_SLOTS.foeFront.x,
           y: BATTLE_STAGE_SLOTS.foeFront.y,
@@ -10255,12 +10306,13 @@ export class ExploreScene extends Phaser.Scene {
           reducedStimulus: false,
           layer: 'all',
         });
-
+      } else if (stage === 20) {
+        // 4d (part 4). Warm BattleEntranceDirector normal & boss curtains/banners
         const warmEntrance = new BattleEntranceDirector();
         warmEntrance.prewarm(wCtx, VIEWPORT.width, VIEWPORT.height);
-      } else if (stage === 6) {
-        // 4e. Warm Boss HUD bar, entrance warning, and BossStageDirector CJK glyphs/paths in two passes
-        prewarmBossStageGraphics(wCtx, VIEWPORT.width, VIEWPORT.height);
+      } else if (stage >= 21 && stage <= 26) {
+        // 4e. Micro-sliced Boss HUD bars, entrance warnings, BossStageDirector passes & CJK ceremony fonts
+        prewarmBossStageGraphics(wCtx, VIEWPORT.width, VIEWPORT.height, stage - 21);
       }
     } catch {
       if (wCtx !== null && savedCtx) {
@@ -10274,11 +10326,7 @@ export class ExploreScene extends Phaser.Scene {
       if (wCtx !== null) {
         this.releaseCachedTextMetricsForCtx(wCtx);
       }
-      this.releaseGpuWarmupCanvas();
-      this.fontAtlasPrewarmed = true;
-      this.pendingGpuWarmupStage = 0;
-      this.gpuWarmupReleaseFrames = 0;
-      return false;
+      return abortWarmup();
     } finally {
       if (wCtx !== null) {
         if (savedCtx) {
@@ -10359,9 +10407,9 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private runAllGpuWarmupStagesSync(skipStage1 = false): void {
-    const minStage = skipStage1 ? 2 : 1;
-    if (skipStage1 && this.pendingCodexButtonPosResolve) {
+  private runAllGpuWarmupStagesSync(skipSurfaceStages = false): void {
+    const minStage = skipSurfaceStages ? GPU_WARMUP_CANVAS_START_STAGE : 1;
+    if (skipSurfaceStages && this.pendingCodexButtonPosResolve) {
       this.pendingCodexButtonPosResolve = false;
       try {
         this.resolveCodexButtonCanvasPos();
