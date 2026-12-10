@@ -651,8 +651,11 @@ interface SceneAccess {
   gpuWarmupCanvas: FakeElement | null;
   gpuWarmupReleaseFrames: number;
   fontAtlasPrewarmed: boolean;
+  prewarmedFloorTag: string;
   railSpriteCache: Map<string, FakeElement>;
   battleOutroView: BattleView | null;
+  battleOutroRemainingSec: number;
+  bossStageDirector: { reset(): void };
   vfx: { setBossHudActive(active: boolean): void };
   chasingTrails: Map<string, Point[]>;
   stageCtx: CanvasRenderingContext2D | null;
@@ -663,6 +666,7 @@ interface SceneAccess {
   };
   redrawStage(): void;
   prewarmFloorAssets(): void;
+  dispatch(input: { readonly type: string; readonly [k: string]: unknown }): void;
   ensureBattleSpotlightCanvas(width: number, height: number): FakeElement | null;
   bakeBattleBackdropCanvas(width: number, height: number): boolean;
   updatePresentationState(
@@ -2607,7 +2611,30 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
         degradedSpotSpy.mockRestore();
       }
 
-      // (b) prewarmFloorAssets: undefined getContext, throwing getContext, & null createElement
+      // Hostile width setter throwing on 0 during cleanup must still zero height via independent try/catch
+      const hostileSpot = new FakeElement('canvas');
+      let hostileW = 0;
+      Object.defineProperty(hostileSpot, 'width', {
+        get: () => hostileW,
+        set: (v: number) => {
+          if (v === 0) throw new Error('Hostile width=0 setter');
+          hostileW = v;
+        },
+        configurable: true,
+      });
+      hostileSpot.getContext = (() => undefined) as unknown as FakeElement['getContext'];
+      const hostileSpotSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+        tag.toLowerCase() === 'canvas' ? (hostileSpot as unknown as HTMLElement) : origCreate(tag),
+      );
+      try {
+        access.battleSpotlightCanvas = null;
+        expect(() => access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+        expect(hostileSpot.height).toBe(0);
+      } finally {
+        hostileSpotSpy.mockRestore();
+      }
+
+      // (b) prewarmFloorAssets: undefined getContext, throwing getContext, & null createElement (with prewarmedFloorTag reset so Steps 3 & 4 execute)
       for (const mode of ['undef', 'throw', 'nullEl'] as const) {
         const madeCanvases: FakeElement[] = [];
         const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
@@ -2625,14 +2652,20 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
           return el as unknown as HTMLElement;
         });
         try {
+          access.stageCtx = null;
           access.battleSpotlightCanvas = null;
           access.battleBackdropCanvas = null;
           access.battleBackdropKey = '';
           access.gpuWarmupCanvas = null;
           access.fontAtlasPrewarmed = false;
+          access.prewarmedFloorTag = '';
           access.railSpriteCache.clear();
           expect(() => access.prewarmFloorAssets()).not.toThrow();
           expect(access.battleBackdropCanvas).toBeNull();
+          expect(access.fontAtlasPrewarmed).toBe(true);
+          if (mode !== 'nullEl') {
+            expect(madeCanvases.length).toBeGreaterThanOrEqual(4);
+          }
           for (const el of madeCanvases) {
             expect(el.width).toBe(0);
             expect(el.height).toBe(0);
@@ -2949,6 +2982,24 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
         expect(bossHudSpy).toHaveBeenCalledWith(false);
       } finally {
         bossHudSpy.mockRestore();
+      }
+
+      // (c) dispatch() preserveBossVictoryOutro treats malformed battleOutroView.bossStage (null/'none') as non-boss and resets bossStageDirector
+      const resetSpy = vi.spyOn(access.bossStageDirector, 'reset');
+      try {
+        for (const badBossStage of [null, 'none'] as const) {
+          resetSpy.mockClear();
+          access.runState = { ...baseRun, phase: 'explore', lastEvents: [] };
+          access.battleOutroView = makeBattleView({
+            isBoss: false,
+            bossStage: badBossStage as unknown as BattleView['bossStage'],
+          });
+          access.battleOutroRemainingSec = 0.5;
+          expect(() => access.dispatch({ type: 'move', dir: 'right' })).not.toThrow();
+          expect(resetSpy).toHaveBeenCalled();
+        }
+      } finally {
+        resetSpy.mockRestore();
       }
     } finally {
       scene.dispose();

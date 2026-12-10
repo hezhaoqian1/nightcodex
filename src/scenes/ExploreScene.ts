@@ -3626,6 +3626,19 @@ function getFiniteGlobalAlpha(ctx: CanvasRenderingContext2D): number {
     : 1;
 }
 
+function zeroCanvasSafe(canvas: HTMLCanvasElement): void {
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore cleanup errors on hostile/read-only canvas stubs
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore cleanup errors on hostile/read-only canvas stubs
+  }
+}
+
 function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBattleUnits {
   if (lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
     return lastResolvedBattleUnits;
@@ -7888,12 +7901,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     } finally {
       if (!baked) {
-        try {
-          canvas.width = 0;
-          canvas.height = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
+        zeroCanvasSafe(canvas);
       }
     }
   }
@@ -7961,12 +7969,7 @@ export class ExploreScene extends Phaser.Scene {
           // Ignore offscreen backdrop prewarm failures; stage falls back to direct rendering
         } finally {
           if (!ready) {
-            try {
-              backdrop.width = 0;
-              backdrop.height = 0;
-            } catch {
-              // Ignore cleanup errors on hostile/read-only canvas stubs
-            }
+            zeroCanvasSafe(backdrop);
           }
         }
       }
@@ -8012,7 +8015,11 @@ export class ExploreScene extends Phaser.Scene {
     );
 
     // Warm species genomes + Canvas2D gradient caches across explore & battle sprite sizes
-    prewarmCreatureRenderer(specs, [42, 64, 84, 128], this.stageCtx ?? undefined);
+    try {
+      prewarmCreatureRenderer(specs, [42, 64, 84, 128], this.stageCtx ?? undefined);
+    } catch {
+      // Ignore creature prewarm failures in degraded canvas environments
+    }
 
     // Pre-populate turn-order rail sprite badges (28x28) so battle entry allocates 0 canvases
     for (const spec of specs) {
@@ -8042,12 +8049,7 @@ export class ExploreScene extends Phaser.Scene {
           // Ignore rail badge prewarm failures; turn-order rail falls back to direct draw
         } finally {
           if (!badgeReady) {
-            try {
-              badgeCanvas.width = 0;
-              badgeCanvas.height = 0;
-            } catch {
-              // Ignore cleanup errors on hostile/read-only canvas stubs
-            }
+            zeroCanvasSafe(badgeCanvas);
           }
         }
       }
@@ -8449,12 +8451,7 @@ export class ExploreScene extends Phaser.Scene {
           // Ignore GPU/font atlas prewarm failures in degraded canvas environments
         } finally {
           if (!warmReady) {
-            try {
-              warmCanvas.width = 0;
-              warmCanvas.height = 0;
-            } catch {
-              // Ignore cleanup errors on hostile/read-only canvas stubs
-            }
+            zeroCanvasSafe(warmCanvas);
           }
         }
       }
@@ -17725,12 +17722,7 @@ export class ExploreScene extends Phaser.Scene {
         this.battleBackdropHeight = 0;
         this.battleBackdropSecretRoomsRef = undefined;
         this.battleBackdropSecretBits = 0;
-        try {
-          stale.width = 0;
-          stale.height = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
+        zeroCanvasSafe(stale);
       }
       return false;
     }
@@ -17834,12 +17826,7 @@ export class ExploreScene extends Phaser.Scene {
       return false;
     } finally {
       if (!baked) {
-        try {
-          cache.width = 0;
-          cache.height = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
+        zeroCanvasSafe(cache);
       }
     }
   }
@@ -20026,8 +20013,7 @@ export class ExploreScene extends Phaser.Scene {
             ) {
               if (this.railSpriteCache.size >= 32) {
                 for (const oldCanvas of this.railSpriteCache.values()) {
-                  oldCanvas.width = 0;
-                  oldCanvas.height = 0;
+                  zeroCanvasSafe(oldCanvas);
                 }
                 this.railSpriteCache.clear();
               }
@@ -20066,12 +20052,7 @@ export class ExploreScene extends Phaser.Scene {
                   // Fall back to direct drawCreatureScratch when offscreen badge bake fails
                 } finally {
                   if (!badgeBaked) {
-                    try {
-                      badgeCanvas.width = 0;
-                      badgeCanvas.height = 0;
-                    } catch {
-                      // Ignore cleanup errors on hostile/read-only canvas stubs
-                    }
+                    zeroCanvasSafe(badgeCanvas);
                   }
                 }
               }
@@ -20541,12 +20522,7 @@ export class ExploreScene extends Phaser.Scene {
         const stale = this.settlementBackdropCanvas;
         this.settlementBackdropCanvas = null;
         this.settlementBackdropKey = '';
-        try {
-          stale.width = 0;
-          stale.height = 0;
-        } catch {
-          // Ignore cleanup errors on hostile/read-only canvas stubs
-        }
+        zeroCanvasSafe(stale);
       } else {
         this.settlementBackdropKey = '';
       }
@@ -20593,12 +20569,7 @@ export class ExploreScene extends Phaser.Scene {
           // Fall back to direct viewport + veil render when offscreen settlement bake fails
         } finally {
           if (!baked) {
-            try {
-              cache.width = 0;
-              cache.height = 0;
-            } catch {
-              // Ignore cleanup errors on hostile/read-only canvas stubs
-            }
+            zeroCanvasSafe(cache);
           }
         }
       }
