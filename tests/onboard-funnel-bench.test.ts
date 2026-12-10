@@ -3077,4 +3077,703 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       ),
     ).toBe(true);
   });
+
+  it('[9bb137f8 P1-1a] tracks echoDischargeBreakTargetUid and gates heal/shield_broken/weakness/status with !inPostTurnQueuePhase in didActiveSkillExecute', () => {
+    const baseRun = createRun(20261210, {
+      starterParty: [{ speciesId: 'echo_well' }, { speciesId: 'ember_candle' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const lead: CreatureInstance = {
+      ...baseRun.party.members[0]!,
+      uid: 'ally_lead_p1_1a',
+      hp: 20,
+      maxHp: 40,
+      shield: 0,
+      spd: 5,
+      charge: 2,
+      maxCharge: 4,
+      statuses: [],
+    };
+    const bench: CreatureInstance = {
+      ...baseRun.party.members[1]!,
+      uid: 'ally_bench_p1_1a',
+      hp: 40,
+      maxHp: 40,
+      shield: 0,
+      spd: 5,
+      charge: 0,
+      maxCharge: 4,
+      statuses: [],
+    };
+    const enemy1: CreatureInstance = {
+      uid: 'enemy_1_p1_1a',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+      level: 2,
+      hp: 100,
+      maxHp: 100,
+      shield: 10,
+      atk: 20,
+      def: 10,
+      spd: 20,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 30,
+      skillIds: ['seal_etch'],
+      affixes: [],
+      statuses: [],
+    };
+    const enemy2: CreatureInstance = {
+      ...enemy1,
+      uid: 'enemy_2_p1_1a',
+    };
+    const battle: BattleState = {
+      turn: 1,
+      encounterId: 'enc-9bb137f8-p1-1a',
+      enemies: [enemy1, enemy2],
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: enemy1.uid,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 30,
+        chanceBp: 2500,
+        breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      isBoss: false,
+    };
+    const prevState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relics: [],
+      party: { ...baseRun.party, activeIndex: 0, members: [lead, bench] },
+      battle,
+    };
+    const nextState: RunState = {
+      ...prevState,
+      party: {
+        ...prevState.party,
+        activeIndex: 1,
+        members: [{ ...lead, hp: 0 }, bench],
+      },
+      battle: { ...battle, turn: 2 },
+    };
+    const enemyUids = new Set([enemy1.uid, enemy2.uid]);
+    const summonedKillerUid = 'enemy_summoned_p1_1a';
+
+    // 1. Ally echo_discharge breaks enemy1 shield + relic weakness_applied on enemy1, then unknown-speed summoned add KOs lead -> MUST return false
+    const echoDischargeBreakEvents: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: lead.uid,
+        targetUid: enemy1.uid,
+        skillId: 'echo_discharge',
+        damage: 8,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 10,
+      },
+      { type: 'shield_broken', targetUid: enemy1.uid },
+      { type: 'weakness_applied', targetUid: enemy1.uid, stacks: 1, totalWeakness: 1 },
+      {
+        type: 'attack_resolved',
+        actorUid: summonedKillerUid,
+        targetUid: lead.uid,
+        skillId: 'seal_etch',
+        damage: 25,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+      { type: 'active_switched', fromIndex: 0, toIndex: 1 },
+    ];
+    expect(
+      didActiveSkillExecute(echoDischargeBreakEvents, lead.uid, enemyUids, prevState, nextState),
+      'echo_discharge shield_broken + weakness_applied on same target must NOT count as active skill',
+    ).toBe(false);
+
+    // 2. Positive contrast: shield_broken / weakness_applied on a DIFFERENT enemy (or after echoDischargeBreakTargetUid resets) STILL returns true
+    const echoDischargeThenOtherEnemyBreak: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: lead.uid,
+        targetUid: enemy1.uid,
+        skillId: 'echo_discharge',
+        damage: 8,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'shield_broken', targetUid: enemy2.uid },
+      { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+    ];
+    expect(
+      didActiveSkillExecute(
+        echoDischargeThenOtherEnemyBreak,
+        lead.uid,
+        enemyUids,
+        prevState,
+        nextState,
+      ),
+      'shield_broken on different enemy target still counts as active skill',
+    ).toBe(true);
+
+    // 3. Post-turn-queue phase (entered via EOT corrode status_damage on enemy1) followed by heal_resolved / shield_broken / weakness_applied / status_applied before unit_fainted -> ALL MUST return false
+    const eotPrefix: SimEvent = {
+      type: 'status_damage',
+      targetUid: enemy1.uid,
+      statusId: 'corrode',
+      damage: 4,
+      blockedByShield: 0,
+      remainingHp: 96,
+      stacks: 1,
+    };
+    const postTurnCases: ReadonlyArray<{ readonly label: string; readonly ev: SimEvent }> = [
+      {
+        label: 'heal_resolved',
+        ev: {
+          type: 'heal_resolved',
+          actorUid: lead.uid,
+          targetUid: lead.uid,
+          amount: 6,
+          resultingHp: 26,
+        },
+      },
+      {
+        label: 'shield_broken',
+        ev: { type: 'shield_broken', targetUid: enemy1.uid },
+      },
+      {
+        label: 'weakness_applied',
+        ev: { type: 'weakness_applied', targetUid: enemy1.uid, stacks: 1, totalWeakness: 1 },
+      },
+      {
+        label: 'status_applied',
+        ev: { type: 'status_applied', targetUid: enemy1.uid, statusId: 'seal', stacks: 1 },
+      },
+    ];
+    for (const tc of postTurnCases) {
+      const events: readonly SimEvent[] = [
+        eotPrefix,
+        tc.ev,
+        { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+      ];
+      expect(
+        didActiveSkillExecute(events, lead.uid, enemyUids, prevState, nextState),
+        `post-turn-queue ${tc.label} before faint must NOT count as active skill`,
+      ).toBe(false);
+    }
+  });
+
+  it('[9bb137f8 P1-1b] recognizes summoned-enemy targets outside turn-start enemyUids in isEnemyTargetInStates while still rejecting ally UIDs', () => {
+    const baseRun = createRun(20261210, {
+      starterParty: [{ speciesId: 'seal_stele' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const lead: CreatureInstance = {
+      ...baseRun.party.members[0]!,
+      uid: 'ally_lead_p1_1b',
+      hp: 20,
+      maxHp: 40,
+      spd: 5,
+      charge: 2,
+      maxCharge: 4,
+    };
+    const bench: CreatureInstance = {
+      ...baseRun.party.members[1]!,
+      uid: 'ally_bench_p1_1b',
+      hp: 40,
+      maxHp: 40,
+      spd: 5,
+      charge: 0,
+      maxCharge: 4,
+    };
+    const boss: CreatureInstance = {
+      uid: 'enemy_boss_p1_1b',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+      level: 3,
+      hp: 150,
+      maxHp: 150,
+      shield: 0,
+      atk: 30,
+      def: 10,
+      spd: 5,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 30,
+      skillIds: ['seal_etch'],
+      affixes: [],
+      statuses: [],
+    };
+    const battle: BattleState = {
+      turn: 1,
+      encounterId: 'enc-9bb137f8-p1-1b',
+      enemies: [boss],
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: boss.uid,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 30,
+        chanceBp: 2500,
+        breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      isBoss: true,
+    };
+    const prevState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relics: [],
+      party: { ...baseRun.party, activeIndex: 0, members: [lead, bench] },
+      battle,
+    };
+    const nextState: RunState = {
+      ...prevState,
+      party: { ...prevState.party, activeIndex: 1, members: [{ ...lead, hp: 0 }, bench] },
+      battle: { ...battle, turn: 2 },
+    };
+
+    const turnStartEnemyUids = new Set([boss.uid]);
+    const summonedAddUid = 'enemy_summoned_add_p1_1b';
+
+    const summonedTargetEvents: ReadonlyArray<{ readonly label: string; readonly ev: SimEvent }> = [
+      { label: 'shield_broken', ev: { type: 'shield_broken', targetUid: summonedAddUid } },
+      {
+        label: 'weakness_applied',
+        ev: { type: 'weakness_applied', targetUid: summonedAddUid, stacks: 1, totalWeakness: 1 },
+      },
+      {
+        label: 'status_applied',
+        ev: { type: 'status_applied', targetUid: summonedAddUid, statusId: 'seal', stacks: 2 },
+      },
+    ];
+    for (const tc of summonedTargetEvents) {
+      const events: readonly SimEvent[] = [
+        tc.ev,
+        {
+          type: 'attack_resolved',
+          actorUid: summonedAddUid,
+          targetUid: lead.uid,
+          skillId: 'seal_etch',
+          damage: 30,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+      ];
+      expect(
+        didActiveSkillExecute(events, lead.uid, turnStartEnemyUids, prevState, nextState),
+        `summoned enemy target (${tc.label}) with explicit turn-start enemyUids must return true`,
+      ).toBe(true);
+    }
+
+    // Negative control: bench ally UID must NOT be treated as an enemy target
+    const benchTargetEvents: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: bench.uid, statusId: 'seal', stacks: 1 },
+      { type: 'weakness_applied', targetUid: bench.uid, stacks: 1, totalWeakness: 1 },
+      { type: 'shield_broken', targetUid: bench.uid },
+      { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+    ];
+    expect(
+      didActiveSkillExecute(benchTargetEvents, lead.uid, turnStartEnemyUids, prevState, nextState),
+      'bench ally UID must NOT be classified as enemy target',
+    ).toBe(false);
+  });
+
+  it('[9bb137f8 P1-2a] ignores corrode_seep pre-attack status_applied(corrode) while preserving active corrode skills in didActiveSkillExecute', () => {
+    const enemyUids = new Set(['enemy_1', 'enemy_2']);
+
+    // 1. Single-enemy corrode_seep EOT ordering: status_applied(corrode) BEFORE attack_resolved(corrode_seep) -> MUST return false
+    const singleEnemyCorrodeSeep: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: 'enemy_1', statusId: 'corrode', stacks: 1 },
+      {
+        type: 'attack_resolved',
+        actorUid: 'beast_0',
+        targetUid: 'enemy_1',
+        skillId: 'corrode_seep',
+        damage: 4,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'shield_broken', targetUid: 'enemy_1' },
+      { type: 'weakness_applied', targetUid: 'enemy_1', stacks: 1, totalWeakness: 1 },
+      { type: 'unit_fainted', uid: 'beast_0', side: 'player' },
+    ];
+    expect(
+      didActiveSkillExecute(singleEnemyCorrodeSeep, 'beast_0', enemyUids),
+      'single-enemy corrode_seep pre-attack status_applied(corrode) must NOT count as active skill',
+    ).toBe(false);
+
+    // 2. Multi-enemy corrode_seep EOT ordering: contiguous status_applied(corrode) on enemy_1 & enemy_2 before attack_resolved(corrode_seep) -> MUST return false
+    const multiEnemyCorrodeSeep: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: 'enemy_1', statusId: 'corrode', stacks: 1 },
+      { type: 'status_applied', targetUid: 'enemy_2', statusId: 'corrode', stacks: 1 },
+      {
+        type: 'attack_resolved',
+        actorUid: 'beast_0',
+        targetUid: 'enemy_1',
+        skillId: 'corrode_seep',
+        damage: 4,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: 'beast_0', side: 'player' },
+    ];
+    expect(
+      didActiveSkillExecute(multiEnemyCorrodeSeep, 'beast_0', enemyUids),
+      'multi-enemy corrode_seep pre-attack status_applied(corrode) must NOT count as active skill',
+    ).toBe(false);
+
+    // 3. Positive control: active non-damage corrode skill (e.g. full-HP corrode_distill) followed by enemy KO -> MUST return true
+    const activeCorrodeSkill: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: 'enemy_1', statusId: 'corrode', stacks: 1 },
+      {
+        type: 'attack_resolved',
+        actorUid: 'enemy_1',
+        targetUid: 'beast_0',
+        skillId: 'seal_etch',
+        damage: 50,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: 'beast_0', side: 'player' },
+    ];
+    expect(
+      didActiveSkillExecute(activeCorrodeSkill, 'beast_0', enemyUids),
+      'active corrode skill must still return true',
+    ).toBe(true);
+
+    // 4. Positive control: active corrode_distill immediately followed by EOT corrode_seep on same targets -> MUST return true
+    const activeDistillThenCorrodeSeep: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: 'enemy_1', statusId: 'corrode', stacks: 1 },
+      { type: 'status_applied', targetUid: 'enemy_2', statusId: 'corrode', stacks: 1 },
+      { type: 'status_applied', targetUid: 'enemy_1', statusId: 'corrode', stacks: 1 },
+      { type: 'status_applied', targetUid: 'enemy_2', statusId: 'corrode', stacks: 1 },
+      {
+        type: 'attack_resolved',
+        actorUid: 'beast_0',
+        targetUid: 'enemy_1',
+        skillId: 'corrode_seep',
+        damage: 4,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: 'beast_0', side: 'player' },
+    ];
+    expect(
+      didActiveSkillExecute(activeDistillThenCorrodeSeep, 'beast_0', enemyUids),
+      'active corrode_distill immediately before EOT corrode_seep must still return true',
+    ).toBe(true);
+  });
+
+  it('[9bb137f8 P1-2b] allows bench-charge (b), shield-gain (c), and calm hostility (d) deltas in didActiveSkillExecute even when another ally fainted earlier in the turn', () => {
+    const baseRun = createRun(20261210, {
+      starterParty: [
+        { speciesId: 'echo_well' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const lead: CreatureInstance = {
+      ...baseRun.party.members[0]!,
+      uid: 'ally_lead_p1_2b',
+      hp: 15,
+      maxHp: 40,
+      shield: 0,
+      spd: 5,
+      charge: 4,
+      maxCharge: 4,
+      skillIds: ['echo_lullaby'],
+      statuses: [],
+    };
+    const bench1: CreatureInstance = {
+      ...baseRun.party.members[1]!,
+      uid: 'ally_bench1_p1_2b',
+      hp: 1,
+      maxHp: 40,
+      shield: 0,
+      spd: 5,
+      charge: 0,
+      maxCharge: 4,
+      skillIds: ['corrode_spore'],
+      statuses: [],
+    };
+    const bench2: CreatureInstance = {
+      ...baseRun.party.members[2]!,
+      uid: 'ally_bench2_p1_2b',
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      spd: 5,
+      charge: 1,
+      maxCharge: 4,
+      skillIds: ['ember_kindle'],
+      statuses: [],
+    };
+    const bench3: CreatureInstance = {
+      ...bench2,
+      uid: 'ally_bench3_p1_2b',
+      charge: 1,
+    };
+    const enemy: CreatureInstance = {
+      uid: 'enemy_sniper_p1_2b',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      clan: 'seal',
+      row: 'front',
+      level: 2,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 30,
+      def: 10,
+      spd: 99,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 30,
+      skillIds: ['seal_pin'],
+      affixes: [],
+      statuses: [],
+    };
+    const battle: BattleState = {
+      turn: 1,
+      encounterId: 'enc-9bb137f8-p1-2b',
+      enemies: [enemy],
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: enemy.uid,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 30,
+        chanceBp: 2500,
+        breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      isBoss: false,
+    };
+    const prevState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relics: [],
+      party: { ...baseRun.party, activeIndex: 0, members: [lead, bench1, bench2, bench3] },
+      battle,
+    };
+    const enemyUids = new Set([enemy.uid]);
+    const summonedKillerUid = 'enemy_summoned_p1_2b';
+
+    // Faster enemy kills bench1 first (otherAllyFaintedBeforePrevActive = true), then summoned killer KOs lead
+    const baseEvents: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: enemy.uid,
+        targetUid: bench1.uid,
+        skillId: 'seal_pin',
+        damage: 20,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: bench1.uid, side: 'player' },
+      {
+        type: 'attack_resolved',
+        actorUid: summonedKillerUid,
+        targetUid: lead.uid,
+        skillId: 'seal_etch',
+        damage: 20,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+      { type: 'active_switched', fromIndex: 0, toIndex: 2 },
+    ];
+
+    // Branch (b): surviving non-promoted bench3 gained charge (+1)
+    const nextBenchCharge: RunState = {
+      ...prevState,
+      party: {
+        ...prevState.party,
+        activeIndex: 2,
+        members: [
+          { ...lead, hp: 0 },
+          { ...bench1, hp: 0 },
+          bench2,
+          { ...bench3, charge: bench3.charge + 1 },
+        ],
+      },
+      battle: { ...battle, turn: 2 },
+    };
+    expect(
+      didActiveSkillExecute(baseEvents, lead.uid, enemyUids, prevState, nextBenchCharge),
+      'branch (b) bench charge gain with otherAllyFaintedBeforePrevActive must return true',
+    ).toBe(true);
+
+    // Branch (c): lead gained shield absorbed before first HP hit (blockedByShield > prevShield)
+    const shieldEvents: readonly SimEvent[] = [
+      baseEvents[0]!,
+      baseEvents[1]!,
+      {
+        type: 'attack_resolved',
+        actorUid: summonedKillerUid,
+        targetUid: lead.uid,
+        skillId: 'seal_etch',
+        damage: 15,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 10,
+      },
+      { type: 'shield_broken', targetUid: lead.uid },
+      { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+      { type: 'active_switched', fromIndex: 0, toIndex: 2 },
+    ];
+    const nextShieldDelta: RunState = {
+      ...prevState,
+      party: {
+        ...prevState.party,
+        activeIndex: 2,
+        members: [{ ...lead, hp: 0, shield: 0 }, { ...bench1, hp: 0 }, bench2, bench3],
+      },
+      battle: { ...battle, turn: 2 },
+    };
+    expect(
+      didActiveSkillExecute(shieldEvents, lead.uid, enemyUids, prevState, nextShieldDelta),
+      'branch (c) shield gain with otherAllyFaintedBeforePrevActive must return true',
+    ).toBe(true);
+
+    // Branch (d): enemy hostility decreased (no on_hit calm on lead, no on_enter calm on promoted bench2)
+    const nextCalmDelta: RunState = {
+      ...prevState,
+      party: {
+        ...prevState.party,
+        activeIndex: 2,
+        members: [{ ...lead, hp: 0 }, { ...bench1, hp: 0 }, bench2, bench3],
+      },
+      battle: {
+        ...battle,
+        turn: 2,
+        enemies: [{ ...enemy, hostility: 20 }],
+      },
+    };
+    expect(
+      didActiveSkillExecute(baseEvents, lead.uid, enemyUids, prevState, nextCalmDelta),
+      'branch (d) hostility calm delta with otherAllyFaintedBeforePrevActive must return true',
+    ).toBe(true);
+
+    // Guardrail preservation: if promoted bench2 has on_enter calm (seal_decree), branch (d) MUST still return false!
+    const nextCalmWithPromotedPassive: RunState = {
+      ...nextCalmDelta,
+      party: {
+        ...nextCalmDelta.party,
+        members: [
+          { ...lead, hp: 0 },
+          { ...bench1, hp: 0 },
+          { ...bench2, skillIds: ['seal_decree'] },
+          bench3,
+        ],
+      },
+    };
+    expect(
+      didActiveSkillExecute(
+        baseEvents,
+        lead.uid,
+        enemyUids,
+        prevState,
+        nextCalmWithPromotedPassive,
+      ),
+      'promotedHasPassiveCalm guard must still block branch (d) false positive',
+    ).toBe(false);
+  });
+
+  it('[9bb137f8 E1-R2 P1-1] bounds isCorrodeSeepPreAttackStatus lookahead in didActiveSkillExecute to O(1) per event (no O(N^2)/O(N^3) blowup)', () => {
+    // (a) 200 distinct enemy status_applied(corrode) events with no trailing corrode_seep + faint:
+    //     unbounded O(N^3) executes ~1.33M element reads; bounded MAX_CORRODE_SEEP_LOOKAHEAD=16 executes < 35,000.
+    const distinctRaw: SimEvent[] = [
+      ...Array.from({ length: 200 }, (_, i) => ({
+        type: 'status_applied' as const,
+        targetUid: `foe_bench_dos_${i}`,
+        statusId: 'corrode' as const,
+        stacks: 1,
+      })),
+      { type: 'unit_fainted', uid: 'p1', side: 'player' },
+    ];
+    let distinctReads = 0;
+    const distinctProxy = new Proxy(distinctRaw, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          distinctReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(didActiveSkillExecute(distinctProxy, 'p1')).toBe(true);
+    expect(distinctReads).toBeLessThan(35_000);
+
+    // (b) 1 enemy status_applied(corrode) followed by 199 null entries:
+    //     unbounded lookahead scans all 199 trailing nulls; bounded lookahead stops at index 16 (<= 225 reads).
+    const sparseRaw: unknown[] = [
+      { type: 'status_applied', targetUid: 'foe_bench_sparse_0', statusId: 'corrode', stacks: 1 },
+      ...Array.from({ length: 199 }, () => null),
+    ];
+    let sparseReads = 0;
+    const sparseProxy = new Proxy(sparseRaw, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          sparseReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(didActiveSkillExecute(sparseProxy as unknown as readonly SimEvent[], 'p1')).toBe(true);
+    expect(sparseReads).toBeLessThanOrEqual(225);
+  });
 });

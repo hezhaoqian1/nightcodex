@@ -3006,10 +3006,65 @@ function isEnemyTargetInStates(
   return (
     typeof uid === 'string' &&
     uid.length > 0 &&
-    (enemyUids !== undefined
-      ? enemyUids.has(uid)
-      : !isAllyUidInStates(uid, prevActiveUid, prevPartyMembers, nextPartyMembers))
+    ((enemyUids !== undefined && enemyUids.has(uid)) ||
+      !isAllyUidInStates(uid, prevActiveUid, prevPartyMembers, nextPartyMembers))
   );
+}
+
+const MAX_CORRODE_SEEP_LOOKAHEAD = 16;
+
+function isCorrodeSeepPreAttackStatus(
+  events: readonly SimEvent[],
+  index: number,
+  targetUid: string,
+  prevActiveUid: string,
+  enemyUids: ReadonlySet<string> | undefined,
+  prevPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
+  nextPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
+): boolean {
+  const lookaheadEnd = Math.min(events.length, index + 1 + MAX_CORRODE_SEEP_LOOKAHEAD);
+  for (let j = index + 1; j < lookaheadEnd; j += 1) {
+    const nextEv = events[j];
+    if (nextEv == null || typeof nextEv !== 'object') {
+      continue;
+    }
+    if (nextEv.type === 'status_applied') {
+      if (
+        nextEv.statusId !== 'corrode' ||
+        typeof nextEv.targetUid !== 'string' ||
+        nextEv.targetUid.length === 0 ||
+        nextEv.targetUid === targetUid ||
+        !isEnemyTargetInStates(
+          nextEv.targetUid,
+          prevActiveUid,
+          enemyUids,
+          prevPartyMembers,
+          nextPartyMembers,
+        )
+      ) {
+        return false;
+      }
+      for (let k = index + 1; k < j; k += 1) {
+        const prevEv = events[k];
+        if (
+          prevEv != null &&
+          typeof prevEv === 'object' &&
+          prevEv.type === 'status_applied' &&
+          prevEv.targetUid === nextEv.targetUid
+        ) {
+          return false;
+        }
+      }
+      continue;
+    }
+    return (
+      nextEv.type === 'attack_resolved' &&
+      nextEv.skillId === 'corrode_seep' &&
+      typeof nextEv.actorUid === 'string' &&
+      isAllyUidInStates(nextEv.actorUid, prevActiveUid, prevPartyMembers, nextPartyMembers)
+    );
+  }
+  return false;
 }
 
 function didActiveSkillCauseStateDelta(
@@ -3019,7 +3074,6 @@ function didActiveSkillCauseStateDelta(
   prevState: RunState | null | undefined,
   nextState: RunState | null | undefined,
   wasOutspedBeforeFaint: boolean,
-  otherAllyFaintedBeforePrevActive: boolean,
   prevActiveShieldConsumedBeforeFirstHpHit: number,
   prevActiveShieldBrokenBeforeFirstHpHit: boolean,
   prevActiveSurvivedHpHitBeforeFaint: boolean,
@@ -3084,12 +3138,7 @@ function didActiveSkillCauseStateDelta(
   }
   const rawNextPhase: string = typeof nextState.phase === 'string' ? nextState.phase : '';
   const isGameoverPhase = rawNextPhase === 'gameover' || rawNextPhase === 'defeat';
-  if (
-    !wasOutspedBeforeFaint &&
-    !otherAllyFaintedBeforePrevActive &&
-    prevMembers !== null &&
-    nextMembers !== null
-  ) {
+  if (!wasOutspedBeforeFaint && prevMembers !== null && nextMembers !== null) {
     const nextActiveIndex =
       typeof nextState.party?.activeIndex === 'number' &&
       Number.isInteger(nextState.party.activeIndex) &&
@@ -3133,7 +3182,7 @@ function didActiveSkillCauseStateDelta(
   }
 
   // 3. prevActive gained shield prior to first HP damage (e.g. ember_hearth_wall shield absorbed/broken or pierced)
-  if (!wasOutspedBeforeFaint && !otherAllyFaintedBeforePrevActive && prevMember != null) {
+  if (!wasOutspedBeforeFaint && prevMember != null) {
     const prevShield = readFiniteNonNegNumber(prevMember.shield) ?? 0;
     const nextShield = readFiniteNonNegNumber(nextMember?.shield) ?? 0;
     if (
@@ -3148,7 +3197,6 @@ function didActiveSkillCauseStateDelta(
   // 4. Enemy hostility decrease (calm_hostility) when neither prevActive on_hit nor promoted replacement on_enter has calm_hostility
   if (
     !wasOutspedBeforeFaint &&
-    !otherAllyFaintedBeforePrevActive &&
     Array.isArray(prevState.battle?.enemies) &&
     Array.isArray(nextState.battle?.enemies) &&
     !unitHasPassiveEffect(prevMember, 'on_hit', 'calm')
@@ -3225,7 +3273,6 @@ export function didActiveSkillExecute(
       prevState,
       nextState,
       false,
-      false,
       0,
       false,
       false,
@@ -3244,6 +3291,7 @@ export function didActiveSkillExecute(
   let hasPrevActiveActiveAttackBeforeFaint = false;
   let hasPrevActiveDirectActionBeforeFaint = false;
   let hasEnemyNonEmberStatusBeforeFaint = false;
+  let echoDischargeBreakTargetUid: string | undefined;
   let inPostTurnQueuePhase = false;
   let prevActiveFaintCauseKind: 'none' | 'enemy_attack' | 'end_of_turn_dot' = 'none';
   let prevActiveFaintAttackerUid: string | undefined;
@@ -3252,7 +3300,6 @@ export function didActiveSkillExecute(
   let prevActiveSurvivedHpHitBeforeFaint = false;
   let prevActiveShieldConsumedBeforeFirstHpHit = 0;
   let prevActiveShieldBrokenBeforeFirstHpHit = false;
-  let otherAllyFaintedBeforePrevActive = false;
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
@@ -3262,6 +3309,9 @@ export function didActiveSkillExecute(
     hasValidEvent = true;
     if (ev.type === 'action_ignored') {
       return false;
+    }
+    if (ev.type !== 'shield_broken' && ev.type !== 'weakness_applied') {
+      echoDischargeBreakTargetUid = undefined;
     }
     switch (ev.type) {
       case 'attack_resolved':
@@ -3274,6 +3324,13 @@ export function didActiveSkillExecute(
             typeof ev.skillId === 'string' && END_OF_TURN_ATTACK_SKILL_IDS.has(ev.skillId);
           if (isEotPassiveAttack && ev.skillId !== 'echo_discharge') {
             inPostTurnQueuePhase = true;
+          } else if (
+            ev.type === 'attack_resolved' &&
+            ev.skillId === 'echo_discharge' &&
+            typeof ev.targetUid === 'string' &&
+            ev.targetUid.length > 0
+          ) {
+            echoDischargeBreakTargetUid = ev.targetUid;
           }
           if (!prevActiveFaintedInEvents && !isEotPassiveAttack && ev.actorUid === prevActiveUid) {
             hasPrevActiveDirectActionBeforeFaint = true;
@@ -3320,7 +3377,11 @@ export function didActiveSkillExecute(
         }
         break;
       case 'heal_resolved':
-        if (!prevActiveFaintedInEvents && ev.actorUid === prevActiveUid) {
+        if (
+          !prevActiveFaintedInEvents &&
+          !inPostTurnQueuePhase &&
+          ev.actorUid === prevActiveUid
+        ) {
           hasPrevActiveDirectActionBeforeFaint = true;
         }
         break;
@@ -3334,7 +3395,11 @@ export function didActiveSkillExecute(
             nextPartyMembers,
           )
         ) {
-          if (!prevActiveFaintedInEvents) {
+          if (
+            !prevActiveFaintedInEvents &&
+            !inPostTurnQueuePhase &&
+            ev.targetUid !== echoDischargeBreakTargetUid
+          ) {
             hasPrevActiveDirectActionBeforeFaint = true;
           }
         } else if (
@@ -3348,6 +3413,8 @@ export function didActiveSkillExecute(
       case 'weakness_applied':
         if (
           !prevActiveFaintedInEvents &&
+          !inPostTurnQueuePhase &&
+          ev.targetUid !== echoDischargeBreakTargetUid &&
           isEnemyTargetInStates(
             ev.targetUid,
             prevActiveUid,
@@ -3362,6 +3429,7 @@ export function didActiveSkillExecute(
       case 'status_applied':
         if (
           !prevActiveFaintedInEvents &&
+          !inPostTurnQueuePhase &&
           isEnemyTargetInStates(
             ev.targetUid,
             prevActiveUid,
@@ -3371,7 +3439,23 @@ export function didActiveSkillExecute(
           ) &&
           ev.statusId !== 'ember'
         ) {
-          hasEnemyNonEmberStatusBeforeFaint = true;
+          if (
+            ev.statusId === 'corrode' &&
+            typeof ev.targetUid === 'string' &&
+            isCorrodeSeepPreAttackStatus(
+              events,
+              i,
+              ev.targetUid,
+              prevActiveUid,
+              enemyUids,
+              prevPartyMembers,
+              nextPartyMembers,
+            )
+          ) {
+            inPostTurnQueuePhase = true;
+          } else {
+            hasEnemyNonEmberStatusBeforeFaint = true;
+          }
         }
         break;
       case 'status_damage':
@@ -3412,12 +3496,8 @@ export function didActiveSkillExecute(
         }
         break;
       case 'unit_fainted':
-        if (ev.side === 'player' && typeof ev.uid === 'string' && ev.uid.length > 0) {
-          if (ev.uid === prevActiveUid) {
-            prevActiveFaintedInEvents = true;
-          } else if (!prevActiveFaintedInEvents) {
-            otherAllyFaintedBeforePrevActive = true;
-          }
+        if (ev.side === 'player' && ev.uid === prevActiveUid) {
+          prevActiveFaintedInEvents = true;
         }
         break;
       default:
@@ -3480,7 +3560,6 @@ export function didActiveSkillExecute(
       prevState,
       nextState,
       wasOutspedBeforeFaint,
-      otherAllyFaintedBeforePrevActive,
       prevActiveShieldConsumedBeforeFirstHpHit,
       prevActiveShieldBrokenBeforeFirstHpHit,
       prevActiveSurvivedHpHitBeforeFaint,
