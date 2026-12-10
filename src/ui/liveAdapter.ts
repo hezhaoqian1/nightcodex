@@ -1685,6 +1685,7 @@ interface TargetPreviewSim {
   totalRawDamage: number;
   piercingDamage: number;
   strippedShield: number;
+  hitCount: number;
   shieldBroken: boolean;
   hitWithAdvantage: boolean;
   readonly relation: WuXingRelation;
@@ -1859,6 +1860,7 @@ function simulateSkillImpact(
     totalRawDamage: 0,
     piercingDamage: 0,
     strippedShield: 0,
+    hitCount: 0,
     shieldBroken: false,
     hitWithAdvantage: false,
     relation: resolveWuXingRelationView(skillElement, enemy.element),
@@ -2138,6 +2140,7 @@ function simulateSkillImpact(
       });
       t.totalRawDamage += calc.totalDamage;
       if (depth === 0 && calc.totalDamage > 0) {
+        t.hitCount += 1;
         primaryHitTargets.add(t);
       }
       if (calc.relation === 'advantage') {
@@ -2441,6 +2444,9 @@ function simulateSkillImpact(
         offenseBp: attackerMods.offenseBp,
       });
       t.totalRawDamage += calc.totalDamage;
+      if (calc.totalDamage > 0) {
+        t.hitCount += 1;
+      }
       if (calc.relation === 'advantage') {
         t.hitWithAdvantage = true;
       }
@@ -2584,6 +2590,7 @@ function formatSkillImpactPreview(
 ): SkillImpactPreviewView {
   const {
     skillTarget,
+    allEnemySims,
     targetSims,
     selfShieldGain,
     allyHealAmount,
@@ -2649,27 +2656,49 @@ function formatSkillImpactPreview(
     }
   }
 
+  const anyHitsPhaseFloor = allEnemySims.some(
+    (t) => t.hpFloor > 0 && safeNonNegInt(t.unit.hp, 0) > t.hpFloor && t.simHp <= t.hpFloor,
+  );
+
   const parts: string[] = [];
   if (anyDamage) {
     if (targetSims.length === 1) {
       const t0 = targetSims[0]!;
-      let shieldNote = '';
+      const dmgNotes: string[] = [];
+      if (t0.hitCount >= 2) {
+        dmgNotes.push(`×${t0.hitCount}段`);
+      }
       if (t0.initialShield > 0) {
         if (t0.shieldBroken) {
-          shieldNote = `（破盾 ${t0.initialShield}→0）`;
+          dmgNotes.push(`破盾 ${t0.initialShield}→0`);
         } else if (t0.piercingDamage > 0 && t0.simShield === t0.initialShield) {
-          shieldNote = `（穿盾 ${t0.piercingDamage}）`;
+          dmgNotes.push(`穿盾 ${t0.piercingDamage}`);
         } else if (t0.piercingDamage > 0 && t0.simShield < t0.initialShield) {
-          shieldNote = `（穿盾 ${t0.piercingDamage} · 盾 ${t0.initialShield}→${t0.simShield}）`;
+          dmgNotes.push(`穿盾 ${t0.piercingDamage} · 盾 ${t0.initialShield}→${t0.simShield}`);
         } else if (t0.simShield < t0.initialShield) {
-          shieldNote = `（削盾 ${t0.initialShield}→${t0.simShield}）`;
+          dmgNotes.push(`削盾 ${t0.initialShield}→${t0.simShield}`);
         }
       }
-      parts.push(`约 ${t0.totalRawDamage} 伤${shieldNote}`);
+      if (anyHitsPhaseFloor) {
+        dmgNotes.push('触转阶线');
+      }
+      const dmgNote = dmgNotes.length > 0 ? `（${dmgNotes.join(' · ')}）` : '';
+      parts.push(`约 ${t0.totalRawDamage} 伤${dmgNote}`);
     } else {
       const dmgList = targetSims.map((t) => String(t.totalRawDamage)).join('+');
-      const anyBroken = targetSims.some((t) => t.shieldBroken);
-      parts.push(`约 ${dmgList} 伤${anyBroken ? '（破盾）' : ''}`);
+      const dmgNotes: string[] = [];
+      const maxHits = targetSims.reduce((max, t) => (t.hitCount > max ? t.hitCount : max), 0);
+      if (maxHits >= 2) {
+        dmgNotes.push(`×${maxHits}段`);
+      }
+      if (targetSims.some((t) => t.shieldBroken)) {
+        dmgNotes.push('破盾');
+      }
+      if (anyHitsPhaseFloor) {
+        dmgNotes.push('触转阶线');
+      }
+      const dmgNote = dmgNotes.length > 0 ? `（${dmgNotes.join(' · ')}）` : '';
+      parts.push(`约 ${dmgList} 伤${dmgNote}`);
     }
   } else if (skillTarget === 'enemy_active' || skillTarget === 'enemy_all') {
     if (detonateMissingStatusId !== null) {
@@ -2683,34 +2712,47 @@ function formatSkillImpactPreview(
   const weaknessStacks = enemyStatusApplied.get('weakness') ?? 0;
   const riders: string[] = [];
   if (anyDamage) {
+    const maxDamageRiders = 3;
+    const baseRiders: string[] = [];
     if (weaknessStacks > 0) {
-      riders.push(`+${weaknessStacks} 虚弱`);
+      baseRiders.push(`+${weaknessStacks} 虚弱`);
     }
     if (selfShieldGain > 0) {
-      riders.push(`护盾 +${selfShieldGain}`);
+      baseRiders.push(`护盾 +${selfShieldGain}`);
     }
     if (allyHealAmount > 0) {
-      riders.push(`回血 +${allyHealAmount}`);
+      baseRiders.push(`回血 +${allyHealAmount}`);
     }
     if (calmHostilityAmount > 0) {
-      riders.push(`敌意 -${calmHostilityAmount}`);
+      baseRiders.push(`敌意 -${calmHostilityAmount}`);
     }
-    if (riders.length < 2) {
+    const priorityStatusRiders: string[] = [];
+    for (const stId of ['charge_lock', 'vulnerable'] as const) {
+      const stacks = enemyStatusApplied.get(stId) ?? 0;
+      if (stacks > 0) {
+        priorityStatusRiders.push(`+${stacks} ${resolveStatusDisplay(stId).shortLabel}`);
+      }
+    }
+    const baseSlots = Math.max(0, maxDamageRiders - priorityStatusRiders.length);
+    riders.push(...baseRiders.slice(0, baseSlots));
+    riders.push(...priorityStatusRiders);
+    if (riders.length < maxDamageRiders) {
       for (const stId of PREVIEW_STATUS_ORDER) {
+        if (stId === 'charge_lock' || stId === 'vulnerable') continue;
         const stacks = enemyStatusApplied.get(stId) ?? 0;
         if (stacks > 0) {
           riders.push(`+${stacks} ${resolveStatusDisplay(stId).shortLabel}`);
-          if (riders.length >= 2) break;
+          if (riders.length >= maxDamageRiders) break;
         }
       }
     }
-    if (riders.length < 2) {
+    if (riders.length < maxDamageRiders) {
       const emberGain = selfStatusApplied.get('ember') ?? 0;
       if (emberGain > 0) {
         riders.push(`+${emberGain} 烬`);
       }
     }
-    parts.push(...riders.slice(0, 2));
+    parts.push(...riders.slice(0, maxDamageRiders));
   } else {
     if (skillTarget === 'self' || skillTarget === 'ally_all') {
       if (selfShieldGain > 0) riders.push(`护盾 +${selfShieldGain}`);
