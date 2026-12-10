@@ -81,6 +81,40 @@ function isInteriorPointInBounds(
   );
 }
 
+function markActiveTraps(
+  floor: DungeonFloor,
+  existingMask: Uint8Array | null,
+  skipStartIdx: number,
+  skipGoalIdx: number,
+): Uint8Array | null {
+  const traps = floor.traps;
+  if (!Array.isArray(traps) || traps.length === 0) {
+    return existingMask;
+  }
+  const width = floor.width;
+  const height = floor.height;
+  const total = width * height;
+  let mask = existingMask;
+  for (const trap of traps) {
+    if (
+      isPlainObject(trap) &&
+      typeof trap.id === 'string' &&
+      trap.triggered === false &&
+      trap.disarmed === false &&
+      isIntegerPointInBounds(trap.pos, width, height)
+    ) {
+      const tIdx = trap.pos.y * width + trap.pos.x;
+      if (tIdx !== skipStartIdx && tIdx !== skipGoalIdx) {
+        if (mask === null) {
+          mask = new Uint8Array(total);
+        }
+        mask[tIdx] = 1;
+      }
+    }
+  }
+  return mask;
+}
+
 function markActiveStaticPois(
   floor: DungeonFloor,
   existingMask: Uint8Array | null,
@@ -904,6 +938,8 @@ function computeWalkDistances(
   floor: DungeonFloor,
   origin: Point,
   maxDistance: number,
+  avoidTraps: boolean,
+  avoidStaticPois: boolean,
 ): Int32Array {
   const width = floor.width;
   const height = floor.height;
@@ -919,8 +955,16 @@ function computeWalkDistances(
   const dist = new Int32Array(total);
   dist.fill(-1);
 
-  const queue = new Int32Array(total);
   const startIdx = origin.y * width + origin.x;
+  let blocked: Uint8Array | null = null;
+  if (avoidTraps) {
+    blocked = markActiveTraps(floor, blocked, startIdx, -1);
+  }
+  if (avoidStaticPois) {
+    blocked = markActiveStaticPois(floor, blocked, startIdx, -1);
+  }
+
+  const queue = new Int32Array(total);
   const limit = Math.floor(maxDistance);
   let head = 0;
   let tail = 0;
@@ -955,7 +999,12 @@ function computeWalkDistances(
         continue;
       }
       dist[nIdx] = curDist + 1;
-      queue[tail++] = nIdx;
+      // Blocked obstacle tiles can still be reached as an endpoint (matching
+      // `findPath` endpoint passability) but must never be expanded through as
+      // intermediate tiles.
+      if (blocked === null || blocked[nIdx] !== 1) {
+        queue[tail++] = nIdx;
+      }
     }
   }
 
@@ -969,8 +1018,11 @@ function computeWalkDistances(
  * By default:
  * - Boss encounters (`tier === 'boss'`) are skipped unless `options?.includeBoss === true`.
  * - Encounters must also be reachable within `maxWalkDistance` walkable BFS steps
- *   (default `radius + 4`) so alerts do not pull beasts across solid walls that are
- *   20-30 steps away by corridor. Pass `maxWalkDistance: Infinity` to disable BFS gating.
+ *   (default `radius + 4`) without stepping through intermediate active traps
+ *   (`avoidTraps !== false`) or active static POIs (`avoidStaticPois !== false`),
+ *   matching `advanceEncounters` / `findPath` so alerts never pull beasts across
+ *   solid walls or impassable obstacles that freeze/de-aggro them on the next turn.
+ *   Pass `maxWalkDistance: Infinity` to disable BFS gating.
  *
  * Resolved, already-chasing, or out-of-range encounters are left untouched.
  * Never mutates the input floor.
@@ -1002,6 +1054,8 @@ export function alertEncountersNear(
   }
 
   const includeBoss = safeOptions?.includeBoss === true;
+  const avoidTraps = safeOptions?.avoidTraps !== false;
+  const avoidStaticPois = safeOptions?.avoidStaticPois !== false;
   const maxWalkDistance = rawMaxWalk !== undefined ? rawMaxWalk : radius + 4;
   const useBfsGate = Number.isFinite(maxWalkDistance);
 
@@ -1031,7 +1085,13 @@ export function alertEncountersNear(
     }
     if (useBfsGate) {
       if (walkDistMap === null) {
-        walkDistMap = computeWalkDistances(floor, origin, maxWalkDistance);
+        walkDistMap = computeWalkDistances(
+          floor,
+          origin,
+          maxWalkDistance,
+          avoidTraps,
+          avoidStaticPois,
+        );
       }
       if (walkDistMap.length === 0) {
         break;
@@ -1149,25 +1209,8 @@ export function findPath(
     }
   }
 
-  const traps = floor.traps;
-  if (safeOptions?.avoidTraps === true && Array.isArray(traps) && traps.length > 0) {
-    for (const trap of traps) {
-      if (
-        isPlainObject(trap) &&
-        typeof trap.id === 'string' &&
-        trap.triggered === false &&
-        trap.disarmed === false &&
-        isIntegerPointInBounds(trap.pos, width, height)
-      ) {
-        const tIdx = trap.pos.y * width + trap.pos.x;
-        if (tIdx !== startIdx && tIdx !== goalIdx) {
-          if (blocked === null) {
-            blocked = new Uint8Array(total);
-          }
-          blocked[tIdx] = 1;
-        }
-      }
-    }
+  if (safeOptions?.avoidTraps === true) {
+    blocked = markActiveTraps(floor, blocked, startIdx, goalIdx);
   }
 
   if (safeOptions?.avoidStaticPois === true) {
