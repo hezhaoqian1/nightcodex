@@ -2265,3 +2265,273 @@ describe('Audit c43eacc6 [P1-5] & [P2-1]: shared isVisibleConnectedEditable, hid
     expect(isVisibleConnectedEditable(detachedInput)).toBe(false);
   });
 });
+
+describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable guard and codexModal destroy() focus cleanup', () => {
+  it('[P1-4] chronicleModal: hidden-ancestor and detached <input>/<textarea> do NOT block Escape', () => {
+    activeDom = installFakeDom();
+
+    const hiddenWrap = new FakeElement('div');
+    hiddenWrap.hidden = true;
+    const hiddenAncestorInput = new FakeElement('input');
+    hiddenWrap.appendChild(hiddenAncestorInput);
+    activeDom.host.appendChild(hiddenWrap);
+
+    const selfHiddenTextarea = new FakeElement('textarea');
+    selfHiddenTextarea.hidden = true;
+    activeDom.host.appendChild(selfHiddenTextarea);
+
+    const detachedInput = new FakeElement('input');
+    expect(detachedInput.isConnected).toBe(false);
+
+    const staleEditables = [
+      { label: 'hidden-ancestor <input>', el: hiddenAncestorInput },
+      { label: 'self-hidden <textarea>', el: selfHiddenTextarea },
+      { label: 'detached <input>', el: detachedInput },
+    ] as const;
+
+    for (const { label, el } of staleEditables) {
+      const onChronicleClose = vi.fn();
+      const chronicle = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+        onClose: onChronicleClose,
+      });
+      chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+      el.focus();
+      expect(activeDom.doc.activeElement === el).toBe(true);
+      const chronEsc = activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: activeDom.host as unknown as EventTarget,
+      });
+      expect(chronEsc.defaultPrevented, `chronicle Escape with activeElement=${label}`).toBe(true);
+      expect(chronicle.isOpen()).toBe(false);
+      expect(onChronicleClose).toHaveBeenCalledTimes(1);
+
+      if (el !== detachedInput) {
+        chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+        const chronEscTarget = activeDom.dispatchWindowKeyDown({
+          key: 'Escape',
+          code: 'Escape',
+          target: el as unknown as EventTarget,
+        });
+        expect(chronEscTarget.defaultPrevented, `chronicle Escape with hidden target=${label}`).toBe(true);
+        expect(chronicle.isOpen()).toBe(false);
+        expect(onChronicleClose).toHaveBeenCalledTimes(2);
+      }
+      chronicle.destroy();
+    }
+  });
+
+  it('[P1-4] codexModal: hidden-ancestor and detached <input>/<textarea> do NOT block / or ArrowRight/ArrowDown navigation', () => {
+    activeDom = installFakeDom();
+
+    const hiddenWrap = new FakeElement('div');
+    hiddenWrap.hidden = true;
+    const hiddenAncestorInput = new FakeElement('input');
+    hiddenWrap.appendChild(hiddenAncestorInput);
+    activeDom.host.appendChild(hiddenWrap);
+
+    const selfHiddenTextarea = new FakeElement('textarea');
+    selfHiddenTextarea.hidden = true;
+    activeDom.host.appendChild(selfHiddenTextarea);
+
+    const detachedInput = new FakeElement('input');
+    expect(detachedInput.isConnected).toBe(false);
+
+    const staleEditables = [
+      { label: 'hidden-ancestor <input>', el: hiddenAncestorInput },
+      { label: 'self-hidden <textarea>', el: selfHiddenTextarea },
+      { label: 'detached <input>', el: detachedInput },
+    ] as const;
+
+    const threeEntryCodex = makeCodexView([
+      makeCodexEntry({ speciesId: 'moss_gnawer', name: '苔蚀兽', boundCount: 1 }),
+      makeCodexEntry({ speciesId: 'stone_seal', name: '石印兽', clan: 'seal', element: 'earth', boundCount: 1 }),
+      makeCodexEntry({ speciesId: 'cinder_fox', name: '烛烬兽', clan: 'ember', element: 'fire', boundCount: 1 }),
+    ]);
+
+    for (const { label, el } of staleEditables) {
+      const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, vi.fn(), {
+        persistSkipState: false,
+      });
+      codex.open(threeEntryCodex);
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      expect(searchInput).toBeTruthy();
+
+      el.focus();
+      const slashRes = activeDom.dispatchWindowKeyDown({
+        key: '/',
+        code: 'Slash',
+        target: activeDom.host as unknown as EventTarget,
+      });
+      expect(slashRes.defaultPrevented, `codex '/' with activeElement=${label}`).toBe(true);
+      expect(activeDom.doc.activeElement === searchInput, `codex '/' focuses searchInput for ${label}`).toBe(true);
+
+      const cards = activeDom.host.findAll((node) => node.classList.contains('nc-codex-card'));
+      expect(cards).toHaveLength(3);
+      expect(cards[0]!.classList.contains('nc-codex-card--selected')).toBe(true);
+
+      el.focus();
+      const rightRes = activeDom.dispatchWindowKeyDown({
+        key: 'ArrowRight',
+        code: 'ArrowRight',
+        target: activeDom.host as unknown as EventTarget,
+      });
+      expect(rightRes.defaultPrevented, `codex ArrowRight with activeElement=${label}`).toBe(true);
+      expect(cards[1]!.classList.contains('nc-codex-card--selected'), `codex ArrowRight selects 2nd card for ${label}`).toBe(true);
+      expect(activeDom.doc.activeElement === cards[1]).toBe(true);
+
+      el.focus();
+      const downRes = activeDom.dispatchWindowKeyDown({
+        key: 'ArrowDown',
+        code: 'ArrowDown',
+        target: activeDom.host as unknown as EventTarget,
+      });
+      expect(downRes.defaultPrevented, `codex ArrowDown with activeElement=${label}`).toBe(true);
+      expect(cards[2]!.classList.contains('nc-codex-card--selected'), `codex ArrowDown selects 3rd card for ${label}`).toBe(true);
+      expect(activeDom.doc.activeElement === cards[2]).toBe(true);
+
+      codex.destroy();
+    }
+  });
+
+  it('[P1-4] genuine visible connected <input> (including codex searchInput) still yields chronicleModal Escape and codexModal / and Arrow/Home/End navigation', () => {
+    activeDom = installFakeDom();
+
+    const visibleInput = new FakeElement('input');
+    activeDom.host.appendChild(visibleInput);
+
+    // 1. chronicleModal yields Escape to visible connected external <input>
+    const onChronicleClose = vi.fn();
+    const chronicle = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: onChronicleClose,
+    });
+    chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+    visibleInput.focus();
+    expect(
+      activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: activeDom.host as unknown as EventTarget,
+      }),
+    ).toEqual(NOT_INTERCEPTED);
+    expect(chronicle.isOpen()).toBe(true);
+    expect(onChronicleClose).not.toHaveBeenCalled();
+
+    // backupInput independent Escape path still blurs backupInput -> closeBtn without closing
+    const backupInput = activeDom.host.findByClass('nc-chronicle-backup-input')!;
+    const closeBtn = activeDom.host.findByClass('nc-chronicle-close-btn')!;
+    backupInput.focus();
+    const backupEsc = activeDom.dispatchWindowKeyDown({
+      key: 'Escape',
+      code: 'Escape',
+      target: backupInput as unknown as EventTarget,
+    });
+    expect(backupEsc.defaultPrevented).toBe(true);
+    expect(chronicle.isOpen()).toBe(true);
+    expect(activeDom.doc.activeElement === closeBtn).toBe(true);
+    chronicle.destroy();
+
+    // 2. codexModal yields '/', Arrow*, Home, End to visible connected external <input> AND searchInput
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, vi.fn(), {
+      persistSkipState: false,
+    });
+    codex.open(
+      makeCodexView([
+        makeCodexEntry({ speciesId: 'moss_gnawer', name: '苔蚀兽', boundCount: 1 }),
+        makeCodexEntry({ speciesId: 'stone_seal', name: '石印兽', clan: 'seal', element: 'earth', boundCount: 1 }),
+      ]),
+    );
+    const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+    const cards = activeDom.host.findAll((node) => node.classList.contains('nc-codex-card'));
+    expect(cards[0]!.classList.contains('nc-codex-card--selected')).toBe(true);
+
+    for (const activeEditable of [visibleInput, searchInput]) {
+      activeEditable.focus();
+      for (const ev of [
+        { key: '/', code: 'Slash' },
+        { key: 'ArrowRight', code: 'ArrowRight' },
+        { key: 'ArrowDown', code: 'ArrowDown' },
+        { key: 'Home', code: 'Home' },
+        { key: 'End', code: 'End' },
+      ]) {
+        expect(
+          activeDom.dispatchWindowKeyDown({
+            ...ev,
+            target: activeDom.host as unknown as EventTarget,
+          }),
+          `codex yields ${ev.key} when ${activeEditable === searchInput ? 'searchInput' : 'external input'} focused`,
+        ).toEqual(NOT_INTERCEPTED);
+        expect(activeDom.doc.activeElement === activeEditable).toBe(true);
+        expect(cards[0]!.classList.contains('nc-codex-card--selected')).toBe(true);
+      }
+    }
+
+    codex.destroy();
+  });
+
+  it('[P2-3b] codexModal.destroy() while open clears previouslyFocused without stealing external focus and blurs internal searchInput/card focus before detaching children', () => {
+    activeDom = installFakeDom();
+
+    // 1. Connected external previouslyFocused is cleared without spurious focus() (honoring R13 destroy contract)
+    //    while focused internal searchInput is cleanly blurred so no detached focus leaks
+    const openerBtn = new FakeElement('button');
+    activeDom.host.appendChild(openerBtn);
+    openerBtn.focus();
+
+    const codex1 = mountCodexModal(activeDom.host as unknown as HTMLElement, vi.fn(), {
+      persistSkipState: false,
+    });
+    codex1.open(makeCodexView());
+    const searchInput1 = activeDom.host.findByClass('nc-codex-search-input')!;
+    searchInput1.focus();
+    expect(activeDom.doc.activeElement === searchInput1).toBe(true);
+
+    codex1.destroy();
+    expect(codex1.isOpen()).toBe(false);
+    expect(activeDom.doc.activeElement === null, 'destroy() blurs internal searchInput cleanly without leaving detached focus').toBe(true);
+
+    // 2. null previouslyFocused -> destroy() blurs internal searchInput
+    activeDom.doc.activeElement = null;
+    const codex2 = mountCodexModal(activeDom.host as unknown as HTMLElement, vi.fn(), {
+      persistSkipState: false,
+    });
+    codex2.open(makeCodexView());
+    const searchInput2 = activeDom.host.findByClass('nc-codex-search-input')!;
+    searchInput2.focus();
+    expect(activeDom.doc.activeElement === searchInput2).toBe(true);
+
+    codex2.destroy();
+    expect(activeDom.doc.activeElement === null, 'destroy() with null previouslyFocused blurs searchInput').toBe(true);
+
+    // 3. Detached previouslyFocused -> destroy() blurs internal searchInput rather than leaving detached focus
+    const detachedOpener = new FakeElement('button');
+    activeDom.host.appendChild(detachedOpener);
+    detachedOpener.focus();
+
+    const codex3 = mountCodexModal(activeDom.host as unknown as HTMLElement, vi.fn(), {
+      persistSkipState: false,
+    });
+    codex3.open(makeCodexView());
+    detachedOpener.remove();
+    expect(detachedOpener.isConnected).toBe(false);
+    const searchInput3 = activeDom.host.findByClass('nc-codex-search-input')!;
+    searchInput3.focus();
+
+    codex3.destroy();
+    expect(activeDom.doc.activeElement === null, 'destroy() with detached previouslyFocused blurs searchInput').toBe(true);
+
+    // 4. Card button inside gridContainer focused with null previouslyFocused -> destroy() blurs it before replaceChildren()
+    activeDom.doc.activeElement = null;
+    const codex4 = mountCodexModal(activeDom.host as unknown as HTMLElement, vi.fn(), {
+      persistSkipState: false,
+    });
+    codex4.open(makeCodexView());
+    const firstCard = activeDom.host.findByClass('nc-codex-card')!;
+    expect(firstCard).toBeTruthy();
+    firstCard.focus();
+    expect(activeDom.doc.activeElement === firstCard).toBe(true);
+
+    codex4.destroy();
+    expect(activeDom.doc.activeElement === null, 'destroy() blurs focused grid card button before detaching children').toBe(true);
+  });
+});

@@ -14,7 +14,7 @@
  *   serialization overhead, zero non-deterministic RNG), headless safety without `HTMLElement`, and clean `destroy()`.
  */
 
-import { hasHigherVisibleDialog } from './dialogLayering';
+import { hasHigherVisibleDialog, isVisibleConnectedEditable } from './dialogLayering';
 import {
   DIFFICULTY_IDS,
   MAX_CHRONICLE_FLOOR,
@@ -294,12 +294,22 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   if (target === null || typeof target !== 'object') {
     return false;
   }
-  const el = target as { readonly tagName?: string; readonly isContentEditable?: boolean };
-  if (el.isContentEditable === true) {
-    return true;
-  }
+  const el = target as {
+    readonly tagName?: unknown;
+    readonly isContentEditable?: unknown;
+    readonly hidden?: unknown;
+    readonly closest?: (selector: string) => Element | null;
+  };
   const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  const isEditable =
+    el.isContentEditable === true ||
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT';
+  if (!isEditable) {
+    return false;
+  }
+  return !el.hidden && (typeof el.closest !== 'function' || el.closest('[hidden]') === null);
 }
 
 export function mountChronicleModal(
@@ -827,7 +837,7 @@ export function mountChronicleModal(
         }
         return;
       }
-      if (isEditableEventTarget(event.target) || isEditableEventTarget(active)) {
+      if (isEditableEventTarget(event.target) || isVisibleConnectedEditable(active)) {
         return;
       }
       event.preventDefault();

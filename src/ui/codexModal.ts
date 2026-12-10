@@ -22,7 +22,7 @@ import {
   loadStoredMotionMode,
   resolveEffectiveMotionMode,
 } from '../scenes/sceneHelpers';
-import { hasHigherVisibleDialog } from './dialogLayering';
+import { hasHigherVisibleDialog, isVisibleConnectedEditable } from './dialogLayering';
 import type { AffixView, CodexEntryView, CodexView } from './viewModel';
 
 export interface CodexModalController {
@@ -2243,18 +2243,26 @@ export function mountCodexModal(
     return cards[nextIdx] ?? null;
   };
 
-  const isEditableElement = (target: unknown): boolean => {
-    if (target === searchInput) {
-      return true;
-    }
-    if (!(target instanceof HTMLElement)) {
+  const isEditableEventTarget = (target: unknown): boolean => {
+    if (target === null || typeof target !== 'object') {
       return false;
     }
-    const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-      return true;
+    const el = target as {
+      readonly tagName?: unknown;
+      readonly isContentEditable?: unknown;
+      readonly hidden?: unknown;
+      readonly closest?: (selector: string) => Element | null;
+    };
+    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+    const isEditable =
+      el.isContentEditable === true ||
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT';
+    if (!isEditable) {
+      return false;
     }
-    return target.isContentEditable === true;
+    return !el.hidden && (typeof el.closest !== 'function' || el.closest('[hidden]') === null);
   };
 
   function hasHigherOpenDialog(): boolean {
@@ -2308,7 +2316,7 @@ export function mountCodexModal(
       !event.ctrlKey &&
       !event.metaKey
     ) {
-      if (isEditableElement(document.activeElement) || isEditableElement(event.target)) {
+      if (isEditableEventTarget(event.target) || isVisibleConnectedEditable(document.activeElement)) {
         return;
       }
       event.preventDefault();
@@ -2331,7 +2339,7 @@ export function mountCodexModal(
       renderedCardButtons.length > 0
     ) {
       const activeEl = document.activeElement;
-      if (isEditableElement(activeEl) || isEditableElement(event.target)) {
+      if (isEditableEventTarget(event.target) || isVisibleConnectedEditable(activeEl)) {
         return;
       }
       if (activeEl instanceof Node && detailPane.contains(activeEl)) {
@@ -2482,6 +2490,22 @@ export function mountCodexModal(
     return typeof el.closest === 'function' && el.closest('[role="dialog"]') === modal;
   }
 
+  function restoreFocus(): void {
+    const restoreTarget = previouslyFocused;
+    previouslyFocused = null;
+    if (
+      restoreTarget !== null &&
+      restoreTarget.isConnected !== false &&
+      !isNodeInsideModal(restoreTarget)
+    ) {
+      restoreTarget.focus?.();
+    }
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && isNodeInsideModal(active)) {
+      (active as HTMLElement).blur?.();
+    }
+  }
+
   function hideSilently(): void {
     if (!openState) {
       return;
@@ -2491,15 +2515,7 @@ export function mountCodexModal(
     cancelPortraitBatchRaf();
     cancelDetailScrollRaf();
     backdrop.hidden = true;
-    const restoreTarget = previouslyFocused;
-    previouslyFocused = null;
-    if (restoreTarget !== null && restoreTarget.isConnected && !isNodeInsideModal(restoreTarget)) {
-      restoreTarget.focus();
-    }
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && isNodeInsideModal(active)) {
-      (active as HTMLElement).blur?.();
-    }
+    restoreFocus();
   }
 
   function open(codex: CodexView): void {
@@ -2575,7 +2591,6 @@ export function mountCodexModal(
     }
     destroyed = true;
     openState = false;
-    previouslyFocused = null;
     currentCodex = null;
     filterBar.removeEventListener('click', onFilterClick);
     searchInput.removeEventListener('input', onSearchInput);
@@ -2600,6 +2615,12 @@ export function mountCodexModal(
     renderedCardButtons = [];
     invalidateCardGeometryCache();
     lastSkillCardEl = null;
+    backdrop.hidden = true;
+    previouslyFocused = null;
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && isNodeInsideModal(active)) {
+      (active as HTMLElement).blur?.();
+    }
     detailPane.replaceChildren();
     gridContainer.replaceChildren();
     backdrop.remove();
