@@ -2946,6 +2946,20 @@ export class BattleVfxDirector {
                   m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
                 }
               }
+            } else if (fx.kind === 'bind_success') {
+              // Keep paired back-row promotion swap_enter motions locked to the clamped bind_success beat.
+              for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
+                const m = this.unitMotions[mIdx];
+                if (
+                  m !== undefined &&
+                  m.kind === 'swap_enter' &&
+                  m.ageMs < m.delayMs &&
+                  m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
+                  Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                ) {
+                  m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
+                }
+              }
             }
             fx.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
           }
