@@ -5728,6 +5728,9 @@ export class ExploreScene extends Phaser.Scene {
   private lastDispatchedBattleActorUid: string | null = null;
   private lastDispatchedPactAttemptConsumed = false;
   private activeDispatchBattleTurnAction: DeferredBattleTurnAction | null = null;
+  private lastHudBattleCadenceLocked = false;
+  private lastHudBattleCadenceSweepParity: 'a' | 'b' = 'a';
+  private battleCadenceSweepParity: 'a' | 'b' = 'b';
   private battleEntranceExploreVm: UiViewModel | null = null;
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
   private battleEntranceExploreSprites: readonly StageEncounterSprite[] = [];
@@ -6334,6 +6337,37 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private shouldShowBattleCadenceLock(): boolean {
+    return (
+      !this.isPreview &&
+      Number.isFinite(this.battleTurnCadenceRemainingSec) &&
+      this.battleTurnCadenceRemainingSec > 0 &&
+      this.runState != null &&
+      this.runState.phase === 'battle' &&
+      this.runState.battle != null &&
+      !(this.battleOutroRemainingSec > 0) &&
+      this.battleOutroView == null &&
+      !this.isAnyModalOrPendingChoiceOpen() &&
+      !this.isBattleEntranceInputLocked()
+    );
+  }
+
+  private syncBattleCadenceVisual(): void {
+    const locked = this.shouldShowBattleCadenceLock();
+    const parity: 'a' | 'b' = this.battleCadenceSweepParity === 'b' ? 'b' : 'a';
+    const prevLocked = Boolean(this.lastHudBattleCadenceLocked);
+    if (prevLocked === locked && (!locked || this.lastHudBattleCadenceSweepParity === parity)) {
+      return;
+    }
+    this.lastHudBattleCadenceLocked = locked;
+    if (locked) {
+      this.lastHudBattleCadenceSweepParity = parity;
+      this.hud?.setBattleCadenceLocked?.(true, parity);
+    } else {
+      this.hud?.setBattleCadenceLocked?.(false);
+    }
+  }
+
   private armBattleTurnCadence(
     dispatchedAction: DeferredBattleTurnAction | null = null,
     dispatchedActorUid: string | null = this.getActiveLivingBattleActorUid(),
@@ -6346,6 +6380,8 @@ export class ExploreScene extends Phaser.Scene {
     this.lastDispatchedPactAttemptConsumed =
       dispatchedAction?.kind === 'pact' && pactAttemptConsumed === true;
     this.battleTurnCadenceStateKey = this.getBattleTurnCadenceStateKey();
+    this.battleCadenceSweepParity = this.battleCadenceSweepParity === 'a' ? 'b' : 'a';
+    this.syncBattleCadenceVisual();
   }
 
   private clearDeferredBattleTurnAction(resetCadence = false): void {
@@ -6356,6 +6392,7 @@ export class ExploreScene extends Phaser.Scene {
       this.lastDispatchedBattleTurnAction = null;
       this.lastDispatchedBattleActorUid = null;
       this.lastDispatchedPactAttemptConsumed = false;
+      this.syncBattleCadenceVisual();
     }
   }
 
@@ -10150,7 +10187,8 @@ export class ExploreScene extends Phaser.Scene {
       this.deferredBattleTurnAction != null ||
       this.lastDispatchedBattleTurnAction != null ||
       this.lastDispatchedBattleActorUid != null ||
-      this.lastDispatchedPactAttemptConsumed === true
+      this.lastDispatchedPactAttemptConsumed === true ||
+      this.lastHudBattleCadenceLocked === true
     ) {
       this.syncBattleTurnCadenceStateValidity();
       if (
@@ -10178,6 +10216,9 @@ export class ExploreScene extends Phaser.Scene {
           } else if (this.deferredBattleTurnAction === null) {
             this.battleTurnCadenceStateKey = null;
           }
+          this.syncBattleCadenceVisual();
+        } else {
+          this.syncBattleCadenceVisual();
         }
       }
     }
@@ -11079,6 +11120,7 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(true);
     }
+    this.syncBattleCadenceVisual();
     if (!this.canInteractWithExploreStage()) {
       this.clearExploreAutoWalkPath();
       this.clearExploreHoverPreview();
