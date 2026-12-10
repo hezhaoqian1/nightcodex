@@ -4156,7 +4156,7 @@ export function renderCreatureToCanvas(
   canvas.width = pixelSize;
   canvas.height = pixelSize;
 
-  const ctx = canvas.getContext('2d');
+  const ctx = typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
   if (!ctx) {
     canvas.width = 0;
     canvas.height = 0;
@@ -4218,7 +4218,9 @@ export function prewarmCreatureRenderer(
 
   // Direct targetCtx prewarm: populate gradientCacheByCtx on the live context without
   // mutating visible pixels (0x0 clip inside save/restore) and without throwaway canvases.
-  // Never draw unclipped geometry onto live targetCtx if it lacks save/restore/beginPath/rect/clip.
+  // Require full save/restore + beginPath/rect/clip support; if targetCtx is a minimal stub
+  // lacking clipping primitives, NEVER draw unclipped onto the visible context—fall back to
+  // an isolated offscreen scratch canvas (or skip safely if offscreen 2D is unavailable).
   const canClipTargetCtx =
     targetCtx != null &&
     hasCreatureDrawPrimitives(targetCtx) &&
@@ -4268,8 +4270,8 @@ export function prewarmCreatureRenderer(
     return 0;
   }
 
-  // Fallback without targetCtx: run ONLY a single minimal-size offscreen pass per unique
-  // spec (avoiding redundant multi-size draws onto a throwaway canvas), then release.
+  // Fallback without clip-capable targetCtx: run ONLY a single minimal-size offscreen pass per
+  // unique spec (avoiding redundant multi-size draws onto a throwaway canvas), then release.
   let minimalSize = validSizes[0]!;
   for (let i = 1; i < validSizes.length; i += 1) {
     if (validSizes[i]! < minimalSize) {

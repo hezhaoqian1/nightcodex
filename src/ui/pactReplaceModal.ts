@@ -61,6 +61,154 @@ export interface PactReplaceModalController {
   destroy(): void;
 }
 
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+const SIG_FIELD = '\u001f';
+const SIG_RECORD = '\u001e';
+
+interface FocusableLike {
+  focus?: (options?: FocusOptions) => void;
+  readonly isConnected?: boolean;
+}
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as FocusableLike).focus === 'function'
+  );
+}
+
+function isDocumentRootElement(value: unknown): boolean {
+  if (typeof document === 'undefined' || value === null || value === undefined) {
+    return false;
+  }
+  return value === document.body || value === document.documentElement;
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (target === root) {
+    return true;
+  }
+  if (typeof root.contains === 'function') {
+    try {
+      return root.contains(target as Node);
+    } catch {
+      // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
+    }
+  }
+  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    depth += 1;
+  }
+  return false;
+}
+
+function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const list = (parent as { readonly children?: ArrayLike<Element> | null }).children;
+  const hasList = list != null && typeof list.length === 'number';
+  if (typeof parent.replaceChildren === 'function') {
+    parent.replaceChildren(...children);
+    if (!hasList || children.length === 0 || list.length === children.length) {
+      return;
+    }
+  } else if (hasList) {
+    while (list.length > 0) {
+      const prevLen = list.length;
+      const last = list[prevLen - 1];
+      if (!last) {
+        break;
+      }
+      if (typeof last.remove === 'function') {
+        last.remove();
+      }
+      if (list.length >= prevLen && typeof parent.removeChild === 'function') {
+        parent.removeChild(last);
+      }
+      if (list.length >= prevLen) {
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child !== undefined) {
+      parent.appendChild(child);
+    }
+  }
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function buildPactRequestSignature(request: PactReplaceRequest): string {
+  const stats = request.targetBaseStats;
+  const statsSig =
+    stats != null && typeof stats === 'object'
+      ? `${stats.maxHp}:${stats.atk}:${stats.def}:${stats.spd}`
+      : '';
+  let sig =
+    `${getHiDpiRatio()}${SIG_FIELD}${request.targetIndex}${SIG_FIELD}${request.targetName}` +
+    `${SIG_FIELD}${request.targetSpeciesId ?? ''}${SIG_FIELD}${request.targetClan ?? ''}` +
+    `${SIG_FIELD}${request.targetElement ?? ''}` +
+    `${SIG_FIELD}${typeof request.targetAlreadyInCodex === 'boolean' ? (request.targetAlreadyInCodex ? '1' : '0') : ''}` +
+    `${SIG_FIELD}${request.targetRoleLabel ?? ''}${SIG_FIELD}${statsSig}` +
+    `${SIG_FIELD}${request.chancePct}` +
+    `${SIG_FIELD}${request.recommendedSlotIndex !== undefined ? String(request.recommendedSlotIndex) : ''}`;
+  const slots = Array.isArray(request.slots) ? request.slots : [];
+  sig += `${SIG_RECORD}${slots.length}`;
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    if (slot == null || typeof slot !== 'object' || slot.unit == null || typeof slot.unit !== 'object') {
+      sig += `${SIG_RECORD}null`;
+      continue;
+    }
+    const u = slot.unit;
+    sig +=
+      `${SIG_RECORD}${slot.slotIndex}${SIG_FIELD}${slot.isLivingActive ? '1' : '0'}` +
+      `${SIG_FIELD}${slot.isRecommended ? '1' : '0'}${SIG_FIELD}${u.speciesId ?? ''}` +
+      `${SIG_FIELD}${u.name}${SIG_FIELD}${u.clan ?? ''}${SIG_FIELD}${u.element ?? ''}` +
+      `${SIG_FIELD}${u.hp}${SIG_FIELD}${u.maxHp}${SIG_FIELD}${u.shield}`;
+    const affixes = Array.isArray(u.affixes) ? u.affixes : [];
+    sig += `${SIG_FIELD}${affixes.length}`;
+    for (let j = 0; j < affixes.length; j += 1) {
+      const a = affixes[j];
+      if (!a || typeof a !== 'object') {
+        continue;
+      }
+      sig += `${SIG_FIELD}${a.id ?? ''}:${a.name ?? ''}:${a.polarity ?? ''}:${a.summary ?? ''}`;
+    }
+  }
+  return sig;
+}
+
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -530,8 +678,10 @@ export function mountPactReplaceModal(
   let destroyed = false;
   let openState = false;
   let currentRequest: PactReplaceRequest | null = null;
+  let lastRenderSignature: string | null = null;
   let effectiveRecommendedSlot = -1;
-  let previouslyFocused: HTMLElement | null = null;
+  let previouslyFocused: FocusableLike | null = null;
+  let autoFocusedDefaultBtn: HTMLButtonElement | null = null;
   let renderedSlotButtons: Array<{
     readonly slotIndex: number;
     readonly disabled: boolean;
@@ -641,25 +791,36 @@ export function mountPactReplaceModal(
       canvas.height = 0;
     }
     renderedSlotCanvases = [];
-    slotsGrid.replaceChildren();
+    replaceElementChildren(slotsGrid, []);
   }
 
-  function restoreFocus(): void {
-    if (
-      previouslyFocused &&
-      previouslyFocused.isConnected &&
-      typeof previouslyFocused.focus === 'function'
-    ) {
-      previouslyFocused.focus();
+  function captureShouldRestoreFocusBeforeClose(): boolean {
+    if (typeof document === 'undefined') {
+      return true;
     }
+    const active: unknown = document.activeElement ?? null;
+    return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+  }
+
+  function restoreFocus(shouldRestore: boolean): void {
+    const target = previouslyFocused;
     previouslyFocused = null;
+    if (!shouldRestore || target === null || isDocumentRootElement(target)) {
+      return;
+    }
+    focusElementSafely(target);
   }
 
   function closeInternal(): void {
+    const shouldRestore = captureShouldRestoreFocusBeforeClose();
     openState = false;
-    backdrop.hidden = true;
+    if (!backdrop.hidden) {
+      backdrop.hidden = true;
+    }
     currentRequest = null;
+    lastRenderSignature = null;
     effectiveRecommendedSlot = -1;
+    autoFocusedDefaultBtn = null;
     renderedSlotButtons = [];
     guidanceNoteEl.hidden = true;
     guidanceNoteEl.textContent = '';
@@ -672,7 +833,7 @@ export function mountPactReplaceModal(
     recommendNoteEl.textContent = '';
     subtitlePrimaryLineEl.textContent = SUBTITLE_DEFAULT_PRIMARY_LINE;
     releaseRenderedCanvases();
-    restoreFocus();
+    restoreFocus(shouldRestore);
   }
 
   function confirmSlot(slotIndex: number): void {
@@ -735,7 +896,7 @@ export function mountPactReplaceModal(
       }
     }
     for (const entry of renderedSlotButtons) {
-      if (entry.button === target || entry.button.contains(target)) {
+      if (entry.button === target || isNodeInside(entry.button, target)) {
         return entry.button;
       }
     }
@@ -756,18 +917,18 @@ export function mountPactReplaceModal(
     }
     const slotIdx = Number.parseInt(rawIdx, 10);
     if (Number.isInteger(slotIdx)) {
-      btn.blur();
+      btn.blur?.();
       confirmSlot(slotIdx);
     }
   };
 
   const onCodexOnlyClick = (): void => {
-    codexOnlyBtn.blur();
+    codexOnlyBtn.blur?.();
     confirmSlot(-1);
   };
 
   const onCancelClick = (): void => {
-    cancelBtn.blur();
+    cancelBtn.blur?.();
     cancelModal();
   };
 
@@ -844,11 +1005,12 @@ export function mountPactReplaceModal(
       return;
     }
 
-    const docActive = typeof document !== 'undefined' ? document.activeElement : null;
-    const activeEl =
-      docActive !== null && card.contains(docActive)
+    const docActive: unknown =
+      typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    const activeEl: unknown =
+      docActive !== null && isNodeInside(card, docActive)
         ? docActive
-        : event.target instanceof HTMLElement && card.contains(event.target)
+        : event.target !== null && isNodeInside(card, event.target)
           ? event.target
           : (docActive ?? event.target);
 
@@ -897,12 +1059,13 @@ export function mountPactReplaceModal(
     }
 
     if (code === 'Tab' || key === 'Tab') {
+      autoFocusedDefaultBtn = null;
       const focusables = getModalFocusables();
       if (focusables.length === 0) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        card.focus();
+        focusElementSafely(card);
         return;
       }
       const first = focusables[0];
@@ -916,7 +1079,7 @@ export function mountPactReplaceModal(
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus();
+          focusElementSafely(last);
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
@@ -925,7 +1088,7 @@ export function mountPactReplaceModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus();
+        focusElementSafely(first);
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
@@ -959,7 +1122,8 @@ export function mountPactReplaceModal(
         curIdx === -1
           ? 0
           : (curIdx + delta + focusables.length) % focusables.length;
-      focusables[nextIdx]?.focus();
+      autoFocusedDefaultBtn = null;
+      focusElementSafely(focusables[nextIdx]);
       handlers?.onUiSound?.('focus');
     }
   };
@@ -1134,7 +1298,7 @@ export function mountPactReplaceModal(
       canvas.height = 0;
     }
     renderedSlotCanvases = [];
-    slotsGrid.replaceChildren();
+    const nextSlotButtons: HTMLButtonElement[] = [];
 
     for (let displayIdx = 0; displayIdx < safeSlots.length; displayIdx += 1) {
       const slot = safeSlots[displayIdx];
@@ -1368,36 +1532,121 @@ export function mountPactReplaceModal(
         disabled: isLivingActive,
         button: btn,
       });
-      slotsGrid.appendChild(btn);
+      nextSlotButtons.push(btn);
     }
+    replaceElementChildren(slotsGrid, nextSlotButtons);
+  }
+
+  function resolveInitialFocusButton(): HTMLButtonElement {
+    return effectiveRecommendedSlot === -1
+      ? !codexOnlyBtn.disabled && !codexOnlyBtn.hidden
+        ? codexOnlyBtn
+        : cancelBtn
+      : renderedSlotButtons.find(
+          (entry) => !entry.disabled && entry.slotIndex === effectiveRecommendedSlot,
+        )?.button ??
+        renderedSlotButtons.find((entry) => !entry.disabled)?.button ??
+        codexOnlyBtn;
   }
 
   function open(request: PactReplaceRequest): void {
     if (destroyed || request == null || typeof request !== 'object' || Array.isArray(request)) {
       return;
     }
-    if (!openState) {
+    const wasOpen = openState;
+    if (!wasOpen) {
+      const active: unknown =
+        typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       previouslyFocused =
-        typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-          ? document.activeElement
+        isFocusableLike(active) &&
+        !isDocumentRootElement(active) &&
+        !isNodeInside(backdrop, active)
+          ? active
           : null;
     }
     currentRequest = request;
     openState = true;
-    backdrop.hidden = false;
-    renderSlots(request);
+    const signature = buildPactRequestSignature(request);
+    if (wasOpen && signature === lastRenderSignature) {
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
+      const active: unknown =
+        typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+      if (active === null || isDocumentRootElement(active)) {
+        const initialBtn = resolveInitialFocusButton();
+        autoFocusedDefaultBtn = initialBtn;
+        focusElementSafely(initialBtn);
+      }
+      return;
+    }
 
-    const initialFocusBtn =
-      effectiveRecommendedSlot === -1
-        ? !codexOnlyBtn.disabled && !codexOnlyBtn.hidden
-          ? codexOnlyBtn
-          : cancelBtn
-        : renderedSlotButtons.find(
-            (entry) => !entry.disabled && entry.slotIndex === effectiveRecommendedSlot,
-          )?.button ??
-          renderedSlotButtons.find((entry) => !entry.disabled)?.button ??
-          codexOnlyBtn;
-    initialFocusBtn.focus();
+    const activeBeforeRender: unknown =
+      typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    const prevFocusedSlotEntry = renderedSlotButtons.find(
+      (entry) => entry.button === activeBeforeRender,
+    );
+    const prevFocusedSlotIndex = prevFocusedSlotEntry?.slotIndex ?? null;
+    const hadFocusOnCodexOnly = activeBeforeRender === codexOnlyBtn;
+    const hadFocusOnCancel = activeBeforeRender === cancelBtn;
+    const hadFocusOnAutoDefault =
+      activeBeforeRender !== null && activeBeforeRender === autoFocusedDefaultBtn;
+    const prevRecommendedSlot = effectiveRecommendedSlot;
+    const activeOwnedByExternal =
+      wasOpen &&
+      activeBeforeRender !== null &&
+      !isDocumentRootElement(activeBeforeRender) &&
+      !isNodeInside(backdrop, activeBeforeRender);
+
+    lastRenderSignature = signature;
+    renderSlots(request);
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
+
+    if (!wasOpen) {
+      const initialBtn = resolveInitialFocusButton();
+      autoFocusedDefaultBtn = initialBtn;
+      focusElementSafely(initialBtn);
+    } else if (!activeOwnedByExternal) {
+      const recommendationShiftedFromAutoDefault =
+        hadFocusOnAutoDefault && effectiveRecommendedSlot !== prevRecommendedSlot;
+      if (recommendationShiftedFromAutoDefault) {
+        const nextDefaultBtn = resolveInitialFocusButton();
+        autoFocusedDefaultBtn = nextDefaultBtn;
+        focusElementSafely(nextDefaultBtn);
+      } else if (hadFocusOnCancel && !cancelBtn.disabled && !cancelBtn.hidden) {
+        autoFocusedDefaultBtn = hadFocusOnAutoDefault ? cancelBtn : null;
+        focusElementSafely(cancelBtn);
+      } else if (hadFocusOnCodexOnly && !codexOnlyBtn.disabled && !codexOnlyBtn.hidden) {
+        autoFocusedDefaultBtn = hadFocusOnAutoDefault ? codexOnlyBtn : null;
+        focusElementSafely(codexOnlyBtn);
+      } else if (prevFocusedSlotIndex !== null) {
+        const matchingSlotBtn = renderedSlotButtons.find(
+          (entry) => !entry.disabled && entry.slotIndex === prevFocusedSlotIndex,
+        )?.button;
+        if (matchingSlotBtn !== undefined) {
+          autoFocusedDefaultBtn = hadFocusOnAutoDefault ? matchingSlotBtn : null;
+          focusElementSafely(matchingSlotBtn);
+        } else {
+          const fallbackBtn = resolveInitialFocusButton();
+          autoFocusedDefaultBtn = fallbackBtn;
+          focusElementSafely(fallbackBtn);
+        }
+      } else {
+        const activeAfterRender: unknown =
+          typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+        const focusStillInside =
+          activeAfterRender !== null &&
+          !isDocumentRootElement(activeAfterRender) &&
+          isNodeInside(backdrop, activeAfterRender);
+        if (!focusStillInside) {
+          const fallbackBtn = resolveInitialFocusButton();
+          autoFocusedDefaultBtn = fallbackBtn;
+          focusElementSafely(fallbackBtn);
+        }
+      }
+    }
   }
 
   function close(): void {
@@ -1415,13 +1664,16 @@ export function mountPactReplaceModal(
     if (destroyed) {
       return;
     }
+    const wasOpen = openState;
+    const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
     destroyed = true;
     openState = false;
     currentRequest = null;
+    lastRenderSignature = null;
     effectiveRecommendedSlot = -1;
+    autoFocusedDefaultBtn = null;
     renderedSlotButtons = [];
     releaseRenderedCanvases();
-    previouslyFocused = null;
     slotsGrid.removeEventListener('click', onSlotsClick);
     codexOnlyBtn.removeEventListener('click', onCodexOnlyClick);
     cancelBtn.removeEventListener('click', onCancelClick);
@@ -1430,6 +1682,11 @@ export function mountPactReplaceModal(
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
     backdrop.remove();
+    if (wasOpen) {
+      restoreFocus(shouldRestore);
+    } else {
+      previouslyFocused = null;
+    }
   }
 
   return { open, close, isOpen, destroy };
