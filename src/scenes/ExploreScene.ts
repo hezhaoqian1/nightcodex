@@ -5062,6 +5062,7 @@ export class ExploreScene extends Phaser.Scene {
     audioCue?: SfxCueId;
     audioElement?: ElementId;
     audioRemainingSec?: number;
+    replaySecondaryAudio?: (nextDelaySec: number) => void;
   }> = [];
   private readonly vmSource: UiViewModelSource;
 
@@ -7068,7 +7069,7 @@ export class ExploreScene extends Phaser.Scene {
         }
         if (
           enteredCalm &&
-          entry.audioCue !== undefined &&
+          (entry.audioCue !== undefined || entry.replaySecondaryAudio !== undefined) &&
           Number.isFinite(prevAudioRemainingSec) &&
           prevAudioRemainingSec > 0.02 + 1e-6
         ) {
@@ -7076,12 +7077,15 @@ export class ExploreScene extends Phaser.Scene {
             ? Math.max(0, Math.min(0.85, entry.remainingSec))
             : 0;
           entry.audioRemainingSec = nextAudioDelaySec;
-          this.audio?.playCue?.(
-            entry.audioCue,
-            entry.audioElement !== undefined
-              ? { element: entry.audioElement, delaySec: nextAudioDelaySec }
-              : { delaySec: nextAudioDelaySec },
-          );
+          if (entry.audioCue !== undefined) {
+            this.audio?.playCue?.(
+              entry.audioCue,
+              entry.audioElement !== undefined
+                ? { element: entry.audioElement, delaySec: nextAudioDelaySec }
+                : { delaySec: nextAudioDelaySec },
+            );
+          }
+          entry.replaySecondaryAudio?.(nextAudioDelaySec);
         }
       }
     }
@@ -11907,6 +11911,7 @@ export class ExploreScene extends Phaser.Scene {
       readonly audioCue?: SfxCueId;
       readonly audioElement?: ElementId;
       readonly audioDelaySec?: number;
+      readonly replaySecondaryAudio?: (nextDelaySec: number) => void;
     },
   ): void {
     if (!Number.isFinite(delayMs) || delayMs <= 0) {
@@ -11918,7 +11923,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pendingBossCeremonies.shift();
     }
     const audioRemainingSec =
-      options?.audioCue !== undefined
+      options?.audioCue !== undefined || options?.replaySecondaryAudio !== undefined
         ? options.audioDelaySec !== undefined && Number.isFinite(options.audioDelaySec)
           ? Math.max(0, options.audioDelaySec)
           : Math.min(0.85, delaySec)
@@ -11930,6 +11935,9 @@ export class ExploreScene extends Phaser.Scene {
       ...(options?.audioCue !== undefined ? { audioCue: options.audioCue } : {}),
       ...(options?.audioElement !== undefined ? { audioElement: options.audioElement } : {}),
       ...(audioRemainingSec !== undefined ? { audioRemainingSec } : {}),
+      ...(options?.replaySecondaryAudio !== undefined
+        ? { replaySecondaryAudio: options.replaySecondaryAudio }
+        : {}),
     });
     this.stageDirty = true;
   }
@@ -14592,19 +14600,34 @@ export class ExploreScene extends Phaser.Scene {
               break;
             }
             case 'boss_charge_started': {
-              if (!playedBossGong) {
+              const chargeElem = isValidElementId(ev.element) ? ev.element : undefined;
+              const chargeAudioDelaySec =
+                maxStepMotionDelayMs > 0 ? Math.min(0.85, maxStepMotionDelayMs / 1000) : 0;
+              const chargeOwnsBossGong = !playedBossGong;
+              if (maxStepMotionDelayMs > 0) {
+                this.scheduleBossCeremony(maxStepMotionDelayMs, () => {}, {
+                  ...(chargeOwnsBossGong ? { audioCue: 'boss-gong' as const } : {}),
+                  audioDelaySec: chargeAudioDelaySec,
+                  replaySecondaryAudio: (nextDelaySec) => {
+                    this.audio?.playBossChargeSfx?.({
+                      ...(chargeElem !== undefined ? { element: chargeElem } : {}),
+                      delaySec: nextDelaySec,
+                    });
+                  },
+                });
+              }
+              if (chargeOwnsBossGong) {
                 if (maxStepMotionDelayMs > 0) {
                   this.audio.playCue('boss-gong', {
-                    delaySec: Math.min(0.85, maxStepMotionDelayMs / 1000),
+                    delaySec: chargeAudioDelaySec,
                   });
                 } else {
                   this.audio.playCue('boss-gong');
                 }
                 playedBossGong = true;
               }
-              const chargeElem = isValidElementId(ev.element) ? ev.element : undefined;
               const chargeDelaySec =
-                maxStepMotionDelayMs > 0 ? Math.min(0.85, maxStepMotionDelayMs / 1000) : undefined;
+                maxStepMotionDelayMs > 0 ? chargeAudioDelaySec : undefined;
               if (chargeElem !== undefined || chargeDelaySec !== undefined) {
                 this.audio?.playBossChargeSfx?.({
                   ...(chargeElem !== undefined ? { element: chargeElem } : {}),
@@ -14692,13 +14715,25 @@ export class ExploreScene extends Phaser.Scene {
                 () => {
                   this.bossStageDirector.triggerChargeInterrupt(interruptPayload);
                 },
-                !playedShieldBreakInStep && interruptDelayMs > 0
+                interruptDelayMs > 0
                   ? {
-                      audioCue: 'shield-break',
-                      ...(interruptBossElem !== undefined
-                        ? { audioElement: interruptBossElem }
+                      ...(!playedShieldBreakInStep
+                        ? {
+                            audioCue: 'shield-break' as const,
+                            ...(interruptBossElem !== undefined
+                              ? { audioElement: interruptBossElem }
+                              : {}),
+                          }
                         : {}),
                       audioDelaySec: interruptAudioDelaySec,
+                      replaySecondaryAudio: (nextDelaySec) => {
+                        this.audio?.playBossInterruptPayoffSfx?.({
+                          ...(interruptBossElem !== undefined
+                            ? { element: interruptBossElem }
+                            : {}),
+                          delaySec: nextDelaySec,
+                        });
+                      },
                     }
                   : undefined,
               );
@@ -14796,7 +14831,9 @@ export class ExploreScene extends Phaser.Scene {
                 ...(ultVisualDelayMs > 0 ? { delayMs: ultVisualDelayMs } : {}),
                 ...(suppressBossUltFlash ? { suppressFlash: true } : {}),
               });
-              this.audio.playElementalCombatSfx({
+              const ultAudioDelaySec =
+                rawUltDelayMs > 0 ? Math.min(0.85, rawUltDelayMs / 1000) : 0;
+              const ultSfxBaseParams: ElementalCombatSfxParams = {
                 element: ev.element,
                 tier: 'ultimate',
                 ...(ultTargetRow === 'all' ? { isAoe: true } : {}),
@@ -14805,7 +14842,21 @@ export class ExploreScene extends Phaser.Scene {
                   : bossUltShieldAbsorbed
                     ? { shieldAbsorbed: true }
                     : {}),
-                ...(rawUltDelayMs > 0 ? { delaySec: Math.min(0.85, rawUltDelayMs / 1000) } : {}),
+              };
+              if (rawUltDelayMs > 0) {
+                this.scheduleBossCeremony(rawUltDelayMs, () => {}, {
+                  audioDelaySec: ultAudioDelaySec,
+                  replaySecondaryAudio: (nextDelaySec) => {
+                    this.audio?.playElementalCombatSfx?.({
+                      ...ultSfxBaseParams,
+                      delaySec: nextDelaySec,
+                    });
+                  },
+                });
+              }
+              this.audio?.playElementalCombatSfx?.({
+                ...ultSfxBaseParams,
+                ...(rawUltDelayMs > 0 ? { delaySec: ultAudioDelaySec } : {}),
               });
               break;
             }
@@ -14887,6 +14938,7 @@ export class ExploreScene extends Phaser.Scene {
                 bossPos: BATTLE_STAGE_SLOTS.foeFront,
                 seed: (state.seed ^ state.tick ^ shiftSeedSalt) >>> 0,
               };
+              const shiftToElem = isValidElementId(ev.toElement) ? ev.toElement : undefined;
               const shiftAudioDelaySec =
                 shiftDelayMs > 0 ? Math.min(0.85, shiftDelayMs / 1000) : 0;
               this.scheduleBossCeremony(
@@ -14894,8 +14946,17 @@ export class ExploreScene extends Phaser.Scene {
                 () => {
                   this.bossStageDirector.triggerElementShift(shiftPayload);
                 },
-                !playedBossGong && shiftDelayMs > 0
-                  ? { audioCue: 'boss-gong', audioDelaySec: shiftAudioDelaySec }
+                shiftDelayMs > 0
+                  ? {
+                      ...(!playedBossGong ? { audioCue: 'boss-gong' as const } : {}),
+                      audioDelaySec: shiftAudioDelaySec,
+                      replaySecondaryAudio: (nextDelaySec) => {
+                        this.audio?.playBossElementShiftSfx?.({
+                          ...(shiftToElem !== undefined ? { toElement: shiftToElem } : {}),
+                          delaySec: nextDelaySec,
+                        });
+                      },
+                    }
                   : undefined,
               );
               if (!playedBossGong) {
@@ -14908,9 +14969,8 @@ export class ExploreScene extends Phaser.Scene {
                 }
                 playedBossGong = true;
               }
-              const shiftToElem = isValidElementId(ev.toElement) ? ev.toElement : undefined;
               const shiftDelaySec =
-                shiftDelayMs > 0 ? Math.min(0.85, shiftDelayMs / 1000) : undefined;
+                shiftDelayMs > 0 ? shiftAudioDelaySec : undefined;
               if (shiftToElem !== undefined || shiftDelaySec !== undefined) {
                 this.audio?.playBossElementShiftSfx?.({
                   ...(shiftToElem !== undefined ? { toElement: shiftToElem } : {}),
@@ -14959,6 +15019,11 @@ export class ExploreScene extends Phaser.Scene {
                 viewportWidth: VIEWPORT.width,
                 viewportHeight: VIEWPORT.height,
               };
+              const shouldPlayFinalBossFanfare =
+                typeof ev.floor === 'number' &&
+                typeof state.maxFloors === 'number' &&
+                ev.floor >= state.maxFloors &&
+                !playedVictoryFanfare;
               const defeatAudioDelaySec =
                 bossDefeatCueDelayMs > 0 ? Math.min(0.85, bossDefeatCueDelayMs / 1000) : 0;
               this.scheduleBossCeremony(
@@ -14969,7 +15034,20 @@ export class ExploreScene extends Phaser.Scene {
                 {
                   isVictoryCeremony: true,
                   ...(bossDefeatCueDelayMs > 0
-                    ? { audioCue: 'unlock-chime', audioDelaySec: defeatAudioDelaySec }
+                    ? {
+                        audioCue: 'unlock-chime',
+                        audioDelaySec: defeatAudioDelaySec,
+                        ...(shouldPlayFinalBossFanfare
+                          ? {
+                              replaySecondaryAudio: (nextDelaySec) => {
+                                this.audio?.playVictoryFanfare?.({
+                                  isFinalBoss: true,
+                                  delaySec: nextDelaySec,
+                                });
+                              },
+                            }
+                          : {}),
+                      }
                     : {}),
                 },
               );
@@ -14980,17 +15058,10 @@ export class ExploreScene extends Phaser.Scene {
               } else {
                 this.audio.playCue('unlock-chime');
               }
-              if (
-                typeof ev.floor === 'number' &&
-                typeof state.maxFloors === 'number' &&
-                ev.floor >= state.maxFloors &&
-                !playedVictoryFanfare
-              ) {
+              if (shouldPlayFinalBossFanfare) {
                 this.audio?.playVictoryFanfare?.({
                   isFinalBoss: true,
-                  ...(bossDefeatCueDelayMs > 0
-                    ? { delaySec: Math.min(0.85, bossDefeatCueDelayMs / 1000) }
-                    : {}),
+                  ...(bossDefeatCueDelayMs > 0 ? { delaySec: defeatAudioDelaySec } : {}),
                 });
                 playedVictoryFanfare = true;
               }
