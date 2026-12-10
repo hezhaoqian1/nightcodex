@@ -195,6 +195,8 @@ export interface MetaSavePayload extends MetaProgress {
 export interface CommitSettledRunResult {
   readonly meta: MetaProgress;
   readonly metaWrite: SaveWriteResult;
+  readonly runCleared?: boolean;
+  readonly txnCleared?: boolean;
 }
 
 export interface RunPreRunBaseline {
@@ -10387,6 +10389,8 @@ export function commitSettledRunToStorage(
             ok: false,
             reason: txnRes.reason === 'unavailable' ? 'unavailable' : 'quota_or_write_error',
           },
+      runCleared: txnRes.runCleared,
+      txnCleared: txnRes.txnCleared,
     };
   }
   const target = getStorage(storage);

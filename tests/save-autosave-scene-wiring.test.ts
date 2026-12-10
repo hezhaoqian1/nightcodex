@@ -34,17 +34,22 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../src/data/content-pack';
+import { SETTLEMENT_TXN_STORAGE_KEY } from '../src/save/atomicStorage';
 import {
   DEFAULT_AUTOSAVE_POLICY,
   type AutosaveController,
 } from '../src/save/autosave';
+import { exportMetaBackupCode } from '../src/save/chronicle';
 import {
   META_BACKUP_STORAGE_KEY,
   META_STORAGE_KEY,
   RUN_BACKUP_STORAGE_KEY,
   RUN_STORAGE_KEY,
+  createDefaultMetaProgress,
   loadMetaSave,
   loadRunSave,
+  saveMetaProgress,
+  saveRunState,
   type MetaProgress,
   type StorageLike,
 } from '../src/save/storage';
@@ -333,6 +338,8 @@ interface ExploreScenePriv {
   persistRun: boolean;
   persistMeta: boolean;
   baseCampOpen: boolean;
+  openBaseCampOnCreate: boolean;
+  settlementCleanupBlocked: boolean;
   pendingTerminalSettlementBaseline: MetaProgress | null;
   runSaveDirty: boolean;
   saveWriteFailed: boolean;
@@ -342,8 +349,12 @@ interface ExploreScenePriv {
   persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void;
   flushSaveSilently(): void;
   flushSaveManually(): void;
+  scheduleDebouncedRunSave(): void;
+  openBaseCampFromSettlement(): void;
+  persistHubMetaIfAllowed(nextMeta: MetaProgress): void;
   launchHubRun(opts?: { ensureMeta?: boolean }): void;
   clearHeldMovement(): void;
+  teardownResources(disposeAudio: boolean): void;
 }
 
 /**
@@ -991,6 +1002,276 @@ describe('Stage 5.1 — AutosaveController Wiring into ExploreScene', () => {
         });
         expect(priv.saveWriteFailed).toBe(false);
         expect(priv.saveNotice).toBeNull();
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+  });
+
+  it('[Cross-Commit Retro Audit P1-A..P1-C & P2-A..P2-B] handles Base Camp pending WAL flush/edits, backup import WAL locks, cleanup-failure propagation, launchHubRun notices, Base Camp debounce guard, and double-teardown', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-11T01:00:00.000Z'));
+
+    // --- P1-A1: Return to Base Camp after failed terminal WAL -> pagehide MUST still retry WAL & clear RUN ---
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreScenePriv;
+      try {
+        const steps = makeExploreStepSequence(priv.runState!, 1);
+        const terminalVictory: RunState = {
+          ...steps[0]!.next,
+          phase: 'victory',
+          floor: 5,
+          maxFloors: 5,
+          stats: { ...steps[0]!.next.stats, battlesWon: 5, maxFloorReached: 5 },
+        };
+        env.storage.failOnSetKeys.add(META_STORAGE_KEY);
+        priv.runState = terminalVictory;
+        priv.persistProgressAfterStep(steps[0]!.next, terminalVictory, {
+          type: 'use_skill',
+          skillIndex: 0,
+        });
+        expect(priv.pendingTerminalSettlementBaseline).not.toBeNull();
+        expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(true);
+
+        // Player returns to Base Camp while settlement WAL is still pending
+        priv.openBaseCampFromSettlement();
+        expect(priv.baseCampOpen).toBe(true);
+
+        // Storage recovers -> pagehide while in Base Camp MUST flush pending terminal WAL & clear RUN!
+        env.storage.failOnSetKeys.delete(META_STORAGE_KEY);
+        env.emitWindowEvent('pagehide');
+        expect(priv.pendingTerminalSettlementBaseline).toBeNull();
+        expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(false);
+        const loadedMeta = loadMetaSave(env.storage);
+        expect(loadedMeta.status).toBe('ok');
+        if (loadedMeta.status === 'ok') {
+          expect(loadedMeta.data.runsCompleted).toBe(1);
+        }
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- P1-A2: Return to Base Camp after failed terminal WAL -> editing hub meta (persistHubMetaIfAllowed) MUST clear pending baseline & RUN_STORAGE_KEY (no double settlement!) ---
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreScenePriv;
+      try {
+        const steps = makeExploreStepSequence(priv.runState!, 1);
+        const terminalVictory: RunState = {
+          ...steps[0]!.next,
+          phase: 'victory',
+          floor: 5,
+          maxFloors: 5,
+          stats: { ...steps[0]!.next.stats, battlesWon: 5, maxFloorReached: 5 },
+        };
+        env.storage.failOnSetKeys.add(META_STORAGE_KEY);
+        priv.runState = terminalVictory;
+        priv.persistProgressAfterStep(steps[0]!.next, terminalVictory, {
+          type: 'use_skill',
+          skillIndex: 0,
+        });
+        priv.openBaseCampFromSettlement();
+
+        // Storage recovers -> player edits Base Camp loadout (persisting already-settled meta)
+        env.storage.failOnSetKeys.delete(META_STORAGE_KEY);
+        priv.persistHubMetaIfAllowed({
+          ...priv.metaProgress!,
+          selectedDifficultyId: 'standard',
+        });
+        expect(priv.pendingTerminalSettlementBaseline).toBeNull();
+        expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(false);
+        expect(priv.saveWriteFailed).toBe(false);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- P1-B1: handleImportMetaBackup while pendingTerminalSettlementBaseline !== null MUST clear stale baseline & terminal RUN so old run cannot overwrite imported backup ---
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreScenePriv;
+      try {
+        const steps = makeExploreStepSequence(priv.runState!, 1);
+        const terminalVictory: RunState = {
+          ...steps[0]!.next,
+          phase: 'victory',
+          floor: 5,
+          maxFloors: 5,
+          stats: { ...steps[0]!.next.stats, battlesWon: 5, maxFloorReached: 5 },
+        };
+        env.storage.failOnSetKeys.add(META_STORAGE_KEY);
+        priv.runState = terminalVictory;
+        priv.persistProgressAfterStep(steps[0]!.next, terminalVictory, {
+          type: 'use_skill',
+          skillIndex: 0,
+        });
+        expect(priv.pendingTerminalSettlementBaseline).not.toBeNull();
+
+        // Storage recovers -> player imports an external backup (bestFloor: 3, runsCompleted: 7)
+        env.storage.failOnSetKeys.delete(META_STORAGE_KEY);
+        const importedSource: MetaProgress = {
+          ...createDefaultMetaProgress(CONTENT_PACK),
+          bestFloor: 3,
+          runsCompleted: 7,
+          runsAttempted: 9,
+        };
+        const exported = exportMetaBackupCode(importedSource);
+        expect(exported.ok).toBe(true);
+        if (!exported.ok) return;
+
+        const importRes = scene.handleImportMetaBackup(exported.code, 'replace');
+        expect(importRes.ok).toBe(true);
+        expect(priv.pendingTerminalSettlementBaseline).toBeNull();
+        expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(false);
+
+        // Subsequent pagehide MUST NOT re-commit the stale old run over the imported backup!
+        env.emitWindowEvent('pagehide');
+        const loadedMeta = loadMetaSave(env.storage);
+        expect(loadedMeta.status).toBe('ok');
+        if (loadedMeta.status === 'ok') {
+          expect(loadedMeta.data.runsCompleted).toBe(7);
+          expect(loadedMeta.data.bestFloor).toBe(3);
+        }
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- P1-B2: handleImportMetaBackup MUST fail closed when future-schema WAL locked META (settlementMetaBlocked) ---
+    {
+      const env = installBrowserEnv('');
+      const baseMeta = createDefaultMetaProgress(CONTENT_PACK);
+      expect(saveMetaProgress(baseMeta, env.storage, () => 1799600001000)).toEqual({ ok: true });
+      const origMetaRaw = env.storage.store.get(META_STORAGE_KEY)!;
+      const futureWal = JSON.stringify({
+        schemaVersion: 2,
+        txnId: 'future0000000002',
+        phase: 'prepared',
+      });
+      env.storage.store.set(SETTLEMENT_TXN_STORAGE_KEY, futureWal);
+
+      const scene = new ExploreScene();
+      scene.create();
+      try {
+        const exported = exportMetaBackupCode({
+          ...baseMeta,
+          bestFloor: 4,
+          runsCompleted: 2,
+          runsAttempted: 2,
+        });
+        expect(exported.ok).toBe(true);
+        if (!exported.ok) return;
+
+        const importRes = scene.handleImportMetaBackup(exported.code, 'replace');
+        expect(importRes.ok).toBe(false);
+        expect(env.storage.store.get(META_STORAGE_KEY)).toBe(origMetaRaw);
+        expect(env.storage.store.get(SETTLEMENT_TXN_STORAGE_KEY)).toBe(futureWal);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- P1-C: Transactional settlement where META succeeds but removeItem(RUN_STORAGE_KEY) throws MUST propagate saveWriteFailed & settlementCleanupBlocked ---
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreScenePriv;
+      try {
+        const steps = makeExploreStepSequence(priv.runState!, 1);
+        const terminalVictory: RunState = {
+          ...steps[0]!.next,
+          phase: 'victory',
+          floor: 5,
+          maxFloors: 5,
+          stats: { ...steps[0]!.next.stats, battlesWon: 5, maxFloorReached: 5 },
+        };
+        env.storage.failOnRemoveKey = RUN_STORAGE_KEY;
+        priv.runState = terminalVictory;
+        priv.persistProgressAfterStep(steps[0]!.next, terminalVictory, {
+          type: 'use_skill',
+          skillIndex: 0,
+        });
+        expect(priv.settlementCleanupBlocked).toBe(true);
+        expect(priv.saveWriteFailed).toBe(true);
+        expect(priv.saveNotice?.tone).toBe('warn');
+        expect(env.storage.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(true);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- P2-A: launchHubRun write failure MUST set warning saveNotice, and recovery MUST clear it ---
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreScenePriv;
+      try {
+        env.storage.failOnSetKeys.add(RUN_STORAGE_KEY);
+        priv.launchHubRun({ ensureMeta: true });
+        expect(priv.saveWriteFailed).toBe(true);
+        expect(priv.saveNotice?.tone).toBe('warn');
+
+        env.storage.failOnSetKeys.delete(RUN_STORAGE_KEY);
+        priv.launchHubRun({ ensureMeta: true });
+        expect(priv.saveWriteFailed).toBe(false);
+        expect(priv.saveNotice).toBeNull();
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- P2-B: scheduleDebouncedRunSave MUST NOT write RUN while Base Camp is open, and SHUTDOWN -> DESTROY double teardown MUST NOT double-flush ---
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreScenePriv;
+      try {
+        const steps = makeExploreStepSequence(priv.runState!, 1);
+        expect(saveRunState(steps[0]!.prev, env.storage, () => 1799600010000)).toEqual({ ok: true });
+        env.storage.ops.length = 0;
+
+        priv.baseCampOpen = true;
+        priv.scheduleDebouncedRunSave();
+        vi.advanceTimersByTime(400);
+        expect(env.storage.ops.filter((op) => op === `set:${RUN_STORAGE_KEY}`)).toHaveLength(0);
+
+        // SHUTDOWN -> DESTROY double teardown when first dispose write fails MUST NOT flush twice!
+        priv.baseCampOpen = false;
+        priv.runState = steps[0]!.next;
+        priv.persistProgressAfterStep(steps[0]!.prev, steps[0]!.next, steps[0]!.input);
+        env.storage.ops.length = 0;
+        env.storage.failOnSetKeys.add(RUN_STORAGE_KEY);
+        priv.teardownResources(false); // SHUTDOWN (sets cleanedUp = true)
+        const opsAfterShutdown = env.storage.ops.length;
+        expect(opsAfterShutdown).toBeGreaterThan(0);
+
+        priv.teardownResources(true); // DESTROY after already cleanedUp -> 0 extra storage ops!
+        expect(env.storage.ops.length).toBe(opsAfterShutdown);
       } finally {
         scene.dispose();
         env.restore();
