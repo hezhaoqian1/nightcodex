@@ -62,6 +62,7 @@ export interface HudController {
   setBattleHudAlpha?(alpha: number): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
+  closeMixer?(): void;
   destroy(): void;
 }
 
@@ -6057,7 +6058,7 @@ export function mountHud(
         isTargetContainedIn(mixerPopover, event.target) ||
         isTargetContainedIn(mixerToggleBtn, event.target);
       if (!clickedInsideMixer) {
-        setMixerOpen(false, { playSound: true });
+        setMixerOpen(false, { playSound: !hasOtherVisibleDialog() });
       }
     }
     if (!hasPinnedRelicPopover) {
@@ -7134,5 +7135,9 @@ export function mountHud(
     root.remove();
   }
 
-  return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, destroy };
+  function closeMixer(): void {
+    setMixerOpen(false);
+  }
+
+  return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, closeMixer, destroy };
 }

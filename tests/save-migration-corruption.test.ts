@@ -27,6 +27,7 @@ import {
 } from '../src/save/storage';
 import { updateFloorVisibility } from '../src/sim/dungeon/fov';
 import { buildEnemyIntents, computePactFactors } from '../src/sim/battle/combat';
+import { serializeHostilityReliefByUid } from '../src/sim/battle/hostilityRelief';
 import { isBossPhaseLockedForPact } from '../src/sim/boss/mechanics';
 import { BOSS_ARCHETYPE_REGISTRY } from '../src/sim/boss/registry';
 import {
@@ -3318,6 +3319,536 @@ describe('Save Migration, Custom ContentPack Round-Trip & Corrupted Save Hardeni
       const okReplaceStore = new MemoryStorage();
       expect(saveRunState(postReplace!, okReplaceStore).ok).toBe(true);
       expect(loadRunSave(okReplaceStore).status).toBe('ok');
+    });
+
+    it('[R90-1A][P1] bounds Turn-2+ battle.hostilityReliefByUid by party per-turn calm capability while accepting legitimate Turn-2/Turn-3 calm saves', () => {
+      const enterNormalWithPack = (
+        seed: number,
+        partyIds: readonly string[],
+        pack: ContentPack,
+        relicIds: readonly string[] = [],
+      ): RunState => {
+        const base = createRun(seed, {
+          starterParty: partyIds.map((speciesId) => ({ speciesId })),
+          content: pack,
+          maxFloors: 5,
+        });
+        const withRelics: RunState =
+          relicIds.length > 0
+            ? {
+                ...base,
+                relics: relicIds.map((id) => ({
+                  id,
+                  active: true,
+                  charges: 0,
+                  maxCharges: null,
+                  triggeredCount: 0,
+                })),
+              }
+            : base;
+        const enc = withRelics.dungeon.encounters.find((e) => !e.resolved && e.tier !== 'boss')!;
+        const dirs: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+          { dir: 'up', dx: 0, dy: -1 },
+          { dir: 'down', dx: 0, dy: 1 },
+          { dir: 'left', dx: -1, dy: 0 },
+          { dir: 'right', dx: 1, dy: 0 },
+        ];
+        for (const d of dirs) {
+          const x = enc.pos.x - d.dx;
+          const y = enc.pos.y - d.dy;
+          if (
+            x >= 0 &&
+            y >= 0 &&
+            x < withRelics.dungeon.width &&
+            y < withRelics.dungeon.height &&
+            withRelics.dungeon.tiles[y * withRelics.dungeon.width + x] !== 'wall' &&
+            !withRelics.dungeon.encounters.some((e) => !e.resolved && e.pos.x === x && e.pos.y === y)
+          ) {
+            const entered = step(
+              {
+                ...withRelics,
+                dungeon: updateFloorVisibility({ ...withRelics.dungeon, playerPos: { x, y } }),
+              },
+              { type: 'move', dir: d.dir },
+              pack,
+            );
+            expect(entered.phase).toBe('battle');
+            return entered;
+          }
+        }
+        throw new Error(`No walkable neighbor for encounter in seed=${String(seed)}`);
+      };
+
+      // 1. Custom pack with a small -4 active calm skill (`r90_small_calm`) and low-hostility enemies (baseHostility = 2):
+      //    Turn 1 -> cast -4 -> Turn 2 legitimate relief = 2; Turn 2 -> cast -4 -> Turn 3 legitimate relief = 6.
+      //    Forged Turn-2 relief = 1000 (or 3) MUST be rejected!
+      const smallCalmSkill: SkillDef = {
+        id: 'r90_small_calm',
+        name: '微抚',
+        description: '微幅降低敌方敌意 4。',
+        element: 'water',
+        clan: 'seal',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'apply_status',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'calm_hostility', delta: -4 }],
+      };
+      const baseEmber = CONTENT_PACK.species.find((s) => s.id === 'ember_candle')!;
+      const smallCalmStarter: SpeciesDef = {
+        ...baseEmber,
+        id: 'r90_small_calm_starter',
+        baseStats: { maxHp: 400, atk: 12, def: 12, spd: 99 },
+        skillIds: ['basic_strike', 'r90_small_calm'],
+      };
+      const lowHostilitySpecies = CONTENT_PACK.species.map((s) => ({
+        ...s,
+        baseHostility: 2,
+        baseStats: { ...s.baseStats, maxHp: Math.max(s.baseStats.maxHp, 150) },
+      }));
+      const smallCalmPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, smallCalmSkill],
+        species: [...lowHostilitySpecies, smallCalmStarter],
+      };
+
+      const startSmall = enterNormalWithPack(90101, ['r90_small_calm_starter'], smallCalmPack);
+      const t2Small = step(
+        startSmall,
+        { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+        smallCalmPack,
+      );
+      expect(t2Small.phase).toBe('battle');
+      expect(t2Small.battle!.turn).toBe(2);
+      const smallEnemy0 = t2Small.battle!.enemies[0]!;
+      expect(smallEnemy0.hostility).toBe(0);
+      expect(t2Small.battle!.hostilityReliefByUid).toEqual({ [smallEnemy0.uid]: 2 });
+
+      // Legitimate Turn-2 save with -4 calm skill MUST pass
+      const okT2Store = new MemoryStorage();
+      expect(saveRunState(t2Small, okT2Store, undefined, { content: smallCalmPack }).ok).toBe(true);
+      expect(loadRunSave(okT2Store, { content: smallCalmPack }).status).toBe('ok');
+
+      // Forged Turn-2 saves with 1000 or 3 (> 4 - 2 = 2) MUST be rejected!
+      for (const forgedCredit of [3, 1000]) {
+        const forgedT2: RunState = {
+          ...t2Small,
+          battle: {
+            ...t2Small.battle!,
+            hostilityReliefByUid: { [smallEnemy0.uid]: forgedCredit },
+          },
+        };
+        const badT2Store = new MemoryStorage();
+        writeRawRunPayload(badT2Store, forgedT2);
+        expect(
+          loadRunSave(badT2Store, { content: smallCalmPack }),
+          `forged Turn-2 relief=${String(forgedCredit)} with -4 calm skill`,
+        ).toEqual({
+          status: 'corrupted',
+          reason: 'invalid_run_fields',
+        });
+      }
+
+      // Legitimate Turn-3 save (second cast of -4 -> relief = 6) MUST pass, while forged 7 / 1000 MUST reject!
+      const t3Small = step(
+        t2Small,
+        { type: 'use_skill', skillIndex: 1, targetIndex: 0 },
+        smallCalmPack,
+      );
+      expect(t3Small.phase).toBe('battle');
+      expect(t3Small.battle!.turn).toBe(3);
+      expect(t3Small.battle!.hostilityReliefByUid).toEqual({ [smallEnemy0.uid]: 6 });
+      const okT3Store = new MemoryStorage();
+      expect(saveRunState(t3Small, okT3Store, undefined, { content: smallCalmPack }).ok).toBe(true);
+      expect(loadRunSave(okT3Store, { content: smallCalmPack }).status).toBe('ok');
+
+      for (const forgedCredit of [7, 1000]) {
+        const forgedT3: RunState = {
+          ...t3Small,
+          battle: {
+            ...t3Small.battle!,
+            hostilityReliefByUid: { [smallEnemy0.uid]: forgedCredit },
+          },
+        };
+        const badT3Store = new MemoryStorage();
+        writeRawRunPayload(badT3Store, forgedT3);
+        expect(
+          loadRunSave(badT3Store, { content: smallCalmPack }),
+          `forged Turn-3 relief=${String(forgedCredit)} with -4 calm skill`,
+        ).toEqual({
+          status: 'corrupted',
+          reason: 'invalid_run_fields',
+        });
+      }
+
+      // 2. Real CONTENT_PACK Turn-2 save (`corrode_moss` with `uni_moss_dew` -10 + `relic_soothe_chime` -48):
+      //    legitimate relief passes, while forged 1000 relief on Turn 2 MUST be rejected!
+      const realStart = enterNormalWithPack(
+        90102,
+        ['corrode_moss', 'ember_candle'],
+        CONTENT_PACK,
+        ['relic_soothe_chime'],
+      );
+      const realT2 = step(
+        realStart,
+        { type: 'use_skill', skillIndex: 2, targetIndex: 0 },
+        CONTENT_PACK,
+      );
+      expect(realT2.phase).toBe('battle');
+      expect(realT2.battle!.turn).toBe(2);
+      const realEnemy0 = realT2.battle!.enemies[0]!;
+      const realLegitCredit = realT2.battle!.hostilityReliefByUid![realEnemy0.uid]!;
+      expect(realLegitCredit).toBeGreaterThan(0);
+      expect(realLegitCredit).toBeLessThan(100);
+
+      const okRealStore = new MemoryStorage();
+      expect(saveRunState(realT2, okRealStore).ok).toBe(true);
+      expect(loadRunSave(okRealStore).status).toBe('ok');
+
+      const forgedRealT2: RunState = {
+        ...realT2,
+        battle: {
+          ...realT2.battle!,
+          hostilityReliefByUid: {
+            ...realT2.battle!.hostilityReliefByUid!,
+            [realEnemy0.uid]: 1000,
+          },
+        },
+      };
+      const badRealStore = new MemoryStorage();
+      writeRawRunPayload(badRealStore, forgedRealT2);
+      expect(loadRunSave(badRealStore)).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+
+      // 3. Positive control: custom `on_break` calm passive on Turn 2 MUST load 'ok' without false rejection!
+      const onBreakCalmSkill: SkillDef = {
+        id: 'r90_on_break_calm',
+        name: '破盾安抚',
+        description: '击破护盾时降低敌意 12。',
+        element: 'fire',
+        clan: 'seal',
+        trigger: 'on_break',
+        target: 'enemy_active',
+        effect: 'apply_status',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'calm_hostility', delta: -12 }],
+      };
+      const shieldBreakStrike: SkillDef = {
+        id: 'r90_strip_strike',
+        name: '破甲击',
+        description: '击碎目标护盾。',
+        element: 'fire',
+        clan: 'ember',
+        trigger: 'active',
+        target: 'enemy_active',
+        effect: 'strip_shield',
+        power: 10,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'strip_shield', power: 100 }],
+      };
+      const onBreakStarter: SpeciesDef = {
+        ...baseEmber,
+        id: 'r90_on_break_starter',
+        baseStats: { maxHp: 400, atk: 20, def: 12, spd: 99 },
+        skillIds: ['r90_strip_strike', 'r90_on_break_calm'],
+      };
+      const shieldedLowHostilitySpecies = CONTENT_PACK.species.map((s) => ({
+        ...s,
+        baseHostility: 4,
+        startingShield: 10,
+        baseStats: { ...s.baseStats, maxHp: Math.max(s.baseStats.maxHp, 200) },
+      }));
+      const onBreakPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: [...CONTENT_PACK.skills, onBreakCalmSkill, shieldBreakStrike],
+        species: [...shieldedLowHostilitySpecies, onBreakStarter],
+      };
+      const breakStart = enterNormalWithPack(90103, ['r90_on_break_starter'], onBreakPack);
+      const breakT2 = step(
+        breakStart,
+        { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+        onBreakPack,
+      );
+      expect(breakT2.phase).toBe('battle');
+      expect(breakT2.battle!.turn).toBe(2);
+      const breakEnemy0 = breakT2.battle!.enemies[0]!;
+      expect(breakT2.battle!.hostilityReliefByUid).toEqual({ [breakEnemy0.uid]: 8 });
+      const okBreakStore = new MemoryStorage();
+      expect(saveRunState(breakT2, okBreakStore, undefined, { content: onBreakPack }).ok).toBe(true);
+      expect(loadRunSave(okBreakStore, { content: onBreakPack }).status).toBe('ok');
+    });
+
+    it('[R90-1B][P1] clamps initialEnemyHostility to 1000 BEFORE adding battleStartHostilityDelta for custom ContentPacks', () => {
+      const baseRelic = CONTENT_PACK.relics[0]!;
+      const megaSootheRelic: RelicDef = {
+        ...baseRelic,
+        id: 'r90_mega_soothe_relic',
+        name: '极静铃',
+        description: '开战时敌意 -1000。',
+        rarity: 'rare',
+        synergyTags: ['bond'],
+        effects: [{ hook: 'on_battle_start', op: { op: 'modify_hostility', delta: -1000 } }],
+        downside: undefined,
+      };
+      const enterCalmSkill: SkillDef = {
+        id: 'r90_enter_calm_10',
+        name: '初见安抚',
+        description: '入场时敌意 -10。',
+        element: 'water',
+        clan: 'seal',
+        trigger: 'on_enter',
+        target: 'enemy_all',
+        effect: 'apply_status',
+        power: 0,
+        cost: { type: 'none', amount: 0 },
+        effects: [{ kind: 'calm_hostility', delta: -10 }],
+      };
+      const baseEmber = CONTENT_PACK.species.find((s) => s.id === 'ember_candle')!;
+      const enterCalmStarter: SpeciesDef = {
+        ...baseEmber,
+        id: 'r90_enter_calm_starter',
+        skillIds: ['basic_strike', 'r90_enter_calm_10'],
+      };
+      const highHostilitySpecies = CONTENT_PACK.species.map((s) => ({
+        ...s,
+        baseHostility: 1200,
+      }));
+      const customPack: ContentPack = {
+        ...CONTENT_PACK,
+        relics: [...CONTENT_PACK.relics, megaSootheRelic],
+        skills: [...CONTENT_PACK.skills, enterCalmSkill],
+        species: [...highHostilitySpecies, enterCalmStarter],
+      };
+
+      const base = createRun(90104, {
+        starterParty: [{ speciesId: 'r90_enter_calm_starter' }],
+        content: customPack,
+        maxFloors: 5,
+      });
+      const withRelic: RunState = {
+        ...base,
+        relics: [
+          {
+            id: 'r90_mega_soothe_relic',
+            active: true,
+            charges: 0,
+            maxCharges: null,
+            triggeredCount: 0,
+          },
+        ],
+      };
+      const enc = withRelic.dungeon.encounters.find((e) => !e.resolved && e.tier !== 'boss')!;
+      const dirs: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+        { dir: 'up', dx: 0, dy: -1 },
+        { dir: 'down', dx: 0, dy: 1 },
+        { dir: 'left', dx: -1, dy: 0 },
+        { dir: 'right', dx: 1, dy: 0 },
+      ];
+      let entered: RunState | undefined;
+      for (const d of dirs) {
+        const x = enc.pos.x - d.dx;
+        const y = enc.pos.y - d.dy;
+        if (
+          x >= 0 &&
+          y >= 0 &&
+          x < withRelic.dungeon.width &&
+          y < withRelic.dungeon.height &&
+          withRelic.dungeon.tiles[y * withRelic.dungeon.width + x] !== 'wall' &&
+          !withRelic.dungeon.encounters.some((e) => !e.resolved && e.pos.x === x && e.pos.y === y)
+        ) {
+          entered = step(
+            {
+              ...withRelic,
+              dungeon: updateFloorVisibility({ ...withRelic.dungeon, playerPos: { x, y } }),
+            },
+            { type: 'move', dir: d.dir },
+            customPack,
+          );
+          break;
+        }
+      }
+      expect(entered).toBeDefined();
+      expect(entered!.phase).toBe('battle');
+      expect(entered!.battle!.turn).toBe(1);
+      const enemy0 = entered!.battle!.enemies[0]!;
+      // Live sim clamps 1200 -> 1000 before applying -1000 -> 0, then on_enter -10 banks 10 relief!
+      expect(enemy0.hostility).toBe(0);
+      expect(entered!.battle!.hostilityReliefByUid?.[enemy0.uid]).toBe(10);
+
+      // Legitimate Turn-1 save MUST NOT be falsely rejected!
+      const okStore = new MemoryStorage();
+      expect(saveRunState(entered!, okStore, undefined, { content: customPack }).ok).toBe(true);
+      expect(loadRunSave(okStore, { content: customPack }).status).toBe('ok');
+
+      // Forged Turn-1 credit (11 > 10) MUST still be rejected!
+      const forgedOver: RunState = {
+        ...entered!,
+        battle: {
+          ...entered!.battle!,
+          hostilityReliefByUid: {
+            ...entered!.battle!.hostilityReliefByUid!,
+            [enemy0.uid]: 11,
+          },
+        },
+      };
+      const badStore = new MemoryStorage();
+      writeRawRunPayload(badStore, forgedOver);
+      expect(loadRunSave(badStore, { content: customPack })).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
+    });
+
+    it('[R90-2][P2] validates ECMA-262 canonical array-index key order on numeric enemy UIDs in hostilityReliefByUid', () => {
+      const base = createRun(90201, {
+        starterParty: [{ speciesId: 'ember_candle' }],
+        content: CONTENT_PACK,
+        maxFloors: 5,
+      });
+      const withSoothe: RunState = {
+        ...base,
+        relics: [
+          {
+            id: 'relic_soothe_chime',
+            active: true,
+            charges: 0,
+            maxCharges: null,
+            triggeredCount: 0,
+          },
+        ],
+      };
+      const enc = withSoothe.dungeon.encounters.find((e) => !e.resolved && e.tier !== 'boss')!;
+      const dirs: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+        { dir: 'up', dx: 0, dy: -1 },
+        { dir: 'down', dx: 0, dy: 1 },
+        { dir: 'left', dx: -1, dy: 0 },
+        { dir: 'right', dx: 1, dy: 0 },
+      ];
+      let battleState: RunState | undefined;
+      for (const d of dirs) {
+        const x = enc.pos.x - d.dx;
+        const y = enc.pos.y - d.dy;
+        if (
+          x >= 0 &&
+          y >= 0 &&
+          x < withSoothe.dungeon.width &&
+          y < withSoothe.dungeon.height &&
+          withSoothe.dungeon.tiles[y * withSoothe.dungeon.width + x] !== 'wall' &&
+          !withSoothe.dungeon.encounters.some((e) => !e.resolved && e.pos.x === x && e.pos.y === y)
+        ) {
+          battleState = step(
+            {
+              ...withSoothe,
+              dungeon: updateFloorVisibility({ ...withSoothe.dungeon, playerPos: { x, y } }),
+            },
+            { type: 'move', dir: d.dir },
+            CONTENT_PACK,
+          );
+          break;
+        }
+      }
+      expect(battleState?.battle).toBeDefined();
+      const templateEnemy = battleState!.battle!.enemies[0]!;
+      const baseCredit = battleState!.battle!.hostilityReliefByUid![templateEnemy.uid]!;
+      expect(baseCredit).toBeGreaterThan(0);
+
+      // Build 3 living zero-hostility enemies with numeric & non-numeric UIDs: '10', '2', 'enemy_1'
+      const numericEnemies = [
+        { ...templateEnemy, uid: '10', hostility: 0, row: 'front' as const },
+        { ...templateEnemy, uid: '2', hostility: 0, row: 'back' as const },
+        { ...templateEnemy, uid: 'enemy_1', hostility: 0, row: 'back' as const },
+      ];
+      const reliefMap = new Map<string, number>([
+        ['10', baseCredit],
+        ['2', baseCredit],
+        ['enemy_1', baseCredit],
+      ]);
+      const serializedRelief = serializeHostilityReliefByUid(reliefMap, numericEnemies);
+      expect(serializedRelief).toBeDefined();
+      expect(Object.keys(serializedRelief!)).toEqual(['2', '10', 'enemy_1']);
+
+      const numericBattleState: RunState = {
+        ...battleState!,
+        battle: {
+          ...battleState!.battle!,
+          enemies: numericEnemies,
+          enemyIntents: buildEnemyIntents(
+            numericEnemies,
+            battleState!.party.members[battleState!.party.activeIndex],
+            battleState!.battle!.turn,
+            CONTENT_PACK,
+            battleState!.battle!.skillCooldowns,
+            1,
+            battleState!.party.members,
+          ),
+          pactTargetUid: numericEnemies[0]!.uid,
+          pactFactors: computePactFactors(
+            numericEnemies[0]!,
+            battleState!.party,
+            battleState!.floorHostility,
+            false,
+            battleState!.battle!.enemyShieldBroken,
+            numericEnemies.length,
+            CONTENT_PACK,
+            battleState!.battle!.enemyAdvantageHits,
+            0,
+            battleState!.battle!.brokenEnemyUids,
+            battleState!.battle!.enemyAdvantageHitsByUid,
+          ),
+          hostilityReliefByUid: serializedRelief!,
+        },
+      };
+
+      const roundTripStore = new MemoryStorage();
+      writeRawRunPayload(roundTripStore, numericBattleState);
+      const loaded = loadRunSave(roundTripStore);
+      expect(loaded.status).toBe('ok');
+      if (loaded.status === 'ok') {
+        expect(Object.keys(loaded.data.state.battle!.hostilityReliefByUid!)).toEqual([
+          '2',
+          '10',
+          'enemy_1',
+        ]);
+      }
+
+      // Negative control: genuinely unsorted non-index keys MUST still be rejected!
+      const unsortedEnemies = [
+        { ...templateEnemy, uid: '2', hostility: 0, row: 'front' as const },
+        { ...templateEnemy, uid: 'enemy_b', hostility: 0, row: 'back' as const },
+        { ...templateEnemy, uid: 'enemy_a', hostility: 0, row: 'back' as const },
+      ];
+      const unsortedRelief: Record<string, number> = {};
+      unsortedRelief['2'] = baseCredit;
+      unsortedRelief['enemy_b'] = baseCredit;
+      unsortedRelief['enemy_a'] = baseCredit;
+      const unsortedState: RunState = {
+        ...numericBattleState,
+        battle: {
+          ...numericBattleState.battle!,
+          enemies: unsortedEnemies,
+          enemyIntents: buildEnemyIntents(
+            unsortedEnemies,
+            battleState!.party.members[battleState!.party.activeIndex],
+            battleState!.battle!.turn,
+            CONTENT_PACK,
+            battleState!.battle!.skillCooldowns,
+            1,
+            battleState!.party.members,
+          ),
+          pactTargetUid: unsortedEnemies[0]!.uid,
+          hostilityReliefByUid: unsortedRelief,
+        },
+      };
+      const badOrderStore = new MemoryStorage();
+      writeRawRunPayload(badOrderStore, unsortedState);
+      expect(loadRunSave(badOrderStore)).toEqual({
+        status: 'corrupted',
+        reason: 'invalid_run_fields',
+      });
     });
   });
 });

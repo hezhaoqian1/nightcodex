@@ -780,4 +780,276 @@ describe('[R75-Play-7] deoverlapChaserStatusBadges pure zero-GC helper unit test
     expect(src).toContain('launchHubRun');
     expect(src).not.toContain('secretRoomMode === false');
   });
+
+  it('[R89-2b][P1] guards drawEncounterStatusPill and renderExploreStage on Canvas2D stubs missing save/restore or required draw methods, and unwinds saveDepth on mid-draw throws', () => {
+    const scene = new ExploreScene() as unknown as ExploreSceneTestAccess;
+    const dungeonView = makeSimpleDungeonView(17, 13);
+    const playerPos: Point = { x: 8, y: 7 };
+    const vm = makeExploreVmWithPlayer(playerPos.x, playerPos.y);
+    const twoChasers: readonly StageEncounterSpriteView[] = [
+      { id: 'c1', speciesId: 'corrode_moss', pos: { x: 8, y: 6 }, tier: 'common', chasing: true },
+      { id: 'c2', speciesId: 'seal_stele', pos: { x: 9, y: 6 }, tier: 'common', chasing: true },
+    ];
+    const oneChaser: readonly StageEncounterSpriteView[] = [twoChasers[0]!];
+
+    try {
+      // 1. Minimal stub with draw methods (no save, no restore, no strokeText, no quadraticCurveTo, no measureText)
+      const drawnLabels: Array<{ text: string; x: number; y: number }> = [];
+      const noop = () => {};
+      const noSaveRestoreCtx = {
+        font: '12px monospace',
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        textAlign: 'left',
+        textBaseline: 'alphabetic',
+        beginPath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        closePath: noop,
+        fill: noop,
+        stroke: noop,
+        fillText: (text: string, x: number, y: number) => {
+          drawnLabels.push({ text, x, y });
+        },
+      } as unknown as CanvasRenderingContext2D;
+
+      expect(() =>
+        scene.drawEncounterStatusPill(
+          noSaveRestoreCtx,
+          240,
+          140,
+          '追击 · 距1',
+          true,
+          VIEWPORT.width,
+          VIEWPORT.height,
+        ),
+      ).not.toThrow();
+      expect(drawnLabels).toHaveLength(1);
+      expect(drawnLabels[0]!.text).toBe('追击 · 距1');
+
+      // Single-chaser & multi-chaser renderExploreStage on stub missing save/restore must not throw and must render de-overlapped pills
+      drawnLabels.length = 0;
+      expect(() =>
+        scene.renderExploreStage(noSaveRestoreCtx, vm, VIEWPORT.width, VIEWPORT.height, {
+          dungeonView,
+          cameraOverride: playerPos,
+          spritesOverride: oneChaser,
+        }),
+      ).not.toThrow();
+      expect(drawnLabels).toHaveLength(1);
+
+      drawnLabels.length = 0;
+      expect(() =>
+        scene.renderExploreStage(noSaveRestoreCtx, vm, VIEWPORT.width, VIEWPORT.height, {
+          dungeonView,
+          cameraOverride: playerPos,
+          spritesOverride: twoChasers,
+        }),
+      ).not.toThrow();
+      expect(drawnLabels).toHaveLength(2);
+      expect(Math.abs(drawnLabels[0]!.y - drawnLabels[1]!.y)).toBeGreaterThanOrEqual(
+        ENCOUNTER_STATUS_PILL_HEIGHT + ENCOUNTER_STATUS_PILL_VERTICAL_GAP,
+      );
+
+      // 2. Asymmetric stubs: save-only or restore-only must never call imbalanced save/restore
+      let orphanSaveCalls = 0;
+      const saveOnlyCtx = {
+        ...noSaveRestoreCtx,
+        save: () => {
+          orphanSaveCalls += 1;
+        },
+      } as unknown as CanvasRenderingContext2D;
+      expect(() =>
+        scene.drawEncounterStatusPill(saveOnlyCtx, 240, 140, '追击 · 距2', true, VIEWPORT.width),
+      ).not.toThrow();
+      expect(() =>
+        scene.renderExploreStage(saveOnlyCtx, vm, VIEWPORT.width, VIEWPORT.height, {
+          dungeonView,
+          cameraOverride: playerPos,
+          spritesOverride: twoChasers,
+        }),
+      ).not.toThrow();
+      expect(orphanSaveCalls).toBe(0);
+
+      let orphanRestoreCalls = 0;
+      const restoreOnlyCtx = {
+        ...noSaveRestoreCtx,
+        restore: () => {
+          orphanRestoreCalls += 1;
+        },
+      } as unknown as CanvasRenderingContext2D;
+      expect(() =>
+        scene.drawEncounterStatusPill(restoreOnlyCtx, 240, 140, '镇守 · 距2', false, VIEWPORT.width),
+      ).not.toThrow();
+      expect(() =>
+        scene.renderExploreStage(restoreOnlyCtx, vm, VIEWPORT.width, VIEWPORT.height, {
+          dungeonView,
+          cameraOverride: playerPos,
+          spritesOverride: twoChasers,
+        }),
+      ).not.toThrow();
+      expect(orphanRestoreCalls).toBe(0);
+
+      // 3. Partial / null / empty stubs missing required draw methods return cleanly without throwing or leaking save()
+      let missingDrawSaveCalls = 0;
+      let missingDrawRestoreCalls = 0;
+      const saveRestoreOnlyCtx = {
+        save: () => {
+          missingDrawSaveCalls += 1;
+        },
+        restore: () => {
+          missingDrawRestoreCalls += 1;
+        },
+      } as unknown as CanvasRenderingContext2D;
+      const missingFillTextCtx = {
+        save: () => {
+          missingDrawSaveCalls += 1;
+        },
+        restore: () => {
+          missingDrawRestoreCalls += 1;
+        },
+        beginPath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        closePath: noop,
+        fill: noop,
+        stroke: noop,
+      } as unknown as CanvasRenderingContext2D;
+      for (const badCtx of [
+        null,
+        undefined,
+        {},
+        saveRestoreOnlyCtx,
+        missingFillTextCtx,
+      ] as unknown as CanvasRenderingContext2D[]) {
+        expect(() =>
+          scene.drawEncounterStatusPill(badCtx, 240, 140, '追击 · 距1', true, VIEWPORT.width),
+        ).not.toThrow();
+        expect(() =>
+          scene.renderExploreStage(badCtx, vm, VIEWPORT.width, VIEWPORT.height, {
+            dungeonView,
+            cameraOverride: playerPos,
+            spritesOverride: twoChasers,
+          }),
+        ).not.toThrow();
+      }
+      expect(missingDrawSaveCalls - missingDrawRestoreCalls).toBe(0);
+
+      // 4. Mid-draw throw (stroke / fillText) unwinds saveDepth === 0; save() throwing never calls restore()
+      let depth = 0;
+      const throwingFillTextCtx = {
+        ...noSaveRestoreCtx,
+        save: () => {
+          depth += 1;
+        },
+        restore: () => {
+          depth -= 1;
+        },
+        fillText: () => {
+          throw new Error('mid-draw fillText boom');
+        },
+      } as unknown as CanvasRenderingContext2D;
+      expect(() =>
+        scene.drawEncounterStatusPill(throwingFillTextCtx, 240, 140, '追击 · 距1', true, VIEWPORT.width),
+      ).toThrow('mid-draw fillText boom');
+      expect(depth).toBe(0);
+
+      let restoreAfterSaveThrow = 0;
+      const throwingSaveCtx = {
+        ...noSaveRestoreCtx,
+        save: () => {
+          throw new Error('save boom');
+        },
+        restore: () => {
+          restoreAfterSaveThrow += 1;
+        },
+      } as unknown as CanvasRenderingContext2D;
+      expect(() =>
+        scene.drawEncounterStatusPill(throwingSaveCtx, 240, 140, '追击 · 距1', true, VIEWPORT.width),
+      ).toThrow('save boom');
+      expect(restoreAfterSaveThrow).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[R89-5][P2] preserves distinct valid placements of previously placed badges when an unfit cluster overflows tight [60, 100] band', () => {
+    // 1. 4 overlapping height=20 badges inside tight [60, 100] (capacity = 3 at gap=0: [60, 80, 100])
+    const unfitFourGap3: ChaserStatusBadgeRect[] = [
+      { id: 'b0', x: 100, y: 60, width: 80, height: 20 },
+      { id: 'b1', x: 100, y: 75, width: 80, height: 20 },
+      { id: 'b2', x: 100, y: 90, width: 80, height: 20 },
+      { id: 'b3', x: 100, y: 100, width: 80, height: 20 },
+    ];
+    expect(deoverlapChaserStatusBadges(unfitFourGap3, 4, 60, 100, 3)).toBe(4);
+    // Previously placed b0, b1, b2 must keep their exact distinct non-overlapping [60, 80, 100] positions (NEVER collapsed to y=60!)
+    expect(unfitFourGap3.slice(0, 3).map((b) => b.y)).toEqual([60, 80, 100]);
+    expect(rectsOverlap(unfitFourGap3[0]!, unfitFourGap3[1]!)).toBe(false);
+    expect(rectsOverlap(unfitFourGap3[1]!, unfitFourGap3[2]!)).toBe(false);
+    expect(rectsOverlap(unfitFourGap3[0]!, unfitFourGap3[2]!)).toBe(false);
+    // Unplaceable b3 stays finite and clamped within [60, 100]
+    expect(Number.isFinite(unfitFourGap3[3]!.y)).toBe(true);
+    expect(unfitFourGap3[3]!.y).toBeGreaterThanOrEqual(60);
+    expect(unfitFourGap3[3]!.y).toBeLessThanOrEqual(100);
+
+    // 2. Same unfit 4-badge cluster with gap=0 directly (exits on Pass 0)
+    const unfitFourGap0: ChaserStatusBadgeRect[] = [
+      { id: 'b0', x: 100, y: 60, width: 80, height: 20 },
+      { id: 'b1', x: 100, y: 75, width: 80, height: 20 },
+      { id: 'b2', x: 100, y: 90, width: 80, height: 20 },
+      { id: 'b3', x: 100, y: 100, width: 80, height: 20 },
+    ];
+    expect(deoverlapChaserStatusBadges(unfitFourGap0, 4, 60, 100, 0)).toBe(4);
+    expect(unfitFourGap0.slice(0, 3).map((b) => b.y)).toEqual([60, 80, 100]);
+    expect(unfitFourGap0[3]!.y).toBeGreaterThanOrEqual(60);
+    expect(unfitFourGap0[3]!.y).toBeLessThanOrEqual(100);
+
+    // 3. 5-badge overflow in [60, 100] + unrelated horizontally disjoint badge (must stay at 0px drift)
+    const unfitFivePlusFar: ChaserStatusBadgeRect[] = [
+      { id: 'b0', x: 100, y: 60, width: 80, height: 20 },
+      { id: 'b1', x: 100, y: 65, width: 80, height: 20 },
+      { id: 'b2', x: 100, y: 70, width: 80, height: 20 },
+      { id: 'b3', x: 100, y: 85, width: 80, height: 20 },
+      { id: 'b4', x: 100, y: 100, width: 80, height: 20 },
+      { id: 'far', x: 260, y: 78, width: 40, height: 20 },
+    ];
+    expect(deoverlapChaserStatusBadges(unfitFivePlusFar, 6, 60, 100, 3)).toBe(6);
+    // b0..b2 compact cleanly to {b0=60, b2=80, b1=100}; subsequent unfit b3 & b4 must preserve those 3 distinct non-overlapping placements
+    expect(unfitFivePlusFar.slice(0, 3).map((b) => b.y)).toEqual([60, 100, 80]);
+    expect(rectsOverlap(unfitFivePlusFar[0]!, unfitFivePlusFar[1]!)).toBe(false);
+    expect(rectsOverlap(unfitFivePlusFar[1]!, unfitFivePlusFar[2]!)).toBe(false);
+    expect(rectsOverlap(unfitFivePlusFar[0]!, unfitFivePlusFar[2]!)).toBe(false);
+    expect(unfitFivePlusFar[5]!.y).toBe(78);
+    for (const slot of unfitFivePlusFar) {
+      expect(Number.isFinite(slot.y)).toBe(true);
+      expect(slot.y).toBeGreaterThanOrEqual(60);
+      expect(slot.y).toBeLessThanOrEqual(100);
+    }
+
+    // 4. Unfit 3-badge cluster in [60, 90] (capacity = 2: [60, 83]) must preserve 0px overlap between b0 and b1
+    const unfitThree: ChaserStatusBadgeRect[] = [
+      { id: 't0', x: 100, y: 60, width: 80, height: 20 },
+      { id: 't1', x: 100, y: 70, width: 80, height: 20 },
+      { id: 't2', x: 100, y: 90, width: 80, height: 20 },
+    ];
+    expect(deoverlapChaserStatusBadges(unfitThree, 3, 60, 90, 3)).toBe(3);
+    expect(unfitThree[0]!.y).toBe(60);
+    expect(unfitThree[1]!.y).toBe(83);
+    expect(rectsOverlap(unfitThree[0]!, unfitThree[1]!)).toBe(false);
+    expect(unfitThree[2]!.y).toBeGreaterThanOrEqual(60);
+    expect(unfitThree[2]!.y).toBeLessThanOrEqual(90);
+
+    // 5. Permutation determinism under unfit overflow
+    const perm: ChaserStatusBadgeRect[] = [
+      { id: 'b3', x: 100, y: 100, width: 80, height: 20 },
+      { id: 'b1', x: 100, y: 75, width: 80, height: 20 },
+      { id: 'b0', x: 100, y: 60, width: 80, height: 20 },
+      { id: 'b2', x: 100, y: 90, width: 80, height: 20 },
+    ];
+    deoverlapChaserStatusBadges(perm, 4, 60, 100, 3);
+    expect(Object.fromEntries(perm.map((b) => [b.id, b.y]))).toEqual(
+      Object.fromEntries(unfitFourGap3.map((b) => [b.id, b.y])),
+    );
+  });
 });

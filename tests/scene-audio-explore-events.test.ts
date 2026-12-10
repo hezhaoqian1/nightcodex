@@ -1959,4 +1959,43 @@ describe('Wave 2B Review Fixes (#1 live reward skip dedup & #3 non-explore chase
       scene.dispose();
     }
   });
+
+  it('R8 #4 (P2): seeds knownChasingEncounterIds on create()/restore so an already-chasing encounter does not false-alarm on the first step after reload', () => {
+    const scene = createBootedScene();
+    try {
+      const base = makeBaseRun(12005);
+      const alreadyChasing = {
+        ...base.dungeon.encounters[0]!,
+        id: 'enc_restored_chasing',
+        resolved: false,
+        aiState: 'chasing' as const,
+      };
+      const restoredState: RunState = {
+        ...base,
+        phase: 'explore',
+        dungeon: { ...base.dungeon, encounters: [alreadyChasing] },
+      };
+
+      // Simulate recreate / boot with an already-chasing encounter in runState
+      scene.teardownResources(false);
+      scene.runState = restoredState;
+      scene.knownChasingEncounterIds.clear();
+      scene.pendingNewChaseAlert = false;
+      scene.create();
+
+      expect(scene.knownChasingEncounterIds.has('enc_restored_chasing')).toBe(true);
+
+      const alarmSpy = vi.spyOn(scene.audio, 'playVaultAlarmSfx').mockReturnValue(true);
+      const nextState: RunState = {
+        ...restoredState,
+        tick: restoredState.tick + 1,
+        lastEvents: [{ type: 'waited', tick: restoredState.tick + 1 }],
+      };
+      scene.updatePresentationState({ type: 'wait' }, restoredState, nextState, null);
+      scene.triggerFeedbackForStep(nextState, makeExploreVm(scene), null);
+      expect(alarmSpy).not.toHaveBeenCalled();
+    } finally {
+      scene.dispose();
+    }
+  });
 });

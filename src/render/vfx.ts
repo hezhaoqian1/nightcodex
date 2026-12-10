@@ -866,6 +866,61 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): voi
   }
 }
 
+function setFontSafe(ctx: CanvasRenderingContext2D, font: string): boolean {
+  try {
+    ctx.font = font;
+    return true;
+  } catch {
+    // Degrade cleanly on read-only/restricted Canvas2D mock contexts.
+    return false;
+  }
+}
+
+function applyFontSafe(ctx: CanvasRenderingContext2D, targetFont: string): boolean {
+  let currentFont: unknown;
+  try {
+    currentFont = ctx.font;
+  } catch {
+    currentFont = undefined;
+  }
+  if (currentFont === targetFont) {
+    return true;
+  }
+  return setFontSafe(ctx, targetFont);
+}
+
+function hasVfxPathOps(ctx: CanvasRenderingContext2D): boolean {
+  return (
+    typeof ctx.beginPath === 'function' &&
+    typeof ctx.moveTo === 'function' &&
+    typeof ctx.lineTo === 'function' &&
+    typeof ctx.closePath === 'function'
+  );
+}
+
+function hasVfxCanvasContext(
+  ctx: CanvasRenderingContext2D | null | undefined,
+  layer: 'all' | 'world' | 'overlay' = 'all',
+): ctx is CanvasRenderingContext2D {
+  if (
+    ctx == null ||
+    typeof ctx !== 'object' ||
+    typeof ctx.save !== 'function' ||
+    typeof ctx.restore !== 'function' ||
+    typeof ctx.translate !== 'function' ||
+    typeof ctx.scale !== 'function' ||
+    typeof ctx.rotate !== 'function' ||
+    typeof ctx.stroke !== 'function' ||
+    typeof ctx.fill !== 'function'
+  ) {
+    return false;
+  }
+  if (hasVfxPathOps(ctx)) {
+    return true;
+  }
+  return layer === 'overlay' && typeof ctx.fillRect === 'function';
+}
+
 function strokeRectSafe(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -875,6 +930,9 @@ function strokeRectSafe(
 ): void {
   if (typeof ctx.strokeRect === 'function') {
     ctx.strokeRect(x, y, w, h);
+    return;
+  }
+  if (!hasVfxPathOps(ctx)) {
     return;
   }
   ctx.beginPath();
@@ -3429,44 +3487,49 @@ export class BattleVfxDirector {
 
     let nextHitstopRemainingMs = 0;
 
-    // 1. Account for already-active hitstop spanning [0, hitstopRemainingMs] in this frame.
-    if (this.hitstopRemainingMs > TIME_EPSILON_MS) {
-      const remainingAfterFrame = this.hitstopRemainingMs - realDtMs;
-      if (remainingAfterFrame > nextHitstopRemainingMs) {
-        nextHitstopRemainingMs = remainingAfterFrame;
+    if (this.reducedMotion) {
+      this.hitstopRemainingMs = 0;
+      this.pendingHitstops.length = 0;
+    } else {
+      // 1. Account for already-active hitstop spanning [0, hitstopRemainingMs] in this frame.
+      if (this.hitstopRemainingMs > TIME_EPSILON_MS) {
+        const remainingAfterFrame = this.hitstopRemainingMs - realDtMs;
+        if (remainingAfterFrame > nextHitstopRemainingMs) {
+          nextHitstopRemainingMs = remainingAfterFrame;
+        }
+        const consumed = Math.min(this.hitstopRemainingMs, realDtMs);
+        if (consumed > TIME_EPSILON_MS) {
+          this.frameFreezeStarts.push(0);
+          this.frameFreezeEnds.push(consumed);
+        }
       }
-      const consumed = Math.min(this.hitstopRemainingMs, realDtMs);
-      if (consumed > TIME_EPSILON_MS) {
-        this.frameFreezeStarts.push(0);
-        this.frameFreezeEnds.push(consumed);
-      }
-    }
 
-    // 2. Advance pending delayed hitstops BEFORE computing simDtMs so any delayed beat
-    //    landing on or before realDtMs freezes its own beat immediately on the crossing frame.
-    if (this.pendingHitstops.length > 0) {
-      for (let i = 0; i < this.pendingHitstops.length; i++) {
-        const pending = this.pendingHitstops[i];
-        if (pending === undefined) {
-          continue;
-        }
-        const triggerTau = pending.delayRemainingMs;
-        pending.delayRemainingMs -= realDtMs;
-        if (pending.delayRemainingMs <= TIME_EPSILON_MS) {
-          const startTau = clamp(triggerTau, 0, realDtMs);
-          const endTau = startTau + pending.durationMs;
-          const remainingAfterFrame = endTau - realDtMs;
-          if (remainingAfterFrame > nextHitstopRemainingMs) {
-            nextHitstopRemainingMs = remainingAfterFrame;
+      // 2. Advance pending delayed hitstops BEFORE computing simDtMs so any delayed beat
+      //    landing on or before realDtMs freezes its own beat immediately on the crossing frame.
+      if (this.pendingHitstops.length > 0) {
+        for (let i = 0; i < this.pendingHitstops.length; i++) {
+          const pending = this.pendingHitstops[i];
+          if (pending === undefined) {
+            continue;
           }
-          const freezeEnd = Math.min(endTau, realDtMs);
-          if (freezeEnd > startTau + TIME_EPSILON_MS) {
-            this.frameFreezeStarts.push(startTau);
-            this.frameFreezeEnds.push(freezeEnd);
+          const triggerTau = pending.delayRemainingMs;
+          pending.delayRemainingMs -= realDtMs;
+          if (pending.delayRemainingMs <= TIME_EPSILON_MS) {
+            const startTau = clamp(triggerTau, 0, realDtMs);
+            const endTau = startTau + pending.durationMs;
+            const remainingAfterFrame = endTau - realDtMs;
+            if (remainingAfterFrame > nextHitstopRemainingMs) {
+              nextHitstopRemainingMs = remainingAfterFrame;
+            }
+            const freezeEnd = Math.min(endTau, realDtMs);
+            if (freezeEnd > startTau + TIME_EPSILON_MS) {
+              this.frameFreezeStarts.push(startTau);
+              this.frameFreezeEnds.push(freezeEnd);
+            }
           }
         }
+        compactInPlace(this.pendingHitstops, isPendingHitstopActive);
       }
-      compactInPlace(this.pendingHitstops, isPendingHitstopActive);
     }
 
     this.hitstopRemainingMs =
@@ -3494,20 +3557,27 @@ export class BattleVfxDirector {
     compactInPlace(this.stageEffects, isNotBossIntro);
   }
 
+  private static readonly MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
   private bossVignetteCache: { canvas: HTMLCanvasElement; w: number; h: number } | null = null;
-  private bossVignetteCacheUnavailable = false;
+  private vignetteOffscreenFactory: object | null = null;
+  private vignetteOffscreenFailures = 0;
+
+  private recordVignetteOffscreenFailure(latchImmediately: boolean): void {
+    this.vignetteOffscreenFailures = latchImmediately
+      ? BattleVfxDirector.MAX_CONSECUTIVE_OFFSCREEN_FAILURES
+      : this.vignetteOffscreenFailures + 1;
+  }
 
   /**
    * Pre-allocates and rasterizes the static boss-intro vignette offscreen canvas
    * ahead of combat so entering a boss battle never hitches mid-frame.
    */
   public prewarm(width = 1280, height = 720): void {
-    this.ensureBossVignetteCache(width, height);
+    this.ensureBossVignetteCache(width, height, true);
   }
 
-  private ensureBossVignetteCache(width: number, height: number): void {
+  private ensureBossVignetteCache(width: number, height: number, latchOnFirstFailure = false): void {
     if (
-      this.bossVignetteCacheUnavailable ||
       typeof document !== 'object' ||
       document === null ||
       typeof document.createElement !== 'function' ||
@@ -3525,56 +3595,86 @@ export class BattleVfxDirector {
     ) {
       return;
     }
+    const factory: object = document.createElement;
+    if (this.vignetteOffscreenFactory !== factory) {
+      this.vignetteOffscreenFactory = factory;
+      this.vignetteOffscreenFailures = 0;
+    }
+    if (
+      this.bossVignetteCache === null &&
+      this.vignetteOffscreenFailures >= BattleVfxDirector.MAX_CONSECUTIVE_OFFSCREEN_FAILURES
+    ) {
+      return;
+    }
     const prevCache = this.bossVignetteCache;
     let off: HTMLCanvasElement | null = prevCache?.canvas ?? null;
-    // Detach cache immediately BEFORE mutating canvas dimensions so any throw/failure never leaves stale metadata.
-    this.bossVignetteCache = null;
-    let cached = false;
-    try {
-      if (off === null) {
+    if (off === null) {
+      try {
         off = document.createElement('canvas');
+      } catch {
+        this.bossVignetteCache = null;
+        this.recordVignetteOffscreenFailure(latchOnFirstFailure);
+        return;
       }
-      if (off && typeof off === 'object' && typeof off.getContext === 'function') {
-        off.width = width;
-        off.height = height;
-        const offCtx = off.getContext('2d');
-        if (
-          offCtx &&
-          typeof offCtx.createRadialGradient === 'function' &&
-          typeof offCtx.fillRect === 'function'
-        ) {
-          const cx = width * 0.5;
-          const cy = height * 0.5;
-          const innerR = Math.min(width, height) * 0.24;
-          const outerR = Math.hypot(cx, cy);
-          const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
-            | CanvasGradient
-            | null
-            | undefined;
-          if (grad != null && typeof grad.addColorStop === 'function') {
-            grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-            grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
-            if (typeof offCtx.clearRect === 'function') {
-              offCtx.clearRect(0, 0, width, height);
-            }
-            offCtx.fillStyle = grad;
-            offCtx.fillRect(0, 0, width, height);
-            this.bossVignetteCache = { canvas: off, w: width, h: height };
-            cached = true;
-          }
-        }
-      }
-    } catch {
-      cached = false;
     }
-    if (!cached) {
+    if (!off || typeof off !== 'object' || typeof off.getContext !== 'function') {
+      this.bossVignetteCache = null;
+      this.recordVignetteOffscreenFailure(latchOnFirstFailure);
       zeroCanvasSafe(off);
       if (prevCache !== null && prevCache.canvas !== off) {
         zeroCanvasSafe(prevCache.canvas);
       }
-      this.bossVignetteCache = null;
-      this.bossVignetteCacheUnavailable = true;
+      return;
     }
+    // Detach cache immediately BEFORE mutating canvas dimensions so any throw/failure never leaves stale metadata.
+    this.bossVignetteCache = null;
+    try {
+      off.width = width;
+      off.height = height;
+    } catch {
+      this.recordVignetteOffscreenFailure(latchOnFirstFailure);
+      zeroCanvasSafe(off);
+      return;
+    }
+    let offCtx: CanvasRenderingContext2D | null = null;
+    try {
+      offCtx = off.getContext('2d');
+    } catch {
+      offCtx = null;
+    }
+    if (
+      offCtx &&
+      typeof offCtx.createRadialGradient === 'function' &&
+      typeof offCtx.fillRect === 'function'
+    ) {
+      try {
+        const cx = width * 0.5;
+        const cy = height * 0.5;
+        const innerR = Math.min(width, height) * 0.24;
+        const outerR = Math.hypot(cx, cy);
+        const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
+          | CanvasGradient
+          | null
+          | undefined;
+        if (grad != null && typeof grad.addColorStop === 'function') {
+          grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+          grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
+          if (typeof offCtx.clearRect === 'function') {
+            offCtx.clearRect(0, 0, width, height);
+          }
+          offCtx.fillStyle = grad;
+          offCtx.fillRect(0, 0, width, height);
+          this.vignetteOffscreenFailures = 0;
+          this.bossVignetteCache = { canvas: off, w: width, h: height };
+          return;
+        }
+      } catch {
+        // Degrade cleanly on restricted/mock offscreen Canvas2D contexts.
+      }
+    }
+    this.recordVignetteOffscreenFailure(latchOnFirstFailure);
+    zeroCanvasSafe(off);
+    this.bossVignetteCache = null;
   }
 
   public clear(releaseCaches = false): void {
@@ -3603,12 +3703,13 @@ export class BattleVfxDirector {
     this.unitMotions.length = 0;
     this.hitFlashes.length = 0;
     if (releaseCaches) {
+      this.vignetteOffscreenFactory = null;
+      this.vignetteOffscreenFailures = 0;
       if (this.bossVignetteCache !== null) {
         const prevVignette = this.bossVignetteCache;
         this.bossVignetteCache = null;
         zeroCanvasSafe(prevVignette.canvas);
       }
-      this.bossVignetteCacheUnavailable = false;
     }
 
     for (let i = 0; i < this.particleCapacity; i++) {
@@ -4336,7 +4437,7 @@ export class BattleVfxDirector {
     height: number,
     layer: 'all' | 'world' | 'overlay' = 'all',
   ): void {
-    if (ctx == null || typeof ctx !== 'object') {
+    if (!hasVfxCanvasContext(ctx, layer)) {
       return;
     }
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
@@ -4865,12 +4966,13 @@ export class BattleVfxDirector {
         slot.vy = Math.sin(bounceAngle) * speed;
         slot.ay = 60;
         slot.drag = 5.0;
-        slot.size = (2.8 + rng() * 1.8) * absorbScale;
+        slot.size = Math.max(3.0, (3.4 + rng() * 2.0) * absorbScale);
         slot.angle = bounceAngle;
         slot.spin = 0;
-        slot.color = i % 2 === 0 ? PALETTE.elWater : PALETTE.jadeBright;
+        slot.color =
+          i === 0 ? PALETTE.amberBright : i % 2 === 1 ? PALETTE.jadeBright : PALETTE.elWater;
         slot.accentColor = PALETTE.inkDeep;
-        slot.alpha = 0.88;
+        slot.alpha = 0.92;
         slot.freezeDuringHitstop = true;
         slot.suppressCoreFlare = true;
       }
@@ -6382,7 +6484,7 @@ export class BattleVfxDirector {
       targetPos.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 6,
       text,
       21,
-      PALETTE.clanEcho,
+      PALETTE.elMetal,
       null,
       false,
       rng,
@@ -6392,7 +6494,7 @@ export class BattleVfxDirector {
       safeDelay,
       {
         category: 'damage',
-        priority: 3,
+        priority: 4,
         numericTotal: echoNum,
         damageKind: 'echo',
         effectiveness: null,
@@ -7167,12 +7269,18 @@ export class BattleVfxDirector {
   }
 
   private applyHitstop(durationMs: number): void {
+    if (this.reducedMotion) {
+      return;
+    }
     if (durationMs > this.hitstopRemainingMs) {
       this.hitstopRemainingMs = durationMs;
     }
   }
 
   private scheduleHitstop(durationMs: number, delayMs = 0): void {
+    if (this.reducedMotion) {
+      return;
+    }
     if (delayMs > 0) {
       while (this.pendingHitstops.length >= BattleVfxDirector.MAX_PENDING_HITSTOPS) {
         this.pendingHitstops.shift();
@@ -8235,7 +8343,7 @@ export class BattleVfxDirector {
         }
       }
 
-      // B. Same-target, same-beat damage consolidation (sum numbers, promote crit > advantage > neutral > disadvantage, merge echo into hit/crit or echo+echo, sum corrode+corrode)
+      // B. Same-target, same-beat damage consolidation (sum numbers, promote crit > advantage > neutral > disadvantage, keep echo distinct from neutral/disadvantage direct hits while merging echo+echo, elevated crit/advantage climax+echo, and corrode+corrode)
       if (category === 'damage' && damageKind !== null) {
         for (let i = this.callouts.length - 1; i >= 0; i--) {
           const existing = this.callouts[i];
@@ -8250,11 +8358,22 @@ export class BattleVfxDirector {
           }
           const exKind = existing.damageKind;
           const bothCorrode = exKind === 'corrode' && damageKind === 'corrode';
-          const compatibleDirectOrEcho = exKind !== 'corrode' && damageKind !== 'corrode';
-          if (!bothCorrode && !compatibleDirectOrEcho) {
+          const bothEcho = exKind === 'echo' && damageKind === 'echo';
+          const bothDirect =
+            (exKind === 'hit' || exKind === 'crit') &&
+            (damageKind === 'hit' || damageKind === 'crit');
+          const isEchoDirectClimaxMerge =
+            (exKind === 'echo' &&
+              (damageKind === 'crit' || (damageKind === 'hit' && effectiveness === 'advantage'))) ||
+            (damageKind === 'echo' &&
+              (exKind === 'crit' || (exKind === 'hit' && existing.effectiveness === 'advantage')));
+          if (!bothCorrode && !bothEcho && !bothDirect && !isEchoDirectClimaxMerge) {
             continue;
           }
-          const nextTotal = sumNullablePositive(existing.numericTotal, numericTotal);
+          let targetIdx = i;
+          let mergedTotal = sumNullablePositive(existing.numericTotal, numericTotal);
+          let mergedAge = mergeCoalescedAgeMs(existing.ageMs, startAge);
+          let mergedDurationMs = Math.max(existing.durationMs, totalMs);
           let nextDamageKind: CalloutDamageKind;
           let nextEff: CalloutEffectiveness;
           let nextFs: number;
@@ -8270,62 +8389,103 @@ export class BattleVfxDirector {
             nextColor = PALETTE.clanCorrode;
             nextPriority = Math.max(existing.priority, priority);
             nextElement = null;
-            nextText = nextTotal !== null ? `蚀 -${nextTotal}` : '蚀';
-          } else if (exKind === 'echo' && damageKind === 'echo') {
+            nextText = mergedTotal !== null ? `蚀 -${mergedTotal}` : '蚀';
+          } else if (bothEcho) {
             nextDamageKind = 'echo';
             nextEff = null;
             nextFs = Math.max(existing.fontSize, safeFs);
-            nextColor = PALETTE.clanEcho;
+            nextColor = PALETTE.elMetal;
             nextPriority = Math.max(existing.priority, priority);
             nextElement = null;
-            nextText = nextTotal !== null ? `回声 ${nextTotal}` : '回声';
+            nextText = mergedTotal !== null ? `回声 ${mergedTotal}` : '回声';
           } else {
-            const nextIsCrit = exKind === 'crit' || damageKind === 'crit';
-            nextDamageKind = nextIsCrit ? 'crit' : 'hit';
+            let mergedIsCrit = exKind === 'crit' || damageKind === 'crit';
             const exEff = exKind === 'echo' ? null : existing.effectiveness;
             const inEff = damageKind === 'echo' ? null : effectiveness;
-            nextEff =
+            let mergedEff: CalloutEffectiveness =
               getEffectivenessRank(inEff) >= getEffectivenessRank(exEff)
                 ? (inEff ?? exEff ?? 'neutral')
                 : (exEff ?? 'neutral');
-            nextFs = nextIsCrit
-              ? 30
-              : nextEff === 'advantage'
-                ? 26
-                : nextEff === 'disadvantage'
-                  ? 17
-                  : 20;
-            nextColor =
-              nextIsCrit || nextEff === 'advantage'
-                ? PALETTE.amberBright
-                : nextEff === 'disadvantage'
-                  ? PALETTE.textSecondary
-                  : PALETTE.textPrimary;
-            nextPriority = nextIsCrit ? 5 : nextEff === 'advantage' ? 4 : 3;
             const incomingPromotes =
               (damageKind === 'crit' && exKind !== 'crit') ||
               getEffectivenessRank(inEff) > getEffectivenessRank(exEff);
-            nextElement =
-              nextIsCrit || nextEff === 'advantage'
+            let mergedElement: ElementId | null =
+              mergedIsCrit || mergedEff === 'advantage'
                 ? incomingPromotes
                   ? (safeElement ?? existing.element)
                   : (existing.element ?? safeElement)
                 : null;
-            if (nextIsCrit) {
+
+            if (mergedIsCrit || mergedEff === 'advantage') {
+              for (let j = this.callouts.length - 1; j >= 0; j--) {
+                if (j === targetIdx) {
+                  continue;
+                }
+                const sibling = this.callouts[j];
+                if (
+                  sibling === undefined ||
+                  sibling.category !== 'damage' ||
+                  sibling.damageKind === null ||
+                  sibling.damageKind === 'corrode' ||
+                  !isSameClarityTarget(sibling, targetId, x, y) ||
+                  Math.abs(sibling.ageMs - startAge) > CLARITY_SAME_BEAT_WINDOW_MS + TIME_EPSILON_MS
+                ) {
+                  continue;
+                }
+                mergedTotal = sumNullablePositive(mergedTotal, sibling.numericTotal);
+                mergedAge = mergeCoalescedAgeMs(mergedAge, sibling.ageMs);
+                mergedDurationMs = Math.max(mergedDurationMs, sibling.durationMs);
+                const sibIsCrit = sibling.damageKind === 'crit';
+                const sibEff = sibling.damageKind === 'echo' ? null : sibling.effectiveness;
+                const sibPromotes =
+                  (sibIsCrit && !mergedIsCrit) ||
+                  getEffectivenessRank(sibEff) > getEffectivenessRank(mergedEff);
+                mergedIsCrit = mergedIsCrit || sibIsCrit;
+                if (getEffectivenessRank(sibEff) > getEffectivenessRank(mergedEff)) {
+                  mergedEff = sibEff ?? mergedEff;
+                }
+                mergedElement = sibPromotes
+                  ? (sibling.element ?? mergedElement)
+                  : (mergedElement ?? sibling.element);
+                this.callouts.splice(j, 1);
+                if (j < targetIdx) {
+                  targetIdx -= 1;
+                }
+              }
+            }
+
+            nextDamageKind = mergedIsCrit ? 'crit' : 'hit';
+            nextEff = mergedEff;
+            nextFs = mergedIsCrit
+              ? 30
+              : mergedEff === 'advantage'
+                ? 26
+                : mergedEff === 'disadvantage'
+                  ? 17
+                  : 20;
+            nextColor =
+              mergedIsCrit || mergedEff === 'advantage'
+                ? PALETTE.amberBright
+                : mergedEff === 'disadvantage'
+                  ? PALETTE.textSecondary
+                  : PALETTE.textPrimary;
+            nextPriority = mergedIsCrit ? 5 : mergedEff === 'advantage' ? 4 : 3;
+            nextElement = mergedIsCrit || mergedEff === 'advantage' ? mergedElement : null;
+            if (mergedIsCrit) {
               const relSuffix =
-                nextEff === 'advantage' ? ' 克▲' : nextEff === 'disadvantage' ? ' 阻▼' : '';
-              nextText = nextTotal !== null ? `${nextTotal} 暴击${relSuffix}` : `暴击${relSuffix}`;
-            } else if (nextEff === 'advantage') {
-              nextText = nextTotal !== null ? `${nextTotal} 克▲` : '克▲';
-            } else if (nextEff === 'disadvantage') {
-              nextText = nextTotal !== null ? `${nextTotal} 阻▼` : '阻▼';
+                mergedEff === 'advantage' ? ' 克▲' : mergedEff === 'disadvantage' ? ' 阻▼' : '';
+              nextText =
+                mergedTotal !== null ? `${mergedTotal} 暴击${relSuffix}` : `暴击${relSuffix}`;
+            } else if (mergedEff === 'advantage') {
+              nextText = mergedTotal !== null ? `${mergedTotal} 克▲` : '克▲';
+            } else if (mergedEff === 'disadvantage') {
+              nextText = mergedTotal !== null ? `${mergedTotal} 阻▼` : '阻▼';
             } else {
-              nextText = nextTotal !== null ? String(nextTotal) : existing.baseText || text;
+              nextText = mergedTotal !== null ? String(mergedTotal) : existing.baseText || text;
             }
           }
 
-          const nextAge = mergeCoalescedAgeMs(existing.ageMs, startAge);
-          existing.numericTotal = nextTotal;
+          existing.numericTotal = mergedTotal;
           existing.damageKind = nextDamageKind;
           existing.effectiveness = nextEff;
           if (existing.fontSize !== nextFs) {
@@ -8343,8 +8503,8 @@ export class BattleVfxDirector {
           existing.element = nextElement;
           existing.baseText = nextText;
           existing.text = nextText;
-          existing.ageMs = nextAge;
-          existing.durationMs = Math.max(existing.durationMs, totalMs);
+          existing.ageMs = mergedAge;
+          existing.durationMs = mergedDurationMs;
           existing.cachedTextWidth = undefined;
           const nextPopScale = resolveCalloutPopScale(
             reducedStimulusNow,
@@ -8375,8 +8535,8 @@ export class BattleVfxDirector {
             existing.y,
             nextHalfW,
             nextHalfH,
-            i,
-            nextAge,
+            targetIdx,
+            mergedAge,
             existing.text,
             existing.fontSize,
             existing.element !== null,
@@ -10435,11 +10595,182 @@ export class BattleVfxDirector {
       this.drawDefeatElementalAccent(ctx, effect, t, rs, s, backRow);
     }
 
+    // 5c. Full-mode mid-body soul-shatter fissure cross & contracting 4-bracket collapse frame
+    //     (pure stroke-only, depth 2, zero curves, strictly omitted in calm modes to preserve rm/rs invariants)
+    if (!calm && t <= 0.78) {
+      const ft = clamp(t / 0.78, 0, 1);
+      const fissureEnv =
+        ft < 0.16 ? 0.78 + 0.22 * (ft / 0.16) : 1 - easeInOutQuad((ft - 0.16) / 0.84);
+      const fissureAlpha = alpha * fissureEnv;
+      if (fissureAlpha > 0.01) {
+        const centerY = backRow ? -6 : -10;
+        const minLocalY = backRow ? -34 : -66;
+        const maxLocalY = backRow ? 34 : 52;
+        const rFissure = Math.min(
+          backRow ? (isBoss ? 38 : 34) : isBoss ? 64 : 54,
+          (28 + 22 * e) * s,
+        );
+        const fx = rFissure * 0.84;
+        const fy = rFissure * 0.62;
+        const kink = Math.max(3.2, rFissure * 0.13);
+
+        const p0x = -fx;
+        const p0y = clamp(centerY - fy, minLocalY, maxLocalY);
+        const p1x = -fx * 0.32 + kink * 0.55;
+        const p1y = clamp(centerY - fy * 0.34 - kink * 0.72, minLocalY, maxLocalY);
+        const p2x = fx * 0.32 - kink * 0.55;
+        const p2y = clamp(centerY + fy * 0.34 + kink * 0.72, minLocalY, maxLocalY);
+        const p3x = fx;
+        const p3y = clamp(centerY + fy, minLocalY, maxLocalY);
+
+        const q0x = fx * 0.92;
+        const q0y = clamp(centerY - fy * 0.96, minLocalY, maxLocalY);
+        const q1x = fx * 0.28 + kink * 0.62;
+        const q1y = clamp(centerY - fy * 0.26 + kink * 0.68, minLocalY, maxLocalY);
+        const q2x = -fx * 0.28 - kink * 0.62;
+        const q2y = clamp(centerY + fy * 0.26 - kink * 0.68, minLocalY, maxLocalY);
+        const q3x = -fx * 0.92;
+        const q3y = clamp(centerY + fy * 0.96, minLocalY, maxLocalY);
+
+        ctx.lineCap = 'butt';
+        ctx.lineJoin = 'miter';
+
+        // 2-layer ink-backed diagonal jagged 3-segment soul-shatter X-fissure
+        ctx.beginPath();
+        ctx.moveTo(p0x, p0y);
+        ctx.lineTo(p1x, p1y);
+        ctx.lineTo(p2x, p2y);
+        ctx.lineTo(p3x, p3y);
+        ctx.moveTo(q0x, q0y);
+        ctx.lineTo(q1x, q1y);
+        ctx.lineTo(q2x, q2y);
+        ctx.lineTo(q3x, q3y);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, fissureAlpha * 0.88);
+        ctx.lineWidth = Math.max(2.6, (4.8 - ft * 2.2) * (isBoss ? 1.12 : 1));
+        ctx.stroke();
+        ctx.strokeStyle = withAlpha(effect.color, fissureAlpha * 0.96);
+        ctx.lineWidth = Math.max(1.3, (2.4 - ft * 1.1) * (isBoss ? 1.1 : 1));
+        ctx.stroke();
+
+        // Bright amber inner core crack hugging the central jagged X-intersection
+        ctx.beginPath();
+        ctx.moveTo(-fx * 0.68, clamp(centerY - fy * 0.68, minLocalY, maxLocalY));
+        ctx.lineTo(p1x, p1y);
+        ctx.lineTo(p2x, p2y);
+        ctx.lineTo(fx * 0.68, clamp(centerY + fy * 0.68, minLocalY, maxLocalY));
+        ctx.moveTo(fx * 0.64, clamp(centerY - fy * 0.66, minLocalY, maxLocalY));
+        ctx.lineTo(q1x, q1y);
+        ctx.lineTo(q2x, q2y);
+        ctx.lineTo(-fx * 0.64, clamp(centerY + fy * 0.66, minLocalY, maxLocalY));
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, fissureAlpha * 0.92);
+        ctx.lineWidth = Math.max(1.0, 1.5 - ft * 0.5);
+        ctx.stroke();
+
+        // Contracting 4-bracket inward seal collapse around creature core
+        const rOut = Math.min(backRow ? (isBoss ? 38 : 36) : isBoss ? 62 : 56, 46 * s);
+        const rIn = Math.min(backRow ? (isBoss ? 24 : 22) : isBoss ? 38 : 34, 24 * s);
+        const rBracket = rOut - (rOut - rIn) * e;
+        const bx = rBracket * 0.86;
+        const by = rBracket * 0.68;
+        const armX = Math.max(7, bx * 0.38);
+        const armY = Math.max(6, by * 0.42);
+
+        ctx.beginPath();
+        for (let i = 0; i < 4; i++) {
+          const sx = i === 0 || i === 3 ? -1 : 1;
+          const sy = i < 2 ? -1 : 1;
+          ctx.moveTo(
+            sx * (bx - armX),
+            clamp(centerY + sy * (by - armY * 0.18), minLocalY, maxLocalY),
+          );
+          ctx.lineTo(sx * bx, clamp(centerY + sy * by, minLocalY, maxLocalY));
+          ctx.lineTo(
+            sx * (bx - armX * 0.18),
+            clamp(centerY + sy * (by - armY), minLocalY, maxLocalY),
+          );
+        }
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, fissureAlpha * 0.84);
+        ctx.lineWidth = Math.max(2.2, (4.0 - ft * 1.6) * (isBoss ? 1.15 : 1));
+        ctx.stroke();
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, fissureAlpha * (isBoss ? 0.95 : 0.92));
+        ctx.lineWidth = Math.max(1.2, (isBoss ? 2.6 : 2.2) - ft * 0.8);
+        ctx.stroke();
+
+        // Boss KO outer dangerCoral seal-collapse echo frame
+        if (isBoss) {
+          const bx2 = Math.min(backRow ? 36 : 62, bx * 1.12);
+          const by2 = Math.min(backRow ? 28 : 48, by * 1.12);
+          const armX2 = Math.max(8, bx2 * 0.36);
+          const armY2 = Math.max(7, by2 * 0.4);
+          ctx.beginPath();
+          for (let i = 0; i < 4; i++) {
+            const sx = i === 0 || i === 3 ? -1 : 1;
+            const sy = i < 2 ? -1 : 1;
+            ctx.moveTo(
+              sx * (bx2 - armX2),
+              clamp(centerY + sy * (by2 - armY2 * 0.18), minLocalY, maxLocalY),
+            );
+            ctx.lineTo(sx * bx2, clamp(centerY + sy * by2, minLocalY, maxLocalY));
+            ctx.lineTo(
+              sx * (bx2 - armX2 * 0.18),
+              clamp(centerY + sy * (by2 - armY2), minLocalY, maxLocalY),
+            );
+          }
+          ctx.strokeStyle = withAlpha(PALETTE.inkDeep, fissureAlpha * 0.72);
+          ctx.lineWidth = Math.max(1.8, 3.0 - ft * 0.8);
+          ctx.stroke();
+          ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, fissureAlpha * 0.9);
+          ctx.lineWidth = Math.max(1.2, 1.8 - ft * 0.5);
+          ctx.stroke();
+        }
+      }
+    }
+
     // 6. Vertical ascending spirit light-columns & 16 rising glowing spirit motes (skipped in reducedMotion)
     if (!rm) {
       ctx.lineCap = 'round';
       const colCount = isBoss ? 7 : 5;
       const colDenom = Math.max(1, colCount - 1);
+      const centerColW = Math.max(0.9, (calm ? 2.4 : 2.8) * (1 - t * 0.4));
+      const sideColW = Math.max(0.9, (calm ? 1.4 : 1.7) * (1 - t * 0.4));
+
+      // Full-mode batched dark-ink contrast backing strictly beneath all bright spirit beams
+      if (!calm) {
+        // Outer flanking column ink backing
+        ctx.beginPath();
+        for (let c = 0; c < colCount; c++) {
+          const norm = (c / colDenom) * 2 - 1;
+          if (Math.abs(norm) <= 0.55) continue;
+          const cx = norm * (isBoss ? 48 : 34) * s;
+          const colH = Math.min(
+            backRow ? 58 : 96,
+            (56 + (1 - Math.abs(norm)) * 46) * (0.35 + 0.65 * e) * s,
+          );
+          ctx.moveTo(cx, groundY - 4);
+          ctx.lineTo(cx, groundY - 4 - colH);
+        }
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.56);
+        ctx.lineWidth = sideColW + 2.2;
+        ctx.stroke();
+
+        // Inner core column ink backing (bolder halo around center dissolution beams)
+        ctx.beginPath();
+        for (let c = 0; c < colCount; c++) {
+          const norm = (c / colDenom) * 2 - 1;
+          if (Math.abs(norm) > 0.55) continue;
+          const cx = norm * (isBoss ? 48 : 34) * s;
+          const colH = Math.min(
+            backRow ? 58 : 96,
+            (56 + (1 - Math.abs(norm)) * 46) * (0.35 + 0.65 * e) * s,
+          );
+          ctx.moveTo(cx, groundY - 4);
+          ctx.lineTo(cx, groundY - 4 - colH);
+        }
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.72);
+        ctx.lineWidth = centerColW + 2.2;
+        ctx.stroke();
+      }
+
       for (let c = 0; c < colCount; c++) {
         const norm = (c / colDenom) * 2 - 1;
         const cx = norm * (isBoss ? 48 : 34) * s;
@@ -10447,7 +10778,8 @@ export class BattleVfxDirector {
           backRow ? 58 : 96,
           (56 + (1 - Math.abs(norm)) * 46) * (0.35 + 0.65 * e) * s,
         );
-        const colAlpha = alpha * (0.64 - Math.abs(norm) * 0.2);
+        const colW = c === Math.floor(colCount / 2) ? centerColW : sideColW;
+        const colAlpha = alpha * ((calm ? 0.64 : 0.78) - Math.abs(norm) * (calm ? 0.2 : 0.18));
         ctx.beginPath();
         ctx.moveTo(cx, groundY - 4);
         ctx.lineTo(cx, groundY - 4 - colH);
@@ -10455,7 +10787,7 @@ export class BattleVfxDirector {
           c % 2 === 0 ? PALETTE.jadeBright : PALETTE.amberBright,
           rs ? Math.min(0.55, colAlpha) : colAlpha,
         );
-        ctx.lineWidth = Math.max(0.9, (c === Math.floor(colCount / 2) ? 2.4 : 1.4) * (1 - t * 0.4));
+        ctx.lineWidth = colW;
         ctx.stroke();
       }
 
@@ -10484,7 +10816,7 @@ export class BattleVfxDirector {
         ctx.moveTo(curX - moteH * 0.42, curY - moteH * 0.25);
         ctx.lineTo(curX + moteH * 0.42, curY - moteH * 0.25);
         ctx.strokeStyle = withAlpha(moteColor, moteAlpha);
-        ctx.lineWidth = Math.max(1, 1.8 - t * 0.5);
+        ctx.lineWidth = calm ? Math.max(1, 1.8 - t * 0.5) : Math.max(1.2, 2.2 - t * 0.5);
         ctx.stroke();
       }
     }
@@ -10999,24 +11331,43 @@ export class BattleVfxDirector {
   }
 
   private drawShieldAbsorb(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      effect.ageMs < 0 ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0
+    ) {
+      return;
+    }
+
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
     const alphaScale = rm ? 0.52 : rs ? 0.72 : 1;
     const rawAlpha = t < 0.16 ? 0.45 + 0.55 * (t / 0.16) : 1 - easeInOutQuad((t - 0.16) / 0.84);
     const alpha = rawAlpha * alphaScale;
-    if (alpha <= 0.01) return;
+    if (!Number.isFinite(alpha) || alpha <= 0.01) return;
 
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
     const maxHexR = backRow ? 46 : 64;
+    const maxOuterR = maxHexR + 10;
     const s = effect.scale;
     const e = rm || rs ? 0.48 : easeOutCubic(t);
     const hexR = Math.min(maxHexR, (30 + 22 * e) * s);
-    const arcR = Math.min(maxHexR + 6, (34 + 18 * e) * s);
+    const arcR = Math.min(maxHexR + 4, (34 + 18 * e) * s);
+    const facingAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const widthDecay = rs ? 0.82 : 1 - t * 0.45;
+    const innerWidthDecay = rs ? 0.82 : 1 - t * 0.4;
 
+    const baseAlpha = readBaseAlpha(ctx);
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
+      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
 
       // 1. Concentric hexagonal jade shield ripple (flat-top hex matching statusAura shield)
       ctx.beginPath();
@@ -11032,46 +11383,97 @@ export class BattleVfxDirector {
       }
       ctx.closePath();
       if (!rm && !rs) {
-        ctx.fillStyle = withAlpha(effect.color, alpha * 0.08);
+        ctx.fillStyle = withAlpha(effect.color, 0.08);
         ctx.fill();
       }
-      ctx.strokeStyle = withAlpha(effect.color, alpha * 0.86);
-      ctx.lineWidth = Math.max(1.1, (rm ? 1.5 : 2.2) * (1 - t * 0.45));
+      const hexLineWidth = Math.max(1.1, (rm ? 1.5 : 2.2) * widthDecay);
       ctx.lineJoin = 'round';
+      if (!rm) {
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.84);
+        ctx.lineWidth = hexLineWidth + 1.8;
+        ctx.stroke();
+      }
+      ctx.strokeStyle = withAlpha(effect.color, 0.88);
+      ctx.lineWidth = hexLineWidth;
       ctx.stroke();
 
-      // 2. Directional facing deflection shield arc & rebounding chevron ticks toward attacker
-      ctx.rotate(effect.angle);
+      // 2. Directional facing deflection shield arcs toward attacker (strictly last two ctx.arc calls)
+      ctx.rotate(facingAngle);
       ctx.lineCap = 'round';
+      const primaryArcWidth = Math.max(1.2, (rm ? 2.0 : 3.4) * widthDecay);
       ctx.beginPath();
       ctx.arc(0, 0, arcR, -0.92, 0.92);
-      ctx.strokeStyle = withAlpha(effect.color, alpha * 0.94);
-      ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 3.2) * (1 - t * 0.45));
+      if (!rm) {
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.9);
+        ctx.lineWidth = primaryArcWidth + 2.2;
+        ctx.stroke();
+      }
+      ctx.strokeStyle = withAlpha(effect.color, 0.96);
+      ctx.lineWidth = primaryArcWidth;
       ctx.stroke();
 
       ctx.beginPath();
       ctx.arc(0, 0, arcR * 0.84, -0.68, 0.68);
-      ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.78);
-      ctx.lineWidth = Math.max(1.0, (rm ? 1.2 : 1.8) * (1 - t * 0.4));
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, 0.82);
+      ctx.lineWidth = Math.max(1.0, (rm ? 1.2 : 1.9) * innerWidthDecay);
       ctx.stroke();
 
+      // 3. Incoming-face glancing contact wedge & outward rebounding graze ticks
       if (!rm) {
-        const tickBaseR = arcR * 0.94;
-        const tickOutR = arcR + (rs ? 6 : 5 + 9 * e);
-        for (let sideIdx = 0; sideIdx < SIGN_PAIR.length; sideIdx += 1) {
-          const sign = SIGN_PAIR[sideIdx]!;
-          const ta = sign * 0.56;
-          const cA = Math.cos(ta);
-          const sA = Math.sin(ta);
-          ctx.beginPath();
-          ctx.moveTo(cA * tickBaseR, sA * tickBaseR);
-          ctx.lineTo(cA * tickOutR, sA * tickOutR);
-          ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.72);
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
+        const clampedScale = Math.min(s, 1.25);
+        const apexX = Math.min(maxOuterR - 3, arcR + (rs ? 3.5 : 2.0 + 2.5 * e));
+        const wingBack = Math.min(11, (backRow ? 7.5 : 10) * clampedScale);
+        const wingSpan = Math.min(14, (backRow ? 9.5 : 12.5) * clampedScale);
+        const wingX = Math.max(arcR * 0.35, apexX - wingBack);
+        const wedgeWidth = rs
+          ? backRow
+            ? 1.8
+            : 2.2
+          : Math.max(1.5, (backRow ? 2.2 : 2.8) * (1 - t * 0.35));
+
+        ctx.lineJoin = 'miter';
+        ctx.beginPath();
+        ctx.moveTo(wingX, -wingSpan);
+        ctx.lineTo(apexX, 0);
+        ctx.lineTo(wingX, wingSpan);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+        ctx.lineWidth = wedgeWidth + 2.2;
+        ctx.stroke();
+
+        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.96);
+        ctx.lineWidth = wedgeWidth;
+        ctx.stroke();
+
+        if (!rs) {
+          const tickBaseR = Math.min(maxOuterR - 5, arcR * 0.94);
+          const tickOutR = Math.min(maxOuterR, arcR + 5 + 9 * e);
+          const flankWidth = Math.max(1.3, (backRow ? 1.6 : 1.9) * (1 - t * 0.3));
+          const centerWidth = Math.max(1.5, (backRow ? 1.9 : 2.3) * (1 - t * 0.3));
+          for (let k = -1; k <= 1; k += 1) {
+            const ta = k * 0.56;
+            const cA = Math.cos(ta);
+            const sA = Math.sin(ta);
+            const isCenter = k === 0;
+            const startR = isCenter ? Math.min(maxOuterR - 4, apexX - 1.5) : tickBaseR;
+            const tickW = isCenter ? centerWidth : flankWidth;
+            ctx.beginPath();
+            ctx.moveTo(cA * startR, sA * startR);
+            ctx.lineTo(cA * tickOutR, sA * tickOutR);
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.86);
+            ctx.lineWidth = tickW + 1.8;
+            ctx.stroke();
+
+            ctx.strokeStyle = withAlpha(
+              isCenter ? PALETTE.amberPrimary : PALETTE.jadeBright,
+              isCenter ? 0.95 : 0.88,
+            );
+            ctx.lineWidth = tickW;
+            ctx.stroke();
+          }
         }
       }
     } finally {
+      ctx.globalAlpha = baseAlpha;
       ctx.restore();
     }
   }
@@ -12910,7 +13312,11 @@ export class BattleVfxDirector {
       ctx.fillRect(bandLeft, bandTop + bandHeight - 1, bandWidth, 1);
 
       // Clip watermark, seal badge, and boss title cleanly inside the unfolding ink band
-      if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+      if (
+        typeof ctx.beginPath === 'function' &&
+        typeof ctx.rect === 'function' &&
+        typeof ctx.clip === 'function'
+      ) {
         ctx.beginPath();
         ctx.rect(bandLeft, bandTop, bandWidth, bandHeight);
         ctx.clip();
@@ -12918,24 +13324,26 @@ export class BattleVfxDirector {
 
       // Faint bronze-amber astrolabe watermark behind title
       const cx = width * 0.5;
-      ctx.save();
-      try {
-        ctx.translate(cx, bandCenterY);
-        ctx.rotate(calm ? effect.seedPhase : effect.seedPhase + (age / 1000) * 0.25);
-        ctx.strokeStyle = withAlpha(PALETTE.amberMuted, 0.32);
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(0, 0, bandHeight * 0.44, 0, Math.PI * 2);
-        ctx.stroke();
-      } finally {
-        ctx.restore();
+      if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+        ctx.save();
+        try {
+          ctx.translate(cx, bandCenterY);
+          ctx.rotate(calm ? effect.seedPhase : effect.seedPhase + (age / 1000) * 0.25);
+          ctx.strokeStyle = withAlpha(PALETTE.amberMuted, 0.32);
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(0, 0, bandHeight * 0.44, 0, Math.PI * 2);
+          ctx.stroke();
+        } finally {
+          ctx.restore();
+        }
       }
 
       // Ceremonial dangerCoral seal badge ("镇庭首领") above/aligned with title
       const badgeFontSize = safeFontSize(14);
       const badgeText = '镇庭首领';
       const badgeFont = BOSS_BADGE_FONT;
-      ctx.font = badgeFont;
+      const badgeFontApplied = applyFontSafe(ctx, badgeFont);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       let badgeTextW = effect.cachedBadgeWidth;
@@ -12944,7 +13352,7 @@ export class BattleVfxDirector {
         effect.cachedBadgeFont !== badgeFont ||
         effect.cachedBadgeCtx !== ctx
       ) {
-        const measuredBadgeW = measureTextWidthExact(ctx, badgeText);
+        const measuredBadgeW = badgeFontApplied ? measureTextWidthExact(ctx, badgeText) : null;
         if (measuredBadgeW !== null) {
           badgeTextW = measuredBadgeW;
           effect.cachedBadgeWidth = measuredBadgeW;
@@ -12980,7 +13388,7 @@ export class BattleVfxDirector {
       }
 
       // 32px serif boss title (`event.label`)
-      ctx.font = BOSS_TITLE_FONT;
+      applyFontSafe(ctx, BOSS_TITLE_FONT);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const titleY = bandTop + bandHeight - 32;
@@ -13019,6 +13427,7 @@ export class BattleVfxDirector {
     const isMinor = callout.tier === 'minor';
     const isLevelUpMinor = isMinor && callout.isLevelUp === true;
     const isSubtleMinor = isMinor && !isLevelUpMinor;
+    const isEchoDamage = !isMinor && callout.damageKind === 'echo';
     const isClimaxPop =
       callout.category === 'break' ||
       callout.damageKind === 'crit' ||
@@ -13126,7 +13535,9 @@ export class BattleVfxDirector {
         ? this.calloutClarity
           ? 2.0
           : Math.max(2.6, fontSize * 0.19)
-        : Math.max(4.4, fontSize * 0.24);
+        : isEchoDamage
+          ? Math.max(5.4, fontSize * 0.26)
+          : Math.max(4.4, fontSize * 0.24);
     const font = callout.font;
 
     const baseAlpha =
@@ -13138,7 +13549,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.globalAlpha = composedAlpha;
-      ctx.font = font;
+      const fontApplied = applyFontSafe(ctx, font);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
@@ -13149,7 +13560,7 @@ export class BattleVfxDirector {
         callout.cachedFont !== font ||
         callout.cachedCtx !== ctx
       ) {
-        const measuredTextW = measureTextWidthExact(ctx, callout.text);
+        const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text) : null;
         if (measuredTextW !== null) {
           textW = measuredTextW;
           callout.cachedTextWidth = measuredTextW;
@@ -13173,7 +13584,7 @@ export class BattleVfxDirector {
       const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
       const pillPadX = isMinor ? 5 : 8;
       const pillPadY = isMinor ? 3 : 4.5;
-      const pillRimW = isMinor ? 1.0 : 1.1;
+      const pillRimW = isMinor ? 1.0 : isEchoDamage ? 1.4 : 1.1;
       const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
       const contentW = callout.banner
         ? textW + padX * 2
@@ -13219,7 +13630,7 @@ export class BattleVfxDirector {
         }
         ctx.fillStyle = withAlpha(
           PALETTE.bgAbyss,
-          isLevelUpMinor ? 0.95 : isMinor ? 0.92 : 0.78,
+          isLevelUpMinor ? 0.95 : isEchoDamage ? 0.94 : isMinor ? 0.92 : 0.78,
         );
         if (hasPathOps && typeof ctx.fill === 'function') {
           traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
@@ -13227,25 +13638,29 @@ export class BattleVfxDirector {
           if (typeof ctx.stroke === 'function') {
             const rimColor = isLevelUpMinor
               ? PALETTE.amberPrimary
-              : isMinor
-                ? PALETTE.borderSubtle
-                : callout.effectiveness === 'disadvantage'
-                  ? PALETTE.elMetal
-                  : callout.color;
+              : isEchoDamage
+                ? PALETTE.clanEcho
+                : isMinor
+                  ? PALETTE.borderSubtle
+                  : callout.effectiveness === 'disadvantage'
+                    ? PALETTE.elMetal
+                    : callout.color;
             const rimAlpha = isLevelUpMinor
               ? 0.72
-              : isMinor
-                ? 0.45
-                : isClimaxPop || isAdvantagePop
-                  ? 0.48
-                  : callout.effectiveness === 'disadvantage'
-                    ? 0.42
-                    : 0.34;
+              : isEchoDamage
+                ? 0.64
+                : isMinor
+                  ? 0.45
+                  : isClimaxPop || isAdvantagePop
+                    ? 0.48
+                    : callout.effectiveness === 'disadvantage'
+                      ? 0.42
+                      : 0.34;
             ctx.lineJoin = 'miter';
             ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
             ctx.lineWidth = pillRimW;
             ctx.stroke();
-            if (isMinor) {
+            if (isMinor || isEchoDamage) {
               const insetX = Math.max(0, pillHalfW - pillChamfer);
               const insetY = Math.max(0, pillHalfH - 0.5);
               ctx.lineCap = 'butt';
@@ -13255,8 +13670,12 @@ export class BattleVfxDirector {
               ctx.moveTo(-insetX, insetY);
               ctx.lineTo(insetX, insetY);
               ctx.strokeStyle = withAlpha(
-                isLevelUpMinor ? PALETTE.jadeBright : callout.color,
-                isLevelUpMinor ? 0.78 : 0.64,
+                isLevelUpMinor
+                  ? PALETTE.jadeBright
+                  : isEchoDamage
+                    ? PALETTE.clanEcho
+                    : callout.color,
+                isLevelUpMinor ? 0.78 : isEchoDamage ? 0.76 : 0.64,
               );
               ctx.lineWidth = pillRimW;
               ctx.stroke();
@@ -13278,10 +13697,12 @@ export class BattleVfxDirector {
         const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
 
         // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
-        ctx.beginPath();
-        ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
-        ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
-        ctx.fill();
+        if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+          ctx.beginPath();
+          ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
+          ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
+          ctx.fill();
+        }
 
         drawElementEmblem(
           ctx,

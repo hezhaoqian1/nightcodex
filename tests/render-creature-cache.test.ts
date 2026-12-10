@@ -1264,6 +1264,9 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
       expect(getCreatureCacheStats().size).toBe(0);
 
       // 10) Throwing ctx.drawImage on miss & hit -> direct fallback without corrupting cache stats or LRU order
+      // Reset after sections 8-9's 5 consecutive offscreen failures (ctor/getContext/null/partial/throwOnStroke)
+      // so section 10 probes ctx.drawImage error handling on an unlatched constructor.
+      disposeCreatureCaches();
       const healthyDpr4 = createMockCanvas2D({
         initialTransform: { a: 4, b: 0, c: 0, d: 4, e: 0, f: 0 },
       });
@@ -2300,5 +2303,508 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
     // Static redline: zero arrow functions anywhere in src/render/creatures.ts
     const creaturesSrc = fs.readFileSync(path.resolve(__dirname, '../src/render/creatures.ts'), 'utf8');
     expect(creaturesSrc).not.toContain('=>');
+  });
+
+  it('11. [R87-5] latches degraded tryDrawWithSourceAtopFlash scratch canvases after bounded consecutive failures while allowing transient recovery & disposeCreatureCaches reset', () => {
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const flashSpec: CreatureRenderSpec = {
+      speciesId: 'r87_5_flash_latch',
+      clan: 'corrode',
+      element: 'water',
+      facing: 'right',
+      hitFlash: 0.8,
+    };
+
+    try {
+      // 1) Transient 1-2 consecutive null getContext failures recover on the SAME document.createElement without disposeCreatureCaches()
+      let transientFail = true;
+      const transientCreateElement = () => {
+        const scratchCtx = createMockCanvas2D();
+        return {
+          width: 0,
+          height: 0,
+          getContext: (kind: string) => {
+            if (kind !== '2d') return null;
+            return transientFail ? null : scratchCtx.ctx;
+          },
+        };
+      };
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: { createElement: transientCreateElement },
+      });
+
+      const transientRec1 = createMockCanvas2D();
+      drawCreature(transientRec1.ctx, flashSpec, 64, 64, 96, 0.1);
+      expect(transientRec1.drawImages).toHaveLength(0);
+      expect(transientRec1.paintOps.length).toBeGreaterThan(5);
+      expect(transientRec1.getSaveDepth()).toBe(0);
+
+      transientFail = false;
+      const transientRec2 = createMockCanvas2D();
+      drawCreature(transientRec2.ctx, flashSpec, 64, 64, 96, 0.2);
+      expect(transientRec2.drawImages).toHaveLength(1);
+      expect(transientRec2.getSaveDepth()).toBe(0);
+
+      // 2) Permanently degraded modes (null getContext, throwing getContext, hostile width setter, throwing createElement)
+      // latch after bounded probes (3..5), allocate 0 canvases afterwards, and reset on disposeCreatureCaches()
+      for (const mode of ['null-ctx', 'throw-ctx', 'hostile-setter', 'throw-createElement'] as const) {
+        disposeCreatureCaches();
+        let createCalls = 0;
+        let degraded = true;
+        const created: Array<{ width: number; height: number }> = [];
+        const sharedCreateElement = () => {
+          createCalls += 1;
+          if (degraded && mode === 'throw-createElement') {
+            throw new Error('flash-createElement-broken');
+          }
+          const scratchCtx = createMockCanvas2D();
+          let w = 0;
+          let h = 0;
+          const canvas = {
+            get width() {
+              return w;
+            },
+            set width(v: number) {
+              if (degraded && mode === 'hostile-setter' && v > 0) {
+                throw new Error('flash-hostile-width-setter');
+              }
+              w = v;
+            },
+            get height() {
+              return h;
+            },
+            set height(v: number) {
+              h = v;
+            },
+            getContext: (kind: string) => {
+              if (kind !== '2d') return null;
+              if (degraded) {
+                if (mode === 'null-ctx') return null;
+                if (mode === 'throw-ctx') throw new Error('flash-getContext-broken');
+              }
+              return scratchCtx.ctx;
+            },
+          };
+          created.push(canvas);
+          return canvas;
+        };
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          writable: true,
+          value: { createElement: sharedCreateElement },
+        });
+
+        for (let i = 0; i < 15; i += 1) {
+          const rec = createMockCanvas2D();
+          expect(() => drawCreature(rec.ctx, flashSpec, 64, 64, 96, i * 0.1)).not.toThrow();
+          expect(rec.drawImages).toHaveLength(0);
+          expect(rec.paintOps.length).toBeGreaterThan(5);
+          expect(rec.getSaveDepth()).toBe(0);
+        }
+        expect(createCalls, `${mode}: flash scratch probes bounded 3..5`).toBeGreaterThanOrEqual(3);
+        expect(createCalls, `${mode}: flash scratch probes bounded 3..5`).toBeLessThanOrEqual(5);
+
+        const latchedCalls = createCalls;
+        for (let i = 0; i < 10; i += 1) {
+          const rec = createMockCanvas2D();
+          drawCreature(rec.ctx, flashSpec, 64, 64, 96, i * 0.1);
+          expect(rec.drawImages).toHaveLength(0);
+          expect(rec.paintOps.length).toBeGreaterThan(5);
+        }
+        expect(createCalls, `${mode}: latched -> 0 new allocations`).toBe(latchedCalls);
+        for (const c of created) {
+          expect(c.width).toBe(0);
+          expect(c.height).toBe(0);
+        }
+
+        // 3) disposeCreatureCaches() clears the latch so the same createElement resumes source-atop caching
+        degraded = false;
+        disposeCreatureCaches();
+        const afterDisposeRec = createMockCanvas2D();
+        expect(() => drawCreature(afterDisposeRec.ctx, flashSpec, 64, 64, 96, 0.3)).not.toThrow();
+        expect(afterDisposeRec.drawImages, `${mode}: source-atop recovers after disposeCreatureCaches()`).toHaveLength(1);
+        expect(afterDisposeRec.getSaveDepth()).toBe(0);
+      }
+    } finally {
+      disposeCreatureCaches();
+      if (prevDocDesc === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      }
+    }
+  });
+
+  it('12. [e72b-P1-3] latches OffscreenCanvas circuit breaker after 5 consecutive render/drawImage failures, validates full offCtx primitives, and preserves 1-4 transient recovery + dispose reset', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+    const spec: CreatureRenderSpec = {
+      speciesId: 'e72b_p1_3_corrode',
+      clan: 'corrode',
+      element: 'wood',
+    };
+
+    // 1) Shallow offCtx missing vector primitives beyond save/restore/translate/scale/beginPath
+    //    must be rejected upfront, zero offCanvas, fall back directly, and latch after 5 consecutive probes.
+    const savedCtor = globalThis.OffscreenCanvas;
+    const missingPrimitiveNames = [
+      'rotate',
+      'moveTo',
+      'lineTo',
+      'closePath',
+      'fill',
+      'stroke',
+      'arc',
+    ] as const;
+    try {
+      for (const missingKey of missingPrimitiveNames) {
+        disposeCreatureCaches();
+        const createdShallow: Array<{ width: number; height: number; saveCalls: number }> = [];
+        class ShallowOffscreenCanvas {
+          width: number;
+          height: number;
+          saveCalls = 0;
+          constructor(w: number, h: number) {
+            this.width = w;
+            this.height = h;
+            createdShallow.push(this);
+          }
+          getContext(type: string) {
+            if (type !== '2d') return null;
+            const full = createMockCanvas2D();
+            const raw = full.ctx as unknown as Record<string, unknown>;
+            const origSave = raw.save as () => void;
+            raw.save = () => {
+              this.saveCalls += 1;
+              origSave();
+            };
+            delete raw[missingKey];
+            return raw as unknown as OffscreenCanvasRenderingContext2D;
+          }
+        }
+        Object.defineProperty(globalThis, 'OffscreenCanvas', {
+          configurable: true,
+          writable: true,
+          value: ShallowOffscreenCanvas,
+        });
+
+        for (let i = 0; i < 12; i += 1) {
+          const rec = createMockCanvas2D();
+          expect(
+            () => drawCreature(rec.ctx, { ...spec, speciesId: `shallow_${missingKey}_${i}` }, 64, 64, 48, 0),
+            `missing ${missingKey} frame ${i}`,
+          ).not.toThrow();
+          expect(rec.paintOps.length).toBeGreaterThan(0);
+          expect(rec.drawImages.length).toBe(0);
+          expect(rec.getSaveDepth()).toBe(0);
+        }
+        expect(createdShallow.length, `missing ${missingKey}: latched at 5 probes`).toBe(5);
+        for (const c of createdShallow) {
+          expect(c.width, `missing ${missingKey}: canvas width zeroed`).toBe(0);
+          expect(c.height, `missing ${missingKey}: canvas height zeroed`).toBe(0);
+          expect(c.saveCalls, `missing ${missingKey}: rejected before entering drawCreatureDirect`).toBe(0);
+        }
+        expect(getCreatureCacheStats().size).toBe(0);
+      }
+    } finally {
+      Object.defineProperty(globalThis, 'OffscreenCanvas', {
+        configurable: true,
+        writable: true,
+        value: savedCtor,
+      });
+    }
+
+    // 2) 4 consecutive drawCreatureDirect(offCtx) throws recover on call 5 WITHOUT disposeCreatureCaches(), resetting failure count
+    disposeCreatureCaches();
+    const startRenderTransient = activeOffscreenStub.canvases.length;
+    activeOffscreenStub.setOffscreenCtxOptions({ throwOnStrokeAfter: 1 });
+    for (let i = 0; i < 4; i += 1) {
+      const rec = createMockCanvas2D();
+      expect(() => drawCreature(rec.ctx, spec, 64, 64, 48, 0)).not.toThrow();
+      expect(rec.paintOps.length).toBeGreaterThan(0);
+      expect(rec.drawImages.length).toBe(0);
+      expect(rec.getSaveDepth()).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length - startRenderTransient).toBe(4);
+    for (let i = startRenderTransient; i < activeOffscreenStub.canvases.length; i += 1) {
+      expect(activeOffscreenStub.canvases[i]!.width).toBe(0);
+      expect(activeOffscreenStub.canvases[i]!.height).toBe(0);
+    }
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+    const recoveredAfterRender = createMockCanvas2D();
+    drawCreature(recoveredAfterRender.ctx, spec, 64, 64, 48, 0);
+    expect(recoveredAfterRender.drawImages.length).toBe(1);
+    expect(getCreatureCacheStats().size).toBe(1);
+
+    // 3) 5 consecutive drawCreatureDirect(offCtx) throws latch circuit breaker -> frames 6..20 allocate strictly 0 OffscreenCanvases
+    disposeCreatureCaches();
+    const startRenderBurst = activeOffscreenStub.canvases.length;
+    activeOffscreenStub.setOffscreenCtxOptions({ throwOnStrokeAfter: 1 });
+    for (let i = 0; i < 20; i += 1) {
+      const rec = createMockCanvas2D();
+      expect(() =>
+        drawCreature(rec.ctx, { ...spec, speciesId: `render_throw_${i}` }, 64, 64, 48, 0),
+      ).not.toThrow();
+      expect(rec.paintOps.length).toBeGreaterThan(0);
+      expect(rec.drawImages.length).toBe(0);
+      expect(rec.getSaveDepth()).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length - startRenderBurst).toBe(5);
+    for (let i = startRenderBurst; i < activeOffscreenStub.canvases.length; i += 1) {
+      expect(activeOffscreenStub.canvases[i]!.width).toBe(0);
+      expect(activeOffscreenStub.canvases[i]!.height).toBe(0);
+    }
+    expect(getCreatureCacheStats().size).toBe(0);
+
+    // Latched constructor allocates 0 canvases even after offCtx recovers until disposeCreatureCaches()
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+    const latchedRenderCount = activeOffscreenStub.canvases.length;
+    const stillLatchedRender = createMockCanvas2D();
+    drawCreature(stillLatchedRender.ctx, { ...spec, speciesId: 'still_latched_render' }, 64, 64, 48, 0);
+    expect(stillLatchedRender.drawImages.length).toBe(0);
+    expect(stillLatchedRender.paintOps.length).toBeGreaterThan(0);
+    expect(activeOffscreenStub.canvases.length).toBe(latchedRenderCount);
+
+    disposeCreatureCaches();
+    const unlatchedAfterRender = createMockCanvas2D();
+    drawCreature(unlatchedAfterRender.ctx, { ...spec, speciesId: 'unlatched_render' }, 64, 64, 48, 0);
+    expect(unlatchedAfterRender.drawImages.length).toBe(1);
+    expect(getCreatureCacheStats().size).toBe(1);
+
+    // 4) 4 consecutive fresh-miss ctx.drawImage throws recover on call 5 WITHOUT disposeCreatureCaches()
+    disposeCreatureCaches();
+    const startBlitTransient = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 4; i += 1) {
+      const badBlit = createMockCanvas2D({ throwOnDrawImage: true });
+      expect(() => drawCreature(badBlit.ctx, spec, 64, 64, 48, 0)).not.toThrow();
+      expect(badBlit.paintOps.length).toBeGreaterThan(0);
+      expect(badBlit.drawImages.length).toBe(0);
+      expect(badBlit.getSaveDepth()).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length - startBlitTransient).toBe(4);
+    const recoveredAfterBlit = createMockCanvas2D();
+    drawCreature(recoveredAfterBlit.ctx, spec, 64, 64, 48, 0);
+    expect(recoveredAfterBlit.drawImages.length).toBe(1);
+    expect(getCreatureCacheStats().size).toBe(1);
+
+    // 5) 5 consecutive fresh-miss ctx.drawImage throws latch circuit breaker -> frames 6..20 allocate strictly 0 OffscreenCanvases
+    disposeCreatureCaches();
+    const startBlitBurst = activeOffscreenStub.canvases.length;
+    for (let i = 0; i < 20; i += 1) {
+      const badBlit = createMockCanvas2D({ throwOnDrawImage: true });
+      expect(() =>
+        drawCreature(badBlit.ctx, { ...spec, speciesId: `blit_throw_${i}` }, 64, 64, 48, 0),
+      ).not.toThrow();
+      expect(badBlit.paintOps.length).toBeGreaterThan(0);
+      expect(badBlit.drawImages.length).toBe(0);
+      expect(badBlit.getSaveDepth()).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length - startBlitBurst).toBe(5);
+    for (let i = startBlitBurst; i < activeOffscreenStub.canvases.length; i += 1) {
+      expect(activeOffscreenStub.canvases[i]!.width).toBe(0);
+      expect(activeOffscreenStub.canvases[i]!.height).toBe(0);
+    }
+    expect(getCreatureCacheStats().size).toBe(0);
+
+    const latchedBlitCount = activeOffscreenStub.canvases.length;
+    const stillLatchedBlit = createMockCanvas2D();
+    drawCreature(stillLatchedBlit.ctx, { ...spec, speciesId: 'still_latched_blit' }, 64, 64, 48, 0);
+    expect(stillLatchedBlit.drawImages.length).toBe(0);
+    expect(activeOffscreenStub.canvases.length).toBe(latchedBlitCount);
+
+    disposeCreatureCaches();
+    const unlatchedAfterBlit = createMockCanvas2D();
+    drawCreature(unlatchedAfterBlit.ctx, { ...spec, speciesId: 'unlatched_blit' }, 64, 64, 48, 0);
+    expect(unlatchedAfterBlit.drawImages.length).toBe(1);
+    expect(getCreatureCacheStats().size).toBe(1);
+
+    // 6) Mixed consecutive failures (2 null getContext + 2 render throws + 1 drawImage throw = 5)
+    //    must latch without premature reset before drawCreatureDirect/drawImage
+    disposeCreatureCaches();
+    const startMixed = activeOffscreenStub.canvases.length;
+    activeOffscreenStub.setReturnNullContext(true);
+    for (let i = 0; i < 2; i += 1) {
+      drawCreature(createMockCanvas2D().ctx, { ...spec, speciesId: `mixed_null_${i}` }, 64, 64, 48, 0);
+    }
+    activeOffscreenStub.setReturnNullContext(false);
+    activeOffscreenStub.setOffscreenCtxOptions({ throwOnStrokeAfter: 1 });
+    for (let i = 0; i < 2; i += 1) {
+      drawCreature(createMockCanvas2D().ctx, { ...spec, speciesId: `mixed_render_${i}` }, 64, 64, 48, 0);
+    }
+    activeOffscreenStub.setOffscreenCtxOptions(undefined);
+    drawCreature(
+      createMockCanvas2D({ throwOnDrawImage: true }).ctx,
+      { ...spec, speciesId: 'mixed_blit' },
+      64,
+      64,
+      48,
+      0,
+    );
+    expect(activeOffscreenStub.canvases.length - startMixed).toBe(5);
+
+    const afterMixedCount = activeOffscreenStub.canvases.length;
+    const healthyAfterMixed = createMockCanvas2D();
+    drawCreature(healthyAfterMixed.ctx, { ...spec, speciesId: 'mixed_probe_6' }, 64, 64, 48, 0);
+    expect(healthyAfterMixed.drawImages.length).toBe(0);
+    expect(activeOffscreenStub.canvases.length).toBe(afterMixedCount);
+
+    disposeCreatureCaches();
+    const recoveredAfterMixed = createMockCanvas2D();
+    drawCreature(recoveredAfterMixed.ctx, { ...spec, speciesId: 'mixed_probe_recovered' }, 64, 64, 48, 0);
+    expect(recoveredAfterMixed.drawImages.length).toBe(1);
+    expect(getCreatureCacheStats().size).toBe(1);
+  });
+
+  it('13. [e72b-P1-5] prewarmCreatureRenderer rejects shallow targetCtx and fallback scratch ctx mocks cleanly returning 0 without crashing inside drawCreatureDirect', () => {
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const specs: readonly CreatureRenderSpec[] = [
+      { speciesId: 'e72b_p1_5_echo', clan: 'echo', element: 'metal' },
+      { speciesId: 'e72b_p1_5_boss', clan: 'seal', element: 'earth', isBoss: true },
+    ];
+    const requiredPrimitives = [
+      'translate',
+      'scale',
+      'rotate',
+      'beginPath',
+      'moveTo',
+      'lineTo',
+      'closePath',
+      'fill',
+      'stroke',
+      'arc',
+    ] as const;
+
+    try {
+      // 1) Non-DOM: minimal targetCtx { save, restore, beginPath, rect, clip } returns 0 without touching targetCtx
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+      let minimalTargetTouches = 0;
+      const minimalTargetCtx = {
+        save: () => {
+          minimalTargetTouches += 1;
+        },
+        restore: () => {
+          minimalTargetTouches += 1;
+        },
+        beginPath: () => {
+          minimalTargetTouches += 1;
+        },
+        rect: () => {
+          minimalTargetTouches += 1;
+        },
+        clip: () => {
+          minimalTargetTouches += 1;
+        },
+      } as unknown as CanvasRenderingContext2D;
+
+      let warmed = -1;
+      expect(() => {
+        warmed = prewarmCreatureRenderer(specs, [64, 128], minimalTargetCtx);
+      }).not.toThrow();
+      expect(warmed).toBe(0);
+      expect(minimalTargetTouches).toBe(0);
+
+      // 2) Non-DOM: targetCtx omitting each individual required drawing primitive returns 0 cleanly
+      for (const omitted of requiredPrimitives) {
+        const rec = createMockCanvas2D();
+        const raw = rec.ctx as unknown as Record<string, unknown>;
+        delete raw[omitted];
+        let count = -1;
+        expect(
+          () => {
+            count = prewarmCreatureRenderer(specs, [64], raw as unknown as CanvasRenderingContext2D);
+          },
+          `targetCtx missing ${omitted}`,
+        ).not.toThrow();
+        expect(count, `targetCtx missing ${omitted}`).toBe(0);
+        expect(rec.paintOps.length, `targetCtx missing ${omitted} must not paint`).toBe(0);
+        expect(rec.getSaveDepth(), `targetCtx missing ${omitted} saveDepth`).toBe(0);
+      }
+
+      // 3) DOM fallback: scratch canvas returning minimal { save, restore } ctx returns 0 and zeroes scratch canvas
+      const scratchCanvases: Array<{ width: number; height: number }> = [];
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        writable: true,
+        value: {
+          createElement: () => {
+            const c = {
+              width: 0,
+              height: 0,
+              getContext: (kind: string) =>
+                kind === '2d'
+                  ? ({ save: () => {}, restore: () => {} } as unknown as CanvasRenderingContext2D)
+                  : null,
+            };
+            scratchCanvases.push(c);
+            return c;
+          },
+        },
+      });
+
+      let fallbackMinimalWarmed = -1;
+      expect(() => {
+        fallbackMinimalWarmed = prewarmCreatureRenderer(specs, [64]);
+      }).not.toThrow();
+      expect(fallbackMinimalWarmed).toBe(0);
+      expect(scratchCanvases).toHaveLength(1);
+      expect(scratchCanvases[0]!.width).toBe(0);
+      expect(scratchCanvases[0]!.height).toBe(0);
+
+      // Also when shallow targetCtx falls through to shallow DOM scratch ctx
+      let chainedWarmed = -1;
+      expect(() => {
+        chainedWarmed = prewarmCreatureRenderer(specs, [64], minimalTargetCtx);
+      }).not.toThrow();
+      expect(chainedWarmed).toBe(0);
+      expect(minimalTargetTouches).toBe(0);
+      expect(scratchCanvases).toHaveLength(2);
+      expect(scratchCanvases[1]!.width).toBe(0);
+      expect(scratchCanvases[1]!.height).toBe(0);
+
+      // 4) DOM fallback: scratch ctx omitting each individual required drawing primitive returns 0 cleanly
+      for (const omitted of requiredPrimitives) {
+        let lastScratch: { width: number; height: number } | null = null;
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          writable: true,
+          value: {
+            createElement: () => {
+              const rec = createMockCanvas2D();
+              const raw = rec.ctx as unknown as Record<string, unknown>;
+              delete raw[omitted];
+              const c = {
+                width: 0,
+                height: 0,
+                getContext: (kind: string) => (kind === '2d' ? raw : null),
+              };
+              lastScratch = c;
+              return c;
+            },
+          },
+        });
+        let count = -1;
+        expect(
+          () => {
+            count = prewarmCreatureRenderer(specs, [64]);
+          },
+          `fallback scratch ctx missing ${omitted}`,
+        ).not.toThrow();
+        expect(count, `fallback scratch ctx missing ${omitted}`).toBe(0);
+        expect(lastScratch!.width, `fallback scratch missing ${omitted} width zeroed`).toBe(0);
+        expect(lastScratch!.height, `fallback scratch missing ${omitted} height zeroed`).toBe(0);
+      }
+    } finally {
+      disposeCreatureCaches();
+      if (prevDocDesc === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      }
+    }
   });
 });

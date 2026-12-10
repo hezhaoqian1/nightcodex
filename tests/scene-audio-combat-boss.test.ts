@@ -32,7 +32,7 @@ vi.mock('phaser', () => ({
 }));
 
 import { DEFAULT_AUDIO_PREFERENCES } from '../src/audio/preferences';
-import type { NightcodexAudio } from '../src/audio/synth';
+import { NightcodexAudio } from '../src/audio/synth';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import type { BattleEntranceDirector } from '../src/render/battleEntrance';
 import type { BossStageDirector } from '../src/render/bossStage';
@@ -2557,6 +2557,449 @@ describe('Wave 2A [5] — Partial audio stubs & R74 null/malformed input guards'
       // 2. clearPendingBossCeremonies({ preserveVictoryCeremonies: true }) still clears non-victory pendingDelayedBossAudio
       scene.clearPendingBossCeremonies({ preserveVictoryCeremonies: true });
       expect(scene.pendingDelayedBossAudio).toHaveLength(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R8 #1 (P1): Floor-5 boss_defeated and boss_charge_interrupted invoke 0.35 deep climax voice BEFORE 0.50 paired cue so AUD5-1 preserves full 0.35 deep ambience duck', () => {
+    const scene = createBootedScene();
+    try {
+      const callOrder: string[] = [];
+      vi.spyOn(scene.audio, 'playVictoryFanfare').mockImplementation(() => {
+        callOrder.push('playVictoryFanfare');
+        return true;
+      });
+      vi.spyOn(scene.audio, 'playBossInterruptPayoffSfx').mockImplementation(() => {
+        callOrder.push('playBossInterruptPayoffSfx');
+        return true;
+      });
+      vi.spyOn(scene.audio, 'playCue').mockImplementation((cue) => {
+        callOrder.push(`playCue:${cue}`);
+        return true;
+      });
+      const runBase = makeRunBase(8801);
+      const bossBattle = makeBattleView({
+        foes: [
+          makeUnit({
+            instanceId: 'boss_0',
+            speciesId: 'f5_abyss_fume',
+            element: 'water',
+            side: 'foe',
+            hp: 40,
+            maxHp: 200,
+            isBoss: true,
+          }),
+        ],
+        recentEvents: [],
+      });
+
+      // 1. boss_charge_interrupted: playBossInterruptPayoffSfx (0.35 deep duck) MUST fire BEFORE playCue('shield-break') (0.50 duck)
+      callOrder.length = 0;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 90,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'battle',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'boss_charge_interrupted',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_fume_cataclysm',
+              reason: 'min_weakness',
+              selfDamage: 12,
+              weaknessApplied: 1,
+              vulnerableApplied: 2,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: bossBattle },
+        bossBattle,
+      );
+      const payoffIdx = callOrder.indexOf('playBossInterruptPayoffSfx');
+      const sbIdx = callOrder.indexOf('playCue:shield-break');
+      expect(payoffIdx).toBeGreaterThanOrEqual(0);
+      expect(sbIdx).toBeGreaterThanOrEqual(0);
+      expect(payoffIdx).toBeLessThan(sbIdx);
+
+      // 2. Floor-5 boss_defeated: playVictoryFanfare (0.35 deep duck) MUST fire BEFORE playCue('unlock-chime') (0.50 duck)
+      callOrder.length = 0;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 91,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'victory',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'boss_defeated',
+              bossUid: 'boss_0',
+              archetypeId: 'f5_abyss_fume',
+              floor: 5,
+              finalPhase: 3,
+              outcome: 'slain',
+              partyHealAmount: 0,
+              relicRewardGranted: false,
+            },
+            { type: 'phase_changed', from: 'battle', to: 'victory' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'victory', battle: null },
+        bossBattle,
+      );
+      const fanfareIdx = callOrder.indexOf('playVictoryFanfare');
+      const chimeIdx = callOrder.indexOf('playCue:unlock-chime');
+      expect(fanfareIdx).toBeGreaterThanOrEqual(0);
+      expect(chimeIdx).toBeGreaterThanOrEqual(0);
+      expect(fanfareIdx).toBeLessThan(chimeIdx);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R9 #5 (P3): Tier-3 state.party.members speed fallback uses activeIndex lead speed for bench-ally shields so fast lead + slow bench ally still fires Beat-0 shield at 0ms', () => {
+    const scene = createBootedScene();
+    try {
+      const shieldSpy = vi.spyOn(scene.audio, 'playShieldGainSfx').mockReturnValue(true);
+      const runBase = makeRunBase(9501);
+      const leadUnit = { ...runBase.party.members[0]!, uid: 'a0', spd: 18, statuses: [] };
+      const benchUnit = { ...runBase.party.members[1]!, uid: 'a1', spd: 4, statuses: [] };
+      const slowFoeState = {
+        ...runBase.party.members[2]!,
+        uid: 'f0',
+        spd: 12,
+        statuses: [],
+      };
+
+      // Strip turnOrder & spd from UnitViews so resolveUnitOrderRank MUST hit Tier-3 state.party.members / state.battle.enemies!
+      const stripSpd = (u: UnitView): UnitView => {
+        const copy = { ...u } as unknown as Record<string, unknown>;
+        delete copy['spd'];
+        return copy as unknown as UnitView;
+      };
+      const prevBattle = makeBattleView({
+        turnOrder: undefined,
+        allies: [
+          stripSpd(makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', isActive: true, shield: 0 })),
+          stripSpd(makeUnit({ instanceId: 'a1', side: 'ally', row: 'back', isActive: false, element: 'earth', shield: 0 })),
+        ],
+        foes: [
+          stripSpd(makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isActive: true, shield: 0 })),
+        ],
+      });
+      const nextBattle = makeBattleView({
+        turnOrder: undefined,
+        allies: [
+          stripSpd(makeUnit({ instanceId: 'a0', side: 'ally', row: 'front', isActive: true, shield: 0 })),
+          stripSpd(makeUnit({ instanceId: 'a1', side: 'ally', row: 'back', isActive: false, element: 'earth', shield: 16 })),
+        ],
+        foes: [
+          stripSpd(makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', isActive: true, shield: 0 })),
+        ],
+        recentEvents: [
+          { id: 'r9_5_foe_hit', kind: 'hit', sourceId: 'f0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+        ],
+      });
+
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 95,
+          phase: 'battle',
+          party: { ...runBase.party, activeIndex: 0, members: [leadUnit, benchUnit] },
+          battle: {
+            encounterId: 'enc_r9_5',
+            awaitingAction: 'player',
+            turn: 2,
+            enemies: [slowFoeState as unknown as NonNullable<RunState['battle']>['enemies'][number]],
+            enemyIntents: [],
+            isBoss: false,
+            enemyShieldBroken: false,
+            enemyAdvantageHits: 0,
+            enemyEnrageStacks: 0,
+            skillCooldowns: {},
+            pactAttempts: 0,
+            maxPactAttempts: 3,
+            pactTargetUid: 'f0',
+            pactFactors: {
+              weakness: 0,
+              sameClanCount: 0,
+              hostility: 0,
+              chanceBp: 2500,
+              breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+              bondCondition: null,
+              conditionMet: true,
+            },
+            allowEvade: true,
+          },
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'corrode_spores',
+              damage: 10,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: nextBattle },
+        prevBattle,
+      );
+
+      // Lead a0 (spd 18) acted BEFORE foe f0 (spd 12) -> bench ally a1's Beat-0 shield MUST fire at 0ms (no delaySec)!
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      expect(shieldSpy).toHaveBeenCalledWith({ element: 'earth' });
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R9 #1 (P1 · F3 e2e): real NightcodexAudio deepens ambienceGain to base*0.35 through ExploreScene even when unit_fainted / bind_success / shield_break precede Floor-5 boss_defeated or boss_charge_interrupted', () => {
+    const createTrackedAudio = (initialTimeSec: number) => {
+      let currentTime = initialTimeSec;
+      const gainNodes: Array<{
+        gain: {
+          value: number;
+          ramps: Array<{ kind: 'set' | 'linear'; value: number; time: number }>;
+        };
+      }> = [];
+      const makeParam = (initVal: number) => {
+        const ramps: Array<{ kind: 'set' | 'linear'; value: number; time: number }> = [];
+        return {
+          value: initVal,
+          ramps,
+          setValueAtTime(v: number, t: number) {
+            ramps.push({ kind: 'set', value: v, time: t });
+            return this;
+          },
+          linearRampToValueAtTime(v: number, t: number) {
+            ramps.push({ kind: 'linear', value: v, time: t });
+            return this;
+          },
+          exponentialRampToValueAtTime(v: number, t: number) {
+            ramps.push({ kind: 'linear', value: v, time: t });
+            return this;
+          },
+          cancelScheduledValues(t: number) {
+            for (let i = ramps.length - 1; i >= 0; i -= 1) {
+              if (ramps[i]!.time >= t) ramps.splice(i, 1);
+            }
+            return this;
+          },
+        };
+      };
+      const fakeCtx = {
+        state: 'running' as AudioContextState,
+        sampleRate: 44100,
+        get currentTime() {
+          return currentTime;
+        },
+        destination: {},
+        resume: () => Promise.resolve(),
+        suspend: () => Promise.resolve(),
+        close: () => Promise.resolve(),
+        createGain: () => {
+          const node = {
+            gain: makeParam(1),
+            connect() {
+              return node;
+            },
+            disconnect() {},
+          };
+          gainNodes.push(node);
+          return node;
+        },
+        createOscillator: () => {
+          const node = {
+            type: 'sine',
+            frequency: makeParam(440),
+            detune: makeParam(0),
+            onended: null as (() => void) | null,
+            connect() {
+              return node;
+            },
+            disconnect() {},
+            start() {},
+            stop() {},
+          };
+          return node;
+        },
+        createBiquadFilter: () => {
+          const node = {
+            type: 'lowpass',
+            frequency: makeParam(800),
+            Q: makeParam(1),
+            gain: makeParam(0),
+            connect() {
+              return node;
+            },
+            disconnect() {},
+          };
+          return node;
+        },
+        createBuffer: (_ch: number, len: number) => ({
+          getChannelData: () => new Float32Array(len),
+        }),
+        createBufferSource: () => {
+          const node = {
+            buffer: null,
+            loop: false,
+            playbackRate: makeParam(1),
+            onended: null as (() => void) | null,
+            connect() {
+              return node;
+            },
+            disconnect() {},
+            start() {},
+            stop() {},
+          };
+          return node;
+        },
+        createDynamicsCompressor: () => {
+          const node = {
+            threshold: makeParam(-14),
+            knee: makeParam(18),
+            ratio: makeParam(4),
+            attack: makeParam(0.004),
+            release: makeParam(0.14),
+            connect() {
+              return node;
+            },
+            disconnect() {},
+          };
+          return node;
+        },
+      };
+      const audio = new NightcodexAudio({
+        createContext: () => fakeCtx as unknown as AudioContext,
+      });
+      audio.unlock();
+      // Bus creation order in ensureGraph: [0] sfxGain, [1] ambienceGain, [2] masterGain
+      const ambienceGain = gainNodes[1]!;
+      return {
+        audio,
+        ambienceGain,
+        setTime(t: number) {
+          currentTime = t;
+        },
+      };
+    };
+
+    const scene = createBootedScene();
+    try {
+      const tracked = createTrackedAudio(10.0);
+      scene.audio.dispose();
+      scene.audio = tracked.audio;
+
+      const runBase = makeRunBase(9101);
+      const bossBattle = makeBattleView({
+        foes: [
+          makeUnit({
+            instanceId: 'boss_0',
+            speciesId: 'f5_abyss_fume',
+            element: 'water',
+            side: 'foe',
+            hp: 0,
+            maxHp: 200,
+            isBoss: true,
+          }),
+        ],
+        recentEvents: [
+          {
+            id: 'r9_1_sb',
+            kind: 'shield_break',
+            sourceId: 'a0',
+            targetId: 'boss_0',
+            value: 0,
+            effectiveness: 'advantage',
+            label: '破盾',
+          },
+        ],
+      });
+
+      // 1. Shield-break + boss_charge_interrupted -> ambienceGain deepens all the way to 0.25 * 0.35 = 0.0875
+      tracked.ambienceGain.gain.ramps.length = 0;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 100,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'battle',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'boss_charge_interrupted',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_fume_cataclysm',
+              reason: 'shield_break',
+              selfDamage: 12,
+              weaknessApplied: 1,
+              vulnerableApplied: 2,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: bossBattle },
+        bossBattle,
+      );
+      expect(
+        tracked.ambienceGain.gain.ramps.some((r) => Math.abs(r.value - 0.25 * 0.35) < 1e-4),
+      ).toBe(true);
+
+      // 2. unit_fainted + Floor-5 boss_defeated (slain) -> ambienceGain deepens all the way to 0.25 * 0.35 = 0.0875
+      tracked.setTime(14.0);
+      tracked.ambienceGain.gain.ramps.length = 0;
+      scene.battleOutroView = makeBattleView({
+        foes: bossBattle.foes,
+        recentEvents: [
+          {
+            id: 'r9_1_hit',
+            kind: 'hit',
+            sourceId: 'a0',
+            targetId: 'boss_0',
+            value: 99,
+            effectiveness: 'advantage',
+            label: '99',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 101,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'victory',
+          battle: null,
+          lastEvents: [
+            { type: 'unit_fainted', uid: 'boss_0', side: 'enemy' },
+            {
+              type: 'boss_defeated',
+              bossUid: 'boss_0',
+              archetypeId: 'f5_abyss_fume',
+              floor: 5,
+              finalPhase: 3,
+              outcome: 'slain',
+              partyHealAmount: 0,
+              relicRewardGranted: false,
+            },
+            { type: 'phase_changed', from: 'battle', to: 'victory' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'victory', battle: null },
+        bossBattle,
+      );
+      expect(
+        tracked.ambienceGain.gain.ramps.some((r) => Math.abs(r.value - 0.25 * 0.35) < 1e-4),
+      ).toBe(true);
     } finally {
       scene.dispose();
     }

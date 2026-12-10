@@ -1411,16 +1411,28 @@ describe('BattleVfxDirector — Reduced motion accessibility', () => {
       expect(sampledStrong).toBeGreaterThanOrEqual(6);
     }
 
-    // Hit flash strobe is suppressed under reducedMotion, while positional lunge & recoil remain full amplitude.
+    // Hit flash strobe and hitstop freeze are suppressed under reducedMotion, while positional
+    // lunge & recoil retain full amplitude at matching active simulation time.
     const hitNormal = new BattleVfxDirector();
     const hitReduced = new BattleVfxDirector({ reducedMotion: true });
     const hitEv = makeEvent({ id: 'ev_rm_hit', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 18 });
     hitNormal.trigger(hitEv, { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront });
     hitReduced.trigger(hitEv, { sourcePos: BATTLE_STAGE_SLOTS.allyFront, targetPos: BATTLE_STAGE_SLOTS.foeFront });
+    expect(hitReduced.getUnitTransform('ally_1').offsetX).toBeCloseTo(
+      hitNormal.getUnitTransform('ally_1').offsetX,
+      5,
+    );
+    expect(hitReduced.getUnitTransform('foe_1').offsetX).toBeCloseTo(
+      hitNormal.getUnitTransform('foe_1').offsetX,
+      5,
+    );
     hitNormal.update(0.03);
     hitReduced.update(0.03);
     expect(hitNormal.getUnitTransform('foe_1').hitFlash).toBeGreaterThan(0);
     expect(hitReduced.getUnitTransform('foe_1').hitFlash).toBe(0);
+    expect(hitReduced.getHitstopRemainingMs()).toBe(0);
+    // Advance hitNormal past its 45ms light hitstop so both sit at 30ms active motion time.
+    hitNormal.update(VFX_TIMING_MS.hitstopLight / 1000);
     expect(hitReduced.getUnitTransform('ally_1').offsetX).toBeCloseTo(
       hitNormal.getUnitTransform('ally_1').offsetX,
       5,

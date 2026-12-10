@@ -1142,7 +1142,7 @@ describe('validator negative tests for traps', () => {
         {
           id: 'boss_open',
           speciesId: 'boss_ruin_warden',
-          pos: { x: 6, y: 2 },
+          pos: { x: 5, y: 1 },
           tier: 'boss',
           aiState: 'idle',
           aggroRadius: 7,

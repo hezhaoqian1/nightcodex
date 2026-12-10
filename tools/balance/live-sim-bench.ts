@@ -1503,13 +1503,37 @@ export function chooseBattleInput(
   };
 }
 
+function safeFormatValue(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (
+    typeof val === 'number' ||
+    typeof val === 'boolean' ||
+    typeof val === 'bigint' ||
+    val === null ||
+    val === undefined
+  ) {
+    return String(val);
+  }
+  if (typeof val === 'symbol') return val.toString();
+  if (typeof val === 'object') {
+    return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+  }
+  return typeof val;
+}
+
+function assertValidOptionsObject(options: unknown): void {
+  if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options))) {
+    throw new RangeError('Invalid options: expected a non-null plain object or undefined.');
+  }
+}
+
 function resolveValidatedMaxFloors(maxFloors: number | undefined): number {
   if (maxFloors === undefined) {
     return DEFAULT_MAX_FLOORS;
   }
   if (!Number.isInteger(maxFloors) || maxFloors < 1 || maxFloors > MAX_BENCH_FLOORS) {
     throw new RangeError(
-      `Invalid maxFloors: ${String(maxFloors)}. Expected an integer in [1, ${String(MAX_BENCH_FLOORS)}].`,
+      `Invalid maxFloors: ${safeFormatValue(maxFloors)}. Expected an integer in [1, ${String(MAX_BENCH_FLOORS)}].`,
     );
   }
   return maxFloors;
@@ -1521,7 +1545,7 @@ function resolveValidatedMaxSteps(maxSteps: number | undefined): number {
   }
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > MAX_BENCH_STEPS) {
     throw new RangeError(
-      `Invalid maxSteps: ${String(maxSteps)}. Expected an integer in [1, ${String(MAX_BENCH_STEPS)}].`,
+      `Invalid maxSteps: ${safeFormatValue(maxSteps)}. Expected an integer in [1, ${String(MAX_BENCH_STEPS)}].`,
     );
   }
   return maxSteps;
@@ -1530,7 +1554,7 @@ function resolveValidatedMaxSteps(maxSteps: number | undefined): number {
 function normalizeValidUint32Seed(seed: number, label = 'seed'): number {
   if (typeof seed !== 'number' || !Number.isSafeInteger(seed) || seed < 0 || seed > 0xffffffff) {
     throw new RangeError(
-      `Invalid ${label}: ${String(seed)}. Expected an integer in [0, 4294967295].`,
+      `Invalid ${label}: ${safeFormatValue(seed)}. Expected an integer in [0, 4294967295].`,
     );
   }
   return seed === 0 ? 0 : seed;
@@ -1550,9 +1574,13 @@ function resolveValidatedStarterSpeciesIds(
       `Invalid starterSpeciesIds length: ${String(starterSpeciesIds.length)}. Expected 1..3 species IDs.`,
     );
   }
-  for (const speciesId of starterSpeciesIds) {
+  for (let i = 0; i < starterSpeciesIds.length; i += 1) {
+    if (!(i in starterSpeciesIds)) {
+      throw new RangeError(`Unknown starter species ID at index ${String(i)}.`);
+    }
+    const speciesId = starterSpeciesIds[i];
     if (typeof speciesId !== 'string' || !VALID_SPECIES_IDS.has(speciesId)) {
-      throw new RangeError(`Unknown starter species ID "${String(speciesId)}".`);
+      throw new RangeError(`Unknown starter species ID "${safeFormatValue(speciesId)}".`);
     }
   }
   return starterSpeciesIds;
@@ -1562,6 +1590,7 @@ export function simulateLiveRun(
   seed: number,
   options?: LiveRunOptions,
 ): LiveRunResult {
+  assertValidOptionsObject(options);
   const validSeed = normalizeValidUint32Seed(seed);
   const maxFloors = resolveValidatedMaxFloors(options?.maxFloors);
   const maxSteps = resolveValidatedMaxSteps(options?.maxSteps);
@@ -1703,7 +1732,7 @@ export function createSeedRange(startSeed: number, count: number): readonly numb
   const validStart = normalizeValidUint32Seed(startSeed, 'startSeed');
   if (!Number.isInteger(count) || count < 0 || count > MAX_SEED_RANGE_COUNT) {
     throw new RangeError(
-      `Invalid count: ${String(count)}. Expected an integer in [0, ${String(MAX_SEED_RANGE_COUNT)}].`,
+      `Invalid count: ${safeFormatValue(count)}. Expected an integer in [0, ${String(MAX_SEED_RANGE_COUNT)}].`,
     );
   }
   if (count > 0 && validStart > 0xffffffff - (count - 1)) {
@@ -1726,6 +1755,7 @@ export function runLiveEngineBench(
   seeds: readonly number[],
   options?: LiveBenchOptions,
 ): LiveBenchReport {
+  assertValidOptionsObject(options);
   if (!Array.isArray(seeds)) {
     throw new RangeError('seeds must be an array of uint32 integers.');
   }

@@ -205,6 +205,25 @@ export interface AlertEncountersOptions {
    * that are 20-30 steps away by corridor. Pass `Infinity` to disable BFS gating.
    */
   readonly maxWalkDistance?: number;
+  /**
+   * When true (default), active traps (`triggered === false && disarmed === false`)
+   * on intermediate tiles are treated as impassable during alert BFS traversal
+   * (matching `advanceEncounters` / `findPath(..., { avoidTraps: true })`),
+   * while leaving `origin` and each encounter's own tile passable.
+   * Pass `false` to ignore active traps.
+   */
+  readonly avoidTraps?: boolean;
+  /**
+   * When true (default), `stairsPos` and active static POIs (unclaimed `shrines`,
+   * unused `sanctuaries`, unopened `vaults`, unused `altars`, unresolved
+   * `eliteTrials`, and revealed unclaimed `secretRooms` where
+   * `revealed === true && claimed === false`) on intermediate tiles are treated
+   * as impassable during alert BFS traversal (matching `advanceEncounters` /
+   * `findPath(..., { avoidStaticPois: true })`), while leaving `origin` and
+   * each encounter's own tile passable.
+   * Pass `false` to ignore active static POIs.
+   */
+  readonly avoidStaticPois?: boolean;
 }
 
 export interface AlertEncountersResult {

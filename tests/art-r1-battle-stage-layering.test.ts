@@ -716,8 +716,15 @@ interface SceneAccess {
   battleSpotlightCanvas: FakeElement | null;
   battleBackdropCanvas: FakeElement | null;
   battleBackdropKey: string;
+  battleBackdropDungeonRef: UiViewModel['dungeon'] | null;
+  battleBackdropSeed: number | string;
+  battleBackdropWidth: number;
+  battleBackdropHeight: number;
+  battleBackdropSecretBits: number;
   settlementBackdropCanvas: FakeElement | null;
   settlementBackdropKey: string;
+  stageTextWidthCache: Map<string, Map<string, number>>;
+  stageTextWidthCtx: CanvasRenderingContext2D | null;
   settlementOverlay: unknown;
   gpuWarmupCanvas: FakeElement | null;
   gpuWarmupReleaseFrames: number;
@@ -3732,6 +3739,557 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
       expect(
         Math.abs(firstTranslate?.x ?? 0) + Math.abs(firstTranslate?.y ?? 0),
       ).toBeGreaterThan(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[5f42-P1-2] trips 5-failure offscreen circuit breakers across all 4 runtime cache sites, preserves 1-4 transient recovery, and resets on factory change and teardownResources', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91038' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const origCreate = document.createElement.bind(document);
+      const battleVeilFill = withAlpha(PALETTE.bgAbyss, 0.82);
+      const settlementVeilFill = withAlpha(PALETTE.bgAbyss, 0.78);
+
+      // (a) Permanently degraded getContext('2d') => null / throwing / missing getContext across 15 frames on all 4 sites:
+      //     strictly <= 5 allocations (exact 5), 0 allocations after trip, all failed canvases zeroed.
+      for (const failMode of ['nullCtx', 'throwCtx', 'missingGetContext'] as const) {
+        let canvasAllocCount = 0;
+        const allocated: FakeElement[] = [];
+        const degradedFactory = (tag: string): HTMLElement => {
+          if (tag.toLowerCase() !== 'canvas') return origCreate(tag);
+          canvasAllocCount += 1;
+          const el = new FakeElement('canvas');
+          if (failMode === 'nullCtx') {
+            el.getContext = () => null;
+          } else if (failMode === 'throwCtx') {
+            el.getContext = () => {
+              throw new Error(`Synthetic degraded ${failMode}`);
+            };
+          } else {
+            (el as unknown as { getContext: unknown }).getContext = undefined;
+          }
+          allocated.push(el);
+          return el as unknown as HTMLElement;
+        };
+        const spy = vi.spyOn(document, 'createElement').mockImplementation(degradedFactory);
+
+        try {
+          // Site 1: ensureBattleSpotlightCanvas
+          canvasAllocCount = 0;
+          allocated.length = 0;
+          access.battleSpotlightCanvas = null;
+          for (let frame = 0; frame < 15; frame += 1) {
+            expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).toBeNull();
+          }
+          expect(canvasAllocCount, `spotlight ${failMode} bounded allocs`).toBeLessThanOrEqual(5);
+          expect(canvasAllocCount, `spotlight ${failMode} exact threshold`).toBe(5);
+          for (const el of allocated) {
+            expect(el.width).toBe(0);
+            expect(el.height).toBe(0);
+          }
+
+          // Site 2: bakeBattleBackdropCanvas / drawCachedBattleBackdrop
+          canvasAllocCount = 0;
+          allocated.length = 0;
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          const backdropRec = createCanvasRecorder();
+          for (let frame = 0; frame < 15; frame += 1) {
+            access.drawCachedBattleBackdrop(backdropRec.ctx, VIEWPORT.width, VIEWPORT.height);
+          }
+          expect(canvasAllocCount, `backdrop ${failMode} bounded allocs`).toBeLessThanOrEqual(5);
+          expect(canvasAllocCount, `backdrop ${failMode} exact threshold`).toBe(5);
+          expect(backdropRec.saveDepth()).toBe(0);
+          expect(backdropRec.fillRects.filter((r) => r.fillStyle === battleVeilFill).length).toBe(15);
+          for (const el of allocated) {
+            expect(el.width).toBe(0);
+            expect(el.height).toBe(0);
+          }
+
+          // Site 3: drawFixedTurnOrderRail
+          canvasAllocCount = 0;
+          allocated.length = 0;
+          access.railSpriteCache.clear();
+          const railRec = createCanvasRecorder();
+          for (let frame = 0; frame < 15; frame += 1) {
+            access.drawFixedTurnOrderRail(railRec.ctx, battle, battle.foes[0]!, false);
+          }
+          expect(canvasAllocCount, `rail ${failMode} bounded allocs`).toBeLessThanOrEqual(5);
+          expect(canvasAllocCount, `rail ${failMode} exact threshold`).toBe(5);
+          expect(access.railSpriteCache.size).toBe(0);
+          expect(railRec.bezierCalls()).toBeGreaterThan(0);
+          expect(railRec.saveDepth()).toBe(0);
+          for (const el of allocated) {
+            expect(el.width).toBe(0);
+            expect(el.height).toBe(0);
+          }
+
+          // Site 4: renderSettlementStage
+          canvasAllocCount = 0;
+          allocated.length = 0;
+          access.settlementOverlay = null;
+          access.settlementBackdropCanvas = null;
+          access.settlementBackdropKey = '';
+          const setRec = createCanvasRecorder();
+          const victoryVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+          for (let frame = 0; frame < 15; frame += 1) {
+            access.renderSettlementStage(setRec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          }
+          expect(canvasAllocCount, `settlement ${failMode} bounded allocs`).toBeLessThanOrEqual(5);
+          expect(canvasAllocCount, `settlement ${failMode} exact threshold`).toBe(5);
+          expect(access.settlementBackdropCanvas).toBeNull();
+          expect(setRec.saveDepth()).toBe(0);
+          expect(setRec.fillRects.filter((r) => r.fillStyle === settlementVeilFill).length).toBe(15);
+          for (const el of allocated) {
+            expect(el.width).toBe(0);
+            expect(el.height).toBe(0);
+          }
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // (b) Transient 1-4 failure recovery WITHOUT teardownResources() and on the SAME createElement factory ref:
+      //     4 consecutive failures followed by 1 healthy canvas must recover, cache, AND reset consecutive failure counter.
+      {
+        let remainingFailures = 0;
+        const transientFactory = (tag: string): HTMLElement => {
+          if (tag.toLowerCase() !== 'canvas') return origCreate(tag);
+          const el = new FakeElement('canvas');
+          if (remainingFailures > 0) {
+            remainingFailures -= 1;
+            el.getContext = () => null;
+          }
+          return el as unknown as HTMLElement;
+        };
+        const spy = vi.spyOn(document, 'createElement').mockImplementation(transientFactory);
+        try {
+          // Site 1: ensureBattleSpotlightCanvas
+          remainingFailures = 4;
+          access.battleSpotlightCanvas = null;
+          for (let i = 0; i < 4; i += 1) {
+            expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).toBeNull();
+          }
+          const recoveredSpot = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+          expect(recoveredSpot).not.toBeNull();
+          expect(access.battleSpotlightCanvas).toBe(recoveredSpot);
+          // Counter must have reset on success: another 4 transient failures still recover on attempt 5
+          remainingFailures = 4;
+          access.battleSpotlightCanvas = null;
+          for (let i = 0; i < 4; i += 1) {
+            expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).toBeNull();
+          }
+          expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).not.toBeNull();
+
+          // Site 2: bakeBattleBackdropCanvas
+          remainingFailures = 4;
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          for (let i = 0; i < 4; i += 1) {
+            expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(false);
+          }
+          expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(true);
+          expect(access.battleBackdropCanvas).not.toBeNull();
+
+          // Site 3: drawFixedTurnOrderRail (4 transient badge failures then healthy badges cache cleanly)
+          remainingFailures = 4;
+          access.railSpriteCache.clear();
+          const transientRailRec = createCanvasRecorder();
+          access.drawFixedTurnOrderRail(transientRailRec.ctx, battle, battle.foes[0]!, false);
+          access.drawFixedTurnOrderRail(transientRailRec.ctx, battle, battle.foes[0]!, false);
+          expect(access.railSpriteCache.size).toBeGreaterThan(0);
+
+          // Site 4: renderSettlementStage
+          remainingFailures = 4;
+          access.settlementOverlay = null;
+          access.settlementBackdropCanvas = null;
+          access.settlementBackdropKey = '';
+          const transientSetRec = createCanvasRecorder();
+          const victoryVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+          for (let i = 0; i < 4; i += 1) {
+            access.renderSettlementStage(transientSetRec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+            expect(access.settlementBackdropCanvas).toBeNull();
+          }
+          access.renderSettlementStage(transientSetRec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          expect(access.settlementBackdropCanvas).not.toBeNull();
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // (c) Factory change AND teardownResources() reset tripped breakers:
+      //     Use a single stable toggleable factory reference so recovery AFTER teardownResources(false)
+      //     proves teardownResources explicitly cleared all 4 breakers (not just a factory ref swap).
+      {
+        let degraded = true;
+        let allocs = 0;
+        const toggleFactory = (tag: string): HTMLElement => {
+          if (tag.toLowerCase() !== 'canvas') return origCreate(tag);
+          allocs += 1;
+          const el = new FakeElement('canvas');
+          if (degraded) {
+            el.getContext = () => null;
+          }
+          return el as unknown as HTMLElement;
+        };
+        const spy = vi.spyOn(document, 'createElement').mockImplementation(toggleFactory);
+        try {
+          const rec = createCanvasRecorder();
+          const victoryVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+
+          // Trip all 4 breakers while degraded === true
+          access.battleSpotlightCanvas = null;
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          access.railSpriteCache.clear();
+          access.settlementOverlay = null;
+          access.settlementBackdropCanvas = null;
+          access.settlementBackdropKey = '';
+
+          for (let i = 0; i < 6; i += 1) {
+            access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+            access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+            access.drawFixedTurnOrderRail(rec.ctx, battle, battle.foes[0]!, false);
+            access.renderSettlementStage(rec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          }
+
+          // Flip degraded -> false WITHOUT swapping factory ref: all 4 breakers remain tripped (0 allocs)
+          degraded = false;
+          allocs = 0;
+          expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).toBeNull();
+          expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(false);
+          access.drawFixedTurnOrderRail(rec.ctx, battle, battle.foes[0]!, false);
+          access.renderSettlementStage(rec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          expect(allocs).toBe(0);
+          expect(access.railSpriteCache.size).toBe(0);
+          expect(access.settlementBackdropCanvas).toBeNull();
+
+          // Calling teardownResources(false) MUST reset all 4 breakers so the SAME factory ref recovers immediately
+          access.teardownResources(false);
+          allocs = 0;
+          expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).not.toBeNull();
+          expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(true);
+          access.drawFixedTurnOrderRail(rec.ctx, battle, battle.foes[0]!, false);
+          access.renderSettlementStage(rec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          expect(allocs).toBeGreaterThanOrEqual(4);
+          expect(access.battleSpotlightCanvas).not.toBeNull();
+          expect(access.battleBackdropCanvas).not.toBeNull();
+          expect(access.railSpriteCache.size).toBeGreaterThan(0);
+          expect(access.settlementBackdropCanvas).not.toBeNull();
+
+          // Re-trip all 4 breakers on toggleFactory, then swap to a fresh healthy factory WITHOUT teardownResources():
+          // factory-ref change alone MUST reset all 4 breakers immediately.
+          degraded = true;
+          access.battleSpotlightCanvas = null;
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          access.railSpriteCache.clear();
+          access.settlementBackdropCanvas = null;
+          access.settlementBackdropKey = '';
+          for (let i = 0; i < 6; i += 1) {
+            access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+            access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+            access.drawFixedTurnOrderRail(rec.ctx, battle, battle.foes[0]!, false);
+            access.renderSettlementStage(rec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+          }
+        } finally {
+          spy.mockRestore();
+        }
+
+        // Restored original document.createElement is a distinct healthy factory ref -> recovers without teardown
+        const swapRec = createCanvasRecorder();
+        const victoryVm: UiViewModel = { ...access.currentVm, phase: 'victory' };
+        expect(access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height)).not.toBeNull();
+        expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(true);
+        access.drawFixedTurnOrderRail(swapRec.ctx, battle, battle.foes[0]!, false);
+        access.renderSettlementStage(swapRec.ctx, victoryVm, VIEWPORT.width, VIEWPORT.height);
+        expect(access.railSpriteCache.size).toBeGreaterThan(0);
+        expect(access.settlementBackdropCanvas).not.toBeNull();
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[5f42-P2-4] guards measureFontCeilWidth with fontReady so read-only/throwing ctx.font never invokes measureText or poisons stageTextWidthCache, and recovers when writable', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91039' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const sample = '镇守大印';
+      const smallFont = '500 10px sans-serif';
+      const largeFont = '700 24px serif';
+
+      // (a) Read-only throwing ctx.font locked at 10px with font-dependent measureText:
+      //     - matching 10px font succeeds and caches 10px width
+      //     - mismatched 24px font skips measureText, returns uncached fallback (len * 10), and does NOT poison cache
+      //     - once ctx.font becomes writable on the same ctx, 24px call measures true 24px width & caches it
+      let fontValue = smallFont;
+      let fontWritable = false;
+      let measureCalls = 0;
+      const measuredFonts: string[] = [];
+
+      const toggleFontCtx: Record<string, unknown> = {
+        measureText(text: string) {
+          measureCalls += 1;
+          measuredFonts.push(fontValue);
+          const scale = fontValue.includes('24px') ? 16 : 5;
+          return { width: text.length * scale };
+        },
+      };
+      Object.defineProperty(toggleFontCtx, 'font', {
+        configurable: true,
+        get: () => fontValue,
+        set: (next: string) => {
+          if (!fontWritable) {
+            throw new Error('Read-only ctx.font');
+          }
+          fontValue = next;
+        },
+      });
+      const ctx = toggleFontCtx as unknown as CanvasRenderingContext2D;
+
+      // Matching currentFont (10px) is already ready -> measures & caches 10px metric
+      expect(access.measureFontCeilWidth(ctx, smallFont, sample)).toBe(sample.length * 5);
+      expect(measureCalls).toBe(1);
+      expect(access.stageTextWidthCache.get(smallFont)?.get(sample)).toBe(sample.length * 5);
+
+      // Mismatched 24px font while read-only -> MUST NOT invoke measureText, returns fallbackWidth, MUST NOT populate 24px cache
+      measureCalls = 0;
+      const fallback24 = access.measureFontCeilWidth(ctx, largeFont, sample);
+      expect(fallback24).toBe(sample.length * 10);
+      expect(measureCalls).toBe(0);
+      expect(access.stageTextWidthCache.get(largeFont)).toBeUndefined();
+
+      // Now make ctx.font writable on the exact same ctx -> MUST measure true 24px width, restore 10px font, and cache cleanly
+      fontWritable = true;
+      const real24 = access.measureFontCeilWidth(ctx, largeFont, sample);
+      expect(real24).toBe(sample.length * 16);
+      expect(measureCalls).toBe(1);
+      expect(measuredFonts[measuredFonts.length - 1]).toBe(largeFont);
+      expect(fontValue).toBe(smallFont);
+      expect(access.stageTextWidthCache.get(largeFont)?.get(sample)).toBe(sample.length * 16);
+
+      // Repeat 24px lookup hits cache with 0 extra measureText calls
+      measureCalls = 0;
+      expect(access.measureFontCeilWidth(ctx, largeFont, sample)).toBe(sample.length * 16);
+      expect(measureCalls).toBe(0);
+
+      // (b) Strict getter-only (no setter) ctx.font & throwing ctx.font getter also skip measureText and stay uncached
+      let getterOnlyCalls = 0;
+      const getterOnlyCtx: Record<string, unknown> = {
+        measureText(text: string) {
+          getterOnlyCalls += 1;
+          return { width: text.length * 4 };
+        },
+      };
+      Object.defineProperty(getterOnlyCtx, 'font', {
+        configurable: true,
+        get: () => smallFont,
+      });
+      expect(
+        access.measureFontCeilWidth(
+          getterOnlyCtx as unknown as CanvasRenderingContext2D,
+          largeFont,
+          sample,
+        ),
+      ).toBe(sample.length * 10);
+      expect(getterOnlyCalls).toBe(0);
+      expect(access.stageTextWidthCache.get(largeFont)).toBeUndefined();
+
+      let throwingGetterCalls = 0;
+      const throwingGetterCtx: Record<string, unknown> = {
+        measureText(text: string) {
+          throwingGetterCalls += 1;
+          return { width: text.length * 4 };
+        },
+      };
+      Object.defineProperty(throwingGetterCtx, 'font', {
+        configurable: true,
+        get: () => {
+          throw new Error('Blocked ctx.font getter');
+        },
+      });
+      expect(
+        access.measureFontCeilWidth(
+          throwingGetterCtx as unknown as CanvasRenderingContext2D,
+          largeFont,
+          sample,
+        ),
+      ).toBe(sample.length * 10);
+      expect(throwingGetterCalls).toBe(0);
+      expect(access.stageTextWidthCache.get(largeFont)).toBeUndefined();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[5f42-P2-5] zeroes detached reused 1280x720 canvases missing getContext across all 4 sites and zeroes stale battleBackdropCanvas on document == null invalidation', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91040' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    const makeDetachedBrokenCanvas = (
+      w: number = VIEWPORT.width,
+      h: number = VIEWPORT.height,
+    ): FakeElement => {
+      const el = new FakeElement('canvas');
+      el.width = w;
+      el.height = h;
+      (el as unknown as { getContext: unknown }).getContext = undefined;
+      return el;
+    };
+
+    try {
+      // (a) ensureBattleSpotlightCanvas: detached reused 1280x720 canvas with getContext = undefined
+      const brokenSpot = makeDetachedBrokenCanvas(VIEWPORT.width, VIEWPORT.height);
+      access.battleSpotlightCanvas = brokenSpot;
+      expect(access.ensureBattleSpotlightCanvas(1024, 640)).toBeNull();
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(brokenSpot.width).toBe(0);
+      expect(brokenSpot.height).toBe(0);
+
+      // (b) prewarmFloorAssets: detached reused mismatched battleBackdropCanvas with getContext = undefined
+      const brokenPrewarmBg = makeDetachedBrokenCanvas(VIEWPORT.width, VIEWPORT.height - 1);
+      access.battleBackdropCanvas = brokenPrewarmBg;
+      access.battleBackdropKey = 'stale-prewarm-key';
+      expect(() => access.prewarmFloorAssets()).not.toThrow();
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(brokenPrewarmBg.width).toBe(0);
+      expect(brokenPrewarmBg.height).toBe(0);
+
+      // (c) bakeBattleBackdropCanvas: detached reused 1280x720 canvas with getContext = undefined
+      const brokenBackdrop = makeDetachedBrokenCanvas(VIEWPORT.width, VIEWPORT.height);
+      access.battleBackdropCanvas = brokenBackdrop;
+      access.battleBackdropKey = 'stale-backdrop-key';
+      expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(false);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(access.battleBackdropKey).toBe('');
+      expect(brokenBackdrop.width).toBe(0);
+      expect(brokenBackdrop.height).toBe(0);
+
+      // (d) renderSettlementStage: detached reused 1280x720 canvas with getContext = undefined
+      const brokenSettlement = makeDetachedBrokenCanvas(VIEWPORT.width, VIEWPORT.height);
+      access.settlementOverlay = null;
+      access.settlementBackdropCanvas = brokenSettlement;
+      access.settlementBackdropKey = 'stale-settlement-key';
+      const setRec = createCanvasRecorder();
+      expect(() => {
+        access.renderSettlementStage(
+          setRec.ctx,
+          { ...access.currentVm, phase: 'victory' },
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).not.toThrow();
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+      expect(brokenSettlement.width).toBe(0);
+      expect(brokenSettlement.height).toBe(0);
+      expect(setRec.saveDepth()).toBe(0);
+
+      // (e) Hostile throwing .width setter on detached reused getContext = undefined canvas still zeroes .height via zeroCanvasSafe
+      const hostileBroken = makeDetachedBrokenCanvas(VIEWPORT.width, VIEWPORT.height);
+      let hostileH: number = VIEWPORT.height;
+      Object.defineProperty(hostileBroken, 'width', {
+        configurable: true,
+        get: () => VIEWPORT.width,
+        set: () => {
+          throw new Error('Hostile width setter on detached canvas');
+        },
+      });
+      Object.defineProperty(hostileBroken, 'height', {
+        configurable: true,
+        get: () => hostileH,
+        set: (v: number) => {
+          hostileH = v;
+        },
+      });
+      access.battleBackdropCanvas = hostileBroken;
+      access.battleBackdropKey = 'stale-hostile-key';
+      expect(() => access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(hostileH).toBe(0);
+
+      // (f) bakeBattleBackdropCanvas: document == null AND non-function document.createElement invalidate & zero stale cached 1280x720 backdrop
+      const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+      const nullDocCases: ReadonlyArray<{
+        readonly label: string;
+        readonly badDoc: unknown;
+        readonly reqWidth: number;
+        readonly reqHeight: number;
+        readonly invalidateFloorRef: boolean;
+      }> = [
+        {
+          label: 'document === null on floor change',
+          badDoc: null,
+          reqWidth: VIEWPORT.width,
+          reqHeight: VIEWPORT.height,
+          invalidateFloorRef: true,
+        },
+        {
+          label: 'missing createElement on resize',
+          badDoc: { createElement: undefined },
+          reqWidth: 1024,
+          reqHeight: 640,
+          invalidateFloorRef: false,
+        },
+      ];
+      for (const cfg of nullDocCases) {
+        // First bake a real 1280x720 backdrop while document is healthy
+        if (savedDoc !== undefined) {
+          Object.defineProperty(globalThis, 'document', savedDoc);
+        }
+        access.battleBackdropCanvas = null;
+        access.battleBackdropKey = '';
+        expect(access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height)).toBe(true);
+        const staleCanvas = access.battleBackdropCanvas!;
+        expect(staleCanvas).not.toBeNull();
+        expect(staleCanvas.width).toBe(VIEWPORT.width);
+        expect(staleCanvas.height).toBe(VIEWPORT.height);
+
+        // Simulate either floor/dungeon change or viewport resize, then drop document to null / missing createElement
+        if (cfg.invalidateFloorRef) {
+          access.battleBackdropDungeonRef = null;
+          access.battleBackdropKey = 'stale-key-before-null-doc';
+        }
+        try {
+          Object.defineProperty(globalThis, 'document', {
+            value: cfg.badDoc,
+            configurable: true,
+            writable: true,
+          });
+          expect(access.bakeBattleBackdropCanvas(cfg.reqWidth, cfg.reqHeight), cfg.label).toBe(false);
+          expect(access.battleBackdropCanvas, cfg.label).toBeNull();
+          expect(access.battleBackdropKey, cfg.label).toBe('');
+          expect(access.battleBackdropDungeonRef, cfg.label).toBeNull();
+          expect(access.battleBackdropSeed, cfg.label).toBe('');
+          expect(access.battleBackdropWidth, cfg.label).toBe(0);
+          expect(access.battleBackdropHeight, cfg.label).toBe(0);
+          expect(access.battleBackdropSecretBits, cfg.label).toBe(0);
+          expect(staleCanvas.width, cfg.label).toBe(0);
+          expect(staleCanvas.height, cfg.label).toBe(0);
+        } finally {
+          if (savedDoc !== undefined) {
+            Object.defineProperty(globalThis, 'document', savedDoc);
+          }
+        }
+      }
     } finally {
       scene.dispose();
     }

@@ -9,37 +9,41 @@
 
 ## 1. 全仓质量门禁与自动化回归状态
 
-| 门禁项 | 实测命令 | 最新结果（`f4c7395 + 8070e797`） |
+| 门禁项 | 实测命令 | 最新结果（`R17-B e0c85577` + `R18-AuditFix`） |
 |---|---|---|
 | TypeScript 静态检查 | `npx tsc --noEmit` | **EXIT 0**（0 报错） |
-| 生产构建 | `npm run build`（`vite build`） | **PASS**（`810ms`，10 无环业务分包 0 告警） |
+| 生产构建 | `npm run build`（`vite build`） | **PASS**（`306ms` on `e0c85577` / `810ms` on `8070e797`，10 无环业务分包 0 告警） |
 | 引擎 ↔ 模拟器锁步 | `npm run parity -- --strict` | **EXIT 0**（`493/493 PASS 684b82708e4eb98d` + `7/7 ZERO-DIFF 253a4a01b3122e4e`） |
 | 全量单测套件 | `npx vitest run --maxWorkers=2 --exclude tests/balance-sim.test.ts` + `f4c7395` 零差异全量基线 `balance-sim 62/62` | **`393/393` 文件 `4,654/4,654 PASS`**（非 `balance-sim` `392/392 = 4,592/4,592` + `f4c7395` 零差异 `balance-sim 62/62`） |
-| QA 回归守护套件 | `npx vitest run --maxWorkers=2 tests/regression/` | **`15/15` 文件 `169/169 PASS`**（含本报告全部命令与截图自动校验守护 Test #17） |
+| QA 回归守护套件 | `npx vitest run --maxWorkers=2 tests/regression/` | **`15/15` 文件 `170/170 PASS`**（含本报告全部命令与截图自动校验守护 Test #17 及 R18-AuditFix 守护 Test #18） |
 | Node v26 原生入口 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --help` | **EXIT 0**（零类型擦除报错） |
 
 ---
 
 ## 2. Clean 60Hz（`software-60hz`, `shots=OFF`）单 SHA `01ffb9d` 性能与稳定性总表
 
-单 SHA `01ffb9d` 合计实跑 **`17` 局 Clean 60Hz（`50,113` 帧）**：**`0` 控制台/运行时报错、`0` Shadow↔DOM 失步、`0` UI 布局溢出（含新增 `.nc-topbar` 检测）、`0` 缺失 `bossState` 的首领战**；其中 `16/17` 局严格零超 50ms 帧且零 LongTask，唯 `seed=256` 在 3F→4F 稳定复现 `1` 次 `54–66ms` LongTask（详见 §5）。
+单 SHA `01ffb9d` 合计实跑 **`17` 局 Clean 60Hz（`shots=OFF`，`50,113` 帧）**：**`0` 控制台/运行时报错、`0` Shadow↔DOM 失步、`0` `final-dom` 不可滚动硬性 UI 溢出（Clean 60Hz 刻意仅在冻结遥测后的 `final-dom` 采样 `layoutCheckpoints=1(final-dom only)` 以杜绝中段强制同步重排污染；中段多阶段 `.nc-topbar`/弹窗布局巡检由 `V1–V2 (shots=ON)` 覆盖，硬性溢出均为 `0`，可滚动共鸣条右缘视觉裁切详见 §6）、`0` 缺失 `bossState` 的首领战**；其中 `16/17` 局严格零超 50ms 帧且零 LongTask，唯 `seed=256` 在 3F→4F 稳定复现 `1` 次 `54–66ms` LongTask（详见 §5）。
 
 | 矩阵项 | 范围与模式 | 局数 / 帧数 | 结论 | `median` / `p95` / `p99` | `maxFrameMs` / `>50ms` | 入战 `maxFrameMs` | `gameplayLT` | 报错 / 失步 / 溢出 |
 |---|---|---:|---|---|---|---|---|---|
-| **`M1A` 据点双夜战役** | `--campaign --floors=5`（`20261128 → 20261129`，含中段 F5） | 2 局 / 4,520 帧 | **PASS** | `16.7 / 16.8 / 16.8ms`（Run 2） | **`33.4ms` / `0`** | `<= 33.4ms` | **`0`** | `0 / 0 / 0` |
+| **`M1A` 据点双夜战役** | `--campaign --floors=5`（`20261128 → 20261129`，含中段 F5；Run 1 `1F gameover` `20` 步 / `343` 帧，Run 2 `5F gameover` `573` 步 / `4,177` 帧） | 2 局 / 4,520 帧 | **PASS** | Run 1 `16.7 / 16.7 / 33.3ms`；Run 2 `16.7 / 16.8 / 16.8ms` | **`33.4ms` / `0`**（Run 1 & Run 2 均为 `33.4ms / 0`） | `<= 33.4ms` | **`0`** | `0 / 0 / 0` |
 | **`M2` 双模式确定性** | `--seed=42 --floors=5 --motion=both --verify-determinism` | 4 局 / 17,850 帧 | **PASS**（4/4 比特一致） | `16.7 / 16.8 / 16.8ms` | `33.4ms`（`os-reduced` `49.9ms`） / **`0`** | `33.3–33.4ms` | **`0`** | `0 / 0 / 0` |
 | **`M2` 走路逐帧爆发** | `seed=42` 三动画态（`normal` / `os-reduced` / `ui-reduced`） | 3 组 | **PASS** | `16.7ms`（`60Hz`） | **`16.8ms` / `0`** | — | **`0`** | `0 / 0 / 0` |
 | **`M3` 遗产模式回归** | `--seed=42 --floors=5 --legacy` | 1 局 / 2,783 帧 | **PASS** | `16.7 / 16.7 / 16.8ms` | `50.0ms` / **`0`** | `33.4ms` | **`0`** | `0 / 0 / 0` |
 | **`M4` 10 规范种子扫盘** | `--seeds=1,42,77,101,256,512,999,1337,2025,4096 --floors=5` | 10 局 / 24,960 帧 | **9/10 PASS · 1 FAIL**（`seed=256`） | `16.7 / 16.8 / 16.8ms` | 9 局 `33.4–50.0ms / 0`；`seed=256` `66.8ms / 1` | `16.8–33.4ms` | 9 局 `0`；`seed=256` `1 (54ms)` | `0 / 0 / 0` |
 
-### 2.1 与上一基线版本同口径对比（Clean 60Hz `shots=OFF`）
+### 2.1 与上一基线版本 5F 全流程同口径对比（Clean 60Hz `shots=OFF`）
 
-| 指标 | 旧报告基线 `b9082e7`（`main @ eb25a0a`） | `main @ 5eba0fb + 2dd2a75` | `main @ ea0b51d` | 本轮单 SHA `01ffb9d`（`main @ f687beb`） | 最新 `f4c7395 + 8070e797` 抽检 |
-|---|---|---|---|---|---|
-| `seed=42` 5F 通关步数 / 战数 / 时长 | 5F 通关（双 5F 仍 4/6 缺 `bossState`） | 550 步 / 25 战 / ~89s | 550 步 / 25 战 / ~89s | **507 步 / 23 战 / 83.3s**（`100%` 含 `bossState`） | F1→F2 77 步 5/5 战全绿 `hash=2ac4388ffd` |
-| `seed=42` 5F 双跑 `maxFrameMs` / `gameplayLT` | `<= 33.4ms` / `0` | `50.1ms` / `1 (51–53ms)`（`[QA-Perf-5eba0fb]`） | **`33.4–33.5ms` / `0`**（已闭环） | **`33.4ms` / `0`**（4 局 `17,850` 帧 0 LT） | F1→F2 `33.3–33.4ms` / `0`（入战 `16.8–33.3ms`） |
-| `--campaign` Run 2 `maxFrameMs` / `>50ms` / `LT` | `33.4ms` / `0` / `0` | `50.0ms` / `0` / `0` | **`33.4ms` / `0` / `0`** | **`33.4ms` / `0` / `0`**（`reloadPause=230ms`） | `50.0ms` / `0` / `0`（`4,329f`, `p99=16.8ms`） |
-| `seed=42` 动画双模式一致（`normal` vs `os-reduced` vs `ui-reduced`） | 一致 | — | — | **4/4 比特一致**（`hash=dcb05f39ee`, `dom=c6a0cda0`）；`ui-reduced` 提速 **39%**（`50.6s` vs `83.3s`） | — |
+| 指标（仅 5F 全流程同口径对比） | 旧报告基线 `b9082e7`（`main @ eb25a0a`） | `main @ 5eba0fb + 2dd2a75` | `main @ ea0b51d` | 本轮单 SHA `01ffb9d`（`main @ f687beb`） |
+|---|---|---|---|---|
+| `seed=42` 5F 通关步数 / 战数 / 时长 | 5F 通关（双 5F 仍 4/6 缺 `bossState`） | 550 步 / 25 战 / ~89s | 550 步 / 25 战 / ~89s | **507 步 / 23 战 / 83.3s**（`100%` 含 `bossState`） |
+| `seed=42` 5F 双跑 `maxFrameMs` / `gameplayLT` | `<= 33.4ms` / `0` | `50.1ms` / `1 (51–53ms)`（`[QA-Perf-5eba0fb]`） | **`33.4–33.5ms` / `0`**（已闭环） | **`33.4ms` / `0`**（4 局 `17,850` 帧 0 LT） |
+| `--campaign` Run 2 `maxFrameMs` / `>50ms` / `LT` | `33.4ms` / `0` / `0` | `50.0ms` / `0` / `0` | **`33.4ms` / `0` / `0`** | **`33.4ms` / `0` / `0`**（`reloadPause=230ms`） |
+| `seed=42` 动画双模式一致（`normal` vs `os-reduced` vs `ui-reduced`） | 一致 | — | — | **4/4 比特一致**（`hash=dcb05f39ee`, `dom=c6a0cda0`）；`ui-reduced` 提速 **39%**（`50.6s` vs `83.3s`） |
+
+- **后续主干抽检补充（`f4c7395 + R17-A`，提交前实测 `gitSha=3a1d334d-dirty`，与上方 5F 单 SHA 表严格分列）**：
+  - `seed=42` **F1→F2 局部抽检（`77` 步）**：`5/5` 战全绿、`hash=2ac4388ffd`、`maxFrameMs=33.3–33.4ms / >50ms=0 / gameplayLT=0`（入战 `16.8–33.3ms`）。
+  - `--campaign --floors=5` Run 2 复核：`4,329` 帧、`p99=16.8ms / maxFrameMs=50.0ms / >50ms=0 / gameplayLT=0`。
 
 ---
 
@@ -73,11 +77,11 @@
 
 ### 4.1 `M5-GPU`（`--gpu --seed=42 --floors=5`, `01ffb9d`）
 - **环境**：`renderer=hardware-gpu (gpuDisabled=false measuredHz=60Hz)` — 重启后本机 GPU 路径已跑满真 60Hz（`median=16.7ms / p95=17.0ms / p99=17.1ms`, `4,566` 帧, **`gameplayLongTasks = 0`**）。
-- **发现（`FAIL` 于严苛 60Hz 50ms 帧预算）**：`0` 报错/`0` 失步/`507` 步通关，但冷入战 **第 1 战（`seal_ink`）出现 `166.9ms` 合成卡顿、第 3 战（`echo_eave`）出现 `150.3ms`**（全过程 JS LongTask 为 `0`，表明是 Chromium GPU 纹理/着色器首次上传尖峰；第 4–23 战稳态均 `<= 33.4ms`）。
+- **发现（`FAIL` 于严苛 60Hz 50ms 帧预算）**：`0` 报错/`0` 失步/`507` 步通关，但全局共记录 **`6` 帧 `>50ms`**（`max=166.9ms`）：其中 **`3` 帧位于入战窗口**（第 1 战 `seal_ink` `166.9ms` ×`2` 帧、第 3 战 `echo_eave` `150.3ms` ×`1` 帧），**另有 `3` 帧 `>50ms` 发生在非入战游玩阶段**；全过程 `gameplayLongTasks = 0`（指向 Chromium GPU 合成/纹理上传尖峰），第 4–23 战稳态入战均 `<= 33.4ms`。
 
 ### 4.2 `V1–V2`（`shots=ON`, `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`, `01ffb9d`）
 - **`V1`（`--campaign --floors=5 --screenshots=...`）**：**`PASS`**（`0` 报错、`0` 失步、Run 1 `max=33.4ms`、Run 2 `max=49.9ms / >50ms=0 / LT=0`，产图 25 张）。
-- **`V2`（`--seeds=42,101,1337,2025 --floors=5 --screenshots=...`）**：4 局全零报错/零失步/零 LongTask（`seed=42` `max=33.4ms`，`seed=2025` `max=49.9ms`，`seed=101`/`1337` 各有 1 帧截图伴随抖动 `50.1ms`，产图 58 张）。
+- **`V2`（`--seeds=42,101,1337,2025 --floors=5 --screenshots=...`）**：**`FAIL`（`ok=false`）** — 4 局全零报错 / 零失步 / 零 LongTask（`0` 硬性 UI 溢出，产图 58 张），其中 `seed=42` `max=33.4ms / >50ms=0`、`seed=2025` `max=49.9ms / >50ms=0`，但 **`seed=101` 与 `seed=1337` 各记录 `1` 帧 `>50ms`（`max=50.1ms`）** 触发严格 50ms 帧预算失败（`shots=ON` 独立于 Clean 60Hz 口径，且 Clean 60Hz 下的 `M3` 与 `M4 seed=999` 亦出现贴线 `50.0ms` 帧，故不将 `50.1ms` 未经证实地归因于截屏抖动）。
 - **精选入库截图（`tools/playtest/screens/`，共 26 张，总计 `7.98 MB`，全部来自 `01ffb9d`）**：
   - 据点与双夜循环：`campaign-run1-explore-start.png`、`campaign-run1-settlement.png`、`campaign-basecamp-initial.png`、`campaign-basecamp-configured.png`、`campaign-basecamp-after-f5.png`、`campaign-run2-explore-start.png`、`campaign-run2-battle-ready.png`、`campaign-run2-floor-2.png`、`campaign-run2-floor-4.png`、`campaign-run2-floor-5.png`、`campaign-run2-secret-room-claimed.png`、`campaign-run2-settlement.png`
   - **双 5F 镇守首领与通关结算**：`campaign-run2-boss-battle-f5.png`（`f5_abyss_fume`）、`seed42-normal-run1-boss-battle-f5.png`（`f5_abyss_fume` 通关线）、`seed42-normal-run1-final.png`（凯旋归夜结算）、`seed1337-normal-run1-boss-battle-f5.png`（`f5_warden_brazier`）、`seed1337-normal-run1-final.png`（凯旋归夜结算）
@@ -91,7 +95,7 @@
 |---|---|---|---|---|
 | **`[QA-Perf-seed256-F3F4]`** | **P1** | `@mon-perf` `@mon-art` `@mon-world` | `seed=256` 在 `01ffb9d` 与最新 `f4c7395` 上 **6/6 必现** `1` 次 `54–66ms` 游玩 LongTask + `66.7–83.3ms` 掉帧，全部 18 场 `battleEntry` 均 `<= 33.4ms`。二分定位：**`--stop-after-floors=1` 与 `=2` 均 `0` LongTask，只要进入 `--stop-after-floors=3`（3F→4F 区间）立即 100% 触发**（`58ms` LT / `66.7ms` 帧 on `f4c7395`）。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=256 --floors=5 --stop-after-floors=3 --port=16788` |
 | **`[QA-Visual-F5BossBanner]`** | **P2** | `@mon-boss` `@mon-ui` | 人工目检 `campaign-run2-boss-battle-f5.png`（`f5_abyss_fume`）与 `seed1337-normal-run1-boss-battle-f5.png`（`f5_warden_brazier`）：第 1 回合可操作瞬间，`镇守遭遇 · 第 1 回合` 标题牌与 `第5层·双瘴渊主 / 镇渊古炉` 机制横幅直接横压在首领（与我方主战下缘）剪影正中，遮挡约 40–50% 首领本体。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=1337 --floors=5 --screenshots=../.tmp/repro-f5-banner --port=16788` |
-| **`[QA-Perf-GPU-ColdBattle]`** | **P2** | `@mon-perf` `@mon-art` | `--gpu` 60Hz 模式下 JS LongTask 为 `0`、`p99=17.1ms`，但冷入战第 1 战（`seal_ink`）出现 `166.9ms`、第 3 战（`echo_eave`）出现 `150.3ms` 合成帧尖峰（第 4–23 战稳态 `<= 33.4ms`）。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --gpu --seed=42 --floors=5 --port=16788` |
+| **`[QA-Perf-GPU-ColdBattle]`** | **P2** | `@mon-perf` `@mon-art` | `--gpu` 60Hz 模式下 `gameplayLongTasks = 0`、`p99=17.1ms`，但全局出现 **`6` 帧 `>50ms`**：含冷入战 `3` 帧（第 1 战 `seal_ink` `166.9ms` ×`2`、第 3 战 `echo_eave` `150.3ms` ×`1`）以及非入战阶段 `3` 帧 `>50ms`（第 4–23 战稳态入战 `<= 33.4ms`）。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --gpu --seed=42 --floors=5 --port=16788` |
 | **`[QA-Balance-F1-SealSlip]`** | **FYI** | `@mon-balance` `@mon-content` | `M4` 10 种子中全部 `2/2` 例 1F 阵亡（`seed=512` 6t、`seed=4096` 13t）均倒在第 3 战 0 遗物时的 1F 精英 `echo_knell + seal_slip`（紧随 `dev-balance f2e691f` P0-1 加强印记族普攻之后），供持续观察 1F 精英锐度。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seeds=512,4096 --floors=5 --port=16788` |
 | **`[QA-R13-NitE]`（持续盯防）** | **P2** | `@mon-ui` | `src/ui/liveAdapter.ts:12274` 仍写 `const isTargetBoss = battle.isBoss && rawPactTargetIdx === 0;`（`@mon-ui` 已排入 `R67-Batch-A` 待合 `main`）。 | 详见 `tests/regression/audit-r11-bilateral-parity-and-probe-hygiene.test.ts` |
 

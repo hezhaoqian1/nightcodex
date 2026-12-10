@@ -3240,6 +3240,7 @@ const BOND_SYNERGY_2PC_PACT_BP_SAVE = 700;
 const BOND_SYNERGY_3PC_PACT_BP_SAVE = 1400;
 const BOND_SYNERGY_3PC_HOSTILITY_DELTA_SAVE = -8;
 const MAX_HOSTILITY_RELIEF_SAVE = 1000;
+const MAX_CALM_HOSTILITY_TOTAL_SAVE = MAX_BOUNDED_UNIT_STAT + MAX_HOSTILITY_RELIEF_SAVE;
 
 function computeExpectedBattleStartHostilityDelta(
   relics: readonly { readonly id: string; readonly active: boolean }[],
@@ -3287,7 +3288,7 @@ function countSkillCalmHostility(skill: SkillDef): number {
       total += clampSaveInt(Math.abs(eff.delta), 0, MAX_HOSTILITY_RELIEF_SAVE);
     }
   }
-  return clampSaveInt(total, 0, MAX_HOSTILITY_RELIEF_SAVE);
+  return clampSaveInt(total, 0, MAX_CALM_HOSTILITY_TOTAL_SAVE);
 }
 
 function partyHasCalmHostilityCapability(
@@ -4119,7 +4120,162 @@ function computeMaxTurn1PartyCalmHostility(
     }
   }
 
-  return clampSaveInt(maxCalm, 0, MAX_HOSTILITY_RELIEF_SAVE);
+  return clampSaveInt(maxCalm, 0, MAX_CALM_HOSTILITY_TOTAL_SAVE);
+}
+
+/**
+ * Computes a sound per-turn upper bound on `calm_hostility` reduction that the party can apply to
+ * any single enemy during one completed battle turn (`active` skill + `on_enter` switch/KO
+ * promotion + `on_turn_end` + per-member once-per-turn `on_hit` + `on_break` scaled by
+ * breakable enemy shields in the turn).
+ */
+function computeMaxPerTurnPartyCalmHostility(
+  partyMembers: readonly ValidatedCreatureShape[],
+  enemies: readonly ValidatedCreatureShape[],
+  isBoss: boolean,
+  skillsById: ReadonlyMap<string, SkillDef> = KNOWN_SKILLS_BY_ID,
+): number {
+  let maxActiveCalm = 0;
+  let sumOnEnterCalm = 0;
+  let maxMemberOnTurnEndCalm = 0;
+  let sumOnHitCalm = 0;
+  let maxMemberOnBreakCalm = 0;
+
+  for (const member of partyMembers) {
+    let memberOnEnterCalm = 0;
+    let memberOnTurnEndCalm = 0;
+    let memberBestOnHitCalm = 0;
+    let memberOnBreakCalm = 0;
+
+    for (const skillId of member.skillIds) {
+      const skill = skillsById.get(skillId);
+      if (skill === undefined) {
+        continue;
+      }
+      const calm = countSkillCalmHostility(skill);
+      if (calm <= 0) {
+        continue;
+      }
+      if (skill.trigger === 'active') {
+        if (calm > maxActiveCalm) {
+          maxActiveCalm = calm;
+        }
+      } else if (skill.trigger === 'on_enter') {
+        memberOnEnterCalm += calm;
+      } else if (skill.trigger === 'on_turn_end') {
+        memberOnTurnEndCalm += calm;
+      } else if (skill.trigger === 'on_hit') {
+        // Per-unit once-per-turn `on_hit` guardrail (`passives.ts` `onHitTriggeredUids`)
+        if (calm > memberBestOnHitCalm) {
+          memberBestOnHitCalm = calm;
+        }
+      } else if (skill.trigger === 'on_break') {
+        memberOnBreakCalm += calm;
+      }
+    }
+
+    sumOnEnterCalm += memberOnEnterCalm;
+    if (memberOnTurnEndCalm > maxMemberOnTurnEndCalm) {
+      maxMemberOnTurnEndCalm = memberOnTurnEndCalm;
+    }
+    sumOnHitCalm += memberBestOnHitCalm;
+    if (memberOnBreakCalm > maxMemberOnBreakCalm) {
+      maxMemberOnBreakCalm = memberOnBreakCalm;
+    }
+  }
+
+  let maxOnBreakPerTurn = 0;
+  if (maxMemberOnBreakCalm > 0) {
+    const enemyCount = Math.max(1, enemies.length);
+    const partyCount = Math.max(1, partyMembers.length);
+    let maxEnemyShieldsBreakable = enemyCount;
+
+    for (const enemy of enemies) {
+      let activeAllyAll = false;
+      let activeSelf = false;
+      let onHitAllyAll = false;
+      let onHitSelf = false;
+
+      for (const skillId of enemy.skillIds) {
+        const skill = skillsById.get(skillId);
+        if (skill === undefined || !skillGrantsShield(skill)) {
+          continue;
+        }
+        const isAllyAll = skillGrantsAllyAllShield(skill);
+        if (skill.trigger === 'active') {
+          if (isAllyAll) activeAllyAll = true;
+          else activeSelf = true;
+        } else if (skill.trigger === 'on_hit') {
+          if (isAllyAll) onHitAllyAll = true;
+          else onHitSelf = true;
+        } else if (skill.trigger === 'on_turn_end') {
+          maxEnemyShieldsBreakable += isAllyAll ? enemyCount : 1;
+        } else if (skill.trigger === 'on_break') {
+          maxEnemyShieldsBreakable += isAllyAll ? enemyCount * partyCount : partyCount;
+        }
+      }
+
+      if (activeAllyAll) maxEnemyShieldsBreakable += enemyCount;
+      else if (activeSelf) maxEnemyShieldsBreakable += 1;
+
+      if (onHitAllyAll) maxEnemyShieldsBreakable += enemyCount;
+      else if (onHitSelf) maxEnemyShieldsBreakable += 1;
+    }
+
+    if (isBoss) {
+      // Conservative allowance for boss phase transitions / summons / ultimate shield grants
+      maxEnemyShieldsBreakable += Math.max(enemyCount, MAX_BATTLE_ENEMIES) * 3 + 1;
+    }
+
+    maxOnBreakPerTurn = Math.min(
+      MAX_CALM_HOSTILITY_TOTAL_SAVE,
+      maxMemberOnBreakCalm * maxEnemyShieldsBreakable,
+    );
+  }
+
+  // Voluntary `switch_active` and mid-turn KO promotion can only fire `on_enter` with >= 2 party members.
+  const perTurnOnEnter = partyMembers.length > 1 ? sumOnEnterCalm : 0;
+
+  return clampSaveInt(
+    maxActiveCalm + perTurnOnEnter + maxMemberOnTurnEndCalm + sumOnHitCalm + maxOnBreakPerTurn,
+    0,
+    MAX_CALM_HOSTILITY_TOTAL_SAVE,
+  );
+}
+
+function computeEnemySignedHostilityAfterStart(
+  enemy: ValidatedCreatureShape,
+  battleStartHostilityDelta: number,
+  speciesById: ReadonlyMap<string, SpeciesDef>,
+  bossState?: BossBattleState,
+): number {
+  const enemySpec = speciesById.get(enemy.speciesId);
+  const initialEnemyHostility =
+    enemySpec !== undefined && Number.isFinite(enemySpec.baseHostility)
+      ? Math.max(0, Math.floor(enemySpec.baseHostility))
+      : 0;
+  // Boss-summoned reinforcements spawn mid-battle via `createSummonedReinforcement` after
+  // `applyBattleStartRelicAndAffixHooks`, so they NEVER receive `battleStartHostilityDelta`
+  // (neither positive nor negative).
+  const isBossSummon =
+    bossState !== undefined &&
+    bossState.summonCount > 0 &&
+    enemy.uid.startsWith('enemy_summon_');
+  const effectiveStartHostilityDelta = isBossSummon ? 0 : battleStartHostilityDelta;
+  // Mirror live sim (`relics.ts:1631` skips `applyEnemyHostilityDelta` when delta === 0):
+  // only clamp `initialEnemyHostility` to `MAX_HOSTILITY_RELIEF_SAVE` when a non-zero
+  // battle-start hostility delta actually invokes `applyEnemyHostilityDelta(..., MAX_HOSTILITY_DELTA)`.
+  if (effectiveStartHostilityDelta === 0) {
+    return Math.min(
+      isBossSummon ? 1_000_000 : MAX_BOUNDED_UNIT_STAT,
+      initialEnemyHostility,
+    );
+  }
+  const clampedInitialHostility = Math.min(MAX_HOSTILITY_RELIEF_SAVE, initialEnemyHostility);
+  return Math.min(
+    MAX_HOSTILITY_RELIEF_SAVE,
+    clampedInitialHostility + effectiveStartHostilityDelta,
+  );
 }
 
 function isValidRelicInstance(
@@ -5233,6 +5389,42 @@ function isValidEnemyAdvantageHitsByUid(
   return sum === totalAdvantageHits;
 }
 
+const MAX_CANONICAL_ARRAY_INDEX_SAVE = 4294967294;
+
+function parseCanonicalArrayIndex(key: string): number {
+  const len = key.length;
+  if (len === 0 || len > 10) {
+    return -1;
+  }
+  if (len > 1 && key.charCodeAt(0) === 48) {
+    return -1;
+  }
+  let value = 0;
+  for (let i = 0; i < len; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return -1;
+    }
+    value = value * 10 + (code - 48);
+  }
+  return value <= MAX_CANONICAL_ARRAY_INDEX_SAVE ? value : -1;
+}
+
+function compareCanonicalObjectKeys(a: string, b: string): number {
+  const aIdx = parseCanonicalArrayIndex(a);
+  const bIdx = parseCanonicalArrayIndex(b);
+  if (aIdx !== -1 && bIdx !== -1) {
+    return aIdx - bIdx;
+  }
+  if (aIdx !== -1) {
+    return -1;
+  }
+  if (bIdx !== -1) {
+    return 1;
+  }
+  return compareCodeUnits(a, b);
+}
+
 function isValidHostilityReliefByUid(
   value: unknown,
   validatedEnemies: readonly ValidatedCreatureShape[],
@@ -5261,7 +5453,7 @@ function isValidHostilityReliefByUid(
     ) {
       return false;
     }
-    if (i > 0 && !(prev < key)) {
+    if (i > 0 && compareCanonicalObjectKeys(prev, key) >= 0) {
       return false;
     }
     prev = key;
@@ -6020,14 +6212,11 @@ function isValidRunStateShape(
           if (enemy === undefined) {
             return false;
           }
-          const enemySpec = effectiveSpeciesById.get(enemy.speciesId);
-          const initialEnemyHostility =
-            enemySpec !== undefined && Number.isFinite(enemySpec.baseHostility)
-              ? Math.max(0, Math.floor(enemySpec.baseHostility))
-              : 0;
-          const signedAfterStart = Math.min(
-            MAX_HOSTILITY_RELIEF_SAVE,
-            initialEnemyHostility + battleStartHostilityDelta,
+          const signedAfterStart = computeEnemySignedHostilityAfterStart(
+            enemy,
+            battleStartHostilityDelta,
+            effectiveSpeciesById,
+            validatedBossState,
           );
           const maxReliefWithoutCalm = Math.min(
             MAX_HOSTILITY_RELIEF_SAVE,
@@ -6052,20 +6241,59 @@ function isValidRunStateShape(
           if (enemy === undefined) {
             return false;
           }
-          const enemySpec = effectiveSpeciesById.get(enemy.speciesId);
-          const initialEnemyHostility =
-            enemySpec !== undefined && Number.isFinite(enemySpec.baseHostility)
-              ? Math.max(0, Math.floor(enemySpec.baseHostility))
-              : 0;
-          const signedAfterStart = Math.min(
-            MAX_HOSTILITY_RELIEF_SAVE,
-            initialEnemyHostility + battleStartHostilityDelta,
+          const signedAfterStart = computeEnemySignedHostilityAfterStart(
+            enemy,
+            battleStartHostilityDelta,
+            effectiveSpeciesById,
+            validatedBossState,
           );
           const maxTurn1Relief = Math.min(
             MAX_HOSTILITY_RELIEF_SAVE,
             Math.max(0, maxTurn1PassiveCalm - signedAfterStart),
           );
           if (credit > maxTurn1Relief) {
+            return false;
+          }
+        }
+      } else if (!hadPossiblePactReplacement && partyHasCalmSkill) {
+        // On Turn 2+ without a pact-driven party replacement, bound banked relief by Turn-1 passives
+        // plus `(battleTurn - 1)` completed turns of maximum party per-turn `calm_hostility` output.
+        const maxTurn1PassiveCalm = computeMaxTurn1PartyCalmHostility(
+          validatedPartyMembers,
+          validatedEnemies,
+          effectiveSkillsById,
+        );
+        const maxPerTurnPartyCalm = computeMaxPerTurnPartyCalmHostility(
+          validatedPartyMembers,
+          validatedEnemies,
+          battle['isBoss'] === true,
+          effectiveSkillsById,
+        );
+        const completedTurns = battleTurn - 1;
+        const calmCeiling = MAX_CALM_HOSTILITY_TOTAL_SAVE;
+        const turnScaledCalm =
+          maxPerTurnPartyCalm > 0
+            ? completedTurns >= Math.ceil(calmCeiling / maxPerTurnPartyCalm)
+              ? calmCeiling
+              : Math.min(calmCeiling, completedTurns * maxPerTurnPartyCalm)
+            : 0;
+        const totalPossibleCalm = Math.min(calmCeiling, maxTurn1PassiveCalm + turnScaledCalm);
+        for (const [uid, credit] of Object.entries(hostilityReliefByUid)) {
+          const enemy = enemyByUid.get(uid);
+          if (enemy === undefined) {
+            return false;
+          }
+          const signedAfterStart = computeEnemySignedHostilityAfterStart(
+            enemy,
+            battleStartHostilityDelta,
+            effectiveSpeciesById,
+            validatedBossState,
+          );
+          const maxTurnScaledRelief = Math.min(
+            MAX_HOSTILITY_RELIEF_SAVE,
+            Math.max(0, totalPossibleCalm - signedAfterStart),
+          );
+          if (credit > maxTurnScaledRelief) {
             return false;
           }
         }

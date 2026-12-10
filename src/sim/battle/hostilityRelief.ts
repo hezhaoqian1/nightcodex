@@ -2,8 +2,44 @@ import type { CreatureInstance } from '../types';
 
 export const MAX_HOSTILITY_RELIEF = 1000;
 export const MAX_SAFE_ENEMY_HOSTILITY = 100000000;
+const MAX_CANONICAL_ARRAY_INDEX = 4294967294;
 
-function compareCodeUnits(a: string, b: string): number {
+function parseCanonicalArrayIndex(key: string): number {
+  const len = key.length;
+  if (len === 0 || len > 10) {
+    return -1;
+  }
+  if (len > 1 && key.charCodeAt(0) === 48) {
+    return -1;
+  }
+  let value = 0;
+  for (let i = 0; i < len; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) {
+      return -1;
+    }
+    value = value * 10 + (code - 48);
+  }
+  return value <= MAX_CANONICAL_ARRAY_INDEX ? value : -1;
+}
+
+/**
+ * Compares two object property keys in exact ECMA-262 `OrdinaryOwnPropertyKeys` order:
+ * canonical array-index keys (`0`..`4294967294`) ascending numerically first, followed by
+ * non-index string keys in ascending UTF-16 code-unit order.
+ */
+export function compareCanonicalObjectKeys(a: string, b: string): number {
+  const aIdx = parseCanonicalArrayIndex(a);
+  const bIdx = parseCanonicalArrayIndex(b);
+  if (aIdx !== -1 && bIdx !== -1) {
+    return aIdx - bIdx;
+  }
+  if (aIdx !== -1) {
+    return -1;
+  }
+  if (bIdx !== -1) {
+    return 1;
+  }
   if (a < b) {
     return -1;
   }
@@ -132,7 +168,8 @@ export function applyEnemyHostilityDelta(
 
 /**
  * Serializes positive hostility-relief credits for living zero-hostility enemies in canonical
- * UTF-16 code-unit key order, returning `undefined` when empty for zero `stateHash` drift.
+ * ECMA-262 `OrdinaryOwnPropertyKeys` key order (array indices numerically ascending, then
+ * UTF-16 code-unit order), returning `undefined` when empty for zero `stateHash` drift.
  */
 export function serializeHostilityReliefByUid(
   reliefByUid: ReadonlyMap<string, number> | undefined,
@@ -173,7 +210,7 @@ export function serializeHostilityReliefByUid(
   if (keys.length === 0) {
     return undefined;
   }
-  keys.sort(compareCodeUnits);
+  keys.sort(compareCanonicalObjectKeys);
   const out: Record<string, number> = {};
   for (const uid of keys) {
     out[uid] = clampNonNegInt(reliefByUid.get(uid), MAX_HOSTILITY_RELIEF);

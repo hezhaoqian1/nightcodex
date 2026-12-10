@@ -2097,6 +2097,95 @@ describe('Track 1.2 — Background Tab Suspension & Idle Muted/Zero-Ambience Bed
     expect(ctx.liveNodes.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it.each([false, true])(
+    'disposes active guqin harmonic voices and cancels active & future ambience ducks on setMasterVolume(0) including retry recovery (R90-3, omitCancelAndHold=%s)',
+    (omitCancelAndHold) => {
+      vi.useFakeTimers();
+      const ctx = new MockAudioContext({
+        initialState: 'running',
+        initialTimeSec: 10.0,
+        omitCancelAndHold,
+      });
+      const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+      expect(audio.unlock()).toBe(true);
+      const { ambienceGain } = ctx.getBusNodes();
+      const base = AUDIO_GAIN_DEFAULTS.ambience; // 0.25
+
+      expect(audio.startAmbience('normal')).toBe(true);
+      expect(ctx.liveNodes.size).toBe(9);
+      expect(ctx.runningSources.size).toBe(2);
+
+      // Trigger an active guqin harmonic voice (kept active without firing onended)
+      const nodesBeforeGuqin = ctx.allNodes.length;
+      const oscsBeforeGuqin = ctx.oscillators.length;
+      vi.advanceTimersToNextTimer();
+      const guqinNodes = ctx.allNodes.slice(nodesBeforeGuqin);
+      const guqinOscs = ctx.oscillators.slice(oscsBeforeGuqin);
+      expect(guqinOscs).toHaveLength(2);
+      expect(guqinNodes).toHaveLength(5);
+
+      const internals = audio as unknown as {
+        readonly ambienceVoices: ReadonlySet<unknown>;
+        readonly ambienceDuckKnots: readonly unknown[];
+      };
+      expect(internals.ambienceVoices.size).toBe(1);
+
+      // Trigger active immediate duck (boss-gong [10.0..11.0]) + future deep duck (final-boss victory [10.6..11.6])
+      expect(audio.playCue('boss-gong')).toBe(true);
+      expect(audio.playVictoryFanfare({ isFinalBoss: true, delaySec: 0.6 })).toBe(true);
+      ctx.advanceTime(0.1); // t = 10.1 (mid-duck)
+      expect(ambienceGain.gain.evaluateAt(10.1)).toBeLessThan(base - 0.02);
+      expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base * 0.35, 6);
+      expect(internals.ambienceDuckKnots.length).toBeGreaterThan(0);
+
+      // setMasterVolume(0) MUST dispose active guqin harmonic voices AND cancel/recover ambience ducks!
+      audio.setMasterVolume(0);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(internals.ambienceVoices.size).toBe(0);
+      expect(internals.ambienceDuckKnots).toHaveLength(0);
+      for (const osc of guqinOscs) {
+        expect(osc.stopCallCount).toBeGreaterThanOrEqual(2);
+        expect(osc.onended).toBeNull();
+        expect(ctx.runningSources.has(osc)).toBe(false);
+      }
+      for (const node of guqinNodes) {
+        expect(node.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(node.activeConnections.size).toBe(0);
+        expect(ctx.liveNodes.has(node)).toBe(false);
+      }
+      expect(ambienceGain.gain.evaluateAt(10.115)).toBeCloseTo(base, 6);
+      expect(ambienceGain.gain.evaluateAt(10.8)).toBeCloseTo(base, 6);
+      expect(ambienceGain.gain.evaluateAt(11.6)).toBeCloseTo(base, 6);
+
+      // Raising masterVolume remounts bed cleanly; test transient ambienceGain recovery fault + same-value setMasterVolume(0) retry
+      ctx.advanceTime(1.1); // t = 11.2 (clear of 10.6 victory-fanfare combat onset)
+      audio.setMasterVolume(0.5);
+      expect(ctx.runningSources.size).toBeGreaterThanOrEqual(2);
+      expect(vi.getTimerCount()).toBe(1);
+
+      expect(audio.playCue('boss-gong')).toBe(true);
+      ctx.advanceTime(0.1); // t = 11.3 (mid-duck = 0.1875)
+      expect(ambienceGain.gain.value).toBeCloseTo(base * 0.75, 6);
+
+      const origAmbLin = ambienceGain.gain.linearRampToValueAtTime.bind(ambienceGain.gain);
+      ambienceGain.gain.linearRampToValueAtTime = () => {
+        throw new Error('Injected transient ambienceGain recovery fault on setMasterVolume(0)');
+      };
+      audio.setMasterVolume(0); // masterGain syncs to 0, ambienceGain recovery faults -> ambienceGainDesynced = true
+      ambienceGain.gain.linearRampToValueAtTime = origAmbLin;
+      expect(ambienceGain.gain.evaluateAt(11.5)).toBeCloseTo(base * 0.75, 6);
+
+      // Same-value retry setMasterVolume(0) MUST recover ambienceGain smoothly to base
+      ctx.advanceTime(0.02); // t = 11.32
+      audio.setMasterVolume(0);
+      expect(ambienceGain.gain.evaluateAt(11.32)).toBeCloseTo(base * 0.75, 6);
+      expect(ambienceGain.gain.evaluateAt(11.335)).toBeCloseTo(base, 6);
+      expect(ambienceGain.gain.evaluateAt(11.6)).toBeCloseTo(base, 6);
+
+      audio.dispose();
+    },
+  );
 });
 
 // =============================================================================
@@ -2581,6 +2670,54 @@ describe('Track 2.3 & Track 3.1–3.3 — 12 Public Event Voice Methods on Night
       ...buffSources.map((s) => requireDefined(s.startTime, 'buff startTime')),
     );
     expect(buffStart).toBeGreaterThanOrEqual(0.02 - 1e-6);
+
+    audio.dispose();
+  });
+
+  it('retains delaySec=0 combat accent headroom across 65+ valid staggered OfflineAudioContext event voices in [0.25..1.95s] (R9 #4)', () => {
+    const offlineCtx = new MockOfflineAudioContext({
+      initialState: 'running',
+      initialTimeSec: 0,
+    });
+    const audio = new NightcodexAudio({ createContext: () => offlineCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const { sfxGain } = offlineCtx.getBusNodes();
+
+    // 1. Schedule 3 delaySec = 0 shield-gain voices (registering 3 combat accents at 0.000, 0.044, 0.088)
+    expect(audio.playShieldGainSfx({ element: 'metal', delaySec: 0 })).toBe(true);
+    expect(audio.playShieldGainSfx({ element: 'metal', delaySec: 0 })).toBe(true);
+    expect(audio.playShieldGainSfx({ element: 'metal', delaySec: 0 })).toBe(true);
+    expect(audio.playShieldGainSfx({ element: 'metal', delaySec: 0 })).toBe(false);
+
+    // 2. Schedule 69 valid staggered event voices across [0.25..1.95s] (35 shield-gain + 34 buff-gain, > 64 old accent cap)
+    for (let i = 0; i < 35; i += 1) {
+      expect(audio.playShieldGainSfx({ element: 'earth', delaySec: 0.25 + i * 0.05 })).toBe(true);
+    }
+    for (let i = 0; i < 34; i += 1) {
+      expect(audio.playBuffGainSfx({ element: 'fire', delaySec: 0.275 + i * 0.05 })).toBe(true);
+    }
+
+    // 3. Follow-up delaySec = 0 playBuffGainSfx MUST still see the 3 delaySec = 0 accents and receive headroom attenuation (< 1.0)
+    const gainsBeforeBuff = offlineCtx.gains.length;
+    const oscsBeforeBuff = offlineCtx.oscillators.length;
+    const bufsBeforeBuff = offlineCtx.bufferSources.length;
+    expect(audio.playBuffGainSfx({ element: 'wood', delaySec: 0 })).toBe(true);
+
+    const buffGains = offlineCtx.gains.slice(gainsBeforeBuff);
+    const buffSources: MockScheduledSource[] = [
+      ...offlineCtx.oscillators.slice(oscsBeforeBuff),
+      ...offlineCtx.bufferSources.slice(bufsBeforeBuff),
+    ];
+    const buffStart = Math.min(
+      ...buffSources.map((s) => requireDefined(s.startTime, 'follow-up buff startTime')),
+    );
+    const attenuateWrapper = buffGains.find((g) => g.connectionHistory.includes(sfxGain));
+    expect(attenuateWrapper).toBeDefined();
+    const appliedGainScale = requireDefined(attenuateWrapper, 'attenuateGain wrapper').gain.evaluateAt(
+      buffStart,
+    );
+    expect(appliedGainScale).toBeLessThan(1.0);
+    expect(appliedGainScale).toBeCloseTo(1 / Math.sqrt(1 + 3 * 1.65), 4);
 
     audio.dispose();
   });

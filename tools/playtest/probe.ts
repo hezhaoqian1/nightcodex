@@ -1,4 +1,10 @@
-import { CANONICAL_MIN_60HZ, sleep, type BrowserErrorEvent, type CdpPage } from './cdp';
+import {
+  CANONICAL_MIN_60HZ,
+  resolveEffectiveMeasuredHz,
+  sleep,
+  type BrowserErrorEvent,
+  type CdpPage,
+} from './cdp';
 
 export interface FramePacingSummary {
   readonly totalFrames: number;
@@ -68,6 +74,7 @@ export interface BattleEntryMetric {
   readonly entranceDurationMs: number;
   readonly frameCount: number;
   readonly medianMs: number;
+  readonly effectiveHz?: number;
   readonly maxFrameMs: number;
   readonly p95FrameMs: number;
   readonly droppedFramesVsMedian: number;
@@ -1807,6 +1814,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         ),
         frameCount: deltas.length,
         medianMs: round2(medianMs),
+        effectiveHz: medianMs > 0.5 ? Math.round(1000 / medianMs) : 0,
         maxFrameMs: round2(maxFrameMs),
         p95FrameMs: round2(percentile(sorted, 0.95)),
         droppedFramesVsMedian,
@@ -2422,10 +2430,12 @@ export function aggregateProbeTelemetry(
       Number.isFinite(sole.framePacing.effectiveHz) && sole.framePacing.effectiveHz > 0
         ? sole.framePacing.effectiveHz
         : undefined;
+    const soleResolvedHz = resolveEffectiveMeasuredHz(sole.framePacing);
     const soleUnmeasured =
       sole.framePacing.totalFrames <= 0 ||
       segMedianMs === undefined ||
-      segEffectiveHz === undefined;
+      segEffectiveHz === undefined ||
+      soleResolvedHz <= 0;
     const soleWarning = soleUnmeasured
       ? `Segment telemetry incomplete: 1/1 segment recorded ${sole.framePacing.totalFrames} frames / ${Number.isFinite(sole.framePacing.effectiveHz) ? `${sole.framePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${sole.framePacing.medianMs}ms)`
       : undefined;
@@ -2480,18 +2490,27 @@ export function aggregateProbeTelemetry(
     warnings.push(...seg.warnings);
     gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
     bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
+    const segMedianValid =
+      Number.isFinite(seg.framePacing.medianMs) && seg.framePacing.medianMs > 0;
+    const segEffectiveValid =
+      Number.isFinite(seg.framePacing.effectiveHz) && seg.framePacing.effectiveHz > 0;
+    const segResolvedHz = resolveEffectiveMeasuredHz(seg.framePacing);
     if (
       seg.framePacing.totalFrames > 0 &&
-      Number.isFinite(seg.framePacing.effectiveHz) &&
-      seg.framePacing.effectiveHz > 0
+      segMedianValid &&
+      segEffectiveValid &&
+      segResolvedHz > 0
     ) {
-      positiveSegmentHz.push(seg.framePacing.effectiveHz);
+      positiveSegmentHz.push(segResolvedHz);
     } else {
       const hzLabel = Number.isFinite(seg.framePacing.effectiveHz)
         ? `${seg.framePacing.effectiveHz}Hz`
         : 'NaNHz';
+      const medianLabel = Number.isFinite(seg.framePacing.medianMs)
+        ? `${seg.framePacing.medianMs}ms`
+        : 'NaNms';
       unmeasuredSegmentDetails.push(
-        `seg#${segIdx + 1}: ${seg.framePacing.totalFrames} frames / ${hzLabel}`,
+        `seg#${segIdx + 1}: ${seg.framePacing.totalFrames} frames / ${hzLabel} (medianMs=${medianLabel})`,
       );
     }
 
@@ -2549,7 +2568,7 @@ export function aggregateProbeTelemetry(
     }
   }
   if (unmeasuredSegmentDetails.length > 0) {
-    const unmeasuredWarning = `Cross-reload segment telemetry incomplete: ${unmeasuredSegmentDetails.length}/${segments.length} reload segment(s) recorded 0 frames / 0Hz (${unmeasuredSegmentDetails.join(', ')})`;
+    const unmeasuredWarning = `Cross-reload segment telemetry incomplete: ${unmeasuredSegmentDetails.length}/${segments.length} reload segment(s) recorded incomplete frame pacing (${unmeasuredSegmentDetails.join(', ')})`;
     segmentHzDriftWarning = segmentHzDriftWarning
       ? `${segmentHzDriftWarning}; ${unmeasuredWarning}`
       : unmeasuredWarning;

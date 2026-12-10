@@ -24,9 +24,11 @@ import {
 import {
   parseParityCliArgs,
   projectRealBattleFrame,
+  runLegacyVsRealParitySuite,
   verifyLiveBenchLockstep,
 } from '../tools/balance/parity-check';
 import {
+  createBatchSimulationAccumulator,
   createSeedRange as createSimSeedRange,
   formatSimHelp,
   parseSimCliArgs,
@@ -1693,6 +1695,269 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(res.cleared).toBe(true);
       expect(res.acquiredRelicIds).toEqual([]);
       expect(res.trace.some((line) => line.includes('[Relic]'))).toBe(false);
+    });
+
+    it('[Q10-2] uses first-wins lookup for duplicate species/skills/relics in sim.ts matching content-pack.ts and validate.ts', () => {
+      const moss = CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!;
+      const dupDs: CodexDataset = {
+        ...CODEX_DATASET,
+        species: [
+          { ...moss, stats: { ...moss.stats, hp: 84 } },
+          { ...moss, stats: { ...moss.stats, hp: 999 } },
+          ...CODEX_DATASET.species.filter((s) => s.id !== 'corrode_moss'),
+        ],
+      };
+      const trace = runStandaloneBattleTrace(dupDs, {
+        seed: 1,
+        floor: 1,
+        starterSpeciesIds: ['corrode_moss'],
+        enemySpeciesId: 'echo_eave',
+        mode: 'normalized_entry',
+        actions: [],
+      });
+      expect(trace.frames[0]?.party[0]?.maxHp).toBe(84);
+    });
+
+    it('[Q10-3] validates use_skill.skillIndex as integer (blocking prototype keys & null-proto TypeError) and rejects unknown action.type in runStandaloneBattleTrace', () => {
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          actions: [{ type: 'totally_bogus' } as unknown as Parameters<typeof runStandaloneBattleTrace>[1]['actions'][number]],
+        }),
+      ).toThrow(RangeError);
+
+      const protoTrace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 1,
+        floor: 1,
+        starterSpeciesIds: ['echo_eave'],
+        enemySpeciesId: 'corrode_moss',
+        mode: 'normalized_entry',
+        actions: [
+          { type: 'use_skill', skillIndex: 'toString' as unknown as number },
+          { type: 'use_skill', skillIndex: Object.create(null) as unknown as number },
+        ],
+      });
+      expect(protoTrace.steps[0]?.actionRejectedReason).toBe('skill_index_out_of_bounds');
+      expect(protoTrace.steps[1]?.actionRejectedReason).toBe('skill_index_out_of_bounds');
+    });
+
+    it('[Q10-5] rejects sparse/non-array/null-proto scenarioIds in runLegacyVsRealParitySuite in O(1) with RangeError', () => {
+      expect(() =>
+        runLegacyVsRealParitySuite(null as unknown as readonly string[]),
+      ).toThrow(RangeError);
+      expect(() =>
+        runLegacyVsRealParitySuite({ length: 1 } as unknown as readonly string[]),
+      ).toThrow(RangeError);
+      expect(() =>
+        runLegacyVsRealParitySuite('raw_encounter_entry' as unknown as readonly string[]),
+      ).toThrow(RangeError);
+      expect(() =>
+        runLegacyVsRealParitySuite([Object.create(null) as unknown as string]),
+      ).toThrow(RangeError);
+
+      const sparseScenarios: string[] = [];
+      sparseScenarios[10_000_000] = 'raw_encounter_entry';
+      const t0 = performance.now();
+      expect(() => runLegacyVsRealParitySuite(sparseScenarios)).toThrow(RangeError);
+      expect(performance.now() - t0).toBeLessThan(20);
+    });
+
+    it('[Q10-8] throws RangeError (never TypeError) for null-prototype inputs across boss-bench, sim, live-sim-bench, and parity-check, plus dataset=null and live-sim-bench options=null', () => {
+      const np = Object.create(null);
+      expect(() => runBossBenchmark({ runs: np })).toThrow(RangeError);
+      expect(() => summarizeBossBenchRows([{ fights: np } as unknown as BossBenchRow])).toThrow(RangeError);
+      expect(() => simulateRun(CODEX_DATASET, np)).toThrow(RangeError);
+      expect(() => simulateRun(CODEX_DATASET, 1, { maxFloor: np })).toThrow(RangeError);
+      expect(() => createSimSeedRange(np, 1)).toThrow(RangeError);
+      expect(() => createLiveSeedRange(np, 1)).toThrow(RangeError);
+      expect(() => simulateRun(null as unknown as CodexDataset, 1)).toThrow(RangeError);
+      expect(() => runBatchSimulation(null as unknown as CodexDataset, [1])).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(null as unknown as CodexDataset, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          actions: [],
+        }),
+      ).toThrow(RangeError);
+      expect(() => simulateLiveRun(np, { maxFloors: 1, maxSteps: 10 })).toThrow(RangeError);
+      expect(() =>
+        simulateLiveRun(1, { maxFloors: 1, maxSteps: 10, starterSpeciesIds: [np] }),
+      ).toThrow(RangeError);
+      expect(() =>
+        simulateLiveRun(1, null as unknown as Parameters<typeof simulateLiveRun>[1]),
+      ).toThrow(RangeError);
+      expect(() =>
+        runLiveEngineBench([1], null as unknown as Parameters<typeof runLiveEngineBench>[1]),
+      ).toThrow(RangeError);
+      expect(() => verifyLiveBenchLockstep([np], 1)).toThrow(RangeError);
+      expect(() => verifyLiveBenchLockstep([1], np)).toThrow(RangeError);
+    });
+
+    it('[Q10c-2] enforces turnOrder=spd speed initiative on switch_active in runStandaloneBattleTrace (faster enemy hits outgoing before switch & cancels switch if outgoing faints)', () => {
+      // seal_stele (SPD=8) switching to corrode_moss vs faster corrode_thorn (SPD=14):
+      // In src/sim, corrode_thorn acts BEFORE switch_active, damaging seal_stele while leaving corrode_moss at full HP.
+      const trace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10006,
+        floor: 1,
+        starterSpeciesIds: ['seal_stele', 'corrode_moss'],
+        enemySpeciesId: 'corrode_thorn',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'switch_active', partyIndex: 1 }],
+      });
+      const f0 = trace.frames[0]!;
+      const f1 = trace.frames[1]!;
+      expect(f1.party[0]!.hp + f1.party[0]!.shield).toBeLessThan(f0.party[0]!.hp + f0.party[0]!.shield);
+      expect(f1.party[1]!.hp).toBe(f0.party[1]!.hp);
+      expect(f1.activeIndex).toBe(1);
+
+      // If faster enemy KOs outgoing before the switch slot, voluntary switch_active must NOT override forced replacement
+      const fastKillerSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10c_oneshot',
+        name: '疾斩',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [{ kind: 'damage', power: 200 }],
+      };
+      const slowFragile: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10c_slow',
+        stats: { hp: 20, atk: 10, def: 8, spd: 5 },
+        startingShield: 0,
+      };
+      const benchA: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10c_bench_a',
+        stats: { hp: 120, atk: 10, def: 10, spd: 10 },
+      };
+      const benchB: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'ember_candle')!,
+        id: 'sp_q10c_bench_b',
+        stats: { hp: 120, atk: 10, def: 10, spd: 10 },
+      };
+      const fastEnemy: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_thorn')!,
+        id: 'sp_q10c_fast_killer',
+        stats: { hp: 150, atk: 40, def: 10, spd: 30 },
+        skillIds: ['sk_q10c_oneshot', 'sk_q10c_oneshot', 'sk_q10c_oneshot'],
+      };
+      const koDs: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [fastKillerSkill, ...CODEX_DATASET.skills],
+        species: [slowFragile, benchA, benchB, fastEnemy, ...CODEX_DATASET.species],
+      };
+      const koTrace = runStandaloneBattleTrace(koDs, {
+        seed: 10006,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10c_slow', 'sp_q10c_bench_a', 'sp_q10c_bench_b'],
+        enemySpeciesId: 'sp_q10c_fast_killer',
+        mode: 'normalized_entry',
+        turnOrder: 'spd',
+        actions: [{ type: 'switch_active', partyIndex: 2 }],
+      });
+      const koF1 = koTrace.frames[1]!;
+      expect(koF1.party[0]!.hp).toBe(0);
+      expect(koF1.activeIndex).toBe(1);
+
+      // If outgoing's switch-out dischargeEcho kills the last living enemy, activeIndex & rows must STILL switch
+      // (matching src/sim/battle/combat.ts:2177-2189), while incoming on_enter is skipped after victory.
+      const echoEnterSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10c_echo_enter',
+        name: '入场回响',
+        trigger: 'on_enter',
+        cost: { type: 'none' },
+        target: 'enemy_single',
+        effects: [{ kind: 'damage', power: 20, echoRatio: 0.5 }],
+      };
+      const inEnterShieldSkill: SkillDef = {
+        ...CODEX_DATASET.skills[0]!,
+        id: 'sk_q10c_in_enter_shield',
+        name: '入场护盾',
+        trigger: 'on_enter',
+        cost: { type: 'none' },
+        target: 'self',
+        effects: [{ kind: 'shield', power: 20 }],
+      };
+      const echoOutSp: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'echo_eave')!,
+        id: 'sp_q10c_echo_out',
+        stats: { hp: 120, atk: 20, def: 10, spd: 20 },
+        skillIds: ['sk_q10c_echo_enter', 'echo_tap', 'echo_tap'],
+      };
+      const inSp: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'seal_stele')!,
+        id: 'sp_q10c_in_sp',
+        stats: { hp: 120, atk: 10, def: 10, spd: 10 },
+        startingShield: 0,
+        skillIds: ['sk_q10c_in_enter_shield', 'echo_tap', 'echo_tap'],
+      };
+      const fragileEnemy: SpeciesDef = {
+        ...CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!,
+        id: 'sp_q10c_fragile_enemy',
+        stats: { hp: 35, atk: 8, def: 8, spd: 8 },
+        startingShield: 0,
+      };
+      const echoKillDs: CodexDataset = {
+        ...CODEX_DATASET,
+        skills: [echoEnterSkill, inEnterShieldSkill, ...CODEX_DATASET.skills],
+        species: [echoOutSp, inSp, fragileEnemy, ...CODEX_DATASET.species],
+        encounters: [
+          {
+            ...CODEX_DATASET.encounters[0]!,
+            id: 'enc_q10c_echo_kill',
+            floorMin: 1,
+            floorMax: 1,
+            kind: 'normal',
+            enemies: [{ speciesId: 'sp_q10c_fragile_enemy', row: 'front', levelScale: 1 }],
+          },
+          ...CODEX_DATASET.encounters,
+        ],
+      };
+      const echoKillTrace = runStandaloneBattleTrace(echoKillDs, {
+        seed: 10006,
+        floor: 1,
+        starterSpeciesIds: ['sp_q10c_echo_out', 'sp_q10c_in_sp'],
+        enemySpeciesId: 'sp_q10c_fragile_enemy',
+        encounterId: 'enc_q10c_echo_kill',
+        mode: 'raw_encounter',
+        turnOrder: 'spd',
+        actions: [{ type: 'switch_active', partyIndex: 1 }],
+      });
+      const ekF0 = echoKillTrace.frames[0]!;
+      const ekF1 = echoKillTrace.frames[1]!;
+      expect(ekF0.phase).toBe('battle');
+      expect(ekF0.enemies[0]!.hp).toBeGreaterThan(0);
+      expect(ekF1.phase).toBe('explore');
+      expect(ekF1.enemies[0]!.hp).toBe(0);
+      expect(ekF1.activeIndex).toBe(1);
+      expect(ekF1.party[0]!.row).toBe('back');
+      expect(ekF1.party[1]!.row).toBe('front');
+      expect(ekF1.party[1]!.shield).toBe(0);
+    });
+
+    it('[Q10c-7] createBatchSimulationAccumulator produces bit-identical BatchReport snapshots to runBatchSimulation', () => {
+      const acc = createBatchSimulationAccumulator(CODEX_DATASET, { maxFloor: 5 });
+      const seeds10 = createSimSeedRange(10001, 10);
+      const seeds20 = createSimSeedRange(10001, 20);
+      for (let i = 0; i < 10; i += 1) {
+        acc.addRun(simulateRun(CODEX_DATASET, seeds20[i]!, { maxFloor: 5 }));
+      }
+      expect(acc.count).toBe(10);
+      expect(acc.buildReport()).toEqual(runBatchSimulation(CODEX_DATASET, seeds10));
+      for (let i = 10; i < 20; i += 1) {
+        acc.addRun(simulateRun(CODEX_DATASET, seeds20[i]!, { maxFloor: 5 }));
+      }
+      expect(acc.count).toBe(20);
+      expect(acc.buildReport()).toEqual(runBatchSimulation(CODEX_DATASET, seeds20));
     });
   });
 });
