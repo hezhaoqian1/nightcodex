@@ -214,7 +214,7 @@ const MAX_ACTIVE_SECRET_REVEAL_ENTRIES = 8;
 /** Shared cross-cue & elemental combat onset collision window and deterministic micro-stagger step (seconds). */
 const COMBAT_ONSET_COLLISION_SEC = 0.02;
 const COMBAT_ONSET_STAGGER_STEP_SEC = 0.022;
-const MAX_COMBAT_ONSET_ENTRIES = 32;
+const MAX_COMBAT_ONSET_ENTRIES = 96;
 const MAX_ONSET_STAGGER_STEPS = Math.ceil(MAX_SFX_DELAY_SEC / COMBAT_ONSET_STAGGER_STEP_SEC);
 /** Extra attenuation applied when onset micro-stagger hits MAX_SFX_DELAY_SEC and must collide. */
 const HORIZON_COLLISION_GAIN_SCALE = 0.7;
@@ -1556,7 +1556,6 @@ export class NightcodexAudio {
     const next = Boolean(enabled);
     if (this.reducedStimulus === next) {
       if (
-        next &&
         this.ambienceGainDesynced &&
         !this.disposed &&
         this.ctx !== null &&
@@ -1596,6 +1595,20 @@ export class NightcodexAudio {
         }
         this.pruneSecretRevealEntries(nowCtx);
         this.pruneFutureScheduledStateAfter(nowCtx, cancelCutoffSec);
+      } catch {
+        // Non-fatal: still apply reducedStimulus to ambience even if ctx.currentTime throws.
+      }
+    } else if (
+      wasReduced &&
+      !this.reducedStimulus &&
+      this.ambienceGainDesynced &&
+      !this.disposed &&
+      this.ctx !== null &&
+      this.ctx.state !== 'closed'
+    ) {
+      try {
+        const nowCtx = this.getSafeCurrentTime(this.ctx);
+        this.resyncDesyncedAmbienceGain(nowCtx);
       } catch {
         // Non-fatal: still apply reducedStimulus to ambience even if ctx.currentTime throws.
       }
@@ -3022,6 +3035,7 @@ export class NightcodexAudio {
           Math.abs(heldAtNow - base) > rampEps
             ? { startSec: nowCtx, startGain: heldAtNow, endSec: nowCtx + 0.015, endGain: base }
             : null;
+        this.lastDuckCtxSec = nowCtx;
         this.ambienceGainDesynced = false;
       } catch {
         this.ambienceGainDesynced = true;
@@ -3043,21 +3057,30 @@ export class NightcodexAudio {
       const heldAtNow = anchorAndCancelParam(param, nowCtx, base, undefined);
       const replayedKnots: AmbienceDuckKnot[] = [];
       const firstFuture = futureKnots[0]!;
-      const holdEps = getGainEps(Math.max(heldAtNow, base));
-      if (
-        firstFuture.kind === 'set' &&
-        firstFuture.time > nowCtx + 0.015 + 1e-6 &&
-        Math.abs(heldAtNow - base) > holdEps
-      ) {
-        const recoverKnot: AmbienceDuckKnot = {
-          time: nowCtx + 0.015,
-          value: base,
-          kind: 'linear',
-        };
-        linearRampParam(param, recoverKnot.value, recoverKnot.time);
-        replayedKnots.push(recoverKnot);
+      const holdEps = getGainEps(Math.max(heldAtNow, firstFuture.value, base));
+      let startIndex = 0;
+      if (firstFuture.kind === 'set' && Math.abs(heldAtNow - firstFuture.value) > holdEps) {
+        if (firstFuture.time > nowCtx + 0.015 + 1e-6) {
+          const recoverKnot: AmbienceDuckKnot = {
+            time: nowCtx + 0.015,
+            value: firstFuture.value,
+            kind: 'linear',
+          };
+          linearRampParam(param, recoverKnot.value, recoverKnot.time);
+          replayedKnots.push(recoverKnot);
+        } else {
+          const smoothedFirst: AmbienceDuckKnot = {
+            time: firstFuture.time,
+            value: firstFuture.value,
+            kind: 'linear',
+          };
+          linearRampParam(param, smoothedFirst.value, smoothedFirst.time);
+          replayedKnots.push(smoothedFirst);
+          startIndex = 1;
+        }
       }
-      for (const knot of futureKnots) {
+      for (let i = startIndex; i < futureKnots.length; i++) {
+        const knot = futureKnots[i]!;
         if (knot.kind === 'set') {
           setParamValue(param, knot.value, knot.time);
         } else {
@@ -3068,6 +3091,7 @@ export class NightcodexAudio {
       knots.length = 0;
       knots.push({ time: nowCtx, value: heldAtNow, kind: 'set' }, ...replayedKnots);
       this.ambienceVolumeRamp = null;
+      this.lastDuckCtxSec = nowCtx;
       this.ambienceGainDesynced = false;
     } catch {
       this.ambienceGainDesynced = true;
@@ -5056,8 +5080,8 @@ export class NightcodexAudio {
       scheduledSec: plan.effectiveSec,
       elementKey: plan.elementKey,
     });
-    if (entries.length > 32) {
-      entries.splice(0, entries.length - 32);
+    if (entries.length > MAX_COMBAT_ONSET_ENTRIES) {
+      entries.splice(0, entries.length - MAX_COMBAT_ONSET_ENTRIES);
     }
     if (policy.participatesInCrossCueStagger) {
       this.recordCombatCueOnset(plan.effectiveSec, nowCtx);
@@ -5296,8 +5320,8 @@ export class NightcodexAudio {
       requestedSec: plan.requestedSec,
       scheduledSec: plan.effectiveSec,
     });
-    if (entries.length > 32) {
-      entries.splice(0, entries.length - 32);
+    if (entries.length > MAX_COMBAT_ONSET_ENTRIES) {
+      entries.splice(0, entries.length - MAX_COMBAT_ONSET_ENTRIES);
     }
     if (policy.participatesInCrossCueStagger) {
       this.recordCombatCueOnset(plan.effectiveSec, nowCtx);
