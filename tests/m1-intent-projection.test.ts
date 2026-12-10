@@ -3810,4 +3810,202 @@ describe('Phase 1 Slice 2B — C. Skill [J]/[K]/[L] & bench switch boss-charge i
     expect(selfIntent?.shortLabel).not.toContain('叠盾');
     expect(selfIntent?.shortLabel).not.toContain('回复');
   });
+
+  it('[Audit 5553ceee P1-2] ignores legacy effect: shield/heal when structured effects are present on self-buff and hostile debuff intents', () => {
+    const selfBuffLegacyShieldSkill: SkillDef = {
+      id: 'test_self_buff_legacy_shield',
+      name: '空甲蓄焰',
+      description: '遗留 effect 为 shield 但结构化效果为蓄势+零盾',
+      element: 'fire',
+      trigger: 'active',
+      target: 'self',
+      effect: 'shield',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'apply_status', statusId: 'ember', stacks: 1, target: 'self' },
+        { kind: 'shield', power: 0 },
+      ],
+    };
+    const hostileDebuffLegacyShieldSkill: SkillDef = {
+      id: 'test_hostile_debuff_legacy_shield',
+      name: '蚀雾伪盾',
+      description: '敌对削弱技能携带遗留 effect: shield 与零威力盾',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'shield',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'apply_status', statusId: 'corrode', stacks: 2, target: 'target' },
+        { kind: 'shield', power: 0 },
+      ],
+    };
+    const hostileDebuffLegacyHealSkill: SkillDef = {
+      id: 'test_hostile_debuff_legacy_heal',
+      name: '蚀雾伪愈',
+      description: '敌对削弱技能携带遗留 effect: heal 与零威力回血',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'heal',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'apply_status', statusId: 'corrode', stacks: 2, target: 'target' },
+        { kind: 'heal', power: 0 },
+      ],
+    };
+    const selfNegShieldSkill: SkillDef = {
+      id: 'test_self_neg_shield_legacy',
+      name: '负盾空势',
+      description: '自身技能仅含负威力护盾且遗留 effect: shield',
+      element: 'earth',
+      trigger: 'active',
+      target: 'self',
+      effect: 'shield',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'shield', power: -3 }],
+    };
+    const hostileZeroShieldOnlySkill: SkillDef = {
+      id: 'test_hostile_zero_shield_only',
+      name: '敌对空盾',
+      description: 'targetSide 为 player 时零威力盾不得回退为 shield',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'shield',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'shield', power: 0 }],
+    };
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        selfBuffLegacyShieldSkill,
+        hostileDebuffLegacyShieldSkill,
+        hostileDebuffLegacyHealSkill,
+        selfNegShieldSkill,
+        hostileZeroShieldOnlySkill,
+      ],
+    };
+
+    const ally = makeUnit({ uid: 'ally_p1_2', speciesId: 'echo_eave', spd: 20 });
+    const foeSelf = makeUnit({
+      uid: 'foe_p1_2_self',
+      speciesId: 'ember_candle',
+      row: 'front',
+      spd: 12,
+      skillIds: [selfBuffLegacyShieldSkill.id],
+    });
+    const foeHostile = makeUnit({
+      uid: 'foe_p1_2_hostile',
+      speciesId: 'corrode_moss',
+      row: 'back',
+      spd: 11,
+      skillIds: [hostileDebuffLegacyShieldSkill.id],
+    });
+    const foeHostileHeal = makeUnit({
+      uid: 'foe_p1_2_hostile_heal',
+      speciesId: 'corrode_silt',
+      row: 'back',
+      spd: 10,
+      skillIds: [hostileDebuffLegacyHealSkill.id],
+    });
+    const foeSelfNeg = makeUnit({
+      uid: 'foe_p1_2_self_neg',
+      speciesId: 'seal_jade',
+      row: 'back',
+      spd: 9,
+      skillIds: [selfNegShieldSkill.id],
+    });
+    const foeHostileZero = makeUnit({
+      uid: 'foe_p1_2_hostile_zero',
+      speciesId: 'seal_jade',
+      row: 'back',
+      spd: 8,
+      skillIds: [hostileZeroShieldOnlySkill.id],
+    });
+
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [foeSelf, foeHostile, foeHostileHeal, foeSelfNeg, foeHostileZero],
+      enemyIntents: [
+        {
+          actorUid: foeSelf.uid,
+          skillId: selfBuffLegacyShieldSkill.id,
+          targetSide: 'enemy',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+        {
+          actorUid: foeHostile.uid,
+          skillId: hostileDebuffLegacyShieldSkill.id,
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+        {
+          actorUid: foeHostileHeal.uid,
+          skillId: hostileDebuffLegacyHealSkill.id,
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+        {
+          actorUid: foeSelfNeg.uid,
+          skillId: selfNegShieldSkill.id,
+          targetSide: 'enemy',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+        {
+          actorUid: foeHostileZero.uid,
+          skillId: hostileZeroShieldOnlySkill.id,
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+      ],
+    });
+
+    const vm = projectRunStateToViewModel(run, { content: customPack });
+    const intents = vm.battle?.enemyIntents ?? [];
+
+    // 1. Self-buff + zero shield with legacy effect: 'shield' -> kind: 'debuff', no '叠盾'
+    const selfBuffIntent = intents[0];
+    expect(selfBuffIntent?.kind).toBe('debuff');
+    expect(selfBuffIntent?.kind).not.toBe('shield');
+    expect(selfBuffIntent?.label).toContain('蓄势');
+    expect(selfBuffIntent?.label).not.toContain('叠盾');
+    expect(selfBuffIntent?.shortLabel).not.toContain('叠盾');
+
+    // 2. Hostile debuff with legacy effect: 'shield' -> kind: 'debuff', contains '+2蚀', not 'shield'
+    const hostileShieldIntent = intents[1];
+    expect(hostileShieldIntent?.kind).toBe('debuff');
+    expect(hostileShieldIntent?.kind).not.toBe('shield');
+    expect(hostileShieldIntent?.label).toContain('+2蚀');
+    expect(hostileShieldIntent?.label).not.toContain('叠盾');
+    expect(hostileShieldIntent?.shortLabel).not.toContain('叠盾');
+
+    // 3. Hostile debuff with legacy effect: 'heal' -> kind: 'debuff', contains '+2蚀', not 'heal'
+    const hostileHealIntent = intents[2];
+    expect(hostileHealIntent?.kind).toBe('debuff');
+    expect(hostileHealIntent?.label).toContain('+2蚀');
+    expect(hostileHealIntent?.label).not.toContain('回复');
+    expect(hostileHealIntent?.shortLabel).not.toContain('回复');
+
+    // 4. Negative-power shield stub must NOT fall back to 'shield'
+    const selfNegIntent = intents[3];
+    expect(selfNegIntent?.kind).toBe('debuff');
+    expect(selfNegIntent?.label).not.toContain('叠盾');
+
+    // 5. Hostile targetSide: 'player' with pure zero-power shield must NOT fall back to 'shield'
+    const hostileZeroIntent = intents[4];
+    expect(hostileZeroIntent?.kind).toBe('debuff');
+    expect(hostileZeroIntent?.label).not.toContain('叠盾');
+  });
 });

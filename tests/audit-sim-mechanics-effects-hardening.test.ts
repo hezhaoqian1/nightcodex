@@ -11,6 +11,8 @@ import {
   STATUS_VULNERABLE,
   addStatusStacks,
   applyCorrodeEndOfTurn,
+  clearBattleStatuses,
+  hasMalformedPartyMember,
   sanitizeNonNullCreaturesInPlace,
   setStatusStacks,
 } from '../src/sim/battle/statuses';
@@ -1268,5 +1270,37 @@ describe('[Audit c43eacc6][P1-3][P2-3] mechanics & statuses shield normalization
     // Zero-allocation fast path preserved for normal non-negative integer shields
     const cleanUnits: readonly CreatureInstance[] = [makeUnit({ uid: 'r_clean', shield: 15 })];
     expect(sanitizeNonNullCreaturesInPlace(cleanUnits)).toBe(cleanUnits);
+  });
+
+  it('[Audit 5553ceee P1-3] normalizes negative-zero (-0) shield in hasMalformedPartyMember, sanitizeNonNullCreaturesInPlace, and clearBattleStatuses while preserving +0 fast path', () => {
+    const negZeroUnit = makeUnit({ uid: 'u_neg_zero', shield: -0, statuses: [], weakness: 0 });
+    const posZeroUnit = makeUnit({ uid: 'u_pos_zero', shield: 0, statuses: [], weakness: 0 });
+    const posIntUnit = makeUnit({ uid: 'u_pos_int', shield: 12, statuses: [], weakness: 0 });
+
+    // 1. hasMalformedPartyMember flags -0, accepts +0 and positive integers
+    expect(hasMalformedPartyMember([negZeroUnit])).toBe(true);
+    expect(hasMalformedPartyMember([posZeroUnit])).toBe(false);
+    expect(hasMalformedPartyMember([posIntUnit])).toBe(false);
+
+    // 2. sanitizeNonNullCreaturesInPlace repairs -0 to +0, preserves original array reference for +0 / positive int
+    const negZeroArr: readonly CreatureInstance[] = [negZeroUnit];
+    const repairedNegZero = sanitizeNonNullCreaturesInPlace(negZeroArr);
+    expect(repairedNegZero).not.toBe(negZeroArr);
+    expect(Object.is(repairedNegZero[0]!.shield, 0)).toBe(true);
+
+    const posZeroArr: readonly CreatureInstance[] = [posZeroUnit, posIntUnit];
+    const fastPathRes = sanitizeNonNullCreaturesInPlace(posZeroArr);
+    expect(fastPathRes).toBe(posZeroArr);
+    expect(fastPathRes[0]).toBe(posZeroUnit);
+    expect(Object.is(fastPathRes[0]!.shield, 0)).toBe(true);
+
+    // 3. clearBattleStatuses repairs -0 to +0, preserves original object reference for +0
+    const clearedNegZero = clearBattleStatuses(negZeroUnit);
+    expect(clearedNegZero).not.toBe(negZeroUnit);
+    expect(Object.is(clearedNegZero.shield, 0)).toBe(true);
+
+    const clearedPosZero = clearBattleStatuses(posZeroUnit);
+    expect(clearedPosZero).toBe(posZeroUnit);
+    expect(Object.is(clearedPosZero.shield, 0)).toBe(true);
   });
 });

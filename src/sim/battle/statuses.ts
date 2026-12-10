@@ -291,7 +291,8 @@ export function clearBattleStatuses(unit: CreatureInstance): CreatureInstance {
     Array.isArray(unit.statuses) &&
     unit.statuses.length === 0 &&
     unit.weakness === 0 &&
-    unit.shield === 0
+    unit.shield === 0 &&
+    !Object.is(unit.shield, -0)
   ) {
     return unit;
   }
@@ -321,6 +322,7 @@ function isWellFormedCreature(
     m.shield < 0 ||
     m.shield > MAX_STATUS_SHIELD ||
     !Number.isInteger(m.shield) ||
+    Object.is(m.shield, -0) ||
     typeof m.charge !== 'number' ||
     !Number.isFinite(m.charge) ||
     typeof m.maxCharge !== 'number' ||

@@ -11408,16 +11408,6 @@ function projectEnemyIntent(
         ...(rem !== undefined ? { remainingTurns: rem } : {}),
       };
     }
-    const isFriendlySupportIntent =
-      intent.targetSide === 'enemy' ||
-      def?.target === 'self' ||
-      def?.target === 'ally_all' ||
-      def?.effect === 'heal' ||
-      def?.effect === 'shield';
-    const shieldAmt = isFriendlySupportIntent
-      ? resolveEnemySupportAmount(def, 'shield', actor)
-      : null;
-    const healAmt = isFriendlySupportIntent ? resolveEnemySupportAmount(def, 'heal', actor) : null;
     const hasStructuredEffects = Array.isArray(def?.effects) && def.effects.length > 0;
     const hasPositiveStructuredShield =
       hasStructuredEffects &&
@@ -11437,16 +11427,33 @@ function projectEnemyIntent(
           Number.isFinite(eff.power) &&
           eff.power > 0,
       );
+    const isFriendlySupportIntent =
+      intent.targetSide === 'enemy' ||
+      def?.target === 'self' ||
+      def?.target === 'ally_all' ||
+      (def?.effect === 'shield' && (!hasStructuredEffects || hasPositiveStructuredShield)) ||
+      (def?.effect === 'heal' && (!hasStructuredEffects || hasPositiveStructuredHeal));
+    const shieldAmt = isFriendlySupportIntent
+      ? resolveEnemySupportAmount(def, 'shield', actor)
+      : null;
+    const healAmt = isFriendlySupportIntent ? resolveEnemySupportAmount(def, 'heal', actor) : null;
+    const isPureZeroShieldStub =
+      hasStructuredEffects &&
+      intent.targetSide !== 'player' &&
+      def!.effect === 'shield' &&
+      def!.effects!.every(
+        (eff) => isRecord(eff) && eff.kind === 'shield' && Object.is(eff.power, 0),
+      );
     const defHasShieldEffect =
       isFriendlySupportIntent &&
       def !== undefined &&
-      (hasPositiveStructuredShield ||
-        (def.effect === 'shield' && (!hasStructuredEffects || !hasPositiveStructuredHeal)));
+      (hasStructuredEffects
+        ? hasPositiveStructuredShield || isPureZeroShieldStub
+        : def.effect === 'shield');
     const defHasHealEffect =
       isFriendlySupportIntent &&
       def !== undefined &&
-      (hasPositiveStructuredHeal ||
-        (def.effect === 'heal' && (!hasStructuredEffects || !hasPositiveStructuredShield)));
+      (hasStructuredEffects ? hasPositiveStructuredHeal : def.effect === 'heal');
     const hasShield = (shieldAmt !== null && shieldAmt > 0) || defHasShieldEffect;
     const hasHeal = (healAmt !== null && healAmt > 0) || defHasHealEffect;
     const supportScopeLabel =
