@@ -846,22 +846,63 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): voi
   }
 }
 
-function measureTextWidthSafe(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  fontSize: number,
-): number {
-  if (typeof ctx.measureText === 'function') {
-    const metrics = ctx.measureText(text);
-    if (metrics && Number.isFinite(metrics.width)) {
-      return metrics.width;
-    }
-  }
+const MAX_TEXT_WIDTH_CACHE = 256;
+const TEXT_WIDTH_CACHE = new WeakMap<CanvasRenderingContext2D, Map<string, number>>();
+
+function estimateTextWidthFallback(text: string, fontSize: number): number {
   let units = 0;
   for (let i = 0; i < text.length; i++) {
     units += text.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
   }
   return units * fontSize;
+}
+
+function measureTextWidthSafe(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  fontSize: number,
+  font?: string,
+): number {
+  if (text.length === 0) {
+    return 0;
+  }
+  if (typeof ctx.measureText !== 'function') {
+    return estimateTextWidthFallback(text, fontSize);
+  }
+  const fontKey = font !== undefined ? font : typeof ctx.font === 'string' ? ctx.font : '';
+  const cacheKey = `${fontKey}\0${text}`;
+  let cache = TEXT_WIDTH_CACHE.get(ctx);
+  if (cache !== undefined) {
+    const cached = cache.get(cacheKey);
+    if (cached !== undefined) {
+      cache.delete(cacheKey);
+      cache.set(cacheKey, cached);
+      return cached;
+    }
+  }
+  let measured: number | null = null;
+  try {
+    const metrics = ctx.measureText(text);
+    if (metrics && Number.isFinite(metrics.width) && metrics.width >= 0) {
+      measured = metrics.width;
+    }
+  } catch {
+    measured = null;
+  }
+  if (measured === null) {
+    return estimateTextWidthFallback(text, fontSize);
+  }
+  if (cache === undefined) {
+    cache = new Map<string, number>();
+    TEXT_WIDTH_CACHE.set(ctx, cache);
+  } else if (cache.size >= MAX_TEXT_WIDTH_CACHE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) {
+      cache.delete(oldest);
+    }
+  }
+  cache.set(cacheKey, measured);
+  return measured;
 }
 
 function drawOutlinedText(
@@ -12407,7 +12448,7 @@ export class BattleVfxDirector {
       effect.cachedBadgeFont !== badgeFont ||
       effect.cachedBadgeCtx !== ctx
     ) {
-      badgeTextW = measureTextWidthSafe(ctx, badgeText, badgeFontSize);
+      badgeTextW = measureTextWidthSafe(ctx, badgeText, badgeFontSize, badgeFont);
       effect.cachedBadgeWidth = badgeTextW;
       effect.cachedBadgeFont = badgeFont;
       effect.cachedBadgeCtx = ctx;
@@ -12590,7 +12631,7 @@ export class BattleVfxDirector {
       callout.cachedFont !== font ||
       callout.cachedCtx !== ctx
     ) {
-      textW = measureTextWidthSafe(ctx, callout.text, fontSize);
+      textW = measureTextWidthSafe(ctx, callout.text, fontSize, font);
       callout.cachedTextWidth = textW;
       callout.cachedText = callout.text;
       callout.cachedFont = font;
