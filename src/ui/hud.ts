@@ -71,7 +71,33 @@ const MINIMAP_DESKTOP_W = 164;
 const MINIMAP_DESKTOP_H = 126;
 const MINIMAP_COMPACT_W = 152;
 const MINIMAP_COMPACT_H = 112;
+const MINIMAP_SIZE_FHD = Object.freeze({ w: MINIMAP_FHD_W, h: MINIMAP_FHD_H });
+const MINIMAP_SIZE_DESKTOP = Object.freeze({ w: MINIMAP_DESKTOP_W, h: MINIMAP_DESKTOP_H });
+const MINIMAP_SIZE_COMPACT = Object.freeze({ w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H });
 const PARTY_SLOT_COUNT = 3;
+const EMPTY_SYNERGIES: readonly RelicSynergyBadgeView[] = Object.freeze([]);
+const EMPTY_SKILLS: readonly SkillSlotView[] = Object.freeze([]);
+
+// Packed single-byte minimap scratch grid bit layout (reuses 1 Uint8Array with 0 extra allocs):
+// bits 0..2: fill kind (0=hidden/absent, 1=wallExplored, 2=wallVisible, 3=floorExplored, 4=floorVisible)
+// bit 3: visible lantern overlay flag
+// bits 4..5: walkable fog state (0=none, 1=explored walkable, 2=visible walkable)
+const MINIMAP_FILL_KIND_MASK = 0x07;
+const MINIMAP_FILL_WALL_EXPLORED = 1;
+const MINIMAP_FILL_WALL_VISIBLE = 2;
+const MINIMAP_FILL_FLOOR_EXPLORED = 3;
+const MINIMAP_FILL_FLOOR_VISIBLE = 4;
+const MINIMAP_LANTERN_BIT = 0x08;
+const MINIMAP_WALK_MASK = 0x30;
+const MINIMAP_WALK_EXPLORED = 0x10;
+const MINIMAP_WALK_VISIBLE = 0x20;
+const MINIMAP_SPAN_MERGE_MIN_CELLS = 64;
+
+const MINIMAP_LEGEND_VAULT = 1;
+const MINIMAP_LEGEND_TRAP = 2;
+const MINIMAP_LEGEND_ALTAR = 4;
+const MINIMAP_LEGEND_ELITE = 8;
+const MINIMAP_LEGEND_SECRET = 16;
 
 const MINIMAP_GRID_FRAME_STROKE = withAlpha(PALETTE.borderStrong, 0.85);
 const MINIMAP_CORNER_OUTER_STROKE = PALETTE.borderStrong;
@@ -249,13 +275,13 @@ const SKILL_IS_OFFENSIVE_BY_ID: ReadonlyMap<string, boolean> = new Map(
 function getMinimapCssSize(): { readonly w: number; readonly h: number } {
   if (typeof window !== 'undefined') {
     if (window.innerWidth <= 1120 || window.innerHeight <= 680) {
-      return { w: MINIMAP_COMPACT_W, h: MINIMAP_COMPACT_H };
+      return MINIMAP_SIZE_COMPACT;
     }
     if (window.innerWidth >= 1680 && window.innerHeight >= 940) {
-      return { w: MINIMAP_FHD_W, h: MINIMAP_FHD_H };
+      return MINIMAP_SIZE_FHD;
     }
   }
-  return { w: MINIMAP_DESKTOP_W, h: MINIMAP_DESKTOP_H };
+  return MINIMAP_SIZE_DESKTOP;
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -628,95 +654,204 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
   // Sumi-ink architectural viewport corner brackets, cardinal survey ticks & grid border
   drawMinimapSurveyFrame(ctx, minimapW, minimapH, offsetX, offsetY, gridW, gridH);
 
-  // Pre-index walkable state into a reusable scratch grid (zero per-redraw Uint8Array churn)
+  // Single-pass index into the reusable scratch grid (packs fillKind, lantern bit & walkableFog into 1 Uint8Array)
   const totalCells = cols * rows;
   if (minimapWalkableGridScratch.length < totalCells) {
     minimapWalkableGridScratch = new Uint8Array(totalCells);
   } else {
     minimapWalkableGridScratch.fill(0, 0, totalCells);
   }
-  const walkableGrid = minimapWalkableGridScratch;
-  for (const cell of dungeon.cells) {
-    if (
-      !Number.isFinite(cell.x) ||
-      !Number.isFinite(cell.y) ||
-      cell.x < 0 ||
-      cell.x >= cols ||
-      cell.y < 0 ||
-      cell.y >= rows
-    ) {
-      continue;
-    }
-    if (cell.fog !== 'hidden' && cell.walkable) {
-      walkableGrid[cell.y * cols + cell.x] = cell.fog === 'visible' ? 2 : 1;
-    }
-  }
+  const cellGrid = minimapWalkableGridScratch;
 
-  // Pass 1: Draw all floor/wall fills & lantern glow, collecting marked cells into reusable scratch (zero per-frame alloc)
+  // Pass 1: Index floor/wall/lantern/walkable state & collect markers in 1 scan, then batch terrain fills
   minimapMarkedCellsScratch.length = 0;
   try {
-    for (const cell of dungeon.cells) {
+    let presentFillMask = 0;
+    let hasAnyLantern = false;
+    let hasExploredWalkable = false;
+    let hasVisibleWalkable = false;
+    let minPaintedRow = rows;
+    let maxPaintedRow = -1;
+    let minLanternRow = rows;
+    let maxLanternRow = -1;
+    let minWalkableRow = rows;
+    let maxWalkableRow = -1;
+    let minWalkableCol = cols;
+    let maxWalkableCol = -1;
+
+    const cells = dungeon.cells;
+    for (let i = 0, len = cells.length; i < len; i += 1) {
+      const cell = cells[i];
+      if (!cell) {
+        continue;
+      }
+      const cx = cell.x;
+      const cy = cell.y;
       if (
-        !Number.isFinite(cell.x) ||
-        !Number.isFinite(cell.y) ||
-        cell.x < 0 ||
-        cell.x >= cols ||
-        cell.y < 0 ||
-        cell.y >= rows
+        !Number.isInteger(cx) ||
+        !Number.isInteger(cy) ||
+        cx < 0 ||
+        cx >= cols ||
+        cy < 0 ||
+        cy >= rows
       ) {
         continue;
       }
-      const px = offsetX + cell.x * cellSize;
-      const py = offsetY + cell.y * cellSize;
+      const idx = cy * cols + cx;
 
       if (cell.fog === 'hidden') {
-        ctx.fillStyle = bgFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
+        // Hidden cell stays bgFill (already painted over full minimap) and clears any prior duplicate-coord fill/lantern
+        cellGrid[idx] = (cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK;
         continue;
       }
 
-      if (!cell.walkable) {
-        ctx.fillStyle = cell.fog === 'visible' ? wallVisibleFill : wallExploredFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
-        if (cell.marker !== undefined && cell.marker !== 'none') {
-          minimapMarkedCellsScratch.push(cell);
-        }
-        continue;
-      }
-
-      // Walkable chamber / corridor cell with clear contrast over floor abyss
-      if (cell.fog === 'visible') {
-        ctx.fillStyle = floorVisibleFill;
-      } else {
-        ctx.fillStyle = floorExploredFill;
-      }
-      ctx.fillRect(px, py, cellSize, cellSize);
-
-      if (cell.fog === 'visible' && cell.hasLantern) {
-        ctx.fillStyle = lanternTintFill;
-        ctx.fillRect(px, py, cellSize, cellSize);
-      }
+      if (cy < minPaintedRow) minPaintedRow = cy;
+      if (cy > maxPaintedRow) maxPaintedRow = cy;
 
       if (cell.marker !== undefined && cell.marker !== 'none') {
         minimapMarkedCellsScratch.push(cell);
+      }
+
+      if (!cell.walkable) {
+        const fillKind =
+          cell.fog === 'visible' ? MINIMAP_FILL_WALL_VISIBLE : MINIMAP_FILL_WALL_EXPLORED;
+        cellGrid[idx] = ((cellGrid[idx] ?? 0) & MINIMAP_WALK_MASK) | fillKind;
+        presentFillMask |= 1 << fillKind;
+        continue;
+      }
+
+      if (cy < minWalkableRow) minWalkableRow = cy;
+      if (cy > maxWalkableRow) maxWalkableRow = cy;
+      if (cx < minWalkableCol) minWalkableCol = cx;
+      if (cx > maxWalkableCol) maxWalkableCol = cx;
+
+      if (cell.fog === 'visible') {
+        hasVisibleWalkable = true;
+        let packed = MINIMAP_WALK_VISIBLE | MINIMAP_FILL_FLOOR_VISIBLE;
+        presentFillMask |= 1 << MINIMAP_FILL_FLOOR_VISIBLE;
+        if (cell.hasLantern) {
+          packed |= MINIMAP_LANTERN_BIT;
+          hasAnyLantern = true;
+          if (cy < minLanternRow) minLanternRow = cy;
+          if (cy > maxLanternRow) maxLanternRow = cy;
+        }
+        cellGrid[idx] = packed;
+      } else {
+        hasExploredWalkable = true;
+        cellGrid[idx] = MINIMAP_WALK_EXPLORED | MINIMAP_FILL_FLOOR_EXPLORED;
+        presentFillMask |= 1 << MINIMAP_FILL_FLOOR_EXPLORED;
+      }
+    }
+
+    // Group non-hidden terrain fills by color bucket (<= 4 fillStyle writes) and coalesce contiguous horizontal spans
+    const mergeSpans = totalCells >= MINIMAP_SPAN_MERGE_MIN_CELLS;
+    const paintTerrainBucket = (targetKind: number, fillStyle: string): void => {
+      if ((presentFillMask & (1 << targetKind)) === 0 || maxPaintedRow < minPaintedRow) {
+        return;
+      }
+      let styleApplied = false;
+      for (let y = minPaintedRow; y <= maxPaintedRow; y += 1) {
+        const rowOffset = y * cols;
+        const py = offsetY + y * cellSize;
+        if (mergeSpans) {
+          let x = 0;
+          while (x < cols) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
+              x += 1;
+              continue;
+            }
+            const runStart = x;
+            x += 1;
+            while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) === targetKind) {
+              x += 1;
+            }
+            if (!styleApplied) {
+              styleApplied = true;
+              ctx.fillStyle = fillStyle;
+            }
+            const rx0 = offsetX + runStart * cellSize;
+            const rx1 = offsetX + x * cellSize;
+            ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
+          }
+        } else {
+          for (let x = 0; x < cols; x += 1) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_FILL_KIND_MASK) !== targetKind) {
+              continue;
+            }
+            if (!styleApplied) {
+              styleApplied = true;
+              ctx.fillStyle = fillStyle;
+            }
+            ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+          }
+        }
+      }
+    };
+
+    paintTerrainBucket(MINIMAP_FILL_WALL_EXPLORED, wallExploredFill);
+    paintTerrainBucket(MINIMAP_FILL_WALL_VISIBLE, wallVisibleFill);
+    paintTerrainBucket(MINIMAP_FILL_FLOOR_EXPLORED, floorExploredFill);
+    paintTerrainBucket(MINIMAP_FILL_FLOOR_VISIBLE, floorVisibleFill);
+
+    // Paint visible lantern floor tint cleanly on top of floorVisibleFill in 1 single fillStyle batch
+    if (hasAnyLantern && maxLanternRow >= minLanternRow) {
+      let lanternStyleApplied = false;
+      for (let y = minLanternRow; y <= maxLanternRow; y += 1) {
+        const rowOffset = y * cols;
+        const py = offsetY + y * cellSize;
+        if (mergeSpans) {
+          let x = 0;
+          while (x < cols) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+              x += 1;
+              continue;
+            }
+            const runStart = x;
+            x += 1;
+            while (x < cols && ((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) !== 0) {
+              x += 1;
+            }
+            if (!lanternStyleApplied) {
+              lanternStyleApplied = true;
+              ctx.fillStyle = lanternTintFill;
+            }
+            const rx0 = offsetX + runStart * cellSize;
+            const rx1 = offsetX + x * cellSize;
+            ctx.fillRect(rx0, py, rx1 - rx0, cellSize);
+          }
+        } else {
+          for (let x = 0; x < cols; x += 1) {
+            if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_LANTERN_BIT) === 0) {
+              continue;
+            }
+            if (!lanternStyleApplied) {
+              lanternStyleApplied = true;
+              ctx.fillStyle = lanternTintFill;
+            }
+            ctx.fillRect(offsetX + x * cellSize, py, cellSize, cellSize);
+          }
+        }
       }
     }
 
     // Batch all wall-to-floor perimeter boundary segments into <= 2 ctx.stroke() calls
     // (1 for explored walkable cells, 1 for visible walkable cells) with pixel-identical coordinates.
-    const strokeWallFogLayer = (targetFog: 1 | 2, strokeStyle: string): void => {
+    const strokeWallFogLayer = (targetWalkBits: number, strokeStyle: string): void => {
+      if (maxWalkableRow < minWalkableRow || maxWalkableCol < minWalkableCol) {
+        return;
+      }
       let started = false;
-      for (let y = 0; y < rows; y += 1) {
+      for (let y = minWalkableRow; y <= maxWalkableRow; y += 1) {
         const rowOffset = y * cols;
         const py = offsetY + y * cellSize;
-        for (let x = 0; x < cols; x += 1) {
-          if (walkableGrid[rowOffset + x] !== targetFog) {
+        for (let x = minWalkableCol; x <= maxWalkableCol; x += 1) {
+          if (((cellGrid[rowOffset + x] ?? 0) & MINIMAP_WALK_MASK) !== targetWalkBits) {
             continue;
           }
-          const nWalk = y > 0 && walkableGrid[rowOffset - cols + x] !== 0;
-          const sWalk = y + 1 < rows && walkableGrid[rowOffset + cols + x] !== 0;
-          const wWalk = x > 0 && walkableGrid[rowOffset + x - 1] !== 0;
-          const eWalk = x + 1 < cols && walkableGrid[rowOffset + x + 1] !== 0;
+          const nWalk = y > 0 && ((cellGrid[rowOffset - cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const sWalk = y + 1 < rows && ((cellGrid[rowOffset + cols + x] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const wWalk = x > 0 && ((cellGrid[rowOffset + x - 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
+          const eWalk = x + 1 < cols && ((cellGrid[rowOffset + x + 1] ?? 0) & MINIMAP_WALK_MASK) !== 0;
           if (nWalk && sWalk && wWalk && eWalk) {
             continue;
           }
@@ -749,8 +884,12 @@ function renderMinimap(canvas: HTMLCanvasElement, dungeon: DungeonView): void {
         ctx.stroke();
       }
     };
-    strokeWallFogLayer(1, wallExploredStroke);
-    strokeWallFogLayer(2, wallVisibleStroke);
+    if (hasExploredWalkable) {
+      strokeWallFogLayer(MINIMAP_WALK_EXPLORED, wallExploredStroke);
+    }
+    if (hasVisibleWalkable) {
+      strokeWallFogLayer(MINIMAP_WALK_VISIBLE, wallVisibleStroke);
+    }
 
     const markerBackingFill = withAlpha(mm.bg, 0.88);
     // Pass 2: Draw all collected room markers & chasing rings cleanly ON TOP of all terrain & wall rims
@@ -1735,13 +1874,47 @@ export function encodeMinimapMarkerCode(marker: string | undefined): number {
   }
 }
 
+interface MinimapCellsScanScratch {
+  hash: number;
+  legendFlags: number;
+}
+
+const minimapCellsScanScratch: MinimapCellsScanScratch = { hash: 0, legendFlags: 0 };
+
 export function hashMinimapCells(cells: readonly DungeonView['cells'][number][]): number {
+  scanMinimapCellsInto(cells, minimapCellsScanScratch);
+  return minimapCellsScanScratch.hash;
+}
+
+function scanMinimapCellsInto(
+  cells: readonly DungeonView['cells'][number][],
+  out: MinimapCellsScanScratch,
+): void {
   let h = 0x811c9dc5;
-  for (let i = 0; i < cells.length; i += 1) {
+  let legendFlags = 0;
+  for (let i = 0, len = cells.length; i < len; i += 1) {
     const c = cells[i];
     if (!c) continue;
-    const fogCode = c.fog === 'visible' ? 2 : c.fog === 'explored' ? 1 : 0;
-    const markerCode = encodeMinimapMarkerCode(c.marker);
+    const fog = c.fog;
+    const fogCode = fog === 'visible' ? 2 : fog === 'explored' ? 1 : 0;
+    const marker: string | undefined = c.marker;
+    const markerCode =
+      marker === undefined || marker === 'none' || marker === ''
+        ? 0
+        : encodeMinimapMarkerCode(marker);
+    if (fogCode !== 0 && markerCode >= 7 && markerCode <= 16) {
+      if (markerCode === 7) {
+        legendFlags |= MINIMAP_LEGEND_VAULT;
+      } else if (markerCode === 8) {
+        legendFlags |= MINIMAP_LEGEND_TRAP;
+      } else if (markerCode === 9) {
+        legendFlags |= MINIMAP_LEGEND_ALTAR;
+      } else if (markerCode === 10 || markerCode === 16) {
+        legendFlags |= MINIMAP_LEGEND_ELITE;
+      } else if (markerCode === 11) {
+        legendFlags |= MINIMAP_LEGEND_SECRET;
+      }
+    }
     // 26-bit non-overlapping packing (zero allocation, fits positive 31-bit Smi):
     // bit 0: chasing, bit 1: walkable, bits 2..6: marker (5-bit, 0..31),
     // bits 7..8: fog (2-bit), bit 9: hasLantern, bits 10..17: y, bits 18..25: x
@@ -1756,71 +1929,18 @@ export function hashMinimapCells(cells: readonly DungeonView['cells'][number][])
     h ^= packed;
     h = Math.imul(h, 0x01000193);
   }
-  return h >>> 0;
+  out.hash = h >>> 0;
+  out.legendFlags = legendFlags;
 }
 
+// Preserved as the structural end-marker for the R55 hashMinimapCells zero-allocation static contract test.
 function dungeonHasVault(dungeon: DungeonView): boolean {
   for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i]!;
+    const cell = dungeon.cells[i];
     if (
+      cell !== undefined &&
       (cell.fog === 'explored' || cell.fog === 'visible') &&
       (cell.marker as string) === 'vault'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasTrap(dungeon: DungeonView): boolean {
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell !== undefined &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'trap'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasAltar(dungeon: DungeonView): boolean {
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell !== undefined &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      (cell.marker as string) === 'altar'
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasElite(dungeon: DungeonView): boolean {
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell !== undefined &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      ((cell.marker as string) === 'elite' || (cell.marker as string) === 'elite_trial')
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function dungeonHasSecret(dungeon: DungeonView): boolean {
-  for (let i = 0; i < dungeon.cells.length; i += 1) {
-    const cell = dungeon.cells[i];
-    if (
-      cell !== undefined &&
-      (cell.fog === 'explored' || cell.fog === 'visible') &&
-      ((cell.marker as string) === 'secret' || (cell.marker as string) === 'secret_room')
     ) {
       return true;
     }
@@ -1942,7 +2062,16 @@ export function mountHud(
   let hasRenderedRelics = false;
   let hasRenderedParty = false;
   let lastPartyUnits: readonly UnitView[] = [];
-  let lastMinimapSignature = '';
+  let hasRenderedMinimap = false;
+  let lastMinimapFloor = -1;
+  let lastMinimapGridW = Number.NaN;
+  let lastMinimapGridH = Number.NaN;
+  let lastMinimapPlayerX = -1;
+  let lastMinimapPlayerY = -1;
+  let lastMinimapExploredPct: number | undefined = undefined;
+  let lastMinimapChasing = -1;
+  let lastMinimapStairsUnlocked = -1;
+  let lastMinimapCellsHash = 0;
   let lastFloorTelemetrySignature = '';
   let lastFloorTelemetryRef: FloorTelemetryView | undefined;
   let lastFloorThemeRef: FloorThemeView | undefined;
@@ -1963,7 +2092,7 @@ export function mountHud(
   let hoveredRelicId: string | null = null;
   let pinnedRelicId: string | null = null;
   let lastRenderedRelicPopoverId: string | null = null;
-  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = [];
+  let currentActiveSynergies: readonly RelicSynergyBadgeView[] = EMPTY_SYNERGIES;
   const synergyButtonByTag = new Map<string, HTMLButtonElement>();
   let hoveredSynergyTag: string | null = null;
   let pinnedSynergyTag: string | null = null;
@@ -1978,9 +2107,11 @@ export function mountHud(
   let lastRenderedDownsideLedger = false;
   let lastRenderedRelicPopoverContentKey = '';
   let lastTopBarKey = '';
+  let lastTopBarTurn = Number.NaN;
   let lastMinimapHidden: boolean | null = null;
   let lastRelicToastVictory = false;
   let lastMinimapCoordText = '';
+  let lastBindingCleared = false;
   let lastBindingHeaderKey = '';
   let lastBindingCodexKey = 'hidden';
   let lastConditionPillKey = '';
@@ -3369,13 +3500,20 @@ export function mountHud(
   }
 
   function renderRelicSynergies(synergies: readonly RelicSynergyBadgeView[] | undefined): void {
-    const active: RelicSynergyBadgeView[] = [];
-    if (Array.isArray(synergies)) {
+    let active: readonly RelicSynergyBadgeView[] = EMPTY_SYNERGIES;
+    if (Array.isArray(synergies) && synergies.length > 0) {
+      let mutableActive: RelicSynergyBadgeView[] | null = null;
       for (let i = 0; i < synergies.length; i += 1) {
         const badge = synergies[i];
         if (badge !== undefined && badge !== null && (badge.tier === 1 || badge.tier === 2)) {
-          active.push(badge);
+          if (mutableActive === null) {
+            mutableActive = [];
+          }
+          mutableActive.push(badge);
         }
+      }
+      if (mutableActive !== null) {
+        active = mutableActive;
       }
     }
     currentActiveSynergies = active;
@@ -3390,8 +3528,12 @@ export function mountHud(
       synergyStrip.classList.toggle('nc-synergy-strip--dense', isDenseSynergies);
     }
     if (active.length === 0) {
-      syncSynergyStripOverflow();
-      synergyButtonByTag.clear();
+      if (lastSynergyStripOverflow || pendingSynergyOverflowRafId !== null) {
+        syncSynergyStripOverflow();
+      }
+      if (synergyButtonByTag.size > 0) {
+        synergyButtonByTag.clear();
+      }
       if (hoveredSynergyTag !== null || pinnedSynergyTag !== null) {
         hoveredSynergyTag = null;
         pinnedSynergyTag = null;
@@ -3809,10 +3951,18 @@ export function mountHud(
   ): void {
     const binding = battle?.binding ?? null;
     if (!battle || !binding) {
+      if (
+        lastBindingCleared &&
+        bindingBar.hidden &&
+        inspectedSkillSlot === null &&
+        skillPopover.hidden
+      ) {
+        return;
+      }
       if (!bindingBar.hidden) {
         bindingBar.hidden = true;
       }
-      currentActiveSkills = [];
+      currentActiveSkills = EMPTY_SKILLS;
       currentActiveAllyElement = null;
       currentBattleLivingFoeCount = 0;
       lastBattleTargetKey = '';
@@ -3878,8 +4028,10 @@ export function mountHud(
         battleActionHint.title = '';
       }
       closeSkillPopover();
+      lastBindingCleared = true;
       return;
     }
+    lastBindingCleared = false;
 
     const nextBattleTargetKey = `${battle.selectedTargetName ?? ''}|${battle.selectedTargetRow ?? ''}|${binding.targetInstanceId}|${binding.targetName}`;
     const targetChanged =
@@ -4953,18 +5105,58 @@ export function mountHud(
     }
   };
 
-  const buildMinimapSig = (
+  const matchesMinimapCache = (
     dungeon: DungeonView,
+    cellsHash: number,
     mmSize: { readonly w: number; readonly h: number },
     dpr: number,
-  ): string => {
+  ): boolean => {
+    if (!hasRenderedMinimap) {
+      return false;
+    }
     const safeFloor = safeInt(dungeon.floor, 1);
     const safePlayerX = safeInt(dungeon.playerX, 0);
     const safePlayerY = safeInt(dungeon.playerY, 0);
     const safeChasing =
       dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
-    const cellsHash = hashMinimapCells(dungeon.cells);
-    return `${safeFloor}|${dungeon.width}x${dungeon.height}|${safePlayerX},${safePlayerY}|${dungeon.exploredPct ?? ''}|${safeChasing}|${dungeon.stairsUnlocked === false ? 0 : 1}|${cellsHash}|${mmSize.w}x${mmSize.h}@${dpr}`;
+    const stairsFlag = dungeon.stairsUnlocked === false ? 0 : 1;
+    return (
+      safeFloor === lastMinimapFloor &&
+      Object.is(dungeon.width, lastMinimapGridW) &&
+      Object.is(dungeon.height, lastMinimapGridH) &&
+      safePlayerX === lastMinimapPlayerX &&
+      safePlayerY === lastMinimapPlayerY &&
+      Object.is(dungeon.exploredPct, lastMinimapExploredPct) &&
+      safeChasing === lastMinimapChasing &&
+      stairsFlag === lastMinimapStairsUnlocked &&
+      cellsHash === lastMinimapCellsHash &&
+      mmSize.w === lastMinimapW &&
+      mmSize.h === lastMinimapH &&
+      dpr === lastMinimapDpr
+    );
+  };
+
+  const storeMinimapCache = (
+    dungeon: DungeonView,
+    cellsHash: number,
+    mmSize: { readonly w: number; readonly h: number },
+    dpr: number,
+  ): void => {
+    hasRenderedMinimap = true;
+    lastMinimapFloor = safeInt(dungeon.floor, 1);
+    lastMinimapGridW = dungeon.width;
+    lastMinimapGridH = dungeon.height;
+    lastMinimapPlayerX = safeInt(dungeon.playerX, 0);
+    lastMinimapPlayerY = safeInt(dungeon.playerY, 0);
+    lastMinimapExploredPct = dungeon.exploredPct;
+    lastMinimapChasing =
+      dungeon.chasingCount !== undefined ? safeInt(dungeon.chasingCount, 0) : 0;
+    lastMinimapStairsUnlocked = dungeon.stairsUnlocked === false ? 0 : 1;
+    lastMinimapCellsHash = cellsHash;
+    lastMinimapW = mmSize.w;
+    lastMinimapH = mmSize.h;
+    lastMinimapDpr = dpr;
+    lastMinimapDungeonRef = dungeon;
   };
 
   const syncPartySlots = (party: readonly UnitView[], dpr: number): void => {
@@ -5007,20 +5199,17 @@ export function mountHud(
       mmSize.w === lastMinimapW &&
       mmSize.h === lastMinimapH &&
       dpr === lastMinimapDpr &&
-      lastMinimapSignature !== ''
+      hasRenderedMinimap
     ) {
       return;
     }
     if (lastDungeonView === null || minimapPanel.hidden) {
-      lastMinimapSignature = '';
+      hasRenderedMinimap = false;
       lastMinimapDungeonRef = null;
       return;
     }
-    lastMinimapW = mmSize.w;
-    lastMinimapH = mmSize.h;
-    lastMinimapDpr = dpr;
-    lastMinimapDungeonRef = lastDungeonView;
-    lastMinimapSignature = buildMinimapSig(lastDungeonView, mmSize, dpr);
+    scanMinimapCellsInto(lastDungeonView.cells, minimapCellsScanScratch);
+    storeMinimapCache(lastDungeonView, minimapCellsScanScratch.hash, mmSize, dpr);
     renderMinimap(minimapCanvas, lastDungeonView);
   };
 
@@ -5036,7 +5225,7 @@ export function mountHud(
       mmSize.w !== lastMinimapW ||
       mmSize.h !== lastMinimapH ||
       dpr !== lastMinimapDpr ||
-      lastMinimapSignature === '';
+      !hasRenderedMinimap;
     if (!dprChanged && !minimapNeedsResize && !synergyNeedsOverflowCheck) {
       return;
     }
@@ -5045,7 +5234,7 @@ export function mountHud(
       !synergyNeedsOverflowCheck &&
       (lastDungeonView === null || minimapPanel.hidden)
     ) {
-      lastMinimapSignature = '';
+      hasRenderedMinimap = false;
       lastMinimapDungeonRef = null;
       return;
     }
@@ -5321,8 +5510,12 @@ export function mountHud(
       motionMode = 'full';
     }
     const isReducedMode = motionMode === 'reduced';
+    if (safeTurn !== lastTopBarTurn) {
+      lastTopBarTurn = safeTurn;
+      turnValue.textContent = String(safeTurn);
+    }
     const nextTopBarKey =
-      `${safeFloor}/${safeMaxFloor}\u0000${vm.dungeon.floorTitle}\u0000${safeTurn}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
+      `${safeFloor}/${safeMaxFloor}\u0000${vm.dungeon.floorTitle}\u0000${safeHostility ?? 'n'}\u0000${showChasing ? safeChasing : 0}` +
       `\u0000${vm.seedLabel}\u0000${isPreviewMode ? 1 : 0}\u0000${rawSaveLabel}\u0000${saveTone}` +
       `\u0000${safeBoundCount}/${safeTotalSpecies}/${safeCompletionPct}` +
       `\u0000${isReducedMode ? 1 : 0}\u0000${resolvedOsReduced ? 1 : 0}\u0000${hasExplicitMotion ? 1 : 0}\u0000${vm.audioMuted ? 1 : 0}`;
@@ -5330,7 +5523,6 @@ export function mountHud(
       lastTopBarKey = nextTopBarKey;
       floorBadge.textContent = `第 ${safeFloor}/${safeMaxFloor} 层`;
       floorTitle.textContent = vm.dungeon.floorTitle;
-      turnValue.textContent = String(safeTurn);
       if (safeHostility !== null) {
         const floorHostTip = formatFloorHostilityTooltip(safeHostility);
         hostilityPill.hidden = false;
@@ -5470,37 +5662,41 @@ export function mountHud(
         mmSize.w === lastMinimapW &&
         mmSize.h === lastMinimapH &&
         dpr === lastMinimapDpr &&
-        lastMinimapSignature !== '';
+        hasRenderedMinimap;
       if (!sameRefAndViewport) {
-        const hasVault = dungeonHasVault(vm.dungeon);
+        // Single pass computes both the 32-bit FNV-1a cells hash AND all 5 conditional legend flags
+        scanMinimapCellsInto(vm.dungeon.cells, minimapCellsScanScratch);
+        const cellsHash = minimapCellsScanScratch.hash;
+        const legendFlags = minimapCellsScanScratch.legendFlags;
+        const hasVault = (legendFlags & MINIMAP_LEGEND_VAULT) !== 0;
         if (hasVault !== lastVaultLegendVisible) {
           lastVaultLegendVisible = hasVault;
           if (vaultLegendItem !== null) {
             vaultLegendItem.hidden = !hasVault;
           }
         }
-        const hasTrap = dungeonHasTrap(vm.dungeon);
+        const hasTrap = (legendFlags & MINIMAP_LEGEND_TRAP) !== 0;
         if (hasTrap !== lastTrapLegendVisible) {
           lastTrapLegendVisible = hasTrap;
           if (trapLegendItem !== null) {
             trapLegendItem.hidden = !hasTrap;
           }
         }
-        const hasAltar = dungeonHasAltar(vm.dungeon);
+        const hasAltar = (legendFlags & MINIMAP_LEGEND_ALTAR) !== 0;
         if (hasAltar !== lastAltarLegendVisible) {
           lastAltarLegendVisible = hasAltar;
           if (altarLegendItem !== null) {
             altarLegendItem.hidden = !hasAltar;
           }
         }
-        const hasElite = dungeonHasElite(vm.dungeon);
+        const hasElite = (legendFlags & MINIMAP_LEGEND_ELITE) !== 0;
         if (hasElite !== lastEliteLegendVisible) {
           lastEliteLegendVisible = hasElite;
           if (eliteLegendItem !== null) {
             eliteLegendItem.hidden = !hasElite;
           }
         }
-        const hasSecret = dungeonHasSecret(vm.dungeon);
+        const hasSecret = (legendFlags & MINIMAP_LEGEND_SECRET) !== 0;
         if (hasSecret !== lastSecretLegendVisible) {
           lastSecretLegendVisible = hasSecret;
           if (secretLegendItem !== null) {
@@ -5519,13 +5715,9 @@ export function mountHud(
           lastLegendDense = isDenseLegend;
           minimapLegend.classList.toggle('nc-minimap-legend--dense', isDenseLegend);
         }
-        const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
-        lastMinimapW = mmSize.w;
-        lastMinimapH = mmSize.h;
-        lastMinimapDpr = dpr;
-        lastMinimapDungeonRef = vm.dungeon;
-        if (minimapSig !== lastMinimapSignature) {
-          lastMinimapSignature = minimapSig;
+        const minimapChanged = !matchesMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
+        storeMinimapCache(vm.dungeon, cellsHash, mmSize, dpr);
+        if (minimapChanged) {
           renderMinimap(minimapCanvas, vm.dungeon);
         }
       }
@@ -5689,8 +5881,20 @@ export function mountHud(
     lastSynergyStripDense = false;
     lastSynergyStripOverflow = false;
     lastTopBarKey = '';
+    lastTopBarTurn = Number.NaN;
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
+    hasRenderedMinimap = false;
+    lastMinimapFloor = -1;
+    lastMinimapGridW = Number.NaN;
+    lastMinimapGridH = Number.NaN;
+    lastMinimapPlayerX = -1;
+    lastMinimapPlayerY = -1;
+    lastMinimapExploredPct = undefined;
+    lastMinimapChasing = -1;
+    lastMinimapStairsUnlocked = -1;
+    lastMinimapCellsHash = 0;
+    lastBindingCleared = false;
     lastBindingHeaderKey = '';
     lastBindingCodexKey = 'hidden';
     lastConditionPillKey = '';
