@@ -7213,41 +7213,148 @@ function isValidRunStateShape(
           return Math.min(maxBreaks, targetsHit * breakHits);
         };
 
-        let addsAllHealMax = 0;
+        const partyHasOnHitDamage = validatedMembersForP3.some((member) =>
+          member.skillIds.some((skillId) => {
+            const sk = effectiveSkillsById.get(skillId);
+            return sk !== undefined && sk.trigger === 'on_hit' && skillCanDealHpDamage(sk);
+          }),
+        );
+        const partyHasActiveAoeDamage = validatedMembersForP3.some((member) =>
+          member.skillIds.some((skillId) => {
+            const sk = effectiveSkillsById.get(skillId);
+            return (
+              sk !== undefined &&
+              sk.trigger === 'active' &&
+              sk.target === 'enemy_all' &&
+              skillCanDealHpDamage(sk)
+            );
+          }),
+        );
+        interface SummonHealProfile {
+          readonly actHeal: number;
+          readonly onHitHeal: number;
+          readonly onTurnEndHeal: number;
+          readonly breakHealCap: number;
+          readonly actCanBreak: boolean;
+          readonly onHitCanBreak: boolean;
+          readonly onTurnEndCanBreak: boolean;
+          readonly eotCanCounterBoss: boolean;
+        }
+        let nonSummonAddsHealMax = 0;
+        const summonHealProfiles: SummonHealProfile[] = [];
         for (let i = 1; i < (validatedBattleEnemies ?? []).length; i += 1) {
           const ally = validatedBattleEnemies![i]!;
+          const isSummon = ally.uid.startsWith('enemy_summon_');
           let maxActAllyHeal = 0;
-          let passiveAllyHeal = 0;
+          let onEnterAllyHeal = 0;
+          let onHitAllyHeal = 0;
+          let onTurnEndAllyHeal = 0;
           let onBreakAllyHeal = 0;
-          let allyCanBreak = false;
+          let actCanBreak = false;
+          let onEnterCanBreak = false;
+          let onHitCanBreak = false;
+          let onTurnEndCanBreak = false;
+          let onTurnEndCanDmg = false;
+          let onBreakCanDmg = false;
           for (const sid of ally.skillIds) {
             const sk = effectiveSkillsById.get(sid);
             if (sk === undefined) continue;
             const h = computeSkillHealToBoss(sk, false, ally.powerScaleBp);
             if (sk.trigger === 'active') {
               if (h > maxActAllyHeal) maxActAllyHeal = h;
-              if (skillCanBreakForTrigger(sk, false)) allyCanBreak = true;
+              if (skillCanBreakForTrigger(sk, false)) actCanBreak = true;
             } else if (Array.isArray(sk.effects) && sk.effects.length > 0) {
-              if (skillCanBreakForTrigger(sk, true)) allyCanBreak = true;
+              const brk = skillCanBreakForTrigger(sk, true);
               if (sk.trigger === 'on_break') {
                 onBreakAllyHeal = Math.min(safeBossMaxHp, onBreakAllyHeal + h);
-              } else if (
-                sk.trigger === 'on_enter' ||
-                sk.trigger === 'on_hit' ||
-                sk.trigger === 'on_turn_end'
-              ) {
-                passiveAllyHeal = Math.min(safeBossMaxHp, passiveAllyHeal + h);
+                if (skillCanDealHpDamage(sk)) onBreakCanDmg = true;
+              } else if (sk.trigger === 'on_enter') {
+                onEnterAllyHeal = Math.min(safeBossMaxHp, onEnterAllyHeal + h);
+                if (brk) onEnterCanBreak = true;
+              } else if (sk.trigger === 'on_hit') {
+                onHitAllyHeal = Math.min(safeBossMaxHp, onHitAllyHeal + h);
+                if (brk) onHitCanBreak = true;
+              } else if (sk.trigger === 'on_turn_end') {
+                onTurnEndAllyHeal = Math.min(safeBossMaxHp, onTurnEndAllyHeal + h);
+                if (brk) onTurnEndCanBreak = true;
+                if (skillCanDealHpDamage(sk)) onTurnEndCanDmg = true;
               }
             }
           }
-          const allyTotal =
-            maxActAllyHeal +
-            passiveAllyHeal +
-            (allyCanBreak && maxBreaks > 0
-              ? Math.min(safeBossMaxHp, onBreakAllyHeal * maxBreaks)
-              : 0);
-          addsAllHealMax = Math.min(safeBossMaxHp, addsAllHealMax + allyTotal);
+          const breakHealCap =
+            maxBreaks > 0 ? Math.min(safeBossMaxHp, onBreakAllyHeal * maxBreaks) : 0;
+          if (!isSummon) {
+            const allyCanBreak =
+              actCanBreak || onEnterCanBreak || onHitCanBreak || onTurnEndCanBreak;
+            const allyTotal =
+              maxActAllyHeal +
+              onEnterAllyHeal +
+              onHitAllyHeal +
+              onTurnEndAllyHeal +
+              (allyCanBreak ? breakHealCap : 0);
+            nonSummonAddsHealMax = Math.min(safeBossMaxHp, nonSummonAddsHealMax + allyTotal);
+          } else {
+            // Mid-battle P2 summons (`enemy_summon_*`) never fire `on_enter` (mechanics.ts:738-757,
+            // index.ts:5374-5420) and only join Turn 1's frozen turnQueue (combat.ts:2022) if P1->P2
+            // occurred during enterBattle. Their `on_turn_end` executes at i >= 1 after Boss (i = 0)
+            // completes its own `on_turn_end` and echo (combat.ts:3621-3730), so it can only pre-heal
+            // a depth-2 Boss `on_hit` triggered via a damaging party `on_hit` counter.
+            summonHealProfiles.push({
+              actHeal: maxActAllyHeal,
+              onHitHeal: onHitAllyHeal,
+              onTurnEndHeal: onTurnEndAllyHeal,
+              breakHealCap,
+              actCanBreak,
+              onHitCanBreak,
+              onTurnEndCanBreak,
+              eotCanCounterBoss: onTurnEndCanDmg || (onTurnEndCanBreak && onBreakCanDmg),
+            });
+          }
         }
+        const computeSummonPreBossHealBudget = (
+          canJoinQueue: boolean,
+          canBeHit: boolean,
+        ): number => {
+          let total = 0;
+          for (const sp of summonHealProfiles) {
+            let heal = 0;
+            let canBreak = false;
+            if (canJoinQueue) {
+              heal += sp.actHeal;
+              if (sp.actCanBreak) canBreak = true;
+            }
+            if (canBeHit) {
+              heal += sp.onHitHeal;
+              if (sp.onHitCanBreak) canBreak = true;
+            }
+            if (canBreak) {
+              heal += sp.breakHealCap;
+            }
+            total = Math.min(safeBossMaxHp, total + heal);
+          }
+          return total;
+        };
+        const computeSummonPostEotHealBudget = (
+          canJoinQueue: boolean,
+          canBeHit: boolean,
+        ): number => {
+          let total = 0;
+          for (const sp of summonHealProfiles) {
+            if (!sp.eotCanCounterBoss) continue;
+            let heal = sp.onTurnEndHeal;
+            const alreadyCountedBreak =
+              (canJoinQueue && sp.actCanBreak) || (canBeHit && sp.onHitCanBreak);
+            if (sp.onTurnEndCanBreak && !alreadyCountedBreak) {
+              heal += sp.breakHealCap;
+            }
+            total = Math.min(safeBossMaxHp, total + heal);
+          }
+          return total;
+        };
+        const hasSummonOnHitHeal = summonHealProfiles.some(
+          (sp) => sp.onHitHeal > 0 || (sp.onHitCanBreak && sp.breakHealCap > 0),
+        );
+        const hasSummonEotCounter = summonHealProfiles.some((sp) => sp.eotCanCounterBoss);
 
         interface BossActiveOpt {
           readonly hpCost: number;
@@ -7264,9 +7371,7 @@ function isValidRunStateShape(
         }
         interface BossPhaseProfile {
           readonly activeOptions: readonly BossActiveOpt[];
-          readonly onEnterBreaks: number;
-          readonly onEnterHeal: number;
-          readonly onEnterEcho: boolean;
+          readonly onEnterSkills: readonly BossPassiveOpt[];
           readonly onHitOptions: readonly BossPassiveOpt[];
           readonly onTurnEndSkills: readonly BossPassiveOpt[];
           readonly onBreakSkills: readonly BossPassiveOpt[];
@@ -7275,13 +7380,11 @@ function isValidRunStateShape(
         }
         const analyzeBossPhase = (skillIds: readonly string[]): BossPhaseProfile => {
           const activeOptions: BossActiveOpt[] = [];
+          const onEnterSkills: BossPassiveOpt[] = [];
           const onHitOptions: BossPassiveOpt[] = [];
           const onTurnEndSkills: BossPassiveOpt[] = [];
           const onBreakSkills: BossPassiveOpt[] = [];
           let hasGuaranteedFreeActive = false;
-          let onEnterBreaks = 0;
-          let onEnterHeal = 0;
-          let onEnterEcho = false;
           let onBreakCanCascade = false;
           let onBreakEcho = false;
           for (const skillId of skillIds) {
@@ -7309,9 +7412,7 @@ function isValidRunStateShape(
             } else if (hasEff) {
               const brkCap = skillBreakCap(sk, true);
               if (sk.trigger === 'on_enter') {
-                onEnterBreaks = Math.min(maxBreaks, onEnterBreaks + brkCap);
-                onEnterHeal = Math.min(safeBossMaxHp, onEnterHeal + healPower);
-                onEnterEcho ||= hasEcho;
+                onEnterSkills.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
               } else if (sk.trigger === 'on_hit') {
                 onHitOptions.push({ hpCost, healPower, breakCap: brkCap, hasEcho, alwaysLegal });
               } else if (sk.trigger === 'on_turn_end') {
@@ -7333,9 +7434,7 @@ function isValidRunStateShape(
           }
           return {
             activeOptions,
-            onEnterBreaks,
-            onEnterHeal,
-            onEnterEcho,
+            onEnterSkills,
             onHitOptions,
             onTurnEndSkills,
             onBreakSkills,
@@ -7452,21 +7551,24 @@ function isValidRunStateShape(
           prof: BossPhaseProfile,
           actOpt: BossActiveOpt | null,
           hitOpt: BossPassiveOpt | null,
-          runOrder: 'act_then_hit' | 'hit_then_act',
+          runOrder: 'act_then_hit' | 'hit_then_act' | 'eot_then_hit',
           enterHitOpt: BossPassiveOpt | null,
           runEnter: boolean,
           runEot: boolean,
           branchHasEcho: boolean,
+          postEotSummonHeal = 0,
         ): {
           readonly minHp: number;
           readonly remBudget: number;
           readonly remBreaksLeft: number;
+          readonly onEnterEcho: boolean;
           readonly feasible: boolean;
         } => {
           let hp = startHp;
           let budget = startBudget;
           let breaksLeft = startBreaksLeft;
           let breakEchoApplied = false;
+          let onEnterEcho = false;
           const triggerBreaks = (rawBreakCap: number): void => {
             if (rawBreakCap <= 0 || breaksLeft <= 0) return;
             const brks = Math.min(
@@ -7493,7 +7595,7 @@ function isValidRunStateShape(
             triggerBreaks(actOpt.breakCap);
             return true;
           };
-          const runHit = (opt: BossPassiveOpt | null): boolean => {
+          const runHit = (opt: BossPassiveOpt | null, allowBreakCascade = true): boolean => {
             if (opt === null) return true;
             if (opt.hpCost === 0) {
               if (opt.healPower > 0) {
@@ -7503,39 +7605,102 @@ function isValidRunStateShape(
                   budget = Math.min(safeBossMaxHp, budget + opt.healPower);
                 }
               }
-              triggerBreaks(opt.breakCap);
+              if (allowBreakCascade) triggerBreaks(opt.breakCap);
               return true;
             }
             const res = applyOneRecoilSkill(hp, budget, opt.hpCost, opt.healPower, hpFloor);
             if (!res.paid) return false;
             hp = res.nextHp;
             budget = res.nextBudget;
-            triggerBreaks(opt.breakCap);
+            if (allowBreakCascade) triggerBreaks(opt.breakCap);
             return true;
           };
 
           if (runEnter) {
-            if (prof.onEnterHeal > 0) {
-              hp = Math.min(safeBossMaxHp, hp + prof.onEnterHeal);
-            }
-            triggerBreaks(prof.onEnterBreaks);
             if (enterHitOpt !== null && !runHit(enterHitOpt)) {
-              return { minHp: hp, remBudget: budget, remBreaksLeft: breaksLeft, feasible: false };
+              return {
+                minHp: hp,
+                remBudget: budget,
+                remBreaksLeft: breaksLeft,
+                onEnterEcho: false,
+                feasible: false,
+              };
+            }
+            for (const enterSk of prof.onEnterSkills) {
+              if (enterSk.hpCost === 0) {
+                if (enterSk.healPower > 0) {
+                  if (enterSk.alwaysLegal) {
+                    hp = Math.min(safeBossMaxHp, hp + enterSk.healPower);
+                  } else {
+                    budget = Math.min(safeBossMaxHp, budget + enterSk.healPower);
+                  }
+                }
+                if (enterSk.hasEcho) onEnterEcho = true;
+                triggerBreaks(enterSk.breakCap);
+              } else {
+                const res = applyOneRecoilSkill(
+                  hp,
+                  budget,
+                  enterSk.hpCost,
+                  enterSk.healPower,
+                  hpFloor,
+                );
+                hp = res.nextHp;
+                budget = res.nextBudget;
+                if (res.paid) {
+                  if (enterSk.hasEcho) onEnterEcho = true;
+                  triggerBreaks(enterSk.breakCap);
+                }
+              }
             }
           }
           if (runOrder === 'hit_then_act') {
             if (!runHit(hitOpt)) {
-              return { minHp: hp, remBudget: budget, remBreaksLeft: breaksLeft, feasible: false };
+              return {
+                minHp: hp,
+                remBudget: budget,
+                remBreaksLeft: breaksLeft,
+                onEnterEcho,
+                feasible: false,
+              };
             }
             if (!runAct()) {
-              return { minHp: hp, remBudget: budget, remBreaksLeft: breaksLeft, feasible: false };
+              return {
+                minHp: hp,
+                remBudget: budget,
+                remBreaksLeft: breaksLeft,
+                onEnterEcho,
+                feasible: false,
+              };
+            }
+          } else if (runOrder === 'eot_then_hit') {
+            if (!runAct()) {
+              return {
+                minHp: hp,
+                remBudget: budget,
+                remBreaksLeft: breaksLeft,
+                onEnterEcho,
+                feasible: false,
+              };
             }
           } else {
             if (!runAct()) {
-              return { minHp: hp, remBudget: budget, remBreaksLeft: breaksLeft, feasible: false };
+              return {
+                minHp: hp,
+                remBudget: budget,
+                remBreaksLeft: breaksLeft,
+                onEnterEcho,
+                feasible: false,
+              };
             }
             if (!runHit(hitOpt)) {
-              return { minHp: hp, remBudget: budget, remBreaksLeft: breaksLeft, feasible: false };
+              return {
+                minHp: hp,
+                remBudget: budget,
+                remBreaksLeft: breaksLeft,
+                onEnterEcho,
+                feasible: false,
+              };
             }
           }
           if (runEot) {
@@ -7567,8 +7732,31 @@ function isValidRunStateShape(
             if (eotEchoEarned) {
               triggerBreaks(1);
             }
+            // Summon `on_turn_end` executes at i >= 1 strictly AFTER Boss (i = 0) finishes its
+            // own `on_turn_end` and `dischargePendingEcho` (combat.ts:3621-3730), so its heal can
+            // only unlock a post-EOT depth-2 Boss `on_hit` (no depth-3 `on_break` cascade).
+            if (runOrder === 'eot_then_hit') {
+              if (postEotSummonHeal > 0) {
+                budget = Math.min(safeBossMaxHp, budget + postEotSummonHeal);
+              }
+              if (!runHit(hitOpt, false)) {
+                return {
+                  minHp: hp,
+                  remBudget: budget,
+                  remBreaksLeft: breaksLeft,
+                  onEnterEcho,
+                  feasible: false,
+                };
+              }
+            }
           }
-          return { minHp: hp, remBudget: budget, remBreaksLeft: breaksLeft, feasible: true };
+          return {
+            minHp: hp,
+            remBudget: budget,
+            remBreaksLeft: breaksLeft,
+            onEnterEcho,
+            feasible: true,
+          };
         };
 
         const p2Floor = p2ThresholdHp ?? 1;
@@ -7578,11 +7766,30 @@ function isValidRunStateShape(
           : [null];
         const p1UsesBreaks = p1Prof.onBreakSkills.length > 0 || p1Prof.onBreakEcho;
         const p2UsesBreaks = p2Prof.onBreakSkills.length > 0 || p2Prof.onBreakEcho;
+        const p1EnterOnlyRes = simulatePhase(
+          safeBossMaxHp,
+          0,
+          p1UsesBreaks ? maxBreaks : 0,
+          p2Floor,
+          p1Prof,
+          null,
+          null,
+          'act_then_hit',
+          null,
+          true,
+          false,
+          false,
+        );
+        const p1EnterSoloP2 =
+          p1EnterOnlyRes.feasible &&
+          p2ThresholdHp !== null &&
+          p1ToP2Gap > 0 &&
+          p1EnterOnlyRes.minHp <= p2ThresholdHp;
         let hasLegalP3Branch = false;
         // Evaluate mutually exclusive Turn-1 boss timelines (1 active skill, 1 EOT phase, 1 Turn-1 on_hit),
         // carrying remaining shield-break budget and heal budget monotonically across P1 -> P2 -> P3.
         outer: for (const actP of [1, 2, 3] as const) {
-          if (actP === 3 && !partyCanMulti) continue;
+          if (actP === 3 && !partyCanMulti && !p1EnterSoloP2) continue;
           const actChoices = phaseProfs[actP].activeOptions;
           for (const actOpt of actChoices) {
             for (const eotP of [2, 3] as const) {
@@ -7597,32 +7804,66 @@ function isValidRunStateShape(
               const p1CapMin = p1UsesBreaks && (p2UsesBreaks || p3UsesBreaks) ? 0 : p1UsesBreaks ? maxBreaks : 0;
               const p1CapMax = p1UsesBreaks ? maxBreaks : 0;
               for (const hitP of [0, 1, 2, 3] as const) {
-                if (hitP > eotP || (hitP === 3 && !partyCanMulti)) continue;
+                if (
+                  hitP > eotP ||
+                  (hitP === 3 && !partyCanMulti && !(p1EnterSoloP2 && actP === 2))
+                ) {
+                  continue;
+                }
                 const hitChoices: readonly (BossPassiveOpt | null)[] =
                   hitP === 0 ? [null] : [null, ...phaseProfs[hitP].onHitOptions];
-                const orders: readonly ('act_then_hit' | 'hit_then_act')[] =
+                const baseOrders: readonly ('act_then_hit' | 'hit_then_act')[] =
                   hitP === actP ? ['act_then_hit', 'hit_then_act'] : ['act_then_hit'];
+                const canEotThenHit =
+                  partyHasOnHitDamage && hitP === eotP && hitP >= 2 && hasSummonEotCounter;
                 for (const hitOpt of hitChoices) {
-                  const branchHasEcho =
-                    p1Prof.onEnterEcho || actOpt.hasEcho || (hitOpt?.hasEcho ?? false);
+                  const orders: readonly ('act_then_hit' | 'hit_then_act' | 'eot_then_hit')[] =
+                    canEotThenHit && hitOpt !== null && hitOpt.hpCost > 0
+                      ? [...baseOrders, 'eot_then_hit']
+                      : baseOrders;
                   for (const runOrder of orders) {
+                    const p1Order: 'act_then_hit' | 'hit_then_act' =
+                      actP === 1 && hitP === 1 && runOrder !== 'eot_then_hit'
+                        ? runOrder
+                        : 'act_then_hit';
+                    const p2Order: 'act_then_hit' | 'hit_then_act' | 'eot_then_hit' =
+                      runOrder === 'eot_then_hit'
+                        ? eotP === 2 && hitP === 2
+                          ? 'eot_then_hit'
+                          : 'act_then_hit'
+                        : actP === 2 && hitP === 2
+                          ? runOrder
+                          : 'act_then_hit';
+                    const p3Order: 'act_then_hit' | 'hit_then_act' | 'eot_then_hit' =
+                      runOrder === 'eot_then_hit'
+                        ? eotP === 3 && hitP === 3
+                          ? 'eot_then_hit'
+                          : 'act_then_hit'
+                        : actP === 3 && hitP === 3
+                          ? runOrder
+                          : 'act_then_hit';
                     for (const enterHitOpt of p1EnterHitChoices) {
                       for (let p1Cap = p1CapMin; p1Cap <= p1CapMax; p1Cap += 1) {
                         const p1Res = simulatePhase(
                           safeBossMaxHp,
-                          addsAllHealMax,
+                          nonSummonAddsHealMax,
                           p1Cap,
                           p2Floor,
                           p1Prof,
                           actP === 1 ? actOpt : null,
                           hitP === 1 ? hitOpt : null,
-                          actP === 1 ? runOrder : 'act_then_hit',
+                          p1Order,
                           enterHitOpt,
                           true,
                           false,
                           false,
                         );
                         if (!p1Res.feasible) continue;
+                        const branchHasEcho =
+                          p1Res.onEnterEcho ||
+                          actOpt.hasEcho ||
+                          (runOrder !== 'eot_then_hit' && (hitOpt?.hasEcho ?? false)) ||
+                          (enterHitOpt?.hasEcho ?? false);
                         const p1PlayerHit = hitP === 1 || enterHitOpt !== null;
                         const p1SoloP2 =
                           !p1PlayerHit &&
@@ -7636,88 +7877,177 @@ function isValidRunStateShape(
                           0,
                           maxBreaks - (p1Cap - p1Res.remBreaksLeft),
                         );
+                        const summonCanJoinT1Queue =
+                          (partyCanEnterDmg || p1EnterSoloP2) &&
+                          (activeBossSpec.maxSummonsByPhase[2] ?? 0) >= 1 &&
+                          actP !== 1 &&
+                          hitP !== 1;
+                        const summonHitModes: readonly (
+                          | 'none'
+                          | 'p2_only_summon'
+                          | 'p2_aoe'
+                          | 'p3_aoe'
+                        )[] = !hasSummonOnHitHeal
+                          ? ['none']
+                          : partyCanMulti
+                            ? ['p2_aoe']
+                            : partyHasActiveAoeDamage
+                              ? p1SoloP2
+                                ? actP === 2 && eotP === 3
+                                  ? ['none', 'p2_aoe', 'p3_aoe']
+                                  : ['none', 'p2_aoe']
+                                : ['none']
+                              : p1SoloP2 && hitP === 0
+                                ? ['none', 'p2_only_summon']
+                                : ['none'];
 
                         const p2StartHp = p2ThresholdHp ?? safeBossMaxHp;
                         const p2CapMin =
                           p2UsesBreaks && p3UsesBreaks ? 0 : p2UsesBreaks ? afterP1Breaks : 0;
                         const p2CapMax = p2UsesBreaks ? afterP1Breaks : 0;
-                        for (let p2Cap = p2CapMin; p2Cap <= p2CapMax; p2Cap += 1) {
-                          const p2Res = simulatePhase(
-                            p2StartHp,
-                            p1Res.remBudget,
-                            p2Cap,
-                            p3Floor,
-                            p2Prof,
-                            actP === 2 ? actOpt : null,
-                            hitP === 2 ? hitOpt : null,
-                            actP === 2 ? runOrder : 'act_then_hit',
-                            null,
-                            false,
-                            eotP === 2,
-                            eotP === 2 && branchHasEcho,
+                        for (const summonHitMode of summonHitModes) {
+                          const summonHitInP2 =
+                            summonHitMode === 'p2_aoe' || summonHitMode === 'p2_only_summon';
+                          const summonHitInP3 = summonHitMode === 'p3_aoe';
+                          const p2SummonHealBudget = computeSummonPreBossHealBudget(
+                            summonCanJoinT1Queue,
+                            summonHitInP2,
                           );
-                          if (!p2Res.feasible) continue;
-                          const p2PlayerHit = hitP === 2;
-                          const p2SoloP3 =
-                            !p2PlayerHit &&
-                            p3ThresholdHp !== null &&
-                            p2ToP3Gap > 0 &&
-                            p2Res.minHp <= p3ThresholdHp;
-                          const d2Raw =
-                            p3ThresholdHp !== null ? Math.max(0, p2Res.minHp - p3ThresholdHp) : 0;
-                          const d2 = p2PlayerHit ? Math.max(1, d2Raw) : d2Raw;
-
-                          if (
-                            (!p1SoloP2 && !p2SoloP3 && !partyCanMulti) ||
-                            (p2ShieldGain > 0 &&
-                              !hadPossiblePartyReplacement &&
-                              !partyHasPierceShieldDamage &&
-                              !p2SoloP3 &&
-                              !bossShieldWasBroken)
-                          ) {
-                            continue;
-                          }
-
-                          const afterP2Breaks = Math.max(
-                            0,
-                            afterP1Breaks - (p2Cap - p2Res.remBreaksLeft),
+                          const p2StartBudget = Math.min(
+                            safeBossMaxHp,
+                            p1Res.remBudget + p2SummonHealBudget,
                           );
-                          const p3StartHp = p3ThresholdHp ?? safeBossMaxHp;
-                          let p3MinHp = p3StartHp;
-                          if (eotP === 3) {
-                            const p3Res = simulatePhase(
-                              p3StartHp,
-                              p2Res.remBudget,
-                              p3UsesBreaks ? afterP2Breaks : 0,
-                              1,
-                              p3Prof,
-                              actP === 3 ? actOpt : null,
-                              hitP === 3 ? hitOpt : null,
-                              actP === 3 ? runOrder : 'act_then_hit',
+                          const p2PostEotSummonHeal =
+                            p2Order === 'eot_then_hit'
+                              ? computeSummonPostEotHealBudget(summonCanJoinT1Queue, summonHitInP2)
+                              : 0;
+                          const p3SummonAddonHeal = summonHitInP3
+                            ? Math.max(
+                                0,
+                                computeSummonPreBossHealBudget(summonCanJoinT1Queue, true) -
+                                  p2SummonHealBudget,
+                              )
+                            : 0;
+                          const p3PostEotSummonHeal =
+                            p3Order === 'eot_then_hit'
+                              ? computeSummonPostEotHealBudget(
+                                  summonCanJoinT1Queue,
+                                  summonHitInP2 || summonHitInP3,
+                                )
+                              : 0;
+
+                          for (let p2Cap = p2CapMin; p2Cap <= p2CapMax; p2Cap += 1) {
+                            const p2Res = simulatePhase(
+                              p2StartHp,
+                              p2StartBudget,
+                              p2Cap,
+                              p3Floor,
+                              p2Prof,
+                              actP === 2 ? actOpt : null,
+                              hitP === 2 ? hitOpt : null,
+                              p2Order,
                               null,
                               false,
-                              true,
-                              branchHasEcho,
+                              eotP === 2,
+                              eotP === 2 && branchHasEcho,
+                              p2PostEotSummonHeal,
                             );
-                            if (!p3Res.feasible) continue;
-                            p3MinHp = p3Res.minHp;
-                          }
+                            if (!p2Res.feasible) continue;
+                            const p2PlayerHit = hitP === 2;
+                            const p2SoloP3 =
+                              !p2PlayerHit &&
+                              p3ThresholdHp !== null &&
+                              p2ToP3Gap > 0 &&
+                              p2Res.minHp <= p3ThresholdHp;
+                            const d2Raw =
+                              p3ThresholdHp !== null ? Math.max(0, p2Res.minHp - p3ThresholdHp) : 0;
+                            const d2 = p2PlayerHit ? Math.max(1, d2Raw) : d2Raw;
 
-                          const d3Gap =
-                            p3ThresholdHp !== null ? Math.max(0, p3MinHp - activeBossEnemy.hp) : 0;
-                          const d3 = hitP === 3 ? Math.max(1, d3Gap) : d3Gap;
-                          const playerHitPhaseCount =
-                            (d1 > 0 ? 1 : 0) + (d2 > 0 ? 1 : 0) + (d3 > 0 ? 1 : 0);
-                          if (!partyCanMulti && (d3 > 0 || playerHitPhaseCount > 1)) continue;
-                          const minDmg =
-                            p2ThresholdHp !== null && p3ThresholdHp !== null
-                              ? p1SoloP2 && p2SoloP3 && hitP === 0
-                                ? d3
-                                : Math.max(1, d1 + d2 + d3)
-                              : Math.max(1, safeBossMaxHp - activeBossEnemy.hp);
-                          if (dmgDealtNow >= minDmg) {
-                            hasLegalP3Branch = true;
-                            break outer;
+                            if (
+                              (!p1SoloP2 && !p2SoloP3 && !partyCanMulti) ||
+                              (p2ShieldGain > 0 &&
+                                !hadPossiblePartyReplacement &&
+                                !partyHasPierceShieldDamage &&
+                                !p2SoloP3 &&
+                                !bossShieldWasBroken)
+                            ) {
+                              continue;
+                            }
+
+                            const afterP2Breaks = Math.max(
+                              0,
+                              afterP1Breaks - (p2Cap - p2Res.remBreaksLeft),
+                            );
+                            const p3StartHp = p3ThresholdHp ?? safeBossMaxHp;
+                            let p3MinHp = p3StartHp;
+                            if (eotP === 3) {
+                              const p3StartBudget = Math.min(
+                                safeBossMaxHp,
+                                p2Res.remBudget + p3SummonAddonHeal,
+                              );
+                              const p3Res = simulatePhase(
+                                p3StartHp,
+                                p3StartBudget,
+                                p3UsesBreaks ? afterP2Breaks : 0,
+                                1,
+                                p3Prof,
+                                actP === 3 ? actOpt : null,
+                                hitP === 3 ? hitOpt : null,
+                                p3Order,
+                                null,
+                                false,
+                                true,
+                                branchHasEcho,
+                                p3PostEotSummonHeal,
+                              );
+                              if (!p3Res.feasible) continue;
+                              p3MinHp = p3Res.minHp;
+                            }
+
+                            const d3Gap =
+                              p3ThresholdHp !== null ? Math.max(0, p3MinHp - activeBossEnemy.hp) : 0;
+                            const d3 = hitP === 3 ? Math.max(1, d3Gap) : d3Gap;
+                            const playerHitPhaseCount =
+                              (d1 > 0 ? 1 : 0) + (d2 > 0 ? 1 : 0) + (d3 > 0 ? 1 : 0);
+                            const canSingleHitP3 =
+                              p1EnterSoloP2 && p1SoloP2 && p2SoloP3 && actP === 2 && eotP === 3;
+                            if (!partyCanMulti) {
+                              if (summonHitMode === 'p2_only_summon') {
+                                if (
+                                  hitP !== 0 ||
+                                  playerHitPhaseCount > 0 ||
+                                  d1 > 0 ||
+                                  d2 > 0 ||
+                                  d3 > 0
+                                ) {
+                                  continue;
+                                }
+                              } else if (summonHitMode === 'p2_aoe') {
+                                if (hitP === 3 || d3 > 0 || playerHitPhaseCount > 1) {
+                                  continue;
+                                }
+                              } else if (summonHitMode === 'p3_aoe') {
+                                if (!canSingleHitP3 || d1 > 0 || d2 > 0 || playerHitPhaseCount > 1) {
+                                  continue;
+                                }
+                              } else if ((d3 > 0 && !canSingleHitP3) || playerHitPhaseCount > 1) {
+                                continue;
+                              }
+                            }
+                            const summonWasHitBySingleHitParty =
+                              !partyCanMulti && summonHitMode !== 'none';
+                            const minDmg =
+                              p2ThresholdHp !== null && p3ThresholdHp !== null
+                                ? p1SoloP2 && p2SoloP3 && hitP === 0
+                                  ? summonWasHitBySingleHitParty
+                                    ? Math.max(1, d3)
+                                    : d3
+                                  : Math.max(1, d1 + d2 + d3)
+                                : Math.max(1, safeBossMaxHp - activeBossEnemy.hp);
+                            if (dmgDealtNow >= minDmg) {
+                              hasLegalP3Branch = true;
+                              break outer;
+                            }
                           }
                         }
                       }

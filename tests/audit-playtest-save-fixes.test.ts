@@ -1904,4 +1904,949 @@ describe('Storage Anti-Tamper Audit Fixes (Findings #1, #2, #3, #6)', () => {
     writeHashValidSave(legalStore, t2Flee);
     expect(loadRunSave(legalStore, { content: dualPhaseHitPack }).status).toBe('ok');
   });
+
+  it('Audit P1-4 [P1]: honors Boss P1 on_enter hp_pct recoil (real enterBattle + step Turn-2 P3 save loads ok, unaffordable/tiny/empty on_enter rejected)', () => {
+    const p1OnEnterRecoilPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_seep'
+          ? {
+              ...sk,
+              trigger: 'on_enter' as const,
+              cost: { type: 'hp_pct' as const, amount: 3600 },
+              effects: [{ kind: 'shield' as const, power: 5 }],
+            }
+          : sk,
+      ),
+    };
+
+    // Real enterBattle triggers Boss P1 on_enter 36% hp_pct recoil -> P1->P2 at 0 damageDealt
+    const start = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['seal_stele', 'seal_ink'],
+      p1OnEnterRecoilPack,
+    );
+    const bossAtStart = start.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p2ThresholdHp = Math.max(
+      1,
+      Math.floor((bossAtStart.maxHp * spec.phaseThresholdsBp[0]!) / 10000),
+    );
+    const p3ThresholdHp = Math.max(
+      1,
+      Math.floor((bossAtStart.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
+    );
+    const p2ToP3Gap = p2ThresholdHp - p3ThresholdHp;
+
+    expect(start.battle?.turn).toBe(1);
+    expect(start.battle?.bossState?.phase).toBe(2);
+    expect(bossAtStart.hp).toBe(p2ThresholdHp);
+    expect(start.stats.damageDealt).toBe(0);
+
+    // Single-hit party (!partyCanMulti, !partyCanEnterDmg) deals p2ToP3Gap in P2 -> Turn-2 P3
+    const boosted: RunState = {
+      ...start,
+      party: {
+        ...start.party,
+        members: start.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 500, spd: 60, maxHp: 600, hp: 600, skillIds: ['basic_strike'] }
+            : { ...m, skillIds: ['basic_strike'] },
+        ),
+      },
+    };
+    const t2 = step(
+      boosted,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      p1OnEnterRecoilPack,
+    );
+    expect(t2.phase).toBe('battle');
+    expect(t2.battle?.turn).toBe(2);
+    expect(t2.battle?.bossState?.phase).toBe(3);
+    expect(t2.stats.damageDealt).toBeGreaterThanOrEqual(p2ToP3Gap);
+    expect(t2.stats.damageDealt).toBeLessThan(bossAtStart.maxHp - p2ThresholdHp);
+
+    const t2Flee = step(t2, { type: 'flee' }, p1OnEnterRecoilPack);
+    expect(t2Flee.lastEvents).toEqual([{ type: 'fled', succeeded: false, hostilityDelta: 0 }]);
+
+    // Genuine Turn-2 P3 flee save produced by real enterBattle + step MUST load as 'ok'
+    const legalStore = new MemoryStorage();
+    writeHashValidSave(legalStore, t2Flee);
+    expect(loadRunSave(legalStore, { content: p1OnEnterRecoilPack }).status).toBe('ok');
+
+    // Also verify real enterBattle P1 on_enter recoil + fast single-hit player P2->P3 + Boss P3 active recoil
+    const p1EnterPlusP3ActPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'corrode_seep') {
+          return {
+            ...sk,
+            trigger: 'on_enter' as const,
+            cost: { type: 'hp_pct' as const, amount: 3600 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        if (sk.id === 'corrode_briar' || sk.id === 'corrode_gall') {
+          return {
+            ...sk,
+            trigger: 'active' as const,
+            cost: { type: 'hp_pct' as const, amount: 2000 },
+          };
+        }
+        return sk;
+      }),
+    };
+    const startP3Act = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['seal_stele', 'seal_ink'],
+      p1EnterPlusP3ActPack,
+    );
+    const boostedP3Act: RunState = {
+      ...startP3Act,
+      party: {
+        ...startP3Act.party,
+        members: startP3Act.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 500, spd: 60, maxHp: 600, hp: 600, skillIds: ['basic_strike'] }
+            : { ...m, skillIds: ['basic_strike'] },
+        ),
+      },
+    };
+    const t2P3Act = step(
+      boostedP3Act,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      p1EnterPlusP3ActPack,
+    );
+    expect(t2P3Act.battle?.turn).toBe(2);
+    expect(t2P3Act.battle?.bossState?.phase).toBe(3);
+    expect(t2P3Act.battle!.enemies[0]!.hp).toBeLessThan(p3ThresholdHp);
+    const t2P3ActFlee = step(t2P3Act, { type: 'flee' }, p1EnterPlusP3ActPack);
+    const p3ActStore = new MemoryStorage();
+    writeHashValidSave(p3ActStore, t2P3ActFlee);
+    expect(loadRunSave(p3ActStore, { content: p1EnterPlusP3ActPack }).status).toBe('ok');
+
+    // Negative controls: unaffordable (10000), tiny (100), or empty-effects P1 on_enter MUST reject
+    for (const badOverride of [
+      { cost: { type: 'hp_pct' as const, amount: 10000 }, effects: [{ kind: 'shield' as const, power: 5 }] },
+      { cost: { type: 'hp_pct' as const, amount: 100 }, effects: [{ kind: 'shield' as const, power: 5 }] },
+      { cost: { type: 'hp_pct' as const, amount: 3600 }, effects: [] },
+    ]) {
+      const badPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: CONTENT_PACK.skills.map((sk) =>
+          sk.id === 'corrode_seep'
+            ? { ...sk, trigger: 'on_enter' as const, ...badOverride }
+            : sk,
+        ),
+      };
+      const badStore = new MemoryStorage();
+      writeHashValidSave(badStore, t2Flee);
+      expect(loadRunSave(badStore, { content: badPack }).status).toBe('corrupted');
+    }
+  });
+
+  it('Audit P1-5 [P1]: excludes mid-Turn-1 P2 summon (enemy_summon_*) active/on_enter/post-boss-EOT heals from Turn-1 heal budget while allowing genuine enterBattle-summoned active heals', () => {
+    // Build a genuine f5_warden_brazier Turn-2 P3 flee save containing P2 summon enemy_summon_* (ember_candle)
+    // with a single-hit party (!partyCanEnterDmg, !partyHasOnHitDamage)
+    const legalBrazierPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'ember_stoke'
+          ? {
+              ...sk,
+              trigger: 'on_turn_end' as const,
+              cost: { type: 'hp_pct' as const, amount: 4500 },
+              effects: [{ kind: 'shield' as const, power: 7 }],
+            }
+          : sk,
+      ),
+    };
+    const brazierStart = enterF5Boss(
+      20002,
+      'ember_brazier',
+      ['seal_stele', 'seal_ink'],
+      legalBrazierPack,
+    );
+    const brazierBoosted: RunState = {
+      ...brazierStart,
+      party: {
+        ...brazierStart.party,
+        members: brazierStart.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 500, spd: 60, maxHp: 600, hp: 600, skillIds: ['basic_strike'] }
+            : { ...m, skillIds: ['basic_strike'] },
+        ),
+      },
+    };
+    const brazierT2 = step(
+      brazierBoosted,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      legalBrazierPack,
+    );
+    expect(brazierT2.battle?.turn).toBe(2);
+    expect(brazierT2.battle?.bossState?.phase).toBe(3);
+    expect(brazierT2.battle!.enemies.some((e) => e.uid.startsWith('enemy_summon_'))).toBe(true);
+    const brazierT2Flee = step(brazierT2, { type: 'flee' }, legalBrazierPack);
+    expect(brazierT2Flee.lastEvents).toEqual([
+      { type: 'fled', succeeded: false, hostilityDelta: 0 },
+    ]);
+
+    // Forged packs: boss P2 ember_stoke costs 80% hp_pct (unaffordable from 65% + ember_kindle +5),
+    // while P2 summon ember_candle's exclusive skill `ember_sear` has +80 ally_all heal on
+    // `active` / `on_enter` / `on_turn_end`. None of these can pre-heal boss before boss's Turn-1 EOT!
+    for (const trig of ['active', 'on_enter', 'on_turn_end'] as const) {
+      const forgedSummonHealPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: CONTENT_PACK.skills.map((sk) => {
+          if (sk.id === 'ember_stoke') {
+            return {
+              ...sk,
+              trigger: 'on_turn_end' as const,
+              cost: { type: 'hp_pct' as const, amount: 8000 },
+              effects: [{ kind: 'shield' as const, power: 7 }],
+            };
+          }
+          if (sk.id === 'ember_sear') {
+            return {
+              ...sk,
+              trigger: trig,
+              target: 'ally_all' as const,
+              cost: { type: 'none' as const, amount: 0 },
+              effects: [{ kind: 'heal' as const, power: 80 }],
+            };
+          }
+          return sk;
+        }),
+      };
+      const forgedStore = new MemoryStorage();
+      writeHashValidSave(forgedStore, brazierT2Flee);
+      expect(loadRunSave(forgedStore, { content: forgedSummonHealPack }).status).toBe('corrupted');
+    }
+
+    // Positive control 1: when P1->P2 happens DURING enterBattle (via real echo_chime on_enter damage),
+    // ember_candle IS spawned before Turn-1 turnQueue (index.ts:5406 + combat.ts:2022) and genuinely
+    // casts its active ally_all heal on Turn 1, enabling ember_stoke (8000)!
+    const enterSummonActiveHealPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'echo_toll') {
+          return {
+            ...sk,
+            target: 'enemy_active' as const,
+            effects: [{ kind: 'damage' as const, power: 300, hits: 1 }],
+          };
+        }
+        if (sk.id === 'ember_stoke') {
+          return {
+            ...sk,
+            trigger: 'on_turn_end' as const,
+            cost: { type: 'hp_pct' as const, amount: 8000 },
+            effects: [{ kind: 'shield' as const, power: 7 }],
+          };
+        }
+        if (sk.id === 'ember_sear' || sk.id === 'ember_pyre') {
+          return {
+            ...sk,
+            trigger: 'active' as const,
+            target: 'ally_all' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [{ kind: 'heal' as const, power: 80 }],
+          };
+        }
+        return sk;
+      }),
+    };
+    const enterRealStart = enterF5Boss(
+      20002,
+      'ember_brazier',
+      ['echo_chime', 'seal_ink'],
+      enterSummonActiveHealPack,
+    );
+    expect(enterRealStart.battle?.turn).toBe(1);
+    expect(enterRealStart.battle?.bossState?.phase).toBe(2);
+    expect(enterRealStart.battle!.enemies.some((e) => e.uid.startsWith('enemy_summon_'))).toBe(
+      true,
+    );
+    // Player uses non-damaging switch_active on Turn 1 so ember_candle casts active ally_all heal
+    // in Turn-1 turnQueue and ember_brazier genuinely affords ember_stoke (8000) -> P3!
+    const enterRealT2 = step(
+      {
+        ...enterRealStart,
+        party: {
+          ...enterRealStart.party,
+          members: enterRealStart.party.members.map((m) => ({ ...m, maxHp: 600, hp: 600 })),
+        },
+      },
+      { type: 'switch_active', memberIndex: 1 },
+      enterSummonActiveHealPack,
+    );
+    expect(enterRealT2.battle?.turn).toBe(2);
+    expect(enterRealT2.battle?.bossState?.phase).toBe(3);
+    const enterRealT2Flee = step(enterRealT2, { type: 'flee' }, enterSummonActiveHealPack);
+    const enterActStore = new MemoryStorage();
+    writeHashValidSave(enterActStore, enterRealT2Flee);
+    expect(loadRunSave(enterActStore, { content: enterSummonActiveHealPack }).status).toBe('ok');
+
+    // Even with echo_chime (enterBattle P1->P2), summon's `on_enter` NEVER triggers -> MUST still be 'corrupted'
+    const enterSummonOnEnterHealPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'echo_toll') {
+          return {
+            ...sk,
+            target: 'enemy_active' as const,
+            effects: [{ kind: 'damage' as const, power: 300, hits: 1 }],
+          };
+        }
+        if (sk.id === 'ember_stoke') {
+          return {
+            ...sk,
+            trigger: 'on_turn_end' as const,
+            cost: { type: 'hp_pct' as const, amount: 8000 },
+            effects: [{ kind: 'shield' as const, power: 7 }],
+          };
+        }
+        if (sk.id === 'ember_sear') {
+          return {
+            ...sk,
+            trigger: 'on_enter' as const,
+            target: 'ally_all' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [{ kind: 'heal' as const, power: 80 }],
+          };
+        }
+        return sk;
+      }),
+    };
+    const enterOnEnterStore = new MemoryStorage();
+    writeHashValidSave(enterOnEnterStore, enterRealT2Flee);
+    expect(loadRunSave(enterOnEnterStore, { content: enterSummonOnEnterHealPack }).status).toBe(
+      'corrupted',
+    );
+
+    // Positive control 2: real enterBattle + step where summon's on_turn_end heal runs at i >= 1
+    // AFTER Boss (i = 0) finishes its own affordable P3 on_turn_end (2000) -> genuine save loads 'ok'
+    const legalSummonEotHealPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'ember_stoke') {
+          return {
+            ...sk,
+            trigger: 'on_turn_end' as const,
+            cost: { type: 'hp_pct' as const, amount: 2000 },
+            effects: [{ kind: 'shield' as const, power: 7 }],
+          };
+        }
+        if (sk.id === 'ember_sear') {
+          return {
+            ...sk,
+            trigger: 'on_turn_end' as const,
+            target: 'ally_all' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [{ kind: 'heal' as const, power: 10 }],
+          };
+        }
+        return sk;
+      }),
+    };
+    const eotHealStart = enterF5Boss(
+      20002,
+      'ember_brazier',
+      ['echo_well', 'seal_ink'],
+      legalSummonEotHealPack,
+    );
+    const eotHealT2 = step(
+      {
+        ...eotHealStart,
+        party: {
+          ...eotHealStart.party,
+          members: eotHealStart.party.members.map((m, i) =>
+            i === 0 ? { ...m, atk: 500, spd: 60, maxHp: 600, hp: 600 } : m,
+          ),
+        },
+      },
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      legalSummonEotHealPack,
+    );
+    expect(eotHealT2.battle?.turn).toBe(2);
+    expect(eotHealT2.battle?.bossState?.phase).toBe(3);
+    const eotHealT2Flee = step(eotHealT2, { type: 'flee' }, legalSummonEotHealPack);
+    const eotHealStore = new MemoryStorage();
+    writeHashValidSave(eotHealStore, eotHealT2Flee);
+    expect(loadRunSave(eotHealStore, { content: legalSummonEotHealPack }).status).toBe('ok');
+  });
+
+  it('Audit P2-2 [P2]: includes enterHitOpt.hasEcho inside enterHitOpt loop so P1 on_hit pending_echo triggered by party on_enter unlocks legal EOT break branch', () => {
+    const enterHitEchoPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (
+          sk.id === 'corrode_haze' ||
+          sk.id === 'corrode_sulfur' ||
+          sk.id === 'corrode_spout' ||
+          sk.id === 'seal_frost_mark' ||
+          sk.id === 'corrode_briar' ||
+          sk.id === 'corrode_gall'
+        ) {
+          return {
+            ...sk,
+            trigger: 'active' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        if (sk.id === 'corrode_seep') {
+          return {
+            ...sk,
+            trigger: 'on_hit' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [
+              {
+                kind: 'apply_status' as const,
+                statusId: 'pending_echo',
+                stacks: 10,
+                target: 'self' as const,
+              },
+            ],
+          };
+        }
+        if (sk.id === 'corrode_miasma') {
+          return {
+            ...sk,
+            trigger: 'on_hit' as const,
+            cost: { type: 'hp_pct' as const, amount: 3500 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        if (sk.id === 'corrode_bloom') {
+          return {
+            ...sk,
+            trigger: 'on_break' as const,
+            cost: { type: 'hp_pct' as const, amount: 3300 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        return sk;
+      }),
+    };
+
+    // Build a valid Turn-2 P3 flee baseline, then construct the exact enterHitOpt.hasEcho timeline:
+    // - party ['echo_chime', 'seal_stele']: echo_chime damages boss on_enter (triggering P1 on_hit
+    //   `corrode_seep` pending_echo), then hits P2 boss (triggering P2 on_hit `corrode_miasma` 35%
+    //   recoil -> P2->P3 with d2 = 1), then EOT pending_echo breaks seal_stele's shield and triggers
+    //   P3 on_break `corrode_bloom` (33% recoil -> boss.hp = p3ThresholdHp - hpCost33).
+    const validP2ActivePack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } }
+          : sk,
+      ),
+    };
+    const { bossBefore, p2ThresholdHp, p3ThresholdHp, t2Flee } =
+      runP2ActiveRecoilTurn2FleeSave(validP2ActivePack);
+    const p1ToP2Gap = bossBefore.maxHp - p2ThresholdHp;
+    const hpCost33 = Math.max(1, Math.floor((bossBefore.maxHp * 3300) / 10000));
+
+    const chimeStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['echo_chime', 'seal_stele'],
+      enterHitEchoPack,
+    );
+    const enterHitEchoSave: RunState = {
+      ...t2Flee,
+      stats: { ...t2Flee.stats, damageDealt: p1ToP2Gap + 1 },
+      party: {
+        ...chimeStart.party,
+        members: chimeStart.party.members.map((m) => ({ ...m, maxHp: 500, hp: 500 })),
+      },
+      battle: {
+        ...t2Flee.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [bossBefore.uid],
+        enemies: t2Flee.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, hp: Math.max(1, p3ThresholdHp - hpCost33) } : e,
+        ),
+      },
+    };
+    const okStore = new MemoryStorage();
+    writeHashValidSave(okStore, enterHitEchoSave);
+    expect(loadRunSave(okStore, { content: enterHitEchoPack }).status).toBe('ok');
+
+    // Negative control: without party on_enter damage (echo_well + seal_stele: partyCanEnterDmg === false),
+    // enterHitOpt cannot trigger, so the exact same save MUST be rejected as 'corrupted'
+    const noEnterDmgStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['echo_well', 'seal_stele'],
+      enterHitEchoPack,
+    );
+    const noEnterDmgSave: RunState = {
+      ...enterHitEchoSave,
+      party: {
+        ...noEnterDmgStart.party,
+        members: noEnterDmgStart.party.members.map((m) => ({ ...m, maxHp: 500, hp: 500 })),
+      },
+    };
+    const badStore = new MemoryStorage();
+    writeHashValidSave(badStore, noEnterDmgSave);
+    expect(loadRunSave(badStore, { content: enterHitEchoPack }).status).toBe('corrupted');
+  });
+
+  it('Audit Round-2 Finding 1 [P1]: accepts genuine p1EnterSoloP2 + Boss P2 active recoil -> slow single-hit party hits P3 (with and without P3 on_hit)', () => {
+    const enterAndP2ActivePack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'corrode_seep') {
+          return {
+            ...sk,
+            trigger: 'on_enter' as const,
+            cost: { type: 'hp_pct' as const, amount: 3600 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        if (sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark') {
+          return { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } };
+        }
+        return sk;
+      }),
+    };
+
+    const start = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['seal_stele', 'seal_ink'],
+      enterAndP2ActivePack,
+    );
+    const boss0 = start.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p2ThresholdHp = Math.max(
+      1,
+      Math.floor((boss0.maxHp * spec.phaseThresholdsBp[0]!) / 10000),
+    );
+    const p3ThresholdHp = Math.max(
+      1,
+      Math.floor((boss0.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
+    );
+    expect(start.battle?.bossState?.phase).toBe(2);
+    expect(boss0.hp).toBe(p2ThresholdHp);
+    expect(start.stats.damageDealt).toBe(0);
+
+    // Slow single-hit party (spd: 1 < boss spd, basic_strike only): Boss acts first in P2
+    // (35% recoil -> P2->P3 with +24 shield), then slow player breaks P3 shield & deals HP dmg to P3 Boss!
+    const slowState: RunState = {
+      ...start,
+      party: {
+        ...start.party,
+        members: start.party.members.map((m, i) =>
+          i === 0
+            ? { ...m, atk: 95, spd: 1, maxHp: 600, hp: 600, skillIds: ['basic_strike'] }
+            : { ...m, skillIds: ['basic_strike'] },
+        ),
+      },
+    };
+    const t2 = step(
+      slowState,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      enterAndP2ActivePack,
+    );
+    expect(t2.phase).toBe('battle');
+    expect(t2.battle?.turn).toBe(2);
+    expect(t2.battle?.bossState?.phase).toBe(3);
+    expect(t2.battle!.enemies[0]!.hp).toBeGreaterThan(0);
+    expect(t2.battle!.enemies[0]!.hp).toBeLessThan(p3ThresholdHp);
+    expect(t2.stats.damageDealt).toBeGreaterThan(0);
+    expect(t2.stats.damageDealt).toBeLessThan(p2ThresholdHp - p3ThresholdHp);
+
+    const t2Flee = step(t2, { type: 'flee' }, enterAndP2ActivePack);
+    expect(t2Flee.lastEvents).toEqual([{ type: 'fled', succeeded: false, hostilityDelta: 0 }]);
+    const legalStore = new MemoryStorage();
+    writeHashValidSave(legalStore, t2Flee);
+    expect(loadRunSave(legalStore, { content: enterAndP2ActivePack }).status).toBe('ok');
+
+    // (b) Same flow with Boss P3 `on_hit` recoil (15% hp_pct) triggered by slow single-hit party's P3 hit (`hitP === 3`)
+    const withP3OnHitPack: ContentPack = {
+      ...enterAndP2ActivePack,
+      skills: enterAndP2ActivePack.skills.map((sk) =>
+        sk.id === 'corrode_bloom'
+          ? {
+              ...sk,
+              trigger: 'on_hit' as const,
+              cost: { type: 'hp_pct' as const, amount: 1500 },
+              effects: [{ kind: 'shield' as const, power: 5 }],
+            }
+          : sk,
+      ),
+    };
+    const startP3Hit = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['seal_stele', 'seal_ink'],
+      withP3OnHitPack,
+    );
+    const t2P3Hit = step(
+      {
+        ...startP3Hit,
+        party: {
+          ...startP3Hit.party,
+          members: startP3Hit.party.members.map((m, i) =>
+            i === 0
+              ? { ...m, atk: 95, spd: 1, maxHp: 600, hp: 600, skillIds: ['basic_strike'] }
+              : { ...m, skillIds: ['basic_strike'] },
+          ),
+        },
+      },
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      withP3OnHitPack,
+    );
+    expect(t2P3Hit.battle?.turn).toBe(2);
+    expect(t2P3Hit.battle?.bossState?.phase).toBe(3);
+    expect(t2P3Hit.battle!.enemies[0]!.hp).toBeGreaterThan(0);
+    const t2P3HitFlee = step(t2P3Hit, { type: 'flee' }, withP3OnHitPack);
+    const p3HitStore = new MemoryStorage();
+    writeHashValidSave(p3HitStore, t2P3HitFlee);
+    expect(loadRunSave(p3HitStore, { content: withP3OnHitPack }).status).toBe('ok');
+
+    // (c) Negative control: without P1 on_enter solo transition (using P1 active recoil instead),
+    // Boss cannot ALSO spend its active slot in P2, so slow single-hit P3 damage MUST still be rejected!
+    const noEnterSoloPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'corrode_haze' || sk.id === 'corrode_sulfur') {
+          return { ...sk, cost: { type: 'hp_pct' as const, amount: 3600 } };
+        }
+        if (sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark') {
+          return { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } };
+        }
+        return sk;
+      }),
+    };
+    const badStore = new MemoryStorage();
+    writeHashValidSave(badStore, t2Flee);
+    expect(loadRunSave(badStore, { content: noEnterSoloPack }).status).toBe('corrupted');
+  });
+
+  it('Audit Round-2 Finding 2 [P1]: blocks pre-spending summon i>=1 on_turn_end heal in Boss active/i=0 EOT while still allowing post-EOT depth-2 Boss on_hit', () => {
+    const validP2Pack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark'
+          ? { ...sk, cost: { type: 'hp_pct' as const, amount: 3500 } }
+          : sk,
+      ),
+    };
+    const { bossBefore, p2ThresholdHp, t2Flee } = runP2ActiveRecoilTurn2FleeSave(validP2Pack);
+    expect(t2Flee.battle!.enemies.some((e) => e.uid.startsWith('enemy_summon_'))).toBe(true);
+    const p1ToP2Gap = bossBefore.maxHp - p2ThresholdHp;
+
+    // Forged save with damageDealt = p1ToP2Gap + 1 (cannot pay p2ToP3Gap via player dmg).
+    // Party has damaging `on_hit` (`seal_rebound`), P2 summon (`corrode_moss`) has damaging+healing
+    // `on_turn_end` (`uni_moss_dew` +80 heal, `corrode_spore` dmg), Boss P2-only `corrode_miasma` has
+    // tiny 1% `on_hit`, and Boss P2-only `corrode_spout` has UNAFFORDABLE 80% `on_turn_end` or `active`.
+    // Because summon runs `on_turn_end` at i>=1 AFTER Boss (i=0) active & on_turn_end, BOTH MUST be 'corrupted'!
+    const forgedSave: RunState = {
+      ...t2Flee,
+      stats: { ...t2Flee.stats, damageDealt: p1ToP2Gap + 1 },
+      party: {
+        ...t2Flee.party,
+        members: t2Flee.party.members.map((m, i) =>
+          i === 0 ? { ...m, skillIds: ['basic_strike', 'seal_rebound'] } : m,
+        ),
+      },
+      battle: {
+        ...t2Flee.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [bossBefore.uid],
+      },
+    };
+    for (const spoutTrigger of ['on_turn_end', 'active'] as const) {
+      const preSpendExploitPack: ContentPack = {
+        ...CONTENT_PACK,
+        skills: CONTENT_PACK.skills.map((sk) => {
+          if (sk.id === 'seal_rebound') {
+            return {
+              ...sk,
+              trigger: 'on_hit' as const,
+              cost: { type: 'none' as const, amount: 0 },
+              effects: [{ kind: 'damage' as const, power: 5 }],
+            };
+          }
+          if (sk.id === 'corrode_spout') {
+            return {
+              ...sk,
+              trigger: spoutTrigger,
+              cost: { type: 'hp_pct' as const, amount: 8000 },
+              effects: [{ kind: 'shield' as const, power: 7 }],
+            };
+          }
+          if (sk.id === 'corrode_miasma') {
+            return {
+              ...sk,
+              trigger: 'on_hit' as const,
+              cost: { type: 'hp_pct' as const, amount: 100 },
+              effects: [{ kind: 'shield' as const, power: 5 }],
+            };
+          }
+          if (sk.id === 'uni_moss_dew') {
+            return {
+              ...sk,
+              trigger: 'on_turn_end' as const,
+              target: 'ally_all' as const,
+              cost: { type: 'none' as const, amount: 0 },
+              effects: [{ kind: 'heal' as const, power: 80 }],
+            };
+          }
+          if (sk.id === 'corrode_spore') {
+            return {
+              ...sk,
+              trigger: 'on_turn_end' as const,
+              target: 'enemy_active' as const,
+              cost: { type: 'none' as const, amount: 0 },
+              effects: [{ kind: 'damage' as const, power: 5 }],
+            };
+          }
+          return sk;
+        }),
+      };
+      const exploitStore = new MemoryStorage();
+      writeHashValidSave(exploitStore, forgedSave);
+      expect(loadRunSave(exploitStore, { content: preSpendExploitPack }).status).toBe('corrupted');
+    }
+
+    // Positive control: when Boss P2's OWN depth-2 `on_hit` (`corrode_miasma`) is the 80% hp_pct skill
+    // triggered AFTER summon's i>=1 on_turn_end heals Boss (+80) and damages party -> party on_hit hits Boss,
+    // the `'eot_then_hit'` branch legitimately unlocks postEotSummonHeal and loads as 'ok'!
+    const legalDepth2CounterPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'seal_rebound') {
+          return {
+            ...sk,
+            trigger: 'on_hit' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [{ kind: 'damage' as const, power: 5 }],
+          };
+        }
+        if (sk.id === 'corrode_miasma') {
+          return {
+            ...sk,
+            trigger: 'on_hit' as const,
+            cost: { type: 'hp_pct' as const, amount: 8000 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        if (sk.id === 'uni_moss_dew') {
+          return {
+            ...sk,
+            trigger: 'on_turn_end' as const,
+            target: 'ally_all' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [{ kind: 'heal' as const, power: 80 }],
+          };
+        }
+        if (sk.id === 'corrode_spore') {
+          return {
+            ...sk,
+            trigger: 'on_turn_end' as const,
+            target: 'enemy_active' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [{ kind: 'damage' as const, power: 5 }],
+          };
+        }
+        return sk;
+      }),
+    };
+    const legalDepth2Store = new MemoryStorage();
+    writeHashValidSave(legalDepth2Store, forgedSave);
+    expect(loadRunSave(legalDepth2Store, { content: legalDepth2CounterPack }).status).toBe('ok');
+  });
+
+  it('Audit Round-2 Finding 3 [P1]: prevents single-target single-hit party from double-spending Turn-1 attack on both summon on_hit heal and Boss hit/damage', () => {
+    // Build a genuine Turn-2 P3 baseline with f5_abyss_fume + P2 summon corrode_moss
+    const p1EnterPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) =>
+        sk.id === 'corrode_seep'
+          ? {
+              ...sk,
+              trigger: 'on_enter' as const,
+              cost: { type: 'hp_pct' as const, amount: 3600 },
+              effects: [{ kind: 'shield' as const, power: 5 }],
+            }
+          : sk,
+      ),
+    };
+    const start = enterF5Boss(20001, 'corrode_fume', ['seal_stele', 'seal_ink'], p1EnterPack);
+    const boss0 = start.battle!.enemies[0]!;
+    const spec = getBossArchetypeSpec('f5_abyss_fume')!;
+    const p3ThresholdHp = Math.max(
+      1,
+      Math.floor((boss0.maxHp * spec.phaseThresholdsBp[1]!) / 10000),
+    );
+    const t2 = step(
+      {
+        ...start,
+        party: {
+          ...start.party,
+          members: start.party.members.map((m, i) =>
+            i === 0
+              ? { ...m, atk: 500, spd: 60, maxHp: 600, hp: 600, skillIds: ['basic_strike'] }
+              : { ...m, skillIds: ['basic_strike'] },
+          ),
+        },
+      },
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      p1EnterPack,
+    );
+    expect(t2.battle?.bossState?.phase).toBe(3);
+    expect(t2.battle!.enemies.some((e) => e.uid.startsWith('enemy_summon_'))).toBe(true);
+    const t2Flee = step(t2, { type: 'flee' }, p1EnterPack);
+
+    // Exploit A: Single-target single-hit party (`basic_strike` only) cannot hit summon `corrode_moss`
+    // (`uni_moss_dew` on_hit +80 heal) AND ALSO hit P2 Boss to trigger Boss P2 `on_hit` (75% hp_pct)!
+    const doubleSpendP2OnHitPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'corrode_seep') {
+          return {
+            ...sk,
+            trigger: 'on_enter' as const,
+            cost: { type: 'hp_pct' as const, amount: 3600 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        if (sk.id === 'corrode_miasma') {
+          return {
+            ...sk,
+            trigger: 'on_hit' as const,
+            cost: { type: 'hp_pct' as const, amount: 7500 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        if (sk.id === 'uni_moss_dew') {
+          return {
+            ...sk,
+            trigger: 'on_hit' as const,
+            target: 'ally_all' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [{ kind: 'heal' as const, power: 80 }],
+          };
+        }
+        return sk;
+      }),
+    };
+    const forgedDoubleHitP2: RunState = {
+      ...t2Flee,
+      stats: { ...t2Flee.stats, damageDealt: 1 },
+      battle: {
+        ...t2Flee.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [boss0.uid],
+        enemies: t2Flee.battle!.enemies.map((e, i) => (i === 0 ? { ...e, hp: p3ThresholdHp } : e)),
+      },
+    };
+    const exploitAStore = new MemoryStorage();
+    writeHashValidSave(exploitAStore, forgedDoubleHitP2);
+    expect(loadRunSave(exploitAStore, { content: doubleSpendP2OnHitPack }).status).toBe(
+      'corrupted',
+    );
+
+    // Exploit B: Single-target single-hit party cannot hit summon for +80 heal (enabling Boss P2 active
+    // 80% recoil -> P2->P3) AND ALSO deal 10 damage to P3 Boss (`boss.hp = p3ThresholdHp - 10`)!
+    const doubleSpendP3DmgPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: CONTENT_PACK.skills.map((sk) => {
+        if (sk.id === 'corrode_seep') {
+          return {
+            ...sk,
+            trigger: 'on_enter' as const,
+            cost: { type: 'hp_pct' as const, amount: 3600 },
+            effects: [{ kind: 'shield' as const, power: 5 }],
+          };
+        }
+        if (sk.id === 'corrode_spout' || sk.id === 'seal_frost_mark') {
+          return {
+            ...sk,
+            trigger: 'active' as const,
+            cost: { type: 'hp_pct' as const, amount: 8000 },
+          };
+        }
+        if (sk.id === 'uni_moss_dew') {
+          return {
+            ...sk,
+            trigger: 'on_hit' as const,
+            target: 'ally_all' as const,
+            cost: { type: 'none' as const, amount: 0 },
+            effects: [{ kind: 'heal' as const, power: 80 }],
+          };
+        }
+        return sk;
+      }),
+    };
+    const forgedDoubleHitP3: RunState = {
+      ...t2Flee,
+      stats: { ...t2Flee.stats, damageDealt: 11 },
+      battle: {
+        ...t2Flee.battle!,
+        enemyShieldBroken: true,
+        brokenEnemyUids: [boss0.uid],
+        enemies: t2Flee.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, hp: Math.max(1, p3ThresholdHp - 10) } : e,
+        ),
+      },
+    };
+    const exploitBStore = new MemoryStorage();
+    writeHashValidSave(exploitBStore, forgedDoubleHitP3);
+    expect(loadRunSave(exploitBStore, { content: doubleSpendP3DmgPack }).status).toBe('corrupted');
+
+    // Positive control: real enterBattle + step where single-target party spends its ONLY Turn-1
+    // attack on the P2 SUMMON (`enemy_summon_*`), dealing >= 1 dmg to summon (0 dmg to Boss),
+    // triggering summon `on_hit` +80 heal so Boss affords P2 active 80% recoil -> P2->P3!
+    // MUST load as 'ok' (and forging damageDealt=0 -> 'corrupted').
+    const realSummonHitStart = enterF5Boss(
+      20001,
+      'corrode_fume',
+      ['seal_stele', 'seal_ink'],
+      doubleSpendP3DmgPack,
+    );
+    const summonIdx = realSummonHitStart.battle!.enemies.findIndex((e) =>
+      e.uid.startsWith('enemy_summon_'),
+    );
+    expect(summonIdx).toBeGreaterThan(0);
+    const realSummonHitT2 = step(
+      {
+        ...realSummonHitStart,
+        party: {
+          ...realSummonHitStart.party,
+          members: realSummonHitStart.party.members.map((m, i) =>
+            i === 0
+              ? { ...m, atk: 20, spd: 60, maxHp: 600, hp: 600, skillIds: ['basic_strike'] }
+              : { ...m, skillIds: ['basic_strike'] },
+          ),
+        },
+      },
+      { type: 'use_skill', skillIndex: 0, targetIndex: summonIdx },
+      doubleSpendP3DmgPack,
+    );
+    expect(realSummonHitT2.battle?.turn).toBe(2);
+    expect(realSummonHitT2.battle?.bossState?.phase).toBe(3);
+    expect(realSummonHitT2.battle!.enemies[0]!.hp).toBe(p3ThresholdHp);
+    expect(realSummonHitT2.stats.damageDealt).toBeGreaterThan(0);
+    const genuineHitSummonSave = step(realSummonHitT2, { type: 'flee' }, doubleSpendP3DmgPack);
+    const okSummonHitStore = new MemoryStorage();
+    writeHashValidSave(okSummonHitStore, genuineHitSummonSave);
+    expect(loadRunSave(okSummonHitStore, { content: doubleSpendP3DmgPack }).status).toBe('ok');
+
+    const zeroDmgSummonStore = new MemoryStorage();
+    writeHashValidSave(zeroDmgSummonStore, {
+      ...genuineHitSummonSave,
+      stats: { ...genuineHitSummonSave.stats, damageDealt: 0 },
+    });
+    expect(loadRunSave(zeroDmgSummonStore, { content: doubleSpendP3DmgPack }).status).toBe(
+      'corrupted',
+    );
+  });
 });
