@@ -3214,6 +3214,7 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
       const sliders = popover.findAll((el) => el.tagName === 'INPUT');
       const closeBtn = popover.findByClass('nc-audio-mixer-close')!;
+      const muteBtn = popover.findByClass('nc-audio-mixer-mute')!;
       expect(sliders.length).toBe(3);
 
       // Closed mixer stays completely silent on Tab
@@ -3245,12 +3246,20 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       expect(activeDom.docState.activeElement).toBe(sliders[1]);
       expect(onUiSound).toHaveBeenCalledTimes(3);
 
-      // Shift+Tab from first item wraps to last focusable (close button) with 1 focus chirp
+      // Shift+Tab from masterSlider (index 2) steps backward to closeBtn (index 1) with 1 focus chirp
       activeDom.docState.activeElement = sliders[0]!;
-      const stWrap = activeDom.dispatchWindowKey('Tab', { code: 'Tab', shiftKey: true });
-      expect(stWrap.prevented).toBe(true);
+      const stBackToClose = activeDom.dispatchWindowKey('Tab', { code: 'Tab', shiftKey: true });
+      expect(stBackToClose.prevented).toBe(true);
       expect(activeDom.docState.activeElement).toBe(closeBtn);
       expect(onUiSound).toHaveBeenCalledTimes(4);
+
+      // Shift+Tab from first focusable (mixerMuteBtn, index 0) wraps to last focusable (ambienceSlider, index 4) with 1 focus chirp
+      activeDom.docState.activeElement = muteBtn;
+      const stActualWrap = activeDom.dispatchWindowKey('Tab', { code: 'Tab', shiftKey: true });
+      expect(stActualWrap.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sliders[2]);
+      expect(onUiSound).toHaveBeenCalledTimes(5);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
 
       // Modifiers, IME composing, defaultPrevented, and higher visible dialog MUST stay silent
       onUiSound.mockClear();

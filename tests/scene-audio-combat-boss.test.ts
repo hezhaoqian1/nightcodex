@@ -3296,13 +3296,63 @@ describe('Feature C — Combat Evade / Miss Audio Wiring (playEvadeWhooshSfx)', 
       expect(callOrder[1]).toBe(`evade:${aoeSkill!.element}:0`);
       expect(callOrder[2]).toBe('evade:water:0.2');
 
+      // Boss ultimate child attack_missed MUST be suppressed (no duplicate playEvadeWhooshSfx)
+      evadeSpy.mockClear();
+      elemSpy.mockClear();
+      battleEvSpy.mockClear();
+      const bossUltMissBattle = makeBattleView({
+        foes: multiTargetBattle.foes,
+        recentEvents: [
+          {
+            id: 'sim_31_0',
+            kind: 'miss',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: null,
+            effectiveness: null,
+            label: '未命中',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 31,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_missed',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'abyss_fume_cataclysm',
+            },
+            {
+              type: 'boss_ultimate_unleashed',
+              bossUid: 'f0',
+              ultimateId: 'abyss_fume_cataclysm',
+              element: 'water',
+              totalDamage: 0,
+              targetsHit: 0,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: bossUltMissBattle },
+        multiTargetBattle,
+      );
+      expect(evadeSpy).not.toHaveBeenCalled();
+      expect(battleEvSpy).not.toHaveBeenCalled();
+      expect(elemSpy).toHaveBeenCalledTimes(1);
+      expect(elemSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ element: 'water', tier: 'ultimate' }),
+      );
+
       // Empty {} stub on miss never throws
       scene.audio = {} as unknown as NightcodexAudio;
       expect(() => {
         scene.triggerFeedbackForStep(
           {
             ...runBase,
-            tick: 31,
+            tick: 32,
             phase: 'battle',
             lastEvents: [
               {
