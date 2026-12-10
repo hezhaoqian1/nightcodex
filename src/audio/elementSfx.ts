@@ -731,7 +731,13 @@ function createBoundedNoiseSource(
 }
 
 function hasUsableBuffer(buffer: AudioBuffer | null): buffer is AudioBuffer {
-  return buffer !== null && Number.isFinite(buffer.duration) && buffer.duration > 0;
+  return (
+    buffer !== null &&
+    Number.isFinite(buffer.duration) &&
+    buffer.duration > 0 &&
+    Number.isFinite(buffer.length) &&
+    buffer.length > 0
+  );
 }
 
 // =============================================================================
