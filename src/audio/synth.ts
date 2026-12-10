@@ -1550,20 +1550,24 @@ export class NightcodexAudio {
   public setMuted(muted: boolean): void {
     const next = Boolean(muted);
     if (this.muted === next && !this.masterGainDesynced) {
-      if (next && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
+      const masterAudible = !this.muted && this.masterVolume > 0;
+      if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
         this.cancelAmbienceDucksAndRecover();
+      } else if (masterAudible && this.ambienceGainDesynced) {
+        this.resyncDesyncedAmbienceGainSafe();
       }
       return;
     }
     const prevTarget = this.muted ? 0 : this.masterVolume;
     this.muted = next;
     this.applyMasterGain(prevTarget);
-    if (
-      this.muted &&
-      !this.masterGainDesynced &&
-      (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)
-    ) {
-      this.cancelAmbienceDucksAndRecover();
+    if (!this.masterGainDesynced) {
+      const masterAudible = !this.muted && this.masterVolume > 0;
+      if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
+        this.cancelAmbienceDucksAndRecover();
+      } else if (masterAudible && this.ambienceGainDesynced) {
+        this.resyncDesyncedAmbienceGainSafe();
+      }
     }
     this.syncAmbienceBedLifecycle();
   }
@@ -1591,6 +1595,16 @@ export class NightcodexAudio {
     }
     const next = Boolean(hidden);
     if (this.backgroundSuspended === next) {
+      if (next && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
+        this.cancelAmbienceDucksAndRecover();
+      } else if (!next) {
+        const masterAudible = !this.muted && this.masterVolume > 0;
+        if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
+          this.cancelAmbienceDucksAndRecover();
+        } else if (this.ambienceGainDesynced) {
+          this.resyncDesyncedAmbienceGainSafe();
+        }
+      }
       return true;
     }
     this.backgroundSuspended = next;
@@ -1615,6 +1629,14 @@ export class NightcodexAudio {
 
     if (this.isUnlocked() && this.ctx !== null) {
       this.attemptResume(this.ctx, false);
+    }
+    {
+      const masterAudible = !this.muted && this.masterVolume > 0;
+      if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
+        this.cancelAmbienceDucksAndRecover();
+      } else if (this.ambienceGainDesynced) {
+        this.resyncDesyncedAmbienceGainSafe();
+      }
     }
     this.syncAmbienceBedLifecycle();
     return true;
@@ -1643,20 +1665,24 @@ export class NightcodexAudio {
     }
     const clamped = clampUnit(volume);
     if (clamped === this.masterVolume && !this.masterGainDesynced) {
-      if (clamped <= 0 && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
+      const masterAudible = !this.muted && this.masterVolume > 0;
+      if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
         this.cancelAmbienceDucksAndRecover();
+      } else if (masterAudible && this.ambienceGainDesynced) {
+        this.resyncDesyncedAmbienceGainSafe();
       }
       return;
     }
     const prevTarget = this.muted ? 0 : this.masterVolume;
     this.masterVolume = clamped;
     this.applyMasterGain(prevTarget);
-    if (
-      this.masterVolume <= 0 &&
-      !this.masterGainDesynced &&
-      (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)
-    ) {
-      this.cancelAmbienceDucksAndRecover();
+    if (!this.masterGainDesynced) {
+      const masterAudible = !this.muted && this.masterVolume > 0;
+      if (!masterAudible && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
+        this.cancelAmbienceDucksAndRecover();
+      } else if (masterAudible && this.ambienceGainDesynced) {
+        this.resyncDesyncedAmbienceGainSafe();
+      }
     }
     this.syncAmbienceBedLifecycle();
   }
@@ -1673,6 +1699,8 @@ export class NightcodexAudio {
     if (clamped === this.sfxVolume && !this.sfxGainDesynced) {
       if (clamped <= 0 && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
         this.cancelAmbienceDucksAndRecover();
+      } else if (clamped > 0 && this.ambienceGainDesynced) {
+        this.resyncDesyncedAmbienceGainSafe();
       }
       return;
     }
@@ -1685,6 +1713,8 @@ export class NightcodexAudio {
       (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)
     ) {
       this.cancelAmbienceDucksAndRecover();
+    } else if (this.sfxVolume > 0 && !this.sfxGainDesynced && this.ambienceGainDesynced) {
+      this.resyncDesyncedAmbienceGainSafe();
     }
   }
 
@@ -3167,8 +3197,73 @@ export class NightcodexAudio {
     if (keptBeforePrune.length > maxKnots - 2) {
       pruneCutoffSec = keptBeforePrune[maxKnots - 2]!.time;
       keptBeforePrune.length = maxKnots - 2;
+      while (
+        keptBeforePrune.length > 0 &&
+        keptBeforePrune[keptBeforePrune.length - 1]!.time >= pruneCutoffSec - 1e-6
+      ) {
+        keptBeforePrune.pop();
+      }
     }
-    const trackedAtPrune = this.evaluateTrackedDuckState(pruneCutoffSec, base);
+
+    // Compute exact continuous pre-step value approaching `pruneCutoffSec` (matching W3C §1.13.3
+    // `cancelAndHoldAtTime(pruneCutoffSec)` before any non-ramp `'set'` event at `pruneCutoffSec`).
+    let prevBefore: AmbienceDuckKnot | undefined;
+    let lastLinearAtCutoff: AmbienceDuckKnot | undefined;
+    let hasAnyAtCutoff = false;
+    let firstAfter: AmbienceDuckKnot | undefined;
+    for (let i = 0; i < knots.length; i++) {
+      const knot = knots[i];
+      if (knot === undefined) {
+        continue;
+      }
+      if (knot.time < pruneCutoffSec - 1e-6) {
+        prevBefore = knot;
+      } else if (Math.abs(knot.time - pruneCutoffSec) <= 1e-6) {
+        hasAnyAtCutoff = true;
+        if (knot.kind === 'linear') {
+          lastLinearAtCutoff = knot;
+        }
+      } else {
+        firstAfter = knot;
+        break;
+      }
+    }
+
+    let heldAtPrune: number;
+    if (lastLinearAtCutoff !== undefined) {
+      heldAtPrune = lastLinearAtCutoff.value;
+    } else if (
+      !hasAnyAtCutoff &&
+      prevBefore !== undefined &&
+      firstAfter !== undefined &&
+      firstAfter.kind === 'linear' &&
+      firstAfter.time > prevBefore.time + 1e-6
+    ) {
+      const frac = (pruneCutoffSec - prevBefore.time) / (firstAfter.time - prevBefore.time);
+      heldAtPrune = prevBefore.value + (firstAfter.value - prevBefore.value) * frac;
+    } else if (prevBefore !== undefined) {
+      heldAtPrune = prevBefore.value;
+    } else if (this.ambienceVolumeRamp !== null) {
+      const ramp = this.ambienceVolumeRamp;
+      if (pruneCutoffSec < ramp.startSec - 1e-6) {
+        heldAtPrune = base;
+      } else if (Math.abs(pruneCutoffSec - ramp.startSec) <= 1e-6) {
+        heldAtPrune = ramp.startGain;
+      } else if (pruneCutoffSec < ramp.endSec - 1e-6 && ramp.endSec > ramp.startSec + 1e-6) {
+        const frac = (pruneCutoffSec - ramp.startSec) / (ramp.endSec - ramp.startSec);
+        heldAtPrune = ramp.startGain + (ramp.endGain - ramp.startGain) * frac;
+      } else if (Math.abs(pruneCutoffSec - ramp.endSec) <= 1e-6) {
+        heldAtPrune = ramp.endGain;
+      } else {
+        heldAtPrune = base;
+      }
+    } else {
+      heldAtPrune = base;
+    }
+    heldAtPrune = Number.isFinite(heldAtPrune) ? Math.max(0, heldAtPrune) : base;
+
+    const anchorKind: 'set' | 'linear' =
+      keptBeforePrune.length === 0 && pruneCutoffSec <= nowCtx + 1e-6 ? 'set' : 'linear';
     const lastKeptTime =
       keptBeforePrune.length > 0
         ? Math.max(nowCtx, keptBeforePrune[keptBeforePrune.length - 1]!.time)
@@ -3181,7 +3276,11 @@ export class NightcodexAudio {
           param.cancelAndHoldAtTime(pruneCutoffSec);
         } else if (typeof param.cancelScheduledValues === 'function') {
           param.cancelScheduledValues(pruneCutoffSec);
-          linearRampParam(param, trackedAtPrune.gain, pruneCutoffSec);
+        }
+        if (anchorKind === 'set') {
+          setParamValue(param, heldAtPrune, pruneCutoffSec);
+        } else {
+          linearRampParam(param, heldAtPrune, pruneCutoffSec);
         }
         linearRampParam(param, base, recoverEndSec);
       } catch {
@@ -3192,7 +3291,7 @@ export class NightcodexAudio {
     knots.length = 0;
     knots.push(
       ...keptBeforePrune,
-      { time: pruneCutoffSec, value: trackedAtPrune.gain, kind: 'linear' },
+      { time: pruneCutoffSec, value: heldAtPrune, kind: anchorKind },
       { time: recoverEndSec, value: base, kind: 'linear' },
     );
   }
@@ -3303,6 +3402,25 @@ export class NightcodexAudio {
     this.ambienceVolumeRamp = null;
     this.lastDuckCtxSec = nowCtx;
     this.ambienceGainDesynced = false;
+  }
+
+  private resyncDesyncedAmbienceGainSafe(): void {
+    if (
+      !this.ambienceGainDesynced ||
+      this.disposed ||
+      this.ctx === null ||
+      this.ctx.state === 'closed' ||
+      this.ambienceGain === null
+    ) {
+      return;
+    }
+    try {
+      const nowCtx = this.getSafeCurrentTime(this.ctx);
+      this.resyncDesyncedAmbienceGain(nowCtx);
+    } catch {
+      this.ambienceGainDesynced = true;
+      // Non-fatal: keep ambienceGainDesynced true if ctx.currentTime throws so a future call can retry.
+    }
   }
 
   /**
