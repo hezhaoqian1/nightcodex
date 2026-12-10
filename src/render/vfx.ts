@@ -3429,44 +3429,49 @@ export class BattleVfxDirector {
 
     let nextHitstopRemainingMs = 0;
 
-    // 1. Account for already-active hitstop spanning [0, hitstopRemainingMs] in this frame.
-    if (this.hitstopRemainingMs > TIME_EPSILON_MS) {
-      const remainingAfterFrame = this.hitstopRemainingMs - realDtMs;
-      if (remainingAfterFrame > nextHitstopRemainingMs) {
-        nextHitstopRemainingMs = remainingAfterFrame;
+    if (this.reducedMotion) {
+      this.hitstopRemainingMs = 0;
+      this.pendingHitstops.length = 0;
+    } else {
+      // 1. Account for already-active hitstop spanning [0, hitstopRemainingMs] in this frame.
+      if (this.hitstopRemainingMs > TIME_EPSILON_MS) {
+        const remainingAfterFrame = this.hitstopRemainingMs - realDtMs;
+        if (remainingAfterFrame > nextHitstopRemainingMs) {
+          nextHitstopRemainingMs = remainingAfterFrame;
+        }
+        const consumed = Math.min(this.hitstopRemainingMs, realDtMs);
+        if (consumed > TIME_EPSILON_MS) {
+          this.frameFreezeStarts.push(0);
+          this.frameFreezeEnds.push(consumed);
+        }
       }
-      const consumed = Math.min(this.hitstopRemainingMs, realDtMs);
-      if (consumed > TIME_EPSILON_MS) {
-        this.frameFreezeStarts.push(0);
-        this.frameFreezeEnds.push(consumed);
-      }
-    }
 
-    // 2. Advance pending delayed hitstops BEFORE computing simDtMs so any delayed beat
-    //    landing on or before realDtMs freezes its own beat immediately on the crossing frame.
-    if (this.pendingHitstops.length > 0) {
-      for (let i = 0; i < this.pendingHitstops.length; i++) {
-        const pending = this.pendingHitstops[i];
-        if (pending === undefined) {
-          continue;
-        }
-        const triggerTau = pending.delayRemainingMs;
-        pending.delayRemainingMs -= realDtMs;
-        if (pending.delayRemainingMs <= TIME_EPSILON_MS) {
-          const startTau = clamp(triggerTau, 0, realDtMs);
-          const endTau = startTau + pending.durationMs;
-          const remainingAfterFrame = endTau - realDtMs;
-          if (remainingAfterFrame > nextHitstopRemainingMs) {
-            nextHitstopRemainingMs = remainingAfterFrame;
+      // 2. Advance pending delayed hitstops BEFORE computing simDtMs so any delayed beat
+      //    landing on or before realDtMs freezes its own beat immediately on the crossing frame.
+      if (this.pendingHitstops.length > 0) {
+        for (let i = 0; i < this.pendingHitstops.length; i++) {
+          const pending = this.pendingHitstops[i];
+          if (pending === undefined) {
+            continue;
           }
-          const freezeEnd = Math.min(endTau, realDtMs);
-          if (freezeEnd > startTau + TIME_EPSILON_MS) {
-            this.frameFreezeStarts.push(startTau);
-            this.frameFreezeEnds.push(freezeEnd);
+          const triggerTau = pending.delayRemainingMs;
+          pending.delayRemainingMs -= realDtMs;
+          if (pending.delayRemainingMs <= TIME_EPSILON_MS) {
+            const startTau = clamp(triggerTau, 0, realDtMs);
+            const endTau = startTau + pending.durationMs;
+            const remainingAfterFrame = endTau - realDtMs;
+            if (remainingAfterFrame > nextHitstopRemainingMs) {
+              nextHitstopRemainingMs = remainingAfterFrame;
+            }
+            const freezeEnd = Math.min(endTau, realDtMs);
+            if (freezeEnd > startTau + TIME_EPSILON_MS) {
+              this.frameFreezeStarts.push(startTau);
+              this.frameFreezeEnds.push(freezeEnd);
+            }
           }
         }
+        compactInPlace(this.pendingHitstops, isPendingHitstopActive);
       }
-      compactInPlace(this.pendingHitstops, isPendingHitstopActive);
     }
 
     this.hitstopRemainingMs =
@@ -7168,12 +7173,18 @@ export class BattleVfxDirector {
   }
 
   private applyHitstop(durationMs: number): void {
+    if (this.reducedMotion) {
+      return;
+    }
     if (durationMs > this.hitstopRemainingMs) {
       this.hitstopRemainingMs = durationMs;
     }
   }
 
   private scheduleHitstop(durationMs: number, delayMs = 0): void {
+    if (this.reducedMotion) {
+      return;
+    }
     if (delayMs > 0) {
       while (this.pendingHitstops.length >= BattleVfxDirector.MAX_PENDING_HITSTOPS) {
         this.pendingHitstops.shift();
