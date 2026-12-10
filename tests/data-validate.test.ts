@@ -5152,6 +5152,54 @@ describe('CodexDataset static validation', () => {
     }
   });
 
+  it('[R61 P1-1/P1-2/P2-1] removes contradictory dark_iron_bell sustain & jade_bi burst tags, enforces 100% engine cap disclosures (start_charge 4/4, bond +50%/[5%,95%], incoming_damage -75%, hostility floor-0 relief buffer, weakness 5-stack) across relics/unlocks/CODEX, and fixes CODEX §9.5 cross-reference §14', () => {
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // [R61 P1-1] Remove contradictory canonical synergyTags on unlocked relics without breaking boss-bench / onboard locks
+    expect(relicById.get('relic_dark_iron_bell')!.synergyTags, '[R61 P1-1] anti-heal relic_dark_iron_bell must not carry sustain tag').not.toContain('sustain');
+    expect(relicById.get('relic_dark_iron_bell')!.synergyTags, '[R61 P1-1] relic_dark_iron_bell must retain ember tag').toContain('ember');
+    expect(relicById.get('relic_jade_bi')!.synergyTags, '[R61 P1-1] defensive start_shield relic_jade_bi must not carry burst tag').not.toContain('burst');
+
+    // [R61 P1-2] Complete engine hard-cap & honesty disclosures across all benefit classes
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'start_charge')) {
+      expect(r.benefitText, `[R61 P1-2] start_charge ${r.id} must disclose 4/4 stack cap`).toMatch(/4\/4/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'bond_rate_bonus' && x.benefit.value > 0)) {
+      expect(r.benefitText, `[R61 P1-2] bond_rate_bonus ${r.id} must disclose +50% cap & 5%–95% clamp`).toMatch(/\+50%.*5%[–~-]95%|5%[–~-]95%.*\+50%/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'incoming_damage_mult')) {
+      expect(r.benefitText, `[R61 P1-2] incoming_damage_mult ${r.id} must disclose -75% / ×0.25 stack cap`).toMatch(/-75%|×0\.25/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'hostility_delta' && x.benefit.value < 0)) {
+      expect(r.benefitText, `[R61 P1-2] negative hostility_delta ${r.id} must disclose floor-0 & relief buffer`).toMatch(/降至\s*0|归零/);
+      expect(r.benefitText, `[R61 P1-2] negative hostility_delta ${r.id} must not claim unconditional 等效提高 without 至多`).not.toMatch(/(?<!至多)等效提高/);
+    }
+    for (const r of CODEX_DATASET.relics.filter(
+      (x) =>
+        x.benefit.type === 'weakness_on_break' ||
+        (x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'weakness'),
+    )) {
+      expect(r.benefitText, `[R61 P1-2] weakness relic ${r.id} must disclose 5-stack cap`).toMatch(/5\s*层|五层/);
+    }
+
+    // Starting-relic unlocks & docs/UNLOCKS.md sync
+    const unlockById = new Map(SANCTUARY_UNLOCK_RULES.map((u) => [u.id, u]));
+    expect(unlockById.get('relic_start_night_oil_lamp')!.detail, '[R61 P1-2] unlock night_oil_lamp must disclose 4/4 cap').toMatch(/4\/4/);
+    expect(unlockById.get('relic_start_hush_talisman')!.detail, '[R61 P1-2] unlock hush_talisman must disclose 5-stack cap').toMatch(/5\s*层/);
+    expect(unlockById.get('relic_start_vermilion_cord')!.detail, '[R61 P1-2] unlock vermilion_cord must disclose +50% / 5%–95% cap').toMatch(/\+50%/);
+    expect(unlockById.get('relic_start_incense_censer')!.detail, '[R61 P1-2] unlock incense_censer must disclose +50% / 5%–95% cap').toMatch(/\+50%/);
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    expect(unlocksDoc).toMatch(/relic_start_night_oil_lamp[^\n]*4\/4/);
+    expect(unlocksDoc).toMatch(/relic_start_hush_talisman[^\n]*5\s*层/);
+    expect(unlocksDoc).toMatch(/relic_start_vermilion_cord[^\n]*\+50%/);
+    expect(unlocksDoc).toMatch(/relic_start_incense_censer[^\n]*\+50%/);
+
+    // [R61 P2-1] docs/CODEX.md §9.5 cross-reference must point to §14 (Batch 6B relics), not §15 (Batch 7A encounters)
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexDoc, '[R61 P2-1] CODEX §9.5 must reference §14 (not §15) for Batch 6B relics').toContain('§10、§12、§14、§18、§20');
+    expect(codexDoc, '[R61 P2-1] CODEX §9.5 must not cite §15 as a relic table').not.toContain('§10、§12、§15、§18、§20');
+  });
+
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {
     // 1. Sparse skill.effects at index 50_000_000
     const sparseEffDs = cloneDataset(CODEX_DATASET);
