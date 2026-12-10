@@ -423,6 +423,50 @@ function getCanonicalClearCount(seedStart: number, count: number): number {
   return wins;
 }
 
+// [Q10-4] Incremental prefix clear-count cache for canonical CODEX_DATASET 5F runs keyed by
+// (squadIds, relicId, seedStart). Delegates default base to getCanonicalClearCount and caches
+// exact per-seed cleared prefix sums so repeated (squad, relicId, seedStart) windows across
+// R15/Batch 5D-1/Batch 6B/Batch 7B-Part2/R39/Batch 8A-Part1/R51 eliminate ~80,400 pure-duplicate
+// 5F simulations with bit-identical results and zero isolated-run warmup overhead.
+const canonicalSquadRelicPrefixWins = new Map<string, number[]>();
+let canonicalSquadRelicSimCalls = 0;
+
+function getCachedCanonicalWins(
+  squad: readonly [string, string, string] | undefined,
+  relicId: string | undefined,
+  seedStart: number,
+  count: number,
+): number {
+  if (squad === undefined && relicId === undefined) {
+    return getCanonicalClearCount(seedStart, count);
+  }
+  const key = `${squad !== undefined ? squad.join(',') : ''}|${relicId ?? ''}|${String(seedStart)}`;
+  let prefix = canonicalSquadRelicPrefixWins.get(key);
+  if (prefix === undefined) {
+    prefix = [0];
+    canonicalSquadRelicPrefixWins.set(key, prefix);
+  }
+  const current = prefix.length - 1;
+  if (count <= current) {
+    return prefix[count]!;
+  }
+  let wins = prefix[current]!;
+  for (let i = current; i < count; i += 1) {
+    canonicalSquadRelicSimCalls += 1;
+    if (
+      simulateRun(CODEX_DATASET, seedStart + i, {
+        maxFloor: 5,
+        ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+        ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
+      }).cleared
+    ) {
+      wins += 1;
+    }
+    prefix.push(wins);
+  }
+  return wins;
+}
+
 // [Q6 P2-3] Memoize immutable canonical CODEX_DATASET default-option BatchReport windows
 // (eliminating 34,000 duplicate 5F runs across repeated 10001/50001 N=2000/4000/8000 checks
 // while leaving repeatability tests below uncached).
@@ -4005,21 +4049,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         relicId: string | undefined,
         seedStart: number,
         n: number,
-      ): number => {
-        let w = 0;
-        for (let i = 0; i < n; i += 1) {
-          if (
-            simulateRun(CODEX_DATASET, seedStart + i, {
-              maxFloor: 5,
-              ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
-              ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
-            }).cleared
-          ) {
-            w += 1;
-          }
-        }
-        return w;
-      };
+      ): number => getCachedCanonicalWins(squad, relicId, seedStart, n);
 
       // 1. P0-1 & P0-4 & R2-P1-3: Zero Floor-5 evades across N=60000 (90001..150000), zero F4 normal relic windfalls, zero F4 normal cliffs > 24%, and zero F2 normal cliffs > 7%
       const snap60k = getSeed90001PrefixSnapshot(60_000);
@@ -4569,21 +4599,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       relicId: string | undefined,
       seedStart: number,
       count: number,
-    ): number => {
-      let w = 0;
-      for (let i = 0; i < count; i += 1) {
-        if (
-          simulateRun(CODEX_DATASET, seedStart + i, {
-            maxFloor: 5,
-            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
-            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
-          }).cleared
-        ) {
-          w += 1;
-        }
-      }
-      return w;
-    };
+    ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
     // 2. ALL 12 new Batch 5D-1 relics deliver strictly positive archetype lift & respect rarity ladders (N=1000 OOS 94001..95000)
     const metalSq: readonly [string, string, string] = ['corrode_rust', 'seal_script', 'ember_brazier'];
@@ -4852,21 +4868,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       relicId: string | undefined,
       seedStart: number,
       count: number,
-    ): number => {
-      let w = 0;
-      for (let i = 0; i < count; i += 1) {
-        if (
-          simulateRun(CODEX_DATASET, seedStart + i, {
-            maxFloor: 5,
-            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
-            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
-          }).cleared
-        ) {
-          w += 1;
-        }
-      }
-      return w;
-    };
+    ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
     // 2. ALL 12 new Batch 6B relics deliver strictly positive archetype lift & respect rarity ladders (OOS 95001)
     const burstSq: readonly [string, string, string] = ['corrode_rust', 'seal_vermilion', 'ember_candle'];
@@ -5717,21 +5719,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       relicId: string | undefined,
       seedStart: number,
       count: number,
-    ): number => {
-      let w = 0;
-      for (let i = 0; i < count; i += 1) {
-        if (
-          simulateRun(CODEX_DATASET, seedStart + i, {
-            maxFloor: 5,
-            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
-            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
-          }).cleared
-        ) {
-          w += 1;
-        }
-      }
-      return w;
-    };
+    ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
     // 2. ALL 12 new Batch 7B relics deliver strictly positive archetype lift & respect Rare >= Uncommon >= Common > base ladders
     const emberStSq: readonly [string, string, string] = ['ember_candle', 'ember_kiln', 'ember_brazier'];
@@ -6178,21 +6166,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       relicId: string | undefined,
       seedStart: number,
       count: number,
-    ): number => {
-      let wins = 0;
-      for (let i = 0; i < count; i += 1) {
-        if (
-          simulateRun(CODEX_DATASET, seedStart + i, {
-            maxFloor: 5,
-            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
-            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
-          }).cleared
-        ) {
-          wins += 1;
-        }
-      }
-      return wins;
-    };
+    ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
     // 1. Half-codex Uncommon relic_hush_talisman must strictly beat 0-relic base and Common relic_well_chime (<= Rare relic_fracture_mirror) on sealWeak & emberWeak (N=2,000)
     const sealWeakSq: readonly [string, string, string] = ['seal_script', 'seal_rime', 'seal_nail'];
@@ -6421,21 +6395,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       relicId: string | undefined,
       seedStart: number,
       count: number,
-    ): number => {
-      let w = 0;
-      for (let i = 0; i < count; i += 1) {
-        if (
-          simulateRun(CODEX_DATASET, seedStart + i, {
-            maxFloor: 5,
-            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
-            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
-          }).cleared
-        ) {
-          w += 1;
-        }
-      }
-      return w;
-    };
+    ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
     // 2. ALL 12 Batch 8A-Part1 relics deliver strictly positive matched-archetype lift & respect C < U < R rarity ladders
     // [R49-2] Global vulnerable C < U < R on BOTH globalVulnSq and Echo vulnerable squad
@@ -6545,21 +6505,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       relicId: string | undefined,
       seedStart: number,
       count: number,
-    ): number => {
-      let w = 0;
-      for (let i = 0; i < count; i += 1) {
-        if (
-          simulateRun(CODEX_DATASET, seedStart + i, {
-            maxFloor: 5,
-            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
-            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
-          }).cleared
-        ) {
-          w += 1;
-        }
-      }
-      return w;
-    };
+    ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
     const sealWeakSquads: readonly (readonly [string, readonly [string, string, string]])[] = [
       ['sealWeak-cypress', ['seal_script', 'seal_jade', 'seal_cypress']],
@@ -6935,13 +6881,40 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       '[Track B] canonical 10001 N=4000 must have 0 [dominant_relic] and 0 [weak_relic] flags',
     ).toEqual([]);
 
-    // 4. [Q9-1] Canonical range cache must never simulate any seed in [10001..60000] / [90001..250000] twice
-    // (total capacity = 50,000 + 160,000 = 210,000; nested 200+400 calls on 190001 reuse overlapping seeds without re-running)
-    const callsBefore = canonicalRangeSimCalls;
+    // 4. [Q9-1 + Q10-4 + Q10-6] Non-vacuous exact-delta cache verification:
+    // Every seed in [10001..60000] / [90001..250000] is simulated at most once (exact delta = uncomputed slots),
+    // and getCachedCanonicalWins incrementally reuses prefixes on arbitrary (squad, relicId, seedStart) tuples.
+    let expectedUncomputedFirst200 = 0;
+    for (let i = 100_000; i < 100_200; i += 1) {
+      if (seed90001ClearedState[i] === 0) expectedUncomputedFirst200 += 1;
+    }
+    let expectedUncomputedNext200 = 0;
+    for (let i = 100_200; i < 100_400; i += 1) {
+      if (seed90001ClearedState[i] === 0) expectedUncomputedNext200 += 1;
+    }
+    const callsBefore200 = canonicalRangeSimCalls;
     const w200 = getCanonicalClearCount(190001, 200);
+    const callsAfter200 = canonicalRangeSimCalls;
     const w400 = getCanonicalClearCount(190001, 400);
+    const callsAfter400 = canonicalRangeSimCalls;
+    expect(callsAfter200 - callsBefore200).toBe(expectedUncomputedFirst200);
+    expect(callsAfter400 - callsAfter200).toBe(expectedUncomputedNext200);
     expect(w400).toBeGreaterThanOrEqual(w200);
-    expect(canonicalRangeSimCalls - callsBefore).toBeLessThanOrEqual(400);
     expect(canonicalRangeSimCalls).toBeLessThanOrEqual(210_000);
+
+    // Non-vacuous incremental prefix reuse on a fresh uncached (squad, relicId, seedStart) tuple
+    const freshSq: readonly [string, string, string] = ['echo_eave', 'corrode_moss', 'ember_candle'];
+    const srBefore = canonicalSquadRelicSimCalls;
+    const sr20 = getCachedCanonicalWins(freshSq, 'relic_watch_buckler', 399901, 20);
+    const srAfter20 = canonicalSquadRelicSimCalls;
+    const sr40 = getCachedCanonicalWins(freshSq, 'relic_watch_buckler', 399901, 40);
+    const srAfter40 = canonicalSquadRelicSimCalls;
+    const sr20Again = getCachedCanonicalWins(freshSq, 'relic_watch_buckler', 399901, 20);
+    const srAfterReplay = canonicalSquadRelicSimCalls;
+    expect(srAfter20 - srBefore).toBe(20);
+    expect(srAfter40 - srAfter20).toBe(20);
+    expect(srAfterReplay - srAfter40).toBe(0);
+    expect(sr20Again).toBe(sr20);
+    expect(sr40).toBeGreaterThanOrEqual(sr20);
   }, 60_000);
 });

@@ -256,17 +256,35 @@ function simulateBossFight(seed: number, bossCase: BossCaseDef, profile: BenchPr
   };
 }
 
+function safeFormatValue(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (
+    typeof val === 'number' ||
+    typeof val === 'boolean' ||
+    typeof val === 'bigint' ||
+    val === null ||
+    val === undefined
+  ) {
+    return String(val);
+  }
+  if (typeof val === 'symbol') return val.toString();
+  if (typeof val === 'object') {
+    return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+  }
+  return typeof val;
+}
+
 export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBenchSummary {
   if (!Array.isArray(rows)) throw new RangeError('rows must be an array');
   const assertFiniteNonNeg = (val: unknown, label: string, idx: number): number => {
     if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
-      throw new RangeError(`Invalid ${label} at row index ${String(idx)}: ${String(val)}`);
+      throw new RangeError(`Invalid ${label} at row index ${String(idx)}: ${safeFormatValue(val)}`);
     }
     return val;
   };
   const assertNonNegInt = (val: unknown, label: string, idx: number): number => {
     if (typeof val !== 'number' || !Number.isSafeInteger(val) || val < 0) {
-      throw new RangeError(`Invalid ${label} at row index ${String(idx)}: ${String(val)}`);
+      throw new RangeError(`Invalid ${label} at row index ${String(idx)}: ${safeFormatValue(val)}`);
     }
     return val;
   };
@@ -296,7 +314,7 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
     const rInter = assertNonNegInt(r.ultimatesInterrupted, 'ultimatesInterrupted', i);
     const rUnl = assertNonNegInt(r.ultimatesUnleashed, 'ultimatesUnleashed', i);
     if (r.floor !== 3 && r.floor !== 5) {
-      throw new RangeError(`Invalid floor at row index ${String(i)}: ${String(r.floor)}`);
+      throw new RangeError(`Invalid floor at row index ${String(i)}: ${safeFormatValue(r.floor)}`);
     }
     totalFights += rFights; wins += rWins; losses += rLosses; timeouts += rTimeouts;
     turns += rAvgTurns * rFights; dmg += rAvgDmg * rFights; fainted += rAvgFainted * rFights;
@@ -337,8 +355,8 @@ export function runBossBenchmark(options: BossBenchOptions = {}): BossBenchRepor
   }
   const runsPerCase = options.runs ?? DEFAULT_RUNS;
   const rawSeed = options.seed ?? DEFAULT_SEED;
-  if (!Number.isSafeInteger(runsPerCase) || runsPerCase < 1 || runsPerCase > 0xffffffff) throw new RangeError(`Invalid runs: ${String(runsPerCase)}`);
-  if (!Number.isSafeInteger(rawSeed) || rawSeed < 0 || rawSeed + runsPerCase - 1 > 0xffffffff) throw new RangeError(`Invalid seed range: ${String(rawSeed)}+${String(runsPerCase)}`);
+  if (!Number.isSafeInteger(runsPerCase) || runsPerCase < 1 || runsPerCase > 0xffffffff) throw new RangeError(`Invalid runs: ${safeFormatValue(runsPerCase)}`);
+  if (!Number.isSafeInteger(rawSeed) || rawSeed < 0 || rawSeed + runsPerCase - 1 > 0xffffffff) throw new RangeError(`Invalid seed range: ${safeFormatValue(rawSeed)}+${safeFormatValue(runsPerCase)}`);
   const seed = rawSeed === 0 ? 0 : rawSeed;
   const rawBossIds: readonly BossCaseId[] = options.bossIds ?? BOSS_CASES.map((c) => c.id);
   const rawProfiles: readonly BenchProfileId[] = options.profiles ?? BENCH_PROFILES;

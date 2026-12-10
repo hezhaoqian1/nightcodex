@@ -196,7 +196,18 @@ function mapBondCondition(condition: BondCondition): PactConditionDef {
 }
 
 function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
-  const title = `${CLAN_TITLE_ZH[species.clan]}·${ROLE_TITLE_ZH[species.role]}`;
+  const safeClan =
+    typeof species.clan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_TITLE_ZH, species.clan)
+      ? species.clan
+      : undefined;
+  const safeRole =
+    typeof species.role === 'string' && Object.prototype.hasOwnProperty.call(ROLE_TITLE_ZH, species.role)
+      ? species.role
+      : undefined;
+  const safeElement = typeof species.element === 'string' ? species.element : '';
+  const clanLabel = safeClan !== undefined ? CLAN_TITLE_ZH[safeClan] : '';
+  const roleLabel = safeRole !== undefined ? ROLE_TITLE_ZH[safeRole] : '';
+  const title = `${clanLabel}·${roleLabel}`;
   const playstyleTip = typeof species.playstyleTip === 'string' ? species.playstyleTip.trim() : '';
   const safeLore = typeof species.lore === 'string' ? species.lore : '';
   const baseLore =
@@ -215,6 +226,8 @@ function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
     ? species.stats
     : { hp: 1, atk: 1, def: 0, spd: 1 };
   const safeId = typeof species.id === 'string' ? species.id : '';
+  const clanToken = typeof species.clan === 'string' ? species.clan : '';
+  const roleToken = typeof species.role === 'string' ? species.role : '';
 
   const mapped: SimSpeciesDef = {
     id: safeId,
@@ -236,8 +249,8 @@ function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
     skillIds: collectDenseStrings(species.skillIds),
     baseHostility: Math.max(0, toInt(species.baseHostility)),
     visualSeed: computeVisualSeed(safeId),
-    silhouetteId: `${species.clan}_${species.role}`,
-    accentToken: `clan_${species.clan}_${species.element}`,
+    silhouetteId: `${clanToken}_${roleToken}`,
+    accentToken: `clan_${clanToken}_${safeElement}`,
     ...(isRecord(species.bondCondition)
       ? { bondCondition: mapBondCondition(species.bondCondition) }
       : {}),

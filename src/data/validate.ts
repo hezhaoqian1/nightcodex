@@ -899,7 +899,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
   const speciesNameSet = new Set<string>();
   const referencedSkillIds = new Set<string>();
 
-  const speciesRarityById = new Map<string, Rarity>();
+  const speciesRarityById = new Map<string, Rarity | undefined>();
 
   for (let i = 0; i < species.length; i += 1) {
     const basePath = `species[${i}]`;
@@ -911,13 +911,13 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
     const spIdLabel = safeDisplay(sp.id);
     registerId('species', speciesIdSet, sp.id, `${basePath}.id`);
+    // Strictly first-wins parity with content-pack.ts: lock first occurrence even if its rarity is invalid
     if (
       typeof sp.id === 'string' &&
       sp.id.trim().length > 0 &&
-      RARITY_SET.has(sp.rarity) &&
       !speciesRarityById.has(sp.id)
     ) {
-      speciesRarityById.set(sp.id, sp.rarity);
+      speciesRarityById.set(sp.id, RARITY_SET.has(sp.rarity) ? sp.rarity : undefined);
     }
 
     if (typeof sp.name !== 'string' || !SPECIES_NAME_RE.test(sp.name)) {
