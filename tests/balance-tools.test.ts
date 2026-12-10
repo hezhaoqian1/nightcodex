@@ -2405,5 +2405,352 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       });
       expect(res2.stepsTaken).toBeGreaterThanOrEqual(0);
     });
+
+    it('[Q10g-1] snapshots each action object into a plain clone in runStandaloneBattleTrace (blocks TOCTOU action.type/index mutation)', () => {
+      let typeReads = 0;
+      let skillIdxReads = 0;
+      const toctouAction = {
+        get type(): 'use_skill' {
+          typeReads += 1;
+          return (typeReads === 1 ? 'use_skill' : 'bogus_noop_type') as 'use_skill';
+        },
+        get skillIndex(): number {
+          skillIdxReads += 1;
+          return skillIdxReads === 1 ? 0 : 999;
+        },
+      };
+      const trace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 10001,
+        floor: 1,
+        starterSpeciesIds: ['echo_eave'],
+        enemySpeciesId: 'corrode_moss',
+        mode: 'normalized_entry',
+        turnOrder: 'player_first',
+        actions: [toctouAction],
+      });
+      expect(typeReads).toBe(1);
+      expect(skillIdxReads).toBe(1);
+      expect(trace.steps[0]?.action.type).toBe('use_skill');
+      expect(trace.steps[0]?.actionConsumedTurn).toBe(true);
+      expect(trace.steps[0]?.actionRejectedReason).toBeNull();
+    });
+
+    it('[Q10g-2] snapshots SimRunOptions once in simulateRun and runBatchSimulation (blocks multi-read TOCTOU validation bypass)', () => {
+      let bonusReads = 0;
+      let maxFloorReads = 0;
+      let starterReads = 0;
+      const starterArr: [string, string, string] = ['echo_eave', 'corrode_moss', 'ember_candle'];
+      Object.defineProperty(starterArr, 0, {
+        enumerable: true,
+        get() {
+          starterReads += 1;
+          return starterReads === 1 ? 'echo_eave' : 'NONEXISTENT_SPECIES_ID';
+        },
+      });
+      const toctouOptions = {
+        get maxFloor(): number {
+          maxFloorReads += 1;
+          return maxFloorReads === 1 ? 1 : 99;
+        },
+        get codexCompletionBonus(): number {
+          bonusReads += 1;
+          return bonusReads === 1 ? 0 : Number.NaN;
+        },
+        startingSpeciesIds: starterArr,
+      };
+      const run = simulateRun(CODEX_DATASET, 10001, toctouOptions);
+      expect(maxFloorReads).toBe(1);
+      expect(bonusReads).toBe(1);
+      expect(starterReads).toBe(1);
+      expect(run.floorReached).toBeLessThanOrEqual(1);
+      expect(run.startingSpeciesIds).toEqual(['echo_eave', 'corrode_moss', 'ember_candle']);
+
+      let batchBonusReads = 0;
+      let batchMaxFloorReads = 0;
+      const batchOptions = {
+        get maxFloor(): number {
+          batchMaxFloorReads += 1;
+          return batchMaxFloorReads === 1 ? 1 : 99;
+        },
+        get codexCompletionBonus(): number {
+          batchBonusReads += 1;
+          return batchBonusReads === 1 ? 0 : 999;
+        },
+      };
+      const report = runBatchSimulation(CODEX_DATASET, [10001], batchOptions);
+      expect(batchMaxFloorReads).toBe(1);
+      expect(batchBonusReads).toBe(1);
+      expect(report.seedCount).toBe(1);
+    });
+
+    it('[Q10g-3] snapshots array lengths and enforces upper bounds in createBatchSimulationAccumulator.addRun (blocks live-push inflation/OOM)', () => {
+      const acc = createBatchSimulationAccumulator(CODEX_DATASET, { maxFloor: 5 });
+      const baseRun = simulateRun(CODEX_DATASET, 10001, { maxFloor: 1 });
+      const b0 = baseRun.battles[0]!;
+
+      // Getter pushing new battles during iteration must NOT exceed the initial snapshotted length (1)
+      const winBattle = { ...b0, outcome: 'win' as const };
+      const growingBattles = [winBattle];
+      Object.defineProperty(growingBattles, 0, {
+        enumerable: true,
+        get() {
+          if (growingBattles.length < 5) {
+            growingBattles.push(winBattle);
+          }
+          return winBattle;
+        },
+      });
+      acc.addRun({ ...baseRun, totalTurns: 10, battles: growingBattles });
+      expect(acc.count).toBe(1);
+      expect(acc.buildReport().avgTurnsPerBattle).toBe(10);
+
+      // Oversized battles / startingSpeciesIds / acquiredRelicIds must throw RangeError with zero partial mutation
+      const hugeBattles = new Array(10_001).fill(b0);
+      expect(() => acc.addRun({ ...baseRun, battles: hugeBattles })).toThrow(RangeError);
+      const hugeStarters = new Array(1_001).fill('echo_eave');
+      expect(() => acc.addRun({ ...baseRun, startingSpeciesIds: hugeStarters })).toThrow(RangeError);
+      const hugeRelics = new Array(1_001).fill('relic_bronze_ruler');
+      expect(() => acc.addRun({ ...baseRun, acquiredRelicIds: hugeRelics })).toThrow(RangeError);
+      expect(acc.count).toBe(1);
+    });
+
+    it('[Q10g-7] snapshots CLI argv in a single read across all 4 balance CLI parsers (blocks TOCTOU type-flip TypeError)', () => {
+      const makeFlippingArgs = (flag: string): { readonly arr: string[]; reads: () => number } => {
+        let count = 0;
+        const arr = [flag];
+        Object.defineProperty(arr, 0, {
+          enumerable: true,
+          get() {
+            count += 1;
+            return (count === 1 ? flag : 12345) as unknown as string;
+          },
+        });
+        return { arr, reads: () => count };
+      };
+
+      const simA = makeFlippingArgs('--runs=10');
+      const simRes = parseSimCliArgs(simA.arr);
+      expect(simA.reads()).toBe(1);
+      expect(simRes.kind).toBe('run');
+
+      const parityA = makeFlippingArgs('--verbose');
+      const parityRes = parseParityCliArgs(parityA.arr);
+      expect(parityA.reads()).toBe(1);
+      expect(parityRes.kind).toBe('run');
+
+      const parityUnknownA = makeFlippingArgs('--bogus-flag');
+      expect(findUnknownFlags(parityUnknownA.arr)).toEqual(['--bogus-flag']);
+      expect(parityUnknownA.reads()).toBe(1);
+
+      const liveA = makeFlippingArgs('--runs=10');
+      const liveRes = parseLiveBenchCliArgs(liveA.arr);
+      expect(liveA.reads()).toBe(1);
+      expect(liveRes.kind).toBe('run');
+
+      const liveUnknownA = makeFlippingArgs('--bogus-live');
+      expect(findUnknownLiveBenchFlags(liveUnknownA.arr)).toEqual(['--bogus-live']);
+      expect(liveUnknownA.reads()).toBe(1);
+
+      const bossA = makeFlippingArgs('--runs=5');
+      const bossRes = parseBossBenchCliArgs(bossA.arr);
+      expect(bossA.reads()).toBe(1);
+      expect(bossRes.options.runs).toBe(5);
+    });
+
+    it('[Q10g-8] keeps every src/sim and tools/balance/sim.ts function line citation in docs/PARITY.md §6 exact', () => {
+      const parityDoc = readFileSync(resolve(WORKSPACE_ROOT, 'docs/PARITY.md'), 'utf8');
+      const sec6Start = parityDoc.indexOf('## 六、');
+      expect(sec6Start).toBeGreaterThan(-1);
+      const sec6 = parityDoc.slice(sec6Start);
+
+      const fileCache = new Map<string, readonly string[]>();
+      const getLines = (relPath: string): readonly string[] => {
+        let lines = fileCache.get(relPath);
+        if (lines === undefined) {
+          lines = readFileSync(resolve(WORKSPACE_ROOT, relPath), 'utf8').split(/\r?\n/);
+          fileCache.set(relPath, lines);
+        }
+        return lines;
+      };
+
+      const simFileMap: Record<string, string> = {
+        'combat.ts': 'src/sim/battle/combat.ts',
+        'damage.ts': 'src/sim/battle/damage.ts',
+        'effects.ts': 'src/sim/battle/effects.ts',
+      };
+
+      // Check every `fnName` (`file.ts:NNN`) citation in §6
+      const srcSimRegex = /`([A-Za-z0-9_]+)`\s*\(`(combat\.ts|damage\.ts|effects\.ts):(\d+)`\)/g;
+      let srcMatches = 0;
+      for (const m of sec6.matchAll(srcSimRegex)) {
+        srcMatches += 1;
+        const fnName = m[1]!;
+        const fileKey = m[2]!;
+        const lineNum = Number(m[3]!);
+        const line = getLines(simFileMap[fileKey]!)[lineNum - 1] ?? '';
+        expect(
+          line,
+          `docs/PARITY.md §6 cites ${fnName} at ${fileKey}:${String(lineNum)}, actual line: ${line}`,
+        ).toContain(`function ${fnName}`);
+      }
+      expect(srcMatches).toBeGreaterThanOrEqual(15);
+
+      // Check every `fnName` (`LNNN`) citation in §6 for tools/balance/sim.ts
+      const balSimRegex = /`([A-Za-z0-9_]+)`\s*\(`L(\d+)`\)/g;
+      let balMatches = 0;
+      for (const m of sec6.matchAll(balSimRegex)) {
+        balMatches += 1;
+        const fnName = m[1]!;
+        const lineNum = Number(m[2]!);
+        const line = getLines('tools/balance/sim.ts')[lineNum - 1] ?? '';
+        expect(
+          line,
+          `docs/PARITY.md §6 cites ${fnName} at tools/balance/sim.ts:L${String(lineNum)}, actual line: ${line}`,
+        ).toContain(`function ${fnName}`);
+      }
+      expect(balMatches).toBeGreaterThanOrEqual(15);
+    });
+
+    it('[Q10g-11] reads row.floor once, snapshots array lengths, and enforces hasOwnProperty in summarizeBossBenchRows and runBossBenchmark', () => {
+      let floorReads = 0;
+      const baseRow: BossBenchRow = {
+        bossId: 'f3_abyss',
+        floor: 3,
+        leadSpeciesId: 'corrode_abyss',
+        profile: 'counter',
+        fights: 1,
+        wins: 1,
+        losses: 0,
+        timeouts: 0,
+        winRate: 1,
+        avgTurns: 5,
+        avgPartyDamage: 10,
+        avgPartyFainted: 0,
+        phase2Rate: 1,
+        phase3Rate: 0,
+        ultimatesTelegraphed: 1,
+        ultimatesInterrupted: 1,
+        ultimatesUnleashed: 0,
+        interruptRate: 1,
+        rowStateHash: 'deadbeef',
+      };
+      const toctouRow = {
+        ...baseRow,
+        get floor(): 3 | 5 {
+          floorReads += 1;
+          return floorReads === 1 ? 3 : 5;
+        },
+      };
+      const summary = summarizeBossBenchRows([toctouRow]);
+      expect(floorReads).toBe(1);
+      expect(summary.f5Fights).toBe(0);
+
+      // Live-push getter on rows must NOT exceed snapshotted length (1)
+      const growingRows: BossBenchRow[] = [baseRow];
+      Object.defineProperty(growingRows, 0, {
+        enumerable: true,
+        get() {
+          if (growingRows.length < 4) {
+            growingRows.push(baseRow);
+          }
+          return baseRow;
+        },
+      });
+      expect(summarizeBossBenchRows(growingRows).totalFights).toBe(1);
+
+      // Oversized rows (> 10_000) must throw RangeError
+      expect(() => summarizeBossBenchRows(new Array(10_001).fill(baseRow))).toThrow(RangeError);
+
+      // Live-push getter on bossIds / profiles in runBossBenchmark must NOT bypass initial length snapshot
+      const growingBossIds: BossCaseId[] = ['f3_abyss'];
+      Object.defineProperty(growingBossIds, 0, {
+        enumerable: true,
+        get() {
+          if (growingBossIds.length < 2) {
+            growingBossIds.push('f3_kiln');
+          }
+          return 'f3_abyss';
+        },
+      });
+      const growingProfiles: BenchProfileId[] = ['counter'];
+      Object.defineProperty(growingProfiles, 0, {
+        enumerable: true,
+        get() {
+          if (growingProfiles.length < 2) {
+            growingProfiles.push('blind');
+          }
+          return 'counter';
+        },
+      });
+      const bench = runBossBenchmark({
+        runs: 1,
+        seed: 20001,
+        bossIds: growingBossIds,
+        profiles: growingProfiles,
+      });
+      expect(bench.rows).toHaveLength(1);
+    });
+
+    it('[Q10g-12] snapshots array lengths and enforces own-property checks in live-sim-bench and parity-check APIs', () => {
+      // 1. Live-push getter on seeds in runLiveEngineBench & verifyLiveBenchLockstep
+      const growingSeeds1: number[] = [10001];
+      Object.defineProperty(growingSeeds1, 0, {
+        enumerable: true,
+        get() {
+          if (growingSeeds1.length < 3) {
+            growingSeeds1.push(10002, 10003);
+          }
+          return 10001;
+        },
+      });
+      const liveRep = runLiveEngineBench(growingSeeds1, { maxFloors: 1, maxSteps: 1 });
+      expect(liveRep.runCount).toBe(1);
+
+      const growingSeeds2: number[] = [10001];
+      Object.defineProperty(growingSeeds2, 0, {
+        enumerable: true,
+        get() {
+          if (growingSeeds2.length < 3) {
+            growingSeeds2.push(10002, 10003);
+          }
+          return 10001;
+        },
+      });
+      const lockstepRep = verifyLiveBenchLockstep(growingSeeds2, 1);
+      expect(lockstepRep.seeds).toEqual([10001]);
+
+      // 2. Live-push getter on scenarioIds in runLegacyVsRealParitySuite
+      const growingScenarios: string[] = ['normalized_basic_attack'];
+      Object.defineProperty(growingScenarios, 0, {
+        enumerable: true,
+        get() {
+          if (growingScenarios.length < 2) {
+            growingScenarios.push('raw_encounter_entry');
+          }
+          return 'normalized_basic_attack';
+        },
+      });
+      const parityRep = runLegacyVsRealParitySuite(growingScenarios);
+      expect(parityRep.scenarios).toHaveLength(1);
+
+      // 3. Prototype-inherited sparse hole must be rejected via hasOwnProperty (not accepted by `i in arr`)
+      const sparseWithProto = new Array<string>(2);
+      sparseWithProto[0] = 'echo_eave';
+      const sparseScenarios = new Array<string>(2);
+      sparseScenarios[0] = 'normalized_basic_attack';
+      Object.defineProperty(Array.prototype, 1, {
+        value: 'corrode_moss',
+        configurable: true,
+        writable: true,
+      });
+      try {
+        expect(() =>
+          simulateLiveRun(10001, { maxFloors: 1, maxSteps: 1, starterSpeciesIds: sparseWithProto }),
+        ).toThrow(RangeError);
+        expect(() => runLegacyVsRealParitySuite(sparseScenarios)).toThrow(RangeError);
+      } finally {
+        delete (Array.prototype as unknown as Record<number, unknown>)[1];
+      }
+    });
   });
 });

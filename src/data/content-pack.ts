@@ -4,10 +4,12 @@ import type {
   Clan,
   ContentPack,
   DungeonRelicMod,
+  Element,
   EncounterTier,
   FloorEncounterEnemySlot,
   FloorEncounterEntry,
   PactConditionDef,
+  Rarity,
   RelicCategory as SimRelicCategory,
   RelicDef as SimRelicDef,
   SimSkillEffect,
@@ -15,6 +17,7 @@ import type {
   SkillDef as SimSkillDef,
   SkillEffectKind,
   SkillTarget as SimSkillTarget,
+  SkillTrigger,
   SpeciesDef as SimSpeciesDef,
   TriggeredEffect,
 } from '../sim/index';
@@ -79,6 +82,24 @@ const ROLE_TITLE_ZH: Readonly<Record<SpeciesRole, string>> = {
 };
 
 const CLAN_SET: ReadonlySet<string> = new Set<Clan>(['corrode', 'seal', 'echo', 'ember']);
+const ELEMENT_SET: ReadonlySet<string> = new Set<Element>(['metal', 'wood', 'water', 'fire', 'earth']);
+const RARITY_SET: ReadonlySet<string> = new Set<Rarity>(['common', 'uncommon', 'rare', 'boss']);
+const SKILL_TRIGGER_SET: ReadonlySet<string> = new Set<SkillTrigger>([
+  'active',
+  'on_enter',
+  'on_hit',
+  'on_turn_end',
+  'on_break',
+]);
+const STATUS_ID_SET: ReadonlySet<string> = new Set<StatusId>([
+  'corrode',
+  'seal',
+  'echo',
+  'ember',
+  'weakness',
+  'vulnerable',
+  'charge_lock',
+]);
 const MAX_ENCOUNTER_WEIGHT = 1_000_000;
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 
@@ -154,7 +175,7 @@ function toInt(value: number): number {
 }
 
 function toSaturatedInt(value: number): number {
-  if (Number.isNaN(value)) {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
     return 0;
   }
   if (!Number.isFinite(value)) {
@@ -207,51 +228,67 @@ function mapBondCondition(condition: BondCondition): PactConditionDef {
 }
 
 function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
+  const rawId = species.id;
+  const rawName = species.name;
   const rawClan = species.clan;
   const rawRole = species.role;
   const rawElement = species.element;
-  const safeClan =
+  const rawRarity = species.rarity;
+  const rawPreferredRow = species.preferredRow;
+  const rawStartingShield = species.startingShield;
+  const rawBondCondition = species.bondCondition;
+  const safeClan: Clan | undefined =
     typeof rawClan === 'string' && Object.prototype.hasOwnProperty.call(CLAN_TITLE_ZH, rawClan)
-      ? rawClan
+      ? (rawClan as Clan)
       : undefined;
   const safeRole =
     typeof rawRole === 'string' && Object.prototype.hasOwnProperty.call(ROLE_TITLE_ZH, rawRole)
       ? rawRole
       : undefined;
-  const safeElement = typeof rawElement === 'string' ? rawElement : '';
+  const validElement: Element =
+    typeof rawElement === 'string' && ELEMENT_SET.has(rawElement) ? (rawElement as Element) : 'wood';
+  const validClan: Clan = safeClan ?? 'corrode';
+  const validRarity: Rarity =
+    typeof rawRarity === 'string' && RARITY_SET.has(rawRarity) ? (rawRarity as Rarity) : 'common';
+  const validPreferredRow: 'front' | 'back' = rawPreferredRow === 'back' ? 'back' : 'front';
+  const safeElementToken = typeof rawElement === 'string' ? rawElement : '';
   const clanLabel = safeClan !== undefined ? CLAN_TITLE_ZH[safeClan] : '';
   const roleLabel = safeRole !== undefined ? ROLE_TITLE_ZH[safeRole] : '';
   const title = `${clanLabel}·${roleLabel}`;
-  const playstyleTip = typeof species.playstyleTip === 'string' ? species.playstyleTip.trim() : '';
-  const safeLore = typeof species.lore === 'string' ? species.lore : '';
+  const rawPlaystyleTip = species.playstyleTip;
+  const playstyleTip = typeof rawPlaystyleTip === 'string' ? rawPlaystyleTip.trim() : '';
+  const rawLore = species.lore;
+  const safeLore = typeof rawLore === 'string' ? rawLore : '';
   const baseLore =
     playstyleTip.length > 0 ? `${safeLore} 【玩法说明】${playstyleTip}` : safeLore;
-  const safeWeaknessNote = typeof species.weaknessNote === 'string' ? species.weaknessNote : '';
+  const rawWeaknessNote = species.weaknessNote;
+  const safeWeaknessNote = typeof rawWeaknessNote === 'string' ? rawWeaknessNote : '';
   const description =
     safeWeaknessNote.trim().length > 0
       ? `${baseLore}（弱点：${safeWeaknessNote}）`
       : baseLore;
 
   const startingShield =
-    species.startingShield !== undefined && Number.isFinite(species.startingShield)
-      ? toInt(species.startingShield)
+    rawStartingShield !== undefined && Number.isFinite(rawStartingShield)
+      ? toInt(rawStartingShield)
       : 0;
-  const safeStats = isRecord(species.stats)
-    ? species.stats
+  const rawStats = species.stats;
+  const safeStats = isRecord(rawStats)
+    ? rawStats
     : { hp: 1, atk: 1, def: 0, spd: 1 };
-  const safeId = typeof species.id === 'string' ? species.id : '';
+  const safeId = typeof rawId === 'string' ? rawId : '';
   const clanToken = typeof rawClan === 'string' ? rawClan : '';
   const roleToken = typeof rawRole === 'string' ? rawRole : '';
 
   const mapped: SimSpeciesDef = {
     id: safeId,
-    name: typeof species.name === 'string' ? species.name : '',
+    name: typeof rawName === 'string' ? rawName : '',
     title,
     description,
-    element: rawElement,
-    clan: rawClan,
-    rarity: species.rarity,
-    preferredRow: species.preferredRow,
+    element: validElement,
+    clan: validClan,
+    rarity: validRarity,
+    preferredRow: validPreferredRow,
     baseStats: {
       maxHp: Math.max(1, toInt(safeStats.hp)),
       atk: Math.max(1, toInt(safeStats.atk)),
@@ -264,9 +301,9 @@ function mapSpecies(species: DataSpeciesDef): SimSpeciesDef {
     baseHostility: Math.max(0, toInt(species.baseHostility)),
     visualSeed: computeVisualSeed(safeId),
     silhouetteId: `${clanToken}_${roleToken}`,
-    accentToken: `clan_${clanToken}_${safeElement}`,
-    ...(isRecord(species.bondCondition)
-      ? { bondCondition: mapBondCondition(species.bondCondition) }
+    accentToken: `clan_${clanToken}_${safeElementToken}`,
+    ...(isRecord(rawBondCondition)
+      ? { bondCondition: mapBondCondition(rawBondCondition) }
       : {}),
   };
 
@@ -321,95 +358,30 @@ function mapSkillCost(cost: DataSkillCost | undefined): SimSkillCost {
   }
 }
 
-function mapSkillEffects(
-  effects: readonly DataSkillEffect[],
-  alreadyDense = false,
-): readonly SimSkillEffect[] {
-  const mapped: SimSkillEffect[] = [];
-  const safeEffects = alreadyDense ? effects : collectDenseRecords(effects);
-  for (const eff of safeEffects) {
-    switch (eff.kind) {
-      case 'damage': {
-        const effHits =
-          eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1
-            ? Math.max(1, toInt(eff.hits))
-            : 1;
-        mapped.push({
-          kind: 'damage',
-          power: Math.max(1, toInt(eff.power ?? 0)),
-          ...(effHits > 1 ? { hits: effHits } : {}),
-          ...(eff.pierceShield === true ? { pierceShield: true } : {}),
-          ...(eff.echoRatio !== undefined && Number.isFinite(eff.echoRatio) && eff.echoRatio > 0
-            ? { echoRatioBp: toBp(eff.echoRatio) }
-            : {}),
-        });
-        break;
-      }
-      case 'shield':
-        mapped.push({
-          kind: 'shield',
-          power: Math.max(0, toInt(eff.power ?? 0)),
-        });
-        break;
-      case 'heal':
-        mapped.push({
-          kind: 'heal',
-          power: Math.max(0, toInt(eff.power ?? 0)),
-        });
-        break;
-      case 'apply_status':
-        if (isRecord(eff.status)) {
-          mapped.push({
-            kind: 'apply_status',
-            statusId: eff.status.statusId,
-            stacks: Math.max(0, toInt(eff.status.stacks)),
-            target: eff.status.target,
-          });
-        }
-        break;
-      case 'detonate_status':
-        if (isRecord(eff.detonate)) {
-          mapped.push({
-            kind: 'detonate_status',
-            statusId: eff.detonate.statusId,
-            from: eff.detonate.from,
-            consumeAll: eff.detonate.consumeAll,
-            powerPerStack: Math.max(1, toInt(eff.detonate.powerPerStack)),
-            ...(eff.detonate.bonusEffect !== undefined
-              ? { bonusEffect: eff.detonate.bonusEffect }
-              : {}),
-          });
-        }
-        break;
-      case 'gain_charge':
-        mapped.push({
-          kind: 'gain_charge',
-          amount: Math.max(1, toInt(eff.chargeGain ?? 1)),
-        });
-        break;
-      case 'strip_shield':
-        mapped.push({
-          kind: 'strip_shield',
-          ...(eff.power !== undefined ? { power: Math.max(0, toInt(eff.power)) } : {}),
-        });
-        break;
-      case 'calm_hostility':
-        mapped.push({
-          kind: 'calm_hostility',
-          delta: toInt(eff.hostilityDelta ?? 0),
-        });
-        break;
-      default: {
-        const _exhaustive: never = eff.kind;
-        void _exhaustive;
-        break;
-      }
-    }
-  }
-  return mapped;
-}
-
 function mapSkill(skill: DataSkillDef): SimSkillDef {
+  const rawId = skill.id;
+  const rawName = skill.name;
+  const rawDescription = skill.description;
+  const rawElement = skill.element;
+  const rawClan = skill.clan;
+  const rawTrigger = skill.trigger;
+  const rawTarget = skill.target;
+  const rawCost = skill.cost;
+  const rawChargeGain = skill.chargeGain;
+
+  const safeId = typeof rawId === 'string' ? rawId : '';
+  const safeName = typeof rawName === 'string' ? rawName : '';
+  const safeDescription = typeof rawDescription === 'string' ? rawDescription : '';
+  const safeElement: Element =
+    typeof rawElement === 'string' && ELEMENT_SET.has(rawElement) ? (rawElement as Element) : 'wood';
+  const safeClan: Clan | undefined =
+    typeof rawClan === 'string' && CLAN_SET.has(rawClan) ? (rawClan as Clan) : undefined;
+  const safeTrigger: SkillTrigger =
+    typeof rawTrigger === 'string' && SKILL_TRIGGER_SET.has(rawTrigger)
+      ? (rawTrigger as SkillTrigger)
+      : 'active';
+  const mappedCost = mapSkillCost(rawCost);
+
   let stripShieldPower = 0;
   let damagePower = 0;
   let shieldPower = 0;
@@ -422,6 +394,8 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
   let weaknessStacks = 0;
   let primaryStatusId: StatusId | undefined;
   let primaryStatusStacks = 0;
+  let firstEffectKind: DataSkillEffect['kind'] | undefined;
+  const mappedEffects: SimSkillEffect[] = [];
 
   const finiteNonNeg = (value: number | undefined): number =>
     value !== undefined && Number.isFinite(value) && value > 0 ? value : 0;
@@ -429,67 +403,123 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
   const rawEffects = collectDenseRecords(skill.effects);
 
   for (const eff of rawEffects) {
-    switch (eff.kind) {
-      case 'strip_shield':
-        stripShieldPower += finiteNonNeg(eff.power);
-        break;
-      case 'damage': {
-        const effHits =
-          eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 1
-            ? Math.max(1, toInt(eff.hits))
-            : 1;
-        damagePower += finiteNonNeg(eff.power) * effHits;
+    const effKind = eff.kind;
+    if (firstEffectKind === undefined) {
+      firstEffectKind = effKind;
+    }
+    switch (effKind) {
+      case 'strip_shield': {
+        const effPower = eff.power;
+        stripShieldPower += finiteNonNeg(effPower);
+        mappedEffects.push({
+          kind: 'strip_shield',
+          ...(effPower !== undefined ? { power: Math.max(0, toInt(effPower)) } : {}),
+        });
         break;
       }
-      case 'shield':
-        shieldPower += finiteNonNeg(eff.power);
+      case 'damage': {
+        const effPower = eff.power;
+        const rawHits = eff.hits;
+        const effHits =
+          rawHits !== undefined && Number.isFinite(rawHits) && rawHits > 1
+            ? Math.max(1, toInt(rawHits))
+            : 1;
+        const rawPierce = eff.pierceShield;
+        const rawEchoRatio = eff.echoRatio;
+        damagePower += finiteNonNeg(effPower) * effHits;
+        mappedEffects.push({
+          kind: 'damage',
+          power: Math.max(1, toInt(effPower ?? 0)),
+          ...(effHits > 1 ? { hits: effHits } : {}),
+          ...(rawPierce === true ? { pierceShield: true } : {}),
+          ...(rawEchoRatio !== undefined && Number.isFinite(rawEchoRatio) && rawEchoRatio > 0
+            ? { echoRatioBp: toBp(rawEchoRatio) }
+            : {}),
+        });
         break;
-      case 'heal':
-        healPower += finiteNonNeg(eff.power);
+      }
+      case 'shield': {
+        const effPower = eff.power;
+        shieldPower += finiteNonNeg(effPower);
+        mappedEffects.push({
+          kind: 'shield',
+          power: Math.max(0, toInt(effPower ?? 0)),
+        });
         break;
+      }
+      case 'heal': {
+        const effPower = eff.power;
+        healPower += finiteNonNeg(effPower);
+        mappedEffects.push({
+          kind: 'heal',
+          power: Math.max(0, toInt(effPower ?? 0)),
+        });
+        break;
+      }
       case 'apply_status': {
-        if (isRecord(eff.status)) {
-          const stacks = Math.max(0, toInt(eff.status.stacks));
-          if (eff.status.statusId === 'weakness') {
+        const effStatus = eff.status;
+        if (isRecord(effStatus)) {
+          const stId = effStatus.statusId;
+          const stacks = Math.max(0, toInt(effStatus.stacks));
+          const stTarget = effStatus.target;
+          mappedEffects.push({
+            kind: 'apply_status',
+            statusId: stId,
+            stacks,
+            target: stTarget,
+          });
+          if (stId === 'weakness') {
             weaknessStacks = toSaturatedInt(weaknessStacks + stacks);
           } else if (primaryStatusId === undefined) {
-            primaryStatusId = eff.status.statusId;
+            primaryStatusId = stId;
             primaryStatusStacks = stacks;
-          } else if (primaryStatusId === eff.status.statusId) {
+          } else if (primaryStatusId === stId) {
             primaryStatusStacks = toSaturatedInt(primaryStatusStacks + stacks);
-          } else if (eff.status.statusId === 'charge_lock') {
+          } else if (stId === 'charge_lock') {
             // R34 [P1-4]: Always preserve signature hard control (`charge_lock`) in
             // SimSkillDef.statusId regardless of effect order (e.g. seal_shatter_mark,
             // echo_reverberate, echo_halt where clan status precedes charge_lock).
             primaryStatusId = 'charge_lock';
             primaryStatusStacks = stacks;
           } else if (
-            CLAN_SET.has(eff.status.statusId) &&
+            CLAN_SET.has(stId) &&
             !CLAN_SET.has(primaryStatusId) &&
             primaryStatusId !== 'charge_lock'
           ) {
             // Prioritize clan core resource/status (e.g. ember_furnace's ember:3 over vulnerable:2)
             // without overwriting signature hard control (seal_shackle's charge_lock:1).
-            primaryStatusId = eff.status.statusId;
+            primaryStatusId = stId;
             primaryStatusStacks = stacks;
           }
         }
         break;
       }
       case 'detonate_status': {
-        if (isRecord(eff.detonate)) {
+        const effDet = eff.detonate;
+        if (isRecord(effDet)) {
+          const detStatusId = effDet.statusId;
+          const detFrom = effDet.from;
+          const detConsumeAll = effDet.consumeAll;
+          const detPowerPerStack = effDet.powerPerStack;
+          const detBonusEffect = effDet.bonusEffect;
+          mappedEffects.push({
+            kind: 'detonate_status',
+            statusId: detStatusId,
+            from: detFrom,
+            consumeAll: detConsumeAll,
+            powerPerStack: Math.max(1, toInt(detPowerPerStack)),
+            ...(detBonusEffect !== undefined ? { bonusEffect: detBonusEffect } : {}),
+          });
           const baselineStacks =
-            isRecord(skill.cost) &&
-            skill.cost.type === 'stacks' &&
-            skill.cost.statusId === eff.detonate.statusId
-              ? Math.max(1, toInt(skill.cost.value))
+            mappedCost.type === 'stacks' && mappedCost.statusId === detStatusId
+              ? Math.max(1, mappedCost.amount)
               : 2;
-          const totalDetonatePower = finiteNonNeg(eff.detonate.powerPerStack) * baselineStacks;
-          if (eff.detonate.bonusEffect === 'shield') {
+          const totalDetonatePower = finiteNonNeg(detPowerPerStack) * baselineStacks;
+          if (detBonusEffect === 'shield') {
             detonateShieldPower += totalDetonatePower;
           } else {
             detonateDamagePower += totalDetonatePower;
-            if (eff.detonate.bonusEffect === 'weakness') {
+            if (detBonusEffect === 'weakness') {
               weaknessStacks = toSaturatedInt(
                 weaknessStacks + Math.max(1, Math.min(3, baselineStacks)),
               );
@@ -498,24 +528,32 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
         }
         break;
       }
-      case 'gain_charge':
+      case 'gain_charge': {
+        const effGain = eff.chargeGain;
         chargeGainPower +=
-          eff.chargeGain !== undefined && Number.isFinite(eff.chargeGain) && eff.chargeGain > 0
-            ? eff.chargeGain
-            : 1;
+          effGain !== undefined && Number.isFinite(effGain) && effGain > 0 ? effGain : 1;
+        mappedEffects.push({
+          kind: 'gain_charge',
+          amount: Math.max(1, toInt(effGain ?? 1)),
+        });
         break;
-      case 'calm_hostility':
+      }
+      case 'calm_hostility': {
         hasCalmHostility = true;
+        mappedEffects.push({
+          kind: 'calm_hostility',
+          delta: toInt(eff.hostilityDelta ?? 0),
+        });
         break;
+      }
       default: {
-        const _exhaustive: never = eff.kind;
+        const _exhaustive: never = effKind;
         void _exhaustive;
         break;
       }
     }
   }
 
-  const firstEffectKind = rawEffects.find((eff) => isRecord(eff))?.kind;
   let effect: SkillEffectKind;
   let power: number;
 
@@ -537,7 +575,7 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
   } else if (shieldPower + detonateShieldPower > 0) {
     effect = 'shield';
     power = Math.max(0, toSaturatedInt(shieldPower + detonateShieldPower));
-  } else if (healPower > 0 && (skill.target === 'self' || skill.target === 'ally_all')) {
+  } else if (healPower > 0 && (rawTarget === 'self' || rawTarget === 'ally_all')) {
     effect = 'heal';
     power = Math.max(0, toSaturatedInt(healPower));
   } else if (weaknessStacks > 0) {
@@ -561,9 +599,9 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
   }
 
   const rowTarget: 'front' | 'back' | undefined =
-    skill.target === 'enemy_front'
+    rawTarget === 'enemy_front'
       ? 'front'
-      : skill.target === 'enemy_back'
+      : rawTarget === 'enemy_back'
         ? 'back'
         : undefined;
   const flatAttackPower =
@@ -572,30 +610,27 @@ function mapSkill(skill: DataSkillDef): SimSkillDef {
       : effect === 'damage'
         ? Math.max(1, toSaturatedInt(rawDamageTotal))
         : undefined;
-  const mappedEffects = mapSkillEffects(rawEffects, true);
   const mappedChargeGain =
-    skill.chargeGain !== undefined && Number.isFinite(skill.chargeGain)
-      ? toInt(skill.chargeGain)
-      : 0;
+    rawChargeGain !== undefined && Number.isFinite(rawChargeGain) ? toInt(rawChargeGain) : 0;
 
   return {
-    id: skill.id,
-    name: skill.name,
-    description: skill.description,
-    element: skill.element,
-    ...(skill.clan !== 'universal' ? { clan: skill.clan } : {}),
-    trigger: skill.trigger,
-    target: mapSkillTarget(skill.target),
+    id: safeId,
+    name: safeName,
+    description: safeDescription,
+    element: safeElement,
+    ...(safeClan !== undefined ? { clan: safeClan } : {}),
+    trigger: safeTrigger,
+    target: mapSkillTarget(rawTarget),
     ...(rowTarget !== undefined ? { rowTarget } : {}),
     effect,
     power,
     ...(flatAttackPower !== undefined ? { basePower: flatAttackPower } : {}),
     ...(mappedChargeGain > 0
       ? { chargeGain: mappedChargeGain }
-      : skill.trigger === 'active' && (!isRecord(skill.cost) || skill.cost.type === 'none')
+      : safeTrigger === 'active' && mappedCost.type === 'none'
         ? { chargeGain: 0 }
         : {}),
-    cost: mapSkillCost(skill.cost),
+    cost: mappedCost,
     ...(weaknessStacks > 0 ? { weaknessStacks } : {}),
     ...(primaryStatusId !== undefined && primaryStatusStacks > 0
       ? { statusId: primaryStatusId, statusStacks: primaryStatusStacks }
@@ -797,11 +832,32 @@ function mapRelicModifierToEffect(mod: RelicModifier | undefined): TriggeredEffe
   }
 }
 
-function buildDungeonRelicMod(relic: DataRelicDef): DungeonRelicMod | undefined {
+function snapshotRelicModifier(mod: RelicModifier | undefined): RelicModifier | undefined {
+  if (!isRecord(mod)) {
+    return undefined;
+  }
+  const type = mod.type;
+  const value = mod.value;
+  const clan = mod.clan;
+  const element = mod.element;
+  const statusId = mod.statusId;
+  return {
+    type,
+    value,
+    ...(clan !== undefined ? { clan } : {}),
+    ...(element !== undefined ? { element } : {}),
+    ...(statusId !== undefined ? { statusId } : {}),
+  };
+}
+
+function buildDungeonRelicMod(
+  benefit: RelicModifier | undefined,
+  drawback: RelicModifier | undefined,
+): DungeonRelicMod | undefined {
   let visionRadiusDelta = 0;
   let floorHostilityDelta = 0;
 
-  for (const mod of [relic.benefit, relic.drawback]) {
+  for (const mod of [benefit, drawback]) {
     if (!isRecord(mod) || !Number.isFinite(mod.value)) {
       continue;
     }
@@ -829,19 +885,30 @@ function buildDungeonRelicMod(relic: DataRelicDef): DungeonRelicMod | undefined 
 }
 
 function mapRelic(relic: DataRelicDef): SimRelicDef {
-  const dungeonMod = buildDungeonRelicMod(relic);
-  const primaryEffect: TriggeredEffect = mapRelicModifierToEffect(relic.benefit);
-  const downsideEffect: TriggeredEffect = mapRelicModifierToEffect(relic.drawback);
+  const rawId = relic.id;
+  const rawName = relic.name;
+  const rawLore = relic.lore;
+  const rawCategory = relic.category;
+  const rawRarity = relic.rarity;
+  const rawBenefitText = relic.benefitText;
+  const rawDrawbackText = relic.drawbackText;
+  const benefitSnap = snapshotRelicModifier(relic.benefit);
+  const drawbackSnap = snapshotRelicModifier(relic.drawback);
+  const dungeonMod = buildDungeonRelicMod(benefitSnap, drawbackSnap);
+  const primaryEffect: TriggeredEffect = mapRelicModifierToEffect(benefitSnap);
+  const downsideEffect: TriggeredEffect = mapRelicModifierToEffect(drawbackSnap);
+  const validRarity: Rarity =
+    typeof rawRarity === 'string' && RARITY_SET.has(rawRarity) ? (rawRarity as Rarity) : 'common';
 
   return {
-    id: typeof relic.id === 'string' ? relic.id : '',
-    name: relic.name,
-    description: relic.lore,
-    category: mapRelicCategory(relic.category),
-    rarity: relic.rarity,
+    id: typeof rawId === 'string' ? rawId : '',
+    name: typeof rawName === 'string' ? rawName : '',
+    description: typeof rawLore === 'string' ? rawLore : '',
+    category: mapRelicCategory(rawCategory),
+    rarity: validRarity,
     synergyTags: collectDenseStrings(relic.synergyTags),
-    upsideSummary: relic.benefitText,
-    downsideSummary: relic.drawbackText,
+    upsideSummary: typeof rawBenefitText === 'string' ? rawBenefitText : '',
+    downsideSummary: typeof rawDrawbackText === 'string' ? rawDrawbackText : '',
     effects: [primaryEffect],
     ...(dungeonMod !== undefined ? { dungeonMod } : {}),
     downside: downsideEffect,
@@ -854,18 +921,34 @@ function isClan(value: string | undefined): value is Clan {
 
 function mapAffix(affix: DataAffixDef): SimAffixDef {
   // v1.3 lossless split: exact flat stat deltas (hpFlat/atkFlat/defFlat/spdFlat) + exact percentage bp (maxHpBp/atkBp/defBp).
-  const statMods = isRecord(affix.statMods) ? affix.statMods : {};
-  const statPctMods = isRecord(affix.statPctMods) ? affix.statPctMods : undefined;
+  const rawId = affix.id;
+  const rawName = affix.name;
+  const rawDescription = affix.description;
+  const rawRarity = affix.rarity;
+  const rawStatMods = affix.statMods;
+  const rawStatPctMods = affix.statPctMods;
+  const rawBonusTag = affix.bonusTag;
+  const rawBonusStatus = affix.bonusStatus;
+
+  const statMods = isRecord(rawStatMods) ? rawStatMods : {};
+  const statPctMods = isRecord(rawStatPctMods) ? rawStatPctMods : undefined;
   const hpFlat = toInt(statMods.hp ?? 0);
   const atkFlat = toInt(statMods.atk ?? 0);
   const defFlat = toInt(statMods.def ?? 0);
   const maxHpBp = toBp(statPctMods?.hp ?? 0);
   const atkBp = toBp(statPctMods?.atk ?? 0);
   const defBp = toBp(statPctMods?.def ?? 0);
-  const spdBase = Number.isFinite(statMods.spd) ? (statMods.spd ?? 0) : 0;
-  const spdPct = Number.isFinite(statPctMods?.spd) ? (statPctMods?.spd ?? 0) : 0;
+  const rawSpdBase = statMods.spd;
+  const rawSpdPct = statPctMods?.spd;
+  const spdBase = typeof rawSpdBase === 'number' && Number.isFinite(rawSpdBase) ? rawSpdBase : 0;
+  const spdPct = typeof rawSpdPct === 'number' && Number.isFinite(rawSpdPct) ? rawSpdPct : 0;
   const spdFlat = toSaturatedInt(spdBase + spdPct * AFFIX_REF_SPD);
-  const pactBonusBp = affix.bonusTag === 'bond' ? AFFIX_BOND_PACT_BP : 0;
+  const safeBonusTag = typeof rawBonusTag === 'string' ? rawBonusTag : undefined;
+  const safeBonusStatus: StatusId | undefined =
+    typeof rawBonusStatus === 'string' && STATUS_ID_SET.has(rawBonusStatus)
+      ? (rawBonusStatus as StatusId)
+      : undefined;
+  const pactBonusBp = safeBonusTag === 'bond' ? AFFIX_BOND_PACT_BP : 0;
 
   const statMod: AffixStatMod = {
     ...(hpFlat !== 0 ? { hpFlat } : {}),
@@ -880,14 +963,14 @@ function mapAffix(affix: DataAffixDef): SimAffixDef {
   const hasStatMod = Object.keys(statMod).length > 0;
 
   const effects: TriggeredEffect[] = [];
-  if (affix.bonusTag === 'guard') {
+  if (safeBonusTag === 'guard') {
     effects.push({
       hook: 'on_battle_start',
       op: { op: 'add_shield', amount: AFFIX_GUARD_SHIELD, target: 'self' },
     });
   }
-  if (affix.bonusStatus !== undefined) {
-    if (affix.bonusStatus === 'weakness') {
+  if (safeBonusStatus !== undefined) {
+    if (safeBonusStatus === 'weakness') {
       effects.push({
         hook: 'on_hit',
         oncePerBattle: true,
@@ -898,29 +981,31 @@ function mapAffix(affix: DataAffixDef): SimAffixDef {
       effects.push({
         hook: 'on_hit',
         oncePerBattle: true,
-        triggerStatusId: affix.bonusStatus,
+        triggerStatusId: safeBonusStatus,
         op: {
           op: 'apply_status',
-          statusId: affix.bonusStatus,
+          statusId: safeBonusStatus,
           stacks: 1,
           duration: DEFAULT_STATUS_DURATION,
-          target: affix.bonusStatus === 'ember' ? 'self' : 'enemy',
+          target: safeBonusStatus === 'ember' ? 'self' : 'enemy',
         },
       });
     }
   }
 
-  const clanAffinity: Clan | undefined = isClan(affix.bonusTag)
-    ? affix.bonusTag
-    : isClan(affix.bonusStatus)
-      ? affix.bonusStatus
+  const clanAffinity: Clan | undefined = isClan(safeBonusTag)
+    ? safeBonusTag
+    : isClan(safeBonusStatus)
+      ? safeBonusStatus
       : undefined;
+  const validRarity: Rarity =
+    typeof rawRarity === 'string' && RARITY_SET.has(rawRarity) ? (rawRarity as Rarity) : 'common';
 
   return {
-    id: affix.id,
-    name: affix.name,
-    description: affix.description,
-    rarity: affix.rarity,
+    id: typeof rawId === 'string' ? rawId : '',
+    name: typeof rawName === 'string' ? rawName : '',
+    description: typeof rawDescription === 'string' ? rawDescription : '',
+    rarity: validRarity,
     ...(clanAffinity !== undefined ? { clanAffinity } : {}),
     ...(hasStatMod ? { statMod } : {}),
     ...(effects.length > 0 ? { effects } : {}),
@@ -962,21 +1047,25 @@ function mapEncounterEnemySlots(
   const safeEnemies = alreadyDense ? enemies : collectDenseRecords(enemies);
   const slots: FloorEncounterEnemySlot[] = [];
   for (const slot of safeEnemies) {
-    if (typeof slot.speciesId !== 'string') {
+    const rawSpeciesId = slot.speciesId;
+    if (typeof rawSpeciesId !== 'string') {
       continue;
     }
-    const speciesId = slot.speciesId.trim();
+    const speciesId = rawSpeciesId.trim();
     if (speciesId.length === 0) {
       continue;
     }
+    const rawRow = slot.row;
+    const rawLevelScale = slot.levelScale;
+    const rawExtraShield = slot.extraShield;
     const extraShield =
-      slot.extraShield !== undefined && Number.isFinite(slot.extraShield)
-        ? toInt(slot.extraShield)
+      typeof rawExtraShield === 'number' && Number.isFinite(rawExtraShield)
+        ? toInt(rawExtraShield)
         : 0;
     slots.push({
       speciesId,
-      row: slot.row,
-      levelScaleBp: Math.max(1, toBp(slot.levelScale)),
+      row: rawRow === 'back' ? 'back' : 'front',
+      levelScaleBp: Math.max(1, toBp(rawLevelScale)),
       ...(extraShield > 0 ? { extraShield } : {}),
     });
   }
@@ -988,33 +1077,26 @@ function isHighTierLeadRarity(rarity: DataSpeciesDef['rarity'] | undefined): boo
 }
 
 function selectEncounterSlotsForTier(
-  enc: DataEncounterDef,
+  kind: DataEncounterDef['kind'],
   rarityById: ReadonlyMap<string, DataSpeciesDef['rarity']>,
-  denseEnemies?: readonly DataEncounterDef['enemies'][number][],
-): readonly DataEncounterDef['enemies'][number][] {
-  const safeEnemies = denseEnemies ?? collectDenseRecords(enc.enemies);
-  const validEnemies: DataEncounterDef['enemies'][number][] = [];
-  for (const slot of safeEnemies) {
-    if (typeof slot.speciesId === 'string' && slot.speciesId.trim().length > 0) {
-      validEnemies.push(slot);
-    }
+  authoredSlots: readonly FloorEncounterEnemySlot[],
+): readonly FloorEncounterEnemySlot[] {
+  if (kind === 'normal' || authoredSlots.length <= 1) {
+    return authoredSlots;
   }
-  if (enc.kind === 'normal' || validEnemies.length <= 1) {
-    return validEnemies;
-  }
-  if (enc.kind === 'boss') {
-    const highTierLeads = validEnemies.filter((slot) =>
-      isHighTierLeadRarity(rarityById.get(slot.speciesId.trim())),
+  if (kind === 'boss') {
+    const highTierLeads = authoredSlots.filter((slot) =>
+      isHighTierLeadRarity(rarityById.get(slot.speciesId)),
     );
     if (highTierLeads.length > 0) {
       return highTierLeads;
     }
-    const first = validEnemies[0];
+    const first = authoredSlots[0];
     return first !== undefined ? [first] : [];
   }
-  // enc.kind === 'elite': keep primary lead (index 0) and any rare/boss co-guardians; exclude common/uncommon sidekicks
-  return validEnemies.filter(
-    (slot, index) => index === 0 || isHighTierLeadRarity(rarityById.get(slot.speciesId.trim())),
+  // kind === 'elite': keep primary lead (index 0) and any rare/boss co-guardians; exclude common/uncommon sidekicks
+  return authoredSlots.filter(
+    (slot, index) => index === 0 || isHighTierLeadRarity(rarityById.get(slot.speciesId)),
   );
 }
 
@@ -1034,6 +1116,7 @@ function mapEncounters(
   }
   const deduped = new Map<string, MutableEncounterEntry>();
   const authoredWeightById = new Map<string, number>();
+  const seenEncounterIds = new Set<string>();
 
   for (const enc of encounters) {
     let floorMin: number;
@@ -1046,38 +1129,40 @@ function mapEncounters(
     let validEnemyIds: readonly string[];
     let selectedSpeciesIds: readonly string[];
     try {
-      if (!isRecord(enc) || !Number.isFinite(enc.weight) || enc.weight <= 0) {
+      if (!isRecord(enc)) {
         continue;
       }
+      const rawWeight = enc.weight;
+      if (!Number.isFinite(rawWeight) || rawWeight <= 0) {
+        continue;
+      }
+      const rawKind = enc.kind;
       floorMin = Math.max(1, toInt(enc.floorMin));
       floorMax = Math.max(floorMin, toInt(enc.floorMax));
-      tier = mapEncounterTier(enc.kind);
-      weight = Math.max(1, Math.min(MAX_ENCOUNTER_WEIGHT, toInt(enc.weight)));
+      tier = mapEncounterTier(rawKind);
+      weight = Math.max(1, Math.min(MAX_ENCOUNTER_WEIGHT, toInt(rawWeight)));
       const denseEnemies = collectDenseRecords(enc.enemies);
       authoredSlots = mapEncounterEnemySlots(denseEnemies, true);
-      encounterId = typeof enc.id === 'string' ? enc.id.trim() : '';
+      const rawEncId = enc.id;
+      encounterId = typeof rawEncId === 'string' ? rawEncId.trim() : '';
       disallowEvade = enc.allowEvade === false;
-      validEnemyIds = denseEnemies
-        .filter((other) => typeof other.speciesId === 'string')
-        .map((other) => other.speciesId.trim())
-        .filter((otherId) => otherId.length > 0);
-      const selected: string[] = [];
-      for (const slot of selectEncounterSlotsForTier(enc, rarityById, denseEnemies)) {
-        if (!isRecord(slot) || typeof slot.speciesId !== 'string') {
-          continue;
-        }
-        const speciesId = slot.speciesId.trim();
-        if (speciesId.length > 0) {
-          selected.push(speciesId);
-        }
-      }
-      selectedSpeciesIds = selected;
+      validEnemyIds = authoredSlots.map((slot) => slot.speciesId);
+      selectedSpeciesIds = selectEncounterSlotsForTier(rawKind, rarityById, authoredSlots).map(
+        (slot) => slot.speciesId,
+      );
     } catch {
       // Skip hostile throwing encounter entry atomically without wiping valid sibling encounters
       continue;
     }
 
-    if (encounterId.length > 0 && !authoredWeightById.has(encounterId)) {
+    if (selectedSpeciesIds.length === 0) {
+      continue;
+    }
+    if (encounterId.length > 0) {
+      if (seenEncounterIds.has(encounterId)) {
+        continue;
+      }
+      seenEncounterIds.add(encounterId);
       authoredWeightById.set(encounterId, weight);
     }
 
@@ -1332,13 +1417,14 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
     };
   }
   const safeSpecies = safeReadCollection<DataSpeciesDef>(dataset, 'species');
-  const safeSkills = dedupeByFirstId(safeReadCollection<DataSkillDef>(dataset, 'skills'));
-  const safeAffixes = dedupeByFirstId(safeReadCollection<DataAffixDef>(dataset, 'affixes'));
-  const safeRelics = dedupeByFirstId(safeReadCollection<DataRelicDef>(dataset, 'relics'));
-  const safeEncounters = dedupeByFirstId(safeReadCollection<DataEncounterDef>(dataset, 'encounters'), true);
+  const safeSkills = safeReadCollection<DataSkillDef>(dataset, 'skills');
+  const safeAffixes = safeReadCollection<DataAffixDef>(dataset, 'affixes');
+  const safeRelics = safeReadCollection<DataRelicDef>(dataset, 'relics');
+  const safeEncounters = safeReadCollection<DataEncounterDef>(dataset, 'encounters');
 
-  const uniqueSpecies = dedupeByFirstId(safeSpecies);
-  const mappedSpecies = safeMapItems(uniqueSpecies, mapSpecies);
+  // Map first, then deduplicate on materialized plain outputs so throwing/invalid first entries
+  // never poison valid duplicate siblings and flipping .id getters cannot emit duplicate IDs.
+  const mappedSpecies = dedupeByFirstId(safeMapItems(safeSpecies, mapSpecies));
   const speciesIdSet = new Set<string>();
   const clanSpeciesCounts = new Map<string, number>();
   for (const mapped of mappedSpecies) {
@@ -1349,9 +1435,9 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
       }
     }
   }
-  const mappedSkills = safeMapItems(safeSkills, mapSkill);
-  const mappedAffixes = safeMapItems(safeAffixes, mapAffix);
-  const mappedRelics = safeMapItems(safeRelics, mapRelic);
+  const mappedSkills = dedupeByFirstId(safeMapItems(safeSkills, mapSkill));
+  const mappedAffixes = dedupeByFirstId(safeMapItems(safeAffixes, mapAffix));
+  const mappedRelics = dedupeByFirstId(safeMapItems(safeRelics, mapRelic));
   const relicIdSet = new Set<string>();
   for (const r of mappedRelics) {
     if (typeof r.id === 'string' && r.id.length > 0) {

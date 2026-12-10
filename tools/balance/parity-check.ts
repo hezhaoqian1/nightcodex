@@ -257,11 +257,18 @@ export function verifyLiveBenchLockstep(
   seeds: readonly number[],
   maxFloors?: number,
 ): LiveLockstepReport {
-  if (!Array.isArray(seeds) || seeds.length === 0) {
+  if (!Array.isArray(seeds)) {
+    throw new RangeError('seeds must be a non-empty array of uint32 integers.');
+  }
+  const seedLen = seeds.length;
+  if (seedLen === 0) {
     throw new RangeError('seeds must be a non-empty array of uint32 integers.');
   }
   const normalizedSeeds: number[] = [];
-  for (let i = 0; i < seeds.length; i += 1) {
+  for (let i = 0; i < seedLen; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(seeds, i)) {
+      throw new RangeError(`Invalid seed at index ${String(i)}: sparse hole.`);
+    }
     const raw = seeds[i];
     if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0 || raw > 0xffffffff) {
       throw new RangeError(
@@ -1126,11 +1133,13 @@ export function runLegacyVsRealParitySuite(
 ): LegacyParitySuiteReport {
   let selectedSpecs = LEGACY_PARITY_SCENARIOS;
   if (scenarioIds !== undefined) {
-    if (
-      !Array.isArray(scenarioIds) ||
-      scenarioIds.length === 0 ||
-      scenarioIds.length > LEGACY_PARITY_SCENARIOS.length
-    ) {
+    if (!Array.isArray(scenarioIds)) {
+      throw new RangeError(
+        `Invalid scenarioIds: expected a non-empty array of 1..${String(LEGACY_PARITY_SCENARIOS.length)} scenario IDs.`,
+      );
+    }
+    const scenarioCount = scenarioIds.length;
+    if (scenarioCount === 0 || scenarioCount > LEGACY_PARITY_SCENARIOS.length) {
       throw new RangeError(
         `Invalid scenarioIds: expected a non-empty array of 1..${String(LEGACY_PARITY_SCENARIOS.length)} scenario IDs.`,
       );
@@ -1138,8 +1147,8 @@ export function runLegacyVsRealParitySuite(
     const known = new Set(LEGACY_PARITY_SCENARIOS.map((s) => s.id));
     const requested = new Set<string>();
     const unknown: string[] = [];
-    for (let i = 0; i < scenarioIds.length; i += 1) {
-      if (!(i in scenarioIds)) {
+    for (let i = 0; i < scenarioCount; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(scenarioIds, i)) {
         throw new RangeError(`Invalid scenarioIds[${String(i)}]: sparse hole is not allowed.`);
       }
       const id = scenarioIds[i];
@@ -1579,19 +1588,30 @@ function printUsage(): void {
   );
 }
 
-function assertValidCliArgs(args: unknown): asserts args is readonly string[] {
-  if (!Array.isArray(args) || args.length > 1024) {
+function snapshotValidCliArgs(args: unknown): readonly string[] {
+  if (!Array.isArray(args)) {
     throw new RangeError('Invalid args: expected a dense array of string arguments.');
   }
-  for (let i = 0; i < args.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(args, i) || typeof args[i] !== 'string') {
+  const len = args.length;
+  if (len > 1024) {
+    throw new RangeError('Invalid args: expected a dense array of string arguments.');
+  }
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(args, i)) {
       throw new RangeError(`Invalid args[${String(i)}]: expected a string.`);
     }
+    const arg = args[i];
+    if (typeof arg !== 'string') {
+      throw new RangeError(`Invalid args[${String(i)}]: expected a string.`);
+    }
+    out.push(arg);
   }
+  return out;
 }
 
 export function findUnknownFlags(args: readonly string[]): readonly string[] {
-  assertValidCliArgs(args);
+  const safeArgs = snapshotValidCliArgs(args);
   const knownFlags = new Set([
     '--verbose',
     '--all-diffs',
@@ -1604,7 +1624,7 @@ export function findUnknownFlags(args: readonly string[]): readonly string[] {
   ]);
   const knownPrefixes = ['--scenario=', '--seeds=', '--max-floors='];
   const unknown: string[] = [];
-  for (const arg of args) {
+  for (const arg of safeArgs) {
     if (!knownFlags.has(arg) && !knownPrefixes.some((prefix) => arg.startsWith(prefix))) {
       unknown.push(arg);
     }
@@ -1613,12 +1633,12 @@ export function findUnknownFlags(args: readonly string[]): readonly string[] {
 }
 
 export function parseParityCliArgs(args: readonly string[]): ParityCliParseResult {
-  assertValidCliArgs(args);
-  if (args.includes('--help') || args.includes('-h')) {
+  const safeArgs = snapshotValidCliArgs(args);
+  if (safeArgs.includes('--help') || safeArgs.includes('-h')) {
     return { kind: 'help' };
   }
 
-  const unknownFlags = findUnknownFlags(args);
+  const unknownFlags = findUnknownFlags(safeArgs);
   if (unknownFlags.length > 0) {
     return { kind: 'error', message: `Unknown option(s): ${unknownFlags.join(', ')}` };
   }
@@ -1633,7 +1653,7 @@ export function parseParityCliArgs(args: readonly string[]): ParityCliParseResul
   let maxFloors = DEFAULT_MAX_FLOORS;
   let scenarioIds: readonly string[] | undefined;
 
-  for (const arg of args) {
+  for (const arg of safeArgs) {
     if (arg === '--verbose') {
       verbose = true;
       continue;

@@ -2131,64 +2131,107 @@ export function computeEvadeDecisionThreshold(evadeCostDelta: number): {
   return { evadeCostBp, hpRatioThreshold, fleeHostilityDelta, visionRadiusDelta };
 }
 
-function validateSimRunOptions(options?: SimRunOptions): void {
-  if (
-    options !== undefined &&
-    (options === null || typeof options !== 'object' || Array.isArray(options))
-  ) {
+function normalizeSimRunOptions(options?: SimRunOptions): SimRunOptions | undefined {
+  if (options === undefined) {
+    return undefined;
+  }
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
     throw new RangeError('Invalid options: expected an object or undefined.');
   }
+  const maxFloor = options.maxFloor;
   if (
-    options?.maxFloor !== undefined &&
-    (!Number.isInteger(options.maxFloor) ||
-      options.maxFloor < 1 ||
-      options.maxFloor > MAX_SIM_FLOOR)
+    maxFloor !== undefined &&
+    (!Number.isInteger(maxFloor) || maxFloor < 1 || maxFloor > MAX_SIM_FLOOR)
   ) {
     throw new RangeError(
-      `Invalid maxFloor: ${safeFormatValue(options.maxFloor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+      `Invalid maxFloor: ${safeFormatValue(maxFloor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
     );
   }
+  const codexCompletionBonus = options.codexCompletionBonus;
   if (
-    options?.codexCompletionBonus !== undefined &&
-    (typeof options.codexCompletionBonus !== 'number' ||
-      !Number.isFinite(options.codexCompletionBonus) ||
-      options.codexCompletionBonus < MIN_CODEX_COMPLETION_BONUS ||
-      options.codexCompletionBonus > MAX_CODEX_COMPLETION_BONUS)
+    codexCompletionBonus !== undefined &&
+    (typeof codexCompletionBonus !== 'number' ||
+      !Number.isFinite(codexCompletionBonus) ||
+      codexCompletionBonus < MIN_CODEX_COMPLETION_BONUS ||
+      codexCompletionBonus > MAX_CODEX_COMPLETION_BONUS)
   ) {
     throw new RangeError(
-      `Invalid codexCompletionBonus: ${safeFormatValue(options.codexCompletionBonus)}. Expected a finite number in [${String(MIN_CODEX_COMPLETION_BONUS)}, ${String(MAX_CODEX_COMPLETION_BONUS)}].`,
+      `Invalid codexCompletionBonus: ${safeFormatValue(codexCompletionBonus)}. Expected a finite number in [${String(MIN_CODEX_COMPLETION_BONUS)}, ${String(MAX_CODEX_COMPLETION_BONUS)}].`,
     );
   }
-  if (options?.startingSpeciesIds !== undefined) {
-    const ids = options.startingSpeciesIds;
-    if (!Array.isArray(ids) || ids.length < 1 || ids.length > 3) {
+  const recordTrace = options.recordTrace;
+  if (recordTrace !== undefined && typeof recordTrace !== 'boolean') {
+    throw new RangeError(`Invalid recordTrace: ${safeFormatValue(recordTrace)}. Expected a boolean or undefined.`);
+  }
+  let startingSpeciesIds: SimRunOptions['startingSpeciesIds'] | undefined;
+  const rawStartingSpecies = options.startingSpeciesIds;
+  if (rawStartingSpecies !== undefined) {
+    if (!Array.isArray(rawStartingSpecies)) {
       throw new RangeError(
         `Invalid startingSpeciesIds: expected an array of 1..3 species IDs.`,
       );
     }
-    for (let i = 0; i < ids.length; i += 1) {
-      if (!(i in ids) || typeof ids[i] !== 'string' || ids[i]!.length === 0) {
+    const len = rawStartingSpecies.length;
+    if (len < 1 || len > 3) {
+      throw new RangeError(
+        `Invalid startingSpeciesIds: expected an array of 1..3 species IDs.`,
+      );
+    }
+    const snap: string[] = [];
+    for (let i = 0; i < len; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawStartingSpecies, i)) {
         throw new RangeError(
           `Invalid startingSpeciesIds[${String(i)}]: expected a non-empty string.`,
         );
       }
+      const spId = rawStartingSpecies[i];
+      if (typeof spId !== 'string' || spId.length === 0) {
+        throw new RangeError(
+          `Invalid startingSpeciesIds[${String(i)}]: expected a non-empty string.`,
+        );
+      }
+      snap.push(spId);
     }
+    startingSpeciesIds = snap as unknown as SimRunOptions['startingSpeciesIds'];
   }
-  if (options?.startingRelicIds !== undefined) {
-    const rIds = options.startingRelicIds;
-    if (!Array.isArray(rIds) || rIds.length > 10_000) {
+  let startingRelicIds: readonly string[] | undefined;
+  const rawStartingRelics = options.startingRelicIds;
+  if (rawStartingRelics !== undefined) {
+    if (!Array.isArray(rawStartingRelics)) {
       throw new RangeError(
         `Invalid startingRelicIds: expected a dense array of relic ID strings.`,
       );
     }
-    for (let i = 0; i < rIds.length; i += 1) {
-      if (!(i in rIds) || typeof rIds[i] !== 'string') {
+    const len = rawStartingRelics.length;
+    if (len > 10_000) {
+      throw new RangeError(
+        `Invalid startingRelicIds: expected a dense array of relic ID strings.`,
+      );
+    }
+    const snap: string[] = [];
+    for (let i = 0; i < len; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawStartingRelics, i)) {
         throw new RangeError(
           `Invalid startingRelicIds[${String(i)}]: expected a string.`,
         );
       }
+      const rId = rawStartingRelics[i];
+      if (typeof rId !== 'string') {
+        throw new RangeError(
+          `Invalid startingRelicIds[${String(i)}]: expected a string.`,
+        );
+      }
+      snap.push(rId);
     }
+    startingRelicIds = snap;
   }
+  return {
+    ...(maxFloor !== undefined ? { maxFloor } : {}),
+    ...(codexCompletionBonus !== undefined ? { codexCompletionBonus } : {}),
+    ...(recordTrace !== undefined ? { recordTrace } : {}),
+    ...(startingSpeciesIds !== undefined ? { startingSpeciesIds } : {}),
+    ...(startingRelicIds !== undefined ? { startingRelicIds } : {}),
+  };
 }
 
 function resolveEffectiveMaxFloor(datasetMaxFloor: number, options?: SimRunOptions): number {
@@ -2219,9 +2262,9 @@ export function simulateRun(
 ): RunResult {
   assertValidDatasetObject(dataset);
   const validSeed = normalizeValidSeed(seed);
-  validateSimRunOptions(options);
+  const normalizedOptions = normalizeSimRunOptions(options);
   const index = getDatasetIndex(dataset);
-  return simulateRunWithIndex(dataset, validSeed, options, index);
+  return simulateRunWithIndex(dataset, validSeed, normalizedOptions, index);
 }
 
 function simulateRunWithIndex(
@@ -2593,9 +2636,9 @@ export function createBatchSimulationAccumulator(
   options?: SimRunOptions,
 ): BatchSimulationAccumulator {
   assertValidDatasetObject(dataset);
-  validateSimRunOptions(options);
+  const normalizedOptions = normalizeSimRunOptions(options);
   const index = getDatasetIndex(dataset);
-  const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, options);
+  const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, normalizedOptions);
 
   let seedCount = 0;
   let clearedCount = 0;
@@ -2682,8 +2725,12 @@ export function createBatchSimulationAccumulator(
     if (!Array.isArray(rawBattles)) {
       throw new RangeError('Invalid run.battles: expected an array.');
     }
+    const battleCount = rawBattles.length;
+    if (battleCount > 10_000) {
+      throw new RangeError(`Invalid run.battles length: ${String(battleCount)}.`);
+    }
     let combatBattleCount = 0;
-    for (let i = 0; i < rawBattles.length; i += 1) {
+    for (let i = 0; i < battleCount; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(rawBattles, i)) {
         throw new RangeError(`Invalid run.battles[${String(i)}]: sparse hole.`);
       }
@@ -2703,8 +2750,12 @@ export function createBatchSimulationAccumulator(
     if (!Array.isArray(rawStartingSpecies)) {
       throw new RangeError('Invalid run.startingSpeciesIds: expected an array.');
     }
+    const startingSpeciesCount = rawStartingSpecies.length;
+    if (startingSpeciesCount > 1_000) {
+      throw new RangeError(`Invalid run.startingSpeciesIds length: ${String(startingSpeciesCount)}.`);
+    }
     const startingSpeciesIds: string[] = [];
-    for (let i = 0; i < rawStartingSpecies.length; i += 1) {
+    for (let i = 0; i < startingSpeciesCount; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(rawStartingSpecies, i)) {
         throw new RangeError(`Invalid run.startingSpeciesIds[${String(i)}].`);
       }
@@ -2718,8 +2769,12 @@ export function createBatchSimulationAccumulator(
     if (!Array.isArray(rawAcquiredRelics)) {
       throw new RangeError('Invalid run.acquiredRelicIds: expected an array.');
     }
+    const acquiredRelicCount = rawAcquiredRelics.length;
+    if (acquiredRelicCount > 1_000) {
+      throw new RangeError(`Invalid run.acquiredRelicIds length: ${String(acquiredRelicCount)}.`);
+    }
     const acquiredRelicIds: string[] = [];
-    for (let i = 0; i < rawAcquiredRelics.length; i += 1) {
+    for (let i = 0; i < acquiredRelicCount; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(rawAcquiredRelics, i)) {
         throw new RangeError(`Invalid run.acquiredRelicIds[${String(i)}].`);
       }
@@ -3027,17 +3082,24 @@ export function runBatchSimulation(
   options?: SimRunOptions,
 ): BatchReport {
   assertValidDatasetObject(dataset);
-  validateSimRunOptions(options);
+  const normalizedOptions = normalizeSimRunOptions(options);
   if (!Array.isArray(seeds)) {
     throw new RangeError('seeds must be an array of safe integers.');
   }
+  const seedLen = seeds.length;
   const normalizedSeeds: number[] = [];
-  for (let i = 0; i < seeds.length; i += 1) {
+  for (let i = 0; i < seedLen; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(seeds, i)) {
+      throw new RangeError(`Invalid seeds[${String(i)}]: sparse hole.`);
+    }
     normalizedSeeds.push(normalizeValidSeed(seeds[i]!, `seeds[${String(i)}]`));
   }
   const index = getDatasetIndex(dataset);
-  const acc = createBatchSimulationAccumulator(dataset, options);
-  const batchRunOptions: SimRunOptions = { ...options, recordTrace: false };
+  const acc = createBatchSimulationAccumulator(dataset, normalizedOptions);
+  const batchRunOptions: SimRunOptions =
+    normalizedOptions !== undefined
+      ? { ...normalizedOptions, recordTrace: false }
+      : { recordTrace: false };
 
   for (const seed of normalizedSeeds) {
     acc.addRun(simulateRunWithIndex(dataset, seed, batchRunOptions, index));
@@ -3283,13 +3345,16 @@ export function runStandaloneBattleTrace(
     );
   }
   const rawStarters = config.starterSpeciesIds;
-  if (!Array.isArray(rawStarters) || rawStarters.length === 0 || rawStarters.length > 3) {
+  if (!Array.isArray(rawStarters)) {
     throw new RangeError('runStandaloneBattleTrace requires starterSpeciesIds as an array of 1..3 species IDs.');
   }
   const starterCount = rawStarters.length;
+  if (starterCount === 0 || starterCount > 3) {
+    throw new RangeError('runStandaloneBattleTrace requires starterSpeciesIds as an array of 1..3 species IDs.');
+  }
   const starterSpeciesIds: string[] = [];
   for (let i = 0; i < starterCount; i += 1) {
-    if (!(i in rawStarters)) {
+    if (!Object.prototype.hasOwnProperty.call(rawStarters, i)) {
       throw new RangeError(`Invalid starterSpeciesIds[${String(i)}]: expected a non-empty string.`);
     }
     const id = rawStarters[i];
@@ -3321,29 +3386,38 @@ export function runStandaloneBattleTrace(
     );
   }
   const rawActions = config.actions;
-  if (!Array.isArray(rawActions) || rawActions.length > 10_000) {
+  if (!Array.isArray(rawActions)) {
     throw new RangeError('Invalid config.actions: expected a dense array of action objects.');
   }
   const actionCount = rawActions.length;
+  if (actionCount > 10_000) {
+    throw new RangeError('Invalid config.actions: expected a dense array of action objects.');
+  }
   const actions: StandaloneBattleTraceConfig['actions'][number][] = [];
   for (let i = 0; i < actionCount; i += 1) {
-    if (!(i in rawActions)) {
+    if (!Object.prototype.hasOwnProperty.call(rawActions, i)) {
       throw new RangeError(
         `Invalid config.actions[${String(i)}]: expected action type in ('use_skill', 'switch_active', 'attempt_pact').`,
       );
     }
     const act = rawActions[i];
-    if (
-      act === null ||
-      typeof act !== 'object' ||
-      Array.isArray(act) ||
-      (act.type !== 'use_skill' && act.type !== 'switch_active' && act.type !== 'attempt_pact')
-    ) {
+    if (act === null || typeof act !== 'object' || Array.isArray(act)) {
       throw new RangeError(
         `Invalid config.actions[${String(i)}]: expected action type in ('use_skill', 'switch_active', 'attempt_pact').`,
       );
     }
-    actions.push(act);
+    const actType = act.type;
+    if (actType === 'use_skill') {
+      actions.push({ type: 'use_skill', skillIndex: act.skillIndex });
+    } else if (actType === 'switch_active') {
+      actions.push({ type: 'switch_active', partyIndex: act.partyIndex });
+    } else if (actType === 'attempt_pact') {
+      actions.push({ type: 'attempt_pact' });
+    } else {
+      throw new RangeError(
+        `Invalid config.actions[${String(i)}]: expected action type in ('use_skill', 'switch_active', 'attempt_pact').`,
+      );
+    }
   }
 
   const { speciesMap, skillMap } = getDatasetIndex(dataset);
@@ -3881,20 +3955,31 @@ export function formatSimHelp(): string {
   ].join('\n');
 }
 
-function assertValidSimCliArgs(args: unknown): asserts args is readonly string[] {
-  if (!Array.isArray(args) || args.length > 1024) {
+function snapshotValidSimCliArgs(args: unknown): readonly string[] {
+  if (!Array.isArray(args)) {
     throw new RangeError('Invalid args: expected a dense array of string arguments.');
   }
-  for (let i = 0; i < args.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(args, i) || typeof args[i] !== 'string') {
+  const len = args.length;
+  if (len > 1024) {
+    throw new RangeError('Invalid args: expected a dense array of string arguments.');
+  }
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(args, i)) {
       throw new RangeError(`Invalid args[${String(i)}]: expected a string.`);
     }
+    const arg = args[i];
+    if (typeof arg !== 'string') {
+      throw new RangeError(`Invalid args[${String(i)}]: expected a string.`);
+    }
+    out.push(arg);
   }
+  return out;
 }
 
 export function parseSimCliArgs(args: readonly string[]): SimCliParseResult {
-  assertValidSimCliArgs(args);
-  if (args.includes('--help') || args.includes('-h')) {
+  const safeArgs = snapshotValidSimCliArgs(args);
+  if (safeArgs.includes('--help') || safeArgs.includes('-h')) {
     return { kind: 'help' };
   }
 
@@ -3904,7 +3989,7 @@ export function parseSimCliArgs(args: readonly string[]): SimCliParseResult {
   let maxFloor: number | undefined;
   let codexBonus = 0;
 
-  for (const arg of args) {
+  for (const arg of safeArgs) {
     if (arg === '--single') {
       single = true;
       continue;

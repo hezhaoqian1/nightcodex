@@ -507,31 +507,54 @@ function getCachedCanonicalWins(
   return wins;
 }
 
-const noopAffixWinsCache = new Map<string, number>();
+const singleAffixSeedCleared = new Map<string, Map<number, boolean>>();
+const NOOP_AFFIX_DEF = {
+  id: 'affix_noop_cached',
+  name: '平纹',
+  rarity: 'common' as const,
+  statMods: {},
+  bonusTag: 'ref',
+  description: '无效果对照词条。',
+};
 
-function getCachedNoopAffixWins(seedStart: number, count: number): number {
-  const key = `${String(seedStart)}:${String(count)}`;
-  const cached = noopAffixWinsCache.get(key);
-  if (cached !== undefined) {
-    return cached;
+function getCachedSingleAffixWins(
+  affixId: string | null,
+  squad: readonly [string, string, string] | undefined,
+  seedStart: number,
+  count: number,
+): number {
+  const key = `${affixId ?? '__noop__'}|${squad !== undefined ? squad.join(',') : ''}`;
+  let seedMap = singleAffixSeedCleared.get(key);
+  if (seedMap === undefined) {
+    seedMap = new Map<number, boolean>();
+    singleAffixSeedCleared.set(key, seedMap);
   }
-  const noop = {
-    id: 'affix_noop_cached',
-    name: '平纹',
-    rarity: 'common' as const,
-    statMods: {},
-    bonusTag: 'ref',
-    description: '无效果对照词条。',
-  };
-  const ds: CodexDataset = { ...CODEX_DATASET, affixes: [noop] };
+  let ds: CodexDataset | undefined;
   let wins = 0;
   for (let i = 0; i < count; i += 1) {
-    if (simulateRun(ds, seedStart + i, { maxFloor: 5 }).cleared) {
+    const seed = seedStart + i;
+    let cleared = seedMap.get(seed);
+    if (cleared === undefined) {
+      if (ds === undefined) {
+        const target =
+          affixId === null ? NOOP_AFFIX_DEF : CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
+        ds = { ...CODEX_DATASET, affixes: [target] };
+      }
+      cleared = simulateRun(ds, seed, {
+        maxFloor: 5,
+        ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
+      }).cleared;
+      seedMap.set(seed, cleared);
+    }
+    if (cleared) {
       wins += 1;
     }
   }
-  noopAffixWinsCache.set(key, wins);
   return wins;
+}
+
+function getCachedNoopAffixWins(seedStart: number, count: number): number {
+  return getCachedSingleAffixWins(null, undefined, seedStart, count);
 }
 
 const singleAffixPooled6kCache = new Map<string, number>();
@@ -4039,23 +4062,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     }
 
     // 2. Batch 5C-1 affix integrity: all 4 new Rare clan affixes beat Uncommon peers, and all 8 Common/Uncommon affixes beat noop (N=800 OOS 96001..96800; N=4000 for tight sealAfSq after 84-pool expansion)
-    const evalAffix5C = (affixId: string | null, squad: readonly [string, string, string], runs = 800): number => {
-      const target = affixId === null ? undefined : CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
-      const noop = {
-        id: 'affix_noop_5c1',
-        name: '平纹',
-        rarity: 'common' as const,
-        statMods: {},
-        bonusTag: 'ref',
-        description: '无效果对照词条。',
-      };
-      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [target ?? noop] };
-      let w = 0;
-      for (let i = 0; i < runs; i += 1) {
-        if (simulateRun(ds, 96001 + i, { maxFloor: 5, startingSpeciesIds: squad }).cleared) w += 1;
-      }
-      return w;
-    };
+    const evalAffix5C = (affixId: string | null, squad: readonly [string, string, string], runs = 800): number =>
+      getCachedSingleAffixWins(affixId, squad, 96001, runs);
 
     const corDmgSq: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'corrode_fume'];
     const miasmaW = evalAffix5C('affix_miasma_tide', corDmgSq);
@@ -4422,30 +4430,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   it('validates Batch 5D-1 +12 affixes (non-trap vs noop, calibrated C/U/R bands, and Rare-vs-Uncommon tier integrity)', () => {
     expect(CODEX_DATASET.affixes.length).toBeGreaterThanOrEqual(84);
 
-    const evalAffix5D = (affixId: string | null, squad?: readonly [string, string, string], runs = 800): number => {
-      const target = affixId === null ? undefined : CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
-      const noop = {
-        id: 'affix_noop_5d1',
-        name: '平纹',
-        rarity: 'common' as const,
-        statMods: {},
-        bonusTag: 'ref',
-        description: '无效果对照词条。',
-      };
-      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [target ?? noop] };
-      let w = 0;
-      for (let i = 0; i < runs; i += 1) {
-        if (
-          simulateRun(ds, 96001 + i, {
-            maxFloor: 5,
-            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
-          }).cleared
-        ) {
-          w += 1;
-        }
-      }
-      return w;
-    };
+    const evalAffix5D = (affixId: string | null, squad?: readonly [string, string, string], runs = 800): number =>
+      getCachedSingleAffixWins(affixId, squad, 96001, runs);
 
     // 1. All 12 Batch 5D-1 affixes strictly beat noop and keep strictly disjoint C < U < R calibrated power bands on random OOS (N=4000 on 96001 for reduced 72-species/96-relic/126-encounter variance; 72-species noop baseline raises ~1pp so Rare floor is 13.0pp while staying strictly above all Uncommon peers)
     const randBase = getCachedNoopAffixWins(96001, 4000);
@@ -4703,30 +4689,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       squad?: readonly [string, string, string],
       seedStart = 96001,
       runs = 800,
-    ): number => {
-      const target = affixId === null ? undefined : CODEX_DATASET.affixes.find((a) => a.id === affixId)!;
-      const noop = {
-        id: 'affix_noop_6b',
-        name: '平纹',
-        rarity: 'common' as const,
-        statMods: {},
-        bonusTag: 'ref',
-        description: '无效果对照词条。',
-      };
-      const ds: CodexDataset = { ...CODEX_DATASET, affixes: [target ?? noop] };
-      let w = 0;
-      for (let i = 0; i < runs; i += 1) {
-        if (
-          simulateRun(ds, seedStart + i, {
-            maxFloor: 5,
-            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
-          }).cleared
-        ) {
-          w += 1;
-        }
-      }
-      return w;
-    };
+    ): number => getCachedSingleAffixWins(affixId, squad, seedStart, runs);
 
     // 1. All 12 new affixes beat noop, stay inside calibrated strictly-disjoint C < U < R rarity power bands on random OOS (N=4000 for 72-species/126-encounter variance; aligned with Batch 5D-1 Common floor [1.5, 12.0]pp as noop baseline lifts), and all 4 Rares obey <= 32.0% isolated cap
     const randBase = getCachedNoopAffixWins(96001, 4000);

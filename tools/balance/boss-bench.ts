@@ -288,9 +288,16 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
     }
     return val;
   };
+  const rowCount = rows.length;
+  if (rowCount > 10_000) {
+    throw new RangeError(`Invalid rows length: ${String(rowCount)}. Expected <= 10000.`);
+  }
   let totalFights = 0, f5Fights = 0, wins = 0, losses = 0, timeouts = 0;
   let turns = 0, dmg = 0, fainted = 0, p2 = 0, f5P3 = 0, tele = 0, inter = 0, unl = 0;
-  for (let i = 0; i < rows.length; i += 1) {
+  for (let i = 0; i < rowCount; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rows, i)) {
+      throw new RangeError(`Invalid row at index ${String(i)}`);
+    }
     const r = rows[i];
     if (r === null || r === undefined || typeof r !== 'object' || Array.isArray(r)) {
       throw new RangeError(`Invalid row at index ${String(i)}`);
@@ -323,13 +330,14 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
         `Inconsistent ultimate counts at row index ${String(i)}: interrupted(${String(rInter)})+unleashed(${String(rUnl)}) > telegraphed(${String(rTele)})`,
       );
     }
-    if (r.floor !== 3 && r.floor !== 5) {
-      throw new RangeError(`Invalid floor at row index ${String(i)}: ${safeFormatValue(r.floor)}`);
+    const rFloor = r.floor;
+    if (rFloor !== 3 && rFloor !== 5) {
+      throw new RangeError(`Invalid floor at row index ${String(i)}: ${safeFormatValue(rFloor)}`);
     }
     totalFights += rFights; wins += rWins; losses += rLosses; timeouts += rTimeouts;
     turns += rAvgTurns * rFights; dmg += rAvgDmg * rFights; fainted += rAvgFainted * rFights;
     p2 += rP2 * rFights;
-    if (r.floor === 5) { f5Fights += rFights; f5P3 += rP3 * rFights; }
+    if (rFloor === 5) { f5Fights += rFights; f5P3 += rP3 * rFights; }
     tele += rTele; inter += rInter; unl += rUnl;
     if (
       !Number.isSafeInteger(totalFights) ||
@@ -370,17 +378,27 @@ export function runBossBenchmark(options: BossBenchOptions = {}): BossBenchRepor
   const seed = rawSeed === 0 ? 0 : rawSeed;
   const rawBossIds: readonly BossCaseId[] = options.bossIds ?? BOSS_CASES.map((c) => c.id);
   const rawProfiles: readonly BenchProfileId[] = options.profiles ?? BENCH_PROFILES;
-  if (!Array.isArray(rawBossIds) || rawBossIds.length === 0 || rawBossIds.length > BOSS_CASES.length) {
+  if (!Array.isArray(rawBossIds)) {
     throw new RangeError('bossIds must be a non-empty array of unique BossCaseIds');
   }
-  if (!Array.isArray(rawProfiles) || rawProfiles.length === 0 || rawProfiles.length > BENCH_PROFILES.length) {
+  const bossCount = rawBossIds.length;
+  if (bossCount === 0 || bossCount > BOSS_CASES.length) {
+    throw new RangeError('bossIds must be a non-empty array of unique BossCaseIds');
+  }
+  if (!Array.isArray(rawProfiles)) {
+    throw new RangeError('profiles must be a non-empty array of unique BenchProfileIds');
+  }
+  const profileCount = rawProfiles.length;
+  if (profileCount === 0 || profileCount > BENCH_PROFILES.length) {
     throw new RangeError('profiles must be a non-empty array of unique BenchProfileIds');
   }
   const bossIds: BossCaseId[] = [];
   const profiles: BenchProfileId[] = [];
   const seenBoss = new Set<string>(), seenProf = new Set<string>();
-  for (let i = 0; i < rawBossIds.length; i += 1) {
-    if (!(i in rawBossIds)) throw new RangeError(`Invalid/duplicate bossId at index ${String(i)}`);
+  for (let i = 0; i < bossCount; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawBossIds, i)) {
+      throw new RangeError(`Invalid/duplicate bossId at index ${String(i)}`);
+    }
     const id = rawBossIds[i]!;
     if (typeof id !== 'string' || !BOSS_CASE_BY_ID.has(id) || seenBoss.has(id)) {
       throw new RangeError(`Invalid/duplicate bossId: ${typeof id === 'string' ? id : typeof id}`);
@@ -388,8 +406,10 @@ export function runBossBenchmark(options: BossBenchOptions = {}): BossBenchRepor
     seenBoss.add(id);
     bossIds.push(id as BossCaseId);
   }
-  for (let i = 0; i < rawProfiles.length; i += 1) {
-    if (!(i in rawProfiles)) throw new RangeError(`Invalid/duplicate profile at index ${String(i)}`);
+  for (let i = 0; i < profileCount; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawProfiles, i)) {
+      throw new RangeError(`Invalid/duplicate profile at index ${String(i)}`);
+    }
     const p = rawProfiles[i]!;
     if (typeof p !== 'string' || !BENCH_PROFILES.includes(p as BenchProfileId) || seenProf.has(p)) {
       throw new RangeError(`Invalid/duplicate profile: ${typeof p === 'string' ? p : typeof p}`);
@@ -444,15 +464,30 @@ export function formatBossBenchMarkdown(report: BossBenchReport): string {
   ].join('\n');
 }
 
-export function parseCliArgs(argv: readonly string[]): { readonly options: BossBenchOptions; readonly json: boolean; readonly help: boolean } {
-  if (!Array.isArray(argv) || argv.length > 1024) {
+function snapshotValidBossBenchCliArgs(argv: unknown): readonly string[] {
+  if (!Array.isArray(argv)) {
     throw new RangeError('Invalid argv: expected a dense array of string arguments.');
   }
-  for (let i = 0; i < argv.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(argv, i) || typeof argv[i] !== 'string') {
+  const len = argv.length;
+  if (len > 1024) {
+    throw new RangeError('Invalid argv: expected a dense array of string arguments.');
+  }
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(argv, i)) {
       throw new RangeError(`Invalid argv[${String(i)}]: expected a string.`);
     }
+    const arg = argv[i];
+    if (typeof arg !== 'string') {
+      throw new RangeError(`Invalid argv[${String(i)}]: expected a string.`);
+    }
+    out.push(arg);
   }
+  return out;
+}
+
+export function parseCliArgs(argv: readonly string[]): { readonly options: BossBenchOptions; readonly json: boolean; readonly help: boolean } {
+  const safeArgv = snapshotValidBossBenchCliArgs(argv);
   let runs = DEFAULT_RUNS, seed = DEFAULT_SEED, json = false, help = false, relicSynergyMode = false;
   let bossIds: BossCaseId[] | undefined, profiles: BenchProfileId[] | undefined;
   const parseUintFlag = (raw: string, flag: string, min: number): number => {
@@ -471,7 +506,7 @@ export function parseCliArgs(argv: readonly string[]): { readonly options: BossB
     }
     return out;
   };
-  for (const arg of argv) {
+  for (const arg of safeArgv) {
     if (arg === '--help' || arg === '-h') help = true;
     else if (arg === '--json') json = true;
     else if (arg === '--synergy') relicSynergyMode = true;

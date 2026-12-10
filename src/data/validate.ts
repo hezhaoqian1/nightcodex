@@ -313,6 +313,17 @@ export function findForbiddenTerm(text: string): string | null {
 }
 
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_SCAN_PROTO_DEPTH = 32;
+const BUILTIN_PROTOTYPES: ReadonlySet<object> = new Set<object>([
+  Object.prototype,
+  Array.prototype,
+  Function.prototype,
+  RegExp.prototype,
+  Date.prototype,
+  Map.prototype,
+  Set.prototype,
+  Error.prototype,
+]);
 
 function scanStringsRecursively(
   rootValue: unknown,
@@ -343,44 +354,98 @@ function scanStringsRecursively(
         continue;
       }
       seen.add(value);
-      if (Array.isArray(value)) {
-        // Iterate only populated own keys via Object.keys to avoid O(array.length) sparse-array CPU DoS.
-        // Push in reverse order so DFS traversal preserves left-to-right ordering.
-        let keys: string[];
-        try {
-          keys = Object.keys(value);
-        } catch {
-          addError('INVALID_ENTRY', path, `Failed to enumerate array keys at ${path}.`);
+      const isArr = Array.isArray(value);
+      let ownKeys: string[];
+      try {
+        // Use Object.getOwnPropertyNames to cover non-enumerable own keys while staying O(populated keys) on sparse arrays.
+        ownKeys = Object.getOwnPropertyNames(value);
+      } catch {
+        addError(
+          'INVALID_ENTRY',
+          path,
+          isArr ? `Failed to enumerate array keys at ${path}.` : `Failed to enumerate object keys at ${path}.`,
+        );
+        continue;
+      }
+      let nextProto: object | null;
+      try {
+        nextProto = Object.getPrototypeOf(value) as object | null;
+      } catch {
+        addError('INVALID_ENTRY', path, `Failed to inspect prototype chain at ${path}.`);
+        continue;
+      }
+      let keys: readonly string[];
+      if (nextProto === null || BUILTIN_PROTOTYPES.has(nextProto)) {
+        // Hot fast-path for standard plain objects/arrays: zero Set/array wrapper allocations.
+        keys = ownKeys;
+      } else {
+        const mergedKeys: string[] = [];
+        const visitedKeys = new Set<string>();
+        for (let idx = 0; idx < ownKeys.length; idx += 1) {
+          const key = ownKeys[idx]!;
+          if (isArr && key === 'length') {
+            continue;
+          }
+          if (!visitedKeys.has(key)) {
+            visitedKeys.add(key);
+            mergedKeys.push(key);
+          }
+        }
+        const visitedProtos = new Set<object>([value]);
+        let proto: object | null = nextProto;
+        let protoDepth = 0;
+        let enumerationFailed = false;
+        while (
+          proto !== null &&
+          !BUILTIN_PROTOTYPES.has(proto) &&
+          !visitedProtos.has(proto) &&
+          protoDepth < MAX_SCAN_PROTO_DEPTH
+        ) {
+          visitedProtos.add(proto);
+          protoDepth += 1;
+          let protoKeys: string[];
+          try {
+            protoKeys = Object.getOwnPropertyNames(proto);
+          } catch {
+            addError(
+              'INVALID_ENTRY',
+              path,
+              isArr ? `Failed to enumerate array keys at ${path}.` : `Failed to enumerate object keys at ${path}.`,
+            );
+            enumerationFailed = true;
+            break;
+          }
+          for (let idx = 0; idx < protoKeys.length; idx += 1) {
+            const key = protoKeys[idx]!;
+            if (!visitedKeys.has(key)) {
+              visitedKeys.add(key);
+              mergedKeys.push(key);
+            }
+          }
+          try {
+            proto = Object.getPrototypeOf(proto) as object | null;
+          } catch {
+            addError('INVALID_ENTRY', path, `Failed to inspect prototype chain at ${path}.`);
+            enumerationFailed = true;
+            break;
+          }
+        }
+        if (enumerationFailed) {
           continue;
         }
-        for (let k = keys.length - 1; k >= 0; k -= 1) {
-          const key = keys[k]!;
-          const nextPath = ARRAY_INDEX_KEY_RE.test(key)
+        keys = mergedKeys;
+      }
+      for (let k = keys.length - 1; k >= 0; k -= 1) {
+        const key = keys[k]!;
+        if (isArr && key === 'length') {
+          continue;
+        }
+        const nextPath =
+          isArr && ARRAY_INDEX_KEY_RE.test(key)
             ? `${path}[${key}]`
             : path.length > 0
               ? `${path}.${key}`
               : key;
-          let elem: unknown;
-          try {
-            elem = Reflect.get(value, key);
-          } catch {
-            addError('INVALID_ENTRY', nextPath, `Failed to read property at ${nextPath}.`);
-            continue;
-          }
-          stack.push({ value: elem, path: nextPath });
-        }
-        continue;
-      }
-      let keys: string[];
-      try {
-        keys = Object.keys(value);
-      } catch {
-        addError('INVALID_ENTRY', path, `Failed to enumerate object keys at ${path}.`);
-        continue;
-      }
-      for (let k = keys.length - 1; k >= 0; k -= 1) {
-        const key = keys[k]!;
-        const nextPath = path.length > 0 ? `${path}.${key}` : key;
         let entry: unknown;
         try {
           entry = Reflect.get(value, key);

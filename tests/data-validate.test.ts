@@ -5548,4 +5548,65 @@ describe('CodexDataset static validation', () => {
     expect(findForbiddenTerm(null as unknown as string)).toBeNull();
     expect(findForbiddenTerm(42 as unknown as string)).toBeNull();
   });
+
+  it('[Q10g-6] detects FORBIDDEN_TERM hidden in non-enumerable own properties and prototype-inherited properties during validateDataset', () => {
+    // 1. Non-enumerable own property on a species entry
+    const ds1 = cloneDataset(CODEX_DATASET);
+    const sp0 = { ...ds1.species[0]! };
+    Object.defineProperty(sp0, 'lore', {
+      value: '这是一只Pokemon夜兽，试图绕过可枚举扫描。',
+      enumerable: false,
+      configurable: true,
+    });
+    const res1 = validateDataset({
+      ...ds1,
+      species: [sp0, ...ds1.species.slice(1)],
+    });
+    expect(res1.ok).toBe(false);
+    expect(
+      res1.errors.some((e) => e.code === 'FORBIDDEN_TERM' && e.path === 'species[0].lore'),
+      'Non-enumerable species[0].lore with forbidden term must trigger FORBIDDEN_TERM',
+    ).toBe(true);
+
+    // 2. Prototype-inherited property on a species entry
+    const ds2 = cloneDataset(CODEX_DATASET);
+    const inheritedSp = Object.create({ lore: '来自神奇宝贝世界的偷渡词条。' }) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(ds2.species[0]!)) {
+      if (k !== 'lore') {
+        inheritedSp[k] = v;
+      }
+    }
+    const res2 = validateDataset({
+      ...ds2,
+      species: [inheritedSp as unknown as typeof ds2.species[0], ...ds2.species.slice(1)],
+    });
+    expect(res2.ok).toBe(false);
+    expect(
+      res2.errors.some((e) => e.code === 'FORBIDDEN_TERM' && e.path === 'species[0].lore'),
+      'Prototype-inherited species[0].lore with forbidden term must trigger FORBIDDEN_TERM',
+    ).toBe(true);
+
+    // [Q10g-6b] Hostile Proxy returning a fresh prototype per getPrototypeOf call must hit prototype depth cap (<= 35) instead of unbounded loop
+    let protoTrapCalls = 0;
+    const makeFreshProto = (): object => {
+      protoTrapCalls += 1;
+      if (protoTrapCalls > 100) {
+        return Object.prototype;
+      }
+      return new Proxy(
+        {},
+        {
+          getPrototypeOf() {
+            return makeFreshProto();
+          },
+        },
+      );
+    };
+    const deepProtoSp = Object.assign(makeFreshProto(), ds1.species[0]!);
+    validateDataset({
+      ...ds1,
+      species: [deepProtoSp as unknown as typeof ds1.species[0], ...ds1.species.slice(1)],
+    });
+    expect(protoTrapCalls).toBeLessThanOrEqual(35);
+  });
 });

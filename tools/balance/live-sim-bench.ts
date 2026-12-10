@@ -1577,7 +1577,7 @@ function resolveValidatedStarterSpeciesIds(
   }
   const validated: string[] = [];
   for (let i = 0; i < len; i += 1) {
-    if (!(i in starterSpeciesIds)) {
+    if (!Object.prototype.hasOwnProperty.call(starterSpeciesIds, i)) {
       throw new RangeError(`Unknown starter species ID at index ${String(i)}.`);
     }
     const speciesId = starterSpeciesIds[i];
@@ -1762,8 +1762,12 @@ export function runLiveEngineBench(
   if (!Array.isArray(seeds)) {
     throw new RangeError('seeds must be an array of uint32 integers.');
   }
+  const seedLen = seeds.length;
   const normalizedSeeds: number[] = [];
-  for (let i = 0; i < seeds.length; i += 1) {
+  for (let i = 0; i < seedLen; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(seeds, i)) {
+      throw new RangeError(`Invalid seeds[${String(i)}]: sparse hole.`);
+    }
     normalizedSeeds.push(normalizeValidUint32Seed(seeds[i]!, `seeds[${String(i)}]`));
   }
   const maxFloors = resolveValidatedMaxFloors(options?.maxFloors);
@@ -2014,21 +2018,32 @@ const KNOWN_PREFIX_LIVE_BENCH_FLAGS = [
   '--starters=',
 ] as const;
 
-function assertValidLiveBenchCliArgs(args: unknown): asserts args is readonly string[] {
-  if (!Array.isArray(args) || args.length > 1024) {
+function snapshotValidLiveBenchCliArgs(args: unknown): readonly string[] {
+  if (!Array.isArray(args)) {
     throw new RangeError('Invalid args: expected a dense array of string arguments.');
   }
-  for (let i = 0; i < args.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(args, i) || typeof args[i] !== 'string') {
+  const len = args.length;
+  if (len > 1024) {
+    throw new RangeError('Invalid args: expected a dense array of string arguments.');
+  }
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(args, i)) {
       throw new RangeError(`Invalid args[${String(i)}]: expected a string.`);
     }
+    const arg = args[i];
+    if (typeof arg !== 'string') {
+      throw new RangeError(`Invalid args[${String(i)}]: expected a string.`);
+    }
+    out.push(arg);
   }
+  return out;
 }
 
 export function findUnknownLiveBenchFlags(args: readonly string[]): readonly string[] {
-  assertValidLiveBenchCliArgs(args);
+  const safeArgs = snapshotValidLiveBenchCliArgs(args);
   const unknown: string[] = [];
-  for (const arg of args) {
+  for (const arg of safeArgs) {
     if (KNOWN_EXACT_LIVE_BENCH_FLAGS.has(arg)) {
       continue;
     }
@@ -2041,12 +2056,12 @@ export function findUnknownLiveBenchFlags(args: readonly string[]): readonly str
 }
 
 export function parseLiveBenchCliArgs(args: readonly string[]): LiveBenchCliParseResult {
-  assertValidLiveBenchCliArgs(args);
-  if (args.includes('--help') || args.includes('-h')) {
+  const safeArgs = snapshotValidLiveBenchCliArgs(args);
+  if (safeArgs.includes('--help') || safeArgs.includes('-h')) {
     return { kind: 'help' };
   }
 
-  const unknownFlags = findUnknownLiveBenchFlags(args);
+  const unknownFlags = findUnknownLiveBenchFlags(safeArgs);
   if (unknownFlags.length > 0) {
     return { kind: 'error', message: `Unknown flag(s): ${unknownFlags.join(', ')}` };
   }
@@ -2058,7 +2073,7 @@ export function parseLiveBenchCliArgs(args: readonly string[]): LiveBenchCliPars
   let maxSteps = DEFAULT_MAX_STEPS;
   let starterSpeciesIds: readonly string[] | undefined;
 
-  for (const arg of args) {
+  for (const arg of safeArgs) {
     if (arg === '--json') {
       jsonOutput = true;
       continue;

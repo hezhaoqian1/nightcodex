@@ -3411,8 +3411,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'PARITY.md must not cite stale relics.ts:1081').not.toContain('src/sim/battle/relics.ts:1081');
     expect(parityDoc, 'PARITY.md must cite effects.ts:552-584 instead of stale 501-506/539-571').toContain('src/sim/battle/effects.ts:552-584');
     expect(parityDoc, 'PARITY.md must not cite stale effects.ts:501-506').not.toContain('src/sim/battle/effects.ts:501-506');
-    expect(parityDoc, 'PARITY.md must cite effects.ts:324 instead of stale 305/311').toContain('effects.ts:324');
-    expect(parityDoc, 'PARITY.md must not cite stale effects.ts:305').not.toContain('effects.ts:305');
+    expect(parityDoc, 'PARITY.md must cite effects.ts:333 instead of stale 305/311/324').toContain('effects.ts:333');
+    expect(parityDoc, 'PARITY.md must not cite stale effects.ts:305 or 324').not.toMatch(/effects\.ts:(?:305|324)\b/);
     expect(parityDoc, 'PARITY.md must cite docs/API.md:246 instead of stale 210').toContain('docs/API.md:246');
     expect(parityDoc, 'PARITY.md must not cite stale docs/API.md:210').not.toContain('docs/API.md:210');
     expect(parityDoc, 'PARITY.md must cite docs/API.md:128-131 instead of stale 118-121').toContain('docs/API.md:128-131');
@@ -5929,5 +5929,318 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(pack2.species[0]?.skillIds).toEqual(['corrode_spore']);
     expect(pack2.relics).toHaveLength(1);
     expect(pack2.relics[0]?.synergyTags).toEqual(['corrode']);
+  });
+
+  it('[Q10g-4] maps before deduplicating in buildContentPack so broken first entries never poison valid duplicate siblings and flipping id getters cannot emit duplicates', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const af0 = CODEX_DATASET.affixes[0]!;
+    const enc0 = CODEX_DATASET.encounters[0]!;
+
+    // 1. Broken/throwing first entry sharing an ID with a valid sibling must NOT poison the valid sibling
+    const badSp = {
+      id: sp0.id,
+      get stats(): never {
+        throw new Error('BOOM_FIRST_SP');
+      },
+    };
+    const badSk = {
+      id: sk0.id,
+      get effects(): never {
+        throw new Error('BOOM_FIRST_SK');
+      },
+    };
+    const badRl = {
+      id: rl0.id,
+      get benefit(): never {
+        throw new Error('BOOM_FIRST_RL');
+      },
+    };
+    const badAf = {
+      id: af0.id,
+      get statMods(): never {
+        throw new Error('BOOM_FIRST_AF');
+      },
+    };
+    const badEnc = {
+      id: 'enc_q10g_sibling',
+      get weight(): never {
+        throw new Error('BOOM_FIRST_ENC');
+      },
+    };
+    const validEnc = {
+      ...enc0,
+      id: 'enc_q10g_sibling',
+      floorMin: 1,
+      floorMax: 1,
+      kind: 'normal' as const,
+      weight: 12,
+      enemies: [{ speciesId: sp0.id, row: 'front' as const, levelScale: 1 }],
+    };
+
+    const recoveredPack = buildContentPack({
+      species: [badSp as unknown as typeof sp0, sp0],
+      skills: [badSk as unknown as typeof sk0, sk0],
+      relics: [badRl as unknown as typeof rl0, rl0],
+      affixes: [badAf as unknown as typeof af0, af0],
+      encounters: [badEnc as unknown as typeof enc0, validEnc],
+    });
+    expect(recoveredPack.species.map((s) => s.id)).toEqual([sp0.id]);
+    expect(recoveredPack.skills.map((s) => s.id)).toEqual([sk0.id]);
+    expect(recoveredPack.relics.map((r) => r.id)).toEqual([rl0.id]);
+    expect(recoveredPack.affixes.map((a) => a.id)).toEqual([af0.id]);
+    expect(recoveredPack.encounters).toHaveLength(1);
+    expect(recoveredPack.encounters[0]?.encounterId).toBe('enc_q10g_sibling');
+
+    // 2. Flipping id getter ('id_a' -> 'id_b') alongside sibling 'id_b' must never emit duplicate IDs
+    let spIdReads = 0;
+    const flippingSp = {
+      ...sp0,
+      get id() {
+        spIdReads += 1;
+        return spIdReads === 1 ? 'sp_flip_a' : 'sp_flip_b';
+      },
+    };
+    let encIdReads = 0;
+    const flippingEnc = {
+      ...validEnc,
+      get id() {
+        encIdReads += 1;
+        return encIdReads === 1 ? 'enc_flip_a' : 'enc_flip_b';
+      },
+    };
+    const dedupPack = buildContentPack({
+      species: [flippingSp, { ...sp0, id: 'sp_flip_b' }],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        flippingEnc,
+        {
+          ...validEnc,
+          id: 'enc_flip_b',
+          floorMin: 2,
+          floorMax: 2,
+        },
+      ],
+    });
+    expect(spIdReads).toBe(1);
+    expect(new Set(dedupPack.species.map((s) => s.id)).size).toBe(dedupPack.species.length);
+    expect(encIdReads).toBe(1);
+    expect(new Set(dedupPack.encounters.map((e) => e.encounterId)).size).toBe(dedupPack.encounters.length);
+  });
+
+  it('[Q10g-5] coerces missing/non-string fields and prevents multi-read TOCTOU in mapSpecies, mapSkill, mapAffix, and mapRelic', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const af0 = CODEX_DATASET.affixes[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+
+    // 1. mapSpecies: non-string element/clan must never leak raw objects
+    const spPack = buildContentPack({
+      species: [
+        {
+          ...sp0,
+          id: 'sp_q10g5',
+          element: { bad: 1 } as unknown as typeof sp0.element,
+          clan: { bad: 2 } as unknown as typeof sp0.clan,
+        },
+      ],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [],
+    });
+    expect(typeof spPack.species[0]?.element).toBe('string');
+    expect(['metal', 'wood', 'water', 'fire', 'earth']).toContain(spPack.species[0]?.element);
+    expect(['corrode', 'seal', 'echo', 'ember']).toContain(spPack.species[0]?.clan);
+
+    // 2. mapSkill: missing name/description -> '', clan: undefined omitted (not own undefined prop), effects read ONCE
+    let effKindReads = 0;
+    let effPowerReads = 0;
+    const toctouEffect = {
+      get kind(): 'damage' {
+        effKindReads += 1;
+        return 'damage';
+      },
+      get power(): number {
+        effPowerReads += 1;
+        return 12;
+      },
+    };
+    const skPack = buildContentPack({
+      species: [],
+      skills: [
+        {
+          id: 'sk_q10g5',
+          name: undefined as unknown as string,
+          description: undefined as unknown as string,
+          clan: undefined as unknown as typeof sk0.clan,
+          element: 'wood',
+          trigger: 'active',
+          target: 'enemy_single',
+          cost: { type: 'none' },
+          effects: [toctouEffect],
+          tags: [],
+        },
+      ],
+      relics: [],
+      affixes: [],
+      encounters: [],
+    });
+    const mappedSk = skPack.skills[0]!;
+    expect(mappedSk.name).toBe('');
+    expect(mappedSk.description).toBe('');
+    expect(Object.prototype.hasOwnProperty.call(mappedSk, 'clan')).toBe(false);
+    expect(effKindReads).toBe(1);
+    expect(effPowerReads).toBe(1);
+
+    // 3. mapAffix: missing name/description -> '', non-string bonusStatus ignored, bonusStatus read ONCE
+    let bonusStatusReads = 0;
+    const toctouAffix = {
+      ...af0,
+      id: 'af_q10g5_toctou',
+      name: undefined as unknown as string,
+      description: undefined as unknown as string,
+      get bonusStatus() {
+        bonusStatusReads += 1;
+        return (bonusStatusReads === 1 ? 'corrode' : 'ember') as typeof af0.bonusStatus;
+      },
+    };
+    const badStatusAffix = {
+      ...af0,
+      id: 'af_q10g5_bad_status',
+      bonusStatus: 123 as unknown as typeof af0.bonusStatus,
+    };
+    const afPack = buildContentPack({
+      species: [],
+      skills: [],
+      relics: [],
+      affixes: [toctouAffix, badStatusAffix],
+      encounters: [],
+    });
+    expect(afPack.affixes[0]?.name).toBe('');
+    expect(afPack.affixes[0]?.description).toBe('');
+    expect(bonusStatusReads).toBe(1);
+    expect(afPack.affixes[1]?.effects).toBeUndefined();
+
+    // 4. mapRelic: missing string fields -> '', benefit/drawback & their type/value read ONCE
+    let benefitReads = 0;
+    let drawbackReads = 0;
+    let benefitTypeReads = 0;
+    const benefitMod = {
+      get type(): 'evade_cost_delta' {
+        benefitTypeReads += 1;
+        return 'evade_cost_delta';
+      },
+      value: -0.1,
+    };
+    const toctouRelic = {
+      ...rl0,
+      id: 'rl_q10g5',
+      name: undefined as unknown as string,
+      lore: undefined as unknown as string,
+      benefitText: undefined as unknown as string,
+      drawbackText: undefined as unknown as string,
+      get benefit() {
+        benefitReads += 1;
+        return benefitMod;
+      },
+      get drawback() {
+        drawbackReads += 1;
+        return rl0.drawback;
+      },
+    };
+    const rlPack = buildContentPack({
+      species: [],
+      skills: [],
+      relics: [toctouRelic],
+      affixes: [],
+      encounters: [],
+    });
+    const mappedRl = rlPack.relics[0]!;
+    expect(mappedRl.name).toBe('');
+    expect(mappedRl.description).toBe('');
+    expect(mappedRl.upsideSummary).toBe('');
+    expect(mappedRl.downsideSummary).toBe('');
+    expect(benefitReads).toBe(1);
+    expect(drawbackReads).toBe(1);
+    expect(benefitTypeReads).toBe(1);
+  });
+
+  it('[Q10g-9] reads statMods.spd and statPctMods.spd once in mapAffix and guards toSaturatedInt against non-number corruption', () => {
+    const af0 = CODEX_DATASET.affixes[0]!;
+    let spdReads = 0;
+    let spdPctReads = 0;
+    const toctouAffix = {
+      ...af0,
+      id: 'af_q10g9_spd',
+      statMods: {
+        get spd(): number {
+          spdReads += 1;
+          return (spdReads === 1 ? 2 : 'bad') as unknown as number;
+        },
+      },
+      statPctMods: {
+        get spd(): number {
+          spdPctReads += 1;
+          return (spdPctReads === 1 ? 0 : 'bad') as unknown as number;
+        },
+      },
+    };
+    const pack = buildContentPack({
+      species: [],
+      skills: [],
+      relics: [],
+      affixes: [toctouAffix],
+      encounters: [],
+    });
+    expect(spdReads).toBe(1);
+    expect(spdPctReads).toBe(1);
+    expect(pack.affixes[0]?.statMod?.spdFlat).toBe(2);
+  });
+
+  it('[Q10g-10] snapshots encounter enemy slots once in mapEncounters so flipping slot.speciesId/extraShield getters never desync enemySlots or inject phantom partnerSpeciesId', () => {
+    const enc0 = CODEX_DATASET.encounters[0]!;
+    let speciesIdReads = 0;
+    let extraShieldReads = 0;
+    const toctouSlot = {
+      row: 'front' as const,
+      levelScale: 1,
+      get speciesId(): string {
+        speciesIdReads += 1;
+        return speciesIdReads <= 2 ? 'corrode_moss' : 'ember_candle';
+      },
+      get extraShield(): number {
+        extraShieldReads += 1;
+        return extraShieldReads === 1 ? 5 : 99;
+      },
+    };
+    const pack = buildContentPack({
+      species: CODEX_DATASET.species,
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          ...enc0,
+          id: 'enc_q10g10_single',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [toctouSlot],
+        },
+      ],
+    });
+    expect(speciesIdReads).toBe(1);
+    expect(extraShieldReads).toBe(1);
+    expect(pack.encounters).toHaveLength(1);
+    expect(pack.encounters[0]?.speciesId).toBe('corrode_moss');
+    expect(pack.encounters[0]?.partnerSpeciesId).toBeUndefined();
+    expect(pack.encounters[0]?.enemySlots).toEqual([
+      { speciesId: 'corrode_moss', row: 'front', levelScaleBp: 10000, extraShield: 5 },
+    ]);
   });
 });
