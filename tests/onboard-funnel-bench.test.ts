@@ -3411,6 +3411,12 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       didActiveSkillExecute(benchTargetEvents, lead.uid, turnStartEnemyUids, prevState, nextState),
       'bench ally UID must NOT be classified as enemy target',
     ).toBe(false);
+
+    // [2e94ad41 P1-1] 3-arg signature (omitting prevState/nextState) MUST honor explicit enemyUids whitelist
+    expect(
+      didActiveSkillExecute(benchTargetEvents, lead.uid, turnStartEnemyUids),
+      '3-arg didActiveSkillExecute with explicit enemyUids must reject non-listed bench ally UID',
+    ).toBe(false);
   });
 
   it('[9bb137f8 P1-2a] ignores corrode_seep pre-attack status_applied(corrode) while preserving active corrode skills in didActiveSkillExecute', () => {

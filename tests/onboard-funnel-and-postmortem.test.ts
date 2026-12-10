@@ -4761,6 +4761,174 @@ describe('Adversarial Audit 31a96347 Bucket D1 regressions (P1-1, P2-2)', () => 
     expect(sparseRes.milestones.first_skill_cast).toBeDefined();
     expect(sparseReads).toBe(416);
   });
+
+  it('[2e94ad41 P2-1] suppresses post-turn-queue EOT passive status_applied, shield_broken, and echo_discharge weakness_applied from falsely recording first_skill_cast on unchanged-turn non-fainting steps while preserving first_weakness_applied', () => {
+    const baseRun = createRun(20261218, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const lead = baseRun.party.members[0]!;
+    const enemy1 = {
+      uid: 'enemy_eot_p2_1',
+      speciesId: 'seal_stele',
+      element: 'earth' as const,
+      clan: 'seal' as const,
+      row: 'front' as const,
+      level: 1,
+      hp: 80,
+      maxHp: 80,
+      shield: 10,
+      atk: 12,
+      def: 8,
+      spd: 5,
+      charge: 0,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 20,
+      skillIds: ['seal_pin'],
+      affixes: [],
+      statuses: [],
+    };
+    const prevBattle: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      battle: {
+        turn: 1,
+        encounterId: 'enc-2e94ad41-p2-1',
+        enemies: [enemy1],
+        enemyIntents: [],
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        skillCooldowns: {},
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: enemy1.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: 20,
+          chanceBp: 2500,
+          breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        awaitingAction: 'player',
+        isBoss: false,
+      },
+    };
+    const funnel = createEmptyOnboardingFunnel();
+
+    // (a) EOT echo_wind (damage: 0 blocked by shield) -> trailing status_applied(echo) on same turn
+    const nextEchoWind: RunState = {
+      ...prevBattle,
+      tick: prevBattle.tick + 1,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: lead.uid,
+          targetUid: enemy1.uid,
+          skillId: 'echo_wind',
+          damage: 0,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 8,
+        },
+        {
+          type: 'status_applied',
+          targetUid: enemy1.uid,
+          statusId: 'echo',
+          stacks: 1,
+        },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, nextEchoWind, 3_000).milestones.first_skill_cast,
+      'EOT echo_wind -> status_applied(echo) on unchanged turn must NOT record first_skill_cast',
+    ).toBeUndefined();
+
+    // (b) EOT seal_flutter -> trailing shield_broken + weakness_applied on same turn:
+    //     must NOT record first_skill_cast, MUST still record first_weakness_applied!
+    const nextSealFlutterBreak: RunState = {
+      ...prevBattle,
+      tick: prevBattle.tick + 1,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: lead.uid,
+          targetUid: enemy1.uid,
+          skillId: 'seal_flutter',
+          damage: 0,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 10,
+        },
+        {
+          type: 'shield_broken',
+          targetUid: enemy1.uid,
+        },
+        {
+          type: 'weakness_applied',
+          targetUid: enemy1.uid,
+          stacks: 1,
+          totalWeakness: 1,
+        },
+      ],
+    };
+    const resSealFlutter = observeRunStepForFunnel(funnel, prevBattle, nextSealFlutterBreak, 3_000);
+    expect(
+      resSealFlutter.milestones.first_skill_cast,
+      'EOT seal_flutter -> shield_broken/weakness_applied must NOT record first_skill_cast',
+    ).toBeUndefined();
+    expect(
+      resSealFlutter.milestones.first_weakness_applied,
+      'EOT shield-break weakness_applied must still record first_weakness_applied',
+    ).toBeDefined();
+
+    // (c) echo_discharge breaking enemy shield -> trailing shield_broken + weakness_applied on same target:
+    //     must NOT record first_skill_cast, MUST still record first_weakness_applied!
+    const nextEchoDischargeBreak: RunState = {
+      ...prevBattle,
+      tick: prevBattle.tick + 1,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: lead.uid,
+          targetUid: enemy1.uid,
+          skillId: 'echo_discharge',
+          damage: 0,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 10,
+        },
+        {
+          type: 'shield_broken',
+          targetUid: enemy1.uid,
+        },
+        {
+          type: 'weakness_applied',
+          targetUid: enemy1.uid,
+          stacks: 1,
+          totalWeakness: 1,
+        },
+      ],
+    };
+    const resEchoDischarge = observeRunStepForFunnel(
+      funnel,
+      prevBattle,
+      nextEchoDischargeBreak,
+      3_000,
+    );
+    expect(
+      resEchoDischarge.milestones.first_skill_cast,
+      'echo_discharge shield_broken/weakness_applied on same target must NOT record first_skill_cast',
+    ).toBeUndefined();
+    expect(
+      resEchoDischarge.milestones.first_weakness_applied,
+      'echo_discharge shield-break weakness_applied must still record first_weakness_applied',
+    ).toBeDefined();
+  });
 });
 
 // =============================================================================

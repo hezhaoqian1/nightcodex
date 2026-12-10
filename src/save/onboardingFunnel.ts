@@ -1185,6 +1185,7 @@ export function observeRunStepForFunnel(
   let hasAllyHealEvent = false;
   let hasEnemyShieldBrokenEvent = false;
   let hasEnemyWeaknessEvent = false;
+  let hasNonEotEnemyWeaknessEvent = false;
   let hasEnemyStatusAppliedEvent = false;
   let hasAnySwitchEvent = false;
   let hasNonFaintSwitchEvent = false;
@@ -1325,13 +1326,11 @@ export function observeRunStepForFunnel(
           typeof ev.targetUid === 'string' &&
           (getEnemyUids().has(ev.targetUid) || !getAllyUids().has(ev.targetUid))
         ) {
-          hasEnemyShieldBrokenEvent = true;
-          if (
-            !prevActiveFaintedInEvents &&
-            !inPostTurnQueuePhase &&
-            ev.targetUid !== echoDischargeBreakTargetUid
-          ) {
-            hasPrevActiveDirectActionBeforeFaint = true;
+          if (!inPostTurnQueuePhase && ev.targetUid !== echoDischargeBreakTargetUid) {
+            hasEnemyShieldBrokenEvent = true;
+            if (!prevActiveFaintedInEvents) {
+              hasPrevActiveDirectActionBeforeFaint = true;
+            }
           }
         } else if (
           !prevActiveFaintedInEvents &&
@@ -1348,12 +1347,11 @@ export function observeRunStepForFunnel(
           (getEnemyUids().has(ev.targetUid) || !getAllyUids().has(ev.targetUid))
         ) {
           hasEnemyWeaknessEvent = true;
-          if (
-            !prevActiveFaintedInEvents &&
-            !inPostTurnQueuePhase &&
-            ev.targetUid !== echoDischargeBreakTargetUid
-          ) {
-            hasPrevActiveDirectActionBeforeFaint = true;
+          if (!inPostTurnQueuePhase && ev.targetUid !== echoDischargeBreakTargetUid) {
+            hasNonEotEnemyWeaknessEvent = true;
+            if (!prevActiveFaintedInEvents) {
+              hasPrevActiveDirectActionBeforeFaint = true;
+            }
           }
         }
         break;
@@ -1369,9 +1367,9 @@ export function observeRunStepForFunnel(
             isCorrodeSeepPreAttackStatus(events, i, ev.targetUid, getAllyUids())
           ) {
             inPostTurnQueuePhase = true;
-          } else {
+          } else if (!inPostTurnQueuePhase) {
             hasEnemyStatusAppliedEvent = true;
-            if (!prevActiveFaintedInEvents && !inPostTurnQueuePhase) {
+            if (!prevActiveFaintedInEvents) {
               hasEnemyNonEmberStatusBeforeFaint = true;
             }
           }
@@ -1762,7 +1760,7 @@ export function observeRunStepForFunnel(
             hasAllyAttackEvent ||
             hasAllyHealEvent ||
             hasEnemyShieldBrokenEvent ||
-            hasEnemyWeaknessEvent ||
+            hasNonEotEnemyWeaknessEvent ||
             hasEnemyStatusAppliedEvent ||
             damageIncreased;
         } else {
@@ -1793,7 +1791,7 @@ export function observeRunStepForFunnel(
             damageIncreasedInBattle ||
             ((isInBattle || isGameoverPhase) && hasAllyHealEvent) ||
             hasEnemyShieldBrokenEvent ||
-            hasEnemyWeaknessEvent ||
+            hasNonEotEnemyWeaknessEvent ||
             hasEnemyStatusAppliedEvent;
         }
       }
