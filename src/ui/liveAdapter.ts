@@ -1733,7 +1733,7 @@ function simulateSkillImpact(
   const skillTarget: SkillTarget = def?.target ?? 'enemy_active';
   const rowTarget: 'front' | 'back' | undefined = def?.rowTarget;
   const effects: readonly SimSkillEffect[] | undefined =
-    def?.effects !== undefined && def.effects.length > 0 ? def.effects : undefined;
+    Array.isArray(def?.effects) && def.effects.length > 0 ? def.effects : undefined;
   const legacyEffect: SkillEffectKind = def?.effect ?? 'damage';
   const isNonDamageLegacy =
     legacyEffect === 'shield' ||
@@ -1875,7 +1875,7 @@ function simulateSkillImpact(
     if (
       pDef !== undefined &&
       pDef.trigger === 'on_break' &&
-      pDef.effects !== undefined &&
+      Array.isArray(pDef.effects) &&
       pDef.effects.length > 0
     ) {
       onBreakPassives.push(pDef);
@@ -2158,6 +2158,9 @@ function simulateSkillImpact(
     };
 
     for (const eff of activeEffects) {
+      if (!isRecord(eff)) {
+        continue;
+      }
       switch (eff.kind) {
         case 'damage': {
           const hits = clampIntView(eff.hits ?? 1, 1, 10, 1);
@@ -2761,6 +2764,9 @@ function splitPiercingAndShieldableDamage(
   let piercingPower = 0;
   let shieldablePower = 0;
   for (const eff of effects) {
+    if (!isRecord(eff)) {
+      continue;
+    }
     if (eff.kind === 'damage') {
       const hits =
         eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0
@@ -2950,6 +2956,9 @@ function estimateEnemyStructuredDamageView(
 
   let total = 0;
   for (const eff of effects) {
+    if (!isRecord(eff)) {
+      continue;
+    }
     if (eff.kind === 'apply_status' && options?.applyPreDamageStatuses === true) {
       const stacks = clampIntView(eff.stacks, 0, MAX_CORRODE_STACKS_VIEW, 0);
       const targetsOpponent =
@@ -3062,14 +3071,15 @@ function skillDefHasHostileCorrodeOrVuln(skillDef: SkillDef | undefined): boolea
   if (Array.isArray(skillDef.effects) && skillDef.effects.length > 0) {
     return skillDef.effects.some(
       (eff) =>
-        (eff.kind === 'apply_status' &&
+        isRecord(eff) &&
+        ((eff.kind === 'apply_status' &&
           (eff.statusId === 'corrode' ||
             eff.statusId === 'vulnerable' ||
             eff.statusId === 'seal' ||
             eff.statusId === 'echo') &&
           (eff.target === undefined || eff.target === 'target' || eff.target === 'enemy_all')) ||
-        (eff.kind === 'detonate_status' && eff.from === 'target') ||
-        eff.kind === 'strip_shield',
+          (eff.kind === 'detonate_status' && eff.from === 'target') ||
+          eff.kind === 'strip_shield'),
     );
   }
   return skillDef.statusId === 'corrode';
@@ -3819,16 +3829,26 @@ function simulateUnitSwitchIncoming(
 
     const getSimBossHpFloor = (simEnemy: SimEnemyState): number => {
       const bs = battle.bossState;
-      if (!isRecord(bs) || simBossPhase >= bs.maxPhases || simEnemy.unit.uid !== bs.bossUid) {
+      if (
+        !isRecord(bs) ||
+        !Number.isInteger(simBossPhase) ||
+        simBossPhase < 1 ||
+        simBossPhase >= bs.maxPhases ||
+        simEnemy.unit.uid !== bs.bossUid
+      ) {
         return 0;
       }
       const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
         ? bs.phaseThresholdsBp[simBossPhase - 1]
         : undefined;
-      if (thresholdBp === undefined || simEnemy.maxHp <= 1) {
+      if (thresholdBp === undefined || !Number.isFinite(thresholdBp) || simEnemy.maxHp <= 1) {
         return 0;
       }
-      const floor = Math.max(1, Math.floor((simEnemy.maxHp * thresholdBp) / BP_UNIT_VIEW));
+      const safeBp = Math.floor(thresholdBp);
+      if (safeBp <= 0 || safeBp >= BP_UNIT_VIEW) {
+        return 0;
+      }
+      const floor = Math.max(1, Math.floor((simEnemy.maxHp * safeBp) / BP_UNIT_VIEW));
       return Math.min(simEnemy.hp, floor);
     };
 
@@ -4076,6 +4096,9 @@ function simulateUnitSwitchIncoming(
       const allowImmediatePromote = opts?.allowImmediatePromote ?? depth === 0;
 
       for (const eff of effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
         if (simEnemy.hp <= 0) {
           break;
         }
@@ -4660,6 +4683,9 @@ function simulateUnitSwitchIncoming(
       };
 
       for (const eff of effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
         if ((simMemberHp[ownerIdx] ?? 0) <= 0) {
           break;
         }
@@ -5282,6 +5308,9 @@ function simulateUnitSwitchIncoming(
         let curShield = simMemberShield[benchIndex] ?? 0;
         if (Array.isArray(entry.skillDef?.effects)) {
           for (const eff of entry.skillDef.effects) {
+            if (!isRecord(eff)) {
+              continue;
+            }
             if (eff.kind === 'strip_shield' && curShield > 0) {
               const stripAmt =
                 eff.power !== undefined ? scaleSupportAmountView(entry.actor, eff.power) : curShield;
@@ -5310,6 +5339,9 @@ function simulateUnitSwitchIncoming(
       const effects = skillDef.effects;
       if (Array.isArray(effects) && effects.length > 0) {
         for (const eff of effects) {
+          if (!isRecord(eff)) {
+            continue;
+          }
           if (eff.kind === 'detonate_status' && eff.from === 'target') {
             for (const idx of hitIndices) {
               if ((simMemberHp[idx] ?? 0) <= 0 || simMemberStatuses[idx] === undefined) {
@@ -5384,7 +5416,11 @@ function simulateUnitSwitchIncoming(
         return;
       }
       const hasAnyEcho = skillDef.effects.some(
-        (eff) => eff.kind === 'damage' && eff.echoRatioBp !== undefined && eff.echoRatioBp > 0,
+        (eff) =>
+          isRecord(eff) &&
+          eff.kind === 'damage' &&
+          eff.echoRatioBp !== undefined &&
+          eff.echoRatioBp > 0,
       );
       if (!hasAnyEcho) {
         return;
@@ -5400,6 +5436,9 @@ function simulateUnitSwitchIncoming(
 
       let totalDamageEffectPower = 0;
       for (const eff of skillDef.effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
         if (eff.kind === 'damage') {
           const hits =
             eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0
@@ -5411,6 +5450,9 @@ function simulateUnitSwitchIncoming(
 
       let totalAddedEcho = 0;
       for (const eff of skillDef.effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
         if (eff.kind === 'strip_shield') {
           for (const st of simTargets) {
             if (st.hp <= 0 || st.shield <= 0) continue;
@@ -5538,6 +5580,9 @@ function simulateUnitSwitchIncoming(
       let curShield = simMemberShield[memberIdx] ?? 0;
       if (Array.isArray(entry.skillDef?.effects)) {
         for (const eff of entry.skillDef.effects) {
+          if (!isRecord(eff)) {
+            continue;
+          }
           if (eff.kind === 'strip_shield' && curShield > 0) {
             const stripAmt =
               eff.power !== undefined ? scaleSupportAmountView(entry.actor, eff.power) : curShield;
@@ -5699,6 +5744,9 @@ function simulateUnitSwitchIncoming(
 
       let total = 0;
       for (const eff of skillDef.effects) {
+        if (!isRecord(eff)) {
+          continue;
+        }
         if (eff.kind === 'damage') {
           const hits =
             eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0
@@ -5801,6 +5849,9 @@ function simulateUnitSwitchIncoming(
       if (skillDef !== undefined && Array.isArray(skillDef.effects) && skillDef.effects.length > 0) {
         const estDmg = estimateSimEnemyStructuredDamageForScore(simEnemy, skillDef, targetIdx);
         for (const eff of skillDef.effects) {
+          if (!isRecord(eff)) {
+            continue;
+          }
           if (eff.kind === 'damage') {
             score += estDmg * 10;
             if (skillDef.target === 'enemy_all' && livingPartyCount > 1) {
@@ -6246,6 +6297,7 @@ function simulateUnitSwitchIncoming(
         hasStructuredEffects &&
         skillDef!.effects!.some(
           (eff) =>
+            isRecord(eff) &&
             eff.kind === 'detonate_status' &&
             eff.statusId === cost!.statusId &&
             eff.from === cost!.from,
@@ -6655,13 +6707,17 @@ function simulateUnitSwitchIncoming(
           }
         }
       }
-      if (simBossPhase < bs.maxPhases) {
+      if (Number.isInteger(simBossPhase) && simBossPhase >= 1 && simBossPhase < bs.maxPhases) {
         const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
           ? bs.phaseThresholdsBp[simBossPhase - 1]
           : undefined;
+        const safeBp =
+          thresholdBp !== undefined && Number.isFinite(thresholdBp)
+            ? Math.floor(thresholdBp)
+            : 0;
         const thresholdHp =
-          thresholdBp !== undefined && bossSimNow.maxHp > 1
-            ? Math.max(1, Math.floor((bossSimNow.maxHp * thresholdBp) / BP_UNIT_VIEW))
+          safeBp > 0 && safeBp < BP_UNIT_VIEW && bossSimNow.maxHp > 1
+            ? Math.max(1, Math.floor((bossSimNow.maxHp * safeBp) / BP_UNIT_VIEW))
             : null;
         if (thresholdHp !== null && bossSimNow.hp <= thresholdHp) {
           const nextPhase: 2 | 3 = simBossPhase === 1 ? 2 : 3;
@@ -6680,7 +6736,15 @@ function simulateUnitSwitchIncoming(
             transPreview?.shieldGain ??
             (bs.archetypeId === 'f3_abyss' ? 84 : bs.archetypeId === 'f3_kiln' ? 22 : 58);
           const phaseDefDelta = transPreview?.defDelta ?? 0;
-          bossSimNow.shield = Math.max(bossSimNow.shield, phaseShieldGain);
+          const carriedPreviewForPhase =
+            simBossCharge !== null && !bossChargeConsumed
+              ? BOSS_CARRIED_CHARGE_PREVIEWS[bs.archetypeId]?.[nextPhase]
+              : undefined;
+          const resetShieldForUncarriedCharge =
+            simBossCharge !== null && !bossChargeConsumed && carriedPreviewForPhase === undefined;
+          bossSimNow.shield = resetShieldForUncarriedCharge
+            ? phaseShieldGain
+            : Math.max(bossSimNow.shield, phaseShieldGain);
           if (phaseDefDelta > 0) {
             bossSimNow.def = Math.min(MAX_SAFE_STAT_VIEW, bossSimNow.def + phaseDefDelta);
           }
@@ -6847,6 +6911,8 @@ function simulateUnitSwitchIncoming(
                   ? { applySelfEmber: carriedPreview.applySelfEmber }
                   : {}),
               };
+            } else {
+              simBossCharge = null;
             }
           }
         }
@@ -11435,11 +11501,35 @@ function projectEnemyIntent(
         ...actsFirstField,
       };
     }
+    const riderShieldAmt = resolveEnemySupportAmount(def, 'shield', actor);
+    const riderHealAmt = resolveEnemySupportAmount(def, 'heal', actor);
+    const hasRiderShield =
+      (riderShieldAmt !== null && riderShieldAmt > 0) ||
+      (hasStructuredEffects && def!.effects!.some((eff) => isRecord(eff) && eff.kind === 'shield'));
+    const hasRiderHeal =
+      (riderHealAmt !== null && riderHealAmt > 0) ||
+      (hasStructuredEffects && def!.effects!.some((eff) => isRecord(eff) && eff.kind === 'heal'));
     const debuffParts: string[] = [];
     if (statusTags.length > 0) {
       debuffParts.push(statusTags.join('/'));
     }
+    const shortRiderTags: string[] = [];
+    if (riderShieldAmt !== null && riderShieldAmt > 0) {
+      debuffParts.push(`自身盾+${riderShieldAmt}`);
+      shortRiderTags.push(`盾+${riderShieldAmt}`);
+    } else if (hasRiderShield) {
+      debuffParts.push('自身叠盾');
+      shortRiderTags.push('叠盾');
+    }
+    if (riderHealAmt !== null && riderHealAmt > 0) {
+      debuffParts.push(`自身回+${riderHealAmt}`);
+      shortRiderTags.push(`回${riderHealAmt}`);
+    } else if (hasRiderHeal) {
+      debuffParts.push('自身回复');
+      shortRiderTags.push('回复');
+    }
     debuffParts.push('本回合无直伤');
+    const shortRiderPart = shortRiderTags.length > 0 ? ` ${shortRiderTags.join('/')}` : '';
     return {
       actorUid: intent.actorUid,
       targetRow: intent.targetRow,
@@ -11447,7 +11537,7 @@ function projectEnemyIntent(
       kind: 'debuff',
       skillName,
       label: `${firstLabelPrefix}削弱 · ${skillName}（${debuffParts.join('，')}）`,
-      shortLabel: `◆ 削弱 · ${skillName}${shortStatusPart}${firstShortSuffix}`,
+      shortLabel: `◆ 削弱 · ${skillName}${shortStatusPart}${shortRiderPart}${firstShortSuffix}`,
       ...actsFirstField,
     };
   }
@@ -11998,7 +12088,7 @@ function simulateUnitPassivesForTrigger(
     if (
       def === undefined ||
       def.trigger !== trigger ||
-      def.effects === undefined ||
+      !Array.isArray(def.effects) ||
       def.effects.length === 0
     ) {
       continue;
@@ -12125,7 +12215,7 @@ function simulatePlayerPendingEchoDischarge(
       if (
         pDef === undefined ||
         pDef.trigger !== 'on_break' ||
-        pDef.effects === undefined ||
+        !Array.isArray(pDef.effects) ||
         pDef.effects.length === 0
       ) {
         continue;

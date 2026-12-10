@@ -12049,14 +12049,17 @@ export class ExploreScene extends Phaser.Scene {
           }
           // Update outro snapshot so fainted combatants immediately reflect hp: 0 / shield: 0
           // (allowing trailing HP bar drain + seamless defeat_fade -> fainted silhouette with zero pop-back)
-          const outroFoes = prevBattleView.foes.map((u) =>
-            faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u,
-          );
-          const outroAllies = prevBattleView.allies.map((u) =>
-            faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u,
-          );
+          const prevFoes = Array.isArray(prevBattleView.foes) ? prevBattleView.foes : [];
+          const prevAllies = Array.isArray(prevBattleView.allies) ? prevBattleView.allies : [];
+          const outroFoes = prevFoes
+            .filter((u): u is NonNullable<typeof u> => u != null)
+            .map((u) => (faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u));
+          const outroAllies = prevAllies
+            .filter((u): u is NonNullable<typeof u> => u != null)
+            .map((u) => (faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u));
           if (!calmStimulus && faintedUids.size > 0) {
-            for (const prevFoe of prevBattleView.foes) {
+            for (const prevFoe of prevFoes) {
+              if (prevFoe == null) continue;
               if (faintedUids.has(prevFoe.instanceId)) {
                 this.foeTrailHpByUid.set(prevFoe.instanceId, safeInt(prevFoe.hp, 0));
                 this.foeTrailToneByUid.set(prevFoe.instanceId, 'hit');
@@ -12068,9 +12071,12 @@ export class ExploreScene extends Phaser.Scene {
             this.foeTrailToneByUid.clear();
             this.hasActiveFoeTrail = false;
           }
-          const bossFoeUid = prevBattleView.foes.find((u) => u.isBoss)?.instanceId ?? prevBattleView.foes[0]?.instanceId ?? '';
+          const bossFoeUid =
+            prevFoes.find((u) => u != null && u.isBoss)?.instanceId ??
+            prevFoes.find((u) => u != null)?.instanceId ??
+            '';
           const outroBossStage =
-            prevBattleView.bossStage !== undefined && faintedUids.has(bossFoeUid)
+            prevBattleView.bossStage != null && faintedUids.has(bossFoeUid)
               ? { ...prevBattleView.bossStage, hp: 0, shield: 0, charge: null }
               : prevBattleView.bossStage;
           this.battleOutroView = {

@@ -3093,4 +3093,124 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
       scene.dispose();
     }
   });
+
+  it('[Audit 3ac64cc7 P1-2] safely handles sparse/nullish prevBattleView.foes & allies in post-battle keepOutro snapshot', () => {
+    interface OutroSceneAccess {
+      reducedMotion: boolean;
+      reducedStimulus: boolean;
+      battleOutroView: BattleView | null;
+      foeTrailHpByUid: Map<string, number>;
+      foeTrailToneByUid: Map<string, 'hit' | 'corrode'>;
+      updatePresentationState(
+        input: unknown,
+        prev: RunState,
+        next: RunState,
+        prevBattle: BattleView | null,
+      ): void;
+      dispose(): void;
+    }
+
+    const scene = new ExploreScene() as unknown as OutroSceneAccess;
+    try {
+      scene.reducedMotion = false;
+      scene.reducedStimulus = false;
+
+      const prevRun = makeBossRunFixture({ bossHp: 24, bossShield: 10, addHp: 0, charging: true });
+      const prevVm = projectRunStateToViewModel(prevRun, { content: CONTENT_PACK });
+      const ally0 = prevRun.party.members[0]!;
+      const bossView = prevVm.battle!.foes.find((f) => f.instanceId === 'foe_boss')!;
+      const allyView = prevVm.battle!.allies.find((a) => a.instanceId === ally0.uid)!;
+
+      // 1. Sparse hole + null in both prevBattleView.foes and prevBattleView.allies (with boss marked isBoss=true)
+      const sparseFoes = new Array<typeof bossView>(3);
+      sparseFoes[1] = null as unknown as typeof bossView;
+      sparseFoes[2] = bossView;
+      const sparseAllies = new Array<typeof allyView>(3);
+      sparseAllies[0] = undefined as unknown as typeof allyView;
+      sparseAllies[1] = null as unknown as typeof allyView;
+      sparseAllies[2] = allyView;
+
+      const prevBattleSparse = {
+        ...prevVm.battle!,
+        foes: sparseFoes,
+        allies: sparseAllies,
+      } as unknown as BattleView;
+
+      const postVictoryState: RunState = {
+        ...prevRun,
+        tick: prevRun.tick + 1,
+        phase: 'explore',
+        battle: null,
+        lastEvents: [
+          {
+            type: 'attack_resolved',
+            actorUid: ally0.uid,
+            targetUid: 'foe_boss',
+            damage: 34,
+            relation: 'advantage',
+            skillId: 'basic_strike',
+            isCrit: false,
+            blockedByShield: 0,
+          },
+          { type: 'unit_fainted', uid: 'foe_boss', side: 'enemy' },
+          { type: 'unit_fainted', uid: ally0.uid, side: 'player' },
+        ],
+      };
+
+      expect(() =>
+        scene.updatePresentationState(
+          { type: 'use_skill', skillIndex: 0 },
+          prevRun,
+          postVictoryState,
+          prevBattleSparse,
+        ),
+      ).not.toThrow();
+
+      expect(scene.battleOutroView).not.toBeNull();
+      expect(scene.battleOutroView!.foes).toHaveLength(1);
+      expect(scene.battleOutroView!.foes[0]).toMatchObject({
+        instanceId: 'foe_boss',
+        hp: 0,
+        shield: 0,
+      });
+      expect(scene.battleOutroView!.allies).toHaveLength(1);
+      expect(scene.battleOutroView!.allies[0]).toMatchObject({
+        instanceId: ally0.uid,
+        hp: 0,
+        shield: 0,
+      });
+      expect(scene.foeTrailHpByUid.get('foe_boss')).toBe(24);
+      expect(scene.foeTrailToneByUid.get('foe_boss')).toBe('hit');
+      expect(scene.battleOutroView!.bossStage).toMatchObject({
+        hp: 0,
+        shield: 0,
+        charge: null,
+      });
+
+      // 2. Fallback bossFoeUid lookup when no foe has isBoss=true and foes[0] is a sparse hole
+      const fallbackSparseFoes = new Array<typeof bossView>(2);
+      fallbackSparseFoes[1] = { ...bossView, isBoss: false };
+      const prevBattleFallbackSparse = {
+        ...prevVm.battle!,
+        foes: fallbackSparseFoes,
+        allies: sparseAllies,
+      } as unknown as BattleView;
+
+      expect(() =>
+        scene.updatePresentationState(
+          { type: 'use_skill', skillIndex: 0 },
+          prevRun,
+          { ...postVictoryState, tick: postVictoryState.tick + 1 },
+          prevBattleFallbackSparse,
+        ),
+      ).not.toThrow();
+      expect(scene.battleOutroView!.bossStage).toMatchObject({
+        hp: 0,
+        shield: 0,
+        charge: null,
+      });
+    } finally {
+      scene.dispose();
+    }
+  });
 });

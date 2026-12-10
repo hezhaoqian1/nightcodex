@@ -3055,4 +3055,427 @@ describe('Phase 1 Slice 2B — C. Skill [J]/[K]/[L] & bench switch boss-charge i
     expect(malformedVm.battle?.enemyIntents?.[0]?.kind).toBe('shield');
     expect(malformedVm.battle?.enemyIntents?.[0]?.label).toContain('12');
   });
+
+  it('[Audit 3ac64cc7 P1-5a] guards sparse/nullish SkillDef.effects across simulateSkillImpact and switch-forecast loops', () => {
+    type EffectItem = NonNullable<SkillDef['effects']>[number];
+    const makeSparseEffects = (...valid: EffectItem[]): EffectItem[] => {
+      const arr = new Array<EffectItem>(2 + valid.length);
+      // arr[0] intentionally left as sparse hole
+      arr[1] = null as unknown as EffectItem;
+      for (let i = 0; i < valid.length; i += 1) {
+        arr[2 + i] = valid[i]!;
+      }
+      return arr;
+    };
+
+    const sparseActiveSkill: SkillDef = {
+      id: 'test_sparse_player_active',
+      name: '空洞斩',
+      description: '稀疏效果列表玩家主动技',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: makeSparseEffects({ kind: 'damage', power: 16 }),
+    };
+    const sparseOnEnterSkill: SkillDef = {
+      id: 'test_sparse_player_on_enter',
+      name: '空洞入阵',
+      description: '稀疏效果列表入阵被动',
+      element: 'wood',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: makeSparseEffects({ kind: 'damage', power: 14 }),
+    };
+    const sparseEnemyAttack: SkillDef = {
+      id: 'test_sparse_enemy_attack',
+      name: '空洞蚀击',
+      description: '稀疏效果列表敌方攻击',
+      element: 'earth',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: makeSparseEffects(
+        { kind: 'damage', power: 12, echoRatioBp: 2500 },
+        { kind: 'apply_status', statusId: 'corrode', stacks: 1, target: 'target' },
+      ),
+    };
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, sparseActiveSkill, sparseOnEnterSkill, sparseEnemyAttack],
+    };
+
+    const frontAlly = makeUnit({
+      uid: 'ally_sparse_front',
+      speciesId: 'echo_eave',
+      element: 'water',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      atk: 24,
+      spd: 20,
+      skillIds: [sparseActiveSkill.id],
+    });
+    const benchAlly = makeUnit({
+      uid: 'ally_sparse_bench',
+      speciesId: 'corrode_briar',
+      element: 'wood',
+      row: 'back',
+      hp: 95,
+      maxHp: 95,
+      atk: 22,
+      spd: 12,
+      skillIds: ['basic_strike', sparseOnEnterSkill.id],
+    });
+    const enemy = makeUnit({
+      uid: 'foe_sparse_atk',
+      speciesId: 'seal_jade',
+      element: 'earth',
+      row: 'front',
+      hp: 160,
+      maxHp: 160,
+      atk: 18,
+      def: 10,
+      spd: 10,
+      skillIds: [sparseEnemyAttack.id],
+    });
+    const run = makeBattleRun({
+      party: [frontAlly, benchAlly],
+      activeIndex: 0,
+      enemies: [enemy],
+      enemyIntents: [
+        {
+          actorUid: enemy.uid,
+          skillId: sparseEnemyAttack.id,
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 12,
+        },
+      ],
+    });
+
+    let vm: ReturnType<typeof projectRunStateToViewModel> | undefined;
+    expect(() => {
+      vm = projectRunStateToViewModel(run, { content: customPack });
+    }).not.toThrow();
+    expect(vm?.party[0]?.skills?.[0]?.impactPreview?.effectSummary ?? '').toContain('伤');
+    expect(vm?.party[1]?.switchForecast).toBeDefined();
+    expect(Number.isFinite(vm?.party[1]?.switchForecast?.estimatedIncomingDamage)).toBe(true);
+    expect(vm?.party[1]?.switchForecast?.estimatedIncomingDamage).toBeGreaterThan(0);
+  });
+
+  it('[Audit 3ac64cc7 P1-5b] surfaces self-shield & self-heal rider amounts on enemy debuff intents while keeping kind=debuff', () => {
+    const compoundDebuffSkill: SkillDef = {
+      id: 'test_compound_debuff_shield_heal',
+      name: '蚀壁润甲',
+      description: '施加蚀毒并自身叠盾回血',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'apply_status',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'apply_status', statusId: 'corrode', stacks: 2, target: 'target' },
+        { kind: 'shield', power: 10 },
+        { kind: 'heal', power: 8 },
+      ],
+    };
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, compoundDebuffSkill],
+    };
+
+    const ally = makeUnit({ uid: 'ally_rider', speciesId: 'echo_eave', spd: 20 });
+    const foeMoss = makeUnit({
+      uid: 'foe_moss_dew',
+      speciesId: 'corrode_moss',
+      row: 'front',
+      spd: 10,
+      powerScaleBp: 10000,
+      skillIds: ['uni_moss_dew'],
+    });
+    const foeCompound = makeUnit({
+      uid: 'foe_compound',
+      speciesId: 'seal_jade',
+      row: 'back',
+      spd: 8,
+      powerScaleBp: 15000,
+      skillIds: [compoundDebuffSkill.id],
+    });
+
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [foeMoss, foeCompound],
+      enemyIntents: [
+        {
+          actorUid: foeMoss.uid,
+          skillId: 'uni_moss_dew',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+        {
+          actorUid: foeCompound.uid,
+          skillId: compoundDebuffSkill.id,
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+        {
+          actorUid: 'missing_actor_uid',
+          skillId: compoundDebuffSkill.id,
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+      ],
+    });
+
+    const vm = projectRunStateToViewModel(run, { content: customPack });
+    const intents = vm.battle?.enemyIntents ?? [];
+
+    // 1. Real CONTENT_PACK uni_moss_dew (locked as kind='debuff' by tests/ui-viewmodel.test.ts:544)
+    expect(intents[0]?.kind).toBe('debuff');
+    expect(intents[0]?.label).toContain('+2弱');
+    expect(intents[0]?.label).toContain('自身回+12');
+    expect(intents[0]?.shortLabel).toContain('回12');
+
+    // 2. Compound debuff + scaled self-shield (10 * 1.5 = 15) + scaled self-heal (8 * 1.5 = 12)
+    expect(intents[1]?.kind).toBe('debuff');
+    expect(intents[1]?.label).toContain('+2蚀');
+    expect(intents[1]?.label).toContain('自身盾+15');
+    expect(intents[1]?.label).toContain('自身回+12');
+    expect(intents[1]?.shortLabel).toContain('盾+15');
+    expect(intents[1]?.shortLabel).toContain('回12');
+
+    // 3. Missing actor graceful fallback (no NaN / +0)
+    expect(intents[2]?.kind).toBe('debuff');
+    expect(intents[2]?.label).toContain('自身叠盾');
+    expect(intents[2]?.label).toContain('自身回复');
+    expect(intents[2]?.label).not.toContain('NaN');
+    expect(intents[2]?.shortLabel).toContain('叠盾');
+    expect(intents[2]?.shortLabel).toContain('回复');
+  });
+
+  it('[Audit 3ac64cc7 P1-5c] validates Boss phaseThresholdsBp finite/range bounds and clears uncarried charge on phase transition in switch forecast', () => {
+    const enterPokeSkill: SkillDef = {
+      id: 'test_enter_poke_boss',
+      name: '入阵轻击',
+      description: '入阵对前排造成适中伤害',
+      element: 'water',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 20 }],
+    };
+    const enterNukeSkill: SkillDef = {
+      id: 'test_enter_nuke_boss',
+      name: '入阵重斩',
+      description: '入阵对前排造成高额伤害',
+      element: 'water',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [{ kind: 'damage', power: 180 }],
+    };
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, enterPokeSkill, enterNukeSkill],
+    };
+
+    const frontAlly = makeUnit({
+      uid: 'ally_front_boss',
+      speciesId: 'echo_eave',
+      element: 'water',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      def: 8,
+      spd: 25,
+      skillIds: ['basic_strike'],
+    });
+    const benchPoke = makeUnit({
+      uid: 'ally_bench_poke',
+      speciesId: 'corrode_moss',
+      element: 'water',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      atk: 24,
+      def: 8,
+      shield: 0,
+      spd: 12,
+      skillIds: ['basic_strike', enterPokeSkill.id],
+    });
+    const benchNuke = makeUnit({
+      uid: 'ally_bench_nuke',
+      speciesId: 'corrode_moss',
+      element: 'water',
+      row: 'back',
+      hp: 120,
+      maxHp: 120,
+      atk: 30,
+      def: 8,
+      shield: 0,
+      spd: 12,
+      skillIds: ['basic_strike', enterNukeSkill.id],
+    });
+
+    // 1. phaseThresholdsBp: [Number.NaN] must NOT poison bossSimNow.hp to NaN and drop boss attack
+    const nanBoss = makeUnit({
+      uid: 'boss_nan',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 120,
+      maxHp: 200,
+      shield: 0,
+      atk: 28,
+      def: 10,
+      spd: 5,
+      skillIds: ['basic_strike'],
+    });
+    const nanRun = makeBattleRun({
+      party: [frontAlly, benchPoke],
+      activeIndex: 0,
+      enemies: [nanBoss],
+      isBoss: true,
+      bossState: makeBossState({
+        archetypeId: 'f3_abyss',
+        bossUid: nanBoss.uid,
+        phase: 1,
+        maxPhases: 2,
+        phaseThresholdsBp: [Number.NaN],
+        charge: null,
+      }),
+      enemyIntents: [
+        {
+          actorUid: nanBoss.uid,
+          skillId: 'basic_strike',
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 23,
+        },
+      ],
+    });
+    const afterNanStep = step(nanRun, { type: 'switch_active', memberIndex: 1 }, customPack);
+    const actualNanDmg =
+      benchPoke.hp - (afterNanStep.party.members[1]?.hp ?? 0);
+    expect(actualNanDmg).toBeGreaterThan(0);
+
+    const nanVm = projectRunStateToViewModel(nanRun, { content: customPack });
+    const nanForecast = nanVm.party[1]?.switchForecast;
+    expect(nanForecast).toBeDefined();
+    expect(Number.isFinite(nanForecast?.estimatedIncomingDamage)).toBe(true);
+    expect(nanForecast?.estimatedIncomingDamage).toBe(actualNanDmg);
+
+    // 2. Out-of-range phaseThresholdsBp: [0] and [10000] must NOT clamp lethal on_enter damage or fake phase transition
+    const zeroFloorBoss = makeUnit({
+      uid: 'boss_zero_bp',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 15,
+      maxHp: 200,
+      shield: 0,
+      atk: 28,
+      def: 10,
+      spd: 5,
+      skillIds: ['basic_strike'],
+    });
+    for (const invalidBp of [0, 10000]) {
+      const invalidBpRun = makeBattleRun({
+        party: [frontAlly, benchNuke],
+        activeIndex: 0,
+        enemies: [zeroFloorBoss],
+        isBoss: true,
+        bossState: makeBossState({
+          archetypeId: 'f3_abyss',
+          bossUid: zeroFloorBoss.uid,
+          phase: 1,
+          maxPhases: 2,
+          phaseThresholdsBp: [invalidBp],
+          charge: null,
+        }),
+        enemyIntents: [
+          {
+            actorUid: zeroFloorBoss.uid,
+            skillId: 'basic_strike',
+            targetSide: 'player',
+            targetRow: 'front',
+            estimatedDamage: 23,
+          },
+        ],
+      });
+      const afterInvalidStep = step(invalidBpRun, { type: 'switch_active', memberIndex: 1 }, customPack);
+      const actualInvalidDmg = benchNuke.hp - (afterInvalidStep.party.members[1]?.hp ?? 0);
+      expect(actualInvalidDmg).toBe(0);
+
+      const invalidVm = projectRunStateToViewModel(invalidBpRun, { content: customPack });
+      expect(invalidVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    }
+
+    // 3. Phase transition with carriedPreview === undefined (f3_abyss phase 2->3 has no carried charge)
+    // must clear simBossCharge to null instead of unleashing the stale old-phase ultimate!
+    const uncarriedBoss = makeUnit({
+      uid: 'boss_uncarried',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 65,
+      maxHp: 200,
+      shield: 0,
+      atk: 26,
+      def: 10,
+      spd: 5,
+      skillIds: ['basic_strike'],
+    });
+    const releaseCharge = makeBossCharge({
+      ultimateId: 'abyss_deluge',
+      element: 'water',
+      targetRow: 'all',
+      basePower: 210,
+      pierceShield: false,
+      remainingTurns: 1,
+      totalTurns: 2,
+      interruptKinds: ['shield_break'],
+    });
+    const uncarriedRun = makeBattleRun({
+      party: [frontAlly, benchPoke],
+      activeIndex: 0,
+      enemies: [uncarriedBoss],
+      isBoss: true,
+      bossState: makeBossState({
+        archetypeId: 'f3_abyss',
+        bossUid: uncarriedBoss.uid,
+        phase: 2,
+        maxPhases: 3,
+        phaseThresholdsBp: [5000, 3000],
+        charge: releaseCharge,
+      }),
+      enemyIntents: [
+        {
+          actorUid: uncarriedBoss.uid,
+          skillId: releaseCharge.ultimateId,
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 48,
+        },
+      ],
+    });
+    const uncarriedVm = projectRunStateToViewModel(uncarriedRun, { content: customPack });
+    expect(uncarriedVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+  });
 });
