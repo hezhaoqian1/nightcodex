@@ -123,6 +123,22 @@ import {
   type MetaChronicleSummary,
 } from '../save/chronicle';
 import {
+  copySaveSlot,
+  createSlotScopedStorage,
+  deleteSaveSlot,
+  getActiveSaveSlot,
+  isValidSaveSlotId,
+  listSaveSlots,
+  switchSaveSlot,
+  type CopySaveSlotOptions,
+  type CopySaveSlotResult,
+  type DeleteSaveSlotOptions,
+  type DeleteSaveSlotResult,
+  type SaveSlotId,
+  type SaveSlotSummary,
+  type SwitchSaveSlotResult,
+} from '../save/slots';
+import {
   META_SCHEMA_VERSION,
   buildHubRunLoadout,
   clearRunSaveWithStatus,
@@ -147,6 +163,7 @@ import {
   type MetaBackupStorageImportResult,
   type MetaProgress,
   type RunPreRunBaseline,
+  type StorageLike,
 } from '../save/storage';
 import {
   BROWSER_PREVIEW_RUN_MODE_FLAGS,
@@ -4762,10 +4779,10 @@ export class ExploreScene extends Phaser.Scene {
   private battleOutroHideFoePlate = false;
   private readonly boundOutroUnitIds = new Set<string>();
 
-  private readonly persistRun: boolean;
+  private persistRun: boolean;
   private persistMeta: boolean;
   private metaProtected: boolean;
-  private readonly runProtected: boolean;
+  private runProtected: boolean;
   private readonly browserRunModes: BrowserRunModeFlags;
   private readonly vaultModeEnabled: boolean;
   private readonly trapModeEnabled: boolean;
@@ -4775,7 +4792,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly eliteTrialModeEnabled: boolean;
   private readonly altarModeEnabled: boolean;
   private readonly secretRoomModeEnabled: boolean;
-  private readonly bootSeedBase: number;
+  private bootSeedBase: number;
   private metaProgress: MetaProgress | null = null;
   private preRunBestFloor: number | null = null;
   private preRunUnlockedRelicIds: readonly string[] | null = null;
@@ -4788,6 +4805,8 @@ export class ExploreScene extends Phaser.Scene {
   private settlementCleanupBlocked = false;
   private settlementMetaBlocked = false;
   private pendingTerminalSettlementBaseline: MetaProgress | null = null;
+  private activeSaveSlotId: SaveSlotId = 0;
+  private isIsolatedBootMode = false;
   private runSaveDirty = false;
   private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private autosaveController: AutosaveController | null = null;
@@ -6560,7 +6579,16 @@ export class ExploreScene extends Phaser.Scene {
       const bootQuery = parseBootQuery(search);
       const isIsolatedBoot =
         !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
-      const bootStorage = isIsolatedBoot ? undefined : resolveDefaultStorage();
+      this.isIsolatedBootMode = isIsolatedBoot;
+      const rawBootStorage = isIsolatedBoot ? null : resolveDefaultStorage();
+      this.activeSaveSlotId =
+        !isIsolatedBoot && rawBootStorage !== null ? getActiveSaveSlot(rawBootStorage) : 0;
+      const bootStorage =
+        !isIsolatedBoot && rawBootStorage !== null
+          ? this.activeSaveSlotId === 0
+            ? rawBootStorage
+            : createSlotScopedStorage(rawBootStorage, this.activeSaveSlotId)
+          : undefined;
       const settlementRecovery =
         !isIsolatedBoot && bootStorage !== undefined && bootStorage !== null
           ? recoverPendingSettlementInStorage(bootStorage, { content: CONTENT_PACK })
@@ -6654,7 +6682,7 @@ export class ExploreScene extends Phaser.Scene {
             (runRes.data.migratedLegacyFields !== undefined &&
               runRes.data.migratedLegacyFields.length > 0));
         if (resumedHealed && this.persistRun) {
-          const healedRunWrite = saveRunState(this.runState, undefined, undefined, {
+          const healedRunWrite = saveRunState(this.runState, bootStorage, undefined, {
             preRunBaseline: this.getRunPreRunBaseline(),
           });
           if (!healedRunWrite.ok) {
@@ -6677,7 +6705,7 @@ export class ExploreScene extends Phaser.Scene {
           if (healedResumedMeta !== null) {
             this.metaProgress = healedResumedMeta;
           }
-          const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+          const metaWrite = saveMetaProgress(this.metaProgress, bootStorage, undefined, {
             content: CONTENT_PACK,
           });
           if (!metaWrite.ok) {
@@ -6741,7 +6769,7 @@ export class ExploreScene extends Phaser.Scene {
             if (healedMeta !== this.metaProgress || metaMigratedFromVersion !== undefined) {
               this.metaProgress = healedMeta;
               if (this.persistMeta && !metaDegraded) {
-                const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+                const metaWrite = saveMetaProgress(this.metaProgress, bootStorage, undefined, {
                   content: CONTENT_PACK,
                 });
                 if (!metaWrite.ok) {
@@ -6755,7 +6783,7 @@ export class ExploreScene extends Phaser.Scene {
           this.hasSavedProgress = true;
         } else {
           if (this.persistRun) {
-            const runWrite = saveRunState(this.runState, undefined, undefined, {
+            const runWrite = saveRunState(this.runState, bootStorage, undefined, {
               preRunBaseline: this.getRunPreRunBaseline(),
             });
             if (runWrite.ok) {
@@ -6786,7 +6814,7 @@ export class ExploreScene extends Phaser.Scene {
             } else if (healedFreshMeta !== null) {
               this.metaProgress = healedFreshMeta;
             }
-            const metaWrite = saveMetaProgress(this.metaProgress!, undefined, undefined, {
+            const metaWrite = saveMetaProgress(this.metaProgress!, bootStorage, undefined, {
               content: CONTENT_PACK,
             });
             if (metaWrite.ok) {
@@ -8812,6 +8840,533 @@ export class ExploreScene extends Phaser.Scene {
     };
   }
 
+  private resolveActiveSlotStorage(): StorageLike | null {
+    const raw = resolveDefaultStorage();
+    if (raw === null) {
+      return null;
+    }
+    const slotId: SaveSlotId =
+      this.activeSaveSlotId === 1 || this.activeSaveSlotId === 2 ? this.activeSaveSlotId : 0;
+    return slotId === 0 ? raw : createSlotScopedStorage(raw, slotId);
+  }
+
+  public getActiveSaveSlotId(): SaveSlotId {
+    return this.activeSaveSlotId === 1 || this.activeSaveSlotId === 2 ? this.activeSaveSlotId : 0;
+  }
+
+  public listSaveSlotsSummary(): readonly SaveSlotSummary[] {
+    return listSaveSlots(resolveDefaultStorage(), { content: CONTENT_PACK });
+  }
+
+  private flushActiveSlotBeforeSlotOp(): boolean {
+    if (this.cleanedUp) {
+      this.cancelPendingRunSave();
+      return false;
+    }
+    const hadDirtyAutosave = this.autosaveController?.getSnapshot().dirty === true;
+    const state = this.runState;
+    const isTerminal =
+      state !== null && (state.phase === 'victory' || state.phase === 'gameover');
+    if (
+      hadDirtyAutosave &&
+      !isTerminal &&
+      state !== null &&
+      this.persistRun &&
+      !this.isPreview &&
+      this.isBaseCampBlocking() &&
+      !this.openBaseCampOnCreate
+    ) {
+      this.cancelPendingRunSave();
+      const write = saveRunState(state, this.resolveActiveSlotStorage(), undefined, {
+        preRunBaseline: this.getRunPreRunBaseline(),
+      });
+      if (write.ok) {
+        this.autosaveController?.reset();
+        this.runSaveDirty = false;
+        this.runWriteFailed = false;
+        this.hasSavedProgress = true;
+      } else {
+        this.runWriteFailed = true;
+      }
+      this.syncAggregateSaveWriteFailed();
+    }
+    if (
+      this.runSaveDirty ||
+      this.autosaveController?.getSnapshot().dirty === true ||
+      this.pendingTerminalSettlementBaseline != null ||
+      this.runWriteFailed === true ||
+      this.metaWriteFailed === true
+    ) {
+      this.flushSaveSilently('pagehide');
+    } else {
+      this.cancelPendingRunSave();
+    }
+    const hasUnflushedProgress =
+      this.runSaveDirty === true ||
+      this.autosaveController?.getSnapshot().dirty === true ||
+      this.pendingTerminalSettlementBaseline != null;
+    if (hasUnflushedProgress) {
+      this.saveNotice = {
+        tone: 'warn',
+        text: SAVE_WRITE_FAILED_NOTICE_TEXT,
+      };
+      this.refreshViewModel();
+      return false;
+    }
+    return true;
+  }
+
+  public handleSwitchSaveSlot(targetSlotId: SaveSlotId): SwitchSaveSlotResult {
+    if (this.isPreview || this.isIsolatedBootMode || this.cleanedUp) {
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    if (!isValidSaveSlotId(targetSlotId)) {
+      return { ok: false, reason: 'invalid_slot' };
+    }
+    const rawStorage = resolveDefaultStorage();
+    if (rawStorage === null) {
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    const previousSlot = this.getActiveSaveSlotId();
+    if (targetSlotId !== previousSlot && !this.flushActiveSlotBeforeSlotOp()) {
+      return { ok: false, reason: 'quota_or_write_error' };
+    }
+    const result = switchSaveSlot(targetSlotId, rawStorage);
+    if (!result.ok) {
+      return result;
+    }
+    this.activeSaveSlotId = result.activeSlot;
+    if (result.activeSlot !== previousSlot) {
+      this.reloadActiveSaveSlotFromStorage({
+        stayInBaseCampWhenFresh: this.baseCampOpen || this.openBaseCampOnCreate,
+      });
+    }
+    return result;
+  }
+
+  public handleCopySaveSlot(
+    sourceSlotId: SaveSlotId,
+    targetSlotId: SaveSlotId,
+    options?: CopySaveSlotOptions,
+  ): CopySaveSlotResult {
+    if (this.isPreview || this.isIsolatedBootMode || this.cleanedUp) {
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    if (!isValidSaveSlotId(sourceSlotId) || !isValidSaveSlotId(targetSlotId)) {
+      return { ok: false, reason: 'invalid_slot' };
+    }
+    if (sourceSlotId === targetSlotId) {
+      return { ok: false, reason: 'same_slot' };
+    }
+    const rawStorage = resolveDefaultStorage();
+    if (rawStorage === null) {
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    const currentSlot = this.getActiveSaveSlotId();
+    if (sourceSlotId === currentSlot && !this.flushActiveSlotBeforeSlotOp()) {
+      return { ok: false, reason: 'quota_or_write_error' };
+    }
+    const result = copySaveSlot(sourceSlotId, targetSlotId, rawStorage, {
+      ...options,
+      content: options?.content ?? CONTENT_PACK,
+    });
+    if (result.ok) {
+      if (targetSlotId === currentSlot) {
+        this.reloadActiveSaveSlotFromStorage({
+          stayInBaseCampWhenFresh: this.baseCampOpen || this.openBaseCampOnCreate,
+        });
+      } else if (!this.cleanedUp) {
+        this.refreshViewModel();
+      }
+    }
+    return result;
+  }
+
+  public handleDeleteSaveSlot(
+    slotId: SaveSlotId,
+    options?: DeleteSaveSlotOptions,
+  ): DeleteSaveSlotResult {
+    if (this.isPreview || this.isIsolatedBootMode || this.cleanedUp) {
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    if (!isValidSaveSlotId(slotId)) {
+      return { ok: false, reason: 'invalid_slot' };
+    }
+    const rawStorage = resolveDefaultStorage();
+    if (rawStorage === null) {
+      return { ok: false, reason: 'storage_unavailable' };
+    }
+    const previousSlot = this.getActiveSaveSlotId();
+    const result = deleteSaveSlot(slotId, rawStorage, options);
+    if (result.ok) {
+      this.activeSaveSlotId = result.activeSlot;
+      if (slotId === previousSlot || result.activeSlot !== previousSlot) {
+        this.reloadActiveSaveSlotFromStorage({
+          stayInBaseCampWhenFresh: this.baseCampOpen || this.openBaseCampOnCreate,
+        });
+      } else if (!this.cleanedUp) {
+        this.refreshViewModel();
+      }
+    }
+    return result;
+  }
+
+  private reloadActiveSaveSlotFromStorage(options?: {
+    readonly stayInBaseCampWhenFresh?: boolean;
+  }): void {
+    const slotStorage = this.resolveActiveSlotStorage();
+    this.cancelPendingRunSave();
+    this.autosaveController?.reset();
+    this.runSaveDirty = false;
+    this.pendingTerminalSettlementBaseline = null;
+    this.runWriteFailed = false;
+    this.metaWriteFailed = false;
+    this.saveWriteFailed = false;
+    this.settlementCleanupBlocked = false;
+    this.settlementMetaBlocked = false;
+    this.hasSavedProgress = false;
+    this.saveNotice = null;
+    this.lastRunPrevCodexCount = null;
+    this.lastRunRelicsCollected = null;
+    this.chronicleModal?.close();
+    this.pactReplaceModal?.close();
+
+    const settlementRecovery =
+      slotStorage !== null
+        ? recoverPendingSettlementInStorage(slotStorage, { content: CONTENT_PACK })
+        : null;
+    const settlementTxnVersionMismatch =
+      settlementRecovery !== null && settlementRecovery.reason === 'version_mismatch';
+    const settlementWalUnresolved =
+      settlementTxnVersionMismatch ||
+      (settlementRecovery !== null &&
+        settlementRecovery.status !== 'none' &&
+        settlementRecovery.txnCleared === false);
+    const settlementMetaBlocked =
+      settlementTxnVersionMismatch ||
+      (settlementWalUnresolved &&
+        (settlementRecovery.reason === 'roll_forward_write_failed' ||
+          settlementRecovery.reason === 'meta_unreadable' ||
+          settlementRecovery.reason === 'meta_version_mismatch'));
+    const settlementRecovered =
+      settlementRecovery !== null &&
+      !settlementWalUnresolved &&
+      (settlementRecovery.status === 'rolled_forward' ||
+        settlementRecovery.status === 'completed_cleanup');
+
+    const metaRes = loadMetaSave(slotStorage, {
+      healPrimaryOnRecovery: !settlementMetaBlocked,
+    });
+    const runRes = settlementWalUnresolved
+      ? ({ status: 'empty', reason: 'not_found' } as const)
+      : loadRunSave(slotStorage);
+    const metaRecoveredFromBackup = metaRes.status === 'ok' && metaRes.recoveredFromBackup === true;
+    const runRecoveredFromBackup = runRes.status === 'ok' && runRes.recoveredFromBackup === true;
+    const bootPlan = resolveBootPlan(
+      parseBootQuery(''),
+      metaRes,
+      runRes,
+      {
+        defaultSeed: DEFAULT_SEED,
+        defaultFloors: DEFAULT_MAX_FLOORS,
+        authoritativeTotalSpecies: CONTENT_PACK.species.length,
+      },
+      slotStorage ?? undefined,
+    );
+
+    const metaDegraded = metaRes.status === 'corrupted' || metaRes.status === 'version_mismatch';
+    const runDegraded =
+      runRes.status === 'corrupted' ||
+      runRes.status === 'version_mismatch' ||
+      bootPlan.notice === 'run_degraded';
+
+    this.persistRun = bootPlan.persistRun && !settlementWalUnresolved;
+    this.persistMeta = bootPlan.persistMeta && !metaDegraded && !settlementMetaBlocked;
+    this.metaProtected = metaDegraded || settlementMetaBlocked;
+    this.runProtected = !bootPlan.persistRun || settlementWalUnresolved;
+    this.settlementCleanupBlocked = settlementWalUnresolved;
+    this.settlementMetaBlocked = settlementMetaBlocked;
+    if (settlementWalUnresolved) {
+      this.syncAggregateSaveWriteFailed();
+    }
+    this.bootSeedBase = bootPlan.seed;
+    this.metaProgress = metaRes.status === 'ok' ? metaRes.data : null;
+    const metaMigratedFromVersion =
+      this.persistMeta && bootPlan.metaLoaded && metaRes.status === 'ok'
+        ? metaRes.data.migratedFromVersion
+        : undefined;
+    this.preRunBestFloor = this.metaProgress?.bestFloor ?? 0;
+    this.preRunUnlockedRelicIds = [...(this.metaProgress?.unlockedRelicIds ?? [])];
+
+    if (bootPlan.mode === 'resume' && bootPlan.resumedState !== null) {
+      if (runRes.status === 'ok' && runRes.data.preRunBaseline !== undefined) {
+        this.preRunBestFloor = runRes.data.preRunBaseline.bestFloor;
+        this.preRunUnlockedRelicIds = [...runRes.data.preRunBaseline.unlockedRelicIds];
+        this.preRunUnboundStarterIds = [...runRes.data.preRunBaseline.unboundStarterIds];
+      } else {
+        this.preRunUnboundStarterIds = [];
+      }
+      this.runState = bootPlan.resumedState;
+      this.activeBattleEncounterId = this.runState.battle?.encounterId ?? null;
+      this.hasSavedProgress = true;
+      this.baseCampOpen = false;
+      this.openBaseCampOnCreate = false;
+      const resumedHealed =
+        runRes.status === 'ok' &&
+        (bootPlan.resumedState.codex.totalSpeciesCount !== runRes.data.state.codex.totalSpeciesCount ||
+          bootPlan.resumedState.codex.globalBonusBp !== runRes.data.state.codex.globalBonusBp ||
+          (runRes.data.migratedLegacyFields !== undefined &&
+            runRes.data.migratedLegacyFields.length > 0));
+      if (resumedHealed && this.persistRun) {
+        const healedRunWrite = saveRunState(this.runState, slotStorage, undefined, {
+          preRunBaseline: this.getRunPreRunBaseline(),
+        });
+        if (!healedRunWrite.ok) {
+          this.runWriteFailed = true;
+          this.syncAggregateSaveWriteFailed();
+        }
+      }
+      const healedResumedMeta =
+        this.metaProgress !== null
+          ? normalizeMetaProgressCodexForPack(this.metaProgress, CONTENT_PACK.species.length)
+          : null;
+      const resumedMetaNeedsSync =
+        this.metaProgress !== null && healedResumedMeta !== this.metaProgress;
+      if (
+        this.persistMeta &&
+        !metaDegraded &&
+        this.metaProgress !== null &&
+        (resumedMetaNeedsSync || metaMigratedFromVersion !== undefined)
+      ) {
+        if (healedResumedMeta !== null) {
+          this.metaProgress = healedResumedMeta;
+        }
+        const metaWrite = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
+          content: CONTENT_PACK,
+        });
+        if (!metaWrite.ok) {
+          this.metaWriteFailed = true;
+          this.syncAggregateSaveWriteFailed();
+        }
+      }
+    } else {
+      const preRunMeta = this.metaProgress;
+      const useHubLoadout = preRunMeta !== null;
+      const hubMetaForBoot: MetaProgress | null =
+        useHubLoadout &&
+        bootPlan.initialCodex !== undefined &&
+        bootPlan.initialCodex !== preRunMeta.codex
+          ? { ...preRunMeta, codex: bootPlan.initialCodex }
+          : preRunMeta;
+      const freshSeed =
+        useHubLoadout && preRunMeta.runsAttempted > 0
+          ? deriveEmbarkSeed(bootPlan.seed, preRunMeta.runsAttempted)
+          : bootPlan.seed;
+      const bootIntoBaseCamp =
+        options?.stayInBaseCampWhenFresh === true ||
+        (useHubLoadout && this.persistRun && preRunMeta.lastRunSummary != null && !runDegraded);
+      const initialModePatch = buildBrowserRunModeLoadoutPatch(this.browserRunModes);
+      if (useHubLoadout && hubMetaForBoot !== null) {
+        const hubLoadout = buildHubRunLoadout(hubMetaForBoot, CONTENT_PACK, {
+          maxFloors: bootPlan.maxFloors,
+          rollStarterAffixes: true,
+          ...initialModePatch,
+        });
+        this.preRunUnboundStarterIds = hubLoadout.starterParty
+          .map((spec) => spec.speciesId)
+          .filter((id) => (preRunMeta.codex.entries[id]?.pactedCount ?? 0) === 0);
+        this.runState = createRun(freshSeed, hubLoadout);
+      } else {
+        this.preRunUnboundStarterIds = DEFAULT_STARTER_PARTY.map((spec) => spec.speciesId).filter(
+          (id) => (preRunMeta?.codex.entries[id]?.pactedCount ?? 0) === 0,
+        );
+        this.runState = createRun(freshSeed, {
+          starterParty: DEFAULT_STARTER_PARTY,
+          maxFloors: bootPlan.maxFloors,
+          content: CONTENT_PACK,
+          rollStarterAffixes: true,
+          ...initialModePatch,
+          ...(bootPlan.initialCodex !== undefined ? { codex: bootPlan.initialCodex } : {}),
+          ...(bootPlan.initialUnlockedRelicIds !== undefined
+            ? { unlockedRelicIds: bootPlan.initialUnlockedRelicIds }
+            : {}),
+        });
+      }
+      this.activeBattleEncounterId = null;
+
+      if (bootIntoBaseCamp) {
+        if (this.metaProgress !== null) {
+          const healedMeta = normalizeMetaProgressCodexForPack(
+            this.metaProgress,
+            CONTENT_PACK.species.length,
+          );
+          if (healedMeta !== this.metaProgress || metaMigratedFromVersion !== undefined) {
+            this.metaProgress = healedMeta;
+            if (this.persistMeta && !metaDegraded) {
+              const metaWrite = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
+                content: CONTENT_PACK,
+              });
+              if (!metaWrite.ok) {
+                this.metaWriteFailed = true;
+                this.syncAggregateSaveWriteFailed();
+              }
+            }
+          }
+          this.hasSavedProgress = true;
+        }
+        this.baseCampOpen = true;
+        this.openBaseCampOnCreate = false;
+      } else {
+        this.baseCampOpen = false;
+        this.openBaseCampOnCreate = false;
+        if (this.persistRun) {
+          const runWrite = saveRunState(this.runState, slotStorage, undefined, {
+            preRunBaseline: this.getRunPreRunBaseline(),
+          });
+          if (runWrite.ok) {
+            this.hasSavedProgress = true;
+          } else {
+            this.runWriteFailed = true;
+            this.syncAggregateSaveWriteFailed();
+          }
+        }
+        const freshMetaMissing = this.metaProgress === null;
+        const healedFreshMeta =
+          this.metaProgress !== null
+            ? normalizeMetaProgressCodexForPack(this.metaProgress, CONTENT_PACK.species.length)
+            : null;
+        const freshMetaDenominatorHealed =
+          this.metaProgress !== null && healedFreshMeta !== this.metaProgress;
+        if (
+          this.persistMeta &&
+          !metaDegraded &&
+          (freshMetaMissing || freshMetaDenominatorHealed || metaMigratedFromVersion !== undefined)
+        ) {
+          if (freshMetaMissing) {
+            this.metaProgress = mergeMetaFromRun(null, this.runState, {
+              authoritativeTotalSpecies: CONTENT_PACK.species.length,
+            });
+          } else if (healedFreshMeta !== null) {
+            this.metaProgress = healedFreshMeta;
+          }
+          const metaWrite = saveMetaProgress(this.metaProgress!, slotStorage, undefined, {
+            content: CONTENT_PACK,
+          });
+          if (metaWrite.ok) {
+            this.hasSavedProgress = true;
+          } else {
+            this.metaWriteFailed = true;
+            this.syncAggregateSaveWriteFailed();
+          }
+        }
+      }
+    }
+
+    const bootNoticeOptions: BootSaveNoticeOptions | undefined =
+      metaMigratedFromVersion !== undefined ||
+      metaRecoveredFromBackup ||
+      runRecoveredFromBackup ||
+      settlementRecovered
+        ? {
+            ...(metaMigratedFromVersion !== undefined ? { metaMigratedFromVersion } : {}),
+            metaBoundCount: this.metaProgress?.codex.pactedSpeciesCount,
+            metaTotalCount: this.metaProgress?.codex.totalSpeciesCount,
+            ...(metaRecoveredFromBackup ? { metaRecoveredFromBackup: true } : {}),
+            ...(runRecoveredFromBackup ? { runRecoveredFromBackup: true } : {}),
+            ...(settlementRecovered ? { settlementRecovered: true } : {}),
+          }
+        : undefined;
+
+    this.saveNotice = this.saveWriteFailed
+      ? {
+          tone: 'warn',
+          text: SAVE_WRITE_FAILED_NOTICE_TEXT,
+        }
+      : resolveBootSaveNotice(
+          bootPlan.notice,
+          metaDegraded,
+          runDegraded,
+          this.runState,
+          this.persistRun,
+          bootNoticeOptions,
+        );
+
+    this.bossCoachDismissed = false;
+    this.pactReplacedMemberName = null;
+    this.pactConditionBlockedBinding = null;
+    this.pactConditionBlockedTargetUid = null;
+    this.pactFailedWhisperMode = 'none';
+    this.exploreLeadSwapWhisper = null;
+    this.lastEncounterInitiatedBy = null;
+    this.chasingTrails.clear();
+    this.pactedEncounterIds.clear();
+    this.selectedTargetIndex = 0;
+    this.hasManualTargetSelection = false;
+    this.foeTrailHpByUid.clear();
+    this.foeTrailToneByUid.clear();
+    this.hasActiveFoeTrail = false;
+    this.clearBattleOutroState();
+    this.playerGlideFrom = null;
+    this.playerGlideTo = null;
+    this.playerGlideElapsedSec = 0;
+    this.playerGlideDurationSec = PLAYER_STEP_GLIDE_SEC;
+    this.playerGlideLinear = false;
+    this.playerWallBump = null;
+    this.shrineBurst = null;
+    this.trapBurst = null;
+    this.tideSurgeBurst = null;
+    this.altarBurst = null;
+    this.secretRevealBurst = null;
+    this.clearExploreClickTileFeedback();
+    this.clearExploreAutoWalkPath(false, true);
+    this.clearExploreHoverPreview(false);
+    this.encounterGlides.clear();
+    this.relicToast = null;
+    this.relicToastRemainingSec = 0;
+    this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
+    this.pendingBattleBackdropPrebake = false;
+    this.releaseSettlementBackdropCanvas();
+    this.invalidateSynergyHudBoundsCache(true);
+    lastResolvedBattleRef = null;
+    lastResolvedBattleUnits = null;
+    this.clearTransientFloorAndBattleRefs();
+    if (this.railSpriteCache != null) {
+      for (const badgeCanvas of this.railSpriteCache.values()) {
+        badgeCanvas.width = 0;
+        badgeCanvas.height = 0;
+      }
+      this.railSpriteCache.clear();
+    }
+    this.prewarmedFloorTag = '';
+    this.codexModal?.close();
+    this.vfx.clear();
+    this.audio.stopAllSfx?.();
+    this.bossStageDirector?.reset();
+    this.clearPendingBossCeremonies();
+    this.battleEntrance.reset();
+    this.clearBufferedBattleEntranceAction();
+    this.clearDeferredBattleTurnAction(true);
+    this.battleEntranceExploreVm = null;
+    this.battleEntranceExploreDungeonView = null;
+    this.battleEntranceExploreSprites = [];
+    this.lastSyncedBattleHudAlpha = 1;
+    this.pendingBattleStartFeedback = null;
+    this.clearHeldMovement(true);
+    this.clearBattleStageHover();
+    this.stageSwitchLockRemainingSec = 0;
+    this.hud?.clearSkillInspect?.();
+    this.refreshViewModel();
+    this.prewarmFloorAssets();
+    this.syncAmbience();
+    if (this.sceneCreated && !this.cleanedUp) {
+      this.stageDirty = false;
+      this.frameAccumSec = 0;
+      this.redrawStage();
+    }
+  }
+
   private syncAggregateSaveWriteFailed(): boolean {
     this.saveWriteFailed =
       this.runWriteFailed === true ||
@@ -8901,7 +9456,7 @@ export class ExploreScene extends Phaser.Scene {
           !this.isBaseCampBlocking() &&
           this.openBaseCampOnCreate !== true,
         persistRun: (state, trigger) => {
-          const write = saveRunState(state, undefined, undefined, {
+          const write = saveRunState(state, this.resolveActiveSlotStorage(), undefined, {
             preRunBaseline: this.getRunPreRunBaseline(),
           });
           this.handleControllerRunWriteOutcome(write.ok, trigger);
@@ -9005,7 +9560,7 @@ export class ExploreScene extends Phaser.Scene {
         }
         return;
       }
-      const write = saveRunState(state, undefined, undefined, {
+      const write = saveRunState(state, this.resolveActiveSlotStorage(), undefined, {
         preRunBaseline: this.getRunPreRunBaseline(),
       });
       if (write.ok) {
@@ -9041,6 +9596,7 @@ export class ExploreScene extends Phaser.Scene {
       this.runSaveDirty = false;
       return;
     }
+    const slotStorage = this.resolveActiveSlotStorage();
     const state = this.runState;
     const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
     const wasFailed = this.saveWriteFailed;
@@ -9051,7 +9607,7 @@ export class ExploreScene extends Phaser.Scene {
           this.pendingTerminalSettlementBaseline,
           state,
           CONTENT_PACK,
-          undefined,
+          slotStorage,
           undefined,
           { useTransactionLog: this.persistRun, clearRun: this.persistRun },
         );
@@ -9065,7 +9621,7 @@ export class ExploreScene extends Phaser.Scene {
           this.metaWriteFailed = true;
         }
       } else if (this.persistMeta && this.metaProgress !== null && this.metaWriteFailed === true) {
-        if (saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK }).ok) {
+        if (saveMetaProgress(this.metaProgress, slotStorage, undefined, { content: CONTENT_PACK }).ok) {
           this.metaWriteFailed = false;
           this.hasSavedProgress = true;
         } else {
@@ -9101,7 +9657,7 @@ export class ExploreScene extends Phaser.Scene {
           this.pendingTerminalSettlementBaseline,
           state,
           CONTENT_PACK,
-          undefined,
+          slotStorage,
           undefined,
           { useTransactionLog: this.persistRun, clearRun: this.persistRun },
         );
@@ -9115,7 +9671,7 @@ export class ExploreScene extends Phaser.Scene {
           this.metaWriteFailed = true;
         }
       } else if (this.metaProgress !== null && this.metaWriteFailed === true) {
-        if (saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK }).ok) {
+        if (saveMetaProgress(this.metaProgress, slotStorage, undefined, { content: CONTENT_PACK }).ok) {
           this.metaWriteFailed = false;
           this.hasSavedProgress = true;
         } else {
@@ -9145,7 +9701,7 @@ export class ExploreScene extends Phaser.Scene {
           this.runWriteFailed = !this.tryClearRunSave();
         }
       } else if (hadLegacyDirty || this.runWriteFailed === true) {
-        const write = saveRunState(state, undefined, undefined, {
+        const write = saveRunState(state, slotStorage, undefined, {
           preRunBaseline: this.getRunPreRunBaseline(),
         });
         if (write.ok) {
@@ -9172,7 +9728,7 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
           authoritativeTotalSpecies: CONTENT_PACK.species.length,
         });
-        if (saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK }).ok) {
+        if (saveMetaProgress(this.metaProgress, slotStorage, undefined, { content: CONTENT_PACK }).ok) {
           this.hasSavedProgress = true;
           this.metaWriteFailed = false;
         } else {
@@ -9190,7 +9746,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private tryClearRunSave(): boolean {
-    const storage = resolveDefaultStorage();
+    const storage = this.resolveActiveSlotStorage();
     return clearRunSaveWithStatus(storage);
   }
 
@@ -9215,6 +9771,7 @@ export class ExploreScene extends Phaser.Scene {
       this.refreshViewModel();
       return;
     }
+    const slotStorage = this.resolveActiveSlotStorage();
     if (this.isBaseCampBlocking() || this.openBaseCampOnCreate) {
       const baseCampState = this.runState;
       const baseCampTerminal =
@@ -9228,7 +9785,7 @@ export class ExploreScene extends Phaser.Scene {
           this.pendingTerminalSettlementBaseline,
           baseCampState,
           CONTENT_PACK,
-          undefined,
+          slotStorage,
           undefined,
           { useTransactionLog: this.persistRun, clearRun: this.persistRun },
         );
@@ -9246,7 +9803,7 @@ export class ExploreScene extends Phaser.Scene {
           ? { tone: 'warn', text: SAVE_WRITE_FAILED_NOTICE_TEXT }
           : null;
       } else if (this.persistMeta && this.metaProgress !== null) {
-        const write = saveMetaProgress(this.metaProgress, undefined, undefined, {
+        const write = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
           content: CONTENT_PACK,
         });
         if (write.ok) {
@@ -9293,7 +9850,7 @@ export class ExploreScene extends Phaser.Scene {
           this.pendingTerminalSettlementBaseline,
           state,
           CONTENT_PACK,
-          undefined,
+          slotStorage,
           undefined,
           { useTransactionLog: this.persistRun, clearRun: this.persistRun },
         );
@@ -9307,7 +9864,7 @@ export class ExploreScene extends Phaser.Scene {
           this.metaWriteFailed = true;
         }
       } else if (this.metaProgress !== null) {
-        metaOk = saveMetaProgress(this.metaProgress, undefined, undefined, {
+        metaOk = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
           content: CONTENT_PACK,
         }).ok;
         this.metaWriteFailed = !metaOk;
@@ -9335,7 +9892,7 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
           authoritativeTotalSpecies: CONTENT_PACK.species.length,
         });
-        metaOk = saveMetaProgress(this.metaProgress, undefined, undefined, {
+        metaOk = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
           content: CONTENT_PACK,
         }).ok;
         this.metaWriteFailed = !metaOk;
@@ -9607,7 +10164,9 @@ export class ExploreScene extends Phaser.Scene {
     this.metaProgress = nextMeta;
     if (this.persistMeta && !this.isPreview) {
       const wasFailed = this.saveWriteFailed;
-      const write = saveMetaProgress(nextMeta, undefined, undefined, { content: CONTENT_PACK });
+      const write = saveMetaProgress(nextMeta, this.resolveActiveSlotStorage(), undefined, {
+        content: CONTENT_PACK,
+      });
       if (write.ok) {
         this.hasSavedProgress = true;
         this.metaWriteFailed = false;
@@ -9788,7 +10347,7 @@ export class ExploreScene extends Phaser.Scene {
       this.audio.playCue('ui-click', { variant: 'focus' });
       return { ok: false, reason: 'storage_unavailable' };
     }
-    const result = importMetaBackupToStorage(code, resolveDefaultStorage(), {
+    const result = importMetaBackupToStorage(code, this.resolveActiveSlotStorage(), {
       mode,
       content: CONTENT_PACK,
     });
@@ -10042,9 +10601,14 @@ export class ExploreScene extends Phaser.Scene {
       this.metaProgress = mergeMetaFromRun(this.metaProgress, prevState, {
         authoritativeTotalSpecies: CONTENT_PACK.species.length,
       });
-      const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
-        content: CONTENT_PACK,
-      });
+      const metaWrite = saveMetaProgress(
+        this.metaProgress,
+        this.resolveActiveSlotStorage(),
+        undefined,
+        {
+          content: CONTENT_PACK,
+        },
+      );
       if (metaWrite.ok) {
         this.hasSavedProgress = true;
         this.metaWriteFailed = false;
@@ -10182,7 +10746,7 @@ export class ExploreScene extends Phaser.Scene {
     this.prewarmFloorAssets();
 
     if (this.persistRun) {
-      const runWrite = saveRunState(freshRun, undefined, undefined, {
+      const runWrite = saveRunState(freshRun, this.resolveActiveSlotStorage(), undefined, {
         preRunBaseline: this.getRunPreRunBaseline(),
       });
       if (runWrite.ok) {
@@ -11570,12 +12134,13 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (this.persistMeta) {
+      const slotStorage = this.resolveActiveSlotStorage();
       if (justTerminated) {
         const committed = commitSettledRunToStorage(
           settlementBaseline,
           nextState,
           CONTENT_PACK,
-          undefined,
+          slotStorage,
           undefined,
           { useTransactionLog: this.persistRun, clearRun: this.persistRun },
         );
@@ -11614,7 +12179,7 @@ export class ExploreScene extends Phaser.Scene {
           this.metaProgress = mergeMetaFromRun(this.metaProgress, nextState, {
             authoritativeTotalSpecies: CONTENT_PACK.species.length,
           });
-          const metaWrite = saveMetaProgress(this.metaProgress, undefined, undefined, {
+          const metaWrite = saveMetaProgress(this.metaProgress, slotStorage, undefined, {
             content: CONTENT_PACK,
           });
           if (metaWrite.ok) {
