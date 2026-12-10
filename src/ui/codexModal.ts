@@ -297,6 +297,11 @@ function getSafeEntrySkills(entry: CodexEntryView): readonly SafeCodexSkill[] {
     if (!isPlainRecord(sk)) {
       continue;
     }
+    const name = safeOwnTrimmedString(sk, 'name');
+    const description = safeOwnTrimmedString(sk, 'description');
+    if (name.length === 0 && description.length === 0) {
+      continue;
+    }
     const rawTrigger = getOwnProp(sk, 'trigger');
     const trigger: 'active' | 'passive' | '' =
       rawTrigger === 'active' || rawTrigger === 'passive' ? rawTrigger : '';
@@ -305,11 +310,11 @@ function getSafeEntrySkills(entry: CodexEntryView): readonly SafeCodexSkill[] {
       rawRowTarget === 'front' || rawRowTarget === 'back' ? rawRowTarget : '';
     result.push({
       id: safeOwnTrimmedString(sk, 'id'),
-      name: safeOwnTrimmedString(sk, 'name'),
+      name,
       trigger,
       costTag: safeOwnTrimmedString(sk, 'costTag'),
       rowTarget,
-      description: safeOwnTrimmedString(sk, 'description'),
+      description,
     });
   }
   return result;
@@ -330,10 +335,15 @@ function getSafeEntryAffixes(entry: CodexEntryView): readonly SafeCodexAffix[] {
     if (!isPlainRecord(affix)) {
       continue;
     }
+    const name = safeOwnTrimmedString(affix, 'name');
+    const summary = safeOwnTrimmedString(affix, 'summary');
+    if (name.length === 0 && summary.length === 0) {
+      continue;
+    }
     result.push({
       id: safeOwnTrimmedString(affix, 'id'),
-      name: safeOwnTrimmedString(affix, 'name'),
-      summary: safeOwnTrimmedString(affix, 'summary'),
+      name,
+      summary,
       polarity: resolveSafePolarity(getOwnProp(affix, 'polarity')),
     });
   }
@@ -362,16 +372,38 @@ function getSafeCodexEntries(codex: CodexView | null | undefined): readonly Code
     return [];
   }
   const result: CodexEntryView[] = [];
+  const indexBySpeciesId = new Map<string, number>();
   const limit = Math.min(rawEntries.length, MAX_CODEX_ENTRIES);
   for (let i = 0; i < limit; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(rawEntries, i)) {
       continue;
     }
     const item: unknown = rawEntries[i];
-    if (!isPlainRecord(item) || getSafeEntrySpeciesId(item).length === 0) {
+    if (!isPlainRecord(item)) {
       continue;
     }
-    result.push(item as unknown as CodexEntryView);
+    const speciesId = getSafeEntrySpeciesId(item);
+    if (speciesId.length === 0) {
+      continue;
+    }
+    const entry = item as unknown as CodexEntryView;
+    const existingIdx = indexBySpeciesId.get(speciesId);
+    if (existingIdx === undefined) {
+      indexBySpeciesId.set(speciesId, result.length);
+      result.push(entry);
+    } else {
+      const existing = result[existingIdx]!;
+      const existingBound = getSafeEntryBoundCount(existing);
+      const nextBound = getSafeEntryBoundCount(entry);
+      const existingDiscovered = getSafeEntryDiscovered(existing);
+      const nextDiscovered = getSafeEntryDiscovered(entry);
+      if (
+        nextBound > existingBound ||
+        (nextBound === existingBound && !existingDiscovered && nextDiscovered)
+      ) {
+        result[existingIdx] = entry;
+      }
+    }
   }
   return result;
 }
@@ -1157,7 +1189,10 @@ export function mountCodexModal(
     });
   }
 
-  function resolvePreferredNextTarget(codex: CodexView): {
+  function resolvePreferredNextTarget(
+    codex: CodexView,
+    safeEntries?: readonly CodexEntryView[],
+  ): {
     readonly speciesId: string;
     readonly floorLabel: string;
     readonly summary: string;
@@ -1166,7 +1201,8 @@ export function mountCodexModal(
     if (base !== null && !skippedSpeciesIds.has(base.speciesId)) {
       return base;
     }
-    const candidate = getSafeCodexEntries(codex).find((e) => {
+    const entries = safeEntries ?? getSafeCodexEntries(codex);
+    const candidate = entries.find((e) => {
       const spId = getSafeEntrySpeciesId(e);
       return spId.length > 0 && getSafeEntryBoundCount(e) <= 0 && !skippedSpeciesIds.has(spId);
     });
@@ -1471,15 +1507,26 @@ export function mountCodexModal(
     heroInfo.appendChild(motifLine);
 
     if (boundCount <= 0) {
+      const isSkipCapReached = !isSkipped && skippedSpeciesIds.size >= MAX_SKIPPED_SPECIES;
       const skipBtn = createEl(
         'button',
         isSkipped ? 'nc-btn nc-btn--active nc-codex-skip-btn' : 'nc-btn nc-codex-skip-btn',
-        isSkipped ? '✓ 恢复追寻此兽' : '⊘ 暂不追寻（避开此兽）',
+        isSkipped
+          ? '✓ 恢复追寻此兽'
+          : isSkipCapReached
+            ? `⊘ 暂略已满 (${MAX_SKIPPED_SPECIES})`
+            : '⊘ 暂不追寻（避开此兽）',
       );
       skipBtn.type = 'button';
       skipBtn.dataset.skipSpeciesId = entrySpeciesId;
       skipBtn.setAttribute('aria-pressed', String(isSkipped));
-      skipBtn.title = '标记个人暂略清单：该兽会从「待追寻」推荐中避开，随时可恢复';
+      if (isSkipCapReached) {
+        skipBtn.disabled = true;
+        skipBtn.setAttribute('aria-disabled', 'true');
+        skipBtn.title = `个人暂略清单已达上限（${MAX_SKIPPED_SPECIES} 种），请先在「已暂略」中恢复旧项后再标记新兽`;
+      } else {
+        skipBtn.title = '标记个人暂略清单：该兽会从「待追寻」推荐中避开，随时可恢复';
+      }
       heroInfo.appendChild(skipBtn);
     }
 
@@ -1768,15 +1815,10 @@ export function mountCodexModal(
     const rawHabitatLabel = safeOwnTrimmedString(entry, 'habitatLabel');
     const safeBondHint = safeOwnTrimmedString(entry, 'bondHint');
     const safeAffixes = getSafeEntryAffixes(entry);
-    const safeFloors = getSafeEntryFloors(entry);
     const affixParts: string[] = [String(safeAffixes.length)];
     for (let i = 0; i < safeAffixes.length; i += 1) {
       const a = safeAffixes[i]!;
       affixParts.push(a.id, a.polarity ?? '');
-    }
-    const floorParts: string[] = [String(safeFloors.length)];
-    for (let i = 0; i < safeFloors.length; i += 1) {
-      floorParts.push(String(safeFloors[i]!));
     }
     const dprKey = String(getHiDpiRatio());
     const safeDisplayName = revealed ? safeOwnTrimmedString(entry, 'name', '夜兽') : '未知之兽';
@@ -1793,11 +1835,7 @@ export function mountCodexModal(
       safeBondHint.length > 0 ? '1' : '0',
       dprKey,
     ].join(SIG_FIELD);
-    const cacheKey = [
-      scalarKey,
-      floorParts.join(SIG_FIELD),
-      affixParts.join(SIG_FIELD),
-    ].join(SIG_RECORD);
+    const cacheKey = [scalarKey, affixParts.join(SIG_FIELD)].join(SIG_RECORD);
     const cached = cardCacheBySpecies.get(entrySpeciesId);
     if (cached && cached.key === cacheKey) {
       cached.entry = entry;
@@ -1966,14 +2004,14 @@ export function mountCodexModal(
     return card;
   }
 
-  function renderCodexView(): void {
+  function renderCodexView(precomputedSafeEntries?: readonly CodexEntryView[]): void {
     if (!currentCodex) {
       return;
     }
 
     cancelPortraitBatchRaf();
 
-    const safeEntries = getSafeCodexEntries(currentCodex);
+    const safeEntries = precomputedSafeEntries ?? getSafeCodexEntries(currentCodex);
 
     // Prune cached cards for species no longer present in the active codex snapshot.
     if (cardCacheBySpecies.size > 0) {
@@ -2028,10 +2066,14 @@ export function mountCodexModal(
     bonusEl.title = globalBonusText;
 
     // Guide bar: next unbound (and non-skipped) target & floor
-    const nextTarget = resolvePreferredNextTarget(currentCodex);
-    const skippedCount = safeEntries.filter(
-      (e) => getSafeEntryBoundCount(e) <= 0 && skippedSpeciesIds.has(getSafeEntrySpeciesId(e)),
-    ).length;
+    const nextTarget = resolvePreferredNextTarget(currentCodex, safeEntries);
+    let skippedCount = 0;
+    for (let i = 0; i < safeEntries.length; i += 1) {
+      const e = safeEntries[i]!;
+      if (getSafeEntryBoundCount(e) <= 0 && skippedSpeciesIds.has(getSafeEntrySpeciesId(e))) {
+        skippedCount += 1;
+      }
+    }
     const wantedMissingCount = Math.max(0, missingCount - skippedCount);
     if (nextTarget !== null) {
       guideText.textContent =
@@ -2359,7 +2401,7 @@ export function mountCodexModal(
     }
     renderCodexView();
     const replacementSkipBtn = detailPane.querySelector?.('button[data-skip-species-id]');
-    if (replacementSkipBtn instanceof HTMLButtonElement) {
+    if (replacementSkipBtn instanceof HTMLButtonElement && !replacementSkipBtn.disabled) {
       replacementSkipBtn.focus();
     } else {
       closeBtn.focus();
@@ -2723,7 +2765,10 @@ export function mountCodexModal(
   // =========================================================================
   // Controller API
   // =========================================================================
-  function computeCodexSignature(codex: CodexView): string {
+  function computeCodexSignature(
+    codex: CodexView,
+    safeEntries: readonly CodexEntryView[],
+  ): string {
     const boundSpeciesCount = safeBoundedInt(
       getOwnProp(codex, 'boundSpeciesCount'),
       0,
@@ -2751,7 +2796,6 @@ export function mountCodexModal(
       safeNextTarget?.summary ?? '',
     ].join(SIG_FIELD);
 
-    const safeEntries = getSafeCodexEntries(codex);
     const groups: string[] = [headerSig];
 
     for (let i = 0; i < safeEntries.length; i += 1) {
@@ -2818,9 +2862,10 @@ export function mountCodexModal(
     return groups.join(SIG_GROUP);
   }
 
-  function pruneBoundFromSkipped(codex: CodexView): boolean {
+  function pruneBoundFromSkipped(safeEntries: readonly CodexEntryView[]): boolean {
     let pruned = false;
-    for (const e of getSafeCodexEntries(codex)) {
+    for (let i = 0; i < safeEntries.length; i += 1) {
+      const e = safeEntries[i]!;
       const spId = getSafeEntrySpeciesId(e);
       if (getSafeEntryBoundCount(e) > 0 && spId.length > 0 && skippedSpeciesIds.delete(spId)) {
         pruned = true;
@@ -2837,8 +2882,9 @@ export function mountCodexModal(
       return;
     }
     const wasClosed = !openState;
-    const pruned = pruneBoundFromSkipped(codex);
-    const nextSig = computeCodexSignature(codex);
+    const safeEntries = getSafeCodexEntries(codex);
+    const pruned = pruneBoundFromSkipped(safeEntries);
+    const nextSig = computeCodexSignature(codex, safeEntries);
     const codexChanged = pruned || nextSig !== lastCodexSignature;
     currentCodex = codex;
     if (wasClosed) {
@@ -2850,7 +2896,7 @@ export function mountCodexModal(
     }
     if (lastCodexSignature === '' || codexChanged) {
       lastCodexSignature = nextSig;
-      renderCodexView();
+      renderCodexView(safeEntries);
     } else if (wasClosed) {
       resumePendingRenderedPortraits();
       scheduleDetailScrollCue();
@@ -2866,7 +2912,8 @@ export function mountCodexModal(
     if (destroyed || !isPlainRecord(codex)) {
       return;
     }
-    const pruned = pruneBoundFromSkipped(codex);
+    const safeEntries = getSafeCodexEntries(codex);
+    const pruned = pruneBoundFromSkipped(safeEntries);
     currentCodex = codex;
     if (!openState) {
       if (pruned) {
@@ -2874,10 +2921,10 @@ export function mountCodexModal(
       }
       return;
     }
-    const nextSig = computeCodexSignature(codex);
+    const nextSig = computeCodexSignature(codex, safeEntries);
     if (pruned || nextSig !== lastCodexSignature) {
       lastCodexSignature = nextSig;
-      renderCodexView();
+      renderCodexView(safeEntries);
     }
   }
 

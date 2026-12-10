@@ -1580,6 +1580,527 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     }
   });
 
+  it('[64815cff P1-1] hardens view.chronicle.difficulties against Symbol values, 1e7 sparse DoS, Array.prototype[0] injection, prototype inheritance, and 1e25 bounds', () => {
+    const baseRun1 = makeRelicView({
+      runsAttempted: 1,
+      boundSpeciesIds: ['seal_stele'],
+      selectedStarterIds: ['seal_stele', 'corrode_moss', 'ember_candle'],
+    });
+    type DiffOption = NonNullable<BaseCampView['difficultyOptions']>[number];
+    const standardDiff: DiffOption = {
+      id: 'standard',
+      name: '标准夜行',
+      description: '常规夜行难度',
+      badgeLabel: '标准',
+      unlocked: true,
+      selected: true,
+      conditionLabel: '默认解锁',
+      progressLabel: null,
+    };
+
+    activeEnv = installFakeDom();
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSelectStartingRelic: vi.fn(),
+      onSelectDifficulty: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    try {
+      const S = Symbol('poison_mastery');
+      // 1. Symbol fields inside view.chronicle.difficulties must NEVER throw TypeError in masterySig or hint
+      expect(() =>
+        ctrl.update(
+          {
+            ...baseRun1,
+            difficultyOptions: [standardDiff],
+            chronicle: {
+              totalRuns: 1,
+              totalVictories: 1,
+              winRateBp: 10000,
+              bestFloor: 5,
+              bestWinStreak: 1,
+              currentBestStreak: 1,
+              fastestVictoryTurns: 20,
+              clearedDifficultyCount: 1,
+              totalDifficultyCount: 1,
+              recentRuns: [],
+              difficulties: [
+                {
+                  difficulty: 'standard',
+                  unlocked: true,
+                  cleared: S,
+                  runs: S,
+                  victories: S,
+                  winRateBp: S,
+                  currentStreak: S,
+                  bestStreak: S,
+                  bestFloor: S,
+                  fastestVictoryTurns: S,
+                },
+                {
+                  difficulty: S,
+                  unlocked: true,
+                  cleared: true,
+                  runs: 5,
+                  victories: 5,
+                },
+              ],
+            } as unknown as BaseCampView['chronicle'],
+          },
+          { isPreview: false, reducedMotion: true },
+        ),
+      ).not.toThrow();
+
+      // 2. Sparse 1e7 chronicle.difficulties + Array.prototype[0] trap + index > 32 cap
+      const hugeSparseMastery: unknown[] = new Array(10_000_000);
+      hugeSparseMastery[40] = {
+        difficulty: 'standard',
+        unlocked: true,
+        cleared: true,
+        runs: 9,
+        victories: 9,
+        winRateBp: 10000,
+        currentStreak: 9,
+        bestStreak: 9,
+        bestFloor: 5,
+        fastestVictoryTurns: 15,
+      };
+      Object.defineProperty(Array.prototype, 0, {
+        value: {
+          difficulty: 'standard',
+          unlocked: true,
+          cleared: true,
+          runs: 77,
+          victories: 77,
+          winRateBp: 10000,
+          currentStreak: 77,
+          bestStreak: 77,
+          bestFloor: 5,
+          fastestVictoryTurns: 11,
+        },
+        configurable: true,
+        writable: true,
+      });
+      try {
+        const started = performance.now();
+        expect(() =>
+          ctrl.update(
+            {
+              ...baseRun1,
+              difficultyOptions: [standardDiff],
+              chronicle: {
+                totalRuns: 0,
+                totalVictories: 0,
+                winRateBp: 0,
+                bestFloor: 0,
+                bestWinStreak: 0,
+                currentBestStreak: 0,
+                fastestVictoryTurns: null,
+                clearedDifficultyCount: 0,
+                totalDifficultyCount: 1,
+                recentRuns: [],
+                difficulties: hugeSparseMastery,
+              } as unknown as BaseCampView['chronicle'],
+            },
+            { isPreview: false, reducedMotion: true },
+          ),
+        ).not.toThrow();
+        expect(performance.now() - started).toBeLessThan(1000);
+
+        const stdChip = activeEnv.container.findAll(
+          (el) => el.dataset.difficultyId === 'standard',
+        )[0]!;
+        expect(stdChip.title).not.toContain('77');
+        expect(stdChip.title).not.toContain('最快 11 回合');
+        expect(stdChip.title).not.toContain('最快 15 回合');
+        expect(stdChip.title).not.toContain('已通关');
+      } finally {
+        Reflect.deleteProperty(Array.prototype, 0);
+      }
+
+      // 3. Prototype-inherited chronicle / difficulties / mastery fields must NOT leak
+      const inheritedMasteryItem = Object.assign(
+        Object.create({
+          cleared: true,
+          runs: 8,
+          victories: 8,
+          winRateBp: 10000,
+          bestStreak: 8,
+          bestFloor: 5,
+          fastestVictoryTurns: 19,
+        }),
+        { difficulty: 'standard' },
+      );
+      ctrl.update(
+        {
+          ...baseRun1,
+          difficultyOptions: [standardDiff],
+          chronicle: {
+            totalRuns: 0,
+            totalVictories: 0,
+            winRateBp: 0,
+            bestFloor: 0,
+            bestWinStreak: 0,
+            currentBestStreak: 0,
+            fastestVictoryTurns: null,
+            clearedDifficultyCount: 0,
+            totalDifficultyCount: 1,
+            recentRuns: [],
+            difficulties: [inheritedMasteryItem],
+          } as unknown as BaseCampView['chronicle'],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const chipAfterProto = activeEnv.container.findAll(
+        (el) => el.dataset.difficultyId === 'standard',
+      )[0]!;
+      expect(chipAfterProto.title).not.toContain('已通关');
+      expect(chipAfterProto.title).not.toContain('最快 19 回合');
+
+      // 4. Extreme 1e25 values clamp cleanly (zero scientific notation) and non-boolean cleared:'yes' does NOT mark 已通关
+      ctrl.update(
+        {
+          ...baseRun1,
+          difficultyOptions: [standardDiff],
+          chronicle: {
+            totalRuns: 1,
+            totalVictories: 0,
+            winRateBp: 0,
+            bestFloor: 5,
+            bestWinStreak: 0,
+            currentBestStreak: 0,
+            fastestVictoryTurns: null,
+            clearedDifficultyCount: 0,
+            totalDifficultyCount: 1,
+            recentRuns: [],
+            difficulties: [
+              {
+                difficulty: 'standard',
+                unlocked: true,
+                cleared: 'yes',
+                runs: 1e25,
+                victories: 0,
+                winRateBp: 1e25,
+                currentStreak: 0,
+                bestStreak: 1e25,
+                bestFloor: 1e25,
+                fastestVictoryTurns: 1e25,
+              },
+            ],
+          } as unknown as BaseCampView['chronicle'],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const chipAfterNonBoolCleared = activeEnv.container.findAll(
+        (el) => el.dataset.difficultyId === 'standard',
+      )[0]!;
+      expect(chipAfterNonBoolCleared.title).not.toContain('已通关');
+      expect(chipAfterNonBoolCleared.title).not.toContain('1e+25');
+      expect(chipAfterNonBoolCleared.title).toContain('最高第 99 层');
+
+      ctrl.update(
+        {
+          ...baseRun1,
+          difficultyOptions: [standardDiff],
+          chronicle: {
+            totalRuns: 1,
+            totalVictories: 1,
+            winRateBp: 10000,
+            bestFloor: 5,
+            bestWinStreak: 1,
+            currentBestStreak: 1,
+            fastestVictoryTurns: 1e25,
+            clearedDifficultyCount: 1,
+            totalDifficultyCount: 1,
+            recentRuns: [],
+            difficulties: [
+              {
+                difficulty: 'standard',
+                unlocked: true,
+                cleared: true,
+                runs: 1e25,
+                victories: 1e25,
+                winRateBp: 1e25,
+                currentStreak: 1e25,
+                bestStreak: 1e25,
+                bestFloor: 1e25,
+                fastestVictoryTurns: 1e25,
+              },
+            ],
+          } as unknown as BaseCampView['chronicle'],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const chipAfterHugeCleared = activeEnv.container.findAll(
+        (el) => el.dataset.difficultyId === 'standard',
+      )[0]!;
+      expect(chipAfterHugeCleared.title).toContain('已通关');
+      expect(chipAfterHugeCleared.title).toContain('胜率 100%');
+      expect(chipAfterHugeCleared.title).not.toContain('1e+25');
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
+  it('[64815cff P1-2] invalidates loadout signature on relic/difficulty text updates, strips control chars in own strings, and aligns noneSelected with resolveUnequippedStartingRelic', () => {
+    const baseRun1 = makeRelicView({
+      runsAttempted: 1,
+      boundSpeciesIds: ['seal_stele'],
+      selectedStarterIds: ['seal_stele', 'corrode_moss', 'ember_candle'],
+    });
+    type DiffOption = NonNullable<BaseCampView['difficultyOptions']>[number];
+
+    activeEnv = installFakeDom();
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSelectStartingRelic: vi.fn(),
+      onSelectDifficulty: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    try {
+      const unlockedRelic = makeRelicOption({
+        id: 'relic_night_lantern',
+        name: '夜巡竹灯',
+        upside: '增益甲',
+        downside: '代价甲',
+        unlocked: true,
+        selected: true,
+        conditionLabel: '条件甲',
+      });
+      const lockedRelic = makeRelicOption({
+        id: 'relic_locked_lamp',
+        name: '幽封灯盏',
+        upside: '增益锁',
+        downside: '代价锁',
+        unlocked: false,
+        selected: false,
+        conditionLabel: '解锁条件初版',
+      });
+      const unlockedDiff: DiffOption = {
+        id: 'standard',
+        name: '标准夜行',
+        description: '难度说明初版',
+        badgeLabel: '标准',
+        unlocked: true,
+        selected: true,
+        conditionLabel: '默认解锁',
+        progressLabel: null,
+      };
+      const lockedDiff: DiffOption = {
+        id: 'abyssal',
+        name: '渊厄夜行',
+        description: '高难说明',
+        badgeLabel: '渊厄',
+        unlocked: false,
+        selected: false,
+        conditionLabel: '难度条件初版',
+        progressLabel: '0/1',
+      };
+
+      ctrl.update(
+        {
+          ...baseRun1,
+          selectedStartingRelicId: 'relic_night_lantern',
+          startingRelicOptions: [unlockedRelic, lockedRelic],
+          difficultyOptions: [unlockedDiff, lockedDiff],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+
+      // 1. Mutating ONLY relic.name / upside / downside / conditionLabel or diff.description / conditionLabel must invalidate signature & re-render
+      ctrl.update(
+        {
+          ...baseRun1,
+          selectedStartingRelicId: 'relic_night_lantern',
+          startingRelicOptions: [
+            { ...unlockedRelic, name: '夜巡竹灯·改' },
+            lockedRelic,
+          ],
+          difficultyOptions: [unlockedDiff, lockedDiff],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      expect(
+        activeEnv.container.findAll((el) => el.dataset.relicId === 'relic_night_lantern')[0]!.textContent,
+      ).toBe('夜巡竹灯·改');
+
+      ctrl.update(
+        {
+          ...baseRun1,
+          selectedStartingRelicId: 'relic_night_lantern',
+          startingRelicOptions: [
+            { ...unlockedRelic, name: '夜巡竹灯·改', upside: '增益乙' },
+            lockedRelic,
+          ],
+          difficultyOptions: [unlockedDiff, lockedDiff],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      expect(
+        activeEnv.container.findAll((el) => el.dataset.relicId === 'relic_night_lantern')[0]!.title,
+      ).toContain('增益乙');
+
+      ctrl.update(
+        {
+          ...baseRun1,
+          selectedStartingRelicId: 'relic_night_lantern',
+          startingRelicOptions: [
+            { ...unlockedRelic, name: '夜巡竹灯·改', upside: '增益乙', downside: '代价乙' },
+            lockedRelic,
+          ],
+          difficultyOptions: [unlockedDiff, lockedDiff],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      expect(
+        activeEnv.container.findAll((el) => el.dataset.relicId === 'relic_night_lantern')[0]!.title,
+      ).toContain('代价乙');
+
+      ctrl.update(
+        {
+          ...baseRun1,
+          selectedStartingRelicId: 'relic_night_lantern',
+          startingRelicOptions: [
+            { ...unlockedRelic, name: '夜巡竹灯·改', upside: '增益乙', downside: '代价乙' },
+            { ...lockedRelic, conditionLabel: '解锁条件改版' },
+          ],
+          difficultyOptions: [unlockedDiff, lockedDiff],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      expect(
+        activeEnv.container.findAll((el) => el.dataset.relicId === 'relic_locked_lamp')[0]!.title,
+      ).toContain('解锁条件改版');
+
+      ctrl.update(
+        {
+          ...baseRun1,
+          selectedStartingRelicId: 'relic_night_lantern',
+          startingRelicOptions: [
+            { ...unlockedRelic, name: '夜巡竹灯·改', upside: '增益乙', downside: '代价乙' },
+            { ...lockedRelic, conditionLabel: '解锁条件改版' },
+          ],
+          difficultyOptions: [
+            { ...unlockedDiff, description: '难度说明改版' },
+            { ...lockedDiff, conditionLabel: '难度条件改版' },
+          ],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      expect(
+        activeEnv.container.findAll((el) => el.dataset.difficultyId === 'standard')[0]!.title,
+      ).toContain('难度说明改版');
+      expect(
+        activeEnv.container.findAll((el) => el.dataset.difficultyId === 'abyssal')[0]!.title,
+      ).toContain('难度条件改版');
+
+      // 2. Control characters in own strings are sanitized to spaces (preventing \u001f collision & control-only fallback bypass)
+      ctrl.update(
+        {
+          ...baseRun1,
+          selectedStartingRelicId: null,
+          startingRelicOptions: [
+            makeRelicOption({
+              id: 'relic_ctrl_only',
+              name: '\u001f\u0007',
+              upside: '甲\u001f乙',
+              downside: '丙\u001e丁',
+              unlocked: false,
+              selected: false,
+              conditionLabel: '戊\u001d己',
+              progressLabel: '\u001f',
+            }),
+          ],
+          difficultyOptions: [
+            {
+              ...unlockedDiff,
+              id: 'diff_ctrl_only',
+              name: '\u001f',
+              description: '说\u001f明',
+              badgeLabel: '\u001f',
+            },
+          ],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const ctrlRelicChip = activeEnv.container.findAll(
+        (el) => el.dataset.relicId === 'relic_ctrl_only',
+      )[0]!;
+      expect(ctrlRelicChip.textContent).toBe('◇ 古遗物');
+      expect(ctrlRelicChip.title).not.toMatch(/[\u0000-\u001f\u007f]/);
+      const ctrlDiffChip = activeEnv.container.findAll(
+        (el) => el.dataset.difficultyId === 'diff_ctrl_only',
+      )[0]!;
+      expect(ctrlDiffChip.textContent).toBe('夜行难度');
+      expect(ctrlDiffChip.title).not.toMatch(/[\u0000-\u001f\u007f]/);
+
+      // 3. noneSelected consistency across unsafe tokens, locked/missing IDs, and flag-only / id-only selection
+      const mixedRelics = [
+        makeRelicOption({ id: 'relic_locked', name: '锁封铜镜', unlocked: false, selected: true }),
+        makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+      ];
+      for (const badId of ['__proto__', 'constructor', 'relic_locked', 'relic_missing']) {
+        ctrl.update(
+          {
+            ...baseRun1,
+            selectedStartingRelicId: badId,
+            startingRelicOptions: mixedRelics,
+          },
+          { isPreview: false, reducedMotion: true },
+        );
+        const noneChip = activeEnv.container.findAll(
+          (el) => el.classList.contains('nc-basecamp-loadout-chip') && el.dataset.relicId === '',
+        )[0]!;
+        expect(noneChip.classList.contains('nc-basecamp-loadout-chip--selected'), badId).toBe(true);
+        expect(noneChip.getAttribute('aria-pressed'), badId).toBe('true');
+      }
+
+      // Flag-only selected unlocked relic with selectedStartingRelicId: null -> noneBtn NOT selected, relic chip IS selected
+      ctrl.update(
+        {
+          ...baseRun1,
+          selectedStartingRelicId: null,
+          startingRelicOptions: [
+            makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: true }),
+          ],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const noneChipFlagOnly = activeEnv.container.findAll(
+        (el) => el.classList.contains('nc-basecamp-loadout-chip') && el.dataset.relicId === '',
+      )[0]!;
+      const relicChipFlagOnly = activeEnv.container.findAll(
+        (el) => el.dataset.relicId === 'relic_night_lantern',
+      )[0]!;
+      expect(noneChipFlagOnly.classList.contains('nc-basecamp-loadout-chip--selected')).toBe(false);
+      expect(noneChipFlagOnly.getAttribute('aria-pressed')).toBe('false');
+      expect(relicChipFlagOnly.classList.contains('nc-basecamp-loadout-chip--selected')).toBe(true);
+      expect(relicChipFlagOnly.getAttribute('aria-pressed')).toBe('true');
+
+      // ID-only selected unlocked relic (r.selected: false) -> noneBtn NOT selected, matching unlocked relic chip IS selected
+      ctrl.update(
+        {
+          ...baseRun1,
+          selectedStartingRelicId: 'relic_night_lantern',
+          startingRelicOptions: [
+            makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false }),
+          ],
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const noneChipIdOnly = activeEnv.container.findAll(
+        (el) => el.classList.contains('nc-basecamp-loadout-chip') && el.dataset.relicId === '',
+      )[0]!;
+      const relicChipIdOnly = activeEnv.container.findAll(
+        (el) => el.dataset.relicId === 'relic_night_lantern',
+      )[0]!;
+      expect(noneChipIdOnly.classList.contains('nc-basecamp-loadout-chip--selected')).toBe(false);
+      expect(noneChipIdOnly.getAttribute('aria-pressed')).toBe('false');
+      expect(relicChipIdOnly.classList.contains('nc-basecamp-loadout-chip--selected')).toBe(true);
+      expect(relicChipIdOnly.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
   it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, forbidden terms, or slang)', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
     expect(src).not.toContain('Math.random');

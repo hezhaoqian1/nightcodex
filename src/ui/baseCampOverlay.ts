@@ -53,7 +53,16 @@ export interface BaseCampOverlayController {
 
 type AvailabilityFilter = 'all' | 'unlocked' | 'locked';
 type ClanFilter = 'all' | ClanId;
-type DifficultyMasteryItem = NonNullable<BaseCampView['chronicle']>['difficulties'][number];
+interface SafeDifficultyMasteryItem {
+  readonly difficulty: string;
+  readonly cleared: boolean;
+  readonly runs: number;
+  readonly victories: number;
+  readonly winRateBp: number;
+  readonly bestStreak: number;
+  readonly bestFloor: number;
+  readonly fastestVictoryTurns: number | null;
+}
 
 const HARVEST_CARD_STAGGER_MS = 260;
 const HARVEST_LEGACY_STAGGER_MAX_CARDS = 6;
@@ -83,6 +92,10 @@ const UNSAFE_RELIC_GUIDE_NAME_RE =
 
 const MAX_STARTING_RELIC_SCAN = 64;
 const MAX_DIFFICULTY_SCAN = 32;
+const MAX_DIFFICULTY_MASTERY_COUNT = 999_999;
+const MAX_DIFFICULTY_MASTERY_WIN_RATE_BP = 10_000;
+const MAX_DIFFICULTY_MASTERY_FLOOR = 99;
+const MAX_DIFFICULTY_MASTERY_TURNS = 999_999;
 
 interface UnequippedStartingRelicState {
   readonly hasUnlockedUnequipped: boolean;
@@ -227,6 +240,10 @@ function sanitizeStartingRelicGuideName(raw: unknown): string | null {
   return `${truncated}…`;
 }
 
+function sanitizeSafeOwnStringValue(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ');
+}
+
 function readOwnSafeString(
   record: Record<string, unknown>,
   key: string,
@@ -236,7 +253,7 @@ function readOwnSafeString(
     return fallback;
   }
   const value = record[key];
-  return typeof value === 'string' ? value : fallback;
+  return typeof value === 'string' ? sanitizeSafeOwnStringValue(value) : fallback;
 }
 
 function readOwnSafeNullableString(
@@ -247,7 +264,106 @@ function readOwnSafeNullableString(
     return null;
   }
   const value = record[key];
-  return typeof value === 'string' ? value : null;
+  return typeof value === 'string' ? sanitizeSafeOwnStringValue(value) : null;
+}
+
+function safeBoundedInt(
+  value: unknown,
+  min = 0,
+  max = MAX_DIFFICULTY_MASTERY_COUNT,
+  fallback = min,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const rounded = Math.round(value);
+  if (rounded <= min) {
+    return min;
+  }
+  if (rounded >= max) {
+    return max;
+  }
+  return rounded === 0 ? 0 : rounded;
+}
+
+function collectSafeDifficultyMasteryMap(
+  viewRecord: Record<string, unknown>,
+): Map<string, SafeDifficultyMasteryItem> {
+  const map = new Map<string, SafeDifficultyMasteryItem>();
+  if (!Object.prototype.hasOwnProperty.call(viewRecord, 'chronicle')) {
+    return map;
+  }
+  const rawChronicle = viewRecord.chronicle;
+  if (
+    !isRecord(rawChronicle) ||
+    !Object.prototype.hasOwnProperty.call(rawChronicle, 'difficulties')
+  ) {
+    return map;
+  }
+  const rawDifficulties = rawChronicle.difficulties;
+  if (!Array.isArray(rawDifficulties) || rawDifficulties.length === 0) {
+    return map;
+  }
+  const scanLimit = Math.min(rawDifficulties.length, MAX_DIFFICULTY_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawDifficulties, i)) {
+      continue;
+    }
+    const raw = rawDifficulties[i];
+    if (!isRecord(raw)) {
+      continue;
+    }
+    const difficulty = readOwnSafeString(raw, 'difficulty').trim();
+    if (difficulty.length === 0 || isUnsafeRelicGuideToken(difficulty)) {
+      continue;
+    }
+    const cleared =
+      Object.prototype.hasOwnProperty.call(raw, 'cleared') && raw.cleared === true;
+    const runs = safeBoundedInt(
+      Object.prototype.hasOwnProperty.call(raw, 'runs') ? raw.runs : undefined,
+      0,
+      MAX_DIFFICULTY_MASTERY_COUNT,
+    );
+    const victories = safeBoundedInt(
+      Object.prototype.hasOwnProperty.call(raw, 'victories') ? raw.victories : undefined,
+      0,
+      MAX_DIFFICULTY_MASTERY_COUNT,
+    );
+    const winRateBp = safeBoundedInt(
+      Object.prototype.hasOwnProperty.call(raw, 'winRateBp') ? raw.winRateBp : undefined,
+      0,
+      MAX_DIFFICULTY_MASTERY_WIN_RATE_BP,
+    );
+    const bestStreak = safeBoundedInt(
+      Object.prototype.hasOwnProperty.call(raw, 'bestStreak') ? raw.bestStreak : undefined,
+      0,
+      MAX_DIFFICULTY_MASTERY_COUNT,
+    );
+    const bestFloor = safeBoundedInt(
+      Object.prototype.hasOwnProperty.call(raw, 'bestFloor') ? raw.bestFloor : undefined,
+      1,
+      MAX_DIFFICULTY_MASTERY_FLOOR,
+      1,
+    );
+    const rawFastest = Object.prototype.hasOwnProperty.call(raw, 'fastestVictoryTurns')
+      ? raw.fastestVictoryTurns
+      : undefined;
+    const fastestVictoryTurns =
+      typeof rawFastest === 'number' && Number.isFinite(rawFastest) && rawFastest >= 0
+        ? safeBoundedInt(rawFastest, 0, MAX_DIFFICULTY_MASTERY_TURNS)
+        : null;
+    map.set(difficulty, {
+      difficulty,
+      cleared,
+      runs,
+      victories,
+      winRateBp,
+      bestStreak,
+      bestFloor,
+      fastestVictoryTurns,
+    });
+  }
+  return map;
 }
 
 function collectSafeStartingRelicOptions(
@@ -263,14 +379,10 @@ function collectSafeStartingRelicOptions(
       continue;
     }
     const raw = rawOptions[i];
-    if (!isRecord(raw) || !Object.prototype.hasOwnProperty.call(raw, 'id')) {
+    if (!isRecord(raw)) {
       continue;
     }
-    const rawId = raw.id;
-    if (typeof rawId !== 'string') {
-      continue;
-    }
-    const id = rawId.trim();
+    const id = readOwnSafeString(raw, 'id').trim();
     if (id.length === 0 || isUnsafeRelicGuideToken(id)) {
       continue;
     }
@@ -286,8 +398,8 @@ function collectSafeStartingRelicOptions(
     const downside = readOwnSafeString(raw, 'downside');
     const conditionLabel = readOwnSafeString(raw, 'conditionLabel');
     const rawProgressLabel = readOwnSafeNullableString(raw, 'progressLabel');
-    const progressLabel =
-      rawProgressLabel !== null && rawProgressLabel.length > 0 ? rawProgressLabel : null;
+    const trimmedProgressLabel = rawProgressLabel !== null ? rawProgressLabel.trim() : '';
+    const progressLabel = trimmedProgressLabel.length > 0 ? trimmedProgressLabel : null;
     out.push({
       id,
       name,
@@ -315,14 +427,10 @@ function collectSafeDifficultyOptions(
       continue;
     }
     const raw = rawOptions[i];
-    if (!isRecord(raw) || !Object.prototype.hasOwnProperty.call(raw, 'id')) {
+    if (!isRecord(raw)) {
       continue;
     }
-    const rawId = raw.id;
-    if (typeof rawId !== 'string') {
-      continue;
-    }
-    const id = rawId.trim();
+    const id = readOwnSafeString(raw, 'id').trim();
     if (id.length === 0 || isUnsafeRelicGuideToken(id)) {
       continue;
     }
@@ -380,14 +488,10 @@ function resolveUnequippedStartingRelic(view: BaseCampView): UnequippedStartingR
       continue;
     }
     const raw = rawOptions[i];
-    if (!isRecord(raw) || !Object.prototype.hasOwnProperty.call(raw, 'id')) {
+    if (!isRecord(raw)) {
       continue;
     }
-    const rawId = raw.id;
-    if (typeof rawId !== 'string') {
-      continue;
-    }
-    const id = rawId.trim();
+    const id = readOwnSafeString(raw, 'id').trim();
     if (id.length === 0 || isUnsafeRelicGuideToken(id)) {
       continue;
     }
@@ -821,29 +925,32 @@ function safeUnlockNotices(lastRun: BaseCampLastRunView): BaseCampUnlockNoticeVi
   return out;
 }
 
-function formatDifficultyMasteryHint(item: DifficultyMasteryItem | undefined): string | null {
+function formatDifficultyMasteryHint(item: SafeDifficultyMasteryItem | undefined): string | null {
   if (!item) {
     return null;
   }
-  const runs = safeInt(item.runs, 0);
+  const runs = safeBoundedInt(item.runs, 0, MAX_DIFFICULTY_MASTERY_COUNT);
   if (runs <= 0) {
     return null;
   }
-  if (item.cleared || safeInt(item.victories, 0) > 0) {
+  if (
+    item.cleared === true ||
+    safeBoundedInt(item.victories, 0, MAX_DIFFICULTY_MASTERY_COUNT) > 0
+  ) {
     const winRatePct = clampPct(
-      Math.floor((Number.isFinite(item.winRateBp) ? item.winRateBp : 0) / 100),
+      Math.floor(safeBoundedInt(item.winRateBp, 0, MAX_DIFFICULTY_MASTERY_WIN_RATE_BP) / 100),
     );
-    const bestStreak = safeInt(item.bestStreak, 0);
+    const bestStreak = safeBoundedInt(item.bestStreak, 0, MAX_DIFFICULTY_MASTERY_COUNT);
     if (
       typeof item.fastestVictoryTurns === 'number' &&
       Number.isFinite(item.fastestVictoryTurns) &&
       item.fastestVictoryTurns >= 0
     ) {
-      return `已通关 · 胜率 ${winRatePct}% · 最佳连胜 ${bestStreak} · 最快 ${safeInt(item.fastestVictoryTurns, 0)} 回合`;
+      return `已通关 · 胜率 ${winRatePct}% · 最佳连胜 ${bestStreak} · 最快 ${safeBoundedInt(item.fastestVictoryTurns, 0, MAX_DIFFICULTY_MASTERY_TURNS)} 回合`;
     }
     return `已通关 · 胜率 ${winRatePct}% · 最佳连胜 ${bestStreak}`;
   }
-  const bestFloor = safeInt(item.bestFloor, 1);
+  const bestFloor = safeBoundedInt(item.bestFloor, 1, MAX_DIFFICULTY_MASTERY_FLOOR, 1);
   return `已尝试 ${runs} 局 · 最高第 ${bestFloor} 层`;
 }
 
@@ -2592,31 +2699,32 @@ export function mountBaseCampOverlay(
         ? viewRecord.difficultyOptions
         : undefined,
     );
-    const masteryByDiff = new Map<string, DifficultyMasteryItem>();
-    const diffSummaries =
-      isRecord(view.chronicle) && Array.isArray(view.chronicle.difficulties)
-        ? view.chronicle.difficulties.filter(
-            (item): item is DifficultyMasteryItem =>
-              isRecord(item) && typeof item.difficulty === 'string' && item.difficulty.length > 0,
-          )
-        : [];
-    for (let i = 0; i < diffSummaries.length; i += 1) {
-      const item = diffSummaries[i]!;
-      masteryByDiff.set(item.difficulty, item);
-    }
+    const masteryByDiff = collectSafeDifficultyMasteryMap(viewRecord);
     const safeSelectedStartingRelicId = readOwnSafeString(
       viewRecord,
       'selectedStartingRelicId',
     ).trim();
+    const validSelectedStartingRelicId =
+      safeSelectedStartingRelicId.length > 0 &&
+      !isUnsafeRelicGuideToken(safeSelectedStartingRelicId)
+        ? safeSelectedStartingRelicId
+        : null;
+    const effectiveSelectedRelic =
+      (validSelectedStartingRelicId !== null
+        ? relics.find((r) => r.unlocked && r.id === validSelectedStartingRelicId)
+        : undefined) ??
+      relics.find((r) => r.unlocked && r.selected) ??
+      null;
+    const effectiveSelectedRelicId = effectiveSelectedRelic?.id ?? '';
     const safeSelectedDifficultyId = readOwnSafeString(
       viewRecord,
       'selectedDifficultyId',
       'standard',
-    );
-    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${safeSelectedStartingRelicId}${SIG_FIELD}${safeSelectedDifficultyId}${SIG_GROUP}${relics.length}`;
+    ).trim();
+    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${effectiveSelectedRelicId}${SIG_FIELD}${safeSelectedDifficultyId}${SIG_GROUP}${relics.length}`;
     for (let i = 0; i < relics.length; i += 1) {
       const r = relics[i]!;
-      sig += `${SIG_RECORD}${r.id}${SIG_FIELD}${r.unlocked ? '1' : '0'}${SIG_FIELD}${r.selected ? '1' : '0'}${SIG_FIELD}${r.progressLabel ?? ''}`;
+      sig += `${SIG_RECORD}${r.id}${SIG_FIELD}${r.name}${SIG_FIELD}${r.upside}${SIG_FIELD}${r.downside}${SIG_FIELD}${r.conditionLabel}${SIG_FIELD}${r.unlocked ? '1' : '0'}${SIG_FIELD}${r.selected ? '1' : '0'}${SIG_FIELD}${r.progressLabel ?? ''}`;
     }
     sig += `${SIG_GROUP}${diffs.length}`;
     for (let i = 0; i < diffs.length; i += 1) {
@@ -2625,7 +2733,7 @@ export function mountBaseCampOverlay(
       const masterySig = m
         ? `${m.cleared ? '1' : '0'}:${m.runs}:${m.victories}:${m.winRateBp}:${m.bestStreak}:${m.bestFloor}:${m.fastestVictoryTurns ?? ''}`
         : '';
-      sig += `${SIG_RECORD}${d.id}${SIG_FIELD}${d.name}${SIG_FIELD}${d.badgeLabel ?? ''}${SIG_FIELD}${d.unlocked ? '1' : '0'}${SIG_FIELD}${d.selected ? '1' : '0'}${SIG_FIELD}${d.progressLabel ?? ''}${SIG_FIELD}${masterySig}`;
+      sig += `${SIG_RECORD}${d.id}${SIG_FIELD}${d.name}${SIG_FIELD}${d.description}${SIG_FIELD}${d.badgeLabel ?? ''}${SIG_FIELD}${d.conditionLabel}${SIG_FIELD}${d.unlocked ? '1' : '0'}${SIG_FIELD}${d.selected ? '1' : '0'}${SIG_FIELD}${d.progressLabel ?? ''}${SIG_FIELD}${masterySig}`;
     }
     if (sig === lastLoadoutSignature) {
       return false;
@@ -2656,7 +2764,7 @@ export function mountBaseCampOverlay(
     });
 
     const selectedDiff = diffs.find((d) => d.selected) ?? diffs[0] ?? null;
-    const selectedRelic = relics.find((r) => r.selected) ?? null;
+    const selectedRelic = effectiveSelectedRelic;
     const defaultDetail: LoadoutDetailContent = (() => {
       if (selectedRelic !== null) {
         const diffSummary =
@@ -2822,7 +2930,7 @@ export function mountBaseCampOverlay(
       loadoutRelicUnlockedCount = unlockedRelicCount;
       loadoutRelicTotalCount = totalRelicCount;
 
-      const noneSelected = safeSelectedStartingRelicId.length === 0;
+      const noneSelected = effectiveSelectedRelic === null;
       const noneBtn = createEl(
         'button',
         `nc-btn nc-basecamp-loadout-chip${noneSelected ? ' nc-basecamp-loadout-chip--selected' : ''}`,
@@ -2863,13 +2971,14 @@ export function mountBaseCampOverlay(
       chips.appendChild(noneBtn);
 
       for (const relic of relics) {
+        const isRelicSelected = effectiveSelectedRelic === relic;
         const label = relic.unlocked
           ? relic.name
           : `◇ ${relic.name}${relic.progressLabel ? ` (${relic.progressLabel})` : ''}`;
         const cls = [
           'nc-btn',
           'nc-basecamp-loadout-chip',
-          relic.selected ? 'nc-basecamp-loadout-chip--selected' : '',
+          isRelicSelected ? 'nc-basecamp-loadout-chip--selected' : '',
           !relic.unlocked ? 'nc-basecamp-loadout-chip--locked' : '',
         ]
           .filter(Boolean)
@@ -2877,7 +2986,7 @@ export function mountBaseCampOverlay(
         const btn = createEl('button', cls, label);
         btn.type = 'button';
         btn.dataset.relicId = relic.id;
-        btn.setAttribute('aria-pressed', String(relic.selected));
+        btn.setAttribute('aria-pressed', String(isRelicSelected));
         const infoDetail = relic.unlocked
           ? makeDetailContent([
               { text: `开局遗物 · ${relic.name}`, tone: 'summary' },
@@ -2919,7 +3028,7 @@ export function mountBaseCampOverlay(
           }
           if (!canSelect || btn.disabled) return;
           pinnedDetail = null;
-          handlers?.onSelectStartingRelic?.(relic.selected ? null : relicId);
+          handlers?.onSelectStartingRelic?.(isRelicSelected ? null : relicId);
         };
         btn.addEventListener('mouseenter', onInspect);
         btn.addEventListener('focus', onInspect);

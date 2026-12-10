@@ -1551,6 +1551,276 @@ describe('W8 Part B: Codex boundary, prototype, sparse-DoS & signature hardening
     }
   });
 
+  it('[64815cff P1-7] deduplicates entries by cleaned speciesId (preventing live canvas zeroing) and filters all-empty/Symbol ghost skill & affix cards', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    const S = Symbol('ghost');
+    try {
+      // 1. Duplicate speciesId (including control-char collision) -> strictly 1 DOM card, prefers bound/discovered, live canvases stay > 0
+      const undiscoveredDup = makeSampleEntry({
+        speciesId: 'dup_beast',
+        name: '未遇重影',
+        discovered: false,
+        boundCount: 0,
+      });
+      const boundControlDup = makeSampleEntry({
+        speciesId: 'dup_beast\u001f',
+        name: '已契重影',
+        discovered: true,
+        boundCount: 2,
+      });
+      const seenDupA = makeSampleEntry({
+        speciesId: 'dup_seen',
+        name: '未遇甲',
+        discovered: false,
+        boundCount: 0,
+      });
+      const seenDupB = makeSampleEntry({
+        speciesId: ' dup_seen ',
+        name: '曾遇乙',
+        discovered: true,
+        boundCount: 0,
+      });
+      // Reverse order: bound first, then undiscovered duplicate -> must still keep bound entry and intact canvas
+      const boundFirst = makeSampleEntry({
+        speciesId: 'dup_reverse',
+        name: '先契后影',
+        discovered: true,
+        boundCount: 3,
+      });
+      const undiscSecond = makeSampleEntry({
+        speciesId: 'dup_reverse',
+        name: '后影未契',
+        discovered: false,
+        boundCount: 0,
+      });
+
+      modal.open(
+        makeSampleCodex({
+          totalSpecies: 3,
+          discoveredCount: 3,
+          boundSpeciesCount: 2,
+          entries: [
+            undiscoveredDup,
+            boundControlDup,
+            seenDupA,
+            seenDupB,
+            boundFirst,
+            undiscSecond,
+          ],
+        }),
+      );
+
+      const cards = activeDom.host.findAll((el) => el.classList.contains('nc-codex-card'));
+      expect(cards.map((c) => c.dataset.speciesId)).toEqual([
+        'dup_beast',
+        'dup_reverse',
+        'dup_seen',
+      ]);
+      for (const card of cards) {
+        const canvases = card.findAll((el) => el.tagName === 'CANVAS');
+        expect(canvases.length).toBeGreaterThanOrEqual(3);
+        for (const c of canvases) {
+          expect(c.width, `card ${card.dataset.speciesId} canvas width must stay > 0`).toBeGreaterThan(0);
+          expect(c.height, `card ${card.dataset.speciesId} canvas height must stay > 0`).toBeGreaterThan(0);
+        }
+      }
+      const dupBeastCard = cards.find((c) => c.dataset.speciesId === 'dup_beast')!;
+      expect(dupBeastCard.classList.contains('nc-codex-card--bound')).toBe(true);
+      expect(dupBeastCard.findByClass('nc-codex-card-name')?.textContent).toBe('已契重影');
+      const dupReverseCard = cards.find((c) => c.dataset.speciesId === 'dup_reverse')!;
+      expect(dupReverseCard.classList.contains('nc-codex-card--bound')).toBe(true);
+      expect(dupReverseCard.findByClass('nc-codex-card-name')?.textContent).toBe('先契后影');
+      const dupSeenCard = cards.find((c) => c.dataset.speciesId === 'dup_seen')!;
+      expect(dupSeenCard.classList.contains('nc-codex-card--seen')).toBe(true);
+      expect(dupSeenCard.findByClass('nc-codex-card-name')?.textContent).toBe('曾遇乙');
+
+      // 2. All-empty / control-only / Symbol skills & signatureAffixes must NOT render ghost cards
+      const ghostSkillAffixEntry = makeSampleEntry({
+        speciesId: 'ghost_filter_beast',
+        name: '空壳过滤兽',
+        discovered: true,
+        boundCount: 1,
+        skills: [
+          {
+            id: 'empty_sk',
+            name: '  \u001f  ',
+            trigger: 'active',
+            costTag: '蓄力 1',
+            description: '\u0007',
+          },
+          {
+            id: S as unknown as string,
+            name: S as unknown as string,
+            trigger: S as unknown as 'active',
+            costTag: S as unknown as string,
+            rowTarget: S as unknown as 'front',
+            description: S as unknown as string,
+          },
+        ],
+        signatureAffixes: [
+          {
+            id: 'empty_aff',
+            name: '   ',
+            summary: '\u001f',
+            polarity: 'positive',
+          },
+          {
+            id: S as unknown as string,
+            name: S as unknown as string,
+            summary: S as unknown as string,
+            polarity: S as unknown as 'positive',
+          },
+        ],
+      });
+      modal.update(makeSampleCodex({ entries: [ghostSkillAffixEntry] }));
+      expect(activeDom.host.findAll((el) => el.classList.contains('nc-codex-skill-card'))).toHaveLength(0);
+      expect(activeDom.host.findAll((el) => el.classList.contains('nc-affix-card'))).toHaveLength(0);
+      expect(activeDom.host.textContent).toContain('尚未记录变异词条');
+      assertCleanPlayerCopy(activeDom.host.textContent, 'ghost skills/affixes filtered');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[64815cff P2-9] scans codex.entries strictly once per open()/update() and omits unrendered floors from buildCodexCard cacheKey', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      let floorsReads = 0;
+      const makeTrackedEntry = (id: string, boundCount: number): CodexEntryView => {
+        const entry = makeSampleEntry({
+          speciesId: id,
+          name: `单扫兽_${id}`,
+          discovered: true,
+          boundCount,
+          habitatLabel: '第 1 层',
+          minFloor: 1,
+        });
+        Object.defineProperty(entry, 'floors', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            floorsReads += 1;
+            return [1];
+          },
+        });
+        return entry;
+      };
+
+      let entriesReads = 0;
+      const buildTrackedCodex = (entries: CodexEntryView[], totalSpecies: number): CodexView => {
+        const base = makeSampleCodex({
+          totalSpecies,
+          discoveredCount: entries.length,
+          boundSpeciesCount: entries.filter((e) => e.boundCount > 0).length,
+          nextTarget: null,
+          entries: [],
+        });
+        Object.defineProperty(base, 'entries', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            entriesReads += 1;
+            return entries;
+          },
+        });
+        return base;
+      };
+
+      const entryA = makeTrackedEntry('p2_9_a', 1);
+      const entryB = makeTrackedEntry('p2_9_b', 0);
+
+      // 1. open() must read codex.entries strictly ONCE (not 4 times)
+      entriesReads = 0;
+      modal.open(buildTrackedCodex([entryA, entryB], 2));
+      expect(entriesReads).toBe(1);
+
+      // 2. update() with changed snapshot must also read codex.entries strictly ONCE
+      entriesReads = 0;
+      const entryC = makeTrackedEntry('p2_9_c', 0);
+      modal.update(buildTrackedCodex([entryA, entryB, entryC], 3));
+      expect(entriesReads).toBe(1);
+
+      // 3. Status filter switch (floorFilter === 'all') triggers buildCodexCard without computeCodexSignature:
+      //    buildCodexCard must NOT read unrendered entry.floors!
+      floorsReads = 0;
+      const boundChip = activeDom.host.findAll(
+        (el) => el.dataset.filterKind === 'status' && el.dataset.filterValue === 'bound',
+      )[0]!;
+      boundChip.click();
+      const allChip = activeDom.host.findAll(
+        (el) => el.dataset.filterKind === 'status' && el.dataset.filterValue === 'all',
+      )[0]!;
+      allChip.click();
+      expect(floorsReads).toBe(0);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[64815cff P2-10] disables skipBtn with clear 256-cap label/title when at MAX_SKIPPED_SPECIES while preserving restore and below-cap UX', () => {
+    const initial256 = Array.from({ length: 256 }, (_, i) => `cap_ui_${i}`);
+    activeDom = installFakeDom({
+      'nightcodex.codex_skip.v1': JSON.stringify(initial256),
+    });
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: true,
+    });
+    try {
+      const skippedEntry = makeSampleEntry({
+        speciesId: 'cap_ui_0',
+        name: '已暂略旧兽',
+        discovered: true,
+        boundCount: 0,
+      });
+      const freshEntry = makeSampleEntry({
+        speciesId: 'cap_ui_extra',
+        name: '新遇未契兽',
+        discovered: true,
+        boundCount: 0,
+      });
+
+      modal.open(makeSampleCodex({ entries: [freshEntry, skippedEntry] }));
+
+      // 1. At 256 cap on non-skipped unbound beast -> skipBtn disabled with clear 256-cap hint
+      const skipBtnAtCap = activeDom.host.querySelector('button[data-skip-species-id]')!;
+      expect(skipBtnAtCap.dataset.skipSpeciesId).toBe('cap_ui_extra');
+      expect(skipBtnAtCap.disabled).toBe(true);
+      expect(skipBtnAtCap.getAttribute('aria-disabled')).toBe('true');
+      expect(skipBtnAtCap.textContent).toContain('暂略已满');
+      expect(skipBtnAtCap.textContent).toContain('256');
+      expect(skipBtnAtCap.title).toContain('256');
+      assertCleanPlayerCopy(skipBtnAtCap.textContent, 'skipBtn at 256 cap text');
+      assertCleanPlayerCopy(skipBtnAtCap.title, 'skipBtn at 256 cap title');
+
+      // 2. Selecting an already-skipped entry at 256 cap -> button remains enabled to restore
+      const skippedCard = activeDom.host.findAll((el) => el.dataset.speciesId === 'cap_ui_0')[0]!;
+      skippedCard.click();
+      const restoreBtn = activeDom.host.querySelector('button[data-skip-species-id]')!;
+      expect(restoreBtn.dataset.skipSpeciesId).toBe('cap_ui_0');
+      expect(restoreBtn.disabled).toBe(false);
+      expect(restoreBtn.getAttribute('aria-disabled')).toBeNull();
+      expect(restoreBtn.textContent).toBe('✓ 恢复追寻此兽');
+
+      // 3. Restoring frees 1 slot (256 -> 255) -> freshEntry skipBtn returns to normal enabled state
+      restoreBtn.click();
+      const freshCard = activeDom.host.findAll((el) => el.dataset.speciesId === 'cap_ui_extra')[0]!;
+      freshCard.click();
+      const normalSkipBtn = activeDom.host.querySelector('button[data-skip-species-id]')!;
+      expect(normalSkipBtn.dataset.skipSpeciesId).toBe('cap_ui_extra');
+      expect(normalSkipBtn.disabled).toBe(false);
+      expect(normalSkipBtn.getAttribute('aria-disabled')).toBeNull();
+      expect(normalSkipBtn.textContent).toBe('⊘ 暂不追寻（避开此兽）');
+    } finally {
+      modal.destroy();
+    }
+  });
+
   it('source guard: codexModal.ts contains zero forbidden terms, slang, false HP pact claims, English stat abbreviations, or Western stars', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/codexModal.ts'), 'utf8');
     expect(findForbiddenTerm(src)).toBeNull();

@@ -205,6 +205,10 @@ function sanitizeEnemyPreviewNames(raw: unknown): readonly string[] {
   return out;
 }
 
+function resolveEffectiveRewardKind(raw: unknown): EliteTrialRewardKind {
+  return raw === 'high_bond_sigil' ? 'high_bond_sigil' : 'rare_relic';
+}
+
 export function resolveEliteTrialDecisionAdvice(
   trial: EliteTrialModalView | null | undefined,
 ): string {
@@ -218,8 +222,8 @@ export function resolveEliteTrialDecisionAdvice(
   if (!isKnownKind) {
     return '建议：双精锐守阵厚赏且战中不可撤退，未整备妥当可按 [2] 暂离保留，稍后再战。';
   }
-  const rawRewardKind: unknown = getOwnProp(trial, 'rewardKind');
-  const isHighBond = rawRewardKind === 'high_bond_sigil';
+  const effectiveRewardKind = resolveEffectiveRewardKind(getOwnProp(trial, 'rewardKind'));
+  const isHighBond = effectiveRewardKind === 'high_bond_sigil';
   const rawFloorHostility: unknown = getOwnProp(trial, 'floorHostility');
   const safeHostility =
     typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
@@ -272,11 +276,9 @@ function resolveKindMeta(kind: EliteTrialKind): EliteTrialKindMeta {
 }
 
 function resolveRewardMeta(rewardKind: EliteTrialRewardKind): EliteTrialRewardMeta {
-  if (
-    typeof rewardKind === 'string' &&
-    Object.prototype.hasOwnProperty.call(ELITE_TRIAL_REWARD_META, rewardKind)
-  ) {
-    const matched = ELITE_TRIAL_REWARD_META[rewardKind];
+  const effective = resolveEffectiveRewardKind(rewardKind);
+  if (Object.prototype.hasOwnProperty.call(ELITE_TRIAL_REWARD_META, effective)) {
+    const matched = ELITE_TRIAL_REWARD_META[effective];
     if (matched !== undefined) {
       return matched;
     }
@@ -286,6 +288,7 @@ function resolveRewardMeta(rewardKind: EliteTrialRewardKind): EliteTrialRewardMe
 
 function buildTrialSignature(
   trial: EliteTrialModalView,
+  effectiveRewardKind: EliteTrialRewardKind,
   adviceText: string,
   safeFloor: number,
   safeHostility: number | null,
@@ -299,7 +302,7 @@ function buildTrialSignature(
     sanitizeOptionalCopy(getOwnProp(trial, 'eliteTrialId')),
     String(safeFloor),
     sanitizeOptionalCopy(getOwnProp(trial, 'kind')),
-    sanitizeOptionalCopy(getOwnProp(trial, 'rewardKind')),
+    effectiveRewardKind,
     hasUnownedRelicFlag,
     isExhaustedRareRelic ? '1' : '0',
     sanitizeOptionalCopy(getOwnProp(trial, 'title')),
@@ -431,6 +434,26 @@ export function mountEliteTrialModal(
     }
     const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  function isInsideDialog(node: unknown): boolean {
+    if (node === null || typeof node !== 'object') {
+      return false;
+    }
+    if (node === dialog) {
+      return true;
+    }
+    if (typeof dialog.contains === 'function') {
+      return dialog.contains(node as Node);
+    }
+    let cur: { readonly parentNode?: unknown } | null = node as { readonly parentNode?: unknown };
+    while (cur !== null && typeof cur === 'object') {
+      if (cur === dialog) {
+        return true;
+      }
+      cur = (cur.parentNode ?? null) as { readonly parentNode?: unknown } | null;
+    }
+    return false;
   }
 
   function hasHigherOpenDialog(): boolean {
@@ -775,14 +798,15 @@ export function mountEliteTrialModal(
       typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
         ? safeInt(rawFloorHostility, 0, MAX_ELITE_TRIAL_HOSTILITY)
         : null;
-    const safeRewardKind = getOwnProp(validTrial, 'rewardKind');
+    const effectiveRewardKind = resolveEffectiveRewardKind(getOwnProp(validTrial, 'rewardKind'));
     const safeHasUnownedRelic = getOwnProp(validTrial, 'hasUnownedRelic');
     const isExhaustedRareRelic =
-      safeRewardKind === 'rare_relic' && safeHasUnownedRelic === false;
+      effectiveRewardKind === 'rare_relic' && safeHasUnownedRelic === false;
     const previewNames = sanitizeEnemyPreviewNames(getOwnProp(validTrial, 'enemyPreviewNames'));
     const adviceText = resolveEliteTrialDecisionAdvice(validTrial);
     const signature = buildTrialSignature(
       validTrial,
+      effectiveRewardKind,
       adviceText,
       safeFloor,
       safeHostility,
@@ -808,9 +832,13 @@ export function mountEliteTrialModal(
     const activeBeforeRender = typeof document !== 'undefined' ? document.activeElement : null;
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
+    const activeWasInsideDialog = isInsideDialog(activeBeforeRender);
+    const activeWasDisconnected =
+      activeBeforeRender !== null &&
+      (activeBeforeRender as FocusableLike).isConnected === false;
 
     const kindMeta = resolveKindMeta(getOwnProp(validTrial, 'kind') as EliteTrialKind);
-    const rewardMeta = resolveRewardMeta(safeRewardKind as EliteTrialRewardKind);
+    const rewardMeta = resolveRewardMeta(effectiveRewardKind);
     const hostilitySuffix = safeHostility !== null ? ` · 本层敌意 ${safeHostility}` : '';
 
     const resolvedTitle = sanitizeOptionalCopy(getOwnProp(validTrial, 'title')) || kindMeta.title;
@@ -852,7 +880,11 @@ export function mountEliteTrialModal(
 
     if (!wasOpen) {
       (currentOptionButtons[0] ?? leaveBtn).focus?.();
-    } else if (!hadFocusOnLeave) {
+    } else if (
+      !hadFocusOnLeave &&
+      !hasHigherOpenDialog() &&
+      (activeBeforeRender === null || activeWasDisconnected || activeWasInsideDialog)
+    ) {
       const clampedIdx =
         prevFocusedIdx >= 0
           ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
