@@ -13,9 +13,17 @@ import {
   type BossStageHudView,
 } from '../src/render/bossStage';
 import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
+import {
+  drawClanEmblem,
+  drawElementEmblem,
+  drawRelicCategoryEmblem,
+  drawRoomMarker,
+  drawStatusGlyph,
+} from '../src/render/emblems';
 import { FLOOR_THEMES } from '../src/render/floorThemes';
 import {
   disposeTileCaches,
+  drawCorridorDepthPass,
   drawCorrodeTideOverlay,
   drawDungeonTile,
   drawDungeonViewport,
@@ -57,6 +65,10 @@ interface MockCanvasOptions {
   readonly omitClip?: boolean;
   readonly omitCreateRadialGradient?: boolean;
   readonly omitQuadraticCurveTo?: boolean;
+  readonly initialCompositeOp?: GlobalCompositeOperation;
+  readonly restoreCompositeOp?: boolean;
+  readonly throwOnDrawImage?: boolean;
+  readonly throwOnRadialGradientAfter?: number;
 }
 
 interface RecordingMock {
@@ -72,11 +84,14 @@ interface RecordingMock {
   getClipCalls: () => number;
   getLineToCalls: () => number;
   getQuadraticCurveToCalls: () => number;
+  getDrawImageAttempts: () => number;
+  getRadialGradientCalls: () => number;
 }
 
 function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   const restoreAlpha = options.restoreAlpha ?? true;
   const restoreDash = options.restoreDash ?? true;
+  const restoreCompositeOp = options.restoreCompositeOp ?? true;
   const ops: RecordedOp[] = [];
   const events: string[] = [];
   const assignedStyles: unknown[] = [];
@@ -85,6 +100,8 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   let saveDepth = 0;
   let minSaveDepth = 0;
   let globalAlpha = options.initialAlpha ?? 1;
+  let globalCompositeOperation: GlobalCompositeOperation =
+    options.initialCompositeOp ?? 'source-over';
   let fillStyle: unknown = '#0E1422';
   let strokeStyle: unknown = '#0E1422';
   let font = '600 12px sans-serif';
@@ -93,8 +110,15 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   let clipCalls = 0;
   let lineToCalls = 0;
   let quadraticCurveToCalls = 0;
+  let drawImageAttempts = 0;
+  let radialGradientCalls = 0;
 
-  const stack: Array<{ alpha: number; dash: number[]; font: string }> = [];
+  const stack: Array<{
+    alpha: number;
+    dash: number[];
+    font: string;
+    compositeOp: GlobalCompositeOperation;
+  }> = [];
   const noop = (): void => {};
   const grad = { addColorStop: noop };
 
@@ -143,10 +167,20 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     lineCap: 'butt',
     miterLimit: 10,
     lineDashOffset: 0,
-    globalCompositeOperation: 'source-over',
+    get globalCompositeOperation() {
+      return globalCompositeOperation;
+    },
+    set globalCompositeOperation(v: GlobalCompositeOperation) {
+      globalCompositeOperation = v;
+    },
     save: () => {
       saveDepth += 1;
-      stack.push({ alpha: globalAlpha, dash: lastDash.slice(), font });
+      stack.push({
+        alpha: globalAlpha,
+        dash: lastDash.slice(),
+        font,
+        compositeOp: globalCompositeOperation,
+      });
       events.push('save');
     },
     restore: () => {
@@ -156,6 +190,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
       if (top) {
         if (restoreAlpha) globalAlpha = top.alpha;
         if (restoreDash) lastDash = top.dash;
+        if (restoreCompositeOp) globalCompositeOperation = top.compositeOp;
         font = top.font;
       }
       events.push('restore');
@@ -181,7 +216,12 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     clearRect: (x: number, y: number, w: number, h: number) => {
       clearRects.push({ x, y, w, h });
     },
-    drawImage: noop,
+    drawImage: () => {
+      drawImageAttempts += 1;
+      if (options.throwOnDrawImage) {
+        throw new Error('drawImage failed in mock');
+      }
+    },
     createLinearGradient: () => grad,
     setLineDash: (segs: number[]) => {
       if (options.throwOnSetLineDash) {
@@ -229,7 +269,16 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     };
   }
   if (!options.omitCreateRadialGradient) {
-    raw.createRadialGradient = () => grad;
+    raw.createRadialGradient = () => {
+      radialGradientCalls += 1;
+      if (
+        options.throwOnRadialGradientAfter !== undefined &&
+        radialGradientCalls >= options.throwOnRadialGradientAfter
+      ) {
+        throw new Error('createRadialGradient failed in mock');
+      }
+      return grad;
+    };
   }
   if (!options.omitQuadraticCurveTo) {
     raw.quadraticCurveTo = () => {
@@ -250,6 +299,8 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     getClipCalls: () => clipCalls,
     getLineToCalls: () => lineToCalls,
     getQuadraticCurveToCalls: () => quadraticCurveToCalls,
+    getDrawImageAttempts: () => drawImageAttempts,
+    getRadialGradientCalls: () => radialGradientCalls,
   };
 }
 
@@ -1351,6 +1402,293 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
       expect(() => drawDungeonViewport(noQuadRec.ctx, f5Doorway, 640, 480, 0.25)).not.toThrow();
       expect(noQuadRec.getSaveDepth()).toBe(0);
       expect(noQuadRec.getLineToCalls()).toBe(fullQuadRec.getLineToCalls() + 8);
+    });
+
+    it('[83b670dd P1-7a] guards drawCorridorDepthPass and drawCorrodeTideOverlay against null, undefined, non-object, and save/restore-only stub ctx', () => {
+      const f4 = makeDungeonFixture(4);
+      const makeSaveOnlyStub = () => {
+        let saveCalls = 0;
+        let restoreCalls = 0;
+        return {
+          ctx: {
+            save() {
+              saveCalls += 1;
+            },
+            restore() {
+              restoreCalls += 1;
+            },
+          } as unknown as CanvasRenderingContext2D,
+          getSaveCalls: () => saveCalls,
+          getRestoreCalls: () => restoreCalls,
+        };
+      };
+
+      const invalidContexts: Array<{ label: string; ctx: CanvasRenderingContext2D }> = [
+        { label: 'null', ctx: null as unknown as CanvasRenderingContext2D },
+        { label: 'undefined', ctx: undefined as unknown as CanvasRenderingContext2D },
+        { label: 'primitive', ctx: 'bad-ctx' as unknown as CanvasRenderingContext2D },
+      ];
+      for (const item of invalidContexts) {
+        expect(
+          () => drawCorridorDepthPass(item.ctx, f4.cells, f4.cells, 5, 5, null, 0, 0, 48, 4),
+          `drawCorridorDepthPass(${item.label})`,
+        ).not.toThrow();
+        expect(
+          () =>
+            drawCorrodeTideOverlay(
+              item.ctx,
+              f4.corrodeTide!,
+              5,
+              5,
+              f4.cells,
+              0,
+              0,
+              48,
+              FLOOR_THEMES[4],
+              0.25,
+            ),
+          `drawCorrodeTideOverlay(${item.label})`,
+        ).not.toThrow();
+      }
+
+      const depthStub = makeSaveOnlyStub();
+      expect(() =>
+        drawCorridorDepthPass(depthStub.ctx, f4.cells, f4.cells, 5, 5, null, 0, 0, 48, 4),
+      ).not.toThrow();
+      expect(depthStub.getSaveCalls()).toBe(0);
+      expect(depthStub.getRestoreCalls()).toBe(0);
+
+      const tideStub = makeSaveOnlyStub();
+      expect(() =>
+        drawCorrodeTideOverlay(
+          tideStub.ctx,
+          f4.corrodeTide!,
+          5,
+          5,
+          f4.cells,
+          0,
+          0,
+          48,
+          FLOOR_THEMES[4],
+          0.25,
+        ),
+      ).not.toThrow();
+      expect(tideStub.getSaveCalls()).toBe(0);
+      expect(tideStub.getRestoreCalls()).toBe(0);
+    });
+
+    it('[83b670dd P1-7b] restores ctx.globalCompositeOperation in drawLightPoolsForClip finally before restore() so non-snapshotting mocks never leak lighter', () => {
+      const f1 = makeDungeonFixture(1);
+
+      // Normal completion with restoreCompositeOp=false (initial 'screen')
+      const normalRec = createRecordingMock({
+        initialCompositeOp: 'screen',
+        restoreCompositeOp: false,
+      });
+      expect(() => drawDungeonViewport(normalRec.ctx, f1, 640, 480, 0.25)).not.toThrow();
+      expect(normalRec.ctx.globalCompositeOperation).toBe('screen');
+      expect(normalRec.getSaveDepth()).toBe(0);
+
+      // Mid-draw throw inside drawLightPoolsForClip -> composite op still restored before restore()
+      const throwRec = createRecordingMock({
+        initialCompositeOp: 'source-over',
+        restoreCompositeOp: false,
+        throwOnRadialGradientAfter: 1,
+      });
+      // Disable document.createElement so drawLanternLightPool takes the createRadialGradient path
+      const prevDoc = (globalThis as { document?: unknown }).document;
+      delete (globalThis as { document?: unknown }).document;
+      try {
+        try {
+          drawDungeonViewport(throwRec.ctx, f1, 640, 480, 0.25);
+        } catch {
+          // Expected if direct radial gradient throws
+        }
+        expect(throwRec.ctx.globalCompositeOperation).toBe('source-over');
+        expect(throwRec.getSaveDepth()).toBe(0);
+      } finally {
+        if (prevDoc !== undefined) {
+          (globalThis as { document?: unknown }).document = prevDoc;
+        }
+      }
+    });
+
+    it('[83b670dd P1-7c] falls through cleanly to direct radial gradients when cached sprite drawImage throws in drawLanternLightPool and drawViewportVignette', () => {
+      disposeTileCaches();
+      const prevDoc = (globalThis as { document?: unknown }).document;
+      const stubOffscreenCanvas = () => {
+        const offRec = createRecordingMock();
+        return {
+          width: 0,
+          height: 0,
+          getContext(type: string) {
+            return type === '2d' ? offRec.ctx : null;
+          },
+        };
+      };
+      (globalThis as { document?: unknown }).document = {
+        createElement(tag: string) {
+          if (tag === 'canvas') return stubOffscreenCanvas();
+          return null;
+        },
+      };
+      try {
+        const f1 = makeDungeonFixture(1, { includeMarkers: false });
+        // Bypass static dungeon cache by rendering without cachedStaticDungeon drawImage crash:
+        // Wait: drawDungeonViewport only calls static offscreen drawImage if document.createElement creates
+        // staticCanvas — we want drawLanternLightPool & drawViewportVignette sprites to be created while
+        // destination ctx.drawImage throws!
+        // When staticCanvas is skipped (only lantern + vignette sprites built), or if staticCanvas is created:
+        // Let's return a canvas with null getContext for the first call (staticCanvas) and valid 2D context for lantern & vignette sprites!
+        let canvasCreateIndex = 0;
+        (globalThis as { document?: unknown }).document = {
+          createElement(tag: string) {
+            if (tag !== 'canvas') return null;
+            canvasCreateIndex += 1;
+            if (canvasCreateIndex === 1) {
+              // First canvas is static dungeon buffer in drawDungeonViewport -> return null ctx so static draws directly
+              return { width: 0, height: 0, getContext: () => null };
+            }
+            return stubOffscreenCanvas();
+          },
+        };
+
+        const throwDrawImgRec = createRecordingMock({
+          initialAlpha: 0.7,
+          restoreAlpha: false,
+          restoreCompositeOp: false,
+          throwOnDrawImage: true,
+        });
+        expect(() => drawDungeonViewport(throwDrawImgRec.ctx, f1, 320, 240, 0.25)).not.toThrow();
+        // Both lantern glow sprite and viewport vignette attempted drawImage and fell through to radial gradients!
+        expect(throwDrawImgRec.getDrawImageAttempts()).toBeGreaterThanOrEqual(2);
+        expect(throwDrawImgRec.getRadialGradientCalls()).toBeGreaterThanOrEqual(2);
+        expect(throwDrawImgRec.getSaveDepth()).toBe(0);
+        expect(throwDrawImgRec.ctx.globalAlpha).toBeCloseTo(0.7, 6);
+        expect(throwDrawImgRec.ctx.globalCompositeOperation).toBe('source-over');
+      } finally {
+        disposeTileCaches();
+        if (prevDoc === undefined) {
+          delete (globalThis as { document?: unknown }).document;
+        } else {
+          (globalThis as { document?: unknown }).document = prevDoc;
+        }
+      }
+    });
+  });
+
+  describe('5. emblems.ts (Batch 4K fillRectSafe / strokeRectSafe minimal-mock compatibility)', () => {
+    it('[Batch-4K] renders seal/vault/dungeon and all 5 emblem entry points on minimal 10-method Canvas2D mocks omitting fillRect & strokeRect via path fallback while preserving native rect calls and save/restore-only no-op guard', () => {
+      const makeTenMethodMock = (opts?: { includeFillRect?: boolean; includeStrokeRect?: boolean }) => {
+        const ops: string[] = [];
+        let saveDepth = 0;
+        let saveCalls = 0;
+        let restoreCalls = 0;
+        const raw: Record<string, unknown> = {
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          lineCap: 'butt',
+          lineJoin: 'miter',
+          miterLimit: 10,
+          globalAlpha: 1,
+          save() {
+            saveDepth += 1;
+            saveCalls += 1;
+          },
+          restore() {
+            saveDepth -= 1;
+            restoreCalls += 1;
+          },
+          translate() {},
+          beginPath() {
+            ops.push('beginPath');
+          },
+          moveTo() {
+            ops.push('moveTo');
+          },
+          lineTo() {
+            ops.push('lineTo');
+          },
+          closePath() {
+            ops.push('closePath');
+          },
+          stroke() {
+            ops.push('stroke');
+          },
+          fill() {
+            ops.push('fill');
+          },
+          arc() {
+            ops.push('arc');
+          },
+        };
+        if (opts?.includeFillRect) {
+          raw.fillRect = () => {
+            ops.push('fillRect');
+          };
+        }
+        if (opts?.includeStrokeRect) {
+          raw.strokeRect = () => {
+            ops.push('strokeRect');
+          };
+        }
+        return {
+          ctx: raw as unknown as CanvasRenderingContext2D,
+          ops,
+          getSaveDepth: () => saveDepth,
+          getSaveCalls: () => saveCalls,
+          getRestoreCalls: () => restoreCalls,
+        };
+      };
+
+      // 1. Minimal 10-method mock omitting BOTH fillRect & strokeRect (like createEmblemRecorder in closed-bugs-r50)
+      const noRectMock = makeTenMethodMock();
+      expect(() => drawClanEmblem(noRectMock.ctx, 'seal', 24, 24, 24)).not.toThrow();
+      expect(() => drawRoomMarker(noRectMock.ctx, 'vault', 24, 24, 24)).not.toThrow();
+      expect(() => drawRelicCategoryEmblem(noRectMock.ctx, 'dungeon', 24, 24, 24)).not.toThrow();
+      expect(() => drawElementEmblem(noRectMock.ctx, 'metal', 24, 24, 12)).not.toThrow();
+      expect(() => drawStatusGlyph(noRectMock.ctx, 'shield', 24, 24, 16)).not.toThrow();
+      expect(noRectMock.getSaveDepth()).toBe(0);
+      expect(noRectMock.getSaveCalls()).toBe(5);
+      expect(noRectMock.getRestoreCalls()).toBe(5);
+      expect(noRectMock.ops.filter((op) => op === 'closePath').length).toBeGreaterThanOrEqual(4);
+      expect(noRectMock.ops.filter((op) => op === 'fill').length).toBeGreaterThanOrEqual(2);
+      expect(noRectMock.ops.filter((op) => op === 'stroke').length).toBeGreaterThanOrEqual(4);
+
+      // 2. Mock having fillRect but omitting strokeRect (like r63-audit-fixes)
+      const fillOnlyMock = makeTenMethodMock({ includeFillRect: true });
+      expect(() => drawClanEmblem(fillOnlyMock.ctx, 'seal', 24, 24, 24)).not.toThrow();
+      expect(() => drawElementEmblem(fillOnlyMock.ctx, 'metal', 24, 24, 12)).not.toThrow();
+      expect(fillOnlyMock.getSaveDepth()).toBe(0);
+      expect(fillOnlyMock.ops).toContain('fillRect');
+      expect(fillOnlyMock.ops).not.toContain('strokeRect');
+      expect(fillOnlyMock.ops).toContain('stroke');
+
+      // 3. Full mock with both fillRect & strokeRect still delegates to native fillRect/strokeRect
+      const nativeRectMock = makeTenMethodMock({ includeFillRect: true, includeStrokeRect: true });
+      drawClanEmblem(nativeRectMock.ctx, 'seal', 24, 24, 24);
+      drawRoomMarker(nativeRectMock.ctx, 'vault', 24, 24, 24);
+      drawRelicCategoryEmblem(nativeRectMock.ctx, 'dungeon', 24, 24, 24);
+      expect(nativeRectMock.ops.filter((op) => op === 'fillRect')).toHaveLength(1);
+      expect(nativeRectMock.ops.filter((op) => op === 'strokeRect')).toHaveLength(3);
+
+      // 4. Minimal { save() {}, restore() {} } stub STILL safely no-ops without calling save/restore
+      let minSaves = 0;
+      let minRestores = 0;
+      const minStub = {
+        save() {
+          minSaves += 1;
+        },
+        restore() {
+          minRestores += 1;
+        },
+      } as unknown as CanvasRenderingContext2D;
+      expect(() => drawClanEmblem(minStub, 'seal', 24, 24, 24)).not.toThrow();
+      expect(() => drawRoomMarker(minStub, 'vault', 24, 24, 24)).not.toThrow();
+      expect(() => drawRelicCategoryEmblem(minStub, 'dungeon', 24, 24, 24)).not.toThrow();
+      expect(minSaves).toBe(0);
+      expect(minRestores).toBe(0);
     });
   });
 

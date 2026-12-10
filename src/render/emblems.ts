@@ -179,10 +179,48 @@ function isValidCanvasContext(ctx: EmblemDrawContext | null | undefined): ctx is
     typeof ctx.closePath === 'function' &&
     typeof ctx.stroke === 'function' &&
     typeof ctx.fill === 'function' &&
-    typeof ctx.arc === 'function' &&
-    typeof ctx.fillRect === 'function' &&
-    typeof ctx.strokeRect === 'function'
+    typeof ctx.arc === 'function'
   );
+}
+
+function fillRectSafe(
+  ctx: EmblemDrawContext,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.fillRect === 'function') {
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function strokeRectSafe(
+  ctx: EmblemDrawContext,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.strokeRect === 'function') {
+    ctx.strokeRect(x, y, w, h);
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.stroke();
 }
 
 function isDrawable(
@@ -326,8 +364,22 @@ function drawCachedEmblem<T extends string>(
     return;
   }
 
-  const pad = Math.ceil(lw * 1.35 + Math.max(2, size * 0.16));
-  const halfBox = Math.ceil(size * 0.5) + pad;
+  const sizeBucket = Math.round(size * 2);
+  const lodTier = size < 8 ? 0 : size < 12 ? 1 : size * 0.42 < 7.8 ? 2 : 3;
+  const rawBucketSize = Math.max(0.5, sizeBucket * 0.5);
+  const renderSize =
+    lodTier === 0
+      ? Math.min(7.5, rawBucketSize)
+      : lodTier === 1
+        ? Math.min(11.5, Math.max(8, rawBucketSize))
+        : lodTier === 2
+          ? Math.min(18.5, Math.max(12, rawBucketSize))
+          : Math.max(19, rawBucketSize);
+  const lwBucket = Math.round(lw * 10);
+  const renderLw = Math.max(0.1, lwBucket / 10);
+
+  const pad = Math.ceil(renderLw * 1.35 + Math.max(2, renderSize * 0.16));
+  const halfBox = Math.ceil(renderSize * 0.5) + pad;
   const logicalBox = halfBox * 2;
   const pxSize = Math.ceil(logicalBox * scaleFactor);
   const entryBytes = pxSize * pxSize * 4;
@@ -346,10 +398,7 @@ function drawCachedEmblem<T extends string>(
     return;
   }
 
-  const sizeBucket = Math.round(size * 2);
-  const lodTier = size < 8 ? 0 : size < 12 ? 1 : size * 0.42 < 7.8 ? 2 : 3;
   const styleMode = monochrome ? 1 : hasCustomColor ? 2 : 0;
-  const lwBucket = Math.round(lw * 10);
   const key = `${kind}|${id}|${sizeBucket}|${lodTier}|${primary}|${styleMode}|${lwBucket}|${scaleFactor}`;
 
   const cached = EMBLEM_BITMAP_CACHE.get(key);
@@ -406,7 +455,17 @@ function drawCachedEmblem<T extends string>(
       if (typeof offCtx.scale === 'function') {
         offCtx.scale(scaleFactor, scaleFactor);
       }
-      renderVector(offCtx, id, halfBox, halfBox, size, primary, lw, monochrome, hasCustomColor);
+      renderVector(
+        offCtx,
+        id,
+        halfBox,
+        halfBox,
+        renderSize,
+        primary,
+        renderLw,
+        monochrome,
+        hasCustomColor,
+      );
       rendered = true;
     } finally {
       offCtx.restore();
@@ -535,11 +594,11 @@ function renderClanEmblemVector(
         const isSmall = r < 7.8;
 
         const outerHalf = (isSmall ? 0.48 : 0.56) * r;
-        ctx.strokeRect(-outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
+        strokeRectSafe(ctx, -outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
 
         // Inner concentric square stamp
         const innerHalf = (isSmall ? 0.19 : 0.22) * r;
-        ctx.fillRect(-innerHalf, -innerHalf, innerHalf * 2, innerHalf * 2);
+        fillRectSafe(ctx, -innerHalf, -innerHalf, innerHalf * 2, innerHalf * 2);
 
         // Left & right vertical tablet marks (crisp straight bars at <= 18px to avoid blur)
         const tabX = (isSmall ? 0.96 : 0.94) * r;
@@ -1269,7 +1328,7 @@ function renderRoomMarkerVector(
         const isCompact = size < 12;
 
         const outerHalf = (isCompact ? 1.01 : 0.78) * r;
-        ctx.strokeRect(-outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
+        strokeRectSafe(ctx, -outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
 
         // Inner horizontal lid clasp bar flush against the outer frame (leaves crisp open upper chamber at 9..11px)
         const claspY = (isCompact ? -0.22 : -0.14) * r;
@@ -1771,7 +1830,7 @@ function renderRelicCategoryEmblemVector(
         ctx.closePath();
         ctx.stroke();
 
-        ctx.strokeRect(-0.46 * r, -0.40 * r, 0.92 * r, 0.88 * r);
+        strokeRectSafe(ctx, -0.46 * r, -0.40 * r, 0.92 * r, 0.88 * r);
 
         ctx.beginPath();
         traceDiamond(ctx, 0, 0.04 * r, 0.22 * r, 0.24 * r);

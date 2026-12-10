@@ -2211,4 +2211,94 @@ describe('Creature OffscreenCanvas LRU sprite cache & 32-64px silhouette rim con
       });
     }
   });
+
+  it('10. [83b670dd P1-3] guards all 6 gradient factories (ink, jade, flash, floating rune, boss crown, ember rim) against missing, throwing, or null-returning Canvas2D gradient methods with solid palette fallbacks and zero arrow functions in creatures.ts', () => {
+    const clans: readonly ClanId[] = ['corrode', 'seal', 'echo', 'ember'];
+    const modes: ReadonlyArray<{
+      readonly label: string;
+      readonly patch: (raw: Record<string, unknown>) => void;
+    }> = [
+      {
+        label: 'missing gradient methods',
+        patch: (raw) => {
+          delete raw.createLinearGradient;
+          delete raw.createRadialGradient;
+        },
+      },
+      {
+        label: 'throwing gradient methods',
+        patch: (raw) => {
+          raw.createLinearGradient = () => {
+            throw new Error('createLinearGradient unsupported');
+          };
+          raw.createRadialGradient = () => {
+            throw new Error('createRadialGradient unsupported');
+          };
+        },
+      },
+      {
+        label: 'null-returning gradient methods',
+        patch: (raw) => {
+          raw.createLinearGradient = () => null;
+          raw.createRadialGradient = () => undefined;
+        },
+      },
+    ];
+
+    for (const mode of modes) {
+      for (const clan of clans) {
+        const rec = createMockCanvas2D({ omitDrawImage: true });
+        mode.patch(rec.ctx as unknown as Record<string, unknown>);
+        const normalBossSpec: CreatureRenderSpec = {
+          speciesId: `p1_3_${clan}_boss`,
+          clan,
+          element: 'fire',
+          isBoss: true,
+          affixes: ['affix_a', 'affix_b'],
+        };
+        const flashSpec: CreatureRenderSpec = {
+          speciesId: `p1_3_${clan}_flash`,
+          clan,
+          element: 'water',
+          isBoss: true,
+          hitFlash: 0.75,
+        };
+
+        // size=96 exercises !isTiny (drawFloatingRune glow, drawBossCrownSeal glow, makeInkGradient, makeJadeGradient, drawEmberClan rim)
+        expect(
+          () => drawCreature(rec.ctx, normalBossSpec, 80, 80, 96, 0.5),
+          `${mode.label} (${clan} boss)`,
+        ).not.toThrow();
+        expect(rec.getSaveDepth(), `${mode.label} (${clan} boss) saveDepth`).toBe(0);
+        expect(rec.paintEvents.length, `${mode.label} (${clan} boss) paintEvents`).toBeGreaterThan(5);
+        for (const ev of rec.paintEvents) {
+          expect(typeof ev.style, `${mode.label} (${clan} boss) fallback style must be solid string`).toBe('string');
+          expect((ev.style as string).length).toBeGreaterThan(0);
+        }
+        if (clan === 'ember') {
+          expect(
+            rec.paintEvents.some((ev) => ev.op === 'stroke' && ev.style === CLAN_COLORS.ember),
+            `${mode.label}: ember rim falls back to CLAN_COLORS.ember`,
+          ).toBe(true);
+        }
+
+        // hitFlash exercises makeFlashGradient (vector fallback since omitDrawImage=true)
+        rec.reset();
+        expect(
+          () => drawCreature(rec.ctx, flashSpec, 80, 80, 96, 0.5),
+          `${mode.label} (${clan} flash)`,
+        ).not.toThrow();
+        expect(rec.getSaveDepth(), `${mode.label} (${clan} flash) saveDepth`).toBe(0);
+        expect(rec.paintEvents.length, `${mode.label} (${clan} flash) paintEvents`).toBeGreaterThan(5);
+        for (const ev of rec.paintEvents) {
+          expect(typeof ev.style, `${mode.label} (${clan} flash) fallback style must be solid string`).toBe('string');
+          expect((ev.style as string).length).toBeGreaterThan(0);
+        }
+      }
+    }
+
+    // Static redline: zero arrow functions anywhere in src/render/creatures.ts
+    const creaturesSrc = fs.readFileSync(path.resolve(__dirname, '../src/render/creatures.ts'), 'utf8');
+    expect(creaturesSrc).not.toContain('=>');
+  });
 });

@@ -990,11 +990,19 @@ function drawFloorRoomSeal(
       const auraR = Math.max(1, size * (0.41 + 0.05 * pulse));
       const cachedGlow =
         style.glowColor === PALETTE.amberPrimary ? getLanternGlowSprite() : null;
+      let drewCachedGlow = false;
       if (cachedGlow !== null && typeof ctx.drawImage === 'function') {
         ctx.globalAlpha = sealBaseAlpha * (0.42 + 0.34 * pulse);
-        ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
-        ctx.globalAlpha = sealBaseAlpha;
-      } else if (typeof ctx.createRadialGradient === 'function') {
+        try {
+          ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
+          drewCachedGlow = true;
+        } catch {
+          drewCachedGlow = false;
+        } finally {
+          ctx.globalAlpha = sealBaseAlpha;
+        }
+      }
+      if (!drewCachedGlow && typeof ctx.createRadialGradient === 'function') {
         const aura = ctx.createRadialGradient(cx, cy, ringR * 0.25, cx, cy, auraR);
         if (aura != null && typeof aura.addColorStop === 'function') {
           aura.addColorStop(0, withAlpha(style.glowColor, 0.3));
@@ -1194,11 +1202,19 @@ function drawWallRoomSeal(
       if (auraR > 0.5) {
         const cachedGlow =
           style.glowColor === PALETTE.amberPrimary ? getLanternGlowSprite() : null;
+        let drewCachedGlow = false;
         if (cachedGlow !== null && typeof ctx.drawImage === 'function') {
           ctx.globalAlpha = baseAlpha * (0.42 + 0.34 * pulse);
-          ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
-          ctx.globalAlpha = baseAlpha;
-        } else if (typeof ctx.createRadialGradient === 'function') {
+          try {
+            ctx.drawImage(cachedGlow, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
+            drewCachedGlow = true;
+          } catch {
+            drewCachedGlow = false;
+          } finally {
+            ctx.globalAlpha = baseAlpha;
+          }
+        }
+        if (!drewCachedGlow && typeof ctx.createRadialGradient === 'function') {
           const aura = ctx.createRadialGradient(cx, cy, r * 0.25, cx, cy, auraR);
           if (aura != null && typeof aura.addColorStop === 'function') {
             aura.addColorStop(0, withAlpha(style.glowColor, 0.3));
@@ -1596,11 +1612,19 @@ export function drawPlayerToken(
     // Soft immediate warm lantern aura grounding the bearer on the floor (reuses cached glow sprite when available).
     const auraR = Math.max(1, radius * (1.18 + 0.06 * pulse));
     const glowSprite = getLanternGlowSprite();
+    let drewAuraSprite = false;
     if (glowSprite !== null && typeof ctx.drawImage === 'function') {
       ctx.globalAlpha = tokenBaseAlpha * (0.62 + 0.1 * pulse);
-      ctx.drawImage(glowSprite, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
-      ctx.globalAlpha = tokenBaseAlpha;
-    } else if (typeof ctx.createRadialGradient === 'function') {
+      try {
+        ctx.drawImage(glowSprite, cx - auraR, cy - auraR, auraR * 2, auraR * 2);
+        drewAuraSprite = true;
+      } catch {
+        drewAuraSprite = false;
+      } finally {
+        ctx.globalAlpha = tokenBaseAlpha;
+      }
+    }
+    if (!drewAuraSprite && typeof ctx.createRadialGradient === 'function') {
       const aura = ctx.createRadialGradient(cx, cy, radius * 0.14, cx, cy, auraR);
       if (aura != null && typeof aura.addColorStop === 'function') {
         aura.addColorStop(0, withAlpha(PALETTE.amberPrimary, 0.28));
@@ -1713,12 +1737,20 @@ export function drawPlayerToken(
     const corePulse = 0.94 + 0.08 * pulse;
     const coreGlowR = Math.max(1, radius * 0.44 * corePulse);
 
+    let drewCoreSprite = false;
     if (glowSprite !== null && typeof ctx.drawImage === 'function') {
       const prevAlpha = ctx.globalAlpha;
       ctx.globalAlpha = prevAlpha * 0.95;
-      ctx.drawImage(glowSprite, cx - coreGlowR, coreY - coreGlowR, coreGlowR * 2, coreGlowR * 2);
-      ctx.globalAlpha = prevAlpha;
-    } else if (typeof ctx.createRadialGradient === 'function') {
+      try {
+        ctx.drawImage(glowSprite, cx - coreGlowR, coreY - coreGlowR, coreGlowR * 2, coreGlowR * 2);
+        drewCoreSprite = true;
+      } catch {
+        drewCoreSprite = false;
+      } finally {
+        ctx.globalAlpha = prevAlpha;
+      }
+    }
+    if (!drewCoreSprite && typeof ctx.createRadialGradient === 'function') {
       const coreGlow = ctx.createRadialGradient(cx, coreY, 0, cx, coreY, coreGlowR);
       if (coreGlow != null && typeof coreGlow.addColorStop === 'function') {
         coreGlow.addColorStop(0, withAlpha(PALETTE.amberBright, 0.65));
@@ -2861,6 +2893,18 @@ function drawCorridorDepthPassInternal(
   floor: FloorNumber,
 ): void {
   if (
+    ctx === null ||
+    ctx === undefined ||
+    typeof ctx !== 'object' ||
+    typeof ctx.save !== 'function' ||
+    typeof ctx.restore !== 'function' ||
+    typeof ctx.beginPath !== 'function' ||
+    typeof ctx.moveTo !== 'function' ||
+    typeof ctx.lineTo !== 'function' ||
+    typeof ctx.stroke !== 'function' ||
+    typeof ctx.fill !== 'function' ||
+    typeof ctx.fillRect !== 'function' ||
+    typeof ctx.translate !== 'function' ||
     onScreenCells === null ||
     onScreenCells === undefined ||
     typeof onScreenCells.length !== 'number' ||
@@ -3338,14 +3382,23 @@ function drawLanternLightPool(
   const clampedPeakAlpha = Math.min(1, peakAlpha);
   const sprite = typeof ctx.drawImage === 'function' ? getLanternGlowSprite() : null;
   if (sprite !== null) {
+    let drewSprite = false;
     ctx.save();
     try {
       ctx.globalAlpha = baseAlpha * clampedPeakAlpha;
-      ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
+      try {
+        ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
+        drewSprite = true;
+      } catch {
+        drewSprite = false;
+      }
     } finally {
+      ctx.globalAlpha = baseAlpha;
       ctx.restore();
     }
-    return;
+    if (drewSprite) {
+      return;
+    }
   }
   if (typeof ctx.createRadialGradient !== 'function') {
     return;
@@ -3366,6 +3419,7 @@ function drawLanternLightPool(
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.fill();
   } finally {
+    ctx.globalAlpha = baseAlpha;
     ctx.restore();
   }
 }
@@ -3482,8 +3536,12 @@ function drawViewportVignette(
       cachedViewportVignette.height === height &&
       cachedViewportVignette.floor === floor
     ) {
-      ctx.drawImage(cachedViewportVignette.canvas, 0, 0);
-      return;
+      try {
+        ctx.drawImage(cachedViewportVignette.canvas, 0, 0);
+        return;
+      } catch {
+        // Fall through to direct radial gradient vignette when offscreen drawImage throws.
+      }
     }
   }
 
@@ -5975,6 +6033,20 @@ function drawCorrodeTideOverlayInternal(
   SCRATCH_FLOODED_DOORWAY_MASKS.length = 0;
   SCRATCH_FLOODED_EXPLORED_DOORWAY_MASKS.length = 0;
   SCRATCH_STANDALONE_TIDE_CELLS.clear();
+  if (
+    ctx === null ||
+    ctx === undefined ||
+    typeof ctx !== 'object' ||
+    typeof ctx.save !== 'function' ||
+    typeof ctx.restore !== 'function' ||
+    typeof ctx.beginPath !== 'function' ||
+    typeof ctx.moveTo !== 'function' ||
+    typeof ctx.lineTo !== 'function' ||
+    typeof ctx.stroke !== 'function' ||
+    typeof ctx.fill !== 'function'
+  ) {
+    return;
+  }
   if (corrodeTide === null || corrodeTide === undefined || typeof corrodeTide !== 'object') {
     return;
   }
@@ -6977,6 +7049,7 @@ function drawLightPoolsForClip(
   intensityScale: number,
 ): void {
   if (cells.length === 0) return;
+  const prevCompositeOp = ctx.globalCompositeOperation;
   ctx.save();
   try {
     if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
@@ -7072,6 +7145,8 @@ function drawLightPoolsForClip(
       drawLanternLightPool(ctx, playerCx, playerCy, playerLightR, playerPeakAlpha);
     }
   } finally {
+    ctx.globalCompositeOperation =
+      typeof prevCompositeOp === 'string' ? prevCompositeOp : 'source-over';
     ctx.restore();
   }
 }

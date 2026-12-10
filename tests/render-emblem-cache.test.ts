@@ -2045,8 +2045,6 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
       'stroke',
       'fill',
       'arc',
-      'fillRect',
-      'strokeRect',
     ] as const;
 
     const makeStub = (
@@ -2124,7 +2122,7 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
       misses: 0,
     });
 
-    // 2. Partial offCtx lacking a required vector method (e.g. strokeRect) is rejected cleanly before offCtx.save()
+    // 2. Partial offCtx lacking a required core vector method (e.g. arc) is rejected cleanly before offCtx.save()
     const partialOffDest = createMockCanvas2D();
     const prevOffDesc = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
     let partialOffSaveCalls = 0;
@@ -2165,9 +2163,9 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
           closePath: () => {},
           stroke: () => {},
           fill: () => {},
-          arc: () => {},
+          // Intentionally omits required core method `arc`
           fillRect: () => {},
-          // Intentionally omits strokeRect
+          strokeRect: () => {},
         };
       }
     }
@@ -2296,5 +2294,115 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
         value: savedCtor,
       });
     }
+  });
+
+  it('[83b670dd P1-5a] quantizes cached emblem box sizing & offscreen renderVector to canonical sizeBucket/lwBucket for call-order independence while preserving LOD boundaries and direct fallback exactness', () => {
+    activeOffscreenStub = installOffscreenCanvasStub();
+
+    const runOrder = (
+      firstSize: number,
+      firstLw: number,
+      secondSize: number,
+      secondLw: number,
+    ) => {
+      disposeEmblemCaches();
+      const dest = createMockCanvas2D();
+      drawClanEmblem(dest.ctx, 'seal', 48, 56, firstSize, { lineWidth: firstLw });
+      drawClanEmblem(dest.ctx, 'seal', 48, 56, secondSize, { lineWidth: secondLw });
+      expect(dest.drawImages.length).toBe(2);
+      const first = dest.drawImages[0]!;
+      const second = dest.drawImages[1]!;
+      return {
+        sharedBitmap: first.image === second.image,
+        width: first.image.width,
+        height: first.image.height,
+        dx: first.dx,
+        dy: first.dy,
+        dw: first.dw,
+        dh: first.dh,
+        minCoord: first.image.ctxRecord.getMinPaintedCoord(),
+        maxCoord: first.image.ctxRecord.getMaxPaintedCoord(),
+        paintOps: [...first.image.ctxRecord.paintOps],
+      };
+    };
+
+    // 24.0 (lw=2.01) vs 24.2 (lw=2.04) share sizeBucket=48, lodTier=3, lwBucket=20 ->
+    // box dimensions & offscreen vector coords MUST be identical regardless of call order.
+    const orderA = runOrder(24.0, 2.01, 24.2, 2.04);
+    const orderB = runOrder(24.2, 2.04, 24.0, 2.01);
+    expect(orderA.sharedBitmap).toBe(true);
+    expect(orderB.sharedBitmap).toBe(true);
+    expect(orderB.width).toBe(orderA.width);
+    expect(orderB.height).toBe(orderA.height);
+    expect(orderB.dw).toBe(orderA.dw);
+    expect(orderB.dh).toBe(orderA.dh);
+    expect(orderB.dx).toBe(orderA.dx);
+    expect(orderB.dy).toBe(orderA.dy);
+    expect(orderB.minCoord).toBeCloseTo(orderA.minCoord, 6);
+    expect(orderB.maxCoord).toBeCloseTo(orderA.maxCoord, 6);
+    expect(orderB.paintOps).toEqual(orderA.paintOps);
+
+    // Sub-bucket quantization around lodTier boundaries preserves distinct LOD semantics:
+    // 1) 11.8 (lodTier=1, isCompact=true) vs 11.9 (lodTier=1) share key & stay identical across order,
+    //    and remain strictly distinct from 12.0 (lodTier=2, isCompact=false).
+    const runRoomOrder = (a: number, b: number) => {
+      disposeEmblemCaches();
+      const dest = createMockCanvas2D();
+      drawRoomMarker(dest.ctx, 'vault', 32, 32, a);
+      drawRoomMarker(dest.ctx, 'vault', 32, 32, b);
+      const first = dest.drawImages[0]!;
+      const second = dest.drawImages[1]!;
+      return {
+        sharedBitmap: first.image === second.image,
+        width: first.image.width,
+        dw: first.dw,
+        minCoord: first.image.ctxRecord.getMinPaintedCoord(),
+        maxCoord: first.image.ctxRecord.getMaxPaintedCoord(),
+      };
+    };
+    const compactA = runRoomOrder(11.8, 11.9);
+    const compactB = runRoomOrder(11.9, 11.8);
+    expect(compactA.sharedBitmap).toBe(true);
+    expect(compactB.sharedBitmap).toBe(true);
+    expect(compactB.width).toBe(compactA.width);
+    expect(compactB.dw).toBe(compactA.dw);
+    expect(compactB.minCoord).toBeCloseTo(compactA.minCoord, 6);
+    expect(compactB.maxCoord).toBeCloseTo(compactA.maxCoord, 6);
+
+    // 2) 18.55 (lodTier=2, r<7.8 -> 1 stroke on water) vs 18.6 (lodTier=3, r>=7.8 -> 2 strokes on water)
+    //    both round to sizeBucket=37; canonical renderSize clamp keeps lodTier=2 at 18.5 and lodTier=3 at 19.
+    disposeEmblemCaches();
+    const waterDest = createMockCanvas2D();
+    drawElementEmblem(waterDest.ctx, 'water', 32, 32, 18.55);
+    drawElementEmblem(waterDest.ctx, 'water', 32, 32, 18.6);
+    expect(waterDest.drawImages[0]!.image).not.toBe(waterDest.drawImages[1]!.image);
+    const waterLowStrokes = waterDest.drawImages[0]!.image.ctxRecord.paintOps.filter(
+      (op) => op === 'stroke',
+    ).length;
+    const waterHighStrokes = waterDest.drawImages[1]!.image.ctxRecord.paintOps.filter(
+      (op) => op === 'stroke',
+    ).length;
+    expect(waterLowStrokes).toBe(1);
+    expect(waterHighStrokes).toBe(2);
+
+    // 3) 7.8 (lodTier=0) vs 8.0 (lodTier=1) remain distinct and stay within [0, width]
+    disposeEmblemCaches();
+    const tinyDest = createMockCanvas2D();
+    drawRoomMarker(tinyDest.ctx, 'entrance', 32, 32, 7.8);
+    drawRoomMarker(tinyDest.ctx, 'entrance', 32, 32, 8.0);
+    expect(tinyDest.drawImages[0]!.image).not.toBe(tinyDest.drawImages[1]!.image);
+    expect(tinyDest.drawImages[0]!.image.ctxRecord.getMinPaintedCoord()).toBeGreaterThanOrEqual(0);
+    expect(tinyDest.drawImages[0]!.image.ctxRecord.getMaxPaintedCoord()).toBeLessThanOrEqual(
+      tinyDest.drawImages[0]!.image.width,
+    );
+
+    // 4) Direct fallback (bypassCache: true) still uses caller's exact unquantized size and lineWidth
+    const directA = createMockCanvas2D();
+    const directB = createMockCanvas2D();
+    drawClanEmblem(directA.ctx, 'corrode', 40, 40, 24.0, { lineWidth: 2.01, bypassCache: true });
+    drawClanEmblem(directB.ctx, 'corrode', 40, 40, 24.2, { lineWidth: 2.04, bypassCache: true });
+    expect(directA.drawImages.length).toBe(0);
+    expect(directB.drawImages.length).toBe(0);
+    expect(directB.getMaxPaintedCoord()).toBeGreaterThan(directA.getMaxPaintedCoord());
   });
 });
