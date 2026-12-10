@@ -2967,4 +2967,64 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
       'fallback same-beat strike_arc lookup must still suppress targetless aoe_sweep',
     ).toBe(true);
   });
+
+  it('RedTeam f2c73365 R2-B [P2]: cross-caster (30ms, 80ms] pull-forward refreshes sourceId/sourceX/sourceY on impact_flash and paired UnitHitFlash so later hitstop suppresses new-beat targetless aoe_sweep', () => {
+    const dir = new BattleVfxDirector();
+    const ally1Pos = BATTLE_STAGE_SLOTS.allyFront;
+    const ally2Pos = BATTLE_STAGE_SLOTS.allyBackSlots[0];
+    const ally3Pos = BATTLE_STAGE_SLOTS.allyBackSlots[1];
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+
+    // 1) ally_1 queues AoE crit at delayMs=60 on foe_1
+    dir.trigger(
+      makeEvent({ id: 'p2_r2b_a1', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 60 }),
+      {
+        sourcePos: ally1Pos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 60,
+      },
+    );
+    // 2) ally_2 queues AoE crit at delayMs=20 on foe_1 -> pulls impact_flash & UnitHitFlash forward from -60ms to -20ms
+    dir.trigger(
+      makeEvent({ id: 'p2_r2b_a2', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_1', value: 70 }),
+      {
+        sourcePos: ally2Pos,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 20,
+      },
+    );
+    // 3) ally_3 lands t=0ms crit on foe_2 injecting 75ms hitstop -> -20ms flash cannot shift to -95ms (strobe zone)
+    //    so reprojection MUST suppress ally_2's targetless aoe_sweep core flare!
+    dir.trigger(
+      makeEvent({ id: 'p2_r2b_a3', kind: 'crit', sourceId: 'ally_3', targetId: 'foe_2', value: 85 }),
+      {
+        sourcePos: ally3Pos,
+        targetPos: foe2Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+
+    const internals = getInternals(dir);
+    const ally2Sweep = internals.stageEffects.find(
+      (e) => e.kind === 'aoe_sweep' && (e as unknown as { sourceId?: string | null }).sourceId === 'ally_2',
+    );
+    expect(ally2Sweep, 'ally_2 targetless aoe_sweep should be present').toBeDefined();
+    expect(
+      ally2Sweep!.suppressCoreFlare,
+      'reprojectSyncedPendingFlashes must suppress ally_2 aoe_sweep after cross-caster pull-forward refreshed sourceId/coords',
+    ).toBe(true);
+  });
 });

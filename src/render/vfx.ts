@@ -2274,12 +2274,20 @@ export class BattleVfxDirector {
                     h.ageMs = existing.ageMs;
                     h.rawDelayMs = existing.rawDelayMs;
                     h.syncDelayWithHitstop = existing.syncDelayWithHitstop;
+                    h.x = effect.x;
+                    h.y = effect.y;
+                    h.sourceId = effect.sourceId;
+                    h.sourceX = effect.sourceX;
+                    h.sourceY = effect.sourceY;
                     if (h.ageMs >= 0) {
                       this.recordUnitHitFlashClock(h.unitId, this.elapsedClockMs);
                     }
                   }
                 }
               }
+              existing.sourceId = effect.sourceId;
+              existing.sourceX = effect.sourceX;
+              existing.sourceY = effect.sourceY;
               if (this.activeParticleCount > 0) {
                 for (let j = 0; j < this.particleCapacity; j++) {
                   const p = this.particles[j];
