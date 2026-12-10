@@ -3062,10 +3062,12 @@ interface BossPhaseTransitionPreview {
 }
 
 interface BossCarriedChargePreview {
+  readonly ultimateId: string;
   readonly element: Element;
   readonly targetRow: BattleRow | 'all';
   readonly basePower: number;
   readonly pierceShield: boolean;
+  readonly chargeTurns: number;
   readonly interruptKinds: readonly BossInterruptKind[];
   readonly interruptMinWeakness?: number;
   readonly backlashDamageBp: number;
@@ -3151,10 +3153,12 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
 > = {
   f3_abyss: {
     2: {
+      ultimateId: 'abyss_deluge',
       element: 'water',
       targetRow: 'all',
       basePower: 210,
       pierceShield: false,
+      chargeTurns: 2,
       interruptKinds: ['shield_break', 'counter_element', 'charge_lock'],
       backlashDamageBp: 2000,
       backlashWeakness: 2,
@@ -3165,10 +3169,12 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
   },
   f3_kiln: {
     2: {
+      ultimateId: 'kiln_inferno',
       element: 'fire',
       targetRow: 'all',
       basePower: 360,
       pierceShield: true,
+      chargeTurns: 2,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       interruptMinWeakness: 2,
       backlashDamageBp: 800,
@@ -3180,10 +3186,12 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
   },
   f3_fume: {
     2: {
+      ultimateId: 'fume_blight',
       element: 'fire',
       targetRow: 'all',
       basePower: 280,
       pierceShield: false,
+      chargeTurns: 2,
       interruptKinds: ['clear_adds', 'min_weakness', 'charge_lock'],
       interruptMinWeakness: 2,
       backlashDamageBp: 1400,
@@ -3195,10 +3203,12 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
   },
   f5_warden_brazier: {
     2: {
+      ultimateId: 'brazier_cataclysm',
       element: 'fire',
       targetRow: 'all',
       basePower: 280,
       pierceShield: true,
+      chargeTurns: 2,
       interruptKinds: ['counter_element', 'min_weakness', 'charge_lock'],
       interruptMinWeakness: 2,
       backlashDamageBp: 1200,
@@ -3208,10 +3218,12 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
       applySelfEmber: 2,
     },
     3: {
+      ultimateId: 'brazier_cataclysm',
       element: 'earth',
       targetRow: 'all',
       basePower: 360,
       pierceShield: true,
+      chargeTurns: 2,
       interruptKinds: ['counter_element', 'shield_break', 'charge_lock'],
       backlashDamageBp: 300,
       backlashWeakness: 2,
@@ -3222,10 +3234,12 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
   },
   f5_abyss_fume: {
     2: {
+      ultimateId: 'abyss_fume_cataclysm',
       element: 'water',
       targetRow: 'all',
       basePower: 480,
       pierceShield: false,
+      chargeTurns: 2,
       interruptKinds: ['counter_element', 'shield_break'],
       backlashDamageBp: 1400,
       backlashWeakness: 2,
@@ -3234,10 +3248,12 @@ const BOSS_CARRIED_CHARGE_PREVIEWS: Readonly<
       applyWeakness: 1,
     },
     3: {
+      ultimateId: 'abyss_fume_cataclysm',
       element: 'wood',
       targetRow: 'all',
       basePower: 500,
       pierceShield: true,
+      chargeTurns: 2,
       interruptKinds: ['counter_element', 'shield_break'],
       backlashDamageBp: 750,
       backlashWeakness: 2,
@@ -3459,10 +3475,17 @@ function simulateUnitSwitchIncoming(
     let simBossCharge: BossChargeState | null =
       activeBossCharge !== null ? { ...activeBossCharge.charge } : null;
     let deferredBossUltimateEntry: QualifiedEnemyIntent | null = null;
+    let deferredBossUltAfterSwitch = false;
     let bossShieldBrokenSinceCheck = false;
     let bossHitByCounterElementDuringTurn = false;
     let bossWeaknessAttemptedDuringTurn = false;
     let simBossPhase: 1 | 2 | 3 = battle.bossState?.phase ?? 1;
+    let simSummonCount =
+      isRecord(battle.bossState) &&
+      typeof battle.bossState.summonCount === 'number' &&
+      Number.isFinite(battle.bossState.summonCount)
+        ? Math.max(0, Math.floor(battle.bossState.summonCount))
+        : 0;
 
     for (const intent of battle.enemyIntents ?? []) {
       if (!intent) {
@@ -3477,11 +3500,12 @@ function simulateUnitSwitchIncoming(
       const hasDirectDamage =
         isPlayerTargeted && Number.isFinite(intent.estimatedDamage) && intent.estimatedDamage > 0;
       const skillDef = index.skillsById.get(intent.skillId);
+      const isActiveBossChargeIntent =
+        activeBossCharge !== null &&
+        intent.actorUid === activeBossCharge.bossUid &&
+        intent.skillId === activeBossCharge.charge.ultimateId;
       const isChannelingBossUlt =
-        battle.bossState?.charge != null &&
-        battle.bossState.charge.remainingTurns > 1 &&
-        intent.actorUid === battle.bossState.bossUid &&
-        intent.skillId === battle.bossState.charge.ultimateId;
+        isActiveBossChargeIntent && activeBossCharge.charge.remainingTurns > 1;
       if (isChannelingBossUlt) {
         continue;
       }
@@ -3489,9 +3513,17 @@ function simulateUnitSwitchIncoming(
         releaseBossCharge !== null &&
         intent.actorUid === releaseBossCharge.bossUid &&
         intent.skillId === releaseBossCharge.charge.ultimateId;
+      const isZeroRemBossChargeIntent =
+        isActiveBossChargeIntent && activeBossCharge.charge.remainingTurns <= 0;
       const hasHostileEffect = isPlayerTargeted && skillDefHasHostileCorrodeOrVuln(skillDef);
       const isLiveOwned = simEnemy?.isLiveOwnedIntent === true;
-      if (!hasDirectDamage && !hasHostileEffect && !isLiveOwned && !isReleaseBossUlt) {
+      if (
+        !hasDirectDamage &&
+        !hasHostileEffect &&
+        !isLiveOwned &&
+        !isReleaseBossUlt &&
+        !isZeroRemBossChargeIntent
+      ) {
         continue;
       }
       if (hasDirectDamage || isReleaseBossUlt) {
@@ -3509,6 +3541,11 @@ function simulateUnitSwitchIncoming(
       };
       if (isReleaseBossUlt) {
         deferredBossUltimateEntry = qualified;
+      } else if (isZeroRemBossChargeIntent) {
+        if (actorEffSpd <= activeEffSpd) {
+          deferredBossUltimateEntry = qualified;
+          deferredBossUltAfterSwitch = true;
+        }
       } else if (actorEffSpd > activeEffSpd) {
         fasterIntents.push(qualified);
       } else {
@@ -3603,18 +3640,34 @@ function simulateUnitSwitchIncoming(
       addStatusToMap(enemy.statuses, statusId, stacks);
     };
 
+    const resolveSimBossThresholdHp = (
+      maxHp: number,
+      thresholdsBp: readonly number[] | undefined,
+      phase: 1 | 2 | 3,
+    ): number | null => {
+      if (!Array.isArray(thresholdsBp) || maxHp <= 1) {
+        return null;
+      }
+      const rawBp = thresholdsBp[phase - 1];
+      if (typeof rawBp !== 'number' || !Number.isFinite(rawBp)) {
+        return null;
+      }
+      const safeBp = Math.floor(rawBp);
+      if (safeBp <= 0 || safeBp >= BP_UNIT_VIEW) {
+        return null;
+      }
+      return Math.max(1, Math.floor((maxHp * safeBp) / BP_UNIT_VIEW));
+    };
+
     const getSimBossHpFloor = (simEnemy: SimEnemyState): number => {
       const bs = battle.bossState;
       if (!isRecord(bs) || simBossPhase >= bs.maxPhases || simEnemy.unit.uid !== bs.bossUid) {
         return 0;
       }
-      const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
-        ? bs.phaseThresholdsBp[simBossPhase - 1]
-        : undefined;
-      if (thresholdBp === undefined || simEnemy.maxHp <= 1) {
+      const floor = resolveSimBossThresholdHp(simEnemy.maxHp, bs.phaseThresholdsBp, simBossPhase);
+      if (floor === null) {
         return 0;
       }
-      const floor = Math.max(1, Math.floor((simEnemy.maxHp * thresholdBp) / BP_UNIT_VIEW));
       return Math.min(simEnemy.hp, floor);
     };
 
@@ -6442,16 +6495,25 @@ function simulateUnitSwitchIncoming(
           }
         }
       }
+      // Mirror combat.ts:4888-4907 & mechanics.ts:570-865: at most one phase transition per post-action check.
       if (simBossPhase < bs.maxPhases) {
-        const thresholdBp = Array.isArray(bs.phaseThresholdsBp)
-          ? bs.phaseThresholdsBp[simBossPhase - 1]
-          : undefined;
-        const thresholdHp =
-          thresholdBp !== undefined && bossSimNow.maxHp > 1
-            ? Math.max(1, Math.floor((bossSimNow.maxHp * thresholdBp) / BP_UNIT_VIEW))
-            : null;
-        if (thresholdHp !== null && bossSimNow.hp <= thresholdHp) {
-          const nextPhase: 2 | 3 = simBossPhase === 1 ? 2 : 3;
+        const thresholdHp = resolveSimBossThresholdHp(
+          bossSimNow.maxHp,
+          bs.phaseThresholdsBp,
+          simBossPhase,
+        );
+        const nextPhase: 2 | 3 = simBossPhase === 1 ? 2 : 3;
+        const transPreviewMap =
+          typeof bs.archetypeId === 'string' &&
+          Object.prototype.hasOwnProperty.call(BOSS_PHASE_TRANSITION_PREVIEWS, bs.archetypeId)
+            ? BOSS_PHASE_TRANSITION_PREVIEWS[bs.archetypeId]
+            : undefined;
+        const transPreview = transPreviewMap?.[nextPhase];
+        if (
+          thresholdHp !== null &&
+          bossSimNow.hp <= thresholdHp &&
+          (transPreview !== undefined || bs.maxPhases <= 2)
+        ) {
           simBossPhase = nextPhase;
           bossSimNow.statuses.delete('corrode');
           bossSimNow.statuses.delete('echo');
@@ -6461,18 +6523,62 @@ function simulateUnitSwitchIncoming(
           bossSimNow.pendingEcho = 0;
           if (interruptVulnApplied > 0) {
             bossSimNow.statuses.set('vulnerable', interruptVulnApplied);
+            interruptVulnApplied = 0;
           }
-          const transPreviewMap =
+          const carriedPreviewMap =
             typeof bs.archetypeId === 'string' &&
-            Object.prototype.hasOwnProperty.call(BOSS_PHASE_TRANSITION_PREVIEWS, bs.archetypeId)
-              ? BOSS_PHASE_TRANSITION_PREVIEWS[bs.archetypeId]
+            Object.prototype.hasOwnProperty.call(BOSS_CARRIED_CHARGE_PREVIEWS, bs.archetypeId)
+              ? BOSS_CARRIED_CHARGE_PREVIEWS[bs.archetypeId]
               : undefined;
-          const transPreview = transPreviewMap?.[nextPhase];
+          const carriedPreview = carriedPreviewMap?.[nextPhase];
+          const hadExistingCharge = simBossCharge !== null && !bossChargeConsumed;
+          let nextCarriedCharge: BossChargeState | null = null;
+          if (hadExistingCharge && simBossCharge !== null && carriedPreview !== undefined) {
+            const clampedChargeTurns = Math.max(1, Math.min(20, Math.floor(carriedPreview.chargeTurns)));
+            const safePrevRem = Number.isFinite(simBossCharge.remainingTurns)
+              ? Math.max(0, Math.min(20, Math.floor(simBossCharge.remainingTurns)))
+              : 0;
+            const clampedRem = Math.max(1, Math.min(safePrevRem, clampedChargeTurns));
+            nextCarriedCharge = {
+              ultimateId: carriedPreview.ultimateId,
+              element: carriedPreview.element,
+              targetRow: carriedPreview.targetRow,
+              basePower: carriedPreview.basePower,
+              pierceShield: carriedPreview.pierceShield,
+              remainingTurns: clampedRem,
+              totalTurns: clampedChargeTurns,
+              interruptKinds: carriedPreview.interruptKinds,
+              ...(carriedPreview.interruptMinWeakness !== undefined
+                ? { interruptMinWeakness: carriedPreview.interruptMinWeakness }
+                : {}),
+              backlashDamageBp: carriedPreview.backlashDamageBp,
+              backlashWeakness: carriedPreview.backlashWeakness,
+              backlashVulnerable: carriedPreview.backlashVulnerable,
+              ...(carriedPreview.applyCorrode !== undefined
+                ? { applyCorrode: carriedPreview.applyCorrode }
+                : {}),
+              ...(carriedPreview.applySeal !== undefined
+                ? { applySeal: carriedPreview.applySeal }
+                : {}),
+              ...(carriedPreview.applyWeakness !== undefined
+                ? { applyWeakness: carriedPreview.applyWeakness }
+                : {}),
+              ...(carriedPreview.applyVulnerable !== undefined
+                ? { applyVulnerable: carriedPreview.applyVulnerable }
+                : {}),
+              ...(carriedPreview.applySelfEmber !== undefined
+                ? { applySelfEmber: carriedPreview.applySelfEmber }
+                : {}),
+            };
+          }
           const phaseShieldGain =
             transPreview?.shieldGain ??
             (bs.archetypeId === 'f3_abyss' ? 84 : bs.archetypeId === 'f3_kiln' ? 22 : 58);
           const phaseDefDelta = transPreview?.defDelta ?? 0;
-          bossSimNow.shield = Math.max(bossSimNow.shield, phaseShieldGain);
+          bossSimNow.shield =
+            hadExistingCharge && nextCarriedCharge === null
+              ? Math.min(MAX_SAFE_STAT_VIEW, phaseShieldGain)
+              : Math.min(MAX_SAFE_STAT_VIEW, Math.max(bossSimNow.shield, phaseShieldGain));
           if (phaseDefDelta > 0) {
             bossSimNow.def = Math.min(MAX_SAFE_STAT_VIEW, bossSimNow.def + phaseDefDelta);
           }
@@ -6494,73 +6600,32 @@ function simulateUnitSwitchIncoming(
               bossSimNow.statuses.set('ember', transPreview.maxSelfEmber);
             }
           }
-          if (transPreview?.fallbackAllShield !== undefined && transPreview.fallbackAllShield > 0) {
+          if (transPreview?.summonSpeciesId !== undefined) {
             const livingEnemyCount = simEnemies.filter((e) => e.hp > 0).length;
-            const currentSummonCount =
-              typeof bs.summonCount === 'number' && Number.isFinite(bs.summonCount)
-                ? Math.max(0, Math.floor(bs.summonCount))
-                : 0;
             const hasValidSummonSpecies =
-              typeof transPreview.summonSpeciesId === 'string' &&
               transPreview.summonSpeciesId.length > 0 &&
               index.speciesById.has(transPreview.summonSpeciesId);
             if (
               livingEnemyCount >= 3 ||
               simEnemies.length >= 16 ||
-              currentSummonCount >= 16 ||
+              simSummonCount >= 16 ||
               !hasValidSummonSpecies
             ) {
-              for (const enemy of simEnemies) {
-                if (enemy.hp > 0) {
-                  enemy.shield = Math.min(
-                    MAX_SAFE_STAT_VIEW,
-                    enemy.shield + transPreview.fallbackAllShield,
-                  );
+              if (transPreview.fallbackAllShield !== undefined && transPreview.fallbackAllShield > 0) {
+                for (const enemy of simEnemies) {
+                  if (enemy.hp > 0) {
+                    enemy.shield = Math.min(
+                      MAX_SAFE_STAT_VIEW,
+                      enemy.shield + transPreview.fallbackAllShield,
+                    );
+                  }
                 }
               }
+            } else {
+              simSummonCount += 1;
             }
           }
-          if (simBossCharge !== null && !bossChargeConsumed) {
-            const carriedPreviewMap =
-              typeof bs.archetypeId === 'string' &&
-              Object.prototype.hasOwnProperty.call(BOSS_CARRIED_CHARGE_PREVIEWS, bs.archetypeId)
-                ? BOSS_CARRIED_CHARGE_PREVIEWS[bs.archetypeId]
-                : undefined;
-            const carriedPreview = carriedPreviewMap?.[nextPhase];
-            if (carriedPreview !== undefined) {
-              simBossCharge = {
-                ultimateId: simBossCharge.ultimateId,
-                element: carriedPreview.element,
-                targetRow: carriedPreview.targetRow,
-                basePower: carriedPreview.basePower,
-                pierceShield: carriedPreview.pierceShield,
-                remainingTurns: simBossCharge.remainingTurns,
-                totalTurns: simBossCharge.totalTurns,
-                interruptKinds: carriedPreview.interruptKinds,
-                ...(carriedPreview.interruptMinWeakness !== undefined
-                  ? { interruptMinWeakness: carriedPreview.interruptMinWeakness }
-                  : {}),
-                backlashDamageBp: carriedPreview.backlashDamageBp,
-                backlashWeakness: carriedPreview.backlashWeakness,
-                backlashVulnerable: carriedPreview.backlashVulnerable,
-                ...(carriedPreview.applyCorrode !== undefined
-                  ? { applyCorrode: carriedPreview.applyCorrode }
-                  : {}),
-                ...(carriedPreview.applySeal !== undefined
-                  ? { applySeal: carriedPreview.applySeal }
-                  : {}),
-                ...(carriedPreview.applyWeakness !== undefined
-                  ? { applyWeakness: carriedPreview.applyWeakness }
-                  : {}),
-                ...(carriedPreview.applyVulnerable !== undefined
-                  ? { applyVulnerable: carriedPreview.applyVulnerable }
-                  : {}),
-                ...(carriedPreview.applySelfEmber !== undefined
-                  ? { applySelfEmber: carriedPreview.applySelfEmber }
-                  : {}),
-              };
-            }
-          }
+          simBossCharge = nextCarriedCharge;
         }
       }
       bossShieldBrokenSinceCheck = false;
@@ -6623,12 +6688,16 @@ function simulateUnitSwitchIncoming(
     // using the mutable simBossCharge (already upgraded in-place on Phase 1->2 / 2->3 transitions).
     if (
       deferredBossUltimateEntry !== null &&
-      releaseBossCharge !== null &&
+      (releaseBossCharge !== null || deferredBossUltAfterSwitch) &&
       simBossCharge !== null &&
-      !bossChargeInterruptedBySwitch
+      simBossCharge.remainingTurns === 1 &&
+      !bossChargeInterruptedBySwitch &&
+      !bossChargeConsumed
     ) {
-      const bossSim = simEnemyByUid.get(releaseBossCharge.bossUid);
+      const releaseBossUid = releaseBossCharge?.bossUid ?? activeBossCharge?.bossUid;
+      const bossSim = releaseBossUid !== undefined ? simEnemyByUid.get(releaseBossUid) : undefined;
       if (bossSim !== undefined && bossSim.hp > 0 && partyMembers.some((_, idx) => (simMemberHp[idx] ?? 0) > 0)) {
+        hasAnyEnemyDirectDamage = true;
         const ch = simBossCharge;
         const effElement: Element = ch.element;
         const effTargetRow: BattleRow | 'all' = ch.targetRow;
@@ -10818,11 +10887,25 @@ function formatLatestWhisper(
     const shiftEv = shiftEvs.length > 0 ? shiftEvs[shiftEvs.length - 1] : undefined;
     if (
       phaseEv !== undefined &&
-      (phaseEvs.length > 1 || summonEvs.length > 0 || shiftEv !== undefined || chargeStartEv !== undefined)
+      (phaseEvs.length > 1 ||
+        summonEvs.length > 0 ||
+        shiftEv !== undefined ||
+        chargeStartEv !== undefined ||
+        interruptEv !== undefined)
     ) {
       const meta = getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase);
       const isDoublePhase =
         phaseEvs.length > 1 && firstPhaseEv !== undefined && firstPhaseEv.fromPhase < phaseEv.toPhase;
+      const isDense =
+        isDoublePhase ||
+        shiftEvs.length > 1 ||
+        (interruptEv !== undefined && (shiftEv !== undefined || chargeStartEv !== undefined));
+      const isUltraDense =
+        isDense && (interruptEv !== undefined || chargeStartEv !== undefined);
+      const isMaxDense =
+        isDoublePhase && interruptEv !== undefined && chargeStartEv !== undefined;
+      const shortBossTitle = meta.bossTitle.replace(/\s*·.*$/, '');
+      const displayBossTitle = isDense ? shortBossTitle : meta.bossTitle;
       const phaseNum = phaseEv.toPhase === 3 ? '三' : '二';
       let totalShieldGained = 0;
       let totalSpdDelta = 0;
@@ -10832,29 +10915,72 @@ function formatLatestWhisper(
         totalSpdDelta += safeNonNegInt(pe.spdDelta, 0);
       }
       const parts: string[] = [];
-      if (totalShieldGained > 0) parts.push(`护盾 +${totalShieldGained}`);
-      if (totalSpdDelta > 0) parts.push(`速度 +${totalSpdDelta}`);
-      const suffix = parts.length > 0 ? `（${parts.join(' · ')}）` : '';
+      if (isUltraDense) {
+        if (totalShieldGained > 0) parts.push(`盾+${totalShieldGained}`);
+        if (totalSpdDelta > 0) parts.push(`速+${totalSpdDelta}`);
+      } else {
+        if (totalShieldGained > 0) parts.push(`护盾 +${totalShieldGained}`);
+        if (totalSpdDelta > 0) parts.push(`速度 +${totalSpdDelta}`);
+      }
+      const suffix =
+        parts.length === 0
+          ? ''
+          : isMaxDense
+            ? `(${parts.join('·')})`
+            : isUltraDense
+              ? `（${parts.join('·')}）`
+              : `（${parts.join(' · ')}）`;
       const summonNames = summonEvs
         .map((s) => `「${resolveNameWithIndex(s.speciesId, index)}」`)
         .join('、');
-      const interruptPrefix =
+      const interruptUltName =
         interruptEv !== undefined
-          ? `打断「${getBossPresentationMeta(phaseEv.archetypeId, interruptEv.phase ?? firstPhaseEv?.fromPhase ?? phaseEv.fromPhase, interruptEv.ultimateId).ultimateName}」并`
+          ? getBossPresentationMeta(
+              phaseEv.archetypeId,
+              interruptEv.phase ?? firstPhaseEv?.fromPhase ?? phaseEv.fromPhase,
+              interruptEv.ultimateId,
+            ).ultimateName
           : '';
+      const interruptPrefix =
+        interruptEv === undefined
+          ? ''
+          : isUltraDense
+            ? `打断「${interruptUltName}」·`
+            : `打断成功「${interruptUltName}」，`;
+      const chargeUltName =
+        chargeStartEv !== undefined
+          ? getBossPresentationMeta(
+              phaseEv.archetypeId,
+              phaseEv.toPhase,
+              chargeStartEv.ultimateId,
+              chargeStartEv.element,
+            ).ultimateName
+          : '';
+      const chargeRemTurns =
+        chargeStartEv !== undefined ? safeNonNegInt(chargeStartEv.remainingTurns, 2) : 0;
+      const clauseSep = isUltraDense ? '·' : '，';
       const chargeStartClause =
         chargeStartEv !== undefined
-          ? `，并开始蓄力「${getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase, chargeStartEv.ultimateId, chargeStartEv.element).ultimateName}」（剩余 ${chargeStartEv.remainingTurns} 回合）`
+          ? `${clauseSep}蓄力「${chargeUltName}」${chargeRemTurns}回`
           : '';
-      const phaseHeadline = isDoublePhase
-        ? `${meta.bossTitle}连破二/三阶段「${meta.phaseTitle}」${suffix}`
-        : `${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}`;
+      const phaseHeadline = isMaxDense
+        ? `${displayBossTitle}连破三阶${suffix}`
+        : isDoublePhase
+          ? isUltraDense
+            ? `${displayBossTitle}连破二/三阶「${meta.phaseTitle}」${suffix}`
+            : `${displayBossTitle}连破二/三阶段「${meta.phaseTitle}」${suffix}`
+          : `${displayBossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}`;
+      const summonClause =
+        summonEvs.length === 0
+          ? ''
+          : isDense
+            ? `召${summonNames}`
+            : `并召唤${summonNames}入阵`;
       if (shiftEv !== undefined) {
         const counterLabel = isValidElement(shiftEv.toElement)
           ? getElementCounterLabel(shiftEv.toElement)
           : '克制五行';
         const toLabel = getElementLabelSafe(shiftEv.toElement) ?? '未知';
-        const summonClause = summonEvs.length > 0 ? `并召唤${summonNames}入阵` : '';
         if (shiftEvs.length > 1) {
           const chainElements: Element[] = [];
           for (let i = 0; i < shiftEvs.length; i += 1) {
@@ -10874,12 +11000,15 @@ function formatLatestWhisper(
             chainElements.length >= 2
               ? chainElements.map((el) => getElementLabelSafe(el) ?? '未知').join('→')
               : `${toLabel}行`;
-          return `${prefix}${interruptPrefix}${phaseHeadline}${summonClause}，五行连转${chainText}（改${counterLabel}），现为${toLabel}行${chargeStartClause}！`;
+          const elemTail =
+            !isUltraDense && summonEvs.length === 0 ? `，现${toLabel}行` : '';
+          return `${prefix}${interruptPrefix}${phaseHeadline}${summonClause}${clauseSep}转${chainText}（改${counterLabel}）${elemTail}${chargeStartClause}！`;
         }
-        return `${prefix}${interruptPrefix}${phaseHeadline}${summonClause}，五行转为${toLabel}行（改${counterLabel}）${chargeStartClause}！`;
+        const shiftLead = isUltraDense ? `${clauseSep}转${toLabel}行` : `，五行转为${toLabel}行`;
+        return `${prefix}${interruptPrefix}${phaseHeadline}${summonClause}${shiftLead}（改${counterLabel}）${chargeStartClause}！`;
       }
       if (summonEvs.length > 0) {
-        return `${prefix}${interruptPrefix}${phaseHeadline}并召唤${summonNames}入阵${chargeStartClause}！`;
+        return `${prefix}${interruptPrefix}${phaseHeadline}${summonClause}${chargeStartClause}！`;
       }
       return `${prefix}${interruptPrefix}${phaseHeadline}${chargeStartClause}！`;
     }
@@ -12351,10 +12480,20 @@ function projectBattle(
     b !== null &&
     (a === b || (typeof a.uid === 'string' && a.uid.length > 0 && a.uid === b.uid));
 
+  const bossUid =
+    isRecord(battle.bossState) &&
+    typeof battle.bossState.bossUid === 'string' &&
+    battle.bossState.bossUid.length > 0
+      ? battle.bossState.bossUid
+      : null;
+  const isBossEnemy = (candidate: CreatureInstance): boolean =>
+    battle.isBoss &&
+    (bossUid !== null ? candidate.uid === bossUid : isSameEnemy(firstValidEnemy, candidate));
+
   const pactFactors = battle.pactFactors;
 
   const foes: UnitView[] = rawEnemies.map((enemy, idx) => {
-    const isBossUnit = battle.isBoss && isSameEnemy(firstValidEnemy, enemy);
+    const isBossUnit = isBossEnemy(enemy);
     const speciesDef = index.speciesById.get(enemy.speciesId);
     const isDefaultPactTarget = isSameEnemy(defaultRawPactTarget, enemy);
     const effectiveCondition: PactConditionDef | null | undefined =
@@ -12404,7 +12543,7 @@ function projectBattle(
   let effectivePactFactors = pactFactors;
   if (!usingDefaultPactTarget && rawPactTarget !== null && pactFactors) {
     const speciesDef = index.speciesById.get(rawPactTarget.speciesId);
-    const isTargetBoss = battle.isBoss && isSameEnemy(firstValidEnemy, rawPactTarget);
+    const isTargetBoss = isBossEnemy(rawPactTarget);
     const baseBp =
       speciesDef?.basePactBp !== undefined && Number.isFinite(speciesDef.basePactBp)
         ? Math.max(0, Math.floor(speciesDef.basePactBp))
@@ -12905,6 +13044,7 @@ const STATUS_DEATH_CAUSE_LABELS: Readonly<Record<string, string>> = {
   echo_discharge: '余响反震',
   pending_echo: '余响反震',
   passive_counter: '被动反震',
+  boss_ultimate: '镇守绝技',
 };
 
 function resolveKnownBattleEnemyName(
@@ -13081,6 +13221,7 @@ export interface DefeatPostmortemInput {
   readonly relicsCollected: number;
   readonly deathCauseName: string | null;
   readonly wasBossDefeat: boolean;
+  readonly bossArchetypeId?: BossArchetypeId | null;
   readonly codexBoundCount: number;
   readonly partySpeciesIds?: readonly string[];
 }
@@ -13144,6 +13285,114 @@ function extractPostmortemEnemyName(cleanCause: string, maxLen = 16): string | n
   return bounded.length > 0 && !UNSAFE_POSTMORTEM_CAUSE_KEYS.has(bounded) ? bounded : null;
 }
 
+const KNOWN_BOSS_ARCHETYPE_IDS: ReadonlySet<string> = new Set([
+  'f3_abyss',
+  'f3_kiln',
+  'f3_fume',
+  'f5_warden_brazier',
+  'f5_abyss_fume',
+]);
+
+const BOSS_ARCHETYPE_BY_ULTIMATE_ID: Readonly<Record<string, BossArchetypeId>> = {
+  abyss_deluge: 'f3_abyss',
+  kiln_inferno: 'f3_kiln',
+  fume_blight: 'f3_fume',
+  brazier_cataclysm: 'f5_warden_brazier',
+  abyss_fume_cataclysm: 'f5_abyss_fume',
+};
+
+const BOSS_ARCHETYPE_BY_ENCOUNTER_ID: Readonly<Record<string, BossArchetypeId>> = {
+  enc_f3_boss_abyss: 'f3_abyss',
+  enc_f3_boss_kiln: 'f3_kiln',
+  enc_f3_boss_fume: 'f3_fume',
+  enc_f5_elite_warden_brazier: 'f5_warden_brazier',
+  enc_f5_boss_warden_brazier: 'f5_warden_brazier',
+  enc_f5_elite_abyss_fume: 'f5_abyss_fume',
+  enc_f5_boss_abyss_fume: 'f5_abyss_fume',
+};
+
+function resolveBossArchetypeForPostmortem(
+  rawArchetypeId: BossArchetypeId | null | undefined,
+  enemyName: string | null,
+  floorReached: number,
+): BossArchetypeId | null {
+  if (typeof rawArchetypeId === 'string' && KNOWN_BOSS_ARCHETYPE_IDS.has(rawArchetypeId)) {
+    return rawArchetypeId as BossArchetypeId;
+  }
+  if (enemyName === '渊蚀兽') return 'f3_abyss';
+  if (enemyName === '窑烬兽') return 'f3_kiln';
+  if (enemyName === '炉烬兽') return 'f5_warden_brazier';
+  if (enemyName === '瘴蚀兽') return floorReached >= 5 ? 'f5_abyss_fume' : 'f3_fume';
+  return null;
+}
+
+function resolveBossArchetypeFromState(
+  state: RunState,
+  lastBattleBossArchetypeId?: BossArchetypeId | null,
+): BossArchetypeId | null {
+  if (
+    isRecord(state.battle) &&
+    isRecord(state.battle.bossState) &&
+    typeof state.battle.bossState.archetypeId === 'string' &&
+    KNOWN_BOSS_ARCHETYPE_IDS.has(state.battle.bossState.archetypeId)
+  ) {
+    return state.battle.bossState.archetypeId as BossArchetypeId;
+  }
+  if (
+    typeof lastBattleBossArchetypeId === 'string' &&
+    KNOWN_BOSS_ARCHETYPE_IDS.has(lastBattleBossArchetypeId)
+  ) {
+    return lastBattleBossArchetypeId as BossArchetypeId;
+  }
+  if (Array.isArray(state.lastEvents)) {
+    for (let i = state.lastEvents.length - 1; i >= 0; i -= 1) {
+      const ev = state.lastEvents[i];
+      if (!isRecord(ev)) continue;
+      if (
+        (ev.type === 'boss_appeared' ||
+          ev.type === 'boss_phase_changed' ||
+          ev.type === 'boss_defeated') &&
+        typeof ev.archetypeId === 'string' &&
+        KNOWN_BOSS_ARCHETYPE_IDS.has(ev.archetypeId)
+      ) {
+        return ev.archetypeId as BossArchetypeId;
+      }
+      if (
+        (ev.type === 'boss_ultimate_unleashed' ||
+          ev.type === 'boss_charge_started' ||
+          ev.type === 'boss_charge_interrupted') &&
+        typeof ev.ultimateId === 'string' &&
+        Object.prototype.hasOwnProperty.call(BOSS_ARCHETYPE_BY_ULTIMATE_ID, ev.ultimateId)
+      ) {
+        return BOSS_ARCHETYPE_BY_ULTIMATE_ID[ev.ultimateId]!;
+      }
+    }
+  }
+  if (isRecord(state.dungeon) && Array.isArray(state.dungeon.encounters)) {
+    const px = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.x : null;
+    const py = isFinitePoint(state.dungeon.playerPos) ? state.dungeon.playerPos.y : null;
+    for (let i = 0; i < state.dungeon.encounters.length; i += 1) {
+      const enc = state.dungeon.encounters[i];
+      if (!isRecord(enc) || enc.resolved || enc.tier !== 'boss') continue;
+      if (
+        px !== null &&
+        py !== null &&
+        isFinitePoint(enc.pos) &&
+        Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) > 1
+      ) {
+        continue;
+      }
+      if (
+        typeof enc.id === 'string' &&
+        Object.prototype.hasOwnProperty.call(BOSS_ARCHETYPE_BY_ENCOUNTER_ID, enc.id)
+      ) {
+        return BOSS_ARCHETYPE_BY_ENCOUNTER_ID[enc.id]!;
+      }
+    }
+  }
+  return null;
+}
+
 export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string | null {
   if (!isRecord(input) || input.outcome === 'victory') {
     return null;
@@ -13160,6 +13409,26 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
 
   // Case 1: Defeated by a floor Boss
   if (wasBossDefeat) {
+    const bossArch = resolveBossArchetypeForPostmortem(
+      input.bossArchetypeId,
+      enemyName,
+      floorReached,
+    );
+    if (bossArch === 'f3_abyss') {
+      return '复盘：遇镇守「渊蚀兽」时，先用破盾技或土行克制打断蓄力，身中多层侵蚀时按 [1/2/3] 换阵止损。';
+    }
+    if (bossArch === 'f3_kiln') {
+      return '复盘：遇镇守「窑烬兽」时，其穿盾绝技无视护盾；一阶切木、半血转火后按 [1/2/3] 切水或叠 2 层虚弱打断。';
+    }
+    if (bossArch === 'f3_fume') {
+      return '复盘：遇镇守「瘴蚀兽」时，先按 [Tab] 清护卫或叠 2 层虚弱/封能打断越排狙击，残血及时按 [1/2/3] 换阵。';
+    }
+    if (bossArch === 'f5_warden_brazier') {
+      return '复盘：遇镇守「炉烬兽」三阶金→火→土熔变，二阶起绝技穿盾；按 [1/2/3] 依相切火/水/木克制或封能打断。';
+    }
+    if (bossArch === 'f5_abyss_fume') {
+      return '复盘：遇终层镇守「瘴蚀兽」火→水→木三阶，一阶先清护卫防狙后，二/三阶按 [1/2/3] 切土/金克制或破盾打断。';
+    }
     const causeTag = enemyName !== null ? `「${enemyName}」时，` : '强敌时，';
     return `复盘：遇镇守${causeTag}优先用破盾技或五行克制击碎护盾，身中多层侵蚀时按 [1/2/3] 换阵止损。`;
   }
@@ -13448,6 +13717,7 @@ function projectSettlement(
   meta?: SettlementUnlockGoalMeta | null,
   lastBattleEnemies?: readonly CreatureInstance[],
   lastBattleWasBoss?: boolean,
+  lastBattleBossArchetypeId?: BossArchetypeId | null,
 ): SettlementView | null {
   if (state.phase !== 'gameover' && state.phase !== 'victory') {
     return null;
@@ -13637,6 +13907,10 @@ function projectSettlement(
   const battlesWon = safeNonNegInt(rawStats !== null ? rawStats.battlesWon : 0, 0);
   const pactsSucceeded = safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0);
   const pactsAttempted = safeNonNegInt(rawStats !== null ? rawStats.pactsAttempted : 0, 0);
+  const wasBossDefeat = detectWasBossDefeat(state, index, lastBattleWasBoss);
+  const bossArchetypeId = wasBossDefeat
+    ? resolveBossArchetypeFromState(state, lastBattleBossArchetypeId)
+    : null;
   const defeatPostmortem = isVictoryOutcome
     ? null
     : buildDefeatPostmortemTip({
@@ -13647,7 +13921,8 @@ function projectSettlement(
         pactsSucceeded,
         relicsCollected,
         deathCauseName,
-        wasBossDefeat: detectWasBossDefeat(state, index, lastBattleWasBoss),
+        wasBossDefeat,
+        bossArchetypeId,
         codexBoundCount: boundCount,
         partySpeciesIds,
       });
@@ -13809,6 +14084,7 @@ function projectWithIndex(
   partyUnchangedOnPact = false,
   audioMixer?: AudioMixerView,
   lastBattleWasBoss?: boolean,
+  lastBattleBossArchetypeId?: BossArchetypeId | null,
 ): UiViewModel {
   const rawBattleEnemies =
     state.phase === 'battle' && isRecord(state.battle) ? state.battle.enemies : undefined;
@@ -13891,6 +14167,7 @@ function projectWithIndex(
       meta,
       lastBattleEnemies,
       lastBattleWasBoss,
+      lastBattleBossArchetypeId,
     ),
     audioMuted,
     ...(audioMixer !== undefined ? { audioMixer } : {}),
@@ -13913,6 +14190,7 @@ export function projectRunStateToViewModel(
     readonly meta?: SettlementUnlockGoalMeta | null;
     readonly lastBattleEnemies?: readonly CreatureInstance[];
     readonly lastBattleWasBoss?: boolean;
+    readonly lastBattleBossArchetypeId?: BossArchetypeId | null;
   },
 ): UiViewModel {
   return projectWithIndex(
@@ -13928,6 +14206,7 @@ export function projectRunStateToViewModel(
     false,
     normalizeAudioMixer(options?.audioMixer),
     options?.lastBattleWasBoss,
+    options?.lastBattleBossArchetypeId,
   );
 }
 
@@ -13970,6 +14249,7 @@ export function createLiveViewModelSource(
   let lastVmMetaRef: SettlementUnlockGoalMeta | null = null;
   let lastVmBattleEnemiesRef: readonly CreatureInstance[] | undefined = undefined;
   let lastVmBattleWasBoss: boolean | undefined = undefined;
+  let lastVmBattleBossArchetypeId: BossArchetypeId | null | undefined = undefined;
   let lastPactPartyUnchanged = false;
   let cachedViewModel: UiViewModel | null = null;
 
@@ -13977,6 +14257,7 @@ export function createLiveViewModelSource(
   let lastBattleFloor = -1;
   let lastBattleEnemies: readonly CreatureInstance[] | undefined = undefined;
   let lastBattleWasBoss: boolean | undefined = undefined;
+  let lastBattleBossArchetypeId: BossArchetypeId | null | undefined = undefined;
 
   let lastSwitchSimBattleRef: BattleState | null = null;
   let lastSwitchSimPartyRef: RunState['party'] | null = null;
@@ -14033,6 +14314,12 @@ export function createLiveViewModelSource(
         lastBattleFloor = state.floor;
         lastBattleEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : undefined;
         lastBattleWasBoss = Boolean(state.battle.isBoss || isRecord(state.battle.bossState));
+        lastBattleBossArchetypeId =
+          isRecord(state.battle.bossState) &&
+          typeof state.battle.bossState.archetypeId === 'string' &&
+          KNOWN_BOSS_ARCHETYPE_IDS.has(state.battle.bossState.archetypeId)
+            ? (state.battle.bossState.archetypeId as BossArchetypeId)
+            : null;
       } else if (
         state.phase === 'explore' ||
         state.seed !== lastBattleRunSeed ||
@@ -14040,9 +14327,13 @@ export function createLiveViewModelSource(
       ) {
         lastBattleEnemies = undefined;
         lastBattleWasBoss = undefined;
+        lastBattleBossArchetypeId = undefined;
       }
       const terminalBattleEnemies = isTerminalPhase ? lastBattleEnemies : undefined;
       const terminalBattleWasBoss = isTerminalPhase ? lastBattleWasBoss : undefined;
+      const terminalBattleBossArchetypeId = isTerminalPhase
+        ? lastBattleBossArchetypeId
+        : undefined;
       const effectiveTargetIndex =
         state.phase === 'battle' && isRecord(state.battle)
           ? rawSelectedTargetIndex === 0
@@ -14058,7 +14349,8 @@ export function createLiveViewModelSource(
         (!isTerminalPhase ||
           (currentMeta === lastVmMetaRef &&
             terminalBattleEnemies === lastVmBattleEnemiesRef &&
-            terminalBattleWasBoss === lastVmBattleWasBoss))
+            terminalBattleWasBoss === lastVmBattleWasBoss &&
+            terminalBattleBossArchetypeId === lastVmBattleBossArchetypeId))
       ) {
         if (audioMuted === lastVmAudioMuted && sameAudioMixer) {
           return cachedViewModel;
@@ -14238,6 +14530,7 @@ export function createLiveViewModelSource(
         lastPactPartyUnchanged,
         audioMixer,
         terminalBattleWasBoss,
+        terminalBattleBossArchetypeId,
       );
       lastVmStateRef = state;
       lastVmContentRef = currentContent;
@@ -14247,6 +14540,7 @@ export function createLiveViewModelSource(
       lastVmMetaRef = currentMeta;
       lastVmBattleEnemiesRef = terminalBattleEnemies;
       lastVmBattleWasBoss = terminalBattleWasBoss;
+      lastVmBattleBossArchetypeId = terminalBattleBossArchetypeId;
       cachedViewModel = nextVm;
       return nextVm;
     },

@@ -456,6 +456,8 @@ export interface BattleState {
   readonly brokenEnemyUids?: readonly string[];
   /** Canonical UTF-16 code-unit key-sorted positive WuXing-advantage hit counts per enemy UID (omitted when empty). */
   readonly enemyAdvantageHitsByUid?: Readonly<Record<string, number>>;
+  /** Canonical UTF-16 code-unit key-sorted positive unused hostility-relief buffer per living zero-hostility enemy UID (omitted when empty). */
+  readonly hostilityReliefByUid?: Readonly<Record<string, number>>;
   /** Optional deterministic boss encounter state (omitted on non-boss or unregistered encounters). */
   readonly bossState?: BossBattleState;
   /** Optional Elite Trial metadata when fighting an Elite Trial chamber (omitted on normal battles). */

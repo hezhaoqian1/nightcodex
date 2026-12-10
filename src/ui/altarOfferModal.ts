@@ -498,6 +498,9 @@ export function mountAltarOfferModal(
     );
 
     const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
+    const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
+    const hasVitalityHeal =
+      resolvedVitalityHeal !== null && resolvedVitalityHeal > 0 && safeLiving > 0;
     if (previews.length > 0) {
       const stripParts: string[] = [];
       const tooltipParts: string[] = [];
@@ -517,12 +520,39 @@ export function mountAltarOfferModal(
         tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}（-${loss}）`);
       }
       if (stripParts.length > 0) {
+        const stripPrefix = hasVitalityHeal ? '血祭先损：' : '血祭后：';
+        const stripRowEl = createEl('div', 'nc-altar-member-strip-row');
+        if (stripRowEl.style) {
+          stripRowEl.style.display = 'block';
+          stripRowEl.style.padding = '4px 7px';
+          stripRowEl.style.borderRadius = '2px';
+          stripRowEl.style.background = 'var(--nc-ink-deep)';
+          stripRowEl.style.border = '1px solid var(--nc-border-strong)';
+          stripRowEl.style.fontSize = 'var(--nc-fs-xs)';
+          stripRowEl.style.lineHeight = '1.35';
+        }
+        const prefixEl = createEl('span', 'nc-altar-member-strip-prefix', stripPrefix);
+        if (prefixEl.style) {
+          prefixEl.style.color = 'var(--nc-text-secondary)';
+          prefixEl.style.fontWeight = '600';
+        }
         const stripEl = createEl('p', 'nc-altar-member-strip nc-num', stripParts.join(' · '));
-        stripEl.title = tooltipParts.join('；');
-        downsideBox.appendChild(stripEl);
+        if (stripEl.style) {
+          stripEl.style.display = 'inline';
+          stripEl.style.margin = '0';
+          stripEl.style.padding = '0';
+          stripEl.style.border = 'none';
+          stripEl.style.background = 'transparent';
+        }
+        const tooltipPrefix = hasVitalityHeal ? '血祭先损（未计入赐福回血）：' : '血祭后：';
+        const fullTooltip = `${tooltipPrefix}${tooltipParts.join('；')}`;
+        stripRowEl.title = fullTooltip;
+        stripEl.title = fullTooltip;
+        stripRowEl.appendChild(prefixEl);
+        stripRowEl.appendChild(stripEl);
+        downsideBox.appendChild(stripRowEl);
       }
     }
-    const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
     if (resolvedVitalityHeal !== null && safeLiving > 0) {
       const netDelta = resolvedVitalityHeal - safeTotalSacrificed;
       const livingPreviews = previews.filter(

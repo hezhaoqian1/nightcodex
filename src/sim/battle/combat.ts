@@ -49,7 +49,7 @@ import {
   markOnceKeysConsumed,
   resolveAttackerRelicModifiers,
   rollDeterministicAffixes,
-  serializeTriggeredOnceKeys,
+  serializeTriggeredOnceKeys, applyEnemyHostilityDelta, initHostilityReliefByUid, serializeHostilityReliefByUid,
 } from './relics';
 import {
   STATUS_CHARGE_LOCK,
@@ -2015,7 +2015,7 @@ function resolveSpeedOrderedBattleTurn(
   const preserveLegacyShieldFallback = battle.enemyShieldBroken && battle.brokenEnemyUids === undefined;
   const preserveLegacyAdvantageFallback = battle.enemyAdvantageHits > 0 && battle.enemyAdvantageHitsByUid === undefined;
   const brokenEnemyUids = initBrokenEnemyUids(battle.brokenEnemyUids);
-  const enemyAdvantageHitsByUid = initEnemyAdvantageHitsByUid(battle.enemyAdvantageHitsByUid);
+  const enemyAdvantageHitsByUid = initEnemyAdvantageHitsByUid(battle.enemyAdvantageHitsByUid); const hostilityReliefByUid = initHostilityReliefByUid(battle.hostilityReliefByUid);
   const events: SimEvent[] = [];
   const relicProfile = computeRelicCombatProfile(state.relics, partyMembers === state.party.members ? state.party : { ...state.party, members: partyMembers, activeIndex }, content, state.relicSynergyMode);
   const cadenceTargetRow = resolveEnemyTargetRow(battle.turn);
@@ -2036,7 +2036,7 @@ function resolveSpeedOrderedBattleTurn(
       partyMembers, activeIndex, enemies, enemyShieldBroken, enemyAdvantageHits,
       damageDealt, damageTaken, creaturesLost, activeFainted: false, events,
       onHitTriggeredUids, relics: state.relics, battleTurn: battle.turn,
-      triggeredOnceKeys, brokenEnemyUids, enemyAdvantageHitsByUid,
+      triggeredOnceKeys, brokenEnemyUids, enemyAdvantageHitsByUid, hostilityReliefByUid,
       ...(bossHpFloor !== undefined ? { bossHpFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     };
   };
@@ -2323,7 +2323,7 @@ function resolveSpeedOrderedBattleTurn(
             echoRatioOnceKeys: attackerMod.echoRatioOnceKeys,
             triggeredOnceKeys,
             brokenEnemyUids,
-            enemyAdvantageHitsByUid,
+            enemyAdvantageHitsByUid, hostilityReliefByUid,
             breakWeaknessEnemyStacks: relicProfile.breakWeaknessEnemyStacks,
             breakWeaknessSelfStacks: relicProfile.breakWeaknessSelfStacks,
             ...(getBossHpFloor(bossState, enemies) !== undefined ? { bossHpFloor: getBossHpFloor(bossState, enemies)! } : {}),
@@ -2348,7 +2348,7 @@ function resolveSpeedOrderedBattleTurn(
                         battleTurn: battle.turn,
                         triggeredOnceKeys,
                         brokenEnemyUids,
-                        enemyAdvantageHitsByUid,
+                        enemyAdvantageHitsByUid, hostilityReliefByUid,
                         ...(cascadeFloor !== undefined ? { bossHpFloor: cascadeFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
                       },
                       attackerSide: 'player',
@@ -2867,12 +2867,12 @@ function resolveSpeedOrderedBattleTurn(
           target.def + 1,
           Math.floor((target.def * PACT_FAIL_DEF_MULT_BP) / 10000),
         );
-        const enragedTarget: CreatureInstance = {
+        const enragedTarget: CreatureInstance = applyEnemyHostilityDelta({
           ...target,
           atk: enragedAtk,
           def: enragedDef,
-          hostility: target.hostility + PACT_FAIL_ENEMY_HOSTILITY_DELTA,
-        };
+        }, PACT_FAIL_ENEMY_HOSTILITY_DELTA, hostilityReliefByUid);
+        // Banked relief absorbs pact-fail hostility before enemy hostility rises.
         enemies = enemies.map((enemy, idx) => (idx === targetIdx ? enragedTarget : enemy));
         floorHostility += PACT_FAIL_FLOOR_HOSTILITY_DELTA;
         enemyEnrageStacks += 1;
@@ -3803,14 +3803,14 @@ function resolveSpeedOrderedBattleTurn(
   const {
     triggeredOnceKeys: _prevBattleOnceKeys,
     brokenEnemyUids: _prevBrokenEnemyUids,
-    enemyAdvantageHitsByUid: _prevAdvantageHitsByUid,
+    enemyAdvantageHitsByUid: _prevAdvantageHitsByUid, hostilityReliefByUid: _prevHostilityReliefByUid,
     bossState: _prevBossState,
     ...battleBase
   } = battle;
-  void _prevBattleOnceKeys; void _prevBrokenEnemyUids; void _prevAdvantageHitsByUid; void _prevBossState;
+  void _prevBattleOnceKeys; void _prevBrokenEnemyUids; void _prevAdvantageHitsByUid; void _prevHostilityReliefByUid; void _prevBossState;
   const serializedOnceKeys = serializeTriggeredOnceKeys(pruneTriggeredOnceKeysToParticipants(triggeredOnceKeys, nextParty.members, enemies));
   const serializedBrokenEnemyUids = preserveLegacyShieldFallback ? undefined : serializeBrokenEnemyUids(brokenEnemyUids);
-  const serializedAdvantageHitsByUid = preserveLegacyAdvantageFallback ? undefined : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid);
+  const serializedAdvantageHitsByUid = preserveLegacyAdvantageFallback ? undefined : serializeEnemyAdvantageHitsByUid(enemyAdvantageHitsByUid); const serializedHostilityReliefByUid = serializeHostilityReliefByUid(hostilityReliefByUid, enemies);
   const nextBattle: BattleState = {
     ...battleBase,
     turn: nextTurn,
@@ -3822,7 +3822,7 @@ function resolveSpeedOrderedBattleTurn(
     awaitingAction: 'player',
     ...(serializedOnceKeys !== undefined ? { triggeredOnceKeys: serializedOnceKeys } : {}),
     ...(serializedBrokenEnemyUids !== undefined ? { brokenEnemyUids: serializedBrokenEnemyUids } : {}),
-    ...(serializedAdvantageHitsByUid !== undefined ? { enemyAdvantageHitsByUid: serializedAdvantageHitsByUid } : {}),
+    ...(serializedAdvantageHitsByUid !== undefined ? { enemyAdvantageHitsByUid: serializedAdvantageHitsByUid } : {}), ...(serializedHostilityReliefByUid !== undefined ? { hostilityReliefByUid: serializedHostilityReliefByUid } : {}),
     ...(bossState != null ? { bossState } : {}),
   };
   return {
@@ -4071,7 +4071,7 @@ export function handleBattleSwitch(
     const switchBrokenEnemyUids = initBrokenEnemyUids(state.battle.brokenEnemyUids);
     const switchAdvantageHitsByUid = initEnemyAdvantageHitsByUid(
       state.battle.enemyAdvantageHitsByUid,
-    );
+    ); const switchHostilityReliefByUid = initHostilityReliefByUid(state.battle.hostilityReliefByUid);
     let enemies = compactSparseEnemies(state.battle.enemies).enemies;
     let enemyShieldBroken = state.battle.enemyShieldBroken;
     let enemyAdvantageHits = state.battle.enemyAdvantageHits;
@@ -4121,7 +4121,7 @@ export function handleBattleSwitch(
             battleTurn: state.battle.turn,
             triggeredOnceKeys: switchTriggeredOnceKeys,
             brokenEnemyUids: switchBrokenEnemyUids,
-            enemyAdvantageHitsByUid: switchAdvantageHitsByUid,
+            enemyAdvantageHitsByUid: switchAdvantageHitsByUid, hostilityReliefByUid: switchHostilityReliefByUid,
             ...(switchFloor !== undefined ? { bossHpFloor: switchFloor } : {}), ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
           },
           ownerSide: 'player',
@@ -4277,13 +4277,13 @@ export function handleBattleSwitch(
     const {
       triggeredOnceKeys: _prevSwitchOnceKeys,
       brokenEnemyUids: _prevSwitchBrokenEnemyUids,
-      enemyAdvantageHitsByUid: _prevSwitchAdvantageHitsByUid,
+      enemyAdvantageHitsByUid: _prevSwitchAdvantageHitsByUid, hostilityReliefByUid: _prevSwitchHostilityReliefByUid,
       bossState: _prevSwitchBossState,
       ...switchBattleBase
     } = state.battle;
     void _prevSwitchOnceKeys;
     void _prevSwitchBrokenEnemyUids;
-    void _prevSwitchAdvantageHitsByUid;
+    void _prevSwitchAdvantageHitsByUid; void _prevSwitchHostilityReliefByUid;
     void _prevSwitchBossState;
     const serializedSwitchOnceKeys = serializeTriggeredOnceKeys(switchTriggeredOnceKeys);
     const serializedSwitchBrokenUids = preserveLegacySwitchShieldFallback
@@ -4291,7 +4291,7 @@ export function handleBattleSwitch(
       : serializeBrokenEnemyUids(switchBrokenEnemyUids);
     const serializedSwitchAdvantageHits = preserveLegacySwitchAdvantageFallback
       ? undefined
-      : serializeEnemyAdvantageHitsByUid(switchAdvantageHitsByUid);
+      : serializeEnemyAdvantageHitsByUid(switchAdvantageHitsByUid); const serializedSwitchHostilityRelief = serializeHostilityReliefByUid(switchHostilityReliefByUid, enemies);
     return {
       ...state,
       tick: nextTick,
@@ -4336,7 +4336,7 @@ export function handleBattleSwitch(
           : {}),
         ...(serializedSwitchAdvantageHits !== undefined
           ? { enemyAdvantageHitsByUid: serializedSwitchAdvantageHits }
-          : {}),
+          : {}), ...(serializedSwitchHostilityRelief !== undefined ? { hostilityReliefByUid: serializedSwitchHostilityRelief } : {}),
         ...(bossState != null ? { bossState } : {}),
       },
       stats: {

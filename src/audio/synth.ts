@@ -746,6 +746,14 @@ const EVENT_VOICE_ANTI_STACK_POLICIES: Readonly<
   'vault-alarm': NON_BATTLE_EVENT_POLICY,
 });
 
+const CLIMAX_HERO_EVENT_KEYS: readonly EventAntiStackKey[] = Object.freeze([
+  'boss-charge',
+  'boss-element-shift',
+  'boss-interrupt-payoff',
+  'victory-fanfare',
+  'defeat-stinger',
+]);
+
 function normalizeAmbienceFloorTheme(theme: string | null | undefined): AmbienceFloorTheme {
   if (
     typeof theme === 'string' &&
@@ -1290,6 +1298,7 @@ export class NightcodexAudio {
   private lastCombatOnsetCtxSec = 0;
   private readonly recentElementalDuckTimesSec: number[] = [];
   private readonly recentDeepDuckTimesSec: number[] = [];
+  private readonly recentDeepDuckRatios: number[] = [];
   private readonly activeVoices = new Set<TrackedVoice>();
   private readonly combatLimiter = new CombatBurstLimiter();
   private readonly ambienceDuckKnots: AmbienceDuckKnot[] = [];
@@ -2449,7 +2458,7 @@ export class NightcodexAudio {
     const antiStackKey = config?.antiStackKey;
     const stackPlan =
       antiStackKey !== undefined
-        ? this.planEventVoiceAntiStack(antiStackKey, scheduledSec, nowCtx)
+        ? this.planEventVoiceAntiStack(antiStackKey, scheduledSec, nowCtx, config?.duckRatio)
         : null;
     if (stackPlan !== null && !stackPlan.allowed) {
       return false;
@@ -2700,7 +2709,7 @@ export class NightcodexAudio {
     pruneTimesAfter(this.combatOnsetTimesSec);
     pruneTimesAfter(this.elementalOnsetTimesSec);
     pruneTimesAfter(this.recentSecretRevealTimesSec);
-    const prunedDeepDuckSec = pruneTimesAfter(this.recentDeepDuckTimesSec);
+    const prunedDeepDuckSec = this.pruneRecentDeepDucksAfter(cancelCutoffSec);
     const prunedElementalDuckSec = pruneTimesAfter(this.recentElementalDuckTimesSec);
     this.combatLimiter.pruneAfter(cancelCutoffSec);
 
@@ -3118,7 +3127,7 @@ export class NightcodexAudio {
     }
 
     this.recentElementalDuckTimesSec.length = 0;
-    this.recentDeepDuckTimesSec.length = 0;
+    this.clearRecentDeepDucks();
     this.ambienceDuckKnots.length = 0;
     this.lastDuckCtxSec = 0;
 
@@ -3487,7 +3496,7 @@ export class NightcodexAudio {
     ) {
       this.ambienceDuckKnots.length = 0;
       this.recentElementalDuckTimesSec.length = 0;
-      this.recentDeepDuckTimesSec.length = 0;
+      this.clearRecentDeepDucks();
       this.ambienceVolumeRamp = null;
       return;
     }
@@ -3509,7 +3518,7 @@ export class NightcodexAudio {
 
       this.ambienceDuckKnots.length = 0;
       this.recentElementalDuckTimesSec.length = 0;
-      this.recentDeepDuckTimesSec.length = 0;
+      this.clearRecentDeepDucks();
       this.ambienceVolumeRamp = null;
 
       const nextBase = this.getEffectiveAmbienceBaseGain();
@@ -3535,7 +3544,7 @@ export class NightcodexAudio {
     } catch {
       this.ambienceDuckKnots.length = 0;
       this.recentElementalDuckTimesSec.length = 0;
-      this.recentDeepDuckTimesSec.length = 0;
+      this.clearRecentDeepDucks();
       this.ambienceVolumeRamp = null;
       this.ambienceGainDesynced = true;
       // Non-fatal: keep ambienceVolume updated and stale duck queues cleared even on faulting AudioParams or clock.
@@ -4364,7 +4373,7 @@ export class NightcodexAudio {
       this.ambienceDuckKnots.splice(0, this.ambienceDuckKnots.length - 128);
     }
     if (safeRatio < 0.72) {
-      this.recordDeepDuckTime(safeNow, ctxNow);
+      this.recordDeepDuck(safeNow, safeRatio, ctxNow);
     }
     return true;
   }
@@ -4543,7 +4552,7 @@ export class NightcodexAudio {
       this.combatOnsetTimesSec.length = 0;
       this.elementalOnsetTimesSec.length = 0;
       this.recentElementalDuckTimesSec.length = 0;
-      this.recentDeepDuckTimesSec.length = 0;
+      this.clearRecentDeepDucks();
     }
     this.lastCombatOnsetCtxSec = nowCtx;
 
@@ -4551,7 +4560,7 @@ export class NightcodexAudio {
     pruneTimestampListInPlace(this.combatOnsetTimesSec, pruneRef, 0.5);
     pruneTimestampListInPlace(this.elementalOnsetTimesSec, pruneRef, 0.5);
     pruneTimestampListInPlace(this.recentElementalDuckTimesSec, pruneRef, 0.5);
-    pruneTimestampListInPlace(this.recentDeepDuckTimesSec, pruneRef, 0.5);
+    this.pruneRecentDeepDucksOlderThan(pruneRef, 0.5);
   }
 
   private hasOnsetCollision(list: readonly number[], candidateSec: number, windowSec: number): boolean {
@@ -4631,16 +4640,8 @@ export class NightcodexAudio {
       return true;
     }
     return (
-      this.hasOnsetCollision(
-        this.recentDeepDuckTimesSec,
-        requestedSec,
-        SAME_BEAT_DUCK_DEDUPE_WINDOW_SEC,
-      ) ||
-      this.hasOnsetCollision(
-        this.recentDeepDuckTimesSec,
-        effectiveSec,
-        SAME_BEAT_DUCK_DEDUPE_WINDOW_SEC,
-      )
+      this.hasDeepDuckCollision(requestedSec, SAME_BEAT_DUCK_DEDUPE_WINDOW_SEC, 0.72) ||
+      this.hasDeepDuckCollision(effectiveSec, SAME_BEAT_DUCK_DEDUPE_WINDOW_SEC, 0.72)
     );
   }
 
@@ -4655,10 +4656,81 @@ export class NightcodexAudio {
     }
   }
 
-  private hasPrecedingDeepDuckInWindow(candidateSec: number, windowSec: number): boolean {
+  private clearRecentDeepDucks(): void {
+    this.recentDeepDuckTimesSec.length = 0;
+    this.recentDeepDuckRatios.length = 0;
+  }
+
+  private pruneRecentDeepDucksOlderThan(pruneRef: number, maxAgeSec: number): void {
+    let writeIdx = 0;
     for (let i = 0; i < this.recentDeepDuckTimesSec.length; i++) {
       const ts = this.recentDeepDuckTimesSec[i];
-      if (ts !== undefined && candidateSec >= ts - 1e-6 && candidateSec - ts + 1e-6 < windowSec) {
+      if (ts !== undefined && pruneRef - ts + 1e-6 < maxAgeSec) {
+        this.recentDeepDuckTimesSec[writeIdx] = ts;
+        this.recentDeepDuckRatios[writeIdx] = this.recentDeepDuckRatios[i] ?? 0.5;
+        writeIdx += 1;
+      }
+    }
+    this.recentDeepDuckTimesSec.length = writeIdx;
+    this.recentDeepDuckRatios.length = writeIdx;
+  }
+
+  private pruneRecentDeepDucksAfter(cutoffSec: number): number | null {
+    let writeIdx = 0;
+    let earliestPruned: number | null = null;
+    for (let i = 0; i < this.recentDeepDuckTimesSec.length; i++) {
+      const ts = this.recentDeepDuckTimesSec[i];
+      if (ts === undefined) {
+        continue;
+      }
+      if (ts > cutoffSec + 1e-6) {
+        if (earliestPruned === null || ts < earliestPruned) {
+          earliestPruned = ts;
+        }
+        continue;
+      }
+      this.recentDeepDuckTimesSec[writeIdx] = ts;
+      this.recentDeepDuckRatios[writeIdx] = this.recentDeepDuckRatios[i] ?? 0.5;
+      writeIdx += 1;
+    }
+    this.recentDeepDuckTimesSec.length = writeIdx;
+    this.recentDeepDuckRatios.length = writeIdx;
+    return earliestPruned;
+  }
+
+  private hasDeepDuckCollision(
+    candidateSec: number,
+    windowSec: number,
+    maxRatio: number,
+  ): boolean {
+    for (let i = 0; i < this.recentDeepDuckTimesSec.length; i++) {
+      const ts = this.recentDeepDuckTimesSec[i];
+      const ratio = this.recentDeepDuckRatios[i] ?? 0.5;
+      if (
+        ts !== undefined &&
+        ratio <= maxRatio + 1e-6 &&
+        Math.abs(candidateSec - ts) + 1e-6 < windowSec
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasPrecedingDeepDuckInWindow(
+    candidateSec: number,
+    windowSec: number,
+    maxRatio: number,
+  ): boolean {
+    for (let i = 0; i < this.recentDeepDuckTimesSec.length; i++) {
+      const ts = this.recentDeepDuckTimesSec[i];
+      const ratio = this.recentDeepDuckRatios[i] ?? 0.5;
+      if (
+        ts !== undefined &&
+        ratio <= maxRatio + 1e-6 &&
+        candidateSec >= ts - 1e-6 &&
+        candidateSec - ts + 1e-6 < windowSec
+      ) {
         return true;
       }
     }
@@ -4669,43 +4741,127 @@ export class NightcodexAudio {
     requestedSec: number,
     effectiveSec: number,
     nowCtx: number,
+    requestedDuckRatio = 0.5,
   ): boolean {
+    const safeRequestedRatio = Number.isFinite(requestedDuckRatio)
+      ? clampUnit(requestedDuckRatio)
+      : 0.5;
     this.syncAndPruneCombatOnsets(nowCtx, Math.min(requestedSec, effectiveSec));
     if (
-      this.hasOnsetCollision(
-        this.recentDeepDuckTimesSec,
+      this.hasDeepDuckCollision(
         requestedSec,
         ELEMENTAL_DUCK_DEDUPE_WINDOW_SEC,
+        safeRequestedRatio,
       ) ||
-      this.hasOnsetCollision(
-        this.recentDeepDuckTimesSec,
+      this.hasDeepDuckCollision(
         effectiveSec,
         ELEMENTAL_DUCK_DEDUPE_WINDOW_SEC,
+        safeRequestedRatio,
       )
     ) {
       return true;
     }
     // Deduplicate future/lookahead-scheduled deep ducks (e.g. playLevelUpCue(0.16..0.20)
     // after boss-gong) across the full 0.20s deep-duck attack ramp while preserving live
-    // real-time (!isFuture) mid-ramp re-ducks once AudioContext time advances.
+    // real-time (!isFuture) mid-ramp re-ducks once AudioContext time advances — and never
+    // suppress a strictly deeper climax duck (e.g. 0.35 after a 0.50 duck).
     if (requestedSec > nowCtx + 1e-6 || effectiveSec > nowCtx + 1e-6) {
       return (
-        this.hasPrecedingDeepDuckInWindow(requestedSec, DEEP_DUCK_DEDUPE_WINDOW_SEC) ||
-        this.hasPrecedingDeepDuckInWindow(effectiveSec, DEEP_DUCK_DEDUPE_WINDOW_SEC)
+        this.hasPrecedingDeepDuckInWindow(
+          requestedSec,
+          DEEP_DUCK_DEDUPE_WINDOW_SEC,
+          safeRequestedRatio,
+        ) ||
+        this.hasPrecedingDeepDuckInWindow(
+          effectiveSec,
+          DEEP_DUCK_DEDUPE_WINDOW_SEC,
+          safeRequestedRatio,
+        )
       );
     }
     return false;
   }
 
-  private recordDeepDuckTime(duckSec: number, nowCtx: number): void {
+  private recordDeepDuck(duckSec: number, duckRatio: number, nowCtx: number): void {
     this.syncAndPruneCombatOnsets(nowCtx, duckSec);
+    const safeRatio = Number.isFinite(duckRatio) ? clampUnit(duckRatio) : 0.5;
     this.recentDeepDuckTimesSec.push(duckSec);
+    this.recentDeepDuckRatios.push(safeRatio);
     if (this.recentDeepDuckTimesSec.length > MAX_COMBAT_ONSET_ENTRIES) {
-      this.recentDeepDuckTimesSec.splice(
-        0,
-        this.recentDeepDuckTimesSec.length - MAX_COMBAT_ONSET_ENTRIES,
-      );
+      const excess = this.recentDeepDuckTimesSec.length - MAX_COMBAT_ONSET_ENTRIES;
+      this.recentDeepDuckTimesSec.splice(0, excess);
+      this.recentDeepDuckRatios.splice(0, excess);
     }
+  }
+
+  private countConcurrentOtherHeroVoices(
+    excludeCue: AntiStackCueKey | null,
+    excludeEventKey: EventAntiStackKey | null,
+    scheduledSec: number,
+    effectiveSec: number,
+    nowCtx: number,
+  ): number {
+    if (nowCtx < this.lastCueStackCtxSec - 0.5) {
+      this.cueStackEntries.clear();
+      this.lastCueStackCtxSec = nowCtx;
+    }
+    if (nowCtx < this.lastEventStackCtxSec - 0.5) {
+      this.eventVoiceStackEntries.clear();
+      this.lastEventStackCtxSec = nowCtx;
+    }
+
+    let concurrentOtherHeroCount = 0;
+    for (let hk = 0; hk < HERO_ANTI_STACK_KEYS.length; hk++) {
+      const otherKey = HERO_ANTI_STACK_KEYS[hk]!;
+      if (otherKey === excludeCue) {
+        continue;
+      }
+      const otherEntries = this.cueStackEntries.get(otherKey);
+      if (otherEntries === undefined) {
+        continue;
+      }
+      for (let i = 0; i < otherEntries.length; i++) {
+        const oe = otherEntries[i];
+        if (
+          oe !== undefined &&
+          Math.min(
+            Math.abs(effectiveSec - oe.scheduledSec),
+            Math.abs(scheduledSec - oe.requestedSec),
+          ) <
+            0.26 + 1e-6
+        ) {
+          concurrentOtherHeroCount += 1;
+          break;
+        }
+      }
+    }
+
+    for (let ek = 0; ek < CLIMAX_HERO_EVENT_KEYS.length; ek++) {
+      const otherEventKey = CLIMAX_HERO_EVENT_KEYS[ek]!;
+      if (otherEventKey === excludeEventKey) {
+        continue;
+      }
+      const otherEntries = this.eventVoiceStackEntries.get(otherEventKey);
+      if (otherEntries === undefined) {
+        continue;
+      }
+      for (let i = 0; i < otherEntries.length; i++) {
+        const oe = otherEntries[i];
+        if (
+          oe !== undefined &&
+          Math.min(
+            Math.abs(effectiveSec - oe.scheduledSec),
+            Math.abs(scheduledSec - oe.requestedSec),
+          ) <
+            0.26 + 1e-6
+        ) {
+          concurrentOtherHeroCount += 1;
+          break;
+        }
+      }
+    }
+
+    return concurrentOtherHeroCount;
   }
 
   private pruneCueStackEntries(
@@ -4982,32 +5138,9 @@ export class NightcodexAudio {
       cue === 'unlock-chime' ||
       cue === 'unit-defeat'
     ) {
-      let concurrentOtherHeroCount = 0;
-      for (let hk = 0; hk < HERO_ANTI_STACK_KEYS.length; hk++) {
-        const otherKey = HERO_ANTI_STACK_KEYS[hk]!;
-        if (otherKey === cue) {
-          continue;
-        }
-        const otherEntries = this.cueStackEntries.get(otherKey);
-        if (otherEntries === undefined) {
-          continue;
-        }
-        for (let i = 0; i < otherEntries.length; i++) {
-          const oe = otherEntries[i];
-          if (
-            oe !== undefined &&
-            Math.min(
-              Math.abs(effectiveSec - oe.scheduledSec),
-              Math.abs(scheduledSec - oe.requestedSec),
-            ) <
-              0.26 + 1e-6
-          ) {
-            concurrentOtherHeroCount += 1;
-            break;
-          }
-        }
-      }
-      if (concurrentOtherHeroCount >= 2) {
+      if (
+        this.countConcurrentOtherHeroVoices(cue, null, scheduledSec, effectiveSec, nowCtx) >= 2
+      ) {
         gainScale *= 0.72;
       }
     }
@@ -5017,7 +5150,7 @@ export class NightcodexAudio {
 
     const shouldDuck =
       !policy.suppressesDuplicateDuck ||
-      (totalInWindow === 0 && !this.hasRecentDeepDuck(scheduledSec, effectiveSec, nowCtx));
+      (totalInWindow === 0 && !this.hasRecentDeepDuck(scheduledSec, effectiveSec, nowCtx, 0.5));
 
     return {
       allowed: true,
@@ -5091,6 +5224,7 @@ export class NightcodexAudio {
     key: EventAntiStackKey,
     scheduledSec: number,
     nowCtx: number,
+    duckRatio?: number,
   ): EventVoiceAntiStackPlan {
     const policy = Object.prototype.hasOwnProperty.call(EVENT_VOICE_ANTI_STACK_POLICIES, key)
       ? EVENT_VOICE_ANTI_STACK_POLICIES[key]
@@ -5249,6 +5383,19 @@ export class NightcodexAudio {
           : this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx);
       gainScale = Math.min(sameKeyScale, burstScale);
     }
+    if (
+      key === 'boss-charge' ||
+      key === 'boss-element-shift' ||
+      key === 'boss-interrupt-payoff' ||
+      key === 'victory-fanfare' ||
+      key === 'defeat-stinger'
+    ) {
+      if (
+        this.countConcurrentOtherHeroVoices(null, key, scheduledSec, effectiveSec, nowCtx) >= 2
+      ) {
+        gainScale *= 0.72;
+      }
+    }
     if (horizonCollided) {
       gainScale *= HORIZON_COLLISION_GAIN_SCALE;
     }
@@ -5258,9 +5405,29 @@ export class NightcodexAudio {
       gainScale = 1.0;
     }
 
-    const shouldDuck =
-      !policy.suppressesDuplicateDuck ||
-      (totalInWindow === 0 && !this.hasRecentDeepDuck(scheduledSec, effectiveSec, nowCtx));
+    const requestedDuckRatio =
+      typeof duckRatio === 'number' && Number.isFinite(duckRatio)
+        ? clampUnit(duckRatio)
+        : undefined;
+    let shouldDuck: boolean;
+    if (requestedDuckRatio === undefined) {
+      shouldDuck = false;
+    } else if (!policy.suppressesDuplicateDuck) {
+      shouldDuck = true;
+    } else {
+      const hasEqualOrDeeperDuck = this.hasRecentDeepDuck(
+        scheduledSec,
+        effectiveSec,
+        nowCtx,
+        requestedDuckRatio,
+      );
+      const hasSameKeyEqualOrDeeperDuck =
+        totalInWindow > 0 &&
+        (requestedDuckRatio >= 0.72 ||
+          this.hasDeepDuckCollision(scheduledSec, policy.capWindowSec, requestedDuckRatio) ||
+          this.hasDeepDuckCollision(effectiveSec, policy.capWindowSec, requestedDuckRatio));
+      shouldDuck = !hasEqualOrDeeperDuck && !hasSameKeyEqualOrDeeperDuck;
+    }
 
     return {
       allowed: true,
