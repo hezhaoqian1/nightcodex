@@ -104,10 +104,8 @@ export function resolveSanctuaryDecisionAdvice(
   const safeFainted = safeNonNegInt(prompt.faintedCount, 0);
   const safeKindleTotalHeal = safeNonNegInt(prompt.kindleTotalHeal, 0);
   const safeHostility = safeNonNegInt(prompt.floorHostility, 0);
-  const safeActualDrop = Math.min(
-    safeHostility,
-    Math.abs(safeFiniteInt(prompt.meditateActualHostilityDelta, 0)),
-  );
+  const rawDelta = safeFiniteInt(prompt.meditateActualHostilityDelta, 0);
+  const safeActualDrop = rawDelta < 0 ? Math.min(safeHostility, -rawDelta) : 0;
 
   if (safeFainted > 0) {
     return '建议：队内已有倒地夜兽，优先按 [1] 燃灯复苏全队，或按 [0] 暂留稍后折返。';
@@ -120,6 +118,9 @@ export function resolveSanctuaryDecisionAdvice(
   }
   if (safeHostility >= 40 && safeActualDrop > 0) {
     return '建议：本层敌意较高；急需大复选 [1] 燃灯，欲压敌意并小幅回复选 [2] 敛息。';
+  }
+  if (safeActualDrop === 0) {
+    return '建议：急需续航选 [1] 燃灯大复（涨敌意），欲小幅回血攒充能且不涨敌意选 [2] 敛息。';
   }
   return '建议：急需续航选 [1] 燃灯大复（涨敌意），欲稳步压敌意攒充能选 [2] 敛息镇魂。';
 }
@@ -457,11 +458,8 @@ export function mountSanctuaryModal(
     const safeKindleHostilityDelta = safeNonNegInt(validPrompt.kindleHostilityDelta, 0);
     const safeKindleTotalHeal = safeNonNegInt(validPrompt.kindleTotalHeal, 0);
     const safeMeditateHostilityRelief = safeNonNegInt(validPrompt.meditateHostilityRelief, 0);
-    const safeMeditateActualHostilityDelta = safeFiniteInt(
-      validPrompt.meditateActualHostilityDelta,
-      0,
-    );
-    const safeActualDrop = Math.min(safeHostility, Math.abs(safeMeditateActualHostilityDelta));
+    const rawMeditateDelta = safeFiniteInt(validPrompt.meditateActualHostilityDelta, 0);
+    const safeActualDrop = rawMeditateDelta < 0 ? Math.min(safeHostility, -rawMeditateDelta) : 0;
     const safeMeditateLivingHealPct = safeNonNegInt(validPrompt.meditateLivingHealPct, 0);
     const safeMeditateTotalHeal = safeNonNegInt(validPrompt.meditateTotalHeal, 0);
     const safeMeditateChargeGain = safeNonNegInt(validPrompt.meditateChargeGain, 0);

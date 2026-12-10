@@ -1064,6 +1064,48 @@ describe('W6.5: Keyboard shortcuts & focus-trap preservation with advice node mo
       activeDom.dispatchWindowKeyDown({ code: 'Escape', key: 'Escape', repeat: true });
       expect(chosen).toEqual([]);
       expect(downstreamSpy).not.toHaveBeenCalled();
+
+      // Modifier keys (ctrlKey / metaKey / altKey), IME composition (isComposing), editable targets,
+      // and visible sibling higher [role="dialog"] must NOT fire onChoose or hijack keys
+      chosen.length = 0;
+      const ctrlRes = activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1', ctrlKey: true });
+      const metaRes = activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1', metaKey: true });
+      const altRes = activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1', altKey: true });
+      const imeRes = activeDom.dispatchWindowKeyDown({
+        code: 'Digit1',
+        key: '1',
+        isComposing: true,
+      });
+      const fakeInput = activeDom.doc.createElement('input');
+      const editableRes = activeDom.dispatchWindowKeyDown({
+        code: 'Digit2',
+        key: '2',
+        target: fakeInput as unknown as EventTarget,
+      });
+      expect(ctrlRes.defaultPrevented).toBe(false);
+      expect(metaRes.defaultPrevented).toBe(false);
+      expect(altRes.defaultPrevented).toBe(false);
+      expect(imeRes.defaultPrevented).toBe(false);
+      expect(editableRes.defaultPrevented).toBe(false);
+      expect(chosen).toEqual([]);
+
+      const higherDialog = activeDom.doc.createElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      const blockedBySibling1 = activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      const blockedBySiblingEsc = activeDom.dispatchWindowKeyDown({
+        code: 'Escape',
+        key: 'Escape',
+      });
+      expect(blockedBySibling1.defaultPrevented).toBe(false);
+      expect(blockedBySiblingEsc.defaultPrevented).toBe(false);
+      expect(chosen).toEqual([]);
+
+      // Hiding the sibling higher dialog immediately restores shortcut handling
+      higherDialog.hidden = true;
+      const restoredRes = activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      expect(restoredRes.defaultPrevented).toBe(true);
+      expect(chosen).toEqual(['accept']);
     } finally {
       modal.destroy();
       window.removeEventListener('keydown', downstreamSpy, true);

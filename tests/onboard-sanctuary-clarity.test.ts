@@ -16,8 +16,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import { contrastRatio, hexToRgb } from '../src/render/palette';
+import { createRun, step, type RunState } from '../src/sim/index';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import {
   mountSanctuaryModal,
   resolveSanctuaryDecisionAdvice,
@@ -47,6 +50,8 @@ const EXPECTED_ADVICE = {
     '建议：本层敌意较高；急需大复选 [1] 燃灯，欲压敌意并小幅回复选 [2] 敛息。',
   injuredNormalHostility:
     '建议：急需续航选 [1] 燃灯大复（涨敌意），欲稳步压敌意攒充能选 [2] 敛息镇魂。',
+  injuredZeroDrop:
+    '建议：急需续航选 [1] 燃灯大复（涨敌意），欲小幅回血攒充能且不涨敌意选 [2] 敛息。',
 } as const;
 
 function makePrompt(overrides: Partial<SanctuaryPromptView> = {}): SanctuaryPromptView {
@@ -571,7 +576,7 @@ describe('W3-1: resolveSanctuaryDecisionAdvice pure 5-branch tactical helper', (
     expect(above40).toBe(EXPECTED_ADVICE.injuredHighHostility);
   });
 
-  it('Branch 5: gives balanced [1] vs [2] guidance when injured with normal hostility (< 40) or zero actual drop', () => {
+  it('Branch 5: gives balanced [1] vs [2] guidance when injured with normal hostility (< 40) and avoids claiming hostility drop when safeActualDrop === 0', () => {
     const at39 = resolveSanctuaryDecisionAdvice(
       makePrompt({
         faintedCount: 0,
@@ -597,8 +602,68 @@ describe('W3-1: resolveSanctuaryDecisionAdvice pure 5-branch tactical helper', (
       }),
     );
     expect(at39).toBe(EXPECTED_ADVICE.injuredNormalHostility);
-    expect(at0).toBe(EXPECTED_ADVICE.injuredNormalHostility);
-    expect(highHostilityNoDrop).toBe(EXPECTED_ADVICE.injuredNormalHostility);
+    expect(at0).toBe(EXPECTED_ADVICE.injuredZeroDrop);
+    expect(highHostilityNoDrop).toBe(EXPECTED_ADVICE.injuredZeroDrop);
+    expect(at0).not.toContain('压敌意');
+    expect(at0).not.toContain('降敌意');
+    expect(at0.length).toBeLessThanOrEqual(46);
+    assertCleanSanctuaryCopy(at0, 'Branch 5 zero-drop');
+  });
+
+  it('treats positive malformed meditateActualHostilityDelta (+15 / +1e25) as 0 drop so it never triggers Branch 2/4 or renders -15', () => {
+    for (const badPositiveDelta of [15, 1e25]) {
+      // Full HP + hostility 30 + positive delta -> must NOT trigger Branch 2
+      const fullHpAdvice = resolveSanctuaryDecisionAdvice(
+        makePrompt({
+          faintedCount: 0,
+          kindleTotalHeal: 0,
+          meditateTotalHeal: 0,
+          floorHostility: 30,
+          meditateActualHostilityDelta: badPositiveDelta,
+        }),
+      );
+      expect(fullHpAdvice, `fullHP delta=${badPositiveDelta}`).toBe(
+        EXPECTED_ADVICE.fullHpLowHostility,
+      );
+
+      // Injured + hostility 50 + positive delta -> must NOT trigger Branch 4
+      const injuredAdvice = resolveSanctuaryDecisionAdvice(
+        makePrompt({
+          faintedCount: 0,
+          kindleTotalHeal: 64,
+          floorHostility: 50,
+          meditateActualHostilityDelta: badPositiveDelta,
+        }),
+      );
+      expect(injuredAdvice, `injured delta=${badPositiveDelta}`).toBe(
+        EXPECTED_ADVICE.injuredZeroDrop,
+      );
+    }
+
+    // Live DOM modal card must NOT flip +15 into "-15"
+    activeDom = installFakeDom();
+    const modal = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      modal.update(
+        makePrompt({
+          faintedCount: 0,
+          kindleTotalHeal: 64,
+          floorHostility: 50,
+          meditateHostilityRelief: 15,
+          meditateActualHostilityDelta: 15,
+        }),
+      );
+      const adviceEl = activeDom.host.findByClass('nc-sanctuary-advice')!;
+      const meditateCard = activeDom.host.findByClass('nc-sanctuary-card--meditate')!;
+      expect(adviceEl.textContent).toBe(EXPECTED_ADVICE.injuredZeroDrop);
+      expect(meditateCard.textContent).not.toContain('-15');
+      expect(meditateCard.textContent).toContain('本层敌意维持 50');
+      assertCleanSanctuaryCopy(activeDom.host.textContent, 'positive malformed delta DOM');
+    } finally {
+      modal.destroy();
+    }
   });
 
   it('caps safeActualDrop at safeHostility so impossible delta never triggers Branch 2 or Branch 4 at hostility 0', () => {
@@ -1048,12 +1113,101 @@ describe('W3-5: styles.css redline audit, .nc-sanctuary-advice styling & r13/r22
     expect(audit.fontSizeDeclCount).toBeGreaterThan(0);
   });
 
-  it('declares exactly one top-level .nc-sanctuary-advice rule right after .nc-sanctuary-status with >= 12px font and WCAG AA contrast', () => {
+  it('integrates real createRun + step(interact) + projectRunStateToViewModel sanctuary projection into live SanctuaryModal across 0-hostility and high-hostility injured states', () => {
+    let baseRun: RunState | null = null;
+    for (let seed = 101; seed <= 140 && baseRun === null; seed += 1) {
+      let state = createRun(seed, {
+        starterParty: [
+          { speciesId: 'echo_eave' },
+          { speciesId: 'corrode_moss' },
+          { speciesId: 'ember_candle' },
+        ],
+        maxFloors: 5,
+        sanctuaryMode: true,
+        content: CONTENT_PACK,
+      });
+      for (let floorStep = 0; floorStep < 3; floorStep += 1) {
+        if (Array.isArray(state.dungeon.sanctuaries) && state.dungeon.sanctuaries.length > 0) {
+          baseRun = state;
+          break;
+        }
+        state = step(
+          {
+            ...state,
+            phase: 'explore',
+            battle: null,
+            dungeon: {
+              ...state.dungeon,
+              playerPos: state.dungeon.stairsPos,
+              stairsUnlocked: true,
+              encounters: state.dungeon.encounters.map((enc) =>
+                enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+              ),
+            },
+          },
+          { type: 'interact' },
+          CONTENT_PACK,
+        );
+      }
+    }
+    expect(baseRun, 'Expected a real seed with a floor sanctuary').not.toBeNull();
+    const sanctuary = baseRun!.dungeon.sanctuaries![0]!;
+
+    // Stand on sanctuary with injured lead at floorHostility = 0 and press interact
+    const injuredZeroHostility: RunState = {
+      ...baseRun!,
+      floorHostility: 0,
+      dungeon: {
+        ...baseRun!.dungeon,
+        playerPos: sanctuary.pos,
+      },
+      party: {
+        ...baseRun!.party,
+        members: baseRun!.party.members.map((m, idx) =>
+          idx === 0 ? { ...m, hp: Math.max(1, Math.floor(m.maxHp / 2)) } : m,
+        ),
+      },
+    };
+    const openedZero = step(injuredZeroHostility, { type: 'interact' }, CONTENT_PACK);
+    expect(openedZero.pendingSanctuaryId).toBe(sanctuary.id);
+
+    const vmZero = projectRunStateToViewModel(openedZero, { content: CONTENT_PACK });
+    expect(vmZero.sanctuaryPrompt).toBeDefined();
+    expect(vmZero.sanctuaryPrompt!.floorHostility).toBe(0);
+    expect(vmZero.sanctuaryPrompt!.meditateActualHostilityDelta).toBe(0);
+
+    activeDom = installFakeDom();
+    const modal = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      const adviceEl = activeDom.host.findByClass('nc-sanctuary-advice')!;
+      modal.update(vmZero.sanctuaryPrompt!);
+      expect(modal.isOpen()).toBe(true);
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toBe(EXPECTED_ADVICE.injuredZeroDrop);
+      assertCleanSanctuaryCopy(activeDom.host.textContent, 'real sim sanctuary 0-hostility');
+
+      // High hostility (45) on same real run -> Branch 4 advice
+      const vmHigh = projectRunStateToViewModel(
+        { ...openedZero, floorHostility: 45 },
+        { content: CONTENT_PACK },
+      );
+      expect(vmHigh.sanctuaryPrompt!.meditateActualHostilityDelta).toBe(-15);
+      modal.update(vmHigh.sanctuaryPrompt!);
+      expect(adviceEl.textContent).toBe(EXPECTED_ADVICE.injuredHighHostility);
+      assertCleanSanctuaryCopy(activeDom.host.textContent, 'real sim sanctuary high-hostility');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('declares top-level .nc-sanctuary-advice right after .nc-sanctuary-status with >= 12px font, WCAG AA contrast, and 640p compaction rules', () => {
     const rawCss = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/styles.css'), 'utf8');
     const css = stripCssCommentsAndStrings(rawCss);
 
     const adviceMatches = Array.from(css.matchAll(/\.nc-sanctuary-advice\s*\{([^}]*)\}/g));
-    expect(adviceMatches).toHaveLength(1);
+    expect(adviceMatches).toHaveLength(2);
 
     const statusIdx = css.indexOf('.nc-sanctuary-status {');
     const adviceIdx = css.indexOf('.nc-sanctuary-advice {');
@@ -1071,6 +1225,16 @@ describe('W3-5: styles.css redline audit, .nc-sanctuary-advice styling & r13/r22
     expect(body).toMatch(/color:\s*var\(--nc-amber-bright\)\s*;/);
     expect(body).toMatch(/background:\s*rgba\(\s*212\s*,\s*168\s*,\s*83\s*,\s*0\.08\s*\)\s*;/);
     expect(body).toMatch(/border:\s*1px\s+solid\s+rgba\(\s*212\s*,\s*168\s*,\s*83\s*,\s*0\.28\s*\)\s*;/);
+
+    // 640p compaction inside trailing @media (max-width: 1120px), (max-height: 680px)
+    const media1120Header = '@media (max-width: 1120px), (max-height: 680px)';
+    const last1120Idx = css.lastIndexOf(media1120Header);
+    expect(last1120Idx).toBeGreaterThan(-1);
+    const trailing1120Slice = css.slice(last1120Idx);
+    expect(trailing1120Slice).toContain('.nc-sanctuary-backdrop');
+    expect(trailing1120Slice).toContain('.nc-sanctuary-modal');
+    expect(trailing1120Slice).toContain('.nc-sanctuary-advice');
+    expect(trailing1120Slice).toContain('.nc-sanctuary-card');
 
     // Verify --nc-fs-xs resolves to >= 12px
     const fsXsMatch = /--nc-fs-xs:\s*(\d+)px/.exec(css);

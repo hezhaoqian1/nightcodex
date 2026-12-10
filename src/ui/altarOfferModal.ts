@@ -265,16 +265,6 @@ export function mountAltarOfferModal(
   const metaEl = createEl('p', 'nc-altar-meta nc-num', '');
   const adviceEl = createEl('p', 'nc-altar-advice', '');
   adviceEl.hidden = true;
-  if (adviceEl.style !== undefined && adviceEl.style !== null) {
-    adviceEl.style.fontSize = 'var(--nc-fs-xs)';
-    adviceEl.style.lineHeight = '1.4';
-    adviceEl.style.margin = '4px 0 0';
-    adviceEl.style.padding = '5px 9px';
-    adviceEl.style.borderRadius = '5px';
-    adviceEl.style.color = 'var(--nc-amber-bright)';
-    adviceEl.style.background = 'rgba(212, 168, 83, 0.08)';
-    adviceEl.style.border = '1px solid rgba(212, 168, 83, 0.28)';
-  }
 
   dialog.appendChild(eyebrowEl);
   dialog.appendChild(titleEl);
@@ -757,6 +747,8 @@ export function mountAltarOfferModal(
     adviceEl.textContent = '';
     adviceEl.hidden = true;
     clearOptionListeners();
+    optionsWrap.replaceChildren();
+    backdrop.hidden = true;
     leaveBtn.removeEventListener('click', onLeaveClick);
     if (hasWindowListeners && typeof window !== 'undefined') {
       window.removeEventListener('keydown', onWindowKeyDown, true);

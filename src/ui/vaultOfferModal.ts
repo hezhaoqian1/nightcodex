@@ -92,6 +92,12 @@ export function resolveVaultDecisionAdvice(
     }
     return '提示：高阶遗物已收齐，按 [2] 慎启偏匣即可零敌意取常品遗物，暂留不会关闭宝库。';
   }
+  if (hasHigh && !hasCommon) {
+    if (safeNearby > 0) {
+      return `提示：常品已齐，破印惊动 ${cappedNearby} 处；直接选 [2] 慎启偏匣零惊动零敌意直取高阶遗物。`;
+    }
+    return '提示：常品遗物已齐，直接选 [2] 慎启偏匣即可零惊动零敌意直取未持高阶遗物。';
+  }
   if (safeNearby > 0) {
     return `提示：破印将惊动周边 ${cappedNearby} 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。`;
   }
@@ -183,16 +189,6 @@ export function mountVaultOfferModal(
   const metaEl = createEl('p', 'nc-vault-meta nc-num', '');
   const adviceEl = createEl('p', 'nc-vault-advice', '');
   adviceEl.hidden = true;
-  if (adviceEl.style !== undefined && adviceEl.style !== null) {
-    adviceEl.style.fontSize = 'var(--nc-fs-xs)';
-    adviceEl.style.lineHeight = '1.4';
-    adviceEl.style.margin = '4px 0 0';
-    adviceEl.style.padding = '5px 9px';
-    adviceEl.style.borderRadius = '5px';
-    adviceEl.style.color = 'var(--nc-amber-bright)';
-    adviceEl.style.background = 'rgba(212, 168, 83, 0.08)';
-    adviceEl.style.border = '1px solid rgba(212, 168, 83, 0.28)';
-  }
 
   dialog.appendChild(eyebrowEl);
   dialog.appendChild(titleEl);
@@ -574,6 +570,8 @@ export function mountVaultOfferModal(
     adviceEl.textContent = '';
     adviceEl.hidden = true;
     clearOptionListeners();
+    optionsWrap.replaceChildren();
+    backdrop.hidden = true;
     leaveBtn.removeEventListener('click', onLeaveClick);
     if (hasWindowListeners && typeof window !== 'undefined') {
       window.removeEventListener('keydown', onWindowKeyDown, true);

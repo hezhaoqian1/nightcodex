@@ -81,6 +81,8 @@ const UNSAFE_RELIC_GUIDE_KEYS: ReadonlySet<string> = new Set([
 const UNSAFE_RELIC_GUIDE_NAME_RE =
   /(?:__proto__|constructor|prototype|\b(?:toString|valueOf|hasOwnProperty|undefined|NaN|null)\b)/i;
 
+const MAX_STARTING_RELIC_SCAN = 64;
+
 interface UnequippedStartingRelicState {
   readonly hasUnlockedUnequipped: boolean;
   readonly firstUnlockedName: string | null;
@@ -239,10 +241,13 @@ function resolveUnequippedStartingRelic(view: BaseCampView): UnequippedStartingR
 
   let firstUnlockedId: string | null = null;
   let firstUnlockedName: string | null = null;
-  let unlockedIds: Set<string> | null = null;
   let unlockedCount = 0;
 
-  for (let i = 0; i < rawOptions.length; i += 1) {
+  const scanLimit = Math.min(rawOptions.length, MAX_STARTING_RELIC_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawOptions, i)) {
+      continue;
+    }
     const raw = rawOptions[i];
     if (!isRecord(raw) || !Object.prototype.hasOwnProperty.call(raw, 'id')) {
       continue;
@@ -268,13 +273,7 @@ function resolveUnequippedStartingRelic(view: BaseCampView): UnequippedStartingR
       firstUnlockedId = id;
       unlockedCount = 1;
     } else if (id !== firstUnlockedId) {
-      if (unlockedIds === null) {
-        unlockedIds = new Set<string>([firstUnlockedId, id]);
-        unlockedCount = 2;
-      } else if (!unlockedIds.has(id)) {
-        unlockedIds.add(id);
-        unlockedCount += 1;
-      }
+      unlockedCount = 2;
     }
     if (firstUnlockedName === null && Object.prototype.hasOwnProperty.call(raw, 'name')) {
       firstUnlockedName = sanitizeStartingRelicGuideName(raw.name);
@@ -300,9 +299,8 @@ function resolveBaseCampOnboardingGuideWithData(
   if (runsAttempted > 2) {
     return null;
   }
-  const visibleSelectedSet = new Set(visibleSelectedIds);
   const hasJustUnlockedStarter = starters.some(
-    (s) => s.unlockedJustNow === true && s.state !== 'locked' && !visibleSelectedSet.has(s.speciesId),
+    (s) => s.unlockedJustNow === true && s.state !== 'locked' && !visibleSelectedIds.includes(s.speciesId),
   );
   if (hasJustUnlockedStarter) {
     return '✦ 新首发已解锁：点击右侧带「✦ 新解锁」标记的夜兽即可换入左侧 [1][2][3] 出征阵容，点「设为主战」定为开场主战。';
@@ -312,11 +310,11 @@ function resolveBaseCampOnboardingGuideWithData(
     if (unequippedRelic.hasUnlockedUnequipped) {
       if (unequippedRelic.firstUnlockedName !== null) {
         if (unequippedRelic.unlockedCount > 1) {
-          return `✦ 起始遗物已就绪：左侧整备栏可免费携带「${unequippedRelic.firstUnlockedName}」等已解锁遗物开局（助力 2–3 层续航），选定后按 [Enter] 出征。`;
+          return `✦ 起始遗物已就绪：左侧整备栏可选携「${unequippedRelic.firstUnlockedName}」等开局（悬停查增益与代价，亦可轻装），定好按 [Enter] 出征。`;
         }
-        return `✦ 起始遗物已就绪：左侧整备栏可免费携带「${unequippedRelic.firstUnlockedName}」开局（助力 2–3 层续航），选定后按 [Enter] 出征。`;
+        return `✦ 起始遗物已就绪：左侧整备栏可选携「${unequippedRelic.firstUnlockedName}」开局（悬停查增益与代价，亦可轻装），定好按 [Enter] 出征。`;
       }
-      return '✦ 起始遗物已就绪：左侧整备栏可免费携带已解锁起始遗物开局（助力 2–3 层续航），选定后按 [Enter] 出征。';
+      return '✦ 起始遗物已就绪：左侧整备栏可选携已解锁起始遗物开局（悬停查增益与代价，亦可轻装），定好按 [Enter] 出征。';
     }
     const returnLead = runsAttempted === 1 ? '初归灯台' : '再归灯台';
     const mossIdx = visibleSelectedIds.indexOf('corrode_moss');
