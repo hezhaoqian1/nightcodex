@@ -257,6 +257,7 @@ export function mountShrineOfferModal(
   let lastRenderSignature: string | null = null;
   let cardListenerCleanups: (() => void)[] = [];
   let currentCardButtons: HTMLButtonElement[] = [];
+  let currentOptionIndices = new Set<number>();
   let previouslyFocused: FocusableLike | null = null;
 
   const syncCompactClass = (compact: boolean): void => {
@@ -281,6 +282,7 @@ export function mountShrineOfferModal(
     }
     cardListenerCleanups = [];
     currentCardButtons = [];
+    currentOptionIndices.clear();
   };
 
   const getModalFocusables = (): readonly HTMLButtonElement[] => {
@@ -443,8 +445,7 @@ export function mountShrineOfferModal(
       return;
     }
 
-    const optionCount = currentCardButtons.length;
-    if ((code === 'Digit1' || code === 'Numpad1' || key === '1') && optionCount >= 1) {
+    if ((code === 'Digit1' || code === 'Numpad1' || key === '1') && currentOptionIndices.has(0)) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
@@ -453,7 +454,7 @@ export function mountShrineOfferModal(
       }
       return;
     }
-    if ((code === 'Digit2' || code === 'Numpad2' || key === '2') && optionCount >= 2) {
+    if ((code === 'Digit2' || code === 'Numpad2' || key === '2') && currentOptionIndices.has(1)) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
@@ -462,7 +463,7 @@ export function mountShrineOfferModal(
       }
       return;
     }
-    if ((code === 'Digit3' || code === 'Numpad3' || key === '3') && optionCount >= 3) {
+    if ((code === 'Digit3' || code === 'Numpad3' || key === '3') && currentOptionIndices.has(2)) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
@@ -548,11 +549,18 @@ export function mountShrineOfferModal(
       signature += `${SIG_FIELD}${previews.length}`;
       for (let j = 0; j < previews.length; j += 1) {
         const preview = previews[j]!;
+        const sigTagLabel = safeCopy(preview.tagLabel, '共鸣');
+        const sigActTier =
+          preview.willActivateTier === 2 ? 2 : preview.willActivateTier === 1 ? 1 : 0;
+        const sigNextTier =
+          preview.nextTier === 0 || preview.nextTier === 1 || preview.nextTier === 2
+            ? preview.nextTier
+            : 'u';
         const sigChip = typeof preview.chipLabel === 'string' ? preview.chipLabel.trim() : '';
         const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
         const sigTeaser =
           typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
-        signature += `${SIG_FIELD}${safeCopy(preview.tag)}:${preview.willActivateTier ?? 0}:${preview.nextTier ?? 'u'}:${safeCountInt(preview.currentCount)}:${safeCountInt(preview.nextCount)}:${safeCountInt(preview.threshold)}:${sigChip}:${sigBonus}:${sigTeaser}`;
+        signature += `${SIG_FIELD}${safeCopy(preview.tag)}:${sigTagLabel}:${sigActTier}:${sigNextTier}:${safeCountInt(preview.currentCount)}:${safeCountInt(preview.nextCount)}:${safeCountInt(preview.threshold)}:${sigChip}:${sigBonus}:${sigTeaser}`;
       }
     }
 
@@ -596,8 +604,10 @@ export function mountShrineOfferModal(
     cardsRow.replaceChildren();
 
     const nextCardButtons: HTMLButtonElement[] = [];
+    const nextOptionIndices = new Set<number>();
     for (let i = 0; i < validEntries.length; i += 1) {
       const { optionIndex, option: relic } = validEntries[i]!;
+      nextOptionIndices.add(optionIndex);
       const safeRelicId = safeCopy(relic.id);
       const safeRelicName = safeCopy(relic.name, '古遗物');
       const safeUpside = safeCopy(relic.upside);
@@ -828,6 +838,7 @@ export function mountShrineOfferModal(
     }
 
     currentCardButtons = nextCardButtons;
+    currentOptionIndices = nextOptionIndices;
 
     if (!wasOpen) {
       (currentCardButtons[0] ?? skipBtn).focus?.();

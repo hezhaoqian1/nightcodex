@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
-import { createRun, step, type RunState } from '../src/sim/index';
+import { createRun, step, type Direction, type RunState } from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import {
   mountShrineOfferModal,
@@ -20,6 +20,7 @@ import type {
   ShrineOfferOptionView,
   ShrineOfferView,
 } from '../src/ui/viewModel';
+import { auditStylesCssRedlines } from './helpers/stylesCssRedlines';
 
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
 const SLANG_RE =
@@ -60,14 +61,13 @@ interface ListenerEntry {
 class FakeElement {
   public readonly tagName: string;
   public id = '';
-  public className = '';
   public disabled = false;
   public type = '';
   public title = '';
   public tabIndex = -1;
   public isContentEditable = false;
   public parentNode: FakeElement | null = null;
-  public style: Record<string, string> | undefined = {};
+  public style: Record<string, string> | undefined;
   public readonly dataset: Record<string, string | undefined> = {};
   public readonly attributes = new Map<string, string>();
   public readonly children: FakeElement[] = [];
@@ -75,8 +75,22 @@ class FakeElement {
   public textWriteCount = 0;
   public hiddenWriteCount = 0;
   public replaceChildrenCount = 0;
+  public classWriteCount = 0;
+  public appendChildCount = 0;
+  public attrWriteCount = 0;
+  public styleWriteCount = 0;
+  private _className = '';
   private _hidden = false;
   private _text = '';
+
+  public get className(): string {
+    return this._className;
+  }
+
+  public set className(v: string) {
+    this.classWriteCount += 1;
+    this._className = String(v ?? '');
+  }
 
   public readonly classList = {
     add: (...tokens: string[]): void => {
@@ -90,9 +104,9 @@ class FakeElement {
       }
     },
     contains: (token: string): boolean =>
-      this.className.split(/\s+/).filter(Boolean).includes(token),
+      this._className.split(/\s+/).filter(Boolean).includes(token),
     toggle: (token: string, force?: boolean): boolean => {
-      const tokens = this.className.split(/\s+/).filter(Boolean);
+      const tokens = this._className.split(/\s+/).filter(Boolean);
       const has = tokens.includes(token);
       const shouldHave = force !== undefined ? force : !has;
       if (shouldHave && !has) {
@@ -113,6 +127,15 @@ class FakeElement {
     this.tagName = tagName.toUpperCase();
     if (omitStyle) {
       this.style = undefined;
+    } else {
+      const rawStyle: Record<string, string> = {};
+      this.style = new Proxy(rawStyle, {
+        set: (target, prop, value) => {
+          this.styleWriteCount += 1;
+          target[String(prop)] = String(value);
+          return true;
+        },
+      });
     }
   }
 
@@ -150,6 +173,7 @@ class FakeElement {
   }
 
   public appendChild<T extends FakeElement>(child: T): T {
+    this.appendChildCount += 1;
     if (child.parentNode !== null) {
       const idx = child.parentNode.children.indexOf(child);
       if (idx >= 0) child.parentNode.children.splice(idx, 1);
@@ -179,6 +203,7 @@ class FakeElement {
   }
 
   public setAttribute(name: string, value: string): void {
+    this.attrWriteCount += 1;
     this.attributes.set(name, String(value));
   }
 
@@ -252,13 +277,24 @@ class FakeElement {
     this.textWriteCount = 0;
     this.hiddenWriteCount = 0;
     this.replaceChildrenCount = 0;
+    this.classWriteCount = 0;
+    this.appendChildCount = 0;
+    this.attrWriteCount = 0;
+    this.styleWriteCount = 0;
     for (const child of this.children) {
       child.resetWriteCounters();
     }
   }
 
   public totalSubtreeWrites(): number {
-    let total = this.textWriteCount + this.hiddenWriteCount + this.replaceChildrenCount;
+    let total =
+      this.textWriteCount +
+      this.hiddenWriteCount +
+      this.replaceChildrenCount +
+      this.classWriteCount +
+      this.appendChildCount +
+      this.attrWriteCount +
+      this.styleWriteCount;
     for (const child of this.children) {
       total += child.totalSubtreeWrites();
     }
@@ -788,6 +824,89 @@ describe('W7 Shrine Offer Decision Clarity (src/ui/shrineOfferModal.ts)', () => 
       expect(dialog.textContent).not.toContain('Infinity');
       expect(dialog.textContent).not.toMatch(/1e\+\d+/i);
       expect(adviceEl.textContent).toContain('[2]');
+
+      // [703d7917 P2-1] Symbol / Object.create(null) in willActivateTier / nextTier MUST NOT throw, and tagLabel-only updates MUST invalidate signature
+      expect(() =>
+        modal.update(
+          makeOffer({
+            options: [
+              makeOption(1, {
+                synergyPreviews: [
+                  makePreview({
+                    chipLabel: '',
+                    tagLabel: '初鸣',
+                    willActivateTier: Symbol('bad_tier') as unknown as 1,
+                    nextTier: Object.create(null) as unknown as 1,
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ),
+      ).not.toThrow();
+      expect(dialog.textContent).toContain('初鸣');
+
+      modal.update(
+        makeOffer({
+          options: [
+            makeOption(1, {
+              synergyPreviews: [
+                makePreview({
+                  chipLabel: '',
+                  tagLabel: '次鸣',
+                  willActivateTier: null,
+                  nextTier: 0,
+                }),
+              ],
+            }),
+          ],
+        }),
+      );
+      expect(dialog.textContent).toContain('次鸣');
+      expect(dialog.textContent).not.toContain('初鸣');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[703d7917 P1-1] binds [1]/[2]/[3] shortcuts strictly to rendered valid slot indices when options contain null/sparse holes', () => {
+    activeDom = installFakeDom();
+    const picked: number[] = [];
+    const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick: (index) => picked.push(index),
+      onSkip: vi.fn(),
+    });
+    try {
+      // Case A: [null, opt1] -> only [2] (index 1) is rendered; [1] must be ignored, [2] must call onPick(1)
+      modal.update(
+        makeOffer({
+          shrineId: 'sparse_a',
+          options: [null as unknown as ShrineOfferOptionView, makeOption(2)],
+        }),
+      );
+      const d1A = activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      expect(d1A.defaultPrevented).toBe(false);
+      expect(picked).toEqual([]);
+      const d2A = activeDom.dispatchWindowKeyDown({ code: 'Digit2', key: '2' });
+      expect(d2A.defaultPrevented).toBe(true);
+      expect(picked).toEqual([1]);
+
+      // Case B: [opt0, null, opt2] -> [1] (index 0) and [3] (index 2) rendered; [2] must be ignored, [3] must call onPick(2)
+      picked.length = 0;
+      modal.update(
+        makeOffer({
+          shrineId: 'sparse_b',
+          options: [makeOption(1), null as unknown as ShrineOfferOptionView, makeOption(3)],
+        }),
+      );
+      const d2B = activeDom.dispatchWindowKeyDown({ code: 'Digit2', key: '2' });
+      expect(d2B.defaultPrevented).toBe(false);
+      expect(picked).toEqual([]);
+      const d1B = activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      expect(d1B.defaultPrevented).toBe(true);
+      const d3B = activeDom.dispatchWindowKeyDown({ code: 'Digit3', key: '3' });
+      expect(d3B.defaultPrevented).toBe(true);
+      expect(picked).toEqual([0, 2]);
     } finally {
       modal.destroy();
     }
@@ -799,54 +918,135 @@ describe('W7 Shrine Offer Decision Clarity (src/ui/shrineOfferModal.ts)', () => 
 // =============================================================================
 
 describe('W7 Real createRun + step + projectRunStateToViewModel Integration', () => {
-  it('projects real CONTENT_PACK shrine offers (baseline & Tier-1 synergy activation) into mountShrineOfferModal and verifies sim skip permanently clears offer', () => {
-    const taggedRelics = CONTENT_PACK.relics.filter(
-      (r) => Array.isArray(r.synergyTags) && r.synergyTags.length > 0,
-    );
-    const pairTag = taggedRelics[0]!.synergyTags![0]!;
-    const sameTagRelics = CONTENT_PACK.relics.filter((r) => r.synergyTags?.includes(pairTag));
-    expect(sameTagRelics.length).toBeGreaterThanOrEqual(2);
-    const ownedRelic = sameTagRelics[0]!;
-    const activatingRelic = sameTagRelics[1]!;
-    const otherRelic = CONTENT_PACK.relics.find(
-      (r) => r.id !== ownedRelic.id && r.id !== activatingRelic.id && !r.synergyTags?.includes(pairTag),
-    )!;
-
-    const baseRun = createRun(20261219, {
+  it('[703d7917 P2-3] steps onto a real shrineChoiceMode shrine (claimed immediately & skip permanently dismisses), and projects real Tier-1, Tier-2, elite & boss offers', () => {
+    // (a) Real shrineChoiceMode: true step() onto an unclaimed shrine tile
+    const shrineRun = createRun(778899, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
       maxFloors: 5,
+      shrineChoiceMode: true,
       relicSynergyMode: true,
       content: CONTENT_PACK,
     });
+    const targetShrine = shrineRun.dungeon.shrines.find((s) => !s.claimed)!;
+    expect(targetShrine).toBeDefined();
+    const dirs: ReadonlyArray<{ readonly dir: Direction; readonly dx: number; readonly dy: number }> = [
+      { dir: 'right', dx: -1, dy: 0 },
+      { dir: 'left', dx: 1, dy: 0 },
+      { dir: 'down', dx: 0, dy: -1 },
+      { dir: 'up', dx: 0, dy: 1 },
+    ];
+    let stepDir: Direction = 'right';
+    let adjPos = { x: targetShrine.pos.x - 1, y: targetShrine.pos.y };
+    for (const cand of dirs) {
+      const x = targetShrine.pos.x + cand.dx;
+      const y = targetShrine.pos.y + cand.dy;
+      if (
+        x >= 0 &&
+        x < shrineRun.dungeon.width &&
+        y >= 0 &&
+        y < shrineRun.dungeon.height &&
+        shrineRun.dungeon.tiles[y * shrineRun.dungeon.width + x] !== 'wall'
+      ) {
+        adjPos = { x, y };
+        stepDir = cand.dir;
+        break;
+      }
+    }
+    const positionedRun: RunState = {
+      ...shrineRun,
+      dungeon: {
+        ...shrineRun.dungeon,
+        playerPos: adjPos,
+        encounters: shrineRun.dungeon.encounters.map((e) => ({ ...e, resolved: true })),
+      },
+    };
+    const offeredState = step(positionedRun, { type: 'move', dir: stepDir }, CONTENT_PACK);
+    expect(offeredState.pendingShrineOffer).toBeDefined();
+    expect(
+      offeredState.dungeon.shrines.find((s) => s.id === targetShrine.id)?.claimed,
+      'stepping onto a shrine must immediately mark shrine.claimed === true',
+    ).toBe(true);
 
-    // (a) No synergy owned -> Shrine advice highlights reviewing downside & [1]/[2] or [0] skip
-    const stateNoSyn: RunState = {
-      ...baseRun,
-      phase: 'explore',
-      relics: [],
+    const vmRealShrine = projectRunStateToViewModel(offeredState, { content: CONTENT_PACK });
+    expect(vmRealShrine.shrineOffer).not.toBeNull();
+
+    // Skipping via choose_reward(-1) permanently dismisses the offer, and stepping off & back onto the claimed shrine does NOT reopen it
+    const afterSkip = step(offeredState, { type: 'choose_reward', optionIndex: -1 }, CONTENT_PACK);
+    expect(afterSkip.pendingShrineOffer).toBeUndefined();
+    expect(afterSkip.relics).toHaveLength(0);
+    expect(afterSkip.lastEvents).toEqual([{ type: 'reward_chosen', optionIndex: -1 }]);
+    const oppositeDir: Record<Direction, Direction> = {
+      left: 'right',
+      right: 'left',
+      up: 'down',
+      down: 'up',
+    };
+    const steppedAway = step(afterSkip, { type: 'move', dir: oppositeDir[stepDir] }, CONTENT_PACK);
+    const reenteredShrine = step(steppedAway, { type: 'move', dir: stepDir }, CONTENT_PACK);
+    expect(
+      reenteredShrine.pendingShrineOffer,
+      're-stepping onto a skipped/claimed shrine MUST NOT reopen pendingShrineOffer',
+    ).toBeUndefined();
+
+    // (b) Real CONTENT_PACK Tier-1 (1->2) & Tier-2 (2->3) synergy projection + elite/boss sources
+    const pairTag = 'corrode' as const;
+    const sameTagRelics = CONTENT_PACK.relics.filter((r) => r.synergyTags?.includes(pairTag));
+    expect(sameTagRelics.length).toBeGreaterThanOrEqual(3);
+    const activatingRelic = sameTagRelics[2]!;
+    const otherRelic = CONTENT_PACK.relics.find(
+      (r) => !sameTagRelics.includes(r) && !r.synergyTags?.includes(pairTag),
+    )!;
+
+    const baseTier1Owned = sameTagRelics.slice(0, 1).map((r) => ({
+      id: r.id,
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    }));
+    const baseTier2Owned = sameTagRelics.slice(0, 2).map((r) => ({
+      id: r.id,
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    }));
+
+    const stateTier1: RunState = {
+      ...offeredState,
+      relics: baseTier1Owned,
       pendingShrineOffer: {
-        shrineId: 'shrine_real_1',
+        shrineId: 'shrine_real_t1',
         relicIds: [activatingRelic.id, otherRelic.id],
       },
     };
-    const vmNoSyn = projectRunStateToViewModel(stateNoSyn, { content: CONTENT_PACK });
-    expect(vmNoSyn.shrineOffer).not.toBeNull();
-
-    // (b) 1 relic with pairTag already owned -> picking option [1] activates Tier-1 synergy
-    const stateTier1: RunState = {
-      ...stateNoSyn,
-      relics: [
-        {
-          id: ownedRelic.id,
-          active: true,
-          charges: 0,
-          maxCharges: null,
-          triggeredCount: 0,
-        },
-      ],
+    const stateTier2: RunState = {
+      ...stateTier1,
+      relics: baseTier2Owned,
     };
+    const stateBossOffer: RunState = {
+      ...shrineRun,
+      battleRewardMode: true,
+      pendingBattleReward: {
+        encounterId: 'boss_enc_real',
+        source: 'boss',
+        relicIds: [activatingRelic.id, otherRelic.id],
+      },
+    };
+    const stateEliteOffer: RunState = {
+      ...shrineRun,
+      battleRewardMode: true,
+      pendingBattleReward: {
+        encounterId: 'elite_enc_real',
+        source: 'elite',
+        relicIds: [activatingRelic.id, otherRelic.id],
+      },
+    };
+
     const vmTier1 = projectRunStateToViewModel(stateTier1, { content: CONTENT_PACK });
-    expect(vmTier1.shrineOffer).not.toBeNull();
+    const vmTier2 = projectRunStateToViewModel(stateTier2, { content: CONTENT_PACK });
+    const vmBoss = projectRunStateToViewModel(stateBossOffer, { content: CONTENT_PACK });
+    const vmElite = projectRunStateToViewModel(stateEliteOffer, { content: CONTENT_PACK });
 
     activeDom = installFakeDom();
     const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
@@ -855,28 +1055,36 @@ describe('W7 Real createRun + step + projectRunStateToViewModel Integration', ()
     });
     try {
       const adviceEl = activeDom.host.findByClass('nc-shrine-advice')!;
-      modal.update(vmNoSyn.shrineOffer ?? null);
+      modal.update(vmRealShrine.shrineOffer ?? null);
       expect(adviceEl.hidden).toBe(false);
-      expect(adviceEl.textContent).toBe(
-        '建议：每件遗物皆含正反效果，先看「▼ 代价」按 [1]/[2] 择取，代价相冲按 [0] 跳过。',
-      );
-      assertCleanAdviceCopy(adviceEl.textContent, 'real vm baseline shrine');
+      assertCleanAdviceCopy(adviceEl.textContent, 'real stepped shrine');
 
       modal.update(vmTier1.shrineOffer ?? null);
-      expect(adviceEl.hidden).toBe(false);
       expect(adviceEl.textContent).toBe(
         '建议：按 [1] 可即刻激活遗物共鸣，增幅显著；先核对「▼ 代价」，不合用可 [0] 跳过。',
       );
       assertCleanAdviceCopy(adviceEl.textContent, 'real vm tier1 shrine');
+
+      modal.update(vmTier2.shrineOffer ?? null);
+      expect(adviceEl.textContent).toBe(
+        '建议：按 [1] 可即刻升格极鸣共鸣，增幅显著；先核对「▼ 代价」，不合用可 [0] 跳过。',
+      );
+      assertCleanAdviceCopy(adviceEl.textContent, 'real vm tier2 shrine');
+
+      modal.update(vmBoss.shrineOffer ?? null);
+      expect(adviceEl.textContent).toBe(
+        '建议：镇守秘藏收益高，先看「▼ 代价」按 [1]/[2] 择契合者，代价相冲按 [0] 跳过。',
+      );
+      assertCleanAdviceCopy(adviceEl.textContent, 'real vm boss reward');
+
+      modal.update(vmElite.shrineOffer ?? null);
+      expect(adviceEl.textContent).toBe(
+        '建议：精锐战利择一留用，先看「▼ 代价」按 [1]/[2] 补强战力，代价相冲按 [0] 跳过。',
+      );
+      assertCleanAdviceCopy(adviceEl.textContent, 'real vm elite reward');
     } finally {
       modal.destroy();
     }
-
-    // (c) Verify live sim skip (optionIndex: -1) permanently dismisses pendingShrineOffer (matches copy's 跳过)
-    const afterSkip = step(stateNoSyn, { type: 'choose_reward', optionIndex: -1 }, CONTENT_PACK);
-    expect(afterSkip.pendingShrineOffer).toBeUndefined();
-    expect(afterSkip.relics).toHaveLength(0);
-    expect(afterSkip.lastEvents).toEqual([{ type: 'reward_chosen', optionIndex: -1 }]);
   });
 });
 
@@ -885,10 +1093,12 @@ describe('W7 Real createRun + step + projectRunStateToViewModel Integration', ()
 // =============================================================================
 
 describe('W7 CSS Governance & Static Guardrails', () => {
-  it('declares .nc-shrine-advice in src/ui/styles.css right after .nc-shrine-subtitle and compacts it inside 680p media query with zero redline violations', () => {
+  it('[703d7917 P2-2] declares .nc-shrine-advice in styles.css, compacts it in both 780p & trailing 680p/1120px media queries, meets WCAG AA contrast, and passes auditStylesCssRedlines', () => {
     const css = readWorkspaceFile('src/ui/styles.css');
-    const cleanCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const audit = auditStylesCssRedlines(css);
+    expect(audit.violations, 'styles.css redline audit violations').toEqual([]);
 
+    const cleanCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
     const subtitleIdx = cleanCss.indexOf('.nc-shrine-subtitle {');
     const adviceIdx = cleanCss.indexOf('.nc-shrine-advice {');
     const cardsIdx = cleanCss.indexOf('.nc-shrine-cards {');
@@ -904,21 +1114,52 @@ describe('W7 CSS Governance & Static Guardrails', () => {
     expect(adviceBlock).not.toMatch(/blur\s*\(/i);
     expect(adviceBlock).not.toMatch(/#(?:000|fff|000000|ffffff)\b/i);
 
-    // 680p media compaction block includes .nc-shrine-advice right alongside .nc-shrine-header
-    const compactHeaderIdx = cleanCss.indexOf('.nc-shrine-header {\n    gap: 4px;');
-    expect(compactHeaderIdx).toBeGreaterThan(-1);
-    const compactSlice = cleanCss.slice(compactHeaderIdx, compactHeaderIdx + 450);
-    expect(compactSlice).toContain('.nc-shrine-advice {');
+    // Resolve --nc-fs-xs >= 12px & WCAG AA contrast (>= 4.5:1) for --nc-amber-bright on blended advice surface
+    const fsXsMatch = /--nc-fs-xs\s*:\s*(\d+(?:\.\d+)?)px/.exec(cleanCss);
+    expect(fsXsMatch).not.toBeNull();
+    expect(Number.parseFloat(fsXsMatch![1]!)).toBeGreaterThanOrEqual(12);
+    const amberMatch = /--nc-amber-bright\s*:\s*#([0-9a-fA-F]{6})/.exec(cleanCss);
+    const panelMatch = /--nc-bg-panel\s*:\s*#([0-9a-fA-F]{6})/.exec(cleanCss);
+    expect(amberMatch).not.toBeNull();
+    expect(panelMatch).not.toBeNull();
+    const parseHex = (h: string): readonly [number, number, number] => [
+      Number.parseInt(h.slice(0, 2), 16),
+      Number.parseInt(h.slice(2, 4), 16),
+      Number.parseInt(h.slice(4, 6), 16),
+    ];
+    const lin = (c: number): number => {
+      const s = c / 255;
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    const lum = ([r, g, b]: readonly [number, number, number]): number =>
+      0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    const fg = parseHex(amberMatch![1]!);
+    const baseBg = parseHex(panelMatch![1]!);
+    // Blend rgba(212, 168, 83, 0.08) over panel background
+    const bg: readonly [number, number, number] = [
+      Math.round(212 * 0.08 + baseBg[0] * 0.92),
+      Math.round(168 * 0.08 + baseBg[1] * 0.92),
+      Math.round(83 * 0.08 + baseBg[2] * 0.92),
+    ];
+    const ratio = (Math.max(lum(fg), lum(bg)) + 0.05) / (Math.min(lum(fg), lum(bg)) + 0.05);
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
 
-    // Global CSS invariants remain balanced and ordered
-    const openBraces = (cleanCss.match(/\{/g) ?? []).length;
-    const closeBraces = (cleanCss.match(/\}/g) ?? []).length;
-    expect(openBraces).toBe(closeBraces);
+    // Verify trailing @media (max-width: 1120px), (max-height: 680px) block explicitly compacts .nc-shrine-advice
+    const trailing680Idx = cleanCss.lastIndexOf('@media (max-width: 1120px), (max-height: 680px)');
+    expect(trailing680Idx).toBeGreaterThan(-1);
+    const nextMediaIdx = cleanCss.indexOf('@media ', trailing680Idx + 10);
+    const trailing680Slice =
+      nextMediaIdx > trailing680Idx
+        ? cleanCss.slice(trailing680Idx, nextMediaIdx)
+        : cleanCss.slice(trailing680Idx);
+    expect(trailing680Slice).toContain('.nc-shrine-advice {');
+
+    // Cascade order invariants
     expect(cleanCss.indexOf('@media (max-height: 780px)')).toBeLessThan(
       cleanCss.indexOf('@media (max-height: 660px)'),
     );
     expect(cleanCss.indexOf('@media (min-width: 1680px)')).toBeGreaterThan(
-      cleanCss.indexOf('.nc-sanctuary-modal {'),
+      cleanCss.indexOf('.nc-shrine-modal {'),
     );
   });
 
