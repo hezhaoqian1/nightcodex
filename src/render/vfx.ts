@@ -2946,6 +2946,20 @@ export class BattleVfxDirector {
                   m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
                 }
               }
+            } else if (fx.kind === 'bind_success') {
+              // Keep paired back-row promotion swap_enter motions locked to the clamped bind_success beat.
+              for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
+                const m = this.unitMotions[mIdx];
+                if (
+                  m !== undefined &&
+                  m.kind === 'swap_enter' &&
+                  m.ageMs < m.delayMs &&
+                  m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
+                  Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                ) {
+                  m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
+                }
+              }
             }
             fx.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
           }
@@ -3741,7 +3755,6 @@ export class BattleVfxDirector {
           }
           offCtx.fillStyle = grad;
           offCtx.fillRect(0, 0, width, height);
-          this.vignetteOffscreenFailures = 0;
           this.bossVignetteCache = { canvas: off, w: width, h: height };
           return;
         }
@@ -4528,11 +4541,12 @@ export class BattleVfxDirector {
       return;
     }
     const hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
-    // Preserve explicit polygonal water-ripple fallback in drawDefeatRing when ctx.arc is
-    // omitted on a 'world'-only context that still provides ctx.ellipse + path ops.
+    // Preserve explicit polygonal water-ripple fallback in drawDefeatRing (plus arc-free
+    // pooled particles and overlay pass on 'all') when ctx.arc is omitted on a 'world' or
+    // 'all' context that still provides ctx.ellipse + path ops (and fillRect for 'all').
     const canDrawArcFreeDefeatRing =
       !hasFullLayerContext &&
-      layer === 'world' &&
+      (layer === 'world' || (layer === 'all' && typeof ctx.fillRect === 'function')) &&
       hasVfxPathOps(ctx) &&
       typeof ctx.ellipse === 'function' &&
       this.hasActiveDefeatRing();
@@ -4560,10 +4574,8 @@ export class BattleVfxDirector {
           }
         }
 
-        // 2. Pooled geometric particles
-        if (!canDrawArcFreeDefeatRing) {
-          this.drawParticles(ctx);
-        }
+        // 2. Pooled geometric particles (all 11 particle kinds are strictly arc-free)
+        this.drawParticles(ctx);
       }
 
       if (layer === 'all' || layer === 'overlay') {
@@ -9952,8 +9964,10 @@ export class BattleVfxDirector {
         default: {
           // Fallback calligraphic dark-ink slash arc
           const fallbackTilt =
-            effect.strikeTiltOffsetRad !== undefined && Number.isFinite(effect.strikeTiltOffsetRad)
-              ? effect.strikeTiltOffsetRad
+            !calm &&
+            effect.strikeTiltOffsetRad !== undefined &&
+            Number.isFinite(effect.strikeTiltOffsetRad)
+              ? clamp(effect.strikeTiltOffsetRad, -Math.PI * 0.5, Math.PI * 0.5)
               : 0;
           ctx.save();
           try {
@@ -10392,6 +10406,8 @@ export class BattleVfxDirector {
     const rm = opts.reducedMotion;
     const rs = opts.reducedStimulus;
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const suppressFlare = effect.suppressCoreFlare === true;
+    const suppressIvory = suppressFlare || rs;
 
     const maxOuterR = backRow ? 44 : 68;
     const maxInnerR = backRow ? 34 : 52;
@@ -10410,17 +10426,20 @@ export class BattleVfxDirector {
     ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 3.4) * (1 - t * 0.55));
     ctx.stroke();
 
+    const innerRingColor =
+      (rm || suppressIvory) && effect.secondaryColor === WARM_IVORY_GLOW
+        ? PALETTE.amberPrimary
+        : effect.secondaryColor;
     ctx.beginPath();
     ctx.arc(0, 0, innerRingR, 0, Math.PI * 2);
     ctx.strokeStyle = withAlpha(
-      effect.secondaryColor,
+      innerRingColor,
       rm ? Math.min(0.38, alpha * 0.38) : alpha * (rs ? 0.52 : 0.78),
     );
     ctx.lineWidth = Math.max(1, (rm ? 1.4 : 2.0) * (1 - t * 0.5));
     ctx.stroke();
 
-    // 2. 8-point radiant starburst cross-flare (calm stroke-only accent in reducedMotion or governor-suppressed flare)
-    const suppressFlare = effect.suppressCoreFlare === true;
+    // 2. 8-point radiant starburst cross-flare (calm stroke-only accent in reducedMotion or full-mode governor-suppressed flare)
     const longR = Math.min(maxLongR, (42 + 24 * e) * s);
     const diagR = longR * 0.62;
     const innerR = longR * 0.17;
@@ -10434,32 +10453,42 @@ export class BattleVfxDirector {
       else ctx.lineTo(px, py);
     }
     ctx.closePath();
-    if (!rm && !suppressFlare) {
+    if (!rm && (rs || !suppressFlare)) {
       ctx.fillStyle = withAlpha(PALETTE.amberBright, alpha * (rs ? 0.24 : 0.52));
       ctx.fill();
     }
-    const starIvoryAlpha = suppressFlare ? 0 : resolveIvoryAlpha(alpha * 0.92, opts);
+    const starIvoryAlpha = suppressIvory ? 0 : resolveIvoryAlpha(alpha * 0.92, opts);
     if (starIvoryAlpha > 0.005) {
       ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, starIvoryAlpha);
     } else {
       ctx.strokeStyle = withAlpha(
         PALETTE.amberBright,
-        alpha * (rm ? 0.36 : suppressFlare ? 0.42 : 0.55),
+        alpha * (rm ? 0.36 : suppressIvory ? 0.42 : 0.55),
       );
     }
     ctx.lineWidth = rm ? 1.2 : 1.6;
     ctx.stroke();
 
-    // Crisp hot warm-ivory 4-point core flare (suppressed in reducedMotion or when <3Hz governor suppresses impact_flash)
-    if (!rm && !suppressFlare) {
-      const coreIvoryAlpha = resolveIvoryAlpha(alpha * 0.84, opts);
-      if (coreIvoryAlpha > 0.005) {
-        const coreR = longR * 0.45;
-        const coreIn = coreR * 0.2;
-        ctx.beginPath();
-        traceFourPointStar(ctx, 0, 0, coreR, coreIn);
-        ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, coreIvoryAlpha);
-        ctx.fill();
+    // Crisp hot warm-ivory 4-point core flare (damped non-ivory amber core in reducedStimulus for comfortFills &
+    // steady/live parity; suppressed in reducedMotion or when <3Hz governor suppresses impact_flash in full mode)
+    if (!rm && (rs || !suppressFlare)) {
+      const coreR = longR * 0.45;
+      const coreIn = coreR * 0.2;
+      if (rs) {
+        if (Number.isFinite(alpha) && alpha * 0.84 > 0.005) {
+          ctx.beginPath();
+          traceFourPointStar(ctx, 0, 0, coreR, coreIn);
+          ctx.fillStyle = withAlpha(PALETTE.amberPrimary, alpha * 0.24);
+          ctx.fill();
+        }
+      } else {
+        const coreIvoryAlpha = resolveIvoryAlpha(alpha * 0.84, opts);
+        if (coreIvoryAlpha > 0.005) {
+          ctx.beginPath();
+          traceFourPointStar(ctx, 0, 0, coreR, coreIn);
+          ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, coreIvoryAlpha);
+          ctx.fill();
+        }
       }
     }
   }
@@ -13338,11 +13367,18 @@ export class BattleVfxDirector {
             this.bossVignetteCache.h === height &&
             typeof ctx.drawImage === 'function'
           ) {
+            const cachedVignette = this.bossVignetteCache;
             ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
             try {
-              ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
+              ctx.drawImage(cachedVignette.canvas, 0, 0);
+              this.vignetteOffscreenFailures = 0;
               drewCached = true;
             } catch {
+              if (this.bossVignetteCache === cachedVignette) {
+                this.bossVignetteCache = null;
+              }
+              this.recordVignetteOffscreenFailure(false);
+              zeroCanvasSafe(cachedVignette.canvas);
               ctx.globalAlpha = vignetteBaseAlpha;
               drewCached = false;
             }

@@ -57,9 +57,12 @@ export interface HudUpdateOptions {
   readonly battleHudAlpha?: number;
 }
 
+export type BattleCadenceSweepParity = 'a' | 'b';
+
 export interface HudController {
   update(vm: UiViewModel, options?: HudUpdateOptions): void;
   setBattleHudAlpha?(alpha: number): void;
+  setBattleCadenceLocked?(locked: boolean, sweepParity?: BattleCadenceSweepParity): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
   closeMixer?(): void;
@@ -3508,6 +3511,8 @@ export function mountHud(
   const lastSkillSlotKeys: string[] = ['', '', ''];
   let lastTargetBtnKey = 'hidden';
   let lastBattleActionsDense = false;
+  let lastBattleCadenceLocked = false;
+  let lastBattleCadenceSweepParity: BattleCadenceSweepParity = 'a';
   let lastPactBtnKey = '';
   let lastFleeBtnKey = '';
   let lastBattleActionHintKey = 'hidden';
@@ -3811,6 +3816,104 @@ export function mountHud(
       parts.push(token);
     }
     el.className = parts.join(' ');
+  }
+
+  function applyBattleCadenceLocked(
+    locked: boolean,
+    sweepParity?: BattleCadenceSweepParity,
+  ): void {
+    const nextLocked = locked === true;
+    if (!nextLocked) {
+      if (!lastBattleCadenceLocked) {
+        return;
+      }
+      lastBattleCadenceLocked = false;
+      lastBattleCadenceSweepParity = 'a';
+      try {
+        setElementClass(battleActions, 'is-cadence-locked', false);
+      } catch {
+        // Guard frozen or throwing classList/className stubs so unlock/destroy never aborts
+      }
+      try {
+        setElementClass(battleActions, 'is-cadence-locked--alt', false);
+      } catch {
+        // Guard frozen or throwing classList/className stubs so unlock/destroy never aborts
+      }
+      try {
+        const ds = battleActions.dataset;
+        if (ds != null && typeof ds === 'object') {
+          delete ds.cadenceLocked;
+          delete ds.cadenceSweep;
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof battleActions.removeAttribute === 'function') {
+          battleActions.removeAttribute('data-cadence-locked');
+          battleActions.removeAttribute('data-cadence-sweep');
+        }
+      } catch {
+        // Guard throwing removeAttribute stubs
+      }
+      return;
+    }
+
+    const nextParity: BattleCadenceSweepParity =
+      sweepParity === 'b' ? 'b' : sweepParity === 'a' ? 'a' : lastBattleCadenceSweepParity;
+    if (lastBattleCadenceLocked && lastBattleCadenceSweepParity === nextParity) {
+      return;
+    }
+    const wasLocked = lastBattleCadenceLocked;
+    const parityChanged = !wasLocked || lastBattleCadenceSweepParity !== nextParity;
+    lastBattleCadenceLocked = true;
+    lastBattleCadenceSweepParity = nextParity;
+
+    if (!wasLocked) {
+      try {
+        setElementClass(battleActions, 'is-cadence-locked', true);
+      } catch {
+        // Guard frozen or throwing classList/className stubs
+      }
+      try {
+        const ds = battleActions.dataset;
+        if (ds != null && typeof ds === 'object') {
+          ds.cadenceLocked = 'true';
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof battleActions.setAttribute === 'function') {
+          battleActions.setAttribute('data-cadence-locked', 'true');
+        }
+      } catch {
+        // Guard throwing setAttribute stubs
+      }
+    }
+
+    if (parityChanged) {
+      try {
+        setElementClass(battleActions, 'is-cadence-locked--alt', nextParity === 'b');
+      } catch {
+        // Guard frozen or throwing classList/className stubs
+      }
+      try {
+        const ds = battleActions.dataset;
+        if (ds != null && typeof ds === 'object') {
+          ds.cadenceSweep = nextParity;
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof battleActions.setAttribute === 'function') {
+          battleActions.setAttribute('data-cadence-sweep', nextParity);
+        }
+      } catch {
+        // Guard throwing setAttribute stubs
+      }
+    }
   }
 
   function syncInspectedPartySlotClass(activeIdx: number | null): void {
@@ -4925,6 +5028,7 @@ export function mountHud(
         lastBattleActionsDense = false;
         battleActions.classList.remove('nc-battle-actions--dense');
       }
+      applyBattleCadenceLocked(false);
       if (lastBattleActionHintKey !== 'hidden') {
         lastBattleActionHintKey = 'hidden';
         battleActionHint.hidden = true;
@@ -5427,6 +5531,9 @@ export function mountHud(
 
     if (battleActions.hidden !== !hasInteractiveActions) {
       battleActions.hidden = !hasInteractiveActions;
+    }
+    if (!hasInteractiveActions) {
+      applyBattleCadenceLocked(false);
     }
     if (hasInteractiveActions) {
       const hasExplicitSkills = activeSkillsList !== null;
@@ -6525,6 +6632,9 @@ export function mountHud(
     }
 
     const actionsVisible = !bindingBar.hidden && !battleActions.hidden;
+    if (!lastIsLiveBattlePhase || hudAlpha < 1 || !actionsVisible) {
+      applyBattleCadenceLocked(false);
+    }
     const highlightSkill0 =
       actionsVisible &&
       lastOnboardingHighlightAction === 'skill0' &&
@@ -6568,6 +6678,16 @@ export function mountHud(
       return;
     }
     applyBattleHudAlpha(alpha);
+  }
+
+  function setBattleCadenceLocked(
+    locked: boolean,
+    sweepParity?: BattleCadenceSweepParity,
+  ): void {
+    if (destroyed) {
+      return;
+    }
+    applyBattleCadenceLocked(locked, sweepParity);
   }
 
   function clearSkillInspect(): void {
@@ -7116,6 +7236,7 @@ export function mountHud(
     lastSkillSlotKeys.fill('');
     lastTargetBtnKey = 'hidden';
     lastBattleActionsDense = false;
+    applyBattleCadenceLocked(false);
     lastPactBtnKey = '';
     lastFleeBtnKey = '';
     lastBattleActionHintKey = 'hidden';
@@ -7163,5 +7284,13 @@ export function mountHud(
     setMixerOpen(false);
   }
 
-  return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, closeMixer, destroy };
+  return {
+    update,
+    setBattleHudAlpha,
+    setBattleCadenceLocked,
+    cycleSkillInspect,
+    clearSkillInspect,
+    closeMixer,
+    destroy,
+  };
 }

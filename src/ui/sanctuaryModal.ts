@@ -14,6 +14,7 @@ import type { SanctuaryPromptView } from './viewModel';
 
 export interface SanctuaryModalCallbacks {
   readonly onChoose: (choice: SanctuaryChoice) => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface SanctuaryModalController {
@@ -276,24 +277,32 @@ export function mountSanctuaryModal(
       const active = typeof document !== 'undefined' ? document.activeElement : null;
       const activeIndex = focusables.indexOf(active as HTMLButtonElement);
       const insideModal = activeIndex >= 0 || active === dialog;
+      let targetBtn: HTMLButtonElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
           last.focus?.();
+          targetBtn = last;
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
+          targetBtn = focusables[activeIndex - 1] ?? null;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         first.focus?.();
+        targetBtn = first;
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
+        targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
+      }
+      if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
+        callbacks.onUiSound?.('focus');
       }
       return;
     }
@@ -326,6 +335,9 @@ export function mountSanctuaryModal(
       const targetBtn = focusables[nextIdx];
       if (targetBtn) {
         targetBtn.focus?.();
+        if (focusables.length > 1 || targetBtn !== active) {
+          callbacks.onUiSound?.('focus');
+        }
       }
       return;
     }

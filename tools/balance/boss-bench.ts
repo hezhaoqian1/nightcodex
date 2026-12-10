@@ -302,6 +302,11 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
     const rWins = assertNonNegInt(r.wins, 'wins', i);
     const rLosses = assertNonNegInt(r.losses, 'losses', i);
     const rTimeouts = assertNonNegInt(r.timeouts, 'timeouts', i);
+    if (rWins + rLosses + rTimeouts !== rFights) {
+      throw new RangeError(
+        `Inconsistent outcome counts at row index ${String(i)}: wins(${String(rWins)})+losses(${String(rLosses)})+timeouts(${String(rTimeouts)}) !== fights(${String(rFights)})`,
+      );
+    }
     const rAvgTurns = assertFiniteNonNeg(r.avgTurns, 'avgTurns', i);
     const rAvgDmg = assertFiniteNonNeg(r.avgPartyDamage, 'avgPartyDamage', i);
     const rAvgFainted = assertFiniteNonNeg(r.avgPartyFainted, 'avgPartyFainted', i);
@@ -316,6 +321,11 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
     const rTele = assertNonNegInt(r.ultimatesTelegraphed, 'ultimatesTelegraphed', i);
     const rInter = assertNonNegInt(r.ultimatesInterrupted, 'ultimatesInterrupted', i);
     const rUnl = assertNonNegInt(r.ultimatesUnleashed, 'ultimatesUnleashed', i);
+    if (rInter + rUnl > rTele) {
+      throw new RangeError(
+        `Inconsistent ultimate counts at row index ${String(i)}: interrupted(${String(rInter)})+unleashed(${String(rUnl)}) > telegraphed(${String(rTele)})`,
+      );
+    }
     if (r.floor !== 3 && r.floor !== 5) {
       throw new RangeError(`Invalid floor at row index ${String(i)}: ${safeFormatValue(r.floor)}`);
     }
@@ -438,6 +448,14 @@ export function formatBossBenchMarkdown(report: BossBenchReport): string {
 }
 
 export function parseCliArgs(argv: readonly string[]): { readonly options: BossBenchOptions; readonly json: boolean; readonly help: boolean } {
+  if (!Array.isArray(argv) || argv.length > 1024) {
+    throw new RangeError('Invalid argv: expected a dense array of string arguments.');
+  }
+  for (let i = 0; i < argv.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(argv, i) || typeof argv[i] !== 'string') {
+      throw new RangeError(`Invalid argv[${String(i)}]: expected a string.`);
+    }
+  }
   let runs = DEFAULT_RUNS, seed = DEFAULT_SEED, json = false, help = false, relicSynergyMode = false;
   let bossIds: BossCaseId[] | undefined, profiles: BenchProfileId[] | undefined;
   const parseUintFlag = (raw: string, flag: string, min: number): number => {

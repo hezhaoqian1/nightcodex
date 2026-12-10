@@ -1577,7 +1577,19 @@ function printUsage(): void {
   );
 }
 
+function assertValidCliArgs(args: unknown): asserts args is readonly string[] {
+  if (!Array.isArray(args) || args.length > 1024) {
+    throw new RangeError('Invalid args: expected a dense array of string arguments.');
+  }
+  for (let i = 0; i < args.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(args, i) || typeof args[i] !== 'string') {
+      throw new RangeError(`Invalid args[${String(i)}]: expected a string.`);
+    }
+  }
+}
+
 export function findUnknownFlags(args: readonly string[]): readonly string[] {
+  assertValidCliArgs(args);
   const knownFlags = new Set([
     '--verbose',
     '--all-diffs',
@@ -1589,13 +1601,17 @@ export function findUnknownFlags(args: readonly string[]): readonly string[] {
     '-h',
   ]);
   const knownPrefixes = ['--scenario=', '--seeds=', '--max-floors='];
-  return args.filter(
-    (arg) =>
-      !knownFlags.has(arg) && !knownPrefixes.some((prefix) => arg.startsWith(prefix)),
-  );
+  const unknown: string[] = [];
+  for (const arg of args) {
+    if (!knownFlags.has(arg) && !knownPrefixes.some((prefix) => arg.startsWith(prefix))) {
+      unknown.push(arg);
+    }
+  }
+  return unknown;
 }
 
 export function parseParityCliArgs(args: readonly string[]): ParityCliParseResult {
+  assertValidCliArgs(args);
   if (args.includes('--help') || args.includes('-h')) {
     return { kind: 'help' };
   }
@@ -1692,6 +1708,7 @@ export function parseParityCliArgs(args: readonly string[]): ParityCliParseResul
         return { kind: 'error', message: 'Invalid value for --scenario: expected at least one scenario ID.' };
       }
       const parsedScenarios: string[] = [];
+      const seenScenarios = new Set<string>();
       const unknownScenarios: string[] = [];
       for (const part of raw.split(',')) {
         const trimmed = part.trim();
@@ -1700,7 +1717,8 @@ export function parseParityCliArgs(args: readonly string[]): ParityCliParseResul
         }
         if (!KNOWN_SCENARIO_IDS.has(trimmed)) {
           unknownScenarios.push(trimmed);
-        } else {
+        } else if (!seenScenarios.has(trimmed)) {
+          seenScenarios.add(trimmed);
           parsedScenarios.push(trimmed);
         }
       }

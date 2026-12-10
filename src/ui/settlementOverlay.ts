@@ -23,6 +23,7 @@ export interface SettlementOverlayHandlers {
   readonly onReturnToBaseCamp?: () => void;
   readonly onCardReveal?: (index: number, speciesId: string) => void;
   readonly onUnlockHighlight?: (unlockCount: number) => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface SettlementOverlayUpdateOptions {
@@ -371,7 +372,21 @@ export function mountSettlementOverlay(
     if (event.defaultPrevented) {
       return;
     }
-    if (!openState || destroyed || backdrop.hidden || event.key !== 'Tab') {
+    if (!openState || destroyed || backdrop.hidden) {
+      return;
+    }
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
+      return;
+    }
+    const key = event.key ?? '';
+    const code = event.code ?? '';
+    if (key !== 'Tab' && code !== 'Tab') {
       return;
     }
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
@@ -416,24 +431,32 @@ export function mountSettlementOverlay(
     const last = focusables[focusables.length - 1]!;
     const activeIndex = focusables.indexOf(active as HTMLButtonElement);
     const insideModal = activeIndex >= 0 || active === card;
+    let targetBtn: HTMLButtonElement | null = null;
     if (event.shiftKey) {
       if (!insideModal || active === first || active === card) {
         event.preventDefault?.();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         last.focus?.();
+        targetBtn = last;
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
+        targetBtn = focusables[activeIndex - 1] ?? null;
       }
     } else if (!insideModal || active === last) {
       event.preventDefault?.();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
       first.focus?.();
+      targetBtn = first;
     } else {
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
+      targetBtn = active === card ? first : (focusables[activeIndex + 1] ?? null);
+    }
+    if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
+      handlers?.onUiSound?.('focus');
     }
   };
 

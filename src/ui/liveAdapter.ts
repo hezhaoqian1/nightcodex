@@ -172,6 +172,34 @@ function safeNonNegInt(value: number, fallback = 0): number {
   return Math.max(0, Math.floor(value));
 }
 
+function isNonEmptyUid(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function resolveBossUid(bossState: unknown): string | null {
+  if (!isRecord(bossState)) {
+    return null;
+  }
+  return isNonEmptyUid(bossState.bossUid) ? bossState.bossUid : null;
+}
+
+function sanitizeBossPhase(raw: unknown): 1 | 2 | 3 {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return 1;
+  }
+  const floored = Math.floor(raw);
+  if (floored >= 3) return 3;
+  if (floored === 2) return 2;
+  return 1;
+}
+
+function sanitizeBossMaxPhases(raw: unknown, fallback: 2 | 3 = 2): 2 | 3 {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return fallback;
+  }
+  return Math.floor(raw) >= 3 ? 3 : 2;
+}
+
 function bpToTenths(bp: number): number {
   if (!Number.isFinite(bp) || bp <= 0) {
     return 0;
@@ -3417,6 +3445,7 @@ function simulateUnitSwitchIncoming(
       return true;
     };
 
+    const simBossUid = resolveBossUid(battle.bossState);
     const simEnemies: SimEnemyState[] = [];
     const simEnemyByUid = new Map<string, SimEnemyState>();
     for (let i = 0; i < rawBattleEnemies.length; i += 1) {
@@ -3438,9 +3467,11 @@ function simulateUnitSwitchIncoming(
         });
       const isBossChargingOrReleasingIntent =
         foeIntent !== undefined &&
+        simBossUid !== null &&
         isRecord(battle.bossState) &&
         isRecord(battle.bossState.charge) &&
-        foe.uid === battle.bossState.bossUid &&
+        isNonEmptyUid(foe.uid) &&
+        foe.uid === simBossUid &&
         foeIntent.skillId === battle.bossState.charge.ultimateId;
       const isLiveOwnedIntent =
         foeIntent !== undefined &&
@@ -3473,8 +3504,8 @@ function simulateUnitSwitchIncoming(
     const fasterIntents: QualifiedEnemyIntent[] = [];
     const afterSwitchIntents: QualifiedEnemyIntent[] = [];
     const activeBossCharge =
-      isRecord(battle.bossState) && isRecord(battle.bossState.charge)
-        ? { bossUid: battle.bossState.bossUid, charge: battle.bossState.charge }
+      simBossUid !== null && isRecord(battle.bossState) && isRecord(battle.bossState.charge)
+        ? { bossUid: simBossUid, charge: battle.bossState.charge }
         : null;
     const releaseBossCharge =
       activeBossCharge !== null && activeBossCharge.charge.remainingTurns === 1
@@ -3640,8 +3671,9 @@ function simulateUnitSwitchIncoming(
       if (
         statusId === 'weakness' &&
         simBossCharge !== null &&
-        isRecord(battle.bossState) &&
-        enemy.unit.uid === battle.bossState.bossUid
+        simBossUid !== null &&
+        isNonEmptyUid(enemy.unit.uid) &&
+        enemy.unit.uid === simBossUid
       ) {
         bossWeaknessAttemptedDuringTurn = true;
       }
@@ -3669,7 +3701,13 @@ function simulateUnitSwitchIncoming(
 
     const getSimBossHpFloor = (simEnemy: SimEnemyState): number => {
       const bs = battle.bossState;
-      if (!isRecord(bs) || simBossPhase >= bs.maxPhases || simEnemy.unit.uid !== bs.bossUid) {
+      if (
+        !isRecord(bs) ||
+        simBossUid === null ||
+        simBossPhase >= bs.maxPhases ||
+        !isNonEmptyUid(simEnemy.unit.uid) ||
+        simEnemy.unit.uid !== simBossUid
+      ) {
         return 0;
       }
       const floor = resolveSimBossThresholdHp(simEnemy.maxHp, bs.phaseThresholdsBp, simBossPhase);
@@ -4459,8 +4497,9 @@ function simulateUnitSwitchIncoming(
         if (
           hitDmg > 0 &&
           simBossCharge !== null &&
-          isRecord(battle.bossState) &&
-          targetEnemy.unit.uid === battle.bossState.bossUid &&
+          simBossUid !== null &&
+          isNonEmptyUid(targetEnemy.unit.uid) &&
+          targetEnemy.unit.uid === simBossUid &&
           getWuXingAdvantageTarget(skillElement) === targetEnemy.element
         ) {
           bossHitByCounterElementDuringTurn = true;
@@ -4481,8 +4520,9 @@ function simulateUnitSwitchIncoming(
           shieldBroken = prevShield > 0 && targetEnemy.shield === 0;
           if (
             shieldBroken &&
-            isRecord(battle.bossState) &&
-            targetEnemy.unit.uid === battle.bossState.bossUid
+            simBossUid !== null &&
+            isNonEmptyUid(targetEnemy.unit.uid) &&
+            targetEnemy.unit.uid === simBossUid
           ) {
             bossShieldBrokenSinceCheck = true;
           }
@@ -4555,7 +4595,11 @@ function simulateUnitSwitchIncoming(
                   : targetEnemy.shield;
               targetEnemy.shield = Math.max(0, targetEnemy.shield - stripAmt);
               if (targetEnemy.shield === 0) {
-                if (isRecord(battle.bossState) && targetEnemy.unit.uid === battle.bossState.bossUid) {
+                if (
+                  simBossUid !== null &&
+                  isNonEmptyUid(targetEnemy.unit.uid) &&
+                  targetEnemy.unit.uid === simBossUid
+                ) {
                   bossShieldBrokenSinceCheck = true;
                 }
                 if (mods.breakWeaknessEnemyStacks > 0) {
@@ -4856,7 +4900,12 @@ function simulateUnitSwitchIncoming(
         targetEnemy.hp - (effectivePending - blocked),
       );
       const shieldBroken = prevShield > 0 && targetEnemy.shield === 0;
-      if (shieldBroken && isRecord(battle.bossState) && targetEnemy.unit.uid === battle.bossState.bossUid) {
+      if (
+        shieldBroken &&
+        simBossUid !== null &&
+        isNonEmptyUid(targetEnemy.unit.uid) &&
+        targetEnemy.unit.uid === simBossUid
+      ) {
         bossShieldBrokenSinceCheck = true;
       }
       if (targetEnemy.hp <= 0) {
@@ -6455,21 +6504,27 @@ function simulateUnitSwitchIncoming(
     };
 
     const bossBeforeTurn =
-      isRecord(battle.bossState) ? simEnemyByUid.get(battle.bossState.bossUid) : undefined;
+      simBossUid !== null ? simEnemyByUid.get(simBossUid) : undefined;
     let bossWeaknessBeforeCheck = bossBeforeTurn?.statuses.get('weakness') ?? 0;
     let bossChargeLockBeforeCheck = bossBeforeTurn?.statuses.get('charge_lock') ?? 0;
-    let livingAddsBeforeCheck = isRecord(battle.bossState)
-      ? simEnemies.filter((e) => e.unit.uid !== battle.bossState!.bossUid && e.hp > 0).length
-      : 0;
+    let livingAddsBeforeCheck =
+      simBossUid !== null
+        ? simEnemies.filter(
+            (e) =>
+              e !== bossBeforeTurn &&
+              (!isNonEmptyUid(e.unit.uid) || e.unit.uid !== simBossUid) &&
+              e.hp > 0,
+          ).length
+        : 0;
 
     let bossChargeInterruptedBySwitch = false;
     let bossChargeConsumed = false;
     const resolveSimBossPostAction = (): void => {
       const bs = battle.bossState;
-      if (!isRecord(bs)) {
+      if (!isRecord(bs) || simBossUid === null) {
         return;
       }
-      const bossSimNow = simEnemyByUid.get(bs.bossUid);
+      const bossSimNow = simEnemyByUid.get(simBossUid);
       if (bossSimNow === undefined || bossSimNow.hp <= 0) {
         bossShieldBrokenSinceCheck = false;
         bossHitByCounterElementDuringTurn = false;
@@ -6487,7 +6542,10 @@ function simulateUnitSwitchIncoming(
         const chargeLockNow = bossSimNow.statuses.get('charge_lock') ?? 0;
         const chargeLockIncreasedDuringTurn = chargeLockNow > bossChargeLockBeforeCheck;
         const livingAddsNow = simEnemies.filter(
-          (e) => e.unit.uid !== bs.bossUid && e.hp > 0,
+          (e) =>
+            e !== bossSimNow &&
+            (!isNonEmptyUid(e.unit.uid) || e.unit.uid !== simBossUid) &&
+            e.hp > 0,
         ).length;
         const addClearedDuringTurn = livingAddsBeforeCheck > 0 && livingAddsNow === 0;
         const requiredWeakness = Math.max(
@@ -6769,7 +6827,10 @@ function simulateUnitSwitchIncoming(
       bossWeaknessBeforeCheck = bossSimNow.statuses.get('weakness') ?? 0;
       bossChargeLockBeforeCheck = bossSimNow.statuses.get('charge_lock') ?? 0;
       livingAddsBeforeCheck = simEnemies.filter(
-        (e) => e.unit.uid !== bs.bossUid && e.hp > 0,
+        (e) =>
+          e !== bossSimNow &&
+          (!isNonEmptyUid(e.unit.uid) || e.unit.uid !== simBossUid) &&
+          e.hp > 0,
       ).length;
     };
 
@@ -7117,14 +7178,19 @@ function simulateUnitSwitchIncoming(
             if (
               prevEnemyShield > 0 &&
               simEnemy.shield === 0 &&
-              isRecord(battle.bossState) &&
-              simEnemy.unit.uid === battle.bossState.bossUid
+              simBossUid !== null &&
+              isNonEmptyUid(simEnemy.unit.uid) &&
+              simEnemy.unit.uid === simBossUid
             ) {
               bossShieldBrokenSinceCheck = true;
             }
             simEnemy.hp = Math.max(getSimBossHpFloor(simEnemy), simEnemy.hp - (enemyDot - enemyBlocked));
             simEnemy.statuses.set('corrode', Math.max(0, enemyCorrode - 1));
-            if (isRecord(battle.bossState) && simEnemy.unit.uid === battle.bossState.bossUid) {
+            if (
+              simBossUid !== null &&
+              isNonEmptyUid(simEnemy.unit.uid) &&
+              simEnemy.unit.uid === simBossUid
+            ) {
               resolveSimBossPostAction();
             }
             if (simEnemy.hp <= 0) {
@@ -10240,6 +10306,7 @@ function formatWhisperForEvent(
   index: ContentIndex,
   prefix: string,
   partyUnchangedOnPact = false,
+  eventIndex?: number,
 ): string | null {
   if (!ev || typeof ev.type !== 'string') {
     return null;
@@ -10273,11 +10340,34 @@ function formatWhisperForEvent(
         return null;
       }
       const encounters = Array.isArray(dungeon.encounters) ? dungeon.encounters : [];
-      const enc = encounters.find((e) => isRecord(e) && e.id === ev.encounterId);
-      const fallbackId = typeof ev.encounterId === 'string' ? ev.encounterId : '';
+      const enc = isNonEmptyUid(ev.encounterId)
+        ? encounters.find((e) => isRecord(e) && e.id === ev.encounterId)
+        : undefined;
       const speciesKey =
-        isRecord(enc) && typeof enc.speciesId === 'string' ? enc.speciesId : fallbackId;
-      const name = resolveNameWithIndex(speciesKey, index);
+        isRecord(enc) && typeof enc.speciesId === 'string' ? enc.speciesId.trim() : '';
+      const maskedName =
+        isRecord(enc) && enc.tier === 'boss'
+          ? '未知镇守'
+          : isRecord(enc) && enc.tier === 'elite'
+            ? '未知精锐'
+            : '未知夜兽';
+      let name = maskedName;
+      if (speciesKey.length > 0) {
+        const codexEntries =
+          isRecord(state.codex) && isRecord(state.codex.entries) ? state.codex.entries : null;
+        let discovered = true;
+        if (codexEntries !== null) {
+          const entry = Object.prototype.hasOwnProperty.call(codexEntries, speciesKey)
+            ? codexEntries[speciesKey]
+            : undefined;
+          discovered =
+            isRecord(entry) &&
+            (safeNonNegInt(entry.seenCount, 0) > 0 || safeNonNegInt(entry.pactedCount, 0) > 0);
+        }
+        if (discovered) {
+          name = resolveNameWithIndex(speciesKey, index);
+        }
+      }
       if (ev.aiState === 'chasing') {
         if (!isFinitePoint(dungeon.playerPos)) {
           return `${prefix}${name} 追击至 (${ev.to.x}, ${ev.to.y})`;
@@ -10319,7 +10409,11 @@ function formatWhisperForEvent(
         isRecord(state.battle) && Array.isArray(state.battle.enemies)
           ? state.battle.enemies
           : [];
-      const bossEnemy = bossEnemies.find((e) => isRecord(e) && e.uid === ev.bossUid);
+      const evBossUid = isNonEmptyUid(ev.bossUid) ? ev.bossUid : resolveBossUid(bossState);
+      const bossEnemy =
+        evBossUid !== null
+          ? bossEnemies.find((e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === evBossUid)
+          : undefined;
       const bossElement = bossEnemy?.element ?? ev.element;
       const archId =
         bossState?.archetypeId ??
@@ -10335,7 +10429,12 @@ function formatWhisperForEvent(
       const hasLivingAdds =
         bossEnemies.length > 0
           ? bossEnemies.some(
-              (e) => isRecord(e) && e.uid !== ev.bossUid && Number.isFinite(e.hp) && e.hp > 0,
+              (e) =>
+                isRecord(e) &&
+                e !== bossEnemy &&
+                (evBossUid === null || !isNonEmptyUid(e.uid) || e.uid !== evBossUid) &&
+                Number.isFinite(e.hp) &&
+                e.hp > 0,
             )
           : true;
       const inferredChargePhase: 1 | 2 | 3 =
@@ -10511,18 +10610,30 @@ function formatWhisperForEvent(
       return `${prefix}第 ${ev.floor} 层镇守「${meta.bossTitle}」${outcomeText} · 石阶解封${rewardSuffix}`;
     }
     case 'shield_broken': {
+      if (!isNonEmptyUid(ev.targetUid)) {
+        return `${prefix}护盾碎裂`;
+      }
+      const targetUid = ev.targetUid;
       const safeMembers =
         isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
-      const brokenAlly = safeMembers.find((m) => isRecord(m) && m.uid === ev.targetUid);
+      const brokenAlly = safeMembers.find(
+        (m) => isRecord(m) && isNonEmptyUid(m.uid) && m.uid === targetUid,
+      );
       if (brokenAlly !== undefined) {
         const allyName = resolveNameWithIndex(brokenAlly.speciesId, index);
         return `${prefix}我方「${allyName}」护盾碎裂！`;
       }
       const safeEnemies =
         isRecord(state.battle) && Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
-      const brokenFoe = safeEnemies.find((e) => isRecord(e) && e.uid === ev.targetUid);
+      const brokenFoe = safeEnemies.find(
+        (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === targetUid,
+      );
       if (brokenFoe !== undefined) {
         const foeName = resolveNameWithIndex(brokenFoe.speciesId, index);
+        const safeLastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+        if (isEotDotThinShieldBreak(ev, state, safeLastEvents, eventIndex)) {
+          return `${prefix}敌兽「${foeName}」薄盾蚀碎`;
+        }
         return `${prefix}敌兽「${foeName}」护盾碎裂！破绽大开`;
       }
       return `${prefix}护盾碎裂！破绽大开`;
@@ -10563,6 +10674,8 @@ function formatWhisperForEvent(
             isRecord(e) &&
             e.type === 'boss_ultimate_unleashed' &&
             e.ultimateId === ev.skillId &&
+            isNonEmptyUid(ev.actorUid) &&
+            isNonEmptyUid(e.bossUid) &&
             e.bossUid === ev.actorUid,
         ) ??
         safeLastEvents.find(
@@ -10593,10 +10706,14 @@ function formatWhisperForEvent(
         isRecord(state.battle) && isRecord(state.battle.bossState)
           ? state.battle.bossState
           : undefined;
+      const attackBossUid = resolveBossUid(attackBossState);
       const bossPhase: 1 | 2 | 3 | undefined =
         ultPhase ??
-        (attackBossState !== undefined && ev.actorUid === attackBossState.bossUid
-          ? attackBossState.phase
+        (attackBossState !== undefined &&
+        attackBossUid !== null &&
+        isNonEmptyUid(ev.actorUid) &&
+        ev.actorUid === attackBossUid
+          ? sanitizeBossPhase(attackBossState.phase)
           : undefined);
       const skillName = resolveSkillDisplayName(ev.skillId, index, bossPhase);
       const relTag =
@@ -10975,6 +11092,104 @@ function formatWhisperForEvent(
   }
 }
 
+function isShieldBrokenOnFaintedBattleUnit(
+  ev: Extract<SimEvent, { readonly type: 'shield_broken' }>,
+  state: RunState,
+  lastEvents: readonly SimEvent[],
+): boolean {
+  if (!isNonEmptyUid(ev.targetUid)) {
+    return false;
+  }
+  const targetUid = ev.targetUid;
+  for (let i = 0; i < lastEvents.length; i += 1) {
+    const other = lastEvents[i];
+    if (
+      isRecord(other) &&
+      other.type === 'unit_fainted' &&
+      isNonEmptyUid(other.uid) &&
+      other.uid === targetUid
+    ) {
+      return true;
+    }
+  }
+  if (isRecord(state.battle) && Array.isArray(state.battle.enemies)) {
+    const matchedEnemy = state.battle.enemies.find(
+      (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === targetUid,
+    );
+    if (matchedEnemy !== undefined && (!Number.isFinite(matchedEnemy.hp) || matchedEnemy.hp <= 0)) {
+      return true;
+    }
+  }
+  if (isRecord(state.party) && Array.isArray(state.party.members)) {
+    const matchedAlly = state.party.members.find(
+      (m) => isRecord(m) && isNonEmptyUid(m.uid) && m.uid === targetUid,
+    );
+    if (matchedAlly !== undefined && (!Number.isFinite(matchedAlly.hp) || matchedAlly.hp <= 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isEotDotThinShieldBreak(
+  ev: Extract<SimEvent, { readonly type: 'shield_broken' }>,
+  state: RunState,
+  lastEvents: readonly SimEvent[],
+  eventIndex?: number,
+): boolean {
+  if (state.phase !== 'battle' || !isRecord(state.battle) || !isNonEmptyUid(ev.targetUid)) {
+    return false;
+  }
+  const targetUid = ev.targetUid;
+  const safeEnemies = Array.isArray(state.battle.enemies) ? state.battle.enemies : [];
+  const brokenFoe = safeEnemies.find(
+    (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === targetUid,
+  );
+  if (brokenFoe === undefined || !Number.isFinite(brokenFoe.hp) || brokenFoe.hp <= 0) {
+    return false;
+  }
+  const breakIdx =
+    typeof eventIndex === 'number' &&
+    Number.isInteger(eventIndex) &&
+    eventIndex >= 0 &&
+    eventIndex < lastEvents.length &&
+    lastEvents[eventIndex] === ev
+      ? eventIndex
+      : lastEvents.lastIndexOf(ev);
+  if (breakIdx <= 0) {
+    return false;
+  }
+  let hasShieldBreakingStatusDamage = false;
+  let hasDirectAttack = false;
+  for (let i = 0; i < breakIdx; i += 1) {
+    const other = lastEvents[i];
+    if (!isRecord(other)) continue;
+    if (
+      other.type === 'shield_broken' &&
+      isNonEmptyUid(other.targetUid) &&
+      other.targetUid === targetUid
+    ) {
+      hasShieldBreakingStatusDamage = false;
+    } else if (
+      other.type === 'status_damage' &&
+      isNonEmptyUid(other.targetUid) &&
+      other.targetUid === targetUid &&
+      typeof other.blockedByShield === 'number' &&
+      Number.isFinite(other.blockedByShield) &&
+      other.blockedByShield > 0
+    ) {
+      hasShieldBreakingStatusDamage = true;
+    } else if (
+      other.type === 'attack_resolved' &&
+      isNonEmptyUid(other.targetUid) &&
+      other.targetUid === targetUid
+    ) {
+      hasDirectAttack = true;
+    }
+  }
+  return hasShieldBreakingStatusDamage && !hasDirectAttack;
+}
+
 const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'pact_resolved',
   'boss_appeared',
@@ -11314,7 +11529,7 @@ function formatLatestWhisper(
     ) {
       continue;
     }
-    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
+    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
     if (line !== null) return line;
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
@@ -11322,13 +11537,24 @@ function formatLatestWhisper(
     if (!isRecord(ev) || !SECONDARY_HEADLINE_EVENT_TYPES.has(ev.type)) {
       continue;
     }
-    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
+    if (
+      ev.type === 'shield_broken' &&
+      (!isNonEmptyUid(ev.targetUid) ||
+        isShieldBrokenOnFaintedBattleUnit(ev, state, lastEvents) ||
+        isEotDotThinShieldBreak(ev, state, lastEvents, i))
+    ) {
+      continue;
+    }
+    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
     if (line !== null) return line;
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
     const ev = lastEvents[i];
     if (!isRecord(ev)) continue;
-    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
+    if (ev.type === 'shield_broken' && isShieldBrokenOnFaintedBattleUnit(ev, state, lastEvents)) {
+      continue;
+    }
+    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact, i);
     if (line !== null) return line;
   }
   return null;
@@ -11341,8 +11567,11 @@ function projectEnemyIntent(
   bossState?: BossBattleState,
 ): EnemyIntentView {
   const def = index.skillsById.get(intent.skillId);
+  const bossUid = resolveBossUid(bossState);
+  const isBossIntentActor =
+    bossUid !== null && isNonEmptyUid(intent.actorUid) && intent.actorUid === bossUid;
   const bossPhase =
-    isRecord(bossState) && intent.actorUid === bossState.bossUid ? bossState.phase : undefined;
+    isBossIntentActor && isRecord(bossState) ? sanitizeBossPhase(bossState.phase) : undefined;
   const skillName =
     def?.name ??
     resolveBossUltimateDisplayName(intent.skillId, bossPhase) ??
@@ -11396,10 +11625,10 @@ function projectEnemyIntent(
     };
   }
   const isPiercingBossUlt =
+    isBossIntentActor &&
     isRecord(bossState) &&
     isRecord(bossState.charge) &&
     bossState.charge.pierceShield === true &&
-    intent.actorUid === bossState.bossUid &&
     intent.skillId === bossState.charge.ultimateId;
   if (intent.targetRow === 'all') {
     // Player back-row allies hit by enemy AoE take BACK_ROW_DAMAGE_BP (60%), per src/sim/battle/effects.ts:292-295
@@ -12751,7 +12980,7 @@ function projectBattle(
     livingFrontIdx >= 0 ? livingFrontIdx : firstLivingIdx >= 0 ? firstLivingIdx : 0;
 
   const defaultRawPactTarget =
-    (typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.length > 0
+    (isNonEmptyUid(battle.pactTargetUid)
       ? rawEnemies.find((enemy) => enemy.uid === battle.pactTargetUid && enemy.hp > 0)
       : undefined) ??
     rawEnemies.find((enemy) => enemy.hp > 0) ??
@@ -12778,17 +13007,35 @@ function projectBattle(
   const isSameEnemy = (a: CreatureInstance | null, b: CreatureInstance | null): boolean =>
     a !== null &&
     b !== null &&
-    (a === b || (typeof a.uid === 'string' && a.uid.length > 0 && a.uid === b.uid));
+    (a === b || (isNonEmptyUid(a.uid) && isNonEmptyUid(b.uid) && a.uid === b.uid));
 
-  const bossUid =
-    isRecord(battle.bossState) &&
-    typeof battle.bossState.bossUid === 'string' &&
-    battle.bossState.bossUid.length > 0
-      ? battle.bossState.bossUid
-      : null;
-  const isBossEnemy = (candidate: CreatureInstance): boolean =>
-    battle.isBoss &&
-    (bossUid !== null ? candidate.uid === bossUid : isSameEnemy(firstValidEnemy, candidate));
+  const hasBossState = isRecord(battle.bossState);
+  const bossUid = resolveBossUid(battle.bossState);
+  const rawBossPhaseForLock = hasBossState ? sanitizeBossPhase(battle.bossState!.phase) : 1;
+  const bossMaxPhasesForLock: 2 | 3 = hasBossState
+    ? sanitizeBossMaxPhases(
+        battle.bossState!.maxPhases,
+        getBossPresentationMeta(battle.bossState!.archetypeId, rawBossPhaseForLock).maxPhases,
+      )
+    : 2;
+  const bossPhaseForLock: 1 | 2 | 3 =
+    rawBossPhaseForLock > bossMaxPhasesForLock ? bossMaxPhasesForLock : rawBossPhaseForLock;
+  const isBossEnemy = (candidate: CreatureInstance): boolean => {
+    if (!battle.isBoss) {
+      return false;
+    }
+    if (hasBossState) {
+      return bossUid !== null && isNonEmptyUid(candidate.uid) && candidate.uid === bossUid;
+    }
+    return isSameEnemy(firstValidEnemy, candidate);
+  };
+  const isEnemyPhaseLocked = (candidate: CreatureInstance | null): boolean =>
+    hasBossState &&
+    bossUid !== null &&
+    candidate !== null &&
+    isNonEmptyUid(candidate.uid) &&
+    candidate.uid === bossUid &&
+    bossPhaseForLock < bossMaxPhasesForLock;
 
   const pactFactors = battle.pactFactors;
 
@@ -12805,12 +13052,7 @@ function projectBattle(
       speciesDef?.bondCondition ??
       (isBossUnit ? { kind: 'shield_broken' } : undefined);
     const bondProgress = computeEnemyBondProgress(enemy, speciesDef, battle, effectiveCondition);
-    const enemyPhaseLocked =
-      isRecord(battle.bossState) &&
-      typeof battle.bossState.bossUid === 'string' &&
-      battle.bossState.bossUid.length > 0 &&
-      battle.bossState.bossUid === enemy.uid &&
-      battle.bossState.phase < battle.bossState.maxPhases;
+    const enemyPhaseLocked = isEnemyPhaseLocked(enemy);
     const effectiveBondBadge = enemyPhaseLocked
       ? { label: `待入终阶`, met: false }
       : bondProgress?.badge;
@@ -12878,12 +13120,7 @@ function projectBattle(
       bondCondition !== null
         ? computeEnemyBondProgress(rawPactTarget, speciesDef, battle, bondCondition)
         : null;
-    const pactTargetPhaseLocked =
-      isRecord(battle.bossState) &&
-      typeof battle.bossState.bossUid === 'string' &&
-      battle.bossState.bossUid.length > 0 &&
-      battle.bossState.bossUid === rawPactTarget.uid &&
-      battle.bossState.phase < battle.bossState.maxPhases;
+    const pactTargetPhaseLocked = isEnemyPhaseLocked(rawPactTarget);
     const conditionMet =
       !pactTargetPhaseLocked &&
       (bondCondition === null || bondCondition.kind === 'none'
@@ -12945,13 +13182,7 @@ function projectBattle(
           index,
         )
       : null;
-  const isPactTargetPhaseLocked =
-    isRecord(battle.bossState) &&
-    typeof battle.bossState.bossUid === 'string' &&
-    battle.bossState.bossUid.length > 0 &&
-    rawPactTarget !== null &&
-    battle.bossState.bossUid === rawPactTarget.uid &&
-    battle.bossState.phase < battle.bossState.maxPhases;
+  const isPactTargetPhaseLocked = isEnemyPhaseLocked(rawPactTarget);
   const showPhaseLockLabel =
     isPactTargetPhaseLocked &&
     (effectivePactFactors?.bondCondition == null ||
@@ -12983,10 +13214,10 @@ function projectBattle(
             ...(relicAffixBonusDetails.length > 0 ? { relicAffixBonusDetails } : {}),
           },
           bondConditionLabel: showPhaseLockLabel
-            ? `需先将镇守压入终阶（当前 ${battle.bossState!.phase}/${battle.bossState!.maxPhases} 阶）`
+            ? `需先将镇守压入终阶（当前 ${bossPhaseForLock}/${bossMaxPhasesForLock} 阶）`
             : formatBondConditionLabel(effectivePactFactors.bondCondition),
           bondConditionProgress: showPhaseLockLabel
-            ? `${battle.bossState!.phase}/${battle.bossState!.maxPhases}阶`
+            ? `${bossPhaseForLock}/${bossMaxPhasesForLock}阶`
             : (pactBondProgress?.progress ?? null),
           conditionMet: !isPactTargetPhaseLocked && effectivePactFactors.conditionMet,
           attemptsRemaining,
@@ -13012,8 +13243,8 @@ function projectBattle(
     activeAlly !== null ? Math.max(0, partyViews.indexOf(activeAlly)) : 0;
 
   const deferredUltimateBossUid =
-    isRecord(battle.bossState) && isRecord(battle.bossState.charge)
-      ? battle.bossState.bossUid
+    bossUid !== null && isRecord(battle.bossState) && isRecord(battle.bossState.charge)
+      ? bossUid
       : null;
 
   const queueEntries: {
@@ -13042,7 +13273,9 @@ function projectBattle(
         slotIndex: i,
         spd: foe.spd ?? 0,
         isBossUltimateDeferred:
-          deferredUltimateBossUid !== null && foe.instanceId === deferredUltimateBossUid,
+          deferredUltimateBossUid !== null &&
+          isNonEmptyUid(foe.instanceId) &&
+          foe.instanceId === deferredUltimateBossUid,
       });
     }
   }
@@ -13103,7 +13336,7 @@ function projectBattle(
         battle.enemyEnrageStacks,
         Array.isArray(rawIntents) ? rawIntents : [],
         enemyIntents,
-        rawPactTarget?.uid ?? null,
+        rawPactTarget !== null && isNonEmptyUid(rawPactTarget.uid) ? rawPactTarget.uid : null,
         index,
         safePartyMembersForBattle,
         safePartyActiveIndex,
@@ -13154,27 +13387,59 @@ function projectBossStageView(
   relics?: readonly RunState['relics'][number][],
   relicSynergyMode?: boolean,
 ): BossStageHudView | undefined {
+  const bossUid = resolveBossUid(bossState);
+  if (bossUid === null) {
+    return undefined;
+  }
   const safeEnemies = Array.isArray(enemies) ? enemies : [];
-  const bossEnemy =
-    safeEnemies.find((e) => isRecord(e) && e.uid === bossState.bossUid) ??
-    safeEnemies.find((e) => isRecord(e));
+  const bossEnemy = safeEnemies.find(
+    (e) => isRecord(e) && isNonEmptyUid(e.uid) && e.uid === bossUid,
+  );
   if (!bossEnemy) {
     return undefined;
   }
-  const bossFoeView = foes.find((f) => f.instanceId === bossEnemy.uid);
+  const bossFoeView = foes.find(
+    (f) => isRecord(f) && isNonEmptyUid(f.instanceId) && f.instanceId === bossUid,
+  );
   const safeBossClan = sanitizeClan(bossEnemy.clan, bossEnemy.speciesId, index);
   const safeBossElement = sanitizeElement(bossEnemy.element, bossEnemy.speciesId, index);
   const rawCharge = isRecord(bossState.charge) ? bossState.charge : null;
+  const safeChargeElement: Element =
+    rawCharge !== null && isValidElement(rawCharge.element) ? rawCharge.element : safeBossElement;
+  const explicitMaxPhases =
+    typeof bossState.maxPhases === 'number' && Number.isFinite(bossState.maxPhases)
+      ? (Math.floor(bossState.maxPhases) >= 3 ? (3 as const) : (2 as const))
+      : undefined;
+  const rawSafePhase = sanitizeBossPhase(bossState.phase);
+  const clampedPhaseInput: 1 | 2 | 3 =
+    explicitMaxPhases !== undefined && rawSafePhase > explicitMaxPhases
+      ? explicitMaxPhases
+      : rawSafePhase;
   const meta = getBossPresentationMeta(
     bossState.archetypeId,
-    bossState.phase,
+    clampedPhaseInput,
     rawCharge?.ultimateId,
     safeBossElement,
   );
+  const safeMaxPhases: 2 | 3 = explicitMaxPhases ?? meta.maxPhases;
+  const safePhase: 1 | 2 | 3 =
+    clampedPhaseInput > safeMaxPhases ? safeMaxPhases : clampedPhaseInput;
+  const safePhaseThresholdsBp: readonly number[] = Array.isArray(bossState.phaseThresholdsBp)
+    ? bossState.phaseThresholdsBp
+        .filter(
+          (bp): bp is number =>
+            typeof bp === 'number' && Number.isFinite(bp) && bp >= 1 && bp < BP_UNIT_VIEW,
+        )
+        .map((bp) => Math.floor(bp))
+    : meta.phaseThresholdsBp;
   const matchingUltimateIntent =
     rawCharge !== null
       ? rawIntents.find(
-          (it) => isRecord(it) && it.actorUid === bossEnemy.uid && it.skillId === rawCharge.ultimateId,
+          (it) =>
+            isRecord(it) &&
+            isNonEmptyUid(it.actorUid) &&
+            it.actorUid === bossUid &&
+            it.skillId === rawCharge.ultimateId,
         )
       : undefined;
   let computedChargePower = 0;
@@ -13215,15 +13480,15 @@ function projectBossStageView(
           skillPower: 100,
           basePower: rawCharge.basePower,
           powerScaleBp: bossEnemy.powerScaleBp ?? BP_UNIT_VIEW,
-          attackElement: rawCharge.element,
+          attackElement: safeChargeElement,
           defenderDef: previewTarget.def,
-          defenderElement: previewTarget.element,
+          defenderElement: sanitizeElement(previewTarget.element, previewTarget.speciesId, index),
           defenderRow: previewTarget.row,
           rowWeightBp: BP_UNIT_VIEW,
           defenderCorrodeStacks: readClampedStatusStacks(previewTarget, 'corrode', 99),
           defenderVulnerableStacks: readClampedStatusStacks(previewTarget, 'vulnerable', 99),
           attackerWeaknessStacks: clampIntView(bossEnemy.weakness, 0, 5, 0),
-          attackerClan: bossEnemy.clan,
+          attackerClan: safeBossClan,
           attackerHp: bossEnemy.hp,
           attackerMaxHp: bossEnemy.maxHp,
           attackerEmberStacks: readClampedStatusStacks(bossEnemy, 'ember', 99),
@@ -13241,7 +13506,12 @@ function projectBossStageView(
     }
   }
   const hasLivingAdds = safeEnemies.some(
-    (e) => isRecord(e) && e.uid !== bossEnemy.uid && Number.isFinite(e.hp) && e.hp > 0,
+    (e) =>
+      isRecord(e) &&
+      e !== bossEnemy &&
+      (!isNonEmptyUid(e.uid) || e.uid !== bossUid) &&
+      Number.isFinite(e.hp) &&
+      e.hp > 0,
   );
   const safeBossHp = safeNonNegInt(bossEnemy.hp, 0);
   const isBossPacted = bossState.bossPacted === true;
@@ -13275,13 +13545,8 @@ function projectBossStageView(
     !isBossDefeated && rawCharge !== null
       ? {
           ultimateId: rawCharge.ultimateId,
-          ultimateName: getBossPresentationMeta(
-            bossState.archetypeId,
-            bossState.phase,
-            rawCharge.ultimateId,
-            safeBossElement,
-          ).ultimateName,
-          element: isValidElement(rawCharge.element) ? rawCharge.element : safeBossElement,
+          ultimateName: meta.ultimateName,
+          element: safeChargeElement,
           targetRow: rawCharge.targetRow,
           remainingTurns: safeNonNegInt(rawCharge.remainingTurns, 0),
           interruptLabel: chargeInterruptLabel,
@@ -13300,7 +13565,9 @@ function projectBossStageView(
       label: st.shortLabel,
       stacks: st.stacks,
     }));
-  const bossIntent = isBossDefeated ? undefined : enemyIntents.find((it) => it.actorUid === bossEnemy.uid);
+  const bossIntent = isBossDefeated
+    ? undefined
+    : enemyIntents.find((it) => isNonEmptyUid(it.actorUid) && it.actorUid === bossUid);
   const intentSummary = isBossDefeated
     ? (isBossPacted ? '已结契' : '已伏诛')
     : charge === null
@@ -13315,10 +13582,10 @@ function projectBossStageView(
     hp: isBossDefeated ? 0 : safeBossHp,
     maxHp: Math.max(1, safeNonNegInt(bossEnemy.maxHp, 1)),
     shield: isBossDefeated ? 0 : safeNonNegInt(bossEnemy.shield, 0),
-    phase: bossState.phase,
-    maxPhases: bossState.maxPhases,
+    phase: safePhase,
+    maxPhases: safeMaxPhases,
     phaseTitle: meta.phaseTitle,
-    phaseThresholdsBp: bossState.phaseThresholdsBp,
+    phaseThresholdsBp: safePhaseThresholdsBp,
     weakness: isBossDefeated ? 0 : safeNonNegInt(bossEnemy.weakness, 0),
     enrageStacks: isBossDefeated ? 0 : safeNonNegInt(enrageStacks, 0),
     effectiveHostility: Math.max(
@@ -13326,7 +13593,8 @@ function projectBossStageView(
       safeNonNegInt(floorHostility, 0) + safeNonNegInt(bossEnemy.hostility, 0),
     ),
     ...(isBossDefeated ? { statuses: [] as const } : statuses.length > 0 ? { statuses } : {}),
-    isSelectedTarget: !isBossDefeated && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
+    isSelectedTarget:
+      !isBossDefeated && isNonEmptyUid(selectedTargetUid) && selectedTargetUid === bossUid,
     hasLivingAdds,
     charge,
     intentSummary,
