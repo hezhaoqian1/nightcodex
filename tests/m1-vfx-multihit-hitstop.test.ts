@@ -26,6 +26,8 @@ interface RecordedPaint {
   readonly op: 'fill' | 'stroke' | 'fillRect' | 'strokeRect';
   readonly style: string;
   readonly effectiveAlpha: number;
+  readonly worldX: number;
+  readonly worldY: number;
 }
 
 interface RecordedArc {
@@ -59,6 +61,7 @@ interface InternalStageEffect {
   readonly durationMs: number;
   readonly targetId: string | null;
   readonly isCrit?: boolean;
+  readonly element?: ElementId | null;
   readonly suppressCoreFlare?: boolean;
   readonly multiHitIndex?: number;
 }
@@ -373,6 +376,8 @@ function createRecorder(): CanvasRecorder {
         op: 'fill',
         style: fillStyle,
         effectiveAlpha: globalAlpha * parseColorAlpha(fillStyle),
+        worldX: mat.e,
+        worldY: mat.f,
       });
     },
     stroke(): void {
@@ -380,22 +385,30 @@ function createRecorder(): CanvasRecorder {
         op: 'stroke',
         style: strokeStyle,
         effectiveAlpha: globalAlpha * parseColorAlpha(strokeStyle),
+        worldX: mat.e,
+        worldY: mat.f,
       });
     },
     fillRect(x: number, y: number, w: number, h: number): void {
       checkFinite('fillRect', [x, y, w, h]);
+      const wPt = toWorld(x, y);
       paints.push({
         op: 'fillRect',
         style: fillStyle,
         effectiveAlpha: globalAlpha * parseColorAlpha(fillStyle),
+        worldX: wPt.x,
+        worldY: wPt.y,
       });
     },
     strokeRect(x: number, y: number, w: number, h: number): void {
       checkFinite('strokeRect', [x, y, w, h]);
+      const wPt = toWorld(x, y);
       paints.push({
         op: 'strokeRect',
         style: strokeStyle,
         effectiveAlpha: globalAlpha * parseColorAlpha(strokeStyle),
+        worldX: wPt.x,
+        worldY: wPt.y,
       });
     },
     setLineDash(segs: readonly number[]): void {
@@ -1191,5 +1204,362 @@ describe('Phase 1 Slice 1A — Deliverable 3: Boss Charge Interrupt API & Tactic
       unitDir.getUnitTransform('foe_2').hitFlash,
       'canScheduleUnitHitFlashAt must ignore suppressed delayed impact_flash',
     ).toBeGreaterThan(0);
+  });
+});
+
+describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz Flash Clock Projection', () => {
+  it('Path A: projects real wall-clock onset in triggerCrit / triggerShieldBreak / triggerHit so same-target crit(0ms)+crit(20ms) & crit(0ms)+shield_break(20ms) emit 0 #FFF6DF at t=95ms and align flash with strike', () => {
+    // A1. Same-target crit(0ms) + crit(20ms, ultimate): 20ms follow-up actually lands at t=95ms (75ms hitstop + 20ms)
+    //     -> strictly inside (30ms, 334ms) refractory window -> MUST emit 0 #FFF6DF on Canvas2D!
+    const critPairDir = new BattleVfxDirector();
+    critPairDir.trigger(
+      makeEvent({ id: 'rt_a1_lead', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 62 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    critPairDir.trigger(
+      makeEvent({ id: 'rt_a1_follow', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_1', value: 58 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'ultimate',
+        delayMs: 20,
+      },
+    );
+
+    // Advance to t=550ms: lead crit (360ms strike, 400ms particles, 145ms flash) has expired (sim=400ms),
+    // while follow-up ultimate crit (390ms strike, 400ms particles, activated at t=95ms -> ageMs=380ms) is drawing!
+    critPairDir.update(0.095); // land follow-up at t=95ms (starts 75ms crit hitstop [95..170])
+    critPairDir.update(0.455); // t=550ms (total sim=400ms; follow-up ageMs=380ms)
+    const recA1 = createRecorder();
+    critPairDir.draw(recA1.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(recA1, 'Path A1 crit(0ms)+crit(20ms)');
+    expect(recA1.paints.length, 'follow-up crit must still be visibly painting non-ivory geometry').toBeGreaterThan(0);
+    const a1Ivory = recA1.paints.filter((p) => isWarmIvory(p.style));
+    expect(
+      a1Ivory,
+      'crit(20ms) landing at t=95ms after crit(0ms) must emit 0 #FFF6DF paints on Canvas2D',
+    ).toHaveLength(0);
+
+    // A2. Same-target crit(0ms) + shield_break(20ms): frost_ring + hex_shard land at t=95ms -> 0 #FFF6DF!
+    const breakPairDir = new BattleVfxDirector();
+    breakPairDir.trigger(
+      makeEvent({ id: 'rt_a2_lead', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 64 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    breakPairDir.trigger(
+      makeEvent({ id: 'rt_a2_break', kind: 'shield_break', sourceId: 'ally_2', targetId: 'foe_1', value: 0 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        delayMs: 20,
+      },
+    );
+
+    const a2Internals = getInternals(breakPairDir);
+    const a2Frost = a2Internals.stageEffects.find((e) => e.kind === 'frost_ring');
+    expect(a2Frost?.suppressCoreFlare).toBe(true);
+    expect(a2Internals.stageEffects.filter((e) => e.kind === 'impact_flash')).toHaveLength(1);
+
+    // Advance to t=570ms: lead crit expired (sim=400ms), shield_break frost_ring & hex_shard (460ms, ageMs=380ms) active!
+    breakPairDir.update(0.095); // land shield_break at t=95ms (starts 95ms break hitstop [95..190])
+    breakPairDir.update(0.475); // t=570ms (total sim=400ms; frost_ring & hex_shard ageMs=380ms)
+    const recA2 = createRecorder();
+    breakPairDir.draw(recA2.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(recA2, 'Path A2 crit(0ms)+shield_break(20ms)');
+    expect(recA2.paints.length, 'shield_break frost_ring/hex_shard must still paint non-ivory geometry').toBeGreaterThan(0);
+    const a2Ivory = recA2.paints.filter((p) => isWarmIvory(p.style));
+    expect(
+      a2Ivory,
+      'shield_break(20ms) landing at t=95ms after crit(0ms) must emit 0 #FFF6DF paints on Canvas2D',
+    ).toHaveLength(0);
+
+    // A3. Flash/strike alignment: hit(0ms light, targetId: null -> 45ms hitstop, 0 flash) + crit(20ms)
+    //     crit(20ms) IS allowed to flash, and its impact_flash MUST wait until t=65ms (not fire early at t=20ms)!
+    const alignDir = new BattleVfxDirector();
+    alignDir.trigger(
+      makeEvent({ id: 'rt_a3_lead', kind: 'hit', sourceId: 'ally_1', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    alignDir.trigger(
+      makeEvent({ id: 'rt_a3_crit', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_front', value: 52 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    const a3Flash = getInternals(alignDir).stageEffects.find((e) => e.kind === 'impact_flash');
+    expect(a3Flash).toBeDefined();
+    expect(a3Flash!.ageMs, 'impact_flash must align with real wall-clock onset -65ms, not -20ms').toBeCloseTo(
+      -65,
+      4,
+    );
+    alignDir.update(0.03); // t = 30ms (still inside 45ms hitstop -> neither flash nor strike should have fired)
+    expect(a3Flash!.ageMs).toBeLessThan(0);
+    expect(alignDir.getUnitTransform('foe_front').hitFlash).toBe(0);
+  });
+
+  it('Path B: recordExternalFlash(0) projects hitstop-synced ring & particles so hit(0ms light)+triggerBossChargeInterrupt(20ms)+recordExternalFlash(0) emits 0 #FFF6DF at t=65ms', () => {
+    const dir = new BattleVfxDirector();
+    // Light neutral hit (targetId: null -> 45ms hitstop, zero prior flash clocks)
+    dir.trigger(
+      makeEvent({ id: 'rt_b_lead_hit', kind: 'hit', sourceId: 'ally_1', targetId: null, value: 12 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
+        element: 'wood',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    // Boss charge interrupt queued at unfrozen delay 20ms -> actual onset is t = 45 + 20 = 65ms
+    dir.triggerBossChargeInterrupt('boss_1', BATTLE_STAGE_SLOTS.foeFront, 20, {
+      element: 'fire',
+      seed: 1337,
+    });
+    // External flash at t=0ms MUST retroactively suppress boss_interrupt_ring & its ivory shards (65ms in (30ms, 334ms))!
+    dir.recordExternalFlash(0);
+
+    dir.update(0.065); // t = 65ms (15.4Hz after t=0 external flash): ring & shards become active
+    const rec65 = createRecorder();
+    dir.draw(rec65.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec65, 'Path B hit(0ms)+interrupt(20ms)+externalFlash(0) t=65ms');
+    expect(rec65.paints.length, 'ring & shards must still paint non-ivory geometry at t=65ms').toBeGreaterThan(0);
+    const ivoryPaints = rec65.paints.filter((p) => isWarmIvory(p.style));
+    expect(
+      ivoryPaints,
+      'recordExternalFlash(0) must suppress all #FFF6DF paints on hitstop-delayed interrupt ring & shards at t=65ms',
+    ).toHaveLength(0);
+
+    const internals = getInternals(dir);
+    const ring = internals.stageEffects.find((e) => e.kind === 'boss_interrupt_ring');
+    expect(ring?.suppressCoreFlare).toBe(true);
+    expect(internals.stageEffects.filter((e) => e.kind === 'impact_flash')).toHaveLength(0);
+  });
+
+  it('Path C: triggerBossChargeInterrupt(25ms) projects earlier queued syncWithHitstop pendingHitstops from same-target crit(10ms) so Canvas2D emits 0 #FFF6DF on interrupt onset at t=100ms', () => {
+    const dir = new BattleVfxDirector();
+    // Same-target lead crit at 10ms (queues 75ms synced pendingHitstop at t=10ms -> freezes [10ms, 85ms])
+    dir.trigger(
+      makeEvent({ id: 'rt_c_crit10', kind: 'crit', sourceId: 'ally_1', targetId: 'boss_1', value: 66 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 10,
+      },
+    );
+    // Boss interrupt at unfrozen 25ms -> actual wall-clock onset = 10 + 75 + 15 = 100ms (90ms after crit10's flash!)
+    dir.triggerBossChargeInterrupt('boss_1', BATTLE_STAGE_SLOTS.foeFront, 25, {
+      element: 'metal',
+      seed: 2026,
+    });
+
+    // Advance to t=585ms: crit10 (360ms strike, 400ms particles, 145ms flash) has expired (sim since t=10 is 405ms),
+    // while boss_interrupt_ring (420ms, activated at t=100ms -> ageMs=390ms) & shards (400ms) are drawing!
+    dir.update(0.1); // t=100ms: interrupt activates (starts 95ms break hitstop [100..195])
+    dir.update(0.485); // t=585ms (390ms sim after 195ms -> crit10 ageMs=405 expired; interrupt ring ageMs=390 active!)
+    const rec585 = createRecorder();
+    dir.draw(rec585.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec585, 'Path C crit(10ms)+interrupt(25ms)');
+    expect(rec585.paints.length, 'boss_interrupt_ring & shards must still paint non-ivory geometry').toBeGreaterThan(0);
+    const ivoryPaints = rec585.paints.filter((p) => isWarmIvory(p.style));
+    expect(
+      ivoryPaints,
+      'triggerBossChargeInterrupt(25ms) landing at t=100ms after crit(10ms) must emit 0 #FFF6DF paints on Canvas2D',
+    ).toHaveLength(0);
+
+    const internals = getInternals(dir);
+    const ring = internals.stageEffects.find((e) => e.kind === 'boss_interrupt_ring');
+    expect(ring?.suppressCoreFlare).toBe(true);
+    expect(internals.stageEffects.filter((e) => e.kind === 'impact_flash')).toHaveLength(0);
+  });
+
+  it('RedTeam b99e49dd [P1-1]: blocks reverse-polarity cross-hitstop coalescing so light hit(0ms) + crit(20ms) emits 0 #FFF6DF at t=0ms and lands cleanly at t=65ms', () => {
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'rt_b1_light0', kind: 'hit', sourceId: 'ally_1', targetId: null, value: 18 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'rt_b1_crit20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 74 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+
+    // At t=0ms (before crit20 lands at t=65ms), light hit(0ms) must emit strictly 0 #FFF6DF!
+    const rec0 = createRecorder();
+    dir.draw(rec0.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec0, 'b99e49dd P1-1 t=0ms');
+    expect(
+      rec0.paints.filter((p) => isWarmIvory(p.style)),
+      'crit(20ms) delayed by hit(0ms) hitstop must NOT un-suppress t=0ms light hit choreography',
+    ).toHaveLength(0);
+
+    // At t=65ms (45ms hitstop + 20ms delay), crit20 lands with its single synchronized impact_flash & strike
+    dir.update(0.065);
+    const rec65 = createRecorder();
+    dir.draw(rec65.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec65, 'b99e49dd P1-1 t=65ms');
+    expect(
+      rec65.paints.filter((p) => isWarmIvory(p.style)).length,
+      'crit(20ms) must still fire its synchronized bright impact at t=65ms',
+    ).toBeGreaterThan(0);
+  });
+
+  it('RedTeam b99e49dd [P1-2]: pull-forward suppresses hitstop-pushed prevAgeMs=-20 choreography AND delayed #FFF6DF particles across both 20ms+0ms and 40ms+0ms out-of-order crits', () => {
+    // Case 1: crit(20ms, metal, ultimate) followed by crit(0ms, fire, heavy) — prevAgeMs=-20 pushed to real -95ms by crit(0ms) 75ms hitstop
+    const dir20 = new BattleVfxDirector();
+    dir20.trigger(
+      makeEvent({ id: 'rt_b2_c20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 64 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'ultimate',
+        delayMs: 20,
+      },
+    );
+    dir20.trigger(
+      makeEvent({ id: 'rt_b2_c0', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_1', value: 68 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    // Superseded crit(20ms) strike_arc & metal particles MUST have suppressCoreFlare = true immediately after pull-forward
+    const dir20SupersededStrike = getInternals(dir20).stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.element === 'metal',
+    );
+    expect(dir20SupersededStrike?.suppressCoreFlare).toBe(true);
+
+    dir20.update(0.095); // crit(20ms) lands at t=95ms (starts second 75ms hitstop [95..170])
+    dir20.update(0.455); // t=550ms (sim=400ms -> crit(0ms) fire strike/particles expired; crit(20ms) metal ultimate active!)
+    const rec20 = createRecorder();
+    dir20.draw(rec20.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec20, 'b99e49dd P1-2 crit(20ms)+crit(0ms)');
+    expect(rec20.paints.length).toBeGreaterThan(0);
+    expect(
+      rec20.paints.filter((p) => isWarmIvory(p.style)),
+      'out-of-order crit(20ms)+crit(0ms) must suppress superseded-beat choreography & particles',
+    ).toHaveLength(0);
+
+    // Case 2: crit(40ms, metal, ultimate) followed by crit(0ms, fire, heavy) — verifies delayed #FFF6DF particles are suppressed too
+    const dir40 = new BattleVfxDirector();
+    dir40.trigger(
+      makeEvent({ id: 'rt_b2_c40', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 64 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'ultimate',
+        delayMs: 40,
+      },
+    );
+    dir40.trigger(
+      makeEvent({ id: 'rt_b2_c0b', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_1', value: 68 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    const dir40SupersededStrike = getInternals(dir40).stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.element === 'metal',
+    );
+    expect(dir40SupersededStrike?.suppressCoreFlare).toBe(true);
+
+    dir40.update(0.115); // crit(40ms) lands at t=115ms (starts second 75ms hitstop [115..190])
+    dir40.update(0.445); // t=560ms (sim=410ms -> crit(0ms) fire expired; crit(40ms) metal ultimate active!)
+    const rec40 = createRecorder();
+    dir40.draw(rec40.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec40, 'b99e49dd P1-2 crit(40ms)+crit(0ms)');
+    expect(rec40.paints.length).toBeGreaterThan(0);
+    expect(
+      rec40.paints.filter((p) => isWarmIvory(p.style)),
+      'out-of-order crit(40ms)+crit(0ms) must suppress superseded-beat #FFF6DF particles too',
+    ).toHaveLength(0);
+  });
+
+  it('RedTeam b99e49dd [P1-3]: setUnitHitFlash never rewinds decaying existing.ageMs > 0 or pollutes global <3Hz flash clock on hitstop-delayed follow-up', () => {
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'rt_b3_c0', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 60 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+    dir.update(0.016); // t=16ms -> decaying hitFlash at ageMs=16, hitstopRemainingMs=59
+    const beforeFlashes = (
+      dir as unknown as { hitFlashes: Array<{ unitId: string; ageMs: number }> }
+    ).hitFlashes;
+    expect(beforeFlashes[0]?.ageMs).toBeCloseTo(16, 4);
+
+    // Delayed follow-up at raw delayMs=10 (real onset = 59 + 10 = 69ms, t=85ms)
+    dir.trigger(
+      makeEvent({ id: 'rt_b3_c10', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_1', value: 58 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 10,
+      },
+    );
+
+    const afterFlashes = (
+      dir as unknown as { hitFlashes: Array<{ unitId: string; ageMs: number }> }
+    ).hitFlashes;
+    expect(afterFlashes).toHaveLength(1);
+    expect(
+      afterFlashes[0]?.ageMs,
+      'hitstop-delayed follow-up must NOT rewind decaying UnitHitFlash ageMs > 0 back to 0',
+    ).toBeCloseTo(16, 4);
+    expect(
+      dir.wouldExceedFlashRateAt(324),
+      'global flash clock must remain at t=0ms so t=340ms (>=334ms later) is NOT falsely blocked',
+    ).toBe(false);
   });
 });
