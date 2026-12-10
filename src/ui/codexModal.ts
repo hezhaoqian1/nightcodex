@@ -1223,7 +1223,7 @@ export function mountCodexModal(
 
   function renderDetailPanel(entry: CodexEntryView | null): void {
     const nextDetailSig = computeDetailRenderSignature(entry);
-    if (nextDetailSig === lastDetailRenderSignature && detailPane.children.length > 0) {
+    if (nextDetailSig === lastDetailRenderSignature && (detailPane.children?.length ?? 0) > 0) {
       return;
     }
     lastDetailRenderSignature = nextDetailSig;
@@ -2144,7 +2144,7 @@ export function mountCodexModal(
       const cardToRefocus = renderedCardButtons.find(
         (card) => card.dataset.speciesId === activeCardSpeciesId,
       );
-      cardToRefocus?.focus();
+      cardToRefocus?.focus?.();
     }
 
     if (pendingPortraitQueue.length > 0) {
@@ -2219,7 +2219,7 @@ export function mountCodexModal(
     }
     setSearchQuery('');
     renderCodexView();
-    searchInput.focus();
+    searchInput.focus?.();
     options?.onUiSound?.('focus');
   };
 
@@ -2580,7 +2580,7 @@ export function mountCodexModal(
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
-          last.focus();
+          last.focus?.();
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
@@ -2589,7 +2589,7 @@ export function mountCodexModal(
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
-        first.focus();
+        first.focus?.();
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();

@@ -345,18 +345,32 @@ export function runBossBenchmark(options: BossBenchOptions = {}): BossBenchRepor
   const seed = rawSeed === 0 ? 0 : rawSeed;
   const rawBossIds: readonly BossCaseId[] = options.bossIds ?? BOSS_CASES.map((c) => c.id);
   const rawProfiles: readonly BenchProfileId[] = options.profiles ?? BENCH_PROFILES;
-  if (!Array.isArray(rawBossIds) || rawBossIds.length === 0) throw new RangeError('bossIds must be a non-empty array');
-  if (!Array.isArray(rawProfiles) || rawProfiles.length === 0) throw new RangeError('profiles must be a non-empty array');
-  const bossIds: readonly BossCaseId[] = [...rawBossIds];
-  const profiles: readonly BenchProfileId[] = [...rawProfiles];
-  const seenBoss = new Set<string>(), seenProf = new Set<string>();
-  for (const id of bossIds) {
-    if (!BOSS_CASE_BY_ID.has(id) || seenBoss.has(id)) throw new RangeError(`Invalid/duplicate bossId: ${String(id)}`);
-    seenBoss.add(id);
+  if (!Array.isArray(rawBossIds) || rawBossIds.length === 0 || rawBossIds.length > BOSS_CASES.length) {
+    throw new RangeError('bossIds must be a non-empty array of unique BossCaseIds');
   }
-  for (const p of profiles) {
-    if (!BENCH_PROFILES.includes(p) || seenProf.has(p)) throw new RangeError(`Invalid/duplicate profile: ${String(p)}`);
+  if (!Array.isArray(rawProfiles) || rawProfiles.length === 0 || rawProfiles.length > BENCH_PROFILES.length) {
+    throw new RangeError('profiles must be a non-empty array of unique BenchProfileIds');
+  }
+  const bossIds: BossCaseId[] = [];
+  const profiles: BenchProfileId[] = [];
+  const seenBoss = new Set<string>(), seenProf = new Set<string>();
+  for (let i = 0; i < rawBossIds.length; i += 1) {
+    if (!(i in rawBossIds)) throw new RangeError(`Invalid/duplicate bossId at index ${String(i)}`);
+    const id = rawBossIds[i]!;
+    if (typeof id !== 'string' || !BOSS_CASE_BY_ID.has(id) || seenBoss.has(id)) {
+      throw new RangeError(`Invalid/duplicate bossId: ${typeof id === 'string' ? id : typeof id}`);
+    }
+    seenBoss.add(id);
+    bossIds.push(id as BossCaseId);
+  }
+  for (let i = 0; i < rawProfiles.length; i += 1) {
+    if (!(i in rawProfiles)) throw new RangeError(`Invalid/duplicate profile at index ${String(i)}`);
+    const p = rawProfiles[i]!;
+    if (typeof p !== 'string' || !BENCH_PROFILES.includes(p as BenchProfileId) || seenProf.has(p)) {
+      throw new RangeError(`Invalid/duplicate profile: ${typeof p === 'string' ? p : typeof p}`);
+    }
     seenProf.add(p);
+    profiles.push(p as BenchProfileId);
   }
 
   const relicSynergyMode = options.relicSynergyMode === true;

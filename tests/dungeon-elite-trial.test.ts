@@ -5725,7 +5725,11 @@ describe('Audit 5e7c7b42 #5 [P2]: Step 9 secondary non-boss elite sentinel fallb
           const hasInRoomGuard = withAll.encounters.some(
             (e) => !e.resolved && pointInRoom(e.pos, vaultRoom),
           );
-          const alerted = alertEncountersNear(withAll, vault.pos, vault.alertRadius).alertedIds;
+          // Legacy (`useFloorProfile: false`) Step 10 deliberately omits `vaultChaseContexts`
+          // to preserve bit-identical `LEGACY_HASH_50` parity, so only profiled floors enforce
+          // trap-free Vault guard corridors; static-POI blocking stays enabled for both modes.
+          const alertOpts = useFloorProfile ? undefined : { avoidTraps: false };
+          const alerted = alertEncountersNear(withAll, vault.pos, vault.alertRadius, alertOpts).alertedIds;
           const hasExtAlert = alerted.some((id) => {
             const e = withAll.encounters.find((x) => x.id === id);
             return e !== undefined && !pointInRoom(e.pos, vaultRoom);
@@ -5749,7 +5753,7 @@ describe('Audit 5e7c7b42 #5 [P2]: Step 9 secondary non-boss elite sentinel fallb
           const baseVaultNode = baseVault.vaults?.[0];
           const baseVaultAlerted =
             baseVaultNode !== undefined
-              ? alertEncountersNear(baseVault, baseVaultNode.pos, baseVaultNode.alertRadius).alertedIds
+              ? alertEncountersNear(baseVault, baseVaultNode.pos, baseVaultNode.alertRadius, alertOpts).alertedIds
               : [];
           const hasBaseExtAlert = baseVaultAlerted.some((id) => {
             const e = baseVault.encounters.find((x) => x.id === id);

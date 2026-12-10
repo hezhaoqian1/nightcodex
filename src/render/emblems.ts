@@ -79,6 +79,20 @@ let emblemCacheHits = 0;
 let emblemCacheMisses = 0;
 let emblemCacheAccessTick = 0;
 
+const MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
+let emblemOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
+
+function recordEmblemOffscreenInitFailure(ctor: typeof OffscreenCanvas): void {
+  const next = (emblemOffscreenInitFailures.get(ctor) ?? 0) + 1;
+  emblemOffscreenInitFailures.set(ctor, next);
+}
+
+function resetEmblemOffscreenInitFailures(ctor: typeof OffscreenCanvas): void {
+  if (emblemOffscreenInitFailures.has(ctor)) {
+    emblemOffscreenInitFailures.delete(ctor);
+  }
+}
+
 function releaseOffscreenCanvas(canvas: EmblemCacheSurface): void {
   try {
     canvas.width = 0;
@@ -104,6 +118,7 @@ export function disposeEmblemCaches(): void {
   emblemCacheHits = 0;
   emblemCacheMisses = 0;
   emblemCacheAccessTick = 0;
+  emblemOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
 }
 
 /**
@@ -150,14 +165,62 @@ function assertNever(_value: never): void {
   void _value;
 }
 
-function isValidCanvasContext(ctx: CanvasRenderingContext2D): boolean {
+function isValidCanvasContext(ctx: EmblemDrawContext | null | undefined): ctx is EmblemDrawContext {
   return (
     ctx !== null &&
     ctx !== undefined &&
     typeof ctx === 'object' &&
     typeof ctx.save === 'function' &&
-    typeof ctx.restore === 'function'
+    typeof ctx.restore === 'function' &&
+    typeof ctx.translate === 'function' &&
+    typeof ctx.beginPath === 'function' &&
+    typeof ctx.moveTo === 'function' &&
+    typeof ctx.lineTo === 'function' &&
+    typeof ctx.closePath === 'function' &&
+    typeof ctx.stroke === 'function' &&
+    typeof ctx.fill === 'function' &&
+    typeof ctx.arc === 'function'
   );
+}
+
+function fillRectSafe(
+  ctx: EmblemDrawContext,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.fillRect === 'function') {
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function strokeRectSafe(
+  ctx: EmblemDrawContext,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.strokeRect === 'function') {
+    ctx.strokeRect(x, y, w, h);
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.stroke();
 }
 
 function isDrawable(
@@ -243,7 +306,11 @@ function traceDiamond(
 }
 
 function resolveCacheScaleFactor(ctx: CanvasRenderingContext2D): number {
-  if (typeof OffscreenCanvas !== 'function' || typeof ctx.drawImage !== 'function') {
+  if (
+    typeof OffscreenCanvas !== 'function' ||
+    (emblemOffscreenInitFailures.get(OffscreenCanvas) ?? 0) >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES ||
+    typeof ctx.drawImage !== 'function'
+  ) {
     return 0;
   }
   let m: DOMMatrix | null | undefined = null;
@@ -297,8 +364,22 @@ function drawCachedEmblem<T extends string>(
     return;
   }
 
-  const pad = Math.ceil(lw * 1.35 + Math.max(2, size * 0.16));
-  const halfBox = Math.ceil(size * 0.5) + pad;
+  const sizeBucket = Math.round(size * 2);
+  const lodTier = size < 8 ? 0 : size < 12 ? 1 : size * 0.42 < 7.8 ? 2 : 3;
+  const rawBucketSize = Math.max(0.5, sizeBucket * 0.5);
+  const renderSize =
+    lodTier === 0
+      ? Math.min(7.5, rawBucketSize)
+      : lodTier === 1
+        ? Math.min(11.5, Math.max(8, rawBucketSize))
+        : lodTier === 2
+          ? Math.min(18.5, Math.max(12, rawBucketSize))
+          : Math.max(19, rawBucketSize);
+  const lwBucket = Math.round(lw * 10);
+  const renderLw = Math.max(0.1, lwBucket / 10);
+
+  const pad = Math.ceil(renderLw * 1.35 + Math.max(2, renderSize * 0.16));
+  const halfBox = Math.ceil(renderSize * 0.5) + pad;
   const logicalBox = halfBox * 2;
   const pxSize = Math.ceil(logicalBox * scaleFactor);
   const entryBytes = pxSize * pxSize * 4;
@@ -317,10 +398,7 @@ function drawCachedEmblem<T extends string>(
     return;
   }
 
-  const sizeBucket = Math.round(size * 2);
-  const lodTier = size < 8 ? 0 : size < 12 ? 1 : size * 0.42 < 7.8 ? 2 : 3;
   const styleMode = monochrome ? 1 : hasCustomColor ? 2 : 0;
-  const lwBucket = Math.round(lw * 10);
   const key = `${kind}|${id}|${sizeBucket}|${lodTier}|${primary}|${styleMode}|${lwBucket}|${scaleFactor}`;
 
   const cached = EMBLEM_BITMAP_CACHE.get(key);
@@ -344,33 +422,26 @@ function drawCachedEmblem<T extends string>(
     return;
   }
 
+  const offscreenCtor = OffscreenCanvas;
   let offCanvas: EmblemCacheSurface | null = null;
   let offCtx: EmblemDrawContext | null = null;
   try {
-    offCanvas = new OffscreenCanvas(pxSize, pxSize);
-    if (!offCanvas || typeof offCanvas.getContext !== 'function') {
-      if (offCanvas) {
-        releaseOffscreenCanvas(offCanvas);
-      }
-      renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
-      return;
+    offCanvas = new offscreenCtor(pxSize, pxSize);
+    if (offCanvas && typeof offCanvas.getContext === 'function') {
+      offCtx = offCanvas.getContext('2d');
     }
-    offCtx = offCanvas.getContext('2d');
   } catch {
+    offCtx = null;
+  }
+  if (
+    !offCanvas ||
+    !isValidCanvasContext(offCtx) ||
+    (scaleFactor !== 1 && typeof offCtx.scale !== 'function')
+  ) {
+    recordEmblemOffscreenInitFailure(offscreenCtor);
     if (offCanvas !== null) {
       releaseOffscreenCanvas(offCanvas);
     }
-    renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
-    return;
-  }
-  if (
-    !offCtx ||
-    typeof offCtx.save !== 'function' ||
-    typeof offCtx.restore !== 'function' ||
-    typeof offCtx.translate !== 'function' ||
-    (scaleFactor !== 1 && typeof offCtx.scale !== 'function')
-  ) {
-    releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
@@ -383,7 +454,17 @@ function drawCachedEmblem<T extends string>(
       if (typeof offCtx.scale === 'function') {
         offCtx.scale(scaleFactor, scaleFactor);
       }
-      renderVector(offCtx, id, halfBox, halfBox, size, primary, lw, monochrome, hasCustomColor);
+      renderVector(
+        offCtx,
+        id,
+        halfBox,
+        halfBox,
+        renderSize,
+        primary,
+        renderLw,
+        monochrome,
+        hasCustomColor,
+      );
       rendered = true;
     } finally {
       offCtx.restore();
@@ -392,6 +473,7 @@ function drawCachedEmblem<T extends string>(
     rendered = false;
   }
   if (!rendered) {
+    recordEmblemOffscreenInitFailure(offscreenCtor);
     releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
@@ -406,10 +488,12 @@ function drawCachedEmblem<T extends string>(
       logicalBox,
     );
   } catch {
+    recordEmblemOffscreenInitFailure(offscreenCtor);
     releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
   }
+  resetEmblemOffscreenInitFailures(offscreenCtor);
 
   const existing = EMBLEM_BITMAP_CACHE.get(key);
   if (existing !== undefined) {
@@ -512,11 +596,11 @@ function renderClanEmblemVector(
         const isSmall = r < 7.8;
 
         const outerHalf = (isSmall ? 0.48 : 0.56) * r;
-        ctx.strokeRect(-outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
+        strokeRectSafe(ctx, -outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
 
         // Inner concentric square stamp
         const innerHalf = (isSmall ? 0.19 : 0.22) * r;
-        ctx.fillRect(-innerHalf, -innerHalf, innerHalf * 2, innerHalf * 2);
+        fillRectSafe(ctx, -innerHalf, -innerHalf, innerHalf * 2, innerHalf * 2);
 
         // Left & right vertical tablet marks (crisp straight bars at <= 18px to avoid blur)
         const tabX = (isSmall ? 0.96 : 0.94) * r;
@@ -1246,7 +1330,7 @@ function renderRoomMarkerVector(
         const isCompact = size < 12;
 
         const outerHalf = (isCompact ? 1.01 : 0.78) * r;
-        ctx.strokeRect(-outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
+        strokeRectSafe(ctx, -outerHalf, -outerHalf, outerHalf * 2, outerHalf * 2);
 
         // Inner horizontal lid clasp bar flush against the outer frame (leaves crisp open upper chamber at 9..11px)
         const claspY = (isCompact ? -0.22 : -0.14) * r;
@@ -1748,7 +1832,7 @@ function renderRelicCategoryEmblemVector(
         ctx.closePath();
         ctx.stroke();
 
-        ctx.strokeRect(-0.46 * r, -0.40 * r, 0.92 * r, 0.88 * r);
+        strokeRectSafe(ctx, -0.46 * r, -0.40 * r, 0.92 * r, 0.88 * r);
 
         ctx.beginPath();
         traceDiamond(ctx, 0, 0.04 * r, 0.22 * r, 0.24 * r);

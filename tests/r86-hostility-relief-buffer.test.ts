@@ -7,8 +7,12 @@ import {
   saveRunState,
   type StorageLike,
 } from '../src/save/storage';
-import { applyEnemyHostilityDelta } from '../src/sim/battle/hostilityRelief';
+import {
+  applyEnemyHostilityDelta,
+  serializeHostilityReliefByUid,
+} from '../src/sim/battle/hostilityRelief';
 import { applyBattleStartRelicAndAffixHooks } from '../src/sim/battle/relics';
+import { buildEnemyIntents, computePactFactors } from '../src/sim/battle/combat';
 import { updateFloorVisibility } from '../src/sim/dungeon/fov';
 import * as simApi from '../src/sim/index';
 import {
@@ -697,5 +701,110 @@ describe('[R75-1][P1] hostility-relief buffer prevents premature zero-clamp wast
     expect(afterExceedPos.hostility).toBe(3);
     expect(Object.is(afterExceedPos.hostility, -0)).toBe(false);
     expect(reliefMap.has(enemy0.uid)).toBe(false);
+  });
+
+  it('[R90-2][P2] serializes numeric & mixed UIDs in ECMA-262 OrdinaryOwnPropertyKeys order and round-trips cleanly', () => {
+    // 1. Standard mixed numeric + non-numeric UIDs ['10', '2', 'enemy_1']
+    const mixedMap = new Map<string, number>([
+      ['enemy_1', 7],
+      ['10', 12],
+      ['2', 5],
+    ]);
+    const serializedMixed = serializeHostilityReliefByUid(mixedMap);
+    expect(serializedMixed).toBeDefined();
+    expect(Object.keys(serializedMixed!)).toEqual(['2', '10', 'enemy_1']);
+    expect(Object.keys(JSON.parse(JSON.stringify(serializedMixed!)) as Record<string, number>)).toEqual([
+      '2',
+      '10',
+      'enemy_1',
+    ]);
+
+    // 2. Full ECMA-262 array-index boundary cases:
+    //    - canonical array indices: '0', '2', '10', '4294967294' (2^32 - 2) ordered numerically FIRST
+    //    - non-index strings: '!bang' (< '0' in UTF-16), '01' (leading zero), '4294967295' (2^32 - 1), 'enemy_1' ordered by UTF-16 AFTER
+    const boundaryMap = new Map<string, number>([
+      ['enemy_1', 1],
+      ['4294967295', 2],
+      ['!bang', 3],
+      ['01', 4],
+      ['10', 5],
+      ['4294967294', 6],
+      ['2', 7],
+      ['0', 8],
+    ]);
+    const serializedBoundary = serializeHostilityReliefByUid(boundaryMap);
+    expect(serializedBoundary).toBeDefined();
+    const expectedOrder = ['0', '2', '10', '4294967294', '!bang', '01', '4294967295', 'enemy_1'];
+    expect(Object.keys(serializedBoundary!)).toEqual(expectedOrder);
+    expect(
+      Object.keys(JSON.parse(JSON.stringify(serializedBoundary!)) as Record<string, number>),
+    ).toEqual(expectedOrder);
+
+    // 3. Full save/load round-trip with numeric UIDs ['10', '2', 'enemy_1'] in live battle state
+    const withSoothe = enterFirstNormalBattle(
+      86008,
+      ['corrode_moss', 'echo_eave'],
+      ['relic_soothe_chime'],
+    );
+    const tplEnemy = withSoothe.battle!.enemies[0]!;
+    const legitCredit = withSoothe.battle!.hostilityReliefByUid![tplEnemy.uid]!;
+    expect(legitCredit).toBeGreaterThan(0);
+    const numEnemies: readonly CreatureInstance[] = [
+      { ...tplEnemy, uid: '10', hostility: 0, row: 'front' },
+      { ...tplEnemy, uid: '2', hostility: 0, row: 'back' },
+      { ...tplEnemy, uid: 'enemy_1', hostility: 0, row: 'back' },
+    ];
+    const numRelief = serializeHostilityReliefByUid(
+      new Map<string, number>([
+        ['10', legitCredit],
+        ['2', legitCredit],
+        ['enemy_1', legitCredit],
+      ]),
+      numEnemies,
+    );
+    expect(Object.keys(numRelief!)).toEqual(['2', '10', 'enemy_1']);
+    const numState: RunState = {
+      ...withSoothe,
+      battle: {
+        ...withSoothe.battle!,
+        enemies: numEnemies,
+        enemyIntents: buildEnemyIntents(
+          numEnemies,
+          withSoothe.party.members[withSoothe.party.activeIndex],
+          withSoothe.battle!.turn,
+          CONTENT_PACK,
+          withSoothe.battle!.skillCooldowns,
+          2,
+          withSoothe.party.members,
+        ),
+        pactTargetUid: numEnemies[0]!.uid,
+        pactFactors: computePactFactors(
+          numEnemies[0]!,
+          withSoothe.party,
+          withSoothe.floorHostility,
+          false,
+          withSoothe.battle!.enemyShieldBroken,
+          numEnemies.length,
+          CONTENT_PACK,
+          withSoothe.battle!.enemyAdvantageHits,
+          0,
+          withSoothe.battle!.brokenEnemyUids,
+          withSoothe.battle!.enemyAdvantageHitsByUid,
+        ),
+        hostilityReliefByUid: numRelief!,
+      },
+    };
+    const numStore = new MemoryStorage();
+    writeHashValidSave(numStore, numState);
+    const loadedNum = loadRunSave(numStore);
+    expect(loadedNum.status).toBe('ok');
+    if (loadedNum.status === 'ok') {
+      expect(Object.keys(loadedNum.data.state.battle!.hostilityReliefByUid!)).toEqual([
+        '2',
+        '10',
+        'enemy_1',
+      ]);
+      expect(loadedNum.data.state.battle!.hostilityReliefByUid).toEqual(numRelief);
+    }
   });
 });

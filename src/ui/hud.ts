@@ -62,6 +62,7 @@ export interface HudController {
   setBattleHudAlpha?(alpha: number): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
+  closeMixer?(): void;
   destroy(): void;
 }
 
@@ -5847,16 +5848,33 @@ export function mountHud(
   };
 
   const isInsideBadgeTooltipTarget = (target: EventTarget | null): boolean => {
-    const el =
-      typeof Element !== 'undefined' && target instanceof Element
-        ? target
-        : typeof Node !== 'undefined' && target instanceof Node
-          ? target.parentElement
-          : null;
+    if (target === null || target === undefined || typeof target !== 'object') {
+      return false;
+    }
+    const duck = target as {
+      readonly closest?: unknown;
+      readonly parentElement?: { readonly closest?: unknown } | null;
+    };
+    let el: { readonly closest?: (selector: string) => unknown } | null = null;
+    if (
+      (typeof Element !== 'undefined' && target instanceof Element) ||
+      typeof duck.closest === 'function'
+    ) {
+      el = duck as { readonly closest: (selector: string) => unknown };
+    } else if (typeof Node !== 'undefined' && target instanceof Node) {
+      el = target.parentElement;
+    } else if (
+      duck.parentElement !== null &&
+      duck.parentElement !== undefined &&
+      typeof duck.parentElement === 'object' &&
+      typeof duck.parentElement.closest === 'function'
+    ) {
+      el = duck.parentElement as { readonly closest: (selector: string) => unknown };
+    }
     if (!el || typeof el.closest !== 'function') {
       return false;
     }
-    return el.closest('.nc-eot-badge') !== null || el.closest('.nc-switch-badge') !== null;
+    return el.closest('.nc-eot-badge') != null || el.closest('.nc-switch-badge') != null;
   };
 
   const isInsidePartyAffixPopover = (target: EventTarget | null): boolean =>
@@ -6009,7 +6027,7 @@ export function mountHud(
         isTargetContainedIn(mixerPopover, event.target) ||
         isTargetContainedIn(mixerToggleBtn, event.target);
       if (!clickedInsideMixer) {
-        setMixerOpen(false, { playSound: true });
+        setMixerOpen(false, { playSound: !hasOtherVisibleDialog() });
       }
     }
     if (!hasPinnedRelicPopover) {
@@ -7086,5 +7104,9 @@ export function mountHud(
     root.remove();
   }
 
-  return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, destroy };
+  function closeMixer(): void {
+    setMixerOpen(false);
+  }
+
+  return { update, setBattleHudAlpha, cycleSkillInspect, clearSkillInspect, closeMixer, destroy };
 }

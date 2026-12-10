@@ -2546,4 +2546,42 @@ describe('Track 2.3 & Track 3.1–3.3 — 12 Public Event Voice Methods on Night
 
     audio.dispose();
   });
+
+  it('retains delaySec=0 event-voice anti-stack and combat-onset entries across 35+ valid staggered OfflineAudioContext voices in [0..2.0s] (R8 #6)', () => {
+    const offlineCtx = new MockOfflineAudioContext({
+      initialState: 'running',
+      initialTimeSec: 0,
+    });
+    const audio = new NightcodexAudio({ createContext: () => offlineCtx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    // Fill the 3-voice concurrency cap for shield-gain at delaySec = 0 (staggered to 0, 0.044, 0.088)
+    expect(audio.playShieldGainSfx({ element: 'metal', delaySec: 0 })).toBe(true);
+    expect(audio.playShieldGainSfx({ element: 'metal', delaySec: 0 })).toBe(true);
+    expect(audio.playShieldGainSfx({ element: 'metal', delaySec: 0 })).toBe(true);
+    expect(audio.playShieldGainSfx({ element: 'metal', delaySec: 0 })).toBe(false);
+
+    // Schedule 35 additional valid staggered shield-gain voices across [0.25..1.95s] (50ms spacing)
+    for (let i = 0; i < 35; i += 1) {
+      expect(audio.playShieldGainSfx({ element: 'earth', delaySec: 0.25 + i * 0.05 })).toBe(true);
+    }
+
+    // Cap at delaySec = 0 MUST still be enforced (delaySec=0 entries not evicted at 32)
+    expect(audio.playShieldGainSfx({ element: 'metal', delaySec: 0 })).toBe(false);
+
+    // Cross-cue combat onset at t = 0 MUST also be retained so playBuffGainSfx({ delaySec: 0 }) micro-staggers
+    const oscsBeforeBuff = offlineCtx.oscillators.length;
+    const bufsBeforeBuff = offlineCtx.bufferSources.length;
+    expect(audio.playBuffGainSfx({ element: 'wood', delaySec: 0 })).toBe(true);
+    const buffSources: MockScheduledSource[] = [
+      ...offlineCtx.oscillators.slice(oscsBeforeBuff),
+      ...offlineCtx.bufferSources.slice(bufsBeforeBuff),
+    ];
+    const buffStart = Math.min(
+      ...buffSources.map((s) => requireDefined(s.startTime, 'buff startTime')),
+    );
+    expect(buffStart).toBeGreaterThanOrEqual(0.02 - 1e-6);
+
+    audio.dispose();
+  });
 });
