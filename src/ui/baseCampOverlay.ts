@@ -310,6 +310,39 @@ function readDatasetValue(
   return typeof attr === 'string' ? attr : undefined;
 }
 
+function hasClass(el: HTMLElement, token: string): boolean {
+  if (!token) return false;
+  if (el.classList && typeof el.classList.contains === 'function') {
+    return el.classList.contains(token);
+  }
+  return typeof el.className === 'string' && el.className.split(/\s+/).includes(token);
+}
+
+function containsNodeSafe(
+  parent: HTMLElement,
+  target: Node | null | undefined,
+): boolean {
+  if (target == null) {
+    return false;
+  }
+  if (typeof parent.contains === 'function') {
+    return parent.contains(target);
+  }
+  let cur: Node | null | undefined = target;
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === parent) {
+      return true;
+    }
+    cur =
+      cur.parentNode ??
+      (cur as { readonly parentElement?: Node | null }).parentElement ??
+      null;
+    depth += 1;
+  }
+  return false;
+}
+
 function addClass(el: HTMLElement, token: string): void {
   if (!token) return;
   if (el.classList && typeof el.classList.add === 'function') {
@@ -3501,8 +3534,8 @@ export function mountBaseCampOverlay(
       | { readonly kind: 'relic'; readonly relicId: string };
     let prevFocusKey: FocusKey | null = null;
     if (wasOpen && typeof document !== 'undefined') {
-      const active = document.activeElement as HTMLElement | null;
-      if (active !== null && shell.contains(active)) {
+      const active = (document.activeElement ?? null) as HTMLElement | null;
+      if (active !== null && containsNodeSafe(shell, active)) {
         const difficultyId = readDatasetValue(active, 'difficultyId', 'data-difficulty-id');
         const relicId = readDatasetValue(active, 'relicId', 'data-relic-id');
         const action = readDatasetValue(active, 'action', 'data-action');
@@ -3543,9 +3576,11 @@ export function mountBaseCampOverlay(
         shell.focus?.();
       }
     } else if (prevFocusKey !== null && typeof document !== 'undefined') {
-      const curActive = document.activeElement as HTMLElement | null;
+      const curActive = (document.activeElement ?? null) as HTMLElement | null;
       const focusLost =
-        curActive === null || !curActive.isConnected || !shell.contains(curActive);
+        curActive === null ||
+        !curActive.isConnected ||
+        !containsNodeSafe(shell, curActive);
       if (focusLost && typeof shell.querySelectorAll === 'function') {
         const buttons = Array.from(shell.querySelectorAll('button')) as HTMLButtonElement[];
         const targetBtn = buttons.find((b) => {
@@ -3563,7 +3598,7 @@ export function mountBaseCampOverlay(
             );
           }
           return (
-            b.classList.contains('nc-starter-card') &&
+            hasClass(b, 'nc-starter-card') &&
             readDatasetValue(b, 'speciesId', 'data-species-id') === prevFocusKey.speciesId
           );
         });
