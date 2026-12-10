@@ -569,7 +569,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 24,
     lore: '荒阁朽绳缀合残木旧简而成的轻影夜兽，掠向敌后连钉漆简落印，随风暗散简纹拖缓强敌步调。',
     playstyleTip:
-      '极速越排落印手：开场自带 8 点护盾，先手按 [J]「残简钉影」越排连击落 2 印攒能，主战回合末「散简暗落」自动越排补 1 印降敌意，单合可叠满 3 印减速；蓄得充能按 [K]「青竹截脉」越排挂封能与 2 层易伤助队友点破。身薄惧金，忌扛正面重击。',
+      '极速越排落印手：开场自带 8 点护盾，先手按 [J]「残简钉影」越排连击自凝 5 盾落 2 印攒能，主战回合末「散简暗落」自动越排补 1 印降敌意，单合可叠满 3 印减速；蓄得充能按 [K]「青竹截脉」越排挂封能与 2 层易伤助队友点破。身薄惧金，忌扛正面重击。',
   },
   {
     id: 'seal_mirror',
@@ -798,7 +798,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     },
     lore: '废城颓垣与荒井冷泥聚生之厚甲石兽，碎砖暗渗黑露，站定前阵便令敌群渐失气力。',
     playstyleTip:
-      '蚀渊前排保蚀壁：开场 14 盾，主战回合末触发「夜露暗侵」全阵补 1 蚀抵衰减；先按 [J]「墟砾压蚀」群扫补 9 盾、全阵叠 1 蚀降 6 敌意攒能，攒够 1 充能按 [K]「颓墟倾蚀」群震借蚀化盾（每层 +6 盾、留蚀不清空），全阵压 1 弱开结契口。忌吃木行拆盾穿盾。',
+      '蚀渊前排保蚀壁：开场 14 盾，主战回合末触发「夜露暗侵」全阵补 1 蚀抵衰减；先按 [J]「墟砾压蚀」群扫补 7 盾、全阵叠 1 蚀降 6 敌意攒能，攒够 1 充能按 [K]「颓墟倾蚀」群震借蚀化盾（每层 +6 盾、留蚀不清空），全阵压 1 弱开结契口。忌吃木行拆盾穿盾。',
   },
 
   // --- 刻印族 Batch 4B (+3: fire C, metal U, water R) ---
@@ -1021,9 +1021,9 @@ export const SPECIES: readonly SpeciesDef[] = [
     rarity: 'uncommon',
     role: 'support',
     preferredRow: 'back',
-    stats: { hp: 96, atk: 15, def: 12, spd: 17 },
+    stats: { hp: 86, atk: 15, def: 10, spd: 17 },
     skillIds: ['corrode_ooze', 'corrode_fen', 'uni_ink_mist'],
-    weaknessNote: '畏土行壅泽（1.35 倍）；自身无初始护盾且攻 15 防 12 偏薄，乏独立收割技，遭土攻强切或封能断护岚时压力骤增。',
+    weaknessNote: '畏土行壅泽（1.35 倍）；自身无初始护盾，血 86、攻 15、防 10 偏薄，乏独立收割技，遭土攻强切或封能断护岚时压力骤增。',
     weaknessTags: ['earth_weak', 'low_atk', 'low_def', 'team_reliant', 'control_weak'],
     baseBondRate: 0.35,
     baseHostility: 28,
@@ -1066,15 +1066,15 @@ export const SPECIES: readonly SpeciesDef[] = [
     role: 'breaker',
     preferredRow: 'front',
     stats: { hp: 92, atk: 16, def: 12, spd: 10 },
-    startingShield: 8,
+    startingShield: 6,
     skillIds: ['seal_rivet', 'seal_clamp', 'uni_iron_break'],
-    weaknessNote: '怕火行熔钉（1.35 倍）；行速仅 10 且 8 盾破后护甲 12 偏薄，遇无盾火攻快阵难借破盾回能。',
+    weaknessNote: '怕火行熔钉（1.35 倍）；行速仅 10 且 6 盾破后护甲 12 偏薄，遇无盾火攻快阵难借破盾回能。',
     weaknessTags: ['fire_weak', 'low_def', 'low_spd', 'shield_matchup_reliant'],
     baseBondRate: 0.44,
     baseHostility: 24,
     lore: '化生于废殿朱门青铜门钉与断锁残片的方首金兽，额嵌四棱铜钉，专顶前排凿壁落印、碎盾开契。',
     playstyleTip:
-      '平民前排破盾落印锋：开场 8 盾，起手 [J]「铜钉破壁」剥 9 盾打 11 金伤、自凝 3 盾落 2 印攒能；耗 1 充能按 [K]「铜铆镇印」剥 12 盾打 12 金伤挂 2 印 2 易伤；击碎护盾触「折锋破壁」回 1 充能叠 2 虚弱。忌扛火行。',
+      '平民前排破盾落印锋：开场 6 盾，起手 [J]「铜钉破壁」剥 11 盾打 11 金伤、自凝 4 盾落 2 印攒能；耗 1 充能按 [K]「铜铆镇印」剥 14 盾打 14 金伤挂 2 印 2 易伤；击碎护盾触「折锋破壁」回 1 充能叠 2 虚弱。忌扛火行。',
   },
   {
     id: 'seal_tile',
@@ -1332,7 +1332,7 @@ export const SPECIES: readonly SpeciesDef[] = [
     baseHostility: 25,
     lore: '凝自皇档秘匣朱红火漆蜡印的炽躯夜兽，滚蜡连落即可封印挂弱，再借炙印留层追伤并铺全阵虚弱。',
     playstyleTip:
-      '火印前排连落留印锋：开场 6 盾，起手 [J]「热蜡封缄」连打前排 2 段各 5 火伤、落 2 印挂 1 弱攒能；冷却就绪按 [K]「融蜡炙印」12 火伤留印每层追 5 伤、凝 4 盾攒能；1 充能按 [L]「炽漆蚀印」全阵 13 伤落 1 印压 2 弱。忌水。',
+      '火印前排连落留印锋：开场 6 盾，起手 [J]「热蜡封缄」连打前排 2 段各 5 火伤、落 2 印挂 1 弱攒能；冷却就绪按 [K]「融蜡炙印」14 火伤留印每层追 6 伤、凝 7 盾攒能；1 充能按 [L]「炽漆蚀印」全阵 13 伤落 1 印压 2 弱。忌水。',
   },
   {
     id: 'seal_peach',

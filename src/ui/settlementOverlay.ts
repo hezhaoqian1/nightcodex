@@ -528,12 +528,14 @@ export function mountSettlementOverlay(
       return;
     }
     const wasOpen = openState;
-    if (settlement === null) {
+    if (settlement == null || typeof settlement !== 'object' || Array.isArray(settlement)) {
       if (!wasOpen && lastRenderSignature === null) {
         return;
       }
       openState = false;
       backdrop.hidden = true;
+      nextHook.hidden = true;
+      nextHook.textContent = '';
       postmortemEl.hidden = true;
       postmortemEl.textContent = '';
       lastRenderSignature = null;
@@ -546,6 +548,8 @@ export function mountSettlementOverlay(
     openState = true;
     backdrop.hidden = false;
 
+    const safeCodex =
+      codex != null && typeof codex === 'object' && !Array.isArray(codex) ? codex : null;
     const isVictory = settlement.outcome === 'victory';
     const floorReached = safeInt(settlement.floorReached, 1);
     const maxFloor = safeInt(settlement.maxFloor ?? 5, floorReached);
@@ -555,18 +559,24 @@ export function mountSettlementOverlay(
     const pactsAtt = safeInt(settlement.pactsAttempted ?? 0, 0);
     const relics = safeInt(settlement.relicsCollected, 0);
 
-    const boundCount = safeInt(settlement.codexBoundCount ?? codex.boundSpeciesCount, 0);
-    const totalSpecies = Math.max(1, safeInt(settlement.codexTotalSpecies ?? codex.totalSpecies, 1));
+    const boundCount = safeInt(settlement.codexBoundCount ?? safeCodex?.boundSpeciesCount ?? 0, 0);
+    const totalSpecies = Math.max(
+      1,
+      safeInt(settlement.codexTotalSpecies ?? safeCodex?.totalSpecies ?? 1, 1),
+    );
     const hasExplicitDiscovered =
       settlement.codexDiscoveredCount !== undefined &&
       Number.isFinite(settlement.codexDiscoveredCount);
     const discoveredCount = hasExplicitDiscovered
       ? Math.max(boundCount, safeInt(settlement.codexDiscoveredCount!, boundCount))
-      : Math.max(boundCount, safeInt(codex.discoveredCount, boundCount));
+      : Math.max(boundCount, safeInt(safeCodex?.discoveredCount ?? boundCount, boundCount));
     const missingCount = Math.max(0, totalSpecies - boundCount);
     const completionPct = clampPct(Math.round((boundCount / totalSpecies) * 100));
-    const rawBonusPct = settlement.nextRunBonusPct ?? codex.globalBonusPct ?? 0;
-    const safeBonusPct = Number.isFinite(rawBonusPct) && rawBonusPct > 0 ? Math.round(rawBonusPct * 10) / 10 : 0;
+    const rawBonusPct = settlement.nextRunBonusPct ?? safeCodex?.globalBonusPct ?? 0;
+    const safeBonusPct =
+      typeof rawBonusPct === 'number' && Number.isFinite(rawBonusPct) && rawBonusPct > 0
+        ? Math.round(rawBonusPct * 10) / 10
+        : 0;
     const formattedBonusPct = Number.isInteger(safeBonusPct)
       ? String(safeBonusPct)
       : safeBonusPct.toFixed(1).replace(/\.0$/, '');
@@ -587,7 +597,12 @@ export function mountSettlementOverlay(
       .filter((name): name is string => typeof name === 'string')
       .map((name) => name.trim())
       .filter((name) => name.length > 0);
-    const hintText = settlement.nextTargetHint ?? codex.nextTarget?.summary ?? '';
+    const hintText =
+      typeof settlement.nextTargetHint === 'string'
+        ? settlement.nextTargetHint.trim()
+        : typeof safeCodex?.nextTarget?.summary === 'string'
+          ? safeCodex.nextTarget.summary.trim()
+          : '';
     const postmortemText =
       !isVictory && typeof settlement.defeatPostmortem === 'string'
         ? settlement.defeatPostmortem.trim()
@@ -694,7 +709,7 @@ export function mountSettlementOverlay(
     const headlineBonusLabel = formatSettlementBonusHeadline(bonusLabel);
     const fullPowerLabel =
       deltaLabel.length > 0
-        ? `共鸣 ${bonusLabel} (${deltaLabel}${starterSuffix})`
+        ? `共鸣 ${bonusLabel}（${deltaLabel}${starterSuffix}）`
         : `共鸣 ${bonusLabel}`;
     if (deltaLabel.length > 0) {
       powerVal.textContent = `共鸣 ${headlineBonusLabel} `;
@@ -713,16 +728,21 @@ export function mountSettlementOverlay(
         createEl(
           'span',
           undefined,
-          `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}，`,
+          `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}`,
         ),
       );
-      powerSub.appendChild(
+      const deltaClause = createEl('span', 'nc-settlement-sub-clause');
+      deltaClause.appendChild(createEl('span', undefined, `（+${totalCodexDelta}，`));
+      deltaClause.appendChild(
         createEl('span', 'nc-nowrap', `含首发首次入谱 ${starterNewlyBound} 种）`),
       );
-      powerSub.appendChild(createEl('span', undefined, '· '));
-      powerSub.appendChild(
+      powerSub.appendChild(deltaClause);
+      const discoveredClause = createEl('span', 'nc-settlement-sub-clause');
+      discoveredClause.appendChild(createEl('span', undefined, '· '));
+      discoveredClause.appendChild(
         createEl('span', 'nc-nowrap', `已目击 ${discoveredCount}/${totalSpecies}`),
       );
+      powerSub.appendChild(discoveredClause);
     } else {
       powerSub.textContent = hasExplicitDiscovered
         ? totalCodexDelta > 0
@@ -980,11 +1000,12 @@ export function mountSettlementOverlay(
       promoteUnlockBanner();
     }
 
-    if (hintText.trim().length > 0) {
+    if (hintText.length > 0) {
       nextHook.hidden = false;
       nextHook.textContent = `◎ 下一夜追寻建议：${hintText}`;
     } else {
       nextHook.hidden = true;
+      nextHook.textContent = '';
     }
 
     if (!isVictory && postmortemText.length > 0) {

@@ -152,6 +152,7 @@ const BOSS_BADGE_FONT = `700 14px ${FONT_SERIF}`;
 const BOSS_TITLE_FONT = `700 32px ${FONT_SERIF}`;
 
 const BIND_CONVERGE_MS = 420;
+const REDUCED_BIND_DELAY_CAP_MS = 160;
 const BIND_DISSOLVE_HOLD_TOTAL_MS = 880;
 const DEFEAT_COLLAPSE_MS = 380;
 const DEFEAT_HOLD_TOTAL_MS = 900;
@@ -1838,6 +1839,12 @@ export class BattleVfxDirector {
         other.ageMs < 0 &&
         other.suppressCoreFlare !== true
       ) {
+        if (
+          ignorePairedHitFlashAgeMs !== undefined &&
+          Math.abs(other.ageMs - ignorePairedHitFlashAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+        ) {
+          continue;
+        }
         const otherClockMs = this.elapsedClockMs - other.ageMs;
         const diffMs = Math.abs(effectiveClockMs - otherClockMs);
         if (diffMs > UNIT_HIT_FLASH_SAME_BEAT_MS && diffMs < IMPACT_FLASH_MIN_INTERVAL_MS) {
@@ -2098,95 +2105,127 @@ export class BattleVfxDirector {
           if (candidateAgeMs > prevAgeMs) {
             if (canPullForward) {
               existing.ageMs = candidateAgeMs;
-              // If pulling a delayed impact_flash forward by >30ms, suppress core flares on any
-              // already-queued same-target choreography/frost effects left behind at the superseded beat,
-              // and keep any unshown paired UnitHitFlash synchronized on the pulled-forward beat.
-              if (existing.ageMs - prevAgeMs > UNIT_HIT_FLASH_SAME_BEAT_MS) {
-                for (let j = 0; j < this.stageEffects.length; j++) {
-                  const s = this.stageEffects[j];
-                  if (
-                    s === undefined ||
-                    (s.kind !== 'strike_arc' &&
-                      s.kind !== 'frost_ring' &&
-                      s.kind !== 'cast_sigil' &&
-                      s.kind !== 'element_projectile' &&
-                      s.kind !== 'aoe_sweep' &&
-                      s.kind !== 'element_residue')
-                  ) {
+              // Whenever pulling a delayed impact_flash forward (including <=30ms boundary or chained
+              // pull-forwards), suppress core flares on any already-queued choreography/frost/level_up/
+              // bind_success effects & paired particles left strictly >30ms behind the new beat,
+              // and keep any unshown paired UnitHitFlash synchronized without pushing earlier flashes back.
+              let suppressedLevelUpAtPrevBeat = false;
+              let hasSuppressedBindAtPrevBeat = false;
+              for (let j = 0; j < this.stageEffects.length; j++) {
+                const s = this.stageEffects[j];
+                if (
+                  s === undefined ||
+                  (s.kind !== 'strike_arc' &&
+                    s.kind !== 'frost_ring' &&
+                    s.kind !== 'cast_sigil' &&
+                    s.kind !== 'element_projectile' &&
+                    s.kind !== 'aoe_sweep' &&
+                    s.kind !== 'element_residue' &&
+                    s.kind !== 'level_up' &&
+                    s.kind !== 'bind_success')
+                ) {
+                  continue;
+                }
+                const sSameUnit =
+                  trackedId !== null && s.targetId !== null && s.targetId === trackedId;
+                let sNear: boolean;
+                if (s.kind === 'level_up' || s.kind === 'bind_success') {
+                  sNear = true;
+                } else if (s.kind === 'aoe_sweep') {
+                  const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
+                  const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
+                  const efHasSrcId = effect.sourceId !== undefined && effect.sourceId !== null;
+                  const sameSourceId =
+                    sHasSrcId &&
+                    ((exHasSrcId && s.sourceId === existing.sourceId) ||
+                      (efHasSrcId && s.sourceId === effect.sourceId));
+                  const sourceIdConflict = sHasSrcId && (exHasSrcId || efHasSrcId) && !sameSourceId;
+                  const nearSourcePos =
+                    !sourceIdConflict &&
+                    ((Math.abs(s.sourceX - existing.sourceX) < 2 &&
+                      Math.abs(s.sourceY - existing.sourceY) < 2) ||
+                      (Math.abs(s.sourceX - effect.sourceX) < 2 &&
+                        Math.abs(s.sourceY - effect.sourceY) < 2));
+                  sNear = sameSourceId || nearSourcePos;
+                } else {
+                  const sdx = s.kind === 'cast_sigil' ? s.sourceX - existing.sourceX : s.x - existing.x;
+                  const sdy = s.kind === 'cast_sigil' ? s.sourceY - existing.sourceY : s.y - existing.y;
+                  sNear = sdx * sdx + sdy * sdy <= 24 * 24;
+                }
+                if (
+                  (sSameUnit || sNear) &&
+                  Math.abs(s.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                  Math.abs(s.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+                ) {
+                  s.suppressCoreFlare = true;
+                  if (s.kind === 'level_up') {
+                    suppressedLevelUpAtPrevBeat = true;
+                  } else if (s.kind === 'bind_success') {
+                    hasSuppressedBindAtPrevBeat = true;
+                  }
+                }
+              }
+              for (let j = 0; j < this.hitFlashes.length; j++) {
+                const h = this.hitFlashes[j];
+                if (
+                  h !== undefined &&
+                  h.ageMs < 0 &&
+                  h.ageMs < existing.ageMs &&
+                  (trackedId === null || h.unitId === trackedId) &&
+                  Math.abs(h.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                ) {
+                  h.ageMs = existing.ageMs;
+                  if (h.ageMs >= 0) {
+                    this.recordUnitHitFlashClock(h.unitId, this.elapsedClockMs);
+                  }
+                }
+              }
+              if (this.activeParticleCount > 0) {
+                for (let j = 0; j < this.particleCapacity; j++) {
+                  const p = this.particles[j];
+                  if (p === undefined || !p.active || p.ageMs >= 0) {
                     continue;
                   }
-                  const sSameUnit =
-                    trackedId !== null && s.targetId !== null && s.targetId === trackedId;
-                  let sNear: boolean;
-                  if (s.kind === 'aoe_sweep') {
-                    const sHasSrcId = s.sourceId !== undefined && s.sourceId !== null;
-                    const exHasSrcId = existing.sourceId !== undefined && existing.sourceId !== null;
-                    const efHasSrcId = effect.sourceId !== undefined && effect.sourceId !== null;
-                    const sameSourceId =
-                      sHasSrcId &&
-                      ((exHasSrcId && s.sourceId === existing.sourceId) ||
-                        (efHasSrcId && s.sourceId === effect.sourceId));
-                    const sourceIdConflict = sHasSrcId && (exHasSrcId || efHasSrcId) && !sameSourceId;
-                    const nearSourcePos =
-                      !sourceIdConflict &&
-                      ((Math.abs(s.sourceX - existing.sourceX) < 2 &&
-                        Math.abs(s.sourceY - existing.sourceY) < 2) ||
-                        (Math.abs(s.sourceX - effect.sourceX) < 2 &&
-                          Math.abs(s.sourceY - effect.sourceY) < 2));
-                    sNear = sameSourceId || nearSourcePos;
-                  } else {
-                    const sdx = s.kind === 'cast_sigil' ? s.sourceX - existing.sourceX : s.x - existing.x;
-                    const sdy = s.kind === 'cast_sigil' ? s.sourceY - existing.sourceY : s.y - existing.y;
-                    sNear = sdx * sdx + sdy * sdy <= 24 * 24;
-                  }
                   if (
-                    (sSameUnit || sNear) &&
-                    Math.abs(s.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
-                    Math.abs(s.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+                    Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
+                    Math.abs(p.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
                   ) {
-                    s.suppressCoreFlare = true;
-                  }
-                }
-                for (let j = 0; j < this.hitFlashes.length; j++) {
-                  const h = this.hitFlashes[j];
-                  if (
-                    h !== undefined &&
-                    h.ageMs < 0 &&
-                    (trackedId === null || h.unitId === trackedId) &&
-                    Math.abs(h.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
-                  ) {
-                    h.ageMs = existing.ageMs;
-                    if (h.ageMs >= 0) {
-                      this.recordUnitHitFlashClock(h.unitId, this.elapsedClockMs);
+                    const pdx = p.x - existing.x;
+                    const pdy = p.y - existing.y;
+                    let shouldSuppressParticle =
+                      pdx * pdx + pdy * pdy <= 72 * 72 ||
+                      (suppressedLevelUpAtPrevBeat && p.isLevelUpMote);
+                    if (!shouldSuppressParticle && hasSuppressedBindAtPrevBeat) {
+                      for (let k = 0; k < this.stageEffects.length; k++) {
+                        const bs = this.stageEffects[k];
+                        if (
+                          bs !== undefined &&
+                          bs.kind === 'bind_success' &&
+                          bs.suppressCoreFlare === true &&
+                          Math.abs(bs.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                        ) {
+                          const bdx = p.x - bs.x;
+                          const bdy = p.y - bs.y;
+                          if (bdx * bdx + bdy * bdy <= 72 * 72) {
+                            shouldSuppressParticle = true;
+                            break;
+                          }
+                        }
+                      }
                     }
-                  }
-                }
-                if (this.activeParticleCount > 0) {
-                  for (let j = 0; j < this.particleCapacity; j++) {
-                    const p = this.particles[j];
-                    if (p === undefined || !p.active || p.ageMs >= 0) {
-                      continue;
-                    }
-                    if (
-                      Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS &&
-                      Math.abs(p.ageMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
-                    ) {
-                      const pdx = p.x - existing.x;
-                      const pdy = p.y - existing.y;
-                      if (pdx * pdx + pdy * pdy <= 72 * 72) {
-                        p.suppressCoreFlare = true;
-                        if (p.color === WARM_IVORY_GLOW) {
-                          p.color =
-                            p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
-                              ? p.accentColor
-                              : PALETTE.amberPrimary;
-                        }
-                        if (p.accentColor === WARM_IVORY_GLOW) {
-                          p.accentColor = PALETTE.amberPrimary;
-                        }
-                        if (p.alpha > 0.65) {
-                          p.alpha = 0.65;
-                        }
+                    if (shouldSuppressParticle) {
+                      p.suppressCoreFlare = true;
+                      if (p.color === WARM_IVORY_GLOW) {
+                        p.color =
+                          p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
+                            ? p.accentColor
+                            : PALETTE.amberPrimary;
+                      }
+                      if (p.accentColor === WARM_IVORY_GLOW) {
+                        p.accentColor = PALETTE.amberPrimary;
+                      }
+                      if (p.alpha > 0.65) {
+                        p.alpha = 0.65;
                       }
                     }
                   }
@@ -2693,16 +2732,85 @@ export class BattleVfxDirector {
       // Purge all active & queued impact_flash stage effects and pending external flash clocks
       // in-place (zero allocations) and stamp suppressCoreFlare on surviving stage effects so
       // toggling reducedMotion false->true->false never resurrects #FFF6DF core flares or poisons <3Hz clocks.
+      // Also re-time queued bind_success / bind_fail_rage VFX, clear timers, dissolve/rage motions,
+      // and bind callouts to <= REDUCED_BIND_DELAY_CAP_MS (160ms) so live reduced-motion toggles stay
+      // synchronized with ExploreScene's 0.16s converge clamp and 0.62s outro window.
       let stageWrite = 0;
       for (let i = 0; i < this.stageEffects.length; i += 1) {
         const fx = this.stageEffects[i];
         if (fx !== undefined && fx.kind !== 'impact_flash') {
           fx.suppressCoreFlare = true;
+          if (
+            (fx.kind === 'bind_success' || fx.kind === 'bind_fail_rage') &&
+            fx.ageMs < -REDUCED_BIND_DELAY_CAP_MS
+          ) {
+            const prevAgeMs = fx.ageMs;
+            const prevRemainingMs = -prevAgeMs;
+            for (let cIdx = 0; cIdx < this.callouts.length; cIdx += 1) {
+              const c = this.callouts[cIdx];
+              if (
+                c !== undefined &&
+                c.ageMs < -REDUCED_BIND_DELAY_CAP_MS &&
+                c.category === 'other' &&
+                c.isLevelUp !== true &&
+                c.targetId === fx.targetId &&
+                Math.abs(c.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+              ) {
+                c.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
+              }
+            }
+            if (fx.kind === 'bind_fail_rage' && fx.targetId !== null) {
+              for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
+                const m = this.unitMotions[mIdx];
+                if (
+                  m !== undefined &&
+                  m.kind === 'rage_surge' &&
+                  m.unitId === fx.targetId &&
+                  m.ageMs < m.delayMs &&
+                  m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS &&
+                  Math.abs(m.delayMs - m.ageMs - prevRemainingMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
+                ) {
+                  m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
+                }
+              }
+            }
+            fx.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
+          }
           this.stageEffects[stageWrite] = fx;
           stageWrite += 1;
         }
       }
       this.stageEffects.length = stageWrite;
+      for (let i = 0; i < this.callouts.length; i += 1) {
+        const c = this.callouts[i];
+        if (
+          c !== undefined &&
+          c.ageMs < -REDUCED_BIND_DELAY_CAP_MS &&
+          (c.baseText === '结契成功 · 入谱' ||
+            c.baseText === '结契失败 · 激怒' ||
+            c.text === '结契成功 · 入谱' ||
+            c.text === '结契失败 · 激怒')
+        ) {
+          c.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
+        }
+      }
+      for (let i = 0; i < this.pendingBindClearTimers.length; i += 1) {
+        const timer = this.pendingBindClearTimers[i];
+        if (timer !== undefined && timer.delayRemainingMs > REDUCED_BIND_DELAY_CAP_MS) {
+          timer.delayRemainingMs = REDUCED_BIND_DELAY_CAP_MS;
+        }
+      }
+      for (let i = 0; i < this.unitMotions.length; i += 1) {
+        const m = this.unitMotions[i];
+        if (
+          m !== undefined &&
+          m.kind === 'bind_dissolve' &&
+          m.ageMs < m.delayMs &&
+          m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS
+        ) {
+          m.delayMs = m.ageMs + REDUCED_BIND_DELAY_CAP_MS;
+        }
+      }
       this.pendingExternalFlashClocksMs.length = 0;
       this.pendingDroppedFlashClocksMs.length = 0;
       this.pendingDroppedGlobalFlashClocksMs.length = 0;
@@ -12403,33 +12511,41 @@ export class BattleVfxDirector {
     }
 
     if (vignetteAlpha > 0.005) {
+      const vignetteBaseAlpha =
+        typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+          ? clamp(ctx.globalAlpha, 0, 1)
+          : 1;
       ctx.save();
-      let drewCached = false;
-      if (typeof document !== 'undefined' && typeof ctx.drawImage === 'function') {
-        this.ensureBossVignetteCache(width, height);
-        if (this.bossVignetteCache !== null) {
-          ctx.globalAlpha *= clamp(vignetteAlpha / 0.72, 0, 1);
-          ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
-          drewCached = true;
+      try {
+        let drewCached = false;
+        if (typeof document !== 'undefined' && typeof ctx.drawImage === 'function') {
+          this.ensureBossVignetteCache(width, height);
+          if (this.bossVignetteCache !== null) {
+            ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
+            ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
+            drewCached = true;
+          }
         }
-      }
-      if (!drewCached) {
-        if (typeof ctx.createRadialGradient === 'function') {
-          const cx = width * 0.5;
-          const cy = height * 0.5;
-          const innerR = Math.min(width, height) * 0.24;
-          const outerR = Math.hypot(cx, cy);
-          const grad = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-          grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-          grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, vignetteAlpha));
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, width, height);
-        } else {
-          ctx.fillStyle = withAlpha(PALETTE.bgAbyss, vignetteAlpha * 0.55);
-          ctx.fillRect(0, 0, width, height);
+        if (!drewCached) {
+          if (typeof ctx.createRadialGradient === 'function') {
+            const cx = width * 0.5;
+            const cy = height * 0.5;
+            const innerR = Math.min(width, height) * 0.24;
+            const outerR = Math.hypot(cx, cy);
+            const grad = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+            grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+            grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, vignetteAlpha));
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, width, height);
+          } else {
+            ctx.fillStyle = withAlpha(PALETTE.bgAbyss, vignetteAlpha * 0.55);
+            ctx.fillRect(0, 0, width, height);
+          }
         }
+      } finally {
+        ctx.globalAlpha = vignetteBaseAlpha;
+        ctx.restore();
       }
-      ctx.restore();
     }
 
     // Horizontal ink band & ceremonial seal title (350..1450ms)
@@ -12460,85 +12576,95 @@ export class BattleVfxDirector {
     const bandWidth = width * unfold;
     const bandLeft = (width - bandWidth) * 0.5;
 
+    const bandBaseAlpha =
+      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+        ? clamp(ctx.globalAlpha, 0, 1)
+        : 1;
     ctx.save();
-    ctx.globalAlpha = bandAlpha;
+    try {
+      ctx.globalAlpha = clamp(bandBaseAlpha * bandAlpha, 0, 1);
 
-    // 86% bgAbyss ink band
-    ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.86);
-    ctx.fillRect(bandLeft, bandTop, bandWidth, bandHeight);
+      // 86% bgAbyss ink band
+      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.86);
+      ctx.fillRect(bandLeft, bandTop, bandWidth, bandHeight);
 
-    // Crisp 1px amberPrimary top & bottom hairlines
-    ctx.fillStyle = PALETTE.amberPrimary;
-    ctx.fillRect(bandLeft, bandTop, bandWidth, 1);
-    ctx.fillRect(bandLeft, bandTop + bandHeight - 1, bandWidth, 1);
+      // Crisp 1px amberPrimary top & bottom hairlines
+      ctx.fillStyle = PALETTE.amberPrimary;
+      ctx.fillRect(bandLeft, bandTop, bandWidth, 1);
+      ctx.fillRect(bandLeft, bandTop + bandHeight - 1, bandWidth, 1);
 
-    // Clip watermark, seal badge, and boss title cleanly inside the unfolding ink band
-    if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
-      ctx.beginPath();
-      ctx.rect(bandLeft, bandTop, bandWidth, bandHeight);
-      ctx.clip();
+      // Clip watermark, seal badge, and boss title cleanly inside the unfolding ink band
+      if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+        ctx.beginPath();
+        ctx.rect(bandLeft, bandTop, bandWidth, bandHeight);
+        ctx.clip();
+      }
+
+      // Faint bronze-amber astrolabe watermark behind title
+      const cx = width * 0.5;
+      ctx.save();
+      try {
+        ctx.translate(cx, bandCenterY);
+        ctx.rotate(calm ? effect.seedPhase : effect.seedPhase + (age / 1000) * 0.25);
+        ctx.strokeStyle = withAlpha(PALETTE.amberMuted, 0.32);
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, bandHeight * 0.44, 0, Math.PI * 2);
+        ctx.stroke();
+      } finally {
+        ctx.restore();
+      }
+
+      // Ceremonial dangerCoral seal badge ("镇庭首领") above/aligned with title
+      const badgeFontSize = safeFontSize(14);
+      const badgeText = '镇庭首领';
+      const badgeFont = BOSS_BADGE_FONT;
+      ctx.font = badgeFont;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      let badgeTextW = effect.cachedBadgeWidth;
+      if (
+        badgeTextW === undefined ||
+        effect.cachedBadgeFont !== badgeFont ||
+        effect.cachedBadgeCtx !== ctx
+      ) {
+        badgeTextW = measureTextWidthSafe(ctx, badgeText, badgeFontSize);
+        effect.cachedBadgeWidth = badgeTextW;
+        effect.cachedBadgeFont = badgeFont;
+        effect.cachedBadgeCtx = ctx;
+      }
+      const badgeW = Math.max(82, Math.round(badgeTextW + 22));
+      const badgeH = 24;
+      const badgeY = bandTop + 24;
+      const badgeLeft = Math.round(cx - badgeW * 0.5);
+
+      ctx.fillStyle = PALETTE.dangerCoral;
+      ctx.fillRect(badgeLeft, Math.round(badgeY - badgeH * 0.5), badgeW, badgeH);
+      ctx.strokeStyle = PALETTE.amberBright;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(
+        badgeLeft - 2,
+        Math.round(badgeY - badgeH * 0.5) - 2,
+        badgeW + 4,
+        badgeH + 4,
+      );
+
+      ctx.fillStyle = PALETTE.textOnAmber;
+      if (typeof ctx.fillText === 'function') {
+        ctx.fillText(badgeText, cx, badgeY + 0.5);
+      }
+
+      // 32px serif boss title (`event.label`)
+      ctx.font = BOSS_TITLE_FONT;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const titleY = bandTop + bandHeight - 32;
+      const maxTitleW = Math.max(40, width - VIEWPORT.safePadding * 2);
+      drawOutlinedText(ctx, effect.label, cx, titleY, PALETTE.textPrimary, 4.5, maxTitleW);
+    } finally {
+      ctx.globalAlpha = bandBaseAlpha;
+      ctx.restore();
     }
-
-    // Faint bronze-amber astrolabe watermark behind title
-    const cx = width * 0.5;
-    ctx.save();
-    ctx.translate(cx, bandCenterY);
-    ctx.rotate(calm ? effect.seedPhase : effect.seedPhase + (age / 1000) * 0.25);
-    ctx.strokeStyle = withAlpha(PALETTE.amberMuted, 0.32);
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.arc(0, 0, bandHeight * 0.44, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    // Ceremonial dangerCoral seal badge ("镇庭首领") above/aligned with title
-    const badgeFontSize = safeFontSize(14);
-    const badgeText = '镇庭首领';
-    const badgeFont = BOSS_BADGE_FONT;
-    ctx.font = badgeFont;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    let badgeTextW = effect.cachedBadgeWidth;
-    if (
-      badgeTextW === undefined ||
-      effect.cachedBadgeFont !== badgeFont ||
-      effect.cachedBadgeCtx !== ctx
-    ) {
-      badgeTextW = measureTextWidthSafe(ctx, badgeText, badgeFontSize);
-      effect.cachedBadgeWidth = badgeTextW;
-      effect.cachedBadgeFont = badgeFont;
-      effect.cachedBadgeCtx = ctx;
-    }
-    const badgeW = Math.max(82, Math.round(badgeTextW + 22));
-    const badgeH = 24;
-    const badgeY = bandTop + 24;
-    const badgeLeft = Math.round(cx - badgeW * 0.5);
-
-    ctx.fillStyle = PALETTE.dangerCoral;
-    ctx.fillRect(badgeLeft, Math.round(badgeY - badgeH * 0.5), badgeW, badgeH);
-    ctx.strokeStyle = PALETTE.amberBright;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(
-      badgeLeft - 2,
-      Math.round(badgeY - badgeH * 0.5) - 2,
-      badgeW + 4,
-      badgeH + 4,
-    );
-
-    ctx.fillStyle = PALETTE.textOnAmber;
-    if (typeof ctx.fillText === 'function') {
-      ctx.fillText(badgeText, cx, badgeY + 0.5);
-    }
-
-    // 32px serif boss title (`event.label`)
-    ctx.font = BOSS_TITLE_FONT;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const titleY = bandTop + bandHeight - 32;
-    const maxTitleW = Math.max(40, width - VIEWPORT.safePadding * 2);
-    drawOutlinedText(ctx, effect.label, cx, titleY, PALETTE.textPrimary, 4.5, maxTitleW);
-
-    ctx.restore();
   }
 
   private drawCallout(
@@ -12674,148 +12800,157 @@ export class BattleVfxDirector {
       : Math.max(4.4, fontSize * 0.24);
     const font = callout.font;
 
+    const baseAlpha =
+      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
+        ? clamp(ctx.globalAlpha, 0, 1)
+        : 1;
+    const composedAlpha = clamp(baseAlpha * alpha, 0, 1);
+
     ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.font = font;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+    try {
+      ctx.globalAlpha = composedAlpha;
+      ctx.font = font;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
 
-    let textW = callout.cachedTextWidth;
-    if (
-      textW === undefined ||
-      callout.cachedText !== callout.text ||
-      callout.cachedFont !== font ||
-      callout.cachedCtx !== ctx
-    ) {
-      textW = measureTextWidthSafe(ctx, callout.text, fontSize);
-      callout.cachedTextWidth = textW;
-      callout.cachedText = callout.text;
-      callout.cachedFont = font;
-      callout.cachedCtx = ctx;
-    }
-    const padX = 18;
-    const calloutElement: ElementId | null = isValidElementId(callout.element)
-      ? callout.element
-      : null;
-    const emblemSize = calloutElement !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
-    const gap = calloutElement !== null ? 6 : 0;
-    const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
-    const pillPadX = isMinor ? 5 : 8;
-    const pillPadY = isMinor ? 3 : 4.5;
-    const pillRimW = isMinor ? 1.0 : 1.1;
-    const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
-    const contentW = callout.banner
-      ? textW + padX * 2
-      : pillInnerW + Math.max(strokeWidth, pillPadX * 2 + pillRimW);
-    const contentH = callout.banner
-      ? fontSize + 14
-      : Math.max(fontSize, emblemSize) + Math.max(strokeWidth, pillPadY * 2 + pillRimW);
-    const halfW = contentW * 0.5 * scale;
-    const halfH = contentH * 0.5 * scale;
-
-    const safePad = VIEWPORT.safePadding;
-    const minX = safePad + halfW;
-    const maxX = width - safePad - halfW;
-    const drawX = minX <= maxX ? clamp(callout.x, minX, maxX) : width * 0.5;
-    const minY = safePad + halfH;
-    const maxY = height - safePad - halfH;
-    const drawY = minY <= maxY ? clamp(callout.y + yOffset, minY, maxY) : height * 0.5;
-
-    ctx.translate(drawX, drawY);
-    ctx.scale(scale, scale);
-
-    if (callout.banner) {
-      const boxW = textW + padX * 2;
-      const boxH = fontSize + 14;
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.84);
-      ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
-      ctx.fillStyle = PALETTE.amberPrimary;
-      ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
-      ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
-    } else {
-      const pillHalfW = pillInnerW * 0.5 + pillPadX;
-      const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
-      const pillChamfer = isMinor ? 3 : 4;
-      const hasPathOps =
-        typeof ctx.beginPath === 'function' &&
-        typeof ctx.moveTo === 'function' &&
-        typeof ctx.lineTo === 'function' &&
-        typeof ctx.closePath === 'function';
-
-      if (isMinor) {
-        // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
-        ctx.globalAlpha = clamp(alpha * 1.62, 0, 0.94);
+      let textW = callout.cachedTextWidth;
+      if (
+        textW === undefined ||
+        callout.cachedText !== callout.text ||
+        callout.cachedFont !== font ||
+        callout.cachedCtx !== ctx
+      ) {
+        textW = measureTextWidthSafe(ctx, callout.text, fontSize);
+        callout.cachedTextWidth = textW;
+        callout.cachedText = callout.text;
+        callout.cachedFont = font;
+        callout.cachedCtx = ctx;
       }
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, isMinor ? 0.92 : 0.78);
-      if (hasPathOps && typeof ctx.fill === 'function') {
-        traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
-        ctx.fill();
-        if (typeof ctx.stroke === 'function') {
-          const rimColor = isMinor
-            ? PALETTE.borderSubtle
-            : callout.effectiveness === 'disadvantage'
-              ? PALETTE.elMetal
-              : callout.color;
-          const rimAlpha = isMinor
-            ? 0.45
-            : isClimaxPop || isAdvantagePop
-              ? 0.48
+      const padX = 18;
+      const calloutElement: ElementId | null = isValidElementId(callout.element)
+        ? callout.element
+        : null;
+      const emblemSize = calloutElement !== null ? Math.max(16, Math.round(fontSize * 0.78)) : 0;
+      const gap = calloutElement !== null ? 6 : 0;
+      const safeTextW = Number.isFinite(textW) && textW > 0 ? textW : 0;
+      const pillPadX = isMinor ? 5 : 8;
+      const pillPadY = isMinor ? 3 : 4.5;
+      const pillRimW = isMinor ? 1.0 : 1.1;
+      const pillInnerW = calloutElement !== null ? emblemSize + gap + safeTextW : safeTextW;
+      const contentW = callout.banner
+        ? textW + padX * 2
+        : pillInnerW + Math.max(strokeWidth, pillPadX * 2 + pillRimW);
+      const contentH = callout.banner
+        ? fontSize + 14
+        : Math.max(fontSize, emblemSize) + Math.max(strokeWidth, pillPadY * 2 + pillRimW);
+      const halfW = contentW * 0.5 * scale;
+      const halfH = contentH * 0.5 * scale;
+
+      const safePad = VIEWPORT.safePadding;
+      const minX = safePad + halfW;
+      const maxX = width - safePad - halfW;
+      const drawX = minX <= maxX ? clamp(callout.x, minX, maxX) : width * 0.5;
+      const minY = safePad + halfH;
+      const maxY = height - safePad - halfH;
+      const drawY = minY <= maxY ? clamp(callout.y + yOffset, minY, maxY) : height * 0.5;
+
+      ctx.translate(drawX, drawY);
+      ctx.scale(scale, scale);
+
+      if (callout.banner) {
+        const boxW = textW + padX * 2;
+        const boxH = fontSize + 14;
+        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.84);
+        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, boxH);
+        ctx.fillStyle = PALETTE.amberPrimary;
+        ctx.fillRect(-boxW * 0.5, -boxH * 0.5, boxW, 1);
+        ctx.fillRect(-boxW * 0.5, boxH * 0.5 - 1, boxW, 1);
+      } else {
+        const pillHalfW = pillInnerW * 0.5 + pillPadX;
+        const pillHalfH = Math.max(fontSize, emblemSize) * 0.5 + pillPadY;
+        const pillChamfer = isMinor ? 3 : 4;
+        const hasPathOps =
+          typeof ctx.beginPath === 'function' &&
+          typeof ctx.moveTo === 'function' &&
+          typeof ctx.lineTo === 'function' &&
+          typeof ctx.closePath === 'function';
+
+        if (isMinor) {
+          // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
+          ctx.globalAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
+        }
+        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, isMinor ? 0.92 : 0.78);
+        if (hasPathOps && typeof ctx.fill === 'function') {
+          traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
+          ctx.fill();
+          if (typeof ctx.stroke === 'function') {
+            const rimColor = isMinor
+              ? PALETTE.borderSubtle
               : callout.effectiveness === 'disadvantage'
-                ? 0.42
-                : 0.34;
-          ctx.lineJoin = 'miter';
-          ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
-          ctx.lineWidth = pillRimW;
-          ctx.stroke();
-          if (isMinor) {
-            const insetX = Math.max(0, pillHalfW - pillChamfer);
-            const insetY = Math.max(0, pillHalfH - 0.5);
-            ctx.lineCap = 'butt';
-            ctx.beginPath();
-            ctx.moveTo(-insetX, -insetY);
-            ctx.lineTo(insetX, -insetY);
-            ctx.moveTo(-insetX, insetY);
-            ctx.lineTo(insetX, insetY);
-            ctx.strokeStyle = withAlpha(callout.color, 0.64);
+                ? PALETTE.elMetal
+                : callout.color;
+            const rimAlpha = isMinor
+              ? 0.45
+              : isClimaxPop || isAdvantagePop
+                ? 0.48
+                : callout.effectiveness === 'disadvantage'
+                  ? 0.42
+                  : 0.34;
+            ctx.lineJoin = 'miter';
+            ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
             ctx.lineWidth = pillRimW;
             ctx.stroke();
+            if (isMinor) {
+              const insetX = Math.max(0, pillHalfW - pillChamfer);
+              const insetY = Math.max(0, pillHalfH - 0.5);
+              ctx.lineCap = 'butt';
+              ctx.beginPath();
+              ctx.moveTo(-insetX, -insetY);
+              ctx.lineTo(insetX, -insetY);
+              ctx.moveTo(-insetX, insetY);
+              ctx.lineTo(insetX, insetY);
+              ctx.strokeStyle = withAlpha(callout.color, 0.64);
+              ctx.lineWidth = pillRimW;
+              ctx.stroke();
+            }
           }
+        } else if (typeof ctx.fillRect === 'function') {
+          ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
         }
-      } else if (typeof ctx.fillRect === 'function') {
-        ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
+        if (isMinor) {
+          ctx.globalAlpha = composedAlpha;
+        }
       }
-      if (isMinor) {
-        ctx.globalAlpha = alpha;
+
+      const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
+
+      if (calloutElement !== null) {
+        const totalW = emblemSize + gap + textW;
+        const emblemX = -totalW * 0.5 + emblemSize * 0.5;
+        const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
+
+        // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
+        ctx.beginPath();
+        ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
+        ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
+        ctx.fill();
+
+        drawElementEmblem(
+          ctx,
+          calloutElement,
+          emblemX,
+          0,
+          emblemSize,
+          CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
+        );
+
+        drawOutlinedText(ctx, callout.text, textCenterX, 0, callout.color, strokeWidth, maxTextW);
+      } else {
+        drawOutlinedText(ctx, callout.text, 0, 0, callout.color, strokeWidth, maxTextW);
       }
+    } finally {
+      ctx.globalAlpha = baseAlpha;
+      ctx.restore();
     }
-
-    const maxTextW = Math.max(32, width - safePad * 2 - (callout.banner ? padX * 2 : 0));
-
-    if (calloutElement !== null) {
-      const totalW = emblemSize + gap + textW;
-      const emblemX = -totalW * 0.5 + emblemSize * 0.5;
-      const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
-
-      // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
-      ctx.beginPath();
-      ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
-      ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
-      ctx.fill();
-
-      drawElementEmblem(
-        ctx,
-        calloutElement,
-        emblemX,
-        0,
-        emblemSize,
-        CALLOUT_ELEMENT_EMBLEM_OPTS[calloutElement],
-      );
-
-      drawOutlinedText(ctx, callout.text, textCenterX, 0, callout.color, strokeWidth, maxTextW);
-    } else {
-      drawOutlinedText(ctx, callout.text, 0, 0, callout.color, strokeWidth, maxTextW);
-    }
-
-    ctx.restore();
   }
 }

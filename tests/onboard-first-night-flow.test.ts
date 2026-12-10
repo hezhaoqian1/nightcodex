@@ -2514,6 +2514,700 @@ describe('First-Night Run 1 Progressive Onboarding Flow (resolveExploreOnboardin
       });
     });
 
+    describe('[AUD-4b879820 S1] Direct regression tests for Findings #2-#6 in sceneHelpers.ts', () => {
+      it('[AUD-4b879820 #2] Run-1 Boss battle returns null (never falls through to 首战指引) when resolveBossBattleTacticalHint returns null', () => {
+        const battle = walkIntoFirstBattle();
+        const foe0 = battle.battle!.enemies[0]!;
+        const frontBoss = {
+          ...foe0,
+          uid: 'audit_boss_front',
+          row: 'front' as const,
+          shield: 0,
+          maxHp: 140,
+          hp: 100,
+          weakness: 0,
+        };
+        const backAdd = {
+          ...foe0,
+          uid: 'audit_add_back',
+          row: 'back' as const,
+          shield: 0,
+          maxHp: 60,
+          hp: 60,
+          weakness: 0,
+        };
+        const bossState: RunState = {
+          ...battle,
+          floor: 1,
+          stats: {
+            ...battle.stats,
+            battlesWon: 0,
+            pactsAttempted: 0,
+            pactsSucceeded: 0,
+          },
+          battle: {
+            ...battle.battle!,
+            isBoss: true,
+            brokenEnemyUids: [],
+            enemyShieldBroken: false,
+            enemies: [frontBoss, backAdd],
+            pactTargetUid: backAdd.uid,
+            bossState: {
+              archetypeId: 'f3_abyss',
+              bossUid: frontBoss.uid,
+              phase: 1,
+              maxPhases: 2,
+              phaseThresholdsBp: [5000],
+              turnsSinceCharge: 0,
+              summonCount: 1,
+              charge: null,
+            },
+            pactFactors: {
+              ...battle.battle!.pactFactors,
+              weakness: 0,
+              chanceBp: 2400,
+              conditionMet: true,
+            },
+          },
+        };
+        const baseVm = projectRunStateToViewModel(bossState, { content: CONTENT_PACK });
+        const bossVm: UiViewModel = {
+          ...baseVm,
+          battle: baseVm.battle
+            ? {
+                ...baseVm.battle,
+                binding: baseVm.battle.binding
+                  ? { ...baseVm.battle.binding, targetInstanceId: backAdd.uid }
+                  : null,
+              }
+            : null,
+        };
+
+        // Precondition: Boss tactical coach itself returns null here
+        expect(resolveBossBattleTacticalHint(bossState, bossVm, CONTENT_PACK)).toBeNull();
+        // #2: resolveExploreOnboardingHint MUST NOT fall through to Run-1 non-boss 首战指引 · 2/2
+        expect(resolveExploreOnboardingHint(bossState, bossVm, 0, false, CONTENT_PACK)).toBeNull();
+      });
+
+      it('[AUD-4b879820 #3a] resolveBossBattleTacticalHint survives undefined boss.speciesId without TypeError', () => {
+        const battle = walkIntoFirstBattle();
+        const foe0 = battle.battle!.enemies[0]!;
+        const makeShieldedBossState = (speciesId: string): RunState => ({
+          ...battle,
+          battle: {
+            ...battle.battle!,
+            isBoss: true,
+            brokenEnemyUids: [],
+            enemyShieldBroken: false,
+            enemies: [
+              {
+                ...foe0,
+                uid: 'audit_boss_name',
+                speciesId,
+                row: 'front',
+                shield: 24,
+                maxHp: 140,
+                hp: 140,
+              },
+            ],
+            pactTargetUid: 'audit_boss_name',
+          },
+        });
+        const undefSpeciesState = makeShieldedBossState(undefined as unknown as string);
+        const baseVm = projectRunStateToViewModel(makeShieldedBossState(foe0.speciesId), {
+          content: CONTENT_PACK,
+        });
+        const emptyNameVm: UiViewModel = {
+          ...baseVm,
+          battle: baseVm.battle
+            ? {
+                ...baseVm.battle,
+                foes: baseVm.battle.foes.map((f, idx) => (idx === 0 ? { ...f, name: '' } : f)),
+              }
+            : null,
+        };
+        let hintA: OnboardingHintView | null = null;
+        expect(() => {
+          hintA = resolveBossBattleTacticalHint(undefSpeciesState, emptyNameVm, CONTENT_PACK);
+        }).not.toThrow();
+        const cleanA = assertCleanOnboardingHint(hintA, '#3a undefined boss.speciesId');
+        expect(cleanA.stepTag).toBe('镇守破盾');
+        expect(cleanA.text).toContain('镇庭首领');
+      });
+
+      it('[AUD-4b879820 #3b] resolveBossBattleTacticalHint survives numeric snapshot.battle.foes[0].name without TypeError', () => {
+        const battle = walkIntoFirstBattle();
+        const foe0 = battle.battle!.enemies[0]!;
+        const bossState: RunState = {
+          ...battle,
+          battle: {
+            ...battle.battle!,
+            isBoss: true,
+            brokenEnemyUids: [],
+            enemyShieldBroken: false,
+            enemies: [
+              {
+                ...foe0,
+                uid: 'audit_boss_name',
+                row: 'front',
+                shield: 24,
+                maxHp: 140,
+                hp: 140,
+              },
+            ],
+            pactTargetUid: 'audit_boss_name',
+          },
+        };
+        const baseVm = projectRunStateToViewModel(bossState, { content: CONTENT_PACK });
+        const numericViewNameVm: UiViewModel = {
+          ...baseVm,
+          battle: baseVm.battle
+            ? {
+                ...baseVm.battle,
+                foes: baseVm.battle.foes.map((f, idx) =>
+                  idx === 0 ? { ...f, name: 123 as unknown as string } : f,
+                ),
+              }
+            : null,
+        };
+        let hintB: OnboardingHintView | null = null;
+        expect(() => {
+          hintB = resolveBossBattleTacticalHint(bossState, numericViewNameVm, CONTENT_PACK);
+        }).not.toThrow();
+        const cleanB = assertCleanOnboardingHint(hintB, '#3b numeric foes[0].name');
+        expect(cleanB.stepTag).toBe('镇守破盾');
+      });
+
+      it('[AUD-4b879820 #3c] resolveBossBattleTacticalHint survives numeric content.species[i].name (and triple-malformed names) without TypeError', () => {
+        const battle = walkIntoFirstBattle();
+        const foe0 = battle.battle!.enemies[0]!;
+        const makeShieldedBossState = (speciesId: string): RunState => ({
+          ...battle,
+          battle: {
+            ...battle.battle!,
+            isBoss: true,
+            brokenEnemyUids: [],
+            enemyShieldBroken: false,
+            enemies: [
+              {
+                ...foe0,
+                uid: 'audit_boss_name',
+                speciesId,
+                row: 'front',
+                shield: 24,
+                maxHp: 140,
+                hp: 140,
+              },
+            ],
+            pactTargetUid: 'audit_boss_name',
+          },
+        });
+        const baseState = makeShieldedBossState(foe0.speciesId);
+        const baseVm = projectRunStateToViewModel(baseState, { content: CONTENT_PACK });
+        const emptyNameVm: UiViewModel = {
+          ...baseVm,
+          battle: baseVm.battle
+            ? {
+                ...baseVm.battle,
+                foes: baseVm.battle.foes.map((f, idx) => (idx === 0 ? { ...f, name: '' } : f)),
+              }
+            : null,
+        };
+        const malformedSpeciesPack: ContentPack = {
+          ...CONTENT_PACK,
+          species: CONTENT_PACK.species.map((sp) =>
+            sp.id === foe0.speciesId ? { ...sp, name: 42 as unknown as string } : sp,
+          ),
+        };
+        let hintC: OnboardingHintView | null = null;
+        expect(() => {
+          hintC = resolveBossBattleTacticalHint(baseState, emptyNameVm, malformedSpeciesPack);
+        }).not.toThrow();
+        const cleanC = assertCleanOnboardingHint(hintC, '#3c numeric species[i].name');
+        expect(cleanC.stepTag).toBe('镇守破盾');
+
+        // Triple-malformed simultaneous check -> falls back cleanly to 镇庭首领
+        const numericViewNameVm: UiViewModel = {
+          ...baseVm,
+          battle: baseVm.battle
+            ? {
+                ...baseVm.battle,
+                foes: baseVm.battle.foes.map((f, idx) =>
+                  idx === 0 ? { ...f, name: 123 as unknown as string } : f,
+                ),
+              }
+            : null,
+        };
+        let hintD: OnboardingHintView | null = null;
+        expect(() => {
+          hintD = resolveBossBattleTacticalHint(
+            makeShieldedBossState(undefined as unknown as string),
+            numericViewNameVm,
+            malformedSpeciesPack,
+          );
+        }).not.toThrow();
+        const cleanD = assertCleanOnboardingHint(hintD, '#3d triple malformed boss names');
+        expect(cleanD.text).toContain('镇庭首领');
+      });
+
+      it('[AUD-4b879820 #4] fails closed to 石阶寻路 · 4/4 when stairsPos is null/undefined with width=0 or explored=[]', () => {
+        const base = makeFreshExploreRun();
+        const postWin = withExploreOverrides(base, {
+          stepsTaken: 16,
+          battlesWon: 1,
+          pactsAttempted: 0,
+          stairsUnlocked: true,
+          telemetry: {
+            remainingRoamers: 0,
+            discoveredUnclaimedRelics: 0,
+            discoveredUnclaimedSanctuaries: 0,
+            stairsStatus: 'unlocked',
+          },
+        });
+
+        // (4a) stairsPos: null, width: 0, explored: []
+        const nullStairsWidthZeroState: RunState = {
+          ...postWin.state,
+          dungeon: {
+            ...postWin.state.dungeon,
+            stairsUnlocked: true,
+            stairsPos: null as unknown as RunState['dungeon']['stairsPos'],
+            width: 0,
+            explored: [],
+          },
+        };
+        const hintA = assertCleanOnboardingHint(
+          resolveExploreOnboardingHint(
+            nullStairsWidthZeroState,
+            postWin.snapshot,
+            0,
+            false,
+            CONTENT_PACK,
+          ),
+          '#4a null stairsPos + width=0 + explored=[]',
+        );
+        expect(hintA.stepTag).toBe('石阶寻路 · 4/4');
+        expect(hintA.stepTag).not.toBe('石阶下探 · 4/4');
+        expect(hintA.text).not.toContain('石阶已启');
+
+        // (4b) stairsPos: null, valid width/height, explored: [] (unexplored floor)
+        const nullStairsEmptyExploredState: RunState = {
+          ...postWin.state,
+          dungeon: {
+            ...postWin.state.dungeon,
+            stairsUnlocked: true,
+            stairsPos: null as unknown as RunState['dungeon']['stairsPos'],
+            explored: [],
+          },
+        };
+        const hintB = assertCleanOnboardingHint(
+          resolveExploreOnboardingHint(
+            nullStairsEmptyExploredState,
+            postWin.snapshot,
+            0,
+            false,
+            CONTENT_PACK,
+          ),
+          '#4b null stairsPos + explored=[]',
+        );
+        expect(hintB.stepTag).toBe('石阶寻路 · 4/4');
+        expect(hintB.text).not.toContain('石阶已启');
+      });
+
+      it('[AUD-4b879820 #5a] Priority 0.5 caps bench counter_element scan to 3 active skills (skips unreachable 4th skill)', () => {
+        const battle = walkIntoFirstBattle();
+        const foe0 = battle.battle!.enemies[0]!;
+        const fireBoss = {
+          ...foe0,
+          uid: 'audit_fire_boss',
+          row: 'front' as const,
+          element: 'fire' as const, // countered by water
+          shield: 0,
+          maxHp: 160,
+          hp: 160,
+          weakness: 0,
+        };
+        const nonCounterActive = {
+          ...battle.party.members[0]!,
+          uid: 'audit_active_0',
+          element: 'earth' as const,
+          hp: battle.party.members[0]!.maxHp,
+          skillIds: ['seal_bulwark'],
+        };
+        const faintedSlot = {
+          ...battle.party.members[2]!,
+          uid: 'audit_fainted_2',
+          hp: 0,
+        };
+        const makeCounterChargeState = (members: RunState['party']['members']): RunState => ({
+          ...battle,
+          party: { ...battle.party, activeIndex: 0, members },
+          battle: {
+            ...battle.battle!,
+            isBoss: true,
+            brokenEnemyUids: [],
+            enemyShieldBroken: false,
+            enemies: [fireBoss],
+            pactTargetUid: fireBoss.uid,
+            bossState: {
+              archetypeId: 'f3_abyss',
+              bossUid: fireBoss.uid,
+              phase: 1,
+              maxPhases: 2,
+              phaseThresholdsBp: [5000],
+              turnsSinceCharge: 0,
+              summonCount: 0,
+              charge: {
+                ultimateId: 'abyss_deluge',
+                element: 'fire',
+                targetRow: 'front',
+                basePower: 40,
+                pierceShield: false,
+                remainingTurns: 2,
+                totalTurns: 2,
+                interruptKinds: ['counter_element'],
+                backlashDamageBp: 1500,
+                backlashWeakness: 2,
+                backlashVulnerable: 1,
+              },
+            },
+          },
+        });
+
+        const benchFourSkills = {
+          ...battle.party.members[1]!,
+          uid: 'audit_bench_4sk',
+          speciesId: 'echo_well',
+          element: 'water' as const,
+          hp: battle.party.members[1]!.maxHp,
+          skillIds: ['basic_strike', 'ember_kindle', 'corrode_spore', 'echo_ripple'],
+        };
+        const fourSkillState = makeCounterChargeState([
+          nonCounterActive,
+          benchFourSkills,
+          faintedSlot,
+        ]);
+        const fourSkillVm = projectRunStateToViewModel(fourSkillState, { content: CONTENT_PACK });
+        const fourSkillHint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(fourSkillState, fourSkillVm, CONTENT_PACK),
+          '#5a 4th active skill counter_element cap',
+        );
+        expect(fourSkillHint.stepTag).toBe('蓄力打断');
+        expect(fourSkillHint.text).not.toContain('切出');
+        expect(fourSkillHint.text).not.toContain('[2]');
+
+        // Control: when water counter skill is in 3rd active slot (index 2), it IS recommended
+        const benchThreeSkills = {
+          ...benchFourSkills,
+          skillIds: ['basic_strike', 'ember_kindle', 'echo_ripple'],
+        };
+        const threeSkillState = makeCounterChargeState([
+          nonCounterActive,
+          benchThreeSkills,
+          faintedSlot,
+        ]);
+        const threeSkillVm = projectRunStateToViewModel(threeSkillState, { content: CONTENT_PACK });
+        const threeSkillHint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(threeSkillState, threeSkillVm, CONTENT_PACK),
+          '#5a control 3rd active skill',
+        );
+        expect(threeSkillHint.text).toContain('按 [2] 切出');
+      });
+
+      it('[AUD-4b879820 #5b] Priority 0.5 uses findPartyUnitView on sparse party.members=[active, null, bench] to honor lethalRisk and names', () => {
+        const battle = walkIntoFirstBattle();
+        const foe0 = battle.battle!.enemies[0]!;
+        const fireBoss = {
+          ...foe0,
+          uid: 'audit_fire_boss',
+          row: 'front' as const,
+          element: 'fire' as const,
+          shield: 0,
+          maxHp: 160,
+          hp: 160,
+          weakness: 0,
+        };
+        const nonCounterActive = {
+          ...battle.party.members[0]!,
+          uid: 'audit_active_0',
+          element: 'earth' as const,
+          hp: battle.party.members[0]!.maxHp,
+          skillIds: ['seal_bulwark'],
+        };
+        const lethalBenchCounter = {
+          ...battle.party.members[2]!,
+          uid: 'audit_sparse_bench',
+          speciesId: 'echo_well',
+          element: 'water' as const,
+          hp: 20,
+          maxHp: 100,
+          skillIds: ['echo_ripple', 'uni_night_tide'],
+        };
+        const makeChargingBossState = (
+          members: RunState['party']['members'],
+          opts?: {
+            readonly interruptKinds?: readonly (
+              | 'shield_break'
+              | 'counter_element'
+              | 'min_weakness'
+              | 'charge_lock'
+              | 'clear_adds'
+            )[];
+            readonly targetRow?: 'front' | 'back';
+          },
+        ): RunState => ({
+          ...battle,
+          party: { ...battle.party, activeIndex: 0, members },
+          battle: {
+            ...battle.battle!,
+            isBoss: true,
+            brokenEnemyUids: [],
+            enemyShieldBroken: false,
+            enemies: [fireBoss],
+            pactTargetUid: fireBoss.uid,
+            bossState: {
+              archetypeId: 'f3_abyss',
+              bossUid: fireBoss.uid,
+              phase: 1,
+              maxPhases: 2,
+              phaseThresholdsBp: [5000],
+              turnsSinceCharge: 0,
+              summonCount: 0,
+              charge: {
+                ultimateId: 'abyss_deluge',
+                element: 'fire',
+                targetRow: opts?.targetRow ?? 'front',
+                basePower: 40,
+                pierceShield: false,
+                remainingTurns: 2,
+                totalTurns: 2,
+                interruptKinds: [...(opts?.interruptKinds ?? ['counter_element'])],
+                backlashDamageBp: 1500,
+                backlashWeakness: 2,
+                backlashVulnerable: 1,
+              },
+            },
+          },
+        });
+
+        const sparseCounterState = makeChargingBossState([
+          nonCounterActive,
+          null as unknown as RunState['party']['members'][number],
+          lethalBenchCounter,
+        ]);
+        const baseTwoVm = projectRunStateToViewModel(
+          makeChargingBossState([nonCounterActive, lethalBenchCounter]),
+          { content: CONTENT_PACK },
+        );
+        const lethalForecast = {
+          estimatedIncomingDamage: 95,
+          estimatedNetDamage: 95,
+          matchup: 'advantage' as const,
+          counteredByEnemyElement: null,
+          countersEnemyElement: 'fire' as const,
+          highRisk: true,
+          lethalRisk: true,
+          isForcedSwitch: false,
+          badgeLabel: '致命险 !',
+          badgeTone: 'lethal' as const,
+          tooltip: '切入预计被击倒',
+        };
+        const compactViews = baseTwoVm.party.map((u) =>
+          u.instanceId === lethalBenchCounter.uid
+            ? { ...u, name: '稀阵井灵', switchForecast: lethalForecast }
+            : u,
+        );
+        const sparseLethalVm: UiViewModel = {
+          ...baseTwoVm,
+          party: compactViews,
+          battle: baseTwoVm.battle ? { ...baseTwoVm.battle, allies: compactViews } : null,
+        };
+        const sparseCounterHint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(sparseCounterState, sparseLethalVm, CONTENT_PACK),
+          '#5b sparse counter_element lethal bench',
+        );
+        expect(sparseCounterHint.stepTag).toBe('蓄力打断');
+        expect(sparseCounterHint.text).not.toContain('切出');
+        expect(sparseCounterHint.text).not.toContain('[3]');
+
+        // Sparse charge_lock & back-snipe lethal checks also honor findPartyUnitView
+        const sparseControlState = makeChargingBossState(
+          [
+            nonCounterActive,
+            null as unknown as RunState['party']['members'][number],
+            lethalBenchCounter,
+          ],
+          { interruptKinds: ['charge_lock'], targetRow: 'back' },
+        );
+        const sparseControlHint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(sparseControlState, sparseLethalVm, CONTENT_PACK),
+          '#5b sparse charge_lock + back-snipe lethal bench',
+        );
+        expect(sparseControlHint.stepTag).toBe('蓄力打断');
+        expect(sparseControlHint.text).not.toContain('切出');
+        expect(sparseControlHint.text).toContain('稀阵井灵');
+        expect(sparseControlHint.text).toContain('切忌盲目换入致死位');
+        expect(sparseControlHint.text).not.toContain('按 [3] 换阵');
+      });
+
+      it('[AUD-4b879820 #6a] fails closed when activeMember.charge is NaN on charge-gated weakness skill (echo_shatter)', () => {
+        const battle = walkIntoFirstBattle();
+        const nanChargeBase = withBattleOverrides(battle, {
+          activeIndex: 0, // echo_eave has [K] echo_shatter (charge: 2)
+          activeCharge: Number.NaN,
+          benchFainted: true,
+          foeWeakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        });
+        const nanChargeHint = assertCleanOnboardingHint(
+          resolveExploreOnboardingHint(
+            nanChargeBase.state,
+            nanChargeBase.snapshot,
+            0,
+            false,
+            CONTENT_PACK,
+          ),
+          '#6a NaN charge on echo_shatter',
+        );
+        expect(nanChargeHint.mode).toBe('battle_attack');
+        expect(nanChargeHint.highlightAction).toBe('skill0');
+        expect(nanChargeHint.text).not.toContain('按 [K] 施放「余音震律」');
+      });
+
+      it('[AUD-4b879820 #6b] fails closed when activeMember.maxHp is NaN on hp_pct weakness skill (ember_pine -> ember_sap)', () => {
+        const pineRun = createRun(20261128, {
+          starterParty: [
+            { speciesId: 'ember_pine' },
+            { speciesId: 'ember_candle' },
+            { speciesId: 'echo_eave' },
+          ],
+          content: CONTENT_PACK,
+        });
+        let pineBattle = pineRun;
+        const dirs: readonly Direction[] = ['up', 'right', 'down', 'left'];
+        for (let i = 0; i < 120 && pineBattle.phase !== 'battle'; i += 1) {
+          pineBattle = step(
+            pineBattle,
+            { type: 'move', dir: dirs[Math.floor(i / 4) % dirs.length]! },
+            CONTENT_PACK,
+          );
+        }
+        expect(pineBattle.phase).toBe('battle');
+        const pineBase = withBattleOverrides(pineBattle, {
+          activeIndex: 0,
+          benchFainted: true,
+          foeWeakness: 0,
+          chanceBp: 2400,
+          conditionMet: true,
+        });
+        const nanMaxHpState: RunState = {
+          ...pineBase.state,
+          party: {
+            ...pineBase.state.party,
+            members: pineBase.state.party.members.map((m, idx) =>
+              idx === 0 ? { ...m, maxHp: Number.NaN, hp: 40 } : m,
+            ),
+          },
+        };
+        const nanMaxHpVm = projectRunStateToViewModel(nanMaxHpState, { content: CONTENT_PACK });
+        const nanMaxHpHint = assertCleanOnboardingHint(
+          resolveExploreOnboardingHint(nanMaxHpState, nanMaxHpVm, 0, false, CONTENT_PACK),
+          '#6b NaN maxHp on ember_pine ember_sap',
+        );
+        expect(nanMaxHpHint.mode).toBe('battle_attack');
+        expect(nanMaxHpHint.highlightAction).toBe('skill0');
+        expect(nanMaxHpHint.text).toContain('当前气血不足以发动「灼松饲焰」');
+        expect(nanMaxHpHint.text).not.toContain('按 [K] 施放「灼松饲焰」');
+      });
+
+      it('[AUD-4b879820 #6c] fails closed when battle.skillCooldowns[cdKey] is NaN in charging Boss battle (isBenchSkillReadyNextTurn)', () => {
+        const battle = walkIntoFirstBattle();
+        const foe0 = battle.battle!.enemies[0]!;
+        const fireBoss = {
+          ...foe0,
+          uid: 'audit_cd_boss',
+          row: 'front' as const,
+          element: 'fire' as const,
+          shield: 0,
+          maxHp: 160,
+          hp: 160,
+          weakness: 0,
+        };
+        const nonCounterActive = {
+          ...battle.party.members[0]!,
+          uid: 'audit_cd_active',
+          element: 'earth' as const,
+          hp: battle.party.members[0]!.maxHp,
+          skillIds: ['seal_bulwark'],
+        };
+        const benchCounter = {
+          ...battle.party.members[1]!,
+          uid: 'audit_cd_bench',
+          speciesId: 'echo_well',
+          element: 'water' as const,
+          hp: battle.party.members[1]!.maxHp,
+          skillIds: ['echo_ripple'],
+        };
+        const fainted = {
+          ...battle.party.members[2]!,
+          uid: 'audit_cd_fainted',
+          hp: 0,
+        };
+        const cdKey = `${benchCounter.uid}:echo_ripple`;
+        const nanCdBossState: RunState = {
+          ...battle,
+          party: {
+            ...battle.party,
+            activeIndex: 0,
+            members: [nonCounterActive, benchCounter, fainted],
+          },
+          battle: {
+            ...battle.battle!,
+            isBoss: true,
+            brokenEnemyUids: [],
+            enemyShieldBroken: false,
+            enemies: [fireBoss],
+            pactTargetUid: fireBoss.uid,
+            skillCooldowns: {
+              ...(battle.battle!.skillCooldowns ?? {}),
+              [cdKey]: Number.NaN,
+            },
+            bossState: {
+              archetypeId: 'f3_abyss',
+              bossUid: fireBoss.uid,
+              phase: 1,
+              maxPhases: 2,
+              phaseThresholdsBp: [5000],
+              turnsSinceCharge: 0,
+              summonCount: 0,
+              charge: {
+                ultimateId: 'abyss_deluge',
+                element: 'fire',
+                targetRow: 'front',
+                basePower: 40,
+                pierceShield: false,
+                remainingTurns: 2,
+                totalTurns: 2,
+                interruptKinds: ['counter_element'],
+                backlashDamageBp: 1500,
+                backlashWeakness: 2,
+                backlashVulnerable: 1,
+              },
+            },
+          },
+        };
+        const nanCdVm = projectRunStateToViewModel(nanCdBossState, { content: CONTENT_PACK });
+        const nanCdHint = assertCleanOnboardingHint(
+          resolveBossBattleTacticalHint(nanCdBossState, nanCdVm, CONTENT_PACK),
+          '#6c NaN skillCooldowns[cdKey] in charging Boss battle',
+        );
+        expect(nanCdHint.stepTag).toBe('蓄力打断');
+        expect(nanCdHint.text).not.toContain('切出');
+        expect(nanCdHint.text).not.toContain('[2]');
+      });
+    });
+
     it('source guard: sceneHelpers.ts keeps exact 5-arg signature, zero Math.random, zero forbidden terms, zero slang, and zero false HP-pact claims', () => {
       const src = fs.readFileSync(
         path.resolve(WORKTREE_ROOT, 'src/scenes/sceneHelpers.ts'),

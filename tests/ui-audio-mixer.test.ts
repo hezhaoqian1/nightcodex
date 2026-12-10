@@ -2376,4 +2376,223 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       }
     }
   });
+
+  it('R3-5a (P2): detects visible [role="dialog"] nested 5 levels under container (auto-closes mixer & yields Tab/Escape/M) with 0 querySelectorAll calls', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+
+    try {
+      const dungeonSnap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(dungeonSnap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const [masterSlider, sfxSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+
+      // container > w1 > w2 > w3 > w4 > dialog (5 levels beneath container)
+      const w1 = new FakeElement('div');
+      w1.hidden = true;
+      const w2 = new FakeElement('div');
+      const w3 = new FakeElement('div');
+      const w4 = new FakeElement('div');
+      const deepDialog = new FakeElement('div');
+      deepDialog.setAttribute('role', 'dialog');
+      const deepBtn = new FakeButtonElement();
+      deepDialog.appendChild(deepBtn);
+      w4.appendChild(deepDialog);
+      w3.appendChild(w4);
+      w2.appendChild(w3);
+      w1.appendChild(w2);
+      activeDom.host.appendChild(w1);
+
+      const qsaSpy = vi.spyOn(activeDom.host, 'querySelectorAll');
+
+      // Open mixer while outer wrapper w1 is hidden -> mixer stays open & traps Tab
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(masterSlider);
+      qsaSpy.mockClear();
+
+      hud.update(dungeonSnap, { isPreview: false });
+      expect(popover.hidden).toBe(false);
+      const tabHidden = activeDom.dispatchWindowKey('Tab', { target: masterSlider });
+      expect(tabHidden.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sfxSlider);
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+
+      // Reveal w1 -> deep [role="dialog"] 5 levels down MUST yield Tab, Escape, and M with 0 querySelectorAll calls
+      w1.hidden = false;
+      deepBtn.focus();
+
+      const tabVisible = activeDom.dispatchWindowKey('Tab', { target: deepBtn });
+      expect(tabVisible.prevented).toBe(false);
+      expect(tabVisible.stopped).toBe(false);
+      expect(tabVisible.immediateStopped).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(deepBtn);
+
+      const escVisible = activeDom.dispatchWindowKey('Escape', { target: deepBtn });
+      expect(escVisible.prevented).toBe(false);
+      expect(escVisible.stopped).toBe(false);
+      expect(escVisible.immediateStopped).toBe(false);
+      expect(popover.hidden).toBe(false);
+
+      const mVisible = activeDom.dispatchWindowKey('m', { target: deepBtn });
+      expect(mVisible.stopped).toBe(false);
+      expect(mVisible.immediateStopped).toBe(false);
+
+      // Next hud.update() auto-closes open mixer without stealing focus and with 0 querySelectorAll calls
+      hud.update(dungeonSnap, { isPreview: false });
+      expect(popover.hidden).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(deepBtn);
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+
+      // Hiding an intermediate wrapper (w3) restores mixer interactivity with 0 querySelectorAll calls
+      w3.hidden = true;
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      hud.update(dungeonSnap, { isPreview: false });
+      expect(popover.hidden).toBe(false);
+      const tabMidHidden = activeDom.dispatchWindowKey('Tab', { target: masterSlider });
+      expect(tabMidHidden.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sfxSlider);
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R3-5b (P2): bounds visible sibling subtree scan to <= 64 visited nodes on >100-div pathological trees with 0 querySelectorAll calls and 0 mutations', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+
+    try {
+      const dungeonSnap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(dungeonSnap, { isPreview: false });
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      const [masterSlider, sfxSlider] = popover.findAll((el) => el.tagName === 'INPUT');
+
+      // Mount a pathological visible sibling subtree containing 120 non-dialog divs (121 nodes total)
+      const bigSibling = new FakeElement('div');
+      const trackedNodes: FakeElement[] = [bigSibling];
+      for (let i = 0; i < 120; i += 1) {
+        const div = new FakeElement('div');
+        bigSibling.appendChild(div);
+        trackedNodes.push(div);
+      }
+      activeDom.host.appendChild(bigSibling);
+
+      const visited = new Set<FakeElement>();
+      for (const el of trackedNodes) {
+        const origGetAttr = el.getAttribute.bind(el);
+        el.getAttribute = (name: string): string | null => {
+          visited.add(el);
+          return origGetAttr(name);
+        };
+        let hiddenFlag = el.hidden;
+        Object.defineProperty(el, 'hidden', {
+          configurable: true,
+          get() {
+            visited.add(el);
+            return hiddenFlag;
+          },
+          set(val: boolean) {
+            hiddenFlag = Boolean(val);
+          },
+        });
+      }
+
+      const qsaSpy = vi.spyOn(activeDom.host, 'querySelectorAll');
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+
+      // Steady frame while mixer is open: strictly <= 64 visited nodes, 0 querySelectorAll, 0 DOM mutations
+      visited.clear();
+      qsaSpy.mockClear();
+      activeDom.counters.reset();
+      hud.update(dungeonSnap, { isPreview: false });
+      expect(popover.hidden).toBe(false);
+      expect(visited.size).toBeGreaterThan(0);
+      expect(visited.size).toBeLessThanOrEqual(64);
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+      expect(
+        activeDom.counters.total,
+        `pathological visible sibling frame mutated DOM: ${activeDom.counters.ops.join(', ')}`,
+      ).toBe(0);
+
+      // Keyboard check also obeys <= 64 visited-node budget with 0 querySelectorAll calls
+      visited.clear();
+      const tabRes = activeDom.dispatchWindowKey('Tab', { target: masterSlider });
+      expect(tabRes.prevented).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(sfxSlider);
+      expect(visited.size).toBeGreaterThan(0);
+      expect(visited.size).toBeLessThanOrEqual(64);
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R3-5c (P2): falls back to querySelectorAll when stub container exposes empty children: [] while keeping 0 querySelectorAll calls on normal containers', () => {
+    activeDom = installFakeDom();
+    const innerHost = new FakeElement('div');
+    const externalBackdrop = new FakeElement('div');
+    externalBackdrop.hidden = true;
+    const externalDialog = new FakeElement('div');
+    externalDialog.setAttribute('role', 'dialog');
+    const externalBtn = new FakeButtonElement();
+    externalDialog.appendChild(externalBtn);
+    externalBackdrop.appendChild(externalDialog);
+
+    const fallbackQsa = vi.fn((selector: string) =>
+      selector === '[role="dialog"]'
+        ? [...innerHost.querySelectorAll(selector), externalDialog]
+        : [],
+    );
+    const stubContainer = {
+      children: [] as FakeElement[],
+      appendChild: (node: FakeElement) => innerHost.appendChild(node),
+      querySelectorAll: fallbackQsa,
+    };
+
+    const hud = mountHud(stubContainer as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+      const toggleBtn = innerHost.findByClass('nc-audio-mixer-toggle')!;
+      const popover = innerHost.findByClass('nc-audio-mixer-popover')!;
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+
+      // Hidden external dialog via fallback querySelectorAll -> mixer stays open
+      fallbackQsa.mockClear();
+      hud.update(snap, { isPreview: false });
+      expect(fallbackQsa).toHaveBeenCalledTimes(1);
+      expect(popover.hidden).toBe(false);
+
+      // Visible external dialog via fallback querySelectorAll -> yields Tab and auto-closes mixer
+      externalBackdrop.hidden = false;
+      externalBtn.focus();
+      const tabRes = activeDom.dispatchWindowKey('Tab', { target: externalBtn });
+      expect(tabRes.prevented).toBe(false);
+      expect(activeDom.docState.activeElement).toBe(externalBtn);
+
+      hud.update(snap, { isPreview: false });
+      expect(popover.hidden).toBe(true);
+      expect(activeDom.docState.activeElement).toBe(externalBtn);
+    } finally {
+      hud.destroy();
+    }
+  });
 });

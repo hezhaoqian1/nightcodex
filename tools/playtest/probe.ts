@@ -445,6 +445,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   let skipGameplayRafRemaining = 0;
   let resumeTimeoutCount = 0;
   let prevRafTs = null;
+  // Cap post-resume pause-window extension at 24ms (< 25ms = half of W3C 50ms LongTask minimum):
+  // covers a 60Hz drain frame (16.7ms) + positive BeginMainFrame skew (<= +7.3ms) while guaranteeing
+  // ZERO post-resume LongTasks starting at >= resumeFloor can ever exceed 50% overlap and get erased.
+  const MAX_POST_RESUME_RAF_DRAIN_MS = 24;
 
   const getActivePerfPauseEnd = () => {
     if (activePerfPauseStart === null) {
@@ -667,15 +671,27 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       skipGameplayRafRemaining -= 1;
       if (skipGameplayRafRemaining === 0 && activePerfPauseStart !== null) {
         const resumeFloor = activePerfResumeTs !== null ? activePerfResumeTs : activePerfPauseStart;
+        const clampedRafEnd = Number.isFinite(ts)
+          ? Math.min(ts, resumeFloor + MAX_POST_RESUME_RAF_DRAIN_MS)
+          : resumeFloor;
         perfPauseWindows.push({
           startTs: activePerfPauseStart,
-          endTs: Math.max(activePerfPauseStart, resumeFloor, ts),
+          endTs: Math.max(activePerfPauseStart, resumeFloor, clampedRafEnd),
         });
         activePerfPauseStart = null;
         activePerfResumeTs = null;
       }
     }
-    if (prevRafTs !== null) {
+    if (
+      activeBattleEntry !== null &&
+      activeBattleEntry.awaitFinalHudFrame &&
+      (isPerfPaused || isSkippedPostPauseRaf)
+    ) {
+      // Never latch awaitFinalHudFrame across a screenshot/perf pause or smear post-resume dt
+      // onto the finished battle-entry window (even if ts is non-finite or prevRafTs is null).
+      activeBattleEntry.awaitFinalHudFrame = false;
+    }
+    if (prevRafTs !== null && Number.isFinite(ts)) {
       const dt = Math.max(0, ts - prevRafTs);
       if (!isPerfPaused && !isSkippedPostPauseRaf) {
         if (gameplayReadyTs !== null && prevRafTs >= gameplayReadyTs) {
@@ -728,11 +744,6 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
         if (activeBattleEntry.entranceActualStartTs === null && checkBattleEntered()) {
           activeBattleEntry.entranceActualStartTs = performance.now();
-        }
-        if (activeBattleEntry.awaitFinalHudFrame && (isPerfPaused || isSkippedPostPauseRaf)) {
-          // Never latch awaitFinalHudFrame across a screenshot/perf pause or smear post-resume dt
-          // onto the finished battle-entry window.
-          activeBattleEntry.awaitFinalHudFrame = false;
         }
         if (
           activeBattleEntry.entranceActualStartTs !== null &&
@@ -791,7 +802,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
       }
     }
-    prevRafTs = ts;
+    if (Number.isFinite(ts)) {
+      prevRafTs = ts;
+    } else if (isSkippedPostPauseRaf) {
+      prevRafTs = null;
+    }
     window.requestAnimationFrame(onRaf);
   };
   window.requestAnimationFrame(onRaf);
@@ -1425,8 +1440,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         if (pauseDepth === 0) {
           if (prevRafTs !== null) {
             // Skip ONLY the single pause-spanning rAF delta (ts1 - prevRafTs), closing the
-            // LongTask window at max(pauseStart, resumeNow, ts1) so rAF #2 (ts2 - ts1) is
-            // NEVER blacked out and BeginMainFrame clock skew can NEVER collapse endTs <= startTs.
+            // LongTask window at max(pauseStart, resumeNow, min(ts1, resumeNow + MAX_POST_RESUME_RAF_DRAIN_MS))
+            // so rAF #2 (ts2 - ts1) is NEVER blacked out, BeginMainFrame clock skew can NEVER collapse
+            // endTs <= startTs, and a delayed post-resume rAF can NEVER retroactively swallow gameplay LongTasks.
             activePerfResumeTs = resumeNow;
             skipGameplayRafRemaining = 1;
           } else {

@@ -257,9 +257,14 @@ function simulateBossFight(seed: number, bossCase: BossCaseDef, profile: BenchPr
 }
 
 export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBenchSummary {
+  if (!Array.isArray(rows)) throw new RangeError('rows must be an array');
   let totalFights = 0, f5Fights = 0, wins = 0, losses = 0, timeouts = 0;
   let turns = 0, dmg = 0, fainted = 0, p2 = 0, f5P3 = 0, tele = 0, inter = 0, unl = 0;
-  for (const r of rows) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    if (r === null || r === undefined || typeof r !== 'object' || Array.isArray(r)) {
+      throw new RangeError(`Invalid row at index ${String(i)}`);
+    }
     totalFights += r.fights; wins += r.wins; losses += r.losses; timeouts += r.timeouts;
     turns += r.avgTurns * r.fights; dmg += r.avgPartyDamage * r.fights; fainted += r.avgPartyFainted * r.fights;
     p2 += r.phase2Rate * r.fights;
@@ -277,13 +282,16 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
 }
 
 export function runBossBenchmark(options: BossBenchOptions = {}): BossBenchReport {
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw new RangeError('options must be a non-null plain object');
+  }
   const runsPerCase = options.runs ?? DEFAULT_RUNS, seed = options.seed ?? DEFAULT_SEED;
   if (!Number.isSafeInteger(runsPerCase) || runsPerCase < 1 || runsPerCase > 0xffffffff) throw new RangeError(`Invalid runs: ${String(runsPerCase)}`);
   if (!Number.isSafeInteger(seed) || seed < 0 || seed + runsPerCase - 1 > 0xffffffff) throw new RangeError(`Invalid seed range: ${String(seed)}+${String(runsPerCase)}`);
   const bossIds: readonly BossCaseId[] = options.bossIds ?? BOSS_CASES.map((c) => c.id);
   const profiles: readonly BenchProfileId[] = options.profiles ?? BENCH_PROFILES;
-  if (bossIds.length === 0) throw new RangeError('bossIds must be non-empty');
-  if (profiles.length === 0) throw new RangeError('profiles must be non-empty');
+  if (!Array.isArray(bossIds) || bossIds.length === 0) throw new RangeError('bossIds must be a non-empty array');
+  if (!Array.isArray(profiles) || profiles.length === 0) throw new RangeError('profiles must be a non-empty array');
   const seenBoss = new Set<string>(), seenProf = new Set<string>();
   for (const id of bossIds) {
     if (!BOSS_CASE_BY_ID.has(id) || seenBoss.has(id)) throw new RangeError(`Invalid/duplicate bossId: ${String(id)}`);

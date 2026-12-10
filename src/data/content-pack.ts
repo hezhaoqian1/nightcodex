@@ -940,25 +940,20 @@ function mapEncounters(
       const key = `${String(floorMin)}|${String(floorMax)}|${speciesId}|${tier}`;
       const existing = deduped.get(key);
       if (existing !== undefined) {
-        const sameOrUnowned =
-          existing.encounterId === undefined || existing.encounterId === encounterId;
-        // R12 P0-1: Never siphon spawn weight from a different encounterId onto an unrelated earlier encounter.
-        if (existing.encounterId === encounterId) {
-          existing.weight += weight;
-          if (enc.allowEvade === false) {
-            existing.allowEvade = false;
-          }
-        }
-        // Balance-Q1c P1-2: Never let an unrelated later encounter contaminate existing.partnerSpeciesId/enemySlots.
-        if (sameOrUnowned) {
-          if (existing.partnerSpeciesId === undefined && companion !== undefined) {
-            existing.partnerSpeciesId = companion;
-          }
-          if (existing.encounterId === undefined && encounterId.length > 0) {
-            existing.encounterId = encounterId;
+        const sameOwner =
+          (existing.encounterId !== undefined && existing.encounterId === encounterId) ||
+          (existing.encounterId === undefined && encounterId.length === 0);
+        // R12 P0-1 + Balance-Q1c P1-2 + Q5 P2-2: Only merge when strictly same owner (matching encounterId or both empty);
+        // never siphon weight or half-adopt an empty-ID encounter into an unrelated named encounter.
+        if (sameOwner) {
+          if (existing.encounterId === encounterId) {
+            existing.weight += weight;
             if (enc.allowEvade === false) {
               existing.allowEvade = false;
             }
+          }
+          if (existing.partnerSpeciesId === undefined && companion !== undefined) {
+            existing.partnerSpeciesId = companion;
           }
           if (existing.enemySlots === undefined && authoredSlots.length > 0) {
             existing.enemySlots = authoredSlots;

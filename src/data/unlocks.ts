@@ -5,7 +5,7 @@
  * evaluated purely in integers by `src/save/progression.ts` (`evaluateMetaProgress`), and
  * presented read-only by the Sanctuary Hub UI.
  *
- * Design & Pacing Targets (calibrated for the full 84-species / 180-skill / 108-relic / 150-encounter Codex; see `docs/UNLOCKS.md`):
+ * Design & Pacing Targets (calibrated for the full 84-species / 180-skill / 120-relic / 150-encounter Codex; see `docs/UNLOCKS.md`):
  * - 3 Run-1 default starters (echo_eave / corrode_moss / ember_candle) + 21 unlockable starters
  *   = 24 balanced starters across all 4 clans (exact 2 Common + 2 Uncommon + 2 Rare per clan,
  *   covering all 5 elements in every single clan and all 8 tactical roles).
@@ -270,7 +270,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 28 },
     title: '钉印兽',
     conditionLabel: '兽谱累计入谱 28 种夜兽',
-    detail: '刻印族·金·普通：开场 8 点护盾，前排剥盾落印并借碎盾回能叠虚弱，专治重盾守卫。',
+    detail: '刻印族·金·普通：开场 6 点护盾，前排剥盾落印并借碎盾回能叠虚弱，专治重盾守卫。',
   },
   {
     id: 'relic_start_night_oil_lamp',

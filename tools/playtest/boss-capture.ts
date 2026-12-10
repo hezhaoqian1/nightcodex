@@ -495,8 +495,35 @@ export function prepareFloor3BossCheckpoint(explicitSeed: number | null, bossId:
 
     const bossMirror = new BattleUiMirror();
     const m: BossMilestones = { sawCharge: false, sawInterrupt: false, sawUltimate: false, sawPhase2: false, sawPhase3: false, sawSummon: false, sawElementShift: false, sawDefeat: false };
+    const turnStore = new Map<string, string>();
+    const turnMem: StorageLike = { getItem: (k) => turnStore.get(k) ?? null, setItem: (k, v) => { turnStore.set(k, v); }, removeItem: (k) => { turnStore.delete(k); } };
+    const assertBossDryRunSaveRoundTrip = (state: RunState, stepTurn: number): void => {
+      const saveRes = saveRunState(state, turnMem);
+      if (state.phase === 'gameover' || state.phase === 'victory') {
+        if (!saveRes.ok && saveRes.reason === 'invalid_phase') {
+          return;
+        }
+        const bs = state.battle?.bossState;
+        throw new Error(
+          `boss-capture terminal save shape validation failed: bossId=${prof.id} seed=${seed} turn=${state.battle?.turn ?? stepTurn} step=${stepTurn} phase=${state.phase} bossPhase=${bs?.phase ?? 'none'} charge=${bs?.charge?.ultimateId ?? 'null'} turnsSinceCharge=${bs?.turnsSinceCharge ?? 'none'} saveOk=${saveRes.ok} saveReason=${saveRes.ok ? 'none' : saveRes.reason}`,
+        );
+      }
+      const loadRes = saveRes.ok ? loadRunSave(turnMem) : null;
+      if (!saveRes.ok || loadRes === null || loadRes.status !== 'ok') {
+        const bs = state.battle?.bossState;
+        throw new Error(
+          `boss-capture save/load validation failed: bossId=${prof.id} seed=${seed} turn=${state.battle?.turn ?? stepTurn} step=${stepTurn} phase=${state.phase} bossPhase=${bs?.phase ?? 'none'} charge=${bs?.charge?.ultimateId ?? 'null'} turnsSinceCharge=${bs?.turnsSinceCharge ?? 'none'} saveOk=${saveRes.ok} saveReason=${saveRes.ok ? 'none' : saveRes.reason} loadStatus=${loadRes?.status ?? 'skipped'}`,
+        );
+      }
+    };
+    assertBossDryRunSaveRoundTrip(sim, 0);
     let turns = 0;
-    while (sim.phase === 'battle' && turns < maxBossTurns) { turns += 1; sim = step(sim, decideBossBattleAction(sim, bossMirror).simInput, CONTENT_PACK); recordBossEvents(sim.lastEvents, m, prof.expectedSummonSpeciesId); }
+    while (sim.phase === 'battle' && turns < maxBossTurns) {
+      turns += 1;
+      sim = step(sim, decideBossBattleAction(sim, bossMirror).simInput, CONTENT_PACK);
+      assertBossDryRunSaveRoundTrip(sim, turns);
+      recordBossEvents(sim.lastEvents, m, prof.expectedSummonSpeciesId);
+    }
     if (!m.sawCharge || !m.sawPhase2 || (prof.requirePhase3 && !m.sawPhase3) || (prof.requireSummon && !m.sawSummon) || (prof.requireElementShift && !m.sawElementShift) || !m.sawDefeat || sim.phase === 'gameover') continue;
 
     const store = new Map<string, string>();

@@ -1,0 +1,1566 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const recordedViewportCalls: Array<{
+  readonly width: number;
+  readonly height: number;
+  readonly options: { readonly skipPlayerToken?: boolean } | undefined;
+}> = [];
+let recordedPlayerTokenCalls = 0;
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = {
+        exists: () => false,
+        remove: () => {},
+        createCanvas: () => null,
+      };
+      public readonly add = { image: () => null };
+      public readonly input = {
+        on: () => {},
+        off: () => {},
+        keyboard: { on: () => {}, off: () => {} },
+      };
+      public readonly events = {
+        off: () => {},
+        once: () => {},
+      };
+      public readonly game = { canvas: null };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+vi.mock('../src/render/tiles', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/render/tiles')>();
+  return {
+    ...actual,
+    drawDungeonViewport: vi.fn(
+      (...args: Parameters<typeof actual.drawDungeonViewport>) => {
+        recordedViewportCalls.push({
+          width: args[2],
+          height: args[3],
+          options: args[5],
+        });
+        if (args[5]?.skipPlayerToken !== true) {
+          recordedPlayerTokenCalls += 1;
+        }
+        return actual.drawDungeonViewport(...args);
+      },
+    ),
+    drawPlayerToken: vi.fn((...args: Parameters<typeof actual.drawPlayerToken>) => {
+      recordedPlayerTokenCalls += 1;
+      return actual.drawPlayerToken(...args);
+    }),
+  };
+});
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import { VIEWPORT } from '../src/render/coords';
+import * as paletteModule from '../src/render/palette';
+import { PALETTE, withAlpha } from '../src/render/palette';
+import { disposeTileCaches } from '../src/render/tiles';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import { createRun, type DungeonFloor, type EncounterTier, type Point, type RunState } from '../src/sim/index';
+import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
+import type { BattleView, UiViewModel, UnitView } from '../src/ui/viewModel';
+
+// =============================================================================
+// Recording Canvas2D Harness (supports missing ellipse & throwing setLineDash)
+// =============================================================================
+
+interface RecordedFill {
+  readonly fillStyle: string;
+  readonly globalAlpha: number;
+  readonly ellipse: { readonly cx: number; readonly cy: number; readonly rx: number; readonly ry: number } | null;
+  readonly arc: { readonly cx: number; readonly cy: number; readonly r: number } | null;
+}
+
+interface RecordedStroke {
+  readonly strokeStyle: string;
+  readonly lineWidth: number;
+  readonly globalAlpha: number;
+  readonly lineDash: readonly number[];
+  readonly ellipse: {
+    readonly cx: number;
+    readonly cy: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly start: number;
+    readonly end: number;
+  } | null;
+  readonly arc: { readonly cx: number; readonly cy: number; readonly r: number } | null;
+  readonly pathPoints: ReadonlyArray<{ readonly x: number; readonly y: number }>;
+}
+
+interface RecordedGradient {
+  readonly kind: 'linear' | 'radial';
+  readonly args: readonly number[];
+  readonly stops: Array<{ readonly offset: number; readonly color: string }>;
+}
+
+interface CanvasRecorderOptions {
+  readonly omitEllipse?: boolean;
+  readonly omitSetLineDash?: boolean;
+  readonly throwOnSetLineDash?: 'never' | 'always' | 'nonEmpty';
+}
+
+interface CanvasRecorder {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly fills: RecordedFill[];
+  readonly strokes: RecordedStroke[];
+  readonly gradients: RecordedGradient[];
+  readonly ellipseCalls: Array<{
+    readonly cx: number;
+    readonly cy: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly start: number;
+    readonly end: number;
+  }>;
+  readonly arcCalls: Array<{
+    readonly cx: number;
+    readonly cy: number;
+    readonly r: number;
+    readonly start: number;
+    readonly end: number;
+  }>;
+  readonly nonFinite: string[];
+  readonly saveDepth: () => number;
+  readonly maxShadowBlur: () => number;
+  readonly reset: () => void;
+}
+
+function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
+  const fills: RecordedFill[] = [];
+  const strokes: RecordedStroke[] = [];
+  const gradients: RecordedGradient[] = [];
+  const ellipseCalls: Array<{
+    readonly cx: number;
+    readonly cy: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly start: number;
+    readonly end: number;
+  }> = [];
+  const arcCalls: Array<{
+    readonly cx: number;
+    readonly cy: number;
+    readonly r: number;
+    readonly start: number;
+    readonly end: number;
+  }> = [];
+  const nonFinite: string[] = [];
+
+  let depth = 0;
+  let fillStyle: string = PALETTE.inkDeep;
+  let strokeStyle: string = PALETTE.inkDeep;
+  let lineWidth = 1;
+  let globalAlpha = 1;
+  let shadowBlur = 0;
+  let maxShadow = 0;
+  let lineDash: number[] = [];
+  let lastEllipse: {
+    readonly cx: number;
+    readonly cy: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly start: number;
+    readonly end: number;
+  } | null = null;
+  let lastArc: { readonly cx: number; readonly cy: number; readonly r: number } | null = null;
+  let currentPathPoints: Array<{ readonly x: number; readonly y: number }> = [];
+  const stack: Array<{ readonly alpha: number; readonly dash: number[] }> = [];
+
+  const check = (op: string, vals: readonly number[]): void => {
+    for (const v of vals) {
+      if (!Number.isFinite(v)) {
+        nonFinite.push(`${op}:${String(v)}`);
+      }
+    }
+  };
+
+  const ctxObj: Record<string, unknown> = {
+    get fillStyle() {
+      return fillStyle;
+    },
+    set fillStyle(v: string | CanvasGradient | CanvasPattern) {
+      fillStyle = typeof v === 'string' ? v : '<grad>';
+    },
+    get strokeStyle() {
+      return strokeStyle;
+    },
+    set strokeStyle(v: string | CanvasGradient | CanvasPattern) {
+      strokeStyle = typeof v === 'string' ? v : '<grad>';
+    },
+    get lineWidth() {
+      return lineWidth;
+    },
+    set lineWidth(v: number) {
+      check('lineWidth', [v]);
+      lineWidth = v;
+    },
+    get globalAlpha() {
+      return globalAlpha;
+    },
+    set globalAlpha(v: number) {
+      check('globalAlpha', [v]);
+      globalAlpha = v;
+    },
+    get shadowBlur() {
+      return shadowBlur;
+    },
+    set shadowBlur(v: number) {
+      shadowBlur = v;
+      if (v > maxShadow) maxShadow = v;
+    },
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    miterLimit: 10,
+    font: '600 12px monospace',
+    textAlign: 'left',
+    textBaseline: 'alphabetic',
+    globalCompositeOperation: 'source-over',
+    save() {
+      depth += 1;
+      stack.push({ alpha: globalAlpha, dash: [...lineDash] });
+    },
+    restore() {
+      depth -= 1;
+      const prev = stack.pop();
+      if (prev !== undefined) {
+        globalAlpha = prev.alpha;
+        lineDash = prev.dash;
+      }
+    },
+    setTransform() {},
+    resetTransform() {},
+    translate(x: number, y: number) {
+      check('translate', [x, y]);
+    },
+    scale(x: number, y: number) {
+      check('scale', [x, y]);
+    },
+    rotate(a: number) {
+      check('rotate', [a]);
+    },
+    clearRect(x: number, y: number, w: number, h: number) {
+      check('clearRect', [x, y, w, h]);
+    },
+    fillRect(x: number, y: number, w: number, h: number) {
+      check('fillRect', [x, y, w, h]);
+    },
+    strokeRect(x: number, y: number, w: number, h: number) {
+      check('strokeRect', [x, y, w, h]);
+    },
+    beginPath() {
+      lastEllipse = null;
+      lastArc = null;
+      currentPathPoints = [];
+    },
+    closePath() {},
+    moveTo(x: number, y: number) {
+      check('moveTo', [x, y]);
+      currentPathPoints.push({ x, y });
+    },
+    lineTo(x: number, y: number) {
+      check('lineTo', [x, y]);
+      currentPathPoints.push({ x, y });
+    },
+    quadraticCurveTo(cpx: number, cpy: number, x: number, y: number) {
+      check('quadraticCurveTo', [cpx, cpy, x, y]);
+    },
+    bezierCurveTo(cp1x: number, cp1y: number, cp2x: number, cp2y: number, x: number, y: number) {
+      check('bezierCurveTo', [cp1x, cp1y, cp2x, cp2y, x, y]);
+    },
+    arc(x: number, y: number, r: number, start: number, end: number) {
+      check('arc', [x, y, r, start, end]);
+      lastArc = { cx: x, cy: y, r };
+      arcCalls.push({ cx: x, cy: y, r, start, end });
+    },
+    rect(x: number, y: number, w: number, h: number) {
+      check('rect', [x, y, w, h]);
+    },
+    roundRect(x: number, y: number, w: number, h: number) {
+      check('roundRect', [x, y, w, h]);
+    },
+    clip() {},
+    fill() {
+      fills.push({
+        fillStyle,
+        globalAlpha,
+        ellipse: lastEllipse
+          ? { cx: lastEllipse.cx, cy: lastEllipse.cy, rx: lastEllipse.rx, ry: lastEllipse.ry }
+          : null,
+        arc: lastArc ? { ...lastArc } : null,
+      });
+    },
+    stroke() {
+      strokes.push({
+        strokeStyle,
+        lineWidth,
+        globalAlpha,
+        lineDash: [...lineDash],
+        ellipse: lastEllipse ? { ...lastEllipse } : null,
+        arc: lastArc ? { ...lastArc } : null,
+        pathPoints: [...currentPathPoints],
+      });
+    },
+    fillText(_text: string, x: number, y: number) {
+      check('fillText', [x, y]);
+    },
+    strokeText(_text: string, x: number, y: number) {
+      check('strokeText', [x, y]);
+    },
+    measureText(text: string) {
+      return { width: String(text).length * 7.5 };
+    },
+    drawImage() {},
+    createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
+      check('createLinearGradient', [x0, y0, x1, y1]);
+      const g: RecordedGradient = { kind: 'linear', args: [x0, y0, x1, y1], stops: [] };
+      gradients.push(g);
+      return {
+        addColorStop(offset: number, color: string) {
+          check('linearStop', [offset]);
+          g.stops.push({ offset, color });
+        },
+      };
+    },
+    createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number) {
+      check('createRadialGradient', [x0, y0, r0, x1, y1, r1]);
+      const g: RecordedGradient = { kind: 'radial', args: [x0, y0, r0, x1, y1, r1], stops: [] };
+      gradients.push(g);
+      return {
+        addColorStop(offset: number, color: string) {
+          check('radialStop', [offset]);
+          g.stops.push({ offset, color });
+        },
+      };
+    },
+  };
+
+  if (options?.omitEllipse !== true) {
+    ctxObj.ellipse = (
+      x: number,
+      y: number,
+      rx: number,
+      ry: number,
+      rot: number,
+      start: number,
+      end: number,
+    ) => {
+      check('ellipse', [x, y, rx, ry, rot, start, end]);
+      lastEllipse = { cx: x, cy: y, rx, ry, start, end };
+      ellipseCalls.push(lastEllipse);
+    };
+  }
+
+  if (options?.omitSetLineDash !== true) {
+    ctxObj.setLineDash = (segments: number[]) => {
+      if (options?.throwOnSetLineDash === 'always') {
+        throw new Error('Synthetic setLineDash failure');
+      }
+      if (options?.throwOnSetLineDash === 'nonEmpty' && Array.isArray(segments) && segments.length > 0) {
+        throw new Error('Synthetic non-empty setLineDash failure');
+      }
+      lineDash = Array.isArray(segments) ? [...segments] : [];
+    };
+    ctxObj.getLineDash = () => [...lineDash];
+  }
+
+  return {
+    ctx: ctxObj as unknown as CanvasRenderingContext2D,
+    fills,
+    strokes,
+    gradients,
+    ellipseCalls,
+    arcCalls,
+    nonFinite,
+    saveDepth: () => depth,
+    maxShadowBlur: () => maxShadow,
+    reset: () => {
+      fills.length = 0;
+      strokes.length = 0;
+      gradients.length = 0;
+      ellipseCalls.length = 0;
+      arcCalls.length = 0;
+      nonFinite.length = 0;
+    },
+  };
+}
+
+// =============================================================================
+// Minimal Headless DOM Harness
+// =============================================================================
+
+class FakeElement {
+  public readonly tagName: string;
+  public id = '';
+  public className = '';
+  public hidden = false;
+  public disabled = false;
+  public width = 0;
+  public height = 0;
+  public parentNode: FakeElement | null = null;
+  public readonly style: Record<string, string> = {};
+  public readonly dataset: Record<string, string> = {};
+  public readonly attrs = new Map<string, string>();
+  public readonly children: FakeElement[] = [];
+  public recorder: CanvasRecorder | null = null;
+  private readonly recorderOptions: CanvasRecorderOptions | undefined;
+
+  public constructor(tag: string, recorderOptions?: CanvasRecorderOptions) {
+    this.tagName = tag.toUpperCase();
+    this.recorderOptions = recorderOptions;
+  }
+
+  public readonly classList = {
+    add: () => {},
+    remove: () => {},
+    toggle: () => false,
+    contains: () => false,
+  };
+
+  public appendChild<T extends FakeElement>(child: T): T {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  public removeChild(child: FakeElement): void {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) this.children.splice(idx, 1);
+  }
+  public replaceChildren(...nodes: FakeElement[]): void {
+    this.children.length = 0;
+    for (const n of nodes) this.appendChild(n);
+  }
+  public remove(): void {}
+  public setAttribute(k: string, v: string): void {
+    this.attrs.set(k, v);
+  }
+  public getAttribute(k: string): string | null {
+    return this.attrs.get(k) ?? null;
+  }
+  public removeAttribute(k: string): void {
+    this.attrs.delete(k);
+  }
+  public addEventListener(): void {}
+  public removeEventListener(): void {}
+  public focus(): void {}
+  public blur(): void {}
+  public contains(other: unknown): boolean {
+    return other === this || this.children.some((c) => c.contains(other));
+  }
+  public closest(): FakeElement | null {
+    return null;
+  }
+  public querySelector(): FakeElement | null {
+    return null;
+  }
+  public querySelectorAll(): FakeElement[] {
+    return [];
+  }
+  public getBoundingClientRect(): DOMRect {
+    return {
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1280,
+      bottom: 720,
+      width: 1280,
+      height: 720,
+      toJSON: () => ({}),
+    };
+  }
+  public getContext(kind: string): CanvasRenderingContext2D | null {
+    if (kind !== '2d') return null;
+    if (this.recorder === null) {
+      this.recorder = createCanvasRecorder(this.recorderOptions);
+    }
+    return this.recorder.ctx;
+  }
+}
+
+const DOM_GLOBALS = [
+  'document',
+  'window',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLButtonElement',
+] as const;
+
+interface InstalledDom {
+  readonly host: FakeElement;
+  readonly createdCanvases: FakeElement[];
+  readonly restore: () => void;
+}
+
+function installFakeDom(options?: {
+  readonly search?: string;
+  readonly canvasOptions?: CanvasRecorderOptions;
+}): InstalledDom {
+  const prev = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of DOM_GLOBALS) {
+    prev.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+  const host = new FakeElement('div');
+  const createdCanvases: FakeElement[] = [];
+
+  const doc = {
+    body: host,
+    activeElement: null as FakeElement | null,
+    createElement: (tag: string) => {
+      const el = new FakeElement(tag, tag.toLowerCase() === 'canvas' ? options?.canvasOptions : undefined);
+      if (tag.toLowerCase() === 'canvas') {
+        createdCanvases.push(el);
+      }
+      return el;
+    },
+    getElementById: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    location: { search: options?.search ?? '?new=1&seed=9101' },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  Object.defineProperty(globalThis, 'Node', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLButtonElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
+
+  return {
+    host,
+    createdCanvases,
+    restore() {
+      for (const [k, desc] of prev.entries()) {
+        if (desc === undefined) Reflect.deleteProperty(globalThis, k);
+        else Object.defineProperty(globalThis, k, desc);
+      }
+    },
+  };
+}
+
+interface SceneAccess {
+  runState: RunState | null;
+  currentVm: UiViewModel;
+  elapsedSec: number;
+  reducedMotion: boolean;
+  reducedStimulus: boolean;
+  battleSpotlightCanvas: FakeElement | null;
+  battleBackdropCanvas: FakeElement | null;
+  battleBackdropKey: string;
+  settlementBackdropCanvas: FakeElement | null;
+  settlementBackdropKey: string;
+  settlementOverlay: unknown;
+  chasingTrails: Map<string, Point[]>;
+  ensureBattleSpotlightCanvas(width: number, height: number): FakeElement | null;
+  bakeBattleBackdropCanvas(width: number, height: number): void;
+  drawCachedBattleBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number): void;
+  renderBattleStage(
+    ctx: CanvasRenderingContext2D,
+    battle: BattleView,
+    width: number,
+    height: number,
+    hidePrimaryFoePlate?: boolean,
+    entrance?: null,
+    isWarmup?: boolean,
+  ): void;
+  renderExploreStage(
+    ctx: CanvasRenderingContext2D,
+    vm: UiViewModel,
+    width: number,
+    height: number,
+  ): void;
+  renderSettlementStage(
+    ctx: CanvasRenderingContext2D,
+    vm: UiViewModel,
+    width: number,
+    height: number,
+  ): void;
+  drawEncounterFloorRing(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    tileSize: number,
+    tier: EncounterTier,
+    chasing: boolean,
+  ): void;
+  drawChasingTrails(
+    ctx: CanvasRenderingContext2D,
+    dungeon: DungeonFloor,
+    metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+  ): void;
+  drawBattleUnitWithPedestal(
+    ctx: CanvasRenderingContext2D,
+    entry: {
+      readonly unit: UnitView;
+      readonly slotIndex: number;
+      readonly pos: { readonly x: number; readonly y: number };
+      readonly size: number;
+      readonly isFront: boolean;
+    },
+    entrance?: null,
+  ): void;
+  drawTargetLockReticle(
+    ctx: CanvasRenderingContext2D,
+    entry: {
+      readonly unit: UnitView;
+      readonly slotIndex: number;
+      readonly pos: { readonly x: number; readonly y: number };
+      readonly size: number;
+      readonly isFront: boolean;
+    },
+  ): void;
+  drawBackSnipeIndicator(
+    ctx: CanvasRenderingContext2D,
+    entry: {
+      readonly unit: UnitView;
+      readonly slotIndex: number;
+      readonly pos: { readonly x: number; readonly y: number };
+      readonly size: number;
+      readonly isFront: boolean;
+    },
+  ): void;
+  drawBackAllyHoverReticle(
+    ctx: CanvasRenderingContext2D,
+    entry: {
+      readonly unit: UnitView;
+      readonly slotIndex: number;
+      readonly pos: { readonly x: number; readonly y: number };
+      readonly size: number;
+      readonly isFront: boolean;
+    },
+  ): void;
+  dispose(): void;
+}
+
+function makeUnit(overrides: Partial<UnitView>): UnitView {
+  return {
+    instanceId: 'u_test',
+    speciesId: 'echo_eave',
+    name: '檐鸣兽',
+    clan: 'echo',
+    element: 'metal',
+    side: 'ally',
+    row: 'front',
+    isActive: true,
+    isBoss: false,
+    hp: 80,
+    maxHp: 100,
+    shield: 0,
+    weakness: 0,
+    hostility: 0,
+    charge: 1,
+    maxCharge: 3,
+    spd: 12,
+    statuses: [],
+    affixes: [],
+    ...overrides,
+  };
+}
+
+function makeBattleView(overrides?: Partial<BattleView>): BattleView {
+  const base = createPreviewViewModelSource('battle').getSnapshot().battle!;
+  const allyFront = makeUnit({
+    instanceId: 'ally_front',
+    speciesId: 'echo_eave',
+    clan: 'echo',
+    element: 'metal',
+    side: 'ally',
+    row: 'front',
+    isActive: true,
+    hp: 76,
+    maxHp: 90,
+  });
+  const allyBack = makeUnit({
+    instanceId: 'ally_back',
+    speciesId: 'corrode_moss',
+    clan: 'corrode',
+    element: 'wood',
+    side: 'ally',
+    row: 'back',
+    isActive: false,
+    hp: 68,
+    maxHp: 84,
+  });
+  const foeFront = makeUnit({
+    instanceId: 'foe_front',
+    speciesId: 'ember_candle',
+    name: '残烛兽',
+    clan: 'ember',
+    element: 'fire',
+    side: 'foe',
+    row: 'front',
+    isActive: true,
+    hp: 72,
+    maxHp: 88,
+  });
+  const foeBack = makeUnit({
+    instanceId: 'foe_back',
+    speciesId: 'seal_stele',
+    name: '碑印兽',
+    clan: 'seal',
+    element: 'earth',
+    side: 'foe',
+    row: 'back',
+    isActive: false,
+    hp: 60,
+    maxHp: 74,
+  });
+
+  return {
+    ...base,
+    isBoss: false,
+    bossStage: undefined,
+    allies: [allyFront, allyBack],
+    foes: [foeFront, foeBack],
+    ...overrides,
+  };
+}
+
+let activeDom: InstalledDom | null = null;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  recordedViewportCalls.length = 0;
+  recordedPlayerTokenCalls = 0;
+  disposeTileCaches();
+  activeDom?.restore();
+  activeDom = null;
+});
+
+// =============================================================================
+// 1. Eliminate Explore Player Token Bleed-Through Across All 5 Backdrop Paths
+// =============================================================================
+
+describe('Art R1 #1: Skip explore player token across all 5 battle & settlement backdrop paths', () => {
+  it('passes frozen { skipPlayerToken: true } in bakeBattleBackdropCanvas, drawCachedBattleBackdrop fallback, renderBattleStage warmup, and settlementBackdropCanvas (cache & fallback) while preserving explore player token', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91011' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const rec = createCanvasRecorder();
+
+      // (a) bakeBattleBackdropCanvas
+      access.battleBackdropKey = '';
+      recordedViewportCalls.length = 0;
+      recordedPlayerTokenCalls = 0;
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(recordedViewportCalls).toHaveLength(1);
+      expect(recordedViewportCalls[0]!.options?.skipPlayerToken).toBe(true);
+      expect(Object.isFrozen(recordedViewportCalls[0]!.options)).toBe(true);
+      expect(recordedPlayerTokenCalls).toBe(0);
+
+      // (b) renderBattleStage warmup path
+      recordedViewportCalls.length = 0;
+      recordedPlayerTokenCalls = 0;
+      access.renderBattleStage(rec.ctx, battle, VIEWPORT.width, VIEWPORT.height, false, null, true);
+      expect(recordedViewportCalls).toHaveLength(1);
+      expect(recordedViewportCalls[0]!.options?.skipPlayerToken).toBe(true);
+      expect(recordedPlayerTokenCalls).toBe(0);
+
+      // (c) settlementBackdropCanvas cached bake path
+      access.settlementBackdropCanvas = null;
+      access.settlementBackdropKey = '';
+      recordedViewportCalls.length = 0;
+      recordedPlayerTokenCalls = 0;
+      access.renderSettlementStage(
+        rec.ctx,
+        { ...access.currentVm, phase: 'victory' },
+        VIEWPORT.width,
+        VIEWPORT.height,
+      );
+      expect(recordedViewportCalls).toHaveLength(1);
+      expect(recordedViewportCalls[0]!.options?.skipPlayerToken).toBe(true);
+      expect(recordedPlayerTokenCalls).toBe(0);
+
+      // (d) Non-DOM fallback paths: drawCachedBattleBackdrop AND renderSettlementStage
+      const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+      try {
+        Object.defineProperty(globalThis, 'document', {
+          value: undefined,
+          configurable: true,
+          writable: true,
+        });
+
+        access.battleBackdropCanvas = null;
+        access.battleBackdropKey = '';
+        recordedViewportCalls.length = 0;
+        recordedPlayerTokenCalls = 0;
+        access.drawCachedBattleBackdrop(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+        expect(recordedViewportCalls).toHaveLength(1);
+        expect(recordedViewportCalls[0]!.options?.skipPlayerToken).toBe(true);
+        expect(recordedPlayerTokenCalls).toBe(0);
+
+        access.settlementBackdropCanvas = null;
+        access.settlementBackdropKey = '';
+        recordedViewportCalls.length = 0;
+        recordedPlayerTokenCalls = 0;
+        access.renderSettlementStage(
+          rec.ctx,
+          { ...access.currentVm, phase: 'gameover' },
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+        expect(recordedViewportCalls).toHaveLength(1);
+        expect(recordedViewportCalls[0]!.options?.skipPlayerToken).toBe(true);
+        expect(recordedPlayerTokenCalls).toBe(0);
+      } finally {
+        if (savedDoc !== undefined) {
+          Object.defineProperty(globalThis, 'document', savedDoc);
+        }
+      }
+
+      // (e) Positive control: explore stage STILL draws the player token cleanly
+      recordedViewportCalls.length = 0;
+      recordedPlayerTokenCalls = 0;
+      access.renderExploreStage(rec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      expect(recordedPlayerTokenCalls).toBeGreaterThanOrEqual(1);
+      expect(rec.saveDepth()).toBe(0);
+      expect(rec.nonFinite).toEqual([]);
+      expect(rec.maxShadowBlur()).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 2. Pre-Baked 3-Layer Night-Ruin Depth Veil & Stone-Court Horizon Tray
+// =============================================================================
+
+describe('Art R1 #2: ensureBattleSpotlightCanvas 3-layer night-ruin depth veil & safe ellipse degradation', () => {
+  it('pre-bakes vertical depth veil, elliptical peripheral vignette, and 3-layer stone-court horizon tray once with zero shadowBlur, zero NaN, and zero withAlpha() churn', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91012' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      access.battleSpotlightCanvas = null;
+      const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+      const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+      const mapDeleteSpy = vi.spyOn(Map.prototype, 'delete');
+
+      const canvas = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(canvas).not.toBeNull();
+      expect(canvas!.width).toBe(VIEWPORT.width);
+      expect(canvas!.height).toBe(VIEWPORT.height);
+      expect(withAlphaSpy).not.toHaveBeenCalled();
+      expect(mapSetSpy).not.toHaveBeenCalled();
+      expect(mapDeleteSpy).not.toHaveBeenCalled();
+
+      // Repeated call hits cache identically with zero re-bake work
+      const cached = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(cached).toBe(canvas);
+
+      const rec = canvas!.recorder!;
+      expect(rec.saveDepth()).toBe(0);
+      expect(rec.maxShadowBlur()).toBe(0);
+      expect(rec.nonFinite).toEqual([]);
+
+      // (a) Vertical atmospheric depth veil stops
+      const linearGrad = rec.gradients.find((g) => g.kind === 'linear');
+      expect(linearGrad).toBeDefined();
+      expect(linearGrad!.stops).toEqual([
+        { offset: 0, color: withAlpha(PALETTE.bgAbyss, 0.88) },
+        { offset: 0.28, color: withAlpha(PALETTE.bgAbyss, 0.84) },
+        { offset: 0.52, color: withAlpha(PALETTE.bgAbyss, 0.76) },
+        { offset: 1, color: withAlpha(PALETTE.bgAbyss, 0.85) },
+      ]);
+
+      // (b) Peripheral vignette containment radial gradient (no legacy inkWash@0.28 washout)
+      const radialGrad = rec.gradients.find((g) => g.kind === 'radial');
+      expect(radialGrad).toBeDefined();
+      expect(radialGrad!.stops.some((s) => s.color === withAlpha(PALETTE.inkWash, 0.28))).toBe(false);
+      expect(radialGrad!.stops[0]!.color).toBe(withAlpha(PALETTE.bgAbyss, 0));
+      expect(radialGrad!.stops[radialGrad!.stops.length - 1]!.color).toBe(
+        withAlpha(PALETTE.bgAbyss, 0.68),
+      );
+
+      // (c) Pre-baked mid-ground stone-court horizon tray ellipses centered on (605, 356)
+      const trayOuterFill = rec.fills.find((f) => f.fillStyle === withAlpha(PALETTE.inkDeep, 0.54));
+      const trayMidFill = rec.fills.find((f) => f.fillStyle === withAlpha(PALETTE.bgIndigo, 0.30));
+      const trayInnerFill = rec.fills.find((f) => f.fillStyle === withAlpha(PALETTE.inkDeep, 0.28));
+      expect(trayOuterFill?.ellipse?.cx).toBeCloseTo(605, 2);
+      expect(trayMidFill?.ellipse?.cx).toBeCloseTo(605, 2);
+      expect(trayInnerFill?.ellipse?.cx).toBeCloseTo(605, 2);
+      expect(trayInnerFill?.ellipse?.cy).toBeCloseTo(356, 2);
+
+      // Degenerate dimensions return null safely
+      expect(access.ensureBattleSpotlightCanvas(0, 720)).toBeNull();
+      expect(access.ensureBattleSpotlightCanvas(1280, -10)).toBeNull();
+      expect(access.ensureBattleSpotlightCanvas(Number.NaN, 720)).toBeNull();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('degrades cleanly via scale+arc fallback when spotlight sCtx.ellipse is missing', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91013' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      // Supply a minimal canvas whose 2D context omits ellipse right before baking the spotlight overlay
+      const noEllipseCanvas = new FakeElement('canvas', { omitEllipse: true });
+      const origCreate = document.createElement.bind(document);
+      vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+        tag.toLowerCase() === 'canvas'
+          ? (noEllipseCanvas as unknown as HTMLElement)
+          : origCreate(tag),
+      );
+
+      access.battleSpotlightCanvas = null;
+      const canvas = access.ensureBattleSpotlightCanvas(1024, 640);
+      expect(canvas).toBe(noEllipseCanvas);
+      const rec = noEllipseCanvas.recorder!;
+      expect(rec.saveDepth()).toBe(0);
+      expect(rec.maxShadowBlur()).toBe(0);
+      expect(rec.nonFinite).toEqual([]);
+      expect(rec.ellipseCalls).toHaveLength(0);
+      // 3 stone-court horizon tray ellipses traced cleanly via arc fallback
+      expect(rec.arcCalls.length).toBeGreaterThanOrEqual(3);
+      expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.inkDeep, 0.54))).toBe(true);
+      expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.bgIndigo, 0.30))).toBe(true);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 3. Battle Stage Twin-Ring Dais, Boss Altar Crest, Faction Rim Backlight & Fainted Plinths
+// =============================================================================
+
+describe('Art R1 #3: renderBattleStage dais, boss ambient altar, faction rim backlight & dimmed fainted plinths', () => {
+  it('renders twin-ring dueling dais, distinct boss altar states (normal vs Phase 1 vs Phase 2+ vs Charge, static in calm modes), faction rim backlight, and dimmed cracked-seal fainted plinths with zero WITH_ALPHA_CACHE growth', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91014' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      // --- 3A. Normal battle: twin-ring dais, side-rim accents, living faction backlights, NO boss crest ---
+      const normalBattle = makeBattleView();
+      const normalRec = createCanvasRecorder();
+      access.renderBattleStage(normalRec.ctx, normalBattle, VIEWPORT.width, VIEWPORT.height, false);
+      expect(normalRec.saveDepth()).toBe(0);
+      expect(normalRec.maxShadowBlur()).toBe(0);
+      expect(normalRec.nonFinite).toEqual([]);
+
+      // Twin-ring carved stone dueling dais
+      expect(
+        normalRec.strokes.some(
+          (s) =>
+            s.strokeStyle === withAlpha(PALETTE.borderSubtle, 0.44) &&
+            s.ellipse?.cx === 605 &&
+            s.ellipse?.cy === 356 &&
+            s.ellipse?.rx === 330 &&
+            s.ellipse?.ry === 62,
+        ),
+      ).toBe(true);
+      expect(
+        normalRec.strokes.some(
+          (s) =>
+            s.strokeStyle === withAlpha(PALETTE.borderSubtle, 0.26) &&
+            s.ellipse?.rx === 278 &&
+            s.ellipse?.ry === 49,
+        ),
+      ).toBe(true);
+      // 4 cardinal architectural notch ticks + ally/foe side-rim floor accents
+      expect(
+        normalRec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.borderStrong, 0.34)),
+      ).toBe(true);
+      expect(
+        normalRec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.allyTeal, 0.12)),
+      ).toBe(true);
+      expect(
+        normalRec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.foeOchre, 0.12)),
+      ).toBe(true);
+      // No boss altar inscription on normal battle
+      expect(
+        normalRec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.amberMuted, 0.28)),
+      ).toBe(false);
+      expect(
+        normalRec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.dangerCoral, 0.14)),
+      ).toBe(false);
+
+      // Living front/back faction rim backlights + living front grounded ink contact shadow
+      expect(normalRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.allyTeal, 0.13))).toBe(true);
+      expect(normalRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.jadeBright, 0.08))).toBe(true);
+      expect(normalRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.allyTeal, 0.09))).toBe(true);
+      expect(normalRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.jadeBright, 0.05))).toBe(true);
+      expect(normalRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.foeOchre, 0.14))).toBe(true);
+      expect(normalRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.amberPrimary, 0.09))).toBe(true);
+      expect(normalRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.foeOchre, 0.09))).toBe(true);
+      expect(normalRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.amberPrimary, 0.05))).toBe(true);
+      expect(normalRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.inkDeep, 0.42))).toBe(true);
+
+      // --- 3B. Boss Phase 1 calm vs Boss Phase 2+ vs Boss Charge (normal vs calm stimulus) ---
+      const bossStageBase = {
+        archetypeId: 'f3_abyss' as const,
+        bossName: '渊蚀兽',
+        bossTitle: '渊蚀守坛',
+        clan: 'corrode' as const,
+        element: 'water' as const,
+        hp: 180,
+        maxHp: 220,
+        shield: 20,
+        phase: 1,
+        maxPhases: 2 as const,
+        phaseTitle: '渊潮凝盾',
+        phaseThresholdsBp: [5000],
+        weakness: 0,
+        enrageStacks: 0,
+        effectiveHostility: 20,
+        charge: null,
+        intentSummary: null,
+      };
+      const bossFront = makeUnit({
+        instanceId: 'foe_boss',
+        speciesId: 'corrode_abyss',
+        name: '渊蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+        isBoss: true,
+        hp: 180,
+        maxHp: 220,
+      });
+
+      const bossPhase1Battle = makeBattleView({
+        isBoss: true,
+        foes: [bossFront],
+        bossStage: { ...bossStageBase, phase: 1, charge: null },
+      });
+      const bossP1Rec = createCanvasRecorder();
+      access.renderBattleStage(bossP1Rec.ctx, bossPhase1Battle, VIEWPORT.width, VIEWPORT.height, false);
+      expect(bossP1Rec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.amberMuted, 0.28))).toBe(true);
+      expect(bossP1Rec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.amberPrimary, 0.22))).toBe(false);
+      expect(bossP1Rec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.dangerCoral, 0.14))).toBe(false);
+
+      const bossPhase2Battle = makeBattleView({
+        isBoss: true,
+        foes: [bossFront],
+        bossStage: { ...bossStageBase, phase: 2, charge: null },
+      });
+      const bossP2Rec = createCanvasRecorder();
+      access.renderBattleStage(bossP2Rec.ctx, bossPhase2Battle, VIEWPORT.width, VIEWPORT.height, false);
+      expect(bossP2Rec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.amberMuted, 0.28))).toBe(true);
+      expect(bossP2Rec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.amberPrimary, 0.22))).toBe(true);
+      expect(bossP2Rec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.dangerCoral, 0.14))).toBe(false);
+
+      const bossChargingBattle = makeBattleView({
+        isBoss: true,
+        foes: [bossFront],
+        bossStage: {
+          ...bossStageBase,
+          phase: 2,
+          charge: {
+            ultimateId: 'abyss_deluge',
+            ultimateName: '渊潮覆坛',
+            element: 'water',
+            remainingTurns: 1,
+            interruptLabel: '打断：击破护盾',
+            targetSummary: '全阵',
+            estimatedPower: 26,
+          },
+        },
+      });
+
+      // Normal mode: charge halo breathes smoothly via globalAlpha (effective alpha strictly <= 0.14)
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      access.elapsedSec = 0;
+      const chargeT0 = createCanvasRecorder();
+      access.renderBattleStage(chargeT0.ctx, bossChargingBattle, VIEWPORT.width, VIEWPORT.height, false);
+      access.elapsedSec = 0.7;
+      const chargeT1 = createCanvasRecorder();
+      access.renderBattleStage(chargeT1.ctx, bossChargingBattle, VIEWPORT.width, VIEWPORT.height, false);
+
+      const haloT0 = chargeT0.strokes.find((s) => s.strokeStyle === withAlpha(PALETTE.dangerCoral, 0.14));
+      const haloT1 = chargeT1.strokes.find((s) => s.strokeStyle === withAlpha(PALETTE.dangerCoral, 0.14));
+      expect(haloT0).toBeDefined();
+      expect(haloT1).toBeDefined();
+      expect(haloT0!.globalAlpha).toBeLessThanOrEqual(1);
+      expect(haloT1!.globalAlpha).toBeLessThanOrEqual(1);
+      expect(haloT1!.globalAlpha).not.toBeCloseTo(haloT0!.globalAlpha, 3);
+
+      // Static under reducedMotion AND under reducedStimulus
+      for (const calmFlag of ['reducedMotion', 'reducedStimulus'] as const) {
+        access.reducedMotion = calmFlag === 'reducedMotion';
+        access.reducedStimulus = calmFlag === 'reducedStimulus';
+        access.elapsedSec = 0.1;
+        const calmA = createCanvasRecorder();
+        access.renderBattleStage(calmA.ctx, bossChargingBattle, VIEWPORT.width, VIEWPORT.height, false);
+        access.elapsedSec = 0.85;
+        const calmB = createCanvasRecorder();
+        access.renderBattleStage(calmB.ctx, bossChargingBattle, VIEWPORT.width, VIEWPORT.height, false);
+
+        const haloA = calmA.strokes.find((s) => s.strokeStyle === withAlpha(PALETTE.dangerCoral, 0.14));
+        const haloB = calmB.strokes.find((s) => s.strokeStyle === withAlpha(PALETTE.dangerCoral, 0.14));
+        expect(haloA).toBeDefined();
+        expect(haloB).toBeDefined();
+        expect(haloA!.globalAlpha).toBe(1);
+        expect(haloB!.globalAlpha).toBe(1);
+      }
+
+      // Steady-state zero WITH_ALPHA_CACHE churn on charging boss battle frames
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      const steadyRec = createCanvasRecorder();
+      access.renderBattleStage(steadyRec.ctx, bossChargingBattle, VIEWPORT.width, VIEWPORT.height, false);
+      const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+      const mapDeleteSpy = vi.spyOn(Map.prototype, 'delete');
+      const toFixedSpy = vi.spyOn(Number.prototype, 'toFixed');
+      for (let f = 0; f < 5; f += 1) {
+        access.elapsedSec = 1.0 + f * 0.05;
+        access.renderBattleStage(steadyRec.ctx, bossChargingBattle, VIEWPORT.width, VIEWPORT.height, false);
+      }
+      expect(mapSetSpy).not.toHaveBeenCalled();
+      expect(mapDeleteSpy).not.toHaveBeenCalled();
+      expect(toFixedSpy).not.toHaveBeenCalled();
+      expect(steadyRec.saveDepth()).toBe(0);
+      expect(steadyRec.maxShadowBlur()).toBe(0);
+      expect(steadyRec.nonFinite).toEqual([]);
+
+      // --- 3C. Fainted units (hp <= 0): dimmed weathered stele + cracked-ink seal, NO faction rim backlight ---
+      const faintedAlly = makeUnit({ instanceId: 'ally_dead', side: 'ally', row: 'front', hp: 0 });
+      const faintedBoss = makeUnit({
+        instanceId: 'foe_dead_boss',
+        side: 'foe',
+        row: 'front',
+        isBoss: true,
+        hp: 0,
+      });
+      const deadRec = createCanvasRecorder();
+      access.drawBattleUnitWithPedestal(deadRec.ctx, {
+        unit: faintedAlly,
+        slotIndex: 0,
+        pos: { x: 420, y: 312 },
+        size: 112,
+        isFront: true,
+      });
+      access.drawBattleUnitWithPedestal(deadRec.ctx, {
+        unit: faintedBoss,
+        slotIndex: 0,
+        pos: { x: 790, y: 312 },
+        size: 112,
+        isFront: true,
+      });
+      expect(deadRec.saveDepth()).toBe(0);
+      expect(deadRec.maxShadowBlur()).toBe(0);
+      expect(deadRec.nonFinite).toEqual([]);
+
+      // Dimmed weathered stele border + cracked-ink diagonal seal strokes present for BOTH fainted plinths
+      expect(
+        deadRec.strokes.filter((s) => s.strokeStyle === withAlpha(PALETTE.borderSubtle, 0.55)),
+      ).toHaveLength(2);
+      expect(
+        deadRec.strokes.filter((s) => s.strokeStyle === withAlpha(PALETTE.inkDeep, 0.55)),
+      ).toHaveLength(2);
+      expect(
+        deadRec.strokes.filter((s) => s.strokeStyle === withAlpha(PALETTE.borderStrong, 0.35)),
+      ).toHaveLength(2);
+
+      // Active plinth accents, boss dashed aura ring, front contact shadow & faction rim backlights OMITTED
+      expect(deadRec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.amberPrimary, 0.42))).toBe(false);
+      expect(deadRec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.jadeMid, 0.66))).toBe(false);
+      expect(deadRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.allyTeal, 0.90))).toBe(false);
+      expect(deadRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.inkDeep, 0.42))).toBe(false);
+      expect(deadRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.allyTeal, 0.13))).toBe(false);
+      expect(deadRec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.foeOchre, 0.14))).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 4. Explore Normal Roamer Warm Cushion & Ink Backing
+// =============================================================================
+
+describe('Art R1 #4: drawEncounterFloorRing normal roamer dark-ink backing & warm ochre cushion', () => {
+  it('draws warm foeOchre@0.12 cushion and dark-ink inkDeep@0.82 backing strictly before foeOchre@0.78 outer ring with zero runtime withAlpha() calls', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91015' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const rec = createCanvasRecorder();
+      const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+      const tileSize = 48;
+      const expectedR = tileSize * 0.39;
+
+      access.drawEncounterFloorRing(rec.ctx, 240, 192, tileSize, 'common', false);
+
+      expect(withAlphaSpy).not.toHaveBeenCalled();
+      expect(rec.saveDepth()).toBe(0);
+      expect(rec.maxShadowBlur()).toBe(0);
+      expect(rec.nonFinite).toEqual([]);
+
+      // Warm ochre cushion fill lifts 32px dark-ink roamers off dark stone
+      const cushionFill = rec.fills.find(
+        (f) =>
+          f.fillStyle === withAlpha(PALETTE.foeOchre, 0.12) &&
+          f.arc !== null &&
+          Math.abs(f.arc.r - expectedR) < 0.01,
+      );
+      expect(cushionFill).toBeDefined();
+
+      // Dark-ink backing ring strictly precedes foeOchre@0.78 outer ring
+      const backingIdx = rec.strokes.findIndex(
+        (s) =>
+          s.strokeStyle === withAlpha(PALETTE.inkDeep, 0.82) &&
+          s.lineWidth === 2.6 &&
+          s.arc !== null &&
+          Math.abs(s.arc.r - expectedR) < 0.01,
+      );
+      const outerIdx = rec.strokes.findIndex(
+        (s) =>
+          s.strokeStyle === withAlpha(PALETTE.foeOchre, 0.78) &&
+          s.lineWidth === 1.4 &&
+          s.arc !== null &&
+          Math.abs(s.arc.r - expectedR) < 0.01,
+      );
+      expect(backingIdx).toBeGreaterThanOrEqual(0);
+      expect(outerIdx).toBeGreaterThan(backingIdx);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 5. Minimal Mock Ctx Resilience (Missing ellipse + Missing/Throwing setLineDash)
+// =============================================================================
+
+describe('Art R1 #5: Minimal mock ctx resilience (missing ellipse & throwing setLineDash -> saveDepth === 0)', () => {
+  it('renders battle & explore stages without throwing and with saveDepth === 0 when ctx.ellipse is missing and setLineDash throws or is absent', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91016' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const bossBattle = makeBattleView({
+        isBoss: true,
+        foes: [
+          makeUnit({
+            instanceId: 'foe_boss',
+            speciesId: 'corrode_abyss',
+            clan: 'corrode',
+            element: 'water',
+            side: 'foe',
+            row: 'front',
+            isBoss: true,
+            hp: 150,
+            maxHp: 200,
+          }),
+          makeUnit({
+            instanceId: 'foe_dead_back',
+            side: 'foe',
+            row: 'back',
+            hp: 0,
+            maxHp: 60,
+          }),
+        ],
+        bossStage: {
+          archetypeId: 'f3_abyss',
+          bossName: '渊蚀兽',
+          bossTitle: '渊蚀守坛',
+          clan: 'corrode',
+          element: 'water',
+          hp: 150,
+          maxHp: 200,
+          shield: 12,
+          phase: 2,
+          maxPhases: 2,
+          phaseTitle: '浊渊唤潮',
+          phaseThresholdsBp: [5000],
+          weakness: 1,
+          enrageStacks: 0,
+          effectiveHostility: 18,
+          charge: {
+            ultimateId: 'abyss_deluge',
+            ultimateName: '渊潮覆坛',
+            element: 'water',
+            remainingTurns: 1,
+            interruptLabel: '打断：击破护盾',
+            targetSummary: '全阵',
+            estimatedPower: 24,
+          },
+          intentSummary: null,
+        },
+      });
+
+      // (a) Missing ellipse + missing setLineDash on FULL battle & explore stage renders
+      const bareRec = createCanvasRecorder({ omitEllipse: true, omitSetLineDash: true });
+      expect(() => {
+        access.renderBattleStage(bareRec.ctx, bossBattle, VIEWPORT.width, VIEWPORT.height, false);
+        access.renderExploreStage(bareRec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      }).not.toThrow();
+      expect(bareRec.saveDepth()).toBe(0);
+      expect(bareRec.maxShadowBlur()).toBe(0);
+      expect(bareRec.nonFinite).toEqual([]);
+
+      // (b) Missing ellipse + throwing setLineDash on non-empty dash arrays during full battle & explore renders
+      const nonEmptyThrowRec = createCanvasRecorder({
+        omitEllipse: true,
+        throwOnSetLineDash: 'nonEmpty',
+      });
+      expect(() => {
+        access.renderBattleStage(nonEmptyThrowRec.ctx, bossBattle, VIEWPORT.width, VIEWPORT.height, false);
+        access.renderExploreStage(nonEmptyThrowRec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      }).not.toThrow();
+      expect(nonEmptyThrowRec.saveDepth()).toBe(0);
+      expect(nonEmptyThrowRec.maxShadowBlur()).toBe(0);
+      expect(nonEmptyThrowRec.nonFinite).toEqual([]);
+
+      // (c) Unconditionally throwing setLineDash + missing ellipse on ExploreScene safeSetLineDash paths
+      //     (guarantees finally blocks always execute ctx.restore() -> closes Batch 1 P2-1!)
+      const alwaysThrowRec = createCanvasRecorder({
+        omitEllipse: true,
+        throwOnSetLineDash: 'always',
+      });
+      const bossEntry = {
+        unit: bossBattle.foes[0]!,
+        slotIndex: 0,
+        pos: { x: 790, y: 312 },
+        size: 112,
+        isFront: true,
+      };
+      const backAllyEntry = {
+        unit: bossBattle.allies[1]!,
+        slotIndex: 1,
+        pos: { x: 256, y: 334 },
+        size: 84,
+        isFront: false,
+      };
+
+      const baseRun = createRun(91016, {
+        starterParty: [{ speciesId: 'echo_eave' }],
+        content: CONTENT_PACK,
+      });
+      const w = baseRun.dungeon.width;
+      const h = baseRun.dungeon.height;
+      const trailDungeon: DungeonFloor = {
+        ...baseRun.dungeon,
+        visible: new Array<boolean>(w * h).fill(true),
+        explored: new Array<boolean>(w * h).fill(true),
+        encounters: [
+          {
+            ...baseRun.dungeon.encounters[0]!,
+            id: 'enc_throw_dash',
+            resolved: false,
+            aiState: 'chasing',
+            pos: { x: 4, y: 2 },
+          },
+        ],
+      };
+      access.chasingTrails.set('enc_throw_dash', [
+        { x: 2, y: 2 },
+        { x: 3, y: 2 },
+        { x: 4, y: 2 },
+      ]);
+
+      expect(() => {
+        access.drawBattleUnitWithPedestal(alwaysThrowRec.ctx, bossEntry);
+        access.drawTargetLockReticle(alwaysThrowRec.ctx, bossEntry);
+        access.drawBackSnipeIndicator(alwaysThrowRec.ctx, bossEntry);
+        access.drawBackAllyHoverReticle(alwaysThrowRec.ctx, backAllyEntry);
+        access.drawChasingTrails(alwaysThrowRec.ctx, trailDungeon, {
+          tileSize: 48,
+          originX: 40,
+          originY: 40,
+        });
+        access.renderBattleStage(alwaysThrowRec.ctx, bossBattle, VIEWPORT.width, VIEWPORT.height, true);
+      }).not.toThrow();
+      expect(alwaysThrowRec.saveDepth()).toBe(0);
+      expect(alwaysThrowRec.maxShadowBlur()).toBe(0);
+      expect(alwaysThrowRec.nonFinite).toEqual([]);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 6. Direct ExploreScene Battle Render with Malformed Allies & Foes (Batch 1 P2-2)
+// =============================================================================
+
+describe('Art R1 #6 (Batch 1 P2-2): Direct ExploreScene battle render with sparse/primitive/array/Infinity-hp allies & foes', () => {
+  it('renders cleanly without throwing when both battle.allies and battle.foes contain sparse, primitive, array, and Infinity-hp entries', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91017' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const validAlly = makeUnit({ instanceId: 'ally_ok', side: 'ally', row: 'front', hp: 70, maxHp: 90 });
+      const faintedAlly = makeUnit({ instanceId: 'ally_ko', side: 'ally', row: 'back', hp: 0, maxHp: 80 });
+      const infHpAlly = makeUnit({
+        instanceId: 'ally_inf',
+        side: 'ally',
+        row: 'back',
+        isActive: false,
+        hp: Number.POSITIVE_INFINITY,
+        maxHp: 100,
+      });
+
+      const validFoe = makeUnit({
+        instanceId: 'foe_ok',
+        speciesId: 'ember_candle',
+        clan: 'ember',
+        element: 'fire',
+        side: 'foe',
+        row: 'front',
+        hp: 65,
+        maxHp: 80,
+      });
+      const faintedFoe = makeUnit({
+        instanceId: 'foe_ko',
+        speciesId: 'seal_stele',
+        clan: 'seal',
+        element: 'earth',
+        side: 'foe',
+        row: 'back',
+        hp: 0,
+        maxHp: 70,
+      });
+      const infHpFoe = makeUnit({
+        instanceId: 'foe_inf',
+        speciesId: 'corrode_moss',
+        clan: 'corrode',
+        element: 'wood',
+        side: 'foe',
+        row: 'back',
+        isActive: false,
+        hp: Number.POSITIVE_INFINITY,
+        maxHp: 90,
+      });
+
+      const sparseAllies: unknown[] = [];
+      sparseAllies[0] = null;
+      sparseAllies[1] = undefined;
+      sparseAllies[2] = 42;
+      sparseAllies[3] = 'corrupted_ally';
+      sparseAllies[4] = ['nested_array'];
+      // index 5 intentionally left as an array hole (sparse)
+      sparseAllies[6] = infHpAlly;
+      sparseAllies[7] = validAlly;
+      sparseAllies[8] = faintedAlly;
+
+      const sparseFoes: unknown[] = [];
+      sparseFoes[0] = undefined;
+      sparseFoes[1] = null;
+      sparseFoes[2] = 'corrupted_foe';
+      sparseFoes[3] = 99;
+      sparseFoes[4] = ['nested_foe_array'];
+      // index 5 intentionally left as an array hole (sparse)
+      sparseFoes[6] = infHpFoe;
+      sparseFoes[7] = validFoe;
+      sparseFoes[8] = faintedFoe;
+
+      const mixedMalformedBattle = makeBattleView({
+        allies: sparseAllies as unknown as readonly UnitView[],
+        foes: sparseFoes as unknown as readonly UnitView[],
+      });
+
+      const rec = createCanvasRecorder();
+      expect(() => {
+        access.renderBattleStage(rec.ctx, mixedMalformedBattle, VIEWPORT.width, VIEWPORT.height, false);
+      }).not.toThrow();
+      expect(rec.saveDepth()).toBe(0);
+      expect(rec.maxShadowBlur()).toBe(0);
+      expect(rec.nonFinite).toEqual([]);
+      // Valid living & fainted units still rendered (both faction rim backlight and cracked-seal fainted plinths)
+      expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.allyTeal, 0.13))).toBe(true);
+      expect(rec.fills.some((f) => f.fillStyle === withAlpha(PALETTE.foeOchre, 0.14))).toBe(true);
+      expect(rec.strokes.some((s) => s.strokeStyle === withAlpha(PALETTE.borderSubtle, 0.55))).toBe(true);
+
+      // Edge case: ONLY malformed / non-object entries in both allies & foes
+      const allMalformedBattle = makeBattleView({
+        allies: [null, undefined, 7, 'x', []] as unknown as readonly UnitView[],
+        foes: [undefined, null, 'y', 0, ['z']] as unknown as readonly UnitView[],
+      });
+      const recOnlyBad = createCanvasRecorder();
+      expect(() => {
+        access.renderBattleStage(recOnlyBad.ctx, allMalformedBattle, VIEWPORT.width, VIEWPORT.height, false);
+      }).not.toThrow();
+      expect(recOnlyBad.saveDepth()).toBe(0);
+      expect(recOnlyBad.maxShadowBlur()).toBe(0);
+      expect(recOnlyBad.nonFinite).toEqual([]);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 7. Static Art-Direction Redlines
+// =============================================================================
+
+describe('Art R1 #7: Static redlines across ExploreScene.ts & new test suite', () => {
+  it('maintains zero shadowBlur, zero Math.random, zero pure black/white hex, and zero forbidden terms', () => {
+    const sceneSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+      'utf8',
+    );
+    const testSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'tests/art-r1-battle-stage-layering.test.ts'),
+      'utf8',
+    );
+
+    expect(findForbiddenTerm(sceneSrc)).toBeNull();
+    expect(findForbiddenTerm(testSrc)).toBeNull();
+    expect(sceneSrc).not.toContain('shadow' + 'Blur');
+    expect(sceneSrc).not.toContain('Math.' + 'random');
+    expect(sceneSrc).not.toMatch(/#(?:fff|ffffff|000|000000)\b/i);
+  });
+});

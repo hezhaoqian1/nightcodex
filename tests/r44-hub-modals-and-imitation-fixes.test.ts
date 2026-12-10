@@ -777,16 +777,22 @@ describe('R44-B Item 1: Base Camp 3/3 full-squad quick-swap & keyboard reachabil
       content: CONTENT_PACK,
       meta,
     });
-    const orphanSlot3View: BaseCampView = {
+    const namelessSlot3View: BaseCampView = {
       ...baseView,
-      selectedStarterIds: ['echo_eave', 'corrode_moss', 'unknown_slot3_id'],
+      selectedStarterIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+      starters: baseView.starters.map((s) =>
+        s.speciesId === 'ember_candle' ? { ...s, name: '' } : s,
+      ),
     };
 
     const onToggleStarter = vi.fn();
     const ctrl = mountBaseCampOverlay(activeEnv.host as unknown as HTMLElement, {
       onToggleStarter,
     });
-    ctrl.update(orphanSlot3View, { isPreview: false, reducedMotion: true });
+    ctrl.update(namelessSlot3View, { isPreview: false, reducedMotion: true });
+
+    expect(activeEnv.host.findByClass('nc-basecamp-squad-count')?.textContent).toBe('3/3');
+    expect(activeEnv.host.findAllByClass('nc-basecamp-slot--filled')).toHaveLength(3);
 
     const steleCard = activeEnv.host.findAll(
       (el) => el.classList.contains('nc-starter-card') && el.dataset.speciesId === 'seal_stele',

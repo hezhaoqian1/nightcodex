@@ -359,6 +359,8 @@ function formatFloorRuns(sortedFloors: readonly number[]): string {
   return runs.join('、');
 }
 
+const MAX_HABITAT_FLOOR = 99;
+
 function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabitatMeta> {
   const mutable = new Map<
     string,
@@ -378,8 +380,8 @@ function buildHabitatMap(content: ContentPack): ReadonlyMap<string, SpeciesHabit
     ) {
       return;
     }
-    const minF = Math.max(1, Math.floor(floorMin));
-    const maxF = Math.max(minF, Math.floor(floorMax));
+    const minF = Math.min(MAX_HABITAT_FLOOR, Math.max(1, Math.floor(floorMin)));
+    const maxF = Math.min(MAX_HABITAT_FLOOR, Math.max(minF, Math.floor(floorMax)));
     let info = mutable.get(id);
     if (info === undefined) {
       info = { minFloor: minF, floorSet: new Set<number>(), hasBossEncounter: isBoss };
