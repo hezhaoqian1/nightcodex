@@ -898,27 +898,61 @@ function hasVfxPathOps(ctx: CanvasRenderingContext2D): boolean {
   );
 }
 
+function hasVfxBaseContext(
+  ctx: CanvasRenderingContext2D | null | undefined,
+): ctx is CanvasRenderingContext2D {
+  return (
+    ctx != null &&
+    typeof ctx === 'object' &&
+    typeof ctx.save === 'function' &&
+    typeof ctx.restore === 'function' &&
+    typeof ctx.translate === 'function' &&
+    typeof ctx.scale === 'function' &&
+    typeof ctx.rotate === 'function' &&
+    typeof ctx.stroke === 'function' &&
+    typeof ctx.fill === 'function'
+  );
+}
+
 function hasVfxCanvasContext(
   ctx: CanvasRenderingContext2D | null | undefined,
   layer: 'all' | 'world' | 'overlay' = 'all',
-): ctx is CanvasRenderingContext2D {
-  if (
-    ctx == null ||
-    typeof ctx !== 'object' ||
-    typeof ctx.save !== 'function' ||
-    typeof ctx.restore !== 'function' ||
-    typeof ctx.translate !== 'function' ||
-    typeof ctx.scale !== 'function' ||
-    typeof ctx.rotate !== 'function' ||
-    typeof ctx.stroke !== 'function' ||
-    typeof ctx.fill !== 'function'
-  ) {
+): boolean {
+  if (!hasVfxBaseContext(ctx)) {
     return false;
   }
-  if (hasVfxPathOps(ctx)) {
-    return true;
+  const hasWorldOps = hasVfxPathOps(ctx) && typeof ctx.arc === 'function';
+  const hasOverlayOps = typeof ctx.fillRect === 'function';
+  if (layer === 'world') {
+    return hasWorldOps;
   }
-  return layer === 'overlay' && typeof ctx.fillRect === 'function';
+  if (layer === 'overlay') {
+    return hasOverlayOps;
+  }
+  return hasWorldOps && hasOverlayOps;
+}
+
+function fillRectSafe(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.fillRect === 'function') {
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  if (!hasVfxPathOps(ctx)) {
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.fill();
 }
 
 function strokeRectSafe(
@@ -4431,13 +4465,35 @@ export class BattleVfxDirector {
     return this.getActiveEffectCount() > 0 || this.activeParticleCount > 0;
   }
 
+  private hasActiveDefeatRing(): boolean {
+    for (let i = 0; i < this.stageEffects.length; i += 1) {
+      const effect = this.stageEffects[i];
+      if (effect !== undefined && effect.ageMs >= 0 && effect.kind === 'defeat_ring') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public draw(
     ctx: CanvasRenderingContext2D,
     width: number,
     height: number,
     layer: 'all' | 'world' | 'overlay' = 'all',
   ): void {
-    if (!hasVfxCanvasContext(ctx, layer)) {
+    if (!hasVfxBaseContext(ctx)) {
+      return;
+    }
+    const hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
+    // Preserve explicit polygonal water-ripple fallback in drawDefeatRing when ctx.arc is
+    // omitted on a 'world'-only context that still provides ctx.ellipse + path ops.
+    const canDrawArcFreeDefeatRing =
+      !hasFullLayerContext &&
+      layer === 'world' &&
+      hasVfxPathOps(ctx) &&
+      typeof ctx.ellipse === 'function' &&
+      this.hasActiveDefeatRing();
+    if (!hasFullLayerContext && !canDrawArcFreeDefeatRing) {
       return;
     }
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
@@ -4453,13 +4509,18 @@ export class BattleVfxDirector {
           if (effect === undefined || effect.ageMs < 0) {
             continue;
           }
+          if (canDrawArcFreeDefeatRing && effect.kind !== 'defeat_ring') {
+            continue;
+          }
           if (effect.kind !== 'boss_intro') {
             this.drawStageEffect(ctx, effect, width, height);
           }
         }
 
         // 2. Pooled geometric particles
-        this.drawParticles(ctx);
+        if (!canDrawArcFreeDefeatRing) {
+          this.drawParticles(ctx);
+        }
       }
 
       if (layer === 'all' || layer === 'overlay') {
@@ -12785,7 +12846,7 @@ export class BattleVfxDirector {
 
         if (!rm) {
           ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
-          ctx.fillRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
+          fillRectSafe(ctx, -half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
         }
 
         ctx.strokeStyle = PALETTE.jadeBright;
@@ -12798,7 +12859,7 @@ export class BattleVfxDirector {
           strokeRectSafe(ctx, -half, -half, half * 2, half * 2);
         } else {
           ctx.fillStyle = rs ? withAlpha(effect.color, 0.55) : effect.color;
-          ctx.fillRect(-half, -half, half * 2, half * 2);
+          fillRectSafe(ctx, -half, -half, half * 2, half * 2);
         }
 
         ctx.strokeStyle = rm ? PALETTE.amberBright : PALETTE.textOnAmber;

@@ -2150,6 +2150,8 @@ export function drawPlayerToken(
 ): void {
   if (
     !hasPathArcCanvasCtx(ctx) ||
+    typeof ctx.translate !== 'function' ||
+    typeof ctx.scale !== 'function' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(size) ||
@@ -7975,6 +7977,8 @@ export function drawPatrolLanternBeacon(
 ): void {
   if (
     !hasPathArcCanvasCtx(ctx) ||
+    typeof ctx.translate !== 'function' ||
+    typeof ctx.scale !== 'function' ||
     theme == null ||
     typeof theme !== 'object' ||
     theme.palette == null ||
