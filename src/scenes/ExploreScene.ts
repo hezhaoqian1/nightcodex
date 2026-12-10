@@ -13734,8 +13734,10 @@ export class ExploreScene extends Phaser.Scene {
             this.vfx.beginTurnStep();
             this.clearPendingBossCeremonies();
           }
+          const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
           const calmMultiHitStagger = this.reducedMotion || this.reducedStimulus;
           let prePassedSwap = false;
+          let prePassedBindSuccess = false;
           let preLastAttackActorId: string | null = null;
           let preExchangeBeat = 0;
           for (let preIdx = 0; preIdx < recentEvents.length; preIdx += 1) {
@@ -13838,20 +13840,26 @@ export class ExploreScene extends Phaser.Scene {
                     }
                   }
                 }
-                const preUsePrevForSource = this.shouldUsePrevPosForUnit(
-                  battleEv.sourceId,
-                  prevBattleView,
-                  prePassedSwap,
-                  hadPactSuccess,
-                  foeFaintedInStep,
-                );
-                const preUsePrevForTargets = this.shouldUsePrevPosForUnit(
-                  battleEv.targetId,
-                  prevBattleView,
-                  prePassedSwap,
-                  hadPactSuccess,
-                  foeFaintedInStep,
-                );
+                const preUsePrevForSource =
+                  isOngoingBattle && prePassedBindSuccess
+                    ? false
+                    : this.shouldUsePrevPosForUnit(
+                        battleEv.sourceId,
+                        prevBattleView,
+                        prePassedSwap,
+                        hadPactSuccess,
+                        foeFaintedInStep,
+                      );
+                const preUsePrevForTargets =
+                  isOngoingBattle && prePassedBindSuccess
+                    ? false
+                    : this.shouldUsePrevPosForUnit(
+                        battleEv.targetId,
+                        prevBattleView,
+                        prePassedSwap,
+                        hadPactSuccess,
+                        foeFaintedInStep,
+                      );
                 const preSourcePosMap = preUsePrevForSource
                   ? this.scratchPrevPos
                   : this.scratchNextPos;
@@ -13884,10 +13892,14 @@ export class ExploreScene extends Phaser.Scene {
             }
             if (battleEv.kind === 'swap') {
               prePassedSwap = true;
+            } else if (battleEv.kind === 'bind_success') {
+              prePassedBindSuccess = true;
             }
           }
 
           let passedSwap = false;
+          let passedBindSuccess = false;
+          let lastBindAttemptTargetId: string | null = null;
           let hitLightBatchIdx = 0;
           let sawBindAttemptInStep = false;
           let postBindDelayFloorMs = 0;
@@ -13905,20 +13917,30 @@ export class ExploreScene extends Phaser.Scene {
             if (isDeferredBattleStartFlush && battleEv.kind === 'boss_intro') {
               continue;
             }
-            const usePrevForSource = this.shouldUsePrevPosForUnit(
-              battleEv.sourceId,
-              prevBattleView,
-              passedSwap,
-              hadPactSuccess,
-              foeFaintedInStep,
-            );
-            const usePrevForTargets = this.shouldUsePrevPosForUnit(
-              battleEv.targetId,
-              prevBattleView,
-              passedSwap,
-              hadPactSuccess,
-              foeFaintedInStep,
-            );
+            const isBindEvent =
+              battleEv.kind === 'bind_attempt' ||
+              battleEv.kind === 'bind_success' ||
+              battleEv.kind === 'bind_fail_rage';
+            const usePrevForSource =
+              isOngoingBattle && passedBindSuccess
+                ? false
+                : this.shouldUsePrevPosForUnit(
+                    battleEv.sourceId,
+                    prevBattleView,
+                    passedSwap,
+                    hadPactSuccess,
+                    foeFaintedInStep,
+                  );
+            const usePrevForTargets =
+              isBindEvent || (isOngoingBattle && passedBindSuccess)
+                ? false
+                : this.shouldUsePrevPosForUnit(
+                    battleEv.targetId,
+                    prevBattleView,
+                    passedSwap,
+                    hadPactSuccess,
+                    foeFaintedInStep,
+                  );
             const sourcePosMap = usePrevForSource ? this.scratchPrevPos : this.scratchNextPos;
             const sourceFallbackPosMap = usePrevForSource
               ? this.scratchNextPos
@@ -13926,7 +13948,7 @@ export class ExploreScene extends Phaser.Scene {
             const activePosMap = usePrevForTargets ? this.scratchPrevPos : this.scratchNextPos;
             const fallbackPosMap = usePrevForTargets ? this.scratchNextPos : this.scratchPrevPos;
             const layoutBattle =
-              usePrevForTargets && prevBattleView !== null
+              (usePrevForTargets || isBindEvent) && prevBattleView !== null
                 ? prevBattleView
                 : (vm.battle ?? feedbackBattle);
 
@@ -14456,6 +14478,9 @@ export class ExploreScene extends Phaser.Scene {
                     break;
                   }
                 }
+                if (fallbackBindTargetId === undefined && lastBindAttemptTargetId !== null) {
+                  fallbackBindTargetId = lastBindAttemptTargetId;
+                }
               }
             }
 
@@ -14499,12 +14524,18 @@ export class ExploreScene extends Phaser.Scene {
             }
             if (battleEv.kind === 'bind_attempt') {
               sawBindAttemptInStep = true;
-            } else if (battleEv.kind === 'bind_success' && motionDelayMs > 0) {
-              postBindDelayFloorMs = Math.min(
-                620,
-                motionDelayMs + (this.reducedMotion ? 80 : 120),
-              );
-              hitLightBatchIdx = 0;
+              if (typeof battleEv.targetId === 'string' && battleEv.targetId.length > 0) {
+                lastBindAttemptTargetId = battleEv.targetId;
+              }
+            } else if (battleEv.kind === 'bind_success') {
+              passedBindSuccess = true;
+              if (motionDelayMs > 0) {
+                postBindDelayFloorMs = Math.min(
+                  620,
+                  motionDelayMs + (this.reducedMotion ? 80 : 120),
+                );
+                hitLightBatchIdx = 0;
+              }
             } else if (battleEv.kind === 'bind_fail_rage' && motionDelayMs > 0) {
               postBindDelayFloorMs = Math.min(
                 620,
@@ -14521,7 +14552,6 @@ export class ExploreScene extends Phaser.Scene {
           this.flushDeferredAoeWaveSfx();
 
           // Trigger shudder -> collapse -> ash fade-out animation strictly after each unit's lethal beat lands
-          const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
           for (let i = 0; i < lastEvents.length; i += 1) {
             const ev = lastEvents[i];
             if (ev != null && ev.type === 'unit_fainted') {
@@ -18920,16 +18950,19 @@ export class ExploreScene extends Phaser.Scene {
     }
     let camX = 0;
     let camY = 0;
-    if (!isWarmup) {
+    if (!isWarmup && !this.reducedMotion) {
       const cam = this.vfx.getCameraOffsetInto(SCRATCH_VFX_CAM_OFFSET);
       const bossShake = this.bossStageDirector.getShakeOffset();
       const rawCamX = cam.x + bossShake.x;
       const rawCamY = cam.y + bossShake.y;
-      camX = Number.isFinite(rawCamX) ? clamp(rawCamX, -6, 6) : 0;
-      camY = Number.isFinite(rawCamY) ? clamp(rawCamY, -6, 6) : 0;
+      const maxShakePx = this.reducedStimulus ? 1 : 6;
+      const clampedX = Number.isFinite(rawCamX) ? clamp(rawCamX, -maxShakePx, maxShakePx) : 0;
+      const clampedY = Number.isFinite(rawCamY) ? clamp(rawCamY, -maxShakePx, maxShakePx) : 0;
+      camX = clampedX === 0 ? 0 : clampedX;
+      camY = clampedY === 0 ? 0 : clampedY;
     }
 
-    // 2. Combat stage world (subject to damped camera shake, clamped to ±6px combined)
+    // 2. Combat stage world (subject to damped camera shake: 0 under reducedMotion, ±1px under reducedStimulus, ±6px in full mode)
     const safePlateAlpha =
       entrance !== null && Number.isFinite(entrance.plateAlpha)
         ? clamp(entrance.plateAlpha, 0, 1)

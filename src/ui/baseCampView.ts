@@ -968,6 +968,33 @@ function buildRelicAndDifficultyOptions(
   };
 }
 
+const UNLOCK_TITLE_GLYPH_RE = /^[✦❖◈◎]/;
+
+/**
+ * Formats a Base Camp harvest unlock notice title with a colorblind-safe non-color
+ * glyph & category prefix (`✦ 首发·` / `❖ 遗物·` / `◈ 难度·` / fallback `✦ `),
+ * without double-prefixing titles that already carry a glyph or category prefix.
+ */
+export function formatUnlockNoticeTitle(kind: unknown, title: string): string {
+  const trimmed = typeof title === 'string' ? title.trim() : '';
+  if (UNLOCK_TITLE_GLYPH_RE.test(trimmed)) {
+    return trimmed;
+  }
+  if (kind === 'starter_species') {
+    if (trimmed.length === 0) return '✦ 首发';
+    return trimmed.startsWith('首发·') ? `✦ ${trimmed}` : `✦ 首发·${trimmed}`;
+  }
+  if (kind === 'starting_relic') {
+    if (trimmed.length === 0) return '❖ 遗物';
+    return trimmed.startsWith('遗物·') ? `❖ ${trimmed}` : `❖ 遗物·${trimmed}`;
+  }
+  if (kind === 'difficulty') {
+    if (trimmed.length === 0) return '◈ 难度';
+    return trimmed.startsWith('难度·') ? `◈ ${trimmed}` : `◈ 难度·${trimmed}`;
+  }
+  return trimmed.length > 0 ? `✦ ${trimmed}` : '✦';
+}
+
 export interface BuildLiveBaseCampViewInput {
   readonly content: ContentPack;
   readonly meta: MetaProgress;
@@ -1103,7 +1130,7 @@ export function buildLiveBaseCampView(input: BuildLiveBaseCampViewInput): BaseCa
       unlockNotices.push({
         id,
         kind: u.kind === 'starter_species' ? 'starter' : 'milestone',
-        title: `✦ ${title}`,
+        title: formatUnlockNoticeTitle(u.kind, title),
         detail,
         ...(speciesId !== undefined ? { speciesId } : {}),
       });

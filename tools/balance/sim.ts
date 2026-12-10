@@ -2115,6 +2115,16 @@ function validateSimRunOptions(options?: SimRunOptions): void {
       `Invalid codexCompletionBonus: ${String(options.codexCompletionBonus)}. Expected a finite number in [${String(MIN_CODEX_COMPLETION_BONUS)}, ${String(MAX_CODEX_COMPLETION_BONUS)}].`,
     );
   }
+  if (
+    options?.startingSpeciesIds !== undefined &&
+    (!Array.isArray(options.startingSpeciesIds) ||
+      options.startingSpeciesIds.length < 1 ||
+      options.startingSpeciesIds.length > 3)
+  ) {
+    throw new RangeError(
+      `Invalid startingSpeciesIds: expected an array of 1..3 species IDs.`,
+    );
+  }
 }
 
 function resolveEffectiveMaxFloor(datasetMaxFloor: number, options?: SimRunOptions): number {
@@ -3065,6 +3075,11 @@ export function runStandaloneBattleTrace(
   config: StandaloneBattleTraceConfig,
 ): StandaloneBattleTrace {
   const validSeed = normalizeValidSeed(config.seed, 'config.seed');
+  if (!Number.isInteger(config.floor) || config.floor < 1 || config.floor > MAX_SIM_FLOOR) {
+    throw new RangeError(
+      `Invalid config.floor: ${String(config.floor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+    );
+  }
   if (config.starterSpeciesIds.length === 0) {
     throw new Error('runStandaloneBattleTrace requires at least one starterSpeciesId.');
   }
@@ -3498,7 +3513,7 @@ export function runStandaloneBattleTrace(
   const traceHash = fnv1aHash(
     JSON.stringify({
       mode: config.mode,
-      seed: config.seed,
+      seed: validSeed,
       floor: config.floor,
       encounterId: resolvedEncounterId,
       frameHashes: frames.map((f) => f.frameHash),
@@ -3508,7 +3523,7 @@ export function runStandaloneBattleTrace(
 
   return {
     mode: config.mode,
-    seed: config.seed,
+    seed: validSeed,
     floor: config.floor,
     encounterId: resolvedEncounterId,
     frames,
