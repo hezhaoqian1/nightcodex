@@ -940,28 +940,120 @@ export function mountPactReplaceModal(
     }
   };
 
+  function getComputedStyleSafe(el: unknown): CSSStyleDeclaration | null {
+    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+      return null;
+    }
+    try {
+      return window.getComputedStyle(el as Element) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isNonElementNode(node: unknown): boolean {
+    if (typeof node !== 'object' || node === null) {
+      return true;
+    }
+    if (typeof document !== 'undefined' && node === document) {
+      return true;
+    }
+    const candidate = node as { readonly nodeType?: unknown };
+    return typeof candidate.nodeType === 'number' && candidate.nodeType !== 1;
+  }
+
+  function getNextParent(node: {
+    readonly parentElement?: unknown;
+    readonly parentNode?: unknown;
+  }): unknown {
+    return node.parentElement !== undefined ? node.parentElement : (node.parentNode ?? null);
+  }
+
   function isElementVisible(el: unknown): boolean {
-    if (typeof el !== 'object' || el === null) {
+    if (isNonElementNode(el)) {
       return false;
     }
-    const candidate = el as {
-      readonly hidden?: unknown;
+    const start = el as {
       readonly closest?: (selector: string) => unknown;
     };
-    if (candidate.hidden === true) {
+    if (typeof start.closest === 'function' && start.closest('[hidden]') != null) {
       return false;
     }
-    if (typeof candidate.closest === 'function' && candidate.closest('[hidden]') !== null) {
-      return false;
+    let cur: unknown = el;
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (isNonElementNode(cur)) {
+        break;
+      }
+      depth += 1;
+      const candidate = cur as {
+        readonly hidden?: unknown;
+        readonly getAttribute?: (name: string) => string | null;
+        readonly style?: { readonly display?: unknown; readonly visibility?: unknown };
+        readonly parentElement?: unknown;
+        readonly parentNode?: unknown;
+      };
+      if (candidate.hidden === true) {
+        return false;
+      }
+      if (
+        typeof candidate.getAttribute === 'function' &&
+        candidate.getAttribute('aria-hidden') === 'true'
+      ) {
+        return false;
+      }
+      if (candidate.style?.display === 'none' || candidate.style?.visibility === 'hidden') {
+        return false;
+      }
+      const computed = getComputedStyleSafe(cur);
+      if (computed !== null && (computed.display === 'none' || computed.visibility === 'hidden')) {
+        return false;
+      }
+      cur = getNextParent(candidate);
     }
     return true;
+  }
+
+  function getEffectiveZIndex(el: unknown, stopAt: unknown): number | null {
+    let cur: unknown = el;
+    let depth = 0;
+    let outermost: number | null = null;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
+      if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
+        break;
+      }
+      depth += 1;
+      const node = cur as {
+        readonly style?: { readonly zIndex?: unknown };
+        readonly parentElement?: unknown;
+        readonly parentNode?: unknown;
+      };
+      let raw: unknown = node.style?.zIndex;
+      if (raw === undefined || raw === null || raw === '' || raw === 'auto') {
+        raw = getComputedStyleSafe(cur)?.zIndex;
+      }
+      if (typeof raw === 'number' && Number.isFinite(raw)) {
+        outermost = raw;
+      } else if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (trimmed !== '' && trimmed !== 'auto') {
+          const parsed = Number(trimmed);
+          if (Number.isFinite(parsed)) {
+            outermost = parsed;
+          }
+        }
+      }
+      cur = getNextParent(node);
+    }
+    return outermost;
   }
 
   function hasHigherOpenDialog(): boolean {
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     const activeDialog =
       active !== null && typeof (active as Element).closest === 'function'
-        ? ((active as Element).closest('[role="dialog"]') as HTMLElement | null)
+        ? (((active as Element).closest('[role="dialog"]') as HTMLElement | null | undefined) ??
+          null)
         : null;
     if (typeof container.querySelectorAll === 'function') {
       const dialogs = container.querySelectorAll('[role="dialog"]');
@@ -980,9 +1072,18 @@ export function mountPactReplaceModal(
         }
       }
       if (selfIdx >= 0) {
-        for (let i = selfIdx + 1; i < dialogs.length; i += 1) {
+        const selfZ = getEffectiveZIndex(card, container);
+        for (let i = 0; i < dialogs.length; i += 1) {
           const dlg = dialogs[i] as HTMLElement | undefined;
-          if (dlg && isElementVisible(dlg)) {
+          if (!dlg || dlg === card || !isElementVisible(dlg)) {
+            continue;
+          }
+          const otherZ = getEffectiveZIndex(dlg, container);
+          if (otherZ !== null && selfZ !== null && otherZ !== selfZ) {
+            if (otherZ > selfZ) {
+              return true;
+            }
+          } else if (i > selfIdx) {
             return true;
           }
         }
@@ -992,15 +1093,62 @@ export function mountPactReplaceModal(
           activeDialogIdx < 0 &&
           isElementVisible(activeDialog)
         ) {
+          const selfRootZ = getEffectiveZIndex(card, null);
+          const activeRootZ = getEffectiveZIndex(activeDialog, null);
+          if (activeRootZ !== null && selfRootZ !== null && activeRootZ !== selfRootZ) {
+            return activeRootZ > selfRootZ;
+          }
           return true;
         }
         return false;
       }
     }
     if (activeDialog !== null && activeDialog !== card && isElementVisible(activeDialog)) {
+      const selfRootZ = getEffectiveZIndex(card, null);
+      const activeRootZ = getEffectiveZIndex(activeDialog, null);
+      if (activeRootZ !== null && selfRootZ !== null && activeRootZ !== selfRootZ) {
+        return activeRootZ > selfRootZ;
+      }
       return true;
     }
     return false;
+  }
+
+  function isHandledModalKey(code: string, key: string): boolean {
+    return (
+      code === 'Escape' ||
+      key === 'Escape' ||
+      code === 'Digit0' ||
+      code === 'Numpad0' ||
+      key === '0' ||
+      code === 'Digit1' ||
+      code === 'Numpad1' ||
+      key === '1' ||
+      code === 'Digit2' ||
+      code === 'Numpad2' ||
+      key === '2' ||
+      code === 'Digit3' ||
+      code === 'Numpad3' ||
+      key === '3' ||
+      code === 'KeyP' ||
+      key === 'p' ||
+      key === 'P' ||
+      code === 'Enter' ||
+      code === 'NumpadEnter' ||
+      key === 'Enter' ||
+      code === 'Space' ||
+      key === ' ' ||
+      code === 'Tab' ||
+      key === 'Tab' ||
+      code === 'ArrowLeft' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowRight' ||
+      code === 'ArrowDown' ||
+      key === 'ArrowLeft' ||
+      key === 'ArrowUp' ||
+      key === 'ArrowRight' ||
+      key === 'ArrowDown'
+    );
   }
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
@@ -1016,12 +1164,15 @@ export function mountPactReplaceModal(
     ) {
       return;
     }
-    if (hasHigherOpenDialog()) {
-      return;
-    }
 
     const code = event.code ?? '';
     const key = event.key ?? '';
+    if (!isHandledModalKey(code, key)) {
+      return;
+    }
+    if (hasHigherOpenDialog()) {
+      return;
+    }
 
     if (code === 'Escape' || key === 'Escape') {
       event.preventDefault();

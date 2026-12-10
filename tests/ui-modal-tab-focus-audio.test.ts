@@ -1629,6 +1629,389 @@ describe('PactReplaceModal Tab/Shift+Tab focus audio parity', () => {
 });
 
 // =============================================================================
+// 6b. R15 Modal Hardening Regressions (#3, #4, #5)
+// =============================================================================
+
+describe('R15 #3: stub closest() returning undefined and CSS z-index stacking in CodexModal & PactReplaceModal', () => {
+  it('#3a: detects a visible higher dialog whose stub closest() returns undefined (both codexModal and pactReplaceModal yield & stay silent)', () => {
+    activeDom = installFakeDom();
+    const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound: codexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      codexSound.mockClear();
+
+      const stubHigher = new FakeElement('section');
+      stubHigher.setAttribute('role', 'dialog');
+      stubHigher.hidden = false;
+      stubHigher.closest = () => undefined as unknown as FakeElement | null;
+      activeDom.host.appendChild(stubHigher);
+
+      const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const slashEv = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      const escEv = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+
+      expect(tabEv.propagationStopped).toBe(false);
+      expect(tabEv.defaultPrevented).toBe(false);
+      expect(slashEv.defaultPrevented).toBe(false);
+      expect(escEv.defaultPrevented).toBe(false);
+      expect(codex.isOpen()).toBe(true);
+      expect(codexSound).not.toHaveBeenCalled();
+    } finally {
+      codex.destroy();
+    }
+
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onSelectSlot = vi.fn();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot,
+      onCancel,
+      onUiSound: pactSound,
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      pactSound.mockClear();
+
+      const stubHigher = new FakeElement('section');
+      stubHigher.setAttribute('role', 'dialog');
+      stubHigher.hidden = false;
+      stubHigher.closest = () => undefined as unknown as FakeElement | null;
+      activeDom.host.appendChild(stubHigher);
+
+      const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const digitEv = activeDom.dispatchWindowKeyDown({ key: '2', code: 'Digit2' });
+      const escEv = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+
+      expect(tabEv.propagationStopped).toBe(false);
+      expect(tabEv.defaultPrevented).toBe(false);
+      expect(digitEv.defaultPrevented).toBe(false);
+      expect(escEv.defaultPrevented).toBe(false);
+      expect(pact.isOpen()).toBe(true);
+      expect(onSelectSlot).not.toHaveBeenCalled();
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(pactSound).not.toHaveBeenCalled();
+    } finally {
+      pact.destroy();
+    }
+  });
+
+  it('#3b: CodexModal (z-index 90) mounted before a lower-z dialog (z-index 85) stays responsive, while a higher-z dialog (z-index 95) blocks it', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const codexBackdrop = activeDom.host.findByClass('nc-codex-backdrop')!;
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      const closeBtn = activeDom.host.findAll((el) => el.getAttribute('aria-label') === '关闭兽谱')[0]!;
+      codexBackdrop.style.zIndex = '90';
+
+      // Mount a lower-z dialog (chronicleModal style: z-index 85) AFTER codexModal in DOM
+      const lowerBackdrop = new FakeElement('div');
+      lowerBackdrop.className = 'nc-chronicle-backdrop';
+      lowerBackdrop.style.zIndex = '85';
+      const lowerDialog = new FakeElement('section');
+      lowerDialog.setAttribute('role', 'dialog');
+      lowerBackdrop.appendChild(lowerDialog);
+      activeDom.host.appendChild(lowerBackdrop);
+
+      closeBtn.focus();
+      onUiSound.mockClear();
+
+      // CodexModal (z=90) must NOT deadlock behind lower-z chronicle dialog (z=85)
+      const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(tabEv.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      closeBtn.focus();
+      const slashEv = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      expect(slashEv.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(searchInput);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Now mount a higher-z dialog (z-index 95) BEFORE codexModal in DOM (tests CSS z-index > DOM order)
+      const higherBackdrop = new FakeElement('div');
+      higherBackdrop.style.zIndex = '95';
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      higherBackdrop.appendChild(higherDialog);
+      activeDom.host.insertBefore(higherBackdrop, codexBackdrop);
+
+      closeBtn.focus();
+      onUiSound.mockClear();
+      const blockedTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const blockedSlash = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      const blockedEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(blockedTab.propagationStopped).toBe(false);
+      expect(blockedSlash.defaultPrevented).toBe(false);
+      expect(blockedEsc.defaultPrevented).toBe(false);
+      expect(codex.isOpen()).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Hide higher dialog -> Escape closes CodexModal cleanly even while z=85 dialog remains open after it
+      higherBackdrop.hidden = true;
+      const escClose = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(escClose.defaultPrevented).toBe(true);
+      expect(codex.isOpen()).toBe(false);
+    } finally {
+      codex.destroy();
+    }
+  });
+
+  it('#3b (pactReplaceModal + getComputedStyle): respects computed z-index when mounted before a lower-z dialog and yields to a higher-z dialog', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+      onUiSound,
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      const pactBackdrop = activeDom.host.findByClass('nc-pact-replace-backdrop')!;
+
+      const lowerBackdrop = new FakeElement('div');
+      lowerBackdrop.className = 'nc-lower-backdrop';
+      const lowerDialog = new FakeElement('section');
+      lowerDialog.setAttribute('role', 'dialog');
+      lowerBackdrop.appendChild(lowerDialog);
+      activeDom.host.appendChild(lowerBackdrop);
+
+      const higherBackdrop = new FakeElement('div');
+      higherBackdrop.className = 'nc-higher-backdrop';
+      higherBackdrop.hidden = true;
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      higherBackdrop.appendChild(higherDialog);
+      activeDom.host.insertBefore(higherBackdrop, pactBackdrop);
+
+      const zMap = new Map<unknown, string>([
+        [pactBackdrop, '75'],
+        [lowerBackdrop, '50'],
+        [higherBackdrop, '90'],
+      ]);
+      (globalThis.window as unknown as { getComputedStyle?: (el: unknown) => { zIndex: string } }).getComputedStyle =
+        (el: unknown) => ({ zIndex: zMap.get(el) ?? 'auto' });
+
+      onUiSound.mockClear();
+      // Lower-z dialog (50) mounted AFTER pactReplaceModal (75) must NOT block pactReplaceModal
+      const tabActive = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(tabActive.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+
+      // Showing higher-z dialog (90) mounted BEFORE pactReplaceModal (75) MUST block pactReplaceModal
+      higherBackdrop.hidden = false;
+      onUiSound.mockClear();
+      const tabBlocked = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const escBlocked = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(tabBlocked.propagationStopped).toBe(false);
+      expect(escBlocked.defaultPrevented).toBe(false);
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      pact.destroy();
+    }
+  });
+});
+
+describe('R15 #4: CodexModal insideModal focus trap & headless undefined document guards', () => {
+  it('#4a: traps Shift+Tab onto last and forward Tab onto first when activeElement is a non-focusable or hidden child inside modal', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const modal = activeDom.host.findByClass('nc-codex-modal')!;
+      const titleEl = activeDom.host.findByClass('nc-codex-title')!;
+      const focusables = modal
+        .querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        )
+        .filter((el) => !el.hidden && el.getClientRects().length > 0);
+      expect(focusables.length).toBeGreaterThan(2);
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+
+      // 1. Non-focusable child inside modal (titleEl)
+      activeDom.doc.activeElement = titleEl;
+      onUiSound.mockClear();
+      const shiftFromNonFocusable = activeDom.dispatchWindowKeyDown({
+        key: 'Tab',
+        code: 'Tab',
+        shiftKey: true,
+      });
+      expect(shiftFromNonFocusable.defaultPrevented).toBe(true);
+      expect(shiftFromNonFocusable.propagationStopped).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(last);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      activeDom.doc.activeElement = titleEl;
+      onUiSound.mockClear();
+      const fwdFromNonFocusable = activeDom.dispatchWindowKeyDown({
+        key: 'Tab',
+        code: 'Tab',
+        shiftKey: false,
+      });
+      expect(fwdFromNonFocusable.defaultPrevented).toBe(true);
+      expect(fwdFromNonFocusable.propagationStopped).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(first);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // 2. Newly-hidden child button inside modal
+      const middleBtn = focusables[1]!;
+      middleBtn.hidden = true;
+      activeDom.doc.activeElement = middleBtn;
+      onUiSound.mockClear();
+
+      const shiftFromHidden = activeDom.dispatchWindowKeyDown({
+        key: 'Tab',
+        code: 'Tab',
+        shiftKey: true,
+      });
+      expect(shiftFromHidden.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(last);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+
+      activeDom.doc.activeElement = middleBtn;
+      onUiSound.mockClear();
+      const fwdFromHidden = activeDom.dispatchWindowKeyDown({
+        key: 'Tab',
+        code: 'Tab',
+        shiftKey: false,
+      });
+      expect(fwdFromHidden.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(first);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+    } finally {
+      codex.destroy();
+    }
+  });
+
+  it('#4b: handles "/", ArrowRight, and Escape (search-clear + close) without throwing when globalThis.document is deleted', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+
+      Reflect.deleteProperty(globalThis, 'document');
+
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: '/', code: 'Slash', target: null });
+        activeDom!.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight', target: null });
+        searchInput.value = '苔';
+        activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape', target: null });
+        activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape', target: null });
+      }).not.toThrow();
+      expect(codex.isOpen()).toBe(false);
+    } finally {
+      codex.destroy();
+    }
+  });
+});
+
+describe('R15 #5: O(1) handled-key pre-check avoids container.querySelectorAll on unhandled keystrokes', () => {
+  it('#5: typing 20 non-handled keys in CodexModal searchInput and PactReplaceModal triggers 0 container.querySelectorAll calls', () => {
+    activeDom = installFakeDom();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      searchInput.focus();
+
+      const qsaSpy = vi.spyOn(activeDom.host, 'querySelectorAll');
+      const codexUnhandled = [
+        { key: 'a', code: 'KeyA' },
+        { key: 'b', code: 'KeyB' },
+        { key: 'Backspace', code: 'Backspace' },
+        { key: ' ', code: 'Space' },
+      ] as const;
+
+      for (let i = 0; i < 20; i += 1) {
+        const entry = codexUnhandled[i % codexUnhandled.length]!;
+        const ev = activeDom.dispatchWindowKeyDown({
+          key: entry.key,
+          code: entry.code,
+          target: searchInput as unknown as EventTarget,
+        });
+        expect(ev.defaultPrevented).toBe(false);
+      }
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+
+      // Sanity check: handled keys still work normally
+      const escEv = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(escEv.defaultPrevented).toBe(true);
+      expect(codex.isOpen()).toBe(false);
+      qsaSpy.mockRestore();
+    } finally {
+      codex.destroy();
+    }
+
+    const onSelectSlot = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot,
+      onCancel: vi.fn(),
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      const qsaSpy = vi.spyOn(activeDom.host, 'querySelectorAll');
+      const pactUnhandled = [
+        { key: 'a', code: 'KeyA' },
+        { key: 'b', code: 'KeyB' },
+        { key: 'Backspace', code: 'Backspace' },
+        { key: 'x', code: 'KeyX' },
+      ] as const;
+
+      for (let i = 0; i < 20; i += 1) {
+        const entry = pactUnhandled[i % pactUnhandled.length]!;
+        const ev = activeDom.dispatchWindowKeyDown({
+          key: entry.key,
+          code: entry.code,
+        });
+        expect(ev.defaultPrevented).toBe(false);
+      }
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+
+      // Sanity check: handled key KeyP still confirms recommended slot
+      const pEv = activeDom.dispatchWindowKeyDown({ key: 'p', code: 'KeyP' });
+      expect(pEv.defaultPrevented).toBe(true);
+      expect(onSelectSlot).toHaveBeenCalledWith(0, 1);
+      qsaSpy.mockRestore();
+    } finally {
+      pact.destroy();
+    }
+  });
+});
+
+// =============================================================================
 // 7. Static Hygiene & Architecture Guardrails Across All 6 Owned Modal Files
 // =============================================================================
 

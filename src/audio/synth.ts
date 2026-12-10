@@ -35,7 +35,10 @@ import {
   buildCorrodeTideSurgeVoice,
   buildDefeatStingerVoice,
   buildEncounterStartVoice,
+  buildEvadeWhooshVoice,
+  buildLandmarkRitualVoice,
   buildShieldGainVoice,
+  buildTrapTriggerVoice,
   buildVaultAlarmVoice,
   buildVictoryFanfareVoice,
   buildWaitSettleVoice,
@@ -47,8 +50,13 @@ import {
   type CorrodeTideSurgeVoiceOptions,
   type DefeatStingerVoiceOptions,
   type EncounterStartVoiceOptions,
+  type EvadeWhooshVoiceOptions,
   type EventVoiceResult,
+  type LandmarkRitualKind,
+  type LandmarkRitualVoiceOptions,
   type ShieldGainVoiceOptions,
+  type TrapTriggerKind,
+  type TrapTriggerVoiceOptions,
   type VaultAlarmVoiceOptions,
   type VictoryFanfareVoiceOptions,
   type WaitSettleVoiceOptions,
@@ -68,8 +76,13 @@ export {
   type DefeatStingerVoiceOptions,
   type ElementalCombatSfxParams,
   type EncounterStartVoiceOptions,
+  type EvadeWhooshVoiceOptions,
   type EventVoiceResult,
+  type LandmarkRitualKind,
+  type LandmarkRitualVoiceOptions,
   type ShieldGainVoiceOptions,
+  type TrapTriggerKind,
+  type TrapTriggerVoiceOptions,
   type VaultAlarmVoiceOptions,
   type VictoryFanfareVoiceOptions,
   type WaitSettleVoiceOptions,
@@ -731,7 +744,13 @@ const AMBIENCE_FLOOR_GUQIN_PROFILES: Readonly<
   }),
 });
 
-type EventThrottleKey = 'blocked-thud' | 'corrode-tide-surge' | 'wait-settle';
+type EventThrottleKey =
+  | 'blocked-thud'
+  | 'corrode-tide-surge'
+  | 'wait-settle'
+  | 'trap-trigger'
+  | 'evade-whoosh'
+  | 'landmark-ritual';
 
 type EventAntiStackKey =
   | 'victory-fanfare'
@@ -784,6 +803,9 @@ const EVENT_THROTTLE_MS: Readonly<Record<EventThrottleKey, number>> = Object.fre
   'blocked-thud': 75,
   'corrode-tide-surge': 90,
   'wait-settle': 90,
+  'trap-trigger': 60,
+  'evade-whoosh': 45,
+  'landmark-ritual': 65,
 });
 
 const REPEATABLE_BATTLE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
@@ -2604,6 +2626,54 @@ export class NightcodexAudio {
       options?.delaySec,
       (resources) => buildWaitSettleVoice(resources, voiceOpts),
       { throttleKey: 'wait-settle' },
+    );
+  }
+
+  /** Plays the dungeon-trap trigger silhouette (spike_plate / ember_vent / corrode_snare; throttled 60ms). */
+  public playTrapTriggerSfx(options?: {
+    readonly kind?: TrapTriggerKind;
+    readonly delaySec?: number;
+  }): boolean {
+    const voiceOpts: TrapTriggerVoiceOptions = {
+      ...(options?.kind !== undefined ? { kind: options.kind } : {}),
+      reducedStimulus: this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildTrapTriggerVoice(resources, voiceOpts),
+      { throttleKey: 'trap-trigger' },
+    );
+  }
+
+  /** Plays the nocturnal silk/air evade whoosh for missed combat attacks (throttled 45ms). */
+  public playEvadeWhooshSfx(options?: {
+    readonly element?: ElementId;
+    readonly delaySec?: number;
+  }): boolean {
+    const voiceOpts: EvadeWhooshVoiceOptions = {
+      ...(options?.element !== undefined ? { element: options.element } : {}),
+      reducedStimulus: this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildEvadeWhooshVoice(resources, voiceOpts),
+      { throttleKey: 'evade-whoosh' },
+    );
+  }
+
+  /** Plays the nocturnal landmark entry or ritual voice (sanctuary / vault / altar; throttled 65ms). */
+  public playLandmarkRitualSfx(options?: {
+    readonly kind?: LandmarkRitualKind;
+    readonly delaySec?: number;
+  }): boolean {
+    const voiceOpts: LandmarkRitualVoiceOptions = {
+      ...(options?.kind !== undefined ? { kind: options.kind } : {}),
+      reducedStimulus: this.reducedStimulus,
+    };
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildLandmarkRitualVoice(resources, voiceOpts),
+      { throttleKey: 'landmark-ritual' },
     );
   }
 
