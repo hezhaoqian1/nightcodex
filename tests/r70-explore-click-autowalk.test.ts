@@ -563,6 +563,7 @@ function buildControlledRunState(options?: {
   readonly altars?: DungeonFloor['altars'];
   readonly eliteTrials?: DungeonFloor['eliteTrials'];
   readonly allExplored?: boolean;
+  readonly trapMode?: boolean;
 }): RunState {
   const base = createRun(7001, {
     content: CONTENT_PACK,
@@ -573,7 +574,7 @@ function buildControlledRunState(options?: {
     altarMode: true,
     eliteTrialMode: true,
     secretRoomMode: true,
-    trapMode: true,
+    trapMode: options?.trapMode ?? true,
   });
   const width = options?.width ?? 11;
   const height = options?.height ?? 9;
@@ -664,6 +665,8 @@ type ComputeExploreAutoWalkPathFn = (
     readonly phase?: 'calm' | 'warning' | 'surge';
     readonly floodedMask: readonly boolean[];
   } | null,
+  requireVisibleMask?: boolean,
+  trapMode?: boolean,
 ) => number;
 
 type DirCodeToDirectionFn = (code: number) => Direction | null;
@@ -737,6 +740,7 @@ interface ExploreSceneR70Access {
       readonly floodedMask: readonly boolean[];
     } | null,
     floorThemeTurn?: number,
+    trapMode?: boolean,
   ): boolean;
   resolveExploreStageClickAction(stageX: number, stageY: number): unknown;
   isHoveringExploreSelfTileAction(stageX: number, stageY: number): boolean;
@@ -761,9 +765,18 @@ interface ExploreSceneR70Access {
   exploreAutoWalkLen: number;
   exploreAutoWalkTargetX: number;
   exploreAutoWalkTargetY: number;
+  exploreHoverKind: 'none' | 'safe' | 'interact' | 'hazard';
+  exploreHoverPathLen: number;
+  exploreHoverStepX: Int16Array;
+  exploreHoverStepY: Int16Array;
   codexModal: { open(c: UiViewModel['codex']): void; close(): void; isOpen(): boolean } | null;
   chronicleModal: { open(summary: unknown, opts?: unknown): void; close(): void; isOpen(): boolean } | null;
   getCurrentChronicleSummary(): unknown;
+  handleStagePointerMove(pointer: {
+    x: number;
+    y: number;
+    event?: { target?: unknown };
+  }): void;
   handleStagePointerDown(pointer: {
     x: number;
     y: number;
@@ -1795,7 +1808,7 @@ describe('R70 Audit Regression Fixes ([P1-1]..[P1-4], [P2-1]..[P2-3], [R69-2], [
     );
   });
 
-  it('[P1-3] avoids 4F corrode_tide intermediate flooded tiles, halts before imminent surge on calmly-clicked flooded destinations, and permits deliberate surge-warning clicks', () => {
+  it('[P1-3][ONB-AUD-2][ONB-AUD-5] avoids 4F corrode_tide intermediate flooded tiles, matches arrival-turn hover/click parity with natural turn progression, and halts safely on unexpected mid-walk surge shifts', () => {
     const { compute, codeToDir, maxSteps } = getComputeExploreAutoWalkPath();
     const width = 7;
     const height = 5;
@@ -1836,79 +1849,284 @@ describe('R70 Audit Regression Fixes ([P1-1]..[P1-4], [P2-1]..[P2-3], [R69-2], [
     );
     expect(toFloodLen).toBe(2);
 
-    // 3. Scene integration: clicking flooded destination (4, 3) 3 steps away when tide is CALM (turn 0, period 4):
-    //    Step 0 (turn 0->1 calm): (1,3)->(2,3)
-    //    Step 1 (turn 1->2 warning): (2,3)->(3,3)
-    //    Step 2 (turn 2->3 SURGE!): landing on (4,3) would surge! Must halt safely at (3,3) with zero HP lost!
     const { scene } = mountHeadlessScene();
     try {
-      const base = buildControlledRunState({ width: 9, height: 7, playerPos: { x: 1, y: 3 } });
-      const mask = new Array<boolean>(9 * 7).fill(false);
-      mask[3 * 9 + 4] = true;
-      const startHp = base.party.members[0]!.hp;
-      scene.runState = {
-        ...base,
-        floorThemeMode: true,
-        floorTheme: {
-          ruleId: 'corrode_tide',
-          turn: 0,
-          corrodeTide: { period: 4, turn: 0, phase: 'calm', floodedMask: mask },
-        },
+      const setupTideScene = (
+        floodX: number,
+        floodY: number,
+        turn: number,
+        phase: 'calm' | 'warning' | 'surge',
+      ) => {
+        const base = buildControlledRunState({ width: 9, height: 7, playerPos: { x: 1, y: 3 } });
+        const mask = new Array<boolean>(9 * 7).fill(false);
+        mask[floodY * 9 + floodX] = true;
+        const startHp = base.party.members[0]!.hp;
+        scene.runState = {
+          ...base,
+          floorThemeMode: true,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn,
+            corrodeTide: { period: 4, turn, phase, floodedMask: mask },
+          },
+        };
+        scene.refreshViewModel();
+        return { mask, startHp };
       };
-      scene.refreshViewModel();
-      const destPt = computeTileCenterInViewport(scene.stageDungeonView, 4, 3);
-      scene.handleStagePointerDown({ x: destPt.x, y: destPt.y, button: 0, event: { target: mockCanvasObj } });
-      for (let i = 0; i < 20; i += 1) scene.update(50 * (i + 1), 50);
-      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 3, y: 3 });
-      expect(scene.hasActiveExploreAutoWalk()).toBe(false);
-      expect(scene.runState?.party.members[0]!.hp).toBe(startHp);
+
+      // 3. Natural turn progression (NO mid-walk turn mutation):
+      //    turn=1 (calm), period=4, dry (2,3), flooded (3,3) (pathLen=2 -> arrives turn=3 SURGE):
+      //    R73 hover marks (3,3) coral 'hazard', so clicking deliberately walks onto (3,3) on turn 3 surge.
+      {
+        const { startHp } = setupTideScene(3, 3, 1, 'calm');
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 3, 3);
+        scene.handleStagePointerMove({ x: destPt.x, y: destPt.y, event: { target: mockCanvasObj } });
+        expect(scene.exploreHoverKind).toBe('hazard');
+        expect(scene.exploreHoverPathLen).toBe(2);
+
+        scene.handleStagePointerDown({ x: destPt.x, y: destPt.y, button: 0, event: { target: mockCanvasObj } });
+        for (let i = 0; i < 12; i += 1) scene.update(50 * (i + 1), 50);
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 3, y: 3 });
+        expect(scene.runState?.floorTheme?.turn).toBe(3);
+        expect(scene.runState?.floorTheme?.corrodeTide?.phase).toBe('surge');
+        expect(scene.runState?.party.members[0]!.hp).toBeLessThan(startHp);
+        expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+      }
 
       // 4. Intermediate flooded tile on imminent surge turn -> isExploreAutoWalkNextStepBlockedByHazard returns true
-      expect(
-        scene.isExploreAutoWalkNextStepBlockedByHazard(
-          scene.runState!.dungeon,
-          4,
-          3,
-          false,
-          { period: 4, turn: 2, phase: 'warning', floodedMask: mask },
-          2,
-        ),
-      ).toBe(true);
+      {
+        const { mask } = setupTideScene(4, 3, 2, 'warning');
+        expect(
+          scene.isExploreAutoWalkNextStepBlockedByHazard(
+            scene.runState!.dungeon,
+            4,
+            3,
+            false,
+            { period: 4, turn: 2, phase: 'warning', floodedMask: mask },
+            2,
+          ),
+        ).toBe(true);
+      }
 
-      // 5. Deliberately clicking flooded destination (3, 3) from (1, 3) while tide is ALREADY warning (period 2, turn 0 -> step0 turn 1 surge, step1 turn 2 warning; or period 4 warning):
-      //    With period 2, turn 0 is 'warning' (next step 1 is 'surge'). Test 2-step click with period 2 where player clicks during warning:
-      const base2 = buildControlledRunState({ width: 9, height: 7, playerPos: { x: 1, y: 3 } });
-      const mask2 = new Array<boolean>(9 * 7).fill(false);
-      mask2[3 * 9 + 3] = true;
+      // 5. Natural turn progression: turn=2 (warning), period=4, dry (2,3), flooded (3,3) (pathLen=2 -> arrives turn=4 CALM):
+      //    Hover marks 'safe' (NOT 'hazard'), and natural auto-walk arrives safely on (3,3) at turn 4 with 0 HP lost.
+      {
+        const { startHp } = setupTideScene(3, 3, 2, 'warning');
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 3, 3);
+        scene.handleStagePointerMove({ x: destPt.x, y: destPt.y, event: { target: mockCanvasObj } });
+        expect(scene.exploreHoverKind).toBe('safe');
+        expect(scene.exploreHoverPathLen).toBe(2);
+
+        scene.handleStagePointerDown({ x: destPt.x, y: destPt.y, button: 0, event: { target: mockCanvasObj } });
+        for (let i = 0; i < 12; i += 1) scene.update(1000 + 50 * (i + 1), 50);
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 3, y: 3 });
+        expect(scene.runState?.floorTheme?.turn).toBe(4);
+        expect(scene.runState?.floorTheme?.corrodeTide?.phase).toBe('calm');
+        expect(scene.runState?.party.members[0]!.hp).toBe(startHp);
+        expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+      }
+
+      // 6. Natural turn progression: turn=2 (warning), period=4, dry (2,3)..(4,3), flooded (5,3) (pathLen=4 -> arrives turn=6 WARNING, safe):
+      //    Hover marks 'safe', and natural auto-walk arrives safely on (5,3) at turn 6 with 0 HP lost.
+      {
+        const { startHp } = setupTideScene(5, 3, 2, 'warning');
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+        scene.handleStagePointerMove({ x: destPt.x, y: destPt.y, event: { target: mockCanvasObj } });
+        expect(scene.exploreHoverKind).toBe('safe');
+        expect(scene.exploreHoverPathLen).toBe(4);
+
+        scene.handleStagePointerDown({ x: destPt.x, y: destPt.y, button: 0, event: { target: mockCanvasObj } });
+        for (let i = 0; i < 20; i += 1) scene.update(2000 + 50 * (i + 1), 50);
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 5, y: 3 });
+        expect(scene.runState?.floorTheme?.turn).toBe(6);
+        expect(scene.runState?.floorTheme?.corrodeTide?.phase).toBe('warning');
+        expect(scene.runState?.party.members[0]!.hp).toBe(startHp);
+        expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+      }
+
+      // 7. Natural turn progression: turn=2 (warning), period=4, dry (2,3)..(5,3), flooded (6,3) (pathLen=5 -> arrives turn=7 next-cycle SURGE):
+      //    Hover marks coral 'hazard', and clicking deliberately arrives on (6,3) on turn 7 surge.
+      {
+        const { startHp } = setupTideScene(6, 3, 2, 'warning');
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 6, 3);
+        scene.handleStagePointerMove({ x: destPt.x, y: destPt.y, event: { target: mockCanvasObj } });
+        expect(scene.exploreHoverKind).toBe('hazard');
+        expect(scene.exploreHoverPathLen).toBe(5);
+
+        scene.handleStagePointerDown({ x: destPt.x, y: destPt.y, button: 0, event: { target: mockCanvasObj } });
+        for (let i = 0; i < 25; i += 1) scene.update(3500 + 50 * (i + 1), 50);
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 6, y: 3 });
+        expect(scene.runState?.floorTheme?.turn).toBe(7);
+        expect(scene.runState?.floorTheme?.corrodeTide?.phase).toBe('surge');
+        expect(scene.runState?.party.members[0]!.hp).toBeLessThan(startHp);
+        expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+      }
+
+      // 8. Unexpected external turn shift mid-walk on a safely-clicked flooded destination (turn=2, pathLen=4 -> expected turn=6 warning):
+      //    Because destWasImminentSurge MUST evaluate pathLen (false, NOT next-step true!), when an external turn shift
+      //    advances turn 5 -> 6 right before the final step onto (5,3) (which would now surge at turn 7),
+      //    auto-walk MUST halt safely 1 tile short at (4,3) with zero HP lost!
+      {
+        const { mask, startHp } = setupTideScene(5, 3, 2, 'warning');
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+        scene.handleStagePointerMove({ x: destPt.x, y: destPt.y, event: { target: mockCanvasObj } });
+        expect(scene.exploreHoverKind).toBe('safe');
+
+        scene.handleStagePointerDown({ x: destPt.x, y: destPt.y, button: 0, event: { target: mockCanvasObj } });
+        // Step 0 moved to (2,3) at turn 3; advance naturally to (4,3) at turn 5
+        let t = 5000;
+        for (let i = 0; i < 16 && scene.runState?.dungeon.playerPos.x !== 4; i += 1) {
+          t += 50;
+          scene.update(t, 50);
+        }
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 4, y: 3 });
+        expect(scene.runState?.floorTheme?.turn).toBe(5);
+        expect(scene.hasActiveExploreAutoWalk()).toBe(true);
+
+        // External turn shift causes final step onto (5,3) to unexpectedly surge on arrival (turn 6 -> 7 surge)
+        scene.runState = {
+          ...scene.runState!,
+          floorTheme: {
+            ruleId: 'corrode_tide',
+            turn: 6,
+            corrodeTide: { period: 4, turn: 6, phase: 'warning', floodedMask: mask },
+          },
+        };
+        for (let i = 0; i < 10; i += 1) {
+          t += 50;
+          scene.update(t, 50);
+        }
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 4, y: 3 });
+        expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+        expect(scene.runState?.party.members[0]!.hp).toBe(startHp);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[ONB-AUD-3] fails closed on missing/malformed floor.visible in click auto-walk & hazard guard for exact hover/click parity without leaking unseen encounters', () => {
+    const { scene } = mountHeadlessScene();
+    try {
+      const baseState = buildControlledRunState({
+        width: 9,
+        height: 7,
+        playerPos: { x: 1, y: 3 },
+        encounters: [
+          {
+            id: 'enc_unseen_parity',
+            speciesId: CONTENT_PACK.species[0]!.id,
+            pos: { x: 3, y: 3 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 0,
+            resolved: false,
+          },
+        ],
+      });
+
+      const missingVisibleVariants: readonly unknown[] = [undefined, null, { bad: true }];
+
+      // 1. Hover vs click path parity when clicking PAST an unseen encounter at (3,3) toward (5,3):
+      //    Both hover and click MUST route straight (len 4 through (3,3)) instead of detouring (len 6)!
+      for (const rawVisible of missingVisibleVariants) {
+        scene.clearExploreAutoWalkPath(false);
+        scene.runState = {
+          ...baseState,
+          dungeon: {
+            ...baseState.dungeon,
+            visible: rawVisible as unknown as boolean[],
+          },
+        };
+        scene.refreshViewModel();
+
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+        scene.handleStagePointerMove({ x: destPt.x, y: destPt.y, event: { target: mockCanvasObj } });
+        expect(scene.exploreHoverKind).toBe('safe');
+        expect(scene.exploreHoverPathLen).toBe(4);
+
+        const hoverSteps: string[] = [];
+        for (let i = 0; i < scene.exploreHoverPathLen; i += 1) {
+          hoverSteps.push(`${scene.exploreHoverStepX[i]},${scene.exploreHoverStepY[i]}`);
+        }
+        expect(hoverSteps).toEqual(['2,3', '3,3', '4,3', '5,3']);
+
+        const firstDir = scene.tryStartExploreAutoWalkFromStageClick(destPt.x, destPt.y);
+        expect(firstDir).toBe('right');
+        expect(scene.exploreAutoWalkLen).toBe(4);
+        const clickSteps: string[] = [];
+        for (let i = 0; i < scene.exploreAutoWalkLen; i += 1) {
+          clickSteps.push(`${scene.exploreAutoWalkStepX[i]},${scene.exploreAutoWalkStepY[i]}`);
+        }
+        expect(clickSteps).toEqual(hoverSteps);
+
+        // 2. isExploreAutoWalkNextStepBlockedByHazard fails closed (does NOT leak unseen encounter)
+        expect(
+          scene.isExploreAutoWalkNextStepBlockedByHazard(
+            scene.runState!.dungeon,
+            3,
+            3,
+            false,
+          ),
+        ).toBe(false);
+        expect(
+          scene.isExploreAutoWalkNextStepBlockedByHazard(
+            scene.runState!.dungeon,
+            3,
+            3,
+            true,
+          ),
+        ).toBe(false);
+      }
+
+      // 3. Clicking directly ON unseen encounter (3,3) with visible=undefined must record destHadVisibleEncounter=false:
+      //    Step 0 advances (1,3)->(2,3) and recomputes LOS illuminating (3,3); final step MUST halt safely at (2,3)
+      //    instead of walking blindly into battle!
+      scene.clearExploreAutoWalkPath(false);
       scene.runState = {
-        ...base2,
-        floorThemeMode: true,
-        floorTheme: {
-          ruleId: 'corrode_tide',
-          turn: 2, // period 4: turn 2 is 'warning' (imminent surge at click time!)
-          corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: mask2 },
+        ...baseState,
+        dungeon: {
+          ...baseState.dungeon,
+          visible: undefined as unknown as boolean[],
         },
       };
       scene.refreshViewModel();
-      const warnDestPt = computeTileCenterInViewport(scene.stageDungeonView, 3, 3);
+      const encDestPt = computeTileCenterInViewport(scene.stageDungeonView, 3, 3);
+      scene.handleStagePointerMove({ x: encDestPt.x, y: encDestPt.y, event: { target: mockCanvasObj } });
+      expect(scene.exploreHoverKind).toBe('safe');
+
       scene.handleStagePointerDown({
-        x: warnDestPt.x,
-        y: warnDestPt.y,
+        x: encDestPt.x,
+        y: encDestPt.y,
         button: 0,
         event: { target: mockCanvasObj },
       });
-      // Advance next step while manually keeping turn=2 (warning -> surge on arrival) to verify deliberate flag allows entry
-      scene.runState = {
-        ...scene.runState!,
-        floorTheme: {
-          ruleId: 'corrode_tide',
-          turn: 2,
-          corrodeTide: { period: 4, turn: 2, phase: 'warning', floodedMask: mask2 },
-        },
-      };
-      for (let i = 0; i < 6; i += 1) scene.update(1200 + 50 * (i + 1), 50);
-      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 3, y: 3 });
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 2, y: 3 });
+      expect(scene.runState?.dungeon.visible[3 * 9 + 3]).toBe(true);
+      expect(scene.hasActiveExploreAutoWalk()).toBe(true);
+
+      for (let i = 0; i < 10; i += 1) {
+        scene.update(6000 + 50 * (i + 1), 50);
+      }
+      expect(scene.runState?.dungeon.playerPos).toEqual({ x: 2, y: 3 });
+      expect(scene.runState?.phase).toBe('explore');
       expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+
+      // 4. Positive control: with valid visible[] where (3,3) IS visible, both hover & click detour (len 6)
+      //    and isExploreAutoWalkNextStepBlockedByHazard blocks intermediate entry onto (3,3).
+      scene.clearExploreAutoWalkPath(false);
+      scene.runState = baseState;
+      scene.refreshViewModel();
+      expect(scene.runState.dungeon.visible[3 * 9 + 3]).toBe(true);
+      const pastVisiblePt = computeTileCenterInViewport(scene.stageDungeonView, 5, 3);
+      scene.handleStagePointerMove({ x: pastVisiblePt.x, y: pastVisiblePt.y, event: { target: mockCanvasObj } });
+      expect(scene.exploreHoverKind).toBe('safe');
+      expect(scene.exploreHoverPathLen).toBe(6);
+      expect(scene.tryStartExploreAutoWalkFromStageClick(pastVisiblePt.x, pastVisiblePt.y)).not.toBeNull();
+      expect(scene.exploreAutoWalkLen).toBe(6);
+      expect(
+        scene.isExploreAutoWalkNextStepBlockedByHazard(scene.runState.dungeon, 3, 3, false),
+      ).toBe(true);
     } finally {
       scene.dispose();
     }
@@ -2166,5 +2384,276 @@ describe('R70 Audit Regression Fixes ([P1-1]..[P1-4], [P2-1]..[P2-3], [R69-2], [
         canAct: true,
       }),
     ).toEqual({ type: 'move', dir: 'left' });
+  });
+
+  it('[Audit #10] computeExploreAutoWalkPath and ExploreScene auto-walk honor trapMode=false without detouring or halting on disabled traps', () => {
+    const { compute, codeToDir, maxSteps } = getComputeExploreAutoWalkPath();
+    const outDirs = new Uint8Array(maxSteps);
+    const outX = new Int16Array(maxSteps);
+    const outY = new Int16Array(maxSteps);
+
+    const activeTrap: TrapNode = {
+      id: 'trap_mode_off',
+      kind: 'spike_plate',
+      pos: { x: 3, y: 2 },
+      triggered: false,
+      disarmed: false,
+      visible: true,
+    };
+
+    // 1. Open room: default & trapMode=true detour (len=6); trapMode=false walks straight through (3,2) (len=4)
+    const openState = buildControlledRunState({
+      width: 7,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+      traps: [activeTrap],
+      trapMode: false,
+    });
+    expect(compute(openState.dungeon, 5, 2, outDirs, outX, outY)).toBe(6);
+    expect(compute(openState.dungeon, 5, 2, outDirs, outX, outY, maxSteps, null, true, true)).toBe(6);
+    const directLen = compute(openState.dungeon, 5, 2, outDirs, outX, outY, maxSteps, null, true, false);
+    expect(directLen).toBe(4);
+    expect(replayPath({ x: 1, y: 2 }, outDirs, directLen, codeToDir)).toEqual([
+      { x: 2, y: 2 },
+      { x: 3, y: 2 },
+      { x: 4, y: 2 },
+      { x: 5, y: 2 },
+    ]);
+
+    // 2. Narrow 1-tile corridor blocked by trap at (3,2): trapMode=true returns 0; trapMode=false returns 4
+    const corridorWalls: Point[] = [
+      { x: 2, y: 1 },
+      { x: 3, y: 1 },
+      { x: 4, y: 1 },
+      { x: 2, y: 3 },
+      { x: 3, y: 3 },
+      { x: 4, y: 3 },
+    ];
+    const corridorState = buildControlledRunState({
+      width: 7,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+      walls: corridorWalls,
+      traps: [activeTrap],
+      trapMode: false,
+    });
+    expect(compute(corridorState.dungeon, 5, 2, outDirs, outX, outY, maxSteps, null, true, true)).toBe(0);
+    expect(compute(corridorState.dungeon, 5, 2, outDirs, outX, outY, maxSteps, null, true, false)).toBe(4);
+
+    // 3. Live ExploreScene click-to-walk & hazard-stop wire state.trapMode === true
+    const { scene } = mountHeadlessScene({ search: '?new=1&seed=7001&trap=0' });
+    try {
+      for (const stateVariant of [
+        { ...corridorState, trapMode: false },
+        corridorState, // trapMode omitted (undefined) by createRun when trapMode: false
+      ]) {
+        scene.runState = stateVariant;
+        scene.refreshViewModel();
+
+        // Direct hazard check honors explicit trapMode=false while preserving default trapMode=true
+        expect(scene.isExploreAutoWalkNextStepBlockedByHazard(stateVariant.dungeon, 3, 2, false)).toBe(true);
+        expect(
+          scene.isExploreAutoWalkNextStepBlockedByHazard(
+            stateVariant.dungeon,
+            3,
+            2,
+            false,
+            null,
+            undefined,
+            false,
+          ),
+        ).toBe(false);
+
+        const destPt = computeTileCenterInViewport(scene.stageDungeonView, 5, 2);
+        scene.handleStagePointerDown({
+          x: destPt.x,
+          y: destPt.y,
+          button: 0,
+          rightButtonDown: () => false,
+          event: { target: mockCanvasObj },
+        });
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 2, y: 2 });
+        expect(scene.hasActiveExploreAutoWalk()).toBe(true);
+        expect(scene.exploreAutoWalkLen).toBe(4);
+
+        // Advance through (3,2) -> (4,2) -> (5,2) without halting on the disabled trap
+        let now = 200;
+        for (let stepIdx = 0; stepIdx < 16 && scene.hasActiveExploreAutoWalk(); stepIdx += 1) {
+          now += 50;
+          scene.update(now, 50);
+        }
+        expect(scene.hasActiveExploreAutoWalk()).toBe(false);
+        expect(scene.runState?.dungeon.playerPos).toEqual({ x: 5, y: 2 });
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit #1/#9(2)] click-to-walk onto a disabled trap (trapMode=false/undefined) suppresses drawTrapLandmark and Pass-C Z-order deferral', () => {
+    type R70StageRenderAccess = ExploreSceneR70Access & {
+      playerGlideFrom: Point | null;
+      playerGlideTo: Point | null;
+      playerWallBump: unknown;
+      shrineBurst: unknown;
+      trapBurst: unknown;
+      tideSurgeBurst: unknown;
+      altarBurst: unknown;
+      secretRevealBurst: unknown;
+      renderExploreStage(
+        ctx: CanvasRenderingContext2D,
+        vm: UiViewModel,
+        width: number,
+        height: number,
+      ): void;
+      drawResolvedRemnants(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+      ): void;
+      drawTrapLandmark(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+        animTime: number,
+      ): void;
+    };
+
+    const totalOps = (h: SpyCtxHandle): number =>
+      h.strokeCount() + h.fillCount() + h.arcCount();
+
+    const activeTrap: TrapNode = {
+      id: 'trap_autowalk_render_off',
+      kind: 'spike_plate',
+      pos: { x: 3, y: 2 },
+      triggered: false,
+      disarmed: false,
+      visible: true,
+    };
+    const baseWalkState = buildControlledRunState({
+      width: 9,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+      stairsPos: { x: 7, y: 3 },
+      stairsUnlocked: true,
+      traps: [activeTrap],
+      trapMode: false,
+    });
+    const omittedTrapState: RunState = { ...baseWalkState };
+    delete (omittedTrapState as { trapMode?: boolean }).trapMode;
+
+    const { scene: rawScene } = mountHeadlessScene({ search: '?new=1&seed=7001&trap=0' });
+    const scene = rawScene as unknown as R70StageRenderAccess;
+    try {
+      for (const [label, stateVariant] of [
+        ['trapMode=false', { ...baseWalkState, trapMode: false } as RunState],
+        ['trapMode=undefined', omittedTrapState],
+      ] as const) {
+        scene.runState = stateVariant;
+        scene.refreshViewModel();
+
+        // Click directly on the disabled trap tile (3,2) and auto-walk onto it
+        const trapTilePt = computeTileCenterInViewport(scene.stageDungeonView, 3, 2);
+        scene.handleStagePointerDown({
+          x: trapTilePt.x,
+          y: trapTilePt.y,
+          button: 0,
+          rightButtonDown: () => false,
+          event: { target: mockCanvasObj },
+        });
+        expect(scene.hasActiveExploreAutoWalk(), `${label} autowalk active after click`).toBe(true);
+        expect(scene.trapBurst, `${label} no trapBurst on pointer down`).toBeNull();
+        let now = 200;
+        for (let i = 0; i < 12 && scene.hasActiveExploreAutoWalk(); i += 1) {
+          now += 50;
+          scene.update(now, 50);
+          expect(scene.trapBurst, `${label} no trapBurst during autowalk`).toBeNull();
+        }
+        expect(scene.hasActiveExploreAutoWalk(), `${label} autowalk completed`).toBe(false);
+        expect(scene.runState?.dungeon.playerPos, `${label} arrived on (3,2)`).toEqual({ x: 3, y: 2 });
+        expect(scene.trapBurst, `${label} no trapBurst immediately after arrival`).toBeNull();
+        // Let step glide and click-tap feedback decay naturally to a clean resting frame
+        for (let i = 0; i < 12; i += 1) {
+          now += 50;
+          scene.update(now, 50);
+        }
+        expect(scene.runState?.dungeon.playerPos, `${label} arrived on (3,2)`).toEqual({ x: 3, y: 2 });
+        expect(scene.trapBurst, `${label} no trapBurst`).toBeNull();
+
+        scene.playerGlideFrom = null;
+        scene.playerGlideTo = null;
+        scene.playerWallBump = null;
+        scene.shrineBurst = null;
+        scene.trapBurst = null;
+        scene.tideSurgeBurst = null;
+        scene.altarBurst = null;
+        scene.secretRevealBurst = null;
+        scene.refreshViewModel();
+
+        const stageSpy = createCanvasSpyCtx();
+        let opsAtRemnants = -1;
+        const origRem = scene.drawResolvedRemnants.bind(scene);
+        const remSpy = vi
+          .spyOn(scene, 'drawResolvedRemnants')
+          .mockImplementation((ctx, dungeon, m) => {
+            origRem(ctx, dungeon, m);
+            opsAtRemnants = totalOps(stageSpy);
+          });
+        const trapSpy = vi.spyOn(scene, 'drawTrapLandmark');
+        try {
+          scene.renderExploreStage(stageSpy.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
+          expect(trapSpy, `${label} drawTrapLandmark must not run`).toHaveBeenCalledTimes(0);
+          expect(opsAtRemnants).toBeGreaterThan(0);
+          expect(totalOps(stageSpy), `${label} player Z-order must not defer`).toBe(opsAtRemnants);
+        } finally {
+          trapSpy.mockRestore();
+          remSpy.mockRestore();
+        }
+      }
+
+      // Control: trapMode=true resting on (3,2) invokes drawTrapLandmark and defers player token to Pass C
+      scene.runState = buildControlledRunState({
+        width: 9,
+        height: 5,
+        playerPos: { x: 3, y: 2 },
+        stairsPos: { x: 7, y: 3 },
+        stairsUnlocked: true,
+        traps: [activeTrap],
+        trapMode: true,
+      });
+      scene.playerGlideFrom = null;
+      scene.playerGlideTo = null;
+      scene.playerWallBump = null;
+      scene.refreshViewModel();
+
+      const onSpy = createCanvasSpyCtx();
+      let opsAtRemOn = -1;
+      let opsAtTrapEnd = -1;
+      const origRemOn = scene.drawResolvedRemnants.bind(scene);
+      const remSpyOn = vi
+        .spyOn(scene, 'drawResolvedRemnants')
+        .mockImplementation((ctx, dungeon, m) => {
+          origRemOn(ctx, dungeon, m);
+          opsAtRemOn = totalOps(onSpy);
+        });
+      const origDrawTrap = scene.drawTrapLandmark.bind(scene);
+      const trapSpyOn = vi
+        .spyOn(scene, 'drawTrapLandmark')
+        .mockImplementation((ctx, dungeon, m, t) => {
+          origDrawTrap(ctx, dungeon, m, t);
+          opsAtTrapEnd = totalOps(onSpy);
+        });
+      try {
+        scene.renderExploreStage(onSpy.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
+        expect(trapSpyOn).toHaveBeenCalledTimes(1);
+        expect(opsAtTrapEnd).toBeGreaterThan(opsAtRemOn);
+        expect(totalOps(onSpy)).toBeGreaterThan(opsAtTrapEnd);
+      } finally {
+        trapSpyOn.mockRestore();
+        remSpyOn.mockRestore();
+      }
+    } finally {
+      scene.dispose();
+    }
   });
 });

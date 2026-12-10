@@ -17,10 +17,12 @@ import {
   type RunSavePayload,
   type StorageLike,
 } from '../../src/save/storage';
+import type { RunState } from '../../src/sim/index';
 import {
   SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
   effectiveHzFromMedianMs,
+  resolveEffectiveMeasuredHz,
   sleep,
   type BrowserErrorEvent,
   type CdpBrowserClient,
@@ -28,12 +30,15 @@ import {
   type PlaytestEnvironmentInfo,
 } from './cdp';
 import {
+  MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ,
   deduplicateBrowserErrors,
   installPassiveProbe,
   markGameplayReadyAndAnchor,
+  pausePerfRecording,
   readBaseCampSnapshot,
   readDomSnapshot,
   resetPerfBuffers,
+  resumePerfRecording,
   type BaseCampSnapshot,
   type DomSnapshot,
   type SettlementSnapshot,
@@ -255,6 +260,38 @@ function stringSetsEqual(a: readonly string[], b: readonly string[]): boolean {
  * Mirrors `src/scenes/ExploreScene.ts:deriveEmbarkSeed` exact bijective `[1, 0xffffffff]` formula
  * so campaign seed verification never drifts on edge-case seeds or wraparound counts.
  */
+/**
+ * Runs harness-only verification work while browser perf recording is paused, guaranteeing
+ * `resumePerfRecording(page)` runs in `finally` without masking errors from `fn`, and returns
+ * the exact wall duration spent paused so `playRunOnPage` can deduct it from `gameplayWallDurationMs`.
+ */
+export async function runWithPerfPaused<T>(
+  page: CdpPage,
+  fn: () => Promise<T>,
+): Promise<{ readonly result: T; readonly pausedMs: number }> {
+  await pausePerfRecording(page);
+  const startMs = Date.now();
+  let result!: T;
+  let threw = false;
+  try {
+    result = await fn();
+  } catch (err) {
+    threw = true;
+    throw err;
+  } finally {
+    if (threw) {
+      try {
+        await resumePerfRecording(page);
+      } catch {
+        // Ignore closed target so an original error from `fn` is never masked.
+      }
+    } else {
+      await resumePerfRecording(page);
+    }
+  }
+  return { result, pausedMs: Math.max(0, Date.now() - startMs) };
+}
+
 export function deriveExpectedEmbarkSeed(baseSeed: number, runsAttempted: number): number {
   const safeBase = Number.isFinite(baseSeed)
     ? (Math.floor(baseSeed) >>> 0) || 1
@@ -268,6 +305,24 @@ export function deriveExpectedEmbarkSeed(baseSeed: number, runsAttempted: number
   const baseOffset = (safeBase - 1) % span;
   const runOffset = safeRuns % span;
   return 1 + ((baseOffset + runOffset) % span);
+}
+
+/**
+ * Mirrors `ExploreScene` post-F5 Base Camp reload (`src/scenes/ExploreScene.ts:8035-8045`) + Run 2
+ * `launchHubRun` embark (`src/scenes/ExploreScene.ts:11495-11509`):
+ * `await page.reload()` constructs the post-reload `runState` strictly from `browserModes` with NO
+ * `prevState`, so pre-F5 `shadowRun1` mode flags must NEVER be forwarded into Run 2 (otherwise
+ * `?legacy=1` inherits all 11 mature flags from `shadowRun1` via empty `explicitOverrides`).
+ */
+export function buildPostF5Run2Shadow(
+  seed: number,
+  floors: number,
+  meta: MetaProgress | null,
+  browserModes: BrowserRunModeFlags,
+): RunState {
+  return createShadowRunFromMeta(seed, floors, meta, {
+    browserModes,
+  });
 }
 
 export function buildExpectedPreRunBaseline(
@@ -749,6 +804,18 @@ async function verifySettlementAndStorage(
   };
 }
 
+export async function clickSavePillAndBlur(
+  page: Pick<CdpPage, 'clickSelector' | 'evaluate'>,
+): Promise<boolean> {
+  const clicked = await page.clickSelector('.nc-save-pill');
+  if (clicked) {
+    await page.evaluate<void>(
+      '(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()',
+    );
+  }
+  return clicked;
+}
+
 /**
  * Executes a real-browser persistent 2-run campaign on ONE `CdpPage` starting from clean `localStorage`:
  * Run 1 (seed 20261128) -> Settlement -> [B] Base Camp -> Loadout Edit -> F5 Reload in Base Camp ->
@@ -770,15 +837,27 @@ export function resolveCampaignMeasuredHz(
   };
   for (const run of runs) {
     if (run == null) continue;
-    pushPositive(run.framePacing.effectiveHz);
-    pushPositive(run.reloadSegments?.preReload.effectiveHz);
-    pushPositive(run.reloadSegments?.postReload.effectiveHz);
+    pushPositive(resolveEffectiveMeasuredHz(run.framePacing));
+    if (run.reloadSegments !== undefined) {
+      pushPositive(resolveEffectiveMeasuredHz(run.reloadSegments.preReload));
+      pushPositive(resolveEffectiveMeasuredHz(run.reloadSegments.postReload));
+    }
     for (const entry of run.battleEntries ?? []) {
-      pushPositive(entry.segmentEffectiveHz);
-      if (entry.segmentMedianMs !== undefined) {
-        pushPositive(effectiveHzFromMedianMs(entry.segmentMedianMs));
+      pushPositive(
+        resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        }),
+      );
+      if (
+        entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
+        Number.isFinite(entry.medianMs) &&
+        entry.medianMs > 0
+      ) {
+        pushPositive(
+          resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: entry.effectiveHz }),
+        );
       }
-      pushPositive(effectiveHzFromMedianMs(entry.medianMs));
     }
   }
   return positiveHz.length > 0 ? Math.min(...positiveHz) : null;
@@ -1366,6 +1445,7 @@ export async function runBaseCampCampaign(
     await drainInterPhaseErrors();
     await resetPerfBuffers(page);
     const anchoredRun2Embark = await markGameplayReadyAndAnchor(page);
+    const run2GameplayStartMs = Date.now();
     if (!anchoredRun2Embark) {
       failureReasons.push(`[${label}-run2] markGameplayReadyAndAnchor timed out before Run 2 embark`);
     }
@@ -1375,10 +1455,12 @@ export async function runBaseCampCampaign(
       DEFAULT_CAMPAIGN_SEED,
       metaBeforeRun2.runsAttempted,
     );
-    const shadowRun2 = createShadowRunFromMeta(expectedRun2Seed, options.floors, metaBeforeRun2, {
-      browserModes: resolvedBrowserModes,
-      prevState: shadowRun1,
-    });
+    const shadowRun2 = buildPostF5Run2Shadow(
+      expectedRun2Seed,
+      options.floors,
+      metaBeforeRun2,
+      resolvedBrowserModes,
+    );
     const expectedRun2Hash = hashShadow(shadowRun2);
     const expectedPreRunBaseline = buildExpectedPreRunBaseline(
       metaBeforeRun2,
@@ -1422,39 +1504,70 @@ export async function runBaseCampCampaign(
       );
     }
 
-    const embarkSlots = await readBrowserStorageSlots(page);
-    const embarkRunSave = loadRunSave(createMemoryStorage(embarkSlots));
-    let savedSeed: number | null = null;
-    let savedStateHash: string | null = null;
-    let embarkBaselinePresent = false;
-    let embarkUnboundStarterIds: readonly string[] = [];
-    if (embarkRunSave.status !== 'ok') {
-      embarkErrors.push(
-        `[${label}/run2-embark] loadRunSave failed right after embark: status=${embarkRunSave.status}${embarkRunSave.status === 'corrupted' ? ` (${embarkRunSave.reason})` : ''}`,
-      );
-    } else {
-      savedSeed = embarkRunSave.data.state.seed;
-      savedStateHash = hashShadow(embarkRunSave.data.state);
-      embarkBaselinePresent = embarkRunSave.data.preRunBaseline !== undefined;
-      embarkUnboundStarterIds = [...(embarkRunSave.data.preRunBaseline?.unboundStarterIds ?? [])];
-      if (savedSeed !== expectedRun2Seed) {
+    // Pause perf recording during harness-only post-embark verification (`readBrowserStorageSlots`,
+    // `verifyMotionPreset`, `sleep(60)`) so framework verification never pollutes Run 2 gameplay
+    // frames/LongTasks and is accounted for via `initialHarnessPausedMs` alongside `initialWallStartMs`.
+    const {
+      result: { embarkRunSave, savedSeed, savedStateHash, embarkBaselinePresent, embarkUnboundStarterIds, motion2 },
+      pausedMs: run2HarnessPausedMs,
+    } = await runWithPerfPaused(page, async () => {
+      const embarkSlots = await readBrowserStorageSlots(page);
+      const loadedSave = loadRunSave(createMemoryStorage(embarkSlots));
+      let nextSavedSeed: number | null = null;
+      let nextSavedStateHash: string | null = null;
+      let nextBaselinePresent = false;
+      let nextUnboundStarterIds: readonly string[] = [];
+      if (loadedSave.status !== 'ok') {
         embarkErrors.push(
-          `[${label}/run2-embark] saved Run 2 seed=${savedSeed} !== expected ${expectedRun2Seed}`,
+          `[${label}/run2-embark] loadRunSave failed right after embark: status=${loadedSave.status}${loadedSave.status === 'corrupted' ? ` (${loadedSave.reason})` : ''}`,
+        );
+      } else {
+        nextSavedSeed = loadedSave.data.state.seed;
+        nextSavedStateHash = hashShadow(loadedSave.data.state);
+        nextBaselinePresent = loadedSave.data.preRunBaseline !== undefined;
+        nextUnboundStarterIds = [...(loadedSave.data.preRunBaseline?.unboundStarterIds ?? [])];
+        if (nextSavedSeed !== expectedRun2Seed) {
+          embarkErrors.push(
+            `[${label}/run2-embark] saved Run 2 seed=${nextSavedSeed} !== expected ${expectedRun2Seed}`,
+          );
+        }
+        if (nextSavedStateHash !== expectedRun2Hash) {
+          embarkErrors.push(
+            `[${label}/run2-embark] saved Run 2 stateHash=${nextSavedStateHash} !== shadow ${expectedRun2Hash}`,
+          );
+        }
+        embarkErrors.push(
+          ...validateRunPreRunBaseline(
+            loadedSave.data.preRunBaseline,
+            expectedPreRunBaseline,
+            `${label}/run2-embark`,
+          ),
         );
       }
-      if (savedStateHash !== expectedRun2Hash) {
-        embarkErrors.push(
-          `[${label}/run2-embark] saved Run 2 stateHash=${savedStateHash} !== shadow ${expectedRun2Hash}`,
-        );
+
+      if (embarkErrors.length > 0) {
+        return {
+          embarkRunSave: loadedSave,
+          savedSeed: nextSavedSeed,
+          savedStateHash: nextSavedStateHash,
+          embarkBaselinePresent: nextBaselinePresent,
+          embarkUnboundStarterIds: nextUnboundStarterIds,
+          motion2: null,
+        };
       }
-      embarkErrors.push(
-        ...validateRunPreRunBaseline(
-          embarkRunSave.data.preRunBaseline,
-          expectedPreRunBaseline,
-          `${label}/run2-embark`,
-        ),
-      );
-    }
+
+      // Verify motion preset (non-mutating; ui-reduced persisted across reload via localStorage)
+      const verifiedMotion2 = await verifyMotionPreset(page, options.preset);
+      await sleep(60);
+      return {
+        embarkRunSave: loadedSave,
+        savedSeed: nextSavedSeed,
+        savedStateHash: nextSavedStateHash,
+        embarkBaselinePresent: nextBaselinePresent,
+        embarkUnboundStarterIds: nextUnboundStarterIds,
+        motion2: verifiedMotion2,
+      };
+    });
 
     run2Embark = {
       passed: embarkErrors.length === 0,
@@ -1469,15 +1582,11 @@ export async function runBaseCampCampaign(
       errors: embarkErrors,
     };
 
-    if (!run2Embark.passed) {
+    if (!run2Embark.passed || motion2 === null) {
       failureReasons.push(...embarkErrors);
       await drainInterPhaseErrors();
       return buildFinalReport();
     }
-
-    // Verify motion preset (non-mutating; ui-reduced persisted across reload via localStorage)
-    const motion2 = await verifyMotionPreset(page, options.preset);
-    await sleep(60);
 
     let midRunCheck: CampaignMidRunReloadCheck = {
       triggered: false,
@@ -1510,14 +1619,17 @@ export async function runBaseCampCampaign(
       targetFloor: null,
       maxSteps: options.maxSteps,
       screenshotsDir: options.screenshotsDir,
+      initialWallStartMs: run2GameplayStartMs,
+      initialHarnessPausedMs: run2HarnessPausedMs,
       initialCdpErrorOffset: cdpErrorCursor,
       initialCdpWarningOffset: cdpWarningCursor,
       initialProbeErrorOffset: probeErrorCursor,
       midRunReloadOnce: async ({ shadow, trigger, capturePreReloadSegment }) => {
         const reloadErrors: string[] = [];
         const expectedHash = hashShadow(shadow);
-        // Plain explore moves use ExploreScene.scheduleDebouncedRunSave(); wait briefly for the
-        // debounced auto-save timer to flush `expectedHash` before reading pre-F5 storage.
+        // Plain explore moves use ExploreScene.scheduleDebouncedRunSave(); keep perf recording
+        // unpaused while waiting for the debounced auto-save timer to flush `expectedHash` so
+        // debounced serialization/localStorage write LongTasks stay budgeted under gameplay.
         const preReloadSave =
           trigger === 'explore_checkpoint'
             ? await pollUntil(
@@ -1565,10 +1677,12 @@ export async function runBaseCampCampaign(
 
         // Capture pre-reload telemetry immediately before page.reload() so zero probe errors/frames are dropped.
         await capturePreReloadSegment();
+        const reloadWallStart = Date.now();
         await page.reload();
         let resumedDom: DomSnapshot | null = null;
         let resumedWithoutBaseCamp = false;
         let domSyncedAfterReload = false;
+        let exactReloadPausedMs: number | null = null;
 
         try {
           const readyDom = await waitForAppReady(page, 15000);
@@ -1595,6 +1709,7 @@ export async function runBaseCampCampaign(
           // ExploreScene.manualSave() serialization + localStorage write + HUD redraw are budgeted
           // under gameplay (never leaked into unbudgeted `boot`).
           const anchoredPostF5 = await markGameplayReadyAndAnchor(page);
+          exactReloadPausedMs = Math.max(0, Date.now() - reloadWallStart);
           if (!anchoredPostF5) {
             reloadErrors.push(
               `[${label}-run2/midRunF5/${trigger}] markGameplayReadyAndAnchor timed out before post-F5 manual save`,
@@ -1604,7 +1719,7 @@ export async function runBaseCampCampaign(
           // Trigger a real post-F5 manual save via .nc-save-pill so ExploreScene re-serializes
           // its in-memory restored preRunBaseline with a strictly newer savedAt timestamp.
           await sleep(10);
-          const clickedSavePill = await page.clickSelector('.nc-save-pill');
+          const clickedSavePill = await clickSavePillAndBlur(page);
           const postReloadSave = clickedSavePill
             ? await pollUntil(
                 async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page))),
@@ -1634,7 +1749,10 @@ export async function runBaseCampCampaign(
           reloadErrors.push(`[${label}-run2/midRunF5/${trigger}] Reload readiness failed: ${msg}`);
         }
 
-        await sleep(60);
+        const finalReloadPausedMs =
+          exactReloadPausedMs !== null
+            ? exactReloadPausedMs
+            : Math.max(0, Date.now() - reloadWallStart);
 
         midRunCheck = {
           triggered: true,
@@ -1659,6 +1777,7 @@ export async function runBaseCampCampaign(
           passed: midRunCheck.passed,
           errors: reloadErrors,
           resumedDom,
+          reloadPausedMs: finalReloadPausedMs,
         };
       },
     });
@@ -1695,51 +1814,54 @@ export async function runBaseCampCampaign(
     const campaignHzSamples: MeasuredHzSample[] = [];
     const pushBattleEntryHzSamples = (run: PlaythroughSummary): void => {
       for (const entry of run.battleEntries) {
-        if (entry.frameCount >= 1) {
-          const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
+        if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
+          const ownHz =
+            Number.isFinite(entry.medianMs) && entry.medianMs > 0
+              ? resolveEffectiveMeasuredHz({
+                  medianMs: entry.medianMs,
+                  effectiveHz: entry.effectiveHz,
+                })
+              : 0;
           campaignHzSamples.push({
             label: `${run.runLabel}/battle#${entry.battleIndex}`,
             effectiveHz: ownHz,
           });
         }
-        if (
-          entry.segmentEffectiveHz !== undefined &&
-          Number.isFinite(entry.segmentEffectiveHz) &&
-          entry.segmentEffectiveHz > 0
-        ) {
+        const segHz = resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        });
+        if (segHz > 0) {
           campaignHzSamples.push({
             label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
-            effectiveHz: Math.round(entry.segmentEffectiveHz),
-          });
-        } else if (
-          entry.segmentMedianMs !== undefined &&
-          Number.isFinite(entry.segmentMedianMs) &&
-          entry.segmentMedianMs > 0
-        ) {
-          campaignHzSamples.push({
-            label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
-            effectiveHz: effectiveHzFromMedianMs(entry.segmentMedianMs),
+            effectiveHz: segHz,
           });
         }
       }
     };
     if (run1 !== null) {
-      campaignHzSamples.push({ label: run1.runLabel, effectiveHz: run1.framePacing.effectiveHz });
+      campaignHzSamples.push({
+        label: run1.runLabel,
+        effectiveHz: resolveEffectiveMeasuredHz(run1.framePacing),
+      });
       pushBattleEntryHzSamples(run1);
     }
     if (run2.reloadSegments !== undefined) {
       campaignHzSamples.push(
         {
           label: `${run2.runLabel}/preReload`,
-          effectiveHz: run2.reloadSegments.preReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(run2.reloadSegments.preReload),
         },
         {
           label: `${run2.runLabel}/postReload`,
-          effectiveHz: run2.reloadSegments.postReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(run2.reloadSegments.postReload),
         },
       );
     } else {
-      campaignHzSamples.push({ label: run2.runLabel, effectiveHz: run2.framePacing.effectiveHz });
+      campaignHzSamples.push({
+        label: run2.runLabel,
+        effectiveHz: resolveEffectiveMeasuredHz(run2.framePacing),
+      });
     }
     pushBattleEntryHzSamples(run2);
     failureReasons.push(

@@ -3710,13 +3710,14 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
       expect(texturesExistsSpy).toHaveBeenCalledWith('nightcodex-stage');
       expect(texturesRemoveSpy).toHaveBeenCalledWith('nightcodex-stage');
 
-      // (g) Static guard: zero raw .width = 0 or .height = 0 outside zeroCanvasSafe in ExploreScene.ts
+      // (g) Static guard: zero raw canvas .width = 0 or .height = 0 outside zeroCanvasSafe in ExploreScene.ts
+      // (exclude non-canvas EncounterStatusBadgeSlot `slot.width = 0` layout resets from [R75-Play-7])
       const sceneSrc = fs.readFileSync(
         path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
         'utf8',
       );
-      const rawWidthZeroMatches = sceneSrc.match(/\.width\s*=\s*0\b/g) ?? [];
-      const rawHeightZeroMatches = sceneSrc.match(/\.height\s*=\s*0\b/g) ?? [];
+      const rawWidthZeroMatches = sceneSrc.match(/(?<!\bslot)\.width\s*=\s*0\b/g) ?? [];
+      const rawHeightZeroMatches = sceneSrc.match(/(?<!\bslot)\.height\s*=\s*0\b/g) ?? [];
       expect(rawWidthZeroMatches).toHaveLength(1);
       expect(rawHeightZeroMatches).toHaveLength(1);
     } finally {

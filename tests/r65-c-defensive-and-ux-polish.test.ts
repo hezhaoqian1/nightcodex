@@ -58,6 +58,11 @@ import {
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
 import { mountSettlementOverlay } from '../src/ui/settlementOverlay';
 import { mountVaultOfferModal } from '../src/ui/vaultOfferModal';
+import {
+  auditStylesCssRedlines,
+  checkStrippedCssBraceBalance,
+  stripCssCommentsAndStrings,
+} from './helpers/stylesCssRedlines';
 import type {
   CodexView,
   RelicView,
@@ -657,9 +662,8 @@ describe('[R65-C2][P1] Residual null/prototype-key hardening across UI adapters 
       } as RunState;
       const exploreVm = projectRunStateToViewModel(malformedExplore, { content: CONTENT_PACK });
       expect(exploreVm.codex.totalSpecies).toBeGreaterThan(0);
-      if (exploreVm.latestEventLine) {
-        assertCleanPlayerCopy(exploreVm.latestEventLine, 'explore whisper with null codex');
-      }
+      expect(exploreVm.latestEventLine).toBeTruthy();
+      assertCleanPlayerCopy(exploreVm.latestEventLine!, 'explore whisper with null codex');
 
       const malformedGameover = {
         ...malformedExplore,
@@ -700,9 +704,8 @@ describe('[R65-C2][P1] Residual null/prototype-key hardening across UI adapters 
     const protoVm = projectRunStateToViewModel(protoRun, { content: protoPack });
     expect(protoVm.codex.nextTarget).not.toBeNull();
     assertCleanPlayerCopy(protoVm.codex.nextTarget!.summary, 'codex nextTarget prototype key');
-    if (protoVm.latestEventLine) {
-      assertCleanPlayerCopy(protoVm.latestEventLine, 'move_blocked prototype dir');
-    }
+    expect(protoVm.latestEventLine).toBeTruthy();
+    assertCleanPlayerCopy(protoVm.latestEventLine!, 'move_blocked prototype dir');
   });
 
   it('settlementOverlay.ts guards CLAN_LABELS/ELEMENT_LABELS prototype keys on newlyBoundBeasts without throwing or leaking function', () => {
@@ -1412,29 +1415,78 @@ describe('[R65-C5][P2 UX] Altar vitality_pact net-HP preview & Vault 0-encounter
 });
 
 // =============================================================================
-// 6. CSS Structural & Redline Invariants
+// 6. CSS Structural & Redline Invariants (via shared tests/helpers/stylesCssRedlines.ts)
 // =============================================================================
 
 describe('R65-C CSS structural integrity & redlines', () => {
   it('preserves balanced CSS braces, media query ordering, >=12px floor, and zero forbidden visual tokens', () => {
     const css = readWorkspaceFile('src/ui/styles.css');
-    let depth = 0;
-    for (let i = 0; i < css.length; i += 1) {
-      if (css[i] === '{') depth += 1;
-      else if (css[i] === '}') depth -= 1;
-      expect(depth, `Unbalanced closing brace at offset ${i}`).toBeGreaterThanOrEqual(0);
-    }
-    expect(depth, 'Unclosed CSS brace').toBe(0);
+    const strippedCss = stripCssCommentsAndStrings(css);
+    const braceCheck = checkStrippedCssBraceBalance(strippedCss);
+    expect(braceCheck.balanced, braceCheck.reason ?? 'Unbalanced CSS braces').toBe(true);
+    expect(braceCheck.finalDepth, 'Unclosed CSS brace').toBe(0);
 
-    const last780 = css.lastIndexOf('@media (max-height: 780px)');
-    const first660 = css.indexOf('@media (max-height: 660px)');
+    const last780 = strippedCss.lastIndexOf('@media (max-height: 780px)');
+    const first660 = strippedCss.indexOf('@media (max-height: 660px)');
     expect(last780).toBeGreaterThan(-1);
     expect(first660).toBeGreaterThan(-1);
     expect(last780).toBeLessThan(first660);
 
-    expect(css).not.toMatch(/#(?:ffffff|000000)\b/i);
-    expect(css).not.toMatch(/backdrop-filter\s*:\s*blur\(/i);
-    expect(css).not.toContain('★');
+    const audit = auditStylesCssRedlines(css, strippedCss);
+    expect(audit.fontScaleTokenCount, 'Expected --nc-fs-* typography tokens in src/ui/styles.css').toBeGreaterThan(0);
+    expect(audit.fontSizeDeclCount, 'Expected font-size declarations in src/ui/styles.css').toBeGreaterThan(0);
+    expect(audit.violations).toEqual([]);
+  });
+
+  it('rejects font shorthand <12px, non-px/rem --nc-fs-* redefinitions in @media, 3/4/6/8-digit pure black/white hex, and any blur()', () => {
+    // Valid baseline passes cleanly
+    const cleanCss = `
+      :root { --nc-fs-xs: 12px; --nc-fs-sm: 0.8125rem; }
+      @media (max-width: 960px) { :root { --nc-fs-xs: 12px; } }
+      .ok { font-size: var(--nc-fs-xs); font: 600 12px/1.4 sans-serif; color: #f5f0e6; background: #0d1117; }
+    `;
+    expect(auditStylesCssRedlines(cleanCss).violations).toEqual([]);
+
+    // 1. font: shorthand < 12px / < 0.75rem / non-px/rem
+    expect(auditStylesCssRedlines('.a { font: 10px sans-serif; }').violations.length).toBeGreaterThan(0);
+    expect(auditStylesCssRedlines('.a { font: italic 700 11px/1.3 serif; }').violations.length).toBeGreaterThan(0);
+    expect(auditStylesCssRedlines('.a { font: 600 0.625rem/1.2 sans-serif; }').violations.length).toBeGreaterThan(0);
+    expect(auditStylesCssRedlines('.a { font: 10pt sans-serif; }').violations.length).toBeGreaterThan(0);
+
+    // 2. Non-px/rem or sub-floor --nc-fs-* redefinitions (including inside @media)
+    const mediaBadUnit = `
+      :root { --nc-fs-xs: 12px; }
+      @media (max-width: 900px) { :root { --nc-fs-xs: 0.6em; } }
+      .a { font-size: var(--nc-fs-xs); }
+    `;
+    expect(auditStylesCssRedlines(mediaBadUnit).violations.length).toBeGreaterThan(0);
+    const mediaSubFloor = `
+      :root { --nc-fs-xs: 12px; }
+      @media (max-width: 900px) { :root { --nc-fs-xs: 10px; } }
+    `;
+    expect(auditStylesCssRedlines(mediaSubFloor).violations.length).toBeGreaterThan(0);
+    const mediaClamp = `:root { --nc-fs-xs: clamp(8px, 1vw, 12px); }`;
+    expect(auditStylesCssRedlines(mediaClamp).violations.length).toBeGreaterThan(0);
+
+    // 3. 3/4/6/8-digit pure black/white hex
+    for (const badHex of ['#000', '#fff', '#0000', '#ffff', '#000f', '#000000', '#ffffff', '#000000ff', '#ffffffff']) {
+      expect(
+        auditStylesCssRedlines(`.a { color: ${badHex}; }`).violations.length,
+        `expected ${badHex} to be rejected`,
+      ).toBeGreaterThan(0);
+    }
+
+    // 4. Any blur( usage (filter:, backdrop-filter:, chained functions, whitespace before paren)
+    for (const badBlur of [
+      '.a { filter: blur(4px); }',
+      '.a { backdrop-filter: blur(8px); }',
+      '.a { backdrop-filter: saturate(1.2) blur (3px); }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(badBlur).violations.length,
+        `expected ${badBlur} to be rejected`,
+      ).toBeGreaterThan(0);
+    }
   });
 
   it('meets WCAG 2.1 AA (>= 4.5:1 text / >= 3.0:1 border) across Normal, Protanopia, and Deuteranopia for .nc-altar-net-preview variants', () => {
@@ -1731,7 +1783,9 @@ describe('R65-C CSS structural integrity & redlines', () => {
       const css = readWorkspaceFile('src/ui/styles.css').replace(/\/\*[\s\S]*?\*\//g, '');
       const overflowMatch = /(?:^|\})\s*\.nc-synergy-strip--overflow\s*\{([^}]*)\}/.exec(css);
       expect(overflowMatch).not.toBeNull();
-      expect(overflowMatch![1]).toMatch(/padding-right:\s*20px/);
+      // [R75-3] Keep padding-right constant (no layout mutation on --overflow toggle -> zero self-sustaining hysteresis)
+      expect(overflowMatch![1]).not.toMatch(/padding-right:/);
+      expect(overflowMatch![1]).toMatch(/mask-image:\s*linear-gradient\(/i);
     } finally {
       hud.destroy();
     }

@@ -34,10 +34,12 @@ export interface AltarOfferModalView {
   readonly blessingHeadline: string;
   readonly blessingDetail: string;
   readonly fallbackNote?: string | null;
+  readonly offerBlockedReason?: string | null;
 }
 
 export interface AltarOfferModalCallbacks {
   readonly onChoose: (choice: 'offer' | 'leave') => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface AltarOfferModalController {
@@ -47,9 +49,101 @@ export interface AltarOfferModalController {
   destroy(): void;
 }
 
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+
 interface FocusableLike {
-  focus?: () => void;
+  focus?: (options?: FocusOptions) => void;
   readonly isConnected?: boolean;
+}
+
+function isDocumentRootElement(value: unknown): boolean {
+  if (typeof document === 'undefined' || value === null || value === undefined) {
+    return false;
+  }
+  return value === document.body || value === document.documentElement;
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (target === root) {
+    return true;
+  }
+  if (typeof root.contains === 'function') {
+    try {
+      return root.contains(target as Node);
+    } catch {
+      // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
+    }
+  }
+  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    depth += 1;
+  }
+  return false;
+}
+
+function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const list = (parent as { readonly children?: ArrayLike<Element> | null }).children;
+  const hasList = list != null && typeof list.length === 'number';
+  if (typeof parent.replaceChildren === 'function') {
+    parent.replaceChildren(...children);
+    if (!hasList || children.length === 0 || list.length === children.length) {
+      return;
+    }
+  } else if (hasList) {
+    while (list.length > 0) {
+      const prevLen = list.length;
+      const last = list[prevLen - 1];
+      if (!last) {
+        break;
+      }
+      if (typeof last.remove === 'function') {
+        last.remove();
+      }
+      if (list.length >= prevLen && typeof parent.removeChild === 'function') {
+        parent.removeChild(last);
+      }
+      if (list.length >= prevLen) {
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child !== undefined) {
+      parent.appendChild(child);
+    }
+  }
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }
 
 interface AltarKindMeta {
@@ -67,13 +161,11 @@ const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 
 function isFocusableLike(value: unknown): value is FocusableLike {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  if (typeof HTMLElement !== 'undefined') {
-    return value instanceof HTMLElement;
-  }
-  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as FocusableLike).focus === 'function'
+  );
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -152,6 +244,7 @@ function buildOfferSignature(offer: AltarOfferModalView): string {
     offer.blessingHeadline,
     offer.blessingDetail,
     offer.fallbackNote ?? '',
+    typeof offer.offerBlockedReason === 'string' ? offer.offerBlockedReason.trim() : '',
     String(previews.length),
   ];
   for (let i = 0; i < previews.length; i += 1) {
@@ -174,17 +267,27 @@ export function mountAltarOfferModal(
 ): AltarOfferModalController {
   let destroyed = false;
   let openState = false;
+  let currentOfferBlocked = false;
   let lastRenderSignature: string | null = null;
   let optionListenerCleanups: (() => void)[] = [];
   let currentOptionButtons: HTMLButtonElement[] = [];
   let previouslyFocused: FocusableLike | null = null;
 
-  const restoreFocus = (): void => {
+  const captureShouldRestoreFocusBeforeClose = (): boolean => {
+    if (typeof document === 'undefined') {
+      return true;
+    }
+    const active: unknown = document.activeElement ?? null;
+    return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+  };
+
+  const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
-      target.focus?.();
+    if (!shouldRestore || target === null || isDocumentRootElement(target)) {
+      return;
     }
+    focusElementSafely(target);
   };
 
   const clearOptionListeners = (): void => {
@@ -257,7 +360,7 @@ export function mountAltarOfferModal(
     if (destroyed || !openState) {
       return;
     }
-    leaveBtn.blur();
+    leaveBtn.blur?.();
     invokeChoice('leave');
   };
 
@@ -310,7 +413,13 @@ export function mountAltarOfferModal(
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing === true) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
@@ -327,7 +436,7 @@ export function mountAltarOfferModal(
       const focusables = getModalFocusables();
       if (focusables.length === 0) {
         event.preventDefault();
-        dialog.focus?.();
+        focusElementSafely(dialog);
         return;
       }
       const first = focusables[0];
@@ -335,17 +444,27 @@ export function mountAltarOfferModal(
       if (!first || !last) {
         return;
       }
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       const activeIndex = focusables.indexOf(active as HTMLButtonElement);
       const insideModal = activeIndex >= 0 || active === dialog;
+      let targetBtn: HTMLButtonElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
-          last.focus?.();
+          focusElementSafely(last);
+          targetBtn = last;
+        } else {
+          targetBtn = focusables[activeIndex - 1] ?? null;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
-        first.focus?.();
+        focusElementSafely(first);
+        targetBtn = first;
+      } else {
+        targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
+      }
+      if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
+        callbacks.onUiSound?.('focus');
       }
       return;
     }
@@ -371,11 +490,17 @@ export function mountAltarOfferModal(
         code === 'ArrowLeft' || code === 'ArrowUp' || key === 'ArrowLeft' || key === 'ArrowUp'
           ? -1
           : 1;
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       const curIdx = focusables.indexOf(active as HTMLButtonElement);
       const nextIdx =
         curIdx === -1 ? 0 : (curIdx + delta + focusables.length) % focusables.length;
-      focusables[nextIdx]?.focus?.();
+      const targetBtn = focusables[nextIdx];
+      if (targetBtn) {
+        focusElementSafely(targetBtn);
+        if (focusables.length > 1 || targetBtn !== active) {
+          callbacks.onUiSound?.('focus');
+        }
+      }
       return;
     }
 
@@ -383,7 +508,7 @@ export function mountAltarOfferModal(
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
-      if (!event.repeat) {
+      if (!event.repeat && !currentOfferBlocked) {
         invokeChoice('offer');
       }
       return;
@@ -425,7 +550,7 @@ export function mountAltarOfferModal(
       if (destroyed || !openState) {
         return;
       }
-      btn.blur();
+      btn.blur?.();
       invokeChoice(choice);
     };
     btn.addEventListener('click', handleClick);
@@ -435,9 +560,16 @@ export function mountAltarOfferModal(
   }
 
   function buildOfferCard(offer: AltarOfferModalView, kindMeta: AltarKindMeta): HTMLButtonElement {
+    const blockedReason =
+      typeof offer.offerBlockedReason === 'string' ? offer.offerBlockedReason.trim() : '';
+    const isBlocked = blockedReason.length > 0;
     const btn = createEl('button', 'nc-altar-option nc-altar-option--offer');
     btn.type = 'button';
     btn.dataset.choice = 'offer';
+    if (isBlocked) {
+      btn.disabled = true;
+      btn.setAttribute('aria-disabled', 'true');
+    }
 
     const head = createEl('div', 'nc-altar-option-head');
     head.appendChild(createEl('span', 'nc-altar-option-key nc-num', '[1]'));
@@ -481,6 +613,9 @@ export function mountAltarOfferModal(
     );
 
     const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
+    const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
+    const hasVitalityHeal =
+      resolvedVitalityHeal !== null && resolvedVitalityHeal > 0 && safeLiving > 0;
     if (previews.length > 0) {
       const stripParts: string[] = [];
       const tooltipParts: string[] = [];
@@ -500,12 +635,39 @@ export function mountAltarOfferModal(
         tooltipParts.push(`${member.name} ${curHp}/${maxHp} → ${afterHp}/${maxHp}（-${loss}）`);
       }
       if (stripParts.length > 0) {
+        const stripPrefix = hasVitalityHeal ? '血祭先损：' : '血祭后：';
+        const stripRowEl = createEl('div', 'nc-altar-member-strip-row');
+        if (stripRowEl.style) {
+          stripRowEl.style.display = 'block';
+          stripRowEl.style.padding = '4px 7px';
+          stripRowEl.style.borderRadius = '2px';
+          stripRowEl.style.background = 'var(--nc-ink-deep)';
+          stripRowEl.style.border = '1px solid var(--nc-border-strong)';
+          stripRowEl.style.fontSize = 'var(--nc-fs-xs)';
+          stripRowEl.style.lineHeight = '1.35';
+        }
+        const prefixEl = createEl('span', 'nc-altar-member-strip-prefix', stripPrefix);
+        if (prefixEl.style) {
+          prefixEl.style.color = 'var(--nc-text-secondary)';
+          prefixEl.style.fontWeight = '600';
+        }
         const stripEl = createEl('p', 'nc-altar-member-strip nc-num', stripParts.join(' · '));
-        stripEl.title = tooltipParts.join('；');
-        downsideBox.appendChild(stripEl);
+        if (stripEl.style) {
+          stripEl.style.display = 'inline';
+          stripEl.style.margin = '0';
+          stripEl.style.padding = '0';
+          stripEl.style.border = 'none';
+          stripEl.style.background = 'transparent';
+        }
+        const tooltipPrefix = hasVitalityHeal ? '血祭先损（未计入赐福回血）：' : '血祭后：';
+        const fullTooltip = `${tooltipPrefix}${tooltipParts.join('；')}`;
+        stripRowEl.title = fullTooltip;
+        stripEl.title = fullTooltip;
+        stripRowEl.appendChild(prefixEl);
+        stripRowEl.appendChild(stripEl);
+        downsideBox.appendChild(stripRowEl);
       }
     }
-    const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
     if (resolvedVitalityHeal !== null && safeLiving > 0) {
       const netDelta = resolvedVitalityHeal - safeTotalSacrificed;
       const livingPreviews = previews.filter(
@@ -537,8 +699,12 @@ export function mountAltarOfferModal(
     }
     btn.appendChild(downsideBox);
 
-    btn.appendChild(createEl('div', 'nc-altar-cta nc-num', '按 [1] 或点击献血立契'));
-    bindOptionClick(btn, 'offer');
+    btn.appendChild(
+      createEl('div', 'nc-altar-cta nc-num', isBlocked ? blockedReason : '按 [1] 或点击献血立契'),
+    );
+    if (!isBlocked) {
+      bindOptionClick(btn, 'offer');
+    }
     return btn;
   }
 
@@ -605,37 +771,61 @@ export function mountAltarOfferModal(
     }
     const wasOpen = openState;
     if (offer === null) {
+      if (!wasOpen && lastRenderSignature === null && backdrop.hidden) {
+        return;
+      }
+      const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
-        optionsWrap.replaceChildren();
+        replaceElementChildren(optionsWrap, []);
       }
       openState = false;
-      backdrop.hidden = true;
+      currentOfferBlocked = false;
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
       lastRenderSignature = null;
       if (wasOpen) {
-        restoreFocus();
+        restoreFocus(shouldRestore);
       }
       return;
     }
 
     const signature = buildOfferSignature(offer);
 
-    if (!wasOpen && typeof document !== 'undefined') {
-      const active: unknown = document.activeElement;
-      previouslyFocused = isFocusableLike(active) ? active : null;
+    if (!wasOpen) {
+      if (typeof document !== 'undefined') {
+        const active: unknown = document.activeElement ?? null;
+        previouslyFocused =
+          isFocusableLike(active) &&
+          !isDocumentRootElement(active) &&
+          !isNodeInside(backdrop, active)
+            ? active
+            : null;
+      }
     }
 
     openState = true;
-    backdrop.hidden = false;
+    currentOfferBlocked =
+      typeof offer.offerBlockedReason === 'string' && offer.offerBlockedReason.trim().length > 0;
 
     if (signature === lastRenderSignature) {
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
       return;
     }
     lastRenderSignature = signature;
 
-    const activeBeforeRender = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeBeforeRender =
+      typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
+    const activeOwnedByExternal =
+      wasOpen &&
+      activeBeforeRender !== null &&
+      !isDocumentRootElement(activeBeforeRender) &&
+      !isNodeInside(backdrop, activeBeforeRender);
 
     const matchedKindMeta =
       typeof offer.kind === 'string' &&
@@ -653,22 +843,27 @@ export function mountAltarOfferModal(
     metaEl.textContent = `血祭比例 ${safePct}% 最大气血 · 存活 ${safeLiving} 兽 · 共损 ${safeTotalSacrificed} 气血${clampMeta}`;
 
     clearOptionListeners();
-    optionsWrap.replaceChildren();
 
     const offerBtn = buildOfferCard(offer, kindMeta);
     const leaveCardBtn = buildLeaveCard();
     currentOptionButtons = [offerBtn, leaveCardBtn];
-    optionsWrap.appendChild(offerBtn);
-    optionsWrap.appendChild(leaveCardBtn);
+    replaceElementChildren(optionsWrap, currentOptionButtons);
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
 
+    const defaultFocusBtn = offerBtn.disabled ? leaveCardBtn : offerBtn;
     if (!wasOpen) {
-      (currentOptionButtons[0] ?? leaveBtn).focus?.();
-    } else if (!hadFocusOnLeave) {
+      focusElementSafely(defaultFocusBtn ?? leaveBtn);
+    } else if (!hadFocusOnLeave && !activeOwnedByExternal) {
       const clampedIdx =
         prevFocusedIdx >= 0
           ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
           : 0;
-      (currentOptionButtons[clampedIdx] ?? leaveBtn).focus?.();
+      const candidateBtn = currentOptionButtons[clampedIdx];
+      const targetBtn =
+        candidateBtn !== undefined && !candidateBtn.disabled ? candidateBtn : defaultFocusBtn;
+      focusElementSafely(targetBtn ?? leaveBtn);
     }
   }
 
@@ -681,8 +876,10 @@ export function mountAltarOfferModal(
       return;
     }
     const wasOpen = openState;
+    const shouldRestore = wasOpen ? captureShouldRestoreFocusBeforeClose() : false;
     destroyed = true;
     openState = false;
+    currentOfferBlocked = false;
     lastRenderSignature = null;
     clearOptionListeners();
     leaveBtn.removeEventListener('click', onLeaveClick);
@@ -691,7 +888,7 @@ export function mountAltarOfferModal(
     }
     backdrop.remove();
     if (wasOpen) {
-      restoreFocus();
+      restoreFocus(shouldRestore);
     }
   }
 

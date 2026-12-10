@@ -3,17 +3,23 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": "^22.18.0 || ^24.0.0 || >=26.0.0"
+  },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 16780",
     "build": "vite build",
+    "build:release": "node --import ./tools/balance/ts-loader.mjs tools/release/build.ts",
     "preview": "vite preview --host 127.0.0.1 --port 16780",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2",
     "test:watch": "vitest --maxWorkers=2",
-    "parity": "node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts"
+    "parity": "node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts",
+    "parity:strict": "node --import ./tools/balance/ts-loader.mjs tools/balance/parity-check.ts --strict",
+    "validate:data": "node --import ./tools/balance/ts-loader.mjs tools/balance/validate.ts"
   },
   "dependencies": {
-    "phaser": "3.90"
+    "phaser": "3.90.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

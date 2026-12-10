@@ -3679,6 +3679,8 @@ function dispatchClanPass(
   }
 }
 
+const MAX_FLASH_SCRATCH_DIM = 1024;
+
 /** Upper bound on cached offscreen creature sprite bitmaps. */
 export const MAX_CREATURE_CACHE_ENTRIES = 192;
 
@@ -3851,6 +3853,7 @@ function buildCreatureAffixKey(
 }
 
 let sharedFlashScratch: HTMLCanvasElement | null = null;
+let sharedFlashScratchCtx: CanvasRenderingContext2D | null = null;
 const MAX_CONSECUTIVE_FLASH_SCRATCH_FAILURES = 5;
 let flashScratchInitFailures = new WeakMap<object, number>();
 
@@ -3865,7 +3868,11 @@ function resetFlashScratchInitFailures(createElement: object): void {
   }
 }
 
-function releaseFlashScratch(): void {
+function releaseSharedFlashScratch(): void {
+  if (sharedFlashScratchCtx !== null) {
+    gradientCacheByCtx.delete(sharedFlashScratchCtx);
+    sharedFlashScratchCtx = null;
+  }
   const prev = sharedFlashScratch;
   sharedFlashScratch = null;
   if (prev !== null) {
@@ -3883,7 +3890,28 @@ function releaseFlashScratch(): void {
 }
 
 /**
- * Releases all cached offscreen creature sprite bitmaps, gradient caches, and hit-flash scratch buffers on scene teardown.
+ * Drops cached Canvas2D gradients associated with a single rendering context
+ * (for example, after one-shot static portrait rendering or before floor re-prewarming).
+ */
+export function releaseCreatureContextCache(
+  ctx: CanvasRenderingContext2D | null | undefined,
+): void {
+  if (ctx != null) {
+    gradientCacheByCtx.delete(ctx);
+  }
+}
+
+/**
+ * Releases transient offscreen creature hit-flash scratch buffers (e.g., on floor
+ * transitions or run restarts) while retaining deterministic species genomes.
+ */
+export function releaseCreatureTransientCaches(): void {
+  releaseSharedFlashScratch();
+}
+
+/**
+ * Releases all cached offscreen creature sprite bitmaps, species genomes,
+ * per-context gradients, and hit-flash scratch buffers on scene teardown.
  */
 export function disposeCreatureCaches(): void {
   for (const entry of CREATURE_BITMAP_CACHE.values()) {
@@ -3894,10 +3922,11 @@ export function disposeCreatureCaches(): void {
   creatureCacheHits = 0;
   creatureCacheMisses = 0;
   creatureCacheAccessTick = 0;
+  SPECIES_GENOME_CACHE.clear();
   creatureOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
   flashScratchInitFailures = new WeakMap<object, number>();
   gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
-  releaseFlashScratch();
+  releaseSharedFlashScratch();
 }
 
 function renderCreatureLayers(
@@ -3987,6 +4016,9 @@ function tryDrawWithSourceAtopFlash(
     (Math.ceil(m.size * 0.5) + rimPad) * 2,
   );
   const pixelDim = Math.max(2, Math.ceil(logicalDim * scaleFactor));
+  if (pixelDim > MAX_FLASH_SCRATCH_DIM) {
+    return false;
+  }
 
   if (!sharedFlashScratch) {
     let created: HTMLCanvasElement | null = null;
@@ -4008,7 +4040,7 @@ function tryDrawWithSourceAtopFlash(
   const scratch = sharedFlashScratch;
   if (typeof scratch.getContext !== 'function') {
     recordFlashScratchInitFailure(createElement);
-    releaseFlashScratch();
+    releaseSharedFlashScratch();
     return false;
   }
   // High-water mark prevents backing-store reallocation when alternating 84px & 128px hit-flashes
@@ -4027,7 +4059,7 @@ function tryDrawWithSourceAtopFlash(
     clearH = Math.max(curH, pixelDim);
   } catch {
     recordFlashScratchInitFailure(createElement);
-    releaseFlashScratch();
+    releaseSharedFlashScratch();
     return false;
   }
 
@@ -4048,9 +4080,10 @@ function tryDrawWithSourceAtopFlash(
     typeof sCtx.setTransform !== 'function'
   ) {
     recordFlashScratchInitFailure(createElement);
-    releaseFlashScratch();
+    releaseSharedFlashScratch();
     return false;
   }
+  sharedFlashScratchCtx = sCtx;
 
   try {
     sCtx.save();
@@ -4089,7 +4122,7 @@ function tryDrawWithSourceAtopFlash(
     }
   } catch {
     recordFlashScratchInitFailure(createElement);
-    releaseFlashScratch();
+    releaseSharedFlashScratch();
     return false;
   }
 
@@ -4107,7 +4140,7 @@ function tryDrawWithSourceAtopFlash(
     );
   } catch {
     recordFlashScratchInitFailure(createElement);
-    releaseFlashScratch();
+    releaseSharedFlashScratch();
     return false;
   }
   resetFlashScratchInitFailures(createElement);
@@ -4411,13 +4444,19 @@ export function renderCreatureToCanvas(
   canvas.width = pixelSize;
   canvas.height = pixelSize;
 
-  const ctx = canvas.getContext('2d');
+  const ctx = typeof canvas.getContext === 'function' ? (canvas.getContext('2d') ?? null) : null;
   if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
     throw new Error('Failed to acquire 2D rendering context for creature canvas.');
   }
 
   if (pixelSize > 0) {
-    drawCreature(ctx, spec, pixelSize / 2, pixelSize / 2, pixelSize, timeSec);
+    try {
+      drawCreature(ctx, spec, pixelSize / 2, pixelSize / 2, pixelSize, timeSec);
+    } finally {
+      gradientCacheByCtx.delete(ctx);
+    }
   }
   return canvas;
 }
@@ -4467,7 +4506,9 @@ export function prewarmCreatureRenderer(
 
   // Direct targetCtx prewarm: populate gradientCacheByCtx on the live context without
   // mutating visible pixels (0x0 clip inside save/restore) and without throwaway canvases.
-  // Never draw unclipped geometry onto live targetCtx if it lacks save/restore/beginPath/rect/clip.
+  // Require full save/restore + beginPath/rect/clip support; if targetCtx is a minimal stub
+  // lacking clipping primitives, NEVER draw unclipped onto the visible context—fall back to
+  // an isolated offscreen scratch canvas (or skip safely if offscreen 2D is unavailable).
   const canClipTargetCtx =
     targetCtx != null &&
     hasCreatureDrawPrimitives(targetCtx) &&
@@ -4517,8 +4558,8 @@ export function prewarmCreatureRenderer(
     return 0;
   }
 
-  // Fallback without targetCtx: run ONLY a single minimal-size offscreen pass per unique
-  // spec (avoiding redundant multi-size draws onto a throwaway canvas), then release.
+  // Fallback without clip-capable targetCtx: run ONLY a single minimal-size offscreen pass per
+  // unique spec (avoiding redundant multi-size draws onto a throwaway canvas), then release.
   let minimalSize = validSizes[0]!;
   for (let i = 1; i < validSizes.length; i += 1) {
     if (validSizes[i]! < minimalSize) {

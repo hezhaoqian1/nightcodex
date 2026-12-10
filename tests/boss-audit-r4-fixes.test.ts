@@ -467,12 +467,12 @@ describe('Red Team 5-Class Audit R4 (63bfd214) & Live-16792 Regression Suite', (
     const exploreSrc = readFileSync(resolve(process.cwd(), 'src/scenes/ExploreScene.ts'), 'utf8');
     expect(exploreSrc).toContain('wouldExceedFlashRateAt');
 
-    // Turn-1 entrance warning at 1280x720 must sit strictly above foeFront ◎ target lock badge (top ~390)
-    // and strictly below arrive banner bottom (<312)
+    // Turn-1 entrance warning at 1280x720 must sit strictly above foeFront ◎ target lock pill (drawTargetLockPill pillY = 397)
+    // and strictly below arrive banner bottom (<312), aligned with ExploreScene warningTop = 354
     const recWarn = createMockCanvasRec();
     drawBossEntranceWarning(recWarn.ctx, 'f3_fume', 0.5, false, 1280, 720, 1);
     expect(recWarn.minY).toBeGreaterThanOrEqual(324);
-    expect(recWarn.maxY).toBeLessThanOrEqual(388);
+    expect(recWarn.maxY).toBeLessThanOrEqual(396);
   });
 
   it('#5 [P2] liveAdapter formatWhisperForEvent survives sparse null entries in lastEvents and battle.enemies', () => {

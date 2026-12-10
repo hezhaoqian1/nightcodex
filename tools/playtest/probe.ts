@@ -1,4 +1,47 @@
-import { CANONICAL_MIN_60HZ, sleep, type BrowserErrorEvent, type CdpPage } from './cdp';
+import {
+  CANONICAL_MIN_60HZ,
+  resolveEffectiveMeasuredHz,
+  sleep,
+  type BrowserErrorEvent,
+  type CdpPage,
+} from './cdp';
+
+const MAX_ATTRIBUTED_PERF_EVENTS = 16;
+
+export interface PerfSpikeAttribution {
+  readonly segmentIndex?: number;
+  readonly floor: number | null;
+  readonly step: number | null;
+  readonly screen:
+    | 'battle'
+    | 'codex'
+    | 'chronicle'
+    | 'basecamp'
+    | 'settlement'
+    | 'shrine'
+    | 'sanctuary'
+    | 'vault'
+    | 'altar'
+    | 'elite_trial'
+    | 'pact_replace'
+    | 'explore'
+    | 'unknown';
+  readonly battleTurn?: number | null;
+  readonly lastKey: string | null;
+  readonly msSinceLastKey: number | null;
+  readonly whisper: string | null;
+}
+
+export interface AttributedLongTaskEvent extends PerfSpikeAttribution {
+  readonly startTimeMs: number;
+  readonly durationMs: number;
+  readonly name: string;
+}
+
+export interface AttributedSlowFrameEvent extends PerfSpikeAttribution {
+  readonly startTimeMs: number;
+  readonly deltaMs: number;
+}
 
 export interface FramePacingSummary {
   readonly totalFrames: number;
@@ -14,6 +57,7 @@ export interface FramePacingSummary {
   readonly maxExcessOverMedianMs: number;
   readonly bootFrames: number;
   readonly bootMaxFrameMs: number;
+  readonly slowFramesOver50ms?: readonly AttributedSlowFrameEvent[];
 }
 
 export interface LongTaskSummary {
@@ -25,6 +69,7 @@ export interface LongTaskSummary {
   readonly gameplayTotalMs: number;
   readonly totalCount: number;
   readonly maxDurationMs: number;
+  readonly gameplayEvents?: readonly AttributedLongTaskEvent[];
 }
 
 export interface WalkSampleMetrics {
@@ -52,6 +97,8 @@ export interface BlitStatus {
   readonly lastMoveRafSeq: number;
 }
 
+export const MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ = 1;
+
 export interface BattleEntryMetric {
   readonly battleIndex: number;
   readonly segmentBattleIndex?: number;
@@ -66,6 +113,7 @@ export interface BattleEntryMetric {
   readonly entranceDurationMs: number;
   readonly frameCount: number;
   readonly medianMs: number;
+  readonly effectiveHz?: number;
   readonly maxFrameMs: number;
   readonly p95FrameMs: number;
   readonly droppedFramesVsMedian: number;
@@ -104,7 +152,8 @@ export interface UiLayoutOverflowSample {
     | 'whisper_overflow'
     | 'synergy_strip_overflow'
     | 'pact_replace_affix_clipped'
-    | 'floor_chip_overflow';
+    | 'floor_chip_overflow'
+    | 'topbar_overflow';
   readonly selector: string;
   readonly axis: 'x' | 'y';
   readonly scrollPx: number;
@@ -261,7 +310,11 @@ export interface ProbeTelemetrySegment extends ProbeTelemetrySnapshot {
 export const PASSIVE_PROBE_SCRIPT = `(() => {
   if (window.__ncPlaytestProbe) return;
 
-  const round2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
+  const round2 = (v) => {
+    if (!Number.isFinite(v)) return 0;
+    const rounded = Math.round(v * 100) / 100;
+    return rounded === 0 ? 0 : rounded;
+  };
   const percentile = (sorted, q) => {
     if (sorted.length === 0) return 0;
     const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * q) - 1));
@@ -287,154 +340,26 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     });
   });
 
-  // Long Tasks PerformanceObserver
-  const longTasks = [];
-  let longTaskSupported = false;
-  let gameplayReadyTs = null;
-  let perfResetTs = 0;
-  try {
-    if (typeof PerformanceObserver !== 'undefined') {
-      const obs = new PerformanceObserver((list) => {
-        const entries = list.getEntries();
-        for (let i = 0; i < entries.length; i += 1) {
-          const entry = entries[i];
-          if (entry.startTime + entry.duration <= perfResetTs) {
-            continue;
-          }
-          longTasks.push({
-            rawStartTime: entry.startTime,
-            rawDuration: entry.duration,
-            startTime: round2(entry.startTime),
-            duration: round2(entry.duration),
-            name: String(entry.name || 'longtask'),
-          });
-        }
-      });
-      obs.observe({ entryTypes: ['longtask'] });
-      longTaskSupported = true;
-    }
-  } catch {
-    longTaskSupported = false;
-  }
-
-  // Passive Canvas2D drawImage / clearRect / fillRect observer for static dungeon tile cache blits
-  let trackedStaticCanvas = null;
-  let cacheShiftX = 0;
-  let cacheShiftY = 0;
-  let pendingFullRebuild = false;
-  let lastStaticClearRect = null;
-  let totalSelfShiftCount = 0;
-  let totalFullRebuildCount = 0;
-  let latestBlit = null;
-  let blitUpdatedSinceLastRaf = false;
-  let lastBlitMoveRafSeq = 0;
-  let rafSeq = 0;
-
-  const proto = typeof CanvasRenderingContext2D !== 'undefined' ? CanvasRenderingContext2D.prototype : null;
-  if (proto && typeof proto.drawImage === 'function') {
-    const origDrawImage = proto.drawImage;
-    proto.drawImage = function patchedDrawImage() {
-      const img = arguments[0];
-      if (img && typeof img.width === 'number' && typeof img.height === 'number' && img.width > 1280 && img.height > 720) {
-        const targetCanvas = this && this.canvas ? this.canvas : null;
-        if (targetCanvas === img && arguments.length >= 3) {
-          lastStaticClearRect = null;
-          const sx = Number(arguments[1]);
-          const sy = Number(arguments[2]);
-          if (Number.isFinite(sx) && Number.isFinite(sy)) {
-            cacheShiftX += sx;
-            cacheShiftY += sy;
-            totalSelfShiftCount += 1;
-          }
-        } else if (
-          targetCanvas &&
-          targetCanvas !== img &&
-          targetCanvas.width === 1280 &&
-          targetCanvas.height === 720 &&
-          arguments.length === 3
-        ) {
-          const dx = Number(arguments[1]);
-          const dy = Number(arguments[2]);
-          if (Number.isFinite(dx) && Number.isFinite(dy)) {
-            if (trackedStaticCanvas !== img) {
-              trackedStaticCanvas = img;
-              cacheShiftX = 0;
-              cacheShiftY = 0;
-              lastStaticClearRect = null;
-            }
-            const nextWorldX = dx + cacheShiftX;
-            const nextWorldY = dy + cacheShiftY;
-            const moved =
-              latestBlit === null ||
-              Math.hypot(nextWorldX - latestBlit.worldX, nextWorldY - latestBlit.worldY) > 0.05;
-            if (moved) {
-              lastBlitMoveRafSeq = rafSeq;
-            }
-            latestBlit = {
-              worldX: nextWorldX,
-              worldY: nextWorldY,
-              frameSeq: rafSeq,
-              ts: performance.now(),
-              rebuilt: pendingFullRebuild,
-            };
-            pendingFullRebuild = false;
-            blitUpdatedSinceLastRaf = true;
-          }
+  // Passive zero-reflow spike attribution (ONLY invoked on >=50ms gameplay LongTasks or >50ms gameplay frames).
+  const MAX_ATTRIBUTED_EVENTS = 16;
+  const MAX_ATTRIBUTED_LONG_TASKS = 256;
+  const MAX_RECENT_KEYS = 8;
+  const recentKeys = [];
+  window.addEventListener(
+    'keydown',
+    (ev) => {
+      const rawKey = ev ? String(ev.code || ev.key || '').slice(0, 24) : '';
+      if (rawKey.length > 0) {
+        recentKeys.push({ key: rawKey, ts: performance.now() });
+        if (recentKeys.length > MAX_RECENT_KEYS) {
+          recentKeys.shift();
         }
       }
-      return origDrawImage.apply(this, arguments);
-    };
-  }
+    },
+    { capture: true, passive: true },
+  );
 
-  if (proto && typeof proto.clearRect === 'function') {
-    const origClearRect = proto.clearRect;
-    proto.clearRect = function patchedClearRect(x, y, w, h) {
-      const targetCanvas = this && this.canvas ? this.canvas : null;
-      if (trackedStaticCanvas !== null && targetCanvas === trackedStaticCanvas) {
-        // Incremental dirty-cell patches in src/render/tiles.ts (TileLayerCache) always call clearRect before fillRect.
-        lastStaticClearRect = {
-          x: Number(x),
-          y: Number(y),
-          w: Number(w),
-          h: Number(h),
-        };
-      }
-      return origClearRect.apply(this, arguments);
-    };
-  }
-
-  if (proto && typeof proto.fillRect === 'function') {
-    const origFillRect = proto.fillRect;
-    proto.fillRect = function patchedFillRect(x, y, w, h) {
-      const targetCanvas = this && this.canvas ? this.canvas : null;
-      if (trackedStaticCanvas !== null && targetCanvas === trackedStaticCanvas) {
-        const prevClear = lastStaticClearRect;
-        lastStaticClearRect = null;
-        const precededByMatchingClear =
-          prevClear !== null &&
-          prevClear.x <= x &&
-          prevClear.y <= y &&
-          prevClear.x + prevClear.w >= x + w &&
-          prevClear.y + prevClear.h >= y + h;
-        // Full cache rebuild in src/render/tiles.ts (TileLayerCache) fills (0, 0, bufW, bufH) WITHOUT a preceding clearRect.
-        if (
-          !precededByMatchingClear &&
-          x === 0 &&
-          y === 0 &&
-          w >= targetCanvas.width &&
-          h >= targetCanvas.height
-        ) {
-          pendingFullRebuild = true;
-          totalFullRebuildCount += 1;
-        }
-      }
-      return origFillRect.apply(this, arguments);
-    };
-  }
-
-  // Global rAF frame pacing + walk session + battle entrance tracker
-  const bootFrameDeltas = [];
-  const gameplayFrameDeltas = [];
+  // Perf pause-window tracking (declared before PerformanceObserver so queued LongTask callbacks can query pause overlap with zero TDZ risk).
   const perfPauseWindows = [];
   let pauseDepth = 0;
   let pauseEpoch = 0;
@@ -444,7 +369,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   let activePerfResumeTs = null;
   let skipGameplayRafRemaining = 0;
   let resumeTimeoutCount = 0;
-  let prevRafTs = null;
+  // Cap post-resume pause-window extension at 24ms (< 25ms = half of W3C 50ms LongTask minimum):
+  // covers a 60Hz drain frame (16.7ms) + positive BeginMainFrame skew (<= +7.3ms) while guaranteeing
+  // ZERO post-resume LongTasks starting at >= resumeFloor can ever exceed 50% overlap and get erased.
+  const MAX_POST_RESUME_RAF_DRAIN_MS = 24;
 
   const getActivePerfPauseEnd = () => {
     if (activePerfPauseStart === null) {
@@ -540,6 +468,373 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     return Math.max(0, endTs - startTs - sumMergedPauseOverlapMs(startTs, endTs));
   };
 
+  const isElVisibleNoReflow = (el) =>
+    Boolean(
+      el &&
+        !el.hidden &&
+        !(typeof el.closest === 'function' && el.closest('[hidden]')),
+    );
+
+  const readZeroReflowAttribution = (windowStartTs, windowEndTs, mode) => {
+    let floor = null;
+    let step = null;
+    let screen = 'unknown';
+    let battleTurn = null;
+    let whisper = null;
+    let matchedKey = null;
+    let msSinceLastKey = null;
+    const hasStart = Number.isFinite(windowStartTs);
+    const upperTs = Number.isFinite(windowEndTs)
+      ? windowEndTs
+      : hasStart
+        ? windowStartTs
+        : Infinity;
+    if (hasStart && mode === 'slowframe') {
+      let inWindowKey = null;
+      for (let i = 0; i < recentKeys.length; i += 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts >= windowStartTs && k.ts <= upperTs) {
+          inWindowKey = k;
+          break;
+        }
+      }
+      if (inWindowKey !== null) {
+        matchedKey = inWindowKey.key;
+        msSinceLastKey = round2(windowStartTs - inWindowKey.ts);
+      } else {
+        for (let i = recentKeys.length - 1; i >= 0; i -= 1) {
+          const k = recentKeys[i];
+          if (k && Number.isFinite(k.ts) && k.ts < windowStartTs) {
+            matchedKey = k.key;
+            msSinceLastKey = round2(windowStartTs - k.ts);
+            break;
+          }
+        }
+      }
+    } else if (hasStart) {
+      let preKey = null;
+      for (let i = recentKeys.length - 1; i >= 0; i -= 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts <= windowStartTs) {
+          preKey = k;
+          break;
+        }
+      }
+      let inWindowKey = null;
+      for (let i = 0; i < recentKeys.length; i += 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts > windowStartTs && k.ts <= upperTs) {
+          inWindowKey = k;
+          break;
+        }
+      }
+      const preGap = preKey !== null ? windowStartTs - preKey.ts : Infinity;
+      const inGap = inWindowKey !== null ? inWindowKey.ts - windowStartTs : Infinity;
+      // In Chromium/Blink, a synchronous keydown-triggered LongTask starts at WillProcessTask
+      // just before JS capture keydown records performance.now() (inGap ~0.05..16ms). Prefer
+      // that task-entry key when strictly closer to windowStartTs than preKey, while preserving
+      // preKey for delayed tasks (preGap <= inGap) or late buffered keys (inGap > 16ms).
+      if (inWindowKey !== null && inGap <= 16 && inGap < preGap) {
+        matchedKey = inWindowKey.key;
+        msSinceLastKey = round2(windowStartTs - inWindowKey.ts);
+      } else if (preKey !== null && (preGap <= 500 || inWindowKey === null)) {
+        matchedKey = preKey.key;
+        msSinceLastKey = round2(Math.max(0, preGap));
+      } else if (inWindowKey !== null) {
+        matchedKey = inWindowKey.key;
+        msSinceLastKey = round2(windowStartTs - inWindowKey.ts);
+      }
+    } else {
+      for (let i = recentKeys.length - 1; i >= 0; i -= 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts <= upperTs) {
+          matchedKey = k.key;
+          msSinceLastKey = null;
+          break;
+        }
+      }
+    }
+
+    if (typeof document !== 'undefined' && document !== null) {
+      const q =
+        typeof document.querySelector === 'function'
+          ? (sel) => document.querySelector(sel)
+          : () => null;
+      const qAll =
+        typeof document.querySelectorAll === 'function'
+          ? (sel) => document.querySelectorAll(sel)
+          : () => [];
+
+      const floorEl = q('.nc-floor-badge');
+      if (floorEl) {
+        const floorMatch = /第\\s*(\\d+)\\s*\\/\\s*(\\d+)\\s*层/.exec(
+          String(floorEl.textContent || '').trim(),
+        );
+        if (floorMatch) {
+          const parsedFloor = Number.parseInt(floorMatch[1], 10);
+          if (Number.isInteger(parsedFloor)) {
+            floor = parsedFloor;
+          }
+        }
+      }
+
+      const metaPills = qAll('.nc-topbar-left .nc-meta-pill');
+      if (metaPills && typeof metaPills.length === 'number') {
+        for (let i = 0; i < metaPills.length; i += 1) {
+          const pill = metaPills[i];
+          if (!pill || typeof pill.querySelector !== 'function') continue;
+          const labelSpan = pill.querySelector('span');
+          if (labelSpan && String(labelSpan.textContent || '').trim() === '步数') {
+            const strongEl = pill.querySelector('strong');
+            const parsed = strongEl
+              ? Number.parseInt(String(strongEl.textContent || '').trim(), 10)
+              : NaN;
+            if (Number.isInteger(parsed) && parsed >= 0) {
+              step = parsed;
+            }
+            break;
+          }
+        }
+      }
+
+      const bindingBarEl = q('.nc-binding-bar');
+      const minimapEl = q('.nc-minimap-panel');
+      if (isElVisibleNoReflow(q('.nc-codex-backdrop'))) {
+        screen = 'codex';
+      } else if (isElVisibleNoReflow(q('.nc-chronicle-backdrop'))) {
+        screen = 'chronicle';
+      } else if (isElVisibleNoReflow(q('.nc-settlement-backdrop'))) {
+        screen = 'settlement';
+      } else if (isElVisibleNoReflow(q('.nc-basecamp-backdrop'))) {
+        screen = 'basecamp';
+      } else if (isElVisibleNoReflow(q('.nc-pact-replace-backdrop'))) {
+        screen = 'pact_replace';
+      } else if (isElVisibleNoReflow(q('.nc-shrine-backdrop'))) {
+        screen = 'shrine';
+      } else if (isElVisibleNoReflow(q('.nc-sanctuary-backdrop'))) {
+        screen = 'sanctuary';
+      } else if (isElVisibleNoReflow(q('.nc-vault-backdrop'))) {
+        screen = 'vault';
+      } else if (isElVisibleNoReflow(q('.nc-altar-backdrop'))) {
+        screen = 'altar';
+      } else if (isElVisibleNoReflow(q('.nc-elite-trial-backdrop'))) {
+        screen = 'elite_trial';
+      } else if (isElVisibleNoReflow(bindingBarEl) || Boolean(minimapEl && minimapEl.hidden)) {
+        screen = 'battle';
+        if (isElVisibleNoReflow(bindingBarEl)) {
+          const turnEl = q('.nc-binding-bar .nc-meta-pill');
+          if (isElVisibleNoReflow(turnEl)) {
+            const tm = /^第\\s*(\\d+)\\s*回合$/.exec(String(turnEl.textContent || '').trim());
+            if (tm) {
+              const parsedTurn = Number.parseInt(tm[1], 10);
+              if (Number.isFinite(parsedTurn)) {
+                battleTurn = parsedTurn;
+              }
+            }
+          }
+        }
+      } else if (isElVisibleNoReflow(floorEl)) {
+        screen = 'explore';
+      }
+
+      const whisperBarEl = q('.nc-whisper-bar');
+      if (isElVisibleNoReflow(whisperBarEl)) {
+        const cleaned = String(whisperBarEl.textContent || '')
+          .replace(/\\s+/g, ' ')
+          .trim()
+          .slice(0, 64);
+        if (cleaned.length > 0) {
+          whisper = cleaned;
+        }
+      }
+    }
+
+    const attr = {
+      floor,
+      step,
+      screen,
+      lastKey: matchedKey,
+      msSinceLastKey,
+      whisper,
+    };
+    if (screen === 'battle') {
+      attr.battleTurn = battleTurn;
+    }
+    return attr;
+  };
+
+  // Long Tasks PerformanceObserver
+  const longTasks = [];
+  let attributedGameplayLongTasks = 0;
+  let longTaskSupported = false;
+  let gameplayReadyTs = null;
+  let perfResetTs = 0;
+  try {
+    if (typeof PerformanceObserver !== 'undefined') {
+      const obs = new PerformanceObserver((list) => {
+        const entries = list.getEntries();
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i];
+          if (entry.startTime + entry.duration <= perfResetTs) {
+            continue;
+          }
+          const isGameplayCandidate =
+            gameplayReadyTs !== null &&
+            entry.startTime + entry.duration > gameplayReadyTs &&
+            !isInPerfPauseWindow(entry.startTime, entry.duration);
+          let attr = null;
+          if (isGameplayCandidate && attributedGameplayLongTasks < MAX_ATTRIBUTED_LONG_TASKS) {
+            attr = readZeroReflowAttribution(
+              entry.startTime,
+              entry.startTime + entry.duration,
+              'longtask',
+            );
+            attributedGameplayLongTasks += 1;
+          }
+          longTasks.push({
+            rawStartTime: entry.startTime,
+            rawDuration: entry.duration,
+            startTime: round2(entry.startTime),
+            duration: round2(entry.duration),
+            name: String(entry.name || 'longtask'),
+            attr,
+          });
+        }
+      });
+      obs.observe({ entryTypes: ['longtask'] });
+      longTaskSupported = true;
+    }
+  } catch {
+    longTaskSupported = false;
+  }
+
+  // Passive Canvas2D drawImage / clearRect / fillRect observer for static dungeon tile cache blits
+  let trackedStaticCanvas = null;
+  let sawConnectedViewportCanvas = false;
+  let cacheShiftX = 0;
+  let cacheShiftY = 0;
+  let pendingFullRebuild = false;
+  let lastStaticClearRect = null;
+  let totalSelfShiftCount = 0;
+  let totalFullRebuildCount = 0;
+  let latestBlit = null;
+  let blitUpdatedSinceLastRaf = false;
+  let lastBlitMoveRafSeq = 0;
+  let rafSeq = 0;
+
+  const proto = typeof CanvasRenderingContext2D !== 'undefined' ? CanvasRenderingContext2D.prototype : null;
+  if (proto && typeof proto.drawImage === 'function') {
+    const origDrawImage = proto.drawImage;
+    proto.drawImage = function patchedDrawImage() {
+      const img = arguments[0];
+      if (img && typeof img.width === 'number' && typeof img.height === 'number' && img.width > 1280 && img.height > 720) {
+        const targetCanvas = this && this.canvas ? this.canvas : null;
+        if (targetCanvas === img && arguments.length >= 3) {
+          lastStaticClearRect = null;
+          const sx = Number(arguments[1]);
+          const sy = Number(arguments[2]);
+          if (Number.isFinite(sx) && Number.isFinite(sy)) {
+            cacheShiftX += sx;
+            cacheShiftY += sy;
+            totalSelfShiftCount += 1;
+          }
+        } else if (
+          targetCanvas &&
+          targetCanvas !== img &&
+          targetCanvas.width === 1280 &&
+          targetCanvas.height === 720 &&
+          arguments.length === 3
+        ) {
+          if (targetCanvas.isConnected === true) {
+            sawConnectedViewportCanvas = true;
+          } else if (targetCanvas.isConnected === false && sawConnectedViewportCanvas) {
+            return origDrawImage.apply(this, arguments);
+          }
+          const dx = Number(arguments[1]);
+          const dy = Number(arguments[2]);
+          if (Number.isFinite(dx) && Number.isFinite(dy)) {
+            if (trackedStaticCanvas !== img) {
+              trackedStaticCanvas = img;
+              cacheShiftX = 0;
+              cacheShiftY = 0;
+              lastStaticClearRect = null;
+            }
+            const nextWorldX = dx + cacheShiftX;
+            const nextWorldY = dy + cacheShiftY;
+            const moved =
+              latestBlit === null ||
+              Math.hypot(nextWorldX - latestBlit.worldX, nextWorldY - latestBlit.worldY) > 0.05;
+            if (moved) {
+              lastBlitMoveRafSeq = rafSeq;
+            }
+            latestBlit = {
+              worldX: nextWorldX,
+              worldY: nextWorldY,
+              frameSeq: rafSeq,
+              ts: performance.now(),
+              rebuilt: pendingFullRebuild,
+            };
+            pendingFullRebuild = false;
+            blitUpdatedSinceLastRaf = true;
+          }
+        }
+      }
+      return origDrawImage.apply(this, arguments);
+    };
+  }
+
+  if (proto && typeof proto.clearRect === 'function') {
+    const origClearRect = proto.clearRect;
+    proto.clearRect = function patchedClearRect(x, y, w, h) {
+      const targetCanvas = this && this.canvas ? this.canvas : null;
+      if (trackedStaticCanvas !== null && targetCanvas === trackedStaticCanvas) {
+        // Incremental dirty-cell patches in src/render/tiles.ts (TileLayerCache) always call clearRect before fillRect.
+        lastStaticClearRect = {
+          x: Number(x),
+          y: Number(y),
+          w: Number(w),
+          h: Number(h),
+        };
+      }
+      return origClearRect.apply(this, arguments);
+    };
+  }
+
+  if (proto && typeof proto.fillRect === 'function') {
+    const origFillRect = proto.fillRect;
+    proto.fillRect = function patchedFillRect(x, y, w, h) {
+      const targetCanvas = this && this.canvas ? this.canvas : null;
+      if (trackedStaticCanvas !== null && targetCanvas === trackedStaticCanvas) {
+        const prevClear = lastStaticClearRect;
+        lastStaticClearRect = null;
+        const precededByMatchingClear =
+          prevClear !== null &&
+          prevClear.x <= x &&
+          prevClear.y <= y &&
+          prevClear.x + prevClear.w >= x + w &&
+          prevClear.y + prevClear.h >= y + h;
+        // Full cache rebuild in src/render/tiles.ts (TileLayerCache) fills (0, 0, bufW, bufH) WITHOUT a preceding clearRect.
+        if (
+          !precededByMatchingClear &&
+          x === 0 &&
+          y === 0 &&
+          w >= targetCanvas.width &&
+          h >= targetCanvas.height
+        ) {
+          pendingFullRebuild = true;
+          totalFullRebuildCount += 1;
+        }
+      }
+      return origFillRect.apply(this, arguments);
+    };
+  }
+
+  // Global rAF frame pacing + walk session + battle entrance tracker
+  const bootFrameDeltas = [];
+  const gameplayFrameDeltas = [];
+  const slowFramesOver50ms = [];
+  let prevRafTs = null;
+
   let activeWalkSession = null;
 
   let activeBattleEntry = null;
@@ -607,7 +902,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         : preHudFrames > 0
           ? activeBattleEntry.preHudWallSum / preHudFrames
           : 16.67;
-    const isLowHz = preHudFrames >= 4 && preHudMedianDt > 0 && Math.round(1000 / preHudMedianDt) < 50;
+    const isLowHz =
+      preHudFrames >= 4 &&
+      Number.isFinite(preHudMedianDt) &&
+      preHudMedianDt > 0 &&
+      Math.max(1, Math.round(1000 / preHudMedianDt)) < 50;
     activeBattleEntry.postHudPerFrameCap = isLowHz
       ? Math.min(50, Math.max(12, activeBattleEntry.exactHudThresholdMs / preHudFrames))
       : 50;
@@ -667,19 +966,69 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       skipGameplayRafRemaining -= 1;
       if (skipGameplayRafRemaining === 0 && activePerfPauseStart !== null) {
         const resumeFloor = activePerfResumeTs !== null ? activePerfResumeTs : activePerfPauseStart;
+        const clampedRafEnd = Number.isFinite(ts)
+          ? Math.min(ts, resumeFloor + MAX_POST_RESUME_RAF_DRAIN_MS)
+          : resumeFloor;
         perfPauseWindows.push({
           startTs: activePerfPauseStart,
-          endTs: Math.max(activePerfPauseStart, resumeFloor, ts),
+          endTs: Math.max(activePerfPauseStart, resumeFloor, clampedRafEnd),
         });
         activePerfPauseStart = null;
         activePerfResumeTs = null;
       }
     }
-    if (prevRafTs !== null) {
+    if (
+      activeBattleEntry !== null &&
+      activeBattleEntry.awaitFinalHudFrame &&
+      (isPerfPaused || isSkippedPostPauseRaf)
+    ) {
+      // Never latch awaitFinalHudFrame across a screenshot/perf pause or smear post-resume dt
+      // onto the finished battle-entry window (even if ts is non-finite or prevRafTs is null).
+      activeBattleEntry.awaitFinalHudFrame = false;
+    }
+    if (prevRafTs !== null && Number.isFinite(ts)) {
       const dt = Math.max(0, ts - prevRafTs);
       if (!isPerfPaused && !isSkippedPostPauseRaf) {
         if (gameplayReadyTs !== null && prevRafTs >= gameplayReadyTs) {
           gameplayFrameDeltas.push(dt);
+          if (dt > 50) {
+            const roundedDt = round2(dt);
+            let replaceIdx = -1;
+            if (slowFramesOver50ms.length >= MAX_ATTRIBUTED_EVENTS) {
+              let minIdx = 0;
+              let minDelta = slowFramesOver50ms[0].deltaMs;
+              for (let i = 1; i < slowFramesOver50ms.length; i += 1) {
+                const curDelta = slowFramesOver50ms[i].deltaMs;
+                if (curDelta <= minDelta) {
+                  minDelta = curDelta;
+                  minIdx = i;
+                }
+              }
+              if (roundedDt > minDelta) {
+                replaceIdx = minIdx;
+              }
+            }
+            if (slowFramesOver50ms.length < MAX_ATTRIBUTED_EVENTS || replaceIdx >= 0) {
+              const attr = readZeroReflowAttribution(prevRafTs, ts, 'slowframe');
+              const ev = {
+                startTimeMs: round2(prevRafTs),
+                deltaMs: roundedDt,
+                floor: attr.floor,
+                step: attr.step,
+                screen: attr.screen,
+                lastKey: attr.lastKey,
+                msSinceLastKey: attr.msSinceLastKey,
+                whisper: attr.whisper,
+              };
+              if (attr.battleTurn !== undefined) {
+                ev.battleTurn = attr.battleTurn;
+              }
+              if (replaceIdx >= 0) {
+                slowFramesOver50ms.splice(replaceIdx, 1);
+              }
+              slowFramesOver50ms.push(ev);
+            }
+          }
         } else {
           bootFrameDeltas.push(dt);
         }
@@ -728,11 +1077,6 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
         if (activeBattleEntry.entranceActualStartTs === null && checkBattleEntered()) {
           activeBattleEntry.entranceActualStartTs = performance.now();
-        }
-        if (activeBattleEntry.awaitFinalHudFrame && (isPerfPaused || isSkippedPostPauseRaf)) {
-          // Never latch awaitFinalHudFrame across a screenshot/perf pause or smear post-resume dt
-          // onto the finished battle-entry window.
-          activeBattleEntry.awaitFinalHudFrame = false;
         }
         if (
           activeBattleEntry.entranceActualStartTs !== null &&
@@ -791,7 +1135,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         }
       }
     }
-    prevRafTs = ts;
+    if (Number.isFinite(ts)) {
+      prevRafTs = ts;
+    } else if (isSkippedPostPauseRaf) {
+      prevRafTs = null;
+    }
     window.requestAnimationFrame(onRaf);
   };
   window.requestAnimationFrame(onRaf);
@@ -799,7 +1147,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   const summarizeFrames = () => {
     const sorted = gameplayFrameDeltas.slice().sort((a, b) => a - b);
     const medianMs = percentile(sorted, 0.5);
-    const effectiveHz = medianMs > 0.5 ? Math.round(1000 / medianMs) : 0;
+    const effectiveHz =
+      Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0;
     const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Infinity;
     let maxFrameMs = 0;
     let over20ms = 0;
@@ -821,7 +1170,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     for (let i = 0; i < bootFrameDeltas.length; i += 1) {
       if (bootFrameDeltas[i] > bootMaxFrameMs) bootMaxFrameMs = bootFrameDeltas[i];
     }
-    return {
+    const summary = {
       totalFrames: gameplayFrameDeltas.length,
       medianMs: round2(medianMs),
       effectiveHz,
@@ -836,6 +1185,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       bootFrames: bootFrameDeltas.length,
       bootMaxFrameMs: round2(bootMaxFrameMs),
     };
+    if (slowFramesOver50ms.length > 0) {
+      summary.slowFramesOver50ms = slowFramesOver50ms.slice();
+    }
+    return summary;
   };
 
   const summarizeLongTasks = () => {
@@ -846,6 +1199,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     let gameplayTotalMs = 0;
     let maxDurationMs = 0;
     let totalCount = 0;
+    const rankedGameplayEvents = [];
     for (let i = 0; i < longTasks.length; i += 1) {
       const t = longTasks[i];
       const rawStart = typeof t.rawStartTime === 'number' ? t.rawStartTime : t.startTime;
@@ -860,12 +1214,54 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         gameplayCount += 1;
         gameplayTotalMs += t.duration;
         if (t.duration > gameplayMaxMs) gameplayMaxMs = t.duration;
+        const attr = t.attr || {
+          floor: null,
+          step: null,
+          screen: 'unknown',
+          lastKey: null,
+          msSinceLastKey: null,
+          whisper: null,
+        };
+        const ev = {
+          startTimeMs: t.startTime,
+          durationMs: t.duration,
+          name: t.name,
+          floor: attr.floor,
+          step: attr.step,
+          screen: attr.screen,
+          lastKey: attr.lastKey,
+          msSinceLastKey: attr.msSinceLastKey,
+          whisper: attr.whisper,
+        };
+        if (attr.battleTurn !== undefined) {
+          ev.battleTurn = attr.battleTurn;
+        }
+        rankedGameplayEvents.push({
+          ev,
+          severityMs: Number.isFinite(ev.durationMs) ? ev.durationMs : 0,
+          startTimeMs: Number.isFinite(ev.startTimeMs) ? ev.startTimeMs : 0,
+          order: rankedGameplayEvents.length,
+        });
       } else {
         bootCount += 1;
         if (t.duration > bootMaxMs) bootMaxMs = t.duration;
       }
     }
-    return {
+    let selectedGameplayEvents = rankedGameplayEvents;
+    if (rankedGameplayEvents.length > MAX_ATTRIBUTED_EVENTS) {
+      rankedGameplayEvents.sort((a, b) => {
+        if (b.severityMs !== a.severityMs) return b.severityMs - a.severityMs;
+        if (a.startTimeMs !== b.startTimeMs) return a.startTimeMs - b.startTimeMs;
+        return a.order - b.order;
+      });
+      selectedGameplayEvents = rankedGameplayEvents.slice(0, MAX_ATTRIBUTED_EVENTS);
+    }
+    selectedGameplayEvents.sort((a, b) => {
+      if (a.startTimeMs !== b.startTimeMs) return a.startTimeMs - b.startTimeMs;
+      return a.order - b.order;
+    });
+    const gameplayEvents = selectedGameplayEvents.map((item) => item.ev);
+    const summary = {
       supported: longTaskSupported,
       bootCount,
       bootMaxMs: round2(bootMaxMs),
@@ -875,6 +1271,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       totalCount,
       maxDurationMs: round2(maxDurationMs),
     };
+    if (gameplayEvents.length > 0) {
+      summary.gameplayEvents = gameplayEvents;
+    }
+    return summary;
   };
 
   const readUiLayoutOverflows = () => {
@@ -969,6 +1369,15 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         const cEl = chipEls[i];
         checkOverflowEl('floor_chip_overflow', '.nc-floor-chip', cEl, 'x', cEl.textContent);
       }
+    }
+    const topbarEl = document.querySelector('.nc-topbar');
+    const topbarVisible = Boolean(
+      topbarEl &&
+        !topbarEl.hidden &&
+        !(typeof topbarEl.closest === 'function' && topbarEl.closest('[hidden]')),
+    );
+    if (topbarVisible && topbarEl) {
+      checkOverflowEl('topbar_overflow', '.nc-topbar', topbarEl, 'x', topbarEl.textContent);
     }
     return uiLayoutOverflows;
   };
@@ -1425,8 +1834,9 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         if (pauseDepth === 0) {
           if (prevRafTs !== null) {
             // Skip ONLY the single pause-spanning rAF delta (ts1 - prevRafTs), closing the
-            // LongTask window at max(pauseStart, resumeNow, ts1) so rAF #2 (ts2 - ts1) is
-            // NEVER blacked out and BeginMainFrame clock skew can NEVER collapse endTs <= startTs.
+            // LongTask window at max(pauseStart, resumeNow, min(ts1, resumeNow + MAX_POST_RESUME_RAF_DRAIN_MS))
+            // so rAF #2 (ts2 - ts1) is NEVER blacked out, BeginMainFrame clock skew can NEVER collapse
+            // endTs <= startTs, and a delayed post-resume rAF can NEVER retroactively swallow gameplay LongTasks.
             activePerfResumeTs = resumeNow;
             skipGameplayRafRemaining = 1;
           } else {
@@ -1773,6 +2183,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         ),
         frameCount: deltas.length,
         medianMs: round2(medianMs),
+        effectiveHz:
+          Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0,
         maxFrameMs: round2(maxFrameMs),
         p95FrameMs: round2(percentile(sorted, 0.95)),
         droppedFramesVsMedian,
@@ -1791,7 +2203,10 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
       perfResetTs = performance.now();
       bootFrameDeltas.length = 0;
       gameplayFrameDeltas.length = 0;
+      slowFramesOver50ms.length = 0;
       longTasks.length = 0;
+      attributedGameplayLongTasks = 0;
+      recentKeys.length = 0;
       completedBattleEntries.length = 0;
       perfPauseWindows.length = 0;
       pauseDepth = 0;
@@ -2264,7 +2679,8 @@ function summarizeRawFrames(
 ): FramePacingSummary {
   const sorted = [...gameplayFrameDeltas].sort((a, b) => a - b);
   const medianMs = percentileSorted(sorted, 0.5);
-  const effectiveHz = medianMs > 0.5 ? Math.round(1000 / medianMs) : 0;
+  const effectiveHz =
+    Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0;
   const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Number.POSITIVE_INFINITY;
   let maxFrameMs = 0;
   let over20ms = 0;
@@ -2356,6 +2772,121 @@ export async function collectProbeTelemetrySegment(
   };
 }
 
+interface RankedAttributedEvent<T> {
+  readonly event: T;
+  readonly severityMs: number;
+  readonly segmentIndex: number;
+  readonly startTimeMs: number;
+  readonly order: number;
+}
+
+function mergeCappedAttributedEvents<
+  T extends { readonly startTimeMs: number; readonly segmentIndex?: number },
+>(
+  perSegmentEvents: readonly (readonly T[])[],
+  getSeverityMs: (event: T) => number,
+  cap: number,
+): T[] {
+  if (!Number.isFinite(cap) || cap <= 0) {
+    return [];
+  }
+  const compareChrono = (
+    a: RankedAttributedEvent<T>,
+    b: RankedAttributedEvent<T>,
+  ): number => {
+    if (a.segmentIndex !== b.segmentIndex) {
+      return a.segmentIndex - b.segmentIndex;
+    }
+    if (a.startTimeMs !== b.startTimeMs) {
+      return a.startTimeMs - b.startTimeMs;
+    }
+    return a.order - b.order;
+  };
+  const compareBySeverityDesc = (
+    a: RankedAttributedEvent<T>,
+    b: RankedAttributedEvent<T>,
+  ): number => {
+    if (b.severityMs !== a.severityMs) {
+      return b.severityMs - a.severityMs;
+    }
+    if (a.segmentIndex !== b.segmentIndex) {
+      return a.segmentIndex - b.segmentIndex;
+    }
+    if (a.startTimeMs !== b.startTimeMs) {
+      return a.startTimeMs - b.startTimeMs;
+    }
+    return a.order - b.order;
+  };
+
+  const rankedBySegment: RankedAttributedEvent<T>[][] = [];
+  let totalCount = 0;
+  let globalOrder = 0;
+  for (let segPos = 0; segPos < perSegmentEvents.length; segPos += 1) {
+    const segEvents = perSegmentEvents[segPos];
+    if (!segEvents || segEvents.length === 0) {
+      continue;
+    }
+    const rankedSeg: RankedAttributedEvent<T>[] = [];
+    for (let i = 0; i < segEvents.length; i += 1) {
+      const event = segEvents[i]!;
+      const rawSeverity = getSeverityMs(event);
+      const rawStart = event.startTimeMs;
+      const rawSeg = event.segmentIndex;
+      rankedSeg.push({
+        event,
+        severityMs: Number.isFinite(rawSeverity) ? rawSeverity : 0,
+        segmentIndex:
+          rawSeg !== undefined && Number.isFinite(rawSeg) ? rawSeg : segPos + 1,
+        startTimeMs: Number.isFinite(rawStart) ? rawStart : 0,
+        order: globalOrder,
+      });
+      globalOrder += 1;
+    }
+    rankedBySegment.push(rankedSeg);
+    totalCount += rankedSeg.length;
+  }
+
+  if (totalCount === 0) {
+    return [];
+  }
+  if (totalCount <= cap) {
+    const all: RankedAttributedEvent<T>[] = [];
+    for (const seg of rankedBySegment) {
+      all.push(...seg);
+    }
+    all.sort(compareChrono);
+    return all.map((entry) => entry.event);
+  }
+
+  const segmentPeaks: RankedAttributedEvent<T>[] = [];
+  const remaining: RankedAttributedEvent<T>[] = [];
+  for (const seg of rankedBySegment) {
+    let bestIdx = 0;
+    for (let i = 1; i < seg.length; i += 1) {
+      if (compareBySeverityDesc(seg[i]!, seg[bestIdx]!) < 0) {
+        bestIdx = i;
+      }
+    }
+    segmentPeaks.push(seg[bestIdx]!);
+    for (let i = 0; i < seg.length; i += 1) {
+      if (i !== bestIdx) {
+        remaining.push(seg[i]!);
+      }
+    }
+  }
+
+  let selected: RankedAttributedEvent<T>[];
+  if (segmentPeaks.length >= cap) {
+    segmentPeaks.sort(compareBySeverityDesc);
+    selected = segmentPeaks.slice(0, cap);
+  } else {
+    remaining.sort(compareBySeverityDesc);
+    selected = [...segmentPeaks, ...remaining.slice(0, cap - segmentPeaks.length)];
+  }
+  selected.sort(compareChrono);
+  return selected.map((entry) => entry.event);
+}
+
 export function aggregateProbeTelemetry(
   segments: readonly ProbeTelemetrySegment[],
 ): ProbeTelemetrySnapshot {
@@ -2388,18 +2919,55 @@ export function aggregateProbeTelemetry(
       Number.isFinite(sole.framePacing.effectiveHz) && sole.framePacing.effectiveHz > 0
         ? sole.framePacing.effectiveHz
         : undefined;
+    const soleResolvedHz = resolveEffectiveMeasuredHz(sole.framePacing);
     const soleUnmeasured =
       sole.framePacing.totalFrames <= 0 ||
       segMedianMs === undefined ||
-      segEffectiveHz === undefined;
+      segEffectiveHz === undefined ||
+      soleResolvedHz <= 0;
     const soleWarning = soleUnmeasured
       ? `Segment telemetry incomplete: 1/1 segment recorded ${sole.framePacing.totalFrames} frames / ${Number.isFinite(sole.framePacing.effectiveHz) ? `${sole.framePacing.effectiveHz}Hz` : 'NaNHz'} (medianMs=${sole.framePacing.medianMs}ms)`
       : undefined;
+    const soleSlowFrames =
+      Array.isArray(sole.framePacing.slowFramesOver50ms) &&
+      sole.framePacing.slowFramesOver50ms.length > 0
+        ? mergeCappedAttributedEvents(
+            [sole.framePacing.slowFramesOver50ms],
+            (ev) => ev.deltaMs,
+            MAX_ATTRIBUTED_PERF_EVENTS,
+          )
+        : undefined;
+    const soleFramePacing: FramePacingSummary =
+      sole.framePacing.slowFramesOver50ms !== undefined
+        ? (() => {
+            const { slowFramesOver50ms: _omitSlowFrames, ...rest } = sole.framePacing;
+            return soleSlowFrames !== undefined
+              ? { ...rest, slowFramesOver50ms: soleSlowFrames }
+              : rest;
+          })()
+        : sole.framePacing;
+    const soleGameplayEvents =
+      Array.isArray(sole.longTasks.gameplayEvents) && sole.longTasks.gameplayEvents.length > 0
+        ? mergeCappedAttributedEvents(
+            [sole.longTasks.gameplayEvents],
+            (ev) => ev.durationMs,
+            MAX_ATTRIBUTED_PERF_EVENTS,
+          )
+        : undefined;
+    const soleLongTasks: LongTaskSummary =
+      sole.longTasks.gameplayEvents !== undefined
+        ? (() => {
+            const { gameplayEvents: _omitGameplayEvents, ...rest } = sole.longTasks;
+            return soleGameplayEvents !== undefined
+              ? { ...rest, gameplayEvents: soleGameplayEvents }
+              : rest;
+          })()
+        : sole.longTasks;
     return {
       errors: sole.errors,
       warnings: sole.warnings,
-      framePacing: sole.framePacing,
-      longTasks: sole.longTasks,
+      framePacing: soleFramePacing,
+      longTasks: soleLongTasks,
       battleEntries: sole.battleEntries.map((entry) => ({
         ...entry,
         ...(entry.segmentMedianMs !== undefined
@@ -2413,7 +2981,12 @@ export function aggregateProbeTelemetry(
             ? { segmentEffectiveHz: segEffectiveHz }
             : {}),
       })),
-      resumeTimeoutCount: sole.resumeTimeoutCount ?? 0,
+      resumeTimeoutCount:
+        typeof sole.resumeTimeoutCount === 'number' &&
+        Number.isFinite(sole.resumeTimeoutCount) &&
+        sole.resumeTimeoutCount > 0
+          ? sole.resumeTimeoutCount
+          : 0,
       ...(soleWarning !== undefined ? { segmentHzDriftWarning: soleWarning } : {}),
     };
   }
@@ -2423,6 +2996,8 @@ export function aggregateProbeTelemetry(
   const gameplayFrameDeltas: number[] = [];
   const bootFrameDeltas: number[] = [];
   const battleEntries: BattleEntryMetric[] = [];
+  const perSegmentSlowFrames: AttributedSlowFrameEvent[][] = [];
+  const perSegmentGameplayEvents: AttributedLongTaskEvent[][] = [];
   let supported = false;
   let bootCount = 0;
   let bootMaxMs = 0;
@@ -2437,22 +3012,38 @@ export function aggregateProbeTelemetry(
   const unmeasuredSegmentDetails: string[] = [];
   for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
     const seg = segments[segIdx]!;
+    const segmentIndex = segIdx + 1;
     errors.push(...seg.errors);
     warnings.push(...seg.warnings);
     gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
     bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
+    perSegmentSlowFrames.push(
+      Array.isArray(seg.framePacing.slowFramesOver50ms) &&
+        seg.framePacing.slowFramesOver50ms.length > 0
+        ? seg.framePacing.slowFramesOver50ms.map((ev) => ({ ...ev, segmentIndex }))
+        : [],
+    );
+    const segMedianValid =
+      Number.isFinite(seg.framePacing.medianMs) && seg.framePacing.medianMs > 0;
+    const segEffectiveValid =
+      Number.isFinite(seg.framePacing.effectiveHz) && seg.framePacing.effectiveHz > 0;
+    const segResolvedHz = resolveEffectiveMeasuredHz(seg.framePacing);
     if (
       seg.framePacing.totalFrames > 0 &&
-      Number.isFinite(seg.framePacing.effectiveHz) &&
-      seg.framePacing.effectiveHz > 0
+      segMedianValid &&
+      segEffectiveValid &&
+      segResolvedHz > 0
     ) {
-      positiveSegmentHz.push(seg.framePacing.effectiveHz);
+      positiveSegmentHz.push(segResolvedHz);
     } else {
       const hzLabel = Number.isFinite(seg.framePacing.effectiveHz)
         ? `${seg.framePacing.effectiveHz}Hz`
         : 'NaNHz';
+      const medianLabel = Number.isFinite(seg.framePacing.medianMs)
+        ? `${seg.framePacing.medianMs}ms`
+        : 'NaNms';
       unmeasuredSegmentDetails.push(
-        `seg#${segIdx + 1}: ${seg.framePacing.totalFrames} frames / ${hzLabel}`,
+        `seg#${segIdx + 1}: ${seg.framePacing.totalFrames} frames / ${hzLabel} (medianMs=${medianLabel})`,
       );
     }
 
@@ -2464,6 +3055,11 @@ export function aggregateProbeTelemetry(
     gameplayTotalMs += seg.longTasks.gameplayTotalMs;
     totalCount += seg.longTasks.totalCount;
     if (seg.longTasks.maxDurationMs > maxDurationMs) maxDurationMs = seg.longTasks.maxDurationMs;
+    perSegmentGameplayEvents.push(
+      Array.isArray(seg.longTasks.gameplayEvents) && seg.longTasks.gameplayEvents.length > 0
+        ? seg.longTasks.gameplayEvents.map((ev) => ({ ...ev, segmentIndex }))
+        : [],
+    );
     resumeTimeoutCount +=
       typeof seg.resumeTimeoutCount === 'number' && Number.isFinite(seg.resumeTimeoutCount) && seg.resumeTimeoutCount > 0
         ? seg.resumeTimeoutCount
@@ -2510,16 +3106,30 @@ export function aggregateProbeTelemetry(
     }
   }
   if (unmeasuredSegmentDetails.length > 0) {
-    const unmeasuredWarning = `Cross-reload segment telemetry incomplete: ${unmeasuredSegmentDetails.length}/${segments.length} reload segment(s) recorded 0 frames / 0Hz (${unmeasuredSegmentDetails.join(', ')})`;
+    const unmeasuredWarning = `Cross-reload segment telemetry incomplete: ${unmeasuredSegmentDetails.length}/${segments.length} reload segment(s) recorded incomplete frame pacing (${unmeasuredSegmentDetails.join(', ')})`;
     segmentHzDriftWarning = segmentHzDriftWarning
       ? `${segmentHzDriftWarning}; ${unmeasuredWarning}`
       : unmeasuredWarning;
   }
 
+  const mergedSlowFramesOver50ms = mergeCappedAttributedEvents(
+    perSegmentSlowFrames,
+    (ev) => ev.deltaMs,
+    MAX_ATTRIBUTED_PERF_EVENTS,
+  );
+  const mergedGameplayEvents = mergeCappedAttributedEvents(
+    perSegmentGameplayEvents,
+    (ev) => ev.durationMs,
+    MAX_ATTRIBUTED_PERF_EVENTS,
+  );
+  const mergedFramePacing = summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas);
   return {
     errors,
     warnings,
-    framePacing: summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas),
+    framePacing:
+      mergedSlowFramesOver50ms.length > 0
+        ? { ...mergedFramePacing, slowFramesOver50ms: mergedSlowFramesOver50ms }
+        : mergedFramePacing,
     longTasks: {
       supported,
       bootCount,
@@ -2529,6 +3139,7 @@ export function aggregateProbeTelemetry(
       gameplayTotalMs: round2(gameplayTotalMs),
       totalCount,
       maxDurationMs: round2(maxDurationMs),
+      ...(mergedGameplayEvents.length > 0 ? { gameplayEvents: mergedGameplayEvents } : {}),
     },
     battleEntries,
     resumeTimeoutCount,

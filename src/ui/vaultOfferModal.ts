@@ -5,9 +5,11 @@
  * - Consumes immutable `VaultPromptView | null` snapshots; zero game logic or state mutation.
  * - Renders two risk/reward actions (`[1] 破印夺珍` vs `[2] 慎启偏匣`) plus `[0]/[S]/[Esc]`
  *   leave control with explicit upside/downside tradeoffs and live integer previews.
- * - Works headlessly even when `globalThis.HTMLElement` is undefined; traps `Tab`/`Shift+Tab`
+ * - Works headlessly even when `globalThis.HTMLElement` is undefined; guards Windows IME
+ *   (`isComposing` / `key === 'Process'`), cycles focus via `Arrow*`, traps `Tab`/`Shift+Tab`
  *   in capture phase (stopping immediate propagation on both wrapping and non-wrapping Tab),
- *   swallows repeat shortcut events cleanly, and cleans up every DOM node & listener in `destroy()`.
+ *   swallows repeat shortcut events cleanly, respects stacked higher dialogs, and cleans up
+ *   every DOM node & listener in `destroy()`.
  */
 
 import type { VaultChoice } from '../sim/index';
@@ -15,6 +17,7 @@ import type { VaultPromptView } from './viewModel';
 
 export interface VaultOfferModalCallbacks {
   readonly onChoose: (choice: VaultChoice) => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface VaultOfferModalController {
@@ -23,19 +26,109 @@ export interface VaultOfferModalController {
   destroy(): void;
 }
 
+const FOCUS_NO_SCROLL_OPTIONS: FocusOptions = { preventScroll: true };
+
 interface FocusableLike {
-  focus?: () => void;
+  focus?: (options?: FocusOptions) => void;
   readonly isConnected?: boolean;
 }
 
-function isFocusableLike(value: unknown): value is FocusableLike {
-  if (typeof value !== 'object' || value === null) {
+function isDocumentRootElement(value: unknown): boolean {
+  if (typeof document === 'undefined' || value === null || value === undefined) {
     return false;
   }
-  if (typeof HTMLElement !== 'undefined') {
-    return value instanceof HTMLElement;
+  return value === document.body || value === document.documentElement;
+}
+
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
   }
-  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+  if (target === root) {
+    return true;
+  }
+  if (typeof root.contains === 'function') {
+    try {
+      return root.contains(target as Node);
+    } catch {
+      // Minimal headless stubs may not inherit DOM Node; fall back to parentNode traversal.
+    }
+  }
+  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    depth += 1;
+  }
+  return false;
+}
+
+function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const list = (parent as { readonly children?: ArrayLike<Element> | null }).children;
+  const hasList = list != null && typeof list.length === 'number';
+  if (typeof parent.replaceChildren === 'function') {
+    parent.replaceChildren(...children);
+    if (!hasList || children.length === 0 || list.length === children.length) {
+      return;
+    }
+  } else if (hasList) {
+    while (list.length > 0) {
+      const prevLen = list.length;
+      const last = list[prevLen - 1];
+      if (!last) {
+        break;
+      }
+      if (typeof last.remove === 'function') {
+        last.remove();
+      }
+      if (list.length >= prevLen && typeof parent.removeChild === 'function') {
+        parent.removeChild(last);
+      }
+      if (list.length >= prevLen) {
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child !== undefined) {
+      parent.appendChild(child);
+    }
+  }
+}
+
+function focusElementSafely(target: FocusableLike | null | undefined): boolean {
+  if (target === null || target === undefined || typeof target.focus !== 'function') {
+    return false;
+  }
+  if (target.isConnected === false) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && (document.activeElement as unknown) === target) {
+    return false;
+  }
+  try {
+    target.focus(FOCUS_NO_SCROLL_OPTIONS);
+    return true;
+  } catch {
+    try {
+      target.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function isFocusableLike(value: unknown): value is FocusableLike {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as FocusableLike).focus === 'function'
+  );
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -53,19 +146,82 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+function safeInt(value: number, min = 0, fallback = min): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.floor(value));
+}
+
 function buildPromptSignature(prompt: VaultPromptView): string {
+  const safeFloor = safeInt(prompt.floor, 1, 1);
+  const safeFloorHostility = safeInt(prompt.floorHostility, 0, 0);
+  const safePlunderHostilityAfter = safeInt(prompt.plunderHostilityAfter, 0, safeFloorHostility);
+  const safeAlertRadius = safeInt(prompt.alertRadius, 0, 0);
+  const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
+  const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
+  const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
   return [
-    prompt.vaultId,
-    String(prompt.floor),
-    String(prompt.floorHostility),
-    String(prompt.plunderHostilityAfter),
-    String(prompt.alertRadius),
-    String(prompt.nearbyAlertableCount),
+    String(prompt.vaultId ?? ''),
+    String(safeFloor),
+    String(safeFloorHostility),
+    String(safePlunderHostilityAfter),
+    String(safeAlertRadius),
+    String(safeNearbyCount),
     prompt.hasUnownedHighTierRelic ? '1' : '0',
+    prompt.hasUnownedUncommonRelic === undefined ? '' : prompt.hasUnownedUncommonRelic ? '1' : '0',
     prompt.hasUnownedCommonRelic ? '1' : '0',
-    String(prompt.plunderFallbackTotalHeal),
-    String(prompt.skimFallbackHeal),
+    String(safePlunderHeal),
+    String(safeSkimHeal),
   ].join('\u001f');
+}
+
+function buildVaultSubtitle(params: {
+  readonly hasHighTier: boolean;
+  readonly hasCommon: boolean;
+  readonly hasSkimFallbackRelic: boolean;
+  readonly nearbyCount: number;
+  readonly hostilityDelta: number;
+}): string {
+  const { hasHighTier, hasCommon, hasSkimFallbackRelic, nearbyCount, hostilityDelta } = params;
+  const allRelicsOwned = !hasHighTier && !hasCommon && !hasSkimFallbackRelic;
+
+  if (allRelicsOwned) {
+    if (nearbyCount > 0) {
+      return '本局遗物已尽数收入囊中，破印夺珍可转为全队回血并充能却惊动周边异兽，慎启偏匣则稳健休整而无敌意之虞。';
+    }
+    return hostilityDelta > 0
+      ? '本局遗物已尽数收入囊中，破印夺珍可不惊动追击转为全队回血并充能（仅增本层敌意），慎启偏匣则稳健休整而无敌意之虞。'
+      : '本局遗物已尽数收入囊中且本层敌意已达上限，破印夺珍可不惊动追击转为全队回血并充能，慎启偏匣则稳健休整。';
+  }
+
+  if (hasHighTier && !hasCommon && !hasSkimFallbackRelic) {
+    if (nearbyCount > 0) {
+      return '偏匣常品已尽，破印夺珍仍可求主匣稀珍却惊动周边异兽，慎启偏匣则改为主战稳健休整而无敌意之虞。';
+    }
+    return hostilityDelta > 0
+      ? '偏匣常品已尽，破印夺珍可不惊动追击仍求主匣稀珍（仅增本层敌意），慎启偏匣则改为主战稳健休整而无敌意之虞。'
+      : '偏匣常品已尽且本层敌意已达上限，破印夺珍可不惊动追击直取主匣稀珍，慎启偏匣则改为主战稳健休整。';
+  }
+
+  if (!hasHighTier) {
+    const plunderGoal = hasCommon ? '改启常品' : '转为全队回血并充能';
+    const skimGoal = hasCommon ? '稳取常品' : '稳取未持遗物';
+    if (nearbyCount > 0) {
+      return `主匣高阶遗物已尽，破印夺珍${plunderGoal}却惊动周边异兽，慎启偏匣则${skimGoal}而无敌意之虞。`;
+    }
+    return hostilityDelta > 0
+      ? `主匣高阶遗物已尽，破印夺珍可不惊动追击${plunderGoal}（仅增本层敌意），慎启偏匣则${skimGoal}而无敌意之虞。`
+      : `主匣高阶遗物已尽且本层敌意已达上限，破印夺珍可不惊动追击${plunderGoal}，慎启偏匣则${skimGoal}。`;
+  }
+
+  const skimGoal = hasCommon ? '稳取常品' : '稳取未持遗物';
+  if (nearbyCount > 0) {
+    return `青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则${skimGoal}而无敌意之虞。`;
+  }
+  return hostilityDelta > 0
+    ? `青铜宝匣封印犹存，破印夺珍可求稀珍且不惊动追击（仅增本层敌意），慎启偏匣则${skimGoal}而无敌意之虞。`
+    : `青铜宝匣封印犹存，本层敌意已达上限，破印夺珍可不惊动追击直取稀珍，慎启偏匣则${skimGoal}。`;
 }
 
 let nextVaultModalTitleId = 1;
@@ -81,12 +237,129 @@ export function mountVaultOfferModal(
   let currentOptionButtons: HTMLButtonElement[] = [];
   let previouslyFocused: FocusableLike | null = null;
 
-  const restoreFocus = (): void => {
+  const getComputedStyleSafe = (el: unknown): CSSStyleDeclaration | null => {
+    if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+      return null;
+    }
+    try {
+      return window.getComputedStyle(el as Element) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const isNonElementNode = (node: unknown): boolean => {
+    if (typeof node !== 'object' || node === null) {
+      return true;
+    }
+    if (typeof document !== 'undefined' && node === document) {
+      return true;
+    }
+    const candidate = node as { readonly nodeType?: unknown };
+    return typeof candidate.nodeType === 'number' && candidate.nodeType !== 1;
+  };
+
+  const getNextParent = (node: {
+    readonly parentElement?: unknown;
+    readonly parentNode?: unknown;
+  }): unknown => (node.parentElement !== undefined ? node.parentElement : (node.parentNode ?? null));
+
+  const isElementVisible = (el: unknown): boolean => {
+    if (isNonElementNode(el)) {
+      return false;
+    }
+    const start = el as {
+      readonly closest?: (selector: string) => unknown;
+    };
+    if (typeof start.closest === 'function' && start.closest('[hidden]') != null) {
+      return false;
+    }
+    let cur: unknown = el;
+    let depth = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 64) {
+      if (isNonElementNode(cur)) {
+        break;
+      }
+      depth += 1;
+      const candidate = cur as {
+        readonly hidden?: unknown;
+        readonly getAttribute?: (name: string) => string | null;
+        readonly style?: { readonly display?: unknown; readonly visibility?: unknown };
+        readonly parentElement?: unknown;
+        readonly parentNode?: unknown;
+      };
+      if (candidate.hidden === true) {
+        return false;
+      }
+      if (typeof candidate.getAttribute === 'function' && candidate.getAttribute('aria-hidden') === 'true') {
+        return false;
+      }
+      if (candidate.style?.display === 'none' || candidate.style?.visibility === 'hidden') {
+        return false;
+      }
+      const computed = getComputedStyleSafe(cur);
+      if (computed !== null && (computed.display === 'none' || computed.visibility === 'hidden')) {
+        return false;
+      }
+      cur = getNextParent(candidate);
+    }
+    return true;
+  };
+
+  const getEffectiveZIndex = (el: unknown, stopAt: unknown): number | null => {
+    let cur: unknown = el;
+    let depth = 0;
+    let outermost: number | null = null;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && depth < 32) {
+      if ((stopAt !== null && cur === stopAt) || isNonElementNode(cur)) {
+        break;
+      }
+      depth += 1;
+      const node = cur as {
+        readonly style?: { readonly zIndex?: unknown };
+        readonly parentElement?: unknown;
+        readonly parentNode?: unknown;
+      };
+      let raw: unknown = node.style?.zIndex;
+      if (raw === undefined || raw === null || raw === '' || raw === 'auto') {
+        raw = getComputedStyleSafe(cur)?.zIndex;
+      }
+      if (typeof raw === 'number' && Number.isFinite(raw)) {
+        outermost = raw;
+      } else if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (trimmed !== '' && trimmed !== 'auto') {
+          const parsed = Number(trimmed);
+          if (Number.isFinite(parsed)) {
+            outermost = parsed;
+          }
+        }
+      }
+      cur = getNextParent(node);
+    }
+    return outermost;
+  };
+
+  const captureShouldRestoreFocusBeforeClose = (): boolean => {
+    if (typeof document === 'undefined') {
+      return true;
+    }
+    const active: unknown = document.activeElement ?? null;
+    return active === null || isDocumentRootElement(active) || isNodeInside(backdrop, active);
+  };
+
+  const restoreFocus = (shouldRestore: boolean): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
-      target.focus?.();
+    if (
+      !shouldRestore ||
+      target === null ||
+      isDocumentRootElement(target) ||
+      !isElementVisible(target)
+    ) {
+      return;
     }
+    focusElementSafely(target);
   };
 
   const clearOptionListeners = (): void => {
@@ -118,6 +391,7 @@ export function mountVaultOfferModal(
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', titleId);
+  dialog.tabIndex = -1;
 
   const eyebrowEl = createEl('span', 'nc-vault-eyebrow', '◆ 藏器宝库 · 破印抉择');
   const titleEl = createEl('h2', 'nc-vault-title', '藏器宝库');
@@ -158,7 +432,7 @@ export function mountVaultOfferModal(
     if (destroyed || !openState) {
       return;
     }
-    leaveBtn.blur();
+    leaveBtn.blur?.();
     invokeChoice('leave');
   };
 
@@ -174,35 +448,74 @@ export function mountVaultOfferModal(
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
   }
 
-  function hasHigherOpenDialog(): boolean {
+  function hasHigherOpenDialog(allowSameZEarlierActive = false): boolean {
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    let activeDialog: HTMLElement | null = null;
     if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]');
-      if (activeDialog !== null && activeDialog !== dialog) {
-        return true;
+      try {
+        activeDialog =
+          ((active as Element).closest('[role="dialog"]') as HTMLElement | null | undefined) ??
+          null;
+      } catch {
+        activeDialog = null;
       }
     }
+    const selfZ = getEffectiveZIndex(dialog, container) ?? 0;
+
     if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
-      let seenSelf = false;
-      for (let i = 0; i < dialogs.length; i += 1) {
-        const dlg = dialogs[i] as HTMLElement | undefined;
-        if (!dlg) {
-          continue;
+      let dialogs: ArrayLike<Element> | null = null;
+      try {
+        dialogs = container.querySelectorAll('[role="dialog"]');
+      } catch {
+        dialogs = null;
+      }
+      if (dialogs != null) {
+        let selfIdx = -1;
+        let activeDialogIdx = -1;
+        for (let i = 0; i < dialogs.length; i += 1) {
+          const dlg = dialogs[i] as HTMLElement | undefined;
+          if (!dlg) {
+            continue;
+          }
+          if (dlg === dialog) {
+            selfIdx = i;
+          }
+          if (activeDialog !== null && dlg === activeDialog) {
+            activeDialogIdx = i;
+          }
         }
-        if (dlg === dialog) {
-          seenSelf = true;
-          continue;
-        }
-        if (!seenSelf) {
-          continue;
-        }
-        const hiddenAncestor =
-          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-        if (!dlg.hidden && hiddenAncestor === null) {
-          return true;
+        if (selfIdx >= 0) {
+          for (let i = 0; i < dialogs.length; i += 1) {
+            const dlg = dialogs[i] as HTMLElement | undefined;
+            if (!dlg || dlg === dialog || !isElementVisible(dlg)) {
+              continue;
+            }
+            const otherZ = getEffectiveZIndex(dlg, container) ?? 0;
+            if (otherZ > selfZ || (otherZ === selfZ && i > selfIdx)) {
+              return true;
+            }
+          }
+          if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+            if (activeDialogIdx < 0) {
+              const selfRootZ = getEffectiveZIndex(dialog, null) ?? 0;
+              const activeRootZ = getEffectiveZIndex(activeDialog, null) ?? 0;
+              return activeRootZ >= selfRootZ;
+            }
+            if (allowSameZEarlierActive) {
+              const activeZ = getEffectiveZIndex(activeDialog, container) ?? 0;
+              if (activeZ >= selfZ) {
+                return true;
+              }
+            }
+          }
+          return false;
         }
       }
+    }
+    if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+      const selfRootZ = getEffectiveZIndex(dialog, null) ?? 0;
+      const activeRootZ = getEffectiveZIndex(activeDialog, null) ?? 0;
+      return activeRootZ >= selfRootZ;
     }
     return false;
   }
@@ -211,10 +524,16 @@ export function mountVaultOfferModal(
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing === true) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
-    if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
+    if (isEditableEventTarget(event.target) || hasHigherOpenDialog(true)) {
       return;
     }
 
@@ -228,7 +547,7 @@ export function mountVaultOfferModal(
       const focusables = getModalFocusables();
       if (focusables.length === 0) {
         event.preventDefault();
-        dialog.focus?.();
+        focusElementSafely(dialog);
         return;
       }
       const first = focusables[0];
@@ -236,17 +555,67 @@ export function mountVaultOfferModal(
       if (!first || !last) {
         return;
       }
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       const activeIndex = focusables.indexOf(active as HTMLButtonElement);
       const insideModal = activeIndex >= 0 || active === dialog;
+      let targetBtn: HTMLButtonElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
-          last.focus?.();
+          focusElementSafely(last);
+          targetBtn = last;
+        } else {
+          targetBtn = focusables[activeIndex - 1] ?? null;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
-        first.focus?.();
+        focusElementSafely(first);
+        targetBtn = first;
+      } else {
+        targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
+      }
+      if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
+        callbacks.onUiSound?.('focus');
+      }
+      return;
+    }
+
+    if (
+      code === 'ArrowLeft' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowRight' ||
+      code === 'ArrowDown' ||
+      key === 'ArrowLeft' ||
+      key === 'ArrowUp' ||
+      key === 'ArrowRight' ||
+      key === 'ArrowDown'
+    ) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      const focusables = getModalFocusables();
+      if (focusables.length === 0) {
+        focusElementSafely(dialog);
+        return;
+      }
+      const delta =
+        code === 'ArrowLeft' || code === 'ArrowUp' || key === 'ArrowLeft' || key === 'ArrowUp'
+          ? -1
+          : 1;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const curIdx = focusables.indexOf(active as HTMLButtonElement);
+      const nextIdx =
+        curIdx === -1
+          ? delta < 0
+            ? focusables.length - 1
+            : 0
+          : (curIdx + delta + focusables.length) % focusables.length;
+      const targetBtn = focusables[nextIdx];
+      if (targetBtn) {
+        focusElementSafely(targetBtn);
+        if (focusables.length > 1 || targetBtn !== active) {
+          callbacks.onUiSound?.('focus');
+        }
       }
       return;
     }
@@ -325,7 +694,7 @@ export function mountVaultOfferModal(
       if (destroyed || !openState) {
         return;
       }
-      btn.blur();
+      btn.blur?.();
       invokeChoice(config.choice);
     };
     btn.addEventListener('click', handleClick);
@@ -341,81 +710,117 @@ export function mountVaultOfferModal(
       return;
     }
     const wasOpen = openState;
-    if (prompt === null) {
+    if (prompt == null) {
+      if (!wasOpen && lastRenderSignature === null && backdrop.hidden) {
+        return;
+      }
+      const shouldRestore =
+        wasOpen && !hasHigherOpenDialog(true) && captureShouldRestoreFocusBeforeClose();
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
-        optionsWrap.replaceChildren();
+        replaceElementChildren(optionsWrap, []);
       }
       openState = false;
-      backdrop.hidden = true;
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
       lastRenderSignature = null;
       if (wasOpen) {
-        restoreFocus();
+        restoreFocus(shouldRestore);
       }
       return;
     }
 
     const signature = buildPromptSignature(prompt);
 
-    if (!wasOpen && typeof document !== 'undefined') {
-      const active: unknown = document.activeElement;
-      previouslyFocused = isFocusableLike(active) ? active : null;
+    if (!wasOpen) {
+      if (typeof document !== 'undefined') {
+        const active: unknown = document.activeElement ?? null;
+        previouslyFocused =
+          !hasHigherOpenDialog(false) &&
+          isFocusableLike(active) &&
+          !isDocumentRootElement(active) &&
+          !isNodeInside(backdrop, active)
+            ? active
+            : null;
+      }
     }
 
     openState = true;
-    backdrop.hidden = false;
 
     if (signature === lastRenderSignature) {
+      if (backdrop.hidden) {
+        backdrop.hidden = false;
+      }
       return;
     }
     lastRenderSignature = signature;
 
-    const activeBeforeRender = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeBeforeRender =
+      typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
+    const activeOwnedByExternal =
+      wasOpen &&
+      activeBeforeRender !== null &&
+      !isDocumentRootElement(activeBeforeRender) &&
+      !isNodeInside(backdrop, activeBeforeRender);
 
-    const walkLimit = prompt.alertRadius + 4;
-    const actualHostilityDelta = Math.max(0, prompt.plunderHostilityAfter - prompt.floorHostility);
-    const safeNearbyCount = Number.isFinite(prompt.nearbyAlertableCount)
-      ? Math.max(0, Math.floor(prompt.nearbyAlertableCount))
-      : 0;
+    const safeFloor = safeInt(prompt.floor, 1, 1);
+    const safeAlertRadius = safeInt(prompt.alertRadius, 0, 0);
+    const safeFloorHostility = safeInt(prompt.floorHostility, 0, 0);
+    const safePlunderHostilityAfter = safeInt(
+      prompt.plunderHostilityAfter,
+      0,
+      safeFloorHostility,
+    );
+    const walkLimit = safeAlertRadius + 4;
+    const actualHostilityDelta = Math.max(0, safePlunderHostilityAfter - safeFloorHostility);
+    const safeNearbyCount = safeInt(prompt.nearbyAlertableCount, 0, 0);
+    const safePlunderHeal = safeInt(prompt.plunderFallbackTotalHeal, 0, 0);
+    const safeSkimHeal = safeInt(prompt.skimFallbackHeal, 0, 0);
+    const hasHighTier = Boolean(prompt.hasUnownedHighTierRelic);
+    const hasCommon = Boolean(prompt.hasUnownedCommonRelic);
+    const hasSkimFallbackRelic = Boolean(
+      prompt.hasUnownedUncommonRelic ?? prompt.hasUnownedHighTierRelic,
+    );
 
-    titleEl.textContent = `第 ${prompt.floor} 层 · 藏器宝库`;
-    subtitleEl.textContent =
-      safeNearbyCount > 0
-        ? '青铜宝匣封印犹存，破印夺珍可求稀珍却惊动周边异兽，慎启偏匣则稳取常品而无敌意之虞。'
-        : actualHostilityDelta > 0
-          ? '青铜宝匣封印犹存，近邻无游荡敌兽，破印夺珍可求稀珍且不惊动追击（仅增本层敌意），慎启偏匣则稳取常品而无敌意之虞。'
-          : '青铜宝匣封印犹存，近邻无游荡敌兽且本层敌意已达上限，破印夺珍可不惊动追击直取稀珍，慎启偏匣则稳取常品。';
+    titleEl.textContent = `第 ${safeFloor} 层 · 藏器宝库`;
+    subtitleEl.textContent = buildVaultSubtitle({
+      hasHighTier,
+      hasCommon,
+      hasSkimFallbackRelic,
+      nearbyCount: safeNearbyCount,
+      hostilityDelta: actualHostilityDelta,
+    });
     metaEl.textContent =
       safeNearbyCount > 0
-        ? `本层敌意 ${prompt.floorHostility} · 惊动直距 ${prompt.alertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
-        : `本层敌意 ${prompt.floorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
+        ? `本层敌意 ${safeFloorHostility} · 惊动直距 ${safeAlertRadius} 格（步距上限 ${walkLimit} 格） · 附近可惊动非首领异兽 ${safeNearbyCount} 只`
+        : `本层敌意 ${safeFloorHostility} · 近邻无游荡敌兽 · 开启不会引动追击`;
 
     clearOptionListeners();
-    optionsWrap.replaceChildren();
 
     const plunderHealNote =
-      prompt.plunderFallbackTotalHeal > 0
-        ? `预计回复 +${prompt.plunderFallbackTotalHeal} 气血`
+      safePlunderHeal > 0
+        ? `预计回复 +${safePlunderHeal} 气血`
         : '当前存活成员已满血';
-    const plunderUpside = prompt.hasUnownedHighTierRelic
-      ? '▲ 增益：优先启封稀珍遗物（全拥则全队回血 +25% 并 +1 充能）。'
-      : prompt.hasUnownedCommonRelic
-        ? '▲ 增益：稀珍遗物已全拥，改启未持常品遗物（全拥则全队回血 +25% 并 +1 充能）。'
+    const plunderUpside = hasHighTier
+      ? '▲ 增益：优先启封稀珍遗物（若均已持有则改为全队回血 +25% 并 +1 充能）。'
+      : hasCommon
+        ? '▲ 增益：稀珍遗物已尽收，改启未持常品遗物（若均已持有则改为全队回血 +25% 并 +1 充能）。'
         : `▲ 增益：遗物已尽收，存活成员回血 +25%（${plunderHealNote}）并存活成员充能 +1。`;
 
     const hostilityNote =
       actualHostilityDelta > 0
-        ? `且本层敌意 +${actualHostilityDelta}（${prompt.floorHostility} → ${prompt.plunderHostilityAfter}）`
-        : `且本层敌意维持 ${prompt.plunderHostilityAfter}（已达宝库上限）`;
+        ? `且本层敌意 +${actualHostilityDelta}（${safeFloorHostility} → ${safePlunderHostilityAfter}）`
+        : `且本层敌意维持 ${safePlunderHostilityAfter}（已达宝库上限）`;
     const calmHostilityNote =
       actualHostilityDelta > 0
-        ? `仅本层敌意 +${actualHostilityDelta}（${prompt.floorHostility} → ${prompt.plunderHostilityAfter}）`
-        : `且本层敌意维持 ${prompt.plunderHostilityAfter}（已达宝库上限）`;
+        ? `仅本层敌意 +${actualHostilityDelta}（${safeFloorHostility} → ${safePlunderHostilityAfter}）`
+        : `且本层敌意维持 ${safePlunderHostilityAfter}（已达宝库上限）`;
     const plunderDownside =
       safeNearbyCount > 0
-        ? `▼ 风险：惊动直距 ${prompt.alertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
+        ? `▼ 风险：惊动直距 ${safeAlertRadius} 格内（步距 ≤ ${walkLimit} 格）共 ${safeNearbyCount} 只非首领异兽，${hostilityNote}；启封后宝匣即空。`
         : `▼ 权衡：近邻无游荡敌兽，开启不会引动追击，${calmHostilityNote}；启封后宝匣即空。`;
 
     const plunderBtn = buildOptionButton({
@@ -430,20 +835,44 @@ export function mountVaultOfferModal(
     });
 
     const skimHealNote =
-      prompt.skimFallbackHeal > 0
-        ? `预计回复 +${prompt.skimFallbackHeal} 气血`
+      safeSkimHeal > 0
+        ? `预计回复 +${safeSkimHeal} 气血`
         : '当前主战已满血';
-    const skimUpside = prompt.hasUnownedCommonRelic
+    const skimUpside = hasCommon
       ? '▲ 增益：优先取用常品遗物（全拥则主战回血 +15%）。全程零敌意增幅，适合低血稳健探路。'
-      : prompt.hasUnownedHighTierRelic
+      : hasSkimFallbackRelic
         ? '▲ 增益：常品遗物已全拥，改取未持遗物（全拥则主战回血 +15%）。稳健取珍而无敌意增幅。'
-        : `▲ 增益：遗物已尽收，主战回血 +15%（${skimHealNote}）。全程零敌意增幅，稳健休整。`;
+        : hasHighTier
+          ? `▲ 增益：偏匣已尽，主战回血 +15%（${skimHealNote}）。全程零敌意增幅，稳健休整。`
+          : `▲ 增益：遗物已尽收，主战回血 +15%（${skimHealNote}）。全程零敌意增幅，稳健休整。`;
 
-    const skimCalmLead =
-      safeNearbyCount > 0 ? '零敌意增幅、不惊动周边异兽' : '零敌意增幅';
-    const skimDownside = prompt.hasUnownedCommonRelic
-      ? `▼ 权衡：${skimCalmLead}，仅取偏匣常品而不启主匣稀珍；启封后宝匣即空。`
-      : `▼ 权衡：${skimCalmLead}；启封后宝匣即空。`;
+    let skimDownside: string;
+    if (safeNearbyCount > 0) {
+      if (hasCommon) {
+        skimDownside = hasHighTier
+          ? '▼ 权衡：零敌意增幅、不惊动周边异兽，仅取偏匣常品而不启主匣稀珍；启封后宝匣即空。'
+          : '▼ 权衡：零敌意增幅、不惊动周边异兽，仅取偏匣常品；启封后宝匣即空。';
+      } else if (hasHighTier) {
+        skimDownside = '▼ 权衡：零敌意增幅、不惊动周边异兽；启封后宝匣即空。';
+      } else if (hasSkimFallbackRelic) {
+        skimDownside = '▼ 权衡：零敌意增幅、不惊动周边异兽，仅取偏匣未持遗物；启封后宝匣即空。';
+      } else {
+        skimDownside =
+          '▼ 权衡：零敌意增幅、不惊动周边异兽，仅为主战回血而不触发全队回血与充能；启封后宝匣即空。';
+      }
+    } else if (hasCommon) {
+      skimDownside = hasHighTier
+        ? '▼ 权衡：仅取偏匣常品而不启主匣稀珍；启封后宝匣即空。'
+        : '▼ 权衡：仅取偏匣常品；启封后宝匣即空。';
+    } else if (hasSkimFallbackRelic) {
+      skimDownside = hasHighTier
+        ? '▼ 权衡：仅取偏匣未持遗物而不启主匣稀珍；启封后宝匣即空。'
+        : '▼ 权衡：仅取偏匣未持遗物；启封后宝匣即空。';
+    } else if (hasHighTier) {
+      skimDownside = '▼ 权衡：偏匣无新遗物，放弃主匣稀珍仅为主战回血；启封后宝匣即空。';
+    } else {
+      skimDownside = '▼ 权衡：仅为主战回血而不触发全队回血与充能；启封后宝匣即空。';
+    }
 
     const skimBtn = buildOptionButton({
       choice: 'skim',
@@ -457,17 +886,21 @@ export function mountVaultOfferModal(
     });
 
     currentOptionButtons = [plunderBtn, skimBtn];
-    optionsWrap.appendChild(plunderBtn);
-    optionsWrap.appendChild(skimBtn);
+    replaceElementChildren(optionsWrap, currentOptionButtons);
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
 
-    if (!wasOpen) {
-      (currentOptionButtons[0] ?? leaveBtn).focus?.();
-    } else if (!hadFocusOnLeave) {
-      const clampedIdx =
-        prevFocusedIdx >= 0
-          ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
-          : 0;
-      (currentOptionButtons[clampedIdx] ?? leaveBtn).focus?.();
+    if (!hasHigherOpenDialog(wasOpen)) {
+      if (!wasOpen) {
+        focusElementSafely(currentOptionButtons[0] ?? leaveBtn);
+      } else if (!hadFocusOnLeave && !activeOwnedByExternal) {
+        const clampedIdx =
+          prevFocusedIdx >= 0
+            ? Math.min(prevFocusedIdx, Math.max(0, currentOptionButtons.length - 1))
+            : 0;
+        focusElementSafely(currentOptionButtons[clampedIdx] ?? leaveBtn);
+      }
     }
   }
 
@@ -480,17 +913,25 @@ export function mountVaultOfferModal(
       return;
     }
     const wasOpen = openState;
+    const shouldRestore =
+      wasOpen && !hasHigherOpenDialog(true) && captureShouldRestoreFocusBeforeClose();
     destroyed = true;
     openState = false;
     lastRenderSignature = null;
     clearOptionListeners();
     leaveBtn.removeEventListener('click', onLeaveClick);
-    if (hasWindowListeners && typeof window !== 'undefined') {
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
     backdrop.remove();
     if (wasOpen) {
-      restoreFocus();
+      restoreFocus(shouldRestore);
+    } else {
+      previouslyFocused = null;
     }
   }
 

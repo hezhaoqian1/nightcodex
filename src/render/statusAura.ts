@@ -1891,9 +1891,10 @@ export function drawUnitStatusAuras(
     (hasVulnerable ? 1 : 0) +
     (hasChargeLock ? 1 : 0) +
     (hasSeal ? 1 : 0) +
-    (hasEcho ? 1 : 0);
+    (hasEcho ? 1 : 0) +
+    (hasLowHpCrisis ? 1 : 0);
 
-  if (activeCount === 0 && !hasLowHpCrisis) {
+  if (activeCount === 0) {
     return;
   }
 

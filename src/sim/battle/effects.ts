@@ -12,6 +12,7 @@ import {
   ENEMY_ALL_BACK_ROW_BP,
   computeIntegerSkillDamage,
 } from './damage';
+import { MAX_SAFE_ENEMY_HOSTILITY, applyEnemyHostilityDelta } from './hostilityRelief';
 import {
   consumeRelicStatusBonus,
   markOnceKeysConsumed,
@@ -92,6 +93,8 @@ export interface StructuredSkillParams {
   readonly triggeredOnceKeys?: Set<string>;
   readonly brokenEnemyUids?: Set<string>;
   readonly enemyAdvantageHitsByUid?: Map<string, number>;
+  readonly hostilityReliefByUid?: Map<string, number>;
+  readonly weaknessAttemptedUids?: Set<string>;
   readonly breakWeaknessEnemyStacks?: number;
   readonly breakWeaknessSelfStacks?: number;
   readonly bossHpFloor?: BossHpFloor;
@@ -134,6 +137,7 @@ export interface EchoDischargeParams {
   readonly echoDamageBp?: number;
   readonly defenseBp?: number;
   readonly brokenEnemyUids?: Set<string>;
+  readonly weaknessAttemptedUids?: Set<string>;
   readonly breakWeaknessEnemyStacks?: number;
   readonly breakWeaknessSelfStacks?: number;
   readonly bossHpFloor?: BossHpFloor;
@@ -273,9 +277,13 @@ function applyStatusWithEvent(
   statusId: string,
   stacks: number,
   events: SimEvent[],
+  weaknessAttemptedUids?: Set<string>,
 ): CreatureInstance {
   if (unit.hp <= 0 || stacks <= 0) {
     return unit;
+  }
+  if (statusId === STATUS_WEAKNESS) {
+    weaknessAttemptedUids?.add(unit.uid);
   }
   const mutation = addStatusStacks(unit, statusId, stacks);
   if (mutation.addedStacks <= 0) {
@@ -578,7 +586,15 @@ export function executeStructuredSkillEffects(
       if (defenderSide === 'enemy' && breakSelfWeaknessBonus > 0) {
         const casterNow = getCaster();
         if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
-          updateCaster(applyStatusWithEvent(casterNow, STATUS_WEAKNESS, breakSelfWeaknessBonus, events));
+          updateCaster(
+            applyStatusWithEvent(
+              casterNow,
+              STATUS_WEAKNESS,
+              breakSelfWeaknessBonus,
+              events,
+              params.weaknessAttemptedUids,
+            ),
+          );
         }
       }
     }
@@ -596,7 +612,13 @@ export function executeStructuredSkillEffects(
     if (defenderSide === 'enemy' && !dmg.fainted && updatedTarget.hp > 0) {
       const bonusWeakness = dmg.shieldBroken ? breakEnemyWeaknessBonus : 0;
       if (bonusWeakness > 0) {
-        updatedTarget = applyStatusWithEvent(updatedTarget, STATUS_WEAKNESS, bonusWeakness, events);
+        updatedTarget = applyStatusWithEvent(
+          updatedTarget,
+          STATUS_WEAKNESS,
+          bonusWeakness,
+          events,
+          params.weaknessAttemptedUids,
+        );
       }
     }
 
@@ -790,27 +812,47 @@ export function executeStructuredSkillEffects(
         const stacks = clampInt(eff.stacks + relicStatusBonus, 1, 99);
         if (eff.target === 'self') {
           if (caster.hp > 0) {
-            updateCaster(applyStatusWithEvent(caster, eff.statusId, stacks, events));
+            updateCaster(
+              applyStatusWithEvent(caster, eff.statusId, stacks, events, params.weaknessAttemptedUids),
+            );
           }
         } else if (eff.target === 'ally_all') {
           for (let i = 0; i < allies.length; i += 1) {
             const ally = allies[i];
             if (ally != null && Number.isFinite(ally.hp) && ally.hp > 0) {
-              allies[i] = applyStatusWithEvent(ally, eff.statusId, stacks, events);
+              allies[i] = applyStatusWithEvent(
+                ally,
+                eff.statusId,
+                stacks,
+                events,
+                params.weaknessAttemptedUids,
+              );
             }
           }
         } else if (eff.target === 'enemy_all') {
           for (let i = 0; i < opponents.length; i += 1) {
             const opp = opponents[i];
             if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
-              opponents[i] = applyStatusWithEvent(opp, eff.statusId, stacks, events);
+              opponents[i] = applyStatusWithEvent(
+                opp,
+                eff.statusId,
+                stacks,
+                events,
+                params.weaknessAttemptedUids,
+              );
             }
           }
         } else {
           for (const oppIdx of params.targetIndices) {
             const opp = opponents[oppIdx];
             if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
-              opponents[oppIdx] = applyStatusWithEvent(opp, eff.statusId, stacks, events);
+              opponents[oppIdx] = applyStatusWithEvent(
+                opp,
+                eff.statusId,
+                stacks,
+                events,
+                params.weaknessAttemptedUids,
+              );
             }
           }
         }
@@ -898,6 +940,7 @@ export function executeStructuredSkillEffects(
                     STATUS_WEAKNESS,
                     clampInt(clampInt(stacks, 1, 3) + selfDetonateWaveWeakBonus, 1, 5),
                     events,
+                    params.weaknessAttemptedUids,
                   );
                 }
               }
@@ -970,6 +1013,7 @@ export function executeStructuredSkillEffects(
                   STATUS_WEAKNESS,
                   clampInt(clampInt(stacks, 1, 3) + targetDetonateWaveWeakBonus, 1, 5),
                   events,
+                  params.weaknessAttemptedUids,
                 );
               }
             }
@@ -1032,13 +1076,20 @@ export function executeStructuredSkillEffects(
                   STATUS_WEAKNESS,
                   breakEnemyWeaknessBonus,
                   events,
+                  params.weaknessAttemptedUids,
                 );
               }
               if (breakSelfWeaknessBonus > 0) {
                 const casterNow = getCaster();
                 if (casterNow != null && Number.isFinite(casterNow.hp) && casterNow.hp > 0) {
                   updateCaster(
-                    applyStatusWithEvent(casterNow, STATUS_WEAKNESS, breakSelfWeaknessBonus, events),
+                    applyStatusWithEvent(
+                      casterNow,
+                      STATUS_WEAKNESS,
+                      breakSelfWeaknessBonus,
+                      events,
+                      params.weaknessAttemptedUids,
+                    ),
                   );
                 }
               }
@@ -1074,10 +1125,18 @@ export function executeStructuredSkillEffects(
         for (const oppIdx of calmIndices) {
           const opp = opponents[oppIdx];
           if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
-            opponents[oppIdx] = {
-              ...opp,
-              hostility: Math.max(0, opp.hostility - reduction),
-            };
+            opponents[oppIdx] =
+              params.casterSide === 'player'
+                ? applyEnemyHostilityDelta(
+                    opp,
+                    -reduction,
+                    params.hostilityReliefByUid,
+                    MAX_SAFE_ENEMY_HOSTILITY,
+                  )
+                : {
+                    ...opp,
+                    hostility: Math.max(0, opp.hostility - reduction),
+                  };
           }
         }
         break;
@@ -1228,7 +1287,13 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
       params.brokenEnemyUids?.add(target.uid);
       const enemyWeakBonus = clampInt(params.breakWeaknessEnemyStacks ?? 0, 0, 5, 0);
       if (enemyWeakBonus > 0 && !dmg.fainted && updatedTarget.hp > 0) {
-        updatedTarget = applyStatusWithEvent(updatedTarget, STATUS_WEAKNESS, enemyWeakBonus, params.events);
+        updatedTarget = applyStatusWithEvent(
+          updatedTarget,
+          STATUS_WEAKNESS,
+          enemyWeakBonus,
+          params.events,
+          params.weaknessAttemptedUids,
+        );
       }
       const selfWeakBonus = clampInt(params.breakWeaknessSelfStacks ?? 0, 0, 5, 0);
       const srcAfter = allies[params.sourceIndex];
@@ -1238,6 +1303,7 @@ export function dischargePendingEcho(params: EchoDischargeParams): EchoDischarge
           STATUS_WEAKNESS,
           selfWeakBonus,
           params.events,
+          params.weaknessAttemptedUids,
         );
       }
     }

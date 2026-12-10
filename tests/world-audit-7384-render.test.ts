@@ -753,21 +753,19 @@ describe('Audit 7384 #2 [P1] + #6 [P2] render geometry regressions', () => {
           `floor ${marker}@${ts}px naive radius ${maxNaive.toFixed(3)} must stay < inlayInner ${inlayInner.toFixed(3)}`,
         ).toBeLessThan(inlayInner);
 
-        if (ts <= 27 || ts >= 30 || marker !== 'exit') {
-          expect(
-            maxExact,
-            `floor ${marker}@${ts}px exact stroked radius ${maxExact.toFixed(3)} must stay < inlayInner ${inlayInner.toFixed(3)}`,
-          ).toBeLessThan(inlayInner);
-        }
+        expect(
+          maxExact,
+          `floor ${marker}@${ts}px exact stroked radius ${maxExact.toFixed(3)} must stay < inlayInner ${inlayInner.toFixed(3)}`,
+        ).toBeLessThan(inlayInner);
         expect(
           maxExact,
           `floor ${marker}@${ts}px exact stroked radius must stay < ringR ${ringR.toFixed(3)}`,
         ).toBeLessThan(ringR);
 
-        if (ts === 28 || ts === 32 || ts === 40 || ts === 48 || ts === 54 || ts === 64) {
+        if (ts === 28 || ts === 30 || ts === 32 || ts === 40 || ts === 48 || ts === 54 || ts === 64) {
           const refSpy = createSpyCtx();
           drawRoomMarker(refSpy.ctx, marker, cx, cy, ts * 0.48, {
-            lineWidth: Math.max(1.35, 1.7 * scale),
+            lineWidth: ts < 30 ? Math.max(0.9, 1.7 * scale) : Math.max(1.35, 1.7 * scale),
           });
           expect(emblemPaints, `floor ${marker}@${ts}px must stay 0-ULP bit-identical`).toEqual(
             refSpy.paints,

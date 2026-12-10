@@ -1,0 +1,2049 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import { summarizeMetaChronicle, type MetaChronicleSummary } from '../src/save/chronicle';
+import { createDefaultMetaProgress } from '../src/save/progression';
+import {
+  mountAltarOfferModal,
+  type AltarOfferModalView,
+} from '../src/ui/altarOfferModal';
+import { mountBaseCampOverlay } from '../src/ui/baseCampOverlay';
+import type { BaseCampView } from '../src/ui/baseCampView';
+import { mountChronicleModal } from '../src/ui/chronicleModal';
+import { mountCodexModal } from '../src/ui/codexModal';
+import {
+  mountEliteTrialModal,
+  type EliteTrialModalView,
+} from '../src/ui/eliteTrialModal';
+import {
+  mountPactReplaceModal,
+  type PactReplaceRequest,
+} from '../src/ui/pactReplaceModal';
+import type { CodexView, UnitView } from '../src/ui/viewModel';
+
+// =============================================================================
+// Minimal Headless DOM Harness
+// =============================================================================
+
+interface ListenerEntry {
+  readonly type: string;
+  readonly fn: (ev: unknown) => void;
+  readonly capture: boolean;
+}
+
+let activeHost: FakeElement | null = null;
+let activeDoc: { activeElement: FakeElement | null } | null = null;
+
+class FakeElement {
+  public readonly tagName: string;
+  public id = '';
+  public className = '';
+  public type = '';
+  public title = '';
+  public rows = 0;
+  public tabIndex = -1;
+  public hidden = false;
+  public disabled = false;
+  public readOnly = false;
+  public value = '';
+  public placeholder = '';
+  public width = 0;
+  public height = 0;
+  public scrollTop = 0;
+  public scrollHeight = 0;
+  public clientHeight = 0;
+  public isContentEditable = false;
+  public parentNode: FakeElement | null = null;
+  public readonly style: Record<string, string> = {};
+  public readonly dataset: Record<string, string | undefined> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly children: FakeElement[] = [];
+  public readonly listeners: ListenerEntry[] = [];
+  private _text = '';
+
+  public readonly classList = {
+    add: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, true);
+      }
+    },
+    remove: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, false);
+      }
+    },
+    contains: (token: string): boolean =>
+      this.className.split(/\s+/).filter(Boolean).includes(token),
+    toggle: (token: string, force?: boolean): boolean => {
+      const list = this.className.split(/\s+/).filter(Boolean);
+      const has = list.includes(token);
+      const want = force === undefined ? !has : force;
+      if (want && !has) list.push(token);
+      if (!want && has) list.splice(list.indexOf(token), 1);
+      this.className = list.join(' ');
+      return want;
+    },
+  };
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) return this._text;
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }
+  public set textContent(v: string) {
+    this._text = v;
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+  }
+
+  public get isConnected(): boolean {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur === activeHost) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  public contains(node: unknown): boolean {
+    let cur = node as FakeElement | null;
+    while (cur !== null && cur !== undefined) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  public appendChild<T extends FakeElement>(child: T): T {
+    if (child.parentNode !== null) {
+      const idx = child.parentNode.children.indexOf(child);
+      if (idx >= 0) child.parentNode.children.splice(idx, 1);
+    }
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public insertBefore<T extends FakeElement>(child: T, ref: FakeElement | null): T {
+    if (child.parentNode !== null) {
+      const prevIdx = child.parentNode.children.indexOf(child);
+      if (prevIdx >= 0) child.parentNode.children.splice(prevIdx, 1);
+    }
+    child.parentNode = this;
+    const idx = ref !== null ? this.children.indexOf(ref) : -1;
+    if (idx >= 0) {
+      this.children.splice(idx, 0, child);
+    } else {
+      this.children.push(child);
+    }
+    return child;
+  }
+
+  public removeChild(child: FakeElement): void {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public remove(): void {
+    if (this.parentNode !== null) this.parentNode.removeChild(this);
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.attributes.set(name, String(value));
+    if (name === 'id') this.id = String(value);
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public getAttributeNames(): string[] {
+    return Array.from(this.attributes.keys());
+  }
+
+  public removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  public addEventListener(
+    type: string,
+    fn: (ev: unknown) => void,
+    options?: boolean | { readonly capture?: boolean; readonly passive?: boolean },
+  ): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    this.listeners.push({ type, fn, capture });
+  }
+
+  public removeEventListener(
+    type: string,
+    fn: (ev: unknown) => void,
+    options?: boolean | { readonly capture?: boolean; readonly passive?: boolean },
+  ): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const idx = this.listeners.findIndex(
+      (l) => l.type === type && l.fn === fn && l.capture === capture,
+    );
+    if (idx >= 0) this.listeners.splice(idx, 1);
+  }
+
+  public dispatchEvent(ev: { type: string; target?: unknown }): void {
+    const eventObj = ev.target === undefined ? { ...ev, target: this } : ev;
+    for (const l of [...this.listeners]) {
+      if (l.type === ev.type) l.fn(eventObj);
+    }
+  }
+
+  public click(): void {
+    this.dispatchEvent({ type: 'click', target: this });
+  }
+
+  public focus(): void {
+    if (activeDoc) activeDoc.activeElement = this;
+    this.dispatchEvent({ type: 'focus', target: this });
+  }
+
+  public blur(): void {
+    if (activeDoc && activeDoc.activeElement === this) activeDoc.activeElement = null;
+    this.dispatchEvent({ type: 'blur', target: this });
+  }
+
+  public select(): void {}
+  public scrollIntoView(): void {}
+
+  public getClientRects(): readonly { readonly width: number; readonly height: number }[] {
+    if (this.hidden || this.closest('[hidden]') !== null) {
+      return [];
+    }
+    return [{ width: 64, height: 28 }];
+  }
+
+  public getBoundingClientRect(): {
+    readonly left: number;
+    readonly top: number;
+    readonly width: number;
+    readonly height: number;
+  } {
+    return { left: 0, top: 0, width: 64, height: 28 };
+  }
+
+  public closest(selector: string): FakeElement | null {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (selector === '[role="dialog"]' && cur.getAttribute('role') === 'dialog') return cur;
+      if (selector === '[hidden]' && cur.hidden) return cur;
+      if (
+        selector === 'button[data-slot-index]' &&
+        cur.tagName === 'BUTTON' &&
+        cur.dataset.slotIndex !== undefined
+      ) {
+        return cur;
+      }
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  public querySelectorAll(selector: string): FakeElement[] {
+    if (selector === '[role="dialog"]') {
+      return this.findAll((el) => el.getAttribute('role') === 'dialog');
+    }
+    if (selector === 'button') {
+      return this.findAll((el) => el.tagName === 'BUTTON');
+    }
+    if (selector === 'button:not([disabled]), [tabindex]:not([tabindex="-1"])') {
+      return this.findAll(
+        (el) => (el.tagName === 'BUTTON' && !el.disabled) || el.tabIndex >= 0,
+      );
+    }
+    if (selector.includes('input:not([disabled])')) {
+      return this.findAll((el) => {
+        if (el.disabled) return false;
+        if (
+          el.tagName === 'BUTTON' ||
+          el.tagName === 'INPUT' ||
+          el.tagName === 'SELECT' ||
+          el.tagName === 'TEXTAREA'
+        ) {
+          return true;
+        }
+        if (el.getAttribute('href') !== null) return true;
+        return el.tabIndex >= 0;
+      });
+    }
+    return [];
+  }
+
+  public getContext(): CanvasRenderingContext2D | null {
+    return null;
+  }
+
+  public findAll(pred: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    if (pred(this)) out.push(this);
+    for (const c of this.children) out.push(...c.findAll(pred));
+    return out;
+  }
+
+  public findByClass(token: string): FakeElement | null {
+    return this.findAll((el) => el.classList.contains(token))[0] ?? null;
+  }
+
+  public findAllByClass(token: string): FakeElement[] {
+    return this.findAll((el) => el.classList.contains(token));
+  }
+}
+
+const DOM_KEYS = [
+  'document',
+  'window',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLButtonElement',
+] as const;
+
+interface SyntheticKeyEvent {
+  readonly key: string;
+  readonly code: string;
+  readonly shiftKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly metaKey?: boolean;
+  readonly altKey?: boolean;
+  readonly repeat?: boolean;
+  readonly isComposing?: boolean;
+  readonly target?: EventTarget | null;
+  defaultPrevented: boolean;
+  propagationStopped: boolean;
+  immediatePropagationStopped: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+  stopImmediatePropagation(): void;
+}
+
+interface InstalledDom {
+  readonly host: FakeElement;
+  readonly doc: { activeElement: FakeElement | null };
+  dispatchWindowKeyDown(init: {
+    readonly key: string;
+    readonly code?: string;
+    readonly shiftKey?: boolean;
+    readonly ctrlKey?: boolean;
+    readonly metaKey?: boolean;
+    readonly altKey?: boolean;
+    readonly repeat?: boolean;
+    readonly isComposing?: boolean;
+    readonly defaultPrevented?: boolean;
+    readonly target?: EventTarget | null;
+  }): SyntheticKeyEvent;
+  restore(): void;
+}
+
+let activeDom: InstalledDom | null = null;
+
+function installFakeDom(): InstalledDom {
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of DOM_KEYS) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+
+  const host = new FakeElement('div');
+  const winListeners: ListenerEntry[] = [];
+  const doc = {
+    activeElement: null as FakeElement | null,
+    body: new FakeElement('body'),
+    addEventListener() {},
+    removeEventListener() {},
+    createElement: (tag: string) => new FakeElement(tag),
+  };
+
+  activeHost = host;
+  activeDoc = doc;
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    location: { search: '' },
+    addEventListener(
+      type: string,
+      fn: (ev: unknown) => void,
+      options?: boolean | { readonly capture?: boolean },
+    ) {
+      const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+      winListeners.push({ type, fn, capture });
+    },
+    removeEventListener(
+      type: string,
+      fn: (ev: unknown) => void,
+      options?: boolean | { readonly capture?: boolean },
+    ) {
+      const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+      const idx = winListeners.findIndex(
+        (l) => l.type === type && l.fn === fn && l.capture === capture,
+      );
+      if (idx >= 0) winListeners.splice(idx, 1);
+    },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame() {},
+  };
+
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Node', {
+    value: FakeElement,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'Element', {
+    value: FakeElement,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'HTMLElement', {
+    value: FakeElement,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'HTMLButtonElement', {
+    value: FakeElement,
+    configurable: true,
+    writable: true,
+  });
+
+  return {
+    host,
+    doc,
+    dispatchWindowKeyDown(init) {
+      const ev: SyntheticKeyEvent = {
+        key: init.key,
+        code: init.code ?? init.key,
+        shiftKey: init.shiftKey ?? false,
+        ctrlKey: init.ctrlKey ?? false,
+        metaKey: init.metaKey ?? false,
+        altKey: init.altKey ?? false,
+        repeat: init.repeat ?? false,
+        isComposing: init.isComposing ?? false,
+        target: init.target !== undefined ? init.target : (doc.activeElement as unknown as EventTarget | null),
+        defaultPrevented: init.defaultPrevented ?? false,
+        propagationStopped: false,
+        immediatePropagationStopped: false,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+        stopPropagation() {
+          this.propagationStopped = true;
+        },
+        stopImmediatePropagation() {
+          this.propagationStopped = true;
+          this.immediatePropagationStopped = true;
+        },
+      };
+      for (const l of [...winListeners]) {
+        if (l.type === 'keydown') {
+          l.fn(ev);
+          if (ev.immediatePropagationStopped) break;
+        }
+      }
+      return ev;
+    },
+    restore() {
+      activeHost = null;
+      activeDoc = null;
+      for (const key of DOM_KEYS) {
+        const desc = saved.get(key);
+        if (desc === undefined) {
+          Reflect.deleteProperty(globalThis, key);
+        } else {
+          Object.defineProperty(globalThis, key, desc);
+        }
+      }
+    },
+  };
+}
+
+// =============================================================================
+// Minimal Fixtures
+// =============================================================================
+
+function createAltarFixture(): AltarOfferModalView {
+  return {
+    altarId: 'altar_tab_test',
+    floor: 2,
+    kind: 'charge_pact',
+    hpCostPct: 20,
+    livingCount: 2,
+    totalHpSacrificed: 24,
+    anyClampedToOneHp: false,
+    memberPreviews: [
+      { name: '苔蚀兽', currentHp: 60, maxHp: 60, hpLoss: 12, hpAfter: 48 },
+      { name: '竹影兽', currentHp: 60, maxHp: 60, hpLoss: 12, hpAfter: 48 },
+    ],
+    blessingHeadline: '全员战初充能 +1',
+    blessingDetail: '本局每战开场全队存活异兽额外获得 1 点充能。',
+  };
+}
+
+function createEliteTrialFixture(): EliteTrialModalView {
+  return {
+    eliteTrialId: 'trial_tab_test',
+    floor: 3,
+    kind: 'ember_crucible',
+    rewardKind: 'rare_relic',
+    floorHostility: 25,
+    enemyPreviewNames: ['烬角兽', '炉心兽'],
+  };
+}
+
+function createCodexFixture(): CodexView {
+  return {
+    totalSpecies: 36,
+    discoveredCount: 2,
+    boundSpeciesCount: 1,
+    completionPct: 3,
+    globalBonusSummary: '已结契 1/36，全员属性 +0.5%',
+    globalBonusPct: 0.5,
+    nextTarget: null,
+    entries: [
+      {
+        speciesId: 'corrode_moss',
+        name: '苔蚀兽',
+        clan: 'corrode',
+        element: 'wood',
+        discovered: true,
+        boundCount: 1,
+        rarity: 'common',
+        lore: '潜行苔隙，以蚀雾软化甲壳。',
+        signatureAffixes: [],
+        bondHint: '叠虚弱后按 [P] 结契',
+        minFloor: 1,
+        floors: [1],
+        habitatLabel: '第 1 层',
+      },
+      {
+        speciesId: 'seal_bamboo',
+        name: '简印兽',
+        clan: 'seal',
+        element: 'wood',
+        discovered: true,
+        boundCount: 0,
+        rarity: 'common',
+        lore: '竹简刻印护体，稳守前排。',
+        signatureAffixes: [],
+        bondHint: '破盾后结契率更高',
+        minFloor: 1,
+        floors: [1, 2],
+        habitatLabel: '第 1–2 层',
+      },
+    ],
+  };
+}
+
+function createBaseCampFixture(): BaseCampView {
+  const chronicle = summarizeMetaChronicle(createDefaultMetaProgress());
+  return {
+    codexBoundCount: 3,
+    codexTotalSpecies: CONTENT_PACK.species.length,
+    globalBonusPct: 1.5,
+    globalBonusSummary: '已结契 3/36，全员气血/攻/防 +1.5%',
+    runsAttempted: 1,
+    runsCompleted: 0,
+    bestFloor: 2,
+    maxPartySize: 3,
+    defaultStarterIds: ['corrode_moss', 'seal_bamboo'],
+    selectedStarterIds: ['corrode_moss', 'seal_bamboo'],
+    unlockedCount: 2,
+    lockedCount: 0,
+    starters: [
+      {
+        speciesId: 'corrode_moss',
+        name: '苔蚀兽',
+        clan: 'corrode',
+        element: 'wood',
+        rarity: 'common',
+        roleLabel: '侵蚀·削甲',
+        habitatLabel: '第 1 层',
+        minFloor: 1,
+        maxHp: 58,
+        atk: 12,
+        def: 8,
+        spd: 11,
+        state: 'selected',
+        selectedSlotNumber: 1,
+        unlockConditionLabel: '初始首发',
+        unlockProgressLabel: null,
+        unlockedJustNow: false,
+        discovered: true,
+      },
+      {
+        speciesId: 'seal_bamboo',
+        name: '简印兽',
+        clan: 'seal',
+        element: 'wood',
+        rarity: 'common',
+        roleLabel: '叠印·厚盾',
+        habitatLabel: '第 1 层',
+        minFloor: 1,
+        maxHp: 64,
+        atk: 10,
+        def: 12,
+        spd: 9,
+        state: 'selected',
+        selectedSlotNumber: 2,
+        unlockConditionLabel: '初始首发',
+        unlockProgressLabel: null,
+        unlockedJustNow: false,
+        discovered: true,
+      },
+    ],
+    lastRun: null,
+    selectedDifficultyId: 'standard',
+    selectedStartingRelicId: null,
+    chronicle,
+  };
+}
+
+function createChronicleFixture(withRecentRun = true): MetaChronicleSummary {
+  const base = summarizeMetaChronicle(createDefaultMetaProgress());
+  if (!withRecentRun) {
+    return base;
+  }
+  return {
+    ...base,
+    totalRuns: 1,
+    totalVictories: 1,
+    winRateBp: 10000,
+    bestFloor: 5,
+    bestWinStreak: 1,
+    currentBestStreak: 1,
+    fastestVictoryTurns: 18,
+    recentRuns: [
+      {
+        runNumber: 1,
+        seed: 202604,
+        outcome: 'victory',
+        difficulty: 'standard',
+        maxFloor: 5,
+        turns: 18,
+        defeatedCount: 10,
+        bondedCount: 3,
+        partySpeciesIds: ['corrode_moss', 'seal_bamboo'],
+        relicIds: [],
+      },
+    ],
+  };
+}
+
+function makeUnitView(
+  instanceId: string,
+  speciesId: string,
+  name: string,
+  hp: number,
+  maxHp: number,
+  isActive: boolean,
+): UnitView {
+  return {
+    instanceId,
+    speciesId,
+    name,
+    clan: 'corrode',
+    element: 'wood',
+    side: 'ally',
+    row: isActive ? 'front' : 'back',
+    isActive,
+    isBoss: false,
+    hp,
+    maxHp,
+    shield: 0,
+    weakness: 0,
+    hostility: 0,
+    charge: 0,
+    maxCharge: 4,
+    spd: 10,
+    affixes: [],
+  };
+}
+
+function createPactReplaceFixture(allLocked = false): PactReplaceRequest {
+  return {
+    targetIndex: 0,
+    targetName: '幽铃兽',
+    targetSpeciesId: 'echo_chime',
+    targetClan: 'echo',
+    targetElement: 'metal',
+    targetAlreadyInCodex: false,
+    chancePct: 72,
+    recommendedSlotIndex: allLocked ? -1 : 1,
+    slots: [
+      {
+        slotIndex: 0,
+        unit: makeUnitView('u0', 'corrode_moss', '苔蚀兽', 50, 58, true),
+        isLivingActive: true,
+        isRecommended: false,
+      },
+      {
+        slotIndex: 1,
+        unit: makeUnitView('u1', 'seal_bamboo', '简印兽', 32, 64, false),
+        isLivingActive: allLocked,
+        isRecommended: !allLocked,
+      },
+      {
+        slotIndex: 2,
+        unit: makeUnitView('u2', 'ember_candle', '残烛兽', 45, 52, false),
+        isLivingActive: allLocked,
+        isRecommended: false,
+      },
+    ],
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  activeDom?.restore();
+  activeDom = null;
+});
+
+// =============================================================================
+// 1. AltarOfferModal Tab/Shift+Tab Focus Audio
+// =============================================================================
+
+describe('AltarOfferModal Tab/Shift+Tab focus audio parity', () => {
+  it('fires onUiSound("focus") on wrapping & non-wrapping Tab/Shift+Tab and stays silent on closed/single/zero focusables', () => {
+    activeDom = installFakeDom();
+    const onChoose = vi.fn();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose,
+      onUiSound,
+    });
+
+    try {
+      // Closed modal: Tab/Shift+Tab stay silent
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      modal.update(createAltarFixture());
+      const dialog = activeDom.host.findByClass('nc-altar-card')!;
+      const options = activeDom.host.findAllByClass('nc-altar-option');
+      const leaveBtn = activeDom.host.findByClass('nc-altar-leave-btn')!;
+      expect(options).toHaveLength(2);
+      expect(activeDom.doc.activeElement).toBe(options[0]);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Non-wrapping forward Tab from options[0] -> stops propagation, does not preventDefault, fires focus
+      const nonWrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(nonWrapFwd.defaultPrevented).toBe(false);
+      expect(nonWrapFwd.propagationStopped).toBe(true);
+      expect(nonWrapFwd.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Non-wrapping Shift+Tab from options[1] -> stops propagation, does not preventDefault, fires focus
+      options[1]!.focus();
+      const nonWrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(nonWrapBack.defaultPrevented).toBe(false);
+      expect(nonWrapBack.propagationStopped).toBe(true);
+      expect(nonWrapBack.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Wrapping Shift+Tab from options[0] -> prevents default, focuses leaveBtn, fires focus
+      options[0]!.focus();
+      const wrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Wrapping forward Tab from leaveBtn -> prevents default, focuses options[0], fires focus
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(options[0]);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+      expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
+
+      // Single focusable already focused -> stays silent
+      options[0]!.disabled = true;
+      options[1]!.disabled = true;
+      leaveBtn.focus();
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Single focusable when focus starts on dialog or outside -> moving into sole button fires focus
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Zero focusables -> focuses dialog & stays silent
+      leaveBtn.disabled = true;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(activeDom.doc.activeElement).toBe(dialog);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('stays silent under defaultPrevented, IME isComposing/Process, modifiers, higher dialog, omitted onUiSound, and headless DOM', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+      onUiSound,
+    });
+
+    try {
+      modal.update(createAltarFixture());
+      onUiSound.mockClear();
+
+      for (const init of [
+        { key: 'Tab', code: 'Tab', defaultPrevented: true },
+        { key: 'Tab', code: 'Tab', isComposing: true },
+        { key: 'Process', code: 'Tab' },
+        { key: 'Tab', code: 'Tab', ctrlKey: true },
+        { key: 'Tab', code: 'Tab', metaKey: true },
+        { key: 'Tab', code: 'Tab', altKey: true },
+      ]) {
+        const res = activeDom.dispatchWindowKeyDown(init);
+        expect(res.propagationStopped).toBe(false);
+      }
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      const resHigher = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(resHigher.propagationStopped).toBe(false);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    const bareModal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      bareModal.update(createAltarFixture());
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      }).not.toThrow();
+    } finally {
+      bareModal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 2. EliteTrialModal Tab/Shift+Tab Focus Audio
+// =============================================================================
+
+describe('EliteTrialModal Tab/Shift+Tab focus audio parity', () => {
+  it('fires onUiSound("focus") on wrapping & non-wrapping Tab/Shift+Tab and stays silent on closed/single/zero focusables', () => {
+    activeDom = installFakeDom();
+    const onChoose = vi.fn();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose,
+      onUiSound,
+    });
+
+    try {
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      modal.update(createEliteTrialFixture());
+      const dialog = activeDom.host.findByClass('nc-elite-trial-card')!;
+      const options = activeDom.host.findAllByClass('nc-elite-trial-option');
+      const leaveBtn = activeDom.host.findByClass('nc-elite-trial-leave-btn')!;
+      expect(options).toHaveLength(2);
+      expect(activeDom.doc.activeElement).toBe(options[0]);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Non-wrapping forward Tab
+      const nonWrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(nonWrapFwd.defaultPrevented).toBe(false);
+      expect(nonWrapFwd.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Non-wrapping Shift+Tab
+      options[1]!.focus();
+      const nonWrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(nonWrapBack.defaultPrevented).toBe(false);
+      expect(nonWrapBack.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Wrapping Shift+Tab from options[0] -> focuses leaveBtn
+      options[0]!.focus();
+      const wrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Wrapping forward Tab from leaveBtn -> focuses options[0]
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(options[0]);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+      expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
+
+      // Single focusable already focused -> silent
+      options[0]!.disabled = true;
+      options[1]!.disabled = true;
+      leaveBtn.focus();
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Single focusable when focus starts on dialog -> fires focus
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Zero focusables -> focuses dialog & stays silent
+      leaveBtn.disabled = true;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(activeDom.doc.activeElement).toBe(dialog);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('stays silent under defaultPrevented, IME isComposing/Process, modifiers, higher dialog, omitted onUiSound, and headless DOM', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+      onUiSound,
+    });
+
+    try {
+      modal.update(createEliteTrialFixture());
+      onUiSound.mockClear();
+
+      for (const init of [
+        { key: 'Tab', code: 'Tab', defaultPrevented: true },
+        { key: 'Tab', code: 'Tab', isComposing: true },
+        { key: 'Process', code: 'Tab' },
+        { key: 'Tab', code: 'Tab', ctrlKey: true },
+        { key: 'Tab', code: 'Tab', metaKey: true },
+        { key: 'Tab', code: 'Tab', altKey: true },
+      ]) {
+        const res = activeDom.dispatchWindowKeyDown(init);
+        expect(res.propagationStopped).toBe(false);
+      }
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      const resHigher = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(resHigher.propagationStopped).toBe(false);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    const bareModal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      bareModal.update(createEliteTrialFixture());
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      }).not.toThrow();
+    } finally {
+      bareModal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 3. CodexModal Tab/Shift+Tab Focus Audio + '/' Quick-Search Focus Audio
+// =============================================================================
+
+describe('CodexModal Tab/Shift+Tab and "/" quick-search focus audio parity', () => {
+  it('fires onUiSound("focus") on wrapping & non-wrapping Tab/Shift+Tab (including leaving searchInput without trapping text editing)', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound,
+      persistSkipState: false,
+    });
+
+    try {
+      // Closed codex: Tab stays silent
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      codex.open(createCodexFixture());
+      const modal = activeDom.host.findByClass('nc-codex-modal')!;
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      const focusables = modal
+        .querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        )
+        .filter((el) => !el.hidden && el.getClientRects().length > 0);
+      expect(focusables.length).toBeGreaterThan(2);
+      expect(focusables.includes(searchInput)).toBe(true);
+
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      onUiSound.mockClear();
+
+      // Non-wrapping forward Tab from first -> does NOT preventDefault, stops propagation, fires focus
+      first.focus();
+      const nonWrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(nonWrapFwd.defaultPrevented).toBe(false);
+      expect(nonWrapFwd.propagationStopped).toBe(true);
+      expect(nonWrapFwd.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Non-wrapping Tab / Shift+Tab OUT of searchInput -> never traps editing (defaultPrevented: false), fires focus
+      searchInput.focus();
+      const tabOutSearch = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(tabOutSearch.defaultPrevented).toBe(false);
+      expect(tabOutSearch.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      const shiftTabOutSearch = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(shiftTabOutSearch.defaultPrevented).toBe(false);
+      expect(shiftTabOutSearch.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Wrapping Shift+Tab from first -> prevents default, focuses last, fires focus
+      first.focus();
+      const wrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(last);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+
+      // Wrapping forward Tab from last -> prevents default, focuses first, fires focus
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(first);
+      expect(onUiSound).toHaveBeenCalledTimes(5);
+      expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
+
+      // Single focusable already focused -> silent; moving from modal into sole focusable -> fires focus
+      for (let i = 1; i < focusables.length; i += 1) {
+        focusables[i]!.hidden = true;
+      }
+      first.focus();
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      modal.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      modal.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(activeDom.doc.activeElement).toBe(first);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Zero focusables -> focuses modal & stays silent
+      first.hidden = true;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(activeDom.doc.activeElement).toBe(modal);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      codex.destroy();
+    }
+  });
+
+  it('fires onUiSound("focus") once when "/" jumps focus onto searchInput and stays silent when already focused, closed, IME, modifier, or behind higher dialog', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound,
+      persistSkipState: false,
+    });
+
+    try {
+      // Closed -> silent
+      const closedSlash = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      expect(closedSlash.defaultPrevented).toBe(false);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      codex.open(createCodexFixture());
+      const closeBtn = activeDom.host.findAll((el) => el.getAttribute('aria-label') === '关闭兽谱')[0]!;
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      closeBtn.focus();
+      onUiSound.mockClear();
+
+      // Modifiers / IME / defaultPrevented on '/' -> silent
+      for (const init of [
+        { key: '/', code: 'Slash', ctrlKey: true },
+        { key: '/', code: 'Slash', metaKey: true },
+        { key: '/', code: 'Slash', altKey: true },
+        { key: '/', code: 'Slash', isComposing: true },
+        { key: 'Process', code: 'Slash' },
+        { key: '/', code: 'Slash', defaultPrevented: true },
+      ]) {
+        const res = activeDom.dispatchWindowKeyDown(init);
+        expect(res.propagationStopped).toBe(false);
+      }
+      expect(onUiSound).not.toHaveBeenCalled();
+      expect(activeDom.doc.activeElement).toBe(closeBtn);
+
+      // External editable target -> silent
+      const extTextarea = new FakeElement('textarea');
+      const resExt = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash', target: extTextarea as unknown as EventTarget });
+      expect(resExt.defaultPrevented).toBe(false);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Pressing '/' from closeBtn moves focus to searchInput & fires 'focus' once
+      const slashMove = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      expect(slashMove.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(searchInput);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Pressing '/' again while already focused on searchInput -> does NOT preventDefault & stays silent
+      const slashRepeat = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      expect(slashRepeat.defaultPrevented).toBe(false);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+
+      // Higher visible dialog open above Codex -> '/' yields & stays silent
+      closeBtn.focus();
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      const slashBehind = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      expect(slashBehind.defaultPrevented).toBe(false);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+    } finally {
+      codex.destroy();
+    }
+  });
+
+  it('stays silent on Tab under defaultPrevented, IME isComposing/Process, modifiers, higher dialog, omitted onUiSound, and headless DOM', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      onUiSound.mockClear();
+
+      for (const init of [
+        { key: 'Tab', code: 'Tab', defaultPrevented: true },
+        { key: 'Tab', code: 'Tab', isComposing: true },
+        { key: 'Process', code: 'Tab' },
+        { key: 'Tab', code: 'Tab', ctrlKey: true },
+        { key: 'Tab', code: 'Tab', metaKey: true },
+        { key: 'Tab', code: 'Tab', altKey: true },
+      ]) {
+        const res = activeDom.dispatchWindowKeyDown(init);
+        expect(res.propagationStopped).toBe(false);
+      }
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      const resHigher = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(resHigher.propagationStopped).toBe(false);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      codex.destroy();
+    }
+
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    const bareCodex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      bareCodex.open(createCodexFixture());
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+        activeDom!.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      }).not.toThrow();
+    } finally {
+      bareCodex.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 4. BaseCampOverlay Tab/Shift+Tab Focus Audio
+// =============================================================================
+
+describe('BaseCampOverlay Tab/Shift+Tab focus audio parity', () => {
+  it('fires onUiSound("focus") on wrapping & non-wrapping Tab/Shift+Tab and stays silent on closed/single/zero focusables', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const overlay = mountBaseCampOverlay(activeDom.host as unknown as HTMLElement, {
+      onUiSound,
+    });
+
+    try {
+      // Closed -> silent
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      overlay.update(createBaseCampFixture(), { reducedMotion: true });
+      const shell = activeDom.host.findByClass('nc-basecamp-shell')!;
+      const focusables = shell
+        .querySelectorAll('button:not([disabled]), [tabindex]:not([tabindex="-1"])')
+        .filter((el) => el !== shell && !el.hidden && el.closest('[hidden]') === null);
+      expect(focusables.length).toBeGreaterThan(2);
+
+      const first = focusables[0]!;
+      const second = focusables[1]!;
+      const last = focusables[focusables.length - 1]!;
+      onUiSound.mockClear();
+
+      // Non-wrapping forward Tab from first -> does not preventDefault, stops propagation, fires focus
+      first.focus();
+      const nonWrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(nonWrapFwd.defaultPrevented).toBe(false);
+      expect(nonWrapFwd.propagationStopped).toBe(true);
+      expect(nonWrapFwd.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Non-wrapping Shift+Tab from second -> does not preventDefault, stops propagation, fires focus
+      second.focus();
+      const nonWrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(nonWrapBack.defaultPrevented).toBe(false);
+      expect(nonWrapBack.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Wrapping Shift+Tab from first -> prevents default, focuses last, fires focus
+      first.focus();
+      const wrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(last);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Wrapping forward Tab from last -> prevents default, focuses first, fires focus
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(first);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+      expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
+
+      // Single focusable already focused -> silent; moving from shell into sole focusable -> fires focus
+      for (let i = 1; i < focusables.length; i += 1) {
+        focusables[i]!.hidden = true;
+      }
+      first.focus();
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      shell.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      shell.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(activeDom.doc.activeElement).toBe(first);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Zero focusables -> focuses shell & stays silent
+      first.hidden = true;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(activeDom.doc.activeElement).toBe(shell);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      overlay.destroy();
+    }
+  });
+
+  it('stays silent on Tab under defaultPrevented, IME isComposing/Process, modifiers, higher dialog, omitted handlers, and headless DOM', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const overlay = mountBaseCampOverlay(activeDom.host as unknown as HTMLElement, {
+      onUiSound,
+    });
+
+    try {
+      overlay.update(createBaseCampFixture(), { reducedMotion: true });
+      onUiSound.mockClear();
+
+      for (const init of [
+        { key: 'Tab', code: 'Tab', defaultPrevented: true },
+        { key: 'Tab', code: 'Tab', isComposing: true },
+        { key: 'Process', code: 'Tab' },
+        { key: 'Tab', code: 'Tab', ctrlKey: true },
+        { key: 'Tab', code: 'Tab', metaKey: true },
+        { key: 'Tab', code: 'Tab', altKey: true },
+      ]) {
+        const res = activeDom.dispatchWindowKeyDown(init);
+        expect(res.propagationStopped).toBe(false);
+        expect(res.defaultPrevented).toBe(Boolean(init.defaultPrevented));
+      }
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      const resHigher = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(resHigher.propagationStopped).toBe(false);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      overlay.destroy();
+    }
+
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    const bareOverlay = mountBaseCampOverlay(activeDom.host as unknown as HTMLElement);
+    try {
+      bareOverlay.update(createBaseCampFixture(), { reducedMotion: true });
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      }).not.toThrow();
+    } finally {
+      bareOverlay.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 5. ChronicleModal Tab/Shift+Tab Focus Audio
+// =============================================================================
+
+describe('ChronicleModal Tab/Shift+Tab focus audio parity', () => {
+  it('fires onUiSound("focus") on wrapping & non-wrapping Tab/Shift+Tab (including leaving backup textarea) and stays silent on closed/single/zero focusables', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onExportBackup: () => ({ ok: true, code: 'NC1-TEST-CODE' }),
+      onImportBackup: (_code, mode) => ({ ok: true, mode }),
+      onUiSound,
+    });
+
+    try {
+      // Closed -> silent
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      modal.open(createChronicleFixture(true), { isPreview: false });
+      const dialog = activeDom.host.findByClass('nc-chronicle-card')!;
+      const closeBtn = activeDom.host.findByClass('nc-chronicle-close-btn')!;
+      const backupInput = activeDom.host.findByClass('nc-chronicle-backup-input')!;
+      const exportBtn = activeDom.host.findByClass('nc-chronicle-export-btn')!;
+      const replaceBtn = activeDom.host.findByClass('nc-chronicle-import-replace-btn')!;
+      expect(activeDom.doc.activeElement).toBe(closeBtn);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Non-wrapping forward Tab from closeBtn
+      const nonWrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(nonWrapFwd.defaultPrevented).toBe(false);
+      expect(nonWrapFwd.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Non-wrapping Tab out of backupInput textarea (never traps editing)
+      backupInput.focus();
+      const tabOutTextarea = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(tabOutTextarea.defaultPrevented).toBe(false);
+      expect(tabOutTextarea.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Non-wrapping Shift+Tab from exportBtn
+      exportBtn.focus();
+      const nonWrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(nonWrapBack.defaultPrevented).toBe(false);
+      expect(nonWrapBack.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Wrapping Shift+Tab from closeBtn -> focuses replaceBtn
+      closeBtn.focus();
+      const wrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(replaceBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+
+      // Wrapping forward Tab from replaceBtn -> focuses closeBtn
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(closeBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(5);
+      expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
+
+      // Single focusable (preview mode + empty runs -> only closeBtn)
+      modal.update(createChronicleFixture(false), { isPreview: true });
+      closeBtn.focus();
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Single focusable when focus starts on dialog -> moving into sole button fires focus
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(activeDom.doc.activeElement).toBe(closeBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Zero focusables -> focuses dialog & stays silent
+      closeBtn.disabled = true;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(activeDom.doc.activeElement).toBe(dialog);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('stays silent on Tab under defaultPrevented, IME isComposing/Process, modifiers, higher dialog, omitted onUiSound, and headless DOM', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onExportBackup: () => ({ ok: true, code: 'NC1-TEST-CODE' }),
+      onImportBackup: (_code, mode) => ({ ok: true, mode }),
+      onUiSound,
+    });
+
+    try {
+      modal.open(createChronicleFixture(true), { isPreview: false });
+      onUiSound.mockClear();
+
+      for (const init of [
+        { key: 'Tab', code: 'Tab', defaultPrevented: true },
+        { key: 'Tab', code: 'Tab', isComposing: true },
+        { key: 'Process', code: 'Tab' },
+        { key: 'Tab', code: 'Tab', ctrlKey: true },
+        { key: 'Tab', code: 'Tab', metaKey: true },
+        { key: 'Tab', code: 'Tab', altKey: true },
+      ]) {
+        const res = activeDom.dispatchWindowKeyDown(init);
+        expect(res.propagationStopped).toBe(false);
+      }
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      const resHigher = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(resHigher.propagationStopped).toBe(false);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    const bareModal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      bareModal.open(createChronicleFixture(true), { isPreview: false });
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      }).not.toThrow();
+    } finally {
+      bareModal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 6. PactReplaceModal Tab/Shift+Tab Focus Audio
+// =============================================================================
+
+describe('PactReplaceModal Tab/Shift+Tab focus audio parity', () => {
+  it('fires onUiSound("focus") on wrapping & non-wrapping Tab/Shift+Tab and stays silent on closed/single/zero focusables', () => {
+    activeDom = installFakeDom();
+    const onSelectSlot = vi.fn();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot,
+      onCancel: vi.fn(),
+      onUiSound,
+    });
+
+    try {
+      // Closed -> silent
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      modal.open(createPactReplaceFixture(false));
+      const card = activeDom.host.findByClass('nc-pact-replace-card')!;
+      const selectableSlots = activeDom.host
+        .findAllByClass('nc-pact-replace-slot')
+        .filter((btn) => !btn.disabled);
+      const codexOnlyBtn = activeDom.host.findByClass('nc-pact-replace-codex-btn')!;
+      const cancelBtn = activeDom.host.findByClass('nc-pact-replace-cancel')!;
+      expect(selectableSlots).toHaveLength(2);
+      expect(activeDom.doc.activeElement).toBe(selectableSlots[0]);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Non-wrapping forward Tab from selectableSlots[0] -> stops propagation, does not preventDefault, fires focus
+      const nonWrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(nonWrapFwd.defaultPrevented).toBe(false);
+      expect(nonWrapFwd.propagationStopped).toBe(true);
+      expect(nonWrapFwd.immediatePropagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // Non-wrapping Shift+Tab from codexOnlyBtn -> stops propagation, does not preventDefault, fires focus
+      codexOnlyBtn.focus();
+      const nonWrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(nonWrapBack.defaultPrevented).toBe(false);
+      expect(nonWrapBack.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Wrapping Shift+Tab from selectableSlots[0] -> prevents default, focuses cancelBtn, fires focus
+      selectableSlots[0]!.focus();
+      const wrapBack = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(cancelBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      // Wrapping forward Tab from cancelBtn -> prevents default, focuses selectableSlots[0], fires focus
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(selectableSlots[0]);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+      expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
+
+      // Single focusable (all slots locked + codexOnlyBtn disabled -> only cancelBtn)
+      modal.open(createPactReplaceFixture(true));
+      codexOnlyBtn.disabled = true;
+      cancelBtn.focus();
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Single focusable when focus starts on card -> moving into cancelBtn fires focus
+      card.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
+      expect(activeDom.doc.activeElement).toBe(cancelBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      card.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      expect(activeDom.doc.activeElement).toBe(cancelBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Zero focusables -> focuses card & stays silent
+      cancelBtn.disabled = true;
+      onUiSound.mockClear();
+      activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(activeDom.doc.activeElement).toBe(card);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('stays silent on Tab under defaultPrevented, IME isComposing/Process, modifiers, higher dialog, omitted onUiSound, and headless DOM', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const modal = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel: vi.fn(),
+      onUiSound,
+    });
+
+    try {
+      modal.open(createPactReplaceFixture(false));
+      onUiSound.mockClear();
+
+      for (const init of [
+        { key: 'Tab', code: 'Tab', defaultPrevented: true },
+        { key: 'Tab', code: 'Tab', isComposing: true },
+        { key: 'Process', code: 'Tab' },
+        { key: 'Tab', code: 'Tab', ctrlKey: true },
+        { key: 'Tab', code: 'Tab', metaKey: true },
+        { key: 'Tab', code: 'Tab', altKey: true },
+      ]) {
+        const res = activeDom.dispatchWindowKeyDown(init);
+        expect(res.propagationStopped).toBe(false);
+      }
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      activeDom.host.appendChild(higherDialog);
+      const resHigher = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(resHigher.propagationStopped).toBe(false);
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    const bareModal = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+    });
+    try {
+      bareModal.open(createPactReplaceFixture(false));
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+        activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      }).not.toThrow();
+    } finally {
+      bareModal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 6b. R15 Modal Hardening Regressions (#3, #4, #5)
+// =============================================================================
+
+describe('R15 #3: stub closest() returning undefined and CSS z-index stacking in CodexModal & PactReplaceModal', () => {
+  it('#3a: detects a visible higher dialog whose stub closest() returns undefined (both codexModal and pactReplaceModal yield & stay silent)', () => {
+    activeDom = installFakeDom();
+    const codexSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound: codexSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      codexSound.mockClear();
+
+      const stubHigher = new FakeElement('section');
+      stubHigher.setAttribute('role', 'dialog');
+      stubHigher.hidden = false;
+      stubHigher.closest = () => undefined as unknown as FakeElement | null;
+      activeDom.host.appendChild(stubHigher);
+
+      const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const slashEv = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      const escEv = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+
+      expect(tabEv.propagationStopped).toBe(false);
+      expect(tabEv.defaultPrevented).toBe(false);
+      expect(slashEv.defaultPrevented).toBe(false);
+      expect(escEv.defaultPrevented).toBe(false);
+      expect(codex.isOpen()).toBe(true);
+      expect(codexSound).not.toHaveBeenCalled();
+    } finally {
+      codex.destroy();
+    }
+
+    const pactSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onSelectSlot = vi.fn();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot,
+      onCancel,
+      onUiSound: pactSound,
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      pactSound.mockClear();
+
+      const stubHigher = new FakeElement('section');
+      stubHigher.setAttribute('role', 'dialog');
+      stubHigher.hidden = false;
+      stubHigher.closest = () => undefined as unknown as FakeElement | null;
+      activeDom.host.appendChild(stubHigher);
+
+      const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const digitEv = activeDom.dispatchWindowKeyDown({ key: '2', code: 'Digit2' });
+      const escEv = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+
+      expect(tabEv.propagationStopped).toBe(false);
+      expect(tabEv.defaultPrevented).toBe(false);
+      expect(digitEv.defaultPrevented).toBe(false);
+      expect(escEv.defaultPrevented).toBe(false);
+      expect(pact.isOpen()).toBe(true);
+      expect(onSelectSlot).not.toHaveBeenCalled();
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(pactSound).not.toHaveBeenCalled();
+    } finally {
+      pact.destroy();
+    }
+  });
+
+  it('#3b: CodexModal (z-index 90) mounted before a lower-z dialog (z-index 85) stays responsive, while a higher-z dialog (z-index 95) blocks it', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const codexBackdrop = activeDom.host.findByClass('nc-codex-backdrop')!;
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      const closeBtn = activeDom.host.findAll((el) => el.getAttribute('aria-label') === '关闭兽谱')[0]!;
+      codexBackdrop.style.zIndex = '90';
+
+      // Mount a lower-z dialog (chronicleModal style: z-index 85) AFTER codexModal in DOM
+      const lowerBackdrop = new FakeElement('div');
+      lowerBackdrop.className = 'nc-chronicle-backdrop';
+      lowerBackdrop.style.zIndex = '85';
+      const lowerDialog = new FakeElement('section');
+      lowerDialog.setAttribute('role', 'dialog');
+      lowerBackdrop.appendChild(lowerDialog);
+      activeDom.host.appendChild(lowerBackdrop);
+
+      closeBtn.focus();
+      onUiSound.mockClear();
+
+      // CodexModal (z=90) must NOT deadlock behind lower-z chronicle dialog (z=85)
+      const tabEv = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(tabEv.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      closeBtn.focus();
+      const slashEv = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      expect(slashEv.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(searchInput);
+      expect(onUiSound).toHaveBeenCalledTimes(2);
+
+      // Now mount a higher-z dialog (z-index 95) BEFORE codexModal in DOM (tests CSS z-index > DOM order)
+      const higherBackdrop = new FakeElement('div');
+      higherBackdrop.style.zIndex = '95';
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      higherBackdrop.appendChild(higherDialog);
+      activeDom.host.insertBefore(higherBackdrop, codexBackdrop);
+
+      closeBtn.focus();
+      onUiSound.mockClear();
+      const blockedTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const blockedSlash = activeDom.dispatchWindowKeyDown({ key: '/', code: 'Slash' });
+      const blockedEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(blockedTab.propagationStopped).toBe(false);
+      expect(blockedSlash.defaultPrevented).toBe(false);
+      expect(blockedEsc.defaultPrevented).toBe(false);
+      expect(codex.isOpen()).toBe(true);
+      expect(onUiSound).not.toHaveBeenCalled();
+
+      // Hide higher dialog -> Escape closes CodexModal cleanly even while z=85 dialog remains open after it
+      higherBackdrop.hidden = true;
+      const escClose = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(escClose.defaultPrevented).toBe(true);
+      expect(codex.isOpen()).toBe(false);
+    } finally {
+      codex.destroy();
+    }
+  });
+
+  it('#3b (pactReplaceModal + getComputedStyle): respects computed z-index when mounted before a lower-z dialog and yields to a higher-z dialog', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const onCancel = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot: vi.fn(),
+      onCancel,
+      onUiSound,
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      const pactBackdrop = activeDom.host.findByClass('nc-pact-replace-backdrop')!;
+
+      const lowerBackdrop = new FakeElement('div');
+      lowerBackdrop.className = 'nc-lower-backdrop';
+      const lowerDialog = new FakeElement('section');
+      lowerDialog.setAttribute('role', 'dialog');
+      lowerBackdrop.appendChild(lowerDialog);
+      activeDom.host.appendChild(lowerBackdrop);
+
+      const higherBackdrop = new FakeElement('div');
+      higherBackdrop.className = 'nc-higher-backdrop';
+      higherBackdrop.hidden = true;
+      const higherDialog = new FakeElement('section');
+      higherDialog.setAttribute('role', 'dialog');
+      higherBackdrop.appendChild(higherDialog);
+      activeDom.host.insertBefore(higherBackdrop, pactBackdrop);
+
+      const zMap = new Map<unknown, string>([
+        [pactBackdrop, '75'],
+        [lowerBackdrop, '50'],
+        [higherBackdrop, '90'],
+      ]);
+      (globalThis.window as unknown as { getComputedStyle?: (el: unknown) => { zIndex: string } }).getComputedStyle =
+        (el: unknown) => ({ zIndex: zMap.get(el) ?? 'auto' });
+
+      onUiSound.mockClear();
+      // Lower-z dialog (50) mounted AFTER pactReplaceModal (75) must NOT block pactReplaceModal
+      const tabActive = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      expect(tabActive.propagationStopped).toBe(true);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+
+      // Showing higher-z dialog (90) mounted BEFORE pactReplaceModal (75) MUST block pactReplaceModal
+      higherBackdrop.hidden = false;
+      onUiSound.mockClear();
+      const tabBlocked = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      const escBlocked = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(tabBlocked.propagationStopped).toBe(false);
+      expect(escBlocked.defaultPrevented).toBe(false);
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(onUiSound).not.toHaveBeenCalled();
+    } finally {
+      pact.destroy();
+    }
+  });
+});
+
+describe('R15 #4: CodexModal insideModal focus trap & headless undefined document guards', () => {
+  it('#4a: traps Shift+Tab onto last and forward Tab onto first when activeElement is a non-focusable or hidden child inside modal', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const modal = activeDom.host.findByClass('nc-codex-modal')!;
+      const titleEl = activeDom.host.findByClass('nc-codex-title')!;
+      const focusables = modal
+        .querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        )
+        .filter((el) => !el.hidden && el.getClientRects().length > 0);
+      expect(focusables.length).toBeGreaterThan(2);
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+
+      // 1. Non-focusable child inside modal (titleEl)
+      activeDom.doc.activeElement = titleEl;
+      onUiSound.mockClear();
+      const shiftFromNonFocusable = activeDom.dispatchWindowKeyDown({
+        key: 'Tab',
+        code: 'Tab',
+        shiftKey: true,
+      });
+      expect(shiftFromNonFocusable.defaultPrevented).toBe(true);
+      expect(shiftFromNonFocusable.propagationStopped).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(last);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      activeDom.doc.activeElement = titleEl;
+      onUiSound.mockClear();
+      const fwdFromNonFocusable = activeDom.dispatchWindowKeyDown({
+        key: 'Tab',
+        code: 'Tab',
+        shiftKey: false,
+      });
+      expect(fwdFromNonFocusable.defaultPrevented).toBe(true);
+      expect(fwdFromNonFocusable.propagationStopped).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(first);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      // 2. Newly-hidden child button inside modal
+      const middleBtn = focusables[1]!;
+      middleBtn.hidden = true;
+      activeDom.doc.activeElement = middleBtn;
+      onUiSound.mockClear();
+
+      const shiftFromHidden = activeDom.dispatchWindowKeyDown({
+        key: 'Tab',
+        code: 'Tab',
+        shiftKey: true,
+      });
+      expect(shiftFromHidden.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(last);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+
+      activeDom.doc.activeElement = middleBtn;
+      onUiSound.mockClear();
+      const fwdFromHidden = activeDom.dispatchWindowKeyDown({
+        key: 'Tab',
+        code: 'Tab',
+        shiftKey: false,
+      });
+      expect(fwdFromHidden.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(first);
+      expect(onUiSound).toHaveBeenCalledTimes(1);
+    } finally {
+      codex.destroy();
+    }
+  });
+
+  it('#4b: handles "/", ArrowRight, and Escape (search-clear + close) without throwing when globalThis.document is deleted', () => {
+    activeDom = installFakeDom();
+    const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      onUiSound,
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+
+      Reflect.deleteProperty(globalThis, 'document');
+
+      expect(() => {
+        activeDom!.dispatchWindowKeyDown({ key: '/', code: 'Slash', target: null });
+        activeDom!.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight', target: null });
+        searchInput.value = '苔';
+        activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape', target: null });
+        activeDom!.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape', target: null });
+      }).not.toThrow();
+      expect(codex.isOpen()).toBe(false);
+    } finally {
+      codex.destroy();
+    }
+  });
+});
+
+describe('R15 #5: O(1) handled-key pre-check avoids container.querySelectorAll on unhandled keystrokes', () => {
+  it('#5: typing 20 non-handled keys in CodexModal searchInput and PactReplaceModal triggers 0 container.querySelectorAll calls', () => {
+    activeDom = installFakeDom();
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+
+    try {
+      codex.open(createCodexFixture());
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      searchInput.focus();
+
+      const qsaSpy = vi.spyOn(activeDom.host, 'querySelectorAll');
+      const codexUnhandled = [
+        { key: 'a', code: 'KeyA' },
+        { key: 'b', code: 'KeyB' },
+        { key: 'Backspace', code: 'Backspace' },
+        { key: ' ', code: 'Space' },
+      ] as const;
+
+      for (let i = 0; i < 20; i += 1) {
+        const entry = codexUnhandled[i % codexUnhandled.length]!;
+        const ev = activeDom.dispatchWindowKeyDown({
+          key: entry.key,
+          code: entry.code,
+          target: searchInput as unknown as EventTarget,
+        });
+        expect(ev.defaultPrevented).toBe(false);
+      }
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+
+      // Sanity check: handled keys still work normally
+      const escEv = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+      expect(escEv.defaultPrevented).toBe(true);
+      expect(codex.isOpen()).toBe(false);
+      qsaSpy.mockRestore();
+    } finally {
+      codex.destroy();
+    }
+
+    const onSelectSlot = vi.fn();
+    const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+      onSelectSlot,
+      onCancel: vi.fn(),
+    });
+
+    try {
+      pact.open(createPactReplaceFixture(false));
+      const qsaSpy = vi.spyOn(activeDom.host, 'querySelectorAll');
+      const pactUnhandled = [
+        { key: 'a', code: 'KeyA' },
+        { key: 'b', code: 'KeyB' },
+        { key: 'Backspace', code: 'Backspace' },
+        { key: 'x', code: 'KeyX' },
+      ] as const;
+
+      for (let i = 0; i < 20; i += 1) {
+        const entry = pactUnhandled[i % pactUnhandled.length]!;
+        const ev = activeDom.dispatchWindowKeyDown({
+          key: entry.key,
+          code: entry.code,
+        });
+        expect(ev.defaultPrevented).toBe(false);
+      }
+      expect(qsaSpy).toHaveBeenCalledTimes(0);
+
+      // Sanity check: handled key KeyP still confirms recommended slot
+      const pEv = activeDom.dispatchWindowKeyDown({ key: 'p', code: 'KeyP' });
+      expect(pEv.defaultPrevented).toBe(true);
+      expect(onSelectSlot).toHaveBeenCalledWith(0, 1);
+      qsaSpy.mockRestore();
+    } finally {
+      pact.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 7. Static Hygiene & Architecture Guardrails Across All 6 Owned Modal Files
+// =============================================================================
+
+describe('Modal Tab focus audio static hygiene guardrails', () => {
+  it('enforces zero banned terms, zero Math.random, zero pure-white/black hex, zero shadowBlur, zero star glyph, and zero deep ../sim/* imports across all 6 modal files', () => {
+    const worktreeRoot = path.resolve(__dirname, '..');
+    const files = [
+      'src/ui/altarOfferModal.ts',
+      'src/ui/eliteTrialModal.ts',
+      'src/ui/codexModal.ts',
+      'src/ui/baseCampOverlay.ts',
+      'src/ui/chronicleModal.ts',
+      'src/ui/pactReplaceModal.ts',
+    ] as const;
+
+    const whiteHex = '#' + 'ffffff';
+    const blackHex = '#' + '000000';
+    const shadowBlurToken = 'shadow' + 'Blur';
+    const starGlyph = String.fromCharCode(0x2605);
+
+    for (const rel of files) {
+      const src = fs.readFileSync(path.resolve(worktreeRoot, rel), 'utf8');
+      const lower = src.toLowerCase();
+      expect(findForbiddenTerm(src), `Forbidden term in ${rel}`).toBeNull();
+      expect(src, `Math.random forbidden in ${rel}`).not.toContain('Math.' + 'random');
+      expect(lower, `Pure white hex forbidden in ${rel}`).not.toContain(whiteHex);
+      expect(lower, `Pure black hex forbidden in ${rel}`).not.toContain(blackHex);
+      expect(src, `shadowBlur forbidden in ${rel}`).not.toContain(shadowBlurToken);
+      expect(src, `U+2605 star glyph forbidden in ${rel}`).not.toContain(starGlyph);
+      expect(src, `Deep ../sim/* import forbidden in ${rel}`).not.toMatch(
+        /from\s+['"]\.\.\/sim\/(?!index['"])[^'"]+['"]/,
+      );
+    }
+  });
+});

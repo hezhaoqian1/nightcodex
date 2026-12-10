@@ -6,7 +6,12 @@
  * and zero mutable module state.
  */
 
-import { getFloorStructuralProfile } from './themes';
+import { computeVisible } from './fov';
+import {
+  BASE_BOSS_AGGRO_RADIUS,
+  BASE_NORMAL_AGGRO_RADIUS,
+  getFloorStructuralProfile,
+} from './themes';
 import type {
   AltarKind,
   AltarNode,
@@ -37,6 +42,7 @@ export interface ValidateDungeonOptions {
   readonly allowSanctuaryInSpawn?: boolean;
   readonly requireBossHall?: boolean;
   readonly allowTrapOnCriticalPath?: boolean;
+  readonly requireTrapSafeVaultGuard?: boolean;
 }
 
 export interface DungeonMetricRange {
@@ -99,6 +105,7 @@ export interface DungeonBatchReport {
 }
 
 const MAX_RECORDED_FAILURES = 10;
+const VAULT_ALERT_WALK_SLACK = 4;
 
 const CARDINAL_DX: readonly number[] = [0, 1, 0, -1];
 const CARDINAL_DY: readonly number[] = [-1, 0, 1, 0];
@@ -263,56 +270,92 @@ function formatValue(value: unknown): string {
   }
 }
 
-function isPointInBounds(p: Point, width: number, height: number): boolean {
+function isPointInBounds(
+  p: Point | null | undefined,
+  width: number,
+  height: number,
+): boolean {
+  if (p === null || p === undefined || !isPlainObject(p)) {
+    return false;
+  }
+  const { x, y } = p;
   return (
-    Number.isInteger(p.x) &&
-    Number.isInteger(p.y) &&
-    p.x >= 0 &&
-    p.x < width &&
-    p.y >= 0 &&
-    p.y < height
+    Number.isInteger(x) &&
+    Number.isInteger(y) &&
+    x >= 0 &&
+    x < width &&
+    y >= 0 &&
+    y < height
   );
 }
 
 function isInteriorPointInBounds(
-  p: Point,
+  p: Point | null | undefined,
   width: number,
   height: number,
 ): boolean {
+  if (p === null || p === undefined || !isPlainObject(p)) {
+    return false;
+  }
+  const { x, y } = p;
   return (
-    Number.isInteger(p.x) &&
-    Number.isInteger(p.y) &&
-    p.x >= 1 &&
-    p.x <= width - 2 &&
-    p.y >= 1 &&
-    p.y <= height - 2
+    Number.isInteger(x) &&
+    Number.isInteger(y) &&
+    x >= 1 &&
+    x <= width - 2 &&
+    y >= 1 &&
+    y <= height - 2
   );
 }
 
-function isRoomGeometryValid(room: Room): boolean {
+function isRoomGeometryValid(room: RoomSnapshot | null | undefined): boolean {
+  if (room === null || room === undefined || !isPlainObject(room)) {
+    return false;
+  }
+  const { x, y, width, height } = room;
   return (
-    Number.isInteger(room.x) &&
-    Number.isInteger(room.y) &&
-    Number.isInteger(room.width) &&
-    Number.isInteger(room.height) &&
-    room.width >= 1 &&
-    room.height >= 1
+    Number.isInteger(x) &&
+    Number.isInteger(y) &&
+    Number.isInteger(width) &&
+    Number.isInteger(height) &&
+    width >= 1 &&
+    height >= 1
   );
 }
 
-function isPointInRoom(p: Point, room: Room): boolean {
+function isPointInRoom(
+  p: Point | null | undefined,
+  room: RoomSnapshot | null | undefined,
+): boolean {
+  if (p === null || p === undefined || !isPlainObject(p)) {
+    return false;
+  }
+  if (room === null || room === undefined || !isPlainObject(room)) {
+    return false;
+  }
+  const { x, y } = p;
+  const { x: rx, y: ry, width: rw, height: rh } = room;
   return (
-    Number.isInteger(p.x) &&
-    Number.isInteger(p.y) &&
-    isRoomGeometryValid(room) &&
-    p.x >= room.x &&
-    p.x < room.x + room.width &&
-    p.y >= room.y &&
-    p.y < room.y + room.height
+    Number.isInteger(x) &&
+    Number.isInteger(y) &&
+    Number.isInteger(rx) &&
+    Number.isInteger(ry) &&
+    Number.isInteger(rw) &&
+    Number.isInteger(rh) &&
+    rw >= 1 &&
+    rh >= 1 &&
+    x >= rx &&
+    x < rx + rw &&
+    y >= ry &&
+    y < ry + rh
   );
 }
 
-function roomsOverlap(a: Room, b: Room): boolean {
+function manhattanDistance(a: Point, b: Point): number {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
+function roomsOverlap(a: RoomSnapshot, b: RoomSnapshot): boolean {
   return !(
     a.x + a.width <= b.x ||
     b.x + b.width <= a.x ||
@@ -321,18 +364,90 @@ function roomsOverlap(a: Room, b: Room): boolean {
   );
 }
 
+function computeObstacleAwareWalkDistances(
+  width: number,
+  height: number,
+  tiles: readonly TileKind[],
+  origin: Point | null | undefined,
+  maxDistance: number,
+  blockedMask: Uint8Array | null,
+): Int32Array {
+  const total = width * height;
+  const dist = new Int32Array(total);
+  dist.fill(-1);
+
+  if (
+    origin === null ||
+    origin === undefined ||
+    !isPointInBounds(origin, width, height)
+  ) {
+    return dist;
+  }
+  const startIdx = origin.y * width + origin.x;
+  if (!isWalkableTile(tiles[startIdx])) {
+    return dist;
+  }
+
+  const queue = new Int32Array(total);
+  const limit = Math.floor(maxDistance);
+  let head = 0;
+  let tail = 0;
+  dist[startIdx] = 0;
+  queue[tail++] = startIdx;
+
+  while (head < tail) {
+    const cur = queue[head++];
+    if (cur === undefined) {
+      break;
+    }
+    const curDist = dist[cur] ?? -1;
+    if (curDist >= limit) {
+      continue;
+    }
+    const cx = cur % width;
+    const cy = Math.trunc(cur / width);
+
+    for (let dir = 0; dir < 4; dir++) {
+      const nx = cx + (CARDINAL_DX[dir] ?? 0);
+      const ny = cy + (CARDINAL_DY[dir] ?? 0);
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+        continue;
+      }
+      const nIdx = ny * width + nx;
+      if (dist[nIdx] !== -1) {
+        continue;
+      }
+      if (!isWalkableTile(tiles[nIdx])) {
+        continue;
+      }
+      dist[nIdx] = curDist + 1;
+      // Blocked obstacle tiles remain reachable as endpoints (matching
+      // `alertEncountersNear` / `findPath`) without expanding through them.
+      if (blockedMask === null || blockedMask[nIdx] !== 1) {
+        queue[tail++] = nIdx;
+      }
+    }
+  }
+
+  return dist;
+}
+
 function computeBfsDistances(
   width: number,
   height: number,
   tiles: readonly TileKind[],
-  start: Point,
+  start: Point | null | undefined,
   blockedMask?: Uint8Array,
 ): Int32Array {
   const total = width * height;
   const dist = new Int32Array(total);
   dist.fill(-1);
 
-  if (!isPointInBounds(start, width, height)) {
+  if (
+    start === null ||
+    start === undefined ||
+    !isPointInBounds(start, width, height)
+  ) {
     return dist;
   }
   const startIdx = start.y * width + start.x;
@@ -393,7 +508,7 @@ function computeBfsDistances(
 function detectDetourLoop(
   width: number,
   height: number,
-  rooms: readonly Room[],
+  rooms: readonly RoomSnapshot[],
   dist: Int32Array,
 ): boolean {
   const total = width * height;
@@ -527,6 +642,27 @@ function detectDetourLoop(
   return false;
 }
 
+interface RoomSnapshot {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly center: Point | null;
+  readonly centerInvalidLabel: string | null;
+  readonly kind: RoomKind;
+}
+
+interface SecretRoomSnapshot {
+  readonly id: string;
+  readonly kind: SecretRoomKind;
+  readonly revealed: boolean;
+  readonly claimed: boolean;
+  readonly crackedWallPos: Point | null;
+  readonly pos: Point | null;
+  readonly chamberTiles: readonly (Point | null)[] | null;
+}
+
 /**
  * Validates every structural, reachability, placement, FOV, boss-contract,
  * shrine-integrity, vault-integrity, altar-integrity, elite-trial-integrity,
@@ -537,15 +673,77 @@ export function validateDungeonFloor(
   options?: ValidateDungeonOptions,
 ): DungeonValidationResult {
   const errors: string[] = [];
-  const { width, height, tiles, visible, explored, rooms } = floor;
+  const {
+    width,
+    height,
+    floorIndex,
+    visionRadius,
+    tiles,
+    visible,
+    explored,
+  } = floor;
+  const rawRooms = floor.rooms;
   const isBossFloor = floor.isBossFloor;
   const stairsUnlocked = floor.stairsUnlocked;
+  const rawPlayerPos = floor.playerPos;
+  const rawStairsPos = floor.stairsPos;
+  const playerPos: Point | null = isPlainObject(rawPlayerPos)
+    ? Object.freeze({ x: rawPlayerPos.x, y: rawPlayerPos.y })
+    : null;
+  const stairsPos: Point | null = isPlainObject(rawStairsPos)
+    ? Object.freeze({ x: rawStairsPos.x, y: rawStairsPos.y })
+    : null;
+  const roomsArrayValid = Array.isArray(rawRooms);
+  const rawRoomsLength = roomsArrayValid ? rawRooms.length : 0;
+  const rooms: RoomSnapshot[] = [];
+  const rawRoomSlots: Array<RoomSnapshot | string> = [];
+  if (roomsArrayValid) {
+    for (let i = 0; i < rawRoomsLength; i++) {
+      const rawRoom: Room | undefined = rawRooms[i];
+      if (rawRoom === undefined || !isPlainObject(rawRoom)) {
+        rawRoomSlots.push(
+          Array.isArray(rawRoom) ? '[array]' : formatValue(rawRoom),
+        );
+        continue;
+      }
+      const id: number = rawRoom.id;
+      const x: number = rawRoom.x;
+      const y: number = rawRoom.y;
+      const roomWidth: number = rawRoom.width;
+      const roomHeight: number = rawRoom.height;
+      const kind: RoomKind = rawRoom.kind;
+      const rawCenter: Point = rawRoom.center;
+      const center: Point | null = isPlainObject(rawCenter)
+        ? Object.freeze({ x: rawCenter.x, y: rawCenter.y })
+        : null;
+      const centerInvalidLabel: string | null =
+        center === null
+          ? Array.isArray(rawCenter)
+            ? '[array]'
+            : formatValue(rawCenter)
+          : null;
+      const snapshot: RoomSnapshot = Object.freeze({
+        id,
+        x,
+        y,
+        width: roomWidth,
+        height: roomHeight,
+        center,
+        centerInvalidLabel,
+        kind,
+      });
+      rawRoomSlots.push(snapshot);
+      rooms.push(snapshot);
+    }
+  }
   const allowEncountersInSpawn = options?.allowEncountersInSpawn === true;
   const allowPlayerOutsideSpawn = options?.allowPlayerOutsideSpawn === true;
   const allowBossOutsideStairs = options?.allowBossOutsideStairs === true;
   const allowSanctuaryInSpawn = options?.allowSanctuaryInSpawn === true;
   const requireBossHall = options?.requireBossHall === true;
   const allowTrapOnCriticalPath = options?.allowTrapOnCriticalPath === true;
+  const requireTrapSafeVaultGuard =
+    options?.requireTrapSafeVaultGuard ?? requireBossHall;
 
   // 1. Dimensions, floor metadata, and flat array length checks.
   const widthValid = Number.isInteger(width) && width >= 1;
@@ -556,14 +754,17 @@ export function validateDungeonFloor(
   if (!heightValid) {
     errors.push(`Invalid floor height: ${String(height)} (expected integer >= 1)`);
   }
-  if (!Number.isInteger(floor.floorIndex) || floor.floorIndex < 1) {
+  const floorIndexValid = Number.isInteger(floorIndex) && floorIndex >= 1;
+  if (!floorIndexValid) {
     errors.push(
-      `Invalid floorIndex: ${String(floor.floorIndex)} (expected integer >= 1)`,
+      `Invalid floorIndex: ${formatValue(floorIndex)} (expected integer >= 1)`,
     );
   }
-  if (!Number.isInteger(floor.visionRadius) || floor.visionRadius < 1) {
+  const visionRadiusValid =
+    Number.isInteger(visionRadius) && visionRadius >= 1;
+  if (!visionRadiusValid) {
     errors.push(
-      `Invalid visionRadius: ${String(floor.visionRadius)} (expected integer >= 1)`,
+      `Invalid visionRadius: ${formatValue(visionRadius)} (expected integer >= 1)`,
     );
   }
 
@@ -658,24 +859,33 @@ export function validateDungeonFloor(
     elite: 0,
   };
 
-  if (rooms.length === 0) {
+  if (!roomsArrayValid) {
+    errors.push(
+      `Invalid rooms: expected array (${formatValue(rawRooms)})`,
+    );
+  } else if (rawRoomsLength === 0) {
     errors.push('Floor has zero rooms');
   }
 
   const seenRoomIds = new Set<number>();
-  const spawnRooms: Room[] = [];
-  const shrineRooms: Room[] = [];
-  const stairsRooms: Room[] = [];
-  const vaultRooms: Room[] = [];
-  const altarRooms: Room[] = [];
-  const eliteRooms: Room[] = [];
+  const spawnRooms: RoomSnapshot[] = [];
+  const shrineRooms: RoomSnapshot[] = [];
+  const stairsRooms: RoomSnapshot[] = [];
+  const vaultRooms: RoomSnapshot[] = [];
+  const altarRooms: RoomSnapshot[] = [];
+  const eliteRooms: RoomSnapshot[] = [];
 
-  for (let i = 0; i < rooms.length; i++) {
-    const room = rooms[i];
-    if (room === undefined) continue;
+  for (let i = 0; i < rawRoomSlots.length; i++) {
+    const slot = rawRoomSlots[i];
+    if (slot === undefined) continue;
+    if (typeof slot === 'string') {
+      errors.push(`Room at index ${i} is invalid (${slot})`);
+      continue;
+    }
+    const room = slot;
 
     if (!Number.isInteger(room.id)) {
-      errors.push(`Room at index ${i} has non-integer id: ${String(room.id)}`);
+      errors.push(`Room at index ${i} has non-integer id: ${formatValue(room.id)}`);
     } else if (seenRoomIds.has(room.id)) {
       errors.push(`Duplicate room id: ${room.id}`);
     } else {
@@ -683,7 +893,7 @@ export function validateDungeonFloor(
     }
 
     if (!isValidRoomKind(room.kind)) {
-      errors.push(`Room #${room.id} has invalid kind "${String(room.kind)}"`);
+      errors.push(`Room #${formatValue(room.id)} has invalid kind "${formatValue(room.kind)}"`);
     } else {
       roomKindCounts[room.kind]++;
       if (room.kind === 'spawn') spawnRooms.push(room);
@@ -698,7 +908,7 @@ export function validateDungeonFloor(
 
     if (!roomGeomValid) {
       errors.push(
-        `Room #${room.id} has invalid dimensions (${room.x}, ${room.y}, ${room.width}x${room.height})`,
+        `Room #${formatValue(room.id)} has invalid dimensions (${formatValue(room.x)}, ${formatValue(room.y)}, ${formatValue(room.width)}x${formatValue(room.height)})`,
       );
     } else if (dimsValid) {
       if (
@@ -708,23 +918,27 @@ export function validateDungeonFloor(
         room.y + room.height > height - 1
       ) {
         errors.push(
-          `Room #${room.id} bounds [${room.x}..${room.x + room.width - 1}, ${room.y}..${room.y + room.height - 1}] violate outer wall border`,
+          `Room #${formatValue(room.id)} bounds [${room.x}..${room.x + room.width - 1}, ${room.y}..${room.y + room.height - 1}] violate outer wall border`,
         );
       }
     }
 
-    if (!isPointInRoom(room.center, room)) {
+    if (room.center === null) {
       errors.push(
-        `Room #${room.id} center (${room.center.x}, ${room.center.y}) lies outside room bounds`,
+        `Room #${formatValue(room.id)} center is invalid (${room.centerInvalidLabel ?? 'null'})`,
+      );
+    } else if (!isPointInRoom(room.center, room)) {
+      errors.push(
+        `Room #${formatValue(room.id)} center (${formatValue(room.center.x)}, ${formatValue(room.center.y)}) lies outside room bounds`,
       );
     } else if (gridUsable) {
       if (!isPointInBounds(room.center, width, height)) {
         errors.push(
-          `Room #${room.id} center (${room.center.x}, ${room.center.y}) is out of floor bounds`,
+          `Room #${formatValue(room.id)} center (${formatValue(room.center.x)}, ${formatValue(room.center.y)}) is out of floor bounds`,
         );
       } else if (!isWalkableTile(tiles[room.center.y * width + room.center.x])) {
         errors.push(
-          `Room #${room.id} center (${room.center.x}, ${room.center.y}) is not walkable`,
+          `Room #${formatValue(room.id)} center (${room.center.x}, ${room.center.y}) is not walkable`,
         );
       }
     }
@@ -737,7 +951,7 @@ export function validateDungeonFloor(
       const b = rooms[j];
       if (b === undefined || !isRoomGeometryValid(b)) continue;
       if (roomsOverlap(a, b)) {
-        errors.push(`Room #${a.id} overlaps room #${b.id}`);
+        errors.push(`Room #${formatValue(a.id)} overlaps room #${formatValue(b.id)}`);
       }
     }
   }
@@ -761,36 +975,54 @@ export function validateDungeonFloor(
   }
 
   // 4. Player and stairs tile checks (including global stairs_down uniqueness and room containment).
-  const playerInBounds = gridUsable && isPointInBounds(floor.playerPos, width, height);
-  const stairsInBounds = gridUsable && isPointInBounds(floor.stairsPos, width, height);
+  const playerInBounds =
+    gridUsable && playerPos !== null && isPointInBounds(playerPos, width, height);
+  const stairsInBounds =
+    gridUsable && stairsPos !== null && isPointInBounds(stairsPos, width, height);
+
+  if (playerPos === null) {
+    errors.push(
+      `playerPos is invalid (${Array.isArray(rawPlayerPos) ? '[array]' : formatValue(rawPlayerPos)})`,
+    );
+  }
+  if (stairsPos === null) {
+    errors.push(
+      `stairsPos is invalid (${Array.isArray(rawStairsPos) ? '[array]' : formatValue(rawStairsPos)})`,
+    );
+  }
 
   if (gridUsable) {
-    if (!playerInBounds) {
-      errors.push(
-        `playerPos (${floor.playerPos.x}, ${floor.playerPos.y}) is out of bounds`,
-      );
-    } else if (!isWalkableTile(tiles[floor.playerPos.y * width + floor.playerPos.x])) {
-      errors.push(
-        `playerPos (${floor.playerPos.x}, ${floor.playerPos.y}) is not on a walkable tile`,
-      );
-    }
-
-    if (!stairsInBounds) {
-      errors.push(
-        `stairsPos (${floor.stairsPos.x}, ${floor.stairsPos.y}) is out of bounds`,
-      );
-    } else {
-      const stairsTile = tiles[floor.stairsPos.y * width + floor.stairsPos.x];
-      if (stairsTile !== 'stairs_down') {
+    if (playerPos !== null) {
+      if (!playerInBounds) {
         errors.push(
-          `stairsPos (${floor.stairsPos.x}, ${floor.stairsPos.y}) tile is "${String(stairsTile)}", expected "stairs_down"`,
+          `playerPos (${formatValue(playerPos.x)}, ${formatValue(playerPos.y)}) is out of bounds`,
+        );
+      } else if (!isWalkableTile(tiles[playerPos.y * width + playerPos.x])) {
+        errors.push(
+          `playerPos (${playerPos.x}, ${playerPos.y}) is not on a walkable tile`,
         );
       }
     }
 
-    const stairsPosIdx = stairsInBounds
-      ? floor.stairsPos.y * width + floor.stairsPos.x
-      : -1;
+    if (stairsPos !== null) {
+      if (!stairsInBounds) {
+        errors.push(
+          `stairsPos (${formatValue(stairsPos.x)}, ${formatValue(stairsPos.y)}) is out of bounds`,
+        );
+      } else {
+        const stairsTile = tiles[stairsPos.y * width + stairsPos.x];
+        if (stairsTile !== 'stairs_down') {
+          errors.push(
+            `stairsPos (${stairsPos.x}, ${stairsPos.y}) tile is "${String(stairsTile)}", expected "stairs_down"`,
+          );
+        }
+      }
+    }
+
+    const stairsPosIdx =
+      stairsInBounds && stairsPos !== null
+        ? stairsPos.y * width + stairsPos.x
+        : -1;
     let stairsTileCount = 0;
     let firstExtraStairsIdx = -1;
     for (let i = 0; i < expectedTiles; i++) {
@@ -821,10 +1053,11 @@ export function validateDungeonFloor(
       isRoomGeometryValid(uniqueSpawnRoom) &&
       !allowPlayerOutsideSpawn &&
       playerInBounds &&
-      !isPointInRoom(floor.playerPos, uniqueSpawnRoom)
+      playerPos !== null &&
+      !isPointInRoom(playerPos, uniqueSpawnRoom)
     ) {
       errors.push(
-        `playerPos (${floor.playerPos.x}, ${floor.playerPos.y}) is outside spawn room #${uniqueSpawnRoom.id}`,
+        `playerPos (${playerPos.x}, ${playerPos.y}) is outside spawn room #${formatValue(uniqueSpawnRoom.id)}`,
       );
     }
 
@@ -834,27 +1067,86 @@ export function validateDungeonFloor(
         uniqueStairsRoom !== undefined &&
         isRoomGeometryValid(uniqueStairsRoom) &&
         stairsInBounds &&
-        !isPointInRoom(floor.stairsPos, uniqueStairsRoom)
+        stairsPos !== null &&
+        !isPointInRoom(stairsPos, uniqueStairsRoom)
       ) {
         errors.push(
-          `stairsPos (${floor.stairsPos.x}, ${floor.stairsPos.y}) is outside stairs room #${uniqueStairsRoom.id}`,
+          `stairsPos (${stairsPos.x}, ${stairsPos.y}) is outside stairs room #${formatValue(uniqueStairsRoom.id)}`,
         );
       }
     }
   }
 
+  // Snapshot `floor.secretRooms` ONCE before Step 5 so both Step 5 (unrevealed
+  // secret-chamber pocket exemption) and Step 6 (secret-room schema,
+  // connectivity, occupancy, trap bypass, and Vault obstacle mask) evaluate the
+  // exact same immutable snapshot (zero TOCTOU drift).
+  const rawSecretRooms = floor.secretRooms;
+  let secretRoomSnapshots: Array<SecretRoomSnapshot | null> | null = null;
+  if (Array.isArray(rawSecretRooms)) {
+    const rawSecretRoomLength = rawSecretRooms.length;
+    secretRoomSnapshots = new Array<SecretRoomSnapshot | null>(
+      rawSecretRoomLength,
+    );
+    for (let si = 0; si < rawSecretRoomLength; si++) {
+      const rawSr: SecretRoomNode | undefined = rawSecretRooms[si];
+      if (rawSr === undefined || !isPlainObject(rawSr)) {
+        secretRoomSnapshots[si] = null;
+        continue;
+      }
+      const id: string = rawSr.id;
+      const kind: SecretRoomKind = rawSr.kind;
+      const revealed: boolean = rawSr.revealed;
+      const claimed: boolean = rawSr.claimed;
+
+      const rawCwPos: Point = rawSr.crackedWallPos;
+      const crackedWallPos: Point | null = isPlainObject(rawCwPos)
+        ? { x: rawCwPos.x, y: rawCwPos.y }
+        : null;
+
+      const rawPos: Point = rawSr.pos;
+      const pos: Point | null = isPlainObject(rawPos)
+        ? { x: rawPos.x, y: rawPos.y }
+        : null;
+
+      const rawChamberTiles: readonly Point[] = rawSr.chamberTiles;
+      let chamberTiles: Array<Point | null> | null = null;
+      if (Array.isArray(rawChamberTiles)) {
+        const rawChamberLength = rawChamberTiles.length;
+        chamberTiles = new Array<Point | null>(rawChamberLength);
+        for (let ci = 0; ci < rawChamberLength; ci++) {
+          const rawCt: Point | undefined = rawChamberTiles[ci];
+          chamberTiles[ci] =
+            rawCt !== undefined && isPlainObject(rawCt)
+              ? { x: rawCt.x, y: rawCt.y }
+              : null;
+        }
+      }
+
+      secretRoomSnapshots[si] = {
+        id,
+        kind,
+        revealed,
+        claimed,
+        crackedWallPos,
+        pos,
+        chamberTiles,
+      };
+    }
+  }
+
   // 5. Single-pass BFS reachability from playerPos (including full walkable connectivity).
   const dist = gridUsable
-    ? computeBfsDistances(width, height, tiles, floor.playerPos)
+    ? computeBfsDistances(width, height, tiles, playerPos)
     : new Int32Array(0);
   const stairsDistance =
-    gridUsable && stairsInBounds
-      ? (dist[floor.stairsPos.y * width + floor.stairsPos.x] ?? -1)
+    gridUsable && stairsInBounds && stairsPos !== null
+      ? (dist[stairsPos.y * width + stairsPos.x] ?? -1)
       : -1;
 
-  if (gridUsable && stairsInBounds && stairsDistance < 0) {
+  if (gridUsable && stairsInBounds && stairsPos !== null && stairsDistance < 0) {
     errors.push(
-      `stairsPos (${floor.stairsPos.x}, ${floor.stairsPos.y}) is unreachable from playerPos`,
+      `stairsPos (${stairsPos.x}, ${stairsPos.y}) is unreachable from playerPos`,
     );
   }
 
@@ -863,20 +1155,13 @@ export function validateDungeonFloor(
     // the generic unreachable-walkable-pocket error; Step 6 enforces full
     // isolation, connectivity, room non-overlap, and cracked-wall invariants.
     let unrevealedSecretChamberMask: Uint8Array | null = null;
-    if (Array.isArray(floor.secretRooms) && floor.secretRooms.length > 0) {
-      for (const sr of floor.secretRooms) {
-        if (
-          !isPlainObject(sr) ||
-          sr.revealed !== false ||
-          !Array.isArray(sr.chamberTiles)
-        ) {
+    if (secretRoomSnapshots !== null && secretRoomSnapshots.length > 0) {
+      for (const sr of secretRoomSnapshots) {
+        if (sr === null || sr.revealed !== false || sr.chamberTiles === null) {
           continue;
         }
         for (const ct of sr.chamberTiles) {
-          if (
-            !isPlainObject(ct) ||
-            !isInteriorPointInBounds(ct, width, height)
-          ) {
+          if (ct === null || !isInteriorPointInBounds(ct, width, height)) {
             continue;
           }
           const tIdx = ct.y * width + ct.x;
@@ -931,12 +1216,13 @@ export function validateDungeonFloor(
 
     for (const room of rooms) {
       if (
+        room.center !== null &&
         isPointInBounds(room.center, width, height) &&
         isWalkableTile(tiles[room.center.y * width + room.center.x]) &&
         (dist[room.center.y * width + room.center.x] ?? -1) < 0
       ) {
         errors.push(
-          `Room #${room.id} (${room.kind}) center (${room.center.x}, ${room.center.y}) is unreachable from playerPos`,
+          `Room #${formatValue(room.id)} (${formatValue(room.kind)}) center (${room.center.x}, ${room.center.y}) is unreachable from playerPos`,
         );
       }
     }
@@ -966,9 +1252,10 @@ export function validateDungeonFloor(
   const encounterOccupiedBy = gridUsable
     ? new Array<string | undefined>(expectedTiles)
     : null;
-  const playerIdx = playerInBounds
-    ? floor.playerPos.y * width + floor.playerPos.x
-    : -1;
+  const playerIdx =
+    playerInBounds && playerPos !== null
+      ? playerPos.y * width + playerPos.x
+      : -1;
 
   const recordStaticOccupancy = (
     label: string,
@@ -1042,11 +1329,11 @@ export function validateDungeonFloor(
     }
   };
 
-  if (gridUsable && stairsInBounds) {
+  if (gridUsable && stairsInBounds && stairsPos !== null) {
     recordStaticOccupancy(
       'stairs',
-      floor.stairsPos,
-      floor.stairsPos.y * width + floor.stairsPos.x,
+      stairsPos,
+      stairsPos.y * width + stairsPos.x,
       true,
     );
   }
@@ -1085,6 +1372,7 @@ export function validateDungeonFloor(
     readonly pos: Point;
     readonly idLabel: string;
     readonly index: number;
+    readonly isActiveObstacle: boolean;
   }> = [];
   let validShrineCount = 0;
   const rawShrines = floor.shrines;
@@ -1132,7 +1420,12 @@ export function validateDungeonFloor(
       }
       const pos: Point = { x: rawPos.x, y: rawPos.y };
 
-      validShrineEntries.push({ pos, idLabel: shrineIdLabel, index: si });
+      validShrineEntries.push({
+        pos,
+        idLabel: shrineIdLabel,
+        index: si,
+        isActiveObstacle: typeof shrineId === 'string' && claimed === false,
+      });
       checkEntityPosition(
         `shrine ${shrineIdLabel}`,
         pos,
@@ -1150,6 +1443,7 @@ export function validateDungeonFloor(
     readonly pos: Point;
     readonly idLabel: string;
     readonly index: number;
+    readonly isActiveObstacle: boolean;
   }> = [];
   let validSanctuaryCount = 0;
   const rawSanctuaries = floor.sanctuaries;
@@ -1202,6 +1496,7 @@ export function validateDungeonFloor(
           pos,
           idLabel: sanctuaryIdLabel,
           index: sani,
+          isActiveObstacle: typeof sanctuaryId === 'string' && used === false,
         });
 
         if (
@@ -1231,6 +1526,10 @@ export function validateDungeonFloor(
     readonly pos: Point;
     readonly idLabel: string;
     readonly index: number;
+    readonly opened: boolean;
+    readonly alertRadius: number;
+    readonly hasValidGuardMeta: boolean;
+    readonly isActiveObstacle: boolean;
   }> = [];
   let validVaultCount = 0;
   const rawVaults = floor.vaults;
@@ -1266,13 +1565,15 @@ export function validateDungeonFloor(
         }
 
         const opened: boolean = vault.opened;
-        if (typeof opened !== 'boolean') {
+        const openedValid = typeof opened === 'boolean';
+        if (!openedValid) {
           errors.push(
             `Vault ${vaultIdLabel} has non-boolean opened: ${formatValue(opened)}`,
           );
         }
         const alertRadius: number = vault.alertRadius;
-        if (!Number.isInteger(alertRadius) || alertRadius < 0) {
+        const alertRadiusValid = Number.isInteger(alertRadius) && alertRadius >= 0;
+        if (!alertRadiusValid) {
           errors.push(
             `Vault ${vaultIdLabel} has invalid alertRadius: ${formatValue(alertRadius)}`,
           );
@@ -1285,7 +1586,15 @@ export function validateDungeonFloor(
         }
         const pos: Point = { x: rawPos.x, y: rawPos.y };
 
-        validVaultEntries.push({ pos, idLabel: vaultIdLabel, index: vi });
+        validVaultEntries.push({
+          pos,
+          idLabel: vaultIdLabel,
+          index: vi,
+          opened,
+          alertRadius,
+          hasValidGuardMeta: openedValid && alertRadiusValid,
+          isActiveObstacle: typeof vaultId === 'string' && opened === false,
+        });
         checkEntityPosition(
           `vault ${vaultIdLabel}`,
           pos,
@@ -1299,82 +1608,86 @@ export function validateDungeonFloor(
 
   // Altars (optional)
   const validAltarEntries: Array<{
-    readonly altar: AltarNode;
+    readonly pos: Point;
+    readonly used: boolean;
     readonly idLabel: string;
+    readonly isActiveObstacle: boolean;
   }> = [];
   let validAltarCount = 0;
-  if (floor.altars !== undefined) {
-    if (!Array.isArray(floor.altars)) {
+  const rawAltars = floor.altars;
+  if (rawAltars !== undefined) {
+    if (!Array.isArray(rawAltars)) {
       errors.push('floor.altars must be an array when defined');
     } else {
       const seenAltarIds = new Set<string>();
+      const rawAltarLength = rawAltars.length;
 
-      for (let ai = 0; ai < floor.altars.length; ai++) {
-        const altar = floor.altars[ai];
-        if (
-          altar === undefined ||
-          altar === null ||
-          typeof altar !== 'object' ||
-          Array.isArray(altar)
-        ) {
+      for (let ai = 0; ai < rawAltarLength; ai++) {
+        const altar: AltarNode | undefined = rawAltars[ai];
+        if (altar === undefined || !isPlainObject(altar)) {
           errors.push(`Altar at index ${ai} is not a valid object`);
           continue;
         }
         validAltarCount++;
-        const altarIdLabel =
-          typeof altar.id === 'string' && altar.id.trim().length > 0
-            ? `"${altar.id}"`
+        const altarId: string = altar.id;
+        const altarIdLabel: string =
+          typeof altarId === 'string' && altarId.trim().length > 0
+            ? `"${altarId}"`
             : `#${ai}`;
 
         if (
-          typeof altar.id !== 'string' ||
-          altar.id.trim().length === 0 ||
-          altar.id !== altar.id.trim()
+          typeof altarId !== 'string' ||
+          altarId.trim().length === 0 ||
+          altarId !== altarId.trim()
         ) {
           errors.push(`Altar ${altarIdLabel} has empty or untrimmed id`);
-        } else if (seenAltarIds.has(altar.id)) {
-          errors.push(`Duplicate altar id: "${altar.id}"`);
+        } else if (seenAltarIds.has(altarId)) {
+          errors.push(`Duplicate altar id: "${altarId}"`);
         } else {
-          seenAltarIds.add(altar.id);
+          seenAltarIds.add(altarId);
         }
 
-        if (!isValidAltarKind(altar.kind)) {
+        const kind: AltarKind = altar.kind;
+        if (!isValidAltarKind(kind)) {
           errors.push(
-            `Altar ${altarIdLabel} has invalid kind "${String(altar.kind)}"`,
+            `Altar ${altarIdLabel} has invalid kind "${formatValue(kind)}"`,
           );
         }
-        if (typeof altar.used !== 'boolean') {
+        const used: boolean = altar.used;
+        if (typeof used !== 'boolean') {
           errors.push(
-            `Altar ${altarIdLabel} has non-boolean used: ${String(altar.used)}`,
+            `Altar ${altarIdLabel} has non-boolean used: ${formatValue(used)}`,
           );
         }
+        const hpCostPct: number = altar.hpCostPct;
         if (
-          !Number.isInteger(altar.hpCostPct) ||
-          altar.hpCostPct < 10 ||
-          altar.hpCostPct > 40
+          !Number.isInteger(hpCostPct) ||
+          hpCostPct < 10 ||
+          hpCostPct > 40
         ) {
           errors.push(
-            `Altar ${altarIdLabel} has invalid hpCostPct: ${String(altar.hpCostPct)} (expected integer 10..40)`,
+            `Altar ${altarIdLabel} has invalid hpCostPct: ${formatValue(hpCostPct)} (expected integer 10..40)`,
           );
         }
 
-        const pos = altar.pos;
-        if (
-          pos === undefined ||
-          pos === null ||
-          typeof pos !== 'object' ||
-          Array.isArray(pos)
-        ) {
+        const rawPos: Point = altar.pos;
+        if (!isPlainObject(rawPos)) {
           errors.push(`Altar ${altarIdLabel} has invalid pos`);
           continue;
         }
+        const pos: Point = { x: rawPos.x, y: rawPos.y };
 
-        validAltarEntries.push({ altar, idLabel: altarIdLabel });
+        validAltarEntries.push({
+          pos,
+          used,
+          idLabel: altarIdLabel,
+          isActiveObstacle: typeof altarId === 'string' && used === false,
+        });
 
         if (gridUsable) {
           if (!isPointInBounds(pos, width, height)) {
             errors.push(
-              `altar ${altarIdLabel} position (${pos.x}, ${pos.y}) is out of bounds`,
+              `altar ${altarIdLabel} position (${formatValue(pos.x)}, ${formatValue(pos.y)}) is out of bounds`,
             );
             continue;
           }
@@ -1419,7 +1732,7 @@ export function validateDungeonFloor(
             `altar ${altarIdLabel}`,
             pos,
             idx,
-            altar.used !== true,
+            used !== true,
           );
         }
       }
@@ -1428,78 +1741,82 @@ export function validateDungeonFloor(
 
   // Elite Trials (optional)
   const validEliteTrialEntries: Array<{
-    readonly trial: EliteTrialNode;
+    readonly pos: Point;
+    readonly resolved: boolean;
     readonly idLabel: string;
+    readonly isActiveObstacle: boolean;
   }> = [];
   let validEliteTrialCount = 0;
-  if (floor.eliteTrials !== undefined) {
-    if (!Array.isArray(floor.eliteTrials)) {
+  const rawEliteTrials = floor.eliteTrials;
+  if (rawEliteTrials !== undefined) {
+    if (!Array.isArray(rawEliteTrials)) {
       errors.push('floor.eliteTrials must be an array when defined');
     } else {
       const seenEliteTrialIds = new Set<string>();
+      const rawEliteTrialLength = rawEliteTrials.length;
 
-      for (let ei = 0; ei < floor.eliteTrials.length; ei++) {
-        const trial = floor.eliteTrials[ei];
-        if (
-          trial === undefined ||
-          trial === null ||
-          typeof trial !== 'object' ||
-          Array.isArray(trial)
-        ) {
+      for (let ei = 0; ei < rawEliteTrialLength; ei++) {
+        const trial: EliteTrialNode | undefined = rawEliteTrials[ei];
+        if (trial === undefined || !isPlainObject(trial)) {
           errors.push(`Elite trial at index ${ei} is not a valid object`);
           continue;
         }
         validEliteTrialCount++;
-        const trialIdLabel =
-          typeof trial.id === 'string' && trial.id.trim().length > 0
-            ? `"${trial.id}"`
+        const trialId: string = trial.id;
+        const trialIdLabel: string =
+          typeof trialId === 'string' && trialId.trim().length > 0
+            ? `"${trialId}"`
             : `#${ei}`;
 
         if (
-          typeof trial.id !== 'string' ||
-          trial.id.trim().length === 0 ||
-          trial.id !== trial.id.trim()
+          typeof trialId !== 'string' ||
+          trialId.trim().length === 0 ||
+          trialId !== trialId.trim()
         ) {
           errors.push(`Elite trial ${trialIdLabel} has empty or untrimmed id`);
-        } else if (seenEliteTrialIds.has(trial.id)) {
-          errors.push(`Duplicate elite trial id: "${trial.id}"`);
+        } else if (seenEliteTrialIds.has(trialId)) {
+          errors.push(`Duplicate elite trial id: "${trialId}"`);
         } else {
-          seenEliteTrialIds.add(trial.id);
+          seenEliteTrialIds.add(trialId);
         }
 
-        if (!isValidEliteTrialKind(trial.kind)) {
+        const kind: EliteTrialKind = trial.kind;
+        if (!isValidEliteTrialKind(kind)) {
           errors.push(
-            `Elite trial ${trialIdLabel} has invalid kind "${String(trial.kind)}"`,
+            `Elite trial ${trialIdLabel} has invalid kind "${formatValue(kind)}"`,
           );
         }
-        if (!isValidEliteTrialRewardKind(trial.rewardKind)) {
+        const rewardKind: EliteTrialRewardKind = trial.rewardKind;
+        if (!isValidEliteTrialRewardKind(rewardKind)) {
           errors.push(
-            `Elite trial ${trialIdLabel} has invalid rewardKind "${String(trial.rewardKind)}"`,
+            `Elite trial ${trialIdLabel} has invalid rewardKind "${formatValue(rewardKind)}"`,
           );
         }
-        if (typeof trial.resolved !== 'boolean') {
+        const resolved: boolean = trial.resolved;
+        if (typeof resolved !== 'boolean') {
           errors.push(
-            `Elite trial ${trialIdLabel} has non-boolean resolved: ${String(trial.resolved)}`,
+            `Elite trial ${trialIdLabel} has non-boolean resolved: ${formatValue(resolved)}`,
           );
         }
 
-        const pos = trial.pos;
-        if (
-          pos === undefined ||
-          pos === null ||
-          typeof pos !== 'object' ||
-          Array.isArray(pos)
-        ) {
+        const rawPos: Point = trial.pos;
+        if (!isPlainObject(rawPos)) {
           errors.push(`Elite trial ${trialIdLabel} has invalid pos`);
           continue;
         }
+        const pos: Point = { x: rawPos.x, y: rawPos.y };
 
-        validEliteTrialEntries.push({ trial, idLabel: trialIdLabel });
+        validEliteTrialEntries.push({
+          pos,
+          resolved,
+          idLabel: trialIdLabel,
+          isActiveObstacle: typeof trialId === 'string' && resolved === false,
+        });
 
         if (gridUsable) {
           if (!isPointInBounds(pos, width, height)) {
             errors.push(
-              `elite trial ${trialIdLabel} position (${pos.x}, ${pos.y}) is out of bounds`,
+              `elite trial ${trialIdLabel} position (${formatValue(pos.x)}, ${formatValue(pos.y)}) is out of bounds`,
             );
             continue;
           }
@@ -1544,14 +1861,14 @@ export function validateDungeonFloor(
             `elite trial ${trialIdLabel}`,
             pos,
             idx,
-            trial.resolved !== true,
+            resolved !== true,
           );
         }
       }
     }
   }
 
-  // Secret Rooms (optional)
+  // Secret Rooms (optional) — evaluated from the single Step 5 snapshot.
   let validSecretRoomCount = 0;
   let secretChamberOwnerIdx: Int32Array | null = null;
   let secretCrackedWallOwnerIdx: Int32Array | null = null;
@@ -1559,6 +1876,7 @@ export function validateDungeonFloor(
   const parsedSecretRooms: Array<{
     readonly si: number;
     readonly idLabel: string;
+    readonly hasStringId: boolean;
     readonly revealed: boolean | null;
     readonly claimed: boolean | null;
     readonly cwPos: Point | null;
@@ -1567,8 +1885,8 @@ export function validateDungeonFloor(
     readonly posIdx: number;
     readonly chamberIndices: ReadonlySet<number>;
   }> = [];
-  if (floor.secretRooms !== undefined) {
-    if (!Array.isArray(floor.secretRooms)) {
+  if (rawSecretRooms !== undefined) {
+    if (secretRoomSnapshots === null) {
       errors.push('floor.secretRooms must be an array when defined');
     } else {
       const seenSecretRoomIds = new Set<string>();
@@ -1581,48 +1899,49 @@ export function validateDungeonFloor(
         secretCrackedWallOwnerIdx.fill(-1);
       }
       secretOwnerLabels = new Array<string | undefined>(
-        floor.secretRooms.length,
+        secretRoomSnapshots.length,
       );
 
-      for (let si = 0; si < floor.secretRooms.length; si++) {
-        const sr: SecretRoomNode | undefined = floor.secretRooms[si];
-        if (sr === undefined || !isPlainObject(sr)) {
+      for (let si = 0; si < secretRoomSnapshots.length; si++) {
+        const sr: SecretRoomSnapshot | null | undefined = secretRoomSnapshots[si];
+        if (sr === undefined || sr === null) {
           errors.push(`Secret room at index ${si} is not a valid object`);
           continue;
         }
         validSecretRoomCount++;
+        const srId: string = sr.id;
         const srIdLabel: string =
-          typeof sr.id === 'string' && sr.id.trim().length > 0
-            ? `"${sr.id}"`
+          typeof srId === 'string' && srId.trim().length > 0
+            ? `"${srId}"`
             : `#${si}`;
         const srOwnerLabel: string = `secret room ${srIdLabel}`;
         secretOwnerLabels[si] = srOwnerLabel;
 
         if (
-          typeof sr.id !== 'string' ||
-          sr.id.trim().length === 0 ||
-          sr.id !== sr.id.trim()
+          typeof srId !== 'string' ||
+          srId.trim().length === 0 ||
+          srId !== srId.trim()
         ) {
           errors.push(`Secret room ${srIdLabel} has empty or untrimmed id`);
-        } else if (seenSecretRoomIds.has(sr.id)) {
-          errors.push(`Duplicate secret room id: "${sr.id}"`);
+        } else if (seenSecretRoomIds.has(srId)) {
+          errors.push(`Duplicate secret room id: "${srId}"`);
         } else {
-          seenSecretRoomIds.add(sr.id);
+          seenSecretRoomIds.add(srId);
         }
 
         if (!isValidSecretRoomKind(sr.kind)) {
           errors.push(
-            `Secret room ${srIdLabel} has invalid kind "${String(sr.kind)}"`,
+            `Secret room ${srIdLabel} has invalid kind "${formatValue(sr.kind)}"`,
           );
         }
         if (typeof sr.revealed !== 'boolean') {
           errors.push(
-            `Secret room ${srIdLabel} has non-boolean revealed: ${String(sr.revealed)}`,
+            `Secret room ${srIdLabel} has non-boolean revealed: ${formatValue(sr.revealed)}`,
           );
         }
         if (typeof sr.claimed !== 'boolean') {
           errors.push(
-            `Secret room ${srIdLabel} has non-boolean claimed: ${String(sr.claimed)}`,
+            `Secret room ${srIdLabel} has non-boolean claimed: ${formatValue(sr.claimed)}`,
           );
         }
         if (sr.claimed === true && sr.revealed === false) {
@@ -1633,13 +1952,13 @@ export function validateDungeonFloor(
 
         let cwIdx: number = -1;
         let validCwPos: Point | null = null;
-        const cwPos: Point = sr.crackedWallPos;
-        if (!isPlainObject(cwPos)) {
+        const cwPos: Point | null = sr.crackedWallPos;
+        if (cwPos === null) {
           errors.push(`Secret room ${srIdLabel} has invalid crackedWallPos`);
         } else if (gridUsable) {
           if (!isPointInBounds(cwPos, width, height)) {
             errors.push(
-              `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) is out of bounds`,
+              `Secret room ${srIdLabel} crackedWallPos (${formatValue(cwPos.x)}, ${formatValue(cwPos.y)}) is out of bounds`,
             );
           } else if (!isInteriorPointInBounds(cwPos, width, height)) {
             errors.push(
@@ -1669,7 +1988,7 @@ export function validateDungeonFloor(
             for (const room of rooms) {
               if (isRoomGeometryValid(room) && isPointInRoom(cwPos, room)) {
                 errors.push(
-                  `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) overlaps room #${room.id}`,
+                  `Secret room ${srIdLabel} crackedWallPos (${cwPos.x}, ${cwPos.y}) overlaps room #${formatValue(room.id)}`,
                 );
               }
             }
@@ -1690,14 +2009,13 @@ export function validateDungeonFloor(
 
         let posIdx: number = -1;
         let validPos: Point | null = null;
-        const pos: Point = sr.pos;
-        const posIsPlainObj: boolean = isPlainObject(pos);
-        if (!posIsPlainObj) {
+        const pos: Point | null = sr.pos;
+        if (pos === null) {
           errors.push(`Secret room ${srIdLabel} has invalid pos`);
         } else if (gridUsable) {
           if (!isPointInBounds(pos, width, height)) {
             errors.push(
-              `Secret room ${srIdLabel} pos (${pos.x}, ${pos.y}) is out of bounds`,
+              `Secret room ${srIdLabel} pos (${formatValue(pos.x)}, ${formatValue(pos.y)}) is out of bounds`,
             );
           } else if (!isInteriorPointInBounds(pos, width, height)) {
             errors.push(
@@ -1726,7 +2044,8 @@ export function validateDungeonFloor(
         }
 
         const chamberIdxSet = new Set<number>();
-        if (!Array.isArray(sr.chamberTiles) || sr.chamberTiles.length === 0) {
+        const chamberTiles = sr.chamberTiles;
+        if (chamberTiles === null || chamberTiles.length === 0) {
           errors.push(
             `Secret room ${srIdLabel} chamberTiles must be a non-empty array`,
           );
@@ -1737,9 +2056,9 @@ export function validateDungeonFloor(
           let unreachableChamberCount = 0;
           let firstUnreachableChamber: Point | null = null;
 
-          for (let ci = 0; ci < sr.chamberTiles.length; ci++) {
-            const ct: Point | undefined = sr.chamberTiles[ci];
-            if (ct === undefined || !isPlainObject(ct)) {
+          for (let ci = 0; ci < chamberTiles.length; ci++) {
+            const ct: Point | null | undefined = chamberTiles[ci];
+            if (ct === undefined || ct === null) {
               errors.push(
                 `Secret room ${srIdLabel} chamberTiles[${ci}] is not a valid point`,
               );
@@ -1748,7 +2067,7 @@ export function validateDungeonFloor(
             if (gridUsable) {
               if (!isPointInBounds(ct, width, height)) {
                 errors.push(
-                  `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) is out of bounds`,
+                  `Secret room ${srIdLabel} chamber tile (${formatValue(ct.x)}, ${formatValue(ct.y)}) is out of bounds`,
                 );
                 continue;
               }
@@ -1785,7 +2104,7 @@ export function validateDungeonFloor(
               for (const room of rooms) {
                 if (isRoomGeometryValid(room) && isPointInRoom(ct, room)) {
                   errors.push(
-                    `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) overlaps room #${room.id}`,
+                    `Secret room ${srIdLabel} chamber tile (${ct.x}, ${ct.y}) overlaps room #${formatValue(room.id)}`,
                   );
                 }
               }
@@ -1840,7 +2159,7 @@ export function validateDungeonFloor(
                 }
               }
             } else if (
-              posIsPlainObj &&
+              pos !== null &&
               Number.isInteger(ct.x) &&
               Number.isInteger(ct.y) &&
               ct.x === pos.x &&
@@ -1850,9 +2169,9 @@ export function validateDungeonFloor(
             }
           }
 
-          if (posIsPlainObj && !posFoundInChamber) {
+          if (pos !== null && !posFoundInChamber) {
             errors.push(
-              `Secret room ${srIdLabel} pos (${pos.x}, ${pos.y}) is not contained in chamberTiles`,
+              `Secret room ${srIdLabel} pos (${formatValue(pos.x)}, ${formatValue(pos.y)}) is not contained in chamberTiles`,
             );
           }
           if (leakedCount > 0 && firstLeaked !== null) {
@@ -1944,6 +2263,7 @@ export function validateDungeonFloor(
           parsedSecretRooms.push({
             si,
             idLabel: srIdLabel,
+            hasStringId: typeof sr.id === 'string',
             revealed: typeof sr.revealed === 'boolean' ? sr.revealed : null,
             claimed: typeof sr.claimed === 'boolean' ? sr.claimed : null,
             cwPos: validCwPos,
@@ -2068,7 +2388,13 @@ export function validateDungeonFloor(
   const validEncounterEntries: Array<{
     readonly pos: Point;
     readonly idLabel: string;
+    readonly hasStringId: boolean;
     readonly index: number;
+    readonly tier: EncounterTier;
+    readonly aiState: EncounterAiState;
+    readonly aggroRadius: number;
+    readonly hasValidAggroRadius: boolean;
+    readonly isResolvedFalse: boolean;
     readonly isUnresolvedBoss: boolean;
   }> = [];
   let validEncounterCount = 0;
@@ -2128,7 +2454,8 @@ export function validateDungeonFloor(
         );
       }
       const aggroRadius: number = enc.aggroRadius;
-      if (!Number.isInteger(aggroRadius) || aggroRadius < 0) {
+      const aggroRadiusValid = Number.isInteger(aggroRadius) && aggroRadius >= 0;
+      if (!aggroRadiusValid) {
         errors.push(
           `Encounter ${encIdLabel} has invalid aggroRadius: ${formatValue(aggroRadius)}`,
         );
@@ -2140,6 +2467,7 @@ export function validateDungeonFloor(
         );
       }
 
+      const isResolvedFalse: boolean = resolved === false;
       const isUnresolved: boolean = resolved !== true;
       const isBoss: boolean = tier === 'boss';
       if (isBoss) {
@@ -2159,7 +2487,13 @@ export function validateDungeonFloor(
       validEncounterEntries.push({
         pos,
         idLabel: encIdLabel,
+        hasStringId: typeof encId === 'string',
         index: ei,
+        tier,
+        aiState,
+        aggroRadius,
+        hasValidAggroRadius: aggroRadiusValid,
+        isResolvedFalse,
         isUnresolvedBoss: isBoss && isUnresolved,
       });
 
@@ -2181,7 +2515,7 @@ export function validateDungeonFloor(
         !isPointInRoom(pos, uniqueStairsRoomForEntities)
       ) {
         errors.push(
-          `Unresolved boss encounter ${encIdLabel} at (${formatValue(pos.x)}, ${formatValue(pos.y)}) is outside stairs room #${uniqueStairsRoomForEntities.id}`,
+          `Unresolved boss encounter ${encIdLabel} at (${formatValue(pos.x)}, ${formatValue(pos.y)}) is outside stairs room #${formatValue(uniqueStairsRoomForEntities.id)}`,
         );
       }
       if (isUnresolved && !allowEncountersInSpawn) {
@@ -2221,90 +2555,89 @@ export function validateDungeonFloor(
   }
 
   // Traps (optional)
-  let traps: readonly TrapNode[] = [];
+  let trapCount = 0;
   const activeTrapIndices: number[] = [];
-  if (floor.traps !== undefined) {
-    if (!Array.isArray(floor.traps)) {
+  const activeTrapObstacleIndices: number[] = [];
+  const rawTraps = floor.traps;
+  if (rawTraps !== undefined) {
+    if (!Array.isArray(rawTraps)) {
       errors.push('floor.traps must be an array when defined');
     } else {
-      traps = floor.traps;
       const seenTrapIds = new Set<string>();
+      const rawTrapLength = rawTraps.length;
+      trapCount = rawTrapLength;
 
-      for (let ti = 0; ti < traps.length; ti++) {
-        const trap = traps[ti];
-        if (
-          trap === undefined ||
-          trap === null ||
-          typeof trap !== 'object' ||
-          Array.isArray(trap)
-        ) {
+      for (let ti = 0; ti < rawTrapLength; ti++) {
+        const trap: TrapNode | undefined = rawTraps[ti];
+        if (trap === undefined || !isPlainObject(trap)) {
           errors.push(`Trap at index ${ti} is not a valid object`);
           continue;
         }
-        const trapIdLabel =
-          typeof trap.id === 'string' && trap.id.trim().length > 0
-            ? `"${trap.id}"`
+        const trapId: string = trap.id;
+        const trapIdLabel: string =
+          typeof trapId === 'string' && trapId.trim().length > 0
+            ? `"${trapId}"`
             : `#${ti}`;
 
         if (
-          typeof trap.id !== 'string' ||
-          trap.id.trim().length === 0 ||
-          trap.id !== trap.id.trim()
+          typeof trapId !== 'string' ||
+          trapId.trim().length === 0 ||
+          trapId !== trapId.trim()
         ) {
           errors.push(`Trap ${trapIdLabel} has empty or untrimmed id`);
-        } else if (seenTrapIds.has(trap.id)) {
-          errors.push(`Duplicate trap id: "${trap.id}"`);
+        } else if (seenTrapIds.has(trapId)) {
+          errors.push(`Duplicate trap id: "${trapId}"`);
         } else {
-          seenTrapIds.add(trap.id);
+          seenTrapIds.add(trapId);
         }
 
-        if (!isValidTrapKind(trap.kind)) {
-          errors.push(`Trap ${trapIdLabel} has invalid kind "${String(trap.kind)}"`);
+        const kind: TrapKind = trap.kind;
+        if (!isValidTrapKind(kind)) {
+          errors.push(`Trap ${trapIdLabel} has invalid kind "${formatValue(kind)}"`);
         }
-        if (typeof trap.triggered !== 'boolean') {
+        const triggered: boolean = trap.triggered;
+        if (typeof triggered !== 'boolean') {
           errors.push(
-            `Trap ${trapIdLabel} has non-boolean triggered: ${String(trap.triggered)}`,
+            `Trap ${trapIdLabel} has non-boolean triggered: ${formatValue(triggered)}`,
           );
         }
-        if (typeof trap.disarmed !== 'boolean') {
+        const disarmed: boolean = trap.disarmed;
+        if (typeof disarmed !== 'boolean') {
           errors.push(
-            `Trap ${trapIdLabel} has non-boolean disarmed: ${String(trap.disarmed)}`,
+            `Trap ${trapIdLabel} has non-boolean disarmed: ${formatValue(disarmed)}`,
           );
         }
-        if (typeof trap.visible !== 'boolean') {
+        const trapVisible: boolean = trap.visible;
+        if (typeof trapVisible !== 'boolean') {
           errors.push(
-            `Trap ${trapIdLabel} has non-boolean visible: ${String(trap.visible)}`,
+            `Trap ${trapIdLabel} has non-boolean visible: ${formatValue(trapVisible)}`,
           );
         }
-        if (trap.triggered === true && trap.disarmed === true) {
+        if (triggered === true && disarmed === true) {
           errors.push(
             `Trap ${trapIdLabel} cannot be both triggered and disarmed`,
           );
         }
         if (
-          (trap.triggered === true || trap.disarmed === true) &&
-          trap.visible === false
+          (triggered === true || disarmed === true) &&
+          trapVisible === false
         ) {
           errors.push(
             `Trap ${trapIdLabel} must be visible once triggered or disarmed`,
           );
         }
 
-        const pos = trap.pos;
-        if (
-          pos === undefined ||
-          pos === null ||
-          typeof pos !== 'object' ||
-          Array.isArray(pos)
-        ) {
+        const rawPos: Point = trap.pos;
+        if (!isPlainObject(rawPos)) {
           errors.push(`Trap ${trapIdLabel} has invalid pos`);
           continue;
         }
+        const pos: Point = { x: rawPos.x, y: rawPos.y };
 
         if (gridUsable) {
           if (!isPointInBounds(pos, width, height)) {
             errors.push(
-              `trap ${trapIdLabel} position (${pos.x}, ${pos.y}) is out of bounds`,
+              `trap ${trapIdLabel} position (${formatValue(pos.x)}, ${formatValue(pos.y)}) is out of bounds`,
             );
             continue;
           }
@@ -2352,7 +2685,7 @@ export function validateDungeonFloor(
             trapLabel,
             pos,
             idx,
-            trap.triggered !== true && trap.disarmed !== true,
+            triggered !== true && disarmed !== true,
           );
           if (secretChamberOwnerIdx !== null) {
             const chamberOwnerSi = secretChamberOwnerIdx[idx] ?? -1;
@@ -2368,11 +2701,14 @@ export function validateDungeonFloor(
           }
 
           if (
-            trap.triggered === false &&
-            trap.disarmed === false &&
+            triggered === false &&
+            disarmed === false &&
             isWalkableTile(tile)
           ) {
             activeTrapIndices.push(idx);
+            if (typeof trapId === 'string') {
+              activeTrapObstacleIndices.push(idx);
+            }
           }
         }
       }
@@ -2391,17 +2727,21 @@ export function validateDungeonFloor(
       activeTrapMask[tIdx] = 1;
     }
 
-    let bypassOrigin: Point = floor.playerPos;
+    let bypassOrigin: Point | null = playerPos;
     let switchedBypassOrigin = false;
     if (
       allowPlayerOutsideSpawn &&
       playerInBounds &&
+      playerPos !== null &&
       playerIdx >= 0 &&
       activeTrapMask[playerIdx] === 1 &&
       uniqueSpawnRoomForEntities !== undefined
     ) {
       let fallbackOrigin: Point | undefined;
-      if (isPointInBounds(uniqueSpawnRoomForEntities.center, width, height)) {
+      if (
+        uniqueSpawnRoomForEntities.center !== null &&
+        isPointInBounds(uniqueSpawnRoomForEntities.center, width, height)
+      ) {
         const scIdx =
           uniqueSpawnRoomForEntities.center.y * width +
           uniqueSpawnRoomForEntities.center.x;
@@ -2444,8 +2784,8 @@ export function validateDungeonFloor(
       if (fallbackOrigin !== undefined) {
         bypassOrigin = fallbackOrigin;
         switchedBypassOrigin =
-          fallbackOrigin.x !== floor.playerPos.x ||
-          fallbackOrigin.y !== floor.playerPos.y;
+          fallbackOrigin.x !== playerPos.x ||
+          fallbackOrigin.y !== playerPos.y;
       }
     }
 
@@ -2457,12 +2797,12 @@ export function validateDungeonFloor(
       activeTrapMask,
     );
 
-    if (switchedBypassOrigin && playerInBounds) {
+    if (switchedBypassOrigin && playerInBounds && playerPos !== null) {
       let hasReachableNeighbor = false;
       let hasTrapFreeExit = false;
       for (let dir = 0; dir < 4; dir++) {
-        const nx = floor.playerPos.x + (CARDINAL_DX[dir] ?? 0);
-        const ny = floor.playerPos.y + (CARDINAL_DY[dir] ?? 0);
+        const nx = playerPos.x + (CARDINAL_DX[dir] ?? 0);
+        const ny = playerPos.y + (CARDINAL_DY[dir] ?? 0);
         if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
         const nIdx = ny * width + nx;
         if (isWalkableTile(tiles[nIdx]) && (dist[nIdx] ?? -1) >= 0) {
@@ -2475,17 +2815,17 @@ export function validateDungeonFloor(
       }
       if (hasReachableNeighbor && !hasTrapFreeExit) {
         errors.push(
-          `Trap-free bypass violation: playerPos (${floor.playerPos.x}, ${floor.playerPos.y}) has no trap-free exit`,
+          `Trap-free bypass violation: playerPos (${playerPos.x}, ${playerPos.y}) has no trap-free exit`,
         );
       }
     }
 
-    if (stairsInBounds) {
-      const sIdx = floor.stairsPos.y * width + floor.stairsPos.x;
+    if (stairsInBounds && stairsPos !== null) {
+      const sIdx = stairsPos.y * width + stairsPos.x;
       if ((dist[sIdx] ?? -1) >= 0 && (trapFreeDist[sIdx] ?? -1) < 0) {
         trapBlockedTargets.add('stairs');
         errors.push(
-          `Trap-free bypass violation: stairsPos (${floor.stairsPos.x}, ${floor.stairsPos.y}) is unreachable without stepping on an active trap`,
+          `Trap-free bypass violation: stairsPos (${stairsPos.x}, ${stairsPos.y}) is unreachable without stepping on an active trap`,
         );
       }
     }
@@ -2544,10 +2884,10 @@ export function validateDungeonFloor(
     for (let ai = 0; ai < validAltarEntries.length; ai++) {
       const entry = validAltarEntries[ai];
       if (entry === undefined) continue;
-      const { altar, idLabel } = entry;
-      if (altar.used !== false) continue;
-      if (!isPointInBounds(altar.pos, width, height)) continue;
-      const idx = altar.pos.y * width + altar.pos.x;
+      const { pos, used, idLabel } = entry;
+      if (used !== false) continue;
+      if (!isPointInBounds(pos, width, height)) continue;
+      const idx = pos.y * width + pos.x;
       if (
         isWalkableTile(tiles[idx]) &&
         (dist[idx] ?? -1) >= 0 &&
@@ -2555,22 +2895,22 @@ export function validateDungeonFloor(
       ) {
         trapBlockedTargets.add(`altar:${ai}`);
         errors.push(
-          `Trap-free bypass violation: unused altar ${idLabel} at (${altar.pos.x}, ${altar.pos.y}) is unreachable without stepping on an active trap`,
+          `Trap-free bypass violation: unused altar ${idLabel} at (${pos.x}, ${pos.y}) is unreachable without stepping on an active trap`,
         );
       }
     }
 
-    for (const { trial, idLabel } of validEliteTrialEntries) {
-      if (trial.resolved !== false) continue;
-      if (!isPointInBounds(trial.pos, width, height)) continue;
-      const idx = trial.pos.y * width + trial.pos.x;
+    for (const { pos, resolved, idLabel } of validEliteTrialEntries) {
+      if (resolved !== false) continue;
+      if (!isPointInBounds(pos, width, height)) continue;
+      const idx = pos.y * width + pos.x;
       if (
         isWalkableTile(tiles[idx]) &&
         (dist[idx] ?? -1) >= 0 &&
         (trapFreeDist[idx] ?? -1) < 0
       ) {
         errors.push(
-          `Trap-free bypass violation: unresolved elite trial ${idLabel} at (${trial.pos.x}, ${trial.pos.y}) is unreachable without stepping on an active trap`,
+          `Trap-free bypass violation: unresolved elite trial ${idLabel} at (${pos.x}, ${pos.y}) is unreachable without stepping on an active trap`,
         );
       }
     }
@@ -2645,6 +2985,7 @@ export function validateDungeonFloor(
       const room = rooms[ri];
       if (room === undefined || !isRoomGeometryValid(room)) continue;
       if (
+        room.center !== null &&
         isPointInBounds(room.center, width, height) &&
         isWalkableTile(tiles[room.center.y * width + room.center.x]) &&
         activeTrapMask[room.center.y * width + room.center.x] === 0
@@ -2653,7 +2994,7 @@ export function validateDungeonFloor(
         if ((dist[cIdx] ?? -1) >= 0 && (trapFreeDist[cIdx] ?? -1) < 0) {
           trapBlockedTargets.add(`room:${ri}`);
           errors.push(
-            `Trap-free bypass violation: room #${room.id} (${room.kind}) center (${room.center.x}, ${room.center.y}) is unreachable without stepping on an active trap`,
+            `Trap-free bypass violation: room #${formatValue(room.id)} (${formatValue(room.kind)}) center (${room.center.x}, ${room.center.y}) is unreachable without stepping on an active trap`,
           );
         }
       } else {
@@ -2682,7 +3023,7 @@ export function validateDungeonFloor(
         if (hasReachableWalkable && !hasTrapFreeWalkable) {
           trapBlockedTargets.add(`room:${ri}`);
           errors.push(
-            `Trap-free bypass violation: room #${room.id} (${room.kind}) is unreachable without stepping on an active trap`,
+            `Trap-free bypass violation: room #${formatValue(room.id)} (${formatValue(room.kind)}) is unreachable without stepping on an active trap`,
           );
         }
       }
@@ -2729,9 +3070,13 @@ export function validateDungeonFloor(
     visible.length === expectedTiles &&
     explored.length === expectedTiles
   ) {
-    if (playerInBounds && visible[floor.playerPos.y * width + floor.playerPos.x] !== true) {
+    if (
+      playerInBounds &&
+      playerPos !== null &&
+      visible[playerPos.y * width + playerPos.x] !== true
+    ) {
       errors.push(
-        `FOV inconsistency: playerPos (${floor.playerPos.x}, ${floor.playerPos.y}) is not marked visible`,
+        `FOV inconsistency: playerPos (${playerPos.x}, ${playerPos.y}) is not marked visible`,
       );
     }
     let fovMismatchCount = 0;
@@ -2782,7 +3127,7 @@ export function validateDungeonFloor(
       );
       if (!hasNodeInside) {
         errors.push(
-          `Shrine room #${shrineRoom.id} has no corresponding ShrineNode inside its bounds`,
+          `Shrine room #${formatValue(shrineRoom.id)} has no corresponding ShrineNode inside its bounds`,
         );
       }
     }
@@ -2802,7 +3147,7 @@ export function validateDungeonFloor(
     );
     if (!hasNodeInside) {
       errors.push(
-        `Vault room #${vaultRoom.id} has no corresponding VaultNode inside its bounds`,
+        `Vault room #${formatValue(vaultRoom.id)} has no corresponding VaultNode inside its bounds`,
       );
     }
   }
@@ -2830,42 +3175,270 @@ export function validateDungeonFloor(
     }
   }
 
+  // Turn-0 fairness: Unopened Vault guardability.
+  // Enforced whenever at least one unresolved encounter exists on the floor
+  // (including boss-only or chasing-only floors so 0-alert freebie Vaults cannot
+  // slip through when `unresolvedNonBossIdle` is empty), while still permitting
+  // cleared (`allResolved`) floors and synthetic `encounters: []` fixtures.
+  // Uses the already-snapshotted POI/trap/encounter metadata so no floor
+  // containers or getters are re-read (preserving single-snapshot TOCTOU safety).
+  if (
+    !allowPlayerOutsideSpawn &&
+    gridUsable &&
+    validVaultEntries.length > 0 &&
+    vaultRooms.length > 0
+  ) {
+    const hasUnresolvedEncounter = validEncounterEntries.some(
+      (entry) => entry.isResolvedFalse,
+    );
+    if (hasUnresolvedEncounter) {
+      const unresolvedNonBossIdle = validEncounterEntries.filter(
+        (entry) =>
+          entry.hasStringId &&
+          entry.isResolvedFalse &&
+          entry.tier !== 'boss' &&
+          entry.aiState === 'idle',
+      );
+      let vaultObstacleMask: Uint8Array | null = null;
+      const getVaultObstacleMask = (): Uint8Array => {
+        if (vaultObstacleMask !== null) {
+          return vaultObstacleMask;
+        }
+        const mask = new Uint8Array(expectedTiles);
+        const markPos = (p: Point): void => {
+          if (isPointInBounds(p, width, height)) {
+            mask[p.y * width + p.x] = 1;
+          }
+        };
+        if (stairsInBounds && stairsPos !== null) {
+          mask[stairsPos.y * width + stairsPos.x] = 1;
+        }
+        for (const s of validShrineEntries) {
+          if (s.isActiveObstacle) markPos(s.pos);
+        }
+        for (const sc of validSanctuaryEntries) {
+          if (sc.isActiveObstacle) markPos(sc.pos);
+        }
+        for (const v of validVaultEntries) {
+          if (v.isActiveObstacle) markPos(v.pos);
+        }
+        for (const a of validAltarEntries) {
+          if (a.isActiveObstacle) markPos(a.pos);
+        }
+        for (const et of validEliteTrialEntries) {
+          if (et.isActiveObstacle) markPos(et.pos);
+        }
+        for (const sr of parsedSecretRooms) {
+          if (
+            sr.hasStringId &&
+            sr.revealed === true &&
+            sr.claimed === false &&
+            sr.posIdx >= 0 &&
+            sr.posIdx < expectedTiles
+          ) {
+            mask[sr.posIdx] = 1;
+          }
+        }
+        if (requireTrapSafeVaultGuard) {
+          for (const tIdx of activeTrapObstacleIndices) {
+            mask[tIdx] = 1;
+          }
+        }
+        vaultObstacleMask = mask;
+        return mask;
+      };
+
+      for (const {
+        pos,
+        idLabel,
+        opened,
+        alertRadius,
+        hasValidGuardMeta,
+      } of validVaultEntries) {
+        if (
+          !hasValidGuardMeta ||
+          opened !== false ||
+          !isPointInBounds(pos, width, height) ||
+          !isWalkableTile(tiles[pos.y * width + pos.x])
+        ) {
+          continue;
+        }
+        const vaultRoom = vaultRooms.find(
+          (vr) => isRoomGeometryValid(vr) && isPointInRoom(pos, vr),
+        );
+        if (vaultRoom === undefined) {
+          continue;
+        }
+
+        const manhattanCandidates = unresolvedNonBossIdle.filter(
+          (entry) =>
+            isPointInBounds(entry.pos, width, height) &&
+            manhattanDistance(entry.pos, pos) <= alertRadius,
+        );
+        let hasAlertableSentinel = false;
+        if (manhattanCandidates.length > 0) {
+          const maxWalkDistance = alertRadius + VAULT_ALERT_WALK_SLACK;
+          const walkDistMap = computeObstacleAwareWalkDistances(
+            width,
+            height,
+            tiles,
+            pos,
+            maxWalkDistance,
+            getVaultObstacleMask(),
+          );
+          for (const entry of manhattanCandidates) {
+            const walkDist = walkDistMap[entry.pos.y * width + entry.pos.x] ?? -1;
+            if (walkDist >= 0 && walkDist <= maxWalkDistance) {
+              hasAlertableSentinel = true;
+              break;
+            }
+          }
+        }
+        if (!hasAlertableSentinel) {
+          errors.push(
+            `Unguarded vault ${idLabel} at (${pos.x}, ${pos.y}) in vault room #${formatValue(vaultRoom.id)} has no alertable idle non-boss guard within alertRadius=${alertRadius}`,
+          );
+        }
+      }
+    }
+  }
+
+  // Turn-0 fairness: Spawn aggro & LOS invariant.
+  // Enforced on multi-room Turn-0 floors (`rooms.length >= 2`,
+  // `allowPlayerOutsideSpawn !== true`, `playerPos` anywhere inside the unique
+  // spawn room): rejects unresolved non-spawn encounters starting in
+  // `aiState="chasing"` as well as unresolved idle encounters in unobstructed
+  // player LOS within `aggroRadius` (including 5F `bell_echo` extended LOS).
+  if (
+    !allowPlayerOutsideSpawn &&
+    gridUsable &&
+    playerInBounds &&
+    playerPos !== null &&
+    visionRadiusValid &&
+    rooms.length >= 2 &&
+    uniqueSpawnRoomForEntities !== undefined &&
+    isRoomGeometryValid(uniqueSpawnRoomForEntities) &&
+    isPointInRoom(playerPos, uniqueSpawnRoomForEntities) &&
+    validEncounterEntries.length > 0
+  ) {
+    const floorProfile = floorIndexValid
+      ? getFloorStructuralProfile(floorIndex)
+      : null;
+    const echoRadiusDelta =
+      floorProfile !== null &&
+      floorProfile.aggroRadiusDelta > 0 &&
+      visionRadius >= floorProfile.baseVisionRadius
+        ? floorProfile.aggroRadiusDelta
+        : 0;
+    const echoLosRadius =
+      echoRadiusDelta > 0
+        ? visionRadius + echoRadiusDelta
+        : visionRadius;
+
+    let playerLos: readonly boolean[] | null = null;
+    let echoPlayerLos: readonly boolean[] | null = null;
+
+    for (const entry of validEncounterEntries) {
+      if (
+        !entry.isResolvedFalse ||
+        !isPointInBounds(entry.pos, width, height)
+      ) {
+        continue;
+      }
+      const inSpawnRoom = spawnRooms.some((sr) => isPointInRoom(entry.pos, sr));
+      if (inSpawnRoom) {
+        continue;
+      }
+      if (entry.aiState === 'chasing') {
+        const distToPlayer = manhattanDistance(entry.pos, playerPos);
+        errors.push(
+          `Turn-0 aggro violation: unresolved encounter ${entry.idLabel} at (${entry.pos.x}, ${entry.pos.y}) starts in aiState="chasing" (manhattan=${distToPlayer})`,
+        );
+        continue;
+      }
+      if (entry.aiState !== 'idle' || !entry.hasValidAggroRadius) {
+        continue;
+      }
+      const distToPlayer = manhattanDistance(entry.pos, playerPos);
+      if (distToPlayer > entry.aggroRadius) {
+        continue;
+      }
+      const encIdx = entry.pos.y * width + entry.pos.x;
+      if (playerLos === null) {
+        playerLos = computeVisible(
+          width,
+          height,
+          tiles,
+          playerPos,
+          visionRadius,
+        );
+      }
+      let spottedOnTurn0 = playerLos[encIdx] === true;
+      if (!spottedOnTurn0 && echoRadiusDelta > 0) {
+        const baseTierAggro =
+          entry.tier === 'boss'
+            ? BASE_BOSS_AGGRO_RADIUS
+            : BASE_NORMAL_AGGRO_RADIUS;
+        if (
+          entry.aggroRadius > visionRadius &&
+          entry.aggroRadius > baseTierAggro
+        ) {
+          if (echoPlayerLos === null) {
+            echoPlayerLos = computeVisible(
+              width,
+              height,
+              tiles,
+              playerPos,
+              echoLosRadius,
+            );
+          }
+          spottedOnTurn0 = echoPlayerLos[encIdx] === true;
+        }
+      }
+      if (spottedOnTurn0) {
+        errors.push(
+          `Turn-0 aggro violation: unresolved idle encounter ${entry.idLabel} at (${entry.pos.x}, ${entry.pos.y}) is in unobstructed player LOS within aggroRadius=${entry.aggroRadius} (manhattan=${distToPlayer})`,
+        );
+      }
+    }
+  }
+
   for (const altarRoom of altarRooms) {
-    const hasNodeInside = validAltarEntries.some(({ altar }) =>
-      isPointInRoom(altar.pos, altarRoom),
+    const hasNodeInside = validAltarEntries.some(({ pos }) =>
+      isPointInRoom(pos, altarRoom),
     );
     if (!hasNodeInside) {
       errors.push(
-        `Altar room #${altarRoom.id} has no corresponding AltarNode inside its bounds`,
+        `Altar room #${formatValue(altarRoom.id)} has no corresponding AltarNode inside its bounds`,
       );
     }
   }
 
-  for (const { altar, idLabel } of validAltarEntries) {
-    const inAltarRoom = altarRooms.some((ar) => isPointInRoom(altar.pos, ar));
+  for (const { pos, idLabel } of validAltarEntries) {
+    const inAltarRoom = altarRooms.some((ar) => isPointInRoom(pos, ar));
     if (!inAltarRoom) {
       errors.push(
-        `Altar ${idLabel} at (${altar.pos.x}, ${altar.pos.y}) is not placed inside any altar room`,
+        `Altar ${idLabel} at (${formatValue(pos.x)}, ${formatValue(pos.y)}) is not placed inside any altar room`,
       );
     }
   }
 
   for (const eliteRoom of eliteRooms) {
-    const hasNodeInside = validEliteTrialEntries.some(({ trial }) =>
-      isPointInRoom(trial.pos, eliteRoom),
+    const hasNodeInside = validEliteTrialEntries.some(({ pos }) =>
+      isPointInRoom(pos, eliteRoom),
     );
     if (!hasNodeInside) {
       errors.push(
-        `Elite room #${eliteRoom.id} has no corresponding EliteTrialNode inside its bounds`,
+        `Elite room #${formatValue(eliteRoom.id)} has no corresponding EliteTrialNode inside its bounds`,
       );
     }
   }
 
-  for (const { trial, idLabel } of validEliteTrialEntries) {
-    const inEliteRoom = eliteRooms.some((er) => isPointInRoom(trial.pos, er));
+  for (const { pos, idLabel } of validEliteTrialEntries) {
+    const inEliteRoom = eliteRooms.some((er) => isPointInRoom(pos, er));
     if (!inEliteRoom) {
       errors.push(
-        `Elite trial ${idLabel} at (${trial.pos.x}, ${trial.pos.y}) is not placed inside any elite room`,
+        `Elite trial ${idLabel} at (${formatValue(pos.x)}, ${formatValue(pos.y)}) is not placed inside any elite room`,
       );
     }
   }
@@ -2884,22 +3457,28 @@ export function validateDungeonFloor(
   ) {
     const validEliteRooms = eliteRooms.filter((r) => isRoomGeometryValid(r));
     if (validEliteRooms.length > 0) {
-      const stairsIdx = stairsInBounds
-        ? floor.stairsPos.y * width + floor.stairsPos.x
-        : -1;
-      const stairsWalkable = stairsIdx >= 0 && isWalkableTile(tiles[stairsIdx]);
+      const stairsIdx =
+        stairsInBounds && stairsPos !== null
+          ? stairsPos.y * width + stairsPos.x
+          : -1;
+      const stairsWalkable =
+        stairsIdx >= 0 && stairsPos !== null && isWalkableTile(tiles[stairsIdx]);
       // Fast path: when playerPos reaches stairsPos, `dist` already identifies the
       // exact connected component containing stairsPos; otherwise BFS from stairsPos.
-      const connectedToStairs = stairsWalkable
-        ? (dist[stairsIdx] ?? -1) >= 0
-          ? dist
-          : computeBfsDistances(width, height, tiles, floor.stairsPos)
-        : null;
+      const connectedToStairs =
+        stairsWalkable && stairsPos !== null
+          ? (dist[stairsIdx] ?? -1) >= 0
+            ? dist
+            : computeBfsDistances(width, height, tiles, stairsPos)
+          : null;
 
       const findSpawnOriginWithCond = (
         cond: (sIdx: number) => boolean,
       ): Point | undefined => {
-        if (isPointInBounds(uniqueSpawnRoomForEntities.center, width, height)) {
+        if (
+          uniqueSpawnRoomForEntities.center !== null &&
+          isPointInBounds(uniqueSpawnRoomForEntities.center, width, height)
+        ) {
           const scIdx =
             uniqueSpawnRoomForEntities.center.y * width +
             uniqueSpawnRoomForEntities.center.x;
@@ -2946,13 +3525,13 @@ export function validateDungeonFloor(
               : computeBfsDistances(width, height, tiles, unmaskedSpawnOrigin);
 
         const hasReachableRoomTile = (
-          room: Room,
+          room: RoomSnapshot,
           distArr: Int32Array | null,
         ): boolean => {
           if (distArr === null) {
             return false;
           }
-          if (isPointInBounds(room.center, width, height)) {
+          if (room.center !== null && isPointInBounds(room.center, width, height)) {
             const cIdx = room.center.y * width + room.center.x;
             if (isWalkableTile(tiles[cIdx]) && (distArr[cIdx] ?? -1) >= 0) {
               return true;
@@ -2975,14 +3554,14 @@ export function validateDungeonFloor(
         };
 
         const isRoomReachableIn = (
-          room: Room,
+          room: RoomSnapshot,
           distArr: Int32Array | null,
           trapMaskForCenter: Uint8Array | null,
         ): boolean => {
           if (distArr === null) {
             return false;
           }
-          if (isPointInBounds(room.center, width, height)) {
+          if (room.center !== null && isPointInBounds(room.center, width, height)) {
             const cIdx = room.center.y * width + room.center.x;
             if (
               isWalkableTile(tiles[cIdx]) &&
@@ -2999,17 +3578,17 @@ export function validateDungeonFloor(
           readonly key: string;
           readonly label: string;
           readonly tileIdx: number;
-          readonly roomRef: Room | null;
+          readonly roomRef: RoomSnapshot | null;
           readonly secretMainNeighborIndices?: readonly number[];
           readonly secretCwIdx?: number;
           readonly isMidRunMobileBoss?: boolean;
         }
 
         const bypassTargets: BypassTarget[] = [];
-        if (stairsWalkable && (baseSpawnDist[stairsIdx] ?? -1) >= 0) {
+        if (stairsWalkable && stairsPos !== null && (baseSpawnDist[stairsIdx] ?? -1) >= 0) {
           bypassTargets.push({
             key: 'stairs',
-            label: `stairsPos (${floor.stairsPos.x}, ${floor.stairsPos.y})`,
+            label: `stairsPos (${stairsPos.x}, ${stairsPos.y})`,
             tileIdx: stairsIdx,
             roomRef: null,
           });
@@ -3059,15 +3638,15 @@ export function validateDungeonFloor(
         for (let ai = 0; ai < validAltarEntries.length; ai++) {
           const entry = validAltarEntries[ai];
           if (entry === undefined) continue;
-          const { altar, idLabel } = entry;
-          if (altar.used !== false || !isPointInBounds(altar.pos, width, height)) {
+          const { pos, used, idLabel } = entry;
+          if (used !== false || !isPointInBounds(pos, width, height)) {
             continue;
           }
-          const idx = altar.pos.y * width + altar.pos.x;
+          const idx = pos.y * width + pos.x;
           if (isWalkableTile(tiles[idx]) && (baseSpawnDist[idx] ?? -1) >= 0) {
             bypassTargets.push({
               key: `altar:${ai}`,
-              label: `unused altar ${idLabel} at (${altar.pos.x}, ${altar.pos.y})`,
+              label: `unused altar ${idLabel} at (${pos.x}, ${pos.y})`,
               tileIdx: idx,
               roomRef: null,
             });
@@ -3149,7 +3728,7 @@ export function validateDungeonFloor(
           if (hasReachableRoomTile(room, baseSpawnDist)) {
             bypassTargets.push({
               key: `room:${ri}`,
-              label: `room #${room.id} (${room.kind})`,
+              label: `room #${formatValue(room.id)} (${formatValue(room.kind)})`,
               tileIdx: -1,
               roomRef: room,
             });
@@ -3198,7 +3777,7 @@ export function validateDungeonFloor(
           );
         };
 
-        const markRoomOnMask = (mask: Uint8Array, room: Room): void => {
+        const markRoomOnMask = (mask: Uint8Array, room: RoomSnapshot): void => {
           const ex0 = Math.max(0, room.x);
           const ey0 = Math.max(0, room.y);
           const ex1 = Math.min(width, room.x + room.width);
@@ -3211,7 +3790,7 @@ export function validateDungeonFloor(
           }
         };
 
-        const validEliteRoomSet = new Set<Room>(validEliteRooms);
+        const validEliteRoomSet = new Set<RoomSnapshot>(validEliteRooms);
         const eliteMask = new Uint8Array(expectedTiles);
         const individuallyBlockedByElite = new Set<string>();
         const blockedByElite = new Set<string>();
@@ -3241,7 +3820,7 @@ export function validateDungeonFloor(
               individuallyBlockedByElite.add(target.key);
               blockedByElite.add(target.key);
               errors.push(
-                `Elite room #${eliteRoom.id} blocks the critical path between spawn room #${uniqueSpawnRoomForEntities.id} and ${target.label}`,
+                `Elite room #${formatValue(eliteRoom.id)} blocks the critical path between spawn room #${formatValue(uniqueSpawnRoomForEntities.id)} and ${target.label}`,
               );
             }
           }
@@ -3255,7 +3834,9 @@ export function validateDungeonFloor(
             markRoomOnMask(eliteMask, eliteRoom);
           }
         }
-        const eliteRoomIdsLabel = validEliteRooms.map((r) => `#${r.id}`).join(', ');
+        const eliteRoomIdsLabel = validEliteRooms
+          .map((r) => `#${formatValue(r.id)}`)
+          .join(', ');
 
         // Joint optionality check when multiple 'elite' rooms exist: catches
         // parallel-bridge layouts where removing any single elite room still leaves
@@ -3283,7 +3864,7 @@ export function validateDungeonFloor(
               blockedByElite.add(target.key);
               if (!individuallyBlockedByElite.has(target.key)) {
                 errors.push(
-                  `Elite rooms (${eliteRoomIdsLabel}) jointly block all non-elite critical paths between spawn room #${uniqueSpawnRoomForEntities.id} and ${target.label}`,
+                  `Elite rooms (${eliteRoomIdsLabel}) jointly block all non-elite critical paths between spawn room #${formatValue(uniqueSpawnRoomForEntities.id)} and ${target.label}`,
                 );
               }
             }
@@ -3376,7 +3957,7 @@ export function validateDungeonFloor(
               isReachableWithTrapsOnly(target)
             ) {
               errors.push(
-                `Trap-free & non-elite bypass violation: active traps and elite room(s) (${eliteRoomIdsLabel}) jointly block all safe non-elite paths between spawn room #${uniqueSpawnRoomForEntities.id} and ${target.label}`,
+                `Trap-free & non-elite bypass violation: active traps and elite room(s) (${eliteRoomIdsLabel}) jointly block all safe non-elite paths between spawn room #${formatValue(uniqueSpawnRoomForEntities.id)} and ${target.label}`,
               );
             }
           }
@@ -3435,8 +4016,8 @@ export function validateDungeonFloor(
     }
   }
 
-  if (requireBossHall && isBossFloor === true && gridUsable) {
-    const bossHallSpec = getFloorStructuralProfile(floor.floorIndex).bossHall;
+  if (requireBossHall && floorIndexValid && isBossFloor === true && gridUsable) {
+    const bossHallSpec = getFloorStructuralProfile(floorIndex).bossHall;
     if (
       bossHallSpec !== null &&
       width >= bossHallSpec.minWidth + 4 &&
@@ -3447,7 +4028,7 @@ export function validateDungeonFloor(
         !isRoomGeometryValid(uniqueStairsRoomForEntities)
       ) {
         errors.push(
-          `Boss hall validation failed: floor ${floor.floorIndex} is missing a unique valid stairs room`,
+          `Boss hall validation failed: floor ${formatValue(floorIndex)} is missing a unique valid stairs room`,
         );
       } else {
         if (
@@ -3455,13 +4036,13 @@ export function validateDungeonFloor(
           uniqueStairsRoomForEntities.height < bossHallSpec.minHeight
         ) {
           errors.push(
-            `Boss hall room #${uniqueStairsRoomForEntities.id} dimensions ${uniqueStairsRoomForEntities.width}x${uniqueStairsRoomForEntities.height} are smaller than required ${bossHallSpec.minWidth}x${bossHallSpec.minHeight} for floor ${floor.floorIndex}`,
+            `Boss hall room #${formatValue(uniqueStairsRoomForEntities.id)} dimensions ${uniqueStairsRoomForEntities.width}x${uniqueStairsRoomForEntities.height} are smaller than required ${bossHallSpec.minWidth}x${bossHallSpec.minHeight} for floor ${formatValue(floorIndex)}`,
           );
         }
         if (bossHallSpec.symmetricPillars) {
           if (stairsRoomPillarCount < 4) {
             errors.push(
-              `Boss hall room #${uniqueStairsRoomForEntities.id} has ${stairsRoomPillarCount} interior pillar(s), expected at least 4 symmetric pillars`,
+              `Boss hall room #${formatValue(uniqueStairsRoomForEntities.id)} has ${stairsRoomPillarCount} interior pillar(s), expected at least 4 symmetric pillars`,
             );
           }
           const xMin = uniqueStairsRoomForEntities.x;
@@ -3481,7 +4062,7 @@ export function validateDungeonFloor(
               tiles[mirrorY * width + pillar.x] === 'wall';
             if (!hasHorizontalMirror || !hasVerticalMirror) {
               errors.push(
-                `Boss hall room #${uniqueStairsRoomForEntities.id} interior pillars are not horizontally and vertically symmetric (first mismatch at (${pillar.x}, ${pillar.y}))`,
+                `Boss hall room #${formatValue(uniqueStairsRoomForEntities.id)} interior pillars are not horizontally and vertically symmetric (first mismatch at (${pillar.x}, ${pillar.y}))`,
               );
               break;
             }
@@ -3502,7 +4083,7 @@ export function validateDungeonFloor(
     vaultCount: validVaultCount,
     altarCount: validAltarCount,
     eliteTrialCount: validEliteTrialCount,
-    trapCount: traps.length,
+    trapCount,
     secretRoomCount: validSecretRoomCount,
     hasDetourLoop,
     stairsRoomWidth,

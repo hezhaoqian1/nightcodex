@@ -1241,10 +1241,11 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 8, hits: 2 },
+      { kind: 'shield', power: 5 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
-    tags: ['generator', 'multi_hit', 'backline', 'seal', 'wood'],
-    description: '优先越排满伤急射敌方后排（无视掩护；无后排顺延前排），2 段每段 8 点木行伤害、落刻 2 层「印记」并获 1 充能，配「散简暗落」可单合叠满 3 印减速。',
+    tags: ['generator', 'multi_hit', 'backline', 'shield', 'seal', 'wood'],
+    description: '优先越排满伤急射敌后排（无视掩护；空顺延前排），2 段每段 8 点木伤、自凝 5 盾、落刻 2 层「印记」并获 1 充能，配「散简暗落」单合叠满 3 印减速。',
   },
   {
     id: 'seal_flutter',
@@ -1668,13 +1669,13 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 6 },
-      { kind: 'shield', power: 9 },
+      { kind: 'shield', power: 7 },
       { kind: 'apply_status', status: { statusId: 'corrode', stacks: 1, target: 'enemy_all' } },
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['generator', 'aoe', 'shield', 'calm', 'bond_setup', 'corrode', 'earth'],
     description:
-      '获 1 充能：崩落墟砾横压敌全阵造成 6 点土行群伤，自凝 9 点护盾、敌全阵挂 1 层「腐蚀」（回合末 -1 层）并平息全阵 6 点敌意，顺势衔接「颓墟倾蚀」。',
+      '获 1 充能：崩落墟砾横压敌全阵造成 6 点土行群伤，自凝 7 点护盾、敌全阵挂 1 层「腐蚀」（回合末 -1 层）并平息全阵 6 点敌意，顺势衔接「颓墟倾蚀」。',
   },
   {
     id: 'corrode_collapse',
@@ -2204,14 +2205,14 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'strip_shield', power: 9 },
-      { kind: 'damage', power: 9 },
-      { kind: 'shield', power: 2 },
+      { kind: 'strip_shield', power: 11 },
+      { kind: 'damage', power: 11 },
+      { kind: 'shield', power: 4 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'shield_break', 'shield', 'seal', 'metal'],
     description:
-      '无耗、+1 充能：优先凿击敌前排（空顺延后排），先剥 9 盾再打 9 点金伤、自凝 2 盾并落 2 层「印记」；破盾触「折锋破壁」。',
+      '无耗、+1 充能：优先凿击敌前排（空顺延后排），先剥 11 盾再打 11 点金伤、自凝 4 盾并落 2 层「印记」；破盾触「折锋破壁」。',
   },
   {
     id: 'seal_clamp',
@@ -2222,14 +2223,14 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'enemy_single',
     cost: { type: 'charge', value: 1 },
     effects: [
-      { kind: 'strip_shield', power: 12 },
-      { kind: 'damage', power: 11 },
+      { kind: 'strip_shield', power: 14 },
+      { kind: 'damage', power: 14 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 2, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['payoff', 'shield_break', 'vulnerable', 'seal', 'metal'],
     description:
-      '耗 1 充能：重铆锁击单体，先剥 12 盾再打 11 点金伤，落 2 层「印记」并挂 2 层「易伤」（次轮留 1 层）；破盾触「折锋破壁」。',
+      '耗 1 充能：重铆锁击单体，先剥 14 盾再打 14 点金伤，落 2 层「印记」并挂 2 层「易伤」（次轮留 1 层）；破盾触「折锋破壁」。',
   },
   {
     id: 'seal_eave_tile',
@@ -2259,8 +2260,8 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'cooldown', value: 2 },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 17 },
-      { kind: 'shield', power: 10 },
+      { kind: 'damage', power: 16 },
+      { kind: 'shield', power: 11 },
       {
         kind: 'detonate_status',
         detonate: {
@@ -2276,7 +2277,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['defense', 'detonate', 'shield', 'heal', 'calm', 'bond_setup', 'seal', 'earth'],
     description:
-      '冷却 2、+1 充能：压击单体 17 土伤并自凝 10 盾，按目标「印记」每层再化 6 盾（仅耗 1 层留印；0 印无追盾），自愈 8 血降 8 敌意。',
+      '冷却 2、+1 充能：压击单体 16 土伤并自凝 11 盾，按目标「印记」每层再化 6 盾（仅耗 1 层留印；0 印无追盾），自愈 8 血降 8 敌意。',
   },
   {
     id: 'seal_grain',
@@ -2288,14 +2289,14 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'none' },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 11 },
-      { kind: 'shield', power: 4 },
+      { kind: 'damage', power: 12 },
+      { kind: 'shield', power: 6 },
       { kind: 'apply_status', status: { statusId: 'seal', stacks: 1, target: 'target' } },
       { kind: 'apply_status', status: { statusId: 'vulnerable', stacks: 2, target: 'target' } },
     ],
     tags: ['generator', 'shield', 'vulnerable', 'seal', 'wood'],
     description:
-      '无耗、+1 充能：压击敌前排（空顺延后排）打 11 木伤，自凝 4 盾、落 1 印并挂 2 层「易伤」（次轮留 1 层）。',
+      '无耗、+1 充能：压击敌前排（空顺延后排）打 12 木伤，自凝 6 盾、落 1 印并挂 2 层「易伤」（次轮留 1 层）。',
   },
   {
     id: 'seal_timber',
@@ -2472,7 +2473,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'multi_hit', 'shield', 'vulnerable', 'ember', 'earth'],
     description:
-      '无耗：连撞敌前排（空顺延后排）2 段各 5 点土伤，自凝 5 盾蓄 2 层「薪火」并挂 2 层「易伤」（次轮留 1 层）。',
+      '无耗（不蓄能）：连撞敌前排（空顺延后排）2 段各 5 点土伤，自凝 5 盾蓄 2 层「薪火」并挂 2 层「易伤」（次轮留 1 层）。',
   },
   {
     id: 'ember_crack',
@@ -2517,7 +2518,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'backline', 'pierce', 'shield', 'calm', 'ember', 'fire'],
     description:
-      '无耗：越排满伤袭敌后排（空顺延前排），打 11 点穿盾火伤（不剥盾），自凝 6 盾、蓄 1 层「薪火」并降 6 点敌意。',
+      '无耗（不蓄能）：越排满伤袭敌后排（空顺延前排），打 11 点穿盾火伤（不剥盾），自凝 6 盾、蓄 1 层「薪火」并降 6 点敌意。',
   },
   {
     id: 'ember_glimmer',
@@ -2741,22 +2742,22 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'cooldown', value: 2 },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 12 },
+      { kind: 'damage', power: 14 },
       {
         kind: 'detonate_status',
         detonate: {
           statusId: 'seal',
           from: 'target',
           consumeAll: false,
-          powerPerStack: 5,
+          powerPerStack: 6,
           bonusEffect: 'damage',
         },
       },
-      { kind: 'shield', power: 4 },
+      { kind: 'shield', power: 7 },
     ],
     tags: ['payoff', 'detonate', 'shield', 'seal', 'fire'],
     description:
-      '冷却 2、+1 充能：炙印重压敌前排（空顺延后排）12 火伤，按「印记」每层追 5 伤（仅耗 1 层留印；0 印无追）并自凝 4 盾。',
+      '冷却 2、+1 充能：炙印重压敌前排（空顺延后排）14 火伤，按「印记」每层追 6 伤（仅耗 1 层留印；0 印无追）并自凝 7 盾。',
   },
   {
     id: 'seal_peach_ward',
@@ -2981,13 +2982,13 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'strip_shield', power: 12 },
-      { kind: 'damage', power: 10 },
-      { kind: 'shield', power: 3 },
+      { kind: 'damage', power: 11 },
+      { kind: 'shield', power: 6 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
     ],
     tags: ['generator', 'shield_break', 'shield', 'ember', 'wood'],
     description:
-      '无耗、+1 充能：焦枝劈击敌前排（空顺延后排），先剥 12 盾再打 10 木伤，自凝 3 盾并蓄 2 层「薪火」。',
+      '无耗、+1 充能：焦枝劈击敌前排（空顺延后排），先剥 12 盾再打 11 木伤，自凝 6 盾并蓄 2 层「薪火」。',
   },
   {
     id: 'ember_bark_burst',
@@ -2999,7 +3000,7 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'hp_pct', value: 0.08 },
     effects: [
       { kind: 'strip_shield', power: 14 },
-      { kind: 'damage', power: 13 },
+      { kind: 'damage', power: 20 },
       {
         kind: 'detonate_status',
         detonate: {
@@ -3014,7 +3015,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['payoff', 'breaker', 'shield_break', 'detonate', 'self_damage', 'vulnerable', 'ember', 'wood'],
     description:
-      '自损 8% 最大气血：敌前排剥 14 盾打 13 木伤，留薪每层追 5 伤（仅耗 1 薪；0 薪无追）挂 2 易伤（次轮留 1 层）；血≤耗禁放。',
+      '自损 8% 最大气血：敌前排剥 14 盾打 20 木伤，留薪每层追 5 伤（仅耗 1 薪；0 薪无追）挂 2 易伤（次轮留 1 层）；血≤耗禁放。',
   },
   {
     id: 'ember_ash_trail',
@@ -3044,15 +3045,15 @@ export const SKILLS: readonly SkillDef[] = [
     target: 'enemy_all',
     cost: { type: 'charge', value: 1 },
     effects: [
-      { kind: 'damage', power: 10, pierceShield: true },
-      { kind: 'shield', power: 3 },
+      { kind: 'damage', power: 14, pierceShield: true },
+      { kind: 'shield', power: 4 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'enemy_all' } },
       { kind: 'calm_hostility', hostilityDelta: -6 },
     ],
     tags: ['aoe', 'pierce', 'shield', 'weakness', 'calm', 'bond_setup', 'ember', 'fire'],
     description:
-      '耗 1 充能：燃香化雾穿盾横扫全阵 10 火伤（不剥盾），自凝 3 盾蓄 2 薪，敌全阵挂 1 虚弱并降 6 点敌意。',
+      '耗 1 充能：燃香化雾穿盾横扫全阵 14 火伤（不剥盾），自凝 4 盾蓄 2 薪，敌全阵挂 1 虚弱并降 6 点敌意。',
   },
   {
     id: 'ember_altar_ash',
@@ -3082,15 +3083,15 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'cooldown', value: 2 },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 12 },
-      { kind: 'shield', power: 6 },
-      { kind: 'heal', power: 4 },
+      { kind: 'damage', power: 13 },
+      { kind: 'shield', power: 8 },
+      { kind: 'heal', power: 6 },
       { kind: 'apply_status', status: { statusId: 'ember', stacks: 2, target: 'self' } },
       { kind: 'apply_status', status: { statusId: 'weakness', stacks: 1, target: 'target' } },
     ],
     tags: ['defense', 'shield', 'heal', 'weakness', 'bond_setup', 'ember', 'earth'],
     description:
-      '冷却 2、+1 充能：古坛重压敌前排（空顺延后排）12 土伤，自凝 6 盾回 4 血、蓄 2 薪并附 1 层「虚弱」。',
+      '冷却 2、+1 充能：古坛重压敌前排（空顺延后排）13 土伤，自凝 8 盾回 6 血、蓄 2 薪并附 1 层「虚弱」。',
   },
 
   // =========================================================================
@@ -3573,7 +3574,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['generator', 'pierce', 'shield', 'weakness', 'bond_setup', 'ember', 'water'],
     description:
-      '无耗：沸澜冲袭敌前排（空顺延后排）8 穿盾水伤（不剥盾），自凝 2 盾、蓄 2 薪并附 1 层「虚弱」。',
+      '无耗（不蓄能）：沸澜冲袭敌前排（空顺延后排）8 穿盾水伤（不剥盾），自凝 2 盾、蓄 2 薪并附 1 层「虚弱」。',
   },
   {
     id: 'ember_steam_surge',

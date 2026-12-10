@@ -1,0 +1,2357 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import type { UserConfig } from 'vite';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const THIS_DIR = path.dirname(THIS_FILE);
+export const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
+
+const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
+
+const PROTECTED_REPO_ENTRIES: ReadonlySet<string> = new Set([
+  'src',
+  'tests',
+  'tools',
+  'docs',
+  'node_modules',
+  '.git',
+  'package.json',
+  'package-lock.json',
+  'index.html',
+  'vite.config.ts',
+  'vitest.config.ts',
+  'tsconfig.json',
+]);
+
+export interface BuildCliOptions {
+  readonly outDir: string;
+  readonly verifyReproducible: boolean;
+  readonly json: boolean;
+  readonly help: boolean;
+}
+
+export type ArtifactKind = 'html' | 'js' | 'css' | 'manifest' | 'license' | 'other';
+
+export interface ArtifactFileEntry {
+  readonly path: string;
+  readonly kind: ArtifactKind;
+  readonly rawBytes: number;
+  readonly decimalKb: number;
+  readonly gzipBytes: number;
+  readonly gzipDecimalKb: number;
+  readonly sha256: string;
+}
+
+export interface BuildManifestTotals {
+  readonly fileCount: number;
+  readonly rawBytes: number;
+  readonly decimalKb: number;
+  readonly gzipBytes: number;
+  readonly gzipDecimalKb: number;
+  readonly jsRawBytes: number;
+  readonly jsGzipBytes: number;
+  readonly cssRawBytes: number;
+  readonly cssGzipBytes: number;
+  readonly htmlRawBytes: number;
+  readonly htmlGzipBytes: number;
+}
+
+export interface BuildManifest {
+  readonly schemaVersion: 1;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly base: string;
+  readonly phaserVersion: string;
+  readonly viteVersion: string;
+  readonly entry: {
+    readonly html: 'index.html';
+    readonly scripts: readonly string[];
+    readonly stylesheets: readonly string[];
+  };
+  readonly totals: BuildManifestTotals;
+  readonly files: readonly ArtifactFileEntry[];
+  readonly aggregateSha256: string;
+}
+
+export interface BuildVerificationResult {
+  readonly ok: boolean;
+  readonly errors: readonly string[];
+  readonly scripts: readonly string[];
+  readonly stylesheets: readonly string[];
+}
+
+export interface ReleaseBuildPassResult {
+  readonly durationMs: number;
+  readonly manifest: BuildManifest;
+  readonly manifestSha256: string;
+}
+
+export interface ReleaseBuildReport {
+  readonly ok: boolean;
+  readonly outDir: string;
+  readonly reproducibleVerified: boolean;
+  readonly reproducible: boolean | null;
+  readonly pass1: ReleaseBuildPassResult;
+  readonly pass2: ReleaseBuildPassResult | null;
+  readonly diffSummary: readonly string[];
+}
+
+interface PackageJsonShape {
+  readonly name?: unknown;
+  readonly version?: unknown;
+  readonly dependencies?: unknown;
+}
+
+interface VitePackageJsonShape {
+  readonly version?: unknown;
+}
+
+interface ReleasePackageMetadata {
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly phaserVersion: string;
+  readonly viteVersion: string;
+}
+
+interface HtmlAttributeEntry {
+  readonly name: string;
+  readonly value: string;
+}
+
+interface HtmlStartTag {
+  readonly tagName: string;
+  readonly attrs: ReadonlyMap<string, string>;
+  readonly attrEntries: readonly HtmlAttributeEntry[];
+}
+
+type ViteRuntimeModule = typeof import('vite');
+
+interface PreparedBuildContext {
+  readonly viteBuild: ViteRuntimeModule['build'];
+  readonly configFile: string;
+  readonly loadedUserConfig: UserConfig;
+  readonly hasCustomPlugins: boolean;
+  readonly configuredBase: string;
+  readonly metadata: ReleasePackageMetadata;
+}
+
+export function createRetryableSingletonLoader<T>(loader: () => Promise<T>): () => Promise<T> {
+  let cached: Promise<T> | null = null;
+  return (): Promise<T> => {
+    if (cached === null) {
+      cached = Promise.resolve()
+        .then(loader)
+        .catch((err: unknown) => {
+          cached = null;
+          throw err;
+        });
+    }
+    return cached;
+  };
+}
+
+const loadViteModule = createRetryableSingletonLoader<ViteRuntimeModule>(() => import('vite'));
+
+export function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function bytesToDecimalKb(bytes: number): number {
+  return Math.round((bytes / 1000) * 100) / 100;
+}
+
+export function classifyArtifactKind(relativePosixPath: string): ArtifactKind {
+  const lower = relativePosixPath.toLowerCase();
+  if (lower === 'index.html' || lower.endsWith('.html')) {
+    return 'html';
+  }
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+    return 'js';
+  }
+  if (lower.endsWith('.css')) {
+    return 'css';
+  }
+  if (lower === '.vite/manifest.json' || lower.endsWith('/manifest.json') || lower === 'manifest.json') {
+    return 'manifest';
+  }
+  if (lower === '.vite/license.md' || lower.endsWith('/license.md') || lower === 'license.md') {
+    return 'license';
+  }
+  return 'other';
+}
+
+function sha256Hex(content: Buffer | string): string {
+  return crypto.createHash('sha256').update(content).digest('hex');
+}
+
+function toPosixRelative(fromDir: string, targetPath: string): string {
+  return path.relative(fromDir, targetPath).split(path.sep).join('/');
+}
+
+function normalizePathForCompare(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  const rootPrefix = path.parse(resolved).root;
+  let normalized = resolved;
+  while (normalized.length > rootPrefix.length && normalized.endsWith(path.sep)) {
+    normalized = normalized.slice(0, -1);
+  }
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function pathsEqual(a: string, b: string): boolean {
+  return normalizePathForCompare(a) === normalizePathForCompare(b);
+}
+
+function isStrictSubpath(parent: string, child: string): boolean {
+  const normParent = normalizePathForCompare(parent);
+  const normChild = normalizePathForCompare(child);
+  if (normParent === normChild) {
+    return false;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normChild.startsWith(prefix);
+}
+
+function safeRealpath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    try {
+      return fs.realpathSync(resolved);
+    } catch {
+      return resolved;
+    }
+  }
+}
+
+function resolveStrictRealpath(targetPath: string): string {
+  try {
+    return fs.realpathSync.native(targetPath);
+  } catch {
+    return fs.realpathSync(targetPath);
+  }
+}
+
+function resolveCanonicalThroughExistingAncestor(
+  inputPath: string,
+  label: string = 'outDir',
+): string {
+  const resolved = path.resolve(inputPath);
+  const missingSegments: string[] = [];
+  let cursor = resolved;
+
+  for (;;) {
+    let ancestorStat: fs.Stats | null = null;
+    try {
+      ancestorStat = fs.lstatSync(cursor);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOTDIR') {
+        throw new Error(
+          `Refusing unsafe ${label} "${inputPath}": path traverses through an ancestor that is not a directory.`,
+        );
+      }
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+    }
+
+    if (ancestorStat !== null) {
+      let realAncestor: string;
+      try {
+        realAncestor = resolveStrictRealpath(cursor);
+      } catch {
+        if (ancestorStat.isSymbolicLink()) {
+          throw new Error(
+            `Refusing unsafe ${label} "${inputPath}": unresolvable symbolic link ancestor "${cursor}".`,
+          );
+        }
+        throw new Error(
+          `Refusing unsafe ${label} "${inputPath}": unable to resolve canonical path for ancestor "${cursor}".`,
+        );
+      }
+
+      if (missingSegments.length > 0) {
+        let realStat: fs.Stats;
+        try {
+          realStat = fs.statSync(realAncestor);
+        } catch {
+          throw new Error(
+            `Refusing unsafe ${label} "${inputPath}": unable to inspect resolved ancestor "${cursor}".`,
+          );
+        }
+        if (!realStat.isDirectory()) {
+          throw new Error(
+            `Refusing unsafe ${label} "${inputPath}": existing ancestor "${cursor}" is not a directory.`,
+          );
+        }
+      }
+
+      if (missingSegments.length === 0) {
+        return realAncestor;
+      }
+      return path.join(realAncestor, ...missingSegments.reverse());
+    }
+
+    const parent = path.dirname(cursor);
+    if (pathsEqual(parent, cursor)) {
+      return resolved;
+    }
+    missingSegments.push(path.basename(cursor));
+    cursor = parent;
+  }
+}
+
+function tryResolveCanonicalThroughExistingAncestor(inputPath: string): string {
+  try {
+    return resolveCanonicalThroughExistingAncestor(inputPath, 'path');
+  } catch {
+    return safeRealpath(inputPath);
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function normalizeLeadingDotSlash(ref: string): string {
+  return ref.startsWith('./') ? ref.slice(2) : ref;
+}
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 12 || code === 13;
+}
+
+function toAsciiLowerCode(code: number): number {
+  return code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+function toAsciiLower(value: string): string {
+  let out = '';
+  let changed = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 65 && code <= 90) {
+      if (!changed) {
+        out = value.slice(0, i);
+        changed = true;
+      }
+      out += String.fromCharCode(code + 32);
+    } else if (changed) {
+      out += value[i] ?? '';
+    }
+  }
+  return changed ? out : value;
+}
+
+function matchesAsciiLowerAt(html: string, startIndex: number, lowerAsciiNeedle: string): boolean {
+  const needleLen = lowerAsciiNeedle.length;
+  if (startIndex + needleLen > html.length) {
+    return false;
+  }
+  for (let j = 0; j < needleLen; j += 1) {
+    if (toAsciiLowerCode(html.charCodeAt(startIndex + j)) !== lowerAsciiNeedle.charCodeAt(j)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isTagNameTerminator(code: number): boolean {
+  return isAsciiWhitespace(code) || code === 62 || code === 47;
+}
+
+interface ScanEndResult {
+  readonly endIndex: number;
+  readonly closed: boolean;
+}
+
+interface HtmlScanResult {
+  readonly tags: readonly HtmlStartTag[];
+  readonly syntaxErrors: readonly string[];
+}
+
+function skipTagAttributes(html: string, startIndex: number): ScanEndResult {
+  const len = html.length;
+  let cursor = startIndex;
+  let closed = false;
+
+  while (cursor < len) {
+    while (cursor < len && isAsciiWhitespace(html.charCodeAt(cursor))) {
+      cursor += 1;
+    }
+    if (cursor >= len) {
+      break;
+    }
+
+    const ch = html.charCodeAt(cursor);
+    if (ch === 62) {
+      // '>'
+      closed = true;
+      cursor += 1;
+      break;
+    }
+    if (ch === 47) {
+      // '/'
+      cursor += 1;
+      if (cursor < len && html.charCodeAt(cursor) === 62) {
+        closed = true;
+        cursor += 1;
+        break;
+      }
+      continue;
+    }
+
+    // Consume first char unconditionally (HTML5 §13.2.5.32: unexpected '=' starts attr name).
+    cursor += 1;
+    while (cursor < len) {
+      const c = html.charCodeAt(cursor);
+      if (isAsciiWhitespace(c) || c === 61 || c === 62 || c === 47) {
+        break;
+      }
+      cursor += 1;
+    }
+
+    while (cursor < len && isAsciiWhitespace(html.charCodeAt(cursor))) {
+      cursor += 1;
+    }
+
+    if (cursor < len && html.charCodeAt(cursor) === 61) {
+      cursor += 1;
+      while (cursor < len && isAsciiWhitespace(html.charCodeAt(cursor))) {
+        cursor += 1;
+      }
+      if (cursor < len) {
+        const quote = html.charCodeAt(cursor);
+        if (quote === 34 || quote === 39) {
+          cursor += 1;
+          while (cursor < len && html.charCodeAt(cursor) !== quote) {
+            cursor += 1;
+          }
+          if (cursor < len && html.charCodeAt(cursor) === quote) {
+            cursor += 1;
+          }
+        } else {
+          while (
+            cursor < len &&
+            !isAsciiWhitespace(html.charCodeAt(cursor)) &&
+            html.charCodeAt(cursor) !== 62
+          ) {
+            cursor += 1;
+          }
+        }
+      }
+    }
+  }
+
+  return { endIndex: cursor, closed };
+}
+
+function findHtmlCommentEnd(html: string, startIndex: number): ScanEndResult {
+  const len = html.length;
+  // Abrupt-closing empty HTML5 comments: <!--> and <!--->
+  if (startIndex + 4 < len && html.charCodeAt(startIndex + 4) === 62) {
+    return { endIndex: startIndex + 5, closed: true };
+  }
+  if (
+    startIndex + 5 < len &&
+    html.charCodeAt(startIndex + 4) === 45 &&
+    html.charCodeAt(startIndex + 5) === 62
+  ) {
+    return { endIndex: startIndex + 6, closed: true };
+  }
+
+  let pos = startIndex + 4;
+  while (pos < len) {
+    const dashIdx = html.indexOf('--', pos);
+    if (dashIdx === -1) {
+      return { endIndex: len, closed: false };
+    }
+    let afterDashes = dashIdx + 2;
+    while (afterDashes < len && html.charCodeAt(afterDashes) === 45) {
+      afterDashes += 1;
+    }
+    if (afterDashes < len && html.charCodeAt(afterDashes) === 62) {
+      return { endIndex: afterDashes + 1, closed: true };
+    }
+    if (
+      afterDashes + 1 < len &&
+      html.charCodeAt(afterDashes) === 33 &&
+      html.charCodeAt(afterDashes + 1) === 62
+    ) {
+      return { endIndex: afterDashes + 2, closed: true };
+    }
+    pos = afterDashes;
+  }
+
+  return { endIndex: len, closed: false };
+}
+
+function findRawTextCloseEnd(html: string, startIndex: number, tagName: string): ScanEndResult {
+  const len = html.length;
+  const tagLen = tagName.length;
+  let searchFrom = startIndex;
+
+  while (searchFrom < len) {
+    const idx = html.indexOf('</', searchFrom);
+    if (idx === -1) {
+      return { endIndex: len, closed: false };
+    }
+    const nameStart = idx + 2;
+    const afterName = nameStart + tagLen;
+    if (afterName > len) {
+      return { endIndex: len, closed: false };
+    }
+
+    if (matchesAsciiLowerAt(html, nameStart, tagName)) {
+      if (afterName === len) {
+        return { endIndex: len, closed: false };
+      }
+      if (isTagNameTerminator(html.charCodeAt(afterName))) {
+        return skipTagAttributes(html, afterName);
+      }
+      searchFrom = afterName;
+    } else {
+      searchFrom = nameStart;
+    }
+  }
+
+  return { endIndex: len, closed: false };
+}
+
+function findScriptCloseEnd(html: string, startIndex: number): ScanEndResult {
+  // WHATWG HTML5 §13.2.5.4 & §13.2.5.17–31:
+  // mode 0 = script data, mode 1 = script data escaped, mode 2 = script data double escaped.
+  const len = html.length;
+  let mode: 0 | 1 | 2 = 0;
+  let pos = startIndex;
+
+  while (pos < len) {
+    const ch = html.charCodeAt(pos);
+
+    if (mode === 0) {
+      const nextLt = html.indexOf('<', pos);
+      if (nextLt === -1) {
+        return { endIndex: len, closed: false };
+      }
+      pos = nextLt;
+
+      if (html.startsWith('<!--', pos)) {
+        // HTML5 §13.2.5.19–23: '<!--' enters escaped dash-dash; trailing '-' stays; '>' returns to mode 0.
+        let after = pos + 4;
+        while (after < len && html.charCodeAt(after) === 45) {
+          after += 1;
+        }
+        if (after < len && html.charCodeAt(after) === 62) {
+          pos = after + 1;
+        } else {
+          mode = 1;
+          pos = after;
+        }
+        continue;
+      }
+
+      if (pos + 8 <= len && html.charCodeAt(pos + 1) === 47 && matchesAsciiLowerAt(html, pos + 2, 'script')) {
+        const afterName = pos + 8;
+        if (afterName === len) {
+          return { endIndex: len, closed: false };
+        }
+        if (isTagNameTerminator(html.charCodeAt(afterName))) {
+          return skipTagAttributes(html, afterName);
+        }
+      }
+
+      pos += 1;
+      continue;
+    }
+
+    if (ch === 45) {
+      // '-' in escaped / double-escaped state: two or more '-' followed by '>' exits to mode 0.
+      if (pos + 1 < len && html.charCodeAt(pos + 1) === 45) {
+        let after = pos + 2;
+        while (after < len && html.charCodeAt(after) === 45) {
+          after += 1;
+        }
+        if (after < len && html.charCodeAt(after) === 62) {
+          mode = 0;
+          pos = after + 1;
+        } else {
+          pos = after;
+        }
+        continue;
+      }
+      pos += 1;
+      continue;
+    }
+
+    if (ch === 60) {
+      // '<'
+      if (pos + 8 <= len && html.charCodeAt(pos + 1) === 47 && matchesAsciiLowerAt(html, pos + 2, 'script')) {
+        const afterName = pos + 8;
+        if (afterName === len) {
+          return { endIndex: len, closed: false };
+        }
+        if (isTagNameTerminator(html.charCodeAt(afterName))) {
+          if (mode === 1) {
+            return skipTagAttributes(html, afterName);
+          }
+          // mode === 2: exits double-escaped back to escaped without closing <script>.
+          mode = 1;
+          pos = afterName;
+          continue;
+        }
+      } else if (mode === 1 && pos + 7 <= len && matchesAsciiLowerAt(html, pos + 1, 'script')) {
+        const afterName = pos + 7;
+        if (afterName < len && isTagNameTerminator(html.charCodeAt(afterName))) {
+          mode = 2;
+          pos = afterName;
+          continue;
+        }
+      }
+      pos += 1;
+      continue;
+    }
+
+    pos += 1;
+  }
+
+  return { endIndex: len, closed: false };
+}
+
+// Tags that enter RCDATA/RAWTEXT mode in pure HTML outside forbidden insertion modes.
+const RAW_TEXT_HTML_TAGS = new Set<string>([
+  'style',
+  'title',
+  'textarea',
+  'iframe',
+  'xmp',
+  'noembed',
+  'noframes',
+  'noscript',
+]);
+
+// Fail-closed release entry shell policy: reject foreign namespaces, HTML5 insertion-mode-altering
+// containers, alternate raw-text elements, and URL-hijacking / legacy plugin elements that Vite's
+// Canvas2D release entry shell never legitimately emits.
+const FORBIDDEN_RELEASE_HTML_TAGS = new Set<string>([
+  'svg',
+  'math',
+  'select',
+  'frameset',
+  'frame',
+  'template',
+  'textarea',
+  'iframe',
+  'xmp',
+  'noembed',
+  'noframes',
+  'noscript',
+  'plaintext',
+  'base',
+  'object',
+  'embed',
+  'applet',
+  'portal',
+]);
+
+function scanHtmlStartTags(html: string): HtmlScanResult {
+  const tags: HtmlStartTag[] = [];
+  const syntaxErrors: string[] = [];
+  const seenSyntaxErrors = new Set<string>();
+  const addSyntaxError = (message: string): void => {
+    if (!seenSyntaxErrors.has(message)) {
+      seenSyntaxErrors.add(message);
+      syntaxErrors.push(message);
+    }
+  };
+
+  const len = html.length;
+  let i = 0;
+
+  while (i < len) {
+    if (html.charCodeAt(i) !== 60) {
+      // Not '<'
+      i += 1;
+      continue;
+    }
+
+    // HTML5 comment: <!-- ... -->, abrupt-closing <!--> / <!--->, and --!> closer (strictly O(N))
+    if (html.startsWith('<!--', i)) {
+      const commentRes = findHtmlCommentEnd(html, i);
+      if (!commentRes.closed) {
+        addSyntaxError('index.html contains an unclosed HTML comment.');
+      }
+      i = commentRes.endIndex;
+      continue;
+    }
+
+    // CDATA sections are forbidden in the release HTML entry shell (foreign namespaces are rejected).
+    // Advance as HTML5 §13.2.5.41 bogus comment (to next '>') so trailing tags are still audited.
+    if (html.startsWith('<![CDATA[', i)) {
+      addSyntaxError('index.html must not contain forbidden "<![CDATA[" section.');
+      const endBogus = html.indexOf('>', i + 2);
+      if (endBogus === -1) {
+        addSyntaxError('index.html contains an unclosed markup declaration.');
+        i = len;
+      } else {
+        i = endBogus + 1;
+      }
+      continue;
+    }
+
+    // Declaration / bogus comment / processing instruction: <! ... > or <? ... >
+    if (i + 1 < len && (html.charCodeAt(i + 1) === 33 || html.charCodeAt(i + 1) === 63)) {
+      const endDecl = html.indexOf('>', i + 2);
+      if (endDecl === -1) {
+        addSyntaxError('index.html contains an unclosed markup declaration.');
+        i = len;
+      } else {
+        i = endDecl + 1;
+      }
+      continue;
+    }
+
+    // Closing tag: </ ... > (O(1) tag-skip, quote-aware for real ASCII end tags; bogus comment otherwise)
+    if (i + 1 < len && html.charCodeAt(i + 1) === 47) {
+      if (i + 2 >= len) {
+        addSyntaxError('index.html contains an unclosed closing tag.');
+        i = len;
+        continue;
+      }
+      const nextAfterSlash = html.charCodeAt(i + 2);
+      if (nextAfterSlash === 62) {
+        i += 3;
+        continue;
+      }
+      if (!isAsciiLetter(nextAfterSlash)) {
+        const endBogus = html.indexOf('>', i + 2);
+        if (endBogus === -1) {
+          addSyntaxError('index.html contains an unclosed closing tag.');
+          i = len;
+        } else {
+          i = endBogus + 1;
+        }
+        continue;
+      }
+      let closeCursor = i + 2;
+      while (closeCursor < len && !isTagNameTerminator(html.charCodeAt(closeCursor))) {
+        closeCursor += 1;
+      }
+      const closeRes = skipTagAttributes(html, closeCursor);
+      if (!closeRes.closed) {
+        addSyntaxError('index.html contains an unclosed closing tag.');
+      }
+      i = closeRes.endIndex;
+      continue;
+    }
+
+    // Start tag must begin with ASCII letter
+    if (i + 1 >= len || !isAsciiLetter(html.charCodeAt(i + 1))) {
+      i += 1;
+      continue;
+    }
+
+    // HTML5 §13.2.5.8: tag name continues until ASCII whitespace, '/', '>', or EOF.
+    let cursor = i + 1;
+    while (cursor < len && !isTagNameTerminator(html.charCodeAt(cursor))) {
+      cursor += 1;
+    }
+    const tagName = toAsciiLower(html.slice(i + 1, cursor));
+
+    const attrs = new Map<string, string>();
+    const attrEntries: HtmlAttributeEntry[] = [];
+    let tagClosed = false;
+
+    while (cursor < len) {
+      while (cursor < len && isAsciiWhitespace(html.charCodeAt(cursor))) {
+        cursor += 1;
+      }
+      if (cursor >= len) {
+        break;
+      }
+
+      const ch = html.charCodeAt(cursor);
+      if (ch === 62) {
+        // '>'
+        tagClosed = true;
+        cursor += 1;
+        break;
+      }
+      if (ch === 47) {
+        // '/'
+        cursor += 1;
+        if (cursor < len && html.charCodeAt(cursor) === 62) {
+          tagClosed = true;
+          cursor += 1;
+          break;
+        }
+        continue;
+      }
+
+      // HTML5 §13.2.5.32: consume first character unconditionally so unexpected '=' begins attr name.
+      const nameStart = cursor;
+      cursor += 1;
+      while (cursor < len) {
+        const c = html.charCodeAt(cursor);
+        if (
+          isAsciiWhitespace(c) ||
+          c === 61 || // '='
+          c === 62 || // '>'
+          c === 47 // '/'
+        ) {
+          break;
+        }
+        cursor += 1;
+      }
+
+      const attrName = toAsciiLower(html.slice(nameStart, cursor));
+      while (cursor < len && isAsciiWhitespace(html.charCodeAt(cursor))) {
+        cursor += 1;
+      }
+
+      let attrValue = '';
+      if (cursor < len && html.charCodeAt(cursor) === 61) {
+        cursor += 1;
+        while (cursor < len && isAsciiWhitespace(html.charCodeAt(cursor))) {
+          cursor += 1;
+        }
+        if (cursor < len) {
+          const quote = html.charCodeAt(cursor);
+          if (quote === 34 || quote === 39) {
+            // '"' or "'"
+            cursor += 1;
+            const valStart = cursor;
+            while (cursor < len && html.charCodeAt(cursor) !== quote) {
+              cursor += 1;
+            }
+            attrValue = html.slice(valStart, cursor);
+            if (cursor < len && html.charCodeAt(cursor) === quote) {
+              cursor += 1;
+            }
+          } else {
+            const valStart = cursor;
+            while (
+              cursor < len &&
+              !isAsciiWhitespace(html.charCodeAt(cursor)) &&
+              html.charCodeAt(cursor) !== 62
+            ) {
+              cursor += 1;
+            }
+            attrValue = html.slice(valStart, cursor);
+          }
+        }
+      }
+
+      attrEntries.push({ name: attrName, value: attrValue });
+      if (!attrs.has(attrName)) {
+        attrs.set(attrName, attrValue);
+      }
+    }
+
+    if (!tagClosed) {
+      addSyntaxError(`index.html contains an unclosed <${tagName}> start tag.`);
+    }
+
+    tags.push({ tagName, attrs, attrEntries });
+
+    if (tagName === 'script') {
+      const scriptRes = findScriptCloseEnd(html, cursor);
+      if (!scriptRes.closed) {
+        addSyntaxError('index.html contains an unclosed <script> tag.');
+      }
+      i = scriptRes.endIndex;
+    } else if (RAW_TEXT_HTML_TAGS.has(tagName)) {
+      const rawRes = findRawTextCloseEnd(html, cursor, tagName);
+      if (!rawRes.closed) {
+        addSyntaxError(`index.html contains an unclosed <${tagName}> tag.`);
+      }
+      i = rawRes.endIndex;
+    } else if (tagName === 'plaintext') {
+      i = len;
+    } else {
+      i = cursor;
+    }
+  }
+
+  return { tags, syntaxErrors };
+}
+
+export function parseBuildCliArgs(
+  argv: readonly string[],
+  repoRoot: string = REPO_ROOT,
+): BuildCliOptions {
+  let outDir = path.join(path.resolve(repoRoot), 'dist');
+  let verifyReproducible = false;
+  let json = false;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === '--help' || arg === '-h') {
+      help = true;
+    } else if (arg === '--verify-reproducible') {
+      verifyReproducible = true;
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '--out-dir') {
+      const next = argv[i + 1];
+      if (next === undefined || next.trim().length === 0 || next.startsWith('-')) {
+        throw new Error('Option --out-dir requires a non-empty directory path.');
+      }
+      outDir = path.resolve(process.cwd(), next);
+      i += 1;
+    } else if (arg.startsWith('--out-dir=')) {
+      const value = arg.slice('--out-dir='.length);
+      if (value.trim().length === 0) {
+        throw new Error('Option --out-dir requires a non-empty directory path.');
+      }
+      outDir = path.resolve(process.cwd(), value);
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown CLI flag: ${arg}`);
+    } else {
+      throw new Error(`Unexpected positional argument: ${arg}`);
+    }
+  }
+
+  return {
+    outDir,
+    verifyReproducible,
+    json,
+    help,
+  };
+}
+
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+function assertSafeWindowsPathSegments(rawOrResolved: string, displayLabel: string): void {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  if (/^[/\\]{2}[?.][/\\]/.test(rawOrResolved)) {
+    throw new Error(
+      `Refusing unsafe outDir "${displayLabel}": Windows device/extended-length path prefixes are forbidden.`,
+    );
+  }
+  const parsed = path.parse(rawOrResolved);
+  const remainder = rawOrResolved.slice(parsed.root.length);
+  const rawSegments = remainder.split(/[/\\]+/).filter((seg) => seg.length > 0);
+  for (const seg of rawSegments) {
+    if (seg === '.' || seg === '..') {
+      continue;
+    }
+    if (seg.trim().length === 0) {
+      throw new Error(
+        `Refusing unsafe outDir "${displayLabel}": whitespace-only path segment is forbidden on Windows.`,
+      );
+    }
+    if (/[.\s]$/.test(seg)) {
+      throw new Error(
+        `Refusing unsafe outDir "${displayLabel}": path segment "${seg}" ending with a dot or whitespace is forbidden on Windows.`,
+      );
+    }
+    if (seg.includes(':')) {
+      throw new Error(
+        `Refusing unsafe outDir "${displayLabel}": colon/NTFS stream in segment "${seg}" is forbidden on Windows.`,
+      );
+    }
+    if (WINDOWS_RESERVED_DEVICE_RE.test(seg)) {
+      throw new Error(
+        `Refusing unsafe outDir "${displayLabel}": Windows reserved device name "${seg}" is forbidden.`,
+      );
+    }
+  }
+}
+
+export function assertSafeOutDir(outDir: string, repoRoot: string = REPO_ROOT): string {
+  if (outDir.trim().length === 0 || outDir.includes('\0')) {
+    throw new Error('Refusing unsafe outDir: path must be a non-empty string without null bytes.');
+  }
+  assertSafeWindowsPathSegments(outDir, outDir);
+
+  const target = path.resolve(outDir);
+  assertSafeWindowsPathSegments(target, target);
+  const root = path.resolve(repoRoot);
+  const tmpRoot = path.resolve(os.tmpdir());
+  const homeDir = path.resolve(os.homedir());
+
+  const realRoot = resolveCanonicalThroughExistingAncestor(root, 'repoRoot');
+  const realTmpRoot = resolveCanonicalThroughExistingAncestor(tmpRoot, 'tmpdir');
+  const realHomeDir = tryResolveCanonicalThroughExistingAncestor(homeDir);
+
+  if (pathsEqual(path.parse(target).root, target)) {
+    throw new Error(`Refusing unsafe outDir "${target}": cannot target a filesystem root.`);
+  }
+
+  let existingStat: fs.Stats | null = null;
+  try {
+    existingStat = fs.lstatSync(target);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOTDIR') {
+      throw new Error(
+        `Refusing unsafe outDir "${target}": path traverses through an ancestor that is not a directory.`,
+      );
+    }
+    if (code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
+  if (existingStat !== null) {
+    if (existingStat.isSymbolicLink()) {
+      throw new Error(`Refusing unsafe outDir "${target}": target must not be a symbolic link.`);
+    }
+    if (!existingStat.isDirectory()) {
+      throw new Error(`Refusing unsafe outDir "${target}": existing target is not a directory.`);
+    }
+  }
+
+  const canonicalTarget = resolveCanonicalThroughExistingAncestor(target, 'outDir');
+  assertSafeWindowsPathSegments(canonicalTarget, target);
+
+  for (const candidate of [target, canonicalTarget]) {
+    if (pathsEqual(path.parse(candidate).root, candidate)) {
+      throw new Error(`Refusing unsafe outDir "${target}": resolves to a filesystem root.`);
+    }
+    if (pathsEqual(candidate, homeDir) || pathsEqual(candidate, realHomeDir)) {
+      throw new Error(`Refusing unsafe outDir "${target}": cannot target user home directory.`);
+    }
+    if (pathsEqual(candidate, root) || pathsEqual(candidate, realRoot)) {
+      throw new Error(`Refusing unsafe outDir "${target}": cannot target repository root.`);
+    }
+    if (pathsEqual(candidate, tmpRoot) || pathsEqual(candidate, realTmpRoot)) {
+      throw new Error(`Refusing unsafe outDir "${target}": cannot target OS temporary root.`);
+    }
+    if (
+      isStrictSubpath(candidate, root) ||
+      isStrictSubpath(candidate, realRoot) ||
+      isStrictSubpath(candidate, homeDir) ||
+      isStrictSubpath(candidate, realHomeDir) ||
+      isStrictSubpath(candidate, tmpRoot) ||
+      isStrictSubpath(candidate, realTmpRoot)
+    ) {
+      throw new Error(
+        `Refusing unsafe outDir "${target}": cannot target an ancestor of repository root, user home directory, or temp root.`,
+      );
+    }
+  }
+
+  const insideRepo = isStrictSubpath(realRoot, canonicalTarget);
+  const insideTmp = isStrictSubpath(realTmpRoot, canonicalTarget);
+
+  if (!insideRepo && !insideTmp) {
+    throw new Error(
+      `Refusing unsafe outDir "${target}": target must be strictly inside repository root ("${realRoot}") or OS temp directory ("${realTmpRoot}").`,
+    );
+  }
+
+  if (insideRepo) {
+    const relPosix = toPosixRelative(realRoot, canonicalTarget);
+    const segments = relPosix.split('/').filter((segment) => segment.length > 0);
+    const topSegment = segments[0];
+    if (topSegment === undefined || topSegment === '.' || topSegment === '..') {
+      throw new Error(`Refusing unsafe outDir "${target}": invalid relative path inside repository.`);
+    }
+    const topLower = topSegment.toLowerCase();
+    if (PROTECTED_REPO_ENTRIES.has(topLower) || topLower.startsWith('.git')) {
+      throw new Error(
+        `Refusing unsafe outDir "${target}": protected repository entry "${topSegment}" cannot be cleaned.`,
+      );
+    }
+  }
+
+  return canonicalTarget;
+}
+
+function validateReferencedFile(
+  resolvedOutDir: string,
+  realOutDir: string,
+  relRef: string,
+  label: string,
+  exactDiskFiles: ReadonlySet<string> | null,
+  errors: string[],
+): void {
+  if (relRef.trim().length === 0) {
+    errors.push(`${label}: reference path must be non-empty.`);
+    return;
+  }
+  if (relRef.includes('\0') || relRef.includes('\\')) {
+    errors.push(`${label}: reference "${relRef}" contains invalid characters or backslashes.`);
+    return;
+  }
+  if (path.isAbsolute(relRef) || relRef.startsWith('/') || /^[a-zA-Z]:/.test(relRef)) {
+    errors.push(`${label}: reference "${relRef}" must be relative.`);
+    return;
+  }
+  const segments = relRef.split('/');
+  if (segments.includes('..')) {
+    errors.push(`${label}: reference "${relRef}" contains forbidden ".." traversal.`);
+    return;
+  }
+
+  const absPath = path.resolve(resolvedOutDir, relRef);
+  if (!isStrictSubpath(resolvedOutDir, absPath)) {
+    errors.push(`${label}: reference "${relRef}" escapes output directory.`);
+    return;
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(absPath);
+  } catch {
+    errors.push(`${label}: referenced file does not exist ("${relRef}").`);
+    return;
+  }
+
+  if (stat.isSymbolicLink()) {
+    errors.push(`${label}: referenced file must not be a symlink ("${relRef}").`);
+    return;
+  }
+  if (!stat.isFile()) {
+    errors.push(`${label}: referenced path is not a regular file ("${relRef}").`);
+    return;
+  }
+  if (stat.size <= 0) {
+    errors.push(`${label}: referenced file is empty ("${relRef}").`);
+    return;
+  }
+
+  const realFile = safeRealpath(absPath);
+  if (!isStrictSubpath(realOutDir, realFile)) {
+    errors.push(`${label}: resolved realpath of "${relRef}" escapes output directory.`);
+    return;
+  }
+
+  if (exactDiskFiles !== null) {
+    const normalizedRef = normalizeLeadingDotSlash(relRef);
+    if (!exactDiskFiles.has(normalizedRef)) {
+      errors.push(
+        `${label}: referenced file "${relRef}" has a filename case mismatch against on-disk files.`,
+      );
+    }
+  }
+}
+
+function scanOutputTreeForIntegrity(
+  currentDir: string,
+  resolvedOutDir: string,
+  exactDiskFiles: Set<string>,
+  errors: string[],
+): boolean {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(currentDir, { withFileTypes: true });
+  } catch (err: unknown) {
+    const relDir = toPosixRelative(resolvedOutDir, currentDir) || '.';
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push(`Failed to read directory "${relDir}": ${msg}`);
+    return false;
+  }
+
+  entries.sort((a, b) => compareAscii(a.name, b.name));
+  let allDirsReadable = true;
+
+  for (const entry of entries) {
+    const absPath = path.join(currentDir, entry.name);
+    const relPosix = toPosixRelative(resolvedOutDir, absPath);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(absPath);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`Failed to inspect "${relPosix}": ${msg}`);
+      continue;
+    }
+
+    if (stat.isSymbolicLink()) {
+      errors.push(`Symlink is forbidden inside build output: "${relPosix}".`);
+      continue;
+    }
+    if (stat.isDirectory()) {
+      const subOk = scanOutputTreeForIntegrity(absPath, resolvedOutDir, exactDiskFiles, errors);
+      if (!subOk) {
+        allDirsReadable = false;
+      }
+      continue;
+    }
+    if (stat.isFile()) {
+      exactDiskFiles.add(relPosix);
+      if (stat.size === 0) {
+        errors.push(`Zero-byte file is forbidden inside build output: "${relPosix}".`);
+      }
+      continue;
+    }
+    errors.push(`Non-regular filesystem entry is forbidden inside build output: "${relPosix}".`);
+  }
+
+  return allDirsReadable;
+}
+
+function readRequiredRegularTextFile(
+  filePath: string,
+  label: string,
+  realOutDir: string,
+  exactDiskFiles: ReadonlySet<string> | null,
+  errors: string[],
+): string | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(filePath);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      errors.push(`Missing required file: ${label}.`);
+    } else {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`Failed to inspect required file ${label}: ${msg}`);
+    }
+    return null;
+  }
+
+  if (stat.isSymbolicLink()) {
+    errors.push(`${label} must be a regular file, not a symlink.`);
+    return null;
+  }
+  if (!stat.isFile()) {
+    errors.push(`${label} must be a regular file.`);
+    return null;
+  }
+  if (stat.size <= 0) {
+    errors.push(`${label} must not be empty.`);
+    return null;
+  }
+
+  const realFile = safeRealpath(filePath);
+  if (!isStrictSubpath(realOutDir, realFile)) {
+    errors.push(`${label}: resolved realpath escapes output directory.`);
+    return null;
+  }
+
+  const realRel = toPosixRelative(realOutDir, realFile);
+  if (exactDiskFiles !== null && !exactDiskFiles.has(label)) {
+    const lowerLabel = label.toLowerCase();
+    let actualOnDisk: string | null = null;
+    for (const candidate of exactDiskFiles) {
+      if (candidate.toLowerCase() === lowerLabel) {
+        actualOnDisk = candidate;
+        break;
+      }
+    }
+    if (actualOnDisk !== null) {
+      errors.push(
+        `Required file "${label}" has a filename case mismatch against on-disk files (found "${actualOnDisk}").`,
+      );
+    } else if (realRel.toLowerCase() === lowerLabel && realRel !== label) {
+      errors.push(
+        `Required file "${label}" has a filename case mismatch against on-disk files (found "${realRel}").`,
+      );
+    } else {
+      errors.push(`${label} traverses a symlinked ancestor inside build output.`);
+      return null;
+    }
+  } else if (realRel !== label) {
+    if (realRel.toLowerCase() === label.toLowerCase()) {
+      errors.push(
+        `Required file "${label}" has a filename case mismatch against on-disk files (found "${realRel}").`,
+      );
+    } else {
+      errors.push(`${label} traverses a symlinked ancestor inside build output.`);
+      return null;
+    }
+  }
+
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push(`Failed to read required file ${label}: ${msg}`);
+    return null;
+  }
+}
+
+export function verifyBuildOutput(outDir: string): BuildVerificationResult {
+  const errors: string[] = [];
+  const scripts: string[] = [];
+  const stylesheets: string[] = [];
+  const modulePreloads: string[] = [];
+
+  const resolvedOutDir = path.resolve(outDir);
+  let rootStat: fs.Stats;
+  try {
+    rootStat = fs.lstatSync(resolvedOutDir);
+  } catch {
+    return {
+      ok: false,
+      errors: [`Build output directory does not exist: "${resolvedOutDir}".`],
+      scripts,
+      stylesheets,
+    };
+  }
+
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    return {
+      ok: false,
+      errors: [`Build output path is not a regular directory: "${resolvedOutDir}".`],
+      scripts,
+      stylesheets,
+    };
+  }
+
+  const realOutDir = safeRealpath(resolvedOutDir);
+
+  // 1 & 2. Recursive scan: reject symlinks and zero-byte files everywhere, record exact-case file set.
+  const exactDiskFiles = new Set<string>();
+  const scanComplete = scanOutputTreeForIntegrity(
+    resolvedOutDir,
+    resolvedOutDir,
+    exactDiskFiles,
+    errors,
+  );
+  const exactFileLookup: ReadonlySet<string> | null = scanComplete ? exactDiskFiles : null;
+
+  // 3. Inspect index.html with stateful HTML start-tag tokenizer.
+  const indexHtmlPath = path.join(resolvedOutDir, 'index.html');
+  const indexHtmlContent = readRequiredRegularTextFile(
+    indexHtmlPath,
+    'index.html',
+    realOutDir,
+    exactFileLookup,
+    errors,
+  );
+
+  if (indexHtmlContent !== null) {
+    const htmlScan = scanHtmlStartTags(indexHtmlContent);
+    for (const syntaxErr of htmlScan.syntaxErrors) {
+      errors.push(syntaxErr);
+    }
+    const startTags = htmlScan.tags;
+    const seenScripts = new Set<string>();
+    const seenStylesheets = new Set<string>();
+    const seenModulePreloads = new Set<string>();
+    const reportedForbiddenTags = new Set<string>();
+    let reportedRootAbsolute = false;
+
+    for (const tag of startTags) {
+      if (tag.tagName === 'base') {
+        if (!reportedForbiddenTags.has('base')) {
+          reportedForbiddenTags.add('base');
+          const baseHref = tag.attrs.get('href');
+          errors.push(
+            baseHref !== undefined
+              ? `index.html contains forbidden <base href="${baseHref}"> tag that breaks relative "./assets/" subpath deployment.`
+              : 'index.html contains forbidden <base> tag in release entry shell.',
+          );
+        }
+      } else if (FORBIDDEN_RELEASE_HTML_TAGS.has(tag.tagName)) {
+        if (!reportedForbiddenTags.has(tag.tagName)) {
+          reportedForbiddenTags.add(tag.tagName);
+          errors.push(
+            `index.html contains forbidden <${tag.tagName}> tag in strict release HTML entry shell.`,
+          );
+        }
+      }
+
+      for (const attr of tag.attrEntries) {
+        if ((attr.name === 'src' || attr.name === 'href') && /^\/assets\//i.test(attr.value)) {
+          if (!reportedRootAbsolute) {
+            errors.push(
+              `index.html contains forbidden root-absolute "/assets/" reference: "${attr.value}".`,
+            );
+            reportedRootAbsolute = true;
+          }
+        }
+      }
+
+      if (tag.tagName === 'script') {
+        const srcValues = tag.attrEntries
+          .filter((attr) => attr.name === 'src')
+          .map((attr) => attr.value);
+        for (const src of srcValues) {
+          scripts.push(src);
+          const normalized = normalizeLeadingDotSlash(src);
+          if (seenScripts.has(normalized)) {
+            errors.push(`index.html contains duplicate <script src> reference: "${src}".`);
+          } else {
+            seenScripts.add(normalized);
+          }
+
+          if (/^(?:https?:)?\/\//i.test(src)) {
+            errors.push(`index.html contains forbidden external script reference: "${src}".`);
+            continue;
+          }
+          if (/^data:/i.test(src)) {
+            errors.push(`index.html script reference must not use a data: URI: "${src}".`);
+            continue;
+          }
+          if (!src.startsWith('./assets/')) {
+            errors.push(`index.html script reference must start with "./assets/": "${src}".`);
+          }
+          validateReferencedFile(
+            resolvedOutDir,
+            realOutDir,
+            src,
+            'index.html <script>',
+            exactFileLookup,
+            errors,
+          );
+        }
+      } else if (tag.tagName === 'link') {
+        const hrefValues = tag.attrEntries
+          .filter((attr) => attr.name === 'href')
+          .map((attr) => attr.value);
+        if (hrefValues.length === 0) {
+          continue;
+        }
+        const rel = tag.attrs.get('rel') ?? null;
+        const relTokens =
+          rel !== null
+            ? toAsciiLower(rel)
+                .split(/[\t\n\f\r ]+/)
+                .filter((t) => t.length > 0)
+            : [];
+        const isStylesheet = relTokens.includes('stylesheet');
+        const isModulePreload = relTokens.includes('modulepreload');
+        const isPureIcon =
+          relTokens.includes('icon') &&
+          relTokens.every((t) => t === 'icon' || t === 'shortcut');
+
+        for (const href of hrefValues) {
+          if (/^data:/i.test(href)) {
+            if (isPureIcon) {
+              continue;
+            }
+            errors.push(
+              `index.html link reference with rel="${rel ?? ''}" must not use a data: URI: "${href}".`,
+            );
+            continue;
+          }
+
+          if (isStylesheet) {
+            stylesheets.push(href);
+            const normalized = normalizeLeadingDotSlash(href);
+            if (seenStylesheets.has(normalized)) {
+              errors.push(
+                `index.html contains duplicate <link rel="stylesheet"> reference: "${href}".`,
+              );
+            } else {
+              seenStylesheets.add(normalized);
+            }
+          }
+          if (isModulePreload) {
+            modulePreloads.push(href);
+            const normalized = normalizeLeadingDotSlash(href);
+            if (seenModulePreloads.has(normalized)) {
+              errors.push(
+                `index.html contains duplicate <link rel="modulepreload"> reference: "${href}".`,
+              );
+            } else {
+              seenModulePreloads.add(normalized);
+            }
+          }
+
+          if (/^(?:https?:)?\/\//i.test(href)) {
+            errors.push(`index.html contains forbidden external link reference: "${href}".`);
+            continue;
+          }
+          if (!href.startsWith('./assets/')) {
+            errors.push(`index.html link reference must start with "./assets/": "${href}".`);
+          }
+          validateReferencedFile(
+            resolvedOutDir,
+            realOutDir,
+            href,
+            'index.html <link>',
+            exactFileLookup,
+            errors,
+          );
+        }
+      }
+    }
+
+    if (scripts.length < 1) {
+      errors.push('index.html must reference at least 1 script asset.');
+    }
+    if (stylesheets.length < 1) {
+      errors.push('index.html must reference at least 1 stylesheet link asset.');
+    }
+  }
+
+  // 4. Inspect .vite/manifest.json.
+  const viteManifestPath = path.join(resolvedOutDir, '.vite', 'manifest.json');
+  const viteManifestRaw = readRequiredRegularTextFile(
+    viteManifestPath,
+    '.vite/manifest.json',
+    realOutDir,
+    exactFileLookup,
+    errors,
+  );
+
+  if (viteManifestRaw !== null) {
+    let parsedManifest: unknown;
+    let manifestParsed = false;
+    try {
+      parsedManifest = JSON.parse(viteManifestRaw);
+      manifestParsed = true;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`.vite/manifest.json is not valid JSON: ${msg}`);
+    }
+
+    if (manifestParsed) {
+      if (!isPlainObject(parsedManifest)) {
+        errors.push('.vite/manifest.json root must be a plain JSON object.');
+      } else {
+        const htmlEntry = hasOwn(parsedManifest, 'index.html')
+          ? parsedManifest['index.html']
+          : undefined;
+        if (!isPlainObject(htmlEntry)) {
+          errors.push('.vite/manifest.json is missing required "index.html" entry.');
+        } else {
+          if (htmlEntry['isEntry'] !== true) {
+            errors.push('.vite/manifest.json "index.html" entry must have isEntry === true.');
+          }
+          const entryFile = htmlEntry['file'];
+          if (typeof entryFile !== 'string' || entryFile.trim().length === 0) {
+            errors.push(
+              '.vite/manifest.json "index.html" entry must have a non-empty string "file".',
+            );
+          }
+          const entryCss = htmlEntry['css'];
+          if (!Array.isArray(entryCss) || entryCss.length < 1) {
+            errors.push(
+              '.vite/manifest.json "index.html" entry must declare at least 1 CSS file.',
+            );
+          }
+
+          if (indexHtmlContent !== null) {
+            const scriptSet = new Set(scripts.map(normalizeLeadingDotSlash));
+            const stylesheetSet = new Set(stylesheets.map(normalizeLeadingDotSlash));
+
+            const expectedEntryScripts = new Set<string>();
+            const expectedEntryCss = new Set<string>();
+            const allowedPreloadFiles = new Set<string>();
+
+            if (typeof entryFile === 'string' && entryFile.trim().length > 0) {
+              const normEntryFile = normalizeLeadingDotSlash(entryFile);
+              expectedEntryScripts.add(normEntryFile);
+              if (!scriptSet.has(normEntryFile)) {
+                errors.push(
+                  `.vite/manifest.json "index.html".file ("${entryFile}") is not referenced by index.html <script src>.`,
+                );
+              }
+            }
+
+            if (Array.isArray(entryCss)) {
+              for (const cssItem of entryCss) {
+                if (typeof cssItem === 'string' && cssItem.trim().length > 0) {
+                  const normCss = normalizeLeadingDotSlash(cssItem);
+                  expectedEntryCss.add(normCss);
+                  if (!stylesheetSet.has(normCss)) {
+                    errors.push(
+                      `.vite/manifest.json "index.html".css entry ("${cssItem}") is not referenced by index.html <link rel="stylesheet">.`,
+                    );
+                  }
+                }
+              }
+            }
+
+            // Traverse transitive static imports of index.html for modulepreload & split CSS parity.
+            const visitedImports = new Set<string>(['index.html']);
+            const queue: string[] = [];
+            if (Array.isArray(htmlEntry['imports'])) {
+              for (const imp of htmlEntry['imports']) {
+                if (typeof imp === 'string' && imp.trim().length > 0) {
+                  queue.push(imp);
+                }
+              }
+            }
+            for (let queueHead = 0; queueHead < queue.length; queueHead += 1) {
+              const nextKey = queue[queueHead];
+              if (nextKey === undefined || visitedImports.has(nextKey)) {
+                continue;
+              }
+              visitedImports.add(nextKey);
+              if (!hasOwn(parsedManifest, nextKey)) {
+                continue;
+              }
+              const impChunk = parsedManifest[nextKey];
+              if (!isPlainObject(impChunk)) {
+                continue;
+              }
+              const impFile = impChunk['file'];
+              if (typeof impFile === 'string' && impFile.trim().length > 0) {
+                allowedPreloadFiles.add(normalizeLeadingDotSlash(impFile));
+              }
+              if (Array.isArray(impChunk['css'])) {
+                for (const impCss of impChunk['css']) {
+                  if (typeof impCss === 'string' && impCss.trim().length > 0) {
+                    expectedEntryCss.add(normalizeLeadingDotSlash(impCss));
+                  }
+                }
+              }
+              if (Array.isArray(impChunk['imports'])) {
+                for (const nestedImp of impChunk['imports']) {
+                  if (typeof nestedImp === 'string' && nestedImp.trim().length > 0) {
+                    queue.push(nestedImp);
+                  }
+                }
+              }
+            }
+
+            // Reverse parity: reject rogue/stale scripts, stylesheets, or preloads not declared by manifest.
+            for (const scriptRef of scripts) {
+              const norm = normalizeLeadingDotSlash(scriptRef);
+              if (!expectedEntryScripts.has(norm)) {
+                errors.push(
+                  `index.html <script src> ("${scriptRef}") is not declared by .vite/manifest.json "index.html".file.`,
+                );
+              }
+            }
+            for (const sheetRef of stylesheets) {
+              const norm = normalizeLeadingDotSlash(sheetRef);
+              if (!expectedEntryCss.has(norm)) {
+                errors.push(
+                  `index.html <link rel="stylesheet"> ("${sheetRef}") is not declared by .vite/manifest.json "index.html".css.`,
+                );
+              }
+            }
+            for (const preloadRef of modulePreloads) {
+              const norm = normalizeLeadingDotSlash(preloadRef);
+              if (!allowedPreloadFiles.has(norm)) {
+                errors.push(
+                  `index.html <link rel="modulepreload"> ("${preloadRef}") is not declared in .vite/manifest.json "index.html" imports.`,
+                );
+              }
+            }
+          }
+        }
+
+        const sortedKeys = Object.keys(parsedManifest).sort(compareAscii);
+        for (const chunkKey of sortedKeys) {
+          const chunk = parsedManifest[chunkKey];
+          if (!isPlainObject(chunk)) {
+            errors.push(`.vite/manifest.json entry "${chunkKey}" must be a plain object.`);
+            continue;
+          }
+
+          const chunkFile = chunk['file'];
+          if (typeof chunkFile !== 'string' || chunkFile.trim().length === 0) {
+            errors.push(
+              `.vite/manifest.json entry "${chunkKey}" must have a non-empty string "file".`,
+            );
+          } else {
+            validateReferencedFile(
+              resolvedOutDir,
+              realOutDir,
+              chunkFile,
+              `.vite/manifest.json[${chunkKey}].file`,
+              exactFileLookup,
+              errors,
+            );
+          }
+
+          for (const arrayField of ['css', 'assets'] as const) {
+            const fieldVal = chunk[arrayField];
+            if (fieldVal === undefined) {
+              continue;
+            }
+            if (!Array.isArray(fieldVal)) {
+              errors.push(
+                `.vite/manifest.json entry "${chunkKey}".${arrayField} must be an array of strings.`,
+              );
+              continue;
+            }
+            for (const item of fieldVal) {
+              if (typeof item !== 'string' || item.trim().length === 0) {
+                errors.push(
+                  `.vite/manifest.json entry "${chunkKey}".${arrayField} contains a non-string or empty path.`,
+                );
+                continue;
+              }
+              validateReferencedFile(
+                resolvedOutDir,
+                realOutDir,
+                item,
+                `.vite/manifest.json[${chunkKey}].${arrayField}`,
+                exactFileLookup,
+                errors,
+              );
+            }
+          }
+
+          for (const importField of ['imports', 'dynamicImports'] as const) {
+            const fieldVal = chunk[importField];
+            if (fieldVal === undefined) {
+              continue;
+            }
+            if (!Array.isArray(fieldVal)) {
+              errors.push(
+                `.vite/manifest.json entry "${chunkKey}".${importField} must be an array of strings.`,
+              );
+              continue;
+            }
+            for (const refKey of fieldVal) {
+              if (typeof refKey !== 'string' || refKey.trim().length === 0) {
+                errors.push(
+                  `.vite/manifest.json entry "${chunkKey}".${importField} contains an invalid key.`,
+                );
+                continue;
+              }
+              if (!hasOwn(parsedManifest, refKey)) {
+                errors.push(
+                  `.vite/manifest.json entry "${chunkKey}".${importField} references missing chunk key "${refKey}".`,
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Inspect .vite/license.md.
+  const licensePath = path.join(resolvedOutDir, '.vite', 'license.md');
+  const licenseText = readRequiredRegularTextFile(
+    licensePath,
+    '.vite/license.md',
+    realOutDir,
+    exactFileLookup,
+    errors,
+  );
+  if (licenseText !== null) {
+    if (licenseText.trim().length === 0) {
+      errors.push('.vite/license.md must contain non-whitespace license text.');
+    } else if (!/phaser/i.test(licenseText)) {
+      errors.push('.vite/license.md must include Phaser third-party license attribution.');
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    scripts,
+    stylesheets,
+  };
+}
+
+function collectSortedRelativeFiles(currentDir: string, resolvedOutDir: string, out: string[]): void {
+  const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+  entries.sort((a, b) => compareAscii(a.name, b.name));
+
+  for (const entry of entries) {
+    const absPath = path.join(currentDir, entry.name);
+    const stat = fs.lstatSync(absPath);
+    if (stat.isSymbolicLink()) {
+      throw new Error(
+        `Symlink encountered while indexing build artifacts: "${toPosixRelative(resolvedOutDir, absPath)}".`,
+      );
+    }
+    if (stat.isDirectory()) {
+      collectSortedRelativeFiles(absPath, resolvedOutDir, out);
+    } else if (stat.isFile()) {
+      const relPosix = toPosixRelative(resolvedOutDir, absPath);
+      if (relPosix === BUILD_MANIFEST_FILENAME) {
+        continue;
+      }
+      out.push(relPosix);
+    } else {
+      throw new Error(
+        `Non-regular file encountered while indexing build artifacts: "${toPosixRelative(resolvedOutDir, absPath)}".`,
+      );
+    }
+  }
+}
+
+function resolveVitePackageJsonPath(): string {
+  const toolRequire = createRequire(import.meta.url);
+  return toolRequire.resolve('vite/package.json');
+}
+
+function readReleasePackageMetadata(repoRoot: string): ReleasePackageMetadata {
+  const pkgPath = path.join(repoRoot, 'package.json');
+  let rawPkg: unknown;
+  try {
+    rawPkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid package.json metadata at "${pkgPath}": ${msg}`);
+  }
+  if (!isPlainObject(rawPkg)) {
+    throw new Error(`Invalid package.json metadata at "${pkgPath}".`);
+  }
+  const pkg = rawPkg as PackageJsonShape;
+
+  const packageName =
+    typeof pkg.name === 'string' && pkg.name.trim().length > 0 ? pkg.name.trim() : null;
+  const packageVersion =
+    typeof pkg.version === 'string' && pkg.version.trim().length > 0 ? pkg.version.trim() : null;
+  const phaserVersion =
+    isPlainObject(pkg.dependencies) &&
+    hasOwn(pkg.dependencies, 'phaser') &&
+    typeof pkg.dependencies['phaser'] === 'string' &&
+    pkg.dependencies['phaser'].trim().length > 0
+      ? pkg.dependencies['phaser'].trim()
+      : null;
+
+  if (packageName === null || packageVersion === null || phaserVersion === null) {
+    throw new Error(`Invalid package.json metadata at "${pkgPath}".`);
+  }
+
+  let vitePkgPath: string;
+  try {
+    vitePkgPath = resolveVitePackageJsonPath();
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid installed Vite package metadata: ${msg}`);
+  }
+  let rawVitePkg: unknown;
+  try {
+    rawVitePkg = JSON.parse(fs.readFileSync(vitePkgPath, 'utf8'));
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid installed Vite package metadata at "${vitePkgPath}": ${msg}`);
+  }
+  if (!isPlainObject(rawVitePkg)) {
+    throw new Error(`Invalid installed Vite package metadata at "${vitePkgPath}".`);
+  }
+  const vitePkg = rawVitePkg as VitePackageJsonShape;
+  const viteVersion =
+    typeof vitePkg.version === 'string' && vitePkg.version.trim().length > 0
+      ? vitePkg.version.trim()
+      : null;
+  if (viteVersion === null) {
+    throw new Error(`Invalid installed Vite package metadata at "${vitePkgPath}".`);
+  }
+
+  return {
+    packageName,
+    packageVersion,
+    phaserVersion,
+    viteVersion,
+  };
+}
+
+export function buildArtifactManifest(
+  repoRoot: string,
+  outDir: string,
+  verification: BuildVerificationResult,
+  base: string = './',
+  preloadedMeta?: ReleasePackageMetadata,
+): BuildManifest {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const resolvedOutDir = path.resolve(outDir);
+  const relPaths: string[] = [];
+  collectSortedRelativeFiles(resolvedOutDir, resolvedOutDir, relPaths);
+  relPaths.sort(compareAscii);
+
+  const files: ArtifactFileEntry[] = [];
+  let totalRawBytes = 0;
+  let totalGzipBytes = 0;
+  let jsRawBytes = 0;
+  let jsGzipBytes = 0;
+  let cssRawBytes = 0;
+  let cssGzipBytes = 0;
+  let htmlRawBytes = 0;
+  let htmlGzipBytes = 0;
+
+  const aggregateHasher = crypto.createHash('sha256');
+
+  for (const relPosix of relPaths) {
+    const absPath = path.join(resolvedOutDir, ...relPosix.split('/'));
+    const buf = fs.readFileSync(absPath);
+    const rawBytes = buf.byteLength;
+    const decimalKb = bytesToDecimalKb(rawBytes);
+    const gzipBytes = zlib.gzipSync(buf, { level: 9 }).byteLength;
+    const gzipDecimalKb = bytesToDecimalKb(gzipBytes);
+    const sha256 = sha256Hex(buf);
+    const kind = classifyArtifactKind(relPosix);
+
+    files.push({
+      path: relPosix,
+      kind,
+      rawBytes,
+      decimalKb,
+      gzipBytes,
+      gzipDecimalKb,
+      sha256,
+    });
+
+    totalRawBytes += rawBytes;
+    totalGzipBytes += gzipBytes;
+    if (kind === 'js') {
+      jsRawBytes += rawBytes;
+      jsGzipBytes += gzipBytes;
+    } else if (kind === 'css') {
+      cssRawBytes += rawBytes;
+      cssGzipBytes += gzipBytes;
+    } else if (kind === 'html') {
+      htmlRawBytes += rawBytes;
+      htmlGzipBytes += gzipBytes;
+    }
+
+    aggregateHasher.update(`${relPosix}\0${rawBytes}\0${sha256}\n`, 'utf8');
+  }
+
+  const meta = preloadedMeta ?? readReleasePackageMetadata(resolvedRepoRoot);
+
+  return {
+    schemaVersion: 1,
+    packageName: meta.packageName,
+    packageVersion: meta.packageVersion,
+    base,
+    phaserVersion: meta.phaserVersion,
+    viteVersion: meta.viteVersion,
+    entry: {
+      html: 'index.html',
+      scripts: [...verification.scripts],
+      stylesheets: [...verification.stylesheets],
+    },
+    totals: {
+      fileCount: files.length,
+      rawBytes: totalRawBytes,
+      decimalKb: bytesToDecimalKb(totalRawBytes),
+      gzipBytes: totalGzipBytes,
+      gzipDecimalKb: bytesToDecimalKb(totalGzipBytes),
+      jsRawBytes,
+      jsGzipBytes,
+      cssRawBytes,
+      cssGzipBytes,
+      htmlRawBytes,
+      htmlGzipBytes,
+    },
+    files,
+    aggregateSha256: aggregateHasher.digest('hex'),
+  };
+}
+
+async function prepareReleaseBuildContext(resolvedRepoRoot: string): Promise<PreparedBuildContext> {
+  const configFile = path.join(resolvedRepoRoot, 'vite.config.ts');
+  if (!fs.existsSync(configFile)) {
+    throw new Error(`Missing required Vite config file: "${configFile}".`);
+  }
+
+  const metadata = readReleasePackageMetadata(resolvedRepoRoot);
+  const { build: viteBuild, loadConfigFromFile } = await loadViteModule();
+
+  const loadedConfig = await loadConfigFromFile(
+    { command: 'build', mode: 'production' },
+    configFile,
+    resolvedRepoRoot,
+    'silent',
+  );
+  if (loadedConfig === null) {
+    throw new Error(`Failed to load Vite config from "${configFile}".`);
+  }
+
+  const rawBase = loadedConfig.config.base;
+  const configuredBase =
+    rawBase === undefined ? '/' : rawBase === '' ? './' : rawBase;
+  const hasCustomPlugins =
+    Array.isArray(loadedConfig.config.plugins) && loadedConfig.config.plugins.length > 0;
+
+  return {
+    viteBuild,
+    configFile,
+    loadedUserConfig: loadedConfig.config,
+    hasCustomPlugins,
+    configuredBase,
+    metadata,
+  };
+}
+
+async function executeSingleCleanBuildPass(
+  resolvedRepoRoot: string,
+  safeOutDir: string,
+  ctx: PreparedBuildContext,
+): Promise<ReleaseBuildPassResult> {
+  fs.rmSync(safeOutDir, { recursive: true, force: true });
+  fs.mkdirSync(safeOutDir, { recursive: true });
+
+  const startMs = performance.now();
+  if (ctx.hasCustomPlugins) {
+    await ctx.viteBuild({
+      root: resolvedRepoRoot,
+      configFile: ctx.configFile,
+      logLevel: 'silent',
+      build: {
+        outDir: safeOutDir,
+        emptyOutDir: false,
+        reportCompressedSize: false,
+      },
+    });
+  } else {
+    await ctx.viteBuild({
+      ...ctx.loadedUserConfig,
+      root: resolvedRepoRoot,
+      configFile: false,
+      logLevel: 'silent',
+      build: {
+        ...(ctx.loadedUserConfig.build ?? {}),
+        outDir: safeOutDir,
+        emptyOutDir: false,
+        reportCompressedSize: false,
+      },
+    });
+  }
+  const durationMs = Math.round((performance.now() - startMs) * 100) / 100;
+
+  const verification = verifyBuildOutput(safeOutDir);
+  if (!verification.ok) {
+    throw new Error(
+      `Release build artifact verification failed (${verification.errors.length} error(s)):\n- ${verification.errors.join('\n- ')}`,
+    );
+  }
+
+  const manifest = buildArtifactManifest(
+    resolvedRepoRoot,
+    safeOutDir,
+    verification,
+    ctx.configuredBase,
+    ctx.metadata,
+  );
+  const manifestContent = `${JSON.stringify(manifest, null, 2)}\n`;
+  const manifestBuffer = Buffer.from(manifestContent, 'utf8');
+  fs.writeFileSync(path.join(safeOutDir, BUILD_MANIFEST_FILENAME), manifestBuffer);
+  const manifestSha256 = sha256Hex(manifestBuffer);
+
+  return {
+    durationMs,
+    manifest,
+    manifestSha256,
+  };
+}
+
+export async function runSingleCleanBuild(
+  repoRoot: string,
+  outDir: string,
+): Promise<ReleaseBuildPassResult> {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const safeOutDir = assertSafeOutDir(outDir, resolvedRepoRoot);
+  const ctx = await prepareReleaseBuildContext(resolvedRepoRoot);
+  return executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx);
+}
+
+function compareStringArrays(
+  label: string,
+  a: readonly string[],
+  b: readonly string[],
+  diffs: string[],
+): void {
+  if (a.length !== b.length || a.some((item, idx) => item !== b[idx])) {
+    diffs.push(`${label} mismatch: pass1=${JSON.stringify(a)} vs pass2=${JSON.stringify(b)}`);
+  }
+}
+
+export function compareBuildPasses(
+  pass1: ReleaseBuildPassResult,
+  pass2: ReleaseBuildPassResult,
+): readonly string[] {
+  const diffs: string[] = [];
+  const m1 = pass1.manifest;
+  const m2 = pass2.manifest;
+
+  if (m1.schemaVersion !== m2.schemaVersion) {
+    diffs.push(`schemaVersion mismatch: pass1=${m1.schemaVersion} vs pass2=${m2.schemaVersion}`);
+  }
+  if (m1.packageName !== m2.packageName) {
+    diffs.push(`packageName mismatch: pass1=${m1.packageName} vs pass2=${m2.packageName}`);
+  }
+  if (m1.packageVersion !== m2.packageVersion) {
+    diffs.push(
+      `packageVersion mismatch: pass1=${m1.packageVersion} vs pass2=${m2.packageVersion}`,
+    );
+  }
+  if (m1.base !== m2.base) {
+    diffs.push(`base mismatch: pass1=${m1.base} vs pass2=${m2.base}`);
+  }
+  if (m1.phaserVersion !== m2.phaserVersion) {
+    diffs.push(
+      `phaserVersion mismatch: pass1=${m1.phaserVersion} vs pass2=${m2.phaserVersion}`,
+    );
+  }
+  if (m1.viteVersion !== m2.viteVersion) {
+    diffs.push(`viteVersion mismatch: pass1=${m1.viteVersion} vs pass2=${m2.viteVersion}`);
+  }
+
+  if (m1.entry.html !== m2.entry.html) {
+    diffs.push(`entry.html mismatch: pass1=${m1.entry.html} vs pass2=${m2.entry.html}`);
+  }
+  compareStringArrays('entry.scripts', m1.entry.scripts, m2.entry.scripts, diffs);
+  compareStringArrays('entry.stylesheets', m1.entry.stylesheets, m2.entry.stylesheets, diffs);
+
+  const totalKeys = [
+    'fileCount',
+    'rawBytes',
+    'decimalKb',
+    'gzipBytes',
+    'gzipDecimalKb',
+    'jsRawBytes',
+    'jsGzipBytes',
+    'cssRawBytes',
+    'cssGzipBytes',
+    'htmlRawBytes',
+    'htmlGzipBytes',
+  ] as const;
+  for (const key of totalKeys) {
+    if (m1.totals[key] !== m2.totals[key]) {
+      diffs.push(`totals.${key} mismatch: pass1=${m1.totals[key]} vs pass2=${m2.totals[key]}`);
+    }
+  }
+
+  const map1 = new Map<string, ArtifactFileEntry>();
+  const map2 = new Map<string, ArtifactFileEntry>();
+
+  for (const entry of m1.files) {
+    if (map1.has(entry.path)) {
+      diffs.push(`Duplicate file entry in pass 1: ${entry.path}`);
+    } else {
+      map1.set(entry.path, entry);
+    }
+  }
+  for (const entry of m2.files) {
+    if (map2.has(entry.path)) {
+      diffs.push(`Duplicate file entry in pass 2: ${entry.path}`);
+    } else {
+      map2.set(entry.path, entry);
+    }
+  }
+
+  const paths1 = m1.files.map((f) => f.path);
+  const paths2 = m2.files.map((f) => f.path);
+  if (
+    paths1.length === paths2.length &&
+    map1.size === map2.size &&
+    paths1.some((p, idx) => p !== paths2[idx])
+  ) {
+    const sameSet = paths1.every((p) => map2.has(p));
+    if (sameSet) {
+      diffs.push(
+        `File entry order mismatch: pass1=${JSON.stringify(paths1)} vs pass2=${JSON.stringify(paths2)}`,
+      );
+    }
+  }
+
+  const allPaths = Array.from(new Set([...map1.keys(), ...map2.keys()])).sort(compareAscii);
+  for (const relPath of allPaths) {
+    const f1 = map1.get(relPath);
+    const f2 = map2.get(relPath);
+    if (f1 === undefined) {
+      diffs.push(`File present only in pass 2: ${relPath}`);
+      continue;
+    }
+    if (f2 === undefined) {
+      diffs.push(`File present only in pass 1: ${relPath}`);
+      continue;
+    }
+    if (f1.kind !== f2.kind) {
+      diffs.push(`Artifact kind mismatch for ${relPath}: pass1=${f1.kind} vs pass2=${f2.kind}`);
+    }
+    if (f1.rawBytes !== f2.rawBytes) {
+      diffs.push(
+        `Byte size mismatch for ${relPath}: pass1=${f1.rawBytes}B vs pass2=${f2.rawBytes}B`,
+      );
+    }
+    if (f1.decimalKb !== f2.decimalKb) {
+      diffs.push(
+        `decimalKb mismatch for ${relPath}: pass1=${f1.decimalKb} vs pass2=${f2.decimalKb}`,
+      );
+    }
+    if (f1.gzipBytes !== f2.gzipBytes) {
+      diffs.push(
+        `gzipBytes mismatch for ${relPath}: pass1=${f1.gzipBytes}B vs pass2=${f2.gzipBytes}B`,
+      );
+    }
+    if (f1.gzipDecimalKb !== f2.gzipDecimalKb) {
+      diffs.push(
+        `gzipDecimalKb mismatch for ${relPath}: pass1=${f1.gzipDecimalKb} vs pass2=${f2.gzipDecimalKb}`,
+      );
+    }
+    if (f1.sha256 !== f2.sha256) {
+      diffs.push(`SHA-256 mismatch for ${relPath}: pass1=${f1.sha256} vs pass2=${f2.sha256}`);
+    }
+  }
+
+  if (m1.aggregateSha256 !== m2.aggregateSha256) {
+    diffs.push(
+      `aggregateSha256 mismatch: pass1=${m1.aggregateSha256} vs pass2=${m2.aggregateSha256}`,
+    );
+  }
+  if (pass1.manifestSha256 !== pass2.manifestSha256) {
+    diffs.push(
+      `build-manifest.json SHA-256 mismatch: pass1=${pass1.manifestSha256} vs pass2=${pass2.manifestSha256}`,
+    );
+  }
+
+  return diffs;
+}
+
+export async function runReleaseBuild(
+  options: BuildCliOptions,
+  repoRoot: string = REPO_ROOT,
+): Promise<ReleaseBuildReport> {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  const safeOutDir = assertSafeOutDir(options.outDir, resolvedRepoRoot);
+  const ctx = await prepareReleaseBuildContext(resolvedRepoRoot);
+
+  const pass1 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx);
+  if (!options.verifyReproducible) {
+    return {
+      ok: true,
+      outDir: safeOutDir,
+      reproducibleVerified: false,
+      reproducible: null,
+      pass1,
+      pass2: null,
+      diffSummary: [],
+    };
+  }
+
+  const pass2 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx);
+  const diffSummary = compareBuildPasses(pass1, pass2);
+  const reproducible = diffSummary.length === 0;
+
+  return {
+    ok: reproducible,
+    outDir: safeOutDir,
+    reproducibleVerified: true,
+    reproducible,
+    pass1,
+    pass2,
+    diffSummary,
+  };
+}
+
+export function formatUsage(): string {
+  return [
+    'Usage: node --import ./tools/balance/ts-loader.mjs tools/release/build.ts [options]',
+    '',
+    'Options:',
+    '  --out-dir <path>         Output directory (default: <repoRoot>/dist; must be strictly inside repo or OS tmpdir)',
+    '  --verify-reproducible    Run two clean builds back-to-back and verify 100% byte-identical artifacts & manifest',
+    '  --json                   Emit machine-readable ReleaseBuildReport JSON only to stdout',
+    '  -h, --help               Show this help message',
+  ].join('\n');
+}
+
+export function formatHumanReport(report: ReleaseBuildReport): string {
+  const activePass = report.pass2 ?? report.pass1;
+  const { manifest } = activePass;
+  const lines: string[] = [];
+
+  lines.push(
+    `Nightcodex Release Build — ${manifest.packageName}@${manifest.packageVersion} (Vite ${manifest.viteVersion}, Phaser ${manifest.phaserVersion}, base=${manifest.base})`,
+  );
+  lines.push(`Output Dir : ${report.outDir}`);
+  lines.push(
+    `Build Time : pass1=${report.pass1.durationMs.toFixed(2)} ms${
+      report.pass2 !== null ? ` | pass2=${report.pass2.durationMs.toFixed(2)} ms` : ''
+    }`,
+  );
+  lines.push('');
+
+  const pathWidth = Math.max(
+    4,
+    ...manifest.files.map((entry) => entry.path.length),
+  );
+  const header = [
+    'Path'.padEnd(pathWidth),
+    'Kind'.padEnd(8),
+    'Raw (B)'.padStart(10),
+    'Size (kB)'.padStart(11),
+    'Gzip9 (kB)'.padStart(11),
+    'SHA-256 (16)',
+  ].join('  ');
+  lines.push(header);
+  lines.push('-'.repeat(header.length));
+
+  for (const entry of manifest.files) {
+    lines.push(
+      [
+        entry.path.padEnd(pathWidth),
+        entry.kind.padEnd(8),
+        String(entry.rawBytes).padStart(10),
+        entry.decimalKb.toFixed(2).padStart(11),
+        entry.gzipDecimalKb.toFixed(2).padStart(11),
+        entry.sha256.slice(0, 16),
+      ].join('  '),
+    );
+  }
+
+  lines.push('-'.repeat(header.length));
+  lines.push(
+    `Totals (${manifest.totals.fileCount} files): raw=${manifest.totals.rawBytes} B (${manifest.totals.decimalKb.toFixed(2)} kB, decimal kB=B/1000) | gzip9=${manifest.totals.gzipBytes} B (${manifest.totals.gzipDecimalKb.toFixed(2)} kB)`,
+  );
+  lines.push(
+    `Breakdown        : js=${manifest.totals.jsRawBytes} B (gzip9 ${manifest.totals.jsGzipBytes} B) | css=${manifest.totals.cssRawBytes} B (gzip9 ${manifest.totals.cssGzipBytes} B) | html=${manifest.totals.htmlRawBytes} B (gzip9 ${manifest.totals.htmlGzipBytes} B)`,
+  );
+  lines.push(`Aggregate SHA256 : ${manifest.aggregateSha256}`);
+  lines.push(`Manifest SHA256  : ${activePass.manifestSha256} (build-manifest.json)`);
+
+  if (!report.reproducibleVerified) {
+    lines.push('Reproducibility  : NOT VERIFIED (pass --verify-reproducible to run 2x clean check)');
+  } else if (report.reproducible === true) {
+    lines.push('Reproducibility  : VERIFIED (pass1 === pass2, 100% byte-identical)');
+  } else {
+    lines.push(`Reproducibility  : FAILED (${report.diffSummary.length} difference(s))`);
+    for (const diff of report.diffSummary) {
+      lines.push(`  - ${diff}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function isMainModule(): boolean {
+  const entryArg = process.argv[1];
+  if (entryArg === undefined) {
+    return false;
+  }
+  return pathsEqual(safeRealpath(entryArg), safeRealpath(THIS_FILE));
+}
+
+async function runCli(): Promise<void> {
+  try {
+    const options = parseBuildCliArgs(process.argv.slice(2), REPO_ROOT);
+    if (options.help) {
+      process.stdout.write(`${formatUsage()}\n`);
+      return;
+    }
+
+    const report = await runReleaseBuild(options, REPO_ROOT);
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatHumanReport(report)}\n`);
+    }
+
+    if (!report.ok) {
+      process.exitCode = 1;
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`Error: ${message}\n`);
+    process.exitCode = 1;
+  }
+}
+
+if (isMainModule()) {
+  void runCli();
+}

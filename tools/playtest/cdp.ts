@@ -29,11 +29,40 @@ export function effectiveHzFromMedianMs(medianMs: number): number {
   if (!Number.isFinite(medianMs) || medianMs <= 0) {
     return 0;
   }
-  return Math.round(1000 / medianMs);
+  return Math.max(1, Math.round(1000 / medianMs));
 }
 
 export function isLowHzMedianMs(medianMs: number): boolean {
   const hz = effectiveHzFromMedianMs(medianMs);
+  return hz > 0 && hz < CANONICAL_MIN_60HZ;
+}
+
+export function resolveEffectiveMeasuredHz(fp: {
+  readonly medianMs?: number;
+  readonly effectiveHz?: number;
+}): number {
+  const reportedHz =
+    typeof fp.effectiveHz === 'number' && Number.isFinite(fp.effectiveHz) && fp.effectiveHz > 0
+      ? Math.max(1, Math.round(fp.effectiveHz))
+      : 0;
+  if (fp.medianMs !== undefined) {
+    if (!Number.isFinite(fp.medianMs) || fp.medianMs <= 0) {
+      return 0;
+    }
+    const hzFromMedian = effectiveHzFromMedianMs(fp.medianMs);
+    return hzFromMedian > 0 && reportedHz > 0 ? Math.min(hzFromMedian, reportedHz) : hzFromMedian;
+  }
+  return reportedHz;
+}
+
+export function isLowHzFramePacing(fp: {
+  readonly medianMs?: number;
+  readonly effectiveHz?: number;
+}): boolean {
+  if (typeof fp.medianMs === 'number' && isLowHzMedianMs(fp.medianMs)) {
+    return true;
+  }
+  const hz = resolveEffectiveMeasuredHz(fp);
   return hz > 0 && hz < CANONICAL_MIN_60HZ;
 }
 
@@ -68,7 +97,7 @@ export function attachMeasuredHzToEnvironment(
   ) {
     return env;
   }
-  const roundedHz = Math.round(measuredHz);
+  const roundedHz = Math.max(1, Math.round(measuredHz));
   const base: PlaytestEnvironmentInfo = {
     gitSha: env.gitSha,
     chromeVersion: env.chromeVersion,

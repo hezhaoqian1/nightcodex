@@ -26,8 +26,8 @@
     - 首领伏诛 + 战后回血与遗物启封：[boss-f3-abyss-defeat.png](screens/boss-f3-abyss-defeat.png)
 
 ### Headless 基准实测（`tools/balance/boss-bench.ts`）
-命令：`node --import ./tools/balance/ts-loader.mjs tools/balance/boss-bench.ts --runs=20 --boss=f3_abyss,f3_kiln,f3_fume,f5_warden_brazier`（支持 `--synergy` 同步检验浏览器默认 `relicSynergyMode: true`）
-（`seed=20001, runs=20, hash=19a658bd` / `--synergy hash=800cf898`；`blind` 采用真实 `[L]->[K]->[J]` 高费优先出招、`typical` 分别采用 3F `echo_eave` 与 5F `seal_edict` 常规队；多阶段首领终阶前锁定结契防止提前跳阶；首领阵亡后回合末残余护卫碎盾并挂易伤；100% 驱动真实 `src/sim/index.ts`，零复制战斗公式；已对齐 `main @ 3994bb4` 120 遗物池）
+命令：`node --import ./tools/balance/ts-loader.mjs tools/balance/boss-bench.ts --runs=20 --boss=f3_abyss,f3_kiln,f3_fume,f5_warden_brazier,f5_abyss_fume`（支持 `--synergy` 同步检验浏览器默认 `relicSynergyMode: true`）
+（`seed=20001, runs=20, hash=a2a9c512`；`blind` 采用真实 `[L]->[K]->[J]` 高费优先出招、`typical` 分别采用 3F `echo_eave` 与 5F `seal_edict` 常规队；多阶段首领终阶前锁定结契防止提前跳阶；首领阵亡后回合末残余护卫碎盾并挂易伤；100% 驱动真实 `src/sim/index.ts`，零复制战斗公式；已对齐 `main @ 2610fa4` 全量数据与 5 尊注册首领）
 
 | Boss | Floor | Profile | WinRate | W/L/T | AvgTurns | AvgDmg | AvgFaint | P2% | P3% | Ult(T/I/U) | IntRate |
 | --- | ---: | --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
@@ -43,8 +43,11 @@
 | `f5_warden_brazier` | F5 | `blind`（默认三初始 `[L->K->J]`） | 0.0% | 0/20/0 | 4.0 | 273.0 | 3.00 | 0.0% | 0.0% | 20/0/20 | 0.0% |
 | `f5_warden_brazier` | F5 | `typical`（5F 常规三遗物队） | 0.0% | 0/20/0 | 8.0 | 342.0 | 3.00 | 100.0% | 100.0% | 40/20/20 | 50.0% |
 | `f5_warden_brazier` | F5 | `counter`（火/水/木三阶轮切对策队） | **100.0%** | **20/0/0** | **12.0** | **249.0** | **1.00** | **100.0%** | **100.0%** | **80/80/0** | **100.0%** |
+| `f5_abyss_fume` | F5 | `blind`（默认三初始 `[L->K->J]`） | 0.0% | 0/20/0 | 5.0 | 282.0 | 3.00 | 100.0% | 0.0% | 40/20/20 | 50.0% |
+| `f5_abyss_fume` | F5 | `typical`（5F 常规三遗物队） | 0.0% | 0/20/0 | 7.0 | 342.0 | 3.00 | 100.0% | 100.0% | 60/40/20 | 66.7% |
+| `f5_abyss_fume` | F5 | `counter`（水/土/金三阶轮切对策队） | **100.0%** | **20/0/0** | **9.0** | **218.0** | **0.00** | **100.0%** | **100.0%** | **80/60/0** | **100.0%** |
 
-> 结论：全部四尊已上线首领（3F 三尊 + 5F 三阶段终局首领 `f5_warden_brazier`）在对策队下均实现 **100% 胜率、100% 打断率、0 次吃绝技**（其中 `f5_warden_brazier` 三阶段到达率 100%、平均 12.0 回合、承伤 249.0 低于盲打 273.0）；真实 `[L->K->J]` 盲打、常规队、0 遗物初始队全排列纯 `[J]`/`[L->K->J]` 与穿盾/单色莽打在 `relicSynergyMode: false/true` 下均实现 **0% 莽过率**，彻底杜绝无视机制莽关。
+> 结论：全部五尊已上线首领（3F 三尊 + 5F 双三阶段终局首领 `f5_warden_brazier` / `f5_abyss_fume`）在对策队下均实现 **100% 胜率、100% 打断率、0 次吃绝技**（两尊 5F 终局首领三阶段到达率均 100%）；真实 `[L->K->J]` 盲打、常规队、0 遗物初始队全排列纯 `[J]`/`[L->K->J]` 与穿盾/单色莽打在 `relicSynergyMode: false/true` 下均实现 **0% 莽过率**，彻底杜绝无视机制莽关。
 
 ---
 

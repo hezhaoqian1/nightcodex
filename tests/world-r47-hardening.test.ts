@@ -47,7 +47,8 @@ function createRecordingCtx(opts?: {
   readonly throwOnFill?: boolean;
   readonly throwOnFillRect?: boolean;
   readonly throwOnDrawImageAfter?: number;
-  readonly throwArcWhenCompositeOp?: string;
+  readonly throwOnCreateRadialGradient?: boolean;
+  readonly throwOnArcWhenLighter?: boolean;
 }): RecordingCtxHandle {
   const ops: RecordedPaintOp[] = [];
   let opCount = 0;
@@ -194,11 +195,8 @@ function createRecordingCtx(opts?: {
       opCount += 1;
     },
     arc(x: number, y: number, r: number): void {
-      if (
-        opts?.throwArcWhenCompositeOp !== undefined &&
-        globalCompositeOperation === opts.throwArcWhenCompositeOp
-      ) {
-        throw new Error(`simulated ctx.arc failure while ${globalCompositeOperation}`);
+      if (opts?.throwOnArcWhenLighter === true && globalCompositeOperation === 'lighter') {
+        throw new Error('simulated ctx.arc failure while lighter');
       }
       pathBuf += `A${(x + tx).toFixed(1)},${(y + ty).toFixed(1)},${r.toFixed(1)};`;
       opCount += 1;
@@ -268,7 +266,12 @@ function createRecordingCtx(opts?: {
     fillText: noop,
     strokeText: noop,
     createLinearGradient: () => ({ addColorStop: noop }) as unknown as CanvasGradient,
-    createRadialGradient: () => ({ addColorStop: noop }) as unknown as CanvasGradient,
+    createRadialGradient: () => {
+      if (opts?.throwOnCreateRadialGradient === true) {
+        throw new Error('simulated ctx.createRadialGradient failure');
+      }
+      return { addColorStop: noop } as unknown as CanvasGradient;
+    },
   } as unknown as CanvasRenderingContext2D;
 
   return {
@@ -879,16 +882,28 @@ describe('[R47-4b] Standalone drawCorrodeTideOverlay clears all scratch buffers 
 
       // Case 4: Throw inside Pass 3 drawLightPoolsForClip (disable Pass 2b sconce so drawImage #1 is static blit,
       // Pass 2c drawPatrolLanternBeacon runs to completion populating SCRATCH_VISIBLE_PATROL_LANTERNS, and
-      // Pass 3's guarded drawImage #2 falls back to lighter-phase arc() which throws inside drawLightPoolsForClip)
+      // drawImage #2 triggers P1-7c radial-gradient fallback whose ctx.arc throws while globalCompositeOperation === 'lighter'
+      // inside Pass 3 drawLightPoolsForClip; meanwhile [R87-9] guards createRadialGradient throws cleanly)
+      disposeTileCaches();
+      const gradFallbackRec = createRecordingCtx({
+        throwOnDrawImageAfter: 1,
+        throwOnCreateRadialGradient: true,
+      });
+      expect(() =>
+        drawDungeonViewport(gradFallbackRec.ctx, patrolView, VIEWPORT.width, VIEWPORT.height, 0.5),
+      ).not.toThrow();
+      expect(gradFallbackRec.getSaveDepth()).toBe(0);
+
       disposeTileCaches();
       const lightThrowRec = createRecordingCtx({
         throwOnDrawImageAfter: 1,
-        throwArcWhenCompositeOp: 'lighter',
+        throwOnArcWhenLighter: true,
       });
       expect(() =>
         drawDungeonViewport(lightThrowRec.ctx, patrolView, VIEWPORT.width, VIEWPORT.height, 0.5),
       ).toThrow('simulated ctx.arc failure while lighter');
       expect(lightThrowRec.getSaveDepth()).toBe(0);
+      expect(lightThrowRec.ctx.globalCompositeOperation).toBe('source-over');
       expect(
         lightThrowRec.ops.some((o) => o.op === 'fill' && o.style === PALETTE.amberPrimary),
         'Case 4 must complete Pass 2c drawPatrolLanternBeacon aura fill before Pass 3 throws',

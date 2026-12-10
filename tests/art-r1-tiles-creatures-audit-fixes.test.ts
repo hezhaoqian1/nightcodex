@@ -2389,7 +2389,7 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
         }
       });
 
-      it('[A9B-2.2] drawDungeonTile (1F wall & lantern tiles) and drawDungeonViewport cleanly no-op before ctx.save() when any static tile primitive (closePath/arc/strokeRect/translate/scale) is missing', () => {
+      it('[A9B-2.2] drawDungeonTile (1F wall & lantern tiles) and drawDungeonViewport no-op before ctx.save() without closePath/arc and degrade cleanly without throwing when strokeRect/translate/scale are omitted ([WORLD-AUD-5.4] fallback parity)', () => {
         const wallTiles1F = [0, 1, 2, 3].map((gx) => ({
           floor: 1 as const,
           gridX: gx,
@@ -2418,7 +2418,8 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
           hasLantern: true,
         };
         const dun = makeSmallDungeon(1, false);
-        const requiredMissing = ['closePath', 'arc', 'strokeRect', 'translate', 'scale'] as const;
+        const requiredMissing = ['closePath', 'arc'] as const;
+        const optionalFallbackMissing = ['strokeRect', 'translate', 'scale'] as const;
 
         const makeMissingKeyCtx = (missingKey: string) => {
           const base = createAuditCanvasMock();
@@ -2441,16 +2442,17 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
             drawOps: base.drawOps,
             getSaves: () => saves,
             getRestores: () => restores,
+            getMinSaveDepth: base.getMinSaveDepth,
           };
         };
 
         installDocument(null);
+        const probeTiles = [
+          ...wallTiles1F.map((t, i) => [`1F wall[${i}]`, t] as const),
+          ['1F lantern floor', lanternFloorTile1F] as const,
+          ['2F lantern wall', lanternWallTile2F] as const,
+        ];
         for (const missingKey of requiredMissing) {
-          const probeTiles = [
-            ...wallTiles1F.map((t, i) => [`1F wall[${i}]`, t] as const),
-            ['1F lantern floor', lanternFloorTile1F] as const,
-            ['2F lantern wall', lanternWallTile2F] as const,
-          ];
           for (const [label, tile] of probeTiles) {
             const tileRec = makeMissingKeyCtx(missingKey);
             expect(
@@ -2470,6 +2472,39 @@ describe('Audit fixes for tiles.ts & creatures.ts (fe52a5fd)', () => {
           expect(vpRec.getSaves(), `drawDungeonViewport missing ${missingKey}: 0 saves`).toBe(0);
           expect(vpRec.getRestores(), `drawDungeonViewport missing ${missingKey}: 0 restores`).toBe(0);
           expect(vpRec.drawOps, `drawDungeonViewport missing ${missingKey}: 0 drawOps`).toHaveLength(0);
+        }
+        for (const missingKey of optionalFallbackMissing) {
+          for (const [label, tile] of probeTiles) {
+            const tileRec = makeMissingKeyCtx(missingKey);
+            expect(
+              () => drawDungeonTile(tileRec.ctx, tile, 0, 0, 48, 0.25),
+              `drawDungeonTile(${label}) missing optional ${missingKey}`,
+            ).not.toThrow();
+            expect(
+              tileRec.getSaves(),
+              `drawDungeonTile(${label}) missing optional ${missingKey}: balanced save/restore`,
+            ).toBe(tileRec.getRestores());
+            expect(tileRec.getMinSaveDepth()).toBe(0);
+            expect(
+              tileRec.drawOps.length,
+              `drawDungeonTile(${label}) missing optional ${missingKey}: fallback drawOps > 0`,
+            ).toBeGreaterThan(0);
+          }
+
+          const vpRec = makeMissingKeyCtx(missingKey);
+          expect(
+            () => drawDungeonViewport(vpRec.ctx, dun, 640, 480, 0.25),
+            `drawDungeonViewport missing optional ${missingKey}`,
+          ).not.toThrow();
+          expect(
+            vpRec.getSaves(),
+            `drawDungeonViewport missing optional ${missingKey}: balanced save/restore`,
+          ).toBe(vpRec.getRestores());
+          expect(vpRec.getMinSaveDepth()).toBe(0);
+          expect(
+            vpRec.drawOps.length,
+            `drawDungeonViewport missing optional ${missingKey}: fallback drawOps > 0`,
+          ).toBeGreaterThan(0);
         }
       });
 
