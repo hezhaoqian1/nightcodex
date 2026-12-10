@@ -14,6 +14,7 @@ const phaserMockState = vi.hoisted(() => ({
 const r3Spies = vi.hoisted(() => ({
   releaseCreatureContextCache: vi.fn<(ctx: CanvasRenderingContext2D | null | undefined) => void>(),
   releaseCreatureTransientCaches: vi.fn<() => void>(),
+  releaseTileContextCaches: vi.fn<(ctx: CanvasRenderingContext2D | null | undefined) => void>(),
   releaseTileFloorCache: vi.fn<
     (options?: { readonly preserveCanvasBacking?: boolean; readonly keepVignetteFloor?: number }) => void
   >(),
@@ -96,6 +97,10 @@ vi.mock('../src/render/tiles', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/render/tiles')>();
   return {
     ...actual,
+    releaseTileContextCaches: (ctx: CanvasRenderingContext2D | null | undefined) => {
+      r3Spies.releaseTileContextCaches(ctx);
+      actual.releaseTileContextCaches(ctx);
+    },
     releaseTileFloorCache: (options?: {
       readonly preserveCanvasBacking?: boolean;
       readonly keepVignetteFloor?: number;
@@ -118,7 +123,7 @@ import {
   drawCreature,
   type CreatureRenderSpec,
 } from '../src/render/creatures';
-import { disposeTileCaches } from '../src/render/tiles';
+import { disposeTileCaches, drawPlayerToken } from '../src/render/tiles';
 import { BattleVfxDirector } from '../src/render/vfx';
 import { ExploreScene } from '../src/scenes/ExploreScene';
 import { saveRunState } from '../src/save/storage';
@@ -1940,7 +1945,7 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
         });
       }
 
-      // (d) handleDirectCanvasContextRestored() STILL strictly drops stale stageCtx creature gradient cache
+      // (d) handleDirectCanvasContextRestored() STILL strictly drops stale stageCtx creature & tile gradient caches
       //     AND performs full zero-arg releaseTileFloorCache() so corrupted backing is never preserved across context loss
       const restoreVisual = resolveVisualClanForSpecies('corrode_moss', CONTENT_PACK);
       drawCreature(
@@ -1957,14 +1962,25 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
         64,
         0,
       );
+      // Warm playerCloakGradByCtx on stageCtx; verify second call hits cache (0 new gradients)
+      drawPlayerToken(stageSpy.ctx, 200, 200, 48, 0);
+      stageSpy.resetCounters();
+      drawPlayerToken(stageSpy.ctx, 200, 200, 48, 0);
+      expect(stageSpy.gradCalls).toBe(0);
+
       r3Spies.releaseCreatureContextCache.mockClear();
+      r3Spies.releaseTileContextCaches.mockClear();
       r3Spies.releaseTileFloorCache.mockClear();
       access.usingDirectGameCanvas = true;
       access.handleDirectCanvasContextRestored();
       expect(r3Spies.releaseCreatureContextCache).toHaveBeenCalledWith(stageSpy.ctx);
+      expect(r3Spies.releaseTileContextCaches).toHaveBeenCalledWith(stageSpy.ctx);
       expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith();
       expect(access.prewarmedStageCreatureKeys.size).toBe(0);
+      stageSpy.resetCounters();
+      drawPlayerToken(stageSpy.ctx, 200, 200, 48, 0);
+      expect(stageSpy.gradCalls).toBeGreaterThan(0);
       stageSpy.resetCounters();
       drawCreature(
         stageSpy.ctx,

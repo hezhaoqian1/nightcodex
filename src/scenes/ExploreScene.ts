@@ -51,6 +51,7 @@ import {
   disposeTileCaches,
   drawDungeonViewport,
   drawPlayerToken,
+  releaseTileContextCaches,
   releaseTileFloorCache,
   type CorrodeTideRenderState,
   type DungeonRenderCell,
@@ -6370,6 +6371,7 @@ export class ExploreScene extends Phaser.Scene {
     this.canonicalFontCtx = null;
     if (this.stageCtx != null) {
       releaseCreatureContextCache(this.stageCtx);
+      releaseTileContextCaches(this.stageCtx);
     }
     releaseTileFloorCache();
     if (this.prewarmedStageCreatureKeys instanceof Set) {
@@ -21046,6 +21048,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.stageCtx != null) {
       releaseCreatureContextCache(this.stageCtx);
+      releaseTileContextCaches(this.stageCtx);
     }
     disposeTileCaches();
     disposeCreatureCaches();
