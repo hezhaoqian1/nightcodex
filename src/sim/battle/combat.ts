@@ -5044,7 +5044,12 @@ function compactRelicList(
       break;
     }
     const trimmed = entry.id.trim();
-    if (trimmed.length === 0 || entry.id !== trimmed || probeSeen.has(trimmed)) {
+    if (
+      trimmed.length === 0 ||
+      isUnsafeAffixKey(trimmed) ||
+      entry.id !== trimmed ||
+      probeSeen.has(trimmed)
+    ) {
       needsCompact = true;
       break;
     }
@@ -5065,7 +5070,7 @@ function compactRelicList(
         typeof entry.id === 'string'
       ) {
         const trimmed = entry.id.trim();
-        if (trimmed.length > 0 && !seen.has(trimmed)) {
+        if (trimmed.length > 0 && !isUnsafeAffixKey(trimmed) && !seen.has(trimmed)) {
           seen.add(trimmed);
           compacted.push(entry.id === trimmed ? entry : { ...entry, id: trimmed });
         }
@@ -5091,6 +5096,11 @@ function sanitizeRelicContentPack(content?: ContentPack): ContentPack | undefine
       needsCompact = true;
       break;
     }
+    const trimmed = r.id.trim();
+    if (trimmed.length === 0 || isUnsafeAffixKey(trimmed) || r.id !== trimmed) {
+      needsCompact = true;
+      break;
+    }
   }
   if (!needsCompact) {
     return content;
@@ -5100,7 +5110,10 @@ function sanitizeRelicContentPack(content?: ContentPack): ContentPack | undefine
     if (i in raw) {
       const r = raw[i];
       if (r != null && typeof r === 'object' && !Array.isArray(r) && typeof r.id === 'string') {
-        cleanRelics.push(r);
+        const trimmed = r.id.trim();
+        if (trimmed.length > 0 && !isUnsafeAffixKey(trimmed)) {
+          cleanRelics.push(r.id === trimmed ? r : { ...r, id: trimmed });
+        }
       }
     }
   }
@@ -5116,30 +5129,45 @@ function selectBossTrophyRelicCandidates(
   }
   const safeRelics = compactRelicList(relics);
   const heldIds = new Set(safeRelics.map((relic) => relic.id.trim()));
-  const seen = new Set<string>();
-  const unowned: RelicDef[] = [];
+  const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of content.relics) {
-    if (relic == null || typeof relic.id !== 'string') {
+    if (
+      relic == null ||
+      typeof relic !== 'object' ||
+      Array.isArray(relic) ||
+      typeof relic.id !== 'string'
+    ) {
       continue;
     }
     const trimmed = relic.id.trim();
-    if (trimmed.length === 0 || isUnsafeAffixKey(trimmed) || heldIds.has(trimmed) || seen.has(trimmed)) {
+    if (trimmed.length === 0 || isUnsafeAffixKey(trimmed) || heldIds.has(trimmed)) {
       continue;
     }
-    seen.add(trimmed);
-    unowned.push(relic);
+    rawEntries.push({ id: trimmed, rarity: relic.rarity });
   }
-  const rareIds = unowned
-    .filter((relic) => relic.rarity === 'rare')
-    .map((relic) => relic.id.trim())
-    .sort(compareCodeUnits);
+  if (rawEntries.length === 0) {
+    return [];
+  }
+  rawEntries.sort((a, b) => {
+    const idCmp = compareCodeUnits(a.id, b.id);
+    if (idCmp !== 0) {
+      return idCmp;
+    }
+    return eliteTrialRelicRarityRank(b.rarity) - eliteTrialRelicRarityRank(a.rarity);
+  });
+  const unowned: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
+  let lastId = '';
+  for (const entry of rawEntries) {
+    if (entry.id !== lastId) {
+      lastId = entry.id;
+      unowned.push(entry);
+    }
+  }
+  const rareIds = unowned.filter((relic) => relic.rarity === 'rare').map((relic) => relic.id);
   if (rareIds.length > 0) {
     return rareIds;
   }
-  return unowned
-    .filter((relic) => relic.rarity === 'uncommon')
-    .map((relic) => relic.id.trim())
-    .sort(compareCodeUnits);
+  return unowned.filter((relic) => relic.rarity === 'uncommon').map((relic) => relic.id);
 }
 
 interface ResolveBossVictoryRewardsParams {

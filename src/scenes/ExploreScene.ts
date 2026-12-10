@@ -8166,6 +8166,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     } else if (this.hasActiveFoeTrail && activeBattleForTrail !== null && this.foeTrailHpByUid.size > 0) {
       for (const foe of activeBattleForTrail.foes) {
+        if (foe == null) continue;
         const curTrail = this.foeTrailHpByUid.get(foe.instanceId);
         const targetHp = safeInt(foe.hp, 0);
         if (curTrail === undefined) {
@@ -11640,6 +11641,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
       for (const prevFoe of prevBattleView.foes) {
+        if (prevFoe == null) continue;
         const existingTrail = this.foeTrailHpByUid.get(prevFoe.instanceId);
         const prevHp = safeInt(prevFoe.hp, 0);
         if (existingTrail === undefined || prevHp > existingTrail) {
@@ -13255,12 +13257,15 @@ export class ExploreScene extends Phaser.Scene {
             ) {
               const fromPos = this.scratchPrevPos.get(nextPrimaryFoe.instanceId);
               const toPos = this.scratchNextPos.get(nextPrimaryFoe.instanceId);
-              const prevFoeHitDelayMs =
-                this.scratchLastHitDelayMsByUid.get(prevPrimaryFoe.instanceId) ?? 0;
+              const prevFoeDirectHitDelayMs =
+                this.scratchLastHitDelayMsByUid.get(prevPrimaryFoe.instanceId);
+              const prevFoeDefeatDelayMs =
+                this.scratchDefeatDelayByUid.get(prevPrimaryFoe.instanceId);
               const promoteDelayMs =
-                prevFoeHitDelayMs > 0
-                  ? (this.scratchDefeatDelayByUid.get(prevPrimaryFoe.instanceId) ??
-                    prevFoeHitDelayMs)
+                prevFoeDirectHitDelayMs === undefined ||
+                prevFoeDirectHitDelayMs > 0 ||
+                prevPrimaryFoe.isBoss
+                  ? (prevFoeDefeatDelayMs ?? prevFoeDirectHitDelayMs ?? 0)
                   : 0;
               this.vfx.triggerUnitSwap(nextPrimaryFoe.instanceId, 'in', {
                 ...(fromPos !== undefined ? { fromPos } : {}),
@@ -13414,7 +13419,9 @@ export class ExploreScene extends Phaser.Scene {
               break;
             case 'boss_charge_interrupted': {
               if (state.phase === 'gameover') break;
-              const bossDefeatedEv = state.lastEvents.find((e) => e.type === 'boss_defeated');
+              const bossDefeatedEv = state.lastEvents.find(
+                (e) => e != null && e.type === 'boss_defeated',
+              );
               const precedingPhase = findNearestPrecedingPhaseEntry(evIdx)?.ev;
               const archId =
                 state.battle?.bossState?.archetypeId ??
@@ -13472,9 +13479,17 @@ export class ExploreScene extends Phaser.Scene {
               if (!playedShieldBreakInStep) {
                 const rawInterruptBossElem =
                   this.scratchMergedElem.get(ev.bossUid) ??
-                  state.battle?.enemies.find((e) => e.uid === ev.bossUid)?.element ??
-                  feedbackBattle?.foes.find((f) => f.instanceId === ev.bossUid)?.element ??
-                  prevBattleView?.foes.find((f) => f.instanceId === ev.bossUid)?.element ??
+                  (state.battle != null && Array.isArray(state.battle.enemies)
+                    ? state.battle.enemies.find((e) => e != null && e.uid === ev.bossUid)?.element
+                    : undefined) ??
+                  (feedbackBattle != null && Array.isArray(feedbackBattle.foes)
+                    ? feedbackBattle.foes.find((f) => f != null && f.instanceId === ev.bossUid)
+                        ?.element
+                    : undefined) ??
+                  (prevBattleView != null && Array.isArray(prevBattleView.foes)
+                    ? prevBattleView.foes.find((f) => f != null && f.instanceId === ev.bossUid)
+                        ?.element
+                    : undefined) ??
                   vm.battle?.bossStage?.element ??
                   prevBattleView?.bossStage?.element;
                 const interruptBossElem = isValidElementId(rawInterruptBossElem)

@@ -2778,4 +2778,319 @@ describe('Boss Stage Presentation (`f3_abyss`, `f3_kiln`, & `f3_fume` Floor 3 bo
     expect(statusLabels.some((s) => s.includes('123×') || s.includes('undefined×'))).toBe(false);
     expect(statusLabels).toContain('封能×1');
   });
+
+  it('[Audit b99e49dd P1-1 + P2-2] guards sparse/undefined lastEvents, battle.enemies, and foes arrays in boss_charge_interrupted feedback and foe trail loops', () => {
+    interface SparseSceneAccess {
+      bossStageDirector: BossStageDirector;
+      audio: { playCue: (cue: string, opts?: unknown) => void };
+      currentVm: UiViewModel;
+      foeTrailHpByUid: Map<string, number>;
+      hasActiveFoeTrail: boolean;
+      reducedMotion: boolean;
+      reducedStimulus: boolean;
+      triggerFeedbackForStep(
+        s: RunState,
+        v: UiViewModel,
+        p: BattleView | null,
+        flush?: boolean,
+      ): void;
+      updatePresentationState(
+        input: unknown,
+        prev: RunState,
+        next: RunState,
+        prevBattle: BattleView | null,
+      ): void;
+      update(time: number, delta: number): void;
+      dispose(): void;
+    }
+
+    const scene = new ExploreScene() as unknown as SparseSceneAccess;
+    try {
+      const interruptSpy = vi.spyOn(scene.bossStageDirector, 'triggerChargeInterrupt');
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+
+      const baseRun = makeBossRunFixture({ bossHp: 120, bossShield: 0, addHp: 45, charging: false });
+      const baseVm = projectRunStateToViewModel(baseRun, { content: CONTENT_PACK });
+      const bossUnit = baseRun.battle!.enemies[0]!;
+      const bossView = baseVm.battle!.foes[0]!;
+      const interruptEv: BossSimEvent = {
+        type: 'boss_charge_interrupted',
+        bossUid: 'foe_boss',
+        ultimateId: 'abyss_deluge',
+        reason: 'shield_break',
+        selfDamage: 12,
+        weaknessApplied: 2,
+        vulnerableApplied: 1,
+      };
+      const defeatedEv: BossSimEvent = {
+        type: 'boss_defeated',
+        bossUid: 'foe_boss',
+        archetypeId: 'f3_abyss',
+        floor: 3,
+        finalPhase: 2,
+        outcome: 'slain',
+        partyHealAmount: 20,
+        relicRewardGranted: false,
+      };
+
+      // 1a. Sparse lastEvents with leading undefined + sparse state.battle.enemies (hits L13417 & L13475)
+      const sparseEvents = new Array<RunState['lastEvents'][number]>(3);
+      sparseEvents[1] = interruptEv;
+      sparseEvents[2] = defeatedEv;
+      const sparseEnemies = new Array<typeof bossUnit>(2);
+      sparseEnemies[1] = bossUnit;
+      const runSparseEventsAndEnemies = {
+        ...baseRun,
+        lastEvents: sparseEvents,
+        battle: { ...baseRun.battle!, enemies: sparseEnemies },
+      } as unknown as RunState;
+      const cleanEmptyRecentVm: UiViewModel = {
+        ...baseVm,
+        battle: { ...baseVm.battle!, recentEvents: [] },
+      };
+
+      expect(() =>
+        scene.triggerFeedbackForStep(runSparseEventsAndEnemies, cleanEmptyRecentVm, null, true),
+      ).not.toThrow();
+      expect(interruptSpy).toHaveBeenCalledTimes(1);
+      expect(cueSpy).toHaveBeenCalledWith(
+        'shield-break',
+        expect.objectContaining({ element: 'water' }),
+      );
+
+      // 1b. Non-array state.battle.enemies + sparse feedbackBattle.foes (hits L13475 Array.isArray & L13476)
+      cueSpy.mockClear();
+      interruptSpy.mockClear();
+      const sparseFeedbackFoes = new Array<typeof bossView>(2);
+      sparseFeedbackFoes[1] = bossView;
+      const runNonArrayEnemies = {
+        ...baseRun,
+        lastEvents: [undefined, interruptEv],
+        battle: { ...baseRun.battle!, enemies: null },
+      } as unknown as RunState;
+      const vmSparseFeedbackFoes = {
+        ...baseVm,
+        battle: { ...baseVm.battle!, recentEvents: [], foes: sparseFeedbackFoes },
+      } as unknown as UiViewModel;
+
+      expect(() =>
+        scene.triggerFeedbackForStep(runNonArrayEnemies, vmSparseFeedbackFoes, null, true),
+      ).not.toThrow();
+      expect(interruptSpy).toHaveBeenCalledTimes(1);
+      expect(cueSpy).toHaveBeenCalledWith(
+        'shield-break',
+        expect.objectContaining({ element: 'water' }),
+      );
+
+      // 1c. Empty enemies & feedbackBattle.foes, fallback to sparse prevBattleView.foes (hits L13477)
+      cueSpy.mockClear();
+      interruptSpy.mockClear();
+      const sparsePrevFoes = new Array<typeof bossView>(2);
+      sparsePrevFoes[1] = bossView;
+      const runEmptyEnemies = {
+        ...baseRun,
+        lastEvents: [undefined, interruptEv],
+        battle: { ...baseRun.battle!, enemies: [] },
+      } as unknown as RunState;
+      const vmEmptyFoes: UiViewModel = {
+        ...baseVm,
+        battle: { ...baseVm.battle!, recentEvents: [], foes: [] },
+      };
+      const prevBattleSparseFoes = {
+        ...baseVm.battle!,
+        foes: sparsePrevFoes,
+      } as unknown as BattleView;
+
+      expect(() =>
+        scene.triggerFeedbackForStep(runEmptyEnemies, vmEmptyFoes, prevBattleSparseFoes, true),
+      ).not.toThrow();
+      expect(interruptSpy).toHaveBeenCalledTimes(1);
+      expect(cueSpy).toHaveBeenCalledWith(
+        'shield-break',
+        expect.objectContaining({ element: 'water' }),
+      );
+
+      // 2. [P2-2] Sparse/nullish foes in updatePresentationState (L11642) and update trail loop (L8168)
+      scene.reducedMotion = false;
+      scene.reducedStimulus = false;
+      const damagedRun = makeBossRunFixture({ bossHp: 80, bossShield: 0, addHp: 45, charging: false });
+      const damagedVm = projectRunStateToViewModel(damagedRun, { content: CONTENT_PACK });
+      expect(() =>
+        scene.updatePresentationState(
+          { type: 'use_skill', skillIndex: 0 },
+          baseRun,
+          damagedRun,
+          prevBattleSparseFoes,
+        ),
+      ).not.toThrow();
+      expect(scene.foeTrailHpByUid.get('foe_boss')).toBe(120);
+
+      const sparseActiveFoes = new Array<typeof bossView>(2);
+      sparseActiveFoes[1] = damagedVm.battle!.foes[0]!;
+      scene.currentVm = {
+        ...damagedVm,
+        battle: { ...damagedVm.battle!, foes: sparseActiveFoes },
+      } as unknown as UiViewModel;
+      scene.hasActiveFoeTrail = true;
+      expect(() => scene.update(16, 16)).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[Audit b99e49dd P1-2] forwards boss defeatDelayMs into promoted back-add triggerUnitSwap on no-direct-hit interrupt backlash and Beat-0 boss kill', () => {
+    interface PromoteSceneAccess {
+      vfx: {
+        triggerUnitDefeat: (uid: string, pos: unknown, delayMs?: number, opts?: unknown) => void;
+        triggerUnitSwap: (
+          uid: string,
+          dir: 'in' | 'out',
+          opts?: { fromPos?: unknown; toPos?: unknown; delayMs?: number },
+        ) => void;
+      };
+      triggerFeedbackForStep(
+        s: RunState,
+        v: UiViewModel,
+        p: BattleView | null,
+        flush?: boolean,
+      ): void;
+      dispose(): void;
+    }
+
+    const scene = new ExploreScene() as unknown as PromoteSceneAccess;
+    try {
+      const defeatSpy = vi.spyOn(scene.vfx, 'triggerUnitDefeat');
+      const swapSpy = vi.spyOn(scene.vfx, 'triggerUnitSwap');
+
+      const prevRun = makeBossRunFixture({ bossHp: 12, bossShield: 0, addHp: 45, charging: true });
+      const prevVm = projectRunStateToViewModel(prevRun, { content: CONTENT_PACK });
+      const allyUid = prevRun.party.members[0]!.uid;
+
+      const bossDeadRun = makeBossRunFixture({ bossHp: 0, bossShield: 0, addHp: 45, charging: false });
+      const bossDeadVmBase = projectRunStateToViewModel(bossDeadRun, { content: CONTENT_PACK });
+      const prevBossView = prevVm.battle!.foes[0]!;
+      const prevAddView = prevVm.battle!.foes[1]!;
+      const promotedFoes = [
+        { ...prevAddView, row: 'front' as const, isActive: true, hp: 45 },
+        { ...prevBossView, row: 'back' as const, isActive: false, hp: 0 },
+      ];
+
+      // 1. Boss dies from no-direct-hit interrupt backlash on Beat 1 (add hit at Beat 1 -> motionDelayMs=200, defeatDelayMs=235)
+      const backlashBeat1State: RunState = {
+        ...bossDeadRun,
+        tick: 91,
+        phase: 'battle',
+        lastEvents: [
+          {
+            type: 'boss_charge_interrupted',
+            bossUid: 'foe_boss',
+            ultimateId: 'abyss_deluge',
+            reason: 'clear_adds',
+            selfDamage: 12,
+            weaknessApplied: 2,
+            vulnerableApplied: 1,
+          } satisfies BossSimEvent,
+          { type: 'unit_fainted', uid: 'foe_boss', side: 'enemy' },
+        ],
+      };
+      const backlashBeat1Vm: UiViewModel = {
+        ...bossDeadVmBase,
+        phase: 'battle',
+        battle: {
+          ...bossDeadVmBase.battle!,
+          foes: promotedFoes,
+          recentEvents: [
+            {
+              id: 'b99_backlash_b0',
+              kind: 'hit',
+              sourceId: 'foe_add',
+              targetId: allyUid,
+              value: 6,
+              effectiveness: 'neutral',
+              label: '6',
+            },
+            {
+              id: 'b99_backlash_b1',
+              kind: 'hit',
+              sourceId: allyUid,
+              targetId: 'foe_add',
+              value: 10,
+              effectiveness: 'neutral',
+              label: '10',
+            },
+          ],
+        },
+      };
+      scene.triggerFeedbackForStep(backlashBeat1State, backlashBeat1Vm, prevVm.battle, true);
+      expect(defeatSpy).toHaveBeenCalledWith('foe_boss', expect.anything(), 235, expect.anything());
+      expect(swapSpy).toHaveBeenCalledWith(
+        'foe_add',
+        'in',
+        expect.objectContaining({ delayMs: 235 }),
+      );
+
+      // 2. Boss dies from no-direct-hit interrupt backlash on Beat 0 (defeatDelayMs=35)
+      defeatSpy.mockClear();
+      swapSpy.mockClear();
+      const backlashBeat0Vm: UiViewModel = {
+        ...bossDeadVmBase,
+        phase: 'battle',
+        battle: {
+          ...bossDeadVmBase.battle!,
+          foes: promotedFoes,
+          recentEvents: [],
+        },
+      };
+      scene.triggerFeedbackForStep(
+        { ...backlashBeat1State, tick: 92 },
+        backlashBeat0Vm,
+        prevVm.battle,
+        true,
+      );
+      expect(defeatSpy).toHaveBeenCalledWith('foe_boss', expect.anything(), 35, expect.anything());
+      expect(swapSpy).toHaveBeenCalledWith(
+        'foe_add',
+        'in',
+        expect.objectContaining({ delayMs: 35 }),
+      );
+
+      // 3. Boss dies from Beat-0 direct lethal hit (motionDelayMs=0, defeatDelayMs=35)
+      defeatSpy.mockClear();
+      swapSpy.mockClear();
+      const beat0BossKillState: RunState = {
+        ...bossDeadRun,
+        tick: 93,
+        phase: 'battle',
+        lastEvents: [{ type: 'unit_fainted', uid: 'foe_boss', side: 'enemy' }],
+      };
+      const beat0BossKillVm: UiViewModel = {
+        ...bossDeadVmBase,
+        phase: 'battle',
+        battle: {
+          ...bossDeadVmBase.battle!,
+          foes: promotedFoes,
+          recentEvents: [
+            {
+              id: 'b99_beat0_boss',
+              kind: 'hit',
+              sourceId: allyUid,
+              targetId: 'foe_boss',
+              value: 20,
+              effectiveness: 'advantage',
+              label: '20',
+            },
+          ],
+        },
+      };
+      scene.triggerFeedbackForStep(beat0BossKillState, beat0BossKillVm, prevVm.battle, true);
+      expect(defeatSpy).toHaveBeenCalledWith('foe_boss', expect.anything(), 35, expect.anything());
+      expect(swapSpy).toHaveBeenCalledWith(
+        'foe_add',
+        'in',
+        expect.objectContaining({ delayMs: 35 }),
+      );
+    } finally {
+      scene.dispose();
+    }
+  });
 });

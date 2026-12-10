@@ -3671,4 +3671,167 @@ describe('[R71-#3][P1] malformed sparse/null/non-string-id ContentPack safety in
     }).not.toThrow();
     expect(garbageLoadRes).toEqual({ status: 'corrupted', reason: 'invalid_run_fields' });
   });
+
+  it('[Audit b99e49dd P1-3] trims padded relic ids in sanitizeRelicContentPack for maxHp/vision mods, filters unsafe keys in compactRelicList, and deduplicates Boss trophy candidates by (id asc, rarity desc) order-independently', () => {
+    const paddedBossHpVisionRelic: RelicDef = {
+      id: '  boss_hp_vision  ',
+      name: 'Audit Vision Vessel',
+      description: '+20% max HP and +2 vision radius.',
+      category: 'dungeon',
+      rarity: 'rare',
+      synergyTags: ['sustain'],
+      upsideSummary: '+20% max HP, +2 vision',
+      downsideSummary: 'none',
+      dungeonMod: { visionRadiusDelta: 2 },
+      effects: [
+        {
+          hook: 'on_floor_enter',
+          op: { op: 'modify_max_hp_bp', value: 2000 },
+        },
+      ],
+    };
+    const unsafeProtoRelic: RelicDef = {
+      ...paddedBossHpVisionRelic,
+      id: '__proto__',
+      name: 'Unsafe Proto',
+    };
+    const unsafeConstructorRelic: RelicDef = {
+      ...paddedBossHpVisionRelic,
+      id: ' constructor ',
+      name: 'Unsafe Constructor',
+    };
+    const blankRelic: RelicDef = {
+      ...paddedBossHpVisionRelic,
+      id: '   ',
+      name: 'Blank',
+    };
+    const paddedPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [unsafeProtoRelic, unsafeConstructorRelic, blankRelic, paddedBossHpVisionRelic],
+    };
+    const dirtyHeldRelics: readonly RelicInstance[] = [
+      { id: '__proto__', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id: ' constructor ', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id: 'prototype', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      { id: '   ', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+    ];
+
+    // 1. resolveBossVictoryRewards: padded '  boss_hp_vision  ' awards 'boss_hp_vision',
+    //    applies +2000bp maxHp AND +2 visionRadiusDelta, and strips unsafe keys from held relics
+    const bossRun = enterF5Boss(71401, 'corrode_fume', ['echo_well']);
+    const normalizedParty = {
+      ...bossRun.party,
+      members: bossRun.party.members.map((m) => ({ ...m, maxHp: 100, hp: 100 })),
+    };
+    const baseDungeon = { ...bossRun.dungeon, visionRadius: 7 };
+    const bossEvents: SimEvent[] = [];
+    const bossRes = resolveBossVictoryRewards({
+      bossState: bossRun.battle!.bossState!,
+      party: normalizedParty,
+      relics: dirtyHeldRelics,
+      rngState: bossRun.rngState,
+      floor: 3,
+      maxFloors: 5,
+      floorHostility: bossRun.floorHostility,
+      bossPacted: false,
+      standardHealAmount: 0,
+      events: bossEvents,
+      content: paddedPack,
+      dungeon: baseDungeon,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    expect(bossRes.relics.map((r) => r.id)).toEqual(['boss_hp_vision']);
+    expect(bossRes.party.members[0]?.maxHp).toBe(120);
+    expect(bossRes.dungeon.visionRadius).toBe(9);
+
+    // 2. resolveEliteTrialVictoryRewards: padded '  boss_hp_vision  ' applies +2000bp maxHp
+    //    AND +2 visionRadiusDelta, and strips unsafe keys from held relics
+    const trialRun = createRun(71402, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const trialParty = {
+      ...trialRun.party,
+      members: trialRun.party.members.map((m) => ({ ...m, maxHp: 100, hp: 100 })),
+    };
+    const trialDungeon = { ...trialRun.dungeon, visionRadius: 7 };
+    const trialEvents: SimEvent[] = [];
+    const trialRes = resolveEliteTrialVictoryRewards({
+      battle: {
+        eliteTrialId: 'trial_b99_p13',
+        eliteTrialKind: 'iron_gauntlet',
+        eliteTrialRewardKind: 'rare_relic',
+      },
+      seed: 71402,
+      floor: 2,
+      floorHostility: trialRun.floorHostility,
+      dungeon: trialDungeon,
+      party: trialParty,
+      relics: dirtyHeldRelics,
+      events: trialEvents,
+      content: paddedPack,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    expect(trialRes.relics.map((r) => r.id)).toEqual(['boss_hp_vision']);
+    expect(trialRes.party.members[0]?.maxHp).toBe(120);
+    expect(trialRes.dungeon.visionRadius).toBe(9);
+
+    // 3. selectBossTrophyRelicCandidates duplicate-ID order independence:
+    //    [common('dup'), rare('dup')] vs [rare('dup'), common('dup')] produce identical results
+    const commonDup: RelicDef = {
+      ...paddedBossHpVisionRelic,
+      id: 'dup',
+      name: 'Dup Common',
+      rarity: 'common',
+      dungeonMod: undefined,
+      effects: [],
+    };
+    const rareDup: RelicDef = {
+      ...paddedBossHpVisionRelic,
+      id: 'dup',
+      name: 'Dup Rare',
+      rarity: 'rare',
+      dungeonMod: undefined,
+      effects: [],
+    };
+    const commonFirstEvents: SimEvent[] = [];
+    const commonFirstRes = resolveBossVictoryRewards({
+      bossState: bossRun.battle!.bossState!,
+      party: normalizedParty,
+      relics: [],
+      rngState: bossRun.rngState,
+      floor: 3,
+      maxFloors: 5,
+      floorHostility: bossRun.floorHostility,
+      bossPacted: false,
+      standardHealAmount: 0,
+      events: commonFirstEvents,
+      content: { ...CONTENT_PACK, relics: [commonDup, rareDup] },
+      dungeon: baseDungeon,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    const rareFirstEvents: SimEvent[] = [];
+    const rareFirstRes = resolveBossVictoryRewards({
+      bossState: bossRun.battle!.bossState!,
+      party: normalizedParty,
+      relics: [],
+      rngState: bossRun.rngState,
+      floor: 3,
+      maxFloors: 5,
+      floorHostility: bossRun.floorHostility,
+      bossPacted: false,
+      standardHealAmount: 0,
+      events: rareFirstEvents,
+      content: { ...CONTENT_PACK, relics: [rareDup, commonDup] },
+      dungeon: baseDungeon,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    expect(commonFirstRes.relics.map((r) => r.id)).toEqual(['dup']);
+    expect(rareFirstRes.relics.map((r) => r.id)).toEqual(['dup']);
+    expect(commonFirstEvents).toEqual(rareFirstEvents);
+  });
 });
