@@ -3706,4 +3706,54 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const postSavePillSlice = campaignSrc.slice(savePillIdx, savePillIdx + 260);
     expect(postSavePillSlice).toContain('document.activeElement.blur()');
   });
+
+  it('17. R17-B: docs/PLAYTEST.md CLI commands all parse via parseCliArgs (with portable paths) and screenshots match disk 1:1 with valid PNG headers', () => {
+    const repoRoot = process.cwd();
+    const docText = fs.readFileSync(path.resolve(repoRoot, 'docs/PLAYTEST.md'), 'utf8');
+
+    // (1) Every documented `tools/playtest/run.ts ...` invocation MUST parse cleanly via `parseCliArgs`
+    //     and use portable paths (no workstation-specific drive-letter backslash paths like `D:\...`).
+    const cmdMatches = Array.from(docText.matchAll(/tools\/playtest\/run\.ts([^\n`]*)/g));
+    expect(cmdMatches.length).toBeGreaterThanOrEqual(8);
+    for (const match of cmdMatches) {
+      const rawArgs = (match[1] ?? '').trim();
+      expect(rawArgs, `docs/PLAYTEST.md CLI command must not hardcode Windows drive paths: ${match[0]}`).not.toMatch(
+        /[A-Za-z]:\\/,
+      );
+      const tokens = rawArgs.length > 0 ? rawArgs.split(/\s+/) : [];
+      expect(() => parseCliArgs(tokens), `docs/PLAYTEST.md CLI command must parse: ${match[0]}`).not.toThrow();
+    }
+
+    // (2) Every `.png` referenced in docs/PLAYTEST.md MUST form a strict 1:1 bijection with
+    //     `tools/playtest/screens/*.png`, have non-trivial size (>2KB), and carry a valid 8-byte PNG signature.
+    const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const pngRefs = new Set<string>();
+    for (const m of docText.matchAll(/([a-z0-9_-]+\.png)/gi)) {
+      const name = m[1]!;
+      pngRefs.add(name);
+    }
+    expect(pngRefs.size).toBeGreaterThanOrEqual(20);
+
+    const screensDir = path.resolve(repoRoot, 'tools/playtest/screens');
+    const diskPngs = new Set(fs.readdirSync(screensDir).filter((f) => f.toLowerCase().endsWith('.png')));
+    expect(
+      Array.from(diskPngs).sort(),
+      'tools/playtest/screens/*.png must match docs/PLAYTEST.md references 1:1 with zero orphan PNGs',
+    ).toEqual(Array.from(pngRefs).sort());
+
+    for (const pngName of pngRefs) {
+      const fullPath = path.resolve(screensDir, pngName);
+      expect(fs.existsSync(fullPath), `docs/PLAYTEST.md referenced screenshot missing: ${pngName}`).toBe(true);
+      const stat = fs.statSync(fullPath);
+      expect(stat.size, `screenshot too small: ${pngName}`).toBeGreaterThan(2048);
+      const header = Buffer.alloc(8);
+      const fd = fs.openSync(fullPath, 'r');
+      try {
+        fs.readSync(fd, header, 0, 8, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      expect(header.equals(pngSignature), `invalid PNG header: ${pngName}`).toBe(true);
+    }
+  });
 });
