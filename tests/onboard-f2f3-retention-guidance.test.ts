@@ -443,5 +443,94 @@ describe('W2: F3+ Retention-Cliff & Low-Relic Defeat Postmortem Clarity', () => 
         `复盘：面对「${nonBossName}」可借五行克制抢占先手，残血或身中减益时及时按 [1/2/3] 换人并借神龛整备续航。`,
       );
     });
+
+    it('drives a real Floor 3 non-boss battle defeat through step() and projects Case 5b postmortem via projectRunStateToViewModel', () => {
+      const f3Base = descendToFloor(20261210, 3);
+      const nonBossEnc = f3Base.dungeon.encounters.find((e) => !e.resolved && e.tier !== 'boss');
+      expect(nonBossEnc, 'Expected a real non-boss encounter on Floor 3').toBeDefined();
+
+      // Locate a walkable tile directly adjacent to the Floor 3 non-boss encounter
+      const { width, height, tiles } = f3Base.dungeon;
+      const adjacentDirs = [
+        { dx: -1, dy: 0, dir: 'right' as const },
+        { dx: 1, dy: 0, dir: 'left' as const },
+        { dx: 0, dy: -1, dir: 'down' as const },
+        { dx: 0, dy: 1, dir: 'up' as const },
+      ];
+      let enteredBattle: RunState | null = null;
+      for (const candidate of adjacentDirs) {
+        const px = nonBossEnc!.pos.x + candidate.dx;
+        const py = nonBossEnc!.pos.y + candidate.dy;
+        if (px >= 0 && py >= 0 && px < width && py < height && tiles[py * width + px] !== 'wall') {
+          const positioned: RunState = {
+            ...f3Base,
+            relics: [
+              {
+                id: CONTENT_PACK.relics[0]!.id,
+                charges: 0,
+                maxCharges: null,
+                active: true,
+                triggeredCount: 0,
+              },
+            ],
+            party: {
+              ...f3Base.party,
+              members: f3Base.party.members.map((m) => ({ ...m, hp: 1 })),
+            },
+            stats: {
+              ...f3Base.stats,
+              pactsAttempted: 2,
+              pactsSucceeded: 1,
+            },
+            dungeon: {
+              ...f3Base.dungeon,
+              playerPos: { x: px, y: py },
+            },
+          };
+          const moved = step(positioned, { type: 'move', dir: candidate.dir }, CONTENT_PACK);
+          if (moved.phase === 'battle' && moved.battle !== null) {
+            enteredBattle = moved;
+            break;
+          }
+        }
+      }
+      expect(enteredBattle, 'Expected real step(move) to engage Floor 3 non-boss battle').not.toBeNull();
+      expect(enteredBattle!.battle!.isBoss).toBe(false);
+
+      // Advance real battle turns via step() until the party is defeated (phase === 'gameover')
+      let current: RunState = enteredBattle!;
+      for (let turn = 0; turn < 30 && current.phase === 'battle'; turn += 1) {
+        const enemyIndex = current.battle!.enemies.findIndex((e) => e.hp > 0);
+        current = step(
+          current,
+          {
+            type: 'use_skill',
+            skillIndex: 0,
+            targetIndex: enemyIndex >= 0 ? enemyIndex : 0,
+          },
+          CONTENT_PACK,
+        );
+      }
+
+      expect(current.phase).toBe('gameover');
+      expect(current.floor).toBe(3);
+      expect(current.relics).toHaveLength(1);
+      expect(typeof current.stats.deathCause).toBe('string');
+
+      const killerSpecies = CONTENT_PACK.species.find((s) => s.id === current.stats.deathCause);
+      expect(killerSpecies, 'Expected sim deathCause to resolve to a real Floor 3 enemy species').toBeDefined();
+
+      const vm = projectRunStateToViewModel(current, {
+        content: CONTENT_PACK,
+        lastBattleWasBoss: false,
+      });
+      expect(vm.settlement?.outcome).toBe('defeat');
+      expect(vm.settlement?.floorReached).toBe(3);
+      expect(vm.settlement?.relicsCollected).toBe(1);
+      const tip = assertCleanPostmortemCopy(vm.settlement?.defeatPostmortem, 'real step() F3 defeat');
+      expect(tip).toBe(
+        `复盘：第 3 层仅 1 件遗物，先探祭坛神龛与火盆；面对「${killerSpecies!.name}」借五行克制按 [1/2/3] 换阵。`,
+      );
+    });
   });
 });

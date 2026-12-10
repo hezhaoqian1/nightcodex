@@ -7,17 +7,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
+import { contrastRatio, hexToRgb } from '../src/render/palette';
+import { createRun, step, type RunState } from '../src/sim/index';
 import {
   mountAltarOfferModal,
   resolveAltarDecisionAdvice,
   type AltarOfferModalView,
 } from '../src/ui/altarOfferModal';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import {
   mountVaultOfferModal,
   resolveVaultDecisionAdvice,
 } from '../src/ui/vaultOfferModal';
 import type { VaultPromptView } from '../src/ui/viewModel';
+import {
+  auditStylesCssRedlines,
+  stripCssCommentsAndStrings,
+} from './helpers/stylesCssRedlines';
 
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
 const SLANG_RE =
@@ -511,7 +519,7 @@ describe('W5 Altar Decision Clarity (src/ui/altarOfferModal.ts)', () => {
     }
   });
 
-  it('mounts <p class="nc-altar-advice" hidden> with guarded inline tokens, live-updates across branches, keeps 0 DOM writes on unchanged update, and resets on update(null)/destroy', () => {
+  it('mounts <p class="nc-altar-advice" hidden> styled via stylesheet (no inline adviceEl.style), live-updates across branches, keeps 0 DOM writes on unchanged update, and resets on update(null)/destroy', () => {
     activeDom = installFakeDom();
     const opener = new FakeElement('button');
     activeDom.host.appendChild(opener);
@@ -536,17 +544,8 @@ describe('W5 Altar Decision Clarity (src/ui/altarOfferModal.ts)', () => {
       expect(dialog.children.indexOf(adviceEl)).toBeGreaterThan(dialog.children.indexOf(subtitleEl));
       expect(dialog.children.indexOf(adviceEl)).toBeLessThan(dialog.children.indexOf(optionsWrap));
 
-      // Guarded inline styles using Nightcodex tokens (>=12px, zero blur, zero #000/#fff)
-      expect(adviceEl.style).toMatchObject({
-        fontSize: 'var(--nc-fs-xs)',
-        lineHeight: '1.4',
-        margin: '4px 0 0',
-        padding: '5px 9px',
-        borderRadius: '5px',
-        color: 'var(--nc-amber-bright)',
-        background: 'rgba(212, 168, 83, 0.08)',
-        border: '1px solid rgba(212, 168, 83, 0.28)',
-      });
+      // No hardcoded inline styles on adviceEl — styled declaratively in src/ui/styles.css
+      expect(Object.keys(adviceEl.style ?? {})).toEqual([]);
 
       const stringifySpy = vi.spyOn(JSON, 'stringify');
 
@@ -596,12 +595,15 @@ describe('W5 Altar Decision Clarity (src/ui/altarOfferModal.ts)', () => {
       expect(adviceEl.textContent).toBe('');
       expect(activeDom.doc.activeElement).toBe(opener);
 
-      // Re-open then destroy() clears & hides adviceEl + cleans listeners + restores focus
+      // Re-open then destroy() clears & hides adviceEl/backdrop/optionsWrap + cleans listeners + restores focus
       modal.update({ ...BASE_ALTAR_OFFER, kind: 'sight_pact' });
       expect(adviceEl.hidden).toBe(false);
       expect(adviceEl.textContent).toContain('夜瞳血契');
+      expect(optionsWrap.children.length).toBeGreaterThan(0);
       modal.destroy();
       expect(modal.isOpen()).toBe(false);
+      expect(backdrop.hidden).toBe(true);
+      expect(optionsWrap.children).toHaveLength(0);
       expect(adviceEl.hidden).toBe(true);
       expect(adviceEl.textContent).toBe('');
       expect(activeDom.windowListeners).toHaveLength(0);
@@ -756,7 +758,44 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
     expect(safeCommonAdvice).not.toContain('[1]');
     assertCleanAdviceCopy(safeCommonAdvice, 'vault calm common only');
 
-    // 3. hasHigh && safeNearby > 0 — normal count & capped at 99
+    // 2c. hasHigh && !hasCommon (all common relics owned; [2] falls back to unowned high-tier with 0 alert & 0 hostility, strictly dominating [1])
+    const highOnlyDangerAdvice = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      nearbyAlertableCount: 3,
+      hasUnownedHighTierRelic: true,
+      hasUnownedCommonRelic: false,
+    });
+    expect(highOnlyDangerAdvice).toBe(
+      '提示：常品已齐，破印惊动 3 处；直接选 [2] 慎启偏匣零惊动零敌意直取高阶遗物。',
+    );
+    assertCleanAdviceCopy(highOnlyDangerAdvice, 'vault high-only nearby=3');
+
+    const highOnlyCappedDangerAdvice = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      nearbyAlertableCount: 1e25,
+      hasUnownedHighTierRelic: true,
+      hasUnownedCommonRelic: false,
+    });
+    expect(highOnlyCappedDangerAdvice).toBe(
+      '提示：常品已齐，破印惊动 99 处；直接选 [2] 慎启偏匣零惊动零敌意直取高阶遗物。',
+    );
+    assertCleanAdviceCopy(highOnlyCappedDangerAdvice, 'vault high-only nearby=1e25 capped');
+
+    for (const calmCount of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const highOnlyCalmAdvice = resolveVaultDecisionAdvice({
+        ...BASE_VAULT_PROMPT,
+        nearbyAlertableCount: calmCount,
+        hasUnownedHighTierRelic: true,
+        hasUnownedCommonRelic: false,
+      });
+      expect(highOnlyCalmAdvice).toBe(
+        '提示：常品遗物已齐，直接选 [2] 慎启偏匣即可零惊动零敌意直取未持高阶遗物。',
+      );
+      expect(highOnlyCalmAdvice).not.toContain('[1]');
+      assertCleanAdviceCopy(highOnlyCalmAdvice, `vault high-only calm (${String(calmCount)})`);
+    }
+
+    // 3. hasHigh && hasCommon && safeNearby > 0 — normal count & capped at 99
     const dangerAdvice = resolveVaultDecisionAdvice({
       ...BASE_VAULT_PROMPT,
       nearbyAlertableCount: 3,
@@ -772,12 +811,12 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
       ...BASE_VAULT_PROMPT,
       nearbyAlertableCount: 1e25,
       hasUnownedHighTierRelic: true,
-      hasUnownedCommonRelic: false,
+      hasUnownedCommonRelic: true,
     });
     expect(cappedHighDangerAdvice).toBe(
       '提示：破印将惊动周边 99 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。',
     );
-    assertCleanAdviceCopy(cappedHighDangerAdvice, 'vault high nearby=1e25 capped');
+    assertCleanAdviceCopy(cappedHighDangerAdvice, 'vault high+common nearby=1e25 capped');
 
     // 4. hasHigh && safeNearby === 0 (including negative / NaN / Infinity sanitized to 0)
     for (const calmCount of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
@@ -794,7 +833,7 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
     }
   });
 
-  it('mounts <p class="nc-vault-advice" hidden> with guarded inline tokens, live-updates across branches, keeps 0 DOM writes on unchanged update, and resets on update(null)/destroy', () => {
+  it('mounts <p class="nc-vault-advice" hidden> styled via stylesheet (no inline adviceEl.style), live-updates across branches, keeps 0 DOM writes on unchanged update, and resets on update(null)/destroy', () => {
     activeDom = installFakeDom();
     const opener = new FakeElement('button');
     activeDom.host.appendChild(opener);
@@ -819,17 +858,8 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
       expect(dialog.children.indexOf(adviceEl)).toBeGreaterThan(dialog.children.indexOf(subtitleEl));
       expect(dialog.children.indexOf(adviceEl)).toBeLessThan(dialog.children.indexOf(optionsWrap));
 
-      // Guarded inline styles using Nightcodex tokens (>=12px, zero blur, zero #000/#fff)
-      expect(adviceEl.style).toMatchObject({
-        fontSize: 'var(--nc-fs-xs)',
-        lineHeight: '1.4',
-        margin: '4px 0 0',
-        padding: '5px 9px',
-        borderRadius: '5px',
-        color: 'var(--nc-amber-bright)',
-        background: 'rgba(212, 168, 83, 0.08)',
-        border: '1px solid rgba(212, 168, 83, 0.28)',
-      });
+      // No hardcoded inline styles on adviceEl — styled declaratively in src/ui/styles.css
+      expect(Object.keys(adviceEl.style ?? {})).toEqual([]);
 
       const stringifySpy = vi.spyOn(JSON, 'stringify');
 
@@ -872,7 +902,7 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
       expect(adviceEl.textContent).toBe('');
       expect(activeDom.doc.activeElement).toBe(opener);
 
-      // Re-open then destroy() clears & hides adviceEl + cleans listeners + restores focus
+      // Re-open then destroy() clears & hides adviceEl/backdrop/optionsWrap + cleans listeners + restores focus
       modal.update({
         ...BASE_VAULT_PROMPT,
         hasUnownedHighTierRelic: false,
@@ -880,8 +910,11 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
       });
       expect(adviceEl.hidden).toBe(false);
       expect(adviceEl.textContent).toContain('遗物已收齐');
+      expect(optionsWrap.children.length).toBeGreaterThan(0);
       modal.destroy();
       expect(modal.isOpen()).toBe(false);
+      expect(backdrop.hidden).toBe(true);
+      expect(optionsWrap.children).toHaveLength(0);
       expect(adviceEl.hidden).toBe(true);
       expect(adviceEl.textContent).toBe('');
       expect(activeDom.windowListeners).toHaveLength(0);
@@ -983,6 +1016,193 @@ describe('W5 Source Hygiene Guardrails', () => {
       expect(src, `${relPath} CSS blur value`).not.toMatch(/(?<!\.)\bblur\s*\(\s*\d/i);
       expect(src, `${relPath} pure black/white hex`).not.toMatch(/#(?:000|fff|000000|ffffff)\b/i);
       expect(src, `${relPath} Western star`).not.toContain('★');
+    }
+  });
+
+  it('styles .nc-altar-advice & .nc-vault-advice declaratively in src/ui/styles.css with 640p compaction rules and passes full auditStylesCssRedlines', () => {
+    const rawCss = readWorkspaceFile('src/ui/styles.css');
+    const audit = auditStylesCssRedlines(rawCss);
+    expect(audit.violations).toEqual([]);
+
+    const css = stripCssCommentsAndStrings(rawCss);
+
+    // .nc-vault-advice declared right after .nc-vault-meta and before .nc-vault-options
+    const vaultMetaIdx = css.indexOf('.nc-vault-meta {');
+    const vaultAdviceIdx = css.indexOf('.nc-vault-advice {');
+    const vaultOptionsIdx = css.indexOf('.nc-vault-options {');
+    expect(vaultMetaIdx).toBeGreaterThan(-1);
+    expect(vaultAdviceIdx).toBeGreaterThan(vaultMetaIdx);
+    expect(vaultOptionsIdx).toBeGreaterThan(vaultAdviceIdx);
+
+    const vaultAdviceRule = /\.nc-vault-advice\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(vaultAdviceRule).toMatch(/font-size:\s*var\(--nc-fs-xs\)/);
+    expect(vaultAdviceRule).toMatch(/color:\s*var\(--nc-amber-bright\)/);
+    expect(vaultAdviceRule).toMatch(/background:\s*rgba\(\s*212\s*,\s*168\s*,\s*83\s*,\s*0\.08\s*\)/);
+    expect(vaultAdviceRule).toMatch(/border:\s*1px\s+solid\s+rgba\(\s*212\s*,\s*168\s*,\s*83\s*,\s*0\.28\s*\)/);
+
+    // .nc-altar-advice declared right after .nc-altar-meta and before .nc-altar-options
+    const altarMetaIdx = css.indexOf('.nc-altar-meta {');
+    const altarAdviceIdx = css.indexOf('.nc-altar-advice {');
+    const altarOptionsIdx = css.indexOf('.nc-altar-options {');
+    expect(altarMetaIdx).toBeGreaterThan(-1);
+    expect(altarAdviceIdx).toBeGreaterThan(altarMetaIdx);
+    expect(altarOptionsIdx).toBeGreaterThan(altarAdviceIdx);
+
+    const altarAdviceRule = /\.nc-altar-advice\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(altarAdviceRule).toMatch(/font-size:\s*var\(--nc-fs-xs\)/);
+    expect(altarAdviceRule).toMatch(/color:\s*var\(--nc-amber-bright\)/);
+    expect(altarAdviceRule).toMatch(/background:\s*rgba\(\s*212\s*,\s*168\s*,\s*83\s*,\s*0\.08\s*\)/);
+    expect(altarAdviceRule).toMatch(/border:\s*1px\s+solid\s+rgba\(\s*212\s*,\s*168\s*,\s*83\s*,\s*0\.28\s*\)/);
+
+    // WCAG AA >= 4.5:1 contrast on both altar plum (#2B1B36) and vault slate (#181E30) cards
+    const amberBright = /--nc-amber-bright:\s*(#[0-9a-fA-F]{6})/.exec(css)?.[1] ?? '';
+    expect(amberBright).toMatch(/^#[0-9a-fA-F]{6}$/);
+    const blend = (bgHex: string): string => {
+      const bg = hexToRgb(bgHex);
+      const ch = (fg: number, b: number) =>
+        Math.round(fg * 0.08 + b * 0.92)
+          .toString(16)
+          .padStart(2, '0');
+      return `#${ch(212, bg.r)}${ch(168, bg.g)}${ch(83, bg.b)}`;
+    };
+    expect(contrastRatio(amberBright, blend('#2B1B36'))).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(amberBright, blend('#181E30'))).toBeGreaterThanOrEqual(4.5);
+
+    // 640p compaction rules present in trailing @media (max-width: 1120px), (max-height: 680px)
+    const media1120Header = '@media (max-width: 1120px), (max-height: 680px)';
+    const last1120Idx = css.lastIndexOf(media1120Header);
+    expect(last1120Idx).toBeGreaterThan(-1);
+    const trailing1120 = css.slice(last1120Idx);
+    for (const sel of [
+      '.nc-altar-advice',
+      '.nc-vault-backdrop',
+      '.nc-vault-card',
+      '.nc-vault-advice',
+      '.nc-vault-option',
+      '.nc-sanctuary-backdrop',
+      '.nc-sanctuary-modal',
+      '.nc-sanctuary-advice',
+      '.nc-sanctuary-card',
+    ] as const) {
+      expect(trailing1120, `Missing 640p compaction rule for ${sel}`).toContain(sel);
+    }
+  });
+
+  it('integrates real createRun + step(interact) + projectRunStateToViewModel for both Vault and Altar into live modals', () => {
+    const findRunWithFloorFeature = (
+      feature: 'vaults' | 'altars',
+    ): RunState => {
+      for (let seed = 202601; seed <= 202660; seed += 1) {
+        let state = createRun(seed, {
+          starterParty: [
+            { speciesId: 'echo_eave' },
+            { speciesId: 'corrode_moss' },
+            { speciesId: 'ember_candle' },
+          ],
+          maxFloors: 5,
+          vaultMode: true,
+          altarMode: true,
+          content: CONTENT_PACK,
+        });
+        for (let floorStep = 0; floorStep < 3; floorStep += 1) {
+          const list = state.dungeon[feature];
+          if (Array.isArray(list) && list.length > 0) {
+            return state;
+          }
+          state = step(
+            {
+              ...state,
+              phase: 'explore',
+              battle: null,
+              dungeon: {
+                ...state.dungeon,
+                playerPos: state.dungeon.stairsPos,
+                stairsUnlocked: true,
+                encounters: state.dungeon.encounters.map((enc) =>
+                  enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+                ),
+              },
+            },
+            { type: 'interact' },
+            CONTENT_PACK,
+          );
+        }
+      }
+      throw new Error(`Could not locate real ${feature} in createRun seeds`);
+    };
+
+    activeDom = installFakeDom();
+
+    // 1. Real Vault projection -> mountVaultOfferModal (including common-relics-owned high-only branch!)
+    const vaultBase = findRunWithFloorFeature('vaults');
+    const vault = vaultBase.dungeon.vaults![0]!;
+    const allCommonRelics: RunState['relics'] = CONTENT_PACK.relics
+      .filter((r) => r.rarity === 'common')
+      .map((r) => ({
+        id: r.id,
+        charges: 0,
+        maxCharges: null,
+        active: true,
+        triggeredCount: 0,
+      }));
+    const openedVault = step(
+      {
+        ...vaultBase,
+        relics: allCommonRelics,
+        dungeon: { ...vaultBase.dungeon, playerPos: vault.pos },
+      },
+      { type: 'interact' },
+      CONTENT_PACK,
+    );
+    expect(openedVault.pendingVaultId).toBe(vault.id);
+    const vaultVm = projectRunStateToViewModel(openedVault, { content: CONTENT_PACK });
+    expect(vaultVm.pendingVault).not.toBeNull();
+    expect(vaultVm.pendingVault!.hasUnownedCommonRelic).toBe(false);
+    expect(vaultVm.pendingVault!.hasUnownedHighTierRelic).toBe(true);
+
+    const vaultModal = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      vaultModal.update(vaultVm.pendingVault!);
+      const vaultAdviceEl = activeDom.host.findByClass('nc-vault-advice')!;
+      expect(vaultModal.isOpen()).toBe(true);
+      expect(vaultAdviceEl.hidden).toBe(false);
+      expect(vaultAdviceEl.textContent).toBe(resolveVaultDecisionAdvice(vaultVm.pendingVault!));
+      expect(vaultAdviceEl.textContent).toContain('[2] 慎启偏匣');
+      expect(vaultAdviceEl.textContent).toContain('高阶遗物');
+      assertCleanAdviceCopy(vaultAdviceEl.textContent, 'real sim vault projection');
+    } finally {
+      vaultModal.destroy();
+    }
+
+    // 2. Real Altar projection -> mountAltarOfferModal
+    const altarBase = findRunWithFloorFeature('altars');
+    const altar = altarBase.dungeon.altars![0]!;
+    const openedAltar = step(
+      {
+        ...altarBase,
+        dungeon: { ...altarBase.dungeon, playerPos: altar.pos },
+      },
+      { type: 'interact' },
+      CONTENT_PACK,
+    );
+    expect(openedAltar.pendingAltarId).toBe(altar.id);
+    const altarVm = projectRunStateToViewModel(openedAltar, { content: CONTENT_PACK });
+    expect(altarVm.altarOffer).toBeDefined();
+
+    const altarModal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      altarModal.update(altarVm.altarOffer!);
+      const altarAdviceEl = activeDom.host.findByClass('nc-altar-advice')!;
+      expect(altarModal.isOpen()).toBe(true);
+      expect(altarAdviceEl.hidden).toBe(false);
+      expect(altarAdviceEl.textContent).toBe(resolveAltarDecisionAdvice(altarVm.altarOffer!));
+      assertCleanAdviceCopy(altarAdviceEl.textContent, 'real sim altar projection');
+    } finally {
+      altarModal.destroy();
     }
   });
 });

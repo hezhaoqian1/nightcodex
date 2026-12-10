@@ -14,7 +14,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CONTENT_PACK } from '../src/data/content-pack';
-import { findForbiddenTerm } from '../src/data/index';
+import { findForbiddenTerm, RELICS_BY_ID, SANCTUARY_UNLOCK_RULES } from '../src/data/index';
 import { createDefaultMetaProgress, type MetaProgress } from '../src/save/storage';
 import {
   mountBaseCampOverlay,
@@ -35,11 +35,13 @@ const SLANG_RE =
 const FALSE_OPTION_B_HP_RE = /(?:压低敌兽血量|血量压低|压低血量)/;
 const ENG_STAT_RE = /\b(?:HP|ATK|DEF|SPD)\b/;
 const LEAK_TOKEN_RE = /\b(?:undefined|NaN|null|__proto__|constructor|prototype|toString|valueOf)\b/i;
+const MISLEADING_FREE_RELIC_RE = /(?:免费|无代价|零代价|白拿|白送|助力\s*2[–-]3\s*层续航)/;
 
 function assertCleanPlayerCopy(text: string, label: string): void {
   expect(findForbiddenTerm(text), `${label} contains forbidden term`).toBeNull();
   expect(text, `${label} contains modern slang`).not.toMatch(SLANG_RE);
   expect(text, `${label} contains false Option B HP claim`).not.toMatch(FALSE_OPTION_B_HP_RE);
+  expect(text, `${label} contains misleading free-relic claim`).not.toMatch(MISLEADING_FREE_RELIC_RE);
   expect(text, `${label} contains English stat abbrev`).not.toMatch(ENG_STAT_RE);
   expect(text, `${label} contains Western star ★`).not.toContain('★');
   expect(text, `${label} leaks runtime/prototype token`).not.toMatch(LEAK_TOKEN_RE);
@@ -591,8 +593,10 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
       expect(guide).not.toBeNull();
       expect(guide!).toContain('✦ 起始遗物已就绪');
       expect(guide!).toContain('左侧整备栏');
-      expect(guide!).toContain('「夜巡竹灯」');
-      expect(guide!).not.toContain('等已解锁遗物');
+      expect(guide!).toContain('「夜巡竹灯」开局');
+      expect(guide!).toContain('悬停查增益与代价');
+      expect(guide!).toContain('亦可轻装');
+      expect(guide!).not.toContain('等开局');
       expect(guide!).toContain('[Enter]');
       assertCleanPlayerCopy(guide!, `live single unlocked relic (run ${runsAttempted})`);
     }
@@ -607,7 +611,9 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     const multiGuide = resolveBaseCampOnboardingGuide(multiLiveView);
     expect(multiGuide).not.toBeNull();
     expect(multiGuide!).toContain('✦ 起始遗物已就绪');
-    expect(multiGuide!).toContain(`「${multiUnlocked[0]!.name}」等已解锁遗物`);
+    expect(multiGuide!).toContain(`「${multiUnlocked[0]!.name}」等开局`);
+    expect(multiGuide!).toContain('悬停查增益与代价');
+    expect(multiGuide!).toContain('亦可轻装');
     expect(multiGuide!).toContain('[Enter]');
     assertCleanPlayerCopy(multiGuide!, 'live multiple unlocked relics');
 
@@ -918,7 +924,7 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
         ],
       });
       expect(guide, `badName=${String(badName)}`).toBe(
-        '✦ 起始遗物已就绪：左侧整备栏可免费携带已解锁起始遗物开局（助力 2–3 层续航），选定后按 [Enter] 出征。',
+        '✦ 起始遗物已就绪：左侧整备栏可选携已解锁起始遗物开局（悬停查增益与代价，亦可轻装），定好按 [Enter] 出征。',
       );
       assertCleanPlayerCopy(guide!, `generic fallback for badName=${String(badName)}`);
     }
@@ -1032,7 +1038,7 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
       ],
     })!;
     expect(dupSingleRelicGuide).toContain('「夜巡竹灯」开局');
-    expect(dupSingleRelicGuide).not.toContain('等已解锁遗物');
+    expect(dupSingleRelicGuide).not.toContain('等开局');
 
     const fallbackToSecondNameGuide = resolveBaseCampOnboardingGuide({
       ...baseRun1,
@@ -1042,28 +1048,100 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
         makeRelicOption({ id: 'relic_vermilion_cord', name: '朱砂契绳', unlocked: true, selected: false }),
       ],
     })!;
-    expect(fallbackToSecondNameGuide).toContain('「朱砂契绳」等已解锁遗物');
+    expect(fallbackToSecondNameGuide).toContain('「朱砂契绳」等开局');
     assertCleanPlayerCopy(fallbackToSecondNameGuide, 'fallback to second unlocked relic name');
 
-    // 8. Every authoritative starting_relic in CONTENT_PACK produces clean, concise copy
-    const relicById = new Map(CONTENT_PACK.relics.map((r) => [r.id, r] as const));
-    const startingRelicRules = (CONTENT_PACK.unlockRules ?? []).filter(
+    // 8. Data-driven audit: every starting_relic in SANCTUARY_UNLOCK_RULES & CONTENT_PACK has a real drawbackText
+    //    (and projected downsideSummary), and banner copy truthfully communicates optional carry + tradeoffs (never 免费/无代价)
+    const packRelicById = new Map(CONTENT_PACK.relics.map((r) => [r.id, r] as const));
+    const sanctuaryRelicRules = SANCTUARY_UNLOCK_RULES.filter(
       (rule) => rule.reward.kind === 'starting_relic',
     );
-    expect(startingRelicRules.length).toBeGreaterThan(0);
-    for (const rule of startingRelicRules) {
+    const packRelicRules = (CONTENT_PACK.unlockRules ?? []).filter(
+      (rule) => rule.reward.kind === 'starting_relic',
+    );
+    expect(sanctuaryRelicRules.length).toBeGreaterThanOrEqual(9);
+    expect(packRelicRules.length).toBeGreaterThanOrEqual(9);
+
+    const auditedRelicIds = new Set<string>();
+    for (const rule of [...sanctuaryRelicRules, ...packRelicRules]) {
       if (rule.reward.kind !== 'starting_relic') continue;
-      const relic = relicById.get(rule.reward.relicId)!;
-      expect(relic).toBeDefined();
+      auditedRelicIds.add(rule.reward.relicId);
+      const rawRelic = RELICS_BY_ID.get(rule.reward.relicId)!;
+      const packRelic = packRelicById.get(rule.reward.relicId)!;
+      expect(rawRelic, `missing raw relic ${rule.reward.relicId}`).toBeDefined();
+      expect(packRelic, `missing pack relic ${rule.reward.relicId}`).toBeDefined();
+      expect(
+        typeof rawRelic.drawbackText === 'string' && rawRelic.drawbackText.trim().length > 0,
+        `starting relic ${rawRelic.id} must carry a non-empty drawbackText`,
+      ).toBe(true);
+      expect(
+        typeof packRelic.downsideSummary === 'string' && packRelic.downsideSummary.trim().length > 0,
+        `CONTENT_PACK starting relic ${packRelic.id} must carry a non-empty downsideSummary`,
+      ).toBe(true);
       const guide = resolveBaseCampOnboardingGuide({
         ...baseRun1,
         selectedStartingRelicId: null,
         startingRelicOptions: [
-          makeRelicOption({ id: relic.id, name: relic.name, unlocked: true, selected: false }),
+          makeRelicOption({
+            id: packRelic.id,
+            name: packRelic.name,
+            upside: rawRelic.benefitText,
+            downside: rawRelic.drawbackText,
+            unlocked: true,
+            selected: false,
+          }),
         ],
       })!;
-      expect(guide).toContain(`「${relic.name}」`);
-      assertCleanPlayerCopy(guide, `CONTENT_PACK starting relic ${relic.id}`);
+      expect(guide).toContain(`「${packRelic.name}」开局`);
+      expect(guide).toContain('悬停查增益与代价');
+      expect(guide).toContain('亦可轻装');
+      expect(guide).not.toMatch(/免费|无代价/);
+      assertCleanPlayerCopy(guide, `CONTENT_PACK starting relic ${packRelic.id}`);
+    }
+    expect(auditedRelicIds.size).toBeGreaterThanOrEqual(9);
+
+    // 9. Bounded scan guard (MAX_STARTING_RELIC_SCAN = 64): oversized sparse arrays never traverse past slot 64
+    //    and never read inherited Array.prototype slots
+    const oversizedBeyondBound: BaseCampRelicOptionView[] = new Array(100_000);
+    oversizedBeyondBound[70] = makeRelicOption({
+      id: 'relic_beyond_bound',
+      name: '越界遗物',
+      unlocked: true,
+      selected: false,
+    });
+    const beyondBoundGuide = resolveBaseCampOnboardingGuide({
+      ...baseRun1,
+      selectedStartingRelicId: null,
+      startingRelicOptions: oversizedBeyondBound,
+    });
+    expect(beyondBoundGuide).not.toContain('起始遗物已就绪');
+    expect(beyondBoundGuide).not.toContain('越界遗物');
+    expect(beyondBoundGuide).toContain('兽谱共鸣已永久生效');
+
+    const oversizedWithinBound: BaseCampRelicOptionView[] = new Array(100_000);
+    oversizedWithinBound[63] = makeRelicOption({
+      id: 'relic_at_63',
+      name: '边界竹灯',
+      unlocked: true,
+      selected: false,
+    });
+    Object.defineProperty(Array.prototype, 0, {
+      value: makeRelicOption({ id: 'relic_proto_slot', name: '原型槽位', unlocked: true, selected: false }),
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const withinBoundGuide = resolveBaseCampOnboardingGuide({
+        ...baseRun1,
+        selectedStartingRelicId: null,
+        startingRelicOptions: oversizedWithinBound,
+      })!;
+      expect(withinBoundGuide).toContain('「边界竹灯」开局');
+      expect(withinBoundGuide).not.toContain('原型槽位');
+      assertCleanPlayerCopy(withinBoundGuide, 'bounded scan slot 63');
+    } finally {
+      Reflect.deleteProperty(Array.prototype, 0);
     }
   });
 
