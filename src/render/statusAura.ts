@@ -919,7 +919,8 @@ function drawCorrodeMiasmaAndDrops(
       ? 0.22 + ((i + 0.5) / (dropCount + 0.5)) * 0.56
       : wrap01(animTime * 0.52 + i / dropCount);
     const side = i % 2 === 0 ? -1 : 1;
-    const lane = i === 4 ? 0.48 : 0.66 + (i >> 1) * 0.19;
+    // Bilateral outer flank lanes keep every droplet, control point, and glint strictly clear of the 0.75*r face core.
+    const lane = i === 4 ? 0.91 : 0.84 + (i >> 1) * 0.13;
     const dx = cx + side * r * lane;
     const dy = cy - r * 0.34 + phase * (r * 1.12);
     const dropAlpha = calmMotion ? 0.48 : 0.08 + 0.86 * Math.sin(phase * Math.PI);
@@ -947,8 +948,8 @@ function drawCorrodeMiasmaAndDrops(
       ? 0.2 + ((i + 0.45) / (bubbleCount + 0.3)) * 0.62
       : wrap01(animTime * 0.42 + i * 0.37 + 0.18);
     const side = i % 2 === 0 ? 1 : -1;
-    const wobble = calmMotion ? 0 : Math.sin(animTime * 3.8 + i * 2.1) * (r * 0.055);
-    const bx = cx + side * r * (0.46 + i * 0.14) + wobble;
+    const wobble = calmMotion ? 0 : Math.sin(animTime * 3.8 + i * 2.1) * (r * 0.032);
+    const bx = cx + side * r * (0.85 + i * 0.09) + wobble;
     const by = bodyBaseY - r * 0.12 - phase * (r * 0.94);
     const br = safeRadius((isFront ? 2.6 + (i % 2) * 0.85 : 1.9 + (i % 2) * 0.55) * sizeFactor, 0.9);
     const bAlpha = calmMotion ? 0.45 : 0.08 + 0.78 * Math.sin(phase * Math.PI);
@@ -1039,12 +1040,12 @@ function drawEmberFlamesAndCinders(
   ctx.lineJoin = 'round';
 
   for (let i = 0; i < tongueCount; i += 1) {
-    const isOuter = i < 2;
+    const isPrimary = i < 2;
     const side = i % 2 === 0 ? -1 : 1;
-    const ax = cx + side * r * (isOuter ? 0.72 : 0.44);
-    const ay = bodyBaseY + (isOuter ? -r * 0.05 : r * 0.02);
-    const fw = safeRadius(r * (isOuter ? 0.175 : 0.145));
-    const baseH = r * (isOuter ? 0.56 : 0.46);
+    const ax = cx + side * r * (isPrimary ? 0.8 : 0.94);
+    const ay = bodyBaseY + (isPrimary ? -r * 0.05 : r * 0.02);
+    const fw = safeRadius(r * (isPrimary ? 0.175 : 0.145));
+    const baseH = r * (isPrimary ? 0.56 : 0.46);
     const hScale = calmMotion ? 1 : 0.92 + 0.14 * Math.sin(animTime * 5.4 + i * 2.1);
     const sway = calmMotion ? 0 : Math.sin(animTime * 6.2 + i * 1.7) * (r * 0.07);
     drawFlameTongue(
@@ -1075,9 +1076,10 @@ function drawEmberFlamesAndCinders(
     const phase = calmMotion
       ? 0.18 + ((i + 0.4) / (cinderCount + 0.4)) * 0.66
       : wrap01(animTime * 0.72 + i / cinderCount);
-    const spread = ((i - (cinderCount - 1) * 0.5) / ((cinderCount - 1) * 0.5)) * (r * 0.62);
-    const drift = calmMotion ? 0 : Math.sin(animTime * 4.8 + i * 1.9) * (r * 0.065);
-    const ex = cx + spread + drift;
+    const side = i % 2 === 0 ? -1 : 1;
+    const lane = 0.84 + (i >> 1) * 0.11;
+    const drift = calmMotion ? 0 : Math.sin(animTime * 4.8 + i * 1.9) * (r * 0.03);
+    const ex = cx + side * r * lane + drift;
     const ey = Math.max(maxCinderY, bodyBaseY - r * 0.16 - phase * (r * 0.92));
     const fadeIn = phase < 0.14 ? phase / 0.14 : 1;
     const alpha = calmMotion
@@ -1684,6 +1686,7 @@ export function drawUnitStatusAuras(
   const veryDense = activeCount >= 4;
   const calmTrim = calmMotion && activeCount >= 2;
   const heavyCalmTrim = calmMotion && veryDense;
+  // Intentionally gated on reducedMotion (not calmMotion) to preserve the 3-tier reducedMotion < reducedStimulus < normal declutter contract.
   const reducedVeryDense = reducedMotion && veryDense;
   const rawAnim = Number.isFinite(input.animTimeSec) ? input.animTimeSec : 0;
   const animTime = Math.abs(rawAnim) > 1e6 ? rawAnim % 1e6 : rawAnim;
