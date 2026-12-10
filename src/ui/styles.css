@@ -4761,6 +4761,17 @@
   color: var(--nc-text-secondary);
 }
 
+.nc-sanctuary-advice {
+  margin: 4px 0 0;
+  padding: 5px 9px;
+  border-radius: 5px;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.4;
+  color: var(--nc-amber-bright);
+  background: rgba(212, 168, 83, 0.08);
+  border: 1px solid rgba(212, 168, 83, 0.28);
+}
+
 .nc-sanctuary-cards {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
