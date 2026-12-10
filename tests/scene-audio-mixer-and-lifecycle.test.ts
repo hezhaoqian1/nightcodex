@@ -609,6 +609,7 @@ interface SceneInternals {
   handleSceneShutdown(): void;
   handleSceneDestroy(): void;
   handleEliteTrialChoice(choice: 'accept' | 'leave'): void;
+  onKeyDown(event: KeyboardEvent): void;
   openChronicle(): void;
   clearTransientFloorAndBattleRefs(): void;
   teardownResources(disposeAudio: boolean): void;
@@ -1868,6 +1869,52 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
       expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
       expect(playCueSpy).toHaveBeenCalledTimes(1);
       expect(playCueSpy).toHaveBeenCalledWith('ui-click', { variant: 'confirm' });
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('R9 #5 / R90-5 (P2): KeyM yields when non-elite pending offers (pendingShrineOffer / pendingBattleReward) are active even before DOM modal opens', () => {
+    const storage = new MemoryStorage();
+    const env = installEnv({ storage });
+    const scene = createScene(env);
+    try {
+      scene.create();
+      expect(scene.audio.isMuted()).toBe(false);
+      const firstRelic = CONTENT_PACK.relics[0]!;
+
+      // 1. Direct ExploreScene.onKeyDown with pendingShrineOffer set on runState (before DOM modal mounts) -> yields via isAnyModalOrPendingChoiceOpen()
+      scene.runState = {
+        ...scene.runState!,
+        phase: 'explore',
+        pendingShrineOffer: {
+          shrineId: 'sh_r90_5',
+          relicIds: [firstRelic.id],
+        },
+      };
+      expect(scene.shrineOfferModal).not.toBeNull();
+      scene.onKeyDown({
+        code: 'KeyM',
+        key: 'm',
+        repeat: false,
+        defaultPrevented: false,
+        preventDefault: () => {},
+      } as unknown as KeyboardEvent);
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // 2. Full window KeyM once refreshViewModel() opens shrineOfferModal -> BOTH hud.ts and ExploreScene yield
+      scene.refreshViewModel();
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(false);
+
+      // 3. Clear pendingShrineOffer & refresh -> KeyM toggles mute cleanly again
+      scene.runState = {
+        ...scene.runState!,
+        pendingShrineOffer: null,
+      };
+      scene.refreshViewModel();
+      env.fireWindowKey('KeyM', 'm');
+      expect(scene.audio.isMuted()).toBe(true);
     } finally {
       scene.dispose();
     }
