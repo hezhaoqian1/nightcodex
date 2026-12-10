@@ -153,6 +153,7 @@ const BOSS_TITLE_FONT = `700 32px ${FONT_SERIF}`;
 
 const BIND_CONVERGE_MS = 420;
 const REDUCED_BIND_DELAY_CAP_MS = 160;
+const REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS = 280;
 const BIND_DISSOLVE_HOLD_TOTAL_MS = 880;
 const DEFEAT_COLLAPSE_MS = 380;
 const DEFEAT_HOLD_TOTAL_MS = 900;
@@ -898,27 +899,61 @@ function hasVfxPathOps(ctx: CanvasRenderingContext2D): boolean {
   );
 }
 
+function hasVfxBaseContext(
+  ctx: CanvasRenderingContext2D | null | undefined,
+): ctx is CanvasRenderingContext2D {
+  return (
+    ctx != null &&
+    typeof ctx === 'object' &&
+    typeof ctx.save === 'function' &&
+    typeof ctx.restore === 'function' &&
+    typeof ctx.translate === 'function' &&
+    typeof ctx.scale === 'function' &&
+    typeof ctx.rotate === 'function' &&
+    typeof ctx.stroke === 'function' &&
+    typeof ctx.fill === 'function'
+  );
+}
+
 function hasVfxCanvasContext(
   ctx: CanvasRenderingContext2D | null | undefined,
   layer: 'all' | 'world' | 'overlay' = 'all',
-): ctx is CanvasRenderingContext2D {
-  if (
-    ctx == null ||
-    typeof ctx !== 'object' ||
-    typeof ctx.save !== 'function' ||
-    typeof ctx.restore !== 'function' ||
-    typeof ctx.translate !== 'function' ||
-    typeof ctx.scale !== 'function' ||
-    typeof ctx.rotate !== 'function' ||
-    typeof ctx.stroke !== 'function' ||
-    typeof ctx.fill !== 'function'
-  ) {
+): boolean {
+  if (!hasVfxBaseContext(ctx)) {
     return false;
   }
-  if (hasVfxPathOps(ctx)) {
-    return true;
+  const hasWorldOps = hasVfxPathOps(ctx) && typeof ctx.arc === 'function';
+  const hasOverlayOps = typeof ctx.fillRect === 'function';
+  if (layer === 'world') {
+    return hasWorldOps;
   }
-  return layer === 'overlay' && typeof ctx.fillRect === 'function';
+  if (layer === 'overlay') {
+    return hasOverlayOps;
+  }
+  return hasWorldOps && hasOverlayOps;
+}
+
+function fillRectSafe(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.fillRect === 'function') {
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  if (!hasVfxPathOps(ctx)) {
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.fill();
 }
 
 function strokeRectSafe(
@@ -2881,16 +2916,19 @@ export class BattleVfxDirector {
       // Purge all active & queued impact_flash stage effects and pending external flash clocks
       // in-place (zero allocations) and stamp suppressCoreFlare on surviving stage effects so
       // toggling reducedMotion false->true->false never resurrects #FFF6DF core flares or poisons <3Hz clocks.
-      // Also re-time queued bind_success / bind_fail_rage VFX, clear timers, dissolve/rage motions,
-      // and bind callouts to <= REDUCED_BIND_DELAY_CAP_MS (160ms) so live reduced-motion toggles stay
-      // synchronized with ExploreScene's 0.16s converge clamp and 0.62s outro window.
+      // Also re-time queued bind_success / bind_fail_rage / defeat_ring VFX, clear timers,
+      // dissolve/rage/defeat motions, and bind callouts to <= REDUCED_BIND_DELAY_CAP_MS (160ms)
+      // so live reduced-motion toggles stay synchronized with ExploreScene's 0.16s converge clamp
+      // and 0.42s/0.62s outro windows.
       let stageWrite = 0;
       for (let i = 0; i < this.stageEffects.length; i += 1) {
         const fx = this.stageEffects[i];
         if (fx !== undefined && fx.kind !== 'impact_flash') {
           fx.suppressCoreFlare = true;
           if (
-            (fx.kind === 'bind_success' || fx.kind === 'bind_fail_rage') &&
+            (fx.kind === 'bind_success' ||
+              fx.kind === 'bind_fail_rage' ||
+              fx.kind === 'defeat_ring') &&
             fx.ageMs < -REDUCED_BIND_DELAY_CAP_MS
           ) {
             const prevRemainingMs = -fx.ageMs;
@@ -2939,7 +2977,7 @@ export class BattleVfxDirector {
         const m = this.unitMotions[i];
         if (
           m !== undefined &&
-          m.kind === 'bind_dissolve' &&
+          (m.kind === 'bind_dissolve' || m.kind === 'defeat_fade') &&
           m.ageMs < m.delayMs &&
           m.delayMs - m.ageMs > REDUCED_BIND_DELAY_CAP_MS
         ) {
@@ -2986,10 +3024,49 @@ export class BattleVfxDirector {
       this.pendingExternalFlashClocksMs.length = 0;
       this.pendingDroppedFlashClocksMs.length = 0;
       this.pendingDroppedGlobalFlashClocksMs.length = 0;
+      // Under OS reducedStimulus (reducedMotion: false), clamp queued defeat visuals & matching
+      // defeat ash particles to <= REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS (280ms) so live toggles stay
+      // 0ms-synced with ExploreScene's 0.28s unit-defeat SFX replay and 0.56s outro clamp.
+      const clampDefeatForReducedStimulus = !this.reducedMotion;
       for (let i = 0; i < this.stageEffects.length; i++) {
         const fx = this.stageEffects[i];
         if (fx !== undefined) {
           fx.suppressCoreFlare = true;
+          if (
+            clampDefeatForReducedStimulus &&
+            fx.kind === 'defeat_ring' &&
+            fx.ageMs < -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS
+          ) {
+            const prevAgeMs = fx.ageMs;
+            fx.ageMs = -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
+            if (this.activeParticleCount > 0) {
+              for (let pIdx = 0; pIdx < this.particleCapacity; pIdx += 1) {
+                const p = this.particles[pIdx];
+                if (
+                  p !== undefined &&
+                  p.active &&
+                  p.ageMs === prevAgeMs &&
+                  (p.kind === 'shard' || p.kind === 'ink_drop') &&
+                  Math.hypot(p.x - fx.x, p.y - fx.y) <= 80
+                ) {
+                  p.ageMs = -REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (clampDefeatForReducedStimulus) {
+        for (let i = 0; i < this.unitMotions.length; i += 1) {
+          const m = this.unitMotions[i];
+          if (
+            m !== undefined &&
+            m.kind === 'defeat_fade' &&
+            m.ageMs < m.delayMs &&
+            m.delayMs - m.ageMs > REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS
+          ) {
+            m.delayMs = m.ageMs + REDUCED_STIMULUS_DEFEAT_DELAY_CAP_MS;
+          }
         }
       }
       for (let i = 0; i < this.particles.length; i++) {
@@ -4431,13 +4508,35 @@ export class BattleVfxDirector {
     return this.getActiveEffectCount() > 0 || this.activeParticleCount > 0;
   }
 
+  private hasActiveDefeatRing(): boolean {
+    for (let i = 0; i < this.stageEffects.length; i += 1) {
+      const effect = this.stageEffects[i];
+      if (effect !== undefined && effect.ageMs >= 0 && effect.kind === 'defeat_ring') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public draw(
     ctx: CanvasRenderingContext2D,
     width: number,
     height: number,
     layer: 'all' | 'world' | 'overlay' = 'all',
   ): void {
-    if (!hasVfxCanvasContext(ctx, layer)) {
+    if (!hasVfxBaseContext(ctx)) {
+      return;
+    }
+    const hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
+    // Preserve explicit polygonal water-ripple fallback in drawDefeatRing when ctx.arc is
+    // omitted on a 'world'-only context that still provides ctx.ellipse + path ops.
+    const canDrawArcFreeDefeatRing =
+      !hasFullLayerContext &&
+      layer === 'world' &&
+      hasVfxPathOps(ctx) &&
+      typeof ctx.ellipse === 'function' &&
+      this.hasActiveDefeatRing();
+    if (!hasFullLayerContext && !canDrawArcFreeDefeatRing) {
       return;
     }
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
@@ -4453,13 +4552,18 @@ export class BattleVfxDirector {
           if (effect === undefined || effect.ageMs < 0) {
             continue;
           }
+          if (canDrawArcFreeDefeatRing && effect.kind !== 'defeat_ring') {
+            continue;
+          }
           if (effect.kind !== 'boss_intro') {
             this.drawStageEffect(ctx, effect, width, height);
           }
         }
 
         // 2. Pooled geometric particles
-        this.drawParticles(ctx);
+        if (!canDrawArcFreeDefeatRing) {
+          this.drawParticles(ctx);
+        }
       }
 
       if (layer === 'all' || layer === 'overlay') {
@@ -10379,8 +10483,9 @@ export class BattleVfxDirector {
       effect.ageMs <= holdMs
         ? 0
         : clamp((effect.ageMs - holdMs) / Math.max(1, effect.durationMs - holdMs), 0, 1);
-    const e = this.isReducedStimulus() ? 0.45 : easeOutCubic(t);
-    const stimulusScale = this.isReducedStimulus() ? OS_REDUCED_STIMULUS_FLASH_FACTOR : 1;
+    const isCalmStimulus = this.isReducedStimulus();
+    const e = isCalmStimulus ? 0.45 : easeOutCubic(t);
+    const stimulusScale = isCalmStimulus ? OS_REDUCED_STIMULUS_FLASH_FACTOR : 1;
     const alpha = (1 - easeOutQuad(t)) * stimulusScale;
     if (alpha <= 0.01) return;
 
@@ -10392,7 +10497,7 @@ export class BattleVfxDirector {
     try {
       ctx.translate(effect.x, effect.y);
 
-      const suppressFlare = effect.suppressCoreFlare === true;
+      const suppressFlare = effect.suppressCoreFlare === true || isCalmStimulus;
       const coreColor = suppressFlare
         ? effect.secondaryColor !== WARM_IVORY_GLOW
           ? effect.secondaryColor
@@ -10422,6 +10527,13 @@ export class BattleVfxDirector {
           ctx.fillStyle = withAlpha(coreColor, alpha * 0.45);
           ctx.fill();
         }
+      } else if (isCalmStimulus) {
+        // Soft damped non-ivory core circle under reducedStimulus: 0 #FFF6DF, 0 radial glare,
+        // 1 gentle fill preserving comfortFills === fullFills and steady-state/live-toggle parity.
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR * 0.52, 0, Math.PI * 2);
+        ctx.fillStyle = withAlpha(coreColor, alpha * 0.24);
+        ctx.fill();
       }
 
       // Crisp bright inner core ring
@@ -12957,7 +13069,7 @@ export class BattleVfxDirector {
 
         if (!rm) {
           ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
-          ctx.fillRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
+          fillRectSafe(ctx, -half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
         }
 
         ctx.strokeStyle = PALETTE.jadeBright;
@@ -12970,7 +13082,7 @@ export class BattleVfxDirector {
           strokeRectSafe(ctx, -half, -half, half * 2, half * 2);
         } else {
           ctx.fillStyle = rs ? withAlpha(effect.color, 0.55) : effect.color;
-          ctx.fillRect(-half, -half, half * 2, half * 2);
+          fillRectSafe(ctx, -half, -half, half * 2, half * 2);
         }
 
         ctx.strokeStyle = rm ? PALETTE.amberBright : PALETTE.textOnAmber;

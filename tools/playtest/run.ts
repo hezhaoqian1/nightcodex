@@ -59,6 +59,7 @@ import {
   waitForBlitStationary,
   type FramePacingSummary,
   type LongTaskSummary,
+  type PerfSpikeAttribution,
   type WalkSampleMetrics,
 } from './probe';
 import {
@@ -955,6 +956,44 @@ export function formatFramePacingLine(
   return `  rAF: frames=${fp.totalFrames} medianMs=${fp.medianMs}ms effectiveHz=${fp.effectiveHz}Hz max=${fp.maxFrameMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms >20ms=${fp.over20ms} >33.3ms=${fp.over33ms} >50ms=${fp.over50ms}${lowHzSuffix}${shotsSuffix} | relJank: dropped(>1.5xMedian)=${fp.droppedFramesVsMedian} maxExcessOverMedian=${fp.maxExcessOverMedianMs}ms (bootMax=${fp.bootMaxFrameMs}ms)`;
 }
 
+function formatPerfAttributionItem(durationMs: number, attr: PerfSpikeAttribution): string {
+  const floorPart = attr.floor !== null ? `F${attr.floor}` : 'F?';
+  const stepPart = attr.step !== null ? ` step=${attr.step}` : '';
+  const screenPart =
+    attr.screen === 'battle' && attr.battleTurn !== null && attr.battleTurn !== undefined
+      ? ` screen=battle(T${attr.battleTurn})`
+      : ` screen=${attr.screen}`;
+  const keyPart =
+    attr.lastKey !== null
+      ? ` key=${attr.lastKey}${attr.msSinceLastKey !== null && Number.isFinite(attr.msSinceLastKey) ? `+${attr.msSinceLastKey}ms` : ''}`
+      : '';
+  const whisperPart =
+    attr.whisper !== null && attr.whisper.length > 0
+      ? ` whisper=${JSON.stringify(attr.whisper)}`
+      : '';
+  return `${durationMs}ms @ ${floorPart}${stepPart}${screenPart}${keyPart}${whisperPart}`;
+}
+
+export function formatPerfAttributionLines(
+  fp: Pick<FramePacingSummary, 'slowFramesOver50ms'>,
+  lt: Pick<LongTaskSummary, 'gameplayEvents'>,
+): readonly string[] {
+  const lines: string[] = [];
+  if (Array.isArray(lt.gameplayEvents) && lt.gameplayEvents.length > 0) {
+    const items = lt.gameplayEvents
+      .map((ev) => formatPerfAttributionItem(ev.durationMs, ev))
+      .join('; ');
+    lines.push(`  longTaskAttribution: [${items}]`);
+  }
+  if (Array.isArray(fp.slowFramesOver50ms) && fp.slowFramesOver50ms.length > 0) {
+    const items = fp.slowFramesOver50ms
+      .map((ev) => formatPerfAttributionItem(ev.deltaMs, ev))
+      .join('; ');
+    lines.push(`  slowFrameAttribution: [${items}]`);
+  }
+  return lines;
+}
+
 export function formatBattleEntryLine(
   r: Pick<
     PlaythroughSummary,
@@ -1280,6 +1319,9 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
   console.log(
     `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
   );
+  for (const attrLine of formatPerfAttributionLines(r.framePacing, r.longTasks)) {
+    console.log(attrLine);
+  }
   if (r.reloadSegments !== undefined) {
     console.log(
       formatReloadSegmentsLine(r.reloadSegments, {
@@ -1499,6 +1541,12 @@ function printHumanReport(report: FullPlaytestReport): void {
       console.log(
         `  continuous-hold: tiles=${String(c.tilesWalked)} activeFrames=${c.activeFrames} mean=${c.meanPxPerFrame}px max=${c.maxPxPerFrame}px zeroMove=${c.zeroMoveFrames} snap(>=${c.snapThresholdPx}px)=${c.snapFrames} selfShifts=${c.selfShiftCount} rebuilds=${c.cacheFullRebuilds} deltas=[${c.frameDeltasPx.join(', ')}]`,
       );
+    }
+    for (const attrLine of formatPerfAttributionLines(
+      wb.framePacing,
+      wb.longTasks ?? EMPTY_LONG_TASK_SUMMARY,
+    )) {
+      console.log(attrLine);
     }
     for (const err of wb.errors) {
       console.log(`  ! [${err.source}] ${err.message}${err.detail ? ` (${err.detail})` : ''}`);

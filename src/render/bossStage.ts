@@ -1161,7 +1161,10 @@ export class BossStageDirector {
     if (this.isStaleBanner(this.elemShift)) this.elemShift.active = false;
     if (this.isStaleBanner(this.summon)) this.summon.active = false;
     const dmg = nonNegInt(p.totalDamage, 0); const hits = nonNegInt(p.targetsHit, 0);
-    const delayMs = this.reducedMotion ? 0 : clamp(p.delayMs !== undefined && Number.isFinite(p.delayMs) ? p.delayMs : 0, 0, 800);
+    const maxDelayMs = this.reducedStimulus ? UNLEASH_REDUCED_STIMULUS_DELAY_CAP_MS : 800;
+    const delayMs = this.reducedMotion
+      ? 0
+      : clamp(p.delayMs !== undefined && Number.isFinite(p.delayMs) ? p.delayMs : 0, 0, maxDelayMs);
     const safeEl = normalizeElement(p.element, 'water');
     const resolvedPhase: 1 | 2 | 3 =
       p.phase === 1 || p.phase === 2 || p.phase === 3

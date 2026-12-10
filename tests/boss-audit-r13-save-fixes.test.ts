@@ -709,8 +709,11 @@ describe('R13 Save Validation & Capture Hotfix Regressions (#1, #3, #4, #8, R78-
       '3C-1 [R78-4] bench ally faint + voluntary active_switched must be rejected',
     );
 
-    // Positive control 3C-2: Genuine forced replacement where m0 fainted -> active_switched(0->1) -> m1 casts uni_moss_dew -> MUST load 'ok'!
-    const validForcedReplace = withConsistentBattleMeta({
+    // 3C-2a [Audit 8f4f6116 #1A]: Per combat.ts:2118, when m0 faints before the player speed slot,
+    // the forced replacement m1 NEVER receives a player active turn (cannot cast uni_moss_dew on that turn).
+    // Only on_enter passives (covered in boss-audit-r14-combat-hooks.test.ts) can legally fire on forced replacement,
+    // so forging active-only uni_moss_dew after forced active_switched(0->1) MUST be rejected!
+    const forgedForcedReplaceActiveSkill = withConsistentBattleMeta({
       ...switchCapState,
       stats: {
         ...switchCapState.stats,
@@ -746,9 +749,41 @@ describe('R13 Save Validation & Capture Hotfix Regressions (#1, #3, #4, #8, R78-
         },
       ],
     });
-    const memForcedOk = new MemoryStorage();
-    writeHashValidSave(memForcedOk, validForcedReplace);
-    expect(loadRunSave(memForcedOk).status, '3C-2 [R78-4] genuine forced replacement + uni_moss_dew').toBe('ok');
+    assertTamperedSaveRejected(
+      forgedForcedReplaceActiveSkill,
+      '3C-2a [Audit 8f4f6116 #1A] forged active uni_moss_dew after forced replacement must be rejected',
+    );
+
+    // 3C-2b [R78-4]: Positive control — genuine zero-switch active m1 casting uni_moss_dew at cap 5 MUST load 'ok'!
+    const validZeroSwitchDew = withConsistentBattleMeta({
+      ...switchCapState,
+      stats: {
+        ...switchCapState.stats,
+        damageDealt: Math.max(switchCapState.stats.damageDealt, 10),
+      },
+      battle: {
+        ...switchCapState.battle!,
+        enemies: switchCapState.battle!.enemies.map((e, i) =>
+          i === 0 ? { ...e, hp: Math.max(1, e.hp - 4) } : e,
+        ),
+        bossState: { ...switchCapState.battle!.bossState!, charge: null, turnsSinceCharge: 1 },
+      },
+      lastEvents: [
+        {
+          type: 'boss_charge_interrupted',
+          bossUid: swBoss.uid,
+          ultimateId: 'fume_blight',
+          reason: 'min_weakness',
+          selfDamage: 4,
+          weaknessApplied: 0,
+          vulnerableApplied: 0,
+          phase: switchCapState.battle!.bossState!.phase,
+        },
+      ],
+    });
+    const memZeroSwitchOk = new MemoryStorage();
+    writeHashValidSave(memZeroSwitchOk, validZeroSwitchDew);
+    expect(loadRunSave(memZeroSwitchOk).status, '3C-2b [R78-4] genuine zero-switch active uni_moss_dew').toBe('ok');
   });
 
   it('R13 #4 [P2]: rejects forged Turn-2 boss_charge_interrupted when charge===null (on f5_abyss_fume P2 AND dead-boss/living-add state) while accepting genuine Turn-3 interrupt', () => {

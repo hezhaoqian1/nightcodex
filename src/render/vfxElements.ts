@@ -436,6 +436,27 @@ export function resolveIvoryAlpha(baseAlpha: number, opts: ElementalDrawOptions)
   return opts.reducedStimulus ? safeAlpha * REDUCED_STIMULUS_IVORY_FACTOR : safeAlpha;
 }
 
+function hasVfxElementDrawContext(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (!ctx || typeof ctx !== 'object') {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof c.save === 'function' &&
+    typeof c.restore === 'function' &&
+    typeof c.translate === 'function' &&
+    typeof c.rotate === 'function' &&
+    typeof c.scale === 'function' &&
+    typeof c.beginPath === 'function' &&
+    typeof c.moveTo === 'function' &&
+    typeof c.lineTo === 'function' &&
+    typeof c.closePath === 'function' &&
+    typeof c.arc === 'function' &&
+    typeof c.stroke === 'function' &&
+    typeof c.fill === 'function'
+  );
+}
+
 export function traceDiamond(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -443,6 +464,19 @@ export function traceDiamond(
   halfW: number,
   halfH: number,
 ): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    typeof ctx.moveTo !== 'function' ||
+    typeof ctx.lineTo !== 'function' ||
+    typeof ctx.closePath !== 'function' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(halfW) ||
+    !Number.isFinite(halfH)
+  ) {
+    return;
+  }
   ctx.moveTo(cx, cy - halfH);
   ctx.lineTo(cx + halfW, cy);
   ctx.lineTo(cx, cy + halfH);
@@ -457,6 +491,19 @@ export function traceFourPointStar(
   outerR: number,
   innerR: number,
 ): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    typeof ctx.moveTo !== 'function' ||
+    typeof ctx.lineTo !== 'function' ||
+    typeof ctx.closePath !== 'function' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(outerR) ||
+    !Number.isFinite(innerR)
+  ) {
+    return;
+  }
   ctx.moveTo(cx, cy - outerR);
   ctx.lineTo(cx + innerR, cy - innerR);
   ctx.lineTo(cx + outerR, cy);
@@ -475,8 +522,23 @@ export function traceLeafShape(
   fallbackHalfW: number,
   hasQuad: boolean,
 ): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    typeof ctx.moveTo !== 'function' ||
+    typeof ctx.closePath !== 'function' ||
+    !Number.isFinite(halfLen) ||
+    !Number.isFinite(curveHalfW) ||
+    !Number.isFinite(fallbackHalfW)
+  ) {
+    return;
+  }
+  const useQuad = hasQuad && typeof ctx.quadraticCurveTo === 'function';
+  if (!useQuad && typeof ctx.lineTo !== 'function') {
+    return;
+  }
   ctx.moveTo(-halfLen, 0);
-  if (hasQuad) {
+  if (useQuad) {
     ctx.quadraticCurveTo(0, -curveHalfW, halfLen, 0);
     ctx.quadraticCurveTo(0, curveHalfW, -halfLen, 0);
   } else {
@@ -497,9 +559,27 @@ export function traceWoodRibbon(
   amp: number,
   hasQuad: boolean,
 ): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    typeof ctx.beginPath !== 'function' ||
+    typeof ctx.moveTo !== 'function' ||
+    !Number.isFinite(tailX) ||
+    !Number.isFinite(headX) ||
+    !Number.isFinite(midX) ||
+    !Number.isFinite(c1x) ||
+    !Number.isFinite(c2x) ||
+    !Number.isFinite(amp)
+  ) {
+    return;
+  }
+  const useQuad = hasQuad && typeof ctx.quadraticCurveTo === 'function';
+  if (!useQuad && typeof ctx.lineTo !== 'function') {
+    return;
+  }
   ctx.beginPath();
   ctx.moveTo(tailX, 0);
-  if (hasQuad) {
+  if (useQuad) {
     ctx.quadraticCurveTo(c1x, -amp, midX, 0);
     ctx.quadraticCurveTo(c2x, amp, headX, 0);
   } else {
@@ -522,9 +602,31 @@ export function traceWoodVine(
   y2: number,
   hasQuad: boolean,
 ): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    typeof ctx.beginPath !== 'function' ||
+    typeof ctx.moveTo !== 'function' ||
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(cpx1) ||
+    !Number.isFinite(cpy1) ||
+    !Number.isFinite(mx) ||
+    !Number.isFinite(my) ||
+    !Number.isFinite(cpx2) ||
+    !Number.isFinite(cpy2) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2)
+  ) {
+    return;
+  }
+  const useQuad = hasQuad && typeof ctx.quadraticCurveTo === 'function';
+  if (!useQuad && typeof ctx.lineTo !== 'function') {
+    return;
+  }
   ctx.beginPath();
   ctx.moveTo(x0, y0);
-  if (hasQuad) {
+  if (useQuad) {
     ctx.quadraticCurveTo(cpx1, cpy1, mx, my);
     ctx.quadraticCurveTo(cpx2, cpy2, x2, y2);
   } else {
@@ -556,6 +658,15 @@ export function traceEllipseSafe(
     ctx.ellipse(cx, cy, safeRx, safeRy, 0, 0, Math.PI * 2);
     return;
   }
+  if (
+    typeof ctx.save !== 'function' ||
+    typeof ctx.restore !== 'function' ||
+    typeof ctx.translate !== 'function' ||
+    typeof ctx.scale !== 'function' ||
+    typeof ctx.arc !== 'function'
+  ) {
+    return;
+  }
   ctx.save();
   try {
     ctx.translate(cx, cy);
@@ -575,7 +686,7 @@ export function drawCastSigil(
   effect: ElementalEffectView,
   opts: ElementalDrawOptions,
 ): void {
-  if (!ctx || typeof ctx !== 'object' || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+  if (!hasVfxElementDrawContext(ctx) || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
     return;
   }
   const element = effect.element;
@@ -1038,7 +1149,7 @@ export function drawElementProjectile(
   effect: ElementalEffectView,
   opts: ElementalDrawOptions,
 ): void {
-  if (!ctx || typeof ctx !== 'object' || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+  if (!hasVfxElementDrawContext(ctx) || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
     return;
   }
   const element = effect.element;
@@ -1119,11 +1230,18 @@ export function drawElementProjectile(
     const dirSign = dx < 0 ? -1 : 1;
     const nx = -dy / dist;
     const ny = dx / dist;
+    const faultLw = Math.max(
+      1.8,
+      (isUlt ? 4.2 : isHeavyTier ? 3.4 : 2.8) * s * (1 - geomT * 0.3),
+    );
 
     ctx.save();
     try {
     ctx.translate(effect.sourceX, effect.sourceY);
+    ctx.lineJoin = 'miter';
+    ctx.lineCap = 'butt';
 
+    // 1. Bold PALETTE.inkDeep-backed tectonic ground fissure with amber fracture core
     ctx.beginPath();
     if (hasCurvature) {
       const latStart = 2 * startFrac * (1 - startFrac) * rawCurv;
@@ -1152,47 +1270,135 @@ export function drawElementProjectile(
       }
     } else {
       ctx.moveTo(dx * startFrac, gyStart + (gyEnd - gyStart) * startFrac + dy * startFrac);
-      const crackSteps = 6;
+      const crackSteps = isUlt ? 8 : isHeavyTier ? 7 : 6;
+      const jagAmp = Math.min(8.2, (isUlt ? 7.2 : isHeavyTier ? 6.0 : 5.0) * s);
       for (let k = 1; k <= crackSteps; k++) {
         const u = startFrac + (headFrac - startFrac) * (k / crackSteps);
         const cx = dx * u;
         const gyU = gyStart + (gyEnd - gyStart) * u;
-        const cy = gyU + dy * u + (k % 2 === 0 ? -4.5 : 4.5) * s * (1 - (k / crackSteps) * 0.3);
+        const cy = gyU + dy * u + (k % 2 === 0 ? -jagAmp : jagAmp) * (1 - (k / crackSteps) * 0.28);
         ctx.lineTo(cx, cy);
       }
     }
-    ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, alpha * 0.88 * strokeMul);
-    ctx.lineWidth = Math.max(1.4, 3.6 * (1 - t * 0.35));
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.92 * strokeMul);
+    ctx.lineWidth = faultLw + 2.8;
     ctx.stroke();
-    ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.9 * strokeMul);
-    ctx.lineWidth = Math.max(1, 1.6 * (1 - t * 0.35));
+    ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.94 * strokeMul);
+    ctx.lineWidth = faultLw;
+    ctx.stroke();
+    ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.82 * strokeMul);
+    ctx.lineWidth = Math.max(0.9, faultLw * 0.42);
     ctx.stroke();
 
-    const spikeCount = isUlt ? 5 : isHeavyTier ? 4 : 3;
+    // 2. Wider shock-fracture ground spur ticks branching off the fault chasm (strictly bounded in Y)
+    const spurCount = isUlt ? 6 : isHeavyTier ? 4 : 2;
     const headDist = dist * headFrac;
+    const spurLw = Math.max(1.1, (isUlt ? 2.0 : 1.5) * s * (1 - geomT * 0.3));
+    for (let k = 0; k < spurCount; k++) {
+      const frac = startFrac + ((k + 0.5) / (spurCount + 0.4)) * (0.88 - startFrac);
+      if (dist * frac > headDist + 16) {
+        continue;
+      }
+      const latFrac = hasCurvature ? 2 * frac * (1 - frac) * rawCurv : 0;
+      const bx = dx * frac + nx * latFrac;
+      const by = gyStart + (gyEnd - gyStart) * frac + dy * frac + ny * latFrac;
+      const sideY = k % 2 === 0 ? -1 : 1;
+      const spurDx = dirSign * Math.min(20, (11 + (isUlt ? 6 : 2)) * s);
+      const spurDy = sideY * Math.min(7.5, (5.2 + (isUlt ? 2.2 : 0.8)) * s);
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx + spurDx * 0.52, by + spurDy * 0.45);
+      ctx.lineTo(bx + spurDx, by + spurDy);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.86 * strokeMul);
+      ctx.lineWidth = spurLw + 2.0;
+      ctx.stroke();
+      ctx.strokeStyle = withAlpha(PALETTE.elEarth, alpha * 0.9 * strokeMul);
+      ctx.lineWidth = spurLw;
+      ctx.stroke();
+    }
+
+    // 3. Rising faceted trapezoidal basalt/bronze monolith pillars (3 light / 4 heavy / 5 ultimate)
+    const spikeCount = isUlt ? 5 : isHeavyTier ? 4 : 3;
+    const maxPillarH = backRow ? 44 : 68;
+    const maxBaseW = backRow ? 14 : 20;
     for (let i = 0; i < spikeCount; i++) {
       const frac = (i + 0.8) / (spikeCount + 0.3);
       const curDist = dist * frac;
       if (curDist > headDist + 24) {
         continue;
       }
-      const rise = clamp((headDist - curDist + 32) / 56, 0.2, 1);
+      const rise = clamp((headDist - curDist + 32) / 56, 0.24, 1);
       const latFrac = hasCurvature ? 2 * frac * (1 - frac) * rawCurv : 0;
       const sx = dx * frac + nx * latFrac;
       const gyFrac = gyStart + (gyEnd - gyStart) * frac;
       const sy = gyFrac + dy * frac + ny * latFrac;
-      const spikeH = (18 + frac * (isUlt ? 34 : 22)) * s * rise * (1 - geomT * 0.25);
-      const spikeW = (6.5 + frac * (isUlt ? 5.5 : 3.2)) * s;
+      const pillarH = Math.min(
+        maxPillarH,
+        (isUlt ? 26 + frac * 42 : isHeavyTier ? 22 + frac * 30 : 18 + frac * 22) *
+          s *
+          rise *
+          (1 - geomT * 0.22),
+      );
+      const baseW = Math.min(
+        maxBaseW,
+        (isUlt ? 11.5 + frac * 7.5 : isHeavyTier ? 9.5 + frac * 5.2 : 8.0 + frac * 3.8) * s,
+      );
+      const crownW = baseW * 0.52;
+      const lead = dirSign;
+
+      const txBase = sx - lead * baseW;
+      const txShoulder = sx - lead * baseW * 0.78;
+      const tyShoulder = sy - pillarH * 0.68;
+      const txCrown = sx - lead * crownW * 0.42;
+      const tyCrown = sy - pillarH * 0.9;
+      const lxPeak = sx + lead * crownW * 0.62;
+      const lyPeak = sy - pillarH;
+      const lxShoulder = sx + lead * baseW * 0.82;
+      const lyShoulder = sy - pillarH * 0.46;
+      const lxBase = sx + lead * baseW;
+
       ctx.beginPath();
-      ctx.moveTo(sx - spikeW, sy);
-      ctx.lineTo(sx - dirSign * spikeW * 0.25, sy - spikeH * 0.72);
-      ctx.lineTo(sx + dirSign * spikeW * 0.28, sy - spikeH);
-      ctx.lineTo(sx + spikeW, sy);
+      ctx.moveTo(txBase, sy);
+      ctx.lineTo(txShoulder, tyShoulder);
+      ctx.lineTo(txCrown, tyCrown);
+      ctx.lineTo(lxPeak, lyPeak);
+      ctx.lineTo(lxShoulder, lyShoulder);
+      ctx.lineTo(lxBase, sy);
       ctx.closePath();
-      ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.elEarth : PALETTE.inkMid, alpha * 0.86 * fillMul);
+      ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.elEarth : PALETTE.inkMid, alpha * 0.96 * fillMul);
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.84 * strokeMul);
-      ctx.lineWidth = 1.2;
+
+      // Inner carved basalt facet plane for unmistakable 3D stone mass
+      ctx.beginPath();
+      ctx.moveTo(txBase, sy);
+      ctx.lineTo(txShoulder, tyShoulder);
+      ctx.lineTo(txCrown, tyCrown);
+      ctx.lineTo(sx + lead * baseW * 0.08, sy - pillarH * 0.78);
+      ctx.lineTo(sx - lead * baseW * 0.06, sy);
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(i % 2 === 0 ? PALETTE.inkMid : PALETTE.elEarth, alpha * 0.78 * fillMul);
+      ctx.fill();
+
+      // Heavy dark-ink monolith contour outline
+      ctx.beginPath();
+      ctx.moveTo(txBase, sy);
+      ctx.lineTo(txShoulder, tyShoulder);
+      ctx.lineTo(txCrown, tyCrown);
+      ctx.lineTo(lxPeak, lyPeak);
+      ctx.lineTo(lxShoulder, lyShoulder);
+      ctx.lineTo(lxBase, sy);
+      ctx.closePath();
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.94 * strokeMul);
+      ctx.lineWidth = isUlt ? 2.2 : 1.8;
+      ctx.stroke();
+
+      // Crisp sunlit amber fracture rim along crown & leading edge
+      ctx.beginPath();
+      ctx.moveTo(txCrown, tyCrown);
+      ctx.lineTo(lxPeak, lyPeak);
+      ctx.lineTo(lxShoulder, lyShoulder);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.94 * strokeMul);
+      ctx.lineWidth = isUlt ? 1.7 : 1.3;
       ctx.stroke();
     }
     } finally {
@@ -1627,7 +1833,7 @@ export function drawElementProjectile(
     }
 
     case 'fire': {
-      // Blazing sinuous flame lance with curling bezier flame licks (roaring dragon plume on ultimate)
+      // Blazing sinuous flame lance with incandescent amber heart & curling flame licks
       const plumeW = (isUlt ? 16 : isHeavyTier ? 12 : 9.5) * s * (1 - geomT * 0.3);
       if (hasCurvature) {
         const halfPlume = plumeW * 0.88;
@@ -1642,10 +1848,50 @@ export function drawElementProjectile(
           ctx.lineTo(midArcX, arcMidY + halfPlume);
         }
         ctx.closePath();
-        ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.72 * fillMul);
+        ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.84 * fillMul);
         ctx.fill();
-        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.8 * strokeMul);
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.84 * strokeMul);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Incandescent inner flame heart (executes in both full & reducedStimulus for exact fill parity)
+        const heartHalf = halfPlume * 0.56;
+        const heartTailX = tailX + (headX - tailX) * 0.1;
+        const heartHeadX = tailX + Math.max(1, (headX - tailX) * 0.985);
+        const heartTailFrac = clamp(heartTailX / dist, 0, 1);
+        const heartHeadFrac = clamp(heartHeadX / dist, 0, 1);
+        const heartY0 = 2 * heartTailFrac * (1 - heartTailFrac) * rawCurv;
+        const heartY2 = 2 * heartHeadFrac * (1 - heartHeadFrac) * rawCurv;
+        const heartCtrlY = (heartTailFrac + heartHeadFrac - 2 * heartTailFrac * heartHeadFrac) * rawCurv;
+        const heartMidX = (heartTailX + heartHeadX) * 0.5;
+        const heartUMid = (heartTailFrac + heartHeadFrac) * 0.5;
+        const heartMidY = 2 * heartUMid * (1 - heartUMid) * rawCurv;
+        ctx.beginPath();
+        ctx.moveTo(heartTailX, heartY0);
+        if (hasQuad) {
+          ctx.quadraticCurveTo(heartMidX, heartCtrlY - heartHalf, heartHeadX, heartY2);
+          ctx.quadraticCurveTo(heartMidX, heartCtrlY + heartHalf, heartTailX, heartY0);
+        } else {
+          ctx.lineTo(heartMidX, heartMidY - heartHalf);
+          ctx.lineTo(heartHeadX, heartY2);
+          ctx.lineTo(heartMidX, heartMidY + heartHalf);
+        }
+        ctx.closePath();
+        ctx.fillStyle = withAlpha(PALETTE.amberPrimary, alpha * 0.96 * fillMul);
+        ctx.fill();
+
+        // Vibrant leading-edge amber rim contrast stroke
+        ctx.beginPath();
+        ctx.moveTo(heartTailX, heartY0 - halfPlume * 0.25);
+        if (hasQuad) {
+          ctx.quadraticCurveTo(heartMidX, heartCtrlY - halfPlume * 0.88, headX, arcY2);
+        } else {
+          ctx.lineTo(heartMidX, heartMidY - halfPlume * 0.88);
+          ctx.lineTo(headX, arcY2);
+        }
+        ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.96 * strokeMul);
+        ctx.lineWidth = Math.max(1.2, (isUlt ? 2.4 : 1.7) * (1 - geomT * 0.3));
+        ctx.lineCap = 'round';
         ctx.stroke();
 
         const lickCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
@@ -1664,7 +1910,7 @@ export function drawElementProjectile(
           ctx.closePath();
           ctx.fillStyle = withAlpha(
             k % 2 === 0 ? PALETTE.amberBright : PALETTE.elFire,
-            alpha * 0.78 * fillMul,
+            alpha * 0.84 * fillMul,
           );
           ctx.fill();
         }
@@ -1682,7 +1928,7 @@ export function drawElementProjectile(
           ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, fireCoreAlpha);
           ctx.lineWidth = Math.max(
             1.2,
-            (isUlt ? 4.0 : isHeavyTier ? 3.2 : 2.4) * s * (1 - t * 0.35),
+            (isUlt ? 4.0 : isHeavyTier ? 3.2 : 2.4) * s * (1 - geomT * 0.35),
           );
           ctx.lineCap = 'round';
           ctx.stroke();
@@ -1716,10 +1962,64 @@ export function drawElementProjectile(
         ctx.lineTo(tailX + segLen * 0.55, plumeW);
       }
       ctx.closePath();
-      ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.72 * fillMul);
+      ctx.fillStyle = withAlpha(PALETTE.elFire, alpha * 0.84 * fillMul);
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.8 * strokeMul);
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, alpha * 0.84 * strokeMul);
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Incandescent inner flame heart (executes identically in full & reducedStimulus)
+      const heartW = plumeW * 0.56;
+      const heartTailX = tailX + (headX - tailX) * 0.1;
+      const heartHeadX = tailX + Math.max(1, (headX - tailX) * 0.985);
+      const heartSeg = Math.max(1, heartHeadX - heartTailX);
+      ctx.beginPath();
+      ctx.moveTo(heartTailX, 0);
+      if (hasBezier) {
+        ctx.bezierCurveTo(
+          heartTailX + heartSeg * 0.34,
+          -heartW * 1.35 + sway * 0.72,
+          heartTailX + heartSeg * 0.74,
+          -heartW * 1.05 - sway * 0.36,
+          heartHeadX,
+          0,
+        );
+        ctx.bezierCurveTo(
+          heartTailX + heartSeg * 0.74,
+          heartW * 1.05 - sway * 0.36,
+          heartTailX + heartSeg * 0.34,
+          heartW * 1.35 + sway * 0.72,
+          heartTailX,
+          0,
+        );
+      } else {
+        ctx.lineTo(heartTailX + heartSeg * 0.55, -heartW);
+        ctx.lineTo(heartHeadX, 0);
+        ctx.lineTo(heartTailX + heartSeg * 0.55, heartW);
+      }
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(PALETTE.amberPrimary, alpha * 0.96 * fillMul);
+      ctx.fill();
+
+      // Crisp leading-edge amber rim highlight across all tiers
+      ctx.beginPath();
+      ctx.moveTo(tailX + segLen * 0.14, -plumeW * 0.52 + sway * 0.42);
+      if (hasBezier) {
+        ctx.bezierCurveTo(
+          tailX + segLen * 0.42,
+          -plumeW * 1.32 + sway * 0.86,
+          tailX + segLen * 0.75,
+          -plumeW * 1.02 - sway * 0.44,
+          headX,
+          0,
+        );
+      } else {
+        ctx.lineTo(tailX + segLen * 0.55, -plumeW * 0.96);
+        ctx.lineTo(headX, 0);
+      }
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.96 * strokeMul);
+      ctx.lineWidth = Math.max(1.2, (isUlt ? 2.4 : 1.7) * (1 - geomT * 0.3));
+      ctx.lineCap = 'round';
       ctx.stroke();
 
       const lickCount = isUlt ? 4 : isHeavyTier ? 3 : 2;
@@ -1752,7 +2052,7 @@ export function drawElementProjectile(
         ctx.closePath();
         ctx.fillStyle = withAlpha(
           k % 2 === 0 ? PALETTE.amberBright : PALETTE.elFire,
-          alpha * 0.78 * fillMul,
+          alpha * 0.84 * fillMul,
         );
         ctx.fill();
       }
@@ -1773,7 +2073,7 @@ export function drawElementProjectile(
           ctx.lineTo(headX + 6 * s, 0);
         }
         ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.84 * strokeMul);
-        ctx.lineWidth = Math.max(1.2, 2.4 * (1 - t * 0.35));
+        ctx.lineWidth = Math.max(1.2, 2.4 * (1 - geomT * 0.35));
         ctx.stroke();
       }
 
@@ -1796,7 +2096,7 @@ export function drawElementProjectile(
         ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, fireCoreAlpha);
         ctx.lineWidth = Math.max(
           1.2,
-          (isUlt ? 4.4 : isHeavyTier ? 3.4 : 2.6) * s * (1 - t * 0.35),
+          (isUlt ? 4.4 : isHeavyTier ? 3.4 : 2.6) * s * (1 - geomT * 0.35),
         );
         ctx.lineCap = 'round';
         ctx.stroke();
@@ -1825,8 +2125,7 @@ export function drawFireStrike(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2008,8 +2307,7 @@ export function drawWaterStrike(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2176,8 +2474,7 @@ export function drawWoodStrike(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2304,8 +2601,7 @@ export function drawMetalStrike(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2444,8 +2740,7 @@ export function drawEarthStrike(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2458,6 +2753,7 @@ export function drawEarthStrike(
   const rm = opts.reducedMotion;
   const calm = rm || opts.reducedStimulus;
   const safeE = calm ? 0.45 : clamp(e, 0, 1);
+  const geomT = calm ? 0.45 : safeT;
   const safeAlpha = clamp(alpha, 0, 1);
   const s = effect.scale;
   const backRow = effect.isBackRow ?? isBackRowX(effect.x);
@@ -2470,14 +2766,16 @@ export function drawEarthStrike(
   const fillMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_FILL_FACTOR : 1) * resistFillMul;
   const strokeMul = (!rm && opts.reducedStimulus ? REDUCED_STIMULUS_STROKE_FACTOR : 1) * resistStrokeMul;
   const isUltimate = effect.skillTier === 'ultimate' || effect.isDetonate === true;
+  const isHeavyTier = effect.skillTier === 'heavy';
   const groundY = backRow ? 22 : 28;
 
   // 1. Heavy downward seismic slam crush monolith plunging onto target (frozen under reducedMotion || reducedStimulus)
   const slamProgress = calm ? 1 : clamp(safeT / 0.28, 0, 1);
   const slamY = calm ? 0 : -(backRow ? 16 : 24) * sClamp * (1 - easeOutCubic(slamProgress));
-  const monoMul = isUltimate ? 1.12 : effect.skillTier === 'heavy' ? 1.06 : 1;
-  const slamW = Math.min(backRow ? 28 : 38, (22 + 5 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
-  const slamH = Math.min(backRow ? 36 : 72, (40 + 8 * (1 - (calm ? 0.45 : safeT))) * s * monoMul);
+  const monoMul = isUltimate ? 1.24 : isHeavyTier ? 1.1 : 1;
+  const slamW = Math.min(backRow ? 32 : 44, (24 + 6 * (1 - geomT)) * s * monoMul);
+  const slamH = Math.min(backRow ? 38 : 74, (40 + 10 * (1 - geomT)) * s * monoMul);
+  const monoLw = Math.max(1.6, (isUltimate ? 3.2 : 2.6) * sStrokeClamp * (1 - geomT * 0.35));
   const tilt = resolveStrikeTiltOffset(effect);
   const hasTilt = Math.abs(tilt) > 0.0001;
   if (hasTilt) {
@@ -2490,6 +2788,8 @@ export function drawEarthStrike(
       ctx.translate(0, -groundY);
     }
 
+    ctx.lineJoin = 'miter';
+    ctx.lineCap = 'butt';
     ctx.beginPath();
     ctx.moveTo(0, groundY + slamY * 0.35);
     ctx.lineTo(slamW, groundY - slamH * 0.42 + slamY);
@@ -2497,10 +2797,32 @@ export function drawEarthStrike(
     ctx.lineTo(-slamW * 0.65, groundY - slamH + slamY);
     ctx.lineTo(-slamW, groundY - slamH * 0.42 + slamY);
     ctx.closePath();
-    ctx.fillStyle = withAlpha(PALETTE.inkMid, safeAlpha * (rm ? 0.2 * resistFillMul : 0.42 * fillMul));
+    ctx.fillStyle = withAlpha(PALETTE.inkMid, safeAlpha * (rm ? 0.2 * resistFillMul : 0.62 * fillMul));
     ctx.fill();
-    ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.5 * resistStrokeMul : 0.94 * strokeMul));
-    ctx.lineWidth = Math.max(1.4, 2.6 * sStrokeClamp * (1 - safeT * 0.35));
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.42 * resistStrokeMul : 0.9 * strokeMul));
+    ctx.lineWidth = monoLw + 2.4;
+    ctx.stroke();
+    ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.5 * resistStrokeMul : 0.95 * strokeMul));
+    ctx.lineWidth = monoLw;
+    ctx.stroke();
+
+    // Sunlit right basalt-bronze bevel plane inside the plunging monolith
+    ctx.beginPath();
+    ctx.moveTo(0, groundY + slamY * 0.35);
+    ctx.lineTo(slamW * 0.92, groundY - slamH * 0.42 + slamY);
+    ctx.lineTo(slamW * 0.6, groundY - slamH * 0.94 + slamY);
+    ctx.lineTo(0, groundY - slamH * 0.82 + slamY);
+    ctx.closePath();
+    ctx.fillStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.16 * resistFillMul : 0.52 * fillMul));
+    ctx.fill();
+
+    // Crisp sunlit crown fracture ridge (independent path so 3 vertical crush lines stay uniquely ink-backed)
+    ctx.beginPath();
+    ctx.moveTo(-slamW * 0.58, groundY - slamH * 0.95 + slamY);
+    ctx.lineTo(slamW * 0.6, groundY - slamH * 0.95 + slamY);
+    ctx.lineTo(slamW * 0.92, groundY - slamH * 0.42 + slamY);
+    ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.36 * resistStrokeMul : 0.86 * strokeMul));
+    ctx.lineWidth = Math.max(1.2, (isUltimate ? 2.1 : 1.5) * sStrokeClamp * (1 - geomT * 0.3));
     ctx.stroke();
 
     // Downward kinetic crush velocity streaks
@@ -2508,7 +2830,7 @@ export function drawEarthStrike(
       const lx = k * 14 * sClamp;
       const crushLw = k === 0 ? 2.2 : 1.3;
       ctx.beginPath();
-      ctx.moveTo(lx, groundY - slamH * 1.12);
+      ctx.moveTo(lx, groundY - slamH * 1.08);
       ctx.lineTo(lx, groundY - slamH * 0.25);
       ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.3 * resistStrokeMul : 0.72 * strokeMul));
       ctx.lineWidth = crushLw + 1.8;
@@ -2523,31 +2845,44 @@ export function drawEarthStrike(
     }
   }
 
-  // 2. Fractured basalt ground shockwave ellipse
-  const rx = Math.min(backRow ? 54 : 80, (32 + 36 * safeE) * s);
+  // 2. Fractured basalt ground shockwave ellipse(s)
+  const rx = Math.min(backRow ? 54 : 80, (34 + 38 * safeE) * s);
   const ry = rx * 0.34;
-  const shockLw = Math.max(1.3, 3.0 * sStrokeClamp * (1 - safeT * 0.45));
+  const shockLw = Math.max(1.5, (isUltimate ? 3.8 : 3.2) * sStrokeClamp * (1 - geomT * 0.4));
   ctx.beginPath();
   traceEllipseSafe(ctx, 0, groundY, rx, ry);
-  ctx.fillStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.1 * resistFillMul : 0.16 * fillMul));
+  ctx.fillStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.1 * resistFillMul : 0.22 * fillMul));
   ctx.fill();
-  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.34 * resistStrokeMul : 0.82 * strokeMul));
-  ctx.lineWidth = shockLw + 2.2;
+  ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.34 * resistStrokeMul : 0.86 * strokeMul));
+  ctx.lineWidth = shockLw + 2.6;
   ctx.stroke();
-  ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.48 * resistStrokeMul : 0.92 * strokeMul));
+  ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.48 * resistStrokeMul : 0.94 * strokeMul));
   ctx.lineWidth = shockLw;
   ctx.stroke();
 
-  // 3. Jagged radiating basalt ground fissure cracks
-  const crackCount = effect.isHeavy || isUltimate ? 7 : effect.skillTier === 'heavy' ? 6 : 5;
+  if (isHeavyTier || isUltimate) {
+    const innerShockLw = Math.max(1.1, (isUltimate ? 2.4 : 1.8) * sStrokeClamp * (1 - geomT * 0.4));
+    ctx.beginPath();
+    traceEllipseSafe(ctx, 0, groundY, rx * 0.62, ry * 0.62);
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.3 * resistStrokeMul : 0.78 * strokeMul));
+    ctx.lineWidth = innerShockLw + 2.2;
+    ctx.stroke();
+    ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.42 * resistStrokeMul : 0.86 * strokeMul));
+    ctx.lineWidth = innerShockLw;
+    ctx.stroke();
+  }
+
+  // 3. Heavy inkDeep-backed jagged radiating basalt ground fissure cracks
+  const crackCount = isUltimate ? 8 : effect.isHeavy || isHeavyTier ? 6 : 5;
+  const crackLw = Math.max(1.3, (isUltimate ? 2.4 : 1.8) * sStrokeClamp * (1 - geomT * 0.35));
   for (let i = 0; i < crackCount; i++) {
     const ang = (i / crackCount) * Math.PI * 2 + seedPhase * 0.4;
-    const len = Math.min(backRow ? 50 : 74, (26 + 32 * safeE) * s);
+    const len = Math.min(backRow ? 50 : 74, (28 + 34 * safeE) * s);
     const cosA = Math.cos(ang);
     const sinA = Math.sin(ang) * 0.42;
     const perpX = -Math.sin(ang);
     const perpY = Math.cos(ang) * 0.42;
-    const jag = (i % 2 === 0 ? 1 : -1) * 7.0 * sClamp;
+    const jag = (i % 2 === 0 ? 1 : -1) * 7.2 * sClamp;
 
     const x1 = cosA * len * 0.36 + perpX * jag;
     const y1 = groundY + sinA * len * 0.36 + perpY * jag;
@@ -2561,46 +2896,95 @@ export function drawEarthStrike(
     ctx.lineTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.lineTo(x3, y3);
-    ctx.strokeStyle = withAlpha(PALETTE.bgAbyss, safeAlpha * (rm ? 0.45 * resistStrokeMul : 0.88 * strokeMul));
-    ctx.lineWidth = Math.max(1.4, 3.2 * (1 - safeT * 0.4));
+    ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 * resistStrokeMul : 0.92 * strokeMul));
+    ctx.lineWidth = crackLw + 2.8;
+    ctx.stroke();
+    ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.48 * resistStrokeMul : 0.94 * strokeMul));
+    ctx.lineWidth = crackLw;
     ctx.stroke();
 
-    ctx.beginPath();
-    ctx.moveTo(0, groundY);
-    ctx.lineTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.lineTo(x3, y3);
-    ctx.strokeStyle = withAlpha(PALETTE.elEarth, safeAlpha * (rm ? 0.48 * resistStrokeMul : 0.9 * strokeMul));
-    ctx.lineWidth = Math.max(0.9, 1.5 * (1 - safeT * 0.4));
-    ctx.stroke();
+    if (isUltimate && i % 2 === 0) {
+      // Inner sunlit amber fracture glint along primary ultimate fault lines (independent pathId)
+      ctx.beginPath();
+      ctx.moveTo(0, groundY);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.32 * resistStrokeMul : 0.78 * strokeMul));
+      ctx.lineWidth = Math.max(0.9, crackLw * 0.45);
+      ctx.stroke();
+    }
   }
 
-  // 4. Erupting angular basalt pillar teeth bursting from pedestal flanks
+  // 4. Erupting faceted trapezoidal basalt/bronze monolith flank pillars
   const toothPairs = isUltimate ? 2 : 1;
   for (let pair = 0; pair < toothPairs; pair++) {
     for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
       const side = sideIdx === 0 ? -1 : 1;
-      const px = side * Math.min(backRow ? 46 : 66, (20 + 10 * safeE + pair * 16) * sClamp);
+      const px = side * Math.min(backRow ? 42 : 62, (22 + 10 * safeE + pair * 17) * sClamp);
       const py = groundY;
       const ph = Math.min(
-        backRow ? 36 : 52,
-        (22 + 12 * safeE + (pair === 0 && isUltimate ? 8 : -4 * pair)) *
+        backRow ? 38 : 56,
+        ((isUltimate ? 28 : isHeavyTier ? 24 : 20) +
+          14 * safeE +
+          (pair === 0 && isUltimate ? 10 : -5 * pair)) *
           sClamp *
           (1 - (calm ? 0.15 : safeT * 0.3)),
       );
-      const pw = (8.0 - pair * 1.4) * sClamp;
+      const pw = Math.min(
+        backRow ? 11.5 : 15.5,
+        ((isUltimate ? 12.5 : isHeavyTier ? 11 : 9.2) - pair * 2.2) * sClamp,
+      );
+      const innerBaseX = px - side * pw * 0.85;
+      const innerCrownX = px - side * pw * 0.42;
+      const innerCrownY = py - ph * 0.86;
+      const outerPeakX = px + side * pw * 0.48;
+      const outerPeakY = py - ph;
+      const outerShoulderX = px + side * pw * 0.88;
+      const outerShoulderY = py - ph * 0.48;
+      const outerBaseX = px + side * pw;
+
       ctx.beginPath();
-      ctx.moveTo(px - pw, py);
-      ctx.lineTo(px + side * pw * 0.45, py - ph);
-      ctx.lineTo(px + pw, py);
+      ctx.moveTo(innerBaseX, py);
+      ctx.lineTo(innerCrownX, innerCrownY);
+      ctx.lineTo(outerPeakX, outerPeakY);
+      ctx.lineTo(outerShoulderX, outerShoulderY);
+      ctx.lineTo(outerBaseX, py);
       ctx.closePath();
       ctx.fillStyle = withAlpha(
         pair === 0 ? PALETTE.elEarth : PALETTE.amberMuted,
-        safeAlpha * (rm ? 0.2 * resistFillMul : 0.72 * fillMul),
+        safeAlpha * (rm ? 0.2 * resistFillMul : 0.8 * fillMul),
       );
       ctx.fill();
-      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 * resistStrokeMul : 0.88 * strokeMul));
-      ctx.lineWidth = 1.4;
+
+      // Shaded inner basalt bevel facet for weighty 3D rock volume
+      ctx.beginPath();
+      ctx.moveTo(innerBaseX, py);
+      ctx.lineTo(innerCrownX, innerCrownY);
+      ctx.lineTo(px + side * pw * 0.06, py - ph * 0.78);
+      ctx.lineTo(px - side * pw * 0.05, py);
+      ctx.closePath();
+      ctx.fillStyle = withAlpha(PALETTE.inkMid, safeAlpha * (rm ? 0.16 * resistFillMul : 0.64 * fillMul));
+      ctx.fill();
+
+      // Heavy dark-ink monolith outline
+      ctx.beginPath();
+      ctx.moveTo(innerBaseX, py);
+      ctx.lineTo(innerCrownX, innerCrownY);
+      ctx.lineTo(outerPeakX, outerPeakY);
+      ctx.lineTo(outerShoulderX, outerShoulderY);
+      ctx.lineTo(outerBaseX, py);
+      ctx.closePath();
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, safeAlpha * (rm ? 0.45 * resistStrokeMul : 0.92 * strokeMul));
+      ctx.lineWidth = isUltimate ? 2.0 : 1.7;
+      ctx.stroke();
+
+      // Crisp sunlit amber fracture rim along crown & outer edge (independent pathId)
+      ctx.beginPath();
+      ctx.moveTo(innerCrownX, innerCrownY);
+      ctx.lineTo(outerPeakX, outerPeakY);
+      ctx.lineTo(outerShoulderX, outerShoulderY);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, safeAlpha * (rm ? 0.36 * resistStrokeMul : 0.88 * strokeMul));
+      ctx.lineWidth = isUltimate ? 1.6 : 1.2;
       ctx.stroke();
     }
   }
@@ -2617,8 +3001,7 @@ export function drawUltimateSealRing(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2713,7 +3096,7 @@ export function drawElementResidue(
   effect: ElementalEffectView,
   opts: ElementalDrawOptions,
 ): void {
-  if (!ctx || typeof ctx !== 'object' || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+  if (!hasVfxElementDrawContext(ctx) || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
     return;
   }
   const element = effect.element;
@@ -3132,8 +3515,7 @@ export function drawAoeSweepEffect(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
