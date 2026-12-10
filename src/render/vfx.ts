@@ -2754,21 +2754,7 @@ export class BattleVfxDirector {
             (fx.kind === 'bind_success' || fx.kind === 'bind_fail_rage') &&
             fx.ageMs < -REDUCED_BIND_DELAY_CAP_MS
           ) {
-            const prevAgeMs = fx.ageMs;
-            const prevRemainingMs = -prevAgeMs;
-            for (let cIdx = 0; cIdx < this.callouts.length; cIdx += 1) {
-              const c = this.callouts[cIdx];
-              if (
-                c !== undefined &&
-                c.ageMs < -REDUCED_BIND_DELAY_CAP_MS &&
-                c.category === 'other' &&
-                c.isLevelUp !== true &&
-                c.targetId === fx.targetId &&
-                Math.abs(c.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS
-              ) {
-                c.ageMs = -REDUCED_BIND_DELAY_CAP_MS;
-              }
-            }
+            const prevRemainingMs = -fx.ageMs;
             if (fx.kind === 'bind_fail_rage' && fx.targetId !== null) {
               for (let mIdx = 0; mIdx < this.unitMotions.length; mIdx += 1) {
                 const m = this.unitMotions[mIdx];
