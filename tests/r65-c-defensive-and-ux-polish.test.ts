@@ -58,6 +58,11 @@ import {
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
 import { mountSettlementOverlay } from '../src/ui/settlementOverlay';
 import { mountVaultOfferModal } from '../src/ui/vaultOfferModal';
+import {
+  auditStylesCssRedlines,
+  checkCssBraceBalance,
+  stripCssCommentsAndStrings,
+} from './helpers/stylesCssRedlines';
 import type {
   CodexView,
   RelicView,
@@ -1410,145 +1415,19 @@ describe('[R65-C5][P2 UX] Altar vitality_pact net-HP preview & Vault 0-encounter
 });
 
 // =============================================================================
-// 6. CSS Structural & Redline Invariants
+// 6. CSS Structural & Redline Invariants (via shared tests/helpers/stylesCssRedlines.ts)
 // =============================================================================
-
-interface CssRedlineAuditResult {
-  readonly fontScaleTokenCount: number;
-  readonly fontSizeDeclCount: number;
-  readonly fontShorthandDeclCount: number;
-  readonly violations: readonly string[];
-}
-
-function auditStylesCssRedlines(css: string): CssRedlineAuditResult {
-  const violations: string[] = [];
-  const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  const fontScaleTokens = new Map<string, number>();
-
-  // 1. Validate EVERY --nc-fs-* token definition & redefinition (including inside @media blocks)
-  for (const match of cssNoComments.matchAll(
-    /(?:^|[;{])\s*(--nc-fs-[a-z0-9-]+)\s*:\s*([^;}\r\n]+)/gi,
-  )) {
-    const token = match[1]!;
-    const rawValue = match[2]!.replace(/\s*!important\s*$/i, '').trim();
-    const literalMatch = /^([0-9]*\.?[0-9]+)(px|rem)$/i.exec(rawValue);
-    if (!literalMatch) {
-      violations.push(`Non-px/rem typography token ${token}: ${match[0].trim()}`);
-      continue;
-    }
-    const value = Number(literalMatch[1]);
-    const unit = literalMatch[2]!.toLowerCase();
-    if (unit === 'px' && value < 12) {
-      violations.push(`Typography token ${token} below 12px floor: ${match[0].trim()}`);
-      continue;
-    }
-    if (unit === 'rem' && value < 0.75) {
-      violations.push(`Typography token ${token} below 0.75rem floor: ${match[0].trim()}`);
-      continue;
-    }
-    fontScaleTokens.set(token, unit === 'px' ? value : value * 16);
-  }
-
-  const validateSizeExpr = (rawExpr: string, context: string): void => {
-    const rawValue = rawExpr.replace(/\s*!important\s*$/i, '').trim();
-    const literalMatch = /^([0-9]*\.?[0-9]+)(px|rem)$/i.exec(rawValue);
-    if (literalMatch) {
-      const value = Number(literalMatch[1]);
-      const unit = literalMatch[2]!.toLowerCase();
-      if (unit === 'px' && value < 12) {
-        violations.push(`${context} below 12px floor: ${rawValue}`);
-      } else if (unit === 'rem' && value < 0.75) {
-        violations.push(`${context} below 0.75rem floor: ${rawValue}`);
-      }
-      return;
-    }
-    const varMatch =
-      /^var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([0-9]*\.?[0-9]+)(px|rem))?\s*\)$/i.exec(rawValue);
-    if (!varMatch) {
-      violations.push(`Unsupported or unchecked ${context}: ${rawValue}`);
-      return;
-    }
-    const tokenName = varMatch[1]!;
-    if (!fontScaleTokens.has(tokenName)) {
-      violations.push(`Unchecked ${context} token var(${tokenName}): ${rawValue}`);
-    }
-    if (varMatch[2] && varMatch[3]) {
-      const fbValue = Number(varMatch[2]);
-      const fbUnit = varMatch[3].toLowerCase();
-      if (fbUnit === 'px' && fbValue < 12) {
-        violations.push(`${context} fallback below 12px floor: ${rawValue}`);
-      } else if (fbUnit === 'rem' && fbValue < 0.75) {
-        violations.push(`${context} fallback below 0.75rem floor: ${rawValue}`);
-      }
-    }
-  };
-
-  // 2. Validate EVERY font-size declaration
-  let fontSizeDeclCount = 0;
-  for (const match of cssNoComments.matchAll(/(?:^|[;{])\s*font-size\s*:\s*([^;}\r\n]+)/gi)) {
-    fontSizeDeclCount += 1;
-    validateSizeExpr(match[1]!, `font-size (${match[0].trim()})`);
-  }
-
-  // 3. Validate EVERY font shorthand declaration (catch sub-12px or unchecked sizes)
-  const fontPrefixRe =
-    /^(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]\d{0,2}|1000|ultra-condensed|extra-condensed|condensed|semi-condensed|semi-expanded|expanded|extra-expanded|ultra-expanded)$/i;
-  let fontShorthandDeclCount = 0;
-  for (const match of cssNoComments.matchAll(/(?:^|[;{])\s*font\s*:\s*([^;}\r\n]+)/gi)) {
-    fontShorthandDeclCount += 1;
-    const rawValue = match[1]!.replace(/\s*!important\s*$/i, '').trim();
-    if (/^(?:inherit|initial|unset|revert|revert-layer)$/i.test(rawValue)) {
-      continue;
-    }
-    const tokens =
-      rawValue.match(/(?:var\([^)]*\)|calc\([^)]*\)|clamp\([^)]*\)|"[^"]*"|'[^']*'|\S+)/gi) ?? [];
-    let idx = 0;
-    while (idx < tokens.length && fontPrefixRe.test(tokens[idx]!)) {
-      idx += 1;
-    }
-    const rawSizeToken = tokens[idx] ?? '';
-    const sizeToken = rawSizeToken.split('/')[0] ?? '';
-    validateSizeExpr(sizeToken, `font shorthand (${match[0].trim()})`);
-  }
-
-  // 4. Reject 3/4/6/8-digit pure black/white hex tokens
-  for (const match of cssNoComments.matchAll(
-    /#(?:000(?:[0f])?|fff(?:[0f])?|000000(?:ff)?|ffffff(?:ff)?)\b/gi,
-  )) {
-    violations.push(`Forbidden pure black/white hex: ${match[0]}`);
-  }
-
-  // 5. Reject ANY blur( usage (both filter: and backdrop-filter:)
-  for (const match of cssNoComments.matchAll(/\bblur\s*\(/gi)) {
-    violations.push(`Forbidden blur() call: ${match[0]}`);
-  }
-
-  // 6. Reject forbidden star symbol
-  if (css.includes('★')) {
-    violations.push('Forbidden star glyph (★)');
-  }
-
-  return {
-    fontScaleTokenCount: fontScaleTokens.size,
-    fontSizeDeclCount,
-    fontShorthandDeclCount,
-    violations,
-  };
-}
 
 describe('R65-C CSS structural integrity & redlines', () => {
   it('preserves balanced CSS braces, media query ordering, >=12px floor, and zero forbidden visual tokens', () => {
     const css = readWorkspaceFile('src/ui/styles.css');
-    let depth = 0;
-    for (let i = 0; i < css.length; i += 1) {
-      if (css[i] === '{') depth += 1;
-      else if (css[i] === '}') depth -= 1;
-      expect(depth, `Unbalanced closing brace at offset ${i}`).toBeGreaterThanOrEqual(0);
-    }
-    expect(depth, 'Unclosed CSS brace').toBe(0);
+    const strippedCss = stripCssCommentsAndStrings(css);
+    const braceCheck = checkCssBraceBalance(css);
+    expect(braceCheck.balanced, braceCheck.reason ?? 'Unbalanced CSS braces').toBe(true);
+    expect(braceCheck.finalDepth, 'Unclosed CSS brace').toBe(0);
 
-    const last780 = css.lastIndexOf('@media (max-height: 780px)');
-    const first660 = css.indexOf('@media (max-height: 660px)');
+    const last780 = strippedCss.lastIndexOf('@media (max-height: 780px)');
+    const first660 = strippedCss.indexOf('@media (max-height: 660px)');
     expect(last780).toBeGreaterThan(-1);
     expect(first660).toBeGreaterThan(-1);
     expect(last780).toBeLessThan(first660);
@@ -1904,7 +1783,9 @@ describe('R65-C CSS structural integrity & redlines', () => {
       const css = readWorkspaceFile('src/ui/styles.css').replace(/\/\*[\s\S]*?\*\//g, '');
       const overflowMatch = /(?:^|\})\s*\.nc-synergy-strip--overflow\s*\{([^}]*)\}/.exec(css);
       expect(overflowMatch).not.toBeNull();
-      expect(overflowMatch![1]).toMatch(/padding-right:\s*20px/);
+      // [R75-3] Keep padding-right constant (no layout mutation on --overflow toggle -> zero self-sustaining hysteresis)
+      expect(overflowMatch![1]).not.toMatch(/padding-right:/);
+      expect(overflowMatch![1]).toMatch(/mask-image:\s*linear-gradient\(/i);
     } finally {
       hud.destroy();
     }

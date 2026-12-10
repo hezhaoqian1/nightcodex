@@ -9739,6 +9739,67 @@ export function formatSecretRoomWhisperFromEvents(
   return formatSecretRoomEventWhisper(target, prefix, resolveRelicName);
 }
 
+function summarizeFloorDescentRecovery(
+  state: RunState,
+  descendEvent: Extract<SimEvent, { readonly type: 'floor_descended' }>,
+): { readonly revivedCount: number; readonly healedCount: number } {
+  const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+  const safeMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  if (lastEvents.length === 0 || safeMembers.length === 0) {
+    return { revivedCount: 0, healedCount: 0 };
+  }
+  const partyUids = new Set<string>();
+  for (let i = 0; i < safeMembers.length; i += 1) {
+    const member = safeMembers[i];
+    if (isRecord(member) && typeof member.uid === 'string' && member.uid.length > 0) {
+      partyUids.add(member.uid);
+    }
+  }
+  if (partyUids.size === 0) {
+    return { revivedCount: 0, healedCount: 0 };
+  }
+  const descendIndex = lastEvents.lastIndexOf(descendEvent);
+  const endIndex = descendIndex >= 0 ? descendIndex : lastEvents.length;
+  const revivedUids = new Set<string>();
+  const healedUids = new Set<string>();
+  for (let i = endIndex - 1; i >= 0; i -= 1) {
+    const item = lastEvents[i];
+    if (!isRecord(item)) {
+      continue;
+    }
+    if (item.type !== 'heal_resolved') {
+      break;
+    }
+    const targetUid = item.targetUid;
+    if (typeof targetUid !== 'string' || !partyUids.has(targetUid)) {
+      continue;
+    }
+    const amount = item.amount;
+    const resultingHp = item.resultingHp;
+    if (
+      typeof amount !== 'number' ||
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      typeof resultingHp !== 'number' ||
+      !Number.isFinite(resultingHp) ||
+      resultingHp <= 0
+    ) {
+      continue;
+    }
+    if (resultingHp === amount) {
+      revivedUids.add(targetUid);
+      healedUids.delete(targetUid);
+    } else if (resultingHp > amount && !revivedUids.has(targetUid)) {
+      healedUids.add(targetUid);
+    }
+  }
+  return {
+    revivedCount: revivedUids.size,
+    healedCount: healedUids.size,
+  };
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
@@ -10348,8 +10409,25 @@ function formatWhisperForEvent(
       }
       return `${prefix}蚀潮涌漫 · ${actorName} 1 血保底未损`;
     }
-    case 'floor_descended':
-      return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
+    case 'floor_descended': {
+      const safeFloor =
+        typeof ev.floor === 'number' && Number.isFinite(ev.floor)
+          ? Math.max(1, Math.floor(ev.floor))
+          : Math.max(1, safeNonNegInt(state.floor, 1));
+      const { revivedCount, healedCount } = summarizeFloorDescentRecovery(state, ev);
+      if (revivedCount > 0 || healedCount > 0) {
+        const bossTag = ev.isBossFloor ? '（镇庭首领层）' : '';
+        const sep = bossTag.length > 0 ? '· ' : ' · ';
+        const recoveryClause =
+          revivedCount > 0 && healedCount > 0
+            ? `${revivedCount}只复苏、${healedCount}只回血`
+            : revivedCount > 0
+              ? `${revivedCount}只阵亡同伴复苏`
+              : `${healedCount}只同伴休整回血`;
+        return `${prefix}已下探至 ${safeFloor}F${bossTag}${sep}${recoveryClause}`;
+      }
+      return `${prefix}沿石阶下探至第 ${safeFloor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
+    }
     case 'fled':
       return ev.succeeded
         ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}）`
@@ -12479,6 +12557,7 @@ function projectBattle(
     enemyIntents,
     turnOrder,
     livingFoeCount,
+    ...(selectedLivingEnemy !== null ? { hasExplicitTarget: true } : {}),
     activeSkills: activeAlly?.skills ?? [],
     ...(bossStage !== undefined ? { bossStage } : {}),
   };

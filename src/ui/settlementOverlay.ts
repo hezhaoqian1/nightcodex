@@ -709,7 +709,7 @@ export function mountSettlementOverlay(
     const headlineBonusLabel = formatSettlementBonusHeadline(bonusLabel);
     const fullPowerLabel =
       deltaLabel.length > 0
-        ? `共鸣 ${bonusLabel} (${deltaLabel}${starterSuffix})`
+        ? `共鸣 ${bonusLabel}（${deltaLabel}${starterSuffix}）`
         : `共鸣 ${bonusLabel}`;
     if (deltaLabel.length > 0) {
       powerVal.textContent = `共鸣 ${headlineBonusLabel} `;
@@ -728,16 +728,21 @@ export function mountSettlementOverlay(
         createEl(
           'span',
           undefined,
-          `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}（+${totalCodexDelta}，`,
+          `已结契 ${prevBoundCount}/${totalSpecies} → ${boundCount}/${totalSpecies}`,
         ),
       );
-      powerSub.appendChild(
+      const deltaClause = createEl('span', 'nc-settlement-sub-clause');
+      deltaClause.appendChild(createEl('span', undefined, `（+${totalCodexDelta}，`));
+      deltaClause.appendChild(
         createEl('span', 'nc-nowrap', `含首发首次入谱 ${starterNewlyBound} 种）`),
       );
-      powerSub.appendChild(createEl('span', undefined, '· '));
-      powerSub.appendChild(
+      powerSub.appendChild(deltaClause);
+      const discoveredClause = createEl('span', 'nc-settlement-sub-clause');
+      discoveredClause.appendChild(createEl('span', undefined, '· '));
+      discoveredClause.appendChild(
         createEl('span', 'nc-nowrap', `已目击 ${discoveredCount}/${totalSpecies}`),
       );
+      powerSub.appendChild(discoveredClause);
     } else {
       powerSub.textContent = hasExplicitDiscovered
         ? totalCodexDelta > 0

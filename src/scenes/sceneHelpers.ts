@@ -3124,8 +3124,8 @@ function resolveFloor1ExploreOnboardingHint(
         mode: 'explore',
         stepTag: '初入夜墟 · 1/2',
         text: isFinalFloor
-          ? '按 WASD / 方向键提灯探路，靠近游荡异兽开战；踩上通关出口按 [E] 归营，右上 [C] 查兽谱'
-          : '按 WASD / 方向键提灯探路，靠近游荡异兽开战；踩上石阶按 [E] 下探，右上 [C] 查兽谱',
+          ? 'WASD / 方向键或点击格探路，近敌开战；踩通关出口按 [E] 归营，右上 [C] 查兽谱'
+          : 'WASD / 方向键或点击格探路，近敌开战；踩石阶按 [E] 下探，右上 [C] 查兽谱',
         highlightAction: null,
       };
     }
