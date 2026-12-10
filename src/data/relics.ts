@@ -953,14 +953,14 @@ export const RELICS: readonly RelicDef[] = [
     benefit: {
       type: 'echo_ratio_bonus',
       clan: 'echo',
-      value: 0.42,
+      value: 0.44,
     },
     drawback: {
       type: 'incoming_damage_mult',
       value: 1.03,
     },
     benefitText:
-      '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 42%（×1.42；多件回声增幅叠加至多 +200% / ×3.00），补强前期高频轮换的余韵补刀',
+      '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 44%（×1.44；多件回声增幅叠加至多 +200% / ×3.00），补强前期高频轮换的余韵补刀',
     drawbackText:
       '残珀轻脆难护周身，全队承受的敌方攻击与回声伤害提高 3%，须借换阵与先手压低正面承伤',
     lore: '旧窗棂边拾得的琥珀小铎，虽已半裂，摇动时仍能替幽鸣余韵续上一缕轻响。',
@@ -2332,14 +2332,14 @@ export const RELICS: readonly RelicDef[] = [
     synergyTags: ['echo', 'burst'],
     benefit: {
       type: 'echo_ratio_bonus',
-      value: 0.48,
+      value: 0.5,
     },
     drawback: {
       type: 'hostility_delta',
       value: 6,
     },
     benefitText:
-      '回合末与换阵待发「回声」余响伤害提高 48%（当前仅幽鸣族技能附带回声；多件回声增幅叠加至多 +200% / ×3.00）且保留完整血池、视野、直伤与过层休整，加速幽鸣回声连击节奏',
+      '回合末与换阵待发「回声」余响伤害提高 50%（当前仅幽鸣族技能附带回声；多件回声增幅叠加至多 +200% / ×3.00）且保留完整血池、视野、直伤与过层休整，加速幽鸣回声连击节奏',
     drawbackText:
       '木牌回振惊动暗廊兽群，敌方开场初始敌意提高 6 点，更宜凭高频回声速决战局',
     lore: '坍塌驿站门槛下挖出的包铜铁木手牌，牌面空腔能聚音回荡，令阵间余响倍增。',

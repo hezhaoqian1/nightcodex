@@ -52,11 +52,11 @@ interface Seed90001PrefixSnapshot {
   readonly f4NormalRelicViolations: readonly string[];
 }
 
-type Seed90001PrefixCount = 40_000 | 50_000 | 60_000 | 160_000;
+type Seed90001PrefixCount = 40_000 | 50_000 | 60_000 | 80_000 | 160_000;
 
 // [Q6 P1-4 + Q7-6] Incremental checkpoint prefix cache for deterministic 5F runs starting at seed 90001.
-// Eliminates 190,000 pure-duplicate simulateRun replays across R15 (60k), Batch 5D-2 (50k),
-// Batch 6C (40k), Batch 7C (160k), and Batch 8B (40k) while preserving bit-identical per-window stats
+// Eliminates pure-duplicate simulateRun replays across R15 (60k), Batch 5D-2 (50k),
+// Batch 6C (80k), Batch 7C (160k), and Batch 8B (40k) while preserving bit-identical per-window stats
 // and exact per-seed R15 F5-evade / F4-normal-relic invariant checks.
 const seed90001EncById = new Map(CODEX_DATASET.encounters.map((e) => [e.id, e]));
 const seed90001RunningStats = new Map<string, Seed90001EncounterStat>();
@@ -122,6 +122,7 @@ function getSeed90001PrefixSnapshot(count: Seed90001PrefixCount): Seed90001Prefi
       seed90001SimulatedCount === 40_000 ||
       seed90001SimulatedCount === 50_000 ||
       seed90001SimulatedCount === 60_000 ||
+      seed90001SimulatedCount === 80_000 ||
       seed90001SimulatedCount === 160_000
     ) {
       const snapshot = new Map<string, Readonly<Seed90001EncounterStat>>();
@@ -5346,16 +5347,16 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         ).toBeLessThanOrEqual(0.22);
       }
 
-      // 2. OOS N=40,000 (90001..130000) per-encounter loss audit across ALL 18 Batch 6C encounters (sufficient sample per floor after 126-encounter & R23/R24 weight split)
+      // 2. OOS N=80,000 (90001..170000) per-encounter loss audit across ALL 18 Batch 6C encounters (reuses the 160K prefix cache at zero extra cost to denoise 150-encounter Poisson tail without loosening losses > 0)
       const batch6c = CODEX_DATASET.encounters.slice(108, 126);
-      const stats = getSeed90001PrefixEncounterStats(40_000);
+      const stats = getSeed90001PrefixEncounterStats(80_000);
 
       for (const enc of batch6c) {
         let spanFights = 0;
         let spanLosses = 0;
         for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
           const st = stats.get(`F${String(f)}:${enc.id}`);
-          expect(st, `Batch 6C ${enc.id} must be fought on F${String(f)} across N=40000`).toBeDefined();
+          expect(st, `Batch 6C ${enc.id} must be fought on F${String(f)} across N=80000`).toBeDefined();
           spanFights += st!.fights;
           spanLosses += st!.losses;
           const rate = st!.losses / st!.fights;
@@ -6834,8 +6835,13 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       `[R59 P1-3] seal_cypress (${String(cypressW)}/2000) must stay within -4.0pp of same-rarity Rares (${String(cypressPeerW)}/2000)`,
     ).toBeGreaterThanOrEqual(cypressPeerW - 80);
 
-    // [R59 P1-4] Bottom-3 N=8000 rescued relics + relic_watch_clapper must all sit > -4.5pp with 0 weak_relic flags
+    // [R59 P1-4] Bottom-3 N=8000 rescued relics + relic_watch_clapper must all sit > -4.5pp with 0 weak_relic flags,
+    // and [f93c895f P1-1] echo_gong must trigger 0 [dominant_species] flags at N=8000
     const rep8k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 8000));
+    const echoGongDom8k = rep8k.flags
+      .filter((f) => f.kind === 'dominant_species' && f.message.includes('echo_gong'))
+      .map((f) => f.message);
+    expect(echoGongDom8k, '[f93c895f P1-1] echo_gong must trigger 0 [dominant_species] flags at N=8000').toEqual([]);
     const relicStatById = new Map(rep8k.relicStats.map((r) => [r.id, r]));
     for (const rid of ['relic_locust_gui', 'relic_notched_awl', 'relic_bamboo_reed', 'relic_watch_clapper'] as const) {
       const stat = relicStatById.get(rid)!;

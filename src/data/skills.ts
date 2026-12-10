@@ -2261,7 +2261,7 @@ export const SKILLS: readonly SkillDef[] = [
     chargeGain: 1,
     effects: [
       { kind: 'damage', power: 17 },
-      { kind: 'shield', power: 10 },
+      { kind: 'shield', power: 11 },
       {
         kind: 'detonate_status',
         detonate: {
@@ -2277,7 +2277,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['defense', 'detonate', 'shield', 'heal', 'calm', 'bond_setup', 'seal', 'earth'],
     description:
-      '冷却 2、+1 充能：压击单体 17 土伤并自凝 10 盾，按目标「印记」每层再化 6 盾（仅耗 1 层留印；0 印无追盾），自愈 8 血降 8 敌意。',
+      '冷却 2、+1 充能：压击单体 17 土伤并自凝 11 盾，按目标「印记」每层再化 6 盾（仅耗 1 层留印；0 印无追盾），自愈 8 血降 8 敌意。',
   },
   {
     id: 'seal_grain',
@@ -2445,7 +2445,7 @@ export const SKILLS: readonly SkillDef[] = [
     cost: { type: 'cooldown', value: 2 },
     chargeGain: 1,
     effects: [
-      { kind: 'damage', power: 20, echoRatio: 0.4 },
+      { kind: 'damage', power: 14, echoRatio: 0.4 },
       { kind: 'shield', power: 9 },
       { kind: 'apply_status', status: { statusId: 'echo', stacks: 2, target: 'enemy_all' } },
       { kind: 'apply_status', status: { statusId: 'charge_lock', stacks: 2, target: 'enemy_all' } },
@@ -2453,7 +2453,7 @@ export const SKILLS: readonly SkillDef[] = [
     ],
     tags: ['control', 'aoe', 'shield', 'charge_lock', 'calm', 'bond_setup', 'echo', 'metal'],
     description:
-      '冷却 2 回合、+1 充能：古钲横震全阵 20 金伤（蓄 40% 余响，多目标均摊），自凝 9 盾，全阵 2 鸣、2 封能（次轮留 1 层）并降 8 敌意。',
+      '冷却 2 回合、+1 充能：古钲横震全阵 14 金伤（蓄 40% 余响，多目标均摊），自凝 9 盾，全阵 2 鸣、2 封能（次轮留 1 层）并降 8 敌意。',
   },
 
   // --- 残薪族 Batch 6A (ember) — 新增 6 技 ---
