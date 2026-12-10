@@ -1,0 +1,781 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { findForbiddenTerm } from '../src/data/index';
+import { summarizeMetaChronicle, type MetaChronicleSummary } from '../src/save/chronicle';
+import {
+  ONBOARDING_FUNNEL_STEPS,
+  createEmptyOnboardingFunnel,
+  recordFunnelMilestone,
+  summarizeOnboardingFunnel,
+  type OnboardingFunnelReport,
+} from '../src/save/onboardingFunnel';
+import { createDefaultMetaProgress } from '../src/save/progression';
+import { mountChronicleModal } from '../src/ui/chronicleModal';
+import {
+  auditStylesCssRedlines,
+  checkStrippedCssBraceBalance,
+  stripCssCommentsAndStrings,
+} from './helpers/stylesCssRedlines';
+
+const WORKTREE_ROOT = path.resolve(__dirname, '..');
+const SLANG_RE =
+  /(?:普攻|掉血|集火|面板|构筑|破防|大招|真伤|吃满|遗物池|血线|气血压线|爆发输出|速攻收割)/;
+
+function readWorkspaceFile(relPath: string): string {
+  return fs.readFileSync(path.resolve(WORKTREE_ROOT, relPath), 'utf8');
+}
+
+function assertCleanSourceCode(src: string, label: string): void {
+  expect(findForbiddenTerm(src), `${label} contains forbidden term`).toBeNull();
+  expect(src, `${label} contains modern slang`).not.toMatch(SLANG_RE);
+  expect(src, `${label} contains Western star`).not.toContain('\u2605');
+}
+
+function assertCleanPlayerCopy(text: string, label: string): void {
+  assertCleanSourceCode(text, label);
+  expect(text, `${label} leaked undefined`).not.toContain('undefined');
+}
+
+// =============================================================================
+// Minimal Headless DOM Harness with DOM-Write Instrumentation
+// =============================================================================
+
+interface ListenerEntry {
+  readonly type: string;
+  readonly listener: (event: unknown) => void;
+  readonly capture: boolean;
+}
+
+class FakeElement {
+  public readonly tagName: string;
+  public id = '';
+  public className = '';
+  public disabled = false;
+  public readOnly = false;
+  public type = '';
+  public title = '';
+  public value = '';
+  public placeholder = '';
+  public rows = 0;
+  public tabIndex = -1;
+  public isContentEditable = false;
+  public parentNode: FakeElement | null = null;
+  public readonly dataset: Record<string, string> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly children: FakeElement[] = [];
+  public readonly listeners: ListenerEntry[] = [];
+
+  private _hidden = false;
+  private _text = '';
+  private readonly _styleBacking: Record<string, string> = {};
+  public readonly style: Record<string, string>;
+
+  public writeStats = {
+    textContent: 0,
+    hidden: 0,
+    setAttribute: 0,
+    style: 0,
+    replaceChildren: 0,
+    classToggle: 0,
+  };
+
+  public readonly classList = {
+    add: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, true);
+      }
+    },
+    remove: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, false);
+      }
+    },
+    contains: (token: string): boolean =>
+      this.className.split(/\s+/).filter(Boolean).includes(token),
+    toggle: (token: string, force?: boolean): boolean => {
+      this.writeStats.classToggle += 1;
+      const list = this.className.split(/\s+/).filter(Boolean);
+      const has = list.includes(token);
+      const want = force === undefined ? !has : force;
+      if (want && !has) list.push(token);
+      if (!want && has) list.splice(list.indexOf(token), 1);
+      this.className = list.join(' ');
+      return want;
+    },
+  };
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+    this.style = new Proxy(this._styleBacking, {
+      set: (target, prop, value) => {
+        this.writeStats.style += 1;
+        target[String(prop)] = String(value);
+        return true;
+      },
+      get: (target, prop) => target[String(prop)],
+    });
+  }
+
+  public get hidden(): boolean {
+    return this._hidden;
+  }
+
+  public set hidden(val: boolean) {
+    this.writeStats.hidden += 1;
+    this._hidden = Boolean(val);
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) return this._text;
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }
+
+  public set textContent(value: string) {
+    this.writeStats.textContent += 1;
+    this._text = value;
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+  }
+
+  public get isConnected(): boolean {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur === activeHost) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  public resetWriteStatsDeep(): void {
+    this.writeStats = {
+      textContent: 0,
+      hidden: 0,
+      setAttribute: 0,
+      style: 0,
+      replaceChildren: 0,
+      classToggle: 0,
+    };
+    for (const child of this.children) {
+      child.resetWriteStatsDeep();
+    }
+  }
+
+  public totalWritesDeep(): number {
+    const own =
+      this.writeStats.textContent +
+      this.writeStats.hidden +
+      this.writeStats.setAttribute +
+      this.writeStats.style +
+      this.writeStats.replaceChildren +
+      this.writeStats.classToggle;
+    let sum = own;
+    for (const child of this.children) {
+      sum += child.totalWritesDeep();
+    }
+    return sum;
+  }
+
+  public appendChild<T extends FakeElement>(child: T): T {
+    if (child.parentNode !== null) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public removeChild(child: FakeElement): void {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    this.writeStats.replaceChildren += 1;
+    for (const c of [...this.children]) this.removeChild(c);
+    this._text = '';
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public remove(): void {
+    this.parentNode?.removeChild(this);
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.writeStats.setAttribute += 1;
+    this.attributes.set(name, value);
+    if (name === 'id') this.id = value;
+    if (name === 'placeholder') this.placeholder = value;
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  public addEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    capture?: boolean,
+  ): void {
+    this.listeners.push({ type, listener, capture: Boolean(capture) });
+  }
+
+  public removeEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    capture?: boolean,
+  ): void {
+    const cap = Boolean(capture);
+    const idx = this.listeners.findIndex(
+      (e) => e.type === type && e.listener === listener && e.capture === cap,
+    );
+    if (idx >= 0) this.listeners.splice(idx, 1);
+  }
+
+  public focus(): void {
+    if (activeDoc) activeDoc.activeElement = this;
+  }
+
+  public blur(): void {
+    if (activeDoc && activeDoc.activeElement === this) activeDoc.activeElement = null;
+  }
+
+  public select(): void {}
+
+  public contains(target: unknown): boolean {
+    if (target === this) return true;
+    return this.children.some((c) => c.contains(target));
+  }
+
+  public matches(selector: string): boolean {
+    const sel = selector.trim();
+    if (sel === '[role="dialog"]') return this.getAttribute('role') === 'dialog';
+    if (sel === '[hidden]') return this.hidden === true;
+    if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
+    return this.tagName === sel.toUpperCase();
+  }
+
+  public closest(selector: string): FakeElement | null {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  public querySelectorAll(selector: string): FakeElement[] {
+    const parts = selector.split(',').map((s) => s.trim());
+    const found: FakeElement[] = [];
+    const walk = (node: FakeElement): void => {
+      for (const child of node.children) {
+        if (parts.some((p) => child.matches(p))) found.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return found;
+  }
+
+  public findAll(pred: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      if (pred(node)) out.push(node);
+      for (const child of node.children) visit(child);
+    };
+    visit(this);
+    return out;
+  }
+
+  public findByClass(token: string): FakeElement | null {
+    return this.findAll((el) => el.classList.contains(token))[0] ?? null;
+  }
+}
+
+interface InstalledDom {
+  readonly host: FakeElement;
+  readonly doc: { activeElement: FakeElement | null; createElement: (tag: string) => FakeElement };
+  readonly windowListeners: ListenerEntry[];
+  readonly restore: () => void;
+}
+
+const DOM_KEYS = [
+  'document',
+  'window',
+  'navigator',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLButtonElement',
+] as const;
+
+let activeHost: FakeElement | null = null;
+let activeDoc: { activeElement: FakeElement | null } | null = null;
+let activeDom: InstalledDom | null = null;
+
+function installFakeDom(): InstalledDom {
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of DOM_KEYS) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+  const host = new FakeElement('div');
+  activeHost = host;
+  const windowListeners: ListenerEntry[] = [];
+
+  const doc = {
+    activeElement: null as FakeElement | null,
+    createElement(tag: string): FakeElement {
+      return new FakeElement(tag);
+    },
+  };
+  activeDoc = doc;
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    addEventListener(type: string, listener: (event: unknown) => void, capture = false): void {
+      windowListeners.push({ type, listener, capture: Boolean(capture) });
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void, capture = false): void {
+      const cap = Boolean(capture);
+      const idx = windowListeners.findIndex(
+        (e) => e.type === type && e.listener === listener && e.capture === cap,
+      );
+      if (idx >= 0) windowListeners.splice(idx, 1);
+    },
+  };
+
+  Object.defineProperty(globalThis, 'Node', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'HTMLButtonElement', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true, writable: true });
+
+  return {
+    host,
+    doc,
+    windowListeners,
+    restore() {
+      activeHost = null;
+      activeDoc = null;
+      for (const key of DOM_KEYS) {
+        const desc = saved.get(key);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    },
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  activeDom?.restore();
+  activeDom = null;
+});
+
+function buildFreshChronicleSummary(): MetaChronicleSummary {
+  return summarizeMetaChronicle(createDefaultMetaProgress(CONTENT_PACK), CONTENT_PACK);
+}
+
+function buildFunnelReportWithFirstNSteps(count: number, startMs = 1_700_000_000_000): OnboardingFunnelReport {
+  let funnel = createEmptyOnboardingFunnel();
+  const limit = Math.max(0, Math.min(ONBOARDING_FUNNEL_STEPS.length, count));
+  for (let i = 0; i < limit; i += 1) {
+    funnel = recordFunnelMilestone(funnel, ONBOARDING_FUNNEL_STEPS[i]!, {
+      nowMs: startMs + i * 5000,
+      runNumber: 1,
+      floor: 1,
+      stepsTaken: i,
+    });
+  }
+  return summarizeOnboardingFunnel(funnel);
+}
+
+// =============================================================================
+// M4-2B: Night Chronicle 14-Step Onboarding Progress Strip
+// =============================================================================
+
+describe('M4-2B: Night Chronicle 14-Step Onboarding Progress Bar', () => {
+  it('stays hidden by default when onboardingFunnel is omitted or null, and sits between overview and difficulty mastery', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const dialog = activeDom.host.findByClass('nc-chronicle-card')!;
+      const overview = activeDom.host.findByClass('nc-chronicle-overview')!;
+      const onboarding = activeDom.host.findByClass('nc-chronicle-onboarding');
+      const diffGrid = activeDom.host.findByClass('nc-chronicle-diff-grid')!;
+      const diffSection = diffGrid.parentNode!;
+
+      expect(onboarding, 'Expected .nc-chronicle-onboarding section inside chronicle dialog').not.toBeNull();
+      expect(onboarding!.tagName).toBe('SECTION');
+      expect(onboarding!.getAttribute('aria-label')).toBe('初夜上手进度');
+      expect(onboarding!.hidden).toBe(true);
+
+      // Clean placement right between Overview Strip and Difficulty Mastery
+      expect(dialog.children.indexOf(onboarding!)).toBeGreaterThan(dialog.children.indexOf(overview));
+      expect(dialog.children.indexOf(onboarding!)).toBeLessThan(dialog.children.indexOf(diffSection));
+
+      const summary = buildFreshChronicleSummary();
+
+      // Open without onboardingFunnel -> stays hidden
+      modal.open(summary);
+      expect(onboarding!.hidden).toBe(true);
+
+      // Open with explicit null -> stays hidden
+      modal.open(summary, { onboardingFunnel: null });
+      expect(onboarding!.hidden).toBe(true);
+
+      // Update with explicit null -> stays hidden
+      modal.update(summary, { onboardingFunnel: null });
+      expect(onboarding!.hidden).toBe(true);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('renders partial progress (3/14 · 21%, ARIA progressbar attrs, 21% fill width, next step label) using strict integer floor percent', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const summary = buildFreshChronicleSummary();
+      const report3 = buildFunnelReportWithFirstNSteps(3);
+
+      modal.open(summary, { onboardingFunnel: report3 });
+
+      const onboarding = activeDom.host.findByClass('nc-chronicle-onboarding')!;
+      const titleEl = activeDom.host.findByClass('nc-chronicle-onboarding-title')!;
+      const countEl = activeDom.host.findByClass('nc-chronicle-onboarding-count')!;
+      const trackEl = activeDom.host.findByClass('nc-chronicle-onboarding-track')!;
+      const fillEl = activeDom.host.findByClass('nc-chronicle-onboarding-fill')!;
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+
+      expect(onboarding.hidden).toBe(false);
+      expect(onboarding.classList.contains('nc-chronicle-onboarding--complete')).toBe(false);
+      expect(titleEl.textContent).toBe('初夜上手进度');
+      expect(countEl.textContent).toBe('3/14 · 21%');
+
+      expect(trackEl.getAttribute('role')).toBe('progressbar');
+      expect(trackEl.getAttribute('aria-valuemin')).toBe('0');
+      expect(trackEl.getAttribute('aria-valuemax')).toBe('14');
+      expect(trackEl.getAttribute('aria-valuenow')).toBe('3');
+      expect(fillEl.style.width).toBe('21%');
+      expect(nextEl.textContent).toBe('下一步可体验：首次施放技能');
+      assertCleanPlayerCopy(onboarding.textContent, 'partial 3/14 onboarding strip');
+
+      // Advance to 4/14: floor(400 / 14) === 28% (never rounded 29%)
+      const report4 = buildFunnelReportWithFirstNSteps(4);
+      modal.update(summary, { onboardingFunnel: report4 });
+      expect(countEl.textContent).toBe('4/14 · 28%');
+      expect(trackEl.getAttribute('aria-valuenow')).toBe('4');
+      expect(fillEl.style.width).toBe('28%');
+      expect(nextEl.textContent).toBe('下一步可体验：首次施加虚弱');
+
+      // Advance to 13/14: floor(1300 / 14) === 92% (never rounded 93% or 100%)
+      const report13 = buildFunnelReportWithFirstNSteps(13);
+      modal.update(summary, { onboardingFunnel: report13 });
+      expect(countEl.textContent).toBe('13/14 · 92%');
+      expect(trackEl.getAttribute('aria-valuenow')).toBe('13');
+      expect(fillEl.style.width).toBe('92%');
+      expect(nextEl.textContent).toBe('下一步可体验：次夜再度启程');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('renders 100% completed state (14/14 · 100%, mastery text, no stale next-step label)', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const summary = buildFreshChronicleSummary();
+      const report3 = buildFunnelReportWithFirstNSteps(3);
+      const report14 = buildFunnelReportWithFirstNSteps(14);
+
+      modal.open(summary, { onboardingFunnel: report3 });
+      modal.update(summary, { onboardingFunnel: report14 });
+
+      const onboarding = activeDom.host.findByClass('nc-chronicle-onboarding')!;
+      const countEl = activeDom.host.findByClass('nc-chronicle-onboarding-count')!;
+      const trackEl = activeDom.host.findByClass('nc-chronicle-onboarding-track')!;
+      const fillEl = activeDom.host.findByClass('nc-chronicle-onboarding-fill')!;
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+
+      expect(onboarding.hidden).toBe(false);
+      expect(onboarding.classList.contains('nc-chronicle-onboarding--complete')).toBe(true);
+      expect(countEl.textContent).toBe('14/14 · 100%');
+      expect(trackEl.getAttribute('aria-valuemin')).toBe('0');
+      expect(trackEl.getAttribute('aria-valuemax')).toBe('14');
+      expect(trackEl.getAttribute('aria-valuenow')).toBe('14');
+      expect(fillEl.style.width).toBe('100%');
+      expect(nextEl.textContent).toBe('初夜全部核心循环已掌握，可尝试更深层与多遗物共鸣！');
+      expect(nextEl.textContent).not.toContain('首次施放技能');
+      expect(nextEl.textContent).not.toContain('下一步可体验');
+      assertCleanPlayerCopy(onboarding.textContent, 'completed 14/14 onboarding strip');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('transitions cleanly from visible to hidden when updated with onboardingFunnel: null and leaves no stale state on close() / destroy()', () => {
+    activeDom = installFakeDom();
+    const opener = new FakeElement('button');
+    activeDom.host.appendChild(opener);
+    opener.focus();
+
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    const summary = buildFreshChronicleSummary();
+    const report3 = buildFunnelReportWithFirstNSteps(3);
+    const report14 = buildFunnelReportWithFirstNSteps(14);
+
+    modal.open(summary, { onboardingFunnel: report3 });
+    const onboarding = activeDom.host.findByClass('nc-chronicle-onboarding')!;
+    const countEl = activeDom.host.findByClass('nc-chronicle-onboarding-count')!;
+    const trackEl = activeDom.host.findByClass('nc-chronicle-onboarding-track')!;
+    const fillEl = activeDom.host.findByClass('nc-chronicle-onboarding-fill')!;
+    const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+
+    expect(onboarding.hidden).toBe(false);
+    expect(countEl.textContent).toBe('3/14 · 21%');
+
+    // Updating without onboardingFunnel key preserves current strip state
+    modal.update(summary, { isPreview: false });
+    expect(onboarding.hidden).toBe(false);
+    expect(countEl.textContent).toBe('3/14 · 21%');
+
+    // Visible -> Hidden transition via update({ onboardingFunnel: null })
+    modal.update(summary, { onboardingFunnel: null });
+    expect(onboarding.hidden).toBe(true);
+    expect(fillEl.style.width).toBe('0%');
+    expect(trackEl.getAttribute('aria-valuenow')).toBe('0');
+    expect(nextEl.textContent).toBe('');
+
+    // Re-show completed state, then close() -> no stale visible state or leaked funnel on reopen without option
+    modal.update(summary, { onboardingFunnel: report14 });
+    expect(onboarding.hidden).toBe(false);
+    expect(onboarding.classList.contains('nc-chronicle-onboarding--complete')).toBe(true);
+
+    modal.close();
+    expect(modal.isOpen()).toBe(false);
+    expect(onboarding.hidden).toBe(true);
+    expect(onboarding.classList.contains('nc-chronicle-onboarding--complete')).toBe(false);
+    expect(activeDom.doc.activeElement).toBe(opener);
+
+    // Reopen WITHOUT onboardingFunnel -> must stay hidden (no leaked previous funnel)
+    modal.open(summary);
+    expect(onboarding.hidden).toBe(true);
+
+    // Reopen WITH onboardingFunnel, then destroy() -> zero leaked window listeners & detached root
+    modal.open(summary, { onboardingFunnel: report3 });
+    expect(onboarding.hidden).toBe(false);
+    expect(activeDom.windowListeners.length).toBeGreaterThan(0);
+
+    modal.destroy();
+    expect(modal.isOpen()).toBe(false);
+    expect(activeDom.windowListeners).toHaveLength(0);
+    expect(activeDom.host.findByClass('nc-chronicle-backdrop')).toBeNull();
+    expect(onboarding.hidden).toBe(true);
+  });
+
+  it('signature cache performs 0 redundant DOM writes when unchanged onboardingFunnel is re-passed to update()', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+      const summary = buildFreshChronicleSummary();
+      const report3a = buildFunnelReportWithFirstNSteps(3, 1_700_000_000_000);
+      const report3b = buildFunnelReportWithFirstNSteps(3, 1_700_999_000_000); // different timestamps, identical normalized progress
+
+      modal.open(summary, { onboardingFunnel: report3a });
+      const dialog = activeDom.host.findByClass('nc-chronicle-card')!;
+      const onboarding = activeDom.host.findByClass('nc-chronicle-onboarding')!;
+      const countEl = activeDom.host.findByClass('nc-chronicle-onboarding-count')!;
+
+      dialog.resetWriteStatsDeep();
+
+      // Re-pass cloned summary & cloned/timestamp-shifted onboardingFunnel -> MUST do 0 DOM writes
+      modal.update(
+        { ...summary, difficulties: [...summary.difficulties], recentRuns: [...summary.recentRuns] },
+        { onboardingFunnel: { ...report3b, steps: [...report3b.steps] } },
+      );
+
+      expect(onboarding.totalWritesDeep()).toBe(0);
+      expect(dialog.totalWritesDeep()).toBe(0);
+      expect(stringifySpy).not.toHaveBeenCalled();
+
+      // Changing onboarding progress DOES write to DOM
+      const report4 = buildFunnelReportWithFirstNSteps(4);
+      modal.update(summary, { onboardingFunnel: report4 });
+      expect(onboarding.totalWritesDeep()).toBeGreaterThan(0);
+      expect(countEl.textContent).toBe('4/14 · 28%');
+      expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('handles boundary & malformed inputs (NaN, negative, reached > total, total <= 0, total > 64, blank/control-char/overlong labels, preview mode) defensively', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onExportBackup: () => ({ ok: true, code: 'NC1-0123456789abcdef-AAAA' }),
+      onImportBackup: (_code, mode) => ({ ok: true, mode }),
+    });
+    try {
+      const summary = buildFreshChronicleSummary();
+      const baseReport = buildFunnelReportWithFirstNSteps(3);
+
+      modal.open(summary, { onboardingFunnel: baseReport });
+      const onboarding = activeDom.host.findByClass('nc-chronicle-onboarding')!;
+      const countEl = activeDom.host.findByClass('nc-chronicle-onboarding-count')!;
+      const trackEl = activeDom.host.findByClass('nc-chronicle-onboarding-track')!;
+      const fillEl = activeDom.host.findByClass('nc-chronicle-onboarding-fill')!;
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+
+      // 1. Invalid totalSteps (0, -3, NaN, Infinity, 0.9) -> hidden
+      for (const badTotal of [0, -3, Number.NaN, Number.POSITIVE_INFINITY, 0.9]) {
+        modal.update(summary, {
+          onboardingFunnel: { ...baseReport, totalSteps: badTotal },
+        });
+        expect(onboarding.hidden, `Expected hidden for totalSteps=${String(badTotal)}`).toBe(true);
+      }
+
+      // 2. completedCount: NaN -> clamped to 0
+      modal.update(summary, {
+        onboardingFunnel: { ...baseReport, completedCount: Number.NaN },
+      });
+      expect(onboarding.hidden).toBe(false);
+      expect(countEl.textContent).toBe('0/14 · 0%');
+      expect(trackEl.getAttribute('aria-valuenow')).toBe('0');
+      expect(fillEl.style.width).toBe('0%');
+
+      // 3. completedCount: negative -> clamped to 0
+      modal.update(summary, {
+        onboardingFunnel: { ...baseReport, completedCount: -8 },
+      });
+      expect(onboarding.hidden).toBe(false);
+      expect(countEl.textContent).toBe('0/14 · 0%');
+      expect(trackEl.getAttribute('aria-valuenow')).toBe('0');
+      expect(fillEl.style.width).toBe('0%');
+
+      // 4. completedCount > totalSteps -> clamped to safeTotal (100% completed)
+      modal.update(summary, {
+        onboardingFunnel: { ...baseReport, completedCount: 99, totalSteps: 14 },
+      });
+      expect(onboarding.hidden).toBe(false);
+      expect(countEl.textContent).toBe('14/14 · 100%');
+      expect(trackEl.getAttribute('aria-valuenow')).toBe('14');
+      expect(trackEl.getAttribute('aria-valuemax')).toBe('14');
+      expect(fillEl.style.width).toBe('100%');
+      expect(nextEl.textContent).toBe('初夜全部核心循环已掌握，可尝试更深层与多遗物共鸣！');
+
+      // 5. totalSteps > 64 -> clamped to 64
+      modal.update(summary, {
+        onboardingFunnel: { ...baseReport, completedCount: 32, totalSteps: 120 },
+      });
+      expect(countEl.textContent).toBe('32/64 · 50%');
+      expect(trackEl.getAttribute('aria-valuemax')).toBe('64');
+      expect(trackEl.getAttribute('aria-valuenow')).toBe('32');
+      expect(fillEl.style.width).toBe('50%');
+
+      // 6. Blank / control-char next step label -> fallback cue
+      const blankLabelSteps = baseReport.steps.map((s) =>
+        s.stepId === baseReport.firstMissingStep
+          ? { ...s, label: '  \u0000\u0007\r\n\t\u007f  ' }
+          : s,
+      );
+      modal.update(summary, {
+        onboardingFunnel: { ...baseReport, steps: blankLabelSteps },
+      });
+      expect(nextEl.textContent).toBe('继续探索夜墟以解锁剩余上手节点');
+
+      // 7. Control chars stripped + label clamped <= 32 chars
+      const noisyLongLabel = `\u001b\u0000${'夜'.repeat(40)}\r\n`;
+      const longLabelSteps = baseReport.steps.map((s) =>
+        s.stepId === baseReport.firstMissingStep ? { ...s, label: noisyLongLabel } : s,
+      );
+      modal.update(summary, {
+        onboardingFunnel: { ...baseReport, steps: longLabelSteps },
+      });
+      expect(nextEl.textContent).toBe(`下一步可体验：${'夜'.repeat(32)}`);
+      expect(nextEl.textContent.replace('下一步可体验：', '').length).toBeLessThanOrEqual(32);
+
+      // 8. Missing/empty steps array -> fallback cue
+      modal.update(summary, {
+        onboardingFunnel: { ...baseReport, steps: [] },
+      });
+      expect(nextEl.textContent).toBe('继续探索夜墟以解锁剩余上手节点');
+
+      // 9. Preview mode: renders onboarding progress safely while keeping backup controls locked
+      modal.update(summary, { isPreview: true, onboardingFunnel: baseReport });
+      expect(onboarding.hidden).toBe(false);
+      expect(countEl.textContent).toBe('3/14 · 21%');
+      expect(activeDom.host.findByClass('nc-chronicle-export-btn')!.disabled).toBe(true);
+      expect(activeDom.host.findByClass('nc-chronicle-backup-input')!.disabled).toBe(true);
+      expect(activeDom.host.findByClass('nc-chronicle-preview-notice')!.hidden).toBe(false);
+
+      // Preview mode without onboardingFunnel -> hidden
+      modal.open(summary, { isPreview: true });
+      expect(onboarding.hidden).toBe(true);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('satisfies auditStylesCssRedlines, required .nc-chronicle-onboarding-* CSS rules, zero runtime funnel imports, zero innerHTML, and zero forbidden terms/slang', () => {
+    const css = readWorkspaceFile('src/ui/styles.css');
+    const strippedCss = stripCssCommentsAndStrings(css);
+
+    const braceCheck = checkStrippedCssBraceBalance(strippedCss);
+    expect(braceCheck.balanced, braceCheck.reason ?? 'Unbalanced CSS braces').toBe(true);
+
+    const audit = auditStylesCssRedlines(css, strippedCss);
+    expect(audit.violations).toEqual([]);
+
+    const requiredSelectors = [
+      '.nc-chronicle-onboarding',
+      '.nc-chronicle-onboarding-head',
+      '.nc-chronicle-onboarding-title',
+      '.nc-chronicle-onboarding-count',
+      '.nc-chronicle-onboarding-track',
+      '.nc-chronicle-onboarding-fill',
+      '.nc-chronicle-onboarding-next',
+    ] as const;
+
+    for (const sel of requiredSelectors) {
+      const escaped = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const standaloneMatches = strippedCss.match(new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{`, 'g')) ?? [];
+      expect(
+        standaloneMatches.length,
+        `Expected exactly 1 standalone rule block for ${sel} (found ${standaloneMatches.length})`,
+      ).toBe(1);
+    }
+
+    const containerMatch = /(?:^|\})\s*\.nc-chronicle-onboarding\s*\{([^}]*)\}/.exec(strippedCss);
+    expect(containerMatch).not.toBeNull();
+    expect(containerMatch![1]).toMatch(/padding:\s*7px\s+11px/);
+    expect(containerMatch![1]).toMatch(/gap:\s*4px/);
+
+    // No width/height/margin/padding transition violations
+    expect(
+      strippedCss.match(/transition:[^;]*\b(?:width|height|top|left|right|bottom|margin|padding)\b/gi),
+    ).toBeNull();
+
+    // chronicleModal.ts source guardrails: type-only import from onboardingFunnel, zero innerHTML, zero forbidden terms/slang
+    const modalSrc = readWorkspaceFile('src/ui/chronicleModal.ts');
+    expect(modalSrc).toMatch(/import\s+type\s+\{[^}]*OnboardingFunnelReport[^}]*\}\s+from\s+['"]\.\.\/save\/onboardingFunnel['"]/);
+    expect(modalSrc).not.toMatch(/import\s+(?!type\b)[^;]*from\s+['"]\.\.\/save\/onboardingFunnel['"]/);
+    expect(modalSrc).not.toContain('innerHTML');
+    expect(modalSrc).not.toContain('JSON.stringify');
+    expect(modalSrc).not.toContain('Math.' + 'random');
+
+    assertCleanSourceCode(modalSrc, 'src/ui/chronicleModal.ts');
+    assertCleanSourceCode(strippedCss, 'src/ui/styles.css');
+  });
+});

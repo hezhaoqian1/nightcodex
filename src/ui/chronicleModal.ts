@@ -25,6 +25,10 @@ import {
   type MetaChronicleSummary,
   type RunChronicleEntry,
 } from '../save/chronicle';
+import type {
+  OnboardingFunnelReport,
+  OnboardingFunnelStepSummary,
+} from '../save/onboardingFunnel';
 
 export type ChronicleImportCallbackResult =
   | { readonly ok: true; readonly mode: MetaBackupImportMode }
@@ -42,6 +46,7 @@ export interface ChronicleModalCallbacks {
 export interface ChronicleModalOpenOptions {
   readonly isPreview?: boolean;
   readonly speciesNameById?: ReadonlyMap<string, string>;
+  readonly onboardingFunnel?: OnboardingFunnelReport | null;
 }
 
 export interface ChronicleModalController {
@@ -69,8 +74,21 @@ const DIFFICULTY_LABELS: Readonly<Record<DifficultyId, string>> = {
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const SIG_GROUP = '\u001d';
+const MAX_ONBOARDING_STEPS = 64;
+const MAX_ONBOARDING_STEP_LABEL_LEN = 32;
+const ONBOARDING_COMPLETE_CUE = '初夜全部核心循环已掌握，可尝试更深层与多遗物共鸣！';
+const ONBOARDING_FALLBACK_CUE = '继续探索夜墟以解锁剩余上手节点';
 const BACKUP_PLACEHOLDER_LIVE = '粘贴 NC1-... 跨设备备份码...';
 const BACKUP_PLACEHOLDER_PREVIEW = '预览模式已锁定备份码导入与导出（切换正式存档后可用）';
+
+interface NormalizedOnboardingFunnel {
+  readonly safeReached: number;
+  readonly safeTotal: number;
+  readonly pct: number;
+  readonly isComplete: boolean;
+  readonly countText: string;
+  readonly nextCueText: string;
+}
 
 let nextChronicleTitleId = 1;
 
@@ -233,10 +251,109 @@ function resolveDifficultyItem(
   };
 }
 
+function sanitizeOnboardingStepLabel(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const stripped = raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
+  if (stripped.length === 0) {
+    return null;
+  }
+  let clamped = stripped.slice(0, MAX_ONBOARDING_STEP_LABEL_LEN);
+  if (clamped.length > 0) {
+    const lastCode = clamped.charCodeAt(clamped.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      clamped = clamped.slice(0, -1);
+    }
+  }
+  const finalLabel = clamped.trim();
+  return finalLabel.length > 0 ? finalLabel : null;
+}
+
+function resolveNextOnboardingStepLabel(report: OnboardingFunnelReport): string | null {
+  const steps: readonly (OnboardingFunnelStepSummary | null | undefined)[] = Array.isArray(
+    report.steps,
+  )
+    ? report.steps
+    : [];
+  const firstMissingId =
+    typeof report.firstMissingStep === 'string' && report.firstMissingStep.length > 0
+      ? report.firstMissingStep
+      : null;
+
+  if (firstMissingId !== null) {
+    for (let i = 0; i < steps.length; i += 1) {
+      const candidate = steps[i];
+      if (
+        candidate !== null &&
+        candidate !== undefined &&
+        typeof candidate === 'object' &&
+        candidate.stepId === firstMissingId &&
+        candidate.reached !== true
+      ) {
+        return sanitizeOnboardingStepLabel(candidate.label);
+      }
+    }
+  }
+
+  for (let i = 0; i < steps.length; i += 1) {
+    const candidate = steps[i];
+    if (
+      candidate !== null &&
+      candidate !== undefined &&
+      typeof candidate === 'object' &&
+      candidate.reached === false
+    ) {
+      return sanitizeOnboardingStepLabel(candidate.label);
+    }
+  }
+
+  return null;
+}
+
+function normalizeOnboardingFunnel(
+  report: OnboardingFunnelReport | null | undefined,
+): NormalizedOnboardingFunnel | null {
+  if (report === null || report === undefined || typeof report !== 'object') {
+    return null;
+  }
+  const rawTotal = report.totalSteps;
+  if (typeof rawTotal !== 'number' || !Number.isFinite(rawTotal) || Math.floor(rawTotal) <= 0) {
+    return null;
+  }
+  const safeTotal = Math.min(MAX_ONBOARDING_STEPS, Math.max(1, Math.floor(rawTotal)));
+  const rawReached = report.completedCount;
+  const safeReached = Math.min(
+    safeTotal,
+    Math.max(
+      0,
+      typeof rawReached === 'number' && Number.isFinite(rawReached) ? Math.floor(rawReached) : 0,
+    ),
+  );
+  const pct = Math.floor((safeReached * 100) / safeTotal);
+  const isComplete = safeReached >= safeTotal;
+  const nextLabel = isComplete ? null : resolveNextOnboardingStepLabel(report);
+  const nextCueText = isComplete
+    ? ONBOARDING_COMPLETE_CUE
+    : nextLabel !== null
+      ? `下一步可体验：${nextLabel}`
+      : ONBOARDING_FALLBACK_CUE;
+
+  return {
+    safeReached,
+    safeTotal,
+    pct,
+    isComplete,
+    countText: `${safeReached}/${safeTotal} · ${pct}%`,
+    nextCueText,
+  };
+}
+
 function buildChronicleSignature(
   summary: MetaChronicleSummary,
   isPreview: boolean,
   speciesNameById?: ReadonlyMap<string, string>,
+  onboarding?: NormalizedOnboardingFunnel | null,
 ): string {
   const parts: string[] = [
     isPreview ? '1' : '0',
@@ -286,6 +403,16 @@ function buildChronicleSignature(
     );
   }
 
+  if (onboarding === null || onboarding === undefined) {
+    parts.push(`${SIG_GROUP}0`);
+  } else {
+    parts.push(
+      `${SIG_GROUP}1${SIG_FIELD}${onboarding.safeReached}${SIG_FIELD}${onboarding.safeTotal}` +
+        `${SIG_FIELD}${onboarding.pct}${SIG_FIELD}${onboarding.isComplete ? '1' : '0'}` +
+        `${SIG_FIELD}${onboarding.nextCueText}`,
+    );
+  }
+
   return parts.join(SIG_FIELD);
 }
 
@@ -310,6 +437,7 @@ export function mountChronicleModal(
   let currentSummary: MetaChronicleSummary | null = null;
   let currentIsPreview = false;
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
+  let currentOnboardingFunnel: OnboardingFunnelReport | null = null;
   let lastRenderSignature: string | null = null;
   let lastBackupControlsPreview: boolean | null = null;
   let previouslyFocused: FocusableLike | null = null;
@@ -382,6 +510,34 @@ export function mountChronicleModal(
   overviewEl.appendChild(streakTile.tile);
   overviewEl.appendChild(fastestTile.tile);
   dialog.appendChild(overviewEl);
+
+  // 2b. Optional First-Night 14-Step Onboarding Progress Strip (hidden unless provided)
+  const onboardingSection = createEl('section', 'nc-chronicle-onboarding');
+  onboardingSection.setAttribute('aria-label', '初夜上手进度');
+  onboardingSection.hidden = true;
+
+  const onboardingHead = createEl('div', 'nc-chronicle-onboarding-head');
+  const onboardingTitleEl = createEl('span', 'nc-chronicle-onboarding-title', '初夜上手进度');
+  const onboardingCountEl = createEl('span', 'nc-chronicle-onboarding-count nc-num', '');
+  onboardingHead.appendChild(onboardingTitleEl);
+  onboardingHead.appendChild(onboardingCountEl);
+
+  const onboardingTrackEl = createEl('div', 'nc-chronicle-onboarding-track');
+  onboardingTrackEl.setAttribute('role', 'progressbar');
+  onboardingTrackEl.setAttribute('aria-label', '初夜上手进度');
+  onboardingTrackEl.setAttribute('aria-valuemin', '0');
+  onboardingTrackEl.setAttribute('aria-valuemax', '14');
+  onboardingTrackEl.setAttribute('aria-valuenow', '0');
+  const onboardingFillEl = createEl('div', 'nc-chronicle-onboarding-fill');
+  onboardingFillEl.style.width = '0%';
+  onboardingTrackEl.appendChild(onboardingFillEl);
+
+  const onboardingNextEl = createEl('div', 'nc-chronicle-onboarding-next', '');
+
+  onboardingSection.appendChild(onboardingHead);
+  onboardingSection.appendChild(onboardingTrackEl);
+  onboardingSection.appendChild(onboardingNextEl);
+  dialog.appendChild(onboardingSection);
 
   // 3. Difficulty Mastery (3 equal cards)
   const diffSection = createEl('section', 'nc-chronicle-section');
@@ -698,17 +854,51 @@ export function mountChronicleModal(
     return row;
   };
 
+  const resetOnboardingProgress = (): void => {
+    onboardingSection.hidden = true;
+    onboardingSection.classList.remove('nc-chronicle-onboarding--complete');
+    onboardingCountEl.textContent = '';
+    onboardingTrackEl.setAttribute('aria-valuemin', '0');
+    onboardingTrackEl.setAttribute('aria-valuemax', '14');
+    onboardingTrackEl.setAttribute('aria-valuenow', '0');
+    onboardingFillEl.style.width = '0%';
+    onboardingNextEl.textContent = '';
+  };
+
+  const renderOnboardingProgress = (normalized: NormalizedOnboardingFunnel | null): void => {
+    if (normalized === null) {
+      resetOnboardingProgress();
+      return;
+    }
+    onboardingSection.hidden = false;
+    onboardingSection.classList.toggle('nc-chronicle-onboarding--complete', normalized.isComplete);
+    onboardingCountEl.textContent = normalized.countText;
+    onboardingTrackEl.setAttribute('aria-valuemin', '0');
+    onboardingTrackEl.setAttribute('aria-valuemax', String(normalized.safeTotal));
+    onboardingTrackEl.setAttribute('aria-valuenow', String(normalized.safeReached));
+    onboardingFillEl.style.width = `${normalized.pct}%`;
+    onboardingNextEl.textContent = normalized.nextCueText;
+  };
+
   const renderSummary = (
     summary: MetaChronicleSummary,
     isPreview: boolean,
     speciesNameById?: ReadonlyMap<string, string>,
+    onboardingFunnel?: OnboardingFunnelReport | null,
   ): void => {
-    const signature = buildChronicleSignature(summary, isPreview, speciesNameById);
+    const normalizedOnboarding = normalizeOnboardingFunnel(onboardingFunnel);
+    const signature = buildChronicleSignature(
+      summary,
+      isPreview,
+      speciesNameById,
+      normalizedOnboarding,
+    );
     if (signature === lastRenderSignature) {
       return;
     }
     lastRenderSignature = signature;
     syncBackupControls(isPreview);
+    renderOnboardingProgress(normalizedOnboarding);
 
     const totalRuns = safeNonNegInt(summary.totalRuns);
     const totalVictories = safeNonNegInt(summary.totalVictories);
@@ -904,6 +1094,9 @@ export function mountChronicleModal(
     backupAsyncSeq += 1;
     openState = false;
     backdrop.hidden = true;
+    currentOnboardingFunnel = null;
+    lastRenderSignature = null;
+    resetOnboardingProgress();
     if (wasOpen) {
       restoreFocus();
     }
@@ -918,6 +1111,7 @@ export function mountChronicleModal(
     currentSummary = summary;
     currentIsPreview = Boolean(options?.isPreview);
     currentSpeciesNameById = options?.speciesNameById;
+    currentOnboardingFunnel = options?.onboardingFunnel ?? null;
 
     if (!wasOpen) {
       if (typeof document !== 'undefined') {
@@ -937,7 +1131,7 @@ export function mountChronicleModal(
       backupInput.value = '';
     }
 
-    renderSummary(summary, currentIsPreview, currentSpeciesNameById);
+    renderSummary(summary, currentIsPreview, currentSpeciesNameById, currentOnboardingFunnel);
 
     if (!wasOpen) {
       closeBtn.focus?.();
@@ -950,6 +1144,7 @@ export function mountChronicleModal(
     }
     if (summary === null) {
       currentSummary = null;
+      currentOnboardingFunnel = null;
       lastRenderSignature = null;
       hideSilently();
       return;
@@ -961,6 +1156,9 @@ export function mountChronicleModal(
     }
     if (options?.speciesNameById !== undefined) {
       currentSpeciesNameById = options.speciesNameById;
+    }
+    if (options?.onboardingFunnel !== undefined) {
+      currentOnboardingFunnel = options.onboardingFunnel;
     }
     if (prevIsPreview !== currentIsPreview) {
       if (openState && !prevIsPreview && currentIsPreview) {
@@ -977,7 +1175,7 @@ export function mountChronicleModal(
     if (!openState) {
       return;
     }
-    renderSummary(summary, currentIsPreview, currentSpeciesNameById);
+    renderSummary(summary, currentIsPreview, currentSpeciesNameById, currentOnboardingFunnel);
   }
 
   function close(): void {
@@ -1002,8 +1200,10 @@ export function mountChronicleModal(
     backupAsyncSeq += 1;
     currentSummary = null;
     currentSpeciesNameById = undefined;
+    currentOnboardingFunnel = null;
     lastRenderSignature = null;
     lastBackupControlsPreview = null;
+    resetOnboardingProgress();
 
     closeBtn.removeEventListener('click', onCloseBtnClick);
     backdrop.removeEventListener('click', onBackdropClick);
