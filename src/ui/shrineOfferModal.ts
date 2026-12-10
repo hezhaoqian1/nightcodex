@@ -117,6 +117,7 @@ export function mountShrineOfferModal(
   let lastRenderSignature: string | null = null;
   let cardListenerCleanups: (() => void)[] = [];
   let currentCardButtons: HTMLButtonElement[] = [];
+  const keyToOptionIndex = new Map<number, number>();
   let previouslyFocused: FocusableLike | null = null;
 
   const syncCompactClass = (compact: boolean): void => {
@@ -141,6 +142,7 @@ export function mountShrineOfferModal(
     }
     cardListenerCleanups = [];
     currentCardButtons = [];
+    keyToOptionIndex.clear();
   };
 
   const getModalFocusables = (): readonly HTMLButtonElement[] => {
@@ -164,6 +166,7 @@ export function mountShrineOfferModal(
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', titleId);
+  dialog.tabIndex = -1;
 
   const header = createEl('header', 'nc-shrine-header');
   const badge = createEl('span', 'nc-shrine-badge', '祭坛启封 · 择一留用');
@@ -251,7 +254,13 @@ export function mountShrineOfferModal(
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
@@ -300,33 +309,25 @@ export function mountShrineOfferModal(
       return;
     }
 
-    const optionCount = currentCardButtons.length;
-    if ((code === 'Digit1' || code === 'Numpad1' || key === '1') && optionCount >= 1) {
-      event.preventDefault();
-      event.stopPropagation?.();
-      event.stopImmediatePropagation?.();
-      if (!event.repeat) {
-        callbacks.onPick(0);
-      }
-      return;
+    let requestedKeyNum: number | null = null;
+    if (code === 'Digit1' || code === 'Numpad1' || key === '1') {
+      requestedKeyNum = 1;
+    } else if (code === 'Digit2' || code === 'Numpad2' || key === '2') {
+      requestedKeyNum = 2;
+    } else if (code === 'Digit3' || code === 'Numpad3' || key === '3') {
+      requestedKeyNum = 3;
     }
-    if ((code === 'Digit2' || code === 'Numpad2' || key === '2') && optionCount >= 2) {
-      event.preventDefault();
-      event.stopPropagation?.();
-      event.stopImmediatePropagation?.();
-      if (!event.repeat) {
-        callbacks.onPick(1);
+    if (requestedKeyNum !== null) {
+      const mappedOptionIndex = keyToOptionIndex.get(requestedKeyNum);
+      if (mappedOptionIndex !== undefined) {
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        if (!event.repeat) {
+          callbacks.onPick(mappedOptionIndex);
+        }
+        return;
       }
-      return;
-    }
-    if ((code === 'Digit3' || code === 'Numpad3' || key === '3') && optionCount >= 3) {
-      event.preventDefault();
-      event.stopPropagation?.();
-      event.stopImmediatePropagation?.();
-      if (!event.repeat) {
-        callbacks.onPick(2);
-      }
-      return;
     }
     if (
       code === 'Digit0' ||
@@ -361,7 +362,23 @@ export function mountShrineOfferModal(
       return;
     }
     const wasOpen = openState;
-    if (offer === null || offer.options.length === 0) {
+    const rawOptions =
+      offer != null && Array.isArray(offer.options) ? offer.options : null;
+    const rawLimit = rawOptions !== null ? Math.min(3, rawOptions.length) : 0;
+    const validOptions: Array<{
+      readonly optionIndex: number;
+      readonly relic: NonNullable<ShrineOfferView['options'][number]>;
+    }> = [];
+    if (rawOptions !== null) {
+      for (let i = 0; i < rawLimit; i += 1) {
+        const opt = rawOptions[i];
+        if (opt !== undefined && opt !== null) {
+          validOptions.push({ optionIndex: i, relic: opt });
+        }
+      }
+    }
+
+    if (offer == null || validOptions.length === 0) {
       if (openState || lastRenderSignature !== null) {
         clearCardListeners();
         cardsRow.replaceChildren();
@@ -381,14 +398,11 @@ export function mountShrineOfferModal(
     const source: ShrineOfferSource =
       rawSource === 'elite' || rawSource === 'boss' ? rawSource : 'shrine';
 
-    const optionCount = Math.min(3, offer.options.length);
-    let signature = `${offer.shrineId}${SIG_FIELD}${source}${SIG_RECORD}${optionCount}`;
-    for (let i = 0; i < optionCount; i += 1) {
-      const opt = offer.options[i];
-      if (opt === undefined) {
-        continue;
-      }
-      signature += `${SIG_RECORD}${opt.id}${SIG_FIELD}${opt.name}${SIG_FIELD}${opt.category}${SIG_FIELD}${opt.upside}${SIG_FIELD}${opt.downside}`;
+    const validCount = validOptions.length;
+    let signature = `${offer.shrineId}${SIG_FIELD}${source}${SIG_RECORD}${validCount}`;
+    for (let idx = 0; idx < validCount; idx += 1) {
+      const { optionIndex, relic: opt } = validOptions[idx]!;
+      signature += `${SIG_RECORD}${optionIndex}${SIG_FIELD}${opt.id}${SIG_FIELD}${opt.name}${SIG_FIELD}${opt.category}${SIG_FIELD}${opt.upside}${SIG_FIELD}${opt.downside}`;
       const previews = Array.isArray(opt.synergyPreviews) ? opt.synergyPreviews : [];
       signature += `${SIG_FIELD}${previews.length}`;
       for (let j = 0; j < previews.length; j += 1) {
@@ -396,11 +410,12 @@ export function mountShrineOfferModal(
         if (preview === undefined || preview === null) {
           continue;
         }
+        const sigTagLabel = typeof preview.tagLabel === 'string' ? preview.tagLabel.trim() : '';
         const sigChip = typeof preview.chipLabel === 'string' ? preview.chipLabel.trim() : '';
         const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
         const sigTeaser =
           typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
-        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
+        signature += `${SIG_FIELD}${preview.tag}:${sigTagLabel}:${preview.willActivateTier ?? 0}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
       }
     }
 
@@ -411,7 +426,7 @@ export function mountShrineOfferModal(
 
     openState = true;
     backdrop.hidden = false;
-    syncCompactClass(optionCount <= 2);
+    syncCompactClass(validCount <= 2);
 
     if (signature === lastRenderSignature) {
       return;
@@ -429,18 +444,15 @@ export function mountShrineOfferModal(
     titleEl.textContent = headerCopy.title;
     subtitleEl.textContent = headerCopy.subtitle;
     dialog.dataset.offerSource = source;
-    cardsRow.dataset.count = String(optionCount);
+    cardsRow.dataset.count = String(validCount);
 
     clearCardListeners();
     cardsRow.replaceChildren();
 
     const nextCardButtons: HTMLButtonElement[] = [];
-    for (let i = 0; i < optionCount; i += 1) {
-      const relic = offer.options[i];
-      if (relic === undefined) {
-        continue;
-      }
-      const optionIndex = i;
+    for (let idx = 0; idx < validCount; idx += 1) {
+      const { optionIndex, relic } = validOptions[idx]!;
+      const keyNum = optionIndex + 1;
       const isKnownCategory = Object.prototype.hasOwnProperty.call(
         RELIC_CATEGORY_LABELS,
         relic.category,
@@ -453,9 +465,10 @@ export function mountShrineOfferModal(
       card.dataset.optionIndex = String(optionIndex);
       card.dataset.relicId = relic.id;
       nextCardButtons.push(card);
+      keyToOptionIndex.set(keyNum, optionIndex);
 
       const cardHead = createEl('div', 'nc-shrine-card-head');
-      cardHead.appendChild(createEl('span', 'nc-shrine-key nc-num', `[${optionIndex + 1}]`));
+      cardHead.appendChild(createEl('span', 'nc-shrine-key nc-num', `[${keyNum}]`));
       cardHead.appendChild(
         createEl('span', `nc-shrine-cat nc-shrine-cat--${safeCategory}`, categoryLabel),
       );
@@ -468,12 +481,23 @@ export function mountShrineOfferModal(
       const teaserAriaSummaries: string[] = [];
       if (previews.length > 0) {
         const MAX_VISIBLE_SYNERGY_CHIPS = 3;
+        const MAX_VISIBLE_INLINE_TEASERS = 2;
         const validPreviews = previews.filter(
           (preview): preview is NonNullable<(typeof previews)[number]> =>
             preview !== undefined && preview !== null,
         );
         const synergyRow = createEl('div', 'nc-shrine-synergy-row');
         const visibleCount = Math.min(validPreviews.length, MAX_VISIBLE_SYNERGY_CHIPS);
+        interface VisiblePreviewMeta {
+          readonly preview: NonNullable<(typeof previews)[number]>;
+          readonly isActivating: boolean;
+          readonly bonusText: string;
+          readonly teaserText: string;
+        }
+        const visibleMetas: VisiblePreviewMeta[] = [];
+        let primaryActivatingIdx = -1;
+        let primaryActivatingTier = 0;
+
         for (let j = 0; j < visibleCount; j += 1) {
           const preview = validPreviews[j]!;
           const isActivating = preview.willActivateTier === 1 || preview.willActivateTier === 2;
@@ -483,12 +507,26 @@ export function mountShrineOfferModal(
               : preview.willActivateTier === 1
                 ? ' nc-shrine-synergy-chip--activate'
                 : '';
+          const safeCurrentCount =
+            typeof preview.currentCount === 'number' && Number.isFinite(preview.currentCount)
+              ? Math.max(0, Math.floor(preview.currentCount))
+              : 0;
+          const safeNextCount =
+            typeof preview.nextCount === 'number' && Number.isFinite(preview.nextCount)
+              ? Math.max(0, Math.floor(preview.nextCount))
+              : 0;
+          const safeThreshold =
+            typeof preview.threshold === 'number' && Number.isFinite(preview.threshold)
+              ? Math.max(0, Math.floor(preview.threshold))
+              : 0;
+          const rem = Math.max(0, safeThreshold - safeNextCount);
+          const remainingSuffix = rem > 0 ? `（差${rem}共鸣）` : '（已极鸣）';
           const fallbackLabel =
             preview.willActivateTier === 2
-              ? `${preview.tagLabel} ${preview.currentCount}→${preview.nextCount} · 升格极鸣`
+              ? `${preview.tagLabel} ${safeCurrentCount}→${safeNextCount} · 升格极鸣`
               : preview.willActivateTier === 1
-                ? `${preview.tagLabel} ${preview.currentCount}→${preview.nextCount} · 激活共鸣`
-                : `${preview.tagLabel} ${preview.currentCount}→${preview.nextCount}（差1共鸣）`;
+                ? `${preview.tagLabel} ${safeCurrentCount}→${safeNextCount} · 激活共鸣`
+                : `${preview.tagLabel} ${safeCurrentCount}→${safeNextCount}${remainingSuffix}`;
           const chipText =
             typeof preview.chipLabel === 'string' && preview.chipLabel.trim().length > 0
               ? preview.chipLabel.trim()
@@ -544,41 +582,20 @@ export function mountShrineOfferModal(
                   : chipText;
           synergyRow.appendChild(chip);
 
-          // Keyboard-visible inline bonus cue when picking this relic activates/upgrades a synergy tier,
-          // or a compact 2-piece teaser line for `0→1（差1共鸣）` first-relic previews.
           if (isActivating && bonusText.length > 0) {
             activatingAriaSummaries.push(`${chipText}（${bonusText}）`);
-            const bonusEl = createEl(
-              'span',
-              preview.willActivateTier === 2
-                ? 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--max nc-num'
-                : 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--activate nc-num',
-              `▸ ${bonusText}`,
-            );
-            bonusEl.dataset.synergyTag = preview.tag;
-            bonusEl.dataset.activateTier = String(preview.willActivateTier);
-            if (bonusEl.style !== undefined) {
-              bonusEl.style.fontSize = 'var(--nc-fs-xs)';
-              bonusEl.style.lineHeight = '1.3';
-              bonusEl.style.fontWeight = '600';
-              bonusEl.style.color =
-                preview.willActivateTier === 2
-                  ? 'var(--nc-amber-bright)'
-                  : 'var(--nc-jade-bright)';
+            const tierRank = preview.willActivateTier === 2 ? 2 : 1;
+            if (tierRank > primaryActivatingTier) {
+              primaryActivatingTier = tierRank;
+              primaryActivatingIdx = j;
             }
-            synergyRow.appendChild(bonusEl);
           } else if (teaserText.length > 0) {
             teaserAriaSummaries.push(`${chipText}（2件：${teaserText}）`);
-            const teaserEl = createEl(
-              'span',
-              'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--teaser nc-num',
-              `2件：${teaserText}`,
-            );
-            teaserEl.dataset.synergyTag = preview.tag;
-            teaserEl.dataset.teaserTier = '1';
-            synergyRow.appendChild(teaserEl);
           }
+
+          visibleMetas.push({ preview, isActivating, bonusText, teaserText });
         }
+
         if (validPreviews.length > MAX_VISIBLE_SYNERGY_CHIPS) {
           const collapsed = validPreviews.slice(MAX_VISIBLE_SYNERGY_CHIPS);
           const collapsedDetails: string[] = [];
@@ -607,6 +624,50 @@ export function mountShrineOfferModal(
           moreChip.title = collapsedDetails.join('；');
           synergyRow.appendChild(moreChip);
         }
+
+        // Cap inline bonus clutter so multi-tag cards never push `▲ 增益` vertically below siblings:
+        // render at most the single highest-priority activating inline bonus (Tier-2 > Tier-1),
+        // keeping full details in every chip's tooltip & card aria-label.
+        if (primaryActivatingIdx >= 0) {
+          const { preview, bonusText } = visibleMetas[primaryActivatingIdx]!;
+          const isTier2 = preview.willActivateTier === 2;
+          const bonusEl = createEl(
+            'span',
+            isTier2
+              ? 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--max nc-num'
+              : 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--activate nc-num',
+            isTier2 ? `✦ 极鸣：${bonusText}` : `▸ 共鸣：${bonusText}`,
+          );
+          bonusEl.dataset.synergyTag = preview.tag;
+          bonusEl.dataset.activateTier = String(preview.willActivateTier);
+          if (bonusEl.style !== undefined) {
+            bonusEl.style.fontSize = 'var(--nc-fs-xs)';
+            bonusEl.style.lineHeight = '1.3';
+            bonusEl.style.fontWeight = '600';
+            bonusEl.style.color = isTier2 ? 'var(--nc-amber-bright)' : 'var(--nc-jade-bright)';
+            bonusEl.style.borderLeftColor = isTier2
+              ? 'var(--nc-amber-bright)'
+              : 'var(--nc-ally-teal)';
+          }
+          synergyRow.appendChild(bonusEl);
+        } else {
+          let renderedTeasers = 0;
+          for (let j = 0; j < visibleMetas.length && renderedTeasers < MAX_VISIBLE_INLINE_TEASERS; j += 1) {
+            const { preview, isActivating, teaserText } = visibleMetas[j]!;
+            if (!isActivating && teaserText.length > 0) {
+              const teaserEl = createEl(
+                'span',
+                'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--teaser nc-num',
+                `2件：${teaserText}`,
+              );
+              teaserEl.dataset.synergyTag = preview.tag;
+              teaserEl.dataset.teaserTier = '1';
+              synergyRow.appendChild(teaserEl);
+              renderedTeasers += 1;
+            }
+          }
+        }
+
         if (synergyRow.children.length > 0) {
           card.appendChild(synergyRow);
         }
@@ -691,7 +752,11 @@ export function mountShrineOfferModal(
     lastRenderSignature = null;
     clearCardListeners();
     skipBtn.removeEventListener('click', onSkipClick);
-    if (hasWindowListeners && typeof window !== 'undefined') {
+    if (
+      hasWindowListeners &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
     backdrop.remove();
