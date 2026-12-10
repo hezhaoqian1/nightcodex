@@ -3447,20 +3447,24 @@ export function prewarmCreatureRenderer(
 
   // Direct targetCtx prewarm: populate gradientCacheByCtx on the live context without
   // mutating visible pixels (0x0 clip inside save/restore) and without throwaway canvases.
-  if (targetCtx != null) {
+  // Require full save/restore + beginPath/rect/clip support; if targetCtx is a minimal stub
+  // lacking clipping primitives, NEVER draw unclipped onto the visible context—fall back to
+  // an isolated offscreen scratch canvas (or skip safely if offscreen 2D is unavailable).
+  const canClipTargetCtx =
+    targetCtx != null &&
+    typeof targetCtx.save === 'function' &&
+    typeof targetCtx.restore === 'function' &&
+    typeof targetCtx.beginPath === 'function' &&
+    typeof targetCtx.rect === 'function' &&
+    typeof targetCtx.clip === 'function';
+  if (canClipTargetCtx) {
     let warmed = 0;
     const seen = new Set<string>();
     targetCtx.save();
     try {
-      if (
-        typeof targetCtx.beginPath === 'function' &&
-        typeof targetCtx.rect === 'function' &&
-        typeof targetCtx.clip === 'function'
-      ) {
-        targetCtx.beginPath();
-        targetCtx.rect(0, 0, 0, 0);
-        targetCtx.clip();
-      }
+      targetCtx.beginPath();
+      targetCtx.rect(0, 0, 0, 0);
+      targetCtx.clip();
       for (const spec of specs) {
         if (!spec || typeof spec !== 'object') {
           continue;
@@ -3490,8 +3494,8 @@ export function prewarmCreatureRenderer(
     return 0;
   }
 
-  // Fallback without targetCtx: run ONLY a single minimal-size offscreen pass per unique
-  // spec (avoiding redundant multi-size draws onto a throwaway canvas), then release.
+  // Fallback without clip-capable targetCtx: run ONLY a single minimal-size offscreen pass per
+  // unique spec (avoiding redundant multi-size draws onto a throwaway canvas), then release.
   let minimalSize = validSizes[0]!;
   for (let i = 1; i < validSizes.length; i += 1) {
     if (validSizes[i]! < minimalSize) {
@@ -3502,8 +3506,9 @@ export function prewarmCreatureRenderer(
   const scratch = document.createElement('canvas');
   scratch.width = dim;
   scratch.height = dim;
-  const ctx = scratch.getContext('2d');
-  if (!ctx) {
+  const ctx =
+    typeof scratch.getContext === 'function' ? (scratch.getContext('2d') ?? null) : null;
+  if (ctx === null) {
     scratch.width = 0;
     scratch.height = 0;
     return 0;

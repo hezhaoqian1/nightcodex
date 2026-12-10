@@ -68,14 +68,21 @@ vi.mock('phaser', () => ({
 }));
 
 import { CONTENT_PACK } from '../src/data/content-pack';
-import type { CreatureRenderSpec } from '../src/render/creatures';
+import { prewarmCreatureRenderer, type CreatureRenderSpec } from '../src/render/creatures';
 import { BATTLE_STAGE_SLOTS, VIEWPORT } from '../src/render/coords';
 import { PALETTE } from '../src/render/palette';
 import { ExploreScene } from '../src/scenes/ExploreScene';
 import { createRun, step, type Direction, type Input, type RunState } from '../src/sim/index';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
-import type { BattleView, TurnOrderSlotView, UiViewModel, UnitView } from '../src/ui/viewModel';
+import type {
+  BattleView,
+  RelicSynergyBadgeView,
+  RelicView,
+  TurnOrderSlotView,
+  UiViewModel,
+  UnitView,
+} from '../src/ui/viewModel';
 
 // =============================================================================
 // Minimal Headless DOM & Blink-Like Canvas2D Recorder
@@ -632,16 +639,21 @@ interface ExploreSceneR2Access {
   currentVm: UiViewModel;
   stageCtx: CanvasRenderingContext2D | null;
   stageDirty: boolean;
+  elapsedSec: number;
   frameAccumSec: number;
   reducedMotion: boolean;
   uiContainer: FakeElement | null;
-  game: { canvas: { getBoundingClientRect: () => DOMRect } | null; loop: { readonly running: boolean } };
+  game: { canvas: { getBoundingClientRect: () => DOMRect; width?: number; height?: number } | null; loop: { readonly running: boolean } };
   fontAtlasPrewarmed: boolean;
   prewarmedFloorTag: string;
   battleSynergyHudBoundsDirty: boolean;
   hasCachedBattleSynergyHudRect: boolean;
+  battleSpotlightCanvas: HTMLCanvasElement | null;
+  battleBackdropCanvas: HTMLCanvasElement | null;
+  battleBackdropKey: string;
   battleOutroRemainingSec: number;
   battleOutroView: BattleView | null;
+  relicToastRemainingSec: number;
   deferredBattleTurnAction: { kind: 'skill'; skillIndex: number } | null;
   battleTurnCadenceRemainingSec: number;
   railSpriteCache: Map<string, HTMLCanvasElement>;
@@ -655,6 +667,9 @@ interface ExploreSceneR2Access {
   baseCampOpen: boolean;
   playerWallBump: { dx: number; dy: number; elapsedSec: number; durationSec: number } | null;
   battleEntrance: { skip: () => boolean };
+  vfx: {
+    setRelicSynergyHudBounds(rect: { x: number; y: number; width: number; height: number } | null): void;
+  };
   usingDirectGameCanvas: boolean;
   shrineOfferModal: { update: (v: unknown) => void; isOpen?: () => boolean } | null;
   sanctuaryModal: { update: (v: unknown) => void; isOpen?: () => boolean } | null;
@@ -665,12 +680,17 @@ interface ExploreSceneR2Access {
   settlementOverlay: { update: (v: unknown, codex: unknown, isPreview?: boolean, opts?: unknown) => void; isOpen?: () => boolean } | null;
   dispatch(input: Input, isRepeat?: boolean, glideCarryoverSec?: number): void;
   refreshViewModel(): void;
+  triggerFeedbackForStep(state: RunState, vm: UiViewModel, prevBattleView: BattleView | null): void;
   syncEliteTrialOverlay(): void;
   launchHubRun(options?: { readonly ensureMeta?: boolean; readonly seedOverride?: number }): void;
   redrawStage(): void;
   selectBattleTarget(index: number): void;
   skipBattleEntrance(): void;
   prewarmFloorAssets(incremental?: boolean): void;
+  ensureBattleSpotlightCanvas(width: number, height: number): HTMLCanvasElement | null;
+  ensureBattleSurfacePrewarm(): void;
+  bakeBattleBackdropCanvas(width: number, height: number): void;
+  drawCachedBattleBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number): void;
   drainPendingFloorPrewarm(maxSpecs: number): number;
   flushPendingPrewarmForBattle(state: RunState): void;
   resolveCodexButtonCanvasPos(): { x: number; y: number };
@@ -1373,7 +1393,622 @@ describe('R2-5: Incremental Floor-2+ prewarm eliminates synchronous descent Long
 });
 
 // =============================================================================
-// 6. Hard Redlines Check on Modified Files
+// 6. R2-A Audit Finding #1 (P1): Zero FSL in Live dispatch/triggerFeedbackForStep,
+//    rAF .nc-synergy-strip--overflow Race Recovery & Complete Layout Signature
+// =============================================================================
+
+describe('R2-Audit-1 (P1): zero FSL on live dispatch, rAF overflow sync recovery, and complete layout signature', () => {
+  it('defers getBoundingClientRect out of live-rAF dispatch()/triggerFeedbackForStep() and re-measures after hud.ts rAF toggles .nc-synergy-strip--overflow', () => {
+    installFakeDom();
+    // Queue window.requestAnimationFrame callbacks like a real browser instead of running synchronously
+    const pendingRafQueue: FrameRequestCallback[] = [];
+    let rafSeq = 0;
+    const winObj = globalThis.window as unknown as {
+      requestAnimationFrame: (cb: FrameRequestCallback) => number;
+      cancelAnimationFrame: (id: number) => void;
+    };
+    winObj.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafSeq += 1;
+      pendingRafQueue.push(cb);
+      return rafSeq;
+    };
+    winObj.cancelAnimationFrame = () => {};
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    scene.create();
+    const access = scene as unknown as ExploreSceneR2Access;
+
+    try {
+      const stageRec = createBlinkLikeCtx();
+      access.stageCtx = stageRec.ctx;
+      access.usingDirectGameCanvas = true;
+
+      let hudRectCalls = 0;
+      let panelRectCalls = 0;
+      let canvasRectCalls = 0;
+
+      const panelEl = uiContainer.querySelector('.nc-relic-panel');
+      const stripEl = uiContainer.querySelector('.nc-synergy-strip');
+      const hudEl = uiContainer.querySelector('.nc-relic-synergy-hud');
+      expect(panelEl).not.toBeNull();
+      expect(stripEl).not.toBeNull();
+      expect(hudEl).not.toBeNull();
+
+      // Configure pre-overflow panel rect; hudEl compat stub stays 0x0 just like real browser DOM
+      hudEl!.rect = makeDomRect(0, 0, 0, 0);
+      hudEl!.onGetBoundingClientRect = () => {
+        hudRectCalls += 1;
+      };
+      panelEl!.rect = makeDomRect(740, 530, 520, 178);
+      panelEl!.onGetBoundingClientRect = () => {
+        panelRectCalls += 1;
+      };
+      access.game.canvas = {
+        width: VIEWPORT.width,
+        height: VIEWPORT.height,
+        getBoundingClientRect: () => {
+          canvasRectCalls += 1;
+          return makeDomRect(0, 0, 1280, 720);
+        },
+      };
+
+      const battleRun = enterFirstBattle(2025);
+      const baseVm = projectRunStateToViewModel(battleRun, { content: CONTENT_PACK });
+      const activeSynergies: readonly RelicSynergyBadgeView[] = [
+        {
+          tag: 'corrode',
+          label: '蚀印',
+          count: 2,
+          tier: 1,
+          nextThreshold: 3,
+          pillLabel: '✦ 蚀印 2件',
+          activeBonusSummary: '腐蚀+1',
+          nextBonusSummary: '腐蚀+2',
+          tooltip: '蚀印 2件',
+        },
+        {
+          tag: 'ember',
+          label: '余烬',
+          count: 2,
+          tier: 1,
+          nextThreshold: 3,
+          pillLabel: '✦ 余烬 2件',
+          activeBonusSummary: '灼伤+1',
+          nextBonusSummary: '灼伤+2',
+          tooltip: '余烬 2件',
+        },
+      ];
+      const relicA: RelicView = {
+        id: 'relic_fsl_a',
+        name: '青铜残灯',
+        category: 'combat',
+        upside: '伤害+10%',
+        downside: '气血上限-8%',
+        charges: null,
+        active: true,
+        synergyTags: [{ tag: 'corrode', label: '蚀印' }],
+      };
+      const battleVmWithSynergies: UiViewModel = {
+        ...baseVm,
+        relics: [relicA],
+        relicSynergies: activeSynergies,
+      };
+      access.runState = battleRun;
+      const snapSpy = vi
+        .spyOn(access as unknown as { readSnapshot: () => UiViewModel }, 'readSnapshot')
+        .mockReturnValue(battleVmWithSynergies);
+      const setBoundsSpy = vi.spyOn(access.vfx, 'setRelicSynergyHudBounds');
+
+      // Activate live Phaser rAF loop (real browser mode)
+      phaserLoopState.running = true;
+      access.invalidateSynergyHudBoundsCache(true);
+      pendingRafQueue.length = 0;
+      hudRectCalls = 0;
+      panelRectCalls = 0;
+      canvasRectCalls = 0;
+
+      // (a) dispatch() synchronously calls refreshViewModel() -> hud.update() -> triggerFeedbackForStep().
+      //     Under live Phaser rAF loop, ZERO getBoundingClientRect() calls may happen during dispatch() (no FSL)!
+      access.dispatch({ type: 'use_skill', skillIndex: 0 });
+      expect(hudRectCalls, 'live-rAF dispatch() must not force layout on hudEl').toBe(0);
+      expect(panelRectCalls, 'live-rAF dispatch() must not force layout on panelEl').toBe(0);
+      expect(canvasRectCalls, 'live-rAF dispatch() must not force layout on canvas').toBe(0);
+      expect(access.battleSynergyHudBoundsDirty).toBe(true);
+      expect(access.stageDirty).toBe(true);
+      expect(pendingRafQueue.length, 'hud.ts must have queued its rAF overflow sync').toBeGreaterThan(0);
+
+      // (b) Simulate Phaser rAF #1 running BEFORE hud.ts's overflow rAF callback:
+      //     redrawStage() measures the pre-overflow panel rect ONCE.
+      access.reducedMotion = true;
+      access.update(1000, 16.67);
+      expect(panelRectCalls).toBe(1);
+      expect(access.battleSynergyHudBoundsDirty).toBe(false);
+      expect(setBoundsSpy).toHaveBeenLastCalledWith({ x: 740, y: 530, width: 520, height: 178 });
+
+      // (c) Now hud.ts's rAF callback runs AFTER Phaser rAF #1 and toggles .nc-synergy-strip--overflow,
+      //     expanding the panel geometry to its post-overflow rect!
+      stripEl!.rect = makeDomRect(740, 560, 200, 24);
+      const lastPill = stripEl!.lastElementChild;
+      expect(lastPill).not.toBeNull();
+      lastPill!.rect = makeDomRect(900, 560, 120, 24); // pill.right (1020) - strip.right (940) > 2 -> overflow = true!
+      const rafCallbacks = pendingRafQueue.splice(0, pendingRafQueue.length);
+      for (const cb of rafCallbacks) {
+        cb(1016);
+      }
+      expect(stripEl!.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+      panelEl!.rect = makeDomRect(716, 514, 544, 194);
+
+      // (d) On Phaser rAF #2 (even with reducedMotion = true!), ExploreScene detects the overflow class flip,
+      //     invalidates the stale pre-overflow cache, marks stageDirty, and re-measures the fresh post-overflow rect!
+      panelRectCalls = 0;
+      setBoundsSpy.mockClear();
+      access.update(1016, 16.67);
+      expect(panelRectCalls, 'post-overflow rAF tick must re-measure updated panel rect once').toBe(1);
+      expect(setBoundsSpy).toHaveBeenLastCalledWith({ x: 716, y: 514, width: 544, height: 194 });
+
+      // (e) Explore floor_descended callout under live rAF also defers getBoundingClientRect() out of triggerFeedbackForStep()
+      panelRectCalls = 0;
+      canvasRectCalls = 0;
+      access.invalidateSynergyHudBoundsCache(true);
+      const exploreVm: UiViewModel = { ...battleVmWithSynergies, phase: 'explore', battle: null };
+      snapSpy.mockReturnValue(exploreVm);
+      access.currentVm = exploreVm;
+      access.triggerFeedbackForStep(
+        {
+          ...battleRun,
+          phase: 'explore',
+          battle: null,
+          lastEvents: [{ type: 'floor_descended', floor: 2, isBossFloor: false }],
+        },
+        exploreVm,
+        null,
+      );
+      expect(panelRectCalls, 'live-rAF explore floor_descended must defer panel rect read to redrawStage').toBe(0);
+      expect(canvasRectCalls).toBe(0);
+      expect(access.stageDirty).toBe(true);
+      access.update(1040, 16.67);
+      expect(panelRectCalls, 'next rAF redrawStage flushes deferred explore panel rect measurement').toBe(1);
+      expect(setBoundsSpy).toHaveBeenLastCalledWith({ x: 716, y: 514, width: 544, height: 194 });
+
+      snapSpy.mockRestore();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('invalidates buildSynergyHudLayoutSignature on same-count relic swap, downside badge change, synergy label/pill changes, and resize', () => {
+    const env = installFakeDom();
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    scene.create();
+    const access = scene as unknown as ExploreSceneR2Access;
+
+    try {
+      const baseVm = createPreviewViewModelSource('battle').getSnapshot();
+      const relic1: RelicView = {
+        id: 'relic_sig_short',
+        name: '灯',
+        category: 'combat',
+        upside: '攻击+5%',
+        downside: '无',
+        charges: null,
+        active: true,
+        synergyTags: [{ tag: 'corrode', label: '蚀印' }],
+      };
+      const vm1: UiViewModel = {
+        ...baseVm,
+        relics: [relic1],
+        relicSynergies: [
+          {
+            tag: 'corrode',
+            label: '蚀印',
+            count: 2,
+            tier: 1,
+            nextThreshold: 3,
+            pillLabel: '✦ 蚀印 2件',
+            activeBonusSummary: '腐蚀+1',
+            nextBonusSummary: '腐蚀+2',
+            tooltip: '蚀印 2件',
+          },
+        ],
+      };
+
+      const sigBase = access.buildSynergyHudLayoutSignature(vm1, 1);
+
+      // (a) Same-count relic swap (id + name changed, length still 1) MUST change signature!
+      const vmSwapped: UiViewModel = {
+        ...vm1,
+        relics: [
+          {
+            ...relic1,
+            id: 'relic_sig_long_name',
+            name: '玄冥长明古铜残灯',
+          },
+        ],
+      };
+      expect(
+        access.buildSynergyHudLayoutSignature(vmSwapped, 1),
+        'same-count relic swap with different id/name must invalidate layout signature',
+      ).not.toBe(sigBase);
+
+      // (b) Downside badge change (none -> concrete downside, triggering .nc-relic-downside-badge) MUST change signature!
+      const vmWithDownside: UiViewModel = {
+        ...vm1,
+        relics: [
+          {
+            ...relic1,
+            downside: '受击伤害+15%',
+          },
+        ],
+      };
+      expect(
+        access.buildSynergyHudLayoutSignature(vmWithDownside, 1),
+        'downside change adding downside badge must invalidate layout signature',
+      ).not.toBe(sigBase);
+
+      // (c) Relic active/charges depletion (adds/changes charge/depleted badge) MUST change signature!
+      const vmDepleted: UiViewModel = {
+        ...vm1,
+        relics: [
+          {
+            ...relic1,
+            active: false,
+            charges: 0,
+          },
+        ],
+      };
+      expect(
+        access.buildSynergyHudLayoutSignature(vmDepleted, 1),
+        'relic active/charges state transition must invalidate layout signature',
+      ).not.toBe(sigBase);
+
+      // (d) Relic synergy tag label change MUST change signature!
+      const vmTagChanged: UiViewModel = {
+        ...vm1,
+        relics: [
+          {
+            ...relic1,
+            synergyTags: [{ tag: 'ember', label: '余烬' }],
+          },
+        ],
+      };
+      expect(
+        access.buildSynergyHudLayoutSignature(vmTagChanged, 1),
+        'relic synergy tag swap must invalidate layout signature',
+      ).not.toBe(sigBase);
+
+      // (e) Synergy badge pillLabel change MUST change signature!
+      const vmPillChanged: UiViewModel = {
+        ...vm1,
+        relicSynergies: [
+          {
+            ...vm1.relicSynergies![0]!,
+            pillLabel: '❖ 蚀印 2件·强化',
+          },
+        ],
+      };
+      expect(
+        access.buildSynergyHudLayoutSignature(vmPillChanged, 1),
+        'synergy pillLabel change must invalidate layout signature',
+      ).not.toBe(sigBase);
+
+      // (f) Window resize invalidates layout signature as well
+      env.dispatchWindowResize();
+      expect(
+        access.buildSynergyHudLayoutSignature(vm1, 1),
+        'window resize must invalidate layout signature',
+      ).not.toBe(sigBase);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 7. R2-A Audit Finding #2 (P1): Missing getContext Guards, Anti-Black-Screen
+//    Battle Backdrop Fallback, Zero Offscreen Leaks & Safe Creature Prewarm Clip
+// =============================================================================
+
+describe('R2-Audit-2 (P1): getContext guards prevent crashes, battle black screen, offscreen canvas leaks, and unclipped creature prewarm pollution', () => {
+  it('guards missing/null/undefined getContext in spotlight, prewarm, and battle backdrop baking without leaking canvases or blitting a black backdrop', () => {
+    installFakeDom();
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    scene.create();
+    const access = scene as unknown as ExploreSceneR2Access;
+
+    try {
+      const stubCanvases: Array<{ width: number; height: number; getContext?: (kind: string) => unknown }> = [];
+      let stubMode: 'missing' | 'null' | 'undefined' = 'missing';
+      const origCreateElement = globalThis.document.createElement;
+      const createSpy = vi
+        .spyOn(globalThis.document, 'createElement')
+        .mockImplementation((tag: string) => {
+          if (tag.toLowerCase() === 'canvas') {
+            const stub: { width: number; height: number; getContext?: (kind: string) => unknown } =
+              stubMode === 'missing'
+                ? { width: 0, height: 0 }
+                : stubMode === 'null'
+                  ? { width: 0, height: 0, getContext: () => null }
+                  : { width: 0, height: 0, getContext: () => undefined };
+            stubCanvases.push(stub);
+            return stub as unknown as HTMLElement;
+          }
+          return origCreateElement.call(globalThis.document, tag);
+        });
+
+      const modes: ReadonlyArray<'missing' | 'null' | 'undefined'> = ['missing', 'null', 'undefined'];
+      for (const mode of modes) {
+        stubMode = mode;
+        stubCanvases.length = 0;
+        access.battleSpotlightCanvas = null;
+        access.battleBackdropCanvas = null;
+        access.battleBackdropKey = '';
+
+        // (a) ensureBattleSpotlightCanvas must not throw, must return null, and must zero stub canvas to prevent leaks
+        let spotlightResult: HTMLCanvasElement | null = null;
+        expect(() => {
+          spotlightResult = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+        }, `ensureBattleSpotlightCanvas must survive getContext=${mode}`).not.toThrow();
+        expect(spotlightResult).toBeNull();
+        expect(access.battleSpotlightCanvas).toBeNull();
+        expect(stubCanvases.length).toBe(1);
+        expect(stubCanvases[0]!.width).toBe(0);
+        expect(stubCanvases[0]!.height).toBe(0);
+
+        // (b) ensureBattleSurfacePrewarm must NOT retain blank battleBackdropCanvas and must zero all failed offscreen canvases
+        stubCanvases.length = 0;
+        expect(() => {
+          access.ensureBattleSurfacePrewarm();
+        }, `ensureBattleSurfacePrewarm must survive getContext=${mode}`).not.toThrow();
+        expect(access.battleSpotlightCanvas).toBeNull();
+        expect(
+          access.battleBackdropCanvas,
+          `ensureBattleSurfacePrewarm must not assign blank battleBackdropCanvas when getContext=${mode}`,
+        ).toBeNull();
+        for (const c of stubCanvases) {
+          expect(c.width).toBe(0);
+          expect(c.height).toBe(0);
+        }
+
+        // (c) drawCachedBattleBackdrop must NOT blit a blank/black canvas; it MUST fall back to drawing directly onto stage ctx!
+        stubCanvases.length = 0;
+        let stageFillRects = 0;
+        const stageDrawImageSources: unknown[] = [];
+        const stageRec = createBlinkLikeCtx();
+        const rawStage = stageRec.ctx as unknown as {
+          fillRect: (...args: unknown[]) => void;
+          drawImage: (source: unknown, ...args: unknown[]) => void;
+        };
+        const origFillRect = rawStage.fillRect;
+        rawStage.fillRect = (...args: unknown[]) => {
+          stageFillRects += 1;
+          origFillRect(...args);
+        };
+        rawStage.drawImage = (source: unknown) => {
+          stageDrawImageSources.push(source);
+        };
+
+        expect(() => {
+          access.drawCachedBattleBackdrop(stageRec.ctx, VIEWPORT.width, VIEWPORT.height);
+        }, `drawCachedBattleBackdrop must survive getContext=${mode}`).not.toThrow();
+        expect(access.battleBackdropCanvas).toBeNull();
+        expect(
+          stageDrawImageSources.some((src) => stubCanvases.includes(src as (typeof stubCanvases)[number])),
+          'must never blit a failed/blank stub backdrop canvas',
+        ).toBe(false);
+        expect(stageFillRects, 'must fall back to drawDungeonViewport + veil on stage ctx').toBeGreaterThan(0);
+        for (const c of stubCanvases) {
+          expect(c.width).toBe(0);
+          expect(c.height).toBe(0);
+        }
+      }
+
+      // (d) Pre-existing battleBackdropCanvas whose context becomes null on bake MUST be zeroed and nulled out
+      stubMode = 'null';
+      const staleBackdrop = {
+        width: VIEWPORT.width,
+        height: VIEWPORT.height,
+        getContext: () => null,
+      };
+      access.battleBackdropCanvas = staleBackdrop as unknown as HTMLCanvasElement;
+      access.battleBackdropKey = '';
+      access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(staleBackdrop.width).toBe(0);
+      expect(staleBackdrop.height).toBe(0);
+
+      createSpy.mockRestore();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('never draws unclipped onto a stub targetCtx missing beginPath/rect/clip in prewarmCreatureRenderer and safely guards fallback scratch getContext', () => {
+    installFakeDom();
+    const specs: readonly CreatureRenderSpec[] = [
+      { speciesId: 'echo_eave', clan: 'echo', element: 'metal', facing: 'right' },
+    ];
+
+    // (a) targetCtx missing clip() (or beginPath/rect) must NEVER receive draw ops (zero main-screen pollution!)
+    //     and falls back to isolated scratch canvas instead of drawing unclipped onto the visible canvas.
+    let pollutedTargetDraws = 0;
+    const baseRec = createBlinkLikeCtx();
+    const unclippableTargetCtx = {
+      ...(baseRec.ctx as unknown as Record<string, unknown>),
+      clip: undefined,
+      translate: () => {
+        pollutedTargetDraws += 1;
+      },
+      fill: () => {
+        pollutedTargetDraws += 1;
+      },
+      stroke: () => {
+        pollutedTargetDraws += 1;
+      },
+      fillRect: () => {
+        pollutedTargetDraws += 1;
+      },
+    } as unknown as CanvasRenderingContext2D;
+
+    const warmedViaFallback = prewarmCreatureRenderer(specs, [64], unclippableTargetCtx);
+    expect(pollutedTargetDraws, 'unclippable targetCtx must never be drawn on').toBe(0);
+    expect(warmedViaFallback).toBe(1);
+    expect(activeEnv!.createdCanvases).toHaveLength(1);
+    expect(activeEnv!.createdCanvases[0]!.width).toBe(0);
+    expect(activeEnv!.createdCanvases[0]!.height).toBe(0);
+
+    // Also verify missing beginPath or rect never polls/pollutes targetCtx
+    for (const omittedKey of ['beginPath', 'rect'] as const) {
+      pollutedTargetDraws = 0;
+      const partialTarget = {
+        ...(baseRec.ctx as unknown as Record<string, unknown>),
+        [omittedKey]: undefined,
+        fill: () => {
+          pollutedTargetDraws += 1;
+        },
+        stroke: () => {
+          pollutedTargetDraws += 1;
+        },
+      } as unknown as CanvasRenderingContext2D;
+      const warmedPartial = prewarmCreatureRenderer(specs, [64], partialTarget);
+      expect(pollutedTargetDraws, `targetCtx missing ${omittedKey} must never be drawn on`).toBe(0);
+      expect(warmedPartial).toBe(1);
+    }
+
+    // (b) When BOTH targetCtx lacks clip AND fallback offscreen canvas lacks getContext / returns null / undefined:
+    //     must NOT throw, must zero scratch dimensions, must return 0, and must NOT pollute targetCtx!
+    for (const mode of ['missing', 'null', 'undefined'] as const) {
+      const stubScratch: { width: number; height: number; getContext?: (kind: string) => unknown } =
+        mode === 'missing'
+          ? { width: 0, height: 0 }
+          : mode === 'null'
+            ? { width: 0, height: 0, getContext: () => null }
+            : { width: 0, height: 0, getContext: () => undefined };
+      const spy = vi
+        .spyOn(globalThis.document, 'createElement')
+        .mockReturnValue(stubScratch as unknown as HTMLElement);
+      pollutedTargetDraws = 0;
+      let warmed = -1;
+      expect(() => {
+        warmed = prewarmCreatureRenderer(specs, [64], unclippableTargetCtx);
+      }, `prewarmCreatureRenderer fallback must survive scratch getContext=${mode}`).not.toThrow();
+      expect(warmed).toBe(0);
+      expect(pollutedTargetDraws).toBe(0);
+      expect(stubScratch.width).toBe(0);
+      expect(stubScratch.height).toBe(0);
+      spy.mockRestore();
+    }
+  });
+});
+
+// =============================================================================
+// 8. R2-A Audit Finding #3 (P2): dtSec <= 0 Flushes Coalesced stageDirty Frame
+//    Without Advancing Timers & Resize Sets stageDirty Under reducedMotion
+// =============================================================================
+
+describe('R2-Audit-3 (P2): dtSec <= 0 flushes coalesced stageDirty without advancing timers and resize marks stageDirty under reducedMotion', () => {
+  it('flushes coalesced stageDirty on delta === 0, negative delta, and NaN without advancing timers, and stays silent before create() or after dispose()', () => {
+    installFakeDom();
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneR2Access;
+
+    // Before create(): update(0, 0) must NOT draw prematurely even though stageDirty starts true
+    const preCreateRedrawSpy = vi.spyOn(access, 'redrawStage');
+    access.update(0, 0);
+    expect(preCreateRedrawSpy).toHaveBeenCalledTimes(0);
+
+    scene.create();
+    try {
+      const redrawSpy = vi.spyOn(access, 'redrawStage');
+      phaserLoopState.running = true;
+
+      for (const nonPositiveDelta of [0, -16.67, Number.NaN]) {
+        access.dispatch({ type: 'switch_active', memberIndex: 1 });
+        expect(access.stageDirty).toBe(true);
+        access.elapsedSec = 4.25;
+        access.frameAccumSec = 0.08;
+        access.battleTurnCadenceRemainingSec = 0.5;
+        access.relicToastRemainingSec = 1.5;
+        access.battleOutroRemainingSec = 0.75;
+        redrawSpy.mockClear();
+
+        access.update(1000, nonPositiveDelta);
+        expect(
+          redrawSpy,
+          `update(1000, ${String(nonPositiveDelta)}) must flush coalesced stageDirty redraw`,
+        ).toHaveBeenCalledTimes(1);
+        expect(access.stageDirty).toBe(false);
+        expect(access.frameAccumSec).toBe(0);
+        // Zero timer advancement!
+        expect(access.elapsedSec).toBe(4.25);
+        expect(access.battleTurnCadenceRemainingSec).toBe(0.5);
+        expect(access.relicToastRemainingSec).toBe(1.5);
+        expect(access.battleOutroRemainingSec).toBe(0.75);
+
+        // Second dtSec <= 0 tick with stageDirty === false must NOT redraw again
+        access.update(1000, nonPositiveDelta);
+        expect(redrawSpy).toHaveBeenCalledTimes(1);
+      }
+
+      redrawSpy.mockClear();
+      scene.dispose();
+      // After dispose(): update(1000, 0) must NOT redraw even if stageDirty is manually flipped
+      access.stageDirty = true;
+      access.update(1000, 0);
+      expect(redrawSpy).toHaveBeenCalledTimes(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('sets stageDirty = true on window resize and Phaser.Scale.Events.RESIZE so reducedMotion redraws fresh layout on the next tick', () => {
+    const env = installFakeDom();
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    scene.create();
+    const access = scene as unknown as ExploreSceneR2Access;
+
+    try {
+      // Advance past any boot/glide animations so reducedMotion is completely idle
+      for (let i = 0; i < 6; i += 1) {
+        access.update(100 + i * 30, 30);
+      }
+      access.reducedMotion = true;
+      access.stageDirty = false;
+      const redrawSpy = vi.spyOn(access, 'redrawStage');
+
+      // (a) window resize under reducedMotion sets stageDirty = true and redraws once on next update()
+      env.dispatchWindowResize();
+      expect(access.stageDirty).toBe(true);
+      access.update(500, 16.67);
+      expect(redrawSpy).toHaveBeenCalledTimes(1);
+      expect(access.stageDirty).toBe(false);
+      // Subsequent idle tick stays silent under reducedMotion
+      access.update(520, 16.67);
+      expect(redrawSpy).toHaveBeenCalledTimes(1);
+
+      // (b) Phaser.Scale.Events.RESIZE under reducedMotion also sets stageDirty = true and redraws once
+      redrawSpy.mockClear();
+      const scaleResizeListeners = phaserLoopState.scaleListeners.get('resize');
+      expect(scaleResizeListeners?.size ?? 0).toBe(1);
+      for (const fn of [...(scaleResizeListeners ?? [])]) {
+        fn();
+      }
+      expect(access.stageDirty).toBe(true);
+      access.update(540, 16.67);
+      expect(redrawSpy).toHaveBeenCalledTimes(1);
+      expect(access.stageDirty).toBe(false);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 9. Hard Redlines Check on Modified Files
 // =============================================================================
 
 describe('R2-6: Hard redlines on ExploreScene.ts and regression test', () => {
