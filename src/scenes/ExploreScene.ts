@@ -4215,9 +4215,12 @@ interface OffscreenBakeCircuitBreaker {
 }
 
 function isOffscreenBreakerTripped(
-  breaker: OffscreenBakeCircuitBreaker,
+  breaker: OffscreenBakeCircuitBreaker | null | undefined,
   factory: unknown,
 ): boolean {
+  if (breaker == null) {
+    return false;
+  }
   if (breaker.factory !== factory) {
     breaker.factory = factory;
     breaker.failures = 0;
@@ -4227,17 +4230,23 @@ function isOffscreenBreakerTripped(
 }
 
 function recordOffscreenBreakerSuccess(
-  breaker: OffscreenBakeCircuitBreaker,
+  breaker: OffscreenBakeCircuitBreaker | null | undefined,
   factory: unknown,
 ): void {
+  if (breaker == null) {
+    return;
+  }
   breaker.factory = factory;
   breaker.failures = 0;
 }
 
 function recordOffscreenBreakerFailure(
-  breaker: OffscreenBakeCircuitBreaker,
+  breaker: OffscreenBakeCircuitBreaker | null | undefined,
   factory: unknown,
 ): void {
+  if (breaker == null) {
+    return;
+  }
   if (breaker.factory !== factory) {
     breaker.factory = factory;
     breaker.failures = 1;
@@ -4248,7 +4257,10 @@ function recordOffscreenBreakerFailure(
   }
 }
 
-function resetOffscreenBreaker(breaker: OffscreenBakeCircuitBreaker): void {
+function resetOffscreenBreaker(breaker: OffscreenBakeCircuitBreaker | null | undefined): void {
+  if (breaker == null) {
+    return;
+  }
   breaker.factory = null;
   breaker.failures = 0;
 }
@@ -11184,9 +11196,7 @@ export class ExploreScene extends Phaser.Scene {
     this.bossStageDirector.reset();
     this.clearBattleOutroState();
     this.invalidateSynergyHudBoundsCache(true);
-    this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
+    this.clearBattleBackdropCache();
     this.pendingBattleBackdropPrebake = false;
     this.releaseSettlementBackdropCanvas();
     this.chasingTrails?.clear();
@@ -11487,9 +11497,7 @@ export class ExploreScene extends Phaser.Scene {
     this.encounterGlides.clear();
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
-    this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
+    this.clearBattleBackdropCache();
     this.pendingBattleBackdropPrebake = false;
     this.releaseSettlementBackdropCanvas();
     this.invalidateSynergyHudBoundsCache(true);
@@ -21141,6 +21149,9 @@ export class ExploreScene extends Phaser.Scene {
       });
     } catch {
       inScheduleCall = false;
+      if (scheduledGen === this.battleSynergyHudBoundsRafGen) {
+        this.battleSynergyHudBoundsRafGen = scheduledGen + 1;
+      }
       return false;
     }
     inScheduleCall = false;
@@ -21148,6 +21159,9 @@ export class ExploreScene extends Phaser.Scene {
       return true;
     }
     if (typeof rafId !== 'number' || !Number.isFinite(rafId)) {
+      if (scheduledGen === this.battleSynergyHudBoundsRafGen) {
+        this.battleSynergyHudBoundsRafGen = scheduledGen + 1;
+      }
       return false;
     }
     if (scheduledGen === this.battleSynergyHudBoundsRafGen) {
@@ -21213,9 +21227,10 @@ export class ExploreScene extends Phaser.Scene {
   ): string {
     const inBattle = vm.phase === 'battle' && vm.battle !== null ? 1 : 0;
     const inOutro = this.battleOutroRemainingSec > 0 || this.battleOutroView !== null ? 1 : 0;
-    const entrancePhase = this.battleEntrance.isActive()
-      ? this.battleEntrance.getSnapshot().phase
-      : 'idle';
+    const entrancePhase =
+      this.battleEntrance?.isActive?.() === true
+        ? (this.battleEntrance.getSnapshot?.()?.phase ?? 'idle')
+        : 'idle';
     const hudVisible = battleHudAlpha > 0 ? 1 : 0;
     const modalSuppressed =
       this.baseCampOpen ||
@@ -21274,7 +21289,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private resolveCachedSynergyDomEl(kind: 'hud' | 'panel'): Element | null {
     const container = this.uiContainer;
-    if (container === null || typeof container.querySelector !== 'function') {
+    if (container == null || typeof container.querySelector !== 'function') {
       this.cachedSynergyDomContainer = null;
       this.cachedSynergyHudEl = null;
       this.cachedRelicPanelEl = null;
