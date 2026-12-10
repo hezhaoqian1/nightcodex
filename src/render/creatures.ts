@@ -3479,16 +3479,6 @@ export function getCreatureCacheStats(): CreatureCacheStats {
   };
 }
 
-function isValidCanvasContext(ctx: CanvasRenderingContext2D): boolean {
-  return (
-    ctx !== null &&
-    ctx !== undefined &&
-    typeof ctx === 'object' &&
-    typeof ctx.save === 'function' &&
-    typeof ctx.restore === 'function'
-  );
-}
-
 function hasCreatureDrawPrimitives(ctx: unknown): ctx is CanvasRenderingContext2D {
   if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
     return false;
@@ -3810,7 +3800,6 @@ function tryDrawWithSourceAtopFlash(
     releaseFlashScratch();
     return false;
   }
-  resetFlashScratchInitFailures(createElement);
 
   try {
     ctx.drawImage(
@@ -3825,8 +3814,11 @@ function tryDrawWithSourceAtopFlash(
       logicalDim,
     );
   } catch {
+    recordFlashScratchInitFailure(createElement);
+    releaseFlashScratch();
     return false;
   }
+  resetFlashScratchInitFailures(createElement);
   return true;
 }
 
@@ -3890,7 +3882,7 @@ export function drawCreature(
   timeSec = 0,
 ): void {
   if (
-    !isValidCanvasContext(ctx) ||
+    !hasCreatureDrawPrimitives(ctx) ||
     !spec ||
     typeof spec !== 'object' ||
     !Number.isFinite(size) ||
