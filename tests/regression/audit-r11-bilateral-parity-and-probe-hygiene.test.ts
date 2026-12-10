@@ -62,6 +62,7 @@ import type { BattleView } from '../../src/ui/viewModel';
 import {
   LOW_HZ_NON_COMPARABLE_TAG,
   SHOTS_ON_NON_COMPARABLE_TAG,
+  attachMeasuredHzToEnvironment,
   effectiveHzFromMedianMs,
   isLowHzFramePacing,
   isLowHzMedianMs,
@@ -88,14 +89,20 @@ import {
 } from '../../tools/playtest/probe';
 import {
   computeBaseCampRevealTimeoutMs,
+  extractEnemySpeciesIds,
   playRunOnPage,
+  resolveLeadEnemySpeciesId,
   resolveReloadPausedMs,
   validateBattleEntries,
   validateCrossRunHzComparability,
   validateRunPerfBudget,
   waitForBaseCampOpen,
 } from '../../tools/playtest/playthrough';
-import { clickSavePillAndBlur, resolveCampaignMeasuredHz } from '../../tools/playtest/campaign';
+import {
+  clickSavePillAndBlur,
+  resolveCampaignMeasuredHz,
+  runWithPerfPaused,
+} from '../../tools/playtest/campaign';
 import {
   auditPlaytestDocSyntax,
   collectCampaignHzSamples,
@@ -4789,7 +4796,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       floor: 4,
       step: 217,
       screen: 'explore',
-      lastKey: 'KeyJ',
+      lastKey: 'ArrowRight',
       msSinceLastKey: 0,
       whisper: '#217 已下探至 4F',
     });
@@ -4914,12 +4921,20 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     const multiAgg = aggregateProbeTelemetry([seg1, seg2]);
     expect(multiAgg.longTasks.gameplayEvents).toHaveLength(16);
     expect(multiAgg.longTasks.gameplayEvents!.map((e) => e.step)).toEqual(
-      Array.from({ length: 16 }, (_, i) => 201 + i),
+      Array.from({ length: 16 }, (_, i) => 205 + i),
     );
+    expect(multiAgg.longTasks.gameplayEvents!.map((e) => e.segmentIndex)).toEqual([
+      ...Array.from({ length: 6 }, () => 1),
+      ...Array.from({ length: 10 }, () => 2),
+    ]);
     expect(multiAgg.framePacing.slowFramesOver50ms).toHaveLength(16);
     expect(multiAgg.framePacing.slowFramesOver50ms!.map((e) => e.step)).toEqual(
-      Array.from({ length: 16 }, (_, i) => 201 + i),
+      Array.from({ length: 16 }, (_, i) => 205 + i),
     );
+    expect(multiAgg.framePacing.slowFramesOver50ms!.map((e) => e.segmentIndex)).toEqual([
+      ...Array.from({ length: 6 }, () => 1),
+      ...Array.from({ length: 10 }, () => 2),
+    ]);
 
     // (5b) 4a1b35cd P1: summarizeRawFrames (multi-segment merge) + in-probe summarizeFrames MUST clamp medianMs > 2000 to 1Hz (NOT 0Hz)
     const stallSegFp: FramePacingSummary = {
@@ -5022,5 +5037,1116 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       '  longTaskAttribution: [54ms @ F4 step=217 screen=explore key=ArrowRight+4ms whisper="#217 已下探至 4F"; 58ms @ F5 step=250 screen=battle(T3) key=Digit1+6ms]',
       '  slowFrameAttribution: [66.7ms @ F4 step=217 screen=explore key=ArrowRight+12ms whisper="#217 已下探至 4F"]',
     ]);
+  });
+
+  it('R20-AuditFix Part A (d8f6bab9 #1 & #2): multi-segment severity-preserving merge with segmentIndex & mode-aware causal key attribution without in-window clamping', async () => {
+    // ── Finding #1: Multi-segment reload telemetry retains severe post-reload spikes, tags 1-based segmentIndex, and sorts chronologically by (segmentIndex, startTimeMs) ──
+    const baseFp: FramePacingSummary = {
+      totalFrames: 100,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 180,
+      p95Ms: 18.0,
+      p99Ms: 55.0,
+      over20ms: 16,
+      over33ms: 16,
+      over50ms: 16,
+      droppedFramesVsMedian: 16,
+      maxExcessOverMedianMs: 163.3,
+      bootFrames: 1,
+      bootMaxFrameMs: 16.7,
+    };
+    const baseLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 16,
+      gameplayMaxMs: 55,
+      gameplayTotalMs: 880,
+      totalCount: 16,
+      maxDurationMs: 55,
+    };
+    const seg1Slow: AttributedSlowFrameEvent[] = Array.from({ length: 16 }, (_, i) => ({
+      startTimeMs: 1000 + i * 100,
+      deltaMs: 55,
+      floor: 4,
+      step: 100 + i,
+      screen: 'explore',
+      lastKey: 'ArrowRight',
+      msSinceLastKey: 2,
+      whisper: null,
+    }));
+    const seg1Lt: AttributedLongTaskEvent[] = Array.from({ length: 16 }, (_, i) => ({
+      startTimeMs: 1000 + i * 100,
+      durationMs: 55,
+      name: 'self',
+      floor: 4,
+      step: 100 + i,
+      screen: 'explore',
+      lastKey: 'ArrowRight',
+      msSinceLastKey: 2,
+      whisper: null,
+    }));
+    // Post-reload segment #2: performance.now() resets near 0 (startTimeMs=250 < seg1's 1000), severe 180ms spike on F5
+    const seg2Slow: AttributedSlowFrameEvent[] = [
+      {
+        startTimeMs: 250,
+        deltaMs: 180,
+        floor: 5,
+        step: 250,
+        screen: 'explore',
+        lastKey: 'Enter',
+        msSinceLastKey: -2,
+        whisper: null,
+      },
+    ];
+    const seg2Lt: AttributedLongTaskEvent[] = [
+      {
+        startTimeMs: 240,
+        durationMs: 180,
+        name: 'self',
+        floor: 5,
+        step: 250,
+        screen: 'explore',
+        lastKey: 'Enter',
+        msSinceLastKey: 1,
+        whisper: null,
+      },
+    ];
+    const seg1Full: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: { ...baseFp, maxFrameMs: 55, slowFramesOver50ms: seg1Slow },
+      longTasks: { ...baseLt, gameplayEvents: seg1Lt },
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [16.7, 55], bootFrameDeltas: [16.7] },
+    };
+    const seg2Severe: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: { ...baseFp, over50ms: 1, maxFrameMs: 180, slowFramesOver50ms: seg2Slow },
+      longTasks: {
+        ...baseLt,
+        gameplayCount: 1,
+        gameplayMaxMs: 180,
+        gameplayTotalMs: 180,
+        totalCount: 1,
+        maxDurationMs: 180,
+        gameplayEvents: seg2Lt,
+      },
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [16.7, 180], bootFrameDeltas: [16.7] },
+    };
+
+    // Single-segment fast path MUST NOT add segmentIndex
+    const singleSegOnly = aggregateProbeTelemetry([seg1Full]);
+    expect(singleSegOnly.framePacing.slowFramesOver50ms).toHaveLength(16);
+    expect(singleSegOnly.framePacing.slowFramesOver50ms!.every((e) => e.segmentIndex === undefined)).toBe(true);
+    expect(singleSegOnly.longTasks.gameplayEvents).toHaveLength(16);
+    expect(singleSegOnly.longTasks.gameplayEvents!.every((e) => e.segmentIndex === undefined)).toBe(true);
+
+    // Multi-segment merge: seg1 (16 x 55ms) + seg2 (1 x 180ms F5) retains the 180ms seg2 spike in BOTH arrays and sorts chronologically
+    const mergedSevere = aggregateProbeTelemetry([seg1Full, seg2Severe]);
+    expect(mergedSevere.framePacing.slowFramesOver50ms).toHaveLength(16);
+    expect(mergedSevere.longTasks.gameplayEvents).toHaveLength(16);
+
+    const lastSlow = mergedSevere.framePacing.slowFramesOver50ms![15]!;
+    expect(lastSlow).toMatchObject({
+      segmentIndex: 2,
+      startTimeMs: 250,
+      deltaMs: 180,
+      floor: 5,
+      step: 250,
+      lastKey: 'Enter',
+      msSinceLastKey: -2,
+    });
+    expect(
+      mergedSevere.framePacing.slowFramesOver50ms!.slice(0, 15).map((e) => e.segmentIndex),
+    ).toEqual(Array.from({ length: 15 }, () => 1));
+    expect(
+      mergedSevere.framePacing.slowFramesOver50ms!.slice(0, 15).map((e) => e.startTimeMs),
+    ).toEqual(Array.from({ length: 15 }, (_, i) => 1000 + i * 100));
+
+    const lastLt = mergedSevere.longTasks.gameplayEvents![15]!;
+    expect(lastLt).toMatchObject({
+      segmentIndex: 2,
+      startTimeMs: 240,
+      durationMs: 180,
+      floor: 5,
+      step: 250,
+      lastKey: 'Enter',
+      msSinceLastKey: 1,
+    });
+    expect(
+      mergedSevere.longTasks.gameplayEvents!.slice(0, 15).map((e) => e.segmentIndex),
+    ).toEqual(Array.from({ length: 15 }, () => 1));
+    expect(
+      mergedSevere.longTasks.gameplayEvents!.slice(0, 15).map((e) => e.startTimeMs),
+    ).toEqual(Array.from({ length: 15 }, (_, i) => 1000 + i * 100));
+
+    // Per-segment peak guarantee: even if seg1 has 16 x 90ms and seg2 has only 1 x 55ms, seg2's peak is still retained
+    const seg1Heavy: ProbeTelemetrySegment = {
+      ...seg1Full,
+      framePacing: {
+        ...baseFp,
+        slowFramesOver50ms: seg1Slow.map((e) => ({ ...e, deltaMs: 90 })),
+      },
+      longTasks: {
+        ...baseLt,
+        gameplayEvents: seg1Lt.map((e) => ({ ...e, durationMs: 90 })),
+      },
+    };
+    const seg2Mild: ProbeTelemetrySegment = {
+      ...seg2Severe,
+      framePacing: {
+        ...baseFp,
+        over50ms: 1,
+        slowFramesOver50ms: [{ ...seg2Slow[0]!, deltaMs: 55 }],
+      },
+      longTasks: {
+        ...baseLt,
+        gameplayCount: 1,
+        gameplayEvents: [{ ...seg2Lt[0]!, durationMs: 55 }],
+      },
+    };
+    const mergedGuaranteed = aggregateProbeTelemetry([seg1Heavy, seg2Mild]);
+    expect(mergedGuaranteed.framePacing.slowFramesOver50ms).toHaveLength(16);
+    expect(mergedGuaranteed.framePacing.slowFramesOver50ms![15]).toMatchObject({
+      segmentIndex: 2,
+      deltaMs: 55,
+      floor: 5,
+    });
+    expect(mergedGuaranteed.longTasks.gameplayEvents).toHaveLength(16);
+    expect(mergedGuaranteed.longTasks.gameplayEvents![15]).toMatchObject({
+      segmentIndex: 2,
+      durationMs: 55,
+      floor: 5,
+    });
+
+    // Total <= cap across segments keeps all tagged with 1-based segmentIndex in chronological order
+    const seg1Small: ProbeTelemetrySegment = {
+      ...seg1Full,
+      framePacing: { ...baseFp, slowFramesOver50ms: seg1Slow.slice(0, 2) },
+      longTasks: { ...baseLt, gameplayEvents: seg1Lt.slice(0, 2) },
+    };
+    const mergedSmall = aggregateProbeTelemetry([seg1Small, seg2Severe]);
+    expect(mergedSmall.framePacing.slowFramesOver50ms!.map((e) => [e.segmentIndex, e.startTimeMs])).toEqual([
+      [1, 1000],
+      [1, 1100],
+      [2, 250],
+    ]);
+    expect(mergedSmall.longTasks.gameplayEvents!.map((e) => [e.segmentIndex, e.startTimeMs])).toEqual([
+      [1, 1000],
+      [1, 1100],
+      [2, 240],
+    ]);
+
+    // >16 non-empty segments (18 segments) retains top-16 most severe segment peaks sorted by (segmentIndex, startTimeMs)
+    const eighteenSegs: ProbeTelemetrySegment[] = Array.from({ length: 18 }, (_, idx) => {
+      // Segments 3 and 12 (1-based) have mildest spikes (51ms, 52ms) and must be dropped when keeping top-16
+      const severity = idx === 2 ? 51 : idx === 11 ? 52 : 60 + idx;
+      return {
+        errors: [],
+        warnings: [],
+        framePacing: {
+          ...baseFp,
+          over50ms: 1,
+          slowFramesOver50ms: [
+            {
+              startTimeMs: 500 - idx * 10,
+              deltaMs: severity,
+              floor: 1 + (idx % 5),
+              step: 10 + idx,
+              screen: 'explore',
+              lastKey: 'Enter',
+              msSinceLastKey: 0,
+              whisper: null,
+              battleTurn: null,
+            },
+          ],
+        },
+        longTasks: {
+          ...baseLt,
+          gameplayCount: 1,
+          gameplayEvents: [
+            {
+              startTimeMs: 400 - idx * 10,
+              durationMs: severity,
+              name: 'self',
+              floor: 1 + (idx % 5),
+              step: 10 + idx,
+              screen: 'explore',
+              lastKey: 'Enter',
+              msSinceLastKey: 0,
+              whisper: null,
+              battleTurn: null,
+            },
+          ],
+        },
+        battleEntries: [],
+        rawFrames: { gameplayFrameDeltas: [16.7], bootFrameDeltas: [] },
+      };
+    });
+    const merged18 = aggregateProbeTelemetry(eighteenSegs);
+    const expectedSegIndices18 = Array.from({ length: 18 }, (_, i) => i + 1).filter(
+      (s) => s !== 3 && s !== 12,
+    );
+    expect(merged18.framePacing.slowFramesOver50ms).toHaveLength(16);
+    expect(merged18.framePacing.slowFramesOver50ms!.map((e) => e.segmentIndex)).toEqual(
+      expectedSegIndices18,
+    );
+    expect(merged18.longTasks.gameplayEvents).toHaveLength(16);
+    expect(merged18.longTasks.gameplayEvents!.map((e) => e.segmentIndex)).toEqual(
+      expectedSegIndices18,
+    );
+
+    // formatPerfAttributionLines: S{n}/ prefix when segmentIndex is set, unchanged single-segment format, and @+Xms for negative msSinceLastKey
+    expect(
+      formatPerfAttributionLines(
+        { slowFramesOver50ms: [lastSlow] },
+        { gameplayEvents: [lastLt] },
+      ),
+    ).toEqual([
+      '  longTaskAttribution: [180ms @ S2/F5 step=250 screen=explore key=Enter+1ms]',
+      '  slowFrameAttribution: [180ms @ S2/F5 step=250 screen=explore key=Enter@+2ms]',
+    ]);
+
+    // ── Finding #2: Mode-aware readZeroReflowAttribution prevents buffered in-window keys from clobbering causal keys ──
+    const floorEl = { hidden: false, textContent: '第 4/5 层', closest: () => null };
+    const stepPill = {
+      hidden: false,
+      closest: () => null,
+      querySelector: (sel: string) => {
+        if (sel === 'span') return { textContent: '步数' };
+        if (sel === 'strong') return { textContent: '217' };
+        return null;
+      },
+    };
+    probeEnv = installControlledProbeEnv({
+      querySelector: (sel: string) => (sel === '.nc-floor-badge' ? floorEl : null),
+      querySelectorAll: (sel: string) => (sel === '.nc-topbar-left .nc-meta-pill' ? [stepPill] : []),
+    });
+
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(0); // anchor prevRafTs = 1000
+    expect(probeEnv.getNow()).toBe(1000);
+
+    // Causal Enter @ 1002, buffered ArrowRight @ 1065, LongTask [1003, 1073], slow frame [1000, 1075]
+    probeEnv.advanceNow(2); // now = 1002
+    probeEnv.dispatchKeydown({ code: 'Enter', key: 'Enter' });
+    probeEnv.advanceNow(63); // now = 1065
+    probeEnv.dispatchKeydown({ code: 'ArrowRight', key: 'ArrowRight' });
+    probeEnv.advanceNow(8); // now = 1073
+    probeEnv.emitLongTask(1003, 70, 'self');
+    probeEnv.tickRaf(2); // now = 1075 -> slow frame [1000, 1075] (deltaMs = 75)
+
+    const causalTel = probeEnv.getTelemetry();
+    expect(causalTel.longTasks.gameplayEvents).toHaveLength(1);
+    expect(causalTel.longTasks.gameplayEvents![0]).toMatchObject({
+      startTimeMs: 1003,
+      durationMs: 70,
+      lastKey: 'Enter',
+      msSinceLastKey: 1,
+    });
+    expect(causalTel.framePacing.slowFramesOver50ms).toHaveLength(1);
+    expect(causalTel.framePacing.slowFramesOver50ms![0]).toMatchObject({
+      startTimeMs: 1000,
+      deltaMs: 75,
+      lastKey: 'Enter',
+      msSinceLastKey: -2,
+    });
+    expect(formatPerfAttributionLines(causalTel.framePacing, causalTel.longTasks)).toEqual([
+      '  longTaskAttribution: [70ms @ F4 step=217 screen=explore key=Enter+1ms]',
+      '  slowFrameAttribution: [75ms @ F4 step=217 screen=explore key=Enter@+2ms]',
+    ]);
+
+    // Edge cases:
+    // (a) LongTask with stale pre-start key (>500ms) + two in-window keys picks earliest in-window key with negative offset
+    await resetPerfBuffers(probeEnv.page);
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(0); // anchor at 1075
+    probeEnv.dispatchKeydown({ code: 'KeyW', key: 'w' }); // stale key @ 1075
+    probeEnv.advanceNow(600); // now = 1675 (600ms > 500ms after KeyW)
+    probeEnv.dispatchKeydown({ code: 'KeyE', key: 'e' }); // earliest in-window key @ 1675
+    probeEnv.advanceNow(30); // now = 1705
+    probeEnv.dispatchKeydown({ code: 'KeyQ', key: 'q' }); // later buffered key @ 1705
+    probeEnv.emitLongTask(1670, 70, 'self'); // [1670, 1740]: preKey KeyW is 595ms old (>500ms), earliest in-window is KeyE@1675 -> -5ms
+
+    // (b) LongTask with stale pre-start key (>500ms) and NO in-window key falls back to pre-start key
+    probeEnv.advanceNow(700); // now = 2405
+    probeEnv.emitLongTask(2340, 60, 'self'); // [2340, 2400]: KeyQ@1705 is 635ms old (>500ms), no in-window key -> KeyQ+635ms
+
+    const ltEdgeTel = probeEnv.getTelemetry();
+    expect(ltEdgeTel.longTasks.gameplayEvents).toHaveLength(2);
+    expect(ltEdgeTel.longTasks.gameplayEvents![0]).toMatchObject({
+      startTimeMs: 1670,
+      durationMs: 70,
+      lastKey: 'KeyE',
+      msSinceLastKey: -5,
+    });
+    expect(ltEdgeTel.longTasks.gameplayEvents![1]).toMatchObject({
+      startTimeMs: 2340,
+      durationMs: 60,
+      lastKey: 'KeyQ',
+      msSinceLastKey: 635,
+    });
+
+    // (c) Slow frame with NO in-window key falls back to latest key strictly before prevRafTs (> 0ms)
+    await resetPerfBuffers(probeEnv.page);
+    await markGameplayReady(probeEnv.page);
+    probeEnv.dispatchKeydown({ code: 'Space', key: ' ' }); // key @ 2405
+    probeEnv.advanceNow(15); // now = 2420
+    probeEnv.tickRaf(0); // anchor prevRafTs = 2420
+    probeEnv.tickRaf(60); // slow frame [2420, 2480], no in-window key -> Space+15ms
+    const sfFallbackTel = probeEnv.getTelemetry();
+    expect(sfFallbackTel.framePacing.slowFramesOver50ms).toHaveLength(1);
+    expect(sfFallbackTel.framePacing.slowFramesOver50ms![0]).toMatchObject({
+      startTimeMs: 2420,
+      deltaMs: 60,
+      lastKey: 'Space',
+      msSinceLastKey: 15,
+    });
+
+    // (c2) Real Chromium sync keydown LongTask (Red-Team 731eac19 P1):
+    // Previous step ArrowRight @ 3000ms (<= 500ms prior), causal Enter dispatched at WillProcessTask + 0.2ms (3100.2ms)
+    // for LongTask [3100.0, 3155.0], plus sub-0.005ms negative offset normalizing `-0` to `+0`.
+    await resetPerfBuffers(probeEnv.page);
+    await markGameplayReady(probeEnv.page);
+    probeEnv.advanceNow(3000 - probeEnv.getNow());
+    probeEnv.dispatchKeydown({ code: 'ArrowRight', key: 'ArrowRight' }); // prior step @ 3000.0
+    probeEnv.advanceNow(100.2); // now = 3100.2 (0.2ms after LongTask WillProcessTask start 3100.0)
+    probeEnv.dispatchKeydown({ code: 'Enter', key: 'Enter' });
+    probeEnv.emitLongTask(3100, 55, 'self');
+    // Sub-0.005ms negative delta (-0.001ms) must normalize `-0` to `+0`
+    probeEnv.advanceNow(299.801); // now = 3400.001 (0.001ms after LongTask start 3400.0)
+    probeEnv.dispatchKeydown({ code: 'KeyJ', key: 'j' });
+    probeEnv.emitLongTask(3400, 52, 'self');
+    const syncKeydownTel = probeEnv.getTelemetry();
+    expect(syncKeydownTel.longTasks.gameplayEvents).toHaveLength(2);
+    expect(syncKeydownTel.longTasks.gameplayEvents![0]).toMatchObject({
+      startTimeMs: 3100,
+      durationMs: 55,
+      lastKey: 'Enter',
+      msSinceLastKey: -0.2,
+    });
+    expect(syncKeydownTel.longTasks.gameplayEvents![1]).toMatchObject({
+      startTimeMs: 3400,
+      durationMs: 52,
+      lastKey: 'KeyJ',
+      msSinceLastKey: 0,
+    });
+    expect(Object.is(syncKeydownTel.longTasks.gameplayEvents![1]!.msSinceLastKey, 0)).toBe(true);
+    expect(
+      formatPerfAttributionLines({}, { gameplayEvents: [syncKeydownTel.longTasks.gameplayEvents![0]!] }),
+    ).toEqual(['  longTaskAttribution: [55ms @ F4 step=217 screen=explore key=Enter@+0.2ms]']);
+
+    // (d) Core [R95-1][P2] + [R95-2][P2] + Red-Team 731eac19 P2:
+    // sub-0.5Hz effectiveHz / measuredHz clamps to 1Hz (not 0Hz) & medianMs=Infinity returns 0Hz (not 1Hz)
+    expect(resolveEffectiveMeasuredHz({ medianMs: undefined, effectiveHz: 0.4 })).toBe(1);
+    expect(resolveEffectiveMeasuredHz({ medianMs: 16.7, effectiveHz: 0.4 })).toBe(1);
+    expect(isLowHzFramePacing({ medianMs: undefined, effectiveHz: 0.4 })).toBe(true);
+    const lowHzEnv = attachMeasuredHzToEnvironment(
+      {
+        gitSha: 'deadbeef',
+        chromeVersion: '130.0',
+        gpuDisabled: true,
+        rendererMode: 'software-60hz',
+        viewport: '1280x720',
+        devicePixelRatio: 1,
+      },
+      0.4,
+    );
+    expect(lowHzEnv.measuredHz).toBe(1);
+    expect(lowHzEnv.lowHzWarning).toContain('measured 1Hz < 50Hz');
+    const infSegA: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: {
+        totalFrames: 2,
+        medianMs: Number.POSITIVE_INFINITY,
+        effectiveHz: 0,
+        maxFrameMs: Number.POSITIVE_INFINITY,
+        p95Ms: Number.POSITIVE_INFINITY,
+        p99Ms: Number.POSITIVE_INFINITY,
+        over20ms: 2,
+        over33ms: 2,
+        over50ms: 2,
+        droppedFramesVsMedian: 0,
+        maxExcessOverMedianMs: 0,
+        bootFrames: 0,
+        bootMaxFrameMs: 0,
+      },
+      longTasks: {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 0,
+        gameplayMaxMs: 0,
+        gameplayTotalMs: 0,
+        totalCount: 0,
+        maxDurationMs: 0,
+      },
+      battleEntries: [],
+      rawFrames: {
+        gameplayFrameDeltas: [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
+        bootFrameDeltas: [],
+      },
+    };
+    const mergedInf = aggregateProbeTelemetry([infSegA, infSegA]);
+    expect(mergedInf.framePacing.effectiveHz).toBe(0);
+  });
+
+  it('R21-AuditFix (#21): single-segment top-16 spike retention, Run 2 post-embark perf pause + wall alignment, multi-seed & macro-mean validateBattleEntries, and sparse battle.enemies guard', async () => {
+    // ── (1) Finding #2 [P1]: Single-segment 16-event cap preserves late severe spikes without hot-path DOM overhead ──
+    let domQueryCount = 0;
+    const floorEl = { hidden: false, textContent: '第 4/5 层', closest: () => null };
+    const stepPill = {
+      hidden: false,
+      closest: () => null,
+      querySelector: (sel: string) => {
+        if (sel === 'span') return { textContent: '步数' };
+        if (sel === 'strong') return { textContent: '300' };
+        return null;
+      },
+    };
+    probeEnv = installControlledProbeEnv({
+      querySelector: (sel: string) => {
+        domQueryCount += 1;
+        return sel === '.nc-floor-badge' ? floorEl : null;
+      },
+      querySelectorAll: (sel: string) => {
+        domQueryCount += 1;
+        return sel === '.nc-topbar-left .nc-meta-pill' ? [stepPill] : [];
+      },
+    });
+
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(0); // anchor prevRafTs = 1000
+    const expectedSlowStarts16: number[] = [];
+    for (let i = 0; i < 16; i += 1) {
+      expectedSlowStarts16.push(probeEnv.getNow());
+      probeEnv.tickRaf(51);
+    }
+    const queriesAfter16 = domQueryCount;
+    expect(queriesAfter16).toBeGreaterThan(0);
+
+    // 17th (51ms == min 51ms) & 18th (50.5ms < min 51ms): MUST skip with ZERO extra DOM queries!
+    probeEnv.tickRaf(51);
+    probeEnv.tickRaf(50.5);
+    expect(domQueryCount).toBe(queriesAfter16);
+    const afterLightFrames = probeEnv.getTelemetry();
+    expect(afterLightFrames.framePacing.over50ms).toBe(18);
+    expect(afterLightFrames.framePacing.slowFramesOver50ms).toHaveLength(16);
+    expect(afterLightFrames.framePacing.slowFramesOver50ms!.every((e) => e.deltaMs === 51)).toBe(true);
+
+    // 19th (250ms) & 20th (120ms): MUST read zero-reflow attribution, evict 2 lightest 51ms frames, and stay chronological!
+    const severe250Start = probeEnv.getNow();
+    probeEnv.dispatchKeydown({ code: 'Enter', key: 'Enter' });
+    probeEnv.tickRaf(250);
+    const severe120Start = probeEnv.getNow();
+    probeEnv.dispatchKeydown({ code: 'KeyJ', key: 'j' });
+    probeEnv.tickRaf(120);
+    expect(domQueryCount).toBeGreaterThan(queriesAfter16);
+
+    const severeSlowTel = probeEnv.getTelemetry();
+    expect(severeSlowTel.framePacing.over50ms).toBe(20);
+    expect(severeSlowTel.framePacing.slowFramesOver50ms).toHaveLength(16);
+    expect(
+      severeSlowTel.framePacing.slowFramesOver50ms!.slice(0, 14).map((e) => e.startTimeMs),
+    ).toEqual(expectedSlowStarts16.slice(0, 14));
+    expect(severeSlowTel.framePacing.slowFramesOver50ms![14]).toMatchObject({
+      startTimeMs: severe250Start,
+      deltaMs: 250,
+      lastKey: 'Enter',
+    });
+    expect(severeSlowTel.framePacing.slowFramesOver50ms![15]).toMatchObject({
+      startTimeMs: severe120Start,
+      deltaMs: 120,
+      lastKey: 'KeyJ',
+    });
+    for (let i = 1; i < severeSlowTel.framePacing.slowFramesOver50ms!.length; i += 1) {
+      expect(severeSlowTel.framePacing.slowFramesOver50ms![i]!.startTimeMs).toBeGreaterThanOrEqual(
+        severeSlowTel.framePacing.slowFramesOver50ms![i - 1]!.startTimeMs,
+      );
+    }
+
+    // In-probe summarizeLongTasks: 16 x 51ms + 17th 250ms + 18th 130ms + paused 400ms (must be filtered)
+    await resetPerfBuffers(probeEnv.page);
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(0);
+    const ltBase = probeEnv.getNow() + 100;
+    for (let i = 0; i < 16; i += 1) {
+      probeEnv.advanceNow(100);
+      probeEnv.emitLongTask(ltBase + i * 100, 51, 'self');
+    }
+    const lt250Start = ltBase + 16 * 100;
+    probeEnv.advanceNow(lt250Start - probeEnv.getNow() - 2);
+    probeEnv.dispatchKeydown({ code: 'KeyK', key: 'k' });
+    probeEnv.emitLongTask(lt250Start, 250, 'self');
+    const lt130Start = lt250Start + 400;
+    probeEnv.advanceNow(lt130Start - probeEnv.getNow() - 1);
+    probeEnv.dispatchKeydown({ code: 'KeyL', key: 'l' });
+    probeEnv.emitLongTask(lt130Start, 130, 'self');
+
+    // Paused 400ms LongTask MUST remain excluded even though 400ms > 250ms!
+    probeEnv.advanceNow(200);
+    await pausePerfRecording(probeEnv.page);
+    const pausedLtStart = probeEnv.getNow() + 5;
+    probeEnv.advanceNow(410);
+    probeEnv.emitLongTask(pausedLtStart, 400, 'self');
+    const resumePausedLt = resumePerfRecordingWithStatus(probeEnv.page, 600);
+    probeEnv.tickRaf(16.7);
+    probeEnv.tickRaf(16.7);
+    await expect(resumePausedLt).resolves.toBe(true);
+
+    const ltTel = probeEnv.getTelemetry();
+    expect(ltTel.longTasks.gameplayCount).toBe(18);
+    expect(ltTel.longTasks.gameplayMaxMs).toBe(250);
+    expect(ltTel.longTasks.gameplayEvents).toHaveLength(16);
+    expect(ltTel.longTasks.gameplayEvents!.slice(0, 14).map((e) => e.startTimeMs)).toEqual(
+      Array.from({ length: 14 }, (_, i) => ltBase + i * 100),
+    );
+    expect(ltTel.longTasks.gameplayEvents![14]).toMatchObject({
+      startTimeMs: lt250Start,
+      durationMs: 250,
+      lastKey: 'KeyK',
+    });
+    expect(ltTel.longTasks.gameplayEvents![15]).toMatchObject({
+      startTimeMs: lt130Start,
+      durationMs: 130,
+      lastKey: 'KeyL',
+    });
+    expect(ltTel.longTasks.gameplayEvents!.some((e) => e.durationMs === 400)).toBe(false);
+
+    // Single-segment aggregateProbeTelemetry([seg17]): retains top-16 by severity, restores (startTimeMs, originalOrder), NO segmentIndex!
+    const seg17Slow: AttributedSlowFrameEvent[] = [
+      ...Array.from({ length: 16 }, (_, i): AttributedSlowFrameEvent => ({
+        startTimeMs: 1000 + i * 100,
+        deltaMs: 51,
+        floor: 4,
+        step: 10 + i,
+        screen: 'explore',
+        lastKey: 'ArrowRight',
+        msSinceLastKey: 2,
+        whisper: null,
+      })),
+      {
+        startTimeMs: 2600,
+        deltaMs: 250,
+        floor: 5,
+        step: 99,
+        screen: 'battle',
+        lastKey: 'Enter',
+        msSinceLastKey: -1,
+        whisper: null,
+        battleTurn: 1,
+      },
+    ];
+    const seg17Lt: AttributedLongTaskEvent[] = [
+      ...Array.from({ length: 16 }, (_, i): AttributedLongTaskEvent => ({
+        startTimeMs: 1000 + i * 100,
+        durationMs: 51,
+        name: 'self',
+        floor: 4,
+        step: 10 + i,
+        screen: 'explore',
+        lastKey: 'ArrowRight',
+        msSinceLastKey: 2,
+        whisper: null,
+      })),
+      {
+        startTimeMs: 2600,
+        durationMs: 250,
+        name: 'self',
+        floor: 5,
+        step: 99,
+        screen: 'battle',
+        lastKey: 'Enter',
+        msSinceLastKey: 1,
+        whisper: null,
+        battleTurn: 1,
+      },
+    ];
+    const seg17: ProbeTelemetrySegment = {
+      errors: [],
+      warnings: [],
+      framePacing: {
+        totalFrames: 120,
+        medianMs: 16.7,
+        effectiveHz: 60,
+        maxFrameMs: 250,
+        p95Ms: 51,
+        p99Ms: 250,
+        over20ms: 17,
+        over33ms: 17,
+        over50ms: 17,
+        droppedFramesVsMedian: 17,
+        maxExcessOverMedianMs: 233.3,
+        bootFrames: 1,
+        bootMaxFrameMs: 16.7,
+        slowFramesOver50ms: seg17Slow,
+      },
+      longTasks: {
+        supported: true,
+        bootCount: 0,
+        bootMaxMs: 0,
+        gameplayCount: 17,
+        gameplayMaxMs: 250,
+        gameplayTotalMs: 16 * 51 + 250,
+        totalCount: 17,
+        maxDurationMs: 250,
+        gameplayEvents: seg17Lt,
+      },
+      battleEntries: [],
+      rawFrames: { gameplayFrameDeltas: [16.7, 250], bootFrameDeltas: [16.7] },
+    };
+    const single17Agg = aggregateProbeTelemetry([seg17]);
+    expect(single17Agg.framePacing.slowFramesOver50ms).toHaveLength(16);
+    expect(single17Agg.framePacing.slowFramesOver50ms!.every((e) => e.segmentIndex === undefined)).toBe(
+      true,
+    );
+    expect(single17Agg.framePacing.slowFramesOver50ms!.slice(0, 15).map((e) => e.startTimeMs)).toEqual(
+      Array.from({ length: 15 }, (_, i) => 1000 + i * 100),
+    );
+    expect(single17Agg.framePacing.slowFramesOver50ms![15]).toMatchObject({
+      startTimeMs: 2600,
+      deltaMs: 250,
+      floor: 5,
+    });
+    expect(single17Agg.longTasks.gameplayEvents).toHaveLength(16);
+    expect(single17Agg.longTasks.gameplayEvents!.every((e) => e.segmentIndex === undefined)).toBe(true);
+    expect(single17Agg.longTasks.gameplayEvents!.slice(0, 15).map((e) => e.startTimeMs)).toEqual(
+      Array.from({ length: 15 }, (_, i) => 1000 + i * 100),
+    );
+    expect(single17Agg.longTasks.gameplayEvents![15]).toMatchObject({
+      startTimeMs: 2600,
+      durationMs: 250,
+      floor: 5,
+    });
+
+    probeEnv.restore();
+    probeEnv = null;
+
+    // ── (2) Finding #3 [P1]: playRunOnPage initialWallStartMs + initialHarnessPausedMs alignment ──
+    const shadow = createShadowRun(42, 5);
+    const makeExploreDom = (st: RunState): DomSnapshot => ({
+      ready: true,
+      floorBadgeText: `第 ${st.floor}/${st.maxFloors} 层`,
+      floor: st.floor,
+      maxFloors: st.maxFloors,
+      stepCount: st.stats.stepsTaken,
+      relicCount: st.relics.length,
+      relicIds: st.relics.map((r) => r.id),
+      codexPactedCount: st.codex.pactedSpeciesCount,
+      minimapHidden: st.phase !== 'explore',
+      playerX: st.dungeon.playerPos.x,
+      playerY: st.dungeon.playerPos.y,
+      motionBtnText: '动画：完整',
+      motionBtnTitle: '',
+      motionAttr: 'full',
+      osReducedMedia: false,
+      bindingBarVisible: false,
+      bindingTargetName: '',
+      bindingChancePct: null,
+      conditionPillState: 'hidden',
+      battleChasePillVisible: false,
+      baseCampOpen: false,
+      shrineOpen: false,
+      sanctuaryOpen: false,
+      vaultOpen: false,
+      altarOpen: false,
+      eliteTrialOpen: false,
+      pactReplaceOpen: false,
+      settlementOpen: false,
+      settlementOutcome: null,
+      partySlots: st.party.members.map((m, idx) => ({
+        index: idx,
+        empty: false,
+        active: idx === st.party.activeIndex,
+        name: CONTENT_PACK.species.find((sp) => sp.id === m.speciesId)?.name ?? m.speciesId,
+        hpText: `${m.hp}/${m.maxHp}`,
+        hp: m.hp,
+        maxHp: m.maxHp,
+      })),
+    });
+    const fp60Clean: FramePacingSummary = {
+      totalFrames: 60,
+      medianMs: 16.67,
+      effectiveHz: 60,
+      maxFrameMs: 16.7,
+      p95Ms: 16.7,
+      p99Ms: 16.7,
+      over20ms: 0,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.03,
+      bootFrames: 5,
+      bootMaxFrameMs: 16.7,
+    };
+    const ltClean: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const wallMockPage = {
+      evaluate: async <T,>(expr: string): Promise<T> => {
+        if (expr.includes('readDom')) return makeExploreDom(shadow) as unknown as T;
+        if (expr.includes('readUiLayoutOverflows')) return [] as unknown as T;
+        if (expr.includes('getTelemetrySegment')) {
+          return {
+            errors: [],
+            framePacing: fp60Clean,
+            longTasks: ltClean,
+            battleEntries: [],
+            resumeTimeoutCount: 0,
+            rawFrames: {
+              gameplayFrameDeltas: Array.from({ length: 60 }, () => 16.67),
+              bootFrameDeltas: [],
+            },
+          } as unknown as T;
+        }
+        return true as unknown as T;
+      },
+      pressKey: async (): Promise<void> => {},
+      waitAnimationFrame: async (): Promise<void> => {},
+      captureScreenshot: async (): Promise<void> => {},
+      getCdpErrors: () => [],
+      getCdpWarnings: () => [],
+    } as unknown as CdpPage;
+
+    vi.useFakeTimers();
+    let alignedRunSummary: Awaited<ReturnType<typeof playRunOnPage>>;
+    try {
+      vi.setSystemTime(100_000);
+      const run2GameplayStartMs = Date.now();
+      // Simulate 120ms live embark + 90ms paused post-embark verification before playRunOnPage starts
+      vi.advanceTimersByTime(210);
+      const runPromise = playRunOnPage({
+        page: wallMockPage,
+        initialShadow: shadow,
+        seed: 42,
+        floors: 5,
+        preset: 'normal',
+        runLabel: 'r21-run2-aligned',
+        motionVerification: {
+          preset: 'normal',
+          passed: true,
+          motionBtnText: '动画：完整',
+          motionBtnTitle: '',
+          motionAttr: 'full',
+          osReducedMedia: false,
+          notes: [],
+        },
+        stopAfterFloor: null,
+        targetFloor: 1,
+        maxSteps: 5,
+        screenshotsDir: null,
+        initialWallStartMs: run2GameplayStartMs,
+        initialHarnessPausedMs: 90,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      alignedRunSummary = await runPromise;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(alignedRunSummary.wallDurationMs).toBeGreaterThanOrEqual(210);
+    expect(alignedRunSummary.gameplayWallDurationMs).toBe(
+      Math.max(
+        0,
+        alignedRunSummary.wallDurationMs -
+          alignedRunSummary.screenshotPausedMs -
+          (alignedRunSummary.canvasCheckPausedMs ?? 0) -
+          (alignedRunSummary.layoutCheckPausedMs ?? 0) -
+          alignedRunSummary.reloadPausedMs -
+          90,
+      ),
+    );
+    expect(alignedRunSummary.gameplayWallDurationMs).toBeLessThan(alignedRunSummary.wallDurationMs);
+
+    // ── (3) Finding #4 [P1]: Multi-seed grouping prevents regression masking & per-run macro mean fixes 2:1 weighting ──
+    const mkEntry60 = (
+      entranceDurationMs: number,
+      opts?: { readonly isBoss?: boolean; readonly battleIndex?: number; readonly expectedTotalMs?: number },
+    ) => ({
+      battleIndex: opts?.battleIndex ?? 1,
+      segmentBattleIndex: opts?.battleIndex ?? 1,
+      floor: opts?.isBoss ? 5 : 1,
+      isBoss: opts?.isBoss ?? false,
+      speciesId: opts?.isBoss ? 'boss_alpha' : 'corrode_moss',
+      expectedTotalMs: opts?.expectedTotalMs ?? (opts?.isBoss ? 1560 : 1020),
+      expectedInputUnlockMs: opts?.expectedTotalMs ?? (opts?.isBoss ? 1560 : 1020),
+      hudVisibleMs: entranceDurationMs - 10,
+      entranceDurationMs,
+      frameCount: 30,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 17.2,
+      p95FrameMs: 17.0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.5,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    });
+
+    // (3a) Multi-seed masking: seed=42 ui-reduced is 300ms faster, seed=101 ui-reduced is 60ms SLOWER!
+    const multiSeedMaskErrs = validateBattleEntries(
+      [
+        {
+          seed: 42,
+          runLabel: 'seed42-normal-run1',
+          motion: 'normal',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1020)],
+        },
+        {
+          seed: 42,
+          runLabel: 'seed42-ui-reduced-run1',
+          motion: 'ui-reduced',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(720, { expectedTotalMs: 840 })],
+        },
+        {
+          seed: 101,
+          runLabel: 'seed101-normal-run1',
+          motion: 'normal',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1020)],
+        },
+        {
+          seed: 101,
+          runLabel: 'seed101-ui-reduced-run1',
+          motion: 'ui-reduced',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1080, { expectedTotalMs: 840 })],
+        },
+      ],
+      'both',
+    );
+    expect(
+      multiSeedMaskErrs.some(
+        (e) => e.startsWith('motion=both (seed=101):') && e.includes('ui-reduced'),
+      ),
+    ).toBe(true);
+    expect(multiSeedMaskErrs.some((e) => e.includes('seed=42'))).toBe(false);
+
+    // (3b) Multi-seed os-reduced drift masking + falsy finite seed=0 support
+    const multiSeedOsMaskErrs = validateBattleEntries(
+      [
+        {
+          seed: 0,
+          runLabel: 'seed0-normal-run1',
+          motion: 'normal',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1020)],
+        },
+        {
+          seed: 0,
+          runLabel: 'seed0-os-reduced-run1',
+          motion: 'os-reduced',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(820)],
+        },
+        {
+          seed: 1,
+          runLabel: 'seed1-normal-run1',
+          motion: 'normal',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1020)],
+        },
+        {
+          seed: 1,
+          runLabel: 'seed1-os-reduced-run1',
+          motion: 'os-reduced',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1140)],
+        },
+      ],
+      'both',
+    );
+    expect(
+      multiSeedOsMaskErrs.some(
+        (e) => e.startsWith('motion=both (seed=0):') && e.includes('os-reduced'),
+      ),
+    ).toBe(true);
+    expect(multiSeedOsMaskErrs.some((e) => e.includes('seed=1'))).toBe(false);
+
+    // (3c) Single seed keeps backward-compatible 'motion=both:' prefix (without '(seed=...)')
+    const singleSeedBackwardCompatErrs = validateBattleEntries(
+      [
+        {
+          seed: 42,
+          runLabel: 'seed42-normal-run1',
+          motion: 'normal',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1020)],
+        },
+        {
+          seed: 42,
+          runLabel: 'seed42-ui-reduced-run1',
+          motion: 'ui-reduced',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1050, { expectedTotalMs: 840 })],
+        },
+      ],
+      'both',
+    );
+    expect(
+      singleSeedBackwardCompatErrs.some(
+        (e) => e.startsWith('motion=both:') && !e.includes('seed=42'),
+      ),
+    ).toBe(true);
+
+    // (3d) --verify-determinism 2:1 weighting repro: per-run macro mean vs pooled micro mean
+    // normal-run1 = [1000] (mean 1000), normal-run2 = [1300, 1300, 1300, 1300] (mean 1300)
+    // Micro mean = (1000 + 5200)/5 = 1240ms; Macro mean = (1000 + 1300)/2 = 1150ms!
+    // ui-reduced = [1200]: fails against macro 1150ms (micro 1240ms would falsely PASS!)
+    // os-reduced = [1040]: passes against macro 1150ms (|1040-1150|=110 <= 150; micro 1240ms would falsely FAIL!)
+    const determinismWeightErrs = validateBattleEntries(
+      [
+        {
+          seed: 42,
+          runLabel: 'seed42-normal-run1',
+          motion: 'normal',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1000, { battleIndex: 1 })],
+        },
+        {
+          seed: 42,
+          runLabel: 'seed42-normal-run2',
+          motion: 'normal',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [
+            mkEntry60(1300, { battleIndex: 1 }),
+            mkEntry60(1300, { battleIndex: 2 }),
+            mkEntry60(1300, { battleIndex: 3 }),
+            mkEntry60(1300, { battleIndex: 4 }),
+          ],
+        },
+        {
+          seed: 42,
+          runLabel: 'seed42-ui-reduced-run1',
+          motion: 'ui-reduced',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1200, { expectedTotalMs: 840 })],
+        },
+        {
+          seed: 42,
+          runLabel: 'seed42-os-reduced-run1',
+          motion: 'os-reduced',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1040)],
+        },
+      ],
+      'both',
+    );
+    expect(
+      determinismWeightErrs.some(
+        (e) => e.includes('ui-reduced') && e.includes('(1200ms)') && e.includes('(1150ms)'),
+      ),
+    ).toBe(true);
+    expect(determinismWeightErrs.some((e) => e.includes('os-reduced'))).toBe(false);
+
+    // (3e) Runs with 0 comparable entries in a pool are NOT counted in that pool's macro mean
+    const partialPoolErrs = validateBattleEntries(
+      [
+        {
+          seed: 42,
+          runLabel: 'seed42-normal-run1',
+          motion: 'normal',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [
+            mkEntry60(1000, { battleIndex: 1 }),
+            mkEntry60(1000, { battleIndex: 2 }),
+            mkEntry60(1500, { battleIndex: 3, isBoss: true }),
+          ],
+        },
+        {
+          seed: 42,
+          runLabel: 'seed42-normal-run2',
+          motion: 'normal',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [mkEntry60(1600, { battleIndex: 1, isBoss: true })],
+        },
+        {
+          seed: 42,
+          runLabel: 'seed42-ui-reduced-run1',
+          motion: 'ui-reduced',
+          framePacing: { medianMs: 16.7, effectiveHz: 60 },
+          battleEntries: [
+            mkEntry60(950, { battleIndex: 1, expectedTotalMs: 840 }),
+            mkEntry60(1560, { battleIndex: 2, isBoss: true, expectedTotalMs: 1560 }),
+          ],
+        },
+      ],
+      'both',
+    );
+    // Non-boss normal macro mean = 1000 (run2 has 0 non-boss entries -> excluded), ui=950 < 1000 PASS
+    // Boss normal macro mean = (1500+1600)/2 = 1550, ui=1560 >= 1550 FAIL
+    expect(partialPoolErrs.some((e) => e.includes('mean normal battle entrance'))).toBe(false);
+    expect(
+      partialPoolErrs.some(
+        (e) => e.includes('mean boss battle entrance') && e.includes('(1560ms)') && e.includes('(1550ms)'),
+      ),
+    ).toBe(true);
+
+    // ── (2b) Finding #3 [P1]: runWithPerfPaused pauses before harness work, resumes in finally even on throw, and reports pausedMs ──
+    const pauseEvents: string[] = [];
+    const pauseMockPage = {
+      evaluate: async (expr: string): Promise<unknown> => {
+        if (expr.includes('pausePerfRecording')) {
+          pauseEvents.push('pause');
+          return 1;
+        }
+        if (expr.includes('resumePerfRecording')) {
+          pauseEvents.push('resume');
+          return true;
+        }
+        return undefined;
+      },
+    } as unknown as CdpPage;
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(200_000);
+      const okPaused = await runWithPerfPaused(pauseMockPage, async () => {
+        pauseEvents.push('work');
+        vi.advanceTimersByTime(75);
+        return 'verified';
+      });
+      expect(okPaused).toEqual({ result: 'verified', pausedMs: 75 });
+      expect(pauseEvents).toEqual(['pause', 'work', 'resume']);
+
+      pauseEvents.length = 0;
+      await expect(
+        runWithPerfPaused(pauseMockPage, async () => {
+          pauseEvents.push('work_throw');
+          throw new Error('harness_verify_boom');
+        }),
+      ).rejects.toThrow('harness_verify_boom');
+      expect(pauseEvents).toEqual(['pause', 'work_throw', 'resume']);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // ── (4) Finding #5b [P1]: sparse battle.enemies null/undefined slots never throw or drop non-lead speciesId ──
+    const sparseEnemies = [
+      undefined,
+      { speciesId: 'corrode_moss' },
+      null,
+      { speciesId: 'echo_eave' },
+    ];
+    expect(resolveLeadEnemySpeciesId(sparseEnemies)).toBe('corrode_moss');
+    expect(resolveLeadEnemySpeciesId([undefined, null])).toBe('');
+    expect(resolveLeadEnemySpeciesId(undefined)).toBe('');
+    expect(extractEnemySpeciesIds(sparseEnemies)).toEqual(['corrode_moss', 'echo_eave']);
+    expect(extractEnemySpeciesIds(null)).toEqual([]);
   });
 });

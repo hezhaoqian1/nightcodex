@@ -7331,13 +7331,17 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(
         canTriggerMidRunReload({
           ...baseExplore,
-          pendingBattleReward: { encounterId: 'enc_f1_elite_rust', source: 'elite', relicIds: [] },
+          pendingBattleReward: {
+            encounterId: 'enc_f1_elite_rust',
+            source: 'elite',
+            relicIds: [CONTENT_PACK.relics[0]!.id],
+          },
         }),
       ).toBe(false);
       expect(
         canTriggerMidRunReload({
           ...baseExplore,
-          pendingShrineOffer: { shrineId: 'shrine_1', relicIds: [] },
+          pendingShrineOffer: { shrineId: 'shrine_1', relicIds: [CONTENT_PACK.relics[0]!.id] },
         }),
       ).toBe(false);
       expect(
@@ -7938,7 +7942,20 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(
         canTriggerMidRunReload({
           ...altarSeedState!,
+          eliteTrialMode: true,
           pendingEliteTrialId: 'trial_f1_0',
+          dungeon: {
+            ...altarSeedState!.dungeon,
+            eliteTrials: [
+              {
+                id: 'trial_f1_0',
+                pos: { x: 1, y: 1 },
+                kind: 'ember_crucible',
+                rewardKind: 'rare_relic',
+                resolved: false,
+              },
+            ],
+          },
         }),
       ).toBe(false);
       // Healthy party accepts altar (`Digit1` / `'offer'`) -> resolves cleanly with ZERO action_ignored
@@ -9008,6 +9025,168 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
           compatChipsCount: 2,
         }).relicSynergyActiveCount,
       ).toBe(2);
+    });
+
+    it('[R21-AuditFix #5a] decideExploreAction modal priority matches src/sim/index.ts drainable precedence (BattleReward -> ShrineOffer -> Altar -> EliteTrial -> Vault -> Sanctuary) with zero action_ignored', () => {
+      const validRelicIds = CONTENT_PACK.relics.slice(0, 5).map((r) => r.id);
+      expect(validRelicIds).toHaveLength(5);
+
+      const base = createShadowRun(42, 5);
+      const altarNode = {
+        id: 'altar_dual_0',
+        pos: { ...base.dungeon.playerPos },
+        kind: 'vitality_pact' as const,
+        hpCostPct: 25,
+        used: false,
+      };
+      const trialNode = {
+        id: 'trial_dual_0',
+        pos: { ...base.dungeon.playerPos },
+        kind: 'ember_crucible' as const,
+        rewardKind: 'rare_relic' as const,
+        resolved: false,
+      };
+      const vaultNode = {
+        id: 'vault_dual_0',
+        pos: { ...base.dungeon.playerPos },
+        opened: false,
+        rarity: 'rare' as const,
+        alertRadius: 4,
+      };
+      const sanctuaryNode = {
+        id: 'sanctuary_dual_0',
+        pos: { ...base.dungeon.playerPos },
+        used: false,
+      };
+      const baseWithNodes: RunState = {
+        ...base,
+        phase: 'explore',
+        altarMode: true,
+        eliteTrialMode: true,
+        vaultMode: true,
+        sanctuaryMode: true,
+        battleRewardMode: true,
+        shrineChoiceMode: true,
+        dungeon: {
+          ...base.dungeon,
+          altars: [altarNode],
+          eliteTrials: [trialNode],
+          vaults: [vaultNode],
+          sanctuaries: [sanctuaryNode],
+        },
+      };
+
+      // (a) BattleReward (2 relics) + ShrineOffer (3 relics):
+      // src/sim/index.ts:7228-7280 consumes pendingBattleReward BEFORE pendingShrineOffer!
+      // Before R21-AuditFix, strategy.ts checked ShrineOffer first and could pick optionIndex=2 -> invalid_reward_option!
+      const battleRewardAndShrine: RunState = {
+        ...baseWithNodes,
+        pendingBattleReward: {
+          encounterId: 'enc_dual_a',
+          source: 'elite',
+          relicIds: [validRelicIds[0]!, validRelicIds[1]!],
+        },
+        pendingShrineOffer: {
+          shrineId: 'shrine_dual_a',
+          relicIds: [validRelicIds[2]!, validRelicIds[3]!, validRelicIds[4]!],
+        },
+      };
+      const planA1 = decideExploreAction(battleRewardAndShrine, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planA1.simInput.type).toBe('choose_reward');
+      expect(planA1.reason.startsWith('battle_reward_')).toBe(true);
+      if (planA1.simInput.type === 'choose_reward') {
+        expect(planA1.simInput.optionIndex).toBeLessThan(2);
+      }
+      const afterA1 = stepShadow(battleRewardAndShrine, planA1.simInput);
+      expect(afterA1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterA1.pendingBattleReward).toBeUndefined();
+      expect(afterA1.pendingShrineOffer).toBeDefined();
+
+      const planA2 = decideExploreAction(afterA1, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planA2.simInput.type).toBe('choose_reward');
+      expect(planA2.reason.startsWith('shrine_')).toBe(true);
+      const afterA2 = stepShadow(afterA1, planA2.simInput);
+      expect(afterA2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterA2.pendingShrineOffer).toBeUndefined();
+
+      // (b) BattleReward + Vault: handleChooseVault rejects battle_reward_pending, while choose_reward drains BattleReward first -> Vault drains cleanly next!
+      const rewardAndVault: RunState = {
+        ...baseWithNodes,
+        pendingBattleReward: {
+          encounterId: 'enc_dual_b',
+          source: 'elite',
+          relicIds: validRelicIds.slice(0, 2),
+        },
+        pendingVaultId: vaultNode.id,
+      };
+      const planB1 = decideExploreAction(rewardAndVault, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planB1.simInput.type).toBe('choose_reward');
+      const afterB1 = stepShadow(rewardAndVault, planB1.simInput);
+      expect(afterB1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterB1.pendingBattleReward).toBeUndefined();
+      expect(afterB1.pendingVaultId).toBe(vaultNode.id);
+
+      const planB2 = decideExploreAction(afterB1, { stepsOnFloor: 5, battlesOnFloor: 1 });
+      expect(planB2.simInput.type).toBe('choose_vault');
+      const afterB2 = stepShadow(afterB1, planB2.simInput);
+      expect(afterB2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterB2.pendingVaultId).toBeUndefined();
+
+      // (c) ShrineOffer + Sanctuary: handleChooseSanctuary rejects shrine_offer_pending, while choose_reward drains ShrineOffer first -> Sanctuary drains cleanly next!
+      const shrineAndSanctuary: RunState = {
+        ...baseWithNodes,
+        pendingShrineOffer: {
+          shrineId: 'shrine_dual_c',
+          relicIds: validRelicIds.slice(0, 3),
+        },
+        pendingSanctuaryId: sanctuaryNode.id,
+      };
+      const planC1 = decideExploreAction(shrineAndSanctuary, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planC1.simInput.type).toBe('choose_reward');
+      const afterC1 = stepShadow(shrineAndSanctuary, planC1.simInput);
+      expect(afterC1.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterC1.pendingShrineOffer).toBeUndefined();
+      expect(afterC1.pendingSanctuaryId).toBe(sanctuaryNode.id);
+
+      const planC2 = decideExploreAction(afterC1, { stepsOnFloor: 5, battlesOnFloor: 0 });
+      expect(planC2.simInput.type).toBe('choose_sanctuary');
+      const afterC2 = stepShadow(afterC1, planC2.simInput);
+      expect(afterC2.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      expect(afterC2.pendingSanctuaryId).toBeUndefined();
+
+      // (d) Single-modal Altar, EliteTrial, Vault, Sanctuary all align with ExploreScene.onKeyDown & drain with zero action_ignored
+      for (const singleCase of [
+        { patch: { pendingAltarId: altarNode.id }, expectedType: 'choose_altar' },
+        { patch: { pendingEliteTrialId: trialNode.id }, expectedType: 'choose_elite_trial' },
+        { patch: { pendingVaultId: vaultNode.id }, expectedType: 'choose_vault' },
+        { patch: { pendingSanctuaryId: sanctuaryNode.id }, expectedType: 'choose_sanctuary' },
+      ] as const) {
+        const st: RunState = { ...baseWithNodes, ...singleCase.patch };
+        const plan = decideExploreAction(st, { stepsOnFloor: 5, battlesOnFloor: 0 });
+        expect(plan.simInput.type).toBe(singleCase.expectedType);
+        const after = stepShadow(st, plan.simInput);
+        expect(after.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+      }
+
+      // (e) ExploreScene.onKeyDown priority tie-break between non-reward modals: Altar > EliteTrial > Vault > Sanctuary
+      expect(
+        decideExploreAction(
+          { ...baseWithNodes, pendingAltarId: altarNode.id, pendingEliteTrialId: trialNode.id },
+          { stepsOnFloor: 5, battlesOnFloor: 0 },
+        ).simInput.type,
+      ).toBe('choose_altar');
+      expect(
+        decideExploreAction(
+          { ...baseWithNodes, pendingEliteTrialId: trialNode.id, pendingVaultId: vaultNode.id },
+          { stepsOnFloor: 5, battlesOnFloor: 0 },
+        ).simInput.type,
+      ).toBe('choose_elite_trial');
+      expect(
+        decideExploreAction(
+          { ...baseWithNodes, pendingVaultId: vaultNode.id, pendingSanctuaryId: sanctuaryNode.id },
+          { stepsOnFloor: 5, battlesOnFloor: 0 },
+        ).simInput.type,
+      ).toBe('choose_vault');
     });
   });
 });

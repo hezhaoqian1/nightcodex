@@ -34,9 +34,11 @@ import {
   deduplicateBrowserErrors,
   installPassiveProbe,
   markGameplayReadyAndAnchor,
+  pausePerfRecording,
   readBaseCampSnapshot,
   readDomSnapshot,
   resetPerfBuffers,
+  resumePerfRecording,
   type BaseCampSnapshot,
   type DomSnapshot,
   type SettlementSnapshot,
@@ -258,6 +260,38 @@ function stringSetsEqual(a: readonly string[], b: readonly string[]): boolean {
  * Mirrors `src/scenes/ExploreScene.ts:deriveEmbarkSeed` exact bijective `[1, 0xffffffff]` formula
  * so campaign seed verification never drifts on edge-case seeds or wraparound counts.
  */
+/**
+ * Runs harness-only verification work while browser perf recording is paused, guaranteeing
+ * `resumePerfRecording(page)` runs in `finally` without masking errors from `fn`, and returns
+ * the exact wall duration spent paused so `playRunOnPage` can deduct it from `gameplayWallDurationMs`.
+ */
+export async function runWithPerfPaused<T>(
+  page: CdpPage,
+  fn: () => Promise<T>,
+): Promise<{ readonly result: T; readonly pausedMs: number }> {
+  await pausePerfRecording(page);
+  const startMs = Date.now();
+  let result!: T;
+  let threw = false;
+  try {
+    result = await fn();
+  } catch (err) {
+    threw = true;
+    throw err;
+  } finally {
+    if (threw) {
+      try {
+        await resumePerfRecording(page);
+      } catch {
+        // Ignore closed target so an original error from `fn` is never masked.
+      }
+    } else {
+      await resumePerfRecording(page);
+    }
+  }
+  return { result, pausedMs: Math.max(0, Date.now() - startMs) };
+}
+
 export function deriveExpectedEmbarkSeed(baseSeed: number, runsAttempted: number): number {
   const safeBase = Number.isFinite(baseSeed)
     ? (Math.floor(baseSeed) >>> 0) || 1
@@ -1411,6 +1445,7 @@ export async function runBaseCampCampaign(
     await drainInterPhaseErrors();
     await resetPerfBuffers(page);
     const anchoredRun2Embark = await markGameplayReadyAndAnchor(page);
+    const run2GameplayStartMs = Date.now();
     if (!anchoredRun2Embark) {
       failureReasons.push(`[${label}-run2] markGameplayReadyAndAnchor timed out before Run 2 embark`);
     }
@@ -1469,39 +1504,70 @@ export async function runBaseCampCampaign(
       );
     }
 
-    const embarkSlots = await readBrowserStorageSlots(page);
-    const embarkRunSave = loadRunSave(createMemoryStorage(embarkSlots));
-    let savedSeed: number | null = null;
-    let savedStateHash: string | null = null;
-    let embarkBaselinePresent = false;
-    let embarkUnboundStarterIds: readonly string[] = [];
-    if (embarkRunSave.status !== 'ok') {
-      embarkErrors.push(
-        `[${label}/run2-embark] loadRunSave failed right after embark: status=${embarkRunSave.status}${embarkRunSave.status === 'corrupted' ? ` (${embarkRunSave.reason})` : ''}`,
-      );
-    } else {
-      savedSeed = embarkRunSave.data.state.seed;
-      savedStateHash = hashShadow(embarkRunSave.data.state);
-      embarkBaselinePresent = embarkRunSave.data.preRunBaseline !== undefined;
-      embarkUnboundStarterIds = [...(embarkRunSave.data.preRunBaseline?.unboundStarterIds ?? [])];
-      if (savedSeed !== expectedRun2Seed) {
+    // Pause perf recording during harness-only post-embark verification (`readBrowserStorageSlots`,
+    // `verifyMotionPreset`, `sleep(60)`) so framework verification never pollutes Run 2 gameplay
+    // frames/LongTasks and is accounted for via `initialHarnessPausedMs` alongside `initialWallStartMs`.
+    const {
+      result: { embarkRunSave, savedSeed, savedStateHash, embarkBaselinePresent, embarkUnboundStarterIds, motion2 },
+      pausedMs: run2HarnessPausedMs,
+    } = await runWithPerfPaused(page, async () => {
+      const embarkSlots = await readBrowserStorageSlots(page);
+      const loadedSave = loadRunSave(createMemoryStorage(embarkSlots));
+      let nextSavedSeed: number | null = null;
+      let nextSavedStateHash: string | null = null;
+      let nextBaselinePresent = false;
+      let nextUnboundStarterIds: readonly string[] = [];
+      if (loadedSave.status !== 'ok') {
         embarkErrors.push(
-          `[${label}/run2-embark] saved Run 2 seed=${savedSeed} !== expected ${expectedRun2Seed}`,
+          `[${label}/run2-embark] loadRunSave failed right after embark: status=${loadedSave.status}${loadedSave.status === 'corrupted' ? ` (${loadedSave.reason})` : ''}`,
+        );
+      } else {
+        nextSavedSeed = loadedSave.data.state.seed;
+        nextSavedStateHash = hashShadow(loadedSave.data.state);
+        nextBaselinePresent = loadedSave.data.preRunBaseline !== undefined;
+        nextUnboundStarterIds = [...(loadedSave.data.preRunBaseline?.unboundStarterIds ?? [])];
+        if (nextSavedSeed !== expectedRun2Seed) {
+          embarkErrors.push(
+            `[${label}/run2-embark] saved Run 2 seed=${nextSavedSeed} !== expected ${expectedRun2Seed}`,
+          );
+        }
+        if (nextSavedStateHash !== expectedRun2Hash) {
+          embarkErrors.push(
+            `[${label}/run2-embark] saved Run 2 stateHash=${nextSavedStateHash} !== shadow ${expectedRun2Hash}`,
+          );
+        }
+        embarkErrors.push(
+          ...validateRunPreRunBaseline(
+            loadedSave.data.preRunBaseline,
+            expectedPreRunBaseline,
+            `${label}/run2-embark`,
+          ),
         );
       }
-      if (savedStateHash !== expectedRun2Hash) {
-        embarkErrors.push(
-          `[${label}/run2-embark] saved Run 2 stateHash=${savedStateHash} !== shadow ${expectedRun2Hash}`,
-        );
+
+      if (embarkErrors.length > 0) {
+        return {
+          embarkRunSave: loadedSave,
+          savedSeed: nextSavedSeed,
+          savedStateHash: nextSavedStateHash,
+          embarkBaselinePresent: nextBaselinePresent,
+          embarkUnboundStarterIds: nextUnboundStarterIds,
+          motion2: null,
+        };
       }
-      embarkErrors.push(
-        ...validateRunPreRunBaseline(
-          embarkRunSave.data.preRunBaseline,
-          expectedPreRunBaseline,
-          `${label}/run2-embark`,
-        ),
-      );
-    }
+
+      // Verify motion preset (non-mutating; ui-reduced persisted across reload via localStorage)
+      const verifiedMotion2 = await verifyMotionPreset(page, options.preset);
+      await sleep(60);
+      return {
+        embarkRunSave: loadedSave,
+        savedSeed: nextSavedSeed,
+        savedStateHash: nextSavedStateHash,
+        embarkBaselinePresent: nextBaselinePresent,
+        embarkUnboundStarterIds: nextUnboundStarterIds,
+        motion2: verifiedMotion2,
+      };
+    });
 
     run2Embark = {
       passed: embarkErrors.length === 0,
@@ -1516,15 +1582,11 @@ export async function runBaseCampCampaign(
       errors: embarkErrors,
     };
 
-    if (!run2Embark.passed) {
+    if (!run2Embark.passed || motion2 === null) {
       failureReasons.push(...embarkErrors);
       await drainInterPhaseErrors();
       return buildFinalReport();
     }
-
-    // Verify motion preset (non-mutating; ui-reduced persisted across reload via localStorage)
-    const motion2 = await verifyMotionPreset(page, options.preset);
-    await sleep(60);
 
     let midRunCheck: CampaignMidRunReloadCheck = {
       triggered: false,
@@ -1557,6 +1619,8 @@ export async function runBaseCampCampaign(
       targetFloor: null,
       maxSteps: options.maxSteps,
       screenshotsDir: options.screenshotsDir,
+      initialWallStartMs: run2GameplayStartMs,
+      initialHarnessPausedMs: run2HarnessPausedMs,
       initialCdpErrorOffset: cdpErrorCursor,
       initialCdpWarningOffset: cdpWarningCursor,
       initialProbeErrorOffset: probeErrorCursor,

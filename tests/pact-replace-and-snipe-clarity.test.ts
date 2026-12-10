@@ -1053,7 +1053,9 @@ describe('Feature 2: Back-Row Snipe Target Clarity Indicator', () => {
     expect(sceneSrc).toContain('[J] 越排满伤');
     expect(sceneSrc).toContain('pactReplaceOpen:');
     expect(sceneSrc).toContain('this.pactReplaceModal?.close()');
-    expect(sceneSrc).toContain('this.pactReplaceModal?.destroy()');
+    expect(sceneSrc).toContain('const pactReplaceModal = this.pactReplaceModal;');
+    expect(sceneSrc).toContain('this.pactReplaceModal = null;');
+    expect(sceneSrc).toContain('pactReplaceModal?.destroy()');
 
     const modalSrc = fs.readFileSync(path.resolve('src/ui/pactReplaceModal.ts'), 'utf8');
     expect(modalSrc).not.toMatch(/from\s+['"]\.\.\/sim\/(?!index['"])[^'"]+['"]/);

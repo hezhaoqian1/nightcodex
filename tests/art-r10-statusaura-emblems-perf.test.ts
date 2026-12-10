@@ -346,6 +346,7 @@ interface MockEmblemCtxRecord {
 
 function createMockEmblemCtx(options?: {
   throwOnDrawImage?: boolean;
+  shouldThrowOnDrawImage?: (img: unknown) => boolean;
   throwOnBeginPath?: boolean;
 }): MockEmblemCtxRecord {
   const paintOps: string[] = [];
@@ -353,6 +354,7 @@ function createMockEmblemCtx(options?: {
   let drawImageAttempts = 0;
   let saveDepth = 0;
   let throwOnDrawImage = options?.throwOnDrawImage === true;
+  const shouldThrowOnDrawImage = options?.shouldThrowOnDrawImage;
 
   const raw: Record<string, unknown> = {
     globalAlpha: 1,
@@ -397,7 +399,7 @@ function createMockEmblemCtx(options?: {
     },
     drawImage(img: unknown) {
       drawImageAttempts += 1;
-      if (throwOnDrawImage) {
+      if (throwOnDrawImage || shouldThrowOnDrawImage?.(img) === true) {
         throw new Error('target ctx drawImage failed (detached canvas)');
       }
       drawImageSuccesses.push(img);
@@ -1062,5 +1064,247 @@ describe('[UI-AUD-5afcbf7e-6][P1][性能] emblems.ts isolates target-ctx drawIma
     drawRelicCategoryEmblem(afterDistinctLatch.ctx, 'pact', 32, 32, 24);
     expect(afterDistinctLatch.drawImageSuccesses.length).toBe(0);
     expect(afterDistinctLatch.paintOps.length).toBeGreaterThan(0);
+  });
+
+  it('[R96-3][P1] Path A: clears per-ctor global drawImage strikes on recovery (both miss & hit) so the same ctx1..ctx4 can still latch the global breaker on a later outage', () => {
+    activeOffscreen = installOffscreenHarness();
+
+    // --- Sub-case A1: Recovery via uncached cache-miss success ---
+    const wave1Ctxs = [
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+    ];
+    const ctx5 = createMockEmblemCtx();
+
+    // Wave 1: ctx1..ctx4 each fail 1 uncached drawImage (4 global strikes; per-ctx count = 1 < 5)
+    for (let i = 0; i < wave1Ctxs.length; i += 1) {
+      drawClanEmblem(wave1Ctxs[i]!.ctx, 'corrode', 32, 32, 24, { color: `#11223${i}` });
+      expect(wave1Ctxs[i]!.getDrawImageAttempts()).toBe(1);
+      expect(wave1Ctxs[i]!.paintOps.length).toBeGreaterThan(0);
+    }
+    expect(activeOffscreen.created.length).toBe(4);
+
+    // Transient recovery: ctx5 succeeds once on an uncached miss -> resets global count & clears strikes
+    drawElementEmblem(ctx5.ctx, 'water', 32, 32, 24, { color: '#224466' });
+    expect(ctx5.drawImageSuccesses.length).toBe(1);
+    expect(activeOffscreen.created.length).toBe(5);
+
+    // Wave 2 (universal OffscreenCanvas drawImage outage): ctx1..ctx4 + ctx5 each fail 1 distinct uncached miss
+    ctx5.setThrowOnDrawImage(true);
+    const wave2Ctxs = [...wave1Ctxs, ctx5];
+    const createdBeforeWave2 = activeOffscreen.created.length;
+    for (let i = 0; i < wave2Ctxs.length; i += 1) {
+      drawRoomMarker(wave2Ctxs[i]!.ctx, 'boss', 32, 32, 24, { color: `#33445${i}` });
+      expect(wave2Ctxs[i]!.getSaveDepth()).toBe(0);
+    }
+    expect(activeOffscreen.created.length - createdBeforeWave2).toBe(5);
+
+    // Global breaker MUST now be latched at 5 strikes: fresh ctx6 (and healthy ctx7) construct 0 OffscreenCanvas
+    const createdAfterWave2 = activeOffscreen.created.length;
+    const ctx6 = createMockEmblemCtx({ throwOnDrawImage: true });
+    drawStatusGlyph(ctx6.ctx, 'shield', 32, 32, 24, { color: '#445566' });
+    expect(activeOffscreen.created.length).toBe(createdAfterWave2);
+    expect(ctx6.getDrawImageAttempts()).toBe(0);
+    expect(ctx6.paintOps.length).toBeGreaterThan(0);
+
+    const ctx7Healthy = createMockEmblemCtx();
+    drawRelicCategoryEmblem(ctx7Healthy.ctx, 'combat', 32, 32, 24, { color: '#556677' });
+    expect(activeOffscreen.created.length).toBe(createdAfterWave2);
+    expect(ctx7Healthy.getDrawImageAttempts()).toBe(0);
+    expect(ctx7Healthy.drawImageSuccesses.length).toBe(0);
+    expect(ctx7Healthy.paintOps.length).toBeGreaterThan(0);
+
+    // --- Sub-case A2: Recovery via cached cache-hit success ---
+    disposeEmblemCaches();
+    const warmCtx = createMockEmblemCtx();
+    drawClanEmblem(warmCtx.ctx, 'seal', 32, 32, 24); // warm cache key K_hit
+    expect(warmCtx.drawImageSuccesses.length).toBe(1);
+
+    const hitWave1Ctxs = [
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+    ];
+    for (let i = 0; i < hitWave1Ctxs.length; i += 1) {
+      drawElementEmblem(hitWave1Ctxs[i]!.ctx, 'fire', 32, 32, 24, { color: `#66112${i}` });
+      expect(hitWave1Ctxs[i]!.getDrawImageAttempts()).toBe(1);
+    }
+
+    // Cache-hit recovery on warmCtx resets global drawImage count AND strikes for this ctor
+    drawClanEmblem(warmCtx.ctx, 'seal', 32, 32, 24);
+    expect(warmCtx.drawImageSuccesses.length).toBe(2);
+
+    // Wave 2 after hit recovery: hitWave1Ctxs (4) + warmCtx (now failing) = 5 strikes -> global latch
+    warmCtx.setThrowOnDrawImage(true);
+    const createdBeforeHitWave2 = activeOffscreen.created.length;
+    const hitWave2Ctxs = [...hitWave1Ctxs, warmCtx];
+    for (let i = 0; i < hitWave2Ctxs.length; i += 1) {
+      drawRoomMarker(hitWave2Ctxs[i]!.ctx, 'vault', 32, 32, 24, { color: `#77223${i}` });
+    }
+    expect(activeOffscreen.created.length - createdBeforeHitWave2).toBe(5);
+
+    const createdAfterHitWave2 = activeOffscreen.created.length;
+    const probeAfterHitRecovery = createMockEmblemCtx({ throwOnDrawImage: true });
+    drawStatusGlyph(probeAfterHitRecovery.ctx, 'charge', 32, 32, 24, { color: '#883344' });
+    expect(activeOffscreen.created.length).toBe(createdAfterHitWave2);
+    expect(probeAfterHitRecovery.getDrawImageAttempts()).toBe(0);
+    expect(probeAfterHitRecovery.paintOps.length).toBeGreaterThan(0);
+  });
+
+  it('[R96-3][P1] Path B: scopes global drawImage strikes per OffscreenCanvas constructor so prior CtorA strikes cannot block CtorB from latching', () => {
+    const harnessA = installOffscreenHarness();
+    activeOffscreen = harnessA;
+    const ctorA = globalThis.OffscreenCanvas;
+
+    const sharedCtxs = [
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+      createMockEmblemCtx({ throwOnDrawImage: true }),
+    ];
+    const ctx5 = createMockEmblemCtx({ throwOnDrawImage: true });
+
+    // ctx1..ctx4 each record 1 strike under CtorA (per-ctx count = 1 < 5; CtorA global count = 4 < 5)
+    for (let i = 0; i < sharedCtxs.length; i += 1) {
+      drawClanEmblem(sharedCtxs[i]!.ctx, 'ember', 32, 32, 24, { color: `#a1223${i}` });
+      expect(sharedCtxs[i]!.getDrawImageAttempts()).toBe(1);
+    }
+    expect(harnessA.created.length).toBe(4);
+
+    // Swap globalThis.OffscreenCanvas to a distinct constructor CtorB WITHOUT disposeEmblemCaches()
+    const harnessB = installOffscreenHarness();
+    try {
+      const ctorB = globalThis.OffscreenCanvas;
+      expect(ctorB).not.toBe(ctorA);
+
+      // Under CtorB, ctx1..ctx4 + ctx5 each fail 1 uncached miss -> MUST record 5 strikes on CtorB & latch it
+      const ctorBFailingCtxs = [...sharedCtxs, ctx5];
+      for (let i = 0; i < ctorBFailingCtxs.length; i += 1) {
+        drawElementEmblem(ctorBFailingCtxs[i]!.ctx, 'metal', 32, 32, 24, { color: `#b2334${i}` });
+        expect(ctorBFailingCtxs[i]!.getSaveDepth()).toBe(0);
+      }
+      expect(harnessB.created.length).toBe(5);
+      for (const canvas of harnessB.created) {
+        expect(canvas.width).toBe(0);
+        expect(canvas.height).toBe(0);
+      }
+
+      // CtorB's global breaker MUST now be latched: ctx6 constructs 0 CtorB instances and makes 0 drawImage attempts
+      const ctx6 = createMockEmblemCtx({ throwOnDrawImage: true });
+      drawRoomMarker(ctx6.ctx, 'altar', 32, 32, 24, { color: '#c34455' });
+      expect(harnessB.created.length).toBe(5);
+      expect(ctx6.getDrawImageAttempts()).toBe(0);
+      expect(ctx6.paintOps.length).toBeGreaterThan(0);
+
+      // Healthy ctx7 also respects CtorB's latched global breaker (0 CtorB allocations)
+      const ctx7Healthy = createMockEmblemCtx();
+      drawStatusGlyph(ctx7Healthy.ctx, 'weakness', 32, 32, 24, { color: '#d45566' });
+      expect(harnessB.created.length).toBe(5);
+      expect(ctx7Healthy.getDrawImageAttempts()).toBe(0);
+      expect(ctx7Healthy.drawImageSuccesses.length).toBe(0);
+      expect(ctx7Healthy.paintOps.length).toBeGreaterThan(0);
+    } finally {
+      harnessB.restore();
+    }
+
+    // Swapping back to CtorA preserves CtorA's own independent strike epoch (4 strikes from ctx1..ctx4;
+    // one more distinct failing ctx8 reaches 5 and latches CtorA without extra allocations on ctx9)
+    expect(globalThis.OffscreenCanvas).toBe(ctorA);
+    const ctx8 = createMockEmblemCtx({ throwOnDrawImage: true });
+    drawRelicCategoryEmblem(ctx8.ctx, 'dungeon', 32, 32, 24, { color: '#e56677' });
+    expect(harnessA.created.length).toBe(5);
+
+    const ctx9 = createMockEmblemCtx({ throwOnDrawImage: true });
+    drawRelicCategoryEmblem(ctx9.ctx, 'dungeon', 32, 32, 24, { color: '#f67788' });
+    expect(harnessA.created.length).toBe(5);
+    expect(ctx9.getDrawImageAttempts()).toBe(0);
+    expect(ctx9.paintOps.length).toBeGreaterThan(0);
+  });
+
+  it('[R96-3][P1] Path B (cached-entry ctor provenance): interleaved CtorA cache hits do not wipe CtorB global drawImage strikes or prevent CtorB from latching', () => {
+    const harnessA = installOffscreenHarness();
+    activeOffscreen = harnessA;
+    const ctorA = globalThis.OffscreenCanvas;
+
+    let ctorBRef: (typeof OffscreenCanvas) | null = null;
+    const healthyCtx = createMockEmblemCtx({
+      shouldThrowOnDrawImage: (img) => ctorBRef !== null && img instanceof ctorBRef,
+    });
+
+    // Warm 'corrode' under healthy CtorA
+    drawClanEmblem(healthyCtx.ctx, 'corrode', 32, 32, 24);
+    expect(healthyCtx.drawImageSuccesses.length).toBe(1);
+    expect(healthyCtx.drawImageSuccesses[0]).toBeInstanceOf(ctorA);
+    expect(harnessA.created.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    // Record 4 failing draws under CtorA so we can also verify the CtorA cache hit resets CtorA (not CtorB)
+    for (let i = 0; i < 4; i += 1) {
+      const failA = createMockEmblemCtx({ throwOnDrawImage: true });
+      drawElementEmblem(failA.ctx, 'water', 32, 32, 24, { color: `#10203${i}` });
+    }
+    expect(harnessA.created.length).toBe(5);
+
+    // Swap globalThis.OffscreenCanvas to CtorB WITHOUT calling disposeEmblemCaches()
+    const harnessB = installOffscreenHarness();
+    try {
+      const ctorB = globalThis.OffscreenCanvas;
+      ctorBRef = ctorB;
+      expect(ctorB).not.toBe(ctorA);
+
+      // 4 distinct uncached failing CtorB draws -> 4 global strikes on CtorB
+      for (let i = 0; i < 4; i += 1) {
+        const failB = createMockEmblemCtx({ throwOnDrawImage: true });
+        drawRoomMarker(failB.ctx, 'boss', 32, 32, 24, { color: `#20304${i}` });
+        expect(failB.getDrawImageAttempts()).toBe(1);
+        expect(failB.paintOps.length).toBeGreaterThan(0);
+      }
+      expect(harnessB.created.length).toBe(4);
+
+      // Interleaved cache hit on CtorA-originated 'corrode' bitmap succeeds on healthyCtx;
+      // MUST reset CtorA's failure epoch ONLY — MUST NOT wipe CtorB's 4 strikes!
+      drawClanEmblem(healthyCtx.ctx, 'corrode', 32, 32, 24);
+      expect(healthyCtx.drawImageSuccesses.length).toBe(2);
+      expect(healthyCtx.drawImageSuccesses[1]).toBeInstanceOf(ctorA);
+      expect(getEmblemCacheStats().hits).toBe(1);
+      expect(harnessB.created.length).toBe(4);
+
+      // 5th distinct failing CtorB ctx reaches 4 + 1 = 5 and latches CtorB's global breaker
+      const failB5 = createMockEmblemCtx({ throwOnDrawImage: true });
+      drawRoomMarker(failB5.ctx, 'boss', 32, 32, 24, { color: '#203049' });
+      expect(failB5.getDrawImageAttempts()).toBe(1);
+      expect(harnessB.created.length).toBe(5);
+
+      // 6th ctx MUST observe CtorB latched: 0 new CtorB constructions & 0 drawImage attempts
+      const ctx6 = createMockEmblemCtx({ throwOnDrawImage: true });
+      drawStatusGlyph(ctx6.ctx, 'shield', 32, 32, 24, { color: '#304050' });
+      expect(harnessB.created.length).toBe(5);
+      expect(ctx6.getDrawImageAttempts()).toBe(0);
+      expect(ctx6.paintOps.length).toBeGreaterThan(0);
+
+      // healthyCtx uncached draw under latched CtorB also makes 0 CtorB constructions & 0 drawImage attempts
+      const healthyAttemptsBefore = healthyCtx.getDrawImageAttempts();
+      drawRelicCategoryEmblem(healthyCtx.ctx, 'combat', 32, 32, 24, { color: '#405060' });
+      expect(harnessB.created.length).toBe(5);
+      expect(healthyCtx.getDrawImageAttempts()).toBe(healthyAttemptsBefore);
+      expect(healthyCtx.paintOps.length).toBeGreaterThan(0);
+    } finally {
+      harnessB.restore();
+    }
+
+    // Back on CtorA: the interleaved CtorA cache hit properly reset CtorA's 4 strikes -> 0,
+    // so 1 failure does not latch CtorA and healthyCtx can still bake & cache under CtorA
+    expect(globalThis.OffscreenCanvas).toBe(ctorA);
+    const failA5 = createMockEmblemCtx({ throwOnDrawImage: true });
+    drawElementEmblem(failA5.ctx, 'fire', 32, 32, 24, { color: '#506070' });
+    expect(harnessA.created.length).toBe(6);
+
+    drawElementEmblem(healthyCtx.ctx, 'wood', 32, 32, 24, { color: '#607080' });
+    expect(harnessA.created.length).toBe(7);
+    expect(healthyCtx.drawImageSuccesses.length).toBe(3);
+    expect(healthyCtx.drawImageSuccesses[2]).toBeInstanceOf(ctorA);
   });
 });

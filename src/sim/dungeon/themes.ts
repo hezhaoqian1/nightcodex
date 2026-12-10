@@ -4262,6 +4262,15 @@ interface SteleBrazierRoomCandidate {
   readonly geoHash: number;
 }
 
+interface SteleBrazierTileCandidate {
+  readonly idx: number;
+  readonly x: number;
+  readonly y: number;
+  readonly tier: number;
+  readonly centerDist: number;
+  readonly tileHash: number;
+}
+
 interface SteleBrazierSubsetScore {
   readonly doorwayCount: number;
   readonly ambushCount: number;
@@ -4414,11 +4423,11 @@ function isBetterSteleBrazierSubset(
   if (candidate.ambushCount !== best.ambushCount) {
     return candidate.ambushCount < best.ambushCount;
   }
-  if (candidate.meetsTripleSep !== best.meetsTripleSep) {
-    return candidate.meetsTripleSep < best.meetsTripleSep;
-  }
   if (candidate.freebieCount !== best.freebieCount) {
     return candidate.freebieCount < best.freebieCount;
+  }
+  if (candidate.meetsTripleSep !== best.meetsTripleSep) {
+    return candidate.meetsTripleSep < best.meetsTripleSep;
   }
   if (candidate.specialRoomCount !== best.specialRoomCount) {
     return candidate.specialRoomCount < best.specialRoomCount;
@@ -4701,6 +4710,38 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
     }
   }
 
+  const maxAlertWalk =
+    STELE_BRAZIER_ALERT_RADIUS + STELE_BRAZIER_ALERT_WALK_SLACK;
+  const countAlertableEncountersAt = (candidatePos: Point): number => {
+    let count = 0;
+    let walkDistMap: Int32Array | null = null;
+    for (let e = 0; e < alertableEncounterPositions.length; e++) {
+      const ep = alertableEncounterPositions[e];
+      if (ep === undefined) {
+        continue;
+      }
+      const md = manhattanPoints(ep, candidatePos);
+      if (md < 2 || md > STELE_BRAZIER_ALERT_RADIUS) {
+        continue;
+      }
+      if (walkDistMap === null) {
+        walkDistMap = computeObstacleSafeAlertDistances(
+          floor,
+          candidatePos,
+          maxAlertWalk,
+        );
+      }
+      if (walkDistMap.length === 0) {
+        break;
+      }
+      const walkDist = walkDistMap[ep.y * width + ep.x] ?? -1;
+      if (walkDist >= 0 && walkDist <= maxAlertWalk) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+
   const roomCandidates: SteleBrazierRoomCandidate[] = [];
   const seenRoomIds = new Set<number>();
   const usedTileIndices = new Set<number>();
@@ -4727,12 +4768,30 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       ? room.center.y + 0
       : minY + Math.floor((maxY - minY) / 2);
 
+    let roomHasNearbyAlertable = false;
+    for (let e = 0; e < alertableEncounterPositions.length; e++) {
+      const ep = alertableEncounterPositions[e];
+      if (ep === undefined) {
+        continue;
+      }
+      const clampedX = ep.x < minX ? minX : ep.x > maxX ? maxX : ep.x;
+      const clampedY = ep.y < minY ? minY : ep.y > maxY ? maxY : ep.y;
+      if (
+        Math.abs(ep.x - clampedX) + Math.abs(ep.y - clampedY) <=
+        STELE_BRAZIER_ALERT_RADIUS
+      ) {
+        roomHasNearbyAlertable = true;
+        break;
+      }
+    }
+
     let bestTileIdx = -1;
     let bestTileX = -1;
     let bestTileY = -1;
     let bestTier = 99;
     let bestCenterDist = Number.POSITIVE_INFINITY;
     let bestTileHash = 0xffffffff;
+    let riskTileCandidates: SteleBrazierTileCandidate[] | null = null;
 
     for (let y = minY; y <= maxY; y++) {
       const rowOffset = y * width;
@@ -4807,6 +4866,34 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
           bestTileX = x;
           bestTileY = y;
         }
+
+        if (roomHasNearbyAlertable && tier <= 1) {
+          let hasAlertableManhattan = false;
+          for (let e = 0; e < alertableEncounterPositions.length; e++) {
+            const ep = alertableEncounterPositions[e];
+            if (ep === undefined) {
+              continue;
+            }
+            const md = Math.abs(ep.x - x) + Math.abs(ep.y - y);
+            if (md >= 2 && md <= STELE_BRAZIER_ALERT_RADIUS) {
+              hasAlertableManhattan = true;
+              break;
+            }
+          }
+          if (hasAlertableManhattan) {
+            if (riskTileCandidates === null) {
+              riskTileCandidates = [];
+            }
+            riskTileCandidates.push({
+              idx,
+              x,
+              y,
+              tier,
+              centerDist,
+              tileHash,
+            });
+          }
+        }
       }
     }
 
@@ -4814,38 +4901,48 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       continue;
     }
 
-    seenRoomIds.add(room.id);
-    usedTileIndices.add(bestTileIdx);
-    const pos: Point = { x: bestTileX + 0, y: bestTileY + 0 };
+    let pos: Point = { x: bestTileX + 0, y: bestTileY + 0 };
+    let alertableCount = countAlertableEncountersAt(pos);
 
-    const maxAlertWalk =
-      STELE_BRAZIER_ALERT_RADIUS + STELE_BRAZIER_ALERT_WALK_SLACK;
-    let alertableCount = 0;
-    let walkDistMap: Int32Array | null = null;
-    for (let e = 0; e < alertableEncounterPositions.length; e++) {
-      const ep = alertableEncounterPositions[e];
-      if (ep === undefined) {
-        continue;
-      }
-      const md = manhattanPoints(ep, pos);
-      if (md < 2 || md > STELE_BRAZIER_ALERT_RADIUS) {
-        continue;
-      }
-      if (walkDistMap === null) {
-        walkDistMap = computeObstacleSafeAlertDistances(
-          floor,
-          pos,
-          maxAlertWalk,
-        );
-      }
-      if (walkDistMap.length === 0) {
-        break;
-      }
-      const walkDist = walkDistMap[ep.y * width + ep.x] ?? -1;
-      if (walkDist >= 0 && walkDist <= maxAlertWalk) {
-        alertableCount += 1;
+    // If the center-closest safe tile is a 0-risk freebie, deterministically prefer the
+    // best safe non-doorway tile (tier <= 1) in the same room that alerts >= 1 encounter
+    // via an obstacle-safe path, avoiding extra BFS in the common risked-center case.
+    if (
+      alertableCount === 0 &&
+      bestTier <= 1 &&
+      riskTileCandidates !== null &&
+      riskTileCandidates.length > 0
+    ) {
+      riskTileCandidates.sort(
+        (a, b) =>
+          a.tier - b.tier ||
+          a.centerDist - b.centerDist ||
+          (a.tileHash < b.tileHash ? -1 : a.tileHash > b.tileHash ? 1 : 0) ||
+          a.y - b.y ||
+          a.x - b.x,
+      );
+      for (let i = 0; i < riskTileCandidates.length; i++) {
+        const cand = riskTileCandidates[i];
+        if (cand === undefined || cand.idx === bestTileIdx) {
+          continue;
+        }
+        const candPos: Point = { x: cand.x + 0, y: cand.y + 0 };
+        const candAlertable = countAlertableEncountersAt(candPos);
+        if (candAlertable > 0) {
+          bestTileIdx = cand.idx;
+          bestTileX = cand.x;
+          bestTileY = cand.y;
+          bestTier = cand.tier;
+          bestTileHash = cand.tileHash;
+          pos = candPos;
+          alertableCount = candAlertable;
+          break;
+        }
       }
     }
+
+    seenRoomIds.add(room.id);
+    usedTileIndices.add(bestTileIdx);
 
     const roomContainsPoint = (pt: Point | undefined): boolean =>
       pt !== undefined &&
@@ -4912,7 +5009,29 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       bestTriple.length === STELE_BRAZIER_MAX_COUNT &&
       tripleScore.minPairDist >= STELE_BRAZIER_MIN_TRIPLE_SEPARATION
     ) {
-      selected = bestTriple;
+      const hasAlertableEncounters = alertableEncounterPositions.length > 0;
+      const hasPreventableTripleFlaw =
+        tripleScore.doorwayCount > 0 ||
+        tripleScore.ambushCount > 0 ||
+        (hasAlertableEncounters && tripleScore.freebieCount > 0);
+      if (hasPreventableTripleFlaw) {
+        const bestPair = selectBestSteleBrazierSubset(roomCandidates, 2);
+        const pairScore =
+          bestPair.length === 2
+            ? scoreSteleBrazierSubset(bestPair, false)
+            : null;
+        const pairReducesPreventableFlaw =
+          pairScore !== null &&
+          pairScore.doorwayCount <= tripleScore.doorwayCount &&
+          pairScore.ambushCount <= tripleScore.ambushCount &&
+          (pairScore.doorwayCount < tripleScore.doorwayCount ||
+            pairScore.ambushCount < tripleScore.ambushCount ||
+            (hasAlertableEncounters &&
+              pairScore.freebieCount < tripleScore.freebieCount));
+        selected = pairReducesPreventableFlaw ? bestPair : bestTriple;
+      } else {
+        selected = bestTriple;
+      }
     } else {
       selected = selectBestSteleBrazierSubset(roomCandidates, 2);
     }

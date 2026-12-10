@@ -1715,9 +1715,9 @@ function evaluateBondCondition(
 export function isBossTargetEnemy(
   isBossBattle: boolean,
   enemies: readonly CreatureInstance[],
-  targetEnemy: CreatureInstance | null,
+  targetEnemy: CreatureInstance | null, bossUid?: string | null,
 ): boolean {
-  return resolveIsBossTargetEnemy(isBossBattle, enemies, targetEnemy);
+  return resolveIsBossTargetEnemy(isBossBattle, enemies, targetEnemy, bossUid);
 }
 
 export function computePactFactors(
@@ -1856,7 +1856,7 @@ export function createInitialBattleState(
   party: PartyState,
   floorHostility: number,
   content?: ContentPack,
-  relics?: readonly RelicInstance[], relicSynergyMode?: boolean, extraPactBonusBp = 0,
+  relics?: readonly RelicInstance[], relicSynergyMode?: boolean, extraPactBonusBp = 0, bossState?: BossBattleState,
 ): BattleState {
   const isBoss = encounter.tier === 'boss';
   const rawEnemies: readonly CreatureInstance[] = Array.isArray(enemyOrEnemies)
@@ -1880,7 +1880,7 @@ export function createInitialBattleState(
       {},
       livingPartyCount,
       party.members,
-      relicProfile.defenseBp,
+      relicProfile.defenseBp, bossState,
     ),
     enemyEnrageStacks: 0,
     enemyShieldBroken: false,
@@ -1893,15 +1893,15 @@ export function createInitialBattleState(
       primaryEnemy,
       party,
       floorHostility,
-      isBossTargetEnemy(isBoss, enemies, primaryEnemy),
+      isBossTargetEnemy(isBoss, enemies, primaryEnemy, bossState?.bossUid),
       false,
       livingEnemies.length,
       content,
       0,
-      relicProfile.pactBonusBp + extraPactBonusBp,
+      relicProfile.pactBonusBp + extraPactBonusBp, undefined, undefined, isBossPhaseLockedForPact(bossState, primaryEnemy),
     ),
     awaitingAction: 'player',
-    isBoss,
+    isBoss, ...(bossState != null ? { bossState } : {}),
   };
 }
 
@@ -2755,7 +2755,7 @@ function resolveSpeedOrderedBattleTurn(
         target,
         livePartyState,
         floorHostility,
-        isBossTargetEnemy(battle.isBoss, enemies, target),
+        isBossTargetEnemy(battle.isBoss, enemies, target, bossState?.bossUid),
         enemyShieldBroken,
         livingEnemyCount,
         content,
@@ -3733,7 +3733,7 @@ function resolveSpeedOrderedBattleTurn(
         runBossPostAction(enemyEotBossSnap);
         if (enemies.some((e) => e.hp > 0) && partyMembers.some((m) => m.hp > 0)) {
           const turnEndBoss = advanceBossTurnEnd({ bossState, enemies, battleTurn: battle.turn });
-          bossState = turnEndBoss.bossState; enemies = syncEnemyRows(turnEndBoss.enemies); events.push(...turnEndBoss.events);
+          bossState = turnEndBoss.bossState; enemies = syncEnemyRows(turnEndBoss.enemies); for (const ev of turnEndBoss.events) { if (ev.type === 'shield_broken' && typeof ev.targetUid === 'string' && ev.targetUid.length > 0 && ev.targetUid === ev.targetUid.trim() && !isUnsafeBattleKey(ev.targetUid) && enemies.some((e) => e.uid === ev.targetUid)) { enemyShieldBroken = true; brokenEnemyUids.add(ev.targetUid); } events.push(ev); }
         }
       }
     }
@@ -3818,7 +3818,7 @@ function resolveSpeedOrderedBattleTurn(
     enemyIntents: buildEnemyIntents(enemies, activePlayer, nextTurn, content, nextSkillCooldowns, nextLivingPartyCount, partyMembers, nextRelicProfile.defenseBp, bossState),
     enemyEnrageStacks, enemyShieldBroken, enemyAdvantageHits, skillCooldowns: nextSkillCooldowns,
     pactAttempts, pactTargetUid: primaryEnemy?.uid ?? null,
-    pactFactors: computePactFactors(primaryEnemy, nextParty, floorHostility, isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy), enemyShieldBroken, livingEnemies.length, content, enemyAdvantageHits, nextRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle), serializedBrokenEnemyUids, serializedAdvantageHitsByUid, isBossPhaseLockedForPact(bossState, primaryEnemy)),
+    pactFactors: computePactFactors(primaryEnemy, nextParty, floorHostility, isBossTargetEnemy(battle.isBoss, enemies, primaryEnemy, bossState?.bossUid), enemyShieldBroken, livingEnemies.length, content, enemyAdvantageHits, nextRelicProfile.pactBonusBp + getEliteTrialPactBonusBp(battle), serializedBrokenEnemyUids, serializedAdvantageHitsByUid, isBossPhaseLockedForPact(bossState, primaryEnemy)),
     awaitingAction: 'player',
     ...(serializedOnceKeys !== undefined ? { triggeredOnceKeys: serializedOnceKeys } : {}),
     ...(serializedBrokenEnemyUids !== undefined ? { brokenEnemyUids: serializedBrokenEnemyUids } : {}),
@@ -4002,7 +4002,7 @@ export function handleAttemptPact(
     target,
     state.party,
     state.floorHostility,
-    isBossTargetEnemy(battle.isBoss, battle.enemies, target),
+    isBossTargetEnemy(battle.isBoss, battle.enemies, target, battle.bossState?.bossUid),
     battle.enemyShieldBroken,
     livingCount,
     content,
@@ -4293,7 +4293,7 @@ export function handleBattleSwitch(
           primaryEnemy,
           nextParty,
           state.floorHostility,
-          isBossTargetEnemy(state.battle.isBoss, enemies, primaryEnemy),
+          isBossTargetEnemy(state.battle.isBoss, enemies, primaryEnemy, bossState?.bossUid),
           enemyShieldBroken,
           livingEnemies.length,
           content,
@@ -5312,9 +5312,23 @@ function resolveIsBossTargetEnemy(
   isBossBattle: boolean,
   enemies: readonly CreatureInstance[],
   targetEnemy: CreatureInstance | null,
+  bossUid?: string | null,
 ): boolean {
   if (!isBossBattle || targetEnemy == null || !Array.isArray(enemies)) {
     return false;
+  }
+  if (hasNonBlankEnemyUid(bossUid)) {
+    let hasBossInEnemies = false;
+    for (let i = 0; i < enemies.length; i += 1) {
+      const candidate = enemies[i];
+      if (candidate != null && candidate.uid === bossUid) {
+        hasBossInEnemies = true;
+        break;
+      }
+    }
+    if (hasBossInEnemies) {
+      return hasNonBlankEnemyUid(targetEnemy.uid) && targetEnemy.uid === bossUid;
+    }
   }
   let lead: CreatureInstance | null = null;
   for (let i = 0; i < enemies.length; i += 1) {

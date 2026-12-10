@@ -27,6 +27,7 @@ export const BATTLE_ENTRANCE_MS = {
 
 export type BattleEntranceMode = 'normal' | 'boss' | 'reduced';
 export type BattleEntrancePhase = 'idle' | 'alert' | 'wipe' | 'arrive';
+export type BattleEntranceFloor = 1 | 2 | 3 | 4 | 5;
 
 export interface BattleEntranceStartOptions {
   readonly isBoss: boolean;
@@ -36,6 +37,23 @@ export interface BattleEntranceStartOptions {
   readonly enemyName?: string;
   readonly roundLabel?: string;
   readonly seed?: number;
+  readonly floor?: number;
+}
+
+export interface FloorEntranceTheme {
+  readonly floor: BattleEntranceFloor;
+  readonly alertInnerLine: string;
+  readonly bandRimPrimary: string;
+  readonly bandRimSecondary: string;
+  readonly seamPrimaryHex: string;
+  readonly seamSecondaryHex: string;
+  readonly motePrimaryHex: string;
+  readonly moteSecondaryHex: string;
+  readonly moteAshHex: string;
+  readonly moteGlintHex: string;
+  readonly bannerSecondaryRim: string;
+  readonly bannerInnerHairline: string;
+  readonly bannerDividerStroke: string;
 }
 
 export interface BattleEntranceSnapshot {
@@ -207,45 +225,199 @@ const MODE_TIMINGS: Readonly<Record<BattleEntranceMode, ModeTimings>> = {
   },
 };
 
+const BANNER_BG_TOP = withAlpha(PALETTE.inkDeep, 0.96);
+const BANNER_BG_BOTTOM = withAlpha(PALETTE.bgAbyss, 0.94);
+const SHADOW_ABYSS_72 = withAlpha(PALETTE.bgAbyss, 0.72);
+const INK_WASH_SEAM = withAlpha(PALETTE.inkWash, 0.45);
+const ALERT_INNER_LINE_BOSS = withAlpha(PALETTE.amberBright, 0.8);
+const ALERT_INNER_LINE_DEFAULT = withAlpha(PALETTE.jadeMid, 0.7);
+const DEFAULT_BAND_RIM_PRIMARY = withAlpha(PALETTE.amberPrimary, 0.72);
+const DEFAULT_BAND_RIM_SECONDARY = withAlpha(PALETTE.jadeDark, 0.85);
+const BOSS_BAND_RIM_CRIMSON = withAlpha(PALETTE.dangerCoral, 0.76);
+const BANNER_INNER_HAIRLINE_BOSS = withAlpha(PALETTE.amberBright, 0.78);
+const BANNER_INNER_HAIRLINE_DEFAULT = withAlpha(PALETTE.jadeMid, 0.74);
+const BANNER_DIVIDER_BOSS = withAlpha(PALETTE.dangerCoral, 0.55);
+const BANNER_DIVIDER_DEFAULT = withAlpha(PALETTE.jadeMid, 0.55);
+
+/**
+ * Precomputed frozen 1F–5F floor-themed battle entrance palettes backed exclusively by
+ * locked `PALETTE` tokens (zero per-frame allocations, zero runtime `withAlpha` churn).
+ */
+const FLOOR_ENTRANCE_THEMES: Readonly<Record<BattleEntranceFloor, FloorEntranceTheme>> = Object.freeze({
+  // 1F 残灯外庭: warm lantern amber + lichen-jade + lantern-ember motes
+  1: Object.freeze({
+    floor: 1,
+    alertInnerLine: ALERT_INNER_LINE_DEFAULT,
+    bandRimPrimary: DEFAULT_BAND_RIM_PRIMARY,
+    bandRimSecondary: DEFAULT_BAND_RIM_SECONDARY,
+    seamPrimaryHex: PALETTE.amberPrimary,
+    seamSecondaryHex: PALETTE.jadeMid,
+    motePrimaryHex: PALETTE.amberBright,
+    moteSecondaryHex: PALETTE.clanEmber,
+    moteAshHex: PALETTE.textMuted,
+    moteGlintHex: PALETTE.jadeBright,
+    bannerSecondaryRim: PALETTE.jadeMid,
+    bannerInnerHairline: BANNER_INNER_HAIRLINE_DEFAULT,
+    bannerDividerStroke: BANNER_DIVIDER_DEFAULT,
+  }),
+  // 2F 残碑回廊: carved celadon-jade + weathered slate-ivory + stone-dust/jade motes
+  2: Object.freeze({
+    floor: 2,
+    alertInnerLine: withAlpha(PALETTE.jadeBright, 0.7),
+    bandRimPrimary: withAlpha(PALETTE.jadeMid, 0.78),
+    bandRimSecondary: withAlpha(PALETTE.textSecondary, 0.66),
+    seamPrimaryHex: PALETTE.jadeBright,
+    seamSecondaryHex: PALETTE.textSecondary,
+    motePrimaryHex: PALETTE.jadeBright,
+    moteSecondaryHex: PALETTE.textSecondary,
+    moteAshHex: PALETTE.textMuted,
+    moteGlintHex: PALETTE.textSecondary,
+    bannerSecondaryRim: PALETTE.jadeBright,
+    bannerInnerHairline: withAlpha(PALETTE.textSecondary, 0.7),
+    bannerDividerStroke: withAlpha(PALETTE.jadeBright, 0.55),
+  }),
+  // 3F 镇碑古庭 (seal_court): ceremonial bronze-earth + warm ochre seal + incense-dust motes
+  3: Object.freeze({
+    floor: 3,
+    alertInnerLine: withAlpha(PALETTE.elEarth, 0.74),
+    bandRimPrimary: withAlpha(PALETTE.elEarth, 0.78),
+    bandRimSecondary: withAlpha(PALETTE.foeOchre, 0.74),
+    seamPrimaryHex: PALETTE.elEarth,
+    seamSecondaryHex: PALETTE.foeOchre,
+    motePrimaryHex: PALETTE.elEarth,
+    moteSecondaryHex: PALETTE.foeOchre,
+    moteAshHex: PALETTE.amberMuted,
+    moteGlintHex: PALETTE.elEarth,
+    bannerSecondaryRim: PALETTE.elEarth,
+    bannerInnerHairline: withAlpha(PALETTE.amberMuted, 0.78),
+    bannerDividerStroke: withAlpha(PALETTE.foeOchre, 0.55),
+  }),
+  // 4F 蚀渊暗渠 (aqueduct): damp corrode-verdigris + aqueduct caustic water + mist-spore motes
+  4: Object.freeze({
+    floor: 4,
+    alertInnerLine: withAlpha(PALETTE.clanCorrode, 0.74),
+    bandRimPrimary: withAlpha(PALETTE.clanCorrode, 0.78),
+    bandRimSecondary: withAlpha(PALETTE.elWater, 0.76),
+    seamPrimaryHex: PALETTE.clanCorrode,
+    seamSecondaryHex: PALETTE.elWater,
+    motePrimaryHex: PALETTE.clanCorrode,
+    moteSecondaryHex: PALETTE.elWater,
+    moteAshHex: PALETTE.elWood,
+    moteGlintHex: PALETTE.clanCorrode,
+    bannerSecondaryRim: PALETTE.clanCorrode,
+    bannerInnerHairline: withAlpha(PALETTE.elWater, 0.74),
+    bannerDividerStroke: withAlpha(PALETTE.clanCorrode, 0.55),
+  }),
+  // 5F 幽鸣钟廊 (bell_gallery): nocturnal amethyst-violet + resonant echo + harmonic motes
+  5: Object.freeze({
+    floor: 5,
+    alertInnerLine: withAlpha(PALETTE.weaknessViolet, 0.74),
+    bandRimPrimary: withAlpha(PALETTE.weaknessViolet, 0.78),
+    bandRimSecondary: withAlpha(PALETTE.clanEcho, 0.76),
+    seamPrimaryHex: PALETTE.weaknessViolet,
+    seamSecondaryHex: PALETTE.clanEcho,
+    motePrimaryHex: PALETTE.weaknessViolet,
+    moteSecondaryHex: PALETTE.clanEcho,
+    moteAshHex: PALETTE.textSecondary,
+    moteGlintHex: PALETTE.weaknessViolet,
+    bannerSecondaryRim: PALETTE.weaknessViolet,
+    bannerInnerHairline: withAlpha(PALETTE.clanEcho, 0.74),
+    bannerDividerStroke: withAlpha(PALETTE.weaknessViolet, 0.55),
+  }),
+});
+
+/**
+ * Sanitizes an optional dungeon floor into `1..5`, preserving `null` when `floor === undefined`
+ * so legacy callers retain bit-exact default entrance palettes and seeds.
+ */
+export function resolveEntranceFloor(floor: number | undefined): BattleEntranceFloor | null {
+  if (floor === undefined) {
+    return null;
+  }
+  if (typeof floor !== 'number' || !Number.isFinite(floor)) {
+    return 1;
+  }
+  const floored = Math.floor(floor);
+  if (floored <= 1) {
+    return 1;
+  }
+  if (floored >= 5) {
+    return 5;
+  }
+  return floored as BattleEntranceFloor;
+}
+
+/**
+ * Returns the frozen 1F–5F entrance theme for the sanitized dungeon floor (fallback `1`).
+ */
+export function getBattleEntranceFloorTheme(floor: number): FloorEntranceTheme {
+  return FLOOR_ENTRANCE_THEMES[resolveEntranceFloor(floor) ?? 1];
+}
+
 const MAX_CACHED_BANNER_GRADIENTS_PER_CTX = 32;
+const MAX_CONSECUTIVE_BANNER_GRADIENT_FAILURES = 5;
 const bannerGradientCacheByCtx = new WeakMap<
   CanvasRenderingContext2D,
   Map<string, CanvasGradient>
 >();
+const bannerGradientFailuresByCtx = new WeakMap<CanvasRenderingContext2D, number>();
+
+function recordBannerGradientFailure(ctx: CanvasRenderingContext2D): void {
+  const next = (bannerGradientFailuresByCtx.get(ctx) ?? 0) + 1;
+  bannerGradientFailuresByCtx.set(ctx, next);
+}
+
+function resetBannerGradientFailures(ctx: CanvasRenderingContext2D): void {
+  if (bannerGradientFailuresByCtx.has(ctx)) {
+    bannerGradientFailuresByCtx.delete(ctx);
+  }
+}
 
 function getCachedBannerBgGradient(
   ctx: CanvasRenderingContext2D,
   halfH: number,
 ): CanvasGradient | null {
-  if (typeof ctx.createLinearGradient !== 'function') {
-    return null;
-  }
   const qHalfH = Math.round(halfH * 2) / 2;
   const key = `banner:${qHalfH}`;
-  let cache = bannerGradientCacheByCtx.get(ctx);
-  if (cache === undefined) {
-    cache = new Map<string, CanvasGradient>();
-    bannerGradientCacheByCtx.set(ctx, cache);
+  const existingCache = bannerGradientCacheByCtx.get(ctx);
+  if (existingCache !== undefined) {
+    const existing = existingCache.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
   }
-  const existing = cache.get(key);
-  if (existing !== undefined) {
-    return existing;
+  if (
+    (bannerGradientFailuresByCtx.get(ctx) ?? 0) >=
+    MAX_CONSECUTIVE_BANNER_GRADIENT_FAILURES
+  ) {
+    return null;
+  }
+  if (typeof ctx.createLinearGradient !== 'function') {
+    return null;
   }
   let grad: CanvasGradient | null | undefined;
   try {
     grad = ctx.createLinearGradient(0, -qHalfH, 0, qHalfH) as CanvasGradient | null | undefined;
     if (grad == null || typeof grad.addColorStop !== 'function') {
+      recordBannerGradientFailure(ctx);
       return null;
     }
-    grad.addColorStop(0, withAlpha(PALETTE.inkDeep, 0.96));
-    grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.94));
+    grad.addColorStop(0, BANNER_BG_TOP);
+    grad.addColorStop(1, BANNER_BG_BOTTOM);
   } catch {
+    recordBannerGradientFailure(ctx);
     return null;
+  }
+  let cache = existingCache;
+  if (cache === undefined) {
+    cache = new Map<string, CanvasGradient>();
+    bannerGradientCacheByCtx.set(ctx, cache);
   }
   if (cache.size >= MAX_CACHED_BANNER_GRADIENTS_PER_CTX) {
     cache.clear();
   }
   cache.set(key, grad);
+  resetBannerGradientFailures(ctx);
   return grad;
 }
 
@@ -341,10 +513,22 @@ function traceChamferedRect(
   ctx.closePath();
 }
 
-function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
-  return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-    ? clamp(ctx.globalAlpha, 0, 1)
-    : 1;
+function readBaseAlphaSafe(ctx: CanvasRenderingContext2D): number {
+  try {
+    const alpha = ctx.globalAlpha;
+    return typeof alpha === 'number' && Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function writeGlobalAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): void {
+  const safeAlpha = Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
+  try {
+    ctx.globalAlpha = safeAlpha;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks without leaking ctx.save().
+  }
 }
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
@@ -412,11 +596,19 @@ function createEmptyAshMote(): AshMote {
   };
 }
 
-function resolveSeed(options: BattleEntranceStartOptions, px: number, py: number, ex: number, ey: number): number {
+function resolveSeed(
+  options: BattleEntranceStartOptions,
+  floor: BattleEntranceFloor | null,
+  px: number,
+  py: number,
+  ex: number,
+  ey: number,
+): number {
   if (options.seed !== undefined && Number.isFinite(options.seed)) {
     return options.seed >>> 0;
   }
-  const tag = `${options.isBoss ? 'B' : 'N'}:${px.toFixed(2)},${py.toFixed(2)}>${ex.toFixed(2)},${ey.toFixed(2)}:${options.enemyName ?? ''}`;
+  const floorSuffix = floor !== null ? `:F${floor}` : '';
+  const tag = `${options.isBoss ? 'B' : 'N'}:${px.toFixed(2)},${py.toFixed(2)}>${ex.toFixed(2)},${ey.toFixed(2)}:${options.enemyName ?? ''}${floorSuffix}`;
   return hashVisualSeed(tag);
 }
 
@@ -427,6 +619,7 @@ export class BattleEntranceDirector {
   private active = false;
   private mode: BattleEntranceMode = 'normal';
   private isBoss = false;
+  private floor: BattleEntranceFloor | null = null;
   private elapsedMs = 0;
   private totalMs = 0;
   private playerX = 0;
@@ -498,6 +691,7 @@ export class BattleEntranceDirector {
     const ey = finiteOr(options.enemyWorldPos?.y, py);
 
     this.isBoss = options.isBoss === true;
+    this.floor = resolveEntranceFloor(options.floor);
     this.mode = options.reducedMotion ? 'reduced' : this.isBoss ? 'boss' : 'normal';
     const timings = MODE_TIMINGS[this.mode];
 
@@ -522,7 +716,7 @@ export class BattleEntranceDirector {
           ? DEFAULT_BOSS_ROUND_LABEL
           : DEFAULT_ROUND_LABEL;
 
-    this.seed = resolveSeed(options, px, py, ex, ey);
+    this.seed = resolveSeed(options, this.floor, px, py, ex, ey);
     this.activeMoteCount =
       this.mode === 'reduced' ? 0 : this.mode === 'boss' ? MAX_ASH_MOTES : NORMAL_ASH_MOTES;
 
@@ -575,6 +769,7 @@ export class BattleEntranceDirector {
     this.active = false;
     this.mode = 'normal';
     this.isBoss = false;
+    this.floor = null;
     this.elapsedMs = 0;
     this.totalMs = 0;
     this.playerX = 0;
@@ -606,6 +801,10 @@ export class BattleEntranceDirector {
 
   public isInputLocked(): boolean {
     return this.snapshot.inputLocked;
+  }
+
+  public getFloor(): BattleEntranceFloor | null {
+    return this.floor;
   }
 
   /**
@@ -671,11 +870,15 @@ export class BattleEntranceDirector {
     const maxY = height - safePad - clampMargin;
     const cy = minY <= maxY ? clamp(targetY, minY, maxY) : height * 0.5;
 
+    const floorTheme = this.floor !== null ? FLOOR_ENTRANCE_THEMES[this.floor] : null;
     const rimColor = isBoss ? PALETTE.dangerCoral : PALETTE.amberBright;
     const accentColor = isBoss ? PALETTE.amberPrimary : PALETTE.foeOchre;
     const innerLineColor = isBoss
-      ? withAlpha(PALETTE.amberBright, 0.8)
-      : withAlpha(PALETTE.jadeMid, 0.7);
+      ? ALERT_INNER_LINE_BOSS
+      : floorTheme !== null
+        ? floorTheme.alertInnerLine
+        : ALERT_INNER_LINE_DEFAULT;
+    const baseAlpha = readBaseAlphaSafe(ctx);
 
     ctx.save();
     try {
@@ -687,13 +890,13 @@ export class BattleEntranceDirector {
       if (!isReduced && p > 0.02 && p < 0.96) {
         const ringAlpha = (1 - p) * 0.72;
         const ringR = baseR * (1.02 + 0.82 * easeOutCubic(p));
+        writeGlobalAlphaSafe(ctx, baseAlpha * ringAlpha);
         ctx.beginPath();
         traceDiamond(ctx, 0, 0, ringR, ringR);
-        ctx.strokeStyle = isBoss
-          ? withAlpha(PALETTE.dangerCoral, ringAlpha)
-          : withAlpha(PALETTE.amberPrimary, ringAlpha);
+        ctx.strokeStyle = isBoss ? PALETTE.dangerCoral : PALETTE.amberPrimary;
         ctx.lineWidth = isBoss ? 2.2 : 1.6;
         ctx.stroke();
+        writeGlobalAlphaSafe(ctx, baseAlpha);
       }
 
       // 2. Boss outer crimson-gold double seal ring with cardinal corner ticks
@@ -733,7 +936,7 @@ export class BattleEntranceDirector {
       // 3. Drop shadow + carved dark-ink seal diamond body
       ctx.beginPath();
       traceDiamond(ctx, 0, 2.5, baseR * 1.03, baseR * 1.03);
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+      ctx.fillStyle = SHADOW_ABYSS_72;
       ctx.fill();
 
       ctx.beginPath();
@@ -794,6 +997,7 @@ export class BattleEntranceDirector {
         baseR * 1.6,
       );
     } finally {
+      writeGlobalAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -832,6 +1036,7 @@ export class BattleEntranceDirector {
     const prevActive = this.active;
     const prevMode = this.mode;
     const prevIsBoss = this.isBoss;
+    const prevFloor = this.floor;
     const prevElapsedMs = this.elapsedMs;
     const prevTotalMs = this.totalMs;
     const prevPlayerX = this.playerX;
@@ -896,6 +1101,7 @@ export class BattleEntranceDirector {
       this.active = prevActive;
       this.mode = prevMode;
       this.isBoss = prevIsBoss;
+      this.floor = prevFloor;
       this.elapsedMs = prevElapsedMs;
       this.totalMs = prevTotalMs;
       this.playerX = prevPlayerX;
@@ -1155,7 +1361,7 @@ export class BattleEntranceDirector {
     height: number,
     wp: number,
   ): void {
-    const baseAlpha = readBaseAlpha(ctx);
+    const baseAlpha = readBaseAlphaSafe(ctx);
     ctx.save();
     try {
       // Calm low-motion dark-ink cross-dissolve (zero lateral sweep, zero particles, guaranteed opaque at wp=0.5)
@@ -1168,12 +1374,12 @@ export class BattleEntranceDirector {
         veilAlpha = 1 - easeInOutQuad(clamp((wp - 0.56) / 0.44, 0, 1));
       }
       if (veilAlpha > 0.005) {
-        ctx.globalAlpha = clamp(baseAlpha * veilAlpha, 0, 1);
+        writeGlobalAlphaSafe(ctx, baseAlpha * veilAlpha);
         ctx.fillStyle = PALETTE.bgAbyss;
         ctx.fillRect(0, 0, width, height);
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeGlobalAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -1187,7 +1393,29 @@ export class BattleEntranceDirector {
     const baseH = height / BAND_COUNT;
     const overlap = Math.max(4, baseH * 0.14);
     const maxTooth = Math.max(12, width * 0.085);
-    const baseAlpha = readBaseAlpha(ctx);
+    const baseAlpha = readBaseAlphaSafe(ctx);
+    const floorTheme = this.floor !== null ? FLOOR_ENTRANCE_THEMES[this.floor] : null;
+    const bandRim0 =
+      !this.isBoss && floorTheme !== null ? floorTheme.bandRimPrimary : DEFAULT_BAND_RIM_PRIMARY;
+    const bandRim1 =
+      floorTheme !== null ? floorTheme.bandRimSecondary : DEFAULT_BAND_RIM_SECONDARY;
+    const seamPrimaryHex = this.isBoss
+      ? PALETTE.dangerCoral
+      : floorTheme !== null
+        ? floorTheme.seamPrimaryHex
+        : PALETTE.amberPrimary;
+    const seamSecondaryHex =
+      floorTheme !== null ? floorTheme.seamSecondaryHex : PALETTE.jadeMid;
+    const moteHex0 =
+      !this.isBoss && floorTheme !== null ? floorTheme.motePrimaryHex : PALETTE.amberBright;
+    const moteHex1 = this.isBoss
+      ? PALETTE.elFire
+      : floorTheme !== null
+        ? floorTheme.moteSecondaryHex
+        : PALETTE.clanEmber;
+    const moteHex2 =
+      !this.isBoss && floorTheme !== null ? floorTheme.moteAshHex : PALETTE.textMuted;
+    const moteHex3 = floorTheme !== null ? floorTheme.moteGlintHex : PALETTE.jadeBright;
 
     ctx.save();
     try {
@@ -1195,7 +1423,7 @@ export class BattleEntranceDirector {
 
       // Guaranteed 100% opaque dark-ink coverage across [0..width, 0..height] around the seam (wp === 0.5)
       if (wp >= 0.46 && wp <= 0.54) {
-        ctx.globalAlpha = baseAlpha;
+        writeGlobalAlphaSafe(ctx, baseAlpha);
         ctx.fillStyle = PALETTE.bgAbyss;
         ctx.fillRect(0, 0, width, height);
       }
@@ -1250,7 +1478,7 @@ export class BattleEntranceDirector {
         const yStep3 = y0 + bandH * 0.58;
         const yStep4 = y0 + bandH * 0.78;
 
-        ctx.globalAlpha = baseAlpha;
+        writeGlobalAlphaSafe(ctx, baseAlpha);
         ctx.beginPath();
         ctx.moveTo(anchorX, y0);
         ctx.lineTo(p0x, y0);
@@ -1264,7 +1492,7 @@ export class BattleEntranceDirector {
         ctx.fillStyle = band.useAbyss ? PALETTE.bgAbyss : PALETTE.inkDeep;
         ctx.fill();
 
-        // Subtle wet-ink seam hairline & gilded-amber / jade brush-tip rim glint
+        // Subtle wet-ink seam hairline & gilded-amber / floor-themed brush-tip rim glint
         if (showGlint) {
           const glintInset = dir * (wp < 0.5 ? -5 : 5);
           ctx.beginPath();
@@ -1274,7 +1502,7 @@ export class BattleEntranceDirector {
           ctx.lineTo(p3x + glintInset, yStep3);
           ctx.lineTo(p4x + glintInset, yStep4);
           ctx.lineTo(p5x + glintInset, y1);
-          ctx.strokeStyle = withAlpha(PALETTE.inkWash, 0.45);
+          ctx.strokeStyle = INK_WASH_SEAM;
           ctx.lineWidth = 4.5;
           ctx.lineJoin = 'miter';
           ctx.stroke();
@@ -1287,35 +1515,33 @@ export class BattleEntranceDirector {
           ctx.lineTo(p4x, yStep4);
           ctx.lineTo(p5x, y1);
           ctx.strokeStyle =
-            band.rimTone === 2
-              ? withAlpha(PALETTE.dangerCoral, 0.76)
-              : band.rimTone === 0
-                ? withAlpha(PALETTE.amberPrimary, 0.72)
-                : withAlpha(PALETTE.jadeDark, 0.85);
+            band.rimTone === 2 ? BOSS_BAND_RIM_CRIMSON : band.rimTone === 0 ? bandRim0 : bandRim1;
           ctx.lineWidth = band.rimTone === 2 ? 2.4 : 2.0;
           ctx.stroke();
         }
       }
 
-      // 2. Subtle ink-wash gold/jade calligraphy streaks across the dark peak seam
+      // 2. Subtle ink-wash calligraphy streaks across the dark peak seam
       const seamProximity = 1 - clamp(Math.abs(wp - 0.5) / 0.16, 0, 1);
       if (seamProximity > 0.02) {
         const seamY = height * 0.5;
-        ctx.strokeStyle = this.isBoss
-          ? withAlpha(PALETTE.dangerCoral, seamProximity * 0.32)
-          : withAlpha(PALETTE.amberPrimary, seamProximity * 0.26);
+        writeGlobalAlphaSafe(ctx, baseAlpha * seamProximity * (this.isBoss ? 0.32 : 0.26));
+        ctx.strokeStyle = seamPrimaryHex;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(width * 0.12, seamY - 14);
         ctx.lineTo(width * 0.88, seamY - 14);
         ctx.stroke();
 
-        ctx.strokeStyle = withAlpha(PALETTE.jadeMid, seamProximity * 0.24);
+        writeGlobalAlphaSafe(ctx, baseAlpha * seamProximity * 0.24);
+        ctx.strokeStyle = seamSecondaryHex;
         ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.moveTo(width * 0.18, seamY + 14);
         ctx.lineTo(width * 0.82, seamY + 14);
         ctx.stroke();
+
+        writeGlobalAlphaSafe(ctx, baseAlpha);
       }
 
       // 3. Deterministic pre-allocated swirling ember & ash motes
@@ -1346,30 +1572,30 @@ export class BattleEntranceDirector {
 
           const moteHex =
             mote.toneIndex === 0
-              ? PALETTE.amberBright
+              ? moteHex0
               : mote.toneIndex === 1
-                ? this.isBoss
-                  ? PALETTE.elFire
-                  : PALETTE.clanEmber
+                ? moteHex1
                 : mote.toneIndex === 3
-                  ? PALETTE.jadeBright
-                  : PALETTE.textMuted;
+                  ? moteHex3
+                  : moteHex2;
 
           ctx.save();
           try {
+            writeGlobalAlphaSafe(ctx, baseAlpha * alpha);
             ctx.translate(mx, my);
             ctx.rotate(rot);
             ctx.beginPath();
             traceDiamond(ctx, 0, 0, rx, ry);
-            ctx.fillStyle = withAlpha(moteHex, alpha);
+            ctx.fillStyle = moteHex;
             ctx.fill();
           } finally {
+            writeGlobalAlphaSafe(ctx, baseAlpha);
             ctx.restore();
           }
         }
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeGlobalAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -1388,11 +1614,11 @@ export class BattleEntranceDirector {
 
     const titleFontPx = safeFontSize(isBoss ? 26 : 24);
     const subtitleFontPx = safeFontSize(14);
-    const baseAlpha = readBaseAlpha(ctx);
+    const baseAlpha = readBaseAlphaSafe(ctx);
 
     ctx.save();
     try {
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeGlobalAlphaSafe(ctx, baseAlpha * alpha);
       setLineDashSafe(ctx, EMPTY_DASH);
 
       if (this.bannerMeasureCtx !== ctx) {
@@ -1446,11 +1672,16 @@ export class BattleEntranceDirector {
       ctx.translate(cx, cy);
       ctx.scale(scale, scale);
 
-      // 1. Flanking gilded-amber & jade calligraphic accent lines + carved seal studs
+      // 1. Flanking gilded-amber & floor-themed calligraphic accent lines + carved seal studs
+      const floorTheme = this.floor !== null ? FLOOR_ENTRANCE_THEMES[this.floor] : null;
       const availFlank = Math.max(0, (width * 0.5 - safePad) / scale - halfW - 14);
       const flankLen = Math.min(availFlank, clamp(width * 0.14, 32, 148));
       const primaryRim = isBoss ? PALETTE.dangerCoral : PALETTE.amberPrimary;
-      const secondaryRim = isBoss ? PALETTE.amberBright : PALETTE.jadeMid;
+      const secondaryRim = isBoss
+        ? PALETTE.amberBright
+        : floorTheme !== null
+          ? floorTheme.bannerSecondaryRim
+          : PALETTE.jadeMid;
 
       if (flankLen > 8) {
         const innerX = halfW + 10;
@@ -1505,7 +1736,7 @@ export class BattleEntranceDirector {
       const chamfer = 12;
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW - 3, -halfH + 2, tabletW + 6, tabletH + 4, chamfer + 1);
-      ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.72);
+      ctx.fillStyle = SHADOW_ABYSS_72;
       ctx.fill();
 
       ctx.beginPath();
@@ -1520,12 +1751,14 @@ export class BattleEntranceDirector {
       ctx.lineJoin = 'miter';
       ctx.stroke();
 
-      // Recessed inner jade / gold hairline
+      // Recessed inner jade / floor / gold hairline
       ctx.beginPath();
       traceChamferedRect(ctx, -halfW + 4, -halfH + 4, tabletW - 8, tabletH - 8, Math.max(4, chamfer - 3));
       ctx.strokeStyle = isBoss
-        ? withAlpha(PALETTE.amberBright, 0.78)
-        : withAlpha(PALETTE.jadeMid, 0.74);
+        ? BANNER_INNER_HAIRLINE_BOSS
+        : floorTheme !== null
+          ? floorTheme.bannerInnerHairline
+          : BANNER_INNER_HAIRLINE_DEFAULT;
       ctx.lineWidth = 1.1;
       ctx.stroke();
 
@@ -1552,8 +1785,10 @@ export class BattleEntranceDirector {
         ctx.moveTo(-ruleHalfW, 6);
         ctx.lineTo(ruleHalfW, 6);
         ctx.strokeStyle = isBoss
-          ? withAlpha(PALETTE.dangerCoral, 0.55)
-          : withAlpha(PALETTE.jadeMid, 0.55);
+          ? BANNER_DIVIDER_BOSS
+          : floorTheme !== null
+            ? floorTheme.bannerDividerStroke
+            : BANNER_DIVIDER_DEFAULT;
         ctx.lineWidth = 1.0;
         ctx.stroke();
 
@@ -1569,7 +1804,7 @@ export class BattleEntranceDirector {
         );
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeGlobalAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }

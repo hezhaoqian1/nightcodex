@@ -1,13 +1,16 @@
 /**
- * Round 18 Batch-4K Cross-Layer Regression Parity Guards:
- * - Guard #1 (`@mon-ui [QA-R13-NitE]`, `d59485da`):
+ * Cross-Layer Regression Parity Guards (Guards #1–#5):
+ * - Guard #1 (`@mon-ui [QA-R13-NitE]`, `d59485da` + `R20-AuditFix` Finding #6):
  *   3-layer sparse `battle.enemies` target & boss identity parity across
  *   `src/ui/liveAdapter.ts` (`projectRunStateToViewModel`), `src/sim/battle/combat.ts`
  *   (`isBossTargetEnemy` + `computePactFactors`), and `tools/playtest/strategy.ts`
  *   (`BattleUiMirror` + `decideBattleAction` + `verifyDomMatchesShadow`), including
  *   leading-hole sparse arrays (`[undefined, boss, escort]`) with explicit raw
- *   `selectedTargetIndex` (`0` / `1` / `2`) AND blank/empty `uid: ''` object-reference
- *   identity (`isSameEnemy`).
+ *   `selectedTargetIndex` (`0` / `1` / `2`), blank/empty `uid: ''` object-reference
+ *   identity (`isSameEnemy`), non-first `bossState.bossUid`, AND real `.nc-binding-bar`
+ *   DOM parsing via `PASSIVE_PROBE_SCRIPT.readDom()` (both standard `▼ 契修 -13%` and
+ *   compact `▼契-13%` chips matching `src/ui/hud.ts:5334-5340`, condition pill, flee
+ *   disabled state, and `第 N/M 层` floor badge).
  * - Guard #2 (`R85`, `0b4f4c86` + `4ea723d8`):
  *   Blood Pact Altar (`sight_pact` at `visionRadius >= 10` without vision relics;
  *   1-HP / `action_ignored` `choose_altar` rejection pivot to `'leave'` with zero
@@ -18,9 +21,19 @@
  *   save/load round-trip vs forged Turn-2/Phase-3 tampered JSON (with recomputed
  *   `stateHash` and consistent battle metadata) anti-tamper rejection via
  *   `saveRunState` + `loadRunSave`.
+ * - Guard #4 (`R19`, Audit `e996caef` #3):
+ *   Post-F5 Base Camp Run 2 embark mode isolation (`?legacy=1` never leaks Run 1
+ *   mature modes across reload and matches independent 2-step `ExploreScene` hash).
+ * - Guard #5 (`R20-AuditFix`, Audit `d8f6bab9` Findings #3, #4, #5):
+ *   `captureTaggedScreenshot` two-layer `QA-R9-07` / `R16-B` invariant (live unpaused
+ *   `settleBeforeMs` before `pausePerfRecording`, guaranteed `resumePerfRecording` in
+ *   `finally` on capture failure), unified `hasActivePendingExploreOffer` +
+ *   `canTriggerMidRunReload` strict `=== true` / trimmed-ID / node-liveness parity,
+ *   and `validateBattleEntries` mixed `screenshotsEnabled` (`true` vs `undefined`) +
+ *   non-inverted `minWallScale` under `requireCanonical60Hz: true`.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CONTENT_PACK } from '../../src/data/content-pack';
 import {
   DEFAULT_BROWSER_RUN_MODE_FLAGS,
@@ -71,13 +84,25 @@ import {
   buildPostF5Run2Shadow,
   deriveExpectedEmbarkSeed,
 } from '../../tools/playtest/campaign';
-import type { DomSnapshot } from '../../tools/playtest/probe';
+import type { CdpPage } from '../../tools/playtest/cdp';
+import {
+  canTriggerMidRunReload,
+  captureTaggedScreenshot,
+  validateBattleEntries,
+  type BattleEntryValidationTarget,
+} from '../../tools/playtest/playthrough';
+import {
+  PASSIVE_PROBE_SCRIPT,
+  type BattleEntryMetric,
+  type DomSnapshot,
+} from '../../tools/playtest/probe';
 import {
   BattleUiMirror,
   createShadowRun,
   createShadowRunFromMeta,
   decideBattleAction,
   decideExploreAction,
+  hasActivePendingExploreOffer,
   hashShadow,
   shouldAcceptBloodPactAltar,
   verifyDomMatchesShadow,
@@ -184,7 +209,7 @@ function buildBattleDomSnapshotFromViewModel(vm: UiViewModel, state: RunState): 
 
   return {
     ready: true,
-    floorBadgeText: `${String(state.floor)}/${String(state.maxFloors)}`,
+    floorBadgeText: `第 ${String(state.floor)}/${String(state.maxFloors)} 层`,
     floor: vm.dungeon.floor,
     maxFloors: vm.dungeon.maxFloor,
     stepCount: state.stats.stepsTaken,
@@ -1190,7 +1215,7 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     expect(mixedMirror.resolveSelectedTargetIndex(mixedState.battle)).toBe(2);
   });
 
-  it('maintains 3-layer parity when bossState.bossUid sits at a non-first enemy slot (idx 0 Escort, idx 1 Boss)', () => {
+  it('maintains 2-layer (liveAdapter <-> strategy) parity when bossState.bossUid sits at a non-first enemy slot (idx 0 Escort, idx 1 Boss; sim gap tracked in [QA-Sim-NonFirstBossUid]) plus 3-layer step() parity for lead-slot Boss', () => {
     const targetSpecies = findUnboundNoCondSpecies();
     const baseRun = createRun(18404, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
@@ -1405,6 +1430,378 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     mirrorBossB.hasManualTargetSelection = true;
     const planBossB = decideBattleAction(stateBossDefault, mirrorBossB);
     expect(planBossB.simInput.type).not.toBe('attempt_pact');
+
+    // Note on Layer 1 (`src/sim/battle/combat.ts:isBossTargetEnemy`): on `main @ 97892f86`,
+    // `combat.ts` still resolves Boss identity from the lead non-null enemy slot rather than
+    // `battle.bossState?.bossUid` (filed as `[QA-Sim-NonFirstBossUid][P1]` to `@mon-core`/`@mon-boss`).
+    // Verify genuine 3-layer `step()` execution (zero `action_ignored`) on the canonical lead-slot
+    // Boss arrangement (`[bossIdx0, escortIdx1]`): escort at idx 1 pacts cleanly through real `step()`.
+    const leadBossState: RunState = {
+      ...stateBossDefault,
+      battle: {
+        ...stateBossDefault.battle!,
+        enemies: [bossIdx1, escortIdx0],
+        pactTargetUid: escortIdx0.uid,
+        pactFactors: escortDefaultFactors,
+      },
+    };
+    const mirrorLeadEscort = new BattleUiMirror();
+    mirrorLeadEscort.selectedTargetIndex = 1;
+    mirrorLeadEscort.hasManualTargetSelection = true;
+    const planLeadEscort = decideBattleAction(leadBossState, mirrorLeadEscort);
+    expect(planLeadEscort.simInput.type).toBe('attempt_pact');
+    const afterLeadEscortStep = step(leadBossState, planLeadEscort.simInput, CONTENT_PACK);
+    expect(afterLeadEscortStep.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
+  });
+
+  it('Finding #6 [P2]: PASSIVE_PROBE_SCRIPT.readDom() parses real .nc-binding-bar DOM (normal ▼ 契修 -13% & compact ▼契-13%, target, condition pill, flee disabled, 第 N/M 层 badge) into verifyDomMatchesShadow', () => {
+    const targetSpecies = findUnboundNoCondSpecies();
+    const baseRun = createRun(18405, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+
+    // Equip real negative-pact-bonus relic (`relic_fracture_mirror` -> -1300bp = -13%) so liveAdapter,
+    // hud.ts:5334-5340, PASSIVE_PROBE_SCRIPT.readDom(), and verifyDomMatchesShadow align end-to-end!
+    const fractureMirrorRelic: RelicInstance = {
+      id: 'relic_fracture_mirror',
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    };
+    const boss = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: 'enemy_boss_dom_probe_1',
+      row: 'front',
+      hp: 160,
+      maxHp: 200,
+      shield: 30,
+      weakness: 2,
+      hostility: 0,
+    });
+    const escort = makeCreatureFromSpecies(targetSpecies.id, {
+      uid: 'enemy_escort_dom_probe_2',
+      row: 'back',
+      hp: 80,
+      maxHp: 90,
+      shield: 0,
+      weakness: 2,
+      hostility: 0,
+    });
+    const enemies = buildLeadingHoleEnemies(boss, escort);
+    const bossFactors = computePactFactors(
+      boss,
+      baseRun.party,
+      baseRun.floorHostility,
+      true,
+      false,
+      2,
+      CONTENT_PACK,
+      0,
+      -1300,
+      [],
+      {},
+    );
+    expect(bossFactors.breakdown?.bonusBp).toBe(-1300);
+
+    const battleState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relics: [fractureMirrorRelic],
+      battle: {
+        encounterId: 'enc_r20_binding_bar_probe',
+        turn: 2,
+        isBoss: true,
+        enemies,
+        pactTargetUid: boss.uid,
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        brokenEnemyUids: [],
+        enemyAdvantageHits: 0,
+        enemyAdvantageHitsByUid: {},
+        enemyIntents: [],
+        pactFactors: bossFactors,
+        awaitingAction: 'player',
+        skillCooldowns: {},
+        triggeredOnceKeys: [],
+      },
+    };
+
+    const vm = projectRunStateToViewModel(battleState, {
+      content: CONTENT_PACK,
+      selectedTargetIndex: 1,
+    });
+    expect(vm.battle?.binding?.breakdown.relicAffixBonusPct).toBe(-13);
+    expect(vm.battle?.canFlee).toBe(false);
+    expect(vm.battle?.binding?.conditionMet).toBe(false);
+
+    // Helper mirroring `buildBattleDomSnapshotFromViewModel` badge format (`第 N/M 层`)
+    const syntheticSnap = buildBattleDomSnapshotFromViewModel(vm, battleState);
+    expect(syntheticSnap.floorBadgeText).toBe('第 1/5 层');
+
+    interface MockDomNode {
+      hidden?: boolean;
+      disabled?: boolean;
+      textContent: string;
+      title?: string;
+      dataset?: Record<string, string>;
+      classList?: { readonly contains: (cls: string) => boolean };
+      closest?: (sel: string) => MockDomNode | null;
+      querySelector?: (sel: string) => MockDomNode | null;
+      querySelectorAll?: (sel: string) => readonly MockDomNode[];
+    }
+
+    const mkClassList = (classes: readonly string[]): { readonly contains: (cls: string) => boolean } => {
+      const set = new Set(classes);
+      return { contains: (cls: string) => set.has(cls) };
+    };
+
+    const runProbeReadDom = (opts: {
+      readonly useCompactLabels: boolean;
+      readonly floorBadgeText?: string;
+      readonly targetNameOverride?: string;
+      readonly bonusPctOverride?: number;
+      readonly conditionMet?: boolean;
+      readonly fleeDisabled?: boolean;
+    }): DomSnapshot => {
+      const binding = vm.battle!.binding!;
+      const bonusPct = opts.bonusPctOverride ?? binding.breakdown.relicAffixBonusPct ?? 0;
+      // Exact copy from `src/ui/hud.ts:5334-5340`
+      const bonusChipText = opts.useCompactLabels
+        ? bonusPct > 0
+          ? `▲契+${String(bonusPct)}%`
+          : `▼契${String(bonusPct)}%`
+        : bonusPct > 0
+          ? `▲ 契修 +${String(bonusPct)}%`
+          : `▼ 契修 ${String(bonusPct)}%`;
+      const condMet = opts.conditionMet ?? binding.conditionMet;
+      const fleeDisabled = opts.fleeDisabled ?? vm.battle!.canFlee === false;
+
+      const floorBadgeEl: MockDomNode = {
+        hidden: false,
+        textContent: opts.floorBadgeText ?? `第 ${String(vm.dungeon.floor)}/${String(vm.dungeon.maxFloor)} 层`,
+        closest: () => null,
+      };
+      const stepPillEl: MockDomNode = {
+        hidden: false,
+        textContent: `步数 ${String(battleState.stats.stepsTaken)}`,
+        querySelector: (sel: string) => {
+          if (sel === 'span') return { textContent: '步数' };
+          if (sel === 'strong') return { textContent: String(battleState.stats.stepsTaken) };
+          return null;
+        },
+      };
+      const relicSlotNodes: readonly MockDomNode[] = vm.relics.map((r) => ({
+        textContent: r.name,
+        dataset: { relicId: r.id },
+      }));
+      const relicListEl: MockDomNode = {
+        hidden: false,
+        textContent: '',
+        querySelectorAll: (sel: string) =>
+          sel === '.nc-relic-slot[data-relic-id]' ? relicSlotNodes : [],
+      };
+      const factorChips: readonly MockDomNode[] = [
+        {
+          hidden: false,
+          textContent: `弱点 +${String(Math.round((bossFactors.breakdown?.weaknessBp ?? 0) / 100))}%`,
+          classList: mkClassList(['nc-factor-chip', 'nc-num']),
+        },
+        {
+          hidden: false,
+          textContent: bonusChipText,
+          classList: mkClassList([
+            'nc-factor-chip',
+            bonusPct > 0 ? 'nc-factor-chip--pos' : 'nc-factor-chip--neg',
+            'nc-num',
+          ]),
+        },
+      ];
+      const conditionPillEl: MockDomNode = {
+        hidden: false,
+        textContent: binding.bondConditionLabel ?? '',
+        classList: mkClassList([
+          'nc-condition-pill',
+          condMet ? 'nc-condition-pill--met' : 'nc-condition-pill--unmet',
+        ]),
+      };
+      const fleeBtnEl: MockDomNode = {
+        hidden: false,
+        disabled: fleeDisabled,
+        textContent: '撤离',
+        closest: () => null,
+      };
+      const battleTurnEl: MockDomNode = {
+        hidden: false,
+        textContent: `第 ${String(vm.battle!.turn)} 回合`,
+        closest: () => null,
+      };
+      const partySlotNodes: readonly MockDomNode[] = vm.party.map((unit) => ({
+        textContent: `${unit.name} ${String(unit.hp)}/${String(unit.maxHp)}`,
+        classList: mkClassList([
+          'nc-party-slot',
+          ...(unit.isActive ? ['nc-party-slot--active'] : []),
+        ]),
+        querySelector: (sel: string) => {
+          if (sel === '.nc-slot-name') return { textContent: unit.name };
+          if (sel === '.nc-hp-text') return { textContent: `${String(unit.hp)}/${String(unit.maxHp)}` };
+          return null;
+        },
+      }));
+
+      const fakeDoc = {
+        querySelector: (sel: string): MockDomNode | null => {
+          switch (sel) {
+            case '.nc-floor-badge':
+              return floorBadgeEl;
+            case '.nc-relic-count':
+              return { textContent: `${String(vm.relics.length)} 件` };
+            case '.nc-relic-list':
+              return relicListEl;
+            case '.nc-codex-btn':
+              return {
+                textContent: `兽谱 (${String(vm.codex.boundSpeciesCount)}/${String(CONTENT_PACK.species.length)})`,
+              };
+            case '.nc-minimap-panel':
+              return { hidden: true, textContent: '' };
+            case '.nc-floor-telemetry':
+              return { hidden: true, textContent: '', closest: () => null };
+            case '.nc-motion-btn':
+              return { textContent: '正常', title: '正常' };
+            case '.nc-stage-shell':
+              return { textContent: '', dataset: { ncMotion: 'normal' } };
+            case '.nc-binding-bar':
+              return { hidden: false, textContent: '', closest: () => null };
+            case '.nc-binding-target-name':
+              return { textContent: opts.targetNameOverride ?? binding.targetName };
+            case '.nc-binding-chance-value':
+              return { textContent: `${String(binding.chancePct)}%` };
+            case '.nc-condition-pill':
+              return conditionPillEl;
+            case '.nc-battle-action-btn--flee':
+              return fleeBtnEl;
+            case '.nc-binding-bar .nc-meta-pill':
+              return battleTurnEl;
+            default:
+              return null;
+          }
+        },
+        querySelectorAll: (sel: string): readonly MockDomNode[] => {
+          if (sel === '.nc-topbar-left .nc-meta-pill') return [stepPillEl];
+          if (sel === '.nc-binding-factors .nc-factor-chip') return factorChips;
+          if (sel === '.nc-party-slot') return partySlotNodes;
+          return [];
+        },
+      };
+
+      const g = globalThis as Record<string, unknown>;
+      const prevWin = g.window;
+      const prevDoc = g.document;
+      const prevPerf = g.performance;
+      const prevRaf = g.requestAnimationFrame;
+      const prevPerfObs = g.PerformanceObserver;
+      const fakeWin: Record<string, unknown> = {
+        document: fakeDoc,
+        performance: { now: () => 1000 },
+        requestAnimationFrame: () => 0,
+        matchMedia: () => ({ matches: false }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      g.window = fakeWin;
+      g.document = fakeDoc;
+      g.performance = fakeWin.performance;
+      g.requestAnimationFrame = fakeWin.requestAnimationFrame;
+      g.PerformanceObserver = undefined;
+      try {
+        new Function(PASSIVE_PROBE_SCRIPT)();
+        const probe = fakeWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot };
+        return probe.readDom();
+      } finally {
+        if (prevWin === undefined) delete g.window;
+        else g.window = prevWin;
+        if (prevDoc === undefined) delete g.document;
+        else g.document = prevDoc;
+        if (prevPerf === undefined) delete g.performance;
+        else g.performance = prevPerf;
+        if (prevRaf === undefined) delete g.requestAnimationFrame;
+        else g.requestAnimationFrame = prevRaf;
+        if (prevPerfObs === undefined) delete g.PerformanceObserver;
+        else g.PerformanceObserver = prevPerfObs;
+      }
+    };
+
+    // (1) Standard HUD chip `▼ 契修 -13%` (`src/ui/hud.ts:5338-5340`)
+    const domNormal = runProbeReadDom({ useCompactLabels: false });
+    expect(domNormal.ready).toBe(true);
+    expect(domNormal.floorBadgeText).toBe('第 1/5 层');
+    expect(domNormal.floor).toBe(1);
+    expect(domNormal.maxFloors).toBe(5);
+    expect(domNormal.bindingBarVisible).toBe(true);
+    expect(domNormal.bindingTargetName).toBe(vm.battle!.binding!.targetName);
+    expect(domNormal.bindingChancePct).toBe(vm.battle!.binding!.chancePct);
+    expect(domNormal.bindingBonusPct).toBe(-13);
+    expect(domNormal.conditionPillState).toBe('unmet');
+    expect(domNormal.battleFleeDisabled).toBe(true);
+    expect(
+      verifyDomMatchesShadow(domNormal, battleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+        context: 'probe_dom_normal_chip',
+      }),
+    ).toEqual([]);
+
+    // (2) Compact HUD chip `▼契-13%` (`src/ui/hud.ts:5334-5337`)
+    const domCompact = runProbeReadDom({ useCompactLabels: true });
+    expect(domCompact.bindingBonusPct).toBe(-13);
+    expect(
+      verifyDomMatchesShadow(domCompact, battleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+        context: 'probe_dom_compact_chip',
+      }),
+    ).toEqual([]);
+
+    // (3) Negative controls: target name mismatch, bonus chip mismatch, and malformed floor badge (`1/5`)
+    const domWrongTarget = runProbeReadDom({
+      useCompactLabels: false,
+      targetNameOverride: '错位兽',
+    });
+    expect(
+      verifyDomMatchesShadow(domWrongTarget, battleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+      }).some((e) => e.includes('binding target name mismatch')),
+    ).toBe(true);
+
+    const domWrongBonus = runProbeReadDom({
+      useCompactLabels: false,
+      bonusPctOverride: -36,
+    });
+    expect(domWrongBonus.bindingBonusPct).toBe(-36);
+    expect(
+      verifyDomMatchesShadow(domWrongBonus, battleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+      }).some((e) => e.includes('binding bonusBp chip mismatch')),
+    ).toBe(true);
+
+    const domMalformedFloor = runProbeReadDom({
+      useCompactLabels: false,
+      floorBadgeText: '1/5',
+    });
+    expect(domMalformedFloor.floor).toBeNull();
+    expect(domMalformedFloor.maxFloors).toBeNull();
+    expect(domMalformedFloor.ready).toBe(false);
+    expect(
+      verifyDomMatchesShadow(domMalformedFloor, battleState, {
+        selectedTargetIndex: 1,
+        checkBindingChance: true,
+      }).some((e) => e.includes('floor mismatch')),
+    ).toBe(true);
   });
 });
 
@@ -2102,5 +2499,204 @@ describe('[Guard #4][R19] Post-F5 Base Camp Run 2 embark mode isolation (?legacy
       expect(campaignRun2Default[key]).toBe(true);
     }
     expect(hashShadow(campaignRun2Default)).toBe(hashShadow(exploreScenePostF5Default));
+  });
+});
+
+// =============================================================================
+// Guard #5 — R20 4-Category Audit (`d8f6bab9`) Findings #3, #4, #5
+// =============================================================================
+
+describe('[Guard #5][R20-AuditFix] captureTaggedScreenshot pause ordering, mid-run reload modal parity, and validateBattleEntries gates', () => {
+  it('Finding #3 [P1]: captureTaggedScreenshot preserves QA-R9-07 unpaused settleBeforeMs before pausePerfRecording and always resumes in finally even on capture error', async () => {
+    vi.useFakeTimers();
+    try {
+      const events: Array<'pause' | 'capture' | 'resume'> = [];
+      const captureSpy = vi.fn(async (_outPath: string): Promise<void> => {
+        events.push('capture');
+      });
+      const evaluateSpy = vi.fn(async (expr: string): Promise<unknown> => {
+        if (expr.includes('pausePerfRecording')) {
+          events.push('pause');
+          return 1;
+        }
+        if (expr.includes('resumePerfRecording')) {
+          events.push('resume');
+          return true;
+        }
+        return undefined;
+      });
+      const mockPage = {
+        evaluate: evaluateSpy,
+        captureScreenshot: captureSpy,
+      } as unknown as CdpPage;
+
+      // QA-R9-07 intentional anti-blackout invariant: exact settleBeforeMs (35ms) runs BEFORE
+      // pausePerfRecording so live post-floor / post-VFX frames & LongTasks are never masked.
+      const pendingPath = captureTaggedScreenshot(mockPage, '/tmp-unused', 'lbl', 'tag', 35);
+      await vi.advanceTimersByTimeAsync(34);
+      expect(events).toEqual([]);
+      expect(captureSpy).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      const outPath = await pendingPath;
+      expect(outPath).toContain('lbl-tag.png');
+      expect(captureSpy).toHaveBeenCalledTimes(1);
+      expect(events).toEqual(['pause', 'capture', 'resume']);
+
+      // Capture failure still invokes resumePerfRecording in finally without masking the original error.
+      events.length = 0;
+      captureSpy.mockRejectedValueOnce(new Error('cdp_capture_boom'));
+      await expect(
+        captureTaggedScreenshot(mockPage, '/tmp-unused', 'lbl', 'fail', 0),
+      ).rejects.toThrow('cdp_capture_boom');
+      expect(events).toEqual(['pause', 'resume']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('Finding #4 [P1]: hasActivePendingExploreOffer + canTriggerMidRunReload honor strict === true modes, non-empty trimmed IDs, and dungeon node liveness', () => {
+    const baseExplore = createShadowRun(42, 5);
+    expect(hasActivePendingExploreOffer(baseExplore)).toBe(false);
+    expect(canTriggerMidRunReload(baseExplore)).toBe(true);
+
+    // (a) vaultMode: undefined with residual pendingVaultId -> NOT an active modal -> reload allowed
+    const staleVaultStub = {
+      phase: 'explore' as const,
+      vaultMode: undefined,
+      pendingVaultId: 'v1',
+    };
+    expect(hasActivePendingExploreOffer(staleVaultStub)).toBe(false);
+    expect(canTriggerMidRunReload(staleVaultStub)).toBe(true);
+
+    // (b) altarMode: true with whitespace-only pendingAltarId -> NOT an active modal -> reload allowed
+    const blankAltarStub = {
+      phase: 'explore' as const,
+      altarMode: true,
+      pendingAltarId: '   ',
+    };
+    expect(hasActivePendingExploreOffer(blankAltarStub)).toBe(false);
+    expect(canTriggerMidRunReload(blankAltarStub)).toBe(true);
+
+    // (c) sanctuaryMode: true with already-used sanctuary node -> NOT an active modal -> reload allowed
+    const usedSanctuaryState = {
+      ...baseExplore,
+      phase: 'explore' as const,
+      sanctuaryMode: true,
+      pendingSanctuaryId: 's1',
+      dungeon: {
+        ...baseExplore.dungeon,
+        sanctuaries: [{ id: 's1', pos: { x: 1, y: 1 }, used: true }],
+      },
+    };
+    expect(hasActivePendingExploreOffer(usedSanctuaryState)).toBe(false);
+    expect(canTriggerMidRunReload(usedSanctuaryState)).toBe(true);
+
+    // (d) Positive control: sanctuaryMode: true with live unused sanctuary node -> modal open -> reload blocked
+    const liveSanctuaryState = {
+      ...baseExplore,
+      phase: 'explore' as const,
+      sanctuaryMode: true,
+      pendingSanctuaryId: 's1',
+      dungeon: {
+        ...baseExplore.dungeon,
+        sanctuaries: [{ id: 's1', pos: { x: 1, y: 1 }, used: false }],
+      },
+    };
+    expect(hasActivePendingExploreOffer(liveSanctuaryState)).toBe(true);
+    expect(canTriggerMidRunReload(liveSanctuaryState)).toBe(false);
+
+    // (e) Minimal dungeon-less partial stub with strict vaultMode: true & non-empty ID blocks reload cleanly
+    const partialVaultStub = {
+      phase: 'explore' as const,
+      vaultMode: true,
+      pendingVaultId: 'v1',
+    };
+    expect(hasActivePendingExploreOffer(partialVaultStub)).toBe(true);
+    expect(canTriggerMidRunReload(partialVaultStub)).toBe(false);
+  });
+
+  it('Finding #5 [P2]: validateBattleEntries flags true vs undefined screenshotsEnabled and never inverts minWallScale under requireCanonical60Hz', () => {
+    const makeEntry = (overrides?: Partial<BattleEntryMetric>): BattleEntryMetric => ({
+      battleIndex: 1,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'seal_ink',
+      expectedTotalMs: 1120,
+      expectedInputUnlockMs: 1080,
+      hudVisibleMs: 520,
+      entranceDurationMs: 1100,
+      frameCount: 60,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 17.5,
+      p95FrameMs: 17.1,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.8,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+      ...overrides,
+    });
+
+    // (a) Mixed screenshotsEnabled: true vs undefined MUST emit mixed-shots error
+    const runShotsTrue: BattleEntryValidationTarget = {
+      runLabel: 'seed42-normal-run1',
+      motion: 'normal',
+      screenshotsEnabled: true,
+      framePacing: { medianMs: 16.7, effectiveHz: 60 },
+      battleEntries: [makeEntry()],
+    };
+    const runShotsUndefined: BattleEntryValidationTarget = {
+      runLabel: 'seed42-ui-reduced-run1',
+      motion: 'ui-reduced',
+      framePacing: { medianMs: 16.7, effectiveHz: 60 },
+      battleEntries: [
+        makeEntry({
+          expectedTotalMs: 460,
+          expectedInputUnlockMs: 420,
+          hudVisibleMs: 180,
+          entranceDurationMs: 440,
+        }),
+      ],
+    };
+    const mixedShotsErrs = validateBattleEntries([runShotsTrue, runShotsUndefined], 'both');
+    expect(
+      mixedShotsErrs.some((e) => e.includes('motion=both:') && e.includes('mixed screenshotsEnabled')),
+    ).toBe(true);
+
+    // (b) Canonical 60Hz run with degraded 150ms median and 1200ms entrance duration MUST emit
+    //     canonical-60Hz / >50ms errors WITHOUT an inverted "fell below lower bound" error
+    const canonicalDegradedRun: BattleEntryValidationTarget = {
+      runLabel: 'seed42-degraded-canonical',
+      motion: 'normal',
+      screenshotsEnabled: false,
+      framePacing: { medianMs: 150, effectiveHz: 7 },
+      battleEntries: [
+        makeEntry({
+          expectedTotalMs: 1120,
+          expectedInputUnlockMs: 1080,
+          entranceDurationMs: 1200,
+          frameCount: 8,
+          medianMs: 150,
+          effectiveHz: 7,
+          maxFrameMs: 150,
+          p95FrameMs: 150,
+          framesOver20ms: 8,
+          framesOver33ms: 8,
+          framesOver50ms: 8,
+          segmentMedianMs: 150,
+          segmentEffectiveHz: 7,
+        }),
+      ],
+    };
+    const canonicalErrs = validateBattleEntries([canonicalDegradedRun], 'normal', {
+      requireCanonical60Hz: true,
+    });
+    expect(canonicalErrs.some((e) => e.includes('canonical 60Hz degraded'))).toBe(true);
+    expect(canonicalErrs.some((e) => e.includes('> 50ms'))).toBe(true);
+    expect(canonicalErrs.some((e) => e.includes('fell below lower bound'))).toBe(false);
   });
 });

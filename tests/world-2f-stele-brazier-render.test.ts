@@ -1192,4 +1192,82 @@ describe('Commit 130 — 2F「残碑回廊」Stele Mist-Brazier (残碑引雾灯
       expect(PALETTE.amberPrimary).toBe('#E2A44F');
     }
   });
+
+  it('5. [R96-2][P1] tolerates read-only or throwing ctx.globalAlpha getters/setters in drawSteleBrazierBeacon without throwing or leaking ctx.save() stack', () => {
+    const theme2 = FLOOR_THEMES[2];
+    const states: readonly SteleBrazierRenderState[] = ['unlit', 'lit', 'spent'];
+    const fogs: readonly FogState[] = ['visible', 'explored'];
+
+    for (const mode of ['readonly-getter', 'throwing-getter-and-setter', 'throwing-setter-only'] as const) {
+      for (const state of states) {
+        for (const fog of fogs) {
+          const rec = createRecordingCtx({ nonSnapshottingSaveRestore: true });
+          const rawCtx = rec.ctx as unknown as Record<string, unknown>;
+          if (mode === 'readonly-getter') {
+            Object.defineProperty(rawCtx, 'globalAlpha', {
+              configurable: true,
+              enumerable: true,
+              get: () => 0.85,
+            });
+          } else if (mode === 'throwing-getter-and-setter') {
+            Object.defineProperty(rawCtx, 'globalAlpha', {
+              configurable: true,
+              enumerable: true,
+              get: () => {
+                throw new Error('simulated globalAlpha get failure');
+              },
+              set: () => {
+                throw new Error('simulated globalAlpha set failure');
+              },
+            });
+          } else {
+            Object.defineProperty(rawCtx, 'globalAlpha', {
+              configurable: true,
+              enumerable: true,
+              get: () => 0.9,
+              set: () => {
+                throw new Error('simulated globalAlpha set failure');
+              },
+            });
+          }
+
+          expect(
+            () => drawSteleBrazierBeacon(rec.ctx, 100, 100, 48, theme2, state, 0.35, 1, fog),
+            `${mode}/${state}/${fog}: must not throw on hostile globalAlpha`,
+          ).not.toThrow();
+          expect(
+            rec.counts.save,
+            `${mode}/${state}/${fog}: saveCount must equal restoreCount`,
+          ).toBe(rec.counts.restore);
+          expect(
+            rec.getSaveDepth(),
+            `${mode}/${state}/${fog}: saveDepth must return to 0`,
+          ).toBe(0);
+          expect(
+            rec.counts.fill + rec.counts.stroke,
+            `${mode}/${state}/${fog}: must still paint geometry`,
+          ).toBeGreaterThan(0);
+        }
+      }
+    }
+
+    // Mid-draw throw combined with throwing globalAlpha setter in finally MUST still invoke ctx.restore()
+    const midThrowRec = createRecordingCtx({
+      throwOnStrokeAfter: 0,
+      nonSnapshottingSaveRestore: true,
+    });
+    Object.defineProperty(midThrowRec.ctx as unknown as Record<string, unknown>, 'globalAlpha', {
+      configurable: true,
+      enumerable: true,
+      get: () => 1,
+      set: () => {
+        throw new Error('simulated finally globalAlpha set failure');
+      },
+    });
+    expect(() =>
+      drawSteleBrazierBeacon(midThrowRec.ctx, 100, 100, 48, theme2, 'unlit', 0.2, 0, 'visible'),
+    ).toThrow('simulated stroke failure');
+    expect(midThrowRec.counts.save).toBe(midThrowRec.counts.restore);
+    expect(midThrowRec.getSaveDepth()).toBe(0);
+  });
 });

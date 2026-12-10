@@ -163,7 +163,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 10 },
     title: '朱砂契绳',
     conditionLabel: '兽谱累计入谱 10 种夜兽',
-    detail: '开局遗物（普通·结契）：结契成功率 +18%，全队直接伤害降低 17%（引爆结算不受此减成）。',
+    detail: '开局遗物（普通·结契）：结契成功率 +18%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%），全队直接伤害降低 17%（引爆结算不受此减成）。',
   },
   {
     id: 'difficulty_ashen',
@@ -279,7 +279,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 30 },
     title: '夜渡油灯',
     conditionLabel: '兽谱累计入谱 30 种夜兽（中阶入谱里程碑）',
-    detail: '开局遗物（罕见·行夜提速）：每战开场全队额外获得 1 点充能（若上战充能归零则本战起手为 1 点），过层休整回血削减 7%。',
+    detail: '开局遗物（罕见·行夜提速）：每战开场全队额外获得 1 点充能（若上战充能归零则本战起手为 1 点，多件开场充能叠加至多 4/4），过层休整回血削减 7%。',
   },
   {
     id: 'starter_echo_flint',
@@ -310,7 +310,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 36 },
     title: '止息玉符',
     conditionLabel: '兽谱累计入谱 36 种夜兽（进阶入谱里程碑）',
-    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层，过层休整回血削减 9%。',
+    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层（受 5 层上限约束），过层休整回血削减 9%。',
   },
   {
     id: 'starter_corrode_mire',
@@ -359,7 +359,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 42 },
     title: '沉香契炉',
     conditionLabel: '兽谱累计入谱 42 种夜兽（半谱里程碑）',
-    detail: '开局遗物（稀有·结契）：结契成功率提高 22% 且不折损攻防气血，入战敌方初始敌意 +30，宜配安抚敌意阵容。',
+    detail: '开局遗物（稀有·结契）：结契成功率提高 22%（多件结契加成叠加至多 +50%，最终结契率钳制 5%–95%）且不折损攻防气血，入战敌方初始敌意 +30，宜配安抚敌意阵容。',
   },
   {
     id: 'starter_corrode_ruin',
