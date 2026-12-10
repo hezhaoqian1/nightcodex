@@ -7,6 +7,7 @@ import {
   saveRunState,
   type StorageLike,
 } from '../src/save/storage';
+import { applyEnemyHostilityDelta } from '../src/sim/battle/hostilityRelief';
 import { applyBattleStartRelicAndAffixHooks } from '../src/sim/battle/relics';
 import { updateFloorVisibility } from '../src/sim/dungeon/fov';
 import * as simApi from '../src/sim/index';
@@ -669,5 +670,32 @@ describe('[R75-1][P1] hostility-relief buffer prevents premature zero-clamp wast
     expect(afterSwitch.battle!.hostilityReliefByUid).toEqual({
       [enemy0.uid]: calmAmount - 2,
     });
+  });
+
+  it('[R75-1][P2] normalizes synthetic enemy.hostility === -0 to +0 across all applyEnemyHostilityDelta paths', () => {
+    const baseBattle = enterFirstNormalBattle(86007, ['corrode_moss']);
+    const enemy0 = baseBattle.battle!.enemies[0]!;
+    const negZeroEnemy: CreatureInstance = { ...enemy0, hostility: -0 };
+    expect(Object.is(negZeroEnemy.hostility, -0)).toBe(true);
+
+    // 1. Negative delta below 0 banks relief AND normalizes -0 -> +0
+    const reliefMap = new Map<string, number>();
+    const afterNeg = applyEnemyHostilityDelta(negZeroEnemy, -12, reliefMap);
+    expect(afterNeg.hostility).toBe(0);
+    expect(Object.is(afterNeg.hostility, -0)).toBe(false);
+    expect(reliefMap.get(enemy0.uid)).toBe(12);
+
+    // 2. Positive delta fully absorbed by relief keeps hostility at +0 (never preserves -0!)
+    const afterAbsorbedPos = applyEnemyHostilityDelta(negZeroEnemy, 5, reliefMap);
+    expect(afterAbsorbedPos.hostility).toBe(0);
+    expect(Object.is(afterAbsorbedPos.hostility, -0)).toBe(false);
+    expect(reliefMap.get(enemy0.uid)).toBe(7);
+
+    // 3. Zero-net negative delta (safeHostility >= reduction where both are 0) cannot exist since delta < 0 => reduction >= 1,
+    //    and positive delta exceeding relief raises hostility to positive integer (> 0, not -0)
+    const afterExceedPos = applyEnemyHostilityDelta(negZeroEnemy, 10, reliefMap);
+    expect(afterExceedPos.hostility).toBe(3);
+    expect(Object.is(afterExceedPos.hostility, -0)).toBe(false);
+    expect(reliefMap.has(enemy0.uid)).toBe(false);
   });
 });

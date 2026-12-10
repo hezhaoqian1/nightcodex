@@ -86,7 +86,10 @@ export function applyEnemyHostilityDelta(
     }
     if (safeHostility >= reduction) {
       const nextHostility = safeHostility - reduction;
-      return nextHostility === enemy.hostility ? enemy : { ...enemy, hostility: nextHostility };
+      const normalized = nextHostility === 0 ? 0 : nextHostility;
+      return Object.is(enemy.hostility, normalized)
+        ? enemy
+        : { ...enemy, hostility: normalized };
     }
     const excessRelief = reduction - safeHostility;
     if (canTrackRelief) {
@@ -95,7 +98,7 @@ export function applyEnemyHostilityDelta(
         reliefByUid.set(enemy.uid, nextRelief);
       }
     }
-    return enemy.hostility === 0 ? enemy : { ...enemy, hostility: 0 };
+    return Object.is(enemy.hostility, 0) ? enemy : { ...enemy, hostility: 0 };
   }
 
   const gain = clampNonNegInt(delta, safeMaxHostility);
@@ -112,14 +115,19 @@ export function applyEnemyHostilityDelta(
     }
     const netGain = gain - absorbed;
     if (netGain <= 0) {
-      return enemy.hostility === safeHostility ? enemy : { ...enemy, hostility: safeHostility };
+      const normalized = safeHostility === 0 ? 0 : safeHostility;
+      return Object.is(enemy.hostility, normalized)
+        ? enemy
+        : { ...enemy, hostility: normalized };
     }
     const nextHostility = Math.min(safeMaxHostility, safeHostility + netGain);
-    return nextHostility === enemy.hostility ? enemy : { ...enemy, hostility: nextHostility };
+    const normalized = nextHostility === 0 ? 0 : nextHostility;
+    return Object.is(enemy.hostility, normalized) ? enemy : { ...enemy, hostility: normalized };
   }
 
   const nextHostility = Math.min(safeMaxHostility, safeHostility + gain);
-  return nextHostility === enemy.hostility ? enemy : { ...enemy, hostility: nextHostility };
+  const normalized = nextHostility === 0 ? 0 : nextHostility;
+  return Object.is(enemy.hostility, normalized) ? enemy : { ...enemy, hostility: normalized };
 }
 
 /**
