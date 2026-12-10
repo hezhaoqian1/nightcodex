@@ -28,10 +28,12 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
+import { isVisibleConnectedEditable } from './dialogLayering';
 import type {
   BattleView,
   CodexView,
   DungeonView,
+  EnemyIntentView,
   FloorStairsStatus,
   FloorTelemetryView,
   FloorThemeTone,
@@ -41,6 +43,7 @@ import type {
   RelicView,
   RoomMarker,
   SkillSlotView,
+  StatusTone,
   SwitchBadgeTone,
   UiActionHandlers,
   UiViewModel,
@@ -182,6 +185,150 @@ function getSafeElementLabel(element: unknown): string {
 
 function getSafeClanShortLabel(clan: unknown): string {
   return isValidClanId(clan) ? CLAN_LABELS[clan].short : '';
+}
+
+function getSafeClanFullLabel(clan: unknown): string {
+  return isValidClanId(clan) ? CLAN_LABELS[clan].name : '';
+}
+
+const TARGET_STATUS_FULL_NAMES: Readonly<Record<string, string>> = {
+  corrode: '侵蚀',
+  seal: '刻印',
+  echo: '回声',
+  pending_echo: '余响',
+  ember: '烬火',
+  vulnerable: '易伤',
+  charge_lock: '封能',
+};
+
+const VALID_STATUS_TONES: ReadonlySet<StatusTone> = new Set([
+  'corrode',
+  'seal',
+  'echo',
+  'ember',
+  'debuff',
+]);
+
+const TARGET_INSPECTOR_HOVER_CLOSE_MS = 160;
+
+type SafeAffixPolarity = UnitView['affixes'][number]['polarity'];
+
+function getSafeAffixPolarity(polarity: unknown): SafeAffixPolarity {
+  if (polarity === 'positive' || polarity === 'tradeoff' || polarity === 'cursed') {
+    return polarity;
+  }
+  return 'tradeoff';
+}
+
+function getSafeStatusTone(tone: unknown): StatusTone {
+  return typeof tone === 'string' && VALID_STATUS_TONES.has(tone as StatusTone)
+    ? (tone as StatusTone)
+    : 'debuff';
+}
+
+function resolveCurrentTargetFoe(battle: BattleView | null): UnitView | null {
+  if (!battle || !Array.isArray(battle.foes) || battle.foes.length === 0) {
+    return null;
+  }
+
+  const binding = battle.binding as
+    | (NonNullable<BattleView['binding']> & { readonly targetId?: unknown })
+    | null
+    | undefined;
+  const rawTargetId =
+    typeof binding?.targetInstanceId === 'string' && binding.targetInstanceId.trim().length > 0
+      ? binding.targetInstanceId.trim()
+      : typeof binding?.targetId === 'string' && binding.targetId.trim().length > 0
+        ? binding.targetId.trim()
+        : '';
+  const rawSelectedName =
+    typeof battle.selectedTargetName === 'string' ? battle.selectedTargetName.trim() : '';
+  const selectedRow =
+    battle.selectedTargetRow === 'front' || battle.selectedTargetRow === 'back'
+      ? battle.selectedTargetRow
+      : null;
+
+  let firstLiving: UnitView | null = null;
+  let nameRowMatch: UnitView | null = null;
+  let nameOnlyMatch: UnitView | null = null;
+
+  for (let i = 0; i < battle.foes.length; i += 1) {
+    const foe = battle.foes[i];
+    if (foe == null || !Number.isFinite(foe.hp) || Math.round(foe.hp) <= 0) {
+      continue;
+    }
+    if (rawTargetId.length > 0 && foe.instanceId === rawTargetId) {
+      return foe;
+    }
+    if (firstLiving === null) {
+      firstLiving = foe;
+    }
+    if (rawSelectedName.length > 0 && foe.name === rawSelectedName) {
+      if (selectedRow !== null && foe.row === selectedRow && nameRowMatch === null) {
+        nameRowMatch = foe;
+      } else if (nameOnlyMatch === null) {
+        nameOnlyMatch = foe;
+      }
+    }
+  }
+
+  return nameRowMatch ?? nameOnlyMatch ?? firstLiving;
+}
+
+function readOptionalUnitCombatStat(unit: UnitView, key: 'atk' | 'def'): number | null {
+  const raw = (unit as UnitView & { readonly atk?: unknown; readonly def?: unknown })[key];
+  return typeof raw === 'number' && Number.isFinite(raw) ? safeInt(raw, 0) : null;
+}
+
+function resolveTargetSpd(unit: UnitView, battle: BattleView): number | null {
+  if (typeof unit.spd === 'number' && Number.isFinite(unit.spd)) {
+    return safeInt(unit.spd, 0);
+  }
+  if (Array.isArray(battle.turnOrder)) {
+    for (let i = 0; i < battle.turnOrder.length; i += 1) {
+      const slot = battle.turnOrder[i];
+      if (
+        slot != null &&
+        slot.instanceId === unit.instanceId &&
+        typeof slot.spd === 'number' &&
+        Number.isFinite(slot.spd)
+      ) {
+        return safeInt(slot.spd, 0);
+      }
+    }
+  }
+  return null;
+}
+
+function resolveTargetIntent(unit: UnitView, battle: BattleView): EnemyIntentView | null {
+  if (!Array.isArray(battle.enemyIntents)) {
+    return null;
+  }
+  for (let i = 0; i < battle.enemyIntents.length; i += 1) {
+    const intent = battle.enemyIntents[i];
+    if (intent != null && intent.actorUid === unit.instanceId) {
+      return intent;
+    }
+  }
+  return null;
+}
+
+function hasVisibleBlockingModal(): boolean {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') {
+    return false;
+  }
+  const dialogs = document.querySelectorAll('[role="dialog"]');
+  for (let i = 0; i < dialogs.length; i += 1) {
+    const dlg = dialogs[i] as HTMLElement | undefined;
+    if (!dlg || dlg.isConnected === false || dlg.hidden) {
+      continue;
+    }
+    if (typeof dlg.closest === 'function' && dlg.closest('[hidden]') !== null) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 function getSafeAffixPolarityGlyph(polarity: unknown): string {
@@ -2679,6 +2826,21 @@ export function mountHud(
   bindingTargetWrap.appendChild(bindingTurnTag);
   bindingTargetWrap.appendChild(bindingEnragePill);
 
+  const targetInspectBtn = createEl(
+    'button',
+    'nc-btn nc-target-inspect-btn nc-num',
+    '✦ 敌情',
+  );
+  targetInspectBtn.type = 'button';
+  targetInspectBtn.hidden = true;
+  targetInspectBtn.setAttribute('aria-expanded', 'false');
+  targetInspectBtn.setAttribute('aria-controls', 'nc-target-popover');
+  targetInspectBtn.setAttribute(
+    'aria-label',
+    '查看当前锁定目标详情（悬停预览，点击固定，按 [Esc] 关闭）',
+  );
+  targetInspectBtn.title = '查看当前锁定目标详情（悬停预览，点击固定，按 [Esc] 关闭）';
+
   const skillInspectBtn = createEl(
     'button',
     'nc-btn nc-skill-inspect-btn nc-num',
@@ -2697,6 +2859,7 @@ export function mountHud(
   bindingChanceWrap.appendChild(bindingChanceVal);
 
   bindingTop.appendChild(bindingTargetWrap);
+  bindingTop.appendChild(targetInspectBtn);
   bindingTop.appendChild(skillInspectBtn);
   bindingTop.appendChild(bindingChanceWrap);
 
@@ -2844,10 +3007,52 @@ export function mountHud(
   skillPopover.appendChild(skillPopDesc);
   skillPopover.appendChild(skillPopImpact);
 
+  // On-demand Current Target Inspector Popover (collapsed by default, styled & responsive via styles.css)
+  const targetPopover = createEl('div', 'nc-target-popover nc-panel-frame');
+  targetPopover.id = 'nc-target-popover';
+  targetPopover.setAttribute('role', 'region');
+  targetPopover.setAttribute('aria-label', '当前锁定目标详情');
+  targetPopover.tabIndex = 0;
+  targetPopover.hidden = true;
+
+  const targetPopHead = createEl('div', 'nc-target-pop-head');
+  const targetPopTitle = createEl('strong', 'nc-target-pop-title', '');
+  const targetPopBadges = createEl('div', 'nc-target-pop-badges');
+  targetPopHead.appendChild(targetPopTitle);
+  targetPopHead.appendChild(targetPopBadges);
+
+  const targetPopStats = createEl('div', 'nc-target-pop-stats nc-num');
+  const targetPopIntent = createEl('div', 'nc-target-pop-intent');
+  const targetPopStatuses = createEl('div', 'nc-target-pop-statuses');
+
+  const targetPopClan = createEl('div', 'nc-target-pop-clan');
+  targetPopClan.hidden = true;
+
+  const targetPopAffixes = createEl('div', 'nc-target-pop-affixes');
+  targetPopAffixes.hidden = true;
+
+  const targetPopBoss = createEl('div', 'nc-target-pop-boss nc-num');
+  targetPopBoss.hidden = true;
+
+  targetPopover.appendChild(targetPopHead);
+  targetPopover.appendChild(targetPopStats);
+  targetPopover.appendChild(targetPopIntent);
+  targetPopover.appendChild(targetPopStatuses);
+  targetPopover.appendChild(targetPopClan);
+  targetPopover.appendChild(targetPopAffixes);
+  targetPopover.appendChild(targetPopBoss);
+
   const skillSlotRefs = [skillSlot0, skillSlot1, skillSlot2] as const;
   let currentActiveSkills: readonly (SkillSlotView | null | undefined)[] = [];
   let currentActiveAllyElement: ElementId | null = null;
   let currentBattleLivingFoeCount = 0;
+  let currentInspectedBattle: BattleView | null = null;
+  let targetInspectorPinned = false;
+  let targetInspectorHovered = false;
+  let targetInspectorHoverCloseTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let lastTargetInspectBtnVisible = false;
+  let lastTargetInspectBtnActive = false;
+  let lastTargetPopoverKey = '';
   let inspectedSkillSlot: number | null = null;
   let inspectedSkillPinned = false;
   let lastHighlightedSkillSlot: number | null = null;
@@ -2920,6 +3125,479 @@ export function mountHud(
       skillInspectBtn.classList.toggle('nc-btn--active', nextActive);
       skillInspectBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
     }
+  }
+
+  function isTargetInspectorOpen(): boolean {
+    return targetInspectorPinned || targetInspectorHovered;
+  }
+
+  function syncTargetInspectButtonState(): void {
+    const hasTarget = resolveCurrentTargetFoe(currentInspectedBattle) !== null;
+    const nextVisible = !bindingBar.hidden && hasTarget;
+    if (nextVisible !== lastTargetInspectBtnVisible) {
+      lastTargetInspectBtnVisible = nextVisible;
+      targetInspectBtn.hidden = !nextVisible;
+    }
+    const nextActive = nextVisible && !targetPopover.hidden && isTargetInspectorOpen();
+    if (nextActive !== lastTargetInspectBtnActive) {
+      lastTargetInspectBtnActive = nextActive;
+      targetInspectBtn.classList.toggle('nc-btn--active', nextActive);
+      targetInspectBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
+    }
+  }
+
+  function clearTargetInspectorHoverCloseTimer(): void {
+    if (targetInspectorHoverCloseTimer !== null) {
+      globalThis.clearTimeout(targetInspectorHoverCloseTimer);
+      targetInspectorHoverCloseTimer = null;
+    }
+  }
+
+  function closeTargetPopover(): void {
+    clearTargetInspectorHoverCloseTimer();
+    targetInspectorPinned = false;
+    targetInspectorHovered = false;
+    if (!targetPopover.hidden || lastTargetPopoverKey !== '') {
+      lastTargetPopoverKey = '';
+      targetPopover.hidden = true;
+      root.classList.remove('nc-hud--target-open');
+    }
+    syncTargetInspectButtonState();
+  }
+
+  function buildTargetPopoverKey(
+    unit: UnitView,
+    battle: BattleView,
+    intent: EnemyIntentView | null,
+    atk: number | null,
+    def: number | null,
+    spd: number | null,
+  ): string {
+    const safeHp = safeInt(unit.hp, 0);
+    const safeMaxHp = safeInt(unit.maxHp, 1);
+    const safeShield = safeInt(unit.shield, 0);
+    const safeWeak = safeInt(unit.weakness, 0);
+    const intentSig = intent
+      ? `${intent.actorUid}|${intent.label}|${intent.skillName ?? ''}|${intent.shortLabel ?? ''}|${intent.actsFirst === true ? 1 : 0}|${intent.remainingTurns ?? ''}|${intent.targetRow}|${intent.estimatedDamage}`
+      : 'none';
+    const statuses = Array.isArray(unit.statuses) ? unit.statuses : [];
+    let statusSig = '';
+    for (let i = 0; i < statuses.length; i += 1) {
+      const st = statuses[i];
+      if (st != null) {
+        statusSig += `\u001e${st.id}\u001d${st.shortLabel}\u001d${st.stacks}\u001d${st.duration}\u001d${st.tone}`;
+      }
+    }
+    const tel = unit.clanTelemetry;
+    const telSig = tel
+      ? `${tel.corrodeStacks}|${tel.corrodeDefShred}|${tel.corrodeEotDamage}|${tel.sealStacks}|${tel.sealSlow}|${tel.echoStacks}|${tel.pendingEcho}|${tel.emberStacks}|${tel.emberBonusPct}`
+      : '';
+    const affixes = Array.isArray(unit.affixes) ? unit.affixes : [];
+    let affixSig = '';
+    for (let i = 0; i < affixes.length; i += 1) {
+      const a = affixes[i];
+      if (a != null) {
+        const safePol = getSafeAffixPolarity(a.polarity);
+        const safeId = typeof a.id === 'string' ? a.id : '';
+        const safeName = typeof a.name === 'string' ? a.name : '';
+        const safeSum = typeof a.summary === 'string' ? a.summary : '';
+        affixSig += `\u001e${safeId}\u001d${safePol}\u001d${safeName}\u001d${safeSum}`;
+      }
+    }
+    const boss = unit.isBoss ? battle.bossStage : undefined;
+    const bossThresholdsSig =
+      boss != null && Array.isArray(boss.phaseThresholdsBp)
+        ? boss.phaseThresholdsBp.join(',')
+        : '';
+    const bossSig = boss
+      ? `${boss.phase}/${boss.maxPhases}|${boss.phaseTitle}|${bossThresholdsSig}|${boss.intentSummary ?? ''}|${
+          boss.charge
+            ? `${boss.charge.ultimateName}|${boss.charge.remainingTurns}|${boss.charge.targetSummary}|${boss.charge.interruptLabel}|${boss.charge.pierceShield === true ? 1 : 0}`
+            : ''
+        }`
+      : '';
+    return (
+      `${unit.instanceId}\u001f${unit.name}\u001f${unit.element}\u001f${unit.clan}\u001f${unit.row}\u001f${unit.isBoss ? 1 : 0}` +
+      `\u001f${safeHp}/${safeMaxHp}+${safeShield}|w${safeWeak}|a${atk ?? ''}|d${def ?? ''}|s${spd ?? ''}` +
+      `\u001f${intentSig}\u001f${statusSig}\u001f${telSig}\u001f${affixSig}\u001f${bossSig}`
+    );
+  }
+
+  function syncTargetPopover(): void {
+    if (
+      bindingBar.hidden ||
+      bindingBar.style.pointerEvents === 'none' ||
+      !isTargetInspectorOpen()
+    ) {
+      closeTargetPopover();
+      return;
+    }
+    const battle = currentInspectedBattle;
+    const unit = resolveCurrentTargetFoe(battle);
+    if (!battle || !unit) {
+      closeTargetPopover();
+      return;
+    }
+
+    const intent = resolveTargetIntent(unit, battle);
+    const atk = readOptionalUnitCombatStat(unit, 'atk');
+    const def = readOptionalUnitCombatStat(unit, 'def');
+    const spd = resolveTargetSpd(unit, battle);
+    const nextKey = buildTargetPopoverKey(unit, battle, intent, atk, def, spd);
+
+    if (lastTargetPopoverKey !== nextKey) {
+      lastTargetPopoverKey = nextKey;
+
+      // 1. Header: Name + Element / Clan / Row / Boss badges
+      targetPopTitle.textContent = unit.name;
+      const headBadges: HTMLSpanElement[] = [];
+      if (unit.isBoss) {
+        headBadges.push(
+          createEl('span', 'nc-skill-pop-badge nc-skill-pop-badge--cost', '✦ 镇守'),
+        );
+      }
+      if (isValidElementId(unit.element)) {
+        headBadges.push(
+          createEl(
+            'span',
+            `nc-skill-pop-badge nc-skill-pop-badge--el nc-skill-pop-badge--el-${unit.element}`,
+            `${ELEMENT_LABELS[unit.element]}行`,
+          ),
+        );
+      }
+      const clanName = getSafeClanFullLabel(unit.clan);
+      if (clanName.length > 0) {
+        headBadges.push(createEl('span', 'nc-skill-pop-badge', clanName));
+      }
+      headBadges.push(
+        createEl(
+          'span',
+          unit.row === 'back' ? 'nc-skill-pop-badge nc-skill-pop-badge--back' : 'nc-skill-pop-badge',
+          unit.row === 'back' ? '后排' : '前排',
+        ),
+      );
+      targetPopBadges.replaceChildren(...headBadges);
+
+      // 1b. Vitals & Combat Stats (only show stats present on UnitView/turnOrder; never fabricate)
+      const safeHp = safeInt(unit.hp, 0);
+      const safeMaxHp = safeInt(unit.maxHp, 1);
+      const safeShield = safeInt(unit.shield, 0);
+      const safeWeakness = safeInt(unit.weakness, 0);
+      const statChips: HTMLSpanElement[] = [];
+      statChips.push(createEl('span', 'nc-target-pop-stat', `气血 ${safeHp}/${safeMaxHp}`));
+      if (safeShield > 0) {
+        statChips.push(
+          createEl('span', 'nc-target-pop-stat nc-target-pop-stat--shield', `护盾 ${safeShield}`),
+        );
+      }
+      if (atk !== null) {
+        statChips.push(createEl('span', 'nc-target-pop-stat', `攻 ${atk}`));
+      }
+      if (def !== null) {
+        statChips.push(createEl('span', 'nc-target-pop-stat', `防 ${def}`));
+      }
+      if (spd !== null) {
+        statChips.push(createEl('span', 'nc-target-pop-stat', `速 ${spd}`));
+      }
+      if (safeWeakness > 0) {
+        statChips.push(
+          createEl(
+            'span',
+            'nc-target-pop-stat nc-target-pop-stat--weakness',
+            `虚弱 ${safeWeakness}`,
+          ),
+        );
+      }
+      targetPopStats.replaceChildren(...statChips);
+
+      // 2. Intent section
+      const intentChildren: HTMLElement[] = [];
+      const intentHead = createEl('div', 'nc-target-pop-intent-head');
+      const intentLabelEl = createEl('span', 'nc-target-pop-section-label', '本回合意图');
+      intentHead.appendChild(intentLabelEl);
+
+      if (intent !== null) {
+        if (intent.actsFirst === true) {
+          const firstBadge = createEl(
+            'span',
+            'nc-skill-pop-badge nc-skill-pop-badge--cost',
+            '▲ 先手',
+          );
+          intentHead.appendChild(firstBadge);
+        }
+        const rawSkillName = typeof intent.skillName === 'string' ? intent.skillName.trim() : '';
+        if (rawSkillName.length > 0) {
+          intentHead.appendChild(createEl('span', 'nc-skill-pop-badge', `「${rawSkillName}」`));
+        }
+        if (
+          typeof intent.remainingTurns === 'number' &&
+          Number.isFinite(intent.remainingTurns) &&
+          Math.floor(intent.remainingTurns) > 0
+        ) {
+          const remTurns = Math.floor(intent.remainingTurns);
+          intentHead.appendChild(
+            createEl(
+              'span',
+              'nc-skill-pop-badge nc-skill-pop-badge--cost nc-num',
+              `蓄力余 ${remTurns} 回合`,
+            ),
+          );
+        }
+        intentChildren.push(intentHead);
+
+        const rawIntentText =
+          typeof intent.label === 'string' && intent.label.trim().length > 0
+            ? intent.label.trim()
+            : typeof intent.shortLabel === 'string' && intent.shortLabel.trim().length > 0
+              ? intent.shortLabel.trim()
+              : rawSkillName || '蓄势待发';
+        const intentDesc = createEl('p', 'nc-target-pop-intent-text', rawIntentText);
+        intentChildren.push(intentDesc);
+      } else {
+        intentChildren.push(intentHead);
+        const bossFallback =
+          unit.isBoss && typeof battle.bossStage?.intentSummary === 'string'
+            ? battle.bossStage.intentSummary.trim()
+            : '';
+        const intentEmpty = createEl(
+          'p',
+          'nc-target-pop-intent-text nc-target-pop-intent-text--empty',
+          bossFallback.length > 0 ? bossFallback : '暂无明确意图',
+        );
+        intentChildren.push(intentEmpty);
+      }
+      targetPopIntent.replaceChildren(...intentChildren);
+
+      // 3. Statuses section
+      const statusSectionChildren: HTMLElement[] = [];
+      const statusHeading = createEl('span', 'nc-target-pop-section-label', '当前状态');
+      statusSectionChildren.push(statusHeading);
+
+      const validStatuses = (Array.isArray(unit.statuses) ? unit.statuses : []).filter(
+        (st) =>
+          st != null &&
+          typeof st.shortLabel === 'string' &&
+          st.shortLabel.trim().length > 0 &&
+          Number.isFinite(st.stacks) &&
+          Math.floor(st.stacks) > 0,
+      );
+      const statusList = createEl('div', 'nc-target-pop-status-list');
+      if (validStatuses.length === 0) {
+        const emptyStatus = createEl('span', 'nc-target-pop-empty', '无异常状态');
+        statusList.appendChild(emptyStatus);
+      } else {
+        for (let i = 0; i < validStatuses.length; i += 1) {
+          const st = validStatuses[i]!;
+          const shortLbl = st.shortLabel.trim();
+          const fullName = Object.prototype.hasOwnProperty.call(TARGET_STATUS_FULL_NAMES, st.id)
+            ? TARGET_STATUS_FULL_NAMES[st.id]!
+            : shortLbl;
+          const displayName =
+            fullName !== shortLbl && !fullName.includes(shortLbl)
+              ? `${fullName}（${shortLbl}）`
+              : fullName;
+          const stacks = Math.floor(st.stacks);
+          const dur = Number.isFinite(st.duration) ? Math.floor(st.duration) : 0;
+          const durText = dur > 0 ? ` · 余 ${dur} 回合` : '';
+          const tone = getSafeStatusTone(st.tone);
+          const chip = createEl(
+            'span',
+            `nc-status-badge nc-status-badge--${tone} nc-target-pop-status-item nc-num`,
+            `${displayName}×${stacks}${durText}`,
+          );
+          statusList.appendChild(chip);
+        }
+      }
+      statusSectionChildren.push(statusList);
+      targetPopStatuses.replaceChildren(...statusSectionChildren);
+
+      // 4a. Clan telemetry section (only if any active telemetry values > 0)
+      const tel = unit.clanTelemetry;
+      const clanLines: string[] = [];
+      if (tel != null) {
+        const cStacks = safeInt(tel.corrodeStacks, 0);
+        const cShred = safeInt(tel.corrodeDefShred, 0);
+        const cEot = safeInt(tel.corrodeEotDamage, 0);
+        if (cStacks > 0 || cShred > 0 || cEot > 0) {
+          const parts: string[] = [];
+          if (cStacks > 0) parts.push(`${cStacks}层`);
+          if (cShred > 0) parts.push(`破甲-${cShred}`);
+          if (cEot > 0) parts.push(`回合末-${cEot}气血`);
+          clanLines.push(`蚀渊侵蚀：${parts.join(' · ')}`);
+        }
+        const sStacks = safeInt(tel.sealStacks, 0);
+        const sSlow = safeInt(tel.sealSlow, 0);
+        if (sStacks > 0 || sSlow > 0) {
+          const parts: string[] = [];
+          if (sStacks > 0) parts.push(`${sStacks}层`);
+          if (sSlow > 0) parts.push(`降速-${sSlow}`);
+          clanLines.push(`刻印压制：${parts.join(' · ')}`);
+        }
+        const eStacks = safeInt(tel.echoStacks, 0);
+        const ePend = safeInt(tel.pendingEcho, 0);
+        if (eStacks > 0 || ePend > 0) {
+          const parts: string[] = [];
+          if (eStacks > 0) parts.push(`回声${eStacks}层`);
+          if (ePend > 0) parts.push(`待发余响 ${ePend}`);
+          clanLines.push(`幽鸣回响：${parts.join(' · ')}`);
+        }
+        const mStacks = safeInt(tel.emberStacks, 0);
+        const mBonus = safeInt(tel.emberBonusPct, 0);
+        if (mStacks > 0 || mBonus > 0) {
+          const parts: string[] = [];
+          if (mStacks > 0) parts.push(`烬${mStacks}层`);
+          if (mBonus > 0) parts.push(`增伤+${mBonus}%`);
+          clanLines.push(`残薪炽燃：${parts.join(' · ')}`);
+        }
+      }
+      if (clanLines.length > 0) {
+        targetPopClan.hidden = false;
+        const clanChildren: HTMLElement[] = [];
+        clanChildren.push(createEl('span', 'nc-target-pop-section-label', '族系机制'));
+        for (let i = 0; i < clanLines.length; i += 1) {
+          clanChildren.push(createEl('div', 'nc-target-pop-clan-line nc-num', clanLines[i]!));
+        }
+        targetPopClan.replaceChildren(...clanChildren);
+      } else if (!targetPopClan.hidden || targetPopClan.children.length > 0) {
+        targetPopClan.hidden = true;
+        targetPopClan.replaceChildren();
+      }
+
+      // 4b. Affixes section (defensive Array.isArray + null/string/polarity normalization)
+      const rawAffixes = Array.isArray(unit.affixes) ? unit.affixes : [];
+      const affixRows: HTMLDivElement[] = [];
+      for (let i = 0; i < rawAffixes.length; i += 1) {
+        const a = rawAffixes[i];
+        if (a == null) {
+          continue;
+        }
+        const safeName = typeof a.name === 'string' ? a.name.trim() : '';
+        const safeSummary = typeof a.summary === 'string' ? a.summary.trim() : '';
+        if (safeName.length === 0 && safeSummary.length === 0) {
+          continue;
+        }
+        const safePolarity = getSafeAffixPolarity(a.polarity);
+        const displayName = safeName.length > 0 ? safeName : safeSummary;
+        const row = createEl(
+          'div',
+          `nc-party-affix-pop-row nc-party-affix-pop-row--${safePolarity} nc-target-pop-affix-row`,
+        );
+        const tag = createEl(
+          'span',
+          `nc-party-affix-pop-tag nc-party-affix-pop-tag--${safePolarity}`,
+          `${getSafeAffixPolarityGlyph(safePolarity)} ${displayName} · ${getSafeAffixPolarityLabel(safePolarity)}`,
+        );
+        const desc = createEl('span', 'nc-party-affix-pop-desc', safeSummary || displayName);
+        row.appendChild(tag);
+        row.appendChild(desc);
+        affixRows.push(row);
+      }
+      if (affixRows.length > 0) {
+        targetPopAffixes.hidden = false;
+        targetPopAffixes.replaceChildren(
+          createEl('span', 'nc-target-pop-section-label', '词条效果'),
+          ...affixRows,
+        );
+      } else if (!targetPopAffixes.hidden || targetPopAffixes.children.length > 0) {
+        targetPopAffixes.hidden = true;
+        targetPopAffixes.replaceChildren();
+      }
+
+      // 4c. Boss stage section (only when locked target is Boss and battle.bossStage is present)
+      const bossStage = unit.isBoss ? battle.bossStage : undefined;
+      if (bossStage != null) {
+        targetPopBoss.hidden = false;
+        const bossChildren: HTMLElement[] = [];
+        const phaseTitle =
+          typeof bossStage.phaseTitle === 'string' && bossStage.phaseTitle.trim().length > 0
+            ? ` · ${bossStage.phaseTitle.trim()}`
+            : '';
+        bossChildren.push(
+          createEl(
+            'div',
+            'nc-target-pop-boss-phase',
+            `✦ 镇守阶段 P${safeInt(bossStage.phase, 1)}/${safeInt(bossStage.maxPhases, 2)}${phaseTitle}`,
+          ),
+        );
+
+        if (Array.isArray(bossStage.phaseThresholdsBp) && bossStage.phaseThresholdsBp.length > 0) {
+          const thresholds = bossStage.phaseThresholdsBp
+            .filter((bp): bp is number => typeof bp === 'number' && Number.isFinite(bp) && bp > 0)
+            .map((bp) => `${Math.round(bp / 100)}%`);
+          if (thresholds.length > 0) {
+            bossChildren.push(
+              createEl(
+                'div',
+                'nc-target-pop-boss-threshold',
+                `转阶阈值：${thresholds.join(' / ')}`,
+              ),
+            );
+          }
+        }
+
+        const charge = bossStage.charge;
+        if (charge != null) {
+          const rem = safeInt(charge.remainingTurns, 0);
+          const ultName =
+            typeof charge.ultimateName === 'string' && charge.ultimateName.trim().length > 0
+              ? charge.ultimateName.trim()
+              : '镇守绝技';
+          const targetSum =
+            typeof charge.targetSummary === 'string' && charge.targetSummary.trim().length > 0
+              ? ` · 目标 ${charge.targetSummary.trim()}`
+              : '';
+          const pierceTag = charge.pierceShield === true ? '（穿盾）' : '';
+          bossChildren.push(
+            createEl(
+              'div',
+              'nc-target-pop-boss-charge',
+              `蓄力绝技「${ultName}」· 余 ${rem} 回合${targetSum}${pierceTag}`,
+            ),
+          );
+
+          const rawInterrupt =
+            typeof charge.interruptLabel === 'string' ? charge.interruptLabel.trim() : '';
+          if (rawInterrupt.length > 0) {
+            bossChildren.push(
+              createEl('div', 'nc-target-pop-boss-interrupt', `破招要点：${rawInterrupt}`),
+            );
+          }
+        }
+        targetPopBoss.replaceChildren(...bossChildren);
+      } else if (!targetPopBoss.hidden || targetPopBoss.children.length > 0) {
+        targetPopBoss.hidden = true;
+        targetPopBoss.replaceChildren();
+      }
+    }
+
+    // Mutually exclusive with skill, party affix & relic popovers so they never overlap
+    if (inspectedSkillSlot !== null || !skillPopover.hidden) {
+      closeSkillPopover();
+    }
+    if (inspectedPartySlot !== null) {
+      closePartyAffixPopover();
+    }
+    if (
+      pinnedRelicId !== null ||
+      hoveredRelicId !== null ||
+      pinnedSynergyTag !== null ||
+      hoveredSynergyTag !== null ||
+      pinnedDownsideLedger ||
+      hoveredDownsideLedger
+    ) {
+      pinnedRelicId = null;
+      hoveredRelicId = null;
+      pinnedSynergyTag = null;
+      hoveredSynergyTag = null;
+      pinnedDownsideLedger = false;
+      hoveredDownsideLedger = false;
+      syncRelicPopover();
+    }
+    if (targetPopover.hidden) {
+      targetPopover.hidden = false;
+      root.classList.add('nc-hud--target-open');
+    }
+    syncTargetInspectButtonState();
   }
 
   function closeSkillPopover(): void {
@@ -3066,7 +3744,10 @@ export function mountHud(
             ? '默认越过前锋直击后排敌兽；按 [Tab] 或点击敌兽可手动指定目标。'
             : '施放当前主战夜兽的主动技。';
     }
-    // Mutually exclusive with relic, synergy & party affix popovers so they never stack
+    // Mutually exclusive with target inspector, relic, synergy & party affix popovers so they never stack
+    if (isTargetInspectorOpen() || !targetPopover.hidden) {
+      closeTargetPopover();
+    }
     if (inspectedPartySlot !== null) {
       closePartyAffixPopover();
     }
@@ -3095,6 +3776,7 @@ export function mountHud(
   }
 
   bindingBar.appendChild(skillPopover);
+  bindingBar.appendChild(targetPopover);
   bindingBar.appendChild(bindingTop);
   bindingBar.appendChild(bindingTrack);
   bindingBar.appendChild(bindingBottom);
@@ -3180,6 +3862,9 @@ export function mountHud(
         rows.push(row);
       }
       partyAffixPopList.replaceChildren(...rows);
+    }
+    if (isTargetInspectorOpen() || !targetPopover.hidden) {
+      closeTargetPopover();
     }
     if (inspectedSkillSlot !== null) {
       closeSkillPopover();
@@ -3386,6 +4071,9 @@ export function mountHud(
           : isDepleted
             ? '○ 本局已耗尽'
             : '● 生效中';
+      if (isTargetInspectorOpen() || !targetPopover.hidden) {
+        closeTargetPopover();
+      }
       if (inspectedSkillSlot !== null) {
         closeSkillPopover();
       }
@@ -3419,6 +4107,9 @@ export function mountHud(
           : '已达满阶极鸣，全部共鸣加成常驻生效';
       popChargeInfo.textContent = `同类词条：${safeCount} 件（同名遗物不叠）`;
       popStateInfo.textContent = isTier2 ? '❖ 极鸣生效中' : '● 共鸣生效中';
+      if (isTargetInspectorOpen() || !targetPopover.hidden) {
+        closeTargetPopover();
+      }
       if (inspectedSkillSlot !== null) {
         closeSkillPopover();
       }
@@ -3445,6 +4136,9 @@ export function mountHud(
         .join('；');
       popChargeInfo.textContent = `已生效双刃遗物：${count} 件`;
       popStateInfo.textContent = '按 [Esc] 或点击别处关闭';
+      if (isTargetInspectorOpen() || !targetPopover.hidden) {
+        closeTargetPopover();
+      }
       if (inspectedSkillSlot !== null) {
         closeSkillPopover();
       }
@@ -4035,7 +4729,9 @@ export function mountHud(
         battleActionHint.hidden = true;
         battleActionHint.title = '';
       }
+      currentInspectedBattle = null;
       closeSkillPopover();
+      closeTargetPopover();
       return;
     }
 
@@ -4836,6 +5532,14 @@ export function mountHud(
       closeSkillPopover();
     }
     syncSkillPopover();
+    currentInspectedBattle = battle;
+    if (resolveCurrentTargetFoe(battle) === null) {
+      closeTargetPopover();
+    } else if (isTargetInspectorOpen()) {
+      syncTargetPopover();
+    } else {
+      syncTargetInspectButtonState();
+    }
   }
 
   // =========================================================================
@@ -5050,15 +5754,116 @@ export function mountHud(
     cycleSkillInspect();
   };
 
+  const onTargetInspectClick = (): void => {
+    clearTargetInspectorHoverCloseTimer();
+    if (
+      bindingBar.hidden ||
+      bindingBar.style.pointerEvents === 'none' ||
+      targetInspectBtn.hidden
+    ) {
+      closeTargetPopover();
+      targetInspectBtn.blur();
+      return;
+    }
+    if (targetInspectorPinned) {
+      targetInspectorPinned = false;
+      targetInspectorHovered = false;
+    } else {
+      targetInspectorPinned = true;
+    }
+    syncTargetPopover();
+    targetInspectBtn.blur();
+  };
+
+  const onTargetInspectPointerOver = (): void => {
+    clearTargetInspectorHoverCloseTimer();
+    if (
+      bindingBar.hidden ||
+      bindingBar.style.pointerEvents === 'none' ||
+      targetInspectBtn.hidden
+    ) {
+      return;
+    }
+    targetInspectorHovered = true;
+    syncTargetPopover();
+  };
+
+  const onTargetPopoverPointerOver = (): void => {
+    clearTargetInspectorHoverCloseTimer();
+    if (
+      bindingBar.hidden ||
+      bindingBar.style.pointerEvents === 'none' ||
+      targetInspectBtn.hidden ||
+      targetPopover.hidden
+    ) {
+      return;
+    }
+    targetInspectorHovered = true;
+  };
+
+  const onTargetInspectPointerOut = (event: MouseEvent): void => {
+    const related = event.relatedTarget;
+    if (
+      related instanceof Node &&
+      (targetInspectBtn.contains(related) || targetPopover.contains(related))
+    ) {
+      clearTargetInspectorHoverCloseTimer();
+      return;
+    }
+    if (targetInspectorPinned) {
+      clearTargetInspectorHoverCloseTimer();
+      targetInspectorHovered = false;
+      return;
+    }
+    if (!targetInspectorHovered) {
+      return;
+    }
+    clearTargetInspectorHoverCloseTimer();
+    targetInspectorHoverCloseTimer = globalThis.setTimeout(() => {
+      targetInspectorHoverCloseTimer = null;
+      targetInspectorHovered = false;
+      syncTargetPopover();
+    }, TARGET_INSPECTOR_HOVER_CLOSE_MS);
+  };
+
+  const onTargetInspectFocusIn = (): void => {
+    clearTargetInspectorHoverCloseTimer();
+    if (
+      bindingBar.hidden ||
+      bindingBar.style.pointerEvents === 'none' ||
+      targetInspectBtn.hidden
+    ) {
+      return;
+    }
+    targetInspectorHovered = true;
+    syncTargetPopover();
+  };
+
+  const onTargetInspectFocusOut = (event: FocusEvent): void => {
+    const related = event.relatedTarget;
+    if (
+      related instanceof Node &&
+      (targetInspectBtn.contains(related) || targetPopover.contains(related))
+    ) {
+      clearTargetInspectorHoverCloseTimer();
+      return;
+    }
+    clearTargetInspectorHoverCloseTimer();
+    targetInspectorHovered = false;
+    syncTargetPopover();
+  };
+
   const onPactClick = (): void => {
     pactBtn.blur();
     closeSkillPopover();
+    closeTargetPopover();
     handlers?.onAttemptPact?.();
   };
 
   const onFleeClick = (): void => {
     fleeBtn.blur();
     closeSkillPopover();
+    closeTargetPopover();
     handlers?.onFlee?.();
   };
 
@@ -5073,6 +5878,16 @@ export function mountHud(
   };
 
   const onDocumentPointerDown = (event: MouseEvent): void => {
+    if (isTargetInspectorOpen()) {
+      const insideTargetUi =
+        event.target instanceof Node &&
+        (targetInspectBtn.contains(event.target) ||
+          targetPopover.contains(event.target) ||
+          targetBtn.contains(event.target));
+      if (!insideTargetUi) {
+        closeTargetPopover();
+      }
+    }
     if (!pinnedRelicId && !pinnedSynergyTag && !pinnedDownsideLedger) {
       return;
     }
@@ -5095,10 +5910,16 @@ export function mountHud(
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    if (isEditableEventTarget(event.target)) {
+    const activeEl = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (
+      isEditableEventTarget(event.target) ||
+      isVisibleConnectedEditable(event.target) ||
+      isVisibleConnectedEditable(activeEl)
+    ) {
       return;
     }
 
+    const hasOpenTargetInspector = isTargetInspectorOpen() || !targetPopover.hidden;
     if (
       event.key === 'Escape' &&
       (pinnedRelicId !== null ||
@@ -5108,8 +5929,12 @@ export function mountHud(
         pinnedDownsideLedger ||
         hoveredDownsideLedger ||
         inspectedSkillSlot !== null ||
-        inspectedPartySlot !== null)
+        inspectedPartySlot !== null ||
+        hasOpenTargetInspector)
     ) {
+      if (hasVisibleBlockingModal()) {
+        return;
+      }
       event.preventDefault();
       if (
         pinnedRelicId !== null ||
@@ -5133,6 +5958,9 @@ export function mountHud(
       }
       if (inspectedPartySlot !== null) {
         closePartyAffixPopover();
+      }
+      if (hasOpenTargetInspector) {
+        closeTargetPopover();
       }
       return;
     }
@@ -5288,6 +6116,15 @@ export function mountHud(
   partyStrip.addEventListener('focusout', onPartyFocusOut);
   partyStrip.addEventListener('wheel', onPartyWheel, { passive: false });
   targetBtn.addEventListener('click', onTargetClick);
+  targetInspectBtn.addEventListener('click', onTargetInspectClick);
+  targetInspectBtn.addEventListener('mouseover', onTargetInspectPointerOver);
+  targetInspectBtn.addEventListener('mouseout', onTargetInspectPointerOut);
+  targetInspectBtn.addEventListener('focusin', onTargetInspectFocusIn);
+  targetInspectBtn.addEventListener('focusout', onTargetInspectFocusOut);
+  targetPopover.addEventListener('mouseover', onTargetPopoverPointerOver);
+  targetPopover.addEventListener('mouseout', onTargetInspectPointerOut);
+  targetPopover.addEventListener('focusin', onTargetInspectFocusIn);
+  targetPopover.addEventListener('focusout', onTargetInspectFocusOut);
   skillInspectBtn.addEventListener('click', onSkillInspectClick);
   pactBtn.addEventListener('click', onPactClick);
   fleeBtn.addEventListener('click', onFleeClick);
@@ -5327,6 +6164,9 @@ export function mountHud(
       if (inspectedSkillSlot !== null) {
         closeSkillPopover();
       }
+      if (isTargetInspectorOpen() || !targetPopover.hidden) {
+        closeTargetPopover();
+      }
       if (lastBattleCoachBaseVisible && !coachStrip.hidden) {
         coachStrip.hidden = true;
       }
@@ -5359,6 +6199,9 @@ export function mountHud(
       }
       if (inspectedSkillSlot !== null) {
         closeSkillPopover();
+      }
+      if (isTargetInspectorOpen() || !targetPopover.hidden) {
+        closeTargetPopover();
       }
       if (lastBattleCoachBaseVisible) {
         if (coachStrip.hidden) {
@@ -5434,6 +6277,7 @@ export function mountHud(
       pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
     }
     syncSkillInspectButtonState();
+    syncTargetInspectButtonState();
   }
 
   function setBattleHudAlpha(alpha: number): void {
@@ -5838,6 +6682,16 @@ export function mountHud(
     partyStrip.removeEventListener('focusout', onPartyFocusOut);
     partyStrip.removeEventListener('wheel', onPartyWheel);
     targetBtn.removeEventListener('click', onTargetClick);
+    targetInspectBtn.removeEventListener('click', onTargetInspectClick);
+    targetInspectBtn.removeEventListener('mouseover', onTargetInspectPointerOver);
+    targetInspectBtn.removeEventListener('mouseout', onTargetInspectPointerOut);
+    targetInspectBtn.removeEventListener('focusin', onTargetInspectFocusIn);
+    targetInspectBtn.removeEventListener('focusout', onTargetInspectFocusOut);
+    targetPopover.removeEventListener('mouseover', onTargetPopoverPointerOver);
+    targetPopover.removeEventListener('mouseout', onTargetInspectPointerOut);
+    targetPopover.removeEventListener('focusin', onTargetInspectFocusIn);
+    targetPopover.removeEventListener('focusout', onTargetInspectFocusOut);
+    clearTargetInspectorHoverCloseTimer();
     skillInspectBtn.removeEventListener('click', onSkillInspectClick);
     pactBtn.removeEventListener('click', onPactClick);
     fleeBtn.removeEventListener('click', onFleeClick);
@@ -5936,6 +6790,9 @@ export function mountHud(
     currentRelics = [];
     currentActiveSkills = [];
     currentActiveAllyElement = null;
+    currentInspectedBattle = null;
+    lastTargetInspectBtnVisible = false;
+    lastTargetInspectBtnActive = false;
     releaseCanvas(minimapCanvas);
     releaseCanvas(factorWeakCanvas);
     releaseCanvas(factorHostCanvas);
@@ -5960,6 +6817,7 @@ export function mountHud(
       releaseCanvas(slot.chargeCanvas);
     }
     closeSkillPopover();
+    closeTargetPopover();
     closePartyAffixPopover();
     relicToastLayer.remove();
     root.remove();

@@ -1273,6 +1273,219 @@
   color: var(--nc-text-on-amber);
 }
 
+.nc-target-inspect-btn {
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: var(--nc-radius);
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-ink-deep);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-btn.nc-target-inspect-btn:hover:not(:disabled) {
+  border-color: var(--nc-amber-bright);
+  background: var(--nc-bg-elevated);
+  color: var(--nc-amber-bright);
+}
+
+.nc-btn.nc-target-inspect-btn.nc-btn--active {
+  background: var(--nc-amber-primary);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+  font-weight: 700;
+}
+
+.nc-btn.nc-target-inspect-btn.nc-btn--active:hover:not(:disabled) {
+  background: var(--nc-amber-bright);
+  border-color: var(--nc-amber-bright);
+  color: var(--nc-text-on-amber);
+}
+
+.nc-target-popover {
+  position: absolute;
+  left: calc(100% + 12px);
+  bottom: 0;
+  z-index: 48;
+  width: min(458px, calc(100vw - 822px));
+  max-height: 164px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: auto;
+  background: rgba(14, 20, 34, 0.98);
+  border-color: var(--nc-amber-primary);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
+  box-shadow:
+    inset 0 0 0 1px var(--nc-border-subtle),
+    0 10px 26px rgba(11, 15, 26, 0.76);
+}
+
+.nc-target-popover:focus-visible {
+  outline: 2px solid var(--nc-amber-bright);
+  outline-offset: 2px;
+}
+
+.nc-target-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--nc-border-strong);
+}
+
+.nc-target-pop-title {
+  font-family: var(--nc-font-serif);
+  font-size: var(--nc-fs-base);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-target-pop-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.nc-target-pop-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 3px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+  color: var(--nc-text-primary);
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+}
+
+.nc-target-pop-stat--shield {
+  color: var(--nc-jade-bright);
+}
+
+.nc-target-pop-stat--weakness {
+  color: var(--nc-weakness-violet);
+}
+
+.nc-target-pop-intent {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  border-left: 3px solid var(--nc-amber-primary);
+  background: var(--nc-bg-panel);
+}
+
+.nc-target-pop-intent-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.nc-target-pop-section-label {
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-text-secondary);
+}
+
+.nc-target-pop-intent-text {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+}
+
+.nc-target-pop-intent-text--empty {
+  color: var(--nc-text-secondary);
+}
+
+.nc-target-pop-statuses {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-target-pop-status-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.nc-target-pop-empty {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+.nc-target-pop-clan {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-border-strong);
+  background: var(--nc-bg-panel);
+}
+
+.nc-target-pop-clan-line {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+}
+
+.nc-target-pop-affixes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-target-pop-boss {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--nc-amber-primary);
+  background: var(--nc-bg-indigo);
+}
+
+.nc-target-pop-boss-phase {
+  font-size: var(--nc-fs-xs);
+  font-weight: 700;
+  color: var(--nc-amber-bright);
+}
+
+.nc-target-pop-boss-threshold {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-secondary);
+}
+
+.nc-target-pop-boss-charge {
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+}
+
+.nc-target-pop-boss-interrupt {
+  font-size: var(--nc-fs-xs);
+  font-weight: 600;
+  color: var(--nc-jade-bright);
+}
+
 .nc-binding-chance {
   display: inline-flex;
   align-items: baseline;
@@ -3452,6 +3665,11 @@
     padding: 1px 6px;
   }
 
+  .nc-target-inspect-btn {
+    min-height: 22px;
+    padding: 1px 6px;
+  }
+
   .nc-binding-target-meta {
     padding: 1px 5px;
   }
@@ -3618,6 +3836,13 @@
 
 /* [R64-AUD-2][P1]: Hide battle coach strip when party-affix popover docks in the right battle bay */
 .nc-hud--party-affix-open .nc-coach-strip--battle {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* [M5-C C2]: Hide battle coach strip when current target inspector popover docks in the right battle bay */
+.nc-hud--target-open .nc-coach-strip--battle {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -7334,6 +7559,12 @@
     gap: 2px;
   }
 
+  .nc-target-popover {
+    max-height: 164px;
+    padding: 6px 9px;
+    gap: 4px;
+  }
+
   .nc-skill-popover--has-impact .nc-skill-pop-head {
     flex-wrap: nowrap;
     gap: 6px;
@@ -9010,6 +9241,11 @@
 
   .nc-skill-popover {
     width: min(500px, calc(100vw - 900px));
+  }
+
+  .nc-target-popover {
+    width: min(500px, calc(100vw - 900px));
+    max-height: 220px;
   }
 
   .nc-coach-strip--battle {
@@ -11174,6 +11410,13 @@
     right: 0;
     max-width: min(380px, 56vw);
   }
+
+  .nc-target-popover {
+    left: 0;
+    right: auto;
+    bottom: calc(100% + 8px);
+    width: min(368px, 100%);
+  }
 }
 
 @media (max-width: 1200px) {
@@ -11490,6 +11733,14 @@
     bottom: calc(100% + 14px);
     width: min(324px, calc(100vw - 700px));
   }
+
+  .nc-binding-bar > .nc-target-popover {
+    left: calc(100% + 8px);
+    right: auto;
+    bottom: 0;
+    width: min(324px, calc(100vw - 700px));
+    max-width: min(380px, 56vw);
+  }
 }
 
 @media (max-height: 680px) {
@@ -11503,6 +11754,10 @@
 
   /* [R64-REAUD-2][P1]: Match (0,4,0) battle selector specificity to override <=780px rule and clear scaled 3-row FOE_BACK_SLOTS[0] y=387.2 (640-6-110-14-118=392>=387.2) */
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    max-height: 118px;
+  }
+
+  .nc-target-popover {
     max-height: 118px;
   }
 
@@ -11591,6 +11846,14 @@
   .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
     left: 0;
     bottom: calc(100% + 168px);
+    width: min(368px, 100%);
+  }
+
+  .nc-target-popover,
+  .nc-binding-bar > .nc-target-popover {
+    left: 0;
+    right: auto;
+    bottom: calc(100% + 8px);
     width: min(368px, 100%);
   }
 }
