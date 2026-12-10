@@ -684,12 +684,15 @@ function findRoomWalkableAnchor(
   room: Room,
   occupiedPoiIndices: ReadonlySet<number>,
   reachableDist: Int32Array | null = null,
+  illuminatesBossOrSpawn?: (idx: number) => boolean,
 ): Point | null {
   if (!isNonArrayObject(room)) {
     return null;
   }
   const isReachableIdx = (idx: number): boolean =>
     reachableDist === null || (reachableDist[idx] ?? -1) >= 0;
+  const isLitIdx = (idx: number): boolean =>
+    illuminatesBossOrSpawn !== undefined && illuminatesBossOrSpawn(idx);
 
   const hasWalkableCenter =
     isPointInBounds(floor.width, floor.height, room.center) &&
@@ -702,7 +705,8 @@ function findRoomWalkableAnchor(
     hasWalkableCenter &&
     (occupiedPoiIndices.has(centerIdx) ||
       floor.tiles[centerIdx] === 'stairs_down');
-  if (hasWalkableCenter && !centerIsPoi && centerReachable) {
+  const centerIsLit = hasWalkableCenter && isLitIdx(centerIdx);
+  if (hasWalkableCenter && !centerIsPoi && !centerIsLit && centerReachable) {
     return { x: room.center.x + 0, y: room.center.y + 0 };
   }
   if (!hasFiniteRoomBounds(room)) {
@@ -736,23 +740,23 @@ function findRoomWalkableAnchor(
     ? centerY
     : minY + Math.floor((maxY - minY) / 2);
 
-  let bestReachableFree: Point | null = null;
-  let bestReachableFreeDist = Number.POSITIVE_INFINITY;
-  let bestReachableFallback: Point | null =
-    hasWalkableCenter && centerReachable
-      ? { x: room.center.x + 0, y: room.center.y + 0 }
-      : null;
-  let bestReachableFallbackDist = Number.POSITIVE_INFINITY;
-  let bestAnyFree: Point | null =
-    hasWalkableCenter && !centerIsPoi
-      ? { x: room.center.x + 0, y: room.center.y + 0 }
-      : null;
-  let bestAnyFreeDist =
-    hasWalkableCenter && !centerIsPoi ? 0 : Number.POSITIVE_INFINITY;
-  let bestAnyFallback: Point | null = hasWalkableCenter
+  // Strict anchor priority tiers (lower is better):
+  //   bit 2: reachable from playerPos (0 = reachable, 4 = unreachable)
+  //   bit 1: non-POI / non-stairs tile (0 = free, 2 = static POI / stairs)
+  //   bit 0: outside Boss/Spawn light sightline (0 = unlit, 1 = lit)
+  const computeTier = (
+    reachable: boolean,
+    isPoi: boolean,
+    isLit: boolean,
+  ): number => (reachable ? 0 : 4) + (isPoi ? 2 : 0) + (isLit ? 1 : 0);
+
+  let bestPoint: Point | null = hasWalkableCenter
     ? { x: room.center.x + 0, y: room.center.y + 0 }
     : null;
-  let bestAnyFallbackDist = Number.POSITIVE_INFINITY;
+  let bestTier = hasWalkableCenter
+    ? computeTier(centerReachable, centerIsPoi, centerIsLit)
+    : 8;
+  let bestDist = hasWalkableCenter ? 0 : Number.POSITIVE_INFINITY;
 
   for (let y = minY; y <= maxY; y++) {
     for (let x = minX; x <= maxX; x++) {
@@ -764,38 +768,17 @@ function findRoomWalkableAnchor(
       const isPoi =
         occupiedPoiIndices.has(idx) || floor.tiles[idx] === 'stairs_down';
       const reachable = isReachableIdx(idx);
-      if (reachable) {
-        if (!isPoi) {
-          if (d < bestReachableFreeDist) {
-            bestReachableFreeDist = d;
-            bestReachableFree = { x: x + 0, y: y + 0 };
-          }
-        } else if (
-          !(hasWalkableCenter && centerReachable) &&
-          d < bestReachableFallbackDist
-        ) {
-          bestReachableFallbackDist = d;
-          bestReachableFallback = { x: x + 0, y: y + 0 };
-        }
-      }
-      if (!isPoi) {
-        if (d < bestAnyFreeDist) {
-          bestAnyFreeDist = d;
-          bestAnyFree = { x: x + 0, y: y + 0 };
-        }
-      } else if (!hasWalkableCenter && d < bestAnyFallbackDist) {
-        bestAnyFallbackDist = d;
-        bestAnyFallback = { x: x + 0, y: y + 0 };
+      const isLit = isLitIdx(idx);
+      const tier = computeTier(reachable, isPoi, isLit);
+      if (tier < bestTier || (tier === bestTier && d < bestDist)) {
+        bestTier = tier;
+        bestDist = d;
+        bestPoint = { x: x + 0, y: y + 0 };
       }
     }
   }
 
-  return (
-    bestReachableFree ??
-    bestReachableFallback ??
-    bestAnyFree ??
-    bestAnyFallback
-  );
+  return bestPoint;
 }
 
 interface AnchorPairSelection {
@@ -832,6 +815,7 @@ function selectLongestConnectedAnchorPair(
   excludedIndices: ReadonlySet<number>,
   blockedMask?: Uint8Array,
   occupiedRouteTiles?: Uint8Array,
+  referenceDistMask?: Uint8Array,
 ): AnchorPairSelection | null {
   const candidates = anchorIndices
     .filter((idx) => !excludedIndices.has(idx))
@@ -841,8 +825,14 @@ function selectLongestConnectedAnchorPair(
   }
 
   const width = floor.width;
+  const useReferenceDist =
+    occupiedRouteTiles === undefined && referenceDistMask !== undefined;
   let bestUnique = -1;
-  let bestDist = occupiedRouteTiles !== undefined ? Number.MAX_SAFE_INTEGER : 0;
+  let bestRankDist = 0;
+  let bestDist =
+    occupiedRouteTiles !== undefined || useReferenceDist
+      ? Number.MAX_SAFE_INTEGER
+      : 0;
   let bestStart = -1;
   let bestGoal = -1;
   let bestParent: Int32Array | null = null;
@@ -850,6 +840,9 @@ function selectLongestConnectedAnchorPair(
   for (let i = 0; i < candidates.length - 1; i++) {
     const startIdx = candidates[i];
     if (startIdx === undefined) {
+      continue;
+    }
+    if (blockedMask !== undefined && blockedMask[startIdx] === 1) {
       continue;
     }
     const weighted =
@@ -870,6 +863,7 @@ function selectLongestConnectedAnchorPair(
     if (stepLookup === undefined || parentLookup === undefined) {
       continue;
     }
+    let refDistLookup: Int32Array | null = null;
     for (let j = i + 1; j < candidates.length; j++) {
       const goalIdx = candidates[j];
       if (goalIdx === undefined) {
@@ -897,6 +891,20 @@ function selectLongestConnectedAnchorPair(
           continue;
         }
       }
+      let rankDist = d;
+      if (useReferenceDist && referenceDistMask !== undefined) {
+        if (refDistLookup === null) {
+          refDistLookup = runWalkableBfs(
+            floor,
+            startIdx,
+            referenceDistMask,
+          ).dist;
+        }
+        const refD = refDistLookup[goalIdx] ?? -1;
+        if (refD > 0) {
+          rankDist = refD;
+        }
+      }
       const isBetter =
         occupiedRouteTiles !== undefined
           ? uniqueTiles > bestUnique ||
@@ -905,12 +913,20 @@ function selectLongestConnectedAnchorPair(
                 (d === bestDist &&
                   (startIdx < bestStart ||
                     (startIdx === bestStart && goalIdx < bestGoal)))))
-          : d > bestDist ||
-            (d === bestDist &&
-              (startIdx < bestStart ||
-                (startIdx === bestStart && goalIdx < bestGoal)));
+          : useReferenceDist
+            ? rankDist > bestRankDist ||
+              (rankDist === bestRankDist &&
+                (d < bestDist ||
+                  (d === bestDist &&
+                    (startIdx < bestStart ||
+                      (startIdx === bestStart && goalIdx < bestGoal)))))
+            : d > bestDist ||
+              (d === bestDist &&
+                (startIdx < bestStart ||
+                  (startIdx === bestStart && goalIdx < bestGoal)));
       if (isBetter) {
         bestUnique = uniqueTiles;
+        bestRankDist = rankDist;
         bestDist = d;
         bestStart = startIdx;
         bestGoal = goalIdx;
@@ -1640,54 +1656,8 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       ? runWalkableBfs(floor, validPlayerPos.y * width + validPlayerPos.x).dist
       : null;
 
-  const occupiedPoiIndices = collectStaticPoiIndices(floor);
-  const nonSpawnAnchors: number[] = [];
-  const spawnAnchors: number[] = [];
-  const seenAnchors = new Set<number>();
-
-  for (const room of sortedRooms) {
-    const anchor = findRoomWalkableAnchor(
-      floor,
-      room,
-      occupiedPoiIndices,
-      playerDist,
-    );
-    if (anchor === null) {
-      continue;
-    }
-    const idx = anchor.y * width + anchor.x;
-    if (seenAnchors.has(idx)) {
-      continue;
-    }
-    seenAnchors.add(idx);
-    if (
-      room.kind === 'spawn' ||
-      (floor.isBossFloor === true && room.kind === 'stairs')
-    ) {
-      spawnAnchors.push(idx);
-    } else {
-      nonSpawnAnchors.push(idx);
-    }
-  }
-
-  const allAnchors = [...nonSpawnAnchors, ...spawnAnchors];
-
-  let reachableNonSpawnAnchors = nonSpawnAnchors;
-  let reachableAllAnchors = allAnchors;
-  if (playerDist !== null) {
-    reachableNonSpawnAnchors = nonSpawnAnchors.filter(
-      (idx) => (playerDist[idx] ?? -1) >= 0,
-    );
-    reachableAllAnchors = allAnchors.filter(
-      (idx) => (playerDist[idx] ?? -1) >= 0,
-    );
-  }
-
-  const usedEndpoints = new Set<number>();
-  const lanterns: PatrolLanternNode[] = [];
-
-  // Build avoidance masks marking Boss Hall and Spawn Room interior tiles so primary
-  // patrol routing avoids cutting across Boss Halls (waking/lighting Boss early) and Spawn.
+  // Build avoidance masks marking Boss Hall and Spawn Room interior tiles so room
+  // anchor selection and patrol routing avoid Boss Halls and Spawn sightlines.
   const totalTiles = width * height;
   const avoidBossAndSpawnMask = new Uint8Array(totalTiles);
   const avoidBossOnlyMask = new Uint8Array(totalTiles);
@@ -1786,6 +1756,55 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     return lit;
   };
 
+  const occupiedPoiIndices = collectStaticPoiIndices(floor);
+  const nonSpawnAnchors: number[] = [];
+  const spawnAnchors: number[] = [];
+  const seenAnchors = new Set<number>();
+
+  for (const room of sortedRooms) {
+    const isAvoidedRoom =
+      room.kind === 'spawn' ||
+      (floor.isBossFloor === true && room.kind === 'stairs');
+    const anchor = findRoomWalkableAnchor(
+      floor,
+      room,
+      occupiedPoiIndices,
+      playerDist,
+      !isAvoidedRoom && hasAvoidedBossAndSpawn
+        ? illuminatesBossOrSpawn
+        : undefined,
+    );
+    if (anchor === null) {
+      continue;
+    }
+    const idx = anchor.y * width + anchor.x;
+    if (seenAnchors.has(idx)) {
+      continue;
+    }
+    seenAnchors.add(idx);
+    if (isAvoidedRoom) {
+      spawnAnchors.push(idx);
+    } else {
+      nonSpawnAnchors.push(idx);
+    }
+  }
+
+  const allAnchors = [...nonSpawnAnchors, ...spawnAnchors];
+
+  let reachableNonSpawnAnchors = nonSpawnAnchors;
+  let reachableAllAnchors = allAnchors;
+  if (playerDist !== null) {
+    reachableNonSpawnAnchors = nonSpawnAnchors.filter(
+      (idx) => (playerDist[idx] ?? -1) >= 0,
+    );
+    reachableAllAnchors = allAnchors.filter(
+      (idx) => (playerDist[idx] ?? -1) >= 0,
+    );
+  }
+
+  const usedEndpoints = new Set<number>();
+  const lanterns: PatrolLanternNode[] = [];
+
   let cachedAvoidBossSpawnAndLightMask: Uint8Array | null = null;
   const getAvoidBossSpawnAndLightMask = (): Uint8Array => {
     if (cachedAvoidBossSpawnAndLightMask !== null) {
@@ -1835,20 +1854,25 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     if (startPt === undefined || oppPt === undefined) {
       return 0;
     }
-    const startLit = illuminatesBossOrSpawn(startPt.y * width + startPt.x);
-    const oppLit = illuminatesBossOrSpawn(oppPt.y * width + oppPt.x);
+    const startIdx = startPt.y * width + startPt.x;
+    const oppIdx = oppPt.y * width + oppPt.x;
+    const startLit = illuminatesBossOrSpawn(startIdx);
+    const oppLit = illuminatesBossOrSpawn(oppIdx);
 
     const isStaticPoiTile = (idx: number): boolean =>
       occupiedPoiIndices.has(idx) || floor.tiles[idx] === 'stairs_down';
 
+    const startPoi = isStaticPoiTile(startIdx);
     if (avoidOtherStart === undefined) {
-      if (!startLit) {
+      if (!startLit && !startPoi) {
         return 0;
       }
-      if (!oppLit) {
+      const oppPoi = isStaticPoiTile(oppIdx);
+      if (!oppLit && !oppPoi) {
         return halfIndex;
       }
       let fallbackUnlitIdx = -1;
+      let fallbackNonPoiIdx = -1;
       for (let i = 1; i < halfIndex; i++) {
         const pt = route[i];
         if (pt === undefined) {
@@ -1862,11 +1886,36 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
           if (fallbackUnlitIdx === -1) {
             fallbackUnlitIdx = i;
           }
+        } else if (
+          fallbackNonPoiIdx === -1 &&
+          startPoi &&
+          oppPoi &&
+          !isStaticPoiTile(idx)
+        ) {
+          fallbackNonPoiIdx = i;
         }
       }
-      return fallbackUnlitIdx !== -1 ? fallbackUnlitIdx : 0;
+      if (!startLit) {
+        return 0;
+      }
+      if (!oppLit) {
+        return halfIndex;
+      }
+      if (fallbackUnlitIdx !== -1) {
+        return fallbackUnlitIdx;
+      }
+      if (!startPoi) {
+        return 0;
+      }
+      if (!oppPoi) {
+        return halfIndex;
+      }
+      return fallbackNonPoiIdx !== -1 ? fallbackNonPoiIdx : 0;
     }
 
+    const oppPoi = isStaticPoiTile(oppIdx);
+    const startClean = !startLit && !startPoi;
+    const oppClean = !oppLit && !oppPoi;
     const startDistinct =
       startPt.x !== avoidOtherStart.x || startPt.y !== avoidOtherStart.y;
     const oppDistinct =
@@ -1878,19 +1927,21 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
       Math.abs(oppPt.x - avoidOtherStart.x) +
       Math.abs(oppPt.y - avoidOtherStart.y);
 
-    if (!startLit && !oppLit) {
+    if (startClean && oppClean) {
       if (startDistinct && !oppDistinct) {
         return 0;
       }
       if (oppDistinct && !startDistinct) {
         return halfIndex;
       }
-      return distOpp > distStart ? halfIndex : 0;
+      if (startDistinct && oppDistinct) {
+        return distOpp > distStart ? halfIndex : 0;
+      }
     }
-    if (!startLit && oppLit && startDistinct) {
+    if (startClean && !oppClean && startDistinct) {
       return 0;
     }
-    if (startLit && !oppLit && oppDistinct) {
+    if (!startClean && oppClean && oppDistinct) {
       return halfIndex;
     }
 
@@ -1898,20 +1949,35 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     let bestDistinct = -1;
     let bestNonPoi = -1;
     let bestDist = -1;
+    let bestLitIdx = -1;
+    let bestLitDistinct = -1;
+    let bestLitNonPoi = -1;
+    let bestLitDist = -1;
     for (let i = 0; i <= halfIndex; i++) {
       const pt = route[i];
       if (pt === undefined) {
         continue;
       }
       const idx = pt.y * width + pt.x;
-      if (illuminatesBossOrSpawn(idx)) {
-        continue;
-      }
       const distinct =
         pt.x !== avoidOtherStart.x || pt.y !== avoidOtherStart.y ? 1 : 0;
       const nonPoi = isStaticPoiTile(idx) ? 0 : 1;
       const dist =
         Math.abs(pt.x - avoidOtherStart.x) + Math.abs(pt.y - avoidOtherStart.y);
+      if (illuminatesBossOrSpawn(idx)) {
+        if (
+          distinct > bestLitDistinct ||
+          (distinct === bestLitDistinct &&
+            (nonPoi > bestLitNonPoi ||
+              (nonPoi === bestLitNonPoi && dist > bestLitDist)))
+        ) {
+          bestLitDistinct = distinct;
+          bestLitNonPoi = nonPoi;
+          bestLitDist = dist;
+          bestLitIdx = i;
+        }
+        continue;
+      }
       if (
         distinct > bestDistinct ||
         (distinct === bestDistinct &&
@@ -1925,6 +1991,21 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     }
     if (bestIdx !== -1 && bestDistinct === 1) {
       return bestIdx;
+    }
+    if (!startPoi && !oppPoi) {
+      if (oppDistinct && (!startDistinct || distOpp > distStart)) {
+        return halfIndex;
+      }
+      return startDistinct ? 0 : distOpp > distStart ? halfIndex : 0;
+    }
+    if (!startPoi && startDistinct) {
+      return 0;
+    }
+    if (!oppPoi && oppDistinct) {
+      return halfIndex;
+    }
+    if (bestLitIdx !== -1 && bestLitDistinct === 1) {
+      return bestLitIdx;
     }
     if (oppDistinct && (!startDistinct || distOpp > distStart)) {
       return halfIndex;
@@ -1940,17 +2021,16 @@ export function createPatrolLanterns(floor: DungeonFloor): readonly PatrolLanter
     reachableFilter: Int32Array | null = null,
   ): AnchorPairSelection | null => {
     if (hasAvoidedBossAndSpawn) {
-      if (occupiedRouteTiles !== undefined) {
-        const avoidedLightAndRooms = selectLongestConnectedAnchorPair(
-          floor,
-          pool,
-          usedEndpoints,
-          getAvoidBossSpawnAndLightMask(),
-          occupiedRouteTiles,
-        );
-        if (avoidedLightAndRooms !== null) {
-          return avoidedLightAndRooms;
-        }
+      const avoidedLightAndRooms = selectLongestConnectedAnchorPair(
+        floor,
+        pool,
+        usedEndpoints,
+        getAvoidBossSpawnAndLightMask(),
+        occupiedRouteTiles,
+        occupiedRouteTiles === undefined ? avoidBossAndSpawnMask : undefined,
+      );
+      if (avoidedLightAndRooms !== null) {
+        return avoidedLightAndRooms;
       }
       const avoidedBoth = selectLongestConnectedAnchorPair(
         floor,
