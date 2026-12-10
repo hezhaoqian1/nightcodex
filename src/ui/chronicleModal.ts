@@ -87,7 +87,7 @@ const ONBOARDING_STEP_ACTION_TIPS: Readonly<Record<OnboardingFunnelStepId, strin
       first_move: '操作：按 [W/A/S/D] 或点击格面探索夜墟',
       first_battle_entered: '操作：靠近巡逻异兽触发首场战斗',
       first_skill_cast: '操作：战中按 [J/K/L] 施放主动技',
-      first_weakness_applied: '操作：战中切苔蚀兽按 [J] 叠虚弱（每层 +8% 结契率）',
+      first_weakness_applied: '操作：战中切苔蚀兽按 [L] 叠虚弱（每层 +8% 结契率）',
       first_party_switch: '操作：战中按 [1/2/3] 切阵换人抢克制或止损',
       first_pact_attempted: '操作：叠虚弱后按 [P] 与敌兽结契入谱',
       first_pact_succeeded: '操作：叠 2 层以上虚弱再按 [P] 稳妥结契',

@@ -1114,7 +1114,7 @@ const EXPECTED_ACTION_TIPS: Readonly<Record<OnboardingFunnelStepId, string>> = {
   first_move: '操作：按 [W/A/S/D] 或点击格面探索夜墟',
   first_battle_entered: '操作：靠近巡逻异兽触发首场战斗',
   first_skill_cast: '操作：战中按 [J/K/L] 施放主动技',
-  first_weakness_applied: '操作：战中切苔蚀兽按 [J] 叠虚弱（每层 +8% 结契率）',
+  first_weakness_applied: '操作：战中切苔蚀兽按 [L] 叠虚弱（每层 +8% 结契率）',
   first_party_switch: '操作：战中按 [1/2/3] 切阵换人抢克制或止损',
   first_pact_attempted: '操作：叠虚弱后按 [P] 与敌兽结契入谱',
   first_pact_succeeded: '操作：叠 2 层以上虚弱再按 [P] 稳妥结契',
@@ -1156,7 +1156,6 @@ describe('W1: Night Chronicle Actionable Next-Step Keybinding Hint (.nc-chronicl
         expect(tipEl!.hidden, `step ${stepId} tip visibility`).toBe(false);
         expect(tipEl!.textContent, `step ${stepId} tip text`).toBe(expectedTip);
         expect(tipEl!.textContent.length, `step ${stepId} tip length <= 34`).toBeLessThanOrEqual(34);
-        expect(tipEl!.textContent.length, `step ${stepId} tip length <= 36`).toBeLessThanOrEqual(36);
         assertCleanPlayerCopy(tipEl!.textContent, `action tip (${stepId})`);
         expect(tipEl!.textContent, `step ${stepId} English stat`).not.toMatch(ENG_STAT_RE);
         expect(tipEl!.textContent, `step ${stepId} false Option B HP`).not.toMatch(FALSE_OPTION_B_HP_RE);
@@ -1179,6 +1178,28 @@ describe('W1: Night Chronicle Actionable Next-Step Keybinding Hint (.nc-chronicl
       expect(nextEl.textContent).toBe(`下一步可体验：${baseReport.steps[4]!.label}`);
       expect(tipEl!.hidden).toBe(false);
       expect(tipEl!.textContent).toBe(EXPECTED_ACTION_TIPS.first_weakness_applied);
+
+      // [26321da7 W1 P1-1] Data-driven check: referenced hotkey for corrode_moss in first_weakness_applied
+      // must map to an actual active skill on corrode_moss that applies weakness in CONTENT_PACK.
+      const mossSpecies = CONTENT_PACK.species.find((s) => s.id === 'corrode_moss');
+      expect(mossSpecies, 'corrode_moss must exist in CONTENT_PACK').toBeDefined();
+      const skillById = new Map(CONTENT_PACK.skills.map((sk) => [sk.id, sk]));
+      const activeSkillKeys = ['J', 'K', 'L'] as const;
+      const mossActiveSkills = mossSpecies!.skillIds
+        .map((id) => skillById.get(id))
+        .filter((sk): sk is NonNullable<typeof sk> => sk !== undefined && sk.trigger === 'active');
+      const keyMatch = /\[([JKL])\]/.exec(tipEl!.textContent);
+      expect(keyMatch, 'first_weakness_applied tip must reference a concrete [J/K/L] hotkey').not.toBeNull();
+      const keyIdx = activeSkillKeys.indexOf(keyMatch![1] as (typeof activeSkillKeys)[number]);
+      expect(keyIdx).toBeGreaterThanOrEqual(0);
+      const boundSkill = mossActiveSkills[keyIdx];
+      expect(boundSkill, `corrode_moss active slot ${keyMatch![1]} must exist`).toBeDefined();
+      expect(
+        (boundSkill!.effects ?? []).some(
+          (eff) => eff.kind === 'apply_status' && eff.statusId === 'weakness',
+        ),
+        `corrode_moss [${keyMatch![1]}] (${boundSkill!.id}) must apply weakness`,
+      ).toBe(true);
     } finally {
       modal.destroy();
     }
@@ -1503,8 +1524,8 @@ describe('W1: Night Chronicle Actionable Next-Step Keybinding Hint (.nc-chronicl
     }
     expect(lastCompactBlock).toMatch(/(?:^|\})\s*\.nc-chronicle-onboarding-tip\s*\{[^}]*\}/);
 
-    // Media query order preserved: @media (max-height: 780px) appears before @media (max-height: 660px)
-    const idx780 = strippedCss.indexOf('@media (max-height: 780px)');
+    // Media query order preserved: every @media (max-height: 780px) appears before @media (max-height: 660px)
+    const idx780 = strippedCss.lastIndexOf('@media (max-height: 780px)');
     const idx660 = strippedCss.indexOf('@media (max-height: 660px)');
     expect(idx780).toBeGreaterThan(-1);
     expect(idx660).toBeGreaterThan(idx780);
