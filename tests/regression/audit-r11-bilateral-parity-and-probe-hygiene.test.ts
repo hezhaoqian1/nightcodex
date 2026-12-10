@@ -2890,7 +2890,7 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(probeA.getBlitStatus().worldX).toBe(-50);
     expect(probeA.getBlitStatus().worldY).toBe(-60);
 
-    // Also verify pre-reload debounce pause (`pauseDepth === 1` -> `getTelemetrySegment()`) excludes paused idle frames
+    // Also verify active perf pause (`pauseDepth === 1` -> `getTelemetrySegment()`) excludes paused idle frames
     probeA.markGameplayReady();
     const tickA = (dtMs: number): void => {
       nowMs += dtMs;
@@ -3090,42 +3090,50 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       getCdpWarnings: () => [],
     } as unknown as CdpPage;
 
-    const runSummary = await playRunOnPage({
-      page: mockPage,
-      initialShadow: liveShadow,
-      seed: 42,
-      floors: 5,
-      preset: 'normal',
-      runLabel: 'r16b-accounting',
-      motionVerification: {
+    vi.useFakeTimers();
+    let runSummary: Awaited<ReturnType<typeof playRunOnPage>>;
+    try {
+      const runPromise = playRunOnPage({
+        page: mockPage,
+        initialShadow: liveShadow,
+        seed: 42,
+        floors: 5,
         preset: 'normal',
-        passed: true,
-        motionBtnText: '动画：完整',
-        motionBtnTitle: '',
-        motionAttr: 'full',
-        osReducedMedia: false,
-        notes: [],
-      },
-      stopAfterFloor: null,
-      targetFloor: 2,
-      maxSteps: 10,
-      screenshotsDir: path.join('virtual-shots', 'r16b-mock'),
-      midRunReloadOnce: async ({ shadow, capturePreReloadSegment }) => {
-        await new Promise((r) => setTimeout(r, 45));
-        await capturePreReloadSegment();
-        return {
+        runLabel: 'r16b-accounting',
+        motionVerification: {
+          preset: 'normal',
           passed: true,
-          errors: [],
-          resumedDom: makeDomForState(shadow),
-          reloadPausedMs: 12,
-        };
-      },
-    });
+          motionBtnText: '动画：完整',
+          motionBtnTitle: '',
+          motionAttr: 'full',
+          osReducedMedia: false,
+          notes: [],
+        },
+        stopAfterFloor: null,
+        targetFloor: 2,
+        maxSteps: 10,
+        screenshotsDir: path.join('virtual-shots', 'r16b-mock'),
+        midRunReloadOnce: async ({ shadow, capturePreReloadSegment }) => {
+          await new Promise((r) => setTimeout(r, 45));
+          await capturePreReloadSegment();
+          return {
+            passed: true,
+            errors: [],
+            resumedDom: makeDomForState(shadow),
+            reloadPausedMs: 12,
+          };
+        },
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      runSummary = await runPromise;
+    } finally {
+      vi.useRealTimers();
+    }
     expect(runSummary.outcome).toBe('stopped_at_floor');
     expect(runSummary.desyncErrors).toEqual([]);
     expect(runSummary.screenshots.some((p) => p.includes('floor-2'))).toBe(true);
-    // `maybeShot('floor-2', 80)` must include the 80ms `settleBeforeMs` inside `screenshotPausedMs`.
-    expect(runSummary.screenshotPausedMs).toBeGreaterThanOrEqual(70);
+    // `maybeShot('floor-2', 80)` must include the exact 80ms `settleBeforeMs` inside `screenshotPausedMs`.
+    expect(runSummary.screenshotPausedMs).toBeGreaterThanOrEqual(80);
     // Exact `hookResult.reloadPausedMs` (12ms) must take precedence over wall elapsed (>=45ms).
     expect(runSummary.reloadPausedMs).toBe(12);
 
@@ -3551,5 +3559,151 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
       { selectedTargetIndex: 1, checkBindingChance: true },
     );
     expect(wsBadBonusErrors.some((e) => e.includes('binding bonusBp chip mismatch'))).toBe(true);
+  });
+
+  it('16. R17-A: 4-category audit a5e858d6 closures (hasConstituentLowHz non-positive segmentEffectiveHz fallback, reload-segment medianMs low-Hz gate, unmeasured-entry decoupling, post-save-pill blur)', () => {
+    const fp60: FramePacingSummary = {
+      totalFrames: 60,
+      medianMs: 16.67,
+      effectiveHz: 60,
+      maxFrameMs: 16.8,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+      over20ms: 0,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.13,
+      bootFrames: 10,
+      bootMaxFrameMs: 16.8,
+    };
+    const emptyLongTasks: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const baseEntry = {
+      battleIndex: 1,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'corrode_moss',
+      expectedTotalMs: 1020,
+      expectedInputUnlockMs: 820,
+      hudVisibleMs: 820,
+      entranceDurationMs: 830,
+      frameCount: 20,
+      medianMs: 16.7,
+      maxFrameMs: 16.8,
+      p95FrameMs: 16.8,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.1,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    };
+
+    // (1) `hasConstituentLowHz` MUST mirror `collectSuiteHzSamples`: non-positive or NaN
+    // `segmentEffectiveHz` falls back to `effectiveHzFromMedianMs(entry.segmentMedianMs)`.
+    const segZeroRun = {
+      runLabel: 'r17a-seg-zero',
+      framePacing: fp60,
+      battleEntries: [{ ...baseEntry, segmentEffectiveHz: 0, segmentMedianMs: 41.7 }],
+    };
+    const segNanRun = {
+      runLabel: 'r17a-seg-nan',
+      framePacing: fp60,
+      battleEntries: [{ ...baseEntry, segmentEffectiveHz: Number.NaN, segmentMedianMs: 41.7 }],
+    };
+    const segCleanRun = {
+      runLabel: 'r17a-seg-clean',
+      framePacing: fp60,
+      battleEntries: [{ ...baseEntry, segmentEffectiveHz: 60, segmentMedianMs: 16.7 }],
+    };
+    expect(hasConstituentLowHz(segZeroRun)).toBe(true);
+    expect(hasConstituentLowHz(segNanRun)).toBe(true);
+    expect(collectSuiteHzSamples([segZeroRun], []).some((s) => s.effectiveHz === 24)).toBe(true);
+    expect(collectSuiteHzSamples([segNanRun], []).some((s) => s.effectiveHz === 24)).toBe(true);
+    expect(hasConstituentLowHz(segCleanRun)).toBe(false);
+
+    // (2) Reload-segment canonical 60Hz gate MUST catch `medianMs: 20.5` (< 50Hz -> 49Hz)
+    // even when rounded/stale `effectiveHz` reports `50`.
+    const degradedReloadSeg = {
+      frames: 40,
+      medianMs: 20.5,
+      effectiveHz: 50,
+      maxFrameMs: 22,
+      p95Ms: 21,
+      p99Ms: 22,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      bootMaxFrameMs: 0,
+      gameplayLongTasks: 0,
+      bootLongTasks: 0,
+    };
+    const cleanReloadSeg = {
+      ...degradedReloadSeg,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 16.8,
+      p95Ms: 16.8,
+      p99Ms: 16.8,
+    };
+    const segBudgetErrors = validateRunPerfBudget(
+      {
+        runLabel: 'r17a-reload-seg',
+        framePacing: fp60,
+        longTasks: emptyLongTasks,
+        reloadSegments: { preReload: cleanReloadSeg, postReload: degradedReloadSeg },
+      },
+      undefined,
+      { requireCanonical60Hz: true },
+    );
+    expect(
+      segBudgetErrors.some(
+        (e) => e.includes('postReload') && e.includes('canonical 60Hz reload segment degraded'),
+      ),
+    ).toBe(true);
+    const cleanSegBudgetErrors = validateRunPerfBudget(
+      {
+        runLabel: 'r17a-reload-clean',
+        framePacing: fp60,
+        longTasks: emptyLongTasks,
+        reloadSegments: { preReload: cleanReloadSeg, postReload: cleanReloadSeg },
+      },
+      undefined,
+      { requireCanonical60Hz: true },
+    );
+    expect(cleanSegBudgetErrors).toEqual([]);
+
+    // (3) Unmeasured battle entry (`frameCount: 1`, `medianMs: 0`) fails unmeasured pacing check cleanly.
+    const unmeasuredErrs = validateBattleEntries(
+      [
+        {
+          runLabel: 'r17a-unmeasured',
+          motion: 'normal',
+          framePacing: fp60,
+          battleEntries: [{ ...baseEntry, frameCount: 1, medianMs: 0 }],
+        },
+      ],
+      'normal',
+    );
+    expect(unmeasuredErrs.some((e) => e.includes('unmeasured 0Hz frame pacing'))).toBe(true);
+
+    // (4) `campaign.ts` blurs `document.activeElement` right after clicking `.nc-save-pill`.
+    const campaignSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'tools/playtest/campaign.ts'),
+      'utf8',
+    );
+    const savePillIdx = campaignSrc.indexOf("page.clickSelector('.nc-save-pill')");
+    expect(savePillIdx).toBeGreaterThan(-1);
+    const postSavePillSlice = campaignSrc.slice(savePillIdx, savePillIdx + 260);
+    expect(postSavePillSlice).toContain('document.activeElement.blur()');
   });
 });
