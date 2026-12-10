@@ -104,7 +104,13 @@ const PILL_HEIGHT = ENCOUNTER_STATUS_PILL_HEIGHT;
 const CHAR_WIDTH_PX = 9;
 
 function createRecordingCanvasCtx(opts?: {
-  readonly stubbedMeasureMode?: 'normal' | 'missing' | 'nullResult' | 'nanWidth';
+  readonly stubbedMeasureMode?:
+    | 'normal'
+    | 'missing'
+    | 'nullResult'
+    | 'nanWidth'
+    | 'negativeWidth'
+    | 'throwing';
 }): {
   readonly ctx: CanvasRenderingContext2D;
   readonly drawnBadges: DrawnBadgeRect[];
@@ -189,6 +195,16 @@ function createRecordingCanvasCtx(opts?: {
     base.measureText = () => {
       measureCount += 1;
       return { width: Number.NaN };
+    };
+  } else if (mode === 'negativeWidth') {
+    base.measureText = () => {
+      measureCount += 1;
+      return { width: -48 };
+    };
+  } else if (mode === 'throwing') {
+    base.measureText = () => {
+      measureCount += 1;
+      throw new Error('stubbed measureText failure');
     };
   }
 
@@ -457,8 +473,14 @@ describe('[R75-Play-7] ExploreScene multi-chaser canvas badge vertical de-overla
     }
   });
 
-  it('(e) degrades gracefully on minimal/stubbed Canvas2D ctx and malformed/NaN coordinates', () => {
-    for (const stubbedMeasureMode of ['missing', 'nullResult', 'nanWidth'] as const) {
+  it('(e) degrades gracefully on minimal/stubbed Canvas2D ctx (including throwing & negative measureText) and malformed/NaN coordinates', () => {
+    for (const stubbedMeasureMode of [
+      'missing',
+      'nullResult',
+      'nanWidth',
+      'negativeWidth',
+      'throwing',
+    ] as const) {
       const scene = new ExploreScene() as unknown as ExploreSceneTestAccess;
       const rec = createRecordingCanvasCtx({ stubbedMeasureMode });
       const dungeonView = makeSimpleDungeonView(17, 13);
@@ -481,14 +503,30 @@ describe('[R75-Play-7] ExploreScene multi-chaser canvas badge vertical de-overla
           }),
         ).not.toThrow();
         expect(rec.getSaveDepth()).toBe(0);
-        // Valid 2 sprites rendered cleanly without NaN coords and without overlapping
+        // Valid 2 sprites rendered cleanly without NaN coords, positive fallback width, and without overlapping
         expect(rec.drawnBadges).toHaveLength(2);
         const [a, b] = rec.drawnBadges;
         expect(Number.isFinite(a!.x) && Number.isFinite(a!.y)).toBe(true);
         expect(Number.isFinite(b!.x) && Number.isFinite(b!.y)).toBe(true);
+        expect(a!.width).toBeGreaterThan(16);
+        expect(b!.width).toBeGreaterThan(16);
         expect(a!.y).toBeGreaterThanOrEqual(ENCOUNTER_STATUS_PILL_TOP_SAFE_Y);
         expect(b!.y).toBeGreaterThanOrEqual(ENCOUNTER_STATUS_PILL_TOP_SAFE_Y);
         expect(rectsOverlap(a!, b!)).toBe(false);
+
+        // Repeat render on same ctx must hit positive cached fallback width cleanly (never poisoned by negative/throwing measureText)
+        rec.clearRecorded();
+        rec.resetMeasureCount();
+        expect(() =>
+          scene.renderExploreStage(rec.ctx, vm, 320, 260, {
+            dungeonView,
+            cameraOverride: playerPos,
+            spritesOverride: sprites,
+          }),
+        ).not.toThrow();
+        expect(rec.getMeasureCount()).toBe(0);
+        expect(rec.drawnBadges).toHaveLength(2);
+        expect(rectsOverlap(rec.drawnBadges[0]!, rec.drawnBadges[1]!)).toBe(false);
 
         // 2. Degenerate 0 x NaN viewport bounds degrade gracefully without throwing or leaking save depth
         rec.clearRecorded();
@@ -655,6 +693,64 @@ describe('[R75-Play-7] deoverlapChaserStatusBadges pure zero-GC helper unit test
       expect(slot.y).toBeGreaterThanOrEqual(ENCOUNTER_STATUS_PILL_TOP_SAFE_Y);
     }
     expect(rectsOverlap(mixed[4]!, mixed[5]!)).toBe(false);
+  });
+
+  it('[P2-2] compacts tight vertical bands ([77, 77] in [60, 96] and [67, 79, 105] in [60, 106]) and enforces strict fractional bounds with 0px overlap', () => {
+    // 1. 2 badges at y=77 inside tight [60, 96] band (320x250 compact viewport), plus unrelated far badge untouched
+    const pairTight: ChaserStatusBadgeRect[] = [
+      { id: 'p1', x: 100, y: 77, width: 80, height: 20 },
+      { id: 'p2', x: 120, y: 77, width: 80, height: 20 },
+      { id: 'far', x: 260, y: 77, width: 40, height: 20 },
+    ];
+    deoverlapChaserStatusBadges(pairTight, 3, 60, 96, 3);
+    expect(pairTight[0]!.y).toBeGreaterThanOrEqual(60);
+    expect(pairTight[0]!.y).toBeLessThanOrEqual(96);
+    expect(pairTight[1]!.y).toBeGreaterThanOrEqual(60);
+    expect(pairTight[1]!.y).toBeLessThanOrEqual(96);
+    expect(rectsOverlap(pairTight[0]!, pairTight[1]!)).toBe(false);
+    // Unrelated horizontally disjoint badge keeps exact original y (0px drift)
+    expect(pairTight[2]!.y).toBe(77);
+
+    // 2. 3 badges at [67, 79, 105] inside tight [60, 106] band (320x260 compact viewport) -> [60, 83, 106]
+    const tripleTight: ChaserStatusBadgeRect[] = [
+      { id: 't1', x: 100, y: 67, width: 80, height: 20 },
+      { id: 't2', x: 110, y: 79, width: 80, height: 20 },
+      { id: 't3', x: 120, y: 105, width: 80, height: 20 },
+    ];
+    deoverlapChaserStatusBadges(tripleTight, 3, 60, 106, 3);
+    expect(tripleTight.map((b) => b.y)).toEqual([60, 83, 106]);
+    for (let i = 0; i < tripleTight.length; i += 1) {
+      expect(tripleTight[i]!.y).toBeGreaterThanOrEqual(60);
+      expect(tripleTight[i]!.y).toBeLessThanOrEqual(106);
+      for (let j = i + 1; j < tripleTight.length; j += 1) {
+        expect(rectsOverlap(tripleTight[i]!, tripleTight[j]!)).toBe(false);
+      }
+    }
+
+    // Permutation determinism under tight compaction fallback
+    const triplePerm: ChaserStatusBadgeRect[] = [
+      { id: 't3', x: 120, y: 105, width: 80, height: 20 },
+      { id: 't1', x: 100, y: 67, width: 80, height: 20 },
+      { id: 't2', x: 110, y: 79, width: 80, height: 20 },
+    ];
+    deoverlapChaserStatusBadges(triplePerm, 3, 60, 106, 3);
+    expect(Object.fromEntries(triplePerm.map((b) => [b.id, b.y]))).toEqual({
+      t1: 60,
+      t2: 83,
+      t3: 106,
+    });
+
+    // 3. Fractional bounds strictly enforced via ceil(minY) / floor(maxY)
+    const fractional: ChaserStatusBadgeRect[] = [
+      { id: 'f1', x: 100, y: 50, width: 80, height: 20 },
+      { id: 'f2', x: 110, y: 120, width: 80, height: 20 },
+    ];
+    deoverlapChaserStatusBadges(fractional, 2, 60.4, 106.8, 3);
+    expect(fractional[0]!.y).toBe(61);
+    expect(fractional[0]!.y).toBeGreaterThanOrEqual(60.4);
+    expect(fractional[1]!.y).toBe(106);
+    expect(fractional[1]!.y).toBeLessThanOrEqual(106.8);
+    expect(rectsOverlap(fractional[0]!, fractional[1]!)).toBe(false);
   });
 
   it('static guard: deoverlapChaserStatusBadges uses zero per-frame array/object allocations and preserves ExploreScene protected anchors', () => {

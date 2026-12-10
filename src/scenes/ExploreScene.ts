@@ -808,6 +808,9 @@ interface EncounterStatusBadgeSlot extends ChaserStatusBadgeRect {
 }
 
 let SCRATCH_CHASER_BADGE_ORDER = new Int32Array(64);
+let SCRATCH_CHASER_COMPACT_CLUSTER = new Int32Array(64);
+let SCRATCH_CHASER_COMPACT_MARK = new Uint8Array(64);
+let SCRATCH_CHASER_COMPACT_BACKUP = new Float64Array(64);
 
 /**
  * [R75-Play-7] Zero-GC deterministic vertical de-overlap for visible explore
@@ -848,14 +851,14 @@ export function deoverlapChaserStatusBadges(
   }
 
   const safeMinY = Number.isFinite(topHudSafeY)
-    ? Math.max(0, Math.round(topHudSafeY))
+    ? Math.max(0, Math.ceil(topHudSafeY))
     : ENCOUNTER_STATUS_PILL_TOP_SAFE_Y;
   const fallbackMaxY = Math.max(
     safeMinY,
     VIEWPORT.height - ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN,
   );
   const safeMaxY = Number.isFinite(maxTopY)
-    ? Math.max(safeMinY, Math.round(maxTopY))
+    ? Math.max(safeMinY, Math.floor(maxTopY))
     : fallbackMaxY;
   const safeGap =
     Number.isFinite(verticalGap) && verticalGap >= 0
@@ -868,6 +871,9 @@ export function deoverlapChaserStatusBadges(
       nextCap *= 2;
     }
     SCRATCH_CHASER_BADGE_ORDER = new Int32Array(nextCap);
+    SCRATCH_CHASER_COMPACT_CLUSTER = new Int32Array(nextCap);
+    SCRATCH_CHASER_COMPACT_MARK = new Uint8Array(nextCap);
+    SCRATCH_CHASER_COMPACT_BACKUP = new Float64Array(nextCap);
   }
 
   let validCount = 0;
@@ -1045,7 +1051,161 @@ export function deoverlapChaserStatusBadges(
       }
     }
 
-    cur.y = found ? resolvedY : clamp(resolvedY, safeMinY, safeMaxY);
+    if (found) {
+      cur.y = resolvedY;
+    } else {
+      // Compact-viewport fallback: re-pack only the horizontal connected component of `cur`
+      // inside [safeMinY, safeMaxY] via zero-GC top-down push + bottom-up clamp (safeGap, then 0px gap).
+      const cluster = SCRATCH_CHASER_COMPACT_CLUSTER;
+      const mark = SCRATCH_CHASER_COMPACT_MARK;
+      const backup = SCRATCH_CHASER_COMPACT_BACKUP;
+      for (let m = 0; m <= i; m += 1) {
+        mark[m] = 0;
+      }
+      mark[i] = 1;
+      cluster[0] = order[i]!;
+      let clusterCount = 1;
+      for (let head = 0; head < clusterCount; head += 1) {
+        const ref = badges[cluster[head]!]!;
+        const refX = ref.x;
+        const refRight = refX + ref.width;
+        if (ref.width <= 0) {
+          continue;
+        }
+        for (let m = 0; m <= i; m += 1) {
+          if (mark[m] !== 0) {
+            continue;
+          }
+          const candIdx = order[m]!;
+          const cand = badges[candIdx]!;
+          if (cand.width > 0 && refX < cand.x + cand.width && cand.x < refRight) {
+            mark[m] = 1;
+            cluster[clusterCount] = candIdx;
+            clusterCount += 1;
+          }
+        }
+      }
+
+      // Deterministic in-place insertion sort of cluster by current (y, x, id, origIndex)
+      for (let a = 1; a < clusterCount; a += 1) {
+        const keyIdx = cluster[a]!;
+        const keySlot = badges[keyIdx]!;
+        const keyY = keySlot.y;
+        const keyX = keySlot.x;
+        const keyId = typeof keySlot.id === 'string' ? keySlot.id : '';
+        let b = a - 1;
+        while (b >= 0) {
+          const cmpIdx = cluster[b]!;
+          const cmpSlot = badges[cmpIdx]!;
+          let cmp = cmpSlot.y - keyY;
+          if (cmp === 0) {
+            cmp = cmpSlot.x - keyX;
+            if (cmp === 0) {
+              const cmpId = typeof cmpSlot.id === 'string' ? cmpSlot.id : '';
+              if (cmpId !== keyId) {
+                cmp = cmpId < keyId ? -1 : 1;
+              } else {
+                cmp = cmpIdx - keyIdx;
+              }
+            }
+          }
+          if (cmp <= 0) {
+            break;
+          }
+          cluster[b + 1] = cmpIdx;
+          b -= 1;
+        }
+        cluster[b + 1] = keyIdx;
+      }
+
+      for (let k = 0; k < clusterCount; k += 1) {
+        backup[k] = badges[cluster[k]!]!.y;
+      }
+
+      let compacted = false;
+      for (let pass = 0; pass < 2; pass += 1) {
+        const gap = pass === 0 ? safeGap : 0;
+        if (pass === 1) {
+          if (safeGap === 0) {
+            break;
+          }
+          for (let k = 0; k < clusterCount; k += 1) {
+            badges[cluster[k]!]!.y = backup[k]!;
+          }
+        }
+
+        // Sweep 1: top-down push
+        for (let k = 0; k < clusterCount; k += 1) {
+          const slot = badges[cluster[k]!]!;
+          let y = slot.y < safeMinY ? safeMinY : slot.y;
+          const sx = slot.x;
+          const sRight = sx + slot.width;
+          for (let p = 0; p < k; p += 1) {
+            const prev = badges[cluster[p]!]!;
+            if (sx < prev.x + prev.width && prev.x < sRight) {
+              const minAllowed = prev.y + prev.height + gap;
+              if (y < minAllowed) {
+                y = minAllowed;
+              }
+            }
+          }
+          slot.y = y;
+        }
+
+        // Sweep 2: bottom-up clamp from safeMaxY
+        for (let k = clusterCount - 1; k >= 0; k -= 1) {
+          const slot = badges[cluster[k]!]!;
+          let y = slot.y > safeMaxY ? safeMaxY : slot.y;
+          const sx = slot.x;
+          const sRight = sx + slot.width;
+          for (let p = k + 1; p < clusterCount; p += 1) {
+            const next = badges[cluster[p]!]!;
+            if (sx < next.x + next.width && next.x < sRight) {
+              const maxAllowed = next.y - slot.height - gap;
+              if (y > maxAllowed) {
+                y = maxAllowed;
+              }
+            }
+          }
+          slot.y = y;
+        }
+
+        let valid = true;
+        for (let k = 0; k < clusterCount; k += 1) {
+          const a = badges[cluster[k]!]!;
+          if (a.y < safeMinY || a.y > safeMaxY) {
+            valid = false;
+            break;
+          }
+          for (let p = k + 1; p < clusterCount; p += 1) {
+            const b = badges[cluster[p]!]!;
+            if (
+              a.x < b.x + b.width &&
+              b.x < a.x + a.width &&
+              a.y < b.y + b.height &&
+              b.y < a.y + a.height
+            ) {
+              valid = false;
+              break;
+            }
+          }
+          if (!valid) {
+            break;
+          }
+        }
+        if (valid) {
+          compacted = true;
+          break;
+        }
+      }
+
+      if (!compacted) {
+        for (let k = 0; k < clusterCount; k += 1) {
+          const slot = badges[cluster[k]!]!;
+          slot.y = clamp(slot.y, safeMinY, safeMaxY);
+        }
+      }
+    }
   }
 
   return validCount;
@@ -21125,9 +21285,18 @@ export class ExploreScene extends Phaser.Scene {
     if (ctx.font !== font) {
       ctx.font = font;
     }
-    const measured = typeof ctx.measureText === 'function' ? ctx.measureText(text) : null;
-    const rawWidth = measured != null ? measured.width : text.length * 10;
-    const width = Math.ceil(Number.isFinite(rawWidth) ? rawWidth : text.length * 10);
+    let rawWidth = text.length * 10;
+    if (typeof ctx.measureText === 'function') {
+      try {
+        const measured = ctx.measureText(text);
+        if (measured != null && Number.isFinite(measured.width) && measured.width >= 0) {
+          rawWidth = measured.width;
+        }
+      } catch {
+        // Minimal/stubbed Canvas2D contexts may throw from measureText; fall back safely
+      }
+    }
+    const width = Math.ceil(rawWidth);
     if (this.stageTextWidthCount >= MAX_STAGE_TEXT_WIDTH_CACHE) {
       this.stageTextWidthCache.clear();
       this.stageTextWidthCount = 0;
