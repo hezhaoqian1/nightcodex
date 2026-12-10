@@ -113,6 +113,9 @@ interface CanvasRecorderOptions {
   readonly omitEllipse?: boolean;
   readonly omitSetLineDash?: boolean;
   readonly omitDrawImage?: boolean;
+  readonly omitClearRect?: boolean;
+  readonly nullLinearGradient?: boolean;
+  readonly brokenRadialGradient?: boolean;
   readonly initialGlobalAlphaUndefined?: boolean;
   readonly nonStackingSaveRestore?: boolean;
   readonly throwOnDrawImage?: boolean | ((src: unknown) => boolean);
@@ -125,6 +128,7 @@ interface CanvasRecorderOptions {
 interface CanvasRecorder {
   readonly ctx: CanvasRenderingContext2D;
   readonly fills: RecordedFill[];
+  readonly fillRects: Array<{ readonly fillStyle: string; readonly w: number; readonly h: number }>;
   readonly strokes: RecordedStroke[];
   readonly gradients: RecordedGradient[];
   readonly ellipseCalls: Array<{
@@ -153,6 +157,7 @@ interface CanvasRecorder {
 
 function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   const fills: RecordedFill[] = [];
+  const fillRects: Array<{ readonly fillStyle: string; readonly w: number; readonly h: number }> = [];
   const strokes: RecordedStroke[] = [];
   const gradients: RecordedGradient[] = [];
   const ellipseCalls: Array<{
@@ -271,11 +276,9 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     rotate(a: number) {
       check('rotate', [a]);
     },
-    clearRect(x: number, y: number, w: number, h: number) {
-      check('clearRect', [x, y, w, h]);
-    },
     fillRect(x: number, y: number, w: number, h: number) {
       check('fillRect', [x, y, w, h]);
+      fillRects.push({ fillStyle, w, h });
     },
     strokeRect(x: number, y: number, w: number, h: number) {
       check('strokeRect', [x, y, w, h]);
@@ -362,6 +365,9 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     },
     createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
       check('createLinearGradient', [x0, y0, x1, y1]);
+      if (options?.nullLinearGradient === true) {
+        return null;
+      }
       const g: RecordedGradient = { kind: 'linear', args: [x0, y0, x1, y1], stops: [] };
       gradients.push(g);
       return {
@@ -373,6 +379,9 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     },
     createRadialGradient(x0: number, y0: number, r0: number, x1: number, y1: number, r1: number) {
       check('createRadialGradient', [x0, y0, r0, x1, y1, r1]);
+      if (options?.brokenRadialGradient === true) {
+        return {};
+      }
       const g: RecordedGradient = { kind: 'radial', args: [x0, y0, r0, x1, y1, r1], stops: [] };
       gradients.push(g);
       return {
@@ -383,6 +392,12 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       };
     },
   };
+
+  if (options?.omitClearRect !== true) {
+    ctxObj.clearRect = (x: number, y: number, w: number, h: number) => {
+      check('clearRect', [x, y, w, h]);
+    };
+  }
 
   if (options?.omitDrawImage !== true) {
     ctxObj.drawImage = (src: unknown) => {
@@ -429,6 +444,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   return {
     ctx: ctxObj as unknown as CanvasRenderingContext2D,
     fills,
+    fillRects,
     strokes,
     gradients,
     ellipseCalls,
@@ -441,6 +457,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     drawImageSources,
     reset: () => {
       fills.length = 0;
+      fillRects.length = 0;
       strokes.length = 0;
       gradients.length = 0;
       ellipseCalls.length = 0;
@@ -631,6 +648,12 @@ interface SceneAccess {
   settlementBackdropCanvas: FakeElement | null;
   settlementBackdropKey: string;
   settlementOverlay: unknown;
+  gpuWarmupCanvas: FakeElement | null;
+  gpuWarmupReleaseFrames: number;
+  fontAtlasPrewarmed: boolean;
+  railSpriteCache: Map<string, FakeElement>;
+  battleOutroView: BattleView | null;
+  vfx: { setBossHudActive(active: boolean): void };
   chasingTrails: Map<string, Point[]>;
   stageCtx: CanvasRenderingContext2D | null;
   stageTexture: { refresh(): void } | null;
@@ -639,8 +662,22 @@ interface SceneAccess {
     drawOverlay(ctx: CanvasRenderingContext2D, w: number, h: number): void;
   };
   redrawStage(): void;
+  prewarmFloorAssets(): void;
   ensureBattleSpotlightCanvas(width: number, height: number): FakeElement | null;
-  bakeBattleBackdropCanvas(width: number, height: number): void;
+  bakeBattleBackdropCanvas(width: number, height: number): boolean;
+  updatePresentationState(
+    input: { readonly type: string; readonly [k: string]: unknown },
+    prevState: RunState,
+    nextState: RunState,
+    prevBattleView: BattleView | null,
+    glideCarryoverSec?: number,
+  ): void;
+  triggerFeedbackForStep(
+    state: RunState,
+    vm: UiViewModel,
+    prevBattleView: BattleView | null,
+    isDeferredBattleStartFlush?: boolean,
+  ): void;
   drawCachedBattleBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number): void;
   renderBattleStage(
     ctx: CanvasRenderingContext2D,
@@ -2500,6 +2537,419 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
       expect(undefAlphaRec.fills.length).toBeGreaterThan(0);
       expect(undefAlphaRec.strokes.length).toBeGreaterThan(0);
       expect(undefAlphaRec.ctx.globalAlpha).toBe(1);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[62ab881f P2-1] handles undefined/throwing getContext, null createElement & degraded spotlight gradients across all 5 cache helpers', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91030' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const origCreate = document.createElement.bind(document);
+
+      // (a) ensureBattleSpotlightCanvas: undefined getContext, throwing getContext, & degraded ctx (no clearRect, null linear, broken radial)
+      for (const mode of ['undef', 'throw'] as const) {
+        const badSpot = new FakeElement('canvas');
+        badSpot.getContext = (
+          mode === 'undef'
+            ? () => undefined
+            : () => {
+                throw new Error('Synthetic spotlight getContext failure');
+              }
+        ) as unknown as FakeElement['getContext'];
+        const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+          tag.toLowerCase() === 'canvas' ? (badSpot as unknown as HTMLElement) : origCreate(tag),
+        );
+        try {
+          access.battleSpotlightCanvas = null;
+          let result: FakeElement | null = badSpot;
+          expect(() => {
+            result = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+          }).not.toThrow();
+          expect(result).toBeNull();
+          expect(access.battleSpotlightCanvas).toBeNull();
+          expect(badSpot.width).toBe(0);
+          expect(badSpot.height).toBe(0);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      const degradedSpot = new FakeElement('canvas', {
+        omitClearRect: true,
+        nullLinearGradient: true,
+        brokenRadialGradient: true,
+      });
+      const degradedSpotSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+        tag.toLowerCase() === 'canvas' ? (degradedSpot as unknown as HTMLElement) : origCreate(tag),
+      );
+      try {
+        access.battleSpotlightCanvas = null;
+        let result: FakeElement | null = null;
+        expect(() => {
+          result = access.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+        }).not.toThrow();
+        expect(result).toBe(degradedSpot);
+        expect(degradedSpot.recorder!.saveDepth()).toBe(0);
+        expect(
+          degradedSpot.recorder!.fillRects.some(
+            (r) => r.fillStyle === withAlpha(PALETTE.bgAbyss, 0.82),
+          ),
+        ).toBe(true);
+      } finally {
+        degradedSpotSpy.mockRestore();
+      }
+
+      // (b) prewarmFloorAssets: undefined getContext, throwing getContext, & null createElement
+      for (const mode of ['undef', 'throw', 'nullEl'] as const) {
+        const madeCanvases: FakeElement[] = [];
+        const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+          if (tag.toLowerCase() !== 'canvas') return origCreate(tag);
+          if (mode === 'nullEl') return null as unknown as HTMLElement;
+          const el = new FakeElement('canvas');
+          el.getContext = (
+            mode === 'undef'
+              ? () => undefined
+              : () => {
+                  throw new Error('Synthetic prewarm getContext failure');
+                }
+          ) as unknown as FakeElement['getContext'];
+          madeCanvases.push(el);
+          return el as unknown as HTMLElement;
+        });
+        try {
+          access.battleSpotlightCanvas = null;
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          access.gpuWarmupCanvas = null;
+          access.fontAtlasPrewarmed = false;
+          access.railSpriteCache.clear();
+          expect(() => access.prewarmFloorAssets()).not.toThrow();
+          expect(access.battleBackdropCanvas).toBeNull();
+          for (const el of madeCanvases) {
+            expect(el.width).toBe(0);
+            expect(el.height).toBe(0);
+          }
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // (c) bakeBattleBackdropCanvas + drawCachedBattleBackdrop fallback on undefined / throwing getContext
+      for (const mode of ['undef', 'throw'] as const) {
+        const badBg = new FakeElement('canvas');
+        badBg.getContext = (
+          mode === 'undef'
+            ? () => undefined
+            : () => {
+                throw new Error('Synthetic backdrop getContext failure');
+              }
+        ) as unknown as FakeElement['getContext'];
+        const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+          tag.toLowerCase() === 'canvas' ? (badBg as unknown as HTMLElement) : origCreate(tag),
+        );
+        try {
+          access.battleBackdropCanvas = null;
+          access.battleBackdropKey = '';
+          let baked = true;
+          expect(() => {
+            baked = access.bakeBattleBackdropCanvas(VIEWPORT.width, VIEWPORT.height);
+          }).not.toThrow();
+          expect(baked).toBe(false);
+          expect(access.battleBackdropCanvas).toBeNull();
+          expect(badBg.width).toBe(0);
+          expect(badBg.height).toBe(0);
+
+          const fallbackRec = createCanvasRecorder();
+          expect(() => {
+            access.drawCachedBattleBackdrop(fallbackRec.ctx, VIEWPORT.width, VIEWPORT.height);
+          }).not.toThrow();
+          expect(
+            fallbackRec.fillRects.some((r) => r.fillStyle === withAlpha(PALETTE.bgAbyss, 0.82)),
+          ).toBe(true);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // (d) drawFixedTurnOrderRail: null createElement, undefined getContext, & throwing getContext zero badgeCanvas & fall back to direct drawCreatureScratch
+      for (const mode of ['nullEl', 'undef', 'throw'] as const) {
+        const madeBadges: FakeElement[] = [];
+        const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+          if (tag.toLowerCase() !== 'canvas') return origCreate(tag);
+          if (mode === 'nullEl') return null as unknown as HTMLElement;
+          const badge = new FakeElement('canvas');
+          badge.getContext = (
+            mode === 'undef'
+              ? () => undefined
+              : () => {
+                  throw new Error('Synthetic rail badge getContext failure');
+                }
+          ) as unknown as FakeElement['getContext'];
+          madeBadges.push(badge);
+          return badge as unknown as HTMLElement;
+        });
+        try {
+          access.railSpriteCache.clear();
+          const railRec = createCanvasRecorder();
+          expect(() => {
+            access.drawFixedTurnOrderRail(railRec.ctx, battle, battle.foes[0]!, false);
+          }).not.toThrow();
+          expect(access.railSpriteCache.size).toBe(0);
+          expect(railRec.bezierCalls()).toBeGreaterThan(0);
+          expect(railRec.saveDepth()).toBe(0);
+          for (const badge of madeBadges) {
+            expect(badge.width).toBe(0);
+            expect(badge.height).toBe(0);
+          }
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // (e) renderSettlementStage: undefined & throwing getContext zero offscreen cache & fall back to direct viewport + SETTLEMENT_VEIL_FILL
+      const settlementVeilFill = withAlpha(PALETTE.bgAbyss, 0.78);
+      for (const mode of ['undef', 'throw'] as const) {
+        const badSet = new FakeElement('canvas');
+        badSet.getContext = (
+          mode === 'undef'
+            ? () => undefined
+            : () => {
+                throw new Error('Synthetic settlement getContext failure');
+              }
+        ) as unknown as FakeElement['getContext'];
+        const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) =>
+          tag.toLowerCase() === 'canvas' ? (badSet as unknown as HTMLElement) : origCreate(tag),
+        );
+        try {
+          access.settlementOverlay = null;
+          access.settlementBackdropCanvas = null;
+          access.settlementBackdropKey = '';
+          const setRec = createCanvasRecorder();
+          expect(() => {
+            access.renderSettlementStage(
+              setRec.ctx,
+              { ...access.currentVm, phase: 'victory' },
+              VIEWPORT.width,
+              VIEWPORT.height,
+            );
+          }).not.toThrow();
+          expect(access.settlementBackdropCanvas).toBeNull();
+          expect(badSet.width).toBe(0);
+          expect(badSet.height).toBe(0);
+          expect(setRec.fillRects.some((r) => r.fillStyle === settlementVeilFill)).toBe(true);
+          expect(setRec.saveDepth()).toBe(0);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[62ab881f P2-3] unwinds redrawStage outer & GPU-warmup ctx.save() blocks and contains throwing warmup drawImage without leaking globalAlpha or saveDepth', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91031' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const battle = makeBattleView();
+      const warmCanvas = new FakeElement('canvas');
+      warmCanvas.width = 640;
+      warmCanvas.height = 360;
+      const bgCanvas = new FakeElement('canvas');
+      bgCanvas.width = VIEWPORT.width;
+      bgCanvas.height = VIEWPORT.height;
+      const spotCanvas = new FakeElement('canvas');
+      spotCanvas.width = VIEWPORT.width;
+      spotCanvas.height = VIEWPORT.height;
+
+      // (a) Throwing drawImage during gpuWarmupReleaseFrames > 0 must not abort frame, leak saveDepth, or leak globalAlpha=0.01
+      for (const nonStacking of [false, true] as const) {
+        const warmupThrowRec = createCanvasRecorder({
+          nonStackingSaveRestore: nonStacking,
+          throwOnDrawImage: (src) => src === warmCanvas || src === bgCanvas || src === spotCanvas,
+        });
+        let refreshed = 0;
+        access.stageCtx = warmupThrowRec.ctx;
+        access.stageTexture = {
+          refresh() {
+            refreshed += 1;
+          },
+        };
+        access.gpuWarmupCanvas = warmCanvas;
+        access.battleBackdropCanvas = bgCanvas;
+        access.battleSpotlightCanvas = spotCanvas;
+        access.gpuWarmupReleaseFrames = 2;
+        access.currentVm = { ...access.currentVm, phase: 'explore' };
+
+        let alphaAtExploreEntry = -1;
+        const origRenderExplore = access.renderExploreStage.bind(scene);
+        const exploreSpy = vi
+          .spyOn(access, 'renderExploreStage')
+          .mockImplementation((ctx, vm, w, h) => {
+            alphaAtExploreEntry = ctx.globalAlpha;
+            origRenderExplore(ctx, vm, w, h);
+          });
+        try {
+          expect(() => access.redrawStage()).not.toThrow();
+        } finally {
+          exploreSpy.mockRestore();
+        }
+        expect(refreshed).toBe(1);
+        expect(warmupThrowRec.saveDepth()).toBe(0);
+        expect(alphaAtExploreEntry).toBe(1);
+        if (!nonStacking) {
+          expect(warmupThrowRec.ctx.globalAlpha).toBe(1);
+        }
+      }
+
+      // (b) Mid-stage throw inside renderBattleStage unwinds outer redrawStage ctx.save() to saveDepth === 0
+      const outerThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+      access.stageCtx = outerThrowRec.ctx;
+      access.stageTexture = { refresh() {} };
+      access.gpuWarmupReleaseFrames = 0;
+      access.currentVm = { ...access.currentVm, phase: 'battle', battle };
+
+      expect(() => access.redrawStage()).toThrow('Synthetic stroke failure');
+      expect(outerThrowRec.saveDepth()).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[74b47c4e] maintains bossStage: null/malformed parity in updatePresentationState outro view and triggerFeedbackForStep', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91032' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const baseRun =
+        access.runState ??
+        createRun(91032, {
+          starterParty: [{ speciesId: 'echo_eave' }],
+          content: CONTENT_PACK,
+        });
+
+      // (a) updatePresentationState outro view with prevBattleView.bossStage === null / 'none' & fainted foe
+      for (const badBossStage of [null, 'none', []] as const) {
+        const prevBattleView = makeBattleView({
+          isBoss: false,
+          bossStage: badBossStage as unknown as BattleView['bossStage'],
+        });
+        const prevState: RunState = {
+          ...baseRun,
+          phase: 'battle',
+        };
+        const nextState: RunState = {
+          ...baseRun,
+          phase: 'explore',
+          pendingBattleReward: undefined,
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'ally_front',
+              targetUid: 'foe_front',
+              skillId: 'strike',
+              damage: 72,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'unit_fainted',
+              uid: 'foe_front',
+              side: 'enemy',
+            },
+          ],
+        };
+
+        access.battleOutroView = null;
+        expect(() => {
+          access.updatePresentationState(
+            { type: 'use_skill', skillIndex: 0 },
+            prevState,
+            nextState,
+            prevBattleView,
+          );
+        }).not.toThrow();
+        expect(access.battleOutroView).not.toBeNull();
+        expect(access.battleOutroView!.bossStage).toBeUndefined();
+      }
+
+      // (b) triggerFeedbackForStep with bossStage === null / 'none' / non-finite hp must not throw and sets bossHudActive === false
+      const bossHudSpy = vi.spyOn(access.vfx, 'setBossHudActive');
+      try {
+        for (const badBossStage of [null, 'none', []] as const) {
+          bossHudSpy.mockClear();
+          const badBattle = makeBattleView({
+            isBoss: false,
+            bossStage: badBossStage as unknown as BattleView['bossStage'],
+          });
+          const stepVm: UiViewModel = {
+            ...access.currentVm,
+            phase: 'battle',
+            battle: badBattle,
+          };
+          expect(() => {
+            access.triggerFeedbackForStep(
+              { ...baseRun, phase: 'battle', lastEvents: [] },
+              stepVm,
+              null,
+            );
+          }).not.toThrow();
+          expect(bossHudSpy).toHaveBeenCalledWith(false);
+        }
+
+        // Non-finite bossStage.hp with non-boss primaryFoe matches renderBattleStage showBossHudBar === false
+        bossHudSpy.mockClear();
+        const nonFiniteHpBattle = makeBattleView({
+          isBoss: false,
+          bossStage: {
+            archetypeId: 'f3_abyss',
+            bossName: '渊蚀兽',
+            bossTitle: '渊蚀守坛',
+            clan: 'corrode',
+            element: 'water',
+            hp: Number.POSITIVE_INFINITY,
+            maxHp: 220,
+            shield: 0,
+            phase: 1,
+            maxPhases: 2,
+            phaseTitle: '渊潮凝盾',
+            phaseThresholdsBp: [5000],
+            weakness: 0,
+            enrageStacks: 0,
+            effectiveHostility: 0,
+            charge: null,
+            intentSummary: null,
+          },
+        });
+        expect(() => {
+          access.triggerFeedbackForStep(
+            { ...baseRun, phase: 'battle', lastEvents: [] },
+            { ...access.currentVm, phase: 'battle', battle: nonFiniteHpBattle },
+            null,
+          );
+        }).not.toThrow();
+        expect(bossHudSpy).toHaveBeenCalledWith(false);
+      } finally {
+        bossHudSpy.mockRestore();
+      }
     } finally {
       scene.dispose();
     }
