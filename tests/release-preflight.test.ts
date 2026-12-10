@@ -1,0 +1,587 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import {
+  auditDistExternalUrls,
+  auditOriginalityRedline,
+  auditReleaseToolsCodeQuality,
+  auditSimImportPurity,
+  formatPreflightHumanReport,
+  formatPreflightUsage,
+  parsePreflightCliArgs,
+  runReleasePreflight,
+  type ReleasePreflightReport,
+} from '../tools/release/preflight';
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(THIS_DIR, '..');
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function stripNodeExperimentalWarnings(stderr: string): string {
+  return stderr
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        line.trim().length > 0 &&
+        !/^\(node:\d+\) ExperimentalWarning:/.test(line) &&
+        !/^\(Use `node --trace-warnings/.test(line),
+    )
+    .join('\n');
+}
+
+describe('parsePreflightCliArgs', () => {
+  it('returns documented defaults when no flags are provided', () => {
+    const opts = parsePreflightCliArgs([], REPO_ROOT);
+    expect(opts).toEqual({
+      mode: 'full',
+      outDir: path.join(REPO_ROOT, 'dist'),
+      testWorkers: 2,
+      json: false,
+      help: false,
+    });
+  });
+
+  it('parses --fast, --full, --out-dir, --test-workers, --json, and --help/-h cleanly', () => {
+    const customDir = path.join(os.tmpdir(), 'nightcodex-preflight-arg-test');
+    expect(
+      parsePreflightCliArgs(['--fast', '--test-workers', '1', '--json', '--out-dir', customDir], REPO_ROOT),
+    ).toEqual({
+      mode: 'fast',
+      outDir: path.resolve(customDir),
+      testWorkers: 1,
+      json: true,
+      help: false,
+    });
+    expect(
+      parsePreflightCliArgs(['--full', '--test-workers=2', `--out-dir=${customDir}`, '-h'], REPO_ROOT),
+    ).toEqual({
+      mode: 'full',
+      outDir: path.resolve(customDir),
+      testWorkers: 2,
+      json: false,
+      help: true,
+    });
+  });
+
+  it('rejects mutually exclusive --fast + --full, invalid --test-workers, unknown flags, missing/empty --out-dir, and positional args', () => {
+    expect(() => parsePreflightCliArgs(['--fast', '--full'], REPO_ROOT)).toThrow(/mutually exclusive/i);
+    expect(() => parsePreflightCliArgs(['--test-workers', '0'], REPO_ROOT)).toThrow(/--test-workers/i);
+    expect(() => parsePreflightCliArgs(['--test-workers=3'], REPO_ROOT)).toThrow(/--test-workers/i);
+    expect(() => parsePreflightCliArgs(['--unknown'], REPO_ROOT)).toThrow(/Unknown CLI flag/i);
+    expect(() => parsePreflightCliArgs(['--out-dir'], REPO_ROOT)).toThrow(/--out-dir requires/i);
+    expect(() => parsePreflightCliArgs(['--out-dir', '--json'], REPO_ROOT)).toThrow(/--out-dir requires/i);
+    expect(() => parsePreflightCliArgs(['--out-dir='], REPO_ROOT)).toThrow(/--out-dir requires/i);
+    expect(() => parsePreflightCliArgs(['extra-pos'], REPO_ROOT)).toThrow(/Unexpected positional/i);
+  });
+});
+
+describe('auditOriginalityRedline', () => {
+  it('passes on the real repository source tree', () => {
+    const res = auditOriginalityRedline(REPO_ROOT);
+    expect(res.ok, res.violations.join('\n')).toBe(true);
+    expect(res.scannedFiles).toBeGreaterThanOrEqual(50);
+    expect(res.violations).toEqual([]);
+  });
+
+  it('detects forbidden terms in both source files and dist artifacts and fails closed on missing/empty dist', () => {
+    const tmpRepo = makeTempDir('nightcodex-orig-repo-');
+    const tmpDist = makeTempDir('nightcodex-orig-dist-');
+    try {
+      fs.mkdirSync(path.join(tmpRepo, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(tmpDist, 'assets'), { recursive: true });
+
+      const forbiddenAscii = String.fromCharCode(112, 111, 107, 101, 109, 111, 110);
+      const forbiddenCjk = String.fromCharCode(31934, 28789, 29699);
+
+      fs.writeFileSync(path.join(tmpRepo, 'src', 'clean.ts'), 'export const x = 1;\n', 'utf8');
+      fs.writeFileSync(path.join(tmpDist, 'index.html'), '<!doctype html><html></html>\n', 'utf8');
+
+      const cleanRes = auditOriginalityRedline(tmpRepo, tmpDist);
+      expect(cleanRes.ok, cleanRes.violations.join('\n')).toBe(true);
+      expect(cleanRes.scannedFiles).toBe(2);
+
+      fs.writeFileSync(
+        path.join(tmpRepo, 'src', 'bad.ts'),
+        `export const bad = "${forbiddenAscii}";\n`,
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpDist, 'assets', 'bundle.js'),
+        `console.log("${forbiddenCjk}");\n`,
+        'utf8',
+      );
+
+      const badRes = auditOriginalityRedline(tmpRepo, tmpDist);
+      expect(badRes.ok).toBe(false);
+      expect(badRes.violations.some((v) => v.startsWith('src/bad.ts:'))).toBe(true);
+      expect(badRes.violations.some((v) => v.startsWith('dist/assets/bundle.js:'))).toBe(true);
+
+      const missingDistRes = auditOriginalityRedline(tmpRepo, path.join(tmpDist, 'nonexistent'));
+      expect(missingDistRes.ok).toBe(false);
+      expect(missingDistRes.violations.some((v) => /missing or invalid/i.test(v))).toBe(true);
+
+      // P1 #5: empty repoRoot must fail closed even when valid distDir is supplied, and src/**/*.css must be scanned
+      const emptyRepo = makeTempDir('nightcodex-orig-empty-repo-');
+      try {
+        const emptyRepoRes = auditOriginalityRedline(emptyRepo, tmpDist);
+        expect(emptyRepoRes.ok).toBe(false);
+        expect(emptyRepoRes.violations.some((v) => /0 source files/i.test(v))).toBe(true);
+
+        fs.mkdirSync(path.join(emptyRepo, 'src', 'ui'), { recursive: true });
+        fs.writeFileSync(
+          path.join(emptyRepo, 'src', 'ui', 'styles.css'),
+          `/* ${forbiddenAscii} */\nbody { color: #ede6d6; }\n`,
+          'utf8',
+        );
+        const cssRes = auditOriginalityRedline(emptyRepo);
+        expect(cssRes.ok).toBe(false);
+        expect(cssRes.violations.some((v) => v.startsWith('src/ui/styles.css:'))).toBe(true);
+      } finally {
+        fs.rmSync(emptyRepo, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+      fs.rmSync(tmpDist, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('auditSimImportPurity', () => {
+  it('passes on the real repository and catches synthetic deep sim imports across all ESM/TS/CJS forms while ignoring comments (P2 #8)', () => {
+    const realRes = auditSimImportPurity(REPO_ROOT);
+    expect(realRes.ok, realRes.violations.join('\n')).toBe(true);
+    expect(realRes.scannedFiles).toBeGreaterThanOrEqual(20);
+
+    const tmpRepo = makeTempDir('nightcodex-sim-purity-');
+    try {
+      fs.mkdirSync(path.join(tmpRepo, 'src', 'sim', 'battle'), { recursive: true });
+      fs.mkdirSync(path.join(tmpRepo, 'src', 'ui'), { recursive: true });
+      fs.mkdirSync(path.join(tmpRepo, 'tools', 'release'), { recursive: true });
+
+      const internalDeepLine = ['import { x } ', 'from ', "'./battle/combat';\n"].join('');
+      const okUiLine = [
+        `// never import from '../si`,
+        `m/battle/combat' in comments\n`,
+        'import type { RunState } ',
+        'from ',
+        "'../sim/index';\n",
+      ].join('');
+      const badUiNoSpace = ['import { combat } ', "from'../sim/", "battle/combat';\n"].join('');
+      const badUiDynamicTpl = [
+        'export const load = () => import(/* @vite-ignore */ `../sim/',
+        'types`);\n',
+      ].join('');
+      const badUiImportType = [
+        'export type Bad = import("../sim/',
+        'types").Foo;\n',
+      ].join('');
+      const badToolRequire = ['export const m = require(`../../src/sim/', 'types`);\n'].join('');
+
+      fs.writeFileSync(path.join(tmpRepo, 'src', 'sim', 'index.ts'), internalDeepLine, 'utf8');
+      fs.writeFileSync(path.join(tmpRepo, 'src', 'ui', 'ok.ts'), okUiLine, 'utf8');
+      fs.writeFileSync(path.join(tmpRepo, 'tools', 'release', 'ok.ts'), 'export const ok = 1;\n', 'utf8');
+
+      const okRes = auditSimImportPurity(tmpRepo);
+      expect(okRes.ok, okRes.violations.join('\n')).toBe(true);
+
+      fs.writeFileSync(path.join(tmpRepo, 'src', 'ui', 'bad-nospace.ts'), badUiNoSpace, 'utf8');
+      fs.writeFileSync(path.join(tmpRepo, 'src', 'ui', 'bad-dyn.ts'), badUiDynamicTpl, 'utf8');
+      fs.writeFileSync(path.join(tmpRepo, 'src', 'ui', 'bad-type.ts'), badUiImportType, 'utf8');
+      fs.writeFileSync(path.join(tmpRepo, 'tools', 'release', 'bad-req.ts'), badToolRequire, 'utf8');
+
+      const badRes = auditSimImportPurity(tmpRepo);
+      expect(badRes.ok).toBe(false);
+      expect(badRes.violations.some((v) => v.includes('src/ui/bad-nospace.ts'))).toBe(true);
+      expect(badRes.violations.some((v) => v.includes('src/ui/bad-dyn.ts'))).toBe(true);
+      expect(badRes.violations.some((v) => v.includes('src/ui/bad-type.ts'))).toBe(true);
+      expect(badRes.violations.some((v) => v.includes('tools/release/bad-req.ts'))).toBe(true);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('auditReleaseToolsCodeQuality', () => {
+  it('passes on the real tools/release/** directory and catches suppressions, all any positions, non-erasable syntax, and constructs after regex/nested-template literals (P0 #1 & P1 #3)', () => {
+    const realRes = auditReleaseToolsCodeQuality(REPO_ROOT);
+    expect(realRes.ok, realRes.violations.join('\n')).toBe(true);
+    expect(realRes.scannedFiles).toBeGreaterThanOrEqual(3);
+
+    const tmpRepo = makeTempDir('nightcodex-tools-hygiene-');
+    try {
+      const relDir = path.join(tmpRepo, 'tools', 'release');
+      fs.mkdirSync(relDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(relDir, 'clean.ts'),
+        [
+          `// prose talking about ${'any'} type and ${'en'}${'um'} is allowed in comments`,
+          `export const msg = "no ${'any'} here";`,
+          'export const re = /["\'`]/g;',
+          'export const tpl = `a ${`}`}`;',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(auditReleaseToolsCodeQuality(tmpRepo).ok).toBe(true);
+
+      // P0 #1: violation appearing AFTER regex literal containing unescaped quotes & nested template literal
+      fs.writeFileSync(
+        path.join(relDir, 'after-regex.ts'),
+        [
+          'const re = /(?:"([^"]*)"|\'([^\']*)\'|([^\\s"\'`]+))/gi;',
+          'const tpl = `outer ${`}`}`;',
+          `export type LeakMap = Record<string, ${'any'}>;`,
+          `export const leakArr: Promise<${'any'}[]> = Promise.resolve([]);`,
+          `/* header */ export ${'en'}${'um'} PostRegexEnum { A = 1 }`,
+          `  export ${'name'}${'space'} IndentedNs { export const a = 1; }`,
+          'export class AfterFn { constructor(cb: () => void, readonly x: number) {} }',
+          `// @ts-${'ignore'}`,
+          `/* eslint-${'disable'} */`,
+        ].join('\n'),
+        'utf8',
+      );
+
+      const dirtyRes = auditReleaseToolsCodeQuality(tmpRepo);
+      expect(dirtyRes.ok).toBe(false);
+      expect(dirtyRes.violations.some((v) => v.includes(`@ts-${'ignore'}`))).toBe(true);
+      expect(dirtyRes.violations.some((v) => v.includes(`eslint-${'disable'}`))).toBe(true);
+      expect(dirtyRes.violations.some((v) => /any/i.test(v))).toBe(true);
+      expect(dirtyRes.violations.some((v) => /enum/i.test(v))).toBe(true);
+      expect(dirtyRes.violations.some((v) => /namespace|module/i.test(v))).toBe(true);
+      expect(dirtyRes.violations.some((v) => /parameter property/i.test(v))).toBe(true);
+    } finally {
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('auditDistExternalUrls', () => {
+  it('allowlists all 4 W3C XML namespaces (including uppercase XML) & vendor-phaser banner only, skips license.md, and rejects HTTP/WS/CSS/HTML external refs (P1 #2 & P1 #6)', () => {
+    const tmpDist = makeTempDir('nightcodex-dist-urls-');
+    try {
+      fs.mkdirSync(path.join(tmpDist, 'assets'), { recursive: true });
+      fs.mkdirSync(path.join(tmpDist, '.vite'), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(tmpDist, 'index.html'),
+        '<!doctype html><html><head><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\'%3E%3C/svg%3E"></head><body></body></html>\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpDist, 'assets', 'vendor-phaser-Cum6xjuD.js'),
+        'console.log("Phaser v3.90.0 https://phaser.io/");\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpDist, 'assets', 'index-abc12345.js'),
+        'export const ns1 = "http://www.w3.org/1999/xhtml"; export const ns2 = "http://www.w3.org/XML/1998/namespace";\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpDist, '.vite', 'license.md'),
+        'MIT License https://opensource.org/licenses/MIT\n',
+        'utf8',
+      );
+
+      const cleanRes = auditDistExternalUrls(tmpDist);
+      expect(cleanRes.ok, cleanRes.violations.join('\n')).toBe(true);
+      expect(cleanRes.scannedFiles).toBe(3);
+      expect(cleanRes.allowlistedCount).toBe(4);
+
+      // Phaser URL outside vendor-phaser, Phaser subpath, CDN URL, wss://, CSS //, HTML leading-space //
+      fs.writeFileSync(
+        path.join(tmpDist, 'assets', 'sim-core-12345678.js'),
+        'const a = "https://phaser.io"; const b = "https://cdn.example.com/lib.js"; const c = "wss://telemetry.example.com/ws";\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpDist, 'assets', 'vendor-phaser-Cum6xjuD.js'),
+        'const bad = "https://phaser.io/tracker";\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpDist, 'assets', 'index-C4b0p_wy.css'),
+        '@import "//cdn.example.com/font.css";\nbody { background: url(//cdn.example.com/bg.png); }\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpDist, 'index.html'),
+        '<!doctype html><html><head><script src=" //cdn.example.com/pwn.js"></script><img srcset=" //cdn.example.com/1x.png 1x"></head><body></body></html>\n',
+        'utf8',
+      );
+
+      const badRes = auditDistExternalUrls(tmpDist);
+      expect(badRes.ok).toBe(false);
+      expect(
+        badRes.violations.some(
+          (v) => v.includes('assets/sim-core-12345678.js') && v.includes('https://phaser.io'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) =>
+            v.includes('assets/sim-core-12345678.js') &&
+            v.includes('https://cdn.example.com/lib.js'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) =>
+            v.includes('assets/sim-core-12345678.js') &&
+            v.includes('wss://telemetry.example.com/ws'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) =>
+            v.includes('assets/vendor-phaser-Cum6xjuD.js') &&
+            v.includes('https://phaser.io/tracker'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) => v.includes('assets/index-C4b0p_wy.css') && v.includes('//cdn.example.com/font.css'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) => v.includes('assets/index-C4b0p_wy.css') && v.includes('//cdn.example.com/bg.png'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) => v.includes('index.html') && v.includes('//cdn.example.com/pwn.js'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) => v.includes('index.html') && v.includes('//cdn.example.com/1x.png'),
+        ),
+      ).toBe(true);
+
+      // Missing distDir, license-only distDir, and symlink inside distDir all fail closed
+      expect(auditDistExternalUrls(path.join(tmpDist, 'missing')).ok).toBe(false);
+      const licenseOnly = makeTempDir('nightcodex-license-only-');
+      try {
+        fs.mkdirSync(path.join(licenseOnly, '.vite'), { recursive: true });
+        fs.writeFileSync(path.join(licenseOnly, '.vite', 'license.md'), 'MIT\n', 'utf8');
+        expect(auditDistExternalUrls(licenseOnly).ok).toBe(false);
+
+        const symlinkTarget = path.join(licenseOnly, 'real.js');
+        fs.writeFileSync(symlinkTarget, 'export const a = 1;\n', 'utf8');
+        const symlinkPath = path.join(licenseOnly, 'link.js');
+        try {
+          fs.symlinkSync(symlinkTarget, symlinkPath, 'file');
+          const symRes = auditDistExternalUrls(licenseOnly);
+          expect(symRes.ok).toBe(false);
+          expect(symRes.violations.some((v) => /Symlink is forbidden/i.test(v))).toBe(true);
+        } catch {
+          // On Windows without Developer Mode/SeCreateSymbolicLinkPrivilege, test directory junction instead.
+          const realSub = path.join(licenseOnly, 'real-sub');
+          fs.mkdirSync(realSub, { recursive: true });
+          fs.writeFileSync(path.join(realSub, 'a.js'), 'export const a = 1;\n', 'utf8');
+          fs.symlinkSync(realSub, path.join(licenseOnly, 'link-sub'), 'junction');
+          const juncRes = auditDistExternalUrls(licenseOnly);
+          expect(juncRes.ok).toBe(false);
+          expect(juncRes.violations.some((v) => /Symlink is forbidden/i.test(v))).toBe(true);
+        }
+      } finally {
+        fs.rmSync(licenseOnly, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(tmpDist, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('formatPreflightUsage & formatPreflightHumanReport', () => {
+  it('formats usage and PASS / FAIL reports accurately', () => {
+    const usage = formatPreflightUsage();
+    expect(usage).toContain('tools/release/preflight.ts');
+    expect(usage).toContain('--fast');
+    expect(usage).toContain('--full');
+    expect(usage).toContain('--out-dir');
+    expect(usage).toContain('--json');
+
+    const passReport: ReleasePreflightReport = {
+      ok: true,
+      mode: 'fast',
+      repoRoot: REPO_ROOT,
+      outDir: path.join(REPO_ROOT, 'dist'),
+      wallDurationMs: 1234.5,
+      steps: [
+        {
+          id: 'typecheck',
+          label: 'TypeScript typecheck',
+          ok: true,
+          durationMs: 420.1,
+          summary: 'PASS',
+          errors: [],
+        },
+      ],
+      buildSummary: {
+        ok: true,
+        reproducible: true,
+        budgetsOk: true,
+        aggregateSha256: 'a'.repeat(64),
+        manifestSha256: 'b'.repeat(64),
+      },
+      failureReasons: [],
+    };
+    const passText = formatPreflightHumanReport(passReport);
+    expect(passText).toContain('Nightcodex Release Preflight — PASS');
+    expect(passText).toContain('[PASS] typecheck');
+    expect(passText).toContain('a'.repeat(64));
+
+    const failText = formatPreflightHumanReport({
+      ...passReport,
+      ok: false,
+      steps: [
+        {
+          id: 'audit:dist-urls',
+          label: 'Offline URL audit',
+          ok: false,
+          durationMs: 12.3,
+          summary: 'FAIL (1 violation(s))',
+          errors: ['assets/index.js: disallowed external URL "https://cdn.example.com/x.js"'],
+        },
+      ],
+      failureReasons: ['[audit:dist-urls] FAIL (1 violation(s))'],
+    });
+    expect(failText).toContain('Nightcodex Release Preflight — FAIL');
+    expect(failText).toContain('[FAIL] audit:dist-urls');
+    expect(failText).toContain('https://cdn.example.com/x.js');
+    expect(failText).toContain('Failures (1):');
+  });
+});
+
+describe('Node v26 strip-only CLI & end-to-end verify:release --fast', () => {
+  it('exits 0 for --help, rejects unknown flags / protected --out-dir / pre-aborted signal cleanly', async () => {
+    const helpProc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/preflight.ts', '--help'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(helpProc.error).toBeUndefined();
+    expect(helpProc.status).toBe(0);
+    expect(stripNodeExperimentalWarnings(helpProc.stderr)).toBe('');
+    expect(helpProc.stdout.trim()).toBe(formatPreflightUsage());
+
+    const badProc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/preflight.ts', '--fast', '--full'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(badProc.error).toBeUndefined();
+    expect(badProc.status).toBe(1);
+    expect(badProc.stderr).toMatch(/mutually exclusive/i);
+
+    const unsafeOutProc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/preflight.ts', '--fast', '--out-dir', 'src'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(unsafeOutProc.error).toBeUndefined();
+    expect(unsafeOutProc.status).toBe(1);
+    expect(unsafeOutProc.stderr).toMatch(/Refusing unsafe outDir/i);
+
+    const ac = new AbortController();
+    ac.abort();
+    const tmpOut = makeTempDir('nightcodex-preflight-abort-');
+    try {
+      await expect(
+        runReleasePreflight({ mode: 'fast', outDir: tmpOut, repoRoot: REPO_ROOT, signal: ac.signal }),
+      ).rejects.toThrow(/aborted/i);
+
+      // Mid-flight AbortSignal aborts an actively running child step and rejects cleanly
+      const midAc = new AbortController();
+      const abortTimer = setTimeout(() => midAc.abort(), 150);
+      try {
+        await expect(
+          runReleasePreflight({ mode: 'fast', outDir: tmpOut, repoRoot: REPO_ROOT, signal: midAc.signal }),
+        ).rejects.toThrow(/aborted/i);
+      } finally {
+        clearTimeout(abortTimer);
+      }
+
+      // Missing required fast-tier guardrail test files must fail closed (never silently pass)
+      const emptyRepo = makeTempDir('nightcodex-preflight-missing-tests-');
+      const emptyOut = path.join(emptyRepo, 'dist');
+      try {
+        const missingReport = await runReleasePreflight({
+          mode: 'fast',
+          outDir: emptyOut,
+          repoRoot: emptyRepo,
+          testWorkers: 1,
+        });
+        expect(missingReport.ok).toBe(false);
+        const testStep = missingReport.steps.find((s) => s.id === 'tests');
+        expect(testStep?.ok).toBe(false);
+        expect(testStep?.errors.some((e) => /Required fast-tier guardrail test file is missing/i.test(e))).toBe(true);
+      } finally {
+        fs.rmSync(emptyRepo, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(tmpOut, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.env['NIGHTCODEX_PREFLIGHT_INNER'] === '1')(
+    'runs all 9 preflight checks end-to-end via verify:release --fast --test-workers 1 --out-dir <tmp> --json',
+    () => {
+      const tmpOut = makeTempDir('nightcodex-preflight-e2e-');
+      try {
+        const proc = spawnSync(
+          process.execPath,
+          [
+            '--import',
+            './tools/balance/ts-loader.mjs',
+            'tools/release/preflight.ts',
+            '--fast',
+            '--test-workers',
+            '1',
+            '--out-dir',
+            tmpOut,
+            '--json',
+          ],
+          { cwd: REPO_ROOT, encoding: 'utf8', timeout: 90_000 },
+        );
+        expect(proc.error).toBeUndefined();
+        expect(proc.status, `stderr:\n${proc.stderr}\nstdout:\n${proc.stdout}`).toBe(0);
+        expect(stripNodeExperimentalWarnings(proc.stderr)).toBe('');
+
+        const report = JSON.parse(proc.stdout) as ReleasePreflightReport;
+        expect(report.ok, report.failureReasons.join('\n')).toBe(true);
+        expect(report.mode).toBe('fast');
+        expect(report.failureReasons).toEqual([]);
+        expect(report.steps.map((s) => s.id)).toEqual([
+          'typecheck',
+          'validate:data',
+          'parity:strict',
+          'build:release',
+          'audit:originality',
+          'audit:sim-imports',
+          'audit:release-tools',
+          'audit:dist-urls',
+          'tests',
+        ]);
+        for (const step of report.steps) {
+          expect(step.ok, `Step "${step.id}" failed: ${step.errors.join('\n')}`).toBe(true);
+        }
+        expect(report.buildSummary?.ok).toBe(true);
+        expect(report.buildSummary?.reproducible).toBe(true);
+        expect(report.buildSummary?.budgetsOk).toBe(true);
+        expect(report.buildSummary?.aggregateSha256).toMatch(/^[0-9a-f]{64}$/);
+      } finally {
+        fs.rmSync(tmpOut, { recursive: true, force: true });
+      }
+    },
+    100_000,
+  );
+});

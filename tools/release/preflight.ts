@@ -1,0 +1,1492 @@
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+import {
+  assertSafeOutDir,
+  compareAscii,
+  runReleaseBuild,
+  type ReleaseBuildReport,
+} from './build';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const THIS_DIR = path.dirname(THIS_FILE);
+export const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
+
+const TOOL_REQUIRE = createRequire(import.meta.url);
+
+interface OxcComment {
+  readonly value?: unknown;
+}
+
+interface OxcParseError {
+  readonly message?: unknown;
+}
+
+interface OxcParseResult {
+  readonly program?: unknown;
+  readonly comments?: readonly OxcComment[];
+  readonly errors?: readonly OxcParseError[];
+}
+
+interface RolldownExperimentalModule {
+  readonly parseSync: (filename: string, sourceText: string) => OxcParseResult;
+}
+
+let cachedParseSync: ((filename: string, sourceText: string) => OxcParseResult) | null = null;
+
+function getOxcParseSync(): (filename: string, sourceText: string) => OxcParseResult {
+  if (cachedParseSync === null) {
+    const mod = TOOL_REQUIRE('rolldown/experimental') as Partial<RolldownExperimentalModule>;
+    if (typeof mod.parseSync !== 'function') {
+      throw new Error('rolldown/experimental does not export parseSync.');
+    }
+    cachedParseSync = mod.parseSync;
+  }
+  return cachedParseSync;
+}
+
+export type PreflightMode = 'fast' | 'full';
+
+export interface PreflightCliOptions {
+  readonly mode: PreflightMode;
+  readonly outDir: string;
+  readonly testWorkers: number;
+  readonly json: boolean;
+  readonly help: boolean;
+}
+
+export interface PreflightStepResult {
+  readonly id: string;
+  readonly label: string;
+  readonly ok: boolean;
+  readonly durationMs: number;
+  readonly summary: string;
+  readonly errors: readonly string[];
+}
+
+export interface StaticAuditResult {
+  readonly ok: boolean;
+  readonly scannedFiles: number;
+  readonly violations: readonly string[];
+}
+
+export interface DistUrlAuditResult extends StaticAuditResult {
+  readonly allowlistedCount: number;
+}
+
+export interface ReleasePreflightReport {
+  readonly ok: boolean;
+  readonly mode: PreflightMode;
+  readonly repoRoot: string;
+  readonly outDir: string;
+  readonly wallDurationMs: number;
+  readonly steps: readonly PreflightStepResult[];
+  readonly buildSummary: {
+    readonly ok: boolean;
+    readonly reproducible: boolean | null;
+    readonly budgetsOk: boolean | null;
+    readonly aggregateSha256: string | null;
+    readonly manifestSha256: string | null;
+  } | null;
+  readonly failureReasons: readonly string[];
+}
+
+export interface RunReleasePreflightOptions {
+  readonly mode: PreflightMode;
+  readonly outDir?: string;
+  readonly repoRoot?: string;
+  readonly testWorkers?: number;
+  readonly signal?: AbortSignal;
+}
+
+const FAST_TEST_FILES: readonly string[] = [
+  'tests/release-config-stability.test.ts',
+  'tests/release-build.test.ts',
+  'tests/release-preview-smoke.test.ts',
+  'tests/release-preflight.test.ts',
+  'tests/sim-core.test.ts',
+];
+
+const REPO_CODE_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs']);
+const REPO_SRC_ORIGINALITY_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.ts',
+  '.tsx',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.css',
+  '.html',
+  '.json',
+  '.svg',
+]);
+const REPO_DOC_EXTENSIONS: ReadonlySet<string> = new Set(['.md']);
+const REPO_TOOL_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.ts',
+  '.tsx',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.md',
+]);
+const REPO_ROOT_SCAN_FILES: readonly string[] = [
+  'index.html',
+  'package.json',
+  'vite.config.ts',
+  'vitest.config.ts',
+];
+const DIST_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.html',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.css',
+  '.json',
+  '.md',
+  '.svg',
+  '.txt',
+]);
+
+const ALLOWED_SIM_SUBPATHS: ReadonlySet<string> = new Set(['index', 'index.ts', 'index.js']);
+
+// Exact W3C XML Namespaces 1.0 URIs (case-sensitive per W3C spec).
+const ALLOWED_W3C_XML_URLS: ReadonlySet<string> = new Set([
+  'http://www.w3.org/2000/svg',
+  'http://www.w3.org/1999/xhtml',
+  'http://www.w3.org/1999/xlink',
+  'http://www.w3.org/XML/1998/namespace',
+]);
+
+const ALLOWED_PHASER_BANNER_URLS: ReadonlySet<string> = new Set([
+  'https://phaser.io',
+  'https://phaser.io/',
+]);
+
+const MAX_CAPTURED_OUTPUT_CHARS = 65_536;
+
+function decodeCharCodes(codes: readonly number[]): string {
+  return String.fromCharCode(...codes);
+}
+
+// Constructed strictly from Unicode code points so tools/release/preflight.ts itself
+// complies 100% with tests/sim-core.test.ts originality redline scanning.
+const FORBIDDEN_ORIGINALITY_PATTERNS: readonly { readonly id: string; readonly regex: RegExp }[] = [
+  { id: 'orig-1', regex: new RegExp(decodeCharCodes([112, 111, 107, 101, 109, 111, 110]), 'i') },
+  { id: 'orig-2', regex: new RegExp(decodeCharCodes([112, 111, 107, 233, 109, 111, 110]), 'i') },
+  { id: 'orig-3', regex: new RegExp(`\\b${decodeCharCodes([112, 111, 107, 101])}`, 'i') },
+  {
+    id: 'orig-4',
+    regex: new RegExp(
+      decodeCharCodes([112, 111, 99, 107, 101, 116, 32, 109, 111, 110, 115, 116, 101, 114]),
+      'i',
+    ),
+  },
+  { id: 'orig-5', regex: new RegExp(decodeCharCodes([31934, 28789, 29699])) },
+  { id: 'orig-6', regex: new RegExp(decodeCharCodes([22823, 24072, 29699])) },
+  { id: 'orig-7', regex: new RegExp(decodeCharCodes([23453, 21487, 26790])) },
+  { id: 'orig-8', regex: new RegExp(decodeCharCodes([21475, 34955, 22934, 24618])) },
+];
+
+// Dynamically constructed so preflight.ts never self-triggers in comments/strings.
+const BANNED_DIRECTIVE_PATTERNS: readonly { readonly label: string; readonly regex: RegExp }[] = [
+  { label: `@ts-${'ignore'}`, regex: new RegExp(`@ts-${'ignore'}\\b`) },
+  { label: `@ts-${'expect-error'}`, regex: new RegExp(`@ts-${'expect-error'}\\b`) },
+  { label: `@ts-${'nocheck'}`, regex: new RegExp(`@ts-${'nocheck'}\\b`) },
+  { label: `eslint-${'disable'}`, regex: new RegExp(`eslint-${'disable'}\\b`) },
+];
+
+const DEEP_SIM_SUBPATH_RE = /(?:^|\/)sim\/(.+)$/;
+const EXTERNAL_URL_RE = /(?:https?|wss?):\/\/[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-]+/gi;
+const HTML_URL_ATTR_RE =
+  /\b(src|href|srcset|poster|action|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+const CSS_PROTO_REL_URL_RE = /url\(\s*['"]?\s*(\/\/[^)'"\s]+)/gi;
+const CSS_PROTO_REL_IMPORT_RE = /@import\s+(?:url\(\s*)?['"]\s*(\/\/[^'"]+)/gi;
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null;
+}
+
+function roundMs(ms: number): number {
+  return Math.round(ms * 100) / 100;
+}
+
+function toPosixRelative(baseDir: string, targetPath: string): string {
+  return path.relative(baseDir, targetPath).split(path.sep).join('/');
+}
+
+function normalizePathForCompare(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  const rootPrefix = path.parse(resolved).root;
+  let normalized = resolved;
+  while (normalized.length > rootPrefix.length && normalized.endsWith(path.sep)) {
+    normalized = normalized.slice(0, -1);
+  }
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function pathsEqual(a: string, b: string): boolean {
+  return normalizePathForCompare(a) === normalizePathForCompare(b);
+}
+
+function safeRealpath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    try {
+      return fs.realpathSync(resolved);
+    } catch {
+      return resolved;
+    }
+  }
+}
+
+function parseTestWorkersValue(raw: string): number {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid --test-workers="${raw}" (expected integer 1 or 2).`);
+  }
+  const parsed = Number(trimmed);
+  if (parsed !== 1 && parsed !== 2) {
+    throw new Error(`Invalid --test-workers="${raw}" (expected integer 1 or 2).`);
+  }
+  return parsed;
+}
+
+export function parsePreflightCliArgs(
+  argv: readonly string[],
+  repoRoot: string = REPO_ROOT,
+): PreflightCliOptions {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  let mode: PreflightMode = 'full';
+  let sawFast = false;
+  let sawFull = false;
+  let outDir = path.join(resolvedRepoRoot, 'dist');
+  let testWorkers = 2;
+  let json = false;
+  let help = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--fast') {
+      sawFast = true;
+      mode = 'fast';
+    } else if (arg === '--full') {
+      sawFull = true;
+      mode = 'full';
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '--test-workers') {
+      const next = argv[i + 1];
+      if (next === undefined || next.trim().length === 0) {
+        throw new Error('Option --test-workers requires an integer value (1 or 2).');
+      }
+      testWorkers = parseTestWorkersValue(next);
+      i += 1;
+    } else if (arg.startsWith('--test-workers=')) {
+      testWorkers = parseTestWorkersValue(arg.slice('--test-workers='.length));
+    } else if (arg === '--out-dir') {
+      const next = argv[i + 1];
+      if (next === undefined || next.trim().length === 0 || next.startsWith('-') || next.includes('\0')) {
+        throw new Error('Option --out-dir requires a non-empty directory path.');
+      }
+      outDir = path.resolve(process.cwd(), next);
+      i += 1;
+    } else if (arg.startsWith('--out-dir=')) {
+      const value = arg.slice('--out-dir='.length);
+      if (value.trim().length === 0 || value.includes('\0')) {
+        throw new Error('Option --out-dir requires a non-empty directory path.');
+      }
+      outDir = path.resolve(process.cwd(), value);
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown CLI flag: ${arg}`);
+    } else {
+      throw new Error(`Unexpected positional argument: ${arg}`);
+    }
+  }
+
+  if (sawFast && sawFull) {
+    throw new Error('Options --fast and --full are mutually exclusive.');
+  }
+
+  return {
+    mode,
+    outDir,
+    testWorkers,
+    json,
+    help,
+  };
+}
+
+interface WalkOptions {
+  readonly allowedExtensions: ReadonlySet<string>;
+  readonly rejectSymlinks: boolean;
+  readonly skipDirNames?: ReadonlySet<string>;
+  readonly excludeSubtree?: string;
+}
+
+function collectFilesDeterministic(
+  rootDir: string,
+  options: WalkOptions,
+  outFiles: string[],
+  errors: string[],
+): void {
+  const resolvedRoot = path.resolve(rootDir);
+  let rootStat: fs.Stats;
+  try {
+    rootStat = fs.lstatSync(resolvedRoot);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      return;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push(`Failed to inspect directory "${resolvedRoot}": ${msg}`);
+    return;
+  }
+
+  if (rootStat.isSymbolicLink()) {
+    if (options.rejectSymlinks) {
+      errors.push(`Symlink directory is forbidden: "${resolvedRoot}".`);
+    }
+    return;
+  }
+  if (!rootStat.isDirectory()) {
+    return;
+  }
+
+  const visitedRealDirs = new Set<string>([normalizePathForCompare(safeRealpath(resolvedRoot))]);
+  const excludeNorm =
+    options.excludeSubtree !== undefined ? normalizePathForCompare(options.excludeSubtree) : null;
+
+  const walk = (dirPath: string): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`Failed to read directory "${dirPath}": ${msg}`);
+      return;
+    }
+    entries.sort((a, b) => compareAscii(a.name, b.name));
+
+    for (const entry of entries) {
+      const absPath = path.join(dirPath, entry.name);
+      if (excludeNorm !== null) {
+        const absNorm = normalizePathForCompare(absPath);
+        if (absNorm === excludeNorm) {
+          continue;
+        }
+      }
+
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(absPath);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.push(`Failed to inspect "${absPath}": ${msg}`);
+        continue;
+      }
+
+      if (stat.isSymbolicLink()) {
+        if (options.rejectSymlinks) {
+          errors.push(`Symlink is forbidden inside build output: "${toPosixRelative(resolvedRoot, absPath)}".`);
+        }
+        continue;
+      }
+
+      if (stat.isDirectory()) {
+        if (options.skipDirNames?.has(entry.name)) {
+          continue;
+        }
+        const realDir = normalizePathForCompare(safeRealpath(absPath));
+        if (visitedRealDirs.has(realDir)) {
+          continue;
+        }
+        visitedRealDirs.add(realDir);
+        walk(absPath);
+        continue;
+      }
+
+      if (stat.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (options.allowedExtensions.has(ext)) {
+          outFiles.push(absPath);
+        }
+      }
+    }
+  };
+
+  walk(resolvedRoot);
+}
+
+function extractStaticStringFromAstNode(node: unknown): string | null {
+  if (!isRecord(node)) {
+    return null;
+  }
+  const nodeType = node['type'];
+  if (nodeType === 'Literal' && typeof node['value'] === 'string') {
+    return node['value'];
+  }
+  if (nodeType === 'TSLiteralType') {
+    return extractStaticStringFromAstNode(node['literal']);
+  }
+  if (nodeType === 'TemplateLiteral') {
+    const expressions = node['expressions'];
+    const quasis = node['quasis'];
+    if (
+      Array.isArray(expressions) &&
+      expressions.length === 0 &&
+      Array.isArray(quasis) &&
+      quasis.length === 1 &&
+      isRecord(quasis[0]) &&
+      isRecord(quasis[0]['value'])
+    ) {
+      const cooked = quasis[0]['value']['cooked'];
+      const raw = quasis[0]['value']['raw'];
+      if (typeof cooked === 'string') {
+        return cooked;
+      }
+      if (typeof raw === 'string') {
+        return raw;
+      }
+    }
+  }
+  return null;
+}
+
+function walkAstIterative(
+  root: unknown,
+  visitor: (node: Readonly<Record<string, unknown>>, nodeType: string) => void,
+): void {
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!isRecord(current)) {
+      continue;
+    }
+    const nodeType = current['type'];
+    if (typeof nodeType === 'string') {
+      visitor(current, nodeType);
+    }
+    const keys = Object.keys(current);
+    for (let i = keys.length - 1; i >= 0; i -= 1) {
+      const val = current[keys[i]!];
+      if (Array.isArray(val)) {
+        for (let j = val.length - 1; j >= 0; j -= 1) {
+          if (isRecord(val[j])) {
+            stack.push(val[j]);
+          }
+        }
+      } else if (isRecord(val)) {
+        stack.push(val);
+      }
+    }
+  }
+}
+
+export function auditOriginalityRedline(
+  repoRoot: string = REPO_ROOT,
+  distDir?: string,
+): StaticAuditResult {
+  const resolvedRoot = path.resolve(repoRoot);
+  const violations: string[] = [];
+  const skipDirs = new Set(['node_modules', '.git']);
+
+  const repoFiles: string[] = [];
+  collectFilesDeterministic(
+    path.join(resolvedRoot, 'src'),
+    {
+      allowedExtensions: REPO_SRC_ORIGINALITY_EXTENSIONS,
+      rejectSymlinks: false,
+      skipDirNames: skipDirs,
+    },
+    repoFiles,
+    violations,
+  );
+  collectFilesDeterministic(
+    path.join(resolvedRoot, 'docs'),
+    { allowedExtensions: REPO_DOC_EXTENSIONS, rejectSymlinks: false, skipDirNames: skipDirs },
+    repoFiles,
+    violations,
+  );
+  collectFilesDeterministic(
+    path.join(resolvedRoot, 'tools'),
+    { allowedExtensions: REPO_TOOL_EXTENSIONS, rejectSymlinks: false, skipDirNames: skipDirs },
+    repoFiles,
+    violations,
+  );
+  collectFilesDeterministic(
+    path.join(resolvedRoot, 'tests'),
+    { allowedExtensions: REPO_CODE_EXTENSIONS, rejectSymlinks: false, skipDirNames: skipDirs },
+    repoFiles,
+    violations,
+  );
+
+  for (const rootFileName of REPO_ROOT_SCAN_FILES) {
+    const rootFilePath = path.join(resolvedRoot, rootFileName);
+    try {
+      const stat = fs.lstatSync(rootFilePath);
+      if (stat.isFile()) {
+        repoFiles.push(rootFilePath);
+      }
+    } catch {
+      // Optional in minimal synthetic fixtures.
+    }
+  }
+
+  const distFiles: string[] = [];
+  if (distDir !== undefined) {
+    const resolvedDist = path.resolve(distDir);
+    let distStat: fs.Stats | null = null;
+    try {
+      distStat = fs.lstatSync(resolvedDist);
+    } catch {
+      distStat = null;
+    }
+    if (distStat === null || distStat.isSymbolicLink() || !distStat.isDirectory()) {
+      violations.push(`dist directory is missing or invalid for originality scan: "${resolvedDist}".`);
+    } else {
+      collectFilesDeterministic(
+        resolvedDist,
+        { allowedExtensions: DIST_TEXT_EXTENSIONS, rejectSymlinks: true },
+        distFiles,
+        violations,
+      );
+      if (distFiles.length === 0) {
+        violations.push(`dist directory "${resolvedDist}" contains 0 scannable text artifacts.`);
+      }
+    }
+  }
+
+  const scanFile = (absPath: string, displayRel: string): void => {
+    let content: string;
+    try {
+      content = fs.readFileSync(absPath, 'utf8');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      violations.push(`${displayRel}: failed to read file (${msg}).`);
+      return;
+    }
+    for (const pattern of FORBIDDEN_ORIGINALITY_PATTERNS) {
+      if (pattern.regex.test(content)) {
+        violations.push(`${displayRel}: matched forbidden originality rule [${pattern.id}].`);
+      }
+    }
+  };
+
+  for (const f of repoFiles) {
+    scanFile(f, toPosixRelative(resolvedRoot, f));
+  }
+  if (distDir !== undefined) {
+    const resolvedDist = path.resolve(distDir);
+    for (const f of distFiles) {
+      scanFile(f, `dist/${toPosixRelative(resolvedDist, f)}`);
+    }
+  }
+
+  const scannedFiles = repoFiles.length + distFiles.length;
+  if (repoFiles.length === 0) {
+    violations.push(`Originality audit found 0 source files under "${resolvedRoot}".`);
+  }
+
+  violations.sort(compareAscii);
+  return {
+    ok: violations.length === 0,
+    scannedFiles,
+    violations,
+  };
+}
+
+export function auditSimImportPurity(repoRoot: string = REPO_ROOT): StaticAuditResult {
+  const resolvedRoot = path.resolve(repoRoot);
+  const srcDir = path.join(resolvedRoot, 'src');
+  const simDir = path.join(srcDir, 'sim');
+  const toolsDir = path.join(resolvedRoot, 'tools');
+  const skipDirs = new Set(['node_modules', '.git']);
+
+  const violations: string[] = [];
+  const files: string[] = [];
+
+  collectFilesDeterministic(
+    srcDir,
+    {
+      allowedExtensions: REPO_CODE_EXTENSIONS,
+      rejectSymlinks: false,
+      skipDirNames: skipDirs,
+      excludeSubtree: simDir,
+    },
+    files,
+    violations,
+  );
+  collectFilesDeterministic(
+    toolsDir,
+    { allowedExtensions: REPO_CODE_EXTENSIONS, rejectSymlinks: false, skipDirNames: skipDirs },
+    files,
+    violations,
+  );
+
+  if (files.length === 0) {
+    violations.push(`Sim import purity audit found 0 files under "${resolvedRoot}" (src/ + tools/).`);
+  }
+
+  const parseSync = getOxcParseSync();
+
+  for (const filePath of files) {
+    const rel = toPosixRelative(resolvedRoot, filePath);
+    let content: string;
+    try {
+      content = fs.readFileSync(filePath, 'utf8');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      violations.push(`${rel}: failed to read file (${msg}).`);
+      continue;
+    }
+
+    const parsed = parseSync(rel, content);
+    if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+      const firstErr = parsed.errors[0]?.message;
+      violations.push(
+        `${rel}: failed to parse module AST (${typeof firstErr === 'string' ? firstErr : 'syntax error'}).`,
+      );
+      continue;
+    }
+
+    const specifiers: string[] = [];
+    walkAstIterative(parsed.program, (node, nodeType) => {
+      if (
+        nodeType === 'ImportDeclaration' ||
+        nodeType === 'ExportNamedDeclaration' ||
+        nodeType === 'ExportAllDeclaration' ||
+        nodeType === 'ImportExpression' ||
+        nodeType === 'TSImportType'
+      ) {
+        const spec = extractStaticStringFromAstNode(node['source']);
+        if (spec !== null) {
+          specifiers.push(spec);
+        }
+        return;
+      }
+      if (nodeType === 'TSExternalModuleReference') {
+        const spec = extractStaticStringFromAstNode(node['expression']);
+        if (spec !== null) {
+          specifiers.push(spec);
+        }
+        return;
+      }
+      if (nodeType === 'CallExpression') {
+        const callee = node['callee'];
+        const args = node['arguments'];
+        if (
+          isRecord(callee) &&
+          callee['type'] === 'Identifier' &&
+          callee['name'] === 'require' &&
+          Array.isArray(args) &&
+          args.length >= 1
+        ) {
+          const spec = extractStaticStringFromAstNode(args[0]);
+          if (spec !== null) {
+            specifiers.push(spec);
+          }
+        }
+      }
+    });
+
+    for (const specifier of specifiers) {
+      const deepMatch = DEEP_SIM_SUBPATH_RE.exec(specifier);
+      if (deepMatch !== null) {
+        const subpath = deepMatch[1] ?? '';
+        if (!ALLOWED_SIM_SUBPATHS.has(subpath)) {
+          violations.push(`${rel}: forbidden deep sim import "${specifier}"`);
+        }
+      }
+    }
+  }
+
+  violations.sort(compareAscii);
+  return {
+    ok: violations.length === 0,
+    scannedFiles: files.length,
+    violations,
+  };
+}
+
+export function auditReleaseToolsCodeQuality(repoRoot: string = REPO_ROOT): StaticAuditResult {
+  const resolvedRoot = path.resolve(repoRoot);
+  const releaseToolsDir = path.join(resolvedRoot, 'tools', 'release');
+  const violations: string[] = [];
+  const files: string[] = [];
+
+  collectFilesDeterministic(
+    releaseToolsDir,
+    {
+      allowedExtensions: new Set(['.ts']),
+      rejectSymlinks: false,
+      skipDirNames: new Set(['node_modules', '.git']),
+    },
+    files,
+    violations,
+  );
+
+  if (files.length === 0) {
+    violations.push(`No TypeScript files found under "${toPosixRelative(resolvedRoot, releaseToolsDir)}".`);
+  }
+
+  const parseSync = getOxcParseSync();
+
+  for (const filePath of files) {
+    const rel = toPosixRelative(resolvedRoot, filePath);
+    let raw: string;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      violations.push(`${rel}: failed to read file (${msg}).`);
+      continue;
+    }
+
+    const parsed = parseSync(rel, raw);
+    if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+      const firstErr = parsed.errors[0]?.message;
+      violations.push(
+        `${rel}: failed to parse TypeScript AST (${typeof firstErr === 'string' ? firstErr : 'syntax error'}).`,
+      );
+      continue;
+    }
+
+    const seenDirectives = new Set<string>();
+    for (const comment of parsed.comments ?? []) {
+      const commentText = typeof comment.value === 'string' ? comment.value : '';
+      for (const directive of BANNED_DIRECTIVE_PATTERNS) {
+        if (!seenDirectives.has(directive.label) && directive.regex.test(commentText)) {
+          seenDirectives.add(directive.label);
+          violations.push(`${rel}: contains forbidden suppression directive (${directive.label}).`);
+        }
+      }
+    }
+
+    const seenConstructs = new Set<string>();
+    const addConstruct = (label: string): void => {
+      if (!seenConstructs.has(label)) {
+        seenConstructs.add(label);
+        violations.push(`${rel}: contains forbidden construct (${label}).`);
+      }
+    };
+
+    walkAstIterative(parsed.program, (node, nodeType) => {
+      if (nodeType === 'TSAnyKeyword') {
+        addConstruct(`explicit "${'any'}" type`);
+      } else if (nodeType === 'TSEnumDeclaration') {
+        addConstruct('non-erasable enum declaration');
+      } else if (nodeType === 'TSModuleDeclaration' && node['kind'] !== 'global') {
+        addConstruct('non-erasable namespace/module declaration');
+      } else if (nodeType === 'TSImportEqualsDeclaration') {
+        addConstruct('non-erasable import = require declaration');
+      } else if (nodeType === 'TSParameterProperty') {
+        addConstruct('non-erasable constructor parameter property');
+      }
+    });
+  }
+
+  violations.sort(compareAscii);
+  return {
+    ok: violations.length === 0,
+    scannedFiles: files.length,
+    violations,
+  };
+}
+
+function normalizeCandidateUrl(rawUrl: string): string {
+  let out = rawUrl;
+  while (out.length > 0 && /[.,;)\]}]$/.test(out)) {
+    out = out.slice(0, -1);
+  }
+  return out;
+}
+
+function isAllowlistedDistUrl(relPosixPath: string, normalizedUrl: string): boolean {
+  if (ALLOWED_W3C_XML_URLS.has(normalizedUrl)) {
+    return true;
+  }
+  const lowerUrl = normalizedUrl.toLowerCase();
+  if (
+    /^assets\/vendor-phaser-[^/]+\.js$/i.test(relPosixPath) &&
+    ALLOWED_PHASER_BANNER_URLS.has(lowerUrl)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function recordCssProtocolRelativeUrls(
+  content: string,
+  relPosix: string,
+  seenInFile: Set<string>,
+  violations: string[],
+): void {
+  for (const re of [CSS_PROTO_REL_URL_RE, CSS_PROTO_REL_IMPORT_RE]) {
+    for (const match of content.matchAll(re)) {
+      const ref = normalizeCandidateUrl((match[1] ?? '').trim());
+      if (ref.startsWith('//') && !seenInFile.has(ref)) {
+        seenInFile.add(ref);
+        violations.push(`${relPosix}: disallowed CSS protocol-relative external reference "${ref}"`);
+      }
+    }
+  }
+}
+
+export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
+  const resolvedDist = path.resolve(distDir);
+  const violations: string[] = [];
+  let allowlistedCount = 0;
+
+  let distStat: fs.Stats | null = null;
+  try {
+    distStat = fs.lstatSync(resolvedDist);
+  } catch {
+    distStat = null;
+  }
+  if (distStat === null || distStat.isSymbolicLink() || !distStat.isDirectory()) {
+    return {
+      ok: false,
+      scannedFiles: 0,
+      allowlistedCount: 0,
+      violations: [`Build output directory does not exist or is not a regular directory: "${resolvedDist}".`],
+    };
+  }
+
+  const files: string[] = [];
+  collectFilesDeterministic(
+    resolvedDist,
+    { allowedExtensions: DIST_TEXT_EXTENSIONS, rejectSymlinks: true },
+    files,
+    violations,
+  );
+
+  let scannedFiles = 0;
+  for (const filePath of files) {
+    const relPosix = toPosixRelative(resolvedDist, filePath);
+    const lowerRel = relPosix.toLowerCase();
+    if (lowerRel === '.vite/license.md') {
+      continue;
+    }
+    scannedFiles += 1;
+
+    let content: string;
+    try {
+      content = fs.readFileSync(filePath, 'utf8');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      violations.push(`${relPosix}: failed to read file (${msg}).`);
+      continue;
+    }
+
+    const seenInFile = new Set<string>();
+    for (const match of content.matchAll(EXTERNAL_URL_RE)) {
+      const candidate = normalizeCandidateUrl(match[0]);
+      if (candidate.length === 0) {
+        continue;
+      }
+      if (isAllowlistedDistUrl(relPosix, candidate)) {
+        allowlistedCount += 1;
+        continue;
+      }
+      if (!seenInFile.has(candidate)) {
+        seenInFile.add(candidate);
+        violations.push(`${relPosix}: disallowed external URL "${candidate}"`);
+      }
+    }
+
+    if (lowerRel.endsWith('.css')) {
+      recordCssProtocolRelativeUrls(content, relPosix, seenInFile, violations);
+    }
+
+    if (lowerRel.endsWith('.html')) {
+      for (const match of content.matchAll(HTML_URL_ATTR_RE)) {
+        const attrName = (match[1] ?? '').toLowerCase();
+        const rawVal = (match[2] ?? match[3] ?? match[4] ?? '').trim();
+        if (rawVal.length === 0) {
+          continue;
+        }
+        if (attrName === 'srcset') {
+          for (const candidateEntry of rawVal.split(',')) {
+            const urlToken = candidateEntry.trim().split(/\s+/)[0] ?? '';
+            if (urlToken.startsWith('//') && !seenInFile.has(urlToken)) {
+              seenInFile.add(urlToken);
+              violations.push(
+                `${relPosix}: disallowed protocol-relative external reference "${urlToken}"`,
+              );
+            }
+          }
+        } else if (rawVal.startsWith('//') && !seenInFile.has(rawVal)) {
+          seenInFile.add(rawVal);
+          violations.push(`${relPosix}: disallowed protocol-relative external reference "${rawVal}"`);
+        }
+      }
+      recordCssProtocolRelativeUrls(content, relPosix, seenInFile, violations);
+    }
+  }
+
+  if (scannedFiles === 0) {
+    violations.push(`dist external URL audit scanned 0 non-license artifacts in "${resolvedDist}".`);
+  }
+
+  violations.sort(compareAscii);
+  return {
+    ok: violations.length === 0,
+    scannedFiles,
+    allowlistedCount,
+    violations,
+  };
+}
+
+function appendBounded(buffer: string, chunk: string): string {
+  const combined = buffer + chunk;
+  if (combined.length <= MAX_CAPTURED_OUTPUT_CHARS) {
+    return combined;
+  }
+  return combined.slice(combined.length - MAX_CAPTURED_OUTPUT_CHARS);
+}
+
+function killChildTree(
+  child: ReturnType<typeof spawn>,
+  onEscalateTimer: (timer: ReturnType<typeof setTimeout>) => void,
+): void {
+  const pid = child.pid;
+  if (pid === undefined || pid <= 0) {
+    try {
+      child.kill();
+    } catch {
+      // Ignore already-exited child.
+    }
+    return;
+  }
+
+  if (process.platform === 'win32') {
+    let taskkillOk = false;
+    try {
+      const res = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 5000,
+      });
+      taskkillOk = res.error === undefined && res.status === 0;
+    } catch {
+      taskkillOk = false;
+    }
+    if (!taskkillOk) {
+      try {
+        child.kill();
+      } catch {
+        // Ignore already-exited child.
+      }
+    }
+    return;
+  }
+
+  // POSIX: kill entire detached process group so worker grandchildren cannot hold pipes open.
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      // Already exited.
+    }
+  }
+  const escalate = setTimeout(() => {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Already exited.
+      }
+    }
+  }, 3000);
+  escalate.unref();
+  onEscalateTimer(escalate);
+}
+
+async function runNodeCommandStep(options: {
+  readonly id: string;
+  readonly label: string;
+  readonly cwd: string;
+  readonly args: readonly string[];
+  readonly extraEnv?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+}): Promise<PreflightStepResult> {
+  const start = performance.now();
+  if (options.signal?.aborted) {
+    return {
+      id: options.id,
+      label: options.label,
+      ok: false,
+      durationMs: 0,
+      summary: 'ABORTED',
+      errors: [`${options.label} aborted before start.`],
+    };
+  }
+
+  return new Promise<PreflightStepResult>((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const child = spawn(process.execPath, [...options.args], {
+      cwd: options.cwd,
+      env: options.extraEnv !== undefined ? { ...process.env, ...options.extraEnv } : process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    });
+
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+
+    const onAbort = (): void => {
+      killChildTree(child, (timer) => {
+        killEscalationTimer = timer;
+      });
+    };
+    if (options.signal !== undefined) {
+      if (options.signal.aborted) {
+        onAbort();
+      } else {
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+    }
+
+    child.stdout?.on('data', (chunk: string) => {
+      stdout = appendBounded(stdout, chunk);
+    });
+    child.stderr?.on('data', (chunk: string) => {
+      stderr = appendBounded(stderr, chunk);
+    });
+
+    const finish = (ok: boolean, summary: string, errors: readonly string[]): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (killEscalationTimer !== null) {
+        clearTimeout(killEscalationTimer);
+        killEscalationTimer = null;
+      }
+      if (options.signal !== undefined) {
+        options.signal.removeEventListener('abort', onAbort);
+      }
+      resolve({
+        id: options.id,
+        label: options.label,
+        ok,
+        durationMs: roundMs(performance.now() - start),
+        summary,
+        errors,
+      });
+    };
+
+    child.once('error', (err) => {
+      finish(false, 'SPAWN_ERROR', [`Failed to spawn ${options.label}: ${err.message}`]);
+    });
+
+    child.once('close', (code, sig) => {
+      if (options.signal?.aborted) {
+        finish(false, 'ABORTED', [`${options.label} aborted by signal.`]);
+        return;
+      }
+      if (code === 0 && sig === null) {
+        finish(true, 'PASS', []);
+        return;
+      }
+      const tailLines = `${stderr}\n${stdout}`
+        .split(/\r?\n/)
+        .map((line) => line.trimEnd())
+        .filter((line) => line.trim().length > 0)
+        .slice(-12);
+      const exitDesc = sig !== null ? `signal ${sig}` : `exit code ${String(code)}`;
+      finish(false, `FAIL (${exitDesc})`, [
+        `${options.label} failed with ${exitDesc}.`,
+        ...tailLines,
+      ]);
+    });
+  });
+}
+
+function resolveToolBinary(specifier: string, fallbackRelPath: string, repoRoot: string): string {
+  try {
+    return TOOL_REQUIRE.resolve(specifier);
+  } catch {
+    return path.resolve(repoRoot, 'node_modules', fallbackRelPath);
+  }
+}
+
+export async function runReleasePreflight(
+  rawOptions: RunReleasePreflightOptions,
+): Promise<ReleasePreflightReport> {
+  const wallStart = performance.now();
+  const resolvedRepoRoot = path.resolve(rawOptions.repoRoot ?? REPO_ROOT);
+  const requestedOutDir = rawOptions.outDir ?? path.join(resolvedRepoRoot, 'dist');
+  const safeOutDir = assertSafeOutDir(requestedOutDir, resolvedRepoRoot);
+
+  if (rawOptions.mode !== 'fast' && rawOptions.mode !== 'full') {
+    throw new Error(`Invalid preflight mode "${String(rawOptions.mode)}" (expected "fast" or "full").`);
+  }
+  const testWorkers = rawOptions.testWorkers ?? 2;
+  if (testWorkers !== 1 && testWorkers !== 2) {
+    throw new Error(`Invalid testWorkers "${String(testWorkers)}" (expected 1 or 2).`);
+  }
+
+  const steps: PreflightStepResult[] = [];
+  let buildReport: ReleaseBuildReport | null = null;
+  let buildOk = false;
+
+  const checkAborted = (): void => {
+    if (rawOptions.signal?.aborted) {
+      throw new Error('Release preflight aborted by signal.');
+    }
+  };
+
+  checkAborted();
+
+  // 1. Typecheck
+  const tscBin = resolveToolBinary('typescript/bin/tsc', path.join('typescript', 'bin', 'tsc'), resolvedRepoRoot);
+  steps.push(
+    await runNodeCommandStep({
+      id: 'typecheck',
+      label: 'TypeScript typecheck (tsc --noEmit)',
+      cwd: resolvedRepoRoot,
+      args: [tscBin, '--noEmit'],
+      signal: rawOptions.signal,
+    }),
+  );
+  checkAborted();
+
+  // 2. Dataset validation
+  steps.push(
+    await runNodeCommandStep({
+      id: 'validate:data',
+      label: 'Codex dataset validation (validate:data)',
+      cwd: resolvedRepoRoot,
+      args: ['--import', './tools/balance/ts-loader.mjs', 'tools/balance/validate.ts'],
+      signal: rawOptions.signal,
+    }),
+  );
+  checkAborted();
+
+  // 3. Strict lockstep parity
+  steps.push(
+    await runNodeCommandStep({
+      id: 'parity:strict',
+      label: 'Engine vs simulator strict parity (parity:strict)',
+      cwd: resolvedRepoRoot,
+      args: ['--import', './tools/balance/ts-loader.mjs', 'tools/balance/parity-check.ts', '--strict'],
+      signal: rawOptions.signal,
+    }),
+  );
+  checkAborted();
+
+  // 4. Clean reproducible build + size budgets
+  const buildStart = performance.now();
+  try {
+    buildReport = await runReleaseBuild(
+      {
+        outDir: safeOutDir,
+        verifyReproducible: true,
+        json: false,
+        help: false,
+      },
+      resolvedRepoRoot,
+    );
+    const budgetsOk = buildReport.budgets?.ok === true;
+    buildOk = buildReport.ok && buildReport.reproducible === true && budgetsOk;
+    const buildErrors: string[] = [...buildReport.diffSummary];
+    if (buildReport.budgets === undefined) {
+      buildErrors.push('Reproducible release build omitted required budget evaluation.');
+    } else if (!buildReport.budgets.ok) {
+      for (const v of buildReport.budgets.violations) {
+        buildErrors.push(v.message);
+      }
+    }
+    if (!buildOk && buildErrors.length === 0) {
+      buildErrors.push('Reproducible release build reported ok=false.');
+    }
+    steps.push({
+      id: 'build:release',
+      label: 'Reproducible release build & size budgets (--verify-reproducible)',
+      ok: buildOk,
+      durationMs: roundMs(performance.now() - buildStart),
+      summary: buildOk
+        ? `PASS (reproducible=true, budgets=PASS, sha=${buildReport.pass1.manifest.aggregateSha256.slice(0, 12)})`
+        : 'FAIL',
+      errors: buildErrors,
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    steps.push({
+      id: 'build:release',
+      label: 'Reproducible release build & size budgets (--verify-reproducible)',
+      ok: false,
+      durationMs: roundMs(performance.now() - buildStart),
+      summary: 'FAIL',
+      errors: [msg],
+    });
+  }
+  checkAborted();
+
+  // 5. Originality redline audit (repo + dist)
+  const origStart = performance.now();
+  const origAudit = auditOriginalityRedline(resolvedRepoRoot, safeOutDir);
+  steps.push({
+    id: 'audit:originality',
+    label: 'Originality redline scan (repo + dist)',
+    ok: origAudit.ok,
+    durationMs: roundMs(performance.now() - origStart),
+    summary: origAudit.ok
+      ? `PASS (${origAudit.scannedFiles} files, 0 matches)`
+      : `FAIL (${origAudit.violations.length} violation(s))`,
+    errors: origAudit.violations,
+  });
+
+  // 6. src/sim import purity audit
+  const simStart = performance.now();
+  const simAudit = auditSimImportPurity(resolvedRepoRoot);
+  steps.push({
+    id: 'audit:sim-imports',
+    label: 'Sim boundary import purity (src/ + tools/)',
+    ok: simAudit.ok,
+    durationMs: roundMs(performance.now() - simStart),
+    summary: simAudit.ok
+      ? `PASS (${simAudit.scannedFiles} files, 0 deep imports)`
+      : `FAIL (${simAudit.violations.length} violation(s))`,
+    errors: simAudit.violations,
+  });
+
+  // 7. Release tooling type-safety & strip-only hygiene
+  const toolsStart = performance.now();
+  const toolsAudit = auditReleaseToolsCodeQuality(resolvedRepoRoot);
+  steps.push({
+    id: 'audit:release-tools',
+    label: 'Release tools strip-only & type-safety hygiene',
+    ok: toolsAudit.ok,
+    durationMs: roundMs(performance.now() - toolsStart),
+    summary: toolsAudit.ok
+      ? `PASS (${toolsAudit.scannedFiles} files, 0 violations)`
+      : `FAIL (${toolsAudit.violations.length} violation(s))`,
+    errors: toolsAudit.violations,
+  });
+
+  // 8. Context-aware dist external URL audit
+  const urlStart = performance.now();
+  const urlAudit = auditDistExternalUrls(safeOutDir);
+  steps.push({
+    id: 'audit:dist-urls',
+    label: 'Offline bundle external URL audit (dist/)',
+    ok: urlAudit.ok,
+    durationMs: roundMs(performance.now() - urlStart),
+    summary: urlAudit.ok
+      ? `PASS (${urlAudit.scannedFiles} files, ${urlAudit.allowlistedCount} allowlisted, 0 disallowed)`
+      : `FAIL (${urlAudit.violations.length} violation(s))`,
+    errors: urlAudit.violations,
+  });
+  checkAborted();
+
+  // 9. Automated tests (Vitest --maxWorkers=1|2; fast subset or full suite)
+  const vitestBin = resolveToolBinary('vitest/vitest.mjs', path.join('vitest', 'vitest.mjs'), resolvedRepoRoot);
+  if (rawOptions.mode === 'fast') {
+    const missingFastFiles = FAST_TEST_FILES.filter(
+      (rel) => !fs.existsSync(path.join(resolvedRepoRoot, ...rel.split('/'))),
+    );
+    if (missingFastFiles.length > 0) {
+      steps.push({
+        id: 'tests',
+        label: `Vitest release & guardrail suite (--fast, --maxWorkers=${testWorkers})`,
+        ok: false,
+        durationMs: 0,
+        summary: 'FAIL (missing required test files)',
+        errors: missingFastFiles.map(
+          (rel) => `Required fast-tier guardrail test file is missing: "${rel}".`,
+        ),
+      });
+    } else {
+      steps.push(
+        await runNodeCommandStep({
+          id: 'tests',
+          label: `Vitest release & guardrail suite (--fast, ${FAST_TEST_FILES.length} files, --maxWorkers=${testWorkers})`,
+          cwd: resolvedRepoRoot,
+          args: [vitestBin, 'run', `--maxWorkers=${testWorkers}`, ...FAST_TEST_FILES],
+          extraEnv: { NIGHTCODEX_PREFLIGHT_INNER: '1' },
+          signal: rawOptions.signal,
+        }),
+      );
+    }
+  } else {
+    steps.push(
+      await runNodeCommandStep({
+        id: 'tests',
+        label: `Full Vitest suite (--full, --maxWorkers=${testWorkers})`,
+        cwd: resolvedRepoRoot,
+        args: [vitestBin, 'run', `--maxWorkers=${testWorkers}`],
+        extraEnv: { NIGHTCODEX_PREFLIGHT_INNER: '1' },
+        signal: rawOptions.signal,
+      }),
+    );
+  }
+  checkAborted();
+
+  const failureReasons: string[] = [];
+  for (const step of steps) {
+    if (!step.ok) {
+      failureReasons.push(`[${step.id}] ${step.summary}${step.errors[0] !== undefined ? `: ${step.errors[0]}` : ''}`);
+    }
+  }
+
+  return {
+    ok: failureReasons.length === 0,
+    mode: rawOptions.mode,
+    repoRoot: resolvedRepoRoot,
+    outDir: safeOutDir,
+    wallDurationMs: roundMs(performance.now() - wallStart),
+    steps,
+    buildSummary:
+      buildReport !== null
+        ? {
+            ok: buildReport.ok,
+            reproducible: buildReport.reproducible,
+            budgetsOk: buildReport.budgets?.ok ?? null,
+            aggregateSha256: buildReport.pass1.manifest.aggregateSha256,
+            manifestSha256: buildReport.pass1.manifestSha256,
+          }
+        : null,
+    failureReasons,
+  };
+}
+
+export function formatPreflightUsage(): string {
+  return [
+    'Usage: node --import ./tools/balance/ts-loader.mjs tools/release/preflight.ts [options]',
+    '',
+    'Options:',
+    '  --fast                  Run fast release & guardrail test tier instead of full npm test',
+    '  --full                  Run full Vitest suite (default)',
+    '  --test-workers <1|2>    Vitest worker cap (default: 2; max 2)',
+    '  --out-dir <path>        Build output directory for reproducible build & dist audits (default: ./dist)',
+    '  --json                  Emit machine-readable JSON report to stdout',
+    '  -h, --help              Show this help message',
+  ].join('\n');
+}
+
+export function formatPreflightHumanReport(report: ReleasePreflightReport): string {
+  const lines: string[] = [];
+  lines.push(
+    `Nightcodex Release Preflight — ${report.ok ? 'PASS' : 'FAIL'} (mode=${report.mode}, ${report.wallDurationMs.toFixed(2)} ms)`,
+  );
+  lines.push(`Output Dir : ${report.outDir}`);
+  if (report.buildSummary !== null && report.buildSummary.aggregateSha256 !== null) {
+    lines.push(
+      `Build SHA  : ${report.buildSummary.aggregateSha256} (reproducible=${String(report.buildSummary.reproducible)}, budgets=${String(report.buildSummary.budgetsOk)})`,
+    );
+  }
+  lines.push('');
+
+  const idWidth = Math.max(18, ...report.steps.map((s) => s.id.length)) + 2;
+  for (const step of report.steps) {
+    const statusTag = step.ok ? 'PASS' : 'FAIL';
+    lines.push(
+      `  [${statusTag}] ${step.id.padEnd(idWidth)} ${`${step.durationMs.toFixed(1)} ms`.padStart(10)}  ${step.summary}`,
+    );
+    if (!step.ok) {
+      for (const err of step.errors.slice(0, 8)) {
+        lines.push(`         -> ${err}`);
+      }
+      if (step.errors.length > 8) {
+        lines.push(`         -> ... (+${step.errors.length - 8} more)`);
+      }
+    }
+  }
+
+  if (report.failureReasons.length > 0) {
+    lines.push('');
+    lines.push(`Failures (${report.failureReasons.length}):`);
+    for (const reason of report.failureReasons) {
+      lines.push(`  - ${reason}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function isMainModule(): boolean {
+  const entryArg = process.argv[1];
+  if (entryArg === undefined) {
+    return false;
+  }
+  return pathsEqual(safeRealpath(entryArg), safeRealpath(THIS_FILE));
+}
+
+async function runCli(): Promise<void> {
+  const abortController = new AbortController();
+  let receivedSignal: NodeJS.Signals | null = null;
+  const onSigInt = (): void => {
+    receivedSignal = 'SIGINT';
+    abortController.abort();
+  };
+  const onSigTerm = (): void => {
+    receivedSignal = 'SIGTERM';
+    abortController.abort();
+  };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
+
+  try {
+    const options = parsePreflightCliArgs(process.argv.slice(2), REPO_ROOT);
+    if (options.help) {
+      process.stdout.write(`${formatPreflightUsage()}\n`);
+      return;
+    }
+
+    const report = await runReleasePreflight({
+      mode: options.mode,
+      outDir: options.outDir,
+      repoRoot: REPO_ROOT,
+      testWorkers: options.testWorkers,
+      signal: abortController.signal,
+    });
+
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatPreflightHumanReport(report)}\n`);
+    }
+
+    if (!report.ok) {
+      process.exitCode = 1;
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`Error: ${message}\n`);
+    if (receivedSignal === 'SIGTERM') {
+      process.exitCode = 143;
+    } else if (receivedSignal === 'SIGINT') {
+      process.exitCode = 130;
+    } else {
+      process.exitCode = 1;
+    }
+  } finally {
+    process.removeListener('SIGINT', onSigInt);
+    process.removeListener('SIGTERM', onSigTerm);
+  }
+}
+
+if (isMainModule()) {
+  void runCli();
+}
