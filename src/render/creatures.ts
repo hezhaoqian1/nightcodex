@@ -3491,6 +3491,27 @@ function isValidCanvasContext(ctx: CanvasRenderingContext2D): boolean {
   );
 }
 
+function hasCreatureDrawPrimitives(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (ctx === null || ctx === undefined || typeof ctx !== 'object') {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof c.save === 'function' &&
+    typeof c.restore === 'function' &&
+    typeof c.translate === 'function' &&
+    typeof c.scale === 'function' &&
+    typeof c.rotate === 'function' &&
+    typeof c.beginPath === 'function' &&
+    typeof c.moveTo === 'function' &&
+    typeof c.lineTo === 'function' &&
+    typeof c.closePath === 'function' &&
+    typeof c.fill === 'function' &&
+    typeof c.stroke === 'function' &&
+    typeof c.arc === 'function'
+  );
+}
+
 function resolveCreatureCacheScaleFactor(ctx: CanvasRenderingContext2D): number {
   if (
     typeof OffscreenCanvas !== 'function' ||
@@ -4021,15 +4042,7 @@ export function drawCreature(
     offCtx = null;
   }
 
-  if (
-    !offCanvas ||
-    !offCtx ||
-    typeof offCtx.save !== 'function' ||
-    typeof offCtx.restore !== 'function' ||
-    typeof offCtx.translate !== 'function' ||
-    typeof offCtx.scale !== 'function' ||
-    typeof offCtx.beginPath !== 'function'
-  ) {
+  if (!offCanvas || !offCtx || !hasCreatureDrawPrimitives(offCtx)) {
     recordCreatureOffscreenInitFailure(offscreenCtor);
     if (offCanvas !== null) {
       releaseOffscreenCanvas(offCanvas);
@@ -4037,7 +4050,6 @@ export function drawCreature(
     drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
     return;
   }
-  resetCreatureOffscreenInitFailures(offscreenCtor);
 
   const offDrawCtx = offCtx as unknown as CanvasRenderingContext2D;
   let rendered = false;
@@ -4059,6 +4071,7 @@ export function drawCreature(
     gradientCacheByCtx.delete(offDrawCtx);
   }
   if (!rendered) {
+    recordCreatureOffscreenInitFailure(offscreenCtor);
     releaseOffscreenCanvas(offCanvas);
     drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
     return;
@@ -4077,10 +4090,12 @@ export function drawCreature(
       logicalBox,
     );
   } catch {
+    recordCreatureOffscreenInitFailure(offscreenCtor);
     releaseOffscreenCanvas(offCanvas);
     drawCreatureDirect(ctx, spec, cx, cy, size, safeTime);
     return;
   }
+  resetCreatureOffscreenInitFailures(offscreenCtor);
 
   const existing = CREATURE_BITMAP_CACHE.get(key);
   if (existing !== undefined) {
@@ -4206,10 +4221,7 @@ export function prewarmCreatureRenderer(
   // Never draw unclipped geometry onto live targetCtx if it lacks save/restore/beginPath/rect/clip.
   const canClipTargetCtx =
     targetCtx != null &&
-    typeof targetCtx === 'object' &&
-    typeof targetCtx.save === 'function' &&
-    typeof targetCtx.restore === 'function' &&
-    typeof targetCtx.beginPath === 'function' &&
+    hasCreatureDrawPrimitives(targetCtx) &&
     typeof targetCtx.rect === 'function' &&
     typeof targetCtx.clip === 'function';
 
@@ -4282,7 +4294,7 @@ export function prewarmCreatureRenderer(
     scratch.width = dim;
     scratch.height = dim;
     ctx = scratch.getContext('2d');
-    if (!ctx || !isValidCanvasContext(ctx)) {
+    if (!ctx || !hasCreatureDrawPrimitives(ctx)) {
       return 0;
     }
     SCRATCH_ELEMENT_EMBLEM_OPTS.bypassCache = true;

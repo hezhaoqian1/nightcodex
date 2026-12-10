@@ -430,20 +430,29 @@ function measurePx(ctx: CanvasRenderingContext2D, font: string, text: string, fo
   if (typeof ctx.measureText === 'function') {
     let prevFont: string | undefined;
     let changedFont = false;
+    let fontReady = false;
     try {
       const currentFont = ctx.font;
-      if (currentFont !== font) {
-        prevFont = typeof currentFont === 'string' ? currentFont : undefined;
-        changedFont = setFontSafe(ctx, font);
+      if (typeof currentFont === 'string') {
+        prevFont = currentFont;
+      }
+      if (currentFont === font) {
+        fontReady = true;
       }
     } catch { /* degrade cleanly on throwing/read-only font getters */ }
-    try {
-      const m = ctx.measureText(text);
-      if (m != null && typeof m.width === 'number' && Number.isFinite(m.width) && m.width > 0) width = m.width;
-    } catch { /* degrade cleanly to CJK estimate on hostile/throwing stubs */ }
-    finally {
-      if (changedFont && prevFont !== undefined) {
-        setFontSafe(ctx, prevFont);
+    if (!fontReady) {
+      changedFont = setFontSafe(ctx, font);
+      fontReady = changedFont;
+    }
+    if (fontReady) {
+      try {
+        const m = ctx.measureText(text);
+        if (m != null && typeof m.width === 'number' && Number.isFinite(m.width) && m.width > 0) width = m.width;
+      } catch { /* degrade cleanly to deterministic CJK estimate on hostile/throwing stubs */ }
+      finally {
+        if (changedFont && prevFont !== undefined) {
+          setFontSafe(ctx, prevFont);
+        }
       }
     }
   }
@@ -886,6 +895,8 @@ export function drawBossEntranceWarning(
 
 const SHARD_POOL_CAP = 24;
 const UNLEASH_FLASH_MIN_INTERVAL_MS = 334;
+const UNLEASH_REDUCED_MOTION_DELAY_CAP_MS = 160;
+const UNLEASH_REDUCED_STIMULUS_DELAY_CAP_MS = 280;
 const PHASE_MS = 900; const ELEM_SHIFT_MS = 820; const SUMMON_MS = 480; const INTERRUPT_MS = 680; const UNLEASH_MS = 760; const DEFEAT_MS = 1250;
 interface Shard { active: boolean; ageMs: number; durMs: number; x: number; y: number; vx: number; vy: number; size: number; angle: number; spin: number; color: string }
 interface Slot { active: boolean; ageMs: number; durMs: number; delayMs?: number; gen: number }
@@ -954,15 +965,22 @@ export class BossStageDirector {
     this.slots = [this.phase, this.elemShift, this.summon, this.interrupt, this.unleash, this.defeat];
   }
 
+  private clampPendingUnleashDelay(): void {
+    if (this.unleash.active && this.unleash.ageMs < this.unleash.delayMs) {
+      const maxRemainingMs = this.reducedMotion
+        ? UNLEASH_REDUCED_MOTION_DELAY_CAP_MS
+        : UNLEASH_REDUCED_STIMULUS_DELAY_CAP_MS;
+      this.unleash.delayMs = Math.min(this.unleash.delayMs, this.unleash.ageMs + maxRemainingMs);
+    }
+  }
+
   public setReducedMotion(reduced: boolean): void {
     this.reducedMotion = reduced === true;
     if (this.reducedMotion) {
       this.shakeSt.active = false; this.shakeOut.x = 0; this.shakeOut.y = 0;
       for (const s of this.shards) s.active = false; this.activeShards = 0;
       this.unleash.suppressFlash = true; this.unleash.flashPending = false; this.unleash.shakePending = false;
-      if (this.unleash.active && this.unleash.ageMs < this.unleash.delayMs) {
-        this.unleash.delayMs = Math.min(this.unleash.delayMs, this.unleash.ageMs + 160);
-      }
+      this.clampPendingUnleashDelay();
     }
   }
 
@@ -972,9 +990,7 @@ export class BossStageDirector {
       this.shakeSt.amp = Math.min(this.shakeSt.amp, 1); this.shakeOut.x = clamp(this.shakeOut.x, -1, 1); this.shakeOut.y = clamp(this.shakeOut.y, -1, 1);
       this.trimShards(this.shardCap());
       this.unleash.suppressFlash = true; this.unleash.flashPending = false;
-      if (this.unleash.active && this.unleash.ageMs < this.unleash.delayMs) {
-        this.unleash.delayMs = Math.min(this.unleash.delayMs, this.unleash.ageMs + (this.reducedMotion ? 160 : 280));
-      }
+      this.clampPendingUnleashDelay();
     }
   }
 

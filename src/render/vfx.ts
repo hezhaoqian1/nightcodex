@@ -866,6 +866,61 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): voi
   }
 }
 
+function setFontSafe(ctx: CanvasRenderingContext2D, font: string): boolean {
+  try {
+    ctx.font = font;
+    return true;
+  } catch {
+    // Degrade cleanly on read-only/restricted Canvas2D mock contexts.
+    return false;
+  }
+}
+
+function applyFontSafe(ctx: CanvasRenderingContext2D, targetFont: string): boolean {
+  let currentFont: unknown;
+  try {
+    currentFont = ctx.font;
+  } catch {
+    currentFont = undefined;
+  }
+  if (currentFont === targetFont) {
+    return true;
+  }
+  return setFontSafe(ctx, targetFont);
+}
+
+function hasVfxPathOps(ctx: CanvasRenderingContext2D): boolean {
+  return (
+    typeof ctx.beginPath === 'function' &&
+    typeof ctx.moveTo === 'function' &&
+    typeof ctx.lineTo === 'function' &&
+    typeof ctx.closePath === 'function'
+  );
+}
+
+function hasVfxCanvasContext(
+  ctx: CanvasRenderingContext2D | null | undefined,
+  layer: 'all' | 'world' | 'overlay' = 'all',
+): ctx is CanvasRenderingContext2D {
+  if (
+    ctx == null ||
+    typeof ctx !== 'object' ||
+    typeof ctx.save !== 'function' ||
+    typeof ctx.restore !== 'function' ||
+    typeof ctx.translate !== 'function' ||
+    typeof ctx.scale !== 'function' ||
+    typeof ctx.rotate !== 'function' ||
+    typeof ctx.stroke !== 'function' ||
+    typeof ctx.fill !== 'function'
+  ) {
+    return false;
+  }
+  if (hasVfxPathOps(ctx)) {
+    return true;
+  }
+  return layer === 'overlay' && typeof ctx.fillRect === 'function';
+}
+
 function strokeRectSafe(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -875,6 +930,9 @@ function strokeRectSafe(
 ): void {
   if (typeof ctx.strokeRect === 'function') {
     ctx.strokeRect(x, y, w, h);
+    return;
+  }
+  if (!hasVfxPathOps(ctx)) {
     return;
   }
   ctx.beginPath();
@@ -3494,20 +3552,27 @@ export class BattleVfxDirector {
     compactInPlace(this.stageEffects, isNotBossIntro);
   }
 
+  private static readonly MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
   private bossVignetteCache: { canvas: HTMLCanvasElement; w: number; h: number } | null = null;
-  private bossVignetteCacheUnavailable = false;
+  private vignetteOffscreenFactory: object | null = null;
+  private vignetteOffscreenFailures = 0;
+
+  private recordVignetteOffscreenFailure(latchImmediately: boolean): void {
+    this.vignetteOffscreenFailures = latchImmediately
+      ? BattleVfxDirector.MAX_CONSECUTIVE_OFFSCREEN_FAILURES
+      : this.vignetteOffscreenFailures + 1;
+  }
 
   /**
    * Pre-allocates and rasterizes the static boss-intro vignette offscreen canvas
    * ahead of combat so entering a boss battle never hitches mid-frame.
    */
   public prewarm(width = 1280, height = 720): void {
-    this.ensureBossVignetteCache(width, height);
+    this.ensureBossVignetteCache(width, height, true);
   }
 
-  private ensureBossVignetteCache(width: number, height: number): void {
+  private ensureBossVignetteCache(width: number, height: number, latchOnFirstFailure = false): void {
     if (
-      this.bossVignetteCacheUnavailable ||
       typeof document !== 'object' ||
       document === null ||
       typeof document.createElement !== 'function' ||
@@ -3525,56 +3590,86 @@ export class BattleVfxDirector {
     ) {
       return;
     }
+    const factory: object = document.createElement;
+    if (this.vignetteOffscreenFactory !== factory) {
+      this.vignetteOffscreenFactory = factory;
+      this.vignetteOffscreenFailures = 0;
+    }
+    if (
+      this.bossVignetteCache === null &&
+      this.vignetteOffscreenFailures >= BattleVfxDirector.MAX_CONSECUTIVE_OFFSCREEN_FAILURES
+    ) {
+      return;
+    }
     const prevCache = this.bossVignetteCache;
     let off: HTMLCanvasElement | null = prevCache?.canvas ?? null;
-    // Detach cache immediately BEFORE mutating canvas dimensions so any throw/failure never leaves stale metadata.
-    this.bossVignetteCache = null;
-    let cached = false;
-    try {
-      if (off === null) {
+    if (off === null) {
+      try {
         off = document.createElement('canvas');
+      } catch {
+        this.bossVignetteCache = null;
+        this.recordVignetteOffscreenFailure(latchOnFirstFailure);
+        return;
       }
-      if (off && typeof off === 'object' && typeof off.getContext === 'function') {
-        off.width = width;
-        off.height = height;
-        const offCtx = off.getContext('2d');
-        if (
-          offCtx &&
-          typeof offCtx.createRadialGradient === 'function' &&
-          typeof offCtx.fillRect === 'function'
-        ) {
-          const cx = width * 0.5;
-          const cy = height * 0.5;
-          const innerR = Math.min(width, height) * 0.24;
-          const outerR = Math.hypot(cx, cy);
-          const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
-            | CanvasGradient
-            | null
-            | undefined;
-          if (grad != null && typeof grad.addColorStop === 'function') {
-            grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-            grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
-            if (typeof offCtx.clearRect === 'function') {
-              offCtx.clearRect(0, 0, width, height);
-            }
-            offCtx.fillStyle = grad;
-            offCtx.fillRect(0, 0, width, height);
-            this.bossVignetteCache = { canvas: off, w: width, h: height };
-            cached = true;
-          }
-        }
-      }
-    } catch {
-      cached = false;
     }
-    if (!cached) {
+    if (!off || typeof off !== 'object' || typeof off.getContext !== 'function') {
+      this.bossVignetteCache = null;
+      this.recordVignetteOffscreenFailure(latchOnFirstFailure);
       zeroCanvasSafe(off);
       if (prevCache !== null && prevCache.canvas !== off) {
         zeroCanvasSafe(prevCache.canvas);
       }
-      this.bossVignetteCache = null;
-      this.bossVignetteCacheUnavailable = true;
+      return;
     }
+    // Detach cache immediately BEFORE mutating canvas dimensions so any throw/failure never leaves stale metadata.
+    this.bossVignetteCache = null;
+    try {
+      off.width = width;
+      off.height = height;
+    } catch {
+      this.recordVignetteOffscreenFailure(latchOnFirstFailure);
+      zeroCanvasSafe(off);
+      return;
+    }
+    let offCtx: CanvasRenderingContext2D | null = null;
+    try {
+      offCtx = off.getContext('2d');
+    } catch {
+      offCtx = null;
+    }
+    if (
+      offCtx &&
+      typeof offCtx.createRadialGradient === 'function' &&
+      typeof offCtx.fillRect === 'function'
+    ) {
+      try {
+        const cx = width * 0.5;
+        const cy = height * 0.5;
+        const innerR = Math.min(width, height) * 0.24;
+        const outerR = Math.hypot(cx, cy);
+        const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
+          | CanvasGradient
+          | null
+          | undefined;
+        if (grad != null && typeof grad.addColorStop === 'function') {
+          grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+          grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
+          if (typeof offCtx.clearRect === 'function') {
+            offCtx.clearRect(0, 0, width, height);
+          }
+          offCtx.fillStyle = grad;
+          offCtx.fillRect(0, 0, width, height);
+          this.vignetteOffscreenFailures = 0;
+          this.bossVignetteCache = { canvas: off, w: width, h: height };
+          return;
+        }
+      } catch {
+        // Degrade cleanly on restricted/mock offscreen Canvas2D contexts.
+      }
+    }
+    this.recordVignetteOffscreenFailure(latchOnFirstFailure);
+    zeroCanvasSafe(off);
+    this.bossVignetteCache = null;
   }
 
   public clear(releaseCaches = false): void {
@@ -3603,12 +3698,13 @@ export class BattleVfxDirector {
     this.unitMotions.length = 0;
     this.hitFlashes.length = 0;
     if (releaseCaches) {
+      this.vignetteOffscreenFactory = null;
+      this.vignetteOffscreenFailures = 0;
       if (this.bossVignetteCache !== null) {
         const prevVignette = this.bossVignetteCache;
         this.bossVignetteCache = null;
         zeroCanvasSafe(prevVignette.canvas);
       }
-      this.bossVignetteCacheUnavailable = false;
     }
 
     for (let i = 0; i < this.particleCapacity; i++) {
@@ -4336,7 +4432,7 @@ export class BattleVfxDirector {
     height: number,
     layer: 'all' | 'world' | 'overlay' = 'all',
   ): void {
-    if (ctx == null || typeof ctx !== 'object') {
+    if (!hasVfxCanvasContext(ctx, layer)) {
       return;
     }
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
@@ -13033,7 +13129,11 @@ export class BattleVfxDirector {
       ctx.fillRect(bandLeft, bandTop + bandHeight - 1, bandWidth, 1);
 
       // Clip watermark, seal badge, and boss title cleanly inside the unfolding ink band
-      if (typeof ctx.rect === 'function' && typeof ctx.clip === 'function') {
+      if (
+        typeof ctx.beginPath === 'function' &&
+        typeof ctx.rect === 'function' &&
+        typeof ctx.clip === 'function'
+      ) {
         ctx.beginPath();
         ctx.rect(bandLeft, bandTop, bandWidth, bandHeight);
         ctx.clip();
@@ -13041,24 +13141,26 @@ export class BattleVfxDirector {
 
       // Faint bronze-amber astrolabe watermark behind title
       const cx = width * 0.5;
-      ctx.save();
-      try {
-        ctx.translate(cx, bandCenterY);
-        ctx.rotate(calm ? effect.seedPhase : effect.seedPhase + (age / 1000) * 0.25);
-        ctx.strokeStyle = withAlpha(PALETTE.amberMuted, 0.32);
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(0, 0, bandHeight * 0.44, 0, Math.PI * 2);
-        ctx.stroke();
-      } finally {
-        ctx.restore();
+      if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+        ctx.save();
+        try {
+          ctx.translate(cx, bandCenterY);
+          ctx.rotate(calm ? effect.seedPhase : effect.seedPhase + (age / 1000) * 0.25);
+          ctx.strokeStyle = withAlpha(PALETTE.amberMuted, 0.32);
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(0, 0, bandHeight * 0.44, 0, Math.PI * 2);
+          ctx.stroke();
+        } finally {
+          ctx.restore();
+        }
       }
 
       // Ceremonial dangerCoral seal badge ("镇庭首领") above/aligned with title
       const badgeFontSize = safeFontSize(14);
       const badgeText = '镇庭首领';
       const badgeFont = BOSS_BADGE_FONT;
-      ctx.font = badgeFont;
+      const badgeFontApplied = applyFontSafe(ctx, badgeFont);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       let badgeTextW = effect.cachedBadgeWidth;
@@ -13067,7 +13169,7 @@ export class BattleVfxDirector {
         effect.cachedBadgeFont !== badgeFont ||
         effect.cachedBadgeCtx !== ctx
       ) {
-        const measuredBadgeW = measureTextWidthExact(ctx, badgeText);
+        const measuredBadgeW = badgeFontApplied ? measureTextWidthExact(ctx, badgeText) : null;
         if (measuredBadgeW !== null) {
           badgeTextW = measuredBadgeW;
           effect.cachedBadgeWidth = measuredBadgeW;
@@ -13103,7 +13205,7 @@ export class BattleVfxDirector {
       }
 
       // 32px serif boss title (`event.label`)
-      ctx.font = BOSS_TITLE_FONT;
+      applyFontSafe(ctx, BOSS_TITLE_FONT);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const titleY = bandTop + bandHeight - 32;
@@ -13264,7 +13366,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.globalAlpha = composedAlpha;
-      ctx.font = font;
+      const fontApplied = applyFontSafe(ctx, font);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
@@ -13275,7 +13377,7 @@ export class BattleVfxDirector {
         callout.cachedFont !== font ||
         callout.cachedCtx !== ctx
       ) {
-        const measuredTextW = measureTextWidthExact(ctx, callout.text);
+        const measuredTextW = fontApplied ? measureTextWidthExact(ctx, callout.text) : null;
         if (measuredTextW !== null) {
           textW = measuredTextW;
           callout.cachedTextWidth = measuredTextW;
@@ -13412,10 +13514,12 @@ export class BattleVfxDirector {
         const textCenterX = emblemX + emblemSize * 0.5 + gap + textW * 0.5;
 
         // Dark ink backing circle so 1-bit WuXing emblem pops cleanly over bright facets
-        ctx.beginPath();
-        ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
-        ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
-        ctx.fill();
+        if (typeof ctx.beginPath === 'function' && typeof ctx.arc === 'function') {
+          ctx.beginPath();
+          ctx.arc(emblemX, 0, emblemSize * 0.56, 0, Math.PI * 2);
+          ctx.fillStyle = withAlpha(PALETTE.inkDeep, 0.88);
+          ctx.fill();
+        }
 
         drawElementEmblem(
           ctx,
