@@ -1215,7 +1215,7 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     expect(mixedMirror.resolveSelectedTargetIndex(mixedState.battle)).toBe(2);
   });
 
-  it('maintains 3-layer parity when bossState.bossUid sits at a non-first enemy slot (idx 0 Escort, idx 1 Boss)', () => {
+  it('maintains 2-layer (liveAdapter <-> strategy) parity when bossState.bossUid sits at a non-first enemy slot (idx 0 Escort, idx 1 Boss; sim gap tracked in [QA-Sim-NonFirstBossUid]) plus 3-layer step() parity for lead-slot Boss', () => {
     const targetSpecies = findUnboundNoCondSpecies();
     const baseRun = createRun(18404, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
@@ -1430,6 +1430,28 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     mirrorBossB.hasManualTargetSelection = true;
     const planBossB = decideBattleAction(stateBossDefault, mirrorBossB);
     expect(planBossB.simInput.type).not.toBe('attempt_pact');
+
+    // Note on Layer 1 (`src/sim/battle/combat.ts:isBossTargetEnemy`): on `main @ 97892f86`,
+    // `combat.ts` still resolves Boss identity from the lead non-null enemy slot rather than
+    // `battle.bossState?.bossUid` (filed as `[QA-Sim-NonFirstBossUid][P1]` to `@mon-core`/`@mon-boss`).
+    // Verify genuine 3-layer `step()` execution (zero `action_ignored`) on the canonical lead-slot
+    // Boss arrangement (`[bossIdx0, escortIdx1]`): escort at idx 1 pacts cleanly through real `step()`.
+    const leadBossState: RunState = {
+      ...stateBossDefault,
+      battle: {
+        ...stateBossDefault.battle!,
+        enemies: [bossIdx1, escortIdx0],
+        pactTargetUid: escortIdx0.uid,
+        pactFactors: escortDefaultFactors,
+      },
+    };
+    const mirrorLeadEscort = new BattleUiMirror();
+    mirrorLeadEscort.selectedTargetIndex = 1;
+    mirrorLeadEscort.hasManualTargetSelection = true;
+    const planLeadEscort = decideBattleAction(leadBossState, mirrorLeadEscort);
+    expect(planLeadEscort.simInput.type).toBe('attempt_pact');
+    const afterLeadEscortStep = step(leadBossState, planLeadEscort.simInput, CONTENT_PACK);
+    expect(afterLeadEscortStep.lastEvents.some((ev) => ev.type === 'action_ignored')).toBe(false);
   });
 
   it('Finding #6 [P2]: PASSIVE_PROBE_SCRIPT.readDom() parses real .nc-binding-bar DOM (normal ▼ 契修 -13% & compact ▼契-13%, target, condition pill, flee disabled, 第 N/M 层 badge) into verifyDomMatchesShadow', () => {

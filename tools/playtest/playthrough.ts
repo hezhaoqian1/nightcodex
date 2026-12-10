@@ -231,6 +231,7 @@ export function resolveBattleEntranceTimings(
 }
 
 export interface BattleEntryValidationTarget {
+  readonly seed?: number;
   readonly runLabel: string;
   readonly motion: MotionPreset;
   readonly battleEntries: readonly BattleEntryMetric[];
@@ -347,10 +348,50 @@ export interface PlayRunOnPageOptions {
   readonly targetFloor: number | null;
   readonly maxSteps: number;
   readonly screenshotsDir: string | null;
+  readonly initialWallStartMs?: number;
+  readonly initialHarnessPausedMs?: number;
   readonly initialCdpErrorOffset?: number;
   readonly initialCdpWarningOffset?: number;
   readonly initialProbeErrorOffset?: number;
   readonly midRunReloadOnce?: (ctx: MidRunReloadContext) => Promise<MidRunReloadHookResult>;
+}
+
+/**
+ * Safely resolves the first non-null enemy's `speciesId` from a possibly sparse `battle.enemies`
+ * array (e.g. `[undefined, enemyB]` after lead-slot compaction/holes).
+ */
+export function resolveLeadEnemySpeciesId(
+  enemies: readonly ({ readonly speciesId: string } | null | undefined)[] | null | undefined,
+): string {
+  if (!Array.isArray(enemies)) {
+    return '';
+  }
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i];
+    if (enemy != null && typeof enemy.speciesId === 'string') {
+      return enemy.speciesId;
+    }
+  }
+  return '';
+}
+
+/**
+ * Safely extracts all non-null enemy `speciesId` values from a possibly sparse `battle.enemies` array.
+ */
+export function extractEnemySpeciesIds(
+  enemies: readonly ({ readonly speciesId: string } | null | undefined)[] | null | undefined,
+): string[] {
+  if (!Array.isArray(enemies)) {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i];
+    if (enemy != null && typeof enemy.speciesId === 'string') {
+      out.push(enemy.speciesId);
+    }
+  }
+  return out;
 }
 
 export async function waitForAppReady(page: CdpPage, timeoutMs = 15000): Promise<DomSnapshot> {
@@ -791,36 +832,27 @@ export function validateBattleEntries(
     }
   }
   const round2 = (v: number): number => Math.round(v * 100) / 100;
-  const presentModes = new Set<MotionPreset>();
-  const nonBossDurations: Record<MotionPreset, number[]> = {
-    normal: [],
-    'os-reduced': [],
-    'ui-reduced': [],
-  };
-  const bossDurations: Record<MotionPreset, number[]> = {
-    normal: [],
-    'os-reduced': [],
-    'ui-reduced': [],
-  };
+  const mean = (vals: readonly number[]): number =>
+    vals.reduce((acc, v) => acc + v, 0) / vals.length;
 
-  const rawEntryCounts: Record<MotionPreset, number> = {
-    normal: 0,
-    'os-reduced': 0,
-    'ui-reduced': 0,
-  };
-  const lowHzFilteredCounts: Record<MotionPreset, number> = {
-    normal: 0,
-    'os-reduced': 0,
-    'ui-reduced': 0,
-  };
-  const presetHzSamples: Record<MotionPreset, number[]> = {
-    normal: [],
-    'os-reduced': [],
-    'ui-reduced': [],
-  };
+  interface ProcessedBattleRun {
+    readonly seed?: number;
+    readonly motion: MotionPreset;
+    readonly rawEntryCount: number;
+    readonly lowHzFilteredCount: number;
+    readonly hzSamples: readonly number[];
+    readonly nonBossDurations: readonly number[];
+    readonly bossDurations: readonly number[];
+  }
+  const processedRuns: ProcessedBattleRun[] = [];
 
   for (const run of runs) {
-    presentModes.add(run.motion);
+    const runHzSamples: number[] = [];
+    const runNonBossDurations: number[] = [];
+    const runBossDurations: number[] = [];
+    let runRawEntries = 0;
+    let runLowHzFiltered = 0;
+
     const rawRunMedianMs = run.framePacing?.medianMs;
     const hasRunMedian =
       typeof rawRunMedianMs === 'number' && Number.isFinite(rawRunMedianMs) && rawRunMedianMs > 0;
@@ -830,11 +862,11 @@ export function validateBattleEntries(
         ? resolveEffectiveMeasuredHz(run.framePacing)
         : 0;
     if (runEffectiveHz > 0) {
-      presetHzSamples[run.motion].push(runEffectiveHz);
+      runHzSamples.push(runEffectiveHz);
     }
 
     for (const entry of run.battleEntries) {
-      rawEntryCounts[run.motion] += 1;
+      runRawEntries += 1;
       const hasSegmentMedian =
         entry.segmentMedianMs !== undefined &&
         Number.isFinite(entry.segmentMedianMs) &&
@@ -912,10 +944,10 @@ export function validateBattleEntries(
       const isLowHz = !requireCanonical60Hz && measuredLowHz;
       const isLowHzForStall = !requireCanonical60Hz && measuredLowHzForStall;
       if (entryResolvedHz > 0) {
-        presetHzSamples[run.motion].push(entryResolvedHz);
+        runHzSamples.push(entryResolvedHz);
       }
       if (ownResolvedHz > 0) {
-        presetHzSamples[run.motion].push(ownResolvedHz);
+        runHzSamples.push(ownResolvedHz);
       }
       if (hasOwnEntryMedian && Number.isFinite(baselineMedianMs) && baselineMedianMs > 0) {
         const ownHz = ownResolvedHz;
@@ -989,152 +1021,233 @@ export function validateBattleEntries(
       // 120-frame startup cooldown; ALWAYS exclude `(segmentBattleIndex ?? battleIndex) === 1`
       // from cross-mode averages (never fall back to comparing single-battle cooldown runs).
       if (isLowHz && (entry.segmentBattleIndex ?? entry.battleIndex) === 1) {
-        lowHzFilteredCounts[run.motion] += 1;
+        runLowHzFiltered += 1;
         continue;
       }
       if (entry.isBoss) {
-        bossDurations[run.motion].push(entry.entranceDurationMs);
+        runBossDurations.push(entry.entranceDurationMs);
       } else {
-        nonBossDurations[run.motion].push(entry.entranceDurationMs);
+        runNonBossDurations.push(entry.entranceDurationMs);
       }
     }
+
+    processedRuns.push({
+      ...(typeof run.seed === 'number' && Number.isFinite(run.seed) ? { seed: run.seed } : {}),
+      motion: run.motion,
+      rawEntryCount: runRawEntries,
+      lowHzFilteredCount: runLowHzFiltered,
+      hzSamples: runHzSamples,
+      nonBossDurations: runNonBossDurations,
+      bossDurations: runBossDurations,
+    });
   }
 
   if (motionOption === 'both') {
-    const resolvePresetHzBounds = (
-      preset: MotionPreset,
-    ): {
-      readonly minHz: number;
-      readonly maxHz: number;
-      readonly hasLowHz: boolean;
-      readonly hasHighHz: boolean;
-    } | null => {
-      const hzVals = presetHzSamples[preset].filter((hz) => Number.isFinite(hz) && hz > 0);
-      if (hzVals.length === 0) return null;
-      return {
-        minHz: Math.min(...hzVals),
-        maxHz: Math.max(...hzVals),
-        hasLowHz: hzVals.some((hz) => hz < CANONICAL_MIN_60HZ),
-        hasHighHz: hzVals.some((hz) => hz >= CANONICAL_MIN_60HZ),
-      };
-    };
-    const presetsPresent: readonly MotionPreset[] = ['normal', 'os-reduced', 'ui-reduced'];
-    const boundsByPreset = new Map<MotionPreset, NonNullable<ReturnType<typeof resolvePresetHzBounds>>>();
-    for (const preset of presetsPresent) {
-      const b = resolvePresetHzBounds(preset);
-      if (b === null) {
-        if (rawEntryCounts[preset] > 0) {
-          errors.push(
-            `motion=both: ${preset} had ${rawEntryCounts[preset]} battle entry(ies) with unmeasured 0Hz frame pacing — non-comparable across refresh rates`,
-          );
-        }
-        continue;
-      }
-      boundsByPreset.set(preset, b);
-      const intraDriftPct = b.maxHz > 0 ? round2(((b.maxHz - b.minHz) / b.maxHz) * 100) : 0;
-      if (intraDriftPct >= 20 || (b.hasLowHz && b.hasHighHz)) {
-        errors.push(
-          `motion=both: intra-preset effectiveHz spread in ${preset} (${b.minHz}Hz..${b.maxHz}Hz, drift=${intraDriftPct}% — non-comparable across refresh rates)`,
-        );
-      }
-    }
-    const presetPairs: ReadonlyArray<readonly [MotionPreset, MotionPreset]> = [
-      ['normal', 'os-reduced'],
-      ['normal', 'ui-reduced'],
-      ['os-reduced', 'ui-reduced'],
-    ];
-    for (const [presetA, presetB] of presetPairs) {
-      const boundsA = boundsByPreset.get(presetA);
-      const boundsB = boundsByPreset.get(presetB);
-      if (boundsA === undefined || boundsB === undefined) continue;
-      const maxHz = Math.max(boundsA.maxHz, boundsB.maxHz);
-      const minHz = Math.min(boundsA.minHz, boundsB.minHz);
-      const driftPct = maxHz > 0 ? round2(((maxHz - minHz) / maxHz) * 100) : 0;
-      const crossesLowHz =
-        boundsA.hasLowHz !== boundsB.hasLowHz || boundsA.hasHighHz !== boundsB.hasHighHz;
-      if (driftPct >= 20 || crossesLowHz) {
-        errors.push(
-          `motion=both: cross-preset effectiveHz mismatch (${presetA} ${boundsA.minHz}..${boundsA.maxHz}Hz vs ${presetB} ${boundsB.minHz}..${boundsB.maxHz}Hz, drift=${driftPct}% — non-comparable across refresh rates)`,
-        );
-      }
-    }
-    const isCooldownOnlyMode = (preset: MotionPreset): boolean =>
-      rawEntryCounts[preset] > 0 &&
-      lowHzFilteredCounts[preset] === rawEntryCounts[preset] &&
-      nonBossDurations[preset].length === 0 &&
-      bossDurations[preset].length === 0;
-    const mean = (vals: readonly number[]): number =>
-      vals.reduce((acc, v) => acc + v, 0) / vals.length;
-
-    const validatePool = (
-      pool: Record<MotionPreset, number[]>,
-      poolLabel: 'normal' | 'boss',
+    const validateCrossMotionGroup = (
+      groupRuns: readonly ProcessedBattleRun[],
+      scopePrefix: string,
     ): void => {
-      if (pool.normal.length === 0) {
-        if (presentModes.has('normal') && !isCooldownOnlyMode('normal')) {
-          const otherPoolCounts: string[] = [];
-          if (pool['ui-reduced'].length > 0) {
-            otherPoolCounts.push(`ui-reduced=${pool['ui-reduced'].length}`);
-          }
-          if (pool['os-reduced'].length > 0) {
-            otherPoolCounts.push(`os-reduced=${pool['os-reduced'].length}`);
-          }
-          if (otherPoolCounts.length > 0) {
-            errors.push(
-              `motion=both: normal had 0 comparable ${poolLabel} battle entries to compare against other motion presets (${otherPoolCounts.join(', ')})`,
-            );
-          }
-        }
-        return;
-      }
-      const normalMean = mean(pool.normal);
+      const presentModes = new Set<MotionPreset>();
+      const rawEntryCounts: Record<MotionPreset, number> = {
+        normal: 0,
+        'os-reduced': 0,
+        'ui-reduced': 0,
+      };
+      const lowHzFilteredCounts: Record<MotionPreset, number> = {
+        normal: 0,
+        'os-reduced': 0,
+        'ui-reduced': 0,
+      };
+      const presetHzSamples: Record<MotionPreset, number[]> = {
+        normal: [],
+        'os-reduced': [],
+        'ui-reduced': [],
+      };
+      // Per-run macro means prevent `--verify-determinism` (2 normal runs vs 1 reduced run)
+      // or uneven battle counts across runs from skewing cross-motion comparisons.
+      const nonBossRunMeans: Record<MotionPreset, number[]> = {
+        normal: [],
+        'os-reduced': [],
+        'ui-reduced': [],
+      };
+      const bossRunMeans: Record<MotionPreset, number[]> = {
+        normal: [],
+        'os-reduced': [],
+        'ui-reduced': [],
+      };
 
-      if (presentModes.has('ui-reduced') && !isCooldownOnlyMode('ui-reduced')) {
-        if (pool['ui-reduced'].length === 0) {
-          errors.push(
-            `motion=both: ui-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
-          );
-        } else {
-          const uiMean = mean(pool['ui-reduced']);
-          if (!(uiMean < normalMean)) {
-            errors.push(
-              `motion=both: ui-reduced mean ${poolLabel} battle entrance (${round2(uiMean)}ms) is not strictly shorter than normal (${round2(normalMean)}ms)`,
-            );
-          }
+      for (const proc of groupRuns) {
+        presentModes.add(proc.motion);
+        rawEntryCounts[proc.motion] += proc.rawEntryCount;
+        lowHzFilteredCounts[proc.motion] += proc.lowHzFilteredCount;
+        presetHzSamples[proc.motion].push(...proc.hzSamples);
+        if (proc.nonBossDurations.length > 0) {
+          nonBossRunMeans[proc.motion].push(mean(proc.nonBossDurations));
+        }
+        if (proc.bossDurations.length > 0) {
+          bossRunMeans[proc.motion].push(mean(proc.bossDurations));
         }
       }
 
-      if (presentModes.has('os-reduced') && !isCooldownOnlyMode('os-reduced')) {
-        if (pool['os-reduced'].length === 0) {
-          errors.push(
-            `motion=both: os-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
-          );
-        } else {
-          const osMean = mean(pool['os-reduced']);
-          if (Math.abs(osMean - normalMean) > 150) {
+      const resolvePresetHzBounds = (
+        preset: MotionPreset,
+      ): {
+        readonly minHz: number;
+        readonly maxHz: number;
+        readonly hasLowHz: boolean;
+        readonly hasHighHz: boolean;
+      } | null => {
+        const hzVals = presetHzSamples[preset].filter((hz) => Number.isFinite(hz) && hz > 0);
+        if (hzVals.length === 0) return null;
+        return {
+          minHz: Math.min(...hzVals),
+          maxHz: Math.max(...hzVals),
+          hasLowHz: hzVals.some((hz) => hz < CANONICAL_MIN_60HZ),
+          hasHighHz: hzVals.some((hz) => hz >= CANONICAL_MIN_60HZ),
+        };
+      };
+      const presetsPresent: readonly MotionPreset[] = ['normal', 'os-reduced', 'ui-reduced'];
+      const boundsByPreset = new Map<
+        MotionPreset,
+        NonNullable<ReturnType<typeof resolvePresetHzBounds>>
+      >();
+      for (const preset of presetsPresent) {
+        const b = resolvePresetHzBounds(preset);
+        if (b === null) {
+          if (rawEntryCounts[preset] > 0) {
             errors.push(
-              `motion=both: os-reduced mean ${poolLabel} battle entrance (${round2(osMean)}ms) drifted >150ms from normal (${round2(normalMean)}ms)`,
+              `${scopePrefix}: ${preset} had ${rawEntryCounts[preset]} battle entry(ies) with unmeasured 0Hz frame pacing — non-comparable across refresh rates`,
             );
           }
+          continue;
         }
+        boundsByPreset.set(preset, b);
+        const intraDriftPct = b.maxHz > 0 ? round2(((b.maxHz - b.minHz) / b.maxHz) * 100) : 0;
+        if (intraDriftPct >= 20 || (b.hasLowHz && b.hasHighHz)) {
+          errors.push(
+            `${scopePrefix}: intra-preset effectiveHz spread in ${preset} (${b.minHz}Hz..${b.maxHz}Hz, drift=${intraDriftPct}% — non-comparable across refresh rates)`,
+          );
+        }
+      }
+      const presetPairs: ReadonlyArray<readonly [MotionPreset, MotionPreset]> = [
+        ['normal', 'os-reduced'],
+        ['normal', 'ui-reduced'],
+        ['os-reduced', 'ui-reduced'],
+      ];
+      for (const [presetA, presetB] of presetPairs) {
+        const boundsA = boundsByPreset.get(presetA);
+        const boundsB = boundsByPreset.get(presetB);
+        if (boundsA === undefined || boundsB === undefined) continue;
+        const maxHz = Math.max(boundsA.maxHz, boundsB.maxHz);
+        const minHz = Math.min(boundsA.minHz, boundsB.minHz);
+        const driftPct = maxHz > 0 ? round2(((maxHz - minHz) / maxHz) * 100) : 0;
+        const crossesLowHz =
+          boundsA.hasLowHz !== boundsB.hasLowHz || boundsA.hasHighHz !== boundsB.hasHighHz;
+        if (driftPct >= 20 || crossesLowHz) {
+          errors.push(
+            `${scopePrefix}: cross-preset effectiveHz mismatch (${presetA} ${boundsA.minHz}..${boundsA.maxHz}Hz vs ${presetB} ${boundsB.minHz}..${boundsB.maxHz}Hz, drift=${driftPct}% — non-comparable across refresh rates)`,
+          );
+        }
+      }
+      const isCooldownOnlyMode = (preset: MotionPreset): boolean =>
+        rawEntryCounts[preset] > 0 &&
+        lowHzFilteredCounts[preset] === rawEntryCounts[preset] &&
+        nonBossRunMeans[preset].length === 0 &&
+        bossRunMeans[preset].length === 0;
+
+      const validatePool = (
+        pool: Record<MotionPreset, number[]>,
+        poolLabel: 'normal' | 'boss',
+      ): void => {
+        if (pool.normal.length === 0) {
+          if (presentModes.has('normal') && !isCooldownOnlyMode('normal')) {
+            const otherPoolCounts: string[] = [];
+            if (pool['ui-reduced'].length > 0) {
+              otherPoolCounts.push(`ui-reduced=${pool['ui-reduced'].length}`);
+            }
+            if (pool['os-reduced'].length > 0) {
+              otherPoolCounts.push(`os-reduced=${pool['os-reduced'].length}`);
+            }
+            if (otherPoolCounts.length > 0) {
+              errors.push(
+                `${scopePrefix}: normal had 0 comparable ${poolLabel} battle entries to compare against other motion presets (${otherPoolCounts.join(', ')})`,
+              );
+            }
+          }
+          return;
+        }
+        const normalMean = mean(pool.normal);
+
+        if (presentModes.has('ui-reduced') && !isCooldownOnlyMode('ui-reduced')) {
+          if (pool['ui-reduced'].length === 0) {
+            errors.push(
+              `${scopePrefix}: ui-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
+            );
+          } else {
+            const uiMean = mean(pool['ui-reduced']);
+            if (!(uiMean < normalMean)) {
+              errors.push(
+                `${scopePrefix}: ui-reduced mean ${poolLabel} battle entrance (${round2(uiMean)}ms) is not strictly shorter than normal (${round2(normalMean)}ms)`,
+              );
+            }
+          }
+        }
+
+        if (presentModes.has('os-reduced') && !isCooldownOnlyMode('os-reduced')) {
+          if (pool['os-reduced'].length === 0) {
+            errors.push(
+              `${scopePrefix}: os-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
+            );
+          } else {
+            const osMean = mean(pool['os-reduced']);
+            if (Math.abs(osMean - normalMean) > 150) {
+              errors.push(
+                `${scopePrefix}: os-reduced mean ${poolLabel} battle entrance (${round2(osMean)}ms) drifted >150ms from normal (${round2(normalMean)}ms)`,
+              );
+            }
+          }
+        }
+      };
+
+      const hasNormalEntries = nonBossRunMeans.normal.length > 0 || bossRunMeans.normal.length > 0;
+      if (hasNormalEntries) {
+        // Validate BOTH non-boss and boss pools independently whenever present so a regressed
+        // ui-reduced boss entrance can never hide behind passing non-boss battles!
+        validatePool(nonBossRunMeans, 'normal');
+        validatePool(bossRunMeans, 'boss');
+      } else if (
+        presentModes.has('normal') &&
+        !isCooldownOnlyMode('normal') &&
+        (nonBossRunMeans['ui-reduced'].length > 0 ||
+          bossRunMeans['ui-reduced'].length > 0 ||
+          nonBossRunMeans['os-reduced'].length > 0 ||
+          bossRunMeans['os-reduced'].length > 0)
+      ) {
+        errors.push(`${scopePrefix}: normal had 0 battle entries to compare against other motion presets`);
       }
     };
 
-    const hasNormalEntries = nonBossDurations.normal.length > 0 || bossDurations.normal.length > 0;
-    if (hasNormalEntries) {
-      // Validate BOTH non-boss and boss pools independently whenever present so a regressed
-      // ui-reduced boss entrance can never hide behind passing non-boss battles!
-      validatePool(nonBossDurations, 'normal');
-      validatePool(bossDurations, 'boss');
-    } else if (
-      presentModes.has('normal') &&
-      !isCooldownOnlyMode('normal') &&
-      (nonBossDurations['ui-reduced'].length > 0 ||
-        bossDurations['ui-reduced'].length > 0 ||
-        nonBossDurations['os-reduced'].length > 0 ||
-        bossDurations['os-reduced'].length > 0)
-    ) {
-      errors.push('motion=both: normal had 0 battle entries to compare against other motion presets');
+    const distinctSeeds: number[] = [];
+    const seenSeeds = new Set<number>();
+    for (const proc of processedRuns) {
+      if (proc.seed !== undefined && !seenSeeds.has(proc.seed)) {
+        seenSeeds.add(proc.seed);
+        distinctSeeds.push(proc.seed);
+      }
+    }
+    if (distinctSeeds.length >= 2) {
+      for (const seed of distinctSeeds) {
+        validateCrossMotionGroup(
+          processedRuns.filter((proc) => proc.seed === seed),
+          `motion=both (seed=${seed})`,
+        );
+      }
+      const unseededRuns = processedRuns.filter((proc) => proc.seed === undefined);
+      if (unseededRuns.length > 0) {
+        validateCrossMotionGroup(unseededRuns, 'motion=both (unseeded)');
+      }
+    } else {
+      validateCrossMotionGroup(processedRuns, 'motion=both');
     }
   }
 
@@ -1597,7 +1710,15 @@ export async function captureTaggedScreenshot(
  */
 export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<PlaythroughSummary> {
   const { page } = options;
-  const wallStart = Date.now();
+  const wallStart =
+    typeof options.initialWallStartMs === 'number' && Number.isFinite(options.initialWallStartMs)
+      ? options.initialWallStartMs
+      : Date.now();
+  const initialHarnessPausedMs =
+    typeof options.initialHarnessPausedMs === 'number' &&
+    Number.isFinite(options.initialHarnessPausedMs)
+      ? Math.max(0, options.initialHarnessPausedMs)
+      : 0;
   let screenshotPausedMs = 0;
   let canvasCheckPausedMs = 0;
   let layoutCheckPausedMs = 0;
@@ -1906,7 +2027,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
       await beginBattleEntry(page, expectedTotalMs, exactHudThresholdMs, {
         floor: nextShadow.floor,
         isBoss,
-        speciesId: nextShadow.battle?.enemies[0]?.speciesId ?? '',
+        speciesId: resolveLeadEnemySpeciesId(nextShadow.battle?.enemies),
         expectedInputUnlockMs,
       });
     }
@@ -2051,7 +2172,7 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
         floor: nextShadow.floor,
         encounterId,
         tier,
-        enemySpeciesIds: (nextShadow.battle?.enemies ?? []).map((e) => e.speciesId),
+        enemySpeciesIds: extractEnemySpeciesIds(nextShadow.battle?.enemies),
         hasBossState: nextShadow.battle?.bossState != null,
         bossArchetypeId: nextShadow.battle?.bossState?.archetypeId ?? null,
         partyHpBefore: prevShadow.party.members.map((m) => m.hp),
@@ -2446,10 +2567,15 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     activeBattleTracker = null;
   }
 
-  const wallDurationMs = Date.now() - wallStart;
+  const wallDurationMs = Math.max(0, Date.now() - wallStart);
   const gameplayWallDurationMs = Math.max(
     0,
-    wallDurationMs - screenshotPausedMs - canvasCheckPausedMs - layoutCheckPausedMs - reloadPausedMs,
+    wallDurationMs -
+      screenshotPausedMs -
+      canvasCheckPausedMs -
+      layoutCheckPausedMs -
+      reloadPausedMs -
+      initialHarnessPausedMs,
   );
 
   return {
