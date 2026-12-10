@@ -2032,4 +2032,187 @@ describe('Emblem offscreen bitmap LRU cache pipeline', () => {
       }
     }
   });
+
+  it('[R84-3] guards minimal save/restore-only and incomplete vector ctx stubs across all 5 emblem entry points without throwing, calling save/restore, or mutating cache stats', () => {
+    const requiredVectorMethods = [
+      'save',
+      'restore',
+      'translate',
+      'beginPath',
+      'moveTo',
+      'lineTo',
+      'closePath',
+      'stroke',
+      'fill',
+      'arc',
+      'fillRect',
+      'strokeRect',
+    ] as const;
+
+    const makeStub = (
+      included: readonly string[],
+      extra?: Record<string, unknown>,
+    ): {
+      readonly ctx: CanvasRenderingContext2D;
+      readonly getSaveCalls: () => number;
+      readonly getRestoreCalls: () => number;
+    } => {
+      let saveCalls = 0;
+      let restoreCalls = 0;
+      const noop = (): void => {};
+      const obj: Record<string, unknown> = { ...(extra ?? {}) };
+      for (const method of included) {
+        if (method === 'save') {
+          obj.save = () => {
+            saveCalls += 1;
+          };
+        } else if (method === 'restore') {
+          obj.restore = () => {
+            restoreCalls += 1;
+          };
+        } else {
+          obj[method] = noop;
+        }
+      }
+      return {
+        ctx: obj as unknown as CanvasRenderingContext2D,
+        getSaveCalls: () => saveCalls,
+        getRestoreCalls: () => restoreCalls,
+      };
+    };
+
+    const callAllFive = (ctx: CanvasRenderingContext2D, bypassCache = false): void => {
+      const opts = bypassCache ? { bypassCache: true } : undefined;
+      drawClanEmblem(ctx, 'corrode', 32, 32, 24, opts);
+      drawClanEmblem(ctx, 'seal', 32, 32, 24, opts);
+      drawElementEmblem(ctx, 'fire', 32, 32, 24, opts);
+      drawRoomMarker(ctx, 'boss', 32, 32, 24, opts);
+      drawRoomMarker(ctx, 'vault', 32, 32, 24, opts);
+      drawStatusGlyph(ctx, 'shield', 32, 32, 24, opts);
+      drawRelicCategoryEmblem(ctx, 'dungeon', 32, 32, 24, opts);
+      drawRelicCategoryEmblem(ctx, 'pact', 32, 32, 24, opts);
+    };
+
+    const buildInvalidStubs = () => [
+      { label: 'save/restore only', stub: makeStub(['save', 'restore']) },
+      {
+        label: 'save/restore + drawImage only',
+        stub: makeStub(['save', 'restore'], { drawImage: () => {} }),
+      },
+      { label: 'save/restore/translate only', stub: makeStub(['save', 'restore', 'translate']) },
+      ...requiredVectorMethods.map((missing) => ({
+        label: `missing ${missing}`,
+        stub: makeStub(requiredVectorMethods.filter((m) => m !== missing)),
+      })),
+    ];
+
+    // 1. OffscreenCanvas mode (cold & bypassCache)
+    activeOffscreenStub = installOffscreenCanvasStub();
+    for (const { label, stub } of buildInvalidStubs()) {
+      expect(() => callAllFive(stub.ctx, false), `OffscreenCanvas mode (${label})`).not.toThrow();
+      expect(() => callAllFive(stub.ctx, true), `bypassCache mode (${label})`).not.toThrow();
+      expect(stub.getSaveCalls(), `saveCalls (${label})`).toBe(0);
+      expect(stub.getRestoreCalls(), `restoreCalls (${label})`).toBe(0);
+    }
+    expect(activeOffscreenStub.canvases.length).toBe(0);
+    expect(getEmblemCacheStats()).toEqual({
+      size: 0,
+      maxEntries: MAX_EMBLEM_CACHE_ENTRIES,
+      bytes: 0,
+      maxBytes: MAX_EMBLEM_CACHE_BYTES,
+      hits: 0,
+      misses: 0,
+    });
+
+    // 2. Partial offCtx lacking a required vector method (e.g. strokeRect) is rejected cleanly before offCtx.save()
+    const partialOffDest = createMockCanvas2D();
+    const prevOffDesc = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    let partialOffSaveCalls = 0;
+    let partialOffZeroed = false;
+    class PartialOffCtxCanvas {
+      private _w: number;
+      private _h: number;
+      constructor(w: number, h: number) {
+        this._w = w;
+        this._h = h;
+      }
+      get width() {
+        return this._w;
+      }
+      set width(v: number) {
+        this._w = v;
+        if (v === 0 && this._h === 0) partialOffZeroed = true;
+      }
+      get height() {
+        return this._h;
+      }
+      set height(v: number) {
+        this._h = v;
+        if (this._w === 0 && v === 0) partialOffZeroed = true;
+      }
+      getContext(type: string) {
+        if (type !== '2d') return null;
+        return {
+          save: () => {
+            partialOffSaveCalls += 1;
+          },
+          restore: () => {},
+          translate: () => {},
+          scale: () => {},
+          beginPath: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          closePath: () => {},
+          stroke: () => {},
+          fill: () => {},
+          arc: () => {},
+          fillRect: () => {},
+          // Intentionally omits strokeRect
+        };
+      }
+    }
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      writable: true,
+      value: PartialOffCtxCanvas,
+    });
+    try {
+      expect(() => drawClanEmblem(partialOffDest.ctx, 'seal', 32, 32, 24)).not.toThrow();
+      expect(partialOffSaveCalls).toBe(0);
+      expect(partialOffZeroed).toBe(true);
+      expect(partialOffDest.paintOps.length).toBeGreaterThan(0);
+      expect(partialOffDest.drawImages.length).toBe(0);
+      expect(partialOffDest.getSaveDepth()).toBe(0);
+      expect(getEmblemCacheStats().size).toBe(0);
+    } finally {
+      if (prevOffDesc === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+      } else {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffDesc);
+      }
+    }
+
+    // 3. Direct vector mode (OffscreenCanvas === null)
+    activeOffscreenStub.restore();
+    activeOffscreenStub = null;
+    const prevNullDesc = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      writable: true,
+      value: null,
+    });
+    try {
+      for (const { label, stub } of buildInvalidStubs()) {
+        expect(() => callAllFive(stub.ctx), `OffscreenCanvas=null (${label})`).not.toThrow();
+        expect(stub.getSaveCalls(), `saveCalls null-offscreen (${label})`).toBe(0);
+        expect(stub.getRestoreCalls(), `restoreCalls null-offscreen (${label})`).toBe(0);
+      }
+    } finally {
+      if (prevNullDesc === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+      } else {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevNullDesc);
+      }
+    }
+  });
 });

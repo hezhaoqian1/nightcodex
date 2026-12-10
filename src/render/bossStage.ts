@@ -326,6 +326,26 @@ const envelopeAlpha = (age: number, dur: number, inMs: number, outStart: number)
   const t = clamp((age - outStart) / Math.max(1, dur - outStart), 0, 1);
   return clamp(1 - (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 * 0.5), 0, 1);
 };
+const hasBasicCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D =>
+  typeof ctx === 'object' &&
+  ctx !== null &&
+  typeof ctx.save === 'function' &&
+  typeof ctx.restore === 'function' &&
+  typeof ctx.beginPath === 'function' &&
+  typeof ctx.moveTo === 'function' &&
+  typeof ctx.lineTo === 'function' &&
+  typeof ctx.closePath === 'function' &&
+  typeof ctx.fill === 'function' &&
+  typeof ctx.stroke === 'function' &&
+  typeof ctx.fillRect === 'function' &&
+  typeof ctx.strokeRect === 'function' &&
+  typeof ctx.fillText === 'function';
+const hasOverlayCanvasContext = (ctx: CanvasRenderingContext2D | null | undefined): ctx is CanvasRenderingContext2D =>
+  hasBasicCanvasContext(ctx) &&
+  typeof ctx.translate === 'function' &&
+  typeof ctx.scale === 'function' &&
+  typeof ctx.rotate === 'function' &&
+  typeof ctx.arc === 'function';
 const readBaseAlpha = (ctx: CanvasRenderingContext2D): number =>
   typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha) ? clamp(ctx.globalAlpha, 0, 1) : 1;
 const setDash = (ctx: CanvasRenderingContext2D, segs: number[]): void => {
@@ -441,7 +461,7 @@ function stripDeadClearAddsClause(label: string): string {
 export function drawBossHudBar(
   ctx: CanvasRenderingContext2D, view: BossStageHudView, timeSec: number, reducedMotion: boolean, viewportWidth: number = VIEWPORT.width,
 ): void {
-  if (!ctx || !view) return;
+  if (!hasBasicCanvasContext(ctx) || !view) return;
   const safeTime = Number.isFinite(timeSec) ? timeSec : 0;
   const layout = resolveBossHudLayout(viewportWidth);
   const maxHp = Math.max(1, nonNegInt(view.maxHp, 1)); const hp = clamp(nonNegInt(view.hp, 0), 0, maxHp);
@@ -695,7 +715,7 @@ export function drawBossEntranceWarning(
   ctx: CanvasRenderingContext2D, archetypeId: BossStageArchetypeId | string, timeSec: number,
   reducedMotion: boolean, width: number = VIEWPORT.width, height: number = VIEWPORT.height, alpha = 1,
 ): void {
-  if (!ctx || !Number.isFinite(alpha) || alpha <= 0.005 || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  if (!hasBasicCanvasContext(ctx) || !Number.isFinite(alpha) || alpha <= 0.005 || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
   const safeTime = Number.isFinite(timeSec) ? timeSec : 0;
   const archKey = typeof archetypeId === 'string' ? archetypeId : '';
   if (strCache.entArch !== archKey || strCache.entWarn.length === 0) {
@@ -1013,7 +1033,7 @@ export class BossStageDirector {
   }
 
   public drawOverlay(ctx: CanvasRenderingContext2D, width: number = VIEWPORT.width, height: number = VIEWPORT.height): void {
-    if (!ctx || !this.isActive() || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+    if (!hasOverlayCanvasContext(ctx) || !this.isActive() || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
     ctx.save();
     try {
       setDash(ctx, DASH_EMPTY);

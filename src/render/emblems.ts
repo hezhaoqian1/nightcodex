@@ -150,13 +150,23 @@ function assertNever(_value: never): void {
   void _value;
 }
 
-function isValidCanvasContext(ctx: CanvasRenderingContext2D): boolean {
+function isValidCanvasContext(ctx: EmblemDrawContext | null | undefined): ctx is EmblemDrawContext {
   return (
     ctx !== null &&
     ctx !== undefined &&
     typeof ctx === 'object' &&
     typeof ctx.save === 'function' &&
-    typeof ctx.restore === 'function'
+    typeof ctx.restore === 'function' &&
+    typeof ctx.translate === 'function' &&
+    typeof ctx.beginPath === 'function' &&
+    typeof ctx.moveTo === 'function' &&
+    typeof ctx.lineTo === 'function' &&
+    typeof ctx.closePath === 'function' &&
+    typeof ctx.stroke === 'function' &&
+    typeof ctx.fill === 'function' &&
+    typeof ctx.arc === 'function' &&
+    typeof ctx.fillRect === 'function' &&
+    typeof ctx.strokeRect === 'function'
   );
 }
 
@@ -364,10 +374,7 @@ function drawCachedEmblem<T extends string>(
     return;
   }
   if (
-    !offCtx ||
-    typeof offCtx.save !== 'function' ||
-    typeof offCtx.restore !== 'function' ||
-    typeof offCtx.translate !== 'function' ||
+    !isValidCanvasContext(offCtx) ||
     (scaleFactor !== 1 && typeof offCtx.scale !== 'function')
   ) {
     releaseOffscreenCanvas(offCanvas);

@@ -638,6 +638,143 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
       }
       expect(rec.getSaveDepth()).toBe(0);
     });
+
+    it('[R84-3] guards drawBossHudBar, drawBossEntranceWarning, and BossStageDirector.drawOverlay against minimal save/restore-only and incomplete Canvas2D stubs', () => {
+      const basicMethods = [
+        'save',
+        'restore',
+        'beginPath',
+        'moveTo',
+        'lineTo',
+        'closePath',
+        'fill',
+        'stroke',
+        'fillRect',
+        'strokeRect',
+        'fillText',
+      ] as const;
+      const overlayOnlyMethods = ['translate', 'scale', 'rotate', 'arc'] as const;
+
+      const makeStub = (included: readonly string[]) => {
+        let saveCalls = 0;
+        let restoreCalls = 0;
+        const noop = (): void => {};
+        const obj: Record<string, unknown> = { globalAlpha: 1 };
+        for (const method of included) {
+          if (method === 'save') {
+            obj.save = () => {
+              saveCalls += 1;
+            };
+          } else if (method === 'restore') {
+            obj.restore = () => {
+              restoreCalls += 1;
+            };
+          } else {
+            obj[method] = noop;
+          }
+        }
+        return {
+          ctx: obj as unknown as CanvasRenderingContext2D,
+          getSaveCalls: () => saveCalls,
+          getRestoreCalls: () => restoreCalls,
+        };
+      };
+
+      const makeActiveDirector = (): BossStageDirector => {
+        const dir = new BossStageDirector();
+        dir.triggerPhaseChange({
+          fromPhase: 1,
+          toPhase: 2,
+          phaseTitle: '开窑焚火',
+          detailTag: '火力转相',
+          bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        });
+        dir.triggerElementShift({
+          fromElement: 'earth',
+          toElement: 'fire',
+          bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        });
+        dir.triggerSummonArrival({
+          speciesName: '淤蚀兽',
+          slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[1],
+        });
+        dir.triggerChargeInterrupt({
+          ultimateName: '窑烬焚坛',
+          selfDamage: 24,
+          vulnerableApplied: 1,
+          bossPos: BATTLE_STAGE_SLOTS.foeFront,
+        });
+        dir.triggerUltimateUnleashed({
+          archetypeId: 'f3_abyss',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          totalDamage: 30,
+          targetsHit: 2,
+        });
+        dir.update(220);
+        return dir;
+      };
+
+      const hudView = makeBossHudView();
+      const activeDir = makeActiveDirector();
+
+      // 1. Minimal { save() {}, restore() {} } stub across all 3 draw entry points -> no throw, 0 save/restore calls
+      const minHudStub = makeStub(['save', 'restore']);
+      expect(() => drawBossHudBar(minHudStub.ctx, hudView, 0.5, false, 1280)).not.toThrow();
+      expect(minHudStub.getSaveCalls()).toBe(0);
+      expect(minHudStub.getRestoreCalls()).toBe(0);
+
+      const minWarnStub = makeStub(['save', 'restore']);
+      expect(() =>
+        drawBossEntranceWarning(minWarnStub.ctx, 'f3_abyss', 0.5, false, 1280, 720, 1),
+      ).not.toThrow();
+      expect(minWarnStub.getSaveCalls()).toBe(0);
+      expect(minWarnStub.getRestoreCalls()).toBe(0);
+
+      const minOverlayStub = makeStub(['save', 'restore']);
+      expect(() => activeDir.drawOverlay(minOverlayStub.ctx, 1280, 720)).not.toThrow();
+      expect(minOverlayStub.getSaveCalls()).toBe(0);
+      expect(minOverlayStub.getRestoreCalls()).toBe(0);
+
+      // 2. Omitting any single basic Canvas2D method guards cleanly across all 3 entry points
+      for (const missing of basicMethods) {
+        const partial = makeStub(basicMethods.filter((m) => m !== missing));
+        expect(() => drawBossHudBar(partial.ctx, hudView, 0.5, false, 1280), `HUD missing ${missing}`).not.toThrow();
+        expect(
+          () => drawBossEntranceWarning(partial.ctx, 'f3_abyss', 0.5, false, 1280, 720, 1),
+          `Warning missing ${missing}`,
+        ).not.toThrow();
+        expect(() => activeDir.drawOverlay(partial.ctx, 1280, 720), `Overlay missing ${missing}`).not.toThrow();
+        expect(partial.getSaveCalls(), `saveCalls missing ${missing}`).toBe(0);
+        expect(partial.getRestoreCalls(), `restoreCalls missing ${missing}`).toBe(0);
+      }
+
+      // 3. Omitting any overlay-required transform/arc method guards BossStageDirector.drawOverlay cleanly
+      const allOverlayMethods = [...basicMethods, ...overlayOnlyMethods];
+      for (const missing of overlayOnlyMethods) {
+        const partialOverlay = makeStub(allOverlayMethods.filter((m) => m !== missing));
+        expect(
+          () => activeDir.drawOverlay(partialOverlay.ctx, 1280, 720),
+          `Overlay missing ${missing}`,
+        ).not.toThrow();
+        expect(partialOverlay.getSaveCalls(), `overlay saveCalls missing ${missing}`).toBe(0);
+        expect(partialOverlay.getRestoreCalls(), `overlay restoreCalls missing ${missing}`).toBe(0);
+      }
+
+      // 4. Valid minimal Canvas2D stub (omitting optional setLineDash/measureText/strokeText/rect/clip) renders cleanly
+      const validBasicStub = makeStub(basicMethods);
+      expect(() => drawBossHudBar(validBasicStub.ctx, hudView, 0.5, false, 1280)).not.toThrow();
+      expect(() =>
+        drawBossEntranceWarning(validBasicStub.ctx, 'f3_abyss', 0.5, false, 1280, 720, 1),
+      ).not.toThrow();
+      expect(validBasicStub.getSaveCalls()).toBeGreaterThan(0);
+      expect(validBasicStub.getSaveCalls()).toBe(validBasicStub.getRestoreCalls());
+
+      const validOverlayStub = makeStub(allOverlayMethods);
+      expect(() => activeDir.drawOverlay(validOverlayStub.ctx, 1280, 720)).not.toThrow();
+      expect(validOverlayStub.getSaveCalls()).toBeGreaterThan(0);
+      expect(validOverlayStub.getSaveCalls()).toBe(validOverlayStub.getRestoreCalls());
+    });
   });
 
   describe('2. battleEntrance.ts (P1-3, P1-4, P2-3, P2-4)', () => {
