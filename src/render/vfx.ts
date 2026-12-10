@@ -10227,8 +10227,9 @@ export class BattleVfxDirector {
       effect.ageMs <= holdMs
         ? 0
         : clamp((effect.ageMs - holdMs) / Math.max(1, effect.durationMs - holdMs), 0, 1);
-    const e = this.isReducedStimulus() ? 0.45 : easeOutCubic(t);
-    const stimulusScale = this.isReducedStimulus() ? OS_REDUCED_STIMULUS_FLASH_FACTOR : 1;
+    const isCalmStimulus = this.isReducedStimulus();
+    const e = isCalmStimulus ? 0.45 : easeOutCubic(t);
+    const stimulusScale = isCalmStimulus ? OS_REDUCED_STIMULUS_FLASH_FACTOR : 1;
     const alpha = (1 - easeOutQuad(t)) * stimulusScale;
     if (alpha <= 0.01) return;
 
@@ -10240,7 +10241,7 @@ export class BattleVfxDirector {
     try {
       ctx.translate(effect.x, effect.y);
 
-      const suppressFlare = effect.suppressCoreFlare === true;
+      const suppressFlare = effect.suppressCoreFlare === true || isCalmStimulus;
       const coreColor = suppressFlare
         ? effect.secondaryColor !== WARM_IVORY_GLOW
           ? effect.secondaryColor
@@ -10270,6 +10271,13 @@ export class BattleVfxDirector {
           ctx.fillStyle = withAlpha(coreColor, alpha * 0.45);
           ctx.fill();
         }
+      } else if (isCalmStimulus) {
+        // Soft damped non-ivory core circle under reducedStimulus: 0 #FFF6DF, 0 radial glare,
+        // 1 gentle fill preserving comfortFills === fullFills and steady-state/live-toggle parity.
+        ctx.beginPath();
+        ctx.arc(0, 0, coreR * 0.52, 0, Math.PI * 2);
+        ctx.fillStyle = withAlpha(coreColor, alpha * 0.24);
+        ctx.fill();
       }
 
       // Crisp bright inner core ring
