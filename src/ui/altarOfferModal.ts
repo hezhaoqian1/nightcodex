@@ -11,7 +11,7 @@
  *   shortcut events cleanly, and cleans up every DOM node & listener in `destroy()`.
  */
 
-import { hasHigherVisibleDialog } from './dialogLayering';
+import { hasHigherVisibleDialog, isVisibleConnectedEditable } from './dialogLayering';
 
 export type AltarModalKind = 'vitality_pact' | 'charge_pact' | 'sight_pact';
 
@@ -295,7 +295,7 @@ export function mountAltarOfferModal(
     const activeEl = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     if (
       isEditableEventTarget(event.target) ||
-      isEditableEventTarget(activeEl) ||
+      isVisibleConnectedEditable(activeEl) ||
       hasHigherOpenDialog()
     ) {
       return;

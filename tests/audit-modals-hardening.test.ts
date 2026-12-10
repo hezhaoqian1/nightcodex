@@ -10,6 +10,10 @@ import { buildBaseCampView } from '../src/ui/baseCampView';
 import { mountChronicleModal } from '../src/ui/chronicleModal';
 import { mountCodexModal } from '../src/ui/codexModal';
 import {
+  hasHigherVisibleDialog,
+  isVisibleConnectedEditable,
+} from '../src/ui/dialogLayering';
+import {
   mountEliteTrialModal,
   type EliteTrialModalView,
 } from '../src/ui/eliteTrialModal';
@@ -1908,5 +1912,356 @@ describe('Audit 3ac64cc7 [P1-1]: unified dialogLayering across all 10 modals (de
     ).toEqual(NOT_INTERCEPTED);
     expect(onTrialChoice).not.toHaveBeenCalled();
     eliteTrial.destroy();
+  });
+});
+
+describe('Audit c43eacc6 [P1-5] & [P2-1]: shared isVisibleConnectedEditable, hideSilently focus cleanup, and dialogLayering disconnected/cross-root guards', () => {
+  it('[P1-5] 5 exploration modals + pactReplaceModal are NOT deadlocked by hidden-container or detached <input> in document.activeElement', () => {
+    activeDom = installFakeDom();
+
+    const hiddenWrap = new FakeElement('div');
+    hiddenWrap.hidden = true;
+    const hiddenAncestorInput = new FakeElement('input');
+    hiddenWrap.appendChild(hiddenAncestorInput);
+    activeDom.host.appendChild(hiddenWrap);
+
+    const selfHiddenInput = new FakeElement('textarea');
+    selfHiddenInput.hidden = true;
+    activeDom.host.appendChild(selfHiddenInput);
+
+    const detachedInput = new FakeElement('input');
+    expect(detachedInput.isConnected).toBe(false);
+
+    const staleInputs = [
+      { label: 'hidden-ancestor <input>', el: hiddenAncestorInput },
+      { label: 'self-hidden <textarea>', el: selfHiddenInput },
+      { label: 'detached <input>', el: detachedInput },
+    ] as const;
+
+    for (const { label, el } of staleInputs) {
+      // 1. sanctuaryModal
+      const onSanctuaryChoice = vi.fn();
+      const sanctuary = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+        onChoose: onSanctuaryChoice,
+      });
+      sanctuary.update(makeSanctuaryPrompt());
+      el.focus();
+      expect(
+        activeDom.dispatchWindowKeyDown({
+          key: '1',
+          code: 'Digit1',
+          target: activeDom.host as unknown as EventTarget,
+        }).defaultPrevented,
+        `sanctuary Digit1 with ${label}`,
+      ).toBe(true);
+      expect(onSanctuaryChoice).toHaveBeenCalledWith('kindle');
+      sanctuary.destroy();
+
+      // 2. vaultOfferModal
+      const onVaultChoice = vi.fn();
+      const vault = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+        onChoose: onVaultChoice,
+      });
+      vault.update(makeVaultPrompt());
+      el.focus();
+      expect(
+        activeDom.dispatchWindowKeyDown({
+          key: '1',
+          code: 'Digit1',
+          target: activeDom.host as unknown as EventTarget,
+        }).defaultPrevented,
+        `vault Digit1 with ${label}`,
+      ).toBe(true);
+      expect(onVaultChoice).toHaveBeenCalledWith('plunder');
+      vault.destroy();
+
+      // 3. altarOfferModal
+      const onAltarChoice = vi.fn();
+      const altar = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+        onChoose: onAltarChoice,
+      });
+      altar.update(makeAltarOffer());
+      el.focus();
+      expect(
+        activeDom.dispatchWindowKeyDown({
+          key: '1',
+          code: 'Digit1',
+          target: activeDom.host as unknown as EventTarget,
+        }).defaultPrevented,
+        `altar Digit1 with ${label}`,
+      ).toBe(true);
+      expect(onAltarChoice).toHaveBeenCalledWith('offer');
+      altar.destroy();
+
+      // 4. eliteTrialModal
+      const onTrialChoice = vi.fn();
+      const eliteTrial = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+        onChoose: onTrialChoice,
+      });
+      eliteTrial.update(makeEliteTrial());
+      el.focus();
+      expect(
+        activeDom.dispatchWindowKeyDown({
+          key: '1',
+          code: 'Digit1',
+          target: activeDom.host as unknown as EventTarget,
+        }).defaultPrevented,
+        `eliteTrial Digit1 with ${label}`,
+      ).toBe(true);
+      expect(onTrialChoice).toHaveBeenCalledWith('accept');
+      eliteTrial.destroy();
+
+      // 5. shrineOfferModal
+      const onShrinePick = vi.fn();
+      const onShrineSkip = vi.fn();
+      const shrine = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+        onPick: onShrinePick,
+        onSkip: onShrineSkip,
+      });
+      shrine.update(makeShrineOffer());
+      el.focus();
+      expect(
+        activeDom.dispatchWindowKeyDown({
+          key: '1',
+          code: 'Digit1',
+          target: activeDom.host as unknown as EventTarget,
+        }).defaultPrevented,
+        `shrine Digit1 with ${label}`,
+      ).toBe(true);
+      expect(onShrinePick).toHaveBeenCalledWith(0);
+      el.focus();
+      expect(
+        activeDom.dispatchWindowKeyDown({
+          key: 'Escape',
+          code: 'Escape',
+          target: activeDom.host as unknown as EventTarget,
+        }).defaultPrevented,
+        `shrine Escape with ${label}`,
+      ).toBe(true);
+      expect(onShrineSkip).toHaveBeenCalledTimes(1);
+      shrine.destroy();
+
+      // 6. pactReplaceModal (reuses shared isVisibleConnectedEditable)
+      const onSelectSlot = vi.fn();
+      const pact = mountPactReplaceModal(activeDom.host as unknown as HTMLElement, {
+        onSelectSlot,
+        onCancel: vi.fn(),
+      });
+      pact.open(makePactReplaceRequest());
+      el.focus();
+      expect(
+        activeDom.dispatchWindowKeyDown({
+          key: '2',
+          code: 'Digit2',
+          target: activeDom.host as unknown as EventTarget,
+        }).defaultPrevented,
+        `pactReplace Digit2 with ${label}`,
+      ).toBe(true);
+      expect(onSelectSlot).toHaveBeenCalledWith(0, 1);
+      pact.destroy();
+    }
+  });
+
+  it('[P1-5] codexModal and chronicleModal hideSilently() blur internal focused inputs when external previouslyFocused is null or detached', () => {
+    activeDom = installFakeDom();
+
+    // 1. codexModal: previouslyFocused === null -> close() and update(null) must blur searchInput
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, vi.fn(), {
+      persistSkipState: false,
+    });
+    activeDom.doc.activeElement = null;
+    codex.open(makeCodexView());
+    const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+    expect(searchInput).toBeTruthy();
+    searchInput.focus();
+    expect(activeDom.doc.activeElement).toBe(searchInput);
+
+    codex.close();
+    expect(activeDom.doc.activeElement === null, 'codex close() with null previouslyFocused blurs searchInput').toBe(true);
+
+    // Also via update(null) direct hideSilently() path
+    activeDom.doc.activeElement = null;
+    codex.open(makeCodexView());
+    searchInput.focus();
+    codex.update(null as unknown as CodexView);
+    expect(activeDom.doc.activeElement === null, 'codex update(null) with null previouslyFocused blurs searchInput').toBe(true);
+
+    // 2. codexModal: detached previouslyFocused -> blur searchInput
+    const detachedOpener = new FakeElement('button');
+    activeDom.host.appendChild(detachedOpener);
+    detachedOpener.focus();
+    codex.open(makeCodexView());
+    detachedOpener.remove();
+    expect(detachedOpener.isConnected).toBe(false);
+    searchInput.focus();
+    codex.close();
+    expect(activeDom.doc.activeElement === null, 'codex close() with detached previouslyFocused blurs searchInput').toBe(true);
+
+    // 3. codexModal: connected external previouslyFocused still restores normally
+    const connectedOpener = new FakeElement('button');
+    activeDom.host.appendChild(connectedOpener);
+    connectedOpener.focus();
+    codex.open(makeCodexView());
+    searchInput.focus();
+    codex.close();
+    expect(activeDom.doc.activeElement === connectedOpener).toBe(true);
+    codex.destroy();
+
+    // 4. chronicleModal: previouslyFocused === null -> close() and update(null) must blur backupInput
+    const chronicle = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: vi.fn(),
+    });
+    activeDom.doc.activeElement = null;
+    chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+    const backupInput = activeDom.host.findByClass('nc-chronicle-backup-input')!;
+    expect(backupInput).toBeTruthy();
+    backupInput.focus();
+    expect(activeDom.doc.activeElement === backupInput).toBe(true);
+
+    chronicle.close();
+    expect(activeDom.doc.activeElement === null, 'chronicle close() with null previouslyFocused blurs backupInput').toBe(true);
+
+    // Also via update(null) direct hideSilently() path
+    activeDom.doc.activeElement = null;
+    chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+    backupInput.focus();
+    chronicle.update(null);
+    expect(activeDom.doc.activeElement === null, 'chronicle update(null) with null previouslyFocused blurs backupInput').toBe(true);
+
+    // 5. chronicleModal: detached previouslyFocused -> blur backupInput
+    const detachedChronOpener = new FakeElement('button');
+    activeDom.host.appendChild(detachedChronOpener);
+    detachedChronOpener.focus();
+    chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+    detachedChronOpener.remove();
+    backupInput.focus();
+    chronicle.close();
+    expect(activeDom.doc.activeElement === null, 'chronicle close() with detached previouslyFocused blurs backupInput').toBe(true);
+
+    // 6. chronicleModal: connected external previouslyFocused still restores normally
+    connectedOpener.focus();
+    chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+    backupInput.focus();
+    chronicle.close();
+    expect(activeDom.doc.activeElement === connectedOpener).toBe(true);
+    chronicle.destroy();
+  });
+
+  it('[P2-1] dialogLayering ignores detached non-hidden activeDialog, masks compareDocumentPosition DISCONNECTED(1) bits, and exports isVisibleConnectedEditable', () => {
+    activeDom = installFakeDom();
+
+    // 1. Detached (isConnected === false) non-hidden [role="dialog"] must NOT block selfDialog
+    const selfDialog = new FakeElement('section');
+    selfDialog.setAttribute('role', 'dialog');
+    activeDom.host.appendChild(selfDialog);
+
+    const detachedDialog = new FakeElement('section');
+    detachedDialog.setAttribute('role', 'dialog');
+    detachedDialog.hidden = false;
+    const detachedBtn = new FakeElement('button');
+    detachedDialog.appendChild(detachedBtn);
+    expect(detachedDialog.isConnected).toBe(false);
+
+    detachedBtn.focus();
+    expect(
+      hasHigherVisibleDialog(
+        selfDialog as unknown as HTMLElement,
+        activeDom.host as unknown as ParentNode,
+      ),
+    ).toBe(false);
+
+    // Live modal check: detached non-hidden dialog must NOT deadlock sanctuaryModal
+    const onSanctuaryChoice = vi.fn();
+    const sanctuary = mountSanctuaryModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: onSanctuaryChoice,
+    });
+    sanctuary.update(makeSanctuaryPrompt());
+    detachedBtn.focus();
+    expect(
+      activeDom.dispatchWindowKeyDown({ key: '1', code: 'Digit1' }).defaultPrevented,
+    ).toBe(true);
+    expect(onSanctuaryChoice).toHaveBeenCalledWith('kindle');
+    sanctuary.destroy();
+
+    // 2. compareDocumentPosition with DOCUMENT_POSITION_DISCONNECTED (1):
+    // 2a. Earlier connected dialog in same container with bogus DISCONNECTED|FOLLOWING (1|4|32) must NOT falsely report higher
+    const lowerDialog = new FakeElement('section');
+    lowerDialog.setAttribute('role', 'dialog');
+    const lowerBtn = new FakeElement('button');
+    lowerDialog.appendChild(lowerBtn);
+    activeDom.host.children.unshift(lowerDialog);
+    lowerDialog.parentNode = activeDom.host;
+    lowerBtn.focus();
+
+    const selfWithCompare = selfDialog as unknown as HTMLElement & {
+      compareDocumentPosition?: (other: Node) => number;
+    };
+    selfWithCompare.compareDocumentPosition = () => 1 | 4 | 32;
+    expect(
+      hasHigherVisibleDialog(
+        selfWithCompare,
+        activeDom.host as unknown as ParentNode,
+      ),
+    ).toBe(false);
+
+    // 2b. Connected visible cross-root dialog (not in host/document) with DISCONNECTED|PRECEDING (1|2|32)
+    //     must ignore arbitrary bit 2 and fall through consistently to true
+    const crossRootDialog = new FakeElement('section');
+    crossRootDialog.setAttribute('role', 'dialog');
+    Object.defineProperty(crossRootDialog, 'isConnected', { value: true, configurable: true });
+    const crossRootBtn = new FakeElement('button');
+    crossRootDialog.appendChild(crossRootBtn);
+    crossRootBtn.focus();
+
+    selfWithCompare.compareDocumentPosition = () => 1 | 2 | 32;
+    expect(
+      hasHigherVisibleDialog(
+        selfWithCompare,
+        activeDom.host as unknown as ParentNode,
+      ),
+    ).toBe(true);
+
+    // 2c. Normal connected compareDocumentPosition (bit 1 === 0) still honors PRECEDING(2) & FOLLOWING(4)
+    selfWithCompare.compareDocumentPosition = () => 2;
+    expect(
+      hasHigherVisibleDialog(
+        selfWithCompare,
+        activeDom.host as unknown as ParentNode,
+      ),
+    ).toBe(false);
+    selfWithCompare.compareDocumentPosition = () => 4;
+    expect(
+      hasHigherVisibleDialog(
+        selfWithCompare,
+        activeDom.host as unknown as ParentNode,
+      ),
+    ).toBe(true);
+
+    // 3. Exported isVisibleConnectedEditable pure helper contract
+    const connectedInput = new FakeElement('input');
+    activeDom.host.appendChild(connectedInput);
+    const connectedEditableDiv = new FakeElement('div');
+    connectedEditableDiv.isContentEditable = true;
+    activeDom.host.appendChild(connectedEditableDiv);
+    const hiddenWrap = new FakeElement('div');
+    hiddenWrap.hidden = true;
+    const wrappedInput = new FakeElement('select');
+    hiddenWrap.appendChild(wrappedInput);
+    activeDom.host.appendChild(hiddenWrap);
+    const hiddenInput = new FakeElement('textarea');
+    hiddenInput.hidden = true;
+    activeDom.host.appendChild(hiddenInput);
+    const detachedInput = new FakeElement('input');
+    const plainBtn = new FakeElement('button');
+    activeDom.host.appendChild(plainBtn);
+
+    expect(isVisibleConnectedEditable(null)).toBe(false);
+    expect(isVisibleConnectedEditable(undefined)).toBe(false);
+    expect(isVisibleConnectedEditable(plainBtn)).toBe(false);
+    expect(isVisibleConnectedEditable(connectedInput)).toBe(true);
+    expect(isVisibleConnectedEditable(connectedEditableDiv)).toBe(true);
+    expect(isVisibleConnectedEditable(wrappedInput)).toBe(false);
+    expect(isVisibleConnectedEditable(hiddenInput)).toBe(false);
+    expect(isVisibleConnectedEditable(detachedInput)).toBe(false);
   });
 });

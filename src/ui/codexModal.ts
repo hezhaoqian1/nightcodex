@@ -2460,6 +2460,28 @@ export function mountCodexModal(
     return pruned;
   }
 
+  function isNodeInsideModal(node: unknown): boolean {
+    if (node === null || typeof node !== 'object') {
+      return false;
+    }
+    if (node === searchInput) {
+      return true;
+    }
+    const canPassToContains = typeof Node === 'undefined' || node instanceof Node;
+    if (canPassToContains && typeof modal.contains === 'function' && modal.contains(node as Node)) {
+      return true;
+    }
+    if (
+      canPassToContains &&
+      typeof backdrop.contains === 'function' &&
+      backdrop.contains(node as Node)
+    ) {
+      return true;
+    }
+    const el = node as { readonly closest?: (selector: string) => Element | null };
+    return typeof el.closest === 'function' && el.closest('[role="dialog"]') === modal;
+  }
+
   function hideSilently(): void {
     if (!openState) {
       return;
@@ -2469,10 +2491,15 @@ export function mountCodexModal(
     cancelPortraitBatchRaf();
     cancelDetailScrollRaf();
     backdrop.hidden = true;
-    if (previouslyFocused && previouslyFocused.isConnected) {
-      previouslyFocused.focus();
-    }
+    const restoreTarget = previouslyFocused;
     previouslyFocused = null;
+    if (restoreTarget !== null && restoreTarget.isConnected && !isNodeInsideModal(restoreTarget)) {
+      restoreTarget.focus();
+    }
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && isNodeInsideModal(active)) {
+      (active as HTMLElement).blur?.();
+    }
   }
 
   function open(codex: CodexView): void {

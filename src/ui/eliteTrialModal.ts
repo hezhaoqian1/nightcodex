@@ -12,7 +12,7 @@
  *   cleans up every DOM node & listener with focus restoration in `destroy()`.
  */
 
-import { hasHigherVisibleDialog } from './dialogLayering';
+import { hasHigherVisibleDialog, isVisibleConnectedEditable } from './dialogLayering';
 
 export type EliteTrialKind = 'iron_gauntlet' | 'ember_crucible' | 'echo_duel';
 
@@ -334,7 +334,7 @@ export function mountEliteTrialModal(
     const activeEl = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     if (
       isEditableEventTarget(event.target) ||
-      isEditableEventTarget(activeEl) ||
+      isVisibleConnectedEditable(activeEl) ||
       hasHigherOpenDialog()
     ) {
       return;

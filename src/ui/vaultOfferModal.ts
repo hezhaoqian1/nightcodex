@@ -11,7 +11,7 @@
  */
 
 import type { VaultChoice } from '../sim/index';
-import { hasHigherVisibleDialog } from './dialogLayering';
+import { hasHigherVisibleDialog, isVisibleConnectedEditable } from './dialogLayering';
 import type { VaultPromptView } from './viewModel';
 
 export interface VaultOfferModalCallbacks {
@@ -205,7 +205,7 @@ export function mountVaultOfferModal(
     const activeEl = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     if (
       isEditableEventTarget(event.target) ||
-      isEditableEventTarget(activeEl) ||
+      isVisibleConnectedEditable(activeEl) ||
       hasHigherOpenDialog()
     ) {
       return;

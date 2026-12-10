@@ -9,7 +9,7 @@
  */
 
 import type { RelicCategory } from '../sim/index';
-import { hasHigherVisibleDialog } from './dialogLayering';
+import { hasHigherVisibleDialog, isVisibleConnectedEditable } from './dialogLayering';
 import { getRelicSynergyTier1BonusSummary } from './liveAdapter';
 import type { ShrineOfferView } from './viewModel';
 
@@ -241,7 +241,7 @@ export function mountShrineOfferModal(
     const activeEl = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     if (
       isEditableEventTarget(event.target) ||
-      isEditableEventTarget(activeEl) ||
+      isVisibleConnectedEditable(activeEl) ||
       hasHigherOpenDialog()
     ) {
       return;

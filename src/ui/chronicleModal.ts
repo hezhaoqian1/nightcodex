@@ -317,14 +317,6 @@ export function mountChronicleModal(
   let backupAsyncSeq = 0;
   let currentBackupStatusTone: BackupStatusTone = 'idle';
 
-  const restoreFocus = (): void => {
-    const target = previouslyFocused;
-    previouslyFocused = null;
-    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
-      target.focus?.();
-    }
-  };
-
   // =========================================================================
   // Static Skeleton DOM
   // =========================================================================
@@ -873,6 +865,48 @@ export function mountChronicleModal(
   // =========================================================================
   // Controller API
   // =========================================================================
+  const isNodeInsideModal = (node: unknown): boolean => {
+    if (node === null || typeof node !== 'object') {
+      return false;
+    }
+    if (node === backupInput) {
+      return true;
+    }
+    const canPassToContains = typeof Node === 'undefined' || node instanceof Node;
+    if (
+      canPassToContains &&
+      typeof dialog.contains === 'function' &&
+      dialog.contains(node as Node)
+    ) {
+      return true;
+    }
+    if (
+      canPassToContains &&
+      typeof backdrop.contains === 'function' &&
+      backdrop.contains(node as Node)
+    ) {
+      return true;
+    }
+    const el = node as { readonly closest?: (selector: string) => Element | null };
+    return typeof el.closest === 'function' && el.closest('[role="dialog"]') === dialog;
+  };
+
+  const restoreFocus = (): void => {
+    const target = previouslyFocused;
+    previouslyFocused = null;
+    if (
+      target !== null &&
+      (target.isConnected === undefined || target.isConnected) &&
+      !isNodeInsideModal(target)
+    ) {
+      target.focus?.();
+    }
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && isNodeInsideModal(active)) {
+      (active as HTMLElement).blur?.();
+    }
+  };
+
   const hideSilently = (): void => {
     const wasOpen = openState;
     backupAsyncSeq += 1;

@@ -1,14 +1,44 @@
 /**
- * Shared modal-stacking layer check for capture-phase keyboard handlers.
+ * Shared modal-stacking layer check and editable-control visibility guard for capture-phase keyboard handlers.
  *
- * Returns `true` only when a genuinely visible `[role="dialog"]` exists strictly
- * above `selfDialog` in DOM stacking order (preventing double-modal keyboard deadlocks
- * when focus remains in an underlying dialog, while ignoring stale focus inside hidden dialogs).
+ * `hasHigherVisibleDialog` returns `true` only when a genuinely visible, connected `[role="dialog"]`
+ * exists strictly above `selfDialog` in DOM stacking order (preventing double-modal keyboard deadlocks
+ * when focus remains in an underlying dialog, while ignoring stale focus inside hidden or detached dialogs).
  */
 
 function isDialogElementVisible(dlg: HTMLElement): boolean {
+  if (dlg.isConnected === false) {
+    return false;
+  }
   const hiddenAncestor = typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
   return !dlg.hidden && hiddenAncestor === null;
+}
+
+export function isVisibleConnectedEditable(target: unknown): boolean {
+  if (target === null || typeof target !== 'object') {
+    return false;
+  }
+  const el = target as {
+    readonly tagName?: unknown;
+    readonly isContentEditable?: unknown;
+    readonly hidden?: unknown;
+    readonly isConnected?: unknown;
+    readonly closest?: (selector: string) => Element | null;
+  };
+  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
+  const isEditable =
+    el.isContentEditable === true ||
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT';
+  if (!isEditable) {
+    return false;
+  }
+  return (
+    el.isConnected !== false &&
+    !el.hidden &&
+    (typeof el.closest !== 'function' || el.closest('[hidden]') === null)
+  );
 }
 
 function hasVisibleDialogAfterSelf(root: ParentNode, selfDialog: HTMLElement): boolean {
@@ -85,11 +115,13 @@ export function hasHigherVisibleDialog(
     if (activeDialog !== null && activeDialog !== selfDialog && isDialogElementVisible(activeDialog)) {
       if (typeof selfDialog.compareDocumentPosition === 'function') {
         const pos = selfDialog.compareDocumentPosition(activeDialog);
-        if ((pos & 2) !== 0) {
-          return false;
-        }
-        if ((pos & 4) !== 0) {
-          return true;
+        if ((pos & 1) === 0) {
+          if ((pos & 2) !== 0) {
+            return false;
+          }
+          if ((pos & 4) !== 0) {
+            return true;
+          }
         }
       }
       const order =

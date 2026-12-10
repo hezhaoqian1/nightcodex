@@ -18,7 +18,7 @@ import {
   type ClanId,
   type ElementId,
 } from '../render/palette';
-import { hasHigherVisibleDialog } from './dialogLayering';
+import { hasHigherVisibleDialog, isVisibleConnectedEditable } from './dialogLayering';
 import type { UnitView } from './viewModel';
 
 export interface PactReplaceTargetBaseStats {
@@ -562,24 +562,6 @@ export function mountPactReplaceModal(
     }
     const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-  }
-
-  function isVisibleConnectedEditable(target: EventTarget | null): boolean {
-    if (!isEditableEventTarget(target)) {
-      return false;
-    }
-    const el = target as {
-      hidden?: boolean;
-      isConnected?: boolean;
-      closest?: (selector: string) => Element | null;
-    };
-    if (el.isConnected === false || el.hidden === true) {
-      return false;
-    }
-    if (typeof el.closest === 'function' && el.closest('[hidden]') !== null) {
-      return false;
-    }
-    return true;
   }
 
   function hasHigherOpenDialog(): boolean {

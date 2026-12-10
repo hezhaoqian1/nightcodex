@@ -10,7 +10,7 @@
  */
 
 import type { SanctuaryChoice } from '../sim/index';
-import { hasHigherVisibleDialog } from './dialogLayering';
+import { hasHigherVisibleDialog, isVisibleConnectedEditable } from './dialogLayering';
 import type { SanctuaryPromptView } from './viewModel';
 
 export interface SanctuaryModalCallbacks {
@@ -185,7 +185,7 @@ export function mountSanctuaryModal(
     const activeEl = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
     if (
       isEditableEventTarget(event.target) ||
-      isEditableEventTarget(activeEl) ||
+      isVisibleConnectedEditable(activeEl) ||
       hasHigherOpenDialog()
     ) {
       return;
