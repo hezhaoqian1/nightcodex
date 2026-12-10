@@ -32,6 +32,7 @@ import {
   runBatchSimulation,
   runStandaloneBattleTrace,
   simulateRun,
+  usesCanonicalIndexedTables,
 } from '../tools/balance/sim';
 
 const WORKSPACE_ROOT = process.cwd();
@@ -245,11 +246,22 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
     });
   });
 
-  describe('tools/balance/sim.ts WeakMap cache & draft equivalence', () => {
+  describe('tools/balance/sim.ts canonical DatasetIndex cache & draft equivalence', () => {
+    const cloneFreshIndexedDataset = (): CodexDataset => ({
+      ...CODEX_DATASET,
+      species: [...CODEX_DATASET.species],
+      skills: [...CODEX_DATASET.skills],
+      relics: [...CODEX_DATASET.relics],
+      encounters: [...CODEX_DATASET.encounters],
+    });
+
     it('produces bit-identical results across cached dataset reuse, fresh clones, and varied maxFloor values', () => {
       const seeds = createSimSeedRange(10001, 25);
-      const freshCloneA: CodexDataset = { ...CODEX_DATASET };
-      const freshCloneB: CodexDataset = { ...CODEX_DATASET };
+      const freshCloneA = cloneFreshIndexedDataset();
+      const freshCloneB = cloneFreshIndexedDataset();
+      expect(usesCanonicalIndexedTables(CODEX_DATASET)).toBe(true);
+      expect(usesCanonicalIndexedTables(freshCloneA)).toBe(false);
+      expect(usesCanonicalIndexedTables(freshCloneB)).toBe(false);
 
       const reportCached1 = runBatchSimulation(CODEX_DATASET, seeds);
       const reportCached2 = runBatchSimulation(CODEX_DATASET, seeds);
@@ -265,7 +277,7 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(f3Cached.runHash).toBe(f3Fresh.runHash);
 
       const f7Cached = simulateRun(CODEX_DATASET, 10001, { maxFloor: 7 });
-      const f7Fresh = simulateRun({ ...CODEX_DATASET }, 10001, { maxFloor: 7 });
+      const f7Fresh = simulateRun(cloneFreshIndexedDataset(), 10001, { maxFloor: 7 });
       expect(f7Cached.runHash).toBe(f7Fresh.runHash);
 
       // Explicit startingSpeciesIds draft matches & rejects unknown species
@@ -273,7 +285,7 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         maxFloor: 2,
         startingSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
       });
-      const explicitB = simulateRun({ ...CODEX_DATASET }, 10001, {
+      const explicitB = simulateRun(cloneFreshIndexedDataset(), 10001, {
         maxFloor: 2,
         startingSpeciesIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
       });
@@ -493,7 +505,7 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(r3Cached.runHash).not.toBe(r2Cached.runHash);
       expect(r3Cached.battles[0]?.encounterId).toBe('enc_q5_in_place_replaced');
 
-      // Frozen dataset with frozen 4 arrays remains cacheable and matches canonical CODEX_DATASET
+      // Frozen dataset with frozen 4 arrays matches canonical CODEX_DATASET
       const frozenDs: CodexDataset = Object.freeze({
         species: Object.freeze([...CODEX_DATASET.species]),
         skills: Object.freeze([...CODEX_DATASET.skills]),
@@ -506,6 +518,99 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       const frozenRun2 = simulateRun(frozenDs, 10001, { maxFloor: 2, startingSpeciesIds: starters });
       expect(frozenRun1.runHash).toBe(canonicalRun.runHash);
       expect(frozenRun2.runHash).toBe(canonicalRun.runHash);
+    });
+
+    it('[Q6 P2-2] prevents stale floorBuckets split-brain when an encounter element inside a shallow-frozen dataset array is mutated', () => {
+      const starters: readonly [string, string, string] = ['echo_eave', 'corrode_moss', 'ember_candle'];
+      const probe = simulateRun(CODEX_DATASET, 10001, { maxFloor: 3, startingSpeciesIds: starters });
+      const firstBattleEncId = probe.battles[0]?.encounterId;
+      expect(firstBattleEncId).toBeDefined();
+      const encIdx = CODEX_DATASET.encounters.findIndex((e) => e.id === firstBattleEncId);
+      expect(encIdx).toBeGreaterThanOrEqual(0);
+
+      const mutableEnc = { ...CODEX_DATASET.encounters[encIdx]! };
+      const encountersCopy = [...CODEX_DATASET.encounters];
+      encountersCopy[encIdx] = mutableEnc;
+      const shallowFrozenDs: CodexDataset = Object.freeze({
+        species: Object.freeze([...CODEX_DATASET.species]),
+        skills: Object.freeze([...CODEX_DATASET.skills]),
+        relics: Object.freeze([...CODEX_DATASET.relics]),
+        affixes: Object.freeze([...CODEX_DATASET.affixes]),
+        encounters: Object.freeze(encountersCopy),
+      });
+
+      // Prime any dataset index cache on shallowFrozenDs
+      const beforeMut = simulateRun(shallowFrozenDs, 10001, { maxFloor: 3, startingSpeciesIds: starters });
+      expect(beforeMut.battles[0]?.encounterId).toBe(firstBattleEncId);
+
+      // Mutate element property in place (allowed despite Object.freeze on outer array!)
+      (mutableEnc as { id: string; floorMin: number }).id = 'enc_q6_shallow_frozen_mutated';
+      (mutableEnc as { id: string; floorMin: number }).floorMin = 99;
+
+      const afterSim = simulateRun(shallowFrozenDs, 10001, { maxFloor: 3, startingSpeciesIds: starters });
+      const afterFresh = simulateRun(
+        { ...shallowFrozenDs, encounters: [...shallowFrozenDs.encounters] },
+        10001,
+        { maxFloor: 3, startingSpeciesIds: starters },
+      );
+      const batchAfter = runBatchSimulation(shallowFrozenDs, [10001], {
+        maxFloor: 3,
+        startingSpeciesIds: starters,
+      });
+      const batchFresh = runBatchSimulation(
+        { ...shallowFrozenDs, encounters: [...shallowFrozenDs.encounters] },
+        [10001],
+        { maxFloor: 3, startingSpeciesIds: starters },
+      );
+
+      expect(afterSim.battles[0]?.encounterId).not.toBe('enc_q6_shallow_frozen_mutated');
+      expect(afterSim.battles[0]?.encounterId).not.toBe(firstBattleEncId);
+      expect(afterSim.runHash).toBe(afterFresh.runHash);
+      expect(batchAfter.resultHash).toBe(batchFresh.resultHash);
+    });
+
+    it('[Q6 P1-1] reuses canonical DatasetIndex for affix-only spreads of CODEX_DATASET while refusing non-canonical or shallow-frozen clones', () => {
+      const singleAffixSpread: CodexDataset = {
+        ...CODEX_DATASET,
+        affixes: [CODEX_DATASET.affixes[0]!],
+      };
+      const allAffixesSpread: CodexDataset = {
+        ...CODEX_DATASET,
+        affixes: [...CODEX_DATASET.affixes],
+      };
+      expect(usesCanonicalIndexedTables(CODEX_DATASET)).toBe(true);
+      expect(usesCanonicalIndexedTables(singleAffixSpread)).toBe(true);
+      expect(usesCanonicalIndexedTables(allAffixesSpread)).toBe(true);
+
+      // Replacing any of the 4 indexed tables must bypass canonical index reuse
+      expect(usesCanonicalIndexedTables({ ...CODEX_DATASET, species: [...CODEX_DATASET.species] })).toBe(false);
+      expect(usesCanonicalIndexedTables({ ...CODEX_DATASET, skills: [...CODEX_DATASET.skills] })).toBe(false);
+      expect(usesCanonicalIndexedTables({ ...CODEX_DATASET, relics: [...CODEX_DATASET.relics] })).toBe(false);
+      expect(usesCanonicalIndexedTables({ ...CODEX_DATASET, encounters: [...CODEX_DATASET.encounters] })).toBe(false);
+
+      const shallowFrozenClone: CodexDataset = Object.freeze({
+        species: Object.freeze([...CODEX_DATASET.species]),
+        skills: Object.freeze([...CODEX_DATASET.skills]),
+        relics: Object.freeze([...CODEX_DATASET.relics]),
+        affixes: Object.freeze([...CODEX_DATASET.affixes]),
+        encounters: Object.freeze([...CODEX_DATASET.encounters]),
+      });
+      expect(usesCanonicalIndexedTables(shallowFrozenClone)).toBe(false);
+
+      // Bit-identical simulation parity across canonical CODEX_DATASET and affix-only spreads
+      const canonRun = simulateRun(CODEX_DATASET, 10001, { maxFloor: 5 });
+      const spreadSameRun = simulateRun(allAffixesSpread, 10001, { maxFloor: 5 });
+      expect(spreadSameRun.runHash).toBe(canonRun.runHash);
+
+      const singleAffixSingle = simulateRun(singleAffixSpread, 10001, { maxFloor: 5 });
+      const singleAffixBatch = runBatchSimulation(singleAffixSpread, [10001], { maxFloor: 5 });
+      const singleAffixFresh = runBatchSimulation(
+        { ...singleAffixSpread, species: [...CODEX_DATASET.species] },
+        [10001],
+        { maxFloor: 5 },
+      );
+      expect(singleAffixBatch.resultHash).toBe(singleAffixFresh.resultHash);
+      expect(singleAffixSingle.cleared).toBe(singleAffixBatch.clearRate === 1);
     });
   });
 
@@ -1150,6 +1255,47 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       const emptySummary = summarizeBossBenchRows([]);
       expect(emptySummary.totalFights).toBe(0);
       expect(emptySummary.winRate).toBe(0);
+    });
+  });
+
+  describe('terminal-floor promoted Guardian Elite phantom relic guard (Q6 P2-6)', () => {
+    it('does not log [Relic] or award a phantom post-victory relic after clearing promoted Floor 4 Guardian Elite', () => {
+      const run10003 = simulateRun(CODEX_DATASET, 10003, { maxFloor: 4, recordTrace: true });
+      expect(run10003.cleared).toBe(true);
+      expect(run10003.floorReached).toBe(4);
+      const lastBattle = run10003.battles[run10003.battles.length - 1];
+      expect(lastBattle?.floor).toBe(4);
+      expect(lastBattle?.kind).toBe('elite');
+      expect(lastBattle?.outcome).toBe('win');
+
+      // Find the trace marker for the final Floor 4 elite battle and assert zero [Relic] lines follow it
+      let lastBattleTraceIdx = -1;
+      for (let i = run10003.trace.length - 1; i >= 0; i -= 1) {
+        if (run10003.trace[i]!.startsWith('Floor 4 [elite]')) {
+          lastBattleTraceIdx = i;
+          break;
+        }
+      }
+      expect(lastBattleTraceIdx).toBeGreaterThanOrEqual(0);
+      const postFinalBattleRelics = run10003.trace
+        .slice(lastBattleTraceIdx)
+        .filter((line) => line.includes('[Relic]'));
+      expect(postFinalBattleRelics).toEqual([]);
+
+      // Across multiple cleared maxFloor:4 runs, acquiredRelicIds must never include a phantom relic from the terminal F4 Guardian Elite
+      let clearedF4Runs = 0;
+      for (const seed of createSimSeedRange(10001, 40)) {
+        const res = simulateRun(CODEX_DATASET, seed, { maxFloor: 4, recordTrace: true });
+        if (!res.cleared) continue;
+        clearedF4Runs += 1;
+        expect(
+          res.trace[res.trace.length - 1] ?? '',
+          `Seed ${String(seed)} maxFloor:4 cleared run must not end trace with a phantom [Relic] award`,
+        ).not.toContain('[Relic]');
+        const relicLines = res.trace.filter((line) => line.includes('[Relic]'));
+        expect(res.acquiredRelicIds.length).toBe(relicLines.length);
+      }
+      expect(clearedF4Runs).toBeGreaterThan(0);
     });
   });
 });

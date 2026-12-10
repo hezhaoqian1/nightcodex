@@ -739,7 +739,7 @@ interface DatasetIndex {
   readonly floorBuckets: Map<number, FloorEncounterBuckets>;
 }
 
-const datasetIndexCache = new WeakMap<CodexDataset, DatasetIndex>();
+let canonicalDatasetIndex: DatasetIndex | undefined;
 
 function buildFloorEncounterBuckets(
   dataset: CodexDataset,
@@ -768,16 +768,13 @@ function buildFloorEncounterBuckets(
   return { covering, normals, elites, nonBosses, bosses };
 }
 
-function isCacheableImmutableDataset(dataset: CodexDataset): boolean {
-  if (dataset === CODEX_DATASET) {
-    return true;
-  }
+export function usesCanonicalIndexedTables(dataset: CodexDataset): boolean {
   return (
-    Object.isFrozen(dataset) &&
-    Object.isFrozen(dataset.species) &&
-    Object.isFrozen(dataset.skills) &&
-    Object.isFrozen(dataset.relics) &&
-    Object.isFrozen(dataset.encounters)
+    dataset === CODEX_DATASET ||
+    (dataset.species === CODEX_DATASET.species &&
+      dataset.skills === CODEX_DATASET.skills &&
+      dataset.relics === CODEX_DATASET.relics &&
+      dataset.encounters === CODEX_DATASET.encounters)
   );
 }
 
@@ -805,16 +802,13 @@ function buildDatasetIndex(dataset: CodexDataset): DatasetIndex {
 }
 
 function getDatasetIndex(dataset: CodexDataset): DatasetIndex {
-  if (!isCacheableImmutableDataset(dataset)) {
+  if (!usesCanonicalIndexedTables(dataset)) {
     return buildDatasetIndex(dataset);
   }
-  const cached = datasetIndexCache.get(dataset);
-  if (cached !== undefined) {
-    return cached;
+  if (canonicalDatasetIndex === undefined) {
+    canonicalDatasetIndex = buildDatasetIndex(CODEX_DATASET);
   }
-  const index = buildDatasetIndex(dataset);
-  datasetIndexCache.set(dataset, index);
-  return index;
+  return canonicalDatasetIndex;
 }
 
 function getFloorEncounterBuckets(
@@ -2290,7 +2284,7 @@ function simulateRunWithIndex(
     let evadesUsedOnFloor = 0;
     let floorEvadeHostility = 0;
 
-    for (const enc of roomEncounters) {
+    for (const [roomIdx, enc] of roomEncounters.entries()) {
       // Decide evade on non-boss rooms if squad HP is low (max 1 evade per floor)
       const livingSquad = playerSquad.filter(isAlive);
       const avgHpRatio =
@@ -2433,9 +2427,11 @@ function simulateRunWithIndex(
         break;
       }
 
-      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss; Floor 4+ normal rooms yield no free relics)
-      const isFinalBoss = floor === effectiveMaxFloor && enc.kind === 'boss';
-      if (!isFinalBoss && enc.rewardRelicChoices > 0 && (floor < 4 || enc.kind !== 'normal')) {
+      // Relic reward choice after winning a fight (no post-victory phantom relic on final boss or terminal promoted Guardian Elite; Floor 4+ normal rooms yield no free relics)
+      const isFinalGuardian =
+        floor === effectiveMaxFloor &&
+        (enc.kind === 'boss' || (isBossFloor && roomIdx === roomEncounters.length - 1));
+      if (!isFinalGuardian && enc.rewardRelicChoices > 0 && (floor < 4 || enc.kind !== 'normal')) {
         awardRelicChoices(enc.rewardRelicChoices);
       }
     }
@@ -2504,7 +2500,7 @@ export function runBatchSimulation(
   options?: SimRunOptions,
 ): BatchReport {
   validateSimRunOptions(options);
-  const index = buildDatasetIndex(dataset);
+  const index = getDatasetIndex(dataset);
   const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, options);
   const seedCount = seeds.length;
 
