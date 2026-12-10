@@ -3426,6 +3426,7 @@ export class BattleVfxDirector {
   }
 
   private bossVignetteCache: { canvas: HTMLCanvasElement; w: number; h: number } | null = null;
+  private bossVignetteCacheUnavailable = false;
 
   /**
    * Pre-allocates and rasterizes the static boss-intro vignette offscreen canvas
@@ -3437,6 +3438,7 @@ export class BattleVfxDirector {
 
   private ensureBossVignetteCache(width: number, height: number): void {
     if (
+      this.bossVignetteCacheUnavailable ||
       typeof document !== 'object' ||
       document === null ||
       typeof document.createElement !== 'function' ||
@@ -3454,52 +3456,69 @@ export class BattleVfxDirector {
     ) {
       return;
     }
-    const prevCache = this.bossVignetteCache;
-    let off: HTMLCanvasElement | null = prevCache?.canvas ?? null;
-    if (off === null) {
-      try {
-        off = document.createElement('canvas');
-      } catch {
-        this.bossVignetteCache = null;
+    const zeroCanvasSafe = (canvas: HTMLCanvasElement | null | undefined): void => {
+      if (!canvas || typeof canvas !== 'object') {
         return;
       }
-    }
-    if (!off || typeof off.getContext !== 'function') {
-      if (off && typeof off === 'object') {
-        off.width = 0;
-        off.height = 0;
+      try {
+        canvas.width = 0;
+      } catch {
+        // Ignore restricted/hostile canvas width setter.
       }
-      if (prevCache !== null && prevCache.canvas !== off) {
-        prevCache.canvas.width = 0;
-        prevCache.canvas.height = 0;
+      try {
+        canvas.height = 0;
+      } catch {
+        // Ignore restricted/hostile canvas height setter.
       }
-      this.bossVignetteCache = null;
-      return;
-    }
-    off.width = width;
-    off.height = height;
-    let offCtx: CanvasRenderingContext2D | null = null;
+    };
+    const prevCache = this.bossVignetteCache;
+    let off: HTMLCanvasElement | null = prevCache?.canvas ?? null;
+    this.bossVignetteCache = null;
+    let cached = false;
     try {
-      offCtx = off.getContext('2d');
+      if (off === null) {
+        off = document.createElement('canvas');
+      }
+      if (off && typeof off === 'object' && typeof off.getContext === 'function') {
+        off.width = width;
+        off.height = height;
+        const offCtx = off.getContext('2d');
+        if (
+          offCtx &&
+          typeof offCtx.createRadialGradient === 'function' &&
+          typeof offCtx.fillRect === 'function'
+        ) {
+          const cx = width * 0.5;
+          const cy = height * 0.5;
+          const innerR = Math.min(width, height) * 0.24;
+          const outerR = Math.hypot(cx, cy);
+          const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR) as
+            | CanvasGradient
+            | null
+            | undefined;
+          if (grad != null && typeof grad.addColorStop === 'function') {
+            grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
+            grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
+            if (typeof offCtx.clearRect === 'function') {
+              offCtx.clearRect(0, 0, width, height);
+            }
+            offCtx.fillStyle = grad;
+            offCtx.fillRect(0, 0, width, height);
+            this.bossVignetteCache = { canvas: off, w: width, h: height };
+            cached = true;
+          }
+        }
+      }
     } catch {
-      offCtx = null;
+      cached = false;
     }
-    if (offCtx && typeof offCtx.createRadialGradient === 'function') {
-      const cx = width * 0.5;
-      const cy = height * 0.5;
-      const innerR = Math.min(width, height) * 0.24;
-      const outerR = Math.hypot(cx, cy);
-      const grad = offCtx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
-      grad.addColorStop(0, withAlpha(PALETTE.bgAbyss, 0));
-      grad.addColorStop(1, withAlpha(PALETTE.bgAbyss, 0.72));
-      offCtx.clearRect(0, 0, width, height);
-      offCtx.fillStyle = grad;
-      offCtx.fillRect(0, 0, width, height);
-      this.bossVignetteCache = { canvas: off, w: width, h: height };
-    } else {
-      off.width = 0;
-      off.height = 0;
+    if (!cached) {
+      zeroCanvasSafe(off);
+      if (prevCache !== null && prevCache.canvas !== off) {
+        zeroCanvasSafe(prevCache.canvas);
+      }
       this.bossVignetteCache = null;
+      this.bossVignetteCacheUnavailable = true;
     }
   }
 
@@ -3528,10 +3547,13 @@ export class BattleVfxDirector {
     this.shakes.length = 0;
     this.unitMotions.length = 0;
     this.hitFlashes.length = 0;
-    if (releaseCaches && this.bossVignetteCache !== null) {
-      this.bossVignetteCache.canvas.width = 0;
-      this.bossVignetteCache.canvas.height = 0;
-      this.bossVignetteCache = null;
+    if (releaseCaches) {
+      if (this.bossVignetteCache !== null) {
+        this.bossVignetteCache.canvas.width = 0;
+        this.bossVignetteCache.canvas.height = 0;
+        this.bossVignetteCache = null;
+      }
+      this.bossVignetteCacheUnavailable = false;
     }
 
     for (let i = 0; i < this.particleCapacity; i++) {
