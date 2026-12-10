@@ -108,6 +108,7 @@ const ELITE_TRIAL_REWARD_META: Readonly<Record<EliteTrialRewardKind, EliteTrialR
 
 const DEFAULT_ELITE_TRIAL_SUBTITLE =
   '古坛试炼阵石犹炽，迎战双精锐强敌即可赢取厚赏，或暂离试炼坛整备后再行启战。';
+const EXHAUSTED_RARE_RELIC_BADGE = '秘藏已满';
 const EXHAUSTED_RARE_RELIC_HEADLINE = '秘藏已满 · 常规战后休整';
 const EXHAUSTED_RARE_RELIC_DETAIL = '本局可获遗物已全数收齐，胜出改为常规战后休整。';
 
@@ -289,6 +290,7 @@ function buildTrialSignature(
   safeFloor: number,
   safeHostility: number | null,
   previewNames: readonly string[],
+  isExhaustedRareRelic: boolean,
 ): string {
   const rawHasUnownedRelic = getOwnProp(trial, 'hasUnownedRelic');
   const hasUnownedRelicFlag =
@@ -299,6 +301,7 @@ function buildTrialSignature(
     sanitizeOptionalCopy(getOwnProp(trial, 'kind')),
     sanitizeOptionalCopy(getOwnProp(trial, 'rewardKind')),
     hasUnownedRelicFlag,
+    isExhaustedRareRelic ? '1' : '0',
     sanitizeOptionalCopy(getOwnProp(trial, 'title')),
     sanitizeOptionalCopy(getOwnProp(trial, 'subtitle')),
     sanitizeOptionalCopy(getOwnProp(trial, 'tag')),
@@ -602,6 +605,7 @@ export function mountEliteTrialModal(
     kindMeta: EliteTrialKindMeta,
     rewardMeta: EliteTrialRewardMeta,
     previewNames: readonly string[],
+    isExhaustedRareRelic: boolean,
   ): HTMLButtonElement {
     const btn = createEl('button', 'nc-elite-trial-option nc-elite-trial-option--accept');
     btn.type = 'button';
@@ -615,9 +619,6 @@ export function mountEliteTrialModal(
 
     btn.appendChild(createEl('div', 'nc-elite-trial-option-name', '迎战精锐试炼'));
 
-    const isExhaustedRareRelic =
-      getOwnProp(trial, 'rewardKind') === 'rare_relic' &&
-      getOwnProp(trial, 'hasUnownedRelic') === false;
     const fallbackRewardHeadline = isExhaustedRareRelic
       ? EXHAUSTED_RARE_RELIC_HEADLINE
       : rewardMeta.headline;
@@ -774,6 +775,10 @@ export function mountEliteTrialModal(
       typeof rawFloorHostility === 'number' && Number.isFinite(rawFloorHostility)
         ? safeInt(rawFloorHostility, 0, MAX_ELITE_TRIAL_HOSTILITY)
         : null;
+    const safeRewardKind = getOwnProp(validTrial, 'rewardKind');
+    const safeHasUnownedRelic = getOwnProp(validTrial, 'hasUnownedRelic');
+    const isExhaustedRareRelic =
+      safeRewardKind === 'rare_relic' && safeHasUnownedRelic === false;
     const previewNames = sanitizeEnemyPreviewNames(getOwnProp(validTrial, 'enemyPreviewNames'));
     const adviceText = resolveEliteTrialDecisionAdvice(validTrial);
     const signature = buildTrialSignature(
@@ -782,6 +787,7 @@ export function mountEliteTrialModal(
       safeFloor,
       safeHostility,
       previewNames,
+      isExhaustedRareRelic,
     );
 
     if (!wasOpen && typeof document !== 'undefined') {
@@ -804,14 +810,17 @@ export function mountEliteTrialModal(
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
 
     const kindMeta = resolveKindMeta(getOwnProp(validTrial, 'kind') as EliteTrialKind);
-    const rewardMeta = resolveRewardMeta(getOwnProp(validTrial, 'rewardKind') as EliteTrialRewardKind);
+    const rewardMeta = resolveRewardMeta(safeRewardKind as EliteTrialRewardKind);
     const hostilitySuffix = safeHostility !== null ? ` · 本层敌意 ${safeHostility}` : '';
 
     const resolvedTitle = sanitizeOptionalCopy(getOwnProp(validTrial, 'title')) || kindMeta.title;
     const resolvedSubtitle =
       sanitizeOptionalCopy(getOwnProp(validTrial, 'subtitle')) || DEFAULT_ELITE_TRIAL_SUBTITLE;
+    const fallbackRewardBadge = isExhaustedRareRelic
+      ? EXHAUSTED_RARE_RELIC_BADGE
+      : rewardMeta.label;
     const resolvedRewardBadge =
-      sanitizeOptionalCopy(getOwnProp(validTrial, 'rewardBadge')) || rewardMeta.label;
+      sanitizeOptionalCopy(getOwnProp(validTrial, 'rewardBadge')) || fallbackRewardBadge;
     const resolvedRuleSummary =
       sanitizeOptionalCopy(getOwnProp(validTrial, 'modifierHeadline')) || kindMeta.shortRule;
 
@@ -829,7 +838,13 @@ export function mountEliteTrialModal(
     clearOptionListeners();
     optionsWrap.replaceChildren();
 
-    const acceptBtn = buildAcceptCard(validTrial, kindMeta, rewardMeta, previewNames);
+    const acceptBtn = buildAcceptCard(
+      validTrial,
+      kindMeta,
+      rewardMeta,
+      previewNames,
+      isExhaustedRareRelic,
+    );
     const leaveCardBtn = buildLeaveCard();
     currentOptionButtons = [acceptBtn, leaveCardBtn];
     optionsWrap.appendChild(acceptBtn);

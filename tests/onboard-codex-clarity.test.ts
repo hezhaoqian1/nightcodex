@@ -775,6 +775,28 @@ describe('W8 Part A: Codex first-night hunt clarity', () => {
       expect(textWithHint).toContain('永久入谱并提升下局全局共鸣');
       assertCleanPlayerCopy(textWithHint, 'live undiscovered with bondHint');
 
+      // [W8-P2-2] Real bound starter species renders compact .nc-codex-acq-box--bound strip
+      const boundStarter = vm.codex.entries.find(
+        (e) =>
+          (e.speciesId === 'echo_eave' ||
+            e.speciesId === 'corrode_moss' ||
+            e.speciesId === 'ember_candle') &&
+          e.boundCount > 0,
+      );
+      expect(boundStarter).toBeDefined();
+      const boundCard = activeDom.host.findAll(
+        (el) => el.dataset.speciesId === boundStarter!.speciesId,
+      )[0]!;
+      expect(boundCard).toBeDefined();
+      boundCard.click();
+      const boundStrip = activeDom.host.findByClass('nc-codex-acq-box--bound');
+      expect(boundStrip).not.toBeNull();
+      expect(boundStrip!.classList.contains('nc-codex-acq-box--compact')).toBe(true);
+      expect(boundStrip!.textContent).toContain('✓ 已入谱');
+      expect(boundStrip!.textContent).toContain(`×${boundStarter!.boundCount}`);
+      expect(boundStrip!.textContent).toContain('生效下局共鸣');
+      assertCleanPlayerCopy(boundStrip!.textContent, 'live bound starter compact strip');
+
       assertCleanPlayerCopy(activeDom.host.textContent, 'live full Codex modal');
     } finally {
       modal.destroy();
@@ -1379,6 +1401,151 @@ describe('W8 Part B: Codex boundary, prototype, sparse-DoS & signature hardening
       modal.update(codexClone);
       expect(activeDom.counters.domWrites).toBe(0);
       expect(activeDom.counters.canvasDraws).toBe(0);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[W8-P2-1] accepts uncommon rarity cleanly in signature/cache without rendering rare/boss seals while preserving rare/boss seals', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const invalidRarityEntry = makeSampleEntry({
+        speciesId: 'w8_uncommon_check',
+        name: '幽苔寻兽',
+        discovered: true,
+        boundCount: 0,
+        rarity: 'bogus_rarity' as unknown as CodexEntryView['rarity'],
+      });
+      const uncommonEntry = makeSampleEntry({
+        speciesId: 'w8_uncommon_check',
+        name: '幽苔寻兽',
+        discovered: true,
+        boundCount: 0,
+        rarity: 'uncommon',
+      });
+
+      // Open with invalid rarity, then update to valid 'uncommon':
+      // resolveSafeRarity('uncommon') must return 'uncommon' (not null), invalidating the signature
+      modal.open(makeSampleCodex({ entries: [invalidRarityEntry] }));
+      activeDom.resetCounters();
+      modal.update(makeSampleCodex({ entries: [uncommonEntry] }));
+      expect(activeDom.counters.domWrites).toBeGreaterThan(0);
+
+      // 'uncommon' must NOT render card or detail rarity seals (only 'rare' / 'boss' render seals)
+      expect(activeDom.host.findByClass('nc-codex-card-rarity')).toBeNull();
+      expect(activeDom.host.textContent).not.toContain('稀有');
+      expect(activeDom.host.textContent).not.toContain('首领');
+      assertCleanPlayerCopy(activeDom.host.textContent, 'uncommon rarity codex render');
+
+      // Repeated identical update with 'uncommon' triggers strictly 0 DOM writes
+      activeDom.resetCounters();
+      modal.update(makeSampleCodex({ entries: [uncommonEntry] }));
+      expect(activeDom.counters.domWrites).toBe(0);
+      expect(activeDom.counters.canvasDraws).toBe(0);
+
+      // Confirm 'rare' and 'boss' still render their respective card + detail seals unchanged
+      modal.update(
+        makeSampleCodex({
+          entries: [
+            makeSampleEntry({
+              speciesId: 'w8_rare_seal',
+              name: '稀珍灵兽',
+              discovered: true,
+              rarity: 'rare',
+            }),
+            makeSampleEntry({
+              speciesId: 'w8_boss_seal',
+              name: '镇守兽王',
+              discovered: true,
+              rarity: 'boss',
+            }),
+          ],
+        }),
+      );
+      const gridSeals = activeDom.host
+        .findAll((el) => el.classList.contains('nc-codex-card'))
+        .map((card) => card.findByClass('nc-codex-card-rarity')?.textContent ?? null);
+      expect(gridSeals).toEqual(['稀有', '首领']);
+      const detailTitleRow = activeDom.host.findByClass('nc-detail-title-row')!;
+      expect(detailTitleRow.findByClass('nc-codex-card-rarity')?.textContent).toBe('稀有');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[W8-P2-2] enforces MAX_SKIPPED_SPECIES (256) runtime cap in onDetailClick while still allowing un-skip and subsequent re-add within cap', () => {
+    const initial256 = Array.from({ length: 256 }, (_, i) => `cap_skip_${i}`);
+    activeDom = installFakeDom({
+      'nightcodex.codex_skip.v1': JSON.stringify(initial256),
+    });
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: true,
+    });
+    try {
+      const existingSkipped = makeSampleEntry({
+        speciesId: 'cap_skip_0',
+        name: '已暂略兽',
+        discovered: true,
+        boundCount: 0,
+      });
+      const extraUnbound = makeSampleEntry({
+        speciesId: 'cap_extra_257',
+        name: '第257只未契兽',
+        discovered: true,
+        boundCount: 0,
+      });
+
+      modal.open(makeSampleCodex({ entries: [extraUnbound, existingSkipped] }));
+
+      // Extra unbound entry is selected first (seen tier precedes skipped tier)
+      const skipBtnAtCap = activeDom.host.querySelector('button[data-skip-species-id]')!;
+      expect(skipBtnAtCap).not.toBeNull();
+      expect(skipBtnAtCap.dataset.skipSpeciesId).toBe('cap_extra_257');
+
+      // Clicking skip when already at 256 cap MUST NOT grow skippedSpeciesIds beyond 256
+      skipBtnAtCap.click();
+      const persistedAfterCap = JSON.parse(
+        activeDom.storage.get('nightcodex.codex_skip.v1') ?? '[]',
+      ) as string[];
+      expect(persistedAfterCap.length).toBeLessThanOrEqual(256);
+      expect(persistedAfterCap).not.toContain('cap_extra_257');
+      const extraCardAfterCap = activeDom.host.findAll(
+        (el) => el.dataset.speciesId === 'cap_extra_257',
+      )[0]!;
+      expect(extraCardAfterCap.classList.contains('nc-codex-card--skipped')).toBe(false);
+
+      // Un-skipping an existing skipped entry frees one slot (256 -> 255)
+      const skippedCard = activeDom.host.findAll((el) => el.dataset.speciesId === 'cap_skip_0')[0]!;
+      skippedCard.click();
+      const unskipBtn = activeDom.host.querySelector('button[data-skip-species-id]')!;
+      expect(unskipBtn.dataset.skipSpeciesId).toBe('cap_skip_0');
+      unskipBtn.click();
+      const persistedAfterRemove = JSON.parse(
+        activeDom.storage.get('nightcodex.codex_skip.v1') ?? '[]',
+      ) as string[];
+      expect(persistedAfterRemove.length).toBe(255);
+      expect(persistedAfterRemove).not.toContain('cap_skip_0');
+
+      // Now skipping cap_extra_257 succeeds (255 -> 256)
+      const extraCardNow = activeDom.host.findAll(
+        (el) => el.dataset.speciesId === 'cap_extra_257',
+      )[0]!;
+      extraCardNow.click();
+      const skipBtnNow = activeDom.host.querySelector('button[data-skip-species-id]')!;
+      expect(skipBtnNow.dataset.skipSpeciesId).toBe('cap_extra_257');
+      skipBtnNow.click();
+      const persistedAfterAdd = JSON.parse(
+        activeDom.storage.get('nightcodex.codex_skip.v1') ?? '[]',
+      ) as string[];
+      expect(persistedAfterAdd.length).toBe(256);
+      expect(persistedAfterAdd).toContain('cap_extra_257');
+      const extraCardSkipped = activeDom.host.findAll(
+        (el) => el.dataset.speciesId === 'cap_extra_257',
+      )[0]!;
+      expect(extraCardSkipped.classList.contains('nc-codex-card--skipped')).toBe(true);
     } finally {
       modal.destroy();
     }

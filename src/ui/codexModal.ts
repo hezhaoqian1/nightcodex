@@ -172,8 +172,13 @@ function resolveSafeElementId(element: unknown): ElementId | null {
     : null;
 }
 
-function resolveSafeRarity(rarity: unknown): 'common' | 'rare' | 'boss' | null {
-  if (rarity === 'common' || rarity === 'rare' || rarity === 'boss') {
+function resolveSafeRarity(rarity: unknown): 'common' | 'uncommon' | 'rare' | 'boss' | null {
+  if (
+    rarity === 'common' ||
+    rarity === 'uncommon' ||
+    rarity === 'rare' ||
+    rarity === 'boss'
+  ) {
     return rarity;
   }
   return null;
@@ -496,7 +501,10 @@ function saveSkippedSpecies(ids: ReadonlySet<string>): void {
     if (typeof window === 'undefined' || !window.localStorage) {
       return;
     }
-    window.localStorage.setItem(SKIP_STORAGE_KEY, JSON.stringify(Array.from(ids)));
+    window.localStorage.setItem(
+      SKIP_STORAGE_KEY,
+      JSON.stringify(Array.from(ids).slice(0, MAX_SKIPPED_SPECIES)),
+    );
   } catch {
     // Ignore storage quota/privacy mode failures; skip markers still work for current session
   }
@@ -662,7 +670,7 @@ function getFocusableElements(root: HTMLElement): HTMLElement[] {
   return result;
 }
 
-function rarityLabel(rarity: 'common' | 'rare' | 'boss' | null): string | null {
+function rarityLabel(rarity: 'common' | 'uncommon' | 'rare' | 'boss' | null): string | null {
   if (rarity === 'boss') {
     return '首领';
   }
@@ -2334,13 +2342,16 @@ export function mountCodexModal(
     if (!(btn instanceof HTMLButtonElement)) {
       return;
     }
-    const spId = btn.dataset.skipSpeciesId?.trim() ?? '';
+    const spId = sanitizeControlChars(btn.dataset.skipSpeciesId ?? '').trim();
     if (spId.length === 0) {
       return;
     }
     if (skippedSpeciesIds.has(spId)) {
       skippedSpeciesIds.delete(spId);
     } else {
+      if (skippedSpeciesIds.size >= MAX_SKIPPED_SPECIES) {
+        return;
+      }
       skippedSpeciesIds.add(spId);
     }
     if (persistSkipState) {
