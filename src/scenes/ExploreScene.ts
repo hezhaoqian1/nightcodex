@@ -107,6 +107,15 @@ import {
   type StageBoxRect,
 } from './sceneHelpers';
 import {
+  DEFAULT_AUTOSAVE_POLICY,
+  classifyAutosaveStep,
+  createAutosaveController,
+  type AutosaveController,
+  type AutosaveFlushTrigger,
+  type AutosaveLifecycleEvent,
+  type AutosaveStepOutcome,
+} from '../save/autosave';
+import {
   exportMetaBackupCode,
   summarizeMetaChronicle,
   type MetaBackupExportResult,
@@ -4774,10 +4783,15 @@ export class ExploreScene extends Phaser.Scene {
   private saveNotice: SaveNoticeView | null = null;
   private hasSavedProgress = false;
   private saveWriteFailed = false;
+  private runWriteFailed = false;
+  private metaWriteFailed = false;
   private settlementCleanupBlocked = false;
   private pendingTerminalSettlementBaseline: MetaProgress | null = null;
   private runSaveDirty = false;
   private pendingRunSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private autosaveController: AutosaveController | null = null;
+  private inPersistStep = false;
+  private deferTerminalRunClearToWal = false;
 
   private uiContainer: HTMLElement | null = null;
   private cachedCodexButtonPos: Point2D | null = null;
@@ -5193,7 +5207,7 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private clearExploreAutoWalkPath(markDirty = true): void {
+  private clearExploreAutoWalkPath(markDirty = true, suppressAutosaveNotify = false): void {
     const hadActive = this.hasActiveExploreAutoWalk();
     this.exploreAutoWalkHead = 0;
     this.exploreAutoWalkLen = 0;
@@ -5212,14 +5226,20 @@ export class ExploreScene extends Phaser.Scene {
         this.stageDirty = true;
       }
       if (
-        this.runSaveDirty === true &&
+        !suppressAutosaveNotify &&
         this.persistRun === true &&
         this.cleanedUp !== true &&
         this.runState != null &&
-        this.runState.phase === 'explore' &&
-        typeof this.scheduleDebouncedRunSave === 'function'
+        this.runState.phase === 'explore'
       ) {
-        this.scheduleDebouncedRunSave();
+        if (this.autosaveController != null && this.autosaveController.getSnapshot().dirty) {
+          this.notifyAutosaveMovementStopped();
+        } else if (
+          this.runSaveDirty === true &&
+          typeof this.scheduleDebouncedRunSave === 'function'
+        ) {
+          this.scheduleDebouncedRunSave();
+        }
       }
     }
   }
@@ -6332,19 +6352,23 @@ export class ExploreScene extends Phaser.Scene {
   };
 
   private readonly handlePageHide = (): void => {
-    this.flushSaveSilently();
+    this.flushSaveSilently('pagehide');
+  };
+
+  private readonly handleBeforeUnload = (): void => {
+    this.flushSaveSilently('beforeunload');
   };
 
   private readonly handleVisibilityChange = (): void => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-      this.clearExploreAutoWalkPath();
+      this.flushSaveSilently('visibility_hidden');
+      this.clearExploreAutoWalkPath(true, true);
       this.clearExploreHoverPreview();
-      this.clearHeldMovement();
+      this.clearHeldMovement(true);
       this.clearBufferedBattleEntranceAction();
       this.clearDeferredBattleTurnAction(true);
       this.clearBattleStageHover();
       this.stageSwitchLockRemainingSec = 0;
-      this.flushSaveSilently();
     }
   };
 
@@ -6596,7 +6620,7 @@ export class ExploreScene extends Phaser.Scene {
       this.runProtected = !isIsolatedBoot && (!bootPlan.persistRun || settlementWalUnresolved);
       this.settlementCleanupBlocked = settlementWalUnresolved;
       if (settlementWalUnresolved) {
-        this.saveWriteFailed = true;
+        this.syncAggregateSaveWriteFailed();
       }
       this.bootSeedBase = bootPlan.seed;
       this.metaProgress = metaRes.status === 'ok' ? metaRes.data : null;
@@ -6630,7 +6654,8 @@ export class ExploreScene extends Phaser.Scene {
             preRunBaseline: this.getRunPreRunBaseline(),
           });
           if (!healedRunWrite.ok) {
-            this.saveWriteFailed = true;
+            this.runWriteFailed = true;
+            this.syncAggregateSaveWriteFailed();
           }
         }
         const healedResumedMeta =
@@ -6652,7 +6677,8 @@ export class ExploreScene extends Phaser.Scene {
             content: CONTENT_PACK,
           });
           if (!metaWrite.ok) {
-            this.saveWriteFailed = true;
+            this.metaWriteFailed = true;
+            this.syncAggregateSaveWriteFailed();
           }
         }
       } else {
@@ -6715,7 +6741,8 @@ export class ExploreScene extends Phaser.Scene {
                   content: CONTENT_PACK,
                 });
                 if (!metaWrite.ok) {
-                  this.saveWriteFailed = true;
+                  this.metaWriteFailed = true;
+                  this.syncAggregateSaveWriteFailed();
                 }
               }
             }
@@ -6730,7 +6757,8 @@ export class ExploreScene extends Phaser.Scene {
             if (runWrite.ok) {
               this.hasSavedProgress = true;
             } else {
-              this.saveWriteFailed = true;
+              this.runWriteFailed = true;
+              this.syncAggregateSaveWriteFailed();
             }
           }
           const freshMetaMissing = this.metaProgress === null;
@@ -6760,7 +6788,8 @@ export class ExploreScene extends Phaser.Scene {
             if (metaWrite.ok) {
               this.hasSavedProgress = true;
             } else {
-              this.saveWriteFailed = true;
+              this.metaWriteFailed = true;
+              this.syncAggregateSaveWriteFailed();
             }
           }
         }
@@ -6850,6 +6879,8 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.cleanedUp = false;
     this.sceneCreated = true;
+    this.autosaveController?.reset();
+    this.runSaveDirty = false;
     if (this.audioDisposed) {
       this.audio = new NightcodexAudio({
         reducedStimulus: this.reducedMotion || this.reducedStimulus,
@@ -7314,7 +7345,10 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (!this.isPreview && typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', this.handlePageHide);
+      window.removeEventListener('beforeunload', this.handleBeforeUnload);
       window.addEventListener('pagehide', this.handlePageHide);
+      window.addEventListener('beforeunload', this.handleBeforeUnload);
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('blur', this.handleWindowBlur);
@@ -7327,6 +7361,7 @@ export class ExploreScene extends Phaser.Scene {
       window.addEventListener('keyup', this.handleKeyUp, false);
     }
     if (!this.isPreview && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
     const mql = safeMatchMedia('(prefers-reduced-motion: reduce)');
@@ -8773,18 +8808,133 @@ export class ExploreScene extends Phaser.Scene {
     };
   }
 
+  private syncAggregateSaveWriteFailed(): boolean {
+    this.saveWriteFailed =
+      this.runWriteFailed === true ||
+      this.metaWriteFailed === true ||
+      this.settlementCleanupBlocked === true;
+    return this.saveWriteFailed;
+  }
+
+  private syncAutosaveDirtyFlag(): void {
+    if (this.autosaveController != null) {
+      this.runSaveDirty = this.autosaveController.getSnapshot().dirty;
+    }
+  }
+
+  private handleControllerRunWriteOutcome(ok: boolean, trigger: AutosaveFlushTrigger): void {
+    if (
+      this.inPersistStep === true ||
+      trigger === 'manual' ||
+      trigger === 'lifecycle_pagehide' ||
+      trigger === 'lifecycle_visibility_hidden' ||
+      trigger === 'lifecycle_beforeunload' ||
+      trigger === 'lifecycle_dispose'
+    ) {
+      if (ok) {
+        this.hasSavedProgress = true;
+      }
+      return;
+    }
+    if (ok) {
+      const wasFailed = this.saveWriteFailed;
+      this.hasSavedProgress = true;
+      this.runWriteFailed = false;
+      const stillFailed = this.syncAggregateSaveWriteFailed();
+      if (wasFailed && !stillFailed) {
+        this.saveNotice = null;
+        this.refreshViewModel();
+      }
+    } else {
+      this.runWriteFailed = true;
+      this.syncAggregateSaveWriteFailed();
+      this.saveNotice = {
+        tone: 'warn',
+        text: SAVE_WRITE_FAILED_NOTICE_TEXT,
+      };
+      this.refreshViewModel();
+    }
+  }
+
+  private getAutosaveController(): AutosaveController {
+    if (this.autosaveController == null) {
+      this.autosaveController = createAutosaveController({
+        config: DEFAULT_AUTOSAVE_POLICY,
+        now: () => Date.now(),
+        scheduleTimer: (fn, delayMs) =>
+          setTimeout(() => {
+            fn();
+            this.syncAutosaveDirtyFlag();
+          }, delayMs),
+        clearTimer: (handle) => {
+          clearTimeout(handle as ReturnType<typeof setTimeout>);
+        },
+        isContinuousMovementActive: () =>
+          (Array.isArray(this.heldMoveDirs) && this.heldMoveDirs.length > 0) ||
+          this.hasActiveExploreAutoWalk(),
+        canPersistRun: () =>
+          this.isPreview !== true &&
+          this.cleanedUp !== true &&
+          this.persistRun === true &&
+          this.runState != null &&
+          !this.isBaseCampBlocking() &&
+          this.openBaseCampOnCreate !== true,
+        persistRun: (state, trigger) => {
+          const write = saveRunState(state, undefined, undefined, {
+            preRunBaseline: this.getRunPreRunBaseline(),
+          });
+          this.handleControllerRunWriteOutcome(write.ok, trigger);
+          return write.ok;
+        },
+        clearTerminalRun: (_state, trigger) => {
+          // Never pre-clear `RUN_STORAGE_KEY` while a fresh terminal WAL commit is about to
+          // execute or while a prior failed terminal WAL commit is still pending retry.
+          if (
+            this.persistMeta === true &&
+            (this.deferTerminalRunClearToWal === true ||
+              this.pendingTerminalSettlementBaseline != null)
+          ) {
+            return true;
+          }
+          const cleared = this.tryClearRunSave();
+          if (!cleared) {
+            this.handleControllerRunWriteOutcome(false, trigger);
+          }
+          return cleared;
+        },
+      });
+    }
+    return this.autosaveController;
+  }
+
+  private notifyAutosaveMovementStopped(): void {
+    if (this.autosaveController == null) {
+      return;
+    }
+    if (
+      this.persistRun !== true ||
+      this.cleanedUp === true ||
+      this.runState == null ||
+      this.runState.phase !== 'explore'
+    ) {
+      return;
+    }
+    this.autosaveController.notifyMovementStopped(this.runState);
+    this.syncAutosaveDirtyFlag();
+  }
+
   private cancelPendingRunSave(): void {
     if (this.pendingRunSaveTimer !== null) {
       clearTimeout(this.pendingRunSaveTimer);
       this.pendingRunSaveTimer = null;
     }
+    this.autosaveController?.cancelPending();
   }
 
   private scheduleDebouncedRunSave(): void {
     this.runSaveDirty = true;
-    // True debounce: reset the timer on every explore step and defer synchronous
-    // localStorage writes while a movement key is actively held so mid-walk saves
-    // never cause periodic 350ms frame pacing spikes.
+    // Legacy compatibility debounce wrapper for direct test invocations; normal step flow
+    // routes through `this.getAutosaveController().handleStep(...)` with 12-step / 2.5s backstops.
     this.cancelPendingRunSave();
     this.pendingRunSaveTimer = setTimeout(() => {
       this.pendingRunSaveTimer = null;
@@ -8802,13 +8952,25 @@ export class ExploreScene extends Phaser.Scene {
       const state = this.runState;
       const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
       if (isTerminal) {
+        if (this.persistMeta === true && this.pendingTerminalSettlementBaseline != null) {
+          return;
+        }
         if (!this.tryClearRunSave()) {
-          this.saveWriteFailed = true;
+          this.runWriteFailed = true;
+          this.syncAggregateSaveWriteFailed();
           this.saveNotice = {
             tone: 'warn',
             text: SAVE_WRITE_FAILED_NOTICE_TEXT,
           };
           this.refreshViewModel();
+        } else {
+          const wasFailed = this.saveWriteFailed;
+          this.runWriteFailed = false;
+          const stillFailed = this.syncAggregateSaveWriteFailed();
+          if (wasFailed && !stillFailed) {
+            this.saveNotice = null;
+            this.refreshViewModel();
+          }
         }
         return;
       }
@@ -8818,37 +8980,55 @@ export class ExploreScene extends Phaser.Scene {
       if (write.ok) {
         const wasFailed = this.saveWriteFailed;
         this.hasSavedProgress = true;
-        this.saveWriteFailed = this.settlementCleanupBlocked;
-        if (wasFailed && !this.settlementCleanupBlocked) {
+        this.runWriteFailed = false;
+        const stillFailed = this.syncAggregateSaveWriteFailed();
+        if (wasFailed && !stillFailed) {
           this.saveNotice = null;
           this.refreshViewModel();
         }
       } else {
-        this.saveWriteFailed = true;
+        this.runSaveDirty = true;
+        this.runWriteFailed = true;
+        this.syncAggregateSaveWriteFailed();
         this.saveNotice = {
           tone: 'warn',
           text: SAVE_WRITE_FAILED_NOTICE_TEXT,
         };
         this.refreshViewModel();
       }
-    }, 350);
+    }, DEFAULT_AUTOSAVE_POLICY.debounceMs);
   }
 
-  private flushSaveSilently(): void {
+  private flushSaveSilently(lifecycleEvent: AutosaveLifecycleEvent = 'pagehide'): void {
     this.cancelPendingRunSave();
-    this.runSaveDirty = false;
+    const hadDirtyAutosave = this.autosaveController?.getSnapshot().dirty === true;
+    const hadLegacyDirty = this.runSaveDirty === true && !hadDirtyAutosave;
     if (this.isPreview || this.runState === null || (!this.persistRun && !this.persistMeta)) {
+      this.runSaveDirty = false;
       return;
     }
     if (this.isBaseCampBlocking() || this.openBaseCampOnCreate) {
+      this.runSaveDirty = false;
       return;
     }
     const state = this.runState;
     const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
-    let anyFailed = false;
+    const wasFailed = this.saveWriteFailed;
     if (isTerminal && this.persistMeta) {
       // Never pre-clear `RUN_STORAGE_KEY` before terminal meta commits: retry pending WAL
-      // settlement atomically so pagehide/visibilitychange cannot reopen the pre-clear window.
+      // settlement atomically so pagehide/visibilitychange/beforeunload cannot reopen the pre-clear window.
+      if (hadDirtyAutosave && this.autosaveController != null) {
+        const prevDefer = this.deferTerminalRunClearToWal;
+        this.deferTerminalRunClearToWal = true;
+        try {
+          this.autosaveController.handleLifecycleEvent(lifecycleEvent, state);
+        } finally {
+          this.deferTerminalRunClearToWal = prevDefer;
+          this.syncAutosaveDirtyFlag();
+        }
+      } else {
+        this.runSaveDirty = false;
+      }
       if (this.pendingTerminalSettlementBaseline !== null) {
         const committed = commitSettledRunToStorage(
           this.pendingTerminalSettlementBaseline,
@@ -8861,46 +9041,85 @@ export class ExploreScene extends Phaser.Scene {
         this.metaProgress = committed.meta;
         if (committed.metaWrite.ok) {
           this.pendingTerminalSettlementBaseline = null;
+          this.metaWriteFailed = false;
+          this.runWriteFailed = false;
           this.hasSavedProgress = true;
         } else {
-          anyFailed = true;
+          this.metaWriteFailed = true;
         }
-      } else if (this.metaProgress !== null) {
+      } else if (this.metaProgress !== null && this.metaWriteFailed === true) {
         if (saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK }).ok) {
+          this.metaWriteFailed = false;
           this.hasSavedProgress = true;
         } else {
-          anyFailed = true;
+          this.metaWriteFailed = true;
         }
       }
-      this.saveWriteFailed = anyFailed || this.settlementCleanupBlocked;
+      const stillFailed = this.syncAggregateSaveWriteFailed();
+      if (wasFailed && !stillFailed) {
+        this.saveNotice = null;
+        if (!this.cleanedUp) {
+          this.refreshViewModel();
+        }
+      }
       return;
     }
     if (this.persistRun) {
-      if (isTerminal) {
-        if (!this.tryClearRunSave()) {
-          anyFailed = true;
+      if (hadDirtyAutosave && this.autosaveController != null) {
+        const flushedOk = this.autosaveController.handleLifecycleEvent(lifecycleEvent, state);
+        this.syncAutosaveDirtyFlag();
+        this.runWriteFailed = !flushedOk;
+        if (flushedOk && !isTerminal) {
+          this.hasSavedProgress = true;
         }
-      } else if (
-        saveRunState(state, undefined, undefined, {
+      } else if (isTerminal) {
+        this.runSaveDirty = false;
+        if (hadLegacyDirty || this.runWriteFailed === true) {
+          this.runWriteFailed = !this.tryClearRunSave();
+        }
+      } else if (hadLegacyDirty || this.runWriteFailed === true) {
+        const write = saveRunState(state, undefined, undefined, {
           preRunBaseline: this.getRunPreRunBaseline(),
-        }).ok
-      ) {
-        this.hasSavedProgress = true;
+        });
+        if (write.ok) {
+          this.hasSavedProgress = true;
+          this.runSaveDirty = false;
+          this.runWriteFailed = false;
+        } else {
+          this.runWriteFailed = true;
+        }
       } else {
-        anyFailed = true;
+        this.runSaveDirty = false;
       }
+    } else {
+      this.runSaveDirty = false;
     }
     if (this.persistMeta) {
-      this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
-        authoritativeTotalSpecies: CONTENT_PACK.species.length,
-      });
-      if (saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK }).ok) {
-        this.hasSavedProgress = true;
-      } else {
-        anyFailed = true;
+      const shouldFlushMeta =
+        this.metaWriteFailed === true ||
+        this.metaProgress === null ||
+        hasCodexChanged(this.metaProgress.codex, state.codex) ||
+        hasNewRelics(this.metaProgress, state) ||
+        Math.max(state.floor, state.stats.maxFloorReached) > this.metaProgress.bestFloor;
+      if (shouldFlushMeta) {
+        this.metaProgress = mergeMetaFromRun(this.metaProgress, state, {
+          authoritativeTotalSpecies: CONTENT_PACK.species.length,
+        });
+        if (saveMetaProgress(this.metaProgress, undefined, undefined, { content: CONTENT_PACK }).ok) {
+          this.hasSavedProgress = true;
+          this.metaWriteFailed = false;
+        } else {
+          this.metaWriteFailed = true;
+        }
       }
     }
-    this.saveWriteFailed = anyFailed || this.settlementCleanupBlocked;
+    const stillFailed = this.syncAggregateSaveWriteFailed();
+    if (wasFailed && !stillFailed) {
+      this.saveNotice = null;
+      if (!this.cleanedUp) {
+        this.refreshViewModel();
+      }
+    }
   }
 
   private tryClearRunSave(): boolean {
@@ -8909,8 +9128,6 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private flushSaveManually(): void {
-    this.cancelPendingRunSave();
-    this.runSaveDirty = false;
     if (this.isPreview || this.runState === null) {
       return;
     }
@@ -8938,15 +9155,17 @@ export class ExploreScene extends Phaser.Scene {
         });
         if (write.ok) {
           this.hasSavedProgress = true;
-          this.saveWriteFailed = this.settlementCleanupBlocked;
+          this.metaWriteFailed = false;
         } else {
-          this.saveWriteFailed = true;
+          this.metaWriteFailed = true;
         }
+        this.syncAggregateSaveWriteFailed();
       }
       this.refreshViewModel();
       return;
     }
 
+    this.cancelPendingRunSave();
     const state = this.runState;
     const isTerminal = state.phase === 'victory' || state.phase === 'gameover';
     let runAttempted = false;
@@ -8956,6 +9175,18 @@ export class ExploreScene extends Phaser.Scene {
 
     if (isTerminal && this.persistMeta) {
       metaAttempted = true;
+      if (this.autosaveController != null && this.autosaveController.getSnapshot().dirty) {
+        const prevDefer = this.deferTerminalRunClearToWal;
+        this.deferTerminalRunClearToWal = true;
+        try {
+          this.autosaveController.flushManual(state);
+        } finally {
+          this.deferTerminalRunClearToWal = prevDefer;
+          this.syncAutosaveDirtyFlag();
+        }
+      } else {
+        this.runSaveDirty = false;
+      }
       if (this.pendingTerminalSettlementBaseline !== null) {
         const committed = commitSettledRunToStorage(
           this.pendingTerminalSettlementBaseline,
@@ -8969,22 +9200,34 @@ export class ExploreScene extends Phaser.Scene {
         metaOk = committed.metaWrite.ok;
         if (metaOk) {
           this.pendingTerminalSettlementBaseline = null;
+          this.metaWriteFailed = false;
+          this.runWriteFailed = false;
+        } else {
+          this.metaWriteFailed = true;
         }
       } else if (this.metaProgress !== null) {
         metaOk = saveMetaProgress(this.metaProgress, undefined, undefined, {
           content: CONTENT_PACK,
         }).ok;
+        this.metaWriteFailed = !metaOk;
       }
     } else {
       if (this.persistRun) {
-        if (isTerminal) {
-          runOk = this.tryClearRunSave();
-        } else {
-          runAttempted = true;
-          runOk = saveRunState(state, undefined, undefined, {
-            preRunBaseline: this.getRunPreRunBaseline(),
-          }).ok;
+        const controller = this.getAutosaveController();
+        const prevInPersistStep = this.inPersistStep;
+        this.inPersistStep = true;
+        try {
+          if (!isTerminal) {
+            runAttempted = true;
+          }
+          runOk = controller.flushManual(state);
+          this.runWriteFailed = !runOk;
+        } finally {
+          this.inPersistStep = prevInPersistStep;
+          this.syncAutosaveDirtyFlag();
         }
+      } else {
+        this.runSaveDirty = false;
       }
       if (this.persistMeta) {
         metaAttempted = true;
@@ -8994,11 +9237,13 @@ export class ExploreScene extends Phaser.Scene {
         metaOk = saveMetaProgress(this.metaProgress, undefined, undefined, {
           content: CONTENT_PACK,
         }).ok;
+        this.metaWriteFailed = !metaOk;
       }
     }
 
     const anyWriteAttempted = runAttempted || metaAttempted;
-    const allWritesOk = runOk && metaOk && !this.settlementCleanupBlocked;
+    const stillFailed = this.syncAggregateSaveWriteFailed();
+    const allWritesOk = runOk && metaOk && !stillFailed;
 
     if (anyWriteAttempted && allWritesOk) {
       this.hasSavedProgress = true;
@@ -9024,7 +9269,7 @@ export class ExploreScene extends Phaser.Scene {
       !anyWriteAttempted &&
       isTerminal &&
       runOk &&
-      !this.settlementCleanupBlocked &&
+      !stillFailed &&
       (this.metaProtected || !this.persistMeta)
     ) {
       this.saveWriteFailed = false;
@@ -9263,10 +9508,11 @@ export class ExploreScene extends Phaser.Scene {
       const write = saveMetaProgress(nextMeta, undefined, undefined, { content: CONTENT_PACK });
       if (write.ok) {
         this.hasSavedProgress = true;
-        this.saveWriteFailed = this.settlementCleanupBlocked;
+        this.metaWriteFailed = false;
       } else {
-        this.saveWriteFailed = true;
+        this.metaWriteFailed = true;
       }
+      this.syncAggregateSaveWriteFailed();
     }
   }
 
@@ -9429,10 +9675,11 @@ export class ExploreScene extends Phaser.Scene {
       this.metaProtected = false;
       this.persistMeta = true;
       this.hasSavedProgress = true;
-      this.saveWriteFailed = this.settlementCleanupBlocked;
+      this.metaWriteFailed = false;
+      const stillFailed = this.syncAggregateSaveWriteFailed();
       this.lastRunPrevCodexCount = null;
       this.lastRunRelicsCollected = null;
-      if (wasMetaProtected && !this.runProtected && !this.settlementCleanupBlocked) {
+      if (wasMetaProtected && !this.runProtected && !stillFailed) {
         this.saveNotice = null;
       }
       if (
@@ -9663,10 +9910,11 @@ export class ExploreScene extends Phaser.Scene {
       });
       if (metaWrite.ok) {
         this.hasSavedProgress = true;
-        this.saveWriteFailed = this.settlementCleanupBlocked;
+        this.metaWriteFailed = false;
       } else {
-        this.saveWriteFailed = true;
+        this.metaWriteFailed = true;
       }
+      this.syncAggregateSaveWriteFailed();
     }
 
     const rawMeta = options?.ensureMeta === true ? this.ensureBaseCampMeta() : this.metaProgress;
@@ -9719,6 +9967,7 @@ export class ExploreScene extends Phaser.Scene {
     const freshRun = createRun(nextSeed, loadout);
 
     this.cancelPendingRunSave();
+    this.autosaveController?.reset();
     this.runSaveDirty = false;
     this.pendingTerminalSettlementBaseline = null;
     this.baseCampOpen = false;
@@ -9799,12 +10048,14 @@ export class ExploreScene extends Phaser.Scene {
       });
       if (runWrite.ok) {
         this.hasSavedProgress = true;
-        this.saveWriteFailed = this.settlementCleanupBlocked;
-        if (!this.settlementCleanupBlocked) {
+        this.runWriteFailed = false;
+        const stillFailed = this.syncAggregateSaveWriteFailed();
+        if (!stillFailed) {
           this.saveNotice = null;
         }
       } else {
-        this.saveWriteFailed = true;
+        this.runWriteFailed = true;
+        this.syncAggregateSaveWriteFailed();
       }
     }
 
@@ -10047,22 +10298,28 @@ export class ExploreScene extends Phaser.Scene {
     this.audio.playCue('ui-click', { variant: 'confirm' });
   }
 
-  private clearHeldMovement(): void {
+  private clearHeldMovement(suppressAutosaveNotify = false): void {
     if (Array.isArray(this.heldMoveDirs)) {
       this.heldMoveDirs.length = 0;
     }
     this.heldMoveCooldownSec = 0;
-    this.clearExploreAutoWalkPath();
+    this.clearExploreAutoWalkPath(true, suppressAutosaveNotify);
     this.clearExploreHoverPreview();
     if (
-      this.runSaveDirty === true &&
+      !suppressAutosaveNotify &&
       this.persistRun === true &&
       this.cleanedUp !== true &&
       this.runState != null &&
-      this.runState.phase === 'explore' &&
-      typeof this.scheduleDebouncedRunSave === 'function'
+      this.runState.phase === 'explore'
     ) {
-      this.scheduleDebouncedRunSave();
+      if (this.autosaveController != null && this.autosaveController.getSnapshot().dirty) {
+        this.notifyAutosaveMovementStopped();
+      } else if (
+        this.runSaveDirty === true &&
+        typeof this.scheduleDebouncedRunSave === 'function'
+      ) {
+        this.scheduleDebouncedRunSave();
+      }
     }
   }
 
@@ -10140,13 +10397,16 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (
       this.heldMoveDirs.length === 0 &&
-      this.runSaveDirty &&
       this.persistRun &&
       !this.cleanedUp &&
       this.runState !== null &&
       this.runState.phase === 'explore'
     ) {
-      this.scheduleDebouncedRunSave();
+      if (this.autosaveController != null && this.autosaveController.getSnapshot().dirty) {
+        this.notifyAutosaveMovementStopped();
+      } else if (this.runSaveDirty && typeof this.scheduleDebouncedRunSave === 'function') {
+        this.scheduleDebouncedRunSave();
+      }
     }
   }
 
@@ -11100,15 +11360,9 @@ export class ExploreScene extends Phaser.Scene {
   private persistProgressAfterStep(prevState: RunState, nextState: RunState, input: Input): void {
     const isTerminal = nextState.phase === 'victory' || nextState.phase === 'gameover';
     const wasTerminal = prevState.phase === 'victory' || prevState.phase === 'gameover';
-    const isNoOp =
-      nextState.phase === prevState.phase &&
-      nextState.floor === prevState.floor &&
-      nextState.lastEvents.length > 0 &&
-      nextState.lastEvents.every(
-        (ev) => ev != null && (ev.type === 'move_blocked' || ev.type === 'action_ignored'),
-      );
+    const stepDecision = classifyAutosaveStep(prevState, nextState, input);
 
-    if (isNoOp) {
+    if (stepDecision.kind === 'noop') {
       return;
     }
 
@@ -11116,63 +11370,35 @@ export class ExploreScene extends Phaser.Scene {
     let anyWriteSucceeded = false;
 
     if (this.persistRun) {
-      if (isTerminal) {
-        this.cancelPendingRunSave();
-        this.runSaveDirty = false;
-        // When `this.persistMeta` is active on a fresh terminal transition, DO NOT pre-clear
-        // `RUN_STORAGE_KEY` here — transactional settlement below writes WAL + meta BEFORE
-        // clearing run + `.bak`, closing the pre-clear crash-loss window.
-        if (!wasTerminal && !this.persistMeta) {
-          if (!this.tryClearRunSave()) {
-            anyWriteFailed = true;
-          }
+      // Cancel any legacy direct timer before routing through the policy controller
+      if (this.pendingRunSaveTimer !== null) {
+        clearTimeout(this.pendingRunSaveTimer);
+        this.pendingRunSaveTimer = null;
+      }
+      const controller = this.getAutosaveController();
+      const prevInPersistStep = this.inPersistStep;
+      const prevDeferTerminal = this.deferTerminalRunClearToWal;
+      this.inPersistStep = true;
+      this.deferTerminalRunClearToWal = !wasTerminal && isTerminal && this.persistMeta === true;
+      let stepOutcome: AutosaveStepOutcome;
+      try {
+        stepOutcome = controller.handleStep(prevState, nextState, input);
+      } finally {
+        this.inPersistStep = prevInPersistStep;
+        this.deferTerminalRunClearToWal = prevDeferTerminal;
+        this.syncAutosaveDirtyFlag();
+      }
+      if (stepOutcome.writeOk === true) {
+        this.runWriteFailed = false;
+        if (!isTerminal) {
+          this.hasSavedProgress = true;
+          anyWriteSucceeded = true;
+        } else if (!this.persistMeta) {
+          anyWriteSucceeded = true;
         }
-      } else {
-        const isCriticalRunTransition =
-          nextState.phase !== prevState.phase ||
-          nextState.floor !== prevState.floor ||
-          input.type === 'restart' ||
-          input.type === 'choose_reward' ||
-          input.type === 'choose_sanctuary' ||
-          input.type === 'choose_vault' ||
-          input.type === 'choose_altar' ||
-          input.type === 'choose_elite_trial' ||
-          nextState.phase === 'battle' ||
-          nextState.lastEvents.some(
-            (ev) =>
-              ev != null &&
-              (ev.type === 'shrine_claimed' ||
-                ev.type === 'sanctuary_entered' ||
-                ev.type === 'sanctuary_resolved' ||
-                ev.type === 'vault_entered' ||
-                ev.type === 'vault_resolved' ||
-                ev.type === 'altar_entered' ||
-                ev.type === 'altar_resolved' ||
-                ev.type === 'elite_trial_entered' ||
-                ev.type === 'elite_trial_resolved' ||
-                (nextState.secretRoomMode === true &&
-                  (ev.type === 'secret_room_revealed' || ev.type === 'secret_room_claimed')) ||
-                ev.type === 'battle_reward_offered' ||
-                ev.type === 'battle_reward_claimed' ||
-                ev.type === 'battle_reward_skipped' ||
-                ev.type === 'floor_descended' ||
-                ev.type === 'pact_resolved'),
-          );
-        if (isCriticalRunTransition) {
-          this.cancelPendingRunSave();
-          this.runSaveDirty = false;
-          const runWrite = saveRunState(nextState, undefined, undefined, {
-            preRunBaseline: this.getRunPreRunBaseline(),
-          });
-          if (runWrite.ok) {
-            this.hasSavedProgress = true;
-            anyWriteSucceeded = true;
-          } else {
-            anyWriteFailed = true;
-          }
-        } else {
-          this.scheduleDebouncedRunSave();
-        }
+      } else if (stepOutcome.writeOk === false) {
+        this.runWriteFailed = true;
+        anyWriteFailed = true;
       }
     }
 
@@ -11215,10 +11441,13 @@ export class ExploreScene extends Phaser.Scene {
         this.preRunUnboundStarterIds = [];
         if (committed.metaWrite.ok) {
           this.pendingTerminalSettlementBaseline = null;
+          this.metaWriteFailed = false;
+          this.runWriteFailed = false;
           this.hasSavedProgress = true;
           anyWriteSucceeded = true;
         } else {
           this.pendingTerminalSettlementBaseline = settlementBaseline;
+          this.metaWriteFailed = true;
           anyWriteFailed = true;
         }
       } else {
@@ -11238,9 +11467,11 @@ export class ExploreScene extends Phaser.Scene {
             content: CONTENT_PACK,
           });
           if (metaWrite.ok) {
+            this.metaWriteFailed = false;
             this.hasSavedProgress = true;
             anyWriteSucceeded = true;
           } else {
+            this.metaWriteFailed = true;
             anyWriteFailed = true;
           }
         }
@@ -11264,7 +11495,8 @@ export class ExploreScene extends Phaser.Scene {
       this.preRunUnboundStarterIds = [];
     }
 
-    if (anyWriteFailed || this.settlementCleanupBlocked) {
+    const stillFailed = this.syncAggregateSaveWriteFailed();
+    if (anyWriteFailed || stillFailed) {
       this.saveWriteFailed = true;
       if (anyWriteFailed) {
         this.saveNotice = {
@@ -19640,8 +19872,14 @@ export class ExploreScene extends Phaser.Scene {
     if (disposeAudio) {
       this.events?.off(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy);
     }
-    if (this.runSaveDirty) {
-      this.flushSaveSilently();
+    if (
+      this.runSaveDirty ||
+      this.autosaveController?.getSnapshot().dirty === true ||
+      this.pendingTerminalSettlementBaseline != null ||
+      this.runWriteFailed === true ||
+      this.metaWriteFailed === true
+    ) {
+      this.flushSaveSilently('dispose');
     } else {
       this.cancelPendingRunSave();
     }
@@ -19669,6 +19907,7 @@ export class ExploreScene extends Phaser.Scene {
 
     if (typeof window !== 'undefined') {
       window.removeEventListener('pagehide', this.handlePageHide);
+      window.removeEventListener('beforeunload', this.handleBeforeUnload);
       window.removeEventListener('blur', this.handleWindowBlur);
       window.removeEventListener('contextmenu', this.handleWindowBlur);
       window.removeEventListener('resize', this.handleWindowResize);
