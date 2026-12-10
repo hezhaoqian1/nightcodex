@@ -119,7 +119,7 @@ export function computeBaseCampHarvestSchedule(cardCount: number): BaseCampHarve
 
 /**
  * Resolves the canonical ordered list of visible squad starter IDs for a `BaseCampView`:
- * deduplicated, filtered to species present in live `starters`, and capped to `maxPartySize`.
+ * deduplicated, filtered to unlocked species present in live `starters`, and capped to `maxPartySize`.
  */
 export function resolveVisibleSelectedStarterIds(
   view: unknown,
@@ -136,7 +136,12 @@ export function resolveVisibleSelectedStarterIds(
   const liveIds = new Set<string>();
   for (let i = 0; i < liveStarters.length; i += 1) {
     const s = liveStarters[i];
-    if (isRecord(s) && typeof s.speciesId === 'string' && s.speciesId.length > 0) {
+    if (
+      isRecord(s) &&
+      s.state !== 'locked' &&
+      typeof s.speciesId === 'string' &&
+      s.speciesId.length > 0
+    ) {
       liveIds.add(s.speciesId);
     }
   }

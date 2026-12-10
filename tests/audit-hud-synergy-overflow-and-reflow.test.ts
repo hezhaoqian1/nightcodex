@@ -579,14 +579,27 @@ describe('[Audit #1] HUD synergy strip overflow hysteresis & synchronous layout 
         strip.layoutReadCount += 1;
         return { left: 0, top: 0, right: 0, width: 0, height: 0 };
       };
-      // (a) scrollWidth-only fallback with 20px padding discount avoids stuck-overflow band
+      // (a) scrollWidth-only fallback under post-R75-3 constant-padding CSS (no overflow padding-right mutation):
+      //     (2, 22]px overflow stays stably ON across repeated syncs and clears cleanly when content fits
+      strip.simulateOverflowPaddingPx = 0;
       strip.simulatedClientWidth = 300;
-      strip.simulatedContentWidth = 440;
+      strip.simulatedContentWidth = 315;
+      strip.scrollLeft = 0;
       hud.update({ ...baseVm, relicSynergies: makeSynergies(5) }, { isPreview: false });
       activeEnv.flushAllRafs();
       expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+      strip.dispatchEvent('scroll');
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+      activeEnv.dispatchResize();
+      activeEnv.flushAllRafs();
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
 
-      strip.simulatedContentWidth = 290; // scrollWidth = 310 with 20px pad, effectiveScrollW = 290 <= 300
+      strip.simulatedContentWidth = 440;
+      hud.update({ ...baseVm, relicSynergies: makeSynergies(6) }, { isPreview: false });
+      activeEnv.flushAllRafs();
+      expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(true);
+
+      strip.simulatedContentWidth = 290;
       hud.update({ ...baseVm, relicSynergies: makeSynergies(4) }, { isPreview: false });
       activeEnv.flushAllRafs();
       expect(strip.classList.contains('nc-synergy-strip--overflow')).toBe(false);

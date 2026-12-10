@@ -114,17 +114,15 @@ function isRenderableSlot(
   );
 }
 
-function hasAnyFiniteBaseStat(stats: unknown): stats is PactReplaceTargetBaseStats {
-  if (stats == null || typeof stats !== 'object' || Array.isArray(stats)) {
-    return false;
+function isBaseStatsObject(stats: unknown): stats is Partial<PactReplaceTargetBaseStats> {
+  return stats != null && typeof stats === 'object' && !Array.isArray(stats);
+}
+
+function resolveOptionalStatInt(value: unknown, min: number): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min) {
+    return null;
   }
-  const candidate = stats as Partial<PactReplaceTargetBaseStats>;
-  return (
-    (typeof candidate.maxHp === 'number' && Number.isFinite(candidate.maxHp)) ||
-    (typeof candidate.atk === 'number' && Number.isFinite(candidate.atk)) ||
-    (typeof candidate.def === 'number' && Number.isFinite(candidate.def)) ||
-    (typeof candidate.spd === 'number' && Number.isFinite(candidate.spd))
-  );
+  return Math.round(value);
 }
 
 function resolveUnitHpState(unit: UnitView): {
@@ -406,7 +404,7 @@ function resolvePactReplaceRecommendation(
     safeSlots.some(
       (s) =>
         isRenderableSlot(s) &&
-        (Boolean(s.isLivingActive) || (typeof s.unit.hp === 'number' && s.unit.hp > 0)) &&
+        !resolveUnitHpState(s.unit).isFainted &&
         typeof s.unit.speciesId === 'string' &&
         s.unit.speciesId.trim() === normalizedTargetSpeciesId,
     );
@@ -521,13 +519,6 @@ export function mountPactReplaceModal(
 
   const guidanceNoteEl = createEl('p', 'nc-pact-replace-guidance', '');
   guidanceNoteEl.hidden = true;
-  guidanceNoteEl.style.margin = '0';
-  guidanceNoteEl.style.padding = '4px 9px';
-  guidanceNoteEl.style.borderRadius = 'var(--nc-radius)';
-  guidanceNoteEl.style.fontSize = 'var(--nc-fs-xs)';
-  guidanceNoteEl.style.fontWeight = '500';
-  guidanceNoteEl.style.lineHeight = '1.35';
-  guidanceNoteEl.style.color = 'var(--nc-text-primary)';
 
   const recommendNoteEl = createEl('p', 'nc-pact-replace-recommend-note', '');
   recommendNoteEl.hidden = true;
@@ -608,6 +599,10 @@ export function mountPactReplaceModal(
     guidanceNoteEl.hidden = true;
     guidanceNoteEl.textContent = '';
     delete guidanceNoteEl.dataset.guidanceTone;
+    guidanceNoteEl.classList.remove(
+      'nc-pact-replace-guidance--new-species',
+      'nc-pact-replace-guidance--general',
+    );
     recommendNoteEl.hidden = true;
     recommendNoteEl.textContent = '';
     releaseRenderedCanvases();
@@ -967,21 +962,29 @@ export function mountPactReplaceModal(
             Object.prototype.hasOwnProperty.call(CLAN_TACTICAL_ROLE_SHORT, resolvedClan)
           ? CLAN_TACTICAL_ROLE_SHORT[resolvedClan]
           : '';
-    const rawBaseStats = hasAnyFiniteBaseStat(request.targetBaseStats)
+    const rawBaseStats = isBaseStatsObject(request.targetBaseStats)
       ? request.targetBaseStats
       : undefined;
-    const baseStats = rawBaseStats ?? speciesPreview;
     const statParts: string[] = [];
     if (roleShort.length > 0) {
       statParts.push(`定位：${roleShort}`);
     }
-    if (baseStats !== undefined) {
+    if (speciesPreview !== undefined) {
       statParts.push(
-        `气血 ${safeInt(baseStats.maxHp, 1, speciesPreview?.maxHp ?? 1)}`,
-        `攻 ${safeInt(baseStats.atk, 1, speciesPreview?.atk ?? 1)}`,
-        `防 ${safeInt(baseStats.def, 0, speciesPreview?.def ?? 0)}`,
-        `速 ${safeInt(baseStats.spd, 1, speciesPreview?.spd ?? 1)}`,
+        `气血 ${resolveOptionalStatInt(rawBaseStats?.maxHp, 1) ?? safeInt(speciesPreview.maxHp, 1)}`,
+        `攻 ${resolveOptionalStatInt(rawBaseStats?.atk, 1) ?? safeInt(speciesPreview.atk, 1)}`,
+        `防 ${resolveOptionalStatInt(rawBaseStats?.def, 0) ?? safeInt(speciesPreview.def, 0)}`,
+        `速 ${resolveOptionalStatInt(rawBaseStats?.spd, 1) ?? safeInt(speciesPreview.spd, 1)}`,
       );
+    } else if (rawBaseStats !== undefined) {
+      const maxHp = resolveOptionalStatInt(rawBaseStats.maxHp, 1);
+      const atk = resolveOptionalStatInt(rawBaseStats.atk, 1);
+      const def = resolveOptionalStatInt(rawBaseStats.def, 0);
+      const spd = resolveOptionalStatInt(rawBaseStats.spd, 1);
+      if (maxHp !== null) statParts.push(`气血 ${maxHp}`);
+      if (atk !== null) statParts.push(`攻 ${atk}`);
+      if (def !== null) statParts.push(`防 ${def}`);
+      if (spd !== null) statParts.push(`速 ${spd}`);
     }
     if (statParts.length > 0) {
       targetStatsText.hidden = false;
@@ -1032,6 +1035,10 @@ export function mountPactReplaceModal(
       guidanceNoteEl.hidden = true;
       guidanceNoteEl.textContent = '';
       delete guidanceNoteEl.dataset.guidanceTone;
+      guidanceNoteEl.classList.remove(
+        'nc-pact-replace-guidance--new-species',
+        'nc-pact-replace-guidance--general',
+      );
     } else {
       codexOnlyBtn.classList.remove('nc-pact-replace-codex-btn--recommended');
       codexOnlyBtn.removeAttribute?.('aria-current');
@@ -1041,16 +1048,14 @@ export function mountPactReplaceModal(
       recommendNoteEl.textContent = '';
       guidanceNoteEl.hidden = guidanceNote.length === 0;
       guidanceNoteEl.textContent = guidanceNote;
-      if (request.targetAlreadyInCodex === false) {
-        guidanceNoteEl.dataset.guidanceTone = 'new-species';
-        guidanceNoteEl.style.background = 'rgba(16, 38, 42, 0.92)';
-        guidanceNoteEl.style.border = '1px solid var(--nc-ally-teal)';
-      } else {
-        guidanceNoteEl.dataset.guidanceTone =
-          request.targetAlreadyInCodex === true ? 'already-bound' : 'general';
-        guidanceNoteEl.style.background = 'var(--nc-ink-deep)';
-        guidanceNoteEl.style.border = '1px solid var(--nc-border-strong)';
-      }
+      const isNewSpecies = request.targetAlreadyInCodex === false;
+      guidanceNoteEl.dataset.guidanceTone = isNewSpecies
+        ? 'new-species'
+        : request.targetAlreadyInCodex === true
+          ? 'already-bound'
+          : 'general';
+      guidanceNoteEl.classList.toggle('nc-pact-replace-guidance--new-species', isNewSpecies);
+      guidanceNoteEl.classList.toggle('nc-pact-replace-guidance--general', !isNewSpecies);
     }
 
     renderedSlotButtons = [];
@@ -1086,9 +1091,12 @@ export function mountPactReplaceModal(
         btn.classList.add('nc-pact-replace-slot--fainted');
       }
 
-      // Top row: hotkey badge + state tag
+      // Top row: positional hotkey badge ([1]..[3] only; omit unreachable [4+] badges) + state tag
       const topRow = createEl('div', 'nc-pact-replace-slot-top');
-      const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
+      if (displayIdx < 3) {
+        const keyBadge = createEl('span', 'nc-pact-replace-key nc-num', `[${displaySlotNumber}]`);
+        topRow.appendChild(keyBadge);
+      }
       const isDuplicateRecommended =
         isRecommended &&
         normalizedTargetSpeciesId.length > 0 &&
@@ -1116,7 +1124,6 @@ export function mountPactReplaceModal(
         badgeEl.title = dupTip;
         btn.title = dupTip;
       }
-      topRow.appendChild(keyBadge);
       topRow.appendChild(badgeEl);
       btn.appendChild(topRow);
 

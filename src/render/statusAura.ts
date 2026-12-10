@@ -1670,7 +1670,11 @@ export function drawUnitStatusAuras(
   const r = size * 0.46;
   const sizeFactor = clamp(size / (isFront ? 128 : 86), 0.35, 1.8);
 
-  ctx.save();
+  const hasSaveRestore =
+    typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+  if (hasSaveRestore) {
+    ctx.save();
+  }
   try {
     if (typeof ctx.globalAlpha === 'number') {
       if (!Number.isFinite(ctx.globalAlpha)) {
@@ -1883,6 +1887,8 @@ export function drawUnitStatusAuras(
   } finally {
     // Ensure dash state is reset cleanly even on minimal mocks that don't snapshot lineDash.
     safeSetLineDash(ctx, DASH_EMPTY);
-    ctx.restore();
+    if (hasSaveRestore) {
+      ctx.restore();
+    }
   }
 }
