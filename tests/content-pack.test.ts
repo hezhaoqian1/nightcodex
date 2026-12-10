@@ -5742,4 +5742,98 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     } as unknown as CodexDataset;
     expect(() => buildContentPack(hostileDs)).not.toThrow();
   });
+
+  it('[Q10e-4] deduplicates duplicate encounter.id first-wins in buildContentPack without corrupting weights', () => {
+    const enc0 = CODEX_DATASET.encounters[0]!;
+    const dupPack = buildContentPack({
+      species: CODEX_DATASET.species,
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          ...enc0,
+          id: 'enc_q10e_dup',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 1 }],
+        },
+        {
+          ...enc0,
+          id: 'enc_q10e_dup',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 90,
+          enemies: [{ speciesId: 'ember_candle', row: 'front', levelScale: 1 }],
+        },
+        {
+          ...enc0,
+          id: ' enc_q10e_dup ',
+          floorMin: 2,
+          floorMax: 2,
+          kind: 'normal',
+          weight: 90,
+          enemies: [{ speciesId: 'echo_eave', row: 'front', levelScale: 1 }],
+        },
+        {
+          ...enc0,
+          id: 'enc_q10e_peer',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 30,
+          enemies: [{ speciesId: 'seal_stele', row: 'front', levelScale: 1 }],
+        },
+      ],
+    });
+    expect(dupPack.encounters).toHaveLength(2);
+    const dupEntry = dupPack.encounters.find((e) => e.encounterId === 'enc_q10e_dup');
+    const peerEntry = dupPack.encounters.find((e) => e.encounterId === 'enc_q10e_peer');
+    expect(dupEntry?.speciesId).toBe('corrode_moss');
+    expect(dupEntry?.floorMin).toBe(1);
+    expect(dupEntry?.floorMax).toBe(1);
+    expect(dupEntry?.weight).toBe(10);
+    expect(peerEntry?.weight).toBe(30);
+  });
+
+  it('[Q10e-4b] isolates hostile throwing getters on encounter weight/enemies and species rarity per-item in mapEncounters without wiping valid encounters', () => {
+    const enc0 = CODEX_DATASET.encounters[0]!;
+    const sp0 = CODEX_DATASET.species[0]!;
+    const hostileEnc = {
+      id: 'enc_q10e_bad_weight',
+      get weight(): number {
+        throw new Error('BOOM_ENC_WEIGHT');
+      },
+    };
+    const hostileSp = {
+      id: 'sp_q10e_bad_rarity',
+      clan: 'corrode',
+      get rarity(): never {
+        throw new Error('BOOM_SP_RARITY');
+      },
+    };
+    const pack = buildContentPack({
+      species: [hostileSp as unknown as typeof sp0, sp0],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          ...enc0,
+          id: 'enc_q10e_valid',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 1 }],
+        },
+        hostileEnc as unknown as typeof enc0,
+      ],
+    });
+    expect(pack.encounters).toHaveLength(1);
+    expect(pack.encounters[0]?.encounterId).toBe('enc_q10e_valid');
+  });
 });

@@ -1011,40 +1011,64 @@ function mapEncounters(
 ): readonly FloorEncounterEntry[] {
   const rarityById = new Map<string, DataSpeciesDef['rarity']>();
   for (const sp of species) {
-    if (isRecord(sp) && typeof sp.id === 'string' && sp.id.length > 0 && !rarityById.has(sp.id)) {
-      rarityById.set(sp.id, sp.rarity);
+    try {
+      if (isRecord(sp) && typeof sp.id === 'string' && sp.id.length > 0 && !rarityById.has(sp.id)) {
+        rarityById.set(sp.id, sp.rarity);
+      }
+    } catch {
+      // Skip hostile throwing species entry without wiping encounter rarity lookup
     }
   }
   const deduped = new Map<string, MutableEncounterEntry>();
   const authoredWeightById = new Map<string, number>();
 
   for (const enc of encounters) {
-    if (!isRecord(enc) || !Number.isFinite(enc.weight) || enc.weight <= 0) {
+    let floorMin: number;
+    let floorMax: number;
+    let tier: EncounterTier;
+    let weight: number;
+    let authoredSlots: readonly FloorEncounterEnemySlot[];
+    let encounterId: string;
+    let disallowEvade: boolean;
+    let validEnemyIds: readonly string[];
+    let selectedSpeciesIds: readonly string[];
+    try {
+      if (!isRecord(enc) || !Number.isFinite(enc.weight) || enc.weight <= 0) {
+        continue;
+      }
+      floorMin = Math.max(1, toInt(enc.floorMin));
+      floorMax = Math.max(floorMin, toInt(enc.floorMax));
+      tier = mapEncounterTier(enc.kind);
+      weight = Math.max(1, Math.min(MAX_ENCOUNTER_WEIGHT, toInt(enc.weight)));
+      const denseEnemies = collectDenseRecords(enc.enemies);
+      authoredSlots = mapEncounterEnemySlots(denseEnemies, true);
+      encounterId = typeof enc.id === 'string' ? enc.id.trim() : '';
+      disallowEvade = enc.allowEvade === false;
+      validEnemyIds = denseEnemies
+        .filter((other) => typeof other.speciesId === 'string')
+        .map((other) => other.speciesId.trim())
+        .filter((otherId) => otherId.length > 0);
+      const selected: string[] = [];
+      for (const slot of selectEncounterSlotsForTier(enc, rarityById, denseEnemies)) {
+        if (!isRecord(slot) || typeof slot.speciesId !== 'string') {
+          continue;
+        }
+        const speciesId = slot.speciesId.trim();
+        if (speciesId.length > 0) {
+          selected.push(speciesId);
+        }
+      }
+      selectedSpeciesIds = selected;
+    } catch {
+      // Skip hostile throwing encounter entry atomically without wiping valid sibling encounters
       continue;
     }
-    const floorMin = Math.max(1, toInt(enc.floorMin));
-    const floorMax = Math.max(floorMin, toInt(enc.floorMax));
-    const tier = mapEncounterTier(enc.kind);
-    const weight = Math.max(1, Math.min(MAX_ENCOUNTER_WEIGHT, toInt(enc.weight)));
-    const denseEnemies = collectDenseRecords(enc.enemies);
-    const authoredSlots = mapEncounterEnemySlots(denseEnemies, true);
-    const encounterId = typeof enc.id === 'string' ? enc.id.trim() : '';
+
     if (encounterId.length > 0 && !authoredWeightById.has(encounterId)) {
       authoredWeightById.set(encounterId, weight);
     }
-    const validEnemyIds = denseEnemies
-      .filter((other) => typeof other.speciesId === 'string')
-      .map((other) => other.speciesId.trim())
-      .filter((otherId) => otherId.length > 0);
 
-    for (const slot of selectEncounterSlotsForTier(enc, rarityById, denseEnemies)) {
-      if (!isRecord(slot) || typeof slot.speciesId !== 'string') {
-        continue;
-      }
-      const speciesId = slot.speciesId.trim();
-      if (speciesId.length === 0) {
-        continue;
-      }
+    for (const speciesId of selectedSpeciesIds) {
       const companion = validEnemyIds.find((otherId) => otherId !== speciesId);
       const key = `${String(floorMin)}|${String(floorMax)}|${speciesId}|${tier}`;
       const existing = deduped.get(key);
@@ -1054,7 +1078,7 @@ function mapEncounters(
         const sameOwner = existing.encounterId !== undefined && existing.encounterId === encounterId;
         if (sameOwner) {
           existing.weight += weight;
-          if (enc.allowEvade === false) {
+          if (disallowEvade) {
             existing.allowEvade = false;
           }
           if (existing.partnerSpeciesId === undefined && companion !== undefined) {
@@ -1073,7 +1097,7 @@ function mapEncounters(
           ...(companion !== undefined ? { partnerSpeciesId: companion } : {}),
           ...(encounterId.length > 0 ? { encounterId } : {}),
           ...(authoredSlots.length > 0 ? { enemySlots: authoredSlots } : {}),
-          ...(enc.allowEvade === false ? { allowEvade: false } : {}),
+          ...(disallowEvade ? { allowEvade: false } : {}),
           weight,
         });
       }
@@ -1244,7 +1268,10 @@ function safeReadCollection<T>(dataset: CodexDataset, key: keyof CodexDataset): 
   }
 }
 
-function dedupeByFirstId<T extends { readonly id?: unknown }>(items: readonly T[]): readonly T[] {
+function dedupeByFirstId<T extends { readonly id?: unknown }>(
+  items: readonly T[],
+  trimId = false,
+): readonly T[] {
   const seen = new Set<string>();
   const unique: T[] = [];
   for (const item of items) {
@@ -1254,11 +1281,14 @@ function dedupeByFirstId<T extends { readonly id?: unknown }>(items: readonly T[
     } catch {
       continue;
     }
-    if (typeof rawId === 'string' && rawId.length > 0) {
-      if (seen.has(rawId)) {
-        continue;
+    if (typeof rawId === 'string') {
+      const normalized = trimId ? rawId.trim() : rawId;
+      if (normalized.length > 0) {
+        if (seen.has(normalized)) {
+          continue;
+        }
+        seen.add(normalized);
       }
-      seen.add(rawId);
     }
     unique.push(item);
   }
@@ -1292,7 +1322,7 @@ export function buildContentPack(dataset: CodexDataset): ContentPack {
   const safeSkills = dedupeByFirstId(safeReadCollection<DataSkillDef>(dataset, 'skills'));
   const safeAffixes = dedupeByFirstId(safeReadCollection<DataAffixDef>(dataset, 'affixes'));
   const safeRelics = dedupeByFirstId(safeReadCollection<DataRelicDef>(dataset, 'relics'));
-  const safeEncounters = safeReadCollection<DataEncounterDef>(dataset, 'encounters');
+  const safeEncounters = dedupeByFirstId(safeReadCollection<DataEncounterDef>(dataset, 'encounters'), true);
 
   const speciesIdSet = new Set<string>();
   const uniqueSpecies: DataSpeciesDef[] = [];
