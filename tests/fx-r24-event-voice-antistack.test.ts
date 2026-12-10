@@ -889,9 +889,16 @@ describe('AUD5-1 — Event Voice Anti-Stacking, Cross-Cue Combat Coordination & 
       expect(payoffWrapper.gain.evaluateAt(tPayoff)).toBeGreaterThan(0);
       expect(payoffWrapper.gain.evaluateAt(tPayoff)).toBeLessThan(0.75);
 
-      // Duplicate deep ambience duck is suppressed!
+      // Strictly deeper climax duck (0.35 after shield-break 0.50) deepens ambience floor smoothly,
+      // while any subsequent equal/shallower duck in the window is still suppressed!
       expect(duckEventsAfterShieldBreak).toBeGreaterThan(0);
-      expect(duckEventsAfterPayoff).toBe(duckEventsAfterShieldBreak);
+      expect(duckEventsAfterPayoff).toBeGreaterThan(duckEventsAfterShieldBreak);
+      expect(ambienceGain.gain.evaluateAt(tPayoff + 0.2)).toBeCloseTo(
+        AUDIO_GAIN_DEFAULTS.ambience * 0.35,
+        6,
+      );
+      expect(audio.playCue('unlock-chime')).toBe(true);
+      expect(ambienceGain.gain.events.length).toBe(duckEventsAfterPayoff);
 
       audio.dispose();
     }
@@ -972,7 +979,14 @@ describe('AUD5-1 — Event Voice Anti-Stacking, Cross-Cue Combat Coordination & 
       expect(fanfare.earliestStart! - chime.earliestStart!).toBeGreaterThanOrEqual(0.02 - 1e-6);
       expect(fanfare.wrapperGainToSfx).not.toBeNull();
       expect(fanfare.wrapperGainToSfx!.gain.evaluateAt(fanfare.earliestStart!)).toBeLessThan(1.0);
-      expect(ambienceGain.gain.events.length).toBe(duckAfterChime);
+      expect(ambienceGain.gain.events.length).toBeGreaterThan(duckAfterChime);
+      expect(ambienceGain.gain.evaluateAt(fanfare.earliestStart! + 0.2)).toBeCloseTo(
+        AUDIO_GAIN_DEFAULTS.ambience * 0.35,
+        6,
+      );
+      const duckAfterFanfare = ambienceGain.gain.events.length;
+      expect(audio.playBossInterruptPayoffSfx({ element: 'fire' })).toBe(true);
+      expect(ambienceGain.gain.events.length).toBe(duckAfterFanfare);
 
       audio.dispose();
     }
