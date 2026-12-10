@@ -142,6 +142,7 @@ import {
   META_SCHEMA_VERSION,
   buildHubRunLoadout,
   clearRunSaveWithStatus,
+  clearSettlementTxnWithStatus,
   commitSettledRunToStorage,
   createDefaultMetaProgress,
   hasCodexChanged,
@@ -8904,7 +8905,9 @@ export class ExploreScene extends Phaser.Scene {
     const hasUnflushedProgress =
       this.runSaveDirty === true ||
       this.autosaveController?.getSnapshot().dirty === true ||
-      this.pendingTerminalSettlementBaseline != null;
+      this.pendingTerminalSettlementBaseline != null ||
+      this.runWriteFailed === true ||
+      this.metaWriteFailed === true;
     if (hasUnflushedProgress) {
       this.saveNotice = {
         tone: 'warn',
@@ -9001,8 +9004,11 @@ export class ExploreScene extends Phaser.Scene {
     if (result.ok) {
       this.activeSaveSlotId = result.activeSlot;
       if (slotId === previousSlot || result.activeSlot !== previousSlot) {
+        const deletedActiveWithoutSwitch =
+          slotId === previousSlot && result.activeSlot === previousSlot;
         this.reloadActiveSaveSlotFromStorage({
-          stayInBaseCampWhenFresh: this.baseCampOpen || this.openBaseCampOnCreate,
+          stayInBaseCampWhenFresh:
+            deletedActiveWithoutSwitch || this.baseCampOpen || this.openBaseCampOnCreate,
         });
       } else if (!this.cleanedUp) {
         this.refreshViewModel();
@@ -10177,7 +10183,9 @@ export class ExploreScene extends Phaser.Scene {
             this.runState != null &&
             (this.runState.phase === 'victory' || this.runState.phase === 'gameover')
           ) {
-            this.runWriteFailed = !this.tryClearRunSave();
+            const runCleared = this.tryClearRunSave();
+            const txnCleared = clearSettlementTxnWithStatus(this.resolveActiveSlotStorage());
+            this.runWriteFailed = !(runCleared && txnCleared);
           }
         }
       } else {
@@ -10366,7 +10374,9 @@ export class ExploreScene extends Phaser.Scene {
           (this.runState != null &&
             (this.runState.phase === 'victory' || this.runState.phase === 'gameover')))
       ) {
-        this.runWriteFailed = !this.tryClearRunSave();
+        const runCleared = this.tryClearRunSave();
+        const txnCleared = clearSettlementTxnWithStatus(this.resolveActiveSlotStorage());
+        this.runWriteFailed = !(runCleared && txnCleared);
       }
       const stillFailed = this.syncAggregateSaveWriteFailed();
       this.lastRunPrevCodexCount = null;

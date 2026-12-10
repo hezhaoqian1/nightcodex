@@ -132,8 +132,11 @@ import {
   executeTransactionalSettlement,
   getBackupStorageKey,
   loadWithShadowBackupFallback,
+  parseSettlementTxn,
   recoverPendingSettlementTxn,
   removeSlotWithBackup,
+  safeGetStorageItem,
+  safeRemoveStorageItem,
   type MetaInspection,
   type PendingMetaValidationResult,
   type RunInspection,
@@ -9384,6 +9387,26 @@ export function clearRunSaveWithStatus(storage?: StorageLike | null): boolean {
     return false;
   }
   return removeSlotWithBackup(target, RUN_STORAGE_KEY).primaryRemoved;
+}
+
+export function clearSettlementTxnWithStatus(storage?: StorageLike | null): boolean {
+  const target = getStorage(storage);
+  if (target === null) {
+    return false;
+  }
+  const read = safeGetStorageItem(target, SETTLEMENT_TXN_STORAGE_KEY);
+  if (!read.ok) {
+    return false;
+  }
+  if (read.value === null) {
+    return true;
+  }
+  const parsed = parseSettlementTxn(read.value);
+  if (parsed.status === 'version_mismatch') {
+    // Never delete a future-schema transaction journal.
+    return false;
+  }
+  return safeRemoveStorageItem(target, SETTLEMENT_TXN_STORAGE_KEY);
 }
 
 export function clearRunSave(storage?: StorageLike | null): void {

@@ -42,10 +42,12 @@ import {
   listSaveSlots,
   type SaveSlotId,
 } from '../src/save/slots';
+import { exportMetaBackupCode } from '../src/save/chronicle';
 import {
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
   commitSettledRunToStorage,
+  createDefaultMetaProgress,
   loadMetaSave,
   loadRunSave,
   mergeMetaFromRun,
@@ -629,6 +631,145 @@ describe('Stage 5.2A — 3-Slot Save Manager Wiring into ExploreScene', () => {
         expect(scene.handleDeleteSaveSlot(0)).toEqual({ ok: false, reason: 'storage_unavailable' });
         expect(env.storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBeUndefined();
       } finally {
+        env.restore();
+        activeEnv = null;
+      }
+    }
+  });
+
+  it('[Post-5.2A Audit #1..#3] blocks slot switch/copy on failed meta flush, clears stale WAL txn after Base Camp edit/backup import so copySaveSlot works, and keeps live-deleted active slot empty', () => {
+    // --- Audit #1 (P1): Failed Base Camp meta write (metaWriteFailed=true) MUST block handleSwitchSaveSlot & handleCopySaveSlot ---
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv & {
+        persistHubMetaIfAllowed(nextMeta: MetaProgress): void;
+      };
+      try {
+        priv.baseCampOpen = true;
+        env.storage.failOnSetKeys.add(META_STORAGE_KEY);
+        priv.persistHubMetaIfAllowed({
+          ...priv.metaProgress!,
+          selectedDifficultyId: 'standard',
+        });
+        expect(priv.saveWriteFailed).toBe(true);
+
+        // META_STORAGE_KEY is still failing -> switch & copy MUST fail closed instead of silently losing unsaved meta!
+        expect(scene.handleSwitchSaveSlot(1)).toEqual({
+          ok: false,
+          reason: 'quota_or_write_error',
+        });
+        expect(scene.getActiveSaveSlotId()).toBe(0);
+        expect(scene.handleCopySaveSlot(0, 2)).toEqual({
+          ok: false,
+          reason: 'quota_or_write_error',
+        });
+        expect(env.storage.store.has(getSlotStorageKeys(2).metaKey)).toBe(false);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- Audit #2 (P1): Resolving failed terminal WAL via persistHubMetaIfAllowed or handleImportMetaBackup MUST clear stale SETTLEMENT_TXN_STORAGE_KEY so copySaveSlot succeeds ---
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv & {
+        openBaseCampFromSettlement(): void;
+        persistHubMetaIfAllowed(nextMeta: MetaProgress): void;
+      };
+      try {
+        const step0 = makeOneExploreStep(priv.runState!);
+        const terminalVictory: RunState = {
+          ...step0.next,
+          phase: 'victory',
+          floor: 5,
+          maxFloors: 5,
+          stats: { ...step0.next.stats, battlesWon: 5, maxFloorReached: 5 },
+        };
+        env.storage.tearOnSetKeyOnce = META_STORAGE_KEY;
+        priv.runState = terminalVictory;
+        priv.persistProgressAfterStep(step0.next, terminalVictory, {
+          type: 'use_skill',
+          skillIndex: 0,
+        });
+        // Torn-write crash left prepared nightcodex.txn.v1 on disk!
+        expect(env.storage.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(true);
+
+        // Storage recovers -> player edits Base Camp loadout -> MUST clear stale WAL & RUN so copySaveSlot(0, 1) succeeds!
+        priv.openBaseCampFromSettlement();
+        priv.persistHubMetaIfAllowed({
+          ...priv.metaProgress!,
+          selectedDifficultyId: 'standard',
+        });
+        expect(env.storage.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(false);
+        expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(false);
+        expect(scene.handleCopySaveSlot(0, 1)).toEqual({
+          ok: true,
+          sourceSlot: 0,
+          targetSlot: 1,
+          copiedMeta: true,
+          copiedRun: false,
+        });
+
+        // Same for handleImportMetaBackup after a failed WAL commit on Slot 2!
+        expect(scene.handleSwitchSaveSlot(2).ok).toBe(true);
+        priv.launchHubRun({ ensureMeta: true, seedOverride: 99202 });
+        const slot2Keys = getSlotStorageKeys(2);
+        const s2Step = makeOneExploreStep(priv.runState!);
+        const s2Terminal: RunState = {
+          ...s2Step.next,
+          phase: 'victory',
+          floor: 5,
+          maxFloors: 5,
+          stats: { ...s2Step.next.stats, battlesWon: 5, maxFloorReached: 5 },
+        };
+        env.storage.tearOnSetKeyOnce = slot2Keys.metaKey;
+        priv.runState = s2Terminal;
+        priv.persistProgressAfterStep(s2Step.next, s2Terminal, {
+          type: 'use_skill',
+          skillIndex: 0,
+        });
+        expect(env.storage.store.has(slot2Keys.txnKey)).toBe(true);
+
+        const exported = exportMetaBackupCode({
+          ...createDefaultMetaProgress(CONTENT_PACK),
+          bestFloor: 3,
+          runsCompleted: 2,
+          runsAttempted: 2,
+        });
+        expect(exported.ok).toBe(true);
+        if (!exported.ok) return;
+        expect(scene.handleImportMetaBackup(exported.code, 'replace').ok).toBe(true);
+        expect(env.storage.store.has(slot2Keys.txnKey)).toBe(false);
+        expect(env.storage.store.has(slot2Keys.runKey)).toBe(false);
+        expect(scene.handleCopySaveSlot(2, 1, { overwrite: true }).ok).toBe(true);
+      } finally {
+        scene.dispose();
+        env.restore();
+        activeEnv = null;
+      }
+    }
+
+    // --- Audit #3 (P2): Deleting active slot directly from live explore (baseCampOpen=false) MUST leave slot genuinely empty without ghost re-save ---
+    {
+      const env = installBrowserEnv('');
+      const scene = new ExploreScene();
+      scene.create();
+      const priv = scene as unknown as ExploreSceneSlotPriv;
+      try {
+        expect(priv.baseCampOpen).toBe(false);
+        expect(scene.handleDeleteSaveSlot(0).ok).toBe(true);
+        expect(priv.baseCampOpen).toBe(true);
+        expect(env.storage.store.has(META_STORAGE_KEY)).toBe(false);
+        expect(env.storage.store.has(RUN_STORAGE_KEY)).toBe(false);
+        expect(scene.listSaveSlotsSummary()[0]!.status).toBe('empty');
+      } finally {
+        scene.dispose();
         env.restore();
         activeEnv = null;
       }
