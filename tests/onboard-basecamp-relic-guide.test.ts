@@ -1328,6 +1328,258 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     }
   });
 
+  it('[6c06064c P2-2] blocks prototype-inherited selectedStartingRelicId from flipping noneSelected, and sanitizes difficultyOptions against Symbol fields, prototype-inherited unlocked/selected, and huge sparse arrays', () => {
+    const baseRun1 = makeRelicView({
+      runsAttempted: 1,
+      boundSpeciesIds: ['seal_stele'],
+      selectedStarterIds: ['seal_stele', 'corrode_moss', 'ember_candle'],
+    });
+    type DiffOption = NonNullable<BaseCampView['difficultyOptions']>[number];
+
+    activeEnv = installFakeDom();
+    const pickedDifficultyIds: string[] = [];
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSelectStartingRelic: vi.fn(),
+      onSelectDifficulty: (id) => pickedDifficultyIds.push(id),
+      onStartRun: vi.fn(),
+    });
+    try {
+      // 1. Prototype-inherited selectedStartingRelicId & selectedDifficultyId must NOT flip noneSelected
+      const protoSelectedView = Object.assign(
+        Object.create({
+          selectedStartingRelicId: 'relic_night_lantern',
+          selectedDifficultyId: 'abyssal',
+        }),
+        baseRun1,
+        {
+          startingRelicOptions: [
+            makeRelicOption({
+              id: 'relic_night_lantern',
+              name: '夜巡竹灯',
+              unlocked: true,
+              selected: false,
+            }),
+          ],
+          difficultyOptions: [
+            {
+              id: 'standard',
+              name: '标准夜行',
+              description: '常规夜行难度',
+              badgeLabel: '标准',
+              unlocked: true,
+              selected: true,
+              conditionLabel: '默认解锁',
+              progressLabel: null,
+            },
+          ],
+        },
+      ) as BaseCampView;
+      delete (protoSelectedView as unknown as Record<string, unknown>).selectedStartingRelicId;
+      delete (protoSelectedView as unknown as Record<string, unknown>).selectedDifficultyId;
+
+      ctrl.update(protoSelectedView, { isPreview: false, reducedMotion: true });
+      const noneChip = activeEnv.container.findAll(
+        (el) => el.classList.contains('nc-basecamp-loadout-chip') && el.dataset.relicId === '',
+      )[0]!;
+      expect(noneChip).toBeDefined();
+      expect(noneChip.classList.contains('nc-basecamp-loadout-chip--selected')).toBe(true);
+      expect(noneChip.getAttribute('aria-pressed')).toBe('true');
+
+      // Pure onboarding guide must also ignore prototype-inherited selectedStartingRelicId
+      const protoGuide = resolveBaseCampOnboardingGuide(protoSelectedView);
+      expect(protoGuide).toContain('✦ 起始遗物已就绪');
+      expect(protoGuide).toContain('夜巡竹灯');
+
+      // 2. difficultyOptions with Symbol progressLabel/name/badgeLabel/description/conditionLabel,
+      //    prototype-only item, prototype-inherited unlocked:true/selected:true, and whitespace-padded id
+      const symbolSelectedDiff = {
+        id: 'diff_symbol_selected',
+        name: Symbol('diff_name') as unknown as string,
+        description: Symbol('diff_desc') as unknown as string,
+        badgeLabel: Symbol('diff_badge') as unknown as string,
+        unlocked: true,
+        selected: true,
+        conditionLabel: Symbol('diff_cond') as unknown as string,
+        progressLabel: Symbol('diff_prog') as unknown as string,
+      } as DiffOption;
+
+      const symbolLockedDiff = {
+        id: 'diff_symbol_locked',
+        name: Symbol('locked_name') as unknown as string,
+        description: Symbol('locked_desc') as unknown as string,
+        badgeLabel: Symbol('locked_badge') as unknown as string,
+        unlocked: false,
+        selected: false,
+        conditionLabel: Symbol('locked_cond') as unknown as string,
+        progressLabel: Symbol('locked_prog') as unknown as string,
+      } as DiffOption;
+
+      const protoOnlyDiff = Object.create({
+        id: 'diff_proto_only',
+        name: '全原型难度',
+        description: '原型说明',
+        badgeLabel: '伪章',
+        unlocked: true,
+        selected: true,
+        conditionLabel: '原型条件',
+        progressLabel: '1/1',
+      }) as DiffOption;
+
+      const protoUnlockedDiff = Object.assign(
+        Object.create({
+          name: '伪解锁原型难度',
+          description: '原型说明',
+          badgeLabel: '伪章',
+          unlocked: true,
+          selected: true,
+          conditionLabel: '原型条件',
+          progressLabel: '1/1',
+        }),
+        {
+          id: 'diff_proto_unlocked',
+        },
+      ) as DiffOption;
+
+      const paddedIdDiff: DiffOption = {
+        id: '  abyssal  ',
+        name: '渊厄夜行',
+        description: '敌兽攻势更烈',
+        badgeLabel: '  渊厄  ',
+        unlocked: true,
+        selected: false,
+        conditionLabel: '通关标准夜行 1 次',
+        progressLabel: null,
+      };
+
+      expect(() =>
+        ctrl.update(
+          {
+            ...baseRun1,
+            selectedStartingRelicId: 'relic_night_lantern',
+            startingRelicOptions: [
+              makeRelicOption({
+                id: 'relic_night_lantern',
+                name: '夜巡竹灯',
+                unlocked: true,
+                selected: true,
+              }),
+            ],
+            difficultyOptions: [
+              symbolSelectedDiff,
+              symbolLockedDiff,
+              protoOnlyDiff,
+              protoUnlockedDiff,
+              paddedIdDiff,
+            ],
+          },
+          { isPreview: false, reducedMotion: true },
+        ),
+      ).not.toThrow();
+
+      const diffChips = activeEnv.container.findAll(
+        (el) =>
+          el.classList.contains('nc-basecamp-loadout-chip') &&
+          el.dataset.difficultyId !== undefined,
+      );
+      const renderedDiffIds = diffChips.map((el) => el.dataset.difficultyId);
+      expect(renderedDiffIds).toEqual([
+        'diff_symbol_selected',
+        'diff_symbol_locked',
+        'diff_proto_unlocked',
+        'abyssal',
+      ]);
+      expect(renderedDiffIds).not.toContain('diff_proto_only');
+      expect(renderedDiffIds).not.toContain('  abyssal  ');
+
+      // Prototype-inherited unlocked:true/selected:true must stay locked, not leak prototype name/progress, and never fire onSelectDifficulty
+      const protoDiffChip = diffChips.find((el) => el.dataset.difficultyId === 'diff_proto_unlocked')!;
+      expect(protoDiffChip.classList.contains('nc-basecamp-loadout-chip--locked')).toBe(true);
+      expect(protoDiffChip.classList.contains('nc-basecamp-loadout-chip--selected')).toBe(false);
+      expect(protoDiffChip.getAttribute('aria-disabled')).toBe('true');
+      expect(protoDiffChip.getAttribute('aria-pressed')).toBe('false');
+      expect(protoDiffChip.textContent).not.toContain('伪解锁原型难度');
+      expect(protoDiffChip.textContent).not.toContain('1/1');
+      protoDiffChip.click();
+      expect(pickedDifficultyIds).toEqual([]);
+
+      // Clicking canonical trimmed difficulty emits trimmed ID
+      const abyssalChip = diffChips.find((el) => el.dataset.difficultyId === 'abyssal')!;
+      expect(abyssalChip.classList.contains('nc-basecamp-loadout-chip--locked')).toBe(false);
+      abyssalChip.click();
+      expect(pickedDifficultyIds).toEqual(['abyssal']);
+
+      // No Symbol(...) or prototype text leaks anywhere in rendered container
+      expect(activeEnv.container.textContent).not.toContain('Symbol(');
+      expect(activeEnv.container.textContent).not.toContain('全原型难度');
+      expect(activeEnv.container.textContent).not.toContain('伪解锁原型难度');
+
+      // 3. Bounded scan (MAX_DIFFICULTY_SCAN = 32) & Array.prototype[0] isolation on sparse 10_000_000 difficultyOptions
+      const hugeSparseDiffs: DiffOption[] = new Array(10_000_000);
+      hugeSparseDiffs[2] = {
+        id: 'standard',
+        name: '标准夜行',
+        description: '常规夜行',
+        badgeLabel: null,
+        unlocked: true,
+        selected: true,
+        conditionLabel: '默认',
+        progressLabel: null,
+      };
+      hugeSparseDiffs[40] = {
+        id: 'diff_beyond_cap',
+        name: '越界难度',
+        description: '不应扫描',
+        badgeLabel: null,
+        unlocked: true,
+        selected: false,
+        conditionLabel: '默认',
+        progressLabel: null,
+      };
+      Object.defineProperty(Array.prototype, 0, {
+        value: {
+          id: 'diff_proto_slot',
+          name: '原型槽难度',
+          description: '不应泄露',
+          badgeLabel: null,
+          unlocked: true,
+          selected: false,
+          conditionLabel: '默认',
+          progressLabel: null,
+        },
+        configurable: true,
+        writable: true,
+      });
+      try {
+        const started = performance.now();
+        expect(() =>
+          ctrl.update(
+            {
+              ...baseRun1,
+              difficultyOptions: hugeSparseDiffs,
+            },
+            { isPreview: false, reducedMotion: true },
+          ),
+        ).not.toThrow();
+        expect(performance.now() - started).toBeLessThan(1000);
+
+        const sparseDiffIds = activeEnv.container
+          .findAll(
+            (el) =>
+              el.classList.contains('nc-basecamp-loadout-chip') &&
+              el.dataset.difficultyId !== undefined,
+          )
+          .map((el) => el.dataset.difficultyId);
+        expect(sparseDiffIds).toEqual(['standard']);
+        expect(sparseDiffIds).not.toContain('diff_proto_slot');
+        expect(sparseDiffIds).not.toContain('diff_beyond_cap');
+      } finally {
+        Reflect.deleteProperty(Array.prototype, 0);
+      }
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
   it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, forbidden terms, or slang)', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
     expect(src).not.toContain('Math.random');

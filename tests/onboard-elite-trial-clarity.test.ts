@@ -1072,6 +1072,116 @@ describe('W6.3: Flat render signature, strictly 0 DOM writes & clean reset', () 
     modal.update(trialA);
     expect(modal.isOpen()).toBe(false);
   });
+
+  it('[6c06064c P2-1] falls back metaEl reward badge to 秘藏已满 when rare_relic hasUnownedRelic===false and rewardBadge is omitted, keeps explicit rewardBadge priority, covers signature transitions, and blocks prototype-inherited hasUnownedRelic', () => {
+    activeDom = installFakeDom();
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      const metaEl = activeDom.host.findByClass('nc-elite-trial-meta')!;
+      const adviceEl = activeDom.host.findByClass('nc-elite-trial-advice')!;
+
+      // 1. Standard rare_relic (hasUnownedRelic omitted) -> metaEl shows 稀珍遗物
+      const normalRare = makeTrial({
+        eliteTrialId: 'p2_1_badge_check',
+        kind: 'iron_gauntlet',
+        rewardKind: 'rare_relic',
+      });
+      modal.update(normalRare);
+      expect(metaEl.textContent).toContain('奖赏品阶：稀珍遗物');
+      expect(metaEl.textContent).not.toContain('秘藏已满');
+
+      // 2. Flip to hasUnownedRelic: false with omitted rewardBadge -> signature invalidates,
+      //    metaEl falls back to 秘藏已满 and matches adviceEl & acceptBtn (no 稀珍遗物 contradiction)
+      const exhaustedRare = makeTrial({
+        eliteTrialId: 'p2_1_badge_check',
+        kind: 'iron_gauntlet',
+        rewardKind: 'rare_relic',
+        hasUnownedRelic: false,
+      });
+      modal.update(exhaustedRare);
+      expect(metaEl.textContent).toContain('奖赏品阶：秘藏已满');
+      expect(metaEl.textContent).not.toContain('稀珍遗物');
+      expect(adviceEl.textContent).toContain('遗物已收齐');
+      expect(adviceEl.textContent).not.toContain('稀珍遗物');
+      const acceptBtn = activeDom.host.findByClass('nc-elite-trial-option--accept')!;
+      expect(acceptBtn.textContent).toContain('秘藏已满 · 常规战后休整');
+      expect(acceptBtn.textContent).not.toContain('稀珍遗物');
+      assertCleanTrialCopy(metaEl.textContent, 'exhausted rare_relic metaEl');
+
+      // Identical exhausted update -> strictly 0 DOM writes
+      activeDom.host.resetWriteCounts();
+      modal.update({ ...exhaustedRare });
+      expect(activeDom.host.sumWriteCounts()).toBe(0);
+
+      // 3. Whitespace-padded rewardKind -> exact 'rare_relic' transition with hasUnownedRelic:false
+      //    must also invalidate signature (covers isExhaustedRareRelic directly)
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'p2_1_sig_pad',
+          kind: 'iron_gauntlet',
+          rewardKind: ' rare_relic ' as unknown as EliteTrialRewardKind,
+          hasUnownedRelic: false,
+        }),
+      );
+      expect(metaEl.textContent).toContain('奖赏品阶：稀珍遗物');
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'p2_1_sig_pad',
+          kind: 'iron_gauntlet',
+          rewardKind: 'rare_relic',
+          hasUnownedRelic: false,
+        }),
+      );
+      expect(metaEl.textContent).toContain('奖赏品阶：秘藏已满');
+      expect(metaEl.textContent).not.toContain('稀珍遗物');
+
+      // 4. Explicit rewardBadge keeps priority even when hasUnownedRelic === false
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'p2_1_badge_check',
+          kind: 'iron_gauntlet',
+          rewardKind: 'rare_relic',
+          hasUnownedRelic: false,
+          rewardBadge: '稀珍遗物（已收齐）',
+        }),
+      );
+      expect(metaEl.textContent).toContain('奖赏品阶：稀珍遗物（已收齐）');
+
+      // 5. high_bond_sigil with hasUnownedRelic:false keeps 高契符印 badge
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'p2_1_high_bond',
+          kind: 'iron_gauntlet',
+          rewardKind: 'high_bond_sigil',
+          hasUnownedRelic: false,
+        }),
+      );
+      expect(metaEl.textContent).toContain('奖赏品阶：高契符印');
+      expect(metaEl.textContent).not.toContain('秘藏已满');
+
+      // 6. Prototype-inherited hasUnownedRelic:false and rewardBadge must be blocked
+      const protoExhausted = Object.assign(
+        Object.create({
+          hasUnownedRelic: false,
+          rewardBadge: '原型伪徽章',
+        }),
+        {
+          eliteTrialId: 'p2_1_proto_exhausted',
+          floor: 2,
+          kind: 'iron_gauntlet' as const,
+          rewardKind: 'rare_relic' as const,
+        },
+      ) as EliteTrialModalView;
+      modal.update(protoExhausted);
+      expect(metaEl.textContent).toContain('奖赏品阶：稀珍遗物');
+      expect(metaEl.textContent).not.toContain('秘藏已满');
+      expect(metaEl.textContent).not.toContain('原型伪徽章');
+    } finally {
+      modal.destroy();
+    }
+  });
 });
 
 // =============================================================================
