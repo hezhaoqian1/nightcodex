@@ -6027,7 +6027,13 @@ export function mountHud(
         isTargetContainedIn(mixerPopover, event.target) ||
         isTargetContainedIn(mixerToggleBtn, event.target);
       if (!clickedInsideMixer) {
-        setMixerOpen(false, { playSound: !hasOtherVisibleDialog() });
+        const clickedOwnSoundTopbarBtn =
+          isTargetContainedIn(codexBtn, event.target) ||
+          isTargetContainedIn(motionBtn, event.target) ||
+          isTargetContainedIn(muteBtn, event.target);
+        setMixerOpen(false, {
+          playSound: !clickedOwnSoundTopbarBtn && !hasOtherVisibleDialog(),
+        });
       }
     }
     if (!hasPinnedRelicPopover) {
@@ -6097,7 +6103,11 @@ export function mountHud(
       return;
     }
     const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
-    if (mixerOpen && (event.key === 'Escape' || keyLower === 'm') && !isOtherDialogOpen()) {
+    if (
+      mixerOpen &&
+      (event.key === 'Escape' || keyLower === 'm' || keyLower === 'c') &&
+      !isOtherDialogOpen()
+    ) {
       const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
       if (
         event.key === 'Escape' &&
@@ -6113,10 +6123,27 @@ export function mountHud(
         (targetInMixer || !isEditableEventTarget(event.target)) &&
         keyLower === 'm'
       ) {
+        if (handlers?.isGlobalHotkeyBlocked?.('m') === true) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         handlers?.onToggleMute?.();
+        return;
+      }
+      if (
+        (targetInMixer || !isEditableEventTarget(event.target)) &&
+        keyLower === 'c'
+      ) {
+        if (handlers?.isGlobalHotkeyBlocked?.('c') === true) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        setMixerOpen(false);
+        handlers?.onOpenCodex?.();
         return;
       }
     }
@@ -6163,16 +6190,13 @@ export function mountHud(
     }
 
     if (keyLower === 'c') {
-      if (isOtherDialogOpen()) {
+      if (isOtherDialogOpen() || handlers?.isGlobalHotkeyBlocked?.('c') === true) {
         return;
       }
       event.preventDefault();
-      if (mixerOpen) {
-        setMixerOpen(false);
-      }
       handlers?.onOpenCodex?.();
     } else if (keyLower === 'm') {
-      if (isOtherDialogOpen()) {
+      if (isOtherDialogOpen() || handlers?.isGlobalHotkeyBlocked?.('m') === true) {
         return;
       }
       event.preventDefault();
