@@ -528,6 +528,21 @@
   flex-shrink: 0;
 }
 
+.nc-battle-action-btn--pact:where(:not(:disabled)) {
+  border-style: solid;
+  border-color: var(--nc-amber-primary);
+  background: rgba(226, 164, 79, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(242, 197, 124, 0.28);
+  color: var(--nc-amber-bright);
+  font-weight: 600;
+}
+
+.nc-battle-action-btn--pact:not(:disabled):hover {
+  border-color: var(--nc-amber-bright);
+  background: rgba(226, 164, 79, 0.21);
+  color: var(--nc-text-primary);
+}
+
 .nc-battle-action-btn--target {
   border-color: var(--nc-foe-ochre);
   color: var(--nc-amber-bright);
@@ -3026,6 +3041,11 @@
     padding-left: 8px;
     border-left: 1px solid var(--nc-border-subtle);
   }
+
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover.nc-relic-popover--downside-grid .nc-downside-ledger-item:nth-last-child(2):nth-child(odd) {
+    border-bottom: none;
+    padding-bottom: 2px;
+  }
 }
 
 /* R67-A Finding #4 & #5: Shared dark nocturnal thin scrollbars across modals, popovers & ledgers */
@@ -3980,6 +4000,58 @@
   }
 }
 
+/* R69-B3: Height-guarded 1440p+ bottom-HUD responsive balance (strictly monotonic 1280->1440->1680+, zero 1440x680 compact clobber, zero 1920x920 coach protrusion) */
+@media (min-width: 1440px) and (min-height: 681px) {
+  .nc-bottom-region {
+    max-width: 1560px;
+    margin-inline: auto;
+  }
+
+  .nc-party-slot {
+    width: 256px;
+  }
+
+  .nc-binding-bar {
+    width: min(820px, 100%);
+  }
+
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    left: calc(820px + 12px);
+    width: min(380px, calc(100vw - 864px));
+  }
+
+  .nc-skill-popover {
+    width: min(458px, calc(100vw - 864px));
+  }
+
+  .nc-relic-panel {
+    min-width: min(260px, calc(100% - 800px));
+    max-width: min(540px, calc(100% - 800px));
+  }
+
+  .nc-relic-panel--empty {
+    min-width: auto;
+  }
+
+  .nc-hud > .nc-coach-strip--battle {
+    left: auto;
+    right: max(var(--nc-safe-pad), (100% - 1560px) / 2);
+    width: min(540px, calc(min(100% - var(--nc-safe-pad) * 2, 1560px) - 836px));
+    max-width: min(540px, calc(min(100% - var(--nc-safe-pad) * 2, 1560px) - 836px));
+  }
+}
+
+/* R69-B3: Lift battle party-affix popover & battle coach strip above 170px synergy relic panel at >=1440x781 (12+170=182px < 188px) */
+@media (min-width: 1440px) and (min-height: 781px) {
+  .nc-binding-bar:not([hidden]) ~ .nc-bottom-dock .nc-party-affix-popover {
+    bottom: calc(100% + 40px);
+  }
+
+  .nc-hud > .nc-coach-strip--battle {
+    bottom: 188px;
+  }
+}
+
 .nc-hud--relic-toast-open .nc-coach-strip--explore {
   opacity: 0;
   visibility: hidden;
@@ -4043,7 +4115,7 @@
     transform: scale(1);
   }
   50% {
-    opacity: 0.84;
+    opacity: 0.96;
     transform: scale(1.02);
   }
 }
@@ -4052,7 +4124,9 @@
   border-color: var(--nc-amber-bright);
   color: var(--nc-amber-bright);
   background: rgba(226, 164, 79, 0.22);
-  box-shadow: 0 0 0 1px rgba(242, 197, 124, 0.36);
+  box-shadow:
+    inset 0 0 0 1px rgba(242, 197, 124, 0.36),
+    0 0 0 1px rgba(242, 197, 124, 0.42);
   animation: nc-coach-amber-pulse 1.5s ease-in-out infinite;
 }
 
@@ -5874,9 +5948,7 @@
   font-size: var(--nc-fs-sm);
   line-height: 1.4;
   cursor: pointer;
-  transition:
-    transform 140ms var(--nc-ease-ink),
-    opacity 140ms var(--nc-ease-ink);
+  transition: transform 140ms var(--nc-ease-ink);
 }
 
 .nc-altar-option:hover:not(:disabled),
@@ -5895,8 +5967,12 @@
 }
 
 .nc-altar-option:disabled {
-  opacity: 0.56;
+  opacity: 1;
   cursor: not-allowed;
+  border-style: dashed;
+  border-color: var(--nc-border-strong);
+  background: rgba(14, 20, 34, 0.90);
+  box-shadow: none;
 }
 
 .nc-altar-option--offer {
@@ -6292,9 +6368,7 @@
   font-size: var(--nc-fs-sm);
   line-height: 1.4;
   cursor: pointer;
-  transition:
-    transform 140ms var(--nc-ease-ink),
-    opacity 140ms var(--nc-ease-ink);
+  transition: transform 140ms var(--nc-ease-ink);
 }
 
 .nc-elite-trial-option:hover,
@@ -9322,7 +9396,7 @@
   }
 
   .nc-relic-panel {
-    min-width: 224px;
+    min-width: 260px;
     max-width: 540px;
   }
 
@@ -9460,6 +9534,14 @@
     bottom: 152px;
     width: auto;
     max-width: min(460px, calc(100% - var(--nc-safe-pad) * 2 - 876px));
+  }
+
+  /* R69-B3: Align battle coach strip flush to centered 1560px .nc-bottom-region right edge (0px overlap with 860px .nc-binding-bar) */
+  .nc-hud > .nc-coach-strip--battle {
+    left: auto;
+    right: max(var(--nc-safe-pad), (100% - 1560px) / 2);
+    width: min(540px, calc(min(100% - var(--nc-safe-pad) * 2, 1560px) - 876px));
+    max-width: min(540px, calc(min(100% - var(--nc-safe-pad) * 2, 1560px) - 876px));
   }
 
   /* R58-B Top-3 #3: airy, scannable multi-chip floor telemetry at 1920x1080 while preserving R26/R44/R52/R53 baseline rules above */

@@ -50,7 +50,9 @@ interface MockCanvasOptions {
   readonly createRadialGradientImpl?: () => unknown;
   readonly throwOnFillRect?: boolean;
   readonly throwOnDrawImage?: boolean;
-  readonly measureTextImpl?: (text: string) => unknown;
+  readonly readOnlyFont?: boolean;
+  readonly initialFont?: string;
+  readonly measureTextImpl?: (text: string, font: string) => unknown;
 }
 
 interface RecordingMock {
@@ -68,11 +70,13 @@ interface RecordingMock {
   getMeasureTextCalls: () => number;
   getStrokeCount: () => number;
   getFillCount: () => number;
+  setReadOnlyFont: (readOnly: boolean) => void;
 }
 
 function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   const restoreAlpha = options.restoreAlpha ?? true;
   const restoreDash = options.restoreDash ?? true;
+  let readOnlyFont = options.readOnlyFont === true;
   const ops: RecordedOp[] = [];
 
   let saveDepth = 0;
@@ -83,7 +87,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   let globalAlpha = options.initialAlpha ?? 1;
   let fillStyle: unknown = '#0E1422';
   let strokeStyle: unknown = '#0E1422';
-  let font = '600 12px sans-serif';
+  let font = options.initialFont ?? '600 12px sans-serif';
   let lastDash: number[] = [];
   let drawImageCalls = 0;
   let radialGradientCalls = 0;
@@ -135,6 +139,9 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
       return font;
     },
     set font(v: string) {
+      if (readOnlyFont) {
+        throw new TypeError('Cannot set read-only property font');
+      }
       font = v;
     },
     textAlign: 'left',
@@ -193,7 +200,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     measureText: (text: string) => {
       measureTextCalls += 1;
       if (options.measureTextImpl) {
-        return options.measureTextImpl(text);
+        return options.measureTextImpl(text, font);
       }
       return { width: text.length * 10 };
     },
@@ -286,6 +293,9 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     getMeasureTextCalls: () => measureTextCalls,
     getStrokeCount: () => strokeCount,
     getFillCount: () => fillCount,
+    setReadOnlyFont: (next: boolean) => {
+      readOnlyFont = next;
+    },
   };
 }
 
@@ -2266,6 +2276,453 @@ describe('Deep Audit f3be14ab Fixes — vfx.ts, battleEntrance.ts, statusAura.ts
           `pill frame 3 hits cached genuine width (${fault.label})`,
         ).toBe(2);
       }
+    });
+  });
+
+  describe('Deep Audit 5f42aed7 Fixes — vfx.ts & statusAura.ts (P1-1, P1-2, P1-3)', () => {
+    describe('[5f42-P1-1] vfx.ts read-only ctx.font safety without poisoning badge/callout width caches', () => {
+      it('does not crash on read-only ctx.font in drawBossIntro, skips stale-font measureText, and recovers exact badge width once writable', () => {
+        setGlobalDocument(null);
+        const dir = new BattleVfxDirector();
+        dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        dir.update(0.5);
+
+        const rec = createRecordingMock({
+          initialAlpha: 0.72,
+          restoreAlpha: false,
+          initialFont: '600 10px sans-serif',
+          readOnlyFont: true,
+          measureTextImpl: (text, activeFont) => ({
+            width: text.length * (activeFont.includes('14px') ? 32 : 10),
+          }),
+        });
+
+        // Frame 1: read-only 10px font -> must not throw, must skip measureText, must draw badge & title with fallback width (82)
+        expect(() => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).not.toThrow();
+        expect(rec.getMeasureTextCalls(), 'read-only font skips stale-font measureText').toBe(0);
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.getMinSaveDepth()).toBe(0);
+        expect(rec.ctx.globalAlpha).toBeCloseTo(0.72, 6);
+        expect(rec.ops.some((op) => op.op === 'fillText' && op.text === '镇庭首领')).toBe(true);
+        expect(rec.ops.some((op) => op.op === 'fillText' && op.text === '渊蚀守坛 · 渊蚀兽')).toBe(true);
+        const frame1Badges = rec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectH === 24 && op.fillStyle === PALETTE.dangerCoral,
+        );
+        expect(frame1Badges).toHaveLength(1);
+        expect(frame1Badges[0]!.rectW).toBe(82);
+
+        // Frame 2: ctx.font becomes writable -> must measure exact 14px badge width (4 * 32 = 128 -> badgeW = 150)
+        rec.setReadOnlyFont(false);
+        rec.ops.length = 0;
+        dir.update(0.016);
+        expect(() => dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).not.toThrow();
+        expect(rec.getMeasureTextCalls(), 'frame 2 measures badge once font is writable').toBe(1);
+        const frame2Badges = rec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectH === 24 && op.fillStyle === PALETTE.dangerCoral,
+        );
+        expect(frame2Badges).toHaveLength(1);
+        expect(frame2Badges[0]!.rectW).toBe(4 * 32 + 22);
+
+        // Frame 3: steady-state cache hit
+        rec.ops.length = 0;
+        dir.update(0.016);
+        dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(rec.getMeasureTextCalls()).toBe(1);
+      });
+
+      it('does not crash on read-only ctx.font in drawCallout (banner & pill), skips stale-font measureText, and recovers once writable', () => {
+        // 1) Banner callout
+        const bannerDir = new BattleVfxDirector();
+        bannerDir.triggerLevelUp(5, BATTLE_STAGE_SLOTS.allyFront, '');
+        bannerDir.update(0.15);
+
+        let lastMeasuredBannerText = '';
+        const bannerRec = createRecordingMock({
+          initialAlpha: 0.68,
+          restoreAlpha: false,
+          initialFont: '600 10px sans-serif',
+          readOnlyFont: true,
+          measureTextImpl: (text, activeFont) => {
+            lastMeasuredBannerText = text;
+            return { width: text.length * (activeFont.includes('10px') ? 8 : 28) };
+          },
+        });
+
+        expect(() => bannerDir.draw(bannerRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).not.toThrow();
+        expect(bannerRec.getMeasureTextCalls(), 'read-only banner font skips stale measureText').toBe(0);
+        expect(bannerRec.getSaveDepth()).toBe(0);
+        expect(bannerRec.ctx.globalAlpha).toBeCloseTo(0.68, 6);
+        const f1Rects = bannerRec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectW !== undefined && op.rectH !== undefined && op.rectH > 2,
+        );
+        expect(f1Rects.length).toBeGreaterThanOrEqual(1);
+
+        bannerRec.setReadOnlyFont(false);
+        bannerRec.ops.length = 0;
+        bannerDir.update(0.016);
+        expect(() => bannerDir.draw(bannerRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).not.toThrow();
+        expect(bannerRec.getMeasureTextCalls()).toBe(1);
+        const f2Rects = bannerRec.ops.filter(
+          (op) => op.op === 'fillRect' && op.rectW !== undefined && op.rectH !== undefined && op.rectH > 2,
+        );
+        expect(f2Rects[0]!.rectW).toBe(lastMeasuredBannerText.length * 28 + 36);
+
+        // Frame 3: cache hit
+        bannerDir.update(0.016);
+        bannerDir.draw(bannerRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(bannerRec.getMeasureTextCalls()).toBe(1);
+
+        // 2) Standard pill callout
+        const pillDir = new BattleVfxDirector();
+        pillDir.trigger(
+          {
+            id: 'ev_callout_readonly_font',
+            kind: 'hit',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 46,
+            effectiveness: 'advantage',
+            label: '',
+          },
+          makeVfxContext({ element: 'fire', skillTier: 'heavy' }),
+        );
+        pillDir.update(0.08);
+
+        const pillRec = createRecordingMock({
+          initialAlpha: 0.74,
+          restoreAlpha: false,
+          initialFont: '600 10px sans-serif',
+          readOnlyFont: true,
+          measureTextImpl: (text, activeFont) => ({
+            width: text.length * (activeFont.includes('10px') ? 8 : 26),
+          }),
+        });
+
+        expect(() => pillDir.draw(pillRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay')).not.toThrow();
+        expect(pillRec.getMeasureTextCalls(), 'read-only pill font skips stale measureText').toBe(0);
+        expect(pillRec.getSaveDepth()).toBe(0);
+        expect(pillRec.ctx.globalAlpha).toBeCloseTo(0.74, 6);
+
+        pillRec.setReadOnlyFont(false);
+        pillDir.update(0.016);
+        pillDir.draw(pillRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(pillRec.getMeasureTextCalls()).toBe(1);
+
+        pillDir.update(0.016);
+        pillDir.draw(pillRec.ctx, VIEWPORT.width, VIEWPORT.height, 'overlay');
+        expect(pillRec.getMeasureTextCalls()).toBe(1);
+      });
+    });
+
+    describe('[5f42-P1-2] vfx.ts ensureBossVignetteCache 5-failure circuit breaker', () => {
+      it('latches after 5 consecutive offscreen failures with zero further allocations until clear(true), while preserving direct vignette fallback', () => {
+        const failureModes: ReadonlyArray<{
+          readonly label: string;
+          readonly makeDoc: (onAttempt: () => void, shouldFail: () => boolean, healthyOff: CanvasRenderingContext2D) => unknown;
+        }> = [
+          {
+            label: 'createElement throws',
+            makeDoc: (onAttempt, shouldFail, healthyOff) => ({
+              createElement: () => {
+                onAttempt();
+                if (shouldFail()) {
+                  throw new Error('offscreen allocation failed');
+                }
+                return { width: 0, height: 0, getContext: () => healthyOff };
+              },
+            }),
+          },
+          {
+            label: 'getContext returns null',
+            makeDoc: (onAttempt, shouldFail, healthyOff) => ({
+              createElement: () => {
+                onAttempt();
+                return {
+                  width: 0,
+                  height: 0,
+                  getContext: () => (shouldFail() ? null : healthyOff),
+                };
+              },
+            }),
+          },
+          {
+            label: 'canvas width setter throws',
+            makeDoc: (onAttempt, shouldFail, healthyOff) => ({
+              createElement: () => {
+                onAttempt();
+                let w = 0;
+                let h = 0;
+                return {
+                  get width() {
+                    return w;
+                  },
+                  set width(v: number) {
+                    if (shouldFail() && v > 0) {
+                      throw new Error('canvas resize blocked');
+                    }
+                    w = v;
+                  },
+                  get height() {
+                    return h;
+                  },
+                  set height(v: number) {
+                    h = v;
+                  },
+                  getContext: () => healthyOff,
+                };
+              },
+            }),
+          },
+        ];
+
+        for (const mode of failureModes) {
+          let createElementCalls = 0;
+          let failing = true;
+          const healthyOff = createRecordingMock();
+          setGlobalDocument(
+            mode.makeDoc(
+              () => {
+                createElementCalls += 1;
+              },
+              () => failing,
+              healthyOff.ctx,
+            ),
+          );
+
+          const dir = new BattleVfxDirector();
+          dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+          dir.update(0.25);
+
+          // 5 consecutive failed attempts latch the breaker
+          for (let i = 0; i < 5; i += 1) {
+            const rec = createRecordingMock();
+            expect(() => dir.draw(rec.ctx, 1280, 720, 'overlay'), `${mode.label} attempt ${i + 1}`).not.toThrow();
+            expect(rec.getDrawImageCalls(), `${mode.label} attempt ${i + 1}`).toBe(0);
+            expect(rec.ops.some((op) => op.op === 'fillRect'), `${mode.label} attempt ${i + 1}`).toBe(true);
+            expect(rec.getSaveDepth(), `${mode.label} attempt ${i + 1}`).toBe(0);
+          }
+          expect(createElementCalls, `${mode.label}: exactly 5 attempts before latch`).toBe(5);
+
+          // Subsequent 10 frames MUST short-circuit with 0 additional createElement allocations
+          for (let i = 0; i < 10; i += 1) {
+            const rec = createRecordingMock();
+            expect(() => dir.draw(rec.ctx, 1280, 720, 'overlay'), `${mode.label} latched frame ${i + 1}`).not.toThrow();
+            expect(rec.getDrawImageCalls(), `${mode.label} latched frame ${i + 1}`).toBe(0);
+            expect(rec.ops.some((op) => op.op === 'fillRect'), `${mode.label} latched frame ${i + 1}`).toBe(true);
+            expect(rec.getSaveDepth(), `${mode.label} latched frame ${i + 1}`).toBe(0);
+          }
+          expect(createElementCalls, `${mode.label}: 0 allocations after 5-failure latch`).toBe(5);
+
+          // clear(false) MUST NOT reset the latch
+          dir.clear(false);
+          dir.prewarm(1280, 720);
+          expect(createElementCalls, `${mode.label}: clear(false) preserves latch`).toBe(5);
+
+          // clear(true) resets the latch so recovered factory succeeds
+          failing = false;
+          dir.clear(true);
+          dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+          dir.update(0.25);
+          const recovered = createRecordingMock();
+          dir.draw(recovered.ctx, 1280, 720, 'overlay');
+          expect(createElementCalls, `${mode.label}: clear(true) resets latch and retries once`).toBe(6);
+          expect(recovered.getDrawImageCalls(), `${mode.label}: recovered cache blits via drawImage`).toBe(1);
+        }
+      });
+
+      it('recovers from 1-4 transient failures without clear(true) and resets latch immediately on document.createElement factory swap', () => {
+        // 1) 4 consecutive transient failures then 5th attempt succeeds on the same factory
+        let callsA = 0;
+        let failCount = 4;
+        const healthyOff = createRecordingMock();
+        setGlobalDocument({
+          createElement: () => {
+            callsA += 1;
+            if (failCount > 0) {
+              failCount -= 1;
+              return { width: 0, height: 0, getContext: () => null };
+            }
+            return { width: 0, height: 0, getContext: () => healthyOff.ctx };
+          },
+        });
+
+        const dir = new BattleVfxDirector();
+        dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        dir.update(0.25);
+
+        for (let i = 0; i < 4; i += 1) {
+          const rec = createRecordingMock();
+          dir.draw(rec.ctx, 1280, 720, 'overlay');
+          expect(rec.getDrawImageCalls()).toBe(0);
+        }
+        expect(callsA).toBe(4);
+
+        const frame5 = createRecordingMock();
+        dir.draw(frame5.ctx, 1280, 720, 'overlay');
+        expect(callsA, '5th attempt retries after 4 transient failures without clear(true)').toBe(5);
+        expect(frame5.getDrawImageCalls(), '5th attempt bakes and blits cached vignette').toBe(1);
+
+        // 2) Latch on broken factory B, then swap to healthy factory C -> immediately retries and succeeds
+        let callsB = 0;
+        setGlobalDocument({
+          createElement: () => {
+            callsB += 1;
+            return { width: 0, height: 0, getContext: () => null };
+          },
+        });
+        const dir2 = new BattleVfxDirector();
+        dir2.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        dir2.update(0.25);
+        for (let i = 0; i < 7; i += 1) {
+          dir2.draw(createRecordingMock().ctx, 1280, 720, 'overlay');
+        }
+        expect(callsB, 'factory B latched after 5 failures').toBe(5);
+
+        let callsC = 0;
+        setGlobalDocument({
+          createElement: () => {
+            callsC += 1;
+            return { width: 0, height: 0, getContext: () => healthyOff.ctx };
+          },
+        });
+        const afterSwap = createRecordingMock();
+        dir2.draw(afterSwap.ctx, 1280, 720, 'overlay');
+        expect(callsC, 'factory swap resets latch immediately without clear(true)').toBe(1);
+        expect(afterSwap.getDrawImageCalls()).toBe(1);
+      });
+    });
+
+    describe('[5f42-P1-3] statusAura.ts & vfx.ts public render entry-point primitive and partial-context guards', () => {
+      it('drawUnitStatusAuras safely no-ops on primitive contexts, partial stubs lacking Canvas2D path ops, or primitive input with 0 save/restore calls', () => {
+        let saveCalls = 0;
+        let restoreCalls = 0;
+        const saveRestoreOnly = {
+          save: () => {
+            saveCalls += 1;
+          },
+          restore: () => {
+            restoreCalls += 1;
+          },
+        };
+        const missingArc = {
+          save: () => {
+            saveCalls += 1;
+          },
+          restore: () => {
+            restoreCalls += 1;
+          },
+          beginPath: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          closePath: () => {},
+          stroke: () => {},
+          fill: () => {},
+        };
+
+        const badContexts: readonly unknown[] = [
+          null,
+          undefined,
+          'bad',
+          42,
+          true,
+          {},
+          saveRestoreOnly,
+          missingArc,
+        ];
+        const validInput = makeAllStatusesInput();
+        for (const badCtx of badContexts) {
+          expect(
+            () => drawUnitStatusAuras(badCtx as unknown as CanvasRenderingContext2D, validInput),
+            `drawUnitStatusAuras(${String(badCtx)})`,
+          ).not.toThrow();
+        }
+        expect(saveCalls, 'invalid partial ctx must not trigger ctx.save()').toBe(0);
+        expect(restoreCalls, 'invalid partial ctx must not trigger ctx.restore()').toBe(0);
+
+        const validRec = createRecordingMock();
+        expect(() =>
+          drawUnitStatusAuras(validRec.ctx, 'bad' as unknown as UnitStatusAuraInput),
+        ).not.toThrow();
+        expect(validRec.getSaveCalls()).toBe(0);
+        expect(validRec.getRestoreCalls()).toBe(0);
+      });
+
+      it('BattleVfxDirector.draw safely no-ops on primitive contexts and partial stubs lacking required Canvas2D methods with 0 save/restore calls', () => {
+        const dir = new BattleVfxDirector();
+        dir.trigger(
+          {
+            id: 'ev_vfx_guard_hit',
+            kind: 'hit',
+            sourceId: 'ally_1',
+            targetId: 'foe_1',
+            value: 28,
+            effectiveness: 'advantage',
+            label: '',
+          },
+          makeVfxContext({ element: 'fire', skillTier: 'heavy' }),
+        );
+        dir.trigger(makeBossIntroEvent(), makeVfxContext({ element: 'water' }));
+        dir.update(0.45);
+
+        let saveCalls = 0;
+        let restoreCalls = 0;
+        const saveRestoreOnly = {
+          save: () => {
+            saveCalls += 1;
+          },
+          restore: () => {
+            restoreCalls += 1;
+          },
+        };
+        const missingTransform = {
+          save: () => {
+            saveCalls += 1;
+          },
+          restore: () => {
+            restoreCalls += 1;
+          },
+          beginPath: () => {},
+          moveTo: () => {},
+          lineTo: () => {},
+          closePath: () => {},
+          stroke: () => {},
+          fill: () => {},
+          arc: () => {},
+        };
+        const missingPathOps = {
+          save: () => {
+            saveCalls += 1;
+          },
+          restore: () => {
+            restoreCalls += 1;
+          },
+          translate: () => {},
+          scale: () => {},
+          rotate: () => {},
+        };
+
+        const badContexts: readonly unknown[] = [
+          null,
+          undefined,
+          'bad',
+          42,
+          true,
+          {},
+          saveRestoreOnly,
+          missingTransform,
+          missingPathOps,
+        ];
+        for (const layer of ['all', 'world', 'overlay'] as const) {
+          for (const badCtx of badContexts) {
+            expect(
+              () => dir.draw(badCtx as unknown as CanvasRenderingContext2D, VIEWPORT.width, VIEWPORT.height, layer),
+              `BattleVfxDirector.draw(${String(badCtx)}, layer=${layer})`,
+            ).not.toThrow();
+          }
+        }
+        expect(saveCalls, 'invalid partial ctx must not trigger ctx.save()').toBe(0);
+        expect(restoreCalls, 'invalid partial ctx must not trigger ctx.restore()').toBe(0);
+      });
     });
   });
 });

@@ -1254,6 +1254,27 @@ function isCanvas2DContextLike(value: unknown): value is CanvasRenderingContext2
     typeof candidate.setTransform === 'function'
   );
 }
+
+function hasCreatureDrawCanvasPrimitives(value: unknown): value is CanvasRenderingContext2D {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const candidate = value as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof candidate.save === 'function' &&
+    typeof candidate.restore === 'function' &&
+    typeof candidate.translate === 'function' &&
+    typeof candidate.scale === 'function' &&
+    typeof candidate.rotate === 'function' &&
+    typeof candidate.beginPath === 'function' &&
+    typeof candidate.moveTo === 'function' &&
+    typeof candidate.lineTo === 'function' &&
+    typeof candidate.closePath === 'function' &&
+    typeof candidate.arc === 'function' &&
+    typeof candidate.fill === 'function' &&
+    typeof candidate.stroke === 'function'
+  );
+}
 const DEFAULT_SEED = 20261128;
 const DEFAULT_MAX_FLOORS = 5;
 const DEFAULT_STARTER_PARTY: readonly StarterCreatureSpec[] = [
@@ -4215,40 +4236,60 @@ interface OffscreenBakeCircuitBreaker {
 }
 
 function isOffscreenBreakerTripped(
-  breaker: OffscreenBakeCircuitBreaker,
+  breaker: OffscreenBakeCircuitBreaker | null | undefined,
   factory: unknown,
 ): boolean {
+  if (breaker == null) {
+    return false;
+  }
   if (breaker.factory !== factory) {
     breaker.factory = factory;
     breaker.failures = 0;
     return false;
   }
-  return breaker.failures >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES;
+  const failures =
+    typeof breaker.failures === 'number' && Number.isFinite(breaker.failures)
+      ? breaker.failures
+      : 0;
+  return failures >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES;
 }
 
 function recordOffscreenBreakerSuccess(
-  breaker: OffscreenBakeCircuitBreaker,
+  breaker: OffscreenBakeCircuitBreaker | null | undefined,
   factory: unknown,
 ): void {
+  if (breaker == null) {
+    return;
+  }
   breaker.factory = factory;
   breaker.failures = 0;
 }
 
 function recordOffscreenBreakerFailure(
-  breaker: OffscreenBakeCircuitBreaker,
+  breaker: OffscreenBakeCircuitBreaker | null | undefined,
   factory: unknown,
 ): void {
+  if (breaker == null) {
+    return;
+  }
   if (breaker.factory !== factory) {
     breaker.factory = factory;
     breaker.failures = 1;
     return;
   }
-  if (breaker.failures < MAX_CONSECUTIVE_OFFSCREEN_FAILURES) {
-    breaker.failures += 1;
+  const failures =
+    typeof breaker.failures === 'number' && Number.isFinite(breaker.failures)
+      ? breaker.failures
+      : 0;
+  if (failures < MAX_CONSECUTIVE_OFFSCREEN_FAILURES) {
+    breaker.failures = failures + 1;
   }
 }
 
-function resetOffscreenBreaker(breaker: OffscreenBakeCircuitBreaker): void {
+function resetOffscreenBreaker(breaker: OffscreenBakeCircuitBreaker | null | undefined): void {
+  if (breaker == null) {
+    return;
+  }
   breaker.factory = null;
   breaker.failures = 0;
 }
@@ -8332,6 +8373,28 @@ export class ExploreScene extends Phaser.Scene {
         onCommitAudioPreferences: () => {
           this.flushPendingAudioPreferences();
         },
+        isGlobalHotkeyBlocked: (key) => {
+          if (this.isBattleEntranceInputLocked()) {
+            return true;
+          }
+          if (key === 'm') {
+            return this.isAnyModalOrPendingChoiceOpen();
+          }
+          return (
+            this.shrineOfferModal?.isOpen() === true ||
+            this.hasPendingRewardOffer() ||
+            this.sanctuaryModal?.isOpen() === true ||
+            this.hasPendingSanctuaryOffer() ||
+            this.vaultOfferModal?.isOpen() === true ||
+            this.hasPendingVaultOffer() ||
+            this.altarOfferModal?.isOpen() === true ||
+            this.hasPendingAltarOffer() ||
+            this.eliteTrialModal?.isOpen() === true ||
+            this.hasPendingEliteTrialOffer() ||
+            this.pactReplaceModal?.isOpen() === true ||
+            this.chronicleModal?.isOpen() === true
+          );
+        },
         onUiSound: (variant: 'focus' | 'confirm') => {
           this.unlockAudioIfNeeded();
           this.audio?.playCue?.('ui-click', { variant });
@@ -8790,7 +8853,7 @@ export class ExploreScene extends Phaser.Scene {
       return null;
     }
     if (
-      this.battleSpotlightCanvas !== null &&
+      this.battleSpotlightCanvas != null &&
       this.battleSpotlightCanvas.width === width &&
       this.battleSpotlightCanvas.height === height
     ) {
@@ -8798,14 +8861,14 @@ export class ExploreScene extends Phaser.Scene {
     }
     const createElement = document.createElement;
     if (isOffscreenBreakerTripped(this.battleSpotlightBreaker, createElement)) {
-      const stale = this.battleSpotlightCanvas;
+      const stale = this.battleSpotlightCanvas ?? null;
       this.battleSpotlightCanvas = null;
-      if (stale !== null) {
+      if (stale != null) {
         zeroCanvasSafe(stale);
       }
       return null;
     }
-    const reuse = this.battleSpotlightCanvas;
+    const reuse = this.battleSpotlightCanvas ?? null;
     this.battleSpotlightCanvas = null;
     let canvas: HTMLCanvasElement | null = reuse;
     if (canvas == null) {
@@ -8944,11 +9007,11 @@ export class ExploreScene extends Phaser.Scene {
     // 2. Pre-allocate & bake battle spotlight overlay + battle backdrop backing store once
     this.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
     if (
-      this.battleBackdropCanvas === null ||
+      this.battleBackdropCanvas == null ||
       this.battleBackdropCanvas.width !== VIEWPORT.width ||
       this.battleBackdropCanvas.height !== VIEWPORT.height
     ) {
-      const reuse = this.battleBackdropCanvas;
+      const reuse = this.battleBackdropCanvas ?? null;
       this.battleBackdropCanvas = null;
       this.battleBackdropKey = '';
       this.battleBackdropDungeonRef = null;
@@ -8988,14 +9051,14 @@ export class ExploreScene extends Phaser.Scene {
         zeroCanvasSafe(backdrop);
       }
     }
-    (this.vfx as { prewarm?: (w: number, h: number) => void }).prewarm?.(
+    (this.vfx as { prewarm?: (w: number, h: number) => void } | null | undefined)?.prewarm?.(
       VIEWPORT.width,
       VIEWPORT.height,
     );
 
     // 3. Collect party + active battle + actual floor encounter combatants (incl. matched partners/slots, boss summons & elite trials)
     const partyMembersForPrewarm =
-      this.runState !== null && Array.isArray(this.runState.party?.members)
+      this.runState != null && Array.isArray(this.runState.party?.members)
         ? this.runState.party.members
         : [];
     const activeBattleEnemiesForPrewarm =
@@ -9014,7 +9077,7 @@ export class ExploreScene extends Phaser.Scene {
             .join(',')}`
         : '';
     const floorTag =
-      this.runState !== null
+      this.runState != null
         ? `${this.runState.seed}:${this.runState.floor}:${partyMembersForPrewarm.map((m) => (typeof m?.speciesId === 'string' ? m.speciesId : '')).join(',')}${activeBattleTag}`
         : `preview:${this.previewScenario ?? 'none'}`;
     if (this.prewarmedFloorTag === floorTag) {
@@ -9023,8 +9086,8 @@ export class ExploreScene extends Phaser.Scene {
     this.prewarmedFloorTag = floorTag;
 
     const specs = collectFloorPrewarmCreatureSpecs(
-      this.runState,
-      this.currentVm.battle,
+      this.runState ?? null,
+      this.currentVm?.battle ?? null,
       CONTENT_PACK,
     );
 
@@ -9036,38 +9099,41 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Pre-populate turn-order rail sprite badges (28x28) so battle entry allocates 0 canvases
-    for (const spec of specs) {
-      const railFacing = spec.facing === 'right' ? 'right' : 'left';
-      const railKey = `${spec.speciesId}|${spec.clan}|${spec.element}|${railFacing}`;
-      if (this.railSpriteCache.has(railKey) || this.railSpriteCache.size >= 32) {
-        continue;
-      }
-      let badgeCanvas: HTMLCanvasElement | null = null;
-      try {
-        badgeCanvas = document.createElement('canvas');
-      } catch {
-        badgeCanvas = null;
-      }
-      if (badgeCanvas != null && typeof badgeCanvas.getContext === 'function') {
-        let badgeReady = false;
-        try {
-          badgeCanvas.width = 28;
-          badgeCanvas.height = 28;
-          const badgeCtx = badgeCanvas.getContext('2d');
-          if (badgeCtx != null) {
-            drawCreature(badgeCtx, spec, 14, 14, 22, 0);
-            this.railSpriteCache.set(railKey, badgeCanvas);
-            badgeReady = true;
-          }
-        } catch {
-          // Ignore rail badge prewarm failures; turn-order rail falls back to direct draw
-        } finally {
-          if (!badgeReady) {
-            zeroCanvasSafe(badgeCanvas);
-          }
+    const railCache = this.railSpriteCache;
+    if (railCache != null) {
+      for (const spec of specs) {
+        const railFacing = spec.facing === 'right' ? 'right' : 'left';
+        const railKey = `${spec.speciesId}|${spec.clan}|${spec.element}|${railFacing}`;
+        if (railCache.has(railKey) || railCache.size >= 32) {
+          continue;
         }
-      } else if (badgeCanvas != null) {
-        zeroCanvasSafe(badgeCanvas);
+        let badgeCanvas: HTMLCanvasElement | null = null;
+        try {
+          badgeCanvas = document.createElement('canvas');
+        } catch {
+          badgeCanvas = null;
+        }
+        if (badgeCanvas != null && typeof badgeCanvas.getContext === 'function') {
+          let badgeReady = false;
+          try {
+            badgeCanvas.width = 28;
+            badgeCanvas.height = 28;
+            const badgeCtx = badgeCanvas.getContext('2d');
+            if (hasCreatureDrawCanvasPrimitives(badgeCtx)) {
+              drawCreature(badgeCtx, spec, 14, 14, 22, 0);
+              railCache.set(railKey, badgeCanvas);
+              badgeReady = true;
+            }
+          } catch {
+            // Ignore rail badge prewarm failures; turn-order rail falls back to direct draw
+          } finally {
+            if (!badgeReady) {
+              zeroCanvasSafe(badgeCanvas);
+            }
+          }
+        } else if (badgeCanvas != null && typeof badgeCanvas === 'object') {
+          zeroCanvasSafe(badgeCanvas);
+        }
       }
     }
 
@@ -11184,9 +11250,7 @@ export class ExploreScene extends Phaser.Scene {
     this.bossStageDirector.reset();
     this.clearBattleOutroState();
     this.invalidateSynergyHudBoundsCache(true);
-    this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
+    this.clearBattleBackdropCache();
     this.pendingBattleBackdropPrebake = false;
     this.releaseSettlementBackdropCanvas();
     this.chasingTrails?.clear();
@@ -11487,9 +11551,7 @@ export class ExploreScene extends Phaser.Scene {
     this.encounterGlides.clear();
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
-    this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
+    this.clearBattleBackdropCache();
     this.pendingBattleBackdropPrebake = false;
     this.releaseSettlementBackdropCanvas();
     this.invalidateSynergyHudBoundsCache(true);
@@ -12172,22 +12234,7 @@ export class ExploreScene extends Phaser.Scene {
       this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
 
-    if (
-      event.code === 'KeyM' &&
-      !event.repeat &&
-      !(
-        codexOpen ||
-        chronicleOpen ||
-        settlementOpen ||
-        shrineOfferOpen ||
-        sanctuaryOpen ||
-        vaultOpen ||
-        altarOpen ||
-        eliteTrialOpen ||
-        pactReplaceOpen ||
-        this.isBaseCampBlocking()
-      )
-    ) {
+    if (event.code === 'KeyM' && !event.repeat && !this.isAnyModalOrPendingChoiceOpen()) {
       event.preventDefault();
       this.toggleMute();
       return;
@@ -15653,30 +15700,51 @@ export class ExploreScene extends Phaser.Scene {
             }
             const stateUnits = targetIsFoe ? state.battle?.enemies : state.party?.members;
             if (Array.isArray(stateUnits)) {
-              for (let i = 0; i < stateUnits.length; i += 1) {
-                const u = stateUnits[i];
-                if (
-                  u != null &&
-                  u.uid === targetUid &&
-                  typeof u.spd === 'number' &&
-                  Number.isFinite(u.spd)
-                ) {
-                  let sealStacks = 0;
-                  if (Array.isArray(u.statuses)) {
-                    for (let s = 0; s < u.statuses.length; s += 1) {
-                      const st = u.statuses[s];
-                      if (st != null && st.id === 'seal' && Number.isFinite(st.stacks)) {
-                        sealStacks = st.stacks;
-                        break;
-                      }
+              const buildStateRank = (
+                u: (typeof stateUnits)[number],
+                slotIndex: number,
+              ): { readonly spd: number; readonly isFoe: boolean; readonly slotIndex: number } | null => {
+                if (u == null || typeof u.spd !== 'number' || !Number.isFinite(u.spd)) {
+                  return null;
+                }
+                let sealStacks = 0;
+                if (Array.isArray(u.statuses)) {
+                  for (let s = 0; s < u.statuses.length; s += 1) {
+                    const st = u.statuses[s];
+                    if (st != null && st.id === 'seal' && Number.isFinite(st.stacks)) {
+                      sealStacks = st.stacks;
+                      break;
                     }
                   }
-                  const slow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
-                  return {
-                    spd: Math.max(1, Math.floor(u.spd) - slow),
-                    isFoe: targetIsFoe,
-                    slotIndex: i,
-                  };
+                }
+                const slow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
+                return {
+                  spd: Math.max(1, Math.floor(u.spd) - slow),
+                  isFoe: targetIsFoe,
+                  slotIndex,
+                };
+              };
+              if (!targetIsFoe) {
+                const activeIdx = state.party?.activeIndex;
+                if (
+                  typeof activeIdx === 'number' &&
+                  Number.isInteger(activeIdx) &&
+                  activeIdx >= 0 &&
+                  activeIdx < stateUnits.length
+                ) {
+                  const activeRank = buildStateRank(stateUnits[activeIdx], activeIdx);
+                  if (activeRank !== null) {
+                    return activeRank;
+                  }
+                }
+              }
+              for (let i = 0; i < stateUnits.length; i += 1) {
+                const u = stateUnits[i];
+                if (u != null && u.uid === targetUid) {
+                  const matchedRank = buildStateRank(u, i);
+                  if (matchedRank !== null) {
+                    return matchedRank;
+                  }
                 }
               }
             }
@@ -21135,6 +21203,9 @@ export class ExploreScene extends Phaser.Scene {
       });
     } catch {
       inScheduleCall = false;
+      if (scheduledGen === this.battleSynergyHudBoundsRafGen) {
+        this.battleSynergyHudBoundsRafGen = scheduledGen + 1;
+      }
       return false;
     }
     inScheduleCall = false;
@@ -21142,6 +21213,9 @@ export class ExploreScene extends Phaser.Scene {
       return true;
     }
     if (typeof rafId !== 'number' || !Number.isFinite(rafId)) {
+      if (scheduledGen === this.battleSynergyHudBoundsRafGen) {
+        this.battleSynergyHudBoundsRafGen = scheduledGen + 1;
+      }
       return false;
     }
     if (scheduledGen === this.battleSynergyHudBoundsRafGen) {
@@ -21207,9 +21281,10 @@ export class ExploreScene extends Phaser.Scene {
   ): string {
     const inBattle = vm.phase === 'battle' && vm.battle !== null ? 1 : 0;
     const inOutro = this.battleOutroRemainingSec > 0 || this.battleOutroView !== null ? 1 : 0;
-    const entrancePhase = this.battleEntrance.isActive()
-      ? this.battleEntrance.getSnapshot().phase
-      : 'idle';
+    const entrancePhase =
+      this.battleEntrance?.isActive?.() === true
+        ? (this.battleEntrance.getSnapshot?.()?.phase ?? 'idle')
+        : 'idle';
     const hudVisible = battleHudAlpha > 0 ? 1 : 0;
     const modalSuppressed =
       this.baseCampOpen ||
@@ -21268,7 +21343,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private resolveCachedSynergyDomEl(kind: 'hud' | 'panel'): Element | null {
     const container = this.uiContainer;
-    if (container === null || typeof container.querySelector !== 'function') {
+    if (container == null || typeof container.querySelector !== 'function') {
       this.cachedSynergyDomContainer = null;
       this.cachedSynergyHudEl = null;
       this.cachedRelicPanelEl = null;
@@ -21962,15 +22037,15 @@ export class ExploreScene extends Phaser.Scene {
 
   private releaseCachedTextMetricsForCtx(ctx: CanvasRenderingContext2D): void {
     if (this.backFoeMiniLayoutCtx === ctx) {
-      this.backFoeMiniLayoutCache.clear();
+      this.backFoeMiniLayoutCache?.clear();
       this.backFoeMiniLayoutCtx = null;
     }
     if (this.mono12WidthCtx === ctx) {
-      this.mono12WidthCache.clear();
+      this.mono12WidthCache?.clear();
       this.mono12WidthCtx = null;
     }
     if (this.stageTextWidthCtx === ctx) {
-      this.stageTextWidthCache.clear();
+      this.stageTextWidthCache?.clear();
       this.stageTextWidthCount = 0;
       this.stageTextWidthCtx = null;
     }
@@ -22052,16 +22127,20 @@ export class ExploreScene extends Phaser.Scene {
     if (ctx == null || typeof ctx !== 'object' || typeof ctx.measureText !== 'function') {
       return fallbackWidth;
     }
-    if (this.stageTextWidthCtx !== ctx) {
-      this.stageTextWidthCache.clear();
-      this.stageTextWidthCount = 0;
-      this.stageTextWidthCtx = ctx;
-    }
-    let byText = this.stageTextWidthCache.get(font);
-    if (byText !== undefined) {
-      const cached = byText.get(text);
-      if (cached !== undefined) {
-        return cached;
+    const widthCache = this.stageTextWidthCache;
+    let byText: Map<string, number> | undefined;
+    if (widthCache != null) {
+      if (this.stageTextWidthCtx !== ctx) {
+        widthCache.clear();
+        this.stageTextWidthCount = 0;
+        this.stageTextWidthCtx = ctx;
+      }
+      byText = widthCache.get(font);
+      if (byText !== undefined) {
+        const cached = byText.get(text);
+        if (cached !== undefined) {
+          return cached;
+        }
       }
     }
     let measured = Number.NaN;
@@ -22109,17 +22188,26 @@ export class ExploreScene extends Phaser.Scene {
       return fallbackWidth;
     }
     const width = Math.ceil(measured);
-    if (this.stageTextWidthCount >= MAX_STAGE_TEXT_WIDTH_CACHE) {
-      this.stageTextWidthCache.clear();
-      this.stageTextWidthCount = 0;
-      byText = undefined;
+    if (widthCache != null) {
+      const currentCount =
+        typeof this.stageTextWidthCount === 'number' && Number.isFinite(this.stageTextWidthCount)
+          ? this.stageTextWidthCount
+          : 0;
+      if (currentCount >= MAX_STAGE_TEXT_WIDTH_CACHE) {
+        widthCache.clear();
+        this.stageTextWidthCount = 0;
+        byText = undefined;
+      }
+      if (byText === undefined) {
+        byText = new Map<string, number>();
+        widthCache.set(font, byText);
+      }
+      byText.set(text, width);
+      this.stageTextWidthCount =
+        (typeof this.stageTextWidthCount === 'number' && Number.isFinite(this.stageTextWidthCount)
+          ? this.stageTextWidthCount
+          : 0) + 1;
     }
-    if (byText === undefined) {
-      byText = new Map<string, number>();
-      this.stageTextWidthCache.set(font, byText);
-    }
-    byText.set(text, width);
-    this.stageTextWidthCount += 1;
     return width;
   }
 
@@ -22816,9 +22904,10 @@ export class ExploreScene extends Phaser.Scene {
 
           const railFacing = isAllySlot ? 'right' : 'left';
           let railBadge: HTMLCanvasElement | undefined;
-          if (!isWarmup) {
+          const railCache = this.railSpriteCache;
+          if (!isWarmup && railCache != null) {
             const railKey = `${slot.speciesId}|${slot.clan}|${slot.element}|${railFacing}`;
-            railBadge = this.railSpriteCache.get(railKey);
+            railBadge = railCache.get(railKey);
             if (
               railBadge === undefined &&
               typeof document !== 'undefined' &&
@@ -22827,11 +22916,18 @@ export class ExploreScene extends Phaser.Scene {
             ) {
               const createElement = document.createElement;
               if (!isOffscreenBreakerTripped(this.railSpriteBreaker, createElement)) {
-                if (this.railSpriteCache.size >= 32) {
-                  for (const oldCanvas of this.railSpriteCache.values()) {
-                    zeroCanvasSafe(oldCanvas);
+                if (railCache.size >= 32) {
+                  try {
+                    for (const oldCanvas of railCache.values()) {
+                      if (oldCanvas != null) {
+                        zeroCanvasSafe(oldCanvas);
+                      }
+                    }
+                  } catch {
+                    // Ignore hostile eviction iteration errors so cache clear always runs
+                  } finally {
+                    railCache.clear();
                   }
-                  this.railSpriteCache.clear();
                 }
                 let badgeCanvas: HTMLCanvasElement | null = null;
                 try {
@@ -22845,7 +22941,7 @@ export class ExploreScene extends Phaser.Scene {
                     badgeCanvas.width = 28;
                     badgeCanvas.height = 28;
                     const badgeCtx = badgeCanvas.getContext('2d');
-                    if (badgeCtx != null) {
+                    if (hasCreatureDrawCanvasPrimitives(badgeCtx)) {
                       drawCreatureScratch(
                         badgeCtx,
                         slot.speciesId,
@@ -22860,7 +22956,7 @@ export class ExploreScene extends Phaser.Scene {
                         22,
                         0,
                       );
-                      this.railSpriteCache.set(railKey, badgeCanvas);
+                      railCache.set(railKey, badgeCanvas);
                       railBadge = badgeCanvas;
                       recordOffscreenBreakerSuccess(this.railSpriteBreaker, createElement);
                       badgeBaked = true;
@@ -22874,7 +22970,7 @@ export class ExploreScene extends Phaser.Scene {
                     }
                   }
                 } else {
-                  if (badgeCanvas != null) {
+                  if (badgeCanvas != null && typeof badgeCanvas === 'object') {
                     zeroCanvasSafe(badgeCanvas);
                   }
                   recordOffscreenBreakerFailure(this.railSpriteBreaker, createElement);
