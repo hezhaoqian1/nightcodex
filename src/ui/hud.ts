@@ -872,6 +872,7 @@ interface PartySlotRefs {
   hpTrailTransform: string;
   hpTrailInstant: boolean;
   hpTrailRatio: number;
+  hpTrailHp: number | null;
   shieldBarTransform: string;
   lastUnitId: string;
   lastHp: number | null;
@@ -1056,6 +1057,7 @@ function buildPartySlot(index: number, onSelect: (idx: number) => void): PartySl
     hpTrailTransform: 'scaleX(0)',
     hpTrailInstant: true,
     hpTrailRatio: 0,
+    hpTrailHp: null,
     shieldBarTransform: 'translateX(0%) scaleX(0)',
     lastUnitId: '',
     lastHp: null,
@@ -1177,6 +1179,7 @@ function resetPartySlotHitFeedback(
   clearPartySlotHitTimers(slot);
   setPartySlotHpTrailInstant(slot, true);
   slot.hpTrailRatio = syncRatio;
+  slot.hpTrailHp = slot.lastHp;
   setPartySlotHpTrailTransform(slot, syncTransform);
   if (slot.hitFlashActive) {
     slot.hitFlashActive = false;
@@ -1252,6 +1255,7 @@ function updatePartySlot(
     slot.lastHp = null;
     slot.lastHpRatio = 0;
     slot.hpTrailRatio = 0;
+    slot.hpTrailHp = null;
     slot.wrap.className = 'nc-party-slot-wrap nc-party-slot-wrap--empty';
     slot.wrap.title = '';
     slot.wrap.tabIndex = -1;
@@ -1339,20 +1343,21 @@ function updatePartySlot(
   }
 
   if (shouldTriggerHit) {
-    const prevHpScaledRatio = formatScaleRatio(clampPct((prevHp / denom) * 100) / 100);
-    const holdRatio = Math.max(
-      hpRatio,
-      slot.hpTrailTimer !== null
-        ? Math.max(slot.hpTrailRatio, prevHpScaledRatio)
-        : prevHpScaledRatio,
-    );
+    const nextTrailHp =
+      slot.hpTrailTimer !== null && slot.hpTrailHp !== null
+        ? Math.max(slot.hpTrailHp, prevHp)
+        : prevHp;
+    const prevHpScaledRatio = formatScaleRatio(clampPct((nextTrailHp / denom) * 100) / 100);
+    const holdRatio = Math.max(hpRatio, prevHpScaledRatio);
     clearPartySlotHitTimers(slot);
     setPartySlotHpTrailInstant(slot, true);
+    slot.hpTrailHp = nextTrailHp;
     slot.hpTrailRatio = holdRatio;
     setPartySlotHpTrailTransform(slot, `scaleX(${holdRatio})`);
     slot.hpTrailTimer = globalThis.setTimeout(() => {
       slot.hpTrailTimer = null;
       setPartySlotHpTrailInstant(slot, false);
+      slot.hpTrailHp = slot.lastHp;
       slot.hpTrailRatio = slot.lastHpRatio;
       setPartySlotHpTrailTransform(slot, slot.hpBarTransform);
     }, PARTY_HP_TRAIL_DELAY_MS);
@@ -1368,10 +1373,23 @@ function updatePartySlot(
     clearPartySlotHitTimers(slot);
     slot.hitFlashActive = false;
     setPartySlotHpTrailInstant(slot, true);
+    slot.hpTrailHp = safeHp;
     slot.hpTrailRatio = hpRatio;
     setPartySlotHpTrailTransform(slot, nextHpTransform);
+  } else if (slot.hpTrailTimer !== null && slot.hpTrailHp !== null) {
+    const rescaledRatio = Math.max(
+      hpRatio,
+      formatScaleRatio(clampPct((slot.hpTrailHp / denom) * 100) / 100),
+    );
+    const rescaledTransform = `scaleX(${rescaledRatio})`;
+    if (slot.hpTrailTransform !== rescaledTransform) {
+      setPartySlotHpTrailInstant(slot, true);
+      slot.hpTrailRatio = rescaledRatio;
+      setPartySlotHpTrailTransform(slot, rescaledTransform);
+    }
   } else if (slot.hpTrailTimer === null && slot.hpTrailTransform !== nextHpTransform) {
     setPartySlotHpTrailInstant(slot, true);
+    slot.hpTrailHp = safeHp;
     slot.hpTrailRatio = hpRatio;
     setPartySlotHpTrailTransform(slot, nextHpTransform);
   }
@@ -5931,6 +5949,7 @@ export function mountHud(
       slot.lastHp = null;
       slot.lastHpRatio = 0;
       slot.hpTrailRatio = 0;
+      slot.hpTrailHp = null;
       clearPartySlotSwitchBadge(slot);
       clearPartySlotEotBadge(slot);
       releaseCanvas(slot.portraitCanvas);

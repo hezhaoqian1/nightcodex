@@ -2353,25 +2353,94 @@ export function mountBaseCampOverlay(
   // =========================================================================
   // Keyboard & Focus Trap
   // =========================================================================
-  function hasHigherVisibleDialog(): boolean {
-    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]');
-      if (activeDialog !== null && activeDialog !== shell) {
+  function isDialogVisible(dlg: HTMLElement): boolean {
+    const hiddenAncestor = typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
+    return !dlg.hidden && hiddenAncestor === null;
+  }
+
+  function hasVisibleDialogAfterSelf(root: ParentNode): boolean {
+    if (typeof root.querySelectorAll !== 'function') {
+      return false;
+    }
+    const dialogs = root.querySelectorAll('[role="dialog"]');
+    let seenSelf = false;
+    for (let i = 0; i < dialogs.length; i += 1) {
+      const dlg = dialogs[i] as HTMLElement | undefined;
+      if (!dlg) {
+        continue;
+      }
+      if (dlg === shell) {
+        seenSelf = true;
+        continue;
+      }
+      if (!seenSelf) {
+        continue;
+      }
+      if (isDialogVisible(dlg)) {
         return true;
       }
     }
-    if (typeof container.querySelectorAll === 'function') {
-      const dialogs = container.querySelectorAll('[role="dialog"]');
-      for (let i = 0; i < dialogs.length; i += 1) {
-        const dlg = dialogs[i] as HTMLElement | undefined;
-        if (!dlg || dlg === shell) {
-          continue;
+    return false;
+  }
+
+  function isDialogStrictlyAfterSelf(root: ParentNode, other: HTMLElement): boolean | null {
+    if (typeof root.querySelectorAll !== 'function') {
+      return null;
+    }
+    const dialogs = root.querySelectorAll('[role="dialog"]');
+    let seenSelf = false;
+    let seenOther = false;
+    for (let i = 0; i < dialogs.length; i += 1) {
+      const dlg = dialogs[i] as HTMLElement | undefined;
+      if (!dlg) {
+        continue;
+      }
+      if (dlg === shell) {
+        if (seenOther) {
+          return false;
         }
-        const hiddenAncestor = typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-        if (!dlg.hidden && hiddenAncestor === null) {
+        seenSelf = true;
+        continue;
+      }
+      if (dlg === other) {
+        if (seenSelf) {
           return true;
         }
+        seenOther = true;
+      }
+    }
+    return null;
+  }
+
+  function hasHigherVisibleDialog(): boolean {
+    if (hasVisibleDialogAfterSelf(container)) {
+      return true;
+    }
+    if (typeof document !== 'undefined' && hasVisibleDialogAfterSelf(document)) {
+      return true;
+    }
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    if (active !== null && typeof (active as Element).closest === 'function') {
+      const activeDialog = (active as Element).closest('[role="dialog"]') as HTMLElement | null;
+      if (activeDialog !== null && activeDialog !== shell && isDialogVisible(activeDialog)) {
+        if (typeof shell.compareDocumentPosition === 'function') {
+          const pos = shell.compareDocumentPosition(activeDialog);
+          if ((pos & 2) !== 0) {
+            return false;
+          }
+          if ((pos & 4) !== 0) {
+            return true;
+          }
+        }
+        const order =
+          isDialogStrictlyAfterSelf(container, activeDialog) ??
+          (typeof document !== 'undefined'
+            ? isDialogStrictlyAfterSelf(document, activeDialog)
+            : null);
+        if (order === false) {
+          return false;
+        }
+        return true;
       }
     }
     return false;

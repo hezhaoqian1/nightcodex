@@ -1542,3 +1542,156 @@ describe('Audit Bug #5 [P1]: settlementOverlay, chronicleModal & baseCampOverlay
     overlay.destroy();
   });
 });
+
+describe('Audit d6da4b8e [P1-1]: chronicleModal Ctrl+Tab, hidden/lower activeDialog deadlock, and shrineOfferModal activeElement editable guard', () => {
+  it('chronicleModal ignores Ctrl/Meta/Alt+Tab without intercepting or moving focus', () => {
+    activeDom = installFakeDom();
+    const onClose = vi.fn();
+    const chronicle = mountChronicleModal(activeDom.host as unknown as HTMLElement, { onClose });
+    chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+    expect(chronicle.isOpen()).toBe(true);
+
+    const outsideBtn = new FakeElement('button');
+    outsideBtn.focus();
+    for (const ev of [
+      { key: 'Tab', code: 'Tab', ctrlKey: true },
+      { key: 'Tab', code: 'Tab', metaKey: true },
+      { key: 'Tab', code: 'Tab', altKey: true },
+    ]) {
+      expect(
+        activeDom.dispatchWindowKeyDown(ev),
+        `chronicle Tab guard ${JSON.stringify(ev)}`,
+      ).toEqual(NOT_INTERCEPTED);
+      expect(activeDom.doc.activeElement).toBe(outsideBtn);
+    }
+
+    // Plain Tab still traps focus inside chronicleModal
+    const plainTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+    expect(plainTab.defaultPrevented).toBe(true);
+    expect(activeDom.doc.activeElement).not.toBe(outsideBtn);
+
+    chronicle.destroy();
+  });
+
+  it('chronicleModal, shrineOfferModal, and baseCampOverlay ignore stale focus inside a HIDDEN [role="dialog"]', () => {
+    activeDom = installFakeDom();
+    const hiddenBackdrop = new FakeElement('div');
+    hiddenBackdrop.hidden = true;
+    const hiddenDialog = new FakeElement('section');
+    hiddenDialog.setAttribute('role', 'dialog');
+    const hiddenBtn = new FakeElement('button');
+    hiddenDialog.appendChild(hiddenBtn);
+    hiddenBackdrop.appendChild(hiddenDialog);
+    activeDom.host.appendChild(hiddenBackdrop);
+
+    // 1. chronicleModal: Escape closes cleanly even when stale focus is inside hiddenDialog
+    const onChronicleClose = vi.fn();
+    const chronicle = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: onChronicleClose,
+    });
+    chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+    hiddenBtn.focus();
+    const chronEsc = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+    expect(chronEsc.defaultPrevented).toBe(true);
+    expect(onChronicleClose).toHaveBeenCalledTimes(1);
+    chronicle.destroy();
+
+    // 2. shrineOfferModal: Digit1 selects cleanly when stale focus is inside hiddenDialog
+    const onShrinePick = vi.fn();
+    const shrine = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick: onShrinePick,
+      onSkip: vi.fn(),
+    });
+    shrine.update(makeShrineOffer());
+    hiddenBtn.focus();
+    const shrineDigit = activeDom.dispatchWindowKeyDown({ key: '1', code: 'Digit1' });
+    expect(shrineDigit.defaultPrevented).toBe(true);
+    expect(onShrinePick).toHaveBeenCalledWith(0);
+    shrine.destroy();
+
+    // 3. baseCampOverlay: Tab traps cleanly when stale focus is inside hiddenDialog
+    const baseCamp = mountBaseCampOverlay(activeDom.host as unknown as HTMLElement, {
+      onStartRun: vi.fn(),
+    });
+    baseCamp.update(
+      buildBaseCampView({ content: CONTENT_PACK, meta: createDefaultMetaProgress() }),
+      { reducedMotion: true },
+    );
+    hiddenBtn.focus();
+    const baseTab = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+    expect(baseTab.defaultPrevented).toBe(true);
+    expect(activeDom.doc.activeElement).not.toBe(hiddenBtn);
+    baseCamp.destroy();
+  });
+
+  it('prevents double-modal keyboard deadlock when chronicleModal opens over visible baseCampOverlay and focus stays on baseCampOverlay', () => {
+    activeDom = installFakeDom();
+    const onStartRun = vi.fn();
+    const onChronicleClose = vi.fn();
+    const baseCamp = mountBaseCampOverlay(activeDom.host as unknown as HTMLElement, {
+      onStartRun,
+    });
+    const chronicle = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: onChronicleClose,
+    });
+
+    baseCamp.update(
+      buildBaseCampView({ content: CONTENT_PACK, meta: createDefaultMetaProgress() }),
+      { reducedMotion: true },
+    );
+    chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+
+    // Simulate focus remaining on a button inside the underlying visible baseCampOverlay
+    const baseCampBtn = activeDom.host.findByClass('nc-basecamp-start-btn') ?? activeDom.host.findAll((el) => el.tagName === 'BUTTON')[0]!;
+    baseCampBtn.focus();
+
+    // Tab must be trapped by topmost chronicleModal (NOT deadlocked with both yielding)
+    const tabRes = activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+    expect(tabRes.defaultPrevented).toBe(true);
+    expect(activeDom.doc.activeElement).not.toBe(baseCampBtn);
+
+    // Put focus back on underlying baseCamp button and press Escape -> topmost chronicleModal closes
+    baseCampBtn.focus();
+    const escRes = activeDom.dispatchWindowKeyDown({ key: 'Escape', code: 'Escape' });
+    expect(escRes.defaultPrevented).toBe(true);
+    expect(onChronicleClose).toHaveBeenCalledTimes(1);
+
+    chronicle.destroy();
+    baseCamp.destroy();
+  });
+
+  it('shrineOfferModal ignores hotkeys when document.activeElement is an editable control even if event.target is window/non-editable', () => {
+    activeDom = installFakeDom();
+    const onPick = vi.fn();
+    const onSkip = vi.fn();
+    const shrine = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick,
+      onSkip,
+    });
+    shrine.update(makeShrineOffer());
+
+    const input = new FakeElement('input');
+    activeDom.host.appendChild(input);
+    input.focus();
+
+    // Dispatch with event.target = host (non-editable), while document.activeElement = <input>
+    expect(
+      activeDom.dispatchWindowKeyDown({
+        key: '1',
+        code: 'Digit1',
+        target: activeDom.host as unknown as EventTarget,
+      }),
+    ).toEqual(NOT_INTERCEPTED);
+    expect(
+      activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: activeDom.host as unknown as EventTarget,
+      }),
+    ).toEqual(NOT_INTERCEPTED);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(onSkip).not.toHaveBeenCalled();
+
+    shrine.destroy();
+  });
+});

@@ -1065,4 +1065,43 @@ describe('Phase 1 Slice 2C: [J]/[K]/[L] Skill Buttons & Bench Switch Card Interr
     expect(denseInterruptRule).toMatch(/margin-left:\s*2px/);
     expect(denseInterruptRule).toMatch(/padding:\s*0\s+3px/);
   });
+
+  it('Audit d6da4b8e [P2-6]: rescales active party HP trail proportionally when shield rises inside the 180ms hold window', () => {
+    dom = installFakeDom();
+    const hud = mountHud(dom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onAttemptPact: vi.fn(),
+      onFlee: vi.fn(),
+    });
+    try {
+      const activeWater = makeUnit({
+        instanceId: 'a0',
+        element: 'water',
+        isActive: true,
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+      });
+      hud.update(makeBattleVm([activeWater]), { isPreview: false });
+
+      // Damage active unit: HP 100 -> 60 (denom = 100), trail holds at scaleX(1) inside 180ms window
+      const damagedWater = { ...activeWater, hp: 60, shield: 0 };
+      hud.update(makeBattleVm([damagedWater]), { isPreview: false });
+      const slot0 = dom.host.findAllByClass('nc-party-slot')[0]!;
+      const trail0 = slot0.findByClass('nc-bar-hp-trail')!;
+      expect(trail0.style.transform).toBe('scaleX(1)');
+
+      // Shield rises to 60 inside the 180ms hold window (denom: 100 -> 120; 100/120 = 0.8333)
+      const shieldedWater = { ...damagedWater, shield: 60 };
+      hud.update(makeBattleVm([shieldedWater]), { isPreview: false });
+      expect(trail0.style.transform).toBe('scaleX(0.8333)');
+
+      // Follow-up hit while trail is holding preserves highest hpTrailHp (100) under new denom
+      const hitAgainWater = { ...shieldedWater, hp: 40, shield: 60 };
+      hud.update(makeBattleVm([hitAgainWater]), { isPreview: false });
+      expect(trail0.style.transform).toBe('scaleX(1)');
+    } finally {
+      hud.destroy();
+    }
+  });
 });
