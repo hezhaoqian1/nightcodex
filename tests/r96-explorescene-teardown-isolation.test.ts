@@ -458,6 +458,9 @@ const GLOBAL_KEYS = [
 let activeEnv: InstalledEnv | null = null;
 
 function installEnv(search = '?new=1&seed=96001'): InstalledEnv {
+  activeEnv?.restore();
+  activeEnv = null;
+
   const g = globalThis as unknown as Record<string, unknown>;
   const saved = new Map<string, PropertyDescriptor | undefined>();
   for (const key of GLOBAL_KEYS) {
@@ -557,6 +560,9 @@ function installEnv(search = '?new=1&seed=96001'): InstalledEnv {
         }
       }
       mockControl.reset();
+      if (activeEnv === env) {
+        activeEnv = null;
+      }
     },
   };
   activeEnv = env;
@@ -966,6 +972,8 @@ describe('[FX-R29-5][P1] ExploreScene.teardownResources fault isolation', () => 
   });
 
   it('6. isolates window, document, reducedMotionMql, input, and uiContainer listener/class/dataset cleanup including throwing getters', () => {
+    const origWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const origDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
     const fixtures = bootSceneWithFullTeardownFixtures('?new=1&seed=96061');
     const removedWindowEvents: string[] = [];
     const removedDocEvents: string[] = [];
@@ -1032,6 +1040,11 @@ describe('[FX-R29-5][P1] ExploreScene.teardownResources fault isolation', () => 
 
     expect(() => fixturesGetter.access.teardownResources(true)).not.toThrow();
     expectFullTeardownCompleted(fixturesGetter);
+
+    // Consecutive bootSceneWithFullTeardownFixtures() calls must never leak prior fake globals past restore()
+    fixturesGetter.env.restore();
+    expect(Object.getOwnPropertyDescriptor(globalThis, 'window')).toEqual(origWindowDesc);
+    expect(Object.getOwnPropertyDescriptor(globalThis, 'document')).toEqual(origDocDesc);
   });
 
   it('7. isolates disposeAudio=false (stopAmbience throws -> stopAllSfx still runs) and hostile directCanvasTarget.removeEventListener getter + throwing stageImage.destroy()', () => {
