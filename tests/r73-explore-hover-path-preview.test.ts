@@ -1246,7 +1246,7 @@ describe('R73 ExploreScene hover preview caching, rendering deltas, and zero idl
       expect(hoverFullArcs - baseFullArcs).toBe(12);
       expect(hoverFullStrokes - baseFullStrokes).toBe(2);
       expect(hoverFullFills - baseFullFills).toBe(13);
-      expect(spyCtx.strokeStyles).toContain(withAlpha(PALETTE.amberPrimary, 0.5));
+      expect(spyCtx.strokeStyles).toContain(withAlpha(PALETTE.amberPrimary, 0.94));
 
       // Reduced-motion calm rendering: ZERO halos (4 * 2 = +8 arcs) and ZERO interior wash (+8 fills)
       scene.reducedMotion = true;
@@ -1307,7 +1307,7 @@ describe('R73 ExploreScene hover preview caching, rendering deltas, and zero idl
       expect(mockCanvasStyle.cursor).toBe('pointer');
       spyCtx.reset();
       scene.redrawStage();
-      expect(spyCtx.strokeStyles).toContain(withAlpha(PALETTE.amberBright, 0.62));
+      expect(spyCtx.strokeStyles).toContain(withAlpha(PALETTE.amberBright, 0.96));
 
       const trapPt = computeTileCenterInViewport(scene.stageDungeonView, 4, 4);
       scene.handleStagePointerMove({
@@ -1319,7 +1319,7 @@ describe('R73 ExploreScene hover preview caching, rendering deltas, and zero idl
       expect(mockCanvasStyle.cursor).toBe('pointer');
       spyCtx.reset();
       scene.redrawStage();
-      expect(spyCtx.strokeStyles).toContain(withAlpha(PALETTE.dangerCoral, 0.6));
+      expect(spyCtx.strokeStyles).toContain(withAlpha(PALETTE.dangerCoral, 0.98));
 
       // Moving onto invalid wall tile clears preview once; wiggling inside wall flips 0 stageDirty
       const wallPt = computeTileCenterInViewport(scene.stageDungeonView, 0, 0);

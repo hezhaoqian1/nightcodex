@@ -7,7 +7,7 @@ import {
   type Input as SimInput, type RunState, type SimEvent, type SkillDef,
 } from '../../src/sim/index';
 
-export type BossCaseId = 'f3_abyss' | 'f3_kiln' | 'f3_fume' | 'f5_warden_brazier' | 'f5_edict' | 'f5_abyss_fume' | 'f5_abyss';
+export type BossCaseId = 'f3_abyss' | 'f3_kiln' | 'f3_fume' | 'f5_warden_brazier' | 'f5_abyss_fume';
 export type BenchProfileId = 'blind' | 'typical' | 'counter';
 
 export interface BossCaseDef {
@@ -59,9 +59,7 @@ export const BOSS_CASES: readonly BossCaseDef[] = [
   { id: 'f3_kiln', floor: 3, leadSpeciesId: 'ember_kiln', counterParty: ['corrode_thorn', 'seal_jade', 'echo_well'], counterRelics: ['relic_wither_staff', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f3_fume', floor: 3, leadSpeciesId: 'corrode_fume', counterParty: ['ember_phosphor', 'corrode_rust', 'echo_well'], counterRelics: ['relic_abyss_inkstone', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
   { id: 'f5_warden_brazier', floor: 5, leadSpeciesId: 'ember_brazier', counterParty: ['seal_vermilion', 'echo_well', 'corrode_thorn'], counterRelics: ['relic_cinder_flint', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
-  { id: 'f5_edict', floor: 5, leadSpeciesId: 'seal_edict', counterParty: ['corrode_thorn', 'seal_jade', 'ember_beacon'], counterRelics: ['relic_wither_staff', 'relic_jade_pendant', 'relic_night_oil_lamp'] },
   { id: 'f5_abyss_fume', floor: 5, leadSpeciesId: 'corrode_fume', counterParty: ['echo_tide', 'echo_chime', 'corrode_mercury'], counterRelics: ['relic_abyss_inkstone', 'relic_watch_buckler', 'relic_night_oil_lamp'] },
-  { id: 'f5_abyss', floor: 5, leadSpeciesId: 'corrode_abyss', counterParty: ['seal_edict', 'corrode_rust', 'ember_phosphor'], counterRelics: ['relic_ruin_pestle', 'relic_jade_pendant', 'relic_night_oil_lamp'] },
 ];
 
 const BLIND_LOADOUT: LoadoutSpec = { party: ['echo_eave', 'corrode_moss', 'ember_candle'], relics: [] };
@@ -104,6 +102,11 @@ function prepareBossBattle(seed: number, bossCase: BossCaseDef, profile: BenchPr
     if (px < 0 || py < 0 || px >= width || py >= height || tiles[py * width + px] === 'wall') continue;
     const entered = step({ ...state, dungeon: { ...state.dungeon, playerPos: { x: px, y: py }, encounters, shrines } }, { type: 'move', dir: d.dir }, CONTENT_PACK);
     if (entered.phase === 'battle' && entered.battle !== null) {
+      if (entered.battle.bossState?.archetypeId !== bossCase.id) {
+        throw new Error(
+          `Boss archetype mismatch for ${bossCase.id}: got ${String(entered.battle.bossState?.archetypeId)} (seed=${String(seed)})`,
+        );
+      }
       return { state: entered, baseDamageTaken: state.stats.damageTaken, baseCreaturesLost: state.stats.creaturesLost };
     }
   }
@@ -286,6 +289,12 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
     const rAvgFainted = assertFiniteNonNeg(r.avgPartyFainted, 'avgPartyFainted', i);
     const rP2 = assertFiniteNonNeg(r.phase2Rate, 'phase2Rate', i);
     const rP3 = assertFiniteNonNeg(r.phase3Rate, 'phase3Rate', i);
+    if (rP2 > 1) {
+      throw new RangeError(`Invalid phase2Rate at row index ${String(i)}: ${String(rP2)}`);
+    }
+    if (rP3 > 1) {
+      throw new RangeError(`Invalid phase3Rate at row index ${String(i)}: ${String(rP3)}`);
+    }
     const rTele = assertNonNegInt(r.ultimatesTelegraphed, 'ultimatesTelegraphed', i);
     const rInter = assertNonNegInt(r.ultimatesInterrupted, 'ultimatesInterrupted', i);
     const rUnl = assertNonNegInt(r.ultimatesUnleashed, 'ultimatesUnleashed', i);
@@ -297,6 +306,23 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
     p2 += rP2 * rFights;
     if (r.floor === 5) { f5Fights += rFights; f5P3 += rP3 * rFights; }
     tele += rTele; inter += rInter; unl += rUnl;
+    if (
+      !Number.isSafeInteger(totalFights) ||
+      !Number.isSafeInteger(wins) ||
+      !Number.isSafeInteger(losses) ||
+      !Number.isSafeInteger(timeouts) ||
+      !Number.isSafeInteger(tele) ||
+      !Number.isSafeInteger(inter) ||
+      !Number.isSafeInteger(unl) ||
+      !Number.isSafeInteger(inter + unl) ||
+      !Number.isFinite(turns) ||
+      !Number.isFinite(dmg) ||
+      !Number.isFinite(fainted) ||
+      !Number.isFinite(p2) ||
+      !Number.isFinite(f5P3)
+    ) {
+      throw new RangeError(`Numeric overflow while summarizing row index ${String(i)}`);
+    }
   }
   return {
     totalFights, f5Fights, wins, losses, timeouts,
@@ -319,18 +345,32 @@ export function runBossBenchmark(options: BossBenchOptions = {}): BossBenchRepor
   const seed = rawSeed === 0 ? 0 : rawSeed;
   const rawBossIds: readonly BossCaseId[] = options.bossIds ?? BOSS_CASES.map((c) => c.id);
   const rawProfiles: readonly BenchProfileId[] = options.profiles ?? BENCH_PROFILES;
-  if (!Array.isArray(rawBossIds) || rawBossIds.length === 0) throw new RangeError('bossIds must be a non-empty array');
-  if (!Array.isArray(rawProfiles) || rawProfiles.length === 0) throw new RangeError('profiles must be a non-empty array');
-  const bossIds: readonly BossCaseId[] = [...rawBossIds];
-  const profiles: readonly BenchProfileId[] = [...rawProfiles];
-  const seenBoss = new Set<string>(), seenProf = new Set<string>();
-  for (const id of bossIds) {
-    if (!BOSS_CASE_BY_ID.has(id) || seenBoss.has(id)) throw new RangeError(`Invalid/duplicate bossId: ${String(id)}`);
-    seenBoss.add(id);
+  if (!Array.isArray(rawBossIds) || rawBossIds.length === 0 || rawBossIds.length > BOSS_CASES.length) {
+    throw new RangeError('bossIds must be a non-empty array of unique BossCaseIds');
   }
-  for (const p of profiles) {
-    if (!BENCH_PROFILES.includes(p) || seenProf.has(p)) throw new RangeError(`Invalid/duplicate profile: ${String(p)}`);
+  if (!Array.isArray(rawProfiles) || rawProfiles.length === 0 || rawProfiles.length > BENCH_PROFILES.length) {
+    throw new RangeError('profiles must be a non-empty array of unique BenchProfileIds');
+  }
+  const bossIds: BossCaseId[] = [];
+  const profiles: BenchProfileId[] = [];
+  const seenBoss = new Set<string>(), seenProf = new Set<string>();
+  for (let i = 0; i < rawBossIds.length; i += 1) {
+    if (!(i in rawBossIds)) throw new RangeError(`Invalid/duplicate bossId at index ${String(i)}`);
+    const id = rawBossIds[i]!;
+    if (typeof id !== 'string' || !BOSS_CASE_BY_ID.has(id) || seenBoss.has(id)) {
+      throw new RangeError(`Invalid/duplicate bossId: ${typeof id === 'string' ? id : typeof id}`);
+    }
+    seenBoss.add(id);
+    bossIds.push(id as BossCaseId);
+  }
+  for (let i = 0; i < rawProfiles.length; i += 1) {
+    if (!(i in rawProfiles)) throw new RangeError(`Invalid/duplicate profile at index ${String(i)}`);
+    const p = rawProfiles[i]!;
+    if (typeof p !== 'string' || !BENCH_PROFILES.includes(p as BenchProfileId) || seenProf.has(p)) {
+      throw new RangeError(`Invalid/duplicate profile: ${typeof p === 'string' ? p : typeof p}`);
+    }
     seenProf.add(p);
+    profiles.push(p as BenchProfileId);
   }
 
   const relicSynergyMode = options.relicSynergyMode === true;

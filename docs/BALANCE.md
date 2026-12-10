@@ -1561,7 +1561,7 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
 4. **`[R59 P1-4]` `N=8000` 倒数 3 件遗物救活与 `boss-audit` 零漂移守卫（`relic_locust_gui` / `relic_notched_awl` / `relic_bamboo_reed` / `relic_wutong_se`）**：
    - `relic_locust_gui`（古槐玉圭）：保持木行增伤 `1.44`（守住 `boss-audit-r9` `f5_warden_brazier` 3 阶段木行断点），代价 `max_hp_mult` 由 `0.91` 放宽至 **`0.93`**；
    - `relic_wutong_se`（孤桐古瑟）：保持幽鸣增伤 **`1.40`**（守住 `boss-audit-r13` `f5_abyss_fume` 1 号种子断点，同时维持 `> 铜拨残弦 +36%` 阶梯严序）；
-   - `relic_notched_awl`（缺锋短锥）：代价 `bond_rate_bonus -0.05 → -0.03`；
+   - `relic_notched_awl`（缺锋短锥）：代价 `bond_rate_bonus -0.05 → -0.03`（合入 Track B 后进一步正交调整为 `hostility_delta: 10`，详见 §11.54）；
    - `relic_bamboo_reed`（残篁竹哨）：代价由 `max_hp_mult: 0.97` 正交换配 **`heal_between_floors: -0.03`**（与同类战斗件零碰撞）；
    - 四件目标遗物在 `N=8000 10001` 全部脱离 `-4.5pp` 危险区且 **`0` `[weak_relic]` 告警**（`relic_watch_clapper -0.6pp`、`relic_notched_awl -1.5pp`、`relic_bamboo_reed -1.6pp`、`relic_locust_gui -3.3pp`）。
 5. **`[R59 P2-1 / P2-2]` 顶件回调与矛盾标签清除**：
@@ -1577,3 +1577,27 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/sim.ts --runs=1000 --s
    - `sim.ts N=4000` 样本外 `50001`（`ff47b5493adb3697`）：F1–3 **`29.3%`** / 5 层通关 **`19.7%`** / 均层 `4.31` / 均回合 `5.64` / 结契 `81.7%`（成功 `54.2%`） / **`0` `[dominant_relic]`、`0` `[weak_relic]`、`corrode_ruin` 与 `corrode_mire` 均 `0` 告警**（全量 Balance Flags：1 条 `[dominant_species]` `炉烬兽 42.3%`、9 条 `[weak_species]` `碑印兽 -6.9pp` / `檐鸣兽 -6.9pp` / `烛烬兽 -6.7pp` / `淤蚀兽 -9.1pp` / `钟鸣兽 -6.5pp` / `漆印兽 -7.5pp` / `灰蚀兽 -6.5pp` / `钉印兽 -7.1pp` / `桑烬兽 -6.2pp`）；
    - `sim.ts N=8000` 大样本 `10001`（`9fc486fd086d1b45`）：F1–3 **`29.7%`** / 5 层通关 **`20.3%`** / 均层 `4.29` / 均回合 `5.63` / 结契 `81.5%`（成功 `53.4%`） / **`0` `[dominant_species]`、`0` `[dominant_relic]`、`0` `[weak_relic]`、`0` Batch 7A–8B `[weak_species]`**（全量 Balance Flags：7 条 `[weak_species]` `苔蚀兽 -6.6pp` / `碑印兽 -6.0pp` / `檐鸣兽 -6.6pp` / `烛烬兽 -7.8pp` / `漆印兽 -6.2pp` / `链烬兽 -6.6pp` / `钉印兽 -6.0pp`）；
    - `sim.ts N=2000 --seed=10001 --codex-bonus=0.12`（50% 图谱基准，`3ef73fb2a608ae66`）：F1–3 **`14.0%`** / 5 层通关 **`41.1%`** / 均层 `4.66` / 均回合 `5.55` / 结契 `79.8%`（成功 `53.0%`）。
+
+### 11.54 Track B 四件非锁定遗物纯数据平衡抬升（`dev-balance` 叠合 `P0-1 + P0-2`，历史快照于 `github/main @ 9bd84cff`）
+
+在 `P0-1 + P0-2 + Q8`（`111f4c3f`）之上，严格不触碰 `src/sim/**`、`src/render/**`、`src/ui/**` 及全部 8 件锁定遗物（`relic_ruin_pestle` / `relic_watch_buckler` / `relic_night_oil_lamp` / `relic_wither_staff` / `relic_abyss_inkstone` / `relic_cinder_flint` / `relic_jade_pendant` / `relic_ash_ladle`），仅对 4 件非锁定玩家向遗物执行纯数据代价温和调整（合入 R59 后 `relic_bronze_cauldron` 按 §11.53 保持 `damage_mult: 0.88` / 直伤 `-12%`），并同步 `docs/CODEX.md`、`docs/PARITY.md`、`tests/content-pack.test.ts` 与 `tests/balance-sim.test.ts` 回归守卫：
+
+1. **纯数据遗物改动清单（4 件非锁定遗物，同步更新 `drawbackText` 与 `docs/CODEX.md` §20.1）**：
+   - `relic_notched_awl`（缺锋短锥，普通）：代价由 `bond_rate_bonus: -0.05` 改为 **`hostility_delta: 10`**（敌方开场初始敌意 `+10`，正交解耦结契惩罚并抬升前期易伤普通档可用性）；
+   - `relic_splinter_halberd`（裂甲断戈，稀有）：代价由 `evade_cost_delta: 0.06`（含探索视野 `-1` 惩罚）改为 **`bond_rate_bonus: -0.04`**（全队结契成功率 `-4%`，补回易伤稀有档终极位上限，彻底消除 `emberVuln-beacon` 稀有封顶倒挂）；
+   - `relic_cinder_hook`（焦铁裂钩，罕见）：代价由 `bond_rate_bonus: -0.05` 温和放宽至 **`bond_rate_bonus: -0.03`**（全队结契成功率 `-3%`）；
+   - `relic_watch_clapper`（启更梆子，普通）：代价由 `incoming_damage_mult: 1.09` 温和放宽至 **`incoming_damage_mult: 1.08`**（承受伤害 `+8%`，将 `relic_watch_clapper` 拉出 `2K 50001` `[weak_relic]` 并稳保全部四窗零弱势告警）；
+   - **`relic_bronze_cauldron`（镇岳铜鼎，稀有，Track B 独立基线时维持 `damage_mult: 0.89`，合入 R59 后依 §11.53 取 `0.88`）**：Track B 独立基线三窗 `N=6,000` `90001` `1614 vs 1178 (+436 / +7.27pp)`、`100001` `1648 vs 1135 (+513 / +8.55pp)`、`110001` `1600 vs 1182 (+418 / +6.97pp)`；`shieldTankSq`（`N=12,000 @93001`）`base 3491 < stone_mirror 3684 <= bronze_cauldron 4273`。
+2. **倒挂收口与前后核心胜率对比（Track B 独立基线 `N=8,000` & 专项构筑回归）**：
+   - **`[R51 P1-4]` 全部 4 组残薪易伤队（`N=2,000 @200001`）**：移除 `emberVuln-beacon` 的 `checkRareCap = false` 豁免后，4/4 队全部严格满足 `base / notched_awl < cinder_hook < splinter_halberd`——`emberVuln-hook`（`562 / 553 < 611 < 658`）、`emberVuln-forge`（`815 < 874 < 888 < 978`）、`emberVuln-incense`（`735 < 819 < 909 < 969`）、**`emberVuln-beacon`（`1350 < 1372 < 1389 < 1392`）**；
+   - **随机局 `N=8,000`（`4K@10001 + 4K@50001`）4 件抬升遗物前后变化**：
+     - `relic_watch_clapper`：`29/225 (12.89%)` → **`36/225 (16.00%, +3.11pp)`**（全部 4 窗零 `[weak_relic]`）；
+     - `relic_notched_awl`：`35/191 (18.32%)` → **`40/190 (21.05%, +2.73pp)`**（全 4 窗 `0` 告警）；
+     - `relic_splinter_halberd`：`47/187 (25.13%)` → **`45/186 (24.19%, -0.94pp)`**（全 4 窗 `0` 告警）；
+     - `relic_cinder_hook`：`44/235 (18.72%)` → **`45/235 (19.15%, +0.43pp)`**（全 4 窗 `0` 告警）；
+   - **`boss-bench.ts` 战斗指标 100% 零漂移**：默认 `reportHash` `980cf617`、`--synergy` `1460a1e2`。
+3. **Track B 独立验证基线（历史快照，合并 R59 + Ship #7 后新 8 组哈希见下节）**：
+   - `parity-check.ts --strict`：Part 1 `493/493 PASS`（`16600d11f8f4c962`）+ Part 2 `7/7 ZERO-DIFF`（`253a4a01b3122e4e`）；
+   - `live-sim-bench.ts N=200`（`4edf72f1`）/ `N=1000`（`0121af30`）；
+   - `sim.ts N=2000 10001`（`0f6cbb61e4568091`）/ `50001`（`e05502977c5e958b`）/ `N=4000 10001`（`abbdbc3fc964904d`）/ `N=4000 50001`（`2dfbdad6a0abb994`）/ `codex-bonus=0.12`（`0e78796eab3bfb42`）；
+   - **回归去噪说明（`tests/balance-sim.test.ts`）**：保持 `seedStart=97001` 与严格 `>` 阈值完全不动，将 `echoRatioSq` 扩至 `N=4,000` 后稳呈 `1815 (45.38%) > 1768 (44.20%)`（`+47` 胜 / `+1.18pp`）。

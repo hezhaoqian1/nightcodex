@@ -52,9 +52,9 @@ const DASH_WEAKNESS_CROWN: readonly number[] = Object.freeze([6, 4]);
 const DASH_LOW_HP_CRISIS: readonly number[] = Object.freeze([8, 5]);
 
 // Fixed pre-quantized PALETTE styles for Low-HP Crisis Aura (zero per-frame withAlpha churn).
-const CRISIS_INK_BACKING_STYLE = withAlpha(PALETTE.inkDeep, 0.72);
+const CRISIS_INK_BACKING_STYLE = withAlpha(PALETTE.inkDeep, 0.78);
 const CRISIS_RING_CORAL_STYLE = withAlpha(PALETTE.dangerCoral, 0.88);
-const CRISIS_RING_CORAL_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.76);
+const CRISIS_RING_CORAL_DENSE_STYLE = withAlpha(PALETTE.dangerCoral, 0.80);
 const CRISIS_CHEVRON_INK_STYLE = withAlpha(PALETTE.inkDeep, 0.88);
 const CRISIS_CHEVRON_INK_CALM_DENSE_STYLE = withAlpha(PALETTE.inkDeep, 0.76);
 const CRISIS_CHEVRON_CORAL_STYLE = withAlpha(PALETTE.dangerCoral, 0.92);
@@ -439,7 +439,7 @@ function drawLowHpCrisisUnderlay(
   const prevGlobalAlpha = hasGlobalAlpha ? ctx.globalAlpha : 1;
   if (!calmMotion && hasGlobalAlpha) {
     // Gentle low-frequency breath (~0.35 Hz, zero flashing, zero animated withAlpha floats)
-    const breathAlpha = 0.74 + 0.26 * (0.5 + 0.5 * Math.sin(animTime * 2.2));
+    const breathAlpha = 0.86 + 0.14 * (0.5 + 0.5 * Math.sin(animTime * 2.2));
     ctx.globalAlpha = clamp(prevGlobalAlpha * breathAlpha, 0, 1);
   }
   try {
@@ -487,7 +487,7 @@ function drawLowHpCrisisOverlay(
   const hasGlobalAlpha = typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha);
   const prevGlobalAlpha = hasGlobalAlpha ? ctx.globalAlpha : 1;
   if (!calmMotion && hasGlobalAlpha) {
-    const breathAlpha = 0.76 + 0.24 * (0.5 + 0.5 * breath);
+    const breathAlpha = 0.86 + 0.14 * (0.5 + 0.5 * breath);
     ctx.globalAlpha = clamp(prevGlobalAlpha * breathAlpha, 0, 1);
   }
   try {
@@ -670,7 +670,7 @@ function drawShieldBarrierUnderlay(
   ctx.lineCap = 'round';
   ctx.strokeStyle = withAlpha(
     PALETTE.elWater,
-    calmDense ? 0.56 + strength * 0.2 : 0.64 + strength * 0.26 + shimmer * 0.06,
+    calmDense ? 0.68 + strength * 0.12 : 0.64 + strength * 0.26 + shimmer * 0.06,
   );
   ctx.lineWidth = Math.max(0.8, (isFront ? 2.2 : 1.5) * sizeFactor);
   traceHexagon(ctx, cx, cy, hexR);
@@ -1619,9 +1619,10 @@ export function drawUnitStatusAuras(
     (hasVulnerable ? 1 : 0) +
     (hasChargeLock ? 1 : 0) +
     (hasSeal ? 1 : 0) +
-    (hasEcho ? 1 : 0);
+    (hasEcho ? 1 : 0) +
+    (hasLowHpCrisis ? 1 : 0);
 
-  if (activeCount === 0 && !hasLowHpCrisis) {
+  if (activeCount === 0) {
     return;
   }
 

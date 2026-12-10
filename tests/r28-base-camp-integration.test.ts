@@ -554,16 +554,23 @@ describe('R28 Base Camp End-to-End M3 Integration (Save v2 + Loadout + Preview +
       '.nc-btn.nc-basecamp-loadout-chip.nc-basecamp-loadout-chip--selected:hover:not(:disabled)',
     );
 
-    // R36 P2: compact <=1120px/<=680px breakpoint keeps squad-col & slot padding/gap <= base 1280x720
+    // R36 P2 + Track B S2: compact <=1120px/<=680px breakpoint keeps squad-col & slot padding/gap <= base 1280x720
     const baseCampCompactBlock =
       /@media\s*\(max-width:\s*1120px\),\s*\(max-height:\s*680px\)\s*\{(?:(?!@media)[\s\S])*?\.nc-basecamp-squad-col[\s\S]*?\n\}/.exec(
         css,
       )?.[0] ?? '';
     expect(baseCampCompactBlock).toContain('.nc-basecamp-squad-col');
-    expect(baseCampCompactBlock).toContain('padding: 6px 8px 0;');
-    expect(baseCampCompactBlock).toMatch(/\.nc-basecamp-squad-col\s*\{[^}]*gap:\s*[0-4]px;/);
-    expect(baseCampCompactBlock).toContain('padding: 4px 7px;');
-    expect(baseCampCompactBlock).toContain('gap: 2px 5px;');
+    const compactSquadColBlock =
+      /\.nc-basecamp-squad-col\s*\{([^}]*)\}/.exec(baseCampCompactBlock)?.[1] ?? '';
+    expect(compactSquadColBlock).toContain('padding: 6px 8px 0;');
+    const compactSquadGapMatch = /gap:\s*(\d+)px;/.exec(compactSquadColBlock);
+    expect(compactSquadGapMatch).not.toBeNull();
+    expect(Number(compactSquadGapMatch![1])).toBeGreaterThan(0);
+    expect(Number(compactSquadGapMatch![1])).toBeLessThanOrEqual(4);
+    const compactSlotBlock =
+      /\.nc-basecamp-slot\s*\{([^}]*)\}/.exec(baseCampCompactBlock)?.[1] ?? '';
+    expect(compactSlotBlock).toContain('padding: 4px 7px;');
+    expect(compactSlotBlock).toContain('gap: 2px 5px;');
 
     // Live 1280x720 screenshot regression guard: single-row harvest/unlock ribbons + zero sticky-bar bottom peek
     const harvestCardsBlock = /\.nc-basecamp-harvest-cards\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';

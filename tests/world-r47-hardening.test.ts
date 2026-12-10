@@ -47,6 +47,7 @@ function createRecordingCtx(opts?: {
   readonly throwOnFill?: boolean;
   readonly throwOnFillRect?: boolean;
   readonly throwOnDrawImageAfter?: number;
+  readonly throwOnCreateRadialGradient?: boolean;
 }): RecordingCtxHandle {
   const ops: RecordedPaintOp[] = [];
   let opCount = 0;
@@ -261,7 +262,12 @@ function createRecordingCtx(opts?: {
     fillText: noop,
     strokeText: noop,
     createLinearGradient: () => ({ addColorStop: noop }) as unknown as CanvasGradient,
-    createRadialGradient: () => ({ addColorStop: noop }) as unknown as CanvasGradient,
+    createRadialGradient: () => {
+      if (opts?.throwOnCreateRadialGradient === true) {
+        throw new Error('simulated ctx.createRadialGradient failure');
+      }
+      return { addColorStop: noop } as unknown as CanvasGradient;
+    },
   } as unknown as CanvasRenderingContext2D;
 
   return {
@@ -872,9 +878,12 @@ describe('[R47-4b] Standalone drawCorrodeTideOverlay clears all scratch buffers 
 
       // Case 4: Throw inside Pass 3 drawLightPoolsForClip (disable Pass 2b sconce so drawImage #1 is static blit,
       // Pass 2c drawPatrolLanternBeacon runs to completion populating SCRATCH_VISIBLE_PATROL_LANTERNS, and
-      // drawImage #2 throws inside Pass 3 drawLightPoolsForClip)
+      // drawImage #2 triggers P1-7c radial-gradient fallback which throws inside Pass 3 drawLightPoolsForClip)
       disposeTileCaches();
-      const lightThrowRec = createRecordingCtx({ throwOnDrawImageAfter: 1 });
+      const lightThrowRec = createRecordingCtx({
+        throwOnDrawImageAfter: 1,
+        throwOnCreateRadialGradient: true,
+      });
       expect(() =>
         drawDungeonViewport(lightThrowRec.ctx, patrolView, VIEWPORT.width, VIEWPORT.height, 0.5),
       ).toThrow();

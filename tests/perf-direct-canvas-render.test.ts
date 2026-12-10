@@ -1067,11 +1067,12 @@ describe('R1: Direct Phaser game.canvas 2D rendering', () => {
         expect(recorder.getSaveDepth()).toBe(0);
 
         // Case 1: gpuWarmupReleaseFrames drawImage throws inside inner save() block
+        // Warmup blit failures are contained non-fatally (9df5f94e P2-3) while preserving saveDepth and caller globalAlpha.
         access.gpuWarmupReleaseFrames = 2;
         access.gpuWarmupCanvas = { width: 4, height: 4 };
         recorder.ctx.globalAlpha = 0.75;
         recorder.setThrowOnDrawImage(true);
-        expect(() => access.redrawStage()).toThrow('simulated drawImage failure');
+        expect(() => access.redrawStage()).not.toThrow();
         expect(recorder.getSaveDepth()).toBe(0);
         expect(recorder.ctx.globalAlpha).toBe(0.75);
 

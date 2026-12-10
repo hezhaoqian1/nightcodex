@@ -670,9 +670,11 @@ function buildCalloutFont(
   tier: CalloutTier,
   banner: boolean,
   calloutClarity: boolean,
+  isLevelUp = false,
 ): string {
   const safeFs = safeFontSize(fontSize);
-  const fontWeight = tier === 'minor' ? (calloutClarity ? 500 : 600) : 700;
+  const fontWeight =
+    tier === 'minor' ? (isLevelUp ? 600 : calloutClarity ? 500 : 600) : 700;
   const fontStack = banner ? FONT_SERIF : FONT_CALLOUT_NUM;
   return `${fontWeight} ${safeFs}px ${fontStack}`;
 }
@@ -864,17 +866,36 @@ function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): voi
   }
 }
 
+function strokeRectSafe(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  if (typeof ctx.strokeRect === 'function') {
+    ctx.strokeRect(x, y, w, h);
+    return;
+  }
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x, y + h);
+  ctx.closePath();
+  ctx.stroke();
+}
+
 function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
   return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
     ? clamp(ctx.globalAlpha, 0, 1)
     : 1;
 }
 
-function measureTextWidthSafe(
+function measureTextWidthExact(
   ctx: CanvasRenderingContext2D,
   text: string,
-  fontSize: number,
-): number {
+): number | null {
   if (typeof ctx.measureText === 'function') {
     try {
       const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
@@ -890,6 +911,10 @@ function measureTextWidthSafe(
       // Degrade cleanly on restricted/mock Canvas2D contexts.
     }
   }
+  return null;
+}
+
+function estimateTextWidthFallback(text: string, fontSize: number): number {
   let units = 0;
   for (let i = 0; i < text.length; i++) {
     units += text.charCodeAt(i) > 0x2e7f ? 1.0 : 0.62;
@@ -1541,6 +1566,22 @@ const considerSweepRow = (
     }
   }
 };
+
+function zeroCanvasSafe(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas || typeof canvas !== 'object') {
+    return;
+  }
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore restricted/hostile canvas width setter.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore restricted/hostile canvas height setter.
+  }
+}
 
 /**
  * Pure presentation battle VFX coordinator driving hitstop, warm hit-flash,
@@ -2538,17 +2579,29 @@ export class BattleVfxDirector {
             mergedAgeMs,
           );
           existing.ageMs = mergedAgeMs;
+          const existingHasResistedAccent =
+            existing.element !== null &&
+            existing.element !== undefined &&
+            existing.skillTier === 'heavy';
           if (
             existing.isCrit === true ||
             existing.isHeavy === true ||
-            existing.isDisadvantage !== true
+            existing.isDisadvantage !== true ||
+            existingHasResistedAccent
           ) {
             this.pruneSameBeatResistedDeflect(existing);
           }
           return;
         }
       }
-      if (effect.isCrit === true || effect.isHeavy === true || effect.isDisadvantage !== true) {
+      const effectHasResistedAccent =
+        effect.element !== null && effect.element !== undefined && effect.skillTier === 'heavy';
+      if (
+        effect.isCrit === true ||
+        effect.isHeavy === true ||
+        effect.isDisadvantage !== true ||
+        effectHasResistedAccent
+      ) {
         this.pruneSameBeatResistedDeflect(effect);
       }
     } else if (effect.kind === 'element_residue') {
@@ -2580,6 +2633,9 @@ export class BattleVfxDirector {
           existing.scale = Math.max(existing.scale, effect.scale);
           existing.durationMs = Math.max(existing.durationMs, effect.durationMs);
           existing.isHeavy = existing.isHeavy || effect.isHeavy;
+          existing.isCrit = existing.isCrit === true || effect.isCrit === true || undefined;
+          existing.isDisadvantage =
+            (existing.isDisadvantage === true && effect.isDisadvantage === true) || undefined;
           existing.isDetonate = existing.isDetonate === true || effect.isDetonate === true;
           const mergedAgeMs = mergeCoalescedAgeMs(existing.ageMs, effect.ageMs);
           existing.suppressCoreFlare = this.resolveCoalescedSuppressCoreFlare(
@@ -2625,7 +2681,12 @@ export class BattleVfxDirector {
             other.kind === 'shield_absorb' || other.kind === 'shield_pierce';
           const isUpgradedStrikeConflict =
             other.kind === 'strike_arc' &&
-            (other.isCrit === true || other.isHeavy === true || other.isDisadvantage !== true);
+            (other.isCrit === true ||
+              other.isHeavy === true ||
+              other.isDisadvantage !== true ||
+              (other.element !== null &&
+                other.element !== undefined &&
+                other.skillTier === 'heavy'));
           if (!isShieldConflict && !isUpgradedStrikeConflict) {
             continue;
           }
@@ -2877,18 +2938,6 @@ export class BattleVfxDirector {
         const p = this.particles[i];
         if (p !== undefined && p.active) {
           p.suppressCoreFlare = true;
-          if (p.color === WARM_IVORY_GLOW) {
-            p.color =
-              p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
-                ? p.accentColor
-                : PALETTE.amberPrimary;
-          }
-          if (p.accentColor === WARM_IVORY_GLOW) {
-            p.accentColor = PALETTE.inkDeep;
-          }
-          if (p.alpha > 0.65) {
-            p.alpha = 0.65;
-          }
         }
       }
     }
@@ -3476,21 +3525,6 @@ export class BattleVfxDirector {
     ) {
       return;
     }
-    const zeroCanvasSafe = (canvas: HTMLCanvasElement | null | undefined): void => {
-      if (!canvas || typeof canvas !== 'object') {
-        return;
-      }
-      try {
-        canvas.width = 0;
-      } catch {
-        // Ignore restricted/hostile canvas width setter.
-      }
-      try {
-        canvas.height = 0;
-      } catch {
-        // Ignore restricted/hostile canvas height setter.
-      }
-    };
     const prevCache = this.bossVignetteCache;
     let off: HTMLCanvasElement | null = prevCache?.canvas ?? null;
     // Detach cache immediately BEFORE mutating canvas dimensions so any throw/failure never leaves stale metadata.
@@ -3570,9 +3604,9 @@ export class BattleVfxDirector {
     this.hitFlashes.length = 0;
     if (releaseCaches) {
       if (this.bossVignetteCache !== null) {
-        this.bossVignetteCache.canvas.width = 0;
-        this.bossVignetteCache.canvas.height = 0;
+        const prevVignette = this.bossVignetteCache;
         this.bossVignetteCache = null;
+        zeroCanvasSafe(prevVignette.canvas);
       }
       this.bossVignetteCacheUnavailable = false;
     }
@@ -4030,10 +4064,11 @@ export class BattleVfxDirector {
       this.calloutBudgetDirty = true;
     }
 
+    const governorSuppressed = this.wouldExceedFlashRateAt(safeDelay);
     const flashAllowed =
       !this.isReducedStimulus() &&
       !this.reducedMotion &&
-      !this.wouldExceedFlashRateAt(safeDelay);
+      !governorSuppressed;
     const suppressCoreFlare = !flashAllowed;
 
     this.pushStageEffect({
@@ -4088,7 +4123,7 @@ export class BattleVfxDirector {
               ? PALETTE.amberBright
               : WARM_IVORY_GLOW;
       slot.accentColor = isIvory && !suppressCoreFlare ? PALETTE.amberBright : PALETTE.inkDeep;
-      slot.alpha = suppressCoreFlare ? 0.65 : 0.96;
+      slot.alpha = governorSuppressed ? 0.65 : 0.96;
       slot.freezeDuringHitstop = false;
       slot.suppressCoreFlare = suppressCoreFlare;
       slot.isLevelUpMote = true;
@@ -4124,7 +4159,7 @@ export class BattleVfxDirector {
         safeAnchor.y + BATTLE_FIXED_ANCHORS.calloutOffsetY - 28,
         trimmedNote,
         14,
-        PALETTE.jadeBright,
+        PALETTE.textPrimary,
         null,
         false,
         rng,
@@ -4439,6 +4474,8 @@ export class BattleVfxDirector {
         targetId,
         label: '',
         isHeavy: isUltimate || isCrit,
+        isCrit: isCrit || undefined,
+        isDisadvantage: isDisadvantage || undefined,
         element,
         skillTier: effectiveTier,
         isDetonate,
@@ -5069,7 +5106,15 @@ export class BattleVfxDirector {
       strikeTiltOffsetRad,
     });
 
-    if (isDisadvantage && !hasShieldOverlay && multiHitIndex === 0 && !isHeavyStrike) {
+    const hasElementalResistedAccent =
+      safeElement !== null && (effectiveTier === 'heavy' || isHeavyStrike);
+    if (
+      isDisadvantage &&
+      !hasShieldOverlay &&
+      multiHitIndex === 0 &&
+      !isHeavyStrike &&
+      !hasElementalResistedAccent
+    ) {
       this.pushStageEffect({
         kind: 'resisted_deflect',
         ageMs: startAge,
@@ -5262,6 +5307,7 @@ export class BattleVfxDirector {
     aoeTargetCount = 0,
     aoeSpanPos?: Point2D,
   ): void {
+    const isDisadvantage = event.effectiveness === 'disadvantage';
     const safeDelay = Number.isFinite(delayMs) ? clamp(delayMs, 0, 800) : 0;
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const effectiveTier: SkillVisualTier | undefined = isDetonate ? 'ultimate' : skillTier;
@@ -5363,7 +5409,7 @@ export class BattleVfxDirector {
         isAoe,
         isDetonate,
         true,
-        false,
+        isDisadvantage,
         critSeedPhase,
         suppressCoreFlare,
         isMultiHitFollowUp,
@@ -5386,7 +5432,7 @@ export class BattleVfxDirector {
         effectiveTier,
         isDetonate,
         true,
-        false,
+        isDisadvantage,
         critSeedPhase,
         suppressCoreFlare,
       );
@@ -5424,6 +5470,7 @@ export class BattleVfxDirector {
       targetId: event.targetId,
       label: '',
       isHeavy: true,
+      isDisadvantage,
       element: safeElement,
       skillTier: effectiveTier,
       isDetonate,
@@ -6812,10 +6859,11 @@ export class BattleVfxDirector {
       this.schedulePendingBindClear(safeDelay, resolvedTargetId);
     }
 
+    const governorSuppressed = this.wouldExceedFlashRateAt(safeDelay);
     const flashAllowed =
       !this.isReducedStimulus() &&
       !this.reducedMotion &&
-      !this.wouldExceedFlashRateAt(safeDelay);
+      !governorSuppressed;
     const suppressCoreFlare = !flashAllowed;
 
     const backRow = isBackRowX(targetPos.x);
@@ -6884,7 +6932,7 @@ export class BattleVfxDirector {
       slot.color =
         i % 3 === 0 ? PALETTE.jadeBright : i % 3 === 1 ? PALETTE.amberBright : PALETTE.amberPrimary;
       slot.accentColor = PALETTE.inkDeep;
-      slot.alpha = suppressCoreFlare ? 0.65 : 1;
+      slot.alpha = governorSuppressed ? 0.65 : 1;
       slot.freezeDuringHitstop = false;
       slot.suppressCoreFlare = suppressCoreFlare;
     }
@@ -6898,8 +6946,16 @@ export class BattleVfxDirector {
       const spreadAngle = (i / bindShardCount) * Math.PI * 2 + rng() * 0.28;
       const sx = targetPos.x + Math.cos(spreadAngle) * (12 + rng() * 24) * rowScale;
       const sy = targetPos.y + Math.sin(spreadAngle) * (12 + rng() * 24) * rowScale;
-      const midX = (sx + codexPos.x) * 0.5 + (rng() - 0.5) * 145;
-      const midY = Math.min(sy, codexPos.y) - (68 + rng() * 98);
+      const midX = clamp(
+        (sx + codexPos.x) * 0.5 + (rng() - 0.5) * 145,
+        VIEWPORT.safePadding,
+        VIEWPORT.width - VIEWPORT.safePadding,
+      );
+      const midY = clamp(
+        (sy + codexPos.y) * 0.5 - (68 + rng() * 98),
+        VIEWPORT.safePadding,
+        VIEWPORT.height - VIEWPORT.safePadding,
+      );
 
       slot.kind = 'codex_shard';
       slot.ageMs = startAge;
@@ -6922,7 +6978,7 @@ export class BattleVfxDirector {
       slot.color =
         i % 4 === 0 ? PALETTE.jadeBright : i % 3 === 0 ? PALETTE.textPrimary : PALETTE.amberBright;
       slot.accentColor = i % 4 === 0 ? PALETTE.jadeMid : PALETTE.amberPrimary;
-      slot.alpha = suppressCoreFlare ? 0.65 : 1;
+      slot.alpha = governorSuppressed ? 0.65 : 1;
       slot.freezeDuringHitstop = false;
       slot.suppressCoreFlare = suppressCoreFlare;
     }
@@ -8279,6 +8335,7 @@ export class BattleVfxDirector {
               existing.tier,
               existing.banner,
               this.calloutClarity,
+              existing.isLevelUp === true,
             );
           }
           existing.color = nextColor;
@@ -8683,7 +8740,7 @@ export class BattleVfxDirector {
       repeatCount: 1,
       text,
       fontSize: safeFs,
-      font: buildCalloutFont(safeFs, tier, banner, this.calloutClarity),
+      font: buildCalloutFont(safeFs, tier, banner, this.calloutClarity, isLevelUp),
       color,
       element: safeElement,
       banner,
@@ -9197,17 +9254,18 @@ export class BattleVfxDirector {
         p.kind === 'converge_spark' ? (t < 0.12 ? 0.4 + 0.6 * (t / 0.12) : 1) : 1;
       const fadeOut = t > 0.65 ? 1 - (t - 0.65) / 0.35 : 1;
       const isIvoryParticle = p.color === WARM_IVORY_GLOW;
+      const suppressFlare = reducedStimulus || p.suppressCoreFlare;
       const drawColor =
-        (reducedStimulus || p.suppressCoreFlare) && isIvoryParticle
+        suppressFlare && isIvoryParticle
           ? p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
             ? p.accentColor
             : PALETTE.amberBright
           : p.color;
-      const stimulusMul = reducedStimulus
-        ? isIvoryParticle
-          ? OS_REDUCED_STIMULUS_FLASH_FACTOR
-          : OS_REDUCED_STIMULUS_PARTICLE_ALPHA_FACTOR
-        : 1;
+      const drawAccentColor =
+        suppressFlare && (isIvoryParticle || p.accentColor === WARM_IVORY_GLOW)
+          ? PALETTE.inkDeep
+          : p.accentColor;
+      const stimulusMul = reducedStimulus ? OS_REDUCED_STIMULUS_PARTICLE_ALPHA_FACTOR : 1;
       const alpha = clamp(p.alpha * fadeIn * fadeOut * stimulusMul, 0, 1);
       if (alpha <= 0.01) {
         continue;
@@ -9227,7 +9285,7 @@ export class BattleVfxDirector {
           traceDiamond(ctx, 0, 0, p.size * 0.72 * sc, p.size * 1.15 * sc);
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 1;
           ctx.stroke();
           break;
@@ -9265,7 +9323,7 @@ export class BattleVfxDirector {
           ctx.closePath();
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 1;
           ctx.stroke();
           break;
@@ -9279,7 +9337,7 @@ export class BattleVfxDirector {
           traceHexShard(ctx, p.size * sc);
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 1.25;
           ctx.stroke();
           break;
@@ -9292,7 +9350,7 @@ export class BattleVfxDirector {
             ctx.beginPath();
             ctx.moveTo(p.x - Math.cos(p.angle) * wakeLen, p.y - Math.sin(p.angle) * wakeLen);
             ctx.lineTo(p.x, p.y);
-            ctx.strokeStyle = withAlpha(p.accentColor, 0.8);
+            ctx.strokeStyle = withAlpha(drawAccentColor, 0.8);
             ctx.lineWidth = 2.2;
             ctx.lineCap = 'round';
             ctx.stroke();
@@ -9327,11 +9385,11 @@ export class BattleVfxDirector {
           ctx.closePath();
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 0.9;
           ctx.stroke();
           // Hot inner cinder streak (suppressed under reducedStimulus or <3Hz governor flare suppression)
-          if (!reducedStimulus && !p.suppressCoreFlare) {
+          if (!suppressFlare) {
             ctx.beginPath();
             ctx.moveTo(-p.size * 0.4 * sc, 0);
             ctx.lineTo(p.size * 0.95 * sc, 0);
@@ -9362,7 +9420,7 @@ export class BattleVfxDirector {
           ctx.closePath();
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 0.9;
           ctx.stroke();
           break;
@@ -9387,7 +9445,7 @@ export class BattleVfxDirector {
           ctx.closePath();
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 0.95;
           ctx.stroke();
           // Central leaf midrib vein
@@ -9409,7 +9467,7 @@ export class BattleVfxDirector {
           ctx.translate(p.x, p.y);
           ctx.rotate(velAngle);
           // Metallic streak wake (suppressed under reducedStimulus or <3Hz governor flare suppression)
-          if (!reducedStimulus && !p.suppressCoreFlare) {
+          if (!suppressFlare) {
             ctx.beginPath();
             ctx.moveTo(-len * 1.35, 0);
             ctx.lineTo(len * 0.4, 0);
@@ -9426,7 +9484,7 @@ export class BattleVfxDirector {
           ctx.closePath();
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 0.9;
           ctx.stroke();
           break;
@@ -9455,7 +9513,7 @@ export class BattleVfxDirector {
           ctx.moveTo(-r * 0.55, -r * 0.2);
           ctx.lineTo(r * 0.12, -r * 0.68);
           ctx.lineTo(r * 0.65, -r * 0.12);
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 1.0;
           ctx.stroke();
           break;
@@ -9546,7 +9604,7 @@ export class BattleVfxDirector {
         this.drawBindAttempt(ctx, effect);
         break;
       case 'bind_success':
-        this.drawBindSuccess(ctx, effect);
+        this.drawBindSuccess(ctx, effect, width, height);
         break;
       case 'bind_fail_rage':
         this.drawBindFailRage(ctx, effect);
@@ -9664,7 +9722,7 @@ export class BattleVfxDirector {
 
     if (isCrit) {
       this.drawCritImpactOverlay(ctx, effect, t, e, alpha, elemOpts);
-    } else if (effect.isHeavy) {
+    } else if (effect.isHeavy && effect.isDisadvantage !== true) {
       // Crisp 4-point star-diamond impact spark on advantage/ultimate hits
       // (stroke-only in reducedMotion or governor-suppressed flare, attenuated in reducedStimulus)
       const suppressFlare = effect.suppressCoreFlare === true;
@@ -12373,7 +12431,12 @@ export class BattleVfxDirector {
     }
   }
 
-  private drawBindSuccess(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+  private drawBindSuccess(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    width: number = VIEWPORT.width,
+    height: number = VIEWPORT.height,
+  ): void {
     if (
       !Number.isFinite(effect.x) ||
       !Number.isFinite(effect.y) ||
@@ -12497,12 +12560,12 @@ export class BattleVfxDirector {
 
         ctx.strokeStyle = PALETTE.jadeBright;
         ctx.lineWidth = 1.6;
-        ctx.strokeRect(-half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
+        strokeRectSafe(ctx, -half - framePad, -half - framePad, (half + framePad) * 2, (half + framePad) * 2);
 
         if (rm) {
           ctx.strokeStyle = effect.color;
           ctx.lineWidth = 1.6;
-          ctx.strokeRect(-half, -half, half * 2, half * 2);
+          strokeRectSafe(ctx, -half, -half, half * 2, half * 2);
         } else {
           ctx.fillStyle = rs ? withAlpha(effect.color, 0.55) : effect.color;
           ctx.fillRect(-half, -half, half * 2, half * 2);
@@ -12510,7 +12573,8 @@ export class BattleVfxDirector {
 
         ctx.strokeStyle = rm ? PALETTE.amberBright : PALETTE.textOnAmber;
         ctx.lineWidth = rm ? 1.4 : 2;
-        ctx.strokeRect(
+        strokeRectSafe(
+          ctx,
           -half + innerInset,
           -half + innerInset,
           (half - innerInset) * 2,
@@ -12581,36 +12645,52 @@ export class BattleVfxDirector {
 
     // 2. Arrival triple-ring warm amber & jade ripple at codexButtonPos (synced with arriving shards)
     if (t >= 0.5 && Number.isFinite(effect.auxX) && Number.isFinite(effect.auxY)) {
+      const viewW = Number.isFinite(width) && width > 0 ? width : VIEWPORT.width;
+      const viewH = Number.isFinite(height) && height > 0 ? height : VIEWPORT.height;
       const arrivalT = clamp((t - 0.5) / 0.5, 0, 1);
       const arrivalAlpha = (1 - arrivalT) * alphaScale;
       const arrivalE = calm ? 0.5 : easeOutCubic(arrivalT);
       const arrivalQuad = calm ? 0.5 : easeOutQuad(arrivalT);
-      const r1 = 12 + 38 * arrivalE;
-      const r2 = 8 + 26 * arrivalE;
-      const r3 = 5 + 16 * arrivalQuad;
+      const edgeClearance = Math.min(
+        effect.auxX,
+        viewW - effect.auxX,
+        effect.auxY,
+        viewH - effect.auxY,
+      );
+      // Leave 2px margin for outer ring half-stroke (lineWidth 2.4 -> 1.2px) so zero stroke clips viewport edges
+      const maxArrivalR = edgeClearance - 2;
+      if (arrivalAlpha > 0.001 && maxArrivalR > 0) {
+        const arrivalScale = Math.min(1, maxArrivalR / 50);
+        const r1 = (12 + 38 * arrivalE) * arrivalScale;
+        const r2 = (8 + 26 * arrivalE) * arrivalScale;
+        const r3 = (5 + 16 * arrivalQuad) * arrivalScale;
 
-      ctx.save();
-      try {
-        ctx.translate(effect.auxX, effect.auxY);
-        ctx.beginPath();
-        ctx.arc(0, 0, r1, 0, Math.PI * 2);
-        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, arrivalAlpha * 0.92);
-        ctx.lineWidth = 2.4;
-        ctx.stroke();
+        ctx.save();
+        try {
+          ctx.translate(effect.auxX, effect.auxY);
+          ctx.globalAlpha = clamp(baseAlpha * arrivalAlpha, 0, 1);
 
-        ctx.beginPath();
-        ctx.arc(0, 0, r2, 0, Math.PI * 2);
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, arrivalAlpha);
-        ctx.lineWidth = 1.8;
-        ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(0, 0, r1, 0, Math.PI * 2);
+          ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.92);
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
 
-        ctx.beginPath();
-        ctx.arc(0, 0, r3, 0, Math.PI * 2);
-        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, arrivalAlpha * 0.92);
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-      } finally {
-        ctx.restore();
+          ctx.beginPath();
+          ctx.arc(0, 0, r2, 0, Math.PI * 2);
+          ctx.strokeStyle = PALETTE.amberBright;
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(0, 0, r3, 0, Math.PI * 2);
+          ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.92);
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        } finally {
+          ctx.globalAlpha = baseAlpha;
+          ctx.restore();
+        }
       }
     }
   }
@@ -12745,8 +12825,13 @@ export class BattleVfxDirector {
             typeof ctx.drawImage === 'function'
           ) {
             ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
-            ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
-            drewCached = true;
+            try {
+              ctx.drawImage(this.bossVignetteCache.canvas, 0, 0);
+              drewCached = true;
+            } catch {
+              ctx.globalAlpha = vignetteBaseAlpha;
+              drewCached = false;
+            }
           }
         }
         if (!drewCached) {
@@ -12859,10 +12944,18 @@ export class BattleVfxDirector {
         effect.cachedBadgeFont !== badgeFont ||
         effect.cachedBadgeCtx !== ctx
       ) {
-        badgeTextW = measureTextWidthSafe(ctx, badgeText, badgeFontSize);
-        effect.cachedBadgeWidth = badgeTextW;
-        effect.cachedBadgeFont = badgeFont;
-        effect.cachedBadgeCtx = ctx;
+        const measuredBadgeW = measureTextWidthExact(ctx, badgeText);
+        if (measuredBadgeW !== null) {
+          badgeTextW = measuredBadgeW;
+          effect.cachedBadgeWidth = measuredBadgeW;
+          effect.cachedBadgeFont = badgeFont;
+          effect.cachedBadgeCtx = ctx;
+        } else {
+          badgeTextW = estimateTextWidthFallback(badgeText, badgeFontSize);
+          effect.cachedBadgeWidth = undefined;
+          effect.cachedBadgeFont = undefined;
+          effect.cachedBadgeCtx = undefined;
+        }
       }
       const badgeW = Math.max(82, Math.round(badgeTextW + 22));
       const badgeH = 24;
@@ -12873,7 +12966,8 @@ export class BattleVfxDirector {
       ctx.fillRect(badgeLeft, Math.round(badgeY - badgeH * 0.5), badgeW, badgeH);
       ctx.strokeStyle = PALETTE.amberBright;
       ctx.lineWidth = 1;
-      ctx.strokeRect(
+      strokeRectSafe(
+        ctx,
         badgeLeft - 2,
         Math.round(badgeY - badgeH * 0.5) - 2,
         badgeW + 4,
@@ -12923,6 +13017,8 @@ export class BattleVfxDirector {
     }
 
     const isMinor = callout.tier === 'minor';
+    const isLevelUpMinor = isMinor && callout.isLevelUp === true;
+    const isSubtleMinor = isMinor && !isLevelUpMinor;
     const isClimaxPop =
       callout.category === 'break' ||
       callout.damageKind === 'crit' ||
@@ -13014,21 +13110,23 @@ export class BattleVfxDirector {
       }
     }
 
-    if (isMinor) {
+    if (isSubtleMinor) {
       alpha *= this.calloutClarity ? CLARITY_MINOR_ALPHA_MUL : 0.90;
     }
 
-    const minVisibleAlpha = isMinor && this.calloutClarity ? 0.08 : 0.01;
+    const minVisibleAlpha = isSubtleMinor && this.calloutClarity ? 0.08 : 0.01;
     if (alpha <= minVisibleAlpha) {
       return;
     }
 
     const fontSize = safeFontSize(callout.fontSize);
-    const strokeWidth = isMinor
-      ? this.calloutClarity
-        ? 2.0
-        : Math.max(2.6, fontSize * 0.19)
-      : Math.max(4.4, fontSize * 0.24);
+    const strokeWidth = isLevelUpMinor
+      ? Math.max(3.4, fontSize * 0.24)
+      : isMinor
+        ? this.calloutClarity
+          ? 2.0
+          : Math.max(2.6, fontSize * 0.19)
+        : Math.max(4.4, fontSize * 0.24);
     const font = callout.font;
 
     const baseAlpha =
@@ -13051,11 +13149,20 @@ export class BattleVfxDirector {
         callout.cachedFont !== font ||
         callout.cachedCtx !== ctx
       ) {
-        textW = measureTextWidthSafe(ctx, callout.text, fontSize);
-        callout.cachedTextWidth = textW;
-        callout.cachedText = callout.text;
-        callout.cachedFont = font;
-        callout.cachedCtx = ctx;
+        const measuredTextW = measureTextWidthExact(ctx, callout.text);
+        if (measuredTextW !== null) {
+          textW = measuredTextW;
+          callout.cachedTextWidth = measuredTextW;
+          callout.cachedText = callout.text;
+          callout.cachedFont = font;
+          callout.cachedCtx = ctx;
+        } else {
+          textW = estimateTextWidthFallback(callout.text, fontSize);
+          callout.cachedTextWidth = undefined;
+          callout.cachedText = undefined;
+          callout.cachedFont = undefined;
+          callout.cachedCtx = undefined;
+        }
       }
       const padX = 18;
       const calloutElement: ElementId | null = isValidElementId(callout.element)
@@ -13106,27 +13213,34 @@ export class BattleVfxDirector {
           typeof ctx.lineTo === 'function' &&
           typeof ctx.closePath === 'function';
 
-        if (isMinor) {
+        if (isSubtleMinor) {
           // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
           ctx.globalAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
         }
-        ctx.fillStyle = withAlpha(PALETTE.bgAbyss, isMinor ? 0.92 : 0.78);
+        ctx.fillStyle = withAlpha(
+          PALETTE.bgAbyss,
+          isLevelUpMinor ? 0.95 : isMinor ? 0.92 : 0.78,
+        );
         if (hasPathOps && typeof ctx.fill === 'function') {
           traceChamferedRect(ctx, pillHalfW, pillHalfH, pillChamfer);
           ctx.fill();
           if (typeof ctx.stroke === 'function') {
-            const rimColor = isMinor
-              ? PALETTE.borderSubtle
-              : callout.effectiveness === 'disadvantage'
-                ? PALETTE.elMetal
-                : callout.color;
-            const rimAlpha = isMinor
-              ? 0.45
-              : isClimaxPop || isAdvantagePop
-                ? 0.48
+            const rimColor = isLevelUpMinor
+              ? PALETTE.amberPrimary
+              : isMinor
+                ? PALETTE.borderSubtle
                 : callout.effectiveness === 'disadvantage'
-                  ? 0.42
-                  : 0.34;
+                  ? PALETTE.elMetal
+                  : callout.color;
+            const rimAlpha = isLevelUpMinor
+              ? 0.72
+              : isMinor
+                ? 0.45
+                : isClimaxPop || isAdvantagePop
+                  ? 0.48
+                  : callout.effectiveness === 'disadvantage'
+                    ? 0.42
+                    : 0.34;
             ctx.lineJoin = 'miter';
             ctx.strokeStyle = withAlpha(rimColor, rimAlpha);
             ctx.lineWidth = pillRimW;
@@ -13140,7 +13254,10 @@ export class BattleVfxDirector {
               ctx.lineTo(insetX, -insetY);
               ctx.moveTo(-insetX, insetY);
               ctx.lineTo(insetX, insetY);
-              ctx.strokeStyle = withAlpha(callout.color, 0.64);
+              ctx.strokeStyle = withAlpha(
+                isLevelUpMinor ? PALETTE.jadeBright : callout.color,
+                isLevelUpMinor ? 0.78 : 0.64,
+              );
               ctx.lineWidth = pillRimW;
               ctx.stroke();
             }
@@ -13148,7 +13265,7 @@ export class BattleVfxDirector {
         } else if (typeof ctx.fillRect === 'function') {
           ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
         }
-        if (isMinor) {
+        if (isSubtleMinor) {
           ctx.globalAlpha = composedAlpha;
         }
       }

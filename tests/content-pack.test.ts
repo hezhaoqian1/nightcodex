@@ -3210,8 +3210,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 0db0e0522fe37217 Part 1 hash').not.toContain('0db0e0522fe37217');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 492/492 Part 1 frame count').not.toContain('492/492');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 55f5fe4a776249b1 Part 1 hash').not.toContain('55f5fe4a776249b1');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 684b82708e4eb98d Part 1 hash').not.toContain('684b82708e4eb98d');
     expect(parityDoc, 'docs/PARITY.md must cite current 493/493 Part 1 frame count').toContain('493/493');
-    expect(parityDoc, 'docs/PARITY.md must cite current 684b82708e4eb98d Part 1 hash').toContain('684b82708e4eb98d');
+    expect(parityDoc, 'docs/PARITY.md must cite current 16600d11f8f4c962 Part 1 hash').toContain('16600d11f8f4c962');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -5300,5 +5301,278 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(Object.keys(pack!.relics)).toHaveLength(1);
     expect(pack!.affixes).toHaveLength(1);
     expect(Object.keys(pack!.affixes)).toHaveLength(1);
+  });
+
+  it('[Q8-1] handles 50M dictionary-sparse and 5M holey-sparse nested arrays (skillIds, synergyTags, effects, enemies) without undefined-hole materialization', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const enc0 = CODEX_DATASET.encounters[0]!;
+
+    // 1. Dictionary-sparse (50M length, 1 populated entry at 50_000_000): must finish in < 50ms
+    const dictSkillIds: string[] = [];
+    dictSkillIds[50_000_000] = sp0.skillIds[0]!;
+    const dictSynergyTags: string[] = [];
+    dictSynergyTags[50_000_000] = rl0.synergyTags[0]!;
+    const dictEffects: CodexDataset['skills'][number]['effects'][number][] = [];
+    dictEffects[50_000_000] = sk0.effects[0]!;
+    const dictEnemies: CodexDataset['encounters'][number]['enemies'][number][] = [];
+    dictEnemies[50_000_000] = enc0.enemies[0]!;
+
+    const tDict0 = performance.now();
+    const dictPack = buildContentPack({
+      species: [{ ...sp0, skillIds: dictSkillIds as unknown as typeof sp0.skillIds }],
+      skills: [{ ...sk0, effects: dictEffects }],
+      relics: [{ ...rl0, synergyTags: dictSynergyTags as unknown as typeof rl0.synergyTags }],
+      affixes: [],
+      encounters: [{ ...enc0, enemies: dictEnemies }],
+    });
+    expect(performance.now() - tDict0).toBeLessThan(50);
+    expect(dictPack.species[0]?.skillIds).toEqual([sp0.skillIds[0]!]);
+    expect(dictPack.relics[0]?.synergyTags).toEqual([rl0.synergyTags[0]!]);
+    expect(dictPack.skills[0]?.effects).toHaveLength(1);
+    expect(dictPack.encounters[0]?.enemySlots).toHaveLength(1);
+
+    // 2. Holey-sparse (length=5_000_000, populated at [0]): must produce dense length-1 arrays without materializing 5M undefined holes
+    const holeySkillIds: string[] = [];
+    holeySkillIds.length = 5_000_000;
+    holeySkillIds[0] = sp0.skillIds[0]!;
+    const holeySynergyTags: string[] = [];
+    holeySynergyTags.length = 5_000_000;
+    holeySynergyTags[0] = rl0.synergyTags[0]!;
+    const holeyEffects: CodexDataset['skills'][number]['effects'][number][] = [];
+    holeyEffects.length = 5_000_000;
+    holeyEffects[0] = sk0.effects[0]!;
+    const holeyEnemies: CodexDataset['encounters'][number]['enemies'][number][] = [];
+    holeyEnemies.length = 5_000_000;
+    holeyEnemies[0] = enc0.enemies[0]!;
+
+    const holeyPack = buildContentPack({
+      species: [{ ...sp0, skillIds: holeySkillIds as unknown as typeof sp0.skillIds }],
+      skills: [{ ...sk0, effects: holeyEffects }],
+      relics: [{ ...rl0, synergyTags: holeySynergyTags as unknown as typeof rl0.synergyTags }],
+      affixes: [],
+      encounters: [{ ...enc0, enemies: holeyEnemies }],
+    });
+    expect(holeyPack.species[0]?.skillIds).toEqual([sp0.skillIds[0]!]);
+    expect(holeyPack.relics[0]?.synergyTags).toEqual([rl0.synergyTags[0]!]);
+    expect(holeyPack.skills[0]?.effects).toHaveLength(1);
+    expect(holeyPack.encounters[0]?.enemySlots).toHaveLength(1);
+  });
+
+  it('[Q8-4] deduplicates species.id when computing clanSpeciesCounts so duplicate species never emit unachievable clan_bound_count unlock rules', () => {
+    const byId = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const echoEave = byId.get('echo_eave')!;
+    const echoWell = byId.get('echo_well')!;
+    const corrodeMoss = byId.get('corrode_moss')!;
+    const emberCandle = byId.get('ember_candle')!;
+
+    // Only 2 distinct echo species (echo_eave duplicated) -> starter_echo_well (requires clan_bound_count=3) must NOT be emitted
+    const pack = buildContentPack({
+      ...CODEX_DATASET,
+      species: [echoEave, echoEave, echoWell, corrodeMoss, emberCandle],
+    });
+    expect(pack.unlockRules?.some((r) => r.id === 'starter_echo_well') ?? false).toBe(false);
+  });
+
+  it('[Q9-2] filters whitespace-only encounter slots before selecting elite/boss lead slots in buildContentPack', () => {
+    const pack = buildContentPack({
+      ...CODEX_DATASET,
+      encounters: [
+        {
+          id: 'enc_ws_elite',
+          name: '空白首槽精锐',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'elite',
+          weight: 10,
+          enemies: [
+            { speciesId: '   ', row: 'front', levelScale: 1 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 1 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: 'enc_ws_boss',
+          name: '空白首槽首领',
+          floorMin: 3,
+          floorMax: 3,
+          kind: 'boss',
+          weight: 10,
+          enemies: [
+            { speciesId: '\t ', row: 'front', levelScale: 1 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 1 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 0,
+        },
+      ],
+    });
+    expect(pack.encounters.map((e) => `${e.encounterId}:${e.speciesId}`)).toEqual([
+      'enc_ws_elite:corrode_moss',
+      'enc_ws_boss:corrode_moss',
+    ]);
+  });
+
+  it('[Q9-3] enforces first-wins species.id deduplication across both pack.species and mapEncounters rarity lookup', () => {
+    const byId = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const corrodeMoss = byId.get('corrode_moss')!;
+    const echoEave = byId.get('echo_eave')!;
+    const pack = buildContentPack({
+      ...CODEX_DATASET,
+      species: [
+        corrodeMoss,
+        { ...corrodeMoss, rarity: 'rare' },
+        echoEave,
+      ],
+      encounters: [
+        {
+          id: 'enc_dup_rarity_elite',
+          name: '重复物种精锐',
+          floorMin: 2,
+          floorMax: 2,
+          kind: 'elite',
+          weight: 10,
+          enemies: [
+            { speciesId: 'echo_eave', row: 'front', levelScale: 0.5 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 0.45 },
+          ],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+    expect(pack.species).toHaveLength(2);
+    expect(pack.species.find((s) => s.id === 'corrode_moss')?.rarity).toBe('common');
+    // First-wins rarity is common -> corrode_moss sidekick must NOT be elevated to elite co-guardian
+    expect(pack.encounters.map((e) => e.speciesId)).toEqual(['echo_eave']);
+  });
+
+  it('[Q9-7] handles NaN relic modifiers without negative-branch inversion, saturates summed safe integers, and guards missing subfields without TypeError', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const af0 = CODEX_DATASET.affixes[0]!;
+
+    // 1. NaN in signed relic modifiers must stay on the non-negative 0 branch (never emit drain_hp_bp/charge_lock/self-weakness)
+    const nanRelicPack = buildContentPack({
+      species: [],
+      skills: [],
+      affixes: [],
+      encounters: [],
+      relics: [
+        {
+          ...rl0,
+          id: 'relic_nan_1',
+          benefit: { type: 'start_shield', value: Number.NaN },
+          drawback: { type: 'start_charge', value: Number.NaN },
+        },
+        {
+          ...rl0,
+          id: 'relic_nan_2',
+          benefit: { type: 'weakness_on_break', value: Number.NaN },
+          drawback: { type: 'heal_between_floors', value: Number.NaN },
+        },
+        {
+          ...rl0,
+          id: 'relic_nan_3',
+          benefit: { type: 'clan_status_bonus', clan: 'corrode', statusId: 'corrode', value: Number.NaN },
+          drawback: { type: 'clan_status_bonus', clan: 'corrode', statusId: 'corrode', value: Number.NEGATIVE_INFINITY },
+        },
+      ],
+    });
+    expect(nanRelicPack.relics[0]?.effects[0]?.op).toEqual({
+      op: 'add_shield',
+      amount: 0,
+      target: 'ally_active',
+    });
+    expect(nanRelicPack.relics[0]?.downside?.op).toEqual({
+      op: 'gain_charge',
+      amount: 0,
+      target: 'self',
+    });
+    expect(nanRelicPack.relics[1]?.effects[0]?.op).toEqual({
+      op: 'apply_weakness',
+      stacks: 0,
+      target: 'enemy',
+    });
+    expect(nanRelicPack.relics[1]?.downside?.op).toEqual({
+      op: 'heal_hp_bp',
+      value: 0,
+      target: 'party',
+    });
+    expect(nanRelicPack.relics[2]?.effects[0]?.op).toEqual({
+      op: 'apply_status',
+      statusId: 'corrode',
+      stacks: 0,
+      duration: 3,
+      target: 'enemy',
+    });
+    expect(nanRelicPack.relics[2]?.downside?.op).toEqual({
+      op: 'apply_status',
+      statusId: 'corrode',
+      stacks: 0,
+      duration: 3,
+      target: 'enemy',
+    });
+
+    // 2. Summed hostility_delta & stacked apply_status must saturate to safe integers
+    const satPack = buildContentPack({
+      species: [],
+      affixes: [],
+      encounters: [],
+      relics: [
+        {
+          ...rl0,
+          id: 'relic_sat_hostility',
+          benefit: { type: 'hostility_delta', value: Number.MAX_SAFE_INTEGER },
+          drawback: { type: 'hostility_delta', value: Number.MAX_SAFE_INTEGER },
+        },
+      ],
+      skills: [
+        {
+          ...sk0,
+          id: 'skill_sat_stacks',
+          effects: [
+            { kind: 'apply_status', status: { statusId: 'weakness', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+            { kind: 'apply_status', status: { statusId: 'weakness', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+            { kind: 'apply_status', status: { statusId: 'corrode', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+            { kind: 'apply_status', status: { statusId: 'corrode', stacks: Number.MAX_SAFE_INTEGER, target: 'target' } },
+          ],
+        },
+      ],
+    });
+    expect(Number.isSafeInteger(satPack.relics[0]?.dungeonMod?.floorHostilityDelta)).toBe(true);
+    expect(satPack.relics[0]?.dungeonMod?.floorHostilityDelta).toBe(Number.MAX_SAFE_INTEGER);
+    expect(Number.isSafeInteger(satPack.skills[0]?.weaknessStacks)).toBe(true);
+    expect(satPack.skills[0]?.weaknessStacks).toBe(Number.MAX_SAFE_INTEGER);
+    expect(Number.isSafeInteger(satPack.skills[0]?.statusStacks)).toBe(true);
+    expect(satPack.skills[0]?.statusStacks).toBe(Number.MAX_SAFE_INTEGER);
+
+    // 3. Missing nested subfields and null dataset must not crash with uncaught TypeError
+    expect(() => buildContentPack(null as unknown as CodexDataset)).not.toThrow();
+    expect(() =>
+      buildContentPack({
+        species: [
+          {
+            ...sp0,
+            id: undefined as unknown as string,
+            weaknessNote: undefined as unknown as string,
+            stats: undefined as unknown as typeof sp0.stats,
+          },
+        ],
+        skills: [{ ...sk0, cost: undefined as unknown as typeof sk0.cost }],
+        relics: [
+          {
+            ...rl0,
+            benefit: undefined as unknown as typeof rl0.benefit,
+            drawback: undefined as unknown as typeof rl0.drawback,
+          },
+        ],
+        affixes: [{ ...af0, statMods: undefined as unknown as typeof af0.statMods }],
+        encounters: [],
+      }),
+    ).not.toThrow();
   });
 });

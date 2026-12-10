@@ -661,15 +661,18 @@ describe('ONB-AUD-6 / ONB-AUD-7: r65-c weakened assertion hardening', () => {
       ).toEqual([]);
     }
 
-    // 2. Root <16px bypass #2: nested @media / @supports inside html or :root rules
+    // 2. Root <16px bypass #2: nested @media / @supports and non-leading compound & inside html or :root rules
     for (const badNestedRoot of [
       'html { @media (max-width: 900px) { font-size: 14px; } }',
       ':root { @supports (display: grid) { font-size: 12px; } }',
       'html { @media (max-width: 900px) { @supports (display: grid) { font-size: 14px; } } }',
+      'html { .dark& { font-size: 12px; } }',
+      ':root { [data-theme="dark"]& { font-size: 12px; } }',
+      'html { :not(.light)& { font-size: 14px; } }',
     ]) {
       expect(
         auditStylesCssRedlines(badNestedRoot).violations.length,
-        `expected nested @media/@supports root violation for: ${badNestedRoot}`,
+        `expected nested @media/@supports/compound-& root violation for: ${badNestedRoot}`,
       ).toBeGreaterThan(0);
     }
     // Nested non-root child or valid >=16px nested root rule remain accepted

@@ -17,6 +17,7 @@ import {
   rollDeterministicAffixes,
   serializeBrokenEnemyUids,
   serializeEnemyAdvantageHitsByUid,
+  serializeHostilityReliefByUid,
   serializeTriggeredOnceKeys,
   syncEnemyRows,
   syncPartyRows,
@@ -2113,7 +2114,10 @@ function collectVaultRelicCandidates(
   }
   if (choice === 'skim') {
     const common = allUnowned.filter((r) => r.rarity === 'common').map((r) => r.id);
-    return common.length > 0 ? common : allUnowned.map((r) => r.id);
+    if (common.length > 0) {
+      return common;
+    }
+    return allUnowned.filter((r) => r.rarity === 'uncommon').map((r) => r.id);
   }
   const rare = allUnowned.filter((r) => r.rarity === 'rare').map((r) => r.id);
   if (rare.length > 0) {
@@ -2450,6 +2454,9 @@ function handleChooseAltar(
     hpSacrificed += actualLoss;
     return actualLoss > 0 ? { ...member, hp: nextHp } : member;
   });
+  if (hpSacrificed <= 0) {
+    return withIgnored(state, nextTick, input, 'insufficient_hp');
+  }
   const nextStats =
     hpSacrificed > 0
       ? {
@@ -2796,6 +2803,11 @@ function handleChooseAltar(
         markNodeExplored(anchor);
       }
     }
+  }
+
+  const visionGain = Math.max(0, boostedVision - currentVision);
+  if (visionGain === 0 && revealedTraps === 0 && revealedNodes === 0) {
+    return withIgnored(state, nextTick, input, 'sight_pact_no_effect');
   }
 
   const finalDungeon: DungeonFloor =
@@ -5344,6 +5356,7 @@ function enterBattle(
     }
   }
 
+  const enterHostilityReliefByUid = new Map<string, number>();
   // Reset per-battle base shields cleanly before applying battle-start relic & creature-affix hooks.
   if (content !== undefined) {
     const resetMembers = nextParty.members.map((member) => {
@@ -5363,6 +5376,7 @@ function enterBattle(
       relics: state.relics,
       events,
       content,
+      hostilityReliefByUid: enterHostilityReliefByUid,
       ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     });
     nextParty = battleStartHooks.party;
@@ -5398,6 +5412,7 @@ function enterBattle(
       triggeredOnceKeys: enterTriggeredOnceKeys,
       brokenEnemyUids: enterBrokenEnemyUids,
       enemyAdvantageHitsByUid: enterAdvantageHitsByUid,
+      hostilityReliefByUid: enterHostilityReliefByUid,
       ...(enterBossHpFloor !== undefined ? { bossHpFloor: enterBossHpFloor } : {}),
       ...(state.relicSynergyMode === true ? { relicSynergyMode: true } : {}),
     };
@@ -5656,6 +5671,10 @@ function enterBattle(
   const serializedEnterOnceKeys = serializeTriggeredOnceKeys(enterTriggeredOnceKeys);
   const serializedEnterBrokenUids = serializeBrokenEnemyUids(enterBrokenEnemyUids);
   const serializedEnterAdvantageHits = serializeEnemyAdvantageHitsByUid(enterAdvantageHitsByUid);
+  const serializedEnterHostilityRelief = serializeHostilityReliefByUid(
+    enterHostilityReliefByUid,
+    enemies,
+  );
   const battleWithExtras =
     enterShieldBroken ||
     enterAdvantageHits > 0 ||
@@ -5663,6 +5682,7 @@ function enterBattle(
     serializedEnterOnceKeys !== undefined ||
     serializedEnterBrokenUids !== undefined ||
     serializedEnterAdvantageHits !== undefined ||
+    serializedEnterHostilityRelief !== undefined ||
     bossState !== undefined ||
     eliteTrialContext !== undefined
       ? {
@@ -5692,6 +5712,9 @@ function enterBattle(
             : {}),
           ...(serializedEnterAdvantageHits !== undefined
             ? { enemyAdvantageHitsByUid: serializedEnterAdvantageHits }
+            : {}),
+          ...(serializedEnterHostilityRelief !== undefined
+            ? { hostilityReliefByUid: serializedEnterHostilityRelief }
             : {}),
           ...(bossState !== undefined ? { bossState } : {}),
           ...(eliteTrialContext !== undefined
@@ -6964,15 +6987,6 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               revealResult.secretRoomId,
             );
             if (revealedRoom !== undefined) {
-              const effectiveRevealedFloor =
-                state.floorThemeMode === true &&
-                state.floorTheme?.ruleId === 'patrol_lantern' &&
-                state.floorTheme.patrolLanterns !== undefined
-                  ? applyPatrolLanternVisibility(
-                      revealResult.floor,
-                      state.floorTheme.patrolLanterns,
-                    )
-                  : revealResult.floor;
               const revealedEvent: SimEvent = {
                 type: 'secret_room_revealed',
                 secretRoomId: revealedRoom.id,
@@ -6983,13 +6997,14 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
                 },
                 pos: { x: revealedRoom.pos.x, y: revealedRoom.pos.y },
               };
+              const themeStep = advanceFloorThemeStep(state, revealResult.floor);
               return advanceEncountersAndMaybeEngage(
-                state,
-                effectiveRevealedFloor,
+                themeStep.state,
+                themeStep.dungeon,
                 state.rngState,
                 nextTick,
-                state.stats.stepsTaken,
-                [revealedEvent],
+                state.stats.stepsTaken + 1,
+                [revealedEvent, ...themeStep.events],
                 content,
               );
             }
