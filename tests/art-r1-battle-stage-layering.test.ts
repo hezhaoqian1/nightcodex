@@ -61,6 +61,29 @@ vi.mock('../src/render/tiles', async (importOriginal) => {
       recordedPlayerTokenCalls += 1;
       return actual.drawPlayerToken(...args);
     }),
+    disposeTileCaches: vi.fn((...args: Parameters<typeof actual.disposeTileCaches>) =>
+      actual.disposeTileCaches(...args),
+    ),
+  };
+});
+
+vi.mock('../src/render/creatures', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/render/creatures')>();
+  return {
+    ...actual,
+    disposeCreatureCaches: vi.fn((...args: Parameters<typeof actual.disposeCreatureCaches>) =>
+      actual.disposeCreatureCaches(...args),
+    ),
+  };
+});
+
+vi.mock('../src/render/emblems', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/render/emblems')>();
+  return {
+    ...actual,
+    disposeEmblemCaches: vi.fn((...args: Parameters<typeof actual.disposeEmblemCaches>) =>
+      actual.disposeEmblemCaches(...args),
+    ),
   };
 });
 
@@ -69,6 +92,8 @@ import { findForbiddenTerm } from '../src/data/index';
 import { VIEWPORT } from '../src/render/coords';
 import * as paletteModule from '../src/render/palette';
 import { PALETTE, withAlpha } from '../src/render/palette';
+import { disposeCreatureCaches } from '../src/render/creatures';
+import { disposeEmblemCaches } from '../src/render/emblems';
 import { disposeTileCaches } from '../src/render/tiles';
 import { ExploreScene } from '../src/scenes/ExploreScene';
 import type { NearbyRoamerScoutView } from '../src/scenes/sceneHelpers';
@@ -116,6 +141,8 @@ interface CanvasRecorderOptions {
   readonly omitDrawImage?: boolean;
   readonly omitClearRect?: boolean;
   readonly omitMeasureText?: boolean;
+  readonly omitTranslate?: boolean;
+  readonly throwOnTranslate?: boolean;
   readonly measureTextImpl?: (text: string) => unknown;
   readonly nullLinearGradient?: boolean;
   readonly brokenRadialGradient?: boolean;
@@ -162,6 +189,7 @@ interface CanvasRecorder {
   readonly currentLineDash: () => readonly number[];
   readonly bezierCalls: () => number;
   readonly measureTextCalls: () => number;
+  readonly translateCalls: Array<{ readonly x: number; readonly y: number }>;
   readonly drawImageSources: unknown[];
   readonly reset: () => void;
 }
@@ -199,6 +227,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   let strokeAttemptCount = 0;
   let curveCount = 0;
   let measureTextCount = 0;
+  const translateCalls: Array<{ readonly x: number; readonly y: number }> = [];
   const drawImageSources: unknown[] = [];
   let lastEllipse: {
     readonly cx: number;
@@ -279,9 +308,6 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     },
     setTransform() {},
     resetTransform() {},
-    translate(x: number, y: number) {
-      check('translate', [x, y]);
-    },
     scale(x: number, y: number) {
       check('scale', [x, y]);
     },
@@ -414,6 +440,16 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     },
   };
 
+  if (options?.omitTranslate !== true) {
+    ctxObj.translate = (x: number, y: number) => {
+      check('translate', [x, y]);
+      if (options?.throwOnTranslate === true) {
+        throw new Error('Synthetic translate failure');
+      }
+      translateCalls.push({ x, y });
+    };
+  }
+
   if (options?.omitMeasureText !== true) {
     ctxObj.measureText = (text: string) => {
       measureTextCount += 1;
@@ -486,6 +522,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     currentLineDash: () => [...lineDash],
     bezierCalls: () => curveCount,
     measureTextCalls: () => measureTextCount,
+    translateCalls,
     drawImageSources,
     reset: () => {
       fills.length = 0;
@@ -498,6 +535,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       strokeAttemptCount = 0;
       curveCount = 0;
       measureTextCount = 0;
+      translateCalls.length = 0;
       drawImageSources.length = 0;
     },
   };
@@ -689,7 +727,12 @@ interface SceneAccess {
   battleOutroView: BattleView | null;
   battleOutroRemainingSec: number;
   bossStageDirector: { reset(): void };
-  vfx: { setBossHudActive(active: boolean): void };
+  vfx: { setBossHudActive(active: boolean): void; clear(dispose?: boolean): void };
+  audio: { dispose(): void; stopAmbience(): void; stopAllSfx?(): void };
+  baseCampOpen: boolean;
+  secretRevealBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
+  stageImage: { destroy(): void } | null;
+  textures: { exists(key: string): boolean; remove(key: string): void };
   chasingTrails: Map<string, Point[]>;
   playerGlideFrom: { x: number; y: number } | null;
   playerGlideTo: Point | null;
@@ -829,6 +872,11 @@ interface SceneAccess {
     hasRelicToast?: boolean,
   ): void;
   drawStairsPromptPill(ctx: CanvasRenderingContext2D, width: number, unlocked: boolean): void;
+  releaseGpuWarmupCanvas(): void;
+  releaseSettlementBackdropCanvas(): void;
+  openBaseCampFromSettlement(): void;
+  launchHubRun(options?: { readonly ensureMeta?: boolean; readonly seedOverride?: number }): void;
+  teardownResources(disposeAudio: boolean): void;
   dispose(): void;
 }
 
@@ -3402,6 +3450,287 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
         );
         expect(textThrowRec.saveDepth(), `${pill.name} saveDepth after strokeText throw`).toBe(0);
       }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[e72b-P1-1] routes all 6 canvas cleanup paths through zeroCanvasSafe so hostile throwing setters never abort teardown or leave dangling refs', () => {
+    const createHostileCanvas = (label: string, mode: 'both' | 'widthOnly' = 'both') => {
+      const tracker = { widthSetCalls: 0, heightSetCalls: 0, heightValue: 64 };
+      const canvas: Record<string, unknown> = {
+        getContext: () => null,
+      };
+      Object.defineProperty(canvas, 'width', {
+        configurable: true,
+        get: () => 64,
+        set: () => {
+          tracker.widthSetCalls += 1;
+          throw new Error(`Hostile width setter (${label})`);
+        },
+      });
+      Object.defineProperty(canvas, 'height', {
+        configurable: true,
+        get: () => tracker.heightValue,
+        set: (value: number) => {
+          tracker.heightSetCalls += 1;
+          if (mode === 'both') {
+            throw new Error(`Hostile height setter (${label})`);
+          }
+          tracker.heightValue = value;
+        },
+      });
+      return {
+        canvas: canvas as unknown as FakeElement,
+        tracker,
+      };
+    };
+
+    const createValidCanvas = (w = 28, h = 28): FakeElement => {
+      const el = new FakeElement('canvas');
+      el.width = w;
+      el.height = h;
+      return el;
+    };
+
+    activeDom = installFakeDom({ search: '?new=1&seed=91035' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      // (a) releaseGpuWarmupCanvas: hostile .width/.height setters must not throw and must null field & reset frame counter
+      const hostileWarmup = createHostileCanvas('gpuWarmup-direct', 'widthOnly');
+      access.gpuWarmupCanvas = hostileWarmup.canvas;
+      access.gpuWarmupReleaseFrames = 3;
+      expect(() => access.releaseGpuWarmupCanvas()).not.toThrow();
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
+      expect(hostileWarmup.tracker.widthSetCalls).toBe(1);
+      expect(hostileWarmup.tracker.heightSetCalls).toBe(1);
+      expect(hostileWarmup.tracker.heightValue).toBe(0);
+
+      // (b) releaseSettlementBackdropCanvas: hostile .width/.height setters must not throw and must null field & key
+      const hostileSettlementDirect = createHostileCanvas('settlement-direct', 'both');
+      access.settlementBackdropCanvas = hostileSettlementDirect.canvas;
+      access.settlementBackdropKey = 'settlement-key-1';
+      expect(() => access.releaseSettlementBackdropCanvas()).not.toThrow();
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+      expect(hostileSettlementDirect.tracker.widthSetCalls).toBe(1);
+      expect(hostileSettlementDirect.tracker.heightSetCalls).toBe(1);
+
+      // (c) openBaseCampFromSettlement: hostile railSpriteCache + settlementBackdropCanvas must not throw, clear map, zero sibling valid badge, and open base camp
+      const hostileBaseCampBadge = createHostileCanvas('basecamp-rail', 'both');
+      const validBaseCampBadge = createValidCanvas(28, 28);
+      const hostileBaseCampSettlement = createHostileCanvas('basecamp-settlement', 'both');
+      access.railSpriteCache.clear();
+      access.railSpriteCache.set('hostile_basecamp_key', hostileBaseCampBadge.canvas);
+      access.railSpriteCache.set('valid_basecamp_key', validBaseCampBadge);
+      access.settlementBackdropCanvas = hostileBaseCampSettlement.canvas;
+      access.settlementBackdropKey = 'settlement-basecamp';
+      access.baseCampOpen = false;
+      expect(() => access.openBaseCampFromSettlement()).not.toThrow();
+      expect(access.railSpriteCache.size).toBe(0);
+      expect(validBaseCampBadge.width).toBe(0);
+      expect(validBaseCampBadge.height).toBe(0);
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+      expect(access.baseCampOpen).toBe(true);
+
+      // (d) launchHubRun: hostile railSpriteCache + settlementBackdropCanvas must not throw, evict hostile entry, zero sibling valid badge, and start new run
+      const hostileLaunchBadge = createHostileCanvas('launch-rail', 'both');
+      const validLaunchBadge = createValidCanvas(28, 28);
+      const hostileLaunchSettlement = createHostileCanvas('launch-settlement', 'both');
+      access.railSpriteCache.clear();
+      access.railSpriteCache.set('hostile_launch_key', hostileLaunchBadge.canvas);
+      access.railSpriteCache.set('valid_launch_key', validLaunchBadge);
+      access.settlementBackdropCanvas = hostileLaunchSettlement.canvas;
+      access.settlementBackdropKey = 'settlement-launch';
+      expect(() => access.launchHubRun({ seedOverride: 91036 })).not.toThrow();
+      expect(access.railSpriteCache.has('hostile_launch_key')).toBe(false);
+      expect(access.railSpriteCache.has('valid_launch_key')).toBe(false);
+      expect(validLaunchBadge.width).toBe(0);
+      expect(validLaunchBadge.height).toBe(0);
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.runState?.seed).toBe(91036);
+
+      // (e) updatePresentationState (floor_descended): hostile railSpriteCache + settlementBackdropCanvas must not throw, clear hostile entry, and zero sibling valid badge
+      const prevRun = access.runState!;
+      const nextRun: RunState = {
+        ...prevRun,
+        floor: prevRun.floor + 1,
+        lastEvents: [
+          {
+            type: 'floor_descended',
+            floor: prevRun.floor + 1,
+            isBossFloor: false,
+          },
+        ],
+      };
+      const hostileDescendBadge = createHostileCanvas('descend-rail', 'both');
+      const validDescendBadge = createValidCanvas(28, 28);
+      const hostileDescendSettlement = createHostileCanvas('descend-settlement', 'both');
+      access.railSpriteCache.clear();
+      access.railSpriteCache.set('hostile_descend_key', hostileDescendBadge.canvas);
+      access.railSpriteCache.set('valid_descend_key', validDescendBadge);
+      access.settlementBackdropCanvas = hostileDescendSettlement.canvas;
+      access.settlementBackdropKey = 'settlement-descend';
+      access.secretRevealBurst = { x: 1, y: 1, elapsedSec: 0.02, durationSec: 0.4 };
+      expect(() =>
+        access.updatePresentationState({ type: 'descend' }, prevRun, nextRun, null),
+      ).not.toThrow();
+      expect(access.railSpriteCache.has('hostile_descend_key')).toBe(false);
+      expect(access.railSpriteCache.has('valid_descend_key')).toBe(false);
+      expect(validDescendBadge.width).toBe(0);
+      expect(validDescendBadge.height).toBe(0);
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.secretRevealBurst).toBeNull();
+
+      // (f) teardownResources(true): hostile canvases on ALL 5 fields must never throw and MUST reach audio.dispose, dispose*Caches, vfx.clear(true), stageImage.destroy, and textures.remove
+      const hostileTeardownBadge = createHostileCanvas('teardown-rail', 'both');
+      const validTeardownBadge = createValidCanvas(28, 28);
+      const hostileBackdrop = createHostileCanvas('teardown-backdrop', 'both');
+      const hostileSpotlight = createHostileCanvas('teardown-spotlight', 'both');
+      const hostileTeardownWarmup = createHostileCanvas('teardown-warmup', 'both');
+      const hostileTeardownSettlement = createHostileCanvas('teardown-settlement', 'both');
+
+      access.railSpriteCache.clear();
+      access.railSpriteCache.set('hostile_teardown_key', hostileTeardownBadge.canvas);
+      access.railSpriteCache.set('valid_teardown_key', validTeardownBadge);
+      access.battleBackdropCanvas = hostileBackdrop.canvas;
+      access.battleBackdropKey = 'battle-bg-teardown';
+      access.battleSpotlightCanvas = hostileSpotlight.canvas;
+      access.gpuWarmupCanvas = hostileTeardownWarmup.canvas;
+      access.gpuWarmupReleaseFrames = 2;
+      access.settlementBackdropCanvas = hostileTeardownSettlement.canvas;
+      access.settlementBackdropKey = 'settlement-bg-teardown';
+
+      const stageImageDestroySpy = vi.fn();
+      access.stageImage = { destroy: stageImageDestroySpy };
+      const texturesExistsSpy = vi.spyOn(access.textures, 'exists').mockReturnValue(true);
+      const texturesRemoveSpy = vi.spyOn(access.textures, 'remove');
+      const audioDisposeSpy = vi.spyOn(access.audio, 'dispose');
+      const vfxClearSpy = vi.spyOn(access.vfx, 'clear');
+
+      const tileDisposeMock = vi.mocked(disposeTileCaches);
+      const creatureDisposeMock = vi.mocked(disposeCreatureCaches);
+      const emblemDisposeMock = vi.mocked(disposeEmblemCaches);
+      tileDisposeMock.mockClear();
+      creatureDisposeMock.mockClear();
+      emblemDisposeMock.mockClear();
+
+      expect(() => access.teardownResources(true)).not.toThrow();
+
+      // All 5 canvas caches detached/cleared and valid sibling badge zeroed
+      expect(access.railSpriteCache.size).toBe(0);
+      expect(validTeardownBadge.width).toBe(0);
+      expect(validTeardownBadge.height).toBe(0);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(access.battleBackdropKey).toBe('');
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
+      expect(access.settlementBackdropCanvas).toBeNull();
+      expect(access.settlementBackdropKey).toBe('');
+
+      // Downstream resource teardown MUST have executed completely
+      expect(audioDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(tileDisposeMock).toHaveBeenCalledTimes(1);
+      expect(creatureDisposeMock).toHaveBeenCalledTimes(1);
+      expect(emblemDisposeMock).toHaveBeenCalledTimes(1);
+      expect(vfxClearSpy).toHaveBeenCalledWith(true);
+      expect(stageImageDestroySpy).toHaveBeenCalledTimes(1);
+      expect(access.stageImage).toBeNull();
+      expect(texturesExistsSpy).toHaveBeenCalledWith('nightcodex-stage');
+      expect(texturesRemoveSpy).toHaveBeenCalledWith('nightcodex-stage');
+
+      // (g) Static guard: zero raw .width = 0 or .height = 0 outside zeroCanvasSafe in ExploreScene.ts
+      const sceneSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/scenes/ExploreScene.ts'),
+        'utf8',
+      );
+      const rawWidthZeroMatches = sceneSrc.match(/\.width\s*=\s*0\b/g) ?? [];
+      const rawHeightZeroMatches = sceneSrc.match(/\.height\s*=\s*0\b/g) ?? [];
+      expect(rawWidthZeroMatches).toHaveLength(1);
+      expect(rawHeightZeroMatches).toHaveLength(1);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[e72b-P2-6] unwinds renderExploreStage secretRevealBurst ctx.save()/ctx.restore() to saveDepth === 0 when ctx.translate throws or is missing', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91037' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const dungeon = access.runState!.dungeon;
+      const playerX = dungeon.playerPos.x;
+      const playerY = dungeon.playerPos.y;
+
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      access.secretRevealBurst = {
+        x: playerX,
+        y: playerY,
+        elapsedSec: 0.04,
+        durationSec: 0.4,
+      };
+
+      // (a) Throwing ctx.translate must still execute finally { ctx.restore(); } so saveDepth === 0
+      recordedViewportCalls.length = 0;
+      const throwingTranslateRec = createCanvasRecorder({ throwOnTranslate: true });
+      expect(() => {
+        access.renderExploreStage(
+          throwingTranslateRec.ctx,
+          access.currentVm,
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).toThrow('Synthetic translate failure');
+      expect(recordedViewportCalls).toHaveLength(0);
+      expect(throwingTranslateRec.saveDepth()).toBe(0);
+
+      // (b) Missing ctx.translate must skip the shake translate cleanly (reaching drawDungeonViewport) and keep saveDepth === 0 even if downstream throws
+      recordedViewportCalls.length = 0;
+      const omittedTranslateRec = createCanvasRecorder({ omitTranslate: true });
+      try {
+        access.renderExploreStage(
+          omittedTranslateRec.ctx,
+          access.currentVm,
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      } catch {
+        // Downstream tile/creature renderers may require ctx.translate; outer shake save must still unwind
+      }
+      expect(recordedViewportCalls.length).toBeGreaterThanOrEqual(1);
+      expect(omittedTranslateRec.saveDepth()).toBe(0);
+      expect(omittedTranslateRec.nonFinite).toEqual([]);
+
+      // (c) Normal ctx.translate receives finite shake offsets and balances save/restore
+      const normalTranslateRec = createCanvasRecorder();
+      expect(() => {
+        access.renderExploreStage(
+          normalTranslateRec.ctx,
+          access.currentVm,
+          VIEWPORT.width,
+          VIEWPORT.height,
+        );
+      }).not.toThrow();
+      expect(normalTranslateRec.saveDepth()).toBe(0);
+      expect(normalTranslateRec.nonFinite).toEqual([]);
+      const firstTranslate = normalTranslateRec.translateCalls[0];
+      expect(firstTranslate).toBeDefined();
+      expect(
+        Math.abs(firstTranslate?.x ?? 0) + Math.abs(firstTranslate?.y ?? 0),
+      ).toBeGreaterThan(0);
     } finally {
       scene.dispose();
     }

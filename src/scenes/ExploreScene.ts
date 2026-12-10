@@ -10016,11 +10016,15 @@ export class ExploreScene extends Phaser.Scene {
     this.pactedEncounterIds?.clear();
     this.encounterGlides?.clear();
     if (this.railSpriteCache != null) {
-      for (const badgeCanvas of this.railSpriteCache.values()) {
-        badgeCanvas.width = 0;
-        badgeCanvas.height = 0;
+      try {
+        for (const badgeCanvas of this.railSpriteCache.values()) {
+          if (badgeCanvas != null) {
+            zeroCanvasSafe(badgeCanvas);
+          }
+        }
+      } finally {
+        this.railSpriteCache.clear();
       }
-      this.railSpriteCache.clear();
     }
     this.clearTransientFloorAndBattleRefs();
     this.vfx.clear();
@@ -10305,11 +10309,17 @@ export class ExploreScene extends Phaser.Scene {
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
     this.clearTransientFloorAndBattleRefs();
-    for (const badgeCanvas of this.railSpriteCache.values()) {
-      badgeCanvas.width = 0;
-      badgeCanvas.height = 0;
+    if (this.railSpriteCache != null) {
+      try {
+        for (const badgeCanvas of this.railSpriteCache.values()) {
+          if (badgeCanvas != null) {
+            zeroCanvasSafe(badgeCanvas);
+          }
+        }
+      } finally {
+        this.railSpriteCache.clear();
+      }
     }
-    this.railSpriteCache.clear();
     this.prewarmedFloorTag = '';
     this.vfx.clear();
     this.audio.stopAllSfx?.();
@@ -11955,11 +11965,17 @@ export class ExploreScene extends Phaser.Scene {
       this.relicToastRemainingSec = 0;
       this.battleBackdropKey = '';
       this.pendingBattleBackdropPrebake = false;
-      for (const badgeCanvas of this.railSpriteCache.values()) {
-        badgeCanvas.width = 0;
-        badgeCanvas.height = 0;
+      if (this.railSpriteCache != null) {
+        try {
+          for (const badgeCanvas of this.railSpriteCache.values()) {
+            if (badgeCanvas != null) {
+              zeroCanvasSafe(badgeCanvas);
+            }
+          }
+        } finally {
+          this.railSpriteCache.clear();
+        }
       }
-      this.railSpriteCache.clear();
       this.releaseSettlementBackdropCanvas();
       this.clearTransientFloorAndBattleRefs();
       this.battleBackdropDungeonRef = null;
@@ -15068,26 +15084,39 @@ export class ExploreScene extends Phaser.Scene {
     const deferPlayerTokenToPassC =
       hasAdjacentEncounter || isStepGliding || hasWallBump || hasPlayerOnFloorLandmark;
 
-    const hasSecretRevealShake =
+    const activeSecretRevealBurst =
       entranceOpts === undefined &&
       !this.reducedMotion &&
       !this.reducedStimulus &&
       this.secretRevealBurst !== null &&
-      this.secretRevealBurst.elapsedSec < SECRET_REVEAL_SHAKE_DURATION_SEC;
-    if (hasSecretRevealShake && this.secretRevealBurst !== null) {
+      Number.isFinite(this.secretRevealBurst.elapsedSec) &&
+      this.secretRevealBurst.elapsedSec < SECRET_REVEAL_SHAKE_DURATION_SEC
+        ? this.secretRevealBurst
+        : null;
+    const hasSecretRevealShake = activeSecretRevealBurst !== null;
+    let shakeX = 0;
+    let shakeY = 0;
+    if (activeSecretRevealBurst !== null) {
       const shakeP = clamp(
-        this.secretRevealBurst.elapsedSec / SECRET_REVEAL_SHAKE_DURATION_SEC,
+        activeSecretRevealBurst.elapsedSec / SECRET_REVEAL_SHAKE_DURATION_SEC,
         0,
         1,
       );
       const shakeAmp = (1 - shakeP) * (1 - shakeP) * 2.5;
-      const shakeX = Math.sin(shakeP * Math.PI * 6) * shakeAmp;
-      const shakeY = Math.cos(shakeP * Math.PI * 4) * shakeAmp * 0.6;
+      shakeX = Math.sin(shakeP * Math.PI * 6) * shakeAmp;
+      shakeY = Math.cos(shakeP * Math.PI * 4) * shakeAmp * 0.6;
       ctx.save();
-      ctx.translate(shakeX, shakeY);
     }
 
     try {
+      if (
+        hasSecretRevealShake &&
+        typeof ctx.translate === 'function' &&
+        Number.isFinite(shakeX) &&
+        Number.isFinite(shakeY)
+      ) {
+        ctx.translate(shakeX, shakeY);
+      }
     SCRATCH_DUNGEON_VIEWPORT_OPTS.skipPlayerToken = deferPlayerTokenToPassC;
     SCRATCH_DUNGEON_VIEWPORT_OPTS.cameraX = cameraPos.x;
     SCRATCH_DUNGEON_VIEWPORT_OPTS.cameraY = cameraPos.y;
@@ -19284,34 +19313,33 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private releaseGpuWarmupCanvas(): void {
-    if (this.gpuWarmupCanvas === null) {
-      this.gpuWarmupReleaseFrames = 0;
+    const canvas = this.gpuWarmupCanvas;
+    this.gpuWarmupCanvas = null;
+    this.gpuWarmupReleaseFrames = 0;
+    if (canvas == null) {
       return;
     }
     let warmCtx: CanvasRenderingContext2D | null | undefined = null;
-    if (typeof this.gpuWarmupCanvas.getContext === 'function') {
-      try {
-        warmCtx = this.gpuWarmupCanvas.getContext('2d');
-      } catch {
-        warmCtx = null;
+    try {
+      if (typeof canvas.getContext === 'function') {
+        warmCtx = canvas.getContext('2d');
       }
+    } catch {
+      warmCtx = null;
     }
     if (warmCtx != null) {
       this.releaseCachedTextMetricsForCtx(warmCtx);
     }
-    this.gpuWarmupCanvas.width = 0;
-    this.gpuWarmupCanvas.height = 0;
-    this.gpuWarmupCanvas = null;
-    this.gpuWarmupReleaseFrames = 0;
+    zeroCanvasSafe(canvas);
   }
 
   private releaseSettlementBackdropCanvas(): void {
-    if (this.settlementBackdropCanvas != null) {
-      this.settlementBackdropCanvas.width = 0;
-      this.settlementBackdropCanvas.height = 0;
-      this.settlementBackdropCanvas = null;
-    }
+    const canvas = this.settlementBackdropCanvas;
+    this.settlementBackdropCanvas = null;
     this.settlementBackdropKey = '';
+    if (canvas != null) {
+      zeroCanvasSafe(canvas);
+    }
   }
 
   private clearTransientFloorAndBattleRefs(): void {
@@ -20965,11 +20993,17 @@ export class ExploreScene extends Phaser.Scene {
     this.relicToastRemainingSec = 0;
     this.chasingTrails.clear();
     this.pactedEncounterIds.clear();
-    for (const badgeCanvas of this.railSpriteCache.values()) {
-      badgeCanvas.width = 0;
-      badgeCanvas.height = 0;
+    if (this.railSpriteCache != null) {
+      try {
+        for (const badgeCanvas of this.railSpriteCache.values()) {
+          if (badgeCanvas != null) {
+            zeroCanvasSafe(badgeCanvas);
+          }
+        }
+      } finally {
+        this.railSpriteCache.clear();
+      }
     }
-    this.railSpriteCache.clear();
     this.playerGlideFrom = null;
     this.playerGlideTo = null;
     this.playerGlideElapsedSec = 0;
@@ -20990,18 +21024,18 @@ export class ExploreScene extends Phaser.Scene {
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
     this.backAllyHitTargetsScratch.length = 0;
-    if (this.battleBackdropCanvas !== null) {
-      this.battleBackdropCanvas.width = 0;
-      this.battleBackdropCanvas.height = 0;
-      this.battleBackdropCanvas = null;
-    }
+    const battleBackdrop = this.battleBackdropCanvas;
+    this.battleBackdropCanvas = null;
     this.battleBackdropKey = '';
     this.battleBackdropDungeonRef = null;
     this.battleBackdropSecretRoomsRef = undefined;
-    if (this.battleSpotlightCanvas !== null) {
-      this.battleSpotlightCanvas.width = 0;
-      this.battleSpotlightCanvas.height = 0;
-      this.battleSpotlightCanvas = null;
+    if (battleBackdrop != null) {
+      zeroCanvasSafe(battleBackdrop);
+    }
+    const battleSpotlight = this.battleSpotlightCanvas;
+    this.battleSpotlightCanvas = null;
+    if (battleSpotlight != null) {
+      zeroCanvasSafe(battleSpotlight);
     }
     this.releaseGpuWarmupCanvas();
     this.prewarmedFloorTag = '';
