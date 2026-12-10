@@ -3481,7 +3481,7 @@ function getCachedPlayerCloakGradient(
   return grad;
 }
 
-const MAX_TILE_LINEAR_GRADIENTS_PER_CTX = 128;
+const MAX_TILE_LINEAR_GRAD_CACHE = 256;
 let tileLinearGradByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
 
 function getCachedTileLinearGradient(
@@ -3512,7 +3512,7 @@ function getCachedTileLinearGradient(
   for (const [offset, color] of stops) {
     grad.addColorStop(offset, color);
   }
-  if (cache.size >= MAX_TILE_LINEAR_GRADIENTS_PER_CTX) {
+  if (cache.size >= MAX_TILE_LINEAR_GRAD_CACHE) {
     const oldestKey = cache.keys().next().value;
     if (oldestKey !== undefined) {
       cache.delete(oldestKey);

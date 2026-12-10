@@ -837,7 +837,14 @@ describe('Audit Closure #2 (e5e503bf [P1-4]): Grid-bounds & visible/explored arr
           },
         ],
       };
-      access.runState = { ...run, dungeon: validEncDungeon };
+      access.runState = {
+        ...run,
+        sanctuaryMode: true,
+        vaultMode: true,
+        altarMode: true,
+        eliteTrialMode: true,
+        dungeon: validEncDungeon,
+      };
       access.cachedEncounterSpritesRunState = null;
       const validSprites = access.collectVisibleEncounterSprites(access.currentVm);
       expect(validSprites).toHaveLength(1);
