@@ -389,6 +389,32 @@ function safeInt(value: number, min = 0, fallback = min): number {
   return Math.max(min, Math.round(value));
 }
 
+function safeNonEmptyString(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') {
+    return fallback;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+function resolveSafeNextTarget(raw: unknown): {
+  readonly speciesId: string;
+  readonly floorLabel: string;
+  readonly summary: string;
+} | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const record = raw as Record<string, unknown>;
+  const speciesId = typeof record.speciesId === 'string' ? record.speciesId.trim() : '';
+  const floorLabel = typeof record.floorLabel === 'string' ? record.floorLabel.trim() : '';
+  const summary = typeof record.summary === 'string' ? record.summary.trim() : '';
+  if (speciesId.length === 0 || floorLabel.length === 0 || summary.length === 0) {
+    return null;
+  }
+  return { speciesId, floorLabel, summary };
+}
+
 let nextCodexInstanceId = 1;
 
 function getFocusableElements(root: HTMLElement): HTMLElement[] {
@@ -895,12 +921,16 @@ export function mountCodexModal(
     readonly floorLabel: string;
     readonly summary: string;
   } | null {
-    const base = codex.nextTarget ?? null;
+    const base = resolveSafeNextTarget(codex.nextTarget);
     if (base !== null && !skippedSpeciesIds.has(base.speciesId)) {
       return base;
     }
     const candidate = getSafeCodexEntries(codex).find(
-      (e) => safeInt(e.boundCount, 0) <= 0 && !skippedSpeciesIds.has(e.speciesId),
+      (e) =>
+        typeof e.speciesId === 'string' &&
+        e.speciesId.trim().length > 0 &&
+        safeInt(e.boundCount, 0) <= 0 &&
+        !skippedSpeciesIds.has(e.speciesId),
     );
     if (!candidate) {
       return null;
@@ -919,8 +949,9 @@ export function mountCodexModal(
         : safeMinFloor !== null
           ? `第 ${safeMinFloor} 层`
           : '深层夜墟';
+    const candidateName = safeNonEmptyString(candidate.name, '夜兽');
     const summary = candidate.discovered
-      ? `${floorLabel}可遇「${candidate.name}」（曾遭遇未结契，战中按 [P] 结契）`
+      ? `${floorLabel}可遇「${candidateName}」（曾遭遇未结契，战中按 [P] 结契）`
       : `${floorLabel}可寻「未知${getSafeClanMeta(candidate.clan).name} · ${getSafeElementLabel(candidate.element)}行」`;
     return { speciesId: candidate.speciesId, floorLabel, summary };
   }
@@ -1076,7 +1107,7 @@ export function mountCodexModal(
     const revealed = entry.discovered || boundCount > 0;
     const isSkipped = boundCount <= 0 && skippedSpeciesIds.has(entry.speciesId);
     const isSeen = boundCount <= 0 && !isSkipped && entry.discovered;
-    const displayName = revealed ? entry.name : '未知之兽';
+    const displayName = revealed ? safeNonEmptyString(entry.name, '夜兽') : '未知之兽';
     const safeClan = resolveSafeClanId(entry.clan);
     const safeElement = resolveSafeElementId(entry.element);
     const clanMeta = getSafeClanMeta(safeClan);
@@ -1511,7 +1542,8 @@ export function mountCodexModal(
       : '';
     const floorsKey = Array.isArray(entry.floors) ? entry.floors.join(',') : '';
     const dprKey = String(getHiDpiRatio());
-    const cacheKey = `${entry.speciesId}|${entry.name}|${entry.clan}|${entry.element}|${entry.rarity}|${revealed ? '1' : '0'}|${stateTag}|${boundCount}|${entry.habitatLabel ?? ''}|${floorsKey}|${entry.bondHint ? '1' : '0'}|${affixKey}|${dprKey}`;
+    const safeDisplayName = revealed ? safeNonEmptyString(entry.name, '夜兽') : '未知之兽';
+    const cacheKey = `${entry.speciesId}|${safeDisplayName}|${entry.clan}|${entry.element}|${entry.rarity}|${revealed ? '1' : '0'}|${stateTag}|${boundCount}|${entry.habitatLabel ?? ''}|${floorsKey}|${entry.bondHint ? '1' : '0'}|${affixKey}|${dprKey}`;
     const cached = cardCacheBySpecies.get(entry.speciesId);
     if (cached && cached.key === cacheKey) {
       cached.entry = entry;
@@ -1552,7 +1584,7 @@ export function mountCodexModal(
       card.setAttribute('aria-current', 'true');
     }
 
-    const displayName = revealed ? entry.name : '未知之兽';
+    const displayName = safeDisplayName;
     const cardClanMeta = getSafeClanMeta(entry.clan);
     const cardRoleMeta = getSafeClanRole(entry.clan);
     const cardElementLabel = getSafeElementLabel(entry.element);
@@ -2417,7 +2449,8 @@ export function mountCodexModal(
   // Controller API
   // =========================================================================
   function computeCodexSignature(codex: CodexView): string {
-    let sig = `${codex.boundSpeciesCount}/${codex.totalSpecies}:${codex.discoveredCount}:${codex.completionPct}:${codex.globalBonusSummary}:${codex.nextTarget?.speciesId ?? ''}:${codex.nextTarget?.floorLabel ?? ''}:${codex.nextTarget?.summary ?? ''}`;
+    const safeNextTarget = resolveSafeNextTarget(codex.nextTarget);
+    let sig = `${codex.boundSpeciesCount}/${codex.totalSpecies}:${codex.discoveredCount}:${codex.completionPct}:${codex.globalBonusSummary}:${safeNextTarget?.speciesId ?? ''}:${safeNextTarget?.floorLabel ?? ''}:${safeNextTarget?.summary ?? ''}`;
     for (const e of getSafeCodexEntries(codex)) {
       const affixSig = Array.isArray(e.signatureAffixes)
         ? e.signatureAffixes
@@ -2444,7 +2477,7 @@ export function mountCodexModal(
             .join(',')
         : '';
       const floorsSig = Array.isArray(e.floors) ? e.floors.join(',') : '';
-      const nameSig = typeof e.name === 'string' ? e.name : '';
+      const nameSig = safeNonEmptyString(e.name, '');
       const minFloorSig =
         typeof e.minFloor === 'number' && Number.isFinite(e.minFloor) ? String(e.minFloor) : '';
       sig += `|${e.speciesId}:${e.discovered ? '1' : '0'}:${e.boundCount}:${e.habitatLabel ?? ''}:${floorsSig}:${affixSig}:${statSig}:${skillSig}:${e.playstyleTip ?? ''}:${e.weaknessNote ?? ''}:${nameSig}:${minFloorSig}`;

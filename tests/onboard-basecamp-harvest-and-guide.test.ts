@@ -2477,6 +2477,243 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
       ctrl.destroy();
     }
   });
+
+  it('[82b3e6db P2-1] upper-caps view.maxPartySize to MAX_BASE_CAMP_PARTY_SLOTS (3) across squad slots, visibleSelectedIds & quick-swap (prevents 1e7 DOM DoS/OOM)', () => {
+    activeEnv = installFakeDom();
+    const onSwapStarter = vi.fn();
+    const onToggleStarter = vi.fn();
+
+    const base = makeEarlyRunView({
+      runsAttempted: 1,
+      lastRun: null,
+      unlockedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell', 'ember_candle'],
+    });
+    const echoStarter = base.starters.find((s) => s.speciesId === 'echo_eave')!;
+    const mossStarter = base.starters.find((s) => s.speciesId === 'corrode_moss')!;
+    const knellStarter = base.starters.find((s) => s.speciesId === 'echo_knell')!;
+    const emberStarter = base.starters.find((s) => s.speciesId === 'ember_candle')!;
+    const fourStarters: BaseCampStarterOptionView[] = [
+      { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+      { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+      { ...knellStarter, state: 'selected', selectedSlotNumber: 3 },
+      { ...emberStarter, state: 'unlocked', selectedSlotNumber: null },
+    ];
+
+    // resolveVisibleSelectedStarterIds must cap extreme maxPartySize to 3
+    expect(
+      resolveVisibleSelectedStarterIds({
+        ...base,
+        maxPartySize: 1e7,
+        selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell', 'ember_candle'],
+        starters: fourStarters,
+      }),
+    ).toEqual(['echo_eave', 'corrode_moss', 'echo_knell']);
+
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSwapStarter,
+      onToggleStarter,
+    });
+
+    try {
+      // First check moderate overflow (maxPartySize: 12) so any missing cap fails fast without OOM
+      ctrl.update(
+        {
+          ...base,
+          maxPartySize: 12,
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell', 'ember_candle'],
+          starters: fourStarters,
+          unlockedCount: 4,
+          lockedCount: 0,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+
+      const squadCountEl = activeEnv.container.findByClass('nc-basecamp-squad-count')!;
+      const squadSlotsEl = activeEnv.container.findByClass('nc-basecamp-squad-slots')!;
+      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot')).toHaveLength(3);
+      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot--filled')).toHaveLength(3);
+      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot--empty')).toHaveLength(0);
+      expect(squadCountEl.textContent).toBe('3/3');
+
+      const emberCard12 = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'ember_candle')!;
+      expect(emberCard12.dataset.quickSwap).toBe('true');
+      emberCard12.click();
+      expect(onSwapStarter).toHaveBeenCalledTimes(1);
+      expect(onSwapStarter).toHaveBeenCalledWith('echo_knell', 'ember_candle');
+      expect(onToggleStarter).not.toHaveBeenCalled();
+
+      // Extreme DoS/OOM boundary: maxPartySize: 1e7 must complete immediately with <= 3 squad slots
+      onSwapStarter.mockClear();
+      const startedAt = Date.now();
+      ctrl.update(
+        {
+          ...base,
+          maxPartySize: 1e7,
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell', 'ember_candle'],
+          starters: fourStarters,
+          unlockedCount: 4,
+          lockedCount: 0,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const elapsedMs = Date.now() - startedAt;
+      expect(elapsedMs).toBeLessThan(1000);
+      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot')).toHaveLength(3);
+      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot--filled')).toHaveLength(3);
+      expect(squadCountEl.textContent).toBe('3/3');
+
+      const emberCardHuge = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'ember_candle')!;
+      expect(emberCardHuge.dataset.quickSwap).toBe('true');
+      emberCardHuge.click();
+      expect(onSwapStarter).toHaveBeenCalledTimes(1);
+      expect(onSwapStarter).toHaveBeenCalledWith('echo_knell', 'ember_candle');
+
+      // Lower bound maxPartySize: 2 still remains respected
+      ctrl.update(
+        {
+          ...base,
+          maxPartySize: 2,
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell'],
+          starters: fourStarters,
+          unlockedCount: 4,
+          lockedCount: 0,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      expect(squadSlotsEl.findAllByClass('nc-basecamp-slot')).toHaveLength(2);
+      expect(squadCountEl.textContent).toBe('2/2');
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
+  it('[82b3e6db P2-1] preserves unlocked starter metadata in squad tray when view.starters has duplicate speciesId ([unlocked, locked] & [locked, unlocked])', () => {
+    activeEnv = installFakeDom();
+    const base = makeEarlyRunView({
+      runsAttempted: 1,
+      lastRun: null,
+      unlockedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell', 'ember_candle'],
+    });
+    const echoStarter = base.starters.find((s) => s.speciesId === 'echo_eave')!;
+    const mossStarter = base.starters.find((s) => s.speciesId === 'corrode_moss')!;
+    const knellStarter = base.starters.find((s) => s.speciesId === 'echo_knell')!;
+    const emberStarter = base.starters.find((s) => s.speciesId === 'ember_candle')!;
+
+    const unlockedEcho: BaseCampStarterOptionView = {
+      ...echoStarter,
+      state: 'selected',
+      selectedSlotNumber: 1,
+      name: '檐影真名',
+      roleLabel: '高速主战',
+      maxHp: 68,
+    };
+    const lockedDupEcho: BaseCampStarterOptionView = {
+      ...echoStarter,
+      state: 'locked',
+      discovered: false,
+      selectedSlotNumber: null,
+      name: '锁定污染副本',
+      roleLabel: '锁定伪装',
+      maxHp: 1,
+    };
+
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSwapStarter: vi.fn(),
+      onToggleStarter: vi.fn(),
+    });
+
+    try {
+      // (a) [unlocked, locked] duplicate order: trailing locked entry must NOT overwrite unlocked entry in squad tray
+      ctrl.update(
+        {
+          ...base,
+          maxPartySize: 3,
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell'],
+          starters: [
+            unlockedEcho,
+            { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+            { ...knellStarter, state: 'selected', selectedSlotNumber: 3 },
+            { ...emberStarter, state: 'unlocked', selectedSlotNumber: null },
+            lockedDupEcho,
+          ],
+          unlockedCount: 4,
+          lockedCount: 1,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+
+      const squadSlotsEl = activeEnv.container.findByClass('nc-basecamp-squad-slots')!;
+      const slot1 = squadSlotsEl.findAllByClass('nc-basecamp-slot--filled')[0]!;
+      expect(slot1.dataset.speciesId).toBe('echo_eave');
+      expect(slot1.textContent).toContain('檐影真名');
+      expect(slot1.textContent).toContain('高速主战');
+      expect(slot1.textContent).toContain('血 68');
+      expect(slot1.textContent).not.toContain('锁定污染副本');
+      expect(slot1.textContent).not.toContain('锁定伪装');
+
+      // Updating ONLY the unlocked entry while keeping the trailing locked duplicate must invalidate computeSquadSignature & repaint
+      const upgradedEcho: BaseCampStarterOptionView = {
+        ...unlockedEcho,
+        name: '檐影进阶',
+        maxHp: 77,
+      };
+      ctrl.update(
+        {
+          ...base,
+          maxPartySize: 3,
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell'],
+          starters: [
+            upgradedEcho,
+            { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+            { ...knellStarter, state: 'selected', selectedSlotNumber: 3 },
+            { ...emberStarter, state: 'unlocked', selectedSlotNumber: null },
+            lockedDupEcho,
+          ],
+          unlockedCount: 4,
+          lockedCount: 1,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const updatedSlot1 = squadSlotsEl.findAllByClass('nc-basecamp-slot--filled')[0]!;
+      expect(updatedSlot1.textContent).toContain('檐影进阶');
+      expect(updatedSlot1.textContent).toContain('血 77');
+      expect(updatedSlot1.textContent).not.toContain('锁定污染副本');
+
+      // (b) [locked, unlocked] order when echo_eave is in last squad slot [3]: squad tray & quick-swap hint both use unlocked entry
+      ctrl.update(
+        {
+          ...base,
+          maxPartySize: 3,
+          selectedStarterIds: ['corrode_moss', 'echo_knell', 'echo_eave'],
+          starters: [
+            lockedDupEcho,
+            { ...mossStarter, state: 'selected', selectedSlotNumber: 1 },
+            { ...knellStarter, state: 'selected', selectedSlotNumber: 2 },
+            { ...upgradedEcho, selectedSlotNumber: 3 },
+            { ...emberStarter, state: 'unlocked', selectedSlotNumber: null },
+          ],
+          unlockedCount: 4,
+          lockedCount: 1,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      const slot3 = squadSlotsEl.findAllByClass('nc-basecamp-slot--filled')[2]!;
+      expect(slot3.dataset.speciesId).toBe('echo_eave');
+      expect(slot3.textContent).toContain('檐影进阶');
+      expect(slot3.textContent).not.toContain('锁定污染副本');
+      const emberCard = activeEnv.container
+        .findAllByClass('nc-starter-card')
+        .find((c) => c.dataset.speciesId === 'ember_candle')!;
+      expect(emberCard.findByClass('nc-starter-action-hint')!.textContent).toContain('檐影进阶');
+      expect(emberCard.textContent).not.toContain('锁定污染副本');
+    } finally {
+      ctrl.destroy();
+    }
+  });
 });
 
 // =============================================================================
