@@ -610,6 +610,251 @@ describe('2F Stele Mist-Brazier — 300-Floor Procedural Placement Sweep', () =>
       }
     }
   });
+
+  it('[WORLD-AUD-4.11] avoids 0-risk freebie center tile in elongated 2F cloister rooms while never picking obstacle-blocked or doorway tiles', () => {
+    const elongatedRoom: Room = {
+      id: 1,
+      x: 10,
+      y: 10,
+      width: 10,
+      height: 4,
+      center: { x: 15, y: 12 },
+      kind: 'normal',
+    };
+    const baseRooms: readonly Room[] = [
+      { id: 0, x: 1, y: 1, width: 4, height: 4, center: { x: 2, y: 2 }, kind: 'spawn' },
+      elongatedRoom,
+      { id: 2, x: 22, y: 10, width: 4, height: 4, center: { x: 23, y: 11 }, kind: 'stairs' },
+    ];
+    const carveCloister = (setTile: (x: number, y: number, kind: TileKind) => void): void => {
+      // North corridor from spawn (2,2) into Room 1's north edge at (15, 10)
+      for (let y = 5; y <= 9; y++) setTile(2, y, 'corridor');
+      for (let x = 2; x <= 15; x++) setTile(x, 9, 'corridor');
+      // West corridor extending from Room 1's west doorway (10, 11) to x = 3
+      for (let x = 3; x <= 9; x++) setTile(x, 11, 'corridor');
+      // East corridor from Room 1's east doorway (19, 11) to stairs room
+      for (let x = 20; x <= 21; x++) setTile(x, 11, 'corridor');
+    };
+
+    // Case A1: Idle common encounter at (7, 11):
+    //   manhattan(center (15,12), (7,11)) = 9 > 7 (0-risk freebie at center)
+    //   manhattan(western interior (11..14, 11) or (11..13, 12), (7,11)) = 4..7 <= 7
+    const encWest: EncounterNode = {
+      id: 'enc_west_corridor',
+      speciesId: 'wild_seal_01',
+      pos: { x: 7, y: 11 },
+      tier: 'common',
+      aiState: 'idle',
+      aggroRadius: 6,
+      resolved: false,
+    };
+    const riskedFloor = deepFreeze(
+      buildCustom2FFloor({
+        width: 28,
+        height: 18,
+        rooms: baseRooms,
+        carve: carveCloister,
+        playerPos: { x: 2, y: 2 },
+        stairsPos: { x: 23, y: 11 },
+        encounters: [encWest],
+      }),
+    );
+
+    const braziers = createSteleBraziers(riskedFloor);
+    expect(braziers).toHaveLength(1);
+    const brazier = braziers[0];
+    expect(brazier).toBeDefined();
+    if (brazier === undefined) return;
+    expect(brazier.roomId).toBe(1);
+    // Must stay strict interior (tier 0), non-doorway, and manhattan >= 2 from encounter
+    expect(brazier.pos.x).toBeGreaterThan(elongatedRoom.x);
+    expect(brazier.pos.x).toBeLessThan(elongatedRoom.x + elongatedRoom.width - 1);
+    expect(brazier.pos.y).toBeGreaterThan(elongatedRoom.y);
+    expect(brazier.pos.y).toBeLessThan(elongatedRoom.y + elongatedRoom.height - 1);
+    expect(isDoorwayTileInRoom(riskedFloor, elongatedRoom, brazier.pos.x, brazier.pos.y)).toBe(false);
+    expect(manhattan(brazier.pos, encWest.pos)).toBeGreaterThanOrEqual(2);
+    expect(manhattan(brazier.pos, encWest.pos)).toBeLessThanOrEqual(STELE_BRAZIER_ALERT_RADIUS);
+
+    // Igniting MUST alert enc_west_corridor (zero freebie!)
+    const ignited = igniteSteleBrazier(
+      { ...riskedFloor, playerPos: brazier.pos },
+      braziers,
+      brazier.pos,
+    );
+    expect(ignited.ignitedId).toBe(brazier.id);
+    expect(ignited.alertedIds).toEqual(['enc_west_corridor']);
+
+    // Case A2: Active trap at (9, 11) blocks the only corridor to (7, 11).
+    // Western interior tiles have manhattan <= 7 but are obstacle-blocked, so placement
+    // must NOT shift off the canonical center tile (15, 12).
+    const trapBlockedFloor = deepFreeze(
+      buildCustom2FFloor({
+        width: 28,
+        height: 18,
+        rooms: baseRooms,
+        carve: carveCloister,
+        playerPos: { x: 2, y: 2 },
+        stairsPos: { x: 23, y: 11 },
+        encounters: [encWest],
+        traps: [
+          {
+            id: 'trap_block_west',
+            pos: { x: 9, y: 11 },
+            kind: 'spike_plate',
+            triggered: false,
+            disarmed: false,
+            visible: true,
+          },
+        ],
+      }),
+    );
+    const trapBlockedBraziers = createSteleBraziers(trapBlockedFloor);
+    expect(trapBlockedBraziers).toHaveLength(1);
+    expect(trapBlockedBraziers[0]?.pos).toEqual({ x: 15, y: 12 });
+    expect(
+      isDoorwayTileInRoom(
+        trapBlockedFloor,
+        elongatedRoom,
+        trapBlockedBraziers[0]?.pos.x ?? -1,
+        trapBlockedBraziers[0]?.pos.y ?? -1,
+      ),
+    ).toBe(false);
+
+    // Case A3: Encounter at (3, 11) is ONLY within alertRadius=7 of west doorway (10, 11)
+    // (manhattan=7); every safe non-doorway tile in Room 1 has manhattan >= 8.
+    // Placement must NEVER degrade onto doorway (10, 11); it stays on center (15, 12).
+    const doorwayOnlyFloor = deepFreeze(
+      buildCustom2FFloor({
+        width: 28,
+        height: 18,
+        rooms: baseRooms,
+        carve: carveCloister,
+        playerPos: { x: 2, y: 2 },
+        stairsPos: { x: 23, y: 11 },
+        encounters: [
+          {
+            id: 'enc_doorway_only',
+            speciesId: 'wild_seal_01',
+            pos: { x: 3, y: 11 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 6,
+            resolved: false,
+          },
+        ],
+      }),
+    );
+    const doorwayOnlyBraziers = createSteleBraziers(doorwayOnlyFloor);
+    expect(doorwayOnlyBraziers).toHaveLength(1);
+    expect(doorwayOnlyBraziers[0]?.pos).toEqual({ x: 15, y: 12 });
+    expect(
+      isDoorwayTileInRoom(
+        doorwayOnlyFloor,
+        elongatedRoom,
+        doorwayOnlyBraziers[0]?.pos.x ?? -1,
+        doorwayOnlyBraziers[0]?.pos.y ?? -1,
+      ),
+    ).toBe(false);
+  });
+
+  it('[WORLD-AUD-4.11] prioritizes zero-freebie subset selection over meetsTripleSep instead of swapping in a 0-risk freebie room', () => {
+    // 4 eligible normal rooms {A=1, B=2, C=3, D=4}:
+    // - A=(8,3), B=(14,3), C=(8,15) all have alertable idle encounters (0 freebies),
+    //   with minPairDist({A,B,C}) = d(A,B) = 6 < 7 (meetsTripleSep = 1).
+    // - D=(29,15) has 0 encounters (freebie), making {A,C,D} (minPairDist=12) and
+    //   {B,C,D} (minPairDist=18) satisfy meetsTripleSep = 0 at the cost of 1 freebie.
+    // Freebie avoidance must outrank meetsTripleSep: NEVER swap in freebie room D!
+    // Because Nit #4 enforces minPairDist >= 7 whenever 3 braziers are placed,
+    // preferring {A,B,C} (minPairDist=6) over {B,C,D} cleanly degrades to 2 risked
+    // braziers from {A,B,C} with 0 freebies and manhattan >= 7.
+    const floor = deepFreeze(
+      buildCustom2FFloor({
+        width: 36,
+        height: 22,
+        rooms: [
+          { id: 0, x: 1, y: 1, width: 3, height: 3, center: { x: 2, y: 2 }, kind: 'spawn' },
+          { id: 1, x: 6, y: 1, width: 5, height: 5, center: { x: 8, y: 3 }, kind: 'normal' },
+          { id: 2, x: 12, y: 1, width: 5, height: 5, center: { x: 14, y: 3 }, kind: 'normal' },
+          { id: 3, x: 6, y: 13, width: 5, height: 5, center: { x: 8, y: 15 }, kind: 'normal' },
+          { id: 4, x: 27, y: 13, width: 5, height: 5, center: { x: 29, y: 15 }, kind: 'normal' },
+          { id: 5, x: 27, y: 1, width: 4, height: 4, center: { x: 28, y: 2 }, kind: 'stairs' },
+        ],
+        carve: (setTile) => {
+          setTile(4, 2, 'corridor');
+          setTile(5, 2, 'corridor');
+          setTile(5, 3, 'corridor');
+          setTile(11, 3, 'corridor');
+          for (let x = 17; x <= 26; x++) setTile(x, 3, 'corridor');
+          setTile(26, 2, 'corridor');
+          for (let y = 6; y <= 12; y++) setTile(8, y, 'corridor');
+          for (let x = 11; x <= 26; x++) setTile(x, 15, 'corridor');
+        },
+        playerPos: { x: 2, y: 2 },
+        stairsPos: { x: 28, y: 2 },
+        encounters: [
+          {
+            id: 'enc_room_a',
+            speciesId: 'wild_seal_01',
+            pos: { x: 8, y: 1 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 6,
+            resolved: false,
+          },
+          {
+            id: 'enc_room_b',
+            speciesId: 'wild_seal_01',
+            pos: { x: 14, y: 1 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 6,
+            resolved: false,
+          },
+          {
+            id: 'enc_room_c',
+            speciesId: 'wild_echo_01',
+            pos: { x: 8, y: 17 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 6,
+            resolved: false,
+          },
+        ],
+      }),
+    );
+
+    const braziers = createSteleBraziers(floor);
+    expect(braziers.length).toBeGreaterThanOrEqual(2);
+    // Freebie room D (roomId=4) must NEVER be selected
+    const chosenRoomIds = braziers.map((b) => b.roomId);
+    expect(chosenRoomIds).not.toContain(4);
+    for (const id of chosenRoomIds) {
+      expect([1, 2, 3]).toContain(id);
+    }
+    // Every selected brazier must alert >= 1 encounter on ignition (0 freebies)
+    for (const b of braziers) {
+      const ignited = igniteSteleBrazier(
+        { ...floor, playerPos: b.pos },
+        braziers,
+        b.pos,
+      );
+      expect(ignited.ignitedId).toBe(b.id);
+      expect(
+        ignited.alertedIds.length,
+        `brazier ${b.id} in room ${b.roomId} must not be a 0-risk freebie`,
+      ).toBeGreaterThanOrEqual(1);
+    }
+    // Nit #4 separation invariant remains intact
+    for (let i = 0; i < braziers.length - 1; i++) {
+      const a = braziers[i];
+      if (a === undefined) continue;
+      for (let j = i + 1; j < braziers.length; j++) {
+        const b = braziers[j];
+        if (b === undefined) continue;
+        expect(manhattan(a.pos, b.pos)).toBeGreaterThanOrEqual(7);
+      }
+    }
+  });
 });
 
 describe('2F Stele Mist-Brazier — Gameplay Risk-Reward Lifecycle', () => {
