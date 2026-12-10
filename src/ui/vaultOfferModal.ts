@@ -17,6 +17,7 @@ import type { VaultPromptView } from './viewModel';
 
 export interface VaultOfferModalCallbacks {
   readonly onChoose: (choice: VaultChoice) => void;
+  readonly onUiSound?: (variant: 'focus' | 'confirm') => void;
 }
 
 export interface VaultOfferModalController {
@@ -444,14 +445,24 @@ export function mountVaultOfferModal(
       const active = typeof document !== 'undefined' ? document.activeElement : null;
       const activeIndex = focusables.indexOf(active as HTMLButtonElement);
       const insideModal = activeIndex >= 0 || active === dialog;
+      let targetBtn: HTMLButtonElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
           last.focus?.();
+          targetBtn = last;
+        } else {
+          targetBtn = focusables[activeIndex - 1] ?? null;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
         first.focus?.();
+        targetBtn = first;
+      } else {
+        targetBtn = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
+      }
+      if (targetBtn !== null && (focusables.length > 1 || targetBtn !== active)) {
+        callbacks.onUiSound?.('focus');
       }
       return;
     }

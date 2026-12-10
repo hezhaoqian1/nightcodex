@@ -8426,7 +8426,9 @@ export class ExploreScene extends Phaser.Scene {
             !this.shrineOfferModal?.isOpen() &&
             !this.hasPendingRewardOffer() &&
             !this.sanctuaryModal?.isOpen() &&
+            !this.hasPendingSanctuaryOffer() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.hasPendingVaultOffer() &&
             !this.altarOfferModal?.isOpen() &&
             !this.hasPendingAltarOffer() &&
             !this.eliteTrialModal?.isOpen() &&
@@ -8649,6 +8651,10 @@ export class ExploreScene extends Phaser.Scene {
             }
           }
         },
+        onUiSound: (variant) => {
+          this.unlockAudioIfNeeded();
+          this.audio?.playCue?.('ui-click', { variant });
+        },
       });
 
       this.sanctuaryModal = mountSanctuaryModal(this.uiContainer, {
@@ -8666,6 +8672,10 @@ export class ExploreScene extends Phaser.Scene {
             this.dispatch({ type: 'choose_sanctuary', choice });
           }
         },
+        onUiSound: (variant) => {
+          this.unlockAudioIfNeeded();
+          this.audio?.playCue?.('ui-click', { variant });
+        },
       });
 
       this.vaultOfferModal = mountVaultOfferModal(this.uiContainer, {
@@ -8682,6 +8692,10 @@ export class ExploreScene extends Phaser.Scene {
             });
             this.dispatch({ type: 'choose_vault', choice });
           }
+        },
+        onUiSound: (variant) => {
+          this.unlockAudioIfNeeded();
+          this.audio?.playCue?.('ui-click', { variant });
         },
       });
 
@@ -8740,6 +8754,10 @@ export class ExploreScene extends Phaser.Scene {
         },
         onUnlockHighlight: () => {
           this.audio?.playCue?.('unlock-chime');
+        },
+        onUiSound: (variant) => {
+          this.unlockAudioIfNeeded();
+          this.audio?.playCue?.('ui-click', { variant });
         },
       });
 
@@ -11265,7 +11283,9 @@ export class ExploreScene extends Phaser.Scene {
       this.shrineOfferModal?.isOpen() ||
       this.hasPendingRewardOffer() ||
       this.sanctuaryModal?.isOpen() ||
+      this.hasPendingSanctuaryOffer() ||
       this.vaultOfferModal?.isOpen() ||
+      this.hasPendingVaultOffer() ||
       this.altarOfferModal?.isOpen() ||
       this.hasPendingAltarOffer() ||
       this.eliteTrialModal?.isOpen() ||
@@ -11873,7 +11893,9 @@ export class ExploreScene extends Phaser.Scene {
       this.shrineOfferModal?.isOpen() ||
       this.hasPendingRewardOffer() ||
       this.sanctuaryModal?.isOpen() ||
+      this.hasPendingSanctuaryOffer() ||
       this.vaultOfferModal?.isOpen() ||
+      this.hasPendingVaultOffer() ||
       this.altarOfferModal?.isOpen() ||
       this.hasPendingAltarOffer() ||
       this.eliteTrialModal?.isOpen() ||
@@ -12471,8 +12493,12 @@ export class ExploreScene extends Phaser.Scene {
     const chronicleOpen = this.chronicleModal?.isOpen() === true;
     const settlementOpen = this.settlementOverlay?.isOpen() === true;
     const shrineOfferOpen = this.shrineOfferModal?.isOpen() === true;
-    const sanctuaryOpen = this.sanctuaryModal?.isOpen() === true;
-    const vaultOpen = this.vaultOfferModal?.isOpen() === true;
+    const sanctuaryModalOpen = this.sanctuaryModal?.isOpen() === true;
+    const vaultModalOpen = this.vaultOfferModal?.isOpen() === true;
+    const sanctuaryOpen = sanctuaryModalOpen || this.hasPendingSanctuaryOffer();
+    const vaultOpen = vaultModalOpen || this.hasPendingVaultOffer();
+    const higherOverlayOpen =
+      codexOpen || chronicleOpen || settlementOpen || this.isBaseCampBlocking();
     const altarOpen = this.altarOfferModal?.isOpen() === true;
     const eliteTrialOpen =
       this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
@@ -12517,13 +12543,13 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    if (vaultOpen) {
+    if (vaultOpen && !higherOverlayOpen) {
       this.clearHeldMovement();
       if (isKeyC) {
         event.preventDefault();
         return;
       }
-      if (!event.repeat && !this.isPreview) {
+      if (vaultModalOpen && !event.repeat && !this.isPreview) {
         if (event.code === 'Digit1' || event.code === 'Numpad1') {
           event.preventDefault();
           this.audio?.playCue?.('ui-click', { variant: 'confirm' });
@@ -12563,13 +12589,13 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    if (sanctuaryOpen) {
+    if (sanctuaryOpen && !higherOverlayOpen) {
       this.clearHeldMovement();
       if (isKeyC) {
         event.preventDefault();
         return;
       }
-      if (!event.repeat && !this.isPreview) {
+      if (sanctuaryModalOpen && !event.repeat && !this.isPreview) {
         if (event.code === 'Digit1' || event.code === 'Numpad1') {
           event.preventDefault();
           this.audio?.playCue?.('ui-click', { variant: 'confirm' });
@@ -14309,6 +14335,7 @@ export class ExploreScene extends Phaser.Scene {
       this.stageSwitchLockRemainingSec = 0;
       this.bossStageDirector.reset();
       this.vfx.clearPendingExternalFlashes?.();
+      this.hud?.closeMixer?.();
       this.battleEntrance.start({
         isBoss: nextState.battle.isBoss,
         reducedMotion: this.reducedMotion,
