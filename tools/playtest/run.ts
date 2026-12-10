@@ -17,7 +17,9 @@ import {
   SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
   effectiveHzFromMedianMs,
+  isLowHzFramePacing,
   launchManagedChrome,
+  resolveEffectiveMeasuredHz,
   resolvePlaytestEnvironment,
   sleep,
   startViteServer,
@@ -57,6 +59,7 @@ import {
   waitForBlitStationary,
   type FramePacingSummary,
   type LongTaskSummary,
+  type PerfSpikeAttribution,
   type WalkSampleMetrics,
 } from './probe';
 import {
@@ -911,30 +914,27 @@ export function validateCampaignCrossMotionBattleEntries(
 export function hasConstituentLowHz(
   run: Pick<PlaythroughSummary, 'framePacing' | 'reloadSegments' | 'battleEntries'>,
 ): boolean {
-  if (run.framePacing.effectiveHz > 0 && run.framePacing.effectiveHz < CANONICAL_MIN_60HZ) {
+  if (isLowHzFramePacing(run.framePacing)) {
     return true;
   }
   if (run.reloadSegments !== undefined) {
-    const pre = run.reloadSegments.preReload.effectiveHz;
-    const post = run.reloadSegments.postReload.effectiveHz;
-    if ((pre > 0 && pre < CANONICAL_MIN_60HZ) || (post > 0 && post < CANONICAL_MIN_60HZ)) {
+    if (
+      isLowHzFramePacing(run.reloadSegments.preReload) ||
+      isLowHzFramePacing(run.reloadSegments.postReload)
+    ) {
       return true;
     }
   }
   for (const entry of run.battleEntries) {
-    const segHz =
-      entry.segmentEffectiveHz !== undefined &&
-      Number.isFinite(entry.segmentEffectiveHz) &&
-      entry.segmentEffectiveHz > 0
-        ? Math.round(entry.segmentEffectiveHz)
-        : entry.segmentMedianMs !== undefined &&
-            Number.isFinite(entry.segmentMedianMs) &&
-            entry.segmentMedianMs > 0
-          ? effectiveHzFromMedianMs(entry.segmentMedianMs)
-          : 0;
+    const segHz = resolveEffectiveMeasuredHz({
+      medianMs: entry.segmentMedianMs,
+      effectiveHz: entry.segmentEffectiveHz,
+    });
     const ownHz =
-      entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ
-        ? effectiveHzFromMedianMs(entry.medianMs)
+      entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
+      Number.isFinite(entry.medianMs) &&
+      entry.medianMs > 0
+        ? resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: entry.effectiveHz })
         : 0;
     if ((segHz > 0 && segHz < CANONICAL_MIN_60HZ) || (ownHz > 0 && ownHz < CANONICAL_MIN_60HZ)) {
       return true;
@@ -949,11 +949,49 @@ export function formatFramePacingLine(
   screenshotsEnabled = false,
 ): string {
   const lowHzSuffix =
-    constituentLowHz || (fp.effectiveHz > 0 && fp.effectiveHz < CANONICAL_MIN_60HZ)
+    constituentLowHz || isLowHzFramePacing(fp)
       ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
       : '';
   const shotsSuffix = screenshotsEnabled ? ` ${SHOTS_ON_NON_COMPARABLE_TAG}` : '';
   return `  rAF: frames=${fp.totalFrames} medianMs=${fp.medianMs}ms effectiveHz=${fp.effectiveHz}Hz max=${fp.maxFrameMs}ms p95=${fp.p95Ms}ms p99=${fp.p99Ms}ms >20ms=${fp.over20ms} >33.3ms=${fp.over33ms} >50ms=${fp.over50ms}${lowHzSuffix}${shotsSuffix} | relJank: dropped(>1.5xMedian)=${fp.droppedFramesVsMedian} maxExcessOverMedian=${fp.maxExcessOverMedianMs}ms (bootMax=${fp.bootMaxFrameMs}ms)`;
+}
+
+function formatPerfAttributionItem(durationMs: number, attr: PerfSpikeAttribution): string {
+  const floorPart = attr.floor !== null ? `F${attr.floor}` : 'F?';
+  const stepPart = attr.step !== null ? ` step=${attr.step}` : '';
+  const screenPart =
+    attr.screen === 'battle' && attr.battleTurn !== null && attr.battleTurn !== undefined
+      ? ` screen=battle(T${attr.battleTurn})`
+      : ` screen=${attr.screen}`;
+  const keyPart =
+    attr.lastKey !== null
+      ? ` key=${attr.lastKey}${attr.msSinceLastKey !== null && Number.isFinite(attr.msSinceLastKey) ? `+${attr.msSinceLastKey}ms` : ''}`
+      : '';
+  const whisperPart =
+    attr.whisper !== null && attr.whisper.length > 0
+      ? ` whisper=${JSON.stringify(attr.whisper)}`
+      : '';
+  return `${durationMs}ms @ ${floorPart}${stepPart}${screenPart}${keyPart}${whisperPart}`;
+}
+
+export function formatPerfAttributionLines(
+  fp: Pick<FramePacingSummary, 'slowFramesOver50ms'>,
+  lt: Pick<LongTaskSummary, 'gameplayEvents'>,
+): readonly string[] {
+  const lines: string[] = [];
+  if (Array.isArray(lt.gameplayEvents) && lt.gameplayEvents.length > 0) {
+    const items = lt.gameplayEvents
+      .map((ev) => formatPerfAttributionItem(ev.durationMs, ev))
+      .join('; ');
+    lines.push(`  longTaskAttribution: [${items}]`);
+  }
+  if (Array.isArray(fp.slowFramesOver50ms) && fp.slowFramesOver50ms.length > 0) {
+    const items = fp.slowFramesOver50ms
+      .map((ev) => formatPerfAttributionItem(ev.deltaMs, ev))
+      .join('; ');
+    lines.push(`  slowFrameAttribution: [${items}]`);
+  }
+  return lines;
 }
 
 export function formatBattleEntryLine(
@@ -990,8 +1028,8 @@ export function formatReloadSegmentsLine(
 ): string {
   const pre = segs.preReload;
   const post = segs.postReload;
-  const preLowHz = pre.effectiveHz > 0 && pre.effectiveHz < CANONICAL_MIN_60HZ;
-  const postLowHz = post.effectiveHz > 0 && post.effectiveHz < CANONICAL_MIN_60HZ;
+  const preLowHz = isLowHzFramePacing(pre);
+  const postLowHz = isLowHzFramePacing(post);
   const lowHzSuffix = preLowHz || postLowHz ? ` ${LOW_HZ_NON_COMPARABLE_TAG}` : '';
   const shotsSuffix = drift?.screenshotsEnabled === true ? ` ${SHOTS_ON_NON_COMPARABLE_TAG}` : '';
   const driftPart =
@@ -1011,9 +1049,19 @@ export function formatPlaythroughIntegrityLine(
     | 'battleCheckpointsChecked'
     | 'screenshotsEnabled'
     | 'screenshots'
-  >,
+  > &
+    Partial<Pick<PlaythroughSummary, 'uiLayoutCheckpointsSampled'>>,
 ): string {
-  return `  integrity: browserErrors=${run.errors.length} desyncErrors=${run.desyncErrors.length} chasePillLeaks=${run.battleChasePillLeaks}/${run.battleCheckpointsChecked} screenshotsEnabled=${String(run.screenshotsEnabled)}${run.warnings.length > 0 ? ` favicon404Warnings=${run.warnings.length}` : ''}${run.screenshots.length > 0 ? ` screenshots=${run.screenshots.length}` : ''}`;
+  const layoutCheckpointsPart =
+    run.uiLayoutCheckpointsSampled !== undefined
+      ? ` layoutCheckpoints=${run.uiLayoutCheckpointsSampled.length}${
+          run.uiLayoutCheckpointsSampled.length === 1 &&
+          run.uiLayoutCheckpointsSampled[0] === 'final-dom'
+            ? '(final-dom only)'
+            : ''
+        }`
+      : '';
+  return `  integrity: browserErrors=${run.errors.length} desyncErrors=${run.desyncErrors.length} chasePillLeaks=${run.battleChasePillLeaks}/${run.battleCheckpointsChecked} screenshotsEnabled=${String(run.screenshotsEnabled)}${layoutCheckpointsPart}${run.warnings.length > 0 ? ` favicon404Warnings=${run.warnings.length}` : ''}${run.screenshots.length > 0 ? ` screenshots=${run.screenshots.length}` : ''}`;
 }
 
 export function formatWalkBurstHeaderLine(
@@ -1030,10 +1078,9 @@ export function formatWalkBurstHeaderLine(
     | 'desyncErrors'
   >,
 ): string {
-  const lowHzTag =
-    burst.framePacing.effectiveHz > 0 && burst.framePacing.effectiveHz < CANONICAL_MIN_60HZ
-      ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
-      : '';
+  const lowHzTag = isLowHzFramePacing(burst.framePacing)
+    ? ` ${LOW_HZ_NON_COMPARABLE_TAG}`
+    : '';
   const ltPart =
     burst.longTasks !== undefined ? ` | lt=${burst.longTasks.gameplayCount}` : '';
   return `[seed=${burst.seed} | motion=${burst.motion}] ${burst.passed ? 'PASS' : 'FAIL'} | dir=${String(burst.corridorDir)} (maxSafe=${burst.corridorMaxTiles}) | rAF=${burst.framePacing.effectiveHz}Hz (median=${burst.framePacing.medianMs}ms, max=${burst.framePacing.maxFrameMs}ms)${lowHzTag}${ltPart} | errors=${burst.errors.length} | desync=${burst.desyncErrors.length}`;
@@ -1064,7 +1111,7 @@ export function collectSuiteHzSamples(
   for (const wb of walkBursts) {
     samples.push({
       label: `walkBurst(seed=${wb.seed},${wb.motion})`,
-      effectiveHz: wb.framePacing.effectiveHz,
+      effectiveHz: resolveEffectiveMeasuredHz(wb.framePacing),
     });
   }
   for (const r of runs) {
@@ -1072,46 +1119,191 @@ export function collectSuiteHzSamples(
       samples.push(
         {
           label: `${r.runLabel}/preReload`,
-          effectiveHz: r.reloadSegments.preReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(r.reloadSegments.preReload),
         },
         {
           label: `${r.runLabel}/postReload`,
-          effectiveHz: r.reloadSegments.postReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(r.reloadSegments.postReload),
         },
       );
     } else {
-      samples.push({ label: r.runLabel, effectiveHz: r.framePacing.effectiveHz });
+      samples.push({
+        label: r.runLabel,
+        effectiveHz: resolveEffectiveMeasuredHz(r.framePacing),
+      });
     }
     for (const entry of r.battleEntries ?? []) {
       if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
-        const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
+        const ownHz =
+          Number.isFinite(entry.medianMs) && entry.medianMs > 0
+            ? resolveEffectiveMeasuredHz({
+                medianMs: entry.medianMs,
+                effectiveHz: entry.effectiveHz,
+              })
+            : 0;
         samples.push({
           label: `${r.runLabel}/battle#${entry.battleIndex}`,
           effectiveHz: ownHz,
         });
       }
-      if (
-        entry.segmentEffectiveHz !== undefined &&
-        Number.isFinite(entry.segmentEffectiveHz) &&
-        entry.segmentEffectiveHz > 0
-      ) {
+      const segHz = resolveEffectiveMeasuredHz({
+        medianMs: entry.segmentMedianMs,
+        effectiveHz: entry.segmentEffectiveHz,
+      });
+      if (segHz > 0) {
         samples.push({
           label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
-          effectiveHz: Math.round(entry.segmentEffectiveHz),
-        });
-      } else if (
-        entry.segmentMedianMs !== undefined &&
-        Number.isFinite(entry.segmentMedianMs) &&
-        entry.segmentMedianMs > 0
-      ) {
-        samples.push({
-          label: `${r.runLabel}/battle#${entry.battleIndex}/seg`,
-          effectiveHz: effectiveHzFromMedianMs(entry.segmentMedianMs),
+          effectiveHz: segHz,
         });
       }
     }
   }
   return samples;
+}
+
+function tokenizeShellArgs(rawArgs: string): {
+  readonly tokens: readonly string[];
+  readonly error?: string;
+} {
+  const tokens: string[] = [];
+  let current = '';
+  let hasToken = false;
+  let inQuote: '"' | "'" | null = null;
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const ch = rawArgs[i]!;
+    if (inQuote !== null) {
+      if (ch === inQuote) {
+        inQuote = null;
+      } else if (inQuote === '"' && ch === '\\' && i + 1 < rawArgs.length) {
+        const next = rawArgs[i + 1]!;
+        if (next === '"' || next === '\\') {
+          current += next;
+          i += 1;
+        } else {
+          current += ch;
+        }
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = '';
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (inQuote !== null) {
+    return { tokens, error: `unterminated ${inQuote} quote` };
+  }
+  if (hasToken) {
+    tokens.push(current);
+  }
+  return { tokens };
+}
+
+export function auditPlaytestDocSyntax(
+  docText: string,
+  diskPngNames: readonly string[],
+): readonly string[] {
+  const errors: string[] = [];
+  const normalizedDoc = docText.replace(/\\[ \t]*\r?\n[ \t]*/g, ' ');
+  const windowsDrivePathRe = /[A-Za-z]:[\\/]/;
+  const posixWorkstationPathRe = /(?:^|[\s=`"'])\/(?:tmp|Users|home|var|etc|mnt)(?:\/|$|[\s`"'])/;
+
+  const cmdMatches = Array.from(normalizedDoc.matchAll(/tools\/playtest\/run\.ts([^\n`]*)/g));
+  for (const match of cmdMatches) {
+    const rawArgs = (match[1] ?? '').trim();
+    const cmdText = match[0].trim();
+    const rawHasWindowsDrive = windowsDrivePathRe.test(rawArgs);
+    const rawHasPosixAbs = posixWorkstationPathRe.test(rawArgs);
+    if (rawHasWindowsDrive) {
+      errors.push(`non-portable Windows drive path in CLI command: ${cmdText}`);
+    }
+    if (rawHasPosixAbs) {
+      errors.push(`non-portable POSIX workstation path in CLI command: ${cmdText}`);
+    }
+    const tokenized = tokenizeShellArgs(rawArgs);
+    if (tokenized.error !== undefined) {
+      errors.push(`CLI command syntax error (${tokenized.error}): ${cmdText}`);
+      continue;
+    }
+    for (const token of tokenized.tokens) {
+      if (!rawHasWindowsDrive && windowsDrivePathRe.test(token)) {
+        errors.push(`non-portable Windows drive path in CLI arg "${token}": ${cmdText}`);
+      }
+      if (!rawHasPosixAbs && posixWorkstationPathRe.test(token)) {
+        errors.push(`non-portable POSIX workstation path in CLI arg "${token}": ${cmdText}`);
+      }
+    }
+    try {
+      parseCliArgs(tokenized.tokens);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`CLI command failed parseCliArgs (${msg}): ${cmdText}`);
+    }
+  }
+
+  const docPngExact = new Set<string>();
+  const docPngLower = new Map<string, string>();
+  for (const m of docText.matchAll(/([a-z0-9_-]+\.png)/gi)) {
+    const name = m[1]!;
+    docPngExact.add(name);
+    const lower = name.toLowerCase();
+    const existing = docPngLower.get(lower);
+    if (existing !== undefined && existing !== name) {
+      errors.push(`doc PNG case collision: "${existing}" vs "${name}"`);
+    } else {
+      docPngLower.set(lower, name);
+    }
+  }
+
+  const diskPngExact = new Set<string>();
+  const diskPngLower = new Map<string, string>();
+  for (const rawName of diskPngNames) {
+    if (!rawName.toLowerCase().endsWith('.png')) {
+      continue;
+    }
+    diskPngExact.add(rawName);
+    const lower = rawName.toLowerCase();
+    const existing = diskPngLower.get(lower);
+    if (existing !== undefined && existing !== rawName) {
+      errors.push(`disk PNG case collision: "${existing}" vs "${rawName}"`);
+    } else {
+      diskPngLower.set(lower, rawName);
+    }
+  }
+
+  for (const docName of Array.from(docPngExact).sort()) {
+    if (!diskPngExact.has(docName)) {
+      const caseMatch = diskPngLower.get(docName.toLowerCase());
+      if (caseMatch !== undefined) {
+        errors.push(`PNG casing mismatch between doc "${docName}" and disk "${caseMatch}"`);
+      } else {
+        errors.push(`doc referenced PNG missing on disk: "${docName}"`);
+      }
+    }
+  }
+  for (const diskName of Array.from(diskPngExact).sort()) {
+    if (!docPngExact.has(diskName)) {
+      const caseMatch = docPngLower.get(diskName.toLowerCase());
+      if (caseMatch === undefined) {
+        errors.push(`orphan PNG on disk not referenced in doc: "${diskName}"`);
+      }
+    }
+  }
+
+  return errors;
 }
 
 function printPlaythroughSummary(r: PlaythroughSummary): void {
@@ -1127,6 +1319,9 @@ function printPlaythroughSummary(r: PlaythroughSummary): void {
   console.log(
     `  longTasks: gameplay=${r.longTasks.gameplayCount} (max=${r.longTasks.gameplayMaxMs}ms, total=${r.longTasks.gameplayTotalMs}ms) | boot=${r.longTasks.bootCount} (max=${r.longTasks.bootMaxMs}ms)`,
   );
+  for (const attrLine of formatPerfAttributionLines(r.framePacing, r.longTasks)) {
+    console.log(attrLine);
+  }
   if (r.reloadSegments !== undefined) {
     console.log(
       formatReloadSegmentsLine(r.reloadSegments, {
@@ -1346,6 +1541,12 @@ function printHumanReport(report: FullPlaytestReport): void {
       console.log(
         `  continuous-hold: tiles=${String(c.tilesWalked)} activeFrames=${c.activeFrames} mean=${c.meanPxPerFrame}px max=${c.maxPxPerFrame}px zeroMove=${c.zeroMoveFrames} snap(>=${c.snapThresholdPx}px)=${c.snapFrames} selfShifts=${c.selfShiftCount} rebuilds=${c.cacheFullRebuilds} deltas=[${c.frameDeltasPx.join(', ')}]`,
       );
+    }
+    for (const attrLine of formatPerfAttributionLines(
+      wb.framePacing,
+      wb.longTasks ?? EMPTY_LONG_TASK_SUMMARY,
+    )) {
+      console.log(attrLine);
     }
     for (const err of wb.errors) {
       console.log(`  ! [${err.source}] ${err.message}${err.detail ? ` (${err.detail})` : ''}`);

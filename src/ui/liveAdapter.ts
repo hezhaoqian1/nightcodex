@@ -10746,6 +10746,9 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'trap_triggered',
   'corrode_tide_surge',
   'fled',
+]);
+
+const SECONDARY_HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'shield_broken',
 ]);
 
@@ -11020,6 +11023,14 @@ function formatLatestWhisper(
       (!HEADLINE_EVENT_TYPES.has(ev.type) &&
         !(ev.type === 'action_ignored' && HEADLINE_ACTION_IGNORED_REASONS.has(ev.reason)))
     ) {
+      continue;
+    }
+    const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);
+    if (line !== null) return line;
+  }
+  for (let i = lastEvents.length - 1; i >= 0; i--) {
+    const ev = lastEvents[i];
+    if (!isRecord(ev) || !SECONDARY_HEADLINE_EVENT_TYPES.has(ev.type)) {
       continue;
     }
     const line = formatWhisperForEvent(ev, state, index, prefix, partyUnchangedOnPact);

@@ -2413,7 +2413,7 @@ function skillCanAttemptWeaknessWithoutAttackEventForSave(skill: SkillDef): bool
 
 function memberHasPassiveWeaknessTriggerForSave(
   memberSkillIds: readonly unknown[],
-  trigger: 'on_break' | 'on_enter',
+  trigger: 'on_break' | 'on_enter' | 'on_turn_end',
   effectiveSkillsById: ReadonlyMap<string, SkillDef>,
 ): boolean {
   for (const sid of memberSkillIds) {
@@ -2444,6 +2444,44 @@ function memberHasPassiveWeaknessTriggerForSave(
   return false;
 }
 
+function memberHasOnHitWeaknessPassiveAgainstBossForSave(
+  memberSkillIds: readonly unknown[],
+  hitByBoss: boolean,
+  effectiveSkillsById: ReadonlyMap<string, SkillDef>,
+): boolean {
+  for (const sid of memberSkillIds) {
+    if (typeof sid !== 'string') {
+      continue;
+    }
+    const pDef = effectiveSkillsById.get(sid);
+    if (
+      pDef === undefined ||
+      pDef.trigger !== 'on_hit' ||
+      !Array.isArray(pDef.effects) ||
+      pDef.effects.length === 0
+    ) {
+      continue;
+    }
+    for (const eff of pDef.effects) {
+      if (
+        eff.kind === 'apply_status' &&
+        eff.statusId === 'weakness' &&
+        eff.stacks > 0 &&
+        eff.target !== 'self' &&
+        eff.target !== 'ally_all'
+      ) {
+        if (hitByBoss || pDef.target === 'enemy_all' || eff.target === 'enemy_all') {
+          return true;
+        }
+      }
+    }
+    if (pDef.cost.type === 'none') {
+      break;
+    }
+  }
+  return false;
+}
+
 function memberHasPureStripShieldSkillForSave(
   skillIds: readonly unknown[],
   allowedTriggers: readonly SkillDef['trigger'][],
@@ -2469,6 +2507,59 @@ function memberHasPureStripShieldSkillForSave(
   return false;
 }
 
+function memberHasUnconditionalOnHitPassiveForSave(
+  memberSkillIds: readonly unknown[],
+  effectiveSkillsById: ReadonlyMap<string, SkillDef>,
+): boolean {
+  for (const sid of memberSkillIds) {
+    if (typeof sid !== 'string') {
+      continue;
+    }
+    const pDef = effectiveSkillsById.get(sid);
+    if (
+      pDef !== undefined &&
+      pDef.trigger === 'on_hit' &&
+      Array.isArray(pDef.effects) &&
+      pDef.effects.length > 0 &&
+      pDef.cost.type === 'none'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function memberHasOnHitPureStripAgainstBossForSave(
+  memberSkillIds: readonly unknown[],
+  hitByBoss: boolean,
+  effectiveSkillsById: ReadonlyMap<string, SkillDef>,
+): boolean {
+  for (const sid of memberSkillIds) {
+    if (typeof sid !== 'string') {
+      continue;
+    }
+    const pDef = effectiveSkillsById.get(sid);
+    if (
+      pDef === undefined ||
+      pDef.trigger !== 'on_hit' ||
+      !Array.isArray(pDef.effects) ||
+      pDef.effects.length === 0
+    ) {
+      continue;
+    }
+    const hasStrip =
+      pDef.effect === 'strip_shield' || pDef.effects.some((eff) => eff.kind === 'strip_shield');
+    const hasDamage = pDef.effects.some((eff) => eff.kind === 'damage');
+    if (hasStrip && !hasDamage && (hitByBoss || pDef.target === 'enemy_all')) {
+      return true;
+    }
+    if (pDef.cost.type === 'none') {
+      break;
+    }
+  }
+  return false;
+}
+
 function hasCappedMinWeaknessEvidenceForSave(params: {
   readonly bossUid: string;
   readonly enemyShieldBroken: boolean;
@@ -2481,6 +2572,8 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
   readonly relicSynergyMode: boolean;
   readonly effectiveSkillsById: ReadonlyMap<string, SkillDef>;
   readonly effectiveRelicsById: ReadonlyMap<string, RelicDef>;
+  readonly effectiveAffixesById: ReadonlyMap<string, AffixDef>;
+  readonly bossUltimateIds?: ReadonlySet<string>;
 }): boolean {
   const {
     bossUid,
@@ -2494,6 +2587,8 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
     relicSynergyMode,
     effectiveSkillsById,
     effectiveRelicsById,
+    effectiveAffixesById,
+    bossUltimateIds,
   } = params;
   const memberRecords = partyMembers.filter((m): m is Record<string, unknown> => isPlainRecord(m));
   const partyUidSet = new Set<string>();
@@ -2507,14 +2602,14 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
 
   // Classify prior switches once: a prior active_switched is a forced replacement ONLY if its
   // switched-out fromIndex member fainted before that switch.
-  const priorSwitches: Record<string, unknown>[] = [];
+  const priorSwitches: Array<{ readonly index: number; readonly event: Record<string, unknown> }> = [];
   let hasVoluntarySwitch = false;
   for (let i = 0; i < priorEvents.length; i += 1) {
     const swEv = priorEvents[i];
     if (swEv === undefined || swEv['type'] !== 'active_switched') {
       continue;
     }
-    priorSwitches.push(swEv);
+    priorSwitches.push({ index: i, event: swEv });
     const fromIdx = swEv['fromIndex'];
     const fromRec =
       typeof fromIdx === 'number' && Number.isInteger(fromIdx) ? partyMembers[fromIdx] : undefined;
@@ -2534,24 +2629,382 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
   }
   const hasPriorPactAttempt = priorEvents.some((prevEv) => prevEv['type'] === 'pact_attempted');
 
-  // Active actor UIDs for this turn (current active member + any active member replaced AFTER the interrupt).
-  // Never include arbitrary back-row bench unit_fainted UIDs.
+  // Reconstruct the exact active party member AT THE MOMENT OF INTERRUPT: if any active_switched
+  // occurred in postInterruptEvents, the first such switch's fromIndex was active when the
+  // interrupt fired (NOT end-of-turn activeIndex). Voluntary post-interrupt switches also prove
+  // the player's own turn action had not yet occurred (so the interrupt was not at Player EOT).
   const postInterruptEvents = allEvents.slice(priorEvents.length + 1);
-  const turnActiveActorUids = new Set<string>();
-  const activeRec = partyMembers[activeIndex];
-  if (isPlainRecord(activeRec) && typeof activeRec['uid'] === 'string') {
-    turnActiveActorUids.add(activeRec['uid']);
-  }
-  for (const postEv of postInterruptEvents) {
+  let firstPostSwitchFromUid: string | undefined;
+  let hasPostInterruptVoluntarySwitch = false;
+  for (let pIdx = 0; pIdx < postInterruptEvents.length; pIdx += 1) {
+    const postEv = postInterruptEvents[pIdx];
     if (
-      postEv['type'] === 'active_switched' &&
-      typeof postEv['fromIndex'] === 'number' &&
-      Number.isInteger(postEv['fromIndex'])
+      postEv === undefined ||
+      postEv['type'] !== 'active_switched' ||
+      typeof postEv['fromIndex'] !== 'number' ||
+      !Number.isInteger(postEv['fromIndex'])
     ) {
-      const prevRec = partyMembers[postEv['fromIndex']];
-      if (isPlainRecord(prevRec) && typeof prevRec['uid'] === 'string') {
-        turnActiveActorUids.add(prevRec['uid']);
+      continue;
+    }
+    const prevRec = partyMembers[postEv['fromIndex']];
+    const prevUid =
+      isPlainRecord(prevRec) && typeof prevRec['uid'] === 'string' ? prevRec['uid'] : undefined;
+    if (firstPostSwitchFromUid === undefined && prevUid !== undefined) {
+      firstPostSwitchFromUid = prevUid;
+    }
+    const absIdx = priorEvents.length + 1 + pIdx;
+    const prevFaintedBeforeSwitch =
+      prevUid !== undefined &&
+      allEvents
+        .slice(0, absIdx)
+        .some(
+          (fEv) =>
+            fEv['type'] === 'unit_fainted' && fEv['side'] === 'player' && fEv['uid'] === prevUid,
+        );
+    if (!prevFaintedBeforeSwitch) {
+      hasPostInterruptVoluntarySwitch = true;
+    }
+  }
+  const activeRec = partyMembers[activeIndex];
+  const endActiveUid =
+    isPlainRecord(activeRec) && typeof activeRec['uid'] === 'string' ? activeRec['uid'] : undefined;
+  const interruptActiveUid = firstPostSwitchFromUid ?? endActiveUid;
+  const interruptActiveRec =
+    interruptActiveUid !== undefined ? memberByUid.get(interruptActiveUid) : undefined;
+  const interruptActiveFaintedBeforeInterrupt =
+    interruptActiveUid !== undefined &&
+    priorEvents.some(
+      (fEv) =>
+        fEv['type'] === 'unit_fainted' &&
+        fEv['side'] === 'player' &&
+        fEv['uid'] === interruptActiveUid,
+    );
+  const hasPostInterruptPlayerTurnAction =
+    hasPostInterruptVoluntarySwitch ||
+    postInterruptEvents.some((postEv) => {
+      const postType = postEv['type'];
+      if (postType === 'pact_attempted') {
+        return true;
       }
+      if (
+        postType === 'attack_resolved' &&
+        typeof postEv['actorUid'] === 'string' &&
+        partyUidSet.has(postEv['actorUid']) &&
+        typeof postEv['skillId'] === 'string'
+      ) {
+        const sid = postEv['skillId'];
+        return sid === 'basic_strike' || effectiveSkillsById.get(sid)?.trigger === 'active';
+      }
+      return false;
+    });
+  const hasPostInterruptMainTurnEnemyAction = postInterruptEvents.some((postEv) => {
+    const postType = postEv['type'];
+    if (postType === 'boss_ultimate_unleashed') {
+      return true;
+    }
+    if (
+      postType === 'attack_resolved' &&
+      typeof postEv['actorUid'] === 'string' &&
+      !partyUidSet.has(postEv['actorUid']) &&
+      typeof postEv['skillId'] === 'string'
+    ) {
+      const sid = postEv['skillId'];
+      if (sid === 'basic_strike') {
+        return true;
+      }
+      if (bossUltimateIds !== undefined && bossUltimateIds.has(sid)) {
+        return true;
+      }
+      return effectiveSkillsById.get(sid)?.trigger === 'active';
+    }
+    return false;
+  });
+  const hasPriorEnemyEotEvent = priorEvents.some((prevEv) => {
+    const t = prevEv['type'];
+    if (
+      t === 'status_damage' &&
+      prevEv['statusId'] === 'corrode' &&
+      typeof prevEv['targetUid'] === 'string' &&
+      !partyUidSet.has(prevEv['targetUid'])
+    ) {
+      return true;
+    }
+    if (
+      t === 'attack_resolved' &&
+      typeof prevEv['actorUid'] === 'string' &&
+      !partyUidSet.has(prevEv['actorUid']) &&
+      typeof prevEv['skillId'] === 'string'
+    ) {
+      const sid = prevEv['skillId'];
+      return sid === 'echo_discharge' || effectiveSkillsById.get(sid)?.trigger === 'on_turn_end';
+    }
+    return false;
+  });
+  const hasPriorAnyCorrode = priorEvents.some(
+    (prevEv) => prevEv['type'] === 'status_damage' && prevEv['statusId'] === 'corrode',
+  );
+  const hasPriorNonActivePlayerCorrode = priorEvents.some(
+    (prevEv) =>
+      prevEv['type'] === 'status_damage' &&
+      prevEv['statusId'] === 'corrode' &&
+      typeof prevEv['targetUid'] === 'string' &&
+      partyUidSet.has(prevEv['targetUid']) &&
+      prevEv['targetUid'] !== interruptActiveUid,
+  );
+  const hasPriorFatalActiveCorrode =
+    interruptActiveUid !== undefined &&
+    priorEvents.some(
+      (prevEv) =>
+        prevEv['type'] === 'status_damage' &&
+        prevEv['statusId'] === 'corrode' &&
+        prevEv['targetUid'] === interruptActiveUid &&
+        typeof prevEv['remainingHp'] === 'number' &&
+        prevEv['remainingHp'] <= 0,
+    );
+  const hasPostInterruptActiveCorrode =
+    interruptActiveUid !== undefined &&
+    postInterruptEvents.some(
+      (postEv) =>
+        postEv['type'] === 'status_damage' &&
+        postEv['statusId'] === 'corrode' &&
+        postEv['targetUid'] === interruptActiveUid,
+    );
+  const postInterruptActiveFaintIdx =
+    interruptActiveUid !== undefined
+      ? postInterruptEvents.findIndex(
+          (postEv) =>
+            postEv['type'] === 'unit_fainted' &&
+            postEv['side'] === 'player' &&
+            postEv['uid'] === interruptActiveUid,
+        )
+      : -1;
+  const postInterruptEventsBeforeActiveFaint =
+    postInterruptActiveFaintIdx >= 0
+      ? postInterruptEvents.slice(0, postInterruptActiveFaintIdx)
+      : [];
+  const hasPostInterruptEnemyHitBeforeActiveFaint =
+    interruptActiveUid !== undefined &&
+    postInterruptEventsBeforeActiveFaint.some(
+      (postEv) =>
+        postEv['type'] === 'attack_resolved' &&
+        typeof postEv['actorUid'] === 'string' &&
+        !partyUidSet.has(postEv['actorUid']) &&
+        postEv['targetUid'] === interruptActiveUid &&
+        typeof postEv['damage'] === 'number' &&
+        postEv['damage'] > 0,
+    );
+  const hasPostInterruptStatusDamageBeforeActiveFaint =
+    interruptActiveUid !== undefined &&
+    postInterruptEventsBeforeActiveFaint.some(
+      (postEv) =>
+        postEv['type'] === 'status_damage' &&
+        postEv['targetUid'] === interruptActiveUid &&
+        typeof postEv['damage'] === 'number' &&
+        postEv['damage'] > 0,
+    );
+  const hasOrphanedPostInterruptActiveFaintForActiveSkill =
+    postInterruptActiveFaintIdx >= 0 &&
+    !hasPostInterruptEnemyHitBeforeActiveFaint &&
+    !hasPostInterruptStatusDamageBeforeActiveFaint;
+  const hasOrphanedPostInterruptActiveFaintForEot =
+    postInterruptActiveFaintIdx >= 0 && !hasPostInterruptEnemyHitBeforeActiveFaint;
+  const playerActiveAttacks = priorEvents.filter((prevEv) => {
+    if (
+      prevEv['type'] !== 'attack_resolved' ||
+      typeof prevEv['actorUid'] !== 'string' ||
+      !partyUidSet.has(prevEv['actorUid']) ||
+      typeof prevEv['skillId'] !== 'string'
+    ) {
+      return false;
+    }
+    const sid = prevEv['skillId'];
+    if (sid === 'basic_strike') {
+      return true;
+    }
+    return effectiveSkillsById.get(sid)?.trigger === 'active';
+  });
+  // Per combat.ts:2115-2120, if any switch (voluntary or forced death replacement) occurred before
+  // the interrupt, the newly active member never receives a player active turn on that turn, and
+  // player active actions strictly precede EOT corrode / enemy EOT ticks and cannot be wedged
+  // between a prior lethal enemy hit and its synchronous unit_fainted.
+  const canInterruptActiveUseActiveSkill =
+    priorSwitches.length === 0 &&
+    !hasVoluntarySwitch &&
+    !hasPriorPactAttempt &&
+    !hasPostInterruptPlayerTurnAction &&
+    !hasPriorEnemyEotEvent &&
+    !hasPriorAnyCorrode &&
+    !hasOrphanedPostInterruptActiveFaintForActiveSkill &&
+    playerActiveAttacks.length === 0 &&
+    interruptActiveUid !== undefined &&
+    interruptActiveRec !== undefined &&
+    !interruptActiveFaintedBeforeInterrupt;
+  // Per combat.ts:3403-3570, Player EOT runs strictly after all main-turn enemy active actions /
+  // boss ultimates and active corrode tick, strictly before Enemy EOT / Bench EOT, is skipped if
+  // corrodeTick KOs the active unit (remainingHp <= 0), and cannot be wedged between a prior
+  // lethal event and its synchronous unit_fainted.
+  const canInterruptActiveTriggerPlayerEot =
+    !hasPostInterruptPlayerTurnAction &&
+    !hasPostInterruptMainTurnEnemyAction &&
+    !hasPriorEnemyEotEvent &&
+    !hasPriorNonActivePlayerCorrode &&
+    !hasPriorFatalActiveCorrode &&
+    !hasPostInterruptActiveCorrode &&
+    !hasOrphanedPostInterruptActiveFaintForEot &&
+    interruptActiveUid !== undefined &&
+    interruptActiveRec !== undefined &&
+    !interruptActiveFaintedBeforeInterrupt;
+
+  const hasScopedUnscopedOnHitWeaknessForSave = (
+    actorRec: Record<string, unknown>,
+    skillElement: unknown,
+  ): boolean => {
+    const actorClan = typeof actorRec['clan'] === 'string' ? actorRec['clan'] : undefined;
+    const resolvedSkillElement =
+      typeof skillElement === 'string'
+        ? skillElement
+        : typeof actorRec['element'] === 'string'
+          ? actorRec['element']
+          : undefined;
+    const matchesTrigger = (trig: {
+      readonly hook: string;
+      readonly triggerStatusId?: string;
+      readonly clanFilter?: string;
+      readonly elementFilter?: string;
+      readonly op: {
+        readonly op: string;
+        readonly target?: string;
+        readonly statusId?: string;
+        readonly stacks?: number;
+      };
+    }): boolean =>
+      trig.hook === 'on_hit' &&
+      (trig.triggerStatusId === undefined || trig.triggerStatusId.trim().length === 0) &&
+      (trig.clanFilter === undefined || trig.clanFilter === actorClan) &&
+      (trig.elementFilter === undefined || trig.elementFilter === resolvedSkillElement) &&
+      trig.op.target === 'enemy' &&
+      typeof trig.op.stacks === 'number' &&
+      trig.op.stacks > 0 &&
+      (trig.op.op === 'apply_weakness' ||
+        (trig.op.op === 'apply_status' &&
+          typeof trig.op.statusId === 'string' &&
+          trig.op.statusId.trim() === 'weakness'));
+
+    for (const r of relics) {
+      if (!isPlainRecord(r) || r['active'] !== true || typeof r['id'] !== 'string') {
+        continue;
+      }
+      const def = effectiveRelicsById.get(r['id']);
+      if (def === undefined) {
+        continue;
+      }
+      const relicTriggers = [
+        ...def.effects,
+        ...(def.downside !== undefined ? [def.downside] : []),
+      ];
+      if (relicTriggers.some((eff) => matchesTrigger(eff))) {
+        return true;
+      }
+    }
+    const actorAffixes = actorRec['affixes'];
+    if (Array.isArray(actorAffixes)) {
+      for (const afId of actorAffixes) {
+        if (typeof afId !== 'string') {
+          continue;
+        }
+        const afDef = effectiveAffixesById.get(afId);
+        if (afDef?.effects === undefined) {
+          continue;
+        }
+        if (afDef.effects.some((eff) => matchesTrigger(eff))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  // Chronologically collect surviving enemy hits before the interrupt that can legally trigger
+  // player on_hit passives (respecting once-per-turn onHitTriggeredUids and excluding echo_discharge
+  // as well as Boss ultimates, which clear charge=null before player on_hit fires).
+  const spentOnHitUids = new Set<string>();
+  const validOnHitEvents: Array<{
+    readonly index: number;
+    readonly targetUid: string;
+    readonly targetSkillIds: readonly unknown[];
+    readonly hitByBoss: boolean;
+  }> = [];
+  for (let i = 0; i < priorEvents.length; i += 1) {
+    const atkEv = priorEvents[i];
+    if (
+      atkEv === undefined ||
+      atkEv['type'] !== 'attack_resolved' ||
+      typeof atkEv['actorUid'] !== 'string' ||
+      partyUidSet.has(atkEv['actorUid']) ||
+      atkEv['skillId'] === 'echo_discharge' ||
+      typeof atkEv['targetUid'] !== 'string' ||
+      !partyUidSet.has(atkEv['targetUid']) ||
+      typeof atkEv['damage'] !== 'number' ||
+      atkEv['damage'] <= 0
+    ) {
+      continue;
+    }
+    const targetUid = atkEv['targetUid'];
+    if (spentOnHitUids.has(targetUid)) {
+      continue;
+    }
+    const targetFaintedBeforeHit = priorEvents
+      .slice(0, i)
+      .some(
+        (fEv) => fEv['type'] === 'unit_fainted' && fEv['side'] === 'player' && fEv['uid'] === targetUid,
+      );
+    if (targetFaintedBeforeHit) {
+      continue;
+    }
+    let targetFaintedFromThisHit = false;
+    for (let j = i + 1; j < priorEvents.length; j += 1) {
+      const nextEv = priorEvents[j];
+      if (nextEv === undefined) {
+        continue;
+      }
+      const nextType = nextEv['type'];
+      if (nextType === 'unit_fainted' && nextEv['side'] === 'player' && nextEv['uid'] === targetUid) {
+        targetFaintedFromThisHit = true;
+        break;
+      }
+      if (
+        nextType !== 'shield_broken' &&
+        nextType !== 'weakness_applied' &&
+        nextType !== 'status_applied'
+      ) {
+        break;
+      }
+    }
+    if (targetFaintedFromThisHit) {
+      continue;
+    }
+    const targetRec = memberByUid.get(targetUid);
+    const targetSkillIds =
+      targetRec !== undefined && Array.isArray(targetRec['skillIds'])
+        ? targetRec['skillIds']
+        : undefined;
+    if (targetSkillIds === undefined) {
+      continue;
+    }
+    const isBossUltimateHit =
+      typeof atkEv['skillId'] === 'string' &&
+      bossUltimateIds !== undefined &&
+      bossUltimateIds.has(atkEv['skillId']);
+    if (!isBossUltimateHit) {
+      validOnHitEvents.push({
+        index: i,
+        targetUid,
+        targetSkillIds,
+        hitByBoss: atkEv['actorUid'] === bossUid,
+      });
+    }
+    if (memberHasUnconditionalOnHitPassiveForSave(targetSkillIds, effectiveSkillsById)) {
+      spentOnHitUids.add(targetUid);
     }
   }
 
@@ -2578,6 +3031,7 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
     const breakerActorUids = new Set<string>();
     let sawAttackBreak = false;
     let sawNonAttackBreak = false;
+    let maxNonAttackBreakIdx = -1;
     for (const brIdx of validPlayerBossBreakIndices) {
       const prevEv = brIdx > 0 ? priorEvents[brIdx - 1] : undefined;
       if (
@@ -2644,37 +3098,68 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
       }
       if (!matchedCompositeStrip) {
         sawNonAttackBreak = true;
+        if (brIdx > maxNonAttackBreakIdx) {
+          maxNonAttackBreakIdx = brIdx;
+        }
       }
     }
     let hasLegitNonAttackStrip = false;
-    if (sawNonAttackBreak && !hasPriorPactAttempt) {
-      if (hasVoluntarySwitch) {
-        for (const swEv of priorSwitches) {
-          const toIdx = swEv['toIndex'];
-          const enteredRec =
-            typeof toIdx === 'number' && Number.isInteger(toIdx) ? partyMembers[toIdx] : undefined;
-          if (
-            isPlainRecord(enteredRec) &&
-            typeof enteredRec['uid'] === 'string' &&
-            Array.isArray(enteredRec['skillIds']) &&
-            memberHasPureStripShieldSkillForSave(enteredRec['skillIds'], ['on_enter'], effectiveSkillsById)
-          ) {
-            hasLegitNonAttackStrip = true;
-            breakerActorUids.add(enteredRec['uid']);
-          }
+    if (sawNonAttackBreak) {
+      for (const sw of priorSwitches) {
+        if (sw.index >= maxNonAttackBreakIdx) {
+          continue;
         }
-      } else {
-        for (const m of memberRecords) {
-          if (
-            typeof m['uid'] === 'string' &&
-            turnActiveActorUids.has(m['uid']) &&
-            Array.isArray(m['skillIds']) &&
-            memberHasPureStripShieldSkillForSave(m['skillIds'], ['active'], effectiveSkillsById)
-          ) {
-            hasLegitNonAttackStrip = true;
-            breakerActorUids.add(m['uid']);
-          }
+        const toIdx = sw.event['toIndex'];
+        const enteredRec =
+          typeof toIdx === 'number' && Number.isInteger(toIdx) ? partyMembers[toIdx] : undefined;
+        if (
+          isPlainRecord(enteredRec) &&
+          typeof enteredRec['uid'] === 'string' &&
+          Array.isArray(enteredRec['skillIds']) &&
+          memberHasPureStripShieldSkillForSave(enteredRec['skillIds'], ['on_enter'], effectiveSkillsById)
+        ) {
+          hasLegitNonAttackStrip = true;
+          breakerActorUids.add(enteredRec['uid']);
         }
+      }
+      if (
+        canInterruptActiveUseActiveSkill &&
+        Array.isArray(interruptActiveRec['skillIds']) &&
+        memberHasPureStripShieldSkillForSave(
+          interruptActiveRec['skillIds'],
+          ['active'],
+          effectiveSkillsById,
+        )
+      ) {
+        hasLegitNonAttackStrip = true;
+        breakerActorUids.add(interruptActiveUid);
+      }
+      for (const hitEv of validOnHitEvents) {
+        if (hitEv.index >= maxNonAttackBreakIdx) {
+          continue;
+        }
+        if (
+          memberHasOnHitPureStripAgainstBossForSave(
+            hitEv.targetSkillIds,
+            hitEv.hitByBoss,
+            effectiveSkillsById,
+          )
+        ) {
+          hasLegitNonAttackStrip = true;
+          breakerActorUids.add(hitEv.targetUid);
+        }
+      }
+      if (
+        canInterruptActiveTriggerPlayerEot &&
+        Array.isArray(interruptActiveRec['skillIds']) &&
+        memberHasPureStripShieldSkillForSave(
+          interruptActiveRec['skillIds'],
+          ['on_turn_end'],
+          effectiveSkillsById,
+        )
+      ) {
+        hasLegitNonAttackStrip = true;
+        breakerActorUids.add(interruptActiveUid);
       }
     }
     if (sawAttackBreak || hasLegitNonAttackStrip) {
@@ -2724,8 +3209,8 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
 
   // (B) Preceding switch / forced replacement with an on_enter weakness passive on the entered member
   if (priorSwitches.length > 0) {
-    for (const swEv of priorSwitches) {
-      const toIdx = swEv['toIndex'];
+    for (const sw of priorSwitches) {
+      const toIdx = sw.event['toIndex'];
       if (typeof toIdx !== 'number' || !Number.isInteger(toIdx)) {
         continue;
       }
@@ -2740,56 +3225,113 @@ function hasCappedMinWeaknessEvidenceForSave(params: {
     }
   }
 
-  // (C) Player active skill check mirroring combat.ts didSkillAttemptWeaknessOnBoss
-  const playerActiveAttacks = priorEvents.filter((prevEv) => {
+  // (D) Preceding eligible enemy attack (respecting spentOnHitUids and excluding echo_discharge
+  //     and boss ultimates) that damaged a surviving party member owning an on_hit weakness passive
+  //     capable of hitting bossUid (e.g. live uni_rubble_ward).
+  for (const hitEv of validOnHitEvents) {
     if (
-      prevEv['type'] !== 'attack_resolved' ||
-      typeof prevEv['actorUid'] !== 'string' ||
-      !partyUidSet.has(prevEv['actorUid']) ||
-      typeof prevEv['skillId'] !== 'string'
+      memberHasOnHitWeaknessPassiveAgainstBossForSave(
+        hitEv.targetSkillIds,
+        hitEv.hitByBoss,
+        effectiveSkillsById,
+      )
     ) {
-      return false;
-    }
-    const sid = prevEv['skillId'];
-    if (sid === 'basic_strike') {
       return true;
     }
-    return effectiveSkillsById.get(sid)?.trigger === 'active';
-  });
-
-  if (playerActiveAttacks.length > 0) {
-    return playerActiveAttacks.some((atkEv) => {
-      const sid = atkEv['skillId'];
-      if (typeof sid !== 'string' || sid === 'basic_strike') {
-        return false;
-      }
-      const sk = effectiveSkillsById.get(sid);
-      return sk !== undefined && skillCanAttemptWeaknessOnBossForSave(sk, atkEv['targetUid'], bossUid);
-    });
   }
 
-  // Zero active attack_resolved events before interrupt: must NOT be a voluntary switch or pact turn,
-  // and an active / acted-before-replacement party member must own a zero-attack weakness active skill.
-  if (hasVoluntarySwitch || hasPriorPactAttempt) {
+  // (E) Player end-of-turn on_turn_end weakness passive on the exact active member at Player EOT.
+  if (
+    canInterruptActiveTriggerPlayerEot &&
+    Array.isArray(interruptActiveRec['skillIds']) &&
+    memberHasPassiveWeaknessTriggerForSave(
+      interruptActiveRec['skillIds'],
+      'on_turn_end',
+      effectiveSkillsById,
+    )
+  ) {
+    return true;
+  }
+
+  // (C) Player active skill check mirroring combat.ts execution-time weaknessAttemptedUids
+  if (playerActiveAttacks.length > 0) {
+    if (
+      playerActiveAttacks.some((atkEv) => {
+        const sid = atkEv['skillId'];
+        if (typeof sid !== 'string' || sid === 'basic_strike') {
+          return false;
+        }
+        const sk = effectiveSkillsById.get(sid);
+        return sk !== undefined && skillCanAttemptWeaknessOnBossForSave(sk, atkEv['targetUid'], bossUid);
+      })
+    ) {
+      return true;
+    }
+    // Unscoped on_hit apply_weakness / apply_status(weakness) relics & attacker affixes
+    // executed via applyPlayerOnHitRelicAndAffixHooks when an active player attack hits bossUid,
+    // honoring exact clanFilter & elementFilter scopes.
+    for (const atkEv of playerActiveAttacks) {
+      if (atkEv['targetUid'] !== bossUid || typeof atkEv['actorUid'] !== 'string') {
+        continue;
+      }
+      const actorUid = atkEv['actorUid'];
+      const actorFaintedBeforeInterrupt = priorEvents.some(
+        (fEv) =>
+          fEv['type'] === 'unit_fainted' && fEv['side'] === 'player' && fEv['uid'] === actorUid,
+      );
+      if (actorFaintedBeforeInterrupt) {
+        continue;
+      }
+      const actorRec = memberByUid.get(actorUid);
+      if (actorRec === undefined) {
+        continue;
+      }
+      const sid = atkEv['skillId'];
+      const skillEl =
+        sid === 'basic_strike'
+          ? actorRec['element']
+          : typeof sid === 'string'
+            ? (effectiveSkillsById.get(sid)?.element ?? actorRec['element'])
+            : actorRec['element'];
+      if (hasScopedUnscopedOnHitWeaknessForSave(actorRec, skillEl)) {
+        return true;
+      }
+    }
     return false;
   }
 
-  for (const m of memberRecords) {
-    if (typeof m['uid'] !== 'string' || !turnActiveActorUids.has(m['uid'])) {
+  // Zero active attack_resolved events before interrupt: must NOT have had any prior switch, pact,
+  // or post-interrupt player action, and the exact active member must own either a zero-attack
+  // weakness active skill OR a pure strip_shield active skill paired with a scope-matching
+  // unscoped on_hit enemy weakness relic/affix (per effects.ts:1066 recordHitTargetUid).
+  if (!canInterruptActiveUseActiveSkill) {
+    return false;
+  }
+  const activeSkillIds = interruptActiveRec['skillIds'];
+  if (!Array.isArray(activeSkillIds)) {
+    return false;
+  }
+  for (const sid of activeSkillIds) {
+    if (typeof sid !== 'string') {
       continue;
     }
-    const sids = m['skillIds'];
-    if (!Array.isArray(sids)) {
+    const sk = effectiveSkillsById.get(sid);
+    if (sk === undefined) {
       continue;
     }
-    for (const sid of sids) {
-      if (typeof sid !== 'string') {
-        continue;
-      }
-      const sk = effectiveSkillsById.get(sid);
-      if (sk !== undefined && skillCanAttemptWeaknessWithoutAttackEventForSave(sk)) {
-        return true;
-      }
+    if (skillCanAttemptWeaknessWithoutAttackEventForSave(sk)) {
+      return true;
+    }
+    const isPureActiveStrip =
+      sk.trigger === 'active' &&
+      (sk.effect === 'strip_shield' ||
+        (Array.isArray(sk.effects) && sk.effects.some((eff) => eff.kind === 'strip_shield'))) &&
+      !(Array.isArray(sk.effects) && sk.effects.some((eff) => eff.kind === 'damage'));
+    if (
+      isPureActiveStrip &&
+      hasScopedUnscopedOnHitWeaknessForSave(interruptActiveRec, sk.element ?? interruptActiveRec['element'])
+    ) {
+      return true;
     }
   }
   return false;
@@ -3240,6 +3782,7 @@ const BOND_SYNERGY_2PC_PACT_BP_SAVE = 700;
 const BOND_SYNERGY_3PC_PACT_BP_SAVE = 1400;
 const BOND_SYNERGY_3PC_HOSTILITY_DELTA_SAVE = -8;
 const MAX_HOSTILITY_RELIEF_SAVE = 1000;
+const MAX_CALM_HOSTILITY_TOTAL_SAVE = MAX_BOUNDED_UNIT_STAT + MAX_HOSTILITY_RELIEF_SAVE;
 
 function computeExpectedBattleStartHostilityDelta(
   relics: readonly { readonly id: string; readonly active: boolean }[],
@@ -3287,7 +3830,7 @@ function countSkillCalmHostility(skill: SkillDef): number {
       total += clampSaveInt(Math.abs(eff.delta), 0, MAX_HOSTILITY_RELIEF_SAVE);
     }
   }
-  return clampSaveInt(total, 0, MAX_HOSTILITY_RELIEF_SAVE * 2);
+  return clampSaveInt(total, 0, MAX_CALM_HOSTILITY_TOTAL_SAVE);
 }
 
 function partyHasCalmHostilityCapability(
@@ -4119,7 +4662,7 @@ function computeMaxTurn1PartyCalmHostility(
     }
   }
 
-  return clampSaveInt(maxCalm, 0, MAX_HOSTILITY_RELIEF_SAVE * 2);
+  return clampSaveInt(maxCalm, 0, MAX_CALM_HOSTILITY_TOTAL_SAVE);
 }
 
 /**
@@ -4227,7 +4770,7 @@ function computeMaxPerTurnPartyCalmHostility(
     }
 
     maxOnBreakPerTurn = Math.min(
-      MAX_HOSTILITY_RELIEF_SAVE * 2,
+      MAX_CALM_HOSTILITY_TOTAL_SAVE,
       maxMemberOnBreakCalm * maxEnemyShieldsBreakable,
     );
   }
@@ -4238,7 +4781,7 @@ function computeMaxPerTurnPartyCalmHostility(
   return clampSaveInt(
     maxActiveCalm + perTurnOnEnter + maxMemberOnTurnEndCalm + sumOnHitCalm + maxOnBreakPerTurn,
     0,
-    MAX_HOSTILITY_RELIEF_SAVE * 2,
+    MAX_CALM_HOSTILITY_TOTAL_SAVE,
   );
 }
 
@@ -4253,16 +4796,24 @@ function computeEnemySignedHostilityAfterStart(
     enemySpec !== undefined && Number.isFinite(enemySpec.baseHostility)
       ? Math.max(0, Math.floor(enemySpec.baseHostility))
       : 0;
-  // Mirror live sim (`relics.ts` -> `applyEnemyHostilityDelta(..., MAX_HOSTILITY_DELTA)`):
-  // clamp initial enemy hostility to `MAX_HOSTILITY_RELIEF_SAVE` BEFORE adding `battleStartHostilityDelta`.
-  const clampedInitialHostility = Math.min(MAX_HOSTILITY_RELIEF_SAVE, initialEnemyHostility);
-  // Boss-summoned minions spawn mid-battle without receiving positive battle-start hostility deltas.
-  const effectiveStartHostilityDelta =
+  // Boss-summoned reinforcements spawn mid-battle via `createSummonedReinforcement` after
+  // `applyBattleStartRelicAndAffixHooks`, so they NEVER receive `battleStartHostilityDelta`
+  // (neither positive nor negative).
+  const isBossSummon =
     bossState !== undefined &&
     bossState.summonCount > 0 &&
-    enemy.uid.startsWith('enemy_summon_')
-      ? Math.min(0, battleStartHostilityDelta)
-      : battleStartHostilityDelta;
+    enemy.uid.startsWith('enemy_summon_');
+  const effectiveStartHostilityDelta = isBossSummon ? 0 : battleStartHostilityDelta;
+  // Mirror live sim (`relics.ts:1631` skips `applyEnemyHostilityDelta` when delta === 0):
+  // only clamp `initialEnemyHostility` to `MAX_HOSTILITY_RELIEF_SAVE` when a non-zero
+  // battle-start hostility delta actually invokes `applyEnemyHostilityDelta(..., MAX_HOSTILITY_DELTA)`.
+  if (effectiveStartHostilityDelta === 0) {
+    return Math.min(
+      isBossSummon ? 1_000_000 : MAX_BOUNDED_UNIT_STAT,
+      initialEnemyHostility,
+    );
+  }
+  const clampedInitialHostility = Math.min(MAX_HOSTILITY_RELIEF_SAVE, initialEnemyHostility);
   return Math.min(
     MAX_HOSTILITY_RELIEF_SAVE,
     clampedInitialHostility + effectiveStartHostilityDelta,
@@ -6261,10 +6812,10 @@ function isValidRunStateShape(
           effectiveSkillsById,
         );
         const completedTurns = battleTurn - 1;
-        const calmCeiling = MAX_HOSTILITY_RELIEF_SAVE * 2;
+        const calmCeiling = MAX_CALM_HOSTILITY_TOTAL_SAVE;
         const turnScaledCalm =
           maxPerTurnPartyCalm > 0
-            ? completedTurns >= calmCeiling
+            ? completedTurns >= Math.ceil(calmCeiling / maxPerTurnPartyCalm)
               ? calmCeiling
               : Math.min(calmCeiling, completedTurns * maxPerTurnPartyCalm)
             : 0;
@@ -8440,6 +8991,11 @@ function isValidRunStateShape(
     ) {
       const allowT2NonAdvancingDeadSummon =
         battleTurnNow === 2 && isNonAdvancingBossEv && (stats['damageDealt'] as number) > 0;
+      const codexEntriesForSummonPact = (
+        value['codex'] as {
+          readonly entries: Readonly<Record<string, { readonly pactedCount: number }>>;
+        }
+      ).entries;
       for (const enemy of validatedBattleEnemies) {
         if (enemy.uid.startsWith('enemy_summon_') && enemy.hp <= 0) {
           const hasSummonFaintedEv = rawLastEvents.some(
@@ -8448,7 +9004,37 @@ function isValidRunStateShape(
               ev['side'] === 'enemy' &&
               ev['uid'] === enemy.uid,
           );
-          if (!hasSummonFaintedEv && !allowT2NonAdvancingDeadSummon) {
+          const hasSummonPactedEv =
+            battleTurnNow === 2 &&
+            enemy.hp === 0 &&
+            enemy.shield === 0 &&
+            (stats['pactsSucceeded'] as number) >= 1 &&
+            (battle['pactAttempts'] as number) >= 1 &&
+            (battle['enemyEnrageStacks'] as number) < (battle['pactAttempts'] as number) &&
+            Object.prototype.hasOwnProperty.call(codexEntriesForSummonPact, enemy.speciesId) &&
+            (codexEntriesForSummonPact[enemy.speciesId]?.pactedCount ?? 0) >= 1 &&
+            !rawLastEvents.some(
+              (ev) => ev['type'] === 'boss_summoned' && ev['summonedUid'] === enemy.uid,
+            ) &&
+            rawLastEvents.some((ev, evIdx) => {
+              if (
+                ev['type'] !== 'pact_attempted' ||
+                ev['targetUid'] !== enemy.uid ||
+                ev['speciesId'] !== enemy.speciesId
+              ) {
+                return false;
+              }
+              const nextEv = rawLastEvents[evIdx + 1];
+              return (
+                nextEv !== undefined &&
+                nextEv['type'] === 'pact_resolved' &&
+                nextEv['speciesId'] === enemy.speciesId &&
+                nextEv['chanceBp'] === ev['chanceBp'] &&
+                nextEv['succeeded'] === true &&
+                nextEv['enraged'] === false
+              );
+            });
+          if (!hasSummonFaintedEv && !hasSummonPactedEv && !allowT2NonAdvancingDeadSummon) {
             return false;
           }
         }
@@ -8956,6 +9542,15 @@ function isValidRunStateShape(
               (evPhaseForWeak === 1 || evPhaseForWeak === 2 || evPhaseForWeak === 3)
                 ? (pinnedBossSpec.phaseCharges[evPhaseForWeak]?.interruptMinWeakness ?? 2)
                 : 2;
+            const bossUltimateIds = new Set<string>();
+            if (pinnedBossSpec !== undefined) {
+              for (const phaseKey of [1, 2, 3] as const) {
+                const specCharge = pinnedBossSpec.phaseCharges[phaseKey];
+                if (specCharge !== undefined) {
+                  bossUltimateIds.add(specCharge.ultimateId);
+                }
+              }
+            }
             const hasPrecedingWeaknessEvidence =
               priorEvents.some(
                 (prevEv) =>
@@ -8980,6 +9575,8 @@ function isValidRunStateShape(
                   relicSynergyMode: value['relicSynergyMode'] === true,
                   effectiveSkillsById,
                   effectiveRelicsById,
+                  effectiveAffixesById,
+                  bossUltimateIds,
                 }));
             const minPostInterruptWeakness = Math.min(
               5,

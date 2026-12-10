@@ -1357,20 +1357,16 @@ function computePartyAffixPopoverLeft(
   slotIndex: number,
   slotWrap: HTMLElement | undefined,
   stripEl: HTMLElement,
-  popoverEl: HTMLElement,
 ): string {
   const safeIdx = Math.max(0, Math.min(PARTY_SLOT_COUNT - 1, Math.floor(slotIndex)));
-  const stripWidth = Number.isFinite(stripEl.clientWidth) ? stripEl.clientWidth : 0;
-  const rawPopW =
-    Number.isFinite(popoverEl.offsetWidth) && popoverEl.offsetWidth > 0
-      ? popoverEl.offsetWidth
-      : Number.isFinite(popoverEl.clientWidth)
-        ? popoverEl.clientWidth
-        : 0;
+  const rawStripW = stripEl.clientWidth;
+  const stripWidth = Number.isFinite(rawStripW) ? rawStripW : 0;
   if (stripWidth > 0) {
-    const popWidth = rawPopW > 0 ? rawPopW : Math.min(368, stripWidth);
-    const slotLeft =
-      slotWrap !== undefined && Number.isFinite(slotWrap.offsetLeft) ? slotWrap.offsetLeft : 0;
+    // Explore-mode .nc-party-affix-popover has deterministic CSS width: min(368px, 100%).
+    // Avoid reading hidden popoverEl.offsetWidth/clientWidth (always 0 while display:none).
+    const popWidth = Math.min(368, stripWidth);
+    const rawSlotLeft = slotWrap !== undefined ? slotWrap.offsetLeft : 0;
+    const slotLeft = Number.isFinite(rawSlotLeft) ? rawSlotLeft : 0;
     const maxLeft = Math.max(0, stripWidth - popWidth);
     const clamped = Math.round(Math.max(0, Math.min(maxLeft, slotLeft)));
     return `${clamped}px`;
@@ -3781,22 +3777,50 @@ export function mountHud(
     partyStrip.appendChild(slot.wrap);
   }
 
+  function hasFullClassList(el: HTMLElement): boolean {
+    const cl = el.classList;
+    return (
+      cl != null &&
+      typeof cl.contains === 'function' &&
+      typeof cl.add === 'function' &&
+      typeof cl.remove === 'function'
+    );
+  }
+
   function hasElementClass(el: HTMLElement, token: string): boolean {
-    if (el.classList && typeof el.classList.contains === 'function') {
+    if (hasFullClassList(el)) {
       return el.classList.contains(token);
     }
     return typeof el.className === 'string' && el.className.split(/\s+/).includes(token);
   }
 
+  function setElementClass(el: HTMLElement, token: string, enabled: boolean): void {
+    if (hasFullClassList(el)) {
+      if (enabled) {
+        el.classList.add(token);
+      } else {
+        el.classList.remove(token);
+      }
+      return;
+    }
+    const parts =
+      typeof el.className === 'string'
+        ? el.className.split(/\s+/).filter((p) => p.length > 0 && p !== token)
+        : [];
+    if (enabled) {
+      parts.push(token);
+    }
+    el.className = parts.join(' ');
+  }
+
   function syncInspectedPartySlotClass(activeIdx: number | null): void {
+    const token = 'nc-party-slot--affix-inspected';
     for (let i = 0; i < partySlots.length; i += 1) {
       const wrap = partySlots[i]!.wrap;
       const shouldHave = activeIdx === i;
-      const hasClass = hasElementClass(wrap, 'nc-party-slot--affix-inspected');
-      if (shouldHave && !hasClass) {
-        wrap.classList.add('nc-party-slot--affix-inspected');
-      } else if (!shouldHave && hasClass) {
-        wrap.classList.remove('nc-party-slot--affix-inspected');
+      const hasClass = hasElementClass(wrap, token);
+      if (shouldHave !== hasClass) {
+        setElementClass(wrap, token, shouldHave);
       }
     }
   }
@@ -3813,7 +3837,7 @@ export function mountHud(
       lastPartyAffixPopoverKey = '';
       partyAffixPopover.hidden = true;
       partyAffixPopList.replaceChildren();
-      root.classList.remove('nc-hud--party-affix-open');
+      setElementClass(root, 'nc-hud--party-affix-open', false);
     }
   }
 
@@ -3835,6 +3859,30 @@ export function mountHud(
       closePartyAffixPopover();
       return;
     }
+
+    // Phase 1 (Pure Reads): measure anchor geometry BEFORE any DOM writes so the browser
+    // never suffers a Write -> Sync-Read -> Write forced layout reflow in the same frame.
+    const viewportW =
+      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+        ? Math.round(window.innerWidth)
+        : 1280;
+    const isBattleDocked = !bindingBar.hidden;
+    const shouldAnchor = viewportW > 960 && !isBattleDocked;
+    const nextAnchorKey = shouldAnchor
+      ? `${inspectedPartySlot}@${viewportW}`
+      : 'docked';
+    const anchorChanged = lastPartyAffixAnchorKey !== nextAnchorKey;
+    const nextLeft = anchorChanged
+      ? shouldAnchor
+        ? computePartyAffixPopoverLeft(
+            inspectedPartySlot,
+            partySlots[inspectedPartySlot]?.wrap,
+            partyStrip,
+          )
+        : ''
+      : lastPartyAffixPopLeft;
+
+    // Phase 2 (Batched Writes): apply popover content, visibility, slot highlight, and CSS var.
     const isFainted = safeInt(unit.hp, 0) <= 0;
     const nextPopKey =
       `${inspectedPartySlot}\u0000${unit.instanceId}\u0000${unit.name}\u0000${isFainted ? 1 : 0}\u0000` +
@@ -3881,28 +3929,11 @@ export function mountHud(
     }
     if (partyAffixPopover.hidden) {
       partyAffixPopover.hidden = false;
-      root.classList.add('nc-hud--party-affix-open');
+      setElementClass(root, 'nc-hud--party-affix-open', true);
     }
     syncInspectedPartySlotClass(inspectedPartySlot);
-    const viewportW =
-      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
-        ? Math.round(window.innerWidth)
-        : 1280;
-    const isBattleDocked = !bindingBar.hidden;
-    const shouldAnchor = viewportW > 960 && !isBattleDocked;
-    const nextAnchorKey = shouldAnchor
-      ? `${inspectedPartySlot}@${viewportW}`
-      : 'docked';
-    if (lastPartyAffixAnchorKey !== nextAnchorKey) {
+    if (anchorChanged) {
       lastPartyAffixAnchorKey = nextAnchorKey;
-      const nextLeft = shouldAnchor
-        ? computePartyAffixPopoverLeft(
-            inspectedPartySlot,
-            partySlots[inspectedPartySlot]?.wrap,
-            partyStrip,
-            partyAffixPopover,
-          )
-        : '';
       if (lastPartyAffixPopLeft !== nextLeft) {
         lastPartyAffixPopLeft = nextLeft;
         setCssCustomProperty(partyStrip, '--nc-party-pop-left', nextLeft);
@@ -7062,7 +7093,7 @@ export function mountHud(
     lastAudioMuted = false;
     mixerOpen = false;
     mixerPopover.hidden = true;
-    root.classList.remove('nc-hud--mixer-open');
+    setElementClass(root, 'nc-hud--mixer-open', false);
     lastMinimapHidden = null;
     lastMinimapCoordText = '';
     lastBindingHeaderKey = '';

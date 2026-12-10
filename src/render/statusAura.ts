@@ -1505,6 +1505,22 @@ function drawWeaknessCrown(
   }
 }
 
+function hasStatusAuraCanvasContext(
+  ctx: CanvasRenderingContext2D | null | undefined,
+): ctx is CanvasRenderingContext2D {
+  return (
+    ctx != null &&
+    typeof ctx === 'object' &&
+    typeof ctx.beginPath === 'function' &&
+    typeof ctx.moveTo === 'function' &&
+    typeof ctx.lineTo === 'function' &&
+    typeof ctx.closePath === 'function' &&
+    typeof ctx.stroke === 'function' &&
+    typeof ctx.fill === 'function' &&
+    typeof ctx.arc === 'function'
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Public Entry Point
 // ---------------------------------------------------------------------------
@@ -1513,7 +1529,7 @@ export function drawUnitStatusAuras(
   ctx: CanvasRenderingContext2D,
   input: UnitStatusAuraInput,
 ): void {
-  if (!ctx || !input) {
+  if (!hasStatusAuraCanvasContext(ctx) || input == null || typeof input !== 'object') {
     return;
   }
   const size = input.size;

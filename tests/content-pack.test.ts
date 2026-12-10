@@ -5609,4 +5609,43 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }),
     ).not.toThrow();
   });
+
+  it('[Q10c-6] handles Symbol, null-prototype, BigInt, and numeric-string mod.value in mapRelicModifierToEffect without TypeError or string coercion', () => {
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const multTypes = [
+      'damage_mult',
+      'incoming_damage_mult',
+      'max_hp_mult',
+      'self_hp_cost_mult',
+    ] as const;
+    const badValues: readonly unknown[] = [
+      Symbol('bad'),
+      Object.create(null),
+      2n,
+      '2',
+    ];
+    for (const type of multTypes) {
+      for (const badVal of badValues) {
+        let pack: ReturnType<typeof buildContentPack> | undefined;
+        expect(() => {
+          pack = buildContentPack({
+            species: [],
+            skills: [],
+            affixes: [],
+            encounters: [],
+            relics: [
+              {
+                ...rl0,
+                id: `relic_bad_${type}`,
+                benefit: { type, value: badVal as number },
+                drawback: { type: 'bond_rate_bonus', value: badVal as number },
+              },
+            ],
+          });
+        }).not.toThrow();
+        const op = pack?.relics[0]?.effects[0]?.op;
+        expect(op && 'value' in op ? op.value : undefined).toBe(0);
+      }
+    }
+  });
 });
