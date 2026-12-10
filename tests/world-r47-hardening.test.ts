@@ -47,6 +47,7 @@ function createRecordingCtx(opts?: {
   readonly throwOnFill?: boolean;
   readonly throwOnFillRect?: boolean;
   readonly throwOnDrawImageAfter?: number;
+  readonly throwArcWhenCompositeOp?: string;
 }): RecordingCtxHandle {
   const ops: RecordedPaintOp[] = [];
   let opCount = 0;
@@ -193,6 +194,12 @@ function createRecordingCtx(opts?: {
       opCount += 1;
     },
     arc(x: number, y: number, r: number): void {
+      if (
+        opts?.throwArcWhenCompositeOp !== undefined &&
+        globalCompositeOperation === opts.throwArcWhenCompositeOp
+      ) {
+        throw new Error(`simulated ctx.arc failure while ${globalCompositeOperation}`);
+      }
       pathBuf += `A${(x + tx).toFixed(1)},${(y + ty).toFixed(1)},${r.toFixed(1)};`;
       opCount += 1;
     },
@@ -872,12 +879,15 @@ describe('[R47-4b] Standalone drawCorrodeTideOverlay clears all scratch buffers 
 
       // Case 4: Throw inside Pass 3 drawLightPoolsForClip (disable Pass 2b sconce so drawImage #1 is static blit,
       // Pass 2c drawPatrolLanternBeacon runs to completion populating SCRATCH_VISIBLE_PATROL_LANTERNS, and
-      // drawImage #2 throws inside Pass 3 drawLightPoolsForClip)
+      // Pass 3's guarded drawImage #2 falls back to lighter-phase arc() which throws inside drawLightPoolsForClip)
       disposeTileCaches();
-      const lightThrowRec = createRecordingCtx({ throwOnDrawImageAfter: 1 });
+      const lightThrowRec = createRecordingCtx({
+        throwOnDrawImageAfter: 1,
+        throwArcWhenCompositeOp: 'lighter',
+      });
       expect(() =>
         drawDungeonViewport(lightThrowRec.ctx, patrolView, VIEWPORT.width, VIEWPORT.height, 0.5),
-      ).toThrow();
+      ).toThrow('simulated ctx.arc failure while lighter');
       expect(lightThrowRec.getSaveDepth()).toBe(0);
       expect(
         lightThrowRec.ops.some((o) => o.op === 'fill' && o.style === PALETTE.amberPrimary),
