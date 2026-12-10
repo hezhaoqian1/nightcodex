@@ -542,6 +542,7 @@ export function isValidCustomContentPackStructure(pack: unknown): pack is Conten
   const rawEncounters = pack['encounters'];
   if (
     !isDenseArrayForPack(rawSpecies) ||
+    rawSpecies.length === 0 ||
     !isDenseArrayForPack(rawSkills) ||
     !isDenseArrayForPack(rawRelics) ||
     !isDenseArrayForPack(rawAffixes) ||

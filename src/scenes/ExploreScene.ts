@@ -115,8 +115,8 @@ import {
 } from '../save/chronicle';
 import {
   META_SCHEMA_VERSION,
-  RUN_STORAGE_KEY,
   buildHubRunLoadout,
+  clearRunSaveWithStatus,
   commitSettledRunToStorage,
   createDefaultMetaProgress,
   hasCodexChanged,
@@ -126,6 +126,7 @@ import {
   loadRunSave,
   mergeMetaFromRun,
   parseBootQuery,
+  recoverPendingSettlementInStorage,
   resolveBootPlan,
   resolveDefaultStarterSpeciesIds,
   resolveDefaultStorage,
@@ -950,6 +951,9 @@ export interface BootSaveNoticeOptions {
   readonly metaMigratedFromVersion?: 1;
   readonly metaBoundCount?: number;
   readonly metaTotalCount?: number;
+  readonly metaRecoveredFromBackup?: boolean;
+  readonly runRecoveredFromBackup?: boolean;
+  readonly settlementRecovered?: boolean;
 }
 
 export function resolveBootSaveNotice(
@@ -965,8 +969,17 @@ export function resolveBootSaveNotice(
   const migratedFrom = options?.metaMigratedFromVersion;
   const migratedBoundCount = options?.metaBoundCount ?? boundCount;
   const migratedTotalCount = options?.metaTotalCount ?? totalCount;
+  const metaRecovered = options?.metaRecoveredFromBackup === true;
+  const runRecovered = options?.runRecoveredFromBackup === true;
+  const settlementRecovered = options?.settlementRecovered === true;
 
   if (metaDegraded && notice === 'resumed') {
+    if (runRecovered) {
+      return {
+        tone: 'warn',
+        text: `▲ 兽谱异常（原槽已保护）· 局内主档已由影备自动回滚 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步`,
+      };
+    }
     return {
       tone: 'warn',
       text: `▲ 兽谱异常（原槽已保护）· 续接第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步`,
@@ -1009,12 +1022,36 @@ export function resolveBootSaveNotice(
         text: `▲ 局内存档异常已清理 · 兽谱已由 v${migratedFrom} 迁移至 v${META_SCHEMA_VERSION}（${migratedBoundCount}/${migratedTotalCount}）`,
       };
     }
+    if (metaRecovered) {
+      return {
+        tone: 'warn',
+        text: `▲ 局内存档异常已清理 · 兽谱主档已由影备自动回滚（${migratedBoundCount}/${migratedTotalCount}）`,
+      };
+    }
     return {
       tone: 'warn',
       text: `▲ 局内存档异常已清理 · 保留兽谱 ${boundCount}/${totalCount} 重开`,
     };
   }
   if (notice === 'resumed') {
+    if (metaRecovered && runRecovered) {
+      return {
+        tone: 'saved',
+        text: `✓ 兽谱与局内主档已由影备自动回滚 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步`,
+      };
+    }
+    if (runRecovered) {
+      return {
+        tone: 'saved',
+        text: `✓ 局内主档异常已由影备自动回滚 · 第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步 · 兽谱 ${boundCount}/${totalCount}`,
+      };
+    }
+    if (metaRecovered) {
+      return {
+        tone: 'saved',
+        text: `✓ 兽谱主档异常已由影备自动回滚 · 续接第${state.floor}/${state.maxFloors}层 ${state.stats.stepsTaken}步`,
+      };
+    }
     if (migratedFrom !== undefined) {
       return {
         tone: 'saved',
@@ -1027,6 +1064,18 @@ export function resolveBootSaveNotice(
     };
   }
   if (notice === 'meta_loaded') {
+    if (settlementRecovered) {
+      return {
+        tone: 'saved',
+        text: `✓ 已自动恢复中断的结算记录 · 兽谱 ${migratedBoundCount}/${migratedTotalCount} · 提灯启程`,
+      };
+    }
+    if (metaRecovered) {
+      return {
+        tone: 'saved',
+        text: `✓ 兽谱主档异常已由影备自动回滚 · 已恢复 ${migratedBoundCount}/${migratedTotalCount} · 提灯启程`,
+      };
+    }
     if (migratedFrom !== undefined) {
       return {
         tone: 'saved',
@@ -1036,6 +1085,12 @@ export function resolveBootSaveNotice(
     return {
       tone: 'saved',
       text: `✓ 已恢复兽谱 ${boundCount}/${totalCount} · 提灯启程`,
+    };
+  }
+  if (settlementRecovered) {
+    return {
+      tone: 'saved',
+      text: `✓ 已自动恢复中断的结算记录 · 兽谱 ${migratedBoundCount}/${migratedTotalCount} · 提灯启程`,
     };
   }
   return null;
@@ -6477,12 +6532,28 @@ export class ExploreScene extends Phaser.Scene {
       const isIsolatedBoot =
         !bootQuery.forceResume && (bootQuery.explicitSeed !== null || bootQuery.freshMeta);
       const bootStorage = isIsolatedBoot ? undefined : resolveDefaultStorage();
+      const settlementRecovery =
+        !isIsolatedBoot && bootStorage !== undefined && bootStorage !== null
+          ? recoverPendingSettlementInStorage(bootStorage, { content: CONTENT_PACK })
+          : null;
+      const settlementRunCleanupFailed =
+        settlementRecovery !== null && settlementRecovery.reason === 'run_cleanup_failed';
+      const settlementRecovered =
+        settlementRecovery !== null &&
+        !settlementRunCleanupFailed &&
+        (settlementRecovery.status === 'rolled_forward' ||
+          settlementRecovery.status === 'completed_cleanup');
       const metaRes = isIsolatedBoot
         ? ({ status: 'empty', reason: 'not_found' } as const)
         : loadMetaSave(bootStorage);
-      const runRes = isIsolatedBoot
-        ? ({ status: 'empty', reason: 'not_found' } as const)
-        : loadRunSave(bootStorage);
+      // Never load/resume the lingering already-settled run when WAL cleanup failed on boot;
+      // keep WAL intact and mark `saveWriteFailed` so next healthy boot finishes cleanup.
+      const runRes =
+        isIsolatedBoot || settlementRunCleanupFailed
+          ? ({ status: 'empty', reason: 'not_found' } as const)
+          : loadRunSave(bootStorage);
+      const metaRecoveredFromBackup = metaRes.status === 'ok' && metaRes.recoveredFromBackup === true;
+      const runRecoveredFromBackup = runRes.status === 'ok' && runRes.recoveredFromBackup === true;
       const bootPlan = resolveBootPlan(
         bootQuery,
         metaRes,
@@ -6502,10 +6573,13 @@ export class ExploreScene extends Phaser.Scene {
         runRes.status === 'version_mismatch' ||
         bootPlan.notice === 'run_degraded';
 
-      this.persistRun = bootPlan.persistRun;
+      this.persistRun = bootPlan.persistRun && !settlementRunCleanupFailed;
       this.persistMeta = bootPlan.persistMeta && !metaDegraded;
       this.metaProtected = metaDegraded;
-      this.runProtected = !isIsolatedBoot && !bootPlan.persistRun;
+      this.runProtected = !isIsolatedBoot && (!bootPlan.persistRun || settlementRunCleanupFailed);
+      if (settlementRunCleanupFailed) {
+        this.saveWriteFailed = true;
+      }
       this.bootSeedBase = bootPlan.seed;
       this.metaProgress = metaRes.status === 'ok' ? metaRes.data : null;
       const metaMigratedFromVersion =
@@ -6674,6 +6748,21 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
 
+      const bootNoticeOptions: BootSaveNoticeOptions | undefined =
+        metaMigratedFromVersion !== undefined ||
+        metaRecoveredFromBackup ||
+        runRecoveredFromBackup ||
+        settlementRecovered
+          ? {
+              ...(metaMigratedFromVersion !== undefined ? { metaMigratedFromVersion } : {}),
+              metaBoundCount: this.metaProgress?.codex.pactedSpeciesCount,
+              metaTotalCount: this.metaProgress?.codex.totalSpeciesCount,
+              ...(metaRecoveredFromBackup ? { metaRecoveredFromBackup: true } : {}),
+              ...(runRecoveredFromBackup ? { runRecoveredFromBackup: true } : {}),
+              ...(settlementRecovered ? { settlementRecovered: true } : {}),
+            }
+          : undefined;
+
       this.saveNotice = this.saveWriteFailed
         ? {
             tone: 'warn',
@@ -6685,13 +6774,7 @@ export class ExploreScene extends Phaser.Scene {
             runDegraded,
             this.runState,
             this.persistRun,
-            metaMigratedFromVersion !== undefined
-              ? {
-                  metaMigratedFromVersion,
-                  metaBoundCount: this.metaProgress?.codex.pactedSpeciesCount,
-                  metaTotalCount: this.metaProgress?.codex.totalSpeciesCount,
-                }
-              : undefined,
+            bootNoticeOptions,
           );
 
       this.vmSource = createLiveViewModelSource(
@@ -8775,15 +8858,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private tryClearRunSave(): boolean {
     const storage = resolveDefaultStorage();
-    if (storage === null) {
-      return false;
-    }
-    try {
-      storage.removeItem(RUN_STORAGE_KEY);
-      return true;
-    } catch {
-      return false;
-    }
+    return clearRunSaveWithStatus(storage);
   }
 
   private flushSaveManually(): void {
@@ -10965,7 +11040,10 @@ export class ExploreScene extends Phaser.Scene {
       if (isTerminal) {
         this.cancelPendingRunSave();
         this.runSaveDirty = false;
-        if (!wasTerminal) {
+        // When `this.persistMeta` is active on a fresh terminal transition, DO NOT pre-clear
+        // `RUN_STORAGE_KEY` here — transactional settlement below writes WAL + meta BEFORE
+        // clearing run + `.bak`, closing the pre-clear crash-loss window.
+        if (!wasTerminal && !this.persistMeta) {
           if (!this.tryClearRunSave()) {
             anyWriteFailed = true;
           }
@@ -11041,7 +11119,14 @@ export class ExploreScene extends Phaser.Scene {
 
     if (this.persistMeta) {
       if (justTerminated) {
-        const committed = commitSettledRunToStorage(settlementBaseline, nextState, CONTENT_PACK);
+        const committed = commitSettledRunToStorage(
+          settlementBaseline,
+          nextState,
+          CONTENT_PACK,
+          undefined,
+          undefined,
+          { useTransactionLog: this.persistRun },
+        );
         this.metaProgress = committed.meta;
         this.lastRunPrevCodexCount =
           committed.meta.lastRunSummary?.codexBoundBefore ??
