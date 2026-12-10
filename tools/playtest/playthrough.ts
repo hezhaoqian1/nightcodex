@@ -1181,7 +1181,7 @@ export function validateBattleEntries(
         if (presentModes.has('ui-reduced') && !isCooldownOnlyMode('ui-reduced')) {
           if (pool['ui-reduced'].length === 0) {
             errors.push(
-              `${scopePrefix}: ui-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
+              `${scopePrefix}: ui-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} run(s))`,
             );
           } else {
             const uiMean = mean(pool['ui-reduced']);
@@ -1196,7 +1196,7 @@ export function validateBattleEntries(
         if (presentModes.has('os-reduced') && !isCooldownOnlyMode('os-reduced')) {
           if (pool['os-reduced'].length === 0) {
             errors.push(
-              `${scopePrefix}: os-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} entries)`,
+              `${scopePrefix}: os-reduced had 0 comparable ${poolLabel} battle entries to compare against normal (${pool.normal.length} run(s))`,
             );
           } else {
             const osMean = mean(pool['os-reduced']);
