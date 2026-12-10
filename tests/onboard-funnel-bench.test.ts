@@ -3733,4 +3733,47 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       'promotedHasPassiveCalm guard must still block branch (d) false positive',
     ).toBe(false);
   });
+
+  it('[9bb137f8 E1-R2 P1-1] bounds isCorrodeSeepPreAttackStatus lookahead in didActiveSkillExecute to O(1) per event (no O(N^2)/O(N^3) blowup)', () => {
+    // (a) 200 distinct enemy status_applied(corrode) events with no trailing corrode_seep + faint:
+    //     unbounded O(N^3) executes ~1.33M element reads; bounded MAX_CORRODE_SEEP_LOOKAHEAD=16 executes < 35,000.
+    const distinctRaw: SimEvent[] = [
+      ...Array.from({ length: 200 }, (_, i) => ({
+        type: 'status_applied' as const,
+        targetUid: `foe_bench_dos_${i}`,
+        statusId: 'corrode' as const,
+        stacks: 1,
+      })),
+      { type: 'unit_fainted', uid: 'p1', side: 'player' },
+    ];
+    let distinctReads = 0;
+    const distinctProxy = new Proxy(distinctRaw, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          distinctReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(didActiveSkillExecute(distinctProxy, 'p1')).toBe(true);
+    expect(distinctReads).toBeLessThan(35_000);
+
+    // (b) 1 enemy status_applied(corrode) followed by 199 null entries:
+    //     unbounded lookahead scans all 199 trailing nulls; bounded lookahead stops at index 16 (<= 225 reads).
+    const sparseRaw: unknown[] = [
+      { type: 'status_applied', targetUid: 'foe_bench_sparse_0', statusId: 'corrode', stacks: 1 },
+      ...Array.from({ length: 199 }, () => null),
+    ];
+    let sparseReads = 0;
+    const sparseProxy = new Proxy(sparseRaw, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          sparseReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    expect(didActiveSkillExecute(sparseProxy as unknown as readonly SimEvent[], 'p1')).toBe(true);
+    expect(sparseReads).toBeLessThanOrEqual(225);
+  });
 });

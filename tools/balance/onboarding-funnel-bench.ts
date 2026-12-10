@@ -3011,6 +3011,8 @@ function isEnemyTargetInStates(
   );
 }
 
+const MAX_CORRODE_SEEP_LOOKAHEAD = 16;
+
 function isCorrodeSeepPreAttackStatus(
   events: readonly SimEvent[],
   index: number,
@@ -3020,7 +3022,8 @@ function isCorrodeSeepPreAttackStatus(
   prevPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
   nextPartyMembers: readonly (CreatureInstance | null | undefined)[] | undefined,
 ): boolean {
-  for (let j = index + 1; j < events.length; j += 1) {
+  const lookaheadEnd = Math.min(events.length, index + 1 + MAX_CORRODE_SEEP_LOOKAHEAD);
+  for (let j = index + 1; j < lookaheadEnd; j += 1) {
     const nextEv = events[j];
     if (nextEv == null || typeof nextEv !== 'object') {
       continue;

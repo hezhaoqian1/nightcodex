@@ -4695,6 +4695,72 @@ describe('Adversarial Audit 31a96347 Bucket D1 regressions (P1-1, P2-2)', () => 
       'omitted stepInput branch (d) with otherAllyFaintedBeforePrevActive must stay guarded',
     ).toBeUndefined();
   });
+
+  it('[9bb137f8 E1-R2 P1-1] bounds isCorrodeSeepPreAttackStatus lookahead to O(1) per event (no O(N^2)/O(N^3) blowup on crafted status_applied arrays)', () => {
+    const baseRun = createRun(20261215, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const lead = baseRun.party.members[0]!;
+    const funnel = createEmptyOnboardingFunnel();
+
+    // (a) 200 distinct enemy status_applied(corrode) events with no trailing corrode_seep:
+    //     unbounded O(N^3) loop performs ~1.33M element reads; bounded MAX_CORRODE_SEEP_LOOKAHEAD=16 performs < 35,000.
+    const distinctRaw: SimEvent[] = Array.from({ length: 200 }, (_, i) => ({
+      type: 'status_applied',
+      targetUid: `foe_dos_${i}`,
+      statusId: 'corrode',
+      stacks: 1,
+    }));
+    let distinctReads = 0;
+    const distinctProxy = new Proxy(distinctRaw, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          distinctReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const distinctState: RunState = {
+      ...baseRun,
+      phase: 'gameover',
+      party: { ...baseRun.party, members: [{ ...lead, hp: 0 }, baseRun.party.members[1]!] },
+      lastEvents: distinctProxy,
+    };
+    const distinctRes = observeRunStepForFunnel(funnel, null, distinctState, 4_000, {
+      type: 'use_skill',
+      skillIndex: 0,
+    });
+    expect(distinctRes.milestones.first_skill_cast).toBeDefined();
+    expect(distinctReads).toBeLessThan(35_000);
+
+    // (b) 1 enemy status_applied(corrode) followed by 199 null entries:
+    //     reset scan (200) + main scan (200) + bounded lookahead (16) = 416 reads (unbounded scans 599).
+    const sparseRaw: unknown[] = [
+      { type: 'status_applied', targetUid: 'foe_sparse_0', statusId: 'corrode', stacks: 1 },
+      ...Array.from({ length: 199 }, () => null),
+    ];
+    let sparseReads = 0;
+    const sparseProxy = new Proxy(sparseRaw, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          sparseReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const sparseState: RunState = {
+      ...distinctState,
+      lastEvents: sparseProxy as unknown as readonly SimEvent[],
+    };
+    const sparseRes = observeRunStepForFunnel(funnel, null, sparseState, 4_000, {
+      type: 'use_skill',
+      skillIndex: 0,
+    });
+    expect(sparseRes.milestones.first_skill_cast).toBeDefined();
+    expect(sparseReads).toBe(416);
+  });
 });
 
 // =============================================================================

@@ -843,13 +843,16 @@ const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
   ...STRICT_ON_TURN_END_ATTACK_SKILL_IDS,
 ]);
 
+const MAX_CORRODE_SEEP_LOOKAHEAD = 16;
+
 function isCorrodeSeepPreAttackStatus(
   events: readonly unknown[],
   index: number,
   targetUid: string,
   allyUids: ReadonlySet<string>,
 ): boolean {
-  for (let j = index + 1; j < events.length; j += 1) {
+  const lookaheadEnd = Math.min(events.length, index + 1 + MAX_CORRODE_SEEP_LOOKAHEAD);
+  for (let j = index + 1; j < lookaheadEnd; j += 1) {
     const nextEv = events[j];
     if (!isPlainRecord(nextEv) || typeof nextEv.type !== 'string') {
       continue;
