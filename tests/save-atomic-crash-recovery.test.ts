@@ -3602,4 +3602,241 @@ describe('Stage 2 Atomic Storage — Static Architecture & Originality Redline G
       }
     }
   });
+
+  it('[Deep Audit P1 & P2] preserves txnKey on unreadable/post-write-throw primary, detects pre-existing .bak preservation, and fails closed on null/undefined options', () => {
+    const metaKey = 'nightcodex.meta.v2';
+    const runKey = 'nightcodex.run.v1';
+    const txnKey = SETTLEMENT_TXN_STORAGE_KEY;
+    const m0Hash = '0123456789abcdef';
+    const m1Hash = 'fedcba9876543210';
+    const runHash = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const m0 = JSON.stringify({ schemaVersion: 2, metaHash: m0Hash, runsCompleted: 1 });
+    const m1 = JSON.stringify({ schemaVersion: 2, metaHash: m1Hash, runsCompleted: 2 });
+    const r0 = JSON.stringify({ schemaVersion: 1, stateHash: runHash, phase: 'victory' });
+    const txnId = computeSettlementFingerprint({
+      runStateHash: runHash,
+      seed: 1001,
+      floor: 5,
+      phase: 'victory',
+      tick: 99,
+      metaHashAfter: m1Hash,
+    });
+
+    const inspectMeta = (raw: string | null): MetaInspection => {
+      if (raw === null) return { status: 'empty' };
+      try {
+        const parsed = JSON.parse(raw) as { metaHash?: string };
+        if (typeof parsed.metaHash === 'string') {
+          return { status: 'ok', metaHash: parsed.metaHash };
+        }
+        return { status: 'recoverable_corrupted' };
+      } catch {
+        return { status: 'recoverable_corrupted' };
+      }
+    };
+    const inspectRun = (raw: string | null): RunInspection => {
+      if (raw === null) return { exists: false, stateHash: null };
+      try {
+        const parsed = JSON.parse(raw) as { stateHash?: string; phase?: string };
+        if (typeof parsed.stateHash === 'string') {
+          return {
+            exists: true,
+            stateHash: parsed.stateHash,
+            isTerminal: parsed.phase === 'victory' || parsed.phase === 'gameover',
+          };
+        }
+        return { exists: true, stateHash: null };
+      } catch {
+        return { exists: true, stateHash: null };
+      }
+    };
+    const validatePendingMeta = (raw: string) => {
+      const inspected = inspectMeta(raw);
+      return inspected.status === 'ok'
+        ? ({ ok: true, metaHash: inspected.metaHash } as const)
+        : ({ ok: false } as const);
+    };
+
+    // P1-A: Torn write to metaKey followed by transient getItem(metaKey) throw MUST fail closed
+    // and preserve txnKey so recovery rolls forward once storage reads resume.
+    {
+      const map = new Map<string, string>([
+        [metaKey, m0],
+        [runKey, r0],
+      ]);
+      let metaTornTriggered = false;
+      let throwMetaGet = false;
+      const hostile: AtomicStorageLike = {
+        getItem(k: string) {
+          if (k === metaKey && throwMetaGet) {
+            throw new Error('transient_io_get_error');
+          }
+          return map.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          if (k === getBackupStorageKey(metaKey)) {
+            throw new Error('quota_no_backup_room');
+          }
+          if (k === metaKey && v === m1 && !metaTornTriggered) {
+            metaTornTriggered = true;
+            map.set(metaKey, '{"v":1,"'); // torn prefix
+            throwMetaGet = true; // subsequent getItem(metaKey) also throws!
+            throw new Error('torn_meta_write_boom');
+          }
+          map.set(k, v);
+        },
+        removeItem(k: string) {
+          map.delete(k);
+        },
+      };
+
+      const settleRes = executeTransactionalSettlement({
+        storage: hostile,
+        metaKey,
+        runKey,
+        txnKey,
+        txnId,
+        runStateHash: runHash,
+        metaHashBefore: m0Hash,
+        metaHashAfter: m1Hash,
+        metaPayload: m1,
+        createdAt: 1799000001000,
+      });
+      expect(settleRes.ok).toBe(false);
+      // WAL MUST survive so m1 can roll forward when storage recovers!
+      expect(map.has(txnKey)).toBe(true);
+
+      // Now storage heals: recoverPendingSettlementTxn rolls forward m1 cleanly!
+      throwMetaGet = false;
+      const rec = recoverPendingSettlementTxn({
+        storage: hostile,
+        metaKey,
+        runKey,
+        txnKey,
+        inspectCurrentMeta: () => inspectMeta(map.get(metaKey) ?? null),
+        inspectCurrentRun: () => inspectRun(map.get(runKey) ?? null),
+        validatePendingMetaPayload: validatePendingMeta,
+      });
+      expect(rec.status).toBe('rolled_forward');
+      expect(map.get(metaKey)).toBe(m1);
+      expect(map.has(runKey)).toBe(false);
+      expect(map.has(txnKey)).toBe(false);
+    }
+
+    // P1-B: Post-write throw AFTER persisting full m1 into metaKey (healthy getItem!)
+    // MUST preserve txnKey so next boot hits Case A cleanup and NEVER double-settles r0!
+    {
+      const map = new Map<string, string>([
+        [metaKey, m0],
+        [runKey, r0],
+      ]);
+      let postWriteThrowOnce = false;
+      const postThrowStorage: AtomicStorageLike = {
+        getItem(k: string) {
+          return map.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          map.set(k, v);
+          if (k === metaKey && v === m1 && !postWriteThrowOnce) {
+            postWriteThrowOnce = true;
+            throw new Error('post_write_sync_error');
+          }
+        },
+        removeItem(k: string) {
+          map.delete(k);
+        },
+      };
+
+      const settleRes = executeTransactionalSettlement({
+        storage: postThrowStorage,
+        metaKey,
+        runKey,
+        txnKey,
+        txnId,
+        runStateHash: runHash,
+        metaHashBefore: m0Hash,
+        metaHashAfter: m1Hash,
+        metaPayload: m1,
+        createdAt: 1799000002000,
+      });
+      expect(settleRes.ok).toBe(false);
+      expect(map.get(metaKey)).toBe(m1);
+      // WAL MUST remain so next boot cleans up r0 instead of double-settling!
+      expect(map.has(txnKey)).toBe(true);
+
+      const rec = recoverPendingSettlementTxn({
+        storage: postThrowStorage,
+        metaKey,
+        runKey,
+        txnKey,
+        inspectCurrentMeta: () => inspectMeta(map.get(metaKey) ?? null),
+        inspectCurrentRun: () => inspectRun(map.get(runKey) ?? null),
+        validatePendingMetaPayload: validatePendingMeta,
+      });
+      expect(rec.status).toBe('completed_cleanup');
+      expect(map.get(metaKey)).toBe(m1);
+      expect(map.has(runKey)).toBe(false);
+      expect(map.has(txnKey)).toBe(false);
+    }
+
+    // P2-A: atomicWriteWithShadowBackup reports preservedExistingPrimary: true when .bak
+    // already holds existingPrimary (e.g. post-recovery) even if rotatedBackup === false.
+    {
+      const bakKey = getBackupStorageKey(metaKey);
+      const map = new Map<string, string>([
+        [metaKey, m0],
+        [bakKey, m0],
+      ]);
+      const preBackedStorage: AtomicStorageLike = {
+        getItem(k: string) {
+          return map.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          if (k === bakKey) {
+            throw new Error('bak_write_denied');
+          }
+          if (k === metaKey) {
+            map.set(metaKey, '{"torn":');
+            throw new Error('primary_torn_boom');
+          }
+          map.set(k, v);
+        },
+        removeItem(k: string) {
+          map.delete(k);
+        },
+      };
+      const wr = atomicWriteWithShadowBackup({
+        storage: preBackedStorage,
+        primaryKey: metaKey,
+        nextPayload: m1,
+        reclaimBackupOnQuota: false,
+      });
+      expect(wr.ok).toBe(false);
+      if (!wr.ok) {
+        expect(wr.preservedExistingPrimary).toBe(true);
+      }
+    }
+
+    // P2-B: null / undefined / primitive options fail closed without uncaught TypeError across all 3 APIs.
+    expect(() => loadWithShadowBackupFallback(null as never)).not.toThrow();
+    expect(() => loadWithShadowBackupFallback(undefined as never)).not.toThrow();
+    expect(loadWithShadowBackupFallback(null as never).primaryClassification).toBe(
+      'storage_unavailable',
+    );
+
+    expect(() => executeTransactionalSettlement(null as never)).not.toThrow();
+    expect(() => executeTransactionalSettlement(undefined as never)).not.toThrow();
+    expect(executeTransactionalSettlement(null as never)).toMatchObject({
+      ok: false,
+      reason: 'invalid_txn_input',
+      txnId: '',
+    });
+
+    expect(() => recoverPendingSettlementTxn(null as never)).not.toThrow();
+    expect(() => recoverPendingSettlementTxn(undefined as never)).not.toThrow();
+    expect(recoverPendingSettlementTxn(null as never)).toEqual({
+      status: 'none',
+      reason: 'storage_unavailable',
+    });
+  });
 });

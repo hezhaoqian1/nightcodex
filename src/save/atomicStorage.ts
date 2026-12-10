@@ -257,11 +257,18 @@ function isPrimaryPayloadTorn(
 ): boolean {
   const nowRead = safeGetStorageItem(storage, primaryKey);
   if (!nowRead.ok) {
-    return false;
+    // Fail closed when primary cannot be read after a failed write: preserve WAL (`txnKey`)
+    // instead of assuming the primary stayed clean.
+    return true;
   }
   const nowVal = nowRead.value;
-  if (nowVal === preExisting || nowVal === nextPayload) {
+  if (nowVal === preExisting) {
     return false;
+  }
+  if (nowVal === nextPayload) {
+    // Post-write throw after persisting `nextPayload`: primary already mutated to the new
+    // payload, so treat as non-clean to keep `txnKey` for Case A cleanup (zero double-settlement).
+    return true;
   }
   const preExistingNonEmpty =
     preExisting !== null &&
@@ -421,7 +428,7 @@ export function atomicWriteWithShadowBackup(options: AtomicWriteOptions): Atomic
 
   // Verify whether valid `existingPrimary` is still preserved in primary OR in `.bak`.
   let backupHoldsExisting = false;
-  if (existingPrimaryValid && rotatedBackup) {
+  if (existingPrimaryValid && !primaryStillIntact) {
     const backupCheck = safeGetStorageItem(storage, backupKey);
     backupHoldsExisting = backupCheck.ok && backupCheck.value === existingPrimary;
   }
@@ -524,6 +531,14 @@ function extractReasonFromResult<TResult>(
 export function loadWithShadowBackupFallback<TResult>(
   options: LoadWithShadowBackupOptions<TResult>,
 ): ShadowBackupLoadOutcome<TResult> {
+  if (options === null || options === undefined || typeof options !== 'object') {
+    return {
+      result: { status: 'corrupted', reason: 'storage_unavailable' } as unknown as TResult,
+      recoveredFromBackup: false,
+      primaryHealed: false,
+      primaryClassification: 'storage_unavailable',
+    };
+  }
   const {
     storage,
     primaryKey,
@@ -1004,6 +1019,21 @@ export interface TransactionalSettlementResult<TMeta = undefined> {
 export function executeTransactionalSettlement<TMeta = undefined>(
   options: ExecuteTransactionalSettlementOptions<TMeta>,
 ): TransactionalSettlementResult<TMeta> {
+  if (options === null || options === undefined || typeof options !== 'object') {
+    return {
+      ok: false,
+      reason: 'invalid_txn_input',
+      txnId: '',
+      txnWritten: false,
+      txnEmbeddedPayload: false,
+      metaWritten: false,
+      rotatedMetaBackup: false,
+      reclaimedBackupOnQuota: false,
+      clearedRunEarlyForQuota: false,
+      runCleared: false,
+      txnCleared: false,
+    };
+  }
   const txnKey = options.txnKey ?? SETTLEMENT_TXN_STORAGE_KEY;
   const metaProp = options.meta !== undefined ? { meta: options.meta } : {};
   const failEarly = (
@@ -1518,6 +1548,9 @@ function persistMetaCommittedTxn(
 export function recoverPendingSettlementTxn(
   options: RecoverSettlementTxnOptions,
 ): SettlementRecoveryResult {
+  if (options === null || options === undefined || typeof options !== 'object') {
+    return { status: 'none', reason: 'storage_unavailable' };
+  }
   const txnKey = options.txnKey ?? SETTLEMENT_TXN_STORAGE_KEY;
   const { storage, metaKey, runKey } = options;
 

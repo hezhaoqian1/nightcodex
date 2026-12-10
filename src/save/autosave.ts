@@ -753,9 +753,8 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
       };
     }
 
-    mutationEpoch += 1;
-
     if (decision.kind === 'terminal_settle') {
+      mutationEpoch += 1;
       cancelPending();
       clearDirtyState();
       if (!decision.isTerminalTransition) {
@@ -834,6 +833,7 @@ export function createAutosaveController(options: AutosaveControllerOptions): Au
     }
 
     const currentNow = safeNow();
+    mutationEpoch += 1;
     dirty = true;
     dirtySteps += 1;
     latestDirtyState = nextState;

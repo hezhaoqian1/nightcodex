@@ -2479,4 +2479,66 @@ describe('autosave module architectural & originality redlines', () => {
     expect(imports[0]![0]).toMatch(/^\s*import\s+type\s+\{/);
     expect(imports[0]![1]).toBe('../sim/index');
   });
+
+  it('[Deep Audit P2] does not drop failed persist dirty state when a blocked re-entrant handleStep fires while clean', () => {
+    let allowPersist = true;
+    let reentrantFired = false;
+    let persistShouldSucceed = false;
+    const savedStates: RunState[] = [];
+    let pendingTimerFn: (() => void) | null = null;
+    let nowMs = 1000;
+
+    const s0 = makeState({ phase: 'explore', floor: 1, tick: 1 });
+    const s1 = makeState({ phase: 'explore', floor: 1, tick: 2 });
+    const s2 = makeState({ phase: 'explore', floor: 1, tick: 3 });
+
+    const ctrl = createAutosaveController({
+      now: () => nowMs,
+      canPersistRun: () => allowPersist,
+      scheduleTimer: (fn) => {
+        pendingTimerFn = fn;
+        return 1;
+      },
+      clearTimer: () => {
+        pendingTimerFn = null;
+      },
+      persistRun: (state) => {
+        if (!reentrantFired) {
+          reentrantFired = true;
+          // Temporarily block persistence during a re-entrant debounced handleStep
+          allowPersist = false;
+          const nested = ctrl.handleStep(s1, s2, { type: 'wait' });
+          expect(nested.blockedByGuard).toBe(true);
+          allowPersist = true;
+        }
+        if (!persistShouldSucceed) {
+          return false;
+        }
+        savedStates.push(state);
+        return true;
+      },
+      clearTerminalRun: () => true,
+    });
+
+    // 1. Mark s1 dirty and arm debounce timer
+    ctrl.handleStep(s0, s1, { type: 'move', dir: 'right' });
+    expect(ctrl.getSnapshot().dirty).toBe(true);
+    expect(pendingTimerFn).not.toBeNull();
+
+    // 2. Fire timer: persistRun fails while re-entrant blocked handleStep runs
+    nowMs += 400;
+    const timerCb = pendingTimerFn!;
+    pendingTimerFn = null;
+    timerCb();
+
+    // 3. Failed write's unsaved dirty state (s1) MUST still be preserved so pagehide retries it!
+    expect(ctrl.getSnapshot().dirty).toBe(true);
+    expect(ctrl.getSnapshot().dirtySteps).toBe(1);
+
+    // 4. Subsequent lifecycle flush (pagehide) succeeds and saves s1
+    persistShouldSucceed = true;
+    expect(ctrl.handleLifecycleEvent('pagehide')).toBe(true);
+    expect(savedStates).toEqual([s1]);
+    expect(ctrl.getSnapshot().dirty).toBe(false);
+  });
 });
