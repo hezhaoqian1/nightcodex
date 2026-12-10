@@ -67,6 +67,70 @@ const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
 const MAX_DISPLAY_FLOOR = 99;
 const MAX_DISPLAY_INT = 1_000_000;
+const MAX_MEMBER_PREVIEW_SCAN = 16;
+const MAX_MEMBER_PREVIEW_COUNT = 6;
+const UNSAFE_MEMBER_NAME_RE =
+  /(?:__proto__|constructor|prototype|\b(?:hasOwnProperty|toString|valueOf|undefined|NaN|Infinity|null)\b)/i;
+
+function sanitizeControlChars(value: unknown): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ');
+}
+
+function sanitizeMemberName(value: unknown): string {
+  if (typeof value !== 'string') {
+    return '夜兽';
+  }
+  const cleaned = value
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length === 0 || UNSAFE_MEMBER_NAME_RE.test(cleaned)) {
+    return '夜兽';
+  }
+  return cleaned;
+}
+
+function sanitizeMemberPreviews(raw: unknown): readonly AltarOfferMemberCostPreview[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: AltarOfferMemberCostPreview[] = [];
+  const scanLimit = Math.min(raw.length, MAX_MEMBER_PREVIEW_SCAN);
+  for (let i = 0; i < scanLimit && out.length < MAX_MEMBER_PREVIEW_COUNT; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+      continue;
+    }
+    const entry = raw[i];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      continue;
+    }
+    const record = entry as Record<string, unknown>;
+    const rawName = Object.prototype.hasOwnProperty.call(record, 'name') ? record.name : undefined;
+    const rawCurrentHp = Object.prototype.hasOwnProperty.call(record, 'currentHp')
+      ? record.currentHp
+      : undefined;
+    const rawMaxHp = Object.prototype.hasOwnProperty.call(record, 'maxHp')
+      ? record.maxHp
+      : undefined;
+    const rawHpLoss = Object.prototype.hasOwnProperty.call(record, 'hpLoss')
+      ? record.hpLoss
+      : undefined;
+    const rawHpAfter = Object.prototype.hasOwnProperty.call(record, 'hpAfter')
+      ? record.hpAfter
+      : undefined;
+    out.push({
+      name: sanitizeMemberName(rawName),
+      currentHp: safeInt(rawCurrentHp as number, 0),
+      maxHp: safeInt(rawMaxHp as number, 1),
+      hpLoss: safeInt(rawHpLoss as number, 0),
+      hpAfter: safeInt(rawHpAfter as number, 0),
+    });
+  }
+  return out;
+}
 
 function isFocusableLike(value: unknown): value is FocusableLike {
   if (typeof value !== 'object' || value === null) {
@@ -156,13 +220,17 @@ function computeVitalityPactHealTotal(
     const nextMaxHp = Math.min(MAX_DISPLAY_INT, maxHp + rawBonus);
     const actualMaxHpBonus = Math.max(0, nextMaxHp - maxHp);
     const healBack = Math.floor(actualMaxHpBonus / 2);
-    totalHeal += Math.max(0, Math.min(nextMaxHp, hpAfter + healBack) - hpAfter);
+    const memberHeal = Math.max(0, Math.min(nextMaxHp, hpAfter + healBack) - hpAfter);
+    totalHeal = Math.min(MAX_DISPLAY_INT, totalHeal + memberHeal);
   }
   return validLivingCount > 0 ? totalHeal : null;
 }
 
-function buildOfferSignature(offer: AltarOfferModalView, adviceText: string): string {
-  const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
+function buildOfferSignature(
+  offer: AltarOfferModalView,
+  adviceText: string,
+  previews: readonly AltarOfferMemberCostPreview[],
+): string {
   const safeFloor = Math.min(MAX_DISPLAY_FLOOR, safeInt(offer.floor, 1));
   const safePct = safeInt(offer.hpCostPct, 0, 100);
   const safeLiving = safeInt(offer.livingCount, 0, 99);
@@ -174,29 +242,24 @@ function buildOfferSignature(offer: AltarOfferModalView, adviceText: string): st
       ? String(Math.min(MAX_DISPLAY_INT, Math.round(offer.totalHpHealed)))
       : '';
   const parts: string[] = [
-    typeof offer.altarId === 'string' ? offer.altarId : '',
+    sanitizeControlChars(offer.altarId),
     String(safeFloor),
-    typeof offer.kind === 'string' ? offer.kind : '',
+    sanitizeControlChars(offer.kind),
     String(safePct),
     String(safeLiving),
     String(safeTotalSacrificed),
     safeHealed,
     offer.anyClampedToOneHp === true ? '1' : '0',
-    typeof offer.blessingHeadline === 'string' ? offer.blessingHeadline : '',
-    typeof offer.blessingDetail === 'string' ? offer.blessingDetail : '',
-    typeof offer.fallbackNote === 'string' ? offer.fallbackNote : '',
-    adviceText,
+    sanitizeControlChars(offer.blessingHeadline),
+    sanitizeControlChars(offer.blessingDetail),
+    sanitizeControlChars(offer.fallbackNote),
+    sanitizeControlChars(adviceText),
     String(previews.length),
   ];
   for (let i = 0; i < previews.length; i += 1) {
-    const m = previews[i];
-    if (!m || typeof m !== 'object' || Array.isArray(m)) {
-      continue;
-    }
-    const memberName =
-      typeof m.name === 'string' && m.name.trim().length > 0 ? m.name : '夜兽';
+    const m = previews[i]!;
     parts.push(
-      `${memberName}${SIG_RECORD}${safeInt(m.currentHp, 0)}${SIG_RECORD}${safeInt(m.maxHp, 1)}${SIG_RECORD}${safeInt(m.hpLoss, 0)}${SIG_RECORD}${safeInt(m.hpAfter, 0)}`,
+      `${m.name}${SIG_RECORD}${m.currentHp}${SIG_RECORD}${m.maxHp}${SIG_RECORD}${m.hpLoss}${SIG_RECORD}${m.hpAfter}`,
     );
   }
   return parts.join(SIG_FIELD);
@@ -473,7 +536,11 @@ export function mountAltarOfferModal(
     });
   }
 
-  function buildOfferCard(offer: AltarOfferModalView, kindMeta: AltarKindMeta): HTMLButtonElement {
+  function buildOfferCard(
+    offer: AltarOfferModalView,
+    kindMeta: AltarKindMeta,
+    previews: readonly AltarOfferMemberCostPreview[],
+  ): HTMLButtonElement {
     const btn = createEl('button', 'nc-altar-option nc-altar-option--offer');
     btn.type = 'button';
     btn.dataset.choice = 'offer';
@@ -527,23 +594,16 @@ export function mountAltarOfferModal(
       ),
     );
 
-    const previews = Array.isArray(offer.memberPreviews) ? offer.memberPreviews : [];
     if (previews.length > 0) {
       const stripParts: string[] = [];
       const tooltipParts: string[] = [];
       for (let i = 0; i < previews.length; i += 1) {
-        const member = previews[i];
-        if (!member || typeof member !== 'object' || Array.isArray(member)) {
-          continue;
-        }
-        const memberName =
-          typeof member.name === 'string' && member.name.trim().length > 0
-            ? member.name
-            : '夜兽';
-        const curHp = safeInt(member.currentHp, 0);
-        const maxHp = safeInt(member.maxHp, 1);
-        const loss = safeInt(member.hpLoss, 0);
-        const afterHp = safeInt(member.hpAfter, 0);
+        const member = previews[i]!;
+        const memberName = member.name;
+        const curHp = member.currentHp;
+        const maxHp = member.maxHp;
+        const loss = member.hpLoss;
+        const afterHp = member.hpAfter;
         const desiredLoss = Math.max(1, Math.floor((maxHp * safePct) / 100));
         const clampTag =
           afterHp === 1 && curHp > 0 && (curHp === 1 || desiredLoss >= curHp) ? '(保底)' : '';
@@ -559,12 +619,9 @@ export function mountAltarOfferModal(
     const resolvedVitalityHeal = computeVitalityPactHealTotal(offer, previews);
     if (resolvedVitalityHeal !== null && safeLiving > 0) {
       const netDelta = resolvedVitalityHeal - safeTotalSacrificed;
-      const livingPreviews = previews.filter(
-        (m) => m != null && typeof m === 'object' && safeInt(m.currentHp, 0) > 0,
-      );
+      const livingPreviews = previews.filter((m) => m.currentHp > 0);
       const allFullHp =
-        livingPreviews.length > 0 &&
-        livingPreviews.every((m) => safeInt(m.currentHp, 0) >= safeInt(m.maxHp, 1));
+        livingPreviews.length > 0 && livingPreviews.every((m) => m.currentHp >= m.maxHp);
       const netLabel =
         netDelta > 0
           ? `净 +${netDelta}`
@@ -673,8 +730,9 @@ export function mountAltarOfferModal(
       return;
     }
 
+    const previews = sanitizeMemberPreviews(offer.memberPreviews);
     const adviceText = resolveAltarDecisionAdvice(offer);
-    const signature = buildOfferSignature(offer, adviceText);
+    const signature = buildOfferSignature(offer, adviceText, previews);
 
     if (!wasOpen && typeof document !== 'undefined') {
       const active: unknown = document.activeElement;
@@ -715,7 +773,7 @@ export function mountAltarOfferModal(
     clearOptionListeners();
     optionsWrap.replaceChildren();
 
-    const offerBtn = buildOfferCard(offer, kindMeta);
+    const offerBtn = buildOfferCard(offer, kindMeta, previews);
     const leaveCardBtn = buildLeaveCard();
     currentOptionButtons = [offerBtn, leaveCardBtn];
     optionsWrap.appendChild(offerBtn);

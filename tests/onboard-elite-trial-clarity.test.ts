@@ -18,8 +18,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import { contrastRatio } from '../src/render/palette';
+import { createRun, step, type RunState } from '../src/sim/index';
 import {
   mountEliteTrialModal,
   resolveEliteTrialDecisionAdvice,
@@ -28,6 +30,11 @@ import {
   type EliteTrialModalView,
   type EliteTrialRewardKind,
 } from '../src/ui/eliteTrialModal';
+import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
+import {
+  auditStylesCssRedlines,
+  stripCssCommentsAndStrings,
+} from './helpers/stylesCssRedlines';
 
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
 
@@ -613,6 +620,211 @@ describe('W6.1: resolveEliteTrialDecisionAdvice situational matrix & sim alignme
       assertCleanTrialCopy(advice, `badReward/${String(badReward)}`);
     }
   });
+
+  it('[H1 P1-2] never promises 稀珍遗物 when hasUnownedRelic === false and never promises 降敌意 when floorHostility normalizes to 0 (keeping unknown hostility intact)', () => {
+    const kinds: readonly EliteTrialKind[] = ['iron_gauntlet', 'ember_crucible', 'echo_duel'];
+
+    // 1. All relics owned (hasUnownedRelic === false) on rare_relic trials -> truthful regular-rest guidance
+    const exhaustedSeen = new Set<string>();
+    for (const kind of kinds) {
+      const advice = resolveEliteTrialDecisionAdvice(
+        makeTrial({ kind, rewardKind: 'rare_relic', hasUnownedRelic: false }),
+      );
+      expect(advice.length, `exhausted/${kind} non-empty`).toBeGreaterThan(15);
+      expect(advice.length, `exhausted/${kind} <= 48 chars: "${advice}"`).toBeLessThanOrEqual(48);
+      expect(advice, `exhausted/${kind} must not promise 稀珍遗物`).not.toContain('稀珍遗物');
+      expect(advice, `exhausted/${kind} must not promise 夺稀珍`).not.toContain('夺稀珍');
+      expect(advice, `exhausted/${kind} reflects exhausted relics`).toContain('遗物已收齐');
+      expect(advice, `exhausted/${kind} reflects regular rest`).toContain('常规休整');
+      expect(advice).toContain('[2]');
+      expect(advice).toContain('暂离');
+      assertCleanTrialCopy(advice, `exhausted/${kind}`);
+      exhaustedSeen.add(advice);
+    }
+    expect(exhaustedSeen.size).toBe(3);
+
+    // 2. high_bond_sigil when floorHostility normalizes to 0 (0, -0, -5) -> truthful zero-hostility guidance
+    const zeroHostilitySeen = new Set<string>();
+    for (const kind of kinds) {
+      const zeroAdvice = resolveEliteTrialDecisionAdvice(
+        makeTrial({ kind, rewardKind: 'high_bond_sigil', floorHostility: 0 }),
+      );
+      expect(zeroAdvice.length, `zeroHost/${kind} non-empty`).toBeGreaterThan(15);
+      expect(zeroAdvice.length, `zeroHost/${kind} <= 48 chars: "${zeroAdvice}"`).toBeLessThanOrEqual(
+        48,
+      );
+      expect(zeroAdvice, `zeroHost/${kind} must not promise 降敌意`).not.toContain('降敌意');
+      expect(zeroAdvice).toContain('+15%');
+      expect(zeroAdvice).toContain('回血');
+      expect(zeroAdvice).toContain('敌意已归零');
+      expect(zeroAdvice).toContain('[2]');
+      expect(zeroAdvice).toContain('暂离');
+      assertCleanTrialCopy(zeroAdvice, `zeroHost/${kind}`);
+      zeroHostilitySeen.add(zeroAdvice);
+
+      // Negative & -0 floorHostility also normalize to 0
+      for (const negZero of [-0, -5]) {
+        expect(
+          resolveEliteTrialDecisionAdvice(
+            makeTrial({ kind, rewardKind: 'high_bond_sigil', floorHostility: negZero }),
+          ),
+        ).toBe(zeroAdvice);
+      }
+
+      // Unknown/missing/non-finite floorHostility keeps original 降敌意 guidance
+      for (const unknownHost of [undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const unknownAdvice = resolveEliteTrialDecisionAdvice(
+          makeTrial({
+            kind,
+            rewardKind: 'high_bond_sigil',
+            floorHostility: unknownHost as number | undefined,
+          }),
+        );
+        expect(unknownAdvice, `unknownHost=${String(unknownHost)}/${kind}`).toContain('降敌意');
+      }
+    }
+    expect(zeroHostilitySeen.size).toBe(3);
+  });
+
+  it('[H1 P2-2] blocks prototype-inherited kind/rewardKind/hasUnownedRelic/floorHostility via Object.prototype.hasOwnProperty.call', () => {
+    const inheritedKind = Object.create({
+      kind: 'iron_gauntlet',
+      rewardKind: 'high_bond_sigil',
+    }) as EliteTrialModalView;
+    const inheritedKindAdvice = resolveEliteTrialDecisionAdvice(inheritedKind);
+    expect(inheritedKindAdvice).toContain('双精锐');
+    expect(inheritedKindAdvice).not.toContain('重盾');
+    assertCleanTrialCopy(inheritedKindAdvice, 'inherited kind');
+
+    const inheritedReward = Object.assign(
+      Object.create({
+        rewardKind: 'high_bond_sigil',
+        hasUnownedRelic: false,
+        floorHostility: 0,
+      }),
+      {
+        eliteTrialId: 'proto_reward_test',
+        floor: 2,
+        kind: 'iron_gauntlet',
+      },
+    ) as EliteTrialModalView;
+    const expectedRare = resolveEliteTrialDecisionAdvice(
+      makeTrial({ kind: 'iron_gauntlet', rewardKind: 'rare_relic' }),
+    );
+    expect(resolveEliteTrialDecisionAdvice(inheritedReward)).toBe(expectedRare);
+  });
+
+  it('[H1 P1-2] integrates real createRun({ eliteTrialMode: true }) + step(interact) + projectRunStateToViewModel for hasUnownedRelic:false and floorHostility:0 into mountEliteTrialModal', () => {
+    const findTrialStateByReward = (
+      targetReward: EliteTrialRewardKind,
+    ): { readonly state: RunState; readonly trialId: string; readonly pos: { readonly x: number; readonly y: number } } => {
+      for (let seed = 202601; seed <= 202720; seed += 1) {
+        let state = createRun(seed, {
+          starterParty: [
+            { speciesId: 'echo_eave' },
+            { speciesId: 'corrode_moss' },
+            { speciesId: 'ember_candle' },
+          ],
+          maxFloors: 5,
+          eliteTrialMode: true,
+          content: CONTENT_PACK,
+        });
+        for (let floorStep = 0; floorStep < 4; floorStep += 1) {
+          const matched = (state.dungeon.eliteTrials ?? []).find(
+            (t) => t != null && !t.resolved && t.rewardKind === targetReward,
+          );
+          if (matched !== undefined) {
+            return { state, trialId: matched.id, pos: matched.pos };
+          }
+          state = step(
+            {
+              ...state,
+              phase: 'explore',
+              battle: null,
+              dungeon: {
+                ...state.dungeon,
+                playerPos: state.dungeon.stairsPos,
+                stairsUnlocked: true,
+                encounters: state.dungeon.encounters.map((enc) =>
+                  enc.tier === 'boss' ? { ...enc, resolved: true } : enc,
+                ),
+              },
+            },
+            { type: 'interact' },
+            CONTENT_PACK,
+          );
+        }
+      }
+      throw new Error(`Could not locate real elite trial with rewardKind=${targetReward}`);
+    };
+
+    activeDom = installFakeDom();
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      const adviceEl = activeDom.host.findByClass('nc-elite-trial-advice')!;
+
+      // 1. All relics owned on a real rare_relic elite trial -> hasUnownedRelic === false
+      const rareFound = findTrialStateByReward('rare_relic');
+      const allRelics: RunState['relics'] = CONTENT_PACK.relics.map((r) => ({
+        id: r.id,
+        charges: 0,
+        maxCharges: null,
+        active: true,
+        triggeredCount: 0,
+      }));
+      const openedRare = step(
+        {
+          ...rareFound.state,
+          relics: allRelics,
+          dungeon: { ...rareFound.state.dungeon, playerPos: rareFound.pos },
+        },
+        { type: 'interact' },
+        CONTENT_PACK,
+      );
+      expect(openedRare.pendingEliteTrialId).toBe(rareFound.trialId);
+      const rareVm = projectRunStateToViewModel(openedRare, { content: CONTENT_PACK });
+      expect(rareVm.eliteTrialOffer).not.toBeNull();
+      expect(rareVm.eliteTrialOffer!.rewardKind).toBe('rare_relic');
+      expect(rareVm.eliteTrialOffer!.hasUnownedRelic).toBe(false);
+
+      modal.update(rareVm.eliteTrialOffer!);
+      expect(modal.isOpen()).toBe(true);
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toBe(resolveEliteTrialDecisionAdvice(rareVm.eliteTrialOffer!));
+      expect(adviceEl.textContent).not.toContain('稀珍遗物');
+      expect(adviceEl.textContent).toContain('遗物已收齐');
+      assertCleanTrialCopy(adviceEl.textContent, 'real sim rare_relic all-owned');
+
+      // 2. floorHostility === 0 on a real high_bond_sigil elite trial
+      const bondFound = findTrialStateByReward('high_bond_sigil');
+      const openedBond = step(
+        {
+          ...bondFound.state,
+          floorHostility: 0,
+          dungeon: { ...bondFound.state.dungeon, playerPos: bondFound.pos },
+        },
+        { type: 'interact' },
+        CONTENT_PACK,
+      );
+      expect(openedBond.pendingEliteTrialId).toBe(bondFound.trialId);
+      const bondVm = projectRunStateToViewModel(openedBond, { content: CONTENT_PACK });
+      expect(bondVm.eliteTrialOffer).not.toBeNull();
+      expect(bondVm.eliteTrialOffer!.rewardKind).toBe('high_bond_sigil');
+      expect(bondVm.eliteTrialOffer!.floorHostility).toBe(0);
+
+      modal.update(bondVm.eliteTrialOffer!);
+      expect(modal.isOpen()).toBe(true);
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toBe(resolveEliteTrialDecisionAdvice(bondVm.eliteTrialOffer!));
+      expect(adviceEl.textContent).not.toContain('降敌意');
+      expect(adviceEl.textContent).toContain('敌意已归零');
+      assertCleanTrialCopy(adviceEl.textContent, 'real sim high_bond_sigil zero-hostility');
+    } finally {
+      modal.destroy();
+    }
+  });
 });
 
 // =============================================================================
@@ -645,19 +857,47 @@ describe('W6.2: Live DOM placement, guarded inline style & style:undefined resil
       expect(adviceIdx).toBe(metaIdx + 1);
       expect(optionsIdx).toBe(adviceIdx + 1);
 
-      // Guarded inline styles using existing Nightcodex tokens (zero blur, zero pure hex, >= 12px)
-      expect(adviceEl.style).toBeDefined();
-      expect(adviceEl.style!.fontSize).toBe('var(--nc-fs-xs)');
-      expect(adviceEl.style!.lineHeight).toBe('1.4');
-      expect(adviceEl.style!.margin).toBe('4px 0 0');
-      expect(adviceEl.style!.padding).toBe('5px 9px');
-      expect(adviceEl.style!.borderRadius).toBe('5px');
-      expect(adviceEl.style!.color).toBe('var(--nc-amber-bright)');
-      expect(adviceEl.style!.background).toBe('rgba(212, 168, 83, 0.08)');
-      expect(adviceEl.style!.border).toBe('1px solid rgba(212, 168, 83, 0.28)');
+      // Zero inline styles on adviceEl — styled declaratively in src/ui/styles.css
+      expect(Object.keys(adviceEl.style ?? {})).toEqual([]);
 
-      // Verify referenced CSS vars exist and contrast ratio >= 4.5:1 over .nc-elite-trial-card surface
-      const css = readWorkspaceFile('src/ui/styles.css');
+      // Verify full stylesheet redlines, declarative .nc-elite-trial-advice base + 680p/660p compact rules & WCAG AA contrast
+      const rawCss = readWorkspaceFile('src/ui/styles.css');
+      const audit = auditStylesCssRedlines(rawCss);
+      expect(audit.violations).toEqual([]);
+
+      const css = stripCssCommentsAndStrings(rawCss);
+      const trialMetaIdx = css.indexOf('.nc-elite-trial-meta {');
+      const trialAdviceIdx = css.indexOf('.nc-elite-trial-advice {');
+      const trialOptionsIdx = css.indexOf('.nc-elite-trial-options {');
+      expect(trialMetaIdx).toBeGreaterThan(-1);
+      expect(trialAdviceIdx).toBeGreaterThan(trialMetaIdx);
+      expect(trialOptionsIdx).toBeGreaterThan(trialAdviceIdx);
+
+      const baseAdviceRule = /\.nc-elite-trial-advice\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+      expect(baseAdviceRule).toMatch(/font-size:\s*var\(--nc-fs-xs\)/);
+      expect(baseAdviceRule).toMatch(/line-height:\s*1\.4/);
+      expect(baseAdviceRule).toMatch(/color:\s*var\(--nc-amber-bright\)/);
+      expect(baseAdviceRule).toMatch(/background:\s*rgba\(\s*212\s*,\s*168\s*,\s*83\s*,\s*0\.08\s*\)/);
+      expect(baseAdviceRule).toMatch(/border:\s*1px\s+solid\s+rgba\(\s*212\s*,\s*168\s*,\s*83\s*,\s*0\.28\s*\)/);
+
+      // Compact rules inside trailing @media (max-width: 1120px), (max-height: 680px) AND @media (max-height: 660px)
+      const media1120Idx = css.lastIndexOf('@media (max-width: 1120px), (max-height: 680px)');
+      const media660Idx = css.lastIndexOf('@media (max-height: 660px)');
+      expect(media1120Idx).toBeGreaterThan(-1);
+      expect(media660Idx).toBeGreaterThan(media1120Idx);
+      const block1120 = css.slice(media1120Idx, media660Idx);
+      const block660 = css.slice(media660Idx);
+      for (const [label, block] of [
+        ['<=1120px / <=680px', block1120],
+        ['<=660px', block660],
+      ] as const) {
+        const compactRule = /\.nc-elite-trial-advice\s*\{([^}]*)\}/.exec(block)?.[1] ?? '';
+        expect(compactRule, `Missing .nc-elite-trial-advice compact rule in ${label}`).not.toBe('');
+        expect(compactRule, `${label} margin`).toMatch(/margin:\s*2px\s+0\s+0/);
+        expect(compactRule, `${label} padding`).toMatch(/padding:\s*3px\s+8px/);
+        expect(compactRule, `${label} line-height`).toMatch(/line-height:\s*1\.3/);
+      }
+
       expect(css).toContain('--nc-fs-xs: 12px');
       const amberMatch = /--nc-amber-bright:\s*(#[0-9a-fA-F]{6})/.exec(css);
       expect(amberMatch).not.toBeNull();
@@ -742,11 +982,22 @@ describe('W6.3: Flat render signature, strictly 0 DOM writes & clean reset', () 
     modal.update({ ...trialA });
     expect(activeDom.host.sumWriteCounts()).toBe(0);
 
-    // 4. Changing only rewardKind updates adviceEl & cards
+    // 4. Changing only rewardKind or hasUnownedRelic updates adviceEl & cards
     const trialB = makeTrial({ kind: 'iron_gauntlet', rewardKind: 'high_bond_sigil' });
     modal.update(trialB);
     expect(adviceEl.textContent).toBe(resolveEliteTrialDecisionAdvice(trialB));
     expect(adviceEl.textContent).not.toBe(resolveEliteTrialDecisionAdvice(trialA));
+
+    const trialAExhausted = makeTrial({
+      kind: 'iron_gauntlet',
+      rewardKind: 'rare_relic',
+      hasUnownedRelic: false,
+    });
+    modal.update(trialA);
+    expect(adviceEl.textContent).toContain('稀珍遗物');
+    modal.update(trialAExhausted);
+    expect(adviceEl.textContent).toBe(resolveEliteTrialDecisionAdvice(trialAExhausted));
+    expect(adviceEl.textContent).not.toContain('稀珍遗物');
 
     // 5. Closing via update(null) hides & clears adviceEl, hides backdrop, restores focus
     modal.update(null);
@@ -993,6 +1244,38 @@ describe('W6.4: Boundary resilience (non-object trial, floor [1,99], hostility [
       expect(adviceEl.textContent).toContain('双精锐');
       expect(adviceEl.textContent).toContain('[2]');
       assertCleanTrialCopy(dialog.textContent, 'proto_kind_reward');
+
+      // 6. [H1 P2-2] Case-insensitive & spaced unsafe preview tokens are blocked, and sanitizeOptionalCopy caps overlong strings to <= 120 chars
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'unsafe_case_and_length',
+          title: '甲'.repeat(300),
+          subtitle: '乙'.repeat(300),
+          rewardHeadline: '丙'.repeat(300),
+          enemyPreviewNames: [
+            'ToString',
+            'VALUEOF',
+            'hasOwnProperty',
+            'undefined',
+            'NaN',
+            'Infinity',
+            'null',
+            '__proto__ 兽',
+            'constructor 异兽',
+            'NaN 守卫',
+            'NULL 灵兽',
+            '檐鸣兽',
+          ],
+        }),
+      );
+      const filteredStrip = activeDom.host.findByClass('nc-elite-trial-enemy-strip')!;
+      expect(filteredStrip).not.toBeNull();
+      expect(filteredStrip.textContent).toBe('守阵精锐：檐鸣兽');
+      const subtitleEl = activeDom.host.findByClass('nc-elite-trial-subtitle')!;
+      expect(subtitleEl.textContent.length).toBeLessThanOrEqual(120);
+      const rewardHeadlineEl = activeDom.host.findByClass('nc-elite-trial-reward-headline')!;
+      expect(rewardHeadlineEl.textContent.length).toBeLessThanOrEqual(120);
+      assertCleanTrialCopy(dialog.textContent, 'unsafe_case_and_length');
     } finally {
       modal.destroy();
     }
@@ -1130,6 +1413,7 @@ describe('W6.6: Static source hygiene on src/ui/eliteTrialModal.ts', () => {
     expect(src).not.toMatch(STALE_FACILITY_RE);
     expect(src).not.toMatch(MODERN_SLANG_RE);
     expect(src).not.toMatch(/ELITE_TRIAL_(?:KIND|REWARD)_META\[[^\]]+\]!/);
+    expect(src).not.toContain('adviceEl.style');
     expect(findForbiddenTerm(src)).toBeNull();
   });
 });

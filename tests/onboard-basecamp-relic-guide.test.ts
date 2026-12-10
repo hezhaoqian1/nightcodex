@@ -1145,6 +1145,82 @@ describe('[W4] BaseCamp unlocked starting-relic readiness guidance', () => {
     }
   });
 
+  it('[H1 P2-2] bounds renderLoadout against 10_000_000 sparse startingRelicOptions + Array.prototype[0] + blank/proto ids, and suppresses starting-relic click guide when onSelectStartingRelic is undefined', () => {
+    const baseRun1 = makeRelicView({
+      runsAttempted: 1,
+      boundSpeciesIds: ['seal_stele'],
+      selectedStarterIds: ['seal_stele', 'corrode_moss', 'ember_candle'],
+    });
+
+    // 1. Mount without onSelectStartingRelic handler -> relic chips are disabled AND onboarding guide suppresses click-to-equip relic prompt
+    const unequippedLiveView = buildLiveBaseCampView({
+      content: CONTENT_PACK,
+      meta: makeLiveMetaWithBoundCount(1, 6, null),
+    });
+    expect(resolveBaseCampOnboardingGuide(unequippedLiveView)).toContain('✦ 起始遗物已就绪');
+
+    activeEnv = installFakeDom();
+    const readOnlyCtrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onStartRun: vi.fn(),
+    });
+    try {
+      const guideEl = activeEnv.container.findByClass('nc-basecamp-first-guide')!;
+      const guideTextEl = activeEnv.container.findByClass('nc-basecamp-first-guide-text')!;
+      readOnlyCtrl.update(unequippedLiveView, { isPreview: false, reducedMotion: true });
+      expect(guideEl.hidden).toBe(false);
+      expect(guideTextEl.textContent).not.toContain('起始遗物已就绪');
+      expect(guideTextEl.textContent).toContain('兽谱共鸣已永久生效');
+      assertCleanPlayerCopy(guideTextEl.textContent, 'read-only basecamp without onSelectStartingRelic');
+    } finally {
+      readOnlyCtrl.destroy();
+    }
+
+    // 2. Mount with 10_000_000 sparse startingRelicOptions + Array.prototype[0] trap + blank/prototype IDs -> finishes fast without hanging or leaking prototype/invalid chips
+    const hugeSparseRelics: BaseCampRelicOptionView[] = new Array(10_000_000);
+    hugeSparseRelics[1] = makeRelicOption({ id: '   ', name: '空白遗物', unlocked: true, selected: false });
+    hugeSparseRelics[2] = makeRelicOption({ id: '__proto__', name: '原型遗物', unlocked: true, selected: false });
+    hugeSparseRelics[3] = makeRelicOption({ id: 'relic_night_lantern', name: '夜巡竹灯', unlocked: true, selected: false });
+    hugeSparseRelics[80] = makeRelicOption({ id: 'relic_beyond_64', name: '越界遗物', unlocked: true, selected: false });
+
+    const sparseCtrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {
+      onSelectStartingRelic: vi.fn(),
+      onStartRun: vi.fn(),
+    });
+    Object.defineProperty(Array.prototype, 0, {
+      value: makeRelicOption({ id: 'relic_proto_slot', name: '恶意原型槽', unlocked: true, selected: false }),
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const started = performance.now();
+      expect(() =>
+        sparseCtrl.update(
+          {
+            ...baseRun1,
+            startingRelicOptions: hugeSparseRelics,
+            selectedStartingRelicId: null,
+          },
+          { isPreview: false, reducedMotion: true },
+        ),
+      ).not.toThrow();
+      expect(performance.now() - started).toBeLessThan(1000);
+
+      const relicChips = activeEnv.container.findAll(
+        (el) => el.classList.contains('nc-basecamp-loadout-chip') && el.dataset.relicId !== undefined,
+      );
+      const renderedIds = relicChips.map((el) => el.dataset.relicId);
+      expect(renderedIds).toContain('');
+      expect(renderedIds).toContain('relic_night_lantern');
+      expect(renderedIds).not.toContain('relic_proto_slot');
+      expect(renderedIds).not.toContain('__proto__');
+      expect(renderedIds).not.toContain('   ');
+      expect(renderedIds).not.toContain('relic_beyond_64');
+    } finally {
+      Reflect.deleteProperty(Array.prototype, 0);
+      sparseCtrl.destroy();
+    }
+  });
+
   it('enforces static source hygiene on src/ui/baseCampOverlay.ts (zero Math.random, forbidden terms, or slang)', () => {
     const src = fs.readFileSync(path.resolve(WORKTREE_ROOT, 'src/ui/baseCampOverlay.ts'), 'utf8');
     expect(src).not.toContain('Math.random');
