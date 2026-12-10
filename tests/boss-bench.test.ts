@@ -109,6 +109,13 @@ describe('Headless boss benchmark (tools/balance/boss-bench.ts)', { timeout: 20_
   });
 
   it('applies every configured boss case counter party & relics cleanly through createRun and rejects invalid options', () => {
+    expect(BOSS_CASES.map((c) => c.id)).toEqual([
+      'f3_abyss',
+      'f3_kiln',
+      'f3_fume',
+      'f5_warden_brazier',
+      'f5_abyss_fume',
+    ]);
     const speciesIds = new Set(CONTENT_PACK.species.map((s) => s.id));
     for (const c of BOSS_CASES) {
       expect(speciesIds.has(c.leadSpeciesId)).toBe(true);

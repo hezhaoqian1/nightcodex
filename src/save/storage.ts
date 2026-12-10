@@ -7639,258 +7639,265 @@ function isValidRunStateShape(
       }
     }
     if (battleTurnNow === 2 && validatedBossState.phase === 3) {
-      if (isNonAdvancingBossEv) {
-        const computeBossTurn1HpPctRecoil = (
-          skillIds: readonly string[],
-          maxHp: number,
-        ): { readonly maxActiveHpCost: number; readonly hasPassiveHpPct: boolean } => {
-          if (!Number.isFinite(maxHp) || maxHp <= 0) {
-            return { maxActiveHpCost: 0, hasPassiveHpPct: false };
+      const computeBossTurn1HpPctRecoil = (
+        skillIds: readonly string[],
+        maxHp: number,
+      ): { readonly maxActiveHpCost: number; readonly hasPassiveHpPct: boolean } => {
+        if (!Number.isFinite(maxHp) || maxHp <= 0) {
+          return { maxActiveHpCost: 0, hasPassiveHpPct: false };
+        }
+        const safeMaxHp = Math.max(1, Math.min(1_000_000, Math.floor(maxHp)));
+        let maxActiveHpCost = 0;
+        let hasPassiveHpPct = false;
+        for (const skillId of skillIds) {
+          const skill = effectiveSkillsById.get(skillId);
+          if (
+            skill === undefined ||
+            skill.trigger === 'on_enter' ||
+            skill.cost.type !== 'hp_pct' ||
+            !Number.isFinite(skill.cost.amount)
+          ) {
+            continue;
           }
-          const safeMaxHp = Math.max(1, Math.min(1_000_000, Math.floor(maxHp)));
-          let maxActiveHpCost = 0;
-          let hasPassiveHpPct = false;
-          for (const skillId of skillIds) {
-            const skill = effectiveSkillsById.get(skillId);
-            if (
-              skill === undefined ||
-              skill.trigger === 'on_enter' ||
-              skill.cost.type !== 'hp_pct' ||
-              !Number.isFinite(skill.cost.amount)
-            ) {
-              continue;
-            }
-            const bp = Math.min(10000, Math.floor(skill.cost.amount));
-            if (bp <= 0) {
-              continue;
-            }
-            const hpCost = Math.max(1, Math.floor((safeMaxHp * bp) / 10000));
-            if (skill.trigger === 'active') {
-              if (hpCost > maxActiveHpCost) {
-                maxActiveHpCost = hpCost;
-              }
-            } else {
-              hasPassiveHpPct = true;
-            }
+          const bp = Math.min(10000, Math.floor(skill.cost.amount));
+          if (bp <= 0) {
+            continue;
           }
-          return { maxActiveHpCost, hasPassiveHpPct };
-        };
-        const p2ThresholdBp = activeBossSpec.phaseThresholdsBp[0];
-        const p2ThresholdHp =
-          activeBossEnemy !== undefined && p2ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
-            ? Math.max(
-                1,
-                Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p2ThresholdBp) / 10000),
-              )
-            : null;
-        const p3ThresholdBp = activeBossSpec.phaseThresholdsBp[1];
-        const p3ThresholdHp =
-          activeBossEnemy !== undefined && p3ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
-            ? Math.max(
-                1,
-                Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p3ThresholdBp) / 10000),
-              )
-            : null;
-        const bossSpeciesForP2 =
-          activeBossEnemy !== undefined
-            ? effectiveSpeciesById.get(activeBossEnemy.speciesId)
-            : undefined;
-        const bossP2SkillIds =
-          activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds ??
-          bossSpeciesForP2?.skillIds ??
-          [];
-        const bossP3SkillIds =
-          activeBossSpec.phaseTransitions?.[3]?.phaseSkillIds ??
-          bossSpeciesForP2?.skillIds ??
-          [];
-        const p2HpPctRecoil =
-          activeBossEnemy !== undefined
-            ? computeBossTurn1HpPctRecoil(bossP2SkillIds, activeBossEnemy.maxHp)
-            : { maxActiveHpCost: 0, hasPassiveHpPct: false };
-        const p3HpPctRecoil =
-          activeBossEnemy !== undefined
-            ? computeBossTurn1HpPctRecoil(bossP3SkillIds, activeBossEnemy.maxHp)
-            : { maxActiveHpCost: 0, hasPassiveHpPct: false };
-        const p2ToP3Gap =
-          p2ThresholdHp !== null && p3ThresholdHp !== null
-            ? Math.max(0, p2ThresholdHp - p3ThresholdHp)
-            : 0;
-        const maxP2Recoil = Math.min(
-          p2ToP3Gap,
-          p2HpPctRecoil.hasPassiveHpPct ? p2ToP3Gap : p2HpPctRecoil.maxActiveHpCost,
-        );
-        const bossP2CanSoloReachP3ViaRecoil =
-          maxP2Recoil > 0 && (p2HpPctRecoil.hasPassiveHpPct || maxP2Recoil >= p2ToP3Gap);
-        const maxP3PossibleDrop = p3ThresholdHp !== null ? Math.max(0, p3ThresholdHp - 1) : 0;
-        const maxP3Recoil = p3HpPctRecoil.hasPassiveHpPct
-          ? maxP3PossibleDrop
-          : Math.min(maxP3PossibleDrop, p3HpPctRecoil.maxActiveHpCost);
-        const maxUnloggedTurn1Recoil = maxP2Recoil + maxP3Recoil;
-        // Account for exact sim-matching Turn-1 unlogged P2/P3 hp_pct recoil without ever
-        // allowing forged HP drops (e.g. hp=1 or hp=0) beyond legally recoilable bounds.
-        const minPhase3DamageDealt =
-          activeBossEnemy !== undefined
-            ? Math.max(
-                1,
-                p2ThresholdHp !== null ? activeBossEnemy.maxHp - p2ThresholdHp : 1,
-                activeBossEnemy.maxHp - activeBossEnemy.hp - maxUnloggedTurn1Recoil,
-                p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp - maxP2Recoil : 1,
-              )
-            : 1;
-        const validatedMembersForP3 = members as readonly ValidatedCreatureShape[];
-        const validatedRelicsForP3 = relics as readonly {
-          readonly id: string;
-          readonly active: boolean;
-        }[];
-        const p2ShieldGain = activeBossSpec.phaseTransitions?.[2]?.shieldGain ?? 0;
-        const bossShieldWasBroken =
-          battle['enemyShieldBroken'] === true &&
-          (battle['brokenEnemyUids'] === undefined ||
-            (Array.isArray(battle['brokenEnemyUids']) &&
-              battle['brokenEnemyUids'].includes(validatedBossState.bossUid)));
-        const partyHasPierceShieldDamage = validatedMembersForP3.some((member) =>
-          member.skillIds.some((skillId) => {
-            const skill = effectiveSkillsById.get(skillId);
-            return (
-              skill !== undefined &&
-              (skill.effects ?? []).some(
-                (eff) => eff.kind === 'damage' && eff.pierceShield === true,
-              )
-            );
-          }),
-        );
-        const codexRecordForP3 = value['codex'] as {
-          readonly entries: Readonly<
-            Record<
-              string,
-              { readonly pactedCount: number; readonly discoveredAffixes?: readonly string[] }
-            >
-          >;
-        };
-        const codexEntriesForP3 = codexRecordForP3.entries;
-        const currentFloorForP3 = value['floor'] as number;
-        const hasPactedDeadAdd =
-          validatedBattleEnemies !== undefined &&
-          validatedBattleEnemies.some(
-            (enemy) =>
-              enemy != null &&
-              enemy.uid !== validatedBossState.bossUid &&
-              enemy.hp === 0 &&
-              enemy.shield === 0 &&
-              Object.prototype.hasOwnProperty.call(codexEntriesForP3, enemy.speciesId) &&
-              (codexEntriesForP3[enemy.speciesId]?.pactedCount ?? 0) >= 1 &&
-              validatedMembersForP3.some(
-                (member) =>
-                  member.speciesId === enemy.speciesId &&
-                  member.level === currentFloorForP3 &&
-                  member.hostility === 0 &&
-                  /^beast_[0-9a-f]{8}$/.test(member.uid),
-              ),
+          const hpCost = Math.max(1, Math.floor((safeMaxHp * bp) / 10000));
+          if (skill.trigger === 'active') {
+            if (hpCost > maxActiveHpCost) {
+              maxActiveHpCost = hpCost;
+            }
+          } else {
+            hasPassiveHpPct = true;
+          }
+        }
+        return { maxActiveHpCost, hasPassiveHpPct };
+      };
+      const p2ThresholdBp = activeBossSpec.phaseThresholdsBp[0];
+      const p2ThresholdHp =
+        activeBossEnemy !== undefined && p2ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
+          ? Math.max(
+              1,
+              Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p2ThresholdBp) / 10000),
+            )
+          : null;
+      const p3ThresholdBp = activeBossSpec.phaseThresholdsBp[1];
+      const p3ThresholdHp =
+        activeBossEnemy !== undefined && p3ThresholdBp !== undefined && activeBossEnemy.maxHp > 1
+          ? Math.max(
+              1,
+              Math.floor((Math.min(1_000_000, activeBossEnemy.maxHp) * p3ThresholdBp) / 10000),
+            )
+          : null;
+      const bossSpeciesForP2 =
+        activeBossEnemy !== undefined
+          ? effectiveSpeciesById.get(activeBossEnemy.speciesId)
+          : undefined;
+      const bossP2SkillIds =
+        activeBossSpec.phaseTransitions?.[2]?.phaseSkillIds ??
+        bossSpeciesForP2?.skillIds ??
+        [];
+      const bossP3SkillIds =
+        activeBossSpec.phaseTransitions?.[3]?.phaseSkillIds ??
+        bossSpeciesForP2?.skillIds ??
+        [];
+      const p2HpPctRecoil =
+        activeBossEnemy !== undefined
+          ? computeBossTurn1HpPctRecoil(bossP2SkillIds, activeBossEnemy.maxHp)
+          : { maxActiveHpCost: 0, hasPassiveHpPct: false };
+      const p3HpPctRecoil =
+        activeBossEnemy !== undefined
+          ? computeBossTurn1HpPctRecoil(bossP3SkillIds, activeBossEnemy.maxHp)
+          : { maxActiveHpCost: 0, hasPassiveHpPct: false };
+      const p2ToP3Gap =
+        p2ThresholdHp !== null && p3ThresholdHp !== null
+          ? Math.max(0, p2ThresholdHp - p3ThresholdHp)
+          : 0;
+      const maxP2Recoil = Math.min(
+        p2ToP3Gap,
+        p2HpPctRecoil.hasPassiveHpPct ? p2ToP3Gap : p2HpPctRecoil.maxActiveHpCost,
+      );
+      const bossP2CanSoloReachP3ViaRecoil =
+        maxP2Recoil > 0 && (p2HpPctRecoil.hasPassiveHpPct || maxP2Recoil >= p2ToP3Gap);
+      const maxP3PossibleDrop = p3ThresholdHp !== null ? Math.max(0, p3ThresholdHp - 1) : 0;
+      const maxP3Recoil = p3HpPctRecoil.hasPassiveHpPct
+        ? maxP3PossibleDrop
+        : Math.min(maxP3PossibleDrop, p3HpPctRecoil.maxActiveHpCost);
+      const maxUnloggedTurn1Recoil = maxP2Recoil + maxP3Recoil;
+      // Account for exact sim-matching Turn-1 unlogged P2/P3 hp_pct recoil without ever
+      // allowing forged HP drops (e.g. hp=1 or hp=0) beyond legally recoilable bounds.
+      const minPhase3DamageDealt =
+        activeBossEnemy !== undefined
+          ? Math.max(
+              1,
+              p2ThresholdHp !== null ? activeBossEnemy.maxHp - p2ThresholdHp : 1,
+              activeBossEnemy.maxHp - activeBossEnemy.hp - maxUnloggedTurn1Recoil,
+              p3ThresholdHp !== null ? activeBossEnemy.maxHp - p3ThresholdHp - maxP2Recoil : 1,
+            )
+          : 1;
+      const validatedMembersForP3 = members as readonly ValidatedCreatureShape[];
+      const validatedRelicsForP3 = relics as readonly {
+        readonly id: string;
+        readonly active: boolean;
+      }[];
+      const p2ShieldGain = activeBossSpec.phaseTransitions?.[2]?.shieldGain ?? 0;
+      const bossShieldWasBroken =
+        battle['enemyShieldBroken'] === true &&
+        (battle['brokenEnemyUids'] === undefined ||
+          (Array.isArray(battle['brokenEnemyUids']) &&
+            battle['brokenEnemyUids'].includes(validatedBossState.bossUid)));
+      const partyHasPierceShieldDamage = validatedMembersForP3.some((member) =>
+        member.skillIds.some((skillId) => {
+          const skill = effectiveSkillsById.get(skillId);
+          return (
+            skill !== undefined &&
+            (skill.effects ?? []).some(
+              (eff) => eff.kind === 'damage' && eff.pierceShield === true,
+            )
           );
-        const hadPossiblePartyReplacement =
-          validatedMembersForP3.length === 3 &&
-          validatedBossState.bossPacted !== true &&
-          hasPactedDeadAdd &&
-          (battle['pactAttempts'] as number) === 1 &&
-          (stats['pactsSucceeded'] as number) >= 1 &&
-          (battle['enemyEnrageStacks'] as number) === 0 &&
-          (stats['damageTaken'] as number) > 0;
-        let codexHasPassivePierceShield = false;
-        let codexHasPassiveMultiPhase = false;
-        const hadCreatureLost = (stats['creaturesLost'] as number) >= 1;
-        if (hadPossiblePartyReplacement) {
-          for (const spId of Object.keys(codexEntriesForP3)) {
-            const entry = codexEntriesForP3[spId];
-            if (entry === undefined || entry.pactedCount < 1) {
-              continue;
-            }
-            const spDef = effectiveSpeciesById.get(spId);
-            if (spDef !== undefined) {
-              // When creaturesLost === 0, only a living bench member can be replaced by attempt_pact;
-              // it could never have fired on_enter or on_turn_end on Turn 1 (only on_hit, or on_break
-              // cascaded from its own on_hit shield-breaker).
-              const speciesHasOnHitBreak =
-                hadCreatureLost ||
-                spDef.skillIds.some((skillId) => {
-                  const sk = effectiveSkillsById.get(skillId);
-                  return sk !== undefined && sk.trigger === 'on_hit' && skillCanBreakShield(sk);
-                });
-              for (const skillId of spDef.skillIds) {
-                const skill = effectiveSkillsById.get(skillId);
-                if (skill === undefined || skill.trigger === 'active') {
-                  continue;
-                }
-                if (
-                  !hadCreatureLost &&
-                  skill.trigger !== 'on_hit' &&
-                  !(skill.trigger === 'on_break' && speciesHasOnHitBreak)
-                ) {
-                  continue;
-                }
-                const skillEffects = skill.effects ?? [];
-                if (skillEffects.some((eff) => eff.kind === 'damage' && eff.pierceShield === true)) {
-                  codexHasPassivePierceShield = true;
-                  codexHasPassiveMultiPhase = true;
-                }
-                if (
-                  !codexHasPassiveMultiPhase &&
-                  (skillCanTriggerTurn1EotDamage(skill) ||
-                    skill.effect === 'damage' ||
-                    skillEffects.some((eff) => eff.kind === 'damage' && eff.power > 0))
-                ) {
-                  codexHasPassiveMultiPhase = true;
-                }
+        }),
+      );
+      const codexRecordForP3 = value['codex'] as {
+        readonly entries: Readonly<
+          Record<
+            string,
+            { readonly pactedCount: number; readonly discoveredAffixes?: readonly string[] }
+          >
+        >;
+      };
+      const codexEntriesForP3 = codexRecordForP3.entries;
+      const currentFloorForP3 = value['floor'] as number;
+      const hasPactedDeadAdd =
+        validatedBattleEnemies !== undefined &&
+        validatedBattleEnemies.some(
+          (enemy) =>
+            enemy != null &&
+            enemy.uid !== validatedBossState.bossUid &&
+            enemy.hp === 0 &&
+            enemy.shield === 0 &&
+            Object.prototype.hasOwnProperty.call(codexEntriesForP3, enemy.speciesId) &&
+            (codexEntriesForP3[enemy.speciesId]?.pactedCount ?? 0) >= 1 &&
+            validatedMembersForP3.some(
+              (member) =>
+                member.speciesId === enemy.speciesId &&
+                member.level === currentFloorForP3 &&
+                member.hostility === 0 &&
+                /^beast_[0-9a-f]{8}$/.test(member.uid),
+            ),
+        );
+      const hadPossiblePartyReplacement =
+        validatedMembersForP3.length === 3 &&
+        validatedBossState.bossPacted !== true &&
+        hasPactedDeadAdd &&
+        (battle['pactAttempts'] as number) === 1 &&
+        (stats['pactsSucceeded'] as number) >= 1 &&
+        (battle['enemyEnrageStacks'] as number) === 0 &&
+        (stats['damageTaken'] as number) > 0;
+      let codexHasPassivePierceShield = false;
+      let codexHasPassiveMultiPhase = false;
+      let codexHasOnEnterDamage = false;
+      const hadCreatureLost = (stats['creaturesLost'] as number) >= 1;
+      if (hadPossiblePartyReplacement) {
+        for (const spId of Object.keys(codexEntriesForP3)) {
+          const entry = codexEntriesForP3[spId];
+          if (entry === undefined || entry.pactedCount < 1) {
+            continue;
+          }
+          const spDef = effectiveSpeciesById.get(spId);
+          if (spDef !== undefined) {
+            // When creaturesLost === 0, only a living bench member can be replaced by attempt_pact;
+            // it could never have fired on_enter or on_turn_end on Turn 1 (only on_hit, or on_break
+            // cascaded from its own on_hit shield-breaker).
+            const speciesHasOnHitBreak =
+              hadCreatureLost ||
+              spDef.skillIds.some((skillId) => {
+                const sk = effectiveSkillsById.get(skillId);
+                return sk !== undefined && sk.trigger === 'on_hit' && skillCanBreakShield(sk);
+              });
+            for (const skillId of spDef.skillIds) {
+              const skill = effectiveSkillsById.get(skillId);
+              if (skill === undefined || skill.trigger === 'active') {
+                continue;
               }
-            }
-            if (hadCreatureLost && !codexHasPassiveMultiPhase && Array.isArray(entry.discoveredAffixes)) {
-              for (const affixId of entry.discoveredAffixes) {
-                const affixDef = effectiveAffixesById.get(affixId);
-                if (affixDef === undefined) {
-                  continue;
-                }
-                const affixTriggers = [
-                  ...(affixDef.effects ?? []),
-                  ...(affixDef.downside !== undefined ? [affixDef.downside] : []),
-                ];
-                if (
-                  affixTriggers.some((trig) =>
-                    triggeredEffectCanCauseTurn1EotDamage(trig, 'affix'),
-                  )
-                ) {
-                  codexHasPassiveMultiPhase = true;
-                  break;
-                }
+              if (
+                !hadCreatureLost &&
+                skill.trigger !== 'on_hit' &&
+                !(skill.trigger === 'on_break' && speciesHasOnHitBreak)
+              ) {
+                continue;
               }
-            }
-            if (codexHasPassivePierceShield && codexHasPassiveMultiPhase) {
-              break;
+              if (hadCreatureLost && skill.trigger === 'on_enter' && skillCanDealHpDamage(skill)) {
+                codexHasOnEnterDamage = true;
+              }
+              const skillEffects = skill.effects ?? [];
+              if (skillEffects.some((eff) => eff.kind === 'damage' && eff.pierceShield === true)) {
+                codexHasPassivePierceShield = true;
+                codexHasPassiveMultiPhase = true;
+              }
+              if (
+                !codexHasPassiveMultiPhase &&
+                (skillCanTriggerTurn1EotDamage(skill) ||
+                  skill.effect === 'damage' ||
+                  skillEffects.some((eff) => eff.kind === 'damage' && eff.power > 0))
+              ) {
+                codexHasPassiveMultiPhase = true;
+              }
             }
           }
+          if (hadCreatureLost && !codexHasPassiveMultiPhase && Array.isArray(entry.discoveredAffixes)) {
+            for (const affixId of entry.discoveredAffixes) {
+              const affixDef = effectiveAffixesById.get(affixId);
+              if (affixDef === undefined) {
+                continue;
+              }
+              const affixTriggers = [
+                ...(affixDef.effects ?? []),
+                ...(affixDef.downside !== undefined ? [affixDef.downside] : []),
+              ];
+              if (
+                affixTriggers.some((trig) =>
+                  triggeredEffectCanCauseTurn1EotDamage(trig, 'affix'),
+                )
+              ) {
+                codexHasPassiveMultiPhase = true;
+                break;
+              }
+            }
+          }
+          if (
+            codexHasPassivePierceShield &&
+            codexHasPassiveMultiPhase &&
+            (!hadCreatureLost || codexHasOnEnterDamage)
+          ) {
+            break;
+          }
         }
-        const requiresP2ShieldBreak =
-          p2ShieldGain > 0 &&
-          !(hadPossiblePartyReplacement && codexHasPassivePierceShield) &&
-          !partyHasPierceShieldDamage &&
-          !bossP2CanSoloReachP3ViaRecoil;
-        if (
-          activeBossEnemy === undefined ||
-          (stats['damageDealt'] as number) < minPhase3DamageDealt ||
-          (requiresP2ShieldBreak && !bossShieldWasBroken) ||
-          (!bossP2CanSoloReachP3ViaRecoil &&
-            !(hadPossiblePartyReplacement && codexHasPassiveMultiPhase) &&
-            !partyCanTriggerMultiBossPhaseOnTurn1(
-              validatedMembersForP3,
-              validatedBattleEnemies ?? [],
-              effectiveSkillsById,
-              validatedRelicsForP3,
-              effectiveRelicsById,
-              effectiveAffixesById,
-            ))
-        ) {
-          return false;
-        }
-      } else {
-        const hasT2P3PhaseChangeEv = rawLastEvents.some(
+      }
+      const requiresP2ShieldBreak =
+        p2ShieldGain > 0 &&
+        !(hadPossiblePartyReplacement && codexHasPassivePierceShield) &&
+        !partyHasPierceShieldDamage &&
+        !bossP2CanSoloReachP3ViaRecoil;
+      if (
+        activeBossEnemy === undefined ||
+        (stats['damageDealt'] as number) < minPhase3DamageDealt ||
+        (requiresP2ShieldBreak && !bossShieldWasBroken) ||
+        (!bossP2CanSoloReachP3ViaRecoil &&
+          !(hadPossiblePartyReplacement && codexHasPassiveMultiPhase) &&
+          !partyCanTriggerMultiBossPhaseOnTurn1(
+            validatedMembersForP3,
+            validatedBattleEnemies ?? [],
+            effectiveSkillsById,
+            validatedRelicsForP3,
+            effectiveRelicsById,
+            effectiveAffixesById,
+          ))
+      ) {
+        return false;
+      }
+      if (!isNonAdvancingBossEv) {
+        const p2ToP3Idx = rawLastEvents.findIndex(
           (ev) =>
             ev['type'] === 'boss_phase_changed' &&
             ev['bossUid'] === validatedBossState.bossUid &&
@@ -7898,6 +7905,7 @@ function isValidRunStateShape(
             ev['fromPhase'] === 2 &&
             ev['toPhase'] === 3,
         );
+        const hasT2P3PhaseChangeEv = p2ToP3Idx >= 0;
         const p2El = activeBossSpec.phaseElements?.[2];
         const p3El = activeBossSpec.phaseElements?.[3];
         const needsP3Shift = p2El !== undefined && p3El !== undefined && p2El !== p3El;
@@ -7909,7 +7917,39 @@ function isValidRunStateShape(
               ev['bossUid'] === validatedBossState.bossUid &&
               ev['phase'] === 3,
           );
-        if (!hasT2P3PhaseChangeEv || !hasP3ShiftEv) {
+        const priorBeforeP3 = p2ToP3Idx > 0 ? rawLastEvents.slice(0, p2ToP3Idx) : [];
+        const p1ToP2Idx = priorBeforeP3.findIndex(
+          (ev) =>
+            ev['type'] === 'boss_phase_changed' &&
+            ev['bossUid'] === validatedBossState.bossUid &&
+            ev['archetypeId'] === validatedBossState.archetypeId &&
+            ev['fromPhase'] === 1 &&
+            ev['toPhase'] === 2,
+        );
+        const hasT1ToP2BeforeP3 = p1ToP2Idx >= 0;
+        const isPositiveBossDamageEv = (ev: Record<string, unknown>): boolean =>
+          (ev['type'] === 'attack_resolved' || ev['type'] === 'status_damage') &&
+          ev['targetUid'] === validatedBossState.bossUid &&
+          typeof ev['damage'] === 'number' &&
+          ev['damage'] > 0;
+        const hasBossDamageBeforeP2 =
+          !hasT1ToP2BeforeP3 || priorBeforeP3.slice(0, p1ToP2Idx).some(isPositiveBossDamageEv);
+        const hasBossDamageInP2BeforeP3 = priorBeforeP3
+          .slice(hasT1ToP2BeforeP3 ? p1ToP2Idx + 1 : 0)
+          .some(isPositiveBossDamageEv);
+        if (
+          !hasT2P3PhaseChangeEv ||
+          !hasP3ShiftEv ||
+          (!hasT1ToP2BeforeP3 &&
+            !(hadPossiblePartyReplacement && codexHasOnEnterDamage) &&
+            !partyCanDamageOnEnter(
+              validatedMembersForP3,
+              validatedBattleEnemies ?? [],
+              effectiveSkillsById,
+            )) ||
+          !hasBossDamageBeforeP2 ||
+          (!hasBossDamageInP2BeforeP3 && !bossP2CanSoloReachP3ViaRecoil)
+        ) {
           return false;
         }
       }
@@ -8295,6 +8335,12 @@ function isValidRunStateShape(
         }
       }
       if (evType === 'boss_ultimate_unleashed') {
+        if (
+          (phase === 'explore' || phase === 'victory') &&
+          (ev['totalDamage'] as number) > (stats['damageTaken'] as number)
+        ) {
+          return false;
+        }
         const isBattleTurnCheck = phase === 'battle' && isPlainRecord(battle);
         const battleTurnForUlt = isBattleTurnCheck ? (battle['turn'] as number) : undefined;
         if (isBattleTurnCheck && validatedBossState !== undefined && validatedBossState.charge !== null) {
@@ -8436,7 +8482,10 @@ function isValidRunStateShape(
             const hasPrecedingWeaknessEvidence =
               priorEvents.some(
                 (prevEv) =>
-                  prevEv['type'] === 'weakness_applied' && prevEv['targetUid'] === bossUidForInt,
+                  prevEv['type'] === 'weakness_applied' &&
+                  prevEv['targetUid'] === bossUidForInt &&
+                  typeof prevEv['totalWeakness'] === 'number' &&
+                  prevEv['totalWeakness'] >= minWeakSpec,
               ) ||
               (activeBossEnemy !== undefined &&
                 activeBossEnemy.weakness >= 5 &&
@@ -8455,9 +8504,13 @@ function isValidRunStateShape(
                   effectiveSkillsById,
                   effectiveRelicsById,
                 }));
+            const minPostInterruptWeakness = Math.min(
+              5,
+              minWeakSpec + (ev['weaknessApplied'] as number),
+            );
             if (
               activeBossEnemy === undefined ||
-              activeBossEnemy.weakness < minWeakSpec ||
+              activeBossEnemy.weakness < minPostInterruptWeakness ||
               !hasPrecedingWeaknessEvidence
             ) {
               return false;
@@ -8628,12 +8681,49 @@ function isValidRunStateShape(
               return false;
             }
           }
+          if ((ev['selfDamage'] as number) > (stats['damageDealt'] as number)) {
+            return false;
+          }
           if (bossEnemyForBacklash !== undefined) {
-            const maxBacklash = Math.floor(
-              (Math.min(1_000_000, bossEnemyForBacklash.maxHp) * c.backlashDamageBp) / 10000,
-            );
+            const maxBacklash =
+              c.backlashDamageBp > 0
+                ? Math.max(
+                    1,
+                    Math.floor(
+                      (Math.min(1_000_000, bossEnemyForBacklash.maxHp) * c.backlashDamageBp) /
+                        10000,
+                    ),
+                  )
+                : 0;
             if ((ev['selfDamage'] as number) > maxBacklash) {
               return false;
+            }
+          } else if (c.backlashDamageBp <= 0) {
+            if ((ev['selfDamage'] as number) > 0) {
+              return false;
+            }
+          } else {
+            let maxLeadBaseHp = 0;
+            for (const leadId of spec.leadSpeciesIds) {
+              const leadSp = effectiveSpeciesById.get(leadId);
+              if (leadSp !== undefined && leadSp.baseStats.maxHp > maxLeadBaseHp) {
+                maxLeadBaseHp = leadSp.baseStats.maxHp;
+              }
+            }
+            if (maxLeadBaseHp > 0) {
+              // Align with createEnemyCreatureFromSlot's max 50000 bp (5x) levelScaleBp ceiling so high-floor
+              // (?floors=10..12) and custom ContentPack bosses never false-reject while forged thousands still fail.
+              const maxPossibleBossHp = Math.min(
+                1_000_000,
+                Math.max(20, Math.floor((maxLeadBaseHp * 50000 + 5000) / 10000)),
+              );
+              const maxPostBattleBacklash = Math.max(
+                1,
+                Math.floor((maxPossibleBossHp * c.backlashDamageBp) / 10000),
+              );
+              if ((ev['selfDamage'] as number) > maxPostBattleBacklash) {
+                return false;
+              }
             }
           }
           return true;
