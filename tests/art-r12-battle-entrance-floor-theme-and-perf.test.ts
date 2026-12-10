@@ -386,12 +386,12 @@ describe('Stage 7 R10 — Zero Per-Frame withAlpha Churn & Gradient Circuit Brea
     const wipeRec = createTestRecorder({ initialAlpha: 0.6, restoreAlpha: false });
     wipeDir.drawOverlay(wipeRec.ctx, VIEWPORT.width, VIEWPORT.height);
 
-    // Seam streaks: solid floor hexes (elWater & clanEcho for 4F) modulated by globalAlpha
+    // Seam streaks: solid canonical 4F (蚀渊暗渠) floor hexes (clanCorrode & elWater) modulated by globalAlpha
     const seamPrimary = wipeRec.ops.find(
-      (o) => o.op === 'stroke' && o.strokeStyle === PALETTE.elWater && o.globalAlpha < 0.6,
+      (o) => o.op === 'stroke' && o.strokeStyle === PALETTE.clanCorrode && o.globalAlpha < 0.6,
     );
     const seamSecondary = wipeRec.ops.find(
-      (o) => o.op === 'stroke' && o.strokeStyle === PALETTE.clanEcho && o.globalAlpha < 0.6,
+      (o) => o.op === 'stroke' && o.strokeStyle === PALETTE.elWater && o.globalAlpha < 0.6,
     );
     expect(seamPrimary).toBeDefined();
     expect(seamPrimary!.globalAlpha).toBeCloseTo(0.6 * 0.26, 4);
@@ -536,12 +536,14 @@ describe('Stage 7 R10 — Optional 1F–5F Floor-Themed Battle Entrance Palette'
     expect(resolveEntranceFloor(99)).toBe(5);
   });
 
-  it('exports frozen, PALETTE-backed 1F–5F floor entrance themes with zero #000000/#FFFFFF and pairwise distinct palettes', () => {
+  it('exports frozen, PALETTE-backed 1F–5F floor entrance themes aligned to canonical FLOOR_THEMES with zero #000000/#FFFFFF and 5/5 pairwise distinct channels', () => {
     const floors: readonly BattleEntranceFloor[] = [1, 2, 3, 4, 5];
+    const themes = floors.map((f) => getBattleEntranceFloorTheme(f));
     const signatures = new Set<string>();
 
-    for (const f of floors) {
-      const theme = getBattleEntranceFloorTheme(f);
+    for (let i = 0; i < floors.length; i += 1) {
+      const f = floors[i]!;
+      const theme = themes[i]!;
       expect(Object.isFrozen(theme)).toBe(true);
       expect(theme.floor).toBe(f);
       for (const val of Object.values(theme)) {
@@ -552,6 +554,30 @@ describe('Stage 7 R10 — Optional 1F–5F Floor-Themed Battle Entrance Palette'
       signatures.add(JSON.stringify(theme));
     }
     expect(signatures.size).toBe(5);
+
+    // Every primary & Boss-blended channel must be 5/5 pairwise distinct across 1F–5F
+    const channels = [
+      'alertInnerLine',
+      'bandRimPrimary',
+      'bandRimSecondary',
+      'seamPrimaryHex',
+      'seamSecondaryHex',
+      'moteGlintHex',
+      'bannerSecondaryRim',
+      'bannerInnerHairline',
+      'bannerDividerStroke',
+    ] as const;
+    for (const ch of channels) {
+      expect(new Set(themes.map((t) => t[ch])).size, `channel ${ch} must be 5/5 distinct`).toBe(5);
+    }
+
+    // Canonical 3F 镇碑古庭 / 4F 蚀渊暗渠 / 5F 幽鸣钟廊 token alignment
+    expect(getBattleEntranceFloorTheme(3).seamPrimaryHex).toBe(PALETTE.elEarth);
+    expect(getBattleEntranceFloorTheme(3).seamSecondaryHex).toBe(PALETTE.foeOchre);
+    expect(getBattleEntranceFloorTheme(4).seamPrimaryHex).toBe(PALETTE.clanCorrode);
+    expect(getBattleEntranceFloorTheme(4).seamSecondaryHex).toBe(PALETTE.elWater);
+    expect(getBattleEntranceFloorTheme(5).seamPrimaryHex).toBe(PALETTE.weaknessViolet);
+    expect(getBattleEntranceFloorTheme(5).seamSecondaryHex).toBe(PALETTE.clanEcho);
   });
 
   it('preserves 100% backward-compatible default palette & seed when options.floor is undefined', () => {
@@ -602,16 +628,26 @@ describe('Stage 7 R10 — Optional 1F–5F Floor-Themed Battle Entrance Palette'
     ).toBe(true);
   });
 
-  it('renders pairwise distinct 1F–5F floor-themed alert, wipe bands/seams/motes, and arrive banner palettes in non-boss fights', () => {
+  it('renders pairwise distinct canonical 1F–5F floor-themed alert, wipe bands/seams/motes, and arrive banner palettes in non-boss fights', () => {
     const floors: readonly BattleEntranceFloor[] = [1, 2, 3, 4, 5];
     const perFloorSignatures = new Map<BattleEntranceFloor, string>();
 
+    // Canonical FLOOR_THEMES alignment:
+    // 1F 残灯外庭 (amberPrimary/jadeMid), 2F 残碑回廊 (jadeBright/textSecondary),
+    // 3F 镇碑古庭 (elEarth/foeOchre), 4F 蚀渊暗渠 (clanCorrode/elWater), 5F 幽鸣钟廊 (weaknessViolet/clanEcho)
     const expectedSeamPrimary: Readonly<Record<BattleEntranceFloor, string>> = {
       1: PALETTE.amberPrimary,
       2: PALETTE.jadeBright,
-      3: PALETTE.elWood,
+      3: PALETTE.elEarth,
+      4: PALETTE.clanCorrode,
+      5: PALETTE.weaknessViolet,
+    };
+    const expectedSeamSecondary: Readonly<Record<BattleEntranceFloor, string>> = {
+      1: PALETTE.jadeMid,
+      2: PALETTE.textSecondary,
+      3: PALETTE.foeOchre,
       4: PALETTE.elWater,
-      5: PALETTE.elFire,
+      5: PALETTE.clanEcho,
     };
 
     for (const floor of floors) {
@@ -640,7 +676,11 @@ describe('Stage 7 R10 — Optional 1F–5F Floor-Themed Battle Entrance Palette'
 
       expect(
         seamRec.ops.some((o) => o.op === 'stroke' && o.strokeStyle === expectedSeamPrimary[floor]),
-        `F${floor} expected seam primary ${expectedSeamPrimary[floor]}`,
+        `F${floor} expected canonical seam primary ${expectedSeamPrimary[floor]}`,
+      ).toBe(true);
+      expect(
+        seamRec.ops.some((o) => o.op === 'stroke' && o.strokeStyle === expectedSeamSecondary[floor]),
+        `F${floor} expected canonical seam secondary ${expectedSeamSecondary[floor]}`,
       ).toBe(true);
 
       const allOps = [...alertRec.ops, ...sweepRec.ops, ...seamRec.ops, ...bannerRec.ops];
