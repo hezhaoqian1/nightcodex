@@ -3293,8 +3293,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(codexDoc, 'CODEX.md §7 seal_rime_ward must use canonical 友全体 target label').toContain('| `seal_rime_ward` | 霜箓护阵 | 水 | `active` | 友全体 |');
     const stoneMirror = CODEX_DATASET.relics.find((r) => r.id === 'relic_stone_mirror')!;
     const stoneMirrorBenPct = Math.round(Math.abs(1 - stoneMirror.benefit.value) * 100);
-    expect(codexDoc, 'CODEX.md §10.1 relic_stone_mirror must match live hostility_delta drawback').toContain(
-      `| \`relic_stone_mirror\` | 青石护镜 | 地牢 | 普通 | 承受伤害 \`-${String(stoneMirrorBenPct)}%\` | 敌方开场敌意 \`+${String(stoneMirror.drawback.value)}\` |`,
+    expect(codexDoc, 'CODEX.md §10.1 relic_stone_mirror must match live hostility_delta drawback & cap disclosure').toContain(
+      `| \`relic_stone_mirror\` | 青石护镜 | 地牢 | 普通 | 承受伤害 \`-${String(stoneMirrorBenPct)}%\`（叠加至多 \`-75% / ×0.25\`） | 敌方开场敌意 \`+${String(stoneMirror.drawback.value)}\` |`,
     );
 
     // Automated scan of ALL 60 species rows in CODEX.md §6: hp/atk/def/spd/budget/shield & zero English HP/ATK/DEF/SPD abbreviations
@@ -3608,8 +3608,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     ).toContain(`${String(cCount)} 普通 / ${String(uCount)} 罕见 / ${String(rCount)} 稀有`);
     expect(
       codexDoc,
-      'R24/R36/R54 CODEX.md must sync relic_copper_gong direct-damage -12% (detonate exempt)',
-    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1` | 全队直伤 `-12%`（引爆不受减成） |');
+      'R24/R36/R54/R61 CODEX.md must sync relic_copper_gong direct-damage -12% (detonate exempt) & 4/4 cap disclosure',
+    ).toContain('| `relic_copper_gong` | 暗廊铜锣 | 地牢 | 普通 | 每战开场充能 `+1`（叠加至多 `4/4`） | 全队直伤 `-12%`（引爆不受减成） |');
   });
 
   // =========================================================================

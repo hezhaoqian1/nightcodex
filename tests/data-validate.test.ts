@@ -5152,6 +5152,116 @@ describe('CodexDataset static validation', () => {
     }
   });
 
+  it('[R61 P1-1/P1-2/P2-1] removes contradictory dark_iron_bell sustain & jade_bi burst tags, enforces 100% engine cap disclosures (start_charge 4/4, bond +50%/[5%,95%], incoming_damage -75%, hostility floor-0 relief buffer, weakness 5-stack) across relics/unlocks/CODEX, and fixes CODEX §9.5 cross-reference §14', () => {
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // [R61 P1-1] Remove contradictory canonical synergyTags on unlocked relics without breaking boss-bench / onboard locks
+    expect(relicById.get('relic_dark_iron_bell')!.synergyTags, '[R61 P1-1] anti-heal relic_dark_iron_bell must not carry sustain tag').not.toContain('sustain');
+    expect(relicById.get('relic_dark_iron_bell')!.synergyTags, '[R61 P1-1] relic_dark_iron_bell must retain ember tag').toContain('ember');
+    expect(relicById.get('relic_jade_bi')!.synergyTags, '[R61 P1-1] defensive start_shield relic_jade_bi must not carry burst tag').not.toContain('burst');
+
+    // [R61 P1-2] Complete engine hard-cap & honesty disclosures across all benefit classes
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'start_charge')) {
+      expect(r.benefitText, `[R61 P1-2] start_charge ${r.id} must disclose 4/4 stack cap`).toMatch(/4\/4/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'bond_rate_bonus' && x.benefit.value > 0)) {
+      expect(r.benefitText, `[R61 P1-2] bond_rate_bonus ${r.id} must disclose +50% cap & 5%–95% clamp`).toMatch(/\+50%.*5%[–~-]95%|5%[–~-]95%.*\+50%/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'incoming_damage_mult')) {
+      expect(r.benefitText, `[R61 P1-2] incoming_damage_mult ${r.id} must disclose -75% / ×0.25 stack cap`).toMatch(/-75%|×0\.25/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'hostility_delta' && x.benefit.value < 0)) {
+      expect(r.benefitText, `[R61 P1-2] negative hostility_delta ${r.id} must disclose floor-0 & relief buffer`).toMatch(/降至\s*0|归零/);
+      expect(r.benefitText, `[R61 P1-2] negative hostility_delta ${r.id} must not claim unconditional 等效提高 without 至多`).not.toMatch(/(?<!至多)等效提高/);
+    }
+    for (const r of CODEX_DATASET.relics.filter(
+      (x) =>
+        x.benefit.type === 'weakness_on_break' ||
+        (x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'weakness'),
+    )) {
+      expect(r.benefitText, `[R61 P1-2] weakness relic ${r.id} must disclose 5-stack cap`).toMatch(/5\s*层|五层/);
+    }
+
+    // Starting-relic unlocks & docs/UNLOCKS.md sync
+    const unlockById = new Map(SANCTUARY_UNLOCK_RULES.map((u) => [u.id, u]));
+    expect(unlockById.get('relic_start_night_oil_lamp')!.detail, '[R61 P1-2] unlock night_oil_lamp must disclose 4/4 cap').toMatch(/4\/4/);
+    expect(unlockById.get('relic_start_hush_talisman')!.detail, '[R61 P1-2] unlock hush_talisman must disclose 5-stack cap').toMatch(/5\s*层/);
+    expect(unlockById.get('relic_start_vermilion_cord')!.detail, '[R61 P1-2] unlock vermilion_cord must disclose +50% / 5%–95% cap').toMatch(/\+50%/);
+    expect(unlockById.get('relic_start_incense_censer')!.detail, '[R61 P1-2] unlock incense_censer must disclose +50% / 5%–95% cap').toMatch(/\+50%/);
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    expect(unlocksDoc).toMatch(/relic_start_night_oil_lamp[^\n]*4\/4/);
+    expect(unlocksDoc).toMatch(/relic_start_hush_talisman[^\n]*5\s*层/);
+    expect(unlocksDoc).toMatch(/relic_start_vermilion_cord[^\n]*\+50%/);
+    expect(unlocksDoc).toMatch(/relic_start_incense_censer[^\n]*\+50%/);
+
+    // [R61 P2-1] docs/CODEX.md §9.5 cross-reference must point to §14 (Batch 6B relics), not §15 (Batch 7A encounters)
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codexDoc, '[R61 P2-1] CODEX §9.5 must reference §14 (not §15) for Batch 6B relics').toContain('§10、§12、§14、§18、§20');
+    expect(codexDoc, '[R61 P2-1] CODEX §9.5 must not cite §15 as a relic table').not.toContain('§10、§12、§15、§18、§20');
+  });
+
+  it('[R61-R2] closes 6d59f621 blocker (100% CODEX.md 7-class relic cap rows) and 3 new audit findings (CODEX ember 99-stack vs 5-stack passive cap, PARITY hostilityRelief buffer divergence, and 3/3 0-charge free active skills 不蓄能 disclosure)', () => {
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexLines = codexDoc.split(/\r?\n/);
+
+    // Helper: get the core-benefit cell (col 5 in 7-col relic tables) for any relic id in docs/CODEX.md
+    const benefitCellOf = (id: string): string => {
+      const row = codexLines.find((l) => l.startsWith(`| \`${id}\` |`));
+      expect(row, `[R61-R2] docs/CODEX.md must have a table row for ${id}`).toBeDefined();
+      const cells = row!.split('|').map((c) => c.trim());
+      return cells[5] ?? '';
+    };
+
+    // 1. Blocker A: ALL 7 engine-capped relic classes must disclose their hard caps in docs/CODEX.md 核心增益 column
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'echo_ratio_bonus')) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} must disclose +200% / ×3.00 cap`).toMatch(/\+200%|×3\.00/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'self_hp_cost_mult')) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} must disclose -75% / ×0.25 cap`).toMatch(/-75%|×0\.25/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'start_charge')) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} must disclose 4/4 cap`).toMatch(/4\/4/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'bond_rate_bonus' && x.benefit.value > 0)) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} must disclose +50% & 5%–95% cap`).toMatch(/\+50%.*5%[–~-]95%|5%[–~-]95%.*\+50%/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'incoming_damage_mult')) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} must disclose -75% / ×0.25 cap`).toMatch(/-75%|×0\.25/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'hostility_delta' && x.benefit.value < 0)) {
+      const cell = benefitCellOf(r.id);
+      expect(cell, `[R61-R2] CODEX row ${r.id} must disclose floor-0 & overflow buffer`).toMatch(/降至\s*0|归零/);
+      expect(cell, `[R61-R2] CODEX row ${r.id} must not claim unconditional 等效`).not.toMatch(/(?<!至多)等效/);
+    }
+    for (const r of CODEX_DATASET.relics.filter(
+      (x) =>
+        x.benefit.type === 'weakness_on_break' ||
+        (x.benefit.type === 'clan_status_bonus' && x.benefit.statusId === 'weakness'),
+    )) {
+      expect(benefitCellOf(r.id), `[R61-R2] CODEX row ${r.id} 核心增益 must disclose 5-stack weakness cap`).toMatch(/5\s*层|五层/);
+    }
+
+    // 2. New Finding #1 [P1]: docs/CODEX.md must NOT falsely claim ember stack cap is 5 (real stack cap is 99; only passive +6%/stack damage bonus caps at 5 stacks = +30%)
+    expect(codexDoc, '[R61-R2 #1] CODEX must not state unconditional ember 层数上限 `5` 层').not.toContain('`ember` 无隐性自伤送层，层数上限 `5` 层');
+    expect(codexDoc, '[R61-R2 #1] CODEX must distinguish 5-stack passive damage cap vs 99-stack detonate cap').toMatch(/被动增伤上限按\s*`?5`?\s*层计.*99/);
+
+    // 3. New Finding #2 [P1]: docs/PARITY.md §5 must explicitly disclose hostilityRelief overflow buffer non-modeling in tools/balance/sim.ts
+    const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
+    expect(parityDoc, '[R61-R2 #2] PARITY.md must explicitly disclose hostilityRelief buffer divergence between src/sim and sim.ts').toMatch(/hostilityRelief/);
+    expect(parityDoc, '[R61-R2 #2] PARITY.md must explain sim.ts clamps hostility at 0 without relief buffer').toMatch(/溢出减免|转存缓冲/);
+
+    // 4. New Finding #3 [P2]: Every active cost:none skill with 0 chargeGain (ember_knead, ember_snuff, ember_boil_wave) must disclose 不蓄能 in BOTH skills.ts and CODEX.md (without triggering '充能' prohibition)
+    const zeroChargeFreeActives = CODEX_DATASET.skills.filter(
+      (s) => s.trigger === 'active' && s.cost.type === 'none' && (s.chargeGain ?? 0) === 0,
+    );
+    expect(zeroChargeFreeActives.map((s) => s.id).sort()).toEqual(['ember_boil_wave', 'ember_knead', 'ember_snuff']);
+    for (const sk of zeroChargeFreeActives) {
+      expect(sk.description, `[R61-R2 #3] ${sk.id} description must disclose 不蓄能`).toContain('不蓄能');
+      const skRow = codexLines.find((l) => l.startsWith(`| \`${sk.id}\` |`));
+      expect(skRow, `[R61-R2 #3] CODEX row for ${sk.id} must disclose 不蓄能`).toContain('不蓄能');
+    }
+  });
+
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {
     // 1. Sparse skill.effects at index 50_000_000
     const sparseEffDs = cloneDataset(CODEX_DATASET);
