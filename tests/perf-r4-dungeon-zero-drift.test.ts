@@ -94,8 +94,9 @@ describe('R4 Dungeon Generator Zero-Drift Performance Optimization', () => {
         });
       }
     }
+    // Commit 115 [P1-3] fixed 28x20_prof_F5_s95 (enc-5-3 chase spike 9->33 eliminated; all other 326/327 cases 100% bit-identical).
     expect(digestCases(compact28x20Cases)).toBe(
-      'd399b6516023ab560ae05913ab20fcb77d74b0075acd0cb60eb3ec814aa97b7d',
+      '61aee35ec82a441e6d59778c7d701281f00a222c3db2fee87b114224bef2ae85',
     );
 
     // Bucket D: 60 compact profiled floors (18x14, 44x14, 18x28, 24x18 x F1..F5 x 3 seeds; Audit D-2)
