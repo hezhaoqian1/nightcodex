@@ -2879,18 +2879,6 @@ export class BattleVfxDirector {
         const p = this.particles[i];
         if (p !== undefined && p.active) {
           p.suppressCoreFlare = true;
-          if (p.color === WARM_IVORY_GLOW) {
-            p.color =
-              p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
-                ? p.accentColor
-                : PALETTE.amberPrimary;
-          }
-          if (p.accentColor === WARM_IVORY_GLOW) {
-            p.accentColor = PALETTE.inkDeep;
-          }
-          if (p.alpha > 0.65) {
-            p.alpha = 0.65;
-          }
         }
       }
     }
@@ -4032,10 +4020,11 @@ export class BattleVfxDirector {
       this.calloutBudgetDirty = true;
     }
 
+    const governorSuppressed = this.wouldExceedFlashRateAt(safeDelay);
     const flashAllowed =
       !this.isReducedStimulus() &&
       !this.reducedMotion &&
-      !this.wouldExceedFlashRateAt(safeDelay);
+      !governorSuppressed;
     const suppressCoreFlare = !flashAllowed;
 
     this.pushStageEffect({
@@ -4090,7 +4079,7 @@ export class BattleVfxDirector {
               ? PALETTE.amberBright
               : WARM_IVORY_GLOW;
       slot.accentColor = isIvory && !suppressCoreFlare ? PALETTE.amberBright : PALETTE.inkDeep;
-      slot.alpha = suppressCoreFlare ? 0.65 : 0.96;
+      slot.alpha = governorSuppressed ? 0.65 : 0.96;
       slot.freezeDuringHitstop = false;
       slot.suppressCoreFlare = suppressCoreFlare;
       slot.isLevelUpMote = true;
@@ -6814,10 +6803,11 @@ export class BattleVfxDirector {
       this.schedulePendingBindClear(safeDelay, resolvedTargetId);
     }
 
+    const governorSuppressed = this.wouldExceedFlashRateAt(safeDelay);
     const flashAllowed =
       !this.isReducedStimulus() &&
       !this.reducedMotion &&
-      !this.wouldExceedFlashRateAt(safeDelay);
+      !governorSuppressed;
     const suppressCoreFlare = !flashAllowed;
 
     const backRow = isBackRowX(targetPos.x);
@@ -6886,7 +6876,7 @@ export class BattleVfxDirector {
       slot.color =
         i % 3 === 0 ? PALETTE.jadeBright : i % 3 === 1 ? PALETTE.amberBright : PALETTE.amberPrimary;
       slot.accentColor = PALETTE.inkDeep;
-      slot.alpha = suppressCoreFlare ? 0.65 : 1;
+      slot.alpha = governorSuppressed ? 0.65 : 1;
       slot.freezeDuringHitstop = false;
       slot.suppressCoreFlare = suppressCoreFlare;
     }
@@ -6924,7 +6914,7 @@ export class BattleVfxDirector {
       slot.color =
         i % 4 === 0 ? PALETTE.jadeBright : i % 3 === 0 ? PALETTE.textPrimary : PALETTE.amberBright;
       slot.accentColor = i % 4 === 0 ? PALETTE.jadeMid : PALETTE.amberPrimary;
-      slot.alpha = suppressCoreFlare ? 0.65 : 1;
+      slot.alpha = governorSuppressed ? 0.65 : 1;
       slot.freezeDuringHitstop = false;
       slot.suppressCoreFlare = suppressCoreFlare;
     }
@@ -9200,17 +9190,18 @@ export class BattleVfxDirector {
         p.kind === 'converge_spark' ? (t < 0.12 ? 0.4 + 0.6 * (t / 0.12) : 1) : 1;
       const fadeOut = t > 0.65 ? 1 - (t - 0.65) / 0.35 : 1;
       const isIvoryParticle = p.color === WARM_IVORY_GLOW;
+      const suppressFlare = reducedStimulus || p.suppressCoreFlare;
       const drawColor =
-        (reducedStimulus || p.suppressCoreFlare) && isIvoryParticle
+        suppressFlare && isIvoryParticle
           ? p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
             ? p.accentColor
             : PALETTE.amberBright
           : p.color;
-      const stimulusMul = reducedStimulus
-        ? isIvoryParticle
-          ? OS_REDUCED_STIMULUS_FLASH_FACTOR
-          : OS_REDUCED_STIMULUS_PARTICLE_ALPHA_FACTOR
-        : 1;
+      const drawAccentColor =
+        suppressFlare && (isIvoryParticle || p.accentColor === WARM_IVORY_GLOW)
+          ? PALETTE.inkDeep
+          : p.accentColor;
+      const stimulusMul = reducedStimulus ? OS_REDUCED_STIMULUS_PARTICLE_ALPHA_FACTOR : 1;
       const alpha = clamp(p.alpha * fadeIn * fadeOut * stimulusMul, 0, 1);
       if (alpha <= 0.01) {
         continue;
@@ -9230,7 +9221,7 @@ export class BattleVfxDirector {
           traceDiamond(ctx, 0, 0, p.size * 0.72 * sc, p.size * 1.15 * sc);
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 1;
           ctx.stroke();
           break;
@@ -9268,7 +9259,7 @@ export class BattleVfxDirector {
           ctx.closePath();
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 1;
           ctx.stroke();
           break;
@@ -9282,7 +9273,7 @@ export class BattleVfxDirector {
           traceHexShard(ctx, p.size * sc);
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 1.25;
           ctx.stroke();
           break;
@@ -9295,7 +9286,7 @@ export class BattleVfxDirector {
             ctx.beginPath();
             ctx.moveTo(p.x - Math.cos(p.angle) * wakeLen, p.y - Math.sin(p.angle) * wakeLen);
             ctx.lineTo(p.x, p.y);
-            ctx.strokeStyle = withAlpha(p.accentColor, 0.8);
+            ctx.strokeStyle = withAlpha(drawAccentColor, 0.8);
             ctx.lineWidth = 2.2;
             ctx.lineCap = 'round';
             ctx.stroke();
@@ -9330,11 +9321,11 @@ export class BattleVfxDirector {
           ctx.closePath();
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 0.9;
           ctx.stroke();
           // Hot inner cinder streak (suppressed under reducedStimulus or <3Hz governor flare suppression)
-          if (!reducedStimulus && !p.suppressCoreFlare) {
+          if (!suppressFlare) {
             ctx.beginPath();
             ctx.moveTo(-p.size * 0.4 * sc, 0);
             ctx.lineTo(p.size * 0.95 * sc, 0);
@@ -9365,7 +9356,7 @@ export class BattleVfxDirector {
           ctx.closePath();
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 0.9;
           ctx.stroke();
           break;
@@ -9390,7 +9381,7 @@ export class BattleVfxDirector {
           ctx.closePath();
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 0.95;
           ctx.stroke();
           // Central leaf midrib vein
@@ -9412,7 +9403,7 @@ export class BattleVfxDirector {
           ctx.translate(p.x, p.y);
           ctx.rotate(velAngle);
           // Metallic streak wake (suppressed under reducedStimulus or <3Hz governor flare suppression)
-          if (!reducedStimulus && !p.suppressCoreFlare) {
+          if (!suppressFlare) {
             ctx.beginPath();
             ctx.moveTo(-len * 1.35, 0);
             ctx.lineTo(len * 0.4, 0);
@@ -9429,7 +9420,7 @@ export class BattleVfxDirector {
           ctx.closePath();
           ctx.fillStyle = drawColor;
           ctx.fill();
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 0.9;
           ctx.stroke();
           break;
@@ -9458,7 +9449,7 @@ export class BattleVfxDirector {
           ctx.moveTo(-r * 0.55, -r * 0.2);
           ctx.lineTo(r * 0.12, -r * 0.68);
           ctx.lineTo(r * 0.65, -r * 0.12);
-          ctx.strokeStyle = p.accentColor;
+          ctx.strokeStyle = drawAccentColor;
           ctx.lineWidth = 1.0;
           ctx.stroke();
           break;
