@@ -55,6 +55,7 @@ type EmblemDrawContext = CanvasRenderingContext2D | OffscreenCanvasRenderingCont
 
 interface CachedEmblemEntry {
   readonly canvas: EmblemCacheSurface;
+  readonly ctor: typeof OffscreenCanvas;
   readonly logicalBox: number;
   readonly halfBox: number;
   readonly byteSize: number;
@@ -475,7 +476,7 @@ function drawCachedEmblem<T extends string>(
       return;
     }
     resetEmblemCtxDrawImageFailures(ctx);
-    resetEmblemGlobalDrawImageFailures(offscreenCtor);
+    resetEmblemGlobalDrawImageFailures(cached.ctor);
     if (EMBLEM_BITMAP_CACHE.get(key) === cached) {
       cached.lastUsed = ++emblemCacheAccessTick;
     }
@@ -599,6 +600,7 @@ function drawCachedEmblem<T extends string>(
 
   const entry: CachedEmblemEntry = {
     canvas: offCanvas,
+    ctor: offscreenCtor,
     logicalBox,
     halfBox,
     byteSize: entryBytes,
