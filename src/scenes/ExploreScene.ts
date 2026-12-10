@@ -71,6 +71,7 @@ import {
   drawBossEntranceWarning,
   drawBossHudBar,
   getBossPresentationMeta,
+  prewarmBossStageGraphics,
   resolveBossHudLayout,
 } from '../render/bossStage';
 import { BattleVfxDirector, type MutableUnitVfxTransform } from '../render/vfx';
@@ -1528,7 +1529,7 @@ const PLAYER_REJECTED_ACTION_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 const STALE_COMBAT_WHISPER_RE =
-  /护盾碎裂|破绽大开|破绽叠加|削减护盾|蚀渊侵蚀发作|残薪燃血消耗|首领开始蓄力|首领倾泻(?:绝技|大招)|打断成功！|五行转相|唤出增援|镇守转入第|转入[二三]阶段|施加「/;
+  /护盾碎裂|破绽大开|破绽叠加|削减护盾|蚀渊侵蚀发作|残薪燃血消耗|首领开始蓄力|首领倾泻(?:绝技|大招)|打断成功！|打断「|五行转相|五行连转|五行转为|唤出增援|召唤「|镇守转入第|转入[二三]阶段|连破二\/三阶段?|并开始蓄力|层镇守现身|施加「/;
 
 export function resolveExploreLatestEventLine(
   state: RunState | null,
@@ -8706,92 +8707,8 @@ export class ExploreScene extends Phaser.Scene {
           const warmEntrance = new BattleEntranceDirector();
           warmEntrance.prewarm(wCtx, VIEWPORT.width, VIEWPORT.height);
 
-          // 4e. Warm Boss HUD bar, entrance warning, and BossStageDirector CJK glyphs/paths on Frame 0
-          drawBossHudBar(
-            wCtx,
-            {
-              archetypeId: 'f3_abyss',
-              bossName: '渊蚀兽',
-              bossTitle: '渊蚀守坛',
-              clan: 'corrode',
-              element: 'water',
-              hp: 96,
-              maxHp: 140,
-              shield: 25,
-              phase: 1,
-              maxPhases: 2,
-              phaseTitle: '渊潮凝盾',
-              phaseThresholdsBp: [5000],
-              weakness: 2,
-              enrageStacks: 1,
-              effectiveHostility: 15,
-              statuses: [
-                { id: 'vulnerable', label: '易伤', stacks: 1 },
-                { id: 'charge_lock', label: '封能', stacks: 1 },
-              ],
-              isSelectedTarget: true,
-              charge: {
-                ultimateId: 'abyss_deluge',
-                ultimateName: '渊潮覆坛',
-                element: 'water',
-                remainingTurns: 1,
-                interruptLabel: '打断：击破护盾',
-                targetSummary: '全阵',
-                estimatedPower: 26,
-              },
-              intentSummary: null,
-            },
-            0,
-            false,
-            VIEWPORT.width,
-          );
-          drawBossEntranceWarning(wCtx, 'f3_abyss', 0, false, VIEWPORT.width, VIEWPORT.height, 1);
-          const warmBossDir = new BossStageDirector({ reducedMotion: false });
-          warmBossDir.triggerPhaseChange({
-            fromPhase: 1,
-            toPhase: 2,
-            phaseTitle: '浊渊唤潮',
-            detailTag: '护盾 +18 · 速度 +1',
-            bossPos: BATTLE_STAGE_SLOTS.foeFront,
-            viewportWidth: VIEWPORT.width,
-            viewportHeight: VIEWPORT.height,
-            seed: 1,
-          });
-          warmBossDir.triggerSummonArrival({
-            speciesName: '淤蚀兽',
-            slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
-          });
-          warmBossDir.triggerElementShift({
-            fromElement: 'earth',
-            toElement: 'fire',
-            bossPos: BATTLE_STAGE_SLOTS.foeFront,
-            seed: 3,
-          });
-          warmBossDir.triggerChargeInterrupt({
-            ultimateName: '渊潮覆坛',
-            selfDamage: 12,
-            vulnerableApplied: 1,
-            bossPos: BATTLE_STAGE_SLOTS.foeFront,
-            seed: 2,
-          });
-          warmBossDir.triggerUltimateUnleashed({
-            archetypeId: 'f3_abyss',
-            ultimateId: 'abyss_deluge',
-            element: 'water',
-            totalDamage: 26,
-            targetsHit: 2,
-          });
-          warmBossDir.triggerBossDefeated({
-            isFinalBoss: false,
-            outcome: 'slain',
-            bossName: '渊蚀守坛 · 渊蚀兽',
-            rewardSummary: '全队回血 +24 · 获赠遗物',
-            viewportWidth: VIEWPORT.width,
-            viewportHeight: VIEWPORT.height,
-          });
-          warmBossDir.update(60);
-          warmBossDir.drawOverlay(wCtx, VIEWPORT.width, VIEWPORT.height);
-          warmBossDir.reset();
+          // 4e. Warm Boss HUD bar, entrance warning, and BossStageDirector CJK glyphs/paths in two passes on Frame 0
+          prewarmBossStageGraphics(wCtx, VIEWPORT.width, VIEWPORT.height);
         } finally {
           wCtx.restore();
           // Release any text/layout cache references to detached warmup wCtx so warmCanvas can be GC'd cleanly
@@ -13409,14 +13326,43 @@ export class ExploreScene extends Phaser.Scene {
             }
             outroFoes.push(faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u);
           }
+          const nextPartyMembers = Array.isArray(nextState.party?.members) ? nextState.party.members : [];
+          const nextActiveIdx =
+            typeof nextState.party?.activeIndex === 'number' &&
+            Number.isInteger(nextState.party.activeIndex)
+              ? nextState.party.activeIndex
+              : -1;
+          const nextActiveUid =
+            nextActiveIdx >= 0 && nextActiveIdx < nextPartyMembers.length
+              ? nextPartyMembers[nextActiveIdx]?.uid
+              : undefined;
+          const hadActiveSwitch = nextEvents.some((ev) => ev != null && ev.type === 'active_switched');
           const rawPrevAllies = Array.isArray(prevBattleView.allies) ? prevBattleView.allies : [];
+          const nextActiveInPrevAllies =
+            typeof nextActiveUid === 'string' &&
+            nextActiveUid.length > 0 &&
+            rawPrevAllies.some((u) => u != null && u.instanceId === nextActiveUid);
           const outroAllies: BattleView['allies'][number][] = [];
           for (let i = 0; i < rawPrevAllies.length; i += 1) {
             const u = rawPrevAllies[i];
             if (u == null) {
               continue;
             }
-            outroAllies.push(faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u);
+            let updated = faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u;
+            if (hadActiveSwitch && nextActiveInPrevAllies) {
+              const isNowActive = updated.instanceId === nextActiveUid;
+              const nextMember = nextPartyMembers.find((m) => m != null && m.uid === updated.instanceId);
+              const nextRow: 'front' | 'back' =
+                nextMember?.row === 'front' || nextMember?.row === 'back'
+                  ? nextMember.row
+                  : isNowActive
+                    ? 'front'
+                    : 'back';
+              if (updated.isActive !== isNowActive || updated.row !== nextRow) {
+                updated = { ...updated, isActive: isNowActive, row: nextRow };
+              }
+            }
+            outroAllies.push(updated);
           }
           if (!calmStimulus && faintedUids.size > 0) {
             for (let i = 0; i < rawPrevFoes.length; i += 1) {
