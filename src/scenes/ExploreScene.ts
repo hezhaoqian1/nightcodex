@@ -20533,7 +20533,10 @@ export class ExploreScene extends Phaser.Scene {
   // ===========================================================================
 
   private getBackdropDungeonKey(width: number, height: number): string {
-    const d = this.currentVm.dungeon;
+    const d = this.currentVm?.dungeon ?? null;
+    if (d == null) {
+      return '';
+    }
     const seed = this.runState?.seed ?? '';
     const secretRooms =
       this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
@@ -20577,23 +20580,33 @@ export class ExploreScene extends Phaser.Scene {
     this.battleBackdropHeight = 0;
     this.battleBackdropSecretRoomsRef = undefined;
     this.battleBackdropSecretBits = 0;
-    if (stale != null) {
+    if (stale != null && typeof stale === 'object') {
       zeroCanvasSafe(stale);
     }
   }
 
-  private bakeBattleBackdropCanvas(width: number, height: number): boolean {
+  private bakeBattleBackdropCanvas(
+    width: number,
+    height: number,
+    resetBreakerOnSuccess = true,
+  ): boolean {
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       this.clearBattleBackdropCache();
       return false;
     }
-    const d = this.currentVm.dungeon;
+    const d = this.currentVm?.dungeon ?? null;
+    if (d == null) {
+      this.clearBattleBackdropCache();
+      return false;
+    }
     const seed = this.runState?.seed ?? '';
     const secretRooms =
       this.runState?.secretRoomMode === true ? this.runState.dungeon?.secretRooms : undefined;
     const secretBits = this.computeBackdropSecretBits(secretRooms);
     if (
-      this.battleBackdropCanvas !== null &&
+      this.battleBackdropCanvas != null &&
+      typeof this.battleBackdropCanvas === 'object' &&
+      typeof this.battleBackdropKey === 'string' &&
       this.battleBackdropKey !== '' &&
       this.battleBackdropDungeonRef === d &&
       this.battleBackdropSeed === seed &&
@@ -20608,9 +20621,11 @@ export class ExploreScene extends Phaser.Scene {
     }
     const key = this.getBackdropDungeonKey(width, height);
     if (
-      this.battleBackdropCanvas !== null &&
+      this.battleBackdropCanvas != null &&
+      typeof this.battleBackdropCanvas === 'object' &&
       this.battleBackdropCanvas.width === width &&
       this.battleBackdropCanvas.height === height &&
+      key !== '' &&
       this.battleBackdropKey === key
     ) {
       this.battleBackdropDungeonRef = d;
@@ -20634,7 +20649,7 @@ export class ExploreScene extends Phaser.Scene {
       this.clearBattleBackdropCache();
       return false;
     }
-    const reuse = this.battleBackdropCanvas;
+    const reuse = this.battleBackdropCanvas ?? null;
     this.battleBackdropCanvas = null;
     this.battleBackdropKey = '';
     this.battleBackdropDungeonRef = null;
@@ -20652,8 +20667,8 @@ export class ExploreScene extends Phaser.Scene {
         return false;
       }
     }
-    if (cache == null || typeof cache.getContext !== 'function') {
-      if (cache != null) {
+    if (cache == null || typeof cache !== 'object' || typeof cache.getContext !== 'function') {
+      if (cache != null && typeof cache === 'object') {
         zeroCanvasSafe(cache);
       }
       recordOffscreenBreakerFailure(this.battleBackdropBreaker, createElement);
@@ -20672,7 +20687,11 @@ export class ExploreScene extends Phaser.Scene {
       drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
       const spotlightOverlay = this.ensureBattleSpotlightCanvas(width, height);
       let blittedSpotlight = false;
-      if (spotlightOverlay !== null && typeof cacheCtx.drawImage === 'function') {
+      if (
+        spotlightOverlay != null &&
+        typeof spotlightOverlay === 'object' &&
+        typeof cacheCtx.drawImage === 'function'
+      ) {
         try {
           cacheCtx.drawImage(spotlightOverlay, 0, 0);
           blittedSpotlight = true;
@@ -20692,7 +20711,9 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropHeight = height;
       this.battleBackdropSecretRoomsRef = secretRooms;
       this.battleBackdropSecretBits = secretBits;
-      recordOffscreenBreakerSuccess(this.battleBackdropBreaker, createElement);
+      if (resetBreakerOnSuccess) {
+        recordOffscreenBreakerSuccess(this.battleBackdropBreaker, createElement);
+      }
       baked = true;
       return true;
     } catch {
@@ -20709,21 +20730,36 @@ export class ExploreScene extends Phaser.Scene {
     ctx: CanvasRenderingContext2D,
     width: number,
     height: number,
-  ): void {
+  ): boolean {
     if (typeof ctx.drawImage === 'function') {
-      const ready = this.bakeBattleBackdropCanvas(width, height);
+      const ready = this.bakeBattleBackdropCanvas(width, height, false);
 
       if (
         ready &&
-        this.battleBackdropCanvas !== null &&
+        this.battleBackdropCanvas != null &&
+        typeof this.battleBackdropCanvas === 'object' &&
         this.battleBackdropCanvas.width === width &&
         this.battleBackdropCanvas.height === height &&
+        typeof this.battleBackdropKey === 'string' &&
         this.battleBackdropKey !== ''
       ) {
+        const createElement =
+          typeof document !== 'undefined' &&
+          document !== null &&
+          typeof document.createElement === 'function'
+            ? document.createElement
+            : null;
         try {
           ctx.drawImage(this.battleBackdropCanvas, 0, 0);
-          return;
+          if (createElement !== null) {
+            recordOffscreenBreakerSuccess(this.battleBackdropBreaker, createElement);
+          }
+          return true;
         } catch {
+          this.clearBattleBackdropCache();
+          if (createElement !== null) {
+            recordOffscreenBreakerFailure(this.battleBackdropBreaker, createElement);
+          }
           // Fall through to direct viewport + veil render when drawImage throws
         }
       }
@@ -20733,6 +20769,7 @@ export class ExploreScene extends Phaser.Scene {
     drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
     ctx.fillStyle = BATTLE_VEIL_FALLBACK;
     ctx.fillRect(0, 0, width, height);
+    return false;
   }
 
   private renderBattleStage(
@@ -20750,7 +20787,8 @@ export class ExploreScene extends Phaser.Scene {
       drawDungeonViewport(ctx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
       let blittedSpotlight = false;
       if (
-        this.battleSpotlightCanvas !== null &&
+        this.battleSpotlightCanvas != null &&
+        typeof this.battleSpotlightCanvas === 'object' &&
         this.battleSpotlightCanvas.width === width &&
         this.battleSpotlightCanvas.height === height &&
         typeof ctx.drawImage === 'function'
