@@ -215,19 +215,22 @@ class InstrumentedElement {
   }
 
   public get textContent(): string {
-    if (this.children.length === 0) {
+    const kids = Array.isArray(this.children) ? this.children : [];
+    if (kids.length === 0) {
       return this._textContent;
     }
-    return this._textContent + this.children.map((c) => c.textContent).join('');
+    return this._textContent + kids.map((c) => c.textContent).join('');
   }
 
   public set textContent(val: string) {
     this.recordWrite();
     this._textContent = val;
-    for (const child of this.children) {
-      child.parentNode = null;
+    if (Array.isArray(this.children)) {
+      for (const child of this.children) {
+        child.parentNode = null;
+      }
+      this.children.length = 0;
     }
-    this.children.length = 0;
   }
 
   public get title(): string {
@@ -276,21 +279,27 @@ class InstrumentedElement {
     if (child.parentNode && child.parentNode !== this) {
       child.parentNode.removeChild(child);
     }
-    const existingIdx = this.children.indexOf(child);
-    if (existingIdx >= 0) {
-      this.children.splice(existingIdx, 1);
+    if (Array.isArray(this.children)) {
+      const existingIdx = this.children.indexOf(child);
+      if (existingIdx >= 0) {
+        this.children.splice(existingIdx, 1);
+      }
+      child.parentNode = this;
+      this.children.push(child);
+    } else {
+      child.parentNode = this;
     }
-    child.parentNode = this;
-    this.children.push(child);
     return child;
   }
 
   public removeChild<T extends InstrumentedElement>(child: T): T {
     this.recordWrite();
-    const idx = this.children.indexOf(child);
-    if (idx >= 0) {
-      this.children.splice(idx, 1);
-      child.parentNode = null;
+    if (Array.isArray(this.children)) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
+      }
     }
     return child;
   }
@@ -1813,6 +1822,748 @@ describe('R2-B modal focus reflow & closed-state DOM write governance', () => {
     for (const c of liveRerenderCases) {
       c.run();
     }
+  });
+
+  it('[P1-1] guards missing .children and no-op remove() loops in replaceElementChildren across all 6 modals', () => {
+    activeEnv = installInstrumentedDom();
+    const host = activeEnv.host as unknown as HTMLElement;
+    const origCreateElement = activeEnv.doc.createElement.bind(activeEnv.doc);
+
+    const runAllSixModals = (label: string, verifyNonEmpty: boolean): void => {
+      const mShrine = mountShrineOfferModal(host, { onPick: vi.fn(), onSkip: vi.fn() });
+      expect(() => mShrine.update(makeShrineOffer()), `${label} shrine open`).not.toThrow();
+      if (verifyNonEmpty) {
+        expect(activeEnv!.host.findAll((el) => el.classList.contains('nc-shrine-card')).length).toBe(2);
+      }
+      expect(() => mShrine.update(null), `${label} shrine close`).not.toThrow();
+      mShrine.destroy();
+
+      const mSanctuary = mountSanctuaryModal(host, { onChoose: vi.fn() });
+      expect(() => mSanctuary.update(makeSanctuaryPrompt()), `${label} sanctuary open`).not.toThrow();
+      if (verifyNonEmpty) {
+        expect(
+          activeEnv!.host.findAll((el) => el.classList.contains('nc-sanctuary-card')).length,
+        ).toBe(2);
+      }
+      expect(() => mSanctuary.update(null), `${label} sanctuary close`).not.toThrow();
+      mSanctuary.destroy();
+
+      const mVault = mountVaultOfferModal(host, { onChoose: vi.fn() });
+      expect(() => mVault.update(makeVaultPrompt()), `${label} vault open`).not.toThrow();
+      if (verifyNonEmpty) {
+        expect(
+          activeEnv!.host.findAll((el) => el.classList.contains('nc-vault-option')).length,
+        ).toBe(2);
+      }
+      expect(() => mVault.update(null), `${label} vault close`).not.toThrow();
+      mVault.destroy();
+
+      const mAltar = mountAltarOfferModal(host, { onChoose: vi.fn() });
+      expect(() => mAltar.update(makeAltarOffer()), `${label} altar open`).not.toThrow();
+      if (verifyNonEmpty) {
+        expect(
+          activeEnv!.host.findAll((el) => el.classList.contains('nc-altar-option')).length,
+        ).toBe(2);
+      }
+      expect(() => mAltar.update(null), `${label} altar close`).not.toThrow();
+      mAltar.destroy();
+
+      const mElite = mountEliteTrialModal(host, { onChoose: vi.fn() });
+      expect(() => mElite.update(makeEliteTrial()), `${label} elite open`).not.toThrow();
+      if (verifyNonEmpty) {
+        expect(
+          activeEnv!.host.findAll((el) => el.classList.contains('nc-elite-trial-option')).length,
+        ).toBe(2);
+      }
+      expect(() => mElite.update(null), `${label} elite close`).not.toThrow();
+      mElite.destroy();
+
+      const mPact = mountPactReplaceModal(host, { onSelectSlot: vi.fn(), onCancel: vi.fn() });
+      expect(() => mPact.open(makePactRequest()), `${label} pact open`).not.toThrow();
+      if (verifyNonEmpty) {
+        expect(
+          activeEnv!.host.findAll((el) => el.classList.contains('nc-pact-replace-slot')).length,
+        ).toBe(3);
+      }
+      expect(() => mPact.close(), `${label} pact close`).not.toThrow();
+      mPact.destroy();
+    };
+
+    // Case 1: replaceChildren exists, but .children is undefined on minimal container stubs
+    activeEnv.doc.createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      Object.defineProperty(el, 'children', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(el, 'replaceChildren', {
+        value: vi.fn(),
+        configurable: true,
+        writable: true,
+      });
+      return el;
+    };
+    runAllSixModals('missing-children-with-replaceChildren', false);
+
+    // Case 2: both replaceChildren AND .children are undefined
+    activeEnv.doc.createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      Object.defineProperty(el, 'children', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(el, 'replaceChildren', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(el, 'appendChild', {
+        value: vi.fn((child: InstrumentedElement) => child),
+        configurable: true,
+        writable: true,
+      });
+      return el;
+    };
+    runAllSixModals('missing-children-without-replaceChildren', false);
+
+    // Case 3: replaceChildren missing + child.remove() is a no-op + removeChild is a no-op -> MUST NOT infinite-loop
+    activeEnv.host.children.length = 0;
+    activeEnv.doc.createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      let noopRemoveCalls = 0;
+      Object.defineProperty(el, 'replaceChildren', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(el, 'remove', {
+        value() {
+          noopRemoveCalls += 1;
+          if (noopRemoveCalls > 10) {
+            throw new Error('infinite loop detected in replaceElementChildren');
+          }
+        },
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(el, 'removeChild', {
+        value(child: InstrumentedElement) {
+          return child;
+        },
+        configurable: true,
+        writable: true,
+      });
+      return el;
+    };
+    runAllSixModals('noop-remove-and-noop-removeChild', false);
+    // Clean up Case 3 backdrops (which had no-op remove/removeChild) before Case 4
+    activeEnv.host.children.length = 0;
+
+    // Case 4: replaceChildren missing + child.remove() is a no-op, while parent.removeChild() works -> fallback clears cleanly
+    activeEnv.doc.createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      let noopRemoveCalls = 0;
+      Object.defineProperty(el, 'replaceChildren', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(el, 'remove', {
+        value() {
+          noopRemoveCalls += 1;
+          if (noopRemoveCalls > 10) {
+            throw new Error('infinite loop detected when removeChild fallback should run');
+          }
+        },
+        configurable: true,
+        writable: true,
+      });
+      return el;
+    };
+    runAllSixModals('noop-remove-with-working-removeChild', true);
+
+    activeEnv.doc.createElement = origCreateElement;
+  });
+
+  it('[P1-2] supports non-HTMLElement focusable stubs, guarded contains(), settlement replaceChildren fallback, and optional blur?.()', () => {
+    activeEnv = installInstrumentedDom();
+    const host = activeEnv.host as unknown as HTMLElement;
+    const origCreateElement = activeEnv.doc.createElement.bind(activeEnv.doc);
+
+    // 1. Non-HTMLElement focusable stub (e.g. SVGElement / cross-realm / mock) while global HTMLElement IS defined
+    const nonHtmlFocusCalls: Array<FocusOptions | undefined> = [];
+    const nonHtmlOpener = {
+      isConnected: true,
+      parentNode: null as unknown,
+      focus(options?: FocusOptions) {
+        nonHtmlFocusCalls.push(options);
+        activeEnv!.doc.activeElement = nonHtmlOpener as unknown as InstrumentedElement;
+      },
+    };
+    expect(nonHtmlOpener instanceof HTMLElement).toBe(false);
+
+    const sixModals: Array<{
+      readonly name: string;
+      readonly run: () => void;
+    }> = [
+      {
+        name: 'shrineOfferModal',
+        run: () => {
+          const m = mountShrineOfferModal(host, { onPick: vi.fn(), onSkip: vi.fn() });
+          m.update(makeShrineOffer());
+          m.update(null);
+          m.destroy();
+        },
+      },
+      {
+        name: 'sanctuaryModal',
+        run: () => {
+          const m = mountSanctuaryModal(host, { onChoose: vi.fn() });
+          m.update(makeSanctuaryPrompt());
+          m.update(null);
+          m.destroy();
+        },
+      },
+      {
+        name: 'vaultOfferModal',
+        run: () => {
+          const m = mountVaultOfferModal(host, { onChoose: vi.fn() });
+          m.update(makeVaultPrompt());
+          m.update(null);
+          m.destroy();
+        },
+      },
+      {
+        name: 'altarOfferModal',
+        run: () => {
+          const m = mountAltarOfferModal(host, { onChoose: vi.fn() });
+          m.update(makeAltarOffer());
+          m.update(null);
+          m.destroy();
+        },
+      },
+      {
+        name: 'eliteTrialModal',
+        run: () => {
+          const m = mountEliteTrialModal(host, { onChoose: vi.fn() });
+          m.update(makeEliteTrial());
+          m.update(null);
+          m.destroy();
+        },
+      },
+      {
+        name: 'pactReplaceModal',
+        run: () => {
+          const m = mountPactReplaceModal(host, { onSelectSlot: vi.fn(), onCancel: vi.fn() });
+          m.open(makePactRequest());
+          m.close();
+          m.destroy();
+        },
+      },
+    ];
+
+    for (const entry of sixModals) {
+      nonHtmlFocusCalls.length = 0;
+      activeEnv.doc.activeElement = nonHtmlOpener as unknown as InstrumentedElement;
+      entry.run();
+      expect(nonHtmlFocusCalls, `${entry.name} restores non-HTMLElement opener`).toHaveLength(1);
+      expect(nonHtmlFocusCalls[0]).toEqual({ preventScroll: true });
+      expect(activeEnv.doc.activeElement).toBe(nonHtmlOpener);
+    }
+
+    // 2. Strict DOM-like contains() that throws TypeError for non-Node stubs in baseCampOverlay & pactReplaceModal
+    activeEnv.doc.createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      const origContains = el.contains.bind(el);
+      el.contains = (target: unknown): boolean => {
+        if (!(target instanceof InstrumentedElement)) {
+          throw new TypeError("Failed to execute 'contains' on 'Node': parameter 1 is not of type 'Node'.");
+        }
+        return origContains(target);
+      };
+      return el;
+    };
+
+    const baseCamp = mountBaseCampOverlay(host, {
+      onStartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onResetDefaultSquad: vi.fn(),
+      onSelectDifficulty: vi.fn(),
+    });
+    const baseView1 = makeBaseCampView();
+    baseCamp.update(baseView1, { reducedMotion: true });
+    // External non-Node activeElement on live re-render must not throw
+    activeEnv.doc.activeElement = nonHtmlOpener as unknown as InstrumentedElement;
+    expect(() =>
+      baseCamp.update({ ...baseView1, runsAttempted: 9 }, { reducedMotion: true }),
+    ).not.toThrow();
+    // Non-Node stub inside shell via parentNode fallback must also be handled without throwing
+    const baseShell = activeEnv.host.findByClass('nc-basecamp-shell')!;
+    const insideNonNodeStub = {
+      isConnected: true,
+      parentNode: baseShell,
+      dataset: { speciesId: 'echo_eave' },
+      focus: vi.fn(),
+    };
+    activeEnv.doc.activeElement = insideNonNodeStub as unknown as InstrumentedElement;
+    expect(() =>
+      baseCamp.update({ ...baseView1, runsAttempted: 10 }, { reducedMotion: true }),
+    ).not.toThrow();
+    baseCamp.destroy();
+
+    const pactStrictContains = mountPactReplaceModal(host, {
+      onSelectSlot: vi.fn(),
+      onCancel: vi.fn(),
+    });
+    pactStrictContains.open(makePactRequest());
+    activeEnv.doc.activeElement = nonHtmlOpener as unknown as InstrumentedElement;
+    expect(() =>
+      activeEnv!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' }),
+    ).not.toThrow();
+    expect(() =>
+      activeEnv!.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' }),
+    ).not.toThrow();
+    pactStrictContains.destroy();
+
+    // 3. settlementOverlay safely handles missing replaceChildren, missing children, and no-op remove()
+    const codex = makeCodexView();
+    const settlementViewRich: SettlementView = {
+      ...makeSettlementView(),
+      codexBoundCount: 6,
+      previousCodexBoundCount: 3,
+      codexDiscoveredCount: 8,
+      newlyBoundBeasts: [
+        { speciesId: 'seal_stele', name: '碑印兽', clan: 'seal', element: 'earth' },
+      ],
+      carryoverBullets: ['永久保留兽谱共鸣', '解锁据点新选项'],
+    };
+
+    for (const mode of ['missing-replaceChildren', 'missing-children', 'noop-remove'] as const) {
+      activeEnv.doc.createElement = (tag: string) => {
+        const el = origCreateElement(tag);
+        let noopRemoves = 0;
+        if (mode === 'missing-replaceChildren') {
+          Object.defineProperty(el, 'replaceChildren', {
+            value: undefined,
+            configurable: true,
+            writable: true,
+          });
+        } else if (mode === 'missing-children') {
+          Object.defineProperty(el, 'replaceChildren', {
+            value: undefined,
+            configurable: true,
+            writable: true,
+          });
+          Object.defineProperty(el, 'children', {
+            value: undefined,
+            configurable: true,
+            writable: true,
+          });
+        } else {
+          Object.defineProperty(el, 'replaceChildren', {
+            value: undefined,
+            configurable: true,
+            writable: true,
+          });
+          Object.defineProperty(el, 'remove', {
+            value() {
+              noopRemoves += 1;
+              if (noopRemoves > 10) {
+                throw new Error('infinite loop detected in settlementOverlay replaceElementChildren');
+              }
+            },
+            configurable: true,
+            writable: true,
+          });
+          Object.defineProperty(el, 'removeChild', {
+            value(child: InstrumentedElement) {
+              return child;
+            },
+            configurable: true,
+            writable: true,
+          });
+        }
+        return el;
+      };
+      const settlement = mountSettlementOverlay(host, {
+        onRestartRun: vi.fn(),
+        onOpenCodex: vi.fn(),
+        onReturnToBaseCamp: vi.fn(),
+      });
+      expect(
+        () => settlement.update(settlementViewRich, codex, false, { reducedMotion: true }),
+        `settlement ${mode} open`,
+      ).not.toThrow();
+      expect(
+        () => settlement.update(null, codex, false, { reducedMotion: true }),
+        `settlement ${mode} close`,
+      ).not.toThrow();
+      expect(() => settlement.destroy(), `settlement ${mode} destroy`).not.toThrow();
+    }
+
+    // 4. Missing .blur on buttons across all 6 choice/pact modals must never throw on click
+    activeEnv.doc.createElement = (tag: string) => {
+      const el = origCreateElement(tag);
+      Object.defineProperty(el, 'blur', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      return el;
+    };
+
+    const onShrinePick = vi.fn();
+    const onShrineSkip = vi.fn();
+    const mShrine = mountShrineOfferModal(host, { onPick: onShrinePick, onSkip: onShrineSkip });
+    mShrine.update(makeShrineOffer());
+    expect(() => activeEnv!.host.findByClass('nc-shrine-card')!.click()).not.toThrow();
+    expect(() => activeEnv!.host.findByClass('nc-shrine-skip-btn')!.click()).not.toThrow();
+    expect(onShrinePick).toHaveBeenCalledTimes(1);
+    expect(onShrineSkip).toHaveBeenCalledTimes(1);
+    mShrine.destroy();
+
+    const onSanctuary = vi.fn();
+    const mSanctuary = mountSanctuaryModal(host, { onChoose: onSanctuary });
+    mSanctuary.update(makeSanctuaryPrompt());
+    expect(() => activeEnv!.host.findByClass('nc-sanctuary-card')!.click()).not.toThrow();
+    expect(() => activeEnv!.host.findByClass('nc-sanctuary-leave-btn')!.click()).not.toThrow();
+    expect(onSanctuary).toHaveBeenCalledTimes(2);
+    mSanctuary.destroy();
+
+    const onVault = vi.fn();
+    const mVault = mountVaultOfferModal(host, { onChoose: onVault });
+    mVault.update(makeVaultPrompt());
+    expect(() => activeEnv!.host.findByClass('nc-vault-option')!.click()).not.toThrow();
+    expect(() => activeEnv!.host.findByClass('nc-vault-leave-btn')!.click()).not.toThrow();
+    expect(onVault).toHaveBeenCalledTimes(2);
+    mVault.destroy();
+
+    const onAltar = vi.fn();
+    const mAltar = mountAltarOfferModal(host, { onChoose: onAltar });
+    mAltar.update(makeAltarOffer());
+    expect(() => activeEnv!.host.findByClass('nc-altar-option')!.click()).not.toThrow();
+    expect(() => activeEnv!.host.findByClass('nc-altar-leave-btn')!.click()).not.toThrow();
+    expect(onAltar).toHaveBeenCalledTimes(2);
+    mAltar.destroy();
+
+    const onElite = vi.fn();
+    const mElite = mountEliteTrialModal(host, { onChoose: onElite });
+    mElite.update(makeEliteTrial());
+    expect(() => activeEnv!.host.findByClass('nc-elite-trial-option')!.click()).not.toThrow();
+    expect(() => activeEnv!.host.findByClass('nc-elite-trial-leave-btn')!.click()).not.toThrow();
+    expect(onElite).toHaveBeenCalledTimes(2);
+    mElite.destroy();
+
+    const onPactSelect = vi.fn();
+    const onPactCancel = vi.fn();
+    const mPact = mountPactReplaceModal(host, {
+      onSelectSlot: onPactSelect,
+      onCancel: onPactCancel,
+    });
+    mPact.open(makePactRequest());
+    const pactSlotsGrid = activeEnv.host.findByClass('nc-pact-replace-slots')!;
+    const pactSlots = activeEnv.host.findAll((el) => el.classList.contains('nc-pact-replace-slot'));
+    const slotsClickListener = pactSlotsGrid.listeners.find((l) => l.type === 'click')!.listener;
+    expect(() =>
+      slotsClickListener({
+        type: 'click',
+        target: pactSlots[1]!,
+        currentTarget: pactSlotsGrid,
+      }),
+    ).not.toThrow();
+    mPact.open(makePactRequest());
+    expect(() => activeEnv!.host.findByClass('nc-pact-replace-codex-btn')!.click()).not.toThrow();
+    mPact.open(makePactRequest());
+    expect(() => activeEnv!.host.findByClass('nc-pact-replace-cancel')!.click()).not.toThrow();
+    expect(onPactSelect).toHaveBeenCalledTimes(2);
+    expect(onPactCancel).toHaveBeenCalledTimes(1);
+    mPact.destroy();
+
+    activeEnv.doc.createElement = origCreateElement;
+  });
+
+  it('[P1-3] restores focus on open pactReplaceModal.destroy() and preserves external/specific-button focus across live open() re-renders', () => {
+    activeEnv = installInstrumentedDom();
+    const host = activeEnv.host as unknown as HTMLElement;
+    const opener = activeEnv.doc.createElement('button');
+    const outsideBtn = activeEnv.doc.createElement('button');
+    activeEnv.body.appendChild(opener);
+    activeEnv.body.appendChild(outsideBtn);
+
+    // 1. Live open() re-render while focus is external -> MUST NOT steal focus
+    const pact1 = mountPactReplaceModal(host, { onSelectSlot: vi.fn(), onCancel: vi.fn() });
+    const baseReq = makePactRequest();
+    opener.focus();
+    pact1.open(baseReq);
+    outsideBtn.focus();
+    activeEnv.resetCounters();
+    pact1.open({ ...baseReq, chancePct: 84 });
+    expect(activeEnv.stats.focusCalls.length, 'external focus must not be stolen on open() re-render').toBe(0);
+    expect(activeEnv.doc.activeElement).toBe(outsideBtn);
+
+    // 2. Live open() re-render while cancelBtn is focused -> keeps cancelBtn focused
+    const cancelBtn = activeEnv.host.findByClass('nc-pact-replace-cancel')!;
+    cancelBtn.focus();
+    activeEnv.resetCounters();
+    pact1.open({ ...baseReq, chancePct: 85 });
+    expect(activeEnv.stats.focusCalls.length, 'cancelBtn focus must stay intact on open() re-render').toBe(0);
+    expect(activeEnv.doc.activeElement).toBe(cancelBtn);
+
+    // 3. Live open() re-render while codexOnlyBtn is focused -> keeps codexOnlyBtn focused
+    const codexOnlyBtn = activeEnv.host.findByClass('nc-pact-replace-codex-btn')!;
+    codexOnlyBtn.focus();
+    activeEnv.resetCounters();
+    pact1.open({ ...baseReq, chancePct: 86 });
+    expect(activeEnv.stats.focusCalls.length, 'codexOnlyBtn focus must stay intact on open() re-render').toBe(0);
+    expect(activeEnv.doc.activeElement).toBe(codexOnlyBtn);
+
+    // 4. Live open() re-render while user focused a specific slot button (slot 1, non-recommended) -> restores to rebuilt slot 1
+    const slotsBefore = activeEnv.host.findAll((el) =>
+      el.classList.contains('nc-pact-replace-slot'),
+    );
+    slotsBefore[1]!.focus();
+    activeEnv.resetCounters();
+    pact1.open({ ...baseReq, chancePct: 87 });
+    const slotsAfter = activeEnv.host.findAll((el) =>
+      el.classList.contains('nc-pact-replace-slot'),
+    );
+    expect(slotsAfter[1]).not.toBe(slotsBefore[1]);
+    expect(activeEnv.doc.activeElement).toBe(slotsAfter[1]);
+    expect(activeEnv.stats.focusCalls.length).toBe(1);
+    expect(activeEnv.stats.focusCalls[0]!.options).toEqual({ preventScroll: true });
+
+    // 5. Live open() re-render when focus dropped to body -> focuses default recommended slot
+    activeEnv.doc.activeElement = activeEnv.body;
+    activeEnv.resetCounters();
+    pact1.open({ ...baseReq, chancePct: 88 });
+    const slotsAfterBody = activeEnv.host.findAll((el) =>
+      el.classList.contains('nc-pact-replace-slot'),
+    );
+    expect(activeEnv.doc.activeElement).toBe(slotsAfterBody[2]);
+
+    // 6. Open-state destroy() while focus is inside modal -> restores opener with { preventScroll: true }
+    activeEnv.resetCounters();
+    pact1.destroy();
+    expect(activeEnv.doc.activeElement).toBe(opener);
+    expect(activeEnv.stats.focusCalls.length).toBe(1);
+    expect(activeEnv.stats.focusCalls[0]!.target).toBe(opener);
+    expect(activeEnv.stats.focusCalls[0]!.options).toEqual({ preventScroll: true });
+
+    // 7. Open-state destroy() when opener rejects FocusOptions -> dual try/catch fallback restores opener
+    opener.throwOnFocusOptions = true;
+    const pact2 = mountPactReplaceModal(host, { onSelectSlot: vi.fn(), onCancel: vi.fn() });
+    opener.focus();
+    pact2.open(baseReq);
+    activeEnv.resetCounters();
+    expect(() => pact2.destroy()).not.toThrow();
+    expect(activeEnv.doc.activeElement).toBe(opener);
+    opener.throwOnFocusOptions = false;
+
+    // 8. Open-state destroy() when focus moved externally -> MUST NOT steal external focus
+    const pact3 = mountPactReplaceModal(host, { onSelectSlot: vi.fn(), onCancel: vi.fn() });
+    opener.focus();
+    pact3.open(baseReq);
+    outsideBtn.focus();
+    activeEnv.resetCounters();
+    pact3.destroy();
+    expect(activeEnv.stats.focusCalls.length).toBe(0);
+    expect(activeEnv.doc.activeElement).toBe(outsideBtn);
+
+    // 9. Closed-state destroy() -> 0 focus calls
+    const pact4 = mountPactReplaceModal(host, { onSelectSlot: vi.fn(), onCancel: vi.fn() });
+    opener.focus();
+    pact4.open(baseReq);
+    pact4.close();
+    outsideBtn.focus();
+    activeEnv.resetCounters();
+    pact4.destroy();
+    expect(activeEnv.stats.focusCalls.length).toBe(0);
+    expect(activeEnv.doc.activeElement).toBe(outsideBtn);
+  });
+
+  it('[P2-1] invalidates render signatures when shrine preview.tagLabel or baseCamp loadout text fields change', () => {
+    activeEnv = installInstrumentedDom();
+    const host = activeEnv.host as unknown as HTMLElement;
+
+    // 1. shrineOfferModal: changing preview.tagLabel (without chipLabel) must re-render chip text
+    const shrine = mountShrineOfferModal(host, { onPick: vi.fn(), onSkip: vi.fn() });
+    const baseShrine = makeShrineOffer();
+    const shrineWithTagLabel = (tagLabel: string): ShrineOfferView => ({
+      ...baseShrine,
+      options: [
+        {
+          ...baseShrine.options[0]!,
+          synergyPreviews: [
+            {
+              tag: 'echo',
+              tagLabel,
+              currentCount: 0,
+              nextCount: 1,
+              threshold: 2,
+              currentTier: 0,
+              nextTier: 0,
+              willActivateTier: null,
+              chipLabel: '',
+              bonusSummary: '',
+            },
+          ],
+        },
+        baseShrine.options[1]!,
+      ],
+    });
+
+    shrine.update(shrineWithTagLabel('幽鸣初签'));
+    expect(activeEnv.host.findByClass('nc-shrine-synergy-chip')!.textContent).toContain('幽鸣初签');
+
+    shrine.update(shrineWithTagLabel('幽鸣新签'));
+    expect(activeEnv.host.findByClass('nc-shrine-synergy-chip')!.textContent).toContain('幽鸣新签');
+    shrine.destroy();
+
+    // 2. baseCampOverlay: changing startingRelicOptions (name/upside/downside) and difficultyOptions (name/description/badgeLabel/conditionLabel) must re-render loadout
+    const baseCamp = mountBaseCampOverlay(host, {
+      onStartRun: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onResetDefaultSquad: vi.fn(),
+      onSelectStartingRelic: vi.fn(),
+      onSelectDifficulty: vi.fn(),
+    });
+
+    const makeLoadoutView = (overrides?: {
+      readonly relicName?: string;
+      readonly relicUpside?: string;
+      readonly relicDownside?: string;
+      readonly diffName?: string;
+      readonly diffDesc?: string;
+      readonly diffBadge?: string | null;
+      readonly lockedDiffCondition?: string;
+    }): BaseCampView => ({
+      ...makeBaseCampView(),
+      selectedStartingRelicId: 'relic_a',
+      selectedDifficultyId: 'standard',
+      startingRelicOptions: [
+        {
+          id: 'relic_a',
+          name: overrides?.relicName ?? '旧青铜印',
+          upside: overrides?.relicUpside ?? '旧增益 +10%',
+          downside: overrides?.relicDownside ?? '旧代价 +5%',
+          unlocked: true,
+          selected: true,
+          conditionLabel: '初始解锁',
+          progressLabel: null,
+        },
+      ],
+      difficultyOptions: [
+        {
+          id: 'standard',
+          name: overrides?.diffName ?? '旧寻常夜',
+          description: overrides?.diffDesc ?? '旧常规难度说明',
+          badgeLabel: overrides?.diffBadge !== undefined ? overrides.diffBadge : '旧标',
+          unlocked: true,
+          selected: true,
+          conditionLabel: '初始解锁',
+          progressLabel: null,
+        },
+        {
+          id: 'abyss',
+          name: '深夜',
+          description: '高风险难度',
+          badgeLabel: '高危',
+          unlocked: false,
+          selected: false,
+          conditionLabel: overrides?.lockedDiffCondition ?? '旧解锁条件',
+          progressLabel: '0/1',
+        },
+      ],
+    });
+
+    baseCamp.update(makeLoadoutView(), { reducedMotion: true });
+    const getRelicBtn = () =>
+      activeEnv!.host.findAll((el) => el.dataset.relicId === 'relic_a')[0]!;
+    const getStdDiffBtn = () =>
+      activeEnv!.host.findAll((el) => el.dataset.difficultyId === 'standard')[0]!;
+    const getLockedDiffBtn = () =>
+      activeEnv!.host.findAll((el) => el.dataset.difficultyId === 'abyss')[0]!;
+    const getDetail = () => activeEnv!.host.findByClass('nc-basecamp-loadout-detail')!;
+
+    expect(getRelicBtn().textContent).toContain('旧青铜印');
+    expect(getDetail().textContent).toContain('旧增益 +10%');
+    expect(getDetail().textContent).toContain('旧代价 +5%');
+    expect(getStdDiffBtn().textContent).toContain('旧寻常夜');
+    expect(getStdDiffBtn().title).toContain('旧常规难度说明');
+    expect(getDetail().textContent).toContain('旧标');
+    expect(getLockedDiffBtn().title).toContain('旧解锁条件');
+
+    baseCamp.update(makeLoadoutView({ relicName: '新青铜印' }), { reducedMotion: true });
+    expect(getRelicBtn().textContent).toContain('新青铜印');
+
+    baseCamp.update(makeLoadoutView({ relicName: '新青铜印', relicUpside: '新增益 +18%' }), {
+      reducedMotion: true,
+    });
+    expect(getDetail().textContent).toContain('新增益 +18%');
+
+    baseCamp.update(
+      makeLoadoutView({
+        relicName: '新青铜印',
+        relicUpside: '新增益 +18%',
+        relicDownside: '新代价 +8%',
+      }),
+      { reducedMotion: true },
+    );
+    expect(getDetail().textContent).toContain('新代价 +8%');
+
+    baseCamp.update(
+      makeLoadoutView({
+        relicName: '新青铜印',
+        relicUpside: '新增益 +18%',
+        relicDownside: '新代价 +8%',
+        diffName: '新寻常夜',
+      }),
+      { reducedMotion: true },
+    );
+    expect(getStdDiffBtn().textContent).toContain('新寻常夜');
+
+    baseCamp.update(
+      makeLoadoutView({
+        relicName: '新青铜印',
+        relicUpside: '新增益 +18%',
+        relicDownside: '新代价 +8%',
+        diffName: '新寻常夜',
+        diffDesc: '新常规难度说明',
+      }),
+      { reducedMotion: true },
+    );
+    expect(getStdDiffBtn().title).toContain('新常规难度说明');
+
+    baseCamp.update(
+      makeLoadoutView({
+        relicName: '新青铜印',
+        relicUpside: '新增益 +18%',
+        relicDownside: '新代价 +8%',
+        diffName: '新寻常夜',
+        diffDesc: '新常规难度说明',
+        diffBadge: '新标',
+      }),
+      { reducedMotion: true },
+    );
+    expect(getDetail().textContent).toContain('新标');
+
+    baseCamp.update(
+      makeLoadoutView({
+        relicName: '新青铜印',
+        relicUpside: '新增益 +18%',
+        relicDownside: '新代价 +8%',
+        diffName: '新寻常夜',
+        diffDesc: '新常规难度说明',
+        diffBadge: '新标',
+        lockedDiffCondition: '新解锁条件',
+      }),
+      { reducedMotion: true },
+    );
+    expect(getLockedDiffBtn().title).toContain('新解锁条件');
+
+    baseCamp.destroy();
   });
 
   it('passes static hygiene redlines across all 8 modified modal/overlay files and this test file', () => {

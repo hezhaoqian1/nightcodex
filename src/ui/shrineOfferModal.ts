@@ -99,22 +99,27 @@ function isNodeInside(root: HTMLElement, target: unknown): boolean {
 }
 
 function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const list = (parent as { readonly children?: ArrayLike<Element> | null }).children;
+  const hasList = list != null && typeof list.length === 'number';
   if (typeof parent.replaceChildren === 'function') {
     parent.replaceChildren(...children);
-    if (children.length === 0 || parent.children.length === children.length) {
+    if (!hasList || children.length === 0 || list.length === children.length) {
       return;
     }
-  } else {
-    while (parent.children.length > 0) {
-      const last = parent.children[parent.children.length - 1];
+  } else if (hasList) {
+    while (list.length > 0) {
+      const prevLen = list.length;
+      const last = list[prevLen - 1];
       if (!last) {
         break;
       }
       if (typeof last.remove === 'function') {
         last.remove();
-      } else if (typeof parent.removeChild === 'function') {
+      }
+      if (list.length >= prevLen && typeof parent.removeChild === 'function') {
         parent.removeChild(last);
-      } else {
+      }
+      if (list.length >= prevLen) {
         break;
       }
     }
@@ -151,13 +156,11 @@ function focusElementSafely(target: FocusableLike | null | undefined): boolean {
 }
 
 function isFocusableLike(value: unknown): value is FocusableLike {
-  if (typeof value !== 'object' || value === null) {
-    return false;
-  }
-  if (typeof HTMLElement !== 'undefined') {
-    return value instanceof HTMLElement;
-  }
-  return typeof (value as { readonly focus?: unknown }).focus === 'function';
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as FocusableLike).focus === 'function'
+  );
 }
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
@@ -294,7 +297,7 @@ export function mountShrineOfferModal(
     if (destroyed || !openState) {
       return;
     }
-    skipBtn.blur();
+    skipBtn.blur?.();
     callbacks.onSkip();
   };
 
@@ -498,11 +501,12 @@ export function mountShrineOfferModal(
         if (preview === undefined || preview === null) {
           continue;
         }
+        const sigTagLabel = typeof preview.tagLabel === 'string' ? preview.tagLabel : '';
         const sigChip = typeof preview.chipLabel === 'string' ? preview.chipLabel.trim() : '';
         const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
         const sigTeaser =
           typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
-        signature += `${SIG_FIELD}${preview.tag}:${preview.willActivateTier ?? 0}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
+        signature += `${SIG_FIELD}${preview.tag}:${sigTagLabel}:${preview.willActivateTier ?? 0}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
       }
     }
 
@@ -723,7 +727,7 @@ export function mountShrineOfferModal(
           moreChip.title = collapsedDetails.join('；');
           synergyRow.appendChild(moreChip);
         }
-        if (synergyRow.children.length > 0) {
+        if (validPreviews.length > 0) {
           card.appendChild(synergyRow);
         }
       }
@@ -768,7 +772,7 @@ export function mountShrineOfferModal(
         if (destroyed || !openState) {
           return;
         }
-        card.blur();
+        card.blur?.();
         callbacks.onPick(optionIndex);
       };
       card.addEventListener('click', handlePick);

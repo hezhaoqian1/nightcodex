@@ -55,6 +55,40 @@ interface FocusableLike {
   readonly isConnected?: boolean;
 }
 
+function replaceElementChildren(parent: HTMLElement, children: readonly HTMLElement[]): void {
+  const list = (parent as { readonly children?: ArrayLike<Element> | null }).children;
+  const hasList = list != null && typeof list.length === 'number';
+  if (typeof parent.replaceChildren === 'function') {
+    parent.replaceChildren(...children);
+    if (!hasList || children.length === 0 || list.length === children.length) {
+      return;
+    }
+  } else if (hasList) {
+    while (list.length > 0) {
+      const prevLen = list.length;
+      const last = list[prevLen - 1];
+      if (!last) {
+        break;
+      }
+      if (typeof last.remove === 'function') {
+        last.remove();
+      }
+      if (list.length >= prevLen && typeof parent.removeChild === 'function') {
+        parent.removeChild(last);
+      }
+      if (list.length >= prevLen) {
+        break;
+      }
+    }
+  }
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child !== undefined) {
+      parent.appendChild(child);
+    }
+  }
+}
+
 function focusElementSafely(target: FocusableLike | null | undefined): boolean {
   if (target === null || target === undefined || typeof target.focus !== 'function') {
     return false;
@@ -538,7 +572,7 @@ export function mountSettlementOverlay(
       canvas.height = 0;
     }
     boundCanvases.length = 0;
-    boundList.replaceChildren();
+    replaceElementChildren(boundList, []);
     resetUnlockBanner();
   }
 
@@ -720,7 +754,7 @@ export function mountSettlementOverlay(
     powerBarFill.style.width = `${completionPct}%`;
     if (hasExplicitDiscovered && totalCodexDelta > 0 && starterNewlyBound > 0) {
       powerSub.textContent = '';
-      powerSub.replaceChildren();
+      replaceElementChildren(powerSub, []);
       powerSub.appendChild(
         createEl(
           'span',
@@ -763,14 +797,16 @@ export function mountSettlementOverlay(
                 : `兽谱进度永久保留：${boundCount}/${totalSpecies} 种，重开直接继承`,
             `下局全局共鸣：${bonusLabel}${deltaLabel.length > 0 ? `（本局 ${deltaLabel}${starterSuffix}）` : ''}${settlement.nextMilestoneLabel ? ` · ${settlement.nextMilestoneLabel}` : ''}`,
           ];
-    growthList.replaceChildren();
+    replaceElementChildren(growthList, []);
+    let growthCount = 0;
     for (const line of bullets.slice(0, 3)) {
       const trimmed = line.trim();
       if (trimmed.length > 0) {
         growthList.appendChild(createEl('li', 'nc-settlement-growth-item', trimmed));
+        growthCount += 1;
       }
     }
-    growthBox.hidden = growthList.children.length === 0;
+    growthBox.hidden = growthCount === 0;
 
     // Newly bound beasts list + staggered one-by-one card flip + "叮" unlock highlight
     if (boundSignature !== lastBoundSignature) {

@@ -68,6 +68,32 @@ interface FocusableLike {
   readonly isConnected?: boolean;
 }
 
+function isNodeInside(root: HTMLElement, target: unknown): boolean {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    return false;
+  }
+  if (target === root) {
+    return true;
+  }
+  if (typeof root.contains === 'function') {
+    try {
+      return root.contains(target as Node);
+    } catch {
+      // Minimal headless stubs or cross-realm targets may not inherit DOM Node; fall back to parentNode traversal.
+    }
+  }
+  let cur: unknown = (target as { readonly parentNode?: unknown }).parentNode ?? null;
+  let depth = 0;
+  while (cur !== null && cur !== undefined && depth < 64) {
+    if (cur === root) {
+      return true;
+    }
+    cur = (cur as { readonly parentNode?: unknown }).parentNode ?? null;
+    depth += 1;
+  }
+  return false;
+}
+
 function focusElementSafely(target: FocusableLike | null | undefined): boolean {
   if (target === null || target === undefined || typeof target.focus !== 'function') {
     return false;
@@ -171,14 +197,21 @@ function clearElementChildren(el: HTMLElement): void {
     el.replaceChildren();
     return;
   }
-  while (el.children.length > 0) {
-    const child = el.children[el.children.length - 1];
+  const list = (el as { readonly children?: ArrayLike<Element> | null }).children;
+  if (list == null || typeof list.length !== 'number') {
+    return;
+  }
+  while (list.length > 0) {
+    const prevLen = list.length;
+    const child = list[prevLen - 1];
     if (!child) break;
     if (typeof child.remove === 'function') {
       child.remove();
-    } else if (typeof el.removeChild === 'function') {
+    }
+    if (list.length >= prevLen && typeof el.removeChild === 'function') {
       el.removeChild(child);
-    } else {
+    }
+    if (list.length >= prevLen) {
       break;
     }
   }
@@ -1674,7 +1707,10 @@ export function mountBaseCampOverlay(
     let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${view.selectedStartingRelicId ?? ''}${SIG_FIELD}${view.selectedDifficultyId ?? 'standard'}${SIG_GROUP}${relics.length}`;
     for (let i = 0; i < relics.length; i += 1) {
       const r = relics[i]!;
-      sig += `${SIG_RECORD}${r.id}${SIG_FIELD}${r.unlocked ? '1' : '0'}${SIG_FIELD}${r.selected ? '1' : '0'}${SIG_FIELD}${r.progressLabel ?? ''}`;
+      sig +=
+        `${SIG_RECORD}${r.id}${SIG_FIELD}${r.name}${SIG_FIELD}${r.upside}${SIG_FIELD}${r.downside}` +
+        `${SIG_FIELD}${r.unlocked ? '1' : '0'}${SIG_FIELD}${r.selected ? '1' : '0'}` +
+        `${SIG_FIELD}${r.conditionLabel ?? ''}${SIG_FIELD}${r.progressLabel ?? ''}`;
     }
     sig += `${SIG_GROUP}${diffs.length}`;
     for (let i = 0; i < diffs.length; i += 1) {
@@ -1683,7 +1719,11 @@ export function mountBaseCampOverlay(
       const masterySig = m
         ? `${m.cleared ? '1' : '0'}:${m.runs}:${m.victories}:${m.winRateBp}:${m.bestStreak}:${m.bestFloor}:${m.fastestVictoryTurns ?? ''}`
         : '';
-      sig += `${SIG_RECORD}${d.id}${SIG_FIELD}${d.unlocked ? '1' : '0'}${SIG_FIELD}${d.selected ? '1' : '0'}${SIG_FIELD}${d.progressLabel ?? ''}${SIG_FIELD}${masterySig}`;
+      sig +=
+        `${SIG_RECORD}${d.id}${SIG_FIELD}${d.name}${SIG_FIELD}${d.description}` +
+        `${SIG_FIELD}${d.badgeLabel ?? ''}${SIG_FIELD}${d.unlocked ? '1' : '0'}` +
+        `${SIG_FIELD}${d.selected ? '1' : '0'}${SIG_FIELD}${d.conditionLabel ?? ''}` +
+        `${SIG_FIELD}${d.progressLabel ?? ''}${SIG_FIELD}${masterySig}`;
     }
     if (sig === lastLoadoutSignature) {
       return false;
@@ -2699,9 +2739,9 @@ export function mountBaseCampOverlay(
       | { readonly kind: 'relic'; readonly relicId: string };
     let prevFocusKey: FocusKey | null = null;
     if (wasOpen && typeof document !== 'undefined') {
-      const active = (document.activeElement ?? null) as HTMLElement | null;
-      if (active !== null && shell.contains(active)) {
-        const ds = active.dataset;
+      const active: unknown = document.activeElement ?? null;
+      if (active !== null && isNodeInside(shell, active)) {
+        const ds = (active as { readonly dataset?: DOMStringMap }).dataset;
         if (ds?.difficultyId !== undefined) {
           prevFocusKey = { kind: 'difficulty', difficultyId: ds.difficultyId };
         } else if (ds?.relicId !== undefined) {
@@ -2741,9 +2781,13 @@ export function mountBaseCampOverlay(
         focusElementSafely(shell);
       }
     } else if (prevFocusKey !== null && typeof document !== 'undefined') {
-      const curActive = (document.activeElement ?? null) as HTMLElement | null;
+      const curActive: unknown = document.activeElement ?? null;
+      const curConnected =
+        curActive !== null && typeof curActive === 'object'
+          ? (curActive as { readonly isConnected?: boolean }).isConnected
+          : false;
       const focusLost =
-        curActive === null || !curActive.isConnected || !shell.contains(curActive);
+        curActive === null || curConnected === false || !isNodeInside(shell, curActive);
       if (focusLost && typeof shell.querySelectorAll === 'function') {
         const buttons = Array.from(shell.querySelectorAll('button')) as HTMLButtonElement[];
         const targetBtn = buttons.find((b) => {
