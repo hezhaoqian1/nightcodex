@@ -123,12 +123,14 @@ function passiveStacksConsumedByDetonate(skillDef: SkillDef): boolean {
     cost.type !== 'stacks' ||
     cost.from === undefined ||
     cost.statusId === undefined ||
-    skillDef.effects === undefined
+    !Array.isArray(skillDef.effects)
   ) {
     return false;
   }
   return skillDef.effects.some(
     (eff) =>
+      eff != null &&
+      typeof eff === 'object' &&
       eff.kind === 'detonate_status' &&
       eff.statusId === cost.statusId &&
       eff.from === cost.from,
@@ -173,7 +175,7 @@ export function triggerUnitPassives(params: TriggerPassiveParams): PassiveExecut
     if (
       skillDef === undefined ||
       skillDef.trigger !== params.trigger ||
-      skillDef.effects === undefined ||
+      !Array.isArray(skillDef.effects) ||
       skillDef.effects.length === 0
     ) {
       continue;

@@ -227,8 +227,14 @@ function scaleSupportAmount(caster: CreatureInstance, power: number): number {
   return Math.max(1, clampInt(Math.floor((safePower * scaleBp + 5000) / 10000), 1, MAX_SAFE_EFFECT_VALUE));
 }
 
+function normalizeShield(raw: number): number {
+  return raw === Number.POSITIVE_INFINITY
+    ? MAX_SAFE_EFFECT_VALUE
+    : clampInt(raw, 0, MAX_SAFE_EFFECT_VALUE);
+}
+
 function addSafeShield(currentShield: number, delta: number): number {
-  const safeCurrent = clampInt(currentShield, 0, MAX_SAFE_EFFECT_VALUE);
+  const safeCurrent = normalizeShield(currentShield);
   const safeDelta = clampInt(delta, 0, MAX_SAFE_EFFECT_VALUE);
   return Math.min(MAX_SAFE_EFFECT_VALUE, safeCurrent + safeDelta);
 }
@@ -246,7 +252,7 @@ function applyRawDamageToUnit(
   readonly fainted: boolean;
 } {
   const safeDmg = clampInt(totalDamage, 0, MAX_SAFE_EFFECT_VALUE);
-  const safeShield = clampInt(target.shield, 0, MAX_SAFE_EFFECT_VALUE);
+  const safeShield = normalizeShield(target.shield);
   const safeHp = clampInt(target.hp, 0, MAX_SAFE_EFFECT_VALUE);
   const blockedByShield = pierceShield ? 0 : Math.min(safeShield, safeDmg);
   const nextShield = safeShield - blockedByShield;
@@ -629,7 +635,10 @@ export function executeStructuredSkillEffects(
     return calc.totalDamage;
   };
 
-  for (const eff of params.effects) {
+  for (const eff of Array.isArray(params.effects) ? params.effects : []) {
+    if (eff == null || typeof eff !== 'object') {
+      continue;
+    }
     const caster = getCaster();
     if (caster == null || !Number.isFinite(caster.hp) || caster.hp <= 0) {
       break;
@@ -1026,11 +1035,11 @@ export function executeStructuredSkillEffects(
           if (opp == null || !Number.isFinite(opp.hp) || opp.hp <= 0) {
             continue;
           }
-          const currentShield =
-            opp.shield === Number.POSITIVE_INFINITY
-              ? MAX_SAFE_EFFECT_VALUE
-              : clampInt(opp.shield, 0, MAX_SAFE_EFFECT_VALUE);
+          const currentShield = normalizeShield(opp.shield);
           if (currentShield <= 0) {
+            continue;
+          }
+          if (eff.power !== undefined && !(Number.isFinite(eff.power) && eff.power > 0)) {
             continue;
           }
           const nextShield =

@@ -4,7 +4,12 @@ import {
   dischargePendingEcho,
   executeStructuredSkillEffects,
 } from '../src/sim/battle/effects';
-import { STATUS_PENDING_ECHO, addStatusStacks } from '../src/sim/battle/statuses';
+import { triggerUnitPassives } from '../src/sim/battle/passives';
+import {
+  STATUS_CORRODE,
+  STATUS_PENDING_ECHO,
+  addStatusStacks,
+} from '../src/sim/battle/statuses';
 import {
   advanceBossTurnEnd,
   applyBossPhaseTransitionIfNeeded,
@@ -20,6 +25,8 @@ import type {
   ContentPack,
   CreatureInstance,
   SimEvent,
+  SimSkillEffect,
+  SkillDef,
   SpeciesDef,
 } from '../src/sim/types';
 
@@ -714,5 +721,345 @@ describe('[P1-5] src/sim/battle/effects.ts hardening', () => {
     expect(calmRes.enemies[1]!.hostility).toBe(0);
     expect(calmRes.enemies[2]!.hostility).toBe(0);
     expect(calmRes.enemies[3]!.hostility).toBe(20);
+  });
+});
+
+describe('[Audit 3ac64cc7][P1-3][P1-4] effects/passives/mechanics regression guards', () => {
+  it('[P1-3] tolerates sparse/null/non-object effects in executeStructuredSkillEffects and triggerUnitPassives', () => {
+    const sparseDamageEffects = new Array<SimSkillEffect>(5);
+    sparseDamageEffects[1] = null as unknown as SimSkillEffect;
+    sparseDamageEffects[2] = 'bad_effect' as unknown as SimSkillEffect;
+    sparseDamageEffects[3] = 42 as unknown as SimSkillEffect;
+    sparseDamageEffects[4] = { kind: 'damage', power: 30 };
+
+    const damageEvents: SimEvent[] = [];
+    const damageRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'sparse_damage',
+      skillElement: 'water',
+      skillTarget: 'enemy_active',
+      targetIndices: [0],
+      effects: sparseDamageEffects,
+      partyMembers: [makeUnit({ uid: 'p1', atk: 20 })],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'e1', hp: 100, maxHp: 100, shield: 0 })],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: damageEvents,
+    });
+    expect(damageRes.damageDealt).toBeGreaterThan(0);
+    expect(damageRes.enemies[0]!.hp).toBeLessThan(100);
+
+    // Passive with stacks cost + sparse/null/non-object effects exercises passives.ts:131 + effects.ts:633
+    const sparseDetonateEffects = new Array<SimSkillEffect>(4);
+    sparseDetonateEffects[1] = null as unknown as SimSkillEffect;
+    sparseDetonateEffects[2] = 'not_an_object' as unknown as SimSkillEffect;
+    sparseDetonateEffects[3] = {
+      kind: 'detonate_status',
+      from: 'target',
+      statusId: STATUS_CORRODE,
+      powerPerStack: 25,
+      consumeAll: true,
+    };
+    const passiveSkill: SkillDef = {
+      id: 'audit_sparse_passive_detonate',
+      name: 'Audit Sparse Detonate',
+      description: 'Audit sparse detonate test passive.',
+      element: 'water',
+      trigger: 'on_enter',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 25,
+      cost: { type: 'stacks', from: 'target', statusId: STATUS_CORRODE, amount: 1 },
+      effects: sparseDetonateEffects,
+    };
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [...CONTENT_PACK.skills, passiveSkill],
+    };
+    const owner = makeUnit({ uid: 'p_passive', atk: 20, skillIds: [passiveSkill.id] });
+    const corrodedEnemy = addStatusStacks(
+      makeUnit({ uid: 'e_corroded', hp: 100, maxHp: 100, shield: 0 }),
+      STATUS_CORRODE,
+      2,
+    ).updatedUnit;
+
+    const passiveRes = triggerUnitPassives({
+      state: {
+        partyMembers: [owner],
+        activeIndex: 0,
+        enemies: [corrodedEnemy],
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        damageDealt: 0,
+        damageTaken: 0,
+        creaturesLost: 0,
+        activeFainted: false,
+        events: [],
+        onHitTriggeredUids: new Set(),
+      },
+      ownerSide: 'player',
+      ownerIndex: 0,
+      trigger: 'on_enter',
+      primaryOpponentIndex: 0,
+      depth: 0,
+      content: customPack,
+    });
+    expect(passiveRes.damageDealt).toBeGreaterThan(0);
+    expect(passiveRes.enemies[0]!.hp).toBeLessThan(100);
+  });
+
+  it('[P1-3] keeps shield: +Infinity semantics 100% symmetric across addSafeShield, applyRawDamageToUnit, and strip_shield', () => {
+    const MAX_SHIELD = 1_000_000;
+
+    // 1. shield (addSafeShield): +Infinity + 10 -> MAX_SHIELD (not dropped to 10)
+    const shieldRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_shield_inf',
+      skillElement: 'earth',
+      skillTarget: 'self',
+      targetIndices: [],
+      effects: [{ kind: 'shield', power: 10 }],
+      partyMembers: [makeUnit({ uid: 'p1', shield: Number.POSITIVE_INFINITY })],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'e1' })],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: [],
+    });
+    expect(shieldRes.partyMembers[0]!.shield).toBe(MAX_SHIELD);
+
+    // 2. damage (applyRawDamageToUnit): +Infinity absorbs damage up to MAX_SHIELD instead of acting as 0
+    const dmgEvents: SimEvent[] = [];
+    const dmgRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_dmg_inf',
+      skillElement: 'water',
+      skillTarget: 'enemy_active',
+      targetIndices: [0],
+      effects: [{ kind: 'damage', power: 40 }],
+      partyMembers: [makeUnit({ uid: 'p1', atk: 20 })],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'e1', hp: 100, maxHp: 100, shield: Number.POSITIVE_INFINITY })],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: dmgEvents,
+    });
+    const attackEvt = dmgEvents.find((e) => e.type === 'attack_resolved');
+    expect(attackEvt?.type).toBe('attack_resolved');
+    if (attackEvt?.type === 'attack_resolved') {
+      expect(attackEvt.blockedByShield).toBeGreaterThan(0);
+      expect(attackEvt.damage).toBe(0);
+      expect(dmgRes.enemies[0]!.shield).toBe(MAX_SHIELD - attackEvt.blockedByShield);
+    }
+    expect(dmgRes.enemies[0]!.hp).toBe(100);
+    expect(dmgRes.damageDealt).toBe(0);
+    expect(dmgRes.enemyShieldBroken).toBe(false);
+
+    // 3. dischargePendingEcho (applyRawDamageToUnit): +Infinity absorbs 15 echo damage cleanly
+    const echoSource = addStatusStacks(makeUnit({ uid: 'p_echo' }), STATUS_PENDING_ECHO, 15, 1).updatedUnit;
+    const echoEvents: SimEvent[] = [];
+    const echoRes = dischargePendingEcho({
+      sourceSide: 'player',
+      sourceIndex: 0,
+      partyMembers: [echoSource],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'e_echo', hp: 100, maxHp: 100, shield: Number.POSITIVE_INFINITY })],
+      enemyShieldBroken: false,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: echoEvents,
+    });
+    expect(echoRes.enemies[0]!.shield).toBe(MAX_SHIELD - 15);
+    expect(echoRes.enemies[0]!.hp).toBe(100);
+    expect(echoRes.damageDealt).toBe(0);
+    const echoEvt = echoEvents.find((e) => e.type === 'attack_resolved');
+    expect(echoEvt?.type === 'attack_resolved' && echoEvt.blockedByShield).toBe(15);
+
+    // 4. strip_shield partial (power: 15) on +Infinity -> MAX_SHIELD - 15 (exact match with damage/echo)
+    const stripRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_strip_inf',
+      skillElement: 'metal',
+      skillTarget: 'enemy_active',
+      targetIndices: [0],
+      effects: [{ kind: 'strip_shield', power: 15 }],
+      partyMembers: [makeUnit({ uid: 'p1' })],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'e1', shield: Number.POSITIVE_INFINITY })],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: [],
+    });
+    expect(stripRes.enemies[0]!.shield).toBe(MAX_SHIELD - 15);
+  });
+
+  it('[P1-3] skips strip_shield when eff.power is 0, negative, NaN, or non-finite without triggering shield_broken', () => {
+    const invalidPowers = [0, -5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+    for (const badPower of invalidPowers) {
+      const events: SimEvent[] = [];
+      const res = executeStructuredSkillEffects({
+        casterSide: 'player',
+        casterIndex: 0,
+        skillId: 'test_strip_noop',
+        skillElement: 'metal',
+        skillTarget: 'enemy_active',
+        targetIndices: [0],
+        effects: [{ kind: 'strip_shield', power: badPower }],
+        partyMembers: [makeUnit({ uid: 'p1' })],
+        activeIndex: 0,
+        enemies: [makeUnit({ uid: 'e1', shield: 1 })],
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        damageDealt: 0,
+        damageTaken: 0,
+        creaturesLost: 0,
+        events,
+      });
+      expect(res.enemies[0]!.shield).toBe(1);
+      expect(res.enemyShieldBroken).toBe(false);
+      expect(res.hitTargetUids).toEqual([]);
+      expect(events).toEqual([]);
+    }
+  });
+
+  it('[P1-4] sanitizes boss spd/def in applyBossPhaseTransitionIfNeeded to prevent NaN and negative over-cap spdDelta', () => {
+    // 1. NaN spd & def must sanitize to 0 before applying deltas (f3_abyss P2: spdDelta=1, defDelta=16)
+    const nanBoss = makeAbyssBoss({ hp: 50, maxHp: 100, spd: Number.NaN, def: Number.NaN });
+    const nanState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', nanBoss)!;
+    const nanRes = applyBossPhaseTransitionIfNeeded({
+      bossState: nanState,
+      enemies: [nanBoss],
+      floor: 3,
+      content: CONTENT_PACK,
+      nextUidSeed: () => 0x1111,
+    });
+    expect(nanRes.transitioned).toBe(true);
+    expect(nanRes.enemies[0]!.spd).toBe(1);
+    expect(nanRes.enemies[0]!.def).toBe(16);
+    const nanPhaseEvt = nanRes.events.find((e) => e.type === 'boss_phase_changed');
+    expect(nanPhaseEvt?.type === 'boss_phase_changed' && nanPhaseEvt.spdDelta).toBe(1);
+
+    // 2. Over-cap spd & def (> 1_000_000) must clamp base first so spdDelta is 0, never negative
+    const overCapBoss = makeAbyssBoss({ hp: 50, maxHp: 100, spd: 1_500_000, def: 1_500_000 });
+    const overCapState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', overCapBoss)!;
+    const overCapRes = applyBossPhaseTransitionIfNeeded({
+      bossState: overCapState,
+      enemies: [overCapBoss],
+      floor: 3,
+      content: CONTENT_PACK,
+      nextUidSeed: () => 0x2222,
+    });
+    expect(overCapRes.transitioned).toBe(true);
+    expect(overCapRes.enemies[0]!.spd).toBe(1_000_000);
+    expect(overCapRes.enemies[0]!.def).toBe(1_000_000);
+    const overCapEvt = overCapRes.events.find((e) => e.type === 'boss_phase_changed');
+    expect(overCapEvt?.type === 'boss_phase_changed' && overCapEvt.spdDelta).toBe(0);
+
+    // 3. Negative spd & def sanitize to 0 before applying deltas
+    const negBoss = makeAbyssBoss({ hp: 50, maxHp: 100, spd: -10, def: -5 });
+    const negState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', negBoss)!;
+    const negRes = applyBossPhaseTransitionIfNeeded({
+      bossState: negState,
+      enemies: [negBoss],
+      floor: 3,
+      content: CONTENT_PACK,
+      nextUidSeed: () => 0x3333,
+    });
+    expect(negRes.transitioned).toBe(true);
+    expect(negRes.enemies[0]!.spd).toBe(1);
+    expect(negRes.enemies[0]!.def).toBe(16);
+    const negEvt = negRes.events.find((e) => e.type === 'boss_phase_changed');
+    expect(negEvt?.type === 'boss_phase_changed' && negEvt.spdDelta).toBe(1);
+  });
+
+  it('[P1-4] guards non-array charge.interruptKinds and normalizes boss.hp in evaluateBossChargeInterrupt', () => {
+    const boss = makeAbyssBoss({ hp: 80, maxHp: 100 });
+    const baseState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss)!;
+
+    // 1. Non-array interruptKinds (null / string / object) must not throw
+    for (const badKinds of [null, undefined, 'shield_break', 42]) {
+      const malformedCharge: BossChargeState = {
+        ...makeReadyUltimateCharge(),
+        interruptKinds: badKinds as unknown as BossChargeState['interruptKinds'],
+      };
+      const res = evaluateBossChargeInterrupt({
+        bossState: { ...baseState, charge: malformedCharge },
+        enemies: [boss],
+        bossShieldBrokenThisAction: true,
+        counterElementHitThisAction: true,
+      });
+      expect(res.interrupted).toBe(false);
+      expect(res.selfDamage).toBe(0);
+      expect(res.events).toEqual([]);
+    }
+
+    // 2. Over-cap boss.hp (> 1_000_000) with backlashDamageBp: 0 must report selfDamage === 0
+    const overCapBoss = makeAbyssBoss({ hp: 1_500_000, maxHp: 1_500_000 });
+    const overCapState: BossBattleState = {
+      ...createInitialBossBattleState(3, 'enc_f3_boss_abyss', overCapBoss)!,
+      phase: 2,
+      charge: makeReadyUltimateCharge({ backlashDamageBp: 0 }),
+    };
+    const overCapInt = evaluateBossChargeInterrupt({
+      bossState: overCapState,
+      enemies: [overCapBoss],
+      bossShieldBrokenThisAction: true,
+      counterElementHitThisAction: false,
+    });
+    expect(overCapInt.interrupted).toBe(true);
+    expect(overCapInt.selfDamage).toBe(0);
+    expect(overCapInt.enemies[0]!.hp).toBe(1_000_000);
+
+    // 3. Fractional boss.hp (80.7) with backlashDamageBp: 0 reports selfDamage === 0 & integer hp
+    const fracZeroBoss = makeAbyssBoss({ hp: 80.7, maxHp: 100 });
+    const fracZeroState: BossBattleState = {
+      ...createInitialBossBattleState(3, 'enc_f3_boss_abyss', fracZeroBoss)!,
+      phase: 2,
+      charge: makeReadyUltimateCharge({ backlashDamageBp: 0 }),
+    };
+    const fracZeroInt = evaluateBossChargeInterrupt({
+      bossState: fracZeroState,
+      enemies: [fracZeroBoss],
+      bossShieldBrokenThisAction: true,
+      counterElementHitThisAction: false,
+    });
+    expect(fracZeroInt.interrupted).toBe(true);
+    expect(fracZeroInt.selfDamage).toBe(0);
+    expect(fracZeroInt.enemies[0]!.hp).toBe(80);
+
+    // 4. Fractional boss.hp (80.7) with backlashDamageBp: 1200 reports exact integer selfDamage === 12
+    const fracBacklashState: BossBattleState = {
+      ...createInitialBossBattleState(3, 'enc_f3_boss_abyss', fracZeroBoss)!,
+      phase: 2,
+      charge: makeReadyUltimateCharge({ backlashDamageBp: 1200 }),
+    };
+    const fracBacklashInt = evaluateBossChargeInterrupt({
+      bossState: fracBacklashState,
+      enemies: [fracZeroBoss],
+      bossShieldBrokenThisAction: true,
+      counterElementHitThisAction: false,
+    });
+    expect(fracBacklashInt.interrupted).toBe(true);
+    expect(fracBacklashInt.selfDamage).toBe(12);
+    expect(Number.isInteger(fracBacklashInt.selfDamage)).toBe(true);
+    expect(fracBacklashInt.enemies[0]!.hp).toBe(68);
   });
 });

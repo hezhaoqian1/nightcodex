@@ -462,8 +462,9 @@ export function evaluateBossChargeInterrupt(
     };
   }
 
+  const interruptKinds = Array.isArray(charge.interruptKinds) ? charge.interruptKinds : [];
   let triggeredReason: BossInterruptKind | null = null;
-  for (const kind of charge.interruptKinds) {
+  for (const kind of interruptKinds) {
     if (kind === 'shield_break') {
       if (params.bossShieldBrokenThisAction) {
         triggeredReason = kind;
@@ -518,6 +519,7 @@ export function evaluateBossChargeInterrupt(
     };
   }
 
+  const safeBossHp = clampNonNegInt(boss.hp, MAX_SAFE_BOSS_STAT);
   const safeMaxHp = clampNonNegInt(boss.maxHp, MAX_SAFE_BOSS_STAT);
   const safeBacklashBp = clampNonNegInt(charge.backlashDamageBp, BP_UNIT);
   const rawSelfDamage =
@@ -526,10 +528,10 @@ export function evaluateBossChargeInterrupt(
       : 0;
   const hasPendingPhase = getNextBossPhaseThresholdHp(boss, bossState) !== null;
   const minBacklashHp = hasPendingPhase ? 1 : 0;
-  const candidateHp = Math.max(minBacklashHp, boss.hp - rawSelfDamage);
-  const clamped = clampBossHpToNextThreshold(boss.hp, candidateHp, boss, bossState);
+  const candidateHp = Math.max(minBacklashHp, safeBossHp - rawSelfDamage);
+  const clamped = clampBossHpToNextThreshold(safeBossHp, candidateHp, boss, bossState);
   const nextHp = clamped.hp;
-  const selfDamage = Math.max(0, boss.hp - nextHp);
+  const selfDamage = Math.max(0, safeBossHp - nextHp);
 
   let updatedBoss: CreatureInstance = {
     ...boss,
@@ -706,13 +708,15 @@ export function applyBossPhaseTransitionIfNeeded(
   const spdDelta = clampNonNegInt(transition.spdDelta, MAX_SAFE_BOSS_STAT);
   const defDelta = clampNonNegInt(transition.defDelta ?? 0, MAX_SAFE_BOSS_STAT);
   const currentBossShield = clampNonNegInt(updatedBoss.shield, MAX_SAFE_BOSS_STAT);
+  const currentBossSpd = clampNonNegInt(updatedBoss.spd, MAX_SAFE_BOSS_STAT);
+  const currentBossDef = clampNonNegInt(updatedBoss.def, MAX_SAFE_BOSS_STAT);
   const nextBossShield =
     existingCharge !== null && carriedCharge === null
       ? Math.min(MAX_SAFE_BOSS_STAT, targetShield)
       : Math.min(MAX_SAFE_BOSS_STAT, Math.max(currentBossShield, targetShield));
-  const nextBossSpd = Math.min(MAX_SAFE_BOSS_STAT, updatedBoss.spd + spdDelta);
-  const nextBossDef = Math.min(MAX_SAFE_BOSS_STAT, updatedBoss.def + defDelta);
-  const actualSpdDelta = nextBossSpd - updatedBoss.spd;
+  const nextBossSpd = Math.min(MAX_SAFE_BOSS_STAT, currentBossSpd + spdDelta);
+  const nextBossDef = Math.min(MAX_SAFE_BOSS_STAT, currentBossDef + defDelta);
+  const actualSpdDelta = nextBossSpd - currentBossSpd;
 
   updatedBoss = {
     ...updatedBoss,

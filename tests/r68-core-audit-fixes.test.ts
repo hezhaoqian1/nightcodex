@@ -56,8 +56,14 @@ import {
   resolveAttackerRelicModifiers,
   rollDeterministicAffixes,
 } from '../src/sim/battle/relics';
+import {
+  STATUS_CORRODE,
+  STATUS_WEAKNESS,
+  addStatusStacks,
+} from '../src/sim/battle/statuses';
 import { isBossPhaseLockedForPact } from '../src/sim/boss/mechanics';
 import { BOSS_ARCHETYPE_REGISTRY } from '../src/sim/boss/registry';
+import type { SimSkillEffect, SkillDef } from '../src/sim/types';
 import {
   createRun,
   stateHash,
@@ -3833,5 +3839,306 @@ describe('[R71-#3][P1] malformed sparse/null/non-string-id ContentPack safety in
     expect(commonFirstRes.relics.map((r) => r.id)).toEqual(['dup']);
     expect(rareFirstRes.relics.map((r) => r.id)).toEqual(['dup']);
     expect(commonFirstEvents).toEqual(rareFirstEvents);
+  });
+
+  it('[Audit 3ac64cc7][P1-3] tolerates sparse/null/non-object skill effects across combat.ts enemy intent scoring, stack-cost detonate checks, and boss weakness interrupt checks', () => {
+    // 1. buildEnemyIntents (combat.ts:553, 657, 1484, 1490): enemy skill with sparse/null/non-object effects
+    const sparseEnemyEffects = new Array<SimSkillEffect>(4);
+    sparseEnemyEffects[1] = null as unknown as SimSkillEffect;
+    sparseEnemyEffects[2] = 'bad_eff' as unknown as SimSkillEffect;
+    sparseEnemyEffects[3] = { kind: 'damage', power: 30 };
+
+    const sparseEnemySkill: SkillDef = {
+      id: 'audit_3ac_sparse_enemy_strike',
+      name: 'Sparse Enemy Strike',
+      description: 'Sparse enemy strike test skill.',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 30,
+      cost: { type: 'none', amount: 0 },
+      effects: sparseEnemyEffects,
+    };
+
+    const sparseActiveEffects = new Array<SimSkillEffect>(5);
+    sparseActiveEffects[1] = null as unknown as SimSkillEffect;
+    sparseActiveEffects[2] = 99 as unknown as SimSkillEffect;
+    sparseActiveEffects[3] = {
+      kind: 'apply_status',
+      target: 'target',
+      statusId: STATUS_WEAKNESS,
+      stacks: 2,
+    };
+    sparseActiveEffects[4] = {
+      kind: 'detonate_status',
+      from: 'target',
+      statusId: STATUS_CORRODE,
+      powerPerStack: 20,
+      consumeAll: true,
+    };
+    const sparseActivePlayerSkill: SkillDef = {
+      id: 'audit_3ac_sparse_player_detonate',
+      name: 'Sparse Player Detonate',
+      description: 'Sparse player detonate test skill.',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 20,
+      cost: { type: 'stacks', from: 'target', statusId: STATUS_CORRODE, amount: 1 },
+      effects: sparseActiveEffects,
+    };
+
+    const sparseBreakPassiveEffects = new Array<SimSkillEffect>(3);
+    sparseBreakPassiveEffects[1] = null as unknown as SimSkillEffect;
+    sparseBreakPassiveEffects[2] = {
+      kind: 'apply_status',
+      target: 'target',
+      statusId: STATUS_WEAKNESS,
+      stacks: 2,
+    };
+    const sparseBreakPassive: SkillDef = {
+      id: 'audit_3ac_sparse_break_passive',
+      name: 'Sparse Break Passive',
+      description: 'Sparse break passive test skill.',
+      element: 'metal',
+      trigger: 'on_break',
+      target: 'enemy_active',
+      effect: 'apply_weakness',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: sparseBreakPassiveEffects,
+    };
+
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        sparseEnemySkill,
+        sparseActivePlayerSkill,
+        sparseBreakPassive,
+      ],
+    };
+
+    const battleRun = enterFirstNormalBattle(73101);
+    const enemyWithSparseSkill = {
+      ...battleRun.battle!.enemies[0]!,
+      skillIds: [sparseEnemySkill.id],
+    };
+    const activePlayer = battleRun.party.members[battleRun.party.activeIndex]!;
+    const intents = buildEnemyIntents(
+      [enemyWithSparseSkill],
+      activePlayer,
+      1,
+      customPack,
+      {},
+      1,
+      battleRun.party.members,
+      0,
+    );
+    expect(intents).toHaveLength(1);
+    expect(intents[0]!.skillId).toBe(sparseEnemySkill.id);
+    expect(intents[0]!.estimatedDamage).toBeGreaterThan(0);
+
+    // 2. handleUseSkill against charging F5 boss (exercises combat.ts:352 stacksConsumedByDetonate,
+    //    combat.ts:4721 on_break passive weakness check, combat.ts:4757 active weakness check)
+    const bossRun = enterF5Boss(73102, 'corrode_fume', ['echo_well']);
+    const boss0 = bossRun.battle!.enemies[0]!;
+    const corrodedChargingBoss = addStatusStacks(
+      { ...boss0, shield: 1, spd: 1 },
+      STATUS_CORRODE,
+      2,
+    ).updatedUnit;
+    const preparedPlayer = {
+      ...bossRun.party.members[0]!,
+      spd: 99,
+      atk: 30,
+      skillIds: [sparseActivePlayerSkill.id, sparseBreakPassive.id],
+    };
+    const chargingBossState = {
+      ...bossRun.battle!.bossState!,
+      charge: {
+        ultimateId: 'fume_blight',
+        element: 'water' as const,
+        targetRow: 'all' as const,
+        basePower: 150,
+        pierceShield: false,
+        remainingTurns: 2,
+        totalTurns: 2,
+        interruptKinds: ['min_weakness' as const],
+        interruptMinWeakness: 2,
+        backlashDamageBp: 1000,
+        backlashWeakness: 1,
+        backlashVulnerable: 1,
+      },
+    };
+    const bossReadyState: RunState = {
+      ...bossRun,
+      party: { ...bossRun.party, members: [preparedPlayer] },
+      battle: {
+        ...bossRun.battle!,
+        enemies: [corrodedChargingBoss],
+        bossState: chargingBossState,
+      },
+    };
+    const afterSkill = handleUseSkill(
+      bossReadyState,
+      { type: 'use_skill', skillIndex: 0, targetIndex: 0 },
+      bossReadyState.tick + 1,
+      customPack,
+    );
+    expect(
+      afterSkill.lastEvents.some((e) => e.type === 'boss_charge_interrupted'),
+    ).toBe(true);
+  });
+
+  it('[Audit 3ac64cc7][P2-6] sanitizes floorHostility in resolveBossVictoryRewards & resolveEliteTrialVictoryRewards and guards non-object/Array relics in selectEliteTrialRareRelicId', () => {
+    const bossRun = enterF5Boss(73201, 'corrode_fume', ['echo_well']);
+    const party = bossRun.party;
+    const dungeon = bossRun.dungeon;
+
+    // 1. resolveBossVictoryRewards with NaN / +Infinity / negative / over-cap floorHostility
+    const bossCases: ReadonlyArray<{
+      readonly floor: number;
+      readonly inputHostility: number;
+      readonly expectedHostility: number;
+    }> = [
+      { floor: 3, inputHostility: Number.NaN, expectedHostility: 0 },
+      { floor: 3, inputHostility: Number.POSITIVE_INFINITY, expectedHostility: 0 },
+      { floor: 3, inputHostility: -25, expectedHostility: 0 },
+      { floor: 3, inputHostility: 2_500_000, expectedHostility: 1_000_000 - 10 },
+      { floor: 5, inputHostility: Number.NaN, expectedHostility: 0 },
+      { floor: 5, inputHostility: -25, expectedHostility: 0 },
+      { floor: 5, inputHostility: 2_500_000, expectedHostility: 1_000_000 },
+    ];
+    for (const tc of bossCases) {
+      const res = resolveBossVictoryRewards({
+        bossState: bossRun.battle!.bossState!,
+        party,
+        relics: [],
+        rngState: bossRun.rngState,
+        floor: tc.floor,
+        maxFloors: 5,
+        floorHostility: tc.inputHostility,
+        bossPacted: false,
+        standardHealAmount: 0,
+        events: [],
+        content: CONTENT_PACK,
+        dungeon,
+        floorThemeMode: false,
+        battleRewardMode: true,
+      });
+      expect(res.floorHostility).toBe(tc.expectedHostility);
+      expect(Number.isSafeInteger(res.floorHostility)).toBe(true);
+    }
+
+    // 2. resolveEliteTrialVictoryRewards with NaN / +Infinity / negative / over-cap floorHostility
+    const trialRun = createRun(73202, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+    });
+    const bondCases: ReadonlyArray<{
+      readonly inputHostility: number;
+      readonly expectedHostility: number;
+      readonly expectedDelta: number;
+    }> = [
+      { inputHostility: Number.NaN, expectedHostility: 0, expectedDelta: 0 },
+      { inputHostility: Number.POSITIVE_INFINITY, expectedHostility: 0, expectedDelta: 0 },
+      { inputHostility: -10, expectedHostility: 0, expectedDelta: 0 },
+      { inputHostility: 2_500_000, expectedHostility: 1_000_000 - 15, expectedDelta: -15 },
+      { inputHostility: 30, expectedHostility: 15, expectedDelta: -15 },
+    ];
+    for (const tc of bondCases) {
+      const events: SimEvent[] = [];
+      const res = resolveEliteTrialVictoryRewards({
+        battle: {
+          eliteTrialId: 'trial_3ac_bond',
+          eliteTrialKind: 'iron_gauntlet',
+          eliteTrialRewardKind: 'high_bond_sigil',
+        },
+        seed: 73202,
+        floor: 2,
+        floorHostility: tc.inputHostility,
+        dungeon: trialRun.dungeon,
+        party: trialRun.party,
+        relics: [],
+        events,
+        content: CONTENT_PACK,
+        floorThemeMode: false,
+      });
+      expect(res.floorHostility).toBe(tc.expectedHostility);
+      const evt = events.find((e) => e.type === 'elite_trial_resolved');
+      expect(evt?.type).toBe('elite_trial_resolved');
+      if (evt?.type === 'elite_trial_resolved') {
+        expect(evt.hostilityDelta).toBe(tc.expectedDelta);
+        expect(Object.is(evt.hostilityDelta, -0)).toBe(false);
+      }
+    }
+
+    // Early-return path (empty eliteTrialId) and rare_relic path also sanitize floorHostility
+    const earlyRes = resolveEliteTrialVictoryRewards({
+      battle: { eliteTrialId: '' },
+      seed: 73202,
+      floor: 2,
+      floorHostility: Number.NaN,
+      dungeon: trialRun.dungeon,
+      party: trialRun.party,
+      relics: [],
+      events: [],
+      content: CONTENT_PACK,
+      floorThemeMode: false,
+    });
+    expect(earlyRes.floorHostility).toBe(0);
+
+    // 3. rare_relic selection ignores Array/non-object entries with .id property
+    const validRareRelic: RelicDef = {
+      id: 'audit_3ac_valid_rare',
+      name: 'Valid Rare Relic',
+      description: 'Safe relic.',
+      category: 'combat',
+      rarity: 'rare',
+      synergyTags: ['echo'],
+      upsideSummary: 'none',
+      downsideSummary: 'none',
+      effects: [],
+    };
+    const arrayDisguisedRelic = Object.assign([], {
+      id: 'audit_3ac_array_relic',
+      rarity: 'rare',
+    }) as unknown as RelicDef;
+    const fnDisguisedRelic = Object.assign(() => {}, {
+      id: 'audit_3ac_fn_relic',
+      rarity: 'rare',
+    }) as unknown as RelicDef;
+    const mixedRelicPack: ContentPack = {
+      ...CONTENT_PACK,
+      relics: [
+        null as unknown as RelicDef,
+        'string_relic' as unknown as RelicDef,
+        arrayDisguisedRelic,
+        fnDisguisedRelic,
+        validRareRelic,
+      ],
+    };
+    const rareRes = resolveEliteTrialVictoryRewards({
+      battle: {
+        eliteTrialId: 'trial_3ac_rare',
+        eliteTrialKind: 'iron_gauntlet',
+        eliteTrialRewardKind: 'rare_relic',
+      },
+      seed: 73203,
+      floor: 2,
+      floorHostility: Number.NaN,
+      dungeon: trialRun.dungeon,
+      party: trialRun.party,
+      relics: [],
+      events: [],
+      content: mixedRelicPack,
+      floorThemeMode: false,
+      battleRewardMode: false,
+    });
+    expect(rareRes.floorHostility).toBe(0);
+    expect(rareRes.relics.map((r) => r.id)).toEqual(['audit_3ac_valid_rare']);
   });
 });

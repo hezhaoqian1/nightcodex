@@ -346,12 +346,12 @@ function hasRequiredStacks(
 }
 
 function stacksConsumedByDetonate(spec: SkillSpec): boolean {
-  if (!usesRealStackCost(spec.cost) || spec.effects === undefined) {
+  if (!usesRealStackCost(spec.cost) || !Array.isArray(spec.effects)) {
     return false;
   }
   return spec.effects.some(
     (eff) =>
-      eff.kind === 'detonate_status' &&
+      eff != null && typeof eff === 'object' && eff.kind === 'detonate_status' &&
       eff.statusId === spec.cost.statusId &&
       eff.from === spec.cost.from,
   );
@@ -436,7 +436,7 @@ function resolveSkillSpecById(
     ...(chargeGain !== undefined ? { chargeGain } : {}),
     cost: sanitizeSkillCost(skillDef?.cost),
     weaknessStacks,
-    ...(skillDef?.effects !== undefined && skillDef.effects.length > 0
+    ...(Array.isArray(skillDef?.effects) && skillDef.effects.length > 0
       ? { effects: skillDef.effects }
       : {}),
   };
@@ -550,7 +550,7 @@ function estimateStructuredSkillDamage(
       ? FRONT_ROW_DAMAGE_BP
       : undefined;
   let total = 0;
-  for (const eff of spec.effects) {
+  for (const eff of spec.effects) { if (eff == null || typeof eff !== 'object') continue;
     if (eff.kind === 'damage') {
       const hits = eff.hits !== undefined && Number.isFinite(eff.hits) && eff.hits > 0 ? Math.floor(eff.hits) : 1;
       const single =
@@ -654,7 +654,7 @@ function scoreEnemySkillSpec(
 
   if (spec.effects !== undefined && spec.effects.length > 0) {
     const estDmg = estimateStructuredSkillDamage(enemy, spec, activePlayer, defenseBp);
-    for (const eff of spec.effects) {
+    for (const eff of spec.effects) { if (eff == null || typeof eff !== 'object') continue;
       if (eff.kind === 'damage') {
         score += estDmg * 10;
         if (spec.target === 'enemy_all' && livingPartyCount > 1) {
@@ -1482,15 +1482,15 @@ export function buildEnemyIntents(
     );
     if (spec.effects !== undefined && spec.effects.length > 0) {
       const hasOffensiveEffect = spec.effects.some(
-        (eff) =>
+        (eff) => eff != null && typeof eff === 'object' && (
           eff.kind === 'damage' ||
           eff.kind === 'strip_shield' ||
-          (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield'),
+          (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield')),
       );
       const hasHostileUtility = spec.effects.some(
-        (eff) =>
+        (eff) => eff != null && typeof eff === 'object' && (
           (eff.kind === 'apply_status' && (eff.target === 'target' || eff.target === 'enemy_all')) ||
-          eff.kind === 'calm_hostility',
+          eff.kind === 'calm_hostility'),
       );
       if (!hasOffensiveEffect && !hasHostileUtility) {
         intents.push({
@@ -4705,7 +4705,7 @@ function didSkillAttemptWeaknessOnBoss(
       if (
         pDef === undefined ||
         pDef.trigger !== trigger ||
-        pDef.effects === undefined ||
+        !Array.isArray(pDef.effects) ||
         pDef.effects.length === 0
       ) {
         continue;
@@ -4719,6 +4719,9 @@ function didSkillAttemptWeaknessOnBoss(
             ? bossNow.row === 'front' || !hasLivingFrontEnemy
             : true);
       for (const eff of pDef.effects) {
+        if (eff == null || typeof eff !== 'object') {
+          continue;
+        }
         if (eff.kind === 'apply_status' && eff.statusId === STATUS_WEAKNESS && eff.stacks > 0) {
           if (eff.target === 'enemy_all') {
             return true;
@@ -4755,6 +4758,9 @@ function didSkillAttemptWeaknessOnBoss(
   const bossTargeted = skillSpec.target === 'enemy_all' || targetIndices.includes(bossIdx);
   if (Array.isArray(skillSpec.effects) && skillSpec.effects.length > 0) {
     for (const eff of skillSpec.effects) {
+      if (eff == null || typeof eff !== 'object') {
+        continue;
+      }
       if (eff.kind === 'apply_status' && eff.statusId === STATUS_WEAKNESS && eff.stacks > 0) {
         if (eff.target === 'enemy_all') {
           return true;
@@ -5204,7 +5210,10 @@ export function resolveBossVictoryRewards(
   let party = params.party;
   let relics = compactRelicList(params.relics);
   let rngState = params.rngState;
-  let floorHostility = params.floorHostility;
+  const safeHostility = Number.isFinite(params.floorHostility)
+    ? Math.max(0, Math.min(1_000_000, Math.floor(params.floorHostility)))
+    : 0;
+  let floorHostility = safeHostility;
   let dungeon = params.dungeon;
   let partyHealAmount = params.standardHealAmount;
   let relicRewardGranted = false;
@@ -5469,7 +5478,12 @@ function selectEliteTrialRareRelicId(
   const heldIds = new Set(safeRelics.map((relic) => relic.id.trim()));
   const rawEntries: { readonly id: string; readonly rarity: RelicDef['rarity'] }[] = [];
   for (const relic of content.relics) {
-    if (relic == null || typeof relic.id !== 'string') {
+    if (
+      relic == null ||
+      typeof relic !== 'object' ||
+      Array.isArray(relic) ||
+      typeof relic.id !== 'string'
+    ) {
       continue;
     }
     const trimmed = relic.id.trim();
@@ -5541,6 +5555,9 @@ export function resolveEliteTrialVictoryRewards(
   params: ResolveEliteTrialVictoryRewardsParams,
 ): ResolveEliteTrialVictoryRewardsResult {
   const safeContent = sanitizeRelicContentPack(params.content);
+  const safeHostility = Number.isFinite(params.floorHostility)
+    ? Math.max(0, Math.min(1_000_000, Math.floor(params.floorHostility)))
+    : 0;
   let relics = compactRelicList(params.relics);
   const trialId = params.battle.eliteTrialId;
   if (typeof trialId !== 'string' || trialId.trim().length === 0) {
@@ -5548,7 +5565,7 @@ export function resolveEliteTrialVictoryRewards(
       dungeon: params.dungeon,
       party: params.party,
       relics,
-      floorHostility: params.floorHostility,
+      floorHostility: safeHostility,
     };
   }
   const matchedNode = params.dungeon.eliteTrials?.find((t) => t != null && t.id === trialId);
@@ -5558,7 +5575,7 @@ export function resolveEliteTrialVictoryRewards(
 
   let dungeon = markEliteTrialResolved(params.dungeon, trialId);
   let party = params.party;
-  let floorHostility = params.floorHostility;
+  let floorHostility = safeHostility;
 
   if (kind === undefined || rewardKind === undefined) {
     return { dungeon, party, relics, floorHostility };
