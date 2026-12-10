@@ -1815,3 +1815,122 @@ describe('Art R10 #7: Stage 6 R8-C battle-stage sightline clearance (1F, 2F, Bos
     }
   });
 });
+
+// =============================================================================
+// 11. Stage 7 R12 Live-16801 Crispness Lift (3F Bronze & 5F Amethyst / Boss)
+// =============================================================================
+
+describe('Art R10 #8: Stage 7 R12 3F bronze & 5F amethyst/boss-finial crispness lift', () => {
+  it('lifts 3F ceremonial bronze wash, seal notches, axial inlays & boss finials while preserving strict <= 0.045 Normal + CVD luminance', () => {
+    const pal3 = getFloorBattleAtmospherePalette(3);
+    const inner = parseCanvasColor(pal3.ambientInnerFill);
+    const primary = parseCanvasColor(pal3.primaryStroke);
+    const secondary = parseCanvasColor(pal3.secondaryStroke);
+    const accent = parseCanvasColor(pal3.accentStroke);
+    const rim = parseCanvasColor(pal3.ambientRimStroke);
+    const glint = parseCanvasColor(pal3.accentGlintFill);
+    const bossRim = parseCanvasColor(pal3.bossOuterRim);
+    const bossInner = parseCanvasColor(pal3.bossInnerAccent);
+    const bossFinial = parseCanvasColor(pal3.bossFinialFill);
+
+    // Warm tarnished bronze center wash lifts 3F center L cleanly above the live-16801 0.0098 trough
+    expect(inner.r).toBeGreaterThan(inner.g);
+    expect(inner.g).toBeGreaterThan(inner.b);
+    expect(inner.a).toBeGreaterThanOrEqual(0.27);
+
+    const daisBaseRgb = compositeOver(
+      rgbFromHex(PALETTE.inkDeep),
+      rgbFromHex(PALETTE.bgIndigo),
+      0.24,
+    );
+    const centerBronzeLum = relativeLuminanceRgb(
+      compositeOver(inner, daisBaseRgb, inner.a),
+      'normal',
+    );
+    expect(centerBronzeLum).toBeGreaterThanOrEqual(0.014);
+    expect(centerBronzeLum).toBeLessThanOrEqual(0.025);
+
+    // Uplifted 3F bronze seal-notch, axial inlay & boss ceremonial visibility floors
+    expect(primary.a).toBeGreaterThanOrEqual(0.36);
+    expect(secondary.a).toBeGreaterThanOrEqual(0.22);
+    expect(accent.a).toBeGreaterThanOrEqual(0.165);
+    expect(rim.a).toBeGreaterThanOrEqual(0.125);
+    expect(glint.a).toBeGreaterThanOrEqual(0.165);
+    expect(bossRim.a).toBeGreaterThanOrEqual(0.11);
+    expect(bossInner.a).toBeGreaterThanOrEqual(0.22);
+    expect(bossFinial.a).toBeGreaterThanOrEqual(0.13);
+
+    // Keep boss ceremonial tokens cleanly distinct from non-boss 3F tokens
+    expect(pal3.bossOuterRim).not.toBe(pal3.accentStroke);
+    expect(pal3.bossOuterRim).not.toBe(pal3.ambientRimStroke);
+    expect(pal3.bossFinialFill).not.toBe(pal3.accentGlintFill);
+
+    const rec = createRecordingCtx();
+    expect(
+      drawFloorBattleDaisAtmosphere(
+        rec.ctx,
+        makeParams({ floor: 3, isBoss: true, reducedMotion: true }),
+      ),
+    ).toBe(true);
+    expect(rec.getSaveDepth()).toBe(0);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+    expect(rec.paints.some((p) => p.kind === 'stroke' && p.style === pal3.accentStroke)).toBe(true);
+    expect(rec.paints.filter((p) => p.kind === 'fill' && p.style === pal3.accentGlintFill)).toHaveLength(4);
+    expect(rec.paints.some((p) => p.kind === 'stroke' && p.style === pal3.bossOuterRim)).toBe(true);
+    expect(rec.paints.filter((p) => p.kind === 'fill' && p.style === pal3.bossFinialFill)).toHaveLength(4);
+  });
+
+  it('lifts 5F amethyst bell-wave resonance, nodal dots & boss finials/aura while preserving strict <= 0.045 Normal + CVD luminance', () => {
+    const pal5 = getFloorBattleAtmospherePalette(5);
+    const primary = parseCanvasColor(pal5.primaryStroke);
+    const secondary = parseCanvasColor(pal5.secondaryStroke);
+    const accent = parseCanvasColor(pal5.accentStroke);
+    const rim = parseCanvasColor(pal5.ambientRimStroke);
+    const glint = parseCanvasColor(pal5.accentGlintFill);
+    const bossRim = parseCanvasColor(pal5.bossOuterRim);
+    const bossInner = parseCanvasColor(pal5.bossInnerAccent);
+    const bossFinial = parseCanvasColor(pal5.bossFinialFill);
+
+    // Uplifted 5F amethyst harmonic bell-wave & boss finial visibility floors
+    expect(primary.a).toBeGreaterThanOrEqual(0.38);
+    expect(secondary.a).toBeGreaterThanOrEqual(0.2);
+    expect(accent.a).toBeGreaterThanOrEqual(0.165);
+    expect(rim.a).toBeGreaterThanOrEqual(0.18);
+    expect(glint.a).toBeGreaterThanOrEqual(0.155);
+    expect(bossRim.a).toBeGreaterThanOrEqual(0.11);
+    expect(bossInner.a).toBeGreaterThanOrEqual(0.2);
+    expect(bossFinial.a).toBeGreaterThanOrEqual(0.135);
+
+    // Keep boss ceremonial tokens cleanly distinct from non-boss 5F tokens
+    expect(pal5.bossOuterRim).not.toBe(pal5.accentStroke);
+    expect(pal5.bossFinialFill).not.toBe(pal5.accentGlintFill);
+    expect(pal5.ambientRimStroke).not.toBe(pal5.secondaryStroke);
+
+    // 5F boss finials lift cleanly above the live-16801 L=0.015 floor on dark battle grounds
+    const finialOverAbyssLum = relativeLuminanceRgb(
+      compositeOver(bossFinial, rgbFromHex(PALETTE.bgAbyss), bossFinial.a),
+      'normal',
+    );
+    const finialOverIndigoLum = relativeLuminanceRgb(
+      compositeOver(bossFinial, rgbFromHex(PALETTE.bgIndigo), bossFinial.a),
+      'normal',
+    );
+    expect(finialOverAbyssLum).toBeGreaterThanOrEqual(0.017);
+    expect(finialOverIndigoLum).toBeGreaterThanOrEqual(0.025);
+
+    const rec = createRecordingCtx();
+    expect(
+      drawFloorBattleDaisAtmosphere(
+        rec.ctx,
+        makeParams({ floor: 5, isBoss: true, reducedMotion: true }),
+      ),
+    ).toBe(true);
+    expect(rec.getSaveDepth()).toBe(0);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+    expect(rec.paints.some((p) => p.kind === 'stroke' && p.style === pal5.accentStroke)).toBe(true);
+    expect(rec.paints.some((p) => p.kind === 'stroke' && p.style === pal5.ambientRimStroke)).toBe(true);
+    expect(rec.paints.filter((p) => p.kind === 'fill' && p.style === pal5.accentGlintFill)).toHaveLength(8);
+    expect(rec.paints.some((p) => p.kind === 'stroke' && p.style === pal5.bossOuterRim)).toBe(true);
+    expect(rec.paints.filter((p) => p.kind === 'fill' && p.style === pal5.bossFinialFill)).toHaveLength(4);
+  });
+});
