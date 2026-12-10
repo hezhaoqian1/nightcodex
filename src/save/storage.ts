@@ -3240,6 +3240,7 @@ const BOND_SYNERGY_2PC_PACT_BP_SAVE = 700;
 const BOND_SYNERGY_3PC_PACT_BP_SAVE = 1400;
 const BOND_SYNERGY_3PC_HOSTILITY_DELTA_SAVE = -8;
 const MAX_HOSTILITY_RELIEF_SAVE = 1000;
+const MAX_CALM_HOSTILITY_TOTAL_SAVE = MAX_BOUNDED_UNIT_STAT + MAX_HOSTILITY_RELIEF_SAVE;
 
 function computeExpectedBattleStartHostilityDelta(
   relics: readonly { readonly id: string; readonly active: boolean }[],
@@ -3287,7 +3288,7 @@ function countSkillCalmHostility(skill: SkillDef): number {
       total += clampSaveInt(Math.abs(eff.delta), 0, MAX_HOSTILITY_RELIEF_SAVE);
     }
   }
-  return clampSaveInt(total, 0, MAX_HOSTILITY_RELIEF_SAVE * 2);
+  return clampSaveInt(total, 0, MAX_CALM_HOSTILITY_TOTAL_SAVE);
 }
 
 function partyHasCalmHostilityCapability(
@@ -4119,7 +4120,7 @@ function computeMaxTurn1PartyCalmHostility(
     }
   }
 
-  return clampSaveInt(maxCalm, 0, MAX_HOSTILITY_RELIEF_SAVE * 2);
+  return clampSaveInt(maxCalm, 0, MAX_CALM_HOSTILITY_TOTAL_SAVE);
 }
 
 /**
@@ -4227,7 +4228,7 @@ function computeMaxPerTurnPartyCalmHostility(
     }
 
     maxOnBreakPerTurn = Math.min(
-      MAX_HOSTILITY_RELIEF_SAVE * 2,
+      MAX_CALM_HOSTILITY_TOTAL_SAVE,
       maxMemberOnBreakCalm * maxEnemyShieldsBreakable,
     );
   }
@@ -4238,7 +4239,7 @@ function computeMaxPerTurnPartyCalmHostility(
   return clampSaveInt(
     maxActiveCalm + perTurnOnEnter + maxMemberOnTurnEndCalm + sumOnHitCalm + maxOnBreakPerTurn,
     0,
-    MAX_HOSTILITY_RELIEF_SAVE * 2,
+    MAX_CALM_HOSTILITY_TOTAL_SAVE,
   );
 }
 
@@ -4253,16 +4254,24 @@ function computeEnemySignedHostilityAfterStart(
     enemySpec !== undefined && Number.isFinite(enemySpec.baseHostility)
       ? Math.max(0, Math.floor(enemySpec.baseHostility))
       : 0;
-  // Mirror live sim (`relics.ts` -> `applyEnemyHostilityDelta(..., MAX_HOSTILITY_DELTA)`):
-  // clamp initial enemy hostility to `MAX_HOSTILITY_RELIEF_SAVE` BEFORE adding `battleStartHostilityDelta`.
-  const clampedInitialHostility = Math.min(MAX_HOSTILITY_RELIEF_SAVE, initialEnemyHostility);
-  // Boss-summoned minions spawn mid-battle without receiving positive battle-start hostility deltas.
-  const effectiveStartHostilityDelta =
+  // Boss-summoned reinforcements spawn mid-battle via `createSummonedReinforcement` after
+  // `applyBattleStartRelicAndAffixHooks`, so they NEVER receive `battleStartHostilityDelta`
+  // (neither positive nor negative).
+  const isBossSummon =
     bossState !== undefined &&
     bossState.summonCount > 0 &&
-    enemy.uid.startsWith('enemy_summon_')
-      ? Math.min(0, battleStartHostilityDelta)
-      : battleStartHostilityDelta;
+    enemy.uid.startsWith('enemy_summon_');
+  const effectiveStartHostilityDelta = isBossSummon ? 0 : battleStartHostilityDelta;
+  // Mirror live sim (`relics.ts:1631` skips `applyEnemyHostilityDelta` when delta === 0):
+  // only clamp `initialEnemyHostility` to `MAX_HOSTILITY_RELIEF_SAVE` when a non-zero
+  // battle-start hostility delta actually invokes `applyEnemyHostilityDelta(..., MAX_HOSTILITY_DELTA)`.
+  if (effectiveStartHostilityDelta === 0) {
+    return Math.min(
+      isBossSummon ? 1_000_000 : MAX_BOUNDED_UNIT_STAT,
+      initialEnemyHostility,
+    );
+  }
+  const clampedInitialHostility = Math.min(MAX_HOSTILITY_RELIEF_SAVE, initialEnemyHostility);
   return Math.min(
     MAX_HOSTILITY_RELIEF_SAVE,
     clampedInitialHostility + effectiveStartHostilityDelta,
@@ -6261,10 +6270,10 @@ function isValidRunStateShape(
           effectiveSkillsById,
         );
         const completedTurns = battleTurn - 1;
-        const calmCeiling = MAX_HOSTILITY_RELIEF_SAVE * 2;
+        const calmCeiling = MAX_CALM_HOSTILITY_TOTAL_SAVE;
         const turnScaledCalm =
           maxPerTurnPartyCalm > 0
-            ? completedTurns >= calmCeiling
+            ? completedTurns >= Math.ceil(calmCeiling / maxPerTurnPartyCalm)
               ? calmCeiling
               : Math.min(calmCeiling, completedTurns * maxPerTurnPartyCalm)
             : 0;
