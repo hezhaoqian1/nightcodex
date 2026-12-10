@@ -4482,4 +4482,373 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
     expect(run20A.reportHash).toBe(run20B.reportHash);
     expect(run20A).toEqual(run20B);
   });
+
+  it('[82b90c4a P1-1 & P2-1] supports all 24 bonusStatus affixes (0 relics, dedup, MAX_STATUS_BONUS=10 cap) and hardens sparse Array.prototype[0] & MAX_SKILL_SCAN=32', () => {
+    const makeAffixBattle = (
+      starterSpeciesIds: readonly [string, string],
+      leadOverrides: Partial<CreatureInstance>,
+      enemyUid: string,
+      relics: RunState['relics'] = [],
+    ): RunState => {
+      const run = createRun(20261230, {
+        starterParty: starterSpeciesIds.map((speciesId) => ({ speciesId })),
+        content: CONTENT_PACK,
+        maxFloors: 5,
+        rollStarterAffixes: false,
+        ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+      });
+      const lead: CreatureInstance = {
+        ...run.party.members[0]!,
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+        spd: 5,
+        charge: 0,
+        affixes: [],
+        statuses: [],
+        ...leadOverrides,
+      };
+      const bench: CreatureInstance = {
+        ...run.party.members[1]!,
+        hp: 1,
+        maxHp: 40,
+        shield: 0,
+        def: 0,
+        spd: 5,
+        charge: 0,
+        affixes: [],
+        statuses: [],
+      };
+      const enemy: CreatureInstance = {
+        uid: enemyUid,
+        speciesId: 'seal_stele',
+        element: 'earth',
+        clan: 'seal',
+        row: 'front',
+        level: 2,
+        hp: 500,
+        maxHp: 500,
+        shield: 50,
+        atk: 50,
+        def: 10,
+        spd: 30,
+        charge: 0,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: 30,
+        skillIds: ['seal_pin'],
+        affixes: [],
+        statuses: [],
+      };
+      return {
+        ...run,
+        phase: 'battle',
+        relics,
+        party: { ...run.party, activeIndex: 0, members: [lead, bench] },
+        battle: {
+          turn: 1,
+          encounterId: `enc-affix-${enemyUid}`,
+          enemies: [enemy],
+          enemyIntents: [],
+          enemyEnrageStacks: 0,
+          enemyShieldBroken: false,
+          enemyAdvantageHits: 0,
+          skillCooldowns: {},
+          pactAttempts: 0,
+          maxPactAttempts: 3,
+          pactTargetUid: enemy.uid,
+          pactFactors: {
+            weakness: 0,
+            sameClanCount: 0,
+            hostility: enemy.hostility,
+            chanceBp: 2500,
+            breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 1500 },
+            bondCondition: null,
+            conditionMet: true,
+          },
+          awaitingAction: 'player',
+          isBoss: false,
+        },
+      };
+    };
+
+    const statusTemplates = {
+      corrode: makeAffixBattle(
+        ['corrode_abyss', 'corrode_moss'],
+        { skillIds: ['corrode_distill', 'corrode_spore', 'corrode_seep'] },
+        'enemy_bench_affix_corrode',
+      ),
+      seal: makeAffixBattle(
+        ['seal_stele', 'corrode_moss'],
+        { skillIds: ['seal_pin', 'seal_bulwark', 'seal_rebound'] },
+        'enemy_bench_affix_seal',
+      ),
+      echo: makeAffixBattle(
+        ['echo_xiao', 'corrode_moss'],
+        { skillIds: ['echo_strike', 'echo_lullaby', 'echo_xiao_lull'] },
+        'enemy_bench_affix_echo',
+      ),
+    } as const;
+
+    const enemyStatusAffixes: Array<{
+      readonly affixId: string;
+      readonly statusId: 'corrode' | 'seal' | 'echo';
+      readonly bonusStacks: number;
+    }> = [];
+    for (const affix of CONTENT_PACK.affixes) {
+      for (const eff of affix.effects ?? []) {
+        if (
+          eff.hook === 'on_hit' &&
+          eff.op.op === 'apply_status' &&
+          eff.op.target === 'enemy' &&
+          (eff.op.statusId === 'corrode' || eff.op.statusId === 'seal' || eff.op.statusId === 'echo')
+        ) {
+          enemyStatusAffixes.push({
+            affixId: affix.id,
+            statusId: eff.op.statusId,
+            bonusStacks: eff.op.stacks,
+          });
+        }
+      }
+    }
+    expect(enemyStatusAffixes).toHaveLength(24);
+
+    // 1. All 24 bonusStatus affixes with 0 relics on real step() failed switch_active -> didActiveSkillExecute === false
+    for (const item of enemyStatusAffixes) {
+      const tpl = statusTemplates[item.statusId];
+      const lead: CreatureInstance = { ...tpl.party.members[0]!, affixes: [item.affixId] };
+      const battle: RunState = {
+        ...tpl,
+        relics: [],
+        party: { ...tpl.party, members: [lead, tpl.party.members[1]!] },
+      };
+      const enemyUid = tpl.battle!.enemies[0]!.uid;
+      const after = step(battle, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+      expect(
+        after.lastEvents.some(
+          (e) =>
+            e.type === 'status_applied' &&
+            e.targetUid === enemyUid &&
+            e.statusId === item.statusId &&
+            e.stacks === 1 + item.bonusStacks,
+        ),
+        `[82b90c4a P1-1] ${item.affixId}: real step() with 0 relics must emit stacks=${1 + item.bonusStacks}`,
+      ).toBe(true);
+      expect(
+        didActiveSkillExecute(after.lastEvents, lead.uid, new Set([enemyUid]), battle, after),
+        `[82b90c4a P1-1] ${item.affixId} (${item.statusId}) failed switch_active with 0 relics must return false`,
+      ).toBe(false);
+    }
+
+    // 2. Duplicate identical affix deduplicates to +1 (stacks=2 false, stacks=3 true)
+    const sealTpl = statusTemplates.seal;
+    const dupLead: CreatureInstance = {
+      ...sealTpl.party.members[0]!,
+      affixes: ['affix_carved_vein', 'affix_carved_vein'],
+    };
+    const dupBattle: RunState = {
+      ...sealTpl,
+      relics: [],
+      party: { ...sealTpl.party, members: [dupLead, sealTpl.party.members[1]!] },
+    };
+    const benchUid = sealTpl.party.members[1]!.uid;
+    const dupAfter = step(dupBattle, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      didActiveSkillExecute(
+        dupAfter.lastEvents,
+        dupLead.uid,
+        new Set(['enemy_bench_affix_seal']),
+        dupBattle,
+        dupAfter,
+      ),
+      'duplicate affix_carved_vein real step() stacks=2 must return false',
+    ).toBe(false);
+    expect(
+      didActiveSkillExecute(
+        [
+          { type: 'unit_fainted', uid: benchUid, side: 'player' },
+          { type: 'status_applied', targetUid: 'enemy_bench_affix_seal', statusId: 'seal', stacks: 3 },
+        ],
+        dupLead.uid,
+        new Set(['enemy_bench_affix_seal']),
+        dupBattle,
+        dupAfter,
+      ),
+      'duplicate affix_carved_vein must deduplicate to max 2; stacks=3 must return true',
+    ).toBe(true);
+
+    // 3. MAX_STATUS_BONUS = 10 cap: 4x relic_seal_scepter (+12) + affix_carved_vein (+1) caps bonus at 10 -> max 11
+    const cappedLead: CreatureInstance = {
+      ...sealTpl.party.members[0]!,
+      affixes: ['affix_carved_vein'],
+    };
+    const cappedBattle: RunState = {
+      ...sealTpl,
+      relics: [
+        { id: 'relic_seal_scepter', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_seal_scepter', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_seal_scepter', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_seal_scepter', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      party: { ...sealTpl.party, members: [cappedLead, sealTpl.party.members[1]!] },
+    };
+    const cappedAfter = step(cappedBattle, { type: 'switch_active', memberIndex: 1 }, CONTENT_PACK);
+    expect(
+      didActiveSkillExecute(
+        cappedAfter.lastEvents,
+        cappedLead.uid,
+        new Set(['enemy_bench_affix_seal']),
+        cappedBattle,
+        cappedAfter,
+      ),
+      'capped stacks=11 real step() EOT passive must return false',
+    ).toBe(false);
+    expect(
+      didActiveSkillExecute(
+        [
+          { type: 'unit_fainted', uid: benchUid, side: 'player' },
+          { type: 'status_applied', targetUid: 'enemy_bench_affix_seal', statusId: 'seal', stacks: 12 },
+        ],
+        cappedLead.uid,
+        new Set(['enemy_bench_affix_seal']),
+        cappedBattle,
+        cappedAfter,
+      ),
+      'stacks=12 exceeds 1+MAX_STATUS_BONUS=11 cap and must return true',
+    ).toBe(true);
+
+    // 4. Positive control: affixed seal_stele casting real seal_bulwark -> true
+    const affixedBulwarkBattle: RunState = {
+      ...sealTpl,
+      relics: [],
+      party: { ...sealTpl.party, members: [cappedLead, sealTpl.party.members[1]!] },
+    };
+    const afterBulwark = step(
+      affixedBulwarkBattle,
+      { type: 'use_skill', skillIndex: cappedLead.skillIds.indexOf('seal_bulwark'), targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(
+      didActiveSkillExecute(
+        afterBulwark.lastEvents,
+        cappedLead.uid,
+        new Set(['enemy_bench_affix_seal']),
+        affixedBulwarkBattle,
+        afterBulwark,
+      ),
+      'affixed seal_stele casting real seal_bulwark must return true',
+    ).toBe(true);
+
+    // 5. [82b90c4a P2-1] Sparse Array.prototype[0] pollution immunity & MAX_SKILL_SCAN=32 bound
+    const cleanLead = sealTpl.party.members[0]!;
+    const sparseRelicBattle: RunState = {
+      ...sealTpl,
+      relics: new Array(1) as unknown as RunState['relics'],
+    };
+    Object.defineProperty(Array.prototype, '0', {
+      value: { id: 'relic_seal_shackle', active: true },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(
+        didActiveSkillExecute(
+          [
+            { type: 'unit_fainted', uid: benchUid, side: 'player' },
+            { type: 'status_applied', targetUid: 'enemy_bench_affix_seal', statusId: 'seal', stacks: 2 },
+          ],
+          cleanLead.uid,
+          new Set(['enemy_bench_affix_seal']),
+          sparseRelicBattle,
+          sparseRelicBattle,
+        ),
+        '[82b90c4a P2-1] sparse relics must ignore Array.prototype[0] pollution',
+      ).toBe(true);
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0'];
+    }
+
+    const sparseAffixLead: CreatureInstance = {
+      ...cleanLead,
+      affixes: new Array(1) as unknown as readonly string[],
+    };
+    const sparseAffixBattle: RunState = {
+      ...sealTpl,
+      party: { ...sealTpl.party, members: [sparseAffixLead, sealTpl.party.members[1]!] },
+    };
+    Object.defineProperty(Array.prototype, '0', {
+      value: 'affix_carved_vein',
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(
+        didActiveSkillExecute(
+          [
+            { type: 'unit_fainted', uid: benchUid, side: 'player' },
+            { type: 'status_applied', targetUid: 'enemy_bench_affix_seal', statusId: 'seal', stacks: 2 },
+          ],
+          sparseAffixLead.uid,
+          new Set(['enemy_bench_affix_seal']),
+          sparseAffixBattle,
+          sparseAffixBattle,
+        ),
+        '[82b90c4a P2-1] sparse affixes must ignore Array.prototype[0] pollution',
+      ).toBe(true);
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0'];
+    }
+
+    const sparseSkillLead: CreatureInstance = {
+      ...cleanLead,
+      skillIds: new Array(1) as unknown as readonly string[],
+    };
+    const sparseSkillBattle: RunState = {
+      ...sealTpl,
+      party: { ...sealTpl.party, members: [sparseSkillLead, sealTpl.party.members[1]!] },
+    };
+    Object.defineProperty(Array.prototype, '0', {
+      value: 'seal_rebound',
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(
+        didActiveSkillExecute(
+          [
+            { type: 'unit_fainted', uid: benchUid, side: 'player' },
+            { type: 'status_applied', targetUid: 'enemy_bench_affix_seal', statusId: 'seal', stacks: 1 },
+          ],
+          sparseSkillLead.uid,
+          new Set(['enemy_bench_affix_seal']),
+          sparseSkillBattle,
+          sparseSkillBattle,
+        ),
+        '[82b90c4a P2-1] sparse skillIds must ignore Array.prototype[0] pollution',
+      ).toBe(true);
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0'];
+    }
+
+    const oversizedSkills: string[] = new Array(40).fill('seal_pin');
+    oversizedSkills[35] = 'seal_rebound';
+    const boundedSkillLead: CreatureInstance = { ...cleanLead, skillIds: oversizedSkills };
+    const boundedSkillBattle: RunState = {
+      ...sealTpl,
+      party: { ...sealTpl.party, members: [boundedSkillLead, sealTpl.party.members[1]!] },
+    };
+    expect(
+      didActiveSkillExecute(
+        [
+          { type: 'unit_fainted', uid: benchUid, side: 'player' },
+          { type: 'status_applied', targetUid: 'enemy_bench_affix_seal', statusId: 'seal', stacks: 1 },
+        ],
+        boundedSkillLead.uid,
+        new Set(['enemy_bench_affix_seal']),
+        boundedSkillBattle,
+        boundedSkillBattle,
+      ),
+      '[82b90c4a P2-1] skillId at index 35 beyond MAX_SKILL_SCAN=32 must not match unitHasSkillId',
+    ).toBe(true);
+  });
 });
