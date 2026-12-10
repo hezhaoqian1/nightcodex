@@ -896,6 +896,238 @@ describe('Audit c115 Generator P1 Fixes', () => {
     }, 20_000);
   });
 
+  describe('[WORLD-AUD-4.4] Compact Vault doorway rescue never regresses safeFromEnc: true -> false and enforces sanctuary spacing >= 3', () => {
+    it('never downgrades a safe doorway Vault into a point-blank manhattan === 1 ambush on 18x14 F3 targetRooms=4 s=26540 with zero RNG drift', () => {
+      const seed = 26540;
+      const cfg: DungeonConfig = {
+        width: 18,
+        height: 14,
+        floorIndex: 3,
+        targetRooms: 4,
+        ...ALL_SIX_FLAGS,
+      };
+      const rngWith = createCursorRng(seed);
+      const rngWithout = createCursorRng(seed);
+      const floor = generateDungeonFloor(rngWith, cfg);
+      const withoutVault = generateDungeonFloor(rngWithout, {
+        ...cfg,
+        includeVault: false,
+      });
+
+      expect(rngWith.nextFloat(), 'zero extra RNG').toBe(rngWithout.nextFloat());
+      expect(withoutVault.vaults).toBeUndefined();
+
+      const val = validateDungeonFloor(floor, { requireBossHall: true });
+      expect(val.ok, val.errors.join(' | ')).toBe(true);
+
+      const vault = floor.vaults?.[0];
+      expect(vault).toBeDefined();
+      if (vault === undefined) return;
+
+      for (const enc of floor.encounters) {
+        if (enc.resolved) continue;
+        expect(
+          manhattan(enc.pos, vault.pos),
+          `vault@(${vault.pos.x},${vault.pos.y}) vs ${enc.id}@(${enc.pos.x},${enc.pos.y}) must stay >= 2`,
+        ).toBeGreaterThanOrEqual(2);
+      }
+
+      const room = floor.rooms.find((r) => pointInRoom(vault.pos, r));
+      expect(room).toBeDefined();
+      const inRoom =
+        room !== undefined
+          ? floor.encounters.filter((e) => !e.resolved && pointInRoom(e.pos, room))
+          : [];
+      const alerted = alertEncountersNear(floor, vault.pos, vault.alertRadius);
+      expect(inRoom.length > 0 || alerted.alertedIds.length > 0).toBe(true);
+    });
+
+    it('enforces manhattan >= 3 from sanctuaries on nudged Vault room guards on 22x16 F5 s=111175 without regressing Vault safety', () => {
+      const seed = 111175;
+      const cfg: DungeonConfig = {
+        width: 22,
+        height: 16,
+        floorIndex: 5,
+        ...ALL_SIX_FLAGS,
+      };
+      const rngWith = createCursorRng(seed);
+      const rngWithout = createCursorRng(seed);
+      const floor = generateDungeonFloor(rngWith, cfg);
+      const withoutVault = generateDungeonFloor(rngWithout, {
+        ...cfg,
+        includeVault: false,
+      });
+
+      expect(rngWith.nextFloat(), 'zero extra RNG').toBe(rngWithout.nextFloat());
+      const val = validateDungeonFloor(floor, { requireBossHall: true });
+      expect(val.ok, val.errors.join(' | ')).toBe(true);
+
+      const vault = floor.vaults?.[0];
+      expect(vault).toBeDefined();
+      if (vault === undefined) return;
+
+      for (const enc of floor.encounters) {
+        if (enc.resolved) continue;
+        expect(
+          manhattan(enc.pos, vault.pos),
+          `vault@(${vault.pos.x},${vault.pos.y}) vs ${enc.id}@(${enc.pos.x},${enc.pos.y}) must stay >= 2`,
+        ).toBeGreaterThanOrEqual(2);
+      }
+
+      const room = floor.rooms.find((r) => pointInRoom(vault.pos, r));
+      expect(room).toBeDefined();
+      if (room === undefined) return;
+      expect(isAdjacentToCorridor(floor, vault.pos), 'vault still escapes doorway').toBe(
+        false,
+      );
+
+      let nudgedCount = 0;
+      for (const guard of floor.encounters) {
+        if (guard.resolved || guard.tier === 'boss' || !pointInRoom(guard.pos, room)) {
+          continue;
+        }
+        const baseEnc = withoutVault.encounters.find((e) => e.id === guard.id);
+        if (
+          baseEnc === undefined ||
+          (baseEnc.pos.x === guard.pos.x && baseEnc.pos.y === guard.pos.y)
+        ) {
+          continue;
+        }
+        nudgedCount += 1;
+        for (const sanc of floor.sanctuaries ?? []) {
+          expect(
+            manhattan(guard.pos, sanc.pos),
+            `nudged ${guard.id}@(${guard.pos.x},${guard.pos.y}) must keep manhattan >= 3 from sanctuary@(${sanc.pos.x},${sanc.pos.y})`,
+          ).toBeGreaterThanOrEqual(3);
+        }
+        for (const shrine of floor.shrines) {
+          expect(
+            manhattan(guard.pos, shrine.pos),
+            `nudged ${guard.id}@(${guard.pos.x},${guard.pos.y}) must keep manhattan >= 2 from shrine@(${shrine.pos.x},${shrine.pos.y})`,
+          ).toBeGreaterThanOrEqual(2);
+        }
+      }
+      expect(nudgedCount, 'must actually exercise in-room guard nudge').toBeGreaterThan(0);
+    });
+
+    it('keeps 0 safe-to-unsafe doorway regressions and 0 sanctuary-<3 nudges across compact sweeps (18x14, 20x14, 22x16, 24x18)', () => {
+      const regressedVaults: string[] = [];
+      const sanctuaryTooClose: string[] = [];
+      const shrineTooClose: string[] = [];
+      const valErrors: string[] = [];
+      let nudgedGuardCount = 0;
+
+      const sweepConfigs: readonly {
+        readonly width: number;
+        readonly height: number;
+        readonly targetRooms?: number;
+        readonly maxK: number;
+      }[] = [
+        { width: 18, height: 14, maxK: 50 },
+        { width: 18, height: 14, targetRooms: 4, maxK: 40 },
+        { width: 20, height: 14, maxK: 50 },
+        { width: 22, height: 16, maxK: 50 },
+        { width: 24, height: 18, maxK: 50 },
+      ];
+
+      for (const sc of sweepConfigs) {
+        for (let floorIndex = 1; floorIndex <= 5; floorIndex += 1) {
+          for (let k = 1; k <= sc.maxK; k += 1) {
+            const seed = k * 1009 + floorIndex * 37;
+            const cfg: DungeonConfig = {
+              width: sc.width,
+              height: sc.height,
+              floorIndex,
+              ...ALL_SIX_FLAGS,
+              ...(sc.targetRooms !== undefined ? { targetRooms: sc.targetRooms } : {}),
+            };
+            const floor = generateDungeonFloor(createCursorRng(seed), cfg);
+            const label = `${sc.width}x${sc.height}${sc.targetRooms !== undefined ? ` tr=${sc.targetRooms}` : ''} F${floorIndex} k=${k}`;
+            const val = validateDungeonFloor(floor, { requireBossHall: true });
+            if (!val.ok) {
+              valErrors.push(`${label}: ${val.errors.join(' | ')}`);
+            }
+            const vault = floor.vaults?.[0];
+            if (vault === undefined) continue;
+            const room = floor.rooms.find((r) => pointInRoom(vault.pos, r));
+            if (room === undefined) continue;
+
+            const closeEnc = floor.encounters.find(
+              (e) => !e.resolved && manhattan(e.pos, vault.pos) < 2,
+            );
+            if (closeEnc !== undefined) {
+              // Verify whether any free tile in the Vault room was safe (manhattan >= 2).
+              let safeTileExisted = false;
+              for (let y = room.y; y < room.y + room.height && !safeTileExisted; y += 1) {
+                for (let x = room.x; x < room.x + room.width; x += 1) {
+                  if (floor.tiles[y * floor.width + x] !== 'floor') continue;
+                  const p: Point = { x, y };
+                  if (x === vault.pos.x && y === vault.pos.y) continue;
+                  if (isTileOccupiedOnFloor(floor, x, y)) continue;
+                  if (
+                    floor.encounters.every(
+                      (e) => e.resolved || manhattan(e.pos, p) >= 2,
+                    )
+                  ) {
+                    safeTileExisted = true;
+                    break;
+                  }
+                }
+              }
+              if (safeTileExisted) {
+                regressedVaults.push(
+                  `${label} v=(${vault.pos.x},${vault.pos.y}) e=${closeEnc.id}@(${closeEnc.pos.x},${closeEnc.pos.y})`,
+                );
+              }
+            }
+
+            const inRoomGuards = floor.encounters.filter(
+              (e) => !e.resolved && e.tier !== 'boss' && pointInRoom(e.pos, room),
+            );
+            if (inRoomGuards.length === 0) continue;
+
+            const withoutVault = generateDungeonFloor(createCursorRng(seed), {
+              ...cfg,
+              includeVault: false,
+            });
+            for (const guard of inRoomGuards) {
+              const baseEnc = withoutVault.encounters.find((e) => e.id === guard.id);
+              if (
+                baseEnc === undefined ||
+                (baseEnc.pos.x === guard.pos.x && baseEnc.pos.y === guard.pos.y)
+              ) {
+                continue;
+              }
+              nudgedGuardCount += 1;
+              const closeSanc = (floor.sanctuaries ?? []).find(
+                (s) => manhattan(guard.pos, s.pos) < 3,
+              );
+              if (closeSanc !== undefined) {
+                sanctuaryTooClose.push(
+                  `${label} ${guard.id}@(${guard.pos.x},${guard.pos.y}) sanc@(${closeSanc.pos.x},${closeSanc.pos.y})`,
+                );
+              }
+              const closeShrine = floor.shrines.find(
+                (sh) => manhattan(guard.pos, sh.pos) < 2,
+              );
+              if (closeShrine !== undefined) {
+                shrineTooClose.push(
+                  `${label} ${guard.id}@(${guard.pos.x},${guard.pos.y}) shrine@(${closeShrine.pos.x},${closeShrine.pos.y})`,
+                );
+              }
+            }
+          }
+        }
+      }
+
+      expect(nudgedGuardCount).toBeGreaterThan(0);
+      expect(valErrors).toEqual([]);
+      expect(regressedVaults).toEqual([]);
+      expect(sanctuaryTooClose).toEqual([]);
+      expect(shrineTooClose).toEqual([]);
+    }, 20_000);
+  });
+
   describe('Legacy zero-drift guard (LEGACY_HASH_50)', () => {
     it('keeps legacy useFloorProfile: false 100% bit-identical across 50 floors (F1..F5)', () => {
       const h = createHash('sha256');

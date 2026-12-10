@@ -1986,7 +1986,7 @@ function drawDungeonTileInternal(
   y: number,
   size: number,
   timeSec: number | undefined,
-  suppressWallCapReliefOverride: boolean,
+  deferWallSeal: boolean,
 ): void {
   if (
     !hasPathArcCanvasCtx(ctx) ||
@@ -2005,7 +2005,7 @@ function drawDungeonTileInternal(
   const floor = resolveFloorNumber(tile.floor);
   const theme = getFloorTheme(floor);
   const hasMarker = hasKnownRoomMarkerStyle(tile.marker);
-  const suppressWallCapRelief = suppressWallCapReliefOverride || hasMarker;
+  const suppressWallCapRelief = deferWallSeal || hasMarker;
 
   ctx.save();
   try {
@@ -2058,7 +2058,7 @@ function drawDungeonTileInternal(
       if (tile.fog === 'explored') {
         ctx.fillStyle = withAlpha(theme.palette.abyssBg, EXPLORED_WALL_FOG_ALPHA);
         ctx.fillRect(x, y, size, size);
-        if (hasMarker) {
+        if (hasMarker && !deferWallSeal) {
           ctx.save();
           try {
             const baseAlpha =
@@ -2069,7 +2069,7 @@ function drawDungeonTileInternal(
             ctx.restore();
           }
         }
-      } else if (hasMarker) {
+      } else if (hasMarker && !deferWallSeal) {
         drawWallRoomSeal(ctx, tile, x, y, size, t);
       }
     } else if (tile.fog === 'explored') {
@@ -4532,15 +4532,28 @@ function resolveTileCorridorAxis(
   let hasEast = false;
   let idx = 0;
   if (gridCells !== null) {
-    idx = cell.y * gridWidth + cell.x;
-    hasNorth = cell.y > 0;
-    hasSouth = cell.y + 1 < gridHeight;
-    hasWest = cell.x > 0;
-    hasEast = cell.x + 1 < gridWidth;
-    north = hasNorth ? gridCells[idx - gridWidth] : undefined;
-    south = hasSouth ? gridCells[idx + gridWidth] : undefined;
-    west = hasWest ? gridCells[idx - 1] : undefined;
-    east = hasEast ? gridCells[idx + 1] : undefined;
+    if (
+      Number.isInteger(gridWidth) &&
+      Number.isInteger(gridHeight) &&
+      gridWidth > 0 &&
+      gridHeight > 0 &&
+      Number.isInteger(cell.x) &&
+      Number.isInteger(cell.y) &&
+      cell.x >= 0 &&
+      cell.x < gridWidth &&
+      cell.y >= 0 &&
+      cell.y < gridHeight
+    ) {
+      idx = cell.y * gridWidth + cell.x;
+      hasNorth = cell.y > 0;
+      hasSouth = cell.y + 1 < gridHeight;
+      hasWest = cell.x > 0;
+      hasEast = cell.x + 1 < gridWidth;
+      north = hasNorth ? gridCells[idx - gridWidth] : undefined;
+      south = hasSouth ? gridCells[idx + gridWidth] : undefined;
+      west = hasWest ? gridCells[idx - 1] : undefined;
+      east = hasEast ? gridCells[idx + 1] : undefined;
+    }
   } else if (cellLookup !== null) {
     north = getCellFromLookup(cellLookup, cell.x, cell.y - 1);
     south = getCellFromLookup(cellLookup, cell.x, cell.y + 1);
@@ -5294,6 +5307,58 @@ function isDynamicWallSealCell(cell: DungeonRenderCell): boolean {
   );
 }
 
+export function drawStaticDungeonPass(
+  ctx: CanvasRenderingContext2D,
+  cellsToDraw: readonly DungeonRenderCell[],
+  gridCells: readonly (DungeonRenderCell | undefined)[] | null,
+  gridWidth: number,
+  gridHeight: number,
+  cellLookup: ReadonlyMap<string, DungeonRenderCell> | null,
+  drawOriginX: number,
+  drawOriginY: number,
+  tileSize: number,
+  floor: FloorNumber = 1,
+): void {
+  if (
+    !hasPathArcCanvasCtx(ctx) ||
+    cellsToDraw === null ||
+    cellsToDraw === undefined ||
+    typeof cellsToDraw.length !== 'number' ||
+    !Number.isFinite(drawOriginX) ||
+    !Number.isFinite(drawOriginY) ||
+    !Number.isFinite(tileSize) ||
+    tileSize <= 0
+  ) {
+    return;
+  }
+  const hasValidGrid =
+    gridCells !== null &&
+    gridCells !== undefined &&
+    typeof gridCells.length === 'number' &&
+    Number.isInteger(gridWidth) &&
+    Number.isInteger(gridHeight) &&
+    gridWidth > 0 &&
+    gridHeight > 0;
+  const validCellLookup =
+    cellLookup !== null &&
+    cellLookup !== undefined &&
+    typeof cellLookup.get === 'function'
+      ? cellLookup
+      : null;
+  renderStaticTilesToContext(
+    ctx,
+    cellsToDraw,
+    hasValidGrid ? gridCells : null,
+    hasValidGrid ? gridWidth : 0,
+    hasValidGrid ? gridHeight : 0,
+    hasValidGrid ? null : validCellLookup,
+    drawOriginX,
+    drawOriginY,
+    tileSize,
+    resolveFloorNumber(floor),
+  );
+}
+
 function renderStaticTilesToContext(
   targetCtx: CanvasRenderingContext2D,
   cellsToDraw: readonly DungeonRenderCell[],
@@ -5317,6 +5382,9 @@ function renderStaticTilesToContext(
     }
     const tx = drawOriginX + cell.x * tileSize;
     const ty = drawOriginY + cell.y * tileSize;
+    if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+      continue;
+    }
     const hasWallSeal = !cell.walkable && hasKnownRoomMarkerStyle(cell.marker);
     if (hasWallSeal && !isDynamicWallSealCell(cell)) {
       hasStaticWallSeal = true;
@@ -5330,7 +5398,7 @@ function renderStaticTilesToContext(
     SCRATCH_TILE_INPUT.gridY = cell.y;
     SCRATCH_TILE_INPUT.walkable = cell.walkable;
     SCRATCH_TILE_INPUT.fog = cell.fog;
-    SCRATCH_TILE_INPUT.marker = deferFloorSeal || hasWallSeal ? 'none' : cell.marker;
+    SCRATCH_TILE_INPUT.marker = deferFloorSeal ? 'none' : cell.marker;
     SCRATCH_TILE_INPUT.hasLantern = cell.fog === 'visible' ? false : cell.hasLantern;
     SCRATCH_TILE_INPUT.corridorAxis = cell.walkable
       ? resolveTileCorridorAxis(cell, gridCells, gridWidth, gridHeight, cellLookup)
@@ -5371,6 +5439,9 @@ function renderStaticTilesToContext(
       }
       const tx = drawOriginX + cell.x * tileSize;
       const ty = drawOriginY + cell.y * tileSize;
+      if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+        continue;
+      }
       targetCtx.save();
       try {
         if (typeof targetCtx.rect === 'function' && typeof targetCtx.clip === 'function') {
