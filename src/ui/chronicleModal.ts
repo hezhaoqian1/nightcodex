@@ -27,6 +27,7 @@ import {
 } from '../save/chronicle';
 import type {
   OnboardingFunnelReport,
+  OnboardingFunnelStepId,
   OnboardingFunnelStepSummary,
 } from '../save/onboardingFunnel';
 
@@ -78,6 +79,27 @@ const MAX_ONBOARDING_STEPS = 64;
 const MAX_ONBOARDING_STEP_LABEL_LEN = 32;
 const ONBOARDING_COMPLETE_CUE = '初夜全部核心循环已掌握，可尝试更深层与多遗物共鸣！';
 const ONBOARDING_FALLBACK_CUE = '继续探索夜墟以解锁剩余上手节点';
+const ONBOARDING_STEP_ACTION_TIPS: Readonly<Record<OnboardingFunnelStepId, string>> = Object.freeze(
+  Object.assign(
+    Object.create(null) as Record<OnboardingFunnelStepId, string>,
+    {
+      run1_started: '操作：据点按 [Enter] 提灯踏入第 1 层',
+      first_move: '操作：按 [W/A/S/D] 或点击格面探索夜墟',
+      first_battle_entered: '操作：靠近巡逻异兽触发首场战斗',
+      first_skill_cast: '操作：战中按 [J/K/L] 施放主动技',
+      first_weakness_applied: '操作：战中切苔蚀兽按 [J] 叠虚弱（每层 +8% 结契率）',
+      first_party_switch: '操作：战中按 [1/2/3] 切阵换人抢克制或止损',
+      first_pact_attempted: '操作：叠虚弱后按 [P] 与敌兽结契入谱',
+      first_pact_succeeded: '操作：叠 2 层以上虚弱再按 [P] 稳妥结契',
+      first_relic_claimed: '操作：探明发光祭坛或神龛择一留用遗物',
+      first_floor_descended: '操作：踏上发光石阶按 [E] 下探（升级并回血）',
+      first_boss_encountered: '操作：深入第 3 层迎战层中镇守',
+      first_run_ended: '操作：完成首夜潜行并查看结算复盘',
+      first_basecamp_visited: '操作：结算后返回归灯据点查收收获与解锁',
+      second_night_started: '操作：据点整备阵容与遗物，按 [Enter] 再探夜墟',
+    } satisfies Record<OnboardingFunnelStepId, string>,
+  ),
+);
 const BACKUP_PLACEHOLDER_LIVE = '粘贴 NC1-... 跨设备备份码...';
 const BACKUP_PLACEHOLDER_PREVIEW = '预览模式已锁定备份码导入与导出（切换正式存档后可用）';
 
@@ -88,6 +110,12 @@ interface NormalizedOnboardingFunnel {
   readonly isComplete: boolean;
   readonly countText: string;
   readonly nextCueText: string;
+  readonly nextActionTip: string;
+}
+
+interface ResolvedNextOnboardingStep {
+  readonly label: string | null;
+  readonly stepId: string | null;
 }
 
 let nextChronicleTitleId = 1;
@@ -270,7 +298,17 @@ function sanitizeOnboardingStepLabel(raw: unknown): string | null {
   return finalLabel.length > 0 ? finalLabel : null;
 }
 
-function resolveNextOnboardingStepLabel(report: OnboardingFunnelReport): string | null {
+function lookupOnboardingStepActionTip(stepId: unknown): string {
+  if (typeof stepId !== 'string' || stepId.length === 0) {
+    return '';
+  }
+  if (!Object.prototype.hasOwnProperty.call(ONBOARDING_STEP_ACTION_TIPS, stepId)) {
+    return '';
+  }
+  return ONBOARDING_STEP_ACTION_TIPS[stepId as OnboardingFunnelStepId];
+}
+
+function resolveNextOnboardingStep(report: OnboardingFunnelReport): ResolvedNextOnboardingStep {
   const steps: readonly (OnboardingFunnelStepSummary | null | undefined)[] = Array.isArray(
     report.steps,
   )
@@ -281,6 +319,7 @@ function resolveNextOnboardingStepLabel(report: OnboardingFunnelReport): string 
       ? report.firstMissingStep
       : null;
   const scanLimit = Math.min(steps.length, MAX_ONBOARDING_STEPS);
+  let firstMissingAlreadyReached = false;
 
   if (firstMissingId !== null) {
     for (let i = 0; i < scanLimit; i += 1) {
@@ -289,10 +328,15 @@ function resolveNextOnboardingStepLabel(report: OnboardingFunnelReport): string 
         candidate !== null &&
         candidate !== undefined &&
         typeof candidate === 'object' &&
-        candidate.stepId === firstMissingId &&
-        candidate.reached !== true
+        candidate.stepId === firstMissingId
       ) {
-        return sanitizeOnboardingStepLabel(candidate.label);
+        if (candidate.reached !== true) {
+          return {
+            label: sanitizeOnboardingStepLabel(candidate.label),
+            stepId: candidate.stepId,
+          };
+        }
+        firstMissingAlreadyReached = true;
       }
     }
   }
@@ -305,11 +349,17 @@ function resolveNextOnboardingStepLabel(report: OnboardingFunnelReport): string 
       typeof candidate === 'object' &&
       candidate.reached === false
     ) {
-      return sanitizeOnboardingStepLabel(candidate.label);
+      return {
+        label: sanitizeOnboardingStepLabel(candidate.label),
+        stepId: typeof candidate.stepId === 'string' ? candidate.stepId : null,
+      };
     }
   }
 
-  return null;
+  return {
+    label: null,
+    stepId: firstMissingAlreadyReached ? null : firstMissingId,
+  };
 }
 
 function normalizeOnboardingFunnel(
@@ -333,12 +383,17 @@ function normalizeOnboardingFunnel(
   );
   const pct = Math.floor((safeReached * 100) / safeTotal);
   const isComplete = safeReached >= safeTotal;
-  const nextLabel = isComplete ? null : resolveNextOnboardingStepLabel(report);
+  const resolvedNext = isComplete ? null : resolveNextOnboardingStep(report);
+  const nextLabel = resolvedNext !== null ? resolvedNext.label : null;
   const nextCueText = isComplete
     ? ONBOARDING_COMPLETE_CUE
     : nextLabel !== null
       ? `下一步可体验：${nextLabel}`
       : ONBOARDING_FALLBACK_CUE;
+  const nextActionTip =
+    isComplete || resolvedNext === null
+      ? ''
+      : lookupOnboardingStepActionTip(resolvedNext.stepId);
 
   return {
     safeReached,
@@ -347,6 +402,7 @@ function normalizeOnboardingFunnel(
     isComplete,
     countText: `${safeReached}/${safeTotal} · ${pct}%`,
     nextCueText,
+    nextActionTip,
   };
 }
 
@@ -410,7 +466,7 @@ function buildChronicleSignature(
     parts.push(
       `${SIG_GROUP}1${SIG_FIELD}${onboarding.safeReached}${SIG_FIELD}${onboarding.safeTotal}` +
         `${SIG_FIELD}${onboarding.pct}${SIG_FIELD}${onboarding.isComplete ? '1' : '0'}` +
-        `${SIG_FIELD}${onboarding.nextCueText}`,
+        `${SIG_FIELD}${onboarding.nextCueText}${SIG_FIELD}${onboarding.nextActionTip}`,
     );
   }
 
@@ -440,6 +496,8 @@ export function mountChronicleModal(
   let currentSpeciesNameById: ReadonlyMap<string, string> | undefined;
   let currentOnboardingFunnel: OnboardingFunnelReport | null = null;
   let onboardingRendered = false;
+  let lastOnboardingTipText = '';
+  let lastOnboardingTipHidden = true;
   let lastRenderSignature: string | null = null;
   let lastBackupControlsPreview: boolean | null = null;
   let previouslyFocused: FocusableLike | null = null;
@@ -535,10 +593,13 @@ export function mountChronicleModal(
   onboardingTrackEl.appendChild(onboardingFillEl);
 
   const onboardingNextEl = createEl('div', 'nc-chronicle-onboarding-next', '');
+  const onboardingTipEl = createEl('div', 'nc-chronicle-onboarding-tip', '');
+  onboardingTipEl.hidden = true;
 
   onboardingSection.appendChild(onboardingHead);
   onboardingSection.appendChild(onboardingTrackEl);
   onboardingSection.appendChild(onboardingNextEl);
+  onboardingSection.appendChild(onboardingTipEl);
   dialog.appendChild(onboardingSection);
 
   // 3. Difficulty Mastery (3 equal cards)
@@ -869,6 +930,14 @@ export function mountChronicleModal(
     onboardingTrackEl.setAttribute('aria-valuenow', '0');
     onboardingFillEl.style.width = '0%';
     onboardingNextEl.textContent = '';
+    if (lastOnboardingTipText !== '') {
+      onboardingTipEl.textContent = '';
+      lastOnboardingTipText = '';
+    }
+    if (!lastOnboardingTipHidden) {
+      onboardingTipEl.hidden = true;
+      lastOnboardingTipHidden = true;
+    }
   };
 
   const renderOnboardingProgress = (normalized: NormalizedOnboardingFunnel | null): void => {
@@ -885,6 +954,16 @@ export function mountChronicleModal(
     onboardingTrackEl.setAttribute('aria-valuenow', String(normalized.safeReached));
     onboardingFillEl.style.width = `${normalized.pct}%`;
     onboardingNextEl.textContent = normalized.nextCueText;
+    const nextTipText = normalized.nextActionTip;
+    const nextTipHidden = nextTipText.length === 0;
+    if (lastOnboardingTipText !== nextTipText) {
+      onboardingTipEl.textContent = nextTipText;
+      lastOnboardingTipText = nextTipText;
+    }
+    if (lastOnboardingTipHidden !== nextTipHidden) {
+      onboardingTipEl.hidden = nextTipHidden;
+      lastOnboardingTipHidden = nextTipHidden;
+    }
   };
 
   const renderSummary = (

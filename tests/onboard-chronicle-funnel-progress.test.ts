@@ -6,10 +6,12 @@ import { findForbiddenTerm } from '../src/data/index';
 import { summarizeMetaChronicle, type MetaChronicleSummary } from '../src/save/chronicle';
 import {
   ONBOARDING_FUNNEL_STEPS,
+  ONBOARDING_FUNNEL_STEP_LABELS,
   createEmptyOnboardingFunnel,
   recordFunnelMilestone,
   summarizeOnboardingFunnel,
   type OnboardingFunnelReport,
+  type OnboardingFunnelStepId,
 } from '../src/save/onboardingFunnel';
 import { createDefaultMetaProgress } from '../src/save/progression';
 import { mountChronicleModal } from '../src/ui/chronicleModal';
@@ -22,6 +24,8 @@ import {
 const WORKTREE_ROOT = path.resolve(__dirname, '..');
 const SLANG_RE =
   /(?:普攻|掉血|集火|面板|构筑|破防|大招|真伤|吃满|遗物池|血线|气血压线|爆发输出|速攻收割)/;
+const FALSE_OPTION_B_HP_RE = /(?:压低敌兽血量|血量压低|压低血量)/;
+const ENG_STAT_RE = /\b(?:HP|ATK|DEF|SPD)\b/;
 
 function readWorkspaceFile(relPath: string): string {
   return fs.readFileSync(path.resolve(WORKTREE_ROOT, relPath), 'utf8');
@@ -1098,5 +1102,411 @@ describe('M4-2B: Night Chronicle 14-Step Onboarding Progress Bar', () => {
 
     assertCleanSourceCode(modalSrc, 'src/ui/chronicleModal.ts');
     assertCleanSourceCode(strippedCss, 'src/ui/styles.css');
+  });
+});
+
+// =============================================================================
+// W1: [H] Night Chronicle Actionable Next-Step Keybinding Hint
+// =============================================================================
+
+const EXPECTED_ACTION_TIPS: Readonly<Record<OnboardingFunnelStepId, string>> = {
+  run1_started: '操作：据点按 [Enter] 提灯踏入第 1 层',
+  first_move: '操作：按 [W/A/S/D] 或点击格面探索夜墟',
+  first_battle_entered: '操作：靠近巡逻异兽触发首场战斗',
+  first_skill_cast: '操作：战中按 [J/K/L] 施放主动技',
+  first_weakness_applied: '操作：战中切苔蚀兽按 [J] 叠虚弱（每层 +8% 结契率）',
+  first_party_switch: '操作：战中按 [1/2/3] 切阵换人抢克制或止损',
+  first_pact_attempted: '操作：叠虚弱后按 [P] 与敌兽结契入谱',
+  first_pact_succeeded: '操作：叠 2 层以上虚弱再按 [P] 稳妥结契',
+  first_relic_claimed: '操作：探明发光祭坛或神龛择一留用遗物',
+  first_floor_descended: '操作：踏上发光石阶按 [E] 下探（升级并回血）',
+  first_boss_encountered: '操作：深入第 3 层迎战层中镇守',
+  first_run_ended: '操作：完成首夜潜行并查看结算复盘',
+  first_basecamp_visited: '操作：结算后返回归灯据点查收收获与解锁',
+  second_night_started: '操作：据点整备阵容与遗物，按 [Enter] 再探夜墟',
+};
+
+describe('W1: Night Chronicle Actionable Next-Step Keybinding Hint (.nc-chronicle-onboarding-tip)', () => {
+  it('renders exact hotkey tip for all 14 OnboardingFunnelStepIds as a sibling right after .nc-chronicle-onboarding-next without altering nextEl text or violating copy redlines', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const summary = buildFreshChronicleSummary();
+      const onboarding = activeDom.host.findByClass('nc-chronicle-onboarding')!;
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+      const tipEl = activeDom.host.findByClass('nc-chronicle-onboarding-tip');
+
+      expect(tipEl, 'Expected .nc-chronicle-onboarding-tip inside .nc-chronicle-onboarding').not.toBeNull();
+      expect(tipEl!.parentNode).toBe(onboarding);
+      expect(onboarding.children.indexOf(tipEl!)).toBe(onboarding.children.indexOf(nextEl) + 1);
+      expect(tipEl!.hidden).toBe(true);
+      expect(tipEl!.textContent).toBe('');
+
+      modal.open(summary, { onboardingFunnel: buildFunnelReportWithFirstNSteps(0) });
+
+      for (let i = 0; i < ONBOARDING_FUNNEL_STEPS.length; i += 1) {
+        const stepId = ONBOARDING_FUNNEL_STEPS[i]!;
+        const report = buildFunnelReportWithFirstNSteps(i);
+        modal.update(summary, { onboardingFunnel: report });
+
+        const expectedLabel = ONBOARDING_FUNNEL_STEP_LABELS[stepId];
+        const expectedTip = EXPECTED_ACTION_TIPS[stepId];
+
+        expect(nextEl.textContent, `step ${stepId} nextEl text`).toBe(`下一步可体验：${expectedLabel}`);
+        expect(tipEl!.hidden, `step ${stepId} tip visibility`).toBe(false);
+        expect(tipEl!.textContent, `step ${stepId} tip text`).toBe(expectedTip);
+        expect(tipEl!.textContent.length, `step ${stepId} tip length <= 34`).toBeLessThanOrEqual(34);
+        expect(tipEl!.textContent.length, `step ${stepId} tip length <= 36`).toBeLessThanOrEqual(36);
+        assertCleanPlayerCopy(tipEl!.textContent, `action tip (${stepId})`);
+        expect(tipEl!.textContent, `step ${stepId} English stat`).not.toMatch(ENG_STAT_RE);
+        expect(tipEl!.textContent, `step ${stepId} false Option B HP`).not.toMatch(FALSE_OPTION_B_HP_RE);
+      }
+
+      // Second-pass fallback when firstMissingStep is null resolves tip from first unreached stepId within scanLimit=64
+      const baseReport = buildFunnelReportWithFirstNSteps(3);
+      modal.update(summary, {
+        onboardingFunnel: {
+          ...baseReport,
+          firstMissingStep: null,
+          steps: [
+            null as unknown as OnboardingFunnelReport['steps'][number],
+            undefined as unknown as OnboardingFunnelReport['steps'][number],
+            baseReport.steps[0]!,
+            baseReport.steps[4]!,
+          ],
+        },
+      });
+      expect(nextEl.textContent).toBe(`下一步可体验：${baseReport.steps[4]!.label}`);
+      expect(tipEl!.hidden).toBe(false);
+      expect(tipEl!.textContent).toBe(EXPECTED_ACTION_TIPS.first_weakness_applied);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('hides .nc-chronicle-onboarding-tip cleanly at 14/14 complete and when clamped completedCount >= totalSteps', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const summary = buildFreshChronicleSummary();
+      const report3 = buildFunnelReportWithFirstNSteps(3);
+      const report14 = buildFunnelReportWithFirstNSteps(14);
+
+      modal.open(summary, { onboardingFunnel: report3 });
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+      const tipEl = activeDom.host.findByClass('nc-chronicle-onboarding-tip')!;
+      expect(tipEl).not.toBeNull();
+      expect(tipEl.hidden).toBe(false);
+      expect(tipEl.textContent).toBe(EXPECTED_ACTION_TIPS.first_skill_cast);
+
+      // 14/14 complete -> hides tip and clears text
+      modal.update(summary, { onboardingFunnel: report14 });
+      expect(nextEl.textContent).toBe('初夜全部核心循环已掌握，可尝试更深层与多遗物共鸣！');
+      expect(tipEl.hidden).toBe(true);
+      expect(tipEl.textContent).toBe('');
+
+      // Clamped completedCount > totalSteps with stale firstMissingStep -> stays hidden
+      modal.update(summary, {
+        onboardingFunnel: { ...report3, completedCount: 99, totalSteps: 14 },
+      });
+      expect(tipEl.hidden).toBe(true);
+      expect(tipEl.textContent).toBe('');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('hides .nc-chronicle-onboarding-tip for malformed/prototype/unknown firstMissingStep or stepId without throwing or leaking Object.prototype', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const summary = buildFreshChronicleSummary();
+      const baseReport = buildFunnelReportWithFirstNSteps(3);
+
+      modal.open(summary, { onboardingFunnel: baseReport });
+      const tipEl = activeDom.host.findByClass('nc-chronicle-onboarding-tip')!;
+      expect(tipEl).not.toBeNull();
+      expect(tipEl.hidden).toBe(false);
+
+      const badStepIds: readonly unknown[] = [
+        '__proto__',
+        'constructor',
+        'toString',
+        'valueOf',
+        'hasOwnProperty',
+        'unknown_step',
+        123,
+        '',
+        null,
+      ];
+
+      for (const badStepId of badStepIds) {
+        expect(() => {
+          modal.update(summary, {
+            onboardingFunnel: {
+              ...baseReport,
+              firstMissingStep: badStepId as OnboardingFunnelReport['firstMissingStep'],
+              steps: [],
+            },
+          });
+        }).not.toThrow();
+        expect(tipEl.hidden, `hidden for empty steps + bad firstMissingStep=${String(badStepId)}`).toBe(true);
+        expect(tipEl.textContent, `empty text for bad firstMissingStep=${String(badStepId)}`).toBe('');
+        expect(tipEl.textContent).not.toContain('function');
+        expect(tipEl.textContent).not.toContain('native code');
+      }
+
+      // Malformed / prototype stepId inside an unreached step object also hides tip cleanly
+      for (const badStepId of ['__proto__', 'constructor', 'toString', 'unknown_step'] as const) {
+        expect(() => {
+          modal.update(summary, {
+            onboardingFunnel: {
+              ...baseReport,
+              firstMissingStep: badStepId as unknown as OnboardingFunnelReport['firstMissingStep'],
+              steps: [
+                {
+                  ...baseReport.steps[3]!,
+                  stepId: badStepId as unknown as OnboardingFunnelStepId,
+                  label: '异常节点',
+                  reached: false,
+                },
+              ],
+            },
+          });
+        }).not.toThrow();
+        expect(tipEl.hidden, `hidden for unreached step with bad stepId=${badStepId}`).toBe(true);
+        expect(tipEl.textContent, `empty text for unreached step with bad stepId=${badStepId}`).toBe('');
+      }
+
+      // Already-reached firstMissingStep with no other unreached steps hides tip cleanly
+      modal.update(summary, {
+        onboardingFunnel: {
+          ...baseReport,
+          firstMissingStep: baseReport.steps[0]!.stepId,
+          steps: [baseReport.steps[0]!],
+        },
+      });
+      expect(tipEl.hidden).toBe(true);
+      expect(tipEl.textContent).toBe('');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('performs 0 DOM writes when tip is unchanged and invalidates render signature when only firstMissingStep (or stepId) changes', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    try {
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+      const summary = buildFreshChronicleSummary();
+      const report3 = buildFunnelReportWithFirstNSteps(3);
+
+      modal.open(summary, { onboardingFunnel: report3 });
+      const dialog = activeDom.host.findByClass('nc-chronicle-card')!;
+      const onboarding = activeDom.host.findByClass('nc-chronicle-onboarding')!;
+      const nextEl = activeDom.host.findByClass('nc-chronicle-onboarding-next')!;
+      const tipEl = activeDom.host.findByClass('nc-chronicle-onboarding-tip')!;
+
+      // 1. Identical funnel update -> 0 DOM writes anywhere
+      dialog.resetWriteStatsDeep();
+      modal.update(summary, {
+        onboardingFunnel: { ...report3, steps: [...report3.steps] },
+      });
+      expect(tipEl.totalWritesDeep()).toBe(0);
+      expect(onboarding.totalWritesDeep()).toBe(0);
+      expect(dialog.totalWritesDeep()).toBe(0);
+
+      // 2. Changing ONLY firstMissingStep while nextCueText stays identical (fallback cue via steps: [])
+      modal.update(summary, {
+        onboardingFunnel: { ...report3, firstMissingStep: 'first_skill_cast', steps: [] },
+      });
+      expect(nextEl.textContent).toBe('继续探索夜墟以解锁剩余上手节点');
+      expect(tipEl.hidden).toBe(false);
+      expect(tipEl.textContent).toBe(EXPECTED_ACTION_TIPS.first_skill_cast);
+
+      dialog.resetWriteStatsDeep();
+      modal.update(summary, {
+        onboardingFunnel: { ...report3, firstMissingStep: 'first_weakness_applied', steps: [] },
+      });
+      expect(nextEl.textContent).toBe('继续探索夜墟以解锁剩余上手节点');
+      expect(tipEl.hidden).toBe(false);
+      expect(tipEl.textContent).toBe(EXPECTED_ACTION_TIPS.first_weakness_applied);
+      expect(tipEl.totalWritesDeep()).toBeGreaterThan(0);
+
+      // 3. Changing ONLY stepId across two unreached steps sharing the same label still invalidates signature
+      const sharedLabelSteps = [
+        { ...report3.steps[6]!, stepId: 'first_pact_attempted' as const, label: '相同步骤', reached: false },
+        { ...report3.steps[7]!, stepId: 'first_pact_succeeded' as const, label: '相同步骤', reached: false },
+      ];
+      modal.update(summary, {
+        onboardingFunnel: {
+          ...report3,
+          firstMissingStep: 'first_pact_attempted',
+          steps: sharedLabelSteps,
+        },
+      });
+      expect(nextEl.textContent).toBe('下一步可体验：相同步骤');
+      expect(tipEl.textContent).toBe(EXPECTED_ACTION_TIPS.first_pact_attempted);
+
+      dialog.resetWriteStatsDeep();
+      modal.update(summary, {
+        onboardingFunnel: {
+          ...report3,
+          firstMissingStep: 'first_pact_succeeded',
+          steps: sharedLabelSteps,
+        },
+      });
+      expect(nextEl.textContent).toBe('下一步可体验：相同步骤');
+      expect(tipEl.textContent).toBe(EXPECTED_ACTION_TIPS.first_pact_succeeded);
+      expect(tipEl.totalWritesDeep()).toBeGreaterThan(0);
+
+      // 4. Already-hidden tip (14/14 complete) does 0 redundant writes to tipEl when summary changes
+      modal.update(summary, { onboardingFunnel: buildFunnelReportWithFirstNSteps(14) });
+      expect(tipEl.hidden).toBe(true);
+      dialog.resetWriteStatsDeep();
+      modal.update({ ...summary, totalRuns: summary.totalRuns + 1 });
+      expect(dialog.totalWritesDeep()).toBeGreaterThan(0);
+      expect(tipEl.totalWritesDeep()).toBe(0);
+      expect(stringifySpy).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('cleanly hides and resets .nc-chronicle-onboarding-tip across preview mode, null report, close(), and destroy()', () => {
+    activeDom = installFakeDom();
+    const modal = mountChronicleModal(activeDom.host as unknown as HTMLElement, {});
+    const summary = buildFreshChronicleSummary();
+    const report3 = buildFunnelReportWithFirstNSteps(3);
+
+    const onboarding = activeDom.host.findByClass('nc-chronicle-onboarding')!;
+    const tipEl = activeDom.host.findByClass('nc-chronicle-onboarding-tip')!;
+
+    // Preview mode with report -> renders tip cleanly; preview mode without report -> hides & clears tip
+    modal.open(summary, { isPreview: true, onboardingFunnel: report3 });
+    expect(onboarding.hidden).toBe(false);
+    expect(tipEl.hidden).toBe(false);
+    expect(tipEl.textContent).toBe(EXPECTED_ACTION_TIPS.first_skill_cast);
+
+    modal.open(summary, { isPreview: true });
+    expect(onboarding.hidden).toBe(true);
+    expect(tipEl.hidden).toBe(true);
+    expect(tipEl.textContent).toBe('');
+
+    // Null report transition -> hides & clears tip
+    modal.open(summary, { onboardingFunnel: report3 });
+    expect(tipEl.hidden).toBe(false);
+    modal.update(summary, { onboardingFunnel: null });
+    expect(onboarding.hidden).toBe(true);
+    expect(tipEl.hidden).toBe(true);
+    expect(tipEl.textContent).toBe('');
+
+    // close() resets tip and reopening with same report restores it cleanly; reopening without report keeps it hidden
+    modal.update(summary, { onboardingFunnel: report3 });
+    expect(tipEl.hidden).toBe(false);
+    modal.close();
+    expect(tipEl.hidden).toBe(true);
+    expect(tipEl.textContent).toBe('');
+
+    modal.open(summary, { onboardingFunnel: report3 });
+    expect(tipEl.hidden).toBe(false);
+    expect(tipEl.textContent).toBe(EXPECTED_ACTION_TIPS.first_skill_cast);
+
+    modal.close();
+    modal.open(summary);
+    expect(onboarding.hidden).toBe(true);
+    expect(tipEl.hidden).toBe(true);
+    expect(tipEl.textContent).toBe('');
+
+    // destroy() resets tip cleanly with zero leaked listeners
+    modal.open(summary, { onboardingFunnel: report3 });
+    expect(tipEl.hidden).toBe(false);
+    modal.destroy();
+    expect(onboarding.hidden).toBe(true);
+    expect(tipEl.hidden).toBe(true);
+    expect(tipEl.textContent).toBe('');
+    expect(activeDom.windowListeners).toHaveLength(0);
+  });
+
+  it('CSS contract defines a single top-level .nc-chronicle-onboarding-tip rule with font-size >= 12px, 640p compaction, preserved media order, and zero styles.css redline violations', () => {
+    const css = readWorkspaceFile('src/ui/styles.css');
+    const strippedCss = stripCssCommentsAndStrings(css);
+
+    const braceCheck = checkStrippedCssBraceBalance(strippedCss);
+    expect(braceCheck.balanced, braceCheck.reason ?? 'Unbalanced CSS braces').toBe(true);
+
+    const audit = auditStylesCssRedlines(css, strippedCss);
+    expect(audit.violations).toEqual([]);
+
+    // Extract top-level CSS outside @media blocks
+    let topLevelCss = '';
+    let i = 0;
+    while (i < strippedCss.length) {
+      const mediaIdx = strippedCss.indexOf('@media', i);
+      if (mediaIdx < 0) {
+        topLevelCss += strippedCss.slice(i);
+        break;
+      }
+      topLevelCss += strippedCss.slice(i, mediaIdx);
+      const openIdx = strippedCss.indexOf('{', mediaIdx);
+      if (openIdx < 0) break;
+      let depth = 0;
+      let endIdx = openIdx;
+      for (let j = openIdx; j < strippedCss.length; j += 1) {
+        if (strippedCss[j] === '{') depth += 1;
+        else if (strippedCss[j] === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            endIdx = j;
+            break;
+          }
+        }
+      }
+      i = endIdx + 1;
+    }
+
+    // Exactly 1 top-level rule for .nc-chronicle-onboarding-tip
+    const tipMatches =
+      topLevelCss.match(/(?:^|\})\s*\.nc-chronicle-onboarding-tip\s*\{/g) ?? [];
+    expect(tipMatches.length).toBe(1);
+
+    const tipBodyMatch = /(?:^|\})\s*\.nc-chronicle-onboarding-tip\s*\{([^}]*)\}/.exec(topLevelCss);
+    expect(tipBodyMatch).not.toBeNull();
+    const tipBody = tipBodyMatch![1]!;
+    expect(tipBody).toMatch(/font-size:\s*(?:1[2-9]px|[2-9]\dpx|var\(--nc-fs-(?:xs|sm|base|md|lg|xl)\))/);
+    expect(tipBody).toMatch(/margin:\s*0\b/);
+    expect(tipBody).toMatch(/line-height:\s*1\.35\b/);
+
+    // Compact rule inside trailing @media (max-width: 1120px), (max-height: 680px)
+    const compactRe = /@media\s*\(\s*max-width:\s*1120px\s*\)\s*,\s*\(\s*max-height:\s*680px\s*\)/g;
+    let lastCompactBlock = '';
+    let m: RegExpExecArray | null;
+    while ((m = compactRe.exec(strippedCss)) !== null) {
+      const openIdx = strippedCss.indexOf('{', m.index);
+      if (openIdx < 0) break;
+      let depth = 0;
+      let endIdx = -1;
+      for (let k = openIdx; k < strippedCss.length; k += 1) {
+        if (strippedCss[k] === '{') depth += 1;
+        else if (strippedCss[k] === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            endIdx = k;
+            break;
+          }
+        }
+      }
+      if (endIdx > openIdx) {
+        lastCompactBlock = strippedCss.slice(openIdx + 1, endIdx);
+        compactRe.lastIndex = endIdx + 1;
+      }
+    }
+    expect(lastCompactBlock).toMatch(/(?:^|\})\s*\.nc-chronicle-onboarding-tip\s*\{[^}]*\}/);
+
+    // Media query order preserved: @media (max-height: 780px) appears before @media (max-height: 660px)
+    const idx780 = strippedCss.indexOf('@media (max-height: 780px)');
+    const idx660 = strippedCss.indexOf('@media (max-height: 660px)');
+    expect(idx780).toBeGreaterThan(-1);
+    expect(idx660).toBeGreaterThan(idx780);
   });
 });

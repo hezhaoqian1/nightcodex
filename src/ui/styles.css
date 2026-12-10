@@ -6378,6 +6378,14 @@
   font-weight: 600;
 }
 
+.nc-chronicle-onboarding-tip {
+  margin: 0;
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
+  color: var(--nc-amber-bright);
+  letter-spacing: 0.01em;
+}
+
 .nc-chronicle-section {
   display: flex;
   flex-direction: column;
@@ -11554,6 +11562,10 @@
 
   .nc-chronicle-onboarding-track {
     height: 6px;
+  }
+
+  .nc-chronicle-onboarding-tip {
+    line-height: 1.25;
   }
 
   .nc-chronicle-diff-grid {
