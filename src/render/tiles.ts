@@ -2899,6 +2899,7 @@ function drawCorridorDepthPassInternal(
     typeof ctx.save !== 'function' ||
     typeof ctx.restore !== 'function' ||
     typeof ctx.beginPath !== 'function' ||
+    typeof ctx.closePath !== 'function' ||
     typeof ctx.moveTo !== 'function' ||
     typeof ctx.lineTo !== 'function' ||
     typeof ctx.stroke !== 'function' ||
@@ -6040,6 +6041,7 @@ function drawCorrodeTideOverlayInternal(
     typeof ctx.save !== 'function' ||
     typeof ctx.restore !== 'function' ||
     typeof ctx.beginPath !== 'function' ||
+    typeof ctx.closePath !== 'function' ||
     typeof ctx.moveTo !== 'function' ||
     typeof ctx.lineTo !== 'function' ||
     typeof ctx.stroke !== 'function' ||

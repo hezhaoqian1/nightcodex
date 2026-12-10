@@ -69,6 +69,7 @@ interface MockCanvasOptions {
   readonly restoreCompositeOp?: boolean;
   readonly throwOnDrawImage?: boolean;
   readonly throwOnRadialGradientAfter?: number;
+  readonly throwRadialGradientWhenCompositeOp?: GlobalCompositeOperation;
 }
 
 interface RecordingMock {
@@ -86,6 +87,7 @@ interface RecordingMock {
   getQuadraticCurveToCalls: () => number;
   getDrawImageAttempts: () => number;
   getRadialGradientCalls: () => number;
+  getCompositeOpHistory: () => readonly GlobalCompositeOperation[];
 }
 
 function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
@@ -112,6 +114,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   let quadraticCurveToCalls = 0;
   let drawImageAttempts = 0;
   let radialGradientCalls = 0;
+  const compositeOpHistory: GlobalCompositeOperation[] = [globalCompositeOperation];
 
   const stack: Array<{
     alpha: number;
@@ -172,6 +175,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     },
     set globalCompositeOperation(v: GlobalCompositeOperation) {
       globalCompositeOperation = v;
+      compositeOpHistory.push(v);
     },
     save: () => {
       saveDepth += 1;
@@ -272,6 +276,12 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     raw.createRadialGradient = () => {
       radialGradientCalls += 1;
       if (
+        options.throwRadialGradientWhenCompositeOp !== undefined &&
+        globalCompositeOperation === options.throwRadialGradientWhenCompositeOp
+      ) {
+        throw new Error(`createRadialGradient failed while ${globalCompositeOperation}`);
+      }
+      if (
         options.throwOnRadialGradientAfter !== undefined &&
         radialGradientCalls >= options.throwOnRadialGradientAfter
       ) {
@@ -301,6 +311,7 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     getQuadraticCurveToCalls: () => quadraticCurveToCalls,
     getDrawImageAttempts: () => drawImageAttempts,
     getRadialGradientCalls: () => radialGradientCalls,
+    getCompositeOpHistory: () => compositeOpHistory,
   };
 }
 
@@ -1475,6 +1486,26 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
       ).not.toThrow();
       expect(tideStub.getSaveCalls()).toBe(0);
       expect(tideStub.getRestoreCalls()).toBe(0);
+
+      // 9-method partial stub omitting closePath must also exit cleanly without throwing on 1F doorways
+      let nineMethodSaves = 0;
+      const nineMethodNoClosePath = {
+        save() {
+          nineMethodSaves += 1;
+        },
+        restore() {},
+        beginPath() {},
+        moveTo() {},
+        lineTo() {},
+        stroke() {},
+        fill() {},
+        fillRect() {},
+        translate() {},
+      } as unknown as CanvasRenderingContext2D;
+      expect(() =>
+        drawCorridorDepthPass(nineMethodNoClosePath, f4.cells, f4.cells, 5, 5, null, 0, 0, 48, 1),
+      ).not.toThrow();
+      expect(nineMethodSaves).toBe(0);
     });
 
     it('[83b670dd P1-7b] restores ctx.globalCompositeOperation in drawLightPoolsForClip finally before restore() so non-snapshotting mocks never leak lighter', () => {
@@ -1486,25 +1517,25 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
         restoreCompositeOp: false,
       });
       expect(() => drawDungeonViewport(normalRec.ctx, f1, 640, 480, 0.25)).not.toThrow();
+      expect(normalRec.getCompositeOpHistory()).toContain('lighter');
       expect(normalRec.ctx.globalCompositeOperation).toBe('screen');
       expect(normalRec.getSaveDepth()).toBe(0);
 
-      // Mid-draw throw inside drawLightPoolsForClip -> composite op still restored before restore()
+      // Mid-draw throw STRICTLY INSIDE drawLightPoolsForClip (while globalCompositeOperation === 'lighter')
+      // -> composite op must still be restored to caller's 'screen' before restore()!
       const throwRec = createRecordingMock({
-        initialCompositeOp: 'source-over',
+        initialCompositeOp: 'screen',
         restoreCompositeOp: false,
-        throwOnRadialGradientAfter: 1,
+        throwRadialGradientWhenCompositeOp: 'lighter',
       });
-      // Disable document.createElement so drawLanternLightPool takes the createRadialGradient path
       const prevDoc = (globalThis as { document?: unknown }).document;
       delete (globalThis as { document?: unknown }).document;
       try {
-        try {
-          drawDungeonViewport(throwRec.ctx, f1, 640, 480, 0.25);
-        } catch {
-          // Expected if direct radial gradient throws
-        }
-        expect(throwRec.ctx.globalCompositeOperation).toBe('source-over');
+        expect(() => drawDungeonViewport(throwRec.ctx, f1, 640, 480, 0.25)).toThrow(
+          'createRadialGradient failed while lighter',
+        );
+        expect(throwRec.getCompositeOpHistory()).toContain('lighter');
+        expect(throwRec.ctx.globalCompositeOperation).toBe('screen');
         expect(throwRec.getSaveDepth()).toBe(0);
       } finally {
         if (prevDoc !== undefined) {
@@ -1513,7 +1544,7 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
       }
     });
 
-    it('[83b670dd P1-7c] falls through cleanly to direct radial gradients when cached sprite drawImage throws in drawLanternLightPool and drawViewportVignette', () => {
+    it('[83b670dd P1-7c] falls through cleanly to direct radial gradients when cached sprite drawImage throws across all 6 glow/vignette sites', () => {
       disposeTileCaches();
       const prevDoc = (globalThis as { document?: unknown }).document;
       const stubOffscreenCanvas = () => {
@@ -1526,46 +1557,90 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
           },
         };
       };
-      (globalThis as { document?: unknown }).document = {
-        createElement(tag: string) {
-          if (tag === 'canvas') return stubOffscreenCanvas();
-          return null;
-        },
-      };
       try {
-        const f1 = makeDungeonFixture(1, { includeMarkers: false });
-        // Bypass static dungeon cache by rendering without cachedStaticDungeon drawImage crash:
-        // Wait: drawDungeonViewport only calls static offscreen drawImage if document.createElement creates
-        // staticCanvas — we want drawLanternLightPool & drawViewportVignette sprites to be created while
-        // destination ctx.drawImage throws!
-        // When staticCanvas is skipped (only lantern + vignette sprites built), or if staticCanvas is created:
-        // Let's return a canvas with null getContext for the first call (staticCanvas) and valid 2D context for lantern & vignette sprites!
+        // First canvas is static dungeon buffer in drawDungeonViewport -> return null ctx so static draws directly,
+        // while lantern glow & viewport vignette offscreen sprites are built normally.
         let canvasCreateIndex = 0;
         (globalThis as { document?: unknown }).document = {
           createElement(tag: string) {
             if (tag !== 'canvas') return null;
             canvasCreateIndex += 1;
             if (canvasCreateIndex === 1) {
-              // First canvas is static dungeon buffer in drawDungeonViewport -> return null ctx so static draws directly
               return { width: 0, height: 0, getContext: () => null };
             }
             return stubOffscreenCanvas();
           },
         };
 
+        // 1. Full viewport with markers enabled (exercises drawLanternLightPool, drawViewportVignette,
+        // drawPlayerToken aura + chest core, and visible floor exit seal!)
+        const f1 = makeDungeonFixture(1, { includeMarkers: true });
         const throwDrawImgRec = createRecordingMock({
           initialAlpha: 0.7,
           restoreAlpha: false,
           restoreCompositeOp: false,
           throwOnDrawImage: true,
         });
-        expect(() => drawDungeonViewport(throwDrawImgRec.ctx, f1, 320, 240, 0.25)).not.toThrow();
-        // Both lantern glow sprite and viewport vignette attempted drawImage and fell through to radial gradients!
-        expect(throwDrawImgRec.getDrawImageAttempts()).toBeGreaterThanOrEqual(2);
-        expect(throwDrawImgRec.getRadialGradientCalls()).toBeGreaterThanOrEqual(2);
+        expect(() => drawDungeonViewport(throwDrawImgRec.ctx, f1, 640, 480, 0.25)).not.toThrow();
+        expect(throwDrawImgRec.getDrawImageAttempts()).toBeGreaterThanOrEqual(4);
+        expect(throwDrawImgRec.getRadialGradientCalls()).toBeGreaterThanOrEqual(4);
         expect(throwDrawImgRec.getSaveDepth()).toBe(0);
         expect(throwDrawImgRec.ctx.globalAlpha).toBeCloseTo(0.7, 6);
         expect(throwDrawImgRec.ctx.globalCompositeOperation).toBe('source-over');
+
+        // 2. Direct drawFloorRoomSeal (visible floor exit tile) & drawWallRoomSeal (visible wall exit tile)
+        // — guarantees both room-seal amberPrimary cachedGlow drawImage sites fall through & preserve alpha!
+        const floorExitRec = createRecordingMock({
+          initialAlpha: 0.7,
+          restoreAlpha: false,
+          throwOnDrawImage: true,
+        });
+        expect(() =>
+          drawDungeonTile(
+            floorExitRec.ctx,
+            { floor: 1, gridX: 1, gridY: 1, walkable: true, fog: 'visible', marker: 'exit', hasLantern: false },
+            0,
+            0,
+            48,
+            0.25,
+          ),
+        ).not.toThrow();
+        expect(floorExitRec.getDrawImageAttempts()).toBe(1);
+        expect(floorExitRec.getRadialGradientCalls()).toBeGreaterThanOrEqual(1);
+        expect(floorExitRec.getSaveDepth()).toBe(0);
+        expect(floorExitRec.ctx.globalAlpha).toBeCloseTo(0.7, 6);
+
+        const wallExitRec = createRecordingMock({
+          initialAlpha: 0.7,
+          restoreAlpha: false,
+          throwOnDrawImage: true,
+        });
+        expect(() =>
+          drawDungeonTile(
+            wallExitRec.ctx,
+            { floor: 1, gridX: 2, gridY: 0, walkable: false, fog: 'visible', marker: 'exit', hasLantern: false },
+            0,
+            0,
+            48,
+            0.25,
+          ),
+        ).not.toThrow();
+        expect(wallExitRec.getDrawImageAttempts()).toBe(1);
+        expect(wallExitRec.getRadialGradientCalls()).toBeGreaterThanOrEqual(1);
+        expect(wallExitRec.getSaveDepth()).toBe(0);
+        expect(wallExitRec.ctx.globalAlpha).toBeCloseTo(0.7, 6);
+
+        // 3. Direct drawPlayerToken (aura + chest core = 2 drawImage attempts -> 2 radial fallbacks)
+        const tokenRec = createRecordingMock({
+          initialAlpha: 0.7,
+          restoreAlpha: false,
+          throwOnDrawImage: true,
+        });
+        expect(() => drawPlayerToken(tokenRec.ctx, 64, 64, 20, 0.25)).not.toThrow();
+        expect(tokenRec.getDrawImageAttempts()).toBe(2);
+        expect(tokenRec.getRadialGradientCalls()).toBeGreaterThanOrEqual(2);
+        expect(tokenRec.getSaveDepth()).toBe(0);
+        expect(tokenRec.ctx.globalAlpha).toBeCloseTo(0.7, 6);
       } finally {
         disposeTileCaches();
         if (prevDoc === undefined) {
