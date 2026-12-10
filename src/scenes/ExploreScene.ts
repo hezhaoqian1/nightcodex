@@ -10979,19 +10979,25 @@ export class ExploreScene extends Phaser.Scene {
       this.storedMotionChoice,
       this.osReducedMotion,
     );
-    const entSnap = this.battleEntrance.getSnapshot();
+    const entSnap =
+      typeof this.battleEntrance?.getSnapshot === 'function'
+        ? this.battleEntrance.getSnapshot()
+        : null;
     const hudVm =
-      entSnap.active && entSnap.renderScene === 'explore' && this.battleEntranceExploreVm !== null
+      entSnap != null &&
+      entSnap.active &&
+      entSnap.renderScene === 'explore' &&
+      this.battleEntranceExploreVm != null
         ? this.battleEntranceExploreVm
         : this.currentVm;
     if (hudVm == null) {
       return;
     }
-    const battleHudAlpha = entSnap.active ? entSnap.hudAlpha : 1;
+    const battleHudAlpha = entSnap != null && entSnap.active ? entSnap.hudAlpha : 1;
     this.lastSyncedBattleHudAlpha = battleHudAlpha;
     this.lastSyncedHudVm = hudVm;
     this.lastSyncedHudStateKey = this.buildHudStateKey(effectiveMotionMode);
-    this.hud?.update(hudVm, {
+    this.hud?.update?.(hudVm, {
       isPreview: this.isPreview,
       inBattleOutro: this.battleOutroRemainingSec > 0,
       motionMode: effectiveMotionMode,
@@ -11016,7 +11022,7 @@ export class ExploreScene extends Phaser.Scene {
 
   private flushPendingBattleStartFeedback(): void {
     const pending = this.pendingBattleStartFeedback;
-    if (pending === null) {
+    if (pending == null) {
       return;
     }
     this.pendingBattleStartFeedback = null;
@@ -11028,13 +11034,15 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private skipBattleEntrance(redrawNow = true): void {
-    if (!this.battleEntrance.skip()) {
+    if (typeof this.battleEntrance?.skip !== 'function' || !this.battleEntrance.skip()) {
       return;
     }
     this.battleEntranceExploreVm = null;
     this.battleEntranceExploreDungeonView = null;
     this.battleEntranceExploreSprites = [];
-    this.vfx.skipBossIntro();
+    if (typeof this.vfx?.skipBossIntro === 'function') {
+      this.vfx.skipBossIntro();
+    }
     if (redrawNow || this.lastSyncedBattleHudAlpha < 1) {
       this.syncHudPresentation();
     }
@@ -11051,9 +11059,9 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     if (
-      this.battleEntrance != null &&
-      typeof this.battleEntrance.isActive === 'function' &&
-      this.battleEntrance.isActive()
+      typeof this.battleEntrance?.isActive === 'function' &&
+      this.battleEntrance.isActive() &&
+      typeof this.battleEntrance.skip === 'function'
     ) {
       this.skipBattleEntrance(redrawNow);
     } else if (typeof this.vfx?.skipBossIntro === 'function') {
@@ -13346,13 +13354,13 @@ export class ExploreScene extends Phaser.Scene {
   private dispatch(input: Input, isRepeat = false, glideCarryoverSec = 0): void {
     this.clearBufferedBattleEntranceAction();
     this.clearDeferredBattleTurnAction(false);
-    if (this.isPreview || this.runState === null) {
+    if (this.isPreview || this.runState == null) {
       return;
     }
     this.hud?.clearSkillInspect?.();
 
     const prevState = this.runState;
-    const prevBattleView = this.currentVm.battle;
+    const prevBattleView = this.currentVm?.battle ?? null;
     const hadOutro = this.battleOutroRemainingSec > 0;
     if (hadOutro) {
       this.boundOutroUnitIds.clear();
@@ -13410,16 +13418,21 @@ export class ExploreScene extends Phaser.Scene {
     if (
       prevState.phase === 'battle' &&
       nextState.tick > prevState.tick &&
+      typeof this.battleEntrance?.isActive === 'function' &&
       this.battleEntrance.isActive()
     ) {
-      this.battleEntrance.reset();
+      if (typeof this.battleEntrance.reset === 'function') {
+        this.battleEntrance.reset();
+      }
       this.battleEntranceExploreVm = null;
       this.battleEntranceExploreDungeonView = null;
       this.battleEntranceExploreSprites = [];
       this.lastSyncedBattleHudAlpha = 1;
       this.hud?.setBattleHudAlpha?.(1);
       this.pendingBattleStartFeedback = null;
-      this.vfx.skipBossIntro();
+      if (typeof this.vfx?.skipBossIntro === 'function') {
+        this.vfx.skipBossIntro();
+      }
     }
     if (!this.saveWriteFailed) {
       this.saveNotice = null;
@@ -17622,15 +17635,25 @@ export class ExploreScene extends Phaser.Scene {
                 ? computeBossArriveBannerLayout(w, h)
                 : computeBattleArriveBannerLayout(w, h);
             const applyFadeAlpha = bossOverlayScale < 0.999;
-            const prevGlobalAlpha = applyFadeAlpha
-              ? typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-                ? clamp(ctx.globalAlpha, 0, 1)
-                : 1
-              : 1;
+            let prevGlobalAlpha = 1;
+            if (applyFadeAlpha) {
+              try {
+                const rawAlpha = ctx.globalAlpha;
+                if (typeof rawAlpha === 'number' && Number.isFinite(rawAlpha)) {
+                  prevGlobalAlpha = clamp(rawAlpha, 0, 1);
+                }
+              } catch {
+                prevGlobalAlpha = 1;
+              }
+            }
             ctx.save();
             try {
               if (applyFadeAlpha) {
-                ctx.globalAlpha = clamp(prevGlobalAlpha * bossOverlayScale, 0, 1);
+                try {
+                  ctx.globalAlpha = clamp(prevGlobalAlpha * bossOverlayScale, 0, 1);
+                } catch {
+                  // Ignore read-only or throwing globalAlpha accessors on non-standard canvas stubs.
+                }
               }
               ctx.translate(bannerLayout.translateX, bannerLayout.translateY);
               if (bannerLayout.scale !== 1) {
@@ -17638,10 +17661,14 @@ export class ExploreScene extends Phaser.Scene {
               }
               this.battleEntrance.drawOverlay(ctx, bannerLayout.directorWidth, h);
             } finally {
-              if (applyFadeAlpha) {
-                ctx.globalAlpha = prevGlobalAlpha;
-              }
               ctx.restore();
+              if (applyFadeAlpha) {
+                try {
+                  ctx.globalAlpha = prevGlobalAlpha;
+                } catch {
+                  // Ignore read-only or throwing globalAlpha accessors on non-standard canvas stubs.
+                }
+              }
             }
           }
         } else {
