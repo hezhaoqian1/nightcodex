@@ -2,8 +2,9 @@
  * Multi-slot save manager for Nightcodex (夜谱).
  *
  * Architectural boundaries:
- * - Lives strictly inside `src/save/` and imports ONLY from `./storage`, `../sim/index`,
- *   and `../data/content-pack` (acyclic DAG; zero deep `src/sim/*`, browser UI, renderer, or runtime-specific APIs).
+ * - Lives strictly inside `src/save/` and imports ONLY from `./storage`, leaf `./atomicStorage`,
+ *   `../sim/index`, and `../data/content-pack` (acyclic DAG; zero deep `src/sim/*`, browser UI,
+ *   renderer, or runtime-specific APIs).
  * - Provides 3 isolated save slots (`0 | 1 | 2`):
  *   - Slot 0 maps directly to legacy unprefixed storage keys (`nightcodex.meta.v1`,
  *     `nightcodex.run.v1`, plus shadow/transaction keys) with zero migration friction
@@ -17,6 +18,13 @@
 
 import { CONTENT_PACK } from '../data/content-pack';
 import type { ContentPack } from '../sim/index';
+import {
+  MAX_PENDING_META_PAYLOAD_CHARS,
+  classifyStandardLoadResult,
+  loadWithShadowBackupFallback,
+  parseSettlementTxn,
+  type ShadowBackupLoadOutcome,
+} from './atomicStorage';
 import {
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
@@ -261,27 +269,92 @@ function createReadOnlyStorageProxy(baseStorage: StorageLike): StorageLike {
   };
 }
 
-function createPrimarySnapshotProxy(
+function createSingleKeySnapshotProxy(targetKey: string, rawValue: string): StorageLike {
+  return {
+    getItem(key: string): string | null {
+      return key === targetKey ? rawValue : null;
+    },
+    setItem(_key: string, _value: string): void {
+      // Non-mutating snapshot used solely for validating a single raw payload.
+    },
+    removeItem(_key: string): void {
+      // Non-mutating snapshot used solely for validating a single raw payload.
+    },
+  };
+}
+
+function createSlotSnapshotProxy(
   rawMeta: string | null,
+  rawMetaBackup: string | null,
   rawRun: string | null,
+  rawRunBackup: string | null,
 ): StorageLike {
   return {
     getItem(key: string): string | null {
       if (key === META_STORAGE_KEY) {
         return rawMeta;
       }
+      if (key === META_BACKUP_STORAGE_KEY) {
+        return rawMetaBackup;
+      }
       if (key === RUN_STORAGE_KEY) {
         return rawRun;
+      }
+      if (key === RUN_BACKUP_STORAGE_KEY) {
+        return rawRunBackup;
       }
       return null;
     },
     setItem(_key: string, _value: string): void {
-      // Non-mutating snapshot used solely for validating raw primary payloads.
+      // Non-mutating snapshot used solely for validating raw primary + `.bak` slot payloads.
     },
     removeItem(_key: string): void {
-      // Non-mutating snapshot used solely for validating raw primary payloads.
+      // Non-mutating snapshot used solely for validating raw primary + `.bak` slot payloads.
     },
   };
+}
+
+function loadMetaWithBackupReadOnly(
+  storage: StorageLike,
+  options?: { readonly content?: ContentPack },
+): ShadowBackupLoadOutcome<LoadResult<MetaSavePayload>> {
+  return loadWithShadowBackupFallback<LoadResult<MetaSavePayload>>({
+    storage,
+    primaryKey: META_STORAGE_KEY,
+    parseAndValidate: (raw) =>
+      safeLoadMetaSave(createSingleKeySnapshotProxy(META_STORAGE_KEY, raw), options),
+    classifyResult: classifyStandardLoadResult,
+    unavailableResult: { status: 'empty', reason: 'storage_unavailable' },
+    notFoundResult: { status: 'empty', reason: 'not_found' },
+    oversizedResult: { status: 'corrupted', reason: 'oversized_payload' },
+    maxPayloadChars: MAX_PENDING_META_PAYLOAD_CHARS,
+    healPrimaryOnRecovery: false,
+  });
+}
+
+function loadRunWithBackupReadOnly(
+  storage: StorageLike,
+  options?: { readonly content?: ContentPack },
+): ShadowBackupLoadOutcome<LoadResult<RunSavePayload>> {
+  return loadWithShadowBackupFallback<LoadResult<RunSavePayload>>({
+    storage,
+    primaryKey: RUN_STORAGE_KEY,
+    parseAndValidate: (raw) =>
+      safeLoadRunSave(createSingleKeySnapshotProxy(RUN_STORAGE_KEY, raw), options),
+    classifyResult: classifyStandardLoadResult,
+    unavailableResult: { status: 'empty', reason: 'storage_unavailable' },
+    notFoundResult: { status: 'empty', reason: 'not_found' },
+    oversizedResult: { status: 'corrupted', reason: 'oversized_payload' },
+    healPrimaryOnRecovery: false,
+  });
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function mapLoadResultStatus<T>(result: LoadResult<T>): SaveSlotPartStatus {
@@ -355,7 +428,7 @@ function resolveDefaultTotalSpecies(content?: ContentPack): number {
     return CONTENT_PACK.species.length;
   }
   try {
-    if (typeof content !== 'object' || content === null || Array.isArray(content)) {
+    if (!isPlainObject(content)) {
       return CONTENT_PACK.species.length;
     }
     const species: unknown = (content as { readonly species?: unknown }).species;
@@ -367,7 +440,7 @@ function resolveDefaultTotalSpecies(content?: ContentPack): number {
         return CONTENT_PACK.species.length;
       }
       const item: unknown = species[i];
-      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      if (!isPlainObject(item)) {
         return CONTENT_PACK.species.length;
       }
       const id: unknown = (item as { readonly id?: unknown }).id;
@@ -443,12 +516,38 @@ export function resolveSlotStorageKey(slotId: SaveSlotId, key: string): string {
   }
   if (key.startsWith(NIGHTCODEX_KEY_PREFIX)) {
     const slotPrefix = `${NIGHTCODEX_KEY_PREFIX}slot${slotId}.`;
-    if (key.startsWith(slotPrefix)) {
+    const rawSlotPrefix = `${NIGHTCODEX_KEY_PREFIX}slot${slotId}:raw:`;
+    if (key.startsWith(slotPrefix) || key.startsWith(rawSlotPrefix)) {
       return key;
     }
     return `${slotPrefix}${key.slice(NIGHTCODEX_KEY_PREFIX.length)}`;
   }
   return `${NIGHTCODEX_KEY_PREFIX}slot${slotId}:raw:${key}`;
+}
+
+function buildSlotScopedStorage(baseStorage: StorageLike, slotId: SaveSlotId): StorageLike {
+  if (slotId === 0) {
+    return baseStorage;
+  }
+  return {
+    getItem(key: string): string | null {
+      return baseStorage.getItem(resolveSlotStorageKey(slotId, key));
+    },
+    setItem(key: string, value: string): void {
+      baseStorage.setItem(resolveSlotStorageKey(slotId, key), value);
+    },
+    removeItem(key: string): void {
+      baseStorage.removeItem(resolveSlotStorageKey(slotId, key));
+    },
+  };
+}
+
+function readActiveSaveSlotFromTarget(target: StorageLike): SaveSlotId {
+  const rawRes = safeGetItem(target, ACTIVE_SAVE_SLOT_KEY);
+  if (!rawRes.ok) {
+    return 0;
+  }
+  return parseActiveSaveSlotRaw(rawRes.value);
 }
 
 /**
@@ -471,20 +570,7 @@ export function createSlotScopedStorage(
   if (!isStorageLike(baseStorage)) {
     throw new TypeError('Invalid storage backend passed to createSlotScopedStorage');
   }
-  if (slotId === 0) {
-    return baseStorage;
-  }
-  return {
-    getItem(key: string): string | null {
-      return baseStorage.getItem(resolveSlotStorageKey(slotId, key));
-    },
-    setItem(key: string, value: string): void {
-      baseStorage.setItem(resolveSlotStorageKey(slotId, key), value);
-    },
-    removeItem(key: string): void {
-      baseStorage.removeItem(resolveSlotStorageKey(slotId, key));
-    },
-  };
+  return buildSlotScopedStorage(baseStorage, slotId);
 }
 
 /**
@@ -497,11 +583,7 @@ export function getActiveSaveSlot(storage?: StorageLike | null): SaveSlotId {
   if (target === null) {
     return 0;
   }
-  const rawRes = safeGetItem(target, ACTIVE_SAVE_SLOT_KEY);
-  if (!rawRes.ok) {
-    return 0;
-  }
-  return parseActiveSaveSlotRaw(rawRes.value);
+  return readActiveSaveSlotFromTarget(target);
 }
 
 /**
@@ -562,13 +644,19 @@ export function listSaveSlots(
   }
 
   const readOnlyTarget = createReadOnlyStorageProxy(target);
-  const activeSlot = getActiveSaveSlot(readOnlyTarget);
+  const activeSlot = readActiveSaveSlotFromTarget(readOnlyTarget);
   const loadOpts = content !== undefined ? { content } : undefined;
 
   return SAVE_SLOT_IDS.map((slotId): SaveSlotSummary => {
-    const scoped = createSlotScopedStorage(readOnlyTarget, slotId);
-    const metaResult: LoadResult<MetaSavePayload> = safeLoadMetaSave(scoped, loadOpts);
-    const runResult: LoadResult<RunSavePayload> = safeLoadRunSave(scoped, loadOpts);
+    const scoped = buildSlotScopedStorage(readOnlyTarget, slotId);
+    const metaResult: LoadResult<MetaSavePayload> = loadMetaWithBackupReadOnly(
+      scoped,
+      loadOpts,
+    ).result;
+    const runResult: LoadResult<RunSavePayload> = loadRunWithBackupReadOnly(
+      scoped,
+      loadOpts,
+    ).result;
 
     const metaStatus = mapLoadResultStatus(metaResult);
     const runStatus = mapLoadResultStatus(runResult);
@@ -621,13 +709,17 @@ export function listSaveSlots(
 }
 
 /**
- * Copies validated primary meta and/or active run payloads from `sourceSlot` into `targetSlot`.
+ * Copies validated meta and/or active run payloads from `sourceSlot` into `targetSlot`.
  *
- * - Rejects invalid slots, `sourceSlot === targetSlot`, empty sources, and corrupted or
- *   future-version sources without touching either slot.
+ * - Rejects invalid slots, `sourceSlot === targetSlot`, empty sources, unrecovered/active/
+ *   future-version settlement transaction logs (`txn`), and corrupted or future-version
+ *   sources without touching either slot.
+ * - Matches `listSaveSlots` / shadow-backup fallback recovery when a source primary is
+ *   missing, blank, or torn JSON alongside a valid `.bak`, writing the recovered payload
+ *   cleanly into the target primary without creating target `.bak` files.
  * - Rejects occupied targets (including primary, `.bak`, or `txn` keys) unless `overwrite: true`.
- * - Never copies `.bak` or stale `txn` keys from the source slot; when overwriting, cleans up
- *   stale target `.bak`/`txn` and absent primary keys.
+ * - When overwriting, removes stale target `[txn, meta.bak, run.bak]` strictly BEFORE
+ *   mutating or deleting target primaries so a crash mid-copy can never resurrect stale saves.
  * - Rolls back every mutated target key in reverse order if a partial write or cleanup fails.
  */
 export function copySaveSlot(
@@ -651,16 +743,39 @@ export function copySaveSlot(
   const targetKeys = getSlotStorageKeys(targetSlot);
 
   const rawSourceMetaRes = safeGetItem(target, sourceKeys.metaKey);
+  const rawSourceMetaBakRes = safeGetItem(target, sourceKeys.metaBackupKey);
   const rawSourceRunRes = safeGetItem(target, sourceKeys.runKey);
-  if (!rawSourceMetaRes.ok || !rawSourceRunRes.ok) {
+  const rawSourceRunBakRes = safeGetItem(target, sourceKeys.runBackupKey);
+  const rawSourceTxnRes = safeGetItem(target, sourceKeys.txnKey);
+  if (
+    !rawSourceMetaRes.ok ||
+    !rawSourceMetaBakRes.ok ||
+    !rawSourceRunRes.ok ||
+    !rawSourceRunBakRes.ok ||
+    !rawSourceTxnRes.ok
+  ) {
     return { ok: false, reason: 'storage_unavailable' };
+  }
+
+  // Fail closed when the source slot has an active, future-version, or corrupt/unrecovered
+  // settlement transaction journal so cloning can never produce a double-settlement slot.
+  const sourceTxnResult = parseSettlementTxn(rawSourceTxnRes.value);
+  if (sourceTxnResult.status !== 'empty') {
+    return { ok: false, reason: 'source_unreadable' };
   }
 
   const content = options?.content;
   const loadOpts = content !== undefined ? { content } : undefined;
-  const snapshotProxy = createPrimarySnapshotProxy(rawSourceMetaRes.value, rawSourceRunRes.value);
-  const sourceMetaResult = safeLoadMetaSave(snapshotProxy, loadOpts);
-  const sourceRunResult = safeLoadRunSave(snapshotProxy, loadOpts);
+  const snapshotProxy = createSlotSnapshotProxy(
+    rawSourceMetaRes.value,
+    rawSourceMetaBakRes.value,
+    rawSourceRunRes.value,
+    rawSourceRunBakRes.value,
+  );
+  const sourceMetaOutcome = loadMetaWithBackupReadOnly(snapshotProxy, loadOpts);
+  const sourceRunOutcome = loadRunWithBackupReadOnly(snapshotProxy, loadOpts);
+  const sourceMetaResult = sourceMetaOutcome.result;
+  const sourceRunResult = sourceRunOutcome.result;
 
   const sourceMetaStatus = mapLoadResultStatus(sourceMetaResult);
   const sourceRunStatus = mapLoadResultStatus(sourceRunResult);
@@ -677,8 +792,18 @@ export function copySaveSlot(
     return { ok: false, reason: 'source_unreadable' };
   }
 
-  const rawSourceMeta = sourceMetaResult.status === 'ok' ? rawSourceMetaRes.value : null;
-  const rawSourceRun = sourceRunResult.status === 'ok' ? rawSourceRunRes.value : null;
+  const rawSourceMeta =
+    sourceMetaResult.status === 'ok'
+      ? sourceMetaOutcome.recoveredFromBackup
+        ? rawSourceMetaBakRes.value
+        : rawSourceMetaRes.value
+      : null;
+  const rawSourceRun =
+    sourceRunResult.status === 'ok'
+      ? sourceRunOutcome.recoveredFromBackup
+        ? rawSourceRunBakRes.value
+        : rawSourceRunRes.value
+      : null;
   if (rawSourceMeta === null && rawSourceRun === null) {
     return { ok: false, reason: 'source_empty' };
   }
@@ -717,6 +842,10 @@ export function copySaveSlot(
         continue;
       }
       try {
+        const current = safeGetItem(target, entry.key);
+        if (current.ok && current.value === entry.previous) {
+          continue;
+        }
         if (entry.previous === null) {
           target.removeItem(entry.key);
         } else {
@@ -729,39 +858,48 @@ export function copySaveSlot(
   };
 
   try {
-    if (rawSourceMeta !== null) {
-      target.setItem(targetKeys.metaKey, rawSourceMeta);
-      rollbackEntries.push({ key: targetKeys.metaKey, previous: prevTargetMetaRes.value });
-    }
-    if (rawSourceRun !== null) {
-      target.setItem(targetKeys.runKey, rawSourceRun);
-      rollbackEntries.push({ key: targetKeys.runKey, previous: prevTargetRunRes.value });
-    }
-    if (rawSourceMeta === null && prevTargetMetaRes.value !== null) {
-      target.removeItem(targetKeys.metaKey);
-      rollbackEntries.push({ key: targetKeys.metaKey, previous: prevTargetMetaRes.value });
-    }
-    if (rawSourceRun === null && prevTargetRunRes.value !== null) {
-      target.removeItem(targetKeys.runKey);
-      rollbackEntries.push({ key: targetKeys.runKey, previous: prevTargetRunRes.value });
+    // Crash-safe overwrite order:
+    // 1. Remove stale target `txn` and `.bak` shadows BEFORE touching primaries so a crash
+    //    can never resurrect stale target backups or replay stale target transactions.
+    // 2. Remove absent target primaries (`rawSourceMeta === null` / `rawSourceRun === null`)
+    //    BEFORE writing new primaries so an absent side is cleared first and quota is
+    //    reclaimed before `setItem`, while preserving existing `targetKeys.runKey` intact if
+    //    a permanent write error prevents overwriting it (`failOnSetKey = runKey`).
+    // 3. Record each key in `rollbackEntries` BEFORE mutating it so even a torn write that
+    //    mutates storage before throwing is cleanly restored on rollback.
+    if (prevTargetTxnRes.value !== null) {
+      rollbackEntries.push({ key: targetKeys.txnKey, previous: prevTargetTxnRes.value });
+      target.removeItem(targetKeys.txnKey);
     }
     if (prevTargetMetaBakRes.value !== null) {
-      target.removeItem(targetKeys.metaBackupKey);
       rollbackEntries.push({
         key: targetKeys.metaBackupKey,
         previous: prevTargetMetaBakRes.value,
       });
+      target.removeItem(targetKeys.metaBackupKey);
     }
     if (prevTargetRunBakRes.value !== null) {
-      target.removeItem(targetKeys.runBackupKey);
       rollbackEntries.push({
         key: targetKeys.runBackupKey,
         previous: prevTargetRunBakRes.value,
       });
+      target.removeItem(targetKeys.runBackupKey);
     }
-    if (prevTargetTxnRes.value !== null) {
-      target.removeItem(targetKeys.txnKey);
-      rollbackEntries.push({ key: targetKeys.txnKey, previous: prevTargetTxnRes.value });
+    if (rawSourceMeta === null && prevTargetMetaRes.value !== null) {
+      rollbackEntries.push({ key: targetKeys.metaKey, previous: prevTargetMetaRes.value });
+      target.removeItem(targetKeys.metaKey);
+    }
+    if (rawSourceRun === null && prevTargetRunRes.value !== null) {
+      rollbackEntries.push({ key: targetKeys.runKey, previous: prevTargetRunRes.value });
+      target.removeItem(targetKeys.runKey);
+    }
+    if (rawSourceMeta !== null && prevTargetMetaRes.value !== rawSourceMeta) {
+      rollbackEntries.push({ key: targetKeys.metaKey, previous: prevTargetMetaRes.value });
+      target.setItem(targetKeys.metaKey, rawSourceMeta);
+    }
+    if (rawSourceRun !== null && prevTargetRunRes.value !== rawSourceRun) {
+      rollbackEntries.push({ key: targetKeys.runKey, previous: prevTargetRunRes.value });
+      target.setItem(targetKeys.runKey, rawSourceRun);
     }
   } catch {
     rollback();
@@ -802,12 +940,15 @@ export function deleteSaveSlot(
   }
 
   const keys = getSlotStorageKeys(slotId);
+  // Crash-safe deletion order: remove `txn` and `.bak` shadows BEFORE primaries so a crash
+  // mid-delete can NEVER leave a deleted primary alongside a lingering `.bak` or `txn` that
+  // shadow-backup fallback or boot WAL recovery would erroneously resurrect.
   const candidateKeys: readonly string[] = [
-    keys.metaKey,
-    keys.runKey,
+    keys.txnKey,
     keys.metaBackupKey,
     keys.runBackupKey,
-    keys.txnKey,
+    keys.runKey,
+    keys.metaKey,
   ];
 
   const activeRes = safeGetItem(target, ACTIVE_SAVE_SLOT_KEY);
@@ -893,15 +1034,16 @@ export function switchSaveSlot(
   if (target === null) {
     return { ok: false, reason: 'storage_unavailable' };
   }
-  const previousSlot = getActiveSaveSlot(target);
-  const setResult = setActiveSaveSlot(targetSlot, target);
-  if (!setResult.ok) {
-    return { ok: false, reason: setResult.reason };
+  const previousSlot = readActiveSaveSlotFromTarget(target);
+  try {
+    target.setItem(ACTIVE_SAVE_SLOT_KEY, String(targetSlot));
+  } catch {
+    return { ok: false, reason: 'quota_or_write_error' };
   }
   return {
     ok: true,
     previousSlot,
     activeSlot: targetSlot,
-    scopedStorage: createSlotScopedStorage(target, targetSlot),
+    scopedStorage: buildSlotScopedStorage(target, targetSlot),
   };
 }
