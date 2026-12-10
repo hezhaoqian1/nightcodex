@@ -407,6 +407,7 @@ interface FloatingCallout {
   compactTokens?: string[];
   readonly isLevelUp?: boolean;
   insertionOrder: number;
+  hasRendered?: boolean;
   cachedTextWidth?: number;
   cachedText?: string;
   cachedFont?: string;
@@ -3176,13 +3177,128 @@ export class BattleVfxDirector {
       rect.width > 0 &&
       rect.height > 0
     ) {
+      const nextMinX = rect.x;
+      const nextMaxX = rect.x + rect.width;
+      const nextMinY = rect.y;
+      const nextMaxY = rect.y + rect.height;
+      const boundsChanged =
+        !this.hasRelicSynergyHudBounds ||
+        this.relicSynergyHudMinX !== nextMinX ||
+        this.relicSynergyHudMaxX !== nextMaxX ||
+        this.relicSynergyHudMinY !== nextMinY ||
+        this.relicSynergyHudMaxY !== nextMaxY;
       this.hasRelicSynergyHudBounds = true;
-      this.relicSynergyHudMinX = rect.x;
-      this.relicSynergyHudMaxX = rect.x + rect.width;
-      this.relicSynergyHudMinY = rect.y;
-      this.relicSynergyHudMaxY = rect.y + rect.height;
+      this.relicSynergyHudMinX = nextMinX;
+      this.relicSynergyHudMaxX = nextMaxX;
+      this.relicSynergyHudMinY = nextMinY;
+      this.relicSynergyHudMaxY = nextMaxY;
+      if (boundsChanged && this.callouts.length > 0) {
+        this.repositionFreshCalloutsForRelicSynergyHud();
+      }
     } else {
       this.hasRelicSynergyHudBounds = false;
+    }
+  }
+
+  private repositionFreshCalloutsForRelicSynergyHud(): void {
+    if (!this.hasRelicSynergyHudBounds || this.callouts.length === 0) {
+      return;
+    }
+    const reducedStimulusNow = this.isReducedStimulus();
+    for (let i = 0; i < this.callouts.length; i += 1) {
+      const callout = this.callouts[i];
+      if (
+        callout === undefined ||
+        !Number.isFinite(callout.x) ||
+        !Number.isFinite(callout.y) ||
+        !Number.isFinite(callout.durationMs) ||
+        !Number.isFinite(callout.ageMs) ||
+        callout.durationMs <= 0 ||
+        callout.ageMs + TIME_EPSILON_MS >= callout.durationMs
+      ) {
+        continue;
+      }
+      if (callout.hasRendered === true && callout.ageMs > 50) {
+        continue;
+      }
+      const isLevelUp = callout.isLevelUp === true;
+      if (isLevelUp && this.relicSynergyHudMinY < 400) {
+        continue;
+      }
+      const isMinor = callout.tier === 'minor';
+      const hasEl = callout.element !== null;
+      const popScale = resolveCalloutPopScale(
+        reducedStimulusNow,
+        callout.tier,
+        callout.category,
+        callout.damageKind,
+        callout.effectiveness,
+        callout.fontSize,
+      );
+      const halfW = estimateCalloutHalfW(
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        popScale,
+        isMinor,
+      );
+      const halfH = estimateCalloutHalfH(
+        callout.fontSize,
+        callout.banner,
+        popScale,
+        isMinor,
+        hasEl,
+      );
+      const baseHalfW = estimateCalloutHalfW(
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        1,
+        isMinor,
+      );
+      const baseHalfH = estimateCalloutHalfH(
+        callout.fontSize,
+        callout.banner,
+        1,
+        isMinor,
+        hasEl,
+      );
+      this.refreshHudSampleCache(callout.durationMs, popScale);
+      if (
+        !this.intersectsRelicSynergyHud(
+          callout.x,
+          callout.y,
+          halfW,
+          halfH,
+          baseHalfW,
+          baseHalfH,
+          isLevelUp,
+        )
+      ) {
+        continue;
+      }
+      const resolved = this.findClearPosition(
+        callout.x,
+        callout.y,
+        halfW,
+        halfH,
+        i,
+        callout.ageMs,
+        callout.text,
+        callout.fontSize,
+        hasEl,
+        callout.banner,
+        callout.anchorX,
+        popScale,
+        callout.durationMs,
+        isLevelUp,
+        reducedStimulusNow,
+        isMinor,
+      );
+      callout.x = resolved.x;
+      callout.y = resolved.y;
     }
   }
 
@@ -7808,14 +7924,59 @@ export class BattleVfxDirector {
   }
 
   private refreshHudSampleCache(totalMs: number, popScale: number): void {
+    const safeTotalMs = Number.isFinite(totalMs) && totalMs > 0 ? totalMs : 0;
+    const hudSampleOffsetY = this.hudSampleOffsetY;
+    const hudSampleUsePop = this.hudSampleUsePop;
+    const lastIdx = CALLOUT_SAMPLE_COUNT - 1;
+    for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
+      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
+      const clampedDt = sIdx === lastIdx ? safeTotalMs : dt < safeTotalMs ? dt : safeTotalMs;
+      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, safeTotalMs);
+      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.01 ? 1 : 0;
+    }
+  }
+
+  private intersectsRelicSynergyHud(
+    candX: number,
+    candY: number,
+    halfW: number,
+    halfH: number,
+    baseHalfW: number,
+    baseHalfH: number,
+    isLevelUp: boolean,
+  ): boolean {
+    if (!this.hasRelicSynergyHudBounds || (isLevelUp && this.relicSynergyHudMinY < 400)) {
+      return false;
+    }
+    const minX = this.relicSynergyHudMinX - 4;
+    const maxX = this.relicSynergyHudMaxX + 4;
+    const minY = this.relicSynergyHudMinY - 4;
+    const maxY = this.relicSynergyHudMaxY + 4;
+    if (candX + halfW <= minX || candX - halfW >= maxX) {
+      return false;
+    }
     const hudSampleOffsetY = this.hudSampleOffsetY;
     const hudSampleUsePop = this.hudSampleUsePop;
     for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
-      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
-      const clampedDt = dt < totalMs ? dt : totalMs;
-      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, totalMs);
-      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.01 ? 1 : 0;
+      const drawY = candY + hudSampleOffsetY[sIdx]!;
+      const usePop = hudSampleUsePop[sIdx] === 1;
+      const effHalfW = usePop ? halfW : baseHalfW;
+      const effHalfH = usePop ? halfH : baseHalfH;
+      const topY = drawY - effHalfH;
+      const botY = drawY + effHalfH;
+      if (
+        candX + effHalfW > minX &&
+        candX - effHalfW < maxX &&
+        botY > minY &&
+        topY < maxY
+      ) {
+        return true;
+      }
     }
+    const endOffsetY = hudSampleOffsetY[CALLOUT_SAMPLE_COUNT - 1]!;
+    const endTopY = candY + endOffsetY - baseHalfH;
+    const endBotY = candY + baseHalfH;
+    return endBotY > minY && endTopY < maxY;
   }
 
   private intersectsHudExclusion(
@@ -7827,6 +7988,21 @@ export class BattleVfxDirector {
     baseHalfH: number,
     isLevelUp: boolean,
   ): boolean {
+    // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
+    // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
+    if (
+      this.intersectsRelicSynergyHud(
+        candX,
+        candY,
+        halfW,
+        halfH,
+        baseHalfW,
+        baseHalfH,
+        isLevelUp,
+      )
+    ) {
+      return true;
+    }
     const hudSampleOffsetY = this.hudSampleOffsetY;
     const hudSampleUsePop = this.hudSampleUsePop;
     for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
@@ -7841,18 +8017,6 @@ export class BattleVfxDirector {
       }
       // Never overlap top-left .nc-whisper-bar (x: 16..426, y: 58..84 + safety margin)
       if (candX - effHalfW < 436 && topY < 90) {
-        return true;
-      }
-      // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
-      // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
-      if (
-        this.hasRelicSynergyHudBounds &&
-        (!isLevelUp || this.relicSynergyHudMinY >= 400) &&
-        candX + effHalfW > this.relicSynergyHudMinX - 4 &&
-        candX - effHalfW < this.relicSynergyHudMaxX + 4 &&
-        botY > this.relicSynergyHudMinY - 4 &&
-        topY < this.relicSynergyHudMaxY + 4
-      ) {
         return true;
       }
       if (isLevelUp) {
@@ -9157,6 +9321,7 @@ export class BattleVfxDirector {
       ...(compactTokens !== undefined ? { compactTokens } : {}),
       isLevelUp: meta?.isLevelUp === true,
       insertionOrder,
+      hasRendered: false,
     };
 
     if (this.calloutClarity) {
@@ -13866,6 +14031,7 @@ export class BattleVfxDirector {
     ) {
       return;
     }
+    callout.hasRendered = true;
 
     const isMinor = callout.tier === 'minor';
     const isLevelUpMinor = isMinor && callout.isLevelUp === true;
