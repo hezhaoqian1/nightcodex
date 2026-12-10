@@ -48,11 +48,16 @@ interface RecordingCtx {
   readonly ctx: CanvasRenderingContext2D;
   readonly texts: string[];
   readonly calls: Array<{ readonly text: string; readonly font: string; readonly maxWidth: number | undefined }>;
+  readonly rotatedOrigins: Array<{ readonly x: number; readonly y: number }>;
 }
 
 function createRecordingCanvasCtx(): RecordingCtx {
   const texts: string[] = [];
   const calls: Array<{ readonly text: string; readonly font: string; readonly maxWidth: number | undefined }> = [];
+  const rotatedOrigins: Array<{ readonly x: number; readonly y: number }> = [];
+  const transformStack: Array<{ readonly tx: number; readonly ty: number }> = [];
+  let tx = 0;
+  let ty = 0;
   const noop = (): void => {};
   const grad = { addColorStop: noop };
   const raw = {
@@ -66,11 +71,24 @@ function createRecordingCanvasCtx(): RecordingCtx {
     globalAlpha: 1,
     fillStyle: '#0E1422',
     strokeStyle: '#0E1422',
-    save: noop,
-    restore: noop,
-    translate: noop,
+    save: () => {
+      transformStack.push({ tx, ty });
+    },
+    restore: () => {
+      const prev = transformStack.pop();
+      if (prev !== undefined) {
+        tx = prev.tx;
+        ty = prev.ty;
+      }
+    },
+    translate: (dx: number, dy: number) => {
+      tx += dx;
+      ty += dy;
+    },
     scale: noop,
-    rotate: noop,
+    rotate: () => {
+      rotatedOrigins.push({ x: tx, y: ty });
+    },
     beginPath: noop,
     closePath: noop,
     clip: noop,
@@ -98,7 +116,7 @@ function createRecordingCanvasCtx(): RecordingCtx {
       calls.push({ text, font: raw.font, maxWidth });
     },
   };
-  return { ctx: raw as unknown as CanvasRenderingContext2D, texts, calls };
+  return { ctx: raw as unknown as CanvasRenderingContext2D, texts, calls, rotatedOrigins };
 }
 
 function makeSampleBossHudView(): BossStageHudView {
@@ -550,6 +568,88 @@ describe('R14 Track C: [R84-3] Minimal Stub Guard, Frame-0 Warmup Pass Split, Ou
       defeatedNow: true,
       hasEotKill: true,
     });
-    expect(coalescedAndEot).toEqual({ phaseWaitMs: 320, phase3WaitMs: 120, defeatWaitMs: 580 });
+    expect(coalescedAndEot).toEqual({ phaseWaitMs: 420, phase3WaitMs: 100, defeatWaitMs: 580 });
+  });
+
+  it('6. [FX-AUD-F6][P2]: BossStageDirector.trimShards trims indices >= cap first so reducedStimulus bursts survive and render at new burst coordinates', () => {
+    // Repro A: full-mode 16-shard burst (slots 0..15) -> setReducedStimulus(true) (cap 6) -> new reducedStimulus burst
+    const dir = new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+    dir.triggerBossDefeated({
+      isFinalBoss: true,
+      archetypeId: 'f5_abyss_fume',
+      maxPhases: 3,
+      outcome: 'slain',
+      bossName: '双瘴渊主 · 瘴蚀兽',
+      rewardSummary: '',
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+    });
+    expect(dir.getActiveShardCount()).toBe(16);
+    dir.update(40);
+    expect(dir.getActiveShardCount()).toBe(16);
+
+    dir.setReducedStimulus(true);
+    expect(dir.getActiveShardCount()).toBe(6);
+
+    // Spawn 6 brand-new shards far from the old defeat burst center (640, 316.8)
+    const newBurstPos = { x: 180, y: 180 };
+    dir.triggerChargeInterrupt({
+      ultimateName: '破晓毒渊',
+      selfDamage: 12,
+      bossPos: newBurstPos,
+      seed: 77,
+    });
+    expect(dir.getActiveShardCount()).toBe(6);
+
+    const rec = createRecordingCanvasCtx();
+    dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(rec.rotatedOrigins).toHaveLength(6);
+    for (const pt of rec.rotatedOrigins) {
+      const dist = Math.hypot(pt.x - newBurstPos.x, pt.y - newBurstPos.y);
+      expect(
+        dist,
+        `brand-new reducedStimulus shard must render near (${newBurstPos.x}, ${newBurstPos.y}), got (${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`,
+      ).toBeLessThan(12);
+    }
+
+    // Repro B: surviving high-index shards (>= 6) when toggling reducedStimulus while activeShards <= 6
+    const dirHigh = new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+    dirHigh.triggerPhaseChange({
+      fromPhase: 1,
+      toPhase: 2,
+      phaseTitle: '浊潮返噬',
+      detailTag: '护盾 +40',
+      bossPos: { x: 960, y: 420 },
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      seed: 19,
+    });
+    // Advance past max durMs of early slots 0..5 (520 * 1.18 = 613.6ms) while high-index slots >= 6 (durMs up to 731.6ms) remain active
+    dirHigh.update(620);
+    const highSurvivors = dirHigh.getActiveShardCount();
+    expect(highSurvivors).toBeGreaterThan(0);
+    expect(highSurvivors).toBeLessThanOrEqual(6);
+
+    dirHigh.setReducedStimulus(true);
+    expect(dirHigh.getActiveShardCount()).toBe(highSurvivors);
+
+    dirHigh.triggerChargeInterrupt({
+      ultimateName: '破晓毒渊',
+      selfDamage: 12,
+      bossPos: newBurstPos,
+      seed: 88,
+    });
+    expect(dirHigh.getActiveShardCount()).toBe(6);
+
+    const recHigh = createRecordingCanvasCtx();
+    dirHigh.drawOverlay(recHigh.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recHigh.rotatedOrigins).toHaveLength(6);
+    for (const pt of recHigh.rotatedOrigins) {
+      const dist = Math.hypot(pt.x - newBurstPos.x, pt.y - newBurstPos.y);
+      expect(
+        dist,
+        `new reducedStimulus shards must displace high-index survivors instead of being killed by trimShards(6), got (${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`,
+      ).toBeLessThan(12);
+    }
   });
 });
