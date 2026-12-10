@@ -978,9 +978,20 @@ function strokeRectSafe(
 }
 
 function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
-  return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-    ? clamp(ctx.globalAlpha, 0, 1)
-    : 1;
+  try {
+    const raw = ctx.globalAlpha;
+    return typeof raw === 'number' && Number.isFinite(raw) ? clamp(raw, 0, 1) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function writeBaseAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): void {
+  try {
+    ctx.globalAlpha = Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
+  } catch {
+    // Degrade cleanly on read-only/restricted Canvas2D mock contexts without leaking ctx.save().
+  }
 }
 
 const MAX_TEXT_WIDTH_CACHE = 256;
@@ -4575,6 +4586,52 @@ export class BattleVfxDirector {
     return false;
   }
 
+  private hasActiveDrawableParticles(): boolean {
+    if (this.activeParticleCount === 0 || this.reducedMotion) {
+      return false;
+    }
+    for (let i = 0; i < this.particleCapacity; i += 1) {
+      const p = this.particles[i];
+      if (
+        p !== undefined &&
+        p.active &&
+        p.ageMs >= 0 &&
+        p.durationMs > 0 &&
+        p.ageMs + TIME_EPSILON_MS < p.durationMs
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasActiveOverlayWork(): boolean {
+    for (let i = 0; i < this.callouts.length; i += 1) {
+      const callout = this.callouts[i];
+      if (
+        callout !== undefined &&
+        callout.ageMs >= 0 &&
+        callout.durationMs > 0 &&
+        callout.ageMs + TIME_EPSILON_MS < callout.durationMs
+      ) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.stageEffects.length; i += 1) {
+      const effect = this.stageEffects[i];
+      if (
+        effect !== undefined &&
+        effect.ageMs >= 0 &&
+        effect.durationMs > 0 &&
+        effect.ageMs + TIME_EPSILON_MS < effect.durationMs &&
+        effect.kind === 'boss_intro'
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public draw(
     ctx: CanvasRenderingContext2D,
     width: number,
@@ -4585,32 +4642,58 @@ export class BattleVfxDirector {
       return;
     }
     const hasFullLayerContext = hasVfxCanvasContext(ctx, layer);
-    // Preserve explicit polygonal water-ripple fallback in drawDefeatRing (plus arc-free
-    // pooled particles and overlay pass on 'all') when ctx.arc is omitted on a 'world' or
-    // 'all' context that still provides ctx.ellipse + path ops (and fillRect for 'all').
-    const canDrawArcFreeDefeatRing =
-      !hasFullLayerContext &&
-      (layer === 'world' || (layer === 'all' && typeof ctx.fillRect === 'function')) &&
-      hasVfxPathOps(ctx) &&
-      typeof ctx.ellipse === 'function' &&
-      this.hasActiveDefeatRing();
-    if (!hasFullLayerContext && !canDrawArcFreeDefeatRing) {
-      return;
+    const hasArcFreeWorld = hasVfxPathOps(ctx) && typeof ctx.ellipse === 'function';
+    const hasOverlay = typeof ctx.fillRect === 'function';
+    const hasArcFreeOverlay =
+      hasOverlay &&
+      (typeof ctx.fillText === 'function' || typeof ctx.strokeText === 'function');
+
+    // Decouple arc-free world capability (ellipse + path ops) from overlay capability
+    // (fillRect + text ops) so layer='all' on omitArc contexts keeps rendering active
+    // callouts, boss_intro, and remaining arc-free particles after defeat_ring expires
+    // or when no defeat_ring was triggered, while preserving strict 0-save() early
+    // returns for missing-fillRect, idle, and minimal geometry-only stubs.
+    let canDrawArcFreeWorldPass = false;
+    let canDrawArcFreeOverlayPass = false;
+    if (!hasFullLayerContext) {
+      if (layer === 'world') {
+        if (hasArcFreeWorld && this.hasActiveDefeatRing()) {
+          canDrawArcFreeWorldPass = true;
+        }
+      } else if (layer === 'all' && hasOverlay) {
+        const hasDefeatRing = hasArcFreeWorld && this.hasActiveDefeatRing();
+        const hasOverlayWork = hasArcFreeOverlay && this.hasActiveOverlayWork();
+        const hasParticleWork =
+          hasArcFreeWorld && hasArcFreeOverlay && this.hasActiveDrawableParticles();
+        if (hasDefeatRing || hasOverlayWork || hasParticleWork) {
+          canDrawArcFreeWorldPass = hasArcFreeWorld && (hasDefeatRing || hasParticleWork);
+          canDrawArcFreeOverlayPass = hasOverlay;
+        }
+      }
+      if (!canDrawArcFreeWorldPass && !canDrawArcFreeOverlayPass) {
+        return;
+      }
     }
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
 
+    const drawWorldPass =
+      (layer === 'all' || layer === 'world') && (hasFullLayerContext || canDrawArcFreeWorldPass);
+    const drawOverlayPass =
+      (layer === 'all' || layer === 'overlay') &&
+      (hasFullLayerContext || canDrawArcFreeOverlayPass);
+
     ctx.save();
     try {
-      if (layer === 'all' || layer === 'world') {
+      if (drawWorldPass) {
         // 1. Ground & mid-stage geometric effects (excluding full-screen boss intro)
         for (let i = 0; i < this.stageEffects.length; i++) {
           const effect = this.stageEffects[i];
           if (effect === undefined || effect.ageMs < 0) {
             continue;
           }
-          if (canDrawArcFreeDefeatRing && effect.kind !== 'defeat_ring') {
+          if (!hasFullLayerContext && effect.kind !== 'defeat_ring') {
             continue;
           }
           if (effect.kind !== 'boss_intro') {
@@ -4622,7 +4705,7 @@ export class BattleVfxDirector {
         this.drawParticles(ctx);
       }
 
-      if (layer === 'all' || layer === 'overlay') {
+      if (drawOverlayPass) {
         // 3. Floating numeric / status callouts (clamped inside viewport safe padding)
         if (
           this.calloutBudgetDirty &&
@@ -9593,7 +9676,7 @@ export class BattleVfxDirector {
 
       ctx.save();
       try {
-        ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+        writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
         switch (p.kind) {
         case 'diamond':
@@ -9843,7 +9926,7 @@ export class BattleVfxDirector {
             assertNever(p.kind);
         }
       } finally {
-        ctx.globalAlpha = baseAlpha;
+        writeBaseAlphaSafe(ctx, baseAlpha);
         ctx.restore();
       }
     }
@@ -10044,6 +10127,7 @@ export class BattleVfxDirector {
 
     if (isCrit) {
       this.drawCritImpactOverlay(ctx, effect, t, e, alpha, elemOpts);
+      this.drawCritBreakthroughSlash(ctx, effect, t, e, alpha, elemOpts);
     } else if (effect.isHeavy && effect.isDisadvantage !== true) {
       // Crisp 4-point star-diamond impact spark on advantage/ultimate hits
       // (stroke-only in reducedMotion or governor-suppressed flare, attenuated in reducedStimulus)
@@ -10537,6 +10621,179 @@ export class BattleVfxDirector {
     }
   }
 
+  private drawCritBreakthroughSlash(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    t: number,
+    e: number,
+    alpha: number,
+    opts: ElementalDrawOptions,
+  ): void {
+    // Moment F: Asymmetric piercing breakthrough long slash + counter-diagonal fracture + 3 outward back-side sparks.
+    // Strictly gated to full unsuppressed mode (!rm && !rs && !suppressFlare), pure stroke() (0 ctx.fill() so
+    // comfortFills === fullFills holds 100%), zero temporary allocations, zero blur glow, hard front/back HUD caps.
+    const rm = opts.reducedMotion;
+    const rs = opts.reducedStimulus;
+    const suppressFlare = effect.suppressCoreFlare === true;
+    if (rm || rs || suppressFlare) {
+      return;
+    }
+
+    const s = effect.scale;
+    if (
+      !Number.isFinite(s) ||
+      s <= 0 ||
+      !Number.isFinite(t) ||
+      t < 0 ||
+      t >= 0.58 ||
+      !Number.isFinite(e) ||
+      !Number.isFinite(alpha) ||
+      alpha <= 0.01
+    ) {
+      return;
+    }
+
+    // Crisp kinetic impact snap window (holds peak across hitstop/recoil t <= 0.24, smoothly dissipates by t = 0.58)
+    const fadeU = t <= 0.24 ? 0 : clamp((t - 0.24) / 0.34, 0, 1);
+    const slashAlpha = clamp(alpha, 0, 1) * (1 - fadeU * fadeU);
+    if (!Number.isFinite(slashAlpha) || slashAlpha <= 0.01) {
+      return;
+    }
+
+    const safeE = clamp(e, 0, 1);
+    const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const maxOuterR = backRow ? 44 : 68;
+    const outerRingR = Math.min(maxOuterR, (34 + 66 * safeE) * s);
+    const safeAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const dirSign = Math.cos(safeAngle) >= 0 ? 1 : -1;
+    const accentColor = effect.secondaryColor || PALETTE.amberPrimary;
+    const widthDecay = 1 - t * 0.45;
+
+    // 1. Asymmetric piercing breakthrough long slash (collinear through origin, shallow diagonal tilt)
+    const entryReach = backRow ? Math.min(50, 40 * s) : Math.min(78, 62 * s);
+    const exitReach = backRow
+      ? Math.min(76, (56 + 20 * safeE) * s)
+      : Math.min(122, (88 + 34 * safeE) * s);
+    const mainMaxY = backRow ? 34 : 58;
+    const mainX0 = -dirSign * entryReach;
+    const mainY0 = -Math.min(mainMaxY, entryReach * 0.38);
+    const mainX1 = dirSign * exitReach;
+    const mainY1 = Math.min(mainMaxY, exitReach * 0.38);
+
+    // 2. Counter-diagonal secondary fracture short slash
+    const crossReach = backRow ? Math.min(48, 40 * s) : Math.min(76, 62 * s);
+    const crossMaxY = backRow ? 36 : 60;
+    const crossX0 = -dirSign * crossReach;
+    const crossY0 = Math.min(crossMaxY, crossReach * 0.72);
+    const crossX1 = dirSign * crossReach;
+    const crossY1 = -crossY0;
+
+    // 3. Three piercing back-side outward-flung spark trails (1.45x..1.85x outerRingR, zero temporary allocations)
+    const sparkMaxY = backRow ? 38 : 62;
+    const sp0Cos = Math.cos(-0.44);
+    const sp0Sin = Math.sin(-0.44);
+    const sp0R0 = outerRingR * (1.02 + 0.08 * safeE);
+    const sp0R1 = outerRingR * (1.46 + 0.16 * safeE);
+    const sp0X0 = dirSign * sp0Cos * sp0R0;
+    const sp0Y0 = clamp(sp0Sin * sp0R0, -sparkMaxY, sparkMaxY);
+    const sp0X1 = dirSign * sp0Cos * sp0R1;
+    const sp0Y1 = clamp(sp0Sin * sp0R1, -sparkMaxY, sparkMaxY);
+
+    const sp1Cos = Math.cos(-0.1);
+    const sp1Sin = Math.sin(-0.1);
+    const sp1R0 = outerRingR * (1.06 + 0.1 * safeE);
+    const sp1R1 = outerRingR * (1.58 + 0.27 * safeE);
+    const sp1X0 = dirSign * sp1Cos * sp1R0;
+    const sp1Y0 = clamp(sp1Sin * sp1R0, -sparkMaxY, sparkMaxY);
+    const sp1X1 = dirSign * sp1Cos * sp1R1;
+    const sp1Y1 = clamp(sp1Sin * sp1R1, -sparkMaxY, sparkMaxY);
+
+    const sp2Cos = Math.cos(0.5);
+    const sp2Sin = Math.sin(0.5);
+    const sp2R0 = outerRingR * (1.0 + 0.08 * safeE);
+    const sp2R1 = outerRingR * (1.45 + 0.2 * safeE);
+    const sp2X0 = dirSign * sp2Cos * sp2R0;
+    const sp2Y0 = clamp(sp2Sin * sp2R0, -sparkMaxY, sparkMaxY);
+    const sp2X1 = dirSign * sp2Cos * sp2R1;
+    const sp2Y1 = clamp(sp2Sin * sp2R1, -sparkMaxY, sparkMaxY);
+
+    ctx.save();
+    try {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'miter';
+
+      // A. Counter-diagonal cross fracture short slash (inkDeep backing -> secondaryColor sharp edge)
+      ctx.beginPath();
+      ctx.moveTo(crossX0, crossY0);
+      ctx.lineTo(crossX1, crossY1);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.84);
+      ctx.lineWidth = Math.max(2.4, (backRow ? 3.8 : 5.2) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(crossX0, crossY0);
+      ctx.lineTo(crossX1, crossY1);
+      ctx.strokeStyle = withAlpha(accentColor, slashAlpha * 0.92);
+      ctx.lineWidth = Math.max(1.2, (backRow ? 1.9 : 2.6) * widthDecay);
+      ctx.stroke();
+
+      // B. Three back-side outward-flung spark trails (inkDeep backing -> amberBright flank pair + accent jet)
+      ctx.beginPath();
+      ctx.moveTo(sp0X0, sp0Y0);
+      ctx.lineTo(sp0X1, sp0Y1);
+      ctx.moveTo(sp1X0, sp1Y0);
+      ctx.lineTo(sp1X1, sp1Y1);
+      ctx.moveTo(sp2X0, sp2Y0);
+      ctx.lineTo(sp2X1, sp2Y1);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.86);
+      ctx.lineWidth = Math.max(2.0, (backRow ? 3.2 : 4.2) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(sp0X0, sp0Y0);
+      ctx.lineTo(sp0X1, sp0Y1);
+      ctx.moveTo(sp2X0, sp2Y0);
+      ctx.lineTo(sp2X1, sp2Y1);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, slashAlpha * 0.95);
+      ctx.lineWidth = Math.max(1.1, (backRow ? 1.6 : 2.2) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(sp1X0, sp1Y0);
+      ctx.lineTo(sp1X1, sp1Y1);
+      ctx.strokeStyle = withAlpha(accentColor, slashAlpha * 0.95);
+      ctx.lineWidth = Math.max(1.2, (backRow ? 1.8 : 2.4) * widthDecay);
+      ctx.stroke();
+
+      // C. Primary asymmetric piercing breakthrough long slash (inkDeep -> amberBright -> warm ivory hot core)
+      ctx.beginPath();
+      ctx.moveTo(mainX0, mainY0);
+      ctx.lineTo(mainX1, mainY1);
+      ctx.strokeStyle = withAlpha(PALETTE.inkDeep, slashAlpha * 0.9);
+      ctx.lineWidth = Math.max(3.6, (backRow ? 5.6 : 7.8) * widthDecay);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(mainX0, mainY0);
+      ctx.lineTo(mainX1, mainY1);
+      ctx.strokeStyle = withAlpha(PALETTE.amberBright, slashAlpha * 0.96);
+      ctx.lineWidth = Math.max(2.0, (backRow ? 3.2 : 4.4) * widthDecay);
+      ctx.stroke();
+
+      const slashIvoryAlpha = resolveIvoryAlpha(slashAlpha * 0.94, opts);
+      if (slashIvoryAlpha > 0.005) {
+        ctx.beginPath();
+        ctx.moveTo(mainX0 * 0.88, mainY0 * 0.88);
+        ctx.lineTo(mainX1 * 0.92, mainY1 * 0.92);
+        ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, slashIvoryAlpha);
+        ctx.lineWidth = Math.max(1.0, (backRow ? 1.3 : 1.8) * widthDecay);
+        ctx.stroke();
+      }
+    } finally {
+      ctx.restore();
+    }
+  }
+
   private drawImpactFlash(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
     // Photosensitivity redline: suppress target flash strobe completely in reducedMotion
     if (
@@ -10585,13 +10842,13 @@ export class BattleVfxDirector {
           ctx.save();
           try {
             ctx.scale(safeCoreR, safeCoreR);
-            ctx.globalAlpha = clamp(prevAlpha * alpha, 0, 1);
+            writeBaseAlphaSafe(ctx, prevAlpha * alpha);
             ctx.beginPath();
             ctx.arc(0, 0, 1, 0, Math.PI * 2);
             ctx.fillStyle = grad;
             ctx.fill();
           } finally {
-            ctx.globalAlpha = prevAlpha;
+            writeBaseAlphaSafe(ctx, prevAlpha);
             ctx.restore();
           }
         } else {
@@ -11552,7 +11809,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
       // 1. Concentric hexagonal jade shield ripple (flat-top hex matching statusAura shield)
       ctx.beginPath();
@@ -11658,7 +11915,7 @@ export class BattleVfxDirector {
         }
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -11908,7 +12165,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, curY);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
       ctx.lineJoin = 'miter';
       ctx.lineCap = 'square';
 
@@ -11957,7 +12214,7 @@ export class BattleVfxDirector {
         );
         const accentY = Math.min(r * 0.72, 9.5 * s);
         const wingAlpha = suppressFlare ? Math.min(0.45, alpha * 0.5) : alpha * 0.88;
-        ctx.globalAlpha = clamp(baseAlpha * wingAlpha, 0, 1);
+        writeBaseAlphaSafe(ctx, baseAlpha * wingAlpha);
         ctx.lineWidth = Math.max(1.1, 1.55 * (1 - dropT * 0.15));
         ctx.lineCap = 'butt';
         ctx.lineJoin = 'miter';
@@ -11973,7 +12230,7 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -12022,7 +12279,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
       ctx.lineCap = 'round';
 
       // Fractured twin C-crescent acid arcs echoing corrode clan silhouette
@@ -12088,7 +12345,7 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -12133,7 +12390,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, curY);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
       // Chamfered square stone seal stamp frame (hoisted module helper, stroke-only in reducedMotion)
       traceChamferedSquare(ctx, half, cham);
@@ -12185,7 +12442,7 @@ export class BattleVfxDirector {
         ctx.stroke();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -13059,7 +13316,7 @@ export class BattleVfxDirector {
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeBaseAlphaSafe(ctx, baseAlpha * alpha);
 
       // Three concentric jade-and-amber resonance shockwaves (static calm rings in reducedMotion/reducedStimulus,
       // drawn in unscaled world space with strict back-row & front-row HUD clearance caps)
@@ -13226,7 +13483,7 @@ export class BattleVfxDirector {
         ctx.restore();
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
 
@@ -13255,7 +13512,7 @@ export class BattleVfxDirector {
         ctx.save();
         try {
           ctx.translate(effect.auxX, effect.auxY);
-          ctx.globalAlpha = clamp(baseAlpha * arrivalAlpha, 0, 1);
+          writeBaseAlphaSafe(ctx, baseAlpha * arrivalAlpha);
 
           ctx.beginPath();
           ctx.arc(0, 0, r1, 0, Math.PI * 2);
@@ -13275,7 +13532,7 @@ export class BattleVfxDirector {
           ctx.lineWidth = 1.4;
           ctx.stroke();
         } finally {
-          ctx.globalAlpha = baseAlpha;
+          writeBaseAlphaSafe(ctx, baseAlpha);
           ctx.restore();
         }
       }
@@ -13391,10 +13648,7 @@ export class BattleVfxDirector {
     }
 
     if (vignetteAlpha > 0.005) {
-      const vignetteBaseAlpha =
-        typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-          ? clamp(ctx.globalAlpha, 0, 1)
-          : 1;
+      const vignetteBaseAlpha = readBaseAlpha(ctx);
       ctx.save();
       try {
         let drewCached = false;
@@ -13412,7 +13666,7 @@ export class BattleVfxDirector {
             typeof ctx.drawImage === 'function'
           ) {
             const cachedVignette = this.bossVignetteCache;
-            ctx.globalAlpha = clamp(vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1), 0, 1);
+            writeBaseAlphaSafe(ctx, vignetteBaseAlpha * clamp(vignetteAlpha / 0.72, 0, 1));
             try {
               ctx.drawImage(cachedVignette.canvas, 0, 0);
               this.vignetteOffscreenFailures = 0;
@@ -13423,7 +13677,7 @@ export class BattleVfxDirector {
               }
               this.recordVignetteOffscreenFailure(false);
               zeroCanvasSafe(cachedVignette.canvas);
-              ctx.globalAlpha = vignetteBaseAlpha;
+              writeBaseAlphaSafe(ctx, vignetteBaseAlpha);
               drewCached = false;
             }
           }
@@ -13453,7 +13707,7 @@ export class BattleVfxDirector {
           ctx.fillRect(0, 0, width, height);
         }
       } finally {
-        ctx.globalAlpha = vignetteBaseAlpha;
+        writeBaseAlphaSafe(ctx, vignetteBaseAlpha);
         ctx.restore();
       }
     }
@@ -13486,13 +13740,10 @@ export class BattleVfxDirector {
     const bandWidth = width * unfold;
     const bandLeft = (width - bandWidth) * 0.5;
 
-    const bandBaseAlpha =
-      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-        ? clamp(ctx.globalAlpha, 0, 1)
-        : 1;
+    const bandBaseAlpha = readBaseAlpha(ctx);
     ctx.save();
     try {
-      ctx.globalAlpha = clamp(bandBaseAlpha * bandAlpha, 0, 1);
+      writeBaseAlphaSafe(ctx, bandBaseAlpha * bandAlpha);
 
       // 86% bgAbyss ink band
       ctx.fillStyle = withAlpha(PALETTE.bgAbyss, 0.86);
@@ -13587,7 +13838,7 @@ export class BattleVfxDirector {
       const maxTitleW = Math.max(40, width - VIEWPORT.safePadding * 2);
       drawOutlinedText(ctx, effect.label, cx, titleY, PALETTE.textPrimary, 4.5, maxTitleW);
     } finally {
-      ctx.globalAlpha = bandBaseAlpha;
+      writeBaseAlphaSafe(ctx, bandBaseAlpha);
       ctx.restore();
     }
   }
@@ -13732,15 +13983,12 @@ export class BattleVfxDirector {
           : Math.max(4.4, fontSize * 0.24);
     const font = callout.font;
 
-    const baseAlpha =
-      typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-        ? clamp(ctx.globalAlpha, 0, 1)
-        : 1;
+    const baseAlpha = readBaseAlpha(ctx);
     const composedAlpha = clamp(baseAlpha * alpha, 0, 1);
 
     ctx.save();
     try {
-      ctx.globalAlpha = composedAlpha;
+      writeBaseAlphaSafe(ctx, composedAlpha);
       const fontApplied = applyFontSafe(ctx, font);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -13818,7 +14066,7 @@ export class BattleVfxDirector {
 
         if (isSubtleMinor) {
           // Boost dark-abyss contrast bed behind minor clarity tags while keeping locked text alpha intact
-          ctx.globalAlpha = clamp(baseAlpha * clamp(alpha * 1.62, 0, 0.94), 0, 1);
+          writeBaseAlphaSafe(ctx, baseAlpha * clamp(alpha * 1.62, 0, 0.94));
         }
         ctx.fillStyle = withAlpha(
           PALETTE.bgAbyss,
@@ -13877,7 +14125,7 @@ export class BattleVfxDirector {
           ctx.fillRect(-pillHalfW, -pillHalfH, pillHalfW * 2, pillHalfH * 2);
         }
         if (isSubtleMinor) {
-          ctx.globalAlpha = composedAlpha;
+          writeBaseAlphaSafe(ctx, composedAlpha);
         }
       }
 
@@ -13910,7 +14158,7 @@ export class BattleVfxDirector {
         drawOutlinedText(ctx, callout.text, 0, 0, callout.color, strokeWidth, maxTextW);
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeBaseAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }

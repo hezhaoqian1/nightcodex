@@ -610,7 +610,13 @@ export function mountVaultOfferModal(
             ? focusables.length - 1
             : 0
           : (curIdx + delta + focusables.length) % focusables.length;
-      focusElementSafely(focusables[nextIdx]);
+      const targetBtn = focusables[nextIdx];
+      if (targetBtn) {
+        focusElementSafely(targetBtn);
+        if (focusables.length > 1 || targetBtn !== active) {
+          callbacks.onUiSound?.('focus');
+        }
+      }
       return;
     }
 

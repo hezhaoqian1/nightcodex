@@ -2956,7 +2956,7 @@ export function mountHud(
     if (mixerOpen === nextOpen) {
       return;
     }
-    if (nextOpen && hasOtherVisibleDialog()) {
+    if (nextOpen && (hasOtherVisibleDialog() || handlers?.isGlobalHotkeyBlocked?.('m') === true)) {
       return;
     }
     mixerOpen = nextOpen;

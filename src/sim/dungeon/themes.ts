@@ -5009,7 +5009,29 @@ export function createSteleBraziers(floor: DungeonFloor): readonly SteleBrazierN
       bestTriple.length === STELE_BRAZIER_MAX_COUNT &&
       tripleScore.minPairDist >= STELE_BRAZIER_MIN_TRIPLE_SEPARATION
     ) {
-      selected = bestTriple;
+      const hasAlertableEncounters = alertableEncounterPositions.length > 0;
+      const hasPreventableTripleFlaw =
+        tripleScore.doorwayCount > 0 ||
+        tripleScore.ambushCount > 0 ||
+        (hasAlertableEncounters && tripleScore.freebieCount > 0);
+      if (hasPreventableTripleFlaw) {
+        const bestPair = selectBestSteleBrazierSubset(roomCandidates, 2);
+        const pairScore =
+          bestPair.length === 2
+            ? scoreSteleBrazierSubset(bestPair, false)
+            : null;
+        const pairReducesPreventableFlaw =
+          pairScore !== null &&
+          pairScore.doorwayCount <= tripleScore.doorwayCount &&
+          pairScore.ambushCount <= tripleScore.ambushCount &&
+          (pairScore.doorwayCount < tripleScore.doorwayCount ||
+            pairScore.ambushCount < tripleScore.ambushCount ||
+            (hasAlertableEncounters &&
+              pairScore.freebieCount < tripleScore.freebieCount));
+        selected = pairReducesPreventableFlaw ? bestPair : bestTriple;
+      } else {
+        selected = bestTriple;
+      }
     } else {
       selected = selectBestSteleBrazierSubset(roomCandidates, 2);
     }

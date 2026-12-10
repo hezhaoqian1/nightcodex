@@ -66,6 +66,7 @@ import {
   type DungeonRenderCell,
   type DungeonRenderView,
   type PatrolLanternRenderItem,
+  type SteleBrazierRenderItem,
 } from '../render/tiles';
 import {
   BattleEntranceDirector,
@@ -1982,6 +1983,7 @@ const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<SimEvent['type']> = new Set(
   'secret_room_claimed',
   'trap_triggered',
   'corrode_tide_surge',
+  'stele_brazier_ignited',
   'floor_descended',
   'run_started',
   'run_restarted',
@@ -3400,6 +3402,88 @@ function resolvePatrolLanternRenderItems(
   return items.length > 0 ? items : undefined;
 }
 
+function resolveSteleBrazierRenderItems(
+  rawBraziers: FloorThemeRuntimeState['steleBraziers'],
+  fallbackViewBraziers: DungeonView['steleBraziers'],
+  hasFloorTheme: boolean,
+): readonly SteleBrazierRenderItem[] | undefined {
+  if (hasFloorTheme) {
+    if (!Array.isArray(rawBraziers) || rawBraziers.length === 0) {
+      return undefined;
+    }
+    const items: SteleBrazierRenderItem[] = [];
+    for (let i = 0; i < rawBraziers.length; i += 1) {
+      const brazier = rawBraziers[i];
+      if (!brazier || typeof brazier !== 'object') {
+        continue;
+      }
+      const pos = brazier.pos;
+      const bState = brazier.state;
+      if (
+        !pos ||
+        typeof pos.x !== 'number' ||
+        typeof pos.y !== 'number' ||
+        !Number.isInteger(pos.x) ||
+        !Number.isInteger(pos.y) ||
+        (bState !== 'unlit' && bState !== 'lit' && bState !== 'spent')
+      ) {
+        continue;
+      }
+      const turnsRemaining =
+        typeof brazier.turnsRemaining === 'number' && Number.isFinite(brazier.turnsRemaining)
+          ? Math.max(0, Math.floor(brazier.turnsRemaining))
+          : 0;
+      const hasValidRadius =
+        typeof brazier.lightRadius === 'number' &&
+        Number.isFinite(brazier.lightRadius) &&
+        brazier.lightRadius > 0;
+      items.push({
+        x: pos.x,
+        y: pos.y,
+        state: bState,
+        turnsRemaining: bState === 'lit' ? turnsRemaining : 0,
+        ...(hasValidRadius ? { lightRadius: brazier.lightRadius } : {}),
+      });
+    }
+    return items.length > 0 ? items : undefined;
+  }
+
+  if (!Array.isArray(fallbackViewBraziers) || fallbackViewBraziers.length === 0) {
+    return undefined;
+  }
+  const items: SteleBrazierRenderItem[] = [];
+  for (let i = 0; i < fallbackViewBraziers.length; i += 1) {
+    const item = fallbackViewBraziers[i];
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof item.x !== 'number' ||
+      typeof item.y !== 'number' ||
+      !Number.isInteger(item.x) ||
+      !Number.isInteger(item.y) ||
+      (item.state !== 'unlit' && item.state !== 'lit' && item.state !== 'spent')
+    ) {
+      continue;
+    }
+    const turnsRemaining =
+      typeof item.turnsRemaining === 'number' && Number.isFinite(item.turnsRemaining)
+        ? Math.max(0, Math.floor(item.turnsRemaining))
+        : 0;
+    const hasValidRadius =
+      typeof item.lightRadius === 'number' &&
+      Number.isFinite(item.lightRadius) &&
+      item.lightRadius > 0;
+    items.push({
+      x: item.x,
+      y: item.y,
+      state: item.state,
+      turnsRemaining: item.state === 'lit' ? turnsRemaining : 0,
+      ...(hasValidRadius ? { lightRadius: item.lightRadius } : {}),
+    });
+  }
+  return items.length > 0 ? items : undefined;
+}
+
 function resolveCorrodeTideRenderState(
   rawTide: FloorThemeRuntimeState['corrodeTide'],
   width: number,
@@ -3547,6 +3631,11 @@ export function buildStageDungeonView(
   }
 
   const patrolLanterns = resolvePatrolLanternRenderItems(floorTheme?.patrolLanterns);
+  const steleBraziers = resolveSteleBrazierRenderItems(
+    floorTheme?.ruleId === 'stele_mist' ? floorTheme.steleBraziers : undefined,
+    dungeon.steleBraziers,
+    floorTheme !== undefined,
+  );
   const corrodeTide = resolveCorrodeTideRenderState(
     floorTheme?.corrodeTide,
     dungeon.width,
@@ -3561,6 +3650,7 @@ export function buildStageDungeonView(
     playerY: dungeon.playerY,
     cells,
     ...(patrolLanterns !== undefined ? { patrolLanterns } : {}),
+    ...(steleBraziers !== undefined ? { steleBraziers } : {}),
     ...(corrodeTide !== undefined ? { corrodeTide } : {}),
   };
 }
@@ -6018,6 +6108,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchFaintedOrRemovedUids = new Set<string>();
   private readonly scratchFoeUids = new Set<string>();
   private readonly scratchLastHitBeatByUid = new Map<string, number>();
+  private readonly scratchBeatHitDelayMsByUid = new Map<string, number>();
   private readonly scratchLastHitDelayMsByUid = new Map<string, number>();
   private readonly scratchLastActorDelayMsByUid = new Map<string, number>();
   private readonly scratchDefeatDelayByUid = new Map<string, number>();
@@ -8823,8 +8914,11 @@ export class ExploreScene extends Phaser.Scene {
             !this.isBaseCampBlocking() &&
             !this.codexModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
+            !this.hasPendingRewardOffer() &&
             !this.sanctuaryModal?.isOpen() &&
+            !this.hasPendingSanctuaryOffer() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.hasPendingVaultOffer() &&
             !this.altarOfferModal?.isOpen() &&
             !this.hasPendingAltarOffer() &&
             !this.eliteTrialModal?.isOpen() &&
@@ -13365,14 +13459,16 @@ export class ExploreScene extends Phaser.Scene {
     const codexOpen = this.codexModal?.isOpen() === true;
     const chronicleOpen = this.chronicleModal?.isOpen() === true;
     const settlementOpen = this.settlementOverlay?.isOpen() === true;
-    const shrineOfferOpen = this.shrineOfferModal?.isOpen() === true;
+    const shrineOfferModalOpen = this.shrineOfferModal?.isOpen() === true;
+    const shrineOfferOpen = shrineOfferModalOpen || this.hasPendingRewardOffer();
     const sanctuaryModalOpen = this.sanctuaryModal?.isOpen() === true;
     const vaultModalOpen = this.vaultOfferModal?.isOpen() === true;
     const sanctuaryOpen = sanctuaryModalOpen || this.hasPendingSanctuaryOffer();
     const vaultOpen = vaultModalOpen || this.hasPendingVaultOffer();
     const higherOverlayOpen =
       codexOpen || chronicleOpen || settlementOpen || this.isBaseCampBlocking();
-    const altarOpen = this.altarOfferModal?.isOpen() === true;
+    const altarModalOpen = this.altarOfferModal?.isOpen() === true;
+    const altarOpen = altarModalOpen || this.hasPendingAltarOffer();
     const eliteTrialOpen =
       this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
@@ -13395,7 +13491,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const isKeyC = event.code === 'KeyC' || (typeof event.key === 'string' && event.key.toLowerCase() === 'c');
 
-    if (altarOpen || eliteTrialOpen) {
+    if ((altarOpen || eliteTrialOpen) && !higherOverlayOpen) {
       this.clearHeldMovement();
       if (isKeyC) {
         event.preventDefault();
@@ -13508,14 +13604,14 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    if (shrineOfferOpen) {
+    if (shrineOfferOpen && !higherOverlayOpen) {
       this.clearHeldMovement();
       if (isKeyC) {
         event.preventDefault();
         return;
       }
       const optionCount = this.currentVm.shrineOffer?.options.length ?? 0;
-      if (!event.repeat && !this.isPreview) {
+      if (shrineOfferModalOpen && !event.repeat && !this.isPreview) {
         if ((event.code === 'Digit1' || event.code === 'Numpad1') && optionCount >= 1) {
           event.preventDefault();
           this.audio?.playCue?.('ui-click', { variant: 'confirm' });
@@ -14718,6 +14814,7 @@ export class ExploreScene extends Phaser.Scene {
               ev.type === 'encounter_triggered' ||
               ev.type === 'trap_triggered' ||
               ev.type === 'corrode_tide_surge' ||
+              ev.type === 'stele_brazier_ignited' ||
               ev.type === 'move_blocked' ||
               ev.type === 'action_ignored' ||
               ev.type === 'floor_descended' ||
@@ -15250,6 +15347,7 @@ export class ExploreScene extends Phaser.Scene {
         playerWorldPos: prevDungeon.playerPos,
         ...(leadSpecies?.name !== undefined ? { enemyName: leadSpecies.name } : {}),
         seed: nextState.seed + nextState.tick,
+        floor: nextState.floor,
       });
       this.flushPendingPrewarmForBattle(nextState);
       this.pendingBattleBackdropPrebake = this.battleBackdropCanvas !== null;
@@ -15600,6 +15698,7 @@ export class ExploreScene extends Phaser.Scene {
     this.scratchFaintedOrRemovedUids.clear();
     this.scratchFoeUids.clear();
     this.scratchLastHitBeatByUid.clear();
+    this.scratchBeatHitDelayMsByUid.clear();
     this.scratchLastHitDelayMsByUid.clear();
     this.scratchLastActorDelayMsByUid.clear();
     this.scratchDefeatDelayByUid.clear();
@@ -15939,6 +16038,9 @@ export class ExploreScene extends Phaser.Scene {
           }
           const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
           const calmMultiHitStagger = this.reducedMotion || this.reducedStimulus;
+          const compactBossUltStep =
+            this.reducedStimulus && !this.reducedMotion && this.scratchBossUltSkillIds.size > 0;
+          let bossUltMaxBeat = 0;
           let prePassedSwap = false;
           let prePassedBindSuccess = false;
           let preLastAttackActorId: string | null = null;
@@ -15981,6 +16083,9 @@ export class ExploreScene extends Phaser.Scene {
                 preSkillId !== null ? SKILL_VFX_CATALOG.get(preSkillId) : undefined;
               const preIsBossUltChildAudio =
                 preSkillId !== null && this.scratchBossUltSkillIds.has(preSkillId);
+              if (compactBossUltStep && preIsBossUltChildAudio && preExchangeBeat > bossUltMaxBeat) {
+                bossUltMaxBeat = preExchangeBeat;
+              }
               let preMhKey: string | null = null;
               if (preSkillProfile?.isMultiHit === true && !preIsBossUltChildAudio) {
                 preMhKey = `${preExchangeBeat}|${battleEv.sourceId}|${battleEv.targetId}|${preSkillProfile.skillId}`;
@@ -16092,6 +16197,16 @@ export class ExploreScene extends Phaser.Scene {
                   }
                 }
               }
+            } else if (compactBossUltStep && battleEv.kind === 'miss') {
+              const preSimIdx = resolveSimEventIndex(battleEv.id, lastEvents);
+              const preSkillId = resolveSimEventSkillId(battleEv.id, lastEvents, preSimIdx);
+              if (
+                preSkillId !== null &&
+                this.scratchBossUltSkillIds.has(preSkillId) &&
+                preExchangeBeat > bossUltMaxBeat
+              ) {
+                bossUltMaxBeat = preExchangeBeat;
+              }
             }
             if (battleEv.kind === 'swap') {
               prePassedSwap = true;
@@ -16116,8 +16231,18 @@ export class ExploreScene extends Phaser.Scene {
           let lastAttackActorId: string | null = null;
           let exchangeBeat = 0;
           let bossUltExactUid: string | null = null;
-          const compactBossUltBindFail =
-            this.reducedStimulus && !this.reducedMotion && this.scratchBossUltSkillIds.size > 0;
+          const compactBossUltBindFail = compactBossUltStep;
+          const compressBossUltBeats =
+            compactBossUltStep &&
+            bossUltMaxBeat > 0 &&
+            bossUltMaxBeat * 200 > BOSS_ULT_REDUCED_STIMULUS_DELAY_CAP_MS;
+          const computeBeatBaseDelayMs = (beat: number): number =>
+            compressBossUltBeats
+              ? Math.min(
+                  420,
+                  Math.round((beat * BOSS_ULT_REDUCED_STIMULUS_DELAY_CAP_MS) / bossUltMaxBeat),
+                )
+              : Math.min(420, beat * 200);
           for (let eventIdx = 0; eventIdx < recentEvents.length; eventIdx += 1) {
             const battleEv = recentEvents[eventIdx];
             if (battleEv == null) continue;
@@ -16205,7 +16330,7 @@ export class ExploreScene extends Phaser.Scene {
             const isBossUltChildAudio =
               skillId !== null && this.scratchBossUltSkillIds.has(skillId);
 
-            const baseMotionDelayMs = Math.min(420, exchangeBeat * 200);
+            const baseMotionDelayMs = computeBeatBaseDelayMs(exchangeBeat);
             let motionDelayMs: number;
             if (battleEv.kind === 'bind_attempt') {
               motionDelayMs = 0;
@@ -16365,7 +16490,7 @@ export class ExploreScene extends Phaser.Scene {
               battleEv.targetId !== null &&
               this.scratchLastHitBeatByUid.get(battleEv.targetId) === exchangeBeat
             ) {
-              const lastHitDelayMs = this.scratchLastHitDelayMsByUid.get(battleEv.targetId);
+              const lastHitDelayMs = this.scratchBeatHitDelayMsByUid.get(battleEv.targetId);
               if (lastHitDelayMs !== undefined) {
                 motionDelayMs = Math.min(800, lastHitDelayMs);
               }
@@ -16392,7 +16517,18 @@ export class ExploreScene extends Phaser.Scene {
               bindSuccessDelayMs = motionDelayMs;
             }
             if (battleEv.targetId !== null && isDamageEvent) {
+              const prevHitBeat = this.scratchLastHitBeatByUid.get(battleEv.targetId);
               this.scratchLastHitBeatByUid.set(battleEv.targetId, exchangeBeat);
+              const prevBeatHitDelayMs =
+                prevHitBeat === exchangeBeat
+                  ? this.scratchBeatHitDelayMsByUid.get(battleEv.targetId)
+                  : undefined;
+              this.scratchBeatHitDelayMsByUid.set(
+                battleEv.targetId,
+                prevBeatHitDelayMs !== undefined
+                  ? Math.max(prevBeatHitDelayMs, motionDelayMs)
+                  : motionDelayMs,
+              );
               const prevHitDelayMs = this.scratchLastHitDelayMsByUid.get(battleEv.targetId);
               this.scratchLastHitDelayMsByUid.set(
                 battleEv.targetId,
@@ -16791,7 +16927,9 @@ export class ExploreScene extends Phaser.Scene {
                 defeatDelayMs = Math.min(800, directHitDelayMs + 35);
               } else {
                 const killerBeat = this.scratchLastHitBeatByUid.get(ev.uid) ?? 0;
-                const beatDefeatDelayMs = Math.min(420, killerBeat * 200) + 35;
+                const beatDefeatDelayMs = compressBossUltBeats
+                  ? computeBeatBaseDelayMs(killerBeat) + 35
+                  : Math.min(420, killerBeat * 200) + 35;
                 const isInterruptBacklashDefeat = lastEvents.some(
                   (e) => e != null && e.type === 'boss_charge_interrupted' && e.bossUid === ev.uid,
                 );
@@ -17181,10 +17319,14 @@ export class ExploreScene extends Phaser.Scene {
         let hasBossDefeatedEvent = false;
         let hasBossUltimateUnleashedEvent = false;
         let hasBossInterruptEvent = false;
+        const lastElementShiftIdxByBossUid = new Map<string, number>();
         for (let i = 0; i < lastEvents.length; i += 1) {
-          const evType = lastEvents[i]?.type;
+          const evItem = lastEvents[i];
+          const evType = evItem?.type;
           if (evType === 'boss_phase_changed' && firstPhaseChangedIdx < 0) {
             firstPhaseChangedIdx = i;
+          } else if (evType === 'boss_element_shifted') {
+            lastElementShiftIdxByBossUid.set(evItem.bossUid, i);
           } else if (evType === 'boss_defeated') {
             hasBossDefeatedEvent = true;
           } else if (evType === 'boss_ultimate_unleashed') {
@@ -17206,12 +17348,11 @@ export class ExploreScene extends Phaser.Scene {
           firstPhaseChangedIdx >= 0 ? lastEvents[firstPhaseChangedIdx] : undefined;
         const SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS = 260;
         const phaseDelayByEvIdx = new Map<number, number>();
+        const firstPhaseVisualDelayMsByBossUid = new Map<string, number>();
+        const firstShiftVisualDelayMsByBossUid = new Map<string, number>();
         let phaseCeremonyCount = 0;
-        let firstPhaseVisualDelayMs = -1;
         let lastPhaseCeremonyDelayMs = -1;
         let shiftCeremonyCount = 0;
-        let firstShiftVisualDelayMs = -1;
-        let lastShiftCeremonyDelayMs = -1;
         const findNearestPrecedingPhaseEntry = (
           beforeIdx: number,
         ): {
@@ -17247,9 +17388,13 @@ export class ExploreScene extends Phaser.Scene {
                   ? Math.max(basePhaseDelayMs, lastPhaseCeremonyDelayMs + SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS)
                   : basePhaseDelayMs;
               phaseDelayByEvIdx.set(evIdx, bossPhaseDelayMs);
-              if (firstPhaseVisualDelayMs < 0) firstPhaseVisualDelayMs = bossPhaseDelayMs;
-              const phaseVisualDelayMs = firstPhaseVisualDelayMs;
               lastPhaseCeremonyDelayMs = bossPhaseDelayMs;
+              const existingPhaseVisualDelayMs = firstPhaseVisualDelayMsByBossUid.get(ev.bossUid);
+              const phaseVisualDelayMs =
+                existingPhaseVisualDelayMs !== undefined ? existingPhaseVisualDelayMs : bossPhaseDelayMs;
+              if (existingPhaseVisualDelayMs === undefined) {
+                firstPhaseVisualDelayMsByBossUid.set(ev.bossUid, phaseVisualDelayMs);
+              }
               const phaseSeedSalt =
                 phaseCeremonyCount > 0 ? Math.imul(phaseCeremonyCount, 0x9e3779b9) : 0;
               phaseCeremonyCount += 1;
@@ -17264,18 +17409,18 @@ export class ExploreScene extends Phaser.Scene {
                 seed: (state.seed ^ state.tick ^ phaseSeedSalt) >>> 0,
               };
               const phaseAudioDelaySec =
-                bossPhaseDelayMs > 0 ? Math.min(0.85, bossPhaseDelayMs / 1000) : 0;
+                phaseVisualDelayMs > 0 ? Math.min(0.85, phaseVisualDelayMs / 1000) : 0;
               this.scheduleBossCeremony(
                 phaseVisualDelayMs,
                 () => {
                   this.bossStageDirector.triggerPhaseChange(phasePayload);
                 },
-                !playedBossGong && bossPhaseDelayMs > 0
+                !playedBossGong && phaseVisualDelayMs > 0
                   ? { audioCue: 'boss-gong', audioDelaySec: phaseAudioDelaySec }
                   : undefined,
               );
               if (!playedBossGong) {
-                if (bossPhaseDelayMs > 0) {
+                if (phaseVisualDelayMs > 0) {
                   this.audio?.playCue?.('boss-gong', {
                     delaySec: phaseAudioDelaySec,
                   });
@@ -17608,19 +17753,22 @@ export class ExploreScene extends Phaser.Scene {
               if (state.phase === 'gameover') break;
               const nearestShiftPhase = findNearestPrecedingPhaseEntry(evIdx);
               const matchedPhaseDelayMs =
-                nearestShiftPhase !== null ? (phaseDelayByEvIdx.get(nearestShiftPhase.index) ?? 0) : 0;
+                nearestShiftPhase !== null
+                  ? (firstPhaseVisualDelayMsByBossUid.get(nearestShiftPhase.ev.bossUid) ??
+                      phaseDelayByEvIdx.get(nearestShiftPhase.index) ??
+                      0)
+                  : 0;
               const baseShiftDelayMs = Math.max(
                 resolveBossCeremonyDelayMs(ev.bossUid),
                 lastBossInterruptDelayMs,
                 matchedPhaseDelayMs,
               );
-              const shiftDelayMs =
-                lastShiftCeremonyDelayMs >= 0 && baseShiftDelayMs <= lastShiftCeremonyDelayMs
-                  ? lastShiftCeremonyDelayMs + SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS
-                  : baseShiftDelayMs;
-              if (firstShiftVisualDelayMs < 0) firstShiftVisualDelayMs = shiftDelayMs;
-              const shiftVisualDelayMs = firstShiftVisualDelayMs;
-              lastShiftCeremonyDelayMs = shiftDelayMs;
+              const existingShiftVisualDelayMs = firstShiftVisualDelayMsByBossUid.get(ev.bossUid);
+              const shiftVisualDelayMs =
+                existingShiftVisualDelayMs !== undefined ? existingShiftVisualDelayMs : baseShiftDelayMs;
+              if (existingShiftVisualDelayMs === undefined) {
+                firstShiftVisualDelayMsByBossUid.set(ev.bossUid, shiftVisualDelayMs);
+              }
               const shiftSeedSalt =
                 shiftCeremonyCount > 0 ? Math.imul(shiftCeremonyCount, 0x9e3779b9) : 0;
               shiftCeremonyCount += 1;
@@ -17630,22 +17778,22 @@ export class ExploreScene extends Phaser.Scene {
                 bossPos: BATTLE_STAGE_SLOTS.foeFront,
                 seed: (state.seed ^ state.tick ^ shiftSeedSalt) >>> 0,
               };
+              const isFinalShiftForBoss = lastElementShiftIdxByBossUid.get(ev.bossUid) === evIdx;
               const shiftToElem = isValidElementId(ev.toElement) ? ev.toElement : undefined;
               const shiftAudioDelaySec =
-                shiftDelayMs > 0 ? Math.min(0.85, shiftDelayMs / 1000) : 0;
+                shiftVisualDelayMs > 0 ? Math.min(0.85, shiftVisualDelayMs / 1000) : 0;
               const shiftRescheduleAudio = (nextDelaySec: number): void => {
                 this.audio?.playBossElementShiftSfx?.({
                   ...(shiftToElem !== undefined ? { toElement: shiftToElem } : {}),
                   delaySec: nextDelaySec,
                 });
               };
-              const shiftAudioStaggeredPastVisual = shiftDelayMs > shiftVisualDelayMs;
               this.scheduleBossCeremony(
                 shiftVisualDelayMs,
                 () => {
                   this.bossStageDirector.triggerElementShift(shiftPayload);
                 },
-                shiftDelayMs > 0 && !shiftAudioStaggeredPastVisual
+                isFinalShiftForBoss && shiftVisualDelayMs > 0
                   ? {
                       ...(!playedBossGong ? { audioCue: 'boss-gong' as const } : {}),
                       audioDelaySec: shiftAudioDelaySec,
@@ -17653,34 +17801,27 @@ export class ExploreScene extends Phaser.Scene {
                     }
                   : undefined,
               );
-              if (shiftAudioStaggeredPastVisual && shiftAudioDelaySec > 0) {
-                const playShiftGong = !playedBossGong;
-                this.scheduleDelayedBossAudio(shiftAudioDelaySec, (nextDelaySec) => {
-                  if (playShiftGong) {
-                    this.audio?.playCue?.('boss-gong', { delaySec: nextDelaySec });
+              if (isFinalShiftForBoss) {
+                if (!playedBossGong) {
+                  if (shiftVisualDelayMs > 0) {
+                    this.audio?.playCue?.('boss-gong', {
+                      delaySec: shiftAudioDelaySec,
+                    });
+                  } else {
+                    this.audio?.playCue?.('boss-gong');
                   }
-                  shiftRescheduleAudio(nextDelaySec);
-                });
-              }
-              if (!playedBossGong) {
-                if (shiftDelayMs > 0) {
-                  this.audio?.playCue?.('boss-gong', {
-                    delaySec: shiftAudioDelaySec,
+                  playedBossGong = true;
+                }
+                const shiftDelaySec =
+                  shiftVisualDelayMs > 0 ? Math.min(0.85, shiftVisualDelayMs / 1000) : undefined;
+                if (shiftToElem !== undefined || shiftDelaySec !== undefined) {
+                  this.audio?.playBossElementShiftSfx?.({
+                    ...(shiftToElem !== undefined ? { toElement: shiftToElem } : {}),
+                    ...(shiftDelaySec !== undefined ? { delaySec: shiftDelaySec } : {}),
                   });
                 } else {
-                  this.audio?.playCue?.('boss-gong');
+                  this.audio?.playBossElementShiftSfx?.();
                 }
-                playedBossGong = true;
-              }
-              const shiftDelaySec =
-                shiftDelayMs > 0 ? Math.min(0.85, shiftDelayMs / 1000) : undefined;
-              if (shiftToElem !== undefined || shiftDelaySec !== undefined) {
-                this.audio?.playBossElementShiftSfx?.({
-                  ...(shiftToElem !== undefined ? { toElement: shiftToElem } : {}),
-                  ...(shiftDelaySec !== undefined ? { delaySec: shiftDelaySec } : {}),
-                });
-              } else {
-                this.audio?.playBossElementShiftSfx?.();
               }
               break;
             }
@@ -18060,6 +18201,14 @@ export class ExploreScene extends Phaser.Scene {
             }
             break;
           }
+          case 'stele_brazier_ignited': {
+            if (state.floorThemeMode !== true) {
+              break;
+            }
+            this.audio?.playCue?.('unlock-chime');
+            playedUnlockChimeInStep = true;
+            break;
+          }
           case 'waited':
             if (
               state.phase === 'explore' &&
@@ -18067,6 +18216,7 @@ export class ExploreScene extends Phaser.Scene {
                 (e) =>
                   e != null &&
                   (e.type === 'corrode_tide_surge' ||
+                    e.type === 'stele_brazier_ignited' ||
                     e.type === 'encounter_triggered' ||
                     e.type === 'trap_triggered' ||
                     e.type === 'phase_changed'),

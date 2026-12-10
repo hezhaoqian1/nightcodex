@@ -881,7 +881,9 @@ export function mountPactReplaceModal(
     if (!codexOnlyBtn.disabled && !codexOnlyBtn.hidden) {
       out.push(codexOnlyBtn);
     }
-    out.push(cancelBtn);
+    if (!cancelBtn.disabled && !cancelBtn.hidden) {
+      out.push(cancelBtn);
+    }
     return out;
   }
 
@@ -938,11 +940,83 @@ export function mountPactReplaceModal(
     }
   };
 
+  function isElementVisible(el: unknown): boolean {
+    if (typeof el !== 'object' || el === null) {
+      return false;
+    }
+    const candidate = el as {
+      readonly hidden?: unknown;
+      readonly closest?: (selector: string) => unknown;
+    };
+    if (candidate.hidden === true) {
+      return false;
+    }
+    if (typeof candidate.closest === 'function' && candidate.closest('[hidden]') !== null) {
+      return false;
+    }
+    return true;
+  }
+
+  function hasHigherOpenDialog(): boolean {
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    const activeDialog =
+      active !== null && typeof (active as Element).closest === 'function'
+        ? ((active as Element).closest('[role="dialog"]') as HTMLElement | null)
+        : null;
+    if (typeof container.querySelectorAll === 'function') {
+      const dialogs = container.querySelectorAll('[role="dialog"]');
+      let selfIdx = -1;
+      let activeDialogIdx = -1;
+      for (let i = 0; i < dialogs.length; i += 1) {
+        const dlg = dialogs[i] as HTMLElement | undefined;
+        if (!dlg) {
+          continue;
+        }
+        if (dlg === card) {
+          selfIdx = i;
+        }
+        if (activeDialog !== null && dlg === activeDialog) {
+          activeDialogIdx = i;
+        }
+      }
+      if (selfIdx >= 0) {
+        for (let i = selfIdx + 1; i < dialogs.length; i += 1) {
+          const dlg = dialogs[i] as HTMLElement | undefined;
+          if (dlg && isElementVisible(dlg)) {
+            return true;
+          }
+        }
+        if (
+          activeDialog !== null &&
+          activeDialog !== card &&
+          activeDialogIdx < 0 &&
+          isElementVisible(activeDialog)
+        ) {
+          return true;
+        }
+        return false;
+      }
+    }
+    if (activeDialog !== null && activeDialog !== card && isElementVisible(activeDialog)) {
+      return true;
+    }
+    return false;
+  }
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed || currentRequest === null || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
+      return;
+    }
+    if (hasHigherOpenDialog()) {
       return;
     }
 
@@ -1074,24 +1148,32 @@ export function mountPactReplaceModal(
         return;
       }
       const activeIdx = focusables.indexOf(activeEl as HTMLButtonElement);
+      let targetBtn: HTMLButtonElement | null = null;
       if (event.shiftKey) {
         if (activeIdx <= 0) {
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
           focusElementSafely(last);
+          targetBtn = last;
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
+          targetBtn = focusables[activeIdx - 1] ?? null;
         }
       } else if (activeIdx === -1 || activeIdx >= focusables.length - 1) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         focusElementSafely(first);
+        targetBtn = first;
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
+        targetBtn = focusables[activeIdx + 1] ?? null;
+      }
+      if (targetBtn !== null && (focusables.length > 1 || targetBtn !== activeEl)) {
+        handlers?.onUiSound?.('focus');
       }
       return;
     }
@@ -1123,8 +1205,13 @@ export function mountPactReplaceModal(
           ? 0
           : (curIdx + delta + focusables.length) % focusables.length;
       autoFocusedDefaultBtn = null;
-      focusElementSafely(focusables[nextIdx]);
-      handlers?.onUiSound?.('focus');
+      const targetBtn = focusables[nextIdx];
+      if (targetBtn) {
+        focusElementSafely(targetBtn);
+        if (focusables.length > 1 || targetBtn !== activeEl) {
+          handlers?.onUiSound?.('focus');
+        }
+      }
     }
   };
 
@@ -1518,6 +1605,61 @@ export function mountPactReplaceModal(
         summaryEl.setAttribute('aria-label', fullTooltip);
         btn.appendChild(summaryEl);
       }
+
+      // Primary action footer CTA pinned to card bottom baseline for immediate first-glance discoverability
+      const ctaTone = isLivingActive
+        ? 'locked'
+        : isRecommended
+          ? 'recommended'
+          : 'selectable';
+      const ctaText = isLivingActive
+        ? '主战锁定 · 请选其他席位'
+        : displayIdx < 3
+          ? isRecommended
+            ? `▸ 按 [${displaySlotNumber}] 或点击确认替换`
+            : `按 [${displaySlotNumber}] 或点击确认替换`
+          : isRecommended
+            ? '▸ 点击卡片确认替换'
+            : '点击卡片确认替换';
+      const ctaEl = createEl(
+        'div',
+        `nc-pact-replace-slot-cta nc-pact-replace-slot-cta--${ctaTone} nc-num`,
+        ctaText,
+      );
+      ctaEl.title = isLivingActive
+        ? '当前出战存活兽不可替换，请择后备席位或按 [0] 仅入谱'
+        : displayIdx < 3
+          ? isRecommended
+            ? `推荐替换席位：按 [${displaySlotNumber}]、[Enter]、[P] 或点击卡片立即替换`
+            : `按 [${displaySlotNumber}] 或点击卡片立即替换`
+          : isRecommended
+            ? '推荐替换席位：按 [Enter]、[P] 或点击卡片立即替换'
+            : '点击卡片立即替换';
+      if (ctaEl.style) {
+        ctaEl.style.marginTop = 'auto';
+        ctaEl.style.padding = '4px 8px';
+        ctaEl.style.borderRadius = 'var(--nc-radius)';
+        ctaEl.style.fontSize = 'var(--nc-fs-xs)';
+        ctaEl.style.fontWeight = isRecommended ? '700' : '600';
+        ctaEl.style.lineHeight = '1.3';
+        ctaEl.style.textAlign = 'center';
+        ctaEl.style.whiteSpace = 'nowrap';
+        ctaEl.style.overflow = 'hidden';
+        ctaEl.style.textOverflow = 'ellipsis';
+        ctaEl.style.background = 'var(--nc-ink-deep)';
+        if (isLivingActive) {
+          ctaEl.style.border = '1px dashed var(--nc-border-strong)';
+          ctaEl.style.color = 'var(--nc-text-secondary)';
+        } else if (isRecommended) {
+          ctaEl.style.border = '1px solid var(--nc-amber-primary)';
+          ctaEl.style.boxShadow = 'inset 2px 0 0 var(--nc-amber-bright)';
+          ctaEl.style.color = 'var(--nc-amber-bright)';
+        } else {
+          ctaEl.style.border = '1px solid var(--nc-ally-teal)';
+          ctaEl.style.color = 'var(--nc-jade-bright)';
+        }
+      }
+      btn.appendChild(ctaEl);
 
       const statsAriaSuffix = slotStatDisplay !== null ? `，${slotStatDisplay.text}` : '';
       btn.setAttribute(

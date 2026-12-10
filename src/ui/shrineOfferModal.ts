@@ -529,7 +529,7 @@ export function mountShrineOfferModal(
         const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
         const sigTeaser =
           typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
-        signature += `${SIG_FIELD}${preview.tag}:${sigTagLabel}:${preview.willActivateTier ?? 0}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
+        signature += `${SIG_FIELD}${preview.tag}:${sigTagLabel}:${preview.willActivateTier ?? 0}:${preview.currentTier ?? 'u'}:${preview.nextTier ?? 'u'}:${preview.currentCount}:${preview.nextCount}:${preview.threshold}:${sigChip}:${sigBonus}:${sigTeaser}`;
       }
     }
 
@@ -647,8 +647,27 @@ export function mountShrineOfferModal(
             typeof preview.threshold === 'number' && Number.isFinite(preview.threshold)
               ? Math.max(0, Math.floor(preview.threshold))
               : 0;
-          const rem = Math.max(0, safeThreshold - safeNextCount);
-          const remainingSuffix = rem > 0 ? `（差${rem}共鸣）` : '（已极鸣）';
+          let remainingSuffix = '';
+          if (safeThreshold > 0) {
+            const rem = Math.max(0, safeThreshold - safeNextCount);
+            if (rem > 0) {
+              const isTargetingTier2 =
+                preview.nextTier === 2 ||
+                preview.currentTier === 1 ||
+                preview.nextTier === 1 ||
+                (preview.currentTier === undefined &&
+                  preview.nextTier === undefined &&
+                  (safeThreshold >= 4 || (safeThreshold >= 3 && safeNextCount >= 2)));
+              const tierWord = isTargetingTier2 ? '极鸣' : '共鸣';
+              remainingSuffix = `（差${rem}${tierWord}）`;
+            } else {
+              const isTier1OnlyCap =
+                preview.nextTier === 1 ||
+                (preview.nextTier === undefined && preview.currentTier === 1 && safeThreshold === 2);
+              remainingSuffix =
+                preview.nextTier === 0 ? '' : isTier1OnlyCap ? '（已共鸣）' : '（已极鸣）';
+            }
+          }
           const fallbackLabel =
             preview.willActivateTier === 2
               ? `${preview.tagLabel} ${safeCurrentCount}→${safeNextCount} · 升格极鸣`
@@ -778,19 +797,74 @@ export function mountShrineOfferModal(
           }
           synergyRow.appendChild(bonusEl);
         } else {
-          let renderedTeasers = 0;
-          for (let j = 0; j < visibleMetas.length && renderedTeasers < MAX_VISIBLE_INLINE_TEASERS; j += 1) {
-            const { preview, isActivating, teaserText } = visibleMetas[j]!;
-            if (!isActivating && teaserText.length > 0) {
-              const teaserEl = createEl(
+          const teaserMetas: VisiblePreviewMeta[] = [];
+          for (
+            let j = 0;
+            j < visibleMetas.length && teaserMetas.length < MAX_VISIBLE_INLINE_TEASERS;
+            j += 1
+          ) {
+            const meta = visibleMetas[j]!;
+            if (!meta.isActivating && meta.teaserText.length > 0) {
+              teaserMetas.push(meta);
+            }
+          }
+          const isMultiTeaser = teaserMetas.length > 1;
+          for (let j = 0; j < teaserMetas.length; j += 1) {
+            const { preview, teaserText } = teaserMetas[j]!;
+            const cleanTagLabel =
+              typeof preview.tagLabel === 'string' ? preview.tagLabel.trim() : '';
+            const needsTagPrefix =
+              cleanTagLabel.length > 0 &&
+              !teaserText.startsWith(`${cleanTagLabel} `) &&
+              !teaserText.startsWith(`${cleanTagLabel}：`) &&
+              !teaserText.startsWith(`${cleanTagLabel}2件`);
+            const teaserEl = createEl(
+              'span',
+              'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--teaser nc-num',
+              `2件：${teaserText}`,
+            );
+            teaserEl.dataset.synergyTag = preview.tag;
+            teaserEl.dataset.teaserTier = '1';
+            const fullTeaserTitle = needsTagPrefix
+              ? `${cleanTagLabel} 2件：${teaserText}`
+              : `2件：${teaserText}`;
+            teaserEl.title = fullTeaserTitle;
+            if (isMultiTeaser && teaserEl.style !== undefined) {
+              teaserEl.style.minWidth = '0';
+              teaserEl.style.whiteSpace = 'nowrap';
+              teaserEl.style.overflow = 'hidden';
+              teaserEl.style.textOverflow = 'ellipsis';
+            }
+            if (needsTagPrefix) {
+              const teaserItem = createEl('span', 'nc-shrine-synergy-teaser-item');
+              teaserItem.dataset.synergyTag = preview.tag;
+              teaserItem.title = fullTeaserTitle;
+              if (teaserItem.style !== undefined) {
+                teaserItem.style.display = 'inline-flex';
+                teaserItem.style.alignItems = 'baseline';
+                teaserItem.style.flexWrap = 'nowrap';
+                teaserItem.style.gap = '4px';
+                teaserItem.style.maxWidth = '100%';
+                teaserItem.style.minWidth = '0';
+              }
+              const teaserTagEl = createEl(
                 'span',
-                'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--teaser nc-num',
-                `2件：${teaserText}`,
+                'nc-shrine-synergy-teaser-tag',
+                cleanTagLabel,
               );
-              teaserEl.dataset.synergyTag = preview.tag;
-              teaserEl.dataset.teaserTier = '1';
+              if (teaserTagEl.style !== undefined) {
+                teaserTagEl.style.flex = '0 0 auto';
+                teaserTagEl.style.fontSize = 'var(--nc-fs-xs)';
+                teaserTagEl.style.fontWeight = '700';
+                teaserTagEl.style.lineHeight = '1.3';
+                teaserTagEl.style.color = 'var(--nc-text-primary)';
+                teaserTagEl.style.whiteSpace = 'nowrap';
+              }
+              teaserItem.appendChild(teaserTagEl);
+              teaserItem.appendChild(teaserEl);
+              synergyRow.appendChild(teaserItem);
+            } else {
               synergyRow.appendChild(teaserEl);
-              renderedTeasers += 1;
             }
           }
         }

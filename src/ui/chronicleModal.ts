@@ -995,14 +995,24 @@ export function mountChronicleModal(
       const active = typeof document !== 'undefined' ? document.activeElement : null;
       const activeIndex = focusables.indexOf(active as HTMLElement);
       const insideModal = activeIndex >= 0 || active === dialog;
+      let targetEl: HTMLElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === dialog) {
           event.preventDefault();
           focusElementSafely(last);
+          targetEl = last;
+        } else {
+          targetEl = focusables[activeIndex - 1] ?? null;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
         focusElementSafely(first);
+        targetEl = first;
+      } else {
+        targetEl = active === dialog ? first : (focusables[activeIndex + 1] ?? null);
+      }
+      if (targetEl !== null && (focusables.length > 1 || targetEl !== active)) {
+        callbacks.onUiSound?.('focus');
       }
       return;
     }
