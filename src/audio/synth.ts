@@ -493,7 +493,7 @@ const BOSS_GONG_PARTIALS: readonly {
 ];
 
 /** Ambient guqin harmonic note pools (clear & upper-mid nocturnal registers). */
-const AMBIENCE_NOTES_NORMAL_HZ: readonly number[] = [
+const AMBIENCE_NOTES_NORMAL_HZ: readonly number[] = Object.freeze([
   PENTATONIC_D_HZ.A3,
   PENTATONIC_D_HZ.C4,
   PENTATONIC_D_HZ.D4,
@@ -502,9 +502,9 @@ const AMBIENCE_NOTES_NORMAL_HZ: readonly number[] = [
   PENTATONIC_D_HZ.A4,
   PENTATONIC_D_HZ.C5,
   PENTATONIC_D_HZ.D5,
-];
+]);
 
-const AMBIENCE_NOTES_BOSS_HZ: readonly number[] = [
+const AMBIENCE_NOTES_BOSS_HZ: readonly number[] = Object.freeze([
   PENTATONIC_A_HZ.A3,
   PENTATONIC_A_HZ.C4,
   PENTATONIC_A_HZ.D4,
@@ -513,7 +513,7 @@ const AMBIENCE_NOTES_BOSS_HZ: readonly number[] = [
   PENTATONIC_A_HZ.A4,
   PENTATONIC_A_HZ.C5,
   PENTATONIC_A_HZ.E5,
-];
+]);
 
 /** Subtle pure-presentation WuXing filter bias (never alters pentatonic pitch or hard lowpass caps). */
 const ELEMENT_FILTER_BIAS: Readonly<Record<ElementId, number>> = {
@@ -558,6 +558,8 @@ const AMBIENCE_BED_GAIN_CALM = 0.015;
 const AMBIENCE_LFO_DEPTH_NORMAL_HZ = 120;
 const AMBIENCE_LFO_DEPTH_CALM_HZ = 0;
 const AMBIENCE_GUQIN_LP_NORMAL_HZ = 1800;
+const AMBIENCE_GUQIN_FUND_GAIN_NORMAL = 0.043;
+const AMBIENCE_GUQIN_HARM_GAIN_NORMAL = 0.007;
 const AMBIENCE_GUQIN_CALM_GAIN_SCALE = 0.45;
 const AMBIENCE_CALM_RAMP_SEC = 0.25;
 const AMBIENCE_MODE_MORPH_SEC = 0.95;
@@ -636,6 +638,96 @@ const AMBIENCE_FLOOR_THEME_PROFILES: Readonly<
     lfoFreqMul: 0.9,
     lfoDepthMul: 0.78,
     bedGainMul: 0.96,
+  }),
+});
+
+interface AmbienceFloorGuqinProfile {
+  readonly notePoolHz: readonly number[];
+  readonly lpHz: number;
+  readonly decaySec: number;
+  readonly harmGainMul: number;
+  readonly harmEndSec: number;
+  readonly minDelayMs: number;
+  readonly maxDelayMs: number;
+}
+
+/**
+ * Per-floor nocturnal guqin voicing & timbre profiles (zero extra AudioNodes).
+ * - `standard_lantern` preserves exact baseline parameters (`AMBIENCE_NOTES_NORMAL_HZ`,
+ *   LP 1800Hz, decay 1.40s, 2nd harmonic 0.007 / 0.85s, cadence 6000–14000ms).
+ * - Every normal-mode pitch pool is a strict subset of `AMBIENCE_NOTES_NORMAL_HZ`
+ *   and every cadence stays within [6000, 14000]ms.
+ */
+const AMBIENCE_FLOOR_GUQIN_PROFILES: Readonly<
+  Record<AmbienceFloorTheme, AmbienceFloorGuqinProfile>
+> = Object.freeze({
+  standard_lantern: Object.freeze({
+    notePoolHz: AMBIENCE_NOTES_NORMAL_HZ,
+    lpHz: AMBIENCE_GUQIN_LP_NORMAL_HZ,
+    decaySec: 1.4,
+    harmGainMul: 1.0,
+    harmEndSec: 0.85,
+    minDelayMs: 6000,
+    maxDelayMs: 14000,
+  }),
+  stele_mist: Object.freeze({
+    notePoolHz: Object.freeze([
+      PENTATONIC_D_HZ.D4,
+      PENTATONIC_D_HZ.F4,
+      PENTATONIC_D_HZ.A4,
+      PENTATONIC_D_HZ.C5,
+      PENTATONIC_D_HZ.D5,
+    ]),
+    lpHz: 2050,
+    decaySec: 1.75,
+    harmGainMul: 1.18,
+    harmEndSec: 1.08,
+    minDelayMs: 7000,
+    maxDelayMs: 14000,
+  }),
+  patrol_lantern: Object.freeze({
+    notePoolHz: Object.freeze([
+      PENTATONIC_D_HZ.A3,
+      PENTATONIC_D_HZ.C4,
+      PENTATONIC_D_HZ.D4,
+      PENTATONIC_D_HZ.F4,
+      PENTATONIC_D_HZ.G4,
+    ]),
+    lpHz: 1250,
+    decaySec: 1.05,
+    harmGainMul: 0.85,
+    harmEndSec: 0.62,
+    minDelayMs: 6000,
+    maxDelayMs: 11500,
+  }),
+  corrode_tide: Object.freeze({
+    notePoolHz: Object.freeze([
+      PENTATONIC_D_HZ.A3,
+      PENTATONIC_D_HZ.C4,
+      PENTATONIC_D_HZ.D4,
+      PENTATONIC_D_HZ.G4,
+    ]),
+    lpHz: 980,
+    decaySec: 1.55,
+    harmGainMul: 0.65,
+    harmEndSec: 0.72,
+    minDelayMs: 6500,
+    maxDelayMs: 13500,
+  }),
+  bell_echo: Object.freeze({
+    notePoolHz: Object.freeze([
+      PENTATONIC_D_HZ.D4,
+      PENTATONIC_D_HZ.G4,
+      PENTATONIC_D_HZ.A4,
+      PENTATONIC_D_HZ.C5,
+      PENTATONIC_D_HZ.D5,
+    ]),
+    lpHz: 2250,
+    decaySec: 1.95,
+    harmGainMul: 1.3,
+    harmEndSec: 1.25,
+    minDelayMs: 6500,
+    maxDelayMs: 13500,
   }),
 });
 
@@ -1429,11 +1521,21 @@ export class NightcodexAudio {
   public setMuted(muted: boolean): void {
     const next = Boolean(muted);
     if (this.muted === next && !this.masterGainDesynced) {
+      if (next && (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)) {
+        this.cancelAmbienceDucksAndRecover();
+      }
       return;
     }
     const prevTarget = this.muted ? 0 : this.masterVolume;
     this.muted = next;
     this.applyMasterGain(prevTarget);
+    if (
+      this.muted &&
+      !this.masterGainDesynced &&
+      (this.ambienceDuckKnots.length > 0 || this.ambienceGainDesynced)
+    ) {
+      this.cancelAmbienceDucksAndRecover();
+    }
     this.syncAmbienceBedLifecycle();
   }
 
@@ -2978,9 +3080,7 @@ export class NightcodexAudio {
           if (earliestPrunedDuckSec !== null) {
             knots.length = 0;
             knots.push({ time: nowCtx, value: fallbackNowGain, kind: 'set' }, ...survivingKnots);
-            if (knots.length > 128) {
-              knots.splice(0, knots.length - 128);
-            }
+            this.capAmbienceDuckKnots(knots, nowCtx, base);
             this.ambienceVolumeRamp = null;
           }
           // Non-fatal: keep ambienceGainDesynced true if resync replay throws,
@@ -2989,37 +3089,63 @@ export class NightcodexAudio {
       } else if (earliestPrunedDuckSec !== null) {
         knots.length = 0;
         knots.push({ time: nowCtx, value: fallbackNowGain, kind: 'set' }, ...survivingKnots);
-        if (knots.length > 128) {
-          knots.splice(0, knots.length - 128);
-        }
+        this.capAmbienceDuckKnots(knots, nowCtx, base);
         this.ambienceVolumeRamp = null;
       }
       return;
     }
 
     // Immediate duck (<= cancelCutoffSec) is still playing; preserve it while stripping
-    // cancelled future re-dips starting at effectivePruneSec and recovering cleanly to base.
-    const trackedAtPrune = this.evaluateTrackedDuckState(effectivePruneSec, base);
-    let keepCount = 0;
-    let lastKeptTime = nowCtx;
+    // cancelled future re-dips starting at pruneCutoffSec and recovering cleanly to base.
+    // Enforce the 128-knot cap BEFORE mutating AudioParam so hardware & tracked knots stay 1:1.
+    const maxKnots = NightcodexAudio.MAX_AMBIENCE_DUCK_KNOTS;
+    const keptBeforePrune: AmbienceDuckKnot[] = [];
     for (let i = 0; i < knots.length; i++) {
       const knot = knots[i];
       if (knot !== undefined && knot.time < effectivePruneSec - 1e-6) {
-        knots[keepCount] = knot;
-        lastKeptTime = knot.time;
-        keepCount += 1;
+        keptBeforePrune.push(knot);
       }
     }
-    knots.length = keepCount;
-    const recoverEndSec = Math.max(effectivePruneSec + 0.05, lastKeptTime + 0.45);
+    // Drop strictly expired historical knots (< nowCtx - 1e-6) while keeping latest anchor <= nowCtx + 1e-6.
+    let latestKeptAnchorIdx = -1;
+    for (let i = 0; i < keptBeforePrune.length; i++) {
+      if (keptBeforePrune[i]!.time <= nowCtx + 1e-6) {
+        latestKeptAnchorIdx = i;
+      } else {
+        break;
+      }
+    }
+    if (latestKeptAnchorIdx > 0) {
+      let dropCount = 0;
+      while (
+        dropCount < latestKeptAnchorIdx &&
+        keptBeforePrune[dropCount]!.time < nowCtx - 1e-6
+      ) {
+        dropCount += 1;
+      }
+      if (dropCount > 0) {
+        keptBeforePrune.splice(0, dropCount);
+      }
+    }
+    let pruneCutoffSec = effectivePruneSec;
+    if (keptBeforePrune.length > maxKnots - 2) {
+      pruneCutoffSec = keptBeforePrune[maxKnots - 2]!.time;
+      keptBeforePrune.length = maxKnots - 2;
+    }
+    const trackedAtPrune = this.evaluateTrackedDuckState(pruneCutoffSec, base);
+    const lastKeptTime =
+      keptBeforePrune.length > 0
+        ? Math.max(nowCtx, keptBeforePrune[keptBeforePrune.length - 1]!.time)
+        : nowCtx;
+    const recoverEndSec = Math.max(pruneCutoffSec + 0.05, lastKeptTime + 0.45);
     if (this.ambienceGain !== null) {
       try {
         const param = this.ambienceGain.gain;
         if (typeof param.cancelAndHoldAtTime === 'function') {
-          param.cancelAndHoldAtTime(effectivePruneSec);
+          param.cancelAndHoldAtTime(pruneCutoffSec);
         } else if (typeof param.cancelScheduledValues === 'function') {
-          param.cancelScheduledValues(effectivePruneSec);
-          linearRampParam(param, trackedAtPrune.gain, effectivePruneSec);
+          param.cancelScheduledValues(pruneCutoffSec);
+          linearRampParam(param, trackedAtPrune.gain, pruneCutoffSec);
         }
         linearRampParam(param, base, recoverEndSec);
       } catch {
@@ -3027,12 +3153,65 @@ export class NightcodexAudio {
         // Non-fatal: keep tracked knots consistent even on stubbed AudioParams.
       }
     }
+    knots.length = 0;
     knots.push(
-      { time: effectivePruneSec, value: trackedAtPrune.gain, kind: 'linear' },
+      ...keptBeforePrune,
+      { time: pruneCutoffSec, value: trackedAtPrune.gain, kind: 'linear' },
       { time: recoverEndSec, value: base, kind: 'linear' },
     );
-    if (knots.length > 128) {
-      knots.splice(0, knots.length - 128);
+  }
+
+  private static readonly MAX_AMBIENCE_DUCK_KNOTS = 128;
+
+  private capAmbienceDuckKnots(
+    knots: AmbienceDuckKnot[],
+    nowCtx: number,
+    base: number,
+  ): void {
+    if (knots.length === 0) {
+      return;
+    }
+
+    // 1. Drop strictly expired historical knots (< nowCtx - 1e-6) while keeping the latest
+    //    anchor knot <= nowCtx + 1e-6 as knots[0] so active ramps never lose their origin.
+    let latestAnchorIdx = -1;
+    for (let i = 0; i < knots.length; i++) {
+      const knot = knots[i];
+      if (knot !== undefined && knot.time <= nowCtx + 1e-6) {
+        latestAnchorIdx = i;
+      } else {
+        break;
+      }
+    }
+    if (latestAnchorIdx > 0) {
+      let dropCount = 0;
+      while (dropCount < latestAnchorIdx) {
+        const knot = knots[dropCount];
+        if (knot !== undefined && knot.time < nowCtx - 1e-6) {
+          dropCount += 1;
+        } else {
+          break;
+        }
+      }
+      if (dropCount > 0) {
+        knots.splice(0, dropCount);
+      }
+    }
+
+    // 2. If still over the cap, truncate from the far-future tail (never evicting index 0)
+    //    and append a single bounded linear recovery knot to `base` if needed.
+    const maxKnots = NightcodexAudio.MAX_AMBIENCE_DUCK_KNOTS;
+    if (knots.length > maxKnots) {
+      knots.length = maxKnots - 1;
+      const lastKept = knots[knots.length - 1]!;
+      const gainEps = getGainEps(base);
+      if (lastKept.kind !== 'linear' || Math.abs(lastKept.value - base) > gainEps) {
+        knots.push({
+          time: lastKept.time + (Math.abs(lastKept.value - base) <= gainEps ? 0.05 : 0.8),
+          value: base,
+          kind: 'linear',
+        });
+      }
     }
   }
 
@@ -3043,47 +3222,48 @@ export class NightcodexAudio {
     futureKnots: readonly AmbienceDuckKnot[],
   ): void {
     const heldAtNow = anchorAndCancelParam(param, nowCtx, base, undefined);
-    const replayedKnots: AmbienceDuckKnot[] = [];
+    const anchoredKnots: AmbienceDuckKnot[] = [
+      { time: nowCtx, value: heldAtNow, kind: 'set' },
+    ];
     const firstFuture = futureKnots[0];
     let startIndex = 0;
     if (firstFuture !== undefined) {
       const holdEps = getGainEps(Math.max(heldAtNow, firstFuture.value, base));
       if (firstFuture.kind === 'set' && Math.abs(heldAtNow - firstFuture.value) > holdEps) {
         if (firstFuture.time > nowCtx + 0.015 + 1e-6) {
-          const recoverKnot: AmbienceDuckKnot = {
+          anchoredKnots.push({
             time: nowCtx + 0.015,
             value: firstFuture.value,
             kind: 'linear',
-          };
-          linearRampParam(param, recoverKnot.value, recoverKnot.time);
-          replayedKnots.push(recoverKnot);
+          });
         } else {
-          const smoothedFirst: AmbienceDuckKnot = {
+          anchoredKnots.push({
             time: firstFuture.time,
             value: firstFuture.value,
             kind: 'linear',
-          };
-          linearRampParam(param, smoothedFirst.value, smoothedFirst.time);
-          replayedKnots.push(smoothedFirst);
+          });
           startIndex = 1;
         }
       }
     }
     for (let i = startIndex; i < futureKnots.length; i++) {
-      const knot = futureKnots[i]!;
+      const knot = futureKnots[i];
+      if (knot !== undefined) {
+        anchoredKnots.push(knot);
+      }
+    }
+    this.capAmbienceDuckKnots(anchoredKnots, nowCtx, base);
+    for (let i = 1; i < anchoredKnots.length; i++) {
+      const knot = anchoredKnots[i]!;
       if (knot.kind === 'set') {
         setParamValue(param, knot.value, knot.time);
       } else {
         linearRampParam(param, knot.value, knot.time);
       }
-      replayedKnots.push(knot);
     }
     const knots = this.ambienceDuckKnots;
     knots.length = 0;
-    knots.push({ time: nowCtx, value: heldAtNow, kind: 'set' }, ...replayedKnots);
-    if (knots.length > 128) {
-      knots.splice(0, knots.length - 128);
-    }
+    knots.push(...anchoredKnots);
     this.ambienceVolumeRamp = null;
     this.lastDuckCtxSec = nowCtx;
     this.ambienceGainDesynced = false;
@@ -4282,9 +4462,17 @@ export class NightcodexAudio {
     const trailingKnots: AmbienceDuckKnot[] = [];
     if (!wasDesynced) {
       const gainEps = getGainEps(base);
+      let prefixCount = 0;
       for (let i = 0; i < this.ambienceDuckKnots.length; i++) {
         const knot = this.ambienceDuckKnots[i];
-        if (knot === undefined || knot.time <= recoveryEndSec + 1e-6) {
+        if (knot === undefined) {
+          continue;
+        }
+        if (knot.time < safeNow - 1e-6) {
+          prefixCount += 1;
+          continue;
+        }
+        if (knot.time <= recoveryEndSec + 1e-6) {
           continue;
         }
         if (
@@ -4295,6 +4483,49 @@ export class NightcodexAudio {
           continue;
         }
         trailingKnots.push(knot);
+      }
+      const splicedRamp = this.ambienceVolumeRamp;
+      const splicedPrefixExtra =
+        prefixCount === 0 &&
+        splicedRamp !== null &&
+        safeNow <= splicedRamp.endSec + 1e-6 &&
+        safeNow > splicedRamp.startSec + 1e-6
+          ? 1
+          : 0;
+      const duckSlotCost = hasHoldPlateau ? 4 : 3;
+      const maxKnots = NightcodexAudio.MAX_AMBIENCE_DUCK_KNOTS;
+      const requiredSlots = prefixCount + splicedPrefixExtra + duckSlotCost;
+      // Enforce the 128-knot horizon BEFORE mutating AudioParam so hardware & tracked knots stay 1:1.
+      if (requiredSlots > maxKnots) {
+        return false;
+      }
+      const maxTrailing = maxKnots - requiredSlots;
+      if (trailingKnots.length > maxTrailing) {
+        if (maxTrailing <= 1) {
+          trailingKnots.length = 0;
+        } else {
+          trailingKnots.length = maxTrailing - 1;
+          while (
+            trailingKnots.length > 0 &&
+            trailingKnots[trailingKnots.length - 1]!.kind === 'set' &&
+            Math.abs(trailingKnots[trailingKnots.length - 1]!.value - base) <= gainEps
+          ) {
+            trailingKnots.pop();
+          }
+          const lastTrailing = trailingKnots[trailingKnots.length - 1];
+          if (
+            lastTrailing !== undefined &&
+            (lastTrailing.kind !== 'linear' || Math.abs(lastTrailing.value - base) > gainEps)
+          ) {
+            trailingKnots.push({
+              time:
+                lastTrailing.time +
+                (Math.abs(lastTrailing.value - base) <= gainEps ? 0.05 : 0.8),
+              value: base,
+              kind: 'linear',
+            });
+          }
+        }
       }
     }
 
@@ -4450,9 +4681,7 @@ export class NightcodexAudio {
     for (const trailing of trailingKnots) {
       this.ambienceDuckKnots.push(trailing);
     }
-    if (this.ambienceDuckKnots.length > 128) {
-      this.ambienceDuckKnots.splice(0, this.ambienceDuckKnots.length - 128);
-    }
+    this.capAmbienceDuckKnots(this.ambienceDuckKnots, Math.min(ctxNow, safeNow), base);
     if (safeRatio < 0.72) {
       this.recordDeepDuck(safeNow, safeRatio, ctxNow);
     }
@@ -5617,23 +5846,28 @@ export class NightcodexAudio {
       this.ambienceVoices.add(voice);
     }
 
-    for (const source of voice.sources) {
-      let handled = false;
-      source.onended = () => {
-        if (handled) {
-          return;
-        }
-        handled = true;
-        safeClearOnEnded(source);
-        safeDisconnect(source);
-        if (voice.disposed) {
-          return;
-        }
-        voice.remainingSources -= 1;
-        if (voice.remainingSources <= 0) {
-          this.cleanupVoiceNodes(voice);
-        }
-      };
+    try {
+      for (const source of voice.sources) {
+        let handled = false;
+        source.onended = () => {
+          if (handled) {
+            return;
+          }
+          handled = true;
+          safeClearOnEnded(source);
+          safeDisconnect(source);
+          if (voice.disposed) {
+            return;
+          }
+          voice.remainingSources -= 1;
+          if (voice.remainingSources <= 0) {
+            this.cleanupVoiceNodes(voice);
+          }
+        };
+      }
+    } catch (error) {
+      this.disposeVoice(voice);
+      throw error;
     }
 
     return voice;
@@ -7603,7 +7837,9 @@ export class NightcodexAudio {
       return;
     }
 
-    const delayMs = Math.round(6000 + this.rng() * 8000);
+    const guqinProfile = AMBIENCE_FLOOR_GUQIN_PROFILES[this.ambienceFloorTheme];
+    const delaySpanMs = guqinProfile.maxDelayMs - guqinProfile.minDelayMs;
+    const delayMs = Math.round(guqinProfile.minDelayMs + this.rng() * delaySpanMs);
     this.ambienceTimer = globalThis.setTimeout(() => {
       this.ambienceTimer = null;
       if (
@@ -7654,7 +7890,9 @@ export class NightcodexAudio {
 
   private pickAmbienceNoteHz(): number {
     const pool =
-      this.ambienceMode === 'boss' ? AMBIENCE_NOTES_BOSS_HZ : AMBIENCE_NOTES_NORMAL_HZ;
+      this.ambienceMode === 'boss'
+        ? AMBIENCE_NOTES_BOSS_HZ
+        : AMBIENCE_FLOOR_GUQIN_PROFILES[this.ambienceFloorTheme].notePoolHz;
     if (pool.length === 0) {
       return PENTATONIC_D_HZ.D4;
     }
@@ -7669,19 +7907,19 @@ export class NightcodexAudio {
     return chosen;
   }
 
-  /** Sparse nocturnal guqin harmonic: attack 30ms, decay 1400ms, gain 0.05 (softened & fundamental-only under reducedStimulus) */
+  /** Sparse nocturnal guqin harmonic with per-floor voicing/timbre (softened & fundamental-only under reducedStimulus) */
   private playAmbienceGuqinHarmonic(ctx: AudioContext, dest: GainNode): void {
     const t = this.getSafeCurrentTime(ctx);
     const freq = this.pickAmbienceNoteHz();
+    const profile = AMBIENCE_FLOOR_GUQIN_PROFILES[this.ambienceFloorTheme];
     const isCalm = this.reducedStimulus;
     const lpHz = clampFilterHz(
       ctx,
-      isCalm
-        ? AMBIENCE_GUQIN_LP_NORMAL_HZ * CALM_COMBAT_FILTER_SCALE
-        : AMBIENCE_GUQIN_LP_NORMAL_HZ,
+      isCalm ? profile.lpHz * CALM_COMBAT_FILTER_SCALE : profile.lpHz,
     );
     const gainScale = isCalm ? AMBIENCE_GUQIN_CALM_GAIN_SCALE : 1.0;
     const attackSec = isCalm ? 0.05 : 0.03;
+    const fundDecayEnd = t + attackSec + profile.decaySec;
 
     this.runTrackedVoice((sources, nodes) => {
       const lp = ctx.createBiquadFilter();
@@ -7703,13 +7941,13 @@ export class NightcodexAudio {
       nodes.push(fundGain);
       fundGain.gain.value = MIN_EXP_GAIN;
       setParamValue(fundGain.gain, MIN_EXP_GAIN, t);
-      linearRampParam(fundGain.gain, 0.043 * gainScale, t + attackSec);
-      expRampParam(fundGain.gain, MIN_EXP_GAIN, t + attackSec + 1.4);
+      linearRampParam(fundGain.gain, AMBIENCE_GUQIN_FUND_GAIN_NORMAL * gainScale, t + attackSec);
+      expRampParam(fundGain.gain, MIN_EXP_GAIN, fundDecayEnd);
 
       fund.connect(fundGain);
       fundGain.connect(lp);
       fund.start(t);
-      fund.stop(t + attackSec + 1.41);
+      fund.stop(fundDecayEnd + 0.01);
 
       // Delicate 2nd harmonic bloom (guqin 泛音 shimmer) — omitted in reducedStimulus calm mode
       if (!isCalm) {
@@ -7724,13 +7962,14 @@ export class NightcodexAudio {
         nodes.push(harmGain);
         harmGain.gain.value = MIN_EXP_GAIN;
         setParamValue(harmGain.gain, MIN_EXP_GAIN, t);
-        linearRampParam(harmGain.gain, 0.007, t + 0.03);
-        expRampParam(harmGain.gain, MIN_EXP_GAIN, t + 0.85);
+        const harmDecayEnd = t + profile.harmEndSec;
+        linearRampParam(harmGain.gain, AMBIENCE_GUQIN_HARM_GAIN_NORMAL * profile.harmGainMul, t + 0.03);
+        expRampParam(harmGain.gain, MIN_EXP_GAIN, harmDecayEnd);
 
         harm.connect(harmGain);
         harmGain.connect(lp);
         harm.start(t);
-        harm.stop(t + 0.86);
+        harm.stop(harmDecayEnd + 0.01);
       }
     }, true, t);
   }
