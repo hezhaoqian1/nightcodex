@@ -601,10 +601,21 @@ interface DeferredBuffGainBeatAudioEntry {
   readonly audioDelaySec: number | undefined;
 }
 
+interface DeferredEvadeWhooshBeatAudioEntry {
+  readonly kind: 'evade_whoosh';
+  readonly beat: number;
+  readonly delaySec: number;
+  readonly kindPriority: number;
+  readonly eventIdx: number;
+  readonly element: ElementId | undefined;
+  readonly audioDelaySec: number | undefined;
+}
+
 type DeferredBeatAudioEntry =
   | DeferredElementalBeatAudioEntry
   | DeferredBattleEventBeatAudioEntry
-  | DeferredBuffGainBeatAudioEntry;
+  | DeferredBuffGainBeatAudioEntry
+  | DeferredEvadeWhooshBeatAudioEntry;
 
 function compareDeferredBeatAudio(
   a: DeferredBeatAudioEntry,
@@ -14790,6 +14801,16 @@ export class ExploreScene extends Phaser.Scene {
           ...(buffElem !== undefined ? { element: buffElem } : {}),
           ...(entry.audioDelaySec !== undefined ? { delaySec: entry.audioDelaySec } : {}),
         });
+      } else if (entry.kind === 'evade_whoosh') {
+        const evadeElem = isValidElementId(entry.element) ? entry.element : undefined;
+        if (evadeElem !== undefined || entry.audioDelaySec !== undefined) {
+          this.audio?.playEvadeWhooshSfx?.({
+            ...(evadeElem !== undefined ? { element: evadeElem } : {}),
+            ...(entry.audioDelaySec !== undefined ? { delaySec: entry.audioDelaySec } : {}),
+          });
+        } else {
+          this.audio?.playEvadeWhooshSfx?.();
+        }
       } else {
         this.audio?.playBattleEvent?.(entry.battleEv, entry.element, entry.audioDelaySec);
       }
@@ -17001,17 +17022,31 @@ export class ExploreScene extends Phaser.Scene {
             break;
           case 'sanctuary_entered':
             if (state.sanctuaryMode === true) {
-              this.audio?.playCue?.('ui-click', { variant: 'confirm' });
+              if (typeof this.audio?.playLandmarkRitualSfx === 'function') {
+                this.audio.playLandmarkRitualSfx({ kind: 'sanctuary_enter' });
+              } else {
+                this.audio?.playCue?.('ui-click', { variant: 'focus' });
+              }
             }
             break;
           case 'sanctuary_resolved':
             if (state.sanctuaryMode === true && (ev.choice === 'kindle' || ev.choice === 'meditate')) {
-              this.audio?.playCue?.('heal');
+              if (typeof this.audio?.playLandmarkRitualSfx === 'function') {
+                this.audio.playLandmarkRitualSfx({
+                  kind: ev.choice === 'kindle' ? 'sanctuary_kindle' : 'sanctuary_meditate',
+                });
+              } else {
+                this.audio?.playCue?.('heal');
+              }
             }
             break;
           case 'vault_entered':
             if (state.vaultMode === true) {
-              this.audio?.playCue?.('ui-click', { variant: 'confirm' });
+              if (typeof this.audio?.playLandmarkRitualSfx === 'function') {
+                this.audio.playLandmarkRitualSfx({ kind: 'vault_enter' });
+              } else {
+                this.audio?.playCue?.('ui-click', { variant: 'focus' });
+              }
             }
             break;
           case 'vault_resolved':
@@ -17033,6 +17068,7 @@ export class ExploreScene extends Phaser.Scene {
           case 'altar_entered':
             if (state.altarMode === true) {
               this.audio?.playCue?.('ui-click', { variant: 'focus' });
+              this.audio?.playLandmarkRitualSfx?.({ kind: 'altar_enter' });
             }
             break;
           case 'elite_trial_entered':
@@ -17077,6 +17113,9 @@ export class ExploreScene extends Phaser.Scene {
             if (ev.effect === 'left') {
               this.audio?.playCue?.('ui-click', { variant: 'focus' });
             } else {
+              if (typeof ev.hpSacrificed === 'number' && ev.hpSacrificed > 0) {
+                this.audio?.playLandmarkRitualSfx?.({ kind: 'altar_blood_pact' });
+              }
               this.audio?.playCue?.('unlock-chime');
               playedUnlockChimeInStep = true;
               const altarNode = Array.isArray(state.dungeon.altars)
@@ -17128,6 +17167,7 @@ export class ExploreScene extends Phaser.Scene {
             } else {
               this.audio?.playCue?.('weakness-add', { element: 'wood' });
             }
+            this.audio?.playTrapTriggerSfx?.({ kind: ev.kind });
             if (
               state.phase === 'explore' &&
               Number.isFinite(ev.pos?.x) &&
@@ -17446,6 +17486,26 @@ export class ExploreScene extends Phaser.Scene {
           } else {
             this.audio?.playElementalCombatSfx?.(sfxParams);
           }
+        }
+      } else if (battleEv.kind === 'miss') {
+        const evadeElem = isValidElementId(resolvedElement) ? resolvedElement : undefined;
+        if (deferBeatAudioBeat !== undefined) {
+          this.scratchDeferredAoeWaveSfx.push({
+            kind: 'evade_whoosh',
+            beat: deferBeatAudioBeat,
+            delaySec: audioDelaySec ?? 0,
+            kindPriority: deferBeatAudioPriority,
+            eventIdx: deferBeatAudioEventIdx,
+            element: evadeElem,
+            audioDelaySec,
+          });
+        } else if (evadeElem !== undefined || audioDelaySec !== undefined) {
+          this.audio?.playEvadeWhooshSfx?.({
+            ...(evadeElem !== undefined ? { element: evadeElem } : {}),
+            ...(audioDelaySec !== undefined ? { delaySec: audioDelaySec } : {}),
+          });
+        } else {
+          this.audio?.playEvadeWhooshSfx?.();
         }
       } else if (isEmberBuff) {
         const buffElem = isValidElementId(resolvedElement) ? resolvedElement : undefined;
