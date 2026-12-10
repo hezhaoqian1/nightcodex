@@ -39,11 +39,13 @@ import {
   BattleUiMirror,
   decideBattleAction,
   decideExploreAction,
+  hasActivePendingExploreOffer,
   hashShadow,
   resolveEngineExpectedPactReplaceSlot,
   stepShadow,
   verifyDomMatchesShadow,
   type BotActionPlan,
+  type PendingExploreOfferState,
 } from './strategy';
 
 export type MotionPreset = 'normal' | 'os-reduced' | 'ui-reduced';
@@ -637,35 +639,11 @@ export function validateCrossRunPerfComparability(
 }
 
 /**
- * Returns true iff the shadow run is in clean explore phase with no blocking modal
+ * Returns true iff the shadow run is in clean explore phase with no active blocking modal
  * (shrine offer, elite/boss battle reward offer, sanctuary, vault, altar, or elite trial) open over `.nc-save-pill`.
  */
-export function canTriggerMidRunReload(
-  state: Pick<
-    RunState,
-    | 'phase'
-    | 'pendingShrineOffer'
-    | 'pendingBattleReward'
-    | 'pendingSanctuaryId'
-    | 'pendingVaultId'
-    | 'pendingAltarId'
-    | 'pendingEliteTrialId'
-    | 'battleRewardMode'
-    | 'sanctuaryMode'
-    | 'vaultMode'
-    | 'altarMode'
-    | 'eliteTrialMode'
-  >,
-): boolean {
-  return (
-    state.phase === 'explore' &&
-    state.pendingShrineOffer == null &&
-    !(state.battleRewardMode !== false && state.pendingBattleReward != null) &&
-    !(state.sanctuaryMode !== false && state.pendingSanctuaryId != null) &&
-    !(state.vaultMode !== false && state.pendingVaultId != null) &&
-    !(state.altarMode !== false && state.pendingAltarId != null) &&
-    !(state.eliteTrialMode !== false && state.pendingEliteTrialId != null)
-  );
+export function canTriggerMidRunReload(state: PendingExploreOfferState): boolean {
+  return state.phase === 'explore' && !hasActivePendingExploreOffer(state);
 }
 
 /**
@@ -804,7 +782,7 @@ export function validateBattleEntries(
   const errors: string[] = [];
   if (runs.length >= 2) {
     const withShots = runs.filter((r) => r.screenshotsEnabled === true);
-    const withoutShots = runs.filter((r) => r.screenshotsEnabled === false);
+    const withoutShots = runs.filter((r) => r.screenshotsEnabled !== true);
     if (withShots.length > 0 && withoutShots.length > 0) {
       const prefix = motionOption === 'both' ? 'motion=both' : 'battleEntries';
       errors.push(
@@ -968,7 +946,7 @@ export function validateBattleEntries(
       //   * At low-Hz (<50Hz, e.g. 24Hz --gpu 41.7ms), max(50, 2.5*median) (104.25ms) allows a single
       //     1-vsync compositor tick (83.4ms) with 0 LongTasks while still catching 3-vsync (125ms+) stalls;
       //     any main-thread LongTask >50ms still fails independently below.
-      const minWallScale = entryMedianMs > 50 ? entryMedianMs / 50 : 1;
+      const minWallScale = isLowHz && entryMedianMs > 50 ? entryMedianMs / 50 : 1;
       const maxWallScale = isLowHz ? entryMedianMs / 16.67 : 1;
       const stallThresholdMs = isLowHzForStall ? Math.max(50, stallMedianMs * 2.5) : 50;
 
@@ -1571,6 +1549,17 @@ export function computeBrowserDomDigest(checkpoints: readonly string[]): string 
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
+/**
+ * Captures a tagged PNG screenshot when `screenshotsDir !== null`.
+ *
+ * Two-layer telemetry design (intentional):
+ * 1. `QA-R9-07` (anti-blackout): `settleBeforeMs` runs BEFORE `pausePerfRecording(page)` so live
+ *    post-floor-transition / post-VFX frames and LongTasks during visual settling are NEVER blacked out
+ *    (shots=ON runs are already isolated via `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`).
+ * 2. `R16-B` (wall accounting in `maybeShot`): `screenshotPausedMs` intentionally spans both the
+ *    screenshot-only `settleBeforeMs` wait and `[pausePerfRecording .. resumePerfRecording]` readback
+ *    so `gameplayWallDurationMs` excludes screenshot-only wall overhead absent from `shots=OFF` runs.
+ */
 export async function captureTaggedScreenshot(
   page: CdpPage,
   screenshotsDir: string | null,
@@ -1629,17 +1618,23 @@ export async function playRunOnPage(options: PlayRunOnPageOptions): Promise<Play
     if (options.screenshotsDir === null) {
       return;
     }
+    // Includes screenshot-only `settleBeforeMs` wall overhead in `screenshotPausedMs` (`R16-B`),
+    // while `captureTaggedScreenshot` intentionally leaves the browser probe unpaused during
+    // `settleBeforeMs` (`QA-R9-07`) so live floor-transition / VFX spikes are never blacked out.
     const shotStart = Date.now();
-    const outPath = await captureTaggedScreenshot(
-      page,
-      options.screenshotsDir,
-      options.runLabel,
-      tag,
-      settleBeforeMs,
-    );
-    screenshotPausedMs += Math.max(0, Date.now() - shotStart);
-    if (outPath !== null) {
-      screenshots.push(outPath);
+    try {
+      const outPath = await captureTaggedScreenshot(
+        page,
+        options.screenshotsDir,
+        options.runLabel,
+        tag,
+        settleBeforeMs,
+      );
+      if (outPath !== null) {
+        screenshots.push(outPath);
+      }
+    } finally {
+      screenshotPausedMs += Math.max(0, Date.now() - shotStart);
     }
   };
 
