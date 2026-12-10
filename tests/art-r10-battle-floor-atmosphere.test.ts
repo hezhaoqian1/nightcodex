@@ -141,6 +141,7 @@ interface RecordedPaintOp {
   readonly dash: readonly number[];
   readonly pathCmdCount: number;
   readonly pathClosed: boolean;
+  readonly pathPoints: ReadonlyArray<{ readonly x: number; readonly y: number }>;
 }
 
 interface MockCanvasOptions {
@@ -151,6 +152,8 @@ interface MockCanvasOptions {
   readonly throwOnAddColorStop?: boolean;
   readonly omitSetLineDash?: boolean;
   readonly throwOnSetLineDash?: boolean;
+  readonly throwOnGlobalAlphaGet?: boolean;
+  readonly throwOnGlobalAlphaSet?: boolean;
   readonly throwOnOp?: { readonly op: 'stroke' | 'fill' | 'arc' | 'lineTo'; readonly atCall: number };
   readonly initialAlpha?: number;
 }
@@ -193,6 +196,7 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
 
   let pathCmdCount = 0;
   let pathClosed = false;
+  let pathPoints: Array<{ readonly x: number; readonly y: number }> = [];
 
   const stack: Array<{
     globalAlpha: number;
@@ -229,9 +233,15 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
 
   const raw: Record<string, unknown> = {
     get globalAlpha() {
+      if (options.throwOnGlobalAlphaGet) {
+        throw new Error('Injected globalAlpha getter failure');
+      }
       return globalAlpha;
     },
     set globalAlpha(v: number) {
+      if (options.throwOnGlobalAlphaSet) {
+        throw new Error('Injected globalAlpha setter failure');
+      }
       if (typeof v !== 'number' || !Number.isFinite(v)) {
         nonFiniteArgs.push(`globalAlpha=${String(v)}`);
       }
@@ -320,12 +330,14 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
       bump('beginPath');
       pathCmdCount = 0;
       pathClosed = false;
+      pathPoints = [];
       ops.push('beginPath');
     },
     moveTo: (x: number, y: number) => {
       bump('moveTo');
       checkNums('moveTo', [x, y]);
       pathCmdCount += 1;
+      pathPoints.push({ x, y });
       ops.push(`moveTo(${fmt(x)},${fmt(y)})`);
     },
     lineTo: (x: number, y: number) => {
@@ -333,6 +345,7 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
       checkNums('lineTo', [x, y]);
       maybeThrow('lineTo', n);
       pathCmdCount += 1;
+      pathPoints.push({ x, y });
       ops.push(`lineTo(${fmt(x)},${fmt(y)})`);
     },
     closePath: () => {
@@ -359,6 +372,7 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
         dash: [...currentDash],
         pathCmdCount,
         pathClosed,
+        pathPoints: [...pathPoints],
       });
       ops.push(
         `stroke(${s},lw=${fmt(lineWidth)},a=${fmt(globalAlpha)},d=[${currentDash.join(',')}])`,
@@ -380,6 +394,7 @@ function createRecordingCtx(options: MockCanvasOptions = {}): MockCanvasRecorder
         dash: [...currentDash],
         pathCmdCount,
         pathClosed,
+        pathPoints: [...pathPoints],
       });
       const label = isRecordedGradient(styleSnapshot)
         ? `grad(${styleSnapshot.stops.map((st) => `${st.offset}:${st.color}`).join('|')})`
@@ -717,6 +732,39 @@ describe('Art R10 #2: Five-floor distinct geometry, colors, boss elevation & fal
       expect(matchedFloorHue, `Floor ${floor} must emit its theme accent hue`).toBe(true);
     }
   });
+
+  it('keeps Floor 2 inner stele tablet frame uninverted (top < bottom, left < right) at extreme aspect ratios', () => {
+    const rec = createRecordingCtx();
+    expect(
+      drawFloorBattleDaisAtmosphere(
+        rec.ctx,
+        makeParams({
+          floor: 2,
+          outerRx: 2000,
+          outerRy: 20,
+          innerRx: 1700,
+          innerRy: 15,
+          isBoss: false,
+        }),
+      ),
+    ).toBe(true);
+    expect(rec.getSaveDepth()).toBe(0);
+    expect(rec.getNonFiniteArgs()).toEqual([]);
+
+    // Floor 2 emits 2 closed 4-point inner stele hairline frames (west and east)
+    const innerSteleFrames = rec.paints.filter(
+      (p) => p.kind === 'stroke' && p.pathClosed && p.pathPoints.length === 4,
+    );
+    expect(innerSteleFrames.length).toBe(2);
+    for (const frame of innerSteleFrames) {
+      const p0 = frame.pathPoints[0]!;
+      const p1 = frame.pathPoints[1]!;
+      const p2 = frame.pathPoints[2]!;
+      // Top-left (p0) to top-right (p1) to bottom-right (p2)
+      expect(p0.x).toBeLessThan(p1.x);
+      expect(p0.y).toBeLessThan(p2.y);
+    }
+  });
 });
 
 // =============================================================================
@@ -836,6 +884,58 @@ describe('Art R10 #3: Strict composited background luminance ceiling (L <= 0.045
           expect(wcagContrastRatio(allyTealRgb, comp, mode)).toBeGreaterThanOrEqual(4.5);
           expect(wcagContrastRatio(amberPrimaryRgb, comp, mode)).toBeGreaterThanOrEqual(4.5);
           expect(wcagContrastRatio(foeOchreRgb, comp, mode)).toBeGreaterThanOrEqual(3.5);
+        }
+      }
+    }
+  });
+
+  it('keeps ambientFallbackFill and bossOuterRim + bossFinialFill stacked strictly <= 0.045 across all 5 floors & vision modes', () => {
+    for (const floor of ALL_FLOORS) {
+      const pal = getFloorBattleAtmospherePalette(floor);
+      const fallbackRgba = parseCanvasColor(pal.ambientFallbackFill);
+      const bossRimRgba = parseCanvasColor(pal.bossOuterRim);
+      const bossFinialRgba = parseCanvasColor(pal.bossFinialFill);
+
+      // Verify runtime emission of ambientFallbackFill when radial gradient is absent
+      const fallbackRec = createRecordingCtx({ omitRadialGradient: true });
+      expect(
+        drawFloorBattleDaisAtmosphere(
+          fallbackRec.ctx,
+          makeParams({ floor, isBoss: true, reducedMotion: true }),
+        ),
+      ).toBe(true);
+      expect(fallbackRec.paints[0]?.style).toBe(pal.ambientFallbackFill);
+
+      const substrates = [
+        ...BASE_SUBSTRATES,
+        { name: `floor${floor}.floorBase`, hex: FLOOR_THEMES[floor].palette.floorBase },
+      ];
+
+      for (const sub of substrates) {
+        const bgRgb = rgbFromHex(sub.hex);
+        const overFallback = compositeOver(fallbackRgba, bgRgb, fallbackRgba.a);
+        const rimOverBase = compositeOver(bossRimRgba, bgRgb, bossRimRgba.a);
+        const finialOverRim = compositeOver(bossFinialRgba, rimOverBase, bossFinialRgba.a);
+        const rimOverFallback = compositeOver(bossRimRgba, overFallback, bossRimRgba.a);
+        const finialOverRimFallback = compositeOver(
+          bossFinialRgba,
+          rimOverFallback,
+          bossFinialRgba.a,
+        );
+
+        for (const mode of ALL_VISION_MODES) {
+          expect(
+            relativeLuminanceRgb(overFallback, mode),
+            `F${floor} ${sub.name} ${mode} ambientFallbackFill`,
+          ).toBeLessThanOrEqual(0.045);
+          expect(
+            relativeLuminanceRgb(finialOverRim, mode),
+            `F${floor} ${sub.name} ${mode} bossOuterRim+bossFinialFill`,
+          ).toBeLessThanOrEqual(0.045);
+          expect(
+            relativeLuminanceRgb(finialOverRimFallback, mode),
+            `F${floor} ${sub.name} ${mode} fallback+bossOuterRim+bossFinialFill`,
+          ).toBeLessThanOrEqual(0.045);
         }
       }
     }
@@ -1033,6 +1133,70 @@ describe('Art R10 #5: Entry guards, parameter validation & mid-draw throw safety
     expect(invRec.getNonFiniteArgs()).toEqual([]);
   });
 
+  it('prevents IEEE-754 float64 overflow for near-max valid radii (1e308 / 9e307) across all 5 floors with and without ellipse', () => {
+    for (const omitEllipse of [false, true]) {
+      for (const floor of ALL_FLOORS) {
+        const rec = createRecordingCtx({ omitEllipse });
+        const ok = drawFloorBattleDaisAtmosphere(
+          rec.ctx,
+          makeParams({
+            floor,
+            daisCx: 0,
+            daisCy: 0,
+            outerRx: 1e308,
+            outerRy: 1e308,
+            innerRx: 9e307,
+            innerRy: 9e307,
+            isBoss: true,
+          }),
+        );
+        expect(ok, `F${floor} omitEllipse=${omitEllipse}`).toBe(true);
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.getNonFiniteArgs(), `F${floor} omitEllipse=${omitEllipse}`).toEqual([]);
+      }
+    }
+
+    // Extreme cross-axis aspect ratio near MAX_VALUE must not overflow keystone X on Floor 4
+    const crossAxisRec = createRecordingCtx();
+    expect(
+      drawFloorBattleDaisAtmosphere(
+        crossAxisRec.ctx,
+        makeParams({
+          floor: 4,
+          daisCx: 1.79e308,
+          daisCy: 0,
+          outerRx: 10,
+          outerRy: 1e308,
+          innerRx: 8,
+          innerRy: 9e307,
+          isBoss: true,
+        }),
+      ),
+    ).toBe(true);
+    expect(crossAxisRec.getSaveDepth()).toBe(0);
+    expect(crossAxisRec.getNonFiniteArgs()).toEqual([]);
+  });
+
+  it('degrades gracefully when globalAlpha getter or setter throws', () => {
+    for (const opts of [
+      { throwOnGlobalAlphaGet: true },
+      { throwOnGlobalAlphaSet: true },
+      { throwOnGlobalAlphaGet: true, throwOnGlobalAlphaSet: true },
+    ]) {
+      for (const floor of ALL_FLOORS) {
+        const rec = createRecordingCtx(opts);
+        expect(
+          drawFloorBattleDaisAtmosphere(
+            rec.ctx,
+            makeParams({ floor, isBoss: true, elapsedSec: 1.366 }),
+          ),
+        ).toBe(true);
+        expect(rec.getSaveDepth()).toBe(0);
+        expect(rec.getNonFiniteArgs()).toEqual([]);
+      }
+    }
+  });
+
   it('degrades gracefully when createRadialGradient or setLineDash is missing, returns null, or throws', () => {
     const fallbackCases: MockCanvasOptions[] = [
       { omitRadialGradient: true },
@@ -1066,21 +1230,30 @@ describe('Art R10 #5: Entry guards, parameter validation & mid-draw throw safety
     }
   });
 
-  it('always unwinds saveDepth === 0 and resets line dash on mid-draw exceptions', () => {
+  it('always unwinds saveDepth === 0 (including depth-2 nested saves) and explicitly resets setLineDash([]) before outer restore on mid-draw exceptions', () => {
     const throwSpecs: Array<{
       readonly floor: FloorNumber;
       readonly op: 'stroke' | 'fill' | 'arc' | 'lineTo';
       readonly atCall: number;
+      readonly omitEllipse?: boolean;
+      readonly expectDashResetBeforeRestore?: boolean;
     }> = [
       { floor: 1, op: 'lineTo', atCall: 3 },
-      { floor: 2, op: 'stroke', atCall: 3 },
-      { floor: 3, op: 'stroke', atCall: 3 },
+      // Depth-2 throw inside drawAmbientDaisWash (save -> save -> arc)
+      { floor: 1, op: 'arc', atCall: 1 },
+      // Depth-2/3 throw inside traceEllipticalArcSafe fallback when ellipse is omitted
+      { floor: 4, op: 'arc', atCall: 2, omitEllipse: true },
+      // Mid-dashed-stroke throws on Floors 2, 3, and 5 must reset setLineDash([]) BEFORE final restore
+      { floor: 2, op: 'stroke', atCall: 7, expectDashResetBeforeRestore: true },
+      { floor: 3, op: 'stroke', atCall: 3, expectDashResetBeforeRestore: true },
+      { floor: 5, op: 'stroke', atCall: 3, expectDashResetBeforeRestore: true },
       { floor: 4, op: 'fill', atCall: 2 },
       { floor: 5, op: 'arc', atCall: 2 },
     ];
 
     for (const spec of throwSpecs) {
       const rec = createRecordingCtx({
+        omitEllipse: spec.omitEllipse,
         throwOnOp: { op: spec.op, atCall: spec.atCall },
       });
       expect(() =>
@@ -1091,6 +1264,23 @@ describe('Art R10 #5: Entry guards, parameter validation & mid-draw throw safety
       ).toThrow(/Injected mid-draw failure/);
       expect(rec.getSaveDepth()).toBe(0);
       expect(rec.getCurrentDash()).toEqual([]);
+
+      if (spec.expectDashResetBeforeRestore) {
+        const nonEmptyDashIdx = rec.ops.findIndex(
+          (op) => op.startsWith('setLineDash([') && op !== 'setLineDash([])',
+        );
+        const resetAfterDashIdx = rec.ops.indexOf('setLineDash([])', nonEmptyDashIdx + 1);
+        const finalRestoreIdx = rec.ops.lastIndexOf('restore');
+        expect(nonEmptyDashIdx, `F${spec.floor} must enter dashed stroke`).toBeGreaterThan(-1);
+        expect(
+          resetAfterDashIdx,
+          `F${spec.floor} must explicitly call setLineDash([]) in finally`,
+        ).toBeGreaterThan(nonEmptyDashIdx);
+        expect(
+          resetAfterDashIdx,
+          `F${spec.floor} must reset setLineDash([]) before final outer restore`,
+        ).toBeLessThan(finalRestoreIdx);
+      }
     }
   });
 });
