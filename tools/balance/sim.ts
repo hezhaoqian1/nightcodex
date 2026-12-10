@@ -1052,6 +1052,9 @@ function getActivePlayer(ctx: BattleContext): CombatUnit | undefined {
     return undefined;
   }
   ctx.activePlayerIndex = replacementIdx;
+  for (const [idx, member] of ctx.playerSquad.entries()) {
+    member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
+  }
   const replacement = ctx.playerSquad[replacementIdx];
   if (replacement !== undefined && ctx.enemies.some(isAlive)) {
     if (ctx.recordTrace) {
@@ -2626,7 +2629,75 @@ export function createBatchSimulationAccumulator(
 
   const runHashes: string[] = [];
 
+  const validateRecordOfFiniteNumbers = (val: unknown, label: string): void => {
+    if (val === null || typeof val !== 'object' || Array.isArray(val)) {
+      throw new RangeError(`Invalid run.${label}: expected a non-null record.`);
+    }
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
+        throw new RangeError(`Invalid run.${label}[${k}]: ${safeFormatValue(v)}.`);
+      }
+    }
+  };
+
   const addRun = (res: RunResult): void => {
+    if (res === null || typeof res !== 'object' || Array.isArray(res)) {
+      throw new RangeError('Invalid RunResult: expected a non-null object.');
+    }
+    if (typeof res.runHash !== 'string') {
+      throw new RangeError(`Invalid run.runHash: ${safeFormatValue(res.runHash)}.`);
+    }
+    if (typeof res.cleared !== 'boolean') {
+      throw new RangeError(`Invalid run.cleared: ${safeFormatValue(res.cleared)}.`);
+    }
+    if (!Number.isSafeInteger(res.floorReached) || res.floorReached < 0) {
+      throw new RangeError(`Invalid run.floorReached: ${safeFormatValue(res.floorReached)}.`);
+    }
+    if (res.diedOnFloor !== null && (!Number.isSafeInteger(res.diedOnFloor) || res.diedOnFloor < 1)) {
+      throw new RangeError(`Invalid run.diedOnFloor: ${safeFormatValue(res.diedOnFloor)}.`);
+    }
+    if (!Number.isSafeInteger(res.totalTurns) || res.totalTurns < 0) {
+      throw new RangeError(`Invalid run.totalTurns: ${safeFormatValue(res.totalTurns)}.`);
+    }
+    if (!Number.isSafeInteger(res.bondAttempts) || res.bondAttempts < 0) {
+      throw new RangeError(`Invalid run.bondAttempts: ${safeFormatValue(res.bondAttempts)}.`);
+    }
+    if (!Number.isSafeInteger(res.bondSuccesses) || res.bondSuccesses < 0) {
+      throw new RangeError(`Invalid run.bondSuccesses: ${safeFormatValue(res.bondSuccesses)}.`);
+    }
+    if (!Array.isArray(res.battles)) {
+      throw new RangeError('Invalid run.battles: expected an array.');
+    }
+    for (let i = 0; i < res.battles.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(res.battles, i)) {
+        throw new RangeError(`Invalid run.battles[${String(i)}]: sparse hole.`);
+      }
+      const b = res.battles[i];
+      if (b === null || typeof b !== 'object' || Array.isArray(b)) {
+        throw new RangeError(`Invalid run.battles[${String(i)}]: expected battle summary object.`);
+      }
+    }
+    if (!Array.isArray(res.startingSpeciesIds)) {
+      throw new RangeError('Invalid run.startingSpeciesIds: expected an array.');
+    }
+    for (let i = 0; i < res.startingSpeciesIds.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(res.startingSpeciesIds, i) || typeof res.startingSpeciesIds[i] !== 'string') {
+        throw new RangeError(`Invalid run.startingSpeciesIds[${String(i)}].`);
+      }
+    }
+    if (!Array.isArray(res.acquiredRelicIds)) {
+      throw new RangeError('Invalid run.acquiredRelicIds: expected an array.');
+    }
+    for (let i = 0; i < res.acquiredRelicIds.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(res.acquiredRelicIds, i) || typeof res.acquiredRelicIds[i] !== 'string') {
+        throw new RangeError(`Invalid run.acquiredRelicIds[${String(i)}].`);
+      }
+    }
+    validateRecordOfFiniteNumbers(res.speciesDamageDealt, 'speciesDamageDealt');
+    validateRecordOfFiniteNumbers(res.speciesActiveTurns, 'speciesActiveTurns');
+    validateRecordOfFiniteNumbers(res.skillUseCount, 'skillUseCount');
+    validateRecordOfFiniteNumbers(res.skillDamageDealt, 'skillDamageDealt');
+
     seedCount += 1;
     runHashes.push(res.runHash);
 
@@ -3543,6 +3614,9 @@ export function runStandaloneBattleTrace(
             }
             if (ctx.enemies.some(isAlive)) {
               triggerPassiveSkills(ctx, incoming, 'on_enter', ctx.enemies.find(isAlive), 0);
+              if (!isAlive(incoming) && resolvePhase() === 'battle') {
+                getActivePlayer(ctx);
+              }
             }
           }
         } else if (!isAlive(outgoing) && resolvePhase() === 'battle') {

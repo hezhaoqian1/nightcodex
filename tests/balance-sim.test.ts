@@ -2578,27 +2578,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       { relicId: 'relic_breach_lock', squad: ['corrode_rust', 'corrode_thorn', 'seal_script'] },
     ];
     for (const c of checks) {
-      let baseW = 0;
-      let relW = 0;
-      for (const seed of seeds) {
-        if (
-          simulateRun(CODEX_DATASET, seed, {
-            maxFloor: 5,
-            startingSpeciesIds: c.squad,
-          }).cleared
-        ) {
-          baseW += 1;
-        }
-        if (
-          simulateRun(CODEX_DATASET, seed, {
-            maxFloor: 5,
-            startingSpeciesIds: c.squad,
-            startingRelicIds: [c.relicId],
-          }).cleared
-        ) {
-          relW += 1;
-        }
-      }
+      const baseW = getCachedCanonicalWins(c.squad, undefined, seeds[0]!, seeds.length);
+      const relW = getCachedCanonicalWins(c.squad, c.relicId, seeds[0]!, seeds.length);
       expect(
         relW,
         `New Batch 4 relic ${c.relicId} must outperform baseline in its intended squad (${String(relW)} vs ${String(baseW)})`,
@@ -2622,44 +2603,16 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       ).not.toBe('evade_cost_delta');
     }
 
-    const seeds = Array.from({ length: 400 }, (_, i) => 96001 + i);
     const countWins = (
       squad: readonly [string, string, string],
       relicId: string | null,
-    ): number => {
-      let wins = 0;
-      for (const seed of seeds) {
-        if (
-          simulateRun(CODEX_DATASET, seed, {
-            maxFloor: 5,
-            startingSpeciesIds: squad,
-            startingRelicIds: relicId === null ? undefined : [relicId],
-          }).cleared
-        ) {
-          wins += 1;
-        }
-      }
-      return wins;
-    };
+    ): number => getCachedCanonicalWins(squad, relicId ?? undefined, 96001, 400);
 
     // 2. P1-1: Rare relic_scorched_tallies must beat baseline and not lose to Common relic_watch_clapper or Uncommon relic_night_oil_lamp (N=1200 for low-variance ladder)
     const chargeSquad: readonly [string, string, string] = ['seal_edict', 'corrode_abyss', 'echo_tide'];
     {
-      const countChgWins = (relicId: string | null): number => {
-        let wins = 0;
-        for (let seed = 92001; seed <= 93200; seed += 1) {
-          if (
-            simulateRun(CODEX_DATASET, seed, {
-              maxFloor: 5,
-              startingSpeciesIds: chargeSquad,
-              ...(relicId !== null ? { startingRelicIds: [relicId] } : {}),
-            }).cleared
-          ) {
-            wins += 1;
-          }
-        }
-        return wins;
-      };
+      const countChgWins = (relicId: string | null): number =>
+        getCachedCanonicalWins(chargeSquad, relicId ?? undefined, 92001, 1200);
       const base = countChgWins(null);
       const rareTallies = countChgWins('relic_scorched_tallies');
       const uncLamp = countChgWins('relic_night_oil_lamp');
@@ -2704,21 +2657,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
     // 4. P1-3: Dungeon scout/evade ladder (Uncommon compass >= Common lantern >= base on fragile scout squad, N=20000 for low-variance lift after 102->120 expansion)
     const scoutSquad: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'ember_candle'];
-    const countScoutWins = (relicId: string | null): number => {
-      let wins = 0;
-      for (let seed = 90001; seed <= 110000; seed += 1) {
-        if (
-          simulateRun(CODEX_DATASET, seed, {
-            maxFloor: 5,
-            startingSpeciesIds: scoutSquad,
-            ...(relicId !== null ? { startingRelicIds: [relicId] } : {}),
-          }).cleared
-        ) {
-          wins += 1;
-        }
-      }
-      return wins;
-    };
+    const countScoutWins = (relicId: string | null): number =>
+      getCachedCanonicalWins(scoutSquad, relicId ?? undefined, 90001, 20000);
     const scoutBase = countScoutWins(null);
     const lantern = countScoutWins('relic_night_lantern');
     const compass = countScoutWins('relic_shadow_compass');
@@ -2757,21 +2697,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     // Mitigation ladder: Common relic_mist_clasp beats baseline on combat squad AND stays <= Rare relic_bronze_cauldron (N=1500 for low-variance lift)
     const corSquad: readonly [string, string, string] = ['corrode_moss', 'corrode_abyss', 'corrode_fume'];
     {
-      const countCorWins = (relicId: string | null): number => {
-        let wins = 0;
-        for (let seed = 95001; seed <= 96500; seed += 1) {
-          if (
-            simulateRun(CODEX_DATASET, seed, {
-              maxFloor: 5,
-              startingSpeciesIds: corSquad,
-              ...(relicId !== null ? { startingRelicIds: [relicId] } : {}),
-            }).cleared
-          ) {
-            wins += 1;
-          }
-        }
-        return wins;
-      };
+      const countCorWins = (relicId: string | null): number =>
+        getCachedCanonicalWins(corSquad, relicId ?? undefined, 95001, 1500);
       const corBase = countCorWins(null);
       const rareCauldron = countCorWins('relic_bronze_cauldron');
       const comClasp = countCorWins('relic_mist_clasp');
@@ -3113,20 +3040,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
   });
 
   it('prevents Round-8 deep-audit balance & dead-content regressions (P0-1 corrode_soot, P0-2 echo_torch, P0-5 no-brainer relics, P1-2 ladders, P1-5 ally_all AI, P1-7 affix traps)', () => {
-    const countStdWins = (speciesId: string, seedStart: number, count: number): number => {
-      let wins = 0;
-      for (let i = 0; i < count; i += 1) {
-        if (
-          simulateRun(CODEX_DATASET, seedStart + i, {
-            maxFloor: 5,
-            startingSpeciesIds: [speciesId, 'echo_eave', 'ember_candle'],
-          }).cleared
-        ) {
-          wins += 1;
-        }
-      }
-      return wins;
-    };
+    const countStdWins = (speciesId: string, seedStart: number, count: number): number =>
+      getCachedCanonicalWins([speciesId, 'echo_eave', 'ember_candle'], undefined, seedStart, count);
 
     // 1. P0-1 & P0-2: Rescued corrode_soot must no longer be dead-last (<6% stdWR), and echo_torch must not wildly crush all other rares (>24% stdWR) (N=1000 for reduced 120-encounter variance, exact >= 7.0% / <= 24.0% bounds)
     const sootWins = countStdWins('corrode_soot', 70001, 1000);
@@ -3141,21 +3056,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       relicId: string | undefined,
       seedStart: number,
       count: number,
-    ): number => {
-      let wins = 0;
-      for (let i = 0; i < count; i += 1) {
-        if (
-          simulateRun(CODEX_DATASET, seedStart + i, {
-            maxFloor: 5,
-            ...(squad !== undefined ? { startingSpeciesIds: squad } : {}),
-            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
-          }).cleared
-        ) {
-          wins += 1;
-        }
-      }
-      return wins;
-    };
+    ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
     const echoSwap: readonly [string, string, string] = ['echo_eave', 'echo_bamboo', 'echo_chime'];
     const echoBellWins = countRelicWins(echoSwap, 'relic_echo_bell', 80001, 1200);
@@ -3241,21 +3142,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       seedStart: number,
       count: number,
       relicId?: string,
-    ): number => {
-      let wins = 0;
-      for (let i = 0; i < count; i += 1) {
-        if (
-          simulateRun(CODEX_DATASET, seedStart + i, {
-            maxFloor: 5,
-            startingSpeciesIds: squad,
-            ...(relicId !== undefined ? { startingRelicIds: [relicId] } : {}),
-          }).cleared
-        ) {
-          wins += 1;
-        }
-      }
-      return wins;
-    };
+    ): number => getCachedCanonicalWins(squad, relicId, seedStart, count);
 
     // 1. P0-3: Common relic_jade_peg must NOT be a net-negative trap on pure 3-Echo squads (N=12000 for reduced 84-relic pool variance, and stays <= Uncommon relic_echo_bell)
     const echoHeavy: readonly [string, string, string] = ['echo_ocarina', 'echo_knell', 'echo_tide'];

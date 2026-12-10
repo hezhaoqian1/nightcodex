@@ -5648,4 +5648,93 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }
     }
   });
+
+  it('[Q10d-2] guards Symbol/null-proto enc.kind & unknown enum defaults, deduplicates skills/relics/affixes first-wins, isolates throwing getters, and enforces pure-F5 allowEvade=false', () => {
+    const enc0 = CODEX_DATASET.encounters[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const af0 = CODEX_DATASET.affixes[0]!;
+
+    // 1. Symbol / null-proto enc.kind & bogus relic modifier type must not throw TypeError or leak raw primitives
+    let badPack: ReturnType<typeof buildContentPack> | undefined;
+    expect(() => {
+      badPack = buildContentPack({
+        species: [CODEX_DATASET.species[0]!],
+        skills: [
+          {
+            ...sk0,
+            id: 'sk_q10d_bad',
+            target: Symbol('tgt') as unknown as typeof sk0.target,
+            cost: { type: 'bogus_cost' } as unknown as typeof sk0.cost,
+          },
+        ],
+        affixes: [],
+        relics: [
+          {
+            ...rl0,
+            id: 'rl_q10d_bad',
+            category: 'bogus_cat' as unknown as typeof rl0.category,
+            benefit: { type: 'bogus_mod' as unknown as typeof rl0.benefit.type, value: 1 },
+            drawback: { type: Symbol('bad') as unknown as typeof rl0.drawback.type, value: 1 },
+          },
+        ],
+        encounters: [
+          { ...enc0, id: 'enc_sym_kind', kind: Symbol('k') as unknown as typeof enc0.kind },
+          { ...enc0, id: 'enc_np_kind', kind: Object.create(null) as unknown as typeof enc0.kind },
+        ],
+      });
+    }).not.toThrow();
+    expect(typeof badPack?.relics[0]?.effects[0]).toBe('object');
+    expect(typeof badPack?.relics[0]?.downside).toBe('object');
+    expect(badPack?.relics[0]?.category).toBe('combat');
+    expect(badPack?.skills[0]?.target).toBe('enemy_active');
+    expect(badPack?.skills[0]?.cost).toEqual({ type: 'none', amount: 0 });
+
+    // 2. First-wins ID deduplication across skills, relics, and affixes
+    const dupPack = buildContentPack({
+      species: [],
+      skills: [{ ...sk0, name: '首技能' }, { ...sk0, name: '次技能' }],
+      relics: [{ ...rl0, name: '首遗物' }, { ...rl0, name: '次遗物' }],
+      affixes: [{ ...af0, name: '首词条' }, { ...af0, name: '次词条' }],
+      encounters: [],
+    });
+    expect(dupPack.skills).toHaveLength(1);
+    expect(dupPack.skills[0]?.name).toBe('首技能');
+    expect(dupPack.relics).toHaveLength(1);
+    expect(dupPack.relics[0]?.name).toBe('首遗物');
+    expect(dupPack.affixes).toHaveLength(1);
+    expect(dupPack.affixes[0]?.name).toBe('首词条');
+
+    // 3. Pure Floor 5 non-boss encounter with allowEvade: true still emits allowEvade: false in CONTENT_PACK
+    const pureF5Pack = buildContentPack({
+      species: CODEX_DATASET.species,
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          ...enc0,
+          id: 'enc_pure_f5_evade',
+          floorMin: 5,
+          floorMax: 5,
+          kind: 'normal',
+          allowEvade: true,
+        },
+      ],
+    });
+    expect(pureF5Pack.encounters.length).toBeGreaterThan(0);
+    expect(pureF5Pack.encounters.every((e) => e.allowEvade === false)).toBe(true);
+
+    // 4. Throwing top-level and nested getters are isolated instead of crashing buildContentPack
+    const hostileDs = {
+      get species(): never {
+        throw new Error('BOOM_SPECIES');
+      },
+      skills: [{ get id(): never { throw new Error('BOOM_SKILL'); } }],
+      relics: [],
+      affixes: [],
+      encounters: [],
+    } as unknown as CodexDataset;
+    expect(() => buildContentPack(hostileDs)).not.toThrow();
+  });
 });
