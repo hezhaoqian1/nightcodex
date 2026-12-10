@@ -829,36 +829,49 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
     },
   );
 
-  it('flushes ALL remaining GPU warmup stages AND active battle rail sprites immediately when entering battle early', () => {
+  it('prepares battle surfaces & active combatants immediately on early battle entry without blocking on GPU Stages 2..6 or triggering Stage 1 FSL (even when pendingFloorPrewarmSpecs is empty)', () => {
     activeDom = installTestDom('?seed=2025');
     const stageSpy = createSpyCanvas2D();
     phaserMockState.nextStageCtx = stageSpy.ctx;
     phaserMockState.loopRunning = true;
+    phaserMockState.canvas = {
+      getBoundingClientRect: () => {
+        phaserMockState.canvasRectCalls += 1;
+        return makeDomRect(0, 0, VIEWPORT.width, VIEWPORT.height);
+      },
+    };
 
     const uiContainer = new FakeElement('div');
     const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
     const access = scene as unknown as ExploreSceneR5bAccess;
+    const vfxPrewarmSpy = vi.spyOn(access.vfx, 'prewarm');
     scene.create();
 
     try {
-      // Advance only 2 idle ticks (Stage 1 & Stage 2 done; Stage 3..6 still pending; rail queue at 0)
+      // Immediately after create(): Stage 1..6 pending, battle canvases null, 0 FSL calls
       access.reducedMotion = true;
-      access.update(100, 16.67);
-      access.update(120, 16.67);
-      expect(access.pendingGpuWarmupStage).toBe(3);
+      expect(access.pendingGpuWarmupStage).toBe(1);
       expect(access.fontAtlasPrewarmed).toBe(false);
+      expect(access.battleBackdropCanvas).toBeNull();
+      expect(access.battleSpotlightCanvas).toBeNull();
+      expect(access.gpuWarmupCanvas).toBeNull();
       expect(access.railSpriteCache.size).toBe(0);
+      expect(phaserMockState.canvasRectCalls).toBe(0);
 
-      // Early battle entry flushes Stages 3..6 AND warms active battle allies + enemies immediately!
+      // Early battle entry synchronously readies battle surfaces + active combatants ONLY:
+      // ZERO getBoundingClientRect() FSL and ZERO blocking Stages 2..6!
       const battleRun = enterFirstBattle(2025);
       access.flushPendingPrewarmForBattle(battleRun);
 
-      expect(access.fontAtlasPrewarmed).toBe(true);
-      expect(access.pendingGpuWarmupStage).toBe(0);
-      expect(access.gpuWarmupCanvas).not.toBeNull();
-      expect(access.gpuWarmupReleaseFrames).toBe(2);
       expect(access.battleBackdropCanvas).not.toBeNull();
       expect(access.battleSpotlightCanvas).not.toBeNull();
+      expect(vfxPrewarmSpy).toHaveBeenCalledTimes(1);
+      expect(phaserMockState.canvasRectCalls).toBe(0);
+      expect(access.pendingCodexButtonPosResolve).toBe(true);
+      expect(access.pendingGpuWarmupStage).toBe(1);
+      expect(access.fontAtlasPrewarmed).toBe(false);
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
       for (const enemy of battleRun.battle!.enemies) {
         const hasEnemyRail = [...access.railSpriteCache.keys()].some((k) =>
           k.startsWith(`${enemy.speciesId}|`),
@@ -872,18 +885,149 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
         expect(hasAllyRail, `Expected flushed rail sprite for ${member.speciesId}`).toBe(true);
       }
 
-      // Edge case: even if pendingFloorPrewarmSpecs is ALREADY empty while pendingGpuWarmupStage > 0,
-      // flushPendingPrewarmForBattle() MUST still flush the pending GPU warmup stages!
+      // Edge case (e.g. after contextrestored): even when pendingFloorPrewarmSpecs is ALREADY empty,
+      // flushPendingPrewarmForBattle() MUST still warm active battle stageCtx gradients + rail sprites!
       access.pendingFloorPrewarmSpecs = [];
       access.pendingFloorPrewarmIndex = 0;
-      access.fontAtlasPrewarmed = false;
-      access.pendingGpuWarmupStage = 1;
-      access.releaseGpuWarmupCanvas();
+      access.railSpriteCache.clear();
+      access.usingDirectGameCanvas = true;
+      access.handleDirectCanvasContextRestored();
+      expect(access.prewarmedStageCreatureKeys.size).toBe(0);
+
       access.flushPendingPrewarmForBattle(battleRun);
+      expect(phaserMockState.canvasRectCalls).toBe(0);
+      expect(access.pendingGpuWarmupStage).toBe(1);
+      expect(access.fontAtlasPrewarmed).toBe(false);
+      for (const enemy of battleRun.battle!.enemies) {
+        const hasEnemyRail = [...access.railSpriteCache.keys()].some((k) =>
+          k.startsWith(`${enemy.speciesId}|`),
+        );
+        expect(hasEnemyRail, `Expected post-restore rail sprite for ${enemy.speciesId}`).toBe(true);
+      }
+      for (const member of battleRun.party.members) {
+        const hasAllyRail = [...access.railSpriteCache.keys()].some((k) =>
+          k.startsWith(`${member.speciesId}|`),
+        );
+        expect(hasAllyRail, `Expected post-restore rail sprite for ${member.speciesId}`).toBe(true);
+      }
+      // Verify active combatants' stageCtx gradients were synchronously re-warmed (0 cold grad builds)
+      stageSpy.resetCounters();
+      for (const member of battleRun.party.members) {
+        const visual = resolveVisualClanForSpecies(member.speciesId, CONTENT_PACK);
+        drawCreature(
+          stageSpy.ctx,
+          { speciesId: member.speciesId, clan: visual.clan, element: visual.element, facing: 'right', isBoss: false },
+          200,
+          200,
+          64,
+          0,
+        );
+      }
+      for (const enemy of battleRun.battle!.enemies) {
+        const visual = resolveVisualClanForSpecies(enemy.speciesId, CONTENT_PACK);
+        drawCreature(
+          stageSpy.ctx,
+          {
+            speciesId: enemy.speciesId,
+            clan: visual.clan,
+            element: enemy.element ?? visual.element,
+            facing: 'left',
+            isBoss: battleRun.battle!.isBoss,
+          },
+          400,
+          200,
+          64,
+          0,
+        );
+      }
+      expect(stageSpy.gradCalls).toBe(0);
+
+      // Subsequent idle ticks cleanly finish deferred Stages 1..6 (without duplicating vfx.prewarm!),
+      // execute 1x1 GPU upload blit, and release gpuWarmupCanvas.
+      access.stageDirty = false;
+      for (let i = 0; i < 12; i += 1) {
+        access.update(200 + i * 20, 16.67);
+      }
+      expect(vfxPrewarmSpy).toHaveBeenCalledTimes(1);
+      expect(access.fontAtlasPrewarmed).toBe(true);
+      expect(access.pendingGpuWarmupStage).toBe(0);
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('guarantees explicit flushPendingGpuWarmup() executes 1x1 GPU upload blit BEFORE releasing gpuWarmupCanvas under reducedMotion = true (zero skipped blit, zero leak)', () => {
+    activeDom = installTestDom('?seed=5508');
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneR5bAccess;
+    scene.create();
+
+    try {
+      access.reducedMotion = true;
+      access.stageDirty = false;
+      expect(access.pendingGpuWarmupStage).toBe(1);
+      expect(access.gpuWarmupCanvas).toBeNull();
+
+      // Explicit flushPendingGpuWarmup() completes Stages 1..6 and MUST arm stageDirty = true
+      access.flushPendingGpuWarmup();
       expect(access.fontAtlasPrewarmed).toBe(true);
       expect(access.pendingGpuWarmupStage).toBe(0);
       expect(access.gpuWarmupCanvas).not.toBeNull();
       expect(access.gpuWarmupReleaseFrames).toBe(2);
+      expect(access.stageDirty).toBe(true);
+      const flushedWarmCanvas = access.gpuWarmupCanvas!;
+
+      // Even if a caller cleared stageDirty externally, gpuWarmupCanvas MUST NOT release before a real 1x1 blit!
+      access.stageDirty = false;
+      stageSpy.resetCounters();
+      access.update(100, 16.67);
+      expect(access.gpuWarmupCanvas).toBe(flushedWarmCanvas);
+      expect(access.gpuWarmupReleaseFrames).toBe(2);
+      expect(access.stageDirty).toBe(true);
+      expect(stageSpy.drawImageSources.includes(flushedWarmCanvas)).toBe(false);
+
+      // Next tick executes the real 1x1 drawImage upload blit onto stageCtx and decrements 2 -> 1
+      stageSpy.resetCounters();
+      access.update(120, 16.67);
+      expect(stageSpy.drawImageSources.includes(flushedWarmCanvas)).toBe(true);
+      expect(stageSpy.drawImageSources.includes(access.battleBackdropCanvas)).toBe(true);
+      expect(stageSpy.drawImageSources.includes(access.battleSpotlightCanvas)).toBe(true);
+      expect(access.gpuWarmupReleaseFrames).toBe(1);
+      expect(access.gpuWarmupCanvas).toBe(flushedWarmCanvas);
+      expect(access.stageDirty).toBe(false);
+
+      // Following idle tick under reducedMotion = true finishes releasing gpuWarmupCanvas cleanly (zero leak!)
+      r3Spies.releaseCreatureContextCache.mockClear();
+      access.update(140, 16.67);
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(flushedWarmCanvas.width).toBe(0);
+      expect(flushedWarmCanvas.height).toBe(0);
+      expect(r3Spies.releaseCreatureContextCache).toHaveBeenCalledWith(flushedWarmCanvas.canvasSpy!.ctx);
+
+      // Stub stageCtx lacking drawImage must still decrement and release without leaking forever
+      const stubWarmCanvas = new FakeElement('canvas');
+      stubWarmCanvas.width = 640;
+      stubWarmCanvas.height = 360;
+      access.gpuWarmupCanvas = stubWarmCanvas;
+      access.gpuWarmupReleaseFrames = 2;
+      access.stageDirty = true;
+      const noDrawImageCtx = { ...createSpyCanvas2D().ctx, drawImage: undefined } as unknown as CanvasRenderingContext2D;
+      access.stageCtx = noDrawImageCtx;
+      access.update(160, 16.67);
+      expect(access.gpuWarmupReleaseFrames).toBe(1);
+      access.update(180, 16.67);
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(stubWarmCanvas.width).toBe(0);
+      expect(stubWarmCanvas.height).toBe(0);
     } finally {
       scene.dispose();
     }
@@ -911,6 +1055,9 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
       expect(access.gpuWarmupCanvas).not.toBeNull();
       expect(access.gpuWarmupCanvas!.width).toBe(640);
       expect(access.gpuWarmupCanvas!.height).toBe(360);
+      // Frame 0 redrawStage() in create() already performed the real 1x1 GPU upload blit;
+      // gpuWarmupReleaseFrames counts down across 2 subsequent update() ticks before releasing.
+      expect(stageSpy.drawImageSources.includes(access.gpuWarmupCanvas)).toBe(true);
       expect(access.gpuWarmupReleaseFrames).toBe(2);
       expect(access.battleSpotlightCanvas).not.toBeNull();
       expect(access.battleBackdropCanvas).not.toBeNull();
@@ -958,12 +1105,156 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
     }
   });
 
-  it('flushes remaining GPU warmup and rail sprites on first battle turn when resuming a mid-battle save under live boot', () => {
+  it('self-heals cleanly when a restricted/stub Canvas2D API throws in GPU warmup Stage 1, Stage 2, or Stage 3 (zero infinite re-throw, zero 640x360 canvas leak)', () => {
+    for (const failStage of [1, 2, 3] as const) {
+      activeDom = installTestDom(`?seed=551${failStage}`);
+      const stageSpy = createSpyCanvas2D();
+      phaserMockState.nextStageCtx = stageSpy.ctx;
+      phaserMockState.loopRunning = true;
+
+      const uiContainer = new FakeElement('div');
+      const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+      const access = scene as unknown as ExploreSceneR5bAccess;
+      scene.create();
+
+      try {
+        access.reducedMotion = true;
+        let warmCanvasRef: FakeElement | null = null;
+        if (failStage === 1) {
+          // Make Stage 1 battle spotlight canvas throw on createRadialGradient
+          const origCreateEl = (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement;
+          (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement = (tag: string) => {
+            const el = origCreateEl(tag);
+            if (tag.toLowerCase() === 'canvas') {
+              const origGetCtx = el.getContext.bind(el);
+              el.getContext = (kind: string) => {
+                const ctx = origGetCtx(kind);
+                if (ctx !== null && el.width === VIEWPORT.width && el.height === VIEWPORT.height) {
+                  warmCanvasRef = el;
+                  (ctx as unknown as { createRadialGradient: () => never }).createRadialGradient = () => {
+                    throw new Error('simulated restricted stage1 createRadialGradient');
+                  };
+                }
+                return ctx;
+              };
+            }
+            return el;
+          };
+          expect(() => access.update(100, 16.67)).not.toThrow();
+        } else if (failStage === 2) {
+          // Stage 1 completes normally
+          access.update(100, 16.67);
+          expect(access.pendingGpuWarmupStage).toBe(2);
+          // Make the next 640x360 warmup canvas throw on createRadialGradient during Stage 2
+          const origCreateEl = (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement;
+          (globalThis.document as unknown as { createElement: (tag: string) => FakeElement }).createElement = (tag: string) => {
+            const el = origCreateEl(tag);
+            if (tag.toLowerCase() === 'canvas') {
+              const origGetCtx = el.getContext.bind(el);
+              el.getContext = (kind: string) => {
+                const ctx = origGetCtx(kind);
+                if (ctx !== null && el.width === 640 && el.height === 360) {
+                  warmCanvasRef = el;
+                  (ctx as unknown as { createRadialGradient: () => never }).createRadialGradient = () => {
+                    throw new Error('simulated restricted createRadialGradient');
+                  };
+                }
+                return ctx;
+              };
+            }
+            return el;
+          };
+          expect(() => access.update(120, 16.67)).not.toThrow();
+        } else {
+          // Stage 1 + Stage 2 complete normally to allocate 640x360 gpuWarmupCanvas,
+          // then break setLineDash + strokeText before Stage 3
+          access.update(100, 16.67);
+          expect(access.pendingGpuWarmupStage).toBe(2);
+          access.update(120, 16.67);
+          expect(access.pendingGpuWarmupStage).toBe(3);
+          warmCanvasRef = access.gpuWarmupCanvas!;
+          expect(warmCanvasRef).not.toBeNull();
+          expect(warmCanvasRef.width).toBe(640);
+          expect(warmCanvasRef.height).toBe(360);
+          const warmCtx = warmCanvasRef.canvasSpy!.ctx as unknown as {
+            setLineDash: () => never;
+            strokeText: () => never;
+          };
+          warmCtx.setLineDash = () => {
+            throw new Error('simulated restricted setLineDash');
+          };
+          warmCtx.strokeText = () => {
+            throw new Error('simulated restricted strokeText');
+          };
+          expect(() => access.update(140, 16.67)).not.toThrow();
+        }
+
+        // Self-healed state: warmup permanently aborted, failing canvas zeroed & released
+        expect(access.pendingGpuWarmupStage).toBe(0);
+        expect(access.fontAtlasPrewarmed).toBe(true);
+        expect(access.gpuWarmupCanvas).toBeNull();
+        expect(access.gpuWarmupReleaseFrames).toBe(0);
+        expect(warmCanvasRef).not.toBeNull();
+        expect(warmCanvasRef!.width).toBe(0);
+        expect(warmCanvasRef!.height).toBe(0);
+        expect(stageSpy.saveDepth).toBe(0);
+
+        // Subsequent idle update() ticks MUST NOT throw or re-allocate 640x360 warmup canvas!
+        expect(() => access.update(160, 16.67)).not.toThrow();
+        expect(() => access.update(180, 16.67)).not.toThrow();
+        expect(access.pendingGpuWarmupStage).toBe(0);
+        expect(access.gpuWarmupCanvas).toBeNull();
+      } finally {
+        scene.dispose();
+        if (activeDom !== null) {
+          activeDom.restore();
+          activeDom = null;
+        }
+      }
+    }
+
+    // Explicit flushPendingGpuWarmup() also self-heals cleanly if Stage 4 strokeText throws
+    activeDom = installTestDom('?seed=5514');
+    const stageSpy4 = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy4.ctx;
+    phaserMockState.loopRunning = true;
+    const uiContainer4 = new FakeElement('div');
+    const scene4 = new ExploreScene({ uiContainer: uiContainer4 as unknown as HTMLElement });
+    const access4 = scene4 as unknown as ExploreSceneR5bAccess;
+    scene4.create();
+    try {
+      access4.reducedMotion = true;
+      access4.update(100, 16.67);
+      access4.update(120, 16.67);
+      expect(access4.pendingGpuWarmupStage).toBe(3);
+      const warmRef4 = access4.gpuWarmupCanvas!;
+      (warmRef4.canvasSpy!.ctx as unknown as { strokeText: () => never }).strokeText = () => {
+        throw new Error('simulated restricted strokeText in flush');
+      };
+      expect(() => access4.flushPendingGpuWarmup()).not.toThrow();
+      expect(access4.pendingGpuWarmupStage).toBe(0);
+      expect(access4.fontAtlasPrewarmed).toBe(true);
+      expect(access4.gpuWarmupCanvas).toBeNull();
+      expect(access4.gpuWarmupReleaseFrames).toBe(0);
+      expect(warmRef4.width).toBe(0);
+      expect(warmRef4.height).toBe(0);
+    } finally {
+      scene4.dispose();
+    }
+  });
+
+  it('readies battle surfaces & active combatants without blocking Stages 2..6 or FSL on first turn when resuming a mid-battle save under live boot', () => {
     activeDom = installTestDom('');
     const stageSpy = createSpyCanvas2D();
     phaserMockState.nextStageCtx = stageSpy.ctx;
     phaserMockState.gameBooted = true;
     phaserMockState.loopRunning = false;
+    phaserMockState.canvas = {
+      getBoundingClientRect: () => {
+        phaserMockState.canvasRectCalls += 1;
+        return makeDomRect(0, 0, VIEWPORT.width, VIEWPORT.height);
+      },
+    };
 
     const savedBattle = enterFirstBattle(2025);
     const saved = saveRunState(savedBattle);
@@ -975,13 +1266,20 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
     scene.create();
 
     try {
-      // Mid-battle resume starts directly in battle with sliced warmup pending
+      // Mid-battle resume starts directly in battle with sliced warmup pending and 0 FSL
       expect(access.runState?.phase).toBe('battle');
       expect(access.fontAtlasPrewarmed).toBe(false);
       expect(access.pendingGpuWarmupStage).toBe(1);
       expect(access.gpuWarmupCanvas).toBeNull();
+      expect(phaserMockState.canvasRectCalls).toBe(0);
 
-      // First battle turn (prevState.phase === 'battle' -> nextState.phase === 'battle') MUST flush warmup!
+      // Clear battle surfaces & rail sprites to prove first turn readies them lightly
+      access.battleBackdropCanvas = null;
+      access.battleSpotlightCanvas = null;
+      access.railSpriteCache.clear();
+
+      // First battle turn (prevState.phase === 'battle' -> nextState.phase === 'battle')
+      // readies surfaces & combatants WITHOUT blocking GPU Stages 2..6 or triggering FSL!
       phaserMockState.loopRunning = true;
       const curBattle = access.runState!;
       const nextBattle = step(curBattle, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
@@ -991,18 +1289,35 @@ describe('R5-B: Cold-boot prewarm slicing preserves r18 sync stageCtx prewarm wh
           : { ...curBattle, tick: curBattle.tick + 1 };
       access.updatePresentationState({ type: 'use_skill', skillIndex: 0 }, curBattle, flushBattleState, null);
 
-      expect(access.fontAtlasPrewarmed).toBe(true);
-      expect(access.pendingGpuWarmupStage).toBe(0);
-      expect(access.gpuWarmupCanvas).not.toBeNull();
-      expect(access.gpuWarmupReleaseFrames).toBe(2);
       expect(access.battleBackdropCanvas).not.toBeNull();
       expect(access.battleSpotlightCanvas).not.toBeNull();
+      expect(phaserMockState.canvasRectCalls).toBe(0);
+      expect(access.pendingGpuWarmupStage).toBe(1);
+      expect(access.fontAtlasPrewarmed).toBe(false);
+      expect(access.gpuWarmupCanvas).toBeNull();
       for (const enemy of flushBattleState.battle!.enemies) {
         const hasEnemyRail = [...access.railSpriteCache.keys()].some((k) =>
           k.startsWith(`${enemy.speciesId}|`),
         );
         expect(hasEnemyRail, `Expected flushed rail sprite on resumed battle for ${enemy.speciesId}`).toBe(true);
       }
+      for (const member of flushBattleState.party.members) {
+        const hasAllyRail = [...access.railSpriteCache.keys()].some((k) =>
+          k.startsWith(`${member.speciesId}|`),
+        );
+        expect(hasAllyRail, `Expected flushed rail sprite on resumed battle for ${member.speciesId}`).toBe(true);
+      }
+
+      // Subsequent idle frames safely finish all remaining GPU warmup stages & release gpuWarmupCanvas
+      access.reducedMotion = true;
+      access.stageDirty = false;
+      for (let i = 0; i < 12; i += 1) {
+        access.update(200 + i * 20, 16.67);
+      }
+      expect(access.fontAtlasPrewarmed).toBe(true);
+      expect(access.pendingGpuWarmupStage).toBe(0);
+      expect(access.gpuWarmupCanvas).toBeNull();
+      expect(access.gpuWarmupReleaseFrames).toBe(0);
     } finally {
       scene.dispose();
     }
@@ -1142,7 +1457,7 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
     }
   });
 
-  it('fires full R3-B cleanup hooks on launchHubRun(), floor_descended, and restart before floor re-prewarm', () => {
+  it('clears floor/transient caches on launchHubRun(), floor_descended, and restart while preserving LRU-governed stageCtx creature gradients (0 cold rebuilds), and still evicts stageCtx on contextrestored & dispose()', () => {
     activeDom = installTestDom('?seed=5504');
     const stageSpy = createSpyCanvas2D();
     phaserMockState.nextStageCtx = stageSpy.ctx;
@@ -1154,19 +1469,36 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
 
     try {
       const codexReleaseSpy = vi.spyOn(access.codexModal!, 'releaseClosedCache');
+      const assertZeroColdPartyGradientRebuilds = (contextLabel: string) => {
+        stageSpy.resetCounters();
+        for (const speciesId of ['echo_eave', 'corrode_moss', 'ember_candle'] as const) {
+          const visual = resolveVisualClanForSpecies(speciesId, CONTENT_PACK);
+          drawCreature(
+            stageSpy.ctx,
+            { speciesId, clan: visual.clan, element: visual.element, facing: 'right', isBoss: false },
+            200,
+            200,
+            64,
+            0,
+          );
+        }
+        expect(stageSpy.gradCalls, `Expected 0 cold stageCtx gradient builds after ${contextLabel}`).toBe(0);
+      };
 
       const seedAndResetSpies = () => {
         access.backFoeMiniLayoutCache.set('stale-mini-layout', { width: 100 });
         access.stageTextWidthCache.set('12px mono', new Map([['气血', 24]]));
         access.stageTextWidthCount = 1;
-        access.prewarmedStageCreatureKeys.add('stale_species|echo|metal|0');
         codexReleaseSpy.mockClear();
         r3Spies.releaseTileFloorCache.mockClear();
         r3Spies.releaseCreatureTransientCaches.mockClear();
         r3Spies.releaseCreatureContextCache.mockClear();
       };
 
-      // (a) launchHubRun() in live-loop mode clears all caches before incremental prewarm queues specs
+      const warmKeyCountBefore = access.prewarmedStageCreatureKeys.size;
+      expect(warmKeyCountBefore).toBeGreaterThan(0);
+
+      // (a) launchHubRun() in live-loop mode clears floor/transient caches while preserving stageCtx LRU gradients
       phaserMockState.loopRunning = true;
       seedAndResetSpies();
       access.launchHubRun({ seedOverride: 9001 });
@@ -1174,27 +1506,14 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
       expect(codexReleaseSpy).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseCreatureTransientCaches).toHaveBeenCalledTimes(1);
-      expect(r3Spies.releaseCreatureContextCache).toHaveBeenCalledWith(stageSpy.ctx);
+      expect(r3Spies.releaseCreatureContextCache).not.toHaveBeenCalledWith(stageSpy.ctx);
       expect(access.backFoeMiniLayoutCache.size).toBe(0);
       expect(access.stageTextWidthCache.size).toBe(0);
       expect(access.stageTextWidthCount).toBe(0);
-      expect(access.prewarmedStageCreatureKeys.size).toBe(0);
+      expect(access.prewarmedStageCreatureKeys.size).toBeGreaterThanOrEqual(warmKeyCountBefore);
+      assertZeroColdPartyGradientRebuilds('launchHubRun');
 
-      // Non-vacuous proof: stageCtx gradient cache was genuinely evicted on transition so incremental
-      // prewarm / redraw re-populates fresh floor gradients instead of keeping stale Floor 1 entries!
-      stageSpy.resetCounters();
-      const visual = resolveVisualClanForSpecies('echo_eave', CONTENT_PACK);
-      drawCreature(
-        stageSpy.ctx,
-        { speciesId: 'echo_eave', clan: visual.clan, element: visual.element, facing: 'right', isBoss: false },
-        200,
-        200,
-        64,
-        0,
-      );
-      expect(stageSpy.gradCalls).toBeGreaterThan(0);
-
-      // (b) updatePresentationState() on floor_descended event triggers all R3-B release hooks
+      // (b) updatePresentationState() on floor_descended clears transient caches & preserves stageCtx gradients
       const baseState = access.runState!;
       const descendedState: RunState = {
         ...baseState,
@@ -1207,13 +1526,14 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
       expect(codexReleaseSpy).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseCreatureTransientCaches).toHaveBeenCalledTimes(1);
-      expect(r3Spies.releaseCreatureContextCache).toHaveBeenCalledWith(stageSpy.ctx);
+      expect(r3Spies.releaseCreatureContextCache).not.toHaveBeenCalledWith(stageSpy.ctx);
       expect(access.backFoeMiniLayoutCache.size).toBe(0);
       expect(access.stageTextWidthCache.size).toBe(0);
       expect(access.stageTextWidthCount).toBe(0);
-      expect(access.prewarmedStageCreatureKeys.size).toBe(0);
+      expect(access.prewarmedStageCreatureKeys.size).toBeGreaterThanOrEqual(warmKeyCountBefore);
+      assertZeroColdPartyGradientRebuilds('floor_descended');
 
-      // (c) updatePresentationState() on restart input triggers all R3-B release hooks
+      // (c) updatePresentationState() on restart clears transient caches & preserves stageCtx gradients
       const restartedState = createRun(9002, { starterParty: DEFAULT_STARTER_PARTY, maxFloors: 5 });
       seedAndResetSpies();
       access.updatePresentationState({ type: 'restart' }, descendedState, restartedState, null);
@@ -1221,13 +1541,14 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
       expect(codexReleaseSpy).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseCreatureTransientCaches).toHaveBeenCalledTimes(1);
-      expect(r3Spies.releaseCreatureContextCache).toHaveBeenCalledWith(stageSpy.ctx);
+      expect(r3Spies.releaseCreatureContextCache).not.toHaveBeenCalledWith(stageSpy.ctx);
       expect(access.backFoeMiniLayoutCache.size).toBe(0);
       expect(access.stageTextWidthCache.size).toBe(0);
       expect(access.stageTextWidthCount).toBe(0);
-      expect(access.prewarmedStageCreatureKeys.size).toBe(0);
+      expect(access.prewarmedStageCreatureKeys.size).toBeGreaterThanOrEqual(warmKeyCountBefore);
+      assertZeroColdPartyGradientRebuilds('restart');
 
-      // (d) handleDirectCanvasContextRestored() drops stale stageCtx creature gradient cache cleanly
+      // (d) handleDirectCanvasContextRestored() STILL strictly drops stale stageCtx creature gradient cache
       const restoreVisual = resolveVisualClanForSpecies('corrode_moss', CONTENT_PACK);
       drawCreature(
         stageSpy.ctx,
@@ -1247,6 +1568,7 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
       access.usingDirectGameCanvas = true;
       access.handleDirectCanvasContextRestored();
       expect(r3Spies.releaseCreatureContextCache).toHaveBeenCalledWith(stageSpy.ctx);
+      expect(access.prewarmedStageCreatureKeys.size).toBe(0);
       stageSpy.resetCounters();
       drawCreature(
         stageSpy.ctx,
@@ -1263,6 +1585,12 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
         0,
       );
       expect(stageSpy.gradCalls).toBeGreaterThan(0);
+
+      // (e) dispose() STILL strictly calls releaseCreatureContextCache(stageCtx)
+      r3Spies.releaseCreatureContextCache.mockClear();
+      scene.dispose();
+      expect(r3Spies.releaseCreatureContextCache).toHaveBeenCalledWith(stageSpy.ctx);
+      expect(access.prewarmedStageCreatureKeys.size).toBe(0);
     } finally {
       scene.dispose();
     }
