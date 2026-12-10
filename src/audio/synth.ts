@@ -739,6 +739,22 @@ const CORRODE_TIDE_SURGE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze
 });
 
 /**
+ * Cross-cue coordinated cap-2 explore/alarm policy: keeps the cap-2 / 0.22s / duck-dedupe
+ * envelope while opting into shared onset micro-stagger and burst-limiter accent tracking so
+ * same-tick `vault_resolved` plunder alarms coordinate cleanly with `unlock-chime` and `heal`.
+ */
+const COORDINATED_EXPLORE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
+  collisionWindowSec: 0.042,
+  capWindowSec: 0.22,
+  staggerStepSec: 0.044,
+  maxVoicesInWindow: 2,
+  overlapGainScales: Object.freeze([1.0, 0.64]),
+  participatesInCrossCueStagger: true,
+  registersCombatAccent: true,
+  suppressesDuplicateDuck: true,
+});
+
+/**
  * Deterministic anti-stacking policies for event & climax procedural voices.
  * Uncontended single calls keep unity gain (1.0), direct `sfxGain` routing, and zero stagger;
  * overlapping bursts cap concurrency, micro-stagger onsets, attenuate via tracked wrapper GainNode,
@@ -755,7 +771,7 @@ const EVENT_VOICE_ANTI_STACK_POLICIES: Readonly<
   'victory-fanfare': CLIMAX_BATTLE_EVENT_POLICY,
   'defeat-stinger': CLIMAX_BATTLE_EVENT_POLICY,
   'encounter-start': NON_BATTLE_EVENT_POLICY,
-  'vault-alarm': NON_BATTLE_EVENT_POLICY,
+  'vault-alarm': COORDINATED_EXPLORE_EVENT_POLICY,
   'corrode-tide-surge': CORRODE_TIDE_SURGE_EVENT_POLICY,
 });
 
