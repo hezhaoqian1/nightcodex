@@ -1830,6 +1830,181 @@ describe('Audit c7395be7 #6: codexModal.ts null/undefined open/update & non-stri
       modal.destroy();
     }
   });
+
+  it('[82b3e6db P2-2] guards malformed codex.nextTarget shapes & sanitizes missing/non-string/blank entry names to 夜兽 across guide banner, card, and detail heading', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const baseCodex = createPreviewViewModelSource('dungeon').getSnapshot().codex;
+      const sampleEntry = baseCodex.entries[0]!;
+      const fallbackEntry: CodexEntryView = {
+        ...sampleEntry,
+        speciesId: 'p2_2_fallback_unbound',
+        name: '回声试炼兽',
+        discovered: true,
+        boundCount: 0,
+        habitatLabel: '第 2 层',
+        minFloor: 2,
+      };
+
+      // (a) Malformed codex.nextTarget values must fall through cleanly to entries scan without rendering undefined
+      const malformedNextTargets: readonly unknown[] = [
+        42,
+        [],
+        { speciesId: 123, floorLabel: '第 1 层', summary: '数字标识目标' },
+        { speciesId: '', floorLabel: '第 1 层', summary: '空标识目标' },
+        { speciesId: '   ', floorLabel: '第 1 层', summary: '空白标识目标' },
+        { speciesId: 'valid_id', floorLabel: '   ', summary: '空白层目标' },
+        { speciesId: 'valid_id', floorLabel: '第 1 层', summary: '   ' },
+        { speciesId: 'valid_id', floorLabel: '第 1 层', summary: 123 },
+      ];
+
+      modal.open({
+        ...baseCodex,
+        nextTarget: malformedNextTargets[0] as CodexView['nextTarget'],
+        entries: [fallbackEntry],
+      });
+
+      const guideText = activeDom.host.findByClass('nc-codex-guide-text')!;
+      const guideLocateBtn = activeDom.host.findByClass('nc-codex-guide-btn')!;
+
+      for (const badTarget of malformedNextTargets) {
+        expect(() =>
+          modal.update({
+            ...baseCodex,
+            nextTarget: badTarget as CodexView['nextTarget'],
+            entries: [fallbackEntry],
+          }),
+        ).not.toThrow();
+
+        expect(guideText.textContent).toContain('回声试炼兽');
+        expect(guideText.textContent).toContain('第 2 层');
+        expect(guideText.textContent).not.toContain('undefined');
+        expect(guideText.textContent).not.toContain('数字标识目标');
+        expect(guideText.textContent).not.toContain('空标识目标');
+        expect(guideLocateBtn.hidden).toBe(false);
+        expect(guideLocateBtn.textContent).toBe('定位（第 2 层）→');
+        expect(guideLocateBtn.textContent).not.toContain('undefined');
+      }
+
+      // Clicking locate button on malformed nextTarget locates the fallback entry cleanly
+      expect(() => guideLocateBtn.click()).not.toThrow();
+      expect(activeDom.host.findByClass('nc-detail-name')?.textContent).toBe('回声试炼兽');
+
+      // Signature non-collision check: malformed { summary: 123 } -> valid { summary: '123' } must refresh guide banner
+      modal.update({
+        ...baseCodex,
+        nextTarget: {
+          speciesId: 'p2_2_fallback_unbound',
+          floorLabel: '第 1 层',
+          summary: 123 as unknown as string,
+        },
+        entries: [fallbackEntry],
+      });
+      expect(guideText.textContent).toContain('回声试炼兽');
+      modal.update({
+        ...baseCodex,
+        nextTarget: {
+          speciesId: 'p2_2_fallback_unbound',
+          floorLabel: '第 1 层',
+          summary: '123',
+        },
+        entries: [fallbackEntry],
+      });
+      expect(guideText.textContent).toBe('◎ 下一只待契：123');
+      expect(guideLocateBtn.textContent).toBe('定位（第 1 层）→');
+
+      // (b) discovered: true entry with undefined / 123 / '   ' name falls back to '夜兽' in guide banner, card & detail heading
+      const badNames: readonly unknown[] = [undefined, 123, '   '];
+      for (let i = 0; i < badNames.length; i += 1) {
+        const badName = badNames[i];
+        const speciesId = `p2_2_bad_name_${i}`;
+        const badNameEntry: CodexEntryView = {
+          ...sampleEntry,
+          speciesId,
+          name: badName as string,
+          discovered: true,
+          boundCount: 0,
+          habitatLabel: '第 1 层',
+          minFloor: 1,
+        };
+
+        expect(() =>
+          modal.update({
+            ...baseCodex,
+            nextTarget: null,
+            entries: [badNameEntry],
+          }),
+        ).not.toThrow();
+
+        expect(guideText.textContent).toContain('第 1 层可遇「夜兽」');
+        expect(guideText.textContent).not.toContain('undefined');
+        expect(guideText.textContent).not.toContain('123');
+        expect(guideText.textContent).not.toContain('「   」');
+        expect(guideText.textContent).not.toContain('「」');
+
+        const card = activeDom.host.findAll((el) => el.dataset.speciesId === speciesId)[0]!;
+        expect(card).toBeDefined();
+        expect(card.findByClass('nc-codex-card-name')?.textContent).toBe('夜兽');
+        expect(card.getAttribute('aria-label') ?? '').toContain('夜兽');
+        expect(card.getAttribute('aria-label') ?? '').not.toContain('undefined');
+        expect(card.getAttribute('aria-label') ?? '').not.toContain('123');
+
+        card.click();
+        const detailHeading = activeDom.host.findByClass('nc-detail-name')!;
+        expect(detailHeading.textContent).toBe('夜兽');
+        expect(detailHeading.textContent).not.toContain('undefined');
+        expect(detailHeading.textContent).not.toContain('123');
+      }
+
+      // (c) [697f262e P2-2] Searching '夜兽' matches revealed entries whose missing/blank name falls back to '夜兽'
+      const blankSearchEntry: CodexEntryView = {
+        ...sampleEntry,
+        speciesId: 'p2_2_search_blank_name',
+        name: '   ',
+        discovered: true,
+        boundCount: 0,
+        clan: 'echo',
+        element: 'metal',
+        habitatLabel: '第 1 层',
+        minFloor: 1,
+        lore: '',
+        playstyleTip: '',
+        weaknessNote: '',
+        skills: [],
+      };
+      const missingSearchEntry: CodexEntryView = {
+        ...blankSearchEntry,
+        speciesId: 'p2_2_search_missing_name',
+        name: undefined as unknown as string,
+      };
+      const namedControlEntry: CodexEntryView = {
+        ...blankSearchEntry,
+        speciesId: 'p2_2_search_named_control',
+        name: '回声试炼兽',
+      };
+      modal.update({
+        ...baseCodex,
+        nextTarget: null,
+        entries: [blankSearchEntry, missingSearchEntry, namedControlEntry],
+      });
+      const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+      searchInput.value = '夜兽';
+      searchInput.dispatchEvent({ type: 'input', target: searchInput });
+
+      const searchMatchedCards = activeDom.host.findAll(
+        (el) => el.classList.contains('nc-codex-card') && el.dataset.speciesId !== undefined,
+      );
+      expect(searchMatchedCards.map((c) => c.dataset.speciesId)).toEqual([
+        'p2_2_search_blank_name',
+        'p2_2_search_missing_name',
+      ]);
+    } finally {
+      modal.destroy();
+    }
+  });
 });
 
 describe('Audit c7395be7 #7: baseCampView.ts sparse species/encounters, non-string title/silhouetteId & NaN baseStats', () => {

@@ -65,6 +65,7 @@ const HARVEST_PORTRAIT_BATCH_SIZE = 12;
 const MAX_HARVEST_TIMER_BUCKETS = 32;
 const UNLOCK_DING_POST_FLIP_MS = 220;
 const UNLOCK_DETAIL_MAX_CHARS = 18;
+const MAX_BASE_CAMP_PARTY_SLOTS = 3;
 
 export interface BaseCampHarvestSchedule {
   readonly cardDelaysMs: readonly number[];
@@ -147,7 +148,7 @@ export function resolveVisibleSelectedStarterIds(
   if (liveIds.size === 0) {
     return [];
   }
-  const maxParty = safeInt(view.maxPartySize, 1, 3);
+  const maxParty = resolveMaxPartySize(view);
   const rawSelectedIds = safeSelectedStarterIds(view);
   const out: string[] = [];
   const seen = new Set<string>();
@@ -403,6 +404,28 @@ function safeInt(value: unknown, min = 0, fallback = min): number {
   return Math.max(min, Math.round(value));
 }
 
+function resolveMaxPartySize(view: { readonly maxPartySize?: unknown }): number {
+  return Math.min(
+    MAX_BASE_CAMP_PARTY_SLOTS,
+    safeInt(view.maxPartySize, 1, MAX_BASE_CAMP_PARTY_SLOTS),
+  );
+}
+
+function buildStarterLookupMap(
+  starters: readonly BaseCampStarterOptionView[],
+): Map<string, BaseCampStarterOptionView> {
+  const map = new Map<string, BaseCampStarterOptionView>();
+  for (let i = 0; i < starters.length; i += 1) {
+    const s = starters[i]!;
+    const existing = map.get(s.speciesId);
+    if (existing !== undefined && (existing.state !== 'locked' || s.state === 'locked')) {
+      continue;
+    }
+    map.set(s.speciesId, s);
+  }
+  return map;
+}
+
 function clampPct(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return 0;
@@ -425,14 +448,23 @@ function normalizeLastRun(lastRun: unknown): BaseCampLastRunView | null {
 }
 
 function safeStarters(view: unknown): BaseCampStarterOptionView[] {
-  if (!isRecord(view) || !Array.isArray(view.starters)) {
+  if (!isRecord(view) || !Array.isArray(view.starters) || view.starters.length === 0) {
     return [];
   }
   const out: BaseCampStarterOptionView[] = [];
+  const seenIndexBySpeciesId = new Map<string, number>();
   for (let i = 0; i < view.starters.length; i += 1) {
-    const s = view.starters[i];
-    if (isRecord(s) && typeof s.speciesId === 'string' && s.speciesId.length > 0) {
-      out.push(s as unknown as BaseCampStarterOptionView);
+    const raw = view.starters[i];
+    if (!isRecord(raw) || typeof raw.speciesId !== 'string' || raw.speciesId.length === 0) {
+      continue;
+    }
+    const s = raw as unknown as BaseCampStarterOptionView;
+    const existingIdx = seenIndexBySpeciesId.get(s.speciesId);
+    if (existingIdx === undefined) {
+      seenIndexBySpeciesId.set(s.speciesId, out.length);
+      out.push(s);
+    } else if (out[existingIdx]!.state === 'locked' && s.state !== 'locked') {
+      out[existingIdx] = s;
     }
   }
   return out;
@@ -756,12 +788,8 @@ function computeSquadSignature(
   starters: readonly BaseCampStarterOptionView[],
   visibleSelectedIds: readonly string[],
 ): string {
-  const starterMap = new Map<string, BaseCampStarterOptionView>();
-  for (let i = 0; i < starters.length; i += 1) {
-    const s = starters[i]!;
-    starterMap.set(s.speciesId, s);
-  }
-  let out = `${dpr}${SIG_FIELD}${safeInt(view.maxPartySize, 1, 3)}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${visibleSelectedIds.length}`;
+  const starterMap = buildStarterLookupMap(starters);
+  let out = `${dpr}${SIG_FIELD}${resolveMaxPartySize(view)}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${visibleSelectedIds.length}`;
   for (let i = 0; i < visibleSelectedIds.length; i += 1) {
     const id = visibleSelectedIds[i]!;
     const s = starterMap.get(id);
@@ -786,7 +814,7 @@ function computeRosterSignature(
   visibleSelectedIds: readonly string[],
 ): string {
   let out =
-    `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${safeInt(view.maxPartySize, 1, 3)}` +
+    `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${resolveMaxPartySize(view)}` +
     `${SIG_FIELD}${safeInt(view.unlockedCount, 0)}${SIG_FIELD}${safeInt(view.lockedCount, 0)}` +
     `${SIG_GROUP}${visibleSelectedIds.length}`;
   for (let i = 0; i < visibleSelectedIds.length; i += 1) {
@@ -2017,11 +2045,10 @@ export function mountBaseCampOverlay(
     runCleanup(squadCleanupFns);
     clearElementChildren(squadSlotsEl);
 
-    const maxParty = safeInt(view.maxPartySize, 1, 3);
-    const starterById = new Map<string, BaseCampStarterOptionView>();
+    const maxParty = resolveMaxPartySize(view);
+    const starterById = buildStarterLookupMap(starters);
     const livePortraitKeys = new Set<string>();
-    for (const s of starters) {
-      starterById.set(s.speciesId, s);
+    for (const s of starterById.values()) {
       livePortraitKeys.add(getSquadPortraitCacheKey(s, dpr));
     }
 
@@ -2721,7 +2748,7 @@ export function mountBaseCampOverlay(
       const toggle = handlers?.onToggleStarter;
       const swap = handlers?.onSwapStarter;
       if (currentView !== null) {
-        const maxParty = safeInt(currentView.maxPartySize, 1, 3);
+        const maxParty = resolveMaxPartySize(currentView);
         const visibleSelectedIds = resolveVisibleSelectedStarterIds(currentView);
         const alreadySelected = visibleSelectedIds.includes(speciesId);
         if (!alreadySelected && visibleSelectedIds.length >= maxParty) {
@@ -2802,7 +2829,7 @@ export function mountBaseCampOverlay(
       }
     }
 
-    const maxParty = safeInt(view.maxPartySize, 1, 3);
+    const maxParty = resolveMaxPartySize(view);
     const isSquadFull = visibleSelectedIds.length >= maxParty;
     const lastSelectedId =
       isSquadFull && visibleSelectedIds.length > 0
@@ -2810,7 +2837,8 @@ export function mountBaseCampOverlay(
         : undefined;
     const lastSelectedStarter =
       lastSelectedId !== undefined
-        ? starters.find((s) => s.speciesId === lastSelectedId)
+        ? (starters.find((s) => s.speciesId === lastSelectedId && s.state !== 'locked') ??
+          starters.find((s) => s.speciesId === lastSelectedId))
         : undefined;
     const lastSlotNum = visibleSelectedIds.length;
     const lastSelectedName = safeString(lastSelectedStarter?.name).trim();
