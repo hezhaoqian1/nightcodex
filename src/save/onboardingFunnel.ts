@@ -845,7 +845,10 @@ const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
 
 const MAX_CORRODE_SEEP_LOOKAHEAD = 16;
 const MAX_STATUS_STACKS = 99;
+const MAX_STATUS_BONUS = 10;
 const MAX_RELIC_SCAN = 128;
+const MAX_AFFIX_SCAN = 16;
+const MAX_SKILL_SCAN = 32;
 
 const RELIC_ENEMY_STATUS_BONUS_MAP: Readonly<
   Record<string, { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }>
@@ -861,32 +864,106 @@ const RELIC_ENEMY_STATUS_BONUS_MAP: Readonly<
   relic_bronze_chimes: Object.freeze({ statusId: 'echo', stacks: 3 }),
 });
 
+const AFFIX_ENEMY_STATUS_BONUS_MAP: Readonly<
+  Record<string, { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }>
+> = Object.freeze({
+  // corrode (8)
+  affix_deep_miasma: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  affix_alkali_frost: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  affix_abyss_blight: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  affix_corrode_mist: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  affix_salt_crust: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  affix_miasma_tide: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  affix_verdigris: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  affix_blight_marrow: Object.freeze({ statusId: 'corrode', stacks: 1 }),
+  // seal (8)
+  affix_carved_vein: Object.freeze({ statusId: 'seal', stacks: 1 }),
+  affix_ancient_bulwark: Object.freeze({ statusId: 'seal', stacks: 1 }),
+  affix_cinnabar_carve: Object.freeze({ statusId: 'seal', stacks: 1 }),
+  affix_seal_talisman: Object.freeze({ statusId: 'seal', stacks: 1 }),
+  affix_vermilion_seal: Object.freeze({ statusId: 'seal', stacks: 1 }),
+  affix_jade_edict: Object.freeze({ statusId: 'seal', stacks: 1 }),
+  affix_stone_glyph: Object.freeze({ statusId: 'seal', stacks: 1 }),
+  affix_ink_edict: Object.freeze({ statusId: 'seal', stacks: 1 }),
+  // echo (8)
+  affix_hollow_bone: Object.freeze({ statusId: 'echo', stacks: 1 }),
+  affix_night_resonance: Object.freeze({ statusId: 'echo', stacks: 1 }),
+  affix_echo_ripple: Object.freeze({ statusId: 'echo', stacks: 1 }),
+  affix_crisp_chime: Object.freeze({ statusId: 'echo', stacks: 1 }),
+  affix_bronze_echo: Object.freeze({ statusId: 'echo', stacks: 1 }),
+  affix_chime_gale: Object.freeze({ statusId: 'echo', stacks: 1 }),
+  affix_singing_string: Object.freeze({ statusId: 'echo', stacks: 1 }),
+  affix_frost_bell: Object.freeze({ statusId: 'echo', stacks: 1 }),
+});
+
 function getMaxExpectedPassiveStatusStacks(
   relics: unknown,
+  owner: unknown,
   statusId: 'corrode' | 'seal' | 'echo',
 ): number {
-  if (!Array.isArray(relics) || relics.length === 0) {
-    return 1;
-  }
-  const scanLimit = Math.min(relics.length, MAX_RELIC_SCAN);
-  let bonus = 0;
-  for (let i = 0; i < scanLimit; i += 1) {
-    const r = relics[i];
-    if (!isPlainRecord(r) || r['active'] === false) {
-      continue;
-    }
-    const id = r['id'];
-    if (
-      typeof id === 'string' &&
-      Object.prototype.hasOwnProperty.call(RELIC_ENEMY_STATUS_BONUS_MAP, id)
-    ) {
-      const entry = RELIC_ENEMY_STATUS_BONUS_MAP[id];
-      if (entry !== undefined && entry.statusId === statusId) {
-        bonus += entry.stacks;
+  let relicBonus = 0;
+  if (Array.isArray(relics) && relics.length > 0) {
+    const scanLimit = Math.min(relics.length, MAX_RELIC_SCAN);
+    for (let i = 0; i < scanLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(relics, i)) {
+        continue;
+      }
+      const r = relics[i];
+      if (!isPlainRecord(r)) {
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(r, 'active') && r['active'] === false) {
+        continue;
+      }
+      const id = Object.prototype.hasOwnProperty.call(r, 'id') ? r['id'] : undefined;
+      if (
+        typeof id === 'string' &&
+        Object.prototype.hasOwnProperty.call(RELIC_ENEMY_STATUS_BONUS_MAP, id)
+      ) {
+        const entry = RELIC_ENEMY_STATUS_BONUS_MAP[id];
+        if (entry !== undefined && entry.statusId === statusId) {
+          relicBonus += entry.stacks;
+        }
       }
     }
   }
-  return Math.min(MAX_STATUS_STACKS, 1 + bonus);
+
+  let affixBonus = 0;
+  if (
+    isPlainRecord(owner) &&
+    Object.prototype.hasOwnProperty.call(owner, 'affixes') &&
+    Array.isArray(owner['affixes']) &&
+    owner['affixes'].length > 0
+  ) {
+    const affixes = owner['affixes'];
+    const affixScanLimit = Math.min(affixes.length, MAX_AFFIX_SCAN);
+    let seenAffixIds: Set<string> | null = null;
+    for (let i = 0; i < affixScanLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(affixes, i)) {
+        continue;
+      }
+      const affixId = affixes[i];
+      if (
+        typeof affixId !== 'string' ||
+        !Object.prototype.hasOwnProperty.call(AFFIX_ENEMY_STATUS_BONUS_MAP, affixId)
+      ) {
+        continue;
+      }
+      const entry = AFFIX_ENEMY_STATUS_BONUS_MAP[affixId];
+      if (entry === undefined || entry.statusId !== statusId) {
+        continue;
+      }
+      if (seenAffixIds === null) {
+        seenAffixIds = new Set<string>();
+      } else if (seenAffixIds.has(affixId)) {
+        continue;
+      }
+      seenAffixIds.add(affixId);
+      affixBonus += entry.stacks;
+    }
+  }
+
+  return Math.min(MAX_STATUS_STACKS, 1 + Math.min(MAX_STATUS_BONUS, relicBonus + affixBonus));
 }
 
 const PASSIVE_ON_HIT_OR_EOT_CALM_SKILL_IDS: ReadonlySet<string> = new Set([
@@ -905,12 +982,17 @@ const PASSIVE_PROMOTED_CALM_SKILL_IDS: ReadonlySet<string> = new Set([
 ]);
 
 function unitHasSkillId(unit: unknown, skillId: string): boolean {
-  if (!isPlainRecord(unit) || !Array.isArray(unit['skillIds'])) {
+  if (
+    !isPlainRecord(unit) ||
+    !Object.prototype.hasOwnProperty.call(unit, 'skillIds') ||
+    !Array.isArray(unit['skillIds'])
+  ) {
     return false;
   }
   const skillIds = unit['skillIds'];
-  for (let i = 0; i < skillIds.length; i += 1) {
-    if (skillIds[i] === skillId) {
+  const scanLimit = Math.min(skillIds.length, MAX_SKILL_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (Object.prototype.hasOwnProperty.call(skillIds, i) && skillIds[i] === skillId) {
       return true;
     }
   }
@@ -918,11 +1000,19 @@ function unitHasSkillId(unit: unknown, skillId: string): boolean {
 }
 
 function unitHasAnySkillId(unit: unknown, skillIds: ReadonlySet<string>): boolean {
-  if (!isPlainRecord(unit) || !Array.isArray(unit['skillIds'])) {
+  if (
+    !isPlainRecord(unit) ||
+    !Object.prototype.hasOwnProperty.call(unit, 'skillIds') ||
+    !Array.isArray(unit['skillIds'])
+  ) {
     return false;
   }
   const unitSkillIds = unit['skillIds'];
-  for (let i = 0; i < unitSkillIds.length; i += 1) {
+  const scanLimit = Math.min(unitSkillIds.length, MAX_SKILL_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(unitSkillIds, i)) {
+      continue;
+    }
     const id = unitSkillIds[i];
     if (typeof id === 'string' && skillIds.has(id)) {
       return true;
@@ -1617,6 +1707,9 @@ export function observeRunStepForFunnel(
               ? Math.floor(ev.stacks)
               : 0;
           const activeRelicsSource = safePrev !== null ? safePrev.relics : nextState.relics;
+          const eotStatusOwner = !prevActiveFaintedInEvents
+            ? (getPrevActiveMember() ?? getNextActiveMember())
+            : getNextActiveMember();
           if (
             ev.statusId === 'corrode' &&
             isCorrodeSeepPreAttackStatus(
@@ -1625,21 +1718,19 @@ export function observeRunStepForFunnel(
               ev.targetUid,
               getAllyUids(),
               appliedStacks,
-              getMaxExpectedPassiveStatusStacks(activeRelicsSource, 'corrode'),
+              getMaxExpectedPassiveStatusStacks(activeRelicsSource, eotStatusOwner, 'corrode'),
               getPrevEnemyCorrodeStacks(),
               stepInput?.type === 'use_skill',
             )
           ) {
             inPostTurnQueuePhase = true;
           } else if (!inPostTurnQueuePhase) {
-            const eotStatusOwner = !prevActiveFaintedInEvents
-              ? (getPrevActiveMember() ?? getNextActiveMember())
-              : getNextActiveMember();
             let matchesNonAttackEotStatus = false;
             if (
               ev.statusId === 'seal' &&
               appliedStacks >= 1 &&
-              appliedStacks <= getMaxExpectedPassiveStatusStacks(activeRelicsSource, 'seal') &&
+              appliedStacks <=
+                getMaxExpectedPassiveStatusStacks(activeRelicsSource, eotStatusOwner, 'seal') &&
               passiveSealReboundStatusMatches === 0 &&
               unitHasSkillId(eotStatusOwner, 'seal_rebound')
             ) {
@@ -1649,7 +1740,8 @@ export function observeRunStepForFunnel(
             } else if (
               ev.statusId === 'echo' &&
               appliedStacks >= 1 &&
-              appliedStacks <= getMaxExpectedPassiveStatusStacks(activeRelicsSource, 'echo') &&
+              appliedStacks <=
+                getMaxExpectedPassiveStatusStacks(activeRelicsSource, eotStatusOwner, 'echo') &&
               passiveEchoXiaoLullStatusMatches === 0 &&
               unitHasSkillId(eotStatusOwner, 'echo_xiao_lull')
             ) {

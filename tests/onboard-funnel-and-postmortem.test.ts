@@ -5786,6 +5786,459 @@ describe('Adversarial Audit 31a96347 Bucket D1 regressions (P1-1, P2-2)', () => 
       'real step() uni_moss_dew MUST record first_skill_cast',
     ).toBeDefined();
   });
+
+  it('[82b90c4a P1-1] covers all 24 bonusStatus affixes (corrode/seal/echo) on real step() EOT passives with 0 relics, dedup, and MAX_STATUS_BONUS=10 cap', () => {
+    const enemyStatusAffixes: Array<{
+      readonly affixId: string;
+      readonly statusId: 'corrode' | 'seal' | 'echo';
+      readonly bonusStacks: number;
+    }> = [];
+    for (const affix of CONTENT_PACK.affixes) {
+      for (const eff of affix.effects ?? []) {
+        if (
+          eff.hook === 'on_hit' &&
+          eff.op.op === 'apply_status' &&
+          eff.op.target === 'enemy' &&
+          (eff.op.statusId === 'corrode' || eff.op.statusId === 'seal' || eff.op.statusId === 'echo')
+        ) {
+          enemyStatusAffixes.push({
+            affixId: affix.id,
+            statusId: eff.op.statusId,
+            bonusStacks: eff.op.stacks,
+          });
+        }
+      }
+    }
+    expect(
+      enemyStatusAffixes,
+      'CONTENT_PACK.affixes must contain all 24 corrode/seal/echo bonusStatus affixes',
+    ).toHaveLength(24);
+    expect(enemyStatusAffixes.filter((a) => a.statusId === 'corrode')).toHaveLength(8);
+    expect(enemyStatusAffixes.filter((a) => a.statusId === 'seal')).toHaveLength(8);
+    expect(enemyStatusAffixes.filter((a) => a.statusId === 'echo')).toHaveLength(8);
+
+    const buildBaseBattle = (
+      leadSpeciesId: string,
+      leadSkillIds: readonly string[],
+      enemyUid: string,
+    ): { readonly baseRun: RunState; readonly battle: RunState } => {
+      const baseRun = createRun(20261230, {
+        starterParty: [{ speciesId: leadSpeciesId }, { speciesId: 'corrode_moss' }],
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      const entered = stepIntoEncounter(
+        baseRun,
+        baseRun.dungeon.encounters.find((e) => !e.resolved)!,
+      );
+      const lead = {
+        ...entered.party.members[0]!,
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+        spd: 5,
+        charge: 0,
+        skillIds: [...leadSkillIds],
+        affixes: [] as string[],
+        statuses: [],
+      };
+      const bench = {
+        ...entered.party.members[1]!,
+        hp: 1,
+        maxHp: 40,
+        shield: 0,
+        def: 0,
+        spd: 5,
+        charge: 0,
+        affixes: [] as string[],
+      };
+      const enemy = {
+        ...entered.battle!.enemies[0]!,
+        uid: enemyUid,
+        speciesId: 'seal_stele',
+        skillIds: ['seal_pin'],
+        row: 'front' as const,
+        hp: 500,
+        maxHp: 500,
+        shield: 50,
+        spd: 30,
+        atk: 50,
+        hostility: 30,
+        statuses: [],
+      };
+      const battle: RunState = {
+        ...entered,
+        relics: [],
+        party: { ...entered.party, activeIndex: 0, members: [lead, bench] },
+        battle: { ...entered.battle!, enemies: [enemy] },
+      };
+      return { baseRun, battle };
+    };
+
+    const templates = {
+      corrode: buildBaseBattle(
+        'corrode_abyss',
+        ['corrode_distill', 'corrode_spore', 'corrode_seep'],
+        'enemy_affix_corrode',
+      ),
+      seal: buildBaseBattle(
+        'seal_stele',
+        ['seal_pin', 'seal_bulwark', 'seal_rebound'],
+        'enemy_affix_seal',
+      ),
+      echo: buildBaseBattle(
+        'echo_xiao',
+        ['echo_strike', 'echo_lullaby', 'echo_xiao_lull'],
+        'enemy_affix_echo',
+      ),
+    } as const;
+
+    const failedSwitchInput: Input = { type: 'switch_active', memberIndex: 1 };
+
+    // 1. Data-driven 100% coverage over all 24 bonusStatus affixes with 0 relics on real step()
+    for (const item of enemyStatusAffixes) {
+      const tpl = templates[item.statusId];
+      const lead = { ...tpl.battle.party.members[0]!, affixes: [item.affixId] };
+      const battleWithAffix: RunState = {
+        ...tpl.battle,
+        relics: [],
+        party: { ...tpl.battle.party, members: [lead, tpl.battle.party.members[1]!] },
+      };
+      const after = step(battleWithAffix, failedSwitchInput, CONTENT_PACK);
+      const expectedStacks = 1 + item.bonusStacks;
+      const enemyUid = tpl.battle.battle!.enemies[0]!.uid;
+      expect(
+        after.lastEvents.some(
+          (e) =>
+            e.type === 'status_applied' &&
+            e.targetUid === enemyUid &&
+            e.statusId === item.statusId &&
+            e.stacks === expectedStacks,
+        ),
+        `[82b90c4a P1-1] ${item.affixId} (${item.statusId}): real step() with 0 relics must emit stacks=${expectedStacks}`,
+      ).toBe(true);
+
+      let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), tpl.baseRun, 0, 1_000);
+      funnel = observeRunStepForFunnel(funnel, tpl.baseRun, battleWithAffix, 2_000);
+      expect(
+        observeRunStepForFunnel(funnel, battleWithAffix, after, 3_000).milestones.first_skill_cast,
+        `[82b90c4a P1-1] ${item.affixId} (${item.statusId}) failed switch_active with 0 relics MUST NOT record first_skill_cast (omitted stepInput)`,
+      ).toBeUndefined();
+      expect(
+        observeRunStepForFunnel(funnel, battleWithAffix, after, 3_000, failedSwitchInput).milestones
+          .first_skill_cast,
+        `[82b90c4a P1-1] ${item.affixId} (${item.statusId}) failed switch_active with 0 relics MUST NOT record first_skill_cast (explicit switch_active)`,
+      ).toBeUndefined();
+    }
+
+    // 2. Two distinct same-status affixes stack (+2 -> stacks: 3) on real step()
+    const twoAffixLead = {
+      ...templates.corrode.battle.party.members[0]!,
+      affixes: ['affix_deep_miasma', 'affix_alkali_frost'],
+    };
+    const twoAffixBattle: RunState = {
+      ...templates.corrode.battle,
+      relics: [],
+      party: { ...templates.corrode.battle.party, members: [twoAffixLead, templates.corrode.battle.party.members[1]!] },
+    };
+    const afterTwoAffix = step(twoAffixBattle, failedSwitchInput, CONTENT_PACK);
+    expect(
+      afterTwoAffix.lastEvents.some(
+        (e) =>
+          e.type === 'status_applied' &&
+          e.targetUid === 'enemy_affix_corrode' &&
+          e.statusId === 'corrode' &&
+          e.stacks === 3,
+      ),
+      'two distinct corrode affixes must emit stacks=3 on real step()',
+    ).toBe(true);
+    let twoAffixFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), templates.corrode.baseRun, 0, 1_000);
+    twoAffixFunnel = observeRunStepForFunnel(twoAffixFunnel, templates.corrode.baseRun, twoAffixBattle, 2_000);
+    expect(
+      observeRunStepForFunnel(twoAffixFunnel, twoAffixBattle, afterTwoAffix, 3_000).milestones
+        .first_skill_cast,
+      'two distinct corrode affixes on failed switch_active MUST NOT record first_skill_cast',
+    ).toBeUndefined();
+
+    // 3. Duplicate identical affix deduplicates to +1 (matching sim oncePerBattle)
+    const dupAffixLead = {
+      ...templates.seal.battle.party.members[0]!,
+      affixes: ['affix_carved_vein', 'affix_carved_vein'],
+    };
+    const dupAffixBattle: RunState = {
+      ...templates.seal.battle,
+      relics: [],
+      party: { ...templates.seal.battle.party, members: [dupAffixLead, templates.seal.battle.party.members[1]!] },
+    };
+    const afterDupAffix = step(dupAffixBattle, failedSwitchInput, CONTENT_PACK);
+    expect(
+      afterDupAffix.lastEvents.some(
+        (e) =>
+          e.type === 'status_applied' &&
+          e.targetUid === 'enemy_affix_seal' &&
+          e.statusId === 'seal' &&
+          e.stacks === 2,
+      ),
+      'duplicate identical affix_carved_vein must deduplicate to stacks=2 on real step()',
+    ).toBe(true);
+    let dupFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), templates.seal.baseRun, 0, 1_000);
+    dupFunnel = observeRunStepForFunnel(dupFunnel, templates.seal.baseRun, dupAffixBattle, 2_000);
+    expect(
+      observeRunStepForFunnel(dupFunnel, dupAffixBattle, afterDupAffix, 3_000).milestones
+        .first_skill_cast,
+      'duplicate identical affix_carved_vein failed switch_active MUST NOT record first_skill_cast',
+    ).toBeUndefined();
+    // Excess stacks=3 with duplicate identical affix must still be detected as active skill
+    const dupBenchUid = templates.seal.battle.party.members[1]!.uid;
+    const dupExcessNext: RunState = {
+      ...afterDupAffix,
+      lastEvents: [
+        { type: 'unit_fainted', uid: dupBenchUid, side: 'player' },
+        { type: 'status_applied', targetUid: 'enemy_affix_seal', statusId: 'seal', stacks: 3 },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(dupFunnel, dupAffixBattle, dupExcessNext, 3_000).milestones
+        .first_skill_cast,
+      'duplicate identical affix must NOT inflate maxExpected to 3; stacks=3 MUST record first_skill_cast',
+    ).toBeDefined();
+
+    // 4. MAX_STATUS_BONUS = 10 cap: 4x relic_seal_scepter (+12) + affix_carved_vein (+1) caps bonus at 10 -> max 11
+    const cappedLead = { ...templates.seal.battle.party.members[0]!, affixes: ['affix_carved_vein'] };
+    const cappedBattle: RunState = {
+      ...templates.seal.battle,
+      relics: [
+        { id: 'relic_seal_scepter', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_seal_scepter', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_seal_scepter', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_seal_scepter', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      party: { ...templates.seal.battle.party, members: [cappedLead, templates.seal.battle.party.members[1]!] },
+    };
+    const afterCappedReal = step(cappedBattle, failedSwitchInput, CONTENT_PACK);
+    expect(
+      afterCappedReal.lastEvents.some(
+        (e) =>
+          e.type === 'status_applied' &&
+          e.targetUid === 'enemy_affix_seal' &&
+          e.statusId === 'seal' &&
+          e.stacks === 11,
+      ),
+      'sim caps combined relic+affix status bonus at MAX_STATUS_BONUS=10 (stacks=11)',
+    ).toBe(true);
+    let cappedFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), templates.seal.baseRun, 0, 1_000);
+    cappedFunnel = observeRunStepForFunnel(cappedFunnel, templates.seal.baseRun, cappedBattle, 2_000);
+    expect(
+      observeRunStepForFunnel(cappedFunnel, cappedBattle, afterCappedReal, 3_000).milestones
+        .first_skill_cast,
+      'capped stacks=11 EOT passive MUST NOT record first_skill_cast',
+    ).toBeUndefined();
+    const uncappedOverflowNext: RunState = {
+      ...afterCappedReal,
+      lastEvents: [
+        { type: 'unit_fainted', uid: dupBenchUid, side: 'player' },
+        { type: 'status_applied', targetUid: 'enemy_affix_seal', statusId: 'seal', stacks: 12 },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(cappedFunnel, cappedBattle, uncappedOverflowNext, 3_000).milestones
+        .first_skill_cast,
+      'stacks=12 exceeds 1+MAX_STATUS_BONUS=11 cap and MUST record first_skill_cast',
+    ).toBeDefined();
+
+    // 5. Real step() positive control: affixed seal_stele casting seal_bulwark MUST record first_skill_cast
+    const bulwarkIdx = cappedLead.skillIds.indexOf('seal_bulwark');
+    expect(bulwarkIdx).toBeGreaterThanOrEqual(0);
+    const affixedBulwarkBattle: RunState = {
+      ...templates.seal.battle,
+      relics: [],
+      party: { ...templates.seal.battle.party, members: [cappedLead, templates.seal.battle.party.members[1]!] },
+    };
+    const afterAffixedBulwark = step(
+      affixedBulwarkBattle,
+      { type: 'use_skill', skillIndex: bulwarkIdx, targetIndex: 0 },
+      CONTENT_PACK,
+    );
+    let posFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), templates.seal.baseRun, 0, 1_000);
+    posFunnel = observeRunStepForFunnel(posFunnel, templates.seal.baseRun, affixedBulwarkBattle, 2_000);
+    expect(
+      observeRunStepForFunnel(posFunnel, affixedBulwarkBattle, afterAffixedBulwark, 3_000).milestones
+        .first_skill_cast,
+      'affixed seal_stele casting real seal_bulwark MUST record first_skill_cast',
+    ).toBeDefined();
+  });
+
+  it('[82b90c4a P2-1] hardens relic/affix/skillIds loops against sparse Array.prototype[0] pollution and MAX_SKILL_SCAN=32 bound', () => {
+    const baseRun = createRun(20261231, {
+      starterParty: [{ speciesId: 'seal_stele' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const entered = stepIntoEncounter(
+      baseRun,
+      baseRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const lead = {
+      ...entered.party.members[0]!,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      spd: 5,
+      charge: 0,
+      skillIds: ['seal_pin', 'seal_bulwark', 'seal_rebound'],
+      affixes: [] as string[],
+      statuses: [],
+    };
+    const bench = { ...entered.party.members[1]!, hp: 1, maxHp: 40, shield: 0, def: 0, spd: 5, charge: 0 };
+    const enemy = {
+      ...entered.battle!.enemies[0]!,
+      uid: 'enemy_p2_1_sparse',
+      hp: 500,
+      maxHp: 500,
+      hostility: 30,
+      statuses: [],
+    };
+    const baseBattle: RunState = {
+      ...entered,
+      relics: [],
+      party: { ...entered.party, activeIndex: 0, members: [lead, bench] },
+      battle: { ...entered.battle!, enemies: [enemy] },
+    };
+    let baseFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), baseRun, 0, 1_000);
+    baseFunnel = observeRunStepForFunnel(baseFunnel, baseRun, baseBattle, 2_000);
+
+    const makeNextWithEvents = (prevBattle: RunState, evs: readonly SimEvent[], enemyHostility?: number): RunState => ({
+      ...prevBattle,
+      battle: {
+        ...prevBattle.battle!,
+        turn: prevBattle.battle!.turn + 1,
+        enemies: [{ ...enemy, hostility: enemyHostility ?? enemy.hostility }],
+      },
+      lastEvents: evs,
+    });
+
+    // (a) Sparse relics array with Array.prototype[0] polluted by a seal bonus relic
+    const sparseRelics = new Array(1) as unknown as RunState['relics'];
+    const sparseRelicBattle: RunState = { ...baseBattle, relics: sparseRelics };
+    const sparseRelicNext = makeNextWithEvents(sparseRelicBattle, [
+      { type: 'unit_fainted', uid: bench.uid, side: 'player' },
+      { type: 'status_applied', targetUid: enemy.uid, statusId: 'seal', stacks: 2 },
+    ]);
+    Object.defineProperty(Array.prototype, '0', {
+      value: { id: 'relic_seal_shackle', active: true },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(
+        observeRunStepForFunnel(baseFunnel, sparseRelicBattle, sparseRelicNext, 3_000).milestones
+          .first_skill_cast,
+        '[82b90c4a P2-1] sparse relics must ignore Array.prototype[0] pollution; stacks=2 MUST record first_skill_cast',
+      ).toBeDefined();
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0'];
+    }
+
+    // (b) Sparse affixes array with Array.prototype[0] polluted by 'affix_carved_vein'
+    const sparseAffixLead = { ...lead, affixes: new Array(1) as unknown as string[] };
+    const sparseAffixBattle: RunState = {
+      ...baseBattle,
+      party: { ...baseBattle.party, members: [sparseAffixLead, bench] },
+    };
+    const sparseAffixNext = makeNextWithEvents(sparseAffixBattle, [
+      { type: 'unit_fainted', uid: bench.uid, side: 'player' },
+      { type: 'status_applied', targetUid: enemy.uid, statusId: 'seal', stacks: 2 },
+    ]);
+    Object.defineProperty(Array.prototype, '0', {
+      value: 'affix_carved_vein',
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(
+        observeRunStepForFunnel(baseFunnel, sparseAffixBattle, sparseAffixNext, 3_000).milestones
+          .first_skill_cast,
+        '[82b90c4a P2-1] sparse affixes must ignore Array.prototype[0] pollution; stacks=2 MUST record first_skill_cast',
+      ).toBeDefined();
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0'];
+    }
+
+    // (c) Sparse skillIds array with Array.prototype[0] polluted by 'seal_rebound'
+    const sparseSkillLead = { ...lead, skillIds: new Array(1) as unknown as string[] };
+    const sparseSkillBattle: RunState = {
+      ...baseBattle,
+      party: { ...baseBattle.party, members: [sparseSkillLead, bench] },
+    };
+    const sparseSkillNext = makeNextWithEvents(sparseSkillBattle, [
+      { type: 'unit_fainted', uid: bench.uid, side: 'player' },
+      { type: 'status_applied', targetUid: enemy.uid, statusId: 'seal', stacks: 1 },
+    ]);
+    Object.defineProperty(Array.prototype, '0', {
+      value: 'seal_rebound',
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(
+        observeRunStepForFunnel(baseFunnel, sparseSkillBattle, sparseSkillNext, 3_000).milestones
+          .first_skill_cast,
+        '[82b90c4a P2-1] sparse skillIds must ignore Array.prototype[0] pollution; stacks=1 MUST record first_skill_cast',
+      ).toBeDefined();
+    } finally {
+      delete (Array.prototype as unknown as Record<string, unknown>)['0'];
+    }
+
+    // (d) MAX_SKILL_SCAN = 32 bound on unitHasSkillId and unitHasAnySkillId
+    const oversizedSkills: string[] = new Array(40).fill('seal_pin');
+    oversizedSkills[35] = 'seal_rebound';
+    const boundedSkillLead = { ...lead, skillIds: oversizedSkills };
+    const boundedSkillBattle: RunState = {
+      ...baseBattle,
+      party: { ...baseBattle.party, members: [boundedSkillLead, bench] },
+    };
+    const boundedSkillNext = makeNextWithEvents(boundedSkillBattle, [
+      { type: 'unit_fainted', uid: bench.uid, side: 'player' },
+      { type: 'status_applied', targetUid: enemy.uid, statusId: 'seal', stacks: 1 },
+    ]);
+    expect(
+      observeRunStepForFunnel(baseFunnel, boundedSkillBattle, boundedSkillNext, 3_000).milestones
+        .first_skill_cast,
+      '[82b90c4a P2-1] skillId at index 35 beyond MAX_SKILL_SCAN=32 must not match unitHasSkillId',
+    ).toBeDefined();
+
+    // unitHasAnySkillId bound via hostility-calm passive check (prevActive fainted after slower enemy hit, calm skill at index 35)
+    const oversizedCalmSkills: string[] = new Array(40).fill('seal_pin');
+    oversizedCalmSkills[35] = 'uni_tide_calm';
+    const boundedCalmLead = { ...lead, spd: 20, skillIds: oversizedCalmSkills };
+    const boundedCalmBattle: RunState = {
+      ...baseBattle,
+      party: { ...baseBattle.party, members: [boundedCalmLead, bench] },
+      battle: { ...baseBattle.battle!, enemies: [{ ...enemy, spd: 5, hostility: 30 }] },
+    };
+    const boundedCalmNext: RunState = {
+      ...boundedCalmBattle,
+      party: {
+        ...boundedCalmBattle.party,
+        activeIndex: 1,
+        members: [{ ...boundedCalmLead, hp: 0 }, bench],
+      },
+      battle: {
+        ...boundedCalmBattle.battle!,
+        turn: boundedCalmBattle.battle!.turn + 1,
+        enemies: [{ ...enemy, spd: 5, hostility: 20 }],
+      },
+      lastEvents: [
+        { type: 'unit_fainted', uid: boundedCalmLead.uid, side: 'player' },
+        { type: 'active_switched', fromIndex: 0, toIndex: 1 },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(baseFunnel, boundedCalmBattle, boundedCalmNext, 3_000).milestones
+        .first_skill_cast,
+      '[82b90c4a P2-1] calm passive at index 35 beyond MAX_SKILL_SCAN=32 must not suppress unitHasAnySkillId',
+    ).toBeDefined();
+  });
 });
 
 // =============================================================================

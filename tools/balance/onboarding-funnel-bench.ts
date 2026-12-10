@@ -2875,15 +2875,31 @@ export function didManualSwitchExecute(
   return false;
 }
 
+const MAX_SKILL_SCAN = 32;
+
 function unitHasPassiveEffect(
   unit: CreatureInstance | null | undefined,
   trigger: 'on_hit' | 'on_hit_or_turn_end' | 'any_passive',
   kind: 'charge' | 'calm',
 ): boolean {
-  if (unit == null || !Array.isArray(unit.skillIds)) {
+  if (
+    unit == null ||
+    typeof unit !== 'object' ||
+    Array.isArray(unit) ||
+    !Object.prototype.hasOwnProperty.call(unit, 'skillIds') ||
+    !Array.isArray(unit.skillIds)
+  ) {
     return false;
   }
-  for (const skillId of unit.skillIds) {
+  const scanLimit = Math.min(unit.skillIds.length, MAX_SKILL_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(unit.skillIds, i)) {
+      continue;
+    }
+    const skillId = unit.skillIds[i];
+    if (typeof skillId !== 'string') {
+      continue;
+    }
     const def = SKILL_BY_ID.get(skillId);
     if (def === undefined) {
       continue;
@@ -2915,11 +2931,18 @@ function unitHasPassiveEffect(
 }
 
 function unitHasSkillId(unit: CreatureInstance | null | undefined, skillId: string): boolean {
-  if (unit == null || !Array.isArray(unit.skillIds)) {
+  if (
+    unit == null ||
+    typeof unit !== 'object' ||
+    Array.isArray(unit) ||
+    !Object.prototype.hasOwnProperty.call(unit, 'skillIds') ||
+    !Array.isArray(unit.skillIds)
+  ) {
     return false;
   }
-  for (let i = 0; i < unit.skillIds.length; i += 1) {
-    if (unit.skillIds[i] === skillId) {
+  const scanLimit = Math.min(unit.skillIds.length, MAX_SKILL_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (Object.prototype.hasOwnProperty.call(unit.skillIds, i) && unit.skillIds[i] === skillId) {
       return true;
     }
   }
@@ -3084,7 +3107,9 @@ function isEnemyTargetInStates(
 
 const MAX_CORRODE_SEEP_LOOKAHEAD = 16;
 const MAX_STATUS_STACKS = 99;
+const MAX_STATUS_BONUS = 10;
 const MAX_RELIC_SCAN = 128;
+const MAX_AFFIX_SCAN = 16;
 
 const BENCH_RELIC_ENEMY_STATUS_BONUS: ReadonlyMap<
   string,
@@ -3116,72 +3141,130 @@ const BENCH_RELIC_ENEMY_STATUS_BONUS: ReadonlyMap<
   return map;
 })();
 
+const BENCH_AFFIX_ENEMY_STATUS_BONUS: ReadonlyMap<
+  string,
+  readonly {
+    readonly statusId: 'corrode' | 'seal' | 'echo';
+    readonly stacks: number;
+    readonly oncePerBattle: boolean;
+  }[]
+> = (() => {
+  const map = new Map<
+    string,
+    {
+      readonly statusId: 'corrode' | 'seal' | 'echo';
+      readonly stacks: number;
+      readonly oncePerBattle: boolean;
+    }[]
+  >();
+  for (const affix of CONTENT_PACK.affixes) {
+    const entries: {
+      readonly statusId: 'corrode' | 'seal' | 'echo';
+      readonly stacks: number;
+      readonly oncePerBattle: boolean;
+    }[] = [];
+    for (const eff of affix.effects ?? []) {
+      if (
+        eff?.hook === 'on_hit' &&
+        eff.op?.op === 'apply_status' &&
+        eff.op.target === 'enemy' &&
+        (eff.op.statusId === 'corrode' || eff.op.statusId === 'seal' || eff.op.statusId === 'echo') &&
+        typeof eff.op.stacks === 'number' &&
+        Number.isFinite(eff.op.stacks) &&
+        eff.op.stacks > 0
+      ) {
+        entries.push({
+          statusId: eff.op.statusId,
+          stacks: Math.floor(eff.op.stacks),
+          oncePerBattle: eff.oncePerBattle === true,
+        });
+      }
+    }
+    if (entries.length > 0) {
+      map.set(affix.id, entries);
+    }
+  }
+  return map;
+})();
+
 function getMaxExpectedPassiveStatusStacksBench(
   relics: readonly ({ readonly id?: unknown; readonly active?: unknown } | null | undefined)[] | undefined,
+  owner: { readonly affixes?: unknown } | null | undefined,
   statusId: 'corrode' | 'seal' | 'echo',
 ): number {
-  if (!Array.isArray(relics) || relics.length === 0) {
-    return 1;
-  }
-  const scanLimit = Math.min(relics.length, MAX_RELIC_SCAN);
-  let bonus = 0;
-  for (let i = 0; i < scanLimit; i += 1) {
-    const r = relics[i];
-    if (r == null || typeof r !== 'object' || r.active === false || typeof r.id !== 'string') {
-      continue;
-    }
-    const entries = BENCH_RELIC_ENEMY_STATUS_BONUS.get(r.id);
-    if (entries !== undefined) {
-      for (let j = 0; j < entries.length; j += 1) {
-        if (entries[j]!.statusId === statusId) {
-          bonus += entries[j]!.stacks;
+  let relicBonus = 0;
+  if (Array.isArray(relics) && relics.length > 0) {
+    const scanLimit = Math.min(relics.length, MAX_RELIC_SCAN);
+    for (let i = 0; i < scanLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(relics, i)) {
+        continue;
+      }
+      const r = relics[i];
+      if (r == null || typeof r !== 'object' || Array.isArray(r)) {
+        continue;
+      }
+      if (Object.prototype.hasOwnProperty.call(r, 'active') && r.active === false) {
+        continue;
+      }
+      const relicId = Object.prototype.hasOwnProperty.call(r, 'id') ? r.id : undefined;
+      if (typeof relicId !== 'string') {
+        continue;
+      }
+      const entries = BENCH_RELIC_ENEMY_STATUS_BONUS.get(relicId);
+      if (entries !== undefined) {
+        for (let j = 0; j < entries.length; j += 1) {
+          if (entries[j]!.statusId === statusId) {
+            relicBonus += entries[j]!.stacks;
+          }
         }
       }
     }
   }
-  return Math.min(MAX_STATUS_STACKS, 1 + bonus);
-}
 
-function collectEnemyCorrodeStacks(
-  enemies: readonly (CreatureInstance | null | undefined)[] | undefined,
-): ReadonlyMap<string, number> | undefined {
-  if (!Array.isArray(enemies)) {
-    return undefined;
-  }
-  let map: Map<string, number> | undefined;
-  for (let i = 0; i < enemies.length; i += 1) {
-    const enemy = enemies[i];
-    if (
-      enemy == null ||
-      typeof enemy !== 'object' ||
-      typeof enemy.uid !== 'string' ||
-      enemy.uid.length === 0 ||
-      !Array.isArray(enemy.statuses)
-    ) {
-      continue;
-    }
-    let corrodeStacks = 0;
-    for (let j = 0; j < enemy.statuses.length; j += 1) {
-      const st = enemy.statuses[j];
-      if (
-        st != null &&
-        typeof st === 'object' &&
-        st.id === 'corrode' &&
-        typeof st.stacks === 'number' &&
-        Number.isFinite(st.stacks) &&
-        st.stacks > 0
-      ) {
-        corrodeStacks = Math.min(MAX_STATUS_STACKS, corrodeStacks + Math.floor(st.stacks));
+  let affixBonus = 0;
+  if (
+    owner != null &&
+    typeof owner === 'object' &&
+    !Array.isArray(owner) &&
+    Object.prototype.hasOwnProperty.call(owner, 'affixes') &&
+    Array.isArray(owner.affixes) &&
+    owner.affixes.length > 0
+  ) {
+    const affixes = owner.affixes;
+    const affixScanLimit = Math.min(affixes.length, MAX_AFFIX_SCAN);
+    let seenOnceKeys: Set<string> | null = null;
+    for (let i = 0; i < affixScanLimit; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(affixes, i)) {
+        continue;
+      }
+      const affixId = affixes[i];
+      if (typeof affixId !== 'string') {
+        continue;
+      }
+      const entries = BENCH_AFFIX_ENEMY_STATUS_BONUS.get(affixId);
+      if (entries === undefined) {
+        continue;
+      }
+      for (let j = 0; j < entries.length; j += 1) {
+        const entry = entries[j]!;
+        if (entry.statusId !== statusId) {
+          continue;
+        }
+        if (entry.oncePerBattle) {
+          const onceKey = `${affixId}:${j}`;
+          if (seenOnceKeys === null) {
+            seenOnceKeys = new Set<string>();
+          } else if (seenOnceKeys.has(onceKey)) {
+            continue;
+          }
+          seenOnceKeys.add(onceKey);
+        }
+        affixBonus += entry.stacks;
       }
     }
-    if (corrodeStacks > 0) {
-      if (map === undefined) {
-        map = new Map<string, number>();
-      }
-      map.set(enemy.uid, corrodeStacks);
-    }
   }
-  return map;
+
+  return Math.min(MAX_STATUS_STACKS, 1 + Math.min(MAX_STATUS_BONUS, relicBonus + affixBonus));
 }
 
 function isCorrodeSeepPreAttackStatus(
@@ -3474,15 +3557,6 @@ export function didActiveSkillExecute(
     ? prevState.battle.enemies
     : undefined;
   const activePassiveOwner = prevMember ?? findUnitByUid(nextPartyMembers, prevActiveUid);
-  let prevEnemyCorrodeResolved = false;
-  let prevEnemyCorrodeCache: ReadonlyMap<string, number> | undefined;
-  const getPrevEnemyCorrodeStacks = (): ReadonlyMap<string, number> | undefined => {
-    if (!prevEnemyCorrodeResolved) {
-      prevEnemyCorrodeResolved = true;
-      prevEnemyCorrodeCache = collectEnemyCorrodeStacks(prevEnemies);
-    }
-    return prevEnemyCorrodeCache;
-  };
 
   let hasValidEvent = false;
   let prevActiveFaintedInEvents = false;
@@ -3701,14 +3775,15 @@ export function didActiveSkillExecute(
               prevPartyMembers,
               nextPartyMembers,
               appliedStacks,
-              getMaxExpectedPassiveStatusStacksBench(activeRelics, 'corrode'),
+              getMaxExpectedPassiveStatusStacksBench(activeRelics, activePassiveOwner, 'corrode'),
             )
           ) {
             inPostTurnQueuePhase = true;
           } else if (
             ev.statusId === 'seal' &&
             appliedStacks >= 1 &&
-            appliedStacks <= getMaxExpectedPassiveStatusStacksBench(activeRelics, 'seal') &&
+            appliedStacks <=
+              getMaxExpectedPassiveStatusStacksBench(activeRelics, activePassiveOwner, 'seal') &&
             passiveSealReboundStatusMatches === 0 &&
             unitHasSkillId(activePassiveOwner, 'seal_rebound')
           ) {
@@ -3717,7 +3792,8 @@ export function didActiveSkillExecute(
           } else if (
             ev.statusId === 'echo' &&
             appliedStacks >= 1 &&
-            appliedStacks <= getMaxExpectedPassiveStatusStacksBench(activeRelics, 'echo') &&
+            appliedStacks <=
+              getMaxExpectedPassiveStatusStacksBench(activeRelics, activePassiveOwner, 'echo') &&
             passiveEchoXiaoLullStatusMatches === 0 &&
             unitHasSkillId(activePassiveOwner, 'echo_xiao_lull')
           ) {
