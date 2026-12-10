@@ -911,6 +911,151 @@ describe('W7 Shrine Offer Decision Clarity (src/ui/shrineOfferModal.ts)', () => 
       modal.destroy();
     }
   });
+
+  it('[82b90c4a P2-4] blocks prototype-inherited offer/option/preview fields via hasOwnProperty and prevents control-char / colon collisions in render signature', () => {
+    // 1. Inherited options on offer prototype -> ignored cleanly
+    const inheritedOptionsOffer = Object.create({
+      shrineId: 'proto_only_shrine',
+      source: 'boss',
+      options: [makeOption(1)],
+    }) as ShrineOfferView;
+    expect(resolveShrineDecisionAdvice(inheritedOptionsOffer)).toBe('');
+
+    // 2. Inherited source:'boss' on offer & inherited willActivateTier:2 on preview -> ignored in both advice and modal DOM
+    const protoPreview = Object.assign(
+      Object.create({
+        willActivateTier: 2,
+        bonusSummary: '原型共鸣加伤',
+        chipLabel: '原型极鸣',
+      }),
+      {
+        tag: 'echo',
+        tagLabel: '回响共鸣',
+        currentCount: 0,
+        nextCount: 1,
+        threshold: 2,
+        currentTier: 0,
+        nextTier: 0,
+      },
+    ) as RelicOfferSynergyPreview;
+
+    const protoOption = Object.assign(
+      Object.create({
+        name: '原型遗物名',
+        upside: '原型增益',
+        downside: '原型代价',
+        category: 'pact',
+      }),
+      {
+        id: 'relic_own_1',
+        synergyPreviews: [protoPreview],
+      },
+    ) as ShrineOfferOptionView;
+
+    const protoSourceOffer = Object.assign(
+      Object.create({
+        source: 'boss',
+        shrineId: 'proto_shrine_id',
+      }),
+      {
+        options: [protoOption],
+      },
+    ) as ShrineOfferView;
+
+    const protoAdvice = resolveShrineDecisionAdvice(protoSourceOffer);
+    expect(protoAdvice).toBe(
+      '建议：每件遗物皆含正反效果，先看「▼ 代价」按 [1] 择取，代价相冲按 [0] 跳过。',
+    );
+    expect(protoAdvice).not.toContain('镇守秘藏');
+    expect(protoAdvice).not.toContain('升格极鸣');
+
+    activeDom = installFakeDom();
+    const modal = mountShrineOfferModal(activeDom.host as unknown as HTMLElement, {
+      onPick: vi.fn(),
+      onSkip: vi.fn(),
+    });
+    try {
+      const dialog = activeDom.host.findByClass('nc-shrine-modal')!;
+      const titleEl = activeDom.host.findByClass('nc-shrine-title')!;
+      const adviceEl = activeDom.host.findByClass('nc-shrine-advice')!;
+
+      modal.update(inheritedOptionsOffer);
+      expect(modal.isOpen()).toBe(false);
+
+      modal.update(protoSourceOffer);
+      expect(modal.isOpen()).toBe(true);
+      expect(dialog.dataset.offerSource).toBe('shrine');
+      expect(titleEl.textContent).toBe('古坛择遗');
+      expect(adviceEl.textContent).toBe(protoAdvice);
+      expect(dialog.textContent).not.toContain('原型遗物名');
+      expect(dialog.textContent).not.toContain('原型共鸣加伤');
+      expect(dialog.textContent).not.toContain('原型极鸣');
+      const protoChip = activeDom.host.findByClass('nc-shrine-synergy-chip')!;
+      expect(protoChip).not.toBeNull();
+      expect(protoChip.classList.contains('nc-shrine-synergy-chip--max')).toBe(false);
+      expect(protoChip.dataset.activateTier).toBeUndefined();
+
+      // 3. Control-character (\u001f / \u001e) boundary injection between id and name must NOT collide in signature
+      modal.update(
+        makeOffer({
+          shrineId: 'sig_ctrl_test',
+          options: [makeOption(1, { id: 'a\u001fb', name: 'c' })],
+        }),
+      );
+      expect(activeDom.host.findByClass('nc-shrine-name')!.textContent).toBe('c');
+
+      modal.update(
+        makeOffer({
+          shrineId: 'sig_ctrl_test',
+          options: [makeOption(1, { id: 'a', name: 'b\u001fc' })],
+        }),
+      );
+      const updatedName = activeDom.host.findByClass('nc-shrine-name')!.textContent;
+      expect(updatedName).not.toBe('c');
+      expect(updatedName).not.toMatch(/[\u0000-\u001f\u007f]/);
+
+      // 4. Colon characters inside preview free-text fields (chipLabel / bonusSummary) must NOT collide in signature
+      modal.update(
+        makeOffer({
+          shrineId: 'sig_colon_test',
+          options: [
+            makeOption(1, {
+              synergyPreviews: [
+                makePreview({
+                  willActivateTier: 1,
+                  chipLabel: '回响:甲',
+                  bonusSummary: '乙',
+                }),
+              ],
+            }),
+          ],
+        }),
+      );
+      expect(activeDom.host.findByClass('nc-shrine-synergy-chip')!.textContent).toBe('回响:甲');
+      expect(activeDom.host.findByClass('nc-shrine-synergy-bonus')!.textContent).toBe('▸ 乙');
+
+      modal.update(
+        makeOffer({
+          shrineId: 'sig_colon_test',
+          options: [
+            makeOption(1, {
+              synergyPreviews: [
+                makePreview({
+                  willActivateTier: 1,
+                  chipLabel: '回响',
+                  bonusSummary: '甲:乙',
+                }),
+              ],
+            }),
+          ],
+        }),
+      );
+      expect(activeDom.host.findByClass('nc-shrine-synergy-chip')!.textContent).toBe('回响');
+      expect(activeDom.host.findByClass('nc-shrine-synergy-bonus')!.textContent).toBe('▸ 甲:乙');
+    } finally {
+      modal.destroy();
+    }
+  });
 });
 
 // =============================================================================

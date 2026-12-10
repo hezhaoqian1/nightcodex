@@ -77,6 +77,13 @@ export function resolveVaultDecisionAdvice(
   }
   const safeNearby = safeInt(prompt.nearbyAlertableCount, 0, 0);
   const cappedNearby = Math.min(MAX_DISPLAY_NEARBY, safeNearby);
+  const safeFloorHostility = safeInt(prompt.floorHostility, 0, 0);
+  const safePlunderHostilityAfter = safeInt(
+    prompt.plunderHostilityAfter,
+    0,
+    safeFloorHostility,
+  );
+  const actualHostilityDelta = Math.max(0, safePlunderHostilityAfter - safeFloorHostility);
   const hasHigh = prompt.hasUnownedHighTierRelic === true;
   const hasCommon = prompt.hasUnownedCommonRelic === true;
 
@@ -94,9 +101,15 @@ export function resolveVaultDecisionAdvice(
   }
   if (hasHigh && !hasCommon) {
     if (safeNearby > 0) {
-      return `提示：常品已齐，[1] 锁稀珍惊动 ${cappedNearby} 处涨敌意；[2] 零惊动零敌意直取高阶（精良/稀珍）。`;
+      if (actualHostilityDelta > 0) {
+        return `提示：常品已齐，[1] 稀珍优先惊动 ${cappedNearby} 处敌意 +${actualHostilityDelta}；[2] 零惊动取精良/稀珍。`;
+      }
+      return `提示：常品已齐，敌意已满不增，[1] 稀珍优先惊动 ${cappedNearby} 处；[2] 零惊动取精良/稀珍。`;
     }
-    return '提示：常品已齐，[2] 零敌意直取高阶（精良/稀珍）；欲锁稀珍选 [1] 破印（敌意 +8）。';
+    if (actualHostilityDelta > 0) {
+      return `提示：常品已齐，[2] 零敌意取精良/稀珍；求稀珍优先选 [1] 破印（敌意 +${actualHostilityDelta}）。`;
+    }
+    return '提示：常品已齐且无惊动、敌意已满不增，选 [1] 破印稀珍优先即可；[2] 亦取精良/稀珍。';
   }
   if (safeNearby > 0) {
     return `提示：破印将惊动周边 ${cappedNearby} 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。`;

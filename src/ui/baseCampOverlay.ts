@@ -226,6 +226,29 @@ function sanitizeStartingRelicGuideName(raw: unknown): string | null {
   return `${truncated}…`;
 }
 
+function readOwnSafeString(
+  record: Record<string, unknown>,
+  key: string,
+  fallback = '',
+): string {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) {
+    return fallback;
+  }
+  const value = record[key];
+  return typeof value === 'string' ? value : fallback;
+}
+
+function readOwnSafeNullableString(
+  record: Record<string, unknown>,
+  key: string,
+): string | null {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) {
+    return null;
+  }
+  const value = record[key];
+  return typeof value === 'string' ? value : null;
+}
+
 function collectSafeStartingRelicOptions(
   rawOptions: unknown,
 ): readonly NonNullable<BaseCampView['startingRelicOptions']>[number][] {
@@ -250,7 +273,30 @@ function collectSafeStartingRelicOptions(
     if (id.length === 0 || isUnsafeRelicGuideToken(id)) {
       continue;
     }
-    out.push(raw as unknown as NonNullable<BaseCampView['startingRelicOptions']>[number]);
+    const unlocked =
+      Object.prototype.hasOwnProperty.call(raw, 'unlocked') && raw.unlocked === true;
+    const selected =
+      unlocked &&
+      Object.prototype.hasOwnProperty.call(raw, 'selected') &&
+      raw.selected === true;
+    const rawName = readOwnSafeString(raw, 'name').trim();
+    const name = rawName.length > 0 ? rawName : '古遗物';
+    const upside = readOwnSafeString(raw, 'upside');
+    const downside = readOwnSafeString(raw, 'downside');
+    const conditionLabel = readOwnSafeString(raw, 'conditionLabel');
+    const rawProgressLabel = readOwnSafeNullableString(raw, 'progressLabel');
+    const progressLabel =
+      rawProgressLabel !== null && rawProgressLabel.length > 0 ? rawProgressLabel : null;
+    out.push({
+      id,
+      name,
+      upside,
+      downside,
+      unlocked,
+      selected,
+      conditionLabel,
+      progressLabel,
+    });
   }
   return out;
 }
@@ -2498,7 +2544,11 @@ export function mountBaseCampOverlay(
       const item = diffSummaries[i]!;
       masteryByDiff.set(item.difficulty, item);
     }
-    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${view.selectedStartingRelicId ?? ''}${SIG_FIELD}${view.selectedDifficultyId ?? 'standard'}${SIG_GROUP}${relics.length}`;
+    const safeSelectedStartingRelicId =
+      typeof view.selectedStartingRelicId === 'string' ? view.selectedStartingRelicId.trim() : '';
+    const safeSelectedDifficultyId =
+      typeof view.selectedDifficultyId === 'string' ? view.selectedDifficultyId : 'standard';
+    let sig = `${isPreview ? '1' : '0'}${SIG_FIELD}${safeSelectedStartingRelicId}${SIG_FIELD}${safeSelectedDifficultyId}${SIG_GROUP}${relics.length}`;
     for (let i = 0; i < relics.length; i += 1) {
       const r = relics[i]!;
       sig += `${SIG_RECORD}${r.id}${SIG_FIELD}${r.unlocked ? '1' : '0'}${SIG_FIELD}${r.selected ? '1' : '0'}${SIG_FIELD}${r.progressLabel ?? ''}`;
@@ -2707,7 +2757,7 @@ export function mountBaseCampOverlay(
       loadoutRelicUnlockedCount = unlockedRelicCount;
       loadoutRelicTotalCount = totalRelicCount;
 
-      const noneSelected = (view.selectedStartingRelicId ?? null) === null;
+      const noneSelected = safeSelectedStartingRelicId.length === 0;
       const noneBtn = createEl(
         'button',
         `nc-btn nc-basecamp-loadout-chip${noneSelected ? ' nc-basecamp-loadout-chip--selected' : ''}`,

@@ -70,12 +70,22 @@ interface ValidShrineOptionEntry {
   readonly option: ShrineOfferOptionView;
 }
 
+function getOwnProp(obj: object, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key)
+    ? (obj as Record<string, unknown>)[key]
+    : undefined;
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function sanitizeControlChars(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ');
+}
+
 function safeCopy(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
+  return typeof value === 'string' ? sanitizeControlChars(value) : fallback;
 }
 
 function safeCountInt(value: unknown): number {
@@ -146,7 +156,7 @@ export function resolveShrineDecisionAdvice(
   if (!isPlainRecord(offer)) {
     return '';
   }
-  const validEntries = collectValidOptions(offer.options);
+  const validEntries = collectValidOptions(getOwnProp(offer, 'options'));
   if (validEntries.length === 0) {
     return '';
   }
@@ -156,14 +166,15 @@ export function resolveShrineDecisionAdvice(
   for (let i = 0; i < validEntries.length; i += 1) {
     const entry = validEntries[i]!;
     const slotLabel = `[${entry.optionIndex + 1}]`;
-    const previews = collectBoundedValidPreviews(entry.option.synergyPreviews);
+    const previews = collectBoundedValidPreviews(getOwnProp(entry.option, 'synergyPreviews'));
     let activatesTier2 = false;
     let activatesTier1 = false;
     for (let j = 0; j < previews.length; j += 1) {
       const preview = previews[j]!;
-      if (preview.willActivateTier === 2) {
+      const willActivateTier = getOwnProp(preview, 'willActivateTier');
+      if (willActivateTier === 2) {
         activatesTier2 = true;
-      } else if (preview.willActivateTier === 1) {
+      } else if (willActivateTier === 1) {
         activatesTier1 = true;
       }
     }
@@ -188,7 +199,7 @@ export function resolveShrineDecisionAdvice(
   }
 
   const keyHint = formatSlotKeyHint(validEntries);
-  const rawSource = offer.source;
+  const rawSource = getOwnProp(offer, 'source');
   if (rawSource === 'boss') {
     return `建议：镇守秘藏收益高，先看「▼ 代价」按 ${keyHint} 择契合者，代价相冲按 [0] 跳过。`;
   }
@@ -505,7 +516,7 @@ export function mountShrineOfferModal(
       return;
     }
     const wasOpen = openState;
-    const validEntries = isPlainRecord(offer) ? collectValidOptions(offer.options) : [];
+    const validEntries = isPlainRecord(offer) ? collectValidOptions(getOwnProp(offer, 'options')) : [];
     if (!isPlainRecord(offer) || validEntries.length === 0) {
       if (openState || lastRenderSignature !== null) {
         clearCardListeners();
@@ -529,38 +540,39 @@ export function mountShrineOfferModal(
       return;
     }
 
-    const rawSource = (offer as { readonly source?: unknown }).source ?? 'shrine';
+    const rawSource = getOwnProp(offer, 'source') ?? 'shrine';
     const source: ShrineOfferSource =
       rawSource === 'elite' || rawSource === 'boss' ? rawSource : 'shrine';
 
     const adviceText = resolveShrineDecisionAdvice(offer);
     const optionCount = validEntries.length;
-    const safeShrineId = safeCopy(offer.shrineId);
-    let signature = `${safeShrineId}${SIG_FIELD}${source}${SIG_FIELD}${adviceText}${SIG_RECORD}${optionCount}`;
+    const safeShrineId = safeCopy(getOwnProp(offer, 'shrineId'));
+    let signature = `${safeShrineId}${SIG_FIELD}${source}${SIG_FIELD}${sanitizeControlChars(adviceText)}${SIG_RECORD}${optionCount}`;
     for (let i = 0; i < validEntries.length; i += 1) {
       const { optionIndex, option: opt } = validEntries[i]!;
-      const optId = safeCopy(opt.id);
-      const optName = safeCopy(opt.name, '古遗物');
-      const optCat = safeCopy(opt.category, 'combat');
-      const optUpside = safeCopy(opt.upside);
-      const optDownside = safeCopy(opt.downside);
+      const optId = safeCopy(getOwnProp(opt, 'id'));
+      const optName = safeCopy(getOwnProp(opt, 'name'), '古遗物');
+      const optCat = safeCopy(getOwnProp(opt, 'category'), 'combat');
+      const optUpside = safeCopy(getOwnProp(opt, 'upside'));
+      const optDownside = safeCopy(getOwnProp(opt, 'downside'));
       signature += `${SIG_RECORD}${optionIndex}${SIG_FIELD}${optId}${SIG_FIELD}${optName}${SIG_FIELD}${optCat}${SIG_FIELD}${optUpside}${SIG_FIELD}${optDownside}`;
-      const previews = collectBoundedValidPreviews(opt.synergyPreviews);
+      const previews = collectBoundedValidPreviews(getOwnProp(opt, 'synergyPreviews'));
       signature += `${SIG_FIELD}${previews.length}`;
       for (let j = 0; j < previews.length; j += 1) {
         const preview = previews[j]!;
-        const sigTagLabel = safeCopy(preview.tagLabel, '共鸣');
-        const sigActTier =
-          preview.willActivateTier === 2 ? 2 : preview.willActivateTier === 1 ? 1 : 0;
+        const sigTag = safeCopy(getOwnProp(preview, 'tag'));
+        const sigTagLabel = safeCopy(getOwnProp(preview, 'tagLabel'), '共鸣');
+        const rawActTier = getOwnProp(preview, 'willActivateTier');
+        const sigActTier = rawActTier === 2 ? 2 : rawActTier === 1 ? 1 : 0;
+        const rawNextTier = getOwnProp(preview, 'nextTier');
         const sigNextTier =
-          preview.nextTier === 0 || preview.nextTier === 1 || preview.nextTier === 2
-            ? preview.nextTier
+          rawNextTier === 0 || rawNextTier === 1 || rawNextTier === 2
+            ? rawNextTier
             : 'u';
-        const sigChip = typeof preview.chipLabel === 'string' ? preview.chipLabel.trim() : '';
-        const sigBonus = typeof preview.bonusSummary === 'string' ? preview.bonusSummary.trim() : '';
-        const sigTeaser =
-          typeof preview.teaserBonusSummary === 'string' ? preview.teaserBonusSummary.trim() : '';
-        signature += `${SIG_FIELD}${safeCopy(preview.tag)}:${sigTagLabel}:${sigActTier}:${sigNextTier}:${safeCountInt(preview.currentCount)}:${safeCountInt(preview.nextCount)}:${safeCountInt(preview.threshold)}:${sigChip}:${sigBonus}:${sigTeaser}`;
+        const sigChip = safeCopy(getOwnProp(preview, 'chipLabel')).trim();
+        const sigBonus = safeCopy(getOwnProp(preview, 'bonusSummary')).trim();
+        const sigTeaser = safeCopy(getOwnProp(preview, 'teaserBonusSummary')).trim();
+        signature += `${SIG_FIELD}${sigTag}${SIG_FIELD}${sigTagLabel}${SIG_FIELD}${sigActTier}${SIG_FIELD}${sigNextTier}${SIG_FIELD}${safeCountInt(getOwnProp(preview, 'currentCount'))}${SIG_FIELD}${safeCountInt(getOwnProp(preview, 'nextCount'))}${SIG_FIELD}${safeCountInt(getOwnProp(preview, 'threshold'))}${SIG_FIELD}${sigChip}${SIG_FIELD}${sigBonus}${SIG_FIELD}${sigTeaser}`;
       }
     }
 
@@ -608,11 +620,11 @@ export function mountShrineOfferModal(
     for (let i = 0; i < validEntries.length; i += 1) {
       const { optionIndex, option: relic } = validEntries[i]!;
       nextOptionIndices.add(optionIndex);
-      const safeRelicId = safeCopy(relic.id);
-      const safeRelicName = safeCopy(relic.name, '古遗物');
-      const safeUpside = safeCopy(relic.upside);
-      const safeDownside = safeCopy(relic.downside);
-      const rawCat: unknown = relic.category;
+      const safeRelicId = safeCopy(getOwnProp(relic, 'id'));
+      const safeRelicName = safeCopy(getOwnProp(relic, 'name'), '古遗物');
+      const safeUpside = safeCopy(getOwnProp(relic, 'upside'));
+      const safeDownside = safeCopy(getOwnProp(relic, 'downside'));
+      const rawCat: unknown = getOwnProp(relic, 'category');
       const isKnownCategory =
         typeof rawCat === 'string' &&
         Object.prototype.hasOwnProperty.call(RELIC_CATEGORY_LABELS, rawCat);
@@ -634,7 +646,7 @@ export function mountShrineOfferModal(
 
       card.appendChild(createEl('div', 'nc-shrine-name', safeRelicName));
 
-      const validPreviews = collectBoundedValidPreviews(relic.synergyPreviews);
+      const validPreviews = collectBoundedValidPreviews(getOwnProp(relic, 'synergyPreviews'));
       const activatingAriaSummaries: string[] = [];
       const teaserAriaSummaries: string[] = [];
       if (validPreviews.length > 0) {
@@ -643,27 +655,28 @@ export function mountShrineOfferModal(
         const visibleCount = Math.min(validPreviews.length, MAX_VISIBLE_SYNERGY_CHIPS);
         for (let j = 0; j < visibleCount; j += 1) {
           const preview = validPreviews[j]!;
-          const safeTag = safeCopy(preview.tag);
-          const safeTagLabel = safeCopy(preview.tagLabel, '共鸣');
-          const safeCur = safeCountInt(preview.currentCount);
-          const safeNext = safeCountInt(preview.nextCount);
-          const isActivating = preview.willActivateTier === 1 || preview.willActivateTier === 2;
+          const rawTag = getOwnProp(preview, 'tag');
+          const safeTag = safeCopy(rawTag);
+          const safeTagLabel = safeCopy(getOwnProp(preview, 'tagLabel'), '共鸣');
+          const safeCur = safeCountInt(getOwnProp(preview, 'currentCount'));
+          const safeNext = safeCountInt(getOwnProp(preview, 'nextCount'));
+          const rawWillActivateTier = getOwnProp(preview, 'willActivateTier');
+          const isActivating = rawWillActivateTier === 1 || rawWillActivateTier === 2;
           const modifierClass =
-            preview.willActivateTier === 2
+            rawWillActivateTier === 2
               ? ' nc-shrine-synergy-chip--max'
-              : preview.willActivateTier === 1
+              : rawWillActivateTier === 1
                 ? ' nc-shrine-synergy-chip--activate'
                 : '';
           const fallbackLabel =
-            preview.willActivateTier === 2
+            rawWillActivateTier === 2
               ? `${safeTagLabel} ${safeCur}→${safeNext} · 升格极鸣`
-              : preview.willActivateTier === 1
+              : rawWillActivateTier === 1
                 ? `${safeTagLabel} ${safeCur}→${safeNext} · 激活共鸣`
                 : `${safeTagLabel} ${safeCur}→${safeNext}（差1共鸣）`;
-          const chipText =
-            typeof preview.chipLabel === 'string' && preview.chipLabel.trim().length > 0
-              ? preview.chipLabel.trim()
-              : fallbackLabel;
+          const rawChipLabel = getOwnProp(preview, 'chipLabel');
+          const cleanedChipLabel = typeof rawChipLabel === 'string' ? sanitizeControlChars(rawChipLabel).trim() : '';
+          const chipText = cleanedChipLabel.length > 0 ? cleanedChipLabel : fallbackLabel;
           const chip = createEl(
             'span',
             `nc-shrine-synergy-chip${modifierClass} nc-num`,
@@ -671,25 +684,26 @@ export function mountShrineOfferModal(
           );
           chip.dataset.synergyTag = safeTag;
           if (isActivating) {
-            chip.dataset.activateTier = String(preview.willActivateTier);
+            chip.dataset.activateTier = String(rawWillActivateTier);
           }
+          const rawBonusSummary = getOwnProp(preview, 'bonusSummary');
           const bonusText =
-            typeof preview.bonusSummary === 'string' && preview.bonusSummary.trim().length > 0
-              ? preview.bonusSummary.trim()
-              : '';
+            typeof rawBonusSummary === 'string' ? sanitizeControlChars(rawBonusSummary).trim() : '';
+          const rawNextTier = getOwnProp(preview, 'nextTier');
           const isZeroToOneTeaserEligible =
             !isActivating &&
-            (preview.nextTier === 0 || preview.nextTier === undefined) &&
+            (rawNextTier === 0 || rawNextTier === undefined) &&
             safeCur === 0 &&
             safeNext === 1;
+          const rawTeaserBonusSummary = getOwnProp(preview, 'teaserBonusSummary');
           const explicitTeaser =
             isZeroToOneTeaserEligible &&
-            typeof preview.teaserBonusSummary === 'string'
-              ? preview.teaserBonusSummary.trim()
+            typeof rawTeaserBonusSummary === 'string'
+              ? sanitizeControlChars(rawTeaserBonusSummary).trim()
               : '';
           const bonusFallbackTeaser =
             isZeroToOneTeaserEligible &&
-            preview.nextTier === undefined &&
+            rawNextTier === undefined &&
             explicitTeaser.length === 0
               ? bonusText
               : '';
@@ -697,7 +711,7 @@ export function mountShrineOfferModal(
             isZeroToOneTeaserEligible &&
             explicitTeaser.length === 0 &&
             bonusText.length === 0
-              ? getRelicSynergyTier1BonusSummary(preview.tag)
+              ? getRelicSynergyTier1BonusSummary(rawTag as RelicOfferSynergyPreview['tag'])
               : '';
           const teaserText =
             explicitTeaser.length > 0
@@ -721,19 +735,19 @@ export function mountShrineOfferModal(
             activatingAriaSummaries.push(`${chipText}（${bonusText}）`);
             const bonusEl = createEl(
               'span',
-              preview.willActivateTier === 2
+              rawWillActivateTier === 2
                 ? 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--max nc-num'
                 : 'nc-shrine-synergy-bonus nc-shrine-synergy-bonus--activate nc-num',
               `▸ ${bonusText}`,
             );
             bonusEl.dataset.synergyTag = safeTag;
-            bonusEl.dataset.activateTier = String(preview.willActivateTier);
+            bonusEl.dataset.activateTier = String(rawWillActivateTier);
             if (bonusEl.style !== undefined && bonusEl.style !== null) {
               bonusEl.style.fontSize = 'var(--nc-fs-xs)';
               bonusEl.style.lineHeight = '1.3';
               bonusEl.style.fontWeight = '600';
               bonusEl.style.color =
-                preview.willActivateTier === 2
+                rawWillActivateTier === 2
                   ? 'var(--nc-amber-bright)'
                   : 'var(--nc-jade-bright)';
             }
@@ -755,21 +769,29 @@ export function mountShrineOfferModal(
           const collapsedDetails: string[] = [];
           for (let j = 0; j < collapsed.length; j += 1) {
             const p = collapsed[j]!;
-            const pTagLabel = safeCopy(p.tagLabel, '共鸣');
-            const pCur = safeCountInt(p.currentCount);
-            const pNext = safeCountInt(p.nextCount);
+            const pTagLabel = safeCopy(getOwnProp(p, 'tagLabel'), '共鸣');
+            const pCur = safeCountInt(getOwnProp(p, 'currentCount'));
+            const pNext = safeCountInt(getOwnProp(p, 'nextCount'));
+            const pRawBonus = getOwnProp(p, 'bonusSummary');
+            const pCleanedBonus =
+              typeof pRawBonus === 'string' ? sanitizeControlChars(pRawBonus).trim() : '';
+            const pRawTeaser = getOwnProp(p, 'teaserBonusSummary');
+            const pCleanedTeaser =
+              typeof pRawTeaser === 'string' ? sanitizeControlChars(pRawTeaser).trim() : '';
             const pBonus =
-              typeof p.bonusSummary === 'string' && p.bonusSummary.trim().length > 0
-                ? p.bonusSummary.trim()
-                : typeof p.teaserBonusSummary === 'string' && p.teaserBonusSummary.trim().length > 0
-                  ? `2件：${p.teaserBonusSummary.trim()}`
+              pCleanedBonus.length > 0
+                ? pCleanedBonus
+                : pCleanedTeaser.length > 0
+                  ? `2件：${pCleanedTeaser}`
                   : '';
+            const pRawChip = getOwnProp(p, 'chipLabel');
+            const pCleanedChip =
+              typeof pRawChip === 'string' ? sanitizeControlChars(pRawChip).trim() : '';
             const pLabel =
-              typeof p.chipLabel === 'string' && p.chipLabel.trim().length > 0
-                ? p.chipLabel.trim()
-                : `${pTagLabel} ${pCur}→${pNext}`;
+              pCleanedChip.length > 0 ? pCleanedChip : `${pTagLabel} ${pCur}→${pNext}`;
             collapsedDetails.push(pBonus.length > 0 ? `${pLabel}：${pBonus}` : pLabel);
-            if ((p.willActivateTier === 1 || p.willActivateTier === 2) && pBonus.length > 0) {
+            const pWillActivateTier = getOwnProp(p, 'willActivateTier');
+            if ((pWillActivateTier === 1 || pWillActivateTier === 2) && pBonus.length > 0) {
               activatingAriaSummaries.push(`${pLabel}（${pBonus}）`);
             }
           }

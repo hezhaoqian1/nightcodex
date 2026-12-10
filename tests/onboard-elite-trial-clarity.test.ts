@@ -999,6 +999,46 @@ describe('W6.3: Flat render signature, strictly 0 DOM writes & clean reset', () 
     expect(adviceEl.textContent).toBe(resolveEliteTrialDecisionAdvice(trialAExhausted));
     expect(adviceEl.textContent).not.toContain('稀珍遗物');
 
+    // [82b90c4a P2-3] Direct modal call with hasUnownedRelic:false & omitted rewardHeadline/rewardDetail
+    // must use exhausted-relic fallback copy in buildAcceptCard consistent with adviceEl
+    const exhaustedHeadlineEl = activeDom.host.findByClass('nc-elite-trial-reward-headline')!;
+    const exhaustedDetailEl = activeDom.host.findByClass('nc-elite-trial-reward-detail')!;
+    expect(exhaustedHeadlineEl.textContent).toBe('秘藏已满 · 常规战后休整');
+    expect(exhaustedDetailEl.textContent).toBe('本局可获遗物已全数收齐，胜出改为常规战后休整。');
+    expect(exhaustedHeadlineEl.textContent).not.toContain('稀珍遗物');
+    expect(exhaustedDetailEl.textContent).not.toContain('稀珍遗物');
+    assertCleanTrialCopy(exhaustedHeadlineEl.textContent, 'exhausted direct fallback headline');
+    assertCleanTrialCopy(exhaustedDetailEl.textContent, 'exhausted direct fallback detail');
+
+    // Explicit rewardHeadline/rewardDetail from liveAdapter keeps priority when hasUnownedRelic:false
+    modal.update(
+      makeTrial({
+        kind: 'iron_gauntlet',
+        rewardKind: 'rare_relic',
+        hasUnownedRelic: false,
+        rewardHeadline: '稀珍遗物（秘藏已满）',
+        rewardDetail: '所有遗物皆已纳入行囊，克敌取胜后仅享常规战后休整。',
+      }),
+    );
+    expect(activeDom.host.findByClass('nc-elite-trial-reward-headline')!.textContent).toBe(
+      '稀珍遗物（秘藏已满）',
+    );
+    expect(activeDom.host.findByClass('nc-elite-trial-reward-detail')!.textContent).toBe(
+      '所有遗物皆已纳入行囊，克敌取胜后仅享常规战后休整。',
+    );
+
+    // Prototype-inherited hasUnownedRelic:false must NOT trigger exhausted fallback
+    const inheritedExhausted = Object.assign(Object.create({ hasUnownedRelic: false }), {
+      eliteTrialId: 'proto_exhausted_check',
+      floor: 2,
+      kind: 'iron_gauntlet' as const,
+      rewardKind: 'rare_relic' as const,
+    }) as EliteTrialModalView;
+    modal.update(inheritedExhausted);
+    expect(activeDom.host.findByClass('nc-elite-trial-reward-headline')!.textContent).toContain(
+      '稀珍遗物',
+    );
+
     // 5. Closing via update(null) hides & clears adviceEl, hides backdrop, restores focus
     modal.update(null);
     expect(modal.isOpen()).toBe(false);
