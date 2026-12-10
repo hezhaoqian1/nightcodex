@@ -9,7 +9,7 @@
  */
 
 import { SPRITE_SIZES } from '../render/coords';
-import { drawCreature } from '../render/creatures';
+import { drawCreature, releaseCreatureContextCache } from '../render/creatures';
 import { drawClanEmblem, drawElementEmblem } from '../render/emblems';
 import {
   CLAN_LABELS,
@@ -30,6 +30,8 @@ export interface CodexModalController {
   close(): void;
   isOpen(): boolean;
   destroy(): void;
+  /** Immediately releases cached card/detail DOM nodes & canvas backing stores while closed. */
+  releaseClosedCache?(): void;
 }
 
 type ClanFilter = 'all' | ClanId;
@@ -148,7 +150,9 @@ function getSafeCodexEntries(codex: CodexView | null | undefined): readonly Code
     return [];
   }
   return Array.isArray(codex.entries)
-    ? codex.entries.filter((e): e is CodexEntryView => e != null)
+    ? codex.entries.filter(
+        (e): e is CodexEntryView => e != null && typeof e === 'object' && !Array.isArray(e),
+      )
     : [];
 }
 
@@ -366,6 +370,8 @@ function prepareCanvas(
 
   const ctx = canvas.getContext('2d');
   if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
     return null;
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -432,22 +438,26 @@ function drawEntryCreature(
           )
           .map((a) => a.id)
       : [];
-  drawCreature(
-    ctx,
-    {
-      speciesId: entry.speciesId,
-      clan: entry.clan,
-      element: entry.element,
-      affixes: safeAffixIds,
-      isBoss: entry.rarity === 'boss',
-      undiscovered: !revealed,
-      facing: 'right',
-    },
-    size / 2,
-    size / 2,
-    size,
-    0,
-  );
+  try {
+    drawCreature(
+      ctx,
+      {
+        speciesId: entry.speciesId,
+        clan: entry.clan,
+        element: entry.element,
+        affixes: safeAffixIds,
+        isBoss: entry.rarity === 'boss',
+        undiscovered: !revealed,
+        facing: 'right',
+      },
+      size / 2,
+      size / 2,
+      size,
+      0,
+    );
+  } finally {
+    releaseCreatureContextCache(ctx);
+  }
 }
 
 export interface CodexModalOptions {
@@ -509,12 +519,22 @@ export function mountCodexModal(
   let portraitBatchRafId: number | null = null;
   let pendingPortraitQueue: CachedCodexCard[] = [];
   let pendingPortraitCursor = 0;
+  let closedReleaseTimerId: ReturnType<typeof setTimeout> | null = null;
   const skippedSpeciesIds = persistSkipState ? loadSkippedSpecies() : new Set<string>();
 
   function releaseCanvases(canvases: readonly HTMLCanvasElement[]): void {
     for (const canvas of canvases) {
       canvas.width = 0;
       canvas.height = 0;
+    }
+  }
+
+  function cancelClosedReleaseTimer(): void {
+    if (closedReleaseTimerId !== null) {
+      if (typeof clearTimeout === 'function') {
+        clearTimeout(closedReleaseTimerId);
+      }
+      closedReleaseTimerId = null;
     }
   }
 
@@ -905,11 +925,17 @@ export function mountCodexModal(
     }
     const candidateHabitat =
       typeof candidate.habitatLabel === 'string' ? candidate.habitatLabel.trim() : '';
+    const safeMinFloor =
+      typeof candidate.minFloor === 'number' &&
+      Number.isInteger(candidate.minFloor) &&
+      candidate.minFloor >= 1
+        ? candidate.minFloor
+        : null;
     const floorLabel =
       candidateHabitat.length > 0
         ? candidateHabitat
-        : candidate.minFloor
-          ? `第 ${candidate.minFloor} 层`
+        : safeMinFloor !== null
+          ? `第 ${safeMinFloor} 层`
           : '深层夜墟';
     const summary = candidate.discovered
       ? `${floorLabel}可遇「${candidate.name}」（曾遭遇未结契，战中按 [P] 结契）`
@@ -1256,7 +1282,12 @@ export function mountCodexModal(
     }
 
     // Base stats strip for revealed beasts
-    if (revealed && entry.baseStats !== undefined) {
+    if (
+      revealed &&
+      entry.baseStats != null &&
+      typeof entry.baseStats === 'object' &&
+      !Array.isArray(entry.baseStats)
+    ) {
       const statsSection = createEl('section', 'nc-detail-section');
       statsSection.appendChild(createEl('h4', 'nc-detail-section-title', '基础属性'));
       const statsGrid = createEl('div', 'nc-codex-stats-grid');
@@ -2416,9 +2447,10 @@ export function mountCodexModal(
             .map((a) => `${a.id}:${a.polarity}`)
             .join(',')
         : '';
-      const statSig = e.baseStats
-        ? `${e.baseStats.maxHp}/${e.baseStats.atk}/${e.baseStats.def}/${e.baseStats.spd}`
-        : '';
+      const statSig =
+        e.baseStats != null && typeof e.baseStats === 'object' && !Array.isArray(e.baseStats)
+          ? `${e.baseStats.maxHp}/${e.baseStats.atk}/${e.baseStats.def}/${e.baseStats.spd}`
+          : '';
       const skillSig = Array.isArray(e.skills)
         ? e.skills
             .filter(
@@ -2448,10 +2480,53 @@ export function mountCodexModal(
     return pruned;
   }
 
+  function releaseClosedResources(): void {
+    closedReleaseTimerId = null;
+    if (destroyed || openState) {
+      return;
+    }
+    cancelPortraitBatchRaf();
+    cancelDetailScrollRaf();
+    releaseCanvases(detailCanvases);
+    detailCanvases = [];
+    for (const cachedCard of cardCacheBySpecies.values()) {
+      releaseCanvases(cachedCard.canvases);
+    }
+    cardCacheBySpecies.clear();
+    renderedCardButtons = [];
+    invalidateCardGeometryCache();
+    lastSkillCardEl = null;
+    if (lastDetailHasMoreBelow) {
+      setDetailHasMoreBelow(false);
+    }
+    detailPane.replaceChildren();
+    gridContainer.replaceChildren();
+    lastCodexSignature = '';
+    currentCodex = null;
+  }
+
+  function scheduleClosedRelease(): void {
+    cancelClosedReleaseTimer();
+    if (destroyed || openState) {
+      return;
+    }
+    if (typeof setTimeout === 'function') {
+      closedReleaseTimerId = setTimeout(releaseClosedResources, 0);
+    } else {
+      releaseClosedResources();
+    }
+  }
+
+  function releaseClosedCache(): void {
+    cancelClosedReleaseTimer();
+    releaseClosedResources();
+  }
+
   function open(codex: CodexView): void {
     if (destroyed || codex == null || typeof codex !== 'object') {
       return;
     }
+    cancelClosedReleaseTimer();
     const wasClosed = !openState;
     const pruned = pruneBoundFromSkipped(codex);
     const nextSig = computeCodexSignature(codex);
@@ -2483,13 +2558,13 @@ export function mountCodexModal(
       return;
     }
     const pruned = pruneBoundFromSkipped(codex);
-    currentCodex = codex;
     if (!openState) {
       if (pruned) {
         lastCodexSignature = '';
       }
       return;
     }
+    currentCodex = codex;
     const nextSig = computeCodexSignature(codex);
     if (pruned || nextSig !== lastCodexSignature) {
       lastCodexSignature = nextSig;
@@ -2510,6 +2585,7 @@ export function mountCodexModal(
       previouslyFocused.focus();
     }
     previouslyFocused = null;
+    scheduleClosedRelease();
     onClose?.();
   }
 
@@ -2523,6 +2599,7 @@ export function mountCodexModal(
     }
     destroyed = true;
     openState = false;
+    cancelClosedReleaseTimer();
     previouslyFocused = null;
     currentCodex = null;
     filterBar.removeEventListener('click', onFilterClick);
@@ -2553,5 +2630,5 @@ export function mountCodexModal(
     backdrop.remove();
   }
 
-  return { open, update, close, isOpen, destroy };
+  return { open, update, close, isOpen, destroy, releaseClosedCache };
 }

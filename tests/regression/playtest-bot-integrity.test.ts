@@ -1678,19 +1678,21 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       h.tickRaf(233.34); // dt = 16.67ms (2)
       h.tickRaf(250.01); // dt = 16.67ms (3)
 
-      // Pause perf recording (screenshot), emit a 120ms LongTask + 185ms paused rAF + 85ms post-pause rAF
+      // Pause perf recording (screenshot), emit a 120ms LongTask + 185ms paused rAF + 80ms post-pause rAF.
+      // Per [R76-1], onRaf clamps post-resume pause-window extension to MAX_POST_RESUME_RAF_DRAIN_MS (24ms),
+      // so the pause window covers [255..464] = 209ms (NOT 265.01ms), leaving 56.01ms of post-resume stall unmasked!
       h.setNow(255);
       h.probe.pausePerfRecording!();
       h.emitLongTask(260, 120);
       h.tickRaf(435.01); // dt = 185ms during pause -> MUST be excluded from battleEntry!
       h.setNow(440);
       h.probe.resumePerfRecording!();
-      h.tickRaf(520.01); // dt = 85ms skipped pause-spanning rAF #1 -> MUST be excluded from battleEntry!
+      h.tickRaf(520.01); // dt = 85ms skipped pause-spanning rAF #1 -> MUST be excluded from battleEntry frame deltas!
       h.tickRaf(536.68); // first unpaused live frame (16.67ms) -> MUST be recorded (zero extra-frame blackout!)
       h.tickRaf(553.35); // clean 16.67ms frame
 
       // Trigger binding bar becoming visible at t=974ms
-      // (raw 764ms minus unified [255..520.01] = 265.01ms pause+1-rAF span = 498.99ms)
+      // (raw 764ms minus [R76-1]-clamped [255..464] = 209ms pause+drain span = 555ms)
       h.showBindingBarFull(974);
 
       const disconnectsBeforeEnd = h.observerHooks.mutationDisconnectCount;
@@ -1700,7 +1702,7 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(entry.framesOver50ms).toBe(0);
       expect(entry.maxFrameMs).toBeLessThan(25);
       expect(entry.longTasksCount).toBe(0);
-      expect(entry.hudVisibleMs).toBeCloseTo(498.99, 1);
+      expect(entry.hudVisibleMs).toBeCloseTo(555, 1);
       expect(h.observerHooks.mutationDisconnectCount).toBe(disconnectsBeforeEnd + 1);
 
       // [P1] #3 + [P2-8] + Audit cea7679f #3: resetPerfBuffers clears perf buffers, PRESERVES probeErrors,
@@ -7173,8 +7175,9 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
         framesBeforeNestedPause + 1,
       );
 
-      // Unified 1-rAF pause-spanning window: during the skipped pause-spanning rAF #1 after resume,
-      // a 70ms compositor LongTask MUST be excluded AND pause-spanning time (80ms) MUST NOT inflate entranceDurationMs!
+      // Unified 1-rAF pause-spanning window clamped by [R76-1] (`MAX_POST_RESUME_RAF_DRAIN_MS = 24`):
+      // (a) A pause-overlapping compositor LongTask (started inside pause, finishing <= 20ms after resume)
+      //     during a normal 20ms post-resume drain rAF MUST be excluded AND pause+drain time MUST NOT inflate entranceDurationMs.
       barHidden = true;
       barOpacity = '0';
       pauseProbe.beginBattleEntry(1020, 764, { expectedInputUnlockMs: 820 });
@@ -7184,21 +7187,42 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       }
       pauseProbe.pausePerfRecording();
       nowMs += 200; // 200ms explicit pause
+      const pauseTailLtStart = nowMs - 40; // 40ms inside pause, 20ms tail after resume (>50% paused)
       pauseProbe.resumePerfRecording();
-      const cooldownLtStart = nowMs + 5;
-      tickPauseRaf(80); // skipped pause-spanning rAF #1 (+80ms)
-      emitLongTask!(cooldownLtStart, 70); // 70ms LongTask strictly inside pause-spanning window
+      tickPauseRaf(20); // normal 60Hz skipped pause-spanning rAF #1 (<= 24ms drain clamp)
+      emitLongTask!(pauseTailLtStart, 60); // pause-dominated compositor LongTask -> MUST be excluded
       barHidden = false;
       barOpacity = '';
-      tickPauseRaf(16.7); // HUD visible (unpaused ~100.2ms; buggy w/ pause span ~180.2ms+)
+      tickPauseRaf(16.7); // HUD visible (~100.2ms unpaused)
       tickPauseRaf(30);
-      tickPauseRaf(30); // finishes entrance (unpaused ~160.2ms; buggy w/ pause span ~240.2ms+)
+      tickPauseRaf(30); // finishes entrance (~160.2ms unpaused)
       const cooldownMetric = pauseProbe.endBattleEntry();
       expect(cooldownMetric).not.toBeNull();
       expect(pauseProbe.getTelemetrySegment().longTasks.gameplayCount).toBe(0);
       expect(cooldownMetric!.longTasksCount).toBe(0);
       expect(cooldownMetric!.entranceDurationMs).toBeGreaterThan(120);
       expect(cooldownMetric!.entranceDurationMs).toBeLessThan(200);
+
+      // (b) [R76-1]: A genuine 70ms post-resume LongTask starting strictly AFTER resumePerfRecording()
+      //     during a delayed +80ms post-resume rAF MUST NOT be swallowed!
+      barHidden = true;
+      barOpacity = '0';
+      pauseProbe.beginBattleEntry(1020, 764, { expectedInputUnlockMs: 820 });
+      tickPauseRaf(16.7);
+      pauseProbe.pausePerfRecording();
+      nowMs += 200;
+      pauseProbe.resumePerfRecording();
+      const postResumeStallStart = nowMs + 5;
+      tickPauseRaf(80); // delayed +80ms rAF -> pause window clamped at resumeFloor + 24ms
+      emitLongTask!(postResumeStallStart, 70); // strictly post-resume [resume+5, resume+75] -> MUST be preserved!
+      barHidden = false;
+      barOpacity = '';
+      tickPauseRaf(16.7);
+      const stallMetric = pauseProbe.endBattleEntry();
+      expect(stallMetric).not.toBeNull();
+      expect(pauseProbe.getTelemetrySegment().longTasks.gameplayCount).toBe(1);
+      expect(stallMetric!.longTasksCount).toBe(1);
+      expect(stallMetric!.longTasksMaxMs).toBe(70);
 
       // Repro #14 (`PASSIVE_PROBE_SCRIPT` sub-frame `effectiveDt` filter):
       // Triggering beginBattleEntry() 2ms before next rAF (prevRafTs=100, start=114.7, ts=116.7 ->

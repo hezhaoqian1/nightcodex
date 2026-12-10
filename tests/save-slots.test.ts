@@ -1,0 +1,1787 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import {
+  ACTIVE_SAVE_SLOT_KEY,
+  META_BACKUP_STORAGE_KEY,
+  RUN_BACKUP_STORAGE_KEY,
+  SAVE_SLOT_COUNT,
+  SAVE_SLOT_IDS,
+  TXN_STORAGE_KEY,
+  copySaveSlot,
+  createSlotScopedStorage,
+  deleteSaveSlot,
+  getActiveSaveSlot,
+  getSlotStorageKeys,
+  isValidSaveSlotId,
+  listSaveSlots,
+  resolveSlotStorageKey,
+  setActiveSaveSlot,
+  switchSaveSlot,
+  type SaveSlotId,
+} from '../src/save/slots';
+import {
+  META_SCHEMA_VERSION,
+  META_STORAGE_KEY,
+  RUN_STORAGE_KEY,
+  SAVE_SCHEMA_VERSION,
+  clearRunSave,
+  commitSettledRunToStorage,
+  computeMetaHash,
+  createDefaultMetaProgress,
+  exportMetaBackupCode,
+  importMetaBackupToStorage,
+  loadMetaSave,
+  loadRunSave,
+  mergeMetaFromRun,
+  parseBootQuery,
+  resolveBootPlan,
+  saveMetaProgress,
+  saveRunState,
+  type MetaProgress,
+  type RunPreRunBaseline,
+  type StorageLike,
+} from '../src/save/storage';
+import { findPath } from '../src/sim/dungeon/movement';
+import {
+  createRun,
+  stateHash,
+  step,
+  type ContentPack,
+  type Direction,
+  type RunState,
+} from '../src/sim/index';
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(TEST_DIR, '..');
+
+class TrackedMemoryStorage implements StorageLike {
+  public readonly store = new Map<string, string>();
+  public getCalls = 0;
+  public setCalls = 0;
+  public removeCalls = 0;
+  public readonly removedKeyLog: string[] = [];
+  public readonly setKeyLog: string[] = [];
+
+  public throwOnGet = false;
+  public throwOnSet = false;
+  public throwOnRemove = false;
+  public failOnGetKey: string | null = null;
+  public failOnSetKey: string | null = null;
+  public failOnRemoveKey: string | null = null;
+  public failOnSetCount: number | null = null;
+
+  public resetCounters(): void {
+    this.getCalls = 0;
+    this.setCalls = 0;
+    this.removeCalls = 0;
+    this.removedKeyLog.length = 0;
+    this.setKeyLog.length = 0;
+  }
+
+  public getItem(key: string): string | null {
+    this.getCalls += 1;
+    if (this.throwOnGet || (this.failOnGetKey !== null && key === this.failOnGetKey)) {
+      throw new Error('SecurityError');
+    }
+    return this.store.get(key) ?? null;
+  }
+
+  public setItem(key: string, value: string): void {
+    this.setCalls += 1;
+    this.setKeyLog.push(key);
+    if (
+      this.throwOnSet ||
+      (this.failOnSetKey !== null && key === this.failOnSetKey) ||
+      (this.failOnSetCount !== null && this.setCalls === this.failOnSetCount)
+    ) {
+      throw new Error('QuotaExceededError');
+    }
+    this.store.set(key, value);
+  }
+
+  public removeItem(key: string): void {
+    this.removeCalls += 1;
+    this.removedKeyLog.push(key);
+    if (this.throwOnRemove || (this.failOnRemoveKey !== null && key === this.failOnRemoveKey)) {
+      throw new Error('SecurityError');
+    }
+    this.store.delete(key);
+  }
+}
+
+function createExploreRun(
+  seed: number,
+  options?: {
+    readonly starterSpecies?: readonly string[];
+    readonly maxFloors?: number;
+    readonly difficultyId?: string;
+  },
+): RunState {
+  const starterParty = (options?.starterSpecies ?? ['echo_eave', 'corrode_moss']).map(
+    (speciesId) => ({ speciesId }),
+  );
+  return createRun(seed, {
+    starterParty,
+    maxFloors: options?.maxFloors ?? 5,
+    content: CONTENT_PACK,
+    ...(options?.difficultyId !== undefined ? { difficultyId: options.difficultyId } : {}),
+  });
+}
+
+function stepDir(from: { x: number; y: number }, to: { x: number; y: number }): Direction | null {
+  if (to.x > from.x) return 'right';
+  if (to.x < from.x) return 'left';
+  if (to.y > from.y) return 'down';
+  if (to.y < from.y) return 'up';
+  return null;
+}
+
+function advanceRunIntoBattle(seed: number): RunState {
+  let state = createExploreRun(seed, {
+    starterSpecies: ['echo_eave', 'corrode_moss', 'ember_candle'],
+    maxFloors: 5,
+  });
+  for (let i = 0; i < 120 && state.phase === 'explore'; i += 1) {
+    const enc = state.dungeon.encounters.find((e) => !e.resolved);
+    if (enc === undefined) {
+      break;
+    }
+    const path = findPath(state.dungeon, state.dungeon.playerPos, enc.pos);
+    if (path === null || path.length < 2) {
+      break;
+    }
+    const dir = stepDir(state.dungeon.playerPos, path[1]!);
+    if (dir === null) {
+      break;
+    }
+    state = step(state, { type: 'move', dir }, CONTENT_PACK);
+  }
+  return state;
+}
+
+function buildVictoryRun(seed: number): RunState {
+  const base = createExploreRun(seed, { starterSpecies: ['echo_eave'], maxFloors: 1 });
+  return step(
+    {
+      ...base,
+      dungeon: {
+        ...base.dungeon,
+        playerPos: base.dungeon.stairsPos,
+        stairsUnlocked: true,
+      },
+    },
+    { type: 'descend' },
+    CONTENT_PACK,
+  );
+}
+
+function buildMetaWithStats(options: {
+  readonly pactedIds?: readonly string[];
+  readonly bestFloor: number;
+  readonly runsCompleted: number;
+  readonly runsAttempted: number;
+  readonly unlockedRelicIds?: readonly string[];
+}): MetaProgress {
+  const base = createDefaultMetaProgress(CONTENT_PACK);
+  const entries = { ...base.codex.entries };
+  const pactedIds = options.pactedIds ?? ['echo_eave', 'corrode_moss'];
+  for (const speciesId of pactedIds) {
+    entries[speciesId] = {
+      speciesId,
+      seenCount: 2,
+      pactedCount: 1,
+      discoveredAffixes: [],
+    };
+  }
+  const pactedCount = Object.values(entries).filter((e) => e.pactedCount > 0).length;
+  const totalSpeciesCount = CONTENT_PACK.species.length;
+  return {
+    ...base,
+    codex: {
+      entries,
+      pactedSpeciesCount: pactedCount,
+      totalSpeciesCount,
+      globalBonusBp: Math.min(1000, Math.floor((pactedCount * 1000) / totalSpeciesCount)),
+    },
+    unlockedRelicIds: options.unlockedRelicIds ?? [],
+    bestFloor: options.bestFloor,
+    runsCompleted: options.runsCompleted,
+    runsAttempted: Math.max(options.runsCompleted, options.runsAttempted),
+  };
+}
+
+describe('Stage 4.1 Multi-Slot Save Manager (src/save/slots.ts)', () => {
+  describe('slot constants, validation, and key mapping', () => {
+    it('exposes 3 slot constants and strictly validates slot IDs 0 | 1 | 2', () => {
+      expect(SAVE_SLOT_COUNT).toBe(3);
+      expect(SAVE_SLOT_IDS).toEqual([0, 1, 2]);
+      expect(Object.isFrozen(SAVE_SLOT_IDS)).toBe(true);
+      expect(ACTIVE_SAVE_SLOT_KEY).toBe('nightcodex.activeSlot.v1');
+      expect(META_BACKUP_STORAGE_KEY).toBe('nightcodex.meta.v1.bak');
+      expect(RUN_BACKUP_STORAGE_KEY).toBe('nightcodex.run.v1.bak');
+      expect(TXN_STORAGE_KEY).toBe('nightcodex.txn.v1');
+
+      expect(isValidSaveSlotId(0)).toBe(true);
+      expect(isValidSaveSlotId(1)).toBe(true);
+      expect(isValidSaveSlotId(2)).toBe(true);
+
+      expect(isValidSaveSlotId(-0)).toBe(false);
+      expect(isValidSaveSlotId(-1)).toBe(false);
+      expect(isValidSaveSlotId(3)).toBe(false);
+      expect(isValidSaveSlotId(1.5)).toBe(false);
+      expect(isValidSaveSlotId(Number.NaN)).toBe(false);
+      expect(isValidSaveSlotId(Number.POSITIVE_INFINITY)).toBe(false);
+      expect(isValidSaveSlotId('0')).toBe(false);
+      expect(isValidSaveSlotId('1')).toBe(false);
+      expect(isValidSaveSlotId(null)).toBe(false);
+      expect(isValidSaveSlotId(undefined)).toBe(false);
+      expect(isValidSaveSlotId({})).toBe(false);
+    });
+
+    it('maps Slot 0 directly to legacy unprefixed keys and Slots 1/2 to isolated namespaced keys', () => {
+      expect(getSlotStorageKeys(0)).toEqual({
+        slotId: 0,
+        metaKey: 'nightcodex.meta.v1',
+        runKey: 'nightcodex.run.v1',
+        metaBackupKey: 'nightcodex.meta.v1.bak',
+        runBackupKey: 'nightcodex.run.v1.bak',
+        txnKey: 'nightcodex.txn.v1',
+      });
+      expect(getSlotStorageKeys(1)).toEqual({
+        slotId: 1,
+        metaKey: 'nightcodex.slot1.meta.v1',
+        runKey: 'nightcodex.slot1.run.v1',
+        metaBackupKey: 'nightcodex.slot1.meta.v1.bak',
+        runBackupKey: 'nightcodex.slot1.run.v1.bak',
+        txnKey: 'nightcodex.slot1.txn.v1',
+      });
+      expect(getSlotStorageKeys(2)).toEqual({
+        slotId: 2,
+        metaKey: 'nightcodex.slot2.meta.v1',
+        runKey: 'nightcodex.slot2.run.v1',
+        metaBackupKey: 'nightcodex.slot2.meta.v1.bak',
+        runBackupKey: 'nightcodex.slot2.run.v1.bak',
+        txnKey: 'nightcodex.slot2.txn.v1',
+      });
+
+      expect(() => getSlotStorageKeys(3 as SaveSlotId)).toThrow(RangeError);
+      expect(() => getSlotStorageKeys(-0 as SaveSlotId)).toThrow(RangeError);
+      expect(() => getSlotStorageKeys('__proto__' as unknown as SaveSlotId)).toThrow(RangeError);
+    });
+
+    it('translates canonical, backup, txn, future nightcodex.*, and global keys cleanly', () => {
+      expect(resolveSlotStorageKey(0, META_STORAGE_KEY)).toBe(META_STORAGE_KEY);
+      expect(resolveSlotStorageKey(0, RUN_STORAGE_KEY)).toBe(RUN_STORAGE_KEY);
+      expect(resolveSlotStorageKey(0, TXN_STORAGE_KEY)).toBe(TXN_STORAGE_KEY);
+
+      expect(resolveSlotStorageKey(1, META_STORAGE_KEY)).toBe('nightcodex.slot1.meta.v1');
+      expect(resolveSlotStorageKey(1, RUN_STORAGE_KEY)).toBe('nightcodex.slot1.run.v1');
+      expect(resolveSlotStorageKey(1, META_BACKUP_STORAGE_KEY)).toBe('nightcodex.slot1.meta.v1.bak');
+      expect(resolveSlotStorageKey(1, RUN_BACKUP_STORAGE_KEY)).toBe('nightcodex.slot1.run.v1.bak');
+      expect(resolveSlotStorageKey(1, TXN_STORAGE_KEY)).toBe('nightcodex.slot1.txn.v1');
+      expect(resolveSlotStorageKey(1, 'nightcodex.future.v2')).toBe('nightcodex.slot1.future.v2');
+      // Idempotent if already prefixed for this slot
+      expect(resolveSlotStorageKey(1, 'nightcodex.slot1.meta.v1')).toBe('nightcodex.slot1.meta.v1');
+      // Cannot access another slot's physical key
+      expect(resolveSlotStorageKey(1, 'nightcodex.slot2.meta.v1')).toBe(
+        'nightcodex.slot1.slot2.meta.v1',
+      );
+      // Global active slot key is NEVER namespaced
+      expect(resolveSlotStorageKey(1, ACTIVE_SAVE_SLOT_KEY)).toBe(ACTIVE_SAVE_SLOT_KEY);
+      expect(resolveSlotStorageKey(2, ACTIVE_SAVE_SLOT_KEY)).toBe(ACTIVE_SAVE_SLOT_KEY);
+      // Non-nightcodex and prototype-named keys use disjoint :raw: sub-prefix on Slots 1/2
+      expect(resolveSlotStorageKey(2, 'external.pref')).toBe('nightcodex.slot2:raw:external.pref');
+      expect(resolveSlotStorageKey(2, '__proto__')).toBe('nightcodex.slot2:raw:__proto__');
+      expect(resolveSlotStorageKey(2, 'constructor')).toBe('nightcodex.slot2:raw:constructor');
+
+      expect(() => resolveSlotStorageKey(9 as SaveSlotId, META_STORAGE_KEY)).toThrow(RangeError);
+    });
+
+    it('guarantees pairwise key disjointness across Slots 0/1/2 for non-nightcodex keys and consistent non-string TypeError', () => {
+      const weirdKeys = ['meta.v1', '__proto__', 'nightcodex', '', 'external.pref'];
+      for (const rawKey of weirdKeys) {
+        const k0 = resolveSlotStorageKey(0, rawKey);
+        const k1 = resolveSlotStorageKey(1, rawKey);
+        const k2 = resolveSlotStorageKey(2, rawKey);
+        expect(k0).toBe(rawKey);
+        expect(k1).toBe(`nightcodex.slot1:raw:${rawKey}`);
+        expect(k2).toBe(`nightcodex.slot2:raw:${rawKey}`);
+        // Pairwise disjoint across all 3 slots
+        expect(new Set([k0, k1, k2]).size).toBe(3);
+        // Also never collides with any canonical nightcodex.slot{1|2}.* key or ACTIVE_SAVE_SLOT_KEY
+        expect(k1.startsWith('nightcodex.slot1.')).toBe(false);
+        expect(k2.startsWith('nightcodex.slot2.')).toBe(false);
+        expect(k1).not.toBe(ACTIVE_SAVE_SLOT_KEY);
+        expect(k2).not.toBe(ACTIVE_SAVE_SLOT_KEY);
+      }
+
+      // Consistent TypeError on non-string keys across all 3 slots (including Slot 0!)
+      const badKeys: readonly unknown[] = [null, undefined, 123, {}, []];
+      for (const slotId of SAVE_SLOT_IDS) {
+        for (const badKey of badKeys) {
+          expect(() => resolveSlotStorageKey(slotId, badKey as string)).toThrow(TypeError);
+        }
+      }
+    });
+
+    it('handles hostile StorageLike getters and Object.create(null) slotId without uncaught getter/coercion crashes', () => {
+      const hostileStorage = Object.defineProperty({}, 'getItem', {
+        get() {
+          throw new Error('HostileStorageGetter');
+        },
+        enumerable: true,
+      }) as unknown as StorageLike;
+
+      expect(getActiveSaveSlot(hostileStorage)).toBe(0);
+      expect(setActiveSaveSlot(1, hostileStorage)).toEqual({
+        ok: false,
+        reason: 'storage_unavailable',
+      });
+      expect(switchSaveSlot(1, hostileStorage)).toEqual({
+        ok: false,
+        reason: 'storage_unavailable',
+      });
+      expect(copySaveSlot(0, 1, hostileStorage)).toEqual({
+        ok: false,
+        reason: 'storage_unavailable',
+      });
+      expect(deleteSaveSlot(1, hostileStorage)).toEqual({
+        ok: false,
+        reason: 'storage_unavailable',
+      });
+      const hostileList = listSaveSlots(hostileStorage);
+      expect(hostileList).toHaveLength(3);
+      for (const s of hostileList) {
+        expect(s.status).toBe('storage_unavailable');
+      }
+      expect(() => createSlotScopedStorage(hostileStorage, 1)).toThrow(TypeError);
+
+      // Object.create(null) has no toString/valueOf — must still throw clean RangeError (not TypeError!)
+      const nullProtoSlot = Object.create(null) as SaveSlotId;
+      expect(() => getSlotStorageKeys(nullProtoSlot)).toThrow(RangeError);
+      expect(() => resolveSlotStorageKey(nullProtoSlot, META_STORAGE_KEY)).toThrow(RangeError);
+      expect(() => createSlotScopedStorage(new TrackedMemoryStorage(), nullProtoSlot)).toThrow(
+        RangeError,
+      );
+      expect(setActiveSaveSlot(nullProtoSlot, new TrackedMemoryStorage())).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+      expect(copySaveSlot(nullProtoSlot, 1, new TrackedMemoryStorage())).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+      expect(deleteSaveSlot(nullProtoSlot, new TrackedMemoryStorage())).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+      expect(switchSaveSlot(nullProtoSlot, new TrackedMemoryStorage())).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+    });
+  });
+
+  describe('Slot 0 legacy backward compatibility and SlotScopedStorage adapter', () => {
+    it('keeps Slot 0 as a zero-overhead pass-through and interoperates 100% with legacy un-scoped saves', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      expect(slot0).toBe(storage);
+
+      // 1. Legacy direct writes appear immediately in Slot 0 and listSaveSlots
+      const run0 = createExploreRun(20261209);
+      const meta0 = mergeMetaFromRun(null, run0, { incrementAttempted: true });
+      expect(saveMetaProgress(meta0, storage, () => 1700000100000).ok).toBe(true);
+      expect(saveRunState(run0, storage, () => 1700000200000).ok).toBe(true);
+
+      const loadedMeta = loadMetaSave(slot0);
+      const loadedRun = loadRunSave(slot0);
+      expect(loadedMeta.status).toBe('ok');
+      expect(loadedRun.status).toBe('ok');
+      if (loadedRun.status === 'ok') {
+        expect(loadedRun.data.stateHash).toBe(stateHash(run0));
+      }
+
+      const slots = listSaveSlots(storage);
+      expect(slots[0]?.status).toBe('ok');
+      expect(slots[0]?.hasMeta).toBe(true);
+      expect(slots[0]?.hasActiveRun).toBe(true);
+      expect(slots[0]?.pactedSpeciesCount).toBe(2);
+      expect(slots[0]?.lastSavedAt).toBe(1700000200000);
+
+      // 2. Writes via Slot 0 scoped storage land directly on legacy unprefixed keys
+      const updatedMeta = buildMetaWithStats({
+        pactedIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        bestFloor: 3,
+        runsCompleted: 1,
+        runsAttempted: 2,
+      });
+      expect(saveMetaProgress(updatedMeta, slot0, () => 1700000300000).ok).toBe(true);
+      expect(storage.store.has(META_STORAGE_KEY)).toBe(true);
+      expect(storage.store.has('nightcodex.slot0.meta.v1')).toBe(false);
+
+      const directMeta = loadMetaSave(storage);
+      expect(directMeta.status).toBe('ok');
+      if (directMeta.status === 'ok') {
+        expect(directMeta.data.bestFloor).toBe(3);
+        expect(directMeta.data.codex.pactedSpeciesCount).toBe(3);
+      }
+    });
+
+    it('reads legacy v1 meta in Slot 0 via listSaveSlots without mutating it and copies it cleanly to Slot 1', () => {
+      const storage = new TrackedMemoryStorage();
+      const firstSpeciesId = CONTENT_PACK.species[0]!.id;
+      const legacyV1MetaRaw = JSON.stringify({
+        schemaVersion: SAVE_SCHEMA_VERSION,
+        savedAt: 1700000001234,
+        codex: {
+          entries: {
+            [firstSpeciesId]: {
+              speciesId: firstSpeciesId,
+              seenCount: 3,
+              pactedCount: 2,
+              discoveredAffixes: [],
+            },
+          },
+          pactedSpeciesCount: 1,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: Math.floor(1000 / CONTENT_PACK.species.length),
+        },
+        unlockedRelicIds: [],
+        bestFloor: 3,
+        runsCompleted: 1,
+        runsAttempted: 2,
+      });
+      storage.store.set(META_STORAGE_KEY, legacyV1MetaRaw);
+
+      storage.resetCounters();
+      const summaries = listSaveSlots(storage);
+      expect(storage.setCalls).toBe(0);
+      expect(storage.removeCalls).toBe(0);
+      expect(storage.store.get(META_STORAGE_KEY)).toBe(legacyV1MetaRaw);
+      expect(summaries[0]?.status).toBe('ok');
+      expect(summaries[0]?.hasMeta).toBe(true);
+      expect(summaries[0]?.bestFloor).toBe(3);
+      expect(summaries[0]?.pactedSpeciesCount).toBe(1);
+      expect(summaries[0]?.lastSavedAt).toBe(1700000001234);
+
+      expect(copySaveSlot(0, 1, storage)).toEqual({
+        ok: true,
+        sourceSlot: 0,
+        targetSlot: 1,
+        copiedMeta: true,
+        copiedRun: false,
+      });
+      const migratedSlot1 = loadMetaSave(createSlotScopedStorage(storage, 1));
+      expect(migratedSlot1.status).toBe('ok');
+      if (migratedSlot1.status === 'ok') {
+        expect(migratedSlot1.data.migratedFromVersion).toBe(1);
+        expect(migratedSlot1.data.bestFloor).toBe(3);
+      }
+    });
+
+    it('rejects invalid slotId or malformed storage in createSlotScopedStorage and propagates storage errors', () => {
+      const storage = new TrackedMemoryStorage();
+      expect(() => createSlotScopedStorage(storage, 3 as SaveSlotId)).toThrow(RangeError);
+      expect(() => createSlotScopedStorage(storage, -0 as SaveSlotId)).toThrow(RangeError);
+      expect(() => createSlotScopedStorage(null as unknown as StorageLike, 1)).toThrow(TypeError);
+      expect(() => createSlotScopedStorage({} as unknown as StorageLike, 2)).toThrow(TypeError);
+
+      // Throwing baseStorage must still surface QuotaExceededError / SecurityError through scoped adapter
+      const slot1 = createSlotScopedStorage(storage, 1);
+      storage.throwOnSet = true;
+      const meta = buildMetaWithStats({ bestFloor: 2, runsCompleted: 0, runsAttempted: 1 });
+      expect(saveMetaProgress(meta, slot1)).toEqual({ ok: false, reason: 'quota_or_write_error' });
+      storage.throwOnSet = false;
+      storage.throwOnGet = true;
+      expect(loadMetaSave(slot1)).toEqual({ status: 'empty', reason: 'storage_unavailable' });
+    });
+  });
+
+  describe('3-slot full isolation and storage.ts interoperability', () => {
+    it('isolates meta, run, .bak, and txn keys across Slots 0, 1, and 2 with zero leakage', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const slot1 = createSlotScopedStorage(storage, 1);
+      const slot2 = createSlotScopedStorage(storage, 2);
+
+      const run0 = createExploreRun(1001, { starterSpecies: ['echo_eave'] });
+      const run1 = createExploreRun(2002, { starterSpecies: ['echo_eave', 'corrode_moss'] });
+      const run2 = createExploreRun(3003, {
+        starterSpecies: ['echo_eave', 'corrode_moss', 'ember_candle'],
+      });
+
+      const meta0 = buildMetaWithStats({
+        pactedIds: ['echo_eave'],
+        bestFloor: 1,
+        runsCompleted: 0,
+        runsAttempted: 1,
+      });
+      const meta1 = buildMetaWithStats({
+        pactedIds: ['echo_eave', 'corrode_moss'],
+        bestFloor: 3,
+        runsCompleted: 1,
+        runsAttempted: 2,
+      });
+      const meta2 = buildMetaWithStats({
+        pactedIds: ['echo_eave', 'corrode_moss', 'ember_candle', 'seal_chime'],
+        bestFloor: 5,
+        runsCompleted: 2,
+        runsAttempted: 4,
+      });
+
+      expect(saveMetaProgress(meta0, slot0, () => 1000).ok).toBe(true);
+      expect(saveRunState(run0, slot0, () => 1100).ok).toBe(true);
+      slot0.setItem(META_BACKUP_STORAGE_KEY, 'bak-meta-0');
+      slot0.setItem(RUN_BACKUP_STORAGE_KEY, 'bak-run-0');
+      slot0.setItem(TXN_STORAGE_KEY, 'txn-0');
+
+      expect(saveMetaProgress(meta1, slot1, () => 2000).ok).toBe(true);
+      expect(saveRunState(run1, slot1, () => 2100).ok).toBe(true);
+      slot1.setItem(META_BACKUP_STORAGE_KEY, 'bak-meta-1');
+      slot1.setItem(RUN_BACKUP_STORAGE_KEY, 'bak-run-1');
+      slot1.setItem(TXN_STORAGE_KEY, 'txn-1');
+
+      expect(saveMetaProgress(meta2, slot2, () => 3000).ok).toBe(true);
+      expect(saveRunState(run2, slot2, () => 3100).ok).toBe(true);
+      slot2.setItem(META_BACKUP_STORAGE_KEY, 'bak-meta-2');
+      slot2.setItem(RUN_BACKUP_STORAGE_KEY, 'bak-run-2');
+      slot2.setItem(TXN_STORAGE_KEY, 'txn-2');
+
+      // Verify exact physical keys stored in base storage
+      for (const id of SAVE_SLOT_IDS) {
+        const k = getSlotStorageKeys(id);
+        expect(storage.store.has(k.metaKey)).toBe(true);
+        expect(storage.store.has(k.runKey)).toBe(true);
+        expect(storage.store.get(k.metaBackupKey)).toBe(`bak-meta-${id}`);
+        expect(storage.store.get(k.runBackupKey)).toBe(`bak-run-${id}`);
+        expect(storage.store.get(k.txnKey)).toBe(`txn-${id}`);
+      }
+
+      // Clearing Slot 1 run leaves Slot 0 and Slot 2 intact
+      clearRunSave(slot1);
+      expect(loadRunSave(slot1)).toEqual({ status: 'empty', reason: 'not_found' });
+      expect(loadRunSave(slot0).status).toBe('ok');
+      expect(loadRunSave(slot2).status).toBe('ok');
+
+      // Verify each slot loads its own meta cleanly
+      const m0 = loadMetaSave(slot0);
+      const m1 = loadMetaSave(slot1);
+      const m2 = loadMetaSave(slot2);
+      expect(m0.status === 'ok' && m0.data.bestFloor).toBe(1);
+      expect(m1.status === 'ok' && m1.data.bestFloor).toBe(3);
+      expect(m2.status === 'ok' && m2.data.bestFloor).toBe(5);
+    });
+
+    it('works seamlessly with commitSettledRunToStorage, resolveBootPlan, and importMetaBackupToStorage on non-zero slots', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const slot1 = createSlotScopedStorage(storage, 1);
+      const slot2 = createSlotScopedStorage(storage, 2);
+
+      // Seed Slot 0 with untouched data
+      const slot0Meta = buildMetaWithStats({ bestFloor: 2, runsCompleted: 0, runsAttempted: 1 });
+      const slot0Run = createExploreRun(7001);
+      expect(saveMetaProgress(slot0Meta, slot0, () => 1000).ok).toBe(true);
+      expect(saveRunState(slot0Run, slot0, () => 1100).ok).toBe(true);
+
+      // 1. commitSettledRunToStorage on Slot 1 settles meta & clears ONLY Slot 1 run
+      const activeSlot1Run = createExploreRun(7002);
+      expect(saveRunState(activeSlot1Run, slot1, () => 2000).ok).toBe(true);
+      const victorySlot1 = buildVictoryRun(7002);
+      const committed = commitSettledRunToStorage(
+        null,
+        victorySlot1,
+        CONTENT_PACK,
+        slot1,
+        () => 2500,
+      );
+      expect(committed.metaWrite.ok).toBe(true);
+      expect(loadRunSave(slot1)).toEqual({ status: 'empty', reason: 'not_found' });
+      expect(loadMetaSave(slot1).status).toBe('ok');
+      // Slot 0 run MUST still be intact
+      expect(loadRunSave(slot0).status).toBe('ok');
+
+      // 2. importMetaBackupToStorage on Slot 2 writes ONLY to Slot 2
+      const exported = exportMetaBackupCode(
+        buildMetaWithStats({
+          pactedIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+          bestFloor: 4,
+          runsCompleted: 1,
+          runsAttempted: 3,
+        }),
+        { content: CONTENT_PACK },
+      );
+      expect(exported.ok).toBe(true);
+      if (exported.ok) {
+        const imported = importMetaBackupToStorage(exported.code, slot2, {
+          mode: 'replace',
+          content: CONTENT_PACK,
+          now: () => 3000,
+        });
+        expect(imported.ok).toBe(true);
+      }
+      const m2 = loadMetaSave(slot2);
+      expect(m2.status).toBe('ok');
+      if (m2.status === 'ok') {
+        expect(m2.data.bestFloor).toBe(4);
+      }
+      // Slot 0 meta remains bestFloor 2
+      const m0 = loadMetaSave(slot0);
+      expect(m0.status === 'ok' && m0.data.bestFloor).toBe(2);
+
+      // 3. resolveBootPlan with cross-slot-locked difficulty run on Slot 2 clears ONLY Slot 2 run
+      const lockedRun = createExploreRun(7003, { difficultyId: 'abyssal' });
+      expect(saveRunState(lockedRun, slot2, () => 3100).ok).toBe(true);
+      const bootPlan = resolveBootPlan(
+        parseBootQuery(''),
+        { status: 'empty', reason: 'not_found' },
+        loadRunSave(slot2),
+        { defaultSeed: 1, defaultFloors: 5, content: CONTENT_PACK, storage: slot2 },
+        slot2,
+      );
+      expect(bootPlan.mode).toBe('fresh');
+      expect(bootPlan.notice).toBe('run_degraded');
+      expect(loadRunSave(slot2)).toEqual({ status: 'empty', reason: 'not_found' });
+      // Slot 0 run STILL untouched!
+      expect(loadRunSave(slot0).status).toBe('ok');
+    });
+  });
+
+  describe('active slot persistence (getActiveSaveSlot, setActiveSaveSlot, switchSaveSlot)', () => {
+    it('defaults cleanly to 0 on missing, corrupted, unavailable, or throwing storage', () => {
+      expect(getActiveSaveSlot(null)).toBe(0);
+
+      const storage = new TrackedMemoryStorage();
+      expect(getActiveSaveSlot(storage)).toBe(0);
+
+      const badValues = [
+        '99',
+        '-1',
+        '3',
+        '01',
+        ' 1 ',
+        '1.0',
+        '-0',
+        '__proto__',
+        'constructor',
+        'toString',
+        '',
+        'true',
+        'null',
+      ];
+      for (const bad of badValues) {
+        storage.store.set(ACTIVE_SAVE_SLOT_KEY, bad);
+        expect(getActiveSaveSlot(storage)).toBe(0);
+      }
+
+      storage.throwOnGet = true;
+      expect(getActiveSaveSlot(storage)).toBe(0);
+    });
+
+    it('persists valid active slots and rejects invalid slots or write failures cleanly', () => {
+      const storage = new TrackedMemoryStorage();
+
+      expect(setActiveSaveSlot(1, storage)).toEqual({ ok: true, slotId: 1 });
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('1');
+      expect(getActiveSaveSlot(storage)).toBe(1);
+
+      expect(setActiveSaveSlot(2, storage)).toEqual({ ok: true, slotId: 2 });
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('2');
+      expect(getActiveSaveSlot(storage)).toBe(2);
+
+      expect(setActiveSaveSlot(0, storage)).toEqual({ ok: true, slotId: 0 });
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('0');
+      expect(getActiveSaveSlot(storage)).toBe(0);
+
+      expect(setActiveSaveSlot(3 as SaveSlotId, storage)).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+      expect(setActiveSaveSlot(-0 as SaveSlotId, storage)).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+      expect(setActiveSaveSlot('1' as unknown as SaveSlotId, storage)).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+      expect(setActiveSaveSlot(1, null)).toEqual({
+        ok: false,
+        reason: 'storage_unavailable',
+      });
+
+      storage.throwOnSet = true;
+      expect(setActiveSaveSlot(2, storage)).toEqual({
+        ok: false,
+        reason: 'quota_or_write_error',
+      });
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('0');
+    });
+
+    it('switches active slot, returns previousSlot + activeSlot + scopedStorage, and fails closed on errors', () => {
+      const storage = new TrackedMemoryStorage();
+
+      const sw1 = switchSaveSlot(2, storage);
+      expect(sw1.ok).toBe(true);
+      if (sw1.ok) {
+        expect(sw1.previousSlot).toBe(0);
+        expect(sw1.activeSlot).toBe(2);
+        const meta = buildMetaWithStats({ bestFloor: 3, runsCompleted: 1, runsAttempted: 1 });
+        expect(saveMetaProgress(meta, sw1.scopedStorage, () => 4000).ok).toBe(true);
+        expect(storage.store.has(getSlotStorageKeys(2).metaKey)).toBe(true);
+        expect(storage.store.has(META_STORAGE_KEY)).toBe(false);
+      }
+
+      // Corrupted active slot string normalizes previousSlot to 0 and repairs ACTIVE_SAVE_SLOT_KEY
+      storage.store.set(ACTIVE_SAVE_SLOT_KEY, '__proto__');
+      const sw2 = switchSaveSlot(1, storage);
+      expect(sw2.ok).toBe(true);
+      if (sw2.ok) {
+        expect(sw2.previousSlot).toBe(0);
+        expect(sw2.activeSlot).toBe(1);
+        expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('1');
+      }
+
+      // Switching back to Slot 0 returns zero-overhead pass-through storage
+      const sw0 = switchSaveSlot(0, storage);
+      expect(sw0.ok).toBe(true);
+      if (sw0.ok) {
+        expect(sw0.previousSlot).toBe(1);
+        expect(sw0.activeSlot).toBe(0);
+        expect(sw0.scopedStorage).toBe(storage);
+      }
+
+      // Error cases
+      expect(switchSaveSlot(99 as SaveSlotId, storage)).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+      expect(switchSaveSlot(1, null)).toEqual({
+        ok: false,
+        reason: 'storage_unavailable',
+      });
+      storage.throwOnSet = true;
+      expect(switchSaveSlot(1, storage)).toEqual({
+        ok: false,
+        reason: 'quota_or_write_error',
+      });
+    });
+  });
+
+  describe('non-destructive read-only listing (listSaveSlots)', () => {
+    it('summarizes empty, explore, battle, difficulty, and lastSavedAt fields accurately across all 3 slots', () => {
+      const storage = new TrackedMemoryStorage();
+      expect(setActiveSaveSlot(1, storage).ok).toBe(true);
+
+      // Slot 0: meta only (savedAt = 0 edge case)
+      const meta0 = buildMetaWithStats({
+        pactedIds: ['echo_eave'],
+        bestFloor: 2,
+        runsCompleted: 0,
+        runsAttempted: 1,
+      });
+      expect(saveMetaProgress(meta0, createSlotScopedStorage(storage, 0), () => 0).ok).toBe(true);
+
+      // Slot 1: meta + mid-battle run with higher run savedAt
+      const battleRun1 = advanceRunIntoBattle(20261128);
+      expect(battleRun1.phase).toBe('battle');
+      const meta1 = buildMetaWithStats({
+        pactedIds: ['echo_eave', 'corrode_moss', 'ember_candle'],
+        bestFloor: 4,
+        runsCompleted: 1,
+        runsAttempted: 3,
+      });
+      const slot1 = createSlotScopedStorage(storage, 1);
+      expect(saveMetaProgress(meta1, slot1, () => 5000).ok).toBe(true);
+      expect(saveRunState(battleRun1, slot1, () => 8500).ok).toBe(true);
+
+      // Slot 2: explore run with explicit 'ashen' difficulty and no meta
+      const ashenRun2 = createExploreRun(9901, { difficultyId: 'ashen' });
+      const slot2 = createSlotScopedStorage(storage, 2);
+      expect(saveRunState(ashenRun2, slot2, () => 9200).ok).toBe(true);
+
+      storage.resetCounters();
+      const summaries = listSaveSlots(storage);
+
+      expect(summaries).toHaveLength(3);
+      expect(storage.setCalls).toBe(0);
+      expect(storage.removeCalls).toBe(0);
+
+      expect(summaries[0]).toEqual({
+        slotId: 0,
+        isActive: false,
+        status: 'ok',
+        hasMeta: true,
+        hasActiveRun: false,
+        metaStatus: 'ok',
+        runStatus: 'empty',
+        pactedSpeciesCount: 1,
+        totalSpeciesCount: CONTENT_PACK.species.length,
+        bestFloor: 2,
+        runsCompleted: 0,
+        runsAttempted: 1,
+        activeRunFloor: null,
+        activeRunPhase: null,
+        activeRunDifficultyId: null,
+        lastSavedAt: 0,
+      });
+
+      expect(summaries[1]).toEqual({
+        slotId: 1,
+        isActive: true,
+        status: 'ok',
+        hasMeta: true,
+        hasActiveRun: true,
+        metaStatus: 'ok',
+        runStatus: 'ok',
+        pactedSpeciesCount: 3,
+        totalSpeciesCount: CONTENT_PACK.species.length,
+        bestFloor: 4,
+        runsCompleted: 1,
+        runsAttempted: 3,
+        activeRunFloor: battleRun1.floor,
+        activeRunPhase: 'battle',
+        activeRunDifficultyId: 'standard',
+        lastSavedAt: 8500,
+      });
+
+      expect(summaries[2]).toEqual({
+        slotId: 2,
+        isActive: false,
+        status: 'ok',
+        hasMeta: false,
+        hasActiveRun: true,
+        metaStatus: 'empty',
+        runStatus: 'ok',
+        pactedSpeciesCount: 0,
+        totalSpeciesCount: CONTENT_PACK.species.length,
+        bestFloor: 0,
+        runsCompleted: 0,
+        runsAttempted: 0,
+        activeRunFloor: ashenRun2.floor,
+        activeRunPhase: 'explore',
+        activeRunDifficultyId: 'ashen',
+        lastSavedAt: 9200,
+      });
+    });
+
+    it('is 100% read-only and NEVER mutates or deletes corrupted, tampered, terminal, or future-version saves', () => {
+      const storage = new TrackedMemoryStorage();
+
+      // Slot 0: valid meta + corrupted run JSON (loadRunSave normally deletes RUN_STORAGE_KEY!)
+      const meta0 = buildMetaWithStats({ bestFloor: 3, runsCompleted: 1, runsAttempted: 2 });
+      expect(saveMetaProgress(meta0, storage, () => 1234).ok).toBe(true);
+      const corruptRunRaw = '{broken_run_json';
+      storage.store.set(getSlotStorageKeys(0).runKey, corruptRunRaw);
+
+      // Slot 1: empty meta + future schemaVersion: 99 run payload
+      const futureRunRaw = JSON.stringify({ schemaVersion: 99, savedAt: 7777, state: {} });
+      storage.store.set(getSlotStorageKeys(1).runKey, futureRunRaw);
+
+      // Slot 2: future schemaVersion: 99 meta payload + terminal victory run payload
+      const futureMetaRaw = JSON.stringify({ schemaVersion: 99, savedAt: 8888 });
+      const victory = buildVictoryRun(5555);
+      const terminalRunRaw = JSON.stringify({
+        schemaVersion: SAVE_SCHEMA_VERSION,
+        savedAt: 8899,
+        stateHash: stateHash(victory),
+        state: victory,
+      });
+      storage.store.set(getSlotStorageKeys(2).metaKey, futureMetaRaw);
+      storage.store.set(getSlotStorageKeys(2).runKey, terminalRunRaw);
+
+      storage.resetCounters();
+      const summaries = listSaveSlots(storage);
+
+      // Zero side effects guaranteed!
+      expect(storage.setCalls).toBe(0);
+      expect(storage.removeCalls).toBe(0);
+
+      // Raw storage entries are completely untouched byte-for-byte
+      expect(storage.store.get(getSlotStorageKeys(0).runKey)).toBe(corruptRunRaw);
+      expect(storage.store.get(getSlotStorageKeys(1).runKey)).toBe(futureRunRaw);
+      expect(storage.store.get(getSlotStorageKeys(2).metaKey)).toBe(futureMetaRaw);
+      expect(storage.store.get(getSlotStorageKeys(2).runKey)).toBe(terminalRunRaw);
+
+      // Status reporting
+      expect(summaries[0]?.status).toBe('ok');
+      expect(summaries[0]?.metaStatus).toBe('ok');
+      expect(summaries[0]?.runStatus).toBe('corrupted');
+      expect(summaries[0]?.hasMeta).toBe(true);
+      expect(summaries[0]?.hasActiveRun).toBe(false);
+      expect(summaries[0]?.lastSavedAt).toBe(1234);
+
+      expect(summaries[1]?.status).toBe('version_mismatch');
+      expect(summaries[1]?.metaStatus).toBe('empty');
+      expect(summaries[1]?.runStatus).toBe('version_mismatch');
+      expect(summaries[1]?.hasMeta).toBe(false);
+      expect(summaries[1]?.hasActiveRun).toBe(false);
+      expect(summaries[1]?.lastSavedAt).toBeNull();
+
+      expect(summaries[2]?.status).toBe('version_mismatch');
+      expect(summaries[2]?.metaStatus).toBe('version_mismatch');
+      expect(summaries[2]?.runStatus).toBe('empty');
+      expect(summaries[2]?.hasMeta).toBe(false);
+      expect(summaries[2]?.hasActiveRun).toBe(false);
+      expect(summaries[2]?.lastSavedAt).toBeNull();
+    });
+
+    it('reports corrupted meta and storage_unavailable states cleanly without throwing', () => {
+      const storage = new TrackedMemoryStorage();
+      storage.store.set(getSlotStorageKeys(0).metaKey, '{corrupt_meta');
+      storage.store.set(getSlotStorageKeys(1).runKey, '{corrupt_run');
+
+      storage.resetCounters();
+      const corruptedList = listSaveSlots(storage);
+      expect(storage.setCalls).toBe(0);
+      expect(storage.removeCalls).toBe(0);
+      expect(corruptedList[0]?.status).toBe('corrupted');
+      expect(corruptedList[0]?.metaStatus).toBe('corrupted');
+      expect(corruptedList[1]?.status).toBe('corrupted');
+      expect(corruptedList[1]?.runStatus).toBe('corrupted');
+      expect(corruptedList[2]?.status).toBe('empty');
+
+      // null storage
+      const nullList = listSaveSlots(null);
+      expect(nullList).toHaveLength(3);
+      for (const s of nullList) {
+        expect(s.status).toBe('storage_unavailable');
+        expect(s.metaStatus).toBe('storage_unavailable');
+        expect(s.runStatus).toBe('storage_unavailable');
+        expect(s.isActive).toBe(s.slotId === 0);
+      }
+
+      // throwing getItem storage
+      storage.throwOnGet = true;
+      const throwingList = listSaveSlots(storage);
+      for (const s of throwingList) {
+        expect(s.status).toBe('storage_unavailable');
+        expect(s.metaStatus).toBe('storage_unavailable');
+        expect(s.runStatus).toBe('storage_unavailable');
+      }
+    });
+  });
+
+  describe('copySaveSlot (validation, guards, overwrite cleanup, and partial quota rollback)', () => {
+    it('copies meta-only and meta+run slots cleanly while never copying .bak or txn keys', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const slot1 = createSlotScopedStorage(storage, 1);
+      const slot2 = createSlotScopedStorage(storage, 2);
+
+      // 1. Meta-only copy: Slot 0 -> Slot 1 (with .bak & txn present on Slot 0)
+      const meta0 = buildMetaWithStats({
+        pactedIds: ['echo_eave', 'corrode_moss'],
+        bestFloor: 3,
+        runsCompleted: 1,
+        runsAttempted: 2,
+      });
+      expect(saveMetaProgress(meta0, slot0, () => 1111).ok).toBe(true);
+      storage.store.set(getSlotStorageKeys(0).metaBackupKey, 'stale-bak-0');
+      storage.store.set(getSlotStorageKeys(0).txnKey, 'stale-txn-0');
+
+      const copy01 = copySaveSlot(0, 1, storage);
+      expect(copy01).toEqual({
+        ok: true,
+        sourceSlot: 0,
+        targetSlot: 1,
+        copiedMeta: true,
+        copiedRun: false,
+      });
+      expect(storage.store.get(getSlotStorageKeys(1).metaKey)).toBe(
+        storage.store.get(getSlotStorageKeys(0).metaKey),
+      );
+      expect(storage.store.has(getSlotStorageKeys(1).runKey)).toBe(false);
+      expect(storage.store.has(getSlotStorageKeys(1).metaBackupKey)).toBe(false);
+      expect(storage.store.has(getSlotStorageKeys(1).runBackupKey)).toBe(false);
+      expect(storage.store.has(getSlotStorageKeys(1).txnKey)).toBe(false);
+
+      // 2. Meta + Run copy: Slot 1 -> Slot 2
+      const run1 = createExploreRun(4444);
+      expect(saveRunState(run1, slot1, () => 2222).ok).toBe(true);
+      storage.store.set(getSlotStorageKeys(1).runBackupKey, 'stale-run-bak-1');
+
+      const copy12 = copySaveSlot(1, 2, storage);
+      expect(copy12).toEqual({
+        ok: true,
+        sourceSlot: 1,
+        targetSlot: 2,
+        copiedMeta: true,
+        copiedRun: true,
+      });
+
+      const loadedMeta2 = loadMetaSave(slot2);
+      const loadedRun2 = loadRunSave(slot2);
+      expect(loadedMeta2.status).toBe('ok');
+      expect(loadedRun2.status).toBe('ok');
+      if (loadedMeta2.status === 'ok') {
+        expect(loadedMeta2.data.bestFloor).toBe(3);
+        expect(loadedMeta2.data.savedAt).toBe(1111);
+      }
+      if (loadedRun2.status === 'ok') {
+        expect(loadedRun2.data.stateHash).toBe(stateHash(run1));
+        expect(loadedRun2.data.savedAt).toBe(2222);
+      }
+      expect(storage.store.has(getSlotStorageKeys(2).runBackupKey)).toBe(false);
+    });
+
+    it('enforces invalid_slot, same_slot, source_empty, source_unreadable, and target_occupied guards', () => {
+      const storage = new TrackedMemoryStorage();
+
+      // Invalid & same-slot guards
+      expect(copySaveSlot(3 as SaveSlotId, 1, storage)).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+      expect(copySaveSlot(0, -1 as SaveSlotId, storage)).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+      expect(copySaveSlot(1, 1, storage)).toEqual({ ok: false, reason: 'same_slot' });
+      expect(copySaveSlot(0, 1, null)).toEqual({ ok: false, reason: 'storage_unavailable' });
+
+      // Empty source (even if orphaned .bak exists on source)
+      storage.store.set(getSlotStorageKeys(0).metaBackupKey, 'orphan-bak');
+      expect(copySaveSlot(0, 1, storage)).toEqual({ ok: false, reason: 'source_empty' });
+      storage.store.delete(getSlotStorageKeys(0).metaBackupKey);
+
+      // Corrupted meta source -> source_unreadable
+      storage.store.set(getSlotStorageKeys(0).metaKey, '{bad_json');
+      expect(copySaveSlot(0, 1, storage)).toEqual({ ok: false, reason: 'source_unreadable' });
+
+      // Future-version meta source -> source_unreadable
+      storage.store.set(
+        getSlotStorageKeys(0).metaKey,
+        JSON.stringify({ schemaVersion: META_SCHEMA_VERSION + 10, savedAt: 1 }),
+      );
+      expect(copySaveSlot(0, 1, storage)).toEqual({ ok: false, reason: 'source_unreadable' });
+
+      // Valid meta + corrupted run source -> source_unreadable (and source run NOT deleted!)
+      const meta0 = buildMetaWithStats({ bestFloor: 2, runsCompleted: 0, runsAttempted: 1 });
+      expect(saveMetaProgress(meta0, storage, () => 1000).ok).toBe(true);
+      storage.store.set(getSlotStorageKeys(0).runKey, '{broken_run');
+      expect(copySaveSlot(0, 1, storage)).toEqual({ ok: false, reason: 'source_unreadable' });
+      expect(storage.store.get(getSlotStorageKeys(0).runKey)).toBe('{broken_run');
+
+      // Valid meta + future-version run source -> source_unreadable
+      storage.store.set(
+        getSlotStorageKeys(0).runKey,
+        JSON.stringify({ schemaVersion: 99, savedAt: 2 }),
+      );
+      expect(copySaveSlot(0, 1, storage)).toEqual({ ok: false, reason: 'source_unreadable' });
+      storage.store.delete(getSlotStorageKeys(0).runKey);
+
+      // Target occupied guard triggers on primary, .bak, or txn keys when overwrite !== true
+      const slot1Keys = getSlotStorageKeys(1);
+      for (const occupiedKey of [
+        slot1Keys.metaKey,
+        slot1Keys.runKey,
+        slot1Keys.metaBackupKey,
+        slot1Keys.runBackupKey,
+        slot1Keys.txnKey,
+      ]) {
+        storage.store.set(occupiedKey, 'existing-data');
+        expect(copySaveSlot(0, 1, storage)).toEqual({ ok: false, reason: 'target_occupied' });
+        expect(copySaveSlot(0, 1, storage, { overwrite: false })).toEqual({
+          ok: false,
+          reason: 'target_occupied',
+        });
+        storage.store.delete(occupiedKey);
+      }
+    });
+
+    it('cleans stale target run/.bak/txn on overwrite and rolls back cleanly on partial quota failure', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const slot1 = createSlotScopedStorage(storage, 1);
+      const slot2 = createSlotScopedStorage(storage, 2);
+
+      const meta0 = buildMetaWithStats({
+        pactedIds: ['echo_eave', 'corrode_moss'],
+        bestFloor: 4,
+        runsCompleted: 1,
+        runsAttempted: 2,
+      });
+      const run0 = createExploreRun(8080);
+      expect(saveMetaProgress(meta0, slot0, () => 1000).ok).toBe(true);
+      expect(saveRunState(run0, slot0, () => 1500).ok).toBe(true);
+
+      // 1. Partial quota failure into EMPTY Slot 1: meta succeeds, run throws -> Slot 1 rolled back to empty!
+      storage.failOnSetKey = getSlotStorageKeys(1).runKey;
+      const failEmpty = copySaveSlot(0, 1, storage);
+      storage.failOnSetKey = null;
+      expect(failEmpty).toEqual({ ok: false, reason: 'quota_or_write_error' });
+      expect(storage.store.has(getSlotStorageKeys(1).metaKey)).toBe(false);
+      expect(storage.store.has(getSlotStorageKeys(1).runKey)).toBe(false);
+
+      // 2. Partial quota failure into OCCUPIED Slot 2 (overwrite: true): meta overwrites, run throws -> original Slot 2 100% restored!
+      const oldMeta2 = buildMetaWithStats({
+        pactedIds: ['echo_eave'],
+        bestFloor: 1,
+        runsCompleted: 0,
+        runsAttempted: 1,
+      });
+      const oldRun2 = createExploreRun(9090);
+      expect(saveMetaProgress(oldMeta2, slot2, () => 500).ok).toBe(true);
+      expect(saveRunState(oldRun2, slot2, () => 600).ok).toBe(true);
+      storage.store.set(getSlotStorageKeys(2).metaBackupKey, 'old-bak-2');
+      storage.store.set(getSlotStorageKeys(2).txnKey, 'old-txn-2');
+
+      const origMeta2Raw = storage.store.get(getSlotStorageKeys(2).metaKey);
+      const origRun2Raw = storage.store.get(getSlotStorageKeys(2).runKey);
+
+      storage.failOnSetKey = getSlotStorageKeys(2).runKey;
+      const failOccupied = copySaveSlot(0, 2, storage, { overwrite: true });
+      storage.failOnSetKey = null;
+
+      expect(failOccupied).toEqual({ ok: false, reason: 'quota_or_write_error' });
+      expect(storage.store.get(getSlotStorageKeys(2).metaKey)).toBe(origMeta2Raw);
+      expect(storage.store.get(getSlotStorageKeys(2).runKey)).toBe(origRun2Raw);
+      expect(storage.store.get(getSlotStorageKeys(2).metaBackupKey)).toBe('old-bak-2');
+      expect(storage.store.get(getSlotStorageKeys(2).txnKey)).toBe('old-txn-2');
+
+      // 3. Overwrite Slot 2 with meta-only Slot 1 (after seeding Slot 1 meta-only) cleans stale run/.bak/txn on Slot 2
+      expect(saveMetaProgress(meta0, slot1, () => 2000).ok).toBe(true);
+      const overwriteClean = copySaveSlot(1, 2, storage, { overwrite: true });
+      expect(overwriteClean).toEqual({
+        ok: true,
+        sourceSlot: 1,
+        targetSlot: 2,
+        copiedMeta: true,
+        copiedRun: false,
+      });
+      expect(storage.store.get(getSlotStorageKeys(2).metaKey)).toBe(
+        storage.store.get(getSlotStorageKeys(1).metaKey),
+      );
+      expect(storage.store.has(getSlotStorageKeys(2).runKey)).toBe(false);
+      expect(storage.store.has(getSlotStorageKeys(2).metaBackupKey)).toBe(false);
+      expect(storage.store.has(getSlotStorageKeys(2).runBackupKey)).toBe(false);
+      expect(storage.store.has(getSlotStorageKeys(2).txnKey)).toBe(false);
+
+      // 4. Stale cleanup removeItem failure during overwrite rolls back metaKey cleanly
+      const run2Fresh = createExploreRun(9191);
+      expect(saveRunState(run2Fresh, slot2, () => 2500).ok).toBe(true);
+      const beforeOverwriteMeta2 = storage.store.get(getSlotStorageKeys(2).metaKey);
+      const beforeOverwriteRun2 = storage.store.get(getSlotStorageKeys(2).runKey);
+      const newerMeta1 = buildMetaWithStats({ bestFloor: 5, runsCompleted: 2, runsAttempted: 4 });
+      expect(saveMetaProgress(newerMeta1, slot1, () => 2600).ok).toBe(true);
+      storage.failOnRemoveKey = getSlotStorageKeys(2).runKey;
+      const failCleanup = copySaveSlot(1, 2, storage, { overwrite: true });
+      storage.failOnRemoveKey = null;
+      expect(failCleanup).toEqual({ ok: false, reason: 'quota_or_write_error' });
+      expect(storage.store.get(getSlotStorageKeys(2).metaKey)).toBe(beforeOverwriteMeta2);
+      expect(storage.store.get(getSlotStorageKeys(2).runKey)).toBe(beforeOverwriteRun2);
+
+      // 5. Terminal-phase run is treated as empty (not copied alongside meta, and alone yields source_empty)
+      const victory = buildVictoryRun(5151);
+      const terminalRunRaw = JSON.stringify({
+        schemaVersion: SAVE_SCHEMA_VERSION,
+        savedAt: 3000,
+        stateHash: stateHash(victory),
+        state: victory,
+      });
+      storage.store.clear();
+      storage.store.set(getSlotStorageKeys(0).runKey, terminalRunRaw);
+      expect(copySaveSlot(0, 1, storage)).toEqual({ ok: false, reason: 'source_empty' });
+
+      expect(saveMetaProgress(meta0, slot0, () => 3100).ok).toBe(true);
+      expect(copySaveSlot(0, 1, storage)).toEqual({
+        ok: true,
+        sourceSlot: 0,
+        targetSlot: 1,
+        copiedMeta: true,
+        copiedRun: false,
+      });
+      expect(storage.store.has(getSlotStorageKeys(1).runKey)).toBe(false);
+    });
+  });
+
+  describe('deleteSaveSlot (clean removeItem discipline, isolation, and active-slot contract)', () => {
+    it('removes ONLY present primary/.bak/txn keys, leaves other slots intact, and works even under write quota exhaustion', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const slot1 = createSlotScopedStorage(storage, 1);
+      const slot2 = createSlotScopedStorage(storage, 2);
+
+      const meta = buildMetaWithStats({ bestFloor: 2, runsCompleted: 0, runsAttempted: 1 });
+      const run = createExploreRun(3030);
+      expect(saveMetaProgress(meta, slot0, () => 1000).ok).toBe(true);
+      expect(saveRunState(run, slot0, () => 1100).ok).toBe(true);
+      expect(saveMetaProgress(meta, slot1, () => 2000).ok).toBe(true);
+      storage.store.set(getSlotStorageKeys(1).txnKey, 'txn-1');
+      expect(saveMetaProgress(meta, slot2, () => 3000).ok).toBe(true);
+      expect(saveRunState(run, slot2, () => 3100).ok).toBe(true);
+      storage.store.set(getSlotStorageKeys(2).metaBackupKey, 'bak-m-2');
+      storage.store.set(getSlotStorageKeys(2).runBackupKey, 'bak-r-2');
+      storage.store.set(getSlotStorageKeys(2).txnKey, 'txn-2');
+
+      // Clean removeItem discipline on Slot 1 (only meta + txn exist -> exactly 2 removeItem calls!)
+      storage.resetCounters();
+      storage.throwOnSet = true; // Deleting must succeed even when quota prevents setItem!
+      const del1 = deleteSaveSlot(1, storage);
+      storage.throwOnSet = false;
+
+      expect(del1).toEqual({
+        ok: true,
+        slotId: 1,
+        removedKeys: [getSlotStorageKeys(1).metaKey, getSlotStorageKeys(1).txnKey],
+        activeSlot: 0,
+      });
+      expect(storage.removeCalls).toBe(2);
+      expect(storage.removedKeyLog).toEqual([
+        getSlotStorageKeys(1).metaKey,
+        getSlotStorageKeys(1).txnKey,
+      ]);
+
+      // Slot 0 and Slot 2 are 100% untouched
+      expect(loadMetaSave(slot0).status).toBe('ok');
+      expect(loadRunSave(slot0).status).toBe('ok');
+      expect(loadMetaSave(slot2).status).toBe('ok');
+      expect(loadRunSave(slot2).status).toBe('ok');
+
+      // Deleting Slot 2 cleans all 5 physical keys
+      storage.resetCounters();
+      const del2 = deleteSaveSlot(2, storage);
+      expect(del2.ok).toBe(true);
+      if (del2.ok) {
+        expect(del2.removedKeys).toEqual([
+          getSlotStorageKeys(2).metaKey,
+          getSlotStorageKeys(2).runKey,
+          getSlotStorageKeys(2).metaBackupKey,
+          getSlotStorageKeys(2).runBackupKey,
+          getSlotStorageKeys(2).txnKey,
+        ]);
+      }
+      expect(storage.removeCalls).toBe(5);
+
+      // Deleting an already-empty slot executes 0 removeItem calls
+      storage.resetCounters();
+      const delEmpty = deleteSaveSlot(2, storage);
+      expect(delEmpty).toEqual({ ok: true, slotId: 2, removedKeys: [], activeSlot: 0 });
+      expect(storage.removeCalls).toBe(0);
+    });
+
+    it('preserves ACTIVE_SAVE_SLOT_KEY by default and supports explicit resetActiveToDefault', () => {
+      const storage = new TrackedMemoryStorage();
+      const meta = buildMetaWithStats({ bestFloor: 2, runsCompleted: 0, runsAttempted: 1 });
+      expect(saveMetaProgress(meta, createSlotScopedStorage(storage, 1), () => 1000).ok).toBe(true);
+      expect(saveMetaProgress(meta, createSlotScopedStorage(storage, 2), () => 2000).ok).toBe(true);
+
+      // Active slot is 1 -> default delete preserves ACTIVE_SAVE_SLOT_KEY === '1' with zero setItem calls
+      expect(setActiveSaveSlot(1, storage).ok).toBe(true);
+      storage.resetCounters();
+      const delDefault = deleteSaveSlot(1, storage);
+      expect(delDefault.ok).toBe(true);
+      if (delDefault.ok) {
+        expect(delDefault.activeSlot).toBe(1);
+      }
+      expect(storage.setCalls).toBe(0);
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('1');
+      expect(getActiveSaveSlot(storage)).toBe(1);
+
+      // Active slot is 2 -> deleting non-active Slot 1 with resetActiveToDefault: true keeps activeSlot === 2
+      expect(saveMetaProgress(meta, createSlotScopedStorage(storage, 1), () => 1500).ok).toBe(true);
+      expect(setActiveSaveSlot(2, storage).ok).toBe(true);
+      storage.resetCounters();
+      const delNonActive = deleteSaveSlot(1, storage, { resetActiveToDefault: true });
+      expect(delNonActive.ok).toBe(true);
+      if (delNonActive.ok) {
+        expect(delNonActive.activeSlot).toBe(2);
+      }
+      expect(storage.setCalls).toBe(0);
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('2');
+
+      // Active slot is 2 -> resetActiveToDefault: true resets ACTIVE_SAVE_SLOT_KEY cleanly to '0'
+      const delReset = deleteSaveSlot(2, storage, { resetActiveToDefault: true });
+      expect(delReset.ok).toBe(true);
+      if (delReset.ok) {
+        expect(delReset.activeSlot).toBe(0);
+      }
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('0');
+      expect(getActiveSaveSlot(storage)).toBe(0);
+
+      // Active slot is 0 -> resetActiveToDefault: true does not perform redundant setItem calls
+      expect(saveMetaProgress(meta, createSlotScopedStorage(storage, 0), () => 2500).ok).toBe(true);
+      storage.resetCounters();
+      const delSlot0 = deleteSaveSlot(0, storage, { resetActiveToDefault: true });
+      expect(delSlot0.ok).toBe(true);
+      if (delSlot0.ok) {
+        expect(delSlot0.activeSlot).toBe(0);
+      }
+      expect(storage.setCalls).toBe(0);
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('0');
+    });
+
+    it('handles invalid slot, unavailable storage, and throwing removeItem with rollback', () => {
+      const storage = new TrackedMemoryStorage();
+      expect(deleteSaveSlot(3 as SaveSlotId, storage)).toEqual({
+        ok: false,
+        reason: 'invalid_slot',
+      });
+      expect(deleteSaveSlot(0, null)).toEqual({
+        ok: false,
+        reason: 'storage_unavailable',
+      });
+
+      const slot1 = createSlotScopedStorage(storage, 1);
+      const meta = buildMetaWithStats({ bestFloor: 2, runsCompleted: 0, runsAttempted: 1 });
+      const run = createExploreRun(6161);
+      expect(saveMetaProgress(meta, slot1, () => 1000).ok).toBe(true);
+      expect(saveRunState(run, slot1, () => 1100).ok).toBe(true);
+      const rawMeta = storage.store.get(getSlotStorageKeys(1).metaKey);
+      const rawRun = storage.store.get(getSlotStorageKeys(1).runKey);
+
+      storage.throwOnGet = true;
+      expect(deleteSaveSlot(1, storage)).toEqual({ ok: false, reason: 'storage_unavailable' });
+      storage.throwOnGet = false;
+
+      // Throwing removeItem on runKey rolls back already-removed metaKey
+      storage.failOnRemoveKey = getSlotStorageKeys(1).runKey;
+      expect(deleteSaveSlot(1, storage)).toEqual({ ok: false, reason: 'quota_or_write_error' });
+      storage.failOnRemoveKey = null;
+      expect(storage.store.get(getSlotStorageKeys(1).metaKey)).toBe(rawMeta);
+      expect(storage.store.get(getSlotStorageKeys(1).runKey)).toBe(rawRun);
+    });
+
+    it('preserves slot atomicity when deleteSaveSlot(..., { resetActiveToDefault: true }) encounters read/write/remove failures', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot1 = createSlotScopedStorage(storage, 1);
+      const meta = buildMetaWithStats({ bestFloor: 3, runsCompleted: 1, runsAttempted: 2 });
+      const run = createExploreRun(7272);
+      expect(saveMetaProgress(meta, slot1, () => 1000).ok).toBe(true);
+      expect(saveRunState(run, slot1, () => 1100).ok).toBe(true);
+      expect(setActiveSaveSlot(1, storage).ok).toBe(true);
+
+      const rawMeta = storage.store.get(getSlotStorageKeys(1).metaKey);
+      const rawRun = storage.store.get(getSlotStorageKeys(1).runKey);
+
+      // 1. Failing getItem on ACTIVE_SAVE_SLOT_KEY fails closed BEFORE mutating any slot keys
+      storage.resetCounters();
+      storage.failOnGetKey = ACTIVE_SAVE_SLOT_KEY;
+      const readFail = deleteSaveSlot(1, storage, { resetActiveToDefault: true });
+      storage.failOnGetKey = null;
+      expect(readFail).toEqual({ ok: false, reason: 'storage_unavailable' });
+      expect(storage.removeCalls).toBe(0);
+      expect(storage.setCalls).toBe(0);
+      expect(storage.store.get(getSlotStorageKeys(1).metaKey)).toBe(rawMeta);
+      expect(storage.store.get(getSlotStorageKeys(1).runKey)).toBe(rawRun);
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('1');
+
+      // 2. Failing setItem specifically on ACTIVE_SAVE_SLOT_KEY aborts BEFORE removing any slot keys
+      storage.resetCounters();
+      storage.failOnSetKey = ACTIVE_SAVE_SLOT_KEY;
+      const activeWriteFail = deleteSaveSlot(1, storage, { resetActiveToDefault: true });
+      storage.failOnSetKey = null;
+      expect(activeWriteFail).toEqual({ ok: false, reason: 'quota_or_write_error' });
+      expect(storage.removeCalls).toBe(0);
+      expect(storage.store.get(getSlotStorageKeys(1).metaKey)).toBe(rawMeta);
+      expect(storage.store.get(getSlotStorageKeys(1).runKey)).toBe(rawRun);
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('1');
+
+      // 3. Global throwOnSet = true with resetActiveToDefault: true also aborts BEFORE removing any slot keys
+      storage.resetCounters();
+      storage.throwOnSet = true;
+      const quotaWriteFail = deleteSaveSlot(1, storage, { resetActiveToDefault: true });
+      storage.throwOnSet = false;
+      expect(quotaWriteFail).toEqual({ ok: false, reason: 'quota_or_write_error' });
+      expect(storage.removeCalls).toBe(0);
+      expect(storage.store.get(getSlotStorageKeys(1).metaKey)).toBe(rawMeta);
+      expect(storage.store.get(getSlotStorageKeys(1).runKey)).toBe(rawRun);
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('1');
+
+      // 4. Failing removeItem mid-delete rolls back BOTH removed slot keys AND ACTIVE_SAVE_SLOT_KEY back to '1'
+      storage.failOnRemoveKey = getSlotStorageKeys(1).runKey;
+      const removeFail = deleteSaveSlot(1, storage, { resetActiveToDefault: true });
+      storage.failOnRemoveKey = null;
+      expect(removeFail).toEqual({ ok: false, reason: 'quota_or_write_error' });
+      expect(storage.store.get(getSlotStorageKeys(1).metaKey)).toBe(rawMeta);
+      expect(storage.store.get(getSlotStorageKeys(1).runKey)).toBe(rawRun);
+      expect(storage.store.get(ACTIVE_SAVE_SLOT_KEY)).toBe('1');
+    });
+  });
+
+  describe('R1 red-team hardening: malformed options.content, hash-tamper inspection, and deep copy rollback', () => {
+    it('never throws on malformed options.content (null, {}, sparse/empty species, hostile getters) and supports valid custom ContentPack', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const meta = buildMetaWithStats({ bestFloor: 2, runsCompleted: 0, runsAttempted: 1 });
+      const run = createExploreRun(3344);
+      expect(saveMetaProgress(meta, slot0, () => 1000).ok).toBe(true);
+      expect(saveRunState(run, slot0, () => 1100).ok).toBe(true);
+
+      const sparseSpecies: Array<{ readonly id: string }> = [];
+      sparseSpecies[1] = { id: 'echo_eave' };
+
+      const hostileSpeciesGetter = Object.defineProperty({}, 'species', {
+        get() {
+          throw new Error('HostileSpeciesGetter');
+        },
+        enumerable: true,
+      });
+
+      const hostileSkillsGetter = Object.defineProperty(
+        { species: CONTENT_PACK.species },
+        'skills',
+        {
+          get() {
+            throw new Error('HostileSkillsGetter');
+          },
+          enumerable: true,
+        },
+      );
+
+      const malformedPacks: readonly unknown[] = [
+        null,
+        {},
+        { species: [] },
+        { species: sparseSpecies },
+        { species: [{ id: '' }] },
+        hostileSpeciesGetter,
+        hostileSkillsGetter,
+      ];
+
+      for (const badPack of malformedPacks) {
+        storage.resetCounters();
+        const summaries = listSaveSlots(storage, {
+          content: badPack as ContentPack,
+        });
+        expect(summaries).toHaveLength(3);
+        expect(storage.setCalls).toBe(0);
+        expect(storage.removeCalls).toBe(0);
+        // Empty slots fall back cleanly to CONTENT_PACK.species.length (except hostileSkillsGetter which still has valid species)
+        if (badPack !== hostileSkillsGetter) {
+          expect(summaries[1]?.totalSpeciesCount).toBe(CONTENT_PACK.species.length);
+        }
+        // Slot 0 has saved payloads that cannot validate against malformed pack -> corrupted, never throws
+        expect(summaries[0]?.status).toBe('corrupted');
+        expect(summaries[0]?.metaStatus).toBe('corrupted');
+        expect(summaries[0]?.runStatus).toBe('corrupted');
+
+        // copySaveSlot must fail closed with source_unreadable and never throw
+        expect(
+          copySaveSlot(0, 1, storage, { content: badPack as ContentPack }),
+        ).toEqual({
+          ok: false,
+          reason: 'source_unreadable',
+        });
+        expect(storage.store.has(getSlotStorageKeys(1).metaKey)).toBe(false);
+        expect(storage.store.has(getSlotStorageKeys(1).runKey)).toBe(false);
+      }
+
+      // Valid custom ContentPack (subset with 3 species) works cleanly on both listSaveSlots and copySaveSlot
+      const customPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: CONTENT_PACK.species.slice(0, 3),
+        encounters: CONTENT_PACK.encounters.filter((e) =>
+          CONTENT_PACK.species.slice(0, 3).some((s) => s.id === e.speciesId),
+        ),
+      };
+      const customStorage = new TrackedMemoryStorage();
+      const customSpeciesId = customPack.species[0]!.id;
+      const customMeta: MetaProgress = {
+        codex: {
+          entries: {
+            [customSpeciesId]: {
+              speciesId: customSpeciesId,
+              seenCount: 1,
+              pactedCount: 1,
+              discoveredAffixes: [],
+            },
+          },
+          pactedSpeciesCount: 1,
+          totalSpeciesCount: customPack.species.length,
+          globalBonusBp: Math.floor(1000 / customPack.species.length),
+        },
+        unlockedRelicIds: [],
+        bestFloor: 1,
+        runsCompleted: 0,
+        runsAttempted: 1,
+      };
+      expect(
+        saveMetaProgress(customMeta, customStorage, () => 2000, { content: customPack }).ok,
+      ).toBe(true);
+
+      const customSummaries = listSaveSlots(customStorage, { content: customPack });
+      expect(customSummaries[0]?.status).toBe('ok');
+      expect(customSummaries[0]?.totalSpeciesCount).toBe(3);
+      expect(customSummaries[1]?.status).toBe('empty');
+      expect(customSummaries[1]?.totalSpeciesCount).toBe(3);
+
+      expect(copySaveSlot(0, 1, customStorage, { content: customPack })).toEqual({
+        ok: true,
+        sourceSlot: 0,
+        targetSlot: 1,
+        copiedMeta: true,
+        copiedRun: false,
+      });
+    });
+
+    it('keeps valid-JSON hash-tampered (stateHash, baselineHash, metaHash, forged unlocks) payloads intact on listSaveSlots and rejects them in copySaveSlot', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const slot1 = createSlotScopedStorage(storage, 1);
+      const slot2 = createSlotScopedStorage(storage, 2);
+
+      // Slot 0: valid JSON run with tampered stateHash + valid JSON meta with tampered metaHash
+      const run0 = createExploreRun(4501);
+      const meta0 = buildMetaWithStats({ bestFloor: 2, runsCompleted: 0, runsAttempted: 1 });
+      expect(saveMetaProgress(meta0, slot0, () => 1000).ok).toBe(true);
+      expect(saveRunState(run0, slot0, () => 1100).ok).toBe(true);
+      const parsedRun0 = JSON.parse(storage.store.get(getSlotStorageKeys(0).runKey)!) as Record<
+        string,
+        unknown
+      >;
+      const parsedMeta0 = JSON.parse(storage.store.get(getSlotStorageKeys(0).metaKey)!) as Record<
+        string,
+        unknown
+      >;
+      const tamperedStateHashRaw = JSON.stringify({
+        ...parsedRun0,
+        stateHash: 'deadbeefdeadbeef',
+      });
+      const tamperedMetaHashRaw = JSON.stringify({
+        ...parsedMeta0,
+        metaHash: '0000000000000000',
+      });
+      storage.store.set(getSlotStorageKeys(0).runKey, tamperedStateHashRaw);
+      storage.store.set(getSlotStorageKeys(0).metaKey, tamperedMetaHashRaw);
+
+      // Slot 1: valid JSON run with tampered baselineHash
+      const run1 = createExploreRun(4502);
+      const baseline1: RunPreRunBaseline = {
+        bestFloor: 1,
+        unlockedRelicIds: [],
+        unboundStarterIds: [],
+      };
+      expect(saveRunState(run1, slot1, () => 2000, { preRunBaseline: baseline1 }).ok).toBe(true);
+      const parsedRun1 = JSON.parse(storage.store.get(getSlotStorageKeys(1).runKey)!) as Record<
+        string,
+        unknown
+      >;
+      const tamperedBaselineRaw = JSON.stringify({
+        ...parsedRun1,
+        baselineHash: 'ffffffffffffffff',
+      });
+      storage.store.set(getSlotStorageKeys(1).runKey, tamperedBaselineRaw);
+
+      // Slot 2: valid JSON meta with recomputed metaHash but FORGED unearned difficulty unlock ('abyssal')
+      const baseMeta2 = buildMetaWithStats({ bestFloor: 1, runsCompleted: 0, runsAttempted: 1 });
+      expect(saveMetaProgress(baseMeta2, slot2, () => 3000).ok).toBe(true);
+      const parsedMeta2 = JSON.parse(storage.store.get(getSlotStorageKeys(2).metaKey)!) as Record<
+        string,
+        unknown
+      >;
+      const forgedDifficultyIds = ['standard', 'abyssal'];
+      const forgedBody = {
+        schemaVersion: META_SCHEMA_VERSION,
+        codex: parsedMeta2['codex'] as MetaProgress['codex'],
+        unlockedRelicIds: parsedMeta2['unlockedRelicIds'] as readonly string[],
+        bestFloor: parsedMeta2['bestFloor'] as number,
+        runsCompleted: parsedMeta2['runsCompleted'] as number,
+        runsAttempted: parsedMeta2['runsAttempted'] as number,
+        unlockedStarterIds: parsedMeta2['unlockedStarterIds'] as readonly string[],
+        unlockedStartingRelicIds: parsedMeta2['unlockedStartingRelicIds'] as readonly string[],
+        unlockedDifficultyIds: forgedDifficultyIds,
+        unlockedRuleIds: parsedMeta2['unlockedRuleIds'] as readonly string[],
+        selectedStarterIds: parsedMeta2['selectedStarterIds'] as readonly string[],
+        selectedStartingRelicId: parsedMeta2['selectedStartingRelicId'] as string | null,
+        selectedDifficultyId: 'abyssal',
+        lastRunSummary: parsedMeta2['lastRunSummary'] as MetaProgress['lastRunSummary'] & null,
+        lastRunUnlocks: parsedMeta2['lastRunUnlocks'] as NonNullable<
+          MetaProgress['lastRunUnlocks']
+        >,
+      };
+      const forgedMetaRaw = JSON.stringify({
+        ...parsedMeta2,
+        unlockedDifficultyIds: forgedDifficultyIds,
+        selectedDifficultyId: 'abyssal',
+        metaHash: computeMetaHash(forgedBody),
+      });
+      storage.store.set(getSlotStorageKeys(2).metaKey, forgedMetaRaw);
+
+      // listSaveSlots MUST be 100% read-only and leave every tampered payload byte-for-byte untouched
+      storage.resetCounters();
+      const summaries = listSaveSlots(storage);
+      expect(storage.setCalls).toBe(0);
+      expect(storage.removeCalls).toBe(0);
+
+      expect(summaries[0]?.status).toBe('corrupted');
+      expect(summaries[0]?.metaStatus).toBe('corrupted');
+      expect(summaries[0]?.runStatus).toBe('corrupted');
+      expect(summaries[1]?.status).toBe('corrupted');
+      expect(summaries[1]?.runStatus).toBe('corrupted');
+      expect(summaries[2]?.status).toBe('corrupted');
+      expect(summaries[2]?.metaStatus).toBe('corrupted');
+
+      expect(storage.store.get(getSlotStorageKeys(0).runKey)).toBe(tamperedStateHashRaw);
+      expect(storage.store.get(getSlotStorageKeys(0).metaKey)).toBe(tamperedMetaHashRaw);
+      expect(storage.store.get(getSlotStorageKeys(1).runKey)).toBe(tamperedBaselineRaw);
+      expect(storage.store.get(getSlotStorageKeys(2).metaKey)).toBe(forgedMetaRaw);
+
+      // copySaveSlot MUST reject all 3 with source_unreadable
+      expect(copySaveSlot(0, 1, storage, { overwrite: true })).toEqual({
+        ok: false,
+        reason: 'source_unreadable',
+      });
+      expect(copySaveSlot(1, 2, storage, { overwrite: true })).toEqual({
+        ok: false,
+        reason: 'source_unreadable',
+      });
+      expect(copySaveSlot(2, 0, storage, { overwrite: true })).toEqual({
+        ok: false,
+        reason: 'source_unreadable',
+      });
+    });
+
+    it('overwrites meta-bearing target from run-only source, rolls back on every cleanup key failure, and fails closed on selective target getItem throw', () => {
+      const storage = new TrackedMemoryStorage();
+      const slot0 = createSlotScopedStorage(storage, 0);
+      const slot2 = createSlotScopedStorage(storage, 2);
+
+      // Source Slot 0: run-only (no meta)
+      const sourceRun = createExploreRun(6601);
+      expect(saveRunState(sourceRun, slot0, () => 4000).ok).toBe(true);
+
+      // Target Slot 2: full meta + run + meta.bak + run.bak + txn
+      const targetMeta = buildMetaWithStats({ bestFloor: 4, runsCompleted: 1, runsAttempted: 3 });
+      const targetRun = createExploreRun(6602);
+      expect(saveMetaProgress(targetMeta, slot2, () => 1000).ok).toBe(true);
+      expect(saveRunState(targetRun, slot2, () => 1100).ok).toBe(true);
+      const targetKeys = getSlotStorageKeys(2);
+      storage.store.set(targetKeys.metaBackupKey, 't-meta-bak');
+      storage.store.set(targetKeys.runBackupKey, 't-run-bak');
+      storage.store.set(targetKeys.txnKey, 't-txn');
+
+      const origMetaRaw = storage.store.get(targetKeys.metaKey);
+      const origRunRaw = storage.store.get(targetKeys.runKey);
+
+      // 1. Selective failOnGetKey on EVERY target key fails closed with storage_unavailable without mutating anything
+      for (const tKey of [
+        targetKeys.metaKey,
+        targetKeys.runKey,
+        targetKeys.metaBackupKey,
+        targetKeys.runBackupKey,
+        targetKeys.txnKey,
+      ]) {
+        storage.resetCounters();
+        storage.failOnGetKey = tKey;
+        expect(copySaveSlot(0, 2, storage, { overwrite: true })).toEqual({
+          ok: false,
+          reason: 'storage_unavailable',
+        });
+        storage.failOnGetKey = null;
+        expect(storage.setCalls).toBe(0);
+        expect(storage.removeCalls).toBe(0);
+      }
+
+      // 2. Failing removeItem on each stale cleanup key (metaKey, metaBackupKey, runBackupKey, txnKey) rolls back ALL prior target writes/removals
+      for (const failKey of [
+        targetKeys.metaKey,
+        targetKeys.metaBackupKey,
+        targetKeys.runBackupKey,
+        targetKeys.txnKey,
+      ]) {
+        storage.failOnRemoveKey = failKey;
+        expect(copySaveSlot(0, 2, storage, { overwrite: true })).toEqual({
+          ok: false,
+          reason: 'quota_or_write_error',
+        });
+        storage.failOnRemoveKey = null;
+        // Every single target key must be restored to exact pre-copy value!
+        expect(storage.store.get(targetKeys.metaKey)).toBe(origMetaRaw);
+        expect(storage.store.get(targetKeys.runKey)).toBe(origRunRaw);
+        expect(storage.store.get(targetKeys.metaBackupKey)).toBe('t-meta-bak');
+        expect(storage.store.get(targetKeys.runBackupKey)).toBe('t-run-bak');
+        expect(storage.store.get(targetKeys.txnKey)).toBe('t-txn');
+      }
+
+      // 3. Successful run-only overwrite cleans stale target meta + all .bak/txn keys
+      expect(copySaveSlot(0, 2, storage, { overwrite: true })).toEqual({
+        ok: true,
+        sourceSlot: 0,
+        targetSlot: 2,
+        copiedMeta: false,
+        copiedRun: true,
+      });
+      expect(storage.store.has(targetKeys.metaKey)).toBe(false);
+      expect(storage.store.get(targetKeys.runKey)).toBe(
+        storage.store.get(getSlotStorageKeys(0).runKey),
+      );
+      expect(storage.store.has(targetKeys.metaBackupKey)).toBe(false);
+      expect(storage.store.has(targetKeys.runBackupKey)).toBe(false);
+      expect(storage.store.has(targetKeys.txnKey)).toBe(false);
+    });
+  });
+
+  describe('architecture boundaries, acyclic DAG, and originality redlines', () => {
+    it('enforces acyclic DAG imports and zero Node/DOM/Phaser/Math.random/localeCompare dependencies in src/save/slots.ts', () => {
+      const source = readFileSync(resolve(REPO_ROOT, 'src/save/slots.ts'), 'utf8');
+
+      // Extract all import specifiers
+      const importSpecifiers: string[] = [];
+      const importRegex = /from\s+['"]([^'"]+)['"]/g;
+      let match: RegExpExecArray | null = importRegex.exec(source);
+      while (match !== null) {
+        if (match[1] !== undefined) {
+          importSpecifiers.push(match[1]);
+        }
+        match = importRegex.exec(source);
+      }
+
+      expect(importSpecifiers.length).toBeGreaterThan(0);
+      const allowedImports = new Set(['./storage', '../sim/index', '../data/content-pack']);
+      for (const spec of importSpecifiers) {
+        expect(allowedImports.has(spec)).toBe(true);
+      }
+
+      // Zero Node-only, DOM, Phaser, RNG, or locale-dependent APIs
+      expect(source).not.toMatch(/\bnode:/);
+      expect(source).not.toMatch(/\bBuffer\b/);
+      expect(source).not.toMatch(/\bprocess\./);
+      expect(source).not.toMatch(/\bMath\.random\b/);
+      expect(source).not.toMatch(/\blocaleCompare\b/);
+      expect(source).not.toMatch(/\bwindow\b/);
+      expect(source).not.toMatch(/\bdocument\b/);
+      expect(source).not.toMatch(/\bphaser\b/i);
+    });
+
+    it('contains zero originality redline terms across src/save/slots.ts and tests/save-slots.test.ts', () => {
+      const decode = (codes: readonly number[]): string => String.fromCharCode(...codes);
+      const forbidden = new RegExp(
+        [
+          decode([112, 111, 107, 101, 109, 111, 110]),
+          decode([112, 111, 107, 233, 109, 111, 110]),
+          `\\b${decode([112, 111, 107, 101])}`,
+          decode([112, 111, 99, 107, 101, 116, 32, 109, 111, 110, 115, 116, 101, 114]),
+          decode([31934, 28789, 29699]),
+          decode([22823, 24072, 29699]),
+          decode([37326, 20861]),
+          decode([25910, 26381]),
+          decode([39535, 20861]),
+          decode([25429, 20861]),
+          decode([31934, 28789]),
+          decode([25429, 33719]),
+          decode([25429, 25417]),
+          decode([25235, 25429]),
+          decode([22270, 37492]),
+          decode([36947, 39302]),
+          decode([35757, 32451, 23478]),
+          decode([35757, 32451, 24072]),
+          decode([23453, 21487, 26790]),
+          decode([21475, 34955, 22934, 24618]),
+        ].join('|'),
+        'i',
+      );
+
+      const slotsSource = readFileSync(resolve(REPO_ROOT, 'src/save/slots.ts'), 'utf8');
+      const testSource = readFileSync(resolve(REPO_ROOT, 'tests/save-slots.test.ts'), 'utf8');
+
+      expect(slotsSource).not.toMatch(forbidden);
+      expect(testSource).not.toMatch(forbidden);
+    });
+  });
+});

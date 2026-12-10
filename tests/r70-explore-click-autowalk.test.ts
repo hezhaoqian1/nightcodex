@@ -2489,4 +2489,165 @@ describe('R70 Audit Regression Fixes ([P1-1]..[P1-4], [P2-1]..[P2-3], [R69-2], [
       scene.dispose();
     }
   });
+
+  it('[Audit #1/#9(2)] click-to-walk onto a disabled trap (trapMode=false/undefined) suppresses drawTrapLandmark and Pass-C Z-order deferral', () => {
+    type R70StageRenderAccess = ExploreSceneR70Access & {
+      playerGlideFrom: Point | null;
+      playerGlideTo: Point | null;
+      playerWallBump: unknown;
+      shrineBurst: unknown;
+      trapBurst: unknown;
+      tideSurgeBurst: unknown;
+      altarBurst: unknown;
+      secretRevealBurst: unknown;
+      renderExploreStage(
+        ctx: CanvasRenderingContext2D,
+        vm: UiViewModel,
+        width: number,
+        height: number,
+      ): void;
+      drawResolvedRemnants(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+      ): void;
+      drawTrapLandmark(
+        ctx: CanvasRenderingContext2D,
+        dungeon: DungeonFloor,
+        metrics: { readonly tileSize: number; readonly originX: number; readonly originY: number },
+        animTime: number,
+      ): void;
+    };
+
+    const totalOps = (h: SpyCtxHandle): number =>
+      h.strokeCount() + h.fillCount() + h.arcCount();
+
+    const activeTrap: TrapNode = {
+      id: 'trap_autowalk_render_off',
+      kind: 'spike_plate',
+      pos: { x: 3, y: 2 },
+      triggered: false,
+      disarmed: false,
+      visible: true,
+    };
+    const baseWalkState = buildControlledRunState({
+      width: 9,
+      height: 5,
+      playerPos: { x: 1, y: 2 },
+      stairsPos: { x: 7, y: 3 },
+      stairsUnlocked: true,
+      traps: [activeTrap],
+      trapMode: false,
+    });
+    const omittedTrapState: RunState = { ...baseWalkState };
+    delete (omittedTrapState as { trapMode?: boolean }).trapMode;
+
+    const { scene: rawScene } = mountHeadlessScene({ search: '?new=1&seed=7001&trap=0' });
+    const scene = rawScene as unknown as R70StageRenderAccess;
+    try {
+      for (const [label, stateVariant] of [
+        ['trapMode=false', { ...baseWalkState, trapMode: false } as RunState],
+        ['trapMode=undefined', omittedTrapState],
+      ] as const) {
+        scene.runState = stateVariant;
+        scene.refreshViewModel();
+
+        // Click directly on the disabled trap tile (3,2) and auto-walk onto it
+        const trapTilePt = computeTileCenterInViewport(scene.stageDungeonView, 3, 2);
+        scene.handleStagePointerDown({
+          x: trapTilePt.x,
+          y: trapTilePt.y,
+          button: 0,
+          rightButtonDown: () => false,
+          event: { target: mockCanvasObj },
+        });
+        let now = 200;
+        for (let i = 0; i < 12 && scene.hasActiveExploreAutoWalk(); i += 1) {
+          now += 50;
+          scene.update(now, 50);
+        }
+        // Let step glide and click-tap feedback decay naturally to a clean resting frame
+        for (let i = 0; i < 12; i += 1) {
+          now += 50;
+          scene.update(now, 50);
+        }
+        expect(scene.runState?.dungeon.playerPos, `${label} arrived on (3,2)`).toEqual({ x: 3, y: 2 });
+        expect(scene.trapBurst, `${label} no trapBurst`).toBeNull();
+
+        scene.playerGlideFrom = null;
+        scene.playerGlideTo = null;
+        scene.playerWallBump = null;
+        scene.shrineBurst = null;
+        scene.trapBurst = null;
+        scene.tideSurgeBurst = null;
+        scene.altarBurst = null;
+        scene.secretRevealBurst = null;
+        scene.refreshViewModel();
+
+        const stageSpy = createCanvasSpyCtx();
+        let opsAtRemnants = -1;
+        const origRem = scene.drawResolvedRemnants.bind(scene);
+        const remSpy = vi
+          .spyOn(scene, 'drawResolvedRemnants')
+          .mockImplementation((ctx, dungeon, m) => {
+            origRem(ctx, dungeon, m);
+            opsAtRemnants = totalOps(stageSpy);
+          });
+        const trapSpy = vi.spyOn(scene, 'drawTrapLandmark');
+        try {
+          scene.renderExploreStage(stageSpy.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
+          expect(trapSpy, `${label} drawTrapLandmark must not run`).toHaveBeenCalledTimes(0);
+          expect(opsAtRemnants).toBeGreaterThan(0);
+          expect(totalOps(stageSpy), `${label} player Z-order must not defer`).toBe(opsAtRemnants);
+        } finally {
+          trapSpy.mockRestore();
+          remSpy.mockRestore();
+        }
+      }
+
+      // Control: trapMode=true resting on (3,2) invokes drawTrapLandmark and defers player token to Pass C
+      scene.runState = buildControlledRunState({
+        width: 9,
+        height: 5,
+        playerPos: { x: 3, y: 2 },
+        stairsPos: { x: 7, y: 3 },
+        stairsUnlocked: true,
+        traps: [activeTrap],
+        trapMode: true,
+      });
+      scene.playerGlideFrom = null;
+      scene.playerGlideTo = null;
+      scene.playerWallBump = null;
+      scene.refreshViewModel();
+
+      const onSpy = createCanvasSpyCtx();
+      let opsAtRemOn = -1;
+      let opsAtTrapEnd = -1;
+      const origRemOn = scene.drawResolvedRemnants.bind(scene);
+      const remSpyOn = vi
+        .spyOn(scene, 'drawResolvedRemnants')
+        .mockImplementation((ctx, dungeon, m) => {
+          origRemOn(ctx, dungeon, m);
+          opsAtRemOn = totalOps(onSpy);
+        });
+      const origDrawTrap = scene.drawTrapLandmark.bind(scene);
+      const trapSpyOn = vi
+        .spyOn(scene, 'drawTrapLandmark')
+        .mockImplementation((ctx, dungeon, m, t) => {
+          origDrawTrap(ctx, dungeon, m, t);
+          opsAtTrapEnd = totalOps(onSpy);
+        });
+      try {
+        scene.renderExploreStage(onSpy.ctx, scene.currentVm, VIEWPORT.width, VIEWPORT.height);
+        expect(trapSpyOn).toHaveBeenCalledTimes(1);
+        expect(opsAtTrapEnd).toBeGreaterThan(opsAtRemOn);
+        expect(totalOps(onSpy)).toBeGreaterThan(opsAtTrapEnd);
+      } finally {
+        trapSpyOn.mockRestore();
+        remSpyOn.mockRestore();
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
 });

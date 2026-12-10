@@ -6462,7 +6462,12 @@ function simulateUnitSwitchIncoming(
           if (interruptVulnApplied > 0) {
             bossSimNow.statuses.set('vulnerable', interruptVulnApplied);
           }
-          const transPreview = BOSS_PHASE_TRANSITION_PREVIEWS[bs.archetypeId]?.[nextPhase];
+          const transPreviewMap =
+            typeof bs.archetypeId === 'string' &&
+            Object.prototype.hasOwnProperty.call(BOSS_PHASE_TRANSITION_PREVIEWS, bs.archetypeId)
+              ? BOSS_PHASE_TRANSITION_PREVIEWS[bs.archetypeId]
+              : undefined;
+          const transPreview = transPreviewMap?.[nextPhase];
           const phaseShieldGain =
             transPreview?.shieldGain ??
             (bs.archetypeId === 'f3_abyss' ? 84 : bs.archetypeId === 'f3_kiln' ? 22 : 58);
@@ -6516,7 +6521,12 @@ function simulateUnitSwitchIncoming(
             }
           }
           if (simBossCharge !== null && !bossChargeConsumed) {
-            const carriedPreview = BOSS_CARRIED_CHARGE_PREVIEWS[bs.archetypeId]?.[nextPhase];
+            const carriedPreviewMap =
+              typeof bs.archetypeId === 'string' &&
+              Object.prototype.hasOwnProperty.call(BOSS_CARRIED_CHARGE_PREVIEWS, bs.archetypeId)
+                ? BOSS_CARRIED_CHARGE_PREVIEWS[bs.archetypeId]
+                : undefined;
+            const carriedPreview = carriedPreviewMap?.[nextPhase];
             if (carriedPreview !== undefined) {
               simBossCharge = {
                 ultimateId: simBossCharge.ultimateId,
@@ -9729,6 +9739,67 @@ export function formatSecretRoomWhisperFromEvents(
   return formatSecretRoomEventWhisper(target, prefix, resolveRelicName);
 }
 
+function summarizeFloorDescentRecovery(
+  state: RunState,
+  descendEvent: Extract<SimEvent, { readonly type: 'floor_descended' }>,
+): { readonly revivedCount: number; readonly healedCount: number } {
+  const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+  const safeMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  if (lastEvents.length === 0 || safeMembers.length === 0) {
+    return { revivedCount: 0, healedCount: 0 };
+  }
+  const partyUids = new Set<string>();
+  for (let i = 0; i < safeMembers.length; i += 1) {
+    const member = safeMembers[i];
+    if (isRecord(member) && typeof member.uid === 'string' && member.uid.length > 0) {
+      partyUids.add(member.uid);
+    }
+  }
+  if (partyUids.size === 0) {
+    return { revivedCount: 0, healedCount: 0 };
+  }
+  const descendIndex = lastEvents.lastIndexOf(descendEvent);
+  const endIndex = descendIndex >= 0 ? descendIndex : lastEvents.length;
+  const revivedUids = new Set<string>();
+  const healedUids = new Set<string>();
+  for (let i = endIndex - 1; i >= 0; i -= 1) {
+    const item = lastEvents[i];
+    if (!isRecord(item)) {
+      continue;
+    }
+    if (item.type !== 'heal_resolved') {
+      break;
+    }
+    const targetUid = item.targetUid;
+    if (typeof targetUid !== 'string' || !partyUids.has(targetUid)) {
+      continue;
+    }
+    const amount = item.amount;
+    const resultingHp = item.resultingHp;
+    if (
+      typeof amount !== 'number' ||
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      typeof resultingHp !== 'number' ||
+      !Number.isFinite(resultingHp) ||
+      resultingHp <= 0
+    ) {
+      continue;
+    }
+    if (resultingHp === amount) {
+      revivedUids.add(targetUid);
+      healedUids.delete(targetUid);
+    } else if (resultingHp > amount && !revivedUids.has(targetUid)) {
+      healedUids.add(targetUid);
+    }
+  }
+  return {
+    revivedCount: revivedUids.size,
+    healedCount: healedUids.size,
+  };
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
@@ -10338,8 +10409,25 @@ function formatWhisperForEvent(
       }
       return `${prefix}蚀潮涌漫 · ${actorName} 1 血保底未损`;
     }
-    case 'floor_descended':
-      return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
+    case 'floor_descended': {
+      const safeFloor =
+        typeof ev.floor === 'number' && Number.isFinite(ev.floor)
+          ? Math.max(1, Math.floor(ev.floor))
+          : Math.max(1, safeNonNegInt(state.floor, 1));
+      const { revivedCount, healedCount } = summarizeFloorDescentRecovery(state, ev);
+      if (revivedCount > 0 || healedCount > 0) {
+        const bossTag = ev.isBossFloor ? '（镇庭首领层）' : '';
+        const sep = bossTag.length > 0 ? '· ' : ' · ';
+        const recoveryClause =
+          revivedCount > 0 && healedCount > 0
+            ? `${revivedCount}只复苏、${healedCount}只回血`
+            : revivedCount > 0
+              ? `${revivedCount}只阵亡同伴复苏`
+              : `${healedCount}只同伴休整回血`;
+        return `${prefix}已下探至 ${safeFloor}F${bossTag}${sep}${recoveryClause}`;
+      }
+      return `${prefix}沿石阶下探至第 ${safeFloor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
+    }
     case 'fled':
       return ev.succeeded
         ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}）`
@@ -10577,9 +10665,8 @@ function formatLatestWhisper(
         (ev.type === 'boss_defeated' || ev.type === 'boss_ultimate_unleashed'),
     )
   ) {
-    let firstPhaseEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
-    let phaseEv: Extract<SimEvent, { readonly type: 'boss_phase_changed' }> | undefined;
-    let shiftEv: Extract<SimEvent, { readonly type: 'boss_element_shifted' }> | undefined;
+    const phaseEvs: Array<Extract<SimEvent, { readonly type: 'boss_phase_changed' }>> = [];
+    const shiftEvs: Array<Extract<SimEvent, { readonly type: 'boss_element_shifted' }>> = [];
     let interruptEv: Extract<SimEvent, { readonly type: 'boss_charge_interrupted' }> | undefined;
     let chargeStartEv: Extract<SimEvent, { readonly type: 'boss_charge_started' }> | undefined;
     const summonEvs: Array<Extract<SimEvent, { readonly type: 'boss_summoned' }>> = [];
@@ -10587,24 +10674,38 @@ function formatLatestWhisper(
       const ev = lastEvents[i];
       if (!isRecord(ev)) continue;
       if (ev.type === 'boss_phase_changed') {
-        if (firstPhaseEv === undefined) firstPhaseEv = ev;
-        phaseEv = ev;
+        phaseEvs.push(ev);
       } else if (ev.type === 'boss_summoned') {
         summonEvs.push(ev);
       } else if (ev.type === 'boss_element_shifted') {
-        shiftEv = ev;
+        shiftEvs.push(ev);
       } else if (ev.type === 'boss_charge_interrupted' && interruptEv === undefined) {
         interruptEv = ev;
       } else if (ev.type === 'boss_charge_started') {
         chargeStartEv = ev;
       }
     }
-    if (phaseEv !== undefined && (summonEvs.length > 0 || shiftEv !== undefined || chargeStartEv !== undefined)) {
+    const firstPhaseEv = phaseEvs[0];
+    const phaseEv = phaseEvs.length > 0 ? phaseEvs[phaseEvs.length - 1] : undefined;
+    const shiftEv = shiftEvs.length > 0 ? shiftEvs[shiftEvs.length - 1] : undefined;
+    if (
+      phaseEv !== undefined &&
+      (phaseEvs.length > 1 || summonEvs.length > 0 || shiftEv !== undefined || chargeStartEv !== undefined)
+    ) {
       const meta = getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase);
+      const isDoublePhase =
+        phaseEvs.length > 1 && firstPhaseEv !== undefined && firstPhaseEv.fromPhase < phaseEv.toPhase;
       const phaseNum = phaseEv.toPhase === 3 ? '三' : '二';
+      let totalShieldGained = 0;
+      let totalSpdDelta = 0;
+      for (let i = 0; i < phaseEvs.length; i += 1) {
+        const pe = phaseEvs[i]!;
+        totalShieldGained += safeNonNegInt(pe.shieldGained, 0);
+        totalSpdDelta += safeNonNegInt(pe.spdDelta, 0);
+      }
       const parts: string[] = [];
-      if (phaseEv.shieldGained > 0) parts.push(`护盾 +${phaseEv.shieldGained}`);
-      if (phaseEv.spdDelta > 0) parts.push(`速度 +${phaseEv.spdDelta}`);
+      if (totalShieldGained > 0) parts.push(`护盾 +${totalShieldGained}`);
+      if (totalSpdDelta > 0) parts.push(`速度 +${totalSpdDelta}`);
       const suffix = parts.length > 0 ? `（${parts.join(' · ')}）` : '';
       const summonNames = summonEvs
         .map((s) => `「${resolveNameWithIndex(s.speciesId, index)}」`)
@@ -10617,18 +10718,42 @@ function formatLatestWhisper(
         chargeStartEv !== undefined
           ? `，并开始蓄力「${getBossPresentationMeta(phaseEv.archetypeId, phaseEv.toPhase, chargeStartEv.ultimateId, chargeStartEv.element).ultimateName}」（剩余 ${chargeStartEv.remainingTurns} 回合）`
           : '';
+      const phaseHeadline = isDoublePhase
+        ? `${meta.bossTitle}连破二/三阶段「${meta.phaseTitle}」${suffix}`
+        : `${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}`;
       if (shiftEv !== undefined) {
-        const toLabel = getElementLabelSafe(shiftEv.toElement) ?? '未知';
         const counterLabel = isValidElement(shiftEv.toElement)
           ? getElementCounterLabel(shiftEv.toElement)
           : '克制五行';
+        const toLabel = getElementLabelSafe(shiftEv.toElement) ?? '未知';
         const summonClause = summonEvs.length > 0 ? `并召唤${summonNames}入阵` : '';
-        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${summonClause}，五行转为${toLabel}行（改${counterLabel}）${chargeStartClause}！`;
+        if (shiftEvs.length > 1) {
+          const chainElements: Element[] = [];
+          for (let i = 0; i < shiftEvs.length; i += 1) {
+            const se = shiftEvs[i]!;
+            if (isValidElement(se.fromElement)) {
+              if (chainElements.length === 0 || chainElements[chainElements.length - 1] !== se.fromElement) {
+                chainElements.push(se.fromElement);
+              }
+            }
+            if (isValidElement(se.toElement)) {
+              if (chainElements.length === 0 || chainElements[chainElements.length - 1] !== se.toElement) {
+                chainElements.push(se.toElement);
+              }
+            }
+          }
+          const chainText =
+            chainElements.length >= 2
+              ? chainElements.map((el) => getElementLabelSafe(el) ?? '未知').join('→')
+              : `${toLabel}行`;
+          return `${prefix}${interruptPrefix}${phaseHeadline}${summonClause}，五行连转${chainText}（改${counterLabel}），现为${toLabel}行${chargeStartClause}！`;
+        }
+        return `${prefix}${interruptPrefix}${phaseHeadline}${summonClause}，五行转为${toLabel}行（改${counterLabel}）${chargeStartClause}！`;
       }
       if (summonEvs.length > 0) {
-        return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}并召唤${summonNames}入阵${chargeStartClause}！`;
+        return `${prefix}${interruptPrefix}${phaseHeadline}并召唤${summonNames}入阵${chargeStartClause}！`;
       }
-      return `${prefix}${interruptPrefix}${meta.bossTitle}转入${phaseNum}阶段「${meta.phaseTitle}」${suffix}${chargeStartClause}！`;
+      return `${prefix}${interruptPrefix}${phaseHeadline}${chargeStartClause}！`;
     }
   }
   for (let i = lastEvents.length - 1; i >= 0; i--) {
@@ -12432,6 +12557,7 @@ function projectBattle(
     enemyIntents,
     turnOrder,
     livingFoeCount,
+    ...(selectedLivingEnemy !== null ? { hasExplicitTarget: true } : {}),
     activeSkills: activeAlly?.skills ?? [],
     ...(bossStage !== undefined ? { bossStage } : {}),
   };
@@ -12541,8 +12667,11 @@ function projectBossStageView(
   const hasLivingAdds = safeEnemies.some(
     (e) => isRecord(e) && e.uid !== bossEnemy.uid && Number.isFinite(e.hp) && e.hp > 0,
   );
+  const safeBossHp = safeNonNegInt(bossEnemy.hp, 0);
+  const isBossPacted = bossState.bossPacted === true;
+  const isBossDefeated = safeBossHp <= 0 || isBossPacted;
   const charge: BossStageChargeView | null =
-    rawCharge !== null
+    !isBossDefeated && rawCharge !== null
       ? {
           ultimateId: rawCharge.ultimateId,
           ultimateName: getBossPresentationMeta(
@@ -12565,7 +12694,7 @@ function projectBossStageView(
           pierceShield: rawCharge.pierceShield === true,
         }
       : null;
-  const rawStatuses = bossFoeView?.statuses ?? projectStatuses(bossEnemy.statuses);
+  const rawStatuses = isBossDefeated ? [] : (bossFoeView?.statuses ?? projectStatuses(bossEnemy.statuses));
   const statusPriority = (id: string): number =>
     id === 'vulnerable' ? 0 : id === 'charge_lock' ? 1 : id === 'corrode' ? 2 : id === 'seal' ? 3 : 4;
   const statuses = [...rawStatuses]
@@ -12575,33 +12704,37 @@ function projectBossStageView(
       label: st.shortLabel,
       stacks: st.stacks,
     }));
-  const bossIntent = enemyIntents.find((it) => it.actorUid === bossEnemy.uid);
-  const intentSummary =
-    charge === null ? (bossIntent?.shortLabel ?? bossIntent?.label ?? null) : null;
+  const bossIntent = isBossDefeated ? undefined : enemyIntents.find((it) => it.actorUid === bossEnemy.uid);
+  const intentSummary = isBossDefeated
+    ? (isBossPacted ? '已结契' : '已伏诛')
+    : charge === null
+      ? (bossIntent?.shortLabel ?? bossIntent?.label ?? null)
+      : null;
   return {
     archetypeId: bossState.archetypeId,
     bossName: resolveNameWithIndex(bossEnemy.speciesId, index),
     bossTitle: meta.bossTitle,
     clan: safeBossClan,
     element: safeBossElement,
-    hp: safeNonNegInt(bossEnemy.hp, 0),
+    hp: isBossDefeated ? 0 : safeBossHp,
     maxHp: Math.max(1, safeNonNegInt(bossEnemy.maxHp, 1)),
-    shield: safeNonNegInt(bossEnemy.shield, 0),
+    shield: isBossDefeated ? 0 : safeNonNegInt(bossEnemy.shield, 0),
     phase: bossState.phase,
     maxPhases: bossState.maxPhases,
     phaseTitle: meta.phaseTitle,
     phaseThresholdsBp: bossState.phaseThresholdsBp,
-    weakness: safeNonNegInt(bossEnemy.weakness, 0),
-    enrageStacks: safeNonNegInt(enrageStacks, 0),
+    weakness: isBossDefeated ? 0 : safeNonNegInt(bossEnemy.weakness, 0),
+    enrageStacks: isBossDefeated ? 0 : safeNonNegInt(enrageStacks, 0),
     effectiveHostility: Math.max(
       0,
       safeNonNegInt(floorHostility, 0) + safeNonNegInt(bossEnemy.hostility, 0),
     ),
-    ...(statuses.length > 0 ? { statuses } : {}),
-    isSelectedTarget: bossEnemy.hp > 0 && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
+    ...(isBossDefeated ? { statuses: [] as const } : statuses.length > 0 ? { statuses } : {}),
+    isSelectedTarget: !isBossDefeated && selectedTargetUid !== null && bossEnemy.uid === selectedTargetUid,
     hasLivingAdds,
     charge,
     intentSummary,
+    ...(isBossDefeated ? { resolvedOutcome: isBossPacted ? ('pacted' as const) : ('slain' as const) } : {}),
   };
 }
 
@@ -12792,6 +12925,7 @@ export interface DefeatPostmortemInput {
   readonly deathCauseName: string | null;
   readonly wasBossDefeat: boolean;
   readonly codexBoundCount: number;
+  readonly partySpeciesIds?: readonly string[];
 }
 
 const UNSAFE_POSTMORTEM_CAUSE_KEYS: ReadonlySet<string> = new Set([
@@ -12875,6 +13009,28 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
 
   // Case 2: Never attempted a pact during the run
   if (pactsAttempted === 0) {
+    if (Array.isArray(input.partySpeciesIds)) {
+      const cleanParty: string[] = [];
+      for (let i = 0; i < input.partySpeciesIds.length; i += 1) {
+        const rawId = input.partySpeciesIds[i];
+        if (typeof rawId === 'string') {
+          const trimmed = rawId.trim();
+          if (trimmed.length > 0) {
+            cleanParty.push(trimmed);
+          }
+        }
+      }
+      if (cleanParty.length > 0) {
+        const mossIdx = cleanParty.indexOf('corrode_moss');
+        if (mossIdx === 0) {
+          return '复盘：本局尚未尝试结契。下局可由 [1]「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
+        }
+        if (mossIdx > 0 && mossIdx < 3) {
+          return `复盘：本局尚未尝试结契。下局遇敌可先按 [${mossIdx + 1}] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。`;
+        }
+        return '复盘：本局尚未尝试结契。下局可先用挂弱技叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
+      }
+    }
     return '复盘：本局尚未尝试结契。下局遇敌可先按 [2] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
   }
 
@@ -12912,6 +13068,7 @@ function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: stri
   }
   const battleGameover = hadBattleGameoverEvent(state.lastEvents);
   const isStatusCause = Object.prototype.hasOwnProperty.call(STATUS_DEATH_CAUSE_LABELS, rawDeathCause);
+  const isUnattributedCause = rawDeathCause.length === 0 || rawDeathCause === 'party_defeated';
   for (const enc of dungeon.encounters) {
     if (!isRecord(enc) || enc.resolved || enc.tier !== 'boss') {
       continue;
@@ -12924,7 +13081,8 @@ function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: stri
     if (Math.abs(ex - px) + Math.abs(ey - py) > 1) {
       continue;
     }
-    if (battleGameover || isStatusCause || (rawDeathCause.length > 0 && enc.speciesId === rawDeathCause)) {
+    const causeMatchesBoss = rawDeathCause.length > 0 && enc.speciesId === rawDeathCause;
+    if (causeMatchesBoss || isStatusCause || (battleGameover && isUnattributedCause)) {
       return true;
     }
   }
@@ -12958,11 +13116,11 @@ function detectWasBossDefeat(
   if (rawDeathCause === 'boss_ultimate') {
     return true;
   }
-  if (rawDeathCause.length > 0 && index.speciesById.get(rawDeathCause)?.rarity === 'boss') {
-    return true;
-  }
   if (lastBattleWasBoss === false) {
     return false;
+  }
+  if (rawDeathCause.length > 0 && index.speciesById.get(rawDeathCause)?.rarity === 'boss') {
+    return true;
   }
   if (hasAdjacentUnresolvedBossEncounter(state, rawDeathCause)) {
     return true;
@@ -12981,14 +13139,20 @@ function detectWasBossDefeat(
       }
       if (enc.tier === 'boss') {
         if (enc.speciesId === rawDeathCause) {
-          hasMatchingUnresolvedBoss = true;
+          if (px === null || py === null) {
+            hasMatchingUnresolvedBoss = true;
+          } else if (
+            isFinitePoint(enc.pos) &&
+            Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) <= 1
+          ) {
+            hasMatchingUnresolvedBoss = true;
+          }
         }
         continue;
       }
       if (
         px !== null &&
         py !== null &&
-        enc.speciesId === rawDeathCause &&
         isFinitePoint(enc.pos) &&
         Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) <= 1
       ) {
@@ -13287,7 +13451,26 @@ function projectSettlement(
   ];
 
   const floorReached = safeNonNegInt(rawStats !== null ? rawStats.maxFloorReached : 1, 1);
-  const relicsCollected = Array.isArray(state.relics) ? state.relics.length : 0;
+  let relicsCollected = 0;
+  if (Array.isArray(state.relics)) {
+    for (let i = 0; i < state.relics.length; i += 1) {
+      if (isRecord(state.relics[i])) {
+        relicsCollected += 1;
+      }
+    }
+  }
+  const rawPartyMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  const partySpeciesIds: string[] = [];
+  for (let i = 0; i < rawPartyMembers.length; i += 1) {
+    const member = rawPartyMembers[i];
+    if (isRecord(member) && typeof member.speciesId === 'string') {
+      const sid = member.speciesId.trim();
+      if (sid.length > 0) {
+        partySpeciesIds.push(sid);
+      }
+    }
+  }
   const battlesWon = safeNonNegInt(rawStats !== null ? rawStats.battlesWon : 0, 0);
   const pactsSucceeded = safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0);
   const pactsAttempted = safeNonNegInt(rawStats !== null ? rawStats.pactsAttempted : 0, 0);
@@ -13303,6 +13486,7 @@ function projectSettlement(
         deathCauseName,
         wasBossDefeat: detectWasBossDefeat(state, index, lastBattleWasBoss),
         codexBoundCount: boundCount,
+        partySpeciesIds,
       });
 
   return {
@@ -13424,14 +13608,28 @@ function clampAudioMixerUnit(raw: unknown, fallback: number): number {
   return clamped === 0 ? 0 : clamped;
 }
 
+function readOwnAudioMixerField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
 function normalizeAudioMixer(mixer: AudioMixerView | undefined): AudioMixerView | undefined {
   if (!isRecord(mixer)) {
     return undefined;
   }
+  const rec = mixer as unknown as Record<string, unknown>;
   return {
-    masterVolume: clampAudioMixerUnit(mixer.masterVolume, DEFAULT_AUDIO_MIXER_MASTER),
-    sfxVolume: clampAudioMixerUnit(mixer.sfxVolume, DEFAULT_AUDIO_MIXER_SFX),
-    ambienceVolume: clampAudioMixerUnit(mixer.ambienceVolume, DEFAULT_AUDIO_MIXER_AMBIENCE),
+    masterVolume: clampAudioMixerUnit(
+      readOwnAudioMixerField(rec, 'masterVolume'),
+      DEFAULT_AUDIO_MIXER_MASTER,
+    ),
+    sfxVolume: clampAudioMixerUnit(
+      readOwnAudioMixerField(rec, 'sfxVolume'),
+      DEFAULT_AUDIO_MIXER_SFX,
+    ),
+    ambienceVolume: clampAudioMixerUnit(
+      readOwnAudioMixerField(rec, 'ambienceVolume'),
+      DEFAULT_AUDIO_MIXER_AMBIENCE,
+    ),
   };
 }
 
@@ -13633,15 +13831,30 @@ export function createLiveViewModelSource(
       const audioMuted = Boolean(options?.getAudioMuted?.());
       const rawAudioMixer = options?.getAudioMixer?.();
       const hasAudioMixer = isRecord(rawAudioMixer);
-      const nextMasterVolume = hasAudioMixer
-        ? clampAudioMixerUnit(rawAudioMixer.masterVolume, DEFAULT_AUDIO_MIXER_MASTER)
-        : 0;
-      const nextSfxVolume = hasAudioMixer
-        ? clampAudioMixerUnit(rawAudioMixer.sfxVolume, DEFAULT_AUDIO_MIXER_SFX)
-        : 0;
-      const nextAmbienceVolume = hasAudioMixer
-        ? clampAudioMixerUnit(rawAudioMixer.ambienceVolume, DEFAULT_AUDIO_MIXER_AMBIENCE)
-        : 0;
+      const rawAudioMixerRec = hasAudioMixer
+        ? (rawAudioMixer as unknown as Record<string, unknown>)
+        : null;
+      const nextMasterVolume =
+        rawAudioMixerRec !== null
+          ? clampAudioMixerUnit(
+              readOwnAudioMixerField(rawAudioMixerRec, 'masterVolume'),
+              DEFAULT_AUDIO_MIXER_MASTER,
+            )
+          : 0;
+      const nextSfxVolume =
+        rawAudioMixerRec !== null
+          ? clampAudioMixerUnit(
+              readOwnAudioMixerField(rawAudioMixerRec, 'sfxVolume'),
+              DEFAULT_AUDIO_MIXER_SFX,
+            )
+          : 0;
+      const nextAmbienceVolume =
+        rawAudioMixerRec !== null
+          ? clampAudioMixerUnit(
+              readOwnAudioMixerField(rawAudioMixerRec, 'ambienceVolume'),
+              DEFAULT_AUDIO_MIXER_AMBIENCE,
+            )
+          : 0;
       const sameAudioMixer = hasAudioMixer
         ? lastVmAudioMixer !== undefined &&
           Object.is(nextMasterVolume, lastVmAudioMixer.masterVolume) &&

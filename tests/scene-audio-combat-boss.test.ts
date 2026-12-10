@@ -1,0 +1,1703 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = {
+        exists: () => false,
+        remove: () => {},
+        createCanvas: () => null,
+      };
+      public readonly add = { image: () => null };
+      public readonly input = {
+        on: () => {},
+        off: () => {},
+        keyboard: { on: () => {}, off: () => {} },
+      };
+      public readonly events = {
+        off: () => {},
+        once: () => {},
+      };
+      public readonly game = { canvas: null };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+import { DEFAULT_AUDIO_PREFERENCES } from '../src/audio/preferences';
+import type { NightcodexAudio } from '../src/audio/synth';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import type { BossStageDirector } from '../src/render/bossStage';
+import { buildSkillVfxCatalog } from '../src/render/fxSkillCatalog';
+import type { BattleVfxDirector } from '../src/render/vfx';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import { createRun, type RunState, type SimEvent } from '../src/sim/index';
+import type {
+  AudioMixerView,
+  BattleEventView,
+  BattleView,
+  BossStageHudView,
+  UiViewModel,
+  UiViewModelSource,
+  UnitView,
+} from '../src/ui/viewModel';
+
+// =============================================================================
+// Lightweight Headless Scene Harness (strict TS, zero `any`)
+// =============================================================================
+
+class FakeDomElement {
+  public readonly tagName: string;
+  public className = '';
+  public id = '';
+  public hidden = false;
+  public disabled = false;
+  public title = '';
+  public type = '';
+  public min = '';
+  public max = '';
+  public step = '';
+  public value = '';
+  public htmlFor = '';
+  public tabIndex = -1;
+  public width = 0;
+  public height = 0;
+  public textContent = '';
+  public readonly dataset: Record<string, string | undefined> = {};
+  public readonly style: Record<string, string> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly children: FakeDomElement[] = [];
+  public parentNode: FakeDomElement | null = null;
+  public readonly classList = {
+    add: (...tokens: string[]) => {
+      for (const t of tokens) this.classList.toggle(t, true);
+    },
+    remove: (...tokens: string[]) => {
+      for (const t of tokens) this.classList.toggle(t, false);
+    },
+    toggle: (token: string, force?: boolean) => {
+      const list = this.className.split(/\s+/).filter(Boolean);
+      const has = list.includes(token);
+      const want = force === undefined ? !has : force;
+      if (want && !has) list.push(token);
+      if (!want && has) list.splice(list.indexOf(token), 1);
+      this.className = list.join(' ');
+      return want;
+    },
+    contains: (token: string) => this.className.split(/\s+/).filter(Boolean).includes(token),
+  };
+
+  constructor(tag: string) {
+    this.tagName = tag.toUpperCase();
+  }
+
+  public appendChild(child: FakeDomElement): FakeDomElement {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public remove(): void {
+    if (this.parentNode !== null) {
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+  }
+
+  public replaceChildren(...nodes: FakeDomElement[]): void {
+    for (const c of this.children) {
+      c.parentNode = null;
+    }
+    this.children.length = 0;
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public setAttribute(k: string, v: string): void {
+    this.attributes.set(k, v);
+    if (k === 'id') this.id = v;
+  }
+
+  public getAttribute(k: string): string | null {
+    return this.attributes.get(k) ?? null;
+  }
+
+  public removeAttribute(k: string): void {
+    this.attributes.delete(k);
+  }
+
+  public addEventListener(): void {}
+  public removeEventListener(): void {}
+
+  public contains(target: unknown): boolean {
+    if (target === this) return true;
+    return this.children.some((c) => c.contains(target));
+  }
+
+  public focus(): void {}
+  public blur(): void {}
+  public querySelector(): FakeDomElement | null {
+    return null;
+  }
+  public querySelectorAll(): FakeDomElement[] {
+    return [];
+  }
+  public getContext(): null {
+    return null;
+  }
+  public getBoundingClientRect(): {
+    x: number;
+    y: number;
+    top: number;
+    left: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  } {
+    return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  }
+}
+
+interface SceneInternals {
+  create(): void;
+  dispose(): void;
+  audio: NightcodexAudio;
+  vfx: BattleVfxDirector;
+  bossStageDirector: BossStageDirector;
+  currentVm: UiViewModel;
+  vmSource: UiViewModelSource;
+  runState: RunState | null;
+  reducedMotion: boolean;
+  reducedStimulus: boolean;
+  battleOutroView: BattleView | null;
+  readonly scratchAudioMixer: {
+    masterVolume: number;
+    sfxVolume: number;
+    ambienceVolume: number;
+  };
+  flushDeferredAoeWaveSfx(): void;
+  clearPendingBossCeremonies(options?: { readonly flushVictoryCeremonies?: boolean }): void;
+  triggerFeedbackForStep(
+    state: RunState,
+    vm: UiViewModel,
+    prevBattleView: BattleView | null,
+    isDeferredBattleStartFlush?: boolean,
+  ): void;
+}
+
+const savedGlobals = new Map<string, PropertyDescriptor | undefined>();
+const installedKeys = ['document', 'window', 'localStorage', 'HTMLElement', 'Element'] as const;
+
+function installHeadlessGlobals(): FakeDomElement {
+  if (savedGlobals.size === 0) {
+    for (const key of installedKeys) {
+      savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+  }
+  const host = new FakeDomElement('div');
+  const doc = {
+    body: host,
+    activeElement: null,
+    hidden: false,
+    visibilityState: 'visible',
+    createElement: (tag: string) => new FakeDomElement(tag),
+    getElementById: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const storageMap = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storageMap.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storageMap.delete(k);
+    },
+  };
+  const win = {
+    location: { search: '' },
+    localStorage: storage,
+    matchMedia: () => ({
+      matches: false,
+      media: '',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: storage,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'HTMLElement', {
+    value: FakeDomElement,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'Element', {
+    value: FakeDomElement,
+    configurable: true,
+    writable: true,
+  });
+  return host;
+}
+
+afterEach(() => {
+  for (const [key, desc] of savedGlobals.entries()) {
+    if (desc === undefined) {
+      delete (globalThis as Record<string, unknown>)[key];
+    } else {
+      Object.defineProperty(globalThis, key, desc);
+    }
+  }
+  savedGlobals.clear();
+  vi.restoreAllMocks();
+});
+
+function createBootedScene(): SceneInternals {
+  const host = installHeadlessGlobals();
+  const scene = new ExploreScene({
+    uiContainer: host as unknown as HTMLElement,
+  }) as unknown as SceneInternals;
+  scene.create();
+  return scene;
+}
+
+function makeUnit(overrides: Partial<UnitView> = {}): UnitView {
+  return {
+    instanceId: 'a0',
+    speciesId: 'echo_eave',
+    name: '檐鸣兽',
+    clan: 'echo',
+    element: 'metal',
+    side: 'ally',
+    row: 'front',
+    hp: 90,
+    maxHp: 100,
+    shield: 0,
+    weakness: 0,
+    hostility: 0,
+    charge: 0,
+    maxCharge: null,
+    spd: 12,
+    affixes: [],
+    statuses: [],
+    isActive: true,
+    isBoss: false,
+    ...overrides,
+  };
+}
+
+function makeBossStage(overrides: Partial<BossStageHudView> = {}): BossStageHudView {
+  return {
+    archetypeId: 'f3_abyss',
+    bossName: '蚀渊兽',
+    bossTitle: '沉渊古主',
+    clan: 'corrode',
+    element: 'water',
+    hp: 240,
+    maxHp: 300,
+    shield: 0,
+    phase: 1,
+    maxPhases: 2,
+    phaseTitle: '水瘴涌渊',
+    phaseThresholdsBp: [5500],
+    weakness: 0,
+    enrageStacks: 0,
+    effectiveHostility: 25,
+    statuses: [],
+    charge: null,
+    intentSummary: null,
+    ...overrides,
+  };
+}
+
+function makeBattleView(overrides: Partial<BattleView> = {}): BattleView {
+  return {
+    turn: 2,
+    isBoss: false,
+    allies: [
+      makeUnit({
+        instanceId: 'a0',
+        speciesId: 'echo_eave',
+        name: '檐鸣兽',
+        clan: 'echo',
+        element: 'metal',
+        side: 'ally',
+        row: 'front',
+        isActive: true,
+      }),
+      makeUnit({
+        instanceId: 'a1',
+        speciesId: 'ember_candle',
+        name: '烛烬兽',
+        clan: 'ember',
+        element: 'fire',
+        side: 'ally',
+        row: 'back',
+        isActive: false,
+      }),
+    ],
+    foes: [
+      makeUnit({
+        instanceId: 'f0',
+        speciesId: 'corrode_moss',
+        name: '苔蚀兽',
+        clan: 'corrode',
+        element: 'wood',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+      }),
+    ],
+    activeSkills: [],
+    binding: null,
+    recentEvents: [],
+    ...overrides,
+  };
+}
+
+function makeBossBattleView(overrides: Partial<BattleView> = {}): BattleView {
+  return makeBattleView({
+    isBoss: true,
+    foes: [
+      makeUnit({
+        instanceId: 'boss_0',
+        speciesId: 'corrode_abyss',
+        name: '蚀渊兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        hp: 220,
+        maxHp: 300,
+        isActive: true,
+        isBoss: true,
+      }),
+    ],
+    bossStage: makeBossStage(),
+    ...overrides,
+  });
+}
+
+function makeRunBase(seed: number): RunState {
+  return createRun(seed, {
+    starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'ember_candle' }],
+    content: CONTENT_PACK,
+  });
+}
+
+// =============================================================================
+// 0. R3 Finding #4 — Zero-Alloc scratchAudioMixer in createLiveViewModelSource
+// =============================================================================
+
+describe('Wave 2A [0] — R3 Finding #4: zero-alloc scratchAudioMixer reuse', () => {
+  it('mutates and returns the exact same scratchAudioMixer object reference across steady snapshots while propagating volume updates', () => {
+    const scene = createBootedScene();
+    try {
+      const scratchRef = scene.scratchAudioMixer;
+      expect(scratchRef).toEqual({
+        masterVolume: DEFAULT_AUDIO_PREFERENCES.masterVolume,
+        sfxVolume: DEFAULT_AUDIO_PREFERENCES.sfxVolume,
+        ambienceVolume: DEFAULT_AUDIO_PREFERENCES.ambienceVolume,
+      });
+
+      const snap1 = scene.vmSource.getSnapshot();
+      const snap2 = scene.vmSource.getSnapshot();
+      expect(snap2).toBe(snap1);
+      expect(scene.scratchAudioMixer).toBe(scratchRef);
+      expect(snap1.audioMixer).toEqual({
+        masterVolume: DEFAULT_AUDIO_PREFERENCES.masterVolume,
+        sfxVolume: DEFAULT_AUDIO_PREFERENCES.sfxVolume,
+        ambienceVolume: DEFAULT_AUDIO_PREFERENCES.ambienceVolume,
+      });
+
+      scene.audio.setMasterVolume(0.65);
+      scene.audio.setSfxVolume(0.4);
+      scene.audio.setAmbienceVolume(0.8);
+
+      const snap3 = scene.vmSource.getSnapshot();
+      const snap4 = scene.vmSource.getSnapshot();
+      expect(snap3).not.toBe(snap1);
+      expect(snap4).toBe(snap3);
+      expect(scene.scratchAudioMixer).toBe(scratchRef);
+      expect(scratchRef.masterVolume).toBeCloseTo(0.65, 6);
+      expect(scratchRef.sfxVolume).toBeCloseTo(0.4, 6);
+      expect(scratchRef.ambienceVolume).toBeCloseTo(0.8, 6);
+      expect(snap3.audioMixer).toEqual<AudioMixerView>({
+        masterVolume: 0.65,
+        sfxVolume: 0.4,
+        ambienceVolume: 0.8,
+      });
+
+      // Partial audio stub without volume getters still falls back cleanly on same scratch ref
+      const origAudio = scene.audio;
+      scene.audio = {} as unknown as NightcodexAudio;
+      try {
+        const snapFallback = scene.vmSource.getSnapshot();
+        expect(scene.scratchAudioMixer).toBe(scratchRef);
+        expect(snapFallback.audioMixer).toEqual({
+          masterVolume: DEFAULT_AUDIO_PREFERENCES.masterVolume,
+          sfxVolume: DEFAULT_AUDIO_PREFERENCES.sfxVolume,
+          ambienceVolume: DEFAULT_AUDIO_PREFERENCES.ambienceVolume,
+        });
+      } finally {
+        scene.audio = origAudio;
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 1. Hook 1 — phase_changed (victory / gameover) + Floor-5 boss_defeated
+// =============================================================================
+
+describe('Wave 2A [1] — Hook 1: phase_changed & Floor-5 boss_defeated climax audio', () => {
+  it('layers playVictoryFanfare({ isFinalBoss: true, delaySec }) alongside unlock-chime on Floor-5 boss_defeated and deduplicates same-step victory phase_changed', () => {
+    const scene = createBootedScene();
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const victorySpy = vi.spyOn(scene.audio, 'playVictoryFanfare');
+      const defeatSpy = vi.spyOn(scene.audio, 'playDefeatStinger');
+      const runBase = makeRunBase(2101);
+
+      const bossBattle = makeBossBattleView({
+        recentEvents: [
+          {
+            id: 'sim_10_0',
+            kind: 'hit',
+            sourceId: 'boss_0',
+            targetId: 'a0',
+            value: 10,
+            effectiveness: 'neutral',
+            label: '10',
+          },
+          {
+            id: 'sim_10_1',
+            kind: 'hit',
+            sourceId: 'a0',
+            targetId: 'boss_0',
+            value: 60,
+            effectiveness: 'advantage',
+            label: '60',
+          },
+        ],
+      });
+      scene.battleOutroView = bossBattle;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 10,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'victory',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'boss_0',
+              targetUid: 'a0',
+              skillId: 'corrode_spores',
+              damage: 10,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'boss_0',
+              skillId: 'echo_bell',
+              damage: 60,
+              relation: 'advantage',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            { type: 'unit_fainted', uid: 'boss_0', side: 'enemy' },
+            {
+              type: 'boss_defeated',
+              bossUid: 'boss_0',
+              archetypeId: 'f5_abyss_fume',
+              floor: 5,
+              finalPhase: 3,
+              outcome: 'slain',
+              partyHealAmount: 0,
+              relicRewardGranted: false,
+            },
+            { type: 'phase_changed', from: 'battle', to: 'victory' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'victory', battle: null },
+        bossBattle,
+      );
+
+      // Existing unlock-chime spy contract remains verbatim
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime', { delaySec: 0.235 });
+      // Layered final-boss victory fanfare fires ONCE even with phase_changed('victory') in same step
+      expect(victorySpy).toHaveBeenCalledTimes(1);
+      expect(victorySpy).toHaveBeenCalledWith({ isFinalBoss: true, delaySec: 0.235 });
+      expect(defeatSpy).not.toHaveBeenCalled();
+
+      // Floor-3 boss_defeated MUST NOT fire playVictoryFanfare (keeps unlock-chime only)
+      cueSpy.mockClear();
+      victorySpy.mockClear();
+      scene.battleOutroView = bossBattle;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 11,
+          floor: 3,
+          maxFloors: 5,
+          phase: 'explore',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'boss_defeated',
+              bossUid: 'boss_0',
+              archetypeId: 'f3_abyss',
+              floor: 3,
+              finalPhase: 2,
+              outcome: 'slain',
+              partyHealAmount: 24,
+              relicRewardGranted: false,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'explore', battle: null },
+        bossBattle,
+      );
+
+      expect(cueSpy).toHaveBeenCalledWith('unlock-chime');
+      expect(victorySpy).not.toHaveBeenCalled();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('plays standard playVictoryFanfare() on standalone victory phase_changed and playDefeatStinger with synced delaySec on gameover without polluting playCue', () => {
+    const scene = createBootedScene();
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const victorySpy = vi.spyOn(scene.audio, 'playVictoryFanfare');
+      const defeatSpy = vi.spyOn(scene.audio, 'playDefeatStinger');
+      const runBase = makeRunBase(2102);
+
+      // (a) Standalone explore -> victory (with duplicate phase_changed deduped to once)
+      scene.battleOutroView = null;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 20,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'victory',
+          battle: null,
+          lastEvents: [
+            { type: 'phase_changed', from: 'explore', to: 'victory' },
+            { type: 'phase_changed', from: 'explore', to: 'victory' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'victory', battle: null },
+        null,
+      );
+      expect(victorySpy).toHaveBeenCalledTimes(1);
+      expect(victorySpy.mock.calls[0]?.[0]).toBeUndefined();
+      expect(defeatSpy).not.toHaveBeenCalled();
+
+      // (b) Immediate gameover without battle delay -> playDefeatStinger(undefined), zero playCue noise
+      cueSpy.mockClear();
+      victorySpy.mockClear();
+      defeatSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 21,
+          phase: 'gameover',
+          battle: null,
+          lastEvents: [
+            { type: 'phase_changed', from: 'explore', to: 'gameover' },
+            { type: 'phase_changed', from: 'explore', to: 'gameover' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'gameover', battle: null },
+        null,
+      );
+      expect(defeatSpy).toHaveBeenCalledTimes(1);
+      expect(defeatSpy).toHaveBeenCalledWith(undefined);
+      expect(cueSpy).not.toHaveBeenCalled();
+
+      // (c) Battle gameover after beat-1 lethal blow -> playDefeatStinger({ delaySec: 0.235 }), zero boss-gong/unit-swap
+      cueSpy.mockClear();
+      defeatSpy.mockClear();
+      const lethalBattle = makeBattleView({
+        recentEvents: [
+          {
+            id: 'sim_22_0',
+            kind: 'hit',
+            sourceId: 'a0',
+            targetId: 'f0',
+            value: 12,
+            effectiveness: 'neutral',
+            label: '12',
+          },
+          {
+            id: 'sim_22_1',
+            kind: 'hit',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 95,
+            effectiveness: 'neutral',
+            label: '95',
+          },
+        ],
+      });
+      scene.battleOutroView = lethalBattle;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 22,
+          phase: 'gameover',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'f0',
+              skillId: 'echo_bell',
+              damage: 12,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'corrode_spores',
+              damage: 95,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            { type: 'unit_fainted', uid: 'a0', side: 'player' },
+            { type: 'phase_changed', from: 'battle', to: 'gameover' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'gameover', battle: null },
+        lethalBattle,
+      );
+      expect(defeatSpy).toHaveBeenCalledTimes(1);
+      expect(defeatSpy).toHaveBeenCalledWith({ delaySec: 0.235 });
+      const cuesPlayed = cueSpy.mock.calls.map(([cue]) => cue);
+      expect(cuesPlayed).not.toContain('boss-gong');
+      expect(cuesPlayed).not.toContain('unit-swap');
+      expect(cuesPlayed).not.toContain('unlock-chime');
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 2. Hook 2 — Non-Boss Positive Shield Delta (playShieldGainSfx)
+// =============================================================================
+
+describe('Wave 2A [2] — Hook 2: non-boss positive shield delta -> playShieldGainSfx', () => {
+  it('fires playShieldGainSfx on pure shield skills with empty recentEvents without tripping beginTurnStep, clearPendingBossCeremonies, or playedBattleAudio', () => {
+    const scene = createBootedScene();
+    try {
+      const shieldSpy = vi.spyOn(scene.audio, 'playShieldGainSfx');
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const beginTurnSpy = vi.spyOn(scene.vfx, 'beginTurnStep');
+      const clearBossSpy = vi.spyOn(scene, 'clearPendingBossCeremonies');
+      const runBase = makeRunBase(2201);
+
+      const prevBattle = makeBattleView({
+        allies: [
+          makeUnit({ instanceId: 'a0', element: 'earth', shield: 0 }),
+          makeUnit({ instanceId: 'a1', element: 'fire', row: 'back', isActive: false, shield: 0 }),
+        ],
+        recentEvents: [],
+      });
+      const nextBattle = makeBattleView({
+        allies: [
+          makeUnit({ instanceId: 'a0', element: 'earth', shield: 18 }),
+          makeUnit({ instanceId: 'a1', element: 'fire', row: 'back', isActive: false, shield: 12 }),
+        ],
+        recentEvents: [],
+      });
+
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 30,
+          phase: 'battle',
+          lastEvents: [{ type: 'active_switched', fromIndex: 0, toIndex: 1 }],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: nextBattle },
+        prevBattle,
+      );
+
+      // Fires at most ONCE even though both a0 and a1 gained shield
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      expect(shieldSpy).toHaveBeenCalledWith({ element: 'earth' });
+      // Strictly gated on hasBattleUnitEvents === false:
+      expect(beginTurnSpy).not.toHaveBeenCalled();
+      expect(clearBossSpy).not.toHaveBeenCalled();
+      // playedBattleAudio stayed false, so active_switched unit-swap still played
+      expect(cueSpy).toHaveBeenCalledWith('unit-swap', { element: 'fire' });
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('tracks beat-delayed actor motionDelayMs (sourceId and swap targetId) and excludes Turn-0, summoned adds, bosses, non-positive deltas, and gameover', () => {
+    const scene = createBootedScene();
+    try {
+      const shieldSpy = vi.spyOn(scene.audio, 'playShieldGainSfx');
+      const runBase = makeRunBase(2202);
+
+      // (a) Beat-1 enemy attack+shield skill -> delaySec: 0.2 from sourceId 'f0'
+      const prevBeat1 = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', shield: 0 })],
+      });
+      const nextBeat1 = makeBattleView({
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', shield: 14 })],
+        recentEvents: [
+          {
+            id: 'sim_31_0',
+            kind: 'hit',
+            sourceId: 'a0',
+            targetId: 'f0',
+            value: 10,
+            effectiveness: 'neutral',
+            label: '10',
+          },
+          {
+            id: 'sim_31_1',
+            kind: 'hit',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 8,
+            effectiveness: 'neutral',
+            label: '8',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 31, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextBeat1 },
+        prevBeat1,
+      );
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      expect(shieldSpy).toHaveBeenCalledWith({ element: 'wood', delaySec: 0.2 });
+
+      // (b) Beat-1 swap-triggered shield -> tracks battleEv.targetId ('a1') delaySec: 0.2
+      shieldSpy.mockClear();
+      const prevSwap = makeBattleView({
+        allies: [
+          makeUnit({ instanceId: 'a0', element: 'metal', shield: 0, isActive: true, row: 'front' }),
+          makeUnit({ instanceId: 'a1', element: 'fire', shield: 0, isActive: false, row: 'back' }),
+        ],
+      });
+      const nextSwap = makeBattleView({
+        allies: [
+          makeUnit({ instanceId: 'a1', element: 'fire', shield: 16, isActive: true, row: 'front' }),
+          makeUnit({ instanceId: 'a0', element: 'metal', shield: 0, isActive: false, row: 'back' }),
+        ],
+        recentEvents: [
+          {
+            id: 'sim_32_0',
+            kind: 'hit',
+            sourceId: 'f0',
+            targetId: 'a0',
+            value: 8,
+            effectiveness: 'neutral',
+            label: '8',
+          },
+          {
+            id: 'sim_32_1',
+            kind: 'swap',
+            sourceId: 'a0',
+            targetId: 'a1',
+            value: null,
+            effectiveness: null,
+            label: '换阵',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 32, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextSwap },
+        prevSwap,
+      );
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      expect(shieldSpy).toHaveBeenCalledWith({ element: 'fire', delaySec: 0.2 });
+
+      // (c) Turn-0 battle start (prevBattleView === null) -> excluded
+      shieldSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 33, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextBeat1 },
+        null,
+      );
+      expect(shieldSpy).not.toHaveBeenCalled();
+
+      // (d) Summoned mid-battle add with shield (not in prevBattleView) -> excluded
+      shieldSpy.mockClear();
+      const nextWithSummon = makeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', shield: 0 }),
+          makeUnit({
+            instanceId: 'summon_1',
+            side: 'foe',
+            row: 'back',
+            isActive: false,
+            element: 'earth',
+            shield: 20,
+          }),
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 34, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextWithSummon },
+        prevBeat1,
+      );
+      expect(shieldSpy).not.toHaveBeenCalled();
+
+      // (e) Boss shield gain excluded via isBoss flag AND via boss_charge_started / boss_phase_changed
+      shieldSpy.mockClear();
+      const prevBoss = makeBossBattleView({
+        foes: [
+          makeUnit({
+            instanceId: 'boss_0',
+            side: 'foe',
+            element: 'water',
+            shield: 0,
+            isBoss: true,
+          }),
+        ],
+      });
+      const nextBoss = makeBossBattleView({
+        foes: [
+          makeUnit({
+            instanceId: 'boss_0',
+            side: 'foe',
+            element: 'water',
+            shield: 48,
+            isBoss: true,
+          }),
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 35,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'boss_charge_started',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_deluge',
+              element: 'water',
+              remainingTurns: 1,
+              shieldGained: 48,
+              interruptKinds: ['shield_break'],
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: nextBoss },
+        prevBoss,
+      );
+      expect(shieldSpy).not.toHaveBeenCalled();
+
+      // Boss excluded via boss_phase_changed even if UnitView lacked isBoss flag
+      shieldSpy.mockClear();
+      const prevUnmarkedBoss = makeBattleView({
+        foes: [makeUnit({ instanceId: 'boss_unmarked', side: 'foe', element: 'fire', shield: 0 })],
+      });
+      const nextUnmarkedBoss = makeBattleView({
+        foes: [makeUnit({ instanceId: 'boss_unmarked', side: 'foe', element: 'fire', shield: 40 })],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 36,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'boss_phase_changed',
+              bossUid: 'boss_unmarked',
+              archetypeId: 'f3_kiln',
+              fromPhase: 1,
+              toPhase: 2,
+              shieldGained: 40,
+              spdDelta: 5,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: nextUnmarkedBoss },
+        prevUnmarkedBoss,
+      );
+      expect(shieldSpy).not.toHaveBeenCalled();
+
+      // (f) Decreased shield and gameover phase -> excluded
+      shieldSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 37, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: prevBeat1 },
+        nextBeat1,
+      );
+      expect(shieldSpy).not.toHaveBeenCalled();
+
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 38, phase: 'gameover', lastEvents: [] },
+        { ...scene.currentVm, phase: 'gameover', battle: nextBeat1 },
+        prevBeat1,
+      );
+      expect(shieldSpy).not.toHaveBeenCalled();
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 3. Hook 3 — ember Self-Buff (playBuffGainSfx) vs Debuffs & Deferred Flush
+// =============================================================================
+
+describe('Wave 2A [3] — Hook 3: ember buff -> playBuffGainSfx, dedup independence & deferred wave flush', () => {
+  it('routes ember status_applied to playBuffGainSfx without suppressing same-beat vulnerable/seal debuffs, deduplicates duplicate ember, and keeps all debuffs on playBattleEvent', () => {
+    const scene = createBootedScene();
+    try {
+      const buffSpy = vi.spyOn(scene.audio, 'playBuffGainSfx');
+      const battleEvSpy = vi.spyOn(scene.audio, 'playBattleEvent');
+      const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+      const runBase = makeRunBase(2301);
+
+      const simEvents: SimEvent[] = [
+        { type: 'status_applied', targetUid: 'f0', statusId: 'vulnerable', stacks: 1 },
+        { type: 'status_applied', targetUid: 'a1', statusId: 'ember', stacks: 1 },
+        { type: 'status_applied', targetUid: 'a1', statusId: 'ember', stacks: 1 },
+        { type: 'status_applied', targetUid: 'f0', statusId: 'seal', stacks: 1 },
+      ];
+      const recentEvents: BattleEventView[] = [
+        {
+          id: 'sim_40_0',
+          kind: 'weakness_add',
+          sourceId: null,
+          targetId: 'f0',
+          value: 1,
+          effectiveness: null,
+          label: '易伤 +1',
+        },
+        {
+          id: 'sim_40_1',
+          kind: 'weakness_add',
+          sourceId: null,
+          targetId: 'a1',
+          value: 1,
+          effectiveness: null,
+          label: '烬 +1',
+        },
+        {
+          id: 'sim_40_2',
+          kind: 'weakness_add',
+          sourceId: null,
+          targetId: 'a1',
+          value: 1,
+          effectiveness: null,
+          label: '烬 +1',
+        },
+        {
+          id: 'sim_40_3',
+          kind: 'weakness_add',
+          sourceId: null,
+          targetId: 'f0',
+          value: 1,
+          effectiveness: null,
+          label: '印 +1',
+        },
+      ];
+      const battle = makeBattleView({ recentEvents });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 40, phase: 'battle', lastEvents: simEvents },
+        { ...scene.currentVm, phase: 'battle', battle },
+        battle,
+      );
+
+      // Duplicate ember on same beat deduplicated to ONCE, routed to playBuffGainSfx with fire element
+      expect(buffSpy).toHaveBeenCalledTimes(1);
+      expect(buffSpy).toHaveBeenCalledWith({ statusId: 'ember', element: 'fire' });
+
+      // Both vulnerable ('易伤 +1') and seal ('印 +1') stayed on playBattleEvent (never swallowed by ember!)
+      const battleEvLabels = battleEvSpy.mock.calls.map(([ev]) => (ev as BattleEventView).label);
+      expect(battleEvLabels).toEqual(['易伤 +1', '印 +1']);
+
+      // VFX still triggered for all 4 events including ember
+      expect(vfxSpy).toHaveBeenCalledTimes(4);
+
+      // Debuff verification: charge_lock, weakness, corrode, and label-only '烬 +2' fallback
+      buffSpy.mockClear();
+      battleEvSpy.mockClear();
+      const debuffBattle = makeBattleView({
+        recentEvents: [
+          {
+            id: 'sim_41_0',
+            kind: 'weakness_add',
+            sourceId: null,
+            targetId: 'f0',
+            value: 1,
+            effectiveness: null,
+            label: '封能 +1',
+          },
+          {
+            id: 'sim_41_1',
+            kind: 'weakness_add',
+            sourceId: null,
+            targetId: 'f0',
+            value: 1,
+            effectiveness: null,
+            label: '蚀 +1',
+          },
+          {
+            id: 'synthetic_ember_only',
+            kind: 'weakness_add',
+            sourceId: null,
+            targetId: 'a1',
+            value: 2,
+            effectiveness: null,
+            label: ' 烬 +2',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 41,
+          phase: 'battle',
+          lastEvents: [
+            { type: 'status_applied', targetUid: 'f0', statusId: 'charge_lock', stacks: 1 },
+            { type: 'status_applied', targetUid: 'f0', statusId: 'corrode', stacks: 1 },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: debuffBattle },
+        debuffBattle,
+      );
+      expect(buffSpy).toHaveBeenCalledTimes(1);
+      expect(buffSpy).toHaveBeenCalledWith({ statusId: 'ember', element: 'fire' });
+      expect(battleEvSpy).toHaveBeenCalledTimes(1);
+      expect((battleEvSpy.mock.calls[0]?.[0] as BattleEventView).label).toBe('封能 +1');
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('queues ember buff into deferred beat audio during AoE/multi-hit deferred beats and flushes via playBuffGainSfx', () => {
+    const scene = createBootedScene();
+    try {
+      const callOrder: string[] = [];
+      const buffSpy = vi.spyOn(scene.audio, 'playBuffGainSfx').mockImplementation(() => {
+        callOrder.push('playBuffGainSfx');
+        return true;
+      });
+      const elemSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx').mockImplementation(() => {
+        callOrder.push('playElementalCombatSfx');
+        return true;
+      });
+      const battleEvSpy = vi.spyOn(scene.audio, 'playBattleEvent');
+      const origFlush = scene.flushDeferredAoeWaveSfx.bind(scene);
+      const flushSpy = vi.spyOn(scene, 'flushDeferredAoeWaveSfx').mockImplementation(() => {
+        callOrder.push('flush:begin');
+        origFlush();
+        callOrder.push('flush:end');
+      });
+      const runBase = makeRunBase(2302);
+
+      // Select a real AoE skill from CONTENT_PACK; in reducedStimulus calm mode, 2 AoE hits defer the beat
+      const vfxCatalog = buildSkillVfxCatalog(CONTENT_PACK.skills);
+      const aoeProfile = Array.from(vfxCatalog.values()).find((p) => p.isAoe);
+      expect(aoeProfile).toBeDefined();
+      const skillId = aoeProfile!.skillId;
+      scene.reducedStimulus = true;
+
+      const simEvents: SimEvent[] = [
+        {
+          type: 'attack_resolved',
+          actorUid: 'a1',
+          targetUid: 'f0',
+          skillId,
+          damage: 10,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        {
+          type: 'attack_resolved',
+          actorUid: 'a1',
+          targetUid: 'f1',
+          skillId,
+          damage: 14,
+          relation: 'advantage',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        { type: 'status_applied', targetUid: 'a1', statusId: 'ember', stacks: 1 },
+      ];
+      const battle = makeBattleView({
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', row: 'front', element: 'wood' }),
+          makeUnit({ instanceId: 'f1', side: 'foe', row: 'back', isActive: false, element: 'earth' }),
+        ],
+        recentEvents: [
+          {
+            id: 'sim_42_0',
+            kind: 'hit',
+            sourceId: 'a1',
+            targetId: 'f0',
+            value: 10,
+            effectiveness: 'neutral',
+            label: '10',
+          },
+          {
+            id: 'sim_42_1',
+            kind: 'hit',
+            sourceId: 'a1',
+            targetId: 'f1',
+            value: 14,
+            effectiveness: 'advantage',
+            label: '14',
+          },
+          {
+            id: 'sim_42_2',
+            kind: 'weakness_add',
+            sourceId: null,
+            targetId: 'a1',
+            value: 1,
+            effectiveness: null,
+            label: '烬 +1',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 42, phase: 'battle', lastEvents: simEvents },
+        { ...scene.currentVm, phase: 'battle', battle },
+        battle,
+      );
+
+      expect(flushSpy).toHaveBeenCalled();
+      expect(elemSpy).toHaveBeenCalledTimes(1);
+      expect(buffSpy).toHaveBeenCalledTimes(1);
+      expect(buffSpy).toHaveBeenCalledWith({ statusId: 'ember', element: 'fire' });
+      expect(battleEvSpy).not.toHaveBeenCalled();
+      // Prove playBuffGainSfx was dispatched INSIDE flushDeferredAoeWaveSfx (after elemental priority 0)
+      expect(callOrder).toEqual([
+        'flush:begin',
+        'playElementalCombatSfx',
+        'playBuffGainSfx',
+        'flush:end',
+      ]);
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 4. Hook 4 — Layered Boss Cues (Charge / Element Shift / Interrupt Payoff)
+// =============================================================================
+
+describe('Wave 2A [4] — Hook 4: layered boss charge, element shift & interrupt payoff cues', () => {
+  it('layers playBossChargeSfx and playBossElementShiftSfx (using toElement) even when boss_phase_changed already played boss-gong', () => {
+    const scene = createBootedScene();
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const chargeSpy = vi.spyOn(scene.audio, 'playBossChargeSfx');
+      const shiftSpy = vi.spyOn(scene.audio, 'playBossElementShiftSfx');
+      const runBase = makeRunBase(2401);
+
+      // (a) Combined boss_phase_changed + boss_element_shifted + boss_charge_started on Beat 1
+      const beat1BossBattle = makeBossBattleView({
+        recentEvents: [
+          {
+            id: 'sim_50_0',
+            kind: 'hit',
+            sourceId: 'boss_0',
+            targetId: 'a0',
+            value: 12,
+            effectiveness: 'neutral',
+            label: '12',
+          },
+          {
+            id: 'sim_50_1',
+            kind: 'hit',
+            sourceId: 'a0',
+            targetId: 'boss_0',
+            value: 34,
+            effectiveness: 'advantage',
+            label: '34',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 50,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'boss_0',
+              targetUid: 'a0',
+              skillId: 'corrode_spores',
+              damage: 12,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'boss_0',
+              skillId: 'echo_bell',
+              damage: 34,
+              relation: 'advantage',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'boss_phase_changed',
+              bossUid: 'boss_0',
+              archetypeId: 'f5_abyss_fume',
+              fromPhase: 1,
+              toPhase: 2,
+              shieldGained: 40,
+              spdDelta: 6,
+            },
+            {
+              type: 'boss_element_shifted',
+              bossUid: 'boss_0',
+              fromElement: 'water',
+              toElement: 'wood',
+              phase: 2,
+            },
+            {
+              type: 'boss_charge_started',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_fume_cataclysm',
+              element: 'wood',
+              remainingTurns: 1,
+              shieldGained: 52,
+              interruptKinds: ['shield_break'],
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: beat1BossBattle },
+        beat1BossBattle,
+      );
+
+      // Existing boss-gong fires ONCE (deduped across phase + shift + charge)
+      const gongCalls = cueSpy.mock.calls.filter(([cue]) => cue === 'boss-gong');
+      expect(gongCalls).toHaveLength(1);
+      expect(gongCalls[0]?.[1]).toEqual({ delaySec: 0.2 });
+
+      // Both layered boss cues STILL fire even though playedBossGong was already true!
+      expect(shiftSpy).toHaveBeenCalledTimes(1);
+      expect(shiftSpy).toHaveBeenCalledWith({ toElement: 'wood', delaySec: 0.2 });
+      expect(chargeSpy).toHaveBeenCalledTimes(1);
+      expect(chargeSpy).toHaveBeenCalledWith({ element: 'wood', delaySec: 0.2 });
+
+      // (b) Standalone boss_charge_started with prototype-key element safely omits element
+      cueSpy.mockClear();
+      chargeSpy.mockClear();
+      shiftSpy.mockClear();
+      const beat0Battle = makeBossBattleView({ recentEvents: [] });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 51,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'boss_charge_started',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_deluge',
+              element: 'constructor' as unknown as 'water',
+              remainingTurns: 1,
+              shieldGained: 20,
+              interruptKinds: ['shield_break'],
+            },
+            {
+              type: 'boss_element_shifted',
+              bossUid: 'boss_0',
+              fromElement: 'water',
+              toElement: '__proto__' as unknown as 'fire',
+              phase: 2,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: beat0Battle },
+        beat0Battle,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('boss-gong');
+      expect(chargeSpy).toHaveBeenCalledTimes(1);
+      expect(chargeSpy.mock.calls[0]?.[0]).toBeUndefined();
+      expect(shiftSpy).toHaveBeenCalledTimes(1);
+      expect(shiftSpy.mock.calls[0]?.[0]).toBeUndefined();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('layers playBossInterruptPayoffSfx on BOTH shield-break interrupts (playedShieldBreakInStep=true) and weakness interrupts (playedShieldBreakInStep=false), while respecting gameover suppression', () => {
+    const scene = createBootedScene();
+    try {
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const interruptSpy = vi.spyOn(scene.audio, 'playBossInterruptPayoffSfx');
+      const chargeSpy = vi.spyOn(scene.audio, 'playBossChargeSfx');
+      const shiftSpy = vi.spyOn(scene.audio, 'playBossElementShiftSfx');
+      const runBase = makeRunBase(2402);
+
+      // (a) Shield-break interrupt: recentEvents already emitted shield_break -> playedShieldBreakInStep=true
+      const shieldBreakBattle = makeBossBattleView({
+        recentEvents: [
+          {
+            id: 'sim_60_0',
+            kind: 'hit',
+            sourceId: 'boss_0',
+            targetId: 'a0',
+            value: 10,
+            effectiveness: 'neutral',
+            label: '10',
+          },
+          {
+            id: 'sim_60_1',
+            kind: 'hit',
+            sourceId: 'a0',
+            targetId: 'boss_0',
+            value: 30,
+            effectiveness: 'advantage',
+            label: '30',
+          },
+          {
+            id: 'sim_60_2',
+            kind: 'shield_break',
+            sourceId: null,
+            targetId: 'boss_0',
+            value: null,
+            effectiveness: null,
+            label: '破盾',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 60,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'boss_0',
+              targetUid: 'a0',
+              skillId: 'corrode_spores',
+              damage: 10,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'boss_0',
+              skillId: 'echo_bell',
+              damage: 30,
+              relation: 'advantage',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            { type: 'shield_broken', targetUid: 'boss_0' },
+            {
+              type: 'boss_charge_interrupted',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_deluge',
+              reason: 'shield_break',
+              selfDamage: 18,
+              weaknessApplied: 1,
+              vulnerableApplied: 1,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: shieldBreakBattle },
+        shieldBreakBattle,
+      );
+
+      // shield-break cue came from playBattleEvent once (NOT duplicated in case 'boss_charge_interrupted')
+      const shieldBreakCueCalls = cueSpy.mock.calls.filter(([cue]) => cue === 'shield-break');
+      expect(shieldBreakCueCalls).toHaveLength(1);
+      // playBossInterruptPayoffSfx STILL fired unconditionally with boss element & beat-1 delay!
+      expect(interruptSpy).toHaveBeenCalledTimes(1);
+      expect(interruptSpy).toHaveBeenCalledWith({ element: 'water', delaySec: 0.2 });
+
+      // (b) Non-shield weakness interrupt (playedShieldBreakInStep=false) -> BOTH shield-break cue AND interrupt payoff fire!
+      cueSpy.mockClear();
+      interruptSpy.mockClear();
+      const weaknessInterruptBattle = makeBossBattleView({
+        foes: [
+          makeUnit({
+            instanceId: 'boss_0',
+            side: 'foe',
+            element: 'earth',
+            isBoss: true,
+          }),
+        ],
+        bossStage: makeBossStage({ archetypeId: 'f3_kiln', element: 'earth' }),
+        recentEvents: [
+          {
+            id: 'sim_61_0',
+            kind: 'weakness_add',
+            sourceId: 'a0',
+            targetId: 'boss_0',
+            value: 2,
+            effectiveness: null,
+            label: '虚弱 +2',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 61,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'boss_charge_interrupted',
+              bossUid: 'boss_0',
+              ultimateId: 'kiln_inferno',
+              reason: 'min_weakness',
+              selfDamage: 20,
+              weaknessApplied: 0,
+              vulnerableApplied: 2,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: weaknessInterruptBattle },
+        weaknessInterruptBattle,
+      );
+      expect(cueSpy).toHaveBeenCalledWith('shield-break', { element: 'earth' });
+      expect(interruptSpy).toHaveBeenCalledTimes(1);
+      expect(interruptSpy).toHaveBeenCalledWith({ element: 'earth' });
+
+      // (c) Gameover suppresses all 3 layered boss cues
+      interruptSpy.mockClear();
+      chargeSpy.mockClear();
+      shiftSpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 62,
+          phase: 'gameover',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'boss_charge_started',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_deluge',
+              element: 'water',
+              remainingTurns: 1,
+              shieldGained: 20,
+              interruptKinds: ['shield_break'],
+            },
+            {
+              type: 'boss_element_shifted',
+              bossUid: 'boss_0',
+              fromElement: 'water',
+              toElement: 'fire',
+              phase: 2,
+            },
+            {
+              type: 'boss_charge_interrupted',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_deluge',
+              reason: 'shield_break',
+              selfDamage: 12,
+              weaknessApplied: 1,
+              vulnerableApplied: 1,
+            },
+            { type: 'phase_changed', from: 'battle', to: 'gameover' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'gameover', battle: null },
+        shieldBreakBattle,
+      );
+      expect(chargeSpy).not.toHaveBeenCalled();
+      expect(shiftSpy).not.toHaveBeenCalled();
+      expect(interruptSpy).not.toHaveBeenCalled();
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 5. Partial Audio Stubs & R74 Null/Malformed Input Resilience
+// =============================================================================
+
+describe('Wave 2A [5] — Partial audio stubs & R74 null/malformed input guards', () => {
+  it('never throws when scene.audio is a minimal stub lacking all Wave 2A methods or when battle/event structures contain null/undefined fields', () => {
+    const scene = createBootedScene();
+    try {
+      const origAudio = scene.audio;
+      const runBase = makeRunBase(2501);
+      scene.audio = {
+        setReducedStimulus: () => {},
+        playCue: () => true,
+        playBattleEvent: () => true,
+        playElementalCombatSfx: () => true,
+        isMuted: () => false,
+      } as unknown as NightcodexAudio;
+
+      try {
+        const prevBattle = makeBossBattleView({
+          allies: [makeUnit({ instanceId: 'a0', element: 'metal', shield: 0 })],
+        });
+        const nextBattle = makeBossBattleView({
+          allies: [makeUnit({ instanceId: 'a0', element: 'metal', shield: 15 })],
+          recentEvents: [
+            {
+              id: 'sim_70_0',
+              kind: 'weakness_add',
+              sourceId: null,
+              targetId: 'a0',
+              value: 1,
+              effectiveness: null,
+              label: '烬 +1',
+            },
+          ],
+        });
+
+        expect(() => {
+          scene.triggerFeedbackForStep(
+            {
+              ...runBase,
+              tick: 70,
+              floor: 5,
+              maxFloors: 5,
+              phase: 'battle',
+              lastEvents: [
+                { type: 'status_applied', targetUid: 'a0', statusId: 'ember', stacks: 1 },
+                {
+                  type: 'boss_charge_started',
+                  bossUid: 'boss_0',
+                  ultimateId: 'abyss_deluge',
+                  element: 'water',
+                  remainingTurns: 1,
+                  shieldGained: 20,
+                  interruptKinds: ['shield_break'],
+                },
+                {
+                  type: 'boss_element_shifted',
+                  bossUid: 'boss_0',
+                  fromElement: 'water',
+                  toElement: 'wood',
+                  phase: 2,
+                },
+                {
+                  type: 'boss_charge_interrupted',
+                  bossUid: 'boss_0',
+                  ultimateId: 'abyss_deluge',
+                  reason: 'min_weakness',
+                  selfDamage: 10,
+                  weaknessApplied: 1,
+                  vulnerableApplied: 1,
+                },
+                {
+                  type: 'boss_defeated',
+                  bossUid: 'boss_0',
+                  archetypeId: 'f5_abyss_fume',
+                  floor: 5,
+                  finalPhase: 3,
+                  outcome: 'slain',
+                  partyHealAmount: 0,
+                  relicRewardGranted: false,
+                },
+                { type: 'phase_changed', from: 'battle', to: 'victory' },
+                { type: 'phase_changed', from: 'battle', to: 'gameover' },
+              ],
+            },
+            { ...scene.currentVm, phase: 'battle', battle: nextBattle },
+            prevBattle,
+          );
+        }).not.toThrow();
+
+        // R74 malformed inputs: null recentEvents, null foe entry, non-string instanceId, NaN shield, undefined floor
+        const malformedBattle = {
+          ...makeBossBattleView(),
+          allies: [
+            null,
+            {
+              ...makeUnit({ instanceId: 'a_bad', shield: Number.NaN }),
+              instanceId: undefined,
+            },
+            makeUnit({ instanceId: 'a_nan', shield: Number.NaN }),
+          ],
+          foes: [null],
+          recentEvents: null,
+        } as unknown as BattleView;
+
+        expect(() => {
+          scene.triggerFeedbackForStep(
+            {
+              ...runBase,
+              tick: 71,
+              phase: 'battle',
+              lastEvents: [
+                null,
+                {
+                  type: 'boss_defeated',
+                  bossUid: 'boss_0',
+                  archetypeId: 'f5_abyss_fume',
+                  floor: undefined,
+                  finalPhase: 2,
+                  outcome: 'slain',
+                  partyHealAmount: 10,
+                  relicRewardGranted: false,
+                },
+                {
+                  type: 'boss_charge_interrupted',
+                  bossUid: 'boss_0',
+                  ultimateId: 'abyss_deluge',
+                  reason: 'shield_break',
+                  selfDamage: 8,
+                  weaknessApplied: 0,
+                  vulnerableApplied: 1,
+                },
+              ] as unknown as readonly SimEvent[],
+            },
+            { ...scene.currentVm, phase: 'battle', battle: malformedBattle },
+            undefined as unknown as BattleView | null,
+          );
+        }).not.toThrow();
+      } finally {
+        scene.audio = origAudio;
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+});
