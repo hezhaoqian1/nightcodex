@@ -2195,7 +2195,7 @@ describe('R16 RedTeam R2 parity regressions', () => {
       element: saltSp.element,
       clan: saltSp.clan,
       row: 'back',
-      hp: 11,
+      hp: 14,
       maxHp: 100,
       shield: 0,
       atk: 10,

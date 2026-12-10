@@ -824,4 +824,212 @@ describe('[M2-C] Boss phase transition vs replacement on_enter & enemy EOT statu
     // codex MUST include summoned corrode_silt as seen
     expect(next7.codex.entries['corrode_silt']?.seenCount ?? 0).toBeGreaterThanOrEqual(1);
   });
+
+  it('8. [Audit f2c73365 M2-C P1] flushes boss phase transition after player EOT on_turn_end BEFORE player dischargePendingEcho so pending_echo is not swallowed for 0 damage by P1 HP floor', () => {
+    const wait8 = makeSkill({
+      id: 'test_m2c_wait8',
+      element: 'water',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const playerEotPoke8 = makeSkill({
+      id: 'test_m2c_player_eot_poke8',
+      element: 'earth',
+      trigger: 'on_turn_end',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 50,
+      effects: [{ kind: 'damage', power: 50 }],
+    });
+    const pack8 = withCustomSkills([wait8, playerEotPoke8]);
+
+    const ally8 = makeUnit({
+      uid: 'ally_echo8',
+      speciesId: 'echo_eave',
+      element: 'earth',
+      row: 'front',
+      hp: 200,
+      maxHp: 200,
+      atk: 26,
+      def: 8,
+      spd: 30,
+      statuses: [{ id: 'pending_echo', stacks: 25, duration: 2 }],
+      skillIds: [wait8.id, playerEotPoke8.id],
+    });
+    // Boss maxHp=200, P2 threshold=100, current hp=105 -> player EOT poke clamps Boss to 100!
+    // P2 transition MUST run BEFORE player dischargePendingEcho so echo hits P2's 84 shield (NOT 0 dmg vs P1 floor)!
+    const boss8 = makeUnit({
+      uid: 'boss_abyss_8',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 105,
+      maxHp: 200,
+      shield: 0,
+      def: 6,
+      spd: 5,
+      skillIds: [wait8.id],
+    });
+    const run8 = makeBattleRun({
+      party: [ally8],
+      enemies: [boss8],
+      bossState: makeBossState(boss8.uid, { archetypeId: 'f3_abyss', phase: 1, phaseThresholdsBp: [5000] }),
+    });
+
+    const next8 = step(run8, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack8);
+    const phaseIdx = next8.lastEvents.findIndex(
+      (e) => e.type === 'boss_phase_changed' && e.bossUid === boss8.uid && e.toPhase === 2,
+    );
+    const echoIdx = next8.lastEvents.findIndex(
+      (e) => e.type === 'attack_resolved' && e.actorUid === ally8.uid && e.skillId === 'echo_discharge',
+    );
+    expect(phaseIdx).toBeGreaterThanOrEqual(0);
+    expect(echoIdx).toBeGreaterThan(phaseIdx);
+    const echoEv = next8.lastEvents[echoIdx];
+    if (echoEv?.type === 'attack_resolved') {
+      expect(echoEv.blockedByShield).toBeGreaterThan(0);
+    }
+    const bossAfter8 = next8.battle?.enemies.find((e) => e.uid === boss8.uid);
+    expect(bossAfter8).toBeDefined();
+    expect(bossAfter8!.shield).toBeLessThan(84);
+  });
+
+  it('9. [Audit f2c73365 M2-C P1] flushes boss post-action after enemy EOT on_turn_end BEFORE enemy dischargePendingEcho so killed or P2-cleansed Boss never fires ghost pending_echo', () => {
+    const wait9 = makeSkill({
+      id: 'test_m2c_wait9',
+      element: 'fire',
+      target: 'self',
+      effect: 'heal',
+      power: 0,
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+    });
+    const bossEotPoke9 = makeSkill({
+      id: 'test_m2c_boss_eot_poke9',
+      element: 'fire',
+      trigger: 'on_turn_end',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 25,
+      effects: [{ kind: 'damage', power: 25 }],
+    });
+    const allyCounterLock9 = makeSkill({
+      id: 'test_m2c_ally_counter_lock9',
+      element: 'water',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 5,
+      effects: [
+        { kind: 'damage', power: 5 },
+        { kind: 'apply_status', statusId: 'charge_lock', stacks: 1, target: 'target' },
+      ],
+    });
+    const allyCounterHeavy9 = makeSkill({
+      id: 'test_m2c_ally_counter_heavy9',
+      element: 'earth',
+      trigger: 'on_hit',
+      target: 'enemy_active',
+      effect: 'damage',
+      power: 80,
+      effects: [{ kind: 'damage', power: 80 }],
+    });
+    const pack9 = withCustomSkills([wait9, bossEotPoke9, allyCounterLock9, allyCounterHeavy9]);
+
+    // 9A. Lethal interrupt backlash from player on_hit counter during Boss EOT on_turn_end:
+    // Boss (hp: 20, maxHp: 200, backlash 12% = 24 lethal, pending_echo: 35) MUST die BEFORE discharging ghost pending_echo!
+    const ally9A = makeUnit({
+      uid: 'ally_9a',
+      speciesId: 'seal_stele',
+      element: 'water',
+      row: 'front',
+      hp: 240,
+      maxHp: 240,
+      atk: 10,
+      def: 10,
+      spd: 30,
+      skillIds: [wait9.id, allyCounterLock9.id],
+    });
+    const boss9A = makeUnit({
+      uid: 'boss_fume_9a',
+      speciesId: 'corrode_fume',
+      element: 'fire',
+      row: 'front',
+      hp: 20,
+      maxHp: 200,
+      shield: 0,
+      atk: 16,
+      def: 8,
+      spd: 5,
+      statuses: [{ id: 'pending_echo', stacks: 35, duration: 2 }],
+      skillIds: [wait9.id, bossEotPoke9.id],
+    });
+    const run9A = makeBattleRun({
+      party: [ally9A],
+      enemies: [boss9A],
+      encounterId: 'enc_f3_boss_fume',
+      bossState: makeBossState(boss9A.uid, {
+        archetypeId: 'f3_fume',
+        phase: 2,
+        charge: makeCharge({ interruptKinds: ['charge_lock'], backlashDamageBp: 1200 }),
+      }),
+    });
+    const next9A = step(run9A, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack9);
+    expect(
+      next9A.lastEvents.some(
+        (e) => e.type === 'boss_charge_interrupted' && e.bossUid === boss9A.uid,
+      ),
+    ).toBe(true);
+    expect(
+      next9A.lastEvents.some(
+        (e) => e.type === 'attack_resolved' && e.actorUid === boss9A.uid && e.skillId === 'echo_discharge',
+      ),
+    ).toBe(false);
+
+    // 9B. P2 phase transition cleanseDebuffs from player on_hit counter during Boss EOT on_turn_end:
+    // Boss (f3_abyss, hp: 105/200, pending_echo: 35) transitions to P2 (cleanses pending_echo) BEFORE enemy dischargePendingEcho!
+    const ally9B = makeUnit({
+      uid: 'ally_9b',
+      speciesId: 'seal_stele',
+      element: 'earth',
+      row: 'front',
+      hp: 240,
+      maxHp: 240,
+      atk: 30,
+      def: 10,
+      spd: 30,
+      skillIds: [wait9.id, allyCounterHeavy9.id],
+    });
+    const boss9B = makeUnit({
+      uid: 'boss_abyss_9b',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 105,
+      maxHp: 200,
+      shield: 0,
+      atk: 16,
+      def: 6,
+      spd: 5,
+      statuses: [{ id: 'pending_echo', stacks: 35, duration: 2 }],
+      skillIds: [wait9.id, bossEotPoke9.id],
+    });
+    const run9B = makeBattleRun({
+      party: [ally9B],
+      enemies: [boss9B],
+      bossState: makeBossState(boss9B.uid, { archetypeId: 'f3_abyss', phase: 1, phaseThresholdsBp: [5000] }),
+    });
+    const next9B = step(run9B, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, pack9);
+    expect(
+      next9B.lastEvents.some(
+        (e) => e.type === 'boss_phase_changed' && e.bossUid === boss9B.uid && e.toPhase === 2,
+      ),
+    ).toBe(true);
+    expect(
+      next9B.lastEvents.some(
+        (e) => e.type === 'attack_resolved' && e.actorUid === boss9B.uid && e.skillId === 'echo_discharge',
+      ),
+    ).toBe(false);
+  });
 });

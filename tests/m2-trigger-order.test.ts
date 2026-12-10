@@ -806,13 +806,21 @@ describe('M2-A (P1-5): Boss ultimate passive depth cap and effectiveUltBroken de
     expect(structPathB.after.party.activeIndex).toBe(0);
     expect(structPathB.breakFollowups).toBe(1);
 
-    // Path A (Structured AoE): slot 0 breaks+faints -> promotes slot 1; AoE hit #2 breaks slot 1's shield => single on_break on slot 1 (castBreakTargetUids dedup)
+    // Path A (Structured AoE): slot 0 breaks+faints -> AoE finishes hitting slot 1 (breaking slot 1's shield) -> promotes slot 1 => single deduped on_break on slot 1
     const structPathA = runScenario(202614, 'enemy_struct_aoe', [
       { hp: 5, maxHp: 120, shield: 4 },
-      { hp: 200, maxHp: 200, shield: 18 },
+      { hp: 200, maxHp: 200, shield: 4 },
     ]);
     expect(structPathA.after.party.activeIndex).toBe(1);
     expect(structPathA.after.party.members[1]?.shield).toBe(0);
+    const hit2Idx = structPathA.after.lastEvents.findIndex(
+      (ev) =>
+        ev.type === 'attack_resolved' &&
+        ev.skillId === 'enemy_struct_aoe' &&
+        ev.targetUid === structPathA.after.party.members[1]!.uid,
+    );
+    const switchIdx = structPathA.after.lastEvents.findIndex((ev) => ev.type === 'active_switched');
+    expect(switchIdx).toBeGreaterThan(hit2Idx);
     expect(structPathA.breakFollowups).toBe(1);
   });
 });

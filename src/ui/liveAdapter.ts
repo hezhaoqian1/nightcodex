@@ -4023,6 +4023,11 @@ function simulateUnitSwitchIncoming(
       depth: number,
       recordAsEotPassive = false,
       allowImmediatePromote = true,
+      deferredCascade?: {
+        readonly broken: number[];
+        readonly damaged: number[];
+        readonly immediateBroken: Set<number>;
+      },
     ): void => {
       if (amount <= 0 || targetIdx < 0 || (simMemberHp[targetIdx] ?? 0) <= 0) {
         return;
@@ -4054,37 +4059,61 @@ function simulateUnitSwitchIncoming(
         }
       }
       const survivedWithHpDmg = hpDmg > 0 && (simMemberHp[targetIdx] ?? 0) > 0;
-      // Mirror effects.ts:525 & combat.ts:3024-3071: immediate break/hit cascade (and active-skill
-      // mid-cascade promotion) fires ONLY when shieldBroken || survivedWithHpDmg; an unshielded KO
-      // defers promotion until after the full skill/passive finishes.
+      const targetFainted = (simMemberHp[targetIdx] ?? 0) <= 0;
+      const frontFaintedNow = simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0;
+      // Mirror effects.ts:648 & combat.ts:3042-3185 (M2-D): active enemy casts defer post-faint
+      // cascades and dead-target breaks until the full skill completes and promotion runs once.
       if (sourceEnemy !== undefined && (shieldBroken || survivedWithHpDmg)) {
-        const prevFront = simFrontIdx;
-        if (allowImmediatePromote && simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) <= 0) {
-          promoteFrontIfFainted();
-        }
-        if (depth < 2) {
-          if (shieldBroken && sourceEnemy.hp > 0) {
-            const effectiveBrokenIdx =
-              allowImmediatePromote && targetIdx === prevFront && simFrontIdx !== prevFront
-                ? simFrontIdx
-                : targetIdx;
-            if (effectiveBrokenIdx >= 0) {
-              triggerEnemySimPassives(sourceEnemy, 'on_break', effectiveBrokenIdx, depth + 1);
+        if (deferredCascade !== undefined) {
+          if ((shieldBroken && targetFainted) || frontFaintedNow) {
+            if (shieldBroken) {
+              deferredCascade.broken.push(targetIdx);
+            }
+            if (survivedWithHpDmg) {
+              deferredCascade.damaged.push(targetIdx);
+            }
+          } else if (depth < 2) {
+            if (shieldBroken && sourceEnemy.hp > 0 && !targetFainted) {
+              deferredCascade.immediateBroken.add(targetIdx);
+              triggerEnemySimPassives(sourceEnemy, 'on_break', targetIdx, depth + 1);
+            }
+            if (
+              survivedWithHpDmg &&
+              (simMemberHp[targetIdx] ?? 0) > 0 &&
+              simEnemies.some((e) => e.hp > 0)
+            ) {
+              triggerPlayerSimPassives(targetIdx, 'on_hit', sourceEnemy.slotIndex, depth + 1);
             }
           }
-          if (
-            survivedWithHpDmg &&
-            (simMemberHp[targetIdx] ?? 0) > 0 &&
-            simEnemies.some((e) => e.hp > 0)
-          ) {
-            triggerPlayerSimPassives(targetIdx, 'on_hit', sourceEnemy.slotIndex, depth + 1);
-          }
-          if (
-            allowImmediatePromote &&
-            simFrontIdx >= 0 &&
-            (simMemberHp[simFrontIdx] ?? 0) <= 0
-          ) {
+        } else {
+          const prevFront = simFrontIdx;
+          if (allowImmediatePromote && frontFaintedNow) {
             promoteFrontIfFainted();
+          }
+          if (depth < 2) {
+            if (shieldBroken && sourceEnemy.hp > 0) {
+              const effectiveBrokenIdx =
+                allowImmediatePromote && targetIdx === prevFront && simFrontIdx !== prevFront
+                  ? simFrontIdx
+                  : targetIdx;
+              if (effectiveBrokenIdx >= 0) {
+                triggerEnemySimPassives(sourceEnemy, 'on_break', effectiveBrokenIdx, depth + 1);
+              }
+            }
+            if (
+              survivedWithHpDmg &&
+              (simMemberHp[targetIdx] ?? 0) > 0 &&
+              simEnemies.some((e) => e.hp > 0)
+            ) {
+              triggerPlayerSimPassives(targetIdx, 'on_hit', sourceEnemy.slotIndex, depth + 1);
+            }
+            if (
+              allowImmediatePromote &&
+              simFrontIdx >= 0 &&
+              (simMemberHp[simFrontIdx] ?? 0) <= 0
+            ) {
+              promoteFrontIfFainted();
+            }
           }
         }
       }
@@ -4099,6 +4128,7 @@ function simulateUnitSwitchIncoming(
         readonly skipHpPctRecoil?: boolean;
         readonly recordAsEotPassive?: boolean;
         readonly allowImmediatePromote?: boolean;
+        readonly deferPostFaintCascade?: boolean;
         readonly consumedByDetonate?: Array<{
           readonly from: 'self' | 'target';
           readonly targetIndex?: number;
@@ -4106,10 +4136,22 @@ function simulateUnitSwitchIncoming(
           readonly consumed: number;
         }>;
       },
-    ): void => {
+    ): {
+      readonly deferredBroken: readonly number[];
+      readonly deferredDamaged: readonly number[];
+      readonly immediateBroken: ReadonlySet<number>;
+    } => {
+      const deferredCascade =
+        opts?.deferPostFaintCascade === true
+          ? { broken: [] as number[], damaged: [] as number[], immediateBroken: new Set<number>() }
+          : undefined;
       const effects = skillDef.effects;
       if (!Array.isArray(effects) || effects.length === 0 || simEnemy.hp <= 0) {
-        return;
+        return {
+          deferredBroken: deferredCascade?.broken ?? [],
+          deferredDamaged: deferredCascade?.damaged ?? [],
+          immediateBroken: deferredCascade?.immediateBroken ?? new Set<number>(),
+        };
       }
       if (opts?.skipHpPctRecoil !== true && skillDef.cost?.type === 'hp_pct' && simEnemy.maxHp > 0) {
         const clampedBp = clampIntView(skillDef.cost.amount, 0, BP_UNIT_VIEW, 0);
@@ -4123,10 +4165,18 @@ function simulateUnitSwitchIncoming(
       const initiallyLivingOpponents = new Set<number>(
         targetIndices.filter((idx) => (simMemberHp[idx] ?? 0) > 0),
       );
+      const castHasLivingFront = simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) > 0;
+      const castRows = new Map<number, BattleRow>();
+      for (let i = 0; i < partyMembers.length; i += 1) {
+        if ((simMemberHp[i] ?? 0) > 0) {
+          castRows.set(i, i === simFrontIdx ? 'front' : 'back');
+        }
+      }
       const skillElement: Element = skillDef.element ?? simEnemy.element;
       const skillClan: Clan | undefined = skillDef.clan;
       const recordAsEotPassive = opts?.recordAsEotPassive === true;
-      const allowImmediatePromote = opts?.allowImmediatePromote ?? depth === 0;
+      const allowImmediatePromote =
+        deferredCascade !== undefined ? false : (opts?.allowImmediatePromote ?? depth === 0);
 
       for (const eff of effects) {
         if (!isRecord(eff)) {
@@ -4145,13 +4195,22 @@ function simulateUnitSwitchIncoming(
                 eff.power !== undefined ? scaleSupportAmountView(simEnemy.unit, eff.power) : curShield;
               simMemberShield[tIdx] = Math.max(0, curShield - stripAmt);
               if (simMemberShield[tIdx] === 0 && depth < 2) {
-                triggerEnemySimPassives(simEnemy, 'on_break', tIdx, depth + 1);
                 if (
-                  allowImmediatePromote &&
+                  deferredCascade !== undefined &&
                   simFrontIdx >= 0 &&
                   (simMemberHp[simFrontIdx] ?? 0) <= 0
                 ) {
-                  promoteFrontIfFainted();
+                  deferredCascade.broken.push(tIdx);
+                } else {
+                  deferredCascade?.immediateBroken.add(tIdx);
+                  triggerEnemySimPassives(simEnemy, 'on_break', tIdx, depth + 1);
+                  if (
+                    allowImmediatePromote &&
+                    simFrontIdx >= 0 &&
+                    (simMemberHp[simFrontIdx] ?? 0) <= 0
+                  ) {
+                    promoteFrontIfFainted();
+                  }
                 }
               }
             }
@@ -4165,10 +4224,10 @@ function simulateUnitSwitchIncoming(
               eff.echoRatioBp !== undefined ? clampIntView(eff.echoRatioBp, 0, 100000, 0) : 0;
             const livingTargets = targetIndices.filter((idx) => (simMemberHp[idx] ?? 0) > 0);
             const targetDivisor = Math.max(1, livingTargets.length);
-            const waveHasLivingFront = simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) > 0;
+            const waveHasLivingFront = castHasLivingFront;
             const waveRows = new Map<number, BattleRow>();
             for (const idx of livingTargets) {
-              waveRows.set(idx, idx === simFrontIdx ? 'front' : 'back');
+              waveRows.set(idx, castRows.get(idx) ?? (idx === simFrontIdx ? 'front' : 'back'));
             }
             for (const tIdx of livingTargets) {
               if (simEnemy.hp <= 0) break;
@@ -4229,6 +4288,7 @@ function simulateUnitSwitchIncoming(
                   depth,
                   recordAsEotPassive,
                   allowImmediatePromote,
+                  deferredCascade,
                 );
               }
               if (echoRatioBp > 0 && totalDealt > 0 && simEnemy.hp > 0) {
@@ -4248,10 +4308,10 @@ function simulateUnitSwitchIncoming(
           case 'detonate_status': {
             const powerPerStack = clampIntView(eff.powerPerStack, 1, 10000, 1);
             const bonus = eff.bonusEffect ?? 'damage';
-            const waveHasLivingFront = simFrontIdx >= 0 && (simMemberHp[simFrontIdx] ?? 0) > 0;
+            const waveHasLivingFront = castHasLivingFront;
             const waveRows = new Map<number, BattleRow>();
             for (const idx of targetIndices) {
-              waveRows.set(idx, idx === simFrontIdx ? 'front' : 'back');
+              waveRows.set(idx, castRows.get(idx) ?? (idx === simFrontIdx ? 'front' : 'back'));
             }
             if (eff.from === 'self') {
               const stacks = simEnemy.statuses.get(eff.statusId) ?? 0;
@@ -4313,6 +4373,7 @@ function simulateUnitSwitchIncoming(
                     depth,
                     recordAsEotPassive,
                     allowImmediatePromote,
+                    deferredCascade,
                   );
                   if (detDmg > 0 && bonus === 'weakness' && (simMemberHp[tIdx] ?? 0) > 0) {
                     addStatusToMap(simMemberStatuses[tIdx]!, 'weakness', clampIntView(stacks, 1, 3, 1));
@@ -4382,6 +4443,7 @@ function simulateUnitSwitchIncoming(
                     depth,
                     recordAsEotPassive,
                     allowImmediatePromote,
+                    deferredCascade,
                   );
                   if (detDmg > 0 && bonus === 'weakness' && (simMemberHp[tIdx] ?? 0) > 0) {
                     addStatusToMap(simMemberStatuses[tIdx]!, 'weakness', clampIntView(stacks, 1, 3, 1));
@@ -4491,6 +4553,61 @@ function simulateUnitSwitchIncoming(
           }
         }
       }
+      return {
+        deferredBroken: deferredCascade?.broken ?? [],
+        deferredDamaged: deferredCascade?.damaged ?? [],
+        immediateBroken: deferredCascade?.immediateBroken ?? new Set<number>(),
+      };
+    };
+
+    const flushDeferredEnemyCastCascade = (
+      simEnemy: SimEnemyState,
+      cascadeRes: {
+        readonly deferredBroken: readonly number[];
+        readonly deferredDamaged: readonly number[];
+        readonly immediateBroken: ReadonlySet<number>;
+      },
+    ): void => {
+      promoteFrontIfFainted();
+      const seenBroken = new Set<number>(cascadeRes.immediateBroken);
+      const dedupedBroken: number[] = [];
+      for (const rawIdx of cascadeRes.deferredBroken) {
+        const resolvedIdx =
+          rawIdx >= 0 && rawIdx < partyMembers.length && (simMemberHp[rawIdx] ?? 0) > 0
+            ? rawIdx
+            : simFrontIdx;
+        if (
+          resolvedIdx < 0 ||
+          resolvedIdx >= partyMembers.length ||
+          (simMemberHp[resolvedIdx] ?? 0) <= 0 ||
+          seenBroken.has(resolvedIdx)
+        ) {
+          continue;
+        }
+        seenBroken.add(resolvedIdx);
+        dedupedBroken.push(resolvedIdx);
+      }
+      if (simEnemy.hp > 0) {
+        for (const bIdx of dedupedBroken) {
+          if (simEnemy.hp <= 0) break;
+          triggerEnemySimPassives(simEnemy, 'on_break', bIdx, 1);
+        }
+      }
+      const seenDamaged = new Set<number>();
+      for (const dIdx of cascadeRes.deferredDamaged) {
+        if (
+          seenDamaged.has(dIdx) ||
+          dIdx < 0 ||
+          dIdx >= partyMembers.length ||
+          (simMemberHp[dIdx] ?? 0) <= 0 ||
+          !simEnemies.some((e) => e.hp > 0)
+        ) {
+          continue;
+        }
+        seenDamaged.add(dIdx);
+        triggerPlayerSimPassives(dIdx, 'on_hit', simEnemy.slotIndex, 1);
+      }
+      promoteFrontIfFainted();
     };
 
     const triggerEnemySimPassives = (
@@ -6368,9 +6485,9 @@ function simulateUnitSwitchIncoming(
           readonly statusId: string;
           readonly consumed: number;
         }> = [];
-        executeEnemyStructuredSkillOnSim(simEnemy, skillDef, targetIndices, 0, {
+        const cascadeRes = executeEnemyStructuredSkillOnSim(simEnemy, skillDef, targetIndices, 0, {
           skipHpPctRecoil,
-          allowImmediatePromote: true,
+          deferPostFaintCascade: true,
           consumedByDetonate,
         });
         applySimEnemyPostCastChargeGain(simEnemy, skillDef);
@@ -6407,7 +6524,7 @@ function simulateUnitSwitchIncoming(
             }
           }
         }
-        promoteFrontIfFainted();
+        flushDeferredEnemyCastCascade(simEnemy, cascadeRes);
         return;
       }
 
@@ -6536,11 +6653,11 @@ function simulateUnitSwitchIncoming(
                 : intent.targetRow === 'back'
                   ? resolveSimPartyTargetIndices('enemy_active', 'back', undefined, true)
                   : resolveSimPartyTargetIndices('enemy_active', 'front', undefined, true);
-          executeEnemyStructuredSkillOnSim(simEnemy, skillDef, targetIndices, 0, {
+          const synthCascadeRes = executeEnemyStructuredSkillOnSim(simEnemy, skillDef, targetIndices, 0, {
             skipHpPctRecoil,
-            allowImmediatePromote: true,
+            deferPostFaintCascade: true,
           });
-          promoteFrontIfFainted();
+          flushDeferredEnemyCastCascade(simEnemy, synthCascadeRes);
           return;
         }
       }
@@ -7231,6 +7348,7 @@ function simulateUnitSwitchIncoming(
         ) {
           triggerPlayerSimPassives(initialEotFrontIdx, 'on_turn_end', undefined, 0);
           promoteFrontIfFainted();
+          resolveSimBossPostAction();
           if (
             simFrontIdx === initialEotFrontIdx &&
             (simMemberHp[initialEotFrontIdx] ?? 0) > 0 &&
@@ -7286,13 +7404,18 @@ function simulateUnitSwitchIncoming(
             simEnemy.hp = Math.max(getSimBossHpFloor(simEnemy), simEnemy.hp - (enemyDot - enemyBlocked));
             simEnemy.statuses.set('corrode', Math.max(0, enemyCorrode - 1));
             if (simEnemy.hp <= 0) {
+              resolveSimBossPostAction();
               continue;
+            }
+            if (isRecord(battle.bossState) && simEnemy.unit.uid === battle.bossState.bossUid) {
+              resolveSimBossPostAction();
             }
           }
           // (3b) Surviving enemy on_turn_end passives (e.g. echo_wind, corrode_seep, seal_flutter)
           if (simEnemy.hp > 0 && simEnemy.isLiveOwnedIntent) {
             triggerEnemySimPassives(simEnemy, 'on_turn_end', undefined, 0);
             promoteFrontIfFainted();
+            resolveSimBossPostAction();
           }
           // (3c) Surviving enemy pending_echo discharge onto living front ally
           if (

@@ -3015,7 +3015,7 @@ function resolveSpeedOrderedBattleTurn(
           : targetRow === 'back'
             ? [...resolveRowTargetIndices(partyMembers, spec.target, 'back')]
             : [activeIndex];
-      const castBreakTargetUids = new Set<string>(); const res = executeStructuredSkillEffects({
+      const immediateBreakTargetUids = new Set<string>(); const res = executeStructuredSkillEffects({
         casterSide: 'enemy',
         casterIndex: queueActor.slotIndex,
         skillId: spec.skillId,
@@ -3036,55 +3036,42 @@ function resolveSpeedOrderedBattleTurn(
         events,
         defenseBp: relicProfile.defenseBp,
         brokenEnemyUids,
-        enemyAdvantageHitsByUid,
+        enemyAdvantageHitsByUid, deferPlayerPostFaintCascade: true,
         ...(content !== undefined
           ? {
               onImmediateBreakOrHit: (snap) => {
                 partyMembers = snap.partyMembers;
-                enemies = syncEnemyRows(snap.enemies);
+                enemies = snap.enemies;
                 enemyShieldBroken = snap.enemyShieldBroken;
                 enemyAdvantageHits = snap.enemyAdvantageHits;
                 damageDealt = snap.damageDealt;
                 damageTaken = snap.damageTaken;
                 creaturesLost = snap.creaturesLost;
 
-                if (snap.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
-                  if (!promoteReplacementIfNeeded(enemyBossSnap)) {
-                    return {
-                      partyMembers,
-                      activeIndex,
-                      enemies,
-                      enemyShieldBroken,
-                      enemyAdvantageHits,
-                      damageDealt,
-                      damageTaken,
-                      creaturesLost,
-                      activeFainted: true,
-                    };
-                  } enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
-                }
-                const effectiveBroken = resolveEffectiveBossUltBrokenIndices(
-                  snap.brokenTargetIndices,
-                  partyMembers, activeIndex,
-                  castBreakTargetUids,
-                );
-
+                // Mirror player-side immediate cascade: never promote replacements or sync rows mid-cast.
                 const attackerAlive = (enemies[queueActor.slotIndex]?.hp ?? 0) > 0;
-                const brokenForCascade = attackerAlive ? effectiveBroken : [];
+                const brokenForCascade = attackerAlive
+                  ? snap.brokenTargetIndices.filter((idx) => {
+                      const unit = partyMembers[idx];
+                      return unit != null && Number.isFinite(unit.hp) && unit.hp > 0;
+                    })
+                  : [];
+                for (const idx of brokenForCascade) {
+                  const unit = partyMembers[idx];
+                  if (unit != null) immediateBreakTargetUids.add(unit.uid);
+                }
                 if (brokenForCascade.length === 0 && snap.damagedTargetIndices.length === 0) {
                   return {
                     partyMembers,
-                    activeIndex,
                     enemies,
                     enemyShieldBroken,
                     enemyAdvantageHits,
                     damageDealt,
                     damageTaken,
                     creaturesLost,
-                    activeFainted: (partyMembers[activeIndex]?.hp ?? 0) <= 0,
+                    activeFainted: snap.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0,
                   };
                 }
-
                 const cascade = triggerHitAndBreakPassives({
                   state: buildPassiveState(),
                   attackerSide: 'enemy',
@@ -3095,19 +3082,15 @@ function resolveSpeedOrderedBattleTurn(
                   content,
                 });
                 const cascadeFainted = applyPassiveState(cascade);
-                if (cascadeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
-                  if (promoteReplacementIfNeeded(enemyBossSnap)) enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
-                }
                 return {
                   partyMembers,
-                  activeIndex,
                   enemies,
                   enemyShieldBroken,
                   enemyAdvantageHits,
                   damageDealt,
                   damageTaken,
                   creaturesLost,
-                  activeFainted: (partyMembers[activeIndex]?.hp ?? 0) <= 0,
+                  activeFainted: snap.activeFainted || cascadeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0,
                 };
               },
             }
@@ -3162,26 +3145,43 @@ function resolveSpeedOrderedBattleTurn(
       damageTaken = res.damageTaken;
       creaturesLost = res.creaturesLost;
 
-      let activeFaintedFromEnemy = res.activeFainted;
-      if (res.brokenTargetIndices.length > 0 || res.damagedTargetIndices.length > 0) {
+      let activeFaintedFromEnemy = res.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0;
+      if (activeFaintedFromEnemy) {
+        const over = promoteReplacementOrGameover(spentEnemy.speciesId, enemyBossSnap);
+        if (over !== null) return over;
+        enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+        activeFaintedFromEnemy = false;
+      }
+      const effectiveDelayedBroken = resolveEffectiveBossUltBrokenIndices(
+        res.brokenTargetIndices,
+        partyMembers,
+        activeIndex,
+        immediateBreakTargetUids,
+      );
+      const delayedBrokenForCascade =
+        (enemies[queueActor.slotIndex]?.hp ?? 0) > 0 ? effectiveDelayedBroken : [];
+      if (
+        content !== undefined &&
+        (delayedBrokenForCascade.length > 0 || res.damagedTargetIndices.length > 0)
+      ) {
         const cascade = triggerHitAndBreakPassives({
           state: buildPassiveState(),
           attackerSide: 'enemy',
           attackerIndex: queueActor.slotIndex,
-          brokenTargetIndices: res.brokenTargetIndices,
+          brokenTargetIndices: delayedBrokenForCascade,
           damagedTargetIndices: res.damagedTargetIndices,
           depth: 1,
           content,
         });
-        activeFaintedFromEnemy = applyPassiveState(cascade) || activeFaintedFromEnemy;
+        activeFaintedFromEnemy =
+          applyPassiveState(cascade) || (partyMembers[activeIndex]?.hp ?? 0) <= 0;
       }
-
       if (activeFaintedFromEnemy) {
         const over = promoteReplacementOrGameover(spentEnemy.speciesId, enemyBossSnap);
-        if (over !== null) {
-          return over;
-        } enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
+        if (over !== null) return over;
+        enemyBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
       }
+
       if (enemyBossSnap !== null) runBossPostAction(enemyBossSnap);
       continue;
     }
@@ -3481,7 +3481,7 @@ function resolveSpeedOrderedBattleTurn(
             if (over !== null) {
               return over;
             } playerEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
-          }
+          } else if (bossState != null && playerEotBossSnap !== null) { runBossPostAction(playerEotBossSnap); playerEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); }
         }
 
         if (
@@ -3668,7 +3668,7 @@ function resolveSpeedOrderedBattleTurn(
             if (over !== null) {
               return over;
             } enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids);
-          }
+          } else if (bossState != null && enemyEotBossSnap !== null) { runBossPostAction(enemyEotBossSnap); enemyEotBossSnap = captureBossActionSnap(bossState, enemies, events.length, enemyAdvantageHitsByUid, weaknessAttemptedUids); }
         }
 
         if ((enemies[i]?.hp ?? 0) > 0 && partyMembers.some((member) => member.hp > 0)) {

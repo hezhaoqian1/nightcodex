@@ -97,6 +97,7 @@ export interface StructuredSkillParams {
   readonly breakWeaknessSelfStacks?: number;
   readonly bossHpFloor?: BossHpFloor;
   readonly onImmediateBreakOrHit?: (input: ImmediateCascadeInput) => ImmediateCascadeSnapshot;
+  readonly deferPlayerPostFaintCascade?: boolean;
 }
 
 export interface DetonateConsumption {
@@ -350,10 +351,16 @@ export function executeStructuredSkillEffects(
   const allies = [...(params.casterSide === 'player' ? params.partyMembers : params.enemies)];
   const opponents = [...(params.casterSide === 'player' ? params.enemies : params.partyMembers)];
   const initiallyLivingOpponents = new Set<number>();
+  const castTargetRows = new Map<number, BattleRow>();
+  let castHasLivingFront = false;
   for (let i = 0; i < opponents.length; i += 1) {
     const opp = opponents[i];
     if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
       initiallyLivingOpponents.add(i);
+      castTargetRows.set(i, opp.row);
+      if (opp.row === 'front') {
+        castHasLivingFront = true;
+      }
     }
   }
   let currentActiveIndex = params.activeIndex;
@@ -639,11 +646,24 @@ export function executeStructuredSkillEffects(
 
     opponents[oppIdx] = updatedTarget;
 
-    if (params.onImmediateBreakOrHit !== undefined && (dmg.shieldBroken || survivedWithHpDamage)) {
-      applyImmediateCascade(
-        dmg.shieldBroken ? [oppIdx] : [],
-        survivedWithHpDamage ? [oppIdx] : [],
-      );
+    const deferPlayerPostFaintCascade =
+      params.deferPlayerPostFaintCascade === true &&
+      defenderSide === 'player' &&
+      ((dmg.shieldBroken && dmg.fainted) || activeFainted);
+    if (params.onImmediateBreakOrHit !== undefined) {
+      if (deferPlayerPostFaintCascade) {
+        if (dmg.shieldBroken) {
+          brokenTargetIndices.push(oppIdx);
+        }
+        if (survivedWithHpDamage) {
+          damagedTargetIndices.push(oppIdx);
+        }
+      } else if (dmg.shieldBroken || survivedWithHpDamage) {
+        applyImmediateCascade(
+          dmg.shieldBroken ? [oppIdx] : [],
+          survivedWithHpDamage ? [oppIdx] : [],
+        );
+      }
     }
 
     return calc.totalDamage;
@@ -676,14 +696,21 @@ export function executeStructuredSkillEffects(
             : 0;
         // Snapshot front-row presence & pre-wave rows once for the entire AoE wave so
         // mid-wave KO/promotion or target ordering cannot alter simultaneous back-row mitigation.
-        const waveHasLivingFront = opponents.some(
-          (u) => u != null && Number.isFinite(u.hp) && u.hp > 0 && u.row === 'front',
-        );
+        // For enemy casts against the player party, reuse the cast-start snapshot across effects.
+        const useCastRowSnapshot = params.casterSide === 'enemy';
+        const waveHasLivingFront = useCastRowSnapshot
+          ? castHasLivingFront
+          : opponents.some(
+              (u) => u != null && Number.isFinite(u.hp) && u.hp > 0 && u.row === 'front',
+            );
         const waveTargetRows = new Map<number, BattleRow>();
         for (const idx of livingTargetIndices) {
           const u = opponents[idx];
           if (u != null) {
-            waveTargetRows.set(idx, u.row);
+            waveTargetRows.set(
+              idx,
+              (useCastRowSnapshot ? castTargetRows.get(idx) : undefined) ?? u.row,
+            );
           }
         }
 
@@ -864,14 +891,20 @@ export function executeStructuredSkillEffects(
         const powerPerStack = clampInt(eff.powerPerStack, 1, 10000);
         const bonus = eff.bonusEffect ?? 'damage';
         // Snapshot front-line liveness & pre-wave rows once per wave so simultaneous AoE mitigation is order-independent.
-        const waveHasLivingFront = opponents.some(
-          (u) => u != null && Number.isFinite(u.hp) && u.hp > 0 && u.row === 'front',
-        );
+        const useCastRowSnapshot = params.casterSide === 'enemy';
+        const waveHasLivingFront = useCastRowSnapshot
+          ? castHasLivingFront
+          : opponents.some(
+              (u) => u != null && Number.isFinite(u.hp) && u.hp > 0 && u.row === 'front',
+            );
         const waveTargetRows = new Map<number, BattleRow>();
         for (const idx of params.targetIndices) {
           const u = opponents[idx];
           if (u != null) {
-            waveTargetRows.set(idx, u.row);
+            waveTargetRows.set(
+              idx,
+              (useCastRowSnapshot ? castTargetRows.get(idx) : undefined) ?? u.row,
+            );
           }
         }
         if (eff.from === 'self') {
@@ -1105,7 +1138,15 @@ export function executeStructuredSkillEffects(
             }
             opponents[oppIdx] = updatedOpp;
             if (params.onImmediateBreakOrHit !== undefined) {
-              applyImmediateCascade([oppIdx], []);
+              if (
+                params.deferPlayerPostFaintCascade === true &&
+                defenderSide === 'player' &&
+                activeFainted
+              ) {
+                brokenTargetIndices.push(oppIdx);
+              } else {
+                applyImmediateCascade([oppIdx], []);
+              }
             } else {
               brokenTargetIndices.push(oppIdx);
             }
