@@ -849,6 +849,7 @@ const MAX_STATUS_BONUS = 10;
 const MAX_RELIC_SCAN = 128;
 const MAX_AFFIX_SCAN = 16;
 const MAX_SKILL_SCAN = 32;
+const MAX_TRIGGERED_ONCE_KEYS = 256;
 
 const RELIC_ENEMY_STATUS_BONUS_MAP: Readonly<
   Record<string, { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }>
@@ -865,41 +866,70 @@ const RELIC_ENEMY_STATUS_BONUS_MAP: Readonly<
 });
 
 const AFFIX_ENEMY_STATUS_BONUS_MAP: Readonly<
-  Record<string, { readonly statusId: 'corrode' | 'seal' | 'echo'; readonly stacks: number }>
+  Record<
+    string,
+    {
+      readonly statusId: 'corrode' | 'seal' | 'echo';
+      readonly stacks: number;
+      readonly effectIdx: 0 | 1;
+    }
+  >
 > = Object.freeze({
-  // corrode (8)
-  affix_deep_miasma: Object.freeze({ statusId: 'corrode', stacks: 1 }),
-  affix_alkali_frost: Object.freeze({ statusId: 'corrode', stacks: 1 }),
-  affix_abyss_blight: Object.freeze({ statusId: 'corrode', stacks: 1 }),
-  affix_corrode_mist: Object.freeze({ statusId: 'corrode', stacks: 1 }),
-  affix_salt_crust: Object.freeze({ statusId: 'corrode', stacks: 1 }),
-  affix_miasma_tide: Object.freeze({ statusId: 'corrode', stacks: 1 }),
-  affix_verdigris: Object.freeze({ statusId: 'corrode', stacks: 1 }),
-  affix_blight_marrow: Object.freeze({ statusId: 'corrode', stacks: 1 }),
-  // seal (8)
-  affix_carved_vein: Object.freeze({ statusId: 'seal', stacks: 1 }),
-  affix_ancient_bulwark: Object.freeze({ statusId: 'seal', stacks: 1 }),
-  affix_cinnabar_carve: Object.freeze({ statusId: 'seal', stacks: 1 }),
-  affix_seal_talisman: Object.freeze({ statusId: 'seal', stacks: 1 }),
-  affix_vermilion_seal: Object.freeze({ statusId: 'seal', stacks: 1 }),
-  affix_jade_edict: Object.freeze({ statusId: 'seal', stacks: 1 }),
-  affix_stone_glyph: Object.freeze({ statusId: 'seal', stacks: 1 }),
-  affix_ink_edict: Object.freeze({ statusId: 'seal', stacks: 1 }),
-  // echo (8)
-  affix_hollow_bone: Object.freeze({ statusId: 'echo', stacks: 1 }),
-  affix_night_resonance: Object.freeze({ statusId: 'echo', stacks: 1 }),
-  affix_echo_ripple: Object.freeze({ statusId: 'echo', stacks: 1 }),
-  affix_crisp_chime: Object.freeze({ statusId: 'echo', stacks: 1 }),
-  affix_bronze_echo: Object.freeze({ statusId: 'echo', stacks: 1 }),
-  affix_chime_gale: Object.freeze({ statusId: 'echo', stacks: 1 }),
-  affix_singing_string: Object.freeze({ statusId: 'echo', stacks: 1 }),
-  affix_frost_bell: Object.freeze({ statusId: 'echo', stacks: 1 }),
+  // corrode (8) — affix_salt_crust has bonusTag: 'guard' (on_battle_start at effectIdx 0, bonusStatus at effectIdx 1)
+  affix_deep_miasma: Object.freeze({ statusId: 'corrode', stacks: 1, effectIdx: 0 }),
+  affix_alkali_frost: Object.freeze({ statusId: 'corrode', stacks: 1, effectIdx: 0 }),
+  affix_abyss_blight: Object.freeze({ statusId: 'corrode', stacks: 1, effectIdx: 0 }),
+  affix_corrode_mist: Object.freeze({ statusId: 'corrode', stacks: 1, effectIdx: 0 }),
+  affix_salt_crust: Object.freeze({ statusId: 'corrode', stacks: 1, effectIdx: 1 }),
+  affix_miasma_tide: Object.freeze({ statusId: 'corrode', stacks: 1, effectIdx: 0 }),
+  affix_verdigris: Object.freeze({ statusId: 'corrode', stacks: 1, effectIdx: 0 }),
+  affix_blight_marrow: Object.freeze({ statusId: 'corrode', stacks: 1, effectIdx: 0 }),
+  // seal (8) — affix_ancient_bulwark has bonusTag: 'guard' (on_battle_start at effectIdx 0, bonusStatus at effectIdx 1)
+  affix_carved_vein: Object.freeze({ statusId: 'seal', stacks: 1, effectIdx: 0 }),
+  affix_ancient_bulwark: Object.freeze({ statusId: 'seal', stacks: 1, effectIdx: 1 }),
+  affix_cinnabar_carve: Object.freeze({ statusId: 'seal', stacks: 1, effectIdx: 0 }),
+  affix_seal_talisman: Object.freeze({ statusId: 'seal', stacks: 1, effectIdx: 0 }),
+  affix_vermilion_seal: Object.freeze({ statusId: 'seal', stacks: 1, effectIdx: 0 }),
+  affix_jade_edict: Object.freeze({ statusId: 'seal', stacks: 1, effectIdx: 0 }),
+  affix_stone_glyph: Object.freeze({ statusId: 'seal', stacks: 1, effectIdx: 0 }),
+  affix_ink_edict: Object.freeze({ statusId: 'seal', stacks: 1, effectIdx: 0 }),
+  // echo (8) — affix_crisp_chime has bonusTag: 'guard' (on_battle_start at effectIdx 0, bonusStatus at effectIdx 1)
+  affix_hollow_bone: Object.freeze({ statusId: 'echo', stacks: 1, effectIdx: 0 }),
+  affix_night_resonance: Object.freeze({ statusId: 'echo', stacks: 1, effectIdx: 0 }),
+  affix_echo_ripple: Object.freeze({ statusId: 'echo', stacks: 1, effectIdx: 0 }),
+  affix_crisp_chime: Object.freeze({ statusId: 'echo', stacks: 1, effectIdx: 1 }),
+  affix_bronze_echo: Object.freeze({ statusId: 'echo', stacks: 1, effectIdx: 0 }),
+  affix_chime_gale: Object.freeze({ statusId: 'echo', stacks: 1, effectIdx: 0 }),
+  affix_singing_string: Object.freeze({ statusId: 'echo', stacks: 1, effectIdx: 0 }),
+  affix_frost_bell: Object.freeze({ statusId: 'echo', stacks: 1, effectIdx: 0 }),
 });
+
+function buildTriggeredOnceKeySet(rawKeys: unknown): ReadonlySet<string> | null {
+  if (!Array.isArray(rawKeys) || rawKeys.length === 0) {
+    return null;
+  }
+  const scanLimit = Math.min(rawKeys.length, MAX_TRIGGERED_ONCE_KEYS);
+  let set: Set<string> | null = null;
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawKeys, i)) {
+      continue;
+    }
+    const key = rawKeys[i];
+    if (typeof key === 'string' && key.length > 0) {
+      if (set === null) {
+        set = new Set<string>();
+      }
+      set.add(key);
+    }
+  }
+  return set;
+}
 
 function getMaxExpectedPassiveStatusStacks(
   relics: unknown,
   owner: unknown,
   statusId: 'corrode' | 'seal' | 'echo',
+  triggeredOnceKeys?: unknown,
 ): number {
   let relicBonus = 0;
   if (Array.isArray(relics) && relics.length > 0) {
@@ -937,6 +967,12 @@ function getMaxExpectedPassiveStatusStacks(
   ) {
     const affixes = owner['affixes'];
     const affixScanLimit = Math.min(affixes.length, MAX_AFFIX_SCAN);
+    const rawOwnerUid = Object.prototype.hasOwnProperty.call(owner, 'uid')
+      ? owner['uid']
+      : undefined;
+    const ownerUid = typeof rawOwnerUid === 'string' ? rawOwnerUid : '';
+    let triggeredOnceKeySetResolved = false;
+    let triggeredOnceKeySet: ReadonlySet<string> | null = null;
     let seenAffixIds: Set<string> | null = null;
     for (let i = 0; i < affixScanLimit; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(affixes, i)) {
@@ -952,6 +988,18 @@ function getMaxExpectedPassiveStatusStacks(
       const entry = AFFIX_ENEMY_STATUS_BONUS_MAP[affixId];
       if (entry === undefined || entry.statusId !== statusId) {
         continue;
+      }
+      if (ownerUid.length > 0) {
+        if (!triggeredOnceKeySetResolved) {
+          triggeredOnceKeySetResolved = true;
+          triggeredOnceKeySet = buildTriggeredOnceKeySet(triggeredOnceKeys);
+        }
+        if (
+          triggeredOnceKeySet !== null &&
+          triggeredOnceKeySet.has(`${ownerUid}:affix:${affixId}:${entry.effectIdx}`)
+        ) {
+          continue;
+        }
       }
       if (seenAffixIds === null) {
         seenAffixIds = new Set<string>();
@@ -1348,7 +1396,15 @@ export function observeRunStepForFunnel(
   const nextBattle =
     rawPhase === 'battle' && isPlainRecord(nextState.battle) ? nextState.battle : null;
   const prevBattle =
-    wasInBattle && isPlainRecord(safePrev.battle) ? safePrev.battle : null;
+    wasInBattle &&
+    Object.prototype.hasOwnProperty.call(safePrev, 'battle') &&
+    isPlainRecord(safePrev.battle)
+      ? safePrev.battle
+      : null;
+  const prevBattleTriggeredOnceKeys =
+    prevBattle !== null && Object.prototype.hasOwnProperty.call(prevBattle, 'triggeredOnceKeys')
+      ? prevBattle['triggeredOnceKeys']
+      : undefined;
   const isInBattle = rawPhase === 'battle' && nextBattle !== null;
 
   const nextParty = isPlainRecord(nextState.party) ? nextState.party : null;
@@ -1718,7 +1774,12 @@ export function observeRunStepForFunnel(
               ev.targetUid,
               getAllyUids(),
               appliedStacks,
-              getMaxExpectedPassiveStatusStacks(activeRelicsSource, eotStatusOwner, 'corrode'),
+              getMaxExpectedPassiveStatusStacks(
+                activeRelicsSource,
+                eotStatusOwner,
+                'corrode',
+                prevBattleTriggeredOnceKeys,
+              ),
               getPrevEnemyCorrodeStacks(),
               stepInput?.type === 'use_skill',
             )
@@ -1729,10 +1790,15 @@ export function observeRunStepForFunnel(
             if (
               ev.statusId === 'seal' &&
               appliedStacks >= 1 &&
-              appliedStacks <=
-                getMaxExpectedPassiveStatusStacks(activeRelicsSource, eotStatusOwner, 'seal') &&
               passiveSealReboundStatusMatches === 0 &&
-              unitHasSkillId(eotStatusOwner, 'seal_rebound')
+              unitHasSkillId(eotStatusOwner, 'seal_rebound') &&
+              appliedStacks <=
+                getMaxExpectedPassiveStatusStacks(
+                  activeRelicsSource,
+                  eotStatusOwner,
+                  'seal',
+                  prevBattleTriggeredOnceKeys,
+                )
             ) {
               passiveSealReboundStatusMatches = 1;
               matchesNonAttackEotStatus = true;
@@ -1740,10 +1806,15 @@ export function observeRunStepForFunnel(
             } else if (
               ev.statusId === 'echo' &&
               appliedStacks >= 1 &&
-              appliedStacks <=
-                getMaxExpectedPassiveStatusStacks(activeRelicsSource, eotStatusOwner, 'echo') &&
               passiveEchoXiaoLullStatusMatches === 0 &&
-              unitHasSkillId(eotStatusOwner, 'echo_xiao_lull')
+              unitHasSkillId(eotStatusOwner, 'echo_xiao_lull') &&
+              appliedStacks <=
+                getMaxExpectedPassiveStatusStacks(
+                  activeRelicsSource,
+                  eotStatusOwner,
+                  'echo',
+                  prevBattleTriggeredOnceKeys,
+                )
             ) {
               passiveEchoXiaoLullStatusMatches = 1;
               matchesNonAttackEotStatus = true;

@@ -3110,6 +3110,7 @@ const MAX_STATUS_STACKS = 99;
 const MAX_STATUS_BONUS = 10;
 const MAX_RELIC_SCAN = 128;
 const MAX_AFFIX_SCAN = 16;
+const MAX_TRIGGERED_ONCE_KEYS = 256;
 
 const BENCH_RELIC_ENEMY_STATUS_BONUS: ReadonlyMap<
   string,
@@ -3147,6 +3148,7 @@ const BENCH_AFFIX_ENEMY_STATUS_BONUS: ReadonlyMap<
     readonly statusId: 'corrode' | 'seal' | 'echo';
     readonly stacks: number;
     readonly oncePerBattle: boolean;
+    readonly effectIdx: number;
   }[]
 > = (() => {
   const map = new Map<
@@ -3155,6 +3157,7 @@ const BENCH_AFFIX_ENEMY_STATUS_BONUS: ReadonlyMap<
       readonly statusId: 'corrode' | 'seal' | 'echo';
       readonly stacks: number;
       readonly oncePerBattle: boolean;
+      readonly effectIdx: number;
     }[]
   >();
   for (const affix of CONTENT_PACK.affixes) {
@@ -3162,8 +3165,11 @@ const BENCH_AFFIX_ENEMY_STATUS_BONUS: ReadonlyMap<
       readonly statusId: 'corrode' | 'seal' | 'echo';
       readonly stacks: number;
       readonly oncePerBattle: boolean;
+      readonly effectIdx: number;
     }[] = [];
-    for (const eff of affix.effects ?? []) {
+    const effects = affix.effects ?? [];
+    for (let effectIdx = 0; effectIdx < effects.length; effectIdx += 1) {
+      const eff = effects[effectIdx];
       if (
         eff?.hook === 'on_hit' &&
         eff.op?.op === 'apply_status' &&
@@ -3177,6 +3183,7 @@ const BENCH_AFFIX_ENEMY_STATUS_BONUS: ReadonlyMap<
           statusId: eff.op.statusId,
           stacks: Math.floor(eff.op.stacks),
           oncePerBattle: eff.oncePerBattle === true,
+          effectIdx,
         });
       }
     }
@@ -3187,10 +3194,32 @@ const BENCH_AFFIX_ENEMY_STATUS_BONUS: ReadonlyMap<
   return map;
 })();
 
+function buildTriggeredOnceKeySetBench(rawKeys: unknown): ReadonlySet<string> | null {
+  if (!Array.isArray(rawKeys) || rawKeys.length === 0) {
+    return null;
+  }
+  const scanLimit = Math.min(rawKeys.length, MAX_TRIGGERED_ONCE_KEYS);
+  let set: Set<string> | null = null;
+  for (let i = 0; i < scanLimit; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(rawKeys, i)) {
+      continue;
+    }
+    const key = rawKeys[i];
+    if (typeof key === 'string' && key.length > 0) {
+      if (set === null) {
+        set = new Set<string>();
+      }
+      set.add(key);
+    }
+  }
+  return set;
+}
+
 function getMaxExpectedPassiveStatusStacksBench(
   relics: readonly ({ readonly id?: unknown; readonly active?: unknown } | null | undefined)[] | undefined,
-  owner: { readonly affixes?: unknown } | null | undefined,
+  owner: { readonly uid?: unknown; readonly affixes?: unknown } | null | undefined,
   statusId: 'corrode' | 'seal' | 'echo',
+  triggeredOnceKeys?: unknown,
 ): number {
   let relicBonus = 0;
   if (Array.isArray(relics) && relics.length > 0) {
@@ -3232,6 +3261,10 @@ function getMaxExpectedPassiveStatusStacksBench(
   ) {
     const affixes = owner.affixes;
     const affixScanLimit = Math.min(affixes.length, MAX_AFFIX_SCAN);
+    const rawOwnerUid = Object.prototype.hasOwnProperty.call(owner, 'uid') ? owner.uid : undefined;
+    const ownerUid = typeof rawOwnerUid === 'string' ? rawOwnerUid : '';
+    let triggeredOnceKeySetResolved = false;
+    let triggeredOnceKeySet: ReadonlySet<string> | null = null;
     let seenOnceKeys: Set<string> | null = null;
     for (let i = 0; i < affixScanLimit; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(affixes, i)) {
@@ -3251,7 +3284,19 @@ function getMaxExpectedPassiveStatusStacksBench(
           continue;
         }
         if (entry.oncePerBattle) {
-          const onceKey = `${affixId}:${j}`;
+          if (ownerUid.length > 0) {
+            if (!triggeredOnceKeySetResolved) {
+              triggeredOnceKeySetResolved = true;
+              triggeredOnceKeySet = buildTriggeredOnceKeySetBench(triggeredOnceKeys);
+            }
+            if (
+              triggeredOnceKeySet !== null &&
+              triggeredOnceKeySet.has(`${ownerUid}:affix:${affixId}:${entry.effectIdx}`)
+            ) {
+              continue;
+            }
+          }
+          const onceKey = `${affixId}:${entry.effectIdx}`;
           if (seenOnceKeys === null) {
             seenOnceKeys = new Set<string>();
           } else if (seenOnceKeys.has(onceKey)) {
@@ -3556,6 +3601,20 @@ export function didActiveSkillExecute(
   const prevEnemies = Array.isArray(prevState?.battle?.enemies)
     ? prevState.battle.enemies
     : undefined;
+  const prevBattleObj =
+    prevState != null &&
+    typeof prevState === 'object' &&
+    !Array.isArray(prevState) &&
+    Object.prototype.hasOwnProperty.call(prevState, 'battle')
+      ? prevState.battle
+      : undefined;
+  const prevBattleTriggeredOnceKeys =
+    prevBattleObj != null &&
+    typeof prevBattleObj === 'object' &&
+    !Array.isArray(prevBattleObj) &&
+    Object.prototype.hasOwnProperty.call(prevBattleObj, 'triggeredOnceKeys')
+      ? prevBattleObj.triggeredOnceKeys
+      : undefined;
   const activePassiveOwner = prevMember ?? findUnitByUid(nextPartyMembers, prevActiveUid);
 
   let hasValidEvent = false;
@@ -3775,27 +3834,42 @@ export function didActiveSkillExecute(
               prevPartyMembers,
               nextPartyMembers,
               appliedStacks,
-              getMaxExpectedPassiveStatusStacksBench(activeRelics, activePassiveOwner, 'corrode'),
+              getMaxExpectedPassiveStatusStacksBench(
+                activeRelics,
+                activePassiveOwner,
+                'corrode',
+                prevBattleTriggeredOnceKeys,
+              ),
             )
           ) {
             inPostTurnQueuePhase = true;
           } else if (
             ev.statusId === 'seal' &&
             appliedStacks >= 1 &&
-            appliedStacks <=
-              getMaxExpectedPassiveStatusStacksBench(activeRelics, activePassiveOwner, 'seal') &&
             passiveSealReboundStatusMatches === 0 &&
-            unitHasSkillId(activePassiveOwner, 'seal_rebound')
+            unitHasSkillId(activePassiveOwner, 'seal_rebound') &&
+            appliedStacks <=
+              getMaxExpectedPassiveStatusStacksBench(
+                activeRelics,
+                activePassiveOwner,
+                'seal',
+                prevBattleTriggeredOnceKeys,
+              )
           ) {
             passiveSealReboundStatusMatches = 1;
             hasAllyNonAttackEotPassiveEvent = true;
           } else if (
             ev.statusId === 'echo' &&
             appliedStacks >= 1 &&
-            appliedStacks <=
-              getMaxExpectedPassiveStatusStacksBench(activeRelics, activePassiveOwner, 'echo') &&
             passiveEchoXiaoLullStatusMatches === 0 &&
-            unitHasSkillId(activePassiveOwner, 'echo_xiao_lull')
+            unitHasSkillId(activePassiveOwner, 'echo_xiao_lull') &&
+            appliedStacks <=
+              getMaxExpectedPassiveStatusStacksBench(
+                activeRelics,
+                activePassiveOwner,
+                'echo',
+                prevBattleTriggeredOnceKeys,
+              )
           ) {
             passiveEchoXiaoLullStatusMatches = 1;
             hasAllyNonAttackEotPassiveEvent = true;
