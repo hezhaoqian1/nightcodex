@@ -10406,6 +10406,8 @@ export class BattleVfxDirector {
     const rm = opts.reducedMotion;
     const rs = opts.reducedStimulus;
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
+    const suppressFlare = effect.suppressCoreFlare === true;
+    const suppressIvory = suppressFlare || rs;
 
     const maxOuterR = backRow ? 44 : 68;
     const maxInnerR = backRow ? 34 : 52;
@@ -10424,17 +10426,20 @@ export class BattleVfxDirector {
     ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 3.4) * (1 - t * 0.55));
     ctx.stroke();
 
+    const innerRingColor =
+      (rm || suppressIvory) && effect.secondaryColor === WARM_IVORY_GLOW
+        ? PALETTE.amberPrimary
+        : effect.secondaryColor;
     ctx.beginPath();
     ctx.arc(0, 0, innerRingR, 0, Math.PI * 2);
     ctx.strokeStyle = withAlpha(
-      effect.secondaryColor,
+      innerRingColor,
       rm ? Math.min(0.38, alpha * 0.38) : alpha * (rs ? 0.52 : 0.78),
     );
     ctx.lineWidth = Math.max(1, (rm ? 1.4 : 2.0) * (1 - t * 0.5));
     ctx.stroke();
 
-    // 2. 8-point radiant starburst cross-flare (calm stroke-only accent in reducedMotion or governor-suppressed flare)
-    const suppressFlare = effect.suppressCoreFlare === true;
+    // 2. 8-point radiant starburst cross-flare (calm stroke-only accent in reducedMotion or full-mode governor-suppressed flare)
     const longR = Math.min(maxLongR, (42 + 24 * e) * s);
     const diagR = longR * 0.62;
     const innerR = longR * 0.17;
@@ -10448,32 +10453,42 @@ export class BattleVfxDirector {
       else ctx.lineTo(px, py);
     }
     ctx.closePath();
-    if (!rm && !suppressFlare) {
+    if (!rm && (rs || !suppressFlare)) {
       ctx.fillStyle = withAlpha(PALETTE.amberBright, alpha * (rs ? 0.24 : 0.52));
       ctx.fill();
     }
-    const starIvoryAlpha = suppressFlare ? 0 : resolveIvoryAlpha(alpha * 0.92, opts);
+    const starIvoryAlpha = suppressIvory ? 0 : resolveIvoryAlpha(alpha * 0.92, opts);
     if (starIvoryAlpha > 0.005) {
       ctx.strokeStyle = withAlpha(WARM_IVORY_GLOW, starIvoryAlpha);
     } else {
       ctx.strokeStyle = withAlpha(
         PALETTE.amberBright,
-        alpha * (rm ? 0.36 : suppressFlare ? 0.42 : 0.55),
+        alpha * (rm ? 0.36 : suppressIvory ? 0.42 : 0.55),
       );
     }
     ctx.lineWidth = rm ? 1.2 : 1.6;
     ctx.stroke();
 
-    // Crisp hot warm-ivory 4-point core flare (suppressed in reducedMotion or when <3Hz governor suppresses impact_flash)
-    if (!rm && !suppressFlare) {
-      const coreIvoryAlpha = resolveIvoryAlpha(alpha * 0.84, opts);
-      if (coreIvoryAlpha > 0.005) {
-        const coreR = longR * 0.45;
-        const coreIn = coreR * 0.2;
-        ctx.beginPath();
-        traceFourPointStar(ctx, 0, 0, coreR, coreIn);
-        ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, coreIvoryAlpha);
-        ctx.fill();
+    // Crisp hot warm-ivory 4-point core flare (damped non-ivory amber core in reducedStimulus for comfortFills &
+    // steady/live parity; suppressed in reducedMotion or when <3Hz governor suppresses impact_flash in full mode)
+    if (!rm && (rs || !suppressFlare)) {
+      const coreR = longR * 0.45;
+      const coreIn = coreR * 0.2;
+      if (rs) {
+        if (Number.isFinite(alpha) && alpha * 0.84 > 0.005) {
+          ctx.beginPath();
+          traceFourPointStar(ctx, 0, 0, coreR, coreIn);
+          ctx.fillStyle = withAlpha(PALETTE.amberPrimary, alpha * 0.24);
+          ctx.fill();
+        }
+      } else {
+        const coreIvoryAlpha = resolveIvoryAlpha(alpha * 0.84, opts);
+        if (coreIvoryAlpha > 0.005) {
+          ctx.beginPath();
+          traceFourPointStar(ctx, 0, 0, coreR, coreIn);
+          ctx.fillStyle = withAlpha(WARM_IVORY_GLOW, coreIvoryAlpha);
+          ctx.fill();
+        }
       }
     }
   }
