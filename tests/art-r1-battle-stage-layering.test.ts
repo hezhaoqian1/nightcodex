@@ -3156,6 +3156,68 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
         const second = access.measureFontCeilWidth(rec.ctx, '600 13px monospace', sample);
         expect(second, `${cfg.label} cached`).toBe(sample.length * 10);
       }
+
+      // (e) Transient-failure recovery: throwing or zero-width call 1 must NOT poison cache so call 2 recovers & caches real width for call 3
+      for (const mode of ['throw', 'zero'] as const) {
+        let attempt = 0;
+        const recoveryRec = createCanvasRecorder({
+          measureTextImpl: () => {
+            attempt += 1;
+            if (attempt === 1) {
+              if (mode === 'throw') {
+                throw new Error('Transient measureText failure');
+              }
+              return { width: 0 };
+            }
+            return { width: 52.2 };
+          },
+        });
+        const sample = '启封宝匣';
+        const w1 = access.measureFontCeilWidth(recoveryRec.ctx, '600 13px monospace', sample);
+        expect(w1, `${mode} call 1 fallback`).toBe(sample.length * 10);
+        expect(recoveryRec.measureTextCalls(), `${mode} call 1 count`).toBe(1);
+
+        const w2 = access.measureFontCeilWidth(recoveryRec.ctx, '600 13px monospace', sample);
+        expect(w2, `${mode} call 2 recovered`).toBe(53);
+        expect(recoveryRec.measureTextCalls(), `${mode} call 2 count`).toBe(2);
+
+        const w3 = access.measureFontCeilWidth(recoveryRec.ctx, '600 13px monospace', sample);
+        expect(w3, `${mode} call 3 cached`).toBe(53);
+        expect(recoveryRec.measureTextCalls(), `${mode} call 3 cache hit`).toBe(2);
+      }
+
+      // (f) Null/undefined ctx returns fallback width and measureText-less mocks must NOT evict an existing valid ctx's cached entry
+      const validRec = createCanvasRecorder({
+        measureTextImpl: () => ({ width: 61.4 }),
+      });
+      const cachedLabel = '镇守封印';
+      expect(access.measureFontCeilWidth(validRec.ctx, '600 13px monospace', cachedLabel)).toBe(62);
+      expect(validRec.measureTextCalls()).toBe(1);
+
+      expect(
+        access.measureFontCeilWidth(
+          null as unknown as CanvasRenderingContext2D,
+          '600 13px monospace',
+          cachedLabel,
+        ),
+      ).toBe(cachedLabel.length * 10);
+      expect(
+        access.measureFontCeilWidth(
+          undefined as unknown as CanvasRenderingContext2D,
+          '600 13px monospace',
+          cachedLabel,
+        ),
+      ).toBe(cachedLabel.length * 10);
+      expect(access.measureFontCeilWidth(omittedRec.ctx, '600 13px monospace', cachedLabel)).toBe(
+        cachedLabel.length * 10,
+      );
+      expect(access.measureFontCeilWidth(nonFnMeasureCtx, '600 13px monospace', cachedLabel)).toBe(
+        cachedLabel.length * 10,
+      );
+
+      // Valid ctx's cached entry must still be intact with zero extra measureText calls
+      expect(access.measureFontCeilWidth(validRec.ctx, '600 13px monospace', cachedLabel)).toBe(62);
+      expect(validRec.measureTextCalls()).toBe(1);
     } finally {
       scene.dispose();
     }

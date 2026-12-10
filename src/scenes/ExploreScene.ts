@@ -19355,7 +19355,7 @@ export class ExploreScene extends Phaser.Scene {
       return 0;
     }
     const fallbackWidth = text.length * 10;
-    if (ctx == null) {
+    if (ctx == null || typeof ctx.measureText !== 'function') {
       return fallbackWidth;
     }
     if (this.stageTextWidthCtx !== ctx) {
@@ -19371,43 +19371,44 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     let measured = Number.NaN;
-    if (typeof ctx.measureText === 'function') {
-      let prevFont: string | undefined;
-      let changedFont = false;
-      try {
-        const currentFont = ctx.font;
-        if (currentFont !== font) {
-          prevFont = typeof currentFont === 'string' ? currentFont : undefined;
-          try {
-            ctx.font = font;
-            changedFont = true;
-          } catch {
-            // Continue measuring even on read-only/minimal mock contexts.
-          }
+    let prevFont: string | undefined;
+    let changedFont = false;
+    try {
+      const currentFont = ctx.font;
+      if (currentFont !== font) {
+        prevFont = typeof currentFont === 'string' ? currentFont : undefined;
+        try {
+          ctx.font = font;
+          changedFont = true;
+        } catch {
+          // Continue measuring even on read-only/minimal mock contexts.
         }
-        const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
-        if (
-          metrics !== null &&
-          metrics !== undefined &&
-          typeof metrics.width === 'number' &&
-          Number.isFinite(metrics.width) &&
-          metrics.width > 0
-        ) {
-          measured = metrics.width;
-        }
-      } catch {
-        // Degrade cleanly on restricted/mock Canvas2D contexts.
-      } finally {
-        if (changedFont && prevFont !== undefined) {
-          try {
-            ctx.font = prevFont;
-          } catch {
-            // Ignore throwing/read-only font setters on minimal canvas mocks.
-          }
+      }
+      const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+      if (
+        metrics !== null &&
+        metrics !== undefined &&
+        typeof metrics.width === 'number' &&
+        Number.isFinite(metrics.width) &&
+        metrics.width > 0
+      ) {
+        measured = metrics.width;
+      }
+    } catch {
+      // Degrade cleanly on restricted/mock Canvas2D contexts.
+    } finally {
+      if (changedFont && prevFont !== undefined) {
+        try {
+          ctx.font = prevFont;
+        } catch {
+          // Ignore throwing/read-only font setters on minimal canvas mocks.
         }
       }
     }
-    const width = Number.isFinite(measured) && measured > 0 ? Math.ceil(measured) : fallbackWidth;
+    if (!Number.isFinite(measured) || measured <= 0) {
+      return fallbackWidth;
+    }
+    const width = Math.ceil(measured);
     if (this.stageTextWidthCount >= MAX_STAGE_TEXT_WIDTH_CACHE) {
       this.stageTextWidthCache.clear();
       this.stageTextWidthCount = 0;
