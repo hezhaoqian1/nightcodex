@@ -63,6 +63,15 @@ export type BossUltimateSimEvent =
       }
     >;
 
+export type BossTurnEndSimEvent =
+  | BossSimEvent
+  | Extract<
+      SimEvent,
+      {
+        readonly type: 'shield_broken' | 'status_applied';
+      }
+    >;
+
 export interface ClampBossHpResult {
   readonly hp: number;
   readonly crossedThreshold: boolean;
@@ -133,7 +142,7 @@ export interface AdvanceBossTurnEndParams {
 export interface AdvanceBossTurnEndResult {
   readonly bossState: BossBattleState;
   readonly enemies: readonly CreatureInstance[];
-  readonly events: readonly BossSimEvent[];
+  readonly events: readonly BossTurnEndSimEvent[];
 }
 
 function findBossIndex(enemies: readonly CreatureInstance[], bossUid: string): number {
@@ -1140,19 +1149,44 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
   const bossDefeated = boss != null && Number.isFinite(boss.hp) && boss.hp <= 0;
   if (!isLivingUnit(boss)) {
     let nextEnemies = enemies;
+    const collapseEvents: BossTurnEndSimEvent[] = [];
     if (bossDefeated && Array.isArray(enemies)) {
       let collapsed = false;
-      const mapped = enemies.map((enemy) => {
-        if (!isLivingUnit(enemy) || enemy.uid === bossState.bossUid) {
+      const hasValidBossUid = isValidNonEmptyId(bossState.bossUid);
+      const mapped = enemies.map((enemy, idx) => {
+        if (
+          !isLivingUnit(enemy) ||
+          idx === bossIdx ||
+          (hasValidBossUid && enemy.uid === bossState.bossUid)
+        ) {
           return enemy;
         }
         const safeEnemyShield = clampNonNegInt(enemy.shield, MAX_SAFE_BOSS_STAT);
+        const hasMalformedShield =
+          !Number.isFinite(enemy.shield) ||
+          (safeEnemyShield === 0 && (enemy.shield !== 0 || Object.is(enemy.shield, -0)));
         const existingVuln = getStatusStacks(enemy, STATUS_VULNERABLE);
-        if (safeEnemyShield <= 0 && existingVuln >= 2) {
+        if (safeEnemyShield <= 0 && !hasMalformedShield && existingVuln >= 2) {
           return enemy;
         }
         collapsed = true;
-        const stripped: CreatureInstance = safeEnemyShield > 0 || !Number.isFinite(enemy.shield) ? { ...enemy, shield: 0 } : enemy;
+        const hasValidEnemyUid = isValidNonEmptyId(enemy.uid);
+        if (safeEnemyShield > 0 && hasValidEnemyUid) {
+          collapseEvents.push({
+            type: 'shield_broken',
+            targetUid: enemy.uid,
+          });
+        }
+        if (existingVuln < 2 && hasValidEnemyUid) {
+          collapseEvents.push({
+            type: 'status_applied',
+            targetUid: enemy.uid,
+            statusId: STATUS_VULNERABLE,
+            stacks: 2 - existingVuln,
+          });
+        }
+        const stripped: CreatureInstance =
+          safeEnemyShield > 0 || hasMalformedShield ? { ...enemy, shield: 0 } : enemy;
         return existingVuln < 2 ? setStatusStacks(stripped, STATUS_VULNERABLE, 2) : stripped;
       });
       if (collapsed) {
@@ -1162,7 +1196,7 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
     return {
       bossState: clearBossChargeIfDefeated(bossState, enemies),
       enemies: nextEnemies,
-      events: [],
+      events: collapseEvents,
     };
   }
 
