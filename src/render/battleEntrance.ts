@@ -513,10 +513,22 @@ function traceChamferedRect(
   ctx.closePath();
 }
 
-function readBaseAlpha(ctx: CanvasRenderingContext2D): number {
-  return typeof ctx.globalAlpha === 'number' && Number.isFinite(ctx.globalAlpha)
-    ? clamp(ctx.globalAlpha, 0, 1)
-    : 1;
+function readBaseAlphaSafe(ctx: CanvasRenderingContext2D): number {
+  try {
+    const alpha = ctx.globalAlpha;
+    return typeof alpha === 'number' && Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function writeGlobalAlphaSafe(ctx: CanvasRenderingContext2D, alpha: number): void {
+  const safeAlpha = Number.isFinite(alpha) ? clamp(alpha, 0, 1) : 1;
+  try {
+    ctx.globalAlpha = safeAlpha;
+  } catch {
+    // Degrade cleanly on getter-only or throwing Canvas2D mocks without leaking ctx.save().
+  }
 }
 
 function setLineDashSafe(ctx: CanvasRenderingContext2D, segments: number[]): void {
@@ -866,7 +878,7 @@ export class BattleEntranceDirector {
       : floorTheme !== null
         ? floorTheme.alertInnerLine
         : ALERT_INNER_LINE_DEFAULT;
-    const baseAlpha = readBaseAlpha(ctx);
+    const baseAlpha = readBaseAlphaSafe(ctx);
 
     ctx.save();
     try {
@@ -878,13 +890,13 @@ export class BattleEntranceDirector {
       if (!isReduced && p > 0.02 && p < 0.96) {
         const ringAlpha = (1 - p) * 0.72;
         const ringR = baseR * (1.02 + 0.82 * easeOutCubic(p));
-        ctx.globalAlpha = clamp(baseAlpha * ringAlpha, 0, 1);
+        writeGlobalAlphaSafe(ctx, baseAlpha * ringAlpha);
         ctx.beginPath();
         traceDiamond(ctx, 0, 0, ringR, ringR);
         ctx.strokeStyle = isBoss ? PALETTE.dangerCoral : PALETTE.amberPrimary;
         ctx.lineWidth = isBoss ? 2.2 : 1.6;
         ctx.stroke();
-        ctx.globalAlpha = baseAlpha;
+        writeGlobalAlphaSafe(ctx, baseAlpha);
       }
 
       // 2. Boss outer crimson-gold double seal ring with cardinal corner ticks
@@ -985,7 +997,7 @@ export class BattleEntranceDirector {
         baseR * 1.6,
       );
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeGlobalAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -1349,7 +1361,7 @@ export class BattleEntranceDirector {
     height: number,
     wp: number,
   ): void {
-    const baseAlpha = readBaseAlpha(ctx);
+    const baseAlpha = readBaseAlphaSafe(ctx);
     ctx.save();
     try {
       // Calm low-motion dark-ink cross-dissolve (zero lateral sweep, zero particles, guaranteed opaque at wp=0.5)
@@ -1362,12 +1374,12 @@ export class BattleEntranceDirector {
         veilAlpha = 1 - easeInOutQuad(clamp((wp - 0.56) / 0.44, 0, 1));
       }
       if (veilAlpha > 0.005) {
-        ctx.globalAlpha = clamp(baseAlpha * veilAlpha, 0, 1);
+        writeGlobalAlphaSafe(ctx, baseAlpha * veilAlpha);
         ctx.fillStyle = PALETTE.bgAbyss;
         ctx.fillRect(0, 0, width, height);
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeGlobalAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -1381,7 +1393,7 @@ export class BattleEntranceDirector {
     const baseH = height / BAND_COUNT;
     const overlap = Math.max(4, baseH * 0.14);
     const maxTooth = Math.max(12, width * 0.085);
-    const baseAlpha = readBaseAlpha(ctx);
+    const baseAlpha = readBaseAlphaSafe(ctx);
     const floorTheme = this.floor !== null ? FLOOR_ENTRANCE_THEMES[this.floor] : null;
     const bandRim0 =
       !this.isBoss && floorTheme !== null ? floorTheme.bandRimPrimary : DEFAULT_BAND_RIM_PRIMARY;
@@ -1411,7 +1423,7 @@ export class BattleEntranceDirector {
 
       // Guaranteed 100% opaque dark-ink coverage across [0..width, 0..height] around the seam (wp === 0.5)
       if (wp >= 0.46 && wp <= 0.54) {
-        ctx.globalAlpha = baseAlpha;
+        writeGlobalAlphaSafe(ctx, baseAlpha);
         ctx.fillStyle = PALETTE.bgAbyss;
         ctx.fillRect(0, 0, width, height);
       }
@@ -1466,7 +1478,7 @@ export class BattleEntranceDirector {
         const yStep3 = y0 + bandH * 0.58;
         const yStep4 = y0 + bandH * 0.78;
 
-        ctx.globalAlpha = baseAlpha;
+        writeGlobalAlphaSafe(ctx, baseAlpha);
         ctx.beginPath();
         ctx.moveTo(anchorX, y0);
         ctx.lineTo(p0x, y0);
@@ -1513,7 +1525,7 @@ export class BattleEntranceDirector {
       const seamProximity = 1 - clamp(Math.abs(wp - 0.5) / 0.16, 0, 1);
       if (seamProximity > 0.02) {
         const seamY = height * 0.5;
-        ctx.globalAlpha = clamp(baseAlpha * seamProximity * (this.isBoss ? 0.32 : 0.26), 0, 1);
+        writeGlobalAlphaSafe(ctx, baseAlpha * seamProximity * (this.isBoss ? 0.32 : 0.26));
         ctx.strokeStyle = seamPrimaryHex;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
@@ -1521,7 +1533,7 @@ export class BattleEntranceDirector {
         ctx.lineTo(width * 0.88, seamY - 14);
         ctx.stroke();
 
-        ctx.globalAlpha = clamp(baseAlpha * seamProximity * 0.24, 0, 1);
+        writeGlobalAlphaSafe(ctx, baseAlpha * seamProximity * 0.24);
         ctx.strokeStyle = seamSecondaryHex;
         ctx.lineWidth = 1.2;
         ctx.beginPath();
@@ -1529,7 +1541,7 @@ export class BattleEntranceDirector {
         ctx.lineTo(width * 0.82, seamY + 14);
         ctx.stroke();
 
-        ctx.globalAlpha = baseAlpha;
+        writeGlobalAlphaSafe(ctx, baseAlpha);
       }
 
       // 3. Deterministic pre-allocated swirling ember & ash motes
@@ -1569,7 +1581,7 @@ export class BattleEntranceDirector {
 
           ctx.save();
           try {
-            ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+            writeGlobalAlphaSafe(ctx, baseAlpha * alpha);
             ctx.translate(mx, my);
             ctx.rotate(rot);
             ctx.beginPath();
@@ -1577,13 +1589,13 @@ export class BattleEntranceDirector {
             ctx.fillStyle = moteHex;
             ctx.fill();
           } finally {
-            ctx.globalAlpha = baseAlpha;
+            writeGlobalAlphaSafe(ctx, baseAlpha);
             ctx.restore();
           }
         }
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeGlobalAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }
@@ -1602,11 +1614,11 @@ export class BattleEntranceDirector {
 
     const titleFontPx = safeFontSize(isBoss ? 26 : 24);
     const subtitleFontPx = safeFontSize(14);
-    const baseAlpha = readBaseAlpha(ctx);
+    const baseAlpha = readBaseAlphaSafe(ctx);
 
     ctx.save();
     try {
-      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
+      writeGlobalAlphaSafe(ctx, baseAlpha * alpha);
       setLineDashSafe(ctx, EMPTY_DASH);
 
       if (this.bannerMeasureCtx !== ctx) {
@@ -1792,7 +1804,7 @@ export class BattleEntranceDirector {
         );
       }
     } finally {
-      ctx.globalAlpha = baseAlpha;
+      writeGlobalAlphaSafe(ctx, baseAlpha);
       ctx.restore();
     }
   }

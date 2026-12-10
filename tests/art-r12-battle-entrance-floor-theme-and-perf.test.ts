@@ -830,3 +830,241 @@ describe('Stage 7 R10 — Optional 1F–5F Floor-Themed Battle Entrance Palette'
     expect(dir.getFloor()).toBeNull();
   });
 });
+
+describe('Finding 2 (P1) — Safe globalAlpha Read/Write & Balanced ctx.save()/restore() Under Hostile Mocks', () => {
+  interface DrawPathCase {
+    readonly label: string;
+    readonly run: (ctx: CanvasRenderingContext2D) => void;
+  }
+
+  function buildDrawPathCases(): readonly DrawPathCase[] {
+    return [
+      {
+        label: 'drawExploreAlert (normal)',
+        run(ctx) {
+          const dir = new BattleEntranceDirector();
+          dir.start(makeStartOptions({ isBoss: false, reducedMotion: false, floor: 3 }));
+          dir.update(0.08); // alertProgress = 0.4 (pulse ring active)
+          expect(dir.getSnapshot().phase).toBe('alert');
+          dir.drawExploreAlert(ctx, 640, 360, 48, VIEWPORT.width, VIEWPORT.height);
+        },
+      },
+      {
+        label: 'drawExploreAlert (reduced)',
+        run(ctx) {
+          const dir = new BattleEntranceDirector();
+          dir.start(makeStartOptions({ isBoss: false, reducedMotion: true, floor: 2 }));
+          dir.update(0.06); // alertProgress = 0.5
+          expect(dir.getSnapshot().phase).toBe('alert');
+          dir.drawExploreAlert(ctx, 640, 360, 48, VIEWPORT.width, VIEWPORT.height);
+        },
+      },
+      {
+        label: 'drawOverlay (ink-wash wipe at wp=0.5)',
+        run(ctx) {
+          const dir = new BattleEntranceDirector();
+          dir.start(makeStartOptions({ isBoss: false, reducedMotion: false, floor: 4 }));
+          dir.update(0.38); // wipeMidMs = 380ms -> wp = 0.5 (peak seam + 26 motes)
+          expect(dir.getSnapshot().phase).toBe('wipe');
+          expect(dir.getSnapshot().wipeProgress).toBeCloseTo(0.5, 4);
+          dir.drawOverlay(ctx, VIEWPORT.width, VIEWPORT.height);
+        },
+      },
+      {
+        label: 'drawOverlay (reduced wipe at wp=0.5)',
+        run(ctx) {
+          const dir = new BattleEntranceDirector();
+          dir.start(makeStartOptions({ isBoss: false, reducedMotion: true, floor: 1 }));
+          dir.update(0.23); // reduced wipeMidMs = 230ms -> wp = 0.5
+          expect(dir.getSnapshot().phase).toBe('wipe');
+          expect(dir.getSnapshot().wipeProgress).toBeCloseTo(0.5, 4);
+          dir.drawOverlay(ctx, VIEWPORT.width, VIEWPORT.height);
+        },
+      },
+      {
+        label: 'drawOverlay (arrive banner)',
+        run(ctx) {
+          const dir = new BattleEntranceDirector();
+          dir.start(
+            makeStartOptions({
+              isBoss: true,
+              reducedMotion: false,
+              floor: 5,
+              enemyName: '镇碑兽尊',
+            }),
+          );
+          dir.update(1.1); // arrive phase with bannerAlpha > 0.5
+          expect(dir.getSnapshot().phase).toBe('arrive');
+          expect(dir.getSnapshot().bannerAlpha).toBeGreaterThan(0.5);
+          dir.drawOverlay(ctx, VIEWPORT.width, VIEWPORT.height);
+        },
+      },
+      {
+        label: 'prewarm()',
+        run(ctx) {
+          const dir = new BattleEntranceDirector();
+          dir.start(makeStartOptions({ isBoss: false, reducedMotion: false, floor: 3 }));
+          dir.prewarm(ctx, VIEWPORT.width, VIEWPORT.height);
+          expect(dir.getFloor()).toBe(3);
+          expect(dir.isActive()).toBe(true);
+        },
+      },
+    ];
+  }
+
+  it('degrades cleanly without throwing or leaking ctx.save() on a getter-only (read-only) globalAlpha mock across all draw paths and prewarm()', () => {
+    for (const c of buildDrawPathCases()) {
+      const rec = createTestRecorder();
+      delete (rec.ctx as unknown as Record<string, unknown>).globalAlpha;
+      Object.defineProperty(rec.ctx, 'globalAlpha', {
+        get: () => 0.8,
+        configurable: true,
+      });
+      expect(Object.getOwnPropertyDescriptor(rec.ctx, 'globalAlpha')?.set).toBeUndefined();
+
+      expect(() => c.run(rec.ctx), `${c.label} should not throw on getter-only globalAlpha`).not.toThrow();
+      expect(rec.getSaveDepth(), `${c.label}: saveDepth`).toBe(0);
+      expect(rec.getMinSaveDepth(), `${c.label}: minSaveDepth`).toBe(0);
+      expect(rec.ops.length, `${c.label}: non-zero paint ops`).toBeGreaterThan(0);
+      expect(rec.nonFinite, `${c.label}: finite draw args`).toEqual([]);
+      expect(rec.domainErrors, `${c.label}: domain bounds`).toEqual([]);
+    }
+  });
+
+  it('degrades cleanly without throwing or leaking ctx.save() on a throwing globalAlpha getter (both writable and throwing setter) across all draw paths and prewarm()', () => {
+    for (const throwOnSet of [false, true]) {
+      const modeTag = throwOnSet ? 'throwing getter + throwing setter' : 'throwing getter';
+      for (const c of buildDrawPathCases()) {
+        const rec = createTestRecorder();
+        let writtenAlpha = 1;
+        Object.defineProperty(rec.ctx, 'globalAlpha', {
+          get() {
+            throw new Error('globalAlpha getter exploded');
+          },
+          set(v: number) {
+            if (throwOnSet) {
+              throw new Error('globalAlpha setter exploded');
+            }
+            expect(Number.isFinite(v)).toBe(true);
+            expect(v).toBeGreaterThanOrEqual(0);
+            expect(v).toBeLessThanOrEqual(1);
+            writtenAlpha = v;
+          },
+          configurable: true,
+        });
+
+        expect(
+          () => c.run(rec.ctx),
+          `${c.label} (${modeTag}) should not throw`,
+        ).not.toThrow();
+        expect(rec.getSaveDepth(), `${c.label} (${modeTag}): saveDepth`).toBe(0);
+        expect(rec.getMinSaveDepth(), `${c.label} (${modeTag}): minSaveDepth`).toBe(0);
+        expect(rec.ops.length, `${c.label} (${modeTag}): non-zero paint ops`).toBeGreaterThan(0);
+        if (!throwOnSet) {
+          // Fallback baseAlpha = 1 restored on exit
+          expect(writtenAlpha, `${c.label} (${modeTag}): restores fallback baseAlpha=1`).toBe(1);
+        }
+      }
+    }
+  });
+
+  it('unwinds inner and outer ctx.save() cleanly when globalAlpha setter throws on the Nth write inside the ink-wash mote loop or in other draw paths', () => {
+    const dir = new BattleEntranceDirector();
+    dir.start(makeStartOptions({ isBoss: false, reducedMotion: false, floor: 4 }));
+    dir.update(0.38); // wp = 0.5: 11 writes before mote loop (1 backdrop + 7 bands + 3 seam), writes 12+ inside mote loop
+    expect(dir.getSnapshot().phase).toBe('wipe');
+    expect(dir.getSnapshot().wipeProgress).toBeCloseTo(0.5, 4);
+
+    // Single-shot throws inside the mote loop:
+    // write 12 = 1st mote try, write 13 = 1st mote inner finally,
+    // write 16 = 3rd mote try, write 17 = 3rd mote inner finally
+    for (const throwAtWrite of [12, 13, 16, 17]) {
+      const rec = createTestRecorder();
+      let currentAlpha = 0.75;
+      let writeCount = 0;
+      Object.defineProperty(rec.ctx, 'globalAlpha', {
+        get: () => currentAlpha,
+        set(v: number) {
+          writeCount += 1;
+          if (writeCount === throwAtWrite) {
+            throw new Error(`globalAlpha setter failed on write #${writeCount}`);
+          }
+          expect(Number.isFinite(v)).toBe(true);
+          expect(v).toBeGreaterThanOrEqual(0);
+          expect(v).toBeLessThanOrEqual(1);
+          currentAlpha = v;
+        },
+        configurable: true,
+      });
+
+      expect(
+        () => dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height),
+        `mote-loop throw on write #${throwAtWrite}`,
+      ).not.toThrow();
+      expect(writeCount, `must reach write #${throwAtWrite}`).toBeGreaterThan(throwAtWrite);
+      expect(rec.getSaveDepth(), `write #${throwAtWrite}: saveDepth`).toBe(0);
+      expect(rec.getMinSaveDepth(), `write #${throwAtWrite}: minSaveDepth`).toBe(0);
+      expect(rec.ops.length, `write #${throwAtWrite}: non-zero paint ops`).toBeGreaterThan(20);
+      expect(currentAlpha, `write #${throwAtWrite}: restores baseAlpha`).toBeCloseTo(0.75, 6);
+    }
+
+    // Sustained setter failure starting inside the mote loop (write >= 14):
+    // triggers throws in mote try, inner finally, and outer finally (would leak saveDepth === +2 if unguarded!)
+    {
+      const rec = createTestRecorder();
+      let currentAlpha = 0.75;
+      let writeCount = 0;
+      Object.defineProperty(rec.ctx, 'globalAlpha', {
+        get: () => currentAlpha,
+        set(v: number) {
+          writeCount += 1;
+          if (writeCount >= 14) {
+            throw new Error(`globalAlpha setter permanently failed at write #${writeCount}`);
+          }
+          currentAlpha = v;
+        },
+        configurable: true,
+      });
+
+      expect(() =>
+        dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height),
+      ).not.toThrow();
+      expect(writeCount).toBeGreaterThan(20);
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.getMinSaveDepth()).toBe(0);
+      expect(rec.ops.length).toBeGreaterThan(20);
+    }
+
+    // Nth-write setter throws on alert (normal & reduced), reduced wipe, arrive banner, and prewarm()
+    for (const c of buildDrawPathCases()) {
+      for (const throwAtWrite of [1, 2, 3]) {
+        const rec = createTestRecorder();
+        let currentAlpha = 0.9;
+        let writeCount = 0;
+        Object.defineProperty(rec.ctx, 'globalAlpha', {
+          get: () => currentAlpha,
+          set(v: number) {
+            writeCount += 1;
+            if (writeCount === throwAtWrite) {
+              throw new Error(`globalAlpha setter failed on write #${writeCount}`);
+            }
+            expect(Number.isFinite(v)).toBe(true);
+            expect(v).toBeGreaterThanOrEqual(0);
+            expect(v).toBeLessThanOrEqual(1);
+            currentAlpha = v;
+          },
+          configurable: true,
+        });
+
+        expect(
+          () => c.run(rec.ctx),
+          `${c.label} write #${throwAtWrite} should not throw`,
+        ).not.toThrow();
+        expect(writeCount, `${c.label}: performed globalAlpha writes`).toBeGreaterThanOrEqual(1);
+        expect(rec.getSaveDepth(), `${c.label} write #${throwAtWrite}: saveDepth`).toBe(0);
+        expect(rec.getMinSaveDepth(), `${c.label} write #${throwAtWrite}: minSaveDepth`).toBe(0);
+        expect(rec.ops.length, `${c.label} write #${throwAtWrite}: non-zero ops`).toBeGreaterThan(0);
+      }
+    }
+  });
+});
