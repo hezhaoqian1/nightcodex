@@ -8665,8 +8665,11 @@ export class ExploreScene extends Phaser.Scene {
             !this.isBaseCampBlocking() &&
             !this.codexModal?.isOpen() &&
             !this.shrineOfferModal?.isOpen() &&
+            !this.hasPendingRewardOffer() &&
             !this.sanctuaryModal?.isOpen() &&
+            !this.hasPendingSanctuaryOffer() &&
             !this.vaultOfferModal?.isOpen() &&
+            !this.hasPendingVaultOffer() &&
             !this.altarOfferModal?.isOpen() &&
             !this.hasPendingAltarOffer() &&
             !this.eliteTrialModal?.isOpen() &&
@@ -12558,14 +12561,16 @@ export class ExploreScene extends Phaser.Scene {
     const codexOpen = this.codexModal?.isOpen() === true;
     const chronicleOpen = this.chronicleModal?.isOpen() === true;
     const settlementOpen = this.settlementOverlay?.isOpen() === true;
-    const shrineOfferOpen = this.shrineOfferModal?.isOpen() === true;
+    const shrineOfferModalOpen = this.shrineOfferModal?.isOpen() === true;
+    const shrineOfferOpen = shrineOfferModalOpen || this.hasPendingRewardOffer();
     const sanctuaryModalOpen = this.sanctuaryModal?.isOpen() === true;
     const vaultModalOpen = this.vaultOfferModal?.isOpen() === true;
     const sanctuaryOpen = sanctuaryModalOpen || this.hasPendingSanctuaryOffer();
     const vaultOpen = vaultModalOpen || this.hasPendingVaultOffer();
     const higherOverlayOpen =
       codexOpen || chronicleOpen || settlementOpen || this.isBaseCampBlocking();
-    const altarOpen = this.altarOfferModal?.isOpen() === true;
+    const altarModalOpen = this.altarOfferModal?.isOpen() === true;
+    const altarOpen = altarModalOpen || this.hasPendingAltarOffer();
     const eliteTrialOpen =
       this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
@@ -12588,7 +12593,7 @@ export class ExploreScene extends Phaser.Scene {
 
     const isKeyC = event.code === 'KeyC' || (typeof event.key === 'string' && event.key.toLowerCase() === 'c');
 
-    if (altarOpen || eliteTrialOpen) {
+    if ((altarOpen || eliteTrialOpen) && !higherOverlayOpen) {
       this.clearHeldMovement();
       if (isKeyC) {
         event.preventDefault();
@@ -12701,14 +12706,14 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
-    if (shrineOfferOpen) {
+    if (shrineOfferOpen && !higherOverlayOpen) {
       this.clearHeldMovement();
       if (isKeyC) {
         event.preventDefault();
         return;
       }
       const optionCount = this.currentVm.shrineOffer?.options.length ?? 0;
-      if (!event.repeat && !this.isPreview) {
+      if (shrineOfferModalOpen && !event.repeat && !this.isPreview) {
         if ((event.code === 'Digit1' || event.code === 'Numpad1') && optionCount >= 1) {
           event.preventDefault();
           this.audio?.playCue?.('ui-click', { variant: 'confirm' });

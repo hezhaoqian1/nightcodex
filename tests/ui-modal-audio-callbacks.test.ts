@@ -1344,7 +1344,7 @@ describe('SanctuaryModal onUiSound callbacks', () => {
 // =============================================================================
 
 describe('VaultOfferModal onUiSound callbacks', () => {
-  it('fires onUiSound("focus") on Tab/Shift+Tab (wrapping & non-wrapping) without double-firing on choices', () => {
+  it('fires onUiSound("focus") on Tab/Shift+Tab (wrapping & non-wrapping) and Arrow navigation without double-firing on choices', () => {
     activeDom = installFakeDom();
     const onChoose = vi.fn();
     const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
@@ -1354,8 +1354,10 @@ describe('VaultOfferModal onUiSound callbacks', () => {
     });
 
     try {
-      // Closed modal: Tab stays silent
+      // Closed modal: Tab and Arrow keys stay silent
       activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowLeft', code: 'ArrowLeft' });
       expect(onUiSound).not.toHaveBeenCalled();
 
       modal.update(createVaultFixture());
@@ -1395,15 +1397,39 @@ describe('VaultOfferModal onUiSound callbacks', () => {
       expect(wrapFwd.defaultPrevented).toBe(true);
       expect(activeDom.doc.activeElement).toBe(options[0]);
       expect(onUiSound).toHaveBeenCalledTimes(4);
+
+      // ArrowRight / ArrowDown / ArrowLeft / ArrowUp traversal -> each fires focus once
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      expect(activeDom.doc.activeElement).toBe(options[1]);
+      expect(onUiSound).toHaveBeenCalledTimes(5);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowDown', code: 'ArrowDown' });
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(6);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowLeft', code: 'ArrowLeft' });
+      expect(activeDom.doc.activeElement).toBe(options[1]);
+      expect(onUiSound).toHaveBeenCalledTimes(7);
+      expect(onUiSound).toHaveBeenLastCalledWith('focus');
+
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowUp', code: 'ArrowUp' });
+      expect(activeDom.doc.activeElement).toBe(options[0]);
+      expect(onUiSound).toHaveBeenCalledTimes(8);
       expect(onUiSound.mock.calls.every(([v]) => v === 'focus')).toBe(true);
 
-      // Single focusable already focused -> Tab & Shift+Tab stay silent
+      // Single focusable already focused -> Tab, Shift+Tab, and Arrow* stay silent
       options[0]!.disabled = true;
       options[1]!.disabled = true;
       leaveBtn.focus();
       onUiSound.mockClear();
       activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: false });
       activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowDown', code: 'ArrowDown' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowLeft', code: 'ArrowLeft' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowUp', code: 'ArrowUp' });
       expect(onUiSound).not.toHaveBeenCalled();
 
       // Single focusable when focus starts outside / on dialog -> moving into sole button fires focus
@@ -1417,10 +1443,23 @@ describe('VaultOfferModal onUiSound callbacks', () => {
       expect(activeDom.doc.activeElement).toBe(leaveBtn);
       expect(onUiSound).toHaveBeenCalledTimes(2);
 
-      // Zero focusables -> stays silent
+      activeDom.doc.activeElement = null;
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(3);
+
+      dialog.focus();
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowLeft', code: 'ArrowLeft' });
+      expect(activeDom.doc.activeElement).toBe(leaveBtn);
+      expect(onUiSound).toHaveBeenCalledTimes(4);
+
+      // Zero focusables -> Tab and Arrow* stay silent
       leaveBtn.disabled = true;
       onUiSound.mockClear();
       activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowLeft', code: 'ArrowLeft' });
+      expect(activeDom.doc.activeElement).toBe(dialog);
       expect(onUiSound).not.toHaveBeenCalled();
 
       // Re-enable & verify choice shortcuts/clicks NEVER double-fire onUiSound
@@ -1440,7 +1479,7 @@ describe('VaultOfferModal onUiSound callbacks', () => {
     }
   });
 
-  it('stays silent and safe under higher dialog, defaultPrevented, IME isComposing/Process, omitted onUiSound, and undefined HTMLElement', () => {
+  it('stays silent and safe under higher dialog, defaultPrevented, IME isComposing/Process, modifiers, omitted onUiSound, and undefined HTMLElement', () => {
     activeDom = installFakeDom();
     const onChoose = vi.fn();
     const onUiSound = vi.fn<(variant: 'focus' | 'confirm') => void>();
@@ -1454,15 +1493,23 @@ describe('VaultOfferModal onUiSound callbacks', () => {
       onUiSound.mockClear();
 
       activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', defaultPrevented: true });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight', defaultPrevented: true });
       activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', isComposing: true });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight', isComposing: true });
       activeDom.dispatchWindowKeyDown({ key: 'Process', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'Process', code: 'ArrowRight' });
       activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', altKey: true });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight', ctrlKey: true });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowDown', code: 'ArrowDown', altKey: true });
       expect(onUiSound).not.toHaveBeenCalled();
 
       const higherDialog = new FakeElement('section');
       higherDialog.setAttribute('role', 'dialog');
       activeDom.host.appendChild(higherDialog);
       activeDom.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+      activeDom.dispatchWindowKeyDown({ key: 'ArrowUp', code: 'ArrowUp' });
       expect(onUiSound).not.toHaveBeenCalled();
     } finally {
       modal.destroy();
@@ -1477,6 +1524,8 @@ describe('VaultOfferModal onUiSound callbacks', () => {
       expect(() => {
         activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab' });
         activeDom!.dispatchWindowKeyDown({ key: 'Tab', code: 'Tab', shiftKey: true });
+        activeDom!.dispatchWindowKeyDown({ key: 'ArrowRight', code: 'ArrowRight' });
+        activeDom!.dispatchWindowKeyDown({ key: 'ArrowLeft', code: 'ArrowLeft' });
       }).not.toThrow();
     } finally {
       bareModal.destroy();
