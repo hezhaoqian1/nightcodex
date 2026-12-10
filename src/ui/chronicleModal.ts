@@ -290,28 +290,6 @@ function buildChronicleSignature(
   return parts.join(SIG_FIELD);
 }
 
-function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (target === null || typeof target !== 'object') {
-    return false;
-  }
-  const el = target as {
-    readonly tagName?: unknown;
-    readonly isContentEditable?: unknown;
-    readonly hidden?: unknown;
-    readonly closest?: (selector: string) => Element | null;
-  };
-  const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-  const isEditable =
-    el.isContentEditable === true ||
-    tag === 'INPUT' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT';
-  if (!isEditable) {
-    return false;
-  }
-  return !el.hidden && (typeof el.closest !== 'function' || el.closest('[hidden]') === null);
-}
-
 export function mountChronicleModal(
   container: HTMLElement,
   callbacks: ChronicleModalCallbacks,
@@ -837,7 +815,7 @@ export function mountChronicleModal(
         }
         return;
       }
-      if (isEditableEventTarget(event.target) || isVisibleConnectedEditable(active)) {
+      if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(active)) {
         return;
       }
       event.preventDefault();
@@ -1031,12 +1009,19 @@ export function mountChronicleModal(
     if (hasWindowListeners && typeof window !== 'undefined') {
       window.removeEventListener('keydown', onWindowKeyDown, true);
     }
+    backdrop.hidden = true;
+    if (wasOpen) {
+      restoreFocus();
+    } else {
+      previouslyFocused = null;
+      const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+      if (active !== null && isNodeInsideModal(active)) {
+        (active as HTMLElement).blur?.();
+      }
+    }
     diffGridEl.replaceChildren();
     ledgerEl.replaceChildren();
     backdrop.remove();
-    if (wasOpen) {
-      restoreFocus();
-    }
   }
 
   // Keep reference live for debug/type parity

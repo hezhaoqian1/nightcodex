@@ -2306,17 +2306,15 @@ describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable gu
       expect(chronicle.isOpen()).toBe(false);
       expect(onChronicleClose).toHaveBeenCalledTimes(1);
 
-      if (el !== detachedInput) {
-        chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
-        const chronEscTarget = activeDom.dispatchWindowKeyDown({
-          key: 'Escape',
-          code: 'Escape',
-          target: el as unknown as EventTarget,
-        });
-        expect(chronEscTarget.defaultPrevented, `chronicle Escape with hidden target=${label}`).toBe(true);
-        expect(chronicle.isOpen()).toBe(false);
-        expect(onChronicleClose).toHaveBeenCalledTimes(2);
-      }
+      chronicle.open(summarizeMetaChronicle(createDefaultMetaProgress()));
+      const chronEscTarget = activeDom.dispatchWindowKeyDown({
+        key: 'Escape',
+        code: 'Escape',
+        target: el as unknown as EventTarget,
+      });
+      expect(chronEscTarget.defaultPrevented, `chronicle Escape with stale target=${label}`).toBe(true);
+      expect(chronicle.isOpen()).toBe(false);
+      expect(onChronicleClose).toHaveBeenCalledTimes(2);
       chronicle.destroy();
     }
   });
@@ -2533,5 +2531,188 @@ describe('Audit 5553ceee [P1-4] & [P2-3b]: chronicleModal/codexModal editable gu
 
     codex4.destroy();
     expect(activeDom.doc.activeElement === null, 'destroy() blurs focused grid card button before detaching children').toBe(true);
+  });
+});
+
+describe('Audit b7a7ab7f [P1-3]: shared isVisibleConnectedEditable on event.target & chronicleModal destroy() teardown order', () => {
+  it('[P1-3] codexModal: target=detachedInput does NOT block / or Arrow*/Home/End navigation', () => {
+    activeDom = installFakeDom();
+
+    const detachedInput = new FakeElement('input');
+    expect(detachedInput.isConnected).toBe(false);
+
+    const threeEntryCodex = makeCodexView([
+      makeCodexEntry({ speciesId: 'moss_gnawer', name: '苔蚀兽', boundCount: 1 }),
+      makeCodexEntry({ speciesId: 'stone_seal', name: '石印兽', clan: 'seal', element: 'earth', boundCount: 1 }),
+      makeCodexEntry({ speciesId: 'cinder_fox', name: '烛烬兽', clan: 'ember', element: 'fire', boundCount: 1 }),
+    ]);
+
+    const codex = mountCodexModal(activeDom.host as unknown as HTMLElement, vi.fn(), {
+      persistSkipState: false,
+    });
+    codex.open(threeEntryCodex);
+
+    const searchInput = activeDom.host.findByClass('nc-codex-search-input')!;
+    const cards = activeDom.host.findAll((node) => node.classList.contains('nc-codex-card'));
+    expect(searchInput).toBeTruthy();
+    expect(cards).toHaveLength(3);
+    expect(cards[0]!.classList.contains('nc-codex-card--selected')).toBe(true);
+
+    // 1. '/' with target: detachedInput focuses searchInput
+    cards[0]!.focus();
+    const slashRes = activeDom.dispatchWindowKeyDown({
+      key: '/',
+      code: 'Slash',
+      target: detachedInput as unknown as EventTarget,
+    });
+    expect(slashRes.defaultPrevented, "codex '/' with target=detachedInput").toBe(true);
+    expect(activeDom.doc.activeElement === searchInput).toBe(true);
+
+    // 2. ArrowRight / ArrowDown / ArrowLeft / ArrowUp / End / Home with target: detachedInput
+    cards[0]!.focus();
+    const navSteps = [
+      { key: 'ArrowRight', code: 'ArrowRight', expectedIdx: 1 },
+      { key: 'ArrowDown', code: 'ArrowDown', expectedIdx: 2 },
+      { key: 'ArrowLeft', code: 'ArrowLeft', expectedIdx: 1 },
+      { key: 'ArrowUp', code: 'ArrowUp', expectedIdx: 0 },
+      { key: 'End', code: 'End', expectedIdx: 2 },
+      { key: 'Home', code: 'Home', expectedIdx: 0 },
+    ] as const;
+
+    for (const step of navSteps) {
+      const res = activeDom.dispatchWindowKeyDown({
+        key: step.key,
+        code: step.code,
+        target: detachedInput as unknown as EventTarget,
+      });
+      expect(res.defaultPrevented, `codex ${step.key} with target=detachedInput`).toBe(true);
+      expect(
+        cards[step.expectedIdx]!.classList.contains('nc-codex-card--selected'),
+        `codex ${step.key} selects card[${step.expectedIdx}]`,
+      ).toBe(true);
+      expect(activeDom.doc.activeElement === cards[step.expectedIdx]).toBe(true);
+    }
+
+    codex.destroy();
+  });
+
+  it('[P1-3] chronicleModal.destroy() blurs internal child nodes before detaching children and cleans up focus when wasOpen===false without stealing external focus', () => {
+    activeDom = installFakeDom();
+    const summary = summarizeMetaChronicle(createDefaultMetaProgress());
+
+    // 1. wasOpen === true, null previouslyFocused, focus on child inside diffGridEl -> blurred BEFORE diffGridEl.replaceChildren()
+    activeDom.doc.activeElement = null;
+    const chron1 = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: vi.fn(),
+    });
+    chron1.open(summary);
+    const diffCard1 = activeDom.host.findByClass('nc-chronicle-diff-card')!;
+    expect(diffCard1).toBeTruthy();
+    diffCard1.focus();
+    expect(activeDom.doc.activeElement === diffCard1).toBe(true);
+
+    chron1.destroy();
+    expect(chron1.isOpen()).toBe(false);
+    expect(
+      activeDom.doc.activeElement === null,
+      'destroy() while open with null previouslyFocused blurs focused diffGridEl child before replaceChildren()',
+    ).toBe(true);
+
+    // 2. wasOpen === true, detached previouslyFocused, focus on child inside ledgerEl -> blurred BEFORE ledgerEl.replaceChildren()
+    const detachedOpener = new FakeElement('button');
+    activeDom.host.appendChild(detachedOpener);
+    detachedOpener.focus();
+    const chron2 = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: vi.fn(),
+    });
+    chron2.open(summary);
+    detachedOpener.remove();
+    expect(detachedOpener.isConnected).toBe(false);
+    const ledgerChild2 = activeDom.host.findByClass('nc-chronicle-empty')!;
+    expect(ledgerChild2).toBeTruthy();
+    ledgerChild2.focus();
+    expect(activeDom.doc.activeElement === ledgerChild2).toBe(true);
+
+    chron2.destroy();
+    expect(
+      activeDom.doc.activeElement === null,
+      'destroy() while open with detached previouslyFocused blurs focused ledgerEl child before replaceChildren()',
+    ).toBe(true);
+
+    // 3. wasOpen === true, connected external previouslyFocused -> restores focus cleanly to external opener
+    const connectedOpener = new FakeElement('button');
+    activeDom.host.appendChild(connectedOpener);
+    connectedOpener.focus();
+    const chron3 = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: vi.fn(),
+    });
+    chron3.open(summary);
+    const diffCard3 = activeDom.host.findByClass('nc-chronicle-diff-card')!;
+    diffCard3.focus();
+    expect(activeDom.doc.activeElement === diffCard3).toBe(true);
+
+    chron3.destroy();
+    expect(
+      activeDom.doc.activeElement === connectedOpener,
+      'destroy() while open restores focus to connected external opener',
+    ).toBe(true);
+
+    // 4. wasOpen === false (closed), stale focus still inside modal (diffGridEl child & backupInput) -> blurred before replaceChildren() without stealing external focus
+    const externalBtn = new FakeElement('button');
+    activeDom.host.appendChild(externalBtn);
+    const externalFocusSpy = vi.spyOn(externalBtn, 'focus');
+
+    const chron4 = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: vi.fn(),
+    });
+    externalBtn.focus();
+    externalFocusSpy.mockClear();
+    chron4.open(summary);
+    chron4.close();
+    expect(chron4.isOpen()).toBe(false);
+    expect(externalFocusSpy).toHaveBeenCalledTimes(1);
+    externalFocusSpy.mockClear();
+
+    const diffCard4 = activeDom.host.findByClass('nc-chronicle-diff-card')!;
+    expect(diffCard4).toBeTruthy();
+    diffCard4.focus();
+    expect(activeDom.doc.activeElement === diffCard4).toBe(true);
+
+    chron4.destroy();
+    expect(
+      activeDom.doc.activeElement === null,
+      'destroy() when wasOpen===false blurs stale internal diffGridEl child before replaceChildren()',
+    ).toBe(true);
+    expect(
+      externalFocusSpy,
+      'destroy() when wasOpen===false must not spuriously refocus external button',
+    ).not.toHaveBeenCalled();
+
+    // 5. wasOpen === false (never opened), stale focus on backupInput -> blurred; external focus untouched when activeElement is outside modal
+    const chron5 = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: vi.fn(),
+    });
+    const backupInput5 = activeDom.host.findByClass('nc-chronicle-backup-input')!;
+    expect(backupInput5).toBeTruthy();
+    backupInput5.focus();
+    expect(activeDom.doc.activeElement === backupInput5).toBe(true);
+
+    chron5.destroy();
+    expect(
+      activeDom.doc.activeElement === null,
+      'destroy() on never-opened modal blurs stale internal backupInput',
+    ).toBe(true);
+
+    const chron6 = mountChronicleModal(activeDom.host as unknown as HTMLElement, {
+      onClose: vi.fn(),
+    });
+    externalBtn.focus();
+    externalFocusSpy.mockClear();
+    chron6.destroy();
+    expect(
+      activeDom.doc.activeElement === externalBtn,
+      'destroy() when wasOpen===false preserves external activeElement untouched',
+    ).toBe(true);
+    expect(externalFocusSpy).not.toHaveBeenCalled();
   });
 });

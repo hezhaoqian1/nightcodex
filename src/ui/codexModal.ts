@@ -2243,28 +2243,6 @@ export function mountCodexModal(
     return cards[nextIdx] ?? null;
   };
 
-  const isEditableEventTarget = (target: unknown): boolean => {
-    if (target === null || typeof target !== 'object') {
-      return false;
-    }
-    const el = target as {
-      readonly tagName?: unknown;
-      readonly isContentEditable?: unknown;
-      readonly hidden?: unknown;
-      readonly closest?: (selector: string) => Element | null;
-    };
-    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
-    const isEditable =
-      el.isContentEditable === true ||
-      tag === 'INPUT' ||
-      tag === 'TEXTAREA' ||
-      tag === 'SELECT';
-    if (!isEditable) {
-      return false;
-    }
-    return !el.hidden && (typeof el.closest !== 'function' || el.closest('[hidden]') === null);
-  };
-
   function hasHigherOpenDialog(): boolean {
     return hasHigherVisibleDialog(modal, container);
   }
@@ -2316,7 +2294,7 @@ export function mountCodexModal(
       !event.ctrlKey &&
       !event.metaKey
     ) {
-      if (isEditableEventTarget(event.target) || isVisibleConnectedEditable(document.activeElement)) {
+      if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(document.activeElement)) {
         return;
       }
       event.preventDefault();
@@ -2339,7 +2317,7 @@ export function mountCodexModal(
       renderedCardButtons.length > 0
     ) {
       const activeEl = document.activeElement;
-      if (isEditableEventTarget(event.target) || isVisibleConnectedEditable(activeEl)) {
+      if (isVisibleConnectedEditable(event.target) || isVisibleConnectedEditable(activeEl)) {
         return;
       }
       if (activeEl instanceof Node && detailPane.contains(activeEl)) {
