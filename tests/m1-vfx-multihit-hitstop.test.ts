@@ -1562,4 +1562,147 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
       'global flash clock must remain at t=0ms so t=340ms (>=334ms later) is NOT falsely blocked',
     ).toBe(false);
   });
+
+  it('RedTeam c43eacc6 [P1-1A]: lead light hit(0ms) + crit(20ms, metal, ult) + shield_break(0ms) suppresses superseded crit strike & metal_gleam particles (0 #FFF6DF at t=115ms)', () => {
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'rt_c1a_lead', kind: 'hit', sourceId: 'ally_1', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'rt_c1a_crit20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 78 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'ultimate',
+        delayMs: 20,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'rt_c1a_break0', kind: 'shield_break', sourceId: 'ally_2', targetId: 'foe_1', value: 0 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        delayMs: 0,
+      },
+    );
+
+    const critStrike = getInternals(dir).stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.element === 'metal',
+    );
+    expect(critStrike?.suppressCoreFlare).toBe(true);
+
+    // Advance to t=115ms (95ms break hitstop + 20ms crit delay), then past shield_break expiry (460ms shards + 95ms break + 75ms crit = 630ms -> sim=465ms? check t=160ms+ where shield_break flash 160ms expired!)
+    // At t=115ms crit activates (starts 75ms hitstop [115..190]); at t=660ms (total sim=490ms -> break frost_ring 420ms & hex_shards 460ms expired, while crit20 metal ultimate residue 760ms & particles still checked; also test t=500ms directly!)
+    dir.update(0.115); // t=115ms: crit20 lands (starts 75ms crit hitstop [115..190])
+    dir.update(0.55); // t=665ms (sim=495ms -> shield_break frost_ring 420ms & hex_shards 460ms expired; crit20 ageMs=475ms metal ultimate residue active!)
+    const rec665 = createRecorder();
+    dir.draw(rec665.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec665, 'c43eacc6 P1-1A t=665ms');
+    expect(rec665.paints.length).toBeGreaterThan(0);
+    expect(
+      rec665.paints.filter((p) => isWarmIvory(p.style)),
+      'lead light + crit(20ms) + shield_break(0ms) must suppress superseded crit #FFF6DF paints',
+    ).toHaveLength(0);
+  });
+
+  it('RedTeam c43eacc6 [P1-1B]: 3-hop out-of-order light(0ms) + crit(45ms, metal, ult) + crit(20ms, fire, heavy) suppresses superseded crit(45ms) strike & particles', () => {
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'rt_c1b_lead', kind: 'hit', sourceId: 'ally_1', targetId: null, value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'rt_c1b_c45', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 82 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'metal',
+        skillTier: 'ultimate',
+        delayMs: 45,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'rt_c1b_c20', kind: 'crit', sourceId: 'ally_2', targetId: 'foe_1', value: 64 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+
+    const crit45Strike = getInternals(dir).stageEffects.find(
+      (e) => e.kind === 'strike_arc' && e.element === 'metal',
+    );
+    expect(crit45Strike?.suppressCoreFlare).toBe(true);
+
+    // crit(20ms) lands at t=65ms (75ms hitstop [65..140]); crit(45ms) lands at t=165ms (75ms hitstop [165..240])
+    dir.update(0.065);
+    dir.update(0.1); // t=165ms
+    dir.update(0.5); // t=665ms (sim since t=65 is 450ms -> crit20 fire expired; crit45 metal active!)
+    const rec = createRecorder();
+    dir.draw(rec.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec, 'c43eacc6 P1-1B 3-hop');
+    expect(rec.paints.length).toBeGreaterThan(0);
+    expect(
+      rec.paints.filter((p) => isWarmIvory(p.style)),
+      '3-hop out-of-order pull-forward must suppress crit(45ms) choreography & particles',
+    ).toHaveLength(0);
+  });
+
+  it('RedTeam c43eacc6 [P1-2]: reverse-order crit(20ms, fire, heavy) + hit(0ms, fire, light) never pulls crit(20ms) to t=0ms (0 #FFF6DF at t=0ms, single bright beat at t=65ms)', () => {
+    const dir = new BattleVfxDirector();
+    dir.trigger(
+      makeEvent({ id: 'rt_c2_c20', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 64 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    dir.trigger(
+      makeEvent({ id: 'rt_c2_l0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 16 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+
+    // At t=0ms, light hit(0ms) MUST emit 0 #FFF6DF (crit(20ms) stays delayed until t=65ms!)
+    const rec0 = createRecorder();
+    dir.draw(rec0.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec0, 'c43eacc6 P1-2 t=0ms');
+    expect(
+      rec0.paints.filter((p) => isWarmIvory(p.style)),
+      'reverse-order crit(20ms)+light(0ms) must emit 0 #FFF6DF at t=0ms',
+    ).toHaveLength(0);
+
+    // At t=65ms (45ms light hitstop + 20ms delay), crit(20ms) lands cleanly on its single beat
+    dir.update(0.065);
+    const rec65 = createRecorder();
+    dir.draw(rec65.ctx, VIEWPORT.width, VIEWPORT.height, 'world');
+    assertCleanCanvas(rec65, 'c43eacc6 P1-2 t=65ms');
+    expect(rec65.paints.filter((p) => isWarmIvory(p.style)).length).toBeGreaterThan(0);
+  });
 });

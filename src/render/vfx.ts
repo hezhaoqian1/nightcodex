@@ -2036,7 +2036,8 @@ export class BattleVfxDirector {
             !sameRealBeat &&
             existing.suppressCoreFlare !== true &&
             effect.suppressCoreFlare === true &&
-            (effect.durationMs > existing.durationMs ||
+            (existing.ageMs < effect.ageMs ||
+              effect.durationMs > existing.durationMs ||
               (effect.isCrit === true && existing.isCrit !== true))
           ) {
             continue;
@@ -2154,14 +2155,17 @@ export class BattleVfxDirector {
           }
           if (candidateAgeMs > prevAgeMs) {
             if (canPullForward) {
+              const prevRawAgeMs =
+                existing.rawDelayMs !== undefined ? -existing.rawDelayMs : prevAgeMs;
+              const prevRealAgeMs =
+                prevRawAgeMs < 0 && -prevRawAgeMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS
+                  ? -this.projectRealDelayForUnfrozenMs(-prevRawAgeMs)
+                  : prevRawAgeMs;
               existing.ageMs = candidateAgeMs;
+              existing.rawDelayMs = effect.rawDelayMs;
               // If pulling a delayed impact_flash forward by >30ms (in raw or hitstop-projected wall-clock time),
               // suppress core flares on any already-queued choreography/frost effects & delayed particles left behind
               // at the superseded beat, and keep any unshown paired UnitHitFlash synchronized on the pulled-forward beat.
-              const prevRealAgeMs =
-                prevAgeMs < 0 && -prevAgeMs < INTRA_BEAT_HITSTOP_SYNC_MAX_DELAY_MS
-                  ? -this.projectRealDelayForUnfrozenMs(-prevAgeMs)
-                  : prevAgeMs;
               if (
                 existing.ageMs - prevAgeMs > UNIT_HIT_FLASH_SAME_BEAT_MS ||
                 existing.ageMs - prevRealAgeMs > UNIT_HIT_FLASH_SAME_BEAT_MS
@@ -2207,7 +2211,9 @@ export class BattleVfxDirector {
                   const sRealAgeMs = this.resolveEffectiveStageEffectAgeMs(s);
                   const matchesSupersededBeat =
                     Math.abs(s.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
-                    Math.abs(sRealAgeMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS;
+                    Math.abs(s.ageMs - prevRawAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                    Math.abs(sRealAgeMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                    Math.abs(sRealAgeMs - prevRealAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS;
                   if (
                     (sSameUnit || sNear) &&
                     matchesSupersededBeat &&
@@ -2241,7 +2247,9 @@ export class BattleVfxDirector {
                       : p.ageMs;
                     const pMatchesSupersededBeat =
                       Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
-                      Math.abs(pRealAgeMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS;
+                      Math.abs(p.ageMs - prevRawAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                      Math.abs(pRealAgeMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                      Math.abs(pRealAgeMs - prevRealAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS;
                     if (
                       pMatchesSupersededBeat &&
                       Math.abs(pRealAgeMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
@@ -2320,7 +2328,8 @@ export class BattleVfxDirector {
             !sameRealBeat &&
             existing.suppressCoreFlare !== true &&
             effect.suppressCoreFlare === true &&
-            (effect.durationMs > existing.durationMs ||
+            (existing.ageMs < effect.ageMs ||
+              effect.durationMs > existing.durationMs ||
               (effect.isCrit === true && existing.isCrit !== true))
           ) {
             continue;
@@ -2381,7 +2390,8 @@ export class BattleVfxDirector {
             !sameRealBeat &&
             existing.suppressCoreFlare !== true &&
             effect.suppressCoreFlare === true &&
-            (effect.durationMs > existing.durationMs ||
+            (existing.ageMs < effect.ageMs ||
+              effect.durationMs > existing.durationMs ||
               (effect.isCrit === true && existing.isCrit !== true))
           ) {
             continue;
@@ -2541,7 +2551,8 @@ export class BattleVfxDirector {
             !sameRealBeat &&
             existing.suppressCoreFlare !== true &&
             effect.suppressCoreFlare === true &&
-            (effect.durationMs > existing.durationMs ||
+            (existing.ageMs < effect.ageMs ||
+              effect.durationMs > existing.durationMs ||
               (effect.isCrit === true && existing.isCrit !== true))
           ) {
             continue;
@@ -2619,7 +2630,7 @@ export class BattleVfxDirector {
         const crossesHitstopBeatBoundary =
           !sameRealBeat &&
           ((existing.suppressCoreFlare !== true && effect.suppressCoreFlare === true) ||
-            (existing.ageMs < 0 && effect.ageMs >= 0));
+            existing.ageMs < effect.ageMs);
         if (sameSimBeat && !crossesHitstopBeatBoundary) {
           // Same-beat follow-up: preserve max duration/scale so a light hit never downgrades an ultimate residue
           const incomingStronger =
@@ -4156,7 +4167,7 @@ export class BattleVfxDirector {
       this.pushStageEffect({
         kind: 'impact_flash',
         ageMs: effectiveFlashStartAge,
-        rawDelayMs: safeDelay !== effectiveFlashDelay ? safeDelay : undefined,
+        rawDelayMs: safeDelay,
         durationMs: 145,
         freezeDuringHitstop: false,
         x: safePos.x,
@@ -5364,7 +5375,7 @@ export class BattleVfxDirector {
       this.pushStageEffect({
         kind: 'impact_flash',
         ageMs: effectiveFlashStartAge,
-        rawDelayMs: safeDelay !== effectiveFlashDelay ? safeDelay : undefined,
+        rawDelayMs: safeDelay,
         durationMs: isAdvantage ? 115 : 95,
         freezeDuringHitstop: false,
         x: targetPos.x,
@@ -5707,7 +5718,7 @@ export class BattleVfxDirector {
       this.pushStageEffect({
         kind: 'impact_flash',
         ageMs: effectiveFlashStartAge,
-        rawDelayMs: safeDelay !== effectiveFlashDelay ? safeDelay : undefined,
+        rawDelayMs: safeDelay,
         durationMs: 145,
         freezeDuringHitstop: false,
         x: targetPos.x,
@@ -6124,6 +6135,7 @@ export class BattleVfxDirector {
       this.pushStageEffect({
         kind: 'impact_flash',
         ageMs: effectiveFlashStartAge,
+        rawDelayMs: safeDelay,
         durationMs: 160,
         freezeDuringHitstop: false,
         x: targetPos.x,
@@ -9558,6 +9570,13 @@ export class BattleVfxDirector {
           }
         } else if (realDtMs + TIME_EPSILON_MS < waitRem) {
           effect.ageMs += realDtMs;
+          if (
+            effect.kind === 'impact_flash' &&
+            effect.rawDelayMs !== undefined &&
+            effect.rawDelayMs > 0
+          ) {
+            effect.rawDelayMs = Math.max(0, effect.rawDelayMs - simDtMs);
+          }
         } else {
           const crossOffset = clamp(waitRem, 0, realDtMs);
           const activeAdvance = effect.freezeDuringHitstop
