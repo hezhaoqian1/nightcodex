@@ -286,6 +286,12 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
     const rAvgFainted = assertFiniteNonNeg(r.avgPartyFainted, 'avgPartyFainted', i);
     const rP2 = assertFiniteNonNeg(r.phase2Rate, 'phase2Rate', i);
     const rP3 = assertFiniteNonNeg(r.phase3Rate, 'phase3Rate', i);
+    if (rP2 > 1) {
+      throw new RangeError(`Invalid phase2Rate at row index ${String(i)}: ${String(rP2)}`);
+    }
+    if (rP3 > 1) {
+      throw new RangeError(`Invalid phase3Rate at row index ${String(i)}: ${String(rP3)}`);
+    }
     const rTele = assertNonNegInt(r.ultimatesTelegraphed, 'ultimatesTelegraphed', i);
     const rInter = assertNonNegInt(r.ultimatesInterrupted, 'ultimatesInterrupted', i);
     const rUnl = assertNonNegInt(r.ultimatesUnleashed, 'ultimatesUnleashed', i);
@@ -297,6 +303,23 @@ export function summarizeBossBenchRows(rows: readonly BossBenchRow[]): BossBench
     p2 += rP2 * rFights;
     if (r.floor === 5) { f5Fights += rFights; f5P3 += rP3 * rFights; }
     tele += rTele; inter += rInter; unl += rUnl;
+    if (
+      !Number.isSafeInteger(totalFights) ||
+      !Number.isSafeInteger(wins) ||
+      !Number.isSafeInteger(losses) ||
+      !Number.isSafeInteger(timeouts) ||
+      !Number.isSafeInteger(tele) ||
+      !Number.isSafeInteger(inter) ||
+      !Number.isSafeInteger(unl) ||
+      !Number.isSafeInteger(inter + unl) ||
+      !Number.isFinite(turns) ||
+      !Number.isFinite(dmg) ||
+      !Number.isFinite(fainted) ||
+      !Number.isFinite(p2) ||
+      !Number.isFinite(f5P3)
+    ) {
+      throw new RangeError(`Numeric overflow while summarizing row index ${String(i)}`);
+    }
   }
   return {
     totalFights, f5Fights, wins, losses, timeouts,
