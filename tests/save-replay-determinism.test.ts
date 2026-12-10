@@ -2769,6 +2769,68 @@ describe('Red-Team R2 Audit Regressions (P1-1..P1-2 & P2-1..P2-4)', () => {
     expect(() => recClean.recordTransition({ type: 'wait' }, trappedState as unknown as RunState)).toThrow();
     expect(stateGetterCalls).toBe(0);
   });
+
+  it('[Audit Bug #1 & #2] prevents UTF-16 surrogate bisection in replay labels and charges undefined-valued keys against fingerprint node budget', () => {
+    // Bug #1: leading whitespace placing an astral emoji across MAX_RAW_REPLAY_LABEL_SCAN (4096)
+    // must NOT split the UTF-16 surrogate pair into a lone high surrogate or corrupt on NCR1 round-trip.
+    const boundaryEmojiOnly = `${' '.repeat(4095)}😀`;
+    const recEmojiOnly = createReplayRecorder(
+      9201,
+      { starterParty: DEFAULT_STARTER_PARTY, content: CONTENT_PACK, maxFloors: 5 },
+      { label: boundaryEmojiOnly },
+    );
+    const logEmojiOnly = recEmojiOnly.finalize();
+    expect(logEmojiOnly.metadata?.label).toBeUndefined();
+
+    const boundaryPrefixEmoji = `${' '.repeat(4094)}A😀`;
+    const recPrefixEmoji = createReplayRecorder(
+      9202,
+      { starterParty: DEFAULT_STARTER_PARTY, content: CONTENT_PACK, maxFloors: 5 },
+      { label: boundaryPrefixEmoji },
+    );
+    const logPrefixEmoji = recPrefixEmoji.finalize();
+    expect(logPrefixEmoji.metadata?.label).toBe('A');
+    const encodedPrefix = encodeReplayCode(logPrefixEmoji);
+    expect(encodedPrefix.ok).toBe(true);
+    if (encodedPrefix.ok) {
+      const decodedPrefix = decodeReplayCode(encodedPrefix.code);
+      expect(decodedPrefix.ok).toBe(true);
+      if (decodedPrefix.ok) {
+        expect(decodedPrefix.log.metadata?.label).toBe('A');
+        expect(decodedPrefix.log.metadata?.label?.includes('\uFFFD')).toBe(false);
+      }
+    }
+
+    // Bug #2: undefined-valued own keys on plain objects inside hashed ContentPack sections
+    // must count against MAX_CONTENT_PACK_HASH_NODES (100_000) and reject BEFORE sorting 100k+ keys.
+    const singleHugeUndefinedObj: Record<string, undefined> = {};
+    for (let i = 0; i < 110_000; i += 1) {
+      singleHugeUndefinedObj[`u_${i}`] = undefined;
+    }
+    const singleBombPack = {
+      ...CONTENT_PACK,
+      relics: [
+        { ...CONTENT_PACK.relics[0]!, ...singleHugeUndefinedObj },
+        ...CONTENT_PACK.relics.slice(1),
+      ],
+    } as unknown as ContentPack;
+    expect(() => computeContentPackFingerprint(singleBombPack)).toThrow(RangeError);
+
+    // Also verify cumulative undefined keys across multiple smaller objects hit the same budget cap.
+    const multiUndefinedRelics = CONTENT_PACK.relics.map((relic, idx) => {
+      if (idx >= 40) return relic;
+      const padded: Record<string, unknown> = { ...relic };
+      for (let k = 0; k < 3_000; k += 1) {
+        padded[`k_${k}`] = undefined;
+      }
+      return padded;
+    });
+    const multiBombPack = {
+      ...CONTENT_PACK,
+      relics: multiUndefinedRelics,
+    } as unknown as ContentPack;
+    expect(() => computeContentPackFingerprint(multiBombPack)).toThrow(RangeError);
+  });
 });
 
 describe('Originality Redline, Architecture Boundary & Portability Guard', () => {

@@ -552,8 +552,15 @@ function truncateReplayLabel(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || raw.length === 0) {
     return undefined;
   }
-  const boundedRaw =
-    raw.length > MAX_RAW_REPLAY_LABEL_SCAN ? raw.slice(0, MAX_RAW_REPLAY_LABEL_SCAN) : raw;
+  let scanEnd: number =
+    raw.length > MAX_RAW_REPLAY_LABEL_SCAN ? MAX_RAW_REPLAY_LABEL_SCAN : raw.length;
+  if (scanEnd < raw.length && scanEnd > 0) {
+    const boundaryCode = raw.charCodeAt(scanEnd - 1);
+    if (boundaryCode >= 0xd800 && boundaryCode <= 0xdbff) {
+      scanEnd -= 1;
+    }
+  }
+  const boundedRaw = scanEnd < raw.length ? raw.slice(0, scanEnd) : raw;
   const trimmed = boundedRaw.trim();
   if (trimmed.length === 0) {
     return undefined;
@@ -713,7 +720,11 @@ function feedCanonicalHashValue(
       }
       ancestors.add(value);
       try {
-        const rawKeys = Object.keys(value).sort(compareCodeUnits);
+        const rawKeys = Object.keys(value);
+        if (rawKeys.length > budget.remaining) {
+          throw new RangeError('ContentPack exceeds canonical fingerprint node limit');
+        }
+        rawKeys.sort(compareCodeUnits);
         const definedEntries: Array<readonly [string, unknown]> = [];
         for (let i = 0; i < rawKeys.length; i += 1) {
           const key = rawKeys[i]!;
@@ -725,6 +736,11 @@ function feedCanonicalHashValue(
           }
           if (prop.present && prop.value !== undefined) {
             definedEntries.push([key, prop.value]);
+          } else {
+            budget.remaining -= 1;
+            if (budget.remaining < 0) {
+              throw new RangeError('ContentPack exceeds canonical fingerprint node limit');
+            }
           }
         }
         hasher.updateAscii(`O${String(definedEntries.length)}{`);

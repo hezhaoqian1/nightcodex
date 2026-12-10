@@ -971,10 +971,30 @@ export function deleteSaveSlot(
   const shouldResetActive =
     options?.resetActiveToDefault === true && currentActiveSlot === slotId && slotId !== 0;
 
+  const rollbackActiveSlot = (): void => {
+    if (!shouldResetActive) {
+      return;
+    }
+    try {
+      const current = safeGetItem(target, ACTIVE_SAVE_SLOT_KEY);
+      if (current.ok && current.value === activeRes.value) {
+        return;
+      }
+      if (activeRes.value === null) {
+        target.removeItem(ACTIVE_SAVE_SLOT_KEY);
+      } else {
+        target.setItem(ACTIVE_SAVE_SLOT_KEY, activeRes.value);
+      }
+    } catch {
+      // Best-effort rollback under hostile storage errors.
+    }
+  };
+
   if (shouldResetActive) {
     try {
       target.setItem(ACTIVE_SAVE_SLOT_KEY, '0');
     } catch {
+      rollbackActiveSlot();
       return { ok: false, reason: 'quota_or_write_error' };
     }
   }
@@ -982,8 +1002,9 @@ export function deleteSaveSlot(
   const removedEntries: Array<{ readonly key: string; readonly previous: string }> = [];
   try {
     for (const entry of presentEntries) {
-      target.removeItem(entry.key);
+      // Record BEFORE `removeItem` so even a torn delete (deletes then throws) is restored on rollback.
       removedEntries.push(entry);
+      target.removeItem(entry.key);
     }
   } catch {
     for (let i = removedEntries.length - 1; i >= 0; i -= 1) {
@@ -992,22 +1013,16 @@ export function deleteSaveSlot(
         continue;
       }
       try {
+        const current = safeGetItem(target, entry.key);
+        if (current.ok && current.value === entry.previous) {
+          continue;
+        }
         target.setItem(entry.key, entry.previous);
       } catch {
         // Best-effort rollback under hostile storage errors.
       }
     }
-    if (shouldResetActive) {
-      try {
-        if (activeRes.value === null) {
-          target.removeItem(ACTIVE_SAVE_SLOT_KEY);
-        } else {
-          target.setItem(ACTIVE_SAVE_SLOT_KEY, activeRes.value);
-        }
-      } catch {
-        // Best-effort rollback under hostile storage errors.
-      }
-    }
+    rollbackActiveSlot();
     return { ok: false, reason: 'quota_or_write_error' };
   }
 

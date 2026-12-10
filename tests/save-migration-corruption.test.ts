@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import {
+  importMetaBackupCodeWithLazyValidatedSets,
+  importMetaBackupCodeWithValidatedSets,
+  isValidMetaProgressWithValidatedSets,
+  resolveValidatedMetaKnownSets,
+  type ValidatedMetaKnownSets,
+} from '../src/save/chronicle';
+import {
   DEFAULT_STARTER_SPECIES_IDS,
+  MAX_BACKUP_CODE_CHARS,
   META_SCHEMA_VERSION,
   META_STORAGE_KEY,
   RUN_STORAGE_KEY,
@@ -3573,6 +3581,341 @@ describe('Save Migration, Custom ContentPack Round-Trip & Corrupted Save Hardeni
           }),
         ).toBe(true);
         expect(exportMetaBackupCode(loadedDrift.data, { content: paddedSpPack }).ok).toBe(true);
+      }
+    });
+
+    it('[Audit Bugs #3, #4, #5] closes ValidatedMetaKnownSets reflection/aliasing bypass, premature custom-pack scan on malformed backup codes, and merge-mode custom known*Ids loss', () => {
+      const spA = CONTENT_PACK.species[0]!;
+      const affixA = CONTENT_PACK.affixes[0]!;
+      const relicA = CONTENT_PACK.relics[0]!;
+      const baseMeta: MetaProgress = {
+        codex: {
+          entries: {
+            [spA.id]: {
+              speciesId: spA.id,
+              seenCount: 2,
+              pactedCount: 1,
+              discoveredAffixes: [affixA.id],
+            },
+          },
+          pactedSpeciesCount: 1,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: Math.floor(1000 / CONTENT_PACK.species.length),
+        },
+        unlockedRelicIds: [relicA.id],
+        bestFloor: 2,
+        runsCompleted: 1,
+        runsAttempted: 1,
+      };
+      const baseExport = exportMetaBackupCode(baseMeta);
+      expect(baseExport.ok).toBe(true);
+      if (!baseExport.ok) return;
+
+      // --- Bug #3a: Zero own symbol exposure (blocks Object.getOwnPropertySymbols forgery) & frozen token ---
+      const callerRelics = new Set<string>([relicA.id]);
+      const legitToken = resolveValidatedMetaKnownSets({ knownRelicIds: callerRelics });
+      expect(legitToken).not.toBeNull();
+      if (legitToken === null) return;
+
+      expect(Object.getOwnPropertySymbols(legitToken)).toEqual([]);
+      expect(Object.isFrozen(legitToken)).toBe(true);
+
+      const forgedMetaWithFakeRelic: MetaProgress = {
+        ...baseMeta,
+        unlockedRelicIds: [relicA.id, 'forged_relic_xyz'],
+      };
+      const forgedToken = {
+        ...legitToken,
+        knownRelicIds: new Set<string>([relicA.id, 'forged_relic_xyz']),
+      } as unknown as ValidatedMetaKnownSets;
+      expect(isValidMetaProgressWithValidatedSets(forgedMetaWithFakeRelic, forgedToken, false)).toBe(
+        false,
+      );
+      expect(
+        importMetaBackupCodeWithValidatedSets(baseExport.code, undefined, forgedToken, 'replace'),
+      ).toEqual({ ok: false, reason: 'invalid_meta' });
+
+      // --- Bug #3b: Post-validation mutation of caller-supplied Set OR token's Set must NOT poison validator ---
+      callerRelics.add('forged_relic_xyz');
+      expect(isValidMetaProgressWithValidatedSets(forgedMetaWithFakeRelic, legitToken, false)).toBe(
+        false,
+      );
+      try {
+        (legitToken.knownRelicIds as Set<string>).add('forged_relic_xyz');
+      } catch {
+        // Frozen/read-only set wrapper throwing is also safe
+      }
+      expect(isValidMetaProgressWithValidatedSets(forgedMetaWithFakeRelic, legitToken, false)).toBe(
+        false,
+      );
+
+      // --- Bug #4: importMetaBackupToStorage must validate framing/version/checksum BEFORE touching custom ContentPack ---
+      let packGetterReads = 0;
+      const trappedPack = { ...CONTENT_PACK };
+      Object.defineProperty(trappedPack, 'species', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          packGetterReads += 1;
+          return CONTENT_PACK.species;
+        },
+      });
+      const invalidPack = { ...CONTENT_PACK, species: null } as unknown as ContentPack;
+      const emptyStore = new MemoryStorage();
+
+      expect(
+        importMetaBackupToStorage('not-a-backup', emptyStore, { content: invalidPack }),
+      ).toEqual({ ok: false, reason: 'invalid_format' });
+      expect(
+        importMetaBackupToStorage(
+          `NC1-0123456789abcdef-${'A'.repeat(MAX_BACKUP_CODE_CHARS + 1)}`,
+          emptyStore,
+          { content: invalidPack },
+        ),
+      ).toEqual({ ok: false, reason: 'oversized' });
+      expect(
+        importMetaBackupToStorage('NC99-0123456789abcdef-e30', emptyStore, {
+          content: invalidPack,
+        }),
+      ).toEqual({ ok: false, reason: 'unsupported_version' });
+      const badChecksumCode = `${baseExport.code.slice(0, 4)}0000000000000000${baseExport.code.slice(20)}`;
+      expect(
+        importMetaBackupToStorage(badChecksumCode, emptyStore, { content: invalidPack }),
+      ).toEqual({ ok: false, reason: 'checksum_mismatch' });
+
+      // Also verify ZERO pack reads when rejecting garbage / bad-checksum codes on trappedPack
+      expect(
+        importMetaBackupToStorage('garbage-code', emptyStore, {
+          content: trappedPack as unknown as ContentPack,
+        }),
+      ).toEqual({ ok: false, reason: 'invalid_format' });
+      expect(
+        importMetaBackupToStorage(badChecksumCode, emptyStore, {
+          content: trappedPack as unknown as ContentPack,
+        }),
+      ).toEqual({ ok: false, reason: 'checksum_mismatch' });
+      expect(packGetterReads).toBe(0);
+
+      // --- Bug #5: merge mode must honor caller-supplied knownRelicIds / knownAffixIds / knownSpeciesIds (parity with replace mode) ---
+      const customRelicId = 'relic_custom_extension_99';
+      const customAffixId = 'affix_custom_extension_99';
+      const customKnownRelics = new Set<string>([...CONTENT_PACK.relics.map((r) => r.id), customRelicId]);
+      const customKnownAffixes = new Set<string>([
+        ...CONTENT_PACK.affixes.map((a) => a.id),
+        customAffixId,
+      ]);
+
+      const incomingWithCustom: MetaProgress = {
+        ...baseMeta,
+        codex: {
+          entries: {
+            [spA.id]: {
+              speciesId: spA.id,
+              seenCount: 3,
+              pactedCount: 2,
+              discoveredAffixes: [affixA.id, customAffixId],
+            },
+          },
+          pactedSpeciesCount: 1,
+          totalSpeciesCount: CONTENT_PACK.species.length,
+          globalBonusBp: Math.floor(1000 / CONTENT_PACK.species.length),
+        },
+        unlockedRelicIds: [relicA.id, customRelicId],
+        bestFloor: 3,
+        runsCompleted: 1,
+        runsAttempted: 2,
+      };
+      // Export using a custom pack that defines customRelicId & customAffixId, then import
+      // against default CONTENT_PACK + caller-supplied knownRelicIds / knownAffixIds!
+      const extPack: ContentPack = {
+        ...CONTENT_PACK,
+        relics: [...CONTENT_PACK.relics, { ...relicA, id: customRelicId }],
+        affixes: [...CONTENT_PACK.affixes, { ...affixA, id: customAffixId }],
+      };
+      const extExport = exportMetaBackupCode(incomingWithCustom, { content: extPack });
+      expect(extExport.ok).toBe(true);
+      if (!extExport.ok) return;
+
+      const replaceRes = importMetaBackupCode(extExport.code, undefined, {
+        mode: 'replace',
+        knownRelicIds: customKnownRelics,
+        knownAffixIds: customKnownAffixes,
+      });
+      expect(replaceRes.ok).toBe(true);
+
+      const mergeCodeRes = importMetaBackupCode(extExport.code, baseMeta, {
+        mode: 'merge',
+        knownRelicIds: customKnownRelics,
+        knownAffixIds: customKnownAffixes,
+      });
+      expect(mergeCodeRes.ok).toBe(true);
+      if (mergeCodeRes.ok) {
+        expect(mergeCodeRes.meta.unlockedRelicIds).toContain(customRelicId);
+        expect(mergeCodeRes.meta.codex.entries[spA.id]?.discoveredAffixes).toContain(customAffixId);
+      }
+
+      const mergeStore = new MemoryStorage();
+      expect(saveMetaProgress(baseMeta, mergeStore, () => 1798000205000)).toEqual({ ok: true });
+      const mergeStorageRes = importMetaBackupToStorage(extExport.code, mergeStore, {
+        mode: 'merge',
+        knownRelicIds: customKnownRelics,
+        knownAffixIds: customKnownAffixes,
+        now: () => 1798000205100,
+      });
+      expect(mergeStorageRes.ok).toBe(true);
+      if (mergeStorageRes.ok) {
+        expect(mergeStorageRes.meta.unlockedRelicIds).toContain(customRelicId);
+        expect(mergeStorageRes.meta.codex.entries[spA.id]?.discoveredAffixes).toContain(
+          customAffixId,
+        );
+      }
+
+      // --- Review R2 Findings #1 & #2 + custom knownSpeciesIds merge parity ---
+      // Finding #1: reject non-Set iterables (string, Map, Array, infinite generator) and own [Symbol.iterator] trap
+      expect(
+        resolveValidatedMetaKnownSets({
+          knownRelicIds: 'ab' as unknown as ReadonlySet<string>,
+        }),
+      ).toBeNull();
+      expect(
+        resolveValidatedMetaKnownSets({
+          knownRelicIds: new Map([[relicA.id, true]]) as unknown as ReadonlySet<string>,
+        }),
+      ).toBeNull();
+      expect(
+        resolveValidatedMetaKnownSets({
+          knownAffixIds: [affixA.id] as unknown as ReadonlySet<string>,
+        }),
+      ).toBeNull();
+      const infiniteIterable = {
+        [Symbol.iterator]: function* () {
+          while (true) {
+            yield 'x';
+          }
+        },
+      };
+      expect(
+        resolveValidatedMetaKnownSets({
+          knownSpeciesIds: infiniteIterable as unknown as ReadonlySet<string>,
+        }),
+      ).toBeNull();
+      let setIterTrapCalled = false;
+      const trappedSet = new Set<string>([relicA.id]);
+      Object.defineProperty(trappedSet, Symbol.iterator, {
+        configurable: true,
+        value() {
+          setIterTrapCalled = true;
+          throw new Error('custom_iterator_boom');
+        },
+      });
+      const fromTrappedSet = resolveValidatedMetaKnownSets({ knownRelicIds: trappedSet });
+      expect(fromTrappedSet).not.toBeNull();
+      expect(setIterTrapCalled).toBe(false);
+      // Re-passing our own read-only set view must succeed cleanly in O(1)
+      expect(
+        resolveValidatedMetaKnownSets({ knownRelicIds: legitToken.knownRelicIds }),
+      ).not.toBeNull();
+      // Detached forEach callback must still receive the frozen view as 3rd arg
+      const detachedForEach = legitToken.knownRelicIds.forEach;
+      let observedSetArg: unknown;
+      detachedForEach((_v, _v2, s) => {
+        observedSetArg = s;
+      });
+      expect(observedSetArg).toBe(legitToken.knownRelicIds);
+
+      // Finding #2: throwing resolveKnown / non-function resolveKnown / hostile options getters must fail closed without throwing
+      expect(() =>
+        importMetaBackupCodeWithLazyValidatedSets(
+          baseExport.code,
+          undefined,
+          () => {
+            throw new Error('resolver_boom');
+          },
+          'replace',
+        ),
+      ).not.toThrow();
+      expect(
+        importMetaBackupCodeWithLazyValidatedSets(
+          baseExport.code,
+          undefined,
+          () => {
+            throw new Error('resolver_boom');
+          },
+          'replace',
+        ),
+      ).toEqual({ ok: false, reason: 'invalid_meta' });
+      expect(
+        importMetaBackupCodeWithLazyValidatedSets(
+          baseExport.code,
+          undefined,
+          null as unknown as () => ValidatedMetaKnownSets | null,
+          'replace',
+        ),
+      ).toEqual({ ok: false, reason: 'invalid_meta' });
+
+      const hostileOptions: Record<string, unknown> = {};
+      Object.defineProperty(hostileOptions, 'content', {
+        enumerable: true,
+        get() {
+          throw new Error('options_content_boom');
+        },
+      });
+      expect(() =>
+        importMetaBackupCode(baseExport.code, undefined, hostileOptions),
+      ).not.toThrow();
+      expect(importMetaBackupCode(baseExport.code, undefined, hostileOptions)).toEqual({
+        ok: false,
+        reason: 'invalid_meta',
+      });
+      expect(() =>
+        importMetaBackupToStorage(baseExport.code, new MemoryStorage(), hostileOptions),
+      ).not.toThrow();
+      expect(
+        importMetaBackupToStorage(baseExport.code, new MemoryStorage(), hostileOptions),
+      ).toEqual({ ok: false, reason: 'invalid_meta' });
+
+      // Custom knownSpeciesIds in merge mode parity
+      const customSpeciesId = 'sp_custom_extension_99';
+      const customKnownSpecies = new Set<string>([
+        ...CONTENT_PACK.species.map((s) => s.id),
+        customSpeciesId,
+      ]);
+      const extSpPack: ContentPack = {
+        ...CONTENT_PACK,
+        species: [...CONTENT_PACK.species, { ...spA, id: customSpeciesId }],
+      };
+      const incomingWithCustomSp: MetaProgress = {
+        ...baseMeta,
+        codex: {
+          entries: {
+            [spA.id]: {
+              speciesId: spA.id,
+              seenCount: 2,
+              pactedCount: 1,
+              discoveredAffixes: [affixA.id],
+            },
+            [customSpeciesId]: {
+              speciesId: customSpeciesId,
+              seenCount: 3,
+              pactedCount: 1,
+              discoveredAffixes: [affixA.id],
+            },
+          },
+          pactedSpeciesCount: 2,
+          totalSpeciesCount: extSpPack.species.length,
+          globalBonusBp: Math.floor((2 * 1000) / extSpPack.species.length),
+        },
+      };
+      const extSpExport = exportMetaBackupCode(incomingWithCustomSp, { content: extSpPack });
+      expect(extSpExport.ok).toBe(true);
+      if (!extSpExport.ok) return;
+      const mergeSpRes = importMetaBackupCode(extSpExport.code, baseMeta, {
+        mode: 'merge',
+        knownSpeciesIds: customKnownSpecies,
+      });
+      expect(mergeSpRes.ok).toBe(true);
+      if (mergeSpRes.ok) {
+        expect(mergeSpRes.meta.codex.entries[customSpeciesId]?.pactedCount).toBe(1);
       }
     });
   });

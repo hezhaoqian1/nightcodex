@@ -2215,5 +2215,71 @@ describe('Stage 4.1 Multi-Slot Save Manager (src/save/slots.ts)', () => {
       expect(slotsSource).not.toMatch(forbidden);
       expect(testSource).not.toMatch(forbidden);
     });
+
+    it('[Audit Bug #6] rolls back torn removeItem and torn ACTIVE_SAVE_SLOT_KEY reset in deleteSaveSlot without data loss', () => {
+      // 6a. Torn delete: removeItem mutates storage (deletes metaKey) BEFORE throwing.
+      const backing = new Map<string, string>();
+      const slot1Keys = getSlotStorageKeys(1);
+      backing.set(ACTIVE_SAVE_SLOT_KEY, '1');
+      backing.set(slot1Keys.metaKey, '{"meta":"primary"}');
+      backing.set(slot1Keys.metaBackupKey, '{"meta":"backup"}');
+      backing.set(slot1Keys.runKey, '{"run":"primary"}');
+      backing.set(slot1Keys.runBackupKey, '{"run":"backup"}');
+      backing.set(slot1Keys.txnKey, '{"txn":"pending"}');
+
+      let threwOnce = false;
+      const tornDeleteStorage: StorageLike = {
+        getItem(k: string) {
+          return backing.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          backing.set(k, v);
+        },
+        removeItem(k: string) {
+          backing.delete(k);
+          if (k === slot1Keys.metaKey && !threwOnce) {
+            threwOnce = true;
+            throw new Error('torn_delete_boom');
+          }
+        },
+      };
+
+      const delRes = deleteSaveSlot(1, tornDeleteStorage, { resetActiveToDefault: true });
+      expect(delRes).toEqual({ ok: false, reason: 'quota_or_write_error' });
+      // Every single key — INCLUDING the torn-deleted metaKey and active slot — MUST be restored!
+      expect(backing.get(slot1Keys.metaKey)).toBe('{"meta":"primary"}');
+      expect(backing.get(slot1Keys.metaBackupKey)).toBe('{"meta":"backup"}');
+      expect(backing.get(slot1Keys.runKey)).toBe('{"run":"primary"}');
+      expect(backing.get(slot1Keys.runBackupKey)).toBe('{"run":"backup"}');
+      expect(backing.get(slot1Keys.txnKey)).toBe('{"txn":"pending"}');
+      expect(backing.get(ACTIVE_SAVE_SLOT_KEY)).toBe('1');
+
+      // 6b. Torn active-slot reset: setItem(ACTIVE_SAVE_SLOT_KEY, '0') writes '0' BEFORE throwing.
+      const backing2 = new Map<string, string>();
+      backing2.set(ACTIVE_SAVE_SLOT_KEY, '2');
+      const slot2Keys = getSlotStorageKeys(2);
+      backing2.set(slot2Keys.metaKey, '{"meta":"slot2"}');
+      let threwActiveOnce = false;
+      const tornActiveStorage: StorageLike = {
+        getItem(k: string) {
+          return backing2.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          backing2.set(k, v);
+          if (k === ACTIVE_SAVE_SLOT_KEY && v === '0' && !threwActiveOnce) {
+            threwActiveOnce = true;
+            throw new Error('torn_active_reset_boom');
+          }
+        },
+        removeItem(k: string) {
+          backing2.delete(k);
+        },
+      };
+
+      const delRes2 = deleteSaveSlot(2, tornActiveStorage, { resetActiveToDefault: true });
+      expect(delRes2).toEqual({ ok: false, reason: 'quota_or_write_error' });
+      expect(backing2.get(ACTIVE_SAVE_SLOT_KEY)).toBe('2');
+      expect(backing2.get(slot2Keys.metaKey)).toBe('{"meta":"slot2"}');
+    });
   });
 });

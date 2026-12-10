@@ -183,7 +183,7 @@ export interface ValidateMetaProgressOptions {
   readonly allowSavePayloadWrapper?: boolean;
 }
 
-const VALIDATED_META_KNOWN_SETS_BRAND: unique symbol = Symbol('ValidatedMetaKnownSets');
+declare const VALIDATED_META_KNOWN_SETS_BRAND: unique symbol;
 
 export interface ValidatedMetaKnownSets {
   readonly [VALIDATED_META_KNOWN_SETS_BRAND]: true;
@@ -191,6 +191,87 @@ export interface ValidatedMetaKnownSets {
   readonly knownSpeciesIds: ReadonlySet<string> | undefined;
   readonly knownAffixIds: ReadonlySet<string>;
   readonly knownRelicIds: ReadonlySet<string>;
+}
+
+interface InternalValidatedMetaKnownSets {
+  readonly pack: ContentPack;
+  readonly knownSpeciesIds: ReadonlySet<string> | undefined;
+  readonly knownAffixIds: ReadonlySet<string>;
+  readonly knownRelicIds: ReadonlySet<string>;
+}
+
+const VALIDATED_META_KNOWN_SETS_STORE = new WeakMap<
+  ValidatedMetaKnownSets,
+  InternalValidatedMetaKnownSets
+>();
+
+const READONLY_SET_VIEW_STORE = new WeakMap<ReadonlySet<string>, ReadonlySet<string>>();
+const SET_SIZE_GETTER = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
+const MAX_CALLER_KNOWN_ID_SET_SIZE = 4096 as const;
+
+function cloneKnownIdSetSnapshot(source: ReadonlySet<string>): ReadonlySet<string> {
+  if (source === KNOWN_SPECIES_IDS || source === KNOWN_AFFIX_IDS || source === KNOWN_RELIC_IDS) {
+    return source;
+  }
+  if (source === null || typeof source !== 'object') {
+    throw new TypeError('known ID set must be a Set');
+  }
+  const existingViewBacking = READONLY_SET_VIEW_STORE.get(source);
+  if (existingViewBacking !== undefined) {
+    return existingViewBacking;
+  }
+  if (SET_SIZE_GETTER !== undefined) {
+    const size = SET_SIZE_GETTER.call(source) as unknown;
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size > MAX_CALLER_KNOWN_ID_SET_SIZE) {
+      throw new RangeError('known ID set exceeds maximum supported size');
+    }
+  }
+  const iter = Set.prototype.values.call(source);
+  const cloned = new Set<string>();
+  while (true) {
+    const step = iter.next();
+    if (step.done) {
+      break;
+    }
+    if (typeof step.value === 'string') {
+      cloned.add(step.value);
+      if (cloned.size > MAX_CALLER_KNOWN_ID_SET_SIZE) {
+        throw new RangeError('known ID set exceeds maximum supported size');
+      }
+    }
+  }
+  return cloned;
+}
+
+function createReadOnlySetView(backing: ReadonlySet<string>): ReadonlySet<string> {
+  const view: ReadonlySet<string> = Object.freeze({
+    get size() {
+      return backing.size;
+    },
+    has(value: string) {
+      return backing.has(value);
+    },
+    forEach(
+      callbackfn: (value: string, value2: string, set: ReadonlySet<string>) => void,
+      thisArg?: unknown,
+    ) {
+      backing.forEach((v) => callbackfn.call(thisArg, v, v, view));
+    },
+    entries() {
+      return backing.entries();
+    },
+    keys() {
+      return backing.keys();
+    },
+    values() {
+      return backing.values();
+    },
+    [Symbol.iterator]() {
+      return backing[Symbol.iterator]();
+    },
+  });
+  READONLY_SET_VIEW_STORE.set(view, backing);
+  return view;
 }
 
 const SAVE_SCHEMA_VERSION_SUPPORTED = 1 as const;
@@ -732,26 +813,40 @@ export function resolveValidatedMetaKnownSets(
       }
     }
     const resolved = resolveEffectiveKnownSets(options);
-    return {
-      [VALIDATED_META_KNOWN_SETS_BRAND]: true,
+    const knownSpeciesIds =
+      resolved.knownSpeciesIds !== undefined
+        ? cloneKnownIdSetSnapshot(resolved.knownSpeciesIds)
+        : undefined;
+    const knownAffixIds = cloneKnownIdSetSnapshot(resolved.knownAffixIds);
+    const knownRelicIds = cloneKnownIdSetSnapshot(resolved.knownRelicIds);
+
+    const internal: InternalValidatedMetaKnownSets = {
       pack: resolved.pack,
-      knownSpeciesIds: resolved.knownSpeciesIds,
-      knownAffixIds: resolved.knownAffixIds,
-      knownRelicIds: resolved.knownRelicIds,
+      knownSpeciesIds,
+      knownAffixIds,
+      knownRelicIds,
     };
+    const token = Object.freeze({
+      pack: internal.pack,
+      knownSpeciesIds:
+        internal.knownSpeciesIds !== undefined
+          ? createReadOnlySetView(internal.knownSpeciesIds)
+          : undefined,
+      knownAffixIds: createReadOnlySetView(internal.knownAffixIds),
+      knownRelicIds: createReadOnlySetView(internal.knownRelicIds),
+    }) as ValidatedMetaKnownSets;
+    VALIDATED_META_KNOWN_SETS_STORE.set(token, internal);
+    return token;
   } catch {
     return null;
   }
 }
 
-function isBrandedValidatedMetaKnownSets(value: unknown): value is ValidatedMetaKnownSets {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    (value as { readonly [VALIDATED_META_KNOWN_SETS_BRAND]?: unknown })[
-      VALIDATED_META_KNOWN_SETS_BRAND
-    ] === true
-  );
+function readValidatedMetaKnownSets(value: unknown): InternalValidatedMetaKnownSets | null {
+  if (value === null || typeof value !== 'object') {
+    return null;
+  }
+  return VALIDATED_META_KNOWN_SETS_STORE.get(value as ValidatedMetaKnownSets) ?? null;
 }
 
 function tryResolveEffectiveKnownSets(options?: ValidateMetaProgressOptions): ValidatedMetaKnownSets | null {
@@ -1085,7 +1180,8 @@ export function isValidMetaProgressWithValidatedSets(
   validatedKnown: ValidatedMetaKnownSets,
   allowSavePayloadWrapper = false,
 ): value is MetaProgress {
-  if (!isBrandedValidatedMetaKnownSets(validatedKnown)) {
+  const internalKnown = readValidatedMetaKnownSets(validatedKnown);
+  if (internalKnown === null) {
     return false;
   }
   if (!isPlainRecord(value) || containsUnsafeOwnKey(value)) {
@@ -1115,7 +1211,7 @@ export function isValidMetaProgressWithValidatedSets(
     }
   }
 
-  const { pack, knownSpeciesIds, knownAffixIds, knownRelicIds } = validatedKnown;
+  const { pack, knownSpeciesIds, knownAffixIds, knownRelicIds } = internalKnown;
   const codex = value['codex'];
   const unlockedRelicIds = value['unlockedRelicIds'];
   const bestFloor = value['bestFloor'];
@@ -1501,6 +1597,43 @@ export function mergeMetaProgressMonotonic(
 ): MetaProgress {
   const pack = content ?? CONTENT_PACK;
   const { knownSpeciesIds, knownAffixIds, knownRelicIds } = resolveEffectiveKnownSets({ content });
+  return mergeMetaProgressMonotonicCore(
+    existing,
+    incoming,
+    pack,
+    knownSpeciesIds,
+    knownAffixIds,
+    knownRelicIds,
+  );
+}
+
+export function mergeMetaProgressMonotonicWithValidatedSets(
+  existing: MetaProgress,
+  incoming: MetaProgress,
+  validatedKnown: ValidatedMetaKnownSets,
+): MetaProgress {
+  const internalKnown = readValidatedMetaKnownSets(validatedKnown);
+  if (internalKnown === null) {
+    throw new TypeError('Invalid ValidatedMetaKnownSets token');
+  }
+  return mergeMetaProgressMonotonicCore(
+    existing,
+    incoming,
+    internalKnown.pack,
+    internalKnown.knownSpeciesIds,
+    internalKnown.knownAffixIds,
+    internalKnown.knownRelicIds,
+  );
+}
+
+function mergeMetaProgressMonotonicCore(
+  existing: MetaProgress,
+  incoming: MetaProgress,
+  pack: ContentPack,
+  knownSpeciesIds: ReadonlySet<string> | undefined,
+  knownAffixIds: ReadonlySet<string>,
+  knownRelicIds: ReadonlySet<string>,
+): MetaProgress {
   const effectiveKnownSpecies = knownSpeciesIds ?? KNOWN_SPECIES_IDS;
   const allowForwardCompatUnknown = knownSpeciesIds === undefined;
 
@@ -2060,15 +2193,19 @@ export function importMetaBackupCode(
   existingMeta?: MetaProgress,
   options?: MetaBackupImportOptions,
 ): MetaBackupImportResult {
-  const mode: MetaBackupImportMode = options?.mode === 'replace' ? 'replace' : 'merge';
-  return importMetaBackupCodeCore(code, existingMeta, mode, () =>
-    resolveValidatedMetaKnownSets({
-      content: options?.content,
-      knownSpeciesIds: options?.knownSpeciesIds,
-      knownAffixIds: options?.knownAffixIds,
-      knownRelicIds: options?.knownRelicIds,
-    }),
-  );
+  let mode: MetaBackupImportMode = 'merge';
+  try {
+    mode = options?.mode === 'replace' ? 'replace' : 'merge';
+  } catch {
+    return { ok: false, reason: 'invalid_meta' };
+  }
+  return importMetaBackupCodeCore(code, existingMeta, mode, () => {
+    try {
+      return resolveValidatedMetaKnownSets(options);
+    } catch {
+      return null;
+    }
+  });
 }
 
 export function importMetaBackupCodeWithValidatedSets(
@@ -2077,10 +2214,30 @@ export function importMetaBackupCodeWithValidatedSets(
   validatedKnown: ValidatedMetaKnownSets,
   mode: MetaBackupImportMode = 'merge',
 ): MetaBackupImportResult {
-  if (!isBrandedValidatedMetaKnownSets(validatedKnown)) {
-    return { ok: false, reason: 'invalid_meta' };
-  }
-  return importMetaBackupCodeCore(code, existingMeta, mode, () => validatedKnown);
+  return importMetaBackupCodeCore(code, existingMeta, mode, () =>
+    readValidatedMetaKnownSets(validatedKnown) !== null ? validatedKnown : null,
+  );
+}
+
+export function importMetaBackupCodeWithLazyValidatedSets(
+  code: string,
+  existingMeta: MetaProgress | undefined,
+  resolveKnown: () => ValidatedMetaKnownSets | null,
+  mode: MetaBackupImportMode = 'merge',
+): MetaBackupImportResult {
+  return importMetaBackupCodeCore(code, existingMeta, mode, () => {
+    if (typeof resolveKnown !== 'function') {
+      return null;
+    }
+    try {
+      const candidate = resolveKnown();
+      return candidate !== null && readValidatedMetaKnownSets(candidate) !== null
+        ? candidate
+        : null;
+    } catch {
+      return null;
+    }
+  });
 }
 
 function importMetaBackupCodeCore(
@@ -2151,7 +2308,12 @@ function importMetaBackupCodeCore(
 
   // Step 6: Validate custom ContentPack once (via unforgeable branded ValidatedMetaKnownSets),
   // then validate + normalize incoming backup payload.
-  const resolvedKnown = resolveKnown();
+  let resolvedKnown: ValidatedMetaKnownSets | null = null;
+  try {
+    resolvedKnown = typeof resolveKnown === 'function' ? resolveKnown() : null;
+  } catch {
+    resolvedKnown = null;
+  }
   if (resolvedKnown === null) {
     return { ok: false, reason: 'invalid_meta' };
   }
@@ -2184,10 +2346,10 @@ function importMetaBackupCodeCore(
   let merged: MetaProgress;
   try {
     const normalizedExisting = normalizeValidatedMetaProgress(existingMeta, resolvedKnown.pack);
-    merged = mergeMetaProgressMonotonic(
+    merged = mergeMetaProgressMonotonicWithValidatedSets(
       normalizedExisting,
       normalizedIncoming,
-      resolvedKnown.pack,
+      resolvedKnown,
     );
   } catch {
     return { ok: false, reason: 'invalid_meta' };

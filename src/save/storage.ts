@@ -97,7 +97,7 @@ import {
   cloneChronicleEntries,
   cloneDifficultyRecords,
   importMetaBackupCode,
-  importMetaBackupCodeWithValidatedSets,
+  importMetaBackupCodeWithLazyValidatedSets,
   isConsistentDifficultyRecords,
   isConsistentHubLastRunSummary,
   isConsistentMetaUnlockNotice,
@@ -111,7 +111,7 @@ import {
   isValidMetaUnlockNotice,
   isValidMetaUnlockNotices,
   isValidRunChronicle,
-  mergeMetaProgressMonotonic,
+  mergeMetaProgressMonotonicWithValidatedSets,
   normalizeValidatedMetaProgress,
   resolveValidatedMetaKnownSets,
   sanitizeChronicleForMeta,
@@ -10609,19 +10609,33 @@ export function importMetaBackupToStorage(
   storage?: StorageLike | null,
   options?: MetaBackupStorageImportOptions,
 ): MetaBackupStorageImportResult {
-  const validatedKnown = resolveValidatedMetaKnownSets({
-    content: options?.content,
-    knownSpeciesIds: options?.knownSpeciesIds,
-    knownAffixIds: options?.knownAffixIds,
-    knownRelicIds: options?.knownRelicIds,
-  });
-  if (validatedKnown === null) {
-    return { ok: false, reason: 'invalid_meta' };
-  }
+  // Lazily validate & cache custom ContentPack / known ID sets ONCE after backup framing,
+  // length, version, checksum, UTF-8, and JSON parsing pass (matching `importMetaBackupCode`
+  // error-reason parity and avoiding wasted pack scans on malformed codes).
+  let cachedKnown: ValidatedMetaKnownSets | null | undefined;
+  const resolveKnownOnce = (): ValidatedMetaKnownSets | null => {
+    if (cachedKnown === undefined) {
+      try {
+        cachedKnown = resolveValidatedMetaKnownSets(options);
+      } catch {
+        cachedKnown = null;
+      }
+    }
+    return cachedKnown;
+  };
   // Pre-validate & decode backup code ONCE before touching storage at all
-  const precheck = importMetaBackupCodeWithValidatedSets(code, undefined, validatedKnown, 'replace');
+  const precheck = importMetaBackupCodeWithLazyValidatedSets(
+    code,
+    undefined,
+    resolveKnownOnce,
+    'replace',
+  );
   if (!precheck.ok) {
     return { ok: false, reason: precheck.reason };
+  }
+  const validatedKnown = resolveKnownOnce();
+  if (validatedKnown === null) {
+    return { ok: false, reason: 'invalid_meta' };
   }
 
   const target = getStorage(storage);
@@ -10629,7 +10643,14 @@ export function importMetaBackupToStorage(
     return { ok: false, reason: 'storage_unavailable' };
   }
 
-  const mode: MetaBackupImportMode = options?.mode === 'replace' ? 'replace' : 'merge';
+  let mode: MetaBackupImportMode = 'merge';
+  let nowClock: (() => number) | undefined;
+  try {
+    mode = options?.mode === 'replace' ? 'replace' : 'merge';
+    nowClock = options?.now;
+  } catch {
+    return { ok: false, reason: 'invalid_meta' };
+  }
   let existingMeta: MetaProgress | undefined;
 
   if (mode === 'merge') {
@@ -10649,7 +10670,11 @@ export function importMetaBackupToStorage(
   try {
     if (mode === 'merge' && existingMeta !== undefined) {
       const normalizedExisting = normalizeValidatedMetaProgress(existingMeta, validatedKnown.pack);
-      normalized = mergeMetaProgressMonotonic(normalizedExisting, precheck.meta, validatedKnown.pack);
+      normalized = mergeMetaProgressMonotonicWithValidatedSets(
+        normalizedExisting,
+        precheck.meta,
+        validatedKnown,
+      );
     } else {
       normalized = precheck.meta;
     }
@@ -10689,7 +10714,7 @@ export function importMetaBackupToStorage(
     const metaHash = computeMetaHash(hashBody);
     const payload: MetaSavePayload = {
       schemaVersion: META_SCHEMA_VERSION,
-      savedAt: safeTimestamp(options?.now),
+      savedAt: safeTimestamp(nowClock),
       metaHash,
       codex: hashBody.codex,
       unlockedRelicIds: hashBody.unlockedRelicIds,
