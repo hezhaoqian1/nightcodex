@@ -549,23 +549,26 @@ function resolveTargetIndices(
   rowTarget?: 'front' | 'back',
   preferredTargetIndex?: number,
 ): readonly number[] {
+  if (!Array.isArray(opponents)) {
+    return [];
+  }
   if (skillTarget === 'enemy_all') {
     const all: number[] = [];
     for (let i = 0; i < opponents.length; i += 1) {
       const opp = opponents[i];
-      if (opp !== undefined && opp.hp > 0) {
+      if (opp != null && opp.hp > 0) {
         all.push(i);
       }
     }
     return all;
   }
   if (rowTarget === 'back') {
-    const backIdx = opponents.findIndex((opp) => opp.hp > 0 && opp.row === 'back');
+    const backIdx = opponents.findIndex((opp) => opp != null && opp.hp > 0 && opp.row === 'back');
     if (backIdx !== -1) {
       return [backIdx];
     }
   } else if (rowTarget === 'front') {
-    const frontIdx = opponents.findIndex((opp) => opp.hp > 0 && opp.row === 'front');
+    const frontIdx = opponents.findIndex((opp) => opp != null && opp.hp > 0 && opp.row === 'front');
     if (frontIdx !== -1) {
       return [frontIdx];
     }
@@ -575,11 +578,11 @@ function resolveTargetIndices(
     preferredTargetIndex < opponents.length
   ) {
     const preferred = opponents[preferredTargetIndex];
-    if (preferred !== undefined && preferred.hp > 0) {
+    if (preferred != null && preferred.hp > 0) {
       return [preferredTargetIndex];
     }
   }
-  const firstLiving = opponents.findIndex((opp) => opp.hp > 0);
+  const firstLiving = opponents.findIndex((opp) => opp != null && opp.hp > 0);
   return firstLiving !== -1 ? [firstLiving] : [];
 }
 
@@ -614,8 +617,15 @@ export function resolveRowWeightBp(
   return skillTarget === 'enemy_all' ? 8500 : 6000;
 }
 
-function evaluateActiveRelicSynergyBonuses(state: RunState): RelicSynergyCombatBonus {
-  if (state.relicSynergyMode !== true || !Array.isArray(state.relics) || state.relics.length === 0) {
+function evaluateActiveRelicSynergyBonuses(
+  state: RunState | null | undefined,
+): RelicSynergyCombatBonus {
+  if (
+    state == null ||
+    state.relicSynergyMode !== true ||
+    !Array.isArray(state.relics) ||
+    state.relics.length < 2
+  ) {
     return EMPTY_SYNERGY_COMBAT_BONUS;
   }
   const counts: Record<RelicSynergyTag, number> = {
@@ -694,10 +704,21 @@ export function resolveAttackerModifiers(
   let weaknessStatusBonus = 0;
   let onceWeaknessStatusBonus = 0;
 
+  if (actor == null) {
+    return {
+      offenseBp: BP_UNIT,
+      detonateOffenseBp: BP_UNIT,
+      selfHpCostDeltaBp: 0,
+      breakWeaknessBonus: 0,
+      weaknessStatusBonus: 0,
+      onceWeaknessStatusBonus: 0,
+    };
+  }
+
   let hasActiveRelic = false;
-  if (Array.isArray(state.relics)) {
+  if (state != null && Array.isArray(state.relics)) {
     for (const inst of state.relics) {
-      if (inst == null || !inst.active) {
+      if (inst == null || inst.active !== true) {
         continue;
       }
       hasActiveRelic = true;
@@ -755,7 +776,7 @@ export function resolveAttackerModifiers(
     }
   }
 
-  if (hasActiveRelic && state.relicSynergyMode === true) {
+  if (hasActiveRelic && state != null && state.relicSynergyMode === true) {
     const synergy = precomputedSynergy ?? evaluateActiveRelicSynergyBonuses(state);
     offenseDeltaBp += synergy.offenseBp;
     detonateOffenseDeltaBp += synergy.detonateOffenseBp;
@@ -763,31 +784,33 @@ export function resolveAttackerModifiers(
     breakWeaknessBonus += synergy.breakWeaknessEnemyStacks;
   }
 
-  for (const affixId of actor.affixes) {
-    const affixDef = AFFIX_BY_ID.get(affixId);
-    if (affixDef === undefined || affixDef.effects === undefined) {
-      continue;
-    }
-    for (let idx = 0; idx < affixDef.effects.length; idx += 1) {
-      const trig = affixDef.effects[idx];
-      if (trig === undefined) {
+  if (Array.isArray(actor.affixes)) {
+    for (const affixId of actor.affixes) {
+      const affixDef = AFFIX_BY_ID.get(affixId);
+      if (affixDef === undefined || affixDef.effects === undefined) {
         continue;
       }
-      const onceKey = `${actor.uid}:affix:${affixId}:${String(idx)}`;
-      if (
-        trig.hook === 'on_hit' &&
-        trig.triggerStatusId === 'weakness' &&
-        ((trig.op.op === 'apply_weakness' && trig.op.target === 'enemy') ||
-          (trig.op.op === 'apply_status' &&
-            trig.op.statusId === 'weakness' &&
-            trig.op.target === 'enemy')) &&
-        matchesTriggerScope(trig, actor.clan, skillElement, onceKey, triggeredOnceKeys)
-      ) {
-        const stacks = Math.max(0, Math.floor(trig.op.stacks));
-        if (trig.oncePerBattle === true) {
-          onceWeaknessStatusBonus += stacks;
-        } else {
-          weaknessStatusBonus += stacks;
+      for (let idx = 0; idx < affixDef.effects.length; idx += 1) {
+        const trig = affixDef.effects[idx];
+        if (trig === undefined) {
+          continue;
+        }
+        const onceKey = `${actor.uid}:affix:${affixId}:${String(idx)}`;
+        if (
+          trig.hook === 'on_hit' &&
+          trig.triggerStatusId === 'weakness' &&
+          ((trig.op.op === 'apply_weakness' && trig.op.target === 'enemy') ||
+            (trig.op.op === 'apply_status' &&
+              trig.op.statusId === 'weakness' &&
+              trig.op.target === 'enemy')) &&
+          matchesTriggerScope(trig, actor.clan, skillElement, onceKey, triggeredOnceKeys)
+        ) {
+          const stacks = Math.max(0, Math.floor(trig.op.stacks));
+          if (trig.oncePerBattle === true) {
+            onceWeaknessStatusBonus += stacks;
+          } else {
+            weaknessStatusBonus += stacks;
+          }
         }
       }
     }
@@ -818,7 +841,10 @@ function computeSkillHpCost(
   selfHpCostDeltaBp: number,
 ): number {
   if (
-    skillDef === undefined ||
+    actor == null ||
+    skillDef == null ||
+    skillDef.cost == null ||
+    typeof skillDef.cost !== 'object' ||
     skillDef.cost.type !== 'hp_pct' ||
     !Number.isFinite(skillDef.cost.amount) ||
     skillDef.cost.amount <= 0 ||
@@ -958,7 +984,7 @@ export function estimateSkillStrike(
           target.row,
           skillDef?.target ?? 'enemy_active',
           skillDef?.rowTarget,
-          target.row === 'front',
+          true,
         );
 
   const hasStructuredEffects = skillDef?.effects !== undefined && skillDef.effects.length > 0;
@@ -1101,6 +1127,7 @@ export function buildCastableSkillCandidates(
   actor: CreatureInstance,
   primaryEnemyIndex: number,
   primaryEnemy: CreatureInstance,
+  precomputedSynergy?: RelicSynergyCombatBonus,
 ): readonly SkillCandidate[] {
   const candidates: SkillCandidate[] = [];
   const skillCooldowns = battle.skillCooldowns;
@@ -1108,18 +1135,20 @@ export function buildCastableSkillCandidates(
     battle.triggeredOnceKeys !== undefined && battle.triggeredOnceKeys.length > 0
       ? new Set(battle.triggeredOnceKeys)
       : undefined;
-  const hasLivingFront = battle.enemies.some(
-    (enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0 && enemy.row === 'front',
-  );
-  const precomputedSynergy = evaluateActiveRelicSynergyBonuses(state);
+  const hasLivingFront =
+    Array.isArray(battle.enemies) &&
+    battle.enemies.some(
+      (enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0 && enemy.row === 'front',
+    );
+  const synergy = precomputedSynergy ?? evaluateActiveRelicSynergyBonuses(state);
 
-  if (actor.skillIds.length === 0) {
+  if (!Array.isArray(actor.skillIds) || actor.skillIds.length === 0) {
     const mod = resolveAttackerModifiers(
       state,
       actor,
       actor.element,
       triggeredOnceSet,
-      precomputedSynergy,
+      synergy,
     );
     const basicRowBp = resolveRowWeightBp(primaryEnemy.row, 'enemy_active', undefined, hasLivingFront);
     const strike = estimateSkillStrike(
@@ -1176,7 +1205,13 @@ export function buildCastableSkillCandidates(
     }
   }
 
-  const attackerModByElement = new Map<Element, ReturnType<typeof resolveAttackerModifiers>>();
+  type AttackerModifiers = ReturnType<typeof resolveAttackerModifiers>;
+  let cachedElem0: Element | undefined;
+  let cachedMod0: AttackerModifiers | undefined;
+  let cachedElem1: Element | undefined;
+  let cachedMod1: AttackerModifiers | undefined;
+  let cachedElem2: Element | undefined;
+  let cachedMod2: AttackerModifiers | undefined;
 
   for (let idx = 0; idx < actor.skillIds.length; idx += 1) {
     const skillId = actor.skillIds[idx];
@@ -1185,16 +1220,31 @@ export function buildCastableSkillCandidates(
     }
     const skillDef = SKILL_BY_ID.get(skillId);
     const element = skillDef?.element ?? actor.element;
-    let attackerMod = attackerModByElement.get(element);
-    if (attackerMod === undefined) {
+    let attackerMod: AttackerModifiers;
+    if (element === cachedElem0 && cachedMod0 !== undefined) {
+      attackerMod = cachedMod0;
+    } else if (element === cachedElem1 && cachedMod1 !== undefined) {
+      attackerMod = cachedMod1;
+    } else if (element === cachedElem2 && cachedMod2 !== undefined) {
+      attackerMod = cachedMod2;
+    } else {
       attackerMod = resolveAttackerModifiers(
         state,
         actor,
         element,
         triggeredOnceSet,
-        precomputedSynergy,
+        synergy,
       );
-      attackerModByElement.set(element, attackerMod);
+      if (cachedElem0 === undefined) {
+        cachedElem0 = element;
+        cachedMod0 = attackerMod;
+      } else if (cachedElem1 === undefined) {
+        cachedElem1 = element;
+        cachedMod1 = attackerMod;
+      } else if (cachedElem2 === undefined) {
+        cachedElem2 = element;
+        cachedMod2 = attackerMod;
+      }
     }
 
     const targetIndices =
@@ -1218,24 +1268,26 @@ export function buildCastableSkillCandidates(
       if (cdRemaining > 0) {
         continue;
       }
-      if (skillDef.cost.type === 'charge' && actor.charge < skillDef.cost.amount) {
-        continue;
-      }
-      if (skillDef.cost.type === 'stacks' && skillDef.cost.amount > 0) {
-        if (skillDef.cost.from !== undefined && skillDef.cost.statusId !== undefined) {
-          const holder = skillDef.cost.from === 'self' ? actor : resolvedTarget;
-          const stacks = getUnitStatusStacks(holder, skillDef.cost.statusId);
-          if (stacks < skillDef.cost.amount) {
-            continue;
-          }
-        } else if (actor.charge < skillDef.cost.amount) {
+      if (skillDef.cost != null && typeof skillDef.cost === 'object') {
+        if (skillDef.cost.type === 'charge' && actor.charge < skillDef.cost.amount) {
           continue;
         }
-      }
-      if (skillDef.cost.type === 'hp_pct' && skillDef.cost.amount > 0) {
-        const hpCost = computeSkillHpCost(actor, skillDef, attackerMod.selfHpCostDeltaBp);
-        if (hpCost > 0 && actor.hp <= hpCost) {
-          continue;
+        if (skillDef.cost.type === 'stacks' && skillDef.cost.amount > 0) {
+          if (skillDef.cost.from !== undefined && skillDef.cost.statusId !== undefined) {
+            const holder = skillDef.cost.from === 'self' ? actor : resolvedTarget;
+            const stacks = getUnitStatusStacks(holder, skillDef.cost.statusId);
+            if (stacks < skillDef.cost.amount) {
+              continue;
+            }
+          } else if (actor.charge < skillDef.cost.amount) {
+            continue;
+          }
+        }
+        if (skillDef.cost.type === 'hp_pct' && skillDef.cost.amount > 0) {
+          const hpCost = computeSkillHpCost(actor, skillDef, attackerMod.selfHpCostDeltaBp);
+          if (hpCost > 0 && actor.hp <= hpCost) {
+            continue;
+          }
         }
       }
     }
@@ -1294,7 +1346,7 @@ export function buildCastableSkillCandidates(
         skillTargetKind === 'enemy_all' ? targetIndices : [resolvedTargetIdx];
       for (const tIdx of strikeIndices) {
         const strikeTarget = battle.enemies[tIdx];
-        if (strikeTarget === undefined || strikeTarget.hp <= 0) {
+        if (strikeTarget == null || strikeTarget.hp <= 0) {
           continue;
         }
         const rowBp = resolveRowWeightBp(
@@ -1719,9 +1771,9 @@ function scoreOfferedRelic(relicId: string, state: RunState, preferPact: boolean
     score += 90;
   }
   const ownedTags = new Set<string>();
-  if (Array.isArray(state.relics)) {
+  if (Array.isArray(state?.relics)) {
     for (const owned of state.relics) {
-      if (owned == null || !owned.active) {
+      if (owned == null || owned.active !== true) {
         continue;
       }
       const ownedDef = RELIC_BY_ID.get(owned.id);
@@ -1750,7 +1802,7 @@ function scoreOfferedRelic(relicId: string, state: RunState, preferPact: boolean
     if (eff.op.op === 'apply_weakness' && eff.op.target === 'enemy') {
       score += 180;
     }
-    if (eff.op.op === 'modify_pact_bp' && eff.op.value > 0 && preferPact && state.stats.pactsSucceeded === 0) {
+    if (eff.op.op === 'modify_pact_bp' && eff.op.value > 0 && preferPact && state.stats?.pactsSucceeded === 0) {
       score += 100;
     }
   }
@@ -1851,9 +1903,13 @@ function choosePendingPromptInput(
     if (archetype !== 'guided_pact_and_switch') {
       return { type: 'choose_altar', choice: 'leave' };
     }
-    const active = state.party.members[state.party.activeIndex];
+    const active = state.party?.members?.[state.party.activeIndex];
     const healthyEnough =
-      active !== undefined && active.maxHp > 0 && active.hp * 100 >= active.maxHp * 65;
+      active != null &&
+      Number.isFinite(active.maxHp) &&
+      active.maxHp > 0 &&
+      Number.isFinite(active.hp) &&
+      active.hp * 100 >= active.maxHp * 65;
     return { type: 'choose_altar', choice: healthyEnough ? 'offer' : 'leave' };
   }
 
@@ -2224,7 +2280,11 @@ export function selectExploreStepInput(
     typeof state.dungeon.height === 'number' && Number.isFinite(state.dungeon.height)
       ? Math.max(0, Math.floor(state.dungeon.height))
       : 0;
-  const initialCells = rawW > 0 && rawH > 0 ? Math.min(MAX_BFS_CELLS, rawW * rawH) : 1;
+  const product = rawW * rawH;
+  const initialCells =
+    rawW > 0 && rawH > 0 && Number.isSafeInteger(product) && product <= MAX_BFS_CELLS
+      ? product
+      : 1;
   const scratch = createBfsScratch(initialCells);
   const safeSteps =
     typeof floorExploreSteps === 'number' && Number.isFinite(floorExploreSteps)
@@ -2236,23 +2296,26 @@ export function selectExploreStepInput(
 function resolvePrimaryEnemy(
   battle: BattleState,
 ): { readonly index: number; readonly enemy: CreatureInstance } | null {
-  if (battle.pactTargetUid !== null) {
+  if (battle == null || !Array.isArray(battle.enemies)) {
+    return null;
+  }
+  if (battle.pactTargetUid != null) {
     const idx = battle.enemies.findIndex(
-      (e) => e.uid === battle.pactTargetUid && e.hp > 0,
+      (e) => e != null && e.uid === battle.pactTargetUid && e.hp > 0,
     );
     if (idx !== -1) {
       const enemy = battle.enemies[idx];
-      if (enemy !== undefined) {
+      if (enemy != null) {
         return { index: idx, enemy };
       }
     }
   }
-  const fallbackIdx = battle.enemies.findIndex((e) => e.hp > 0);
+  const fallbackIdx = battle.enemies.findIndex((e) => e != null && e.hp > 0);
   if (fallbackIdx === -1) {
     return null;
   }
   const enemy = battle.enemies[fallbackIdx];
-  return enemy !== undefined ? { index: fallbackIdx, enemy } : null;
+  return enemy != null ? { index: fallbackIdx, enemy } : null;
 }
 
 function findWeaknessBenchAllyIndex(
@@ -2260,17 +2323,20 @@ function findWeaknessBenchAllyIndex(
   battle: BattleState,
   primaryEnemyIndex: number,
   primaryEnemy: CreatureInstance,
+  precomputedSynergy?: RelicSynergyCombatBonus,
 ): number {
   let bestIdx = -1;
   let bestScore = Number.NEGATIVE_INFINITY;
-  const livingEnemies = battle.enemies.filter((e) => e.hp > 0);
+  const livingEnemies = Array.isArray(battle.enemies)
+    ? battle.enemies.filter((e) => e != null && e.hp > 0)
+    : [];
 
   for (let i = 0; i < state.party.members.length; i += 1) {
     if (i === state.party.activeIndex) {
       continue;
     }
     const ally = state.party.members[i];
-    if (ally === undefined || ally.hp <= 0 || ally.maxHp <= 0) {
+    if (ally == null || ally.hp <= 0 || ally.maxHp <= 0) {
       continue;
     }
     if (ally.hp * 100 < ally.maxHp * 50) {
@@ -2289,6 +2355,7 @@ function findWeaknessBenchAllyIndex(
       ally,
       primaryEnemyIndex,
       primaryEnemy,
+      precomputedSynergy,
     );
     const weaknessSkills = allyCandidates.filter(
       (c) => c.weaknessGain > 0 && c.targetUid === primaryEnemy.uid && !c.primaryIsLethal,
@@ -2317,7 +2384,7 @@ function choosePactReplaceSlotIndex(state: RunState): number | undefined {
   if (state.party.members.length < state.party.maxSize) {
     return undefined;
   }
-  const faintedIdx = state.party.members.findIndex((m) => m.hp <= 0);
+  const faintedIdx = state.party.members.findIndex((m) => m != null && m.hp <= 0);
   if (faintedIdx !== -1) {
     return faintedIdx;
   }
@@ -2375,9 +2442,9 @@ export function chooseBattleDecision(
     };
   }
 
-  const actor = state.party.members[state.party.activeIndex];
+  const actor = state.party?.members?.[state.party.activeIndex];
   const primary = resolvePrimaryEnemy(battle);
-  if (actor === undefined || primary === null) {
+  if (actor == null || primary === null) {
     return {
       input: { type: 'use_skill', skillIndex: 0 },
       isManualSwitch: false,
@@ -2398,12 +2465,14 @@ export function chooseBattleDecision(
     };
   }
 
+  const precomputedSynergy = evaluateActiveRelicSynergyBonuses(state);
   const allCandidates = buildCastableSkillCandidates(
     state,
     battle,
     actor,
     primaryEnemyIndex,
     primaryEnemy,
+    precomputedSynergy,
   );
   const attackCandidates = allCandidates.filter((c) => !c.isSupportSkill);
   const candidates = attackCandidates.length > 0 ? attackCandidates : allCandidates;
@@ -2411,7 +2480,10 @@ export function chooseBattleDecision(
 
   // Archetype 3: guided_pact_and_switch -> Track A weakness setup + [P] pact flow
   if (archetype === 'guided_pact_and_switch') {
-    const livingEnemyCount = battle.enemies.reduce((acc, e) => acc + (e.hp > 0 ? 1 : 0), 0);
+    const livingEnemyCount = battle.enemies.reduce(
+      (acc, e) => acc + (e != null && e.hp > 0 ? 1 : 0),
+      0,
+    );
     const canAttemptPact =
       battle.pactAttempts < battle.maxPactAttempts && battle.pactAttempts === 0;
     const isUnpacted = (state.codex.entries[primaryEnemy.speciesId]?.pactedCount ?? 0) === 0;
@@ -2499,6 +2571,7 @@ export function chooseBattleDecision(
             battle,
             primaryEnemyIndex,
             primaryEnemy,
+            precomputedSynergy,
           );
           if (weaknessBenchIdx !== -1) {
             return {
@@ -2529,7 +2602,7 @@ export function chooseBattleDecision(
           continue;
         }
         const ally = state.party.members[i];
-        if (ally === undefined || ally.hp <= 0 || ally.maxHp <= 0) {
+        if (ally == null || ally.hp <= 0 || ally.maxHp <= 0) {
           continue;
         }
         const allyCands = buildCastableSkillCandidates(
@@ -2538,6 +2611,7 @@ export function chooseBattleDecision(
           ally,
           primaryEnemyIndex,
           primaryEnemy,
+          precomputedSynergy,
         ).filter((c) => !c.isSupportSkill);
         const allyDmg = allyCands.reduce((m, c) => Math.max(m, c.estDamage), 0);
         const allyHpDmg = allyCands.reduce((m, c) => Math.max(m, c.estHpDamage), 0);
@@ -2585,7 +2659,7 @@ export function chooseBattleDecision(
           continue;
         }
         const ally = state.party.members[i];
-        if (ally === undefined || ally.hp <= 0 || ally.maxHp <= 0) {
+        if (ally == null || ally.hp <= 0 || ally.maxHp <= 0) {
           continue;
         }
         const rel = getWuXingRelation(ally.element, primaryEnemy.element);
@@ -2620,7 +2694,7 @@ export function chooseBattleDecision(
     if (supportCandidates.length > 0) {
       const actorPressured = actor.maxHp > 0 && actor.hp * 100 < actor.maxHp * 58;
       const anyAllyDamaged = state.party.members.some(
-        (m) => m.hp > 0 && m.maxHp > 0 && m.hp * 100 < m.maxHp * 72,
+        (m) => m != null && m.hp > 0 && m.maxHp > 0 && m.hp * 100 < m.maxHp * 72,
       );
       const chosenSupport = supportCandidates.find((c) =>
         c.isHealSkill ? (c.isAllyAll ? anyAllyDamaged : actorPressured) : actorPressured && actor.shield < 12,
@@ -2731,14 +2805,14 @@ function resolveKillerSpeciesId(
   if (lastBattleState !== null) {
     const bossUid = lastBattleState.bossState?.bossUid;
     if (bossUid !== undefined) {
-      const bossEnemy = lastBattleState.enemies.find((e) => e.uid === bossUid);
-      if (bossEnemy !== undefined && SPECIES_BY_ID.has(bossEnemy.speciesId)) {
+      const bossEnemy = lastBattleState.enemies.find((e) => e != null && e.uid === bossUid);
+      if (bossEnemy != null && SPECIES_BY_ID.has(bossEnemy.speciesId)) {
         return bossEnemy.speciesId;
       }
     }
     const livingEnemy =
-      lastBattleState.enemies.find((e) => e.hp > 0) ?? lastBattleState.enemies[0];
-    if (livingEnemy !== undefined && SPECIES_BY_ID.has(livingEnemy.speciesId)) {
+      lastBattleState.enemies.find((e) => e != null && e.hp > 0) ?? lastBattleState.enemies[0];
+    if (livingEnemy != null && SPECIES_BY_ID.has(livingEnemy.speciesId)) {
       return livingEnemy.speciesId;
     }
   }
@@ -2794,18 +2868,164 @@ export function didManualSwitchExecute(
   return false;
 }
 
+function unitHasPassiveEffect(
+  unit: CreatureInstance | null | undefined,
+  trigger: 'on_hit' | 'any_passive',
+  kind: 'charge' | 'calm',
+): boolean {
+  if (unit == null || !Array.isArray(unit.skillIds)) {
+    return false;
+  }
+  for (const skillId of unit.skillIds) {
+    const def = SKILL_BY_ID.get(skillId);
+    if (
+      def === undefined ||
+      (trigger === 'any_passive' ? def.trigger === 'active' : def.trigger !== trigger)
+    ) {
+      continue;
+    }
+    if (kind === 'charge' && typeof def.chargeGain === 'number' && def.chargeGain > 0) {
+      return true;
+    }
+    if (Array.isArray(def.effects)) {
+      for (const eff of def.effects) {
+        if (kind === 'charge' && eff.kind === 'gain_charge') {
+          return true;
+        }
+        if (kind === 'calm' && eff.kind === 'calm_hostility') {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function didActiveSkillCauseStateDelta(
+  prevActiveUid: string,
+  events: readonly SimEvent[],
+  enemyUids: ReadonlySet<string> | undefined,
+  prevState: RunState | null | undefined,
+  nextState: RunState | null | undefined,
+): boolean {
+  if (
+    prevState == null ||
+    nextState == null ||
+    typeof prevState !== 'object' ||
+    typeof nextState !== 'object'
+  ) {
+    return false;
+  }
+
+  // 1. Newly applied/increased skill cooldown owned by prevActiveUid (passives never set cooldowns)
+  const nextCooldowns = nextState.battle?.skillCooldowns;
+  const prevCooldowns = prevState.battle?.skillCooldowns;
+  if (nextCooldowns != null && typeof nextCooldowns === 'object' && !Array.isArray(nextCooldowns)) {
+    const prefix = `${prevActiveUid}:`;
+    for (const key of Object.keys(nextCooldowns)) {
+      if (!key.startsWith(prefix)) {
+        continue;
+      }
+      const nextCd = nextCooldowns[key];
+      const prevCd =
+        prevCooldowns != null &&
+        typeof prevCooldowns === 'object' &&
+        !Array.isArray(prevCooldowns) &&
+        Object.prototype.hasOwnProperty.call(prevCooldowns, key) &&
+        typeof prevCooldowns[key] === 'number' &&
+        Number.isFinite(prevCooldowns[key])
+          ? prevCooldowns[key]
+          : 0;
+      if (typeof nextCd === 'number' && Number.isFinite(nextCd) && nextCd > 0 && nextCd > prevCd) {
+        return true;
+      }
+    }
+  }
+
+  // 2. Caster charge delta (covers solo gameover zero-event support casts such as full-HP echo_lullaby)
+  const prevMember = Array.isArray(prevState.party?.members)
+    ? prevState.party.members.find((m) => m != null && m.uid === prevActiveUid)
+    : undefined;
+  const nextMember = Array.isArray(nextState.party?.members)
+    ? nextState.party.members.find((m) => m != null && m.uid === prevActiveUid)
+    : undefined;
+  if (
+    prevMember != null &&
+    nextMember != null &&
+    Number.isFinite(prevMember.charge) &&
+    Number.isFinite(nextMember.charge)
+  ) {
+    if (nextMember.charge < prevMember.charge) {
+      return true;
+    }
+    if (
+      nextMember.charge > prevMember.charge &&
+      !unitHasPassiveEffect(prevMember, 'on_hit', 'charge')
+    ) {
+      return true;
+    }
+  }
+
+  // 3. Enemy hostility decrease (calm_hostility) when neither prevActive on_hit nor promoted replacement on_enter has calm_hostility
+  if (
+    Array.isArray(prevState.battle?.enemies) &&
+    Array.isArray(nextState.battle?.enemies) &&
+    !unitHasPassiveEffect(prevMember, 'on_hit', 'calm')
+  ) {
+    let promotedHasPassiveCalm = false;
+    const nextMembers = nextState.party?.members;
+    if (Array.isArray(nextMembers)) {
+      for (const ev of events) {
+        if (ev != null && ev.type === 'active_switched') {
+          const promoted = nextMembers[ev.toIndex];
+          if (unitHasPassiveEffect(promoted, 'any_passive', 'calm')) {
+            promotedHasPassiveCalm = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!promotedHasPassiveCalm) {
+      for (const prevEnemy of prevState.battle.enemies) {
+        if (prevEnemy == null || typeof prevEnemy.uid !== 'string' || !Number.isFinite(prevEnemy.hostility)) {
+          continue;
+        }
+        if (enemyUids !== undefined && !enemyUids.has(prevEnemy.uid)) {
+          continue;
+        }
+        const nextEnemy = nextState.battle.enemies.find(
+          (e) => e != null && e.uid === prevEnemy.uid,
+        );
+        if (
+          nextEnemy != null &&
+          Number.isFinite(nextEnemy.hostility) &&
+          nextEnemy.hostility < prevEnemy.hostility
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
 export function didActiveSkillExecute(
   events: readonly SimEvent[] | null | undefined,
   prevActiveUid: string | null | undefined,
   enemyUids?: ReadonlySet<string>,
+  prevState?: RunState | null,
+  nextState?: RunState | null,
 ): boolean {
   if (
     !Array.isArray(events) ||
-    events.length === 0 ||
     typeof prevActiveUid !== 'string' ||
     prevActiveUid.length === 0
   ) {
     return false;
+  }
+  if (events.length === 0) {
+    return didActiveSkillCauseStateDelta(prevActiveUid, events, enemyUids, prevState, nextState);
   }
   if (events.some((ev) => ev != null && ev.type === 'action_ignored')) {
     return false;
@@ -2827,10 +3047,11 @@ export function didActiveSkillExecute(
       ev.side === 'player' &&
       ev.uid === prevActiveUid
     ) {
-      return actedBeforeFaint;
+      return (
+        actedBeforeFaint ||
+        didActiveSkillCauseStateDelta(prevActiveUid, events, enemyUids, prevState, nextState)
+      );
     }
-    const evType = (ev as { readonly type?: unknown }).type;
-    const rawTargetUid = (ev as { readonly targetUid?: unknown }).targetUid;
     if (
       ((ev.type === 'attack_resolved' ||
         ev.type === 'attack_missed' ||
@@ -2842,9 +3063,7 @@ export function didActiveSkillExecute(
       (ev.type === 'weakness_applied' && isEnemyTarget(ev.targetUid)) ||
       (!sawEnemyAttack &&
         ((ev.type === 'status_applied' && isEnemyTarget(ev.targetUid)) ||
-          (ev.type === 'shield_broken' && isEnemyTarget(ev.targetUid)) ||
-          (evType === 'hostility_changed' &&
-            (rawTargetUid === undefined || isEnemyTarget(rawTargetUid)))))
+          (ev.type === 'shield_broken' && isEnemyTarget(ev.targetUid))))
     ) {
       actedBeforeFaint = true;
     }
@@ -3071,7 +3290,7 @@ export function simulateNoviceRun(
 
     if (
       nextInput.type === 'use_skill' &&
-      didActiveSkillExecute(nextState.lastEvents, prevActiveUid, prevEnemyUids)
+      didActiveSkillExecute(nextState.lastEvents, prevActiveUid, prevEnemyUids, state, nextState)
     ) {
       firstSkillCast = true;
     }
