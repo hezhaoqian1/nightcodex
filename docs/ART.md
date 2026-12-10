@@ -143,7 +143,7 @@
 | `.nc-btn--amber:hover` | `amberBright` (`#F2C57C`) | `amberPrimary@16%` 叠最浅基底 `bgElevated`（保守下界 `#41414B`，顶栏 `bgIndigo` 实测 `8.2:1`） | **6.27:1** | AA+ |
 
 #### E. R7 Canvas2D 合成态对比度与 Machado (2009) P/D/T 色觉障碍实测矩阵（`tests/art-r7-composited-contrast.test.ts`）
-> 以下数据基于真实 Canvas2D 绘制指令捕获 + sRGB Alpha-Over 合成 + Machado et al. (2009) 严重度 `1.0` 红/绿/蓝色盲线性 RGB 矩阵实算验证：
+> 以下数据基于真实 Canvas2D 绘制指令采集 + sRGB Alpha-Over 合成 + Machado et al. (2009) 严重度 `1.0` 红/绿/蓝色盲线性 RGB 矩阵实算验证：
 
 | 渲染组件（源码） | 前景 / 叠加层规范 | 基底与最差工况 | 修复前（Normal / P / D / T） | R7 修复后（Normal / P / D / T） | 判定与守卫 |
 |---|---|---|---|---|---|

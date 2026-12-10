@@ -7682,10 +7682,6 @@ export function drawDungeonViewport(
         }
       }
     }
-    let hasOffscreen = staticCanvas !== null && staticCtx !== null;
-    let drawOriginX = hasOffscreen ? cacheOriginX + pad : originX;
-    let drawOriginY = hasOffscreen ? cacheOriginY + pad : originY;
-
     const gridWidth = dungeon.width;
     const gridHeight = dungeon.height;
     const totalGridCells = gridWidth * gridHeight;
@@ -7698,7 +7694,6 @@ export function drawDungeonViewport(
 
     let patchedCache: StaticDungeonCache | null = null;
     if (
-      hasOffscreen &&
       staticCanvas !== null &&
       staticCtx !== null &&
       !canvasResized &&
@@ -7768,12 +7763,9 @@ export function drawDungeonViewport(
           prevCache = null;
           staticCanvas = null;
           staticCtx = null;
-          hasOffscreen = false;
           pad = 0;
           bufW = width;
           bufH = height;
-          drawOriginX = originX;
-          drawOriginY = originY;
         }
       }
     }
@@ -7813,16 +7805,16 @@ export function drawDungeonViewport(
         prevCache = null;
         staticCanvas = null;
         staticCtx = null;
-        hasOffscreen = false;
         pad = 0;
         bufW = width;
         bufH = height;
-        drawOriginX = originX;
-        drawOriginY = originY;
       }
     }
 
     if (patchedCache === null) {
+      const hasOffscreen = staticCanvas !== null && staticCtx !== null;
+      const drawOriginX = hasOffscreen ? cacheOriginX + pad : originX;
+      const drawOriginY = hasOffscreen ? cacheOriginY + pad : originY;
       if (hasOffscreen && prevCache !== null) {
         cachedStaticDungeon = null;
       }
