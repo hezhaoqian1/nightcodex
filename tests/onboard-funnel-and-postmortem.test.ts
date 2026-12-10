@@ -2709,6 +2709,555 @@ describe('Track C Post-Merge Audit regressions (F-02, F-03, F-06, F-08, F-10, F-
 });
 
 // =============================================================================
+// Part 2D: Adversarial Audit a919dff2 Batch A2 Regressions (#2, #8a, #9(1))
+// =============================================================================
+
+describe('Adversarial Audit a919dff2 Batch A2 regressions (#2, #8a, #9(1))', () => {
+  it('[#2-A][P1] records first_skill_cast for full-HP echo_well echo_lullaby + same-turn KO on both gameover and bench promotion (with and without stepInput) while blocking outsped promoted-passive FPs', () => {
+    // 1. Solo full-HP echo_well (charge 0 -> 1) -> echo_lullaby -> same-turn enemy KO -> gameover
+    const soloWellRun = createRun(20261206, {
+      starterParty: [{ speciesId: 'echo_well' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const soloWellEntered = stepIntoEncounter(
+      soloWellRun,
+      soloWellRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const well = soloWellEntered.party.members[0]!;
+    const lullabyIdx = well.skillIds.indexOf('echo_lullaby');
+    expect(lullabyIdx).toBeGreaterThanOrEqual(0);
+    const lullabyInput: Input = { type: 'use_skill', skillIndex: lullabyIdx, targetIndex: 0 };
+
+    const fullHpCharge0Battle: RunState = {
+      ...soloWellEntered,
+      party: {
+        ...soloWellEntered.party,
+        members: [{ ...well, hp: well.maxHp, shield: 0, def: 0, spd: 99, charge: 0 }],
+      },
+      battle: {
+        ...soloWellEntered.battle!,
+        enemies: soloWellEntered.battle!.enemies.map((e) => ({
+          ...e,
+          speciesId: 'seal_stele',
+          skillIds: ['seal_etch'],
+          spd: 1,
+          atk: 500,
+          hostility: 30,
+        })),
+      },
+    };
+    const afterSoloCharge0 = step(fullHpCharge0Battle, lullabyInput, CONTENT_PACK);
+    expect(afterSoloCharge0.phase).toBe('gameover');
+    expect(afterSoloCharge0.battle).toBeNull();
+    expect(afterSoloCharge0.lastEvents.some((e) => e.type === 'heal_resolved')).toBe(false);
+    expect(
+      afterSoloCharge0.lastEvents.some((e) => e.type === 'attack_resolved' && e.actorUid === well.uid),
+    ).toBe(false);
+    expect(afterSoloCharge0.party.members[0]!.charge).toBe(1);
+
+    let baseSoloFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), soloWellRun, 0, 1_000);
+    baseSoloFunnel = observeRunStepForFunnel(baseSoloFunnel, soloWellRun, fullHpCharge0Battle, 2_000);
+
+    expect(
+      observeRunStepForFunnel(baseSoloFunnel, fullHpCharge0Battle, afterSoloCharge0, 3_000, lullabyInput)
+        .milestones.first_skill_cast,
+    ).toBeDefined();
+    expect(
+      observeRunStepForFunnel(baseSoloFunnel, fullHpCharge0Battle, afterSoloCharge0, 3_000)
+        .milestones.first_skill_cast,
+    ).toBeDefined();
+
+    // 2. Solo full-HP + FULL-CHARGE echo_well (charge === maxCharge) -> echo_lullaby -> same-turn KO -> gameover
+    const fullHpFullChargeBattle: RunState = {
+      ...fullHpCharge0Battle,
+      party: {
+        ...fullHpCharge0Battle.party,
+        members: [{ ...well, hp: well.maxHp, shield: 0, def: 0, spd: 99, charge: well.maxCharge }],
+      },
+    };
+    const afterSoloFullCharge = step(fullHpFullChargeBattle, lullabyInput, CONTENT_PACK);
+    expect(afterSoloFullCharge.phase).toBe('gameover');
+    expect(afterSoloFullCharge.battle).toBeNull();
+    expect(afterSoloFullCharge.lastEvents.some((e) => e.type === 'heal_resolved')).toBe(false);
+    expect(afterSoloFullCharge.party.members[0]!.charge).toBe(well.maxCharge);
+
+    expect(
+      observeRunStepForFunnel(
+        baseSoloFunnel,
+        fullHpFullChargeBattle,
+        afterSoloFullCharge,
+        3_100,
+        lullabyInput,
+      ).milestones.first_skill_cast,
+    ).toBeDefined();
+    expect(
+      observeRunStepForFunnel(baseSoloFunnel, fullHpFullChargeBattle, afterSoloFullCharge, 3_100)
+        .milestones.first_skill_cast,
+    ).toBeDefined();
+
+    // 3. Bench-promotion full-HP + FULL-CHARGE echo_well -> echo_lullaby -> same-turn KO -> phase: 'battle'
+    const duoWellRun = createRun(20261206, {
+      starterParty: [{ speciesId: 'echo_well' }, { speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const duoEntered = stepIntoEncounter(
+      duoWellRun,
+      duoWellRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const duoWell = duoEntered.party.members[0]!;
+    const duoBench = duoEntered.party.members[1]!;
+    const duoFullHpBattle: RunState = {
+      ...duoEntered,
+      party: {
+        ...duoEntered.party,
+        members: [
+          { ...duoWell, hp: duoWell.maxHp, shield: 0, def: 0, spd: 99, charge: duoWell.maxCharge },
+          { ...duoBench, hp: duoBench.maxHp, charge: duoBench.maxCharge },
+        ],
+      },
+      battle: {
+        ...duoEntered.battle!,
+        enemies: [
+          {
+            ...duoEntered.battle!.enemies[0]!,
+            speciesId: 'seal_stele',
+            skillIds: ['seal_etch'],
+            spd: 1,
+            atk: 500,
+            hostility: 30,
+          },
+        ],
+      },
+    };
+    const duoLullabyInput: Input = {
+      type: 'use_skill',
+      skillIndex: duoWell.skillIds.indexOf('echo_lullaby'),
+      targetIndex: 0,
+    };
+    const afterDuoBench = step(duoFullHpBattle, duoLullabyInput, CONTENT_PACK);
+    expect(afterDuoBench.phase).toBe('battle');
+    expect(afterDuoBench.party.activeIndex).toBe(1);
+    expect(afterDuoBench.lastEvents.some((e) => e.type === 'heal_resolved')).toBe(false);
+    expect(afterDuoBench.battle!.skillCooldowns[`${duoWell.uid}:echo_lullaby`]).toBe(2);
+
+    let baseDuoFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), duoWellRun, 0, 1_000);
+    baseDuoFunnel = observeRunStepForFunnel(baseDuoFunnel, duoWellRun, duoFullHpBattle, 2_000);
+
+    const duoWithInput = observeRunStepForFunnel(
+      baseDuoFunnel,
+      duoFullHpBattle,
+      afterDuoBench,
+      3_200,
+      duoLullabyInput,
+    );
+    expect(duoWithInput.milestones.first_skill_cast).toBeDefined();
+    expect(duoWithInput.milestones.first_party_switch).toBeUndefined();
+
+    const duoNoInput = observeRunStepForFunnel(baseDuoFunnel, duoFullHpBattle, afterDuoBench, 3_200);
+    expect(duoNoInput.milestones.first_skill_cast).toBeDefined();
+    expect(duoNoInput.milestones.first_party_switch).toBeUndefined();
+
+    // 4. Negative control: faster enemy KOs slow echo_well before its speed slot, promoting a bench ally with seal_decree (on_enter calm_hostility) -> MUST NOT FP!
+    const decreeSpecies = CONTENT_PACK.species.find((sp) => sp.skillIds.includes('seal_decree'))!;
+    expect(decreeSpecies).toBeDefined();
+    const outspedRun = createRun(20261206, {
+      starterParty: [{ speciesId: 'echo_well' }, { speciesId: decreeSpecies.id }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const outspedEntered = stepIntoEncounter(
+      outspedRun,
+      outspedRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const outspedWell = outspedEntered.party.members[0]!;
+    const outspedBattle: RunState = {
+      ...outspedEntered,
+      party: {
+        ...outspedEntered.party,
+        members: [
+          { ...outspedWell, hp: 1, shield: 0, def: 0, spd: 1, charge: 0 },
+          outspedEntered.party.members[1]!,
+        ],
+      },
+      battle: {
+        ...outspedEntered.battle!,
+        enemies: [
+          {
+            ...outspedEntered.battle!.enemies[0]!,
+            speciesId: 'seal_stele',
+            skillIds: ['seal_etch'],
+            spd: 99,
+            atk: 500,
+            hostility: 30,
+          },
+        ],
+      },
+    };
+    const outspedInput: Input = {
+      type: 'use_skill',
+      skillIndex: outspedWell.skillIds.indexOf('echo_lullaby'),
+      targetIndex: 0,
+    };
+    const afterOutsped = step(outspedBattle, outspedInput, CONTENT_PACK);
+    expect(afterOutsped.phase).toBe('battle');
+    expect(afterOutsped.party.activeIndex).toBe(1);
+    expect(afterOutsped.battle!.enemies[0]!.hostility).toBeLessThan(30);
+
+    let outspedFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), outspedRun, 0, 1_000);
+    outspedFunnel = observeRunStepForFunnel(outspedFunnel, outspedRun, outspedBattle, 2_000);
+    expect(
+      observeRunStepForFunnel(outspedFunnel, outspedBattle, afterOutsped, 3_300, outspedInput)
+        .milestones.first_skill_cast,
+    ).toBeUndefined();
+    expect(
+      observeRunStepForFunnel(outspedFunnel, outspedBattle, afterOutsped, 3_300).milestones
+        .first_skill_cast,
+    ).toBeUndefined();
+  });
+
+  it('[#2-A][P1] records first_skill_cast for full-HP ember_hearth casting ember_hearth_wall + same-turn KO on both gameover and bench promotion (with and without stepInput)', () => {
+    // 1. Solo full-HP ember_hearth -> ember_hearth_wall (charge 2 -> 0, shield +8, full-HP heal skipped) -> gameover
+    const soloHearthRun = createRun(20261206, {
+      starterParty: [{ speciesId: 'ember_hearth' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const soloEntered = stepIntoEncounter(
+      soloHearthRun,
+      soloHearthRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const hearth = soloEntered.party.members[0]!;
+    const hearthWallIdx = hearth.skillIds.indexOf('ember_hearth_wall');
+    expect(hearthWallIdx).toBeGreaterThanOrEqual(0);
+    const hearthInput: Input = { type: 'use_skill', skillIndex: hearthWallIdx, targetIndex: 0 };
+
+    const soloHearthBattle: RunState = {
+      ...soloEntered,
+      party: {
+        ...soloEntered.party,
+        members: [{ ...hearth, hp: hearth.maxHp, shield: 0, def: 0, spd: 99, charge: 2 }],
+      },
+      battle: {
+        ...soloEntered.battle!,
+        enemies: [
+          {
+            ...soloEntered.battle!.enemies[0]!,
+            speciesId: 'seal_stele',
+            skillIds: ['seal_etch'],
+            spd: 1,
+            atk: 500,
+            hostility: 30,
+          },
+        ],
+      },
+    };
+    const afterSoloHearth = step(soloHearthBattle, hearthInput, CONTENT_PACK);
+    expect(afterSoloHearth.phase).toBe('gameover');
+    expect(afterSoloHearth.battle).toBeNull();
+    expect(afterSoloHearth.lastEvents.some((e) => e.type === 'heal_resolved')).toBe(false);
+    expect(
+      afterSoloHearth.lastEvents.some((e) => e.type === 'attack_resolved' && e.actorUid === hearth.uid),
+    ).toBe(false);
+    expect(afterSoloHearth.party.members[0]!.charge).toBe(0);
+
+    let soloFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), soloHearthRun, 0, 1_000);
+    soloFunnel = observeRunStepForFunnel(soloFunnel, soloHearthRun, soloHearthBattle, 2_000);
+    expect(
+      observeRunStepForFunnel(soloFunnel, soloHearthBattle, afterSoloHearth, 3_000, hearthInput)
+        .milestones.first_skill_cast,
+    ).toBeDefined();
+    expect(
+      observeRunStepForFunnel(soloFunnel, soloHearthBattle, afterSoloHearth, 3_000).milestones
+        .first_skill_cast,
+    ).toBeDefined();
+
+    // 2. Bench-promotion full-HP ember_hearth -> ember_hearth_wall -> same-turn KO -> phase: 'battle'
+    const duoHearthRun = createRun(20261206, {
+      starterParty: [{ speciesId: 'ember_hearth' }, { speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const duoEntered = stepIntoEncounter(
+      duoHearthRun,
+      duoHearthRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const duoHearth = duoEntered.party.members[0]!;
+    const duoHearthBattle: RunState = {
+      ...duoEntered,
+      party: {
+        ...duoEntered.party,
+        members: [
+          { ...duoHearth, hp: duoHearth.maxHp, shield: 0, def: 0, spd: 99, charge: 2 },
+          duoEntered.party.members[1]!,
+        ],
+      },
+      battle: {
+        ...duoEntered.battle!,
+        enemies: [
+          {
+            ...duoEntered.battle!.enemies[0]!,
+            speciesId: 'seal_stele',
+            skillIds: ['seal_etch'],
+            spd: 1,
+            atk: 500,
+            hostility: 30,
+          },
+        ],
+      },
+    };
+    const duoHearthInput: Input = {
+      type: 'use_skill',
+      skillIndex: duoHearth.skillIds.indexOf('ember_hearth_wall'),
+      targetIndex: 0,
+    };
+    const afterDuoHearth = step(duoHearthBattle, duoHearthInput, CONTENT_PACK);
+    expect(afterDuoHearth.phase).toBe('battle');
+    expect(afterDuoHearth.party.activeIndex).toBe(1);
+    expect(afterDuoHearth.lastEvents.some((e) => e.type === 'heal_resolved')).toBe(false);
+
+    let duoFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), duoHearthRun, 0, 1_000);
+    duoFunnel = observeRunStepForFunnel(duoFunnel, duoHearthRun, duoHearthBattle, 2_000);
+
+    const duoWithInput = observeRunStepForFunnel(
+      duoFunnel,
+      duoHearthBattle,
+      afterDuoHearth,
+      3_200,
+      duoHearthInput,
+    );
+    expect(duoWithInput.milestones.first_skill_cast).toBeDefined();
+    expect(duoWithInput.milestones.first_party_switch).toBeUndefined();
+
+    const duoNoInput = observeRunStepForFunnel(duoFunnel, duoHearthBattle, afterDuoHearth, 3_200);
+    expect(duoNoInput.milestones.first_skill_cast).toBeDefined();
+    expect(duoNoInput.milestones.first_party_switch).toBeUndefined();
+  });
+
+  it('[#2-B][P1] records first_skill_cast symmetrically without stepInput for seal_bulwark + same-turn KO (bench promotion and gameover)', () => {
+    const duoSealRun = createRun(20261206, {
+      starterParty: [{ speciesId: 'seal_stele' }, { speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const duoEntered = stepIntoEncounter(
+      duoSealRun,
+      duoSealRun.dungeon.encounters.find((e) => !e.resolved)!,
+    );
+    const stele = duoEntered.party.members[0]!;
+    const bulwarkIdx = stele.skillIds.indexOf('seal_bulwark');
+    expect(bulwarkIdx).toBeGreaterThanOrEqual(0);
+    const bulwarkInput: Input = { type: 'use_skill', skillIndex: bulwarkIdx, targetIndex: 0 };
+
+    const benchSealBattle: RunState = {
+      ...duoEntered,
+      party: {
+        ...duoEntered.party,
+        members: [
+          { ...stele, hp: stele.maxHp, shield: 0, def: 0, spd: 99, charge: stele.maxCharge },
+          duoEntered.party.members[1]!,
+        ],
+      },
+      battle: {
+        ...duoEntered.battle!,
+        enemies: [
+          {
+            ...duoEntered.battle!.enemies[0]!,
+            speciesId: 'seal_stele',
+            skillIds: ['seal_etch'],
+            spd: 1,
+            atk: 500,
+            hostility: 30,
+          },
+        ],
+      },
+    };
+    const afterBenchBulwark = step(benchSealBattle, bulwarkInput, CONTENT_PACK);
+    expect(afterBenchBulwark.phase).toBe('battle');
+    expect(afterBenchBulwark.party.activeIndex).toBe(1);
+    expect(
+      afterBenchBulwark.lastEvents.some(
+        (e) => e.type === 'status_applied' && e.statusId === 'seal',
+      ),
+    ).toBe(true);
+    expect(
+      afterBenchBulwark.lastEvents.some((e) => e.type === 'attack_resolved' && e.actorUid === stele.uid),
+    ).toBe(false);
+
+    let sealFunnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), duoSealRun, 0, 1_000);
+    sealFunnel = observeRunStepForFunnel(sealFunnel, duoSealRun, benchSealBattle, 2_000);
+
+    // Without stepInput (previously failed asymmetrically because L1280 omitted hasEnemyNonEmberStatusBeforeFaint)
+    const benchNoInput = observeRunStepForFunnel(sealFunnel, benchSealBattle, afterBenchBulwark, 3_000);
+    expect(benchNoInput.milestones.first_skill_cast).toBeDefined();
+    expect(benchNoInput.milestones.first_party_switch).toBeUndefined();
+
+    // With stepInput
+    const benchWithInput = observeRunStepForFunnel(
+      sealFunnel,
+      benchSealBattle,
+      afterBenchBulwark,
+      3_000,
+      bulwarkInput,
+    );
+    expect(benchWithInput.milestones.first_skill_cast).toBeDefined();
+    expect(benchWithInput.milestones.first_party_switch).toBeUndefined();
+
+    // Also verify solo seal_bulwark -> gameover without stepInput (even with stripped state deltas, status_applied before faint suffices)
+    const soloSealBattle: RunState = {
+      ...benchSealBattle,
+      party: {
+        ...benchSealBattle.party,
+        members: [{ ...stele, hp: stele.maxHp, shield: 0, def: 0, spd: 99, charge: stele.maxCharge }],
+      },
+    };
+    const afterSoloBulwark = step(soloSealBattle, bulwarkInput, CONTENT_PACK);
+    expect(afterSoloBulwark.phase).toBe('gameover');
+    expect(afterSoloBulwark.battle).toBeNull();
+    expect(
+      observeRunStepForFunnel(sealFunnel, soloSealBattle, afterSoloBulwark, 3_100).milestones
+        .first_skill_cast,
+    ).toBeDefined();
+  });
+
+  it('[#2-C][P1] does not falsely record first_skill_cast when safePrev === null + use_skill + gameover emits only phase_changed(battle->gameover)', () => {
+    const run = createRun(20261206, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const entered = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+    const alreadyFaintedBattle: RunState = {
+      ...entered,
+      party: {
+        ...entered.party,
+        members: entered.party.members.map((m) => ({ ...m, hp: 0 })),
+      },
+    };
+    const skillInput: Input = { type: 'use_skill', skillIndex: 0, targetIndex: 0 };
+    const gameoverOnly = step(alreadyFaintedBattle, skillInput, CONTENT_PACK);
+    expect(gameoverOnly.phase).toBe('gameover');
+    expect(gameoverOnly.battle).toBeNull();
+    expect(gameoverOnly.lastEvents).toEqual([{ type: 'phase_changed', from: 'battle', to: 'gameover' }]);
+
+    let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+    funnel = observeRunStepForFunnel(funnel, run, entered, 2_000);
+
+    const afterNullPrevGameover = observeRunStepForFunnel(
+      funnel,
+      null,
+      gameoverOnly,
+      3_000,
+      skillInput,
+    );
+    expect(afterNullPrevGameover.milestones.first_skill_cast).toBeUndefined();
+    expect(afterNullPrevGameover.milestones.first_run_ended).toBeDefined();
+
+    // Positive control: safePrev === null + use_skill + gameover WITH genuine ally attack_resolved DOES record first_skill_cast
+    const gameoverWithAllyAction: RunState = {
+      ...gameoverOnly,
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: entered.party.members[0]!.uid,
+          targetUid: entered.battle!.enemies[0]!.uid,
+          skillId: 'echo_bell',
+          damage: 10,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        { type: 'unit_fainted', uid: entered.party.members[0]!.uid, side: 'player' },
+        { type: 'phase_changed', from: 'battle', to: 'gameover' },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(funnel, null, gameoverWithAllyAction, 3_500, skillInput).milestones
+        .first_skill_cast,
+    ).toBeDefined();
+  });
+
+  it('[#8a][P2] caches deeply frozen canonical funnel states in a tamper-proof WeakSet for O(1) steady-step fast-path with zero regex re-validation', () => {
+    const storage = new MemoryStorage();
+    const run = createRun(20261206, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const dir1 = findWalkableMoveDir(run);
+    const moved1 = step(run, { type: 'move', dir: dir1 }, CONTENT_PACK);
+    const dir2 = findWalkableMoveDir(moved1);
+    const moved2 = step(moved1, { type: 'move', dir: dir2 }, CONTENT_PACK);
+    expect(moved1.phase).toBe('explore');
+    expect(moved2.phase).toBe('explore');
+
+    const empty = createEmptyOnboardingFunnel();
+    expect(Object.isFrozen(empty)).toBe(true);
+    expect(Object.isFrozen(empty.milestones)).toBe(true);
+
+    let funnel = observeRunStartForFunnel(empty, run, 0, 1_000);
+    funnel = observeRunStepForFunnel(funnel, run, moved1, 2_000);
+    expect(Object.isFrozen(funnel)).toBe(true);
+    expect(Object.isFrozen(funnel.milestones)).toBe(true);
+    expect(Object.isFrozen(funnel.milestones.run1_started)).toBe(true);
+    expect(Object.isFrozen(funnel.milestones.first_move)).toBe(true);
+
+    // Tamper immunity: mutating top-level, milestones map, or milestone record throws TypeError in strict mode
+    expect(() => {
+      (funnel as { runsObserved: number }).runsObserved = -999;
+    }).toThrow(TypeError);
+    expect(() => {
+      (funnel.milestones as Record<string, unknown>).first_battle_entered = {};
+    }).toThrow(TypeError);
+    expect(() => {
+      (funnel.milestones.first_move as { reachedAtMs: number }).reachedAtMs = -1;
+    }).toThrow(TypeError);
+    expect(funnel.runsObserved).toBe(1);
+    expect(funnel.milestones.first_battle_entered).toBeUndefined();
+    expect(funnel.milestones.first_move!.reachedAtMs).toBe(2_000);
+
+    // Corrupted fresh spread copy bypasses WeakSet and is strictly rejected / sanitized
+    const corruptedCopy = {
+      ...funnel,
+      runsObserved: -5,
+      milestones: {
+        ...funnel.milestones,
+        first_battle_entered: {} as unknown as OnboardingFunnelState['milestones']['first_battle_entered'],
+      },
+    } as OnboardingFunnelState;
+    expect(saveOnboardingFunnel(corruptedCopy, storage)).toBe(false);
+    const healed = observeRunStepForFunnel(corruptedCopy, moved1, moved2, 3_000);
+    expect(healed.runsObserved).toBe(0);
+    expect(healed.milestones.first_battle_entered).toBeUndefined();
+    expect(Object.isFrozen(healed)).toBe(true);
+    expect(saveOnboardingFunnel(healed, storage)).toBe(true);
+
+    // External unfrozen valid copy is NEVER inserted into the WeakSet cache, so subsequent mutation cannot poison validation
+    const unfrozenCopy = {
+      ...funnel,
+      milestones: { ...funnel.milestones },
+    } as { runsObserved: number; milestones: Record<string, unknown> } & OnboardingFunnelState;
+    expect(observeRunStepForFunnel(unfrozenCopy, moved1, moved2, 3_100)).toBe(unfrozenCopy);
+    unfrozenCopy.runsObserved = -77;
+    expect(saveOnboardingFunnel(unfrozenCopy, storage)).toBe(false);
+
+    // Loaded state from storage is also frozen & cached canonical
+    const loaded = loadOnboardingFunnel(storage);
+    expect(Object.isFrozen(loaded)).toBe(true);
+    expect(Object.isFrozen(loaded.milestones)).toBe(true);
+
+    // O(1) steady explore step: zero RegExp.prototype.test / String.prototype.trim re-validation & exact ref return (0-alloc)
+    const regexTestSpy = vi.spyOn(RegExp.prototype, 'test');
+    const stringTrimSpy = vi.spyOn(String.prototype, 'trim');
+    const steadyResult = observeRunStepForFunnel(funnel, moved1, moved2, 3_500);
+    expect(steadyResult).toBe(funnel);
+    expect(regexTestSpy).not.toHaveBeenCalled();
+    expect(stringTrimSpy).not.toHaveBeenCalled();
+  });
+});
+
+// =============================================================================
 // Part 3: Static Source Red-Line & Boundary Audit Across All Owned Files
 // =============================================================================
 
