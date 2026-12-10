@@ -153,6 +153,14 @@ import {
   type BrowserRunModeFlags,
 } from '../save/browserModes';
 import {
+  loadOnboardingFunnel,
+  observeBaseCampVisitForFunnel,
+  observeRunStartForFunnel,
+  observeRunStepForFunnel,
+  saveOnboardingFunnel,
+  type OnboardingFunnelState,
+} from '../save/onboardingFunnel';
+import {
   createRun,
   step,
   type AltarChoice,
@@ -5293,6 +5301,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly secretRoomModeEnabled: boolean;
   private readonly bootSeedBase: number;
   private metaProgress: MetaProgress | null = null;
+  private onboardingFunnel: OnboardingFunnelState | null = null;
   private preRunBestFloor: number | null = null;
   private preRunUnlockedRelicIds: readonly string[] | null = null;
   private preRunUnboundStarterIds: readonly string[] = [];
@@ -7289,6 +7298,20 @@ export class ExploreScene extends Phaser.Scene {
             this.saveWriteFailed = true;
           }
         }
+        if (this.canTrackOnboardingFunnel()) {
+          const funnel = this.ensureOnboardingFunnelLoaded();
+          if (funnel !== null) {
+            const metaRuns = this.metaProgress?.runsAttempted ?? 0;
+            const needsRun1Start = metaRuns === 0 && funnel.milestones.run1_started === undefined;
+            const needsSecondNightStart =
+              funnel.milestones.run1_started !== undefined &&
+              funnel.milestones.second_night_started === undefined &&
+              (metaRuns >= 1 || funnel.milestones.first_run_ended !== undefined);
+            if (needsRun1Start || needsSecondNightStart) {
+              this.observeFunnelRunStart(this.runState, metaRuns);
+            }
+          }
+        }
       } else {
         const preRunMeta = this.metaProgress;
         const useHubLoadout = !isIsolatedBoot && preRunMeta !== null;
@@ -7356,6 +7379,7 @@ export class ExploreScene extends Phaser.Scene {
           }
           this.openBaseCampOnCreate = true;
           this.hasSavedProgress = true;
+          this.observeFunnelBaseCampVisit();
         } else {
           if (this.persistRun) {
             const runWrite = saveRunState(this.runState, undefined, undefined, {
@@ -7397,6 +7421,7 @@ export class ExploreScene extends Phaser.Scene {
               this.saveWriteFailed = true;
             }
           }
+          this.observeFunnelRunStart(this.runState);
         }
       }
 
@@ -10365,6 +10390,85 @@ export class ExploreScene extends Phaser.Scene {
     return result;
   }
 
+  private canTrackOnboardingFunnel(): boolean {
+    return this.isPreview === false && this.persistMeta === true;
+  }
+
+  private ensureOnboardingFunnelLoaded(): OnboardingFunnelState | null {
+    if (!this.canTrackOnboardingFunnel()) {
+      return null;
+    }
+    if (this.onboardingFunnel == null) {
+      this.onboardingFunnel = loadOnboardingFunnel();
+    }
+    return this.onboardingFunnel;
+  }
+
+  private commitOnboardingFunnel(next: OnboardingFunnelState): void {
+    if (!this.canTrackOnboardingFunnel()) {
+      return;
+    }
+    if (next !== this.onboardingFunnel) {
+      this.onboardingFunnel = next;
+      // Optional local telemetry: never set `this.saveWriteFailed` on funnel storage failure.
+      saveOnboardingFunnel(next);
+    }
+  }
+
+  private observeFunnelRunStart(state: RunState, metaRunsAttemptedOverride?: number): void {
+    const funnel = this.ensureOnboardingFunnelLoaded();
+    if (funnel === null) {
+      return;
+    }
+    const metaRunsAttempted =
+      metaRunsAttemptedOverride !== undefined
+        ? metaRunsAttemptedOverride
+        : (this.metaProgress?.runsAttempted ?? 0);
+    const next = observeRunStartForFunnel(funnel, state, metaRunsAttempted, Date.now());
+    this.commitOnboardingFunnel(next);
+  }
+
+  private observeFunnelStep(
+    prevState: RunState,
+    nextState: RunState,
+    input: Input,
+    deathCauseName?: string | null,
+  ): void {
+    const funnel = this.ensureOnboardingFunnelLoaded();
+    if (funnel === null) {
+      return;
+    }
+    const next = observeRunStepForFunnel(
+      funnel,
+      prevState,
+      nextState,
+      Date.now(),
+      deathCauseName ?? null,
+      input,
+    );
+    this.commitOnboardingFunnel(next);
+  }
+
+  private observeFunnelBaseCampVisit(runsAttemptedOverride?: number): void {
+    const funnel = this.ensureOnboardingFunnelLoaded();
+    if (funnel === null) {
+      return;
+    }
+    const runsAttempted =
+      runsAttemptedOverride !== undefined
+        ? runsAttemptedOverride
+        : (this.metaProgress?.runsAttempted ?? 0);
+    const next = observeBaseCampVisitForFunnel(funnel, runsAttempted, Date.now());
+    this.commitOnboardingFunnel(next);
+  }
+
+  public getOnboardingFunnelState(): OnboardingFunnelState | null {
+    if (!this.canTrackOnboardingFunnel()) {
+      return null;
+    }
+    return this.ensureOnboardingFunnelLoaded();
+  }
+
   private openBaseCampFromSettlement(): void {
     if (this.isPreview) {
       return;
@@ -10402,6 +10506,12 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.ensureBaseCampMeta();
     this.baseCampOpen = true;
+    const isTerminal =
+      this.runState !== null &&
+      (this.runState.phase === 'victory' || this.runState.phase === 'gameover');
+    this.observeFunnelBaseCampVisit(
+      Math.max(this.metaProgress?.runsAttempted ?? 0, isTerminal ? 1 : 0),
+    );
     this.audio.playCue('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
   }
@@ -10714,6 +10824,12 @@ export class ExploreScene extends Phaser.Scene {
         this.saveWriteFailed = true;
       }
     }
+
+    const effectiveMetaRuns = Math.max(
+      meta?.runsAttempted ?? 0,
+      wasTerminal || wasAwaitingBaseCampEmbark ? 1 : 0,
+    );
+    this.observeFunnelRunStart(freshRun, effectiveMetaRuns);
 
     this.audio.playCue('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
@@ -12187,6 +12303,12 @@ export class ExploreScene extends Phaser.Scene {
       this.clearPendingBossCeremonies({ flushVictoryCeremonies: true });
     }
     this.refreshViewModel();
+    this.observeFunnelStep(
+      prevState,
+      nextState,
+      input,
+      nextState.phase === 'gameover' ? (this.currentVm?.settlement?.deathCauseName ?? null) : null,
+    );
     this.triggerFeedbackForStep(nextState, this.currentVm, prevBattleView);
     this.syncAmbience();
     if (isRepeat) {

@@ -9,7 +9,15 @@ import {
   DEFAULT_BROWSER_RUN_MODE_FLAGS,
   buildBrowserRunModeLoadoutPatch,
 } from '../src/save/browserModes';
-import { createRun, step, type BattleState, type CreatureInstance, type RunState, type SimEvent } from '../src/sim';
+import {
+  createRun,
+  step,
+  type BattleState,
+  type CreatureInstance,
+  type RunState,
+  type SimEvent,
+  type SkillDef,
+} from '../src/sim';
 import {
   DEFAULT_MAX_FLOORS,
   DEFAULT_MAX_STEPS_PER_RUN,
@@ -798,7 +806,7 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       clan: 'corrode',
       element: 'wood',
       atk: 20,
-      skillIds: ['corrode_cap_mist', 'corrode_spores'], // corrode_cap_mist: enemy_all power 6 wood; corrode_spores: single-target
+      skillIds: ['corrode_cap_mist', 'corrode_spore'], // corrode_cap_mist: enemy_all power 6 wood; corrode_spore: single-target
     });
     const aoeFront = makeUnit({
       uid: 'enemy_aoe_front',
@@ -810,6 +818,63 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       maxHp: 80,
       def: 10,
     });
+    const aoeBackFull = makeUnit({
+      uid: 'enemy_aoe_back_full',
+      speciesId: 'wild_seal_01',
+      clan: 'seal',
+      element: 'fire', // neutral vs wood
+      row: 'back',
+      hp: 80, // non-overkill so sim emits exact raw 8500 bp back-row damage
+      maxHp: 80,
+      def: 10,
+    });
+    const aoeNonOverkillBattle = makeBattle([aoeFront, aoeBackFull]);
+    const aoeNonOverkillState: RunState = {
+      ...stateNoRelics,
+      party: { ...baseRun.party, activeIndex: 0, members: [aoeAttacker] },
+      battle: aoeNonOverkillBattle,
+    };
+    const aoeNonOverkillStepRes = step(
+      aoeNonOverkillState,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    const aoeNonOverkillHits = aoeNonOverkillStepRes.lastEvents.filter(
+      (ev): ev is Extract<SimEvent, { readonly type: 'attack_resolved' }> =>
+        ev.type === 'attack_resolved' && ev.actorUid === aoeAttacker.uid,
+    );
+    expect(aoeNonOverkillHits).toHaveLength(2);
+    const expectedNonOverkillAoeTotalDmg = aoeNonOverkillHits.reduce(
+      (acc, ev) => acc + ev.damage + ev.blockedByShield,
+      0,
+    );
+    const aoeNonOverkillFrontDmg = aoeNonOverkillHits.find((ev) => ev.targetUid === aoeFront.uid)!.damage;
+    const aoeNonOverkillBackDmg = aoeNonOverkillHits.find((ev) => ev.targetUid === aoeBackFull.uid)!.damage;
+    const corrodeCapMistDef = CONTENT_PACK.skills.find((s) => s.id === 'corrode_cap_mist')!;
+    const back6000Dmg = estimateSkillStrike(
+      aoeAttacker,
+      aoeBackFull,
+      corrodeCapMistDef,
+      10000,
+      10000,
+      100,
+      6000,
+    ).totalDamage;
+    expect(aoeNonOverkillBackDmg).toBeGreaterThan(back6000Dmg);
+    expect(aoeNonOverkillBackDmg).toBeLessThan(aoeNonOverkillFrontDmg);
+    const aoeNonOverkillCands = buildCastableSkillCandidates(
+      aoeNonOverkillState,
+      aoeNonOverkillBattle,
+      aoeAttacker,
+      0,
+      aoeFront,
+    );
+    const aoeNonOverkillCand = aoeNonOverkillCands.find((c) => c.skillId === 'corrode_cap_mist')!;
+    // Exact parity: front (10000 bp) + back (8500 bp), strictly distinct from 6000 bp back weight
+    expect(aoeNonOverkillCand.estDamage).toBe(expectedNonOverkillAoeTotalDmg);
+    expect(aoeNonOverkillCand.estDamage).not.toBe(aoeNonOverkillFrontDmg + back6000Dmg);
+    expect(aoeNonOverkillCand.primaryEstDamage).toBe(aoeNonOverkillFrontDmg);
+
     const aoeBackLow = makeUnit({
       uid: 'enemy_aoe_back',
       speciesId: 'wild_seal_01',
@@ -833,14 +898,13 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
     );
     expect(aoeHits).toHaveLength(2);
     const expectedAoeTotalDmg = aoeHits.reduce((acc, ev) => acc + ev.damage + ev.blockedByShield, 0);
-    // Note: back enemy had 6 HP, so check exact raw damage from front (10000 bp) + back (8500 bp)!
     const aoeFrontDmg = aoeHits.find((ev) => ev.targetUid === aoeFront.uid)!.damage;
     expect(expectedAoeTotalDmg).toBeGreaterThan(aoeFrontDmg);
 
     const aoeCands = buildCastableSkillCandidates(aoeState, aoeBattle, aoeAttacker, 0, aoeFront);
     const aoeCand = aoeCands.find((c) => c.skillId === 'corrode_cap_mist')!;
     // Must aggregate across BOTH front (10000 bp) and back (8500 bp), NOT just front alone
-    expect(aoeCand.estDamage).toBeGreaterThan(aoeFrontDmg);
+    expect(aoeCand.estDamage).toBe(expectedNonOverkillAoeTotalDmg);
     expect(aoeCand.primaryEstDamage).toBe(aoeFrontDmg);
     expect(aoeCand.estDamage).toBeGreaterThan(aoeCand.primaryEstDamage);
     // Must detect lethal on the low-HP back add while keeping primary target kill/weakness tracked separately
@@ -1007,8 +1071,8 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
     ];
     expect(didActiveSkillExecute(sealBulwarkThenKo, 'beast_0', enemyUids)).toBe(true);
 
-    // Enemy-targeted hostility_changed BEFORE enemy attack and KO -> MUST return true
-    const hostilityThenKo = [
+    // Phantom non-existent 'hostility_changed' event must NOT be accepted as proof of execution
+    const phantomHostilityThenKo = [
       { type: 'hostility_changed', targetUid: 'enemy_1', delta: -10 },
       {
         type: 'attack_resolved',
@@ -1022,7 +1086,239 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
       },
       { type: 'unit_fainted', uid: 'beast_0', side: 'player' },
     ] as unknown as readonly SimEvent[];
-    expect(didActiveSkillExecute(hostilityThenKo, 'beast_0', enemyUids)).toBe(true);
+    expect(didActiveSkillExecute(phantomHostilityThenKo, 'beast_0', enemyUids)).toBe(false);
+
+    // Real step() outputs: seal_bulwark & full-HP echo_lullaby followed by same-turn enemy KO
+    const realBaseRun = createRun(1001, {
+      starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const makeSupportBattleState = (params: {
+      readonly activeSkillId: string;
+      readonly activeSpd: number;
+      readonly activeCharge: number;
+      readonly enemySpd: number;
+      readonly enemyHostility: number;
+      readonly benchSkillIds?: readonly string[];
+      readonly includeBench?: boolean;
+    }): { readonly state: RunState; readonly activeUid: string; readonly enemyUid: string } => {
+      const activeUnit: CreatureInstance = {
+        uid: 'ally_support_0',
+        speciesId: 'echo_eave',
+        element: 'water',
+        clan: 'echo',
+        row: 'front',
+        level: 1,
+        hp: 40,
+        maxHp: 40,
+        shield: 0,
+        atk: 12,
+        def: 5,
+        spd: params.activeSpd,
+        charge: params.activeCharge,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: 0,
+        skillIds: [params.activeSkillId],
+        affixes: [],
+        statuses: [],
+      };
+      const benchUnit: CreatureInstance = {
+        ...activeUnit,
+        uid: 'ally_bench_1',
+        speciesId: 'corrode_moss',
+        element: 'wood',
+        clan: 'corrode',
+        row: 'back',
+        hp: 100,
+        maxHp: 100,
+        spd: 10,
+        charge: 1,
+        skillIds: params.benchSkillIds ?? ['corrode_spore'],
+      };
+      const lethalEnemy: CreatureInstance = {
+        uid: 'enemy_ko_1',
+        speciesId: 'wild_seal_01',
+        element: 'earth',
+        clan: 'seal',
+        row: 'front',
+        level: 3,
+        hp: 120,
+        maxHp: 120,
+        shield: 0,
+        atk: 160,
+        def: 10,
+        spd: params.enemySpd,
+        charge: 0,
+        maxCharge: 4,
+        weakness: 0,
+        hostility: params.enemyHostility,
+        skillIds: ['seal_etch'],
+        affixes: [],
+        statuses: [],
+      };
+      const battle: BattleState = {
+        turn: 1,
+        encounterId: 'enc-real-support',
+        enemies: [lethalEnemy],
+        enemyIntents: [],
+        enemyEnrageStacks: 0,
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        skillCooldowns: {},
+        pactAttempts: 0,
+        maxPactAttempts: 3,
+        pactTargetUid: lethalEnemy.uid,
+        pactFactors: {
+          weakness: 0,
+          sameClanCount: 0,
+          hostility: params.enemyHostility,
+          chanceBp: 2500,
+          breakdown: {
+            baseBp: 2500,
+            weaknessBp: 0,
+            sameClanBp: 0,
+            hostilityPenaltyBp: params.enemyHostility * 50,
+          },
+          bondCondition: null,
+          conditionMet: true,
+        },
+        awaitingAction: 'player',
+        isBoss: false,
+      };
+      return {
+        state: {
+          ...realBaseRun,
+          phase: 'battle',
+          relics: [],
+          party: {
+            ...realBaseRun.party,
+            activeIndex: 0,
+            members: params.includeBench === false ? [activeUnit] : [activeUnit, benchUnit],
+          },
+          battle,
+        },
+        activeUid: activeUnit.uid,
+        enemyUid: lethalEnemy.uid,
+      };
+    };
+
+    // Real step(): fast caster uses seal_bulwark (emits status_applied before enemy attack) then gets KO'd
+    const realSeal = makeSupportBattleState({
+      activeSkillId: 'seal_bulwark',
+      activeSpd: 30,
+      activeCharge: 1,
+      enemySpd: 5,
+      enemyHostility: 20,
+    });
+    const realSealNext = step(realSeal.state, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    expect(
+      realSealNext.lastEvents.some(
+        (ev) => ev.type === 'unit_fainted' && ev.side === 'player' && ev.uid === realSeal.activeUid,
+      ),
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(
+        realSealNext.lastEvents,
+        realSeal.activeUid,
+        new Set([realSeal.enemyUid]),
+      ),
+    ).toBe(true);
+    expect(
+      didActiveSkillExecute(
+        realSealNext.lastEvents,
+        realSeal.activeUid,
+        new Set([realSeal.enemyUid]),
+        realSeal.state,
+        realSealNext,
+      ),
+    ).toBe(true);
+
+    // Real step(): fast caster uses full-HP echo_lullaby (ZERO skill events!) then gets KO'd in same turn
+    const realLullaby = makeSupportBattleState({
+      activeSkillId: 'echo_lullaby',
+      activeSpd: 30,
+      activeCharge: 4, // even at maxCharge + full HP + 0 hostility, cooldown delta proves execution!
+      enemySpd: 5,
+      enemyHostility: 0,
+    });
+    const realLullabyNext = step(
+      realLullaby.state,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(
+      realLullabyNext.lastEvents.some(
+        (ev) => ev.type === 'unit_fainted' && ev.side === 'player' && ev.uid === realLullaby.activeUid,
+      ),
+    ).toBe(true);
+    expect(
+      realLullabyNext.lastEvents.some(
+        (ev) => ev.type === 'heal_resolved' || ev.type === 'status_applied',
+      ),
+    ).toBe(false);
+    expect(
+      didActiveSkillExecute(
+        realLullabyNext.lastEvents,
+        realLullaby.activeUid,
+        new Set([realLullaby.enemyUid]),
+        realLullaby.state,
+        realLullabyNext,
+      ),
+    ).toBe(true);
+
+    // Real step(): solo full-HP echo_lullaby + same-turn enemy KO into gameover (battle === null, charge delta proves cast)
+    const realSoloLullaby = makeSupportBattleState({
+      activeSkillId: 'echo_lullaby',
+      activeSpd: 30,
+      activeCharge: 1,
+      enemySpd: 5,
+      enemyHostility: 20,
+      includeBench: false,
+    });
+    const realSoloLullabyNext = step(
+      realSoloLullaby.state,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(realSoloLullabyNext.phase).toBe('gameover');
+    expect(realSoloLullabyNext.battle).toBeNull();
+    expect(
+      didActiveSkillExecute(
+        realSoloLullabyNext.lastEvents,
+        realSoloLullaby.activeUid,
+        new Set([realSoloLullaby.enemyUid]),
+        realSoloLullaby.state,
+        realSoloLullabyNext,
+      ),
+    ).toBe(true);
+
+    // Real step() counter-check: faster enemy KOs active BEFORE echo_lullaby executes (even if promoted bench has on_enter calm_hostility!) -> MUST return false
+    const realPreKoLullaby = makeSupportBattleState({
+      activeSkillId: 'echo_lullaby',
+      activeSpd: 5,
+      activeCharge: 1,
+      enemySpd: 30,
+      enemyHostility: 20,
+      benchSkillIds: ['seal_decree'], // on_enter calm_hostility -8
+    });
+    const realPreKoLullabyNext = step(
+      realPreKoLullaby.state,
+      { type: 'use_skill', skillIndex: 0 },
+      CONTENT_PACK,
+    );
+    expect(
+      didActiveSkillExecute(
+        realPreKoLullabyNext.lastEvents,
+        realPreKoLullaby.activeUid,
+        new Set([realPreKoLullaby.enemyUid]),
+        realPreKoLullaby.state,
+        realPreKoLullabyNext,
+      ),
+    ).toBe(false);
 
     // Enemy-targeted shield_broken (e.g. strip_shield) BEFORE enemy attack and KO -> MUST return true
     const shieldBreakThenKo: readonly SimEvent[] = [
@@ -1438,5 +1734,393 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
     expect(beforeStepSlice).not.toContain('switchedForPactInBattle = true');
     expect(beforeStepSlice).not.toContain('lastStalemateSwitchTurn = state.battle.turn');
     expect(beforeStepSlice).not.toContain('applyBattleSwitchTrackingUpdate');
+  });
+
+  it('[164566cc P0-1] guards sparse party.members: [null] in altar prompt and missing stats in relic scoring', () => {
+    const baseRun = createRun(1001, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+
+    // [P0-1] Sparse party.members: [null] + pendingAltarId MUST NOT throw TypeError
+    const sparseAltarState: RunState = {
+      ...baseRun,
+      altarMode: true,
+      pendingAltarId: 'altar_sparse_01',
+      party: {
+        ...baseRun.party,
+        activeIndex: 0,
+        members: [null as unknown as CreatureInstance],
+      },
+    };
+    expect(selectExploreStepInput(sparseAltarState, 'guided_pact_and_switch', 1)).toEqual({
+      input: { type: 'choose_altar', choice: 'leave' },
+      isManualSwitch: false,
+    });
+
+    // [P0-1 micro-hardening] scoreOfferedRelic with missing stats MUST NOT throw
+    const missingStatsRewardState: RunState = {
+      ...baseRun,
+      stats: undefined as unknown as RunState['stats'],
+      pendingBattleReward: {
+        encounterId: 'enc-reward',
+        source: 'elite',
+        relicIds: ['relic_vermilion_cord', 'relic_moss_gourd'],
+      },
+    };
+    const rewardChoice = selectExploreStepInput(
+      missingStatsRewardState,
+      'guided_pact_and_switch',
+      1,
+    );
+    expect(rewardChoice.input.type).toBe('choose_reward');
+  });
+
+  it('[164566cc P1-1] defaults estimateSkillStrike hasLivingFront=true when rowWeightBp is omitted', () => {
+    const makeUnit = (overrides: Partial<CreatureInstance>): CreatureInstance => ({
+      uid: 'unit_audit',
+      speciesId: 'corrode_moss',
+      element: 'earth',
+      clan: 'corrode',
+      row: 'front',
+      level: 1,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 12,
+      charge: 4,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 0,
+      skillIds: ['seal_etch'],
+      affixes: [],
+      statuses: [],
+      ...overrides,
+    });
+    const attacker = makeUnit({ uid: 'ally_row_default', element: 'earth', atk: 20 });
+    const backTarget = makeUnit({ uid: 'enemy_back_default', element: 'earth', row: 'back', def: 10 });
+    const frontTarget = makeUnit({ uid: 'enemy_front_default', element: 'earth', row: 'front', def: 10 });
+    const singleSkill = CONTENT_PACK.skills.find((s) => s.id === 'seal_etch')!;
+    const aoeSkill = CONTENT_PACK.skills.find((s) => s.id === 'corrode_cap_mist')!;
+    const backSnipeSkill = CONTENT_PACK.skills.find((s) => s.id === 'echo_bell')!;
+
+    const defaultBackSingle = estimateSkillStrike(attacker, backTarget, singleSkill, 10000, 10000, 100);
+    const explicit6000Single = estimateSkillStrike(attacker, backTarget, singleSkill, 10000, 10000, 100, 6000);
+    const explicit10000Single = estimateSkillStrike(attacker, backTarget, singleSkill, 10000, 10000, 100, 10000);
+    expect(defaultBackSingle.totalDamage).toBe(explicit6000Single.totalDamage);
+    expect(defaultBackSingle.totalDamage).toBeLessThan(explicit10000Single.totalDamage);
+
+    const defaultBackAoe = estimateSkillStrike(attacker, backTarget, aoeSkill, 10000, 10000, 100);
+    const explicit8500Aoe = estimateSkillStrike(attacker, backTarget, aoeSkill, 10000, 10000, 100, 8500);
+    const explicit10000Aoe = estimateSkillStrike(attacker, backTarget, aoeSkill, 10000, 10000, 100, 10000);
+    expect(defaultBackAoe.totalDamage).toBe(explicit8500Aoe.totalDamage);
+    expect(defaultBackAoe.totalDamage).toBeLessThan(explicit10000Aoe.totalDamage);
+
+    const defaultBackSnipe = estimateSkillStrike(attacker, backTarget, backSnipeSkill, 10000, 10000, 100);
+    const explicit10000Snipe = estimateSkillStrike(attacker, backTarget, backSnipeSkill, 10000, 10000, 100, 10000);
+    expect(defaultBackSnipe.totalDamage).toBe(explicit10000Snipe.totalDamage);
+
+    const defaultFrontSingle = estimateSkillStrike(attacker, frontTarget, singleSkill, 10000, 10000, 100);
+    expect(defaultFrontSingle.totalDamage).toBe(explicit10000Single.totalDamage);
+  });
+
+  it('[164566cc P1-3] requires strict inst.active === true in resolveAttackerModifiers (ignoring active: 1)', () => {
+    const baseRun = createRun(1001, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const metalActor: CreatureInstance = {
+      uid: 'ally_metal',
+      speciesId: 'corrode_moss',
+      element: 'metal',
+      clan: 'corrode',
+      row: 'front',
+      level: 1,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 12,
+      charge: 4,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 0,
+      skillIds: ['seal_etch'],
+      affixes: [],
+      statuses: [],
+    };
+    const truthyNumRelicState: RunState = {
+      ...baseRun,
+      relicSynergyMode: true,
+      relics: [
+        {
+          id: 'relic_cold_iron_awl', // +2800 on_hit add_damage_bp for metal
+          active: 1 as unknown as boolean,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+    };
+    const strictTrueRelicState: RunState = {
+      ...baseRun,
+      relicSynergyMode: true,
+      relics: [
+        {
+          id: 'relic_cold_iron_awl',
+          active: true,
+          charges: 0,
+          maxCharges: null,
+          triggeredCount: 0,
+        },
+      ],
+    };
+    expect(resolveAttackerModifiers(truthyNumRelicState, metalActor, 'metal', undefined).offenseBp).toBe(10000);
+    expect(resolveAttackerModifiers(strictTrueRelicState, metalActor, 'metal', undefined).offenseBp).toBe(12800);
+  });
+
+  it('[164566cc P1-5] guards skillDef.cost === null, sparse battle.enemies: [null, foe], missing actor.affixes, and null state', () => {
+    const baseRun = createRun(1001, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const makeUnit = (overrides: Partial<CreatureInstance>): CreatureInstance => ({
+      uid: 'unit_p1_5',
+      speciesId: 'corrode_moss',
+      element: 'earth',
+      clan: 'corrode',
+      row: 'front',
+      level: 1,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 12,
+      charge: 4,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 0,
+      skillIds: ['seal_etch'],
+      affixes: [],
+      statuses: [],
+      ...overrides,
+    });
+    const attacker = makeUnit({ uid: 'ally_cost_null', element: 'earth', atk: 20 });
+    const frontTarget = makeUnit({ uid: 'enemy_front_cost', element: 'earth', row: 'front', def: 10 });
+    const singleSkill = CONTENT_PACK.skills.find((s) => s.id === 'seal_etch')!;
+    const explicit10000Single = estimateSkillStrike(attacker, frontTarget, singleSkill, 10000, 10000, 100, 10000);
+    const nullCostSkill: SkillDef = {
+      ...singleSkill,
+      cost: null as unknown as SkillDef['cost'],
+    };
+    expect(
+      estimateSkillStrike(attacker, frontTarget, nullCostSkill, 10000, 10000, 100, 10000).totalDamage,
+    ).toBe(explicit10000Single.totalDamage);
+
+    const sparseFoe = makeUnit({
+      uid: 'enemy_sparse_1',
+      speciesId: 'wild_seal_01',
+      clan: 'seal',
+      element: 'earth',
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+    });
+    const sparseActor = makeUnit({
+      uid: 'ally_sparse_skills',
+      element: 'wood',
+      skillIds: ['corrode_cap_mist', 'echo_bell', 'corrode_rend', 'seal_etch'],
+      affixes: undefined as unknown as readonly string[],
+    });
+    const sparseBattle: BattleState = {
+      turn: 1,
+      encounterId: 'enc-sparse',
+      enemies: [null as unknown as CreatureInstance, sparseFoe],
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: sparseFoe.uid,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 0,
+        chanceBp: 2500,
+        breakdown: {
+          baseBp: 2500,
+          weaknessBp: 0,
+          sameClanBp: 0,
+          hostilityPenaltyBp: 0,
+        },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      isBoss: false,
+    };
+    const sparseBattleState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relics: [],
+      party: { ...baseRun.party, activeIndex: 0, members: [sparseActor] },
+      battle: sparseBattle,
+    };
+    const sparseCands = buildCastableSkillCandidates(
+      sparseBattleState,
+      sparseBattle,
+      sparseActor,
+      1,
+      sparseFoe,
+    );
+    expect(sparseCands.length).toBeGreaterThan(0);
+    expect(sparseCands.every((c) => c.targetIndex === 1)).toBe(true);
+    const sparseDecision = chooseBattleDecision(
+      sparseBattleState,
+      sparseBattle,
+      'guided_pact_and_switch',
+      false,
+      false,
+      -100,
+      0,
+    );
+    expect(sparseDecision.input.type).toBe('use_skill');
+
+    const nullStateMod = resolveAttackerModifiers(
+      null as unknown as RunState,
+      sparseActor,
+      'wood',
+      undefined,
+    );
+    expect(nullStateMod.offenseBp).toBe(10000);
+    expect(nullStateMod.detonateOffenseBp).toBe(10000);
+  });
+
+  it('[164566cc P2-1] preserves perf invariants (synergy early-return <2 relics, per-turn hoist, zero per-call Element Map, safe BFS sizing)', () => {
+    const source = fs.readFileSync(path.resolve(WORKTREE_ROOT, BENCH_SCRIPT_REL), 'utf8');
+    expect(source).not.toContain('new Map<Element');
+    expect(source).not.toContain("evType === 'hostility_changed'");
+    expect(source).toContain('state.relics.length < 2');
+    expect(source).toContain('Number.isSafeInteger(product) && product <= MAX_BFS_CELLS');
+    const chooseBattleStart = source.indexOf('export function chooseBattleDecision(');
+    const chooseBattleEnd = source.indexOf('function resolveKillerSpeciesId(');
+    expect(chooseBattleStart).toBeGreaterThan(-1);
+    expect(chooseBattleEnd).toBeGreaterThan(chooseBattleStart);
+    expect(source.slice(chooseBattleStart, chooseBattleEnd)).toContain(
+      'evaluateActiveRelicSynergyBonuses(state)',
+    );
+
+    // Behavioral parity for inline element modifier cache across 4 distinct elements + 2pc synergy
+    const baseRun = createRun(1001, {
+      starterParty: [{ speciesId: 'corrode_moss' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const multiElemActor: CreatureInstance = {
+      uid: 'ally_multi_elem',
+      speciesId: 'corrode_moss',
+      element: 'wood',
+      clan: 'corrode',
+      row: 'front',
+      level: 1,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 12,
+      charge: 4,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 0,
+      // wood (corrode_spore), metal (corrode_rend), earth (seal_etch), fire (ember_sear)
+      skillIds: ['corrode_spore', 'corrode_rend', 'seal_etch', 'ember_sear'],
+      affixes: [],
+      statuses: [],
+    };
+    const dummyFoe: CreatureInstance = {
+      ...multiElemActor,
+      uid: 'enemy_multi_elem',
+      speciesId: 'wild_seal_01',
+      element: 'earth',
+      clan: 'seal',
+      skillIds: ['seal_etch'],
+    };
+    const multiBattle: BattleState = {
+      turn: 1,
+      encounterId: 'enc-multi-elem',
+      enemies: [dummyFoe],
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: dummyFoe.uid,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 0,
+        chanceBp: 2500,
+        breakdown: { baseBp: 2500, weaknessBp: 0, sameClanBp: 0, hostilityPenaltyBp: 0 },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      isBoss: false,
+    };
+    const multiState: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relicSynergyMode: true,
+      relics: [
+        { id: 'relic_moss_gourd', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_dew_cup', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+        { id: 'relic_cold_iron_awl', active: true, charges: 0, maxCharges: null, triggeredCount: 0 },
+      ],
+      party: { ...baseRun.party, activeIndex: 0, members: [multiElemActor] },
+      battle: multiBattle,
+    };
+    const multiCands = buildCastableSkillCandidates(
+      multiState,
+      multiBattle,
+      multiElemActor,
+      0,
+      dummyFoe,
+    );
+    expect(multiCands).toHaveLength(4);
+    for (const cand of multiCands) {
+      const def = CONTENT_PACK.skills.find((s) => s.id === cand.skillId)!;
+      const directMod = resolveAttackerModifiers(multiState, multiElemActor, def.element, undefined);
+      const directStrike = estimateSkillStrike(
+        multiElemActor,
+        dummyFoe,
+        def,
+        directMod.offenseBp,
+        directMod.detonateOffenseBp,
+        100,
+        10000,
+        directMod.selfHpCostDeltaBp,
+      );
+      expect(cand.estDamage).toBe(directStrike.totalDamage);
+    }
   });
 });
