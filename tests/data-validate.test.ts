@@ -5185,4 +5185,140 @@ describe('CodexDataset static validation', () => {
       ),
     ).toBe(false);
   });
+
+  it('[Q7-1] rejects unbounded 1e308/1e305 hits, power, levelScale, and relic multipliers that hang sim.ts or overflow content-pack.ts', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const dmgSkillIdx = ds.skills.findIndex((s) => s.effects.some((e) => e.kind === 'damage'));
+    expect(dmgSkillIdx).toBeGreaterThanOrEqual(0);
+    ds.skills[dmgSkillIdx] = {
+      ...ds.skills[dmgSkillIdx]!,
+      effects: [{ kind: 'damage', power: 1e308, hits: 1e308 }],
+    };
+    ds.encounters[0] = {
+      ...ds.encounters[0]!,
+      enemies: ds.encounters[0]!.enemies.map((slot, idx) =>
+        idx === 0 ? { ...slot, levelScale: 1e305 } : slot,
+      ),
+    };
+    ds.relics[0] = {
+      ...ds.relics[0]!,
+      benefit: { type: 'damage_mult', value: 1e305 },
+    };
+
+    const res = validateDataset(ds);
+    expect(res.ok).toBe(false);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_EFFECT_POWER' && e.path === `skills[${String(dmgSkillIdx)}].effects[0].power`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_EFFECT_HITS' && e.path === `skills[${String(dmgSkillIdx)}].effects[0].hits`,
+      ),
+    ).toBe(true);
+    expect(
+      res.errors.some((e) => e.code === 'INVALID_LEVEL_SCALE' && e.path === 'encounters[0].enemies[0].levelScale'),
+    ).toBe(true);
+    expect(
+      res.errors.some((e) => e.code === 'INVALID_RELIC_MODIFIER_VALUE' && e.path === 'relics[0].benefit.value'),
+    ).toBe(true);
+  });
+
+  it('[Q7 RT P1-4] rejects unbounded 1e308/1e305 affix statMods/statPctMods, skill chargeGain/costs, species startingShield/min_weakness stacks, and encounter rewardRelicChoices', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const minWeakIdx = ds.species.findIndex((s) => s.bondCondition?.type === 'min_weakness');
+    expect(minWeakIdx).toBeGreaterThanOrEqual(0);
+    ds.affixes[0] = {
+      ...ds.affixes[0]!,
+      statMods: { hp: 1e308 },
+      statPctMods: { hp: 1e305, spd: 1e308 },
+    };
+    ds.skills[0] = {
+      ...ds.skills[0]!,
+      chargeGain: 1e308,
+      cost: { type: 'charge', value: 1e308 },
+    };
+    ds.skills[1] = {
+      ...ds.skills[1]!,
+      cost: { type: 'cooldown', value: 1e308 },
+    };
+    ds.skills[2] = {
+      ...ds.skills[2]!,
+      cost: { type: 'stacks', statusId: 'corrode', from: 'target', value: 1e308 },
+    };
+    ds.species[0] = {
+      ...ds.species[0]!,
+      startingShield: 1e308,
+    };
+    const minWeakSp = ds.species[minWeakIdx]!;
+    if (minWeakSp.bondCondition?.type === 'min_weakness') {
+      ds.species[minWeakIdx] = {
+        ...minWeakSp,
+        bondCondition: { ...minWeakSp.bondCondition, stacks: 1e308 },
+      };
+    }
+    ds.encounters[0] = {
+      ...ds.encounters[0]!,
+      rewardRelicChoices: 1e308,
+    };
+
+    const res = validateDataset(ds);
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statMods.hp')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statPctMods.hp')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_AFFIX_STAT_MOD' && e.path === 'affixes[0].statPctMods.spd')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_CHARGE_GAIN' && e.path === 'skills[0].chargeGain')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_CHARGE_COST' && e.path === 'skills[0].cost.value')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_COOLDOWN_COST' && e.path === 'skills[1].cost.value')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_STACKS_COST' && e.path === 'skills[2].cost.value')).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_STARTING_SHIELD' && e.path === 'species[0].startingShield')).toBe(true);
+    expect(
+      res.errors.some(
+        (e) => e.code === 'INVALID_BOND_CONDITION' && e.path === `species[${String(minWeakIdx)}].bondCondition.stacks`,
+      ),
+    ).toBe(true);
+    expect(res.errors.some((e) => e.code === 'INVALID_REWARD_CHOICES' && e.path === 'encounters[0].rewardRelicChoices')).toBe(true);
+  });
+
+  it('[Q7-4] rejects start_shield, start_charge, and weakness_on_break relic drawbacks with UNSUPPORTED_RELIC_DRAWBACK', () => {
+    for (const badType of ['start_shield', 'start_charge', 'weakness_on_break'] as const) {
+      const ds = cloneDataset(CODEX_DATASET);
+      ds.relics[0] = {
+        ...ds.relics[0]!,
+        drawback: { type: badType, value: -3 },
+      };
+      const res = validateDataset(ds);
+      expect(res.ok).toBe(false);
+      expect(
+        res.errors.some(
+          (e) => e.code === 'UNSUPPORTED_RELIC_DRAWBACK' && e.path === 'relics[0].drawback',
+        ),
+        `Relic drawback type "${badType}" must emit UNSUPPORTED_RELIC_DRAWBACK`,
+      ).toBe(true);
+    }
+  });
+
+  it('[Q7-5a] catches hostile throwing enumerable getters during string scanning and emits INVALID_ENTRY instead of crashing', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const hostilePayload = {};
+    Object.defineProperty(hostilePayload, 'boom', {
+      enumerable: true,
+      get(): string {
+        throw new Error('BOOM_GETTER');
+      },
+    });
+    (ds.species[0] as unknown as Record<string, unknown>).hostileGetterPayload = hostilePayload;
+
+    let res: ReturnType<typeof validateDataset> | undefined;
+    expect(() => {
+      res = validateDataset(ds);
+    }).not.toThrow();
+    expect(res?.ok).toBe(false);
+    expect(
+      res?.errors.some(
+        (e) => e.code === 'INVALID_ENTRY' && e.path.startsWith('species[0].hostileGetterPayload'),
+      ),
+    ).toBe(true);
+  });
 });
