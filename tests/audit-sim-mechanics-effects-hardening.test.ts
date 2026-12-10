@@ -8,7 +8,11 @@ import { triggerUnitPassives } from '../src/sim/battle/passives';
 import {
   STATUS_CORRODE,
   STATUS_PENDING_ECHO,
+  STATUS_VULNERABLE,
   addStatusStacks,
+  applyCorrodeEndOfTurn,
+  sanitizeNonNullCreaturesInPlace,
+  setStatusStacks,
 } from '../src/sim/battle/statuses';
 import {
   advanceBossTurnEnd,
@@ -1061,5 +1065,208 @@ describe('[Audit 3ac64cc7][P1-3][P1-4] effects/passives/mechanics regression gua
     expect(fracBacklashInt.selfDamage).toBe(12);
     expect(Number.isInteger(fracBacklashInt.selfDamage)).toBe(true);
     expect(fracBacklashInt.enemies[0]!.hp).toBe(68);
+  });
+});
+
+describe('[Audit c43eacc6][P1-3][P2-3] mechanics & statuses shield normalization hardening', () => {
+  it('[P1-3] advanceBossTurnEnd dead-boss collapse zeroes dirty add shields (+Infinity/-Infinity/NaN/negative/fractional) even when vulnerable >= 2', () => {
+    const deadBoss = makeAbyssBoss({ hp: 0, maxHp: 100 });
+    const bossState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', deadBoss)!;
+
+    const dirtyShields: readonly number[] = [
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.NaN,
+      -7,
+      0.5,
+      12,
+    ];
+
+    const addsWithVuln2 = dirtyShields.map((shield, idx) =>
+      setStatusStacks(
+        makeUnit({ uid: `add_v2_${idx}`, hp: 30, maxHp: 30, shield }),
+        STATUS_VULNERABLE,
+        2,
+      ),
+    );
+    const addsWithoutVuln = dirtyShields.map((shield, idx) =>
+      makeUnit({ uid: `add_v0_${idx}`, hp: 30, maxHp: 30, shield }),
+    );
+
+    const res = advanceBossTurnEnd({
+      bossState,
+      enemies: [deadBoss, ...addsWithVuln2, ...addsWithoutVuln],
+      battleTurn: 4,
+    });
+
+    for (let i = 1; i < res.enemies.length; i += 1) {
+      const add = res.enemies[i]!;
+      expect(Object.is(add.shield, 0)).toBe(true);
+      expect(add.statuses.find((s) => s.id === STATUS_VULNERABLE)?.stacks).toBe(2);
+    }
+
+    // Fast-path parity: clean shield===0 + vulnerable===2 keeps identical array reference
+    const cleanAdd = setStatusStacks(
+      makeUnit({ uid: 'add_clean', hp: 30, maxHp: 30, shield: 0 }),
+      STATUS_VULNERABLE,
+      2,
+    );
+    const cleanEnemies = [deadBoss, cleanAdd] as const;
+    const cleanRes = advanceBossTurnEnd({
+      bossState,
+      enemies: cleanEnemies,
+      battleTurn: 4,
+    });
+    expect(cleanRes.enemies).toBe(cleanEnemies);
+  });
+
+  it('[P1-3] normalizes +Infinity shield consistently across resolveBossUltimateExecution, applyBossPhaseTransitionIfNeeded, and advanceBossTurnEnd', () => {
+    const MAX_SHIELD = 1_000_000;
+
+    // 1. resolveBossUltimateExecution: +Infinity shield absorbs damage up to MAX_SHIELD (never treated as 0)
+    const boss = makeAbyssBoss({ hp: 90, maxHp: 100 });
+    const bossState: BossBattleState = {
+      ...createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss)!,
+      charge: makeReadyUltimateCharge({ targetRow: 'front', pierceShield: false }),
+    };
+    const infTarget = makeUnit({
+      uid: 'ally_inf',
+      hp: 120,
+      maxHp: 120,
+      shield: Number.POSITIVE_INFINITY,
+    });
+    const ultRes = resolveBossUltimateExecution({
+      bossState,
+      enemies: [boss],
+      partyMembers: [infTarget],
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    const ultEvt = ultRes.events.find((e) => e.type === 'attack_resolved');
+    expect(ultEvt?.type).toBe('attack_resolved');
+    if (ultEvt?.type === 'attack_resolved') {
+      expect(ultEvt.blockedByShield).toBeGreaterThan(0);
+      expect(ultEvt.damage).toBe(0);
+      expect(ultRes.partyMembers[0]!.shield).toBe(MAX_SHIELD - ultEvt.blockedByShield);
+    }
+    expect(ultRes.damageTaken).toBe(0);
+    expect(ultRes.partyMembers[0]!.hp).toBe(120);
+    expect(ultRes.brokenTargetIndices).toEqual([]);
+
+    // 1b. Piercing ultimate preserves normalized +Infinity shield at MAX_SHIELD while dealing HP damage
+    const pierceRes = resolveBossUltimateExecution({
+      bossState: {
+        ...bossState,
+        charge: makeReadyUltimateCharge({ targetRow: 'front', pierceShield: true }),
+      },
+      enemies: [boss],
+      partyMembers: [infTarget],
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    expect(pierceRes.damageTaken).toBeGreaterThan(0);
+    expect(pierceRes.partyMembers[0]!.shield).toBe(MAX_SHIELD);
+
+    // 2. applyBossPhaseTransitionIfNeeded: boss with +Infinity shield normalizes to MAX_SHIELD (shieldGained === 0)
+    const infBoss = makeAbyssBoss({ hp: 50, maxHp: 100, shield: Number.POSITIVE_INFINITY });
+    const infBossState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', infBoss)!;
+    const infAdd = makeUnit({
+      uid: 'add_inf_fallback',
+      hp: 40,
+      maxHp: 40,
+      shield: Number.POSITIVE_INFINITY,
+    });
+    const phaseRes = applyBossPhaseTransitionIfNeeded({
+      bossState: infBossState,
+      enemies: [infBoss, infAdd],
+      floor: 3,
+      content: { ...CONTENT_PACK, species: [] },
+      nextUidSeed: () => 0x4444,
+    });
+    expect(phaseRes.transitioned).toBe(true);
+    expect(phaseRes.enemies[0]!.shield).toBe(MAX_SHIELD);
+    expect(phaseRes.enemies[1]!.shield).toBe(MAX_SHIELD);
+    const phaseEvt = phaseRes.events.find((e) => e.type === 'boss_phase_changed');
+    expect(phaseEvt?.type === 'boss_phase_changed' && phaseEvt.shieldGained).toBe(0);
+
+    // 3. advanceBossTurnEnd charge start: boss with +Infinity shield normalizes to MAX_SHIELD (shieldGained === 0)
+    const healthyInfBoss = makeAbyssBoss({ hp: 100, maxHp: 100, shield: Number.POSITIVE_INFINITY });
+    const chargeStartState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', healthyInfBoss)!;
+    const chargeStartRes = advanceBossTurnEnd({
+      bossState: chargeStartState,
+      enemies: [healthyInfBoss],
+      battleTurn: 1,
+    });
+    expect(chargeStartRes.bossState.charge).not.toBeNull();
+    expect(chargeStartRes.enemies[0]!.shield).toBe(MAX_SHIELD);
+    const startEvt = chargeStartRes.events.find((e) => e.type === 'boss_charge_started');
+    expect(startEvt?.type === 'boss_charge_started' && startEvt.shieldGained).toBe(0);
+  });
+
+  it('[P2-3] normalizes +Infinity, fractional, negative, and over-cap shields in statuses.ts (applyCorrodeEndOfTurn & repairCreature)', () => {
+    const MAX_SHIELD = 1_000_000;
+    const withCorrode = (shield: number) =>
+      addStatusStacks(makeUnit({ uid: 'u_corr', hp: 60, maxHp: 60, shield }), STATUS_CORRODE, 2)
+        .updatedUnit;
+
+    // 1. applyCorrodeEndOfTurn: +Infinity absorbs full DoT (enemy 2 stacks = 6) -> shield = MAX_SHIELD - 6
+    const infTick = applyCorrodeEndOfTurn(withCorrode(Number.POSITIVE_INFINITY), 'enemy');
+    expect(infTick.damageTotal).toBe(6);
+    expect(infTick.blockedByShield).toBe(6);
+    expect(infTick.hpDamage).toBe(0);
+    expect(infTick.shieldBroken).toBe(false);
+    expect(infTick.updatedUnit.shield).toBe(MAX_SHIELD - 6);
+    expect(infTick.updatedUnit.hp).toBe(60);
+
+    // 2. applyCorrodeEndOfTurn: fractional shield 2.7 floors to 2 -> pure integer hpDamage === 4
+    const fracTick = applyCorrodeEndOfTurn(withCorrode(2.7), 'enemy');
+    expect(fracTick.blockedByShield).toBe(2);
+    expect(fracTick.hpDamage).toBe(4);
+    expect(fracTick.shieldBroken).toBe(true);
+    expect(fracTick.updatedUnit.shield).toBe(0);
+    expect(fracTick.updatedUnit.hp).toBe(56);
+
+    // 3. applyCorrodeEndOfTurn: sub-1 fractional shield 0.7 floors to 0 -> no fake shield_broken
+    const subOneTick = applyCorrodeEndOfTurn(withCorrode(0.7), 'enemy');
+    expect(subOneTick.blockedByShield).toBe(0);
+    expect(subOneTick.hpDamage).toBe(6);
+    expect(subOneTick.shieldBroken).toBe(false);
+    expect(subOneTick.updatedUnit.shield).toBe(0);
+    expect(subOneTick.updatedUnit.hp).toBe(54);
+
+    // 4. applyCorrodeEndOfTurn: over-cap shield 1_500_000 clamps to MAX_SHIELD before absorption
+    const overCapTick = applyCorrodeEndOfTurn(withCorrode(1_500_000), 'enemy');
+    expect(overCapTick.blockedByShield).toBe(6);
+    expect(overCapTick.hpDamage).toBe(0);
+    expect(overCapTick.updatedUnit.shield).toBe(MAX_SHIELD - 6);
+
+    // 5. Normal integer shield parity (byte-identical to existing behavior)
+    const normalTick = applyCorrodeEndOfTurn(withCorrode(4), 'enemy');
+    expect(normalTick.blockedByShield).toBe(4);
+    expect(normalTick.hpDamage).toBe(2);
+    expect(normalTick.shieldBroken).toBe(true);
+    expect(normalTick.updatedUnit.shield).toBe(0);
+    expect(normalTick.updatedUnit.hp).toBe(58);
+
+    // 6. repairCreature via sanitizeNonNullCreaturesInPlace: +Infinity -> MAX_SHIELD, fractional -> floor, over-cap -> MAX_SHIELD, neg/NaN -> 0
+    const dirtyUnits: readonly CreatureInstance[] = [
+      makeUnit({ uid: 'r_inf', shield: Number.POSITIVE_INFINITY }),
+      makeUnit({ uid: 'r_frac', shield: 12.9 }),
+      makeUnit({ uid: 'r_over', shield: 1_500_000 }),
+      makeUnit({ uid: 'r_neg', shield: -5 }),
+      makeUnit({ uid: 'r_nan', shield: Number.NaN }),
+      makeUnit({ uid: 'r_ninf', shield: Number.NEGATIVE_INFINITY }),
+    ];
+    const repaired = sanitizeNonNullCreaturesInPlace(dirtyUnits);
+    expect(repaired[0]!.shield).toBe(MAX_SHIELD);
+    expect(repaired[1]!.shield).toBe(12);
+    expect(repaired[2]!.shield).toBe(MAX_SHIELD);
+    expect(repaired[3]!.shield).toBe(0);
+    expect(repaired[4]!.shield).toBe(0);
+    expect(repaired[5]!.shield).toBe(0);
+
+    // Zero-allocation fast path preserved for normal non-negative integer shields
+    const cleanUnits: readonly CreatureInstance[] = [makeUnit({ uid: 'r_clean', shield: 15 })];
+    expect(sanitizeNonNullCreaturesInPlace(cleanUnits)).toBe(cleanUnits);
   });
 });

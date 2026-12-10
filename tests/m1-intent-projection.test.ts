@@ -3427,8 +3427,10 @@ describe('Phase 1 Slice 2B — C. Skill [J]/[K]/[L] & bench switch boss-charge i
       expect(invalidVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
     }
 
-    // 3. Phase transition with carriedPreview === undefined (f3_abyss phase 2->3 has no carried charge)
-    // must clear simBossCharge to null instead of unleashing the stale old-phase ultimate!
+    // 3. [Audit c43eacc6 P1-4] Non-existent phase transition (f3_abyss has no phase 3 transition in registry)
+    // must abort transition in liveAdapter just like mechanics.ts:635 — no fake phase advance, no charge wipe!
+    const tankyFront = { ...frontAlly, hp: 300, maxHp: 300 };
+    const tankyBenchPoke = { ...benchPoke, hp: 300, maxHp: 300 };
     const uncarriedBoss = makeUnit({
       uid: 'boss_uncarried',
       speciesId: 'corrode_abyss',
@@ -3453,7 +3455,7 @@ describe('Phase 1 Slice 2B — C. Skill [J]/[K]/[L] & bench switch boss-charge i
       interruptKinds: ['shield_break'],
     });
     const uncarriedRun = makeBattleRun({
-      party: [frontAlly, benchPoke],
+      party: [tankyFront, tankyBenchPoke],
       activeIndex: 0,
       enemies: [uncarriedBoss],
       isBoss: true,
@@ -3475,7 +3477,337 @@ describe('Phase 1 Slice 2B — C. Skill [J]/[K]/[L] & bench switch boss-charge i
         },
       ],
     });
+    const afterUncarriedStep = step(uncarriedRun, { type: 'switch_active', memberIndex: 1 }, customPack);
+    expect(afterUncarriedStep.battle?.bossState?.phase).toBe(2);
+    const actualUncarriedDmg = tankyBenchPoke.hp - (afterUncarriedStep.party.members[1]?.hp ?? 0);
+    expect(actualUncarriedDmg).toBeGreaterThan(0);
+
     const uncarriedVm = projectRunStateToViewModel(uncarriedRun, { content: customPack });
-    expect(uncarriedVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+    expect(uncarriedVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(actualUncarriedDmg);
+
+    // 3b. Non-existent phase 3 on f3_abyss also has NO HP floor (lethal on_enter kills boss cleanly in step() & forecast)
+    const lethalFakeP3Boss = makeUnit({
+      uid: 'boss_fake_p3_lethal',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 20,
+      maxHp: 200,
+      shield: 0,
+      atk: 26,
+      def: 10,
+      spd: 5,
+      skillIds: ['basic_strike'],
+    });
+    const lethalFakeP3Run = makeBattleRun({
+      party: [tankyFront, benchNuke],
+      activeIndex: 0,
+      enemies: [lethalFakeP3Boss],
+      isBoss: true,
+      bossState: makeBossState({
+        archetypeId: 'f3_abyss',
+        bossUid: lethalFakeP3Boss.uid,
+        phase: 2,
+        maxPhases: 3,
+        phaseThresholdsBp: [5000, 3000],
+        charge: releaseCharge,
+      }),
+      enemyIntents: [
+        {
+          actorUid: lethalFakeP3Boss.uid,
+          skillId: releaseCharge.ultimateId,
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 48,
+        },
+      ],
+    });
+    const afterLethalFakeP3 = step(lethalFakeP3Run, { type: 'switch_active', memberIndex: 1 }, customPack);
+    const actualLethalFakeP3Dmg = benchNuke.hp - (afterLethalFakeP3.party.members[1]?.hp ?? 0);
+    expect(actualLethalFakeP3Dmg).toBe(0);
+    const lethalFakeP3Vm = projectRunStateToViewModel(lethalFakeP3Run, { content: customPack });
+    expect(lethalFakeP3Vm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(0);
+
+    // 4. Legitimate phase 1->2 transition where charge is interrupted (not carried) vs legitimately carried
+    // 4a. Charge broken by on_enter shield_break right before phase 1->2 transition -> charge cleared, no ultimate damage
+    const brokenThenPhaseBoss = makeUnit({
+      uid: 'boss_broken_p2',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 105,
+      maxHp: 200,
+      shield: 5,
+      atk: 26,
+      def: 10,
+      spd: 5,
+      skillIds: ['basic_strike'],
+    });
+    const p1ReleaseCharge = makeBossCharge({
+      ultimateId: 'abyss_deluge',
+      element: 'water',
+      targetRow: 'all',
+      basePower: 150,
+      pierceShield: false,
+      remainingTurns: 1,
+      totalTurns: 2,
+      interruptKinds: ['shield_break'],
+    });
+    const brokenThenPhaseRun = makeBattleRun({
+      party: [tankyFront, tankyBenchPoke],
+      activeIndex: 0,
+      enemies: [brokenThenPhaseBoss],
+      isBoss: true,
+      bossState: makeBossState({
+        archetypeId: 'f3_abyss',
+        bossUid: brokenThenPhaseBoss.uid,
+        phase: 1,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        charge: p1ReleaseCharge,
+      }),
+      enemyIntents: [
+        {
+          actorUid: brokenThenPhaseBoss.uid,
+          skillId: p1ReleaseCharge.ultimateId,
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 36,
+        },
+      ],
+    });
+    const afterBrokenP2 = step(brokenThenPhaseRun, { type: 'switch_active', memberIndex: 1 }, customPack);
+    expect(afterBrokenP2.battle?.bossState?.phase).toBe(2);
+    expect(afterBrokenP2.battle?.bossState?.charge).toBeNull();
+    const actualBrokenP2Dmg = tankyBenchPoke.hp - (afterBrokenP2.party.members[1]?.hp ?? 0);
+    expect(actualBrokenP2Dmg).toBe(0);
+    const brokenP2Vm = projectRunStateToViewModel(brokenThenPhaseRun, { content: customPack });
+    expect(brokenP2Vm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(actualBrokenP2Dmg);
+
+    // 4b. Legitimate carried charge across phase 1->2 (upgraded basePower 150->210) matches step() bit-for-bit
+    const carriedP2Boss = makeUnit({
+      uid: 'boss_carried_p2',
+      speciesId: 'corrode_abyss',
+      element: 'water',
+      row: 'front',
+      hp: 105,
+      maxHp: 200,
+      shield: 0,
+      atk: 26,
+      def: 10,
+      spd: 5,
+      skillIds: ['basic_strike'],
+    });
+    const carriedP2Run = makeBattleRun({
+      party: [tankyFront, tankyBenchPoke],
+      activeIndex: 0,
+      enemies: [carriedP2Boss],
+      isBoss: true,
+      bossState: makeBossState({
+        archetypeId: 'f3_abyss',
+        bossUid: carriedP2Boss.uid,
+        phase: 1,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        charge: p1ReleaseCharge,
+      }),
+      enemyIntents: [
+        {
+          actorUid: carriedP2Boss.uid,
+          skillId: p1ReleaseCharge.ultimateId,
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 36,
+        },
+      ],
+    });
+    const afterCarriedP2 = step(carriedP2Run, { type: 'switch_active', memberIndex: 1 }, customPack);
+    expect(afterCarriedP2.battle?.bossState?.phase).toBe(2);
+    const actualCarriedP2Dmg = tankyBenchPoke.hp - (afterCarriedP2.party.members[1]?.hp ?? 0);
+    expect(actualCarriedP2Dmg).toBeGreaterThan(0);
+    const carriedP2Vm = projectRunStateToViewModel(carriedP2Run, { content: customPack });
+    expect(carriedP2Vm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(actualCarriedP2Dmg);
+
+    // 4c. [P2-2] Carried charge with out-of-range remainingTurns (e.g. 5 > chargeTurns=2) clamps cleanly against step()
+    const overTurnsRun = makeBattleRun({
+      party: [tankyFront, tankyBenchPoke],
+      activeIndex: 0,
+      enemies: [carriedP2Boss],
+      isBoss: true,
+      bossState: makeBossState({
+        archetypeId: 'f3_abyss',
+        bossUid: carriedP2Boss.uid,
+        phase: 1,
+        maxPhases: 2,
+        phaseThresholdsBp: [5000],
+        charge: makeBossCharge({
+          ...p1ReleaseCharge,
+          remainingTurns: 5,
+          totalTurns: 5,
+        }),
+      }),
+      enemyIntents: [
+        {
+          actorUid: carriedP2Boss.uid,
+          skillId: p1ReleaseCharge.ultimateId,
+          targetSide: 'player',
+          targetRow: 'all',
+          estimatedDamage: 0,
+        },
+      ],
+    });
+    const afterOverTurns = step(overTurnsRun, { type: 'switch_active', memberIndex: 1 }, customPack);
+    expect(afterOverTurns.battle?.bossState?.phase).toBe(2);
+    // Clamped to chargeTurns=2 during transition, then decremented to 1 at end of turn
+    expect(afterOverTurns.battle?.bossState?.charge?.remainingTurns).toBe(1);
+    expect(afterOverTurns.battle?.bossState?.charge?.totalTurns).toBe(2);
+    const actualOverTurnsDmg = tankyBenchPoke.hp - (afterOverTurns.party.members[1]?.hp ?? 0);
+    const overTurnsVm = projectRunStateToViewModel(overTurnsRun, { content: customPack });
+    expect(overTurnsVm.party[1]?.switchForecast?.estimatedIncomingDamage).toBe(actualOverTurnsDmg);
+  });
+
+  it('[Audit c43eacc6 P1-4] ignores zero, negative, NaN, and non-finite power on structured shield/heal effects in enemy debuff & support intents', () => {
+    const zeroPowerDebuffSkill: SkillDef = {
+      id: 'test_debuff_zero_rider',
+      name: '空甲蚀息',
+      description: '施加蚀毒但护盾/回血数值为0',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'apply_status',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'apply_status', statusId: 'corrode', stacks: 2, target: 'target' },
+        { kind: 'shield', power: 0 },
+        { kind: 'heal', power: 0 },
+      ],
+    };
+    const nanPowerDebuffSkill: SkillDef = {
+      id: 'test_debuff_nan_rider',
+      name: '裂甲蚀息',
+      description: '施加蚀毒但护盾/回血数值非法',
+      element: 'water',
+      trigger: 'active',
+      target: 'enemy_active',
+      effect: 'apply_status',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'apply_status', statusId: 'corrode', stacks: 2, target: 'target' },
+        { kind: 'shield', power: Number.NaN },
+        { kind: 'heal', power: -4 },
+      ],
+    };
+    const zeroPowerSelfBuffSkill: SkillDef = {
+      id: 'test_self_zero_support',
+      name: '空势凝焰',
+      description: '自身蓄势但附带零值护盾与非有限回血',
+      element: 'fire',
+      trigger: 'active',
+      target: 'self',
+      effect: 'apply_status',
+      power: 0,
+      cost: { type: 'none', amount: 0 },
+      effects: [
+        { kind: 'apply_status', statusId: 'ember', stacks: 1, target: 'self' },
+        { kind: 'shield', power: 0 },
+        { kind: 'heal', power: Number.NaN },
+      ],
+    };
+    const customPack: ContentPack = {
+      ...CONTENT_PACK,
+      skills: [
+        ...CONTENT_PACK.skills,
+        zeroPowerDebuffSkill,
+        nanPowerDebuffSkill,
+        zeroPowerSelfBuffSkill,
+      ],
+    };
+
+    const ally = makeUnit({ uid: 'ally_zero_rider', speciesId: 'echo_eave', spd: 20 });
+    const foeZero = makeUnit({
+      uid: 'foe_zero_rider',
+      speciesId: 'corrode_moss',
+      row: 'front',
+      spd: 10,
+      skillIds: [zeroPowerDebuffSkill.id],
+    });
+    const foeNan = makeUnit({
+      uid: 'foe_nan_rider',
+      speciesId: 'seal_jade',
+      row: 'back',
+      spd: 9,
+      skillIds: [nanPowerDebuffSkill.id],
+    });
+    const foeSelfZero = makeUnit({
+      uid: 'foe_self_zero',
+      speciesId: 'ember_candle',
+      row: 'back',
+      spd: 8,
+      skillIds: [zeroPowerSelfBuffSkill.id],
+    });
+
+    const run = makeBattleRun({
+      party: [ally],
+      enemies: [foeZero, foeNan, foeSelfZero],
+      enemyIntents: [
+        {
+          actorUid: foeZero.uid,
+          skillId: zeroPowerDebuffSkill.id,
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+        {
+          actorUid: foeNan.uid,
+          skillId: nanPowerDebuffSkill.id,
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+        {
+          actorUid: 'missing_actor_zero_uid',
+          skillId: nanPowerDebuffSkill.id,
+          targetSide: 'player',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+        {
+          actorUid: foeSelfZero.uid,
+          skillId: zeroPowerSelfBuffSkill.id,
+          targetSide: 'enemy',
+          targetRow: 'front',
+          estimatedDamage: 0,
+        },
+      ],
+    });
+
+    const vm = projectRunStateToViewModel(run, { content: customPack });
+    const intents = vm.battle?.enemyIntents ?? [];
+
+    // 1-3. Composite debuff with power: 0 / NaN / -4 must NOT falsely display 自身叠盾 or 自身回复
+    for (const idx of [0, 1, 2]) {
+      const intent = intents[idx];
+      expect(intent?.kind).toBe('debuff');
+      expect(intent?.label).toContain('+2蚀');
+      expect(intent?.label).not.toContain('自身叠盾');
+      expect(intent?.label).not.toContain('自身回复');
+      expect(intent?.label).not.toContain('自身盾');
+      expect(intent?.label).not.toContain('自身回');
+      expect(intent?.label).not.toContain('NaN');
+      expect(intent?.shortLabel).not.toContain('叠盾');
+      expect(intent?.shortLabel).not.toContain('回复');
+      expect(intent?.shortLabel).not.toContain('NaN');
+    }
+
+    // 4. Friendly self-buff with power: 0 shield & power: NaN heal must NOT mislabel as 叠盾/回复
+    const selfIntent = intents[3];
+    expect(selfIntent?.kind).toBe('debuff');
+    expect(selfIntent?.label).toContain('蓄势');
+    expect(selfIntent?.label).not.toContain('叠盾');
+    expect(selfIntent?.label).not.toContain('回复');
+    expect(selfIntent?.shortLabel).not.toContain('叠盾');
+    expect(selfIntent?.shortLabel).not.toContain('回复');
   });
 });

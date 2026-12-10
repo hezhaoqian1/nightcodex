@@ -159,6 +159,12 @@ function clampNonNegInt(value: number, max: number): number {
   return floored > max ? max : floored;
 }
 
+function normalizeBossShield(value: number): number {
+  return value === Number.POSITIVE_INFINITY
+    ? MAX_SAFE_BOSS_STAT
+    : clampNonNegInt(value, MAX_SAFE_BOSS_STAT);
+}
+
 function isUnsafeKey(key: string): boolean {
   return key === '__proto__' || key === 'constructor' || key === 'prototype';
 }
@@ -707,7 +713,7 @@ export function applyBossPhaseTransitionIfNeeded(
   const targetShield = clampNonNegInt(transition.shieldGain, MAX_SAFE_BOSS_STAT);
   const spdDelta = clampNonNegInt(transition.spdDelta, MAX_SAFE_BOSS_STAT);
   const defDelta = clampNonNegInt(transition.defDelta ?? 0, MAX_SAFE_BOSS_STAT);
-  const currentBossShield = clampNonNegInt(updatedBoss.shield, MAX_SAFE_BOSS_STAT);
+  const currentBossShield = normalizeBossShield(updatedBoss.shield);
   const currentBossSpd = clampNonNegInt(updatedBoss.spd, MAX_SAFE_BOSS_STAT);
   const currentBossDef = clampNonNegInt(updatedBoss.def, MAX_SAFE_BOSS_STAT);
   const nextBossShield =
@@ -826,7 +832,7 @@ export function applyBossPhaseTransitionIfNeeded(
                 ...enemy,
                 shield: Math.min(
                   MAX_SAFE_BOSS_STAT,
-                  clampNonNegInt(enemy.shield, MAX_SAFE_BOSS_STAT) + fallbackShield,
+                  normalizeBossShield(enemy.shield) + fallbackShield,
                 ),
               }
             : enemy,
@@ -839,8 +845,7 @@ export function applyBossPhaseTransitionIfNeeded(
   const totalBossShieldGained = isUnitObject(finalBoss)
     ? Math.max(
         0,
-        clampNonNegInt(finalBoss.shield, MAX_SAFE_BOSS_STAT) -
-          clampNonNegInt(boss.shield, MAX_SAFE_BOSS_STAT),
+        normalizeBossShield(finalBoss.shield) - normalizeBossShield(boss.shield),
       )
     : 0;
 
@@ -1023,7 +1028,7 @@ export function resolveBossUltimateExecution(
       defenseBp: params.defenseBp,
     });
 
-    const safeShield = clampNonNegInt(target.shield, MAX_SAFE_BOSS_STAT);
+    const safeShield = normalizeBossShield(target.shield);
     const safeHp = clampNonNegInt(target.hp, MAX_SAFE_BOSS_STAT);
     const safeTotalDamage = clampNonNegInt(calc.totalDamage, Number.MAX_SAFE_INTEGER);
     const blockedByShield = charge.pierceShield ? 0 : Math.min(safeShield, safeTotalDamage);
@@ -1163,12 +1168,12 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
           return enemy;
         }
         const existingVuln = getStatusStacks(enemy, STATUS_VULNERABLE);
-        const safeEnemyShield = clampNonNegInt(enemy.shield, MAX_SAFE_BOSS_STAT);
-        if (safeEnemyShield <= 0 && existingVuln >= 2) {
+        const needsShieldClear = enemy.shield !== 0 || Object.is(enemy.shield, -0);
+        if (!needsShieldClear && existingVuln >= 2) {
           return enemy;
         }
         collapsed = true;
-        const stripped: CreatureInstance = safeEnemyShield > 0 ? { ...enemy, shield: 0 } : enemy;
+        const stripped: CreatureInstance = needsShieldClear ? { ...enemy, shield: 0 } : enemy;
         return existingVuln < 2 ? setStatusStacks(stripped, STATUS_VULNERABLE, 2) : stripped;
       });
       if (collapsed) {
@@ -1258,15 +1263,19 @@ export function advanceBossTurnEnd(params: AdvanceBossTurnEndParams): AdvanceBos
   }
 
   const targetShield = clampNonNegInt(chargeSpec.chargeShieldGain, MAX_SAFE_BOSS_STAT);
-  const safeBossShield = clampNonNegInt(cappedBoss.shield, MAX_SAFE_BOSS_STAT);
+  const safeBossShield = normalizeBossShield(cappedBoss.shield);
   const nextShield = Math.min(MAX_SAFE_BOSS_STAT, Math.max(safeBossShield, targetShield));
   const actualShieldGained = nextShield - safeBossShield;
-  const updatedBoss: CreatureInstance =
-    actualShieldGained > 0 ? { ...cappedBoss, shield: nextShield } : cappedBoss;
-  const nextEnemies =
-    actualShieldGained > 0
-      ? workingEnemies.map((enemy, idx) => (idx === bossIdx ? updatedBoss : enemy))
-      : workingEnemies;
+  const shieldChanged =
+    actualShieldGained > 0 ||
+    cappedBoss.shield !== nextShield ||
+    Object.is(cappedBoss.shield, -0);
+  const updatedBoss: CreatureInstance = shieldChanged
+    ? { ...cappedBoss, shield: nextShield }
+    : cappedBoss;
+  const nextEnemies = shieldChanged
+    ? workingEnemies.map((enemy, idx) => (idx === bossIdx ? updatedBoss : enemy))
+    : workingEnemies;
 
   const nextCharge: BossChargeState = {
     ultimateId: chargeSpec.ultimateId,
