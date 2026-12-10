@@ -1337,7 +1337,10 @@ function resolveActiveMatchup(
 }
 
 function setCssCustomProperty(el: HTMLElement, name: string, value: string): void {
-  const style = el.style;
+  const style = el.style as CSSStyleDeclaration | null | undefined;
+  if (!style || typeof style !== 'object') {
+    return;
+  }
   if (typeof style.setProperty === 'function') {
     if (value.length > 0) {
       style.setProperty(name, value);
@@ -1353,6 +1356,56 @@ function setCssCustomProperty(el: HTMLElement, name: string, value: string): voi
     record[name] = value;
   } else {
     delete record[name];
+  }
+}
+
+function hasFullClassList(el: HTMLElement): boolean {
+  const cl = el.classList;
+  return (
+    cl != null &&
+    typeof cl.contains === 'function' &&
+    typeof cl.add === 'function' &&
+    typeof cl.remove === 'function'
+  );
+}
+
+function hasElementClass(el: HTMLElement, token: string): boolean {
+  if (token.length === 0) {
+    return false;
+  }
+  if (hasFullClassList(el)) {
+    return el.classList.contains(token);
+  }
+  return typeof el.className === 'string' && el.className.split(/\s+/).includes(token);
+}
+
+function setElementClass(el: HTMLElement, token: string, enabled: boolean): void {
+  if (token.length === 0) {
+    return;
+  }
+  if (hasFullClassList(el)) {
+    if (enabled) {
+      el.classList.add(token);
+    } else {
+      el.classList.remove(token);
+    }
+    return;
+  }
+  const parts =
+    typeof el.className === 'string'
+      ? el.className.split(/\s+/).filter((p) => p.length > 0)
+      : [];
+  if (enabled) {
+    if (parts.includes(token)) {
+      return;
+    }
+    parts.push(token);
+    el.className = parts.join(' ');
+    return;
+  }
+  const filtered = parts.filter((p) => p !== token);
+  if (filtered.length !== parts.length) {
+    el.className = filtered.join(' ');
   }
 }
 
@@ -2596,6 +2649,7 @@ export function mountHud(
     readonly row: HTMLDivElement;
     readonly input: HTMLInputElement;
     readonly valueEl: HTMLSpanElement;
+    lastSliderPct: number;
   }
 
   const buildMixerSliderRow = (
@@ -2603,6 +2657,9 @@ export function mountHud(
     labelText: string,
     initialPct: number,
   ): MixerSliderRefs => {
+    const clampedInitialPct = clampPct(Math.round(initialPct));
+    const initialPctStr = String(clampedInitialPct);
+    const initialPctLabel = `${clampedInitialPct}%`;
     const inputId = `nc-audio-mixer-${channel}-${mixerInstanceId}`;
     const row = createEl('div', 'nc-audio-mixer-row');
     const label = createEl('label', 'nc-audio-mixer-label', labelText);
@@ -2617,24 +2674,25 @@ export function mountHud(
     input.min = '0';
     input.max = '100';
     input.step = '1';
-    input.value = String(initialPct);
+    input.value = initialPctStr;
     input.setAttribute('min', '0');
     input.setAttribute('max', '100');
     input.setAttribute('step', '1');
     input.setAttribute('aria-label', labelText);
     input.setAttribute('aria-valuemin', '0');
     input.setAttribute('aria-valuemax', '100');
-    input.setAttribute('aria-valuenow', String(initialPct));
-    input.setAttribute('aria-valuetext', `${initialPct}%`);
+    input.setAttribute('aria-valuenow', initialPctStr);
+    input.setAttribute('aria-valuetext', initialPctLabel);
+    setCssCustomProperty(input, '--nc-slider-pct', initialPctLabel);
     input.dataset.mixerChannel = channel;
 
-    const valueEl = createEl('span', 'nc-audio-mixer-val nc-num', `${initialPct}%`);
+    const valueEl = createEl('span', 'nc-audio-mixer-val nc-num', initialPctLabel);
     valueEl.dataset.mixerValue = channel;
 
     row.appendChild(label);
     row.appendChild(input);
     row.appendChild(valueEl);
-    return { row, input, valueEl };
+    return { row, input, valueEl, lastSliderPct: clampedInitialPct };
   };
 
   const mixerRows = createEl('div', 'nc-audio-mixer-rows');
@@ -2650,12 +2708,17 @@ export function mountHud(
   root.appendChild(mixerPopover);
 
   function applyMixerSliderDom(refs: MixerSliderRefs, pct: number): void {
-    const pctStr = String(pct);
-    const pctLabel = `${pct}%`;
+    const clampedPct = clampPct(Math.round(pct));
+    const pctStr = String(clampedPct);
+    const pctLabel = `${clampedPct}%`;
     refs.input.value = pctStr;
     refs.input.setAttribute('aria-valuenow', pctStr);
     refs.input.setAttribute('aria-valuetext', pctLabel);
     refs.valueEl.textContent = pctLabel;
+    if (refs.lastSliderPct !== clampedPct) {
+      refs.lastSliderPct = clampedPct;
+      setCssCustomProperty(refs.input, '--nc-slider-pct', pctLabel);
+    }
   }
 
   function syncAudioMixerDom(
@@ -2672,8 +2735,8 @@ export function mountHud(
     if (mixerPopover.hidden !== !mixerOpen) {
       mixerPopover.hidden = !mixerOpen;
     }
-    mixerPopover.classList.toggle('nc-audio-mixer-popover--muted', muted);
-    root.classList.toggle('nc-hud--mixer-open', mixerOpen);
+    setElementClass(mixerPopover, 'nc-audio-mixer-popover--muted', muted);
+    setElementClass(root, 'nc-hud--mixer-open', mixerOpen);
 
     const nextToggleClass = mixerOpen
       ? 'nc-btn nc-audio-mixer-toggle nc-btn--active'
@@ -3544,11 +3607,17 @@ export function mountHud(
       return;
     }
     if (lastHighlightedSkillSlot !== null) {
-      skillSlotRefs[lastHighlightedSkillSlot]?.wrap.classList.remove('nc-skill-slot--inspected');
+      const prevWrap = skillSlotRefs[lastHighlightedSkillSlot]?.wrap;
+      if (prevWrap) {
+        setElementClass(prevWrap, 'nc-skill-slot--inspected', false);
+      }
     }
     lastHighlightedSkillSlot = activeSlot;
     if (activeSlot !== null) {
-      skillSlotRefs[activeSlot]?.wrap.classList.add('nc-skill-slot--inspected');
+      const nextWrap = skillSlotRefs[activeSlot]?.wrap;
+      if (nextWrap) {
+        setElementClass(nextWrap, 'nc-skill-slot--inspected', true);
+      }
     }
   }
 
@@ -3562,7 +3631,7 @@ export function mountHud(
     const nextActive = nextVisible && !skillPopover.hidden && inspectedSkillSlot !== null;
     if (nextActive !== lastSkillInspectBtnActive) {
       lastSkillInspectBtnActive = nextActive;
-      skillInspectBtn.classList.toggle('nc-btn--active', nextActive);
+      setElementClass(skillInspectBtn, 'nc-btn--active', nextActive);
       skillInspectBtn.setAttribute('aria-expanded', nextActive ? 'true' : 'false');
     }
   }
@@ -3574,11 +3643,11 @@ export function mountHud(
     if (!skillPopover.hidden || lastSkillPopoverKey !== '') {
       lastSkillPopoverKey = '';
       skillPopover.hidden = true;
-      skillPopover.classList.remove('nc-skill-popover--has-impact');
-      skillPopover.classList.remove('nc-skill-popover--blocked');
-      skillPopover.classList.remove('nc-skill-popover--impact-compact');
+      setElementClass(skillPopover, 'nc-skill-popover--has-impact', false);
+      setElementClass(skillPopover, 'nc-skill-popover--blocked', false);
+      setElementClass(skillPopover, 'nc-skill-popover--impact-compact', false);
       skillPopImpact.hidden = true;
-      root.classList.remove('nc-hud--skill-open');
+      setElementClass(root, 'nc-hud--skill-open', false);
     }
     syncSkillInspectButtonState();
   }
@@ -3655,7 +3724,7 @@ export function mountHud(
         sk.blockedReason !== undefined &&
         sk.blockedReason !== null &&
         sk.blockedReason.trim().length > 0;
-      skillPopover.classList.toggle('nc-skill-popover--blocked', isBlockedSkill);
+      setElementClass(skillPopover, 'nc-skill-popover--blocked', isBlockedSkill);
       if (isBlockedSkill && sk.blockedReason) {
         const statusText = `✕ 当前不可施放：${sk.blockedReason.trim()}`;
         skillPopStatus.hidden = false;
@@ -3667,14 +3736,14 @@ export function mountHud(
         skillPopStatus.title = '';
       }
       if (impact !== undefined) {
-        skillPopover.classList.add('nc-skill-popover--has-impact');
+        setElementClass(skillPopover, 'nc-skill-popover--has-impact', true);
         skillPopImpact.hidden = false;
         skillPopImpactTarget.textContent = impact.targetSummary;
         const rawMatchup = impact.matchupTag?.trim() ?? '';
         const impactTextLen =
           `${impact.targetSummary}${rawMatchup}${impact.effectSummary}`.replace(/\s+/g, '').length;
         const impactCompact = impactTextLen <= 26;
-        skillPopover.classList.toggle('nc-skill-popover--impact-compact', impactCompact);
+        setElementClass(skillPopover, 'nc-skill-popover--impact-compact', impactCompact);
         if (rawMatchup.length > 0) {
           const matchupGlyph =
             impact.matchupTone === 'advantage'
@@ -3693,8 +3762,8 @@ export function mountHud(
         skillPopImpactEffect.textContent = impact.effectSummary;
         skillPopImpactEffect.title = impact.effectSummary;
       } else {
-        skillPopover.classList.remove('nc-skill-popover--has-impact');
-        skillPopover.classList.remove('nc-skill-popover--impact-compact');
+        setElementClass(skillPopover, 'nc-skill-popover--has-impact', false);
+        setElementClass(skillPopover, 'nc-skill-popover--impact-compact', false);
         skillPopImpact.hidden = true;
         skillPopImpactTarget.textContent = '';
         skillPopImpactMatchup.hidden = true;
@@ -3733,7 +3802,7 @@ export function mountHud(
     }
     if (skillPopover.hidden) {
       skillPopover.hidden = false;
-      root.classList.add('nc-hud--skill-open');
+      setElementClass(root, 'nc-hud--skill-open', true);
     }
     syncInspectedSkillHighlight(inspectedSkillSlot);
     syncSkillInspectButtonState();
@@ -3782,40 +3851,34 @@ export function mountHud(
     partyStrip.appendChild(slot.wrap);
   }
 
-  function hasFullClassList(el: HTMLElement): boolean {
-    const cl = el.classList;
-    return (
-      cl != null &&
-      typeof cl.contains === 'function' &&
-      typeof cl.add === 'function' &&
-      typeof cl.remove === 'function'
-    );
+  interface PartyAffixAnchorMeasurement {
+    readonly anchorKey: string;
+    readonly left: string;
+    readonly anchorChanged: boolean;
   }
 
-  function hasElementClass(el: HTMLElement, token: string): boolean {
-    if (hasFullClassList(el)) {
-      return el.classList.contains(token);
-    }
-    return typeof el.className === 'string' && el.className.split(/\s+/).includes(token);
+  function hasValidPartyAffixes(unit: UnitView | undefined): boolean {
+    return unit != null && Array.isArray(unit.affixes) && unit.affixes.some((a) => a != null);
   }
 
-  function setElementClass(el: HTMLElement, token: string, enabled: boolean): void {
-    if (hasFullClassList(el)) {
-      if (enabled) {
-        el.classList.add(token);
-      } else {
-        el.classList.remove(token);
-      }
-      return;
-    }
-    const parts =
-      typeof el.className === 'string'
-        ? el.className.split(/\s+/).filter((p) => p.length > 0 && p !== token)
-        : [];
-    if (enabled) {
-      parts.push(token);
-    }
-    el.className = parts.join(' ');
+  function measurePartyAffixAnchor(
+    slotIdx: number,
+    isBattleDocked: boolean,
+    forceMeasure = false,
+  ): PartyAffixAnchorMeasurement {
+    const viewportW =
+      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+        ? Math.round(window.innerWidth)
+        : 1280;
+    const shouldAnchor = viewportW > 960 && !isBattleDocked;
+    const anchorKey = shouldAnchor ? `${slotIdx}@${viewportW}` : 'docked';
+    const anchorChanged = forceMeasure || lastPartyAffixAnchorKey !== anchorKey;
+    const left = anchorChanged
+      ? shouldAnchor
+        ? computePartyAffixPopoverLeft(slotIdx, partySlots[slotIdx]?.wrap, partyStrip)
+        : ''
+      : lastPartyAffixPopLeft;
+    return { anchorKey, left, anchorChanged };
   }
 
   function applyBattleCadenceLocked(
@@ -3944,7 +4007,7 @@ export function mountHud(
     }
   }
 
-  function syncPartyAffixPopover(): void {
+  function syncPartyAffixPopover(premeasured?: PartyAffixAnchorMeasurement): void {
     if (inspectedPartySlot === null) {
       closePartyAffixPopover();
       return;
@@ -3963,27 +4026,15 @@ export function mountHud(
       return;
     }
 
-    // Phase 1 (Pure Reads): measure anchor geometry BEFORE any DOM writes so the browser
-    // never suffers a Write -> Sync-Read -> Write forced layout reflow in the same frame.
-    const viewportW =
-      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
-        ? Math.round(window.innerWidth)
-        : 1280;
-    const isBattleDocked = !bindingBar.hidden;
-    const shouldAnchor = viewportW > 960 && !isBattleDocked;
-    const nextAnchorKey = shouldAnchor
-      ? `${inspectedPartySlot}@${viewportW}`
-      : 'docked';
-    const anchorChanged = lastPartyAffixAnchorKey !== nextAnchorKey;
-    const nextLeft = anchorChanged
-      ? shouldAnchor
-        ? computePartyAffixPopoverLeft(
-            inspectedPartySlot,
-            partySlots[inspectedPartySlot]?.wrap,
-            partyStrip,
-          )
-        : ''
-      : lastPartyAffixPopLeft;
+    // Phase 1 (Pure Reads): use caller's pre-write measurement when provided, otherwise measure
+    // anchor geometry BEFORE any DOM writes so the browser never suffers Write -> Sync-Read reflow.
+    const anchor =
+      premeasured !== undefined
+        ? premeasured
+        : measurePartyAffixAnchor(inspectedPartySlot, !bindingBar.hidden);
+    const nextAnchorKey = anchor.anchorKey;
+    const anchorChanged = anchor.anchorChanged;
+    const nextLeft = anchor.left;
 
     // Phase 2 (Batched Writes): apply popover content, visibility, slot highlight, and CSS var.
     const isFainted = safeInt(unit.hp, 0) <= 0;
@@ -4163,14 +4214,14 @@ export function mountHud(
     if (prevSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const prevBtn = relicButtonById.get(prevSelectedId);
       if (prevBtn) {
-        prevBtn.classList.remove('nc-relic-slot--selected');
+        setElementClass(prevBtn, 'nc-relic-slot--selected', false);
         prevBtn.setAttribute('aria-expanded', 'false');
       }
     }
     if (nextSelectedId !== null && prevSelectedId !== nextSelectedId) {
       const nextBtn = relicButtonById.get(nextSelectedId);
       if (nextBtn) {
-        nextBtn.classList.add('nc-relic-slot--selected');
+        setElementClass(nextBtn, 'nc-relic-slot--selected', true);
         nextBtn.setAttribute('aria-expanded', 'true');
       }
     }
@@ -4178,20 +4229,20 @@ export function mountHud(
     if (prevSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
       const prevSynBtn = synergyButtonByTag.get(prevSelectedSyn);
       if (prevSynBtn) {
-        prevSynBtn.classList.remove('nc-synergy-pill--selected');
+        setElementClass(prevSynBtn, 'nc-synergy-pill--selected', false);
         prevSynBtn.setAttribute('aria-expanded', 'false');
       }
     }
     if (nextSelectedSyn !== null && prevSelectedSyn !== nextSelectedSyn) {
       const nextSynBtn = synergyButtonByTag.get(nextSelectedSyn);
       if (nextSynBtn) {
-        nextSynBtn.classList.add('nc-synergy-pill--selected');
+        setElementClass(nextSynBtn, 'nc-synergy-pill--selected', true);
         nextSynBtn.setAttribute('aria-expanded', 'true');
       }
     }
 
     if (lastRenderedDownsideLedger !== showDownside) {
-      relicDownsideBadge.classList.toggle('nc-relic-downside-badge--selected', showDownside);
+      setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--selected', showDownside);
       relicDownsideBadge.setAttribute('aria-expanded', showDownside ? 'true' : 'false');
     }
 
@@ -4217,8 +4268,8 @@ export function mountHud(
       popDownsideRow.hidden = false;
       popDownsideLedgerList.replaceChildren();
       popDownsideLedgerList.hidden = true;
-      relicPopover.classList.remove('nc-relic-popover--downside-ledger');
-      relicPopover.classList.remove('nc-relic-popover--downside-grid');
+      setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
+      setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
       popUpsideTag.textContent = '▲ 增益';
       popUpsideDesc.textContent = relic.upside;
       popDownsideTag.textContent = '▼ 代价';
@@ -4246,7 +4297,7 @@ export function mountHud(
         closePartyAffixPopover();
       }
       relicPopover.hidden = false;
-      root.classList.add('nc-hud--relic-open');
+      setElementClass(root, 'nc-hud--relic-open', true);
       lastRenderedRelicPopoverId = relic.id;
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = false;
@@ -4263,8 +4314,8 @@ export function mountHud(
       popDownsideRow.hidden = false;
       popDownsideLedgerList.replaceChildren();
       popDownsideLedgerList.hidden = true;
-      relicPopover.classList.remove('nc-relic-popover--downside-ledger');
-      relicPopover.classList.remove('nc-relic-popover--downside-grid');
+      setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
+      setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
       popUpsideTag.textContent = '▲ 生效加成';
       popUpsideDesc.textContent =
         typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
@@ -4284,7 +4335,7 @@ export function mountHud(
         closePartyAffixPopover();
       }
       relicPopover.hidden = false;
-      root.classList.add('nc-hud--relic-open');
+      setElementClass(root, 'nc-hud--relic-open', true);
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = synergy.tag;
       lastRenderedDownsideLedger = false;
@@ -4299,12 +4350,8 @@ export function mountHud(
       popUpsideRow.hidden = true;
       popDownsideRow.hidden = true;
       popDownsideLedgerList.hidden = false;
-      relicPopover.classList.add('nc-relic-popover--downside-ledger');
-      if (count >= 4) {
-        relicPopover.classList.add('nc-relic-popover--downside-grid');
-      } else {
-        relicPopover.classList.remove('nc-relic-popover--downside-grid');
-      }
+      setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', true);
+      setElementClass(relicPopover, 'nc-relic-popover--downside-grid', count >= 4);
       const ledgerItems: HTMLLIElement[] = [];
       const summaryParts: string[] = [];
       for (let i = 0; i < count; i += 1) {
@@ -4328,7 +4375,7 @@ export function mountHud(
         closePartyAffixPopover();
       }
       relicPopover.hidden = false;
-      root.classList.add('nc-hud--relic-open');
+      setElementClass(root, 'nc-hud--relic-open', true);
       lastRenderedRelicPopoverId = null;
       lastRenderedSynergyPopoverTag = null;
       lastRenderedDownsideLedger = true;
@@ -4340,10 +4387,10 @@ export function mountHud(
     popDownsideRow.hidden = false;
     popDownsideLedgerList.replaceChildren();
     popDownsideLedgerList.hidden = true;
-    relicPopover.classList.remove('nc-relic-popover--downside-ledger');
-    relicPopover.classList.remove('nc-relic-popover--downside-grid');
+    setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
+    setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
     relicPopover.hidden = true;
-    root.classList.remove('nc-hud--relic-open');
+    setElementClass(root, 'nc-hud--relic-open', false);
     lastRenderedRelicPopoverId = null;
     lastRenderedSynergyPopoverTag = null;
     lastRenderedDownsideLedger = false;
@@ -4412,7 +4459,7 @@ export function mountHud(
       lastSynergyStripWasUnmeasured = false;
       if (lastSynergyStripOverflow) {
         lastSynergyStripOverflow = false;
-        synergyStrip.classList.toggle('nc-synergy-strip--overflow', false);
+        setElementClass(synergyStrip, 'nc-synergy-strip--overflow', false);
       }
       return;
     }
@@ -4461,7 +4508,7 @@ export function mountHud(
     }
     if (lastSynergyStripOverflow !== hasRightOverflow) {
       lastSynergyStripOverflow = hasRightOverflow;
-      synergyStrip.classList.toggle('nc-synergy-strip--overflow', hasRightOverflow);
+      setElementClass(synergyStrip, 'nc-synergy-strip--overflow', hasRightOverflow);
     }
   }
 
@@ -4514,12 +4561,12 @@ export function mountHud(
     const hasSynergies = active.length > 0;
     if (lastRelicPanelHasSynergies !== hasSynergies) {
       lastRelicPanelHasSynergies = hasSynergies;
-      relicPanel.classList.toggle('nc-relic-panel--has-synergies', hasSynergies);
+      setElementClass(relicPanel, 'nc-relic-panel--has-synergies', hasSynergies);
     }
     const isDenseSynergies = active.length >= 4;
     if (lastSynergyStripDense !== isDenseSynergies) {
       lastSynergyStripDense = isDenseSynergies;
-      synergyStrip.classList.toggle('nc-synergy-strip--dense', isDenseSynergies);
+      setElementClass(synergyStrip, 'nc-synergy-strip--dense', isDenseSynergies);
     }
     if (active.length === 0) {
       syncSynergyStripOverflow();
@@ -4672,10 +4719,8 @@ export function mountHud(
       lastRelicDownsideKey = nextDownsideKey;
       if (activeDownsides.length === 0) {
         relicDownsideBadge.hidden = true;
-        relicDownsideBadge.classList.remove(
-          'nc-relic-downside-badge--stacked',
-          'nc-relic-downside-badge--selected',
-        );
+        setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--stacked', false);
+        setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--selected', false);
         relicDownsideBadge.textContent = '';
         relicDownsideBadge.title = '';
         relicDownsideBadge.removeAttribute('aria-label');
@@ -4689,7 +4734,7 @@ export function mountHud(
         }
         const ledgerTip = `生效遗物代价总览（共 ${count} 项）：${ledgerParts.join('；')}`;
         relicDownsideBadge.hidden = false;
-        relicDownsideBadge.classList.toggle('nc-relic-downside-badge--stacked', count >= 2);
+        setElementClass(relicDownsideBadge, 'nc-relic-downside-badge--stacked', count >= 2);
         relicDownsideBadge.textContent = `▼ 代价 ×${count}`;
         relicDownsideBadge.title = ledgerTip;
         relicDownsideBadge.setAttribute('aria-label', ledgerTip);
@@ -4697,7 +4742,7 @@ export function mountHud(
     }
 
     clearRelicList();
-    relicPanel.classList.toggle('nc-relic-panel--empty', isEmpty);
+    setElementClass(relicPanel, 'nc-relic-panel--empty', isEmpty);
 
     if (isEmpty) {
       relicList.hidden = true;
@@ -5005,7 +5050,7 @@ export function mountHud(
       }
       if (lastBindingFactorsCompact) {
         lastBindingFactorsCompact = false;
-        bindingFactors.classList.remove('nc-binding-factors--compact');
+        setElementClass(bindingFactors, 'nc-binding-factors--compact', false);
       }
       if (lastFactorBonusKey !== '0|0') {
         lastFactorBonusKey = '0|0';
@@ -5026,7 +5071,7 @@ export function mountHud(
       }
       if (lastBattleActionsDense) {
         lastBattleActionsDense = false;
-        battleActions.classList.remove('nc-battle-actions--dense');
+        setElementClass(battleActions, 'nc-battle-actions--dense', false);
       }
       applyBattleCadenceLocked(false);
       if (lastBattleActionHintKey !== 'hidden') {
@@ -5307,7 +5352,7 @@ export function mountHud(
 
     if (useCompactContainer !== lastBindingFactorsCompact) {
       lastBindingFactorsCompact = useCompactContainer;
-      bindingFactors.classList.toggle('nc-binding-factors--compact', useCompactContainer);
+      setElementClass(bindingFactors, 'nc-binding-factors--compact', useCompactContainer);
     }
 
     const basePctVal =
@@ -5548,11 +5593,11 @@ export function mountHud(
           if (lastSkillSlotKeys[i] !== 'hidden') {
             lastSkillSlotKeys[i] = 'hidden';
             wrap.hidden = true;
-            wrap.classList.remove('nc-skill-slot--disabled');
+            setElementClass(wrap, 'nc-skill-slot--disabled', false);
             wrap.title = '';
             btn.hidden = true;
             btn.disabled = true;
-            btn.classList.remove('nc-battle-action-btn--structured');
+            setElementClass(btn, 'nc-battle-action-btn--structured', false);
             btn.textContent = '';
             btn.title = '';
             btn.removeAttribute('aria-description');
@@ -5605,7 +5650,7 @@ export function mountHud(
             delete btn.dataset.skillElement;
           }
           const hasStructuredTags = costSuffix.length > 0 || blocked;
-          btn.classList.toggle('nc-battle-action-btn--structured', hasStructuredTags);
+          setElementClass(btn, 'nc-battle-action-btn--structured', hasStructuredTags);
           if (hasStructuredTags) {
             btn.textContent = '';
             btn.appendChild(createEl('span', 'nc-skill-key', `[${keyLabel}] `));
@@ -5646,7 +5691,7 @@ export function mountHud(
               delete btn.dataset.crossElement;
             }
           }
-          wrap.classList.toggle('nc-skill-slot--disabled', blocked);
+          setElementClass(wrap, 'nc-skill-slot--disabled', blocked);
           let impactTip = '';
           if (impact !== undefined) {
             if (impactTarget.length > 0) {
@@ -5711,7 +5756,7 @@ export function mountHud(
       const nextDense = visibleSkillCount >= 3 && showTargetCycle;
       if (nextDense !== lastBattleActionsDense) {
         lastBattleActionsDense = nextDense;
-        battleActions.classList.toggle('nc-battle-actions--dense', nextDense);
+        setElementClass(battleActions, 'nc-battle-actions--dense', nextDense);
       }
 
       const targetDiffersFromPact =
@@ -5725,7 +5770,7 @@ export function mountHud(
       if (lastPactBtnKey !== nextPactBtnKey) {
         lastPactBtnKey = nextPactBtnKey;
         pactBtn.disabled = !canPact;
-        pactSlot.classList.toggle('nc-pact-slot--disabled', !canPact);
+        setElementClass(pactSlot, 'nc-pact-slot--disabled', !canPact);
         const lockSuffix = !binding.conditionMet ? ' ✕' : '';
         pactBtn.textContent = attemptsExhausted
           ? '[P] 结契次数耗尽'
@@ -6388,6 +6433,28 @@ export function mountHud(
     }
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
+    // Phase 1 (Pure Reads): measure party affix anchor & synergy strip overflow BEFORE any DPR redraw /
+    // relic DOM writes so resize never causes Write -> Sync-Read forced synchronous layout.
+    let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
+    if (inspectedPartySlot !== null) {
+      const inspectedUnit = Array.isArray(lastPartyUnits)
+        ? lastPartyUnits[inspectedPartySlot]
+        : undefined;
+      if (hasValidPartyAffixes(inspectedUnit)) {
+        premeasuredAffixAnchor = measurePartyAffixAnchor(
+          inspectedPartySlot,
+          !bindingBar.hidden,
+          true,
+        );
+      }
+    }
+    if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
+      if (isSynergyStripAncestorHidden()) {
+        lastSynergyStripWasUnmeasured = true;
+      } else {
+        syncSynergyStripOverflow();
+      }
+    }
     if (dpr !== lastRenderedDpr) {
       lastRenderedDpr = dpr;
       syncStaticDprIcons();
@@ -6399,15 +6466,7 @@ export function mountHud(
       }
     }
     if (inspectedPartySlot !== null) {
-      lastPartyAffixAnchorKey = '';
-      syncPartyAffixPopover();
-    }
-    if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
-      if (isSynergyStripAncestorHidden()) {
-        lastSynergyStripWasUnmeasured = true;
-      } else {
-        syncSynergyStripOverflow();
-      }
+      syncPartyAffixPopover(premeasuredAffixAnchor);
     }
     if (
       mmSize.w === lastMinimapW &&
@@ -6538,12 +6597,32 @@ export function mountHud(
   let lastBattleCoachBaseVisible = false;
   let lastOnboardingHighlightAction: string | null = null;
 
-  function applyBattleHudAlpha(rawAlpha: number | undefined): void {
+  function applyBattleHudAlpha(
+    rawAlpha: number | undefined,
+    deferPartyAffixSync = false,
+  ): void {
     const prevBindingHidden = bindingBar.hidden;
     const hudAlpha =
       lastIsLiveBattlePhase && rawAlpha !== undefined && Number.isFinite(rawAlpha)
         ? Math.max(0, Math.min(1, rawAlpha))
         : 1;
+    const nextBindingHidden = hudAlpha <= 0.01 ? true : !lastBindingBaseVisible;
+
+    // Phase 1 (Pure Reads): measure party affix anchor BEFORE mutating bindingBar.hidden /
+    // coachStrip / pulse classes so setBattleHudAlpha() never suffers Write -> Sync-Read reflow.
+    let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
+    if (
+      !deferPartyAffixSync &&
+      nextBindingHidden !== prevBindingHidden &&
+      inspectedPartySlot !== null
+    ) {
+      const inspectedUnit = Array.isArray(lastPartyUnits)
+        ? lastPartyUnits[inspectedPartySlot]
+        : undefined;
+      if (hasValidPartyAffixes(inspectedUnit)) {
+        premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
+      }
+    }
 
     if (hudAlpha <= 0.01) {
       if (!bindingBar.hidden) {
@@ -6662,14 +6741,14 @@ export function mountHud(
       (highlightPact ? 8 : 0);
     if (nextCoachPulseMask !== lastCoachPulseMask) {
       lastCoachPulseMask = nextCoachPulseMask;
-      skillBtn0.classList.toggle('nc-btn--coach-pulse', highlightSkill0);
-      skillBtn1.classList.toggle('nc-btn--coach-pulse', highlightSkill1);
-      skillBtn2.classList.toggle('nc-btn--coach-pulse', highlightSkill2);
-      pactBtn.classList.toggle('nc-btn--coach-pulse', highlightPact);
+      setElementClass(skillBtn0, 'nc-btn--coach-pulse', highlightSkill0);
+      setElementClass(skillBtn1, 'nc-btn--coach-pulse', highlightSkill1);
+      setElementClass(skillBtn2, 'nc-btn--coach-pulse', highlightSkill2);
+      setElementClass(pactBtn, 'nc-btn--coach-pulse', highlightPact);
     }
     syncSkillInspectButtonState();
-    if (bindingBar.hidden !== prevBindingHidden && inspectedPartySlot !== null) {
-      syncPartyAffixPopover();
+    if (!deferPartyAffixSync && bindingBar.hidden !== prevBindingHidden && inspectedPartySlot !== null) {
+      syncPartyAffixPopover(premeasuredAffixAnchor);
     }
   }
 
@@ -6725,6 +6804,24 @@ export function mountHud(
   function update(vm: UiViewModel, options?: HudUpdateOptions): void {
     if (destroyed) {
       return;
+    }
+
+    // Phase 1 (Pure Reads): pre-measure party affix anchor BEFORE any update() DOM writes
+    // whenever the popover is open and the anchor state (docked/viewport) may change.
+    const nextPartyUnits: readonly UnitView[] = Array.isArray(vm.party) ? vm.party : [];
+    const nextIsLiveBattlePhase =
+      vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
+    const nextBindingBaseVisible = vm.battle != null && vm.battle.binding != null;
+    const nextHudAlpha =
+      nextIsLiveBattlePhase &&
+      options?.battleHudAlpha !== undefined &&
+      Number.isFinite(options.battleHudAlpha)
+        ? Math.max(0, Math.min(1, options.battleHudAlpha))
+        : 1;
+    const nextBindingHidden = nextHudAlpha <= 0.01 ? true : !nextBindingBaseVisible;
+    let premeasuredAffixAnchor: PartyAffixAnchorMeasurement | undefined;
+    if (inspectedPartySlot !== null && hasValidPartyAffixes(nextPartyUnits[inspectedPartySlot])) {
+      premeasuredAffixAnchor = measurePartyAffixAnchor(inspectedPartySlot, !nextBindingHidden);
     }
 
     const safeFloor = safeInt(vm.dungeon.floor, 1);
@@ -6823,7 +6920,7 @@ export function mountHud(
         : resolvedOsReduced
           ? '当前：完整动画（已配合系统「减少动画」降低震屏与受击暖闪；进场过场与五行特效照常播放）。点击可切换为精简模式。'
           : '当前：完整动画（含进场演出、震屏、受击暖闪与五行粒子特效）。点击切换为精简模式。';
-      root.classList.toggle('nc-hud--reduced-motion', isReducedMode);
+      setElementClass(root, 'nc-hud--reduced-motion', isReducedMode);
       if (container.dataset && hasExplicitMotion) {
         container.dataset.ncMotion = isReducedMode ? 'reduced' : 'full';
         wroteDatasetMotion = true;
@@ -6913,13 +7010,13 @@ export function mountHud(
     if (lastMinimapHidden !== hideMinimapInBattle) {
       lastMinimapHidden = hideMinimapInBattle;
       minimapPanel.hidden = hideMinimapInBattle;
-      root.classList.toggle('nc-hud--battle', hideMinimapInBattle);
-      relicToastLayer.classList.toggle('nc-relic-toast-layer--battle', hideMinimapInBattle);
+      setElementClass(root, 'nc-hud--battle', hideMinimapInBattle);
+      setElementClass(relicToastLayer, 'nc-relic-toast-layer--battle', hideMinimapInBattle);
     }
     const isVictoryRelicToast = vm.phase === 'victory';
     if (lastRelicToastVictory !== isVictoryRelicToast) {
       lastRelicToastVictory = isVictoryRelicToast;
-      relicToastLayer.classList.toggle('nc-relic-toast-layer--victory', isVictoryRelicToast);
+      setElementClass(relicToastLayer, 'nc-relic-toast-layer--victory', isVictoryRelicToast);
     }
     lastDungeonView = vm.dungeon;
     if (hideMinimapInBattle) {
@@ -6990,7 +7087,7 @@ export function mountHud(
         const isDenseLegend = visibleLegendCount > 6;
         if (isDenseLegend !== lastLegendDense) {
           lastLegendDense = isDenseLegend;
-          minimapLegend.classList.toggle('nc-minimap-legend--dense', isDenseLegend);
+          setElementClass(minimapLegend, 'nc-minimap-legend--dense', isDenseLegend);
         }
         const minimapSig = buildMinimapSig(vm.dungeon, mmSize, dpr);
         lastMinimapW = mmSize.w;
@@ -7007,7 +7104,7 @@ export function mountHud(
     // Party 3 fixed slots (per-slot signature memoization skips redundant DOM writes when unchanged)
     const activeMatchupCtx = resolveBattleMatchupContext(vm.phase, vm.battle);
     hasRenderedParty = true;
-    lastPartyUnits = Array.isArray(vm.party) ? vm.party : [];
+    lastPartyUnits = nextPartyUnits;
     lastActiveMatchupCtx = activeMatchupCtx;
     syncPartySlots(lastPartyUnits, dpr, activeMatchupCtx);
 
@@ -7070,7 +7167,7 @@ export function mountHud(
       } else {
         relicToastEl.hidden = true;
       }
-      root.classList.toggle('nc-hud--relic-toast-open', hasRelicToast);
+      setElementClass(root, 'nc-hud--relic-toast-open', hasRelicToast);
     }
 
     const onboardingStepTag =
@@ -7094,7 +7191,8 @@ export function mountHud(
       } else {
         coachStrip.hidden = true;
       }
-      root.classList.toggle(
+      setElementClass(
+        root,
         'nc-hud--explore-coach-open',
         activeOnboarding !== null && activeOnboarding.mode === 'explore',
       );
@@ -7102,15 +7200,14 @@ export function mountHud(
 
     // Sync BattleEntranceDirector hudAlpha so battle HUD never pops over the opaque ink-wash wipe
     // and stays non-interactive while fading in during entrance arrival.
-    lastIsLiveBattlePhase =
-      vm.phase === 'battle' && options?.isPreview !== true && options?.inBattleOutro !== true;
-    lastBindingBaseVisible = vm.battle != null && vm.battle.binding != null;
+    lastIsLiveBattlePhase = nextIsLiveBattlePhase;
+    lastBindingBaseVisible = nextBindingBaseVisible;
     lastBattleCoachBaseVisible = isBattleCoach;
     lastOnboardingHighlightAction = activeOnboarding?.highlightAction ?? null;
 
-    applyBattleHudAlpha(options?.battleHudAlpha);
+    applyBattleHudAlpha(options?.battleHudAlpha, true);
     if (inspectedPartySlot !== null) {
-      syncPartyAffixPopover();
+      syncPartyAffixPopover(premeasuredAffixAnchor);
     }
   }
 
@@ -7181,8 +7278,8 @@ export function mountHud(
     clearRelicList();
     lastRelicSynergySignature = '';
     synergyStrip.hidden = true;
-    synergyStrip.classList.remove('nc-synergy-strip--dense');
-    synergyStrip.classList.remove('nc-synergy-strip--overflow');
+    setElementClass(synergyStrip, 'nc-synergy-strip--dense', false);
+    setElementClass(synergyStrip, 'nc-synergy-strip--overflow', false);
     synergyStrip.replaceChildren();
     synergyButtonByTag.clear();
     currentActiveSynergies = [];
@@ -7191,9 +7288,9 @@ export function mountHud(
     relicDownsideBadge.hidden = true;
     popDownsideLedgerList.replaceChildren();
     popDownsideLedgerList.hidden = true;
-    relicPopover.classList.remove('nc-relic-popover--downside-ledger');
-    relicPopover.classList.remove('nc-relic-popover--downside-grid');
-    relicPanel.classList.remove('nc-relic-panel--has-synergies');
+    setElementClass(relicPopover, 'nc-relic-popover--downside-ledger', false);
+    setElementClass(relicPopover, 'nc-relic-popover--downside-grid', false);
+    setElementClass(relicPanel, 'nc-relic-panel--has-synergies', false);
     pinnedRelicId = null;
     hoveredRelicId = null;
     lastRenderedRelicPopoverId = null;
