@@ -1,0 +1,948 @@
+/**
+ * W5: Blood-Pact Altar (血契古坛) & Treasure Vault (藏器宝库)
+ * Situational Decision Clarity & Boundary Hardening — Strict RED -> GREEN Suite.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { findForbiddenTerm } from '../src/data/index';
+import {
+  mountAltarOfferModal,
+  resolveAltarDecisionAdvice,
+  type AltarOfferModalView,
+} from '../src/ui/altarOfferModal';
+import {
+  mountVaultOfferModal,
+  resolveVaultDecisionAdvice,
+} from '../src/ui/vaultOfferModal';
+import type { VaultPromptView } from '../src/ui/viewModel';
+
+const WORKTREE_ROOT = path.resolve(__dirname, '..');
+const SLANG_RE =
+  /(?:拉满|起飞|白给|硬刚|秒杀|爆杀|翻车|普攻|掉血|集火|面板|构筑|破防|大招|真伤|吃满|遗物池|血线|气血压线|爆发输出|速攻收割)/;
+const ENG_STAT_RE = /\b(?:HP|ATK|DEF|SPD)\b/;
+const FALSE_OPTION_B_HP_RE = /(?:压低敌兽血量|血量压低|压低血量)/;
+
+function readWorkspaceFile(relPath: string): string {
+  return fs.readFileSync(path.resolve(WORKTREE_ROOT, relPath), 'utf8');
+}
+
+function assertCleanAdviceCopy(text: string, label: string): void {
+  expect(text.length, `${label} must be non-empty`).toBeGreaterThan(0);
+  expect(text.length, `${label} must be <= 48 chars (got ${text.length}: ${text})`).toBeLessThanOrEqual(48);
+  expect(findForbiddenTerm(text), `${label} contains forbidden term`).toBeNull();
+  expect(text, `${label} contains modern slang`).not.toMatch(SLANG_RE);
+  expect(text, `${label} contains English stat abbrev`).not.toMatch(ENG_STAT_RE);
+  expect(text, `${label} contains false Option B HP claim`).not.toMatch(FALSE_OPTION_B_HP_RE);
+  expect(text, `${label} contains Western star`).not.toContain('★');
+  expect(text, `${label} leaked undefined`).not.toContain('undefined');
+  expect(text, `${label} leaked NaN`).not.toContain('NaN');
+  expect(text, `${label} leaked Infinity`).not.toContain('Infinity');
+  expect(text, `${label} leaked scientific notation`).not.toMatch(/1e\+\d+/i);
+}
+
+// =============================================================================
+// Minimal Headless DOM Harness with Optional Write Instrumentation
+// =============================================================================
+
+interface ListenerEntry {
+  readonly type: string;
+  readonly listener: (event: unknown) => void;
+  readonly capture: boolean;
+}
+
+class FakeElement {
+  public readonly tagName: string;
+  public id = '';
+  public className = '';
+  public disabled = false;
+  public type = '';
+  public title = '';
+  public tabIndex = -1;
+  public isContentEditable = false;
+  public parentNode: FakeElement | null = null;
+  public style: Record<string, string> | undefined = {};
+  public readonly dataset: Record<string, string | undefined> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly children: FakeElement[] = [];
+  public readonly listeners: ListenerEntry[] = [];
+  public textWriteCount = 0;
+  public hiddenWriteCount = 0;
+  public replaceChildrenCount = 0;
+  private _hidden = false;
+  private _text = '';
+
+  public readonly classList = {
+    add: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, true);
+      }
+    },
+    remove: (...tokens: string[]): void => {
+      for (const token of tokens) {
+        if (token) this.classList.toggle(token, false);
+      }
+    },
+    contains: (token: string): boolean =>
+      this.className.split(/\s+/).filter(Boolean).includes(token),
+    toggle: (token: string, force?: boolean): boolean => {
+      const list = this.className.split(/\s+/).filter(Boolean);
+      const has = list.includes(token);
+      const want = force === undefined ? !has : force;
+      if (want && !has) list.push(token);
+      if (!want && has) list.splice(list.indexOf(token), 1);
+      this.className = list.join(' ');
+      return want;
+    },
+  };
+
+  constructor(tagName: string, omitStyle = false) {
+    this.tagName = tagName.toUpperCase();
+    if (omitStyle) {
+      this.style = undefined;
+    }
+  }
+
+  public get hidden(): boolean {
+    return this._hidden;
+  }
+
+  public set hidden(value: boolean) {
+    this.hiddenWriteCount += 1;
+    this._hidden = Boolean(value);
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) return this._text;
+    return this._text + this.children.map((c) => c.textContent).join('');
+  }
+
+  public set textContent(value: string) {
+    this.textWriteCount += 1;
+    this._text = value;
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+  }
+
+  public resetWriteCounters(): void {
+    this.textWriteCount = 0;
+    this.hiddenWriteCount = 0;
+    this.replaceChildrenCount = 0;
+    for (const c of this.children) {
+      c.resetWriteCounters();
+    }
+  }
+
+  public get isConnected(): boolean {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur === activeHost) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  public appendChild<T extends FakeElement>(child: T): T {
+    if (child.parentNode !== null) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public removeChild(child: FakeElement): void {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    this.replaceChildrenCount += 1;
+    for (const c of [...this.children]) this.removeChild(c);
+    this._text = '';
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public remove(): void {
+    this.parentNode?.removeChild(this);
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+    if (name === 'id') this.id = value;
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  public addEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    capture?: boolean,
+  ): void {
+    this.listeners.push({ type, listener, capture: Boolean(capture) });
+  }
+
+  public removeEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    capture?: boolean,
+  ): void {
+    const cap = Boolean(capture);
+    const idx = this.listeners.findIndex(
+      (e) => e.type === type && e.listener === listener && e.capture === cap,
+    );
+    if (idx >= 0) this.listeners.splice(idx, 1);
+  }
+
+  public click(): void {
+    const ev = {
+      type: 'click',
+      target: this,
+      currentTarget: this,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {},
+    };
+    for (const entry of [...this.listeners]) {
+      if (entry.type === 'click') entry.listener(ev);
+    }
+  }
+
+  public focus(): void {
+    if (activeDoc) activeDoc.activeElement = this;
+  }
+
+  public blur(): void {
+    if (activeDoc && activeDoc.activeElement === this) activeDoc.activeElement = null;
+  }
+
+  public contains(target: unknown): boolean {
+    if (target === this) return true;
+    return this.children.some((c) => c.contains(target));
+  }
+
+  public matches(selector: string): boolean {
+    const sel = selector.trim();
+    if (sel === '[role="dialog"]') return this.getAttribute('role') === 'dialog';
+    if (sel === '[hidden]') return this.hidden === true;
+    if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
+    return this.tagName === sel.toUpperCase();
+  }
+
+  public closest(selector: string): FakeElement | null {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  public querySelectorAll(selector: string): FakeElement[] {
+    const parts = selector.split(',').map((s) => s.trim());
+    const found: FakeElement[] = [];
+    const walk = (node: FakeElement): void => {
+      for (const child of node.children) {
+        if (parts.some((p) => child.matches(p))) found.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return found;
+  }
+
+  public findAll(pred: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      if (pred(node)) out.push(node);
+      for (const child of node.children) visit(child);
+    };
+    visit(this);
+    return out;
+  }
+
+  public findByClass(token: string): FakeElement | null {
+    return this.findAll((el) => el.classList.contains(token))[0] ?? null;
+  }
+}
+
+interface InstalledDom {
+  readonly host: FakeElement;
+  readonly doc: { activeElement: FakeElement | null; createElement: (tag: string) => FakeElement };
+  readonly windowListeners: ListenerEntry[];
+  readonly dispatchWindowKeyDown: (partial: Partial<KeyboardEvent>) => {
+    readonly defaultPrevented: boolean;
+    readonly propagationStopped: boolean;
+    readonly immediatePropagationStopped: boolean;
+  };
+  readonly restore: () => void;
+}
+
+const DOM_KEYS = [
+  'document',
+  'window',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLButtonElement',
+] as const;
+
+let activeHost: FakeElement | null = null;
+let activeDoc: { activeElement: FakeElement | null } | null = null;
+let activeDom: InstalledDom | null = null;
+
+function installFakeDom(options?: {
+  readonly omitHtmlElementGlobal?: boolean;
+  readonly omitStyle?: boolean;
+}): InstalledDom {
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of DOM_KEYS) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+  const omitStyle = options?.omitStyle === true;
+  const host = new FakeElement('div', omitStyle);
+  const doc = {
+    activeElement: null as FakeElement | null,
+    createElement: (tag: string): FakeElement => new FakeElement(tag, omitStyle),
+  };
+  const windowListeners: ListenerEntry[] = [];
+  const win = {
+    addEventListener(type: string, listener: (ev: unknown) => void, capture?: boolean) {
+      windowListeners.push({ type, listener, capture: Boolean(capture) });
+    },
+    removeEventListener(type: string, listener: (ev: unknown) => void, capture?: boolean) {
+      const cap = Boolean(capture);
+      const idx = windowListeners.findIndex(
+        (e) => e.type === type && e.listener === listener && e.capture === cap,
+      );
+      if (idx >= 0) windowListeners.splice(idx, 1);
+    },
+  };
+
+  activeHost = host;
+  activeDoc = doc;
+
+  Object.defineProperty(globalThis, 'Node', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
+  if (options?.omitHtmlElementGlobal === true) {
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    Reflect.deleteProperty(globalThis, 'HTMLButtonElement');
+  } else {
+    Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'HTMLButtonElement', { value: FakeElement, configurable: true, writable: true });
+  }
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
+
+  return {
+    host,
+    doc,
+    windowListeners,
+    dispatchWindowKeyDown(partial: Partial<KeyboardEvent>) {
+      let prevented = Boolean(partial.defaultPrevented);
+      let stopped = false;
+      let immediateStopped = false;
+      const ev = {
+        key: partial.key ?? '',
+        code: partial.code ?? '',
+        shiftKey: Boolean(partial.shiftKey),
+        ctrlKey: Boolean(partial.ctrlKey),
+        metaKey: Boolean(partial.metaKey),
+        altKey: Boolean(partial.altKey),
+        repeat: Boolean(partial.repeat),
+        isComposing: Boolean(partial.isComposing),
+        target: partial.target ?? null,
+        get defaultPrevented() {
+          return prevented;
+        },
+        preventDefault() {
+          prevented = true;
+        },
+        stopPropagation() {
+          stopped = true;
+        },
+        stopImmediatePropagation() {
+          immediateStopped = true;
+        },
+      };
+      for (const entry of [...windowListeners]) {
+        if (immediateStopped) break;
+        if (entry.type === 'keydown') entry.listener(ev);
+      }
+      return {
+        defaultPrevented: prevented,
+        propagationStopped: stopped,
+        immediatePropagationStopped: immediateStopped,
+      };
+    },
+    restore() {
+      activeHost = null;
+      activeDoc = null;
+      for (const key of DOM_KEYS) {
+        const desc = saved.get(key);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    },
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  activeDom?.restore();
+  activeDom = null;
+});
+
+// =============================================================================
+// Shared Fixtures
+// =============================================================================
+
+const BASE_ALTAR_OFFER: AltarOfferModalView = {
+  altarId: 'altar_w5_base',
+  floor: 2,
+  kind: 'vitality_pact',
+  hpCostPct: 20,
+  livingCount: 2,
+  totalHpSacrificed: 30,
+  anyClampedToOneHp: false,
+  memberPreviews: [
+    { name: '檐鸣兽', currentHp: 78, maxHp: 78, hpLoss: 15, hpAfter: 63 },
+    { name: '苔蚀兽', currentHp: 80, maxHp: 80, hpLoss: 15, hpAfter: 65 },
+  ],
+  blessingHeadline: '存活全队最大气血 +15% 且攻击 +2',
+  blessingDetail: '立契后立即按新增气血上限的一半回复气血。',
+  fallbackNote: null,
+};
+
+const BASE_VAULT_PROMPT: VaultPromptView = {
+  vaultId: 'vault_w5_base',
+  floor: 2,
+  floorHostility: 12,
+  plunderHostilityAfter: 20,
+  alertRadius: 9,
+  nearbyAlertableCount: 3,
+  hasUnownedHighTierRelic: true,
+  hasUnownedCommonRelic: true,
+  plunderFallbackTotalHeal: 36,
+  skimFallbackHeal: 14,
+};
+
+// =============================================================================
+// 1. Blood-Pact Altar: resolveAltarDecisionAdvice (All 5 Branches + DOM + Copy)
+// =============================================================================
+
+describe('W5 Altar Decision Clarity (src/ui/altarOfferModal.ts)', () => {
+  it('resolves all 5 decision advice branches accurately with <= 48 char clean copy and returns "" on non-object inputs', () => {
+    // Malformed / non-object inputs return ''
+    for (const bad of [null, undefined, [], 'vitality_pact', 42, true]) {
+      expect(resolveAltarDecisionAdvice(bad as unknown as AltarOfferModalView)).toBe('');
+    }
+
+    // 1. anyClampedToOneHp === true takes highest priority across all kinds
+    for (const kind of ['vitality_pact', 'sight_pact', 'charge_pact', 'unknown_pact'] as const) {
+      const clampedAdvice = resolveAltarDecisionAdvice({
+        ...BASE_ALTAR_OFFER,
+        kind: kind as AltarOfferModalView['kind'],
+        anyClampedToOneHp: true,
+      });
+      expect(clampedAdvice).toBe(
+        '提示：献血后有夜兽将降至 1 气血！若前路尚有强敌，建议先按 [2] 暂留，回血后再折返。',
+      );
+      assertCleanAdviceCopy(clampedAdvice, `altar clamped (${kind})`);
+    }
+
+    // 2. vitality_pact
+    const vitalityAdvice = resolveAltarDecisionAdvice({
+      ...BASE_ALTAR_OFFER,
+      kind: 'vitality_pact',
+      anyClampedToOneHp: false,
+    });
+    expect(vitalityAdvice).toBe(
+      '提示：命脉血契可提升全队气血上限并即时回血，收益稳健，按 [1] 即可立契。',
+    );
+    assertCleanAdviceCopy(vitalityAdvice, 'altar vitality_pact');
+
+    // 3. sight_pact
+    const sightAdvice = resolveAltarDecisionAdvice({
+      ...BASE_ALTAR_OFFER,
+      kind: 'sight_pact',
+      anyClampedToOneHp: false,
+    });
+    expect(sightAdvice).toBe(
+      '提示：夜瞳血契可扩大地牢视野，深入第 2 层碑廊薄雾时尤为实用；按 [2] 可暂留稍后决定。',
+    );
+    assertCleanAdviceCopy(sightAdvice, 'altar sight_pact');
+
+    // 4. charge_pact
+    const chargeAdvice = resolveAltarDecisionAdvice({
+      ...BASE_ALTAR_OFFER,
+      kind: 'charge_pact',
+      anyClampedToOneHp: false,
+    });
+    expect(chargeAdvice).toBe(
+      '提示：灵势血契让全队开战更快攒满充能，便于起手施放强技；血量偏紧可先按 [2] 暂留。',
+    );
+    assertCleanAdviceCopy(chargeAdvice, 'altar charge_pact');
+
+    // 5. unknown / malformed / prototype-key kind
+    for (const badKind of ['unknown_pact', 'toString', 'constructor', '__proto__', '', 123, null]) {
+      const fallbackAdvice = resolveAltarDecisionAdvice({
+        ...BASE_ALTAR_OFFER,
+        kind: badKind as unknown as AltarOfferModalView['kind'],
+        anyClampedToOneHp: false,
+      });
+      expect(fallbackAdvice).toBe(
+        '提示：献血立契可换取本局常驻增益，暂留不消耗古坛，可按 [2] 稍后折返。',
+      );
+      assertCleanAdviceCopy(fallbackAdvice, `altar fallback (${String(badKind)})`);
+    }
+  });
+
+  it('mounts <p class="nc-altar-advice" hidden> with guarded inline tokens, live-updates across branches, keeps 0 DOM writes on unchanged update, and resets on update(null)/destroy', () => {
+    activeDom = installFakeDom();
+    const opener = new FakeElement('button');
+    activeDom.host.appendChild(opener);
+    opener.focus();
+
+    const chosen: Array<'offer' | 'leave'> = [];
+    const modal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: (choice) => chosen.push(choice),
+    });
+
+    try {
+      const dialog = activeDom.host.findByClass('nc-altar-card')!;
+      const subtitleEl = activeDom.host.findByClass('nc-altar-subtitle')!;
+      const optionsWrap = activeDom.host.findByClass('nc-altar-options')!;
+      const adviceEl = activeDom.host.findByClass('nc-altar-advice')!;
+
+      expect(adviceEl, 'Missing .nc-altar-advice element').not.toBeNull();
+      expect(adviceEl.tagName).toBe('P');
+      expect(adviceEl.hidden).toBe(true);
+      expect(adviceEl.textContent).toBe('');
+      expect(adviceEl.parentNode).toBe(dialog);
+      expect(dialog.children.indexOf(adviceEl)).toBeGreaterThan(dialog.children.indexOf(subtitleEl));
+      expect(dialog.children.indexOf(adviceEl)).toBeLessThan(dialog.children.indexOf(optionsWrap));
+
+      // Guarded inline styles using Nightcodex tokens (>=12px, zero blur, zero #000/#fff)
+      expect(adviceEl.style).toMatchObject({
+        fontSize: 'var(--nc-fs-xs)',
+        lineHeight: '1.4',
+        margin: '4px 0 0',
+        padding: '5px 9px',
+        borderRadius: '5px',
+        color: 'var(--nc-amber-bright)',
+        background: 'rgba(212, 168, 83, 0.08)',
+        border: '1px solid rgba(212, 168, 83, 0.28)',
+      });
+
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+      // Open with vitality_pact
+      modal.update(BASE_ALTAR_OFFER);
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toBe(resolveAltarDecisionAdvice(BASE_ALTAR_OFFER));
+      assertCleanAdviceCopy(adviceEl.textContent, 'live altar vitality');
+
+      // Zero DOM writes on unchanged update()
+      const offerBtnBefore = activeDom.host.findByClass('nc-altar-option--offer')!;
+      const backdrop = activeDom.host.findByClass('nc-altar-backdrop')!;
+      backdrop.resetWriteCounters();
+      modal.update({
+        ...BASE_ALTAR_OFFER,
+        memberPreviews: [...BASE_ALTAR_OFFER.memberPreviews],
+      });
+      expect(activeDom.host.findByClass('nc-altar-option--offer')).toBe(offerBtnBefore);
+      expect(adviceEl.textWriteCount).toBe(0);
+      expect(adviceEl.hiddenWriteCount).toBe(0);
+      expect(backdrop.hiddenWriteCount).toBe(0);
+      expect(optionsWrap.replaceChildrenCount).toBe(0);
+      expect(stringifySpy).not.toHaveBeenCalled();
+
+      // Switch to clamped 1 HP
+      const clampedOffer: AltarOfferModalView = {
+        ...BASE_ALTAR_OFFER,
+        kind: 'charge_pact',
+        anyClampedToOneHp: true,
+      };
+      modal.update(clampedOffer);
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toBe(resolveAltarDecisionAdvice(clampedOffer));
+
+      // Keyboard shortcuts [1] / [2] / [0] / [S] / [Esc] remain intact
+      activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      activeDom.dispatchWindowKeyDown({ code: 'Digit2', key: '2' });
+      activeDom.dispatchWindowKeyDown({ code: 'Digit0', key: '0' });
+      activeDom.dispatchWindowKeyDown({ code: 'KeyS', key: 's' });
+      activeDom.dispatchWindowKeyDown({ code: 'Escape', key: 'Escape' });
+      expect(chosen).toEqual(['offer', 'leave', 'leave', 'leave', 'leave']);
+
+      // update(null) clears and hides adviceEl + restores focus
+      modal.update(null);
+      expect(modal.isOpen()).toBe(false);
+      expect(adviceEl.hidden).toBe(true);
+      expect(adviceEl.textContent).toBe('');
+      expect(activeDom.doc.activeElement).toBe(opener);
+
+      // Re-open then destroy() clears & hides adviceEl + cleans listeners + restores focus
+      modal.update({ ...BASE_ALTAR_OFFER, kind: 'sight_pact' });
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toContain('夜瞳血契');
+      modal.destroy();
+      expect(modal.isOpen()).toBe(false);
+      expect(adviceEl.hidden).toBe(true);
+      expect(adviceEl.textContent).toBe('');
+      expect(activeDom.windowListeners).toHaveLength(0);
+      expect(activeDom.doc.activeElement).toBe(opener);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('survives style:undefined mocks, non-object/array/primitive updates, and extreme numeric values (NaN/Infinity/-5/1e25) with floor capped at 99 and zero NaN/1e+25 leaks', () => {
+    activeDom = installFakeDom({ omitStyle: true });
+    const opener = new FakeElement('button');
+    activeDom.host.appendChild(opener);
+    opener.focus();
+
+    const modal = mountAltarOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      const adviceEl = activeDom.host.findByClass('nc-altar-advice')!;
+      const titleEl = activeDom.host.findByClass('nc-altar-title')!;
+      const cardEl = activeDom.host.findByClass('nc-altar-card')!;
+
+      // Extreme huge values (1e25) -> floor capped to 99, zero scientific notation anywhere
+      expect(() =>
+        modal.update({
+          ...BASE_ALTAR_OFFER,
+          altarId: 'altar_huge_1e25',
+          floor: 1e25,
+          hpCostPct: 1e25,
+          livingCount: 1e25,
+          totalHpSacrificed: 1e25,
+          totalHpHealed: 1e25,
+          memberPreviews: [
+            { name: '檐鸣兽', currentHp: 1e25, maxHp: 1e25, hpLoss: 1e25, hpAfter: 1e25 },
+          ],
+        }),
+      ).not.toThrow();
+      expect(titleEl.textContent).toBe('第 99 层 · 血契古坛（命脉血契）');
+      expect(cardEl.textContent).not.toMatch(/1e\+\d+/i);
+      expect(cardEl.textContent).not.toContain('NaN');
+      expect(cardEl.textContent).not.toContain('Infinity');
+
+      // NaN / Infinity / -5 -> floor clamped to 1, zero NaN/Infinity leaks
+      for (const badNum of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -5]) {
+        expect(() =>
+          modal.update({
+            ...BASE_ALTAR_OFFER,
+            altarId: `altar_bad_${String(badNum)}`,
+            floor: badNum,
+            hpCostPct: badNum,
+            livingCount: badNum,
+            totalHpSacrificed: badNum,
+            totalHpHealed: badNum,
+            memberPreviews: [
+              { name: '檐鸣兽', currentHp: badNum, maxHp: badNum, hpLoss: badNum, hpAfter: badNum },
+            ],
+          }),
+        ).not.toThrow();
+        expect(titleEl.textContent).toBe('第 1 层 · 血契古坛（命脉血契）');
+        expect(cardEl.textContent).not.toContain('NaN');
+        expect(cardEl.textContent).not.toContain('Infinity');
+        expect(cardEl.textContent).not.toMatch(/1e\+\d+/i);
+      }
+
+      // Non-object / array / primitive updates close cleanly without throwing and clear adviceEl
+      for (const badOffer of [undefined, [], 'bad', 42, false, null]) {
+        modal.update(BASE_ALTAR_OFFER);
+        expect(modal.isOpen()).toBe(true);
+        expect(() => modal.update(badOffer as unknown as AltarOfferModalView | null)).not.toThrow();
+        expect(modal.isOpen()).toBe(false);
+        expect(adviceEl.hidden).toBe(true);
+        expect(adviceEl.textContent).toBe('');
+        expect(activeDom.doc.activeElement).toBe(opener);
+      }
+    } finally {
+      modal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 2. Treasure Vault: resolveVaultDecisionAdvice (All 4 Branches + DOM + Copy)
+// =============================================================================
+
+describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
+  it('resolves all 4 decision advice branches accurately with <= 48 char clean copy, nearby capped at 99, and returns "" on non-object inputs', () => {
+    // Malformed / non-object inputs return ''
+    for (const bad of [null, undefined, [], 'vault', 42, true]) {
+      expect(resolveVaultDecisionAdvice(bad as unknown as VaultPromptView)).toBe('');
+    }
+
+    // 1. All relics exhausted (!hasHigh && !hasCommon), even if nearbyAlertableCount > 0
+    const exhaustedAdvice = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      hasUnownedHighTierRelic: false,
+      hasUnownedCommonRelic: false,
+      nearbyAlertableCount: 4,
+    });
+    expect(exhaustedAdvice).toBe(
+      '提示：本库可选遗物已收齐，开启将改为全队回血；若当前满血可按 [0] 暂留待残血折返。',
+    );
+    assertCleanAdviceCopy(exhaustedAdvice, 'vault exhausted');
+
+    // 2. safeNearby > 0 (with relics remaining) — normal count & capped at 99
+    const dangerAdvice = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      nearbyAlertableCount: 3,
+      hasUnownedHighTierRelic: true,
+      hasUnownedCommonRelic: true,
+    });
+    expect(dangerAdvice).toBe(
+      '提示：破印将惊动周边 3 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。',
+    );
+    assertCleanAdviceCopy(dangerAdvice, 'vault nearby=3');
+
+    const cappedDangerAdvice = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      nearbyAlertableCount: 1e25,
+      hasUnownedHighTierRelic: false,
+      hasUnownedCommonRelic: true,
+    });
+    expect(cappedDangerAdvice).toBe(
+      '提示：破印将惊动周边 99 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。',
+    );
+    assertCleanAdviceCopy(cappedDangerAdvice, 'vault nearby=1e25 capped');
+
+    // 3. safeNearby === 0 && hasHigh (including negative / NaN / Infinity sanitized to 0)
+    for (const calmCount of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const safeHighAdvice = resolveVaultDecisionAdvice({
+        ...BASE_VAULT_PROMPT,
+        nearbyAlertableCount: calmCount,
+        hasUnownedHighTierRelic: true,
+        hasUnownedCommonRelic: true,
+      });
+      expect(safeHighAdvice).toBe(
+        '提示：周边暂无异兽会被惊动，此时按 [1] 破印夺珍可低风险直取高阶遗物！',
+      );
+      assertCleanAdviceCopy(safeHighAdvice, `vault calm high (${String(calmCount)})`);
+    }
+
+    // 4. safeNearby === 0 && !hasHigh && hasCommon
+    const safeCommonAdvice = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      nearbyAlertableCount: 0,
+      hasUnownedHighTierRelic: false,
+      hasUnownedCommonRelic: true,
+    });
+    expect(safeCommonAdvice).toBe(
+      '提示：周边暂无异兽会被惊动；按 [1] 或 [2] 皆可稳妥取宝，暂留不会关闭宝库。',
+    );
+    assertCleanAdviceCopy(safeCommonAdvice, 'vault calm common only');
+  });
+
+  it('mounts <p class="nc-vault-advice" hidden> with guarded inline tokens, live-updates across branches, keeps 0 DOM writes on unchanged update, and resets on update(null)/destroy', () => {
+    activeDom = installFakeDom();
+    const opener = new FakeElement('button');
+    activeDom.host.appendChild(opener);
+    opener.focus();
+
+    const chosen: Array<'plunder' | 'skim' | 'leave'> = [];
+    const modal = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: (choice) => chosen.push(choice),
+    });
+
+    try {
+      const dialog = activeDom.host.findByClass('nc-vault-card')!;
+      const subtitleEl = activeDom.host.findByClass('nc-vault-subtitle')!;
+      const optionsWrap = activeDom.host.findByClass('nc-vault-options')!;
+      const adviceEl = activeDom.host.findByClass('nc-vault-advice')!;
+
+      expect(adviceEl, 'Missing .nc-vault-advice element').not.toBeNull();
+      expect(adviceEl.tagName).toBe('P');
+      expect(adviceEl.hidden).toBe(true);
+      expect(adviceEl.textContent).toBe('');
+      expect(adviceEl.parentNode).toBe(dialog);
+      expect(dialog.children.indexOf(adviceEl)).toBeGreaterThan(dialog.children.indexOf(subtitleEl));
+      expect(dialog.children.indexOf(adviceEl)).toBeLessThan(dialog.children.indexOf(optionsWrap));
+
+      // Guarded inline styles using Nightcodex tokens (>=12px, zero blur, zero #000/#fff)
+      expect(adviceEl.style).toMatchObject({
+        fontSize: 'var(--nc-fs-xs)',
+        lineHeight: '1.4',
+        margin: '4px 0 0',
+        padding: '5px 9px',
+        borderRadius: '5px',
+        color: 'var(--nc-amber-bright)',
+        background: 'rgba(212, 168, 83, 0.08)',
+        border: '1px solid rgba(212, 168, 83, 0.28)',
+      });
+
+      const stringifySpy = vi.spyOn(JSON, 'stringify');
+
+      // Open with nearby enemies
+      modal.update(BASE_VAULT_PROMPT);
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toBe(resolveVaultDecisionAdvice(BASE_VAULT_PROMPT));
+      assertCleanAdviceCopy(adviceEl.textContent, 'live vault danger');
+
+      // Zero DOM writes on unchanged update()
+      const plunderBtnBefore = activeDom.host.findByClass('nc-vault-option--plunder')!;
+      const backdrop = activeDom.host.findByClass('nc-vault-backdrop')!;
+      backdrop.resetWriteCounters();
+      modal.update({ ...BASE_VAULT_PROMPT });
+      expect(activeDom.host.findByClass('nc-vault-option--plunder')).toBe(plunderBtnBefore);
+      expect(adviceEl.textWriteCount).toBe(0);
+      expect(adviceEl.hiddenWriteCount).toBe(0);
+      expect(backdrop.hiddenWriteCount).toBe(0);
+      expect(optionsWrap.replaceChildrenCount).toBe(0);
+      expect(stringifySpy).not.toHaveBeenCalled();
+
+      // Switch to calm high-tier grab
+      const calmHighPrompt: VaultPromptView = { ...BASE_VAULT_PROMPT, nearbyAlertableCount: 0 };
+      modal.update(calmHighPrompt);
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toBe(resolveVaultDecisionAdvice(calmHighPrompt));
+
+      // Keyboard shortcuts [1] / [2] / [0] / [S] / [Esc] remain intact
+      activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      activeDom.dispatchWindowKeyDown({ code: 'Digit2', key: '2' });
+      activeDom.dispatchWindowKeyDown({ code: 'Digit0', key: '0' });
+      activeDom.dispatchWindowKeyDown({ code: 'KeyS', key: 's' });
+      activeDom.dispatchWindowKeyDown({ code: 'Escape', key: 'Escape' });
+      expect(chosen).toEqual(['plunder', 'skim', 'leave', 'leave', 'leave']);
+
+      // update(null) clears and hides adviceEl + restores focus
+      modal.update(null);
+      expect(modal.isOpen()).toBe(false);
+      expect(adviceEl.hidden).toBe(true);
+      expect(adviceEl.textContent).toBe('');
+      expect(activeDom.doc.activeElement).toBe(opener);
+
+      // Re-open then destroy() clears & hides adviceEl + cleans listeners + restores focus
+      modal.update({
+        ...BASE_VAULT_PROMPT,
+        hasUnownedHighTierRelic: false,
+        hasUnownedCommonRelic: false,
+      });
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toContain('可选遗物已收齐');
+      modal.destroy();
+      expect(modal.isOpen()).toBe(false);
+      expect(adviceEl.hidden).toBe(true);
+      expect(adviceEl.textContent).toBe('');
+      expect(activeDom.windowListeners).toHaveLength(0);
+      expect(activeDom.doc.activeElement).toBe(opener);
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('survives style:undefined mocks, non-object/array/primitive updates, and extreme numeric values (NaN/Infinity/-5/1e25) with floor & nearbyAlertableCount capped at 99 and zero NaN/1e+25 leaks', () => {
+    activeDom = installFakeDom({ omitStyle: true });
+    const opener = new FakeElement('button');
+    activeDom.host.appendChild(opener);
+    opener.focus();
+
+    const modal = mountVaultOfferModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    try {
+      const adviceEl = activeDom.host.findByClass('nc-vault-advice')!;
+      const titleEl = activeDom.host.findByClass('nc-vault-title')!;
+      const metaEl = activeDom.host.findByClass('nc-vault-meta')!;
+      const cardEl = activeDom.host.findByClass('nc-vault-card')!;
+
+      // Extreme huge values (1e25) -> floor & nearby capped to 99, zero scientific notation anywhere
+      expect(() =>
+        modal.update({
+          ...BASE_VAULT_PROMPT,
+          vaultId: 'vault_huge_1e25',
+          floor: 1e25,
+          floorHostility: 1e25,
+          plunderHostilityAfter: 1e25,
+          alertRadius: 1e25,
+          nearbyAlertableCount: 1e25,
+          plunderFallbackTotalHeal: 1e25,
+          skimFallbackHeal: 1e25,
+        }),
+      ).not.toThrow();
+      expect(titleEl.textContent).toBe('第 99 层 · 藏器宝库');
+      expect(adviceEl.textContent).toContain('周边 99 处异兽追击');
+      expect(metaEl.textContent).toContain('99 只');
+      expect(cardEl.textContent).not.toMatch(/1e\+\d+/i);
+      expect(cardEl.textContent).not.toContain('NaN');
+      expect(cardEl.textContent).not.toContain('Infinity');
+
+      // NaN / Infinity / -5 -> floor clamped to 1, nearby clamped to 0, zero NaN/Infinity leaks
+      for (const badNum of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -5]) {
+        expect(() =>
+          modal.update({
+            ...BASE_VAULT_PROMPT,
+            vaultId: `vault_bad_${String(badNum)}`,
+            floor: badNum,
+            floorHostility: badNum,
+            plunderHostilityAfter: badNum,
+            alertRadius: badNum,
+            nearbyAlertableCount: badNum,
+            plunderFallbackTotalHeal: badNum,
+            skimFallbackHeal: badNum,
+          }),
+        ).not.toThrow();
+        expect(titleEl.textContent).toBe('第 1 层 · 藏器宝库');
+        expect(adviceEl.textContent).toContain('周边暂无异兽会被惊动');
+        expect(cardEl.textContent).not.toContain('NaN');
+        expect(cardEl.textContent).not.toContain('Infinity');
+        expect(cardEl.textContent).not.toMatch(/1e\+\d+/i);
+      }
+
+      // Non-object / array / primitive updates close cleanly without throwing and clear adviceEl
+      for (const badPrompt of [undefined, [], 'bad', 42, false, null]) {
+        modal.update(BASE_VAULT_PROMPT);
+        expect(modal.isOpen()).toBe(true);
+        expect(() => modal.update(badPrompt as unknown as VaultPromptView | null)).not.toThrow();
+        expect(modal.isOpen()).toBe(false);
+        expect(adviceEl.hidden).toBe(true);
+        expect(adviceEl.textContent).toBe('');
+        expect(activeDom.doc.activeElement).toBe(opener);
+      }
+    } finally {
+      modal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 3. Static Source Hygiene & Strict Boundary Guardrails
+// =============================================================================
+
+describe('W5 Source Hygiene Guardrails', () => {
+  it('enforces zero forbidden terms, zero slang, zero false Option B claims, zero Math.random/JSON.stringify/innerHTML/blur/#000/#fff in both modal files', () => {
+    for (const relPath of ['src/ui/altarOfferModal.ts', 'src/ui/vaultOfferModal.ts'] as const) {
+      const src = readWorkspaceFile(relPath);
+      expect(findForbiddenTerm(src), `${relPath} forbidden term`).toBeNull();
+      expect(src, `${relPath} slang`).not.toMatch(SLANG_RE);
+      expect(src, `${relPath} false Option B HP claim`).not.toMatch(FALSE_OPTION_B_HP_RE);
+      expect(src, `${relPath} Math.random`).not.toContain('Math.' + 'random');
+      expect(src, `${relPath} JSON.stringify`).not.toContain('JSON.' + 'stringify');
+      expect(src, `${relPath} innerHTML`).not.toContain('inner' + 'HTML');
+      expect(src, `${relPath} CSS blur`).not.toMatch(/(?:backdrop-)?filter[^;\n]*blur\s*\(/i);
+      expect(src, `${relPath} CSS blur value`).not.toMatch(/(?<!\.)\bblur\s*\(\s*\d/i);
+      expect(src, `${relPath} pure black/white hex`).not.toMatch(/#(?:000|fff|000000|ffffff)\b/i);
+      expect(src, `${relPath} Western star`).not.toContain('★');
+    }
+  });
+});
