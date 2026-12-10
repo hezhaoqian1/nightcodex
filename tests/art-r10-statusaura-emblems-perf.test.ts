@@ -1,0 +1,846 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  disposeEmblemCaches,
+  drawClanEmblem,
+  drawElementEmblem,
+  drawRelicCategoryEmblem,
+  drawRoomMarker,
+  drawStatusGlyph,
+  getEmblemCacheStats,
+} from '../src/render/emblems';
+import * as paletteModule from '../src/render/palette';
+import { hexToRgb, PALETTE } from '../src/render/palette';
+import {
+  drawUnitStatusAuras,
+  type UnitStatusAuraInput,
+} from '../src/render/statusAura';
+import type { StatusEffectView, UnitClanTelemetryView } from '../src/ui/viewModel';
+
+// =============================================================================
+// Shared Canvas2D Recorders & Helpers
+// =============================================================================
+
+interface RecordedAuraPaint {
+  readonly kind: 'fill' | 'stroke';
+  readonly style: string;
+  readonly globalAlpha: number;
+  readonly lineDash: readonly number[];
+  readonly pointCount: number;
+  readonly closed: boolean;
+  readonly arcCount: number;
+  readonly ellipseCount: number;
+}
+
+interface AuraRecorder {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly paints: RecordedAuraPaint[];
+  readonly assignedStyles: string[];
+  readonly invalidAlphaWrites: number[];
+  readonly getSaveDepth: () => number;
+  readonly getLineDash: () => readonly number[];
+  readonly reset: () => void;
+}
+
+function parseStyleAlpha(style: string): number {
+  const m = /^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)$/i.exec(style.trim());
+  return m !== null ? Number(m[1]) : 1;
+}
+
+function matchesHexRgb(style: string, hex: string): boolean {
+  const s = style.trim().toLowerCase();
+  if (s === hex.toLowerCase()) {
+    return true;
+  }
+  const { r, g, b } = hexToRgb(hex);
+  const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*[0-9.]+)?\s*\)$/i.exec(s);
+  return m !== null && Number(m[1]) === r && Number(m[2]) === g && Number(m[3]) === b;
+}
+
+function createAuraRecorder(options?: {
+  readonly initialAlpha?: number;
+  readonly restoreAlpha?: boolean;
+  readonly restoreDash?: boolean;
+  readonly omitGlobalAlpha?: boolean;
+  readonly throwOnGlobalAlphaGet?: boolean;
+  readonly throwOnGlobalAlphaSet?: boolean;
+  readonly throwOnStrokeIndex?: number;
+}): AuraRecorder {
+  const paints: RecordedAuraPaint[] = [];
+  const assignedStyles: string[] = [];
+  const invalidAlphaWrites: number[] = [];
+
+  const restoreAlpha = options?.restoreAlpha ?? true;
+  const restoreDash = options?.restoreDash ?? true;
+  let saveDepth = 0;
+  let globalAlpha = options?.initialAlpha ?? 1;
+  let fillStyle = PALETTE.inkDeep as string;
+  let strokeStyle = PALETTE.inkDeep as string;
+  let lineWidth = 1;
+  let lineCap = 'butt';
+  let lineJoin = 'miter';
+  let miterLimit = 10;
+  let lineDash: number[] = [];
+  let lineDashOffset = 0;
+  let strokeCounter = 0;
+
+  let curPoints = 0;
+  let curClosed = false;
+  let curArcs = 0;
+  let curEllipses = 0;
+
+  const stack: Array<{
+    globalAlpha: number;
+    fillStyle: string;
+    strokeStyle: string;
+    lineWidth: number;
+    lineCap: string;
+    lineJoin: string;
+    miterLimit: number;
+    lineDash: number[];
+    lineDashOffset: number;
+  }> = [];
+
+  const raw: Record<string, unknown> = {
+    get fillStyle() {
+      return fillStyle;
+    },
+    set fillStyle(v: string) {
+      fillStyle = v;
+      assignedStyles.push(v);
+    },
+    get strokeStyle() {
+      return strokeStyle;
+    },
+    set strokeStyle(v: string) {
+      strokeStyle = v;
+      assignedStyles.push(v);
+    },
+    get lineWidth() {
+      return lineWidth;
+    },
+    set lineWidth(v: number) {
+      lineWidth = v;
+    },
+    get lineCap() {
+      return lineCap;
+    },
+    set lineCap(v: string) {
+      lineCap = v;
+    },
+    get lineJoin() {
+      return lineJoin;
+    },
+    set lineJoin(v: string) {
+      lineJoin = v;
+    },
+    get miterLimit() {
+      return miterLimit;
+    },
+    set miterLimit(v: number) {
+      miterLimit = v;
+    },
+    get lineDashOffset() {
+      return lineDashOffset;
+    },
+    set lineDashOffset(v: number) {
+      lineDashOffset = v;
+    },
+    save() {
+      saveDepth += 1;
+      stack.push({
+        globalAlpha,
+        fillStyle,
+        strokeStyle,
+        lineWidth,
+        lineCap,
+        lineJoin,
+        miterLimit,
+        lineDash: lineDash.slice(),
+        lineDashOffset,
+      });
+    },
+    restore() {
+      saveDepth -= 1;
+      const top = stack.pop();
+      if (top) {
+        if (restoreAlpha) globalAlpha = top.globalAlpha;
+        fillStyle = top.fillStyle;
+        strokeStyle = top.strokeStyle;
+        lineWidth = top.lineWidth;
+        lineCap = top.lineCap;
+        lineJoin = top.lineJoin;
+        miterLimit = top.miterLimit;
+        if (restoreDash) lineDash = top.lineDash;
+        lineDashOffset = top.lineDashOffset;
+      }
+    },
+    setLineDash(segs: number[]) {
+      lineDash = Array.isArray(segs) ? segs.slice() : [];
+    },
+    getLineDash() {
+      return lineDash.slice();
+    },
+    beginPath() {
+      curPoints = 0;
+      curClosed = false;
+      curArcs = 0;
+      curEllipses = 0;
+    },
+    closePath() {
+      curClosed = true;
+    },
+    moveTo() {
+      curPoints += 1;
+    },
+    lineTo() {
+      curPoints += 1;
+    },
+    quadraticCurveTo() {
+      curPoints += 1;
+    },
+    arc() {
+      curArcs += 1;
+    },
+    ellipse() {
+      curEllipses += 1;
+    },
+    fill() {
+      paints.push({
+        kind: 'fill',
+        style: fillStyle,
+        globalAlpha,
+        lineDash: lineDash.slice(),
+        pointCount: curPoints,
+        closed: curClosed,
+        arcCount: curArcs,
+        ellipseCount: curEllipses,
+      });
+    },
+    stroke() {
+      strokeCounter += 1;
+      if (
+        options?.throwOnStrokeIndex !== undefined &&
+        strokeCounter === options.throwOnStrokeIndex
+      ) {
+        throw new Error(`simulated stroke throw #${strokeCounter}`);
+      }
+      paints.push({
+        kind: 'stroke',
+        style: strokeStyle,
+        globalAlpha,
+        lineDash: lineDash.slice(),
+        pointCount: curPoints,
+        closed: curClosed,
+        arcCount: curArcs,
+        ellipseCount: curEllipses,
+      });
+    },
+  };
+
+  if (!options?.omitGlobalAlpha) {
+    Object.defineProperty(raw, 'globalAlpha', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (options?.throwOnGlobalAlphaGet) {
+          throw new Error('globalAlpha getter unavailable');
+        }
+        return globalAlpha;
+      },
+      set(v: number) {
+        if (options?.throwOnGlobalAlphaSet) {
+          throw new Error('globalAlpha setter read-only');
+        }
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1) {
+          invalidAlphaWrites.push(v);
+        }
+        globalAlpha = v;
+      },
+    });
+  }
+
+  return {
+    ctx: raw as unknown as CanvasRenderingContext2D,
+    paints,
+    assignedStyles,
+    invalidAlphaWrites,
+    getSaveDepth: () => saveDepth,
+    getLineDash: () => lineDash.slice(),
+    reset: () => {
+      paints.length = 0;
+      assignedStyles.length = 0;
+      invalidAlphaWrites.length = 0;
+      strokeCounter = 0;
+    },
+  };
+}
+
+const ZERO_TELEMETRY: UnitClanTelemetryView = {
+  corrodeStacks: 0,
+  corrodeDefShred: 0,
+  corrodeEotDamage: 0,
+  sealStacks: 0,
+  sealSlow: 0,
+  echoStacks: 0,
+  pendingEcho: 0,
+  emberStacks: 0,
+  emberBonusPct: 0,
+};
+
+function makeStatus(id: string, stacks = 1): StatusEffectView {
+  return {
+    id,
+    shortLabel: id,
+    stacks,
+    duration: 2,
+    tone: id === 'corrode' || id === 'seal' || id === 'echo' || id === 'ember' ? id : 'debuff',
+  };
+}
+
+function makeAllStatusesAuraInput(overrides: Partial<UnitStatusAuraInput> = {}): UnitStatusAuraInput {
+  return {
+    x: 420,
+    y: 320,
+    plinthX: 420,
+    plinthY: 320 + 128 * 0.37,
+    size: 128,
+    isFront: true,
+    shield: 35,
+    hp: 18,
+    maxHp: 100,
+    weakness: 3,
+    clanTelemetry: {
+      ...ZERO_TELEMETRY,
+      corrodeStacks: 3,
+      corrodeDefShred: 4,
+      corrodeEotDamage: 9,
+      sealStacks: 4,
+      sealSlow: 2,
+      echoStacks: 2,
+      pendingEcho: 12,
+      emberStacks: 3,
+      emberBonusPct: 24,
+    },
+    statuses: [makeStatus('vulnerable', 2), makeStatus('charge_lock', 1)],
+    animTimeSec: 0,
+    reducedMotion: false,
+    reducedStimulus: false,
+    ...overrides,
+  };
+}
+
+// =============================================================================
+// Emblems Mock Canvas2D & OffscreenCanvas Harness
+// =============================================================================
+
+interface MockEmblemCtxRecord {
+  readonly ctx: CanvasRenderingContext2D;
+  readonly paintOps: string[];
+  readonly drawImageSuccesses: unknown[];
+  readonly getDrawImageAttempts: () => number;
+  readonly getSaveDepth: () => number;
+  readonly setThrowOnDrawImage: (flag: boolean) => void;
+  readonly reset: () => void;
+}
+
+function createMockEmblemCtx(options?: {
+  throwOnDrawImage?: boolean;
+  throwOnBeginPath?: boolean;
+}): MockEmblemCtxRecord {
+  const paintOps: string[] = [];
+  const drawImageSuccesses: unknown[] = [];
+  let drawImageAttempts = 0;
+  let saveDepth = 0;
+  let throwOnDrawImage = options?.throwOnDrawImage === true;
+
+  const raw: Record<string, unknown> = {
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    miterLimit: 10,
+    save() {
+      saveDepth += 1;
+    },
+    restore() {
+      saveDepth -= 1;
+    },
+    translate() {},
+    scale() {},
+    setLineDash() {},
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    beginPath() {
+      if (options?.throwOnBeginPath) {
+        throw new Error('offscreen beginPath failed');
+      }
+    },
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {},
+    bezierCurveTo() {},
+    arc() {},
+    fill() {
+      paintOps.push('fill');
+    },
+    stroke() {
+      paintOps.push('stroke');
+    },
+    fillRect() {
+      paintOps.push('fillRect');
+    },
+    strokeRect() {
+      paintOps.push('strokeRect');
+    },
+    drawImage(img: unknown) {
+      drawImageAttempts += 1;
+      if (throwOnDrawImage) {
+        throw new Error('target ctx drawImage failed (detached canvas)');
+      }
+      drawImageSuccesses.push(img);
+    },
+  };
+
+  return {
+    ctx: raw as unknown as CanvasRenderingContext2D,
+    paintOps,
+    drawImageSuccesses,
+    getDrawImageAttempts: () => drawImageAttempts,
+    getSaveDepth: () => saveDepth,
+    setThrowOnDrawImage: (flag: boolean) => {
+      throwOnDrawImage = flag;
+    },
+    reset: () => {
+      paintOps.length = 0;
+      drawImageSuccesses.length = 0;
+      drawImageAttempts = 0;
+    },
+  };
+}
+
+interface OffscreenHarness {
+  readonly created: Array<{ width: number; height: number }>;
+  setThrowOnConstruct(flag: boolean): void;
+  setReturnNullContext(flag: boolean): void;
+  setThrowOnOffscreenBeginPath(flag: boolean): void;
+  restore(): void;
+}
+
+function installOffscreenHarness(): OffscreenHarness {
+  const prevDesc = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+  const created: Array<{ width: number; height: number }> = [];
+  let throwOnConstruct = false;
+  let returnNullContext = false;
+  let throwOnOffscreenBeginPath = false;
+
+  class StubOffscreenCanvas {
+    public width: number;
+    public height: number;
+    private readonly offRec: MockEmblemCtxRecord;
+
+    constructor(w: number, h: number) {
+      if (throwOnConstruct) {
+        throw new Error('OffscreenCanvas constructor failed');
+      }
+      this.width = w;
+      this.height = h;
+      this.offRec = createMockEmblemCtx({ throwOnBeginPath: throwOnOffscreenBeginPath });
+      created.push(this);
+    }
+
+    getContext(type: string): CanvasRenderingContext2D | null {
+      if (type !== '2d' || returnNullContext) {
+        return null;
+      }
+      return this.offRec.ctx;
+    }
+  }
+
+  Object.defineProperty(globalThis, 'OffscreenCanvas', {
+    configurable: true,
+    writable: true,
+    value: StubOffscreenCanvas,
+  });
+
+  return {
+    created,
+    setThrowOnConstruct(flag: boolean) {
+      throwOnConstruct = flag;
+    },
+    setReturnNullContext(flag: boolean) {
+      returnNullContext = flag;
+    },
+    setThrowOnOffscreenBeginPath(flag: boolean) {
+      throwOnOffscreenBeginPath = flag;
+    },
+    restore() {
+      if (prevDesc === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+      } else {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevDesc);
+      }
+    },
+  };
+}
+
+let activeOffscreen: OffscreenHarness | null = null;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  disposeEmblemCaches();
+  if (activeOffscreen !== null) {
+    activeOffscreen.restore();
+    activeOffscreen = null;
+  }
+});
+
+// =============================================================================
+// 1. [UI-AUD-5afcbf7e-5][P1][性能] statusAura.ts zero per-frame withAlpha churn
+// =============================================================================
+
+describe('[UI-AUD-5afcbf7e-5][P1][性能] statusAura.ts zero per-frame animated withAlpha / rgba string churn', () => {
+  it('draws drawShieldBarrierUnderlay outer/inner hex strokes with constant PALETTE tokens + globalAlpha (0 Map.prototype.set, 0 rgba string churn across 120 animated frames) and exact composited alpha parity', () => {
+    const shield = 35;
+    const maxHp = 100;
+    const strength = Math.min(1, Math.max(0.2, shield / (maxHp * 0.45)));
+    const baseInput: UnitStatusAuraInput = {
+      x: 420,
+      y: 320,
+      plinthX: 420,
+      plinthY: 320 + 128 * 0.37,
+      size: 128,
+      isFront: true,
+      shield,
+      maxHp,
+      weakness: 0,
+      animTimeSec: 0,
+      reducedMotion: false,
+      reducedStimulus: false,
+      layer: 'underlay',
+    };
+
+    // Frame 0 warmup
+    const warmupRec = createAuraRecorder({ initialAlpha: 0.65, restoreAlpha: false });
+    drawUnitStatusAuras(warmupRec.ctx, baseInput);
+    expect(warmupRec.getSaveDepth()).toBe(0);
+    expect(warmupRec.ctx.globalAlpha).toBeCloseTo(0.65, 6);
+    const warmupStyles = new Set(warmupRec.assignedStyles);
+    expect(warmupStyles.size).toBeGreaterThan(0);
+
+    // Steady-state 120 animated frames (elapsedSec = i * 0.017)
+    const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+    const seenOuterAlphas = new Set<number>();
+    const newStylesAfterWarmup = new Set<string>();
+    const rec = createAuraRecorder({ initialAlpha: 0.65, restoreAlpha: false });
+
+    for (let frame = 1; frame <= 120; frame += 1) {
+      const animTimeSec = frame * 0.017;
+      rec.reset();
+      drawUnitStatusAuras(rec.ctx, { ...baseInput, animTimeSec });
+
+      expect(rec.getSaveDepth()).toBe(0);
+      expect(rec.invalidAlphaWrites).toEqual([]);
+      expect(rec.ctx.globalAlpha).toBeCloseTo(0.65, 6);
+      expect(rec.getLineDash()).toEqual([]);
+
+      for (const s of rec.assignedStyles) {
+        if (!warmupStyles.has(s)) {
+          newStylesAfterWarmup.add(s);
+        }
+      }
+
+      // Outer solid hex stroke uses exact constant PALETTE.elWater + exact composited alpha
+      const outerStroke = rec.paints.find(
+        (p) =>
+          p.kind === 'stroke' &&
+          p.closed &&
+          p.pointCount === 6 &&
+          p.lineDash.length === 0 &&
+          matchesHexRgb(p.style, PALETTE.elWater),
+      );
+      expect(outerStroke).toBeDefined();
+      expect(outerStroke!.style).toBe(PALETTE.elWater);
+
+      const shimmer = 0.5 + 0.5 * Math.sin(animTimeSec * 2.6);
+      const expectedOuterAlpha = 0.65 * (0.64 + strength * 0.26 + shimmer * 0.06);
+      const actualOuterAlpha = parseStyleAlpha(outerStroke!.style) * outerStroke!.globalAlpha;
+      expect(actualOuterAlpha).toBeCloseTo(expectedOuterAlpha, 5);
+      seenOuterAlphas.add(Math.round(actualOuterAlpha * 1000));
+
+      // Inner dashed hex stroke uses exact constant PALETTE.jadeBright + exact composited alpha
+      const innerStroke = rec.paints.find(
+        (p) =>
+          p.kind === 'stroke' &&
+          p.closed &&
+          p.pointCount === 6 &&
+          p.lineDash.length > 0 &&
+          matchesHexRgb(p.style, PALETTE.jadeBright),
+      );
+      expect(innerStroke).toBeDefined();
+      expect(innerStroke!.style).toBe(PALETTE.jadeBright);
+      const expectedInnerAlpha = 0.65 * (0.34 + strength * 0.22 + shimmer * 0.1);
+      const actualInnerAlpha = parseStyleAlpha(innerStroke!.style) * innerStroke!.globalAlpha;
+      expect(actualInnerAlpha).toBeCloseTo(expectedInnerAlpha, 5);
+    }
+
+    expect(mapSetSpy).toHaveBeenCalledTimes(0);
+    expect(newStylesAfterWarmup.size).toBe(0);
+    // Shimmer still genuinely animates via globalAlpha (not frozen!)
+    expect(seenOuterAlphas.size).toBeGreaterThan(10);
+  });
+
+  it('produces 0 Map.prototype.set and 0 distinct rgba(...) string churn across 120 animated frames of full underlay + overlay (all 8 statuses + Low-HP Crisis)', () => {
+    const baseInput = makeAllStatusesAuraInput({ animTimeSec: 0 });
+
+    // Warmup frame 0 for underlay & overlay
+    const warmUnder = createAuraRecorder({ initialAlpha: 0.72, restoreAlpha: false });
+    const warmOver = createAuraRecorder({ initialAlpha: 0.72, restoreAlpha: false });
+    drawUnitStatusAuras(warmUnder.ctx, { ...baseInput, layer: 'underlay' });
+    drawUnitStatusAuras(warmOver.ctx, { ...baseInput, layer: 'overlay' });
+    expect(warmUnder.getSaveDepth()).toBe(0);
+    expect(warmOver.getSaveDepth()).toBe(0);
+    expect(warmUnder.ctx.globalAlpha).toBeCloseTo(0.72, 6);
+    expect(warmOver.ctx.globalAlpha).toBeCloseTo(0.72, 6);
+
+    const warmupUnderStyles = new Set(warmUnder.assignedStyles);
+    const warmupOverStyles = new Set(warmOver.assignedStyles);
+
+    const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+    const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+    const newUnderStyles = new Set<string>();
+    const newOverStyles = new Set<string>();
+
+    const underRec = createAuraRecorder({ initialAlpha: 0.72, restoreAlpha: false });
+    const overRec = createAuraRecorder({ initialAlpha: 0.72, restoreAlpha: false });
+
+    for (let frame = 1; frame <= 120; frame += 1) {
+      const animTimeSec = frame * 0.017;
+      underRec.reset();
+      overRec.reset();
+
+      drawUnitStatusAuras(underRec.ctx, { ...baseInput, animTimeSec, layer: 'underlay' });
+      drawUnitStatusAuras(overRec.ctx, { ...baseInput, animTimeSec, layer: 'overlay' });
+
+      expect(underRec.getSaveDepth()).toBe(0);
+      expect(overRec.getSaveDepth()).toBe(0);
+      expect(underRec.invalidAlphaWrites).toEqual([]);
+      expect(overRec.invalidAlphaWrites).toEqual([]);
+      expect(underRec.ctx.globalAlpha).toBeCloseTo(0.72, 6);
+      expect(overRec.ctx.globalAlpha).toBeCloseTo(0.72, 6);
+      expect(underRec.getLineDash()).toEqual([]);
+      expect(overRec.getLineDash()).toEqual([]);
+
+      for (const s of underRec.assignedStyles) {
+        if (!warmupUnderStyles.has(s)) newUnderStyles.add(s);
+      }
+      for (const s of overRec.assignedStyles) {
+        if (!warmupOverStyles.has(s)) newOverStyles.add(s);
+      }
+    }
+
+    expect(mapSetSpy).toHaveBeenCalledTimes(0);
+    expect(newUnderStyles.size).toBe(0);
+    expect(newOverStyles.size).toBe(0);
+    // Strictly ZERO runtime withAlpha() calls across all 120 animated frames of BOTH underlay & overlay!
+    expect(withAlphaSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('sanitizes non-finite, negative, omitted, and throwing ctx.globalAlpha cleanly and restores globalAlpha & lineDash on mid-draw throws', () => {
+    const input = makeAllStatusesAuraInput({ animTimeSec: 0.63 });
+
+    // Non-finite / negative / out-of-range / omitted / throwing globalAlpha contexts
+    const edgeContexts = [
+      { label: 'NaN globalAlpha', rec: createAuraRecorder({ initialAlpha: Number.NaN }) },
+      { label: 'Infinity globalAlpha', rec: createAuraRecorder({ initialAlpha: Number.POSITIVE_INFINITY }) },
+      { label: 'negative globalAlpha', rec: createAuraRecorder({ initialAlpha: -0.4 }) },
+      { label: '> 1 globalAlpha', rec: createAuraRecorder({ initialAlpha: 2.5 }) },
+      { label: 'omitted globalAlpha', rec: createAuraRecorder({ omitGlobalAlpha: true }) },
+      { label: 'throwing globalAlpha getter', rec: createAuraRecorder({ throwOnGlobalAlphaGet: true }) },
+      { label: 'throwing globalAlpha setter', rec: createAuraRecorder({ throwOnGlobalAlphaSet: true }) },
+    ] as const;
+
+    for (const { label, rec } of edgeContexts) {
+      expect(() => drawUnitStatusAuras(rec.ctx, { ...input, layer: 'all' }), label).not.toThrow();
+      expect(rec.getSaveDepth(), `${label}: saveDepth`).toBe(0);
+      expect(rec.invalidAlphaWrites, `${label}: invalid alpha writes`).toEqual([]);
+      expect(rec.paints.length, `${label}: rendered paints`).toBeGreaterThan(20);
+      expect(rec.getLineDash(), `${label}: lineDash reset`).toEqual([]);
+    }
+
+    // Mid-draw stroke throw inside drawShieldBarrierUnderlay (stroke #2 = inner dashed hex)
+    // must restore globalAlpha AND lineDash AND unwind ctx.save() even with restoreAlpha/restoreDash=false
+    const throwRec = createAuraRecorder({
+      initialAlpha: 0.55,
+      restoreAlpha: false,
+      restoreDash: false,
+      throwOnStrokeIndex: 2,
+    });
+    expect(() =>
+      drawUnitStatusAuras(throwRec.ctx, {
+        ...input,
+        hp: 100,
+        weakness: 0,
+        statuses: [],
+        clanTelemetry: ZERO_TELEMETRY,
+        layer: 'underlay',
+      }),
+    ).toThrow('simulated stroke throw #2');
+    expect(throwRec.getSaveDepth()).toBe(0);
+    expect(throwRec.ctx.globalAlpha).toBeCloseTo(0.55, 6);
+    expect(throwRec.getLineDash()).toEqual([]);
+  });
+});
+
+// =============================================================================
+// 2. [UI-AUD-5afcbf7e-6][P1][性能] emblems.ts per-target-ctx drawImage isolation
+// =============================================================================
+
+describe('[UI-AUD-5afcbf7e-6][P1][性能] emblems.ts isolates target-ctx drawImage failures from global OffscreenCanvas breaker', () => {
+  it('latches one broken target ctxA after <= 5 throwing drawImage calls on cache misses while keeping healthy ctxB fully bitmap-cached (hit rate > 0%, 0 global breaker trip)', () => {
+    activeOffscreen = installOffscreenHarness();
+
+    const ctxA = createMockEmblemCtx({ throwOnDrawImage: true });
+    const ctxB = createMockEmblemCtx();
+
+    // Call draw*Emblem 10 times on broken ctxA across distinct keys (all cache misses)
+    for (let i = 0; i < 10; i += 1) {
+      const hex = `#${(0x334455 + i * 0x010203).toString(16).padStart(6, '0').slice(0, 6)}`;
+      expect(() => drawClanEmblem(ctxA.ctx, 'corrode', 32, 32, 24, { color: hex })).not.toThrow();
+      expect(ctxA.getSaveDepth()).toBe(0);
+    }
+
+    // ctxA trips its isolated per-ctx latch at <= 5 attempts and falls back cleanly to vector on all 10 calls
+    expect(ctxA.getDrawImageAttempts()).toBe(5);
+    expect(ctxA.drawImageSuccesses.length).toBe(0);
+    expect(ctxA.paintOps.length).toBeGreaterThan(0);
+    expect(activeOffscreen.created.length).toBe(5);
+    for (const c of activeOffscreen.created) {
+      expect(c.width).toBe(0);
+      expect(c.height).toBe(0);
+    }
+
+    // Immediately drawing on healthy ctxB MUST still use OffscreenCanvas bitmap cache (zero global breaker trip!)
+    drawElementEmblem(ctxB.ctx, 'water', 32, 32, 24); // miss -> bake + blit
+    drawElementEmblem(ctxB.ctx, 'water', 32, 32, 24); // hit -> cached blit
+    drawElementEmblem(ctxB.ctx, 'water', 64, 32, 24); // hit -> cached blit
+
+    expect(ctxB.drawImageSuccesses.length).toBe(3);
+    expect(ctxB.paintOps.length).toBe(0);
+    expect(ctxB.getSaveDepth()).toBe(0);
+
+    const stats = getEmblemCacheStats();
+    expect(stats.size).toBe(1);
+    expect(stats.misses).toBe(1);
+    expect(stats.hits).toBe(2);
+    expect(stats.hits / (stats.hits + stats.misses)).toBeGreaterThan(0);
+
+    // Calling ctxA again afterwards stays latched (0 new drawImage attempts, 0 new OffscreenCanvas allocations)
+    const attemptsBeforeRetryA = ctxA.getDrawImageAttempts();
+    const createdBeforeRetryA = activeOffscreen.created.length;
+    drawRoomMarker(ctxA.ctx, 'boss', 32, 32, 24);
+    expect(ctxA.getDrawImageAttempts()).toBe(attemptsBeforeRetryA);
+    expect(activeOffscreen.created.length).toBe(createdBeforeRetryA);
+    expect(ctxA.getSaveDepth()).toBe(0);
+  });
+
+  it('latches broken ctxA after <= 5 cache-hit drawImage throws, resets per-ctx counter on drawImage success, and clears on disposeEmblemCaches()', () => {
+    activeOffscreen = installOffscreenHarness();
+
+    const ctxA = createMockEmblemCtx({ throwOnDrawImage: true });
+    const ctxB = createMockEmblemCtx();
+
+    // Warm cache with healthy ctxB
+    drawStatusGlyph(ctxB.ctx, 'shield', 32, 32, 24);
+    expect(getEmblemCacheStats().size).toBe(1);
+    expect(getEmblemCacheStats().misses).toBe(1);
+
+    // 10 throwing cache-hit calls on ctxA -> ctxA latches at 5 attempts without poisoning cache stats or ctxB
+    for (let i = 0; i < 10; i += 1) {
+      expect(() => drawStatusGlyph(ctxA.ctx, 'shield', 32, 32, 24)).not.toThrow();
+    }
+    expect(ctxA.getDrawImageAttempts()).toBe(5);
+    expect(ctxA.drawImageSuccesses.length).toBe(0);
+    expect(ctxA.paintOps.length).toBeGreaterThan(0);
+    expect(getEmblemCacheStats().hits).toBe(0);
+
+    // Healthy ctxB still gets immediate cache hit
+    drawStatusGlyph(ctxB.ctx, 'shield', 32, 32, 24);
+    expect(ctxB.drawImageSuccesses.length).toBe(2);
+    expect(getEmblemCacheStats().hits).toBe(1);
+
+    // Transient recovery on ctxC: 4 consecutive drawImage throws + 1 success resets ctxC counter
+    const ctxC = createMockEmblemCtx({ throwOnDrawImage: true });
+    for (let i = 0; i < 4; i += 1) {
+      drawStatusGlyph(ctxC.ctx, 'shield', 32, 32, 24);
+    }
+    expect(ctxC.getDrawImageAttempts()).toBe(4);
+    ctxC.setThrowOnDrawImage(false);
+    drawStatusGlyph(ctxC.ctx, 'shield', 32, 32, 24);
+    expect(ctxC.drawImageSuccesses.length).toBe(1);
+
+    // Another 4 throws + 1 success still recovers without tripping latch
+    ctxC.setThrowOnDrawImage(true);
+    for (let i = 0; i < 4; i += 1) {
+      drawStatusGlyph(ctxC.ctx, 'shield', 32, 32, 24);
+    }
+    ctxC.setThrowOnDrawImage(false);
+    drawStatusGlyph(ctxC.ctx, 'shield', 32, 32, 24);
+    expect(ctxC.drawImageSuccesses.length).toBe(2);
+
+    // disposeEmblemCaches() clears ctxA's latch so a healed ctxA can cache again
+    ctxA.setThrowOnDrawImage(false);
+    ctxA.reset();
+    disposeEmblemCaches();
+    drawStatusGlyph(ctxA.ctx, 'shield', 32, 32, 24);
+    expect(ctxA.drawImageSuccesses.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+  });
+
+  it('still trips global OffscreenCanvas breaker on 5 real OffscreenCanvas constructor, null 2D-context, or offscreen bake failures', () => {
+    activeOffscreen = installOffscreenHarness();
+
+    // 1. 5 OffscreenCanvas constructor throws -> global breaker latches
+    activeOffscreen.setThrowOnConstruct(true);
+    for (let i = 0; i < 10; i += 1) {
+      const healthy = createMockEmblemCtx();
+      expect(() => drawRelicCategoryEmblem(healthy.ctx, 'combat', 32, 32, 24)).not.toThrow();
+      expect(healthy.paintOps.length).toBeGreaterThan(0);
+    }
+    activeOffscreen.setThrowOnConstruct(false);
+    const probeAfterCtor = createMockEmblemCtx();
+    drawRelicCategoryEmblem(probeAfterCtor.ctx, 'combat', 32, 32, 24);
+    expect(probeAfterCtor.drawImageSuccesses.length).toBe(0);
+    expect(activeOffscreen.created.length).toBe(0);
+
+    // 2. 5 null 2D-context failures -> global breaker latches at 5 canvases
+    disposeEmblemCaches();
+    activeOffscreen.setReturnNullContext(true);
+    const beforeNull = activeOffscreen.created.length;
+    for (let i = 0; i < 10; i += 1) {
+      const healthy = createMockEmblemCtx();
+      drawClanEmblem(healthy.ctx, 'seal', 32, 32, 24);
+    }
+    expect(activeOffscreen.created.length - beforeNull).toBe(5);
+    activeOffscreen.setReturnNullContext(false);
+    const probeAfterNull = createMockEmblemCtx();
+    drawClanEmblem(probeAfterNull.ctx, 'seal', 32, 32, 24);
+    expect(probeAfterNull.drawImageSuccesses.length).toBe(0);
+
+    // 3. 5 offscreen bake (renderVector on offCtx) failures -> global breaker latches at 5 canvases
+    disposeEmblemCaches();
+    activeOffscreen.setThrowOnOffscreenBeginPath(true);
+    const beforeBake = activeOffscreen.created.length;
+    for (let i = 0; i < 10; i += 1) {
+      const healthy = createMockEmblemCtx();
+      drawElementEmblem(healthy.ctx, 'fire', 32, 32, 24);
+    }
+    expect(activeOffscreen.created.length - beforeBake).toBe(5);
+    activeOffscreen.setThrowOnOffscreenBeginPath(false);
+    const probeAfterBake = createMockEmblemCtx();
+    drawElementEmblem(probeAfterBake.ctx, 'fire', 32, 32, 24);
+    expect(probeAfterBake.drawImageSuccesses.length).toBe(0);
+  });
+});
