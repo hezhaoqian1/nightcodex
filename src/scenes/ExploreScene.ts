@@ -7646,6 +7646,7 @@ export class ExploreScene extends Phaser.Scene {
             ? Math.max(0, Math.min(0.85, entry.remainingSec))
             : 0;
           entry.audioRemainingSec = nextAudioDelaySec;
+          entry.rescheduleAudio?.(nextAudioDelaySec);
           if (entry.audioCue !== undefined) {
             this.audio?.playCue?.(
               entry.audioCue,
@@ -7654,7 +7655,6 @@ export class ExploreScene extends Phaser.Scene {
                 : { delaySec: nextAudioDelaySec },
             );
           }
-          entry.rescheduleAudio?.(nextAudioDelaySec);
         }
       }
     }
@@ -8030,6 +8030,7 @@ export class ExploreScene extends Phaser.Scene {
       );
     }
 
+    this.seedKnownChasingEncountersFromState(this.runState);
     this.currentVm = this.readSnapshot();
     this.lastDungeonSource = this.currentVm.dungeon;
     const initialFloorTheme =
@@ -8072,6 +8073,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.cleanedUp = false;
     this.sceneCreated = true;
+    this.seedKnownChasingEncountersFromState(this.runState);
     if (this.audioDisposed) {
       const recreatedAudioPrefs = this.readCurrentAudioPreferences();
       this.audio = new NightcodexAudio({
@@ -10754,6 +10756,28 @@ export class ExploreScene extends Phaser.Scene {
     return this.getCurrentChronicleSummary();
   }
 
+  private seedKnownChasingEncountersFromState(state: RunState | null): void {
+    this.knownChasingEncounterIds?.clear?.();
+    this.pendingNewChaseAlert = false;
+    const encounters = Array.isArray(state?.dungeon?.encounters)
+      ? state.dungeon.encounters
+      : null;
+    if (encounters === null || this.knownChasingEncounterIds == null) {
+      return;
+    }
+    for (let i = 0; i < encounters.length; i += 1) {
+      const enc = encounters[i];
+      if (
+        enc != null &&
+        !enc.resolved &&
+        enc.aiState === 'chasing' &&
+        typeof enc.id === 'string'
+      ) {
+        this.knownChasingEncounterIds.add(enc.id);
+      }
+    }
+  }
+
   private openChronicle(): void {
     if (this.chronicleModal === null) {
       return;
@@ -10776,6 +10800,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     this.hud?.clearSkillInspect?.();
+    this.hud?.closeMixer?.();
     this.clearExploreAutoWalkPath();
     this.clearExploreHoverPreview();
     this.clearHeldMovement();
@@ -11366,6 +11391,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
     this.hud?.clearSkillInspect?.();
+    this.hud?.closeMixer?.();
     this.clearExploreAutoWalkPath();
     this.clearExploreHoverPreview();
     this.clearHeldMovement();
@@ -11552,6 +11578,7 @@ export class ExploreScene extends Phaser.Scene {
       codexTargetEntry !== undefined ? codexTargetEntry.boundCount > 0 : undefined;
 
     this.hud?.clearSkillInspect?.();
+    this.hud?.closeMixer?.();
     this.clearHeldMovement();
     this.clearBattleStageHover();
     this.stageSwitchLockRemainingSec = 0;
@@ -15831,6 +15858,16 @@ export class ExploreScene extends Phaser.Scene {
                     }
                   : undefined,
               );
+              const interruptDelaySec =
+                interruptDelayMs > 0 ? Math.min(0.85, interruptDelayMs / 1000) : undefined;
+              if (interruptBossElem !== undefined || interruptDelaySec !== undefined) {
+                this.audio?.playBossInterruptPayoffSfx?.({
+                  ...(interruptBossElem !== undefined ? { element: interruptBossElem } : {}),
+                  ...(interruptDelaySec !== undefined ? { delaySec: interruptDelaySec } : {}),
+                });
+              } else {
+                this.audio?.playBossInterruptPayoffSfx?.();
+              }
               if (!playedShieldBreakInStep) {
                 if (interruptBossElem !== undefined || interruptDelayMs > 0) {
                   this.audio?.playCue?.('shield-break', {
@@ -15841,16 +15878,6 @@ export class ExploreScene extends Phaser.Scene {
                   this.audio?.playCue?.('shield-break');
                 }
                 playedShieldBreakInStep = true;
-              }
-              const interruptDelaySec =
-                interruptDelayMs > 0 ? Math.min(0.85, interruptDelayMs / 1000) : undefined;
-              if (interruptBossElem !== undefined || interruptDelaySec !== undefined) {
-                this.audio?.playBossInterruptPayoffSfx?.({
-                  ...(interruptBossElem !== undefined ? { element: interruptBossElem } : {}),
-                  ...(interruptDelaySec !== undefined ? { delaySec: interruptDelaySec } : {}),
-                });
-              } else {
-                this.audio?.playBossInterruptPayoffSfx?.();
               }
               break;
             }
@@ -16142,14 +16169,6 @@ export class ExploreScene extends Phaser.Scene {
                     : {}),
                 },
               );
-              if (bossDefeatCueDelayMs > 0) {
-                this.audio?.playCue?.('unlock-chime', {
-                  delaySec: defeatAudioDelaySec,
-                });
-              } else {
-                this.audio?.playCue?.('unlock-chime');
-              }
-              playedUnlockChimeInStep = true;
               if (shouldPlayFinalBossVictory) {
                 this.audio?.playVictoryFanfare?.({
                   isFinalBoss: true,
@@ -16159,6 +16178,14 @@ export class ExploreScene extends Phaser.Scene {
                 });
                 playedVictoryFanfare = true;
               }
+              if (bossDefeatCueDelayMs > 0) {
+                this.audio?.playCue?.('unlock-chime', {
+                  delaySec: defeatAudioDelaySec,
+                });
+              } else {
+                this.audio?.playCue?.('unlock-chime');
+              }
+              playedUnlockChimeInStep = true;
               break;
             }
             default:
