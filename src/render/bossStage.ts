@@ -308,6 +308,7 @@ const ALLY_UNLEASH_SLOTS: readonly Point2D[] = [BATTLE_STAGE_SLOTS.allyFront, BA
 const PANEL_BG = withAlpha(PALETTE.bgPanel, 0.94); const CHIP_BG = withAlpha(PALETTE.bgIndigo, 0.94);
 const BANNER_BG = withAlpha(PALETTE.bgAbyss, 0.90); const SHADOW_BG = withAlpha(PALETTE.bgAbyss, 0.72);
 const INK_HATCH = withAlpha(PALETTE.inkDeep, 0.22); const SHIELD_HATCH = withAlpha(PALETTE.inkDeep, 0.42);
+const THRESHOLD_PILL_BG = withAlpha(PALETTE.inkDeep, 0.88);
 const SEAL_INSET = withAlpha(PALETTE.inkDeep, 0.55); const AMBER_INNER = withAlpha(PALETTE.amberPrimary, 0.60);
 const CORAL_INNER = withAlpha(PALETTE.dangerCoral, 0.68); const CHARGE_TINT = withAlpha(PALETTE.dangerCoral, 0.10);
 const SUMMON_FILL = withAlpha(PALETTE.foeOchre, 0.18); const JADE_GLOW = withAlpha(PALETTE.jadeBright, 0.16);
@@ -587,21 +588,25 @@ export function drawBossHudBar(
           const pctText = `${Math.round(bp / 100)}%`;
           const pctW = measurePx(ctx, FONT_MONO_12, pctText, 12);
           let lx = nx + 5;
-          if (lx + pctW > barX + barW - 4) {
+          if (lx + pctW + 2 > barX + barW - 4) {
             lx = nx - 4 - pctW;
           }
-          const rx = lx + pctW;
-          let overlaps = lx < barX + 2 || rx > barX + barW - 4;
+          const pillX = lx - 2;
+          const pillW = pctW + 4;
+          const pillR = pillX + pillW;
+          let overlaps = pillX < barX + 2 || pillR > barX + barW - 4;
           for (let s = 0; !overlaps && s < spanCount; s += 1) {
             const sL = THRESHOLD_LABEL_SPANS[s * 2]!;
             const sR = THRESHOLD_LABEL_SPANS[s * 2 + 1]!;
-            if (lx < sR + 4 && rx + 4 > sL) overlaps = true;
+            if (pillX < sR + 4 && pillR + 4 > sL) overlaps = true;
           }
           if (!overlaps) {
+            ctx.fillStyle = THRESHOLD_PILL_BG;
+            ctx.fillRect(pillX, barY + 1, pillW, Math.max(8, barH - 2));
             drawText(ctx, FONT_MONO_12, pctText, lx, barY + barH * 0.5 + 0.5, PALETTE.amberBright, 'left', 2.6, pctW);
             if (spanCount < 4) {
-              THRESHOLD_LABEL_SPANS[spanCount * 2] = lx;
-              THRESHOLD_LABEL_SPANS[spanCount * 2 + 1] = rx;
+              THRESHOLD_LABEL_SPANS[spanCount * 2] = pillX;
+              THRESHOLD_LABEL_SPANS[spanCount * 2 + 1] = pillR;
               spanCount += 1;
             }
           }
