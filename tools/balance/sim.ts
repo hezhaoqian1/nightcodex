@@ -101,13 +101,37 @@ const MAX_SIM_FLOOR = 100;
 const MIN_CODEX_COMPLETION_BONUS = 0;
 const MAX_CODEX_COMPLETION_BONUS = 10;
 
+function safeFormatValue(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (
+    typeof val === 'number' ||
+    typeof val === 'boolean' ||
+    typeof val === 'bigint' ||
+    val === null ||
+    val === undefined
+  ) {
+    return String(val);
+  }
+  if (typeof val === 'symbol') return val.toString();
+  if (typeof val === 'object') {
+    return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+  }
+  return typeof val;
+}
+
+function assertValidDatasetObject(dataset: unknown): void {
+  if (dataset === null || typeof dataset !== 'object' || Array.isArray(dataset)) {
+    throw new RangeError('Invalid dataset: expected a non-null CodexDataset object.');
+  }
+}
+
 export function createSeedRange(start: number, count: number): number[] {
   if (!Number.isSafeInteger(start)) {
-    throw new RangeError(`Invalid startSeed: ${String(start)}. Expected a safe integer.`);
+    throw new RangeError(`Invalid startSeed: ${safeFormatValue(start)}. Expected a safe integer.`);
   }
   if (!Number.isInteger(count) || count < 0 || count > MAX_SEED_RANGE_COUNT) {
     throw new RangeError(
-      `Invalid count: ${String(count)}. Expected an integer in [0, ${String(MAX_SEED_RANGE_COUNT)}].`,
+      `Invalid count: ${safeFormatValue(count)}. Expected an integer in [0, ${String(MAX_SEED_RANGE_COUNT)}].`,
     );
   }
   if (count > 0 && start > Number.MAX_SAFE_INTEGER - (count - 1)) {
@@ -769,6 +793,9 @@ function buildFloorEncounterBuckets(
 }
 
 export function usesCanonicalIndexedTables(dataset: CodexDataset): boolean {
+  if (dataset === null || typeof dataset !== 'object' || Array.isArray(dataset)) {
+    return false;
+  }
   return (
     dataset === CODEX_DATASET ||
     (dataset.species === CODEX_DATASET.species &&
@@ -782,15 +809,21 @@ function buildDatasetIndex(dataset: CodexDataset): DatasetIndex {
   const datasetMaxFloor = getDatasetMaxFloor(dataset);
   const speciesMap = new Map<string, SpeciesDef>();
   for (const sp of dataset.species) {
-    speciesMap.set(sp.id, sp);
+    if (!speciesMap.has(sp.id)) {
+      speciesMap.set(sp.id, sp);
+    }
   }
   const skillMap = new Map<string, SkillDef>();
   for (const sk of dataset.skills) {
-    skillMap.set(sk.id, sk);
+    if (!skillMap.has(sk.id)) {
+      skillMap.set(sk.id, sk);
+    }
   }
   const relicMap = new Map<string, RelicDef>();
   for (const r of dataset.relics) {
-    relicMap.set(r.id, r);
+    if (!relicMap.has(r.id)) {
+      relicMap.set(r.id, r);
+    }
   }
   return {
     datasetMaxFloor,
@@ -838,7 +871,9 @@ function draftStartingSquad(
     } else {
       const built = new Map<string, SpeciesDef>();
       for (const sp of dataset.species) {
-        built.set(sp.id, sp);
+        if (!built.has(sp.id)) {
+          built.set(sp.id, sp);
+        }
       }
       byId = built;
     }
@@ -2107,7 +2142,7 @@ function validateSimRunOptions(options?: SimRunOptions): void {
       options.maxFloor > MAX_SIM_FLOOR)
   ) {
     throw new RangeError(
-      `Invalid maxFloor: ${String(options.maxFloor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+      `Invalid maxFloor: ${safeFormatValue(options.maxFloor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
     );
   }
   if (
@@ -2118,7 +2153,7 @@ function validateSimRunOptions(options?: SimRunOptions): void {
       options.codexCompletionBonus > MAX_CODEX_COMPLETION_BONUS)
   ) {
     throw new RangeError(
-      `Invalid codexCompletionBonus: ${String(options.codexCompletionBonus)}. Expected a finite number in [${String(MIN_CODEX_COMPLETION_BONUS)}, ${String(MAX_CODEX_COMPLETION_BONUS)}].`,
+      `Invalid codexCompletionBonus: ${safeFormatValue(options.codexCompletionBonus)}. Expected a finite number in [${String(MIN_CODEX_COMPLETION_BONUS)}, ${String(MAX_CODEX_COMPLETION_BONUS)}].`,
     );
   }
   if (options?.startingSpeciesIds !== undefined) {
@@ -2169,7 +2204,7 @@ function resolveEffectiveMaxFloor(datasetMaxFloor: number, options?: SimRunOptio
 
 function normalizeValidSeed(seed: number, label = 'seed'): number {
   if (typeof seed !== 'number' || !Number.isSafeInteger(seed)) {
-    throw new RangeError(`Invalid ${label}: ${String(seed)}. Expected a safe integer.`);
+    throw new RangeError(`Invalid ${label}: ${safeFormatValue(seed)}. Expected a safe integer.`);
   }
   return seed === 0 ? 0 : seed;
 }
@@ -2179,6 +2214,7 @@ export function simulateRun(
   seed: number,
   options?: SimRunOptions,
 ): RunResult {
+  assertValidDatasetObject(dataset);
   const validSeed = normalizeValidSeed(seed);
   validateSimRunOptions(options);
   const index = getDatasetIndex(dataset);
@@ -2548,6 +2584,7 @@ export function runBatchSimulation(
   seeds: readonly number[],
   options?: SimRunOptions,
 ): BatchReport {
+  assertValidDatasetObject(dataset);
   validateSimRunOptions(options);
   if (!Array.isArray(seeds)) {
     throw new RangeError('seeds must be an array of safe integers.');
@@ -3100,13 +3137,14 @@ export function runStandaloneBattleTrace(
   dataset: CodexDataset,
   config: StandaloneBattleTraceConfig,
 ): StandaloneBattleTrace {
+  assertValidDatasetObject(dataset);
   if (config === null || typeof config !== 'object' || Array.isArray(config)) {
     throw new RangeError('Invalid config: expected a non-null plain object.');
   }
   const validSeed = normalizeValidSeed(config.seed, 'config.seed');
   if (!Number.isInteger(config.floor) || config.floor < 1 || config.floor > MAX_SIM_FLOOR) {
     throw new RangeError(
-      `Invalid config.floor: ${String(config.floor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
+      `Invalid config.floor: ${safeFormatValue(config.floor)}. Expected an integer in [1, ${String(MAX_SIM_FLOOR)}].`,
     );
   }
   if (
@@ -3138,9 +3176,11 @@ export function runStandaloneBattleTrace(
       act === null ||
       typeof act !== 'object' ||
       Array.isArray(act) ||
-      typeof act.type !== 'string'
+      (act.type !== 'use_skill' && act.type !== 'switch_active' && act.type !== 'attempt_pact')
     ) {
-      throw new RangeError(`Invalid config.actions[${String(i)}]: expected an action object with string type.`);
+      throw new RangeError(
+        `Invalid config.actions[${String(i)}]: expected action type in ('use_skill', 'switch_active', 'attempt_pact').`,
+      );
     }
   }
 
@@ -3383,7 +3423,12 @@ export function runStandaloneBattleTrace(
           actionRejectedReason = 'no_active_creature';
           break;
         }
-        const skill = active.skills[action.skillIndex];
+        const skillIdx = action.skillIndex;
+        if (!Number.isInteger(skillIdx) || skillIdx < 0 || skillIdx >= active.skills.length) {
+          actionRejectedReason = 'skill_index_out_of_bounds';
+          break;
+        }
+        const skill = active.skills[skillIdx];
         if (skill === undefined) {
           actionRejectedReason = 'skill_index_out_of_bounds';
           break;

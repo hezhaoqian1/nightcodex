@@ -37,6 +37,20 @@ function isFocusableLike(value: unknown): value is FocusableLike {
   return typeof (value as { readonly focus?: unknown }).focus === 'function';
 }
 
+function safeInt(value: number, fallback = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.round(value);
+}
+
+function safeNonNegInt(value: number, min = 0): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return min;
+  }
+  return Math.max(min, Math.round(value));
+}
+
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -67,10 +81,31 @@ export function mountSanctuaryModal(
   let currentCardButtons: HTMLButtonElement[] = [];
   let previouslyFocused: FocusableLike | null = null;
 
+  const isElementVisible = (el: unknown): boolean => {
+    if (typeof el !== 'object' || el === null) {
+      return false;
+    }
+    const candidate = el as {
+      readonly hidden?: unknown;
+      readonly closest?: (selector: string) => unknown;
+    };
+    if (candidate.hidden === true) {
+      return false;
+    }
+    if (typeof candidate.closest === 'function' && candidate.closest('[hidden]') !== null) {
+      return false;
+    }
+    return true;
+  };
+
   const restoreFocus = (): void => {
     const target = previouslyFocused;
     previouslyFocused = null;
-    if (target !== null && (target.isConnected === undefined || target.isConnected)) {
+    if (
+      target !== null &&
+      (target.isConnected === undefined || target.isConnected) &&
+      isElementVisible(target)
+    ) {
       target.focus?.();
     }
   };
@@ -104,6 +139,7 @@ export function mountSanctuaryModal(
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', titleId);
+  dialog.tabIndex = -1;
 
   const header = createEl('header', 'nc-sanctuary-header');
   const badge = createEl('span', 'nc-sanctuary-badge', '◎ 憩息火盆 · 择一休整');
@@ -159,33 +195,46 @@ export function mountSanctuaryModal(
 
   function hasHigherOpenDialog(): boolean {
     const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-    if (active !== null && typeof (active as Element).closest === 'function') {
-      const activeDialog = (active as Element).closest('[role="dialog"]');
-      if (activeDialog !== null && activeDialog !== dialog) {
-        return true;
-      }
-    }
+    const activeDialog =
+      active !== null && typeof (active as Element).closest === 'function'
+        ? ((active as Element).closest('[role="dialog"]') as HTMLElement | null)
+        : null;
     if (typeof container.querySelectorAll === 'function') {
       const dialogs = container.querySelectorAll('[role="dialog"]');
-      let seenSelf = false;
+      let selfIdx = -1;
+      let activeDialogIdx = -1;
       for (let i = 0; i < dialogs.length; i += 1) {
         const dlg = dialogs[i] as HTMLElement | undefined;
         if (!dlg) {
           continue;
         }
         if (dlg === dialog) {
-          seenSelf = true;
-          continue;
+          selfIdx = i;
         }
-        if (!seenSelf) {
-          continue;
-        }
-        const hiddenAncestor =
-          typeof dlg.closest === 'function' ? dlg.closest('[hidden]') : null;
-        if (!dlg.hidden && hiddenAncestor === null) {
-          return true;
+        if (activeDialog !== null && dlg === activeDialog) {
+          activeDialogIdx = i;
         }
       }
+      if (selfIdx >= 0) {
+        for (let i = selfIdx + 1; i < dialogs.length; i += 1) {
+          const dlg = dialogs[i] as HTMLElement | undefined;
+          if (dlg && isElementVisible(dlg)) {
+            return true;
+          }
+        }
+        if (
+          activeDialog !== null &&
+          activeDialog !== dialog &&
+          activeDialogIdx < 0 &&
+          isElementVisible(activeDialog)
+        ) {
+          return true;
+        }
+        return false;
+      }
+    }
+    if (activeDialog !== null && activeDialog !== dialog && isElementVisible(activeDialog)) {
+      return true;
     }
     return false;
   }
@@ -194,7 +243,13 @@ export function mountSanctuaryModal(
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || event.altKey) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing === true ||
+      event.key === 'Process'
+    ) {
       return;
     }
     if (isEditableEventTarget(event.target) || hasHigherOpenDialog()) {
@@ -239,6 +294,38 @@ export function mountSanctuaryModal(
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
+      }
+      return;
+    }
+
+    if (
+      code === 'ArrowLeft' ||
+      code === 'ArrowUp' ||
+      code === 'ArrowRight' ||
+      code === 'ArrowDown' ||
+      key === 'ArrowLeft' ||
+      key === 'ArrowUp' ||
+      key === 'ArrowRight' ||
+      key === 'ArrowDown'
+    ) {
+      event.preventDefault();
+      event.stopPropagation?.();
+      event.stopImmediatePropagation?.();
+      const focusables = getModalFocusables();
+      if (focusables.length === 0) {
+        return;
+      }
+      const delta =
+        code === 'ArrowLeft' || code === 'ArrowUp' || key === 'ArrowLeft' || key === 'ArrowUp'
+          ? -1
+          : 1;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const curIdx = focusables.indexOf(active as HTMLButtonElement);
+      const nextIdx =
+        curIdx === -1 ? 0 : (curIdx + delta + focusables.length) % focusables.length;
+      const targetBtn = focusables[nextIdx];
+      if (targetBtn) {
+        targetBtn.focus?.();
       }
       return;
     }
@@ -360,22 +447,48 @@ export function mountSanctuaryModal(
       backdrop.hidden = true;
       lastRenderSignature = null;
       if (wasOpen) {
-        restoreFocus();
+        if (!hasHigherOpenDialog()) {
+          restoreFocus();
+        } else {
+          previouslyFocused = null;
+        }
       }
       return;
     }
 
+    const safeFloor = safeNonNegInt(prompt.floor, 1);
+    const safeFloorHostility = safeNonNegInt(prompt.floorHostility, 0);
+    const safeLivingCount = safeNonNegInt(prompt.livingCount, 0);
+    const safeFaintedCount = safeNonNegInt(prompt.faintedCount, 0);
+    const safePartyCount = Math.max(
+      safeLivingCount + safeFaintedCount,
+      safeNonNegInt(prompt.partyCount, 0),
+    );
+    const safeKindleLivingHealPct = safeNonNegInt(prompt.kindleLivingHealPct, 0);
+    const safeKindleRevivePct = safeNonNegInt(prompt.kindleRevivePct, 0);
+    const safeKindleHostilityDelta = safeNonNegInt(prompt.kindleHostilityDelta, 0);
+    const kindleHealValid =
+      typeof prompt.kindleTotalHeal === 'number' && Number.isFinite(prompt.kindleTotalHeal);
+    const safeKindleTotalHeal = safeNonNegInt(prompt.kindleTotalHeal, 0);
+    const safeMeditateHostilityRelief = safeNonNegInt(prompt.meditateHostilityRelief, 0);
+    const safeMeditateActualDelta = safeInt(prompt.meditateActualHostilityDelta, 0);
+    const safeMeditateLivingHealPct = safeNonNegInt(prompt.meditateLivingHealPct, 0);
+    const meditateHealValid =
+      typeof prompt.meditateTotalHeal === 'number' && Number.isFinite(prompt.meditateTotalHeal);
+    const safeMeditateTotalHeal = safeNonNegInt(prompt.meditateTotalHeal, 0);
+    const safeMeditateChargeGain = safeNonNegInt(prompt.meditateChargeGain, 0);
+
     const signature =
-      `${prompt.sanctuaryId}${SIG_FIELD}${prompt.floor}${SIG_FIELD}${prompt.floorHostility}` +
-      `${SIG_FIELD}${prompt.livingCount}${SIG_FIELD}${prompt.faintedCount}${SIG_FIELD}${prompt.partyCount}` +
-      `${SIG_FIELD}${prompt.kindleLivingHealPct}${SIG_FIELD}${prompt.kindleRevivePct}` +
-      `${SIG_FIELD}${prompt.kindleHostilityDelta}${SIG_FIELD}${prompt.kindleTotalHeal}` +
-      `${SIG_FIELD}${prompt.meditateHostilityRelief}${SIG_FIELD}${prompt.meditateActualHostilityDelta}` +
-      `${SIG_FIELD}${prompt.meditateLivingHealPct}${SIG_FIELD}${prompt.meditateTotalHeal}${SIG_FIELD}${prompt.meditateChargeGain}`;
+      `${prompt.sanctuaryId}${SIG_FIELD}${safeFloor}${SIG_FIELD}${safeFloorHostility}` +
+      `${SIG_FIELD}${safeLivingCount}${SIG_FIELD}${safeFaintedCount}${SIG_FIELD}${safePartyCount}` +
+      `${SIG_FIELD}${safeKindleLivingHealPct}${SIG_FIELD}${safeKindleRevivePct}` +
+      `${SIG_FIELD}${safeKindleHostilityDelta}${SIG_FIELD}${kindleHealValid ? safeKindleTotalHeal : 'invalid'}` +
+      `${SIG_FIELD}${safeMeditateHostilityRelief}${SIG_FIELD}${safeMeditateActualDelta}` +
+      `${SIG_FIELD}${safeMeditateLivingHealPct}${SIG_FIELD}${meditateHealValid ? safeMeditateTotalHeal : 'invalid'}${SIG_FIELD}${safeMeditateChargeGain}`;
 
     if (!wasOpen && typeof document !== 'undefined') {
       const active: unknown = document.activeElement;
-      previouslyFocused = isFocusableLike(active) ? active : null;
+      previouslyFocused = !hasHigherOpenDialog() && isFocusableLike(active) ? active : null;
     }
 
     openState = true;
@@ -392,19 +505,28 @@ export function mountSanctuaryModal(
     );
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
 
-    titleEl.textContent = `第 ${prompt.floor} 层 · 憩息火盆`;
+    titleEl.textContent = `第 ${safeFloor} 层 · 憩息火盆`;
     const faintedSeg =
-      prompt.faintedCount > 0 ? ` · 倒地 ${prompt.faintedCount} 兽` : ' · 全员清醒';
-    statusEl.textContent = `当前本层敌意 ${prompt.floorHostility} · 队列存活 ${prompt.livingCount}/${prompt.partyCount}${faintedSeg}`;
+      safeFaintedCount > 0 ? ` · 倒地 ${safeFaintedCount} 兽` : ' · 全员清醒';
+    statusEl.textContent = `当前本层敌意 ${safeFloorHostility} · 队列存活 ${safeLivingCount}/${safePartyCount}${faintedSeg}`;
 
     clearCardListeners();
     cardsRow.replaceChildren();
 
-    const kindleAfterHostility = prompt.floorHostility + prompt.kindleHostilityDelta;
-    const kindleHealSummary =
-      prompt.kindleTotalHeal > 0
-        ? `预计总回复 +${prompt.kindleTotalHeal} 气血${prompt.faintedCount > 0 ? `，并复苏 ${prompt.faintedCount} 只倒地夜兽` : ''}`
-        : '当前全队已满血，可直接保留火盆或改选敛息';
+    const kindleAfterHostility = safeFloorHostility + safeKindleHostilityDelta;
+    let kindleHealSummary: string;
+    if (!kindleHealValid) {
+      kindleHealSummary =
+        safeFaintedCount > 0
+          ? `预计按比例回复气血，并复苏 ${safeFaintedCount} 只倒地夜兽`
+          : '预计按比例回复气血';
+    } else if (safeKindleTotalHeal > 0) {
+      kindleHealSummary = `预计总回复 +${safeKindleTotalHeal} 气血${safeFaintedCount > 0 ? `，并复苏 ${safeFaintedCount} 只倒地夜兽` : ''}`;
+    } else if (safeFaintedCount > 0) {
+      kindleHealSummary = `将复苏 ${safeFaintedCount} 只倒地夜兽`;
+    } else {
+      kindleHealSummary = '当前全队已满血，可直接保留火盆或改选敛息';
+    }
 
     const kindleCard = buildOptionCard({
       choice: 'kindle',
@@ -413,25 +535,31 @@ export function mountSanctuaryModal(
       tag: '大复与复苏',
       name: '燃灯疗伤',
       upsideTag: '▲ 疗愈增益',
-      upsideText: `存活全队回复 ${prompt.kindleLivingHealPct}% 最大气血，倒地夜兽复苏至 ${prompt.kindleRevivePct}% 气血（${kindleHealSummary}）。`,
+      upsideText: `存活全队回复 ${safeKindleLivingHealPct}% 最大气血，倒地夜兽复苏至 ${safeKindleRevivePct}% 气血（${kindleHealSummary}）。`,
       downsideTag: '▼ 敌意代价',
-      downsideText: `火光惊动残墟异兽，本层敌意 +${prompt.kindleHostilityDelta}（${prompt.floorHostility} → ${kindleAfterHostility}），且本座火盆随即熄灭。`,
+      downsideText: `火光惊动残墟异兽，本层敌意 +${safeKindleHostilityDelta}（${safeFloorHostility} → ${kindleAfterHostility}），且本座火盆随即熄灭。`,
       cta: '按 [1] 或点击燃灯疗伤',
     });
 
-    const meditateAfterHostility = Math.max(
-      0,
-      prompt.floorHostility - prompt.meditateHostilityRelief,
-    );
-    const actualDrop = Math.abs(prompt.meditateActualHostilityDelta);
-    const meditateHostilityNote =
-      actualDrop > 0
-        ? `本层敌意 -${actualDrop}（${prompt.floorHostility} → ${meditateAfterHostility}）`
-        : `本层敌意已为 0（至多减 ${prompt.meditateHostilityRelief}）`;
-    const meditateHealNote =
-      prompt.meditateTotalHeal > 0
-        ? `预计回复 +${prompt.meditateTotalHeal} 气血`
-        : '存活成员已满血';
+    const actualDrop =
+      safeMeditateActualDelta < 0 ? Math.min(safeFloorHostility, -safeMeditateActualDelta) : 0;
+    const meditateAfterHostility = Math.max(0, safeFloorHostility - actualDrop);
+    let meditateHostilityNote: string;
+    if (actualDrop > 0) {
+      meditateHostilityNote = `本层敌意 -${actualDrop}（${safeFloorHostility} → ${meditateAfterHostility}）`;
+    } else if (safeFloorHostility <= 0) {
+      meditateHostilityNote = `本层敌意已为 0（至多减 ${safeMeditateHostilityRelief}）`;
+    } else {
+      meditateHostilityNote = `本层敌意维持 ${safeFloorHostility}（当前效果受限，不降低）`;
+    }
+    let meditateHealNote: string;
+    if (!meditateHealValid) {
+      meditateHealNote = '预计按比例回复气血';
+    } else if (safeMeditateTotalHeal > 0) {
+      meditateHealNote = `预计回复 +${safeMeditateTotalHeal} 气血`;
+    } else {
+      meditateHealNote = '存活成员已满血';
+    }
 
     const meditateCard = buildOptionCard({
       choice: 'meditate',
@@ -440,11 +568,11 @@ export function mountSanctuaryModal(
       tag: '镇魂与蓄能',
       name: '敛息镇魂',
       upsideTag: '▲ 稳健增益',
-      upsideText: `${meditateHostilityNote}；存活全队回复 ${prompt.meditateLivingHealPct}% 气血（${meditateHealNote}），并存活成员充能 +${prompt.meditateChargeGain}。`,
+      upsideText: `${meditateHostilityNote}；存活全队回复 ${safeMeditateLivingHealPct}% 气血（${meditateHealNote}），并存活成员充能 +${safeMeditateChargeGain}。`,
       downsideTag: '▼ 方案权衡',
       downsideText:
-        prompt.faintedCount > 0
-          ? `不复苏倒地夜兽（当前 ${prompt.faintedCount} 只仍处于倒地状态），且本座火盆仅可启封一次。`
+        safeFaintedCount > 0
+          ? `不复苏倒地夜兽（当前 ${safeFaintedCount} 只仍处于倒地状态），且本座火盆仅可启封一次。`
           : '回血幅度低于燃灯疗伤，且本座火盆仅可启封一次。',
       cta: '按 [2] 或点击敛息镇魂',
     });
@@ -453,14 +581,16 @@ export function mountSanctuaryModal(
     cardsRow.appendChild(kindleCard);
     cardsRow.appendChild(meditateCard);
 
-    if (!wasOpen) {
-      (currentCardButtons[0] ?? leaveBtn).focus?.();
-    } else if (!hadFocusOnLeave) {
-      const clampedIdx =
-        prevFocusedCardIdx >= 0
-          ? Math.min(prevFocusedCardIdx, Math.max(0, currentCardButtons.length - 1))
-          : 0;
-      (currentCardButtons[clampedIdx] ?? leaveBtn).focus?.();
+    if (!hasHigherOpenDialog()) {
+      if (!wasOpen) {
+        (currentCardButtons[0] ?? leaveBtn).focus?.();
+      } else if (!hadFocusOnLeave) {
+        const clampedIdx =
+          prevFocusedCardIdx >= 0
+            ? Math.min(prevFocusedCardIdx, Math.max(0, currentCardButtons.length - 1))
+            : 0;
+        (currentCardButtons[clampedIdx] ?? leaveBtn).focus?.();
+      }
     }
   }
 
@@ -473,6 +603,7 @@ export function mountSanctuaryModal(
       return;
     }
     const wasOpen = openState;
+    const higherOpen = wasOpen && hasHigherOpenDialog();
     destroyed = true;
     openState = false;
     lastRenderSignature = null;
@@ -483,7 +614,11 @@ export function mountSanctuaryModal(
     }
     backdrop.remove();
     if (wasOpen) {
-      restoreFocus();
+      if (!higherOpen) {
+        restoreFocus();
+      } else {
+        previouslyFocused = null;
+      }
     }
   }
 

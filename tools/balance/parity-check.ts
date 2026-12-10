@@ -235,6 +235,24 @@ export const LEGACY_PARITY_SCENARIOS: readonly LegacyParityScenarioSpec[] = [
   },
 ];
 
+function safeFormatValue(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (
+    typeof val === 'number' ||
+    typeof val === 'boolean' ||
+    typeof val === 'bigint' ||
+    val === null ||
+    val === undefined
+  ) {
+    return String(val);
+  }
+  if (typeof val === 'symbol') return val.toString();
+  if (typeof val === 'object') {
+    return Object.getPrototypeOf(val) === null ? '[Object: null prototype]' : '[object]';
+  }
+  return typeof val;
+}
+
 export function verifyLiveBenchLockstep(
   seeds: readonly number[],
   maxFloors?: number,
@@ -247,7 +265,7 @@ export function verifyLiveBenchLockstep(
     const raw = seeds[i];
     if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0 || raw > 0xffffffff) {
       throw new RangeError(
-        `Invalid seed at index ${String(i)}: ${String(raw)}. Expected an integer in [0, 4294967295].`,
+        `Invalid seed at index ${String(i)}: ${safeFormatValue(raw)}. Expected an integer in [0, 4294967295].`,
       );
     }
     normalizedSeeds.push(raw === 0 ? 0 : raw);
@@ -257,7 +275,7 @@ export function verifyLiveBenchLockstep(
     (!Number.isInteger(maxFloors) || maxFloors < 1 || maxFloors > MAX_PARITY_FLOORS)
   ) {
     throw new RangeError(
-      `Invalid maxFloors: ${String(maxFloors)}. Expected an integer in [1, ${String(MAX_PARITY_FLOORS)}].`,
+      `Invalid maxFloors: ${safeFormatValue(maxFloors)}. Expected an integer in [1, ${String(MAX_PARITY_FLOORS)}].`,
     );
   }
   const effectiveMaxFloors = maxFloors ?? DEFAULT_MAX_FLOORS;
@@ -1107,16 +1125,37 @@ export function runLegacyVsRealParitySuite(
   scenarioIds?: readonly string[],
 ): LegacyParitySuiteReport {
   let selectedSpecs = LEGACY_PARITY_SCENARIOS;
-  if (scenarioIds !== undefined && scenarioIds.length > 0) {
-    const requested = new Set(scenarioIds);
-    const known = new Set(LEGACY_PARITY_SCENARIOS.map((s) => s.id));
-    const unknown = [...requested].filter((id) => !known.has(id));
-    if (unknown.length > 0) {
-      throw new Error(
-        `Unknown scenario ID(s): ${unknown.join(', ')}. Available: ${[...known].join(', ')}`,
+  if (scenarioIds !== undefined) {
+    if (!Array.isArray(scenarioIds) || scenarioIds.length > LEGACY_PARITY_SCENARIOS.length) {
+      throw new RangeError(
+        `Invalid scenarioIds: expected an array of up to ${String(LEGACY_PARITY_SCENARIOS.length)} scenario IDs.`,
       );
     }
-    selectedSpecs = LEGACY_PARITY_SCENARIOS.filter((s) => requested.has(s.id));
+    if (scenarioIds.length > 0) {
+      const known = new Set(LEGACY_PARITY_SCENARIOS.map((s) => s.id));
+      const requested = new Set<string>();
+      const unknown: string[] = [];
+      for (let i = 0; i < scenarioIds.length; i += 1) {
+        if (!(i in scenarioIds)) {
+          throw new RangeError(`Invalid scenarioIds[${String(i)}]: sparse hole is not allowed.`);
+        }
+        const id = scenarioIds[i];
+        if (typeof id !== 'string') {
+          throw new RangeError(`Invalid scenarioIds[${String(i)}]: ${safeFormatValue(id)}. Expected a string.`);
+        }
+        if (!known.has(id)) {
+          unknown.push(id);
+        } else {
+          requested.add(id);
+        }
+      }
+      if (unknown.length > 0) {
+        throw new Error(
+          `Unknown scenario ID(s): ${unknown.join(', ')}. Available: ${[...known].join(', ')}`,
+        );
+      }
+      selectedSpecs = LEGACY_PARITY_SCENARIOS.filter((s) => requested.has(s.id));
+    }
   }
 
   const scenarios = selectedSpecs.map(runSingleLegacyScenario);

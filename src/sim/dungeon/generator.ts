@@ -752,6 +752,7 @@ function computeGridDistances(
   start: Point,
   maxDistance: number = Number.POSITIVE_INFINITY,
   tileCode: Uint8Array | null = null,
+  blockedMask: Uint8Array | null = null,
 ): Int32Array {
   const total = width * height;
   const dist = new Int32Array(total);
@@ -794,7 +795,9 @@ function computeGridDistances(
         (tileCode !== null ? tileCode[nIdx] !== 0 : tiles[nIdx] !== 'wall')
       ) {
         dist[nIdx] = nextDist;
-        queue[tail++] = nIdx;
+        if (blockedMask === null || blockedMask[nIdx] === 0) {
+          queue[tail++] = nIdx;
+        }
       }
     }
     // Right
@@ -805,7 +808,9 @@ function computeGridDistances(
         (tileCode !== null ? tileCode[nIdx] !== 0 : tiles[nIdx] !== 'wall')
       ) {
         dist[nIdx] = nextDist;
-        queue[tail++] = nIdx;
+        if (blockedMask === null || blockedMask[nIdx] === 0) {
+          queue[tail++] = nIdx;
+        }
       }
     }
     // Down
@@ -816,7 +821,9 @@ function computeGridDistances(
         (tileCode !== null ? tileCode[nIdx] !== 0 : tiles[nIdx] !== 'wall')
       ) {
         dist[nIdx] = nextDist;
-        queue[tail++] = nIdx;
+        if (blockedMask === null || blockedMask[nIdx] === 0) {
+          queue[tail++] = nIdx;
+        }
       }
     }
     // Left
@@ -827,7 +834,9 @@ function computeGridDistances(
         (tileCode !== null ? tileCode[nIdx] !== 0 : tiles[nIdx] !== 'wall')
       ) {
         dist[nIdx] = nextDist;
-        queue[tail++] = nIdx;
+        if (blockedMask === null || blockedMask[nIdx] === 0) {
+          queue[tail++] = nIdx;
+        }
       }
     }
   }
@@ -5242,6 +5251,58 @@ export function generateDungeonFloor(
   // identifies rooms holding the sole external guard(s) of a Vault and relocates
   // resident unresolved non-boss wild encounters out of special rooms with ZERO extra
   // RNG calls while preserving vault guarding, doorway exclusions, and Turn-0 safety.
+  // Shared active static POI mask for profiled Vault guard BFS (Audit 4.5 [P1]):
+  // matches `advanceEncounters` / `alertEncountersNear` `avoidStaticPois` mask
+  // (`stairsPos`, unclaimed shrines, unused sanctuaries, unopened vaults, unused
+  // altars, unresolved elite trials) while returning `null` for `profile === null`
+  // to preserve 100% bit-identical legacy parity and zero extra RNG.
+  const buildActiveStaticPoiMask = (): Uint8Array | null => {
+    if (profile === null) {
+      return null;
+    }
+    const mask = new Uint8Array(width * height);
+    const markPos = (pos: Point): void => {
+      if (pos.x >= 0 && pos.x < width && pos.y >= 0 && pos.y < height) {
+        mask[pos.y * width + pos.x] = 1;
+      }
+    };
+    markPos(stairsPos);
+    for (const sh of shrines) {
+      if (!sh.claimed) {
+        markPos(sh.pos);
+      }
+    }
+    if (sanctuaries !== undefined) {
+      for (const sc of sanctuaries) {
+        if (!sc.used) {
+          markPos(sc.pos);
+        }
+      }
+    }
+    if (vaults !== undefined) {
+      for (const v of vaults) {
+        if (!v.opened) {
+          markPos(v.pos);
+        }
+      }
+    }
+    if (altars !== undefined) {
+      for (const a of altars) {
+        if (!a.used) {
+          markPos(a.pos);
+        }
+      }
+    }
+    if (eliteTrials !== undefined) {
+      for (const et of eliteTrials) {
+        if (!et.resolved) {
+          markPos(et.pos);
+        }
+      }
+    }
+    return mask;
+  };
+
   interface VaultGuardContext {
     readonly vault: VaultNode;
     readonly vaultRoom: Room | undefined;
@@ -5249,7 +5310,9 @@ export function generateDungeonFloor(
     readonly maxWalkDist: number;
   }
 
-  const buildVaultGuardContexts = (): readonly VaultGuardContext[] => {
+  const buildVaultGuardContexts = (
+    staticPoiMask: Uint8Array | null = buildActiveStaticPoiMask(),
+  ): readonly VaultGuardContext[] => {
     if (vaults === undefined || vaults.length === 0) {
       return [];
     }
@@ -5263,6 +5326,8 @@ export function generateDungeonFloor(
         height,
         vault.pos,
         maxWalkDist,
+        tileCode,
+        staticPoiMask,
       );
       contexts.push({ vault, vaultRoom, distFromVault, maxWalkDist });
     }
@@ -5345,6 +5410,85 @@ export function generateDungeonFloor(
         return true;
       }
       if (enc.tier !== 'boss' && isExternalVaultGuardPos(enc.pos, ctx)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Profiled Step 9.5 / 9.6 check (Audit 4.5 [P1]): verifies that placing a new
+  // active static POI at `poiPos` does not sever the last obstacle-safe path
+  // (within `maxWalkDist`) between an externally-guarded Vault and its sentinels.
+  const doesPendingPoiBreakVaultGuard = (
+    poiPos: Point,
+    vaultContexts: readonly VaultGuardContext[],
+    staticPoiMask: Uint8Array | null,
+    relocationPlan: EncounterRelocationPlan | null,
+  ): boolean => {
+    if (profile === null || vaultContexts.length === 0 || staticPoiMask === null) {
+      return false;
+    }
+    const poiIdx = poiPos.y * width + poiPos.x;
+    if (poiIdx < 0 || poiIdx >= width * height || staticPoiMask[poiIdx] === 1) {
+      return false;
+    }
+    for (const ctx of vaultContexts) {
+      const vRoom = ctx.vaultRoom;
+      let hasInRoom = false;
+      if (vRoom !== undefined) {
+        for (let ei = 0; ei < encounters.length; ei++) {
+          const enc = encounters[ei];
+          if (enc === undefined || enc.resolved) continue;
+          const moved = relocationPlan?.moves.find((m) => m.encIndex === ei);
+          const pos = moved !== undefined ? moved.dest : enc.pos;
+          if (pointInRoom(pos, vRoom)) {
+            hasInRoom = true;
+            break;
+          }
+        }
+      }
+      if (hasInRoom) {
+        continue;
+      }
+      if (!isVaultGuardedBeforeEviction(ctx)) {
+        continue;
+      }
+      const poiDist = ctx.distFromVault[poiIdx] ?? -1;
+      if (poiDist <= 0 || poiDist >= ctx.maxWalkDist) {
+        continue;
+      }
+      staticPoiMask[poiIdx] = 1;
+      const nextDist = computeGridDistances(
+        tiles,
+        width,
+        height,
+        ctx.vault.pos,
+        ctx.maxWalkDist,
+        tileCode,
+        staticPoiMask,
+      );
+      staticPoiMask[poiIdx] = 0;
+      let stillGuarded = false;
+      for (let ei = 0; ei < encounters.length; ei++) {
+        const enc = encounters[ei];
+        if (enc === undefined || enc.resolved || enc.tier === 'boss') {
+          continue;
+        }
+        const moved = relocationPlan?.moves.find((m) => m.encIndex === ei);
+        const pos = moved !== undefined ? moved.dest : enc.pos;
+        if (vRoom !== undefined && pointInRoom(pos, vRoom)) {
+          stillGuarded = true;
+          break;
+        }
+        if (manhattan(pos, ctx.vault.pos) <= ctx.vault.alertRadius) {
+          const wd = nextDist[pos.y * width + pos.x] ?? -1;
+          if (wd >= 0 && wd <= ctx.maxWalkDist) {
+            stillGuarded = true;
+            break;
+          }
+        }
+      }
+      if (!stillGuarded) {
         return true;
       }
     }
@@ -6864,6 +7008,7 @@ export function generateDungeonFloor(
     const maxVaultAlertWalkDist = VAULT_ALERT_RADIUS + VAULT_ALERT_WALK_SLACK;
     const VAULT_CLOSE_GUARD_WALK_DIST = 5;
     const tightenVaultGuards = useFloorProfile;
+    const vaultStaticPoiMask = buildActiveStaticPoiMask();
     const vaultRequiredOptionalTargets = collectRequiredOptionalTargets(true, false, false);
 
     interface VaultCandidate {
@@ -6886,6 +7031,7 @@ export function generateDungeonFloor(
       }[];
       readonly spawnDist: number;
       cachedDistFromVault: Int32Array | null;
+      cachedSafeDistFromVault: Int32Array | null;
     }
 
     const candidates: VaultCandidate[] = [];
@@ -6989,6 +7135,7 @@ export function generateDungeonFloor(
       let hasExternalNearbyGuard = false;
       let minExternalGuardWalkDist = Number.MAX_SAFE_INTEGER;
       let cachedDistFromVault: Int32Array | null = null;
+      let cachedSafeDistFromVault: Int32Array | null = null;
       if (manhattanExternalGuards.length > 0) {
         const distFromVault = computeGridDistances(
           tiles,
@@ -6999,9 +7146,29 @@ export function generateDungeonFloor(
           tileCode,
         );
         cachedDistFromVault = distFromVault;
+        const safeDistFromVault =
+          vaultStaticPoiMask !== null
+            ? computeGridDistances(
+                tiles,
+                width,
+                height,
+                candidatePos,
+                maxVaultAlertWalkDist,
+                tileCode,
+                vaultStaticPoiMask,
+              )
+            : distFromVault;
+        cachedSafeDistFromVault = safeDistFromVault;
         for (const entry of manhattanExternalGuards) {
-          const walkDist = distFromVault[entry.enc.pos.y * width + entry.enc.pos.x] ?? -1;
-          if (walkDist >= 0 && walkDist <= maxVaultAlertWalkDist) {
+          const eIdx = entry.enc.pos.y * width + entry.enc.pos.x;
+          const walkDist = distFromVault[eIdx] ?? -1;
+          const safeWalkDist = safeDistFromVault[eIdx] ?? -1;
+          if (
+            walkDist >= 0 &&
+            walkDist <= maxVaultAlertWalkDist &&
+            safeWalkDist >= 0 &&
+            safeWalkDist <= maxVaultAlertWalkDist
+          ) {
             hasExternalNearbyGuard = true;
             externalGuards.push({ encIndex: entry.encIndex, walkDist });
             if (walkDist < minExternalGuardWalkDist) {
@@ -7030,6 +7197,7 @@ export function generateDungeonFloor(
         externalGuards,
         spawnDist,
         cachedDistFromVault,
+        cachedSafeDistFromVault,
       });
     }
 
@@ -7405,6 +7573,22 @@ export function generateDungeonFloor(
           );
           candidate.cachedDistFromVault = distFromVault;
         }
+        let safeDistFromVault: Int32Array | null = null;
+        if (vaultStaticPoiMask !== null) {
+          safeDistFromVault = candidate.cachedSafeDistFromVault;
+          if (safeDistFromVault === null) {
+            safeDistFromVault = computeGridDistances(
+              tiles,
+              width,
+              height,
+              candidate.pos,
+              maxVaultAlertWalkDist,
+              tileCode,
+              vaultStaticPoiMask,
+            );
+            candidate.cachedSafeDistFromVault = safeDistFromVault;
+          }
+        }
         const candidatePosIdx = candidate.pos.y * width + candidate.pos.x;
 
         const guardCandidates: GuardCandidate[] = [];
@@ -7565,6 +7749,12 @@ export function generateDungeonFloor(
             const walkDist = distFromVault[tIdx] ?? -1;
             if (walkDist < 3 || walkDist > maxVaultAlertWalkDist) {
               continue;
+            }
+            if (safeDistFromVault !== null) {
+              const safeWalkDist = safeDistFromVault[tIdx] ?? -1;
+              if (safeWalkDist < 3 || safeWalkDist > maxVaultAlertWalkDist) {
+                continue;
+              }
             }
             const tCode = tileCode[tIdx] ?? 0;
             if (compactLastResort === 'behind_wall_corridor') {
@@ -8385,6 +8575,7 @@ export function generateDungeonFloor(
               let hasExtGuard = false;
               let minAltExtWalkDist = Number.MAX_SAFE_INTEGER;
               let cachedDistFromAlt: Int32Array | null = null;
+              let cachedSafeDistFromAlt: Int32Array | null = null;
               if (manhattanExt.length > 0) {
                 const distFromAlt = computeGridDistances(
                   tiles,
@@ -8395,9 +8586,29 @@ export function generateDungeonFloor(
                   tileCode,
                 );
                 cachedDistFromAlt = distFromAlt;
+                const safeDistFromAlt =
+                  vaultStaticPoiMask !== null
+                    ? computeGridDistances(
+                        tiles,
+                        width,
+                        height,
+                        p,
+                        maxVaultAlertWalkDist,
+                        tileCode,
+                        vaultStaticPoiMask,
+                      )
+                    : distFromAlt;
+                cachedSafeDistFromAlt = safeDistFromAlt;
                 for (const entry of manhattanExt) {
-                  const walkDist = distFromAlt[entry.enc.pos.y * width + entry.enc.pos.x] ?? -1;
-                  if (walkDist >= 0 && walkDist <= maxVaultAlertWalkDist) {
+                  const eIdx = entry.enc.pos.y * width + entry.enc.pos.x;
+                  const walkDist = distFromAlt[eIdx] ?? -1;
+                  const safeWalkDist = safeDistFromAlt[eIdx] ?? -1;
+                  if (
+                    walkDist >= 0 &&
+                    walkDist <= maxVaultAlertWalkDist &&
+                    safeWalkDist >= 0 &&
+                    safeWalkDist <= maxVaultAlertWalkDist
+                  ) {
                     hasExtGuard = true;
                     altExternalGuards.push({ encIndex: entry.encIndex, walkDist });
                     if (walkDist < minAltExtWalkDist) {
@@ -8416,6 +8627,7 @@ export function generateDungeonFloor(
                 minExternalGuardWalkDist: minAltExtWalkDist,
                 externalGuards: altExternalGuards,
                 cachedDistFromVault: cachedDistFromAlt,
+                cachedSafeDistFromVault: cachedSafeDistFromAlt,
               });
             }
           }
@@ -8678,6 +8890,9 @@ export function generateDungeonFloor(
             width,
             height,
             chosen.pos,
+            Number.POSITIVE_INFINITY,
+            tileCode,
+            vaultStaticPoiMask,
           );
           let minRequiredAlertRadius = Number.MAX_SAFE_INTEGER;
           for (const enc of encounters) {
@@ -8973,6 +9188,7 @@ export function generateDungeonFloor(
             safeFromEnc: nextSafe,
             nonDoorway: nextNonDoorway,
             cachedDistFromVault: null,
+            cachedSafeDistFromVault: null,
           };
           let hasPostInRoom = false;
           for (let ei = 0; ei < encounters.length; ei += 1) {
@@ -8988,6 +9204,9 @@ export function generateDungeonFloor(
               width,
               height,
               interiorPos,
+              Number.POSITIVE_INFINITY,
+              tileCode,
+              vaultStaticPoiMask,
             );
             let minRequiredAlertRadius = Number.MAX_SAFE_INTEGER;
             for (let ei = 0; ei < encounters.length; ei += 1) {
@@ -9142,7 +9361,8 @@ export function generateDungeonFloor(
     const maxWalkDist = maxReachableWalkDist;
 
     const altarRequiredOptionalTargets = collectRequiredOptionalTargets(true, true, false);
-    const altarVaultContexts = buildVaultGuardContexts();
+    const altarStaticPoiMask = buildActiveStaticPoiMask();
+    const altarVaultContexts = buildVaultGuardContexts(altarStaticPoiMask);
     const altarSoleVaultGuardRoomIds = computeSoleVaultGuardRoomIds(altarVaultContexts);
 
     interface AltarPosSelection {
@@ -9341,8 +9561,12 @@ export function generateDungeonFloor(
           altarVaultContexts,
           c.pos,
         );
+        let planBreaks =
+          plan.breaksVaultGuard ||
+          (plan.unplacedCount === 0 &&
+            doesPendingPoiBreakVaultGuard(c.pos, altarVaultContexts, altarStaticPoiMask, plan));
         if (
-          (plan.breaksVaultGuard || plan.unplacedCount > 0) &&
+          (planBreaks || plan.unplacedCount > 0) &&
           c.fallbackPosSelection !== undefined &&
           (c.fallbackPosSelection.pos.x !== c.pos.x ||
             c.fallbackPosSelection.pos.y !== c.pos.y)
@@ -9353,7 +9577,16 @@ export function generateDungeonFloor(
             altarVaultContexts,
             c.fallbackPosSelection.pos,
           );
-          if (!fallbackPlan.breaksVaultGuard && fallbackPlan.unplacedCount === 0) {
+          const fallbackBreaks =
+            fallbackPlan.breaksVaultGuard ||
+            (fallbackPlan.unplacedCount === 0 &&
+              doesPendingPoiBreakVaultGuard(
+                c.fallbackPosSelection.pos,
+                altarVaultContexts,
+                altarStaticPoiMask,
+                fallbackPlan,
+              ));
+          if (!fallbackBreaks && fallbackPlan.unplacedCount === 0) {
             const fb = c.fallbackPosSelection;
             c.pos = fb.pos;
             c.safeFromEnc = fb.safeFromEnc;
@@ -9368,11 +9601,16 @@ export function generateDungeonFloor(
             const fbWalkDist = distFromSpawn[fb.pos.y * width + fb.pos.x] ?? 0;
             c.targetDistDiff = Math.abs(fbWalkDist * 5 - maxWalkDist * 3);
             plan = fallbackPlan;
+            planBreaks = false;
           }
         }
-        c.breaksVaultGuard = plan.breaksVaultGuard;
+        c.breaksVaultGuard = planBreaks;
         c.unplacedCount = plan.unplacedCount;
         c.relocationPlan = plan;
+      } else if (
+        doesPendingPoiBreakVaultGuard(c.pos, altarVaultContexts, altarStaticPoiMask, null)
+      ) {
+        c.breaksVaultGuard = true;
       }
     }
 
@@ -9551,7 +9789,8 @@ export function generateDungeonFloor(
     const maxWalkDist = maxReachableWalkDist;
 
     const eliteRequiredOptionalTargets = collectRequiredOptionalTargets(true, true, true);
-    const eliteVaultContexts = buildVaultGuardContexts();
+    const eliteStaticPoiMask = buildActiveStaticPoiMask();
+    const eliteVaultContexts = buildVaultGuardContexts(eliteStaticPoiMask);
     const eliteSoleVaultGuardRoomIds = computeSoleVaultGuardRoomIds(eliteVaultContexts);
 
     interface EliteTrialCandidate {
@@ -9695,10 +9934,19 @@ export function generateDungeonFloor(
             profile !== null,
           )
         : undefined;
+      let planBreaksVaultGuard =
+        (relocationPlan?.breaksVaultGuard ?? false) ||
+        ((relocationPlan?.unplacedCount ?? 0) === 0 &&
+          doesPendingPoiBreakVaultGuard(
+            chosenSelection.pos,
+            eliteVaultContexts,
+            eliteStaticPoiMask,
+            relocationPlan ?? null,
+          ));
       if (
         roomHasEncounter &&
         relocationPlan !== undefined &&
-        (relocationPlan.breaksVaultGuard || relocationPlan.unplacedCount > 0) &&
+        (planBreaksVaultGuard || relocationPlan.unplacedCount > 0) &&
         primarySelection !== undefined &&
         fallbackSelection !== undefined &&
         (fallbackSelection.pos.x !== chosenSelection.pos.x ||
@@ -9713,12 +9961,22 @@ export function generateDungeonFloor(
           false,
           profile !== null,
         );
-        if (!fbPlan.breaksVaultGuard && fbPlan.unplacedCount === 0) {
+        const fbBreaks =
+          fbPlan.breaksVaultGuard ||
+          (fbPlan.unplacedCount === 0 &&
+            doesPendingPoiBreakVaultGuard(
+              fallbackSelection.pos,
+              eliteVaultContexts,
+              eliteStaticPoiMask,
+              fbPlan,
+            ));
+        if (!fbBreaks && fbPlan.unplacedCount === 0) {
           chosenSelection = fallbackSelection;
           relocationPlan = fbPlan;
+          planBreaksVaultGuard = false;
         }
       }
-      const breaksVaultGuard = relocationPlan?.breaksVaultGuard ?? false;
+      const breaksVaultGuard = planBreaksVaultGuard;
       const unplacedCount = relocationPlan?.unplacedCount ?? 0;
       if (breaksVaultGuard || unplacedCount > 0) {
         continue;

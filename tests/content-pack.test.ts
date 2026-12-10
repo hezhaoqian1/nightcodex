@@ -5570,4 +5570,43 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       }),
     ).not.toThrow();
   });
+
+  it('[Q10-7] blocks Object.prototype leakage in mapSpecies title and avoids TypeError on null-prototype/Symbol clan, role, or element', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const protoPack = buildContentPack({
+      species: [
+        {
+          ...sp0,
+          id: 'sp_proto_leak',
+          clan: 'toString' as unknown as typeof sp0.clan,
+          role: 'constructor' as unknown as typeof sp0.role,
+          element: 'valueOf' as unknown as typeof sp0.element,
+        },
+      ],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [],
+    });
+    expect(protoPack.species[0]?.title).not.toContain('function');
+    expect(protoPack.species[0]?.title).not.toContain('native code');
+
+    expect(() =>
+      buildContentPack({
+        species: [
+          {
+            ...sp0,
+            id: 'sp_null_proto_fields',
+            clan: Object.create(null) as unknown as typeof sp0.clan,
+            role: Object.create(null) as unknown as typeof sp0.role,
+            element: Symbol('el') as unknown as typeof sp0.element,
+          },
+        ],
+        skills: [],
+        relics: [],
+        affixes: [],
+        encounters: [],
+      }),
+    ).not.toThrow();
+  });
 });

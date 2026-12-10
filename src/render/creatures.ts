@@ -3454,7 +3454,7 @@ function resetCreatureOffscreenInitFailures(ctor: typeof OffscreenCanvas): void 
   }
 }
 
-function releaseOffscreenCanvas(canvas: CreatureCacheSurface): void {
+function releaseOffscreenCanvas(canvas: CreatureCacheSurface | HTMLCanvasElement): void {
   try {
     canvas.width = 0;
   } catch {
@@ -3559,24 +3559,38 @@ function buildCreatureAffixKey(
 
 let sharedFlashScratch: HTMLCanvasElement | null = null;
 let sharedFlashScratchCtx: CanvasRenderingContext2D | null = null;
+const MAX_CONSECUTIVE_FLASH_SCRATCH_FAILURES = 5;
+let flashScratchInitFailures = new WeakMap<object, number>();
+
+function recordFlashScratchInitFailure(createElement: object): void {
+  const next = (flashScratchInitFailures.get(createElement) ?? 0) + 1;
+  flashScratchInitFailures.set(createElement, next);
+}
+
+function resetFlashScratchInitFailures(createElement: object): void {
+  if (flashScratchInitFailures.has(createElement)) {
+    flashScratchInitFailures.delete(createElement);
+  }
+}
 
 function releaseSharedFlashScratch(): void {
   if (sharedFlashScratchCtx !== null) {
     gradientCacheByCtx.delete(sharedFlashScratchCtx);
     sharedFlashScratchCtx = null;
   }
-  if (sharedFlashScratch !== null) {
+  const prev = sharedFlashScratch;
+  sharedFlashScratch = null;
+  if (prev !== null) {
     try {
-      sharedFlashScratch.width = 0;
+      prev.width = 0;
     } catch {
       // Ignore cleanup errors on hostile canvas stubs.
     }
     try {
-      sharedFlashScratch.height = 0;
+      prev.height = 0;
     } catch {
       // Ignore cleanup errors on hostile canvas stubs.
     }
-    sharedFlashScratch = null;
   }
 }
 
@@ -3615,6 +3629,7 @@ export function disposeCreatureCaches(): void {
   creatureCacheAccessTick = 0;
   SPECIES_GENOME_CACHE.clear();
   creatureOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
+  flashScratchInitFailures = new WeakMap<object, number>();
   gradientCacheByCtx = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasGradient>>();
   releaseSharedFlashScratch();
 }
@@ -3674,6 +3689,12 @@ function tryDrawWithSourceAtopFlash(
   ) {
     return false;
   }
+  const createElement = document.createElement;
+  if (
+    (flashScratchInitFailures.get(createElement) ?? 0) >= MAX_CONSECUTIVE_FLASH_SCRATCH_FAILURES
+  ) {
+    return false;
+  }
 
   let scaleFactor = 1;
   if (typeof ctx.getTransform === 'function') {
@@ -3709,15 +3730,21 @@ function tryDrawWithSourceAtopFlash(
     try {
       created = document.createElement('canvas');
     } catch {
+      recordFlashScratchInitFailure(createElement);
       return false;
     }
     if (created == null || typeof created.getContext !== 'function') {
+      if (created != null && typeof created === 'object') {
+        releaseOffscreenCanvas(created);
+      }
+      recordFlashScratchInitFailure(createElement);
       return false;
     }
     sharedFlashScratch = created;
   }
   const scratch = sharedFlashScratch;
   if (typeof scratch.getContext !== 'function') {
+    recordFlashScratchInitFailure(createElement);
     releaseSharedFlashScratch();
     return false;
   }
@@ -3736,6 +3763,7 @@ function tryDrawWithSourceAtopFlash(
     clearW = Math.max(curW, pixelDim);
     clearH = Math.max(curH, pixelDim);
   } catch {
+    recordFlashScratchInitFailure(createElement);
     releaseSharedFlashScratch();
     return false;
   }
@@ -3756,6 +3784,7 @@ function tryDrawWithSourceAtopFlash(
     typeof sCtx.translate !== 'function' ||
     typeof sCtx.setTransform !== 'function'
   ) {
+    recordFlashScratchInitFailure(createElement);
     releaseSharedFlashScratch();
     return false;
   }
@@ -3789,9 +3818,11 @@ function tryDrawWithSourceAtopFlash(
       sCtx.restore();
     }
   } catch {
+    recordFlashScratchInitFailure(createElement);
     releaseSharedFlashScratch();
     return false;
   }
+  resetFlashScratchInitFailures(createElement);
 
   try {
     ctx.drawImage(

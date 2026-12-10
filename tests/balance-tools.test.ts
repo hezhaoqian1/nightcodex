@@ -24,6 +24,7 @@ import {
 import {
   parseParityCliArgs,
   projectRealBattleFrame,
+  runLegacyVsRealParitySuite,
   verifyLiveBenchLockstep,
 } from '../tools/balance/parity-check';
 import {
@@ -1693,6 +1694,109 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
       expect(res.cleared).toBe(true);
       expect(res.acquiredRelicIds).toEqual([]);
       expect(res.trace.some((line) => line.includes('[Relic]'))).toBe(false);
+    });
+
+    it('[Q10-2] uses first-wins lookup for duplicate species/skills/relics in sim.ts matching content-pack.ts and validate.ts', () => {
+      const moss = CODEX_DATASET.species.find((s) => s.id === 'corrode_moss')!;
+      const dupDs: CodexDataset = {
+        ...CODEX_DATASET,
+        species: [
+          { ...moss, stats: { ...moss.stats, hp: 84 } },
+          { ...moss, stats: { ...moss.stats, hp: 999 } },
+          ...CODEX_DATASET.species.filter((s) => s.id !== 'corrode_moss'),
+        ],
+      };
+      const trace = runStandaloneBattleTrace(dupDs, {
+        seed: 1,
+        floor: 1,
+        starterSpeciesIds: ['corrode_moss'],
+        enemySpeciesId: 'echo_eave',
+        mode: 'normalized_entry',
+        actions: [],
+      });
+      expect(trace.frames[0]?.party[0]?.maxHp).toBe(84);
+    });
+
+    it('[Q10-3] validates use_skill.skillIndex as integer (blocking prototype keys & null-proto TypeError) and rejects unknown action.type in runStandaloneBattleTrace', () => {
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          actions: [{ type: 'totally_bogus' } as unknown as Parameters<typeof runStandaloneBattleTrace>[1]['actions'][number]],
+        }),
+      ).toThrow(RangeError);
+
+      const protoTrace = runStandaloneBattleTrace(CODEX_DATASET, {
+        seed: 1,
+        floor: 1,
+        starterSpeciesIds: ['echo_eave'],
+        enemySpeciesId: 'corrode_moss',
+        mode: 'normalized_entry',
+        actions: [
+          { type: 'use_skill', skillIndex: 'toString' as unknown as number },
+          { type: 'use_skill', skillIndex: Object.create(null) as unknown as number },
+        ],
+      });
+      expect(protoTrace.steps[0]?.actionRejectedReason).toBe('skill_index_out_of_bounds');
+      expect(protoTrace.steps[1]?.actionRejectedReason).toBe('skill_index_out_of_bounds');
+    });
+
+    it('[Q10-5] rejects sparse/non-array/null-proto scenarioIds in runLegacyVsRealParitySuite in O(1) with RangeError', () => {
+      expect(() =>
+        runLegacyVsRealParitySuite(null as unknown as readonly string[]),
+      ).toThrow(RangeError);
+      expect(() =>
+        runLegacyVsRealParitySuite({ length: 1 } as unknown as readonly string[]),
+      ).toThrow(RangeError);
+      expect(() =>
+        runLegacyVsRealParitySuite('raw_encounter_entry' as unknown as readonly string[]),
+      ).toThrow(RangeError);
+      expect(() =>
+        runLegacyVsRealParitySuite([Object.create(null) as unknown as string]),
+      ).toThrow(RangeError);
+
+      const sparseScenarios: string[] = [];
+      sparseScenarios[10_000_000] = 'raw_encounter_entry';
+      const t0 = performance.now();
+      expect(() => runLegacyVsRealParitySuite(sparseScenarios)).toThrow(RangeError);
+      expect(performance.now() - t0).toBeLessThan(20);
+    });
+
+    it('[Q10-8] throws RangeError (never TypeError) for null-prototype inputs across boss-bench, sim, live-sim-bench, and parity-check, plus dataset=null and live-sim-bench options=null', () => {
+      const np = Object.create(null);
+      expect(() => runBossBenchmark({ runs: np })).toThrow(RangeError);
+      expect(() => summarizeBossBenchRows([{ fights: np } as unknown as BossBenchRow])).toThrow(RangeError);
+      expect(() => simulateRun(CODEX_DATASET, np)).toThrow(RangeError);
+      expect(() => simulateRun(CODEX_DATASET, 1, { maxFloor: np })).toThrow(RangeError);
+      expect(() => createSimSeedRange(np, 1)).toThrow(RangeError);
+      expect(() => createLiveSeedRange(np, 1)).toThrow(RangeError);
+      expect(() => simulateRun(null as unknown as CodexDataset, 1)).toThrow(RangeError);
+      expect(() => runBatchSimulation(null as unknown as CodexDataset, [1])).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(null as unknown as CodexDataset, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          actions: [],
+        }),
+      ).toThrow(RangeError);
+      expect(() => simulateLiveRun(np, { maxFloors: 1, maxSteps: 10 })).toThrow(RangeError);
+      expect(() =>
+        simulateLiveRun(1, { maxFloors: 1, maxSteps: 10, starterSpeciesIds: [np] }),
+      ).toThrow(RangeError);
+      expect(() =>
+        simulateLiveRun(1, null as unknown as Parameters<typeof simulateLiveRun>[1]),
+      ).toThrow(RangeError);
+      expect(() =>
+        runLiveEngineBench([1], null as unknown as Parameters<typeof runLiveEngineBench>[1]),
+      ).toThrow(RangeError);
+      expect(() => verifyLiveBenchLockstep([np], 1)).toThrow(RangeError);
+      expect(() => verifyLiveBenchLockstep([1], np)).toThrow(RangeError);
     });
   });
 });

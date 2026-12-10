@@ -4207,6 +4207,52 @@ function zeroCanvasSafe(canvas: HTMLCanvasElement): void {
   }
 }
 
+const MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
+
+interface OffscreenBakeCircuitBreaker {
+  factory: unknown;
+  failures: number;
+}
+
+function isOffscreenBreakerTripped(
+  breaker: OffscreenBakeCircuitBreaker,
+  factory: unknown,
+): boolean {
+  if (breaker.factory !== factory) {
+    breaker.factory = factory;
+    breaker.failures = 0;
+    return false;
+  }
+  return breaker.failures >= MAX_CONSECUTIVE_OFFSCREEN_FAILURES;
+}
+
+function recordOffscreenBreakerSuccess(
+  breaker: OffscreenBakeCircuitBreaker,
+  factory: unknown,
+): void {
+  breaker.factory = factory;
+  breaker.failures = 0;
+}
+
+function recordOffscreenBreakerFailure(
+  breaker: OffscreenBakeCircuitBreaker,
+  factory: unknown,
+): void {
+  if (breaker.factory !== factory) {
+    breaker.factory = factory;
+    breaker.failures = 1;
+    return;
+  }
+  if (breaker.failures < MAX_CONSECUTIVE_OFFSCREEN_FAILURES) {
+    breaker.failures += 1;
+  }
+}
+
+function resetOffscreenBreaker(breaker: OffscreenBakeCircuitBreaker): void {
+  breaker.factory = null;
+  breaker.failures = 0;
+}
+
 function resolveBattleUnits(battle: BattleView, cacheResult = true): ResolvedBattleUnits {
   if (lastResolvedBattleRef === battle && lastResolvedBattleUnits !== null) {
     return lastResolvedBattleUnits;
@@ -5757,7 +5803,10 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchAoeAudioEmittedKeys = new Set<string>();
   private readonly scratchSynergyHudRect = { x: 0, y: 0, width: 0, height: 0 };
   private hasCachedBattleSynergyHudRect = false;
+  private hasResolvedBattleSynergyHudBounds = false;
   private battleSynergyHudBoundsDirty = true;
+  private battleSynergyHudBoundsRafId: number | null = null;
+  private battleSynergyHudBoundsRafGen = 0;
   private cachedSynergyHudInBattle = false;
   private lastSynergyHudLayoutSig = '';
   private suppressSyncEliteTrialForceDirty = false;
@@ -5897,6 +5946,22 @@ export class ExploreScene extends Phaser.Scene {
   private hasActiveFoeTrail = false;
   private readonly foeTrailToneByUid = new Map<string, 'corrode' | 'hit'>();
   private readonly railSpriteCache = new Map<string, HTMLCanvasElement>();
+  private readonly battleSpotlightBreaker: OffscreenBakeCircuitBreaker = {
+    factory: null,
+    failures: 0,
+  };
+  private readonly battleBackdropBreaker: OffscreenBakeCircuitBreaker = {
+    factory: null,
+    failures: 0,
+  };
+  private readonly railSpriteBreaker: OffscreenBakeCircuitBreaker = {
+    factory: null,
+    failures: 0,
+  };
+  private readonly settlementBackdropBreaker: OffscreenBakeCircuitBreaker = {
+    factory: null,
+    failures: 0,
+  };
 
   private elapsedSec = 0;
   private frameAccumSec = 0;
@@ -8731,6 +8796,15 @@ export class ExploreScene extends Phaser.Scene {
     ) {
       return this.battleSpotlightCanvas;
     }
+    const createElement = document.createElement;
+    if (isOffscreenBreakerTripped(this.battleSpotlightBreaker, createElement)) {
+      const stale = this.battleSpotlightCanvas;
+      this.battleSpotlightCanvas = null;
+      if (stale !== null) {
+        zeroCanvasSafe(stale);
+      }
+      return null;
+    }
     const reuse = this.battleSpotlightCanvas;
     this.battleSpotlightCanvas = null;
     let canvas: HTMLCanvasElement | null = reuse;
@@ -8738,6 +8812,7 @@ export class ExploreScene extends Phaser.Scene {
       try {
         canvas = document.createElement('canvas');
       } catch {
+        recordOffscreenBreakerFailure(this.battleSpotlightBreaker, createElement);
         return null;
       }
     }
@@ -8745,6 +8820,7 @@ export class ExploreScene extends Phaser.Scene {
       if (canvas != null && typeof canvas === 'object') {
         zeroCanvasSafe(canvas);
       }
+      recordOffscreenBreakerFailure(this.battleSpotlightBreaker, createElement);
       return null;
     }
     let baked = false;
@@ -8829,12 +8905,14 @@ export class ExploreScene extends Phaser.Scene {
         sCtx.restore();
       }
       this.battleSpotlightCanvas = canvas;
+      recordOffscreenBreakerSuccess(this.battleSpotlightBreaker, createElement);
       baked = true;
       return canvas;
     } catch {
       return null;
     } finally {
       if (!baked) {
+        recordOffscreenBreakerFailure(this.battleSpotlightBreaker, createElement);
         zeroCanvasSafe(canvas);
       }
     }
@@ -8906,6 +8984,8 @@ export class ExploreScene extends Phaser.Scene {
             zeroCanvasSafe(backdrop);
           }
         }
+      } else if (backdrop != null) {
+        zeroCanvasSafe(backdrop);
       }
     }
     (this.vfx as { prewarm?: (w: number, h: number) => void }).prewarm?.(
@@ -8986,6 +9066,8 @@ export class ExploreScene extends Phaser.Scene {
             zeroCanvasSafe(badgeCanvas);
           }
         }
+      } else if (badgeCanvas != null) {
+        zeroCanvasSafe(badgeCanvas);
       }
     }
 
@@ -9304,6 +9386,8 @@ export class ExploreScene extends Phaser.Scene {
             zeroCanvasSafe(warmCanvas);
           }
         }
+      } else if (warmCanvas != null) {
+        zeroCanvasSafe(warmCanvas);
       }
     }
   }
@@ -10565,7 +10649,18 @@ export class ExploreScene extends Phaser.Scene {
       battleHudAlpha,
     });
     const clearCachedOnExit = hudVm.phase !== 'battle' && this.cachedSynergyHudInBattle;
-    this.markSynergyHudBoundsDirtyIfLayoutChanged(hudVm, battleHudAlpha, clearCachedOnExit);
+    const layoutChanged = this.markSynergyHudBoundsDirtyIfLayoutChanged(
+      hudVm,
+      battleHudAlpha,
+      clearCachedOnExit,
+    );
+    if (
+      (layoutChanged || this.battleSynergyHudBoundsDirty) &&
+      this.hasResolvedBattleSynergyHudBounds &&
+      (hudVm.phase === 'battle' || this.battleOutroView != null || this.cachedSynergyHudInBattle)
+    ) {
+      this.scheduleBattleRelicSynergyHudBoundsRefresh();
+    }
   }
 
   private flushPendingBattleStartFeedback(): void {
@@ -10922,6 +11017,15 @@ export class ExploreScene extends Phaser.Scene {
           : this.currentVm;
       const battleHudAlpha = entSnap.active ? entSnap.hudAlpha : 1;
       this.markSynergyHudBoundsDirtyIfLayoutChanged(hudVm, battleHudAlpha);
+    }
+    if (
+      this.battleSynergyHudBoundsDirty &&
+      this.hasResolvedBattleSynergyHudBounds &&
+      (this.currentVm?.phase === 'battle' ||
+        this.battleOutroView != null ||
+        this.cachedSynergyHudInBattle)
+    ) {
+      this.scheduleBattleRelicSynergyHudBoundsRefresh();
     }
   }
 
@@ -15770,8 +15874,10 @@ export class ExploreScene extends Phaser.Scene {
         const SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS = 260;
         const phaseDelayByEvIdx = new Map<number, number>();
         let phaseCeremonyCount = 0;
+        let firstPhaseVisualDelayMs = -1;
         let lastPhaseCeremonyDelayMs = -1;
         let shiftCeremonyCount = 0;
+        let firstShiftVisualDelayMs = -1;
         let lastShiftCeremonyDelayMs = -1;
         const findNearestPrecedingPhaseEntry = (
           beforeIdx: number,
@@ -15808,6 +15914,8 @@ export class ExploreScene extends Phaser.Scene {
                   ? Math.max(basePhaseDelayMs, lastPhaseCeremonyDelayMs + SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS)
                   : basePhaseDelayMs;
               phaseDelayByEvIdx.set(evIdx, bossPhaseDelayMs);
+              if (firstPhaseVisualDelayMs < 0) firstPhaseVisualDelayMs = bossPhaseDelayMs;
+              const phaseVisualDelayMs = firstPhaseVisualDelayMs;
               lastPhaseCeremonyDelayMs = bossPhaseDelayMs;
               const phaseSeedSalt =
                 phaseCeremonyCount > 0 ? Math.imul(phaseCeremonyCount, 0x9e3779b9) : 0;
@@ -15825,7 +15933,7 @@ export class ExploreScene extends Phaser.Scene {
               const phaseAudioDelaySec =
                 bossPhaseDelayMs > 0 ? Math.min(0.85, bossPhaseDelayMs / 1000) : 0;
               this.scheduleBossCeremony(
-                bossPhaseDelayMs,
+                phaseVisualDelayMs,
                 () => {
                   this.bossStageDirector.triggerPhaseChange(phasePayload);
                 },
@@ -16065,6 +16173,7 @@ export class ExploreScene extends Phaser.Scene {
                 ultimateName: meta.ultimateName,
                 ultimateId: ev.ultimateId,
                 archetypeId: archId,
+                phase,
                 element: ev.element,
                 totalDamage: ev.totalDamage,
                 targetsHit: ev.targetsHit,
@@ -16166,6 +16275,8 @@ export class ExploreScene extends Phaser.Scene {
                 lastShiftCeremonyDelayMs >= 0 && baseShiftDelayMs <= lastShiftCeremonyDelayMs
                   ? lastShiftCeremonyDelayMs + SEQUENTIAL_BOSS_CEREMONY_STAGGER_MS
                   : baseShiftDelayMs;
+              if (firstShiftVisualDelayMs < 0) firstShiftVisualDelayMs = shiftDelayMs;
+              const shiftVisualDelayMs = firstShiftVisualDelayMs;
               lastShiftCeremonyDelayMs = shiftDelayMs;
               const shiftSeedSalt =
                 shiftCeremonyCount > 0 ? Math.imul(shiftCeremonyCount, 0x9e3779b9) : 0;
@@ -16179,24 +16290,35 @@ export class ExploreScene extends Phaser.Scene {
               const shiftToElem = isValidElementId(ev.toElement) ? ev.toElement : undefined;
               const shiftAudioDelaySec =
                 shiftDelayMs > 0 ? Math.min(0.85, shiftDelayMs / 1000) : 0;
+              const shiftRescheduleAudio = (nextDelaySec: number): void => {
+                this.audio?.playBossElementShiftSfx?.({
+                  ...(shiftToElem !== undefined ? { toElement: shiftToElem } : {}),
+                  delaySec: nextDelaySec,
+                });
+              };
+              const shiftAudioStaggeredPastVisual = shiftDelayMs > shiftVisualDelayMs;
               this.scheduleBossCeremony(
-                shiftDelayMs,
+                shiftVisualDelayMs,
                 () => {
                   this.bossStageDirector.triggerElementShift(shiftPayload);
                 },
-                shiftDelayMs > 0
+                shiftDelayMs > 0 && !shiftAudioStaggeredPastVisual
                   ? {
                       ...(!playedBossGong ? { audioCue: 'boss-gong' as const } : {}),
                       audioDelaySec: shiftAudioDelaySec,
-                      rescheduleAudio: (nextDelaySec) => {
-                        this.audio?.playBossElementShiftSfx?.({
-                          ...(shiftToElem !== undefined ? { toElement: shiftToElem } : {}),
-                          delaySec: nextDelaySec,
-                        });
-                      },
+                      rescheduleAudio: shiftRescheduleAudio,
                     }
                   : undefined,
               );
+              if (shiftAudioStaggeredPastVisual && shiftAudioDelaySec > 0) {
+                const playShiftGong = !playedBossGong;
+                this.scheduleDelayedBossAudio(shiftAudioDelaySec, (nextDelaySec) => {
+                  if (playShiftGong) {
+                    this.audio?.playCue?.('boss-gong', { delaySec: nextDelaySec });
+                  }
+                  shiftRescheduleAudio(nextDelaySec);
+                });
+              }
               if (!playedBossGong) {
                 if (shiftDelayMs > 0) {
                   this.audio?.playCue?.('boss-gong', {
@@ -20159,20 +20281,24 @@ export class ExploreScene extends Phaser.Scene {
     return bits;
   }
 
+  private clearBattleBackdropCache(): void {
+    const stale = this.battleBackdropCanvas;
+    this.battleBackdropCanvas = null;
+    this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSeed = '';
+    this.battleBackdropWidth = 0;
+    this.battleBackdropHeight = 0;
+    this.battleBackdropSecretRoomsRef = undefined;
+    this.battleBackdropSecretBits = 0;
+    if (stale != null) {
+      zeroCanvasSafe(stale);
+    }
+  }
+
   private bakeBattleBackdropCanvas(width: number, height: number): boolean {
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-      if (this.battleBackdropCanvas !== null) {
-        const stale = this.battleBackdropCanvas;
-        this.battleBackdropCanvas = null;
-        this.battleBackdropKey = '';
-        this.battleBackdropDungeonRef = null;
-        this.battleBackdropSeed = '';
-        this.battleBackdropWidth = 0;
-        this.battleBackdropHeight = 0;
-        this.battleBackdropSecretRoomsRef = undefined;
-        this.battleBackdropSecretBits = 0;
-        zeroCanvasSafe(stale);
-      }
+      this.clearBattleBackdropCache();
       return false;
     }
     const d = this.currentVm.dungeon;
@@ -20214,6 +20340,12 @@ export class ExploreScene extends Phaser.Scene {
       document === null ||
       typeof document.createElement !== 'function'
     ) {
+      this.clearBattleBackdropCache();
+      return false;
+    }
+    const createElement = document.createElement;
+    if (isOffscreenBreakerTripped(this.battleBackdropBreaker, createElement)) {
+      this.clearBattleBackdropCache();
       return false;
     }
     const reuse = this.battleBackdropCanvas;
@@ -20230,10 +20362,15 @@ export class ExploreScene extends Phaser.Scene {
       try {
         cache = document.createElement('canvas');
       } catch {
+        recordOffscreenBreakerFailure(this.battleBackdropBreaker, createElement);
         return false;
       }
     }
     if (cache == null || typeof cache.getContext !== 'function') {
+      if (cache != null) {
+        zeroCanvasSafe(cache);
+      }
+      recordOffscreenBreakerFailure(this.battleBackdropBreaker, createElement);
       return false;
     }
     let baked = false;
@@ -20269,12 +20406,14 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropHeight = height;
       this.battleBackdropSecretRoomsRef = secretRooms;
       this.battleBackdropSecretBits = secretBits;
+      recordOffscreenBreakerSuccess(this.battleBackdropBreaker, createElement);
       baked = true;
       return true;
     } catch {
       return false;
     } finally {
       if (!baked) {
+        recordOffscreenBreakerFailure(this.battleBackdropBreaker, createElement);
         zeroCanvasSafe(cache);
       }
     }
@@ -20943,12 +21082,129 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private invalidateSynergyHudBoundsCache(clearRect = false): void {
+    this.cancelBattleRelicSynergyHudBoundsRefresh();
     if (clearRect) {
       this.hasCachedBattleSynergyHudRect = false;
+      this.hasResolvedBattleSynergyHudBounds = false;
     }
     this.cachedSynergyHudInBattle = false;
     this.battleSynergyHudBoundsDirty = true;
     this.lastSynergyHudLayoutSig = '';
+  }
+
+  private cancelBattleRelicSynergyHudBoundsRefresh(): void {
+    const currentGen =
+      typeof this.battleSynergyHudBoundsRafGen === 'number' &&
+      Number.isFinite(this.battleSynergyHudBoundsRafGen)
+        ? this.battleSynergyHudBoundsRafGen
+        : 0;
+    this.battleSynergyHudBoundsRafGen = currentGen + 1;
+    if (typeof this.battleSynergyHudBoundsRafId === 'number') {
+      const rafId = this.battleSynergyHudBoundsRafId;
+      this.battleSynergyHudBoundsRafId = null;
+      if (typeof cancelAnimationFrame === 'function') {
+        try {
+          cancelAnimationFrame(rafId);
+        } catch {
+          // Ignore restricted/stubbed cancelAnimationFrame errors during teardown
+        }
+      }
+    } else {
+      this.battleSynergyHudBoundsRafId = null;
+    }
+  }
+
+  private scheduleBattleRelicSynergyHudBoundsRefresh(): boolean {
+    if (this.cleanedUp || !this.sceneCreated || typeof requestAnimationFrame !== 'function') {
+      return false;
+    }
+    if (typeof this.battleSynergyHudBoundsRafId === 'number') {
+      return true;
+    }
+    const scheduledGen =
+      typeof this.battleSynergyHudBoundsRafGen === 'number' &&
+      Number.isFinite(this.battleSynergyHudBoundsRafGen)
+        ? this.battleSynergyHudBoundsRafGen
+        : 0;
+    this.battleSynergyHudBoundsRafGen = scheduledGen;
+    let inScheduleCall = true;
+    let completedSync = false;
+    let rafId: number;
+    try {
+      rafId = requestAnimationFrame(() => {
+        completedSync = true;
+        if (scheduledGen !== this.battleSynergyHudBoundsRafGen) {
+          return;
+        }
+        this.battleSynergyHudBoundsRafId = null;
+        this.flushBattleRelicSynergyHudBoundsRefresh(!inScheduleCall);
+      });
+    } catch {
+      inScheduleCall = false;
+      return false;
+    }
+    inScheduleCall = false;
+    if (completedSync) {
+      return true;
+    }
+    if (typeof rafId !== 'number' || !Number.isFinite(rafId)) {
+      return false;
+    }
+    if (scheduledGen === this.battleSynergyHudBoundsRafGen) {
+      this.battleSynergyHudBoundsRafId = rafId;
+    }
+    return true;
+  }
+
+  private flushBattleRelicSynergyHudBoundsRefresh(allowImmediateRedraw: boolean): void {
+    if (this.cleanedUp || !this.sceneCreated || !this.battleSynergyHudBoundsDirty) {
+      return;
+    }
+    const prevRect = this.scratchSynergyHudRect ?? null;
+    const prevHadRect = this.hasCachedBattleSynergyHudRect === true && prevRect !== null;
+    const prevX = prevHadRect ? prevRect.x : 0;
+    const prevY = prevHadRect ? prevRect.y : 0;
+    const prevW = prevHadRect ? prevRect.width : 0;
+    const prevH = prevHadRect ? prevRect.height : 0;
+
+    const nextRect = this.resolveBattleRelicSynergyHudBounds();
+    const nextHadRect = nextRect !== null;
+
+    const vm = this.currentVm;
+    const entSnap = this.battleEntrance?.getSnapshot?.() ?? null;
+    const inExploreHalfOfEntrance =
+      entSnap !== null &&
+      entSnap.active &&
+      entSnap.renderScene === 'explore' &&
+      this.battleEntranceExploreVm != null;
+    const inBattleOrOutro =
+      !inExploreHalfOfEntrance &&
+      ((vm != null && vm.phase === 'battle' && vm.battle != null) ||
+        (this.battleOutroView != null && this.battleOutroRemainingSec > 0));
+    if (inBattleOrOutro) {
+      this.cachedSynergyHudInBattle = true;
+      this.vfx?.setRelicSynergyHudBounds?.(nextRect);
+    } else {
+      this.cachedSynergyHudInBattle = false;
+      this.vfx?.setRelicSynergyHudBounds?.(
+        nextRect !== null && nextRect.y >= 400 ? nextRect : null,
+      );
+    }
+
+    const rectChanged =
+      prevHadRect !== nextHadRect ||
+      (nextRect !== null &&
+        (Math.abs(nextRect.x - prevX) >= 1 ||
+          Math.abs(nextRect.y - prevY) >= 1 ||
+          Math.abs(nextRect.width - prevW) >= 1 ||
+          Math.abs(nextRect.height - prevH) >= 1));
+
+    if (rectChanged) {
+      this.stageDirty = true;
+      if (allowImmediateRedraw && inBattleOrOutro) {
+        this.redrawStage();
+      }
+    }
   }
 
   private buildSynergyHudLayoutSignature(
@@ -21001,9 +21257,19 @@ export class ExploreScene extends Phaser.Scene {
 
   private getCachedBattleRelicSynergyHudBounds(): StageHudRect | null {
     if (this.battleSynergyHudBoundsDirty) {
+      if (
+        this.hasResolvedBattleSynergyHudBounds &&
+        this.scheduleBattleRelicSynergyHudBoundsRefresh()
+      ) {
+        return this.hasCachedBattleSynergyHudRect && this.scratchSynergyHudRect != null
+          ? this.scratchSynergyHudRect
+          : null;
+      }
       return this.resolveBattleRelicSynergyHudBounds();
     }
-    return this.hasCachedBattleSynergyHudRect ? this.scratchSynergyHudRect : null;
+    return this.hasCachedBattleSynergyHudRect && this.scratchSynergyHudRect != null
+      ? this.scratchSynergyHudRect
+      : null;
   }
 
   private resolveCachedSynergyDomEl(kind: 'hud' | 'panel'): Element | null {
@@ -21021,7 +21287,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     const cached = kind === 'hud' ? this.cachedSynergyHudEl : this.cachedRelicPanelEl;
     if (
-      cached !== null &&
+      cached != null &&
       cached.isConnected === true &&
       (typeof container.contains !== 'function' || container.contains(cached))
     ) {
@@ -21039,11 +21305,15 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private resolveBattleRelicSynergyHudBounds(): StageHudRect | null {
+    if (typeof this.battleSynergyHudBoundsRafId === 'number') {
+      this.cancelBattleRelicSynergyHudBoundsRefresh();
+    }
     this.battleSynergyHudBoundsDirty = false;
     if (typeof this.uiContainer?.querySelector !== 'function') {
       this.hasCachedBattleSynergyHudRect = false;
       return null;
     }
+    this.hasResolvedBattleSynergyHudBounds = true;
     let canvasRect: DOMRect | undefined;
     const hudEl = this.resolveCachedSynergyDomEl('hud');
     if (hudEl !== null && hudEl.getAttribute('data-relic-synergy-hud') === 'active') {
@@ -21071,12 +21341,16 @@ export class ExploreScene extends Phaser.Scene {
             width > 4 &&
             height > 4
           ) {
-            this.scratchSynergyHudRect.x = x;
-            this.scratchSynergyHudRect.y = y;
-            this.scratchSynergyHudRect.width = width;
-            this.scratchSynergyHudRect.height = height;
-            this.hasCachedBattleSynergyHudRect = true;
-            return this.scratchSynergyHudRect;
+            if (this.scratchSynergyHudRect != null) {
+              this.scratchSynergyHudRect.x = x;
+              this.scratchSynergyHudRect.y = y;
+              this.scratchSynergyHudRect.width = width;
+              this.scratchSynergyHudRect.height = height;
+              this.hasCachedBattleSynergyHudRect = true;
+              return this.scratchSynergyHudRect;
+            }
+            this.hasCachedBattleSynergyHudRect = false;
+            return { x, y, width, height };
           }
         }
       }
@@ -21124,12 +21398,16 @@ export class ExploreScene extends Phaser.Scene {
       this.hasCachedBattleSynergyHudRect = false;
       return null;
     }
-    this.scratchSynergyHudRect.x = x;
-    this.scratchSynergyHudRect.y = y;
-    this.scratchSynergyHudRect.width = width;
-    this.scratchSynergyHudRect.height = height;
-    this.hasCachedBattleSynergyHudRect = true;
-    return this.scratchSynergyHudRect;
+    if (this.scratchSynergyHudRect != null) {
+      this.scratchSynergyHudRect.x = x;
+      this.scratchSynergyHudRect.y = y;
+      this.scratchSynergyHudRect.width = width;
+      this.scratchSynergyHudRect.height = height;
+      this.hasCachedBattleSynergyHudRect = true;
+      return this.scratchSynergyHudRect;
+    }
+    this.hasCachedBattleSynergyHudRect = false;
+    return { x, y, width, height };
   }
 
   private drawBackSnipePill(
@@ -21795,26 +22073,32 @@ export class ExploreScene extends Phaser.Scene {
     let measured = Number.NaN;
     let prevFont: string | undefined;
     let changedFont = false;
+    let fontReady = false;
     try {
       const currentFont = ctx.font;
-      if (currentFont !== font) {
+      if (currentFont === font) {
+        fontReady = true;
+      } else {
         prevFont = typeof currentFont === 'string' ? currentFont : undefined;
         try {
           ctx.font = font;
           changedFont = true;
+          fontReady = true;
         } catch {
-          // Continue measuring even on read-only/minimal mock contexts.
+          // Read-only/throwing ctx.font: skip measureText so wrong-font metrics never poison cache.
         }
       }
-      const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
-      if (
-        metrics !== null &&
-        metrics !== undefined &&
-        typeof metrics.width === 'number' &&
-        Number.isFinite(metrics.width) &&
-        metrics.width > 0
-      ) {
-        measured = metrics.width;
+      if (fontReady) {
+        const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+        if (
+          metrics !== null &&
+          metrics !== undefined &&
+          typeof metrics.width === 'number' &&
+          Number.isFinite(metrics.width) &&
+          metrics.width > 0
+        ) {
+          measured = metrics.width;
+        }
       }
     } catch {
       // Degrade cleanly on restricted/mock Canvas2D contexts.
@@ -21827,7 +22111,7 @@ export class ExploreScene extends Phaser.Scene {
         }
       }
     }
-    if (!Number.isFinite(measured) || measured <= 0) {
+    if (!fontReady || !Number.isFinite(measured) || measured <= 0) {
       return fallbackWidth;
     }
     const width = Math.ceil(measured);
@@ -22547,49 +22831,59 @@ export class ExploreScene extends Phaser.Scene {
               document !== null &&
               typeof document.createElement === 'function'
             ) {
-              if (this.railSpriteCache.size >= 32) {
-                for (const oldCanvas of this.railSpriteCache.values()) {
-                  zeroCanvasSafe(oldCanvas);
-                }
-                this.railSpriteCache.clear();
-              }
-              let badgeCanvas: HTMLCanvasElement | null = null;
-              try {
-                badgeCanvas = document.createElement('canvas');
-              } catch {
-                badgeCanvas = null;
-              }
-              if (badgeCanvas != null && typeof badgeCanvas.getContext === 'function') {
-                let badgeBaked = false;
-                try {
-                  badgeCanvas.width = 28;
-                  badgeCanvas.height = 28;
-                  const badgeCtx = badgeCanvas.getContext('2d');
-                  if (badgeCtx != null) {
-                    drawCreatureScratch(
-                      badgeCtx,
-                      slot.speciesId,
-                      slot.clan,
-                      slot.element,
-                      undefined,
-                      false,
-                      railFacing,
-                      0,
-                      14,
-                      14,
-                      22,
-                      0,
-                    );
-                    this.railSpriteCache.set(railKey, badgeCanvas);
-                    railBadge = badgeCanvas;
-                    badgeBaked = true;
+              const createElement = document.createElement;
+              if (!isOffscreenBreakerTripped(this.railSpriteBreaker, createElement)) {
+                if (this.railSpriteCache.size >= 32) {
+                  for (const oldCanvas of this.railSpriteCache.values()) {
+                    zeroCanvasSafe(oldCanvas);
                   }
+                  this.railSpriteCache.clear();
+                }
+                let badgeCanvas: HTMLCanvasElement | null = null;
+                try {
+                  badgeCanvas = document.createElement('canvas');
                 } catch {
-                  // Fall back to direct drawCreatureScratch when offscreen badge bake fails
-                } finally {
-                  if (!badgeBaked) {
+                  badgeCanvas = null;
+                }
+                if (badgeCanvas != null && typeof badgeCanvas.getContext === 'function') {
+                  let badgeBaked = false;
+                  try {
+                    badgeCanvas.width = 28;
+                    badgeCanvas.height = 28;
+                    const badgeCtx = badgeCanvas.getContext('2d');
+                    if (badgeCtx != null) {
+                      drawCreatureScratch(
+                        badgeCtx,
+                        slot.speciesId,
+                        slot.clan,
+                        slot.element,
+                        undefined,
+                        false,
+                        railFacing,
+                        0,
+                        14,
+                        14,
+                        22,
+                        0,
+                      );
+                      this.railSpriteCache.set(railKey, badgeCanvas);
+                      railBadge = badgeCanvas;
+                      recordOffscreenBreakerSuccess(this.railSpriteBreaker, createElement);
+                      badgeBaked = true;
+                    }
+                  } catch {
+                    // Fall back to direct drawCreatureScratch when offscreen badge bake fails
+                  } finally {
+                    if (!badgeBaked) {
+                      recordOffscreenBreakerFailure(this.railSpriteBreaker, createElement);
+                      zeroCanvasSafe(badgeCanvas);
+                    }
+                  }
+                } else {
+                  if (badgeCanvas != null) {
                     zeroCanvasSafe(badgeCanvas);
                   }
+                  recordOffscreenBreakerFailure(this.railSpriteBreaker, createElement);
                 }
               }
             }
@@ -23068,44 +23362,61 @@ export class ExploreScene extends Phaser.Scene {
     const key = this.getBackdropDungeonKey(width, height);
     if (
       typeof ctx.drawImage === 'function' &&
-      typeof document !== 'undefined' &&
-      document !== null &&
-      typeof document.createElement === 'function' &&
       (this.settlementBackdropCanvas === null ||
         this.settlementBackdropCanvas.width !== width ||
         this.settlementBackdropCanvas.height !== height ||
         this.settlementBackdropKey !== key)
     ) {
-      const reuse = this.settlementBackdropCanvas;
-      this.settlementBackdropCanvas = null;
-      this.settlementBackdropKey = '';
-      let cache: HTMLCanvasElement | null = reuse;
-      if (cache == null) {
-        try {
-          cache = document.createElement('canvas');
-        } catch {
-          cache = null;
-        }
-      }
-      if (cache != null && typeof cache.getContext === 'function') {
-        let baked = false;
-        try {
-          cache.width = width;
-          cache.height = height;
-          const cacheCtx = cache.getContext('2d');
-          if (cacheCtx != null) {
-            drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
-            cacheCtx.fillStyle = SETTLEMENT_VEIL_FILL;
-            cacheCtx.fillRect(0, 0, width, height);
-            this.settlementBackdropCanvas = cache;
-            this.settlementBackdropKey = key;
-            baked = true;
+      if (
+        typeof document === 'undefined' ||
+        document === null ||
+        typeof document.createElement !== 'function'
+      ) {
+        this.releaseSettlementBackdropCanvas();
+      } else {
+        const createElement = document.createElement;
+        if (isOffscreenBreakerTripped(this.settlementBackdropBreaker, createElement)) {
+          this.releaseSettlementBackdropCanvas();
+        } else {
+          const reuse = this.settlementBackdropCanvas;
+          this.settlementBackdropCanvas = null;
+          this.settlementBackdropKey = '';
+          let cache: HTMLCanvasElement | null = reuse;
+          if (cache == null) {
+            try {
+              cache = document.createElement('canvas');
+            } catch {
+              cache = null;
+            }
           }
-        } catch {
-          // Fall back to direct viewport + veil render when offscreen settlement bake fails
-        } finally {
-          if (!baked) {
-            zeroCanvasSafe(cache);
+          if (cache != null && typeof cache.getContext === 'function') {
+            let baked = false;
+            try {
+              cache.width = width;
+              cache.height = height;
+              const cacheCtx = cache.getContext('2d');
+              if (cacheCtx != null) {
+                drawDungeonViewport(cacheCtx, this.stageDungeonView, width, height, 0, BACKDROP_VIEWPORT_OPTS);
+                cacheCtx.fillStyle = SETTLEMENT_VEIL_FILL;
+                cacheCtx.fillRect(0, 0, width, height);
+                this.settlementBackdropCanvas = cache;
+                this.settlementBackdropKey = key;
+                recordOffscreenBreakerSuccess(this.settlementBackdropBreaker, createElement);
+                baked = true;
+              }
+            } catch {
+              // Fall back to direct viewport + veil render when offscreen settlement bake fails
+            } finally {
+              if (!baked) {
+                recordOffscreenBreakerFailure(this.settlementBackdropBreaker, createElement);
+                zeroCanvasSafe(cache);
+              }
+            }
+          } else {
+            if (cache != null) {
+              zeroCanvasSafe(cache);
+            }
+            recordOffscreenBreakerFailure(this.settlementBackdropBreaker, createElement);
           }
         }
       }
@@ -23272,6 +23583,10 @@ export class ExploreScene extends Phaser.Scene {
   };
 
   private teardownResources(disposeAudio: boolean): void {
+    resetOffscreenBreaker(this.battleSpotlightBreaker);
+    resetOffscreenBreaker(this.battleBackdropBreaker);
+    resetOffscreenBreaker(this.railSpriteBreaker);
+    resetOffscreenBreaker(this.settlementBackdropBreaker);
     this.invalidateSynergyHudBoundsCache(true);
     this.cachedSynergyDomContainer = null;
     this.cachedSynergyHudEl = null;
@@ -23472,14 +23787,7 @@ export class ExploreScene extends Phaser.Scene {
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
     this.backAllyHitTargetsScratch.length = 0;
-    const battleBackdrop = this.battleBackdropCanvas;
-    this.battleBackdropCanvas = null;
-    this.battleBackdropKey = '';
-    this.battleBackdropDungeonRef = null;
-    this.battleBackdropSecretRoomsRef = undefined;
-    if (battleBackdrop != null) {
-      zeroCanvasSafe(battleBackdrop);
-    }
+    this.clearBattleBackdropCache();
     const battleSpotlight = this.battleSpotlightCanvas;
     this.battleSpotlightCanvas = null;
     if (battleSpotlight != null) {
