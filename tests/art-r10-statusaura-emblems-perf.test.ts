@@ -648,6 +648,125 @@ describe('[UI-AUD-5afcbf7e-5][P1][性能] statusAura.ts zero per-frame animated 
     expect(withAlphaSpy).toHaveBeenCalledTimes(0);
   });
 
+  it('produces 0 withAlpha(), 0 Map.prototype.set, and 0 style churn across 120 animated frames across all solo (!dense && !veryDense) animated status paths', () => {
+    const soloBase = (overrides: Partial<UnitStatusAuraInput>): UnitStatusAuraInput => ({
+      x: 420,
+      y: 320,
+      plinthX: 420,
+      plinthY: 320 + 128 * 0.37,
+      size: 128,
+      isFront: true,
+      shield: 0,
+      hp: 100,
+      maxHp: 100,
+      weakness: 0,
+      statuses: [],
+      clanTelemetry: ZERO_TELEMETRY,
+      animTimeSec: 0,
+      reducedMotion: false,
+      reducedStimulus: false,
+      ...overrides,
+    });
+
+    const soloCases: ReadonlyArray<{
+      readonly label: string;
+      readonly input: UnitStatusAuraInput;
+      readonly minPaints: number;
+    }> = [
+      {
+        label: 'solo-ember (!dense && !veryDense: inner hearth glow + 4 tongues + cinders)',
+        input: soloBase({
+          clanTelemetry: { ...ZERO_TELEMETRY, emberStacks: 4, emberBonusPct: 36 },
+        }),
+        minPaints: 14,
+      },
+      {
+        label: 'solo-shield (!dense: underlay hexes + overlay bevels + 4 hatches + 6 vertex diamonds)',
+        input: soloBase({ shield: 45, maxHp: 100 }),
+        minPaints: 18,
+      },
+      {
+        label: 'solo-corrode (!dense && !veryDense: 4-seg miasma + 5 droplets/specs + 3 bubbles/glints)',
+        input: soloBase({
+          clanTelemetry: { ...ZERO_TELEMETRY, corrodeStacks: 5 },
+        }),
+        minPaints: 24,
+      },
+      {
+        label: 'solo-sealSlow (!dense: pulsing dashed shackle + 4 tablets w/ jade ticks)',
+        input: soloBase({
+          clanTelemetry: { ...ZERO_TELEMETRY, sealStacks: 4, sealSlow: 2 },
+        }),
+        minPaints: 14,
+      },
+      {
+        label: 'solo-chargeLock (!dense: crossed bars + pulsing amber core + 3 clasps + 5 rivets)',
+        input: soloBase({ statuses: [makeStatus('charge_lock', 1)] }),
+        minPaints: 14,
+      },
+      {
+        label: 'solo-weakness>=3 (!dense: split crown + inner dashed arc + 4 chevrons)',
+        input: soloBase({ weakness: 4 }),
+        minPaints: 12,
+      },
+      {
+        label: 'solo-echo (!dense: 3 rings + inner jade shimmer + 4 diamond nodes)',
+        input: soloBase({
+          clanTelemetry: { ...ZERO_TELEMETRY, echoStacks: 3, pendingEcho: 12 },
+        }),
+        minPaints: 16,
+      },
+      {
+        label: 'solo-vulnerable (!dense: primary + outer echo breach chevrons)',
+        input: soloBase({ statuses: [makeStatus('vulnerable', 2)] }),
+        minPaints: 8,
+      },
+    ];
+
+    for (const tc of soloCases) {
+      // Frame 0 warmup
+      const warmRec = createAuraRecorder({ initialAlpha: 0.68, restoreAlpha: false });
+      drawUnitStatusAuras(warmRec.ctx, { ...tc.input, animTimeSec: 0, layer: 'all' });
+      expect(warmRec.getSaveDepth(), `${tc.label}: warmup saveDepth`).toBe(0);
+      expect(warmRec.ctx.globalAlpha, `${tc.label}: warmup alpha restore`).toBeCloseTo(0.68, 6);
+      expect(warmRec.paints.length, `${tc.label}: paint coverage`).toBeGreaterThanOrEqual(tc.minPaints);
+      const warmupStyles = new Set(warmRec.assignedStyles);
+
+      const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+      const withAlphaSpy = vi.spyOn(paletteModule, 'withAlpha');
+      const newStyles = new Set<string>();
+      const rec = createAuraRecorder({ initialAlpha: 0.68, restoreAlpha: false });
+
+      try {
+        for (let frame = 1; frame <= 120; frame += 1) {
+          rec.reset();
+          drawUnitStatusAuras(rec.ctx, {
+            ...tc.input,
+            animTimeSec: frame * 0.017,
+            layer: 'all',
+          });
+          expect(rec.getSaveDepth(), `${tc.label} f=${frame}: saveDepth`).toBe(0);
+          expect(rec.invalidAlphaWrites, `${tc.label} f=${frame}: invalid alpha`).toEqual([]);
+          expect(rec.ctx.globalAlpha, `${tc.label} f=${frame}: alpha restore`).toBeCloseTo(0.68, 6);
+          expect(rec.getLineDash(), `${tc.label} f=${frame}: lineDash reset`).toEqual([]);
+
+          for (const s of rec.assignedStyles) {
+            if (!warmupStyles.has(s)) {
+              newStyles.add(s);
+            }
+          }
+        }
+
+        expect(mapSetSpy, `${tc.label}: 0 Map.prototype.set`).toHaveBeenCalledTimes(0);
+        expect(withAlphaSpy, `${tc.label}: 0 runtime withAlpha()`).toHaveBeenCalledTimes(0);
+        expect(newStyles.size, `${tc.label}: 0 new style strings across 120 frames`).toBe(0);
+      } finally {
+        mapSetSpy.mockRestore();
+        withAlphaSpy.mockRestore();
+      }
+    }
+  });
+
   it('sanitizes non-finite, negative, omitted, and throwing ctx.globalAlpha cleanly and restores globalAlpha & lineDash on mid-draw throws', () => {
     const input = makeAllStatusesAuraInput({ animTimeSec: 0.63 });
 
@@ -842,5 +961,106 @@ describe('[UI-AUD-5afcbf7e-6][P1][性能] emblems.ts isolates target-ctx drawIma
     const probeAfterBake = createMockEmblemCtx();
     drawElementEmblem(probeAfterBake.ctx, 'fire', 32, 32, 24);
     expect(probeAfterBake.drawImageSuccesses.length).toBe(0);
+  });
+
+  it('prevents a single flaky ctxA alternating uncached miss-fail & cached hit-success (Trigger A) or 6 transient detached secondary canvases interleaved with healthy hits (Trigger B) from tripping the global breaker, while preserving [e72b-P1-3] and real init-failure accounting', () => {
+    activeOffscreen = installOffscreenHarness();
+
+    // --- Trigger A: single flaky ctxA alternating uncached miss-fail & cached hit-success 8 times ---
+    const ctxB = createMockEmblemCtx();
+    // Warm one cached entry K0 via healthy ctxB
+    drawClanEmblem(ctxB.ctx, 'corrode', 32, 32, 24);
+    expect(ctxB.drawImageSuccesses.length).toBe(1);
+    expect(getEmblemCacheStats().size).toBe(1);
+
+    const flakyCtxA = createMockEmblemCtx();
+    for (let i = 0; i < 8; i += 1) {
+      // Uncached miss -> fails drawImage on flakyCtxA
+      flakyCtxA.setThrowOnDrawImage(true);
+      const missHex = `#${(0x223344 + i * 0x020304).toString(16).padStart(6, '0').slice(0, 6)}`;
+      expect(() => drawClanEmblem(flakyCtxA.ctx, 'seal', 32, 32, 24, { color: missHex })).not.toThrow();
+      expect(flakyCtxA.getSaveDepth()).toBe(0);
+
+      // Cached hit on K0 -> succeeds on flakyCtxA (clears per-ctx consecutive counter!)
+      flakyCtxA.setThrowOnDrawImage(false);
+      expect(() => drawClanEmblem(flakyCtxA.ctx, 'corrode', 32, 32, 24)).not.toThrow();
+      expect(flakyCtxA.getSaveDepth()).toBe(0);
+    }
+
+    // Healthy ctxB MUST still hit cached K0 AND bake a brand-new cached entry (0 global breaker trip!)
+    const hitsBeforeTriggerAProbe = getEmblemCacheStats().hits;
+    drawClanEmblem(ctxB.ctx, 'corrode', 48, 48, 24); // cache hit
+    drawElementEmblem(ctxB.ctx, 'wood', 48, 48, 24); // cache miss -> bake + blit
+    drawElementEmblem(ctxB.ctx, 'wood', 64, 48, 24); // cache hit
+    expect(ctxB.paintOps.length).toBe(0);
+    expect(ctxB.drawImageSuccesses.length).toBe(4);
+    expect(getEmblemCacheStats().hits).toBe(hitsBeforeTriggerAProbe + 2);
+
+    // --- Trigger B: 6 distinct detached secondary canvases failing 1 uncached draw each, interleaved with healthy ctxB cache hits ---
+    disposeEmblemCaches();
+    const healthyMain = createMockEmblemCtx();
+    drawStatusGlyph(healthyMain.ctx, 'shield', 32, 32, 24); // warm K_hit
+    expect(healthyMain.drawImageSuccesses.length).toBe(1);
+
+    for (let i = 0; i < 6; i += 1) {
+      const detachedSecondary = createMockEmblemCtx({ throwOnDrawImage: true });
+      const uniqueHex = `#${(0x445566 + i * 0x030201).toString(16).padStart(6, '0').slice(0, 6)}`;
+      expect(() =>
+        drawRoomMarker(detachedSecondary.ctx, 'boss', 32, 32, 24, { color: uniqueHex }),
+      ).not.toThrow();
+      expect(detachedSecondary.paintOps.length).toBeGreaterThan(0);
+      expect(detachedSecondary.drawImageSuccesses.length).toBe(0);
+
+      // Interleaved healthy cache hit proves runtime accepts OffscreenCanvas drawImage
+      drawStatusGlyph(healthyMain.ctx, 'shield', 32, 32, 24);
+    }
+
+    // Healthy main canvas MUST still hit bitmap cache and bake new uncached entries!
+    expect(healthyMain.paintOps.length).toBe(0);
+    expect(healthyMain.drawImageSuccesses.length).toBe(7);
+    drawElementEmblem(healthyMain.ctx, 'earth', 32, 32, 24);
+    drawElementEmblem(healthyMain.ctx, 'earth', 64, 32, 24);
+    expect(healthyMain.paintOps.length).toBe(0);
+    expect(healthyMain.drawImageSuccesses.length).toBe(9);
+    expect(getEmblemCacheStats().hits).toBe(7);
+
+    // --- Real OffscreenCanvas init failures are NOT falsely wiped by cache hits ---
+    disposeEmblemCaches();
+    const initProbeHealthy = createMockEmblemCtx();
+    drawClanEmblem(initProbeHealthy.ctx, 'echo', 32, 32, 24); // warm 1 cached entry
+
+    activeOffscreen.setReturnNullContext(true);
+    const createdBeforeInitCheck = activeOffscreen.created.length;
+    for (let i = 0; i < 2; i += 1) {
+      drawElementEmblem(createMockEmblemCtx().ctx, 'fire', 32, 32, 24, { color: `#aa110${i}` });
+    }
+    // Healthy cache hit resets global drawImage failure counter ONLY — MUST NOT erase real init failures!
+    drawClanEmblem(initProbeHealthy.ctx, 'echo', 32, 32, 24);
+    expect(initProbeHealthy.drawImageSuccesses.length).toBe(2);
+
+    // 3 more real null-context failures reach 2 + 3 = 5 and latch the global init breaker!
+    for (let i = 2; i < 8; i += 1) {
+      drawElementEmblem(createMockEmblemCtx().ctx, 'fire', 32, 32, 24, { color: `#aa110${i}` });
+    }
+    expect(activeOffscreen.created.length - createdBeforeInitCheck).toBe(5);
+    activeOffscreen.setReturnNullContext(false);
+    const afterInitLatch = createMockEmblemCtx();
+    drawClanEmblem(afterInitLatch.ctx, 'echo', 32, 32, 24);
+    expect(afterInitLatch.drawImageSuccesses.length).toBe(0);
+    expect(afterInitLatch.paintOps.length).toBeGreaterThan(0);
+
+    // --- [e72b-P1-3] preserved: 5 distinct contexts failing drawImage with 0 successes anywhere still latches ---
+    disposeEmblemCaches();
+    const beforeDistinctFive = activeOffscreen.created.length;
+    for (let i = 0; i < 8; i += 1) {
+      const badCtx = createMockEmblemCtx({ throwOnDrawImage: true });
+      drawRelicCategoryEmblem(badCtx.ctx, 'pact', 32, 32, 24, { color: `#55667${i}` });
+      expect(badCtx.paintOps.length).toBeGreaterThan(0);
+    }
+    expect(activeOffscreen.created.length - beforeDistinctFive).toBe(5);
+    const afterDistinctLatch = createMockEmblemCtx();
+    drawRelicCategoryEmblem(afterDistinctLatch.ctx, 'pact', 32, 32, 24);
+    expect(afterDistinctLatch.drawImageSuccesses.length).toBe(0);
+    expect(afterDistinctLatch.paintOps.length).toBeGreaterThan(0);
   });
 });
