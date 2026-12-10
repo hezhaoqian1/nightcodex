@@ -5123,6 +5123,35 @@ describe('CodexDataset static validation', () => {
     expect(darkIronBell.synergyTags, '[R59 P2-2] relic_dark_iron_bell must not carry contradictory heal tag').not.toContain('heal');
   });
 
+  it('[R60 P1-1/P1-3] enforces relic_brine_jar canonical burst resonance tag & zero dead break/shield_break tags across 120 relics, full 5/5 echo & 3/3 self-HP stack-cap disclosures, locked relic invariants, and 120/120 CODEX relic coverage', () => {
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // [R60 P1-1] relic_brine_jar carries 2 canonical resonance tags (corrode + burst, avoiding Breaker 2pc collision in onboard-funnel-bench); zero dead 'break'/'shield_break' tags across all 120 relics
+    const brineJar = relicById.get('relic_brine_jar')!;
+    expect(brineJar.synergyTags, '[R60 P1-1] relic_brine_jar must carry canonical corrode tag').toContain('corrode');
+    expect(brineJar.synergyTags, '[R60 P1-1] relic_brine_jar must carry canonical burst resonance tag').toContain('burst');
+    for (const r of CODEX_DATASET.relics) {
+      expect(r.synergyTags, `[R60 P1-1] ${r.id} must not carry dead 'break' tag`).not.toContain('break');
+      expect(r.synergyTags, `[R60 P1-1] ${r.id} must not carry dead 'shield_break' tag`).not.toContain('shield_break');
+    }
+
+    // [R60 P1-3] ALL 5/5 echo_ratio_bonus relics disclose +200% / ×3.00 cap; ALL 3/3 self_hp_cost_mult relics disclose -75% / ×0.25 cap; cross-team locks intact; 120/120 relics documented in docs/CODEX.md
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'echo_ratio_bonus')) {
+      expect(r.benefitText, `[R60 P1-3] ${r.id} benefitText must disclose +200% / ×3.00 stack cap`).toMatch(/\+200%|×3\.00/);
+    }
+    for (const r of CODEX_DATASET.relics.filter((x) => x.benefit.type === 'self_hp_cost_mult')) {
+      expect(r.benefitText, `[R60 P1-3] ${r.id} benefitText must disclose -75% / ×0.25 stack cap`).toMatch(/-75%|×0\.25/);
+    }
+    expect(relicById.get('relic_echo_bell')!.benefit.value, '[R60 P1-3] relic_echo_bell stays locked at 0.60').toBe(0.6);
+    expect(relicById.get('relic_ash_ladle')!.benefit.value, '[R60 P1-3] relic_ash_ladle stays locked at 0.65').toBe(0.65);
+    expect(relicById.get('relic_ember_wick')!.drawback.value, '[R60 P1-1] relic_ember_wick stays locked at -0.24 for cross-team core/UI tests').toBe(-0.24);
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    for (const r of CODEX_DATASET.relics) {
+      expect(codexDoc, `[R60 P1-3] docs/CODEX.md must document relic ${r.id} (${r.name})`).toContain(`\`${r.id}\``);
+    }
+  });
+
   it('[Q6 P1-1] rejects sparse arrays across all 8 schema-validated arrays in < 100ms without CPU/OOM DoS', () => {
     // 1. Sparse skill.effects at index 50_000_000
     const sparseEffDs = cloneDataset(CODEX_DATASET);

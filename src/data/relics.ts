@@ -6,7 +6,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '蚀铜残炉',
     category: 'combat',
     rarity: 'common',
-    synergyTags: ['corrode', 'breaker', 'debuff', 'detonate', 'break'],
+    synergyTags: ['corrode', 'breaker', 'debuff', 'detonate'],
     benefit: {
       type: 'clan_status_bonus',
       clan: 'corrode',
@@ -56,7 +56,8 @@ export const RELICS: readonly RelicDef[] = [
       type: 'bond_rate_bonus',
       value: -0.01,
     },
-    benefitText: '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 60%（×1.60）',
+    benefitText:
+      '幽鸣族「回声」在回合末与换人时结算的余响伤害额外放大 60%（×1.60；多件回声增幅叠加至多 +200% / ×3.00）',
     drawbackText: '断铎凄鸣微扰夜兽灵息，结契成功率降低 1%，更偏重高频换人回声清场推进',
     lore: '断檐下悬了百年的缺口铜铃，风停后余响仍绕梁三息。',
   },
@@ -204,7 +205,8 @@ export const RELICS: readonly RelicDef[] = [
       type: 'max_hp_mult',
       value: 0.97,
     },
-    benefitText: '所有消耗自身气血比例的技能血耗降低 55%（×0.45），让高危燃血重击变为可连发的控血引擎',
+    benefitText:
+      '所有消耗自身气血比例的技能血耗降低 55%（×0.45；多件血耗减免叠加至多 -75% / ×0.25，至少耗 1 血），让高危燃血重击变为可连发的控血引擎',
     drawbackText: '浅腹瓷盏难蓄长气，全队最大气血上限降低 3%，必须精算控血区间稳住容错',
     lore: '荒祠供桌下的裂釉浅瓷灯盏，盏底凝着暗红残脂，以半滴心血即可引燃烈焰。',
   },
@@ -347,7 +349,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '缚盾铁网',
     category: 'bond',
     rarity: 'uncommon',
-    synergyTags: ['bond', 'breaker', 'break', 'shield_break', 'weakness'],
+    synergyTags: ['bond', 'breaker', 'weakness'],
     benefit: {
       type: 'weakness_on_break',
       value: 2,
@@ -441,7 +443,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '蚀盐陶罐',
     category: 'combat',
     rarity: 'uncommon',
-    synergyTags: ['corrode', 'debuff', 'detonate', 'break'],
+    synergyTags: ['corrode', 'burst', 'debuff', 'detonate'],
     benefit: {
       type: 'clan_status_bonus',
       clan: 'corrode',
@@ -684,7 +686,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '碎甲骨钩',
     category: 'bond',
     rarity: 'common',
-    synergyTags: ['bond', 'breaker', 'break', 'shield_break', 'weakness'],
+    synergyTags: ['bond', 'breaker', 'weakness'],
     benefit: {
       type: 'weakness_on_break',
       value: 1,
@@ -843,7 +845,8 @@ export const RELICS: readonly RelicDef[] = [
       type: 'bond_rate_bonus',
       value: -0.1,
     },
-    benefitText: '所有消耗自身气血比例的技能血耗降低 65%（×0.35）且保留完整气血上限，让燃血重击近乎无损连发',
+    benefitText:
+      '所有消耗自身气血比例的技能血耗降低 65%（×0.35；多件血耗减免叠加至多 -75% / ×0.25，至少耗 1 血）且保留完整气血上限，让燃血重击近乎无损连发',
     drawbackText: '血玉煞气微扰灵契共鸣，全队结契成功率降低 10%，更宜偏重残薪重焰强推推进',
     lore: '旧祭台地砖下掘出的暗红玉卮，杯壁浸满千年赤脂，能代持器者承去大半燃血反噬。',
   },
@@ -929,7 +932,7 @@ export const RELICS: readonly RelicDef[] = [
     name: '裂障玄锁',
     category: 'combat',
     rarity: 'rare',
-    synergyTags: ['breaker', 'break', 'shield_break', 'weakness', 'control'],
+    synergyTags: ['breaker', 'weakness', 'control'],
     benefit: {
       type: 'weakness_on_break',
       value: 3,
@@ -980,7 +983,7 @@ export const RELICS: readonly RelicDef[] = [
       value: -0.03,
     },
     benefitText:
-      '所有消耗自身气血比例的技能血耗降低 35%（×0.65），让前期燃血起手与控血续航更从容可控',
+      '所有消耗自身气血比例的技能血耗降低 35%（×0.65；多件血耗减免叠加至多 -75% / ×0.25，至少耗 1 血），让前期燃血起手与控血续航更从容可控',
     drawbackText:
       '冷灰敛息略滞沿途休养，每推进一层时的休整回血削减 3%，更宜以高频燃血与战内护盾推进',
     lore: '古窑炉膛边遗落的短柄铜灰勺，勺腹久经炭火炙烤，可替持器者分去逾三成燃血反噬。',
