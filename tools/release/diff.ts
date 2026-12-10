@@ -790,6 +790,31 @@ export function loadManifestFromReleaseInput(
   }
 
   if (stat.isDirectory()) {
+    // Check root directory listing first for exact manifest casing (O(root entries), before reading any payload files).
+    let rootEntries: string[];
+    try {
+      rootEntries = fs.readdirSync(resolvedPath);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`Failed to read release directory "${resolvedPath}": ${msg}`);
+    }
+    let hasRootExactManifest = false;
+    for (const rootName of rootEntries) {
+      if (rootName.toLowerCase() === BUILD_MANIFEST_FILENAME) {
+        if (rootName !== BUILD_MANIFEST_FILENAME) {
+          throw new Error(
+            `Release directory "${resolvedPath}" contains mis-cased "${rootName}" (expected exact "${BUILD_MANIFEST_FILENAME}").`,
+          );
+        }
+        hasRootExactManifest = true;
+      }
+    }
+    if (!hasRootExactManifest) {
+      throw new Error(
+        `Release directory "${resolvedPath}" is missing required "${BUILD_MANIFEST_FILENAME}".`,
+      );
+    }
+
     const manifestPath = path.join(resolvedPath, BUILD_MANIFEST_FILENAME);
     let manifestStat: fs.Stats;
     try {
@@ -815,6 +840,9 @@ export function loadManifestFromReleaseInput(
       );
     }
 
+    // Validate build-manifest.json upfront before synchronously reading up to maxArchiveBytes of payloads.
+    const manifest = parseBuildManifestJson(fs.readFileSync(manifestPath, 'utf8'), manifestPath);
+
     const { hasExactManifestName, entries } = collectReleaseDirPayloads(resolvedPath, maxArchiveBytes);
     if (!hasExactManifestName) {
       throw new Error(
@@ -822,7 +850,6 @@ export function loadManifestFromReleaseInput(
       );
     }
 
-    const manifest = parseBuildManifestJson(fs.readFileSync(manifestPath, 'utf8'), manifestPath);
     verifyActualEntriesAgainstManifest(manifest, entries, resolvedPath);
 
     return {

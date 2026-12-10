@@ -11,6 +11,7 @@ import {
   DEFAULT_PREVIEW_SMOKE_PORT,
   DEFAULT_PREVIEW_SMOKE_SEED,
   DEFAULT_PREVIEW_SMOKE_SUBPATH,
+  commitCanonicalScreenshots,
   comparePreviewPlaythroughParity,
   computePlaythroughDigestPassed,
   createPreviewReadyLineDetector,
@@ -1807,6 +1808,140 @@ describe('Deep Audit Commit 7 regressions (P1 #3b, P1 #7, P2 #8, P2 #9, P2 #10)'
         `${subpath}assets/Index-Abc.js`,
       ]) {
         expect(resolveSubpathStaticFile(distDir, subpath, badCaseReq), badCaseReq).toEqual({ status: 404 });
+      }
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('Post-C9b Audit P1 #2: extractAssetChunkUrls flags cross-origin requests, MIME-typed JS/CSS, case-varied /ASSETS/, and subpath escapes', () => {
+    const prefix = 'http://127.0.0.1:16780/nightcodex/v0.1.0/assets/';
+    const res = extractAssetChunkUrls(
+      [
+        // Valid same-origin subpath requests (entry HTML, favicon under subpath, valid JS/CSS chunks)
+        { url: 'http://127.0.0.1:16780/nightcodex/v0.1.0/?seed=42', status: 200, mimeType: 'text/html' },
+        { url: 'http://127.0.0.1:16780/nightcodex/v0.1.0/index.html', status: 200, mimeType: 'text/html' },
+        { url: 'http://127.0.0.1:16780/nightcodex/v0.1.0/favicon.ico', status: 200, mimeType: 'image/x-icon' },
+        { url: `${prefix}index-AAA11111.js`, status: 200, mimeType: 'application/javascript' },
+        { url: `${prefix}index-CCC11111.css`, status: 200, mimeType: 'text/css' },
+        // 5 disallowed requests that previously escaped wrongPrefixAssetUrls
+        { url: 'https://fonts.googleapis.com/css2?family=Noto+Serif', status: 200, mimeType: 'text/css' },
+        { url: 'https://cdn.evil/font.woff2', status: 200, mimeType: 'font/woff2' },
+        { url: 'https://cdn.evil/pixel.png', status: 200, mimeType: 'image/png' },
+        { url: 'http://127.0.0.1:16780/ASSETS/logo.png', status: 200, mimeType: 'image/png' },
+        { url: 'http://127.0.0.1:16780/sprite.png', status: 200, mimeType: 'image/png' },
+      ],
+      prefix,
+    );
+    expect(res.jsChunkUrls).toEqual([`${prefix}index-AAA11111.js`]);
+    expect(res.cssChunkUrls).toEqual([`${prefix}index-CCC11111.css`]);
+    expect(res.wrongPrefixAssetUrls).toEqual([
+      'http://127.0.0.1:16780/ASSETS/logo.png',
+      'http://127.0.0.1:16780/sprite.png',
+      'https://cdn.evil/font.woff2',
+      'https://cdn.evil/pixel.png',
+      'https://fonts.googleapis.com/css2',
+    ]);
+  });
+
+  it('Post-C9b Audit P2 #3: commitCanonicalScreenshots leaves outputDir untouched on prior failures, <3 selections, corrupt/undersized PNGs, or symlinked destinations, and commits cleanly when valid', () => {
+    const sandbox = makeTempDir('nightcodex-commit-shots-');
+    const srcDir = path.join(sandbox, 'src');
+    const validPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(12_000, 0x42),
+    ]);
+    const tinyPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(100, 0x42),
+    ]);
+    const badHeaderPng = Buffer.alloc(12_000, 0x58);
+    try {
+      fs.mkdirSync(srcDir, { recursive: true });
+      const makeCandidate = (kind: 'explore' | 'battle' | 'final', file: string, content: Buffer) => {
+        const srcPath = path.join(srcDir, file);
+        fs.writeFileSync(srcPath, content);
+        return {
+          kind,
+          tag: `${kind}-tag`,
+          sourcePath: srcPath,
+          filename: `prod-${kind}-20261211T000000Z.png`,
+        };
+      };
+
+      const threeValid = [
+        makeCandidate('explore', 'a.png', validPng),
+        makeCandidate('battle', 'b.png', validPng),
+        makeCandidate('final', 'c.png', validPng),
+      ] as const;
+
+      // 1. Prior playthrough failure -> 0 writes, outputDir not even created
+      const outPriorFail = path.join(sandbox, 'out-prior-fail');
+      const r1 = commitCanonicalScreenshots({
+        outputDir: outPriorFail,
+        selections: threeValid,
+        priorFailureCount: 1,
+      });
+      expect(r1.files).toEqual([]);
+      expect(fs.existsSync(outPriorFail)).toBe(false);
+
+      // 2. Partial (< 3) selections -> 0 writes, outputDir not created
+      const outPartial = path.join(sandbox, 'out-partial');
+      const r2 = commitCanonicalScreenshots({
+        outputDir: outPartial,
+        selections: threeValid.slice(0, 2),
+        priorFailureCount: 0,
+      });
+      expect(r2.files).toEqual([]);
+      expect(r2.failureReasons.some((m) => /Expected 3/i.test(m))).toBe(true);
+      expect(fs.existsSync(outPartial)).toBe(false);
+
+      // 3. Corrupt PNG signature on 3rd file -> 0 writes (first 2 NOT copied)
+      const outCorrupt = path.join(sandbox, 'out-corrupt');
+      const r3 = commitCanonicalScreenshots({
+        outputDir: outCorrupt,
+        selections: [threeValid[0], threeValid[1], makeCandidate('final', 'bad.png', badHeaderPng)],
+        priorFailureCount: 0,
+      });
+      expect(r3.files).toEqual([]);
+      expect(r3.failureReasons.some((m) => /PNG signature/i.test(m))).toBe(true);
+      expect(fs.existsSync(outCorrupt)).toBe(false);
+
+      // 4. Undersized PNG on 2nd file -> 0 writes
+      const outTiny = path.join(sandbox, 'out-tiny');
+      const r4 = commitCanonicalScreenshots({
+        outputDir: outTiny,
+        selections: [threeValid[0], makeCandidate('battle', 'tiny.png', tinyPng), threeValid[2]],
+        priorFailureCount: 0,
+      });
+      expect(r4.files).toEqual([]);
+      expect(r4.failureReasons.some((m) => /bytes/i.test(m))).toBe(true);
+      expect(fs.existsSync(outTiny)).toBe(false);
+
+      // 5. Colliding directory/junction at destination path -> 0 writes, existing files untouched
+      const outBadDest = path.join(sandbox, 'out-bad-dest');
+      fs.mkdirSync(path.join(outBadDest, threeValid[1].filename), { recursive: true });
+      const r5 = commitCanonicalScreenshots({
+        outputDir: outBadDest,
+        selections: threeValid,
+        priorFailureCount: 0,
+      });
+      expect(r5.files).toEqual([]);
+      expect(r5.failureReasons.some((m) => /symlink or non-regular/i.test(m))).toBe(true);
+      expect(fs.existsSync(path.join(outBadDest, threeValid[0].filename))).toBe(false);
+
+      // 6. Clean atomic commit of 3 valid PNGs succeeds with zero leftover .tmp-shot-* files
+      const outOk = path.join(sandbox, 'out-ok');
+      const r6 = commitCanonicalScreenshots({
+        outputDir: outOk,
+        selections: threeValid,
+        priorFailureCount: 0,
+      });
+      expect(r6.failureReasons).toEqual([]);
+      expect(r6.files).toHaveLength(3);
+      expect(fs.readdirSync(outOk).filter((f) => f.startsWith('.tmp-shot-'))).toEqual([]);
+      for (const rec of r6.files) {
+        expect(fs.readFileSync(rec.filePath).equals(validPng)).toBe(true);
       }
     } finally {
       fs.rmSync(sandbox, { recursive: true, force: true });

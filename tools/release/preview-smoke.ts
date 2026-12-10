@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -1362,9 +1363,11 @@ export function extractAssetChunkUrls(
   readonly wrongPrefixAssetUrls: readonly string[];
   readonly non200AssetUrls: readonly string[];
 } {
+  let expectedOrigin: string | null = null;
   let normalizedExpectedPrefix = normalizePercentEncodingCase(expectedAssetUrlPrefix);
   try {
     const expParsed = new URL(expectedAssetUrlPrefix);
+    expectedOrigin = expParsed.origin;
     normalizedExpectedPrefix = normalizePercentEncodingCase(`${expParsed.origin}${expParsed.pathname}`);
   } catch {
     // Preserve raw expectedAssetUrlPrefix if non-URL passed directly in tests.
@@ -1390,18 +1393,32 @@ export function extractAssetChunkUrls(
       continue;
     }
     const cleanUrl = normalizePercentEncodingCase(`${parsed.origin}${parsed.pathname}`);
-    const isJsOrCss = /\.(?:js|mjs|css)$/i.test(parsed.pathname);
+    // Enforce strict single-origin offline runtime: any cross-origin HTTP(S) request is disallowed.
+    if (expectedOrigin !== null && parsed.origin !== expectedOrigin) {
+      wrongPrefixSet.add(cleanUrl);
+      continue;
+    }
+    // Enforce strict subpath mount containment: any same-origin request escaping baseEntryPrefix is disallowed.
+    if (baseEntryPrefix !== null && !cleanUrl.startsWith(baseEntryPrefix)) {
+      wrongPrefixSet.add(cleanUrl);
+      continue;
+    }
+    const isJsByExt = /\.(?:js|mjs)$/i.test(parsed.pathname);
+    const isCssByExt = /\.css$/i.test(parsed.pathname);
+    const isJsByMime = /(?:javascript|ecmascript)/i.test(res.mimeType);
+    const isCssByMime = /\btext\/css\b/i.test(res.mimeType);
+    const isJsOrCss = isJsByExt || isCssByExt || isJsByMime || isCssByMime;
     // For requests under the deployment base prefix (e.g. "/assets/v1/"), check for "assets/"
-    // strictly on the relative path *after* the deployment mount point so non-JS/CSS files like
-    // index.html or favicon.ico under an "/assets/..." subpath are not false-flagged.
+    // strictly on the relative path *after* the deployment mount point (case-insensitively) so
+    // non-JS/CSS files like index.html or favicon.ico under an "/assets/..." subpath are not false-flagged.
     const relAfterBase =
       baseEntryPrefix !== null && cleanUrl.startsWith(baseEntryPrefix)
         ? cleanUrl.slice(baseEntryPrefix.length)
         : null;
     const mentionsAssets =
       relAfterBase !== null
-        ? relAfterBase.startsWith('assets/') || relAfterBase.includes('/assets/')
-        : parsed.pathname.includes('/assets/');
+        ? /^assets\//i.test(relAfterBase) || /\/assets\//i.test(relAfterBase)
+        : /\/assets\//i.test(parsed.pathname);
     if (!isJsOrCss && !mentionsAssets) {
       continue;
     }
@@ -1414,9 +1431,9 @@ export function extractAssetChunkUrls(
       continue;
     }
     allSet.add(cleanUrl);
-    if (/\.(?:js|mjs)$/i.test(parsed.pathname)) {
+    if (isJsByExt || isJsByMime) {
       jsSet.add(cleanUrl);
-    } else if (/\.css$/i.test(parsed.pathname)) {
+    } else if (isCssByExt || isCssByMime) {
       cssSet.add(cleanUrl);
     }
   }
@@ -2235,6 +2252,193 @@ export function selectCanonicalScreenshots(
   return { selections, missingReasons };
 }
 
+export function commitCanonicalScreenshots(options: {
+  readonly outputDir: string;
+  readonly selections: readonly CanonicalScreenshotSelection[];
+  readonly priorFailureCount: number;
+  readonly signal?: AbortSignal;
+}): {
+  readonly files: readonly ScreenshotArtifactEntry[];
+  readonly failureReasons: readonly string[];
+} {
+  if (options.signal?.aborted) {
+    throw new Error('Preview smoke aborted by signal before writing screenshots.');
+  }
+  const failureReasons: string[] = [];
+
+  if (options.priorFailureCount > 0) {
+    return { files: [], failureReasons };
+  }
+  if (options.selections.length !== 3) {
+    failureReasons.push(
+      `Expected 3 distinct canonical screenshot PNGs before writing, found ${options.selections.length}.`,
+    );
+    return { files: [], failureReasons };
+  }
+
+  // Validate all 3 source PNGs in memory before creating or mutating outputDir.
+  const validatedPayloads: {
+    readonly picked: CanonicalScreenshotSelection;
+    readonly buf: Buffer;
+    readonly destPath: string;
+  }[] = [];
+
+  for (const picked of options.selections) {
+    if (options.signal?.aborted) {
+      throw new Error('Preview smoke aborted by signal while validating screenshots.');
+    }
+    let srcStat: fs.Stats;
+    try {
+      srcStat = fs.lstatSync(picked.sourcePath);
+    } catch {
+      failureReasons.push(`Screenshot source file missing: "${picked.sourcePath}".`);
+      continue;
+    }
+    if (srcStat.isSymbolicLink() || !srcStat.isFile()) {
+      failureReasons.push(`Screenshot source "${picked.sourcePath}" is not a regular file.`);
+      continue;
+    }
+    const buf = fs.readFileSync(picked.sourcePath);
+    const hasPngHeader = buf.byteLength >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE);
+    if (!hasPngHeader) {
+      failureReasons.push(`Screenshot output "${picked.filename}" does not have a valid PNG signature.`);
+      continue;
+    }
+    if (buf.byteLength <= MIN_SCREENSHOT_BYTES) {
+      failureReasons.push(
+        `Screenshot output "${picked.filename}" is ${buf.byteLength} bytes (must be > ${MIN_SCREENSHOT_BYTES} bytes).`,
+      );
+      continue;
+    }
+    validatedPayloads.push({
+      picked,
+      buf,
+      destPath: path.join(options.outputDir, picked.filename),
+    });
+  }
+
+  if (failureReasons.length > 0 || validatedPayloads.length !== 3) {
+    return { files: [], failureReasons };
+  }
+
+  // Verify outputDir & existing destination targets are non-symlink before writing anything.
+  let outDirStat: fs.Stats | null = null;
+  try {
+    outDirStat = fs.lstatSync(options.outputDir);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') {
+      const msg = err instanceof Error ? err.message : String(err);
+      failureReasons.push(`Cannot inspect screenshotsDir "${options.outputDir}": ${msg}`);
+      return { files: [], failureReasons };
+    }
+  }
+  if (outDirStat !== null && (outDirStat.isSymbolicLink() || !outDirStat.isDirectory())) {
+    failureReasons.push(
+      `Refusing to write screenshots to non-regular directory "${options.outputDir}".`,
+    );
+    return { files: [], failureReasons };
+  }
+
+  const existingDestFlags: boolean[] = [];
+  for (const item of validatedPayloads) {
+    let destStat: fs.Stats | null = null;
+    try {
+      destStat = fs.lstatSync(item.destPath);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        const msg = err instanceof Error ? err.message : String(err);
+        failureReasons.push(`Cannot inspect screenshot destination "${item.destPath}": ${msg}`);
+        return { files: [], failureReasons };
+      }
+    }
+    if (destStat !== null && (destStat.isSymbolicLink() || !destStat.isFile())) {
+      failureReasons.push(
+        `Refusing to overwrite symlink or non-regular screenshot destination "${item.destPath}".`,
+      );
+      return { files: [], failureReasons };
+    }
+    existingDestFlags.push(destStat !== null);
+  }
+
+  if (options.signal?.aborted) {
+    throw new Error('Preview smoke aborted by signal before committing screenshots.');
+  }
+  fs.mkdirSync(options.outputDir, { recursive: true });
+
+  const nonce = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const stagedTemps: string[] = [];
+  const backups: { readonly destPath: string; readonly bakPath: string }[] = [];
+  const committedNew: string[] = [];
+
+  try {
+    for (let i = 0; i < validatedPayloads.length; i += 1) {
+      const item = validatedPayloads[i]!;
+      const tmpPath = path.join(options.outputDir, `.tmp-shot-${nonce}-${i}.png`);
+      fs.writeFileSync(tmpPath, item.buf, { flag: 'wx' });
+      stagedTemps.push(tmpPath);
+    }
+    if (options.signal?.aborted) {
+      throw new Error('Preview smoke aborted by signal while committing screenshots.');
+    }
+    for (let i = 0; i < validatedPayloads.length; i += 1) {
+      const item = validatedPayloads[i]!;
+      const tmpPath = stagedTemps[i]!;
+      if (existingDestFlags[i]) {
+        const bakPath = path.join(options.outputDir, `.tmp-shot-${nonce}-${i}.bak.png`);
+        fs.renameSync(item.destPath, bakPath);
+        backups.push({ destPath: item.destPath, bakPath });
+      }
+      fs.renameSync(tmpPath, item.destPath);
+      committedNew.push(item.destPath);
+    }
+    for (const bak of backups) {
+      try {
+        fs.rmSync(bak.bakPath, { force: true });
+      } catch {
+        // Best-effort cleanup of obsolete backup after atomic commit.
+      }
+    }
+  } catch (err: unknown) {
+    const backedUpSet = new Set(backups.map((b) => b.destPath));
+    for (const createdPath of committedNew) {
+      if (!backedUpSet.has(createdPath)) {
+        try {
+          fs.rmSync(createdPath, { force: true });
+        } catch {
+          // Ignore rollback cleanup error.
+        }
+      }
+    }
+    for (const bak of backups) {
+      try {
+        fs.rmSync(bak.destPath, { force: true });
+        fs.renameSync(bak.bakPath, bak.destPath);
+      } catch {
+        // Preserve backup on disk if rollback fails.
+      }
+    }
+    for (const tmpPath of stagedTemps) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // Ignore temp cleanup error.
+      }
+    }
+    throw err;
+  }
+
+  const files: ScreenshotArtifactEntry[] = validatedPayloads.map((item) => ({
+    kind: item.picked.kind,
+    filename: item.picked.filename,
+    filePath: item.destPath,
+    sourceTag: item.picked.tag,
+    bytes: item.buf.byteLength,
+  }));
+  return { files, failureReasons };
+}
+
 async function runScreenshotPass(options: {
   readonly browser: CdpBrowserClient;
   readonly baseUrl: string;
@@ -2260,7 +2464,7 @@ async function runScreenshotPass(options: {
   options.onTempDirCreated(tmpShotDir);
 
   const failureReasons: string[] = [];
-  const files: ScreenshotArtifactEntry[] = [];
+  let files: readonly ScreenshotArtifactEntry[] = [];
 
   try {
     const playRes = await runPlaythroughOnOrigin({
@@ -2310,11 +2514,6 @@ async function runScreenshotPass(options: {
       failureReasons.push('Screenshot pass playthrough reported passed=false.');
     }
 
-    if (options.signal?.aborted) {
-      throw new Error('Preview smoke aborted by signal before writing screenshots.');
-    }
-    fs.mkdirSync(options.outputDir, { recursive: true });
-
     const { selections, missingReasons } = selectCanonicalScreenshots(
       tmpShotDir,
       safeLabel,
@@ -2322,38 +2521,14 @@ async function runScreenshotPass(options: {
     );
     failureReasons.push(...missingReasons);
 
-    for (const picked of selections) {
-      if (options.signal?.aborted) {
-        throw new Error('Preview smoke aborted by signal while writing screenshots.');
-      }
-      const destPath = path.join(options.outputDir, picked.filename);
-      fs.copyFileSync(picked.sourcePath, destPath);
-      if (!fs.existsSync(destPath)) {
-        failureReasons.push(`Screenshot output file missing after copy: "${destPath}".`);
-        continue;
-      }
-      const buf = fs.readFileSync(destPath);
-      const hasPngHeader = buf.byteLength >= 8 && buf.subarray(0, 8).equals(PNG_SIGNATURE);
-      if (!hasPngHeader) {
-        failureReasons.push(`Screenshot output "${picked.filename}" does not have a valid PNG signature.`);
-      }
-      if (buf.byteLength <= MIN_SCREENSHOT_BYTES) {
-        failureReasons.push(
-          `Screenshot output "${picked.filename}" is ${buf.byteLength} bytes (must be > ${MIN_SCREENSHOT_BYTES} bytes).`,
-        );
-      }
-      files.push({
-        kind: picked.kind,
-        filename: picked.filename,
-        filePath: destPath,
-        sourceTag: picked.tag,
-        bytes: buf.byteLength,
-      });
-    }
-
-    if (files.length !== 3) {
-      failureReasons.push(`Expected 3 distinct canonical screenshot PNGs, wrote ${files.length}.`);
-    }
+    const committed = commitCanonicalScreenshots({
+      outputDir: options.outputDir,
+      selections,
+      priorFailureCount: failureReasons.length,
+      signal: options.signal,
+    });
+    files = committed.files;
+    failureReasons.push(...committed.failureReasons);
 
     return {
       passed: failureReasons.length === 0,
@@ -2744,6 +2919,7 @@ export async function runPreviewSmoke(
   let pendingPreviewLaunch: Promise<ViteServerHandle> | null = null;
   let pendingSubpathLaunch: Promise<SubpathServerHandle> | null = null;
   let pendingViteDevLaunch: Promise<ViteServerHandle> | null = null;
+  let pendingScreenshotPass: Promise<ScreenshotPassReport> | null = null;
 
   let activeCleanupRun: Promise<void> | null = null;
   const hasHandlesToClean = (): boolean =>
@@ -2751,6 +2927,7 @@ export async function runPreviewSmoke(
     pendingPreviewLaunch !== null ||
     pendingSubpathLaunch !== null ||
     pendingViteDevLaunch !== null ||
+    pendingScreenshotPass !== null ||
     activeChrome !== null ||
     activePreview !== null ||
     activeSubpathServer !== null ||
@@ -2811,21 +2988,35 @@ export async function runPreviewSmoke(
         const previewToStop = activePreview ?? resolvedPreview;
         const subpathToStop = activeSubpathServer ?? resolvedSubpath;
         const devToStop = activeViteDev ?? resolvedDev;
-        const tmpShotToRemove = activeTempShotDir;
+        const shotPassToAwait = pendingScreenshotPass;
 
         activeChrome = null;
         activePreview = null;
         activeSubpathServer = null;
         activeViteDev = null;
-        activeTempShotDir = null;
+        pendingScreenshotPass = null;
 
         await Promise.allSettled([
           chromeToClose !== null ? chromeToClose.close() : Promise.resolve(),
           previewToStop !== null ? previewToStop.stop() : Promise.resolve(),
           subpathToStop !== null ? subpathToStop.stop() : Promise.resolve(),
           devToStop !== null ? devToStop.stop() : Promise.resolve(),
-          tmpShotToRemove !== null ? removeDirWithRetry(tmpShotToRemove) : Promise.resolve(),
         ]);
+
+        // Wait for any detached screenshot pass to finish its finally block before removing tmpShotDir.
+        if (shotPassToAwait !== null) {
+          try {
+            await shotPassToAwait;
+          } catch {
+            // Screenshot pass aborted or failed and cleaned up.
+          }
+        }
+
+        const tmpShotToRemove = activeTempShotDir;
+        activeTempShotDir = null;
+        if (tmpShotToRemove !== null) {
+          await removeDirWithRetry(tmpShotToRemove);
+        }
       })();
       try {
         await activeCleanupRun;
@@ -2941,21 +3132,29 @@ export async function runPreviewSmoke(
     let screenshotReport: ScreenshotPassReport | null = null;
     if (options.screenshotsDir !== null) {
       currentStage = 'Step 1 screenshot pass';
-      screenshotReport = await raceWithAbort(
-        runScreenshotPass({
-          browser: activeChrome.browser,
-          baseUrl: activePreview.url,
-          seed: options.seed,
-          floors: options.floors,
-          outputDir: options.screenshotsDir,
-          onTempDirCreated: (dir) => {
-            activeTempShotDir = dir;
-          },
-          signal: abortController.signal,
-        }),
-        abortController.signal,
-        currentStage,
-      );
+      const shotPromise = runScreenshotPass({
+        browser: activeChrome.browser,
+        baseUrl: activePreview.url,
+        seed: options.seed,
+        floors: options.floors,
+        outputDir: options.screenshotsDir,
+        onTempDirCreated: (dir) => {
+          activeTempShotDir = dir;
+        },
+        signal: abortController.signal,
+      });
+      pendingScreenshotPass = shotPromise;
+      try {
+        screenshotReport = await raceWithAbort(
+          shotPromise,
+          abortController.signal,
+          currentStage,
+        );
+      } finally {
+        if (pendingScreenshotPass === shotPromise && !aborted && !abortController.signal.aborted) {
+          pendingScreenshotPass = null;
+        }
+      }
       rootFailureReasons.push(...screenshotReport.failureReasons);
       checkAborted('Step 1 screenshot pass');
     }

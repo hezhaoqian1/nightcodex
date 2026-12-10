@@ -917,4 +917,83 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       fs.rmSync(tmpDist, { recursive: true, force: true });
     }
   });
+
+  it('Post-C9b Audit P1 #1: blocks CSS comment/image-set bypasses, inline style entities, and <meta http-equiv="refresh"> external URLs', () => {
+    const tmpDist = makeTempDir('nightcodex-postc9b-p11-preflight-');
+    try {
+      fs.mkdirSync(path.join(tmpDist, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDist, 'index.html'), '<!doctype html><html><body></body></html>\n', 'utf8');
+
+      // 1. CSS comment & image-set bypasses
+      for (const badCss of [
+        '@import/*c*/"//cdn.evil/font.css";\n',
+        'body{background:url(/*c*/"//cdn.evil/bg.png");}\n',
+        'body{background-image:image-set("//cdn.evil/bg.png" 1x);}\n',
+        'body{background-image:-webkit-image-set(\'//cdn.evil/bg2.png\' 2x);}\n',
+      ]) {
+        fs.writeFileSync(path.join(tmpDist, 'assets', 'a.css'), badCss, 'utf8');
+        const res = auditDistExternalUrls(tmpDist);
+        expect(res.ok, `CSS bypass must fail: ${badCss}`).toBe(false);
+      }
+      fs.rmSync(path.join(tmpDist, 'assets', 'a.css'), { force: true });
+
+      // 2. HTML inline style entities & <meta http-equiv="refresh"> bypasses
+      for (const badHtml of [
+        '<!doctype html><html><body><div style="background:url(&#104;ttps://cdn.evil/beacon.png)"></div></body></html>\n',
+        '<!doctype html><html><body><div style="background:url(&#x2f;&#x2f;cdn.evil/beacon.png)"></div></body></html>\n',
+        '<!doctype html><html><body><div style="background:url(/*c*/\'//cdn.evil/beacon.png\')"></div></body></html>\n',
+        '<!doctype html><html><head><meta http-equiv="refresh" content="0;url=//cdn.evil/pwn"></head><body></body></html>\n',
+        '<!doctype html><html><head><meta http-equiv="refresh" content="0;url=&#104;ttps://cdn.evil/pwn"></head><body></body></html>\n',
+      ]) {
+        fs.writeFileSync(path.join(tmpDist, 'index.html'), badHtml, 'utf8');
+        const res = auditDistExternalUrls(tmpDist);
+        expect(res.ok, `HTML style/meta bypass must fail: ${badHtml}`).toBe(false);
+      }
+    } finally {
+      fs.rmSync(tmpDist, { recursive: true, force: true });
+    }
+  });
+
+  it('Post-C9b R2 P1 #1 & P1 #2: blocks apostrophe-preceded <style> comments/image-set, unescaped-newline CSS quotes, HTML5 refresh unclosed-quote/space delimiters, and CSS url()/@import https: scheme bypasses', () => {
+    const tmpDist = makeTempDir('nightcodex-postc9b-r2-preflight-');
+    try {
+      fs.mkdirSync(path.join(tmpDist, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDist, 'index.html'), '<!doctype html><html><body></body></html>\n', 'utf8');
+
+      // 1. Standalone CSS bypasses (unescaped newline in string, https: without //, CSS-escaped backslash)
+      for (const badCss of [
+        'a{content:"broken\n}\nbody{background:url(/*c*/\'//cdn.evil/bg.png\');}\n',
+        'body{background:url("https:cdn.evil/bg.png");}\n',
+        '@import "https:cdn.evil/font.css";\n',
+        'body{background:url("https:/\\\\cdn.evil/bg.png");}\n',
+        // R3 P2: CSS backslash-newline string continuations (LF & CRLF), image-set hex escapes, and unquoted url() hex escapes
+        'body{background:url("https:\\\n//cdn.evil/bg.png");}\n',
+        'body{background:url("https:\\\r\n//cdn.evil/bg.png");}\n',
+        '@import "\\\n//cdn.evil/font.css";\n',
+        'body{background-image:image-set("\\68 ttps://cdn.evil/bg.png" 1x);}\n',
+        'body{background-image:image-set("https:\\\n//cdn.evil/bg.png" 1x);}\n',
+        'body{background:url(\\68 ttps://cdn.evil/bg.png);}\n',
+      ]) {
+        fs.writeFileSync(path.join(tmpDist, 'assets', 'a.css'), badCss, 'utf8');
+        const res = auditDistExternalUrls(tmpDist);
+        expect(res.ok, `R2 CSS bypass must fail: ${badCss}`).toBe(false);
+      }
+      fs.rmSync(path.join(tmpDist, 'assets', 'a.css'), { force: true });
+
+      // 2. HTML bypasses (apostrophe before <style>, HTML5 §4.2.5.3 refresh unclosed quote & whitespace delimiter, inline style https:)
+      for (const badHtml of [
+        '<!doctype html><html><head><title>Hero\'s Night</title><style>body{background:url(/*c*/"//cdn.evil/bg.png");}</style></head><body></body></html>\n',
+        '<!doctype html><html><head><title>Don\'t</title><style>body{background-image:image-set(/*)*/"//cdn.evil/bg.png" 1x);}</style></head><body></body></html>\n',
+        '<!doctype html><html><head><meta http-equiv="refresh" content="0;url=\'//cdn.evil/pwn"></head><body></body></html>\n',
+        '<!doctype html><html><head><meta http-equiv="refresh" content="0 //cdn.evil/pwn"></head><body></body></html>\n',
+        '<!doctype html><html><body><div style="background:url(\'https:cdn.evil/bg.png\')"></div></body></html>\n',
+      ]) {
+        fs.writeFileSync(path.join(tmpDist, 'index.html'), badHtml, 'utf8');
+        const res = auditDistExternalUrls(tmpDist);
+        expect(res.ok, `R2 HTML bypass must fail: ${badHtml}`).toBe(false);
+      }
+    } finally {
+      fs.rmSync(tmpDist, { recursive: true, force: true });
+    }
+  });
 });

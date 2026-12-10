@@ -1830,4 +1830,100 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('Post-C9b Audit P1 #1: verifyReleaseArchive blocks CSS comment/image-set bypasses, inline style entities, and <meta http-equiv="refresh"> external URLs', () => {
+    const tmpRoot = makeTempDir('nightcodex-postc9b-p11-pack-');
+    try {
+      for (const [id, css] of [
+        ['import-comment', '@import/*c*/"//cdn.evil/font.css";\nbody{margin:0}\n'],
+        ['url-comment', 'body{background:url(/*c*/"//cdn.evil/bg.png");}\n'],
+        ['image-set', 'body{background-image:image-set("//cdn.evil/bg.png" 1x);}\n'],
+      ] as const) {
+        const res = verifyReleaseArchive(
+          writeArchiveWithSha256(
+            tmpRoot,
+            `css-${id}.tar.gz`,
+            buildDeterministicTarGz(
+              createSyntheticReleaseFiles({
+                extraFiles: [{ path: 'assets/index-CCC11111.css', content: Buffer.from(css, 'utf8') }],
+              }),
+            ),
+          ),
+        );
+        expect(res.ok, `pack CSS bypass ${id} must fail`).toBe(false);
+      }
+
+      for (const [id, extraTag] of [
+        ['style-https-entity', '<div style="background:url(&#104;ttps://cdn.evil/beacon.png)"></div>'],
+        ['style-proto-entity', '<div style="background:url(&#x2f;&#x2f;cdn.evil/beacon.png)"></div>'],
+        ['meta-refresh-proto', '<meta http-equiv="refresh" content="0;url=//cdn.evil/pwn">'],
+        ['meta-refresh-entity', '<meta http-equiv="refresh" content="0;url=&#104;ttps://cdn.evil/pwn">'],
+      ] as const) {
+        const html = [
+          '<!doctype html><html><head>',
+          '  <link rel="stylesheet" href="./assets/index-CCC11111.css">',
+          '  <script type="module" src="./assets/index-AAA11111.js"></script>',
+          `  ${extraTag}`,
+          '</head><body></body></html>',
+        ].join('\n');
+        const res = verifyReleaseArchive(
+          writeArchiveWithSha256(
+            tmpRoot,
+            `html-${id}.tar.gz`,
+            buildDeterministicTarGz(createSyntheticReleaseFiles({ htmlContent: html })),
+          ),
+        );
+        expect(res.ok, `pack HTML bypass ${id} must fail`).toBe(false);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Post-C9b R2 P1 #1 & P1 #2: verifyReleaseArchive blocks apostrophe-preceded <style>, refresh whitespace/unclosed-quote, and CSS https: bypasses', () => {
+    const tmpRoot = makeTempDir('nightcodex-postc9b-r2-pack-');
+    try {
+      const cssBypassRes = verifyReleaseArchive(
+        writeArchiveWithSha256(
+          tmpRoot,
+          'r2-css-https.tar.gz',
+          buildDeterministicTarGz(
+            createSyntheticReleaseFiles({
+              extraFiles: [
+                {
+                  path: 'assets/index-CCC11111.css',
+                  content: Buffer.from('body{background:url("https:cdn.evil/bg.png");}\n', 'utf8'),
+                },
+              ],
+            }),
+          ),
+        ),
+      );
+      expect(cssBypassRes.ok).toBe(false);
+
+      for (const [id, extraHead] of [
+        ['apostrophe-style', '<title>Hero\'s Night</title><style>body{background:url(/*c*/"//cdn.evil/bg.png");}</style>'],
+        ['refresh-space', '<meta http-equiv="refresh" content="0 //cdn.evil/pwn">'],
+        ['refresh-unclosed-quote', '<meta http-equiv="refresh" content="0;url=\'//cdn.evil/pwn">'],
+      ] as const) {
+        const html = [
+          '<!doctype html><html><head>',
+          `  ${extraHead}`,
+          '  <link rel="stylesheet" href="./assets/index-CCC11111.css">',
+          '  <script type="module" src="./assets/index-AAA11111.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n');
+        const res = verifyReleaseArchive(
+          writeArchiveWithSha256(
+            tmpRoot,
+            `r2-html-${id}.tar.gz`,
+            buildDeterministicTarGz(createSyntheticReleaseFiles({ htmlContent: html })),
+          ),
+        );
+        expect(res.ok, `pack R2 HTML bypass ${id} must fail`).toBe(false);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

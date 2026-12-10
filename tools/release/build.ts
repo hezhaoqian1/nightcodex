@@ -197,6 +197,7 @@ export interface HtmlStartTag {
   readonly tagName: string;
   readonly attrs: ReadonlyMap<string, string>;
   readonly attrEntries: readonly HtmlAttributeEntry[];
+  readonly rawText?: string;
 }
 
 type ViteRuntimeModule = typeof import('vite');
@@ -575,7 +576,13 @@ function findHtmlCommentEnd(html: string, startIndex: number): ScanEndResult {
   return { endIndex: len, closed: false };
 }
 
-function findRawTextCloseEnd(html: string, startIndex: number, tagName: string): ScanEndResult {
+interface RawTextScanEndResult {
+  readonly contentEnd: number;
+  readonly endIndex: number;
+  readonly closed: boolean;
+}
+
+function findRawTextCloseEnd(html: string, startIndex: number, tagName: string): RawTextScanEndResult {
   const len = html.length;
   const tagLen = tagName.length;
   let searchFrom = startIndex;
@@ -583,20 +590,21 @@ function findRawTextCloseEnd(html: string, startIndex: number, tagName: string):
   while (searchFrom < len) {
     const idx = html.indexOf('</', searchFrom);
     if (idx === -1) {
-      return { endIndex: len, closed: false };
+      return { contentEnd: len, endIndex: len, closed: false };
     }
     const nameStart = idx + 2;
     const afterName = nameStart + tagLen;
     if (afterName > len) {
-      return { endIndex: len, closed: false };
+      return { contentEnd: len, endIndex: len, closed: false };
     }
 
     if (matchesAsciiLowerAt(html, nameStart, tagName)) {
       if (afterName === len) {
-        return { endIndex: len, closed: false };
+        return { contentEnd: idx, endIndex: len, closed: false };
       }
       if (isTagNameTerminator(html.charCodeAt(afterName))) {
-        return skipTagAttributes(html, afterName);
+        const closeRes = skipTagAttributes(html, afterName);
+        return { contentEnd: idx, endIndex: closeRes.endIndex, closed: closeRes.closed };
       }
       searchFrom = afterName;
     } else {
@@ -604,7 +612,7 @@ function findRawTextCloseEnd(html: string, startIndex: number, tagName: string):
     }
   }
 
-  return { endIndex: len, closed: false };
+  return { contentEnd: len, endIndex: len, closed: false };
 }
 
 function findScriptCloseEnd(html: string, startIndex: number): ScanEndResult {
@@ -940,9 +948,8 @@ export function scanHtmlStartTags(html: string): HtmlScanResult {
       addSyntaxError(`index.html contains an unclosed <${tagName}> start tag.`);
     }
 
-    tags.push({ tagName, attrs, attrEntries });
-
     if (tagName === 'script') {
+      tags.push({ tagName, attrs, attrEntries });
       const scriptRes = findScriptCloseEnd(html, cursor);
       if (!scriptRes.closed) {
         addSyntaxError('index.html contains an unclosed <script> tag.');
@@ -953,10 +960,17 @@ export function scanHtmlStartTags(html: string): HtmlScanResult {
       if (!rawRes.closed) {
         addSyntaxError(`index.html contains an unclosed <${tagName}> tag.`);
       }
+      tags.push(
+        tagName === 'style'
+          ? { tagName, attrs, attrEntries, rawText: html.slice(cursor, rawRes.contentEnd) }
+          : { tagName, attrs, attrEntries },
+      );
       i = rawRes.endIndex;
     } else if (tagName === 'plaintext') {
+      tags.push({ tagName, attrs, attrEntries });
       i = len;
     } else {
+      tags.push({ tagName, attrs, attrEntries });
       i = cursor;
     }
   }
@@ -1004,8 +1018,11 @@ const NAMED_HTML_CHAR_REFS: ReadonlyMap<string, string> = new Map<string, string
 
 const EXTERNAL_URL_FULL_RE =
   /(?:https?|wss?):\/\/[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-]+/gi;
-const CSS_PROTO_REL_URL_RE = /url\(\s*(?:['"]\s*)?(\/\/[^)'"\s]+)/gi;
-const CSS_PROTO_REL_IMPORT_RE = /@import(?:\s+url\(\s*|\s*)['"]\s*(\/\/[^'"]+)/gi;
+const CSS_URL_CALL_RE =
+  /url\(\s*(?:"((?:\\(?:\r\n|[\s\S])|[^"\\\r\n\f])*)"|'((?:\\(?:\r\n|[\s\S])|[^'\\\r\n\f])*)'|((?:\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\n\f])?|[^0-9a-fA-F\r\n\f])|[^)'"\s\\])+))/gi;
+const CSS_IMPORT_RULE_RE =
+  /@import\s*(?:"((?:\\(?:\r\n|[\s\S])|[^"\\\r\n\f])*)"|'((?:\\(?:\r\n|[\s\S])|[^'\\\r\n\f])*)')/gi;
+const CSS_IMAGE_SET_START_RE = /(?:-webkit-)?image-set\(/gi;
 const HTML_URL_ATTR_NAMES: ReadonlySet<string> = new Set([
   'src',
   'href',
@@ -1018,6 +1035,7 @@ const HTML_URL_ATTR_NAMES: ReadonlySet<string> = new Set([
   'ping',
   'background',
 ]);
+const META_URL_PARAM_RE = /(?:^|[;,\t\n\f\r ])url\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r ;]+))/gi;
 const SVG_DATA_XMLNS_PREFIX_RE =
   /data:image\/svg\+xml[^"'<>\r\n]*xmlns(?:(?::|%3a)[a-z0-9._-]+)?(?:%3d|=)(?:%22|%27)$/i;
 const SVG_NESTED_XMLNS_SUFFIX_RE =
@@ -1113,6 +1131,226 @@ function matchPercentEncodedSvgXmlnsPrefix(
   return null;
 }
 
+function stripCssComments(css: string): string {
+  if (!css.includes('/*')) {
+    return css;
+  }
+  const len = css.length;
+  let out = '';
+  let i = 0;
+  let inQuote = 0; // 0 = none, 34 = '"', 39 = "'"
+  while (i < len) {
+    const ch = css.charCodeAt(i);
+    if (inQuote !== 0) {
+      if (ch === 92 && i + 1 < len) {
+        // CSS Syntax Level 3 §4.3.5: escaped CRLF or escaped single character continues the string.
+        if (css.charCodeAt(i + 1) === 13 && i + 2 < len && css.charCodeAt(i + 2) === 10) {
+          out += css.slice(i, i + 3);
+          i += 3;
+          continue;
+        }
+        out += css.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      // CSS Syntax Level 3 §4.3.5: unescaped LF/CR/FF terminates an unterminated string token.
+      if (ch === inQuote || ch === 10 || ch === 13 || ch === 12) {
+        inQuote = 0;
+      }
+      out += css[i]!;
+      i += 1;
+      continue;
+    }
+    if (ch === 34 || ch === 39) {
+      inQuote = ch;
+      out += css[i]!;
+      i += 1;
+      continue;
+    }
+    if (ch === 47 && i + 1 < len && css.charCodeAt(i + 1) === 42) {
+      const end = css.indexOf('*/', i + 2);
+      out += ' ';
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    out += css[i]!;
+    i += 1;
+  }
+  return out;
+}
+
+function unescapeCssStringValue(raw: string): string {
+  if (!raw.includes('\\')) {
+    return raw;
+  }
+  let out = '';
+  const len = raw.length;
+  for (let i = 0; i < len; i += 1) {
+    const ch = raw.charCodeAt(i);
+    if (ch !== 92 || i + 1 >= len) {
+      out += raw[i]!;
+      continue;
+    }
+    const next = raw.charCodeAt(i + 1);
+    if (next === 10 || next === 12) {
+      i += 1;
+      continue;
+    }
+    if (next === 13) {
+      i += i + 2 < len && raw.charCodeAt(i + 2) === 10 ? 2 : 1;
+      continue;
+    }
+    // CSS hex escape: 1..6 hex digits + optional single whitespace
+    let hexEnd = i + 1;
+    while (hexEnd < len && hexEnd < i + 7 && /[0-9a-fA-F]/.test(raw[hexEnd]!)) {
+      hexEnd += 1;
+    }
+    if (hexEnd > i + 1) {
+      const cp = Number.parseInt(raw.slice(i + 1, hexEnd), 16);
+      if (Number.isSafeInteger(cp) && cp > 0 && cp <= 0x10ffff) {
+        out += String.fromCodePoint(cp);
+      }
+      if (hexEnd < len && isAsciiWhitespace(raw.charCodeAt(hexEnd))) {
+        hexEnd +=
+          raw.charCodeAt(hexEnd) === 13 && hexEnd + 1 < len && raw.charCodeAt(hexEnd + 1) === 10
+            ? 2
+            : 1;
+      }
+      i = hexEnd - 1;
+      continue;
+    }
+    out += raw[i + 1]!;
+    i += 1;
+  }
+  return out;
+}
+
+function extractMetaRefreshUrl(decodedContent: string): string | null {
+  // HTML5 §4.2.5.3 shared declarative refresh steps.
+  const len = decodedContent.length;
+  let pos = 0;
+  while (pos < len && isAsciiWhitespace(decodedContent.charCodeAt(pos))) {
+    pos += 1;
+  }
+  const digitStart = pos;
+  while (pos < len && decodedContent.charCodeAt(pos) >= 48 && decodedContent.charCodeAt(pos) <= 57) {
+    pos += 1;
+  }
+  if (pos === digitStart) {
+    return null;
+  }
+  if (pos < len && decodedContent.charCodeAt(pos) === 46) {
+    pos += 1;
+    while (pos < len && decodedContent.charCodeAt(pos) >= 48 && decodedContent.charCodeAt(pos) <= 57) {
+      pos += 1;
+    }
+  }
+  if (pos >= len) {
+    return null;
+  }
+  const sep = decodedContent.charCodeAt(pos);
+  if (sep !== 59 && sep !== 44 && !isAsciiWhitespace(sep)) {
+    return null;
+  }
+  while (pos < len && isAsciiWhitespace(decodedContent.charCodeAt(pos))) {
+    pos += 1;
+  }
+  if (pos < len && (decodedContent.charCodeAt(pos) === 59 || decodedContent.charCodeAt(pos) === 44)) {
+    pos += 1;
+  }
+  while (pos < len && isAsciiWhitespace(decodedContent.charCodeAt(pos))) {
+    pos += 1;
+  }
+  if (pos >= len) {
+    return null;
+  }
+  // Optional case-insensitive "url=" prefix
+  if (matchesAsciiLowerAt(decodedContent, pos, 'url')) {
+    let afterUrl = pos + 3;
+    while (afterUrl < len && isAsciiWhitespace(decodedContent.charCodeAt(afterUrl))) {
+      afterUrl += 1;
+    }
+    if (afterUrl < len && decodedContent.charCodeAt(afterUrl) === 61) {
+      pos = afterUrl + 1;
+      while (pos < len && isAsciiWhitespace(decodedContent.charCodeAt(pos))) {
+        pos += 1;
+      }
+    }
+  }
+  if (pos >= len) {
+    return null;
+  }
+  const first = decodedContent.charCodeAt(pos);
+  if (first === 34 || first === 39) {
+    const quoteChar = decodedContent[pos]!;
+    pos += 1;
+    const closeIdx = decodedContent.indexOf(quoteChar, pos);
+    return closeIdx === -1 ? decodedContent.slice(pos) : decodedContent.slice(pos, closeIdx);
+  }
+  return decodedContent.slice(pos).replace(/[\t\n\f\r ]+$/, '');
+}
+
+function extractCssImageSetStringArgs(strippedCss: string): string[] {
+  if (!strippedCss.toLowerCase().includes('image-set(')) {
+    return [];
+  }
+  const results: string[] = [];
+  const len = strippedCss.length;
+  for (const match of strippedCss.matchAll(CSS_IMAGE_SET_START_RE)) {
+    let i = (match.index ?? 0) + match[0].length;
+    let depth = 1;
+    while (i < len && depth > 0) {
+      const ch = strippedCss.charCodeAt(i);
+      if (ch === 34 || ch === 39) {
+        const quote = ch;
+        i += 1;
+        const rawStart = i;
+        let rawEnd = i;
+        while (i < len) {
+          const inner = strippedCss.charCodeAt(i);
+          if (inner === 92 && i + 1 < len) {
+            const next = strippedCss.charCodeAt(i + 1);
+            if (next === 13 && i + 2 < len && strippedCss.charCodeAt(i + 2) === 10) {
+              i += 3;
+            } else {
+              i += 2;
+            }
+            rawEnd = i;
+            continue;
+          }
+          if (inner === quote) {
+            rawEnd = i;
+            i += 1;
+            break;
+          }
+          if (inner === 10 || inner === 13 || inner === 12) {
+            // CSS Syntax Level 3 §4.3.5: unescaped newline terminates a bad-string token.
+            rawEnd = i;
+            i += 1;
+            break;
+          }
+          i += 1;
+          rawEnd = i;
+        }
+        if (rawEnd > rawStart) {
+          const decoded = unescapeCssStringValue(strippedCss.slice(rawStart, rawEnd));
+          if (decoded.length > 0) {
+            results.push(decoded);
+          }
+        }
+        continue;
+      }
+      if (ch === 40) {
+        depth += 1;
+      } else if (ch === 41) {
+        depth -= 1;
+      }
+      i += 1;
+    }
+  }
+  return results;
+}
+
 export interface ArtifactExternalUrlFinding {
   readonly kind: 'external-url' | 'css-proto-rel' | 'html-proto-rel' | 'html-syntax';
   readonly value: string;
@@ -1189,17 +1427,42 @@ export function scanArtifactExternalUrls(options: {
     }
   };
 
-  scanPlainUrlsInText(content, 0, content.length, false);
-
-  if (isCss || isHtml) {
-    for (const re of [CSS_PROTO_REL_URL_RE, CSS_PROTO_REL_IMPORT_RE]) {
-      for (const match of content.matchAll(re)) {
-        const ref = normalizeCandidateExternalUrl((match[1] ?? '').trim());
-        if (ref.startsWith('//')) {
-          recordFinding('css-proto-rel', ref);
-        }
+  const inspectCssUrlTarget = (rawTarget: string): void => {
+    const effective = rawTarget
+      .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '')
+      .replace(/[\t\n\r]+/g, '');
+    if (effective.length === 0) {
+      return;
+    }
+    if (/^[/\\]{2}/.test(effective)) {
+      recordFinding('css-proto-rel', effective);
+    } else if (/^(?:https?|wss?):/i.test(effective)) {
+      const normalized = normalizeCandidateExternalUrl(effective);
+      if (!isAllowlistedArtifactUrl(relPosixPath, normalized)) {
+        recordFinding('external-url', normalized);
       }
     }
+  };
+
+  const checkCssUrlsInText = (cssText: string): void => {
+    const stripped = stripCssComments(cssText);
+    for (const match of stripped.matchAll(CSS_URL_CALL_RE)) {
+      const rawTarget = unescapeCssStringValue(match[1] ?? match[2] ?? match[3] ?? '');
+      inspectCssUrlTarget(rawTarget);
+    }
+    for (const match of stripped.matchAll(CSS_IMPORT_RULE_RE)) {
+      const quoted = match[1] ?? match[2] ?? '';
+      inspectCssUrlTarget(unescapeCssStringValue(quoted));
+    }
+    for (const rawArg of extractCssImageSetStringArgs(stripped)) {
+      inspectCssUrlTarget(rawArg);
+    }
+  };
+
+  scanPlainUrlsInText(content, 0, content.length, false);
+
+  if (isCss) {
+    checkCssUrlsInText(content);
   }
 
   if (isHtml) {
@@ -1212,8 +1475,71 @@ export function scanArtifactExternalUrls(options: {
       htmlTags = scanned.tags;
     }
 
+    const inspectDecodedHtmlUrlToken = (rawToken: string): void => {
+      // WHATWG URL §4.3: browsers strip leading/trailing C0+space and remove internal ASCII tab/LF/CR.
+      const effectiveUrl = rawToken
+        .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '')
+        .replace(/[\t\n\r]+/g, '');
+      if (effectiveUrl.length === 0) {
+        return;
+      }
+      if (/^[/\\]{2}/.test(effectiveUrl)) {
+        recordFinding('html-proto-rel', effectiveUrl);
+      } else if (/^(?:https?|wss?):/i.test(effectiveUrl)) {
+        const normalized = normalizeCandidateExternalUrl(effectiveUrl);
+        if (!isAllowlistedArtifactUrl(relPosixPath, normalized)) {
+          recordFinding('external-url', normalized);
+        }
+      }
+    };
+
     for (const tag of htmlTags) {
+      if (tag.tagName === 'style' && tag.rawText !== undefined && tag.rawText.length > 0) {
+        checkCssUrlsInText(tag.rawText);
+      }
+
+      const isMetaRefreshTag =
+        tag.tagName === 'meta' &&
+        tag.attrEntries.some((a) => {
+          if (a.name !== 'http-equiv') {
+            return false;
+          }
+          const decEquiv = a.value.includes('&') ? decodeHtmlCharReferences(a.value) : a.value;
+          return toAsciiLower(decEquiv.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '')) === 'refresh';
+        });
+
       for (const attr of tag.attrEntries) {
+        if (attr.name === 'style') {
+          const hadEntity = attr.value.includes('&');
+          const decodedStyle = hadEntity ? decodeHtmlCharReferences(attr.value) : attr.value;
+          checkCssUrlsInText(decodedStyle);
+          if (hadEntity) {
+            scanPlainUrlsInText(decodedStyle, 0, decodedStyle.length, false);
+          }
+          continue;
+        }
+
+        if (tag.tagName === 'meta' && attr.name === 'content') {
+          const hadEntity = attr.value.includes('&');
+          const decodedContent = hadEntity ? decodeHtmlCharReferences(attr.value) : attr.value;
+          if (isMetaRefreshTag) {
+            const refreshUrl = extractMetaRefreshUrl(decodedContent);
+            if (refreshUrl !== null && refreshUrl.length > 0) {
+              inspectDecodedHtmlUrlToken(refreshUrl);
+            }
+          }
+          for (const m of decodedContent.matchAll(META_URL_PARAM_RE)) {
+            const rawTarget = m[1] ?? m[2] ?? (m[3] ?? '').replace(/^['"]/, '');
+            if (rawTarget.length > 0) {
+              inspectDecodedHtmlUrlToken(rawTarget);
+            }
+          }
+          if (hadEntity) {
+            scanPlainUrlsInText(decodedContent, 0, decodedContent.length, false);
+          }
+          continue;
+        }
+
         if (!HTML_URL_ATTR_NAMES.has(attr.name)) {
           continue;
         }
@@ -1232,21 +1558,7 @@ export function scanArtifactExternalUrls(options: {
         }
 
         for (const rawToken of urlCandidates) {
-          // WHATWG URL §4.3: browsers strip leading/trailing C0+space and remove internal ASCII tab/LF/CR.
-          const effectiveUrl = rawToken
-            .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '')
-            .replace(/[\t\n\r]+/g, '');
-          if (effectiveUrl.length === 0) {
-            continue;
-          }
-          if (/^[/\\]{2}/.test(effectiveUrl)) {
-            recordFinding('html-proto-rel', effectiveUrl);
-          } else if (/^(?:https?|wss?):/i.test(effectiveUrl)) {
-            const normalized = normalizeCandidateExternalUrl(effectiveUrl);
-            if (!isAllowlistedArtifactUrl(relPosixPath, normalized)) {
-              recordFinding('external-url', normalized);
-            }
-          }
+          inspectDecodedHtmlUrlToken(rawToken);
         }
 
         if (hadEntity) {
@@ -2221,12 +2533,13 @@ function collectSortedRelativeFiles(currentDir: string, resolvedOutDir: string, 
       collectSortedRelativeFiles(absPath, resolvedOutDir, out);
     } else if (stat.isFile()) {
       const relPosix = toPosixRelative(resolvedOutDir, absPath);
-      const isBuildManifestFile =
-        process.platform === 'win32'
-          ? relPosix.toLowerCase() === BUILD_MANIFEST_FILENAME
-          : relPosix === BUILD_MANIFEST_FILENAME;
-      if (isBuildManifestFile) {
+      if (relPosix === BUILD_MANIFEST_FILENAME) {
         continue;
+      }
+      if (relPosix.toLowerCase() === BUILD_MANIFEST_FILENAME) {
+        throw new Error(
+          `Mis-cased build manifest file "${relPosix}" encountered while indexing build artifacts (expected exact "${BUILD_MANIFEST_FILENAME}").`,
+        );
       }
       out.push(relPosix);
     } else {

@@ -3052,4 +3052,17 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       'x&constructor;&Constructor;&toString;&__proto__;/y',
     );
   });
+
+  it('Post-C9b Audit P2 #5: buildArtifactManifest fails closed on mis-cased root BUILD-MANIFEST.JSON on both Windows & POSIX', () => {
+    const tmpOut = makeTempDir('nightcodex-postc9b-p25-build-');
+    try {
+      writeValidFixture(tmpOut);
+      fs.writeFileSync(path.join(tmpOut, 'BUILD-MANIFEST.JSON'), '{"stale":true}\n', 'utf8');
+      const verification = verifyBuildOutput(tmpOut);
+      expect(verification.ok).toBe(true);
+      expect(() => buildArtifactManifest(REPO_ROOT, tmpOut, verification)).toThrow(/Mis-cased build manifest/i);
+    } finally {
+      fs.rmSync(tmpOut, { recursive: true, force: true });
+    }
+  });
 });

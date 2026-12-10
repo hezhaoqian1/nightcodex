@@ -1662,4 +1662,28 @@ describe('OXC AST & release hygiene audits', () => {
       sortSpy.mockRestore();
     }
   });
+
+  it('Post-C9b Audit P2 #4: loadManifestFromReleaseInput validates build-manifest.json before reading dist-dir asset payloads', () => {
+    const tmpRoot = makeTempDir('nightcodex-postc9b-p24-diff-');
+    try {
+      const badDist = path.join(tmpRoot, 'bad-dist');
+      fs.mkdirSync(path.join(badDist, 'assets'), { recursive: true });
+      const bigAssetPath = path.join(badDist, 'assets', 'heavy-chunk.js');
+      fs.writeFileSync(bigAssetPath, 'x'.repeat(32_768), 'utf8');
+      fs.writeFileSync(path.join(badDist, 'build-manifest.json'), '{ invalid json', 'utf8');
+
+      const readSpy = vi.spyOn(fs, 'readFileSync');
+      try {
+        expect(() => loadManifestFromReleaseInput(badDist)).toThrow(/not valid JSON/i);
+        const readAssetCalls = readSpy.mock.calls.filter((call) =>
+          String(call[0]).includes('heavy-chunk.js'),
+        );
+        expect(readAssetCalls).toEqual([]);
+      } finally {
+        readSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
