@@ -1,0 +1,585 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class MockPhaserScene {
+      public readonly sys = {};
+      public readonly textures = {
+        exists: () => false,
+        remove: () => {},
+        createCanvas: () => null,
+      };
+      public readonly add = { image: () => null };
+      public readonly input = {
+        on: () => {},
+        off: () => {},
+        keyboard: { on: () => {}, off: () => {} },
+      };
+      public readonly events = {
+        off: () => {},
+        once: () => {},
+      };
+      public readonly game = { canvas: null };
+      constructor(_cfg?: unknown) {}
+    },
+    Scenes: {
+      Events: {
+        SHUTDOWN: 'shutdown',
+        DESTROY: 'destroy',
+      },
+    },
+  },
+}));
+
+import { CONTENT_PACK } from '../src/data/content-pack';
+import { BATTLE_STAGE_SLOTS } from '../src/render/coords';
+import { PALETTE } from '../src/render/palette';
+import { BattleVfxDirector, type VfxTriggerContext } from '../src/render/vfx';
+import { ExploreScene } from '../src/scenes/ExploreScene';
+import { createRun, type RunState, type SimEvent } from '../src/sim/index';
+import type { BattleEventView, BattleView, UiViewModel, UnitView } from '../src/ui/viewModel';
+
+interface SceneInternals {
+  vfx: BattleVfxDirector;
+  audio: {
+    playCue(cue: string, opts?: Record<string, unknown>): boolean;
+    playBattleEvent(ev: unknown, elem?: unknown, delaySec?: number): boolean;
+    playElementalCombatSfx(params: Record<string, unknown>): boolean;
+  };
+  currentVm: UiViewModel;
+  foeTrailHpByUid: Map<string, number>;
+  foeTrailHoldRemainingSecByUid?: Map<string, number>;
+  hasActiveFoeTrail: boolean;
+  reducedMotion: boolean;
+  battleEntrance: { isActive(): boolean; getSnapshot(): { phase: string } };
+  triggerFeedbackForStep(
+    state: RunState,
+    vm: UiViewModel,
+    prevBattleView: BattleView | null,
+    isDeferredBattleStartFlush?: boolean,
+  ): void;
+  update(time: number, delta: number): void;
+}
+
+function makeUnit(overrides: Partial<UnitView> & { readonly instanceId: string }): UnitView {
+  return {
+    speciesId: 'ember_candle',
+    name: '烛灵',
+    side: 'ally',
+    element: 'fire',
+    clan: 'ember',
+    hp: 100,
+    maxHp: 100,
+    shield: 0,
+    charge: 0,
+    maxCharge: 3,
+    weakness: 0,
+    hostility: 0,
+    isActive: true,
+    row: 'front',
+    isBoss: false,
+    affixes: [],
+    statuses: [],
+    ...overrides,
+  };
+}
+
+function makeBattleView(overrides?: Partial<BattleView>): BattleView {
+  const ally = makeUnit({ instanceId: 'ally_1', name: '青灯', element: 'water', isActive: true });
+  const foe = makeUnit({
+    instanceId: 'foe_1',
+    name: '蚀苔',
+    element: 'fire',
+    isActive: true,
+    hp: 120,
+    maxHp: 120,
+  });
+  return {
+    turn: 2,
+    allies: [ally],
+    foes: [foe],
+    activeSkills: [],
+    enemyIntents: [],
+    binding: null,
+    recentEvents: [],
+    ...overrides,
+  };
+}
+
+function makeVm(battle: BattleView): UiViewModel {
+  return {
+    phase: 'battle',
+    floor: 1,
+    maxFloors: 5,
+    seed: 12345,
+    tick: 10,
+    party: battle.allies,
+    relics: [],
+    latestEventLine: '',
+    whisper: null,
+    battle,
+    dungeon: {
+      width: 5,
+      height: 5,
+      playerX: 1,
+      playerY: 1,
+      floorHostility: 0,
+      visionRadius: 4,
+      cells: [],
+      entities: [],
+      stairsUnlocked: false,
+      floorThemeId: 'floor_1',
+      floorThemeLabel: '旧廊',
+    },
+    codex: {
+      totalSpecies: 24,
+      boundCount: 1,
+      seenCount: 2,
+      entries: [],
+    },
+    settlement: null,
+  } as unknown as UiViewModel;
+}
+
+function makeBattleRunState(lastEvents: readonly SimEvent[] = []): RunState {
+  const base = createRun(20261210, {
+    starterParty: [{ speciesId: 'ember_candle' }],
+    content: CONTENT_PACK,
+  });
+  return {
+    ...base,
+    phase: 'battle',
+    tick: 12,
+    lastEvents,
+    battle: {
+      turn: 2,
+      enemies: [
+        {
+          uid: 'foe_1',
+          speciesId: 'ember_candle',
+          name: '烛灵',
+          element: 'fire',
+          clan: 'ember',
+          hp: 80,
+          maxHp: 120,
+          atk: 18,
+          def: 8,
+          spd: 10,
+          shield: 0,
+          charge: 0,
+          maxCharge: 3,
+          weakness: 0,
+          statuses: [],
+          row: 'front',
+          skillIds: ['basic_strike'],
+          cooldowns: {},
+          hostility: 0,
+          level: 3,
+          exp: 0,
+          affixes: [],
+        },
+      ],
+      enemyIntents: [],
+      selectedTargetIndex: 0,
+      fleeAttempts: 0,
+      pactAttempts: 0,
+      brokenEnemyUids: [],
+      enemyAdvantageHitsByUid: {},
+      triggeredOnceKeys: [],
+      pendingEchoes: [],
+      turnEvents: [],
+      isBoss: false,
+      bossState: undefined,
+    } as unknown as RunState['battle'],
+  };
+}
+
+function createScene(): SceneInternals {
+  const scene = new ExploreScene() as unknown as SceneInternals;
+  return scene;
+}
+
+describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('1. enables preserveEchoCallout: true on ExploreScene BattleVfxDirector so cyan 回声 callouts stay distinct from direct hits', () => {
+    const scene = createScene();
+    scene.vfx.trigger(
+      {
+        id: 'ev_hit_0',
+        kind: 'hit',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 30,
+        effectiveness: 'neutral',
+        label: '30',
+      },
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'fire',
+        delayMs: 0,
+      },
+    );
+    scene.vfx.trigger(
+      {
+        id: 'ev_echo_0',
+        kind: 'echo_discharge',
+        sourceId: 'ally_1',
+        targetId: 'foe_1',
+        value: 14,
+        effectiveness: null,
+        label: '回声 14',
+      },
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: BATTLE_STAGE_SLOTS.foeFront,
+        element: 'water',
+        delayMs: 0,
+      },
+    );
+
+    const callouts = (
+      scene.vfx as unknown as { callouts: Array<{ text: string; color: string }> }
+    ).callouts;
+    expect(callouts.length).toBe(2);
+    expect(callouts.some((c) => c.text.includes('回声') && c.color === PALETTE.clanEcho)).toBe(true);
+  });
+
+  it('2. keeps beats 0-3 locked at 0/200/400/420ms while separating beats 4-5 at 510/600ms (and beat-5 faint at 635ms) without collapsing at 420ms', () => {
+    const scene = createScene();
+    const triggerSpy = vi.spyOn(scene.vfx, 'trigger');
+    const defeatSpy = vi.spyOn(scene.vfx, 'triggerUnitDefeat');
+
+    const a1 = makeUnit({ instanceId: 'ally_1', isActive: true, row: 'front' });
+    const a2 = makeUnit({ instanceId: 'ally_2', isActive: false, row: 'back' });
+    const f1 = makeUnit({ instanceId: 'foe_1', isActive: true, row: 'front', hp: 100, maxHp: 100 });
+    const f2 = makeUnit({ instanceId: 'foe_2', isActive: false, row: 'back', hp: 80, maxHp: 80 });
+    const f3 = makeUnit({ instanceId: 'foe_3', isActive: false, row: 'back', hp: 80, maxHp: 80 });
+
+    const recentEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 20, effectiveness: 'neutral', label: '20' },
+      { id: 'sim_12_1', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 12, effectiveness: 'neutral', label: '12' },
+      { id: 'sim_12_2', kind: 'hit', sourceId: 'foe_2', targetId: 'ally_1', value: 12, effectiveness: 'neutral', label: '12' },
+      { id: 'sim_12_3', kind: 'hit', sourceId: 'foe_3', targetId: 'ally_1', value: 12, effectiveness: 'neutral', label: '12' },
+      { id: 'sim_12_4', kind: 'hit', sourceId: 'ally_2', targetId: 'foe_1', value: 14, effectiveness: 'neutral', label: '14' },
+      { id: 'sim_12_5', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 99, effectiveness: 'neutral', label: '99' },
+    ];
+    const prevBattle = makeBattleView({ allies: [a1, a2], foes: [f1, f2, f3], recentEvents: [] });
+    const nextBattle = makeBattleView({
+      allies: [{ ...a1, hp: 0 }, a2],
+      foes: [f1, f2, f3],
+      recentEvents,
+    });
+    const state = makeBattleRunState([{ type: 'unit_fainted', uid: 'ally_1', side: 'player' } as SimEvent]);
+
+    scene.triggerFeedbackForStep(state, makeVm(nextBattle), prevBattle);
+
+    const delays = triggerSpy.mock.calls.map(([, ctx]) => (ctx as VfxTriggerContext | undefined)?.delayMs ?? 0);
+    expect(delays).toEqual([0, 200, 400, 420, 510, 600]);
+    expect(defeatSpy).toHaveBeenCalledTimes(1);
+    expect(defeatSpy.mock.calls[0]?.[2]).toBe(635);
+
+    // Reduced motion retains the compact 420ms ceiling and 455ms defeat fade
+    const calmScene = createScene();
+    calmScene.reducedMotion = true;
+    const calmTriggerSpy = vi.spyOn(calmScene.vfx, 'trigger');
+    const calmDefeatSpy = vi.spyOn(calmScene.vfx, 'triggerUnitDefeat');
+    calmScene.triggerFeedbackForStep(state, makeVm(nextBattle), prevBattle);
+    const calmDelays = calmTriggerSpy.mock.calls.map(([, ctx]) => (ctx as VfxTriggerContext | undefined)?.delayMs ?? 0);
+    expect(calmDelays).toEqual([0, 200, 400, 420, 420, 420]);
+    expect(calmDefeatSpy.mock.calls[0]?.[2]).toBe(455);
+  });
+
+  it('3. wires boss_charge_interrupted to vfx.triggerBossChargeInterrupt with boss element, selfDamage, and interruptDelayMs even when shield_break already played', () => {
+    const scene = createScene();
+    const interruptSpy = vi.spyOn(scene.vfx, 'triggerBossChargeInterrupt');
+
+    const ally = makeUnit({ instanceId: 'ally_1', isActive: true, row: 'front' });
+    const boss = makeUnit({
+      instanceId: 'boss_1',
+      name: '焚渊主',
+      element: 'water',
+      isActive: true,
+      isBoss: true,
+      hp: 180,
+      maxHp: 300,
+    });
+    const recentEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'boss_1', value: 35, effectiveness: 'advantage', label: '35' },
+      { id: 'sim_12_1', kind: 'shield_break', sourceId: 'ally_1', targetId: 'boss_1', value: 0, effectiveness: null, label: '破盾' },
+    ];
+    const prevBattle = makeBattleView({ allies: [ally], foes: [{ ...boss, hp: 250, shield: 20 }] });
+    const nextBattle = makeBattleView({ allies: [ally], foes: [boss], recentEvents });
+    const state = makeBattleRunState([
+      {
+        type: 'boss_charge_interrupted',
+        bossUid: 'boss_1',
+        ultimateId: 'abyss_deluge',
+        reason: 'shield_break',
+        selfDamage: 35,
+        vulnerableApplied: 2,
+      } as SimEvent,
+    ]);
+
+    scene.triggerFeedbackForStep(state, makeVm(nextBattle), prevBattle);
+
+    expect(interruptSpy).toHaveBeenCalledTimes(1);
+    const [bossUid, , delayMs, opts] = interruptSpy.mock.calls[0]!;
+    expect(bossUid).toBe('boss_1');
+    expect(delayMs).toBe(0);
+    expect(opts?.element).toBe('water');
+    expect(opts?.selfDamage).toBe(35);
+  });
+
+  it('4. routes deterministic tactical highlights (isDetonate -> 引爆▲, advantage + vulnerable -> 破绽▲) to crit-grade VFX & audio without altering plain hits', () => {
+    const scene = createScene();
+    const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+    const sfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+
+    const ally = makeUnit({ instanceId: 'ally_1', element: 'water', isActive: true });
+    const vulnFoe = makeUnit({
+      instanceId: 'foe_1',
+      element: 'fire',
+      isActive: true,
+      statuses: [{ id: 'vulnerable', shortLabel: '易伤', stacks: 2, duration: 2, tone: 'debuff' }],
+    });
+    const plainFoe = makeUnit({
+      instanceId: 'foe_2',
+      element: 'fire',
+      isActive: false,
+      row: 'back',
+      statuses: [],
+    });
+
+    const recentEvents: BattleEventView[] = [
+      // Event 0: corrode_bloom (isDetonate: true) -> tacticalHighlight: 'detonate'
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 44, effectiveness: 'neutral', label: '44' },
+      // Event 1: advantage hit into vulnerable target -> tacticalHighlight: 'exploit'
+      { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 50, effectiveness: 'advantage', label: '50' },
+      // Event 2: advantage hit into non-vulnerable target -> undefined
+      { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 30, effectiveness: 'advantage', label: '30' },
+    ];
+    const prevBattle = makeBattleView({ allies: [ally], foes: [vulnFoe, plainFoe] });
+    const nextBattle = makeBattleView({ allies: [ally], foes: [vulnFoe, plainFoe], recentEvents });
+    const state = makeBattleRunState([
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: 'corrode_bloom', damage: 44 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'basic_strike', damage: 50 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: 'basic_strike', damage: 30 } as unknown as SimEvent,
+    ]);
+
+    scene.triggerFeedbackForStep(state, makeVm(nextBattle), prevBattle);
+
+    expect((vfxSpy.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+    expect((vfxSpy.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('exploit');
+    expect((vfxSpy.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+
+    // Audio elevates detonate & exploit highlights to isCrit: true while keeping plain advantage hit isCrit: false
+    expect(sfxSpy.mock.calls[0]?.[0]?.isCrit).toBe(true);
+    expect(sfxSpy.mock.calls[1]?.[0]?.isCrit).toBe(true);
+    expect(sfxSpy.mock.calls[2]?.[0]?.isCrit).toBe(false);
+  });
+
+  it('5. holds enemy & boss HP trail steady until motionDelayMs + hitstop expires, then eases down cleanly', () => {
+    const scene = createScene();
+    const a1 = makeUnit({ instanceId: 'ally_1', isActive: true, hp: 100, maxHp: 100 });
+    const foe = makeUnit({ instanceId: 'foe_1', isActive: true, hp: 120, maxHp: 120 });
+
+    // Beat 0: foe_1 hits ally_1 (0ms); Beat 1: ally_1 counter-hits foe_1 (200ms) -> foe_1 HP 120 -> 70
+    const recentEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'foe_1', targetId: 'ally_1', value: 15, effectiveness: 'neutral', label: '15' },
+      { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 50, effectiveness: 'neutral', label: '50' },
+    ];
+    const prevBattle = makeBattleView({ allies: [a1], foes: [foe] });
+    const nextBattle = makeBattleView({
+      allies: [{ ...a1, hp: 85 }],
+      foes: [{ ...foe, hp: 70 }],
+      recentEvents,
+    });
+    const vm = makeVm(nextBattle);
+    scene.currentVm = vm;
+    scene.foeTrailHpByUid.set('foe_1', 120);
+    scene.hasActiveFoeTrail = true;
+
+    scene.triggerFeedbackForStep(makeBattleRunState([]), vm, prevBattle);
+
+    // At t=120ms (6 x 20ms frames, < 245ms motionDelayMs + hitstop), foe trail MUST STILL hold at 120!
+    for (let f = 0; f < 6; f += 1) {
+      scene.update(1000 + f * 20, 20);
+    }
+    expect(scene.foeTrailHpByUid.get('foe_1')).toBe(120);
+
+    // After +260ms (13 x 20ms frames -> total 380ms > 245ms), foe trail MUST begin easing down toward 70!
+    for (let f = 0; f < 13; f += 1) {
+      scene.update(1120 + f * 20, 20);
+    }
+    const afterTrail = scene.foeTrailHpByUid.get('foe_1')!;
+    expect(afterTrail).toBeLessThan(120);
+    expect(afterTrail).toBeGreaterThanOrEqual(70);
+  });
+
+  it('6. synthesizes silent utility skill feedback (盾+N, 充能+N, 剥盾 -N) with proper jade/amber labels when recentEvents is empty, without spamming normal attacks', () => {
+    // 6a. Silent ally shield + charge gain (e.g. seal_bulwark / full-HP echo_lullaby, recentEvents: [])
+    const scene = createScene();
+    const playCueSpy = vi.spyOn(scene.audio, 'playCue');
+    const prevAlly = makeUnit({ instanceId: 'ally_1', element: 'wood', shield: 0, charge: 0 });
+    const nextAlly = makeUnit({ instanceId: 'ally_1', element: 'wood', shield: 18, charge: 2 });
+    const prevFoe = makeUnit({ instanceId: 'foe_1', element: 'earth', shield: 30 });
+    const nextFoe = makeUnit({ instanceId: 'foe_1', element: 'earth', shield: 15 });
+
+    const prevBattle = makeBattleView({ allies: [prevAlly], foes: [prevFoe], recentEvents: [] });
+    const nextBattle = makeBattleView({ allies: [nextAlly], foes: [nextFoe], recentEvents: [] });
+
+    scene.triggerFeedbackForStep(makeBattleRunState([]), makeVm(nextBattle), prevBattle);
+
+    const callouts = (
+      scene.vfx as unknown as { callouts: Array<{ text: string; color: string }> }
+    ).callouts;
+    expect(callouts.some((c) => c.text === '盾+18' && c.color === PALETTE.jadeBright)).toBe(true);
+    expect(callouts.some((c) => c.text === '充能+2' && c.color === PALETTE.amberBright)).toBe(true);
+    expect(callouts.some((c) => c.text === '剥盾 -15' && c.color === PALETTE.amberPrimary)).toBe(true);
+    expect(callouts.some((c) => c.text.startsWith('弱+'))).toBe(false);
+    expect(playCueSpy).toHaveBeenCalled();
+
+    // 6b. Normal attack that already emitted a hit event must NOT spam +1 post-cast charge callout
+    const normalScene = createScene();
+    const nPrevAlly = makeUnit({ instanceId: 'ally_1', charge: 0 });
+    const nNextAlly = makeUnit({ instanceId: 'ally_1', charge: 1 });
+    const nFoe = makeUnit({ instanceId: 'foe_1', hp: 90, maxHp: 120 });
+    const hitEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 30, effectiveness: 'neutral', label: '30' },
+    ];
+    normalScene.triggerFeedbackForStep(
+      makeBattleRunState([]),
+      makeVm(makeBattleView({ allies: [nNextAlly], foes: [nFoe], recentEvents: hitEvents })),
+      makeBattleView({ allies: [nPrevAlly], foes: [{ ...nFoe, hp: 120 }], recentEvents: [] }),
+    );
+    const normalCallouts = (
+      normalScene.vfx as unknown as { callouts: Array<{ text: string }> }
+    ).callouts;
+    expect(normalCallouts.some((c) => c.text.startsWith('充能+'))).toBe(false);
+  });
+
+  it('7. [Audit b7a7ab7f P1-1/P1-2] guards 0-stack hybrid detonates, shield-conversion detonates, and prevBattleView=null opening-turn exploit false positives', () => {
+    const scene = createScene();
+    const vfxSpy = vi.spyOn(scene.vfx, 'trigger');
+    const sfxSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx');
+
+    const emberAlly = makeUnit({
+      instanceId: 'ally_1',
+      element: 'fire',
+      isActive: true,
+      statuses: [{ id: 'ember', shortLabel: '烬', stacks: 3, duration: 2, tone: 'ember' }],
+    });
+    const cleanFoe = makeUnit({ instanceId: 'foe_1', element: 'wood', isActive: true, statuses: [] });
+    const corrodedFoe = makeUnit({
+      instanceId: 'foe_2',
+      element: 'wood',
+      isActive: false,
+      row: 'back',
+      statuses: [{ id: 'corrode', shortLabel: '蚀', stacks: 2, duration: 2, tone: 'debuff' }],
+    });
+
+    const recentEvents: BattleEventView[] = [
+      // 0: corrode_gall on 0-corrode foe -> NO detonate highlight
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 22, effectiveness: 'neutral', label: '22' },
+      // 1: corrode_gall on corroded foe (stacks=2) -> YES detonate highlight
+      { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_2', value: 42, effectiveness: 'neutral', label: '42' },
+      // 2: ember_char (bonusEffect: 'shield') even with 3 ember on caster -> NO detonate highlight
+      { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 26, effectiveness: 'neutral', label: '26' },
+    ];
+    const prevBattle = makeBattleView({ allies: [emberAlly], foes: [cleanFoe, corrodedFoe] });
+    const nextBattle = makeBattleView({ allies: [emberAlly], foes: [cleanFoe, corrodedFoe], recentEvents });
+    const state = makeBattleRunState([
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'corrode_gall', damage: 22 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_2', skillId: 'corrode_gall', damage: 42 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'ember_char', damage: 26 } as unknown as SimEvent,
+    ]);
+
+    scene.triggerFeedbackForStep(state, makeVm(nextBattle), prevBattle);
+
+    expect((vfxSpy.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect((vfxSpy.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('detonate');
+    expect((vfxSpy.mock.calls[2]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect(sfxSpy.mock.calls[0]?.[0]?.isCrit).toBe(false);
+    expect(sfxSpy.mock.calls[1]?.[0]?.isCrit).toBe(true);
+    expect(sfxSpy.mock.calls[2]?.[0]?.isCrit).toBe(false);
+
+    // Opening turn (prevBattleView === null): echo_spark_in applies vulnerable: 2 AFTER advantage hit -> MUST NOT trigger 'exploit'!
+    vfxSpy.mockClear();
+    sfxSpy.mockClear();
+    const postEnterVulnFoe = makeUnit({
+      instanceId: 'foe_1',
+      element: 'wood',
+      isActive: true,
+      statuses: [{ id: 'vulnerable', shortLabel: '易伤', stacks: 2, duration: 2, tone: 'debuff' }],
+    });
+    const openEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'advantage', label: '12' },
+    ];
+    const openBattle = makeBattleView({ allies: [emberAlly], foes: [postEnterVulnFoe], recentEvents: openEvents });
+    const openState = makeBattleRunState([
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'echo_spark_in', damage: 12 } as unknown as SimEvent,
+    ]);
+    scene.triggerFeedbackForStep(openState, makeVm(openBattle), null);
+    expect((vfxSpy.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect(sfxSpy.mock.calls[0]?.[0]?.isCrit).toBe(false);
+  });
+
+  it('8. [Audit b7a7ab7f P1-3/P2] staggers silent 盾+N past same-turn 2-token debuffs, calls beginTurnStep on silent turns, snaps heal trail, and guards cross-battle synthesis', () => {
+    // 8a. Beat-0 enemy applies 蚀+2 + 易+2 onto ally_1 (fills 2-token status slot at ageMs=0), then ally_1 casts seal_bulwark (+22 shield)
+    const scene = createScene();
+    const prevAlly = makeUnit({ instanceId: 'ally_1', element: 'earth', shield: 0 });
+    const nextAlly = makeUnit({ instanceId: 'ally_1', element: 'earth', shield: 22 });
+    const foe = makeUnit({ instanceId: 'foe_1', element: 'wood' });
+    const debuffEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'weakness_add', sourceId: 'foe_1', targetId: 'ally_1', value: 2, effectiveness: null, label: '蚀+2' },
+      { id: 'sim_12_1', kind: 'weakness_add', sourceId: 'foe_1', targetId: 'ally_1', value: 2, effectiveness: null, label: '易+2' },
+    ];
+    scene.triggerFeedbackForStep(
+      makeBattleRunState([]),
+      makeVm(makeBattleView({ allies: [nextAlly], foes: [foe], recentEvents: debuffEvents })),
+      makeBattleView({ allies: [prevAlly], foes: [foe], recentEvents: [] }),
+    );
+    const callouts = (
+      scene.vfx as unknown as { callouts: Array<{ text: string; color: string }> }
+    ).callouts;
+    expect(
+      callouts.some((c) => c.text === '盾+22' && c.color === PALETTE.jadeBright),
+      '盾+22 must stagger past same-turn 2-token debuff callout instead of being swallowed',
+    ).toBe(true);
+
+    // 8b. Pure silent utility turn (recentEvents: []) MUST invoke vfx.beginTurnStep() to prune prior-turn unshown delayed effects
+    const silentScene = createScene();
+    const beginSpy = vi.spyOn(silentScene.vfx, 'beginTurnStep');
+    silentScene.triggerFeedbackForStep(
+      makeBattleRunState([]),
+      makeVm(makeBattleView({ allies: [nextAlly], foes: [foe], recentEvents: [] })),
+      makeBattleView({ allies: [prevAlly], foes: [foe], recentEvents: [] }),
+    );
+    expect(beginSpy).toHaveBeenCalledTimes(1);
+
+    // 8c. Cross-battle encounter_triggered skips stale utility synthesis
+    const crossScene = createScene();
+    crossScene.triggerFeedbackForStep(
+      makeBattleRunState([{ type: 'encounter_triggered', encounterId: 'enc_2', tier: 'common' } as unknown as SimEvent]),
+      makeVm(makeBattleView({ allies: [nextAlly], foes: [foe], recentEvents: [] })),
+      makeBattleView({ allies: [prevAlly], foes: [foe], recentEvents: [] }),
+    );
+    const crossCallouts = (crossScene.vfx as unknown as { callouts: Array<{ text: string }> }).callouts;
+    expect(crossCallouts.some((c) => c.text === '盾+22')).toBe(false);
+
+    // 8d. Healing immediately snaps foeTrailHpByUid & clears hold
+    const healScene = createScene();
+    const healedFoe = makeUnit({ instanceId: 'foe_1', hp: 110, maxHp: 120 });
+    healScene.currentVm = makeVm(makeBattleView({ foes: [healedFoe] }));
+    healScene.foeTrailHpByUid.set('foe_1', 90);
+    healScene.foeTrailHoldRemainingSecByUid?.set('foe_1', 0.4);
+    healScene.hasActiveFoeTrail = true;
+    healScene.update(1000, 16);
+    expect(healScene.foeTrailHpByUid.get('foe_1')).toBe(110);
+    expect(healScene.foeTrailHoldRemainingSecByUid?.has('foe_1')).toBe(false);
+  });
+});
