@@ -768,7 +768,17 @@ const SKILL_VFX_CATALOG = buildSkillVfxCatalog(CONTENT_PACK.skills);
 interface SkillDetonateHighlightMeta {
   readonly baseDamageHitsBeforeDetonate: number;
   readonly hasPostDetonateDamage: boolean;
-  readonly offensiveDetonate: { readonly statusId: string; readonly from: 'self' | 'target' } | null;
+  readonly offensiveDetonate: {
+    readonly statusId: string;
+    readonly from: 'self' | 'target';
+    readonly consumeAll: boolean;
+  } | null;
+  readonly detonateConsume: {
+    readonly statusId: string;
+    readonly from: 'self' | 'target';
+    readonly consumeAll: boolean;
+    readonly isOffensive: boolean;
+  } | null;
 }
 const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHighlightMeta> = new Map(
   CONTENT_PACK.skills.map((sk) => {
@@ -776,16 +786,19 @@ const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHigh
     let baseDamageHitsBeforeDetonate = 0;
     let hasPostDetonateDamage = false;
     let sawDetonate = false;
-    let offensiveDetonate: { readonly statusId: string; readonly from: 'self' | 'target' } | null =
-      null;
+    let offensiveDetonate: SkillDetonateHighlightMeta['offensiveDetonate'] = null;
+    let detonateConsume: SkillDetonateHighlightMeta['detonateConsume'] = null;
     for (let i = 0; i < effects.length; i += 1) {
       const e = effects[i];
       if (e == null) continue;
       if (e.kind === 'detonate_status') {
         if (!sawDetonate) {
           sawDetonate = true;
-          if (e.bonusEffect !== 'shield') {
-            offensiveDetonate = { statusId: e.statusId, from: e.from };
+          const consumeAll = e.consumeAll === true;
+          const isOffensive = e.bonusEffect !== 'shield';
+          detonateConsume = { statusId: e.statusId, from: e.from, consumeAll, isOffensive };
+          if (isOffensive) {
+            offensiveDetonate = { statusId: e.statusId, from: e.from, consumeAll };
           }
         }
         continue;
@@ -800,7 +813,7 @@ const SKILL_DETONATE_HIGHLIGHT_META_BY_ID: ReadonlyMap<string, SkillDetonateHigh
     }
     return [
       sk.id,
-      { baseDamageHitsBeforeDetonate, hasPostDetonateDamage, offensiveDetonate },
+      { baseDamageHitsBeforeDetonate, hasPostDetonateDamage, offensiveDetonate, detonateConsume },
     ] as const;
   }),
 );
@@ -820,6 +833,41 @@ const SHIELD_GRANTING_SKILL_IDS: ReadonlySet<string> = new Set(
 const ON_TURN_END_SKILL_IDS: ReadonlySet<string> = new Set(
   CONTENT_PACK.skills.filter((sk) => sk.trigger === 'on_turn_end').map((sk) => sk.id),
 );
+const ON_TURN_END_PRE_DMG_VULN_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => {
+  const map = new Map<string, number>();
+  for (const sk of CONTENT_PACK.skills) {
+    if (sk.trigger !== 'on_turn_end' || !Array.isArray(sk.effects)) continue;
+    let preDmgVulnCount = 0;
+    let hasOffensiveAfter = false;
+    for (let i = 0; i < sk.effects.length; i += 1) {
+      const eff = sk.effects[i];
+      if (eff == null) continue;
+      if (
+        eff.kind === 'apply_status' &&
+        eff.statusId === 'vulnerable' &&
+        (eff.target === 'target' || eff.target === 'enemy_all')
+      ) {
+        preDmgVulnCount += 1;
+      } else if (
+        eff.kind === 'damage' ||
+        (eff.kind === 'detonate_status' && eff.bonusEffect !== 'shield')
+      ) {
+        if (preDmgVulnCount > 0) {
+          hasOffensiveAfter = true;
+        }
+        break;
+      }
+    }
+    if (hasOffensiveAfter && preDmgVulnCount > 0) {
+      map.set(sk.id, preDmgVulnCount);
+    }
+  }
+  return map;
+})();
+const NON_ACTIVE_SKILL_IDS: ReadonlySet<string> = new Set([
+  ...CONTENT_PACK.skills.filter((sk) => sk.trigger !== 'active').map((sk) => sk.id),
+  'echo_discharge',
+]);
 const PIERCE_HIT_COUNT_BY_SKILL_ID: ReadonlyMap<string, number> = (() => {
   const map = new Map<string, number>();
   for (const sk of CONTENT_PACK.skills) {
@@ -13303,6 +13351,8 @@ export class ExploreScene extends Phaser.Scene {
                         }
                         if (simIdx > 0) {
                           const scanEnd = Math.min(simIdx, state.lastEvents.length);
+                          let priorDetHitsByKey: Map<string, number> | null = null;
+                          let priorSelfDetConsumedKeys: Set<string> | null = null;
                           for (let j = 0; j < scanEnd; j += 1) {
                             const priorEv = state.lastEvents[j];
                             if (priorEv == null) continue;
@@ -13347,6 +13397,58 @@ export class ExploreScene extends Phaser.Scene {
                                 99,
                                 detStatusStacks + Math.floor(priorEv.vulnerableApplied),
                               );
+                            } else if (priorEv.type === 'attack_resolved') {
+                              const priorMeta = SKILL_DETONATE_HIGHLIGHT_META_BY_ID.get(
+                                priorEv.skillId,
+                              );
+                              const priorDet = priorMeta?.detonateConsume ?? null;
+                              if (
+                                priorMeta !== undefined &&
+                                priorDet !== null &&
+                                priorDet.statusId === detStatusId
+                              ) {
+                                const priorOwnerUid =
+                                  priorDet.from === 'self'
+                                    ? priorEv.actorUid
+                                    : priorEv.targetUid;
+                                const isCurrentSelfCast =
+                                  priorDet.from === 'self' &&
+                                  priorEv.actorUid === battleEv.sourceId &&
+                                  priorEv.skillId === skillId;
+                                if (priorOwnerUid === ownerUid && !isCurrentSelfCast) {
+                                  const triggerHitIdx = priorDet.isOffensive
+                                    ? priorMeta.baseDamageHitsBeforeDetonate + 1
+                                    : priorMeta.baseDamageHitsBeforeDetonate;
+                                  if (triggerHitIdx > 0) {
+                                    if (priorDetHitsByKey === null) {
+                                      priorDetHitsByKey = new Map();
+                                    }
+                                    const priorHitKey = `${priorEv.actorUid}|${priorEv.targetUid}|${priorEv.skillId}`;
+                                    const seenPriorHits =
+                                      (priorDetHitsByKey.get(priorHitKey) ?? 0) + 1;
+                                    priorDetHitsByKey.set(priorHitKey, seenPriorHits);
+                                    if (seenPriorHits === triggerHitIdx) {
+                                      let alreadyConsumedSelfCast = false;
+                                      if (priorDet.from === 'self') {
+                                        if (priorSelfDetConsumedKeys === null) {
+                                          priorSelfDetConsumedKeys = new Set();
+                                        }
+                                        const selfCastKey = `${priorEv.actorUid}|${priorEv.skillId}`;
+                                        if (priorSelfDetConsumedKeys.has(selfCastKey)) {
+                                          alreadyConsumedSelfCast = true;
+                                        } else {
+                                          priorSelfDetConsumedKeys.add(selfCastKey);
+                                        }
+                                      }
+                                      if (!alreadyConsumedSelfCast) {
+                                        detStatusStacks = priorDet.consumeAll
+                                          ? 0
+                                          : Math.max(0, detStatusStacks - 1);
+                                      }
+                                    }
+                                  }
+                                }
+                              }
                             }
                           }
                         }
@@ -13394,6 +13496,112 @@ export class ExploreScene extends Phaser.Scene {
                       (u) => u != null && u.instanceId === battleEv.targetId,
                     );
                 }
+                const preVulnStacks = vulnStacks;
+                const isEnemyEotHitOnAlly =
+                  targetIsAlly &&
+                  (battleEv.sourceId === null || this.scratchFoeUids.has(battleEv.sourceId)) &&
+                  ON_TURN_END_SKILL_IDS.has(skillId);
+                const isEnemyEotSimEvent = (ev: SimEvent | undefined): boolean =>
+                  ev != null &&
+                  ((ev.type === 'status_damage' &&
+                    ev.statusId === 'corrode' &&
+                    this.scratchFoeUids.has(ev.targetUid)) ||
+                    (ev.type === 'attack_resolved' &&
+                      this.scratchFoeUids.has(ev.actorUid) &&
+                      (ON_TURN_END_SKILL_IDS.has(ev.skillId) ||
+                        ev.skillId === 'echo_discharge')));
+                let enemyEotPreDmgVulnStartIdx = -1;
+                if (targetIsAlly && simIdx > 0) {
+                  const scanEnd = Math.min(simIdx, state.lastEvents.length);
+                  let firstEnemyEotIdx = -1;
+                  for (let k = 0; k < scanEnd; k += 1) {
+                    if (isEnemyEotSimEvent(state.lastEvents[k])) {
+                      firstEnemyEotIdx = k;
+                      break;
+                    }
+                  }
+                  if (firstEnemyEotIdx === -1 && isEnemyEotHitOnAlly) {
+                    firstEnemyEotIdx = simIdx;
+                  }
+                  if (firstEnemyEotIdx >= 0) {
+                    const firstEnemyEotEv =
+                      firstEnemyEotIdx === simIdx
+                        ? state.lastEvents[simIdx]
+                        : state.lastEvents[firstEnemyEotIdx];
+                    const firstEnemyEotSkillId =
+                      firstEnemyEotEv != null && firstEnemyEotEv.type === 'attack_resolved'
+                        ? firstEnemyEotEv.skillId
+                        : firstEnemyEotIdx === simIdx
+                          ? skillId
+                          : null;
+                    const preDmgVulnCount =
+                      firstEnemyEotSkillId !== null
+                        ? (ON_TURN_END_PRE_DMG_VULN_COUNT_BY_SKILL_ID.get(firstEnemyEotSkillId) ??
+                          0)
+                        : 0;
+                    if (preDmgVulnCount > 0) {
+                      let remaining = preDmgVulnCount;
+                      for (let k = firstEnemyEotIdx - 1; k >= 0 && remaining > 0; k -= 1) {
+                        const prevEv = state.lastEvents[k];
+                        if (prevEv == null) continue;
+                        if (prevEv.type === 'status_applied') {
+                          if (
+                            prevEv.targetUid === battleEv.targetId &&
+                            prevEv.statusId === 'vulnerable' &&
+                            prevEv.stacks > 0
+                          ) {
+                            enemyEotPreDmgVulnStartIdx = k;
+                            remaining -= 1;
+                          }
+                        } else if (prevEv.type === 'shield_broken') {
+                          continue;
+                        } else {
+                          break;
+                        }
+                      }
+                    }
+                  }
+                }
+                let enemyEotSkippedEmptyDecay = false;
+                if (
+                  targetIsAlly &&
+                  preVulnStacks === 0 &&
+                  state.phase === 'battle' &&
+                  vm.battle !== null
+                ) {
+                  const postAllyUnit = vm.battle.allies.find(
+                    (u) => u != null && u.instanceId === battleEv.targetId,
+                  );
+                  if (postAllyUnit !== undefined && Array.isArray(postAllyUnit.statuses)) {
+                    let postCurrVuln = 0;
+                    for (let sIdx = 0; sIdx < postAllyUnit.statuses.length; sIdx += 1) {
+                      const st = postAllyUnit.statuses[sIdx];
+                      if (st != null && st.id === 'vulnerable' && st.stacks > 0) {
+                        postCurrVuln += Math.floor(st.stacks);
+                      }
+                    }
+                    let totalVulnAppliedInStep = 0;
+                    for (let k = 0; k < state.lastEvents.length; k += 1) {
+                      const stepEv = state.lastEvents[k];
+                      if (
+                        stepEv != null &&
+                        stepEv.type === 'status_applied' &&
+                        stepEv.targetUid === battleEv.targetId &&
+                        stepEv.statusId === 'vulnerable' &&
+                        stepEv.stacks > 0
+                      ) {
+                        totalVulnAppliedInStep += Math.floor(stepEv.stacks);
+                      }
+                    }
+                    if (
+                      totalVulnAppliedInStep > 0 &&
+                      totalVulnAppliedInStep < 99 &&
+                      postCurrVuln >= totalVulnAppliedInStep
+                    ) {
+                      enemyEotSkippedEmptyDecay = true;
+                    }
+                  }
+                }
                 let sawPlayerEot = false;
                 let sawEnemyEot = false;
                 let appliedPlayerEotDecay = false;
@@ -13405,17 +13613,13 @@ export class ExploreScene extends Phaser.Scene {
                     if (priorEv == null) continue;
                     if (targetIsAlly) {
                       const isEnemyEotMarker =
-                        (priorEv.type === 'status_damage' &&
-                          priorEv.statusId === 'corrode' &&
-                          this.scratchFoeUids.has(priorEv.targetUid)) ||
-                        (priorEv.type === 'attack_resolved' &&
-                          this.scratchFoeUids.has(priorEv.actorUid) &&
-                          (ON_TURN_END_SKILL_IDS.has(priorEv.skillId) ||
-                            priorEv.skillId === 'echo_discharge'));
+                        j === enemyEotPreDmgVulnStartIdx || isEnemyEotSimEvent(priorEv);
                       if (isEnemyEotMarker) {
                         sawEnemyEot = true;
                         if (!appliedPlayerEotDecay && !targetSkippedPlayerEotDecay) {
-                          vulnStacks = Math.max(0, vulnStacks - 1);
+                          if (!enemyEotSkippedEmptyDecay) {
+                            vulnStacks = Math.max(0, vulnStacks - 1);
+                          }
                           appliedPlayerEotDecay = true;
                         }
                       } else if (
@@ -13428,6 +13632,52 @@ export class ExploreScene extends Phaser.Scene {
                             ON_TURN_END_SKILL_IDS.has(priorEv.skillId)))
                       ) {
                         sawPlayerEot = true;
+                      } else if (
+                        !sawPlayerEot &&
+                        !sawEnemyEot &&
+                        priorEv.type === 'attack_resolved' &&
+                        !this.scratchFoeUids.has(priorEv.actorUid) &&
+                        priorEv.skillId === 'echo_discharge'
+                      ) {
+                        let sawPlayerFaintBeforeSwitch = false;
+                        let sawFaintDrivenSwitch = false;
+                        let sawActiveSkillAfterSwitch = false;
+                        for (let k = j + 1; k < scanEnd; k += 1) {
+                          const laterEv = state.lastEvents[k];
+                          if (laterEv == null) continue;
+                          if (
+                            k === enemyEotPreDmgVulnStartIdx ||
+                            isEnemyEotSimEvent(laterEv)
+                          ) {
+                            break;
+                          }
+                          if (!sawFaintDrivenSwitch) {
+                            if (laterEv.type === 'unit_fainted' && laterEv.side === 'player') {
+                              sawPlayerFaintBeforeSwitch = true;
+                            } else if (laterEv.type === 'active_switched') {
+                              if (sawPlayerFaintBeforeSwitch) {
+                                sawFaintDrivenSwitch = true;
+                              } else {
+                                break;
+                              }
+                            } else if (
+                              laterEv.type === 'attack_resolved' &&
+                              !this.scratchFoeUids.has(laterEv.actorUid) &&
+                              laterEv.skillId === 'echo_discharge'
+                            ) {
+                              break;
+                            }
+                          } else if (
+                            laterEv.type === 'attack_resolved' &&
+                            !NON_ACTIVE_SKILL_IDS.has(laterEv.skillId)
+                          ) {
+                            sawActiveSkillAfterSwitch = true;
+                            break;
+                          }
+                        }
+                        if (sawFaintDrivenSwitch && !sawActiveSkillAfterSwitch) {
+                          sawPlayerEot = true;
+                        }
                       } else if (
                         sawPlayerEot &&
                         !sawEnemyEot &&
@@ -13472,14 +13722,11 @@ export class ExploreScene extends Phaser.Scene {
                     }
                   }
                 }
-                const isEnemyEotHitOnAlly =
-                  targetIsAlly &&
-                  (battleEv.sourceId === null || this.scratchFoeUids.has(battleEv.sourceId)) &&
-                  ON_TURN_END_SKILL_IDS.has(skillId);
                 if (
                   isEnemyEotHitOnAlly &&
                   !appliedPlayerEotDecay &&
-                  !targetSkippedPlayerEotDecay
+                  !targetSkippedPlayerEotDecay &&
+                  !enemyEotSkippedEmptyDecay
                 ) {
                   vulnStacks = Math.max(0, vulnStacks - 1);
                 }
