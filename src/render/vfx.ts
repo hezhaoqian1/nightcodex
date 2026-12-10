@@ -2804,10 +2804,6 @@ export class BattleVfxDirector {
       return;
     }
     const reducedStimulusNow = this.isReducedStimulus();
-    const minX = this.relicSynergyHudMinX - 4;
-    const maxX = this.relicSynergyHudMaxX + 4;
-    const minY = this.relicSynergyHudMinY - 4;
-    const maxY = this.relicSynergyHudMaxY + 4;
     for (let i = 0; i < this.callouts.length; i += 1) {
       const callout = this.callouts[i];
       if (
@@ -2815,6 +2811,7 @@ export class BattleVfxDirector {
         !Number.isFinite(callout.x) ||
         !Number.isFinite(callout.y) ||
         !Number.isFinite(callout.durationMs) ||
+        !Number.isFinite(callout.ageMs) ||
         callout.durationMs <= 0 ||
         callout.ageMs + TIME_EPSILON_MS >= callout.durationMs
       ) {
@@ -2868,38 +2865,17 @@ export class BattleVfxDirector {
         hasEl,
       );
       this.refreshHudSampleCache(callout.durationMs, popScale);
-      let overlaps = false;
-      for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
-        const drawY = callout.y + this.hudSampleOffsetY[sIdx]!;
-        const usePop = this.hudSampleUsePop[sIdx] === 1;
-        const effHalfW = usePop ? halfW : baseHalfW;
-        const effHalfH = usePop ? halfH : baseHalfH;
-        const topY = drawY - effHalfH;
-        const botY = drawY + effHalfH;
-        if (
-          callout.x + effHalfW > minX &&
-          callout.x - effHalfW < maxX &&
-          botY > minY &&
-          topY < maxY
-        ) {
-          overlaps = true;
-          break;
-        }
-      }
-      if (!overlaps) {
-        const endOffsetY = this.computeCalloutOffsetY(callout.durationMs, callout.durationMs);
-        const endTopY = callout.y + endOffsetY - baseHalfH;
-        const endBotY = callout.y + baseHalfH;
-        if (
-          callout.x + halfW > minX &&
-          callout.x - halfW < maxX &&
-          endBotY > minY &&
-          endTopY < maxY
-        ) {
-          overlaps = true;
-        }
-      }
-      if (!overlaps) {
+      if (
+        !this.intersectsRelicSynergyHud(
+          callout.x,
+          callout.y,
+          halfW,
+          halfH,
+          baseHalfW,
+          baseHalfH,
+          isLevelUp,
+        )
+      ) {
         continue;
       }
       const resolved = this.findClearPosition(
@@ -7333,14 +7309,59 @@ export class BattleVfxDirector {
   }
 
   private refreshHudSampleCache(totalMs: number, popScale: number): void {
+    const safeTotalMs = Number.isFinite(totalMs) && totalMs > 0 ? totalMs : 0;
+    const hudSampleOffsetY = this.hudSampleOffsetY;
+    const hudSampleUsePop = this.hudSampleUsePop;
+    const lastIdx = CALLOUT_SAMPLE_COUNT - 1;
+    for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
+      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
+      const clampedDt = sIdx === lastIdx ? safeTotalMs : dt < safeTotalMs ? dt : safeTotalMs;
+      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, safeTotalMs);
+      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.01 ? 1 : 0;
+    }
+  }
+
+  private intersectsRelicSynergyHud(
+    candX: number,
+    candY: number,
+    halfW: number,
+    halfH: number,
+    baseHalfW: number,
+    baseHalfH: number,
+    isLevelUp: boolean,
+  ): boolean {
+    if (!this.hasRelicSynergyHudBounds || (isLevelUp && this.relicSynergyHudMinY < 400)) {
+      return false;
+    }
+    const minX = this.relicSynergyHudMinX - 4;
+    const maxX = this.relicSynergyHudMaxX + 4;
+    const minY = this.relicSynergyHudMinY - 4;
+    const maxY = this.relicSynergyHudMaxY + 4;
+    if (candX + halfW <= minX || candX - halfW >= maxX) {
+      return false;
+    }
     const hudSampleOffsetY = this.hudSampleOffsetY;
     const hudSampleUsePop = this.hudSampleUsePop;
     for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
-      const dt = CALLOUT_SAMPLE_OFFSETS[sIdx]!;
-      const clampedDt = dt < totalMs ? dt : totalMs;
-      hudSampleOffsetY[sIdx] = this.computeCalloutOffsetY(clampedDt, totalMs);
-      hudSampleUsePop[sIdx] = resolveCalloutScaleAtAge(clampedDt, popScale) > 1.01 ? 1 : 0;
+      const drawY = candY + hudSampleOffsetY[sIdx]!;
+      const usePop = hudSampleUsePop[sIdx] === 1;
+      const effHalfW = usePop ? halfW : baseHalfW;
+      const effHalfH = usePop ? halfH : baseHalfH;
+      const topY = drawY - effHalfH;
+      const botY = drawY + effHalfH;
+      if (
+        candX + effHalfW > minX &&
+        candX - effHalfW < maxX &&
+        botY > minY &&
+        topY < maxY
+      ) {
+        return true;
+      }
     }
+    const endOffsetY = hudSampleOffsetY[CALLOUT_SAMPLE_COUNT - 1]!;
+    const endTopY = candY + endOffsetY - baseHalfH;
+    const endBotY = candY + baseHalfH;
+    return endBotY > minY && endTopY < maxY;
   }
 
   private intersectsHudExclusion(
@@ -7352,6 +7373,21 @@ export class BattleVfxDirector {
     baseHalfH: number,
     isLevelUp: boolean,
   ): boolean {
+    // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
+    // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
+    if (
+      this.intersectsRelicSynergyHud(
+        candX,
+        candY,
+        halfW,
+        halfH,
+        baseHalfW,
+        baseHalfH,
+        isLevelUp,
+      )
+    ) {
+      return true;
+    }
     const hudSampleOffsetY = this.hudSampleOffsetY;
     const hudSampleUsePop = this.hudSampleUsePop;
     for (let sIdx = 0; sIdx < CALLOUT_SAMPLE_COUNT; sIdx += 1) {
@@ -7366,18 +7402,6 @@ export class BattleVfxDirector {
       }
       // Never overlap top-left .nc-whisper-bar (x: 16..426, y: 58..84 + safety margin)
       if (candX - effHalfW < 436 && topY < 90) {
-        return true;
-      }
-      // Never overlap active .nc-relic-synergy-hud chips (battle-only when y < 400) or expanded
-      // bottom-right .nc-relic-panel / .nc-synergy-strip (y >= 400, protected on both battle & explore isLevelUp)
-      if (
-        this.hasRelicSynergyHudBounds &&
-        (!isLevelUp || this.relicSynergyHudMinY >= 400) &&
-        candX + effHalfW > this.relicSynergyHudMinX - 4 &&
-        candX - effHalfW < this.relicSynergyHudMaxX + 4 &&
-        botY > this.relicSynergyHudMinY - 4 &&
-        topY < this.relicSynergyHudMaxY + 4
-      ) {
         return true;
       }
       if (isLevelUp) {
