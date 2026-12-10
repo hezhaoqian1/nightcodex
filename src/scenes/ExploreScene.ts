@@ -25280,12 +25280,20 @@ export class ExploreScene extends Phaser.Scene {
   };
 
   private teardownResources(disposeAudio: boolean): void {
-    resetOffscreenBreaker(this.battleSpotlightBreaker);
-    resetOffscreenBreaker(this.battleBackdropBreaker);
-    resetOffscreenBreaker(this.railSpriteBreaker);
-    resetOffscreenBreaker(this.settlementBackdropBreaker);
-    this.invalidateSynergyHudBoundsCache(true);
-    this.cancelDeferredFloorPrewarm();
+    const safeRun = (fn: () => void): void => {
+      try {
+        fn();
+      } catch {
+        // Best-effort teardown: never let one failing step abort remaining cleanup.
+      }
+    };
+
+    safeRun(() => resetOffscreenBreaker(this.battleSpotlightBreaker));
+    safeRun(() => resetOffscreenBreaker(this.battleBackdropBreaker));
+    safeRun(() => resetOffscreenBreaker(this.railSpriteBreaker));
+    safeRun(() => resetOffscreenBreaker(this.settlementBackdropBreaker));
+    safeRun(() => this.invalidateSynergyHudBoundsCache(true));
+    safeRun(() => this.cancelDeferredFloorPrewarm());
     this.cachedSynergyDomContainer = null;
     this.cachedSynergyHudEl = null;
     this.cachedRelicPanelEl = null;
@@ -25300,15 +25308,15 @@ export class ExploreScene extends Phaser.Scene {
     this.pendingExploreSynergyHudMeasure = false;
     this.viewportResizeSeq = 0;
     this.pendingBattleBackdropPrebake = false;
-    this.events?.off(Phaser.Scenes.Events.SHUTDOWN, this.handleSceneShutdown);
+    safeRun(() => this.events?.off?.(Phaser.Scenes.Events.SHUTDOWN, this.handleSceneShutdown));
     if (disposeAudio) {
-      this.events?.off(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy);
+      safeRun(() => this.events?.off?.(Phaser.Scenes.Events.DESTROY, this.handleSceneDestroy));
     }
-    this.flushPendingAudioPreferences();
+    safeRun(() => this.flushPendingAudioPreferences());
     if (this.runSaveDirty) {
-      this.flushSaveSilently();
+      safeRun(() => this.flushSaveSilently());
     } else {
-      this.cancelPendingRunSave();
+      safeRun(() => this.cancelPendingRunSave());
     }
     this.onboardingFunnel = null;
 
@@ -25316,142 +25324,164 @@ export class ExploreScene extends Phaser.Scene {
       this.sceneCreated = false;
       if (disposeAudio) {
         if (!this.audioDisposed) {
-          this.audio?.dispose?.();
           this.audioDisposed = true;
+          safeRun(() => this.audio?.dispose?.());
         }
-        disposeTileCaches();
-        disposeCreatureCaches();
-        disposeEmblemCaches();
-        this.vfx.clear(true);
+        safeRun(() => disposeTileCaches());
+        safeRun(() => disposeCreatureCaches());
+        safeRun(() => disposeEmblemCaches());
+        safeRun(() => {
+          if (this.vfx != null) {
+            this.vfx.clear(true);
+          }
+        });
       }
       return;
     }
     this.cleanedUp = true;
     this.sceneCreated = false;
 
-    this.input?.off('pointerdown', this.handleStagePointerDown);
-    this.input?.off('pointermove', this.handleStagePointerMove);
-    this.input?.off('pointerout', this.handleStagePointerOut);
-    this.input?.off('gameout', this.handleStagePointerOut);
+    safeRun(() => this.input?.off?.('pointerdown', this.handleStagePointerDown));
+    safeRun(() => this.input?.off?.('pointermove', this.handleStagePointerMove));
+    safeRun(() => this.input?.off?.('pointerout', this.handleStagePointerOut));
+    safeRun(() => this.input?.off?.('gameout', this.handleStagePointerOut));
 
-    const scaleResizeEvent = Phaser.Scale?.Events?.RESIZE;
-    if (scaleResizeEvent !== undefined) {
-      this.scale?.off?.(scaleResizeEvent, this.handleWindowResize);
-    }
+    safeRun(() => {
+      const scaleResizeEvent = Phaser.Scale?.Events?.RESIZE;
+      if (scaleResizeEvent !== undefined) {
+        this.scale?.off?.(scaleResizeEvent, this.handleWindowResize);
+      }
+    });
 
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('pagehide', this.handlePageHide);
-      window.removeEventListener('blur', this.handleWindowBlur);
-      window.removeEventListener('contextmenu', this.handleWindowBlur);
-      window.removeEventListener('resize', this.handleWindowResize);
-      window.removeEventListener('keydown', this.handleKeyDown, false);
-      window.removeEventListener('keyup', this.handleKeyUp, false);
+    if (typeof window !== 'undefined' && window !== null) {
+      safeRun(() => window.removeEventListener('pagehide', this.handlePageHide));
+      safeRun(() => window.removeEventListener('blur', this.handleWindowBlur));
+      safeRun(() => window.removeEventListener('contextmenu', this.handleWindowBlur));
+      safeRun(() => window.removeEventListener('resize', this.handleWindowResize));
+      safeRun(() => window.removeEventListener('keydown', this.handleKeyDown, false));
+      safeRun(() => window.removeEventListener('keyup', this.handleKeyUp, false));
     }
     this.cachedCodexButtonPos = null;
-    if (
-      typeof document !== 'undefined' &&
-      document !== null &&
-      typeof document.removeEventListener === 'function'
-    ) {
-      try {
-        document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-      } catch {
-        // Continue teardown even if document listener removal throws.
-      }
+    if (typeof document !== 'undefined' && document !== null) {
+      safeRun(() => document.removeEventListener('visibilitychange', this.handleVisibilityChange));
     }
-    this.clearHeldMovement();
-    this.clearBufferedBattleEntranceAction();
-    this.clearDeferredBattleTurnAction(true);
+    safeRun(() => this.clearHeldMovement());
+    safeRun(() => this.clearBufferedBattleEntranceAction());
+    safeRun(() => this.clearDeferredBattleTurnAction(true));
     this.stageSwitchLockRemainingSec = 0;
     this.suppressNextEliteTrialLeaveClick = false;
     this.suppressNextRewardSkipClick = false;
-    this.encounterGlides.clear();
+    safeRun(() => this.encounterGlides?.clear?.());
     this.pactReplacedMemberName = null;
     this.pactConditionBlockedBinding = null;
     this.pactConditionBlockedTargetUid = null;
     this.pactFailedWhisperMode = 'none';
     this.exploreLeadSwapWhisper = null;
-    if (this.reducedMotionMql !== null) {
-      const mql = this.reducedMotionMql;
-      this.reducedMotionMql = null;
-      try {
-        mql.removeEventListener?.('change', this.handleReducedMotionChange);
-      } catch {
-        // Never allow restricted/legacy MediaQueryList teardown to abort DOM & listener cleanup
-      }
+    const mql = this.reducedMotionMql;
+    this.reducedMotionMql = null;
+    if (mql != null) {
+      safeRun(() => mql.removeEventListener?.('change', this.handleReducedMotionChange));
     }
 
-    if (this.uiContainer !== null) {
-      this.uiContainer.removeEventListener('pointerdown', this.handlePointerDown);
-      this.uiContainer.classList.remove('nc-motion--reduced', 'nc-motion--full');
-      if (this.uiContainer.dataset) {
-        delete this.uiContainer.dataset.ncMotion;
-      }
-      this.uiContainer = null;
+    const uiContainer = this.uiContainer;
+    this.uiContainer = null;
+    if (uiContainer != null) {
+      safeRun(() => uiContainer.removeEventListener?.('pointerdown', this.handlePointerDown));
+      safeRun(() => uiContainer.classList?.remove?.('nc-motion--reduced', 'nc-motion--full'));
+      safeRun(() => {
+        if (uiContainer.dataset) {
+          delete uiContainer.dataset.ncMotion;
+        }
+      });
     }
 
-    this.hud?.destroy();
+    const hud = this.hud;
     this.hud = null;
+    safeRun(() => hud?.destroy?.());
 
-    this.shrineOfferModal?.destroy();
+    const shrineOfferModal = this.shrineOfferModal;
     this.shrineOfferModal = null;
+    safeRun(() => shrineOfferModal?.destroy?.());
 
-    this.sanctuaryModal?.destroy();
+    const sanctuaryModal = this.sanctuaryModal;
     this.sanctuaryModal = null;
+    safeRun(() => sanctuaryModal?.destroy?.());
 
-    this.vaultOfferModal?.destroy();
+    const vaultOfferModal = this.vaultOfferModal;
     this.vaultOfferModal = null;
+    safeRun(() => vaultOfferModal?.destroy?.());
 
-    this.altarOfferModal?.destroy();
+    const altarOfferModal = this.altarOfferModal;
     this.altarOfferModal = null;
+    safeRun(() => altarOfferModal?.destroy?.());
 
-    this.eliteTrialModal?.destroy();
+    const eliteTrialModal = this.eliteTrialModal;
     this.eliteTrialModal = null;
+    safeRun(() => eliteTrialModal?.destroy?.());
 
-    this.synergyHudCompatEl?.remove();
+    const synergyHudCompatEl = this.synergyHudCompatEl;
     this.synergyHudCompatEl = null;
+    safeRun(() => synergyHudCompatEl?.remove?.());
 
-    this.settlementOverlay?.destroy();
+    const settlementOverlay = this.settlementOverlay;
     this.settlementOverlay = null;
+    safeRun(() => settlementOverlay?.destroy?.());
 
-    this.baseCampOverlay?.destroy();
+    const baseCampOverlay = this.baseCampOverlay;
     this.baseCampOverlay = null;
     this.baseCampOpen = false;
+    safeRun(() => baseCampOverlay?.destroy?.());
 
-    this.pactReplaceModal?.destroy();
+    const pactReplaceModal = this.pactReplaceModal;
     this.pactReplaceModal = null;
+    safeRun(() => pactReplaceModal?.destroy());
 
-    this.codexModal?.destroy();
+    const codexModal = this.codexModal;
     this.codexModal = null;
+    safeRun(() => codexModal?.destroy?.());
 
-    this.chronicleModal?.destroy();
+    const chronicleModal = this.chronicleModal;
     this.chronicleModal = null;
-    this.bossStageDirector.reset();
-    this.clearPendingBossCeremonies();
-    this.battleEntrance.reset();
+    safeRun(() => chronicleModal?.destroy());
+
+    safeRun(() => this.bossStageDirector?.reset?.());
+    safeRun(() => this.clearPendingBossCeremonies());
+    safeRun(() => this.battleEntrance?.reset?.());
     this.battleEntranceExploreVm = null;
     this.battleEntranceExploreDungeonView = null;
     this.battleEntranceExploreSprites = [];
     this.lastSyncedBattleHudAlpha = 1;
     this.lastSyncedHudVm = null;
     this.lastSyncedHudStateKey = '';
-    this.backFoeMiniLayoutCache.clear();
+    safeRun(() => this.backFoeMiniLayoutCache?.clear?.());
     this.backFoeMiniLayoutCtx = null;
     this.backFoeMiniFastCache = new WeakMap<UnitView, BackFoeMiniFastCacheEntry>();
     this.backFoeDeadPlateCache = new WeakMap<UnitView, BackFoeDeadPlateCacheEntry>();
     this.cachedRoamerScoutPillRect = null;
-    this.mono12WidthCache.clear();
+    safeRun(() => {
+      if (this.mono12WidthCache != null) {
+        this.mono12WidthCache.clear();
+      }
+    });
     this.mono12WidthCtx = null;
-    this.stageTextWidthCache.clear();
+    safeRun(() => {
+      if (this.stageTextWidthCache != null) {
+        this.stageTextWidthCache.clear();
+      }
+    });
     this.stageTextWidthCount = 0;
     this.stageTextWidthCtx = null;
-    if (this.canonicalFontByRaw instanceof Map) {
-      this.canonicalFontByRaw.clear();
-    }
+    safeRun(() => {
+      if (this.canonicalFontByRaw instanceof Map) {
+        this.canonicalFontByRaw.clear();
+      }
+    });
     this.canonicalFontCtx = null;
-    if (this.prewarmedStageCreatureKeys instanceof Set) {
-      this.prewarmedStageCreatureKeys.clear();
-    }
+    safeRun(() => {
+      if (this.prewarmedStageCreatureKeys instanceof Set) {
+        this.prewarmedStageCreatureKeys.clear();
+      }
+    });
     this.prewarmedStageCreatureCtx = null;
     this.pendingFloorPrewarmSpecs = [];
     this.pendingFloorPrewarmIndex = 0;
@@ -25462,8 +25492,8 @@ export class ExploreScene extends Phaser.Scene {
     this.deferredWarmupStarveTicks = 0;
     this.inUpdateTick = false;
     this.modalsInitialSynced = false;
-    this.clearTransientFloorAndBattleRefs();
-    this.clearFeedbackScratch();
+    safeRun(() => this.clearTransientFloorAndBattleRefs());
+    safeRun(() => this.clearFeedbackScratch());
     SCRATCH_STATUS_AURA_UNDERLAY.statuses = undefined;
     SCRATCH_STATUS_AURA_UNDERLAY.clanTelemetry = undefined;
     SCRATCH_STATUS_AURA_OVERLAY.statuses = undefined;
@@ -25474,32 +25504,46 @@ export class ExploreScene extends Phaser.Scene {
     SCRATCH_CLAN_RIBBON_CUES.color1 = '';
     SCRATCH_CLAN_RIBBON_CUES.shownCount = 0;
     SCRATCH_CLAN_RIBBON_CUES.totalCues = 0;
-    for (let i = 0; i < this.encounterStatusBadgeScratch.length; i += 1) {
-      const slot = this.encounterStatusBadgeScratch[i]!;
-      slot.id = '';
-      slot.label = '';
+    if (Array.isArray(this.encounterStatusBadgeScratch)) {
+      for (let i = 0; i < this.encounterStatusBadgeScratch.length; i += 1) {
+        const slot = this.encounterStatusBadgeScratch[i];
+        if (slot != null) {
+          slot.id = '';
+          slot.label = '';
+        }
+      }
     }
     this.pendingBattleStartFeedback = null;
-    this.clearBattleOutroState();
-    this.foeTrailHpByUid.clear();
-    this.foeTrailToneByUid.clear();
+    safeRun(() => this.clearBattleOutroState());
+    safeRun(() => {
+      if (this.foeTrailHpByUid != null) {
+        this.foeTrailHpByUid.clear();
+      }
+    });
+    safeRun(() => {
+      if (this.foeTrailToneByUid != null) {
+        this.foeTrailToneByUid.clear();
+      }
+    });
     this.hasActiveFoeTrail = false;
     this.relicToast = null;
     this.relicToastRemainingSec = 0;
-    this.chasingTrails.clear();
-    this.knownChasingEncounterIds?.clear?.();
+    safeRun(() => this.chasingTrails?.clear?.());
+    safeRun(() => this.knownChasingEncounterIds?.clear?.());
     this.pendingNewChaseAlert = false;
-    this.pactedEncounterIds.clear();
+    safeRun(() => this.pactedEncounterIds?.clear?.());
     if (this.railSpriteCache != null) {
-      try {
-        for (const badgeCanvas of this.railSpriteCache.values()) {
-          if (badgeCanvas != null) {
-            zeroCanvasSafe(badgeCanvas);
+      safeRun(() => {
+        try {
+          for (const badgeCanvas of this.railSpriteCache.values()) {
+            if (badgeCanvas != null) {
+              safeRun(() => zeroCanvasSafe(badgeCanvas));
+            }
           }
+        } finally {
+          this.railSpriteCache.clear();
         }
-      } finally {
-        this.railSpriteCache.clear();
-      }
+      });
     }
     this.playerGlideFrom = null;
     this.playerGlideTo = null;
@@ -25512,62 +25556,73 @@ export class ExploreScene extends Phaser.Scene {
     this.tideSurgeBurst = null;
     this.altarBurst = null;
     this.secretRevealBurst = null;
-    this.clearExploreClickTileFeedback();
-    this.clearExploreAutoWalkPath(false);
-    this.clearExploreHoverPreview(false);
+    safeRun(() => this.clearExploreClickTileFeedback());
+    safeRun(() => this.clearExploreAutoWalkPath(false));
+    safeRun(() => this.clearExploreHoverPreview(false));
     SCRATCH_EXPLORE_CLICK_PARAMS.dungeon = null;
     SCRATCH_EXPLORE_HOVER_PARAMS.dungeon = null;
     SCRATCH_EXPLORE_HOVER_PARAMS.corrodeTide = null;
     this.hasManualTargetSelection = false;
-    this.clearBattleStageHover(false);
-    this.backAllyHitTargetsScratch.length = 0;
-    this.clearBattleBackdropCache();
+    safeRun(() => this.clearBattleStageHover(false));
+    if (Array.isArray(this.backAllyHitTargetsScratch)) {
+      this.backAllyHitTargetsScratch.length = 0;
+    }
+    safeRun(() => this.clearBattleBackdropCache());
     const battleSpotlight = this.battleSpotlightCanvas;
     this.battleSpotlightCanvas = null;
     if (battleSpotlight != null) {
-      zeroCanvasSafe(battleSpotlight);
+      safeRun(() => zeroCanvasSafe(battleSpotlight));
     }
-    this.releaseGpuWarmupCanvas();
+    safeRun(() => this.releaseGpuWarmupCanvas());
     this.prewarmedFloorTag = '';
     this.fontAtlasPrewarmed = false;
-    this.releaseSettlementBackdropCanvas();
+    safeRun(() => this.releaseSettlementBackdropCanvas());
 
     if (disposeAudio) {
-      this.audio?.dispose?.();
-      this.audioDisposed = true;
-    } else {
-      this.audio?.stopAmbience?.();
-      this.audio?.stopAllSfx?.();
+      if (!this.audioDisposed) {
+        this.audioDisposed = true;
+        safeRun(() => this.audio?.dispose?.());
+      }
+    } else if (!this.audioDisposed) {
+      safeRun(() => this.audio?.stopAmbience?.());
+      safeRun(() => this.audio?.stopAllSfx?.());
     }
-    if (this.stageCtx != null) {
-      releaseCreatureContextCache(this.stageCtx);
-    }
-    disposeTileCaches();
-    disposeCreatureCaches();
-    disposeEmblemCaches();
-    this.vfx.clear(true);
+    safeRun(() => {
+      if (this.stageCtx != null) {
+        releaseCreatureContextCache(this.stageCtx);
+      }
+    });
+    safeRun(() => disposeTileCaches());
+    safeRun(() => disposeCreatureCaches());
+    safeRun(() => disposeEmblemCaches());
+    safeRun(() => {
+      if (this.vfx != null) {
+        this.vfx.clear(true);
+      }
+    });
 
     const directTarget = this.directCanvasTarget;
     this.directCanvasTarget = null;
-    if (directTarget !== null && typeof directTarget.removeEventListener === 'function') {
-      try {
-        directTarget.removeEventListener(
+    if (directTarget != null) {
+      safeRun(() =>
+        directTarget.removeEventListener?.(
           'contextrestored',
           this.handleDirectCanvasContextRestored,
-        );
-      } catch {
-        // Ignore restricted/detached canvas proxies so teardown always clears remaining resources.
-      }
+        ),
+      );
     }
-    this.stageImage?.destroy();
+    const stageImage = this.stageImage;
     this.stageImage = null;
+    safeRun(() => stageImage?.destroy?.());
     this.stageCtx = null;
     this.stageTexture = null;
     this.usingDirectGameCanvas = false;
     this.rendererClearsBeforeRender = true;
 
-    if (this.textures != null && this.textures.exists(STAGE_TEXTURE_KEY)) {
-      this.textures.remove(STAGE_TEXTURE_KEY);
-    }
+    safeRun(() => {
+      if (this.textures != null && this.textures.exists(STAGE_TEXTURE_KEY)) {
+        this.textures.remove(STAGE_TEXTURE_KEY);
+      }
+    });
   }
 }
