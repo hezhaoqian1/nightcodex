@@ -133,13 +133,13 @@ node --import ./tools/balance/ts-loader.mjs tools/balance/live-sim-bench.ts --ru
 
 | 分叉类别 (`Category`) | 典型字段 | 实机源码落点（`src/sim/battle/combat.ts` / `damage.ts` / `effects.ts`） | 模拟器源码落点（`tools/balance/sim.ts`） |
 |---|---|---|---|
-| `encounter_composition` | `enemies.length`、`party.length` | `createInitialBattleState` (`combat.ts:1853`)、`createEnemyCreatureFromSlot` (`combat.ts:1390`) | `createEnemyUnit` (`L613`)、`runStandaloneBattleTrace` (`L3073`) |
+| `encounter_composition` | `enemies.length`、`party.length` | `createInitialBattleState` (`combat.ts:1853`)、`createEnemyCreatureFromSlot` (`combat.ts:1390`) | `createEnemyUnit` (`L613`)、`runStandaloneBattleTrace` (`L3099`) |
 | `damage_and_healing` | `enemies[0].hp`、`party[0].hp` | `computeIntegerSkillDamage` (`damage.ts:119`)、`executeStructuredSkillEffects` (`effects.ts:324`) | `computeRawSkillDamage` (`L672`)、`applyDamageHit` (`L1066`) |
 | `shield_and_break` | `party[0].shield`、`enemyShieldBroken` | `applyDamageToUnit` (`combat.ts:253`)、`executeStructuredSkillEffects` (`effects.ts:324`) | `applyDamageHit` (`L1066`)、`processEndOfTurnEffects` (`L1816`) |
 | `charge_economy` | `party[0].charge`、`enemies[0].charge` | `handleUseSkill` (`combat.ts:3849`)、`resolveSpeedOrderedBattleTurn` (`combat.ts:1988`) | `executeSkill` (`L1283`)、`resolveEffect` (`L1370`) |
 | `stat_scaling_and_affixes` | `*.maxHp`、`*.atk`、`*.def`、`*.spd` | `scaleEnemyStat` (`combat.ts:1245`)、`createEnemyCreatureFromSlot` (`combat.ts:1390`)、`effectiveDefTenths` (`damage.ts:75`) | `createPlayerUnit` (`L555`)、`createEnemyUnit` (`L613`)、`effectiveDefTenths` (`L1059`) |
 | `status_and_weakness` | `*.weakness` | `applyWeaknessToUnit` (`combat.ts:1908`)、`executeStructuredSkillEffects` (`effects.ts:324`) | `applyStatusEffect` (`L1199`)、`processEndOfTurnEffects` (`L1816`) |
 | `hostility_and_pact` | `*.hostility`、`pactChanceBp`、`pactConditionMet` | `computePactFactors` (`combat.ts:1723`)、`handleAttemptPact` (`combat.ts:3949`) | `evaluateBondChance` (`L156`)、`applyBondFailure` (`L206`) |
-| `row_and_formation` | `party[0].row` | `syncPartyRows` (`combat.ts:206`)、`resolveEnemyTargetRow` (`combat.ts:145`) | `createPlayerUnit` (`L555`)、`runStandaloneBattleTrace` (`L3073`) |
-| `action_gate_and_validation` | `actionRejected` | `ignoreAction` (`combat.ts:198`)、`handleUseSkill` (`combat.ts:3849`) | `isSkillAffordable` (`L916`)、`runStandaloneBattleTrace` (`L3073`) |
+| `row_and_formation` | `party[0].row` | `syncPartyRows` (`combat.ts:206`)、`resolveEnemyTargetRow` (`combat.ts:145`) | `createPlayerUnit` (`L555`)、`runStandaloneBattleTrace` (`L3099`) |
+| `action_gate_and_validation` | `actionRejected` | `ignoreAction` (`combat.ts:198`)、`handleUseSkill` (`combat.ts:3849`) | `isSkillAffordable` (`L916`)、`runStandaloneBattleTrace` (`L3099`) |
 

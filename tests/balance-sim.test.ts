@@ -54,62 +54,122 @@ interface Seed90001PrefixSnapshot {
 
 type Seed90001PrefixCount = 40_000 | 50_000 | 60_000 | 160_000;
 
-// [Q6 P1-4 + Q7-6 + Q8-3] Incremental checkpoint prefix cache for deterministic 5F runs starting at seed 90001.
-// Eliminates ~310,000 pure-duplicate simulateRun replays across R15 (60k), R16 (8k + 12k), R17 (24k + 12k),
-// Batch 5A/5D-2/6B/6C/7B/7C/8A/8B/R39/R51 baseline windows while preserving bit-identical per-window stats
-// and exact per-seed R15 F5-evade / F4-normal-relic invariant checks.
+// [Q6 P1-4 + Q7-6 + Q8-3 + Q9-1] Incremental checkpoint + out-of-order compact per-seed cache for
+// deterministic 5F runs starting at seed 90001 (90001..250000).
+// Eliminates all pure-duplicate simulateRun replays across R15 (60k), R16 (8k + 12k), R17 (24k + 12k),
+// Batch 5A/5D-2/6B/6C/7B/7C/8A/8B/R39/R51 baseline windows (including out-of-order 95001/160001/170001/190001..214000)
+// without isolated-run prefix warmups, while preserving bit-identical per-window stats and R15 invariants.
+interface Seed90001CompactRun {
+  readonly cleared: boolean;
+  readonly f5Evades: number;
+  readonly checkedF4Normal: boolean;
+  readonly f4Violation: string | undefined;
+  readonly nonEvadeBattles: readonly (readonly [string, boolean, boolean, number])[];
+}
+
 const seed90001EncById = new Map(CODEX_DATASET.encounters.map((e) => [e.id, e]));
 const seed90001RunningStats = new Map<string, Seed90001EncounterStat>();
 const seed90001Snapshots = new Map<Seed90001PrefixCount, Seed90001PrefixSnapshot>();
-const seed90001Cleared = new Uint8Array(160_000);
+// 0 = uncomputed, 1 = loss, 2 = cleared
+const seed90001ClearedState = new Uint8Array(160_000);
+const seed90001Pending = new Map<number, Seed90001CompactRun>();
 const seed150001EncStats = new Map<string, { fights: number; losses: number }>();
 const seed190001EncStats = new Map<string, { fights: number; losses: number }>();
+let seed150001FallbackCache: ReadonlyMap<string, Readonly<{ fights: number; losses: number }>> | undefined;
+let seed190001FallbackCache: ReadonlyMap<string, Readonly<{ fights: number; losses: number }>> | undefined;
 let seed90001SimulatedCount = 0;
 let seed90001F5Evades = 0;
 let seed90001CheckedF4NormalRuns = 0;
 const seed90001F4RelicViolations: string[] = [];
+let canonicalRangeSimCalls = 0;
+
+function runCompactSeed90001(idx: number): Seed90001CompactRun {
+  const seed = 90001 + idx;
+  canonicalRangeSimCalls += 1;
+  const res = simulateRun(CODEX_DATASET, seed, { maxFloor: 5 });
+  let f5Evades = 0;
+  let f4NormalWins = 0;
+  let f4EliteWins = 0;
+  let f5NonNormalRelicWins = 0;
+  let f13RelicWins = 0;
+  let f13Evades = 0;
+  const nonEvadeBattles: (readonly [string, boolean, boolean, number])[] = [];
+  for (const b of res.battles) {
+    if (b.floor === 5 && b.outcome === 'evade') f5Evades += 1;
+    if (b.floor === 4 && b.kind === 'normal' && b.outcome === 'win') f4NormalWins += 1;
+    if (b.floor === 4 && b.kind === 'elite' && b.outcome === 'win') f4EliteWins += 1;
+    if (
+      b.floor === 5 &&
+      b.kind !== 'normal' &&
+      b.outcome === 'win' &&
+      (seed90001EncById.get(b.encounterId)?.rewardRelicChoices ?? 0) > 0
+    ) {
+      f5NonNormalRelicWins += 1;
+    }
+    if (b.floor <= 3 && b.outcome === 'win') f13RelicWins += 1;
+    if (b.floor <= 3 && b.outcome === 'evade') f13Evades += 1;
+    if (b.outcome === 'evade') continue;
+    nonEvadeBattles.push([
+      `F${String(b.floor)}:${b.encounterId}`,
+      b.outcome === 'loss',
+      b.turns >= 30,
+      b.turns,
+    ]);
+  }
+  const checkedF4Normal = f4NormalWins > 0 && f4EliteWins === 0 && f13Evades === 0;
+  let f4Violation: string | undefined;
+  if (checkedF4Normal) {
+    const maxAllowedRelics = f13RelicWins + f5NonNormalRelicWins;
+    if (res.acquiredRelicIds.length > maxAllowedRelics) {
+      f4Violation = `Seed ${String(seed)}: Floor 4 normal rooms awarded bonus relics (${String(res.acquiredRelicIds.length)} > allowed ${String(maxAllowedRelics)})`;
+    }
+  }
+  seed90001ClearedState[idx] = res.cleared ? 2 : 1;
+  return {
+    cleared: res.cleared,
+    f5Evades,
+    checkedF4Normal,
+    f4Violation,
+    nonEvadeBattles,
+  };
+}
+
+function getOrComputeSeed90001Pending(idx: number): Seed90001CompactRun {
+  let compact = seed90001Pending.get(idx);
+  if (compact === undefined) {
+    compact = runCompactSeed90001(idx);
+    if (idx >= seed90001SimulatedCount) {
+      seed90001Pending.set(idx, compact);
+    }
+  }
+  return compact;
+}
 
 function ensureSeed90001Simulated(targetCount: number): void {
   while (seed90001SimulatedCount < targetCount) {
     const idx = seed90001SimulatedCount;
     const seed = 90001 + idx;
-    const res = simulateRun(CODEX_DATASET, seed, { maxFloor: 5 });
-    seed90001Cleared[idx] = res.cleared ? 1 : 0;
+    const pending = seed90001Pending.get(idx);
+    let compact: Seed90001CompactRun;
+    if (pending !== undefined) {
+      compact = pending;
+      seed90001Pending.delete(idx);
+    } else {
+      compact = runCompactSeed90001(idx);
+    }
     const in150k8k = seed >= 150_001 && seed < 158_001;
     const in190k24k = seed >= 190_001 && seed < 214_001;
-    let f4NormalWins = 0;
-    let f4EliteWins = 0;
-    let f5NonNormalRelicWins = 0;
-    let f13RelicWins = 0;
-    let f13Evades = 0;
-    for (const b of res.battles) {
-      if (b.floor === 5 && b.outcome === 'evade') {
-        seed90001F5Evades += 1;
-      }
-      if (b.floor === 4 && b.kind === 'normal' && b.outcome === 'win') f4NormalWins += 1;
-      if (b.floor === 4 && b.kind === 'elite' && b.outcome === 'win') f4EliteWins += 1;
-      if (
-        b.floor === 5 &&
-        b.kind !== 'normal' &&
-        b.outcome === 'win' &&
-        (seed90001EncById.get(b.encounterId)?.rewardRelicChoices ?? 0) > 0
-      ) {
-        f5NonNormalRelicWins += 1;
-      }
-      if (b.floor <= 3 && b.outcome === 'win') f13RelicWins += 1;
-      if (b.floor <= 3 && b.outcome === 'evade') f13Evades += 1;
-
-      if (b.outcome === 'evade') continue;
-      const key = `F${String(b.floor)}:${b.encounterId}`;
+    seed90001F5Evades += compact.f5Evades;
+    for (const [key, isLoss, isTo30, turns] of compact.nonEvadeBattles) {
       let cur = seed90001RunningStats.get(key);
       if (cur === undefined) {
         cur = { fights: 0, losses: 0, to30: 0, sumTurns: 0 };
         seed90001RunningStats.set(key, cur);
       }
       cur.fights += 1;
-      cur.sumTurns += b.turns;
-      if (b.outcome === 'loss') cur.losses += 1;
-      if (b.turns >= 30) cur.to30 += 1;
+      cur.sumTurns += turns;
+      if (isLoss) cur.losses += 1;
+      if (isTo30) cur.to30 += 1;
 
       if (in150k8k) {
         let sub = seed150001EncStats.get(key);
@@ -118,7 +178,7 @@ function ensureSeed90001Simulated(targetCount: number): void {
           seed150001EncStats.set(key, sub);
         }
         sub.fights += 1;
-        if (b.outcome === 'loss') sub.losses += 1;
+        if (isLoss) sub.losses += 1;
       }
       if (in190k24k) {
         let sub = seed190001EncStats.get(key);
@@ -127,16 +187,13 @@ function ensureSeed90001Simulated(targetCount: number): void {
           seed190001EncStats.set(key, sub);
         }
         sub.fights += 1;
-        if (b.outcome === 'loss') sub.losses += 1;
+        if (isLoss) sub.losses += 1;
       }
     }
-    if (f4NormalWins > 0 && f4EliteWins === 0 && f13Evades === 0) {
+    if (compact.checkedF4Normal) {
       seed90001CheckedF4NormalRuns += 1;
-      const maxAllowedRelics = f13RelicWins + f5NonNormalRelicWins;
-      if (res.acquiredRelicIds.length > maxAllowedRelics) {
-        seed90001F4RelicViolations.push(
-          `Seed ${String(seed)}: Floor 4 normal rooms awarded bonus relics (${String(res.acquiredRelicIds.length)} > allowed ${String(maxAllowedRelics)})`,
-        );
+      if (compact.f4Violation !== undefined) {
+        seed90001F4RelicViolations.push(compact.f4Violation);
       }
     }
     seed90001SimulatedCount += 1;
@@ -180,18 +237,20 @@ function getSeed150001EncStats8k(): ReadonlyMap<string, Readonly<{ fights: numbe
     ensureSeed90001Simulated(68_000);
     return seed150001EncStats;
   }
+  if (seed150001FallbackCache !== undefined) {
+    return seed150001FallbackCache;
+  }
   const encStats = new Map<string, { fights: number; losses: number }>();
-  for (let i = 0; i < 8000; i += 1) {
-    const res = simulateRun(CODEX_DATASET, 150_001 + i, { maxFloor: 5 });
-    for (const b of res.battles) {
-      if (b.outcome === 'evade') continue;
-      const key = `F${String(b.floor)}:${b.encounterId}`;
+  for (let idx = 60_000; idx < 68_000; idx += 1) {
+    const compact = getOrComputeSeed90001Pending(idx);
+    for (const [key, isLoss] of compact.nonEvadeBattles) {
       const cur = encStats.get(key) ?? { fights: 0, losses: 0 };
       cur.fights += 1;
-      if (b.outcome === 'loss') cur.losses += 1;
+      if (isLoss) cur.losses += 1;
       encStats.set(key, cur);
     }
   }
+  seed150001FallbackCache = encStats;
   return encStats;
 }
 
@@ -200,18 +259,20 @@ function getSeed190001EncStats24k(): ReadonlyMap<string, Readonly<{ fights: numb
     ensureSeed90001Simulated(124_000);
     return seed190001EncStats;
   }
+  if (seed190001FallbackCache !== undefined) {
+    return seed190001FallbackCache;
+  }
   const encStats = new Map<string, { fights: number; losses: number }>();
-  for (let i = 0; i < 24000; i += 1) {
-    const res = simulateRun(CODEX_DATASET, 190_001 + i, { maxFloor: 5 });
-    for (const b of res.battles) {
-      if (b.outcome === 'evade') continue;
-      const key = `F${String(b.floor)}:${b.encounterId}`;
+  for (let idx = 100_000; idx < 124_000; idx += 1) {
+    const compact = getOrComputeSeed90001Pending(idx);
+    for (const [key, isLoss] of compact.nonEvadeBattles) {
       const cur = encStats.get(key) ?? { fights: 0, losses: 0 };
       cur.fights += 1;
-      if (b.outcome === 'loss') cur.losses += 1;
+      if (isLoss) cur.losses += 1;
       encStats.set(key, cur);
     }
   }
+  seed190001FallbackCache = encStats;
   return encStats;
 }
 
@@ -220,39 +281,69 @@ interface Seed10001PrefixSnapshot {
   readonly f5ByEnc: ReadonlyMap<string, Readonly<{ fights: number; nonWins: number }>>;
 }
 
+interface Seed10001CompactRun {
+  readonly cleared: boolean;
+  readonly f5Battles: readonly (readonly [string, boolean])[];
+  readonly nonEvadeBattles: readonly (readonly [string, boolean])[];
+}
+
 type Seed10001PrefixCount = 8_000 | 50_000;
 
-// [Q7-6 + Q8-3] Incremental checkpoint prefix cache for deterministic 5F runs starting at seed 10001.
-// Eliminates 28,000+ pure-duplicate runs shared across R12/R14/R54/Batch 6B/7B/8A/R39/R51.
+// [Q7-6 + Q8-3 + Q9-1] Incremental checkpoint + out-of-order compact per-seed cache for
+// deterministic 5F runs starting at seed 10001 (10001..60000).
 const seed10001NonEvadeRunning = new Map<string, { fights: number; losses: number }>();
 const seed10001F5Running = new Map<string, { fights: number; nonWins: number }>();
 const seed10001Snapshots = new Map<Seed10001PrefixCount, Seed10001PrefixSnapshot>();
-const seed10001Cleared = new Uint8Array(50_000);
+// 0 = uncomputed, 1 = loss, 2 = cleared
+const seed10001ClearedState = new Uint8Array(50_000);
+const seed10001Pending = new Map<number, Seed10001CompactRun>();
 let seed10001SimulatedCount = 0;
+
+function runCompactSeed10001(idx: number): Seed10001CompactRun {
+  canonicalRangeSimCalls += 1;
+  const res = simulateRun(CODEX_DATASET, 10001 + idx, { maxFloor: 5 });
+  const f5Battles: (readonly [string, boolean])[] = [];
+  const nonEvadeBattles: (readonly [string, boolean])[] = [];
+  for (const b of res.battles) {
+    if (b.floor === 5) {
+      f5Battles.push([b.encounterId, b.outcome !== 'win']);
+    }
+    if (b.outcome !== 'evade') {
+      nonEvadeBattles.push([b.encounterId, b.outcome === 'loss']);
+    }
+  }
+  seed10001ClearedState[idx] = res.cleared ? 2 : 1;
+  return { cleared: res.cleared, f5Battles, nonEvadeBattles };
+}
 
 function ensureSeed10001Simulated(targetCount: number): void {
   while (seed10001SimulatedCount < targetCount) {
     const idx = seed10001SimulatedCount;
-    const res = simulateRun(CODEX_DATASET, 10001 + idx, { maxFloor: 5 });
-    seed10001Cleared[idx] = res.cleared ? 1 : 0;
-    for (const b of res.battles) {
-      if (b.floor === 5) {
-        let f5 = seed10001F5Running.get(b.encounterId);
-        if (f5 === undefined) {
-          f5 = { fights: 0, nonWins: 0 };
-          seed10001F5Running.set(b.encounterId, f5);
-        }
-        f5.fights += 1;
-        if (b.outcome !== 'win') f5.nonWins += 1;
+    const pending = seed10001Pending.get(idx);
+    let compact: Seed10001CompactRun;
+    if (pending !== undefined) {
+      compact = pending;
+      seed10001Pending.delete(idx);
+    } else {
+      compact = runCompactSeed10001(idx);
+    }
+    for (const [encounterId, isNonWin] of compact.f5Battles) {
+      let f5 = seed10001F5Running.get(encounterId);
+      if (f5 === undefined) {
+        f5 = { fights: 0, nonWins: 0 };
+        seed10001F5Running.set(encounterId, f5);
       }
-      if (b.outcome === 'evade') continue;
-      let rec = seed10001NonEvadeRunning.get(b.encounterId);
+      f5.fights += 1;
+      if (isNonWin) f5.nonWins += 1;
+    }
+    for (const [encounterId, isLoss] of compact.nonEvadeBattles) {
+      let rec = seed10001NonEvadeRunning.get(encounterId);
       if (rec === undefined) {
         rec = { fights: 0, losses: 0 };
-        seed10001NonEvadeRunning.set(b.encounterId, rec);
+        seed10001NonEvadeRunning.set(encounterId, rec);
       }
       rec.fights += 1;
-      if (b.outcome === 'loss') rec.losses += 1;
+      if (isLoss) rec.losses += 1;
     }
     seed10001SimulatedCount += 1;
     if (seed10001SimulatedCount === 8_000 || seed10001SimulatedCount === 50_000) {
@@ -292,28 +383,35 @@ function getCanonicalClearCount(seedStart: number, count: number): number {
   if (seedStart >= 10_001 && seedStart + count <= 60_001) {
     const startOffset = seedStart - 10_001;
     const endOffset = startOffset + count;
-    if (startOffset <= seed10001SimulatedCount) {
-      ensureSeed10001Simulated(endOffset);
-      let wins = 0;
-      for (let i = startOffset; i < endOffset; i += 1) {
-        wins += seed10001Cleared[i]!;
+    let wins = 0;
+    for (let i = startOffset; i < endOffset; i += 1) {
+      let state = seed10001ClearedState[i]!;
+      if (state === 0) {
+        const compact = runCompactSeed10001(i);
+        if (i >= seed10001SimulatedCount) {
+          seed10001Pending.set(i, compact);
+        }
+        state = compact.cleared ? 2 : 1;
       }
-      canonicalClearCache.set(cacheKey, wins);
-      return wins;
+      if (state === 2) wins += 1;
     }
+    canonicalClearCache.set(cacheKey, wins);
+    return wins;
   }
   if (seedStart >= 90_001 && seedStart + count <= 250_001) {
     const startOffset = seedStart - 90_001;
     const endOffset = startOffset + count;
-    if (startOffset <= seed90001SimulatedCount) {
-      ensureSeed90001Simulated(endOffset);
-      let wins = 0;
-      for (let i = startOffset; i < endOffset; i += 1) {
-        wins += seed90001Cleared[i]!;
+    let wins = 0;
+    for (let i = startOffset; i < endOffset; i += 1) {
+      let state = seed90001ClearedState[i]!;
+      if (state === 0) {
+        const compact = getOrComputeSeed90001Pending(i);
+        state = compact.cleared ? 2 : 1;
       }
-      canonicalClearCache.set(cacheKey, wins);
-      return wins;
+      if (state === 2) wins += 1;
     }
+    canonicalClearCache.set(cacheKey, wins);
+    return wins;
   }
   let wins = 0;
   for (let i = 0; i < count; i += 1) {
@@ -6792,32 +6890,39 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(watchClapper.drawback).toEqual({ type: 'incoming_damage_mult', value: 1.08 });
     expect(watchClapper.drawbackText).toContain('8%');
 
-    // 2. Zero [weak_relic] on relic_watch_clapper (and all 4 Track B lifted relics) across N=4000 10001 & 50001
+    // 2. Zero [weak_relic] on relic_watch_clapper (and all 4 Track B lifted relics) across ALL 4 windows (2K/4K x 10001/50001)
     const trackBIds = new Set([
       'relic_notched_awl',
       'relic_splinter_halberd',
       'relic_cinder_hook',
       'relic_watch_clapper',
     ]);
+    const rep2k10001 = getCanonicalBatchReport(10001, 2000);
+    const rep2k50001 = getCanonicalBatchReport(50001, 2000);
     const rep10001 = getCanonicalBatchReport(10001, 4000);
     const rep50001 = getCanonicalBatchReport(50001, 4000);
 
-    for (const [label, rep] of [['10001', rep10001], ['50001', rep50001]] as const) {
-      expect(rep.clearRate, `[Track B] ${label} N=4K clearRate must stay in [16%, 22%]`).toBeGreaterThanOrEqual(0.16);
-      expect(rep.clearRate, `[Track B] ${label} N=4K clearRate must stay in [16%, 22%]`).toBeLessThanOrEqual(0.22);
+    for (const [label, rep] of [
+      ['2K 10001', rep2k10001],
+      ['2K 50001', rep2k50001],
+      ['4K 10001', rep10001],
+      ['4K 50001', rep50001],
+    ] as const) {
+      expect(rep.clearRate, `[Track B] ${label} clearRate must stay in [16%, 22%]`).toBeGreaterThanOrEqual(0.16);
+      expect(rep.clearRate, `[Track B] ${label} clearRate must stay in [16%, 22%]`).toBeLessThanOrEqual(0.22);
       const clapperWeak = rep.flags.filter(
         (f) => f.kind === 'weak_relic' && f.targetId === 'relic_watch_clapper',
       );
       expect(
         clapperWeak,
-        `[Track B] relic_watch_clapper must have 0 [weak_relic] flags on N=4000 seed=${label}`,
+        `[Track B] relic_watch_clapper must have 0 [weak_relic] flags on ${label}`,
       ).toEqual([]);
       const trackBAlerts = rep.flags.filter(
         (f) => (f.kind === 'dominant_relic' || f.kind === 'weak_relic') && trackBIds.has(f.targetId),
       );
       expect(
         trackBAlerts,
-        `[Track B] all 4 lifted relics must have 0 relic alerts on N=4000 seed=${label}`,
+        `[Track B] all 4 lifted relics must have 0 relic alerts on ${label}`,
       ).toEqual([]);
     }
 
@@ -6829,5 +6934,14 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       canonicalRelicAlerts,
       '[Track B] canonical 10001 N=4000 must have 0 [dominant_relic] and 0 [weak_relic] flags',
     ).toEqual([]);
+
+    // 4. [Q9-1] Canonical range cache must never simulate any seed in [10001..60000] / [90001..250000] twice
+    // (total capacity = 50,000 + 160,000 = 210,000; nested 200+400 calls on 190001 reuse overlapping seeds without re-running)
+    const callsBefore = canonicalRangeSimCalls;
+    const w200 = getCanonicalClearCount(190001, 200);
+    const w400 = getCanonicalClearCount(190001, 400);
+    expect(w400).toBeGreaterThanOrEqual(w200);
+    expect(canonicalRangeSimCalls - callsBefore).toBeLessThanOrEqual(400);
+    expect(canonicalRangeSimCalls).toBeLessThanOrEqual(210_000);
   }, 60_000);
 });

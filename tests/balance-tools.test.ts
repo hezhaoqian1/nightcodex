@@ -1543,5 +1543,156 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         ]),
       ).toThrow(RangeError);
     });
+
+    it('[Q9-4] rejects 50M sparse bossIds/profiles in runBossBenchmark in O(1) without spreading huge sparse arrays', () => {
+      const sparseBossIds: unknown[] = [];
+      sparseBossIds[50_000_000] = 'f3_abyss';
+      const t0 = performance.now();
+      expect(() =>
+        runBossBenchmark({
+          bossIds: sparseBossIds as unknown as readonly BossCaseId[],
+          runs: 1,
+        }),
+      ).toThrow(RangeError);
+      expect(performance.now() - t0).toBeLessThan(20);
+
+      const sparseProfiles: unknown[] = [];
+      sparseProfiles[50_000_000] = 'blind';
+      const t1 = performance.now();
+      expect(() =>
+        runBossBenchmark({
+          profiles: sparseProfiles as unknown as readonly BenchProfileId[],
+          runs: 1,
+        }),
+      ).toThrow(RangeError);
+      expect(performance.now() - t1).toBeLessThan(20);
+
+      // [Q9 RT P2-1] Null-prototype elements in bossIds/profiles must throw RangeError, never TypeError from String(obj)
+      expect(() =>
+        runBossBenchmark({
+          bossIds: [Object.create(null) as unknown as BossCaseId],
+          runs: 1,
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        runBossBenchmark({
+          profiles: [Object.create(null) as unknown as BenchProfileId],
+          runs: 1,
+        }),
+      ).toThrow(RangeError);
+    });
+
+    it('[Q9-5] rejects malformed options, startingRelicIds, Symbol species IDs, and malformed runStandaloneBattleTrace configs with RangeError (zero uncaught TypeError or sparse DoS)', () => {
+      expect(() =>
+        simulateRun(CODEX_DATASET, 10001, null as unknown as Parameters<typeof simulateRun>[2]),
+      ).toThrow(RangeError);
+      expect(() =>
+        simulateRun(CODEX_DATASET, 10001, {
+          maxFloor: 1,
+          startingRelicIds: 123 as unknown as readonly string[],
+        }),
+      ).toThrow(RangeError);
+      const sparseRelics: string[] = [];
+      sparseRelics[50_000_000] = 'relic_watch_buckler';
+      const t0 = performance.now();
+      expect(() =>
+        simulateRun(CODEX_DATASET, 10001, {
+          maxFloor: 1,
+          startingRelicIds: sparseRelics,
+        }),
+      ).toThrow(RangeError);
+      expect(performance.now() - t0).toBeLessThan(20);
+      expect(() =>
+        simulateRun(CODEX_DATASET, 10001, {
+          maxFloor: 1,
+          startingSpeciesIds: [Symbol('x')] as unknown as readonly [string, string, string],
+        }),
+      ).toThrow(RangeError);
+
+      expect(() =>
+        runStandaloneBattleTrace(
+          CODEX_DATASET,
+          null as unknown as Parameters<typeof runStandaloneBattleTrace>[1],
+        ),
+      ).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: { length: 1 } as unknown as readonly string[],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          actions: [],
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: [Symbol('x')] as unknown as readonly string[],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          actions: [],
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 123 as unknown as string,
+          mode: 'normalized_entry',
+          actions: [],
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          actions: null as unknown as Parameters<typeof runStandaloneBattleTrace>[1]['actions'],
+        }),
+      ).toThrow(RangeError);
+      expect(() =>
+        runStandaloneBattleTrace(CODEX_DATASET, {
+          seed: 1,
+          floor: 1,
+          starterSpeciesIds: ['echo_eave'],
+          enemySpeciesId: 'corrode_moss',
+          mode: 'normalized_entry',
+          actions: [null] as unknown as Parameters<typeof runStandaloneBattleTrace>[1]['actions'],
+        }),
+      ).toThrow(RangeError);
+    });
+
+    it('[Q9-6] never awards a post-victory phantom relic on a terminal normal-only floor without bosses or elites', () => {
+      const f1Normal = CODEX_DATASET.encounters.find(
+        (e) => e.floorMin === 1 && e.kind === 'normal',
+      )!;
+      const normalOnlyDataset: CodexDataset = {
+        ...CODEX_DATASET,
+        encounters: [
+          {
+            ...f1Normal,
+            id: 'enc_f1_terminal_normal',
+            floorMin: 1,
+            floorMax: 1,
+            kind: 'normal',
+            rewardRelicChoices: 3,
+            enemies: f1Normal.enemies.map((slot) => ({ ...slot, levelScale: 0.4 })),
+          },
+        ],
+      };
+      const res = simulateRun(normalOnlyDataset, 10001, {
+        maxFloor: 1,
+        startingSpeciesIds: ['ember_kiln', 'ember_brazier', 'seal_edict'],
+        recordTrace: true,
+      });
+      expect(res.cleared).toBe(true);
+      expect(res.acquiredRelicIds).toEqual([]);
+      expect(res.trace.some((line) => line.includes('[Relic]'))).toBe(false);
+    });
   });
 });
