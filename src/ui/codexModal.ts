@@ -2536,11 +2536,77 @@ export function mountCodexModal(
     return target.isContentEditable === true;
   };
 
+  const isElementVisible = (el: unknown): boolean => {
+    if (typeof el !== 'object' || el === null) {
+      return false;
+    }
+    const candidate = el as {
+      readonly hidden?: unknown;
+      readonly closest?: (selector: string) => unknown;
+    };
+    if (candidate.hidden === true) {
+      return false;
+    }
+    if (typeof candidate.closest === 'function' && candidate.closest('[hidden]') !== null) {
+      return false;
+    }
+    return true;
+  };
+
+  const hasHigherOpenDialog = (): boolean => {
+    const active = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
+    const activeDialog =
+      active !== null && typeof (active as Element).closest === 'function'
+        ? ((active as Element).closest('[role="dialog"]') as HTMLElement | null)
+        : null;
+    if (typeof container.querySelectorAll === 'function') {
+      const dialogs = container.querySelectorAll('[role="dialog"]');
+      let selfIdx = -1;
+      let activeDialogIdx = -1;
+      for (let i = 0; i < dialogs.length; i += 1) {
+        const dlg = dialogs[i] as HTMLElement | undefined;
+        if (!dlg) {
+          continue;
+        }
+        if (dlg === modal) {
+          selfIdx = i;
+        }
+        if (activeDialog !== null && dlg === activeDialog) {
+          activeDialogIdx = i;
+        }
+      }
+      if (selfIdx >= 0) {
+        for (let i = selfIdx + 1; i < dialogs.length; i += 1) {
+          const dlg = dialogs[i] as HTMLElement | undefined;
+          if (dlg && isElementVisible(dlg)) {
+            return true;
+          }
+        }
+        if (
+          activeDialog !== null &&
+          activeDialog !== modal &&
+          activeDialogIdx < 0 &&
+          isElementVisible(activeDialog)
+        ) {
+          return true;
+        }
+        return false;
+      }
+    }
+    if (activeDialog !== null && activeDialog !== modal && isElementVisible(activeDialog)) {
+      return true;
+    }
+    return false;
+  };
+
   const onWindowKeyDown = (event: KeyboardEvent): void => {
     if (!openState || destroyed || event.defaultPrevented) {
       return;
     }
     if (event.isComposing === true || event.key === 'Process') {
+      return;
+    }
+    if (hasHigherOpenDialog()) {
       return;
     }
     if (event.key === 'Escape') {
@@ -2585,8 +2651,12 @@ export function mountCodexModal(
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
+      const prevActive = typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
       focusElementSafely(searchInput);
       searchInput.select?.();
+      if (prevActive !== searchInput && !searchInput.disabled && !searchInput.hidden) {
+        options?.onUiSound?.('focus');
+      }
       return;
     }
     if (
@@ -2631,7 +2701,12 @@ export function mountCodexModal(
       }
       return;
     }
-    if (event.key === 'Tab') {
+    if (
+      (event.key === 'Tab' || event.code === 'Tab') &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
       const focusables = getFocusableElements(modal);
       if (focusables.length === 0) {
         event.preventDefault();
@@ -2647,25 +2722,39 @@ export function mountCodexModal(
       }
       const active: unknown =
         typeof document !== 'undefined' ? (document.activeElement ?? null) : null;
-      const insideModal = isNodeInside(modal, active);
+      const activeIndex = focusables.indexOf(active as HTMLElement);
+      const insideModal = activeIndex >= 0 || active === modal || isNodeInside(modal, active);
+      let targetEl: HTMLElement | null = null;
       if (event.shiftKey) {
         if (!insideModal || active === first || active === modal) {
           event.preventDefault();
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
           focusElementSafely(last);
+          targetEl = last;
         } else {
           event.stopPropagation?.();
           event.stopImmediatePropagation?.();
+          targetEl = activeIndex > 0 ? (focusables[activeIndex - 1] ?? null) : last;
         }
       } else if (!insideModal || active === last) {
         event.preventDefault();
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
         focusElementSafely(first);
+        targetEl = first;
       } else {
         event.stopPropagation?.();
         event.stopImmediatePropagation?.();
+        targetEl =
+          active === modal
+            ? first
+            : activeIndex >= 0
+              ? (focusables[activeIndex + 1] ?? null)
+              : first;
+      }
+      if (targetEl !== null && (focusables.length > 1 || targetEl !== active)) {
+        options?.onUiSound?.('focus');
       }
     }
   };
