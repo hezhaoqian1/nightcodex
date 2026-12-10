@@ -1113,19 +1113,16 @@ export function applyPlayerOnHitRelicAndAffixHooks(params: {
       if (op.onceKey !== undefined && triggeredOnceKeys?.has(op.onceKey)) {
         continue;
       }
-      const attemptedWeakness =
-        op.statusId === STATUS_WEAKNESS &&
-        op.stacks > 0 &&
-        params.weaknessAttemptedUids !== undefined;
-      if (attemptedWeakness) {
-        params.weaknessAttemptedUids.add(updatedEnemy.uid);
+      const isWeaknessAttempt = op.statusId === STATUS_WEAKNESS && op.stacks > 0;
+      if (isWeaknessAttempt) {
+        params.weaknessAttemptedUids?.add(updatedEnemy.uid);
       }
       const res = addStatusStacks(updatedEnemy, op.statusId, op.stacks, op.duration);
       if (res.addedStacks > 0) {
         updatedEnemy = res.updatedUnit;
         emitStatusOrWeaknessEvent(events, updatedEnemy.uid, op.statusId, res.addedStacks, res.totalStacks);
       }
-      if (op.onceKey !== undefined && (res.addedStacks > 0 || attemptedWeakness)) {
+      if (op.onceKey !== undefined && (res.addedStacks > 0 || isWeaknessAttempt)) {
         consumedEnemyOpKeys.push(op.onceKey);
       }
     }
