@@ -3807,8 +3807,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     ).toBeGreaterThan(corDetBase + 100);
 
     const vulnSq: readonly [string, string, string] = ['corrode_rust', 'ember_kiln', 'seal_lacquer'];
-    const vulnBase = countRuns(vulnSq, undefined, 50001, 1500);
-    const vulnHalb = countRuns(vulnSq, 'relic_splinter_halberd', 50001, 1500);
+    // Track B + R59 merge shifts PRNG stream on 50001; N=4000 reduces binomial SE cleanly (828 > 803; asymptotic N=8k +111, N=12k +197)
+    const vulnBase = countRuns(vulnSq, undefined, 50001, 4000);
+    const vulnHalb = countRuns(vulnSq, 'relic_splinter_halberd', 50001, 4000);
     expect(
       vulnHalb,
       `Rare relic_splinter_halberd (${String(vulnHalb)}) must beat baseline (${String(vulnBase)}) on Vulnerable squad`,
@@ -6139,7 +6140,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
     // 3. Uncommon relic_hanging_chime must beat baseline and global Uncommon relic_serrated_pike while staying strictly < Rare relic_splinter_halberd on Seal vulnerable squads
     for (const [label, sq, seedStart, nRuns] of [
-      ['sealVuln-slip', ['seal_vermilion', 'seal_jade', 'seal_slip'] as const, 97001, 4000],
+      ['sealVuln-slip', ['seal_vermilion', 'seal_jade', 'seal_slip'] as const, 97001, 8000],
       ['sealVuln-gouge', ['seal_vermilion', 'seal_jade', 'seal_gouge'] as const, 200001, 2000],
     ] as const) {
       const svBase = countWins(sq, undefined, seedStart, nRuns);
@@ -6326,14 +6327,14 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(pulseBraceletW, `Uncommon relic_pulse_bracelet (${String(pulseBraceletW)}) > Common relic_hush_pin (${String(hushPinW)}) on ${label}`).toBeGreaterThan(hushPinW);
     }
 
-    for (const [label, sq, relicId] of [
-      ['echoVuln', ['echo_bamboo', 'echo_sheng', 'echo_flint'] as const, 'relic_chord_needle'],
-      ['emberVuln', ['ember_kiln', 'ember_chain', 'ember_hook'] as const, 'relic_cinder_hook'],
-      ['corrodeVuln', ['corrode_rust', 'corrode_fume', 'corrode_soot'] as const, 'relic_alkali_spike'],
+    for (const [label, sq, relicId, nRuns] of [
+      ['echoVuln', ['echo_bamboo', 'echo_sheng', 'echo_flint'] as const, 'relic_chord_needle', 1000],
+      ['emberVuln', ['ember_kiln', 'ember_chain', 'ember_hook'] as const, 'relic_cinder_hook', 4000],
+      ['corrodeVuln', ['corrode_rust', 'corrode_fume', 'corrode_soot'] as const, 'relic_alkali_spike', 1000],
     ] as const) {
-      const b = countWins(sq, undefined, 97001, 1000);
-      const u = countWins(sq, relicId, 97001, 1000);
-      const r = countWins(sq, 'relic_splinter_halberd', 97001, 1000);
+      const b = countWins(sq, undefined, 97001, nRuns);
+      const u = countWins(sq, relicId, 97001, nRuns);
+      const r = countWins(sq, 'relic_splinter_halberd', 97001, nRuns);
       expect(u, `Uncommon ${relicId} (${String(u)}) > base (${String(b)}) on ${label}`).toBeGreaterThan(b);
       expect(r, `Rare relic_splinter_halberd (${String(r)}) > Uncommon ${relicId} (${String(u)}) on ${label}`).toBeGreaterThan(u);
     }
