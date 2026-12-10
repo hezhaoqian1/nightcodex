@@ -84,7 +84,10 @@ const MAX_CONSECUTIVE_CTX_DRAW_IMAGE_FAILURES = 5;
 let emblemOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
 let emblemGlobalDrawImageFailures = new WeakMap<typeof OffscreenCanvas, number>();
 let emblemCtxDrawImageFailures = new WeakMap<CanvasRenderingContext2D, number>();
-let emblemCtxGlobalDrawImageStrikes = new WeakSet<CanvasRenderingContext2D>();
+let emblemCtxGlobalDrawImageStrikes = new WeakMap<
+  typeof OffscreenCanvas,
+  WeakSet<CanvasRenderingContext2D>
+>();
 
 function recordEmblemOffscreenInitFailure(ctor: typeof OffscreenCanvas): void {
   const next = (emblemOffscreenInitFailures.get(ctor) ?? 0) + 1;
@@ -97,7 +100,19 @@ function resetEmblemOffscreenInitFailures(ctor: typeof OffscreenCanvas): void {
   }
 }
 
-function recordEmblemGlobalDrawImageFailure(ctor: typeof OffscreenCanvas): void {
+function recordEmblemGlobalDrawImageFailure(
+  ctor: typeof OffscreenCanvas,
+  ctx: CanvasRenderingContext2D,
+): void {
+  let strikes = emblemCtxGlobalDrawImageStrikes.get(ctor);
+  if (strikes === undefined) {
+    strikes = new WeakSet<CanvasRenderingContext2D>();
+    emblemCtxGlobalDrawImageStrikes.set(ctor, strikes);
+  }
+  if (strikes.has(ctx)) {
+    return;
+  }
+  strikes.add(ctx);
   const next = (emblemGlobalDrawImageFailures.get(ctor) ?? 0) + 1;
   emblemGlobalDrawImageFailures.set(ctor, next);
 }
@@ -105,6 +120,9 @@ function recordEmblemGlobalDrawImageFailure(ctor: typeof OffscreenCanvas): void 
 function resetEmblemGlobalDrawImageFailures(ctor: typeof OffscreenCanvas): void {
   if (emblemGlobalDrawImageFailures.has(ctor)) {
     emblemGlobalDrawImageFailures.delete(ctor);
+  }
+  if (emblemCtxGlobalDrawImageStrikes.has(ctor)) {
+    emblemCtxGlobalDrawImageStrikes.delete(ctor);
   }
 }
 
@@ -147,7 +165,10 @@ export function disposeEmblemCaches(): void {
   emblemOffscreenInitFailures = new WeakMap<typeof OffscreenCanvas, number>();
   emblemGlobalDrawImageFailures = new WeakMap<typeof OffscreenCanvas, number>();
   emblemCtxDrawImageFailures = new WeakMap<CanvasRenderingContext2D, number>();
-  emblemCtxGlobalDrawImageStrikes = new WeakSet<CanvasRenderingContext2D>();
+  emblemCtxGlobalDrawImageStrikes = new WeakMap<
+    typeof OffscreenCanvas,
+    WeakSet<CanvasRenderingContext2D>
+  >();
 }
 
 /**
@@ -529,14 +550,13 @@ function drawCachedEmblem<T extends string>(
   } catch {
     // Isolate target-ctx drawImage failures in emblemCtxDrawImageFailures so one broken/flaky
     // target ctx latches itself after 5 consecutive failures without tripping the global breaker.
-    // Record at most 1 global drawImage strike per distinct ctx (deduplicated via WeakSet, cleared
-    // on ANY drawImage(OffscreenCanvas) success across hit or miss) so runtimes where
-    // OffscreenCanvas is universally rejected across 5 distinct contexts still latch cleanly.
+    // Record at most 1 global drawImage strike per distinct (offscreenCtor, ctx) pair within the
+    // current failure epoch (deduplicated via per-ctor WeakSet, cleared on ANY
+    // drawImage(OffscreenCanvas) success across hit or miss) so runtimes where OffscreenCanvas
+    // is universally rejected across 5 distinct contexts still latch cleanly even after an
+    // earlier transient recovery or OffscreenCanvas constructor swap.
     recordEmblemCtxDrawImageFailure(ctx);
-    if (!emblemCtxGlobalDrawImageStrikes.has(ctx)) {
-      emblemCtxGlobalDrawImageStrikes.add(ctx);
-      recordEmblemGlobalDrawImageFailure(offscreenCtor);
-    }
+    recordEmblemGlobalDrawImageFailure(offscreenCtor, ctx);
     releaseOffscreenCanvas(offCanvas);
     renderVector(ctx, id, cx, cy, size, primary, lw, monochrome, hasCustomColor);
     return;
