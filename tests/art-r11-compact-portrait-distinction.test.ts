@@ -11,6 +11,7 @@ import {
   type CreatureRenderSpec,
 } from '../src/render/creatures';
 import {
+  CLAN_COLORS,
   ELEMENT_COLORS,
   PALETTE,
   contrastRatio,
@@ -49,6 +50,11 @@ interface CompactPortraitCapture {
   readonly structuralSignature: string;
   readonly quantizedGeometrySignature: string;
   readonly paintColors: readonly string[];
+  readonly strokeEvents: ReadonlyArray<{
+    readonly style: PaintStyle;
+    readonly lineCap: string;
+    readonly lineJoin: string;
+  }>;
   readonly committedPoints: ReadonlyArray<readonly [number, number]>;
   readonly minX: number;
   readonly maxX: number;
@@ -106,6 +112,11 @@ function captureCompactPortrait(
   const pathTopology: number[] = [];
   const quantizedTokens: string[] = [];
   const paintColors: string[] = [];
+  const strokeEvents: Array<{
+    readonly style: PaintStyle;
+    readonly lineCap: string;
+    readonly lineJoin: string;
+  }> = [];
   const committedPoints: Array<readonly [number, number]> = [];
 
   let m: Matrix2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -113,6 +124,8 @@ function captureCompactPortrait(
   let strokeStyle: PaintStyle = PALETTE.inkDeep;
   let globalAlpha = 1;
   let lineWidth = 1;
+  let lineCap = 'butt';
+  let lineJoin = 'miter';
   let shadowBlur = 0;
   let shadowBlurUsed = false;
   let forbiddenColorDetected = false;
@@ -126,6 +139,8 @@ function captureCompactPortrait(
     strokeStyle: PaintStyle;
     globalAlpha: number;
     lineWidth: number;
+    lineCap: string;
+    lineJoin: string;
     shadowBlur: number;
   }> = [];
 
@@ -221,13 +236,32 @@ function captureCompactPortrait(
       shadowBlur = v;
       if (v > 0) shadowBlurUsed = true;
     },
-    lineCap: 'butt',
-    lineJoin: 'miter',
+    get lineCap(): string {
+      return lineCap;
+    },
+    set lineCap(v: string) {
+      lineCap = v;
+    },
+    get lineJoin(): string {
+      return lineJoin;
+    },
+    set lineJoin(v: string) {
+      lineJoin = v;
+    },
     miterLimit: 10,
     globalCompositeOperation: 'source-over',
     save(): void {
       depth += 1;
-      stack.push({ m: { ...m }, fillStyle, strokeStyle, globalAlpha, lineWidth, shadowBlur });
+      stack.push({
+        m: { ...m },
+        fillStyle,
+        strokeStyle,
+        globalAlpha,
+        lineWidth,
+        lineCap,
+        lineJoin,
+        shadowBlur,
+      });
     },
     restore(): void {
       depth -= 1;
@@ -239,6 +273,8 @@ function captureCompactPortrait(
         strokeStyle = prev.strokeStyle;
         globalAlpha = prev.globalAlpha;
         lineWidth = prev.lineWidth;
+        lineCap = prev.lineCap;
+        lineJoin = prev.lineJoin;
         shadowBlur = prev.shadowBlur;
       }
     },
@@ -400,6 +436,7 @@ function captureCompactPortrait(
     stroke(): void {
       opCounts.stroke += 1;
       collectPaintStyle(strokeStyle);
+      strokeEvents.push({ style: strokeStyle, lineCap, lineJoin });
       commitPath('S');
     },
     createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
@@ -453,6 +490,7 @@ function captureCompactPortrait(
     structuralSignature,
     quantizedGeometrySignature,
     paintColors,
+    strokeEvents,
     committedPoints,
     minX,
     maxX,
@@ -724,15 +762,27 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
     for (const size of [28, 22] as const) {
       const c = size === 28 ? 16 : 11;
       for (const base of sampleSpecs) {
+        const normalBase = captureCompactPortrait(base, c, c, size, 0);
+
         const undisc = captureCompactPortrait({ ...base, undiscovered: true }, c, c, size, 0);
         expect(undisc.saveDepth).toBe(0);
         expect(undisc.paintColors).toContain(PALETTE.borderStrong);
+        expect(undisc.paintColors).not.toContain(ELEMENT_COLORS[base.element]);
+        expect(undisc.paintColors).not.toContain(CLAN_COLORS[base.clan]);
         expect(undisc.forbiddenColorDetected).toBe(false);
         expect(undisc.shadowBlurUsed).toBe(false);
 
         const flashed = captureCompactPortrait({ ...base, hitFlash: 0.8 }, c, c, size, 0);
         expect(flashed.saveDepth).toBe(0);
-        expect(flashed.opCounts.fill + flashed.opCounts.stroke).toBeGreaterThan(8);
+        expect(flashed.opCounts.fill + flashed.opCounts.stroke).toBeGreaterThan(
+          normalBase.opCounts.fill + normalBase.opCounts.stroke,
+        );
+        expect(
+          flashed.paintColors.some(
+            (color) => color.includes('255, 246, 223') || color.toUpperCase() === '#FFF6DF',
+          ),
+          `${base.speciesId} @${size}px vector hitFlash must emit warm ivory flash tint`,
+        ).toBe(true);
         expect(flashed.forbiddenColorDetected).toBe(false);
         expect(flashed.shadowBlurUsed).toBe(false);
       }
@@ -853,5 +903,37 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
     expect(src).not.toContain('Math.' + 'random');
     expect(src).not.toMatch(/#(?:000000|ffffff|000|fff)\b/i);
     expect(src).not.toMatch(/setLineDash\s*\(\s*\[/);
+  });
+
+  it('isolates drawCompactCoreEmblem Canvas2D lineCap/lineJoin state so seal apertureStyle=3 never leaks round joins into flanking tablets at 28px', () => {
+    // seal_jade has clan='seal', element='wood', apertureStyle=3 (uses round lineCap/lineJoin on apex chevron)
+    const cap = captureCompactPortrait(
+      { speciesId: 'seal_jade', clan: 'seal', element: 'wood' },
+      16,
+      16,
+      28,
+      0,
+    );
+    expect(cap.saveDepth).toBe(0);
+
+    const coreChevronIdx = cap.strokeEvents.findIndex(
+      (ev) => ev.style === ELEMENT_COLORS.wood && ev.lineJoin === 'round' && ev.lineCap === 'round',
+    );
+    expect(
+      coreChevronIdx,
+      'seal_jade @28px must execute apertureStyle=3 round-join core chevron',
+    ).toBeGreaterThanOrEqual(0);
+
+    const downstreamTabletStrokes = cap.strokeEvents
+      .slice(coreChevronIdx + 1)
+      .filter((ev) => ev.style === CLAN_COLORS.seal);
+    expect(
+      downstreamTabletStrokes.length,
+      'seal_jade @28px must stroke both flanking jade tablets after the core emblem',
+    ).toBeGreaterThanOrEqual(2);
+    for (const ev of downstreamTabletStrokes) {
+      expect(ev.lineJoin, 'downstream flanking tablet stroke must retain miter lineJoin').toBe('miter');
+      expect(ev.lineCap, 'downstream flanking tablet stroke must retain butt lineCap').toBe('butt');
+    }
   });
 });

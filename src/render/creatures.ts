@@ -676,57 +676,62 @@ function drawCompactCoreEmblem(
   m: RenderMetrics,
 ): void {
   const s = Math.max(1.8, scale);
-  // Crisp dark-ink backing disc so elemental mineral motif pops against jade/clan plates at 22-40px
-  ctx.beginPath();
-  ctx.arc(cx, cy, s * 1.08, 0, Math.PI * 2);
-  ctx.fillStyle = PALETTE.inkDeep;
-  ctx.fill();
+  ctx.save();
+  try {
+    // Crisp dark-ink backing disc so elemental mineral motif pops against jade/clan plates at 22-40px
+    ctx.beginPath();
+    ctx.arc(cx, cy, s * 1.08, 0, Math.PI * 2);
+    ctx.fillStyle = PALETTE.inkDeep;
+    ctx.fill();
 
-  if (style === 0) {
-    // Bold 4-point mineral crystal diamond
-    traceDiamond(ctx, cx, cy, s * 0.82, s * 0.94);
-    ctx.fillStyle = elementColor;
-    ctx.fill();
-  } else if (style === 1) {
-    // Vertical carved pillar bar with horizontal crossbar accent
-    traceChamferedRect(ctx, cx, cy, s * 0.42, s * 0.92, s * 0.14);
-    ctx.fillStyle = elementColor;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(cx - s * 0.74, cy);
-    ctx.lineTo(cx + s * 0.74, cy);
-    ctx.strokeStyle = elementColor;
-    ctx.lineWidth = Math.max(1.0, m.fineStroke * 0.88);
-    ctx.lineCap = 'round';
-    ctx.stroke();
-  } else if (style === 2) {
-    // Twin vertically stacked focal mineral beads
-    const beadR = Math.max(1.0, s * 0.42);
-    const beadOff = s * 0.45;
-    ctx.beginPath();
-    ctx.arc(cx, cy - beadOff, beadR, 0, Math.PI * 2);
-    ctx.fillStyle = elementColor;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(cx, cy + beadOff, beadR, 0, Math.PI * 2);
-    ctx.fillStyle = elementColor;
-    ctx.fill();
-  } else {
-    // Hollow resonance ring with crisp apex chevron
-    ctx.beginPath();
-    ctx.arc(cx, cy, Math.max(1.15, s * 0.64), 0, Math.PI * 2);
-    ctx.strokeStyle = elementColor;
-    ctx.lineWidth = Math.max(1.2, m.fineStroke);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(cx - s * 0.54, cy - s * 0.52);
-    ctx.lineTo(cx, cy - s * 0.98);
-    ctx.lineTo(cx + s * 0.54, cy - s * 0.52);
-    ctx.strokeStyle = elementColor;
-    ctx.lineWidth = Math.max(1.05, m.fineStroke * 0.9);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.stroke();
+    if (style === 0) {
+      // Bold 4-point mineral crystal diamond
+      traceDiamond(ctx, cx, cy, s * 0.82, s * 0.94);
+      ctx.fillStyle = elementColor;
+      ctx.fill();
+    } else if (style === 1) {
+      // Vertical carved pillar bar with horizontal crossbar accent
+      traceChamferedRect(ctx, cx, cy, s * 0.42, s * 0.92, s * 0.14);
+      ctx.fillStyle = elementColor;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.74, cy);
+      ctx.lineTo(cx + s * 0.74, cy);
+      ctx.strokeStyle = elementColor;
+      ctx.lineWidth = Math.max(1.0, m.fineStroke * 0.88);
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    } else if (style === 2) {
+      // Twin vertically stacked focal mineral beads
+      const beadR = Math.max(1.0, s * 0.42);
+      const beadOff = s * 0.45;
+      ctx.beginPath();
+      ctx.arc(cx, cy - beadOff, beadR, 0, Math.PI * 2);
+      ctx.fillStyle = elementColor;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(cx, cy + beadOff, beadR, 0, Math.PI * 2);
+      ctx.fillStyle = elementColor;
+      ctx.fill();
+    } else {
+      // Hollow resonance ring with crisp apex chevron
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(1.15, s * 0.64), 0, Math.PI * 2);
+      ctx.strokeStyle = elementColor;
+      ctx.lineWidth = Math.max(1.2, m.fineStroke);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.54, cy - s * 0.52);
+      ctx.lineTo(cx, cy - s * 0.98);
+      ctx.lineTo(cx + s * 0.54, cy - s * 0.52);
+      ctx.strokeStyle = elementColor;
+      ctx.lineWidth = Math.max(1.05, m.fineStroke * 0.9);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+  } finally {
+    ctx.restore();
   }
 }
 
