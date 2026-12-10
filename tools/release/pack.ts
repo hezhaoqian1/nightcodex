@@ -16,7 +16,6 @@ import {
   type BuildManifest,
   type HtmlStartTag,
 } from './build';
-import { auditDistExternalUrls } from './preflight';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const THIS_DIR = path.dirname(THIS_FILE);
@@ -229,6 +228,25 @@ function isSameOrSubpath(parent: string, candidate: string): boolean {
   }
   const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
   return normCandidate.startsWith(prefix);
+}
+
+const WINDOWS_RESERVED_ARCHIVE_BASENAME_RE =
+  /^(?:(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)|conin\$|conout\$)/i;
+const INVALID_ARCHIVE_FILENAME_CHARS_RE = /[\x00-\x1f\x7f<>:"/\\|?*]/;
+
+function assertValidArchiveFilename(basename: string): void {
+  if (
+    !basename.toLowerCase().endsWith('.tar.gz') ||
+    basename.length <= '.tar.gz'.length ||
+    basename.trim() !== basename ||
+    basename.endsWith('.') ||
+    INVALID_ARCHIVE_FILENAME_CHARS_RE.test(basename) ||
+    WINDOWS_RESERVED_ARCHIVE_BASENAME_RE.test(basename)
+  ) {
+    throw new Error(
+      `Invalid output archive filename "${basename}": must be a clean filename ending with ".tar.gz".`,
+    );
+  }
 }
 
 function sanitizePackageSegment(raw: string, label: string): string {
@@ -945,13 +963,18 @@ interface ActualFileInfo {
   readonly kind: ArtifactKind;
 }
 
-function buildActualFileMap(entries: readonly { readonly path: string; readonly content: Buffer }[]): Map<string, ActualFileInfo> {
+function buildActualFileMap(
+  entries: readonly { readonly path: string; readonly content: Buffer; readonly sha256?: string }[],
+): Map<string, ActualFileInfo> {
   const map = new Map<string, ActualFileInfo>();
   for (const entry of entries) {
     map.set(entry.path, {
       rawBytes: entry.content.byteLength,
-      gzipBytes: zlib.gzipSync(entry.content, { level: 9 }).byteLength,
-      sha256: sha256Hex(entry.content),
+      gzipBytes:
+        entry.path === BUILD_MANIFEST_FILENAME
+          ? 0
+          : zlib.gzipSync(entry.content, { level: 9 }).byteLength,
+      sha256: entry.sha256 ?? sha256Hex(entry.content),
       kind: classifyArtifactKind(entry.path),
     });
   }
@@ -1044,6 +1067,10 @@ function verifyFilesAgainstBuildManifest(
     }
     prevPath = entry.path;
 
+    if (entry.path.toLowerCase() === BUILD_MANIFEST_FILENAME) {
+      errors.push(`build-manifest.json files[] must not list "${entry.path}".`);
+      continue;
+    }
     if (manifestPaths.has(entry.path)) {
       errors.push(`build-manifest.json contains duplicate file path "${entry.path}".`);
       continue;
@@ -1135,6 +1162,59 @@ function verifyFilesAgainstBuildManifest(
   }
 }
 
+function verifyManifestEntryParity(
+  manifest: BuildManifest,
+  actualFiles: ReadonlyMap<string, ActualFileInfo>,
+  expectedScripts: ReadonlySet<string>,
+  expectedStylesheets: ReadonlySet<string>,
+  errors: string[],
+): void {
+  const checkEntryList = (
+    field: 'scripts' | 'stylesheets',
+    rawRefs: readonly string[],
+    expectedKind: ArtifactKind,
+    expectedSet: ReadonlySet<string>,
+  ): void => {
+    const seen = new Set<string>();
+    for (const rawRef of rawRefs) {
+      if (rawRef.trim() !== rawRef || !rawRef.startsWith('./assets/')) {
+        errors.push(
+          `build-manifest.json entry.${field} reference "${rawRef}" must be a clean "./assets/..." relative path.`,
+        );
+      }
+      const norm = normalizeLeadingDotSlash(rawRef.trim());
+      if (seen.has(norm)) {
+        errors.push(`build-manifest.json entry.${field} contains duplicate entry "${rawRef}".`);
+        continue;
+      }
+      seen.add(norm);
+      const actual = actualFiles.get(norm);
+      if (actual === undefined) {
+        errors.push(`build-manifest.json entry.${field} references missing file "${rawRef}".`);
+      } else if (actual.kind !== expectedKind) {
+        errors.push(
+          `build-manifest.json entry.${field} "${rawRef}" has artifact kind "${actual.kind}", expected "${expectedKind}".`,
+        );
+      }
+      if (expectedSet.size > 0 && !expectedSet.has(norm)) {
+        errors.push(
+          `build-manifest.json entry.${field} declares "${rawRef}" which is not declared by index.html / .vite/manifest.json.`,
+        );
+      }
+    }
+    for (const exp of expectedSet) {
+      if (!seen.has(exp)) {
+        errors.push(
+          `build-manifest.json entry.${field} is missing required entry "${exp}".`,
+        );
+      }
+    }
+  };
+
+  checkEntryList('scripts', manifest.entry.scripts, 'js', expectedScripts);
+  checkEntryList('stylesheets', manifest.entry.stylesheets, 'css', expectedStylesheets);
+}
+
 function normalizeCandidateUrl(rawUrl: string): string {
   let out = rawUrl;
   while (out.length > 0 && /[.,;)\]}]$/.test(out)) {
@@ -1157,10 +1237,15 @@ function isAllowlistedArchiveUrl(relPosixPath: string, normalizedUrl: string): b
   return false;
 }
 
+interface ArchivedEntrySets {
+  readonly expectedEntryScripts: ReadonlySet<string>;
+  readonly expectedEntryCss: ReadonlySet<string>;
+}
+
 function verifyArchivedReleaseIntegrity(
   byPath: ReadonlyMap<string, ParsedTarFileEntry>,
   errors: string[],
-): void {
+): ArchivedEntrySets {
   // 1. Reject sourcemaps anywhere in archive.
   for (const filePath of byPath.keys()) {
     if (filePath.toLowerCase().endsWith('.map')) {
@@ -1483,6 +1568,11 @@ function verifyArchivedReleaseIntegrity(
       }
     }
   }
+
+  return {
+    expectedEntryScripts,
+    expectedEntryCss,
+  };
 }
 
 function collectRegularDistEntries(distDir: string): TarInputEntry[] {
@@ -1571,13 +1661,6 @@ export function packReleaseArchive(options: {
     );
   }
 
-  const urlAudit = auditDistExternalUrls(resolvedDistDir);
-  if (!urlAudit.ok) {
-    throw new Error(
-      `Refusing to pack dist output with disallowed external URLs:\n${urlAudit.violations.join('\n')}`,
-    );
-  }
-
   const manifestDiskPath = path.join(resolvedDistDir, BUILD_MANIFEST_FILENAME);
   let manifestStat: fs.Stats;
   try {
@@ -1605,6 +1688,13 @@ export function packReleaseArchive(options: {
 
   const integrityErrors: string[] = [];
   verifyFilesAgainstBuildManifest(manifest, actualFileMap, integrityErrors);
+  verifyManifestEntryParity(
+    manifest,
+    actualFileMap,
+    new Set(verification.scripts.map(normalizeLeadingDotSlash)),
+    new Set(verification.stylesheets.map(normalizeLeadingDotSlash)),
+    integrityErrors,
+  );
   const budgetEval = evaluateBuildBudgets(manifest);
   if (!budgetEval.ok) {
     for (const v of budgetEval.violations) {
@@ -1623,21 +1713,11 @@ export function packReleaseArchive(options: {
   if (options.outFile !== undefined && options.outFile !== null) {
     const resolvedOutFile = path.resolve(options.outFile);
     const outBase = path.basename(resolvedOutFile);
-    if (
-      !outBase.toLowerCase().endsWith('.tar.gz') ||
-      outBase.length <= '.tar.gz'.length ||
-      /[\x00-\x1f\x7f]/.test(outBase) ||
-      outBase.includes(':') ||
-      /^(?:(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)|conin\$|conout\$)/i.test(outBase) ||
-      outBase.trim() !== outBase
-    ) {
-      throw new Error(
-        `Invalid output archive filename "${outBase}": must be a clean filename ending with ".tar.gz".`,
-      );
-    }
+    assertValidArchiveFilename(outBase);
     const safeParent = assertSafeOutDir(path.dirname(resolvedOutFile), resolvedRepoRoot);
     archivePath = path.join(safeParent, outBase);
   } else {
+    assertValidArchiveFilename(defaultFilename);
     const targetOutDir = options.outDir ?? path.join(resolvedRepoRoot, '.vite', 'release');
     const safeOutDir = assertSafeOutDir(targetOutDir, resolvedRepoRoot);
     archivePath = path.join(safeOutDir, defaultFilename);
@@ -1652,10 +1732,12 @@ export function packReleaseArchive(options: {
   const sha256FilePath = `${archivePath}.sha256`;
 
   // Build and self-validate the archive + checksum strictly in memory BEFORE touching disk.
+  // Single deterministic gzip9 + single inflate round-trip + full offline URL & HTML5 audit.
   const gzBuffer = buildDeterministicTarGz(distEntries);
   const archiveSha256 = sha256Hex(gzBuffer);
   const sha256Text = formatSha256FileLine(archiveSha256, path.basename(archivePath));
-  if (parseSha256FileContent(sha256Text) === null) {
+  const parsedSelfSha = parseSha256FileContent(sha256Text);
+  if (parsedSelfSha === null || parsedSelfSha.filename !== path.basename(archivePath)) {
     throw new Error(`Generated checksum line failed format validation for "${path.basename(archivePath)}".`);
   }
   const preCheckArchive = parseAndValidateDeterministicTarGz(gzBuffer);
@@ -1664,6 +1746,19 @@ export function packReleaseArchive(options: {
     preCheckByPath.set(f.path, f);
   }
   const preCheckErrors: string[] = [];
+  if (preCheckByPath.size !== distEntries.length) {
+    preCheckErrors.push(
+      `In-memory archive file count mismatch: packed=${preCheckByPath.size}, expected=${distEntries.length}.`,
+    );
+  } else {
+    for (const distEntry of distEntries) {
+      const archived = preCheckByPath.get(distEntry.path);
+      const actualInfo = actualFileMap.get(distEntry.path);
+      if (archived === undefined || actualInfo === undefined || archived.sha256 !== actualInfo.sha256) {
+        preCheckErrors.push(`In-memory archive payload mismatch for "${distEntry.path}".`);
+      }
+    }
+  }
   verifyArchivedReleaseIntegrity(preCheckByPath, preCheckErrors);
   if (preCheckErrors.length > 0) {
     throw new Error(`Pre-write archive integrity check failed:\n${preCheckErrors.join('\n')}`);
@@ -1676,11 +1771,15 @@ export function packReleaseArchive(options: {
     throw new Error(`Refusing to write release archive inside distDir "${realDistDir}".`);
   }
 
+  let archiveExisted = false;
   for (const targetFile of [archivePath, sha256FilePath]) {
     try {
       const existing = fs.lstatSync(targetFile);
       if (existing.isSymbolicLink() || !existing.isFile()) {
         throw new Error(`Refusing to overwrite symlink or non-regular entry at "${targetFile}".`);
+      }
+      if (targetFile === archivePath) {
+        archiveExisted = true;
       }
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -1690,33 +1789,97 @@ export function packReleaseArchive(options: {
     }
   }
 
-  // Atomic sibling temp writes + rename so failures never leave partial/corrupt artifacts at target paths.
+  // Rollback-safe atomic sibling temp writes + pair swap so failures never leave mismatched archive/.sha256 pairs.
+  const outParentDir = path.dirname(archivePath);
   const nonce = `${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-  const tmpArchivePath = path.join(path.dirname(archivePath), `.tmp-pack-${nonce}.tar.gz`);
-  const tmpShaPath = path.join(path.dirname(sha256FilePath), `.tmp-pack-${nonce}.sha256`);
+  const tmpArchivePath = path.join(outParentDir, `.tmp-pack-${nonce}.tar.gz`);
+  const tmpShaPath = path.join(outParentDir, `.tmp-pack-${nonce}.sha256`);
+  const bakArchivePath = path.join(outParentDir, `.tmp-pack-${nonce}.bak.tar.gz`);
+  let movedExistingArchiveToBak = false;
+  let movedTmpArchiveToTarget = false;
 
   try {
-    fs.writeFileSync(tmpArchivePath, gzBuffer);
-    fs.writeFileSync(tmpShaPath, sha256Text, 'utf8');
-    fs.renameSync(tmpArchivePath, archivePath);
-    fs.renameSync(tmpShaPath, sha256FilePath);
-  } catch (err: unknown) {
-    try {
-      fs.rmSync(tmpArchivePath, { force: true });
-    } catch {
-      // Ignore cleanup error.
+    fs.writeFileSync(tmpArchivePath, gzBuffer, { flag: 'wx' });
+    fs.writeFileSync(tmpShaPath, sha256Text, { encoding: 'utf8', flag: 'wx' });
+    if (archiveExisted) {
+      fs.renameSync(archivePath, bakArchivePath);
+      movedExistingArchiveToBak = true;
     }
-    try {
-      fs.rmSync(tmpShaPath, { force: true });
-    } catch {
-      // Ignore cleanup error.
+    fs.renameSync(tmpArchivePath, archivePath);
+    movedTmpArchiveToTarget = true;
+    fs.renameSync(tmpShaPath, sha256FilePath);
+    if (movedExistingArchiveToBak) {
+      try {
+        fs.rmSync(bakArchivePath, { force: true });
+      } catch {
+        // Best-effort cleanup of obsolete backup after atomic pair commit.
+      }
+    }
+  } catch (err: unknown) {
+    let restoredArchive = false;
+    if (movedTmpArchiveToTarget) {
+      if (movedExistingArchiveToBak) {
+        try {
+          fs.renameSync(bakArchivePath, archivePath);
+          restoredArchive = true;
+        } catch {
+          try {
+            fs.rmSync(archivePath, { force: true });
+            fs.renameSync(bakArchivePath, archivePath);
+            restoredArchive = true;
+          } catch {
+            // Preserve bakArchivePath on disk as last-resort recovery if rollback failed.
+          }
+        }
+      } else {
+        try {
+          fs.rmSync(archivePath, { force: true });
+        } catch {
+          // Ignore cleanup error.
+        }
+      }
+    } else if (movedExistingArchiveToBak) {
+      try {
+        fs.renameSync(bakArchivePath, archivePath);
+        restoredArchive = true;
+      } catch {
+        // Preserve bakArchivePath if rollback failed.
+      }
+    }
+    for (const leftover of [tmpArchivePath, tmpShaPath]) {
+      try {
+        fs.rmSync(leftover, { force: true });
+      } catch {
+        // Ignore cleanup error.
+      }
+    }
+    if (restoredArchive) {
+      try {
+        fs.rmSync(bakArchivePath, { force: true });
+      } catch {
+        // Ignore cleanup error.
+      }
     }
     throw err;
   }
 
-  const verifyRes = verifyReleaseArchive({ archivePath, sha256FilePath });
-  if (!verifyRes.ok) {
-    throw new Error(`Post-pack archive self-verification failed:\n${verifyRes.errors.join('\n')}`);
+  // Fast on-disk byte-for-byte confirmation against the already self-verified in-memory buffers
+  // (avoids redundant re-inflation and duplicate level-9 per-file re-compression).
+  const writtenArchiveStat = fs.lstatSync(archivePath);
+  if (writtenArchiveStat.isSymbolicLink() || !writtenArchiveStat.isFile()) {
+    throw new Error(`Post-pack verification failed: "${archivePath}" is not a regular file.`);
+  }
+  const writtenShaStat = fs.lstatSync(sha256FilePath);
+  if (writtenShaStat.isSymbolicLink() || !writtenShaStat.isFile()) {
+    throw new Error(`Post-pack verification failed: "${sha256FilePath}" is not a regular file.`);
+  }
+  const diskArchiveBuf = fs.readFileSync(archivePath);
+  if (!diskArchiveBuf.equals(gzBuffer)) {
+    throw new Error(`Post-pack verification failed: on-disk "${archivePath}" bytes differ from verified buffer.`);
+  }
+  const diskShaText = fs.readFileSync(sha256FilePath, 'utf8');
+  if (diskShaText !== sha256Text) {
+    throw new Error(`Post-pack verification failed: on-disk "${sha256FilePath}" content differs from expected checksum.`);
   }
 
   return {
@@ -1848,7 +2011,7 @@ export function verifyReleaseArchive(options: {
         errors.push('Archived .vite/license.md does not contain Phaser attribution.');
       }
 
-      verifyArchivedReleaseIntegrity(byPath, errors);
+      const archivedEntrySets = verifyArchivedReleaseIntegrity(byPath, errors);
 
       const manifestEntry = byPath.get(BUILD_MANIFEST_FILENAME);
       if (manifestEntry !== undefined) {
@@ -1862,6 +2025,13 @@ export function verifyReleaseArchive(options: {
 
         const beforeManifestErrs = errors.length;
         verifyFilesAgainstBuildManifest(manifest, actualFileMap, errors);
+        verifyManifestEntryParity(
+          manifest,
+          actualFileMap,
+          archivedEntrySets.expectedEntryScripts,
+          archivedEntrySets.expectedEntryCss,
+          errors,
+        );
         const manifestIntegrityOk = errors.length === beforeManifestErrs;
         const budgetEval = evaluateBuildBudgets(buildRecomputedBudgetManifest(manifest, actualFileMap));
         budgetsOk = manifestIntegrityOk && budgetEval.ok;

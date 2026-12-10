@@ -23,6 +23,7 @@ import {
   runPreviewSmoke,
   selectCanonicalScreenshots,
   startSubpathStaticServer,
+  waitForPortFree,
   type PreviewPlaythroughDigest,
   type PreviewSmokeReport,
 } from '../tools/release/preview-smoke';
@@ -1507,6 +1508,200 @@ describe('Commit 4A strict audit regressions (P1 #1-#4 & P2 #5-#7)', () => {
     } finally {
       clearTimeout(timer);
       fs.rmSync(tmpDist, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Deep Audit Commit 7 regressions (P1 #3b, P1 #7, P2 #8, P2 #9, P2 #10)', () => {
+  it('P1 #3b: CLI emits structured JSON error payload to stdout when failing with --json', () => {
+    const proc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/preview-smoke.ts', '--json', '--port', '80'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(proc.error).toBeUndefined();
+    expect(proc.status).toBe(1);
+    const payload = JSON.parse(proc.stdout) as { ok: boolean; error: string; errors: string[] };
+    expect(payload.ok).toBe(false);
+    expect(payload.error).toMatch(/Invalid --port/i);
+    expect(payload.errors).toEqual([payload.error]);
+  });
+
+  it('P1 #7: resolveSubpathStaticFile rejects Windows trailing-dot/trailing-space/control-char segments with 404', () => {
+    const sandbox = makeTempDir('nightcodex-subpath-windot-');
+    const distDir = path.join(sandbox, 'dist');
+    const subpath = '/nightcodex/v0.1.0/';
+    try {
+      writeSyntheticDistFixture(distDir);
+      for (const badReq of [
+        `${subpath}index.html.`,
+        `${subpath}index.html%20`,
+        `${subpath}assets./index-abc.js`,
+        `${subpath}assets%20/index-abc.js`,
+        `${subpath}%20index.html`,
+        `${subpath}index%1f.html`,
+      ]) {
+        expect(resolveSubpathStaticFile(distDir, subpath, badReq), badReq).toEqual({ status: 404 });
+      }
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('P2 #8: createPreviewReadyLineDetector rejects port-prefix collisions (1678 vs 16780) and preserves ANSI sequences across 8192-byte buffer wrap', () => {
+    const prefixDetector = createPreviewReadyLineDetector(1678);
+    expect(prefixDetector.pushChunk(Buffer.from('  ➜  Local:   http://127.0.0.1:16780/\n'))).toBe(false);
+    expect(prefixDetector.isReady()).toBe(false);
+
+    // Split 1678 + 0/ across chunks must also NOT false-positive on 1678
+    const splitPrefixDetector = createPreviewReadyLineDetector(1678);
+    expect(splitPrefixDetector.pushChunk(Buffer.from('http://127.0.0.1:1678'))).toBe(false);
+    expect(splitPrefixDetector.pushChunk(Buffer.from('0/\n'))).toBe(false);
+    expect(splitPrefixDetector.isReady()).toBe(false);
+
+    // 8200+ byte stream aligned so -4096 cuts right after \x1b before [1m16780\x1b[22m/
+    const wrapDetector = createPreviewReadyLineDetector(16780);
+    const prefixPad = 'x'.repeat(4090);
+    const tailPad = 'y'.repeat(4080);
+    const bigChunk = Buffer.from(`${prefixPad}http://127.0.0.1:\x1b[1m16780\x1b[22m/\n${tailPad}`);
+    expect(bigChunk.byteLength).toBeGreaterThan(8192);
+    expect(wrapDetector.pushChunk(bigChunk)).toBe(true);
+    expect(wrapDetector.isReady()).toBe(true);
+
+    // Cross-chunk >8192 byte wrap with incomplete \x1b at end of chunk 1 and [1m16780\x1b[22m/ at start of chunk 2
+    const crossWrapDetector = createPreviewReadyLineDetector(16780);
+    expect(
+      crossWrapDetector.pushChunk(Buffer.from(`${'a'.repeat(8180)}http://127.0.0.1:\x1b`)),
+    ).toBe(false);
+    expect(
+      crossWrapDetector.pushChunk(Buffer.from(`[1m16780\x1b[22m/\n${'b'.repeat(4096)}`)),
+    ).toBe(true);
+  });
+
+  it('P2 #9: startSubpathStaticServer fails fast (<500ms) when target port is already busy', async () => {
+    const sandbox = makeTempDir('nightcodex-subpath-busy-');
+    const distDir = path.join(sandbox, 'dist');
+    writeSyntheticDistFixture(distDir);
+
+    const holder = net.createServer();
+    try {
+      const busyPort = await new Promise<number>((resolve, reject) => {
+        holder.once('error', reject);
+        holder.listen({ host: '127.0.0.1', port: 0, exclusive: true }, () => {
+          const addr = holder.address();
+          if (addr === null || typeof addr === 'string') {
+            reject(new Error('Unexpected server address'));
+            return;
+          }
+          resolve(addr.port);
+        });
+      });
+
+      const start = Date.now();
+      await expect(
+        startSubpathStaticServer({
+          distDir,
+          subpathPrefix: '/nightcodex/v0.1.0/',
+          port: busyPort,
+        }),
+      ).rejects.toThrow(/already in use|already responding/i);
+      expect(Date.now() - start).toBeLessThan(1000);
+
+      // waitForPortFree(freePort, 0) must probe once and resolve instead of throwing off-by-one timeout
+      await new Promise<void>((resolve) => holder.close(() => resolve()));
+      await expect(waitForPortFree(busyPort, 0)).resolves.toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => {
+        if (holder.listening) {
+          holder.close(() => resolve());
+        } else {
+          resolve();
+        }
+      });
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it('Commit 7 R1 P1 #2 & P2 #4: waitForPortFree keeps event loop alive in standalone Node, aborts promptly during backoff, and rejects invalid ports immediately', async () => {
+    // R1 P2 #4: invalid ports (0, -1, 70000, NaN) must reject immediately without spinning or falsely resolving
+    const invalidStart = Date.now();
+    for (const badPort of [0, -1, 70000, Number.NaN]) {
+      await expect(waitForPortFree(badPort, 3000), `port=${badPort}`).rejects.toThrow(/Invalid port/i);
+    }
+    expect(Date.now() - invalidStart).toBeLessThan(500);
+
+    // R1 P1 #2: hold a real port and verify standalone Node subprocess does NOT exit 0 prematurely due to unref'd timer
+    const holder = net.createServer();
+    try {
+      const busyPort = await new Promise<number>((resolve, reject) => {
+        holder.once('error', reject);
+        holder.listen({ host: '127.0.0.1', port: 0, exclusive: true }, () => {
+          const addr = holder.address();
+          if (addr === null || typeof addr === 'string') {
+            reject(new Error('Unexpected server address'));
+            return;
+          }
+          resolve(addr.port);
+        });
+      });
+
+      const subStart = Date.now();
+      const subRes = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          './tools/balance/ts-loader.mjs',
+          '--input-type=module',
+          '-e',
+          `import { waitForPortFree } from './tools/release/preview-smoke.ts'; try { await waitForPortFree(${busyPort}, 300); console.log('FREE'); } catch (e) { console.error('BUSY:' + (e instanceof Error ? e.message : String(e))); process.exitCode = 1; }`,
+        ],
+        { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+      );
+      const subElapsed = Date.now() - subStart;
+      expect(subRes.error).toBeUndefined();
+      expect(subRes.status, `stdout=${subRes.stdout} stderr=${subRes.stderr}`).toBe(1);
+      expect(subRes.stderr).toMatch(/BUSY:/);
+      expect(subElapsed).toBeGreaterThanOrEqual(250);
+
+      // Abort during sleep backoff must reject promptly (<1000ms) instead of waiting 5000ms
+      const ac = new AbortController();
+      const abortTimer = setTimeout(() => ac.abort(), 120);
+      const abortStart = Date.now();
+      try {
+        await expect(waitForPortFree(busyPort, 5000, ac.signal)).rejects.toThrow(/Aborted/i);
+      } finally {
+        clearTimeout(abortTimer);
+      }
+      expect(Date.now() - abortStart).toBeLessThan(1000);
+    } finally {
+      await new Promise<void>((resolve) => holder.close(() => resolve()));
+    }
+  });
+
+  it('P2 #10: runPreviewSmoke rejects screenshotsDir equal to or inside distDir before launching Chrome', async () => {
+    const sandbox = makeTempDir('nightcodex-shots-inside-dist-');
+    const distDir = path.join(sandbox, 'dist');
+    try {
+      writeSyntheticDistFixture(distDir);
+      for (const badShotsDir of [
+        distDir,
+        path.join(distDir, 'assets'),
+        path.join(distDir, 'nested', 'screens'),
+      ]) {
+        await expect(
+          runPreviewSmoke({
+            distDir,
+            port: 16780,
+            seed: 42,
+            floors: 1,
+            subpath: '/nightcodex/v0.1.0/',
+            screenshotsDir: badShotsDir,
+            skipDevParity: true,
+          }),
+        ).rejects.toThrow(/screenshotsDir/i);
+      }
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
     }
   });
 });

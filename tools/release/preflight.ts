@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -962,33 +962,20 @@ function appendBounded(buffer: string, chunk: string): string {
   return combined.slice(combined.length - MAX_CAPTURED_OUTPUT_CHARS);
 }
 
+const STEP_TIMEOUT_TYPECHECK_MS = 120_000;
+const STEP_TIMEOUT_VALIDATE_MS = 120_000;
+const STEP_TIMEOUT_PARITY_MS = 180_000;
+const STEP_TIMEOUT_TESTS_FAST_MS = 180_000;
+const STEP_TIMEOUT_TESTS_FULL_MS = 1_800_000;
+
 function killChildTree(
   child: ReturnType<typeof spawn>,
   onEscalateTimer: (timer: ReturnType<typeof setTimeout>) => void,
 ): void {
   const pid = child.pid;
+  const childAlive = child.exitCode === null && child.signalCode === null;
   if (pid === undefined || pid <= 0) {
-    try {
-      child.kill();
-    } catch {
-      // Ignore already-exited child.
-    }
-    return;
-  }
-
-  if (process.platform === 'win32') {
-    let taskkillOk = false;
-    try {
-      const res = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
-        stdio: 'ignore',
-        windowsHide: true,
-        timeout: 5000,
-      });
-      taskkillOk = res.error === undefined && res.status === 0;
-    } catch {
-      taskkillOk = false;
-    }
-    if (!taskkillOk) {
+    if (childAlive) {
       try {
         child.kill();
       } catch {
@@ -998,24 +985,61 @@ function killChildTree(
     return;
   }
 
-  // POSIX: kill entire detached process group so worker grandchildren cannot hold pipes open.
+  if (process.platform === 'win32') {
+    if (!childAlive) {
+      return;
+    }
+    const fallbackKill = (): void => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        return;
+      }
+      try {
+        child.kill();
+      } catch {
+        // Ignore already-exited child.
+      }
+    };
+    try {
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      killer.unref();
+      killer.once('error', fallbackKill);
+      killer.once('exit', (code) => {
+        if (code !== 0) {
+          fallbackKill();
+        }
+      });
+    } catch {
+      fallbackKill();
+    }
+    return;
+  }
+
+  // POSIX: always signal the detached process group (-pid) even if the leader exited,
+  // because non-detached worker grandchildren in PGID pid may still hold stdio pipes open.
   try {
     process.kill(-pid, 'SIGTERM');
   } catch {
-    try {
-      process.kill(pid, 'SIGTERM');
-    } catch {
-      // Already exited.
+    if (childAlive) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // Already exited.
+      }
     }
   }
   const escalate = setTimeout(() => {
     try {
       process.kill(-pid, 'SIGKILL');
     } catch {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // Already exited.
+      if (child.exitCode === null && child.signalCode === null) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Already exited.
+        }
       }
     }
   }, 3000);
@@ -1023,14 +1047,23 @@ function killChildTree(
   onEscalateTimer(escalate);
 }
 
-async function runNodeCommandStep(options: {
+export async function runNodeCommandStep(options: {
   readonly id: string;
   readonly label: string;
   readonly cwd: string;
   readonly args: readonly string[];
   readonly extraEnv?: Readonly<Record<string, string>>;
+  readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<PreflightStepResult> {
+  if (
+    options.timeoutMs !== undefined &&
+    (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
+  ) {
+    throw new Error(
+      `Invalid timeoutMs "${String(options.timeoutMs)}" for step "${options.id}" (expected positive finite number).`,
+    );
+  }
   const start = performance.now();
   if (options.signal?.aborted) {
     return {
@@ -1047,7 +1080,10 @@ async function runNodeCommandStep(options: {
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let terminationReason: 'ABORTED' | 'TIMEOUT' | null = null;
     let killEscalationTimer: ReturnType<typeof setTimeout> | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    let forceCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
     const child = spawn(process.execPath, [...options.args], {
       cwd: options.cwd,
@@ -1060,34 +1096,22 @@ async function runNodeCommandStep(options: {
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
 
-    const onAbort = (): void => {
-      killChildTree(child, (timer) => {
-        killEscalationTimer = timer;
-      });
-    };
-    if (options.signal !== undefined) {
-      if (options.signal.aborted) {
-        onAbort();
-      } else {
-        options.signal.addEventListener('abort', onAbort, { once: true });
-      }
-    }
-
-    child.stdout?.on('data', (chunk: string) => {
-      stdout = appendBounded(stdout, chunk);
-    });
-    child.stderr?.on('data', (chunk: string) => {
-      stderr = appendBounded(stderr, chunk);
-    });
-
     const finish = (ok: boolean, summary: string, errors: readonly string[]): void => {
       if (settled) {
         return;
       }
       settled = true;
+      if (timeoutTimer !== null) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
       if (killEscalationTimer !== null) {
         clearTimeout(killEscalationTimer);
         killEscalationTimer = null;
+      }
+      if (forceCloseTimer !== null) {
+        clearTimeout(forceCloseTimer);
+        forceCloseTimer = null;
       }
       if (options.signal !== undefined) {
         options.signal.removeEventListener('abort', onAbort);
@@ -1102,13 +1126,110 @@ async function runNodeCommandStep(options: {
       });
     };
 
+    const scheduleForceClose = (delayMs: number): void => {
+      if (settled) {
+        return;
+      }
+      if (forceCloseTimer !== null) {
+        clearTimeout(forceCloseTimer);
+      }
+      forceCloseTimer = setTimeout(() => {
+        forceCloseTimer = null;
+        if (settled) {
+          return;
+        }
+        if (process.platform !== 'win32' && child.pid !== undefined && child.pid > 0) {
+          try {
+            process.kill(-child.pid, 'SIGKILL');
+          } catch {
+            // Process group already gone.
+          }
+        }
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.unref();
+          } catch {
+            // Ignore unref error on already-exited child.
+          }
+        }
+        try {
+          child.stdout?.destroy();
+        } catch {
+          // Ignore stream teardown errors.
+        }
+        try {
+          child.stderr?.destroy();
+        } catch {
+          // Ignore stream teardown errors.
+        }
+        if (terminationReason === 'TIMEOUT') {
+          finish(false, 'TIMEOUT', [
+            `${options.label} timed out after ${String(options.timeoutMs)}ms.`,
+          ]);
+        } else {
+          finish(false, 'ABORTED', [`${options.label} aborted by signal.`]);
+        }
+      }, delayMs);
+      forceCloseTimer.unref();
+    };
+
+    const triggerTermination = (reason: 'ABORTED' | 'TIMEOUT'): void => {
+      if (settled || terminationReason !== null) {
+        return;
+      }
+      terminationReason = reason;
+      killChildTree(child, (timer) => {
+        killEscalationTimer = timer;
+      });
+      const alreadyExited = child.exitCode !== null || child.signalCode !== null;
+      scheduleForceClose(alreadyExited ? 250 : 3500);
+    };
+
+    const onAbort = (): void => {
+      triggerTermination('ABORTED');
+    };
+    if (options.signal !== undefined) {
+      if (options.signal.aborted) {
+        onAbort();
+      } else {
+        options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+    }
+
+    if (options.timeoutMs !== undefined && !settled) {
+      timeoutTimer = setTimeout(() => {
+        timeoutTimer = null;
+        triggerTermination('TIMEOUT');
+      }, options.timeoutMs);
+      timeoutTimer.unref();
+    }
+
+    child.stdout?.on('data', (chunk: string) => {
+      stdout = appendBounded(stdout, chunk);
+    });
+    child.stderr?.on('data', (chunk: string) => {
+      stderr = appendBounded(stderr, chunk);
+    });
+
     child.once('error', (err) => {
       finish(false, 'SPAWN_ERROR', [`Failed to spawn ${options.label}: ${err.message}`]);
     });
 
+    child.once('exit', () => {
+      if (!settled && terminationReason !== null) {
+        scheduleForceClose(250);
+      }
+    });
+
     child.once('close', (code, sig) => {
-      if (options.signal?.aborted) {
+      if (terminationReason === 'ABORTED' || options.signal?.aborted) {
         finish(false, 'ABORTED', [`${options.label} aborted by signal.`]);
+        return;
+      }
+      if (terminationReason === 'TIMEOUT') {
+        finish(false, 'TIMEOUT', [
+          `${options.label} timed out after ${String(options.timeoutMs)}ms.`,
+        ]);
         return;
       }
       if (code === 0 && sig === null) {
@@ -1165,6 +1286,13 @@ export async function runReleasePreflight(
 
   checkAborted();
 
+  const innerFlag = process.env['NIGHTCODEX_PREFLIGHT_INNER']?.trim().toLowerCase();
+  if (innerFlag === '1' || innerFlag === 'true') {
+    throw new Error(
+      'Refusing recursive release preflight execution while NIGHTCODEX_PREFLIGHT_INNER is set.',
+    );
+  }
+
   // 1. Typecheck
   const tscBin = resolveToolBinary('typescript/bin/tsc', path.join('typescript', 'bin', 'tsc'), resolvedRepoRoot);
   steps.push(
@@ -1173,6 +1301,7 @@ export async function runReleasePreflight(
       label: 'TypeScript typecheck (tsc --noEmit)',
       cwd: resolvedRepoRoot,
       args: [tscBin, '--noEmit'],
+      timeoutMs: STEP_TIMEOUT_TYPECHECK_MS,
       signal: rawOptions.signal,
     }),
   );
@@ -1185,6 +1314,7 @@ export async function runReleasePreflight(
       label: 'Codex dataset validation (validate:data)',
       cwd: resolvedRepoRoot,
       args: ['--import', './tools/balance/ts-loader.mjs', 'tools/balance/validate.ts'],
+      timeoutMs: STEP_TIMEOUT_VALIDATE_MS,
       signal: rawOptions.signal,
     }),
   );
@@ -1197,6 +1327,7 @@ export async function runReleasePreflight(
       label: 'Engine vs simulator strict parity (parity:strict)',
       cwd: resolvedRepoRoot,
       args: ['--import', './tools/balance/ts-loader.mjs', 'tools/balance/parity-check.ts', '--strict'],
+      timeoutMs: STEP_TIMEOUT_PARITY_MS,
       signal: rawOptions.signal,
     }),
   );
@@ -1213,6 +1344,7 @@ export async function runReleasePreflight(
         help: false,
       },
       resolvedRepoRoot,
+      rawOptions.signal,
     );
     const budgetsOk = buildReport.budgets?.ok === true;
     buildOk = buildReport.ok && buildReport.reproducible === true && budgetsOk;
@@ -1238,6 +1370,9 @@ export async function runReleasePreflight(
       errors: buildErrors,
     });
   } catch (err: unknown) {
+    if (rawOptions.signal?.aborted) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     steps.push({
       id: 'build:release',
@@ -1332,6 +1467,7 @@ export async function runReleasePreflight(
           cwd: resolvedRepoRoot,
           args: [vitestBin, 'run', `--maxWorkers=${testWorkers}`, ...FAST_TEST_FILES],
           extraEnv: { NIGHTCODEX_PREFLIGHT_INNER: '1' },
+          timeoutMs: STEP_TIMEOUT_TESTS_FAST_MS,
           signal: rawOptions.signal,
         }),
       );
@@ -1344,6 +1480,7 @@ export async function runReleasePreflight(
         cwd: resolvedRepoRoot,
         args: [vitestBin, 'run', `--maxWorkers=${testWorkers}`],
         extraEnv: { NIGHTCODEX_PREFLIGHT_INNER: '1' },
+        timeoutMs: STEP_TIMEOUT_TESTS_FULL_MS,
         signal: rawOptions.signal,
       }),
     );
@@ -1441,6 +1578,8 @@ function isMainModule(): boolean {
 }
 
 async function runCli(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
+  const wantsJson = rawArgs.includes('--json');
   const abortController = new AbortController();
   let receivedSignal: NodeJS.Signals | null = null;
   const onSigInt = (): void => {
@@ -1455,7 +1594,7 @@ async function runCli(): Promise<void> {
   process.once('SIGTERM', onSigTerm);
 
   try {
-    const options = parsePreflightCliArgs(process.argv.slice(2), REPO_ROOT);
+    const options = parsePreflightCliArgs(rawArgs, REPO_ROOT);
     if (options.help) {
       process.stdout.write(`${formatPreflightUsage()}\n`);
       return;
@@ -1475,12 +1614,28 @@ async function runCli(): Promise<void> {
       process.stdout.write(`${formatPreflightHumanReport(report)}\n`);
     }
 
-    if (!report.ok) {
+    if (receivedSignal === 'SIGTERM') {
+      process.exitCode = 143;
+    } else if (receivedSignal === 'SIGINT') {
+      process.exitCode = 130;
+    } else if (!report.ok) {
       process.exitCode = 1;
     }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`Error: ${message}\n`);
+    if (wantsJson) {
+      const errorPayload: Record<string, unknown> = {
+        ok: false,
+        error: message,
+        errors: [message],
+      };
+      if (receivedSignal !== null) {
+        errorPayload['signal'] = receivedSignal;
+      }
+      process.stdout.write(`${JSON.stringify(errorPayload, null, 2)}\n`);
+    } else {
+      process.stderr.write(`Error: ${message}\n`);
+    }
     if (receivedSignal === 'SIGTERM') {
       process.exitCode = 143;
     } else if (receivedSignal === 'SIGINT') {

@@ -12,6 +12,7 @@ import {
   formatPreflightHumanReport,
   formatPreflightUsage,
   parsePreflightCliArgs,
+  runNodeCommandStep,
   runReleasePreflight,
   type ReleasePreflightReport,
 } from '../tools/release/preflight';
@@ -536,39 +537,49 @@ describe('Node v26 strip-only CLI & end-to-end verify:release --fast', () => {
       await expect(
         runReleasePreflight({ mode: 'fast', outDir: tmpOut, repoRoot: REPO_ROOT, signal: ac.signal }),
       ).rejects.toThrow(/aborted/i);
-
-      // Mid-flight AbortSignal aborts an actively running child step and rejects cleanly
-      const midAc = new AbortController();
-      const abortTimer = setTimeout(() => midAc.abort(), 150);
-      try {
-        await expect(
-          runReleasePreflight({ mode: 'fast', outDir: tmpOut, repoRoot: REPO_ROOT, signal: midAc.signal }),
-        ).rejects.toThrow(/aborted/i);
-      } finally {
-        clearTimeout(abortTimer);
-      }
-
-      // Missing required fast-tier guardrail test files must fail closed (never silently pass)
-      const emptyRepo = makeTempDir('nightcodex-preflight-missing-tests-');
-      const emptyOut = path.join(emptyRepo, 'dist');
-      try {
-        const missingReport = await runReleasePreflight({
-          mode: 'fast',
-          outDir: emptyOut,
-          repoRoot: emptyRepo,
-          testWorkers: 1,
-        });
-        expect(missingReport.ok).toBe(false);
-        const testStep = missingReport.steps.find((s) => s.id === 'tests');
-        expect(testStep?.ok).toBe(false);
-        expect(testStep?.errors.some((e) => /Required fast-tier guardrail test file is missing/i.test(e))).toBe(true);
-      } finally {
-        fs.rmSync(emptyRepo, { recursive: true, force: true });
-      }
     } finally {
       fs.rmSync(tmpOut, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.env['NIGHTCODEX_PREFLIGHT_INNER'] === '1')(
+    'aborts mid-flight preflight steps and fails closed on missing fast-tier guardrail test files',
+    async () => {
+      const tmpOut = makeTempDir('nightcodex-preflight-midflight-');
+      try {
+        // Mid-flight AbortSignal aborts an actively running child step and rejects cleanly
+        const midAc = new AbortController();
+        const abortTimer = setTimeout(() => midAc.abort(), 150);
+        try {
+          await expect(
+            runReleasePreflight({ mode: 'fast', outDir: tmpOut, repoRoot: REPO_ROOT, signal: midAc.signal }),
+          ).rejects.toThrow(/aborted/i);
+        } finally {
+          clearTimeout(abortTimer);
+        }
+
+        // Missing required fast-tier guardrail test files must fail closed (never silently pass)
+        const emptyRepo = makeTempDir('nightcodex-preflight-missing-tests-');
+        const emptyOut = path.join(emptyRepo, 'dist');
+        try {
+          const missingReport = await runReleasePreflight({
+            mode: 'fast',
+            outDir: emptyOut,
+            repoRoot: emptyRepo,
+            testWorkers: 1,
+          });
+          expect(missingReport.ok).toBe(false);
+          const testStep = missingReport.steps.find((s) => s.id === 'tests');
+          expect(testStep?.ok).toBe(false);
+          expect(testStep?.errors.some((e) => /Required fast-tier guardrail test file is missing/i.test(e))).toBe(true);
+        } finally {
+          fs.rmSync(emptyRepo, { recursive: true, force: true });
+        }
+      } finally {
+        fs.rmSync(tmpOut, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.skipIf(process.env['NIGHTCODEX_PREFLIGHT_INNER'] === '1')(
     'runs all 9 preflight checks end-to-end via verify:release --fast --test-workers 1 --out-dir <tmp> --json',
@@ -622,4 +633,162 @@ describe('Node v26 strip-only CLI & end-to-end verify:release --fast', () => {
     },
     100_000,
   );
+});
+
+describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json error contract)', () => {
+  it('P1 #1: blocks recursive execution immediately when NIGHTCODEX_PREFLIGHT_INNER=1 (CLI + programmatic)', async () => {
+    const start = Date.now();
+    const proc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/preflight.ts', '--fast', '--json'],
+      {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: { ...process.env, NIGHTCODEX_PREFLIGHT_INNER: '1' },
+      },
+    );
+    const elapsedMs = Date.now() - start;
+    expect(proc.error).toBeUndefined();
+    expect(proc.status).toBe(1);
+    expect(elapsedMs).toBeLessThan(3000);
+    const payload = JSON.parse(proc.stdout) as { ok: boolean; error: string; errors: string[] };
+    expect(payload.ok).toBe(false);
+    expect(payload.error).toMatch(/recursive|NIGHTCODEX_PREFLIGHT_INNER/i);
+    expect(payload.errors).toEqual([payload.error]);
+
+    // Programmatic runReleasePreflight() must also block immediately when NIGHTCODEX_PREFLIGHT_INNER=1
+    const progProc = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        './tools/balance/ts-loader.mjs',
+        '--input-type=module',
+        '-e',
+        `import { runReleasePreflight } from './tools/release/preflight.ts'; try { await runReleasePreflight({ mode: 'fast' }); console.log('ALLOWED'); } catch (e) { console.log('BLOCKED:' + (e instanceof Error ? e.message : String(e))); }`,
+      ],
+      {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: { ...process.env, NIGHTCODEX_PREFLIGHT_INNER: '1' },
+      },
+    );
+    expect(progProc.error).toBeUndefined();
+    expect(progProc.status).toBe(0);
+    expect(progProc.stdout).toMatch(/BLOCKED:.*NIGHTCODEX_PREFLIGHT_INNER/i);
+  });
+
+  it('P1 #2: runNodeCommandStep enforces timeoutMs and settles promptly on abort even when a detached grandchild inherits stdio pipes', async () => {
+    // 1. Timeout test: 30s sleeper must settle with TIMEOUT in < 2000ms
+    const timeoutStart = Date.now();
+    const timeoutRes = await runNodeCommandStep({
+      id: 'timeout-probe',
+      label: 'Timeout probe',
+      cwd: REPO_ROOT,
+      args: ['-e', 'setTimeout(() => {}, 30000)'],
+      timeoutMs: 250,
+    });
+    expect(timeoutRes.ok).toBe(false);
+    expect(timeoutRes.summary).toBe('TIMEOUT');
+    expect(Date.now() - timeoutStart).toBeLessThan(3000);
+
+    // 2. Detached pipe-inheriting grandchild test: child exits immediately while detached grandchild holds stdout/stderr open
+    const tmpDir = makeTempDir('nightcodex-grandchild-');
+    const pidFile = path.join(tmpDir, 'gc.pid');
+    const ac = new AbortController();
+    let gcPid: number | null = null;
+    try {
+      const childScript = [
+        'const fs = require("node:fs");',
+        'const { spawn } = require("node:child_process");',
+        'const gc = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {',
+        '  detached: true,',
+        '  stdio: ["ignore", process.stdout, process.stderr],',
+        '  windowsHide: true,',
+        '});',
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid), "utf8");`,
+        'gc.unref();',
+        'process.exit(0);',
+      ].join(' ');
+
+      const stepPromise = runNodeCommandStep({
+        id: 'grandchild-abort',
+        label: 'Grandchild pipe-holder probe',
+        cwd: REPO_ROOT,
+        args: ['-e', childScript],
+        signal: ac.signal,
+      });
+
+      // Wait until detached grandchild PID is written (child has spawned it and exited)
+      const waitDeadline = Date.now() + 5000;
+      while (!fs.existsSync(pidFile) && Date.now() < waitDeadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(fs.existsSync(pidFile)).toBe(true);
+      gcPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      expect(Number.isSafeInteger(gcPid) && gcPid > 0).toBe(true);
+
+      const abortStart = Date.now();
+      ac.abort();
+      let raceTimer: ReturnType<typeof setTimeout> | null = null;
+      const abortRes = await Promise.race([
+        stepPromise,
+        new Promise<null>((resolve) => {
+          raceTimer = setTimeout(() => resolve(null), 2500);
+          raceTimer.unref();
+        }),
+      ]);
+      if (raceTimer !== null) {
+        clearTimeout(raceTimer);
+      }
+      expect(abortRes, 'runNodeCommandStep hung on abort with pipe-inheriting grandchild').not.toBeNull();
+      expect(abortRes?.ok).toBe(false);
+      expect(abortRes?.summary).toBe('ABORTED');
+      expect(Date.now() - abortStart).toBeLessThan(2500);
+
+      // Invalid timeoutMs (<= 0 or NaN) must fail closed immediately
+      await expect(
+        runNodeCommandStep({
+          id: 'bad-timeout',
+          label: 'Bad timeout',
+          cwd: REPO_ROOT,
+          args: ['-e', 'process.exit(0)'],
+          timeoutMs: 0,
+        }),
+      ).rejects.toThrow(/Invalid timeoutMs/i);
+      await expect(
+        runNodeCommandStep({
+          id: 'nan-timeout',
+          label: 'NaN timeout',
+          cwd: REPO_ROOT,
+          args: ['-e', 'process.exit(0)'],
+          timeoutMs: Number.NaN,
+        }),
+      ).rejects.toThrow(/Invalid timeoutMs/i);
+    } finally {
+      if (gcPid !== null && gcPid > 0) {
+        try {
+          process.kill(gcPid);
+        } catch {
+          // Already exited.
+        }
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('P1 #3: emits structured JSON error payload to stdout when CLI fails with --json', () => {
+    const proc = spawnSync(
+      process.execPath,
+      ['--import', './tools/balance/ts-loader.mjs', 'tools/release/preflight.ts', '--json', '--fast', '--full'],
+      { cwd: REPO_ROOT, encoding: 'utf8', timeout: 10_000 },
+    );
+    expect(proc.error).toBeUndefined();
+    expect(proc.status).toBe(1);
+    const payload = JSON.parse(proc.stdout) as { ok: boolean; error: string; errors: string[] };
+    expect(payload.ok).toBe(false);
+    expect(payload.error).toMatch(/mutually exclusive/i);
+    expect(payload.errors).toEqual([payload.error]);
+  });
 });

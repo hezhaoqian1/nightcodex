@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { runReleaseBuild, type BuildManifest } from '../tools/release/build';
 import {
   buildDeterministicTarGz,
@@ -1324,6 +1324,158 @@ describe('6. CLI parsing, .sha256 parsing, filesystem/symlink guards & live E2E 
       expect(cliReport.ok).toBe(true);
       expect(cliReport.budgetsOk).toBe(true);
       expect(cliReport.archiveSha256).toBe(pack1.archiveSha256);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1 #6 rollback & defaultFilename)', () => {
+  it('P1 #4: rejects build-manifest.json with forged/missing/mismatched entry.scripts or entry.stylesheets in BOTH packReleaseArchive and verifyReleaseArchive', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-entry-');
+    try {
+      // Mutate entry.scripts & entry.stylesheets while keeping files[]/totals/aggregateSha256 completely valid
+      const missingEntryFiles = createSyntheticReleaseFiles({
+        manifestMutator: (m) => ({
+          ...m,
+          entry: {
+            html: 'index.html',
+            scripts: ['./assets/missing-entry.js'],
+            stylesheets: ['./assets/missing-entry.css'],
+          },
+        }),
+      });
+      const distMissing = path.join(tmpRoot, 'dist-missing');
+      writeEntriesToDir(distMissing, missingEntryFiles);
+      expect(() =>
+        packReleaseArchive({ distDir: distMissing, outDir: path.join(tmpRoot, 'out1'), repoRoot: REPO_ROOT }),
+      ).toThrow(/entry\.scripts|entry\.stylesheets/i);
+
+      const missingVerify = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpRoot, 'missing-entry.tar.gz', buildDeterministicTarGz(missingEntryFiles)),
+      );
+      expect(missingVerify.ok).toBe(false);
+      expect(missingVerify.budgetsOk).toBe(false);
+      expect(missingVerify.errors.some((e) => /entry\.scripts/i.test(e))).toBe(true);
+      expect(missingVerify.errors.some((e) => /entry\.stylesheets/i.test(e))).toBe(true);
+
+      // Existing non-entry JS file listed in entry.scripts (wrong entry, valid file) & duplicate entry
+      const wrongEntryFiles = createSyntheticReleaseFiles({
+        manifestMutator: (m) => ({
+          ...m,
+          entry: {
+            html: 'index.html',
+            scripts: ['./assets/sim-core-AAA11111.js', './assets/sim-core-AAA11111.js'],
+            stylesheets: ['./assets/index-AAA11111.js'],
+          },
+        }),
+      });
+      const wrongVerify = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpRoot, 'wrong-entry.tar.gz', buildDeterministicTarGz(wrongEntryFiles)),
+      );
+      expect(wrongVerify.ok).toBe(false);
+      expect(wrongVerify.errors.some((e) => /duplicate/i.test(e) && /entry\.scripts/i.test(e))).toBe(true);
+      expect(wrongVerify.errors.some((e) => /entry\.stylesheets/i.test(e))).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('P1 #5: packReleaseArchive avoids redundant inflateRawSync and duplicate per-file gzipSync passes', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-perf-');
+    const gzipSpy = vi.spyOn(zlib, 'gzipSync');
+    const inflateSpy = vi.spyOn(zlib, 'inflateRawSync');
+    try {
+      const entries = createSyntheticReleaseFiles();
+      const distDir = path.join(tmpRoot, 'dist');
+      const outDir = path.join(tmpRoot, 'out');
+      writeEntriesToDir(distDir, entries);
+      gzipSpy.mockClear();
+      inflateSpy.mockClear();
+
+      const packed = packReleaseArchive({ distDir, outDir, repoRoot: REPO_ROOT });
+      expect(packed.ok).toBe(true);
+      expect(inflateSpy.mock.calls.length).toBeLessThanOrEqual(1);
+      expect(gzipSpy.mock.calls.length).toBeLessThanOrEqual(entries.length + 1);
+    } finally {
+      gzipSpy.mockRestore();
+      inflateSpy.mockRestore();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('P1 #6: rolls back archivePath on .sha256 rename failure (existing & fresh targets) and validates defaultFilename against Windows reserved device names', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-rollback-');
+    try {
+      // 1. Default filename derived from Windows reserved device packageName ("con.app") must fail before creating outDir
+      const reservedDist = path.join(tmpRoot, 'dist-reserved');
+      const reservedOut = path.join(tmpRoot, 'out-reserved');
+      writeEntriesToDir(
+        reservedDist,
+        createSyntheticReleaseFiles({
+          manifestMutator: (m) => ({ ...m, packageName: 'con.app' }),
+        }),
+      );
+      expect(() =>
+        packReleaseArchive({ distDir: reservedDist, outDir: reservedOut, repoRoot: REPO_ROOT }),
+      ).toThrow(/Invalid output archive filename/i);
+      expect(fs.existsSync(reservedOut)).toBe(false);
+
+      // 2. Existing-target pair rollback when .sha256 rename throws EPERM
+      const distDir = path.join(tmpRoot, 'dist');
+      const existingOut = path.join(tmpRoot, 'out-existing');
+      writeEntriesToDir(distDir, createSyntheticReleaseFiles());
+
+      fs.mkdirSync(existingOut, { recursive: true });
+      const existingArchive = path.join(existingOut, 'nightcodex-0.1.0.tar.gz');
+      const existingSha = `${existingArchive}.sha256`;
+      const sentinelArchiveBytes = Buffer.from('OLD-ARCHIVE-BYTES-SENTINEL', 'utf8');
+      const sentinelShaText = `${'f'.repeat(64)}  nightcodex-0.1.0.tar.gz\n`;
+      fs.writeFileSync(existingArchive, sentinelArchiveBytes);
+      fs.writeFileSync(existingSha, sentinelShaText, 'utf8');
+
+      const origRename = fs.renameSync.bind(fs);
+      const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+        if (String(newPath).endsWith('.sha256')) {
+          const err = new Error('Simulated EPERM on sha256 rename') as NodeJS.ErrnoException;
+          err.code = 'EPERM';
+          throw err;
+        }
+        return origRename(oldPath, newPath);
+      });
+      try {
+        expect(() =>
+          packReleaseArchive({ distDir, outDir: existingOut, repoRoot: REPO_ROOT }),
+        ).toThrow(/Simulated EPERM/i);
+      } finally {
+        renameSpy.mockRestore();
+      }
+      expect(fs.readFileSync(existingArchive).equals(sentinelArchiveBytes)).toBe(true);
+      expect(fs.readFileSync(existingSha, 'utf8')).toBe(sentinelShaText);
+      expect(fs.readdirSync(existingOut).filter((f) => f.startsWith('.tmp-pack-'))).toEqual([]);
+
+      // 3. Fresh-target rollback when .sha256 rename throws EPERM leaves no orphaned archive or temp files
+      const freshOut = path.join(tmpRoot, 'out-fresh');
+      const freshArchive = path.join(freshOut, 'nightcodex-0.1.0.tar.gz');
+      const freshSha = `${freshArchive}.sha256`;
+      const renameSpy2 = vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
+        if (String(newPath).endsWith('.sha256')) {
+          const err = new Error('Simulated EPERM fresh sha256 rename') as NodeJS.ErrnoException;
+          err.code = 'EPERM';
+          throw err;
+        }
+        return origRename(oldPath, newPath);
+      });
+      try {
+        expect(() =>
+          packReleaseArchive({ distDir, outDir: freshOut, repoRoot: REPO_ROOT }),
+        ).toThrow(/Simulated EPERM/i);
+      } finally {
+        renameSpy2.mockRestore();
+      }
+      expect(fs.existsSync(freshArchive)).toBe(false);
+      expect(fs.existsSync(freshSha)).toBe(false);
+      expect(fs.readdirSync(freshOut).filter((f) => f.startsWith('.tmp-pack-'))).toEqual([]);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

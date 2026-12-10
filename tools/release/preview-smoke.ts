@@ -371,6 +371,45 @@ function safeRealpath(inputPath: string): string {
   }
 }
 
+function isSameOrSubpath(parent: string, candidate: string): boolean {
+  const normParent = normalizePathForCompare(parent);
+  const normCandidate = normalizePathForCompare(candidate);
+  if (normParent === normCandidate) {
+    return true;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+function resolveCanonicalThroughExistingAncestor(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  const missingSegments: string[] = [];
+  let cursor = resolved;
+  for (;;) {
+    try {
+      const stat = fs.lstatSync(cursor);
+      const realAncestor = safeRealpath(cursor);
+      if (stat.isSymbolicLink() && realAncestor === cursor) {
+        throw new Error(`Unresolvable symbolic link ancestor "${cursor}".`);
+      }
+      return missingSegments.length > 0
+        ? path.join(realAncestor, ...missingSegments.reverse())
+        : realAncestor;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return resolved;
+      }
+      missingSegments.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
 function resolveStrictRealpath(targetPath: string): string {
   try {
     return fs.realpathSync.native(targetPath);
@@ -679,7 +718,11 @@ export function resolveSubpathStaticFile(
       seg === '.' ||
       seg === '..' ||
       seg.startsWith('.') ||
-      seg.includes(':')
+      seg.endsWith('.') ||
+      seg.endsWith(' ') ||
+      seg.trim() !== seg ||
+      seg.includes(':') ||
+      /[\x00-\x1f\x7f]/.test(seg)
     ) {
       return { status: 404 };
     }
@@ -742,8 +785,8 @@ export function resolveSubpathStaticFile(
 
   return {
     status: 200,
-    filePath: cursor,
-    contentType: resolveMimeType(cursor),
+    filePath: realFilePath,
+    contentType: resolveMimeType(realFilePath),
   };
 }
 
@@ -794,16 +837,38 @@ export function comparePreviewPlaythroughParity(
   };
 }
 
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error('Aborted during sleep.'));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(new Error('Aborted during sleep.'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal !== undefined) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
 async function assertPortAvailable(port: number): Promise<void> {
   // Bind exclusive listener first so busy ports fail immediately (<1ms) without waiting on connect timeout.
   await new Promise<void>((resolve, reject) => {
     const probeServer = net.createServer();
-    probeServer.unref();
     probeServer.once('error', (err: NodeJS.ErrnoException) => {
       const code = err.code ?? 'UNKNOWN';
+      const detail = code === 'EACCES' ? 'forbidden/inaccessible' : 'already in use';
       reject(
-        new Error(
-          `Port ${port} on 127.0.0.1 is already in use (${code}); refusing to attach to an existing server.`,
+        Object.assign(
+          new Error(
+            `Port ${port} on 127.0.0.1 is ${detail} (${code}); refusing to attach to an existing server.`,
+          ),
+          { code },
         ),
       );
     });
@@ -855,14 +920,20 @@ async function assertPortAvailable(port: number): Promise<void> {
   });
 }
 
-async function waitForPortFree(
+export async function waitForPortFree(
   port: number,
   timeoutMs = 5000,
   signal?: AbortSignal,
 ): Promise<void> {
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid port "${String(port)}" (expected integer in [1, 65535]).`);
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    throw new Error(`Invalid timeoutMs "${String(timeoutMs)}" (expected finite number >= 0).`);
+  }
   const deadline = Date.now() + timeoutMs;
   let lastError: Error | null = null;
-  while (Date.now() < deadline) {
+  do {
     if (signal?.aborted) {
       throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
     }
@@ -870,10 +941,28 @@ async function waitForPortFree(
       await assertPortAvailable(port);
       return;
     } catch (err: unknown) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-      await sleep(100);
+      const normalizedErr = err instanceof Error ? err : new Error(String(err));
+      const code = (err as { readonly code?: unknown } | null)?.code;
+      if (
+        code === 'EACCES' ||
+        code === 'EADDRNOTAVAIL' ||
+        code === 'EINVAL' ||
+        code === 'ERR_SOCKET_BAD_PORT'
+      ) {
+        throw normalizedErr;
+      }
+      lastError = normalizedErr;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        break;
+      }
+      try {
+        await sleepAbortable(Math.min(100, remaining), signal);
+      } catch {
+        throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
+      }
     }
-  }
+  } while (Date.now() < deadline);
   if (signal?.aborted) {
     throw new Error(`Aborted while waiting for port ${port} on 127.0.0.1 to become free.`);
   }
@@ -885,21 +974,32 @@ export function createPreviewReadyLineDetector(port: number): {
   readonly isReady: () => boolean;
 } {
   const decoder = new StringDecoder('utf8');
-  const localPortPattern = new RegExp(`Local:\\s+http://[^\\s]*:${port}\\b`);
-  let rawStdoutAcc = '';
+  const localPortPattern = new RegExp(`Local:\\s+http://[^\\s]*:${port}(?:/|\\s)`);
+  const loopbackPortPattern = new RegExp(`127\\.0\\.0\\.1:${port}(?:/|\\s)`);
+  let cleanAcc = '';
+  let pendingAnsi = '';
   let ready = false;
 
   const pushChunk = (chunk: Buffer): boolean => {
     if (ready) {
       return true;
     }
-    rawStdoutAcc += decoder.write(chunk);
-    if (rawStdoutAcc.length > 8192) {
-      rawStdoutAcc = rawStdoutAcc.slice(-4096);
+    const combined = pendingAnsi + decoder.write(chunk);
+    const trailingAnsiMatch = /\x1b(?:\[[0-9;]*)?$/.exec(combined);
+    let completePart: string;
+    if (trailingAnsiMatch !== null && trailingAnsiMatch[0].length <= 64) {
+      completePart = combined.slice(0, trailingAnsiMatch.index);
+      pendingAnsi = trailingAnsiMatch[0];
+    } else {
+      completePart = combined;
+      pendingAnsi = '';
     }
-    const stripped = stripAnsi(rawStdoutAcc);
-    if (stripped.includes(`127.0.0.1:${port}`) || localPortPattern.test(stripped)) {
+    cleanAcc += stripAnsi(completePart);
+    if (loopbackPortPattern.test(cleanAcc) || localPortPattern.test(cleanAcc)) {
       ready = true;
+    }
+    if (cleanAcc.length > 8192) {
+      cleanAcc = cleanAcc.slice(-4096);
     }
     return ready;
   };
@@ -915,6 +1015,7 @@ async function startVitePreviewServer(options: {
   readonly distDir: string;
   readonly port: number;
   readonly timeoutMs?: number;
+  readonly portWaitTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<ViteServerHandle> {
   const timeoutMs = options.timeoutMs ?? 20000;
@@ -926,7 +1027,7 @@ async function startVitePreviewServer(options: {
     throw new Error('Vite preview startup aborted before spawn.');
   }
 
-  await waitForPortFree(options.port, 5000, options.signal);
+  await waitForPortFree(options.port, options.portWaitTimeoutMs ?? 0, options.signal);
 
   if (options.signal?.aborted) {
     throw new Error('Vite preview startup aborted after port availability check.');
@@ -1047,6 +1148,7 @@ export async function startSubpathStaticServer(options: {
   readonly distDir: string;
   readonly subpathPrefix: string;
   readonly port: number;
+  readonly portWaitTimeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<SubpathServerHandle> {
   if (!Number.isSafeInteger(options.port) || options.port < 1024 || options.port > 65535) {
@@ -1060,7 +1162,7 @@ export async function startSubpathStaticServer(options: {
   if (options.signal?.aborted) {
     throw new Error('Subpath static server startup aborted before bind.');
   }
-  await waitForPortFree(options.port, 5000, options.signal);
+  await waitForPortFree(options.port, options.portWaitTimeoutMs ?? 0, options.signal);
   if (options.signal?.aborted) {
     throw new Error('Subpath static server startup aborted after port check.');
   }
@@ -2129,6 +2231,9 @@ async function runScreenshotPass(options: {
       screenshotsDir: tmpShotDir,
       signal: options.signal,
     });
+    if (options.signal?.aborted) {
+      throw new Error('Preview smoke aborted by signal during screenshot pass.');
+    }
     const { summary, canvasNonBlank, digest } = playRes;
 
     if (digest.httpErrors.length > 0) {
@@ -2163,6 +2268,9 @@ async function runScreenshotPass(options: {
       failureReasons.push('Screenshot pass playthrough reported passed=false.');
     }
 
+    if (options.signal?.aborted) {
+      throw new Error('Preview smoke aborted by signal before writing screenshots.');
+    }
     fs.mkdirSync(options.outputDir, { recursive: true });
 
     const { selections, missingReasons } = selectCanonicalScreenshots(
@@ -2173,6 +2281,9 @@ async function runScreenshotPass(options: {
     failureReasons.push(...missingReasons);
 
     for (const picked of selections) {
+      if (options.signal?.aborted) {
+        throw new Error('Preview smoke aborted by signal while writing screenshots.');
+      }
       const destPath = path.join(options.outputDir, picked.filename);
       fs.copyFileSync(picked.sourcePath, destPath);
       if (!fs.existsSync(destPath)) {
@@ -2495,6 +2606,13 @@ export async function runPreviewSmoke(
     if (shotStat !== null && (shotStat.isSymbolicLink() || !shotStat.isDirectory())) {
       throw new Error(
         `Invalid screenshotsDir "${resolvedScreenshotsDir}": path already exists and is not a regular directory.`,
+      );
+    }
+    const canonicalDistDir = resolveCanonicalThroughExistingAncestor(distDir);
+    const canonicalScreenshotsDir = resolveCanonicalThroughExistingAncestor(resolvedScreenshotsDir);
+    if (isSameOrSubpath(canonicalDistDir, canonicalScreenshotsDir)) {
+      throw new Error(
+        `Invalid screenshotsDir "${resolvedScreenshotsDir}": refusing to write screenshots inside distDir "${distDir}".`,
       );
     }
   }
@@ -2963,6 +3081,7 @@ export async function runPreviewSmoke(
       await activeViteDev.stop();
       activeViteDev = null;
       await waitForPortFree(options.port, 5000, abortController.signal);
+      checkAborted('Step 3 dev shutdown');
 
       devParityReport = {
         ok: devFailureReasons.length === 0,
@@ -2974,6 +3093,8 @@ export async function runPreviewSmoke(
         failureReasons: devFailureReasons,
       };
     }
+
+    checkAborted('report finalization');
 
     const measuredHzCandidates = [
       prodRootRun.framePacing.effectiveHz,
@@ -3118,6 +3239,8 @@ function isMainModule(): boolean {
 }
 
 async function runCli(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
+  const wantsJson = rawArgs.includes('--json');
   const cliAbortController = new AbortController();
   let receivedSignal: NodeJS.Signals | null = null;
   const onSigInt = (): void => {
@@ -3132,7 +3255,7 @@ async function runCli(): Promise<void> {
   process.once('SIGTERM', onSigTerm);
 
   try {
-    const options = parsePreviewSmokeArgs(process.argv.slice(2), REPO_ROOT);
+    const options = parsePreviewSmokeArgs(rawArgs, REPO_ROOT);
     if (options.help) {
       process.stdout.write(`${formatPreviewSmokeUsage()}\n`);
       return;
@@ -3148,12 +3271,28 @@ async function runCli(): Promise<void> {
       process.stdout.write(`${formatPreviewSmokeHumanReport(report)}\n`);
     }
 
-    if (!report.ok) {
+    if (receivedSignal === 'SIGTERM') {
+      process.exitCode = 143;
+    } else if (receivedSignal === 'SIGINT') {
+      process.exitCode = 130;
+    } else if (!report.ok) {
       process.exitCode = 1;
     }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`Error: ${message}\n`);
+    if (wantsJson) {
+      const errorPayload: Record<string, unknown> = {
+        ok: false,
+        error: message,
+        errors: [message],
+      };
+      if (receivedSignal !== null) {
+        errorPayload['signal'] = receivedSignal;
+      }
+      process.stdout.write(`${JSON.stringify(errorPayload, null, 2)}\n`);
+    } else {
+      process.stderr.write(`Error: ${message}\n`);
+    }
     if (receivedSignal === 'SIGTERM') {
       process.exitCode = 143;
     } else if (receivedSignal === 'SIGINT') {

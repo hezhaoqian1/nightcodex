@@ -2815,4 +2815,43 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
+
+  it('Commit 7 R1 P1 #1: runReleaseBuild honors AbortSignal cleanly without mutating or recreating outDir after rejection', async () => {
+    const tmpOut = makeTempDir('nightcodex-build-abort-');
+    try {
+      // 1. Pre-aborted signal rejects before touching outDir
+      const sentinelFile = path.join(tmpOut, 'keep.txt');
+      fs.writeFileSync(sentinelFile, 'untouched', 'utf8');
+      const preAc = new AbortController();
+      preAc.abort();
+      await expect(
+        runReleaseBuild(
+          { outDir: tmpOut, verifyReproducible: true, json: false, help: false },
+          REPO_ROOT,
+          preAc.signal,
+        ),
+      ).rejects.toThrow(/aborted/i);
+      expect(fs.existsSync(sentinelFile)).toBe(true);
+
+      // 2. Mid-Pass-1 abort stops before Pass 2 and NEVER recreates deleted outDir after rejection
+      const midAc = new AbortController();
+      const abortTimer = setTimeout(() => midAc.abort(), 60);
+      try {
+        await expect(
+          runReleaseBuild(
+            { outDir: tmpOut, verifyReproducible: true, json: false, help: false },
+            REPO_ROOT,
+            midAc.signal,
+          ),
+        ).rejects.toThrow(/aborted/i);
+      } finally {
+        clearTimeout(abortTimer);
+      }
+      fs.rmSync(tmpOut, { recursive: true, force: true });
+      await new Promise((r) => setTimeout(r, 500));
+      expect(fs.existsSync(tmpOut)).toBe(false);
+    } finally {
+      fs.rmSync(tmpOut, { recursive: true, force: true });
+    }
+  });
 });

@@ -2632,11 +2632,19 @@ export function evaluateBuildBudgets(
   };
 }
 
+function assertBuildNotAborted(signal: AbortSignal | undefined, stage: string): void {
+  if (signal?.aborted) {
+    throw new Error(`Release build aborted by signal (${stage}).`);
+  }
+}
+
 async function executeSingleCleanBuildPass(
   resolvedRepoRoot: string,
   safeOutDir: string,
   ctx: PreparedBuildContext,
+  signal?: AbortSignal,
 ): Promise<ReleaseBuildPassResult> {
+  assertBuildNotAborted(signal, 'before clean outDir');
   fs.rmSync(safeOutDir, { recursive: true, force: true });
   fs.mkdirSync(safeOutDir, { recursive: true });
 
@@ -2667,6 +2675,7 @@ async function executeSingleCleanBuildPass(
     });
   }
   const durationMs = Math.round((performance.now() - startMs) * 100) / 100;
+  assertBuildNotAborted(signal, 'after vite build');
 
   const verification = verifyBuildOutput(safeOutDir);
   if (!verification.ok) {
@@ -2689,6 +2698,7 @@ async function executeSingleCleanBuildPass(
     );
   }
 
+  assertBuildNotAborted(signal, 'before manifest write');
   const manifestContent = `${JSON.stringify(manifest, null, 2)}\n`;
   const manifestBuffer = Buffer.from(manifestContent, 'utf8');
   fs.writeFileSync(path.join(safeOutDir, BUILD_MANIFEST_FILENAME), manifestBuffer);
@@ -2705,11 +2715,13 @@ async function executeSingleCleanBuildPass(
 export async function runSingleCleanBuild(
   repoRoot: string,
   outDir: string,
+  signal?: AbortSignal,
 ): Promise<ReleaseBuildPassResult> {
   const resolvedRepoRoot = path.resolve(repoRoot);
   const safeOutDir = assertSafeOutDir(outDir, resolvedRepoRoot);
+  assertBuildNotAborted(signal, 'before pass config load');
   const ctx = await prepareReleaseBuildContext(resolvedRepoRoot);
-  return executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx);
+  return executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx, signal);
 }
 
 function compareStringArrays(
@@ -2869,12 +2881,14 @@ export function compareBuildPasses(
 export async function runReleaseBuild(
   options: BuildCliOptions,
   repoRoot: string = REPO_ROOT,
+  signal?: AbortSignal,
 ): Promise<ReleaseBuildReport> {
   const resolvedRepoRoot = path.resolve(repoRoot);
   const safeOutDir = assertSafeOutDir(options.outDir, resolvedRepoRoot);
+  assertBuildNotAborted(signal, 'before pass 1 config load');
   const ctx = await prepareReleaseBuildContext(resolvedRepoRoot);
 
-  const pass1 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx);
+  const pass1 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx, signal);
   if (!options.verifyReproducible) {
     return {
       ok: true,
@@ -2888,9 +2902,10 @@ export async function runReleaseBuild(
     };
   }
 
+  assertBuildNotAborted(signal, 'before pass 2 config load');
   // Reload vite.config.ts fresh on Pass 2 so dynamic config values / stateful plugins are re-evaluated independently.
   const ctx2 = await prepareReleaseBuildContext(resolvedRepoRoot);
-  const pass2 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx2);
+  const pass2 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx2, signal);
   const diffSummary = compareBuildPasses(pass1, pass2);
   const reproducible = diffSummary.length === 0;
   const activeBudgets = pass2.budgets ?? pass1.budgets;
