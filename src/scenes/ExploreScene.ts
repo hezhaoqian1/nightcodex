@@ -13263,7 +13263,7 @@ export class ExploreScene extends Phaser.Scene {
             if (battleEv.kind === 'hit' && skillId !== null) {
               const detMeta = SKILL_DETONATE_HIGHLIGHT_META_BY_ID.get(skillId);
               if (detMeta?.offensiveDetonate != null) {
-                if (detMeta.baseDamageHitsBeforeDetonate === 0) {
+                if (detMeta.baseDamageHitsBeforeDetonate === 0 && !detMeta.hasPostDetonateDamage) {
                   tacticalHighlight = 'detonate';
                 } else {
                   const detCastKey = `${exchangeBeat}|${battleEv.sourceId ?? ''}|${battleEv.targetId ?? ''}|${skillId}`;
@@ -13273,7 +13273,10 @@ export class ExploreScene extends Phaser.Scene {
                   if (seenHybridHits > detMeta.baseDamageHitsBeforeDetonate) {
                     if (!detMeta.hasPostDetonateDamage) {
                       tacticalHighlight = 'detonate';
-                    } else if (prevBattleView !== null) {
+                    } else if (
+                      seenHybridHits === detMeta.baseDamageHitsBeforeDetonate + 1 &&
+                      prevBattleView !== null
+                    ) {
                       const ownerUid =
                         detMeta.offensiveDetonate.from === 'self'
                           ? battleEv.sourceId
@@ -13303,24 +13306,60 @@ export class ExploreScene extends Phaser.Scene {
               }
               if (
                 tacticalHighlight === undefined &&
-                prevBattleView !== null &&
                 battleEv.effectiveness === 'advantage' &&
                 battleEv.targetId !== null
               ) {
-                const preTargetUnit =
-                  prevBattleView.foes.find(
-                    (u) => u != null && u.instanceId === battleEv.targetId,
-                  ) ??
-                  prevBattleView.allies.find(
-                    (u) => u != null && u.instanceId === battleEv.targetId,
-                  );
-                if (
-                  preTargetUnit !== undefined &&
-                  Array.isArray(preTargetUnit.statuses) &&
-                  preTargetUnit.statuses.some(
-                    (s) => s != null && s.id === 'vulnerable' && s.stacks > 0,
-                  )
-                ) {
+                let hadVulnerableBeforeHit = false;
+                if (prevBattleView !== null) {
+                  const preTargetUnit =
+                    prevBattleView.foes.find(
+                      (u) => u != null && u.instanceId === battleEv.targetId,
+                    ) ??
+                    prevBattleView.allies.find(
+                      (u) => u != null && u.instanceId === battleEv.targetId,
+                    );
+                  hadVulnerableBeforeHit =
+                    preTargetUnit !== undefined &&
+                    Array.isArray(preTargetUnit.statuses) &&
+                    preTargetUnit.statuses.some(
+                      (s) => s != null && s.id === 'vulnerable' && s.stacks > 0,
+                    );
+                }
+                if (simIdx > 0) {
+                  const scanEnd = Math.min(simIdx, state.lastEvents.length);
+                  for (let j = 0; j < scanEnd; j += 1) {
+                    const priorEv = state.lastEvents[j];
+                    if (priorEv == null) continue;
+                    if (
+                      priorEv.type === 'boss_phase_changed' &&
+                      priorEv.bossUid === battleEv.targetId
+                    ) {
+                      const prevSimEv = j > 0 ? state.lastEvents[j - 1] : undefined;
+                      const preservedBySameActionInterrupt =
+                        prevSimEv != null &&
+                        prevSimEv.type === 'boss_charge_interrupted' &&
+                        prevSimEv.bossUid === battleEv.targetId &&
+                        prevSimEv.vulnerableApplied > 0;
+                      if (!preservedBySameActionInterrupt) {
+                        hadVulnerableBeforeHit = false;
+                      }
+                    } else if (
+                      priorEv.type === 'status_applied' &&
+                      priorEv.targetUid === battleEv.targetId &&
+                      priorEv.statusId === 'vulnerable' &&
+                      priorEv.stacks > 0
+                    ) {
+                      hadVulnerableBeforeHit = true;
+                    } else if (
+                      priorEv.type === 'boss_charge_interrupted' &&
+                      priorEv.bossUid === battleEv.targetId &&
+                      priorEv.vulnerableApplied > 0
+                    ) {
+                      hadVulnerableBeforeHit = true;
+                    }
+                  }
+                }
+                if (hadVulnerableBeforeHit) {
                   tacticalHighlight = 'exploit';
                 }
               }
@@ -13526,16 +13565,15 @@ export class ExploreScene extends Phaser.Scene {
             utilDamagedOrBrokenUids.add(ev.targetId);
           }
         }
-        const bossShieldSuppressedUids = new Set<string>();
+        const bossShieldGainSuppressedUids = new Set<string>();
         for (let i = 0; i < state.lastEvents.length; i += 1) {
           const ev = state.lastEvents[i];
           if (
             ev != null &&
-            (ev.type === 'boss_phase_changed' ||
-              ev.type === 'boss_charge_started' ||
-              ev.type === 'boss_charge_interrupted')
+            (ev.type === 'boss_phase_changed' || ev.type === 'boss_charge_started') &&
+            ev.shieldGained > 0
           ) {
-            bossShieldSuppressedUids.add(ev.bossUid);
+            bossShieldGainSuppressedUids.add(ev.bossUid);
           }
         }
         const prevUnitsById = new Map<string, (typeof prevBattleView.allies)[number]>();
@@ -13571,7 +13609,7 @@ export class ExploreScene extends Phaser.Scene {
           let unitStaggerMs =
             prevStatusDelay !== undefined ? Math.min(800, prevStatusDelay + 110) : 0;
           const deltaShield = safeInt(nextUnit.shield, 0) - safeInt(prevUnit.shield, 0);
-          if (deltaShield > 0 && !bossShieldSuppressedUids.has(nextUnit.instanceId)) {
+          if (deltaShield > 0 && !bossShieldGainSuppressedUids.has(nextUnit.instanceId)) {
             ensureBeginTurnStepForUtility();
             this.vfx.trigger(
               {
@@ -13592,11 +13630,7 @@ export class ExploreScene extends Phaser.Scene {
             unitStaggerMs = Math.min(800, unitStaggerMs + 110);
             synthesizedUtility = true;
             if (firstUtilityElement === undefined) firstUtilityElement = nextUnit.element;
-          } else if (
-            deltaShield < 0 &&
-            !utilDamagedOrBrokenUids.has(nextUnit.instanceId) &&
-            !bossShieldSuppressedUids.has(nextUnit.instanceId)
-          ) {
+          } else if (deltaShield < 0 && !utilDamagedOrBrokenUids.has(nextUnit.instanceId)) {
             ensureBeginTurnStepForUtility();
             const stripped = -deltaShield;
             this.vfx.trigger(

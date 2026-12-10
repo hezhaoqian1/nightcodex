@@ -702,4 +702,243 @@ describe('Phase 1 Slice 1B — ExploreScene Battle Feel & Utility Feedback', () 
     expect(sfxSpy.mock.calls[0]?.[0]?.isCrit).toBe(false);
     expect(sfxSpy.mock.calls[1]?.[0]?.isCrit).toBe(true);
   });
+
+  it('11. [Audit f2c73365 P1-1/P1-3] detects mid-turn vulnerable exploits without post-hit false positives, and preserves boss interrupt strip/shield callouts while suppressing boss phase shield gain', () => {
+    // 11a-i: Foe starts with vulnerable=0; uni_root_crack applies status_applied(vulnerable) at simIdx=1 before advantage hit at simIdx=2
+    const sceneA = createScene();
+    const vfxSpyA = vi.spyOn(sceneA.vfx, 'trigger');
+    const sfxSpyA = vi.spyOn(sceneA.audio, 'playElementalCombatSfx');
+
+    const ally = makeUnit({ instanceId: 'ally_1', element: 'water', isActive: true });
+    const cleanFoe = makeUnit({ instanceId: 'foe_1', element: 'fire', isActive: true, statuses: [] });
+    const vulnFoeAfter = makeUnit({
+      instanceId: 'foe_1',
+      element: 'fire',
+      isActive: true,
+      statuses: [{ id: 'vulnerable', shortLabel: '易伤', stacks: 2, duration: 2, tone: 'debuff' }],
+    });
+    const midTurnVulnEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 10, effectiveness: 'advantage', label: '10' },
+      { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 45, effectiveness: 'advantage', label: '45' },
+    ];
+    const midTurnVulnSim: SimEvent[] = [
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'uni_root_crack', damage: 10 } as unknown as SimEvent,
+      { type: 'status_applied', targetUid: 'foe_1', statusId: 'vulnerable', stacks: 2 } as unknown as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'basic_strike', damage: 45 } as unknown as SimEvent,
+    ];
+    sceneA.triggerFeedbackForStep(
+      makeBattleRunState(midTurnVulnSim),
+      makeVm(makeBattleView({ allies: [ally], foes: [vulnFoeAfter], recentEvents: midTurnVulnEvents })),
+      makeBattleView({ allies: [ally], foes: [cleanFoe] }),
+    );
+    expect((vfxSpyA.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect(sfxSpyA.mock.calls[0]?.[0]?.isCrit).toBe(false);
+    expect((vfxSpyA.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('exploit');
+    expect(sfxSpyA.mock.calls[1]?.[0]?.isCrit).toBe(true);
+
+    // 11a-ii: Boss starts with vulnerable=0; boss_charge_interrupted(vulnerableApplied: 2) at simIdx=0 enables exploit at simIdx=1,
+    // while a subsequent non-interrupt boss_phase_changed at simIdx=2 cleanses vulnerable before simIdx=3
+    const sceneB = createScene();
+    const vfxSpyB = vi.spyOn(sceneB.vfx, 'trigger');
+    const sfxSpyB = vi.spyOn(sceneB.audio, 'playElementalCombatSfx');
+    const cleanBoss = makeUnit({
+      instanceId: 'boss_1',
+      name: '渊蚀主',
+      element: 'fire',
+      isActive: true,
+      isBoss: true,
+      hp: 260,
+      maxHp: 300,
+      statuses: [],
+    });
+    const bossExploitEvents: BattleEventView[] = [
+      { id: 'sim_12_1', kind: 'hit', sourceId: 'ally_1', targetId: 'boss_1', value: 48, effectiveness: 'advantage', label: '48' },
+      { id: 'sim_12_3', kind: 'hit', sourceId: 'ally_1', targetId: 'boss_1', value: 30, effectiveness: 'advantage', label: '30' },
+    ];
+    const bossExploitSim: SimEvent[] = [
+      {
+        type: 'boss_charge_interrupted',
+        bossUid: 'boss_1',
+        ultimateId: 'abyss_deluge',
+        reason: 'shield_break',
+        selfDamage: 35,
+        weaknessApplied: 2,
+        vulnerableApplied: 2,
+      } as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'boss_1', skillId: 'basic_strike', damage: 48 } as unknown as SimEvent,
+      {
+        type: 'boss_phase_changed',
+        bossUid: 'boss_1',
+        archetypeId: 'f3_abyss',
+        fromPhase: 1,
+        toPhase: 2,
+        shieldGained: 50,
+        spdDelta: 2,
+      } as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'boss_1', skillId: 'basic_strike', damage: 30 } as unknown as SimEvent,
+    ];
+    sceneB.triggerFeedbackForStep(
+      makeBattleRunState(bossExploitSim),
+      makeVm(makeBattleView({ allies: [ally], foes: [{ ...cleanBoss, hp: 147, shield: 50 }], recentEvents: bossExploitEvents })),
+      makeBattleView({ allies: [ally], foes: [cleanBoss] }),
+    );
+    expect((vfxSpyB.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('exploit');
+    expect(sfxSpyB.mock.calls[0]?.[0]?.isCrit).toBe(true);
+    expect((vfxSpyB.mock.calls[1]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect(sfxSpyB.mock.calls[1]?.[0]?.isCrit).toBe(false);
+
+    // 11a-iii: Same-action boss_charge_interrupted immediately followed by boss_phase_changed preserves interrupt vulnerable
+    const sceneC = createScene();
+    const vfxSpyC = vi.spyOn(sceneC.vfx, 'trigger');
+    const sfxSpyC = vi.spyOn(sceneC.audio, 'playElementalCombatSfx');
+    const preservedEvents: BattleEventView[] = [
+      { id: 'sim_12_2', kind: 'hit', sourceId: 'ally_1', targetId: 'boss_1', value: 52, effectiveness: 'advantage', label: '52' },
+    ];
+    const preservedSim: SimEvent[] = [
+      {
+        type: 'boss_charge_interrupted',
+        bossUid: 'boss_1',
+        ultimateId: 'abyss_deluge',
+        reason: 'shield_break',
+        selfDamage: 35,
+        weaknessApplied: 2,
+        vulnerableApplied: 2,
+      } as SimEvent,
+      {
+        type: 'boss_phase_changed',
+        bossUid: 'boss_1',
+        archetypeId: 'f3_abyss',
+        fromPhase: 1,
+        toPhase: 2,
+        shieldGained: 50,
+        spdDelta: 2,
+      } as SimEvent,
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'boss_1', skillId: 'basic_strike', damage: 52 } as unknown as SimEvent,
+    ];
+    sceneC.triggerFeedbackForStep(
+      makeBattleRunState(preservedSim),
+      makeVm(makeBattleView({ allies: [ally], foes: [{ ...cleanBoss, hp: 140, shield: 50 }], recentEvents: preservedEvents })),
+      makeBattleView({ allies: [ally], foes: [cleanBoss] }),
+    );
+    expect((vfxSpyC.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBe('exploit');
+    expect(sfxSpyC.mock.calls[0]?.[0]?.isCrit).toBe(true);
+
+    // 11a-iv: echo_spark_in applies vulnerable at simIdx+1 (AFTER its own hit at simIdx=0) -> MUST remain undefined / isCrit=false
+    const sceneD = createScene();
+    const vfxSpyD = vi.spyOn(sceneD.vfx, 'trigger');
+    const sfxSpyD = vi.spyOn(sceneD.audio, 'playElementalCombatSfx');
+    const sparkEvents: BattleEventView[] = [
+      { id: 'sim_12_0', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 12, effectiveness: 'advantage', label: '12' },
+    ];
+    const sparkSim: SimEvent[] = [
+      { type: 'attack_resolved', actorUid: 'ally_1', targetUid: 'foe_1', skillId: 'echo_spark_in', damage: 12 } as unknown as SimEvent,
+      { type: 'status_applied', targetUid: 'foe_1', statusId: 'vulnerable', stacks: 2 } as unknown as SimEvent,
+    ];
+    sceneD.triggerFeedbackForStep(
+      makeBattleRunState(sparkSim),
+      makeVm(makeBattleView({ allies: [ally], foes: [vulnFoeAfter], recentEvents: sparkEvents })),
+      makeBattleView({ allies: [ally], foes: [cleanFoe] }),
+    );
+    expect((vfxSpyD.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect(sfxSpyD.mock.calls[0]?.[0]?.isCrit).toBe(false);
+    vfxSpyD.mockClear();
+    sfxSpyD.mockClear();
+    sceneD.triggerFeedbackForStep(
+      makeBattleRunState(sparkSim),
+      makeVm(makeBattleView({ allies: [ally], foes: [vulnFoeAfter], recentEvents: sparkEvents })),
+      null,
+    );
+    expect((vfxSpyD.mock.calls[0]?.[1] as VfxTriggerContext | undefined)?.tacticalHighlight).toBeUndefined();
+    expect(sfxSpyD.mock.calls[0]?.[0]?.isCrit).toBe(false);
+
+    // 11b-i: boss_charge_interrupted + partial strip (shield 30 -> 20, recentEvents: []) MUST emit 剥盾 -10
+    const stripScene = createScene();
+    const boss30 = makeUnit({
+      instanceId: 'boss_1',
+      name: '渊蚀主',
+      element: 'water',
+      isActive: true,
+      isBoss: true,
+      hp: 220,
+      maxHp: 300,
+      shield: 30,
+    });
+    const interruptOnlySim: SimEvent[] = [
+      {
+        type: 'boss_charge_interrupted',
+        bossUid: 'boss_1',
+        ultimateId: 'abyss_deluge',
+        reason: 'charge_lock',
+        selfDamage: 30,
+        weaknessApplied: 1,
+        vulnerableApplied: 2,
+      } as SimEvent,
+    ];
+    stripScene.triggerFeedbackForStep(
+      makeBattleRunState(interruptOnlySim),
+      makeVm(makeBattleView({ allies: [ally], foes: [{ ...boss30, shield: 20 }], recentEvents: [] })),
+      makeBattleView({ allies: [ally], foes: [boss30] }),
+    );
+    const stripCallouts = (
+      stripScene.vfx as unknown as { callouts: Array<{ text: string; color: string }> }
+    ).callouts;
+    expect(stripCallouts.some((c) => c.text === '剥盾 -10' && c.color === PALETTE.amberPrimary)).toBe(true);
+
+    // 11b-ii: boss_charge_interrupted + self shield gain (shield 0 -> 15, recentEvents: []) MUST emit 盾+15
+    const gainScene = createScene();
+    const boss0 = { ...boss30, shield: 0 };
+    gainScene.triggerFeedbackForStep(
+      makeBattleRunState(interruptOnlySim),
+      makeVm(makeBattleView({ allies: [ally], foes: [{ ...boss0, shield: 15 }], recentEvents: [] })),
+      makeBattleView({ allies: [ally], foes: [boss0] }),
+    );
+    const gainCallouts = (
+      gainScene.vfx as unknown as { callouts: Array<{ text: string; color: string }> }
+    ).callouts;
+    expect(gainCallouts.some((c) => c.text === '盾+15' && c.color === PALETTE.jadeBright)).toBe(true);
+
+    // 11b-iii: boss_phase_changed(shieldGained: 84) still suppresses duplicate 盾+84,
+    // while boss_charge_started(shieldGained: 30) NEVER suppresses negative deltaShield (剥盾 -10)
+    const phaseScene = createScene();
+    phaseScene.triggerFeedbackForStep(
+      makeBattleRunState([
+        {
+          type: 'boss_phase_changed',
+          bossUid: 'boss_1',
+          archetypeId: 'f3_abyss',
+          fromPhase: 1,
+          toPhase: 2,
+          shieldGained: 84,
+          spdDelta: 2,
+        } as SimEvent,
+      ]),
+      makeVm(makeBattleView({ allies: [ally], foes: [{ ...boss0, shield: 84 }], recentEvents: [] })),
+      makeBattleView({ allies: [ally], foes: [boss0] }),
+    );
+    const phaseCallouts = (
+      phaseScene.vfx as unknown as { callouts: Array<{ text: string }> }
+    ).callouts;
+    expect(phaseCallouts.some((c) => c.text === '盾+84')).toBe(false);
+
+    const chargeStripScene = createScene();
+    chargeStripScene.triggerFeedbackForStep(
+      makeBattleRunState([
+        {
+          type: 'boss_charge_started',
+          bossUid: 'boss_1',
+          ultimateId: 'abyss_deluge',
+          element: 'water',
+          remainingTurns: 2,
+          shieldGained: 30,
+          interruptKinds: ['shield_break'],
+        } as SimEvent,
+      ]),
+      makeVm(makeBattleView({ allies: [ally], foes: [{ ...boss30, shield: 20 }], recentEvents: [] })),
+      makeBattleView({ allies: [ally], foes: [boss30] }),
+    );
+    const chargeStripCallouts = (
+      chargeStripScene.vfx as unknown as { callouts: Array<{ text: string; color: string }> }
+    ).callouts;
+    expect(chargeStripCallouts.some((c) => c.text === '剥盾 -10' && c.color === PALETTE.amberPrimary)).toBe(true);
+  });
 });
