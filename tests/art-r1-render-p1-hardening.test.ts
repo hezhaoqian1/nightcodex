@@ -69,7 +69,7 @@ interface MockCanvasOptions {
   readonly restoreCompositeOp?: boolean;
   readonly throwOnDrawImage?: boolean;
   readonly throwOnRadialGradientAfter?: number;
-  readonly throwRadialGradientWhenCompositeOp?: GlobalCompositeOperation;
+  readonly throwArcWhenCompositeOp?: GlobalCompositeOperation;
 }
 
 interface RecordingMock {
@@ -212,6 +212,12 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
     },
     bezierCurveTo: noop,
     arc: () => {
+      if (
+        options.throwArcWhenCompositeOp !== undefined &&
+        globalCompositeOperation === options.throwArcWhenCompositeOp
+      ) {
+        throw new Error(`arc failed while ${globalCompositeOperation}`);
+      }
       if (options.throwOnArc) {
         throw new Error('arc unsupported');
       }
@@ -275,12 +281,6 @@ function createRecordingMock(options: MockCanvasOptions = {}): RecordingMock {
   if (!options.omitCreateRadialGradient) {
     raw.createRadialGradient = () => {
       radialGradientCalls += 1;
-      if (
-        options.throwRadialGradientWhenCompositeOp !== undefined &&
-        globalCompositeOperation === options.throwRadialGradientWhenCompositeOp
-      ) {
-        throw new Error(`createRadialGradient failed while ${globalCompositeOperation}`);
-      }
       if (
         options.throwOnRadialGradientAfter !== undefined &&
         radialGradientCalls >= options.throwOnRadialGradientAfter
@@ -1526,13 +1526,13 @@ describe('Track 4 — Live Render P1/P2 Hardening', () => {
       const throwRec = createRecordingMock({
         initialCompositeOp: 'screen',
         restoreCompositeOp: false,
-        throwRadialGradientWhenCompositeOp: 'lighter',
+        throwArcWhenCompositeOp: 'lighter',
       });
       const prevDoc = (globalThis as { document?: unknown }).document;
       delete (globalThis as { document?: unknown }).document;
       try {
         expect(() => drawDungeonViewport(throwRec.ctx, f1, 640, 480, 0.25)).toThrow(
-          'createRadialGradient failed while lighter',
+          'arc failed while lighter',
         );
         expect(throwRec.getCompositeOpHistory()).toContain('lighter');
         expect(throwRec.ctx.globalCompositeOperation).toBe('screen');

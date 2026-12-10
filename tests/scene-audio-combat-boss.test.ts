@@ -2561,4 +2561,104 @@ describe('Wave 2A [5] — Partial audio stubs & R74 null/malformed input guards'
       scene.dispose();
     }
   });
+
+  it('R8 #1 (P1): Floor-5 boss_defeated and boss_charge_interrupted invoke 0.35 deep climax voice BEFORE 0.50 paired cue so AUD5-1 preserves full 0.35 deep ambience duck', () => {
+    const scene = createBootedScene();
+    try {
+      const callOrder: string[] = [];
+      vi.spyOn(scene.audio, 'playVictoryFanfare').mockImplementation(() => {
+        callOrder.push('playVictoryFanfare');
+        return true;
+      });
+      vi.spyOn(scene.audio, 'playBossInterruptPayoffSfx').mockImplementation(() => {
+        callOrder.push('playBossInterruptPayoffSfx');
+        return true;
+      });
+      vi.spyOn(scene.audio, 'playCue').mockImplementation((cue) => {
+        callOrder.push(`playCue:${cue}`);
+        return true;
+      });
+      const runBase = makeRunBase(8801);
+      const bossBattle = makeBattleView({
+        foes: [
+          makeUnit({
+            instanceId: 'boss_0',
+            speciesId: 'f5_abyss_fume',
+            element: 'water',
+            side: 'foe',
+            hp: 40,
+            maxHp: 200,
+            isBoss: true,
+          }),
+        ],
+        recentEvents: [],
+      });
+
+      // 1. boss_charge_interrupted: playBossInterruptPayoffSfx (0.35 deep duck) MUST fire BEFORE playCue('shield-break') (0.50 duck)
+      callOrder.length = 0;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 90,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'battle',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'boss_charge_interrupted',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_fume_cataclysm',
+              reason: 'min_weakness',
+              selfDamage: 12,
+              weaknessApplied: 1,
+              vulnerableApplied: 2,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: bossBattle },
+        bossBattle,
+      );
+      const payoffIdx = callOrder.indexOf('playBossInterruptPayoffSfx');
+      const sbIdx = callOrder.indexOf('playCue:shield-break');
+      expect(payoffIdx).toBeGreaterThanOrEqual(0);
+      expect(sbIdx).toBeGreaterThanOrEqual(0);
+      expect(payoffIdx).toBeLessThan(sbIdx);
+
+      // 2. Floor-5 boss_defeated: playVictoryFanfare (0.35 deep duck) MUST fire BEFORE playCue('unlock-chime') (0.50 duck)
+      callOrder.length = 0;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 91,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'victory',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'boss_defeated',
+              bossUid: 'boss_0',
+              archetypeId: 'f5_abyss_fume',
+              floor: 5,
+              finalPhase: 3,
+              outcome: 'slain',
+              partyHealAmount: 0,
+              relicRewardGranted: false,
+            },
+            { type: 'phase_changed', from: 'battle', to: 'victory' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'victory', battle: null },
+        bossBattle,
+      );
+      const fanfareIdx = callOrder.indexOf('playVictoryFanfare');
+      const chimeIdx = callOrder.indexOf('playCue:unlock-chime');
+      expect(fanfareIdx).toBeGreaterThanOrEqual(0);
+      expect(chimeIdx).toBeGreaterThanOrEqual(0);
+      expect(fanfareIdx).toBeLessThan(chimeIdx);
+    } finally {
+      scene.dispose();
+    }
+  });
 });

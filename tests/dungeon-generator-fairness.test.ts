@@ -695,8 +695,16 @@ describe('dungeon generator fairness & safety regressions (audit 143d2654)', () 
           }
         }
 
-        // Verify actual runtime alertEncountersNear oracle for external guards
-        const alertRes = alertEncountersNear(floor, vault.pos, vault.alertRadius);
+        // Verify actual runtime alertEncountersNear oracle for external guards.
+        // Legacy (`useFloorProfile: false`) Step 10 deliberately omits `vaultChaseContexts`
+        // to preserve bit-identical `LEGACY_HASH_50` parity, so only profiled floors enforce
+        // trap-free Vault guard corridors; static-POI blocking stays enabled for both modes.
+        const alertRes = alertEncountersNear(
+          floor,
+          vault.pos,
+          vault.alertRadius,
+          useFloorProfile ? undefined : { avoidTraps: false },
+        );
         const alertedExternal = alertRes.alertedIds.filter((id) => {
           const enc = floor.encounters.find((e) => e.id === id);
           return enc !== undefined && !pointInRoom(enc.pos, vaultRoom);

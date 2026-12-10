@@ -652,4 +652,303 @@ describe('R14 Track C: [R84-3] Minimal Stub Guard, Frame-0 Warmup Pass Split, Ou
       ).toBeLessThan(12);
     }
   });
+
+  it('7. [@mon-core R89-2a][P1]: measurePx catches throwing ctx.measureText and falls back to CJK estimate across all bossStage render entrypoints', () => {
+    const rec = createRecordingCanvasCtx();
+    const throwingRaw = rec.ctx as unknown as Record<string, unknown>;
+    throwingRaw['measureText'] = () => {
+      throw new Error('hostile measureText stub');
+    };
+    const view = makeSampleBossHudView();
+
+    expect(() => drawBossHudBar(rec.ctx, view, 0.5, false, VIEWPORT.width)).not.toThrow();
+    expect(() =>
+      drawBossEntranceWarning(rec.ctx, 'f5_abyss_fume', 0.5, false, VIEWPORT.width, VIEWPORT.height, 1),
+    ).not.toThrow();
+    const dir = new BossStageDirector({ reducedMotion: false });
+    dir.triggerPhaseChange({
+      fromPhase: 1,
+      toPhase: 2,
+      phaseTitle: '浊潮返噬',
+      detailTag: '护盾 +40 · 速度 +2',
+      bossPos: BATTLE_STAGE_SLOTS.foeFront,
+      viewportWidth: VIEWPORT.width,
+      viewportHeight: VIEWPORT.height,
+      seed: 1,
+    });
+    dir.update(120);
+    expect(() => dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height)).not.toThrow();
+    expect(() =>
+      bossStageModule.prewarmBossStageGraphics(rec.ctx, VIEWPORT.width, VIEWPORT.height),
+    ).not.toThrow();
+    expect(rec.texts.some((t) => t.includes('双瘴渊主'))).toBe(true);
+    expect(rec.texts.some((t) => t.includes('浊潮返噬'))).toBe(true);
+  });
+
+  it('8. [@mon-fx FX-R25-P1-1-bossStage][P1]: live setReducedMotion(true) / setReducedStimulus(true) clamps pending unleash.delayMs to 160ms / 280ms to match rescheduled audio', () => {
+    const dirRm = new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+    dirRm.triggerUltimateUnleashed({
+      archetypeId: 'f5_abyss_fume',
+      ultimateId: 'abyss_fume_cataclysm',
+      element: 'wood',
+      totalDamage: 64,
+      targetsHit: 3,
+      targetRow: 'all',
+      delayMs: 700,
+    });
+    dirRm.update(50);
+    dirRm.setReducedMotion(true);
+    // Clamped to ageMs(50) + 160 = 210ms; advancing 165ms reaches 215ms -> unleash banner must now draw
+    dirRm.update(165);
+    const recRm = createRecordingCanvasCtx();
+    dirRm.drawOverlay(recRm.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(
+      recRm.texts.some((t) => t.includes('破晓毒渊')),
+      'setReducedMotion(true) must clamp pending unleash.delayMs to <= ageMs + 160ms',
+    ).toBe(true);
+
+    const dirRs = new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+    dirRs.triggerUltimateUnleashed({
+      archetypeId: 'f5_abyss_fume',
+      ultimateId: 'abyss_fume_cataclysm',
+      element: 'wood',
+      totalDamage: 64,
+      targetsHit: 3,
+      targetRow: 'all',
+      delayMs: 700,
+    });
+    dirRs.update(50);
+    dirRs.setReducedStimulus(true);
+    // Clamped to ageMs(50) + 280 = 330ms; at +200ms (250ms) still pending, by +285ms (335ms) must render
+    dirRs.update(200);
+    const recRsEarly = createRecordingCanvasCtx();
+    dirRs.drawOverlay(recRsEarly.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(recRsEarly.texts.some((t) => t.includes('破晓毒渊'))).toBe(false);
+    dirRs.update(85);
+    const recRsLate = createRecordingCanvasCtx();
+    dirRs.drawOverlay(recRsLate.ctx, VIEWPORT.width, VIEWPORT.height);
+    expect(
+      recRsLate.texts.some((t) => t.includes('破晓毒渊')),
+      'setReducedStimulus(true) must clamp pending unleash.delayMs to <= ageMs + 280ms',
+    ).toBe(true);
+  });
+
+  it('9. [Visual QA 9a12a6b2]: same-turn P1->P2->P3 coalesces visual banners immediately on first phase beat so superseded Phase II 改惧土 never contradicts Phase III 惧金 HUD', () => {
+    const base = createRun(77, {
+      starterParty: [{ speciesId: 'echo_well' }, { speciesId: 'echo_chime' }, { speciesId: 'corrode_mercury' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+    });
+    const m0 = base.party.members[0]!;
+    const bossUid = 'boss_f5_double_phase_visual';
+    const battleView: BattleView = {
+      turn: 2,
+      isBoss: true,
+      allies: [
+        {
+          instanceId: m0.uid,
+          speciesId: m0.speciesId,
+          name: '井鸣兽',
+          clan: m0.clan,
+          element: m0.element,
+          side: 'ally',
+          row: 'front',
+          isActive: true,
+          isBoss: false,
+          hp: m0.hp,
+          maxHp: m0.maxHp,
+          shield: 0,
+          spd: m0.spd,
+          charge: 1,
+          maxCharge: 4,
+          weakness: 0,
+          hostility: 0,
+          affixes: [],
+          statuses: [],
+        },
+      ],
+      foes: [
+        {
+          instanceId: bossUid,
+          speciesId: 'corrode_fume',
+          name: '瘴蚀兽',
+          clan: 'corrode',
+          element: 'wood',
+          side: 'foe',
+          row: 'front',
+          isActive: true,
+          isBoss: true,
+          hp: 26,
+          maxHp: 59,
+          shield: 68,
+          spd: 14,
+          charge: 1,
+          maxCharge: 4,
+          weakness: 0,
+          hostility: 35,
+          affixes: [],
+          statuses: [],
+        },
+      ],
+      binding: null,
+      canFlee: false,
+      enemyIntents: [],
+      recentEvents: [
+        {
+          id: 'sim_10_0',
+          kind: 'hit',
+          sourceId: m0.uid,
+          targetId: bossUid,
+          value: 18,
+          effectiveness: 'advantage',
+          label: '18',
+        },
+      ],
+      bossStage: makeSampleBossHudView(),
+    };
+    const doublePhaseState: RunState = {
+      ...base,
+      tick: 10,
+      floor: 5,
+      phase: 'battle',
+      lastEvents: [
+        {
+          type: 'attack_resolved',
+          actorUid: m0.uid,
+          targetUid: bossUid,
+          skillId: 'echo_ripple',
+          damage: 18,
+          relation: 'advantage',
+          isCrit: false,
+          blockedByShield: 6,
+        },
+        {
+          type: 'boss_phase_changed',
+          bossUid,
+          archetypeId: 'f5_abyss_fume',
+          fromPhase: 1,
+          toPhase: 2,
+          shieldGained: 40,
+          spdDelta: 2,
+        },
+        {
+          type: 'boss_element_shifted',
+          bossUid,
+          fromElement: 'fire',
+          toElement: 'water',
+          phase: 2,
+        },
+        {
+          type: 'boss_phase_changed',
+          bossUid,
+          archetypeId: 'f5_abyss_fume',
+          fromPhase: 2,
+          toPhase: 3,
+          shieldGained: 24,
+          spdDelta: 2,
+        },
+        {
+          type: 'boss_element_shifted',
+          bossUid,
+          fromElement: 'water',
+          toElement: 'wood',
+          phase: 3,
+        },
+      ],
+    };
+
+    const scene = new ExploreScene() as unknown as {
+      currentVm: { phase: 'battle'; battle: BattleView };
+      bossStageDirector: BossStageDirector;
+      triggerFeedbackForStep(s: RunState, vm: unknown, prevBattle: BattleView | null, flush?: boolean): void;
+      update(t: number, dt: number): void;
+      dispose(): void;
+    };
+    try {
+      scene.currentVm = { phase: 'battle', battle: battleView };
+      scene.triggerFeedbackForStep(doublePhaseState, scene.currentVm, battleView, false);
+      // Advance 250ms (past first phase beat ~200ms, BEFORE the 260ms audio stagger completes at ~460ms)
+      for (let i = 1; i <= 5; i += 1) {
+        scene.update(1000 + i * 50, 50);
+      }
+      const rec = createRecordingCanvasCtx();
+      scene.bossStageDirector.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+      const joined = rec.texts.join('\n');
+      expect(joined, 'Must immediately show coalesced Phase II/III headline on first phase beat').toContain('连破二/三阶');
+      expect(joined, 'Must immediately show chained 火→水→木（改惧金） on first phase beat').toContain('五行转相 · 火→水→木（改惧金）');
+      expect(joined, 'Must NOT flash superseded Phase II 浊潮返噬 beneath Phase III HUD').not.toContain('浊潮返噬');
+      expect(joined, 'Must NOT flash superseded 改惧土 beneath Phase III 惧金 HUD').not.toContain('改惧土');
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('10. [Audit cbb999eb #4][P2]: drawBossHudBar compacts 再施弱触发(已N/M) to 再施弱 on narrow/multi-route charge strips', () => {
+    const base = makeSampleBossHudView();
+    const kilnView: BossStageHudView = {
+      ...base,
+      archetypeId: 'f3_kiln',
+      bossName: '窑烬兽',
+      bossTitle: '古窑残主 · 窑烬兽',
+      element: 'fire',
+      phase: 2,
+      maxPhases: 2,
+      weakness: 2,
+      charge: {
+        ultimateId: 'kiln_inferno',
+        ultimateName: '窑烬焚坛',
+        element: 'fire',
+        remainingTurns: 2,
+        interruptLabel: '任一打断：水行命中 或 再施弱触发(已2/2) 或 施加封能',
+        targetSummary: '全阵',
+        estimatedPower: 48,
+        pierceShield: true,
+        targetRow: 'all',
+      },
+    };
+    // Desktop 1280px preserves 再施弱触发(已2/2) while it fits inside maxPillW (matching R68-B2 contract)
+    const recDesktop = createRecordingCanvasCtx();
+    drawBossHudBar(recDesktop.ctx, kilnView, 0.5, false, 1280);
+    expect(recDesktop.texts.some((t) => t.includes('再施弱触发(已2/2)'))).toBe(true);
+
+    // Narrow 800px viewport overflows Stage-1 compact width -> steps down cleanly to 再施弱 without squashing
+    const recNarrow = createRecordingCanvasCtx();
+    drawBossHudBar(recNarrow.ctx, kilnView, 0.5, false, 800);
+    const pill = recNarrow.texts.find((t) => t.startsWith('任一断：'));
+    expect(pill, `Expected ultra-compact multi-route pill in ${JSON.stringify(recNarrow.texts)}`).toBeDefined();
+    expect(pill).toContain('再施弱');
+    expect(pill).not.toContain('再施弱触发(已2/2)');
+  });
+
+  it('11. [Audit cbb999eb #5a][P2]: BossStageDirector.triggerUltimateUnleashed resolves Phase 2/3 ultimate names via phase/element instead of hardcoding Phase 1 and avoids back-snipe reticles on Phase 2/3 AoE', () => {
+    const dir = new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+    dir.triggerUltimateUnleashed({
+      archetypeId: 'f5_abyss_fume',
+      ultimateId: 'abyss_fume_cataclysm',
+      element: 'wood',
+      totalDamage: 52,
+      targetsHit: 1,
+    });
+    dir.update(120);
+    const rec = createRecordingCanvasCtx();
+    dir.drawOverlay(rec.ctx, VIEWPORT.width, VIEWPORT.height);
+    const joined = rec.texts.join('\n');
+    expect(joined, 'Wood-element f5_abyss_fume ultimate must resolve Phase 3 「破晓毒渊」, not Phase 1 「双瘴狙渊」').toContain('破晓毒渊');
+    expect(joined).not.toContain('双瘴狙渊');
+    // Verify f5_warden_brazier Earth element resolves Phase 3 「破晓熔灾」, not Phase 1 「熔铜镇压」
+    const dirBrazier = new BossStageDirector({ reducedMotion: false, reducedStimulus: false });
+    dirBrazier.triggerUltimateUnleashed({
+      archetypeId: 'f5_warden_brazier',
+      ultimateId: 'brazier_cataclysm',
+      element: 'earth',
+      totalDamage: 60,
+      targetsHit: 2,
+    });
+    dirBrazier.update(120);
+    const recBrazier = createRecordingCanvasCtx();
+    dirBrazier.drawOverlay(recBrazier.ctx, VIEWPORT.width, VIEWPORT.height);
+    const joinedBrazier = recBrazier.texts.join('\n');
+    expect(joinedBrazier).toContain('破晓熔灾');
+    expect(joinedBrazier).not.toContain('熔铜镇压');
+  });
 });

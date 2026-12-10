@@ -67,7 +67,14 @@ interface RecordingCtxOptions {
   readonly omitCreateLinearGradient?: boolean;
   readonly nullCreateLinearGradient?: boolean;
   readonly malformedCreateLinearGradient?: boolean;
-  readonly throwOn?: 'fillRect' | 'createLinearGradient' | 'rect' | 'clip' | 'stroke' | 'drawImage';
+  readonly throwOn?:
+    | 'fillRect'
+    | 'createLinearGradient'
+    | 'translate'
+    | 'rect'
+    | 'clip'
+    | 'stroke'
+    | 'drawImage';
 }
 
 interface RecordingCtxHandle {
@@ -226,6 +233,9 @@ function createRecordingCtx(options: RecordingCtxOptions = {}): RecordingCtxHand
       }
     },
     translate: (x: number, y: number) => {
+      if (options.throwOn === 'translate') {
+        throw new Error('injected translate throw');
+      }
       tx += x * sx;
       ty += y * sy;
     },
@@ -1571,7 +1581,7 @@ describe('5. Cache stability (20-frame + 5-floor descent <= 256 grads, 0 evictio
       lanternAt: (x, y) => x === 2 && y === 0,
     });
 
-    for (const throwOn of ['fillRect', 'createLinearGradient', 'stroke'] as const) {
+    for (const throwOn of ['fillRect', 'translate', 'stroke'] as const) {
       const rec = createRecordingCtx({ throwOn });
       expect(() =>
         drawCorridorDepthPass(rec.ctx, view.cells, view.cells, 5, 5, null, 0, 0, 48, 3),
@@ -1579,6 +1589,14 @@ describe('5. Cache stability (20-frame + 5-floor descent <= 256 grads, 0 evictio
       expect(rec.getSaveDepth(), `drawCorridorDepthPass saveDepth on ${throwOn} throw`).toBe(0);
       expect(rec.getMinSaveDepth()).toBeGreaterThanOrEqual(0);
     }
+
+    // [R87-9] Throwing createLinearGradient degrades cleanly without throwing or leaking saveDepth
+    const gradThrowRec = createRecordingCtx({ throwOn: 'createLinearGradient' });
+    expect(() =>
+      drawCorridorDepthPass(gradThrowRec.ctx, view.cells, view.cells, 5, 5, null, 0, 0, 48, 3),
+    ).not.toThrow();
+    expect(gradThrowRec.getSaveDepth(), 'drawCorridorDepthPass saveDepth on createLinearGradient throw').toBe(0);
+    expect(gradThrowRec.getMinSaveDepth()).toBeGreaterThanOrEqual(0);
 
     for (const throwOn of ['rect', 'clip', 'fillRect'] as const) {
       const rec = createRecordingCtx({ throwOn, omitDrawImage: true });
