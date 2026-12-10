@@ -37,6 +37,38 @@ export function isLowHzMedianMs(medianMs: number): boolean {
   return hz > 0 && hz < CANONICAL_MIN_60HZ;
 }
 
+export function resolveEffectiveMeasuredHz(fp: {
+  readonly medianMs?: number;
+  readonly effectiveHz?: number;
+}): number {
+  if (fp.medianMs !== undefined && (!Number.isFinite(fp.medianMs) || fp.medianMs <= 0)) {
+    return 0;
+  }
+  const hzFromMedian =
+    typeof fp.medianMs === 'number' && Number.isFinite(fp.medianMs) && fp.medianMs > 0
+      ? effectiveHzFromMedianMs(fp.medianMs)
+      : 0;
+  const reportedHz =
+    typeof fp.effectiveHz === 'number' && Number.isFinite(fp.effectiveHz) && fp.effectiveHz > 0
+      ? Math.round(fp.effectiveHz)
+      : 0;
+  if (hzFromMedian > 0 && reportedHz > 0) {
+    return Math.min(hzFromMedian, reportedHz);
+  }
+  return hzFromMedian > 0 ? hzFromMedian : reportedHz;
+}
+
+export function isLowHzFramePacing(fp: {
+  readonly medianMs?: number;
+  readonly effectiveHz?: number;
+}): boolean {
+  if (typeof fp.medianMs === 'number' && isLowHzMedianMs(fp.medianMs)) {
+    return true;
+  }
+  const hz = resolveEffectiveMeasuredHz(fp);
+  return hz > 0 && hz < CANONICAL_MIN_60HZ;
+}
+
 export function formatGitShaWithDirty(sha: string, porcelainOutput: string): string {
   const cleanSha = sha.trim().length > 0 ? sha.trim() : 'unknown';
   if (cleanSha === 'unknown') {

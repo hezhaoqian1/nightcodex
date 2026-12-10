@@ -12172,22 +12172,7 @@ export class ExploreScene extends Phaser.Scene {
       this.eliteTrialModal?.isOpen() === true || this.hasPendingEliteTrialOffer();
     const pactReplaceOpen = this.pactReplaceModal?.isOpen() === true;
 
-    if (
-      event.code === 'KeyM' &&
-      !event.repeat &&
-      !(
-        codexOpen ||
-        chronicleOpen ||
-        settlementOpen ||
-        shrineOfferOpen ||
-        sanctuaryOpen ||
-        vaultOpen ||
-        altarOpen ||
-        eliteTrialOpen ||
-        pactReplaceOpen ||
-        this.isBaseCampBlocking()
-      )
-    ) {
+    if (event.code === 'KeyM' && !event.repeat && !this.isAnyModalOrPendingChoiceOpen()) {
       event.preventDefault();
       this.toggleMute();
       return;
@@ -15653,30 +15638,51 @@ export class ExploreScene extends Phaser.Scene {
             }
             const stateUnits = targetIsFoe ? state.battle?.enemies : state.party?.members;
             if (Array.isArray(stateUnits)) {
-              for (let i = 0; i < stateUnits.length; i += 1) {
-                const u = stateUnits[i];
-                if (
-                  u != null &&
-                  u.uid === targetUid &&
-                  typeof u.spd === 'number' &&
-                  Number.isFinite(u.spd)
-                ) {
-                  let sealStacks = 0;
-                  if (Array.isArray(u.statuses)) {
-                    for (let s = 0; s < u.statuses.length; s += 1) {
-                      const st = u.statuses[s];
-                      if (st != null && st.id === 'seal' && Number.isFinite(st.stacks)) {
-                        sealStacks = st.stacks;
-                        break;
-                      }
+              const buildStateRank = (
+                u: (typeof stateUnits)[number],
+                slotIndex: number,
+              ): { readonly spd: number; readonly isFoe: boolean; readonly slotIndex: number } | null => {
+                if (u == null || typeof u.spd !== 'number' || !Number.isFinite(u.spd)) {
+                  return null;
+                }
+                let sealStacks = 0;
+                if (Array.isArray(u.statuses)) {
+                  for (let s = 0; s < u.statuses.length; s += 1) {
+                    const st = u.statuses[s];
+                    if (st != null && st.id === 'seal' && Number.isFinite(st.stacks)) {
+                      sealStacks = st.stacks;
+                      break;
                     }
                   }
-                  const slow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
-                  return {
-                    spd: Math.max(1, Math.floor(u.spd) - slow),
-                    isFoe: targetIsFoe,
-                    slotIndex: i,
-                  };
+                }
+                const slow = sealStacks >= 3 ? Math.min(4, sealStacks - 2) : 0;
+                return {
+                  spd: Math.max(1, Math.floor(u.spd) - slow),
+                  isFoe: targetIsFoe,
+                  slotIndex,
+                };
+              };
+              if (!targetIsFoe) {
+                const activeIdx = state.party?.activeIndex;
+                if (
+                  typeof activeIdx === 'number' &&
+                  Number.isInteger(activeIdx) &&
+                  activeIdx >= 0 &&
+                  activeIdx < stateUnits.length
+                ) {
+                  const activeRank = buildStateRank(stateUnits[activeIdx], activeIdx);
+                  if (activeRank !== null) {
+                    return activeRank;
+                  }
+                }
+              }
+              for (let i = 0; i < stateUnits.length; i += 1) {
+                const u = stateUnits[i];
+                if (u != null && u.uid === targetUid) {
+                  const matchedRank = buildStateRank(u, i);
+                  if (matchedRank !== null) {
+                    return matchedRank;
+                  }
                 }
               }
             }

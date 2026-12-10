@@ -21,6 +21,7 @@ import {
   SHOTS_ON_NON_COMPARABLE_TAG,
   attachMeasuredHzToEnvironment,
   effectiveHzFromMedianMs,
+  resolveEffectiveMeasuredHz,
   sleep,
   type BrowserErrorEvent,
   type CdpBrowserClient,
@@ -750,6 +751,18 @@ async function verifySettlementAndStorage(
   };
 }
 
+export async function clickSavePillAndBlur(
+  page: Pick<CdpPage, 'clickSelector' | 'evaluate'>,
+): Promise<boolean> {
+  const clicked = await page.clickSelector('.nc-save-pill');
+  if (clicked) {
+    await page.evaluate<void>(
+      '(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()',
+    );
+  }
+  return clicked;
+}
+
 /**
  * Executes a real-browser persistent 2-run campaign on ONE `CdpPage` starting from clean `localStorage`:
  * Run 1 (seed 20261128) -> Settlement -> [B] Base Camp -> Loadout Edit -> F5 Reload in Base Camp ->
@@ -771,16 +784,26 @@ export function resolveCampaignMeasuredHz(
   };
   for (const run of runs) {
     if (run == null) continue;
-    pushPositive(run.framePacing.effectiveHz);
-    pushPositive(run.reloadSegments?.preReload.effectiveHz);
-    pushPositive(run.reloadSegments?.postReload.effectiveHz);
+    pushPositive(resolveEffectiveMeasuredHz(run.framePacing));
+    if (run.reloadSegments !== undefined) {
+      pushPositive(resolveEffectiveMeasuredHz(run.reloadSegments.preReload));
+      pushPositive(resolveEffectiveMeasuredHz(run.reloadSegments.postReload));
+    }
     for (const entry of run.battleEntries ?? []) {
-      pushPositive(entry.segmentEffectiveHz);
-      if (entry.segmentMedianMs !== undefined) {
-        pushPositive(effectiveHzFromMedianMs(entry.segmentMedianMs));
-      }
-      if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
-        pushPositive(effectiveHzFromMedianMs(entry.medianMs));
+      pushPositive(
+        resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        }),
+      );
+      if (
+        entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ &&
+        Number.isFinite(entry.medianMs) &&
+        entry.medianMs > 0
+      ) {
+        pushPositive(
+          resolveEffectiveMeasuredHz({ medianMs: entry.medianMs, effectiveHz: entry.effectiveHz }),
+        );
       }
     }
   }
@@ -1611,12 +1634,7 @@ export async function runBaseCampCampaign(
           // Trigger a real post-F5 manual save via .nc-save-pill so ExploreScene re-serializes
           // its in-memory restored preRunBaseline with a strictly newer savedAt timestamp.
           await sleep(10);
-          const clickedSavePill = await page.clickSelector('.nc-save-pill');
-          if (clickedSavePill) {
-            await page.evaluate<void>(
-              '(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); })()',
-            );
-          }
+          const clickedSavePill = await clickSavePillAndBlur(page);
           const postReloadSave = clickedSavePill
             ? await pollUntil(
                 async () => loadRunSave(createMemoryStorage(await readBrowserStorageSlots(page))),
@@ -1712,50 +1730,53 @@ export async function runBaseCampCampaign(
     const pushBattleEntryHzSamples = (run: PlaythroughSummary): void => {
       for (const entry of run.battleEntries) {
         if (entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
-          const ownHz = entry.medianMs > 0 ? effectiveHzFromMedianMs(entry.medianMs) : 0;
+          const ownHz =
+            Number.isFinite(entry.medianMs) && entry.medianMs > 0
+              ? resolveEffectiveMeasuredHz({
+                  medianMs: entry.medianMs,
+                  effectiveHz: entry.effectiveHz,
+                })
+              : 0;
           campaignHzSamples.push({
             label: `${run.runLabel}/battle#${entry.battleIndex}`,
             effectiveHz: ownHz,
           });
         }
-        if (
-          entry.segmentEffectiveHz !== undefined &&
-          Number.isFinite(entry.segmentEffectiveHz) &&
-          entry.segmentEffectiveHz > 0
-        ) {
+        const segHz = resolveEffectiveMeasuredHz({
+          medianMs: entry.segmentMedianMs,
+          effectiveHz: entry.segmentEffectiveHz,
+        });
+        if (segHz > 0) {
           campaignHzSamples.push({
             label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
-            effectiveHz: Math.round(entry.segmentEffectiveHz),
-          });
-        } else if (
-          entry.segmentMedianMs !== undefined &&
-          Number.isFinite(entry.segmentMedianMs) &&
-          entry.segmentMedianMs > 0
-        ) {
-          campaignHzSamples.push({
-            label: `${run.runLabel}/battle#${entry.battleIndex}/seg`,
-            effectiveHz: effectiveHzFromMedianMs(entry.segmentMedianMs),
+            effectiveHz: segHz,
           });
         }
       }
     };
     if (run1 !== null) {
-      campaignHzSamples.push({ label: run1.runLabel, effectiveHz: run1.framePacing.effectiveHz });
+      campaignHzSamples.push({
+        label: run1.runLabel,
+        effectiveHz: resolveEffectiveMeasuredHz(run1.framePacing),
+      });
       pushBattleEntryHzSamples(run1);
     }
     if (run2.reloadSegments !== undefined) {
       campaignHzSamples.push(
         {
           label: `${run2.runLabel}/preReload`,
-          effectiveHz: run2.reloadSegments.preReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(run2.reloadSegments.preReload),
         },
         {
           label: `${run2.runLabel}/postReload`,
-          effectiveHz: run2.reloadSegments.postReload.effectiveHz,
+          effectiveHz: resolveEffectiveMeasuredHz(run2.reloadSegments.postReload),
         },
       );
     } else {
-      campaignHzSamples.push({ label: run2.runLabel, effectiveHz: run2.framePacing.effectiveHz });
+      campaignHzSamples.push({
+        label: run2.runLabel,
+        effectiveHz: resolveEffectiveMeasuredHz(run2.framePacing),
+      });
     }
     pushBattleEntryHzSamples(run2);
     failureReasons.push(

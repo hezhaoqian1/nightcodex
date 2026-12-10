@@ -5584,4 +5584,53 @@ describe('CodexDataset static validation', () => {
     expect(res3?.ok).toBe(false);
     expect(res3?.errors.some((e) => e.code === 'INVALID_ENTRY' && e.path === 'species[0]')).toBe(true);
   });
+
+  it('[Q10-2] keeps speciesRarityById strictly first-wins even when the first duplicate species has an invalid rarity (no false SHADOWED_ENCOUNTER vs CONTENT_PACK)', () => {
+    const ds = cloneDataset(CODEX_DATASET);
+    const moss = ds.species.find((s) => s.id === 'corrode_moss')!;
+    const echoEave = ds.species.find((s) => s.id === 'echo_eave')!;
+    const enc0 = ds.encounters[0]!;
+    const customDs: CodexDataset = {
+      ...ds,
+      species: [
+        { ...moss, rarity: 'invalid_rarity' as unknown as typeof moss.rarity },
+        { ...moss, rarity: 'rare' },
+        echoEave,
+      ],
+      encounters: [
+        {
+          ...enc0,
+          id: 'enc_dup_inv_rarity_1',
+          name: '非法稀有重复精锐甲',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'elite',
+          weight: 10,
+          enemies: [
+            { speciesId: 'echo_eave', row: 'front', levelScale: 0.5 },
+            { speciesId: 'corrode_moss', row: 'back', levelScale: 0.45 },
+          ],
+        },
+        {
+          ...enc0,
+          id: 'enc_dup_inv_rarity_2',
+          name: '非法稀有重复精锐乙',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'elite',
+          weight: 10,
+          enemies: [{ speciesId: 'corrode_moss', row: 'front', levelScale: 0.5 }],
+        },
+      ],
+    };
+    const res = validateDataset(customDs);
+    expect(
+      res.errors.some(
+        (e) =>
+          e.code === 'SHADOWED_ENCOUNTER' &&
+          e.message.includes('enc_dup_inv_rarity_2'),
+      ),
+      'Second encounter is NOT dropped from CONTENT_PACK because first-wins duplicate has non-rare rarity',
+    ).toBe(false);
+  });
 });
