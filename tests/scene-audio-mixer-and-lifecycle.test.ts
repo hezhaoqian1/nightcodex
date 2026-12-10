@@ -586,6 +586,7 @@ interface SceneInternals {
   pendingAudioPrefsTimer: ReturnType<typeof setTimeout> | null;
   shrineOfferModal: { update: (offer: unknown) => void } | null;
   syncMotionStimulusMode(): void;
+  toggleMotionMode(): void;
   suppressNextEliteTrialLeaveClick: boolean;
   baseCampOpen: boolean;
   create(): void;
@@ -838,15 +839,40 @@ describe('Track 1.3 — ExploreScene HUD mixer callbacks & modal onUiSound wirin
       });
       expect(scene.stageDirty).toBe(false);
 
-      // 2b. Same-value short-circuit & NaN guard: repeated same value or NaN skips redundant audio setter/refresh/persist
+      // 2b. R6 #4 & NaN guard: NaN does NOT call audio setter, while repeated same-value STILL forwards to audio setter
+      //     (preserving NightcodexAudio desync-recovery retries) with ZERO localStorage writes & stageDirty === false
       const setMasterSpy = vi.spyOn(scene.audio, 'setMasterVolume');
       storage.clearSpyCalls();
-      masterSlider!.value = '72';
-      masterSlider!.dispatch('input');
+      scene.stageDirty = false;
       scene.setMasterVolume(Number.NaN);
       expect(setMasterSpy).not.toHaveBeenCalled();
+      masterSlider!.value = '72';
+      masterSlider!.dispatch('input');
+      expect(setMasterSpy).toHaveBeenCalledTimes(1);
+      expect(setMasterSpy).toHaveBeenCalledWith(0.72);
       expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
       expect(scene.audio.getMasterVolume()).toBeCloseTo(0.72, 5);
+
+      // Same-value retry on setSfxVolume(0) / setAmbienceVolume(0.3) also forwards to NightcodexAudio without storage/redraw churn
+      const setSfxSpy = vi.spyOn(scene.audio, 'setSfxVolume');
+      const setAmbSpy = vi.spyOn(scene.audio, 'setAmbienceVolume');
+      scene.setSfxVolume(0);
+      setSfxSpy.mockClear();
+      storage.clearSpyCalls();
+      scene.stageDirty = false;
+      scene.setSfxVolume(0);
+      expect(setSfxSpy).toHaveBeenCalledTimes(1);
+      expect(setSfxSpy).toHaveBeenCalledWith(0);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
+
+      setAmbSpy.mockClear();
+      scene.setAmbienceVolume(0.3);
+      expect(setAmbSpy).toHaveBeenCalledTimes(1);
+      expect(setAmbSpy).toHaveBeenCalledWith(0.3);
+      expect(storage.setCalls.filter((c) => c.key === AUDIO_PREFERENCES_STORAGE_KEY)).toHaveLength(0);
+      expect(scene.stageDirty).toBe(false);
 
       // 2c. Popover close, pagehide, visibilitychange(hidden), and dispose() each flush pending dirty audio preferences immediately
       storage.clearSpyCalls();
@@ -1611,11 +1637,12 @@ describe('Track 2.2 — syncAmbience floor theme, boss mode, smooth fadeOutAmbie
     scene2.audio = {} as unknown as NightcodexAudio;
     expect(() => scene2.dispose()).not.toThrow();
 
-    // 2aa77424 #1: empty {} audio stub injected BEFORE create() must survive create() (prewarmFloorAssets), syncMotionStimulusMode(), and dispose()
+    // 2aa77424 #1 & R6 #7: empty {} audio stub injected BEFORE create() must survive create() (prewarmFloorAssets), syncMotionStimulusMode(), toggleMotionMode(), and dispose()
     const scene3 = createScene(env);
     scene3.audio = {} as unknown as NightcodexAudio;
     expect(() => scene3.create()).not.toThrow();
     expect(() => scene3.syncMotionStimulusMode()).not.toThrow();
+    expect(() => scene3.toggleMotionMode()).not.toThrow();
     expect(() => scene3.dispose()).not.toThrow();
   });
 

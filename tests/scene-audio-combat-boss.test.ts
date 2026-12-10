@@ -179,12 +179,16 @@ interface SceneInternals {
   runState: RunState | null;
   reducedMotion: boolean;
   reducedStimulus: boolean;
+  storedMotionChoice: 'full' | 'reduced';
   battleOutroView: BattleView | null;
+  pendingBossCeremonies: Array<{ remainingSec: number; audioRemainingSec?: number }>;
   readonly scratchAudioMixer: {
     masterVolume: number;
     sfxVolume: number;
     ambienceVolume: number;
   };
+  syncMotionStimulusMode(): void;
+  toggleMotionMode(): void;
   flushDeferredAoeWaveSfx(): void;
   flushPendingBattleStartFeedback(): void;
   teardownResources(disposeAudio: boolean): void;
@@ -757,7 +761,11 @@ describe('Wave 2A [1] — Hook 1: phase_changed & Floor-5 boss_defeated climax a
       expect(scene.battleEntrance.isActive()).toBe(true);
       expect(scene.battleEntrance.getSnapshot().phase).not.toBe('arrive');
 
-      scene.currentVm = { ...scene.currentVm, phase: 'battle', battle: bossBattle };
+      // R6 #2: realistic final-boss victory sets phase='victory', battle=null (with battleOutroView carrying the lethal turn's recentEvents)
+      // while battleEntrance is still active. triggerFeedbackForStep must NOT defer into a dead pendingBattleStartFeedback!
+      const victoryVm: UiViewModel = { ...scene.currentVm, phase: 'victory', battle: null };
+      scene.currentVm = victoryVm;
+      scene.battleOutroView = bossBattle;
       scene.triggerFeedbackForStep(
         {
           ...runBase,
@@ -801,18 +809,18 @@ describe('Wave 2A [1] — Hook 1: phase_changed & Floor-5 boss_defeated climax a
             { type: 'phase_changed', from: 'battle', to: 'victory' },
           ],
         },
-        { ...scene.currentVm, phase: 'battle', battle: bossBattle },
+        victoryVm,
         bossBattle,
       );
 
-      // Must NOT fire a premature non-final-boss fanfare while deferred
-      expect(victorySpy).not.toHaveBeenCalled();
-
-      // Flushing deferred battle-start feedback fires playVictoryFanfare ONCE with isFinalBoss: true
-      scene.flushPendingBattleStartFeedback();
+      // Fires playVictoryFanfare ONCE with isFinalBoss: true immediately (not dropped!)
       expect(victorySpy).toHaveBeenCalledTimes(1);
       expect(victorySpy).toHaveBeenCalledWith({ isFinalBoss: true, delaySec: 0.235 });
       expect(defeatSpy).not.toHaveBeenCalled();
+
+      // Subsequent flushPendingBattleStartFeedback must be a safe no-op (zero duplicate fanfare)
+      scene.flushPendingBattleStartFeedback();
+      expect(victorySpy).toHaveBeenCalledTimes(1);
 
       // (1b) 2aa77424 #2: when pendingBattleStartFeedback already holds an EARLIER step and refuses overwrite,
       //      deferred Floor-5 boss_defeated + phase_changed(victory) must NOT suppress victory fanfare to 0 calls!
@@ -2155,5 +2163,174 @@ describe('Wave 2A [5] — Partial audio stubs & R74 null/malformed input guards'
 
     expect(() => scene.teardownResources(false)).not.toThrow();
     expect(() => scene.dispose()).not.toThrow();
+  });
+
+  it('R6 #1 (P1 · AUD-F5) & R6 #7 (P3): live full->calm toggle reschedules cancelled delayed Wave 2A boss/final-victory cues at clamped calm delay without duplicates, and toggleMotionMode survives empty {} audio stub', () => {
+    const scene = createBootedScene();
+    try {
+      const chargeSpy = vi.spyOn(scene.audio, 'playBossChargeSfx').mockReturnValue(true);
+      const interruptSpy = vi.spyOn(scene.audio, 'playBossInterruptPayoffSfx').mockReturnValue(true);
+      const shiftSpy = vi.spyOn(scene.audio, 'playBossElementShiftSfx').mockReturnValue(true);
+      const ultElemSpy = vi.spyOn(scene.audio, 'playElementalCombatSfx').mockReturnValue(true);
+      const victorySpy = vi.spyOn(scene.audio, 'playVictoryFanfare').mockReturnValue(true);
+      const runBase = makeRunBase(4401);
+
+      // 4-beat step guarantees maxStepMotionDelayMs / hitDelayMs / defeatDelayMs > 0.28s
+      const multiBeatBattle = makeBattleView({
+        foes: [
+          makeUnit({
+            instanceId: 'boss_0',
+            speciesId: 'f5_abyss_fume',
+            element: 'water',
+            side: 'foe',
+            hp: 40,
+            maxHp: 200,
+            isBoss: true,
+          }),
+        ],
+        recentEvents: [
+          { id: 'r6_1', kind: 'hit', sourceId: 'a0', targetId: 'boss_0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'r6_2', kind: 'hit', sourceId: 'a1', targetId: 'boss_0', value: 15, effectiveness: 'neutral', label: '15' },
+          { id: 'r6_3', kind: 'hit', sourceId: 'boss_0', targetId: 'a0', value: 10, effectiveness: 'neutral', label: '10' },
+          { id: 'r6_4', kind: 'hit', sourceId: 'a0', targetId: 'boss_0', value: 25, effectiveness: 'advantage', label: '25' },
+        ],
+      });
+
+      // Part A: delayed boss_charge_started + boss_charge_interrupted + boss_element_shifted + boss_ultimate_unleashed
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 80,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'battle',
+          battle: null,
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a0', skillId: 'corrode_spores', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'boss_0', skillId: 'echo_bell', damage: 15, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a0', skillId: 'abyss_fume_cataclysm', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'boss_0', skillId: 'echo_bell', damage: 25, relation: 'advantage', isCrit: false, blockedByShield: 0 },
+            {
+              type: 'boss_charge_started',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_fume_cataclysm',
+              element: 'water',
+              remainingTurns: 1,
+              shieldGained: 20,
+              interruptKinds: ['shield_break'],
+            },
+            {
+              type: 'boss_charge_interrupted',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_fume_cataclysm',
+              reason: 'shield_break',
+              selfDamage: 12,
+              weaknessApplied: 1,
+              vulnerableApplied: 2,
+            },
+            {
+              type: 'boss_ultimate_unleashed',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_fume_cataclysm',
+              element: 'water',
+              totalDamage: 10,
+              targetsHit: 1,
+            },
+            {
+              type: 'boss_element_shifted',
+              bossUid: 'boss_0',
+              fromElement: 'water',
+              toElement: 'wood',
+              phase: 2,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: multiBeatBattle },
+        multiBeatBattle,
+      );
+
+      // Clear initial full-motion scheduled calls, then toggle live full -> reduced
+      chargeSpy.mockClear();
+      interruptSpy.mockClear();
+      shiftSpy.mockClear();
+      ultElemSpy.mockClear();
+
+      scene.storedMotionChoice = 'reduced';
+      scene.syncMotionStimulusMode();
+
+      expect(chargeSpy).toHaveBeenCalledTimes(1);
+      expect(chargeSpy).toHaveBeenCalledWith({ element: 'water', delaySec: 0.16 });
+      expect(interruptSpy).toHaveBeenCalledTimes(1);
+      expect(interruptSpy).toHaveBeenCalledWith({ element: 'water', delaySec: 0.16 });
+      expect(shiftSpy).toHaveBeenCalledTimes(1);
+      expect(shiftSpy).toHaveBeenCalledWith({ toElement: 'wood', delaySec: 0.16 });
+      expect(ultElemSpy).toHaveBeenCalledTimes(1);
+      expect(ultElemSpy.mock.calls[0]![0]).toMatchObject({
+        element: 'water',
+        tier: 'ultimate',
+        delaySec: 0.16,
+      });
+
+      // Repeated syncMotionStimulusMode() while already calm must NOT duplicate-replay
+      chargeSpy.mockClear();
+      interruptSpy.mockClear();
+      shiftSpy.mockClear();
+      ultElemSpy.mockClear();
+      scene.syncMotionStimulusMode();
+      expect(chargeSpy).not.toHaveBeenCalled();
+      expect(interruptSpy).not.toHaveBeenCalled();
+      expect(shiftSpy).not.toHaveBeenCalled();
+      expect(ultElemSpy).not.toHaveBeenCalled();
+
+      // Part B: Final-boss boss_defeated delayed playVictoryFanfare({ isFinalBoss: true }) reschedules cleanly on full -> reduced
+      scene.storedMotionChoice = 'full';
+      scene.syncMotionStimulusMode();
+      scene.battleOutroView = multiBeatBattle;
+      victorySpy.mockClear();
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 81,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'victory',
+          battle: null,
+          lastEvents: [
+            { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a0', skillId: 'corrode_spores', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'boss_0', skillId: 'echo_bell', damage: 15, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'boss_0', targetUid: 'a0', skillId: 'corrode_spores', damage: 10, relation: 'neutral', isCrit: false, blockedByShield: 0 },
+            { type: 'attack_resolved', actorUid: 'a0', targetUid: 'boss_0', skillId: 'echo_bell', damage: 40, relation: 'advantage', isCrit: false, blockedByShield: 0 },
+            { type: 'unit_fainted', uid: 'boss_0', side: 'enemy' },
+            {
+              type: 'boss_defeated',
+              bossUid: 'boss_0',
+              archetypeId: 'f5_abyss_fume',
+              floor: 5,
+              finalPhase: 3,
+              outcome: 'slain',
+              partyHealAmount: 0,
+              relicRewardGranted: false,
+            },
+            { type: 'phase_changed', from: 'battle', to: 'victory' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'victory', battle: null },
+        multiBeatBattle,
+      );
+      expect(victorySpy).toHaveBeenCalledTimes(1);
+      expect((victorySpy.mock.calls[0]![0]?.delaySec ?? 0)).toBeGreaterThan(0.28);
+
+      victorySpy.mockClear();
+      scene.storedMotionChoice = 'reduced';
+      scene.syncMotionStimulusMode();
+      expect(victorySpy).toHaveBeenCalledTimes(1);
+      expect(victorySpy).toHaveBeenCalledWith({ isFinalBoss: true, delaySec: 0.16 });
+
+      // R6 #7: toggleMotionMode() with empty {} audio stub never throws
+      scene.audio = {} as unknown as NightcodexAudio;
+      expect(() => scene.toggleMotionMode()).not.toThrow();
+    } finally {
+      scene.dispose();
+    }
   });
 });
