@@ -1673,17 +1673,30 @@ describe('5. Cache stability (20-frame + 5-floor descent <= 256 grads, 0 evictio
         `${mode.label}: doorway sill relief strokes must still render`,
       ).toBeGreaterThanOrEqual(1);
 
-      // 3. Full drawDungeonViewport on mixed wall/corridor/fog scene: 0 throws & saveDepth === 0
-      const vpRec = createRecordingCtx(mode.opts);
+      // 3. Full drawDungeonViewport on mixed wall/corridor/fog scene:
+      //    Default call (WITH Pass 5 drawPlayerToken + cloak fallback) AND skipPlayerToken call
+      const vpDefaultRec = createRecordingCtx(mode.opts);
+      expect(
+        () => drawDungeonViewport(vpDefaultRec.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.3),
+        `${mode.label}: default drawDungeonViewport (with Pass 5 player token) must not throw`,
+      ).not.toThrow();
+      expect(vpDefaultRec.getSaveDepth(), `${mode.label}: default viewport saveDepth`).toBe(0);
+      expect(vpDefaultRec.getMinSaveDepth(), `${mode.label}: default viewport minSaveDepth`).toBeGreaterThanOrEqual(0);
+      expect(
+        vpDefaultRec.commands.some((cmd) => cmd.startsWith(`F:${PALETTE.bgPanel}:`)),
+        `${mode.label}: Pass 5 player cloak must fall back to solid PALETTE.bgPanel`,
+      ).toBe(true);
+
+      const vpSkipRec = createRecordingCtx(mode.opts);
       expect(
         () =>
-          drawDungeonViewport(vpRec.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.3, {
+          drawDungeonViewport(vpSkipRec.ctx, view, VIEWPORT.width, VIEWPORT.height, 0.3, {
             skipPlayerToken: true,
           }),
-        `${mode.label}: drawDungeonViewport must not throw`,
+        `${mode.label}: drawDungeonViewport (skipPlayerToken) must not throw`,
       ).not.toThrow();
-      expect(vpRec.getSaveDepth(), `${mode.label}: viewport saveDepth`).toBe(0);
-      expect(vpRec.getMinSaveDepth(), `${mode.label}: viewport minSaveDepth`).toBeGreaterThanOrEqual(0);
+      expect(vpSkipRec.getSaveDepth(), `${mode.label}: skipPlayerToken viewport saveDepth`).toBe(0);
+      expect(vpSkipRec.getMinSaveDepth(), `${mode.label}: skipPlayerToken viewport minSaveDepth`).toBeGreaterThanOrEqual(0);
     }
   });
 

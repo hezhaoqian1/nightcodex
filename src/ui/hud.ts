@@ -1226,7 +1226,14 @@ function resolveBattleMatchupContext(
   let targetIsNonDefaultBack = false;
   const binding = battle.binding;
   if (binding != null && typeof binding === 'object') {
-    const matched = foes.find((f) => f != null && f.instanceId === binding.targetInstanceId);
+    const targetId =
+      typeof binding.targetInstanceId === 'string' && binding.targetInstanceId.length > 0
+        ? binding.targetInstanceId
+        : null;
+    const matched =
+      targetId !== null
+        ? foes.find((f) => f != null && typeof f === 'object' && f.instanceId === targetId)
+        : undefined;
     if (matched !== undefined) {
       if (safeInt(matched.hp, 0) > 0 && isValidElementId(matched.element)) {
         targetElement = matched.element;
@@ -1602,8 +1609,16 @@ function updatePartySlot(
   const activeMatchupTooltip = activeMatchup !== null ? activeMatchup.tip : '';
   const activeMatchupAria = activeMatchupTooltip.length > 0 ? `，${activeMatchupTooltip}` : '';
   const eotWarning = !isFainted ? unit.eotWarning : undefined;
-  const eotTooltip = eotWarning != null ? safeTrim(eotWarning.tooltip) : '';
-  const eotSummaryAria = eotTooltip.length > 0 ? `，${eotTooltip}` : '';
+  const rawEotLabel = eotWarning != null ? safeTrim(eotWarning.badgeLabel) : '';
+  const rawEotTooltip = eotWarning != null ? safeTrim(eotWarning.tooltip) : '';
+  const hasValidEot =
+    eotWarning != null &&
+    rawEotLabel.length > 0 &&
+    Number.isFinite(eotWarning.totalDamage) &&
+    eotWarning.totalDamage > 0;
+  const resolvedEotTip =
+    hasValidEot && eotWarning != null ? formatEotBadgeTooltip(eotWarning, rawEotTooltip) : '';
+  const eotSummaryAria = resolvedEotTip.length > 0 ? `，${resolvedEotTip}` : '';
   const baseTitle =
     affixDetails.length > 0
       ? `${unit.name}（[${index + 1}] ${unit.isActive ? '主战' : '切换上阵'}）· 词条：${affixDetails}`
@@ -1615,8 +1630,8 @@ function updatePartySlot(
   if (forecastTooltip.length > 0) {
     titleParts.push(forecastTooltip);
   }
-  if (eotTooltip.length > 0) {
-    titleParts.push(eotTooltip);
+  if (resolvedEotTip.length > 0) {
+    titleParts.push(resolvedEotTip);
   }
   slot.button.setAttribute(
     'aria-label',
@@ -1900,15 +1915,8 @@ function updatePartySlot(
   }
 
   // Compact End-of-Turn corrode / pending_echo damage & lethal warning badge (memoized, zero canvases)
-  const rawEotLabel = eotWarning != null ? safeTrim(eotWarning.badgeLabel) : '';
-  if (
-    eotWarning != null &&
-    rawEotLabel.length > 0 &&
-    Number.isFinite(eotWarning.totalDamage) &&
-    eotWarning.totalDamage > 0
-  ) {
+  if (hasValidEot && eotWarning != null) {
     const isEotLethal = eotWarning.lethalRisk === true;
-    const resolvedEotTip = formatEotBadgeTooltip(eotWarning, eotTooltip);
     const nextEotKey = `${isEotLethal ? '1' : '0'}|${rawEotLabel}|${resolvedEotTip}`;
     if (slot.eotWarningKey !== nextEotKey) {
       slot.eotWarningKey = nextEotKey;
@@ -2155,6 +2163,10 @@ export function hashMinimapCells(
       return h >>> 0;
     }
   }
+  // When bounded by cols * rows <= MAX_MINIMAP_CELLS (65536) with cols, rows >= 1,
+  // every valid integer cell satisfies 0 <= c.x, c.y <= 65535, so (c.x << 16) | c.y
+  // packs both coordinates losslessly into one 32-bit FNV-1a mix.
+  const bounded16 = hasCols && hasRows && cols <= 65536 && rows <= 65536;
   for (let i = 0; i < cells.length; i += 1) {
     const c = cells[i];
     if (
@@ -2180,19 +2192,24 @@ export function hashMinimapCells(
       ((markerCode & 31) << 2) |
       (c.walkable ? 2 : 0) |
       (c.chasing ? 1 : 0);
-    const xLo = c.x | 0;
-    const yLo = c.y | 0;
-    h ^= xLo;
-    h = Math.imul(h, 0x01000193);
-    if (c.x !== xLo) {
-      h ^= Math.floor(c.x / 0x100000000) | 0;
+    if (bounded16) {
+      h ^= (c.x << 16) | c.y;
       h = Math.imul(h, 0x01000193);
-    }
-    h ^= yLo;
-    h = Math.imul(h, 0x01000193);
-    if (c.y !== yLo) {
-      h ^= Math.floor(c.y / 0x100000000) | 0;
+    } else {
+      const xLo = c.x | 0;
+      const yLo = c.y | 0;
+      h ^= xLo;
       h = Math.imul(h, 0x01000193);
+      if (c.x !== xLo) {
+        h ^= Math.floor(c.x / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
+      h ^= yLo;
+      h = Math.imul(h, 0x01000193);
+      if (c.y !== yLo) {
+        h ^= Math.floor(c.y / 0x100000000) | 0;
+        h = Math.imul(h, 0x01000193);
+      }
     }
     h ^= flags;
     h = Math.imul(h, 0x01000193);
@@ -2716,48 +2733,12 @@ export function mountHud(
 
   const MAX_OTHER_DIALOG_SCAN_DEPTH = 8;
   const MAX_OTHER_DIALOG_SCAN_NODES = 64;
-  let dialogScanBudgetRemaining = 0;
-
-  function hasVisibleDialogInBranch(node: unknown, maxDepth: number): boolean {
-    if (dialogScanBudgetRemaining <= 0) {
-      return false;
-    }
-    if (node === null || node === undefined || typeof node !== 'object') {
-      return false;
-    }
-    if (node === root || node === relicToastLayer || node === mixerPopover) {
-      return false;
-    }
-    dialogScanBudgetRemaining -= 1;
-    if (isNodeSelfHidden(node)) {
-      return false;
-    }
-    const candidate = node as {
-      getAttribute?: unknown;
-      children?: unknown;
-    };
-    if (
-      typeof candidate.getAttribute === 'function' &&
-      (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
-    ) {
-      return true;
-    }
-    if (maxDepth <= 0 || dialogScanBudgetRemaining <= 0) {
-      return false;
-    }
-    const branchChildren = candidate.children;
-    if (isIndexableCollection(branchChildren)) {
-      for (let i = 0; i < branchChildren.length; i += 1) {
-        if (dialogScanBudgetRemaining <= 0) {
-          return false;
-        }
-        if (hasVisibleDialogInBranch(branchChildren[i], maxDepth - 1)) {
-          return true;
-        }
-      }
-    }
-    return false;
+  interface DialogScanBranch {
+    readonly nodes: unknown[];
+    readonly depths: number[];
+    head: number;
   }
+  const dialogScanBranches: DialogScanBranch[] = [];
 
   function isDialogElementHidden(el: HTMLElement): boolean {
     if (isNodeSelfHidden(el)) {
@@ -2787,20 +2768,107 @@ export function mountHud(
   function hasOtherVisibleDialog(): boolean {
     const containerChildren = (container as { children?: unknown }).children;
     if (isIndexableCollection(containerChildren) && containerChildren.length > 0) {
-      dialogScanBudgetRemaining = MAX_OTHER_DIALOG_SCAN_NODES;
-      for (let i = 0; i < containerChildren.length; i += 1) {
-        if (dialogScanBudgetRemaining <= 0) {
-          break;
+      let activeBranchCount = 0;
+      try {
+        for (
+          let i = 0;
+          i < containerChildren.length && activeBranchCount < MAX_OTHER_DIALOG_SCAN_NODES;
+          i += 1
+        ) {
+          const child = containerChildren[i];
+          if (
+            child === null ||
+            child === undefined ||
+            typeof child !== 'object' ||
+            child === root ||
+            child === relicToastLayer ||
+            child === mixerPopover
+          ) {
+            continue;
+          }
+          let branch = dialogScanBranches[activeBranchCount];
+          if (branch === undefined) {
+            branch = { nodes: [], depths: [], head: 0 };
+            dialogScanBranches[activeBranchCount] = branch;
+          } else {
+            branch.nodes.length = 0;
+            branch.depths.length = 0;
+            branch.head = 0;
+          }
+          branch.nodes.push(child);
+          branch.depths.push(0);
+          activeBranchCount += 1;
         }
-        const child = containerChildren[i];
-        if (child === root || child === relicToastLayer || child === mixerPopover) {
-          continue;
+        if (activeBranchCount === 0) {
+          return false;
         }
-        if (hasVisibleDialogInBranch(child, MAX_OTHER_DIALOG_SCAN_DEPTH)) {
-          return true;
+        let remaining = MAX_OTHER_DIALOG_SCAN_NODES;
+        let hasActiveBranch = true;
+        while (remaining > 0 && hasActiveBranch) {
+          hasActiveBranch = false;
+          for (let b = 0; b < activeBranchCount && remaining > 0; b += 1) {
+            const branch = dialogScanBranches[b]!;
+            if (branch.head >= branch.nodes.length) {
+              continue;
+            }
+            const node = branch.nodes[branch.head];
+            const depth = branch.depths[branch.head]!;
+            branch.nodes[branch.head] = undefined;
+            branch.head += 1;
+            remaining -= 1;
+
+            if (!isNodeSelfHidden(node)) {
+              const candidate = node as {
+                getAttribute?: unknown;
+                children?: unknown;
+              };
+              if (
+                typeof candidate.getAttribute === 'function' &&
+                (candidate.getAttribute as (name: string) => unknown)('role') === 'dialog'
+              ) {
+                return true;
+              }
+              if (
+                depth < MAX_OTHER_DIALOG_SCAN_DEPTH &&
+                branch.nodes.length - branch.head < remaining
+              ) {
+                const branchChildren = candidate.children;
+                if (isIndexableCollection(branchChildren)) {
+                  for (
+                    let c = 0;
+                    c < branchChildren.length && branch.nodes.length - branch.head < remaining;
+                    c += 1
+                  ) {
+                    const childNode = branchChildren[c];
+                    if (
+                      childNode !== null &&
+                      childNode !== undefined &&
+                      typeof childNode === 'object' &&
+                      childNode !== root &&
+                      childNode !== relicToastLayer &&
+                      childNode !== mixerPopover
+                    ) {
+                      branch.nodes.push(childNode);
+                      branch.depths.push(depth + 1);
+                    }
+                  }
+                }
+              }
+            }
+            if (branch.head < branch.nodes.length) {
+              hasActiveBranch = true;
+            }
+          }
+        }
+        return false;
+      } finally {
+        for (let b = 0; b < activeBranchCount; b += 1) {
+          const branch = dialogScanBranches[b]!;
+          branch.nodes.length = 0;
+          branch.depths.length = 0;
+          branch.head = 0;
         }
       }
-      return false;
     }
     if (typeof container.querySelectorAll !== 'function') {
       return false;
@@ -2826,6 +2894,9 @@ export function mountHud(
     lastAudioMixerKey =
       `${lastAudioMuted ? 1 : 0}|${mixerMasterPct}|${mixerSfxPct}|${mixerAmbiencePct}|${mixerOpen ? 1 : 0}`;
     syncAudioMixerDom(lastAudioMuted, mixerMasterPct, mixerSfxPct, mixerAmbiencePct);
+    if (!nextOpen) {
+      handlers?.onCommitAudioPreferences?.();
+    }
     if (opts?.playSound === true) {
       handlers?.onUiSound?.('focus');
     }
@@ -4100,8 +4171,6 @@ export function mountHud(
     return `${count}@${dpr}${itemsSig}`;
   }
 
-  const SYNERGY_OVERFLOW_PAD_RIGHT_PX = 20;
-
   function cancelPendingSynergyOverflowRaf(): void {
     if (pendingSynergyOverflowRafId !== null) {
       if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
@@ -4109,6 +4178,28 @@ export function mountHud(
       }
       pendingSynergyOverflowRafId = null;
     }
+  }
+
+  function isSynergyStripAncestorHidden(): boolean {
+    if (
+      container.hidden ||
+      root.hidden ||
+      bottomRegion.hidden ||
+      bottomDock.hidden ||
+      relicPanel.hidden
+    ) {
+      return true;
+    }
+    let cur: unknown = container.parentNode;
+    let hops = 0;
+    while (cur !== null && cur !== undefined && typeof cur === 'object' && hops < 16) {
+      if ((cur as { hidden?: unknown }).hidden === true) {
+        return true;
+      }
+      cur = (cur as { parentNode?: unknown }).parentNode;
+      hops += 1;
+    }
+    return false;
   }
 
   function syncSynergyStripOverflow(): void {
@@ -4122,6 +4213,10 @@ export function mountHud(
         lastSynergyStripOverflow = false;
         synergyStrip.classList.toggle('nc-synergy-strip--overflow', false);
       }
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      lastSynergyStripWasUnmeasured = true;
       return;
     }
     let hasRightOverflow: boolean | null = null;
@@ -4159,19 +4254,9 @@ export function mountHud(
       const scrollL = typeof rawScrollL === 'number' && Number.isFinite(rawScrollL) ? rawScrollL : 0;
       const isHeadlessUnmeasured = clientW === 0 && scrollW === 0;
       lastSynergyStripWasUnmeasured = isHeadlessUnmeasured;
-      let activePadRight = 0;
-      if (lastSynergyStripOverflow) {
-        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
-          const parsedPad = Number.parseFloat(window.getComputedStyle(synergyStrip).paddingRight);
-          activePadRight = Number.isFinite(parsedPad) && parsedPad > 0 ? parsedPad : 0;
-        } else {
-          activePadRight = SYNERGY_OVERFLOW_PAD_RIGHT_PX;
-        }
-      }
-      const effectiveScrollW = Math.max(0, scrollW - activePadRight);
       hasRightOverflow = isHeadlessUnmeasured
         ? currentActiveSynergies.length >= 5
-        : effectiveScrollW - clientW - scrollL > 2;
+        : scrollW - clientW - scrollL > 2;
     }
     if (lastSynergyStripOverflow !== hasRightOverflow) {
       lastSynergyStripOverflow = hasRightOverflow;
@@ -4185,6 +4270,11 @@ export function mountHud(
     }
     if (currentActiveSynergies.length === 0 || synergyStrip.hidden) {
       syncSynergyStripOverflow();
+      return;
+    }
+    if (isSynergyStripAncestorHidden()) {
+      cancelPendingSynergyOverflowRaf();
+      lastSynergyStripWasUnmeasured = true;
       return;
     }
     const canDeferMeasuredSync =
@@ -4262,7 +4352,11 @@ export function mountHud(
       nextSig += `\u001e${b.tag}\u001f${b.tier}\u001f${safeInt(b.count, 2)}\u001f${b.pillLabel}\u001f${b.tooltip}`;
     }
     if (nextSig === lastRelicSynergySignature) {
-      if (lastSynergyStripWasUnmeasured && !synergyStrip.hidden) {
+      if (
+        lastSynergyStripWasUnmeasured &&
+        !synergyStrip.hidden &&
+        !isSynergyStripAncestorHidden()
+      ) {
         scheduleSynergyStripOverflowSync();
       }
       if (clearedStaleSynergy) {
@@ -5526,12 +5620,16 @@ export function mountHud(
   };
 
   const onMuteClick = (): void => {
-    muteBtn.blur();
+    if (typeof muteBtn.blur === 'function') {
+      muteBtn.blur();
+    }
     handlers?.onToggleMute?.();
   };
 
   const onMixerToggleClick = (): void => {
-    mixerToggleBtn.blur();
+    if (typeof mixerToggleBtn.blur === 'function') {
+      mixerToggleBtn.blur();
+    }
     setMixerOpen(!mixerOpen, { playSound: true });
   };
 
@@ -5540,7 +5638,9 @@ export function mountHud(
   };
 
   const onMixerCloseClick = (): void => {
-    mixerCloseBtn.blur();
+    if (typeof mixerCloseBtn.blur === 'function') {
+      mixerCloseBtn.blur();
+    }
     setMixerOpen(false, { playSound: true, restoreFocus: true });
   };
 
@@ -5572,6 +5672,7 @@ export function mountHud(
   };
 
   const onMixerSliderChange = (): void => {
+    handlers?.onCommitAudioPreferences?.();
     handlers?.onUiSound?.('focus');
   };
 
@@ -5821,8 +5922,14 @@ export function mountHud(
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
-    const mixerInteractive = mixerOpen && !hasOtherVisibleDialog();
-    if (mixerInteractive && event.key === 'Tab') {
+    let cachedOtherDialogOpen: boolean | null = null;
+    const isOtherDialogOpen = (): boolean => {
+      if (cachedOtherDialogOpen === null) {
+        cachedOtherDialogOpen = hasOtherVisibleDialog();
+      }
+      return cachedOtherDialogOpen;
+    };
+    if (mixerOpen && event.key === 'Tab' && !isOtherDialogOpen()) {
       event.preventDefault();
       event.stopPropagation?.();
       event.stopImmediatePropagation?.();
@@ -5859,7 +5966,8 @@ export function mountHud(
     if (event.repeat) {
       return;
     }
-    if (mixerInteractive) {
+    const keyLower = event.key.toLowerCase();
+    if (mixerOpen && (event.key === 'Escape' || keyLower === 'm') && !isOtherDialogOpen()) {
       const targetInMixer = isTargetContainedIn(mixerPopover, event.target);
       if (
         event.key === 'Escape' &&
@@ -5873,7 +5981,7 @@ export function mountHud(
       }
       if (
         (targetInMixer || !isEditableEventTarget(event.target)) &&
-        event.key.toLowerCase() === 'm'
+        keyLower === 'm'
       ) {
         event.preventDefault();
         event.stopPropagation?.();
@@ -5924,14 +6032,19 @@ export function mountHud(
       return;
     }
 
-    const keyLower = event.key.toLowerCase();
     if (keyLower === 'c') {
+      if (isOtherDialogOpen()) {
+        return;
+      }
       event.preventDefault();
       if (mixerOpen) {
         setMixerOpen(false);
       }
       handlers?.onOpenCodex?.();
     } else if (keyLower === 'm') {
+      if (isOtherDialogOpen()) {
+        return;
+      }
       event.preventDefault();
       handlers?.onToggleMute?.();
     }
@@ -5998,7 +6111,11 @@ export function mountHud(
       syncPartyAffixPopover();
     }
     if (currentActiveSynergies.length > 0 && !synergyStrip.hidden) {
-      syncSynergyStripOverflow();
+      if (isSynergyStripAncestorHidden()) {
+        lastSynergyStripWasUnmeasured = true;
+      } else {
+        syncSynergyStripOverflow();
+      }
     }
     if (
       mmSize.w === lastMinimapW &&
@@ -6025,7 +6142,17 @@ export function mountHud(
     if (destroyed) {
       return;
     }
-    const synergyNeedsOverflowCheck = currentActiveSynergies.length > 0 && !synergyStrip.hidden;
+    const synergyAncestorHidden =
+      currentActiveSynergies.length > 0 &&
+      !synergyStrip.hidden &&
+      isSynergyStripAncestorHidden();
+    if (synergyAncestorHidden) {
+      lastSynergyStripWasUnmeasured = true;
+    }
+    const synergyNeedsOverflowCheck =
+      currentActiveSynergies.length > 0 &&
+      !synergyStrip.hidden &&
+      !synergyAncestorHidden;
     const partyPopoverNeedsReanchor = inspectedPartySlot !== null;
     const mmSize = getMinimapCssSize();
     const dpr = getHiDpiRatio();
