@@ -960,7 +960,8 @@ describe('R2-2: Canonicalized ctx.font dedup and hot-path save/restore reduction
       access.setCtxFont(rec.ctx, fontB);
       expect(rec.fontWriteCount).toBe(2);
 
-      // (e) Single ctx.font getter read before assignment on cache miss + throwing getter degradation
+      // (e) Cold font miss canonicalizes in 2 reads (1 pre-write + 1 post-write), while warm cached-font switches
+      //     skip redundant post-write readCtxFontSafe() (1 read + 1 write only!) + throwing getter degradation
       let getterReads = 0;
       let setterWrites = 0;
       let backedFont = '10px sans-serif';
@@ -976,15 +977,42 @@ describe('R2-2: Canonicalized ctx.font dedup and hot-path save/restore reduction
         enumerable: true,
         configurable: true,
       }) as unknown as CanvasRenderingContext2D;
+      // Cold miss for fontA -> 1 read before write + 1 write + 1 read after write to cache canonical Blink string
       access.setCtxFont(countedCtx, fontA);
+      expect(setterWrites).toBe(1);
+      expect(getterReads).toBe(2);
+
+      // Cold miss for fontB -> 1 read before write + 1 write + 1 read after write
+      getterReads = 0;
+      setterWrites = 0;
       access.setCtxFont(countedCtx, fontB);
-      // Now fontA is cached in canonicalFontByRaw while live font is fontB (cache-miss path)
+      expect(setterWrites).toBe(1);
+      expect(getterReads).toBe(2);
+
+      // Warm cached-font switch back to fontA (already in canonicalFontByRaw while live font is fontB):
+      // MUST perform ONLY 1 read before write + 1 write + ZERO redundant post-write readCtxFontSafe()!
       getterReads = 0;
       setterWrites = 0;
       access.setCtxFont(countedCtx, fontA);
       expect(setterWrites).toBe(1);
-      // Exactly 1 read before write + 1 read after write to canonicalize (never 2 reads before write!)
-      expect(getterReads).toBe(2);
+      expect(getterReads).toBe(1);
+      expect(backedFont).toBe(canonicalizeBlinkFont(fontA));
+
+      // Repeat call for fontA is a 0-write cache hit in 1 read
+      getterReads = 0;
+      setterWrites = 0;
+      access.setCtxFont(countedCtx, fontA);
+      expect(setterWrites).toBe(0);
+      expect(getterReads).toBe(1);
+
+      // External mutation of ctx.font is still detected immediately and restored in 1 read + 1 write (no stale cache!)
+      backedFont = '14px serif';
+      getterReads = 0;
+      setterWrites = 0;
+      access.setCtxFont(countedCtx, fontA);
+      expect(setterWrites).toBe(1);
+      expect(getterReads).toBe(1);
+      expect(backedFont).toBe(canonicalizeBlinkFont(fontA));
 
       let throwingFallbackWrites = 0;
       const throwingGetterCtx = Object.defineProperty({}, 'font', {

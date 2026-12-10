@@ -6366,6 +6366,7 @@ export class ExploreScene extends Phaser.Scene {
     if (this.stageCtx != null) {
       releaseCreatureContextCache(this.stageCtx);
     }
+    releaseTileFloorCache();
     if (this.prewarmedStageCreatureKeys instanceof Set) {
       this.prewarmedStageCreatureKeys.clear();
     }
@@ -8278,7 +8279,7 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private releaseFloorTransitionCaches(): void {
+  private releaseFloorTransitionCaches(nextFloor?: number): void {
     this.codexModal?.releaseClosedCache?.();
     if (this.backFoeMiniLayoutCache instanceof Map) {
       this.backFoeMiniLayoutCache.clear();
@@ -8289,7 +8290,11 @@ export class ExploreScene extends Phaser.Scene {
     }
     this.stageTextWidthCount = 0;
     this.stageTextWidthCtx = null;
-    releaseTileFloorCache();
+    releaseTileFloorCache(
+      typeof nextFloor === 'number' && Number.isInteger(nextFloor) && nextFloor > 0
+        ? { preserveCanvasBacking: true, keepVignetteFloor: nextFloor }
+        : { preserveCanvasBacking: true },
+    );
     releaseCreatureTransientCaches();
   }
 
@@ -10031,7 +10036,7 @@ export class ExploreScene extends Phaser.Scene {
         typeof this.eliteTrialModal.isOpen !== 'function' ||
         this.eliteTrialModal.isOpen())
     ) {
-      this.eliteTrialModal.update(effectiveEliteOffer);
+      this.eliteTrialModal?.update(effectiveEliteOffer);
     }
     if (this.synergyHudCompatEl !== null) {
       const synergies = this.currentVm.relicSynergies;
@@ -10454,7 +10459,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBattleStageHover();
     this.stageSwitchLockRemainingSec = 0;
     this.hud?.clearSkillInspect?.();
-    this.releaseFloorTransitionCaches();
+    this.releaseFloorTransitionCaches(freshRun.floor);
     this.prewarmFloorAssets(this.isLiveRafLoopRunning());
 
     if (this.persistRun) {
@@ -12113,7 +12118,7 @@ export class ExploreScene extends Phaser.Scene {
       this.lastSyncedBattleHudAlpha = 1;
       this.pendingBattleStartFeedback = null;
       this.vfx.clear();
-      this.releaseFloorTransitionCaches();
+      this.releaseFloorTransitionCaches(nextState.floor);
       this.prewarmFloorAssets(this.isLiveRafLoopRunning());
     } else {
       // Validate active explore auto-walk BEFORE configuring step glide so any interrupted
@@ -19240,12 +19245,14 @@ export class ExploreScene extends Phaser.Scene {
     } catch {
       return;
     }
-    const realized = this.readCtxFontSafe(ctx);
-    if (realized !== null) {
-      if (fontMap.size >= 32) {
-        fontMap.clear();
+    if (cachedCanonical === undefined) {
+      const realized = this.readCtxFontSafe(ctx);
+      if (realized !== null) {
+        if (fontMap.size >= 32) {
+          fontMap.clear();
+        }
+        fontMap.set(font, realized);
       }
-      fontMap.set(font, realized);
     }
   }
 

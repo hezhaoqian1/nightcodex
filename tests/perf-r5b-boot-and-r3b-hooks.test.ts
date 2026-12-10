@@ -14,7 +14,9 @@ const phaserMockState = vi.hoisted(() => ({
 const r3Spies = vi.hoisted(() => ({
   releaseCreatureContextCache: vi.fn<(ctx: CanvasRenderingContext2D | null | undefined) => void>(),
   releaseCreatureTransientCaches: vi.fn<() => void>(),
-  releaseTileFloorCache: vi.fn<() => void>(),
+  releaseTileFloorCache: vi.fn<
+    (options?: { readonly preserveCanvasBacking?: boolean; readonly keepVignetteFloor?: number }) => void
+  >(),
 }));
 
 vi.mock('phaser', () => ({
@@ -94,9 +96,17 @@ vi.mock('../src/render/tiles', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/render/tiles')>();
   return {
     ...actual,
-    releaseTileFloorCache: () => {
-      r3Spies.releaseTileFloorCache();
-      actual.releaseTileFloorCache();
+    releaseTileFloorCache: (options?: {
+      readonly preserveCanvasBacking?: boolean;
+      readonly keepVignetteFloor?: number;
+    }) => {
+      if (options === undefined) {
+        r3Spies.releaseTileFloorCache();
+        actual.releaseTileFloorCache();
+      } else {
+        r3Spies.releaseTileFloorCache(options);
+        actual.releaseTileFloorCache(options);
+      }
     },
   };
 });
@@ -138,6 +148,8 @@ interface SpyCanvas2D {
   readonly ctx: CanvasRenderingContext2D;
   zeroClipCalls: number;
   gradCalls: number;
+  fillRectCalls: number;
+  strokeCalls: number;
   saveDepth: number;
   readonly drawImageSources: unknown[];
   resetCounters(): void;
@@ -148,11 +160,15 @@ function createSpyCanvas2D(): SpyCanvas2D {
   const spy: SpyCanvas2D = {
     zeroClipCalls: 0,
     gradCalls: 0,
+    fillRectCalls: 0,
+    strokeCalls: 0,
     saveDepth: 0,
     drawImageSources: [],
     resetCounters() {
       spy.zeroClipCalls = 0;
       spy.gradCalls = 0;
+      spy.fillRectCalls = 0;
+      spy.strokeCalls = 0;
       spy.drawImageSources.length = 0;
     },
     ctx: {
@@ -181,7 +197,9 @@ function createSpyCanvas2D(): SpyCanvas2D {
       getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
       setLineDash() {},
       clearRect() {},
-      fillRect() {},
+      fillRect() {
+        spy.fillRectCalls += 1;
+      },
       strokeRect() {},
       drawImage(src: unknown) {
         spy.drawImageSources.push(src);
@@ -205,7 +223,9 @@ function createSpyCanvas2D(): SpyCanvas2D {
         }
       },
       fill() {},
-      stroke() {},
+      stroke() {
+        spy.strokeCalls += 1;
+      },
       fillText() {},
       strokeText() {},
       measureText: (text: string) => ({ width: text.length * 7 }),
@@ -608,7 +628,8 @@ interface ExploreSceneR5bAccess {
   advanceDeferredGpuWarmup(): boolean;
   flushPendingGpuWarmup(): void;
   flushPendingPrewarmForBattle(state: RunState): void;
-  releaseFloorTransitionCaches(): void;
+  releaseFloorTransitionCaches(nextFloor?: number): void;
+  refreshViewModel(): void;
   releaseGpuWarmupCanvas(): void;
   handleDirectCanvasContextRestored(): void;
   launchHubRun(options?: { readonly ensureMeta?: boolean; readonly seedOverride?: number }): void;
@@ -1505,6 +1526,10 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
 
       expect(codexReleaseSpy).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
+      expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith({
+        preserveCanvasBacking: true,
+        keepVignetteFloor: 1,
+      });
       expect(r3Spies.releaseCreatureTransientCaches).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseCreatureContextCache).not.toHaveBeenCalledWith(stageSpy.ctx);
       expect(access.backFoeMiniLayoutCache.size).toBe(0);
@@ -1525,6 +1550,10 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
 
       expect(codexReleaseSpy).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
+      expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith({
+        preserveCanvasBacking: true,
+        keepVignetteFloor: descendedState.floor,
+      });
       expect(r3Spies.releaseCreatureTransientCaches).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseCreatureContextCache).not.toHaveBeenCalledWith(stageSpy.ctx);
       expect(access.backFoeMiniLayoutCache.size).toBe(0);
@@ -1540,6 +1569,10 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
 
       expect(codexReleaseSpy).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
+      expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith({
+        preserveCanvasBacking: true,
+        keepVignetteFloor: restartedState.floor,
+      });
       expect(r3Spies.releaseCreatureTransientCaches).toHaveBeenCalledTimes(1);
       expect(r3Spies.releaseCreatureContextCache).not.toHaveBeenCalledWith(stageSpy.ctx);
       expect(access.backFoeMiniLayoutCache.size).toBe(0);
@@ -1548,7 +1581,18 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
       expect(access.prewarmedStageCreatureKeys.size).toBeGreaterThanOrEqual(warmKeyCountBefore);
       assertZeroColdPartyGradientRebuilds('restart');
 
+      // (c2) Direct releaseFloorTransitionCaches() without valid positive integer floor preserves backing without keepVignetteFloor
+      for (const invalidFloor of [undefined, 0, -2, 1.5, Number.NaN] as const) {
+        r3Spies.releaseTileFloorCache.mockClear();
+        access.releaseFloorTransitionCaches(invalidFloor);
+        expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
+        expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith({
+          preserveCanvasBacking: true,
+        });
+      }
+
       // (d) handleDirectCanvasContextRestored() STILL strictly drops stale stageCtx creature gradient cache
+      //     AND performs full zero-arg releaseTileFloorCache() so corrupted backing is never preserved across context loss
       const restoreVisual = resolveVisualClanForSpecies('corrode_moss', CONTENT_PACK);
       drawCreature(
         stageSpy.ctx,
@@ -1565,9 +1609,12 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
         0,
       );
       r3Spies.releaseCreatureContextCache.mockClear();
+      r3Spies.releaseTileFloorCache.mockClear();
       access.usingDirectGameCanvas = true;
       access.handleDirectCanvasContextRestored();
       expect(r3Spies.releaseCreatureContextCache).toHaveBeenCalledWith(stageSpy.ctx);
+      expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
+      expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith();
       expect(access.prewarmedStageCreatureKeys.size).toBe(0);
       stageSpy.resetCounters();
       drawCreature(
@@ -1591,6 +1638,164 @@ describe('R3-B: ExploreScene releases transient badgeCtx gradients and floor/res
       scene.dispose();
       expect(r3Spies.releaseCreatureContextCache).toHaveBeenCalledWith(stageSpy.ctx);
       expect(access.prewarmedStageCreatureKeys.size).toBe(0);
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('reuses 1472x912 static dungeon & 1280x720 vignette backing canvases across launchHubRun (1F->1F zero vignette redraw), floor_descended (1F->2F), and restart (2F->1F), while zeroing on contextrestored and dispose()', () => {
+    activeDom = installTestDom('?seed=7701');
+    const stageSpy = createSpyCanvas2D();
+    phaserMockState.nextStageCtx = stageSpy.ctx;
+    phaserMockState.loopRunning = true;
+
+    const uiContainer = new FakeElement('div');
+    const scene = new ExploreScene({ uiContainer: uiContainer as unknown as HTMLElement });
+    const access = scene as unknown as ExploreSceneR5bAccess;
+    scene.create();
+
+    try {
+      // Cold 1F render: captures static dungeon canvas and viewport vignette canvas drawn onto stageSpy
+      stageSpy.resetCounters();
+      access.redrawStage();
+
+      const drawnCanvases = stageSpy.drawImageSources.filter(
+        (src): src is FakeElement => src instanceof FakeElement && src.tagName === 'CANVAS',
+      );
+      const staticCanvas = drawnCanvases.find(
+        (c) => c.width > VIEWPORT.width || c.height > VIEWPORT.height,
+      );
+      const vignetteCanvas = drawnCanvases.find(
+        (c) => c.width === VIEWPORT.width && c.height === VIEWPORT.height,
+      );
+      expect(staticCanvas, 'Expected Floor 1 static dungeon backing canvas').toBeDefined();
+      expect(vignetteCanvas, 'Expected Floor 1 vignette backing canvas').toBeDefined();
+
+      const origStaticW = staticCanvas!.width;
+      const origStaticH = staticCanvas!.height;
+      const countLargeCanvases = (): number =>
+        activeDom!.createdCanvases.filter(
+          (c) => c.maxWidth >= VIEWPORT.width && c.maxHeight >= VIEWPORT.height,
+        ).length;
+      const initialLargeCanvasCount = countLargeCanvases();
+
+      // (1) 1F -> 1F via launchHubRun(): backing retained, 0 new large canvases, full static terrain redraw, 0 vignette redraws
+      r3Spies.releaseTileFloorCache.mockClear();
+      access.launchHubRun({ seedOverride: 7702 });
+      expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith({
+        preserveCanvasBacking: true,
+        keepVignetteFloor: 1,
+      });
+      expect(staticCanvas!.width).toBe(origStaticW);
+      expect(staticCanvas!.height).toBe(origStaticH);
+      expect(vignetteCanvas!.width).toBe(VIEWPORT.width);
+      expect(vignetteCanvas!.height).toBe(VIEWPORT.height);
+
+      staticCanvas!.canvasSpy!.resetCounters();
+      vignetteCanvas!.canvasSpy!.resetCounters();
+      stageSpy.resetCounters();
+      access.redrawStage();
+
+      expect(countLargeCanvases()).toBe(initialLargeCanvasCount);
+      expect(stageSpy.drawImageSources).toContain(staticCanvas);
+      expect(stageSpy.drawImageSources).toContain(vignetteCanvas);
+      expect(staticCanvas!.canvasSpy!.strokeCalls).toBeGreaterThan(0);
+      expect(vignetteCanvas!.canvasSpy!.gradCalls).toBe(0);
+      expect(vignetteCanvas!.canvasSpy!.fillRectCalls).toBe(0);
+
+      // (2) 1F -> 2F via updatePresentationState('descend'): backing retained, 0 new large canvases, Floor 2 terrain + vignette repainted onto reused canvases
+      const floor1State = access.runState!;
+      const floor2State: RunState = {
+        ...floor1State,
+        floor: 2,
+        dungeon: { ...floor1State.dungeon, floorIndex: 2 },
+        lastEvents: [{ type: 'floor_descended', floor: 2, isBossFloor: false }],
+      };
+      access.runState = floor2State;
+      r3Spies.releaseTileFloorCache.mockClear();
+      access.updatePresentationState({ type: 'descend' }, floor1State, floor2State, null);
+      expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith({
+        preserveCanvasBacking: true,
+        keepVignetteFloor: 2,
+      });
+      expect(staticCanvas!.width).toBe(origStaticW);
+      expect(vignetteCanvas!.width).toBe(VIEWPORT.width);
+
+      access.refreshViewModel();
+      staticCanvas!.canvasSpy!.resetCounters();
+      vignetteCanvas!.canvasSpy!.resetCounters();
+      stageSpy.resetCounters();
+      access.redrawStage();
+
+      expect(countLargeCanvases()).toBe(initialLargeCanvasCount);
+      expect(stageSpy.drawImageSources).toContain(staticCanvas);
+      expect(stageSpy.drawImageSources).toContain(vignetteCanvas);
+      expect(staticCanvas!.canvasSpy!.strokeCalls).toBeGreaterThan(0);
+      expect(vignetteCanvas!.canvasSpy!.gradCalls).toBe(1);
+      expect(vignetteCanvas!.canvasSpy!.fillRectCalls).toBe(1);
+
+      // (3) 2F -> 1F via updatePresentationState('restart'): backing retained & reused on next Floor 1 render
+      const restartedState = createRun(7703, {
+        starterParty: DEFAULT_STARTER_PARTY,
+        maxFloors: 5,
+        content: CONTENT_PACK,
+      });
+      access.runState = restartedState;
+      r3Spies.releaseTileFloorCache.mockClear();
+      access.updatePresentationState({ type: 'restart' }, floor2State, restartedState, null);
+      expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith({
+        preserveCanvasBacking: true,
+        keepVignetteFloor: 1,
+      });
+      expect(staticCanvas!.width).toBe(origStaticW);
+      expect(vignetteCanvas!.width).toBe(VIEWPORT.width);
+
+      access.refreshViewModel();
+      staticCanvas!.canvasSpy!.resetCounters();
+      vignetteCanvas!.canvasSpy!.resetCounters();
+      stageSpy.resetCounters();
+      access.redrawStage();
+
+      expect(countLargeCanvases()).toBe(initialLargeCanvasCount);
+      expect(stageSpy.drawImageSources).toContain(staticCanvas);
+      expect(stageSpy.drawImageSources).toContain(vignetteCanvas);
+      expect(staticCanvas!.canvasSpy!.strokeCalls).toBeGreaterThan(0);
+      expect(vignetteCanvas!.canvasSpy!.gradCalls).toBe(1);
+
+      // (4) handleDirectCanvasContextRestored() MUST zero and drop active/pooled tile canvases (zero-arg releaseTileFloorCache)
+      r3Spies.releaseTileFloorCache.mockClear();
+      access.usingDirectGameCanvas = true;
+      access.handleDirectCanvasContextRestored();
+      expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledTimes(1);
+      expect(r3Spies.releaseTileFloorCache).toHaveBeenCalledWith();
+      expect(staticCanvas!.width).toBe(0);
+      expect(staticCanvas!.height).toBe(0);
+      expect(vignetteCanvas!.width).toBe(0);
+      expect(vignetteCanvas!.height).toBe(0);
+
+      // Re-render after context restoration creates fresh backing canvases and dispose() zeroes them cleanly
+      stageSpy.resetCounters();
+      access.redrawStage();
+      const restoredCanvases = stageSpy.drawImageSources.filter(
+        (src): src is FakeElement => src instanceof FakeElement && src.tagName === 'CANVAS',
+      );
+      const restoredStatic = restoredCanvases.find(
+        (c) => c.width > VIEWPORT.width || c.height > VIEWPORT.height,
+      );
+      const restoredVignette = restoredCanvases.find(
+        (c) => c.width === VIEWPORT.width && c.height === VIEWPORT.height,
+      );
+      expect(restoredStatic).toBeDefined();
+      expect(restoredVignette).toBeDefined();
+      expect(restoredStatic).not.toBe(staticCanvas);
+      expect(restoredVignette).not.toBe(vignetteCanvas);
+
+      // (5) dispose() -> teardownResources() -> disposeTileCaches() MUST zero and drop all pooled & active canvases
+      scene.dispose();
+      expect(restoredStatic!.width).toBe(0);
+      expect(restoredStatic!.height).toBe(0);
+      expect(restoredVignette!.width).toBe(0);
+      expect(restoredVignette!.height).toBe(0);
     } finally {
       scene.dispose();
     }
