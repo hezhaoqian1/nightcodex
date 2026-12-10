@@ -66,6 +66,7 @@ import {
   type DungeonRenderCell,
   type DungeonRenderView,
   type PatrolLanternRenderItem,
+  type SteleBrazierRenderItem,
 } from '../render/tiles';
 import {
   BattleEntranceDirector,
@@ -1982,6 +1983,7 @@ const EXPLORE_PRESERVED_OUTCOME_EVENTS: ReadonlySet<SimEvent['type']> = new Set(
   'secret_room_claimed',
   'trap_triggered',
   'corrode_tide_surge',
+  'stele_brazier_ignited',
   'floor_descended',
   'run_started',
   'run_restarted',
@@ -3400,6 +3402,88 @@ function resolvePatrolLanternRenderItems(
   return items.length > 0 ? items : undefined;
 }
 
+function resolveSteleBrazierRenderItems(
+  rawBraziers: FloorThemeRuntimeState['steleBraziers'],
+  fallbackViewBraziers: DungeonView['steleBraziers'],
+  hasFloorTheme: boolean,
+): readonly SteleBrazierRenderItem[] | undefined {
+  if (hasFloorTheme) {
+    if (!Array.isArray(rawBraziers) || rawBraziers.length === 0) {
+      return undefined;
+    }
+    const items: SteleBrazierRenderItem[] = [];
+    for (let i = 0; i < rawBraziers.length; i += 1) {
+      const brazier = rawBraziers[i];
+      if (!brazier || typeof brazier !== 'object') {
+        continue;
+      }
+      const pos = brazier.pos;
+      const bState = brazier.state;
+      if (
+        !pos ||
+        typeof pos.x !== 'number' ||
+        typeof pos.y !== 'number' ||
+        !Number.isInteger(pos.x) ||
+        !Number.isInteger(pos.y) ||
+        (bState !== 'unlit' && bState !== 'lit' && bState !== 'spent')
+      ) {
+        continue;
+      }
+      const turnsRemaining =
+        typeof brazier.turnsRemaining === 'number' && Number.isFinite(brazier.turnsRemaining)
+          ? Math.max(0, Math.floor(brazier.turnsRemaining))
+          : 0;
+      const hasValidRadius =
+        typeof brazier.lightRadius === 'number' &&
+        Number.isFinite(brazier.lightRadius) &&
+        brazier.lightRadius > 0;
+      items.push({
+        x: pos.x,
+        y: pos.y,
+        state: bState,
+        turnsRemaining: bState === 'lit' ? turnsRemaining : 0,
+        ...(hasValidRadius ? { lightRadius: brazier.lightRadius } : {}),
+      });
+    }
+    return items.length > 0 ? items : undefined;
+  }
+
+  if (!Array.isArray(fallbackViewBraziers) || fallbackViewBraziers.length === 0) {
+    return undefined;
+  }
+  const items: SteleBrazierRenderItem[] = [];
+  for (let i = 0; i < fallbackViewBraziers.length; i += 1) {
+    const item = fallbackViewBraziers[i];
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof item.x !== 'number' ||
+      typeof item.y !== 'number' ||
+      !Number.isInteger(item.x) ||
+      !Number.isInteger(item.y) ||
+      (item.state !== 'unlit' && item.state !== 'lit' && item.state !== 'spent')
+    ) {
+      continue;
+    }
+    const turnsRemaining =
+      typeof item.turnsRemaining === 'number' && Number.isFinite(item.turnsRemaining)
+        ? Math.max(0, Math.floor(item.turnsRemaining))
+        : 0;
+    const hasValidRadius =
+      typeof item.lightRadius === 'number' &&
+      Number.isFinite(item.lightRadius) &&
+      item.lightRadius > 0;
+    items.push({
+      x: item.x,
+      y: item.y,
+      state: item.state,
+      turnsRemaining: item.state === 'lit' ? turnsRemaining : 0,
+      ...(hasValidRadius ? { lightRadius: item.lightRadius } : {}),
+    });
+  }
+  return items.length > 0 ? items : undefined;
+}
+
 function resolveCorrodeTideRenderState(
   rawTide: FloorThemeRuntimeState['corrodeTide'],
   width: number,
@@ -3547,6 +3631,11 @@ export function buildStageDungeonView(
   }
 
   const patrolLanterns = resolvePatrolLanternRenderItems(floorTheme?.patrolLanterns);
+  const steleBraziers = resolveSteleBrazierRenderItems(
+    floorTheme?.ruleId === 'stele_mist' ? floorTheme.steleBraziers : undefined,
+    dungeon.steleBraziers,
+    floorTheme !== undefined,
+  );
   const corrodeTide = resolveCorrodeTideRenderState(
     floorTheme?.corrodeTide,
     dungeon.width,
@@ -3561,6 +3650,7 @@ export function buildStageDungeonView(
     playerY: dungeon.playerY,
     cells,
     ...(patrolLanterns !== undefined ? { patrolLanterns } : {}),
+    ...(steleBraziers !== undefined ? { steleBraziers } : {}),
     ...(corrodeTide !== undefined ? { corrodeTide } : {}),
   };
 }
@@ -14723,6 +14813,7 @@ export class ExploreScene extends Phaser.Scene {
               ev.type === 'encounter_triggered' ||
               ev.type === 'trap_triggered' ||
               ev.type === 'corrode_tide_surge' ||
+              ev.type === 'stele_brazier_ignited' ||
               ev.type === 'move_blocked' ||
               ev.type === 'action_ignored' ||
               ev.type === 'floor_descended' ||
@@ -18065,6 +18156,14 @@ export class ExploreScene extends Phaser.Scene {
             }
             break;
           }
+          case 'stele_brazier_ignited': {
+            if (state.floorThemeMode !== true) {
+              break;
+            }
+            this.audio?.playCue?.('unlock-chime');
+            playedUnlockChimeInStep = true;
+            break;
+          }
           case 'waited':
             if (
               state.phase === 'explore' &&
@@ -18072,6 +18171,7 @@ export class ExploreScene extends Phaser.Scene {
                 (e) =>
                   e != null &&
                   (e.type === 'corrode_tide_surge' ||
+                    e.type === 'stele_brazier_ignited' ||
                     e.type === 'encounter_triggered' ||
                     e.type === 'trap_triggered' ||
                     e.type === 'phase_changed'),
