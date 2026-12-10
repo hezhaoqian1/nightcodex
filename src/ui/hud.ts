@@ -57,10 +57,12 @@ export interface HudUpdateOptions {
   readonly battleHudAlpha?: number;
 }
 
+export type BattleCadenceSweepParity = 'a' | 'b';
+
 export interface HudController {
   update(vm: UiViewModel, options?: HudUpdateOptions): void;
   setBattleHudAlpha?(alpha: number): void;
-  setBattleCadenceLocked?(locked: boolean): void;
+  setBattleCadenceLocked?(locked: boolean, sweepParity?: BattleCadenceSweepParity): void;
   cycleSkillInspect?(): number | null;
   clearSkillInspect?(): void;
   closeMixer?(): void;
@@ -3510,6 +3512,7 @@ export function mountHud(
   let lastTargetBtnKey = 'hidden';
   let lastBattleActionsDense = false;
   let lastBattleCadenceLocked = false;
+  let lastBattleCadenceSweepParity: BattleCadenceSweepParity = 'a';
   let lastPactBtnKey = '';
   let lastFleeBtnKey = '';
   let lastBattleActionHintKey = 'hidden';
@@ -3815,27 +3818,100 @@ export function mountHud(
     el.className = parts.join(' ');
   }
 
-  function applyBattleCadenceLocked(locked: boolean): void {
+  function applyBattleCadenceLocked(
+    locked: boolean,
+    sweepParity?: BattleCadenceSweepParity,
+  ): void {
     const nextLocked = locked === true;
-    if (lastBattleCadenceLocked === nextLocked) {
+    if (!nextLocked) {
+      if (!lastBattleCadenceLocked) {
+        return;
+      }
+      lastBattleCadenceLocked = false;
+      lastBattleCadenceSweepParity = 'a';
+      try {
+        setElementClass(battleActions, 'is-cadence-locked', false);
+      } catch {
+        // Guard frozen or throwing classList/className stubs so unlock/destroy never aborts
+      }
+      try {
+        setElementClass(battleActions, 'is-cadence-locked--alt', false);
+      } catch {
+        // Guard frozen or throwing classList/className stubs so unlock/destroy never aborts
+      }
+      try {
+        const ds = battleActions.dataset;
+        if (ds != null && typeof ds === 'object') {
+          delete ds.cadenceLocked;
+          delete ds.cadenceSweep;
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof battleActions.removeAttribute === 'function') {
+          battleActions.removeAttribute('data-cadence-locked');
+          battleActions.removeAttribute('data-cadence-sweep');
+        }
+      } catch {
+        // Guard throwing removeAttribute stubs
+      }
       return;
     }
-    lastBattleCadenceLocked = nextLocked;
-    setElementClass(battleActions, 'is-cadence-locked', nextLocked);
-    const ds = battleActions.dataset;
-    if (nextLocked) {
-      if (ds != null && typeof ds === 'object') {
-        ds.cadenceLocked = 'true';
+
+    const nextParity: BattleCadenceSweepParity =
+      sweepParity === 'b' ? 'b' : sweepParity === 'a' ? 'a' : lastBattleCadenceSweepParity;
+    if (lastBattleCadenceLocked && lastBattleCadenceSweepParity === nextParity) {
+      return;
+    }
+    const wasLocked = lastBattleCadenceLocked;
+    const parityChanged = !wasLocked || lastBattleCadenceSweepParity !== nextParity;
+    lastBattleCadenceLocked = true;
+    lastBattleCadenceSweepParity = nextParity;
+
+    if (!wasLocked) {
+      try {
+        setElementClass(battleActions, 'is-cadence-locked', true);
+      } catch {
+        // Guard frozen or throwing classList/className stubs
       }
-      if (typeof battleActions.setAttribute === 'function') {
-        battleActions.setAttribute('data-cadence-locked', 'true');
+      try {
+        const ds = battleActions.dataset;
+        if (ds != null && typeof ds === 'object') {
+          ds.cadenceLocked = 'true';
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
       }
-    } else {
-      if (ds != null && typeof ds === 'object') {
-        delete ds.cadenceLocked;
+      try {
+        if (typeof battleActions.setAttribute === 'function') {
+          battleActions.setAttribute('data-cadence-locked', 'true');
+        }
+      } catch {
+        // Guard throwing setAttribute stubs
       }
-      if (typeof battleActions.removeAttribute === 'function') {
-        battleActions.removeAttribute('data-cadence-locked');
+    }
+
+    if (parityChanged) {
+      try {
+        setElementClass(battleActions, 'is-cadence-locked--alt', nextParity === 'b');
+      } catch {
+        // Guard frozen or throwing classList/className stubs
+      }
+      try {
+        const ds = battleActions.dataset;
+        if (ds != null && typeof ds === 'object') {
+          ds.cadenceSweep = nextParity;
+        }
+      } catch {
+        // Guard frozen or read-only dataset stubs
+      }
+      try {
+        if (typeof battleActions.setAttribute === 'function') {
+          battleActions.setAttribute('data-cadence-sweep', nextParity);
+        }
+      } catch {
+        // Guard throwing setAttribute stubs
       }
     }
   }
@@ -6604,11 +6680,14 @@ export function mountHud(
     applyBattleHudAlpha(alpha);
   }
 
-  function setBattleCadenceLocked(locked: boolean): void {
+  function setBattleCadenceLocked(
+    locked: boolean,
+    sweepParity?: BattleCadenceSweepParity,
+  ): void {
     if (destroyed) {
       return;
     }
-    applyBattleCadenceLocked(locked);
+    applyBattleCadenceLocked(locked, sweepParity);
   }
 
   function clearSkillInspect(): void {

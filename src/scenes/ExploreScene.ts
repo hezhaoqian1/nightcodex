@@ -5709,6 +5709,8 @@ export class ExploreScene extends Phaser.Scene {
   private lastDispatchedPactAttemptConsumed = false;
   private activeDispatchBattleTurnAction: DeferredBattleTurnAction | null = null;
   private lastHudBattleCadenceLocked = false;
+  private lastHudBattleCadenceSweepParity: 'a' | 'b' = 'a';
+  private battleCadenceSweepParity: 'a' | 'b' = 'b';
   private battleEntranceExploreVm: UiViewModel | null = null;
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
   private battleEntranceExploreSprites: readonly StageEncounterSprite[] = [];
@@ -6332,11 +6334,18 @@ export class ExploreScene extends Phaser.Scene {
 
   private syncBattleCadenceVisual(): void {
     const locked = this.shouldShowBattleCadenceLock();
-    if (Boolean(this.lastHudBattleCadenceLocked) === locked) {
+    const parity: 'a' | 'b' = this.battleCadenceSweepParity === 'b' ? 'b' : 'a';
+    const prevLocked = Boolean(this.lastHudBattleCadenceLocked);
+    if (prevLocked === locked && (!locked || this.lastHudBattleCadenceSweepParity === parity)) {
       return;
     }
     this.lastHudBattleCadenceLocked = locked;
-    this.hud?.setBattleCadenceLocked?.(locked);
+    if (locked) {
+      this.lastHudBattleCadenceSweepParity = parity;
+      this.hud?.setBattleCadenceLocked?.(true, parity);
+    } else {
+      this.hud?.setBattleCadenceLocked?.(false);
+    }
   }
 
   private armBattleTurnCadence(
@@ -6351,6 +6360,7 @@ export class ExploreScene extends Phaser.Scene {
     this.lastDispatchedPactAttemptConsumed =
       dispatchedAction?.kind === 'pact' && pactAttemptConsumed === true;
     this.battleTurnCadenceStateKey = this.getBattleTurnCadenceStateKey();
+    this.battleCadenceSweepParity = this.battleCadenceSweepParity === 'a' ? 'b' : 'a';
     this.syncBattleCadenceVisual();
   }
 
@@ -10156,16 +10166,15 @@ export class ExploreScene extends Phaser.Scene {
           this.lastDispatchedBattleTurnAction = null;
           this.lastDispatchedBattleActorUid = null;
           this.lastDispatchedPactAttemptConsumed = false;
-          this.syncBattleCadenceVisual();
           if (
             this.deferredBattleTurnAction !== null &&
             !this.isBattleEntranceInputLocked()
           ) {
             this.flushDeferredBattleTurnAction();
-            this.syncBattleCadenceVisual();
           } else if (this.deferredBattleTurnAction === null) {
             this.battleTurnCadenceStateKey = null;
           }
+          this.syncBattleCadenceVisual();
         } else {
           this.syncBattleCadenceVisual();
         }

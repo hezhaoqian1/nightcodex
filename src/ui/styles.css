@@ -399,7 +399,18 @@
   white-space: nowrap;
 }
 
-@keyframes nc-battle-cadence-sweep {
+@keyframes nc-battle-cadence-sweep-a {
+  from {
+    transform: scaleX(1);
+    opacity: 0.92;
+  }
+  to {
+    transform: scaleX(0);
+    opacity: 0.2;
+  }
+}
+
+@keyframes nc-battle-cadence-sweep-b {
   from {
     transform: scaleX(1);
     opacity: 0.92;
@@ -420,7 +431,6 @@
   margin-top: 2px;
   padding-top: 5px;
   border-top: 1px solid var(--nc-border-subtle);
-  transition: opacity 90ms var(--nc-ease-snappy), border-top-color 90ms var(--nc-ease-snappy);
 }
 
 .nc-battle-actions.is-cadence-locked,
@@ -440,13 +450,17 @@
   background: linear-gradient(90deg, var(--nc-amber-bright), var(--nc-amber-primary));
   transform-origin: left center;
   pointer-events: none;
-  animation: nc-battle-cadence-sweep 180ms linear forwards;
+  animation: nc-battle-cadence-sweep-a 180ms linear forwards;
+}
+
+.nc-battle-actions.is-cadence-locked.is-cadence-locked--alt::before,
+.nc-battle-actions[data-cadence-locked="true"][data-cadence-sweep="b"]::before {
+  animation-name: nc-battle-cadence-sweep-b;
 }
 
 .nc-battle-actions.is-cadence-locked .nc-battle-action-btn:not(:disabled),
 .nc-battle-actions[data-cadence-locked="true"] .nc-battle-action-btn:not(:disabled) {
   opacity: 0.76;
-  box-shadow: inset 0 0 0 1px rgba(226, 164, 79, 0.28);
 }
 
 .nc-battle-actions.is-cadence-locked .nc-battle-action-btn--target:not(:disabled),
@@ -454,7 +468,6 @@
 .nc-battle-actions[data-cadence-locked="true"] .nc-battle-action-btn--target:not(:disabled),
 .nc-battle-actions[data-cadence-locked="true"] .nc-battle-action-btn--flee:not(:disabled) {
   opacity: 0.94;
-  box-shadow: none;
 }
 
 .nc-battle-actions--dense {
@@ -12484,21 +12497,22 @@
   transform: none !important;
 }
 
-[data-nc-motion="reduced"] .nc-battle-actions,
-[data-motion="reduced"] .nc-battle-actions,
-.nc-hud--reduced-motion .nc-battle-actions,
-.nc-motion--reduced .nc-battle-actions {
-  transition-duration: 0.01ms !important;
-}
-
 [data-nc-motion="reduced"] .nc-battle-actions.is-cadence-locked::before,
+[data-nc-motion="reduced"] .nc-battle-actions.is-cadence-locked.is-cadence-locked--alt::before,
 [data-nc-motion="reduced"] .nc-battle-actions[data-cadence-locked="true"]::before,
+[data-nc-motion="reduced"] .nc-battle-actions[data-cadence-locked="true"][data-cadence-sweep="b"]::before,
 [data-motion="reduced"] .nc-battle-actions.is-cadence-locked::before,
+[data-motion="reduced"] .nc-battle-actions.is-cadence-locked.is-cadence-locked--alt::before,
 [data-motion="reduced"] .nc-battle-actions[data-cadence-locked="true"]::before,
+[data-motion="reduced"] .nc-battle-actions[data-cadence-locked="true"][data-cadence-sweep="b"]::before,
 .nc-hud--reduced-motion .nc-battle-actions.is-cadence-locked::before,
+.nc-hud--reduced-motion .nc-battle-actions.is-cadence-locked.is-cadence-locked--alt::before,
 .nc-hud--reduced-motion .nc-battle-actions[data-cadence-locked="true"]::before,
+.nc-hud--reduced-motion .nc-battle-actions[data-cadence-locked="true"][data-cadence-sweep="b"]::before,
 .nc-motion--reduced .nc-battle-actions.is-cadence-locked::before,
-.nc-motion--reduced .nc-battle-actions[data-cadence-locked="true"]::before {
+.nc-motion--reduced .nc-battle-actions.is-cadence-locked.is-cadence-locked--alt::before,
+.nc-motion--reduced .nc-battle-actions[data-cadence-locked="true"]::before,
+.nc-motion--reduced .nc-battle-actions[data-cadence-locked="true"][data-cadence-sweep="b"]::before {
   animation: none;
   transform: none;
   opacity: 0.78;
@@ -12529,12 +12543,10 @@
     transform: none !important;
   }
 
-  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-battle-actions {
-    transition-duration: 0.01ms !important;
-  }
-
   :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-battle-actions.is-cadence-locked::before,
-  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-battle-actions[data-cadence-locked="true"]::before {
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-battle-actions.is-cadence-locked.is-cadence-locked--alt::before,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-battle-actions[data-cadence-locked="true"]::before,
+  :not([data-nc-motion="full"]):not(.nc-motion--full) > .nc-hud .nc-battle-actions[data-cadence-locked="true"][data-cadence-sweep="b"]::before {
     animation: none;
     transform: none;
     opacity: 0.78;

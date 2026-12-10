@@ -564,11 +564,14 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
       const writesBeforeLock = battleActions!.domWrites;
       const rectReadsBefore = battleActions!.rectReads;
 
-      // 1. Transition false -> true sets both attribute & class without disabling or blurring
+      // 1. Transition false -> true sets attribute, sweep parity ('a'), and class without disabling or blurring
       hud.setBattleCadenceLocked!(true);
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      expect(battleActions!.classList.contains('is-cadence-locked--alt')).toBe(false);
       expect(battleActions!.dataset.cadenceLocked).toBe('true');
       expect(battleActions!.getAttribute('data-cadence-locked')).toBe('true');
+      expect(battleActions!.dataset.cadenceSweep).toBe('a');
+      expect(battleActions!.getAttribute('data-cadence-sweep')).toBe('a');
       expect(battleActions!.domWrites).toBeGreaterThan(writesBeforeLock);
       expect(battleActions!.rectReads).toBe(rectReadsBefore);
       expect(actionBtns.map((b) => b.disabled)).toEqual(disabledBeforeLock);
@@ -576,23 +579,40 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
       expect(skillBtn0.blurCalls).toBe(0);
       expect(activeElementRef.current).toBe(skillBtn0);
 
-      // 2. Repeated setBattleCadenceLocked(true) performs 0 redundant DOM writes
+      // 2. Repeated setBattleCadenceLocked(true) / (true, 'a') performs 0 redundant DOM writes
       const writesAfterFirstLock = battleActions!.domWrites;
       hud.setBattleCadenceLocked!(true);
-      hud.setBattleCadenceLocked!(true);
+      hud.setBattleCadenceLocked!(true, 'a');
       expect(battleActions!.domWrites).toBe(writesAfterFirstLock);
 
-      // 3. Normal live-battle hud.update preserves active cadence lock
+      // 2b. Switching parity 'a' -> 'b' while locked toggles only alt class + sweep attr (0 reflow, 0 redundant writes on repeat)
+      hud.setBattleCadenceLocked!(true, 'b');
+      expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      expect(battleActions!.classList.contains('is-cadence-locked--alt')).toBe(true);
+      expect(battleActions!.dataset.cadenceSweep).toBe('b');
+      expect(battleActions!.getAttribute('data-cadence-sweep')).toBe('b');
+      expect(battleActions!.rectReads).toBe(rectReadsBefore);
+      const writesAfterParityB = battleActions!.domWrites;
+      hud.setBattleCadenceLocked!(true, 'b');
+      hud.setBattleCadenceLocked!(true);
+      expect(battleActions!.domWrites).toBe(writesAfterParityB);
+
+      // 3. Normal live-battle hud.update preserves active cadence lock and parity
       hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 });
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      expect(battleActions!.classList.contains('is-cadence-locked--alt')).toBe(true);
       expect(battleActions!.dataset.cadenceLocked).toBe('true');
+      expect(battleActions!.dataset.cadenceSweep).toBe('b');
 
-      // 4. Transition true -> false cleanly clears both attribute & class
+      // 4. Transition true -> false cleanly clears both lock and parity attributes & classes
       const writesBeforeUnlock = battleActions!.domWrites;
       hud.setBattleCadenceLocked!(false);
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(false);
+      expect(battleActions!.classList.contains('is-cadence-locked--alt')).toBe(false);
       expect(battleActions!.dataset.cadenceLocked).toBeUndefined();
+      expect(battleActions!.dataset.cadenceSweep).toBeUndefined();
       expect(battleActions!.getAttribute('data-cadence-locked')).toBeNull();
+      expect(battleActions!.getAttribute('data-cadence-sweep')).toBeNull();
       expect(battleActions!.domWrites).toBeGreaterThan(writesBeforeUnlock);
       expect(battleActions!.rectReads).toBe(rectReadsBefore);
 
@@ -603,20 +623,36 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
       expect(battleActions!.domWrites).toBe(writesAfterUnlock);
 
       // 6. Leaving live battle / entering outro / entering preview / entrance alpha < 1 automatically clears lock
+      //    Each transition verifies non-vacuous locked=true BEFORE triggering auto-clear!
       hud.setBattleCadenceLocked!(true);
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      expect(battleActions!.getAttribute('data-cadence-locked')).toBe('true');
       hud.update(battleVm, { isPreview: false, inBattleOutro: true, battleHudAlpha: 1 });
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(false);
+      expect(battleActions!.getAttribute('data-cadence-locked')).toBeNull();
+      expect(battleActions!.getAttribute('data-cadence-sweep')).toBeNull();
+
+      hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 });
+      hud.setBattleCadenceLocked!(true);
+      expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      expect(battleActions!.getAttribute('data-cadence-locked')).toBe('true');
+      hud.update(battleVm, { isPreview: true, battleHudAlpha: 1 });
+      expect(battleActions!.classList.contains('is-cadence-locked')).toBe(false);
+      expect(battleActions!.dataset.cadenceLocked).toBeUndefined();
       expect(battleActions!.getAttribute('data-cadence-locked')).toBeNull();
 
       hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 });
       hud.setBattleCadenceLocked!(true);
+      expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      expect(battleActions!.getAttribute('data-cadence-locked')).toBe('true');
       hud.update(exploreVm, { isPreview: false });
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(false);
       expect(battleActions!.dataset.cadenceLocked).toBeUndefined();
 
       hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 });
       hud.setBattleCadenceLocked!(true);
+      expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      expect(battleActions!.getAttribute('data-cadence-locked')).toBe('true');
       hud.setBattleHudAlpha!(0.4);
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(false);
       expect(battleActions!.getAttribute('data-cadence-locked')).toBeNull();
@@ -624,10 +660,13 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
       // 7. destroy() clears lock and ignores later calls safely
       hud.update(battleVm, { isPreview: false, battleHudAlpha: 1 });
       hud.setBattleCadenceLocked!(true);
+      expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      expect(battleActions!.getAttribute('data-cadence-locked')).toBe('true');
       hud.destroy();
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(false);
       expect(battleActions!.dataset.cadenceLocked).toBeUndefined();
       expect(battleActions!.getAttribute('data-cadence-locked')).toBeNull();
+      expect(battleActions!.getAttribute('data-cadence-sweep')).toBeNull();
       expect(() => hud.setBattleCadenceLocked!(true)).not.toThrow();
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(false);
     } finally {
@@ -682,6 +721,55 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
     }
   });
 
+  it('HudController.setBattleCadenceLocked and destroy() survive frozen/throwing dataset, classList, setAttribute, and removeAttribute stubs without aborting teardown', () => {
+    installGlobals();
+    const host = new FakeEl('div');
+    const hud = mountHud(host as unknown as HTMLElement);
+    const battleActions = host.findByClass('nc-battle-actions');
+    expect(battleActions).not.toBeNull();
+    expect(host.children.length).toBeGreaterThan(0);
+
+    // Lock cleanly first, then poison dataset (frozen), classList, setAttribute & removeAttribute
+    hud.setBattleCadenceLocked!(true, 'a');
+    expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+
+    Object.defineProperty(battleActions!, 'dataset', {
+      value: Object.freeze({ cadenceLocked: 'true', cadenceSweep: 'a' }),
+      configurable: true,
+    });
+    Object.defineProperty(battleActions!, 'classList', {
+      value: {
+        contains: () => {
+          throw new Error('throwing classList.contains');
+        },
+        add: () => {
+          throw new Error('throwing classList.add');
+        },
+        remove: () => {
+          throw new Error('throwing classList.remove');
+        },
+        toggle: () => {
+          throw new Error('throwing classList.toggle');
+        },
+      },
+      configurable: true,
+    });
+    battleActions!.setAttribute = () => {
+      throw new Error('throwing setAttribute');
+    };
+    battleActions!.removeAttribute = () => {
+      throw new Error('throwing removeAttribute');
+    };
+
+    // Parity switch, unlock, re-lock, and destroy() must NEVER throw or abort DOM teardown
+    expect(() => hud.setBattleCadenceLocked!(true, 'b')).not.toThrow();
+    expect(() => hud.setBattleCadenceLocked!(false)).not.toThrow();
+    expect(() => hud.setBattleCadenceLocked!(true, 'a')).not.toThrow();
+    expect(() => hud.destroy()).not.toThrow();
+    // Crucial: root.remove() & relicToastLayer.remove() ran to completion (host detached cleanly!)
+    expect(host.children.length).toBe(0);
+  });
+
   it('ExploreScene arms visual cadence lock on battle action, keeps buttons clickable for distinct follow-up chaining, does 0 per-frame churn, and unlocks at 180ms (or 80ms in reducedMotion)', () => {
     installGlobals();
     const uiContainer = new FakeEl('div');
@@ -706,16 +794,19 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
 
       const cadenceSpy = vi.spyOn(scene.hud!, 'setBattleCadenceLocked');
 
-      // 1. Dispatch [J] -> arms 180ms cadence & immediately locks visual indicator
+      // 1. Dispatch [J] -> arms 180ms cadence & immediately locks visual indicator with sweep parity 'a'
       scene.onKeyDown(makeKey('KeyJ'));
       expect(scene.runState!.battle!.turn).toBe(2);
       expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      expect(battleActions!.classList.contains('is-cadence-locked--alt')).toBe(false);
       expect(battleActions!.dataset.cadenceLocked).toBe('true');
       expect(battleActions!.getAttribute('data-cadence-locked')).toBe('true');
+      expect(battleActions!.dataset.cadenceSweep).toBe('a');
+      expect(battleActions!.getAttribute('data-cadence-sweep')).toBe('a');
       expect(skillBtn0.disabled).toBe(false);
       expect(cadenceSpy).toHaveBeenCalledTimes(1);
-      expect(cadenceSpy).toHaveBeenLastCalledWith(true);
+      expect(cadenceSpy).toHaveBeenLastCalledWith(true, 'a');
 
       // 2. Stepping frames inside 180ms causes 0 redundant HUD calls or DOM writes on battleActions;
       //    accidental repeat [J] is STILL absorbed!
@@ -734,8 +825,11 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
       stepFrames(scene, 80, 20);
       expect(scene.battleTurnCadenceRemainingSec).toBe(0);
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(false);
+      expect(battleActions!.classList.contains('is-cadence-locked--alt')).toBe(false);
       expect(battleActions!.dataset.cadenceLocked).toBeUndefined();
+      expect(battleActions!.dataset.cadenceSweep).toBeUndefined();
       expect(battleActions!.getAttribute('data-cadence-locked')).toBeNull();
+      expect(battleActions!.getAttribute('data-cadence-sweep')).toBeNull();
       expect(cadenceSpy).toHaveBeenCalledTimes(2);
       expect(cadenceSpy).toHaveBeenLastCalledWith(false);
 
@@ -743,10 +837,13 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
       stepFrames(scene, 100, 20);
       expect(cadenceSpy).toHaveBeenCalledTimes(2);
 
-      // 4. Distinct [J] -> [K] button click chaining during active lock works cleanly & unlocks after [K]'s cadence
+      // 4. Distinct [J] -> [K] button click chaining during active lock switches sweep parity
+      //    with ZERO wasted same-tick unlock->relock DOM churn, then unlocks after [K]'s cadence
       skillBtn0.dispatch('click');
       expect(scene.runState!.battle!.turn).toBe(3);
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      const parityBeforeFlush = battleActions!.dataset.cadenceSweep;
+      expect(parityBeforeFlush === 'a' || parityBeforeFlush === 'b').toBe(true);
 
       stepFrames(scene, 80, 20);
       expect(skillBtn1.disabled).toBe(false);
@@ -755,18 +852,49 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
       expect(scene.deferredBattleTurnAction).not.toBeNull();
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
 
-      // At 180ms: [K] flushes (turn 3 -> 4) and re-arms fresh cadence lock
+      // Spy on exact calls & class removals across the chained flush tick
+      cadenceSpy.mockClear();
+      const removeClassSpy = vi.spyOn(battleActions!.classList, 'remove');
+      const removeAttrSpy = vi.spyOn(battleActions!, 'removeAttribute');
+
+      // At 180ms: [K] flushes (turn 3 -> 4) and switches parity in a single transition call (NO intermediate false!)
       stepFrames(scene, 100, 20);
       expect(scene.runState!.battle!.turn).toBe(4);
       expect(scene.deferredBattleTurnAction).toBeNull();
       expect(scene.battleTurnCadenceRemainingSec).toBeCloseTo(BATTLE_TURN_CADENCE_SEC, 4);
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(true);
+      const parityAfterFlush = battleActions!.dataset.cadenceSweep;
+      expect(parityAfterFlush === 'a' || parityAfterFlush === 'b').toBe(true);
+      expect(parityAfterFlush).not.toBe(parityBeforeFlush);
+      expect(battleActions!.getAttribute('data-cadence-sweep')).toBe(parityAfterFlush);
+      expect(battleActions!.classList.contains('is-cadence-locked--alt')).toBe(
+        parityAfterFlush === 'b',
+      );
+      expect(cadenceSpy.mock.calls).toEqual([[true, parityAfterFlush]]);
+      expect(
+        removeClassSpy.mock.calls.some((args) => args.includes('is-cadence-locked')),
+      ).toBe(false);
+      expect(
+        removeAttrSpy.mock.calls.some((args) => args[0] === 'data-cadence-locked'),
+      ).toBe(false);
 
-      // After [K]'s 180ms expires: cleanly unlocked
+      // Chaining a 3rd distinct action ([J]) flips parity back cleanly without unlock/relock churn
+      cadenceSpy.mockClear();
+      stepFrames(scene, 60, 20);
+      skillBtn0.dispatch('click');
+      expect(scene.deferredBattleTurnAction).not.toBeNull();
+      stepFrames(scene, 120, 20);
+      expect(scene.runState!.battle!.turn).toBe(5);
+      expect(battleActions!.dataset.cadenceSweep).toBe(parityBeforeFlush);
+      expect(cadenceSpy.mock.calls).toEqual([[true, parityBeforeFlush]]);
+
+      // After final chained action's 180ms expires: cleanly unlocked
       stepFrames(scene, 180, 20);
       expect(scene.battleTurnCadenceRemainingSec).toBe(0);
       expect(battleActions!.classList.contains('is-cadence-locked')).toBe(false);
+      expect(battleActions!.classList.contains('is-cadence-locked--alt')).toBe(false);
       expect(battleActions!.getAttribute('data-cadence-locked')).toBeNull();
+      expect(battleActions!.getAttribute('data-cadence-sweep')).toBeNull();
 
       // 5. Reduced motion honors 80ms visual cadence lock window
       scene.toggleMotionMode();
@@ -918,24 +1046,45 @@ describe('R95 — Battle 180ms Cadence Lock Visual Readiness Feedback', () => {
     }
   });
 
-  it('CSS contract in src/ui/styles.css defines .is-cadence-locked and calm non-animated reduced-motion overrides without backdrop-filter blur or pure #fff/#000', () => {
+  it('CSS contract in src/ui/styles.css defines dual GPU-only sweep keyframes (-a/-b), avoids non-GPU paint transitions & coach-pulse box-shadow overrides, and provides calm non-animated reduced-motion overrides', () => {
     const rawCss = fs.readFileSync(path.resolve(__dirname, '../src/ui/styles.css'), 'utf8');
     const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
 
     expect(css).toContain('.nc-battle-actions.is-cadence-locked');
     expect(css).toContain('[data-cadence-locked="true"]');
-    expect(css).toMatch(/@keyframes\s+nc-battle-cadence-sweep\s*\{[\s\S]*?scaleX\(1\)[\s\S]*?scaleX\(0\)/);
-    expect(css).toMatch(/nc-battle-cadence-sweep\s+180ms/);
+    expect(css).toMatch(
+      /@keyframes\s+nc-battle-cadence-sweep-a\s*\{[\s\S]*?scaleX\(1\)[\s\S]*?scaleX\(0\)/,
+    );
+    expect(css).toMatch(
+      /@keyframes\s+nc-battle-cadence-sweep-b\s*\{[\s\S]*?scaleX\(1\)[\s\S]*?scaleX\(0\)/,
+    );
+    expect(css).toMatch(/nc-battle-cadence-sweep-a\s+180ms/);
+    expect(css).toMatch(
+      /\.nc-battle-actions\.is-cadence-locked\.is-cadence-locked--alt::before[\s\S]*?\[data-cadence-locked="true"\]\[data-cadence-sweep="b"\]::before\s*\{[^}]*animation-name:\s*nc-battle-cadence-sweep-b/,
+    );
 
-    // Reduced-motion calm non-animated overrides (both Nightcodex [data-nc-motion="reduced"] & [data-motion="reduced"] & prefers-reduced-motion)
+    // No main-thread border-top-color/opacity transition on .nc-battle-actions
+    const battleActionsBlock = /(?:^|\})\s*\.nc-battle-actions\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(battleActionsBlock.length).toBeGreaterThan(0);
+    expect(battleActionsBlock).not.toMatch(/\btransition\s*:/);
+
+    // No box-shadow override on .nc-battle-action-btn during cadence lock (preserves .nc-btn--coach-pulse glow & GPU-only opacity)
+    const lockedBtnBlock =
+      /\.nc-battle-actions\.is-cadence-locked\s+\.nc-battle-action-btn:not\(:disabled\)[\s\S]*?\{([^}]*)\}/.exec(
+        css,
+      )?.[1] ?? '';
+    expect(lockedBtnBlock).toMatch(/opacity\s*:/);
+    expect(lockedBtnBlock).not.toMatch(/box-shadow\s*:/);
+
+    // Reduced-motion calm non-animated overrides cover both default and alt (-b) sweeps
     expect(css).toMatch(
-      /\[data-nc-motion="reduced"\][\s\S]*?\.nc-battle-actions\.is-cadence-locked::before[\s\S]*?animation:\s*none/,
+      /\[data-nc-motion="reduced"\][\s\S]*?\.nc-battle-actions\.is-cadence-locked::before[\s\S]*?\.nc-battle-actions\.is-cadence-locked\.is-cadence-locked--alt::before[\s\S]*?animation:\s*none/,
     );
     expect(css).toMatch(
-      /\[data-motion="reduced"\][\s\S]*?\.nc-battle-actions\.is-cadence-locked::before[\s\S]*?animation:\s*none/,
+      /\[data-motion="reduced"\][\s\S]*?\.nc-battle-actions\.is-cadence-locked::before[\s\S]*?\.nc-battle-actions\.is-cadence-locked\.is-cadence-locked--alt::before[\s\S]*?animation:\s*none/,
     );
     expect(css).toMatch(
-      /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)[\s\S]*?\.nc-battle-actions\.is-cadence-locked::before[\s\S]*?animation:\s*none/,
+      /@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)[\s\S]*?\.nc-battle-actions\.is-cadence-locked::before[\s\S]*?\.nc-battle-actions\.is-cadence-locked\.is-cadence-locked--alt::before[\s\S]*?animation:\s*none/,
     );
 
     // Zero backdrop-filter: blur(...) and zero pure white/black hex
