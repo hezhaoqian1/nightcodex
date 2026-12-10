@@ -30,6 +30,7 @@ import {
   type EncounterNode,
   type Input,
   type RunState,
+  type SimEvent,
 } from '../src/sim/index';
 import {
   buildDefeatPostmortemTip,
@@ -4406,6 +4407,292 @@ describe('Adversarial Audit 31a96347 Bucket D1 regressions (P1-1, P2-2)', () => 
       observeRunStepForFunnel(soloFunnel, soloPrevBattle, soloAfterMidTurnEchoDischargeKo, 3_000)
         .milestones.first_skill_cast,
       'mid-turn ally echo_discharge must NOT set inPostTurnQueuePhase = true',
+    ).toBeUndefined();
+  });
+
+  it('[9bb137f8 P1-2a] ignores corrode_seep pre-attack status_applied(corrode) across safePrev===null, unchanged-turn EOT, and omitted-stepInput bench-promotion paths while preserving active corrode skills', () => {
+    const run = createRun(20261206, {
+      starterParty: [{ speciesId: 'corrode_abyss' }, { speciesId: 'ember_candle' }],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const entered = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+    const lead = entered.party.members[0]!;
+    const bench = entered.party.members[1]!;
+    const baseEnemy = entered.battle!.enemies[0]!;
+    const enemy1 = { ...baseEnemy, uid: 'enemy_corrode_seep_1', spd: 5, hp: 100, maxHp: 100 };
+    const enemy2 = { ...baseEnemy, uid: 'enemy_corrode_seep_2', spd: 5, hp: 100, maxHp: 100 };
+    const prevBattle: RunState = {
+      ...entered,
+      party: {
+        ...entered.party,
+        activeIndex: 0,
+        members: [
+          { ...lead, hp: 10, maxHp: 50, shield: 0, spd: 10, charge: 2 },
+          { ...bench, hp: 50, maxHp: 50, shield: 0, spd: 5, charge: 0 },
+        ],
+      },
+      battle: {
+        ...entered.battle!,
+        enemies: [enemy1, enemy2],
+      },
+    };
+    let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+    funnel = observeRunStepForFunnel(funnel, run, prevBattle, 2_000);
+
+    const multiEnemyCorrodeSeepEvents: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: enemy1.uid, statusId: 'corrode', stacks: 1 },
+      { type: 'status_applied', targetUid: enemy2.uid, statusId: 'corrode', stacks: 1 },
+      {
+        type: 'attack_resolved',
+        actorUid: lead.uid,
+        targetUid: enemy1.uid,
+        skillId: 'corrode_seep',
+        damage: 0,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      {
+        type: 'attack_resolved',
+        actorUid: lead.uid,
+        targetUid: enemy2.uid,
+        skillId: 'corrode_seep',
+        damage: 0,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+    ];
+
+    // 1. safePrev === null + explicit use_skill + EOT corrode_seep only -> must NOT record first_skill_cast
+    const nullPrevCorrodeSeepNext: RunState = {
+      ...prevBattle,
+      tick: prevBattle.tick + 1,
+      lastEvents: multiEnemyCorrodeSeepEvents,
+    };
+    expect(
+      observeRunStepForFunnel(funnel, null, nullPrevCorrodeSeepNext, 3_000, {
+        type: 'use_skill',
+        skillIndex: 0,
+      }).milestones.first_skill_cast,
+      'safePrev===null with corrode_seep pre-attack status_applied must NOT record first_skill_cast',
+    ).toBeUndefined();
+
+    // 2. Non-fainting unchanged-turn step with 0 damage + corrode_seep pre-attack status_applied -> must NOT record first_skill_cast
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, nullPrevCorrodeSeepNext, 3_000).milestones
+        .first_skill_cast,
+      'non-fainting EOT corrode_seep alone (unchanged turn, 0 dmg) must NOT set hasEnemyStatusAppliedEvent',
+    ).toBeUndefined();
+
+    // 3. Omitted stepInput + otherAllyFaintedBeforePrevActive === false + bench promotion (phase === 'battle') after corrode_seep + EOT counter KO -> must NOT record first_skill_cast
+    const benchPromoCorrodeSeepNext: RunState = {
+      ...prevBattle,
+      tick: prevBattle.tick + 1,
+      party: {
+        ...prevBattle.party,
+        activeIndex: 1,
+        members: [{ ...prevBattle.party.members[0]!, hp: 0 }, prevBattle.party.members[1]!],
+      },
+      battle: { ...prevBattle.battle!, turn: prevBattle.battle!.turn + 1 },
+      lastEvents: [
+        ...multiEnemyCorrodeSeepEvents,
+        {
+          type: 'attack_resolved',
+          actorUid: enemy1.uid,
+          targetUid: lead.uid,
+          skillId: 'counter_strike',
+          damage: 20,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 0,
+        },
+        { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+        { type: 'active_switched', fromIndex: 0, toIndex: 1 },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, benchPromoCorrodeSeepNext, 3_000).milestones
+        .first_skill_cast,
+      'omitted-stepInput corrode_seep + EOT counter KO bench promotion must NOT record first_skill_cast',
+    ).toBeUndefined();
+
+    // 4. Positive control: active corrode skill (e.g. full-HP corrode_distill) with safePrev === null AND immediately before EOT corrode_seep -> MUST record first_skill_cast
+    const activeCorrodeBeforeSeepNext: RunState = {
+      ...prevBattle,
+      tick: prevBattle.tick + 1,
+      lastEvents: [
+        { type: 'status_applied', targetUid: enemy1.uid, statusId: 'corrode', stacks: 1 },
+        { type: 'status_applied', targetUid: enemy2.uid, statusId: 'corrode', stacks: 1 },
+        ...multiEnemyCorrodeSeepEvents,
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(funnel, null, activeCorrodeBeforeSeepNext, 3_000, {
+        type: 'use_skill',
+        skillIndex: 0,
+      }).milestones.first_skill_cast,
+      'active corrode skill immediately before EOT corrode_seep must still record first_skill_cast',
+    ).toBeDefined();
+  });
+
+  it('[9bb137f8 P1-2b] evaluates bench-charge (b), shield-gain (c), and calm hostility (d) on explicit use_skill even when otherAllyFaintedBeforePrevActive === true, while keeping omitted-stepInput guarded', () => {
+    const run = createRun(20261206, {
+      starterParty: [
+        { speciesId: 'echo_well' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      maxFloors: 5,
+      content: CONTENT_PACK,
+    });
+    const entered = stepIntoEncounter(run, run.dungeon.encounters.find((e) => !e.resolved)!);
+    const lead = { ...entered.party.members[0]!, hp: 15, maxHp: 40, shield: 0, spd: 5, charge: 4 };
+    const bench1 = { ...entered.party.members[1]!, hp: 1, maxHp: 40, shield: 0, spd: 5, charge: 0 };
+    const bench2 = { ...entered.party.members[2]!, hp: 50, maxHp: 50, shield: 0, spd: 5, charge: 1 };
+    const bench3 = { ...bench2, uid: `${bench2.uid}_extra`, charge: 1 };
+    const baseEnemy = entered.battle!.enemies[0]!;
+    const sniper = {
+      ...baseEnemy,
+      uid: 'enemy_sniper_funnel_p1_2b',
+      spd: 99,
+      hostility: 30,
+    };
+    const prevBattle: RunState = {
+      ...entered,
+      party: {
+        ...entered.party,
+        activeIndex: 0,
+        members: [lead, bench1, bench2, bench3],
+      },
+      battle: {
+        ...entered.battle!,
+        enemies: [sniper],
+      },
+    };
+    let funnel = observeRunStartForFunnel(createEmptyOnboardingFunnel(), run, 0, 1_000);
+    funnel = observeRunStepForFunnel(funnel, run, prevBattle, 2_000);
+
+    const summonedKillerUid = 'enemy_summoned_funnel_p1_2b';
+    const explicitUseSkill: Input = { type: 'use_skill', skillIndex: 0, targetIndex: 0 };
+    const baseEvents: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: sniper.uid,
+        targetUid: bench1.uid,
+        skillId: 'seal_pin',
+        damage: 20,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: bench1.uid, side: 'player' },
+      {
+        type: 'attack_resolved',
+        actorUid: summonedKillerUid,
+        targetUid: lead.uid,
+        skillId: 'seal_etch',
+        damage: 20,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+      { type: 'active_switched', fromIndex: 0, toIndex: 2 },
+    ];
+
+    // Branch (b): surviving non-promoted bench3 gained charge (+1)
+    const nextBenchCharge: RunState = {
+      ...prevBattle,
+      tick: prevBattle.tick + 1,
+      party: {
+        ...prevBattle.party,
+        activeIndex: 2,
+        members: [
+          { ...lead, hp: 0 },
+          { ...bench1, hp: 0 },
+          bench2,
+          { ...bench3, charge: bench3.charge + 1 },
+        ],
+      },
+      battle: { ...prevBattle.battle!, turn: prevBattle.battle!.turn + 1 },
+      lastEvents: baseEvents,
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, nextBenchCharge, 3_000, explicitUseSkill)
+        .milestones.first_skill_cast,
+      'explicit use_skill branch (b) with otherAllyFaintedBeforePrevActive must record first_skill_cast',
+    ).toBeDefined();
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, nextBenchCharge, 3_000).milestones
+        .first_skill_cast,
+      'omitted stepInput branch (b) with otherAllyFaintedBeforePrevActive must stay guarded',
+    ).toBeUndefined();
+
+    // Branch (c): lead gained shield absorbed before first HP hit
+    const nextShieldDelta: RunState = {
+      ...prevBattle,
+      tick: prevBattle.tick + 1,
+      party: {
+        ...prevBattle.party,
+        activeIndex: 2,
+        members: [{ ...lead, hp: 0, shield: 0 }, { ...bench1, hp: 0 }, bench2, bench3],
+      },
+      battle: { ...prevBattle.battle!, turn: prevBattle.battle!.turn + 1 },
+      lastEvents: [
+        baseEvents[0]!,
+        baseEvents[1]!,
+        {
+          type: 'attack_resolved',
+          actorUid: summonedKillerUid,
+          targetUid: lead.uid,
+          skillId: 'seal_etch',
+          damage: 15,
+          relation: 'neutral',
+          isCrit: false,
+          blockedByShield: 10,
+        },
+        { type: 'shield_broken', targetUid: lead.uid },
+        { type: 'unit_fainted', uid: lead.uid, side: 'player' },
+        { type: 'active_switched', fromIndex: 0, toIndex: 2 },
+      ],
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, nextShieldDelta, 3_000, explicitUseSkill)
+        .milestones.first_skill_cast,
+      'explicit use_skill branch (c) with otherAllyFaintedBeforePrevActive must record first_skill_cast',
+    ).toBeDefined();
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, nextShieldDelta, 3_000).milestones
+        .first_skill_cast,
+      'omitted stepInput branch (c) with otherAllyFaintedBeforePrevActive must stay guarded',
+    ).toBeUndefined();
+
+    // Branch (d): enemy hostility decreased
+    const nextCalmDelta: RunState = {
+      ...prevBattle,
+      tick: prevBattle.tick + 1,
+      party: {
+        ...prevBattle.party,
+        activeIndex: 2,
+        members: [{ ...lead, hp: 0 }, { ...bench1, hp: 0 }, bench2, bench3],
+      },
+      battle: {
+        ...prevBattle.battle!,
+        turn: prevBattle.battle!.turn + 1,
+        enemies: [{ ...sniper, hostility: 20 }],
+      },
+      lastEvents: baseEvents,
+    };
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, nextCalmDelta, 3_000, explicitUseSkill)
+        .milestones.first_skill_cast,
+      'explicit use_skill branch (d) with otherAllyFaintedBeforePrevActive must record first_skill_cast',
+    ).toBeDefined();
+    expect(
+      observeRunStepForFunnel(funnel, prevBattle, nextCalmDelta, 3_000).milestones.first_skill_cast,
+      'omitted stepInput branch (d) with otherAllyFaintedBeforePrevActive must stay guarded',
     ).toBeUndefined();
   });
 });

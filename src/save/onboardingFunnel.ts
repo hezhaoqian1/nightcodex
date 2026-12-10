@@ -843,6 +843,49 @@ const END_OF_TURN_ATTACK_SKILL_IDS: ReadonlySet<string> = new Set([
   ...STRICT_ON_TURN_END_ATTACK_SKILL_IDS,
 ]);
 
+function isCorrodeSeepPreAttackStatus(
+  events: readonly unknown[],
+  index: number,
+  targetUid: string,
+  allyUids: ReadonlySet<string>,
+): boolean {
+  for (let j = index + 1; j < events.length; j += 1) {
+    const nextEv = events[j];
+    if (!isPlainRecord(nextEv) || typeof nextEv.type !== 'string') {
+      continue;
+    }
+    if (nextEv.type === 'status_applied') {
+      if (
+        nextEv.statusId !== 'corrode' ||
+        typeof nextEv.targetUid !== 'string' ||
+        nextEv.targetUid.length === 0 ||
+        allyUids.has(nextEv.targetUid) ||
+        nextEv.targetUid === targetUid
+      ) {
+        return false;
+      }
+      for (let k = index + 1; k < j; k += 1) {
+        const prevEv = events[k];
+        if (
+          isPlainRecord(prevEv) &&
+          prevEv.type === 'status_applied' &&
+          prevEv.targetUid === nextEv.targetUid
+        ) {
+          return false;
+        }
+      }
+      continue;
+    }
+    return (
+      nextEv.type === 'attack_resolved' &&
+      nextEv.skillId === 'corrode_seep' &&
+      typeof nextEv.actorUid === 'string' &&
+      allyUids.has(nextEv.actorUid)
+    );
+  }
+  return false;
+}
+
 function computeEffectiveUnitSpd(unit: unknown): number | null {
   if (!isPlainRecord(unit) || !Object.prototype.hasOwnProperty.call(unit, 'spd')) {
     return null;
@@ -1318,9 +1361,16 @@ export function observeRunStepForFunnel(
           !getAllyUids().has(ev.targetUid) &&
           ev.statusId !== 'ember'
         ) {
-          hasEnemyStatusAppliedEvent = true;
-          if (!prevActiveFaintedInEvents && !inPostTurnQueuePhase) {
-            hasEnemyNonEmberStatusBeforeFaint = true;
+          if (
+            ev.statusId === 'corrode' &&
+            isCorrodeSeepPreAttackStatus(events, i, ev.targetUid, getAllyUids())
+          ) {
+            inPostTurnQueuePhase = true;
+          } else {
+            hasEnemyStatusAppliedEvent = true;
+            if (!prevActiveFaintedInEvents && !inPostTurnQueuePhase) {
+              hasEnemyNonEmberStatusBeforeFaint = true;
+            }
           }
         }
         break;
@@ -1606,7 +1656,10 @@ export function observeRunStepForFunnel(
           return true;
         }
       }
-      if (!wasOutspedBeforeFaint && !otherAllyFaintedBeforePrevActive) {
+      if (
+        !wasOutspedBeforeFaint &&
+        (allowAllPhaseSpeedFallback || !otherAllyFaintedBeforePrevActive)
+      ) {
         const nextActiveMember =
           !isGameoverPhase && nextActiveIndex >= 0 && nextActiveIndex < nextMembers.length
             ? nextMembers[nextActiveIndex]
@@ -1647,7 +1700,10 @@ export function observeRunStepForFunnel(
       }
 
       // (c) prevActive gained shield prior to first HP damage (e.g. ember_hearth_wall shield absorbed/broken or pierced)
-      if (!wasOutspedBeforeFaint && !otherAllyFaintedBeforePrevActive) {
+      if (
+        !wasOutspedBeforeFaint &&
+        (allowAllPhaseSpeedFallback || !otherAllyFaintedBeforePrevActive)
+      ) {
         const prevShield = readFiniteNonNegNumber(prevActiveMember, 'shield') ?? 0;
         const nextShield = readFiniteNonNegNumber(nextPrevActiveMember, 'shield') ?? 0;
         if (
@@ -1664,7 +1720,7 @@ export function observeRunStepForFunnel(
         prevBattle !== null &&
         nextBattle !== null &&
         !wasOutspedBeforeFaint &&
-        !otherAllyFaintedBeforePrevActive &&
+        (allowAllPhaseSpeedFallback || !otherAllyFaintedBeforePrevActive) &&
         hasEnemyHostilityDecrease(prevBattle.enemies, nextBattle.enemies)
       ) {
         return true;
