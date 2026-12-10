@@ -163,8 +163,9 @@ npm run smoke:preview -- --port 16794 --screenshots-dir docs/screens
 | **逐帧锁步校验** | `npm run parity:strict` | 退出码 `0`（单模拟器全帧锁步 + 7/7 ZERO-DIFF） |
 | **可复现发布构建** | `npm run build:release -- --verify-reproducible` | 退出码 `0`（产物完整性全通 + 体积预算全通 + 两次干净重建 100% 字节一致） |
 | **生产包真机冒烟** | `npm run smoke:preview -- --port 16794` | 退出码 `0`（根路径/子路径/dev 三路终局哈希与 DOM 摘要一致、零错误、`handle.destroy()` 零残留） |
-| **全仓自动化测试** | `npm test`（内部锁定 `--maxWorkers=2`） | 退出码 `0`（含 `tests/release-build.test.ts`、`tests/release-config-stability.test.ts`、`tests/release-preview-smoke.test.ts`、`tests/release-preflight.test.ts`、`tests/sim-core.test.ts` 等全量通过） |
+| **全仓自动化测试** | `npm test`（内部锁定 `--maxWorkers=2`） | 退出码 `0`（含 `tests/release-build.test.ts`、`tests/release-config-stability.test.ts`、`tests/release-preview-smoke.test.ts`、`tests/release-preflight.test.ts`、`tests/release-pack.test.ts`、`tests/sim-core.test.ts` 等全量通过） |
 | **一键发版预检闸门** | `npm run verify:release`（或快速档 `-- --fast` / `-- --json`） | 退出码 `0`（串联类型检查、内容库校验、严苛锁步、双次可复现构建与预算、全仓+`dist/` 原创性红线、`src/sim` 导入纯净度、`tools/release` 类型卫生、`dist/` 离线零外部 URL 扫描及单测） |
+| **离线静态归档与验包** | `npm run pack:release` 与 `npm run pack:release -- --verify .vite/release/nightcodex-0.1.0.tar.gz` | 退出码 `0`（纯 Node 内置零新依赖生成字节确定性 POSIX USTAR `.tar.gz` + `.sha256`，并通过归档头/清单/预算/外链全量校验；完整发版与回滚 SOP 见 `docs/RELEASE.md`） |
 
 ---
 

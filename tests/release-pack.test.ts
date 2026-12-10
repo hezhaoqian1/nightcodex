@@ -1,0 +1,1331 @@
+import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { runReleaseBuild, type BuildManifest } from '../tools/release/build';
+import {
+  buildDeterministicTarGz,
+  formatPackHumanReport,
+  formatPackUsage,
+  formatSha256FileLine,
+  packReleaseArchive,
+  parseAndValidateDeterministicTarGz,
+  parsePackCliArgs,
+  parseSha256FileContent,
+  verifyReleaseArchive,
+  type TarInputEntry,
+} from '../tools/release/pack';
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(THIS_DIR, '..');
+const PACK_CLI_PATH = path.join(REPO_ROOT, 'tools', 'release', 'pack.ts');
+const TS_LOADER_SPEC = './tools/balance/ts-loader.mjs';
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function sha256Hex(buf: Buffer | string): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function toDecimalKb(bytes: number): number {
+  return Math.round((bytes / 1000) * 100) / 100;
+}
+
+function stripNodeExperimentalWarnings(stderr: string): string {
+  return stderr
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        line.trim().length > 0 &&
+        !/^\(node:\d+\) ExperimentalWarning:/.test(line) &&
+        !/^\(Use `node --trace-warnings/.test(line),
+    )
+    .join('\n');
+}
+
+function writeOctal(header: Buffer, offset: number, length: number, value: number): void {
+  const octal = value.toString(8).padStart(length - 1, '0');
+  header.write(`${octal}\0`, offset, length, 'ascii');
+}
+
+function finalizeTarHeaderChecksum(header: Buffer): Buffer {
+  header.fill(0x20, 148, 156);
+  let sum = 0;
+  for (let i = 0; i < 512; i += 1) {
+    sum += header[i]!;
+  }
+  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+  return header;
+}
+
+function makeRawTarHeader(opts: {
+  readonly name: string;
+  readonly prefix?: string;
+  readonly mode?: number;
+  readonly uid?: number;
+  readonly gid?: number;
+  readonly size?: number;
+  readonly mtime?: number;
+  readonly typeflag?: string;
+  readonly magic?: string;
+  readonly version?: string;
+  readonly linkname?: string;
+  readonly uname?: string;
+  readonly gname?: string;
+  readonly devmajor?: number;
+  readonly devminor?: number;
+  readonly padByte?: number;
+}): Buffer {
+  const header = Buffer.alloc(512, 0);
+  header.write(opts.name, 0, 100, 'utf8');
+  writeOctal(header, 100, 8, opts.mode ?? (opts.typeflag === '5' ? 0o755 : 0o644));
+  writeOctal(header, 108, 8, opts.uid ?? 0);
+  writeOctal(header, 116, 8, opts.gid ?? 0);
+  writeOctal(header, 124, 12, opts.size ?? 0);
+  writeOctal(header, 136, 12, opts.mtime ?? 0);
+  header.write(opts.typeflag ?? '0', 156, 1, 'ascii');
+  if (opts.linkname !== undefined) {
+    header.write(opts.linkname, 157, 100, 'utf8');
+  }
+  header.write(opts.magic ?? 'ustar\0', 257, 6, 'ascii');
+  header.write(opts.version ?? '00', 263, 2, 'ascii');
+  if (opts.uname !== undefined) {
+    header.write(opts.uname, 265, 32, 'ascii');
+  }
+  if (opts.gname !== undefined) {
+    header.write(opts.gname, 297, 32, 'ascii');
+  }
+  writeOctal(header, 329, 8, opts.devmajor ?? 0);
+  writeOctal(header, 337, 8, opts.devminor ?? 0);
+  if (opts.prefix !== undefined && opts.prefix.length > 0) {
+    header.write(opts.prefix, 345, 155, 'utf8');
+  }
+  if (opts.padByte !== undefined) {
+    header[505] = opts.padByte;
+  }
+  return finalizeTarHeaderChecksum(header);
+}
+
+function gzipDeterministicRaw(tarBuf: Buffer): Buffer {
+  const gz = zlib.gzipSync(tarBuf, { level: 9 });
+  gz[4] = 0;
+  gz[5] = 0;
+  gz[6] = 0;
+  gz[7] = 0;
+  gz[9] = 0x03;
+  return gz;
+}
+
+const REQUIRED_CHUNK_PREFIXES = [
+  'index',
+  'vendor-phaser',
+  'data-codex',
+  'sim-core',
+  'save-meta',
+  'audio-synth',
+  'render-world',
+  'render-fx',
+  'ui-adapters',
+  'ui-hud',
+  'scenes-explore',
+] as const;
+
+/**
+ * Creates a minimal, valid synthetic release file set that satisfies ALL manifest,
+ * budget, HTML5 shell, .vite/manifest.json, .vite/license.md, and offline URL invariants.
+ */
+function createSyntheticReleaseFiles(overrides?: {
+  readonly extraFiles?: ReadonlyArray<TarInputEntry>;
+  readonly htmlContent?: string;
+  readonly licenseContent?: string;
+  readonly manifestMutator?: (manifest: BuildManifest) => Record<string, unknown>;
+  readonly viteManifestMutator?: (viteManifest: Record<string, unknown>) => Record<string, unknown>;
+}): TarInputEntry[] {
+  const baseFiles = new Map<string, Buffer>();
+
+  const viteManifest: Record<string, unknown> = {
+    'index.html': {
+      file: 'assets/index-AAA11111.js',
+      src: 'index.html',
+      isEntry: true,
+      css: ['assets/index-CCC11111.css'],
+      imports: REQUIRED_CHUNK_PREFIXES.filter((p) => p !== 'index').map((p) => `_${p}`),
+    },
+  };
+
+  for (const prefix of REQUIRED_CHUNK_PREFIXES) {
+    const filePath = `assets/${prefix}-AAA11111.js`;
+    const body =
+      prefix === 'vendor-phaser'
+        ? '/* Phaser 3.90.0 banner https://phaser.io */\nexport const phaserCore = 1;\n'
+        : `export const chunk_${prefix.replace(/-/g, '_')} = 1;\n`;
+    baseFiles.set(filePath, Buffer.from(body, 'utf8'));
+    if (prefix !== 'index') {
+      viteManifest[`_${prefix}`] = { file: filePath };
+    }
+  }
+
+  baseFiles.set(
+    'assets/index-CCC11111.css',
+    Buffer.from('body { background: #0B0F1A; color: #EDE6D6; }\n', 'utf8'),
+  );
+
+  const finalViteManifest =
+    overrides?.viteManifestMutator !== undefined
+      ? overrides.viteManifestMutator(viteManifest)
+      : viteManifest;
+  baseFiles.set('.vite/manifest.json', Buffer.from(`${JSON.stringify(finalViteManifest, null, 2)}\n`, 'utf8'));
+
+  baseFiles.set(
+    '.vite/license.md',
+    Buffer.from(
+      overrides?.licenseContent ?? '# Licenses\n\n## phaser@3.90.0\nMIT License — Phaser\n',
+      'utf8',
+    ),
+  );
+
+  baseFiles.set(
+    'index.html',
+    Buffer.from(
+      overrides?.htmlContent ??
+        [
+          '<!doctype html>',
+          '<html lang="zh-CN">',
+          '<head>',
+          '  <meta charset="utf-8">',
+          '  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22/%3E">',
+          '  <link rel="stylesheet" href="./assets/index-CCC11111.css">',
+          '  <script type="module" src="./assets/index-AAA11111.js"></script>',
+          '</head>',
+          '<body><div id="app"></div></body>',
+          '</html>',
+          '',
+        ].join('\n'),
+      'utf8',
+    ),
+  );
+
+  for (const extra of overrides?.extraFiles ?? []) {
+    baseFiles.set(extra.path, extra.content);
+  }
+
+  const sortedPaths = Array.from(baseFiles.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  let totalRaw = 0;
+  let totalGzip = 0;
+  let jsRaw = 0;
+  let jsGzip = 0;
+  let cssRaw = 0;
+  let cssGzip = 0;
+  let htmlRaw = 0;
+  let htmlGzip = 0;
+
+  const filesMeta: BuildManifest['files'][number][] = [];
+  const aggregateLines: string[] = [];
+
+  for (const p of sortedPaths) {
+    const buf = baseFiles.get(p)!;
+    const rawBytes = buf.byteLength;
+    const gzipBytes = zlib.gzipSync(buf, { level: 9 }).byteLength;
+    const sha256 = sha256Hex(buf);
+    const kind =
+      p === 'index.html' || p.endsWith('.html')
+        ? 'html'
+        : p.endsWith('.js') || p.endsWith('.mjs')
+          ? 'js'
+          : p.endsWith('.css')
+            ? 'css'
+            : p === '.vite/manifest.json'
+              ? 'manifest'
+              : p === '.vite/license.md'
+                ? 'license'
+                : 'other';
+
+    totalRaw += rawBytes;
+    totalGzip += gzipBytes;
+    if (kind === 'js') {
+      jsRaw += rawBytes;
+      jsGzip += gzipBytes;
+    } else if (kind === 'css') {
+      cssRaw += rawBytes;
+      cssGzip += gzipBytes;
+    } else if (kind === 'html') {
+      htmlRaw += rawBytes;
+      htmlGzip += gzipBytes;
+    }
+
+    filesMeta.push({
+      path: p,
+      kind,
+      rawBytes,
+      decimalKb: toDecimalKb(rawBytes),
+      gzipBytes,
+      gzipDecimalKb: toDecimalKb(gzipBytes),
+      sha256,
+    });
+    aggregateLines.push(`${p}\0${rawBytes}\0${sha256}\n`);
+  }
+
+  const manifest: BuildManifest = {
+    schemaVersion: 1,
+    packageName: 'nightcodex',
+    packageVersion: '0.1.0',
+    viteVersion: '8.4.0',
+    phaserVersion: '3.90.0',
+    base: './',
+    entry: {
+      html: 'index.html',
+      scripts: ['./assets/index-AAA11111.js'],
+      stylesheets: ['./assets/index-CCC11111.css'],
+    },
+    files: filesMeta,
+    totals: {
+      fileCount: filesMeta.length,
+      rawBytes: totalRaw,
+      decimalKb: toDecimalKb(totalRaw),
+      gzipBytes: totalGzip,
+      gzipDecimalKb: toDecimalKb(totalGzip),
+      jsRawBytes: jsRaw,
+      jsGzipBytes: jsGzip,
+      cssRawBytes: cssRaw,
+      cssGzipBytes: cssGzip,
+      htmlRawBytes: htmlRaw,
+      htmlGzipBytes: htmlGzip,
+    },
+    aggregateSha256: sha256Hex(aggregateLines.join('')),
+  };
+
+  const finalManifest =
+    overrides?.manifestMutator !== undefined
+      ? overrides.manifestMutator(manifest)
+      : manifest;
+  baseFiles.set('build-manifest.json', Buffer.from(`${JSON.stringify(finalManifest, null, 2)}\n`, 'utf8'));
+
+  return Array.from(baseFiles.entries()).map(([entryPath, content]) => ({
+    path: entryPath,
+    content,
+  }));
+}
+
+function writeArchiveWithSha256(
+  dir: string,
+  archiveName: string,
+  gzBuf: Buffer,
+  shaOverride?: string,
+): { readonly archivePath: string; readonly sha256FilePath: string } {
+  const archivePath = path.join(dir, archiveName);
+  const sha256FilePath = `${archivePath}.sha256`;
+  fs.writeFileSync(archivePath, gzBuf);
+  const shaContent = shaOverride ?? formatSha256FileLine(sha256Hex(gzBuf), archiveName);
+  fs.writeFileSync(sha256FilePath, shaContent, 'utf8');
+  return { archivePath, sha256FilePath };
+}
+
+function writeEntriesToDir(dir: string, entries: readonly TarInputEntry[]): void {
+  for (const entry of entries) {
+    const abs = path.join(dir, ...entry.path.split('/'));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, entry.content);
+  }
+}
+
+describe('1. Deterministic tar.gz encoding, RFC 1952 gzip header & USTAR fields', () => {
+  it('produces bit-for-bit identical archives across shuffled input order and separate calls', () => {
+    const entriesA: TarInputEntry[] = [
+      { path: 'index.html', content: Buffer.from('<!doctype html><html></html>\n', 'utf8') },
+      { path: '.vite/manifest.json', content: Buffer.from('{"a":1}\n', 'utf8') },
+      { path: 'assets/nested/sub/chunk.js', content: Buffer.from('export const x = 42;\n', 'utf8') },
+      { path: 'assets/index.css', content: Buffer.from('body{}\n', 'utf8') },
+    ];
+    const entriesB: TarInputEntry[] = [entriesA[2]!, entriesA[0]!, entriesA[3]!, entriesA[1]!];
+
+    const gz1 = buildDeterministicTarGz(entriesA);
+    const gz2 = buildDeterministicTarGz(entriesB);
+    expect(gz1.equals(gz2)).toBe(true);
+    expect(sha256Hex(gz1)).toBe(sha256Hex(gz2));
+
+    // Exact RFC 1952 gzip header invariants: ID1=1f, ID2=8b, CM=08, FLG=00, MTIME=00000000, OS=03
+    expect(gz1[0]).toBe(0x1f);
+    expect(gz1[1]).toBe(0x8b);
+    expect(gz1[2]).toBe(0x08);
+    expect(gz1[3]).toBe(0x00);
+    expect(gz1.subarray(4, 8).equals(Buffer.from([0, 0, 0, 0]))).toBe(true);
+    expect(gz1[9]).toBe(0x03);
+
+    // Inspect raw USTAR headers inside the inflated tar stream
+    const tarBuf = zlib.gunzipSync(gz1);
+    const firstHeader = tarBuf.subarray(0, 512);
+    expect(firstHeader.subarray(257, 263).toString('ascii')).toBe('ustar\0');
+    expect(firstHeader.subarray(263, 265).toString('ascii')).toBe('00');
+    expect(firstHeader[156]).toBe(0x35); // directory first
+    expect(firstHeader.subarray(100, 107).toString('ascii')).toBe('0000755');
+    expect(firstHeader.subarray(108, 115).toString('ascii')).toBe('0000000');
+    expect(firstHeader.subarray(116, 123).toString('ascii')).toBe('0000000');
+    expect(firstHeader.subarray(136, 147).toString('ascii')).toBe('00000000000');
+
+    const parsed = parseAndValidateDeterministicTarGz(gz1);
+    expect(parsed.directories).toEqual(['.vite/', 'assets/', 'assets/nested/', 'assets/nested/sub/']);
+    expect(parsed.files.map((f) => f.path)).toEqual([
+      '.vite/manifest.json',
+      'assets/index.css',
+      'assets/nested/sub/chunk.js',
+      'index.html',
+    ]);
+  });
+
+  it('rejects empty entries, duplicates, case-insensitive collisions, zero-byte files, and unsafe paths', () => {
+    expect(() => buildDeterministicTarGz([])).toThrow(/0 file entries/i);
+    expect(() =>
+      buildDeterministicTarGz([
+        { path: 'a.txt', content: Buffer.from('1') },
+        { path: 'a.txt', content: Buffer.from('2') },
+      ]),
+    ).toThrow(/Duplicate/i);
+    expect(() =>
+      buildDeterministicTarGz([
+        { path: 'assets/App.js', content: Buffer.from('1') },
+        { path: 'assets/app.js', content: Buffer.from('2') },
+      ]),
+    ).toThrow(/Case-insensitive/i);
+    expect(() => buildDeterministicTarGz([{ path: 'empty.txt', content: Buffer.alloc(0) }])).toThrow(
+      /Zero-byte/i,
+    );
+    for (const badPath of ['', '/abs.js', 'C:\\win.js', 'a\\b.js', '../escape.js', 'a/../b.js', 'dir/', 'a\0b.js']) {
+      expect(() =>
+        buildDeterministicTarGz([{ path: badPath, content: Buffer.from('ok') }]),
+      ).toThrow();
+    }
+  });
+});
+
+describe('2. USTAR UTF-8 byte-length boundaries (prefix<=155B, name<=100B)', () => {
+  it('splits multi-byte UTF-8 paths crossing 100B into prefix+name and round-trips exact 155B+100B boundaries', () => {
+    // Multi-byte UTF-8 path: 3-byte CJK chars exceeding 100 UTF-8 bytes despite < 100 JS code units
+    const cjkDir = '资源目录一二三四五六七八九十'; // 14 chars * 3 bytes = 42 bytes
+    const cjkPath = `${cjkDir}/${cjkDir}/夜谱脚本文件名称测试验证.js`; // 42+1+42+1+36 = 122 UTF-8 bytes
+    expect(cjkPath.length).toBeLessThan(100);
+    expect(Buffer.byteLength(cjkPath, 'utf8')).toBeGreaterThan(100);
+
+    // Exact ASCII 155-byte prefix + '/' + 100-byte name (max POSIX USTAR path = 256 bytes)
+    const prefix155 = `${'p'.repeat(77)}/${'q'.repeat(77)}`; // 77 + 1 + 77 = 155 bytes
+    const name100 = `${'n'.repeat(97)}.js`; // 100 bytes
+    expect(Buffer.byteLength(prefix155, 'utf8')).toBe(155);
+    expect(Buffer.byteLength(name100, 'utf8')).toBe(100);
+    const maxPath = `${prefix155}/${name100}`;
+
+    const gz = buildDeterministicTarGz([
+      { path: cjkPath, content: Buffer.from('export const ok = 1;\n', 'utf8') },
+      { path: maxPath, content: Buffer.from('export const max = 1;\n', 'utf8') },
+    ]);
+    const parsed = parseAndValidateDeterministicTarGz(gz);
+    expect(parsed.files.map((f) => f.path)).toContain(cjkPath);
+    expect(parsed.files.map((f) => f.path)).toContain(maxPath);
+  });
+
+  it('rejects >100B single filename segments and >256B paths exceeding USTAR limits', () => {
+    const longSingleSegment = `${'a'.repeat(98)}.js`; // 101 bytes
+    expect(() =>
+      buildDeterministicTarGz([{ path: longSingleSegment, content: Buffer.from('x') }]),
+    ).toThrow(/USTAR length limits/i);
+
+    const tooLongTotal = `${'d'.repeat(80)}/${'e'.repeat(80)}/${'f'.repeat(97)}.js`; // prefix 161 > 155
+    expect(() =>
+      buildDeterministicTarGz([{ path: tooLongTotal, content: Buffer.from('x') }]),
+    ).toThrow(/USTAR length limits/i);
+  });
+});
+
+describe('3. Gzip framing, multi-member/trailing-garbage & zip-bomb negative tests', () => {
+  it('rejects non-zero FLG, non-zero MTIME, non-0x03 OS, CRC32 mismatch, ISIZE mismatch, trailing garbage, and concatenated multi-member gzip', () => {
+    const validGz = buildDeterministicTarGz([{ path: 'index.html', content: Buffer.from('<html/>') }]);
+
+    // Non-zero FLG (FNAME bit)
+    const badFlg = Buffer.from(validGz);
+    badFlg[3] = 0x08;
+    expect(() => parseAndValidateDeterministicTarGz(badFlg)).toThrow(/FLG/i);
+
+    // Non-zero MTIME
+    const badMtime = Buffer.from(validGz);
+    badMtime[4] = 0x01;
+    expect(() => parseAndValidateDeterministicTarGz(badMtime)).toThrow(/MTIME/i);
+
+    // Non-0x03 OS (e.g. NTFS 0x0b)
+    const badOs = Buffer.from(validGz);
+    badOs[9] = 0x0b;
+    expect(() => parseAndValidateDeterministicTarGz(badOs)).toThrow(/OS byte/i);
+
+    // Corrupted CRC32
+    const badCrc = Buffer.from(validGz);
+    badCrc[badCrc.byteLength - 8] = badCrc[badCrc.byteLength - 8]! ^ 0xff;
+    expect(() => parseAndValidateDeterministicTarGz(badCrc)).toThrow(/CRC32/i);
+
+    // Corrupted ISIZE
+    const badIsize = Buffer.from(validGz);
+    badIsize[badIsize.byteLength - 4] = badIsize[badIsize.byteLength - 4]! ^ 0x01;
+    expect(() => parseAndValidateDeterministicTarGz(badIsize)).toThrow(/ISIZE/i);
+
+    // Trailing non-gzip garbage appended after valid gzip stream
+    const trailingGarbage = Buffer.concat([validGz, Buffer.from('GARBAGE!')]);
+    expect(() => parseAndValidateDeterministicTarGz(trailingGarbage)).toThrow(/trailing garbage|concatenated/i);
+
+    // Concatenated second gzip member with non-zero MTIME/OS
+    const member2 = zlib.gzipSync(Buffer.from('second member'), { level: 9 });
+    member2[4] = 0x55;
+    member2[9] = 0x00;
+    const multiMember = Buffer.concat([validGz, member2]);
+    expect(() => parseAndValidateDeterministicTarGz(multiMember)).toThrow(/trailing garbage|concatenated/i);
+  });
+
+  it('rejects zip-bombs exceeding maxUncompressedBytes, invalid caps, oversized archive files, and oversized .sha256 files before full read', () => {
+    // 256 KiB of repeated zeroes compresses to ~500 bytes — classic zip-bomb test against a 16 KiB cap
+    const compressiblePayload = Buffer.alloc(256 * 1024, 0x41);
+    const bombGz = buildDeterministicTarGz([{ path: 'bomb.txt', content: compressiblePayload }]);
+    expect(bombGz.byteLength).toBeLessThan(8 * 1024);
+    expect(() => parseAndValidateDeterministicTarGz(bombGz, 16 * 1024)).toThrow(/safety cap|inflate/i);
+    expect(() => parseAndValidateDeterministicTarGz(bombGz, 0)).toThrow(/maxUncompressedBytes/i);
+    expect(() => parseAndValidateDeterministicTarGz(bombGz, -10)).toThrow(/maxUncompressedBytes/i);
+    expect(() => parseAndValidateDeterministicTarGz(bombGz, Number.NaN)).toThrow(/maxUncompressedBytes/i);
+
+    const tmpDir = makeTempDir('nightcodex-pack-caps-');
+    try {
+      const archivePath = path.join(tmpDir, 'huge.tar.gz');
+      const shaPath = `${archivePath}.sha256`;
+      fs.writeFileSync(archivePath, Buffer.alloc(2048, 0x1f));
+      fs.writeFileSync(shaPath, `${'a'.repeat(5000)}\n`, 'utf8');
+
+      const res = verifyReleaseArchive({
+        archivePath,
+        sha256FilePath: shaPath,
+        maxUncompressedBytes: 1024,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.errors.some((e) => /exceeds safety size cap/i.test(e))).toBe(true);
+      expect(res.errors.some((e) => /outside allowed bounds/i.test(e))).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('4. Strict POSIX USTAR header, payload padding, EOF & directory-table negative tests', () => {
+  const payload = Buffer.from('hello');
+  const paddedPayload = Buffer.concat([payload, Buffer.alloc(512 - payload.byteLength, 0)]);
+  const eofBlocks = Buffer.alloc(1024, 0);
+
+  it('rejects GNU magic, wrong version, empty name with prefix, non-zero metadata/padding, unsafe mode, and symlink/hardlink typeflags', () => {
+    const cases: ReadonlyArray<{ readonly label: string; readonly header: Buffer; readonly re: RegExp }> = [
+      {
+        label: 'GNU magic',
+        header: makeRawTarHeader({ name: 'a.txt', size: payload.byteLength, magic: 'ustar ', version: ' \0' }),
+        re: /magic/i,
+      },
+      {
+        label: 'wrong version',
+        header: makeRawTarHeader({ name: 'a.txt', size: payload.byteLength, version: '01' }),
+        re: /version/i,
+      },
+      {
+        label: 'empty name + non-empty prefix',
+        header: makeRawTarHeader({ name: '', prefix: 'assets', size: payload.byteLength }),
+        re: /empty "name"/i,
+      },
+      {
+        label: 'non-zero mtime',
+        header: makeRawTarHeader({ name: 'a.txt', size: payload.byteLength, mtime: 1700000000 }),
+        re: /non-zero mtime/i,
+      },
+      {
+        label: 'non-zero uid',
+        header: makeRawTarHeader({ name: 'a.txt', size: payload.byteLength, uid: 1000 }),
+        re: /uid\/gid/i,
+      },
+      {
+        label: 'non-zero gid',
+        header: makeRawTarHeader({ name: 'a.txt', size: payload.byteLength, gid: 1000 }),
+        re: /uid\/gid/i,
+      },
+      {
+        label: 'unsafe setuid mode 0o4777',
+        header: makeRawTarHeader({ name: 'a.txt', size: payload.byteLength, mode: 0o4777 }),
+        re: /non-deterministic mode/i,
+      },
+      {
+        label: 'zero mode 0o0000',
+        header: makeRawTarHeader({ name: 'a.txt', size: payload.byteLength, mode: 0o0000 }),
+        re: /non-deterministic mode/i,
+      },
+      {
+        label: 'symlink typeflag 2',
+        header: makeRawTarHeader({ name: 'a.txt', size: 0, typeflag: '2', linkname: '/etc/passwd' }),
+        re: /forbidden tar typeflag/i,
+      },
+      {
+        label: 'hardlink typeflag 1',
+        header: makeRawTarHeader({ name: 'a.txt', size: 0, typeflag: '1', linkname: 'b.txt' }),
+        re: /forbidden tar typeflag/i,
+      },
+      {
+        label: 'non-zero uname',
+        header: makeRawTarHeader({ name: 'a.txt', size: payload.byteLength, uname: 'root' }),
+        re: /uname/i,
+      },
+      {
+        label: 'non-zero header tail padding',
+        header: makeRawTarHeader({ name: 'a.txt', size: payload.byteLength, padByte: 0x01 }),
+        re: /padding/i,
+      },
+      {
+        label: 'traversal path ..',
+        header: makeRawTarHeader({ name: '../evil.js', size: payload.byteLength }),
+        re: /traversal/i,
+      },
+      {
+        label: 'absolute path /etc/a',
+        header: makeRawTarHeader({ name: '/etc/a', size: payload.byteLength }),
+        re: /absolute/i,
+      },
+      {
+        label: '0-byte regular file',
+        header: makeRawTarHeader({ name: 'empty.js', size: 0 }),
+        re: /Zero-byte/i,
+      },
+    ];
+
+    for (const tc of cases) {
+      const hasBody = tc.label !== '0-byte regular file' && tc.label !== 'symlink typeflag 2' && tc.label !== 'hardlink typeflag 1';
+      const tar = Buffer.concat(hasBody ? [tc.header, paddedPayload, eofBlocks] : [tc.header, eofBlocks]);
+      expect(() => parseAndValidateDeterministicTarGz(gzipDeterministicRaw(tar)), tc.label).toThrow(tc.re);
+    }
+  });
+
+  it('rejects non-zero payload padding, trailing non-zero EOF blocks, truncated EOF, unsorted entries, dir-after-file, file/dir collisions, and phantom directories', () => {
+    const fileHeader = makeRawTarHeader({ name: 'a.txt', size: payload.byteLength });
+
+    // Non-zero payload padding byte
+    const dirtyPad = Buffer.from(paddedPayload);
+    dirtyPad[payload.byteLength] = 0x7f;
+    expect(() =>
+      parseAndValidateDeterministicTarGz(gzipDeterministicRaw(Buffer.concat([fileHeader, dirtyPad, eofBlocks]))),
+    ).toThrow(/Non-zero padding byte/i);
+
+    // Trailing non-zero block after EOF zero block
+    const trailingBlock = Buffer.alloc(512, 0x22);
+    expect(() =>
+      parseAndValidateDeterministicTarGz(
+        gzipDeterministicRaw(Buffer.concat([fileHeader, paddedPayload, Buffer.alloc(512, 0), trailingBlock])),
+      ),
+    ).toThrow(/Non-zero trailing data/i);
+
+    // Truncated EOF (only 1 zero block instead of 2)
+    expect(() =>
+      parseAndValidateDeterministicTarGz(
+        gzipDeterministicRaw(Buffer.concat([fileHeader, paddedPayload, Buffer.alloc(512, 0)])),
+      ),
+    ).toThrow(/Truncated tar end-of-archive/i);
+
+    // Unsorted file entries (b.txt before a.txt)
+    const fileB = makeRawTarHeader({ name: 'b.txt', size: payload.byteLength });
+    expect(() =>
+      parseAndValidateDeterministicTarGz(
+        gzipDeterministicRaw(Buffer.concat([fileB, paddedPayload, fileHeader, paddedPayload, eofBlocks])),
+      ),
+    ).toThrow(/not strictly ASCII-sorted/i);
+
+    // Directory entry appearing after file entry
+    const dirHeader = makeRawTarHeader({ name: 'assets/', typeflag: '5', mode: 0o755, size: 0 });
+    expect(() =>
+      parseAndValidateDeterministicTarGz(
+        gzipDeterministicRaw(Buffer.concat([fileHeader, paddedPayload, dirHeader, eofBlocks])),
+      ),
+    ).toThrow(/appeared after regular file/i);
+
+    // Non-empty file/dir collision: assets/x.js/ (dir with child) + assets/x.js (file) must fail BOTH builder & parser
+    expect(() =>
+      buildDeterministicTarGz([
+        { path: 'assets/x.js', content: Buffer.from('file') },
+        { path: 'assets/x.js/child.js', content: Buffer.from('child') },
+      ]),
+    ).toThrow(/collision/i);
+    // Case-insensitive file/dir collision: Assets (file) + assets/a.js (file under dir assets/)
+    expect(() =>
+      buildDeterministicTarGz([
+        { path: 'Assets', content: Buffer.from('file') },
+        { path: 'assets/a.js', content: Buffer.from('child') },
+      ]),
+    ).toThrow(/collision/i);
+    // Case-insensitive dir/dir collision: Assets/a.js + assets/b.js
+    expect(() =>
+      buildDeterministicTarGz([
+        { path: 'Assets/a.js', content: Buffer.from('1') },
+        { path: 'assets/b.js', content: Buffer.from('2') },
+      ]),
+    ).toThrow(/collision/i);
+
+    // Raw hand-crafted tar parser checks for non-empty file/dir collision & case-insensitive file/dir collision
+    const dirAssets = makeRawTarHeader({ name: 'assets/', typeflag: '5', mode: 0o755, size: 0 });
+    const dirCollision = makeRawTarHeader({ name: 'assets/x.js/', typeflag: '5', mode: 0o755, size: 0 });
+    const fileCollision = makeRawTarHeader({ name: 'assets/x.js', size: payload.byteLength });
+    const fileChild = makeRawTarHeader({ name: 'assets/x.js/child.js', size: payload.byteLength });
+    expect(() =>
+      parseAndValidateDeterministicTarGz(
+        gzipDeterministicRaw(
+          Buffer.concat([dirAssets, dirCollision, fileCollision, paddedPayload, fileChild, paddedPayload, eofBlocks]),
+        ),
+      ),
+    ).toThrow(/collision|colliding/i);
+
+    const fileCapAssets = makeRawTarHeader({ name: 'Assets', size: payload.byteLength });
+    const fileUnderAssets = makeRawTarHeader({ name: 'assets/a.js', size: payload.byteLength });
+    expect(() =>
+      parseAndValidateDeterministicTarGz(
+        gzipDeterministicRaw(
+          Buffer.concat([dirAssets, fileCapAssets, paddedPayload, fileUnderAssets, paddedPayload, eofBlocks]),
+        ),
+      ),
+    ).toThrow(/Case-insensitive/i);
+
+    const dirCapAssets = makeRawTarHeader({ name: 'Assets/', typeflag: '5', mode: 0o755, size: 0 });
+    const fileCapA = makeRawTarHeader({ name: 'Assets/a.js', size: payload.byteLength });
+    const fileLowB = makeRawTarHeader({ name: 'assets/b.js', size: payload.byteLength });
+    expect(() =>
+      parseAndValidateDeterministicTarGz(
+        gzipDeterministicRaw(
+          Buffer.concat([dirCapAssets, dirAssets, fileCapA, paddedPayload, fileLowB, paddedPayload, eofBlocks]),
+        ),
+      ),
+    ).toThrow(/Case-insensitive/i);
+
+    // Phantom directory not backing any file
+    const phantomDir = makeRawTarHeader({ name: 'phantom/', typeflag: '5', mode: 0o755, size: 0 });
+    expect(() =>
+      parseAndValidateDeterministicTarGz(
+        gzipDeterministicRaw(Buffer.concat([phantomDir, fileHeader, paddedPayload, eofBlocks])),
+      ),
+    ).toThrow(/directory table mismatch/i);
+  });
+});
+
+describe('5. Manifest, budget, HTML/manifest parity, sourcemap & offline URL negative tests', () => {
+  it('passes verification on a valid synthetic release archive and rejects forged totals, forged gzip/kind, corrupt manifest, missing/extra files, over-budget payload, sourcemaps, external URLs, and missing Phaser license', () => {
+    const tmpDir = makeTempDir('nightcodex-pack-verify-');
+    try {
+      // Baseline valid archive MUST pass
+      const validEntries = createSyntheticReleaseFiles();
+      const validGz = buildDeterministicTarGz(validEntries);
+      const validPaths = writeArchiveWithSha256(tmpDir, 'valid.tar.gz', validGz);
+      const validReport = verifyReleaseArchive(validPaths);
+      expect(validReport.ok, validReport.errors.join('\n')).toBe(true);
+      expect(validReport.budgetsOk).toBe(true);
+      expect(validReport.packageName).toBe('nightcodex');
+
+      // Case 1: forged empty totals: {} (prevents undefined > limit budget bypass)
+      const emptyTotalsGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          manifestMutator: (m) => ({ ...m, totals: {} }),
+        }),
+      );
+      const emptyTotalsRes = verifyReleaseArchive(writeArchiveWithSha256(tmpDir, 'empty-totals.tar.gz', emptyTotalsGz));
+      expect(emptyTotalsRes.ok).toBe(false);
+      expect(emptyTotalsRes.errors.some((e) => /totals\.fileCount/i.test(e))).toBe(true);
+
+      // Case 2: forged tiny totals.jsRawBytes and forged gzipBytes/decimalKb/kind
+      const forgedTotalsGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          manifestMutator: (m) => ({
+            ...m,
+            files: m.files.map((f, idx) =>
+              idx === 0 ? { ...f, gzipBytes: 1, decimalKb: 0, kind: 'other' } : f,
+            ),
+            totals: { ...m.totals, jsRawBytes: 1, jsGzipBytes: 1 },
+          }),
+        }),
+      );
+      const forgedTotalsRes = verifyReleaseArchive(writeArchiveWithSha256(tmpDir, 'forged-totals.tar.gz', forgedTotalsGz));
+      expect(forgedTotalsRes.ok).toBe(false);
+      // Even though real files are under budget, manifest integrity failed so budgetsOk MUST be false
+      expect(forgedTotalsRes.budgetsOk).toBe(false);
+      expect(forgedTotalsRes.errors.some((e) => /Gzip9 byte size mismatch/i.test(e))).toBe(true);
+      expect(forgedTotalsRes.errors.some((e) => /decimalKb mismatch/i.test(e))).toBe(true);
+      expect(forgedTotalsRes.errors.some((e) => /totals\.jsRawBytes mismatch/i.test(e))).toBe(true);
+
+      // Case 3: files: [null]
+      const nullFilesGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          manifestMutator: (m) => ({ ...m, files: [null] }),
+        }),
+      );
+      const nullFilesRes = verifyReleaseArchive(writeArchiveWithSha256(tmpDir, 'null-files.tar.gz', nullFilesGz));
+      expect(nullFilesRes.ok).toBe(false);
+      expect(nullFilesRes.errors.some((e) => /files\[0\] must be a plain object/i.test(e))).toBe(true);
+
+      // Case 4: unsorted files[] & duplicate files[]
+      const unsortedFilesGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          manifestMutator: (m) => ({ ...m, files: [...m.files].reverse() }),
+        }),
+      );
+      const unsortedFilesRes = verifyReleaseArchive(writeArchiveWithSha256(tmpDir, 'unsorted.tar.gz', unsortedFilesGz));
+      expect(unsortedFilesRes.ok).toBe(false);
+      expect(unsortedFilesRes.errors.some((e) => /not strictly ASCII-sorted/i.test(e))).toBe(true);
+
+      // Case 5: untracked file inside archive not listed in build-manifest.json
+      const untrackedEntries = [
+        ...validEntries,
+        { path: 'assets/sneaky.txt', content: Buffer.from('untracked', 'utf8') },
+      ];
+      const untrackedRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpDir, 'untracked.tar.gz', buildDeterministicTarGz(untrackedEntries)),
+      );
+      expect(untrackedRes.ok).toBe(false);
+      expect(untrackedRes.errors.some((e) => /Untracked file/i.test(e))).toBe(true);
+
+      // Case 6: forbidden .map sourcemap in archive
+      const mapGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          extraFiles: [{ path: 'assets/index-AAA11111.js.map', content: Buffer.from('{"version":3}\n', 'utf8') }],
+        }),
+      );
+      const mapRes = verifyReleaseArchive(writeArchiveWithSha256(tmpDir, 'sourcemap.tar.gz', mapGz));
+      expect(mapRes.ok).toBe(false);
+      expect(mapRes.errors.some((e) => /sourcemap/i.test(e))).toBe(true);
+
+      // Case 7: disallowed external URL (https, wss, CSS protocol-relative)
+      const extUrlGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          extraFiles: [
+            {
+              path: 'assets/audio-synth-AAA11111.js',
+              content: Buffer.from('export const api = "wss://evil.example/socket";\n', 'utf8'),
+            },
+            {
+              path: 'assets/index-CCC11111.css',
+              content: Buffer.from('@import"//cdn.example/min.css";\nbody { background: url(//cdn.example/bg.png); }\n', 'utf8'),
+            },
+          ],
+        }),
+      );
+      const extUrlRes = verifyReleaseArchive(writeArchiveWithSha256(tmpDir, 'ext-url.tar.gz', extUrlGz));
+      expect(extUrlRes.ok).toBe(false);
+      expect(extUrlRes.errors.some((e) => /wss:\/\/evil\.example\/socket/i.test(e))).toBe(true);
+      expect(extUrlRes.errors.some((e) => /\/\/cdn\.example\/bg\.png/i.test(e))).toBe(true);
+      expect(extUrlRes.errors.some((e) => /\/\/cdn\.example\/min\.css/i.test(e))).toBe(true);
+
+      // Case 8: missing Phaser attribution in .vite/license.md
+      const noPhaserGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          licenseContent: '# Licenses\n\nSome other library.\n',
+        }),
+      );
+      const noPhaserRes = verifyReleaseArchive(writeArchiveWithSha256(tmpDir, 'no-phaser.tar.gz', noPhaserGz));
+      expect(noPhaserRes.ok).toBe(false);
+      expect(noPhaserRes.errors.some((e) => /Phaser attribution/i.test(e))).toBe(true);
+
+      // Case 9: corrupt .vite/manifest.json (dangling file reference)
+      const badViteManifestGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          viteManifestMutator: (vm) => ({
+            ...vm,
+            '_ghost': { file: 'assets/does-not-exist.js' },
+          }),
+        }),
+      );
+      const badViteManifestRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpDir, 'bad-vite-manifest.tar.gz', badViteManifestGz),
+      );
+      expect(badViteManifestRes.ok).toBe(false);
+      expect(badViteManifestRes.errors.some((e) => /does-not-exist\.js/i.test(e))).toBe(true);
+
+      // Case 10: over-budget JS chunk (unknown chunk > 300 kB raw)
+      const hugeChunk = Buffer.from(`export const s = "${'x'.repeat(320_000)}";\n`, 'utf8');
+      const overBudgetGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          extraFiles: [{ path: 'assets/unknown-chunk-BBB11111.js', content: hugeChunk }],
+        }),
+      );
+      const overBudgetRes = verifyReleaseArchive(writeArchiveWithSha256(tmpDir, 'over-budget.tar.gz', overBudgetGz));
+      expect(overBudgetRes.ok).toBe(false);
+      expect(overBudgetRes.budgetsOk).toBe(false);
+
+      // Case 11: undeclared script in archived index.html (bidirectional parity check)
+      const undeclaredScriptGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          htmlContent: [
+            '<!doctype html><html><head>',
+            '<link rel="stylesheet" href="./assets/index-CCC11111.css">',
+            '<script type="module" src="./assets/index-AAA11111.js"></script>',
+            '<script type="module" src="./assets/sim-core-AAA11111.js"></script>',
+            '</head><body></body></html>',
+          ].join('\n'),
+        }),
+      );
+      const undeclaredRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpDir, 'undeclared-script.tar.gz', undeclaredScriptGz),
+      );
+      expect(undeclaredRes.ok).toBe(false);
+      expect(undeclaredRes.errors.some((e) => /undeclared script/i.test(e))).toBe(true);
+
+      // Case 12: .sha256 digest mismatch & filename mismatch
+      const badShaRes = verifyReleaseArchive({
+        archivePath: validPaths.archivePath,
+        sha256FilePath: writeArchiveWithSha256(
+          tmpDir,
+          'wrong-sha.tar.gz',
+          validGz,
+          formatSha256FileLine('0'.repeat(64), 'other-name.tar.gz'),
+        ).sha256FilePath,
+      });
+      expect(badShaRes.ok).toBe(false);
+      expect(badShaRes.errors.some((e) => /filename mismatch/i.test(e))).toBe(true);
+      expect(badShaRes.errors.some((e) => /SHA-256 mismatch/i.test(e))).toBe(true);
+
+      // Case 13 (Pack R2 P2 #2 + R3 P2 #1/#3): data-src before src, multi-src, adjacent quoted attrs ("src= / "href=),
+      // quoted value shadowing (data-note=" rel=icon", data-note=" href=...", data-note=">") must ALL be caught!
+      const dataAttrBypassGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          htmlContent: [
+            '<!doctype html><html><head>',
+            '<link data-rel="icon" rel="stylesheet" href="data:text/css,body{}">',
+            '<link rel="stylesheet" data-href="./assets/index-CCC11111.css" href="/bad.css">',
+            '<script type="module" data-src="./assets/index-AAA11111.js" src="/root-break.js"></script>',
+            '<script type="module" src="./assets/index-AAA11111.js" src="/second-bad.js"></script>',
+            '</head><body></body></html>',
+          ].join('\n'),
+        }),
+      );
+      const dataAttrBypassRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpDir, 'data-attr-bypass.tar.gz', dataAttrBypassGz),
+      );
+      expect(dataAttrBypassRes.ok).toBe(false);
+      expect(dataAttrBypassRes.errors.some((e) => /\/root-break\.js/.test(e))).toBe(true);
+      expect(dataAttrBypassRes.errors.some((e) => /\/second-bad\.js/.test(e))).toBe(true);
+      expect(dataAttrBypassRes.errors.some((e) => /data: URI on non-icon/i.test(e))).toBe(true);
+      expect(dataAttrBypassRes.errors.some((e) => /\/bad\.css/.test(e))).toBe(true);
+
+      // Case 13b (Pack R3 P2 #1 Trigger A): adjacent quoted attributes without whitespace ("href= / "src=)
+      const adjacentAttrGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          htmlContent: [
+            '<!doctype html><html><head>',
+            '<link rel="stylesheet" href="./assets/index-CCC11111.css">',
+            '<link rel="stylesheet"href="//cdn.evil/pwn.css">',
+            '<script type="module" src="./assets/index-AAA11111.js"></script>',
+            '<script type="module"src="//cdn.evil/pwn.js"></script>',
+            '</head><body></body></html>',
+          ].join('\n'),
+        }),
+      );
+      const adjacentAttrRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpDir, 'adjacent-attr.tar.gz', adjacentAttrGz),
+      );
+      expect(adjacentAttrRes.ok).toBe(false);
+      expect(adjacentAttrRes.errors.some((e) => /\/\/cdn\.evil\/pwn\.css/.test(e))).toBe(true);
+      expect(adjacentAttrRes.errors.some((e) => /\/\/cdn\.evil\/pwn\.js/.test(e))).toBe(true);
+
+      // Case 13c (Pack R3 P2 #1 Trigger B): quoted attribute value shadowing rel/href and containing ">"
+      const quotedShadowGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          htmlContent: [
+            '<!doctype html><html><head>',
+            '<link data-note=" rel=icon" rel="stylesheet" href="data:text/css,body{}">',
+            '<link data-note=" href=./assets/index-CCC11111.css >" rel="stylesheet" href="/shadow-break.css">',
+            '<script type="module" src="./assets/index-AAA11111.js"></script>',
+            '</head><body></body></html>',
+          ].join('\n'),
+        }),
+      );
+      const quotedShadowRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpDir, 'quoted-shadow.tar.gz', quotedShadowGz),
+      );
+      expect(quotedShadowRes.ok).toBe(false);
+      expect(quotedShadowRes.errors.some((e) => /data: URI on non-icon/i.test(e))).toBe(true);
+      expect(quotedShadowRes.errors.some((e) => /\/shadow-break\.css/.test(e))).toBe(true);
+
+      // Case 13d (Pack R4 P1 #1, P1 #2, P2 #3, P2 #4): HTML5 tokenizer bypasses, <base>, duplicate rel/href,
+      // abrupt/bang/unclosed comments, unclosed tags/elements, srcset // audit, and O(N) performance on repeated comments/url(spaces)
+      const html5BypassCases: ReadonlyArray<{
+        readonly id: string;
+        readonly extraHead?: string;
+        readonly rawSuffix?: string;
+        readonly expectedError: RegExp;
+      }> = [
+        {
+          id: 'leading-eq-attr',
+          extraHead: '<script =" src="//cdn.evil/pwn.js" x=""></script>',
+          expectedError: /cdn\.evil\/pwn\.js/,
+        },
+        {
+          id: 'nbsp-rawtext-close',
+          extraHead: '<style>/*</style\u00a0><!--*/</style><script src="//cdn.evil/nbsp.js"></script><!-- -->',
+          expectedError: /cdn\.evil\/nbsp\.js/,
+        },
+        {
+          id: 'endtag-quoted-gt',
+          extraHead: '<script></script x="><!--"><script src="//cdn.evil/endgt.js"></script> -->',
+          expectedError: /cdn\.evil\/endgt\.js/,
+        },
+        {
+          id: 'script-double-escaped',
+          extraHead: '<script>/*<!-- <script>*/ "</script><!--"</script><script src="//cdn.evil/dbl.js"></script><!-- -->',
+          expectedError: /cdn\.evil\/dbl\.js/,
+        },
+        {
+          id: 'title-rcdata-comment',
+          extraHead: '<title><!--</title><script src="//cdn.evil/title.js"></script><!-- -->',
+          expectedError: /cdn\.evil\/title\.js/,
+        },
+        {
+          id: 'base-tag',
+          extraHead: '<base href="./">',
+          expectedError: /<base>|forbidden/i,
+        },
+        {
+          id: 'abrupt-comment-1',
+          extraHead: '<!--><script src="//cdn.evil/abrupt1.js"></script>',
+          expectedError: /cdn\.evil\/abrupt1\.js/,
+        },
+        {
+          id: 'abrupt-comment-2',
+          extraHead: '<!---><script src="//cdn.evil/abrupt2.js"></script>',
+          expectedError: /cdn\.evil\/abrupt2\.js/,
+        },
+        {
+          id: 'bang-comment',
+          extraHead: '<!-- x --!><script src="//cdn.evil/bang.js"></script>',
+          expectedError: /cdn\.evil\/bang\.js/,
+        },
+        {
+          id: 'unclosed-comment',
+          extraHead: '<!-- unclosed comment',
+          expectedError: /unclosed HTML comment/i,
+        },
+        {
+          id: 'unclosed-script-endtag',
+          rawSuffix: '<script>const x = 1;</script ',
+          expectedError: /unclosed <script>/i,
+        },
+        {
+          id: 'unclosed-start-tag-quote',
+          rawSuffix: '<div data-x="unclosed',
+          expectedError: /unclosed <div>/i,
+        },
+        {
+          id: 'dup-link-rel',
+          extraHead: '<link rel="icon" rel="shortcut" href="./assets/index-CCC11111.css">',
+          expectedError: /duplicate rel/i,
+        },
+        {
+          id: 'dup-link-href',
+          extraHead: '<link rel="icon" href="data:image/png;base64,AA" href="./assets/index-CCC11111.css">',
+          expectedError: /duplicate href/i,
+        },
+        {
+          id: 'srcset-proto-rel',
+          extraHead: '<img srcset="data:image/png;base64,AA 1x, //cdn.evil/x.png 2x">',
+          expectedError: /\/\/cdn\.evil\/x\.png/,
+        },
+      ];
+      for (const tc of html5BypassCases) {
+        const htmlDoc =
+          tc.rawSuffix !== undefined
+            ? [
+                '<!doctype html><html><head>',
+                '<link rel="stylesheet" href="./assets/index-CCC11111.css">',
+                '<script type="module" src="./assets/index-AAA11111.js"></script>',
+                '</head><body>',
+                tc.rawSuffix,
+              ].join('\n')
+            : [
+                '<!doctype html><html><head>',
+                '<link rel="stylesheet" href="./assets/index-CCC11111.css">',
+                '<script type="module" src="./assets/index-AAA11111.js"></script>',
+                tc.extraHead ?? '',
+                '</head><body></body></html>',
+              ].join('\n');
+        const bypassGz = buildDeterministicTarGz(
+          createSyntheticReleaseFiles({ htmlContent: htmlDoc }),
+        );
+        const bypassRes = verifyReleaseArchive(
+          writeArchiveWithSha256(tmpDir, `html5-${tc.id}.tar.gz`, bypassGz),
+        );
+        expect(bypassRes.ok, `html5 case ${tc.id} should fail`).toBe(false);
+        expect(
+          bypassRes.errors.some((e) => tc.expectedError.test(e)),
+          `html5 case ${tc.id} errors: ${bypassRes.errors.join('; ')}`,
+        ).toBe(true);
+      }
+
+      // Linear O(N) performance guard against quadratic comment scan & CSS url(spaces) ReDoS (Pack R4 P2 #3)
+      const perfStart = Date.now();
+      const linearStressGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          htmlContent: [
+            '<!doctype html><html><head>',
+            '<!---->'.repeat(4000),
+            '<link rel="stylesheet" href="./assets/index-CCC11111.css">',
+            '<script type="module" src="./assets/index-AAA11111.js"></script>',
+            '</head><body></body></html>',
+          ].join('\n'),
+          extraFiles: [
+            {
+              path: 'assets/index-CCC11111.css',
+              content: Buffer.from(`body { background: url(${' '.repeat(25_000)}x); }\n`, 'utf8'),
+            },
+          ],
+        }),
+      );
+      const linearStressRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpDir, 'linear-stress.tar.gz', linearStressGz),
+      );
+      expect(linearStressRes.ok, linearStressRes.errors.join('\n')).toBe(true);
+      expect(Date.now() - perfStart).toBeLessThan(3000);
+
+      // Case 14 (Pack R2 P2 #3a): over-budget chunk with forged tiny manifest sizes must set budgetsOk=false AND report budget violation
+      const forgedOverBudgetGz = buildDeterministicTarGz(
+        createSyntheticReleaseFiles({
+          extraFiles: [{ path: 'assets/unknown-chunk-BBB11111.js', content: hugeChunk }],
+          manifestMutator: (m) => ({
+            ...m,
+            files: m.files.map((f) =>
+              f.path === 'assets/unknown-chunk-BBB11111.js'
+                ? { ...f, rawBytes: 100, decimalKb: 0.1, gzipBytes: 50, gzipDecimalKb: 0.05 }
+                : f,
+            ),
+            totals: { ...m.totals, jsRawBytes: 1000, jsGzipBytes: 500 },
+          }),
+        }),
+      );
+      const forgedOverBudgetRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpDir, 'forged-over-budget.tar.gz', forgedOverBudgetGz),
+      );
+      expect(forgedOverBudgetRes.ok).toBe(false);
+      expect(forgedOverBudgetRes.budgetsOk).toBe(false);
+      expect(
+        forgedOverBudgetRes.errors.some((e) => /unknown-chunk/i.test(e) && /budget|ceiling|exceeds/i.test(e)),
+      ).toBe(true);
+
+      // Case 15 (Pack R3 P2 #2): independently guard every single required manifest schema field
+      const schemaMutationCases: ReadonlyArray<{
+        readonly id: string;
+        readonly mutate: (m: BuildManifest) => Record<string, unknown>;
+        readonly expectedError: RegExp;
+      }> = [
+        { id: 'viteVersion', mutate: (m) => ({ ...m, viteVersion: '' }), expectedError: /viteVersion/i },
+        { id: 'phaserVersion', mutate: (m) => ({ ...m, phaserVersion: 123 }), expectedError: /phaserVersion/i },
+        { id: 'base', mutate: (m) => ({ ...m, base: '/bad/' }), expectedError: /base must be/i },
+        { id: 'entry-null', mutate: (m) => ({ ...m, entry: null }), expectedError: /entry object/i },
+        {
+          id: 'entry-html',
+          mutate: (m) => ({ ...m, entry: { ...m.entry, html: 'other.html' } }),
+          expectedError: /entry\.html/i,
+        },
+        {
+          id: 'entry-scripts',
+          mutate: (m) => ({ ...m, entry: { ...m.entry, scripts: [] } }),
+          expectedError: /entry\.scripts/i,
+        },
+        {
+          id: 'entry-stylesheets',
+          mutate: (m) => ({ ...m, entry: { ...m.entry, stylesheets: ['  '] } }),
+          expectedError: /entry\.stylesheets/i,
+        },
+      ];
+      for (const sc of schemaMutationCases) {
+        const mutatedGz = buildDeterministicTarGz(
+          createSyntheticReleaseFiles({ manifestMutator: sc.mutate }),
+        );
+        const mutatedRes = verifyReleaseArchive(
+          writeArchiveWithSha256(tmpDir, `bad-schema-${sc.id}.tar.gz`, mutatedGz),
+        );
+        expect(mutatedRes.ok, `schema case ${sc.id} should fail`).toBe(false);
+        expect(
+          mutatedRes.errors.some((e) => sc.expectedError.test(e)),
+          `schema case ${sc.id} errors: ${mutatedRes.errors.join('; ')}`,
+        ).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('6. CLI parsing, .sha256 parsing, filesystem/symlink guards & live E2E round-trip', () => {
+  it('parses valid CLI flags and rejects mutual exclusions, bare/control-char filenames, and invalid .sha256 lines', () => {
+    const def = parsePackCliArgs([], REPO_ROOT);
+    expect(def.mode).toBe('pack');
+    expect(def.distDir).toBe(path.join(REPO_ROOT, 'dist'));
+    expect(def.outDir).toBe(path.join(REPO_ROOT, '.vite', 'release'));
+    expect(def.outFile).toBeNull();
+
+    const customOut = path.join(os.tmpdir(), 'custom-out', 'game.tar.gz');
+    const packExplicit = parsePackCliArgs(['--out', customOut, '--json'], REPO_ROOT);
+    expect(packExplicit.mode).toBe('pack');
+    expect(packExplicit.outDir).toBeNull();
+    expect(packExplicit.outFile).toBe(path.resolve(customOut));
+    expect(packExplicit.json).toBe(true);
+
+    const verifyOpts = parsePackCliArgs(['--verify', customOut, '--sha256-file', `${customOut}.sha256`], REPO_ROOT);
+    expect(verifyOpts.mode).toBe('verify');
+    expect(verifyOpts.verifyArchivePath).toBe(path.resolve(customOut));
+    expect(verifyOpts.sha256FilePath).toBe(path.resolve(`${customOut}.sha256`));
+
+    // Mutual exclusions & bad args
+    expect(() => parsePackCliArgs(['--out-dir', 'a', '--out', 'b.tar.gz'], REPO_ROOT)).toThrow(/mutually exclusive/i);
+    expect(() => parsePackCliArgs(['--verify', 'a.tar.gz', '--out-dir', 'out'], REPO_ROOT)).toThrow(/cannot be combined/i);
+    expect(() => parsePackCliArgs(['--verify', 'a.tar.gz', '--dist-dir', 'dist'], REPO_ROOT)).toThrow(/cannot be combined/i);
+    expect(() => parsePackCliArgs(['--sha256-file', 'a.sha256'], REPO_ROOT)).toThrow(/only valid together with --verify/i);
+    expect(() => parsePackCliArgs(['--unknown'], REPO_ROOT)).toThrow(/Unknown CLI flag/i);
+    expect(() => parsePackCliArgs(['positional'], REPO_ROOT)).toThrow(/Unexpected positional/i);
+    expect(() => parsePackCliArgs(['--out'], REPO_ROOT)).toThrow(/requires a non-empty path/i);
+    expect(() => parsePackCliArgs(['--out='], REPO_ROOT)).toThrow(/requires a non-empty path/i);
+
+    // parseSha256FileContent strictness
+    const validHex = 'a'.repeat(64);
+    expect(parseSha256FileContent(`${validHex}  nightcodex-0.1.0.tar.gz\n`)).toEqual({
+      sha256: validHex,
+      filename: 'nightcodex-0.1.0.tar.gz',
+    });
+    for (const badLine of [
+      '',
+      `${validHex} nightcodex-0.1.0.tar.gz\n`, // single space instead of two
+      `${'A'.repeat(64)}  nightcodex-0.1.0.tar.gz\n`, // uppercase hex
+      `${validHex}  .\n`,
+      `${validHex}  ..\n`,
+      `${validHex}  dir/file.tar.gz\n`,
+      `${validHex}  dir\\file.tar.gz\n`,
+      `${validHex}  leadingspace.tar.gz \n`,
+      `${validHex}  bad\tname.tar.gz\n`,
+      `${validHex}  one.tar.gz\n${validHex}  two.tar.gz\n`,
+    ]) {
+      expect(parseSha256FileContent(badLine), `should reject: ${JSON.stringify(badLine)}`).toBeNull();
+    }
+
+    expect(formatPackUsage()).toContain('--verify');
+    expect(formatPackUsage()).toContain('--out-dir');
+  });
+
+  it('rejects writing inside distDir, bare .tar.gz / reserved device names, directory overwrite, and symlinked distDir/targets', () => {
+    const tmpRoot = makeTempDir('nightcodex-pack-fs-');
+    try {
+      const distDir = path.join(tmpRoot, 'dist');
+      const outDir = path.join(tmpRoot, 'out');
+      writeEntriesToDir(distDir, createSyntheticReleaseFiles());
+
+      // Writing inside distDir must be rejected
+      expect(() =>
+        packReleaseArchive({ distDir, outDir: path.join(distDir, 'nested'), repoRoot: REPO_ROOT }),
+      ).toThrow(/inside distDir/i);
+
+      // Bare ".tar.gz", non-.tar.gz, and Windows reserved filename CON.tar.gz must be rejected
+      expect(() =>
+        packReleaseArchive({ distDir, outFile: path.join(outDir, '.tar.gz'), repoRoot: REPO_ROOT }),
+      ).toThrow(/Invalid output archive filename/i);
+      expect(() =>
+        packReleaseArchive({ distDir, outFile: path.join(outDir, 'bad.zip'), repoRoot: REPO_ROOT }),
+      ).toThrow(/Invalid output archive filename/i);
+      expect(() =>
+        packReleaseArchive({ distDir, outFile: path.join(outDir, 'CON.tar.gz'), repoRoot: REPO_ROOT }),
+      ).toThrow(/Invalid output archive filename/i);
+
+      // Overwriting an existing directory at target archive path must be rejected
+      const collidingDir = path.join(outDir, 'nightcodex-0.1.0.tar.gz');
+      fs.mkdirSync(collidingDir, { recursive: true });
+      expect(() => packReleaseArchive({ distDir, outDir, repoRoot: REPO_ROOT })).toThrow(
+        /symlink or non-regular/i,
+      );
+      fs.rmSync(collidingDir, { recursive: true, force: true });
+
+      // Symlinked distDir & symlinked target archive (skip symlink sub-assertions only if OS denies symlink creation)
+      const linkedDist = path.join(tmpRoot, 'dist-link');
+      let symlinkSupported = true;
+      try {
+        fs.symlinkSync(distDir, linkedDist, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch {
+        symlinkSupported = false;
+      }
+      if (symlinkSupported) {
+        expect(() => packReleaseArchive({ distDir: linkedDist, outDir, repoRoot: REPO_ROOT })).toThrow(
+          /not symlink/i,
+        );
+      }
+
+      // Clean pack of synthetic distDir succeeds & formats human report cleanly
+      const packed = packReleaseArchive({ distDir, outDir, repoRoot: REPO_ROOT });
+      expect(packed.ok).toBe(true);
+      expect(formatPackHumanReport(packed)).toContain('PASS');
+      const verified = verifyReleaseArchive({ archivePath: packed.archivePath });
+      expect(verified.ok, verified.errors.join('\n')).toBe(true);
+      expect(formatPackHumanReport(verified)).toContain('PASS');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('runs CLI --help (exit 0), structured --json error on failure (exit 1), and full E2E real build -> pack -> cross-run bit-identical SHA-256 -> verify', async () => {
+    // 1. CLI --help exits 0 cleanly
+    const helpRes = spawnSync(process.execPath, ['--import', TS_LOADER_SPEC, PACK_CLI_PATH, '--help'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+    });
+    expect(helpRes.status).toBe(0);
+    expect(helpRes.stdout).toContain('Usage:');
+    expect(stripNodeExperimentalWarnings(helpRes.stderr)).toBe('');
+
+    // 2. CLI --json failure emits structured JSON to stdout with exit code 1
+    const jsonErrRes = spawnSync(
+      process.execPath,
+      ['--import', TS_LOADER_SPEC, PACK_CLI_PATH, '--unknown-flag', '--json'],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    );
+    expect(jsonErrRes.status).toBe(1);
+    const parsedErr = JSON.parse(jsonErrRes.stdout) as { ok: boolean; error: string; errors: string[] };
+    expect(parsedErr.ok).toBe(false);
+    expect(parsedErr.error).toMatch(/Unknown CLI flag/i);
+    expect(parsedErr.errors).toEqual([parsedErr.error]);
+
+    // 3. Real E2E against a clean Vite production build in an isolated temp dir
+    const tmpRoot = makeTempDir('nightcodex-pack-e2e-');
+    try {
+      const distDir = path.join(tmpRoot, 'dist');
+      const outDir1 = path.join(tmpRoot, 'out1');
+      const outDir2 = path.join(tmpRoot, 'out2');
+
+      const buildReport = await runReleaseBuild(
+        {
+          outDir: distDir,
+          verifyReproducible: false,
+          json: false,
+          help: false,
+        },
+        REPO_ROOT,
+      );
+      expect(buildReport.ok, buildReport.diffSummary.join('\n')).toBe(true);
+
+      const pack1 = packReleaseArchive({ distDir, outDir: outDir1, repoRoot: REPO_ROOT });
+      const pack2 = packReleaseArchive({ distDir, outDir: outDir2, repoRoot: REPO_ROOT });
+      expect(pack1.ok).toBe(true);
+      expect(pack2.ok).toBe(true);
+      expect(pack1.archiveSha256).toBe(pack2.archiveSha256);
+      expect(pack1.archiveBytes).toBe(pack2.archiveBytes);
+      expect(fs.readFileSync(pack1.archivePath).equals(fs.readFileSync(pack2.archivePath))).toBe(true);
+
+      // Verify via CLI subprocess in --json mode
+      const cliVerify = spawnSync(
+        process.execPath,
+        ['--import', TS_LOADER_SPEC, PACK_CLI_PATH, '--verify', pack1.archivePath, '--json'],
+        { cwd: REPO_ROOT, encoding: 'utf8' },
+      );
+      expect(cliVerify.status, cliVerify.stderr).toBe(0);
+      const cliReport = JSON.parse(cliVerify.stdout) as { ok: boolean; budgetsOk: boolean; archiveSha256: string };
+      expect(cliReport.ok).toBe(true);
+      expect(cliReport.budgetsOk).toBe(true);
+      expect(cliReport.archiveSha256).toBe(pack1.archiveSha256);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

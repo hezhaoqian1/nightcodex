@@ -182,6 +182,8 @@ describe('auditSimImportPurity', () => {
         'types").Foo;\n',
       ].join('');
       const badToolRequire = ['export const m = require(`../../src/sim/', 'types`);\n'].join('');
+      const badWinBackslash = ['export const w = require("..\\\\..\\\\src\\\\sim\\\\', 'types");\n'].join('');
+      const badMixedCaseSim = ['import { y } ', 'from ', "'../Sim/", "types';\n"].join('');
 
       fs.writeFileSync(path.join(tmpRepo, 'src', 'sim', 'index.ts'), internalDeepLine, 'utf8');
       fs.writeFileSync(path.join(tmpRepo, 'src', 'ui', 'ok.ts'), okUiLine, 'utf8');
@@ -194,6 +196,8 @@ describe('auditSimImportPurity', () => {
       fs.writeFileSync(path.join(tmpRepo, 'src', 'ui', 'bad-dyn.ts'), badUiDynamicTpl, 'utf8');
       fs.writeFileSync(path.join(tmpRepo, 'src', 'ui', 'bad-type.ts'), badUiImportType, 'utf8');
       fs.writeFileSync(path.join(tmpRepo, 'tools', 'release', 'bad-req.ts'), badToolRequire, 'utf8');
+      fs.writeFileSync(path.join(tmpRepo, 'tools', 'release', 'bad-win.ts'), badWinBackslash, 'utf8');
+      fs.writeFileSync(path.join(tmpRepo, 'src', 'ui', 'bad-case.ts'), badMixedCaseSim, 'utf8');
 
       const badRes = auditSimImportPurity(tmpRepo);
       expect(badRes.ok).toBe(false);
@@ -201,6 +205,8 @@ describe('auditSimImportPurity', () => {
       expect(badRes.violations.some((v) => v.includes('src/ui/bad-dyn.ts'))).toBe(true);
       expect(badRes.violations.some((v) => v.includes('src/ui/bad-type.ts'))).toBe(true);
       expect(badRes.violations.some((v) => v.includes('tools/release/bad-req.ts'))).toBe(true);
+      expect(badRes.violations.some((v) => v.includes('tools/release/bad-win.ts'))).toBe(true);
+      expect(badRes.violations.some((v) => v.includes('src/ui/bad-case.ts'))).toBe(true);
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
@@ -247,6 +253,16 @@ describe('auditReleaseToolsCodeQuality', () => {
         'utf8',
       );
 
+      fs.writeFileSync(
+        path.join(relDir, 'bad-strip-only.ts'),
+        [
+          'function dec(t: unknown) { return t; }',
+          '@dec class DecoratedClass {}',
+          'export = DecoratedClass;',
+        ].join('\n'),
+        'utf8',
+      );
+
       const dirtyRes = auditReleaseToolsCodeQuality(tmpRepo);
       expect(dirtyRes.ok).toBe(false);
       expect(dirtyRes.violations.some((v) => v.includes(`@ts-${'ignore'}`))).toBe(true);
@@ -255,6 +271,8 @@ describe('auditReleaseToolsCodeQuality', () => {
       expect(dirtyRes.violations.some((v) => /enum/i.test(v))).toBe(true);
       expect(dirtyRes.violations.some((v) => /namespace|module/i.test(v))).toBe(true);
       expect(dirtyRes.violations.some((v) => /parameter property/i.test(v))).toBe(true);
+      expect(dirtyRes.violations.some((v) => /export\s*=/i.test(v))).toBe(true);
+      expect(dirtyRes.violations.some((v) => /decorator/i.test(v))).toBe(true);
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
@@ -270,7 +288,7 @@ describe('auditDistExternalUrls', () => {
 
       fs.writeFileSync(
         path.join(tmpDist, 'index.html'),
-        '<!doctype html><html><head><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\'%3E%3C/svg%3E"></head><body></body></html>\n',
+        '<!doctype html><html><head><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22%3E%3C/svg%3E"></head><body></body></html>\n',
         'utf8',
       );
       fs.writeFileSync(
@@ -307,12 +325,12 @@ describe('auditDistExternalUrls', () => {
       );
       fs.writeFileSync(
         path.join(tmpDist, 'assets', 'index-C4b0p_wy.css'),
-        '@import "//cdn.example.com/font.css";\nbody { background: url(//cdn.example.com/bg.png); }\n',
+        '@import "//cdn.example.com/font.css";\n@import"//cdn.example.com/min.css";\n@import\'//cdn.example.com/min2.css\';\nbody { background: url(//cdn.example.com/bg.png); }\n',
         'utf8',
       );
       fs.writeFileSync(
         path.join(tmpDist, 'index.html'),
-        '<!doctype html><html><head><script src=" //cdn.example.com/pwn.js"></script><img srcset=" //cdn.example.com/1x.png 1x"></head><body></body></html>\n',
+        '<!doctype html><html><head><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cimage href=%22https://evil.example/x.png%22/%3E%3C/svg%3E"><style>@import"//cdn.example.com/inline-min.css";</style><script src=" //cdn.example.com/pwn.js"></script><img srcset=" //cdn.example.com/1x.png 1x"></head><body></body></html>\n',
         'utf8',
       );
 
@@ -347,6 +365,26 @@ describe('auditDistExternalUrls', () => {
       expect(
         badRes.violations.some(
           (v) => v.includes('assets/index-C4b0p_wy.css') && v.includes('//cdn.example.com/font.css'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) => v.includes('assets/index-C4b0p_wy.css') && v.includes('//cdn.example.com/min.css'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) => v.includes('assets/index-C4b0p_wy.css') && v.includes('//cdn.example.com/min2.css'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) => v.includes('index.html') && v.includes('//cdn.example.com/inline-min.css'),
+        ),
+      ).toBe(true);
+      expect(
+        badRes.violations.some(
+          (v) => v.includes('index.html') && v.includes('https://evil.example/x.png'),
         ),
       ).toBe(true);
       expect(

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_BROWSER_RUN_MODE_FLAGS,
@@ -586,10 +587,15 @@ function stripSubpathPrefix(requestPathname: string, subpathPrefix: string): str
   }
 
   // Case-insensitive percent-encoded segment matching (e.g. /app/caf%c3%a9/ vs /app/café/)
-  const decodedPrefixSegments = subpathPrefix
-    .slice(1, -1)
-    .split('/')
-    .map((seg) => decodeURIComponent(seg));
+  let decodedPrefixSegments: string[];
+  try {
+    decodedPrefixSegments = subpathPrefix
+      .slice(1, -1)
+      .split('/')
+      .map((seg) => decodeURIComponent(seg));
+  } catch {
+    return null;
+  }
   const reqSegments = requestPathname.slice(1).split('/');
   // Trailing slash after prefix requires at least prefixSegments.length + 1 entries
   if (reqSegments.length < decodedPrefixSegments.length + 1) {
@@ -874,6 +880,36 @@ async function waitForPortFree(
   throw lastError ?? new Error(`Port ${port} on 127.0.0.1 remained busy after ${timeoutMs}ms.`);
 }
 
+export function createPreviewReadyLineDetector(port: number): {
+  readonly pushChunk: (chunk: Buffer) => boolean;
+  readonly isReady: () => boolean;
+} {
+  const decoder = new StringDecoder('utf8');
+  const localPortPattern = new RegExp(`Local:\\s+http://[^\\s]*:${port}\\b`);
+  let rawStdoutAcc = '';
+  let ready = false;
+
+  const pushChunk = (chunk: Buffer): boolean => {
+    if (ready) {
+      return true;
+    }
+    rawStdoutAcc += decoder.write(chunk);
+    if (rawStdoutAcc.length > 8192) {
+      rawStdoutAcc = rawStdoutAcc.slice(-4096);
+    }
+    const stripped = stripAnsi(rawStdoutAcc);
+    if (stripped.includes(`127.0.0.1:${port}`) || localPortPattern.test(stripped)) {
+      ready = true;
+    }
+    return ready;
+  };
+
+  return {
+    pushChunk,
+    isReady: () => ready,
+  };
+}
+
 async function startVitePreviewServer(options: {
   readonly repoRoot: string;
   readonly distDir: string;
@@ -909,9 +945,8 @@ async function startVitePreviewServer(options: {
   ];
 
   const logs: string[] = [];
-  let stdoutAcc = '';
+  const readyDetector = createPreviewReadyLineDetector(options.port);
   let previewReadyLineSeen = false;
-  const localPortPattern = new RegExp(`Local:\\s+http://[^\\s]*:${options.port}\\b`);
 
   const child: ChildProcess = spawn(process.execPath, args, {
     cwd: options.repoRoot,
@@ -931,13 +966,7 @@ async function startVitePreviewServer(options: {
       logs.shift();
     }
     if (isStdout && !previewReadyLineSeen) {
-      stdoutAcc += stripAnsi(text);
-      if (stdoutAcc.length > 8192) {
-        stdoutAcc = stdoutAcc.slice(-4096);
-      }
-      if (stdoutAcc.includes(`127.0.0.1:${options.port}`) || localPortPattern.test(stdoutAcc)) {
-        previewReadyLineSeen = true;
-      }
+      previewReadyLineSeen = readyDetector.pushChunk(chunk);
     }
   };
   child.stdout?.on('data', (chunk: Buffer) => collectLog(chunk, true));
@@ -1020,6 +1049,9 @@ export async function startSubpathStaticServer(options: {
   readonly port: number;
   readonly signal?: AbortSignal;
 }): Promise<SubpathServerHandle> {
+  if (!Number.isSafeInteger(options.port) || options.port < 1024 || options.port > 65535) {
+    throw new Error(`Invalid port "${String(options.port)}" (expected integer in [1024, 65535]).`);
+  }
   if (!isValidSubpathPrefix(options.subpathPrefix)) {
     throw new Error(
       `Invalid subpath "${options.subpathPrefix}" (must start and end with "/", contain at least one path segment, and contain no "..").`,
@@ -1172,6 +1204,10 @@ async function attachNetworkTracker(page: CdpPage): Promise<NetworkTrackerHandle
   };
 }
 
+function normalizePercentEncodingCase(value: string): string {
+  return value.replace(/%[0-9a-f]{2}/gi, (match) => match.toUpperCase());
+}
+
 export function extractAssetChunkUrls(
   responses: readonly NetworkResponseRecord[],
   expectedAssetUrlPrefix: string,
@@ -1182,10 +1218,10 @@ export function extractAssetChunkUrls(
   readonly wrongPrefixAssetUrls: readonly string[];
   readonly non200AssetUrls: readonly string[];
 } {
-  let normalizedExpectedPrefix = expectedAssetUrlPrefix;
+  let normalizedExpectedPrefix = normalizePercentEncodingCase(expectedAssetUrlPrefix);
   try {
     const expParsed = new URL(expectedAssetUrlPrefix);
-    normalizedExpectedPrefix = `${expParsed.origin}${expParsed.pathname}`;
+    normalizedExpectedPrefix = normalizePercentEncodingCase(`${expParsed.origin}${expParsed.pathname}`);
   } catch {
     // Preserve raw expectedAssetUrlPrefix if non-URL passed directly in tests.
   }
@@ -1209,24 +1245,24 @@ export function extractAssetChunkUrls(
     } catch {
       continue;
     }
-    const cleanUrl = `${parsed.origin}${parsed.pathname}`;
+    const cleanUrl = normalizePercentEncodingCase(`${parsed.origin}${parsed.pathname}`);
     const isJsOrCss = /\.(?:js|mjs|css)$/i.test(parsed.pathname);
-    // Exclude the HTML document entry itself when the deployment subpath contains "/assets/" (e.g. "/assets/v1/").
-    if (
-      !isJsOrCss &&
-      baseEntryPrefix !== null &&
-      (cleanUrl === baseEntryPrefix || cleanUrl === `${baseEntryPrefix}index.html`)
-    ) {
-      continue;
-    }
-    const mentionsAssets = parsed.pathname.includes('/assets/');
+    // For requests under the deployment base prefix (e.g. "/assets/v1/"), check for "assets/"
+    // strictly on the relative path *after* the deployment mount point so non-JS/CSS files like
+    // index.html or favicon.ico under an "/assets/..." subpath are not false-flagged.
+    const relAfterBase =
+      baseEntryPrefix !== null && cleanUrl.startsWith(baseEntryPrefix)
+        ? cleanUrl.slice(baseEntryPrefix.length)
+        : null;
+    const mentionsAssets =
+      relAfterBase !== null
+        ? relAfterBase.startsWith('assets/') || relAfterBase.includes('/assets/')
+        : parsed.pathname.includes('/assets/');
     if (!isJsOrCss && !mentionsAssets) {
       continue;
     }
     if (!cleanUrl.startsWith(normalizedExpectedPrefix)) {
-      if (mentionsAssets || isJsOrCss) {
-        wrongPrefixSet.add(cleanUrl);
-      }
+      wrongPrefixSet.add(cleanUrl);
       continue;
     }
     if (res.status !== 200) {
@@ -1248,6 +1284,39 @@ export function extractAssetChunkUrls(
     wrongPrefixAssetUrls: Array.from(wrongPrefixSet).sort(),
     non200AssetUrls: Array.from(non200Set).sort(),
   };
+}
+
+export function computePlaythroughDigestPassed(input: {
+  readonly errorCount: number;
+  readonly desyncErrorCount: number;
+  readonly outcome: string;
+  readonly canvasNonBlank: boolean;
+  readonly httpErrorCount: number;
+  readonly loadingFailureCount: number;
+  readonly expectedAssetPrefix: string | null;
+  readonly wrongPrefixAssetCount: number;
+  readonly non200AssetCount: number;
+  readonly jsChunkCount: number;
+  readonly cssChunkCount: number;
+  readonly emittedChunkCount: number;
+}): boolean {
+  const isTerminal = input.outcome === 'victory' || input.outcome === 'gameover';
+  const assetChecksOk =
+    input.expectedAssetPrefix === null ||
+    (input.wrongPrefixAssetCount === 0 &&
+      input.non200AssetCount === 0 &&
+      input.jsChunkCount > 0 &&
+      input.cssChunkCount > 0 &&
+      input.emittedChunkCount > 0);
+  return (
+    input.errorCount === 0 &&
+    input.desyncErrorCount === 0 &&
+    isTerminal &&
+    input.canvasNonBlank &&
+    input.httpErrorCount === 0 &&
+    input.loadingFailureCount === 0 &&
+    assetChecksOk
+  );
 }
 
 export function evaluatePlaythroughStageFailures(
@@ -1371,12 +1440,73 @@ function buildRunUrl(
   return `${baseWithTrailingSlash}?${queryParts.join('&')}`;
 }
 
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  stage: string,
+): Promise<T> {
+  if (signal === undefined) {
+    return promise;
+  }
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    return Promise.reject(new Error(`Preview smoke aborted by signal during ${stage}.`));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      void promise.catch(() => {});
+      reject(new Error(`Preview smoke aborted by signal during ${stage}.`));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function waitForAppReadyAbortable(
+  page: CdpPage,
+  signal: AbortSignal | undefined,
+  timeoutMs: number = 15_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) {
+      throw new Error('Preview smoke aborted by signal while waiting for app ready.');
+    }
+    try {
+      const dom = await readDomSnapshot(page);
+      if (dom.ready) {
+        return;
+      }
+    } catch {
+      if (signal?.aborted) {
+        throw new Error('Preview smoke aborted by signal while waiting for app ready.');
+      }
+    }
+    await sleep(60);
+  }
+  // Delegate final check/error formatting consistently on non-abort timeout.
+  await waitForAppReady(page, 1);
+}
+
 async function runRootSmokePage(options: {
   readonly browser: CdpBrowserClient;
   readonly baseUrl: string;
   readonly seed: number;
   readonly floors: number;
+  readonly signal?: AbortSignal;
 }): Promise<RootSmokeCheckReport> {
+  if (options.signal?.aborted) {
+    throw new Error('Preview smoke aborted by signal before root smoke page.');
+  }
   const page = await options.browser.createIsolatedPage({ width: 1280, height: 720 });
   const failureReasons: string[] = [];
   let netTracker: NetworkTrackerHandle | null = null;
@@ -1397,7 +1527,7 @@ async function runRootSmokePage(options: {
       'resume=1',
     );
     await page.navigate(bootUrl);
-    await waitForAppReady(page);
+    await waitForAppReadyAbortable(page, options.signal);
     await markGameplayReadyAndAnchor(page);
     await sleep(60);
 
@@ -1706,7 +1836,7 @@ async function runRootSmokePage(options: {
     if (netTracker !== null) {
       await netTracker.stop();
     }
-    await page.close();
+    await page.close().catch(() => {});
   }
 }
 
@@ -1718,6 +1848,7 @@ async function runPlaythroughOnOrigin(options: {
   readonly floors: number;
   readonly runLabel: string;
   readonly screenshotsDir: string | null;
+  readonly signal?: AbortSignal;
 }): Promise<{
   readonly digest: PreviewPlaythroughDigest;
   readonly summary: PlaythroughSummary;
@@ -1727,13 +1858,16 @@ async function runPlaythroughOnOrigin(options: {
   readonly jsChunkCount: number;
   readonly cssChunkCount: number;
 }> {
+  if (options.signal?.aborted) {
+    throw new Error(`Preview smoke aborted by signal before ${options.runLabel}.`);
+  }
   const page = await options.browser.createIsolatedPage({ width: 1280, height: 720 });
   let netTracker: NetworkTrackerHandle | null = null;
 
   try {
-    if (options.expectedAssetPrefix !== null) {
-      netTracker = await attachNetworkTracker(page);
-    }
+    // Always attach network tracker (including Step 3 vite dev & screenshot pass) so HTTP 4xx/5xx
+    // and Network.loadingFailed events are never silently ignored.
+    netTracker = await attachNetworkTracker(page);
     await installPassiveProbe(page);
     await page.setReducedMotionMedia(false);
 
@@ -1744,7 +1878,7 @@ async function runPlaythroughOnOrigin(options: {
       DEFAULT_BROWSER_RUN_MODE_FLAGS,
     );
     await page.navigate(url);
-    await waitForAppReady(page);
+    await waitForAppReadyAbortable(page, options.signal);
     const motionVerification = await configureMotionPreset(page, 'normal');
     await sleep(60);
 
@@ -1780,17 +1914,19 @@ async function runPlaythroughOnOrigin(options: {
     let jsChunkCount = 0;
     let cssChunkCount = 0;
 
-    if (netTracker !== null && options.expectedAssetPrefix !== null) {
+    if (netTracker !== null) {
       // Snapshot after full gameplay so any lazy/dynamic chunk or runtime asset failure is also caught.
       const netSnap = netTracker.getSnapshot();
       httpErrors = netSnap.httpErrors;
       loadingFailures = netSnap.loadingFailures;
-      const assetAudit = extractAssetChunkUrls(netSnap.responses, options.expectedAssetPrefix);
-      emittedChunkUrls = assetAudit.allAssetUrls;
-      wrongPrefixAssetUrls = assetAudit.wrongPrefixAssetUrls;
-      non200AssetUrls = assetAudit.non200AssetUrls;
-      jsChunkCount = assetAudit.jsChunkUrls.length;
-      cssChunkCount = assetAudit.cssChunkUrls.length;
+      if (options.expectedAssetPrefix !== null) {
+        const assetAudit = extractAssetChunkUrls(netSnap.responses, options.expectedAssetPrefix);
+        emittedChunkUrls = assetAudit.allAssetUrls;
+        wrongPrefixAssetUrls = assetAudit.wrongPrefixAssetUrls;
+        non200AssetUrls = assetAudit.non200AssetUrls;
+        jsChunkCount = assetAudit.jsChunkUrls.length;
+        cssChunkCount = assetAudit.cssChunkUrls.length;
+      }
       await netTracker.stop();
       netTracker = null;
     }
@@ -1805,16 +1941,20 @@ async function runPlaythroughOnOrigin(options: {
           ]
         : [];
 
-    const isTerminal = summary.outcome === 'victory' || summary.outcome === 'gameover';
-    const passed =
-      summary.errors.length === 0 &&
-      summary.desyncErrors.length === 0 &&
-      isTerminal &&
-      canvasNonBlank &&
-      httpErrors.length === 0 &&
-      loadingFailures.length === 0 &&
-      wrongPrefixAssetUrls.length === 0 &&
-      non200AssetUrls.length === 0;
+    const passed = computePlaythroughDigestPassed({
+      errorCount: summary.errors.length,
+      desyncErrorCount: summary.desyncErrors.length,
+      outcome: summary.outcome,
+      canvasNonBlank,
+      httpErrorCount: httpErrors.length,
+      loadingFailureCount: loadingFailures.length,
+      expectedAssetPrefix: options.expectedAssetPrefix,
+      wrongPrefixAssetCount: wrongPrefixAssetUrls.length,
+      non200AssetCount: non200AssetUrls.length,
+      jsChunkCount,
+      cssChunkCount,
+      emittedChunkCount: emittedChunkUrls.length,
+    });
 
     const digest: PreviewPlaythroughDigest = {
       runLabel: summary.runLabel,
@@ -1858,7 +1998,7 @@ async function runPlaythroughOnOrigin(options: {
     if (netTracker !== null) {
       await netTracker.stop();
     }
-    await page.close();
+    await page.close().catch(() => {});
   }
 }
 
@@ -1958,7 +2098,11 @@ async function runScreenshotPass(options: {
   readonly floors: number;
   readonly outputDir: string;
   readonly onTempDirCreated: (dir: string | null) => void;
+  readonly signal?: AbortSignal;
 }): Promise<ScreenshotPassReport> {
+  if (options.signal?.aborted) {
+    throw new Error('Preview smoke aborted by signal before screenshot pass.');
+  }
   const timestamp = formatUtcTimestamp();
   const runLabel = `prod-shots-seed${options.seed}`;
   const safeLabel = runLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -1983,9 +2127,20 @@ async function runScreenshotPass(options: {
       floors: options.floors,
       runLabel,
       screenshotsDir: tmpShotDir,
+      signal: options.signal,
     });
     const { summary, canvasNonBlank, digest } = playRes;
 
+    if (digest.httpErrors.length > 0) {
+      failureReasons.push(
+        `Screenshot pass had ${digest.httpErrors.length} HTTP >= 400 response(s): ${digest.httpErrors.map((e) => `${e.status} ${e.url}`).join(', ')}`,
+      );
+    }
+    if (digest.loadingFailures.length > 0) {
+      failureReasons.push(
+        `Screenshot pass had ${digest.loadingFailures.length} loading failure(s): ${digest.loadingFailures.map((f) => `${f.url} (${f.errorText})`).join(', ')}`,
+      );
+    }
     if (!canvasNonBlank) {
       failureReasons.push('Screenshot pass canvas appeared blank.');
     }
@@ -2067,7 +2222,11 @@ async function runExplicitDestroyLifecycleCheck(options: {
   readonly devBaseUrl: string;
   readonly seed: number;
   readonly floors: number;
+  readonly signal?: AbortSignal;
 }): Promise<DestroyLifecycleReport> {
+  if (options.signal?.aborted) {
+    throw new Error('Preview smoke aborted by signal before destroy lifecycle check.');
+  }
   const page = await options.browser.createIsolatedPage({ width: 1280, height: 720 });
   const failureReasons: string[] = [];
   const mainEntryPrefix = `${options.devBaseUrl}/src/main.ts`;
@@ -2164,7 +2323,7 @@ async function runExplicitDestroyLifecycleCheck(options: {
       };
     }
 
-    await waitForAppReady(page);
+    await waitForAppReadyAbortable(page, options.signal);
     await sleep(60);
 
     const preDestroyState = await page.evaluate<{
@@ -2277,7 +2436,7 @@ async function runExplicitDestroyLifecycleCheck(options: {
         // Ignore if target closed.
       }
     }
-    await page.close();
+    await page.close().catch(() => {});
   }
 }
 
@@ -2310,6 +2469,36 @@ export async function runPreviewSmoke(
   const wallStart = Date.now();
   const repoRoot = path.resolve(rawOptions.repoRoot ?? REPO_ROOT);
   const distDir = path.resolve(rawOptions.distDir ?? path.join(repoRoot, 'dist'));
+
+  let resolvedScreenshotsDir: string | null = null;
+  if (rawOptions.screenshotsDir !== null) {
+    if (
+      typeof rawOptions.screenshotsDir !== 'string' ||
+      rawOptions.screenshotsDir.trim().length === 0 ||
+      rawOptions.screenshotsDir.includes('\0')
+    ) {
+      throw new Error(
+        `Invalid screenshotsDir "${String(rawOptions.screenshotsDir)}" (expected non-empty path without NUL bytes).`,
+      );
+    }
+    resolvedScreenshotsDir = path.resolve(repoRoot, rawOptions.screenshotsDir);
+    let shotStat: fs.Stats | null = null;
+    try {
+      shotStat = fs.lstatSync(resolvedScreenshotsDir);
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Invalid screenshotsDir "${resolvedScreenshotsDir}": ${msg}`);
+      }
+    }
+    if (shotStat !== null && (shotStat.isSymbolicLink() || !shotStat.isDirectory())) {
+      throw new Error(
+        `Invalid screenshotsDir "${resolvedScreenshotsDir}": path already exists and is not a regular directory.`,
+      );
+    }
+  }
+
   const options: PreviewSmokeOptions = {
     repoRoot,
     distDir,
@@ -2317,7 +2506,7 @@ export async function runPreviewSmoke(
     seed: rawOptions.seed,
     floors: rawOptions.floors,
     subpath: rawOptions.subpath,
-    screenshotsDir: rawOptions.screenshotsDir !== null ? path.resolve(repoRoot, rawOptions.screenshotsDir) : null,
+    screenshotsDir: resolvedScreenshotsDir,
     skipDevParity: rawOptions.skipDevParity,
     json: rawOptions.json ?? false,
     help: rawOptions.help ?? false,
@@ -2353,18 +2542,8 @@ export async function runPreviewSmoke(
 
   const abortController = new AbortController();
   let aborted = false;
+  let currentStage = 'initialization';
   const externalSignal = rawOptions.signal;
-  const onExternalAbort = (): void => {
-    aborted = true;
-    abortController.abort();
-  };
-  if (externalSignal !== undefined) {
-    if (externalSignal.aborted) {
-      onExternalAbort();
-    } else {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-    }
-  }
 
   let activeChrome: ManagedChromeHandle | null = null;
   let activePreview: ViteServerHandle | null = null;
@@ -2467,7 +2646,22 @@ export async function runPreviewSmoke(
     }
   };
 
+  const onExternalAbort = (): void => {
+    aborted = true;
+    abortController.abort();
+    // Immediately tear down active Chrome & server handles so long-running browser stages unblock promptly.
+    void cleanup();
+  };
+  if (externalSignal !== undefined) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
   const checkAborted = (stage: string): void => {
+    currentStage = stage;
     if (aborted || abortController.signal.aborted) {
       throw new Error(`Preview smoke aborted by signal during ${stage}.`);
     }
@@ -2509,25 +2703,37 @@ export async function runPreviewSmoke(
 
     const rootFailureReasons: string[] = [];
 
-    const rootSmoke = await runRootSmokePage({
-      browser: activeChrome.browser,
-      baseUrl: activePreview.url,
-      seed: options.seed,
-      floors: options.floors,
-    });
+    currentStage = 'Step 1 smoke check';
+    const rootSmoke = await raceWithAbort(
+      runRootSmokePage({
+        browser: activeChrome.browser,
+        baseUrl: activePreview.url,
+        seed: options.seed,
+        floors: options.floors,
+        signal: abortController.signal,
+      }),
+      abortController.signal,
+      currentStage,
+    );
     rootFailureReasons.push(...rootSmoke.failureReasons);
     checkAborted('Step 1 smoke check');
 
+    currentStage = 'Step 1 playthrough';
     const rootExpectedAssetPrefix = `${activePreview.url}/assets/`;
-    const rootPlayRes = await runPlaythroughOnOrigin({
-      browser: activeChrome.browser,
-      baseWithTrailingSlash: `${activePreview.url}/`,
-      expectedAssetPrefix: rootExpectedAssetPrefix,
-      seed: options.seed,
-      floors: options.floors,
-      runLabel: `prod-root-seed${options.seed}`,
-      screenshotsDir: null,
-    });
+    const rootPlayRes = await raceWithAbort(
+      runPlaythroughOnOrigin({
+        browser: activeChrome.browser,
+        baseWithTrailingSlash: `${activePreview.url}/`,
+        expectedAssetPrefix: rootExpectedAssetPrefix,
+        seed: options.seed,
+        floors: options.floors,
+        runLabel: `prod-root-seed${options.seed}`,
+        screenshotsDir: null,
+        signal: abortController.signal,
+      }),
+      abortController.signal,
+      currentStage,
+    );
     const prodRootRun = rootPlayRes.digest;
     rootFailureReasons.push(
       ...evaluatePlaythroughStageFailures({
@@ -2545,16 +2751,22 @@ export async function runPreviewSmoke(
 
     let screenshotReport: ScreenshotPassReport | null = null;
     if (options.screenshotsDir !== null) {
-      screenshotReport = await runScreenshotPass({
-        browser: activeChrome.browser,
-        baseUrl: activePreview.url,
-        seed: options.seed,
-        floors: options.floors,
-        outputDir: options.screenshotsDir,
-        onTempDirCreated: (dir) => {
-          activeTempShotDir = dir;
-        },
-      });
+      currentStage = 'Step 1 screenshot pass';
+      screenshotReport = await raceWithAbort(
+        runScreenshotPass({
+          browser: activeChrome.browser,
+          baseUrl: activePreview.url,
+          seed: options.seed,
+          floors: options.floors,
+          outputDir: options.screenshotsDir,
+          onTempDirCreated: (dir) => {
+            activeTempShotDir = dir;
+          },
+          signal: abortController.signal,
+        }),
+        abortController.signal,
+        currentStage,
+      );
       rootFailureReasons.push(...screenshotReport.failureReasons);
       checkAborted('Step 1 screenshot pass');
     }
@@ -2613,20 +2825,28 @@ export async function runPreviewSmoke(
         await rootAssetRes.body?.cancel().catch(() => {});
       }
     } catch (err: unknown) {
+      checkAborted('Step 2 root 404 probe');
       const msg = err instanceof Error ? err.message : String(err);
       subpathFailureReasons.push(`Failed to probe root 404 isolation on subpath server: ${msg}`);
     }
+    checkAborted('Step 2 root 404 probe');
 
+    currentStage = 'Step 2 subpath playthrough';
     const subpathExpectedAssetPrefix = `${subpathServer.url}assets/`;
-    const subpathPlayRes = await runPlaythroughOnOrigin({
-      browser: activeChrome.browser,
-      baseWithTrailingSlash: subpathServer.url,
-      expectedAssetPrefix: subpathExpectedAssetPrefix,
-      seed: options.seed,
-      floors: options.floors,
-      runLabel: `prod-subpath-seed${options.seed}`,
-      screenshotsDir: null,
-    });
+    const subpathPlayRes = await raceWithAbort(
+      runPlaythroughOnOrigin({
+        browser: activeChrome.browser,
+        baseWithTrailingSlash: subpathServer.url,
+        expectedAssetPrefix: subpathExpectedAssetPrefix,
+        seed: options.seed,
+        floors: options.floors,
+        runLabel: `prod-subpath-seed${options.seed}`,
+        screenshotsDir: null,
+        signal: abortController.signal,
+      }),
+      abortController.signal,
+      currentStage,
+    );
     const subpathRun = subpathPlayRes.digest;
     subpathFailureReasons.push(
       ...evaluatePlaythroughStageFailures({
@@ -2683,15 +2903,21 @@ export async function runPreviewSmoke(
 
       const devFailureReasons: string[] = [];
 
-      const devPlayRes = await runPlaythroughOnOrigin({
-        browser: activeChrome.browser,
-        baseWithTrailingSlash: `${activeViteDev.url}/`,
-        expectedAssetPrefix: null,
-        seed: options.seed,
-        floors: options.floors,
-        runLabel: `dev-seed${options.seed}`,
-        screenshotsDir: null,
-      });
+      currentStage = 'Step 3 dev parity playthrough';
+      const devPlayRes = await raceWithAbort(
+        runPlaythroughOnOrigin({
+          browser: activeChrome.browser,
+          baseWithTrailingSlash: `${activeViteDev.url}/`,
+          expectedAssetPrefix: null,
+          seed: options.seed,
+          floors: options.floors,
+          runLabel: `dev-seed${options.seed}`,
+          screenshotsDir: null,
+          signal: abortController.signal,
+        }),
+        abortController.signal,
+        currentStage,
+      );
       const devRun = devPlayRes.digest;
       devFailureReasons.push(
         ...evaluatePlaythroughStageFailures({
@@ -2720,12 +2946,18 @@ export async function runPreviewSmoke(
       }
       checkAborted('Step 3 dev parity playthrough');
 
-      const destroyLifecycle = await runExplicitDestroyLifecycleCheck({
-        browser: activeChrome.browser,
-        devBaseUrl: activeViteDev.url,
-        seed: options.seed,
-        floors: options.floors,
-      });
+      currentStage = 'Step 3 destroy lifecycle check';
+      const destroyLifecycle = await raceWithAbort(
+        runExplicitDestroyLifecycleCheck({
+          browser: activeChrome.browser,
+          devBaseUrl: activeViteDev.url,
+          seed: options.seed,
+          floors: options.floors,
+          signal: abortController.signal,
+        }),
+        abortController.signal,
+        currentStage,
+      );
       devFailureReasons.push(...destroyLifecycle.failureReasons);
 
       await activeViteDev.stop();
@@ -2785,6 +3017,11 @@ export async function runPreviewSmoke(
       wallDurationMs: Date.now() - wallStart,
       failureReasons: allFailureReasons,
     };
+  } catch (err: unknown) {
+    if (aborted || abortController.signal.aborted) {
+      throw new Error(`Preview smoke aborted by signal during ${currentStage}.`);
+    }
+    throw err;
   } finally {
     if (externalSignal !== undefined) {
       externalSignal.removeEventListener('abort', onExternalAbort);

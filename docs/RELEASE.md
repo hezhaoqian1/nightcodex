@@ -1,0 +1,121 @@
+# 夜谱（Nightcodex）标准发版与交付手册（`docs/RELEASE.md`）
+
+> 适用对象：**构建与发布工程师、版本负责人与 CI/CD 维护者**。  
+> 核心目标：固化从代码冻结、全链路预检、生产包真机冒烟、确定性离线归档与校验到静态托管上线及应急回滚的完整可执行发版 SOP。  
+> 关联文档：构建细节与体积预算见 [docs/BUILD.md](./BUILD.md)。
+
+---
+
+## 1. 发版前置条件与环境基线
+
+| 检查项 | 强制要求 | 验证方式 |
+|---|---|---|
+| **运行时版本** | Node.js `^22.18.0 \|\| ^24.0.0 \|\| >=26.0.0`（基线 `Node v26.13.1` + `npm 11.20.0`） | `node -v && npm -v` |
+| **干净依赖树** | 严禁使用 `npm install`；必须以 `package-lock.json` 为唯一真源执行 `npm ci` | `npm ci` |
+| **依赖精确锁定** | `phaser@3.90.0` 精确版本锁，与 `package-lock.json` 100% 同步 | `npx vitest run tests/release-config-stability.test.ts --maxWorkers=2` |
+| **工作区状态** | 发布分支（或发布标签）`git status --porcelain` 为空，无未提交改动与越界文件 | `git status --short` |
+| **原创性与架构红线** | 全仓与 `dist/` 原创性红线 0 命中；`src/sim/**` 外严禁深层导入 `src/sim/<non-index>` | `npm run verify:release` |
+
+---
+
+## 2. 标准发版 5 步流水线（SOP）
+
+### 第 1 步：全链路发布预检闸门（`verify:release`）
+
+```bash
+# 快速开发态预检（约 14 秒：类型 + 内容校验 + 锁步 + 双次可复现构建与预算 + 4 项静态/离线审计 + 核心回归套件）
+npm run verify:release -- --fast
+
+# 正式发版全量预检（含全仓 Vitest --maxWorkers=2 全量回归）
+npm run verify:release
+```
+
+`verify:release` 会按顺序执行并汇总 9 道硬门禁，任一失败即以退出码 `1` 中止：
+1. `typecheck`（`tsc --noEmit`，`strict` + `noUncheckedIndexedAccess` + `noImplicitOverride` + `isolatedModules`）
+2. `validate:data`（全内容包 0 错 0 警）
+3. `parity:strict`（单模拟器全帧锁步 + 7/7 ZERO-DIFF）
+4. `build:release`（`--verify-reproducible` 双次干净重建 + 100% 字节一致 + 12 分块与 JS/CSS 总包预算）
+5. `audit:originality`（全仓源码/文档/工具/测试 + `dist/` 产物原创性红线扫描）
+6. `audit:sim-imports`（`src/` 非 `sim` 目录与 `tools/` 导入边界纯净度校验）
+7. `audit:release-tools`（`tools/release/**` 零类型抑制、零显式 `any`、Node v26 Strip-Only 语法卫生）
+8. `audit:dist-urls`（`dist/` 离线零外部网络引用扫描，仅上下文白名单放行 W3C XML 命名空间与 `vendor-phaser` 内置 banner）
+9. `tests`（Vitest `--maxWorkers=2` 全量或 `--fast` 档位）
+
+### 第 2 步：生产包真机 Chrome 三路冒烟（`smoke:preview`）
+
+```bash
+# 完整三路验证：根路径 vite preview + 子路径隔离 404 + vite dev 终局哈希一致 + appHandle.destroy()
+# 若本机 16780 已被开发服务占用，传入空闲回环端口（如 16796）
+npm run smoke:preview -- --port 16796
+
+# 如需归档本次版本关键帧实测截图：
+npm run smoke:preview -- --port 16796 --screenshots-dir docs/screens
+```
+
+验收红线：
+- Root `vite preview`：Canvas 非白屏、`./assets/` 分块全 200、3 分辨率缩放 `3/3`、`pagehide` 存档哈希精确匹配、卸载 0 错；
+- Subpath 静态隔离（默认 `/nightcodex/v0.1.0/`）：根 `/` 与 `/assets/*` 严格返回 HTTP `404`，子路径下全部资源 200，终局 `stateHash` 与 `browserDomDigest` 与根路径 100% 一致；
+- `vite dev` 对账与销毁生命周期：三路终局哈希/DOM 摘要 100% 一致，`appHandle.destroy()` 后 `.nc-stage-shell` 为空、`<canvas>` 归零、0 残留报错。
+
+### 第 3 步：生成确定性离线静态发布归档（`pack:release`）
+
+```bash
+# 校验 dist/ 完整性、build-manifest.json 与体积预算后，产出字节级确定性 .tar.gz 及 .sha256
+# 默认输出至受 .gitignore 忽略的 .vite/release/nightcodex-<version>.tar.gz，绝不污染工作区
+npm run pack:release
+
+# 如需指定外部发版目录（自动经 assertSafeOutDir 校验防误覆盖）：
+npm run pack:release -- --out-dir /path/to/release-artifacts --json
+```
+
+归档确定性保证：
+- 纯 Node.js 内置模块实现（零新增三方依赖、零宿主机 `tar` 版本漂移）；
+- USTAR 标准格式：所有成员路径为 POSIX `/` 相对路径并按纯 ASCII 排序，固定 `mtime=0`、`uid=0`、`gid=0`、常规文件权限 `0644`、目录权限 `0755`，禁止任何符号链接与空文件；
+- RFC 1952 Gzip level 9 流规范化头部（`MTIME=0`、`OS=0x03`），同一提交在不同操作系统与时间点打包产生 **100% 比特一致的 `.tar.gz` 与 `.sha256`**。
+
+### 第 4 步：离线归档完整性复核（`pack:release --verify`）
+
+部署前必须在目标环境或发布机执行独立校验：
+
+```bash
+npm run pack:release -- --verify .vite/release/nightcodex-0.1.0.tar.gz
+```
+
+校验器将自动核验：
+1. `.tar.gz` 与同名 `.tar.gz.sha256` 均为常规文件且 SHA-256 精确一致；
+2. 解压受防炸弹上限保护（64 MiB），全部 USTAR 头部校验和有效、严格 ASCII 有序、固定 `mtime=0`、零符号链接、零路径穿越（`..` / 绝对路径）；
+3. 归档内 `build-manifest.json`、`index.html`、`.vite/manifest.json`、`.vite/license.md` 齐全，归档内全部文件的字节数与 SHA-256 与 `build-manifest.json` 及 `aggregateSha256` 100% 匹配，且通过 `DEFAULT_RELEASE_BUDGETS` 体积预算检查。
+
+### 第 5 步：静态托管部署与缓存策略
+
+将校验通过的 `.tar.gz` 解压至任意静态站点根路径（`/`）或版本化子路径（如 `/nightcodex/v0.1.0/`）：
+
+```bash
+mkdir -p /srv/www/nightcodex/v0.1.0
+tar -xzf nightcodex-0.1.0.tar.gz -C /srv/www/nightcodex/v0.1.0
+```
+
+推荐 HTTP 缓存与响应头：
+- `assets/*`（内容哈希文件名）：`Cache-Control: public, max-age=31536000, immutable`
+- `index.html`、`build-manifest.json`：`Cache-Control: no-cache`
+- 严禁依赖外部 CDN/字体/脚本；离线内网或断网环境打开即可完整运行。
+
+---
+
+## 3. 版本号与回滚策略
+
+### 3.1 版本升级规范
+1. 修改 `package.json#version` 时，必须同步更新 `package-lock.json` 根包版本（通过 `npm install --package-lock-only` 或等价精确同步，禁止顺带漂移其他依赖版本），并确保 `tests/release-config-stability.test.ts` 全绿；
+2. 升级 `phaser` 版本前，必须先重新核查 `phaser/src/phaser-core.js` 导出兼容性，并在真机 `npm run smoke:preview` 下验证 5 层三路哈希零分叉后再更新精确锁版本与 `DEFAULT_RELEASE_BUDGETS`。
+
+### 3.2 零停机子路径回滚
+1. **推荐方案（不可变版本目录切换）**：每个版本部署到独立前缀目录（如 `/nightcodex/v0.1.0/`、`/nightcodex/v0.1.1/`），网关/入口重定向指向当前稳定目录；发现线上异常时仅将入口切回上一版本目录即可秒级回滚。
+2. **单目录覆盖回滚**：保留上一个已校验的 `nightcodex-<prev>.tar.gz` 及其 `.sha256`，先用 `npm run pack:release -- --verify` 确认历史归档完好，清空目标目录后重新解压即可完整恢复旧版静态产物，并清除 CDN 对 `index.html` 的缓存。
+
+---
+
+## 4. 跨 Worktree 与工程边界协同约定
+
+- **构建与发布工程（`dev-rel`）负责范围**：根构建/测试配置（`package.json`、`package-lock.json`、`vite.config.ts`、`vitest.config.ts`）、发布工具链（`tools/release/**`）、构建与发布文档及实测截图（`docs/BUILD.md`、`docs/RELEASE.md`、`docs/screens/**`）、发布门禁测试（`tests/release-*.test.ts`）。
+- **严格隔离边界**：发版工具链**绝不修改** `src/**`（引擎/内容/渲染/UI/音频/场景）、`tools/playtest/**` 与 `.gitignore`，亦不跨 worktree 操作其他分支或终止其他 worktree 占用的 `16780` 开发服务（本地冒烟统一使用隔离回环端口）。
+- **合入前纪律**：每次发版工具链改动必须经过独立只读审查（0 P0 / 0 P1 / 0 P2）+ `npm run verify:release` 全量门禁通过后方可推送并申请合入 `main`。

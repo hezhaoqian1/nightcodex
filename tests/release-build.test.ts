@@ -2447,4 +2447,80 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     expect(totalFail.violations.some((v) => v.scope === 'total-css' && v.metric === 'rawBytes')).toBe(true);
     expect(totalFail.violations.some((v) => v.scope === 'total-css' && v.metric === 'gzipBytes')).toBe(true);
   });
+
+  it('Retro P1 #3: verifyBuildOutput accepts transitive split-chunk CSS when index.html has no direct css[] and rejects when omitted from index.html', () => {
+    const tmpDir = makeTempDir('nightcodex-split-css-only-');
+    try {
+      writeValidFixture(tmpDir);
+      fs.writeFileSync(
+        path.join(tmpDir, 'assets', 'ui-hud-1234abcd.js'),
+        'export const hud = 1;\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'assets', 'ui-hud-1234abcd.css'),
+        '.hud { color: #ede6d6; }\n',
+        'utf8',
+      );
+      // Manifest where index.html has NO direct css[] — all CSS lives on transitively imported _ui-hud.js
+      fs.writeFileSync(
+        path.join(tmpDir, '.vite', 'manifest.json'),
+        JSON.stringify(
+          {
+            'index.html': {
+              file: 'assets/app-1234abcd.js',
+              isEntry: true,
+              imports: ['_ui-hud.js'],
+            },
+            '_ui-hud.js': {
+              file: 'assets/ui-hud-1234abcd.js',
+              css: ['assets/ui-hud-1234abcd.css'],
+            },
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'index.html'),
+        [
+          '<!doctype html>',
+          '<html lang="zh-CN">',
+          '<head>',
+          '  <script type="module" src="./assets/app-1234abcd.js"></script>',
+          '  <link rel="stylesheet" href="./assets/ui-hud-1234abcd.css" />',
+          '</head>',
+          '<body><div id="app"></div></body>',
+          '</html>',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const okRes = verifyBuildOutput(tmpDir);
+      expect(okRes.ok, okRes.errors.join('\n')).toBe(true);
+
+      // Omitting the transitive split CSS from index.html must still fail closed
+      fs.writeFileSync(
+        path.join(tmpDir, 'index.html'),
+        [
+          '<!doctype html>',
+          '<html lang="zh-CN">',
+          '<head>',
+          '  <script type="module" src="./assets/app-1234abcd.js"></script>',
+          '</head>',
+          '<body><div id="app"></div></body>',
+          '</html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const omittedRes = verifyBuildOutput(tmpDir);
+      expect(omittedRes.ok).toBe(false);
+      expect(
+        omittedRes.errors.some((e) => e.includes('ui-hud-1234abcd.css')),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

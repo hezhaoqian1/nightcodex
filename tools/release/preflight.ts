@@ -107,6 +107,7 @@ const FAST_TEST_FILES: readonly string[] = [
   'tests/release-build.test.ts',
   'tests/release-preview-smoke.test.ts',
   'tests/release-preflight.test.ts',
+  'tests/release-pack.test.ts',
   'tests/sim-core.test.ts',
 ];
 
@@ -197,12 +198,13 @@ const BANNED_DIRECTIVE_PATTERNS: readonly { readonly label: string; readonly reg
   { label: `eslint-${'disable'}`, regex: new RegExp(`eslint-${'disable'}\\b`) },
 ];
 
-const DEEP_SIM_SUBPATH_RE = /(?:^|\/)sim\/(.+)$/;
-const EXTERNAL_URL_RE = /(?:https?|wss?):\/\/[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-]+/gi;
+const DEEP_SIM_SUBPATH_RE = /(?:^|\/)sim\/(.+)$/i;
+const EXTERNAL_URL_RE =
+  /(?:https?|wss?):\/\/(?:(?!%(?:22|27|20|3[ce]))[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-])+/gi;
 const HTML_URL_ATTR_RE =
   /\b(src|href|srcset|poster|action|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
-const CSS_PROTO_REL_URL_RE = /url\(\s*['"]?\s*(\/\/[^)'"\s]+)/gi;
-const CSS_PROTO_REL_IMPORT_RE = /@import\s+(?:url\(\s*)?['"]\s*(\/\/[^'"]+)/gi;
+const CSS_PROTO_REL_URL_RE = /url\(\s*(?:['"]\s*)?(\/\/[^)'"\s]+)/gi;
+const CSS_PROTO_REL_IMPORT_RE = /@import(?:\s+url\(\s*|\s*)['"]\s*(\/\/[^'"]+)/gi;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null;
@@ -700,7 +702,8 @@ export function auditSimImportPurity(repoRoot: string = REPO_ROOT): StaticAuditR
     });
 
     for (const specifier of specifiers) {
-      const deepMatch = DEEP_SIM_SUBPATH_RE.exec(specifier);
+      const normalizedSpecifier = specifier.replace(/\\/g, '/');
+      const deepMatch = DEEP_SIM_SUBPATH_RE.exec(normalizedSpecifier);
       if (deepMatch !== null) {
         const subpath = deepMatch[1] ?? '';
         if (!ALLOWED_SIM_SUBPATHS.has(subpath)) {
@@ -789,8 +792,12 @@ export function auditReleaseToolsCodeQuality(repoRoot: string = REPO_ROOT): Stat
         addConstruct('non-erasable namespace/module declaration');
       } else if (nodeType === 'TSImportEqualsDeclaration') {
         addConstruct('non-erasable import = require declaration');
+      } else if (nodeType === 'TSExportAssignment') {
+        addConstruct('non-erasable export = assignment');
       } else if (nodeType === 'TSParameterProperty') {
         addConstruct('non-erasable constructor parameter property');
+      } else if (nodeType === 'Decorator') {
+        addConstruct('non-erasable decorator syntax');
       }
     });
   }

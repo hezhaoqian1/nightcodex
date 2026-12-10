@@ -1,0 +1,2012 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+import {
+  FORBIDDEN_RELEASE_HTML_TAGS,
+  assertSafeOutDir,
+  classifyArtifactKind,
+  compareAscii,
+  evaluateBuildBudgets,
+  scanHtmlStartTags,
+  verifyBuildOutput,
+  type ArtifactKind,
+  type BuildManifest,
+  type HtmlStartTag,
+} from './build';
+import { auditDistExternalUrls } from './preflight';
+
+const THIS_FILE = fileURLToPath(import.meta.url);
+const THIS_DIR = path.dirname(THIS_FILE);
+export const REPO_ROOT = path.resolve(THIS_DIR, '..', '..');
+
+const TAR_BLOCK_SIZE = 512;
+const DEFAULT_MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MiB anti-zip-bomb guard
+const MAX_SHA256_FILE_BYTES = 4096;
+const BUILD_MANIFEST_FILENAME = 'build-manifest.json';
+
+const VALID_ARTIFACT_KINDS: ReadonlySet<string> = new Set<ArtifactKind>([
+  'html',
+  'js',
+  'css',
+  'manifest',
+  'license',
+  'other',
+]);
+
+const ALLOWED_W3C_XML_URLS: ReadonlySet<string> = new Set([
+  'http://www.w3.org/2000/svg',
+  'http://www.w3.org/1999/xhtml',
+  'http://www.w3.org/1999/xlink',
+  'http://www.w3.org/XML/1998/namespace',
+]);
+
+const ALLOWED_PHASER_BANNER_URLS: ReadonlySet<string> = new Set([
+  'https://phaser.io',
+  'https://phaser.io/',
+]);
+
+const ARCHIVE_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.html',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.css',
+  '.json',
+  '.md',
+  '.svg',
+  '.txt',
+]);
+
+const EXTERNAL_URL_RE =
+  /(?:https?|wss?):\/\/(?:(?!%(?:22|27|20|3[ce]))[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-])+/gi;
+const CSS_PROTO_REL_URL_RE = /url\(\s*(?:['"]\s*)?(\/\/[^)'"\s]+)/gi;
+const CSS_PROTO_REL_IMPORT_RE = /@import(?:\s+url\(\s*|\s*)['"]\s*(\/\/[^'"]+)/gi;
+const HTML_URL_ATTR_NAMES: ReadonlySet<string> = new Set([
+  'src',
+  'href',
+  'srcset',
+  'poster',
+  'action',
+  'data',
+]);
+
+export interface PackCliOptions {
+  readonly mode: 'pack' | 'verify';
+  readonly distDir: string;
+  readonly outDir: string | null;
+  readonly outFile: string | null;
+  readonly verifyArchivePath: string | null;
+  readonly sha256FilePath: string | null;
+  readonly json: boolean;
+  readonly help: boolean;
+}
+
+export interface TarInputEntry {
+  readonly path: string;
+  readonly content: Buffer;
+}
+
+export interface ParsedTarFileEntry {
+  readonly path: string;
+  readonly content: Buffer;
+  readonly rawBytes: number;
+  readonly sha256: string;
+}
+
+export interface ParsedDeterministicArchive {
+  readonly directories: readonly string[];
+  readonly files: readonly ParsedTarFileEntry[];
+}
+
+export interface ReleasePackReport {
+  readonly ok: boolean;
+  readonly mode: 'pack';
+  readonly distDir: string;
+  readonly archivePath: string;
+  readonly sha256FilePath: string;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly fileCount: number;
+  readonly archiveBytes: number;
+  readonly archiveSha256: string;
+  readonly aggregateSha256: string;
+  readonly durationMs: number;
+  readonly errors: readonly string[];
+}
+
+export interface ReleaseVerifyReport {
+  readonly ok: boolean;
+  readonly mode: 'verify';
+  readonly archivePath: string;
+  readonly sha256FilePath: string;
+  readonly archiveBytes: number;
+  readonly archiveSha256: string;
+  readonly packageName: string | null;
+  readonly packageVersion: string | null;
+  readonly fileCount: number;
+  readonly aggregateSha256: string | null;
+  readonly budgetsOk: boolean;
+  readonly durationMs: number;
+  readonly errors: readonly string[];
+}
+
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOwn(obj: Readonly<Record<string, unknown>>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function roundMs(ms: number): number {
+  return Math.round(ms * 100) / 100;
+}
+
+function toDecimalKb(bytes: number): number {
+  return Math.round((bytes / 1000) * 100) / 100;
+}
+
+function sha256Hex(buf: Buffer | string): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function toPosixRelative(fromDir: string, targetPath: string): string {
+  return path.relative(fromDir, targetPath).split(path.sep).join('/');
+}
+
+function normalizeLeadingDotSlash(ref: string): string {
+  let out = ref;
+  while (out.startsWith('./')) {
+    out = out.slice(2);
+  }
+  return out;
+}
+
+function normalizePathForCompare(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  const rootPrefix = path.parse(resolved).root;
+  let normalized = resolved;
+  while (normalized.length > rootPrefix.length && normalized.endsWith(path.sep)) {
+    normalized = normalized.slice(0, -1);
+  }
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function pathsEqual(a: string, b: string): boolean {
+  return normalizePathForCompare(a) === normalizePathForCompare(b);
+}
+
+function safeRealpath(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    try {
+      return fs.realpathSync(resolved);
+    } catch {
+      return resolved;
+    }
+  }
+}
+
+function resolveCanonicalThroughExistingAncestor(inputPath: string): string {
+  const resolved = path.resolve(inputPath);
+  const missingSegments: string[] = [];
+  let cursor = resolved;
+  for (;;) {
+    try {
+      const stat = fs.lstatSync(cursor);
+      const realAncestor = safeRealpath(cursor);
+      if (stat.isSymbolicLink() && realAncestor === cursor) {
+        throw new Error(`Unresolvable symbolic link ancestor "${cursor}".`);
+      }
+      return missingSegments.length > 0
+        ? path.join(realAncestor, ...missingSegments.reverse())
+        : realAncestor;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return resolved;
+      }
+      missingSegments.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function isSameOrSubpath(parent: string, candidate: string): boolean {
+  const normParent = normalizePathForCompare(parent);
+  const normCandidate = normalizePathForCompare(candidate);
+  if (normParent === normCandidate) {
+    return true;
+  }
+  const prefix = normParent.endsWith(path.sep) ? normParent : `${normParent}${path.sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+function sanitizePackageSegment(raw: string, label: string): string {
+  const trimmed = raw.trim();
+  const safe = trimmed.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+  if (safe.length === 0 || safe === '.' || safe === '..') {
+    throw new Error(`Invalid ${label} "${raw}" for archive filename.`);
+  }
+  return safe;
+}
+
+export function parsePackCliArgs(
+  argv: readonly string[],
+  repoRoot: string = REPO_ROOT,
+): PackCliOptions {
+  const resolvedRepoRoot = path.resolve(repoRoot);
+  let distDir = path.join(resolvedRepoRoot, 'dist');
+  let sawDistDir = false;
+  let outDir: string | null = null;
+  let outFile: string | null = null;
+  let verifyArchivePath: string | null = null;
+  let sha256FilePath: string | null = null;
+  let json = false;
+  let help = false;
+
+  const consumeValue = (flag: string, idx: number): { readonly val: string; readonly nextIdx: number } => {
+    const next = argv[idx + 1];
+    if (next === undefined || next.trim().length === 0 || next.startsWith('-') || next.includes('\0')) {
+      throw new Error(`Option ${flag} requires a non-empty path.`);
+    }
+    return { val: next, nextIdx: idx + 1 };
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--json') {
+      json = true;
+    } else if (arg === '--dist-dir') {
+      const { val, nextIdx } = consumeValue('--dist-dir', i);
+      distDir = path.resolve(process.cwd(), val);
+      sawDistDir = true;
+      i = nextIdx;
+    } else if (arg.startsWith('--dist-dir=')) {
+      const val = arg.slice('--dist-dir='.length);
+      if (val.trim().length === 0 || val.includes('\0')) {
+        throw new Error('Option --dist-dir requires a non-empty path.');
+      }
+      distDir = path.resolve(process.cwd(), val);
+      sawDistDir = true;
+    } else if (arg === '--out-dir') {
+      const { val, nextIdx } = consumeValue('--out-dir', i);
+      outDir = path.resolve(process.cwd(), val);
+      i = nextIdx;
+    } else if (arg.startsWith('--out-dir=')) {
+      const val = arg.slice('--out-dir='.length);
+      if (val.trim().length === 0 || val.includes('\0')) {
+        throw new Error('Option --out-dir requires a non-empty path.');
+      }
+      outDir = path.resolve(process.cwd(), val);
+    } else if (arg === '--out') {
+      const { val, nextIdx } = consumeValue('--out', i);
+      outFile = path.resolve(process.cwd(), val);
+      i = nextIdx;
+    } else if (arg.startsWith('--out=')) {
+      const val = arg.slice('--out='.length);
+      if (val.trim().length === 0 || val.includes('\0')) {
+        throw new Error('Option --out requires a non-empty path.');
+      }
+      outFile = path.resolve(process.cwd(), val);
+    } else if (arg === '--verify') {
+      const { val, nextIdx } = consumeValue('--verify', i);
+      verifyArchivePath = path.resolve(process.cwd(), val);
+      i = nextIdx;
+    } else if (arg.startsWith('--verify=')) {
+      const val = arg.slice('--verify='.length);
+      if (val.trim().length === 0 || val.includes('\0')) {
+        throw new Error('Option --verify requires a non-empty path.');
+      }
+      verifyArchivePath = path.resolve(process.cwd(), val);
+    } else if (arg === '--sha256-file') {
+      const { val, nextIdx } = consumeValue('--sha256-file', i);
+      sha256FilePath = path.resolve(process.cwd(), val);
+      i = nextIdx;
+    } else if (arg.startsWith('--sha256-file=')) {
+      const val = arg.slice('--sha256-file='.length);
+      if (val.trim().length === 0 || val.includes('\0')) {
+        throw new Error('Option --sha256-file requires a non-empty path.');
+      }
+      sha256FilePath = path.resolve(process.cwd(), val);
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown CLI flag: ${arg}`);
+    } else {
+      throw new Error(`Unexpected positional argument: ${arg}`);
+    }
+  }
+
+  if (outDir !== null && outFile !== null) {
+    throw new Error('Options --out-dir and --out are mutually exclusive.');
+  }
+  if (verifyArchivePath !== null) {
+    if (sawDistDir || outDir !== null || outFile !== null) {
+      throw new Error('Option --verify cannot be combined with --dist-dir, --out-dir, or --out.');
+    }
+    return {
+      mode: 'verify',
+      distDir,
+      outDir: null,
+      outFile: null,
+      verifyArchivePath,
+      sha256FilePath,
+      json,
+      help,
+    };
+  }
+  if (sha256FilePath !== null) {
+    throw new Error('Option --sha256-file is only valid together with --verify.');
+  }
+
+  return {
+    mode: 'pack',
+    distDir,
+    outDir: outFile === null ? (outDir ?? path.join(resolvedRepoRoot, '.vite', 'release')) : null,
+    outFile,
+    verifyArchivePath: null,
+    sha256FilePath: null,
+    json,
+    help,
+  };
+}
+
+function validateSafeArchiveRelPath(entryPath: string, expectTrailingSlash: boolean): void {
+  if (entryPath.length === 0) {
+    throw new Error('Archive entry path must be non-empty.');
+  }
+  if (/[\x00-\x1f\x7f]/.test(entryPath) || entryPath.includes('\\')) {
+    throw new Error(`Unsafe archive entry path "${entryPath}": contains control characters or backslashes.`);
+  }
+  if (entryPath.startsWith('/') || /^[A-Za-z]:/.test(entryPath)) {
+    throw new Error(`Unsafe archive entry path "${entryPath}": absolute paths are forbidden.`);
+  }
+  if (expectTrailingSlash) {
+    if (!entryPath.endsWith('/')) {
+      throw new Error(`Directory archive entry "${entryPath}" must end with "/".`);
+    }
+  } else if (entryPath.endsWith('/')) {
+    throw new Error(`Regular file archive entry "${entryPath}" must not end with "/".`);
+  }
+
+  const trimmed = expectTrailingSlash ? entryPath.slice(0, -1) : entryPath;
+  const segments = trimmed.split('/');
+  for (const seg of segments) {
+    if (seg.length === 0 || seg === '.' || seg === '..') {
+      throw new Error(`Unsafe archive entry path "${entryPath}": empty or traversal segment is forbidden.`);
+    }
+  }
+}
+
+function splitUstarNameAndPrefix(entryPath: string): { readonly name: string; readonly prefix: string } {
+  const totalBytes = Buffer.byteLength(entryPath, 'utf8');
+  if (totalBytes <= 100) {
+    return { name: entryPath, prefix: '' };
+  }
+  const hasTrailing = entryPath.endsWith('/');
+  const core = hasTrailing ? entryPath.slice(0, -1) : entryPath;
+  let splitIdx = core.lastIndexOf('/');
+  while (splitIdx > 0) {
+    const prefix = core.slice(0, splitIdx);
+    const name = `${core.slice(splitIdx + 1)}${hasTrailing ? '/' : ''}`;
+    if (
+      name.length > 0 &&
+      Buffer.byteLength(prefix, 'utf8') <= 155 &&
+      Buffer.byteLength(name, 'utf8') <= 100
+    ) {
+      return { name, prefix };
+    }
+    splitIdx = core.lastIndexOf('/', splitIdx - 1);
+  }
+  throw new Error(`Archive entry path "${entryPath}" exceeds POSIX USTAR length limits (prefix<=155B, name<=100B).`);
+}
+
+function writeOctalField(header: Buffer, offset: number, length: number, value: number): void {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`Invalid negative/non-integer octal field value: ${String(value)}.`);
+  }
+  const octal = value.toString(8);
+  if (octal.length > length - 1) {
+    throw new Error(`Octal value ${value} overflows ${length - 1}-digit USTAR field.`);
+  }
+  const padded = `${octal.padStart(length - 1, '0')}\0`;
+  header.write(padded, offset, length, 'ascii');
+}
+
+function encodeUstarHeader(entryPath: string, size: number, typeflag: '0' | '5'): Buffer {
+  validateSafeArchiveRelPath(entryPath, typeflag === '5');
+  const { name, prefix } = splitUstarNameAndPrefix(entryPath);
+
+  const header = Buffer.alloc(TAR_BLOCK_SIZE, 0);
+  header.write(name, 0, 100, 'utf8');
+  writeOctalField(header, 100, 8, typeflag === '5' ? 0o755 : 0o644);
+  writeOctalField(header, 108, 8, 0); // uid = 0
+  writeOctalField(header, 116, 8, 0); // gid = 0
+  writeOctalField(header, 124, 12, typeflag === '5' ? 0 : size);
+  writeOctalField(header, 136, 12, 0); // mtime = 0 (deterministic Unix epoch)
+  header.fill(0x20, 148, 156); // checksum placeholder spaces
+  header.write(typeflag, 156, 1, 'ascii');
+  header.write('ustar\0', 257, 6, 'ascii');
+  header.write('00', 263, 2, 'ascii');
+  writeOctalField(header, 329, 8, 0); // devmajor = 0
+  writeOctalField(header, 337, 8, 0); // devminor = 0
+  if (prefix.length > 0) {
+    header.write(prefix, 345, 155, 'utf8');
+  }
+
+  let checksum = 0;
+  for (let i = 0; i < TAR_BLOCK_SIZE; i += 1) {
+    checksum += header[i]!;
+  }
+  const chksumField = `${checksum.toString(8).padStart(6, '0')}\0 `;
+  header.write(chksumField, 148, 8, 'ascii');
+  return header;
+}
+
+function deriveExpectedSortedDirs(filePaths: readonly string[]): readonly string[] {
+  const dirSet = new Set<string>();
+  for (const filePath of filePaths) {
+    const parts = filePath.split('/');
+    for (let i = 1; i < parts.length; i += 1) {
+      dirSet.add(`${parts.slice(0, i).join('/')}/`);
+    }
+  }
+  return Array.from(dirSet).sort(compareAscii);
+}
+
+export function buildDeterministicTarGz(entries: readonly TarInputEntry[]): Buffer {
+  if (entries.length === 0) {
+    throw new Error('Cannot build deterministic archive with 0 file entries.');
+  }
+
+  const seenPaths = new Set<string>();
+  const seenLowerPaths = new Set<string>();
+  const normalizedEntries: TarInputEntry[] = [];
+
+  for (const entry of entries) {
+    validateSafeArchiveRelPath(entry.path, false);
+    if (seenPaths.has(entry.path)) {
+      throw new Error(`Duplicate archive entry path "${entry.path}".`);
+    }
+    const lowerPath = entry.path.toLowerCase();
+    if (seenLowerPaths.has(lowerPath)) {
+      throw new Error(`Case-insensitive archive path collision: "${entry.path}".`);
+    }
+    if (entry.content.byteLength === 0) {
+      throw new Error(`Zero-byte archive entry is forbidden: "${entry.path}".`);
+    }
+    seenPaths.add(entry.path);
+    seenLowerPaths.add(lowerPath);
+    normalizedEntries.push(entry);
+  }
+
+  const sortedFiles = [...normalizedEntries].sort((a, b) => compareAscii(a.path, b.path));
+  const sortedDirs = deriveExpectedSortedDirs(sortedFiles.map((f) => f.path));
+
+  for (const dirPath of sortedDirs) {
+    const canonicalDirKey = dirPath.slice(0, -1);
+    const lowerDirKey = canonicalDirKey.toLowerCase();
+    if (seenPaths.has(canonicalDirKey)) {
+      throw new Error(`Archive file/directory path collision: "${dirPath}".`);
+    }
+    if (seenLowerPaths.has(lowerDirKey)) {
+      throw new Error(`Case-insensitive archive path collision: "${dirPath}".`);
+    }
+    seenPaths.add(canonicalDirKey);
+    seenLowerPaths.add(lowerDirKey);
+  }
+
+  const chunks: Buffer[] = [];
+  for (const dirPath of sortedDirs) {
+    chunks.push(encodeUstarHeader(dirPath, 0, '5'));
+  }
+  for (const fileEntry of sortedFiles) {
+    chunks.push(encodeUstarHeader(fileEntry.path, fileEntry.content.byteLength, '0'));
+    chunks.push(fileEntry.content);
+    const rem = fileEntry.content.byteLength % TAR_BLOCK_SIZE;
+    if (rem !== 0) {
+      chunks.push(Buffer.alloc(TAR_BLOCK_SIZE - rem, 0));
+    }
+  }
+  // Standard POSIX tar end-of-archive: two 512-byte all-zero blocks
+  chunks.push(Buffer.alloc(TAR_BLOCK_SIZE * 2, 0));
+
+  const tarBuffer = Buffer.concat(chunks);
+  const gzBuffer = zlib.gzipSync(tarBuffer, { level: 9 });
+
+  if (
+    gzBuffer.byteLength < 18 ||
+    gzBuffer[0] !== 0x1f ||
+    gzBuffer[1] !== 0x8b ||
+    gzBuffer[2] !== 0x08 ||
+    gzBuffer[3] !== 0x00
+  ) {
+    throw new Error('zlib.gzipSync did not produce a deterministic minimal RFC 1952 gzip header (FLG=0).');
+  }
+  // Normalize RFC 1952 gzip header MTIME=0 (bytes 4..7) and OS=0x03 Unix (byte 9)
+  // so archives are 100% bit-for-bit identical across Windows, macOS, and Linux.
+  gzBuffer[4] = 0;
+  gzBuffer[5] = 0;
+  gzBuffer[6] = 0;
+  gzBuffer[7] = 0;
+  gzBuffer[9] = 0x03;
+
+  return gzBuffer;
+}
+
+function readNullTerminatedUtf8(buf: Buffer, offset: number, maxLen: number): string {
+  const slice = buf.subarray(offset, offset + maxLen);
+  const nulIdx = slice.indexOf(0);
+  const effective = nulIdx >= 0 ? slice.subarray(0, nulIdx) : slice;
+  return effective.toString('utf8');
+}
+
+function parseStrictOctalField(buf: Buffer, offset: number, length: number, label: string): number {
+  const raw = readNullTerminatedUtf8(buf, offset, length).trim();
+  if (raw.length === 0) {
+    return 0;
+  }
+  if (!/^[0-7]+$/.test(raw)) {
+    throw new Error(`Invalid USTAR octal field "${label}": "${raw}".`);
+  }
+  const value = Number.parseInt(raw, 8);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`Out-of-range USTAR octal field "${label}": "${raw}".`);
+  }
+  return value;
+}
+
+function isAllZeroBlock(buf: Buffer, offset: number): boolean {
+  for (let i = 0; i < TAR_BLOCK_SIZE; i += 1) {
+    if (buf[offset + i] !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function assertAllZeroSlice(buf: Buffer, offset: number, length: number, label: string): void {
+  for (let i = 0; i < length; i += 1) {
+    if (buf[offset + i] !== 0) {
+      throw new Error(`Non-zero byte found in deterministic USTAR field "${label}".`);
+    }
+  }
+}
+
+export function parseAndValidateDeterministicTarGz(
+  gzBuffer: Buffer,
+  maxUncompressedBytes: number = DEFAULT_MAX_UNCOMPRESSED_BYTES,
+): ParsedDeterministicArchive {
+  if (!Number.isSafeInteger(maxUncompressedBytes) || maxUncompressedBytes <= 0) {
+    throw new Error(`Invalid maxUncompressedBytes "${String(maxUncompressedBytes)}" (expected positive safe integer).`);
+  }
+  if (
+    gzBuffer.byteLength < 18 ||
+    gzBuffer[0] !== 0x1f ||
+    gzBuffer[1] !== 0x8b ||
+    gzBuffer[2] !== 0x08
+  ) {
+    throw new Error('Archive is not a valid gzip stream (invalid RFC 1952 header).');
+  }
+  if (gzBuffer[3] !== 0x00) {
+    throw new Error(
+      `Archive gzip header FLG byte is 0x${gzBuffer[3]!.toString(16).padStart(2, '0')} (expected 0x00 without FNAME/FCOMMENT/FEXTRA).`,
+    );
+  }
+  if (gzBuffer[4] !== 0 || gzBuffer[5] !== 0 || gzBuffer[6] !== 0 || gzBuffer[7] !== 0) {
+    throw new Error('Archive gzip header MTIME is non-zero (violates deterministic packaging contract).');
+  }
+  if (gzBuffer[9] !== 0x03) {
+    throw new Error(
+      `Archive gzip header OS byte is 0x${gzBuffer[9]!.toString(16).padStart(2, '0')} (expected deterministic 0x03).`,
+    );
+  }
+
+  // Strictly inflate the single raw deflate body and verify exact byte consumption + CRC32 + ISIZE
+  // to reject both trailing non-gzip garbage and concatenated multi-member gzip streams.
+  const deflateBody = gzBuffer.subarray(10, gzBuffer.byteLength - 8);
+  let tarBuf: Buffer;
+  let bytesConsumed: number;
+  try {
+    const rawInflated: unknown = zlib.inflateRawSync(deflateBody, {
+      maxOutputLength: maxUncompressedBytes,
+      info: true,
+    });
+    if (
+      !isPlainObject(rawInflated) ||
+      !Buffer.isBuffer(rawInflated['buffer']) ||
+      !isPlainObject(rawInflated['engine']) ||
+      typeof rawInflated['engine']['bytesWritten'] !== 'number'
+    ) {
+      throw new Error('Unexpected zlib.inflateRawSync({ info: true }) return shape.');
+    }
+    tarBuf = rawInflated['buffer'];
+    bytesConsumed = rawInflated['engine']['bytesWritten'];
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Failed to inflate gzip archive (corrupt stream or exceeds ${maxUncompressedBytes}B safety cap): ${msg}`);
+  }
+
+  if (bytesConsumed !== deflateBody.byteLength) {
+    throw new Error(
+      `Gzip archive contains trailing garbage or concatenated members (consumed ${bytesConsumed} of ${deflateBody.byteLength} deflate bytes).`,
+    );
+  }
+
+  const expectedCrc32 = gzBuffer.readUInt32LE(gzBuffer.byteLength - 8);
+  const expectedIsize = gzBuffer.readUInt32LE(gzBuffer.byteLength - 4);
+  const actualCrc32 = zlib.crc32(tarBuf);
+  const actualIsize = tarBuf.byteLength >>> 0;
+  if (actualCrc32 !== expectedCrc32) {
+    throw new Error(
+      `Gzip CRC32 mismatch (header=0x${expectedCrc32.toString(16)}, computed=0x${actualCrc32.toString(16)}).`,
+    );
+  }
+  if (actualIsize !== expectedIsize) {
+    throw new Error(`Gzip ISIZE mismatch (header=${expectedIsize}, computed=${actualIsize}).`);
+  }
+
+  if (tarBuf.byteLength < TAR_BLOCK_SIZE * 2 || tarBuf.byteLength % TAR_BLOCK_SIZE !== 0) {
+    throw new Error(
+      `Invalid tar stream length ${tarBuf.byteLength} (must be a non-empty multiple of 512 bytes).`,
+    );
+  }
+
+  const directories: string[] = [];
+  const files: ParsedTarFileEntry[] = [];
+  const seenPaths = new Set<string>();
+  const seenLowerPaths = new Set<string>();
+  let sawEof = false;
+  let offset = 0;
+
+  while (offset < tarBuf.byteLength) {
+    if (isAllZeroBlock(tarBuf, offset)) {
+      let zeroBlocks = 0;
+      while (offset < tarBuf.byteLength) {
+        if (!isAllZeroBlock(tarBuf, offset)) {
+          throw new Error(`Non-zero trailing data found after tar end-of-archive marker at offset ${offset}.`);
+        }
+        zeroBlocks += 1;
+        offset += TAR_BLOCK_SIZE;
+      }
+      if (zeroBlocks < 2) {
+        throw new Error('Truncated tar end-of-archive marker (expected at least two 512-byte zero blocks).');
+      }
+      sawEof = true;
+      break;
+    }
+
+    const header = tarBuf.subarray(offset, offset + TAR_BLOCK_SIZE);
+    const magic = header.subarray(257, 263).toString('ascii');
+    if (magic !== 'ustar\0') {
+      throw new Error(`Unsupported tar header magic "${magic}" at offset ${offset} (expected strict POSIX "ustar\\0").`);
+    }
+    const version = header.subarray(263, 265).toString('ascii');
+    if (version !== '00') {
+      throw new Error(`Unsupported USTAR version "${version}" at offset ${offset} (expected "00").`);
+    }
+
+    const storedChksum = parseStrictOctalField(header, 148, 8, 'chksum');
+    let computedChksum = 0;
+    for (let i = 0; i < TAR_BLOCK_SIZE; i += 1) {
+      computedChksum += i >= 148 && i < 156 ? 0x20 : header[i]!;
+    }
+    if (storedChksum !== computedChksum) {
+      throw new Error(
+        `Tar header checksum mismatch at offset ${offset} (stored=${storedChksum}, computed=${computedChksum}).`,
+      );
+    }
+
+    const namePart = readNullTerminatedUtf8(header, 0, 100);
+    if (namePart.length === 0) {
+      throw new Error(`USTAR header at offset ${offset} has empty "name" field.`);
+    }
+    const prefixPart = readNullTerminatedUtf8(header, 345, 155);
+    const fullPath = prefixPart.length > 0 ? `${prefixPart}/${namePart}` : namePart;
+
+    const typeByte = header[156]!;
+    if (typeByte !== 0x30 && typeByte !== 0x35) {
+      throw new Error(
+        `Archive entry "${fullPath}" has forbidden tar typeflag 0x${typeByte.toString(16)} (only '0' regular file and '5' directory are allowed).`,
+      );
+    }
+    const isDir = typeByte === 0x35;
+
+    const mode = parseStrictOctalField(header, 100, 8, 'mode');
+    const expectedMode = isDir ? 0o755 : 0o644;
+    if (mode !== expectedMode) {
+      throw new Error(
+        `Archive entry "${fullPath}" has non-deterministic mode 0o${mode.toString(8)} (expected 0o${expectedMode.toString(8)}).`,
+      );
+    }
+    const uid = parseStrictOctalField(header, 108, 8, 'uid');
+    const gid = parseStrictOctalField(header, 116, 8, 'gid');
+    if (uid !== 0 || gid !== 0) {
+      throw new Error(`Archive entry "${fullPath}" has non-zero uid/gid (${uid}/${gid}; expected 0/0).`);
+    }
+    const size = parseStrictOctalField(header, 124, 12, 'size');
+    const mtime = parseStrictOctalField(header, 136, 12, 'mtime');
+    if (mtime !== 0) {
+      throw new Error(`Archive entry "${fullPath}" has non-zero mtime=${mtime} (must be 0 for determinism).`);
+    }
+    const devmajor = parseStrictOctalField(header, 329, 8, 'devmajor');
+    const devminor = parseStrictOctalField(header, 337, 8, 'devminor');
+    if (devmajor !== 0 || devminor !== 0) {
+      throw new Error(`Archive entry "${fullPath}" has non-zero devmajor/devminor.`);
+    }
+    assertAllZeroSlice(header, 157, 100, 'linkname');
+    assertAllZeroSlice(header, 265, 32, 'uname');
+    assertAllZeroSlice(header, 297, 32, 'gname');
+    assertAllZeroSlice(header, 500, 12, 'padding');
+
+    validateSafeArchiveRelPath(fullPath, isDir);
+    const canonicalKey = isDir ? fullPath.slice(0, -1) : fullPath;
+    const lowerKey = canonicalKey.toLowerCase();
+    if (seenPaths.has(canonicalKey)) {
+      throw new Error(`Duplicate or file/directory colliding archive entry "${fullPath}".`);
+    }
+    if (seenLowerPaths.has(lowerKey)) {
+      throw new Error(`Case-insensitive archive path collision: "${fullPath}".`);
+    }
+    seenPaths.add(canonicalKey);
+    seenLowerPaths.add(lowerKey);
+
+    offset += TAR_BLOCK_SIZE;
+    if (isDir) {
+      if (files.length > 0) {
+        throw new Error(`Directory archive entry "${fullPath}" appeared after regular file entries.`);
+      }
+      if (size !== 0) {
+        throw new Error(`Directory archive entry "${fullPath}" must have size=0, got ${size}.`);
+      }
+      if (directories.length > 0 && compareAscii(directories[directories.length - 1]!, fullPath) >= 0) {
+        throw new Error(`Directory entries are not strictly ASCII-sorted at "${fullPath}".`);
+      }
+      directories.push(fullPath);
+      continue;
+    }
+
+    if (size === 0) {
+      throw new Error(`Zero-byte file entry "${fullPath}" is forbidden in release archive.`);
+    }
+    const paddedSize = Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE;
+    if (offset + paddedSize > tarBuf.byteLength) {
+      throw new Error(`Truncated tar file payload for "${fullPath}" (expected ${size} bytes).`);
+    }
+
+    for (let pad = offset + size; pad < offset + paddedSize; pad += 1) {
+      if (tarBuf[pad] !== 0) {
+        throw new Error(`Non-zero padding byte found after payload of "${fullPath}".`);
+      }
+    }
+
+    if (files.length > 0 && compareAscii(files[files.length - 1]!.path, fullPath) >= 0) {
+      throw new Error(`File entries are not strictly ASCII-sorted at "${fullPath}".`);
+    }
+
+    const content = Buffer.from(tarBuf.subarray(offset, offset + size));
+    files.push({
+      path: fullPath,
+      content,
+      rawBytes: size,
+      sha256: sha256Hex(content),
+    });
+    offset += paddedSize;
+  }
+
+  if (!sawEof) {
+    throw new Error('Tar archive is missing POSIX end-of-archive zero blocks.');
+  }
+  if (files.length === 0) {
+    throw new Error('Archive contains 0 regular files.');
+  }
+
+  // Require exact parent-directory set equality (prevents phantom dirs, missing parent dirs, and file/dir collisions).
+  const expectedDirs = deriveExpectedSortedDirs(files.map((f) => f.path));
+  if (
+    directories.length !== expectedDirs.length ||
+    directories.some((dir, idx) => dir !== expectedDirs[idx])
+  ) {
+    throw new Error(
+      `Archive directory table mismatch: found [${directories.join(', ')}], expected [${expectedDirs.join(', ')}].`,
+    );
+  }
+
+  return { directories, files };
+}
+
+function assertNonNegSafeInt(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`${label} must be a non-negative safe integer.`);
+  }
+  return value;
+}
+
+function assertNonNegFiniteNumber(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${label} must be a finite non-negative number.`);
+  }
+  return value;
+}
+
+function parseBuildManifestJson(rawJson: string, label: string): BuildManifest {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`${label} is not valid JSON: ${msg}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(`${label} root must be a plain JSON object.`);
+  }
+  if (parsed['schemaVersion'] !== 1) {
+    throw new Error(`${label} schemaVersion must be 1.`);
+  }
+  if (typeof parsed['packageName'] !== 'string' || parsed['packageName'].trim().length === 0) {
+    throw new Error(`${label} missing valid packageName.`);
+  }
+  if (typeof parsed['packageVersion'] !== 'string' || parsed['packageVersion'].trim().length === 0) {
+    throw new Error(`${label} missing valid packageVersion.`);
+  }
+  if (typeof parsed['viteVersion'] !== 'string' || parsed['viteVersion'].trim().length === 0) {
+    throw new Error(`${label} missing valid viteVersion.`);
+  }
+  if (typeof parsed['phaserVersion'] !== 'string' || parsed['phaserVersion'].trim().length === 0) {
+    throw new Error(`${label} missing valid phaserVersion.`);
+  }
+  if (parsed['base'] !== './') {
+    throw new Error(`${label} base must be "./".`);
+  }
+  const rawEntry = parsed['entry'];
+  if (!isPlainObject(rawEntry)) {
+    throw new Error(`${label} missing valid entry object.`);
+  }
+  if (rawEntry['html'] !== 'index.html') {
+    throw new Error(`${label} entry.html must be "index.html".`);
+  }
+  for (const field of ['scripts', 'stylesheets'] as const) {
+    const arr = rawEntry[field];
+    if (
+      !Array.isArray(arr) ||
+      arr.length === 0 ||
+      !arr.every((item) => typeof item === 'string' && item.trim().length > 0)
+    ) {
+      throw new Error(`${label} entry.${field} must be a non-empty string array.`);
+    }
+  }
+  if (
+    typeof parsed['aggregateSha256'] !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(parsed['aggregateSha256'])
+  ) {
+    throw new Error(`${label} missing valid 64-hex aggregateSha256.`);
+  }
+
+  const rawFiles = parsed['files'];
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+    throw new Error(`${label} missing non-empty files[] array.`);
+  }
+  for (let i = 0; i < rawFiles.length; i += 1) {
+    const item: unknown = rawFiles[i];
+    if (!isPlainObject(item)) {
+      throw new Error(`${label} files[${i}] must be a plain object.`);
+    }
+    if (typeof item['path'] !== 'string' || item['path'].trim().length === 0) {
+      throw new Error(`${label} files[${i}].path must be a non-empty string.`);
+    }
+    if (typeof item['kind'] !== 'string' || !VALID_ARTIFACT_KINDS.has(item['kind'])) {
+      throw new Error(`${label} files[${i}].kind is invalid.`);
+    }
+    assertNonNegSafeInt(item['rawBytes'], `${label} files[${i}].rawBytes`);
+    assertNonNegSafeInt(item['gzipBytes'], `${label} files[${i}].gzipBytes`);
+    assertNonNegFiniteNumber(item['decimalKb'], `${label} files[${i}].decimalKb`);
+    assertNonNegFiniteNumber(item['gzipDecimalKb'], `${label} files[${i}].gzipDecimalKb`);
+    if (typeof item['sha256'] !== 'string' || !/^[0-9a-f]{64}$/.test(item['sha256'])) {
+      throw new Error(`${label} files[${i}].sha256 must be a 64-char lowercase hex string.`);
+    }
+  }
+
+  const rawTotals = parsed['totals'];
+  if (!isPlainObject(rawTotals)) {
+    throw new Error(`${label} missing totals object.`);
+  }
+  assertNonNegSafeInt(rawTotals['fileCount'], `${label} totals.fileCount`);
+  assertNonNegSafeInt(rawTotals['rawBytes'], `${label} totals.rawBytes`);
+  assertNonNegFiniteNumber(rawTotals['decimalKb'], `${label} totals.decimalKb`);
+  assertNonNegSafeInt(rawTotals['gzipBytes'], `${label} totals.gzipBytes`);
+  assertNonNegFiniteNumber(rawTotals['gzipDecimalKb'], `${label} totals.gzipDecimalKb`);
+  assertNonNegSafeInt(rawTotals['jsRawBytes'], `${label} totals.jsRawBytes`);
+  assertNonNegSafeInt(rawTotals['jsGzipBytes'], `${label} totals.jsGzipBytes`);
+  assertNonNegSafeInt(rawTotals['cssRawBytes'], `${label} totals.cssRawBytes`);
+  assertNonNegSafeInt(rawTotals['cssGzipBytes'], `${label} totals.cssGzipBytes`);
+  assertNonNegSafeInt(rawTotals['htmlRawBytes'], `${label} totals.htmlRawBytes`);
+  assertNonNegSafeInt(rawTotals['htmlGzipBytes'], `${label} totals.htmlGzipBytes`);
+
+  return parsed as unknown as BuildManifest;
+}
+
+interface ActualFileInfo {
+  readonly rawBytes: number;
+  readonly gzipBytes: number;
+  readonly sha256: string;
+  readonly kind: ArtifactKind;
+}
+
+function buildActualFileMap(entries: readonly { readonly path: string; readonly content: Buffer }[]): Map<string, ActualFileInfo> {
+  const map = new Map<string, ActualFileInfo>();
+  for (const entry of entries) {
+    map.set(entry.path, {
+      rawBytes: entry.content.byteLength,
+      gzipBytes: zlib.gzipSync(entry.content, { level: 9 }).byteLength,
+      sha256: sha256Hex(entry.content),
+      kind: classifyArtifactKind(entry.path),
+    });
+  }
+  return map;
+}
+
+function buildRecomputedBudgetManifest(
+  manifest: BuildManifest,
+  actualFiles: ReadonlyMap<string, ActualFileInfo>,
+): BuildManifest {
+  const sortedPaths = Array.from(actualFiles.keys())
+    .filter((p) => p !== BUILD_MANIFEST_FILENAME)
+    .sort(compareAscii);
+
+  let totalRaw = 0;
+  let totalGzip = 0;
+  let jsRaw = 0;
+  let jsGzip = 0;
+  let cssRaw = 0;
+  let cssGzip = 0;
+  let htmlRaw = 0;
+  let htmlGzip = 0;
+
+  const recomputedFiles: BuildManifest['files'][number][] = [];
+  for (const filePath of sortedPaths) {
+    const actual = actualFiles.get(filePath)!;
+    totalRaw += actual.rawBytes;
+    totalGzip += actual.gzipBytes;
+    if (actual.kind === 'js') {
+      jsRaw += actual.rawBytes;
+      jsGzip += actual.gzipBytes;
+    } else if (actual.kind === 'css') {
+      cssRaw += actual.rawBytes;
+      cssGzip += actual.gzipBytes;
+    } else if (actual.kind === 'html') {
+      htmlRaw += actual.rawBytes;
+      htmlGzip += actual.gzipBytes;
+    }
+    recomputedFiles.push({
+      path: filePath,
+      kind: actual.kind,
+      rawBytes: actual.rawBytes,
+      decimalKb: toDecimalKb(actual.rawBytes),
+      gzipBytes: actual.gzipBytes,
+      gzipDecimalKb: toDecimalKb(actual.gzipBytes),
+      sha256: actual.sha256,
+    });
+  }
+
+  return {
+    ...manifest,
+    files: recomputedFiles,
+    totals: {
+      fileCount: recomputedFiles.length,
+      rawBytes: totalRaw,
+      decimalKb: toDecimalKb(totalRaw),
+      gzipBytes: totalGzip,
+      gzipDecimalKb: toDecimalKb(totalGzip),
+      jsRawBytes: jsRaw,
+      jsGzipBytes: jsGzip,
+      cssRawBytes: cssRaw,
+      cssGzipBytes: cssGzip,
+      htmlRawBytes: htmlRaw,
+      htmlGzipBytes: htmlGzip,
+    },
+  };
+}
+
+function verifyFilesAgainstBuildManifest(
+  manifest: BuildManifest,
+  actualFiles: ReadonlyMap<string, ActualFileInfo>,
+  errors: string[],
+): void {
+  const manifestPaths = new Set<string>();
+  const aggregateLines: string[] = [];
+  let prevPath: string | null = null;
+
+  let calcRaw = 0;
+  let calcGzip = 0;
+  let calcJsRaw = 0;
+  let calcJsGzip = 0;
+  let calcCssRaw = 0;
+  let calcCssGzip = 0;
+  let calcHtmlRaw = 0;
+  let calcHtmlGzip = 0;
+
+  for (const entry of manifest.files) {
+    if (prevPath !== null && compareAscii(prevPath, entry.path) >= 0) {
+      errors.push(`build-manifest.json files[] is not strictly ASCII-sorted at "${entry.path}".`);
+    }
+    prevPath = entry.path;
+
+    if (manifestPaths.has(entry.path)) {
+      errors.push(`build-manifest.json contains duplicate file path "${entry.path}".`);
+      continue;
+    }
+    manifestPaths.add(entry.path);
+    const actual = actualFiles.get(entry.path);
+    if (actual === undefined) {
+      errors.push(`File declared in build-manifest.json is missing: "${entry.path}".`);
+      continue;
+    }
+    if (actual.kind !== entry.kind) {
+      errors.push(`Artifact kind mismatch for "${entry.path}": manifest=${entry.kind}, actual=${actual.kind}.`);
+    }
+    if (actual.rawBytes !== entry.rawBytes) {
+      errors.push(
+        `Byte size mismatch for "${entry.path}": manifest=${entry.rawBytes}, actual=${actual.rawBytes}.`,
+      );
+    }
+    if (actual.gzipBytes !== entry.gzipBytes) {
+      errors.push(
+        `Gzip9 byte size mismatch for "${entry.path}": manifest=${entry.gzipBytes}, actual=${actual.gzipBytes}.`,
+      );
+    }
+    const expectedDecimalKb = toDecimalKb(actual.rawBytes);
+    if (entry.decimalKb !== expectedDecimalKb) {
+      errors.push(
+        `decimalKb mismatch for "${entry.path}": manifest=${entry.decimalKb}, actual=${expectedDecimalKb}.`,
+      );
+    }
+    const expectedGzipDecimalKb = toDecimalKb(actual.gzipBytes);
+    if (entry.gzipDecimalKb !== expectedGzipDecimalKb) {
+      errors.push(
+        `gzipDecimalKb mismatch for "${entry.path}": manifest=${entry.gzipDecimalKb}, actual=${expectedGzipDecimalKb}.`,
+      );
+    }
+    if (actual.sha256 !== entry.sha256) {
+      errors.push(
+        `SHA-256 mismatch for "${entry.path}": manifest=${entry.sha256}, actual=${actual.sha256}.`,
+      );
+    }
+
+    calcRaw += actual.rawBytes;
+    calcGzip += actual.gzipBytes;
+    if (actual.kind === 'js') {
+      calcJsRaw += actual.rawBytes;
+      calcJsGzip += actual.gzipBytes;
+    } else if (actual.kind === 'css') {
+      calcCssRaw += actual.rawBytes;
+      calcCssGzip += actual.gzipBytes;
+    } else if (actual.kind === 'html') {
+      calcHtmlRaw += actual.rawBytes;
+      calcHtmlGzip += actual.gzipBytes;
+    }
+
+    aggregateLines.push(`${entry.path}\0${actual.rawBytes}\0${actual.sha256}\n`);
+  }
+
+  for (const actualPath of Array.from(actualFiles.keys()).sort(compareAscii)) {
+    if (actualPath === BUILD_MANIFEST_FILENAME) {
+      continue;
+    }
+    if (!manifestPaths.has(actualPath)) {
+      errors.push(`Untracked file not declared in build-manifest.json: "${actualPath}".`);
+    }
+  }
+
+  const checkTotal = (name: string, expected: number, actual: number): void => {
+    if (expected !== actual) {
+      errors.push(`build-manifest.json totals.${name} mismatch: manifest=${expected}, actual=${actual}.`);
+    }
+  };
+  checkTotal('fileCount', manifest.totals.fileCount, manifest.files.length);
+  checkTotal('rawBytes', manifest.totals.rawBytes, calcRaw);
+  checkTotal('decimalKb', manifest.totals.decimalKb, toDecimalKb(calcRaw));
+  checkTotal('gzipBytes', manifest.totals.gzipBytes, calcGzip);
+  checkTotal('gzipDecimalKb', manifest.totals.gzipDecimalKb, toDecimalKb(calcGzip));
+  checkTotal('jsRawBytes', manifest.totals.jsRawBytes, calcJsRaw);
+  checkTotal('jsGzipBytes', manifest.totals.jsGzipBytes, calcJsGzip);
+  checkTotal('cssRawBytes', manifest.totals.cssRawBytes, calcCssRaw);
+  checkTotal('cssGzipBytes', manifest.totals.cssGzipBytes, calcCssGzip);
+  checkTotal('htmlRawBytes', manifest.totals.htmlRawBytes, calcHtmlRaw);
+  checkTotal('htmlGzipBytes', manifest.totals.htmlGzipBytes, calcHtmlGzip);
+
+  const computedAggregate = sha256Hex(aggregateLines.join(''));
+  if (computedAggregate !== manifest.aggregateSha256) {
+    errors.push(
+      `aggregateSha256 mismatch: manifest=${manifest.aggregateSha256}, computed=${computedAggregate}.`,
+    );
+  }
+}
+
+function normalizeCandidateUrl(rawUrl: string): string {
+  let out = rawUrl;
+  while (out.length > 0 && /[.,;)\]}]$/.test(out)) {
+    out = out.slice(0, -1);
+  }
+  return out;
+}
+
+function isAllowlistedArchiveUrl(relPosixPath: string, normalizedUrl: string): boolean {
+  if (ALLOWED_W3C_XML_URLS.has(normalizedUrl)) {
+    return true;
+  }
+  const lowerUrl = normalizedUrl.toLowerCase();
+  if (
+    /^assets\/vendor-phaser-[^/]+\.js$/i.test(relPosixPath) &&
+    ALLOWED_PHASER_BANNER_URLS.has(lowerUrl)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function verifyArchivedReleaseIntegrity(
+  byPath: ReadonlyMap<string, ParsedTarFileEntry>,
+  errors: string[],
+): void {
+  // 1. Reject sourcemaps anywhere in archive.
+  for (const filePath of byPath.keys()) {
+    if (filePath.toLowerCase().endsWith('.map')) {
+      errors.push(`Archived sourcemap file is forbidden in release archive: "${filePath}".`);
+    }
+  }
+
+  // 2. Validate archived .vite/manifest.json structure and internal references.
+  const viteManifestEntry = byPath.get('.vite/manifest.json');
+  let viteManifestObj: Readonly<Record<string, unknown>> | null = null;
+  if (viteManifestEntry !== undefined) {
+    try {
+      const parsed: unknown = JSON.parse(viteManifestEntry.content.toString('utf8'));
+      if (!isPlainObject(parsed)) {
+        errors.push('Archived .vite/manifest.json root must be a plain JSON object.');
+      } else {
+        viteManifestObj = parsed;
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`Archived .vite/manifest.json is not valid JSON: ${msg}`);
+    }
+  }
+
+  const expectedEntryScripts = new Set<string>();
+  const expectedEntryCss = new Set<string>();
+  const manifestChunkFiles = new Set<string>();
+
+  if (viteManifestObj !== null) {
+    const htmlEntry = hasOwn(viteManifestObj, 'index.html') ? viteManifestObj['index.html'] : undefined;
+    if (!isPlainObject(htmlEntry)) {
+      errors.push('Archived .vite/manifest.json is missing required "index.html" entry.');
+    } else {
+      if (htmlEntry['isEntry'] !== true) {
+        errors.push('Archived .vite/manifest.json "index.html" entry must have isEntry === true.');
+      }
+      if (typeof htmlEntry['file'] === 'string' && htmlEntry['file'].trim().length > 0) {
+        expectedEntryScripts.add(normalizeLeadingDotSlash(htmlEntry['file']));
+      } else {
+        errors.push('Archived .vite/manifest.json "index.html" entry missing valid "file".');
+      }
+      if (Array.isArray(htmlEntry['css']) && htmlEntry['css'].length > 0) {
+        for (const cssItem of htmlEntry['css']) {
+          if (typeof cssItem === 'string' && cssItem.trim().length > 0) {
+            expectedEntryCss.add(normalizeLeadingDotSlash(cssItem));
+          }
+        }
+      } else {
+        errors.push('Archived .vite/manifest.json "index.html" entry must declare at least 1 CSS file.');
+      }
+
+      // Collect transitive static import CSS as well.
+      const visited = new Set<string>(['index.html']);
+      const queue: string[] = Array.isArray(htmlEntry['imports'])
+        ? htmlEntry['imports'].filter((k): k is string => typeof k === 'string')
+        : [];
+      while (queue.length > 0) {
+        const key = queue.shift()!;
+        if (visited.has(key)) {
+          continue;
+        }
+        visited.add(key);
+        const chunk = hasOwn(viteManifestObj, key) ? viteManifestObj[key] : undefined;
+        if (!isPlainObject(chunk)) {
+          continue;
+        }
+        if (Array.isArray(chunk['css'])) {
+          for (const cssItem of chunk['css']) {
+            if (typeof cssItem === 'string' && cssItem.trim().length > 0) {
+              expectedEntryCss.add(normalizeLeadingDotSlash(cssItem));
+            }
+          }
+        }
+        if (Array.isArray(chunk['imports'])) {
+          for (const nextKey of chunk['imports']) {
+            if (typeof nextKey === 'string' && !visited.has(nextKey)) {
+              queue.push(nextKey);
+            }
+          }
+        }
+      }
+    }
+
+    for (const [chunkKey, rawChunk] of Object.entries(viteManifestObj)) {
+      if (!isPlainObject(rawChunk)) {
+        errors.push(`Archived .vite/manifest.json entry "${chunkKey}" must be a plain object.`);
+        continue;
+      }
+      const chunkFile = rawChunk['file'];
+      if (typeof chunkFile !== 'string' || chunkFile.trim().length === 0) {
+        errors.push(`Archived .vite/manifest.json entry "${chunkKey}" missing valid "file".`);
+      } else {
+        const normChunkFile = normalizeLeadingDotSlash(chunkFile);
+        manifestChunkFiles.add(normChunkFile);
+        if (!byPath.has(normChunkFile)) {
+          errors.push(`Archived .vite/manifest.json[${chunkKey}].file "${chunkFile}" is missing from archive.`);
+        }
+      }
+      for (const arrayField of ['css', 'assets'] as const) {
+        const val = rawChunk[arrayField];
+        if (val === undefined) continue;
+        if (!Array.isArray(val)) {
+          errors.push(`Archived .vite/manifest.json[${chunkKey}].${arrayField} must be an array.`);
+          continue;
+        }
+        for (const item of val) {
+          if (typeof item !== 'string' || !byPath.has(normalizeLeadingDotSlash(item))) {
+            errors.push(`Archived .vite/manifest.json[${chunkKey}].${arrayField} references missing "${String(item)}".`);
+          }
+        }
+      }
+      for (const impField of ['imports', 'dynamicImports'] as const) {
+        const val = rawChunk[impField];
+        if (val === undefined) continue;
+        if (!Array.isArray(val)) {
+          errors.push(`Archived .vite/manifest.json[${chunkKey}].${impField} must be an array.`);
+          continue;
+        }
+        for (const depKey of val) {
+          if (typeof depKey !== 'string' || !hasOwn(viteManifestObj, depKey)) {
+            errors.push(`Archived .vite/manifest.json[${chunkKey}].${impField} references missing chunk "${String(depKey)}".`);
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Validate archived index.html relative ./assets/ refs & bidirectional parity with .vite/manifest.json.
+  // Reuses the battle-tested WHATWG HTML5 O(N) state-machine scanner from build.ts (single source of truth).
+  const cachedHtmlTags = new Map<string, readonly HtmlStartTag[]>();
+  const indexHtmlEntry = byPath.get('index.html');
+  if (indexHtmlEntry !== undefined) {
+    const html = indexHtmlEntry.content.toString('utf8');
+    const scanRes = scanHtmlStartTags(html);
+    for (const syntaxErr of scanRes.syntaxErrors) {
+      errors.push(`Archived ${syntaxErr}`);
+    }
+    const tags = scanRes.tags;
+    cachedHtmlTags.set('index.html', tags);
+
+    const htmlScripts = new Set<string>();
+    const htmlStylesheets = new Set<string>();
+    const htmlModulePreloads = new Set<string>();
+
+    for (const tag of tags) {
+      if (FORBIDDEN_RELEASE_HTML_TAGS.has(tag.tagName)) {
+        errors.push(`Archived index.html must not contain forbidden <${tag.tagName}> tag.`);
+        continue;
+      }
+      if (tag.tagName === 'script') {
+        const srcValues = tag.attrEntries.filter((a) => a.name === 'src').map((a) => a.value.trim());
+        if (srcValues.length > 1) {
+          errors.push('Archived index.html contains duplicate src attribute on <script>.');
+        }
+        for (const src of srcValues) {
+          if (!src.startsWith('./assets/')) {
+            errors.push(`Archived index.html <script src> must start with "./assets/": "${src}".`);
+          } else {
+            const norm = normalizeLeadingDotSlash(src);
+            if (htmlScripts.has(norm)) {
+              errors.push(`Archived index.html contains duplicate <script src="${src}">.`);
+            }
+            htmlScripts.add(norm);
+            if (!byPath.has(norm)) {
+              errors.push(`Archived index.html references missing script "${src}".`);
+            }
+          }
+        }
+        continue;
+      }
+      if (tag.tagName === 'link') {
+        const relValues = tag.attrEntries
+          .filter((a) => a.name === 'rel')
+          .map((a) => a.value.trim().toLowerCase());
+        const hrefValues = tag.attrEntries.filter((a) => a.name === 'href').map((a) => a.value.trim());
+        if (relValues.length > 1) {
+          errors.push('Archived index.html contains duplicate rel attribute on <link>.');
+        }
+        if (hrefValues.length > 1) {
+          errors.push('Archived index.html contains duplicate href attribute on <link>.');
+        }
+        for (const relVal of relValues) {
+          if (relVal.includes('&')) {
+            errors.push(`Archived index.html forbids HTML character entity in <link rel="${relVal}">.`);
+          }
+        }
+        const relRaw = relValues[0] ?? '';
+        const relTokens = relRaw.split(/\s+/).filter((t) => t.length > 0);
+        const isPureIcon =
+          relValues.length === 1 &&
+          relTokens.length > 0 &&
+          relTokens.every((t) => t === 'icon' || t === 'shortcut');
+        for (const href of hrefValues) {
+          if (href.length === 0) continue;
+          if (href.startsWith('data:')) {
+            if (!isPureIcon) {
+              errors.push(`Archived index.html forbids data: URI on non-icon <link rel="${relRaw}">.`);
+            }
+            continue;
+          }
+          if (!href.startsWith('./assets/')) {
+            errors.push(`Archived index.html <link href> must start with "./assets/": "${href}".`);
+            continue;
+          }
+          const norm = normalizeLeadingDotSlash(href);
+          if (!byPath.has(norm)) {
+            errors.push(`Archived index.html references missing link asset "${href}".`);
+          }
+          if (relTokens.includes('stylesheet')) {
+            if (htmlStylesheets.has(norm)) {
+              errors.push(`Archived index.html contains duplicate stylesheet link "${href}".`);
+            }
+            htmlStylesheets.add(norm);
+          }
+          if (relTokens.includes('modulepreload')) {
+            if (htmlModulePreloads.has(norm)) {
+              errors.push(`Archived index.html contains duplicate modulepreload link "${href}".`);
+            }
+            htmlModulePreloads.add(norm);
+          }
+        }
+      }
+    }
+    if (htmlScripts.size < 1) {
+      errors.push('Archived index.html must reference at least 1 script asset.');
+    }
+    if (htmlStylesheets.size < 1) {
+      errors.push('Archived index.html must reference at least 1 stylesheet asset.');
+    }
+    if (viteManifestObj !== null) {
+      for (const expScript of expectedEntryScripts) {
+        if (!htmlScripts.has(expScript)) {
+          errors.push(`Archived index.html is missing manifest entry script "${expScript}".`);
+        }
+      }
+      for (const actualScript of htmlScripts) {
+        if (!expectedEntryScripts.has(actualScript)) {
+          errors.push(`Archived index.html references undeclared script "${actualScript}" not in .vite/manifest.json.`);
+        }
+      }
+      for (const expCss of expectedEntryCss) {
+        if (!htmlStylesheets.has(expCss)) {
+          errors.push(`Archived index.html is missing manifest stylesheet "${expCss}".`);
+        }
+      }
+      for (const actualCss of htmlStylesheets) {
+        if (!expectedEntryCss.has(actualCss)) {
+          errors.push(`Archived index.html references undeclared stylesheet "${actualCss}" not in .vite/manifest.json.`);
+        }
+      }
+      for (const preload of htmlModulePreloads) {
+        if (!manifestChunkFiles.has(preload)) {
+          errors.push(`Archived index.html modulepreload "${preload}" is not declared in .vite/manifest.json.`);
+        }
+      }
+    }
+  }
+
+  // 4. Offline external-URL audit across all non-license archived text files.
+  for (const [relPosix, entry] of byPath.entries()) {
+    const lowerRel = relPosix.toLowerCase();
+    if (lowerRel === '.vite/license.md') {
+      continue;
+    }
+    const ext = path.extname(lowerRel);
+    if (!ARCHIVE_TEXT_EXTENSIONS.has(ext)) {
+      continue;
+    }
+    const content = entry.content.toString('utf8');
+    const seen = new Set<string>();
+    for (const match of content.matchAll(EXTERNAL_URL_RE)) {
+      const candidate = normalizeCandidateUrl(match[0]);
+      if (candidate.length === 0 || isAllowlistedArchiveUrl(relPosix, candidate)) {
+        continue;
+      }
+      if (!seen.has(candidate)) {
+        seen.add(candidate);
+        errors.push(`Archived "${relPosix}": disallowed external URL "${candidate}".`);
+      }
+    }
+    if (ext === '.css' || ext === '.html') {
+      for (const re of [CSS_PROTO_REL_URL_RE, CSS_PROTO_REL_IMPORT_RE]) {
+        for (const match of content.matchAll(re)) {
+          const ref = normalizeCandidateUrl((match[1] ?? '').trim());
+          if (ref.startsWith('//') && !seen.has(ref)) {
+            seen.add(ref);
+            errors.push(`Archived "${relPosix}": disallowed CSS protocol-relative reference "${ref}".`);
+          }
+        }
+      }
+    }
+    if (ext === '.html') {
+      let htmlTags = cachedHtmlTags.get(relPosix);
+      if (htmlTags === undefined) {
+        const scanned = scanHtmlStartTags(content);
+        for (const syntaxErr of scanned.syntaxErrors) {
+          errors.push(`Archived "${relPosix}": ${syntaxErr}`);
+        }
+        htmlTags = scanned.tags;
+      }
+      for (const tag of htmlTags) {
+        for (const attr of tag.attrEntries) {
+          if (!HTML_URL_ATTR_NAMES.has(attr.name)) {
+            continue;
+          }
+          const rawVal = attr.value.trim();
+          if (attr.name === 'srcset') {
+            for (const part of rawVal.split(',')) {
+              const urlToken = part.trim().split(/\s+/)[0] ?? '';
+              if (urlToken.startsWith('//') && !seen.has(urlToken)) {
+                seen.add(urlToken);
+                errors.push(`Archived "${relPosix}": disallowed protocol-relative reference "${urlToken}".`);
+              }
+            }
+          } else if (rawVal.startsWith('//') && !seen.has(rawVal)) {
+            seen.add(rawVal);
+            errors.push(`Archived "${relPosix}": disallowed protocol-relative reference "${rawVal}".`);
+          }
+        }
+      }
+    }
+  }
+}
+
+function collectRegularDistEntries(distDir: string): TarInputEntry[] {
+  const resolvedDist = path.resolve(distDir);
+  const out: TarInputEntry[] = [];
+
+  const walk = (currentDir: string): void => {
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    entries.sort((a, b) => compareAscii(a.name, b.name));
+    for (const entry of entries) {
+      const absPath = path.join(currentDir, entry.name);
+      const stat = fs.lstatSync(absPath);
+      if (stat.isSymbolicLink()) {
+        throw new Error(`Symlink is forbidden inside dist directory: "${toPosixRelative(resolvedDist, absPath)}".`);
+      }
+      if (stat.isDirectory()) {
+        walk(absPath);
+        continue;
+      }
+      if (!stat.isFile()) {
+        throw new Error(`Non-regular entry is forbidden inside dist directory: "${toPosixRelative(resolvedDist, absPath)}".`);
+      }
+      const relPosix = toPosixRelative(resolvedDist, absPath);
+      out.push({
+        path: relPosix,
+        content: fs.readFileSync(absPath),
+      });
+    }
+  };
+
+  walk(resolvedDist);
+  out.sort((a, b) => compareAscii(a.path, b.path));
+  return out;
+}
+
+export function formatSha256FileLine(archiveSha256: string, archiveBasename: string): string {
+  return `${archiveSha256}  ${archiveBasename}\n`;
+}
+
+export function parseSha256FileContent(
+  raw: string,
+): { readonly sha256: string; readonly filename: string } | null {
+  const lines = raw.split(/\r?\n/).filter((line) => line.length > 0);
+  if (lines.length !== 1) {
+    return null;
+  }
+  const match = /^([0-9a-f]{64})  ([^\x00-\x1f\x7f/\\]+)$/.exec(lines[0]!);
+  if (match === null || match[1] === undefined || match[2] === undefined) {
+    return null;
+  }
+  const filename = match[2];
+  if (filename === '.' || filename === '..' || filename.trim() !== filename) {
+    return null;
+  }
+  return {
+    sha256: match[1],
+    filename,
+  };
+}
+
+export function packReleaseArchive(options: {
+  readonly distDir: string;
+  readonly outDir?: string | null;
+  readonly outFile?: string | null;
+  readonly repoRoot?: string;
+}): ReleasePackReport {
+  const start = performance.now();
+  const resolvedRepoRoot = path.resolve(options.repoRoot ?? REPO_ROOT);
+  const resolvedDistDir = path.resolve(options.distDir);
+
+  let distLstat: fs.Stats;
+  try {
+    distLstat = fs.lstatSync(resolvedDistDir);
+  } catch {
+    throw new Error(`Build output directory does not exist: "${resolvedDistDir}".`);
+  }
+  if (distLstat.isSymbolicLink() || !distLstat.isDirectory()) {
+    throw new Error(`Build output path must be a regular directory (not symlink): "${resolvedDistDir}".`);
+  }
+  const realDistDir = safeRealpath(resolvedDistDir);
+
+  const verification = verifyBuildOutput(resolvedDistDir);
+  if (!verification.ok) {
+    throw new Error(
+      `Refusing to pack invalid build output "${resolvedDistDir}":\n${verification.errors.join('\n')}`,
+    );
+  }
+
+  const urlAudit = auditDistExternalUrls(resolvedDistDir);
+  if (!urlAudit.ok) {
+    throw new Error(
+      `Refusing to pack dist output with disallowed external URLs:\n${urlAudit.violations.join('\n')}`,
+    );
+  }
+
+  const manifestDiskPath = path.join(resolvedDistDir, BUILD_MANIFEST_FILENAME);
+  let manifestStat: fs.Stats;
+  try {
+    manifestStat = fs.lstatSync(manifestDiskPath);
+  } catch {
+    throw new Error(
+      `Missing required "${BUILD_MANIFEST_FILENAME}" in "${resolvedDistDir}". Run "npm run build:release" first.`,
+    );
+  }
+  if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+    throw new Error(`"${BUILD_MANIFEST_FILENAME}" must be a regular file.`);
+  }
+  if (manifestStat.size <= 0 || manifestStat.size > 4 * 1024 * 1024) {
+    throw new Error(
+      `"${BUILD_MANIFEST_FILENAME}" size ${manifestStat.size} B is outside allowed bounds (1..4194304 B).`,
+    );
+  }
+  const manifest = parseBuildManifestJson(
+    fs.readFileSync(manifestDiskPath, 'utf8'),
+    BUILD_MANIFEST_FILENAME,
+  );
+
+  const distEntries = collectRegularDistEntries(resolvedDistDir);
+  const actualFileMap = buildActualFileMap(distEntries);
+
+  const integrityErrors: string[] = [];
+  verifyFilesAgainstBuildManifest(manifest, actualFileMap, integrityErrors);
+  const budgetEval = evaluateBuildBudgets(manifest);
+  if (!budgetEval.ok) {
+    for (const v of budgetEval.violations) {
+      integrityErrors.push(v.message);
+    }
+  }
+  if (integrityErrors.length > 0) {
+    throw new Error(`Refusing to pack inconsistent or over-budget dist:\n${integrityErrors.join('\n')}`);
+  }
+
+  const safePkgName = sanitizePackageSegment(manifest.packageName, 'packageName');
+  const safePkgVer = sanitizePackageSegment(manifest.packageVersion, 'packageVersion');
+  const defaultFilename = `${safePkgName}-${safePkgVer}.tar.gz`;
+
+  let archivePath: string;
+  if (options.outFile !== undefined && options.outFile !== null) {
+    const resolvedOutFile = path.resolve(options.outFile);
+    const outBase = path.basename(resolvedOutFile);
+    if (
+      !outBase.toLowerCase().endsWith('.tar.gz') ||
+      outBase.length <= '.tar.gz'.length ||
+      /[\x00-\x1f\x7f]/.test(outBase) ||
+      outBase.includes(':') ||
+      /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(outBase) ||
+      outBase.trim() !== outBase
+    ) {
+      throw new Error(
+        `Invalid output archive filename "${outBase}": must be a clean filename ending with ".tar.gz".`,
+      );
+    }
+    const safeParent = assertSafeOutDir(path.dirname(resolvedOutFile), resolvedRepoRoot);
+    archivePath = path.join(safeParent, outBase);
+  } else {
+    const targetOutDir = options.outDir ?? path.join(resolvedRepoRoot, '.vite', 'release');
+    const safeOutDir = assertSafeOutDir(targetOutDir, resolvedRepoRoot);
+    archivePath = path.join(safeOutDir, defaultFilename);
+  }
+
+  // Canonical containment check BEFORE mkdirSync so symlinked ancestors cannot redirect writes into distDir.
+  const canonicalOutParentPre = resolveCanonicalThroughExistingAncestor(path.dirname(archivePath));
+  if (isSameOrSubpath(realDistDir, canonicalOutParentPre)) {
+    throw new Error(`Refusing to write release archive inside distDir "${realDistDir}".`);
+  }
+
+  const sha256FilePath = `${archivePath}.sha256`;
+
+  // Build and self-validate the archive + checksum strictly in memory BEFORE touching disk.
+  const gzBuffer = buildDeterministicTarGz(distEntries);
+  const archiveSha256 = sha256Hex(gzBuffer);
+  const sha256Text = formatSha256FileLine(archiveSha256, path.basename(archivePath));
+  if (parseSha256FileContent(sha256Text) === null) {
+    throw new Error(`Generated checksum line failed format validation for "${path.basename(archivePath)}".`);
+  }
+  const preCheckArchive = parseAndValidateDeterministicTarGz(gzBuffer);
+  const preCheckByPath = new Map<string, ParsedTarFileEntry>();
+  for (const f of preCheckArchive.files) {
+    preCheckByPath.set(f.path, f);
+  }
+  const preCheckErrors: string[] = [];
+  verifyArchivedReleaseIntegrity(preCheckByPath, preCheckErrors);
+  if (preCheckErrors.length > 0) {
+    throw new Error(`Pre-write archive integrity check failed:\n${preCheckErrors.join('\n')}`);
+  }
+
+  fs.mkdirSync(path.dirname(archivePath), { recursive: true });
+  // Re-verify canonical containment AFTER mkdirSync.
+  const canonicalOutParentPost = safeRealpath(path.dirname(archivePath));
+  if (isSameOrSubpath(realDistDir, canonicalOutParentPost)) {
+    throw new Error(`Refusing to write release archive inside distDir "${realDistDir}".`);
+  }
+
+  for (const targetFile of [archivePath, sha256FilePath]) {
+    try {
+      const existing = fs.lstatSync(targetFile);
+      if (existing.isSymbolicLink() || !existing.isFile()) {
+        throw new Error(`Refusing to overwrite symlink or non-regular entry at "${targetFile}".`);
+      }
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+    }
+  }
+
+  // Atomic sibling temp writes + rename so failures never leave partial/corrupt artifacts at target paths.
+  const nonce = `${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+  const tmpArchivePath = path.join(path.dirname(archivePath), `.tmp-pack-${nonce}.tar.gz`);
+  const tmpShaPath = path.join(path.dirname(sha256FilePath), `.tmp-pack-${nonce}.sha256`);
+
+  try {
+    fs.writeFileSync(tmpArchivePath, gzBuffer);
+    fs.writeFileSync(tmpShaPath, sha256Text, 'utf8');
+    fs.renameSync(tmpArchivePath, archivePath);
+    fs.renameSync(tmpShaPath, sha256FilePath);
+  } catch (err: unknown) {
+    try {
+      fs.rmSync(tmpArchivePath, { force: true });
+    } catch {
+      // Ignore cleanup error.
+    }
+    try {
+      fs.rmSync(tmpShaPath, { force: true });
+    } catch {
+      // Ignore cleanup error.
+    }
+    throw err;
+  }
+
+  const verifyRes = verifyReleaseArchive({ archivePath, sha256FilePath });
+  if (!verifyRes.ok) {
+    throw new Error(`Post-pack archive self-verification failed:\n${verifyRes.errors.join('\n')}`);
+  }
+
+  return {
+    ok: true,
+    mode: 'pack',
+    distDir: resolvedDistDir,
+    archivePath,
+    sha256FilePath,
+    packageName: manifest.packageName,
+    packageVersion: manifest.packageVersion,
+    fileCount: distEntries.length,
+    archiveBytes: gzBuffer.byteLength,
+    archiveSha256,
+    aggregateSha256: manifest.aggregateSha256,
+    durationMs: roundMs(performance.now() - start),
+    errors: [],
+  };
+}
+
+export function verifyReleaseArchive(options: {
+  readonly archivePath: string;
+  readonly sha256FilePath?: string | null;
+  readonly maxUncompressedBytes?: number;
+}): ReleaseVerifyReport {
+  const start = performance.now();
+  const archivePath = path.resolve(options.archivePath);
+  const sha256FilePath =
+    options.sha256FilePath !== undefined && options.sha256FilePath !== null
+      ? path.resolve(options.sha256FilePath)
+      : `${archivePath}.sha256`;
+  const maxUncompressedBytes = options.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES;
+
+  const errors: string[] = [];
+  if (!Number.isSafeInteger(maxUncompressedBytes) || maxUncompressedBytes <= 0) {
+    errors.push(
+      `Invalid maxUncompressedBytes "${String(maxUncompressedBytes)}" (expected positive safe integer).`,
+    );
+  }
+
+  let archiveBytes = 0;
+  let archiveSha256 = '';
+  let packageName: string | null = null;
+  let packageVersion: string | null = null;
+  let fileCount = 0;
+  let aggregateSha256: string | null = null;
+  let budgetsOk = false;
+
+  let archiveBuf: Buffer | null = null;
+  if (errors.length === 0) {
+    try {
+      const stat = fs.lstatSync(archivePath);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        errors.push(`Archive path "${archivePath}" must be a regular file (symlinks/dirs forbidden).`);
+      } else if (stat.size <= 0) {
+        errors.push(`Archive file "${archivePath}" is empty.`);
+      } else if (stat.size > maxUncompressedBytes) {
+        errors.push(
+          `Archive file "${archivePath}" (${stat.size} B) exceeds safety size cap (${maxUncompressedBytes} B).`,
+        );
+      } else {
+        archiveBuf = fs.readFileSync(archivePath);
+        archiveBytes = archiveBuf.byteLength;
+        archiveSha256 = sha256Hex(archiveBuf);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`Failed to read archive "${archivePath}": ${msg}`);
+    }
+  }
+
+  try {
+    const shaStat = fs.lstatSync(sha256FilePath);
+    if (shaStat.isSymbolicLink() || !shaStat.isFile()) {
+      errors.push(`Checksum file "${sha256FilePath}" must be a regular file.`);
+    } else if (shaStat.size <= 0 || shaStat.size > MAX_SHA256_FILE_BYTES) {
+      errors.push(
+        `Checksum file "${sha256FilePath}" size ${shaStat.size} B is outside allowed bounds (1..${MAX_SHA256_FILE_BYTES} B).`,
+      );
+    } else {
+      const shaRaw = fs.readFileSync(sha256FilePath, 'utf8');
+      const parsedSha = parseSha256FileContent(shaRaw);
+      if (parsedSha === null) {
+        errors.push(
+          `Checksum file "${sha256FilePath}" has invalid format (expected "<64-hex>  <filename>").`,
+        );
+      } else {
+        const expectedBasename = path.basename(archivePath);
+        if (parsedSha.filename !== expectedBasename) {
+          errors.push(
+            `Checksum filename mismatch: file declares "${parsedSha.filename}", expected "${expectedBasename}".`,
+          );
+        }
+        if (archiveSha256.length > 0 && parsedSha.sha256 !== archiveSha256) {
+          errors.push(
+            `Archive SHA-256 mismatch: checksum file=${parsedSha.sha256}, actual=${archiveSha256}.`,
+          );
+        }
+      }
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push(`Failed to read checksum file "${sha256FilePath}": ${msg}`);
+  }
+
+  if (archiveBuf !== null) {
+    try {
+      const parsedArchive = parseAndValidateDeterministicTarGz(archiveBuf, maxUncompressedBytes);
+      fileCount = parsedArchive.files.length;
+
+      const byPath = new Map<string, ParsedTarFileEntry>();
+      for (const f of parsedArchive.files) {
+        byPath.set(f.path, f);
+      }
+      const actualFileMap = buildActualFileMap(parsedArchive.files);
+
+      for (const reqFile of [
+        'index.html',
+        '.vite/manifest.json',
+        '.vite/license.md',
+        BUILD_MANIFEST_FILENAME,
+      ]) {
+        if (!byPath.has(reqFile)) {
+          errors.push(`Archive is missing required release file "${reqFile}".`);
+        }
+      }
+
+      const licenseEntry = byPath.get('.vite/license.md');
+      if (licenseEntry !== undefined && !/phaser/i.test(licenseEntry.content.toString('utf8'))) {
+        errors.push('Archived .vite/license.md does not contain Phaser attribution.');
+      }
+
+      verifyArchivedReleaseIntegrity(byPath, errors);
+
+      const manifestEntry = byPath.get(BUILD_MANIFEST_FILENAME);
+      if (manifestEntry !== undefined) {
+        const manifest = parseBuildManifestJson(
+          manifestEntry.content.toString('utf8'),
+          `archived ${BUILD_MANIFEST_FILENAME}`,
+        );
+        packageName = manifest.packageName;
+        packageVersion = manifest.packageVersion;
+        aggregateSha256 = manifest.aggregateSha256;
+
+        const beforeManifestErrs = errors.length;
+        verifyFilesAgainstBuildManifest(manifest, actualFileMap, errors);
+        const manifestIntegrityOk = errors.length === beforeManifestErrs;
+        const budgetEval = evaluateBuildBudgets(buildRecomputedBudgetManifest(manifest, actualFileMap));
+        budgetsOk = manifestIntegrityOk && budgetEval.ok;
+        if (!budgetEval.ok) {
+          for (const v of budgetEval.violations) {
+            errors.push(v.message);
+          }
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(msg);
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    mode: 'verify',
+    archivePath,
+    sha256FilePath,
+    archiveBytes,
+    archiveSha256,
+    packageName,
+    packageVersion,
+    fileCount,
+    aggregateSha256,
+    budgetsOk,
+    durationMs: roundMs(performance.now() - start),
+    errors,
+  };
+}
+
+export function formatPackUsage(): string {
+  return [
+    'Usage:',
+    '  node --import ./tools/balance/ts-loader.mjs tools/release/pack.ts [pack-options]',
+    '  node --import ./tools/balance/ts-loader.mjs tools/release/pack.ts --verify <archive.tar.gz> [options]',
+    '',
+    'Pack Options:',
+    '  --dist-dir <path>      Built release directory to archive (default: ./dist)',
+    '  --out-dir <path>       Output directory for deterministic .tar.gz + .sha256 (default: ./.vite/release)',
+    '  --out <file.tar.gz>    Explicit output .tar.gz file path (mutually exclusive with --out-dir)',
+    '',
+    'Verify Options:',
+    '  --verify <file.tar.gz> Verify archive checksum, deterministic tar/gzip headers, manifest & budgets',
+    '  --sha256-file <path>   Optional explicit .sha256 file path (default: <archive>.sha256)',
+    '',
+    'Common Options:',
+    '  --json                 Emit machine-readable JSON report to stdout',
+    '  -h, --help             Show this help message',
+  ].join('\n');
+}
+
+export function formatPackHumanReport(report: ReleasePackReport | ReleaseVerifyReport): string {
+  const lines: string[] = [];
+  if (report.mode === 'pack') {
+    lines.push(
+      `Nightcodex Release Pack — ${report.ok ? 'PASS' : 'FAIL'} (${report.durationMs.toFixed(2)} ms)`,
+    );
+    lines.push(`Package    : ${report.packageName}@${report.packageVersion}`);
+    lines.push(`Dist Dir   : ${report.distDir}`);
+    lines.push(`Archive    : ${report.archivePath} (${report.archiveBytes} B, ${report.fileCount} files)`);
+    lines.push(`Checksum   : ${report.sha256FilePath}`);
+    lines.push(`ArchiveSHA : ${report.archiveSha256}`);
+    lines.push(`BuildSHA   : ${report.aggregateSha256}`);
+  } else {
+    lines.push(
+      `Nightcodex Release Archive Verify — ${report.ok ? 'PASS' : 'FAIL'} (${report.durationMs.toFixed(2)} ms)`,
+    );
+    lines.push(`Archive    : ${report.archivePath} (${report.archiveBytes} B, ${report.fileCount} files)`);
+    lines.push(`Checksum   : ${report.sha256FilePath}`);
+    if (report.packageName !== null && report.packageVersion !== null) {
+      lines.push(`Package    : ${report.packageName}@${report.packageVersion}`);
+    }
+    if (report.archiveSha256.length > 0) {
+      lines.push(`ArchiveSHA : ${report.archiveSha256}`);
+    }
+    if (report.aggregateSha256 !== null) {
+      lines.push(`BuildSHA   : ${report.aggregateSha256} (budgets=${report.budgetsOk ? 'PASS' : 'FAIL'})`);
+    }
+  }
+
+  if (report.errors.length > 0) {
+    lines.push('');
+    lines.push(`Errors (${report.errors.length}):`);
+    for (const err of report.errors) {
+      lines.push(`  - ${err}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function isMainModule(): boolean {
+  const entryArg = process.argv[1];
+  if (entryArg === undefined) {
+    return false;
+  }
+  return pathsEqual(safeRealpath(entryArg), safeRealpath(THIS_FILE));
+}
+
+function runCli(): void {
+  const rawArgs = process.argv.slice(2);
+  const wantsJson = rawArgs.includes('--json');
+  try {
+    const options = parsePackCliArgs(rawArgs, REPO_ROOT);
+    if (options.help) {
+      process.stdout.write(`${formatPackUsage()}\n`);
+      return;
+    }
+
+    const report: ReleasePackReport | ReleaseVerifyReport =
+      options.mode === 'verify'
+        ? verifyReleaseArchive({
+            archivePath: options.verifyArchivePath!,
+            sha256FilePath: options.sha256FilePath,
+          })
+        : packReleaseArchive({
+            distDir: options.distDir,
+            outDir: options.outDir,
+            outFile: options.outFile,
+            repoRoot: REPO_ROOT,
+          });
+
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${formatPackHumanReport(report)}\n`);
+    }
+
+    if (!report.ok) {
+      process.exitCode = 1;
+    }
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (wantsJson) {
+      process.stdout.write(
+        `${JSON.stringify({ ok: false, error: message, errors: [message] }, null, 2)}\n`,
+      );
+    } else {
+      process.stderr.write(`Error: ${message}\n`);
+    }
+    process.exitCode = 1;
+  }
+}
+
+if (isMainModule()) {
+  runCli();
+}

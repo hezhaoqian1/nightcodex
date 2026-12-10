@@ -11,6 +11,7 @@
     "build": "vite build",
     "build:release": "node --import ./tools/balance/ts-loader.mjs tools/release/build.ts",
     "verify:release": "node --import ./tools/balance/ts-loader.mjs tools/release/preflight.ts",
+    "pack:release": "node --import ./tools/balance/ts-loader.mjs tools/release/pack.ts",
     "smoke:preview": "node --import ./tools/balance/ts-loader.mjs tools/release/preview-smoke.ts",
     "preview": "vite preview --host 127.0.0.1 --port 16780",
     "typecheck": "tsc --noEmit",

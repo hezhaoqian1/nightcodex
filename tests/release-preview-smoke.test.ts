@@ -1,15 +1,19 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { auditReleaseToolsCodeQuality, auditSimImportPurity } from '../tools/release/preflight';
 import {
   DEFAULT_PREVIEW_SMOKE_FLOORS,
   DEFAULT_PREVIEW_SMOKE_PORT,
   DEFAULT_PREVIEW_SMOKE_SEED,
   DEFAULT_PREVIEW_SMOKE_SUBPATH,
   comparePreviewPlaythroughParity,
+  computePlaythroughDigestPassed,
+  createPreviewReadyLineDetector,
   evaluatePlaythroughStageFailures,
   extractAssetChunkUrls,
   formatPreviewSmokeHumanReport,
@@ -1038,42 +1042,16 @@ describe('Node v26 strip-only CLI smoke & import hygiene', () => {
     );
   });
 
-  it('complies with Node strip-only TypeScript syntax and avoids src/sim/<non-index> imports', () => {
-    const source = fs.readFileSync(
-      path.join(REPO_ROOT, 'tools', 'release', 'preview-smoke.ts'),
-      'utf8',
-    );
+  it('complies with Node strip-only TypeScript syntax and avoids src/sim/<non-index> imports via OXC AST (Retro P2 #11)', () => {
+    const simAudit = auditSimImportPurity(REPO_ROOT);
+    expect(simAudit.ok, simAudit.violations.join('\n')).toBe(true);
+    expect(simAudit.scannedFiles).toBeGreaterThanOrEqual(20);
+    expect(simAudit.violations.filter((v) => v.includes('preview-smoke.ts'))).toEqual([]);
 
-    // Collect static, side-effect, dynamic import(), and require() specifiers.
-    const specifiers: string[] = [];
-    const patterns = [
-      /(?:^|\n)\s*(?:import|export)\b[^;'"]*?\bfrom\s*['"]([^'"]+)['"]/g,
-      /(?:^|\n)\s*import\s*['"]([^'"]+)['"]/g,
-      /\b(?:import|require)\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-    ];
-    for (const pattern of patterns) {
-      let match: RegExpExecArray | null = pattern.exec(source);
-      while (match !== null) {
-        const spec = match[1];
-        if (spec !== undefined) {
-          specifiers.push(spec);
-        }
-        match = pattern.exec(source);
-      }
-    }
-
-    expect(specifiers.length).toBeGreaterThanOrEqual(5);
-
-    const forbiddenSimImports = specifiers.filter(
-      (spec) => /(?:^|\/)src\/sim(?:\/|$)/.test(spec) && !/(?:^|\/)src\/sim\/index(?:\.ts)?$/.test(spec),
-    );
-    expect(forbiddenSimImports).toEqual([]);
-
-    // Non-erasable TypeScript syntax disallowed under Node strip-only mode.
-    expect(source).not.toMatch(/^\s*(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+\w+/m);
-    expect(source).not.toMatch(/^\s*(?:export\s+)?namespace\s+\w+/m);
-    expect(source).not.toMatch(/^\s*(?:export\s+)?import\s+\w+\s*=\s*require\(/m);
-    expect(source).not.toMatch(/\bconstructor\s*\([^)]*\b(?:public|private|protected|readonly)\s+\w+/);
+    const toolsAudit = auditReleaseToolsCodeQuality(REPO_ROOT);
+    expect(toolsAudit.ok, toolsAudit.violations.join('\n')).toBe(true);
+    expect(toolsAudit.scannedFiles).toBeGreaterThanOrEqual(4);
+    expect(toolsAudit.violations.filter((v) => v.includes('preview-smoke.ts'))).toEqual([]);
   });
 });
 
@@ -1151,7 +1129,7 @@ describe('Commit 4A strict audit regressions (P1 #1-#4 & P2 #5-#7)', () => {
         [
           { url: 'http://127.0.0.1:16780/app/caf%C3%A9/?seed=42', status: 200, mimeType: 'text/html' },
           {
-            url: 'http://127.0.0.1:16780/app/caf%C3%A9/assets/index-abc12345.js',
+            url: 'http://127.0.0.1:16780/app/caf%c3%a9/assets/index-abc12345.js',
             status: 200,
             mimeType: 'application/javascript',
           },
@@ -1168,12 +1146,19 @@ describe('Commit 4A strict audit regressions (P1 #1-#4 & P2 #5-#7)', () => {
       expect(unicodeAudit.jsChunkUrls).toHaveLength(1);
       expect(unicodeAudit.cssChunkUrls).toHaveLength(1);
 
-      // extractAssetChunkUrls: /assets/v1/ subpath HTML entry must NOT self-flag as wrongPrefixAssetUrls,
-      // while a leaked root /assets/index-abc12345.js MUST still be caught!
+      // extractAssetChunkUrls: non-JS/CSS files under an /assets/v1/ subpath (HTML entry, favicon, manifest)
+      // must NOT self-flag as wrongPrefixAssetUrls, while leaked root /assets/..., nested sub/assets/...,
+      // and stray JS/CSS outside expectedAssetPrefix MUST still be caught!
       const assetsSubpathAudit = extractAssetChunkUrls(
         [
           { url: 'http://127.0.0.1:16780/assets/v1/?seed=42&floors=5', status: 200, mimeType: 'text/html' },
           { url: 'http://127.0.0.1:16780/assets/v1/index.html', status: 200, mimeType: 'text/html' },
+          { url: 'http://127.0.0.1:16780/assets/v1/favicon.ico', status: 200, mimeType: 'image/x-icon' },
+          {
+            url: 'http://127.0.0.1:16780/assets/v1/manifest.webmanifest',
+            status: 200,
+            mimeType: 'application/manifest+json',
+          },
           {
             url: 'http://127.0.0.1:16780/assets/v1/assets/index-abc12345.js',
             status: 200,
@@ -1190,6 +1175,16 @@ describe('Commit 4A strict audit regressions (P1 #1-#4 & P2 #5-#7)', () => {
             mimeType: 'application/javascript',
           },
           {
+            url: 'http://127.0.0.1:16780/assets/v1/sub/assets/nested.png',
+            status: 200,
+            mimeType: 'image/png',
+          },
+          {
+            url: 'http://127.0.0.1:16780/assets/v1/rogue.js',
+            status: 200,
+            mimeType: 'application/javascript',
+          },
+          {
             url: 'http://127.0.0.1:16780/assets/v1/assets/stale-304.js',
             status: 304,
             mimeType: 'application/javascript',
@@ -1199,6 +1194,8 @@ describe('Commit 4A strict audit regressions (P1 #1-#4 & P2 #5-#7)', () => {
       );
       expect(assetsSubpathAudit.wrongPrefixAssetUrls).toEqual([
         'http://127.0.0.1:16780/assets/leaked-root.js',
+        'http://127.0.0.1:16780/assets/v1/rogue.js',
+        'http://127.0.0.1:16780/assets/v1/sub/assets/nested.png',
       ]);
       expect(assetsSubpathAudit.non200AssetUrls).toEqual([
         'http://127.0.0.1:16780/assets/v1/assets/stale-304.js (status=304)',
@@ -1363,8 +1360,153 @@ describe('Commit 4A strict audit regressions (P1 #1-#4 & P2 #5-#7)', () => {
           signal: ac.signal,
         }),
       ).rejects.toThrow(/aborted/i);
+      // Retro P2 #8: startSubpathStaticServer must reject invalid ports (0, 70000, NaN) immediately without 5s retry spin
+      const badPortStart = Date.now();
+      for (const badPort of [0, 80, -1, 70000, Number.NaN]) {
+        await expect(
+          startSubpathStaticServer({ distDir: emptyDist, subpathPrefix: '/app/', port: badPort }),
+        ).rejects.toThrow(/Invalid port/i);
+      }
+      expect(Date.now() - badPortStart).toBeLessThan(1000);
+
+      // Retro P2 #8: runPreviewSmoke must reject invalid screenshotsDir ('', '   ', NUL, existing regular file) immediately
+      const existingFile = path.join(emptyDist, 'not-a-dir.txt');
+      fs.writeFileSync(existingFile, 'x', 'utf8');
+      for (const badShots of ['', '   ', 'bad\0path', existingFile]) {
+        await expect(
+          runPreviewSmoke({
+            distDir: emptyDist,
+            port: 16780,
+            seed: 42,
+            floors: 5,
+            subpath: '/nightcodex/v0.1.0/',
+            screenshotsDir: badShots,
+            skipDevParity: true,
+          }),
+        ).rejects.toThrow(/screenshotsDir/i);
+      }
     } finally {
       fs.rmSync(emptyDist, { recursive: true, force: true });
+    }
+  });
+
+  it('Retro P1 #4 & P2 #9: computePlaythroughDigestPassed enforces chunk & network parity and createPreviewReadyLineDetector handles split ANSI/UTF-8 chunks', () => {
+    const baseInput = {
+      errorCount: 0,
+      desyncErrorCount: 0,
+      outcome: 'victory',
+      canvasNonBlank: true,
+      httpErrorCount: 0,
+      loadingFailureCount: 0,
+      expectedAssetPrefix: 'http://127.0.0.1:16780/assets/',
+      wrongPrefixAssetCount: 0,
+      non200AssetCount: 0,
+      jsChunkCount: 3,
+      cssChunkCount: 1,
+      emittedChunkCount: 4,
+    };
+    expect(computePlaythroughDigestPassed(baseInput)).toBe(true);
+    // Missing JS or CSS or emitted chunks when expectedAssetPrefix is set must set digest.passed = false
+    expect(computePlaythroughDigestPassed({ ...baseInput, jsChunkCount: 0 })).toBe(false);
+    expect(computePlaythroughDigestPassed({ ...baseInput, cssChunkCount: 0 })).toBe(false);
+    expect(computePlaythroughDigestPassed({ ...baseInput, emittedChunkCount: 0 })).toBe(false);
+    // Step 3 (expectedAssetPrefix === null) must still fail on HTTP errors or loading failures
+    expect(
+      computePlaythroughDigestPassed({
+        ...baseInput,
+        expectedAssetPrefix: null,
+        jsChunkCount: 0,
+        cssChunkCount: 0,
+        emittedChunkCount: 0,
+      }),
+    ).toBe(true);
+    expect(
+      computePlaythroughDigestPassed({
+        ...baseInput,
+        expectedAssetPrefix: null,
+        httpErrorCount: 1,
+      }),
+    ).toBe(false);
+    expect(
+      computePlaythroughDigestPassed({
+        ...baseInput,
+        expectedAssetPrefix: null,
+        loadingFailureCount: 1,
+      }),
+    ).toBe(false);
+
+    // evaluatePlaythroughStageFailures on Step 3 (expectedAssetPrefix === null) must report HTTP & loading failures
+    const baseReport = createMockPreviewSmokeReport();
+    const devFailReasons = evaluatePlaythroughStageFailures({
+      stageLabel: 'Step 3 vite dev playthrough',
+      expectedAssetPrefix: null,
+      digest: {
+        ...baseReport.rootPreview.playthrough,
+        httpErrors: [{ url: 'http://127.0.0.1:16780/src/missing.css', status: 404, mimeType: 'text/plain' }],
+        loadingFailures: [{ url: 'http://127.0.0.1:16780/src/broken.ts', errorText: 'net::ERR_FAILED', canceled: false }],
+      },
+      canvasNonBlank: true,
+      wrongPrefixAssetUrls: [],
+      non200AssetUrls: [],
+      jsChunkCount: 0,
+      cssChunkCount: 0,
+    });
+    expect(devFailReasons.some((r) => /404/.test(r))).toBe(true);
+    expect(devFailReasons.some((r) => /loading failure/i.test(r))).toBe(true);
+
+    // Retro P2 #9: split ANSI CSI escape & multi-byte UTF-8 across chunk boundaries must still detect readiness
+    const detector = createPreviewReadyLineDetector(16780);
+    expect(detector.pushChunk(Buffer.from('  ➜  Local:   http://127.0.0.1:\x1b['))).toBe(false);
+    expect(detector.pushChunk(Buffer.from('1m16780\x1b[22m/\n'))).toBe(true);
+    expect(detector.isReady()).toBe(true);
+
+    // Multi-byte UTF-8 bullet "➜" (0xE2 0x9E 0x9C) split across chunks + split ANSI code
+    const utf8Detector = createPreviewReadyLineDetector(16794);
+    expect(utf8Detector.pushChunk(Buffer.from([0x20, 0x20, 0xe2]))).toBe(false);
+    expect(utf8Detector.pushChunk(Buffer.concat([Buffer.from([0x9e, 0x9c]), Buffer.from('  Local:   http://localhost:\x1b[1')]))).toBe(false);
+    expect(utf8Detector.pushChunk(Buffer.from('m16794\x1b[22m/\n'))).toBe(true);
+  });
+
+  it('Retro P1 #1: mid-flight AbortSignal promptly aborts an active runPreviewSmoke browser session and releases the port', async () => {
+    const tmpDist = makeTempDir('nightcodex-midflight-abort-');
+    const abortPort = 19520 + (process.pid % 400);
+    const ac = new AbortController();
+    const timer = setTimeout(() => {
+      ac.abort();
+    }, 2000);
+    try {
+      writeSyntheticDistFixture(tmpDist);
+      const start = Date.now();
+      await expect(
+        runPreviewSmoke({
+          distDir: tmpDist,
+          port: abortPort,
+          seed: 42,
+          floors: 1,
+          subpath: '/nightcodex/v0.1.0/',
+          screenshotsDir: null,
+          skipDevParity: true,
+          signal: ac.signal,
+        }),
+      ).rejects.toThrow(/aborted/i);
+      const elapsedMs = Date.now() - start;
+      expect(elapsedMs).toBeLessThan(12_000);
+
+      // Verify the port is immediately bindable (no orphaned Vite preview process)
+      await new Promise<void>((resolve, reject) => {
+        const probe = net.createServer();
+        probe.once('error', reject);
+        probe.once('listening', () => {
+          probe.close((err) => {
+            if (err) reject(err);
+            else resolve();
+          });
+        });
+        probe.listen({ host: '127.0.0.1', port: abortPort, exclusive: true });
+      });
+    } finally {
+      clearTimeout(timer);
+      fs.rmSync(tmpDist, { recursive: true, force: true });
     }
   });
 });

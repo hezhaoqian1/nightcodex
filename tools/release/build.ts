@@ -188,12 +188,12 @@ interface ReleasePackageMetadata {
   readonly viteVersion: string;
 }
 
-interface HtmlAttributeEntry {
+export interface HtmlAttributeEntry {
   readonly name: string;
   readonly value: string;
 }
 
-interface HtmlStartTag {
+export interface HtmlStartTag {
   readonly tagName: string;
   readonly attrs: ReadonlyMap<string, string>;
   readonly attrEntries: readonly HtmlAttributeEntry[];
@@ -454,7 +454,7 @@ interface ScanEndResult {
   readonly closed: boolean;
 }
 
-interface HtmlScanResult {
+export interface HtmlScanResult {
   readonly tags: readonly HtmlStartTag[];
   readonly syntaxErrors: readonly string[];
 }
@@ -721,7 +721,7 @@ const RAW_TEXT_HTML_TAGS = new Set<string>([
 // Fail-closed release entry shell policy: reject foreign namespaces, HTML5 insertion-mode-altering
 // containers, alternate raw-text elements, and URL-hijacking / legacy plugin elements that Vite's
 // Canvas2D release entry shell never legitimately emits.
-const FORBIDDEN_RELEASE_HTML_TAGS = new Set<string>([
+export const FORBIDDEN_RELEASE_HTML_TAGS = new Set<string>([
   'svg',
   'math',
   'select',
@@ -742,7 +742,7 @@ const FORBIDDEN_RELEASE_HTML_TAGS = new Set<string>([
   'portal',
 ]);
 
-function scanHtmlStartTags(html: string): HtmlScanResult {
+export function scanHtmlStartTags(html: string): HtmlScanResult {
   const tags: HtmlStartTag[] = [];
   const syntaxErrors: string[] = [];
   const seenSyntaxErrors = new Set<string>();
@@ -1613,9 +1613,78 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
             );
           }
           const entryCss = htmlEntry['css'];
-          if (!Array.isArray(entryCss) || entryCss.length < 1) {
+
+          const expectedEntryScripts = new Set<string>();
+          const expectedEntryCss = new Set<string>();
+          const expectedEntryCssSource = new Map<string, string>();
+          const allowedPreloadFiles = new Set<string>();
+
+          if (typeof entryFile === 'string' && entryFile.trim().length > 0) {
+            expectedEntryScripts.add(normalizeLeadingDotSlash(entryFile));
+          }
+
+          if (Array.isArray(entryCss)) {
+            for (const cssItem of entryCss) {
+              if (typeof cssItem === 'string' && cssItem.trim().length > 0) {
+                const normCss = normalizeLeadingDotSlash(cssItem);
+                expectedEntryCss.add(normCss);
+                if (!expectedEntryCssSource.has(normCss)) {
+                  expectedEntryCssSource.set(normCss, '"index.html".css');
+                }
+              }
+            }
+          }
+
+          // Traverse transitive static imports of index.html for modulepreload & split CSS parity.
+          const visitedImports = new Set<string>(['index.html']);
+          const queue: string[] = [];
+          if (Array.isArray(htmlEntry['imports'])) {
+            for (const imp of htmlEntry['imports']) {
+              if (typeof imp === 'string' && imp.trim().length > 0) {
+                queue.push(imp);
+              }
+            }
+          }
+          for (let queueHead = 0; queueHead < queue.length; queueHead += 1) {
+            const nextKey = queue[queueHead];
+            if (nextKey === undefined || visitedImports.has(nextKey)) {
+              continue;
+            }
+            visitedImports.add(nextKey);
+            if (!hasOwn(parsedManifest, nextKey)) {
+              continue;
+            }
+            const impChunk = parsedManifest[nextKey];
+            if (!isPlainObject(impChunk)) {
+              continue;
+            }
+            const impFile = impChunk['file'];
+            if (typeof impFile === 'string' && impFile.trim().length > 0) {
+              allowedPreloadFiles.add(normalizeLeadingDotSlash(impFile));
+            }
+            if (Array.isArray(impChunk['css'])) {
+              for (const impCss of impChunk['css']) {
+                if (typeof impCss === 'string' && impCss.trim().length > 0) {
+                  const normImpCss = normalizeLeadingDotSlash(impCss);
+                  expectedEntryCss.add(normImpCss);
+                  if (!expectedEntryCssSource.has(normImpCss)) {
+                    expectedEntryCssSource.set(normImpCss, `imported chunk "${nextKey}".css`);
+                  }
+                }
+              }
+            }
+            if (Array.isArray(impChunk['imports'])) {
+              for (const nestedImp of impChunk['imports']) {
+                if (typeof nestedImp === 'string' && nestedImp.trim().length > 0) {
+                  queue.push(nestedImp);
+                }
+              }
+            }
+          }
+
+          if (expectedEntryCss.size < 1) {
             errors.push(
-              '.vite/manifest.json "index.html" entry must declare at least 1 CSS file.',
+              '.vite/manifest.json "index.html" entry must declare at least 1 CSS file (directly or via statically imported chunks).',
             );
           }
 
@@ -1623,13 +1692,8 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
             const scriptSet = new Set(scripts.map(normalizeLeadingDotSlash));
             const stylesheetSet = new Set(stylesheets.map(normalizeLeadingDotSlash));
 
-            const expectedEntryScripts = new Set<string>();
-            const expectedEntryCss = new Set<string>();
-            const allowedPreloadFiles = new Set<string>();
-
             if (typeof entryFile === 'string' && entryFile.trim().length > 0) {
               const normEntryFile = normalizeLeadingDotSlash(entryFile);
-              expectedEntryScripts.add(normEntryFile);
               if (!scriptSet.has(normEntryFile)) {
                 errors.push(
                   `.vite/manifest.json "index.html".file ("${entryFile}") is not referenced by index.html <script src>.`,
@@ -1637,66 +1701,12 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
               }
             }
 
-            if (Array.isArray(entryCss)) {
-              for (const cssItem of entryCss) {
-                if (typeof cssItem === 'string' && cssItem.trim().length > 0) {
-                  const normCss = normalizeLeadingDotSlash(cssItem);
-                  expectedEntryCss.add(normCss);
-                  if (!stylesheetSet.has(normCss)) {
-                    errors.push(
-                      `.vite/manifest.json "index.html".css entry ("${cssItem}") is not referenced by index.html <link rel="stylesheet">.`,
-                    );
-                  }
-                }
-              }
-            }
-
-            // Traverse transitive static imports of index.html for modulepreload & split CSS parity.
-            const visitedImports = new Set<string>(['index.html']);
-            const queue: string[] = [];
-            if (Array.isArray(htmlEntry['imports'])) {
-              for (const imp of htmlEntry['imports']) {
-                if (typeof imp === 'string' && imp.trim().length > 0) {
-                  queue.push(imp);
-                }
-              }
-            }
-            for (let queueHead = 0; queueHead < queue.length; queueHead += 1) {
-              const nextKey = queue[queueHead];
-              if (nextKey === undefined || visitedImports.has(nextKey)) {
-                continue;
-              }
-              visitedImports.add(nextKey);
-              if (!hasOwn(parsedManifest, nextKey)) {
-                continue;
-              }
-              const impChunk = parsedManifest[nextKey];
-              if (!isPlainObject(impChunk)) {
-                continue;
-              }
-              const impFile = impChunk['file'];
-              if (typeof impFile === 'string' && impFile.trim().length > 0) {
-                allowedPreloadFiles.add(normalizeLeadingDotSlash(impFile));
-              }
-              if (Array.isArray(impChunk['css'])) {
-                for (const impCss of impChunk['css']) {
-                  if (typeof impCss === 'string' && impCss.trim().length > 0) {
-                    const normImpCss = normalizeLeadingDotSlash(impCss);
-                    expectedEntryCss.add(normImpCss);
-                    if (!stylesheetSet.has(normImpCss)) {
-                      errors.push(
-                        `.vite/manifest.json imported chunk "${nextKey}".css entry ("${impCss}") is not referenced by index.html <link rel="stylesheet">.`,
-                      );
-                    }
-                  }
-                }
-              }
-              if (Array.isArray(impChunk['imports'])) {
-                for (const nestedImp of impChunk['imports']) {
-                  if (typeof nestedImp === 'string' && nestedImp.trim().length > 0) {
-                    queue.push(nestedImp);
-                  }
-                }
+            for (const normCss of expectedEntryCss) {
+              if (!stylesheetSet.has(normCss)) {
+                const sourceLabel = expectedEntryCssSource.get(normCss) ?? '"index.html".css';
+                errors.push(
+                  `.vite/manifest.json ${sourceLabel} entry ("${normCss}") is not referenced by index.html <link rel="stylesheet">.`,
+                );
               }
             }
 
