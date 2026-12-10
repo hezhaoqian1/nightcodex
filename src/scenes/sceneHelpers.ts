@@ -1983,6 +1983,21 @@ export function resolveBossBattleTacticalHint(
     };
     const counterElemLabel = getWuXingCounterLabelForDefender(boss.element);
     const pierceWarn = bossCharge.pierceShield ? '（无视护盾，叠盾无效）' : '';
+    const bossWeakness = readStatusStacks(boss, 'weakness');
+    const requiredWeakness =
+      bossCharge.interruptMinWeakness !== undefined &&
+      Number.isFinite(bossCharge.interruptMinWeakness)
+        ? Math.max(1, Math.min(5, Math.floor(bossCharge.interruptMinWeakness)))
+        : 2;
+    const altInterruptParts: string[] = [];
+    if (wantsShieldBreak && bossShield > 0) altInterruptParts.push('破盾');
+    if (wantsCounterElement) altInterruptParts.push(`${counterElemLabel}克`);
+    if (wantsMinWeakness) {
+      altInterruptParts.push(bossWeakness >= requiredWeakness ? '再施弱' : '施弱');
+    }
+    if (wantsChargeLock) altInterruptParts.push('封能');
+    const hasAltInterrupt = altInterruptParts.length > 0;
+    const altInterruptSummary = altInterruptParts.join('/');
     if (wantsCounterElement) {
       const activeSlots = Array.isArray(activeView?.skills)
         ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
@@ -2147,11 +2162,6 @@ export function resolveBossBattleTacticalHint(
 
     let deferredControlHint: OnboardingHintView | null = null;
     if (wantsChargeLock || wantsMinWeakness) {
-      const bossWeakness = Number.isFinite(boss.weakness) ? Math.max(0, Math.floor(boss.weakness)) : 0;
-      const requiredWeakness = Math.max(
-        1,
-        Math.min(5, Math.floor(bossCharge.interruptMinWeakness ?? 2)),
-      );
       const activeSlots = Array.isArray(activeView?.skills)
         ? activeView.skills.slice(0, ACTIVE_SKILL_KEY_HINTS.length)
         : [];
@@ -2325,12 +2335,22 @@ export function resolveBossBattleTacticalHint(
           chosenDef?.target === 'enemy_all' ||
           (!hasManualTargetSelection && chosenRowTarget === 'back' && livingAdd.row === 'back');
         const multiAddPrefix =
-          livingAddsCount >= 2 ? `需先清完剩余 ${livingAddsCount} 名护卫才可打断，` : '';
+          livingAddsCount >= 2
+            ? hasAltInterrupt
+              ? `走清卫线需清完剩余 ${livingAddsCount} 名护卫（亦可${altInterruptSummary}直断），`
+              : `需先清完剩余 ${livingAddsCount} 名护卫才可打断，`
+            : '';
         const clearActionClause =
           livingAddsCount >= 2
             ? chosenDef?.target === 'enemy_all'
-              ? `群攻压低剩余 ${livingAddsCount} 名护卫以触发清场打断！`
-              : `先行击破护卫「${addName}」（清完剩余 ${livingAddsCount} 名护卫后打断蓄力）！`
+              ? hasAltInterrupt
+                ? '群攻压低护卫以清场打断！'
+                : `群攻压低剩余 ${livingAddsCount} 名护卫以触发清场打断！`
+              : hasAltInterrupt
+                ? !targetingAdd && !autoHitsAdd
+                  ? '先行击破！'
+                  : `先行击破护卫「${addName}」！`
+                : `先行击破护卫「${addName}」（清完剩余 ${livingAddsCount} 名护卫后打断蓄力）！`
             : `清除护卫「${addName}」打断蓄力！`;
         if (!targetingAdd && !autoHitsAdd) {
           return {
@@ -2413,11 +2433,6 @@ export function resolveBossBattleTacticalHint(
         }
       }
       if (wantsChargeLock || wantsMinWeakness) {
-        const requiredWeak = Math.max(
-          1,
-          Math.min(5, Math.floor(bossCharge.interruptMinWeakness ?? 2)),
-        );
-        const curBossWeak = readStatusStacks(boss, 'weakness');
         let benchControlMatch: {
           readonly slotNumber: number;
           readonly name: string;
@@ -2490,12 +2505,12 @@ export function resolveBossBattleTacticalHint(
               };
               break;
             }
-            if (wantsMinWeakness && weakGain > 0 && curBossWeak + weakGain >= requiredWeak) {
+            if (wantsMinWeakness && weakGain > 0 && bossWeakness + weakGain >= requiredWeakness) {
               benchControlMatch = {
                 slotNumber: idx + 1,
                 name: resolveUnitDisplayName(member, memberView, content),
                 skillName: def.name,
-                kindLabel: '叠满虚弱',
+                kindLabel: bossWeakness >= requiredWeakness ? '再施虚弱' : '叠满虚弱',
               };
               break;
             }
@@ -2527,9 +2542,15 @@ export function resolveBossBattleTacticalHint(
         const weakToCharge = getWuXingAdvantageTarget(bossCharge.element) === snipeAlly.element;
         const snipeBenchLethal = isPartyUnitSwitchLethal(snapshot, snipeAlly, snipeAllyView);
         const snipeMethods: string[] = [];
-        if (wantsClearAdds && livingAdd != null) snipeMethods.push(`清除护卫「${addName}」`);
+        if (wantsClearAdds && livingAdd != null) {
+          snipeMethods.push(
+            livingAddsCount >= 2 ? `清完 ${livingAddsCount} 名护卫` : `清除护卫「${addName}」`,
+          );
+        }
         if (wantsCounterElement) snipeMethods.push(`${counterElemLabel}行克制`);
-        if (wantsMinWeakness) snipeMethods.push('虚弱');
+        if (wantsMinWeakness) {
+          snipeMethods.push(bossWeakness >= requiredWeakness ? '再施虚弱' : '虚弱');
+        }
         if (wantsChargeLock) snipeMethods.push('封能');
         const interruptClause =
           snipeMethods.length > 0
@@ -2548,9 +2569,15 @@ export function resolveBossBattleTacticalHint(
         };
       }
       const soloSnipeMethods: string[] = [];
-      if (wantsClearAdds && livingAdd != null) soloSnipeMethods.push(`清除护卫「${addName}」`);
+      if (wantsClearAdds && livingAdd != null) {
+        soloSnipeMethods.push(
+          livingAddsCount >= 2 ? `清完 ${livingAddsCount} 名护卫` : `清除护卫「${addName}」`,
+        );
+      }
       if (wantsCounterElement) soloSnipeMethods.push(`${counterElemLabel}行克制`);
-      if (wantsMinWeakness) soloSnipeMethods.push('虚弱');
+      if (wantsMinWeakness) {
+        soloSnipeMethods.push(bossWeakness >= requiredWeakness ? '再施虚弱' : '虚弱');
+      }
       if (wantsChargeLock) soloSnipeMethods.push('封能');
       const soloInterruptClause =
         soloSnipeMethods.length > 0
@@ -2567,8 +2594,14 @@ export function resolveBossBattleTacticalHint(
     const fallbackMethods: string[] = [];
     if (wantsCounterElement) fallbackMethods.push(`${counterElemLabel}行克制`);
     if (wantsShieldBreak && bossShield > 0) fallbackMethods.push('击破护盾');
-    if (wantsClearAdds && livingAdd != null) fallbackMethods.push(`清除护卫「${addName}」`);
-    if (wantsMinWeakness) fallbackMethods.push('虚弱');
+    if (wantsClearAdds && livingAdd != null) {
+      fallbackMethods.push(
+        livingAddsCount >= 2 ? `清完 ${livingAddsCount} 名护卫` : `清除护卫「${addName}」`,
+      );
+    }
+    if (wantsMinWeakness) {
+      fallbackMethods.push(bossWeakness >= requiredWeakness ? '再施虚弱' : '虚弱');
+    }
     if (wantsChargeLock) fallbackMethods.push('封能');
 
     const shieldTag = wantsShieldBreak && bossShield > 0 ? `余盾 ${bossShield}` : '';
