@@ -3706,7 +3706,27 @@ function hasCreatureOffscreenPrimitives(ctx: unknown): ctx is CanvasRenderingCon
   );
 }
 
+function hasSpotlightOffscreenPrimitives(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (ctx == null || typeof ctx !== 'object') {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof c.save === 'function' &&
+    typeof c.restore === 'function' &&
+    typeof c.fillRect === 'function' &&
+    typeof c.beginPath === 'function' &&
+    typeof c.fill === 'function' &&
+    typeof c.stroke === 'function' &&
+    (typeof c.ellipse === 'function' ||
+      (typeof c.translate === 'function' &&
+        typeof c.scale === 'function' &&
+        typeof c.arc === 'function'))
+  );
+}
+
 const MAX_CONSECUTIVE_OFFSCREEN_FAILURES = 5;
+const BOSS_ULT_REDUCED_STIMULUS_DELAY_CAP_MS = 280;
 
 interface OffscreenBakeCircuitBreaker {
   factory: unknown;
@@ -3714,9 +3734,12 @@ interface OffscreenBakeCircuitBreaker {
 }
 
 function isOffscreenBreakerTripped(
-  breaker: OffscreenBakeCircuitBreaker,
+  breaker: OffscreenBakeCircuitBreaker | null | undefined,
   factory: unknown,
 ): boolean {
+  if (breaker == null) {
+    return false;
+  }
   if (breaker.factory !== factory) {
     breaker.factory = factory;
     breaker.failures = 0;
@@ -3726,17 +3749,23 @@ function isOffscreenBreakerTripped(
 }
 
 function recordOffscreenBreakerSuccess(
-  breaker: OffscreenBakeCircuitBreaker,
+  breaker: OffscreenBakeCircuitBreaker | null | undefined,
   factory: unknown,
 ): void {
+  if (breaker == null) {
+    return;
+  }
   breaker.factory = factory;
   breaker.failures = 0;
 }
 
 function recordOffscreenBreakerFailure(
-  breaker: OffscreenBakeCircuitBreaker,
+  breaker: OffscreenBakeCircuitBreaker | null | undefined,
   factory: unknown,
 ): void {
+  if (breaker == null) {
+    return;
+  }
   if (breaker.factory !== factory) {
     breaker.factory = factory;
     breaker.failures = 1;
@@ -3747,7 +3776,10 @@ function recordOffscreenBreakerFailure(
   }
 }
 
-function resetOffscreenBreaker(breaker: OffscreenBakeCircuitBreaker): void {
+function resetOffscreenBreaker(breaker: OffscreenBakeCircuitBreaker | null | undefined): void {
+  if (breaker == null) {
+    return;
+  }
   breaker.factory = null;
   breaker.failures = 0;
 }
@@ -7997,7 +8029,7 @@ export class ExploreScene extends Phaser.Scene {
       canvas.width = width;
       canvas.height = height;
       const sCtx = canvas.getContext('2d');
-      if (sCtx == null) {
+      if (!hasSpotlightOffscreenPrimitives(sCtx)) {
         return null;
       }
       sCtx.save();
@@ -8022,7 +8054,11 @@ export class ExploreScene extends Phaser.Scene {
         sCtx.fillRect(0, 0, width, height);
 
         // Layer 2 (b): Elliptical peripheral vignette containment muting exposed wall grids behind back rows
-        if (typeof sCtx.createRadialGradient === 'function') {
+        if (
+          typeof sCtx.createRadialGradient === 'function' &&
+          typeof sCtx.translate === 'function' &&
+          typeof sCtx.scale === 'function'
+        ) {
           const vigCx = width * 0.48;
           const vigCy = height * 0.50;
           const vigRx = Math.max(1, width * 0.56);
@@ -13525,6 +13561,9 @@ export class ExploreScene extends Phaser.Scene {
                 Math.max(motionDelayMs, currentBeatLastMultiHitMaxDelayMs),
               );
             }
+            if (isBossUltChildAudio && this.reducedStimulus && !this.reducedMotion) {
+              motionDelayMs = Math.min(BOSS_ULT_REDUCED_STIMULUS_DELAY_CAP_MS, motionDelayMs);
+            }
 
             let multiHitIndex: number | undefined;
             let multiHitTotal: number | undefined;
@@ -14383,7 +14422,17 @@ export class ExploreScene extends Phaser.Scene {
                       : ('all' as const))));
               const meta = getBossPresentationMeta(archId, phase, ev.ultimateId, ev.element);
               const rawUltDelayMs = this.scratchBossUltDelayByUid.get(ev.bossUid) ?? 0;
-              const ultVisualDelayMs = this.reducedMotion ? 0 : Math.max(0, Math.min(800, Math.round(rawUltDelayMs)));
+              const safeRawUltDelayMs = Number.isFinite(rawUltDelayMs)
+                ? Math.max(0, rawUltDelayMs)
+                : 0;
+              const ultDelayCapMs =
+                this.reducedStimulus && !this.reducedMotion
+                  ? BOSS_ULT_REDUCED_STIMULUS_DELAY_CAP_MS
+                  : 800;
+              const ultVisualDelayMs = this.reducedMotion
+                ? 0
+                : Math.min(ultDelayCapMs, Math.round(safeRawUltDelayMs));
+              const ultAudioDelayMs = Math.min(ultDelayCapMs, safeRawUltDelayMs);
               const suppressBossUltFlash =
                 this.reducedMotion ||
                 this.reducedStimulus ||
@@ -14411,7 +14460,9 @@ export class ExploreScene extends Phaser.Scene {
                   : bossUltShieldAbsorbed
                     ? { shieldAbsorbed: true }
                     : {}),
-                ...(rawUltDelayMs > 0 ? { delaySec: Math.min(0.85, rawUltDelayMs / 1000) } : {}),
+                ...(ultAudioDelayMs > 0
+                  ? { delaySec: Math.min(0.85, ultAudioDelayMs / 1000) }
+                  : {}),
               });
               break;
             }
