@@ -40,6 +40,7 @@ import {
   type SecretRoomKind,
   type SkillDef,
   type SpeciesDef,
+  type SteleBrazierNode,
   type TrapKind,
   type UnlockRuleDef,
 } from '../sim/index';
@@ -420,8 +421,28 @@ const VALID_FLOOR_RULE_IDS: ReadonlySet<string> = new Set([
 const VALID_FLOOR_THEME_KEYS: ReadonlySet<string> = new Set([
   'ruleId',
   'turn',
+  'steleBraziers',
   'patrolLanterns',
   'corrodeTide',
+]);
+const VALID_STELE_BRAZIER_KEYS: ReadonlySet<string> = new Set([
+  'id',
+  'pos',
+  'roomId',
+  'state',
+  'turnsRemaining',
+  'lightRadius',
+  'alertRadius',
+]);
+const VALID_STELE_BRAZIER_STATES: ReadonlySet<string> = new Set(['unlit', 'lit', 'spent']);
+const VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS: ReadonlySet<string> = new Set([
+  'type',
+  'brazierId',
+  'pos',
+  'lightRadius',
+  'durationTurns',
+  'alertedEncounterIds',
+  'floorTurn',
 ]);
 const VALID_PATROL_LANTERN_KEYS: ReadonlySet<string> = new Set([
   'id',
@@ -1178,6 +1199,7 @@ const VALID_SIM_EVENT_KEYS_BY_TYPE: Readonly<Record<string, ReadonlySet<string>>
   secret_room_claimed: VALID_SECRET_ROOM_CLAIMED_EVENT_KEYS,
   trap_triggered: VALID_TRAP_TRIGGERED_EVENT_KEYS,
   corrode_tide_surge: VALID_CORRODE_TIDE_SURGE_EVENT_KEYS,
+  stele_brazier_ignited: VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS,
   waited: new Set(['type', 'tick']),
   interacted: new Set(['type', 'floor', 'pos']),
   floor_descended: new Set(['type', 'floor', 'isBossFloor']),
@@ -1287,6 +1309,10 @@ const MAX_TRAP_DAMAGE = 20;
 const MAX_TRAP_CHARGE_GAINED = 1;
 const MAX_TRAP_HOSTILITY_DELTA = 10;
 const MAX_FLOOR_THEME_TURN = 1_000_000;
+const MAX_STELE_BRAZIERS = 3;
+const STELE_BRAZIER_LIGHT_RADIUS_SAVE = 6;
+const STELE_BRAZIER_ALERT_RADIUS_SAVE = 7;
+const STELE_BRAZIER_DURATION_TURNS_SAVE = 6;
 const MAX_PATROL_LANTERNS = 2;
 const PATROL_LANTERN_LIGHT_RADIUS = 3;
 const CORRODE_TIDE_PERIOD = 4;
@@ -5381,6 +5407,68 @@ function isValidCorrodeTideState(
   return true;
 }
 
+function isValidSteleBrazierNode(
+  value: unknown,
+  width: number,
+  height: number,
+  tiles: readonly unknown[],
+  reachable: Uint8Array,
+  roomsById: ReadonlyMap<number, ValidatedRoomShape>,
+): value is SteleBrazierNode {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value);
+  if (
+    keys.length !== VALID_STELE_BRAZIER_KEYS.size ||
+    !keys.every((k) => VALID_STELE_BRAZIER_KEYS.has(k))
+  ) {
+    return false;
+  }
+  const id = value['id'];
+  const pos = value['pos'];
+  const roomId = value['roomId'];
+  const brazierState = value['state'];
+  const turnsRemaining = value['turnsRemaining'];
+  const lightRadius = value['lightRadius'];
+  const alertRadius = value['alertRadius'];
+  if (
+    !isValidNonEmptyId(id) ||
+    !isPlainRecord(pos) ||
+    Object.keys(pos).length !== 2 ||
+    !isPointInBounds(pos, width, height) ||
+    !isNonNegSafeInt(roomId) ||
+    typeof brazierState !== 'string' ||
+    !VALID_STELE_BRAZIER_STATES.has(brazierState) ||
+    lightRadius !== STELE_BRAZIER_LIGHT_RADIUS_SAVE ||
+    alertRadius !== STELE_BRAZIER_ALERT_RADIUS_SAVE
+  ) {
+    return false;
+  }
+  if (brazierState === 'lit') {
+    if (!isBoundedPositiveInt(turnsRemaining, STELE_BRAZIER_DURATION_TURNS_SAVE)) {
+      return false;
+    }
+  } else if (turnsRemaining !== 0) {
+    return false;
+  }
+  const typedPos = pos as { readonly x: number; readonly y: number };
+  const idx = typedPos.y * width + typedPos.x;
+  if (tiles[idx] !== 'floor' || reachable[idx] !== 1) {
+    return false;
+  }
+  const matchedRoom = roomsById.get(roomId);
+  if (
+    matchedRoom === undefined ||
+    matchedRoom.kind === 'spawn' ||
+    matchedRoom.kind === 'stairs' ||
+    !isPointInValidatedRoom(typedPos, matchedRoom)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function isValidFloorThemeRuntimeState(
   value: unknown,
   floor: number,
@@ -5389,7 +5477,7 @@ function isValidFloorThemeRuntimeState(
   height: number,
   tiles: readonly unknown[],
   reachable: Uint8Array,
-  roomCount: number,
+  dungeonRooms: readonly ValidatedRoomShape[],
 ): value is FloorThemeRuntimeState {
   if (!isPlainRecord(value)) {
     return false;
@@ -5400,6 +5488,7 @@ function isValidFloorThemeRuntimeState(
   }
   const ruleId = value['ruleId'];
   const turn = value['turn'];
+  const steleBraziers = value['steleBraziers'];
   const patrolLanterns = value['patrolLanterns'];
   const corrodeTide = value['corrodeTide'];
   if (
@@ -5409,6 +5498,49 @@ function isValidFloorThemeRuntimeState(
     !isBoundedNonNegInt(turn, MAX_FLOOR_THEME_TURN) ||
     turn > stepsTaken
   ) {
+    return false;
+  }
+  const roomCount = dungeonRooms.length;
+  if (ruleId === 'stele_mist') {
+    if (patrolLanterns !== undefined || corrodeTide !== undefined) {
+      return false;
+    }
+    if (steleBraziers === undefined) {
+      return true;
+    }
+    if (
+      !Array.isArray(steleBraziers) ||
+      steleBraziers.length < 1 ||
+      steleBraziers.length > MAX_STELE_BRAZIERS
+    ) {
+      return false;
+    }
+    const roomsById = new Map<number, ValidatedRoomShape>();
+    for (const room of dungeonRooms) {
+      roomsById.set(room.id, room);
+    }
+    const seenBrazierIds = new Set<string>();
+    const seenBrazierTiles = new Set<number>();
+    const seenBrazierRooms = new Set<number>();
+    for (const node of steleBraziers) {
+      if (!isValidSteleBrazierNode(node, width, height, tiles, reachable, roomsById)) {
+        return false;
+      }
+      const tileIdx = node.pos.y * width + node.pos.x;
+      if (
+        seenBrazierIds.has(node.id) ||
+        seenBrazierTiles.has(tileIdx) ||
+        seenBrazierRooms.has(node.roomId)
+      ) {
+        return false;
+      }
+      seenBrazierIds.add(node.id);
+      seenBrazierTiles.add(tileIdx);
+      seenBrazierRooms.add(node.roomId);
+    }
+    return true;
+  }
+  if (steleBraziers !== undefined) {
     return false;
   }
   if (ruleId === 'patrol_lantern') {
@@ -8204,12 +8336,69 @@ function isValidRunStateShape(
         height,
         tiles,
         reachable,
-        dungeonRooms.length,
+        dungeonRooms,
       )
     ) {
       return false;
     }
     validatedFloorTheme = rawFloorTheme;
+
+    if (
+      validatedFloorTheme.ruleId === 'stele_mist' &&
+      validatedFloorTheme.steleBraziers !== undefined
+    ) {
+      const brazierTileSet = new Set<number>();
+      for (const b of validatedFloorTheme.steleBraziers) {
+        brazierTileSet.add(b.pos.y * width + b.pos.x);
+      }
+      if (brazierTileSet.has(stairsPos.y * width + stairsPos.x)) {
+        return false;
+      }
+      if (shrines.some((sh) => brazierTileSet.has(sh.pos.y * width + sh.pos.x))) {
+        return false;
+      }
+      if (
+        validSanctuaries !== undefined &&
+        validSanctuaries.some((s) => brazierTileSet.has(s.pos.y * width + s.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validVaults !== undefined &&
+        validVaults.some((v) => brazierTileSet.has(v.pos.y * width + v.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validAltars !== undefined &&
+        validAltars.some((a) => brazierTileSet.has(a.pos.y * width + a.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validEliteTrials !== undefined &&
+        validEliteTrials.some((t) => brazierTileSet.has(t.pos.y * width + t.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validTraps !== undefined &&
+        validTraps.some((t) => brazierTileSet.has(t.pos.y * width + t.pos.x))
+      ) {
+        return false;
+      }
+      if (
+        validSecretRooms !== undefined &&
+        validSecretRooms.some(
+          (sr) =>
+            brazierTileSet.has(sr.pos.y * width + sr.pos.x) ||
+            brazierTileSet.has(sr.crackedWallPos.y * width + sr.crackedWallPos.x) ||
+            sr.chamberTiles.some((ct) => brazierTileSet.has(ct.y * width + ct.x)),
+        )
+      ) {
+        return false;
+      }
+    }
 
     if (
       validatedFloorTheme.ruleId === 'corrode_tide' &&
@@ -8471,6 +8660,7 @@ function isValidRunStateShape(
   let secretRoomClaimedCount = 0;
   let trapTriggeredCount = 0;
   let corrodeTideSurgeCount = 0;
+  let steleBrazierIgnitedCount = 0;
   let battleRewardEventCount = 0;
   let bossDefeatedCount = 0;
   let pactAttemptedCount = 0;
@@ -10268,6 +10458,48 @@ function isValidRunStateShape(
         return false;
       }
     }
+    if (evType === 'stele_brazier_ignited') {
+      steleBrazierIgnitedCount += 1;
+      if (
+        steleBrazierIgnitedCount > 1 ||
+        floorThemeMode !== true ||
+        validatedFloorTheme === undefined ||
+        validatedFloorTheme.ruleId !== 'stele_mist' ||
+        !Array.isArray(validatedFloorTheme.steleBraziers)
+      ) {
+        return false;
+      }
+      if (!isPointInBounds(ev['pos'], width, height)) {
+        return false;
+      }
+      const evPos = ev['pos'] as { readonly x: number; readonly y: number };
+      const evBrazierId = ev['brazierId'];
+      const matchedBrazier =
+        typeof evBrazierId === 'string'
+          ? validatedFloorTheme.steleBraziers.find((b) => b.id === evBrazierId)
+          : undefined;
+      if (
+        matchedBrazier === undefined ||
+        matchedBrazier.state !== 'lit' ||
+        matchedBrazier.turnsRemaining !== STELE_BRAZIER_DURATION_TURNS_SAVE ||
+        matchedBrazier.pos.x !== evPos.x ||
+        matchedBrazier.pos.y !== evPos.y ||
+        evPos.x !== playerPos.x ||
+        evPos.y !== playerPos.y ||
+        ev['lightRadius'] !== STELE_BRAZIER_LIGHT_RADIUS_SAVE ||
+        ev['durationTurns'] !== STELE_BRAZIER_DURATION_TURNS_SAVE ||
+        ev['floorTurn'] !== validatedFloorTheme.turn
+      ) {
+        return false;
+      }
+      const alertedIds = ev['alertedEncounterIds'];
+      if (
+        !Array.isArray(alertedIds) ||
+        !alertedIds.every((id) => typeof id === 'string' && seenEncounterIds.has(id))
+      ) {
+        return false;
+      }
+    }
     if (
       evType === 'battle_reward_offered' ||
       evType === 'battle_reward_claimed' ||
@@ -10813,6 +11045,37 @@ function isValidSimEvent(
       }
       if (actorUid === null && damage > 0) {
         return false;
+      }
+      return true;
+    }
+    case 'stele_brazier_ignited': {
+      const keys = Object.keys(value);
+      const brazierId = value['brazierId'];
+      const pos = value['pos'];
+      const lightRadius = value['lightRadius'];
+      const durationTurns = value['durationTurns'];
+      const alertedEncounterIds = value['alertedEncounterIds'];
+      const floorTurn = value['floorTurn'];
+      if (
+        keys.length !== VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS.size ||
+        !keys.every((k) => VALID_STELE_BRAZIER_IGNITED_EVENT_KEYS.has(k)) ||
+        !isValidNonEmptyId(brazierId) ||
+        !isValidPoint(pos) ||
+        Object.keys(pos).length !== 2 ||
+        lightRadius !== STELE_BRAZIER_LIGHT_RADIUS_SAVE ||
+        durationTurns !== STELE_BRAZIER_DURATION_TURNS_SAVE ||
+        !isBoundedPositiveInt(floorTurn, MAX_FLOOR_THEME_TURN) ||
+        !Array.isArray(alertedEncounterIds) ||
+        alertedEncounterIds.length > MAX_ID_ARRAY_LEN
+      ) {
+        return false;
+      }
+      const seenAlerted = new Set<string>();
+      for (const id of alertedEncounterIds) {
+        if (!isValidNonEmptyId(id) || seenAlerted.has(id)) {
+          return false;
+        }
+        seenAlerted.add(id);
       }
       return true;
     }

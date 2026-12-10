@@ -46,16 +46,22 @@ import {
   resolveBossArchetype,
 } from './boss';
 import {
+  STELE_BRAZIER_DURATION_TURNS,
+  STELE_BRAZIER_LIGHT_RADIUS,
   advanceCorrodeTide,
   advanceEncounters,
   advancePatrolLanterns,
+  advanceSteleBraziers,
   alertEncountersNear,
   applyPatrolLanternVisibility,
+  applySteleBrazierVisibility,
   computeFloorVisionRadius,
   createPatrolLanterns,
+  createSteleBraziers,
   evaluateCorrodeTide,
   generateDungeonFloor,
   getFloorStructuralProfile,
+  igniteSteleBrazier,
   isTileUnderCorrodeTide,
   markAltarUsed,
   markEncounterResolved,
@@ -314,6 +320,8 @@ export type {
   SpeciesDef,
   StarterCreatureSpec,
   StatusEffectState,
+  SteleBrazierNode,
+  SteleBrazierState,
   TileKind,
   TrapKind,
   TrapNode,
@@ -1205,12 +1213,28 @@ function canonicalizeResolvedBossEncounter(
   return nextDungeon === nextState.dungeon ? nextState : { ...nextState, dungeon: nextDungeon };
 }
 
+function refreshSteleBrazierVisibilityOnExploreReturn(state: RunState): RunState {
+  if (
+    state.phase !== 'explore' ||
+    state.floorThemeMode !== true ||
+    state.floorTheme?.ruleId !== 'stele_mist' ||
+    !Array.isArray(state.floorTheme.steleBraziers) ||
+    state.floorTheme.steleBraziers.length === 0
+  ) {
+    return state;
+  }
+  const litDungeon = applySteleBrazierVisibility(state.dungeon, state.floorTheme.steleBraziers);
+  return litDungeon === state.dungeon ? state : { ...state, dungeon: litDungeon };
+}
+
 function maybeAttachBattleReward(
   prevState: RunState,
   nextState: RunState,
   content?: ContentPack,
 ): RunState {
-  const canonicalNext = canonicalizeResolvedBossEncounter(prevState, nextState);
+  const canonicalNext = refreshSteleBrazierVisibilityOnExploreReturn(
+    canonicalizeResolvedBossEncounter(prevState, nextState),
+  );
   if (
     prevState.battleRewardMode !== true ||
     prevState.phase !== 'battle' ||
@@ -1298,6 +1322,18 @@ function initializeFloorTheme(
   readonly floorTheme: FloorThemeRuntimeState;
 } {
   const profile = getFloorStructuralProfile(dungeon.floorIndex);
+  if (profile.ruleId === 'stele_mist') {
+    const steleBraziers = createSteleBraziers(dungeon);
+    const litDungeon = applySteleBrazierVisibility(dungeon, steleBraziers);
+    return {
+      dungeon: litDungeon,
+      floorTheme: {
+        ruleId: profile.ruleId,
+        turn: 0,
+        ...(steleBraziers.length > 0 ? { steleBraziers } : {}),
+      },
+    };
+  }
   if (profile.ruleId === 'patrol_lantern') {
     const patrolLanterns = createPatrolLanterns(dungeon);
     const litDungeon = applyPatrolLanternVisibility(dungeon, patrolLanterns);
@@ -1362,6 +1398,66 @@ function advanceFloorThemeStep(
 
   const currentTheme = state.floorTheme;
   const nextTurn = safeFiniteInt(currentTheme.turn, 0, MAX_SAFE_STAT) + 1;
+
+  if (currentTheme.ruleId === 'stele_mist') {
+    const rawBraziers = Array.isArray(currentTheme.steleBraziers)
+      ? currentTheme.steleBraziers
+      : undefined;
+    if (rawBraziers === undefined || rawBraziers.length === 0) {
+      return {
+        state: {
+          ...state,
+          floorTheme: {
+            ruleId: 'stele_mist',
+            turn: nextTurn,
+          },
+        },
+        dungeon: nextFloor,
+        events: [],
+      };
+    }
+
+    const tickedBraziers = advanceSteleBraziers(rawBraziers);
+    const ignited = igniteSteleBrazier(nextFloor, tickedBraziers, nextFloor.playerPos);
+    if (ignited.ignitedId !== undefined) {
+      const ignitedNode = ignited.braziers.find((b) => b.id === ignited.ignitedId);
+      const igniteEvent: SimEvent = {
+        type: 'stele_brazier_ignited',
+        brazierId: ignited.ignitedId,
+        pos: { x: nextFloor.playerPos.x, y: nextFloor.playerPos.y },
+        lightRadius: ignitedNode?.lightRadius ?? STELE_BRAZIER_LIGHT_RADIUS,
+        durationTurns: ignitedNode?.turnsRemaining ?? STELE_BRAZIER_DURATION_TURNS,
+        alertedEncounterIds: [...ignited.alertedIds],
+        floorTurn: nextTurn,
+      };
+      return {
+        state: {
+          ...state,
+          floorTheme: {
+            ruleId: 'stele_mist',
+            turn: nextTurn,
+            steleBraziers: ignited.braziers,
+          },
+        },
+        dungeon: ignited.floor,
+        events: [igniteEvent],
+      };
+    }
+
+    const litFloor = applySteleBrazierVisibility(nextFloor, tickedBraziers);
+    return {
+      state: {
+        ...state,
+        floorTheme: {
+          ruleId: 'stele_mist',
+          turn: nextTurn,
+          steleBraziers: tickedBraziers,
+        },
+      },
+      dungeon: litFloor,
+      events: [],
+    };
+  }
 
   if (currentTheme.ruleId === 'patrol_lantern') {
     const nextLanterns = advancePatrolLanterns(
@@ -2627,7 +2723,11 @@ function handleChooseAltar(
     state.floorTheme?.ruleId === 'patrol_lantern' &&
     state.floorTheme.patrolLanterns !== undefined
       ? applyPatrolLanternVisibility(resizedFloor, state.floorTheme.patrolLanterns)
-      : updateFloorVisibility(resizedFloor);
+      : state.floorThemeMode === true &&
+          state.floorTheme?.ruleId === 'stele_mist' &&
+          state.floorTheme.steleBraziers !== undefined
+        ? applySteleBrazierVisibility(resizedFloor, state.floorTheme.steleBraziers)
+        : updateFloorVisibility(resizedFloor);
 
   const width = litFloor.width;
   const height = litFloor.height;
@@ -3415,6 +3515,13 @@ function applyRelicVisionRadius(
       floorTheme.patrolLanterns !== undefined
     ) {
       return applyPatrolLanternVisibility(resizedFloor, floorTheme.patrolLanterns);
+    }
+    if (
+      floorThemeMode &&
+      floorTheme?.ruleId === 'stele_mist' &&
+      floorTheme.steleBraziers !== undefined
+    ) {
+      return applySteleBrazierVisibility(resizedFloor, floorTheme.steleBraziers);
     }
     return updateFloorVisibility(resizedFloor);
   }
@@ -7009,6 +7116,32 @@ function stepInternal(state: RunState, input: Input, content?: ContentPack): Run
               );
             }
           }
+        }
+      }
+      if (
+        state.floorThemeMode === true &&
+        state.floorTheme?.ruleId === 'stele_mist' &&
+        Array.isArray(state.floorTheme.steleBraziers)
+      ) {
+        const unlitBrazierHere = state.floorTheme.steleBraziers.find(
+          (b) =>
+            b != null &&
+            b.state === 'unlit' &&
+            b.pos != null &&
+            b.pos.x === state.dungeon.playerPos.x &&
+            b.pos.y === state.dungeon.playerPos.y,
+        );
+        if (unlitBrazierHere !== undefined) {
+          const themeStep = advanceFloorThemeStep(state, state.dungeon);
+          return advanceEncountersAndMaybeEngage(
+            themeStep.state,
+            themeStep.dungeon,
+            state.rngState,
+            nextTick,
+            state.stats.stepsTaken + 1,
+            [...themeStep.events],
+            content,
+          );
         }
       }
       return {

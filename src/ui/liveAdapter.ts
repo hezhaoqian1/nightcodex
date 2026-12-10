@@ -93,6 +93,7 @@ import type {
   SkillSlotView,
   StatusEffectView,
   StatusTone,
+  SteleBrazierView,
   SwitchBadgeTone,
   TurnOrderSlotView,
   UiViewModel,
@@ -7725,14 +7726,59 @@ function projectFloorTheme(state: RunState): FloorThemeView | undefined {
       };
     case 'stele_mist': {
       const effectiveVision = resolveSteleMistEffectiveVision(state);
-      const detail =
+      const baseDetail =
         effectiveVision === 5
           ? '碑廊薄雾：基础视野缩至 5 格，善用视野遗物与停步侦察'
           : `碑廊薄雾：基础视野缩至 5 格（当前生效 ${effectiveVision} 格），善用视野遗物与停步侦察`;
+      const rawBraziers = Array.isArray(rawTheme.steleBraziers) ? rawTheme.steleBraziers : [];
+      let unlitCount = 0;
+      let litCount = 0;
+      let spentCount = 0;
+      let maxLitTurns = 0;
+      for (let i = 0; i < rawBraziers.length; i += 1) {
+        const node = rawBraziers[i];
+        if (!isRecord(node) || !isRecord(node.pos)) continue;
+        if (node.state === 'lit') {
+          const turns = safeNonNegInt(node.turnsRemaining, 0);
+          if (turns > 0) {
+            litCount += 1;
+            if (turns > maxLitTurns) maxLitTurns = turns;
+          } else {
+            spentCount += 1;
+          }
+        } else if (node.state === 'unlit') {
+          unlitCount += 1;
+        } else if (node.state === 'spent') {
+          spentCount += 1;
+        }
+      }
+      const totalValidBraziers = unlitCount + litCount + spentCount;
+      if (totalValidBraziers === 0) {
+        return {
+          ruleId: 'stele_mist',
+          turn,
+          chipLabel: `碑雾·视野${effectiveVision}`,
+          title: '碑廊薄雾',
+          detail: baseDetail,
+          tone: 'mist',
+        };
+      }
+      const chipLabel =
+        litCount > 0
+          ? `碑雾·视野${effectiveVision}·灯燃${maxLitTurns}步`
+          : unlitCount > 0
+            ? `碑雾·视野${effectiveVision}·灯${unlitCount}`
+            : `碑雾·视野${effectiveVision}·灯尽`;
+      const detail =
+        litCount > 0
+          ? `${baseDetail} · 残碑引雾灯 ${litCount} 盏燃明（余 ${maxLitTurns} 步，照亮 6 格），待燃 ${unlitCount} 盏`
+          : unlitCount > 0
+            ? `${baseDetail} · 残碑引雾灯 ${unlitCount} 盏待燃（踏入点燃照亮 6 格·持续 6 步，惊动近邻巡兽）`
+            : `${baseDetail} · 本层残碑引雾灯已悉数燃尽`;
       return {
         ruleId: 'stele_mist',
         turn,
-        chipLabel: `碑雾·视野${effectiveVision}`,
+        chipLabel,
         title: '碑廊薄雾',
         detail,
         tone: 'mist',
@@ -8148,6 +8194,51 @@ function projectDungeon(state: RunState): DungeonView {
   const stairsUnlocked = rawDungeon !== null ? Boolean(rawDungeon.stairsUnlocked) : false;
 
   const floorTheme = projectFloorTheme(state);
+  let steleBraziers: SteleBrazierView[] | undefined;
+  if (
+    state.floorThemeMode === true &&
+    isRecord(state.floorTheme) &&
+    state.floorTheme.ruleId === 'stele_mist' &&
+    Array.isArray(state.floorTheme.steleBraziers) &&
+    state.floorTheme.steleBraziers.length > 0 &&
+    validDims
+  ) {
+    const rawBraziers = state.floorTheme.steleBraziers;
+    const projected: SteleBrazierView[] = [];
+    for (let i = 0; i < rawBraziers.length; i += 1) {
+      const b = rawBraziers[i];
+      if (!isRecord(b) || !isRecord(b.pos)) continue;
+      const bx = b.pos.x;
+      const by = b.pos.y;
+      const bState = b.state;
+      if (
+        typeof bx !== 'number' ||
+        typeof by !== 'number' ||
+        !Number.isInteger(bx) ||
+        !Number.isInteger(by) ||
+        bx < 0 ||
+        bx >= width ||
+        by < 0 ||
+        by >= height ||
+        (bState !== 'unlit' && bState !== 'lit' && bState !== 'spent')
+      ) {
+        continue;
+      }
+      const turnsRemaining = bState === 'lit' ? safeNonNegInt(b.turnsRemaining, 0) : 0;
+      const hasValidRadius =
+        typeof b.lightRadius === 'number' && Number.isFinite(b.lightRadius) && b.lightRadius > 0;
+      projected.push({
+        x: bx,
+        y: by,
+        state: bState,
+        turnsRemaining,
+        ...(hasValidRadius ? { lightRadius: b.lightRadius } : {}),
+      });
+    }
+    if (projected.length > 0) {
+      steleBraziers = projected;
+    }
+  }
 
   return {
     floor: safeFloor,
@@ -8164,6 +8255,7 @@ function projectDungeon(state: RunState): DungeonView {
     stairsUnlocked,
     floorTelemetry,
     ...(floorTheme !== undefined ? { floorTheme } : {}),
+    ...(steleBraziers !== undefined ? { steleBraziers } : {}),
     cells,
   };
 }
@@ -10843,6 +10935,18 @@ function formatWhisperForEvent(
       }
       return `${prefix}蚀潮涌漫 · ${actorName} 1 血保底未损`;
     }
+    case 'stele_brazier_ignited': {
+      if (state.floorThemeMode !== true) return null;
+      const lightRadius = Math.max(1, safeNonNegInt(ev.lightRadius, 6));
+      const durationTurns = Math.max(1, safeNonNegInt(ev.durationTurns, 6));
+      const alertedCount = Array.isArray(ev.alertedEncounterIds)
+        ? ev.alertedEncounterIds.length
+        : 0;
+      if (alertedCount > 0) {
+        return `${prefix}残碑引雾灯已燃（照亮${lightRadius}格·${durationTurns}步）· 惊动 ${alertedCount} 处巡兽`;
+      }
+      return `${prefix}残碑引雾灯已燃（照亮${lightRadius}格·${durationTurns}步）· 未惊动附近巡兽`;
+    }
     case 'floor_descended': {
       const safeFloor =
         typeof ev.floor === 'number' && Number.isFinite(ev.floor)
@@ -11002,6 +11106,7 @@ const HEADLINE_EVENT_TYPES: ReadonlySet<SimEvent['type']> = new Set([
   'secret_room_claimed',
   'trap_triggered',
   'corrode_tide_surge',
+  'stele_brazier_ignited',
   'fled',
 ]);
 

@@ -22,6 +22,8 @@ import type {
   SecretRoomKind,
   SecretRoomNode,
   ShrineNode,
+  SteleBrazierNode,
+  SteleBrazierState,
   TileKind,
   TrapKind,
   TrapNode,
@@ -69,6 +71,8 @@ export type {
   SecretRoomKind,
   SecretRoomNode,
   ShrineNode,
+  SteleBrazierNode,
+  SteleBrazierState,
   TileKind,
   TrapKind,
   TrapNode,
@@ -78,6 +82,7 @@ export type {
 export interface FloorThemeRuntimeState {
   readonly ruleId: FloorRuleId;
   readonly turn: number;
+  readonly steleBraziers?: readonly SteleBrazierNode[];
   readonly patrolLanterns?: readonly PatrolLanternNode[];
   readonly corrodeTide?: CorrodeTideTileState;
 }
@@ -704,6 +709,15 @@ export type SimEvent =
       readonly pos: Point;
       readonly actorUid: string | null;
       readonly damage: number;
+      readonly floorTurn: number;
+    }
+  | {
+      readonly type: 'stele_brazier_ignited';
+      readonly brazierId: string;
+      readonly pos: Point;
+      readonly lightRadius: number;
+      readonly durationTurns: number;
+      readonly alertedEncounterIds: readonly string[];
       readonly floorTurn: number;
     }
   | { readonly type: 'waited'; readonly tick: number }
