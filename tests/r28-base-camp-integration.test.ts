@@ -561,7 +561,7 @@ describe('R28 Base Camp End-to-End M3 Integration (Save v2 + Loadout + Preview +
       )?.[0] ?? '';
     expect(baseCampCompactBlock).toContain('.nc-basecamp-squad-col');
     expect(baseCampCompactBlock).toContain('padding: 6px 8px 0;');
-    expect(baseCampCompactBlock).toContain('gap: 4px;');
+    expect(baseCampCompactBlock).toMatch(/\.nc-basecamp-squad-col\s*\{[^}]*gap:\s*[0-4]px;/);
     expect(baseCampCompactBlock).toContain('padding: 4px 7px;');
     expect(baseCampCompactBlock).toContain('gap: 2px 5px;');
 

@@ -9,24 +9,32 @@ import {
   DEFAULT_BROWSER_RUN_MODE_FLAGS,
   buildBrowserRunModeLoadoutPatch,
 } from '../src/save/browserModes';
-import { createRun, type RunState, type SimEvent } from '../src/sim';
+import { createRun, step, type BattleState, type CreatureInstance, type RunState, type SimEvent } from '../src/sim';
 import {
   DEFAULT_MAX_FLOORS,
   DEFAULT_MAX_STEPS_PER_RUN,
   DEFAULT_SEED_START,
   FUNNEL_MILESTONE_IDS,
+  MAX_BFS_CELLS,
   MAX_BOUNDED_FLOORS,
   NOVICE_ARCHETYPE_IDS,
   aggregateArchetypeMetrics,
+  applyBattleSwitchTrackingUpdate,
+  buildCastableSkillCandidates,
+  chooseBattleDecision,
   computeNoviceFunnelReportHash,
   didAchieveFiveFloorVictory,
   didActiveSkillExecute,
   didManualSwitchExecute,
+  estimateSkillStrike,
+  fnv1aHash,
   formatNoviceFunnelHelp,
   formatNoviceFunnelMarkdown,
   isPreTurnActionIgnored,
   normalizeBenchmarkOptions,
   parseNoviceFunnelCliArgs,
+  resolveAttackerModifiers,
+  resolveRowWeightBp,
   runNoviceFunnelBenchmark,
   selectExploreStepInput,
   simulateNoviceRun,
@@ -640,5 +648,795 @@ describe('M5-2 Deterministic Headless Novice Funnel Benchmark', { timeout: 30_00
     expect(agg.gameoverCount).toBe(1);
     expect(agg.milestoneCounts.f5_victory).toBe(0);
     expect(agg.milestoneRates.f5_victory).toBe(0);
+  });
+
+  it('[P1-4] aligns rowWeightBp, enemy_all aggregation, Ember hp_pct order, and relicSynergyMode with Default-11 sim', () => {
+    const baseRun = createRun(1001, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      rollStarterAffixes: false,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+
+    const makeUnit = (overrides: Partial<CreatureInstance>): CreatureInstance => ({
+      uid: 'unit_test',
+      speciesId: 'ember_candle',
+      element: 'fire',
+      clan: 'ember',
+      row: 'front',
+      level: 1,
+      hp: 100,
+      maxHp: 100,
+      shield: 0,
+      atk: 20,
+      def: 10,
+      spd: 12,
+      charge: 4,
+      maxCharge: 4,
+      weakness: 0,
+      hostility: 0,
+      skillIds: [],
+      affixes: [],
+      statuses: [],
+      ...overrides,
+    });
+
+    const makeBattle = (enemies: readonly CreatureInstance[]): BattleState => ({
+      turn: 1,
+      encounterId: 'enc-p1-4',
+      enemies,
+      enemyIntents: [],
+      enemyEnrageStacks: 0,
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      skillCooldowns: {},
+      pactAttempts: 0,
+      maxPactAttempts: 3,
+      pactTargetUid: enemies[0]?.uid ?? null,
+      pactFactors: {
+        weakness: 0,
+        sameClanCount: 0,
+        hostility: 0,
+        chanceBp: 2500,
+        breakdown: {
+          baseBp: 2500,
+          weaknessBp: 0,
+          sameClanBp: 0,
+          hostilityPenaltyBp: 0,
+        },
+        bondCondition: null,
+        conditionMet: true,
+      },
+      awaitingAction: 'player',
+      isBoss: false,
+    });
+
+    // 1. resolveRowWeightBp alignment: 10000 when !hasLivingFront, 8500 when enemy_all + living front, 6000 when single-target back + living front
+    expect(resolveRowWeightBp('front', 'enemy_active', undefined, true)).toBe(10000);
+    expect(resolveRowWeightBp('back', 'enemy_active', undefined, false)).toBe(10000);
+    expect(resolveRowWeightBp('back', 'enemy_all', undefined, true)).toBe(8500);
+    expect(resolveRowWeightBp('back', 'enemy_active', undefined, true)).toBe(6000);
+    expect(resolveRowWeightBp('back', 'enemy_active', 'back', true)).toBe(10000);
+
+    const attacker = makeUnit({
+      uid: 'ally_row_test',
+      speciesId: 'corrode_moss',
+      clan: 'corrode',
+      element: 'earth',
+      atk: 20,
+      skillIds: ['seal_etch', 'ember_altar_ash'], // seal_etch: enemy_active power 18 earth; ember_altar_ash: enemy_all power 8 earth (clan ember)
+    });
+    const soloBackEnemy = makeUnit({
+      uid: 'enemy_back_solo',
+      speciesId: 'wild_seal_01',
+      clan: 'seal',
+      element: 'earth',
+      row: 'back',
+      hp: 100,
+      maxHp: 100,
+      def: 10,
+    });
+    const livingFrontEnemy = makeUnit({
+      uid: 'enemy_front',
+      speciesId: 'wild_seal_01',
+      clan: 'seal',
+      element: 'earth',
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      def: 10,
+    });
+    const stateNoRelics: RunState = {
+      ...baseRun,
+      phase: 'battle',
+      relics: [],
+      party: { ...baseRun.party, activeIndex: 0, members: [attacker] },
+    };
+
+    // Solo back-row enemy (!hasLivingFront) must receive full 10000 bp damage (not 6000 bp)
+    const soloBackBattle = makeBattle([soloBackEnemy]);
+    const soloBackState: RunState = { ...stateNoRelics, battle: soloBackBattle };
+    const soloBackCands = buildCastableSkillCandidates(
+      soloBackState,
+      soloBackBattle,
+      attacker,
+      0,
+      soloBackEnemy,
+    );
+    const soloEtch = soloBackCands.find((c) => c.skillId === 'seal_etch')!;
+    const soloStepRes = step(soloBackState, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const soloActualAttack = soloStepRes.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === attacker.uid,
+    );
+    expect(soloActualAttack?.type).toBe('attack_resolved');
+    if (soloActualAttack?.type === 'attack_resolved') {
+      expect(soloEtch.estDamage).toBe(soloActualAttack.damage);
+    }
+
+    // Living front + living back: single-target hitting back uses 6000 bp, while enemy_all hitting front+back uses 10000 + 8500 bp!
+    const duoBattle = makeBattle([livingFrontEnemy, soloBackEnemy]);
+    const duoState: RunState = { ...stateNoRelics, battle: duoBattle };
+    const duoBackSingleCands = buildCastableSkillCandidates(
+      duoState,
+      duoBattle,
+      attacker,
+      1,
+      soloBackEnemy,
+    );
+    const duoBackEtch = duoBackSingleCands.find((c) => c.skillId === 'seal_etch')!;
+    expect(duoBackEtch.estDamage).toBeLessThan(soloEtch.estDamage);
+
+    // 2. enemy_all aggregation across ALL living enemy targets (matching real sim total damage!)
+    const aoeAttacker = makeUnit({
+      uid: 'ally_aoe',
+      speciesId: 'corrode_moss',
+      clan: 'corrode',
+      element: 'wood',
+      atk: 20,
+      skillIds: ['corrode_cap_mist', 'corrode_spores'], // corrode_cap_mist: enemy_all power 6 wood; corrode_spores: single-target
+    });
+    const aoeFront = makeUnit({
+      uid: 'enemy_aoe_front',
+      speciesId: 'wild_seal_01',
+      clan: 'seal',
+      element: 'fire', // neutral vs wood
+      row: 'front',
+      hp: 80,
+      maxHp: 80,
+      def: 10,
+    });
+    const aoeBackLow = makeUnit({
+      uid: 'enemy_aoe_back',
+      speciesId: 'wild_seal_01',
+      clan: 'seal',
+      element: 'fire', // neutral vs wood
+      row: 'back',
+      hp: 6, // killed by AoE!
+      maxHp: 60,
+      def: 10,
+    });
+    const aoeBattle = makeBattle([aoeFront, aoeBackLow]);
+    const aoeState: RunState = {
+      ...stateNoRelics,
+      party: { ...baseRun.party, activeIndex: 0, members: [aoeAttacker] },
+      battle: aoeBattle,
+    };
+    const aoeStepRes = step(aoeState, { type: 'use_skill', skillIndex: 0 }, CONTENT_PACK);
+    const aoeHits = aoeStepRes.lastEvents.filter(
+      (ev): ev is Extract<SimEvent, { readonly type: 'attack_resolved' }> =>
+        ev.type === 'attack_resolved' && ev.actorUid === aoeAttacker.uid,
+    );
+    expect(aoeHits).toHaveLength(2);
+    const expectedAoeTotalDmg = aoeHits.reduce((acc, ev) => acc + ev.damage + ev.blockedByShield, 0);
+    // Note: back enemy had 6 HP, so check exact raw damage from front (10000 bp) + back (8500 bp)!
+    const aoeFrontDmg = aoeHits.find((ev) => ev.targetUid === aoeFront.uid)!.damage;
+    expect(expectedAoeTotalDmg).toBeGreaterThan(aoeFrontDmg);
+
+    const aoeCands = buildCastableSkillCandidates(aoeState, aoeBattle, aoeAttacker, 0, aoeFront);
+    const aoeCand = aoeCands.find((c) => c.skillId === 'corrode_cap_mist')!;
+    // Must aggregate across BOTH front (10000 bp) and back (8500 bp), NOT just front alone
+    expect(aoeCand.estDamage).toBeGreaterThan(aoeFrontDmg);
+    expect(aoeCand.primaryEstDamage).toBe(aoeFrontDmg);
+    expect(aoeCand.estDamage).toBeGreaterThan(aoeCand.primaryEstDamage);
+    // Must detect lethal on the low-HP back add while keeping primary target kill/weakness tracked separately
+    expect(aoeCand.isLethal).toBe(true);
+    expect(aoeCand.killCount).toBe(1);
+    expect(aoeCand.primaryIsLethal).toBe(false);
+    expect(aoeCand.weaknessGain).toBeGreaterThan(0);
+    const aoeDecision = chooseBattleDecision(aoeState, aoeBattle, 'guided_pact_and_switch', false, false, -100, 0);
+    expect(aoeDecision.input).toEqual({ type: 'use_skill', skillIndex: 0, targetIndex: 0 });
+
+    // Direct estimateSkillStrike check: Ember hp_pct cost deducted BEFORE missing-HP bonus
+    const emberSearDef = CONTENT_PACK.skills.find((s) => s.id === 'ember_sear')!;
+    const emberActor = makeUnit({
+      uid: 'ally_ember_full',
+      speciesId: 'ember_candle',
+      clan: 'ember',
+      element: 'fire',
+      hp: 100,
+      maxHp: 100,
+      atk: 20,
+      spd: 30,
+      skillIds: ['ember_sear'], // hp_pct: 1000 (10 HP), damage power: 26, fire/ember
+    });
+    const emberTarget = makeUnit({
+      uid: 'enemy_ember_target',
+      speciesId: 'wild_seal_01',
+      clan: 'seal',
+      element: 'earth', // neutral vs fire
+      row: 'front',
+      hp: 100,
+      maxHp: 100,
+      def: 10,
+      spd: 5,
+    });
+    expect(
+      estimateSkillStrike(emberActor, emberTarget, emberSearDef, 10000, 10000, 100, 10000, 0).totalDamage,
+    ).toBe(32);
+    const emberBattle = makeBattle([emberTarget]);
+    const emberState: RunState = {
+      ...stateNoRelics,
+      party: { ...baseRun.party, activeIndex: 0, members: [emberActor] },
+      battle: emberBattle,
+    };
+    const emberStepRes = step(emberState, { type: 'use_skill', skillIndex: 0, targetIndex: 0 }, CONTENT_PACK);
+    const emberHit = emberStepRes.lastEvents.find(
+      (ev) => ev.type === 'attack_resolved' && ev.actorUid === emberActor.uid,
+    );
+    expect(emberHit?.type).toBe('attack_resolved');
+    const emberCands = buildCastableSkillCandidates(
+      emberState,
+      emberBattle,
+      emberActor,
+      0,
+      emberTarget,
+    );
+    const emberSearCand = emberCands.find((c) => c.skillId === 'ember_sear')!;
+    if (emberHit?.type === 'attack_resolved') {
+      // Exact match: 32 (with 10% missing HP after hp_pct recoil), NOT 31 (at full 100/100 HP)
+      expect(emberSearCand.estDamage).toBe(emberHit.damage);
+      expect(emberSearCand.estDamage).toBe(32);
+    }
+
+    // 4. Active relicSynergyMode bonuses in resolveAttackerModifiers (offenseBp, detonateOffenseBp, breakWeaknessBonus, selfHpCostDeltaBp)
+    const makeRelic = (id: string) => ({
+      id,
+      active: true,
+      charges: 0,
+      maxCharges: null,
+      triggeredCount: 0,
+    });
+
+    // Ember 2pc (relic_moss_gourd + relic_dew_cup: neither has on_hit effects!) -> offenseBp +600, selfHpCostDeltaBp -1500
+    const ember2pcState: RunState = {
+      ...baseRun,
+      relicSynergyMode: true,
+      relics: [makeRelic('relic_moss_gourd'), makeRelic('relic_dew_cup')],
+    };
+    const ember2pcOffState: RunState = { ...ember2pcState, relicSynergyMode: false };
+    const ember2pcMod = resolveAttackerModifiers(ember2pcState, emberActor, 'fire', undefined);
+    const ember2pcOffMod = resolveAttackerModifiers(ember2pcOffState, emberActor, 'fire', undefined);
+    expect(ember2pcMod.offenseBp).toBe(10600);
+    expect(ember2pcMod.selfHpCostDeltaBp).toBe(-1500);
+    expect(ember2pcOffMod.offenseBp).toBe(10000);
+    expect(ember2pcOffMod.selfHpCostDeltaBp).toBe(0);
+
+    // Corrode 3pc (relic_still_incense + relic_brine_jar + relic_corrode_censer: none have add_damage_bp!) -> detonateOffenseBp +1500, offenseBp +400
+    const corrode3pcState: RunState = {
+      ...baseRun,
+      relicSynergyMode: true,
+      relics: [
+        makeRelic('relic_still_incense'),
+        makeRelic('relic_brine_jar'),
+        makeRelic('relic_corrode_censer'),
+      ],
+    };
+    const corrode3pcMod = resolveAttackerModifiers(corrode3pcState, aoeAttacker, 'wood', undefined);
+    expect(corrode3pcMod.detonateOffenseBp).toBe(11500);
+    expect(corrode3pcMod.offenseBp).toBe(10400);
+
+    // Breaker 2pc (relic_corrode_censer + relic_splinter_halberd: neither has on_break!) -> breakWeaknessBonus +1, offenseBp +400
+    const breaker2pcState: RunState = {
+      ...baseRun,
+      relicSynergyMode: true,
+      relics: [makeRelic('relic_corrode_censer'), makeRelic('relic_splinter_halberd')],
+    };
+    const breaker2pcMod = resolveAttackerModifiers(breaker2pcState, aoeAttacker, 'wood', undefined);
+    expect(breaker2pcMod.breakWeaknessBonus).toBe(1);
+    expect(breaker2pcMod.offenseBp).toBe(10400);
+
+    // Duplicate relic IDs must NOT activate 2pc synergy
+    const dupRelicState: RunState = {
+      ...baseRun,
+      relicSynergyMode: true,
+      relics: [makeRelic('relic_moss_gourd'), makeRelic('relic_moss_gourd')],
+    };
+    const dupMod = resolveAttackerModifiers(dupRelicState, emberActor, 'fire', undefined);
+    expect(dupMod.offenseBp).toBe(10000);
+    expect(dupMod.selfHpCostDeltaBp).toBe(0);
+  });
+
+  it('[P1-5] hardens didActiveSkillExecute for undefined/empty prevActiveUid, empty events, and seal_bulwark pre-enemy-attack signals', () => {
+    const enemyUids = new Set<string>(['enemy_1']);
+
+    // Guard undefined / null / empty / non-string prevActiveUid (fail closed without throwing)
+    expect(
+      didActiveSkillExecute(
+        [{ type: 'weakness_applied', targetUid: 'enemy_1', stacks: 1, totalWeakness: 1 }],
+        undefined as unknown as string,
+        enemyUids,
+      ),
+    ).toBe(false);
+    expect(
+      didActiveSkillExecute(
+        [{ type: 'weakness_applied', targetUid: 'enemy_1', stacks: 1, totalWeakness: 1 }],
+        null,
+        enemyUids,
+      ),
+    ).toBe(false);
+    expect(
+      didActiveSkillExecute(
+        [{ type: 'weakness_applied', targetUid: 'enemy_1', stacks: 1, totalWeakness: 1 }],
+        '',
+        enemyUids,
+      ),
+    ).toBe(false);
+
+    // Empty events MUST return false (never true)
+    expect(didActiveSkillExecute([], 'beast_0', enemyUids)).toBe(false);
+
+    // seal_bulwark: player applies status_applied on enemy BEFORE enemy attacks and KOs player -> MUST return true
+    const sealBulwarkThenKo: readonly SimEvent[] = [
+      { type: 'status_applied', targetUid: 'enemy_1', statusId: 'seal', stacks: 2 },
+      {
+        type: 'attack_resolved',
+        actorUid: 'enemy_1',
+        targetUid: 'beast_0',
+        skillId: 'enemy_strike',
+        damage: 90,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: 'beast_0', side: 'player' },
+    ];
+    expect(didActiveSkillExecute(sealBulwarkThenKo, 'beast_0', enemyUids)).toBe(true);
+
+    // Enemy-targeted hostility_changed BEFORE enemy attack and KO -> MUST return true
+    const hostilityThenKo = [
+      { type: 'hostility_changed', targetUid: 'enemy_1', delta: -10 },
+      {
+        type: 'attack_resolved',
+        actorUid: 'enemy_1',
+        targetUid: 'beast_0',
+        skillId: 'enemy_strike',
+        damage: 90,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: 'beast_0', side: 'player' },
+    ] as unknown as readonly SimEvent[];
+    expect(didActiveSkillExecute(hostilityThenKo, 'beast_0', enemyUids)).toBe(true);
+
+    // Enemy-targeted shield_broken (e.g. strip_shield) BEFORE enemy attack and KO -> MUST return true
+    const shieldBreakThenKo: readonly SimEvent[] = [
+      { type: 'shield_broken', targetUid: 'enemy_1' },
+      {
+        type: 'attack_resolved',
+        actorUid: 'enemy_1',
+        targetUid: 'beast_0',
+        skillId: 'enemy_strike',
+        damage: 90,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: 'beast_0', side: 'player' },
+    ];
+    expect(didActiveSkillExecute(shieldBreakThenKo, 'beast_0', enemyUids)).toBe(true);
+
+    // Enemy attacks FIRST, then applies status_applied on itself before player faints -> MUST STILL return false!
+    const enemyAttackThenSelfStatusKo: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: 'enemy_1',
+        targetUid: 'beast_0',
+        skillId: 'ember_kindle',
+        damage: 90,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'status_applied', targetUid: 'enemy_1', statusId: 'ember', stacks: 2 },
+      { type: 'unit_fainted', uid: 'beast_0', side: 'player' },
+    ];
+    expect(didActiveSkillExecute(enemyAttackThenSelfStatusKo, 'beast_0', enemyUids)).toBe(false);
+  });
+
+  it('[P1-6] guards selectExploreStepInput, BFS MAX_BFS_CELLS cap, fnv1aHash, report hash, and markdown formatting against malformed inputs', () => {
+    // selectExploreStepInput on null / undefined / malformed objects
+    expect(selectExploreStepInput(null as unknown as RunState, 'blind_j')).toEqual({
+      input: { type: 'wait' },
+      isManualSwitch: false,
+    });
+    expect(selectExploreStepInput(undefined as unknown as RunState, 'guided_pact_and_switch')).toEqual({
+      input: { type: 'wait' },
+      isManualSwitch: false,
+    });
+    expect(selectExploreStepInput({} as unknown as RunState, 'explorer_no_pact')).toEqual({
+      input: { type: 'wait' },
+      isManualSwitch: false,
+    });
+
+    // Adversarial 100000x100000 dungeon dimensions must NOT throw RangeError / OOM
+    expect(MAX_BFS_CELLS).toBe(65536);
+    const base = createRun(1001, {
+      starterParty: [{ speciesId: 'echo_eave' }],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+    const hugeDungeonState: RunState = {
+      ...base,
+      dungeon: {
+        ...base.dungeon,
+        width: 100_000,
+        height: 100_000,
+        stairsUnlocked: true,
+        playerPos: { x: 0, y: 0 },
+        stairsPos: { x: 99_999, y: 99_999 },
+      },
+    };
+    expect(selectExploreStepInput(hugeDungeonState, 'guided_pact_and_switch', 1)).toEqual({
+      input: { type: 'wait' },
+      isManualSwitch: false,
+    });
+
+    // fnv1aHash & computeNoviceFunnelReportHash on null / undefined / circular inputs
+    expect(fnv1aHash(null as unknown as string)).toMatch(HEX8_RE);
+    expect(fnv1aHash(undefined as unknown as string)).toMatch(HEX8_RE);
+    expect(
+      computeNoviceFunnelReportHash(
+        undefined as unknown as Omit<NoviceFunnelBenchmarkReport, 'reportHash'>,
+      ),
+    ).toMatch(HEX8_RE);
+    expect(
+      computeNoviceFunnelReportHash(
+        null as unknown as Omit<NoviceFunnelBenchmarkReport, 'reportHash'>,
+      ),
+    ).toMatch(HEX8_RE);
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    expect(
+      computeNoviceFunnelReportHash(
+        circular as unknown as Omit<NoviceFunnelBenchmarkReport, 'reportHash'>,
+      ),
+    ).toMatch(HEX8_RE);
+
+    // formatNoviceFunnelMarkdown on null / undefined / sparse / non-finite fields
+    const mdFromNull = formatNoviceFunnelMarkdown(null as unknown as NoviceFunnelBenchmarkReport);
+    expect(typeof mdFromNull).toBe('string');
+    expect(mdFromNull).not.toContain('NaN');
+    expect(mdFromNull).not.toContain('undefined');
+
+    const malformedReport = {
+      version: 1,
+      runs: Number.NaN,
+      seedStart: Number.POSITIVE_INFINITY,
+      maxFloors: undefined,
+      maxStepsPerRun: null,
+      default11Enabled: true,
+      starterSpeciesIds: null,
+      reportHash: undefined,
+      archetypes: [
+        null,
+        {
+          archetype: 'blind_j',
+          runs: Number.NaN,
+          f1ClearRate: Number.NaN,
+          f2ClearRate: Number.POSITIVE_INFINITY,
+          f3ClearRate: undefined,
+          f5ClearRate: null,
+          avgMaxFloor: Number.NaN,
+          avgBattlesWon: undefined,
+          avgSteps: Number.NEGATIVE_INFINITY,
+          avgRelics: null,
+          avgPactsAttempted: Number.NaN,
+          avgPactsSucceeded: undefined,
+          pactSuccessRate: Number.NaN,
+          milestoneRates: null,
+          deathsByFloor: [
+            null,
+            {
+              floor: 2,
+              enteredRuns: Number.NaN,
+              deaths: undefined,
+              floorMortalityRate: Number.NaN,
+              topKillers: [null, { speciesId: 'x', speciesName: 'X', deaths: 1 }],
+            },
+          ],
+        },
+      ],
+    } as unknown as NoviceFunnelBenchmarkReport;
+    const mdFromMalformed = formatNoviceFunnelMarkdown(malformedReport);
+    expect(mdFromMalformed).not.toContain('NaN');
+    expect(mdFromMalformed).not.toContain('undefined');
+    expect(mdFromMalformed).toContain('0.0%');
+  });
+
+  it('[P2-4] preserves deterministic explore BFS parity while eliminating per-BFS Set, relic spread, and duplicate stairs BFS', () => {
+    const source = fs.readFileSync(path.resolve(WORKTREE_ROOT, BENCH_SCRIPT_REL), 'utf8');
+
+    // Allocation & redundancy elimination invariants
+    expect(source).not.toContain('new Set<number>()');
+    expect(source).toContain('blockedStamp');
+    expect(source).not.toContain('[...def.effects, def.downside]');
+    expect(source).toContain('RELIC_EFFECTS_BY_ID');
+    expect(source).toContain('cachedSafeStairsDir');
+    expect(source).toContain('cachedDirectStairsDir');
+    // Stairs resolution block must NOT rerun BFS
+    const stairsBlockStart = source.lastIndexOf(
+      'if (floor.stairsUnlocked && floor.stairsPos != null) {',
+    );
+    const stairsBlockEnd = source.indexOf('export function selectExploreStepInput(');
+    expect(stairsBlockStart).toBeGreaterThan(-1);
+    expect(stairsBlockEnd).toBeGreaterThan(stairsBlockStart);
+    expect(source.slice(stairsBlockStart, stairsBlockEnd)).not.toContain('runBfsFromPlayer(');
+
+    // Deterministic BFS parity on explore pathfinding across safe/direct passes & stairs
+    const base = createRun(1001, {
+      starterParty: [
+        { speciesId: 'echo_eave' },
+        { speciesId: 'corrode_moss' },
+        { speciesId: 'ember_candle' },
+      ],
+      content: CONTENT_PACK,
+      maxFloors: 5,
+      ...buildBrowserRunModeLoadoutPatch(DEFAULT_BROWSER_RUN_MODE_FLAGS),
+    });
+
+    // Build a deterministic 5x3 corridor where row 1 has an unresolved encounter blocking the direct route,
+    // while row 2 offers a safe detour to stairs!
+    const width = 5;
+    const height = 3;
+    const tiles = Array.from({ length: width * height }, () => 'floor' as const);
+    const corridorFloor: RunState = {
+      ...base,
+      floor: 2,
+      dungeon: {
+        ...base.dungeon,
+        width,
+        height,
+        tiles,
+        playerPos: { x: 0, y: 1 },
+        stairsPos: { x: 4, y: 1 },
+        stairsUnlocked: true,
+        shrines: [],
+        sanctuaries: [],
+        vaults: [],
+        altars: [],
+        secretRooms: [],
+        traps: [],
+        encounters: [
+          {
+            id: 'enc-block',
+            speciesId: 'wild_seal_01',
+            pos: { x: 1, y: 1 },
+            tier: 'common',
+            aiState: 'idle',
+            aggroRadius: 0,
+            resolved: false,
+          },
+        ],
+      },
+      stats: { ...base.stats, pactsAttempted: 1, pactsSucceeded: 1 },
+      codex: {
+        ...base.codex,
+        entries: {
+          ...base.codex.entries,
+          wild_seal_01: {
+            speciesId: 'wild_seal_01',
+            seenCount: 1,
+            pactedCount: 1,
+            discoveredAffixes: [],
+          },
+        },
+      },
+    };
+
+    // Guided safe pass (step <= 36) MUST detour around encounter ('up' or 'down', NOT 'right' into encounter)
+    const guidedSafe1 = selectExploreStepInput(corridorFloor, 'guided_pact_and_switch', 1);
+    const guidedSafe2 = selectExploreStepInput(corridorFloor, 'guided_pact_and_switch', 1);
+    expect(guidedSafe1).toEqual(guidedSafe2);
+    expect(guidedSafe1.input.type).toBe('move');
+    if (guidedSafe1.input.type === 'move') {
+      expect(guidedSafe1.input.dir).not.toBe('right');
+    }
+
+    // Blind_j ignores encounters and takes shortest direct step ('right')
+    const blindDirect = selectExploreStepInput(corridorFloor, 'blind_j', 1);
+    expect(blindDirect.input).toEqual({ type: 'move', dir: 'right' });
+
+    // If encounter blocks the ONLY corridor (rows 0 & 2 are walls), guided falls back to direct route ('right')
+    const walledTiles = tiles.map((_, idx) => {
+      const y = Math.trunc(idx / width);
+      return y === 1 ? ('floor' as const) : ('wall' as const);
+    });
+    const walledState: RunState = {
+      ...corridorFloor,
+      dungeon: { ...corridorFloor.dungeon, tiles: walledTiles },
+    };
+    const guidedFallback = selectExploreStepInput(walledState, 'guided_pact_and_switch', 1);
+    expect(guidedFallback.input).toEqual({ type: 'move', dir: 'right' });
+  });
+
+  it('[P2-5] gates floorDeaths on gameover && deathFloor <= cappedFloor and updates battle-switch flags only after didManualSwitchExecute', () => {
+    const emptyMilestones = {
+      entered_f1: true,
+      first_battle: true,
+      first_skill_cast: true,
+      first_party_switch: false,
+      first_pact_attempted: false,
+      first_pact_succeeded: false,
+      first_relic_claimed: false,
+      f1_cleared_f2_entered: true,
+      f2_cleared_f3_entered: false,
+      f5_victory: false,
+    };
+
+    // 1. Cleared run with stray deathFloor must NEVER increment floorDeaths or topKillers
+    const clearedWithStrayDeath: NoviceRunResult = {
+      archetype: 'guided_pact_and_switch',
+      seed: 1001,
+      maxFloors: 5,
+      cleared: true,
+      gameover: false,
+      timedOut: false,
+      maxFloorReached: 5,
+      deathFloor: 2,
+      deathCause: 'wild_seal_01',
+      killerSpeciesId: 'wild_seal_01',
+      stepsTaken: 200,
+      ticksTaken: 250,
+      battlesWon: 10,
+      relicsCollected: 5,
+      pactsAttempted: 1,
+      pactsSucceeded: 1,
+      milestones: emptyMilestones,
+      finalStateHash: 'aaaaaaaa',
+    };
+    // 2. Timed-out run with stray deathFloor must NEVER increment floorDeaths
+    const timeoutWithStrayDeath: NoviceRunResult = {
+      ...clearedWithStrayDeath,
+      seed: 1002,
+      cleared: false,
+      gameover: false,
+      timedOut: true,
+      maxFloorReached: 3,
+      deathFloor: 3,
+      finalStateHash: 'bbbbbbbb',
+    };
+    // 3. Gameover run with deathFloor > maxFloorReached (cappedFloor) must NOT increment unentered floorDeaths
+    const gameoverOutOfRangeDeath: NoviceRunResult = {
+      ...clearedWithStrayDeath,
+      seed: 1003,
+      cleared: false,
+      gameover: true,
+      timedOut: false,
+      maxFloorReached: 2,
+      deathFloor: 4,
+      finalStateHash: 'cccccccc',
+    };
+    // 4. Genuine gameover run on Floor 2 (<= maxFloorReached 2) MUST increment floorDeaths[2]
+    const genuineGameoverF2: NoviceRunResult = {
+      ...clearedWithStrayDeath,
+      seed: 1004,
+      cleared: false,
+      gameover: true,
+      timedOut: false,
+      maxFloorReached: 2,
+      deathFloor: 2,
+      killerSpeciesId: 'ember_brazier',
+      finalStateHash: 'dddddddd',
+    };
+
+    const agg = aggregateArchetypeMetrics(
+      'guided_pact_and_switch',
+      [
+        clearedWithStrayDeath,
+        timeoutWithStrayDeath,
+        gameoverOutOfRangeDeath,
+        genuineGameoverF2,
+      ],
+      5,
+    );
+    expect(agg.deathsByFloor.find((d) => d.floor === 2)?.deaths).toBe(1);
+    expect(agg.deathsByFloor.find((d) => d.floor === 2)?.topKillers.map((k) => k.speciesId)).toEqual([
+      'ember_brazier',
+    ]);
+    expect(agg.deathsByFloor.find((d) => d.floor === 3)?.deaths).toBe(0);
+    expect(agg.deathsByFloor.find((d) => d.floor === 4)?.deaths).toBe(0);
+
+    // Battle-switch tracking flags must NOT be mutated on failed/pre-KO/ignored switch attempts
+    const initialTracking = {
+      switchedInCurrentBattle: false,
+      switchedForPactInBattle: false,
+      lastStalemateSwitchTurn: -100,
+    };
+    const pactStalemateSwitchDecision = {
+      isManualSwitch: true,
+      didPactSwitch: true,
+      didStalemateSwitch: true,
+    };
+    const preKoSwitchEvents: readonly SimEvent[] = [
+      {
+        type: 'attack_resolved',
+        actorUid: 'enemy_1',
+        targetUid: 'beast_0',
+        skillId: 'enemy_strike',
+        damage: 99,
+        relation: 'neutral',
+        isCrit: false,
+        blockedByShield: 0,
+      },
+      { type: 'unit_fainted', uid: 'beast_0', side: 'player' },
+      { type: 'active_switched', fromIndex: 0, toIndex: 1 },
+    ];
+    const ignoredSwitchEvents: readonly SimEvent[] = [
+      { type: 'action_ignored', inputType: 'switch_active', reason: 'member_fainted' },
+    ];
+    const executedSwitchEvents: readonly SimEvent[] = [
+      { type: 'active_switched', fromIndex: 0, toIndex: 1 },
+    ];
+
+    // Failed pre-KO auto-promotion switch must leave all 3 tracking flags untouched
+    const afterPreKo = applyBattleSwitchTrackingUpdate(
+      initialTracking,
+      pactStalemateSwitchDecision,
+      9,
+      didManualSwitchExecute(preKoSwitchEvents, 0, 1, 'beast_0'),
+    );
+    expect(afterPreKo).toEqual(initialTracking);
+
+    // Rejected pre-turn action_ignored switch must leave all 3 tracking flags untouched
+    const afterIgnored = applyBattleSwitchTrackingUpdate(
+      initialTracking,
+      pactStalemateSwitchDecision,
+      9,
+      didManualSwitchExecute(ignoredSwitchEvents, 0, 1, 'beast_0'),
+    );
+    expect(afterIgnored).toEqual(initialTracking);
+
+    // Genuine executed manual switch MUST update tracking flags
+    const afterExecuted = applyBattleSwitchTrackingUpdate(
+      initialTracking,
+      pactStalemateSwitchDecision,
+      9,
+      didManualSwitchExecute(executedSwitchEvents, 0, 1, 'beast_0'),
+    );
+    expect(afterExecuted).toEqual({
+      switchedInCurrentBattle: true,
+      switchedForPactInBattle: true,
+      lastStalemateSwitchTurn: 9,
+    });
+
+    // Source invariant: simulateNoviceRun must NOT mutate battle-switch flags before step()
+    const source = fs.readFileSync(path.resolve(WORKTREE_ROOT, BENCH_SCRIPT_REL), 'utf8');
+    const stepCallIdx = source.indexOf('let nextState = step(state, nextInput, CONTENT_PACK);');
+    expect(stepCallIdx).toBeGreaterThan(-1);
+    const beforeStepSlice = source.slice(
+      source.indexOf('const decision = chooseBattleDecision('),
+      stepCallIdx,
+    );
+    expect(beforeStepSlice).not.toContain('switchedInCurrentBattle = true');
+    expect(beforeStepSlice).not.toContain('switchedForPactInBattle = true');
+    expect(beforeStepSlice).not.toContain('lastStalemateSwitchTurn = state.battle.turn');
+    expect(beforeStepSlice).not.toContain('applyBattleSwitchTrackingUpdate');
   });
 });

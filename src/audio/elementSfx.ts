@@ -493,7 +493,11 @@ export class CombatBurstLimiter {
   }
 
   public pruneAfter(cutoffSec: number): void {
-    if (Number.isNaN(cutoffSec) || cutoffSec === Number.POSITIVE_INFINITY) {
+    if (
+      typeof cutoffSec !== 'number' ||
+      Number.isNaN(cutoffSec) ||
+      cutoffSec === Number.POSITIVE_INFINITY
+    ) {
       return;
     }
     if (cutoffSec < 0) {

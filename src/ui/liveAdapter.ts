@@ -9739,6 +9739,67 @@ export function formatSecretRoomWhisperFromEvents(
   return formatSecretRoomEventWhisper(target, prefix, resolveRelicName);
 }
 
+function summarizeFloorDescentRecovery(
+  state: RunState,
+  descendEvent: Extract<SimEvent, { readonly type: 'floor_descended' }>,
+): { readonly revivedCount: number; readonly healedCount: number } {
+  const lastEvents = Array.isArray(state.lastEvents) ? state.lastEvents : [];
+  const safeMembers =
+    isRecord(state.party) && Array.isArray(state.party.members) ? state.party.members : [];
+  if (lastEvents.length === 0 || safeMembers.length === 0) {
+    return { revivedCount: 0, healedCount: 0 };
+  }
+  const partyUids = new Set<string>();
+  for (let i = 0; i < safeMembers.length; i += 1) {
+    const member = safeMembers[i];
+    if (isRecord(member) && typeof member.uid === 'string' && member.uid.length > 0) {
+      partyUids.add(member.uid);
+    }
+  }
+  if (partyUids.size === 0) {
+    return { revivedCount: 0, healedCount: 0 };
+  }
+  const descendIndex = lastEvents.lastIndexOf(descendEvent);
+  const endIndex = descendIndex >= 0 ? descendIndex : lastEvents.length;
+  const revivedUids = new Set<string>();
+  const healedUids = new Set<string>();
+  for (let i = endIndex - 1; i >= 0; i -= 1) {
+    const item = lastEvents[i];
+    if (!isRecord(item)) {
+      continue;
+    }
+    if (item.type !== 'heal_resolved') {
+      break;
+    }
+    const targetUid = item.targetUid;
+    if (typeof targetUid !== 'string' || !partyUids.has(targetUid)) {
+      continue;
+    }
+    const amount = item.amount;
+    const resultingHp = item.resultingHp;
+    if (
+      typeof amount !== 'number' ||
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      typeof resultingHp !== 'number' ||
+      !Number.isFinite(resultingHp) ||
+      resultingHp <= 0
+    ) {
+      continue;
+    }
+    if (resultingHp === amount) {
+      revivedUids.add(targetUid);
+      healedUids.delete(targetUid);
+    } else if (resultingHp > amount && !revivedUids.has(targetUid)) {
+      healedUids.add(targetUid);
+    }
+  }
+  return {
+    revivedCount: revivedUids.size,
+    healedCount: healedUids.size,
+  };
+}
+
 function formatWhisperForEvent(
   ev: SimEvent,
   state: RunState,
@@ -10348,8 +10409,25 @@ function formatWhisperForEvent(
       }
       return `${prefix}蚀潮涌漫 · ${actorName} 1 血保底未损`;
     }
-    case 'floor_descended':
-      return `${prefix}沿石阶下探至第 ${ev.floor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
+    case 'floor_descended': {
+      const safeFloor =
+        typeof ev.floor === 'number' && Number.isFinite(ev.floor)
+          ? Math.max(1, Math.floor(ev.floor))
+          : Math.max(1, safeNonNegInt(state.floor, 1));
+      const { revivedCount, healedCount } = summarizeFloorDescentRecovery(state, ev);
+      if (revivedCount > 0 || healedCount > 0) {
+        const bossTag = ev.isBossFloor ? '（镇庭首领层）' : '';
+        const sep = bossTag.length > 0 ? '· ' : ' · ';
+        const recoveryClause =
+          revivedCount > 0 && healedCount > 0
+            ? `${revivedCount}只复苏、${healedCount}只回血`
+            : revivedCount > 0
+              ? `${revivedCount}只阵亡同伴复苏`
+              : `${healedCount}只同伴休整回血`;
+        return `${prefix}已下探至 ${safeFloor}F${bossTag}${sep}${recoveryClause}`;
+      }
+      return `${prefix}沿石阶下探至第 ${safeFloor} 层${ev.isBossFloor ? '（镇庭首领层）' : ''}`;
+    }
     case 'fled':
       return ev.succeeded
         ? `${prefix}撤退脱战（本层敌意 +${ev.hostilityDelta}）`
@@ -12479,6 +12557,7 @@ function projectBattle(
     enemyIntents,
     turnOrder,
     livingFoeCount,
+    ...(selectedLivingEnemy !== null ? { hasExplicitTarget: true } : {}),
     activeSkills: activeAlly?.skills ?? [],
     ...(bossStage !== undefined ? { bossStage } : {}),
   };
@@ -12931,22 +13010,25 @@ export function buildDefeatPostmortemTip(input: DefeatPostmortemInput): string |
   // Case 2: Never attempted a pact during the run
   if (pactsAttempted === 0) {
     if (Array.isArray(input.partySpeciesIds)) {
-      const cleanParty: string[] = [];
+      let hasAnyValidMember = false;
+      let mossIdx = -1;
       for (let i = 0; i < input.partySpeciesIds.length; i += 1) {
         const rawId = input.partySpeciesIds[i];
         if (typeof rawId === 'string') {
           const trimmed = rawId.trim();
           if (trimmed.length > 0) {
-            cleanParty.push(trimmed);
+            hasAnyValidMember = true;
+            if (mossIdx === -1 && trimmed === 'corrode_moss') {
+              mossIdx = i;
+            }
           }
         }
       }
-      if (cleanParty.length > 0) {
-        const mossIdx = cleanParty.indexOf('corrode_moss');
+      if (hasAnyValidMember) {
         if (mossIdx === 0) {
           return '复盘：本局尚未尝试结契。下局可由 [1]「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
         }
-        if (mossIdx > 0 && mossIdx < 3) {
+        if (mossIdx === 1 || mossIdx === 2) {
           return `复盘：本局尚未尝试结契。下局遇敌可先按 [${mossIdx + 1}] 切「苔蚀兽」施放「冷苔润契」叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。`;
         }
         return '复盘：本局尚未尝试结契。下局可先用挂弱技叠虚弱（每层 +8%），再按 [P] 结契壮大兽谱。';
@@ -12990,8 +13072,10 @@ function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: stri
   const battleGameover = hadBattleGameoverEvent(state.lastEvents);
   const isStatusCause = Object.prototype.hasOwnProperty.call(STATUS_DEATH_CAUSE_LABELS, rawDeathCause);
   const isUnattributedCause = rawDeathCause.length === 0 || rawDeathCause === 'party_defeated';
+  let hasAdjacentBoss = false;
+  let hasAdjacentNonBoss = false;
   for (const enc of dungeon.encounters) {
-    if (!isRecord(enc) || enc.resolved || enc.tier !== 'boss') {
+    if (!isRecord(enc) || enc.resolved) {
       continue;
     }
     const ex = enc.pos?.x;
@@ -13002,12 +13086,22 @@ function hasAdjacentUnresolvedBossEncounter(state: RunState, rawDeathCause: stri
     if (Math.abs(ex - px) + Math.abs(ey - py) > 1) {
       continue;
     }
-    const causeMatchesBoss = rawDeathCause.length > 0 && enc.speciesId === rawDeathCause;
-    if (causeMatchesBoss || isStatusCause || (battleGameover && isUnattributedCause)) {
-      return true;
+    if (enc.tier === 'boss') {
+      hasAdjacentBoss = true;
+      const causeMatchesBoss = rawDeathCause.length > 0 && enc.speciesId === rawDeathCause;
+      if (causeMatchesBoss) {
+        return true;
+      }
+    } else {
+      hasAdjacentNonBoss = true;
     }
   }
-  return false;
+  return (
+    hasAdjacentBoss &&
+    battleGameover &&
+    !hasAdjacentNonBoss &&
+    (isStatusCause || isUnattributedCause)
+  );
 }
 
 function detectWasBossDefeat(
@@ -13059,15 +13153,8 @@ function detectWasBossDefeat(
         continue;
       }
       if (enc.tier === 'boss') {
-        if (enc.speciesId === rawDeathCause) {
-          if (px === null || py === null) {
-            hasMatchingUnresolvedBoss = true;
-          } else if (
-            isFinitePoint(enc.pos) &&
-            Math.abs(enc.pos.x - px) + Math.abs(enc.pos.y - py) <= 1
-          ) {
-            hasMatchingUnresolvedBoss = true;
-          }
+        if (enc.speciesId === rawDeathCause && (px === null || py === null)) {
+          hasMatchingUnresolvedBoss = true;
         }
         continue;
       }
@@ -13375,7 +13462,8 @@ function projectSettlement(
   let relicsCollected = 0;
   if (Array.isArray(state.relics)) {
     for (let i = 0; i < state.relics.length; i += 1) {
-      if (isRecord(state.relics[i])) {
+      const relic = state.relics[i];
+      if (isRecord(relic) && typeof relic.id === 'string' && relic.id.trim().length > 0) {
         relicsCollected += 1;
       }
     }
@@ -13385,12 +13473,9 @@ function projectSettlement(
   const partySpeciesIds: string[] = [];
   for (let i = 0; i < rawPartyMembers.length; i += 1) {
     const member = rawPartyMembers[i];
-    if (isRecord(member) && typeof member.speciesId === 'string') {
-      const sid = member.speciesId.trim();
-      if (sid.length > 0) {
-        partySpeciesIds.push(sid);
-      }
-    }
+    const sid =
+      isRecord(member) && typeof member.speciesId === 'string' ? member.speciesId.trim() : '';
+    partySpeciesIds.push(sid);
   }
   const battlesWon = safeNonNegInt(rawStats !== null ? rawStats.battlesWon : 0, 0);
   const pactsSucceeded = safeNonNegInt(rawStats !== null ? rawStats.pactsSucceeded : 0, 0);

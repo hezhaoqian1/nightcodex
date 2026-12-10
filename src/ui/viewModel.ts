@@ -526,6 +526,7 @@ export interface BattleView {
   readonly activeSkills?: readonly SkillSlotView[];
   readonly selectedTargetName?: string | null;
   readonly selectedTargetRow?: RowPosition | null;
+  readonly hasExplicitTarget?: boolean;
   readonly livingFoeCount?: number;
   readonly bossStage?: BossStageHudView;
 }

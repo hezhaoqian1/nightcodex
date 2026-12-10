@@ -25,6 +25,12 @@ import { hashMinimapCells, mountHud } from '../src/ui/hud';
 import { projectRunStateToViewModel } from '../src/ui/liveAdapter';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
 import { mountVaultOfferModal } from '../src/ui/vaultOfferModal';
+import {
+  auditStylesCssRedlines,
+  checkCssBraceBalance,
+  checkStrippedCssBraceBalance,
+  stripCssCommentsAndStrings,
+} from './helpers/stylesCssRedlines';
 import type {
   CodexEntryView,
   CodexView,
@@ -495,124 +501,214 @@ afterEach(() => {
 // 1. [ONB-AUD-6] & [ONB-AUD-7] Weakened Test Hardening Verification
 // =============================================================================
 
-function collectCssFloorAndRedlineViolations(css: string): readonly string[] {
-  const violations: string[] = [];
-  const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  const validTokens = new Set<string>();
-
-  for (const m of cssNoComments.matchAll(
-    /(?:^|[;{])\s*(--nc-fs-[a-z0-9-]+)\s*:\s*([^;}\r\n]+)/gi,
-  )) {
-    const token = m[1]!;
-    const rawVal = m[2]!.replace(/\s*!important\s*$/i, '').trim();
-    const lit = /^([0-9]*\.?[0-9]+)(px|rem)$/i.exec(rawVal);
-    if (!lit) {
-      violations.push(`non-px/rem token ${token}: ${rawVal}`);
-      continue;
-    }
-    const num = Number(lit[1]);
-    const unit = lit[2]!.toLowerCase();
-    if ((unit === 'px' && num < 12) || (unit === 'rem' && num < 0.75)) {
-      violations.push(`sub-floor token ${token}: ${rawVal}`);
-      continue;
-    }
-    validTokens.add(token);
-  }
-
-  const checkSizeExpr = (expr: string, label: string): void => {
-    const val = expr.replace(/\s*!important\s*$/i, '').trim();
-    const lit = /^([0-9]*\.?[0-9]+)(px|rem)$/i.exec(val);
-    if (lit) {
-      const num = Number(lit[1]);
-      const unit = lit[2]!.toLowerCase();
-      if ((unit === 'px' && num < 12) || (unit === 'rem' && num < 0.75)) {
-        violations.push(`sub-floor ${label}: ${val}`);
-      }
-      return;
-    }
-    const varM = /^var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([0-9]*\.?[0-9]+)(px|rem))?\s*\)$/i.exec(val);
-    if (!varM) {
-      violations.push(`unsupported ${label}: ${val}`);
-      return;
-    }
-    if (!validTokens.has(varM[1]!)) {
-      violations.push(`unchecked token in ${label}: ${val}`);
-    }
-    if (varM[2] && varM[3]) {
-      const num = Number(varM[2]);
-      const unit = varM[3].toLowerCase();
-      if ((unit === 'px' && num < 12) || (unit === 'rem' && num < 0.75)) {
-        violations.push(`sub-floor fallback in ${label}: ${val}`);
-      }
-    }
-  };
-
-  for (const m of cssNoComments.matchAll(/(?:^|[;{])\s*font-size\s*:\s*([^;}\r\n]+)/gi)) {
-    checkSizeExpr(m[1]!, 'font-size');
-  }
-
-  const fontPrefixRe =
-    /^(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]\d{0,2}|1000|ultra-condensed|extra-condensed|condensed|semi-condensed|semi-expanded|expanded|extra-expanded|ultra-expanded)$/i;
-  for (const m of cssNoComments.matchAll(/(?:^|[;{])\s*font\s*:\s*([^;}\r\n]+)/gi)) {
-    const rawVal = m[1]!.replace(/\s*!important\s*$/i, '').trim();
-    if (/^(?:inherit|initial|unset|revert|revert-layer)$/i.test(rawVal)) {
-      continue;
-    }
-    const tokens =
-      rawVal.match(/(?:var\([^)]*\)|calc\([^)]*\)|clamp\([^)]*\)|"[^"]*"|'[^']*'|\S+)/gi) ?? [];
-    let idx = 0;
-    while (idx < tokens.length && fontPrefixRe.test(tokens[idx]!)) {
-      idx += 1;
-    }
-    const sizeToken = (tokens[idx] ?? '').split('/')[0] ?? '';
-    checkSizeExpr(sizeToken, 'font shorthand');
-  }
-
-  for (const m of cssNoComments.matchAll(
-    /#(?:000(?:[0f])?|fff(?:[0f])?|000000(?:ff)?|ffffff(?:ff)?)\b/gi,
-  )) {
-    violations.push(`pure black/white hex: ${m[0]}`);
-  }
-
-  for (const m of cssNoComments.matchAll(/\bblur\s*\(/gi)) {
-    violations.push(`forbidden blur(): ${m[0]}`);
-  }
-
-  return violations;
-}
-
 describe('ONB-AUD-6 / ONB-AUD-7: r65-c weakened assertion hardening', () => {
-  it('[ONB-AUD-6 / #11] behaviorally validates CSS >=12px floor, font shorthand, @media --nc-fs-* tokens, pure black/white hex, and blur() on src/ui/styles.css', () => {
+  it('[ONB-AUD-6 / #11 / P1-3] enforces single shared stylesCssRedlines helper in r65-c and validates src/ui/styles.css >=12px floor & redlines', () => {
+    // [P1-3] r65-c must share tests/helpers/stylesCssRedlines.ts rather than keeping a duplicate auditor
+    const r65cSrc = readWorkspaceFile('tests/r65-c-defensive-and-ux-polish.test.ts');
+    expect(r65cSrc).toMatch(/from\s+['"]\.\/helpers\/stylesCssRedlines['"]/);
+    expect(r65cSrc).toContain('auditStylesCssRedlines(');
+    expect(r65cSrc).not.toMatch(/\bfunction\s+auditStylesCssRedlines\s*\(/);
+
     // 1. Real src/ui/styles.css passes every strict CSS redline check with 0 violations
     const css = readWorkspaceFile('src/ui/styles.css');
-    expect(collectCssFloorAndRedlineViolations(css)).toEqual([]);
+    expect(auditStylesCssRedlines(css).violations).toEqual([]);
 
     // 2. Behavioral negative checks prove each bypass vector is actively rejected
     expect(
-      collectCssFloorAndRedlineViolations('.a { font: 600 10px/1.2 sans-serif; }').length,
+      auditStylesCssRedlines('.a { font: 600 10px/1.2 sans-serif; }').violations.length,
     ).toBeGreaterThan(0);
     expect(
-      collectCssFloorAndRedlineViolations(
+      auditStylesCssRedlines(
         ':root { --nc-fs-xs: 12px; } @media (max-width: 900px) { :root { --nc-fs-xs: 0.6em; } }',
-      ).length,
+      ).violations.length,
     ).toBeGreaterThan(0);
     expect(
-      collectCssFloorAndRedlineViolations(
+      auditStylesCssRedlines(
         ':root { --nc-fs-xs: 12px; } @media (max-width: 900px) { :root { --nc-fs-xs: 10px; } }',
-      ).length,
+      ).violations.length,
     ).toBeGreaterThan(0);
-    for (const hex of ['#000', '#fff', '#0000', '#ffff', '#000000', '#ffffff', '#000000ff', '#ffffffff']) {
+    expect(
+      auditStylesCssRedlines('.a { filter: blur(4px); }').violations.length,
+    ).toBeGreaterThan(0);
+    expect(
+      auditStylesCssRedlines('.a { backdrop-filter: saturate(1.1) blur (6px); }').violations.length,
+    ).toBeGreaterThan(0);
+  });
+
+  it('[P2-3] catches symmetric 3/4/6/8-digit pure black/white hex & rgb/rgba, comment/string-stripped brace balance, and root font-size <16px while passing src/ui/styles.css', () => {
+    const css = readWorkspaceFile('src/ui/styles.css');
+    expect(checkCssBraceBalance(css).balanced).toBe(true);
+    expect(auditStylesCssRedlines(css).violations).toEqual([]);
+
+    // 1. Symmetric 3/4/6/8-digit pure black/white hex (including #00000000, #ffffff00, #0008, #fff8)
+    for (const hex of [
+      '#000',
+      '#fff',
+      '#0000',
+      '#fff0',
+      '#000f',
+      '#ffff',
+      '#0008',
+      '#fff8',
+      '#000000',
+      '#ffffff',
+      '#00000000',
+      '#ffffff00',
+      '#000000ff',
+      '#ffffffff',
+      '#00000080',
+      '#ffffff80',
+    ]) {
       expect(
-        collectCssFloorAndRedlineViolations(`.a { color: ${hex}; }`).length,
+        auditStylesCssRedlines(`.a { color: ${hex}; }`).violations.length,
         `expected ${hex} rejected`,
       ).toBeGreaterThan(0);
     }
+
+    // 2. Pure black/white rgb(...) and rgba(...) (comma, CSS Color 4 space/slash, and percentage syntax)
+    for (const badRgb of [
+      'rgb(0, 0, 0)',
+      'rgb(255, 255, 255)',
+      'rgba(0, 0, 0, 0.45)',
+      'rgba(255, 255, 255, 0.85)',
+      'rgb(0 0 0 / 0.5)',
+      'rgb(255 255 255 / 1)',
+      'rgb(0%, 0%, 0%)',
+      'rgb(100%, 100%, 100%)',
+    ]) {
+      expect(
+        auditStylesCssRedlines(`.a { color: ${badRgb}; }`).violations.length,
+        `expected ${badRgb} rejected`,
+      ).toBeGreaterThan(0);
+    }
+    // Non-pure colors must remain accepted
     expect(
-      collectCssFloorAndRedlineViolations('.a { filter: blur(4px); }').length,
-    ).toBeGreaterThan(0);
+      auditStylesCssRedlines(
+        '.a { color: #fff5e6; background: #000123; border-color: rgba(11, 15, 26, 0.72); }',
+      ).violations,
+    ).toEqual([]);
+
+    // 3. Brace balancing on comment-and-string-stripped CSS
+    const commentStringCss = '.a::before { content: "}"; } /* { unbalanced in comment */';
+    expect(stripCssCommentsAndStrings(commentStringCss)).not.toContain('unbalanced');
+    expect(checkCssBraceBalance(commentStringCss).balanced).toBe(true);
+    expect(auditStylesCssRedlines(commentStringCss).violations).toEqual([]);
     expect(
-      collectCssFloorAndRedlineViolations('.a { backdrop-filter: saturate(1.1) blur (6px); }').length,
+      auditStylesCssRedlines('.a::before { content: "/*"; } .b { color: #e2a44f; }').violations,
+    ).toEqual([]);
+    expect(checkCssBraceBalance('.a { color: #e2a44f;').balanced).toBe(false);
+    expect(
+      auditStylesCssRedlines('.a { color: #e2a44f;').violations.length,
     ).toBeGreaterThan(0);
+    expect(checkCssBraceBalance('.a { color: #e2a44f; } }').balanced).toBe(false);
+    expect(
+      auditStylesCssRedlines('.a { color: #e2a44f; } }').violations.length,
+    ).toBeGreaterThan(0);
+
+    // 4. Root font-size floor (>= 16px / >= 100% / >= 1rem) so 0.75rem stays >= 12px
+    for (const badRoot of [
+      'html { font-size: 14px; } .a { font-size: 0.75rem; }',
+      ':root { font-size: 12px; }',
+      ':root { font-size: 62.5%; }',
+      'html { font-size: 0.875rem; }',
+      '@media (max-width: 900px) { :root { font-size: 14px; } }',
+      'html { font: 12px/1.4 sans-serif; }',
+      ':root { --nc-fs-base: 14px; font-size: var(--nc-fs-base); }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(badRoot).violations.length,
+        `expected root font-size violation for: ${badRoot}`,
+      ).toBeGreaterThan(0);
+    }
+    expect(
+      auditStylesCssRedlines('html { font-size: 16px; } .a { font-size: 0.75rem; }').violations,
+    ).toEqual([]);
+    expect(
+      auditStylesCssRedlines(':root { font-size: 100%; } .a { font-size: 0.75rem; }').violations,
+    ).toEqual([]);
+  });
+
+  it('[164566cc P1-4 / P2-2] catches :is/:where/:matches root selectors, nested @media/@supports in root rules, and case-sensitive --* mismatches, while using single-strip brace checks', () => {
+    const css = readWorkspaceFile('src/ui/styles.css');
+    expect(auditStylesCssRedlines(css).violations).toEqual([]);
+
+    // 1. Root <16px bypass #1: :is() / :where() / :matches() selectors targeting html or :root
+    for (const badPseudoRoot of [
+      ':is(:root) { font-size: 12px; }',
+      ':where(html) { font-size: 12px; }',
+      ':is(html, body) { font-size: 12px; }',
+      ':matches(:root, body) { font-size: 14px; }',
+      ':where(:is(html.dark), .card) { font-size: 12px; }',
+      'html:is(.dark) { font-size: 14px; }',
+      ':root:where(.dark) { font-size: 12px; }',
+      ':is(:root) { font: 600 14px/1.2 sans-serif; }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(badPseudoRoot).violations.length,
+        `expected root pseudo-selector violation for: ${badPseudoRoot}`,
+      ).toBeGreaterThan(0);
+    }
+    // Non-root descendant / :not(:root) / valid >=16px pseudo-root selectors remain accepted
+    for (const okPseudoRoot of [
+      ':is(html, body) .child { font-size: 12px; }',
+      'div:not(:root) { font-size: 12px; }',
+      ':is(:root) { font-size: 16px; }',
+      ':where(html) { font-size: 100%; }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(okPseudoRoot).violations,
+        `expected clean pass for: ${okPseudoRoot}`,
+      ).toEqual([]);
+    }
+
+    // 2. Root <16px bypass #2: nested @media / @supports inside html or :root rules
+    for (const badNestedRoot of [
+      'html { @media (max-width: 900px) { font-size: 14px; } }',
+      ':root { @supports (display: grid) { font-size: 12px; } }',
+      'html { @media (max-width: 900px) { @supports (display: grid) { font-size: 14px; } } }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(badNestedRoot).violations.length,
+        `expected nested @media/@supports root violation for: ${badNestedRoot}`,
+      ).toBeGreaterThan(0);
+    }
+    // Nested non-root child or valid >=16px nested root rule remain accepted
+    expect(
+      auditStylesCssRedlines('html { @media (max-width: 900px) { .child { font-size: 12px; } } }')
+        .violations,
+    ).toEqual([]);
+    expect(
+      auditStylesCssRedlines('html { @media (max-width: 900px) { font-size: 16px; } }').violations,
+    ).toEqual([]);
+
+    // 3. Case-sensitive CSS custom properties (--*): mismatched case must NOT resolve to a lowercase token
+    for (const badCaseVar of [
+      ':root { --nc-fs-xs: 12px; } .a { font-size: var(--NC-FS-XS); }',
+      ':root { --NC-FS-XS: 12px; } .a { font-size: var(--nc-fs-xs); }',
+      ':root { --nc-fs-base: 16px; } html { font-size: var(--NC-FS-BASE); }',
+    ]) {
+      expect(
+        auditStylesCssRedlines(badCaseVar).violations.length,
+        `expected case-sensitive custom-property violation for: ${badCaseVar}`,
+      ).toBeGreaterThan(0);
+    }
+    // Standard CSS property names remain case-insensitive while exact-case custom properties pass
+    expect(
+      auditStylesCssRedlines(':root { --nc-fs-xs: 12px; } .a { FONT-SIZE: var(--nc-fs-xs); }')
+        .violations,
+    ).toEqual([]);
+
+    // 4. [P2-2] Single-strip CSS reuse in stylesCssRedlines.ts and r65-c
+    const strippedRealCss = stripCssCommentsAndStrings(css);
+    expect(checkStrippedCssBraceBalance(strippedRealCss).balanced).toBe(true);
+    expect(auditStylesCssRedlines(css, strippedRealCss).violations).toEqual([]);
+    expect(checkStrippedCssBraceBalance('.a { color: #e2a44f;').balanced).toBe(false);
+    expect(checkStrippedCssBraceBalance('.a { color: #e2a44f; } }').balanced).toBe(false);
+    const helperSrc = readWorkspaceFile('tests/helpers/stylesCssRedlines.ts');
+    expect(helperSrc).toContain('export function checkStrippedCssBraceBalance(');
+    expect(helperSrc).not.toMatch(/auditStylesCssRedlines[\s\S]*checkCssBraceBalance\(/);
+    const r65cSrc = readWorkspaceFile('tests/r65-c-defensive-and-ux-polish.test.ts');
+    expect(r65cSrc).toContain('checkStrippedCssBraceBalance(strippedCss)');
   });
 
   it('[ONB-AUD-7] r65-c liveAdapter test asserts exploreVm.latestEventLine and protoVm.latestEventLine unconditionally', () => {
@@ -1339,7 +1435,8 @@ describe('Audit c7395be7 #5: hud.ts non-string fields, null breakdown, huge mini
         }),
       ).not.toThrow();
 
-      // Fractional minimap cell coordinates { x: 1.5, y: 2.5 } must NOT throw or draw a stray half-tile
+      // Fractional minimap cell coordinates { x: 1.5, y: 1.5 } must NOT throw, draw a stray half-tile,
+      // or collide with { x: 1, y: 1 } when marker/fog/walkable are identical ([P1-1] cache-collision guard)
       const minimapCanvas = activeDom.host.findByClass('nc-minimap-canvas')!;
       expect(minimapCanvas).not.toBeNull();
       minimapCanvas.fillRectCalls.length = 0;
@@ -1352,7 +1449,7 @@ describe('Audit c7395be7 #5: hud.ts non-string fields, null breakdown, huge mini
             width: 8,
             height: 8,
             cells: [
-              { x: 1.5, y: 2.5, walkable: true, fog: 'visible', marker: 'relic', hasLantern: false },
+              { x: 1.5, y: 1.5, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
             ],
           },
         }),
@@ -1361,7 +1458,8 @@ describe('Audit c7395be7 #5: hud.ts non-string fields, null breakdown, huge mini
       // Only the 1 background fillRect(0, 0, minimapW, minimapH) should be drawn; the fractional cell must be skipped
       expect(minimapCanvas.fillRectCalls.length).toBe(1);
 
-      // Control check: a valid integer cell { x: 1, y: 2 } IS drawn normally (background + 1 cell)
+      // Control check: a valid integer cell { x: 1, y: 1 } with IDENTICAL flags MUST NOT collide with { x: 1.5, y: 1.5 }
+      // and IS drawn normally (background + 1 cell)
       minimapCanvas.fillRectCalls.length = 0;
       hud.update({
         ...baseExplore,
@@ -1370,11 +1468,183 @@ describe('Audit c7395be7 #5: hud.ts non-string fields, null breakdown, huge mini
           width: 8,
           height: 8,
           cells: [
-            { x: 1, y: 2, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+            { x: 1, y: 1, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
           ],
         },
       });
       expect(minimapCanvas.fillRectCalls.length).toBe(2);
+
+      // Direct hashMinimapCells parity: non-object, fractional, negative, OOB cells match empty hash; no & 255 aliasing
+      const emptyHash = hashMinimapCells([], 8, 8);
+      expect(
+        hashMinimapCells(
+          [
+            null as unknown as MinimapCellView,
+            42 as unknown as MinimapCellView,
+            { x: 1.5, y: 1.5, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+            { x: -1, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+            { x: 8, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+            { x: 0, y: 8, walkable: true, fog: 'visible', marker: 'none', hasLantern: false },
+          ],
+          8,
+          8,
+        ),
+      ).toBe(emptyHash);
+      expect(
+        hashMinimapCells(
+          [{ x: 1, y: 1, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          8,
+          8,
+        ),
+      ).not.toBe(emptyHash);
+      // No & 255 aliasing on valid coordinates within larger bounded grids (300 x 2 = 600 <= MAX_MINIMAP_CELLS)
+      expect(
+        hashMinimapCells(
+          [{ x: 1, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          300,
+          2,
+        ),
+      ).not.toBe(
+        hashMinimapCells(
+          [{ x: 257, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          300,
+          2,
+        ),
+      );
+      // Bounded 16+16-bit boundary coords: max valid index 65535 on 65536x1 and 1x65536 never aliases with 0
+      expect(
+        hashMinimapCells(
+          [{ x: 65535, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          65536,
+          1,
+        ),
+      ).not.toBe(
+        hashMinimapCells(
+          [{ x: 0, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          65536,
+          1,
+        ),
+      );
+      expect(
+        hashMinimapCells(
+          [{ x: 0, y: 65535, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          1,
+          65536,
+        ),
+      ).not.toBe(
+        hashMinimapCells(
+          [{ x: 0, y: 0, walkable: true, fog: 'visible', marker: 'none', hasLantern: false }],
+          1,
+          65536,
+        ),
+      );
+      // Bounded 16+16-bit fast path present in hud.ts
+      const hudSrc = readWorkspaceFile('src/ui/hud.ts');
+      const hashFnStart = hudSrc.indexOf('export function hashMinimapCells(');
+      const hashFnEnd = hudSrc.indexOf('\nfunction dungeonHasVault(', hashFnStart);
+      expect(hudSrc.slice(hashFnStart, hashFnEnd)).toContain('(c.x << 16) | c.y');
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('[P2-1] sanitizes malformed bondConditionLabel in pact button tooltip and malformed relicToast fields/category in DOM', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onUseSkill: vi.fn(),
+      onAttemptPact: vi.fn(),
+    });
+    try {
+      const baseBattle = createPreviewViewModelSource('battle').getSnapshot();
+      const baseBinding = baseBattle.battle!.binding!;
+      const healthyAlly: UnitView = {
+        ...baseBattle.party[0]!,
+        hp: 40,
+        maxHp: 60,
+        isActive: true,
+      };
+
+      // Non-string / blank bondConditionLabel with conditionMet: false must fall back cleanly
+      for (const badLabel of [123, undefined, null, '   '] as unknown as string[]) {
+        hud.update({
+          ...baseBattle,
+          party: [healthyAlly],
+          battle: {
+            ...baseBattle.battle!,
+            allies: [healthyAlly],
+            binding: {
+              ...baseBinding,
+              conditionMet: false,
+              attemptsRemaining: 2,
+              maxAttempts: 2,
+              bondConditionLabel: badLabel,
+            },
+          },
+        });
+        const pactSlot = activeDom.host.findByClass('nc-pact-slot')!;
+        const pactBtn = pactSlot.children[0]!;
+        expect(pactBtn.title).toContain('请先达成目标结契条件');
+        expect(pactBtn.title).not.toContain('123');
+        expect(pactBtn.title).not.toContain('undefined');
+        expect(pactBtn.title).not.toContain('null');
+        expect(pactBtn.getAttribute('aria-label')).toContain('请先达成目标结契条件');
+        expect(pactBtn.getAttribute('aria-label')).not.toContain('123');
+        expect(pactBtn.getAttribute('aria-description')).toContain('请先达成目标结契条件');
+        expect(pactSlot.title).not.toContain('123');
+        expect(pactSlot.title).not.toContain('undefined');
+        expect(pactSlot.title).not.toContain('null');
+      }
+
+      // Malformed relicToast category & non-string/blank upside/downside must NOT inject classes or leak raw values
+      const baseExplore = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update({
+        ...baseExplore,
+        shrineOffer: null,
+        sanctuaryPrompt: null,
+        pendingVault: null,
+        altarOffer: null,
+        eliteTrialOffer: null,
+        relicToast: {
+          id: 'malformed_toast_1',
+          name: '古镜残片',
+          category: 'evil injected-class' as unknown as RelicView['category'],
+          upside: 123 as unknown as string,
+          downside: undefined as unknown as string,
+          totalRelics: 2,
+        },
+      });
+      const toastEl = activeDom.host.findByClass('nc-relic-toast')!;
+      expect(toastEl.hidden).toBe(false);
+      expect(toastEl.className).toBe('nc-relic-toast nc-panel-frame');
+      expect(toastEl.className).not.toContain('evil');
+      expect(toastEl.className).not.toContain('injected-class');
+      expect(toastEl.textContent).toContain('「古镜残片」');
+      expect(toastEl.textContent).not.toContain('123');
+      expect(toastEl.textContent).not.toContain('undefined');
+      expect(toastEl.textContent).not.toContain('null');
+
+      hud.update({
+        ...baseExplore,
+        shrineOffer: null,
+        sanctuaryPrompt: null,
+        pendingVault: null,
+        altarOffer: null,
+        eliteTrialOffer: null,
+        relicToast: {
+          id: 'malformed_toast_2',
+          name: '青灯遗骨',
+          category: 'toString' as unknown as RelicView['category'],
+          upside: null as unknown as string,
+          downside: '   ',
+          totalRelics: 3,
+        },
+      });
+      expect(toastEl.hidden).toBe(false);
+      expect(toastEl.className).toBe('nc-relic-toast nc-panel-frame');
+      expect(toastEl.textContent).not.toContain('null');
+      expect(toastEl.textContent).not.toContain('undefined');
+      expect(toastEl.textContent).not.toContain('▲ 增益：');
+      expect(toastEl.textContent).not.toContain('▼ 代价：');
     } finally {
       hud.destroy();
     }
@@ -1420,6 +1690,139 @@ describe('Audit c7395be7 #6: codexModal.ts null/undefined open/update & non-stri
 
       // Calling update(undefined) while open must not throw or crash
       expect(() => modal.update(undefined as unknown as CodexView)).not.toThrow();
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('[P2-2] filters primitive/array codex entries, validates finite integer >= 1 minFloor, and guards baseStats: null/primitive', () => {
+    activeDom = installFakeDom();
+    const modal = mountCodexModal(activeDom.host as unknown as HTMLElement, undefined, {
+      persistSkipState: false,
+    });
+    try {
+      const baseCodex = createPreviewViewModelSource('dungeon').getSnapshot().codex;
+      const sampleEntry = baseCodex.entries[0]!;
+
+      // 1. Primitive & array entries in codex.entries + baseStats: null + fractional minFloor: 1.5
+      const badFloorEntry: CodexEntryView = {
+        ...sampleEntry,
+        speciesId: 'p2_2_null_stats_beast',
+        name: '空属残档兽',
+        discovered: true,
+        boundCount: 0,
+        habitatLabel: '',
+        minFloor: 1.5,
+        baseStats: null as unknown as CodexEntryView['baseStats'],
+      };
+
+      expect(() =>
+        modal.open({
+          ...baseCodex,
+          nextTarget: null,
+          entries: [
+            123 as unknown as CodexEntryView,
+            'bad-entry' as unknown as CodexEntryView,
+            true as unknown as CodexEntryView,
+            [] as unknown as CodexEntryView,
+            badFloorEntry,
+          ],
+        }),
+      ).not.toThrow();
+
+      // Only the 1 valid object entry should render a card (zero ghost cards from primitives/arrays)
+      const cards = activeDom.host.findAll((el) => el.dataset.speciesId !== undefined);
+      expect(cards).toHaveLength(1);
+      expect(cards[0]!.dataset.speciesId).toBe('p2_2_null_stats_beast');
+
+      // Guide bar must NOT leak '第 1.5 层' and must fall back cleanly to '深层夜墟'
+      const guideText = activeDom.host.findByClass('nc-codex-guide-text')!;
+      const guideLocateBtn = activeDom.host.findByClass('nc-codex-guide-btn')!;
+      expect(guideText.textContent).not.toContain('1.5');
+      expect(guideText.textContent).toContain('深层夜墟');
+      expect(guideLocateBtn.textContent).not.toContain('1.5');
+      expect(guideLocateBtn.textContent).toContain('深层夜墟');
+
+      // Selecting the entry with baseStats: null must NOT throw TypeError and omits stats grid
+      expect(() => cards[0]!.click()).not.toThrow();
+      expect(activeDom.host.findByClass('nc-codex-stats-grid')).toBeNull();
+
+      // 2. Non-positive / NaN / Infinity minFloor + primitive baseStats also handled safely
+      for (const badMinFloor of [0, -3, Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(() =>
+          modal.update({
+            ...baseCodex,
+            nextTarget: null,
+            entries: [
+              {
+                ...badFloorEntry,
+                speciesId: `p2_2_floor_${String(badMinFloor)}`,
+                minFloor: badMinFloor,
+                baseStats: 42 as unknown as CodexEntryView['baseStats'],
+              },
+            ],
+          }),
+        ).not.toThrow();
+        expect(guideText.textContent).toContain('深层夜墟');
+        expect(guideText.textContent).not.toContain('NaN');
+        expect(guideText.textContent).not.toContain('Infinity');
+        expect(guideText.textContent).not.toContain('-3');
+      }
+
+      // 3. [164566cc P1-2] Updating ONLY minFloor (1.5 -> 3) or ONLY name on the EXACT SAME speciesId
+      // must invalidate computeCodexSignature and refresh the guide bar immediately
+      modal.update({
+        ...baseCodex,
+        nextTarget: null,
+        entries: [badFloorEntry],
+      });
+      expect(guideText.textContent).toContain('深层夜墟');
+      expect(guideText.textContent).toContain('空属残档兽');
+
+      modal.update({
+        ...baseCodex,
+        nextTarget: null,
+        entries: [
+          {
+            ...badFloorEntry,
+            // Exact same speciesId ('p2_2_null_stats_beast'), only minFloor changes: 1.5 -> 3
+            minFloor: 3,
+          },
+        ],
+      });
+      expect(guideText.textContent).toContain('第 3 层');
+      expect(guideText.textContent).not.toContain('深层夜墟');
+      expect(guideLocateBtn.textContent).toContain('第 3 层');
+
+      modal.update({
+        ...baseCodex,
+        nextTarget: null,
+        entries: [
+          {
+            ...badFloorEntry,
+            // Exact same speciesId ('p2_2_null_stats_beast'), only name changes
+            minFloor: 3,
+            name: '更名残档兽',
+          },
+        ],
+      });
+      expect(guideText.textContent).toContain('更名残档兽');
+      expect(guideText.textContent).not.toContain('空属残档兽');
+
+      // 4. Valid integer minFloor >= 1 with array baseStats also renders '第 3 层'
+      modal.update({
+        ...baseCodex,
+        nextTarget: null,
+        entries: [
+          {
+            ...badFloorEntry,
+            speciesId: 'p2_2_valid_floor',
+            minFloor: 3,
+            baseStats: [] as unknown as CodexEntryView['baseStats'],
+          },
+        ],
+      });
+      expect(guideText.textContent).toContain('第 3 层');
     } finally {
       modal.destroy();
     }
@@ -1478,5 +1881,59 @@ describe('Audit c7395be7 #7: baseCampView.ts sparse species/encounters, non-stri
     expect(malformedOpt!.def).toBeGreaterThanOrEqual(0);
     expect(malformedOpt!.spd).toBeGreaterThanOrEqual(1);
     expect(malformedOpt!.roleLabel.length).toBeGreaterThan(0);
+  });
+
+  it('[P1-2] clamps extreme encounter floorMax (1e9) safely to [1, 99] without hanging or OOMing Set', () => {
+    const sampleSpecies = CONTENT_PACK.species[0]!;
+    const hugeFloorSpecies: SpeciesDef = {
+      ...sampleSpecies,
+      id: 'huge_floor_beast',
+      name: '极层测试兽',
+    };
+    const overMaxMinSpecies: SpeciesDef = {
+      ...sampleSpecies,
+      id: 'over_max_min_beast',
+      name: '超界测试兽',
+    };
+    const extremeContent: ContentPack = {
+      ...CONTENT_PACK,
+      species: [hugeFloorSpecies, overMaxMinSpecies],
+      encounters: [
+        {
+          ...CONTENT_PACK.encounters[0]!,
+          speciesId: 'huge_floor_beast',
+          partnerSpeciesId: undefined,
+          enemySlots: undefined,
+          floorMin: 1,
+          floorMax: 1e9,
+        },
+        {
+          ...CONTENT_PACK.encounters[0]!,
+          speciesId: 'over_max_min_beast',
+          partnerSpeciesId: undefined,
+          enemySlots: undefined,
+          floorMin: 200,
+          floorMax: 1e9,
+        },
+      ],
+    };
+
+    const startedAt = Date.now();
+    const view = buildBaseCampView({
+      content: extremeContent,
+      meta: null as unknown as Parameters<typeof buildBaseCampView>[0]['meta'],
+    });
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(1000);
+    const hugeOpt = view.starters.find((s) => s.speciesId === 'huge_floor_beast');
+    expect(hugeOpt).toBeDefined();
+    expect(hugeOpt!.minFloor).toBe(1);
+    expect(hugeOpt!.habitatLabel).toBe('第 1–99 层');
+
+    const overMaxOpt = view.starters.find((s) => s.speciesId === 'over_max_min_beast');
+    expect(overMaxOpt).toBeDefined();
+    expect(overMaxOpt!.minFloor).toBe(99);
+    expect(overMaxOpt!.habitatLabel).toBe('第 99 层');
   });
 });

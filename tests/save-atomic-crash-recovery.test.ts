@@ -3068,6 +3068,476 @@ describe('Stage 2 Atomic Storage — Red-Team R1 Regression Locks', () => {
     expect(storage.store.has(TEST_RUN_KEY)).toBe(false);
     expect(storage.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(false);
   });
+
+  it('[Cross-Seam P1-3] rolls forward on 0-byte torn meta write (metaKey = "") even when metaHashBefore !== null and no .bak exists', () => {
+    const m0 = makeMockMetaJson(1, 0, 2);
+    const m1 = makeMockMetaJson(2, 1, 5);
+    const runHash = 'runhash-zero-byte-torn';
+    const runRaw = makeMockRunJson(runHash, 'explore', 5);
+    const txnId = computeSettlementFingerprint({
+      runStateHash: runHash,
+      seed: 303,
+      floor: 5,
+      phase: 'victory',
+      tick: 111,
+      metaHashAfter: m1.hash,
+    });
+
+    const storage = new FaultyStorage();
+    storage.store.set(TEST_META_KEY, m0.json);
+    storage.store.set(TEST_RUN_KEY, runRaw);
+    // `.bak` rotation fails AND primary write suffers a 0-byte torn write (`metaKey = ""`)!
+    storage.failSetKeys.add(getBackupStorageKey(TEST_META_KEY));
+    storage.tornWriteOnKeyOnce.set(TEST_META_KEY, 0);
+
+    const execRes = executeTransactionalSettlement({
+      storage,
+      metaKey: TEST_META_KEY,
+      runKey: TEST_RUN_KEY,
+      txnId,
+      runStateHash: runHash,
+      metaHashBefore: m0.hash,
+      metaHashAfter: m1.hash,
+      metaPayload: m1.json,
+      createdAt: 1796500000001,
+      validateExistingMeta: isValidMockMetaRaw,
+      validateNextMeta: isValidMockMetaRaw,
+      embedPendingMetaPayload: true,
+    });
+
+    expect(execRes.ok).toBe(false);
+    expect(storage.store.get(TEST_META_KEY)).toBe('');
+    expect(storage.store.has(getBackupStorageKey(TEST_META_KEY))).toBe(false);
+    expect(storage.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(true);
+
+    // Next boot: `.bak` fault cleared, `inspectCurrentMeta` returns `{ status: 'empty' }` for `""`.
+    // Recovery MUST roll forward to `m1` instead of deleting `txnKey` and losing BOTH `m0` and `m1`!
+    storage.failSetKeys.delete(getBackupStorageKey(TEST_META_KEY));
+    const rec = recoverPendingSettlementTxn({
+      storage,
+      metaKey: TEST_META_KEY,
+      runKey: TEST_RUN_KEY,
+      inspectCurrentMeta: inspectMockMetaWithFallback,
+      inspectCurrentRun: inspectMockRun,
+      validatePendingMetaPayload: validateMockPendingMeta,
+      validateExistingMeta: isValidMockMetaRaw,
+    });
+
+    expect(rec).toEqual({
+      status: 'rolled_forward',
+      txnId,
+      metaWritten: true,
+      runCleared: true,
+      txnCleared: true,
+    });
+    expect(storage.store.get(TEST_META_KEY)).toBe(m1.json);
+    expect(storage.store.has(TEST_RUN_KEY)).toBe(false);
+    expect(storage.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(false);
+  });
+
+  it('[Cross-Seam P1-4] fails closed WITHOUT deleting txnKey when inspectCurrentMeta throws or returns unreadable, allowing next boot to recover cleanly', () => {
+    const m0 = makeMockMetaJson(1, 0, 2);
+    const m1 = makeMockMetaJson(2, 1, 5);
+    const runHash = 'runhash-unreadable-meta';
+    const runRaw = makeMockRunJson(runHash, 'explore', 5);
+    const txnId = computeSettlementFingerprint({
+      runStateHash: runHash,
+      seed: 304,
+      floor: 5,
+      phase: 'victory',
+      tick: 112,
+      metaHashAfter: m1.hash,
+    });
+    const throwingMetaInspector = (): MetaInspection => {
+      throw new Error('Transient inspectCurrentMeta failure');
+    };
+
+    // Case A: Post-meta crash (`meta_committed`, meta already at m1, run still present) + throwing meta inspector
+    // Deleting txnKey here would cause double-settlement on next boot!
+    const committedTxn = JSON.stringify({
+      schemaVersion: 1,
+      txnId,
+      runStateHash: runHash,
+      metaHashBefore: m0.hash,
+      metaHashAfter: m1.hash,
+      phase: 'meta_committed',
+      createdAt: 1796500000002,
+    });
+    const sCommitted = new FaultyStorage();
+    sCommitted.store.set(TEST_META_KEY, m1.json);
+    sCommitted.store.set(TEST_RUN_KEY, runRaw);
+    sCommitted.store.set(SETTLEMENT_TXN_STORAGE_KEY, committedTxn);
+
+    const rCommittedThrow = recoverPendingSettlementTxn({
+      storage: sCommitted,
+      metaKey: TEST_META_KEY,
+      runKey: TEST_RUN_KEY,
+      inspectCurrentMeta: throwingMetaInspector,
+      inspectCurrentRun: inspectMockRun,
+    });
+    expect(rCommittedThrow).toEqual({
+      status: 'rolled_back_stale',
+      txnId,
+      metaWritten: false,
+      runCleared: false,
+      txnCleared: false,
+      reason: 'meta_unreadable',
+    });
+    expect(sCommitted.store.get(SETTLEMENT_TXN_STORAGE_KEY)).toBe(committedTxn);
+    expect(sCommitted.store.get(TEST_RUN_KEY)).toBe(runRaw);
+
+    // Boot #2 once meta read recovers -> finishes cleanup with zero double-settlement!
+    const rCommittedRetry = recoverPendingSettlementTxn({
+      storage: sCommitted,
+      metaKey: TEST_META_KEY,
+      runKey: TEST_RUN_KEY,
+      inspectCurrentMeta: inspectMockMetaWithFallback,
+      inspectCurrentRun: inspectMockRun,
+    });
+    expect(rCommittedRetry.status).toBe('completed_cleanup');
+    expect(rCommittedRetry.runCleared).toBe(true);
+    expect(rCommittedRetry.txnCleared).toBe(true);
+    expect(sCommitted.store.has(TEST_RUN_KEY)).toBe(false);
+    expect(sCommitted.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(false);
+
+    // Case B: Pre-meta crash (`prepared` with `pendingMetaPayload: m1`) + explicit `{ status: 'unreadable' }`
+    // Deleting txnKey here would permanently lose `pendingMetaPayload`!
+    const preparedTxn = JSON.stringify({
+      schemaVersion: 1,
+      txnId,
+      runStateHash: runHash,
+      metaHashBefore: m0.hash,
+      metaHashAfter: m1.hash,
+      phase: 'prepared',
+      createdAt: 1796500000003,
+      pendingMetaPayload: m1.json,
+    });
+    const sPrepared = new FaultyStorage();
+    sPrepared.store.set(TEST_META_KEY, m0.json);
+    sPrepared.store.set(TEST_RUN_KEY, runRaw);
+    sPrepared.store.set(SETTLEMENT_TXN_STORAGE_KEY, preparedTxn);
+
+    const rPreparedUnreadable = recoverPendingSettlementTxn({
+      storage: sPrepared,
+      metaKey: TEST_META_KEY,
+      runKey: TEST_RUN_KEY,
+      inspectCurrentMeta: () => ({ status: 'unreadable' }),
+      inspectCurrentRun: inspectMockRun,
+      validatePendingMetaPayload: validateMockPendingMeta,
+    });
+    expect(rPreparedUnreadable).toEqual({
+      status: 'rolled_back_stale',
+      txnId,
+      metaWritten: false,
+      runCleared: false,
+      txnCleared: false,
+      reason: 'meta_unreadable',
+    });
+    expect(sPrepared.store.get(SETTLEMENT_TXN_STORAGE_KEY)).toBe(preparedTxn);
+
+    // Boot #2 once meta read recovers -> rolls forward to `m1` cleanly!
+    const rPreparedRetry = recoverPendingSettlementTxn({
+      storage: sPrepared,
+      metaKey: TEST_META_KEY,
+      runKey: TEST_RUN_KEY,
+      inspectCurrentMeta: inspectMockMetaWithFallback,
+      inspectCurrentRun: inspectMockRun,
+      validatePendingMetaPayload: validateMockPendingMeta,
+      validateExistingMeta: isValidMockMetaRaw,
+    });
+    expect(rPreparedRetry.status).toBe('rolled_forward');
+    expect(sPrepared.store.get(TEST_META_KEY)).toBe(m1.json);
+    expect(sPrepared.store.has(TEST_RUN_KEY)).toBe(false);
+    expect(sPrepared.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(false);
+  });
+
+  it('[Cross-Seam P2-2] enforces isAtomicStorageLike guard, string nextPayload validation, throwing parser/classifier catch, and size caps before .trim()', () => {
+    const m0 = makeMockMetaJson(1, 0, 2);
+    const txnId = computeSettlementFingerprint({
+      runStateHash: 'runhash-p2-2',
+      seed: 305,
+      floor: 2,
+      phase: 'victory',
+      tick: 12,
+      metaHashAfter: m0.hash,
+    });
+
+    // 1. Malformed / hostile storage objects fail closed across all 5 exported APIs
+    const hostileStorage = Object.defineProperty({}, 'getItem', {
+      get() {
+        throw new Error('HostileStorageGetter');
+      },
+      enumerable: true,
+    }) as unknown as AtomicStorageLike;
+    const partialStorage = { getItem: () => null } as unknown as AtomicStorageLike;
+
+    for (const badStorage of [hostileStorage, partialStorage, {} as unknown as AtomicStorageLike]) {
+      expect(
+        atomicWriteWithShadowBackup({
+          storage: badStorage,
+          primaryKey: TEST_META_KEY,
+          nextPayload: m0.json,
+        }),
+      ).toEqual({
+        ok: false,
+        reason: 'unavailable',
+        preservedExistingPrimary: false,
+      });
+
+      const loadRes = loadWithShadowBackupFallback({
+        storage: badStorage,
+        primaryKey: TEST_META_KEY,
+        parseAndValidate: parseMockMeta,
+        classifyResult: classifyStandardLoadResult,
+        unavailableResult: { status: 'empty', reason: 'storage_unavailable' },
+      });
+      expect(loadRes.primaryClassification).toBe('storage_unavailable');
+      expect(loadRes.result).toEqual({ status: 'empty', reason: 'storage_unavailable' });
+
+      expect(removeSlotWithBackup(badStorage, TEST_META_KEY)).toEqual({
+        primaryRemoved: false,
+        backupRemoved: false,
+      });
+
+      const settleRes = executeTransactionalSettlement({
+        storage: badStorage,
+        metaKey: TEST_META_KEY,
+        runKey: TEST_RUN_KEY,
+        txnId,
+        runStateHash: 'runhash-p2-2',
+        metaHashBefore: null,
+        metaHashAfter: m0.hash,
+        metaPayload: m0.json,
+        createdAt: 1000,
+      });
+      expect(settleRes.ok).toBe(false);
+      expect(settleRes.reason).toBe('unavailable');
+
+      const recRes = recoverPendingSettlementTxn({
+        storage: badStorage,
+        metaKey: TEST_META_KEY,
+        runKey: TEST_RUN_KEY,
+        inspectCurrentMeta: inspectMockMetaWithFallback,
+        inspectCurrentRun: inspectMockRun,
+      });
+      expect(recRes).toEqual({ status: 'none', reason: 'storage_unavailable' });
+    }
+
+    // 2. Non-string nextPayload in atomicWriteWithShadowBackup fails closed with 0 mutations
+    const sPayload = new FaultyStorage();
+    sPayload.store.set(TEST_META_KEY, m0.json);
+    for (const badPayload of [null, undefined, 123, { a: 1 }, []] as readonly unknown[]) {
+      expect(
+        atomicWriteWithShadowBackup({
+          storage: sPayload,
+          primaryKey: TEST_META_KEY,
+          nextPayload: badPayload as string,
+        }),
+      ).toEqual({
+        ok: false,
+        reason: 'unavailable',
+        preservedExistingPrimary: false,
+      });
+    }
+    expect(sPayload.setCalls).toBe(0);
+    expect(sPayload.removeCalls).toBe(0);
+    expect(sPayload.store.get(TEST_META_KEY)).toBe(m0.json);
+
+    // 3. Throwing primary parseAndValidate / classifyResult caught cleanly without falling back to `.bak`
+    //    AND NEVER returns `empty/not_found` or `storage_unavailable` (R2 P1 fail-closed fix).
+    const sThrow = new FaultyStorage();
+    sThrow.store.set(TEST_META_KEY, m0.json);
+    sThrow.store.set(getBackupStorageKey(TEST_META_KEY), m0.json);
+
+    // 3a. Standard unavailableResult + notFoundResult -> must return corrupted/parse_error (NOT storage_unavailable or not_found!)
+    const parseThrowStandardOut = loadWithShadowBackupFallback<MockLoadResult<MockMetaPayload>>({
+      storage: sThrow,
+      primaryKey: TEST_META_KEY,
+      parseAndValidate: () => {
+        throw new Error('PrimaryParseBoom');
+      },
+      classifyResult: classifyStandardLoadResult,
+      unavailableResult: { status: 'empty', reason: 'storage_unavailable' },
+      notFoundResult: { status: 'empty', reason: 'not_found' },
+    });
+    expect(parseThrowStandardOut.recoveredFromBackup).toBe(false);
+    expect(parseThrowStandardOut.primaryClassification).toBe('non_recoverable_corruption');
+    expect(parseThrowStandardOut.result).toEqual({ status: 'corrupted', reason: 'parse_error' });
+
+    // 3b. notFoundResult only -> must return corrupted/parse_error (NOT empty/not_found!)
+    const parseThrowNotFoundOnlyOut = loadWithShadowBackupFallback<MockLoadResult<MockMetaPayload>>({
+      storage: sThrow,
+      primaryKey: TEST_META_KEY,
+      parseAndValidate: () => {
+        throw new Error('PrimaryParseBoom');
+      },
+      classifyResult: classifyStandardLoadResult,
+      notFoundResult: { status: 'empty', reason: 'not_found' },
+    });
+    expect(parseThrowNotFoundOnlyOut.recoveredFromBackup).toBe(false);
+    expect(parseThrowNotFoundOnlyOut.primaryClassification).toBe('non_recoverable_corruption');
+    expect(parseThrowNotFoundOnlyOut.result).toEqual({ status: 'corrupted', reason: 'parse_error' });
+
+    // 3c. Omitted fallback options where parseAndValidate('') returns not_found while non-empty throws -> must return corrupted/parse_error!
+    const parseThrowOmittedOut = loadWithShadowBackupFallback<MockLoadResult<MockMetaPayload>>({
+      storage: sThrow,
+      primaryKey: TEST_META_KEY,
+      parseAndValidate: (raw: string) => {
+        if (raw.length === 0) {
+          return { status: 'empty', reason: 'not_found' };
+        }
+        throw new Error('NonEmptyParseBoom');
+      },
+      classifyResult: classifyStandardLoadResult,
+    });
+    expect(parseThrowOmittedOut.recoveredFromBackup).toBe(false);
+    expect(parseThrowOmittedOut.primaryClassification).toBe('non_recoverable_corruption');
+    expect(parseThrowOmittedOut.result).toEqual({ status: 'corrupted', reason: 'parse_error' });
+
+    // 3d. Explicit parseErrorResult overrides default corrupted/parse_error cleanly
+    const parseThrowCustomOut = loadWithShadowBackupFallback<MockLoadResult<MockMetaPayload>>({
+      storage: sThrow,
+      primaryKey: TEST_META_KEY,
+      parseAndValidate: () => {
+        throw new Error('CustomParseBoom');
+      },
+      classifyResult: classifyStandardLoadResult,
+      unavailableResult: { status: 'empty', reason: 'storage_unavailable' },
+      parseErrorResult: { status: 'corrupted', reason: 'custom_parse_boom' },
+    });
+    expect(parseThrowCustomOut.recoveredFromBackup).toBe(false);
+    expect(parseThrowCustomOut.primaryClassification).toBe('non_recoverable_corruption');
+    expect(parseThrowCustomOut.result).toEqual({ status: 'corrupted', reason: 'custom_parse_boom' });
+
+    // 3e. Throwing parseAndValidate('') on missing primary without notFoundResult -> corrupted/parse_error (NOT storage_unavailable)
+    const sEmptyThrow = new FaultyStorage();
+    sEmptyThrow.store.set(getBackupStorageKey(TEST_META_KEY), m0.json);
+    let emptyParseCalls = 0;
+    const emptyThrowOut = loadWithShadowBackupFallback<MockLoadResult<MockMetaPayload>>({
+      storage: sEmptyThrow,
+      primaryKey: TEST_META_KEY,
+      parseAndValidate: () => {
+        emptyParseCalls += 1;
+        throw new Error('EmptyParseBoom');
+      },
+      classifyResult: classifyStandardLoadResult,
+      unavailableResult: { status: 'empty', reason: 'storage_unavailable' },
+    });
+    expect(emptyParseCalls).toBe(1);
+    expect(emptyThrowOut.recoveredFromBackup).toBe(false);
+    expect(emptyThrowOut.primaryClassification).toBe('non_recoverable_corruption');
+    expect(emptyThrowOut.result).toEqual({ status: 'corrupted', reason: 'parse_error' });
+
+    // 3f. [R2 P2] Malformed return shapes from inspectCurrentRun / validatePendingMetaPayload fail closed without TypeError
+    const sMalformedCb = new FaultyStorage();
+    const mMalBefore = makeMockMetaJson(1, 0, 2);
+    const mMalNext = makeMockMetaJson(2, 1, 3);
+    const rMalHash = 'deadbeefcafebabe0011223344556677';
+    const rMalJson = makeMockRunJson(rMalHash, 'explore', 3);
+    const rMalTxnId = computeSettlementFingerprint({
+      runStateHash: rMalHash,
+      seed: 99,
+      floor: 3,
+      phase: 'victory',
+      tick: 120,
+      metaHashAfter: mMalNext.hash,
+    });
+    sMalformedCb.store.set(TEST_META_KEY, mMalBefore.json);
+    sMalformedCb.store.set(TEST_RUN_KEY, rMalJson);
+    const malTxnJson = JSON.stringify({
+      schemaVersion: 1,
+      txnId: rMalTxnId,
+      runStateHash: rMalHash,
+      metaHashBefore: mMalBefore.hash,
+      metaHashAfter: mMalNext.hash,
+      phase: 'prepared',
+      createdAt: 1799000100000,
+      pendingMetaPayload: mMalNext.json,
+    });
+    sMalformedCb.store.set(SETTLEMENT_TXN_STORAGE_KEY, malTxnJson);
+    // Malformed validatePendingMetaPayload returning null -> fails closed without throwing
+    const badValidateRes = recoverPendingSettlementTxn({
+      storage: sMalformedCb,
+      metaKey: TEST_META_KEY,
+      runKey: TEST_RUN_KEY,
+      validatePendingMetaPayload: () => null as unknown as { ok: false },
+      inspectCurrentMeta: () => ({ status: 'ok', metaHash: mMalBefore.hash }),
+      inspectCurrentRun: () => ({ exists: true, stateHash: rMalHash }),
+    });
+    expect(badValidateRes.status).toBe('corrupted_cleared');
+    expect(badValidateRes.txnCleared).toBe(true);
+    expect(sMalformedCb.store.get(TEST_META_KEY)).toBe(mMalBefore.json);
+    // Malformed inspectCurrentRun returning null -> rolls forward meta safely, then fails closed on unreadable run preserving runKey & txnKey
+    sMalformedCb.store.set(SETTLEMENT_TXN_STORAGE_KEY, malTxnJson);
+    const badRunInspectRes = recoverPendingSettlementTxn({
+      storage: sMalformedCb,
+      metaKey: TEST_META_KEY,
+      runKey: TEST_RUN_KEY,
+      validatePendingMetaPayload: () => ({ ok: true, metaHash: mMalNext.hash }),
+      inspectCurrentMeta: () => ({ status: 'ok', metaHash: mMalBefore.hash }),
+      inspectCurrentRun: () => null as unknown as { exists: false; stateHash: null },
+    });
+    expect(badRunInspectRes.status).toBe('rolled_forward');
+    expect(badRunInspectRes.metaWritten).toBe(true);
+    expect(badRunInspectRes.runCleared).toBe(false);
+    expect(badRunInspectRes.txnCleared).toBe(false);
+    expect(sMalformedCb.store.get(TEST_RUN_KEY)).toBe(rMalJson);
+    expect(sMalformedCb.store.has(SETTLEMENT_TXN_STORAGE_KEY)).toBe(true);
+
+    const classifyThrowOut = loadWithShadowBackupFallback({
+      storage: sThrow,
+      primaryKey: TEST_META_KEY,
+      parseAndValidate: parseMockMeta,
+      classifyResult: () => {
+        throw new Error('PrimaryClassifyBoom');
+      },
+    });
+    expect(classifyThrowOut.recoveredFromBackup).toBe(false);
+    expect(classifyThrowOut.primaryClassification).toBe('non_recoverable_corruption');
+    expect(classifyThrowOut.result).toEqual(parseMockMeta(m0.json));
+
+    // 4. Oversized whitespace payload in primary MUST be rejected by size cap before `.trim()` and NEVER fall back to `.bak`
+    const sBigSpace = new FaultyStorage();
+    const oversizedSpaces = ' '.repeat(1024 * 1024 + 1);
+    sBigSpace.store.set(TEST_META_KEY, oversizedSpaces);
+    sBigSpace.store.set(getBackupStorageKey(TEST_META_KEY), m0.json);
+    let parserCalledOnOversized = false;
+    const bigSpaceOut = loadWithShadowBackupFallback({
+      storage: sBigSpace,
+      primaryKey: TEST_META_KEY,
+      parseAndValidate: (raw: string) => {
+        parserCalledOnOversized = true;
+        return parseMockMeta(raw);
+      },
+      classifyResult: classifyStandardLoadResult,
+      notFoundResult: { status: 'empty', reason: 'not_found' },
+    });
+    expect(parserCalledOnOversized).toBe(false);
+    expect(bigSpaceOut.recoveredFromBackup).toBe(false);
+    expect(bigSpaceOut.primaryClassification).toBe('non_recoverable_corruption');
+    expect(bigSpaceOut.result).toEqual({ status: 'corrupted', reason: 'oversized_payload' });
+
+    // Oversized whitespace within 1MB but exceeding caller's 256KB meta cap MUST NOT bypass `parseAndValidate` via `notFoundResult`!
+    const sMetaCapSpace = new FaultyStorage();
+    const metaOversizedSpaces = ' '.repeat(MAX_PENDING_META_PAYLOAD_CHARS + 1);
+    sMetaCapSpace.store.set(TEST_META_KEY, metaOversizedSpaces);
+    sMetaCapSpace.store.set(getBackupStorageKey(TEST_META_KEY), m0.json);
+    const metaCapOut = loadWithShadowBackupFallback({
+      storage: sMetaCapSpace,
+      primaryKey: TEST_META_KEY,
+      parseAndValidate: (raw: string): MockLoadResult<MockMetaPayload> => {
+        if (raw.length > MAX_PENDING_META_PAYLOAD_CHARS) {
+          return { status: 'corrupted', reason: 'oversized_payload' };
+        }
+        return parseMockMeta(raw);
+      },
+      classifyResult: classifyStandardLoadResult,
+      notFoundResult: { status: 'empty', reason: 'not_found' },
+    });
+    expect(metaCapOut.recoveredFromBackup).toBe(false);
+    expect(metaCapOut.primaryClassification).toBe('non_recoverable_corruption');
+    expect(metaCapOut.result).toEqual({ status: 'corrupted', reason: 'oversized_payload' });
+  });
 });
 
 // ===========================================================================
@@ -3091,7 +3561,7 @@ describe('Stage 2 Atomic Storage — Static Architecture & Originality Redline G
     expect(atomicSource).not.toMatch(/\blocaleCompare\b/);
   });
 
-  it('contains zero originality-redline terms in atomicStorage.ts', () => {
+  it('contains zero originality-redline terms in atomicStorage.ts and tests/save-atomic-crash-recovery.test.ts', () => {
     const fromCodes = (codes: readonly number[]): string => String.fromCharCode(...codes);
     const forbiddenTerms: readonly string[] = [
       // Encoded English terms
@@ -3114,11 +3584,22 @@ describe('Stage 2 Atomic Storage — Static Architecture & Originality Redline G
       fromCodes([36947, 39302]),
       fromCodes([35757, 32451, 23478]),
       fromCodes([35757, 32451, 24072]),
+      fromCodes([23453, 21487, 26790]),
+      fromCodes([21475, 34955, 22934, 24618]),
     ];
 
-    const lowerSource = atomicSource.toLowerCase();
-    for (const term of forbiddenTerms) {
-      expect(lowerSource.includes(term)).toBe(false);
+    const testSource = readFileSync(
+      resolve(import.meta.dirname, 'save-atomic-crash-recovery.test.ts'),
+      'utf8',
+    );
+    for (const [label, content] of [
+      ['src/save/atomicStorage.ts', atomicSource],
+      ['tests/save-atomic-crash-recovery.test.ts', testSource],
+    ] as const) {
+      const lowerContent = content.toLowerCase();
+      for (const term of forbiddenTerms) {
+        expect(lowerContent.includes(term), `${label} matched forbidden term`).toBe(false);
+      }
     }
   });
 });
