@@ -2981,7 +2981,7 @@ export function drawElementResidue(
         const br = Math.max(1.2, (2.8 + (i % 2) * 0.9) * s * (1 - geomT * 0.3));
         ctx.beginPath();
         ctx.arc(bx, by, br, 0, Math.PI * 2);
-        const useIvoryBead = i % 2 !== 0 && !suppressFlare;
+        const useIvoryBead = i % 2 !== 0 && !opts.reducedStimulus && !suppressFlare;
         ctx.fillStyle = withAlpha(
           useIvoryBead ? WARM_IVORY_GLOW : PALETTE.jadeBright,
           useIvoryBead ? resolveIvoryAlpha(alpha * 0.62, opts) : alpha * 0.62 * fillMul,

@@ -15,6 +15,7 @@ import { CONTENT_PACK } from '../data/content-pack';
 import {
   BATTLE_FIXED_ANCHORS,
   BATTLE_STAGE_SLOTS,
+  HUD_BANDS,
   SPRITE_SIZES,
   VIEWPORT,
   type Point2D,
@@ -42,6 +43,7 @@ import {
 } from '../render/fxSkillCatalog';
 import {
   ELEMENT_COLORS,
+  ELEMENT_LABELS,
   PALETTE,
   registerAlphaTableHex,
   withAlpha,
@@ -71,6 +73,7 @@ import {
   drawBossEntranceWarning,
   drawBossHudBar,
   getBossPresentationMeta,
+  prewarmBossStageGraphics,
   resolveBossHudLayout,
 } from '../render/bossStage';
 import { BattleVfxDirector, type MutableUnitVfxTransform } from '../render/vfx';
@@ -769,6 +772,445 @@ interface StageEncounterSprite {
 }
 
 const EMPTY_STAGE_ENCOUNTER_SPRITES: readonly StageEncounterSprite[] = Object.freeze([]);
+
+export const ENCOUNTER_STATUS_PILL_HEIGHT = 20;
+export const ENCOUNTER_STATUS_PILL_TOP_SAFE_Y = HUD_BANDS.stageRect.y;
+export const ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN = 154;
+export const ENCOUNTER_STATUS_PILL_VERTICAL_GAP = 3;
+
+const CACHED_CHASE_PILL_LABELS: readonly string[] = Array.from(
+  { length: 33 },
+  (_, d) => `追击 · 距${d}`,
+);
+const CACHED_BOSS_PILL_LABELS: readonly string[] = Array.from(
+  { length: 33 },
+  (_, d) => `镇守 · 距${d}`,
+);
+
+function getEncounterStatusPillLabel(chasing: boolean, dist: number): string {
+  if (Number.isInteger(dist) && dist >= 0 && dist < CACHED_CHASE_PILL_LABELS.length) {
+    return chasing ? CACHED_CHASE_PILL_LABELS[dist]! : CACHED_BOSS_PILL_LABELS[dist]!;
+  }
+  return chasing ? `追击 · 距${dist}` : `镇守 · 距${dist}`;
+}
+
+export interface ChaserStatusBadgeRect {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface EncounterStatusBadgeSlot extends ChaserStatusBadgeRect {
+  label: string;
+  chasing: boolean;
+  cx: number;
+}
+
+let SCRATCH_CHASER_BADGE_ORDER = new Int32Array(64);
+let SCRATCH_CHASER_COMPACT_CLUSTER = new Int32Array(64);
+let SCRATCH_CHASER_COMPACT_MARK = new Uint8Array(64);
+let SCRATCH_CHASER_COMPACT_BACKUP = new Float64Array(64);
+
+/**
+ * [R75-Play-7] Zero-GC deterministic vertical de-overlap for visible explore
+ * chaser / boss status badges.
+ *
+ * - Mutates `badges[0..count-1].y` in place (and sanitizes non-finite fields so
+ *   malformed entries never propagate `NaN` or corrupt valid badges).
+ * - Preserves exact `(x, y)` (0px drift) for single or already disjoint badges
+ *   within `[safeMinY, safeMaxY]`.
+ * - Processes badges in strict deterministic order `(y, x, id, origIndex)` via
+ *   in-place insertion sort over a reusable `Int32Array` (zero per-frame GC).
+ * - Resolves collisions with minimum-displacement vertical shift (tie-breaking
+ *   upward above encounter sprites), strictly clamped within `[safeMinY, safeMaxY]`,
+ *   with opposite-direction and 0px-gap fallback near viewport edges.
+ */
+export function deoverlapChaserStatusBadges(
+  badges: ArrayLike<ChaserStatusBadgeRect | null | undefined> | null | undefined,
+  count?: number,
+  topHudSafeY: number = ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
+  maxTopY: number = VIEWPORT.height - ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN,
+  verticalGap: number = ENCOUNTER_STATUS_PILL_VERTICAL_GAP,
+): number {
+  if (badges == null) {
+    return 0;
+  }
+  const rawLen =
+    typeof badges.length === 'number' && Number.isFinite(badges.length)
+      ? Math.max(0, Math.floor(badges.length))
+      : 0;
+  const requestedCount =
+    count === undefined
+      ? rawLen
+      : Number.isFinite(count)
+        ? Math.max(0, Math.min(rawLen, Math.floor(count)))
+        : 0;
+  if (requestedCount <= 0) {
+    return 0;
+  }
+
+  const safeMinY = Number.isFinite(topHudSafeY)
+    ? Math.max(0, Math.ceil(topHudSafeY))
+    : ENCOUNTER_STATUS_PILL_TOP_SAFE_Y;
+  const fallbackMaxY = Math.max(
+    safeMinY,
+    VIEWPORT.height - ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN,
+  );
+  const safeMaxY = Number.isFinite(maxTopY)
+    ? Math.max(safeMinY, Math.floor(maxTopY))
+    : fallbackMaxY;
+  const safeGap =
+    Number.isFinite(verticalGap) && verticalGap >= 0
+      ? Math.round(verticalGap)
+      : ENCOUNTER_STATUS_PILL_VERTICAL_GAP;
+
+  if (requestedCount > SCRATCH_CHASER_BADGE_ORDER.length) {
+    let nextCap = SCRATCH_CHASER_BADGE_ORDER.length;
+    while (nextCap < requestedCount) {
+      nextCap *= 2;
+    }
+    SCRATCH_CHASER_BADGE_ORDER = new Int32Array(nextCap);
+    SCRATCH_CHASER_COMPACT_CLUSTER = new Int32Array(nextCap);
+    SCRATCH_CHASER_COMPACT_MARK = new Uint8Array(nextCap);
+    SCRATCH_CHASER_COMPACT_BACKUP = new Float64Array(nextCap);
+  }
+
+  let validCount = 0;
+  for (let i = 0; i < requestedCount; i += 1) {
+    const slot = badges[i];
+    if (slot == null) {
+      continue;
+    }
+    if (!Number.isFinite(slot.x)) {
+      slot.x = VIEWPORT.safePadding;
+    }
+    if (!Number.isFinite(slot.width) || slot.width < 0) {
+      slot.width = 0;
+    }
+    if (!Number.isFinite(slot.height) || slot.height <= 0) {
+      slot.height = ENCOUNTER_STATUS_PILL_HEIGHT;
+    }
+    if (!Number.isFinite(slot.y)) {
+      slot.y = safeMinY;
+    } else if (slot.y < safeMinY) {
+      slot.y = safeMinY;
+    } else if (slot.y > safeMaxY) {
+      slot.y = safeMaxY;
+    }
+    SCRATCH_CHASER_BADGE_ORDER[validCount] = i;
+    validCount += 1;
+  }
+
+  if (validCount <= 1) {
+    return validCount;
+  }
+
+  const order = SCRATCH_CHASER_BADGE_ORDER;
+  for (let i = 1; i < validCount; i += 1) {
+    const keyIdx = order[i]!;
+    const keySlot = badges[keyIdx]!;
+    const keyY = keySlot.y;
+    const keyX = keySlot.x;
+    const keyId = typeof keySlot.id === 'string' ? keySlot.id : '';
+    let j = i - 1;
+    while (j >= 0) {
+      const cmpIdx = order[j]!;
+      const cmpSlot = badges[cmpIdx]!;
+      let cmp = cmpSlot.y - keyY;
+      if (cmp === 0) {
+        cmp = cmpSlot.x - keyX;
+        if (cmp === 0) {
+          const cmpId = typeof cmpSlot.id === 'string' ? cmpSlot.id : '';
+          if (cmpId !== keyId) {
+            cmp = cmpId < keyId ? -1 : 1;
+          } else {
+            cmp = cmpIdx - keyIdx;
+          }
+        }
+      }
+      if (cmp <= 0) {
+        break;
+      }
+      order[j + 1] = cmpIdx;
+      j -= 1;
+    }
+    order[j + 1] = keyIdx;
+  }
+
+  for (let i = 1; i < validCount; i += 1) {
+    const cur = badges[order[i]!]!;
+    const curX = cur.x;
+    const curW = cur.width;
+    const curH = cur.height;
+    const curRight = curX + curW;
+    const desiredY = cur.y;
+
+    if (curW <= 0) {
+      continue;
+    }
+
+    let hasCollision = false;
+    for (let j = 0; j < i; j += 1) {
+      const prev = badges[order[j]!]!;
+      if (
+        prev.width > 0 &&
+        curX < prev.x + prev.width &&
+        prev.x < curRight &&
+        desiredY < prev.y + prev.height &&
+        prev.y < desiredY + curH
+      ) {
+        hasCollision = true;
+        break;
+      }
+    }
+    if (!hasCollision) {
+      continue;
+    }
+
+    let resolvedY = desiredY;
+    let found = false;
+    for (let pass = 0; pass < 2; pass += 1) {
+      const gap = pass === 0 ? safeGap : 0;
+      if (pass === 1 && safeGap === 0) {
+        break;
+      }
+
+      let upY = desiredY;
+      let upMoved = true;
+      let upIter = 0;
+      while (upMoved && upIter <= i + 1) {
+        upMoved = false;
+        upIter += 1;
+        for (let j = 0; j < i; j += 1) {
+          const prev = badges[order[j]!]!;
+          if (
+            prev.width > 0 &&
+            curX < prev.x + prev.width &&
+            prev.x < curRight &&
+            upY < prev.y + prev.height &&
+            prev.y < upY + curH
+          ) {
+            const candidate = prev.y - curH - gap;
+            if (candidate < upY) {
+              upY = candidate;
+              upMoved = true;
+            }
+          }
+        }
+        if (upY < safeMinY) {
+          break;
+        }
+      }
+      const upValid = !upMoved && upY >= safeMinY && upY <= safeMaxY;
+
+      let downY = desiredY;
+      let downMoved = true;
+      let downIter = 0;
+      while (downMoved && downIter <= i + 1) {
+        downMoved = false;
+        downIter += 1;
+        for (let j = 0; j < i; j += 1) {
+          const prev = badges[order[j]!]!;
+          if (
+            prev.width > 0 &&
+            curX < prev.x + prev.width &&
+            prev.x < curRight &&
+            downY < prev.y + prev.height &&
+            prev.y < downY + curH
+          ) {
+            const candidate = prev.y + prev.height + gap;
+            if (candidate > downY) {
+              downY = candidate;
+              downMoved = true;
+            }
+          }
+        }
+        if (downY > safeMaxY) {
+          break;
+        }
+      }
+      const downValid = !downMoved && downY >= safeMinY && downY <= safeMaxY;
+
+      if (upValid && downValid) {
+        const upDist = desiredY - upY;
+        const downDist = downY - desiredY;
+        resolvedY = upDist <= downDist ? upY : downY;
+        found = true;
+        break;
+      }
+      if (upValid) {
+        resolvedY = upY;
+        found = true;
+        break;
+      }
+      if (downValid) {
+        resolvedY = downY;
+        found = true;
+        break;
+      }
+    }
+
+    if (found) {
+      cur.y = resolvedY;
+    } else {
+      // Compact-viewport fallback: re-pack only the horizontal connected component of `cur`
+      // inside [safeMinY, safeMaxY] via zero-GC top-down push + bottom-up clamp (safeGap, then 0px gap).
+      const cluster = SCRATCH_CHASER_COMPACT_CLUSTER;
+      const mark = SCRATCH_CHASER_COMPACT_MARK;
+      const backup = SCRATCH_CHASER_COMPACT_BACKUP;
+      for (let m = 0; m <= i; m += 1) {
+        mark[m] = 0;
+      }
+      mark[i] = 1;
+      cluster[0] = order[i]!;
+      let clusterCount = 1;
+      for (let head = 0; head < clusterCount; head += 1) {
+        const ref = badges[cluster[head]!]!;
+        const refX = ref.x;
+        const refRight = refX + ref.width;
+        if (ref.width <= 0) {
+          continue;
+        }
+        for (let m = 0; m <= i; m += 1) {
+          if (mark[m] !== 0) {
+            continue;
+          }
+          const candIdx = order[m]!;
+          const cand = badges[candIdx]!;
+          if (cand.width > 0 && refX < cand.x + cand.width && cand.x < refRight) {
+            mark[m] = 1;
+            cluster[clusterCount] = candIdx;
+            clusterCount += 1;
+          }
+        }
+      }
+
+      // Deterministic in-place insertion sort of cluster by current (y, x, id, origIndex)
+      for (let a = 1; a < clusterCount; a += 1) {
+        const keyIdx = cluster[a]!;
+        const keySlot = badges[keyIdx]!;
+        const keyY = keySlot.y;
+        const keyX = keySlot.x;
+        const keyId = typeof keySlot.id === 'string' ? keySlot.id : '';
+        let b = a - 1;
+        while (b >= 0) {
+          const cmpIdx = cluster[b]!;
+          const cmpSlot = badges[cmpIdx]!;
+          let cmp = cmpSlot.y - keyY;
+          if (cmp === 0) {
+            cmp = cmpSlot.x - keyX;
+            if (cmp === 0) {
+              const cmpId = typeof cmpSlot.id === 'string' ? cmpSlot.id : '';
+              if (cmpId !== keyId) {
+                cmp = cmpId < keyId ? -1 : 1;
+              } else {
+                cmp = cmpIdx - keyIdx;
+              }
+            }
+          }
+          if (cmp <= 0) {
+            break;
+          }
+          cluster[b + 1] = cmpIdx;
+          b -= 1;
+        }
+        cluster[b + 1] = keyIdx;
+      }
+
+      for (let k = 0; k < clusterCount; k += 1) {
+        backup[k] = badges[cluster[k]!]!.y;
+      }
+
+      let compacted = false;
+      for (let pass = 0; pass < 2; pass += 1) {
+        const gap = pass === 0 ? safeGap : 0;
+        if (pass === 1) {
+          if (safeGap === 0) {
+            break;
+          }
+          for (let k = 0; k < clusterCount; k += 1) {
+            badges[cluster[k]!]!.y = backup[k]!;
+          }
+        }
+
+        // Sweep 1: top-down push
+        for (let k = 0; k < clusterCount; k += 1) {
+          const slot = badges[cluster[k]!]!;
+          let y = slot.y < safeMinY ? safeMinY : slot.y;
+          const sx = slot.x;
+          const sRight = sx + slot.width;
+          for (let p = 0; p < k; p += 1) {
+            const prev = badges[cluster[p]!]!;
+            if (sx < prev.x + prev.width && prev.x < sRight) {
+              const minAllowed = prev.y + prev.height + gap;
+              if (y < minAllowed) {
+                y = minAllowed;
+              }
+            }
+          }
+          slot.y = y;
+        }
+
+        // Sweep 2: bottom-up clamp from safeMaxY
+        for (let k = clusterCount - 1; k >= 0; k -= 1) {
+          const slot = badges[cluster[k]!]!;
+          let y = slot.y > safeMaxY ? safeMaxY : slot.y;
+          const sx = slot.x;
+          const sRight = sx + slot.width;
+          for (let p = k + 1; p < clusterCount; p += 1) {
+            const next = badges[cluster[p]!]!;
+            if (sx < next.x + next.width && next.x < sRight) {
+              const maxAllowed = next.y - slot.height - gap;
+              if (y > maxAllowed) {
+                y = maxAllowed;
+              }
+            }
+          }
+          slot.y = y;
+        }
+
+        let valid = true;
+        for (let k = 0; k < clusterCount; k += 1) {
+          const a = badges[cluster[k]!]!;
+          if (a.y < safeMinY || a.y > safeMaxY) {
+            valid = false;
+            break;
+          }
+          for (let p = k + 1; p < clusterCount; p += 1) {
+            const b = badges[cluster[p]!]!;
+            if (
+              a.x < b.x + b.width &&
+              b.x < a.x + a.width &&
+              a.y < b.y + b.height &&
+              b.y < a.y + a.height
+            ) {
+              valid = false;
+              break;
+            }
+          }
+          if (!valid) {
+            break;
+          }
+        }
+        if (valid) {
+          compacted = true;
+          break;
+        }
+      }
+
+      if (!compacted) {
+        for (let k = 0; k < clusterCount; k += 1) {
+          const slot = badges[cluster[k]!]!;
+          slot.y = clamp(slot.y, safeMinY, safeMaxY);
+        }
+      }
+    }
+  }
+
+  return validCount;
+}
 
 interface PositionedBattleUnit {
   readonly unit: UnitView;
@@ -1528,7 +1970,7 @@ const PLAYER_REJECTED_ACTION_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 const STALE_COMBAT_WHISPER_RE =
-  /护盾碎裂|破绽大开|破绽叠加|削减护盾|蚀渊侵蚀发作|残薪燃血消耗|首领开始蓄力|首领倾泻(?:绝技|大招)|打断成功！|五行转相|唤出增援|镇守转入第|转入[二三]阶段|施加「/;
+  /护盾碎裂|破绽大开|破绽叠加|削减护盾|蚀渊侵蚀发作|残薪燃血消耗|首领开始蓄力|首领倾泻(?:绝技|大招)|打断成功！|打断「|五行转相|五行连转|五行转为|唤出增援|召唤「|镇守转入第|转入[二三]阶段|连破二\/三阶段?|并开始蓄力|层镇守现身|施加「/;
 
 export function resolveExploreLatestEventLine(
   state: RunState | null,
@@ -5063,6 +5505,8 @@ export class ExploreScene extends Phaser.Scene {
   private battleTurnCadenceStateKey: string | null = null;
   private deferredBattleTurnAction: DeferredBattleTurnAction | null = null;
   private lastDispatchedBattleTurnAction: DeferredBattleTurnAction | null = null;
+  private lastDispatchedBattleActorUid: string | null = null;
+  private lastDispatchedPactAttemptConsumed = false;
   private activeDispatchBattleTurnAction: DeferredBattleTurnAction | null = null;
   private battleEntranceExploreVm: UiViewModel | null = null;
   private battleEntranceExploreDungeonView: DungeonRenderView | null = null;
@@ -5085,6 +5529,19 @@ export class ExploreScene extends Phaser.Scene {
   private cachedEncounterSpritesPlayerX = Number.NaN;
   private cachedEncounterSpritesPlayerY = Number.NaN;
   private cachedEncounterSprites: readonly StageEncounterSprite[] = EMPTY_STAGE_ENCOUNTER_SPRITES;
+  private readonly encounterStatusBadgeScratch: EncounterStatusBadgeSlot[] = Array.from(
+    { length: 8 },
+    () => ({
+      id: '',
+      label: '',
+      chasing: false,
+      cx: 0,
+      x: 0,
+      y: 0,
+      width: 0,
+      height: ENCOUNTER_STATUS_PILL_HEIGHT,
+    }),
+  );
   private cachedRoamerScoutVm: UiViewModel | null = null;
   private cachedRoamerScoutRunState: RunState | null = null;
   private cachedRoamerScoutPlayerX = Number.NaN;
@@ -5588,11 +6045,41 @@ export class ExploreScene extends Phaser.Scene {
     return `${state.seed}:${state.floor}:${state.battle.encounterId}:${state.battle.turn}:${state.tick}`;
   }
 
+  private getActiveLivingBattleActorUid(
+    state: RunState | null | undefined = this.runState,
+  ): string | null {
+    if (
+      state == null ||
+      state.phase !== 'battle' ||
+      state.battle == null ||
+      !Array.isArray(state.party?.members)
+    ) {
+      return null;
+    }
+    const activeIdx = state.party.activeIndex;
+    if (!Number.isInteger(activeIdx) || activeIdx < 0 || activeIdx >= state.party.members.length) {
+      return null;
+    }
+    const member = state.party.members[activeIdx];
+    if (
+      member == null ||
+      !Number.isFinite(member.hp) ||
+      member.hp <= 0 ||
+      typeof member.uid !== 'string' ||
+      member.uid.length === 0
+    ) {
+      return null;
+    }
+    return member.uid;
+  }
+
   private syncBattleTurnCadenceStateValidity(): void {
     if (
-      this.battleTurnCadenceRemainingSec <= 0 &&
-      this.deferredBattleTurnAction === null &&
-      this.lastDispatchedBattleTurnAction === null
+      !(this.battleTurnCadenceRemainingSec > 0) &&
+      this.deferredBattleTurnAction == null &&
+      this.lastDispatchedBattleTurnAction == null &&
+      this.lastDispatchedBattleActorUid == null &&
+      this.lastDispatchedPactAttemptConsumed !== true
     ) {
       this.battleTurnCadenceStateKey = null;
       return;
@@ -5606,10 +6093,17 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private armBattleTurnCadence(dispatchedAction: DeferredBattleTurnAction | null = null): void {
+  private armBattleTurnCadence(
+    dispatchedAction: DeferredBattleTurnAction | null = null,
+    dispatchedActorUid: string | null = this.getActiveLivingBattleActorUid(),
+    pactAttemptConsumed = false,
+  ): void {
     this.battleTurnCadenceRemainingSec = this.getBattleTurnCadenceSec();
     this.deferredBattleTurnAction = null;
     this.lastDispatchedBattleTurnAction = dispatchedAction;
+    this.lastDispatchedBattleActorUid = dispatchedAction !== null ? dispatchedActorUid : null;
+    this.lastDispatchedPactAttemptConsumed =
+      dispatchedAction?.kind === 'pact' && pactAttemptConsumed === true;
     this.battleTurnCadenceStateKey = this.getBattleTurnCadenceStateKey();
   }
 
@@ -5619,6 +6113,8 @@ export class ExploreScene extends Phaser.Scene {
       this.battleTurnCadenceRemainingSec = 0;
       this.battleTurnCadenceStateKey = null;
       this.lastDispatchedBattleTurnAction = null;
+      this.lastDispatchedBattleActorUid = null;
+      this.lastDispatchedPactAttemptConsumed = false;
     }
   }
 
@@ -5684,9 +6180,27 @@ export class ExploreScene extends Phaser.Scene {
     this.syncBattleTurnCadenceStateValidity();
     this.hud?.clearSkillInspect?.();
     if (this.battleTurnCadenceRemainingSec > 0) {
+      const currentActorUid = this.getActiveLivingBattleActorUid();
+      const actorSubstituted =
+        this.lastDispatchedBattleActorUid != null &&
+        currentActorUid !== null &&
+        currentActorUid !== this.lastDispatchedBattleActorUid;
+      const switchTarget =
+        action.kind === 'switch' && Array.isArray(this.runState.party?.members)
+          ? this.runState.party.members[action.memberIndex]
+          : undefined;
+      const isDuplicateSwitchBounce =
+        action.kind === 'switch' &&
+        (this.runState.party?.activeIndex === action.memberIndex ||
+          switchTarget == null ||
+          !Number.isFinite(switchTarget.hp) ||
+          switchTarget.hp <= 0);
+      const isConsumedPactBounce =
+        action.kind === 'pact' && this.lastDispatchedPactAttemptConsumed === true;
       if (
-        this.deferredBattleTurnAction === null &&
-        isSameBattleTurnAction(action, this.lastDispatchedBattleTurnAction)
+        this.deferredBattleTurnAction == null &&
+        isSameBattleTurnAction(action, this.lastDispatchedBattleTurnAction) &&
+        (!actorSubstituted || isDuplicateSwitchBounce || isConsumedPactBounce)
       ) {
         // Absorb accidental duplicate bounce inside the cadence window so double-tap / double-click
         // never auto-replays a surprise 2nd attack or burns a 2nd scarce pact attempt.
@@ -8704,92 +9218,8 @@ export class ExploreScene extends Phaser.Scene {
           const warmEntrance = new BattleEntranceDirector();
           warmEntrance.prewarm(wCtx, VIEWPORT.width, VIEWPORT.height);
 
-          // 4e. Warm Boss HUD bar, entrance warning, and BossStageDirector CJK glyphs/paths on Frame 0
-          drawBossHudBar(
-            wCtx,
-            {
-              archetypeId: 'f3_abyss',
-              bossName: '渊蚀兽',
-              bossTitle: '渊蚀守坛',
-              clan: 'corrode',
-              element: 'water',
-              hp: 96,
-              maxHp: 140,
-              shield: 25,
-              phase: 1,
-              maxPhases: 2,
-              phaseTitle: '渊潮凝盾',
-              phaseThresholdsBp: [5000],
-              weakness: 2,
-              enrageStacks: 1,
-              effectiveHostility: 15,
-              statuses: [
-                { id: 'vulnerable', label: '易伤', stacks: 1 },
-                { id: 'charge_lock', label: '封能', stacks: 1 },
-              ],
-              isSelectedTarget: true,
-              charge: {
-                ultimateId: 'abyss_deluge',
-                ultimateName: '渊潮覆坛',
-                element: 'water',
-                remainingTurns: 1,
-                interruptLabel: '打断：击破护盾',
-                targetSummary: '全阵',
-                estimatedPower: 26,
-              },
-              intentSummary: null,
-            },
-            0,
-            false,
-            VIEWPORT.width,
-          );
-          drawBossEntranceWarning(wCtx, 'f3_abyss', 0, false, VIEWPORT.width, VIEWPORT.height, 1);
-          const warmBossDir = new BossStageDirector({ reducedMotion: false });
-          warmBossDir.triggerPhaseChange({
-            fromPhase: 1,
-            toPhase: 2,
-            phaseTitle: '浊渊唤潮',
-            detailTag: '护盾 +18 · 速度 +1',
-            bossPos: BATTLE_STAGE_SLOTS.foeFront,
-            viewportWidth: VIEWPORT.width,
-            viewportHeight: VIEWPORT.height,
-            seed: 1,
-          });
-          warmBossDir.triggerSummonArrival({
-            speciesName: '淤蚀兽',
-            slotPos: BATTLE_STAGE_SLOTS.foeBackSlots[0],
-          });
-          warmBossDir.triggerElementShift({
-            fromElement: 'earth',
-            toElement: 'fire',
-            bossPos: BATTLE_STAGE_SLOTS.foeFront,
-            seed: 3,
-          });
-          warmBossDir.triggerChargeInterrupt({
-            ultimateName: '渊潮覆坛',
-            selfDamage: 12,
-            vulnerableApplied: 1,
-            bossPos: BATTLE_STAGE_SLOTS.foeFront,
-            seed: 2,
-          });
-          warmBossDir.triggerUltimateUnleashed({
-            archetypeId: 'f3_abyss',
-            ultimateId: 'abyss_deluge',
-            element: 'water',
-            totalDamage: 26,
-            targetsHit: 2,
-          });
-          warmBossDir.triggerBossDefeated({
-            isFinalBoss: false,
-            outcome: 'slain',
-            bossName: '渊蚀守坛 · 渊蚀兽',
-            rewardSummary: '全队回血 +24 · 获赠遗物',
-            viewportWidth: VIEWPORT.width,
-            viewportHeight: VIEWPORT.height,
-          });
-          warmBossDir.update(60);
-          warmBossDir.drawOverlay(wCtx, VIEWPORT.width, VIEWPORT.height);
-          warmBossDir.reset();
+          // 4e. Warm Boss HUD bar, entrance warning, and BossStageDirector CJK glyphs/paths in two passes on Frame 0
+          prewarmBossStageGraphics(wCtx, VIEWPORT.width, VIEWPORT.height);
         } finally {
           wCtx.restore();
           // Release any text/layout cache references to detached warmup wCtx so warmCanvas can be GC'd cleanly
@@ -9209,8 +9639,10 @@ export class ExploreScene extends Phaser.Scene {
 
     if (
       this.battleTurnCadenceRemainingSec > 0 ||
-      this.deferredBattleTurnAction !== null ||
-      this.lastDispatchedBattleTurnAction !== null
+      this.deferredBattleTurnAction != null ||
+      this.lastDispatchedBattleTurnAction != null ||
+      this.lastDispatchedBattleActorUid != null ||
+      this.lastDispatchedPactAttemptConsumed === true
     ) {
       this.syncBattleTurnCadenceStateValidity();
       if (
@@ -9228,6 +9660,8 @@ export class ExploreScene extends Phaser.Scene {
         }
         if (this.battleTurnCadenceRemainingSec <= 0) {
           this.lastDispatchedBattleTurnAction = null;
+          this.lastDispatchedBattleActorUid = null;
+          this.lastDispatchedPactAttemptConsumed = false;
           if (
             this.deferredBattleTurnAction !== null &&
             !this.isBattleEntranceInputLocked()
@@ -9511,6 +9945,8 @@ export class ExploreScene extends Phaser.Scene {
     this.hasManualTargetSelection = true;
     if (targetChanged) {
       this.lastDispatchedBattleTurnAction = null;
+      this.lastDispatchedBattleActorUid = null;
+      this.lastDispatchedPactAttemptConsumed = false;
     }
     this.audio?.playCue?.('ui-click', { variant: 'focus' });
     this.refreshViewModel();
@@ -12375,6 +12811,7 @@ export class ExploreScene extends Phaser.Scene {
       return;
     }
 
+    const prevActiveBattleActorUid = this.getActiveLivingBattleActorUid(prevState);
     const nextState = step(prevState, input, CONTENT_PACK);
     this.runState = nextState;
     if (
@@ -12392,8 +12829,15 @@ export class ExploreScene extends Phaser.Scene {
       nextState.battle !== null &&
       nextState.battle.turn > prevState.battle.turn
     ) {
+      const dispatchedAction =
+        this.activeDispatchBattleTurnAction ?? toBattleTurnActionFromInput(input);
+      const pactAttemptConsumed =
+        dispatchedAction?.kind === 'pact' &&
+        nextState.battle.pactAttempts > prevState.battle.pactAttempts;
       this.armBattleTurnCadence(
-        this.activeDispatchBattleTurnAction ?? toBattleTurnActionFromInput(input),
+        dispatchedAction,
+        prevActiveBattleActorUid,
+        pactAttemptConsumed,
       );
     }
     if (
@@ -13422,14 +13866,43 @@ export class ExploreScene extends Phaser.Scene {
             }
             outroFoes.push(faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u);
           }
+          const nextPartyMembers = Array.isArray(nextState.party?.members) ? nextState.party.members : [];
+          const nextActiveIdx =
+            typeof nextState.party?.activeIndex === 'number' &&
+            Number.isInteger(nextState.party.activeIndex)
+              ? nextState.party.activeIndex
+              : -1;
+          const nextActiveUid =
+            nextActiveIdx >= 0 && nextActiveIdx < nextPartyMembers.length
+              ? nextPartyMembers[nextActiveIdx]?.uid
+              : undefined;
+          const hadActiveSwitch = nextEvents.some((ev) => ev != null && ev.type === 'active_switched');
           const rawPrevAllies = Array.isArray(prevBattleView.allies) ? prevBattleView.allies : [];
+          const nextActiveInPrevAllies =
+            typeof nextActiveUid === 'string' &&
+            nextActiveUid.length > 0 &&
+            rawPrevAllies.some((u) => u != null && u.instanceId === nextActiveUid);
           const outroAllies: BattleView['allies'][number][] = [];
           for (let i = 0; i < rawPrevAllies.length; i += 1) {
             const u = rawPrevAllies[i];
             if (u == null) {
               continue;
             }
-            outroAllies.push(faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u);
+            let updated = faintedUids.has(u.instanceId) ? { ...u, hp: 0, shield: 0 } : u;
+            if (hadActiveSwitch && nextActiveInPrevAllies) {
+              const isNowActive = updated.instanceId === nextActiveUid;
+              const nextMember = nextPartyMembers.find((m) => m != null && m.uid === updated.instanceId);
+              const nextRow: 'front' | 'back' =
+                nextMember?.row === 'front' || nextMember?.row === 'back'
+                  ? nextMember.row
+                  : isNowActive
+                    ? 'front'
+                    : 'back';
+              if (updated.isActive !== isNowActive || updated.row !== nextRow) {
+                updated = { ...updated, isActive: isNowActive, row: nextRow };
+              }
+            }
+            outroAllies.push(updated);
           }
           if (!calmStimulus && faintedUids.size > 0) {
             for (let i = 0; i < rawPrevFoes.length; i += 1) {
@@ -17020,11 +17493,23 @@ export class ExploreScene extends Phaser.Scene {
     // Pass B: Visible unresolved wild encounters (smoothly interpolated during roamer step glides)
     const triggeredEnemyPos =
       entranceOpts !== undefined ? this.battleEntrance.getSnapshot().enemyWorldPos : null;
-    for (const enc of visibleSprites) {
+    let statusBadgeCount = 0;
+    for (let i = 0; i < visibleSprites.length; i += 1) {
+      const enc = visibleSprites[i];
+      if (enc == null || enc.pos == null) {
+        continue;
+      }
       const visEncPos = this.getEncounterVisualPos(enc.id, enc.pos);
       const cx = originX + (visEncPos.x + 0.5) * tileSize;
       const cy = originY + (visEncPos.y + 0.5) * tileSize;
-      if (cx + tileSize < 0 || cx - tileSize > width || cy + tileSize < 0 || cy - tileSize > height) {
+      if (
+        !Number.isFinite(cx) ||
+        !Number.isFinite(cy) ||
+        cx + tileSize < 0 ||
+        cx - tileSize > width ||
+        cy + tileSize < 0 ||
+        cy - tileSize > height
+      ) {
         continue;
       }
 
@@ -17050,9 +17535,102 @@ export class ExploreScene extends Phaser.Scene {
       const isTriggeredEntranceFoe =
         triggeredEnemyPos !== null && samePoint(enc.pos, triggeredEnemyPos);
       if ((enc.chasing || enc.tier === 'boss') && !isTriggeredEntranceFoe) {
-        const label = enc.chasing ? `追击 · 距${dist}` : `镇守 · 距${dist}`;
-        const pillTopY = computeEncounterStatusPillY(enc.pos, playerPos, cy, tileSize, 20);
-        this.drawEncounterStatusPill(ctx, cx, pillTopY, label, enc.chasing, width);
+        const label = getEncounterStatusPillLabel(enc.chasing, dist);
+        const pillTopY = computeEncounterStatusPillY(
+          enc.pos,
+          playerPos,
+          cy,
+          tileSize,
+          ENCOUNTER_STATUS_PILL_HEIGHT,
+        );
+        const slot = this.acquireEncounterStatusBadgeSlot(statusBadgeCount);
+        slot.id = enc.id;
+        slot.label = label;
+        slot.chasing = enc.chasing;
+        slot.cx = cx;
+        slot.x = 0;
+        slot.y = pillTopY;
+        slot.width = 0;
+        slot.height = ENCOUNTER_STATUS_PILL_HEIGHT;
+        statusBadgeCount += 1;
+      }
+    }
+
+    if (statusBadgeCount === 1) {
+      const only = this.encounterStatusBadgeScratch[0]!;
+      try {
+        this.drawEncounterStatusPill(ctx, only.cx, only.y, only.label, only.chasing, width, height);
+      } finally {
+        only.id = '';
+        only.label = '';
+      }
+    } else if (statusBadgeCount > 1) {
+      const safeViewportW =
+        Number.isFinite(width) && width > 0 ? width : VIEWPORT.width;
+      const safeViewportH =
+        Number.isFinite(height) && height > 0 ? height : VIEWPORT.height;
+      const maxPillY = Math.max(
+        ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
+        safeViewportH - ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN,
+      );
+      try {
+        const hasSaveRestore =
+          typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+        if (hasSaveRestore) {
+          ctx.save();
+        }
+        try {
+          ctx.font = FONT_MONO_12;
+          for (let i = 0; i < statusBadgeCount; i += 1) {
+            const slot = this.encounterStatusBadgeScratch[i]!;
+            const pillW = this.measureMono12CeilWidth(ctx, slot.label) + 16;
+            const maxPillX = Math.max(
+              VIEWPORT.safePadding,
+              safeViewportW - VIEWPORT.safePadding - pillW,
+            );
+            slot.width = pillW;
+            slot.height = ENCOUNTER_STATUS_PILL_HEIGHT;
+            slot.x = clamp(
+              Math.round(Number.isFinite(slot.cx) ? slot.cx - pillW * 0.5 : VIEWPORT.safePadding),
+              VIEWPORT.safePadding,
+              maxPillX,
+            );
+            slot.y = clamp(
+              Math.round(Number.isFinite(slot.y) ? slot.y : ENCOUNTER_STATUS_PILL_TOP_SAFE_Y),
+              ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
+              maxPillY,
+            );
+          }
+        } finally {
+          if (hasSaveRestore) {
+            ctx.restore();
+          }
+        }
+        deoverlapChaserStatusBadges(
+          this.encounterStatusBadgeScratch,
+          statusBadgeCount,
+          ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
+          maxPillY,
+          ENCOUNTER_STATUS_PILL_VERTICAL_GAP,
+        );
+        for (let i = 0; i < statusBadgeCount; i += 1) {
+          const slot = this.encounterStatusBadgeScratch[i]!;
+          this.drawEncounterStatusPill(
+            ctx,
+            slot.cx,
+            slot.y,
+            slot.label,
+            slot.chasing,
+            width,
+            height,
+          );
+        }
+      } finally {
+        for (let i = 0; i < statusBadgeCount; i += 1) {
+          const slot = this.encounterStatusBadgeScratch[i]!;
+          slot.id = '';
+          slot.label = '';
+        }
       }
     }
 
@@ -19032,36 +19610,69 @@ export class ExploreScene extends Phaser.Scene {
     label: string,
     chasing: boolean,
     viewportWidth: number,
+    viewportHeight: number = VIEWPORT.height,
   ): void {
     ctx.save();
-    ctx.font = FONT_MONO_12;
-    const pillW = this.measureMono12CeilWidth(ctx, label) + 16;
-    const pillH = 20;
-    const pillX = clamp(
-      Math.round(cx - pillW * 0.5),
-      VIEWPORT.safePadding,
-      viewportWidth - VIEWPORT.safePadding - pillW,
-    );
-    const pillY = clamp(Math.round(topY), 60, VIEWPORT.height - 154);
+    try {
+      ctx.font = FONT_MONO_12;
+      const pillW = this.measureMono12CeilWidth(ctx, label) + 16;
+      const pillH = ENCOUNTER_STATUS_PILL_HEIGHT;
+      const safeViewportW =
+        Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : VIEWPORT.width;
+      const safeViewportH =
+        Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : VIEWPORT.height;
+      const maxPillX = Math.max(VIEWPORT.safePadding, safeViewportW - VIEWPORT.safePadding - pillW);
+      const pillX = clamp(
+        Math.round(Number.isFinite(cx) ? cx - pillW * 0.5 : VIEWPORT.safePadding),
+        VIEWPORT.safePadding,
+        maxPillX,
+      );
+      const maxPillY = Math.max(
+        ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
+        safeViewportH - ENCOUNTER_STATUS_PILL_BOTTOM_MARGIN,
+      );
+      const pillY = clamp(
+        Math.round(Number.isFinite(topY) ? topY : ENCOUNTER_STATUS_PILL_TOP_SAFE_Y),
+        ENCOUNTER_STATUS_PILL_TOP_SAFE_Y,
+        maxPillY,
+      );
 
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
-    ctx.fill();
-    ctx.strokeStyle = chasing ? PALETTE.foeOchre : PALETTE.amberPrimary;
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = chasing ? PALETTE.foeOchre : PALETTE.amberPrimary;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(
-      ctx,
-      label,
-      pillX + pillW * 0.5,
-      pillY + pillH * 0.5 + 0.5,
-      PALETTE.amberBright,
-      2.5,
-    );
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(
+        ctx,
+        label,
+        pillX + pillW * 0.5,
+        pillY + pillH * 0.5 + 0.5,
+        PALETTE.amberBright,
+        2.5,
+      );
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  private acquireEncounterStatusBadgeSlot(index: number): EncounterStatusBadgeSlot {
+    while (this.encounterStatusBadgeScratch.length <= index) {
+      this.encounterStatusBadgeScratch.push({
+        id: '',
+        label: '',
+        chasing: false,
+        cx: 0,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: ENCOUNTER_STATUS_PILL_HEIGHT,
+      });
+    }
+    return this.encounterStatusBadgeScratch[index]!;
   }
 
   private drawRoamerScoutPill(
@@ -20910,9 +21521,18 @@ export class ExploreScene extends Phaser.Scene {
     if (ctx.font !== font) {
       ctx.font = font;
     }
-    const rawWidth =
-      typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 10;
-    const width = Math.ceil(Number.isFinite(rawWidth) ? rawWidth : text.length * 10);
+    let rawWidth = text.length * 10;
+    if (typeof ctx.measureText === 'function') {
+      try {
+        const measured = ctx.measureText(text);
+        if (measured != null && Number.isFinite(measured.width) && measured.width >= 0) {
+          rawWidth = measured.width;
+        }
+      } catch {
+        // Minimal/stubbed Canvas2D contexts may throw from measureText; fall back safely
+      }
+    }
+    const width = Math.ceil(rawWidth);
     if (this.stageTextWidthCount >= MAX_STAGE_TEXT_WIDTH_CACHE) {
       this.stageTextWidthCache.clear();
       this.stageTextWidthCount = 0;
@@ -21020,6 +21640,16 @@ export class ExploreScene extends Phaser.Scene {
 
     const intentVisual = intent !== null ? this.resolveIntentVisual(intent, false) : null;
     const tokenGap = 8;
+    const hasOwnElemColor =
+      typeof foe.element === 'string' &&
+      Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, foe.element);
+    const elemColor = hasOwnElemColor ? ELEMENT_COLORS[foe.element] : PALETTE.textPrimary;
+    const hasOwnElemLabel =
+      typeof foe.element === 'string' &&
+      Object.prototype.hasOwnProperty.call(ELEMENT_LABELS, foe.element);
+    const elemLabel = hasOwnElemLabel ? ELEMENT_LABELS[foe.element] : '';
+    const elemSlotOffset = hasOwnElemLabel ? 33 : 19;
+    const elemSlotPad = hasOwnElemLabel ? 39 : 25;
     if (!isWarmup && this.backFoeMiniLayoutCtx !== ctx) {
       this.backFoeMiniLayoutCache.clear();
       this.backFoeMiniLayoutCtx = ctx;
@@ -21165,12 +21795,19 @@ export class ExploreScene extends Phaser.Scene {
           intentVisual !== null
             ? this.measureMono12CeilWidth(ctx, intentVisual.miniText)
             : 0;
-        const hasSecondaryRow = hasIntent || rawTokens.length > 0;
+        const isStatusOnlyRow = !hasIntent && rawTokens.length > 0;
+        const statusRowElemPad = hasOwnElemLabel ? 34 : 25;
+        const rowTokenGap = isStatusOnlyRow && hasOwnElemLabel ? 4 : tokenGap;
+        let effectiveRawTotalW = rawTotalW;
+        if (rowTokenGap !== tokenGap && rawTokens.length > 1) {
+          effectiveRawTotalW -= (tokenGap - rowTokenGap) * (rawTokens.length - 1);
+        }
+        const headerRowPad = hasIntent || rawTokens.length > 0 ? 14 : elemSlotPad;
         const pillW = clamp(
           Math.max(
-            hasSecondaryRow ? headerW + 14 : headerW + 25,
-            hasIntent ? intentW + 25 : 0,
-            rawTotalW + (!hasIntent && rawTokens.length > 0 ? 25 : 18),
+            headerW + headerRowPad,
+            hasIntent ? intentW + elemSlotPad : 0,
+            effectiveRawTotalW + (isStatusOnlyRow ? statusRowElemPad : 18),
           ),
           148,
           178,
@@ -21179,15 +21816,15 @@ export class ExploreScene extends Phaser.Scene {
         const displayTokens = fitBackFoeMiniTokens(
           rawTokens,
           rawWidths,
-          pillW - (!hasIntent && rawTokens.length > 0 ? 25 : 16),
-          tokenGap,
+          pillW - (isStatusOnlyRow ? statusRowElemPad : 16),
+          rowTokenGap,
           plusBadgeW,
         );
         let tokenWidths: readonly number[];
         let tokensTotalW = 0;
         if (displayTokens === rawTokens) {
           tokenWidths = rawWidths;
-          tokensTotalW = rawTotalW;
+          tokensTotalW = effectiveRawTotalW;
         } else {
           const fittedWidths: number[] = [];
           for (let i = 0; i < displayTokens.length; i += 1) {
@@ -21197,7 +21834,7 @@ export class ExploreScene extends Phaser.Scene {
             tokensTotalW += w;
           }
           if (displayTokens.length > 1) {
-            tokensTotalW += tokenGap * (displayTokens.length - 1);
+            tokensTotalW += rowTokenGap * (displayTokens.length - 1);
           }
           tokenWidths = fittedWidths;
         }
@@ -21290,16 +21927,12 @@ export class ExploreScene extends Phaser.Scene {
     ctx.fillStyle = isSelectedTarget ? PALETTE.amberPrimary : PALETTE.foeOchre;
     ctx.fillRect(pillX + 1, pillY + 1, 3, pillH - 2);
 
-    // 12px WuXing element emblem: docks in Row-2 left slot (intent row, or status row when intent is null) so Row-1 keeps full 164px (R61 <=1.08x) & >=5px inset; falls back to Row-1 only on single-row plates
+    // 12px WuXing element emblem + explicit text WuXing tag (`金`/`木`/`水`/`火`/`土`): docks in Row-2 left slot (intent row, or status row when intent is null) so Row-1 keeps full 164px (R61 <=1.08x) & >=5px inset; falls back to Row-1 only on single-row plates
     const hasIntentRow = intentVisual !== null;
     const emblemInStatusRow = !hasIntentRow && hasStatuses;
     const emblemInHeaderRow = !hasIntentRow && !hasStatuses;
     const emblemCx = pillX + 11;
     const emblemCy = hasIntentRow ? pillY + 32 : emblemInStatusRow ? pillY + 31.5 : pillY + 12;
-    const hasOwnElemColor =
-      typeof foe.element === 'string' &&
-      Object.prototype.hasOwnProperty.call(ELEMENT_COLORS, foe.element);
-    const elemColor = hasOwnElemColor ? ELEMENT_COLORS[foe.element] : PALETTE.textPrimary;
     ctx.beginPath();
     ctx.arc(emblemCx, emblemCy, 5, 0, Math.PI * 2);
     ctx.fillStyle = PALETTE.bgAbyss;
@@ -21311,10 +21944,16 @@ export class ExploreScene extends Phaser.Scene {
       drawElementEmblem(ctx, foe.element, emblemCx, emblemCy, 12);
     }
 
-    const headerMaxW = emblemInHeaderRow ? pillW - 25 : pillW - 14;
-    const headerCenterX = (emblemInHeaderRow ? pillX + 19 : pillX + 8) + headerMaxW * 0.5;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    if (elemLabel.length > 0) {
+      const elemLabelX = emblemInStatusRow ? pillX + 23 : pillX + 24;
+      drawHaloText(ctx, elemLabel, elemLabelX, emblemCy, elemColor, 2, 13);
+    }
+
+    const headerMaxW = emblemInHeaderRow ? pillW - elemSlotPad : pillW - 14;
+    const headerLeftX = emblemInHeaderRow ? pillX + elemSlotOffset : pillX + 8;
+    const headerCenterX = headerLeftX + headerMaxW * 0.5;
     drawHaloText(
       ctx,
       headerText,
@@ -21334,11 +21973,11 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
-      const intentMaxW = pillW - 25;
+      const intentMaxW = pillW - elemSlotPad;
       drawHaloText(
         ctx,
         intentVisual.miniText,
-        pillX + 19 + intentMaxW * 0.5,
+        pillX + elemSlotOffset + intentMaxW * 0.5,
         nextRowY + 10.5,
         intentVisual.textColor,
         2,
@@ -21355,9 +21994,17 @@ export class ExploreScene extends Phaser.Scene {
       ctx.lineTo(pillX + pillW - 6, nextRowY);
       ctx.stroke();
 
-      const statusLeftBound = emblemInStatusRow ? pillX + 19 : pillX + 10;
-      const statusSpanW = emblemInStatusRow ? pillW - 25 : pillW - 2;
-      const statusBaseX = emblemInStatusRow ? pillX + 19 : pillX + 2;
+      const rowTokenGap = emblemInStatusRow && hasOwnElemLabel ? 4 : tokenGap;
+      const statusLeftBound = emblemInStatusRow
+        ? pillX + (hasOwnElemLabel ? 30 : 19)
+        : pillX + 10;
+      const statusSpanW = emblemInStatusRow
+        ? pillW - (hasOwnElemLabel ? 34 : 25)
+        : pillW - 2;
+      const statusBaseX = emblemInStatusRow
+        ? pillX + (hasOwnElemLabel ? 30 : 19)
+        : pillX + 2;
+      const statusRightPad = emblemInStatusRow && hasOwnElemLabel ? 4 : 6;
       let cursorX = Math.max(
         statusLeftBound,
         Math.round(statusBaseX + (statusSpanW - tokensTotalW) * 0.5),
@@ -21369,7 +22016,7 @@ export class ExploreScene extends Phaser.Scene {
           continue;
         }
         const w = tokenWidths[i] ?? 0;
-        const maxRemainingW = pillX + pillW - 6 - cursorX;
+        const maxRemainingW = pillX + pillW - statusRightPad - cursorX;
         if (i > 0 && w > maxRemainingW) {
           break;
         }
@@ -21382,7 +22029,7 @@ export class ExploreScene extends Phaser.Scene {
           2,
           Math.max(20, maxRemainingW),
         );
-        cursorX += Math.min(w, maxRemainingW) + tokenGap;
+        cursorX += Math.min(w, maxRemainingW) + rowTokenGap;
       }
     }
     } finally {
@@ -22450,6 +23097,11 @@ export class ExploreScene extends Phaser.Scene {
     SCRATCH_CLAN_RIBBON_CUES.color1 = '';
     SCRATCH_CLAN_RIBBON_CUES.shownCount = 0;
     SCRATCH_CLAN_RIBBON_CUES.totalCues = 0;
+    for (let i = 0; i < this.encounterStatusBadgeScratch.length; i += 1) {
+      const slot = this.encounterStatusBadgeScratch[i]!;
+      slot.id = '';
+      slot.label = '';
+    }
     this.pendingBattleStartFeedback = null;
     this.clearBattleOutroState();
     this.foeTrailHpByUid.clear();

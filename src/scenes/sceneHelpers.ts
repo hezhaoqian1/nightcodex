@@ -1863,6 +1863,8 @@ export function resolveBossBattleTacticalHint(
     const hasLivingBackFoe = enemies.some(
       (enemy) => enemy != null && Number.isFinite(enemy.hp) && enemy.hp > 0 && enemy.row === 'back',
     );
+    const manualTargetOnBoss =
+      hasManualTargetSelection && bindingView !== null && bindingView.targetInstanceId === boss.uid;
     const skillCanPressBoss = (
       def: SkillDef,
       caster: CreatureInstance,
@@ -1882,7 +1884,8 @@ export function resolveBossBattleTacticalHint(
         def.target !== 'enemy_all' &&
         def.rowTarget === 'back' &&
         boss.row === 'front' &&
-        hasLivingBackFoe
+        hasLivingBackFoe &&
+        !manualTargetOnBoss
       ) {
         return false;
       }
@@ -2014,7 +2017,12 @@ export function resolveBossBattleTacticalHint(
           }
           return getWuXingAdvantageTarget(def.element) === boss.element;
         }
-        if (slot.rowTarget === 'back' && boss.row === 'front' && hasLivingBackFoe) {
+        if (
+          slot.rowTarget === 'back' &&
+          boss.row === 'front' &&
+          hasLivingBackFoe &&
+          !manualTargetOnBoss
+        ) {
           return false;
         }
         if (!targetingOtherFoe && slot.impactPreview !== undefined) {
@@ -2078,7 +2086,9 @@ export function resolveBossBattleTacticalHint(
               (sk) => sk.castable && sk.isAoe && sk.missesFrontPrimaryFoe !== true,
             )
           : undefined) ??
-        activeStripSkills.find((sk) => sk.castable && sk.missesFrontPrimaryFoe !== true);
+        activeStripSkills.find(
+          (sk) => sk.castable && (sk.missesFrontPrimaryFoe !== true || manualTargetOnBoss),
+        );
       if (activeCastableStrip !== undefined) {
         const stripHeadline = bossCharge.pierceShield
           ? `穿盾绝技（无视护盾，余盾 ${bossShield}）`
@@ -2114,7 +2124,12 @@ export function resolveBossBattleTacticalHint(
           }
           return getWuXingAdvantageTarget(def.element) === boss.element;
         }
-        if (slot.rowTarget === 'back' && boss.row === 'front' && hasLivingBackFoe) {
+        if (
+          slot.rowTarget === 'back' &&
+          boss.row === 'front' &&
+          hasLivingBackFoe &&
+          !manualTargetOnBoss
+        ) {
           return false;
         }
         if (!targetingOtherFoe && slot.impactPreview !== undefined) {
@@ -2173,7 +2188,8 @@ export function resolveBossBattleTacticalHint(
           def.target !== 'enemy_all' &&
           def.rowTarget === 'back' &&
           boss.row === 'front' &&
-          hasLivingBackFoe;
+          hasLivingBackFoe &&
+          !manualTargetOnBoss;
         if (def.effects !== undefined && def.effects.length > 0) {
           let hasLock = false;
           let lockAoe = def.target === 'enemy_all';
@@ -2465,7 +2481,8 @@ export function resolveBossBattleTacticalHint(
               def.target !== 'enemy_all' &&
               def.rowTarget === 'back' &&
               boss.row === 'front' &&
-              hasLivingBackFoe;
+              hasLivingBackFoe &&
+              !manualTargetOnBoss;
             let hasLock = false;
             let weakGain = 0;
             if (def.effects !== undefined && def.effects.length > 0) {
@@ -4520,7 +4537,27 @@ export function resolveNearbyRoamerScout(
   let tone: RoamerScoutTone;
   let matchupTag: string;
 
-  if (leadCountersRoamer) {
+  if (activeLiving === null) {
+    let firstLivingSlotNumber: number | null = null;
+    for (let i = 0; i < members.length; i += 1) {
+      if (i === activeIndex) {
+        continue;
+      }
+      const bench = members[i];
+      if (bench != null && Number.isFinite(bench.hp) && bench.hp > 0) {
+        firstLivingSlotNumber = i + 1;
+        break;
+      }
+    }
+    matchup = 'neutral';
+    tone = 'danger';
+    matchupTag =
+      counterSlotNumber !== null
+        ? `领队倒下 · 按[${counterSlotNumber}]换克制`
+        : firstLivingSlotNumber !== null
+          ? `领队倒下 · 按[${firstLivingSlotNumber}]换首发`
+          : '领队倒下';
+  } else if (leadCountersRoamer) {
     matchup = 'advantage';
     tone = 'advantage';
     matchupTag = '领队克敌 ▲';

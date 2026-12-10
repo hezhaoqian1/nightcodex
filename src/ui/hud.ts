@@ -3780,8 +3780,29 @@ export function mountHud(
     partyStrip.appendChild(slot.wrap);
   }
 
+  function hasElementClass(el: HTMLElement, token: string): boolean {
+    if (el.classList && typeof el.classList.contains === 'function') {
+      return el.classList.contains(token);
+    }
+    return typeof el.className === 'string' && el.className.split(/\s+/).includes(token);
+  }
+
+  function syncInspectedPartySlotClass(activeIdx: number | null): void {
+    for (let i = 0; i < partySlots.length; i += 1) {
+      const wrap = partySlots[i]!.wrap;
+      const shouldHave = activeIdx === i;
+      const hasClass = hasElementClass(wrap, 'nc-party-slot--affix-inspected');
+      if (shouldHave && !hasClass) {
+        wrap.classList.add('nc-party-slot--affix-inspected');
+      } else if (!shouldHave && hasClass) {
+        wrap.classList.remove('nc-party-slot--affix-inspected');
+      }
+    }
+  }
+
   function closePartyAffixPopover(): void {
     inspectedPartySlot = null;
+    syncInspectedPartySlotClass(null);
     lastPartyAffixAnchorKey = '';
     if (lastPartyAffixPopLeft !== '') {
       lastPartyAffixPopLeft = '';
@@ -3861,6 +3882,7 @@ export function mountHud(
       partyAffixPopover.hidden = false;
       root.classList.add('nc-hud--party-affix-open');
     }
+    syncInspectedPartySlotClass(inspectedPartySlot);
     const viewportW =
       typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
         ? Math.round(window.innerWidth)
@@ -4061,6 +4083,7 @@ export function mountHud(
       popDownsideLedgerList.replaceChildren();
       popDownsideLedgerList.hidden = true;
       relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+      relicPopover.classList.remove('nc-relic-popover--downside-grid');
       popUpsideTag.textContent = '▲ 增益';
       popUpsideDesc.textContent = relic.upside;
       popDownsideTag.textContent = '▼ 代价';
@@ -4106,6 +4129,7 @@ export function mountHud(
       popDownsideLedgerList.replaceChildren();
       popDownsideLedgerList.hidden = true;
       relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+      relicPopover.classList.remove('nc-relic-popover--downside-grid');
       popUpsideTag.textContent = '▲ 生效加成';
       popUpsideDesc.textContent =
         typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
@@ -4141,6 +4165,11 @@ export function mountHud(
       popDownsideRow.hidden = true;
       popDownsideLedgerList.hidden = false;
       relicPopover.classList.add('nc-relic-popover--downside-ledger');
+      if (count >= 4) {
+        relicPopover.classList.add('nc-relic-popover--downside-grid');
+      } else {
+        relicPopover.classList.remove('nc-relic-popover--downside-grid');
+      }
       const ledgerItems: HTMLLIElement[] = [];
       const summaryParts: string[] = [];
       for (let i = 0; i < count; i += 1) {
@@ -4177,6 +4206,7 @@ export function mountHud(
     popDownsideLedgerList.replaceChildren();
     popDownsideLedgerList.hidden = true;
     relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+    relicPopover.classList.remove('nc-relic-popover--downside-grid');
     relicPopover.hidden = true;
     root.classList.remove('nc-hud--relic-open');
     lastRenderedRelicPopoverId = null;
@@ -5816,10 +5846,27 @@ export function mountHud(
     return Number.isInteger(parsed) && parsed >= 0 && parsed < PARTY_SLOT_COUNT ? parsed : null;
   };
 
+  const isInsideBadgeTooltipTarget = (target: EventTarget | null): boolean => {
+    const el =
+      typeof Element !== 'undefined' && target instanceof Element
+        ? target
+        : typeof Node !== 'undefined' && target instanceof Node
+          ? target.parentElement
+          : null;
+    if (!el || typeof el.closest !== 'function') {
+      return false;
+    }
+    return el.closest('.nc-eot-badge') !== null || el.closest('.nc-switch-badge') !== null;
+  };
+
   const isInsidePartyAffixPopover = (target: EventTarget | null): boolean =>
     isTargetContainedIn(partyAffixPopover, target);
 
   const onPartyPointerOver = (event: MouseEvent): void => {
+    if (isInsideBadgeTooltipTarget(event.target)) {
+      closePartyAffixPopover();
+      return;
+    }
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
       return;
@@ -5836,6 +5883,10 @@ export function mountHud(
   };
 
   const onPartyFocusIn = (event: FocusEvent): void => {
+    if (isInsideBadgeTooltipTarget(event.target)) {
+      closePartyAffixPopover();
+      return;
+    }
     const slotIdx = readInspectedPartySlot(event.target);
     if (slotIdx === null) {
       return;
@@ -6948,6 +6999,7 @@ export function mountHud(
     popDownsideLedgerList.replaceChildren();
     popDownsideLedgerList.hidden = true;
     relicPopover.classList.remove('nc-relic-popover--downside-ledger');
+    relicPopover.classList.remove('nc-relic-popover--downside-grid');
     relicPanel.classList.remove('nc-relic-panel--has-synergies');
     pinnedRelicId = null;
     hoveredRelicId = null;
