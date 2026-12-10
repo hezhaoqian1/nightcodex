@@ -2849,6 +2849,80 @@ describe('Audio Mixer Quality Audit Regressions (P1/P2 Fixes)', () => {
       hud.update(snap, { isPreview: false });
       expect(rootReads).toBe(2); // 1 visit of gridRoot: aria-hidden + role
       expect(childListReads).toBe(0); // backlog (63) === remaining (63) -> 0 unreachable grandchild queues
+
+      // 3. R6 #6: throwing .children getter during scan cleans up dialogScanBranches in finally and recovers cleanly
+      const hostileSibling = new FakeElement('div');
+      let shouldThrow = true;
+      Object.defineProperty(hostileSibling, 'children', {
+        configurable: true,
+        get() {
+          if (shouldThrow) {
+            shouldThrow = false;
+            throw new Error('Injected hostile children getter');
+          }
+          return [];
+        },
+      });
+      activeDom.host.appendChild(hostileSibling);
+      expect(() => hud.update(snap, { isPreview: false })).toThrow('Injected hostile children getter');
+
+      // After throw, mounting a visible dialog detects it cleanly without leaked/corrupted scratch state
+      const afterThrowBackdrop = new FakeElement('div');
+      const afterThrowDialog = new FakeElement('div');
+      afterThrowDialog.setAttribute('role', 'dialog');
+      afterThrowBackdrop.appendChild(afterThrowDialog);
+      activeDom.host.appendChild(afterThrowBackdrop);
+      hud.update(snap, { isPreview: false });
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+      expect(popover.hidden).toBe(true);
+    } finally {
+      hud.destroy();
+    }
+  });
+
+  it('R6 #3 (P2) & R86-Play-2 (P2): survives undefined event.key (Chromium autofill) on keydown, and pointer click on close (detail >= 1) does not leave focus stuck on mixer toggle while keyboard click (detail === 0) restores focus', () => {
+    activeDom = installFakeDom();
+    const hud = mountHud(activeDom.host as unknown as HTMLElement, {
+      onToggleMute: vi.fn(),
+      onOpenCodex: vi.fn(),
+      onUiSound: vi.fn(),
+    });
+    try {
+      const snap = createPreviewViewModelSource('dungeon').getSnapshot();
+      hud.update(snap, { isPreview: false });
+
+      // 1. R6 #3: keydown with event.key === undefined inside input & with mixer closed/open must NOT throw TypeError
+      const inputEl = new FakeElement('input');
+      expect(() =>
+        activeDom!.dispatchWindowKey(undefined as unknown as string, { target: inputEl }),
+      ).not.toThrow();
+
+      const toggleBtn = activeDom.host.findByClass('nc-audio-mixer-toggle')!;
+      const closeBtn = activeDom.host.findByClass('nc-audio-mixer-close')!;
+      const popover = activeDom.host.findByClass('nc-audio-mixer-popover')!;
+
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      expect(() =>
+        activeDom!.dispatchWindowKey(undefined as unknown as string, { target: inputEl }),
+      ).not.toThrow();
+
+      // 2. R86-Play-2: pointer click on × (detail === 1) closes WITHOUT restoring focus onto toggleBtn
+      const focusBeforePointerClose = toggleBtn.focusCalls;
+      closeBtn.focus();
+      closeBtn.dispatch('click', { detail: 1 });
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.focusCalls).toBe(focusBeforePointerClose);
+      expect(activeDom.docState.activeElement).not.toBe(toggleBtn);
+
+      // 3. Keyboard activation on × (detail === 0) STILL restores focus onto toggleBtn
+      toggleBtn.dispatch('click');
+      expect(popover.hidden).toBe(false);
+      const focusBeforeKeyClose = toggleBtn.focusCalls;
+      closeBtn.dispatch('click', { detail: 0 });
+      expect(popover.hidden).toBe(true);
+      expect(toggleBtn.focusCalls).toBe(focusBeforeKeyClose + 1);
+      expect(activeDom.docState.activeElement).toBe(toggleBtn);
     } finally {
       hud.destroy();
     }
