@@ -7331,13 +7331,17 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(
         canTriggerMidRunReload({
           ...baseExplore,
-          pendingBattleReward: { encounterId: 'enc_f1_elite_rust', source: 'elite', relicIds: [] },
+          pendingBattleReward: {
+            encounterId: 'enc_f1_elite_rust',
+            source: 'elite',
+            relicIds: [CONTENT_PACK.relics[0]!.id],
+          },
         }),
       ).toBe(false);
       expect(
         canTriggerMidRunReload({
           ...baseExplore,
-          pendingShrineOffer: { shrineId: 'shrine_1', relicIds: [] },
+          pendingShrineOffer: { shrineId: 'shrine_1', relicIds: [CONTENT_PACK.relics[0]!.id] },
         }),
       ).toBe(false);
       expect(
@@ -7938,7 +7942,20 @@ describe('Playtest Bot Integrity — QA Audit R2 Regression Guards', () => {
       expect(
         canTriggerMidRunReload({
           ...altarSeedState!,
+          eliteTrialMode: true,
           pendingEliteTrialId: 'trial_f1_0',
+          dungeon: {
+            ...altarSeedState!.dungeon,
+            eliteTrials: [
+              {
+                id: 'trial_f1_0',
+                pos: { x: 1, y: 1 },
+                kind: 'ember_crucible',
+                rewardKind: 'rare_relic',
+                resolved: false,
+              },
+            ],
+          },
         }),
       ).toBe(false);
       // Healthy party accepts altar (`Digit1` / `'offer'`) -> resolves cleanly with ZERO action_ignored

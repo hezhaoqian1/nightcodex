@@ -9,6 +9,7 @@ import {
 const MAX_ATTRIBUTED_PERF_EVENTS = 16;
 
 export interface PerfSpikeAttribution {
+  readonly segmentIndex?: number;
   readonly floor: number | null;
   readonly step: number | null;
   readonly screen:
@@ -309,7 +310,11 @@ export interface ProbeTelemetrySegment extends ProbeTelemetrySnapshot {
 export const PASSIVE_PROBE_SCRIPT = `(() => {
   if (window.__ncPlaytestProbe) return;
 
-  const round2 = (v) => (Number.isFinite(v) ? Math.round(v * 100) / 100 : 0);
+  const round2 = (v) => {
+    if (!Number.isFinite(v)) return 0;
+    const rounded = Math.round(v * 100) / 100;
+    return rounded === 0 ? 0 : rounded;
+  };
   const percentile = (sorted, q) => {
     if (sorted.length === 0) return 0;
     const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * q) - 1));
@@ -470,7 +475,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         !(typeof el.closest === 'function' && el.closest('[hidden]')),
     );
 
-  const readZeroReflowAttribution = (windowStartTs, windowEndTs) => {
+  const readZeroReflowAttribution = (windowStartTs, windowEndTs, mode) => {
     let floor = null;
     let step = null;
     let screen = 'unknown';
@@ -478,19 +483,75 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
     let whisper = null;
     let matchedKey = null;
     let msSinceLastKey = null;
+    const hasStart = Number.isFinite(windowStartTs);
     const upperTs = Number.isFinite(windowEndTs)
       ? windowEndTs
-      : Number.isFinite(windowStartTs)
+      : hasStart
         ? windowStartTs
         : Infinity;
-    for (let i = recentKeys.length - 1; i >= 0; i -= 1) {
-      const k = recentKeys[i];
-      if (k && Number.isFinite(k.ts) && k.ts <= upperTs) {
-        matchedKey = k.key;
-        msSinceLastKey = Number.isFinite(windowStartTs)
-          ? round2(Math.max(0, windowStartTs - k.ts))
-          : null;
-        break;
+    if (hasStart && mode === 'slowframe') {
+      let inWindowKey = null;
+      for (let i = 0; i < recentKeys.length; i += 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts >= windowStartTs && k.ts <= upperTs) {
+          inWindowKey = k;
+          break;
+        }
+      }
+      if (inWindowKey !== null) {
+        matchedKey = inWindowKey.key;
+        msSinceLastKey = round2(windowStartTs - inWindowKey.ts);
+      } else {
+        for (let i = recentKeys.length - 1; i >= 0; i -= 1) {
+          const k = recentKeys[i];
+          if (k && Number.isFinite(k.ts) && k.ts < windowStartTs) {
+            matchedKey = k.key;
+            msSinceLastKey = round2(windowStartTs - k.ts);
+            break;
+          }
+        }
+      }
+    } else if (hasStart) {
+      let preKey = null;
+      for (let i = recentKeys.length - 1; i >= 0; i -= 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts <= windowStartTs) {
+          preKey = k;
+          break;
+        }
+      }
+      let inWindowKey = null;
+      for (let i = 0; i < recentKeys.length; i += 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts > windowStartTs && k.ts <= upperTs) {
+          inWindowKey = k;
+          break;
+        }
+      }
+      const preGap = preKey !== null ? windowStartTs - preKey.ts : Infinity;
+      const inGap = inWindowKey !== null ? inWindowKey.ts - windowStartTs : Infinity;
+      // In Chromium/Blink, a synchronous keydown-triggered LongTask starts at WillProcessTask
+      // just before JS capture keydown records performance.now() (inGap ~0.05..16ms). Prefer
+      // that task-entry key when strictly closer to windowStartTs than preKey, while preserving
+      // preKey for delayed tasks (preGap <= inGap) or late buffered keys (inGap > 16ms).
+      if (inWindowKey !== null && inGap <= 16 && inGap < preGap) {
+        matchedKey = inWindowKey.key;
+        msSinceLastKey = round2(windowStartTs - inWindowKey.ts);
+      } else if (preKey !== null && (preGap <= 500 || inWindowKey === null)) {
+        matchedKey = preKey.key;
+        msSinceLastKey = round2(Math.max(0, preGap));
+      } else if (inWindowKey !== null) {
+        matchedKey = inWindowKey.key;
+        msSinceLastKey = round2(windowStartTs - inWindowKey.ts);
+      }
+    } else {
+      for (let i = recentKeys.length - 1; i >= 0; i -= 1) {
+        const k = recentKeys[i];
+        if (k && Number.isFinite(k.ts) && k.ts <= upperTs) {
+          matchedKey = k.key;
+          msSinceLastKey = null;
+          break;
+        }
       }
     }
 
@@ -623,7 +684,11 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
             !isInPerfPauseWindow(entry.startTime, entry.duration);
           let attr = null;
           if (isGameplayCandidate && attributedGameplayLongTasks < MAX_ATTRIBUTED_LONG_TASKS) {
-            attr = readZeroReflowAttribution(entry.startTime, entry.startTime + entry.duration);
+            attr = readZeroReflowAttribution(
+              entry.startTime,
+              entry.startTime + entry.duration,
+              'longtask',
+            );
             attributedGameplayLongTasks += 1;
           }
           longTasks.push({
@@ -839,6 +904,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
           : 16.67;
     const isLowHz =
       preHudFrames >= 4 &&
+      Number.isFinite(preHudMedianDt) &&
       preHudMedianDt > 0 &&
       Math.max(1, Math.round(1000 / preHudMedianDt)) < 50;
     activeBattleEntry.postHudPerFrameCap = isLowHz
@@ -926,7 +992,7 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         if (gameplayReadyTs !== null && prevRafTs >= gameplayReadyTs) {
           gameplayFrameDeltas.push(dt);
           if (dt > 50 && slowFramesOver50ms.length < MAX_ATTRIBUTED_EVENTS) {
-            const attr = readZeroReflowAttribution(prevRafTs, ts);
+            const attr = readZeroReflowAttribution(prevRafTs, ts, 'slowframe');
             const ev = {
               startTimeMs: round2(prevRafTs),
               deltaMs: round2(dt),
@@ -1060,7 +1126,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
   const summarizeFrames = () => {
     const sorted = gameplayFrameDeltas.slice().sort((a, b) => a - b);
     const medianMs = percentile(sorted, 0.5);
-    const effectiveHz = medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0;
+    const effectiveHz =
+      Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0;
     const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Infinity;
     let maxFrameMs = 0;
     let over20ms = 0;
@@ -2078,7 +2145,8 @@ export const PASSIVE_PROBE_SCRIPT = `(() => {
         ),
         frameCount: deltas.length,
         medianMs: round2(medianMs),
-        effectiveHz: medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0,
+        effectiveHz:
+          Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0,
         maxFrameMs: round2(maxFrameMs),
         p95FrameMs: round2(percentile(sorted, 0.95)),
         droppedFramesVsMedian,
@@ -2573,7 +2641,8 @@ function summarizeRawFrames(
 ): FramePacingSummary {
   const sorted = [...gameplayFrameDeltas].sort((a, b) => a - b);
   const medianMs = percentileSorted(sorted, 0.5);
-  const effectiveHz = medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0;
+  const effectiveHz =
+    Number.isFinite(medianMs) && medianMs > 0.5 ? Math.max(1, Math.round(1000 / medianMs)) : 0;
   const dropThresholdMs = medianMs > 0 ? medianMs * 1.5 : Number.POSITIVE_INFINITY;
   let maxFrameMs = 0;
   let over20ms = 0;
@@ -2663,6 +2732,121 @@ export async function collectProbeTelemetrySegment(
     resumeTimeoutCount: probe.resumeTimeoutCount ?? 0,
     rawFrames: probe.rawFrames,
   };
+}
+
+interface RankedAttributedEvent<T> {
+  readonly event: T;
+  readonly severityMs: number;
+  readonly segmentIndex: number;
+  readonly startTimeMs: number;
+  readonly order: number;
+}
+
+function mergeCappedAttributedEvents<
+  T extends { readonly startTimeMs: number; readonly segmentIndex?: number },
+>(
+  perSegmentEvents: readonly (readonly T[])[],
+  getSeverityMs: (event: T) => number,
+  cap: number,
+): T[] {
+  if (!Number.isFinite(cap) || cap <= 0) {
+    return [];
+  }
+  const compareChrono = (
+    a: RankedAttributedEvent<T>,
+    b: RankedAttributedEvent<T>,
+  ): number => {
+    if (a.segmentIndex !== b.segmentIndex) {
+      return a.segmentIndex - b.segmentIndex;
+    }
+    if (a.startTimeMs !== b.startTimeMs) {
+      return a.startTimeMs - b.startTimeMs;
+    }
+    return a.order - b.order;
+  };
+  const compareBySeverityDesc = (
+    a: RankedAttributedEvent<T>,
+    b: RankedAttributedEvent<T>,
+  ): number => {
+    if (b.severityMs !== a.severityMs) {
+      return b.severityMs - a.severityMs;
+    }
+    if (a.segmentIndex !== b.segmentIndex) {
+      return a.segmentIndex - b.segmentIndex;
+    }
+    if (a.startTimeMs !== b.startTimeMs) {
+      return a.startTimeMs - b.startTimeMs;
+    }
+    return a.order - b.order;
+  };
+
+  const rankedBySegment: RankedAttributedEvent<T>[][] = [];
+  let totalCount = 0;
+  let globalOrder = 0;
+  for (let segPos = 0; segPos < perSegmentEvents.length; segPos += 1) {
+    const segEvents = perSegmentEvents[segPos];
+    if (!segEvents || segEvents.length === 0) {
+      continue;
+    }
+    const rankedSeg: RankedAttributedEvent<T>[] = [];
+    for (let i = 0; i < segEvents.length; i += 1) {
+      const event = segEvents[i]!;
+      const rawSeverity = getSeverityMs(event);
+      const rawStart = event.startTimeMs;
+      const rawSeg = event.segmentIndex;
+      rankedSeg.push({
+        event,
+        severityMs: Number.isFinite(rawSeverity) ? rawSeverity : 0,
+        segmentIndex:
+          rawSeg !== undefined && Number.isFinite(rawSeg) ? rawSeg : segPos + 1,
+        startTimeMs: Number.isFinite(rawStart) ? rawStart : 0,
+        order: globalOrder,
+      });
+      globalOrder += 1;
+    }
+    rankedBySegment.push(rankedSeg);
+    totalCount += rankedSeg.length;
+  }
+
+  if (totalCount === 0) {
+    return [];
+  }
+  if (totalCount <= cap) {
+    const all: RankedAttributedEvent<T>[] = [];
+    for (const seg of rankedBySegment) {
+      all.push(...seg);
+    }
+    all.sort(compareChrono);
+    return all.map((entry) => entry.event);
+  }
+
+  const segmentPeaks: RankedAttributedEvent<T>[] = [];
+  const remaining: RankedAttributedEvent<T>[] = [];
+  for (const seg of rankedBySegment) {
+    let bestIdx = 0;
+    for (let i = 1; i < seg.length; i += 1) {
+      if (compareBySeverityDesc(seg[i]!, seg[bestIdx]!) < 0) {
+        bestIdx = i;
+      }
+    }
+    segmentPeaks.push(seg[bestIdx]!);
+    for (let i = 0; i < seg.length; i += 1) {
+      if (i !== bestIdx) {
+        remaining.push(seg[i]!);
+      }
+    }
+  }
+
+  let selected: RankedAttributedEvent<T>[];
+  if (segmentPeaks.length >= cap) {
+    segmentPeaks.sort(compareBySeverityDesc);
+    selected = segmentPeaks.slice(0, cap);
+  } else {
+    remaining.sort(compareBySeverityDesc);
+    selected = [...segmentPeaks, ...remaining.slice(0, cap - segmentPeaks.length)];
+  }
+  selected.sort(compareChrono);
+  return selected.map((entry) => entry.event);
 }
 
 export function aggregateProbeTelemetry(
@@ -2766,8 +2950,8 @@ export function aggregateProbeTelemetry(
   const gameplayFrameDeltas: number[] = [];
   const bootFrameDeltas: number[] = [];
   const battleEntries: BattleEntryMetric[] = [];
-  const mergedSlowFramesOver50ms: AttributedSlowFrameEvent[] = [];
-  const mergedGameplayEvents: AttributedLongTaskEvent[] = [];
+  const perSegmentSlowFrames: AttributedSlowFrameEvent[][] = [];
+  const perSegmentGameplayEvents: AttributedLongTaskEvent[][] = [];
   let supported = false;
   let bootCount = 0;
   let bootMaxMs = 0;
@@ -2782,17 +2966,17 @@ export function aggregateProbeTelemetry(
   const unmeasuredSegmentDetails: string[] = [];
   for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
     const seg = segments[segIdx]!;
+    const segmentIndex = segIdx + 1;
     errors.push(...seg.errors);
     warnings.push(...seg.warnings);
     gameplayFrameDeltas.push(...seg.rawFrames.gameplayFrameDeltas);
     bootFrameDeltas.push(...seg.rawFrames.bootFrameDeltas);
-    if (
+    perSegmentSlowFrames.push(
       Array.isArray(seg.framePacing.slowFramesOver50ms) &&
-      mergedSlowFramesOver50ms.length < MAX_ATTRIBUTED_PERF_EVENTS
-    ) {
-      const remaining = MAX_ATTRIBUTED_PERF_EVENTS - mergedSlowFramesOver50ms.length;
-      mergedSlowFramesOver50ms.push(...seg.framePacing.slowFramesOver50ms.slice(0, remaining));
-    }
+        seg.framePacing.slowFramesOver50ms.length > 0
+        ? seg.framePacing.slowFramesOver50ms.map((ev) => ({ ...ev, segmentIndex }))
+        : [],
+    );
     const segMedianValid =
       Number.isFinite(seg.framePacing.medianMs) && seg.framePacing.medianMs > 0;
     const segEffectiveValid =
@@ -2825,13 +3009,11 @@ export function aggregateProbeTelemetry(
     gameplayTotalMs += seg.longTasks.gameplayTotalMs;
     totalCount += seg.longTasks.totalCount;
     if (seg.longTasks.maxDurationMs > maxDurationMs) maxDurationMs = seg.longTasks.maxDurationMs;
-    if (
-      Array.isArray(seg.longTasks.gameplayEvents) &&
-      mergedGameplayEvents.length < MAX_ATTRIBUTED_PERF_EVENTS
-    ) {
-      const remaining = MAX_ATTRIBUTED_PERF_EVENTS - mergedGameplayEvents.length;
-      mergedGameplayEvents.push(...seg.longTasks.gameplayEvents.slice(0, remaining));
-    }
+    perSegmentGameplayEvents.push(
+      Array.isArray(seg.longTasks.gameplayEvents) && seg.longTasks.gameplayEvents.length > 0
+        ? seg.longTasks.gameplayEvents.map((ev) => ({ ...ev, segmentIndex }))
+        : [],
+    );
     resumeTimeoutCount +=
       typeof seg.resumeTimeoutCount === 'number' && Number.isFinite(seg.resumeTimeoutCount) && seg.resumeTimeoutCount > 0
         ? seg.resumeTimeoutCount
@@ -2884,6 +3066,16 @@ export function aggregateProbeTelemetry(
       : unmeasuredWarning;
   }
 
+  const mergedSlowFramesOver50ms = mergeCappedAttributedEvents(
+    perSegmentSlowFrames,
+    (ev) => ev.deltaMs,
+    MAX_ATTRIBUTED_PERF_EVENTS,
+  );
+  const mergedGameplayEvents = mergeCappedAttributedEvents(
+    perSegmentGameplayEvents,
+    (ev) => ev.durationMs,
+    MAX_ATTRIBUTED_PERF_EVENTS,
+  );
   const mergedFramePacing = summarizeRawFrames(gameplayFrameDeltas, bootFrameDeltas);
   return {
     errors,
