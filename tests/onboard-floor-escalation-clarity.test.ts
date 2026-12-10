@@ -483,6 +483,90 @@ describe('M4-2A: 2F/3F Floor-Descent & Floor-Theme Arrival Survival Clarity', ()
         expect(line).not.toContain('镇庭首领层');
       }
     });
+
+    it('[9bb137f8 P2-1] caps oversized ev.floor at 99 and never misattributes 2F-5F themes onto Floor 1 or malformed ev.floor under floorThemeMode: true', () => {
+      for (const ruleId of ['stele_mist', 'bell_echo'] as const) {
+        for (const floor1OrMalformed of [0, 1, Number.NaN] as const) {
+          const state = makeDescendedState({
+            floor: 1,
+            eventFloor: floor1OrMalformed,
+            isBossFloor: false,
+            floorThemeMode: true,
+            floorTheme: { ruleId, turn: 0 },
+          });
+          const line = assertCleanArrivalCopy(
+            projectArrivalLine(state),
+            `P2-1 floor=${String(floor1OrMalformed)} rule=${ruleId}`,
+          );
+          expect(line).toBe('沿石阶下探至第 1 层');
+          expect(line).not.toContain('碑廊薄雾');
+          expect(line).not.toContain('钟廊回响');
+        }
+      }
+
+      // Floor 1 boss fallback under floorThemeMode: true still suppresses 2F-5F theme cue
+      const floor1BossState = makeDescendedState({
+        floor: 1,
+        eventFloor: 1,
+        isBossFloor: true,
+        floorThemeMode: true,
+        floorTheme: { ruleId: 'stele_mist', turn: 0 },
+      });
+      const floor1BossLine = assertCleanArrivalCopy(
+        projectArrivalLine(floor1BossState),
+        'P2-1 floor=1 boss stele_mist',
+      );
+      expect(floor1BossLine).toBe(
+        '沿石阶下探至第 1 层（镇庭首领层） · 备齐遗物再战镇守，留心破盾与换阵',
+      );
+      expect(floor1BossLine).not.toContain('碑廊薄雾');
+
+      // Oversized scientific-notation floor (1e25) caps cleanly to 99 across themed and standard modes
+      const hugeMistState = makeDescendedState({
+        floor: 5,
+        eventFloor: 1e25,
+        isBossFloor: false,
+        floorThemeMode: true,
+        floorTheme: { ruleId: 'stele_mist', turn: 0 },
+      });
+      const hugeMistLine = assertCleanArrivalCopy(
+        projectArrivalLine(hugeMistState),
+        'P2-1 floor=1e25 stele_mist',
+      );
+      expect(hugeMistLine).toBe('沿石阶下探至第 99 层 · 碑廊薄雾：视野缩至 5 格，停步慎行');
+      expect(hugeMistLine).not.toMatch(/e\+/i);
+
+      const hugeBellBossState = makeDescendedState({
+        floor: 5,
+        eventFloor: 1e25,
+        isBossFloor: true,
+        floorThemeMode: true,
+        floorTheme: { ruleId: 'bell_echo', turn: 0 },
+      });
+      const hugeBellBossLine = assertCleanArrivalCopy(
+        projectArrivalLine(hugeBellBossState),
+        'P2-1 floor=1e25 bell_echo boss',
+      );
+      expect(hugeBellBossLine).toBe(
+        '沿石阶下探至第 99 层（镇庭首领层） · 钟廊回响：声波放大行迹，敌警 +1 · 先整备遗物再战镇守',
+      );
+      expect(hugeBellBossLine).not.toMatch(/e\+/i);
+
+      const hugeStandardState = makeDescendedState({
+        floor: 5,
+        eventFloor: 1e25,
+        isBossFloor: false,
+        floorThemeMode: false,
+      });
+      const hugeStandardLine = assertCleanArrivalCopy(
+        projectArrivalLine(hugeStandardState),
+        'P2-1 floor=1e25 standard',
+      );
+      expect(hugeStandardLine).toBe(
+        '沿石阶下探至第 99 层 · 深层强敌环伺，善用神龛整备与 [1/2/3] 换阵续航',
+      );
+      expect(hugeStandardLine).not.toMatch(/e\+/i);
+    });
   });
 
   describe('6. Static copy, determinism, and architectural guardrails', () => {

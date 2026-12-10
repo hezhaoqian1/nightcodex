@@ -11547,6 +11547,15 @@
     gap: 6px;
   }
 
+  .nc-chronicle-onboarding {
+    padding: 5px 9px;
+    gap: 3px;
+  }
+
+  .nc-chronicle-onboarding-track {
+    height: 6px;
+  }
+
   .nc-chronicle-diff-grid {
     gap: 7px;
   }

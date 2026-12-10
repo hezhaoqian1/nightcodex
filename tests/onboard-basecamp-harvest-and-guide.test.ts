@@ -2656,8 +2656,14 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
     });
 
     try {
-      const squadSlotsEl = activeEnv.container.findByClass('nc-basecamp-squad-slots')!;
-      const rosterGridEl = activeEnv.container.findByClass('nc-basecamp-roster-grid')!;
+      const container = activeEnv.container;
+      const squadSlotsEl = container.findByClass('nc-basecamp-squad-slots')!;
+      const rosterGridEl = container.findByClass('nc-basecamp-roster-grid')!;
+      const rosterSummaryEl = container.findByClass('nc-basecamp-roster-summary')!;
+      const findAvailTab = (val: 'all' | 'unlocked' | 'locked') =>
+        container
+          .findAllByClass('nc-filter-chip')
+          .find((c) => c.dataset.filterKind === 'availability' && c.dataset.filterValue === val)!;
 
       // (a) [unlocked, locked] duplicate order: trailing locked entry must NOT overwrite squad, render a duplicate locked card, zero portrait, or dispose click handler
       ctrl.update(
@@ -2700,6 +2706,12 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
       echoRosterCardsA[0]!.click();
       expect(onToggleStarter).toHaveBeenCalledTimes(1);
       expect(onToggleStarter).toHaveBeenCalledWith('echo_eave');
+
+      // [9bb137f8 P2-5] Tab chip counts & summary stay reconciled to deduplicated starters (4 + 0 === 4)
+      expect(findAvailTab('all').textContent).toBe('全部 (4)');
+      expect(findAvailTab('unlocked').textContent).toBe('可选 (4)');
+      expect(findAvailTab('locked').textContent).toBe('未解锁 (0)');
+      expect(rosterSummaryEl.textContent).toBe('已解锁 4/4 · 未解锁 0');
 
       // Updating ONLY the unlocked entry while keeping the trailing locked duplicate must invalidate computeSquadSignature & repaint
       const upgradedEcho: BaseCampStarterOptionView = {
@@ -2785,6 +2797,12 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
       expect(onToggleStarter).toHaveBeenCalledTimes(1);
       expect(onToggleStarter).toHaveBeenCalledWith('echo_eave');
 
+      // [9bb137f8 P2-5] [locked, unlocked] duplicate order also reconciles tab chip counts & summary to 4/4 & 0
+      expect(findAvailTab('all').textContent).toBe('全部 (4)');
+      expect(findAvailTab('unlocked').textContent).toBe('可选 (4)');
+      expect(findAvailTab('locked').textContent).toBe('未解锁 (0)');
+      expect(rosterSummaryEl.textContent).toBe('已解锁 4/4 · 未解锁 0');
+
       // (c) [unlockedA('甲'), ..., unlockedB('乙')] order: first non-locked wins consistently across squad slot [3], quick-swap hint & single roster card
       const unlockedEchoA: BaseCampStarterOptionView = {
         ...echoStarter,
@@ -2845,6 +2863,96 @@ describe('[M3-2] resolveBaseCampOnboardingGuide & .nc-basecamp-first-guide conte
       echoRosterCardsC[0]!.click();
       expect(onToggleStarter).toHaveBeenCalledTimes(1);
       expect(onToggleStarter).toHaveBeenCalledWith('echo_eave');
+    } finally {
+      ctrl.destroy();
+    }
+  });
+
+  it('[9bb137f8 P2-5] reconciles tab chip counts & summary when duplicate starters collapse while preserving caller counts on non-duplicate partial fixtures', () => {
+    activeEnv = installFakeDom();
+    const base = makeEarlyRunView({
+      runsAttempted: 1,
+      lastRun: null,
+      unlockedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell', 'ember_candle'],
+    });
+    const echoStarter = base.starters.find((s) => s.speciesId === 'echo_eave')!;
+    const mossStarter = base.starters.find((s) => s.speciesId === 'corrode_moss')!;
+    const knellStarter = base.starters.find((s) => s.speciesId === 'echo_knell')!;
+    const emberStarter = base.starters.find((s) => s.speciesId === 'ember_candle')!;
+    const lockedOther = base.starters.find((s) => s.state === 'locked')!;
+
+    const ctrl = mountBaseCampOverlay(activeEnv.container as unknown as HTMLElement, {});
+    try {
+      const container = activeEnv.container;
+      const rosterSummaryEl = container.findByClass('nc-basecamp-roster-summary')!;
+      const findAvailTab = (val: 'all' | 'unlocked' | 'locked') =>
+        container
+          .findAllByClass('nc-filter-chip')
+          .find((c) => c.dataset.filterKind === 'availability' && c.dataset.filterValue === val)!;
+
+      // 1. Duplicate [unlocked, lockedDup] + 1 distinct real locked starter (raw unlocked=4, locked=2 -> reconciled 4/5 & locked=1)
+      ctrl.update(
+        {
+          ...base,
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell'],
+          starters: [
+            { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+            { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+            { ...knellStarter, state: 'selected', selectedSlotNumber: 3 },
+            { ...emberStarter, state: 'unlocked', selectedSlotNumber: null },
+            { ...echoStarter, state: 'locked', selectedSlotNumber: null },
+            lockedOther,
+          ],
+          unlockedCount: 4,
+          lockedCount: 2,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      expect(findAvailTab('all').textContent).toBe('全部 (5)');
+      expect(findAvailTab('unlocked').textContent).toBe('可选 (4)');
+      expect(findAvailTab('locked').textContent).toBe('未解锁 (1)');
+      expect(rosterSummaryEl.textContent).toBe('已解锁 4/5 · 未解锁 1');
+
+      // 2. Duplicate [unlockedA, unlockedB] with raw unlocked=5, locked=0 -> reconciled to 4/4 & locked=0
+      ctrl.update(
+        {
+          ...base,
+          selectedStarterIds: ['echo_eave', 'corrode_moss', 'echo_knell'],
+          starters: [
+            { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+            { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+            { ...knellStarter, state: 'selected', selectedSlotNumber: 3 },
+            { ...emberStarter, state: 'unlocked', selectedSlotNumber: null },
+            { ...echoStarter, state: 'unlocked', selectedSlotNumber: null },
+          ],
+          unlockedCount: 5,
+          lockedCount: 0,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      expect(findAvailTab('all').textContent).toBe('全部 (4)');
+      expect(findAvailTab('unlocked').textContent).toBe('可选 (4)');
+      expect(findAvailTab('locked').textContent).toBe('未解锁 (0)');
+      expect(rosterSummaryEl.textContent).toBe('已解锁 4/4 · 未解锁 0');
+
+      // 3. Partial mock fixture WITHOUT duplicate speciesId: preserves caller-supplied unlockedCount / lockedCount verbatim
+      ctrl.update(
+        {
+          ...base,
+          selectedStarterIds: ['echo_eave', 'corrode_moss'],
+          starters: [
+            { ...echoStarter, state: 'selected', selectedSlotNumber: 1 },
+            { ...mossStarter, state: 'selected', selectedSlotNumber: 2 },
+          ],
+          unlockedCount: 5,
+          lockedCount: 7,
+        },
+        { isPreview: false, reducedMotion: true },
+      );
+      expect(findAvailTab('all').textContent).toBe('全部 (2)');
+      expect(findAvailTab('unlocked').textContent).toBe('可选 (5)');
+      expect(findAvailTab('locked').textContent).toBe('未解锁 (7)');
+      expect(rosterSummaryEl.textContent).toBe('已解锁 5/2 · 未解锁 7');
     } finally {
       ctrl.destroy();
     }

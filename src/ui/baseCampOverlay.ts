@@ -447,12 +447,23 @@ function normalizeLastRun(lastRun: unknown): BaseCampLastRunView | null {
   return isRecord(lastRun) ? (lastRun as unknown as BaseCampLastRunView) : null;
 }
 
-function safeStarters(view: unknown): BaseCampStarterOptionView[] {
+interface SafeStartersResult {
+  readonly starters: BaseCampStarterOptionView[];
+  readonly hadDuplicates: boolean;
+}
+
+interface EffectiveStarterCounts {
+  readonly unlockedCount: number;
+  readonly lockedCount: number;
+}
+
+function resolveSafeStarters(view: unknown): SafeStartersResult {
   if (!isRecord(view) || !Array.isArray(view.starters) || view.starters.length === 0) {
-    return [];
+    return { starters: [], hadDuplicates: false };
   }
   const out: BaseCampStarterOptionView[] = [];
   const seenIndexBySpeciesId = new Map<string, number>();
+  let hadDuplicates = false;
   for (let i = 0; i < view.starters.length; i += 1) {
     const raw = view.starters[i];
     if (!isRecord(raw) || typeof raw.speciesId !== 'string' || raw.speciesId.length === 0) {
@@ -463,11 +474,41 @@ function safeStarters(view: unknown): BaseCampStarterOptionView[] {
     if (existingIdx === undefined) {
       seenIndexBySpeciesId.set(s.speciesId, out.length);
       out.push(s);
-    } else if (out[existingIdx]!.state === 'locked' && s.state !== 'locked') {
-      out[existingIdx] = s;
+    } else {
+      hadDuplicates = true;
+      if (out[existingIdx]!.state === 'locked' && s.state !== 'locked') {
+        out[existingIdx] = s;
+      }
     }
   }
-  return out;
+  return { starters: out, hadDuplicates };
+}
+
+function safeStarters(view: unknown): BaseCampStarterOptionView[] {
+  return resolveSafeStarters(view).starters;
+}
+
+function resolveEffectiveStarterCounts(
+  view: BaseCampView,
+  starters: readonly BaseCampStarterOptionView[],
+  hadDuplicates: boolean,
+): EffectiveStarterCounts {
+  if (!hadDuplicates) {
+    return {
+      unlockedCount: safeInt(view.unlockedCount, 0),
+      lockedCount: safeInt(view.lockedCount, 0),
+    };
+  }
+  let unlockedCount = 0;
+  let lockedCount = 0;
+  for (let i = 0; i < starters.length; i += 1) {
+    if (starters[i]!.state === 'locked') {
+      lockedCount += 1;
+    } else {
+      unlockedCount += 1;
+    }
+  }
+  return { unlockedCount, lockedCount };
 }
 
 function safeSelectedStarterIds(view: unknown): string[] {
@@ -812,10 +853,11 @@ function computeRosterSignature(
   dpr: number,
   starters: readonly BaseCampStarterOptionView[],
   visibleSelectedIds: readonly string[],
+  starterCounts: EffectiveStarterCounts,
 ): string {
   let out =
     `${dpr}${SIG_FIELD}${availability}${SIG_FIELD}${clan}${SIG_FIELD}${isPreview ? '1' : '0'}${SIG_FIELD}${resolveMaxPartySize(view)}` +
-    `${SIG_FIELD}${safeInt(view.unlockedCount, 0)}${SIG_FIELD}${safeInt(view.lockedCount, 0)}` +
+    `${SIG_FIELD}${starterCounts.unlockedCount}${SIG_FIELD}${starterCounts.lockedCount}` +
     `${SIG_GROUP}${visibleSelectedIds.length}`;
   for (let i = 0; i < visibleSelectedIds.length; i += 1) {
     out += `${SIG_FIELD}${visibleSelectedIds[i]!}`;
@@ -1635,7 +1677,11 @@ export function mountBaseCampOverlay(
     }
   }
 
-  function updateAvailabilityCounts(view: BaseCampView, startersCount: number): void {
+  function updateAvailabilityCounts(
+    startersCount: number,
+    unlockedCount: number,
+    lockedCount: number,
+  ): void {
     const allBtn = availabilityButtons.get('all');
     const unlockedBtn = availabilityButtons.get('unlocked');
     const lockedBtn = availabilityButtons.get('locked');
@@ -1643,11 +1689,11 @@ export function mountBaseCampOverlay(
     if (allBtn && allBtn.textContent !== nextAllText) {
       allBtn.textContent = nextAllText;
     }
-    const nextUnlockedText = `可选 (${safeInt(view.unlockedCount, 0)})`;
+    const nextUnlockedText = `可选 (${unlockedCount})`;
     if (unlockedBtn && unlockedBtn.textContent !== nextUnlockedText) {
       unlockedBtn.textContent = nextUnlockedText;
     }
-    const nextLockedText = `未解锁 (${safeInt(view.lockedCount, 0)})`;
+    const nextLockedText = `未解锁 (${lockedCount})`;
     if (lockedBtn && lockedBtn.textContent !== nextLockedText) {
       lockedBtn.textContent = nextLockedText;
     }
@@ -2796,9 +2842,21 @@ export function mountBaseCampOverlay(
     isPreview: boolean,
     precomputedStarters?: readonly BaseCampStarterOptionView[],
     precomputedVisibleSelectedIds?: readonly string[],
+    precomputedStarterCounts?: EffectiveStarterCounts,
   ): boolean {
     const dpr = getHiDpiRatio();
-    const starters = precomputedStarters ?? safeStarters(view);
+    let starters: readonly BaseCampStarterOptionView[];
+    let starterCounts: EffectiveStarterCounts;
+    if (precomputedStarters !== undefined && precomputedStarterCounts !== undefined) {
+      starters = precomputedStarters;
+      starterCounts = precomputedStarterCounts;
+    } else {
+      const resolved = resolveSafeStarters(view);
+      starters = precomputedStarters ?? resolved.starters;
+      starterCounts =
+        precomputedStarterCounts ??
+        resolveEffectiveStarterCounts(view, starters, resolved.hadDuplicates);
+    }
     const visibleSelectedIds =
       precomputedVisibleSelectedIds ?? resolveVisibleSelectedStarterIds(view, starters);
     const nextSig = computeRosterSignature(
@@ -2809,6 +2867,7 @@ export function mountBaseCampOverlay(
       dpr,
       starters,
       visibleSelectedIds,
+      starterCounts,
     );
     if (nextSig === lastRosterSignature) {
       return false;
@@ -3268,8 +3327,9 @@ export function mountBaseCampOverlay(
     }
     attachRosterScrollListener();
 
-    // Compute canonical live starters & visible selected squad IDs once per update()
-    const starters = safeStarters(view);
+    // Compute canonical live starters, reconciled counts & visible selected squad IDs once per update()
+    const { starters, hadDuplicates } = resolveSafeStarters(view);
+    const starterCounts = resolveEffectiveStarterCounts(view, starters, hadDuplicates);
     const visibleSelectedIds = resolveVisibleSelectedStarterIds(view, starters);
 
     // Header stats & resonance meter (equality-guarded for 0-write idempotent updates)
@@ -3335,11 +3395,11 @@ export function mountBaseCampOverlay(
     }
 
     // Roster summary & availability tab counts
-    const nextRosterSummary = `已解锁 ${safeInt(view.unlockedCount, 0)}/${starters.length} · 未解锁 ${safeInt(view.lockedCount, 0)}`;
+    const nextRosterSummary = `已解锁 ${starterCounts.unlockedCount}/${starters.length} · 未解锁 ${starterCounts.lockedCount}`;
     if (rosterSummaryEl.textContent !== nextRosterSummary) {
       rosterSummaryEl.textContent = nextRosterSummary;
     }
-    updateAvailabilityCounts(view, starters.length);
+    updateAvailabilityCounts(starters.length, starterCounts.unlockedCount, starterCounts.lockedCount);
     syncFilterChipStates();
 
     // Capture focused control identity before DOM reconciliation so keyboard focus never drops to body (R39 P2-10)
@@ -3374,7 +3434,13 @@ export function mountBaseCampOverlay(
     if (loadoutRendered || lastHarvestSignature !== prevHarvestSig || firstGuideChanged || !wasOpen) {
       loadoutRelicScrollHintDirty = true;
     }
-    const rosterRendered = renderRoster(view, isPreview, starters, visibleSelectedIds);
+    const rosterRendered = renderRoster(
+      view,
+      isPreview,
+      starters,
+      visibleSelectedIds,
+      starterCounts,
+    );
     if (
       !rosterRendered &&
       (loadoutRendered || lastHarvestSignature !== prevHarvestSig || firstGuideChanged || !wasOpen)
