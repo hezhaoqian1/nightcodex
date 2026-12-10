@@ -548,10 +548,21 @@ interface ExploreSceneTestAccess {
   battleSynergyHudBoundsDirty: boolean;
   hasCachedBattleSynergyHudRect: boolean;
   cachedSynergyHudInBattle: boolean;
+  battleSynergyHudBoundsRafId: number | null;
+  battleSynergyHudBoundsRafGen: number;
+  sceneCreated: boolean;
+  cleanedUp: boolean;
   battleOutroView: BattleView | null;
   battleOutroRemainingSec: number;
   stageDirty: boolean;
   syncHudPresentation(): void;
+  syncEliteTrialOverlay(): void;
+  openBaseCampFromSettlement(): void;
+  launchHubRun(opts?: { readonly ensureMeta?: boolean; readonly seedOverride?: number }): void;
+  invalidateSynergyHudBoundsCache(clearRect?: boolean): void;
+  cancelBattleRelicSynergyHudBoundsRefresh(): void;
+  scheduleBattleRelicSynergyHudBoundsRefresh(): boolean;
+  flushBattleRelicSynergyHudBoundsRefresh(allowImmediateRedraw: boolean): void;
   redrawStage(): void;
   resolveBattleRelicSynergyHudBounds(): { x: number; y: number; width: number; height: number } | null;
   triggerFeedbackForStep(
@@ -1084,6 +1095,198 @@ describe('[R89-1][P1] ExploreScene coalesced post-layout rAF for battle relic sy
       expect(h.getRectCounts().total).toBe(0);
     } finally {
       h.scene.dispose();
+    }
+  });
+
+  it('handles Object.create(ExploreScene.prototype) stubs cleanly with 0 cancelAnimationFrame(undefined), finite gen, handle 0 support, and missing vfx/battleEntrance/scratchSynergyHudRect', () => {
+    const env = installEnv();
+    const cancelledRawArgs: unknown[] = [];
+    const queuedCallbacks = new Map<number, FrameRequestCallback>();
+    let nextHandle = 0; // Start at 0 to prove numeric handle 0 is preserved & cancelled
+
+    env.setGlobalRaf(
+      (cb: FrameRequestCallback): number => {
+        const id = nextHandle++;
+        queuedCallbacks.set(id, cb);
+        return id;
+      },
+      (id: number): void => {
+        cancelledRawArgs.push(id);
+        queuedCallbacks.delete(id);
+      },
+    );
+
+    // Construct a bare prototype stub where NO class field initializers ran
+    const stub = Object.create(ExploreScene.prototype) as unknown as ExploreSceneTestAccess;
+    expect(stub.battleSynergyHudBoundsRafId).toBeUndefined();
+    expect(stub.battleSynergyHudBoundsRafGen).toBeUndefined();
+
+    // 1. cancel / invalidate / direct resolve MUST NOT call cancelAnimationFrame(undefined) or produce NaN gen
+    expect(() => stub.cancelBattleRelicSynergyHudBoundsRefresh()).not.toThrow();
+    expect(cancelledRawArgs).toEqual([]);
+    expect(Number.isFinite(stub.battleSynergyHudBoundsRafGen)).toBe(true);
+    expect(stub.battleSynergyHudBoundsRafGen).toBe(1);
+
+    expect(() => stub.invalidateSynergyHudBoundsCache(true)).not.toThrow();
+    expect(cancelledRawArgs).toEqual([]);
+    expect(Number.isFinite(stub.battleSynergyHudBoundsRafGen)).toBe(true);
+
+    expect(() => stub.resolveBattleRelicSynergyHudBounds()).not.toThrow();
+    expect(cancelledRawArgs).toEqual([]);
+
+    // 2. Fresh prototype stub: scheduleBattleRelicSynergyHudBoundsRefresh() must NOT misinterpret undefined rafId as already-scheduled
+    const stub2 = Object.create(ExploreScene.prototype) as unknown as ExploreSceneTestAccess & {
+      uiContainer: FakeElement | null;
+      game?: { canvas?: { getBoundingClientRect: () => DOMRect } | null };
+    };
+    stub2.sceneCreated = true;
+    stub2.cleanedUp = false;
+    stub2.battleSynergyHudBoundsDirty = true;
+
+    let hudRectCalls = 0;
+    const fakeHudEl = new FakeElement('div');
+    fakeHudEl.setAttribute('data-relic-synergy-hud', 'active');
+    fakeHudEl.getBoundingClientRect = () => {
+      hudRectCalls += 1;
+      return makeDomRect(904, 68, 328, 144);
+    };
+    const fakeContainer = new FakeElement('div');
+    fakeContainer.querySelector = (sel: string) =>
+      sel === '.nc-relic-synergy-hud' ? fakeHudEl : null;
+    fakeContainer.appendChild(fakeHudEl);
+    stub2.uiContainer = fakeContainer;
+    stub2.game = {
+      canvas: { getBoundingClientRect: () => makeDomRect(0, 0, 1280, 720) },
+    };
+
+    // First schedule acquires handle 0 (and normalizes undefined gen -> finite 0)
+    expect(stub2.scheduleBattleRelicSynergyHudBoundsRefresh()).toBe(true);
+    expect(queuedCallbacks.size).toBe(1);
+    expect(stub2.battleSynergyHudBoundsRafId).toBe(0);
+    expect(Number.isFinite(stub2.battleSynergyHudBoundsRafGen)).toBe(true);
+
+    // Second schedule coalesces on handle 0
+    expect(stub2.scheduleBattleRelicSynergyHudBoundsRefresh()).toBe(true);
+    expect(queuedCallbacks.size).toBe(1);
+
+    // Flushing callback on bare stub (missing vfx, battleEntrance, scratchSynergyHudRect, currentVm) must NOT throw!
+    const cb0 = queuedCallbacks.get(0)!;
+    queuedCallbacks.delete(0);
+    expect(() => cb0(16.7)).not.toThrow();
+    expect(hudRectCalls).toBe(1);
+    expect(stub2.battleSynergyHudBoundsDirty).toBe(false);
+    expect(stub2.battleSynergyHudBoundsRafId).toBeNull();
+
+    // 3. Re-schedule with handle 0 and cancel -> MUST call cancelAnimationFrame(0) (not skip 0!)
+    nextHandle = 0;
+    stub2.battleSynergyHudBoundsDirty = true;
+    expect(stub2.scheduleBattleRelicSynergyHudBoundsRefresh()).toBe(true);
+    expect(stub2.battleSynergyHudBoundsRafId).toBe(0);
+    stub2.cancelBattleRelicSynergyHudBoundsRefresh();
+    expect(cancelledRawArgs).toEqual([0]);
+    expect(queuedCallbacks.size).toBe(0);
+  });
+
+  it('coalesces repeated syncEliteTrialOverlay() calls and same-frame redrawStage() into a single rAF with 0 sync getBoundingClientRect() calls', () => {
+    const h = createBattleSceneHarness({ stubHudUpdate: true });
+    try {
+      // Seed initial baseline measurement
+      h.access.redrawStage();
+      expect(h.access.hasCachedBattleSynergyHudRect).toBe(true);
+
+      h.resetRectCounts();
+      h.env.scheduledRafIds.length = 0;
+      h.setHudRect(makeDomRect(872, 66, 368, 164));
+
+      // Repeated syncEliteTrialOverlay() calls + same-frame redrawStage() must coalesce to 1 rAF and 0 sync reads
+      h.access.syncEliteTrialOverlay();
+      h.access.syncEliteTrialOverlay();
+      h.access.syncEliteTrialOverlay();
+      h.access.redrawStage();
+
+      expect(h.getRectCounts().total).toBe(0);
+      expect(h.env.scheduledRafIds.length).toBe(1);
+      expect(h.env.pendingRafs.size).toBe(1);
+
+      const setBoundsSpy = vi.spyOn(h.access.vfx, 'setRelicSynergyHudBounds');
+      h.env.flushAllRafs();
+      expect(h.getRectCounts().hud).toBe(1);
+      expect(h.getRectCounts().canvas).toBe(1);
+      expect(setBoundsSpy).toHaveBeenLastCalledWith({
+        x: 872,
+        y: 66,
+        width: 368,
+        height: 164,
+      });
+    } finally {
+      h.scene.dispose();
+    }
+  });
+
+  it('cancels pending synergy HUD bounds rAF handle on openBaseCampFromSettlement() and launchHubRun()', () => {
+    // Sub-case A: openBaseCampFromSettlement()
+    const h1 = createBattleSceneHarness({ stubHudUpdate: true });
+    try {
+      h1.access.redrawStage();
+      h1.resetRectCounts();
+      h1.env.scheduledRafIds.length = 0;
+      h1.env.cancelledRafIds.length = 0;
+      h1.env.capturedCallbacks.length = 0;
+
+      h1.access.currentVm = {
+        ...h1.battleVm,
+        relics: [makeRelic('r1'), makeRelic('r2')],
+      };
+      h1.access.syncHudPresentation();
+      expect(h1.env.pendingRafs.size).toBe(1);
+      const pendingId = h1.env.scheduledRafIds[0]!;
+      const capturedCb = h1.env.capturedCallbacks[0]!;
+
+      h1.access.openBaseCampFromSettlement();
+
+      expect(h1.env.cancelledRafIds).toContain(pendingId);
+      expect(h1.access.battleSynergyHudBoundsRafId).toBeNull();
+      expect(h1.env.pendingRafs.has(pendingId)).toBe(false);
+
+      // Late invocation of stale callback must be a no-op
+      h1.resetRectCounts();
+      expect(() => capturedCb(33.4)).not.toThrow();
+      expect(h1.getRectCounts().total).toBe(0);
+    } finally {
+      h1.scene.dispose();
+      h1.env.restore();
+      activeEnv = null;
+    }
+
+    // Sub-case B: launchHubRun()
+    const h2 = createBattleSceneHarness({ stubHudUpdate: true });
+    try {
+      h2.access.redrawStage();
+      h2.resetRectCounts();
+      h2.env.scheduledRafIds.length = 0;
+      h2.env.cancelledRafIds.length = 0;
+      h2.env.capturedCallbacks.length = 0;
+
+      h2.access.currentVm = {
+        ...h2.battleVm,
+        relics: [makeRelic('r1'), makeRelic('r2'), makeRelic('r3')],
+      };
+      h2.access.syncHudPresentation();
+      expect(h2.env.pendingRafs.size).toBe(1);
+      const pendingId = h2.env.scheduledRafIds[0]!;
+      const capturedCb = h2.env.capturedCallbacks[0]!;
+
+      h2.access.launchHubRun({ ensureMeta: false, seedOverride: 89012 });
+
+      expect(h2.env.cancelledRafIds).toContain(pendingId);
+      expect(h2.access.battleSynergyHudBoundsRafId).toBeNull();
+      expect(h2.env.pendingRafs.has(pendingId)).toBe(false);
+
+      h2.resetRectCounts();
+      expect(() => capturedCb(50.1)).not.toThrow();
+      expect(h2.getRectCounts().total).toBe(0);
+    } finally {
+      h2.scene.dispose();
     }
   });
 });

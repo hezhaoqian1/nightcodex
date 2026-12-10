@@ -10576,7 +10576,7 @@ export class ExploreScene extends Phaser.Scene {
     if (
       (layoutChanged || this.battleSynergyHudBoundsDirty) &&
       this.hasResolvedBattleSynergyHudBounds &&
-      (hudVm.phase === 'battle' || this.battleOutroView !== null || this.cachedSynergyHudInBattle)
+      (hudVm.phase === 'battle' || this.battleOutroView != null || this.cachedSynergyHudInBattle)
     ) {
       this.scheduleBattleRelicSynergyHudBoundsRefresh();
     }
@@ -10941,7 +10941,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleSynergyHudBoundsDirty &&
       this.hasResolvedBattleSynergyHudBounds &&
       (this.currentVm?.phase === 'battle' ||
-        this.battleOutroView !== null ||
+        this.battleOutroView != null ||
         this.cachedSynergyHudInBattle)
     ) {
       this.scheduleBattleRelicSynergyHudBoundsRefresh();
@@ -20971,8 +20971,13 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private cancelBattleRelicSynergyHudBoundsRefresh(): void {
-    this.battleSynergyHudBoundsRafGen += 1;
-    if (this.battleSynergyHudBoundsRafId !== null) {
+    const currentGen =
+      typeof this.battleSynergyHudBoundsRafGen === 'number' &&
+      Number.isFinite(this.battleSynergyHudBoundsRafGen)
+        ? this.battleSynergyHudBoundsRafGen
+        : 0;
+    this.battleSynergyHudBoundsRafGen = currentGen + 1;
+    if (typeof this.battleSynergyHudBoundsRafId === 'number') {
       const rafId = this.battleSynergyHudBoundsRafId;
       this.battleSynergyHudBoundsRafId = null;
       if (typeof cancelAnimationFrame === 'function') {
@@ -20982,6 +20987,8 @@ export class ExploreScene extends Phaser.Scene {
           // Ignore restricted/stubbed cancelAnimationFrame errors during teardown
         }
       }
+    } else {
+      this.battleSynergyHudBoundsRafId = null;
     }
   }
 
@@ -20989,10 +20996,15 @@ export class ExploreScene extends Phaser.Scene {
     if (this.cleanedUp || !this.sceneCreated || typeof requestAnimationFrame !== 'function') {
       return false;
     }
-    if (this.battleSynergyHudBoundsRafId !== null) {
+    if (typeof this.battleSynergyHudBoundsRafId === 'number') {
       return true;
     }
-    const scheduledGen = this.battleSynergyHudBoundsRafGen;
+    const scheduledGen =
+      typeof this.battleSynergyHudBoundsRafGen === 'number' &&
+      Number.isFinite(this.battleSynergyHudBoundsRafGen)
+        ? this.battleSynergyHudBoundsRafGen
+        : 0;
+    this.battleSynergyHudBoundsRafGen = scheduledGen;
     let inScheduleCall = true;
     let completedSync = false;
     let rafId: number;
@@ -21026,31 +21038,33 @@ export class ExploreScene extends Phaser.Scene {
     if (this.cleanedUp || !this.sceneCreated || !this.battleSynergyHudBoundsDirty) {
       return;
     }
-    const prevHadRect = this.hasCachedBattleSynergyHudRect;
-    const prevX = this.scratchSynergyHudRect.x;
-    const prevY = this.scratchSynergyHudRect.y;
-    const prevW = this.scratchSynergyHudRect.width;
-    const prevH = this.scratchSynergyHudRect.height;
+    const prevRect = this.scratchSynergyHudRect ?? null;
+    const prevHadRect = this.hasCachedBattleSynergyHudRect === true && prevRect !== null;
+    const prevX = prevHadRect ? prevRect.x : 0;
+    const prevY = prevHadRect ? prevRect.y : 0;
+    const prevW = prevHadRect ? prevRect.width : 0;
+    const prevH = prevHadRect ? prevRect.height : 0;
 
     const nextRect = this.resolveBattleRelicSynergyHudBounds();
     const nextHadRect = nextRect !== null;
 
     const vm = this.currentVm;
-    const entSnap = this.battleEntrance.getSnapshot();
+    const entSnap = this.battleEntrance?.getSnapshot?.() ?? null;
     const inExploreHalfOfEntrance =
+      entSnap !== null &&
       entSnap.active &&
       entSnap.renderScene === 'explore' &&
-      this.battleEntranceExploreVm !== null;
+      this.battleEntranceExploreVm != null;
     const inBattleOrOutro =
       !inExploreHalfOfEntrance &&
-      ((vm != null && vm.phase === 'battle' && vm.battle !== null) ||
-        (this.battleOutroView !== null && this.battleOutroRemainingSec > 0));
+      ((vm != null && vm.phase === 'battle' && vm.battle != null) ||
+        (this.battleOutroView != null && this.battleOutroRemainingSec > 0));
     if (inBattleOrOutro) {
       this.cachedSynergyHudInBattle = true;
-      this.vfx.setRelicSynergyHudBounds(nextRect);
+      this.vfx?.setRelicSynergyHudBounds?.(nextRect);
     } else {
       this.cachedSynergyHudInBattle = false;
-      this.vfx.setRelicSynergyHudBounds(
+      this.vfx?.setRelicSynergyHudBounds?.(
         nextRect !== null && nextRect.y >= 400 ? nextRect : null,
       );
     }
@@ -21125,11 +21139,15 @@ export class ExploreScene extends Phaser.Scene {
         this.hasResolvedBattleSynergyHudBounds &&
         this.scheduleBattleRelicSynergyHudBoundsRefresh()
       ) {
-        return this.hasCachedBattleSynergyHudRect ? this.scratchSynergyHudRect : null;
+        return this.hasCachedBattleSynergyHudRect && this.scratchSynergyHudRect != null
+          ? this.scratchSynergyHudRect
+          : null;
       }
       return this.resolveBattleRelicSynergyHudBounds();
     }
-    return this.hasCachedBattleSynergyHudRect ? this.scratchSynergyHudRect : null;
+    return this.hasCachedBattleSynergyHudRect && this.scratchSynergyHudRect != null
+      ? this.scratchSynergyHudRect
+      : null;
   }
 
   private resolveCachedSynergyDomEl(kind: 'hud' | 'panel'): Element | null {
@@ -21147,7 +21165,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     const cached = kind === 'hud' ? this.cachedSynergyHudEl : this.cachedRelicPanelEl;
     if (
-      cached !== null &&
+      cached != null &&
       cached.isConnected === true &&
       (typeof container.contains !== 'function' || container.contains(cached))
     ) {
@@ -21165,7 +21183,7 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private resolveBattleRelicSynergyHudBounds(): StageHudRect | null {
-    if (this.battleSynergyHudBoundsRafId !== null) {
+    if (typeof this.battleSynergyHudBoundsRafId === 'number') {
       this.cancelBattleRelicSynergyHudBoundsRefresh();
     }
     this.battleSynergyHudBoundsDirty = false;
@@ -21201,12 +21219,16 @@ export class ExploreScene extends Phaser.Scene {
             width > 4 &&
             height > 4
           ) {
-            this.scratchSynergyHudRect.x = x;
-            this.scratchSynergyHudRect.y = y;
-            this.scratchSynergyHudRect.width = width;
-            this.scratchSynergyHudRect.height = height;
-            this.hasCachedBattleSynergyHudRect = true;
-            return this.scratchSynergyHudRect;
+            if (this.scratchSynergyHudRect != null) {
+              this.scratchSynergyHudRect.x = x;
+              this.scratchSynergyHudRect.y = y;
+              this.scratchSynergyHudRect.width = width;
+              this.scratchSynergyHudRect.height = height;
+              this.hasCachedBattleSynergyHudRect = true;
+              return this.scratchSynergyHudRect;
+            }
+            this.hasCachedBattleSynergyHudRect = false;
+            return { x, y, width, height };
           }
         }
       }
@@ -21254,12 +21276,16 @@ export class ExploreScene extends Phaser.Scene {
       this.hasCachedBattleSynergyHudRect = false;
       return null;
     }
-    this.scratchSynergyHudRect.x = x;
-    this.scratchSynergyHudRect.y = y;
-    this.scratchSynergyHudRect.width = width;
-    this.scratchSynergyHudRect.height = height;
-    this.hasCachedBattleSynergyHudRect = true;
-    return this.scratchSynergyHudRect;
+    if (this.scratchSynergyHudRect != null) {
+      this.scratchSynergyHudRect.x = x;
+      this.scratchSynergyHudRect.y = y;
+      this.scratchSynergyHudRect.width = width;
+      this.scratchSynergyHudRect.height = height;
+      this.hasCachedBattleSynergyHudRect = true;
+      return this.scratchSynergyHudRect;
+    }
+    this.hasCachedBattleSynergyHudRect = false;
+    return { x, y, width, height };
   }
 
   private drawBackSnipePill(
