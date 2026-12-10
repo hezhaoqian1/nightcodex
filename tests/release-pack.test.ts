@@ -1239,7 +1239,8 @@ describe('6. CLI parsing, .sha256 parsing, filesystem/symlink guards & live E2E 
       );
       fs.rmSync(collidingDir, { recursive: true, force: true });
 
-      // Symlinked distDir & symlinked target archive (skip symlink sub-assertions only if OS denies symlink creation)
+      // Symlinked distDir, junctioned outDir pointing into distDir, colliding sha256 dir/junction,
+      // and symlinked archive/sha256 targets in both packReleaseArchive & verifyReleaseArchive
       const linkedDist = path.join(tmpRoot, 'dist-link');
       let symlinkSupported = true;
       try {
@@ -1247,11 +1248,25 @@ describe('6. CLI parsing, .sha256 parsing, filesystem/symlink guards & live E2E 
       } catch {
         symlinkSupported = false;
       }
-      if (symlinkSupported) {
-        expect(() => packReleaseArchive({ distDir: linkedDist, outDir, repoRoot: REPO_ROOT })).toThrow(
-          /not symlink/i,
-        );
-      }
+      expect(symlinkSupported).toBe(true);
+      expect(() => packReleaseArchive({ distDir: linkedDist, outDir, repoRoot: REPO_ROOT })).toThrow(
+        /not symlink/i,
+      );
+
+      // Junctioned outDir ancestor redirecting into distDir must be rejected
+      const linkedOutIntoDist = path.join(tmpRoot, 'out-link-to-dist');
+      fs.symlinkSync(distDir, linkedOutIntoDist, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() =>
+        packReleaseArchive({ distDir, outDir: path.join(linkedOutIntoDist, 'sub'), repoRoot: REPO_ROOT }),
+      ).toThrow(/inside distDir|Refusing unsafe/i);
+
+      // Colliding directory at sha256FilePath must be rejected by packReleaseArchive
+      const collidingShaDir = path.join(outDir, 'nightcodex-0.1.0.tar.gz.sha256');
+      fs.mkdirSync(collidingShaDir, { recursive: true });
+      expect(() => packReleaseArchive({ distDir, outDir, repoRoot: REPO_ROOT })).toThrow(
+        /symlink or non-regular/i,
+      );
+      fs.rmSync(collidingShaDir, { recursive: true, force: true });
 
       // Clean pack of synthetic distDir succeeds & formats human report cleanly
       const packed = packReleaseArchive({ distDir, outDir, repoRoot: REPO_ROOT });
@@ -1260,6 +1275,53 @@ describe('6. CLI parsing, .sha256 parsing, filesystem/symlink guards & live E2E 
       const verified = verifyReleaseArchive({ archivePath: packed.archivePath });
       expect(verified.ok, verified.errors.join('\n')).toBe(true);
       expect(formatPackHumanReport(verified)).toContain('PASS');
+
+      // verifyReleaseArchive must reject directory/junction at archivePath or sha256FilePath
+      const verifyDirArchive = verifyReleaseArchive({ archivePath: distDir });
+      expect(verifyDirArchive.ok).toBe(false);
+      expect(verifyDirArchive.errors.some((e) => /regular file/i.test(e))).toBe(true);
+
+      const verifyJunctionArchive = verifyReleaseArchive({ archivePath: linkedDist });
+      expect(verifyJunctionArchive.ok).toBe(false);
+      expect(verifyJunctionArchive.errors.some((e) => /regular file/i.test(e))).toBe(true);
+
+      const verifyJunctionSha = verifyReleaseArchive({
+        archivePath: packed.archivePath,
+        sha256FilePath: linkedDist,
+      });
+      expect(verifyJunctionSha.ok).toBe(false);
+      expect(verifyJunctionSha.errors.some((e) => /regular file/i.test(e))).toBe(true);
+
+      // File symlinks (skip ONLY on Windows EPERM/EACCES lacking symlink privilege; rethrow any other error)
+      const linkedArchiveFile = path.join(outDir, 'linked-archive.tar.gz');
+      let fileSymlinkAllowed = true;
+      try {
+        fs.symlinkSync(packed.archivePath, linkedArchiveFile, 'file');
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+          fileSymlinkAllowed = false;
+        } else {
+          throw err;
+        }
+      }
+      if (fileSymlinkAllowed) {
+        expect(() =>
+          packReleaseArchive({ distDir, outFile: linkedArchiveFile, repoRoot: REPO_ROOT }),
+        ).toThrow(/symlink or non-regular/i);
+        const verifyFileSymArchive = verifyReleaseArchive({ archivePath: linkedArchiveFile });
+        expect(verifyFileSymArchive.ok).toBe(false);
+        expect(verifyFileSymArchive.errors.some((e) => /regular file/i.test(e))).toBe(true);
+
+        const linkedShaFile = path.join(outDir, 'linked-archive.sha256');
+        fs.symlinkSync(packed.sha256FilePath, linkedShaFile, 'file');
+        const verifyFileSymSha = verifyReleaseArchive({
+          archivePath: packed.archivePath,
+          sha256FilePath: linkedShaFile,
+        });
+        expect(verifyFileSymSha.ok).toBe(false);
+        expect(verifyFileSymSha.errors.some((e) => /regular file/i.test(e))).toBe(true);
+      }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -1574,6 +1636,195 @@ describe('7. Deep Audit Commit 7 regressions (P1 #4 entry parity, P1 #5 perf, P1
         const res = verifyReleaseArchive(writeArchiveWithSha256(tmpRoot, `p13-${tc.id}.tar.gz`, gz));
         expect(res.ok, `case ${tc.id} should fail`).toBe(false);
         expect(res.errors.some((e) => tc.re.test(e)), `case ${tc.id}: ${res.errors.join('; ')}`).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Spot-Check Audit P1 #1a, P1 #2 & P1 #5: rejects NBSP/space-padded HTML URLs, entity/imagesrcset/allowlist-%20 bypasses, and USTAR post-NUL/octal/UTF-8/XFL tampering', () => {
+    const tmpRoot = makeTempDir('nightcodex-spotcheck-pack-');
+    try {
+      // 1. P1 #1a: NBSP & ASCII whitespace on <script src> / <link href> must be rejected (matching build.ts)
+      const nbspHtml = [
+        '<!doctype html><html><head>',
+        '  <link rel="stylesheet" href="./assets/index-CCC11111.css\u00a0">',
+        '  <script type="module" src="\u00a0./assets/index-AAA11111.js"></script>',
+        '</head><body></body></html>',
+      ].join('\n');
+      const nbspRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpRoot, 'nbsp-urls.tar.gz', buildDeterministicTarGz(createSyntheticReleaseFiles({ htmlContent: nbspHtml }))),
+      );
+      expect(nbspRes.ok).toBe(false);
+      expect(nbspRes.errors.some((e) => /<script src> must start with/i.test(e))).toBe(true);
+
+      const asciiSpaceHtml = [
+        '<!doctype html><html><head>',
+        '  <link rel="stylesheet" href=" ./assets/index-CCC11111.css ">',
+        '  <script type="module" src=" ./assets/index-AAA11111.js "></script>',
+        '</head><body></body></html>',
+      ].join('\n');
+      const asciiSpaceRes = verifyReleaseArchive(
+        writeArchiveWithSha256(tmpRoot, 'space-urls.tar.gz', buildDeterministicTarGz(createSyntheticReleaseFiles({ htmlContent: asciiSpaceHtml }))),
+      );
+      expect(asciiSpaceRes.ok).toBe(false);
+      expect(asciiSpaceRes.errors.some((e) => /<script src> must start with/i.test(e))).toBe(true);
+      expect(asciiSpaceRes.errors.some((e) => /<link href> must start with/i.test(e))).toBe(true);
+
+      // 2. P1 #2: HTML entity URL bypass, <link imagesrcset>, and allowlist %20 truncation bypasses
+      const bypassCases: ReadonlyArray<{ readonly id: string; readonly html?: string; readonly extraJs?: { readonly path: string; readonly content: string } }> = [
+        {
+          id: 'entity-proto-rel',
+          html: '<!doctype html><html><head><link rel="stylesheet" href="./assets/index-CCC11111.css"><script type="module" src="./assets/index-AAA11111.js"></script></head><body><img src="&#x2f;&#x2f;cdn.evil/beacon.png"></body></html>',
+        },
+        {
+          id: 'entity-https',
+          html: '<!doctype html><html><head><link rel="stylesheet" href="./assets/index-CCC11111.css"><script type="module" src="./assets/index-AAA11111.js"></script></head><body><img src="&#104;ttps://cdn.evil/beacon.png"></body></html>',
+        },
+        {
+          id: 'link-imagesrcset',
+          html: '<!doctype html><html><head><link rel="preload" as="image" imagesrcset="//cdn.evil/x.png 1x"><link rel="stylesheet" href="./assets/index-CCC11111.css"><script type="module" src="./assets/index-AAA11111.js"></script></head><body></body></html>',
+        },
+        {
+          id: 'allowlist-phaser-pct20',
+          extraJs: {
+            path: 'assets/vendor-phaser-AAA11111.js',
+            content: '/* Phaser */\nfetch("https://phaser.io/%20track");\n',
+          },
+        },
+        {
+          id: 'allowlist-w3c-pct20',
+          extraJs: {
+            path: 'assets/index-AAA11111.js',
+            content: 'fetch("http://www.w3.org/2000/svg%20/pwn");\n',
+          },
+        },
+      ];
+      for (const tc of bypassCases) {
+        const entries = createSyntheticReleaseFiles({
+          ...(tc.html !== undefined ? { htmlContent: tc.html } : {}),
+          ...(tc.extraJs !== undefined
+            ? {
+                extraFiles: [
+                  {
+                    path: tc.extraJs.path,
+                    content: Buffer.from(tc.extraJs.content, 'utf8'),
+                  },
+                ],
+              }
+            : {}),
+        });
+        const res = verifyReleaseArchive(
+          writeArchiveWithSha256(tmpRoot, `bypass-${tc.id}.tar.gz`, buildDeterministicTarGz(entries)),
+        );
+        expect(res.ok, `bypass case ${tc.id} must be rejected`).toBe(false);
+      }
+
+      // 3. P1 #5: USTAR post-NUL garbage, non-canonical octal fields, invalid UTF-8, and gzip XFL
+      const payload = Buffer.from('hello', 'utf8');
+      const paddedPayload = Buffer.concat([payload, Buffer.alloc(512 - payload.byteLength, 0)]);
+      const eofBlocks = Buffer.alloc(1024, 0);
+
+      // 3a. Post-NUL garbage in prefix
+      const prefixSmuggleHeader = makeRawTarHeader({ name: 'a.txt', size: payload.byteLength });
+      prefixSmuggleHeader.write('SMUGGLED', 346, 'ascii');
+      finalizeTarHeaderChecksum(prefixSmuggleHeader);
+      expect(() =>
+        parseAndValidateDeterministicTarGz(
+          gzipDeterministicRaw(Buffer.concat([prefixSmuggleHeader, paddedPayload, eofBlocks])),
+        ),
+      ).toThrow(/NUL|non-zero/i);
+
+      // 3b. Post-NUL garbage in name
+      const nameSmuggleHeader = makeRawTarHeader({ name: 'a.txt', size: payload.byteLength });
+      nameSmuggleHeader.write('JUNK', 10, 'ascii');
+      finalizeTarHeaderChecksum(nameSmuggleHeader);
+      expect(() =>
+        parseAndValidateDeterministicTarGz(
+          gzipDeterministicRaw(Buffer.concat([nameSmuggleHeader, paddedPayload, eofBlocks])),
+        ),
+      ).toThrow(/NUL|non-zero/i);
+
+      // 3c. Space-only uid / non-zero-padded mode
+      const spaceUidHeader = makeRawTarHeader({ name: 'a.txt', size: payload.byteLength });
+      spaceUidHeader.write('       \0', 108, 8, 'ascii');
+      finalizeTarHeaderChecksum(spaceUidHeader);
+      expect(() =>
+        parseAndValidateDeterministicTarGz(
+          gzipDeterministicRaw(Buffer.concat([spaceUidHeader, paddedPayload, eofBlocks])),
+        ),
+      ).toThrow(/octal/i);
+
+      const spaceModeHeader = makeRawTarHeader({ name: 'a.txt', size: payload.byteLength });
+      spaceModeHeader.write(' 644\0\0\0\0', 100, 8, 'ascii');
+      finalizeTarHeaderChecksum(spaceModeHeader);
+      expect(() =>
+        parseAndValidateDeterministicTarGz(
+          gzipDeterministicRaw(Buffer.concat([spaceModeHeader, paddedPayload, eofBlocks])),
+        ),
+      ).toThrow(/octal/i);
+
+      // 3d. Invalid UTF-8 bytes in name
+      const badUtf8Header = makeRawTarHeader({ name: 'a.txt', size: payload.byteLength });
+      badUtf8Header[0] = 0xff;
+      badUtf8Header[1] = 0xfe;
+      finalizeTarHeaderChecksum(badUtf8Header);
+      expect(() =>
+        parseAndValidateDeterministicTarGz(
+          gzipDeterministicRaw(Buffer.concat([badUtf8Header, paddedPayload, eofBlocks])),
+        ),
+      ).toThrow(/UTF-8/i);
+
+      // 3e. Mutated RFC 1952 gzip XFL byte (byte 8)
+      const validGz = buildDeterministicTarGz([{ path: 'a.txt', content: payload }]);
+      const badXflGz = Buffer.from(validGz);
+      badXflGz[8] = 0xff;
+      expect(() => parseAndValidateDeterministicTarGz(badXflGz)).toThrow(/XFL/i);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Spot-Check R2 P1 #1 & P1 #2: verifyReleaseArchive allows multi-namespace W3C SVG icons and blocks backslash/schemeless-slash external URLs', () => {
+    const tmpRoot = makeTempDir('nightcodex-spotcheck-r2-pack-');
+    try {
+      const multiNsHtml = [
+        '<!doctype html><html><head>',
+        '  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20xmlns:xlink=%22http://www.w3.org/1999/xlink%22%3E%3CforeignObject%20xmlns=%22http://www.w3.org/1999/xhtml%22/%3E%3C/svg%3E">',
+        '  <link rel="stylesheet" href="./assets/index-CCC11111.css">',
+        '  <script type="module" src="./assets/index-AAA11111.js"></script>',
+        '</head><body></body></html>',
+      ].join('\n');
+      const okMultiNs = verifyReleaseArchive(
+        writeArchiveWithSha256(
+          tmpRoot,
+          'multi-ns.tar.gz',
+          buildDeterministicTarGz(createSyntheticReleaseFiles({ htmlContent: multiNsHtml })),
+        ),
+      );
+      expect(okMultiNs.ok, okMultiNs.errors.join('\n')).toBe(true);
+
+      for (const [id, imgTag] of [
+        ['slash-bsol', '<img src="/\\cdn.evil/beacon.png">'],
+        ['double-bsol', '<img src="\\\\cdn.evil/beacon.png">'],
+        ['entity-sol-bsol', '<img src="&sol;&bsol;cdn.evil/beacon.png">'],
+        ['https-bsol', '<img src="https:\\\\cdn.evil/beacon.png">'],
+        ['https-noslash', '<img src="https:cdn.evil/beacon.png">'],
+      ] as const) {
+        const html = [
+          '<!doctype html><html><head>',
+          '  <link rel="stylesheet" href="./assets/index-CCC11111.css">',
+          '  <script type="module" src="./assets/index-AAA11111.js"></script>',
+          `</head><body>${imgTag}</body></html>`,
+        ].join('\n');
+        const res = verifyReleaseArchive(
+          writeArchiveWithSha256(
+            tmpRoot,
+            `r2-bypass-${id}.tar.gz`,
+            buildDeterministicTarGz(createSyntheticReleaseFiles({ htmlContent: html })),
+          ),
+        );
+        expect(res.ok, `pack bypass case ${id} must fail`).toBe(false);
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });

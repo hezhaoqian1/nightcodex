@@ -9,6 +9,7 @@ import {
   compareAscii,
   evaluateBuildBudgets,
   extractChunkNameFromPath,
+  extractChunkNameFromPathWithSortedKnown,
 } from './build';
 import type {
   ArtifactFileEntry,
@@ -988,7 +989,7 @@ function groupManifestArtifacts(
       const extracted =
         knownChunkNames === undefined
           ? extractChunkNameFromPath(normalizedPath)
-          : extractChunkNameFromPath(normalizedPath, knownChunkNames);
+          : extractChunkNameFromPathWithSortedKnown(normalizedPath, knownChunkNames);
       const isExtracted = extracted !== null;
       const displayName = extracted ?? normalizedPath;
       const groupKey = isExtracted ? `chunk:${displayName}` : `file:${displayName}`;

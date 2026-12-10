@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_RELEASE_BUDGETS, classifyArtifactKind } from '../tools/release/build';
 import type {
   ArtifactFileEntry,
@@ -675,26 +675,30 @@ describe('loadManifestFromReleaseInput & schema validation', () => {
       } catch {
         dirSymlinkSupported = false;
       }
-      if (dirSymlinkSupported) {
-        expect(() => loadManifestFromReleaseInput(linkedDir)).toThrow(/symbolic link/i);
+      expect(dirSymlinkSupported).toBe(true);
+      expect(() => loadManifestFromReleaseInput(linkedDir)).toThrow(/symbolic link/i);
 
-        const distWithInnerSym = path.join(tmpRoot, 'dist-inner-sym');
-        writeReleaseEntriesToDir(distWithInnerSym, validBundle.entries);
-        fs.symlinkSync(
-          emptyDir,
-          path.join(distWithInnerSym, 'linked-subdir'),
-          process.platform === 'win32' ? 'junction' : 'dir',
-        );
-        expect(() => loadManifestFromReleaseInput(distWithInnerSym)).toThrow(/Symbolic link is forbidden/i);
-      }
+      const distWithInnerSym = path.join(tmpRoot, 'dist-inner-sym');
+      writeReleaseEntriesToDir(distWithInnerSym, validBundle.entries);
+      fs.symlinkSync(
+        emptyDir,
+        path.join(distWithInnerSym, 'linked-subdir'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      expect(() => loadManifestFromReleaseInput(distWithInnerSym)).toThrow(/Symbolic link is forbidden/i);
 
       // Symlinked JSON file, symlinked .tar.gz, and symlinked build-manifest.json inside real dir
       const linkedJson = path.join(tmpRoot, 'linked.json');
       let fileSymlinkSupported = true;
       try {
         fs.symlinkSync(validJsonPath, linkedJson, 'file');
-      } catch {
-        fileSymlinkSupported = false;
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+          fileSymlinkSupported = false;
+        } else {
+          throw err;
+        }
       }
       if (fileSymlinkSupported) {
         expect(() => loadManifestFromReleaseInput(linkedJson)).toThrow(/symbolic link/i);
@@ -1626,5 +1630,36 @@ describe('OXC AST & release hygiene audits', () => {
     const originality = auditOriginalityRedline(REPO_ROOT);
     expect(originality.ok, originality.violations.join('\n')).toBe(true);
     expect(originality.violations).toEqual([]);
+  });
+
+  it('Spot-Check Audit P2 #6: diffReleaseManifests avoids O(F * K log K) per-file knownChunkNames re-sorting under custom budgets', () => {
+    const jsFiles: SyntheticFileSpec[] = [];
+    for (let i = 0; i < 30; i += 1) {
+      jsFiles.push({
+        path: `assets/chunk-a-${String(i).padStart(4, '0')}AAAA.js`,
+        kind: 'js',
+        rawBytes: 1000 + i,
+        gzipBytes: 400 + i,
+      });
+    }
+    const base = makeManifest({ omitChunks: [...REQUIRED_CHUNKS], extraFiles: jsFiles });
+    const head = makeManifest({ omitChunks: [...REQUIRED_CHUNKS], extraFiles: jsFiles });
+    const customBudgets: ReleaseBudgetConfig = {
+      ...DEFAULT_RELEASE_BUDGETS,
+      requiredChunks: ['chunk-a'],
+      chunkBudgets: {
+        'chunk-a': { maxRawBytes: 500_000, maxGzipBytes: 250_000 },
+      },
+    };
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+    try {
+      sortSpy.mockClear();
+      const report = diffReleaseManifests(base, head, { budgets: customBudgets });
+      expect(report.ok).toBe(true);
+      // Without per-file re-sorting, 30+30 files in 1 chunk should sort <= 15 times (vs >= 70 before fix).
+      expect(sortSpy.mock.calls.length).toBeLessThanOrEqual(15);
+    } finally {
+      sortSpy.mockRestore();
+    }
   });
 });

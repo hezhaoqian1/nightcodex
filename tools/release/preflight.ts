@@ -8,7 +8,7 @@ import {
   assertSafeOutDir,
   compareAscii,
   runReleaseBuild,
-  scanHtmlStartTags,
+  scanArtifactExternalUrls,
   type ReleaseBuildReport,
 } from './build';
 
@@ -154,20 +154,8 @@ const DIST_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
 
 const ALLOWED_SIM_SUBPATHS: ReadonlySet<string> = new Set(['index', 'index.ts', 'index.js']);
 
-// Exact W3C XML Namespaces 1.0 URIs (case-sensitive per W3C spec).
-const ALLOWED_W3C_XML_URLS: ReadonlySet<string> = new Set([
-  'http://www.w3.org/2000/svg',
-  'http://www.w3.org/1999/xhtml',
-  'http://www.w3.org/1999/xlink',
-  'http://www.w3.org/XML/1998/namespace',
-]);
-
-const ALLOWED_PHASER_BANNER_URLS: ReadonlySet<string> = new Set([
-  'https://phaser.io',
-  'https://phaser.io/',
-]);
-
 const MAX_CAPTURED_OUTPUT_CHARS = 65_536;
+const MAX_STEP_TIMEOUT_MS = 2_147_483_647; // Node.js 32-bit signed setTimeout ceiling (2^31 - 1)
 
 function decodeCharCodes(codes: readonly number[]): string {
   return String.fromCharCode(...codes);
@@ -201,18 +189,6 @@ const BANNED_DIRECTIVE_PATTERNS: readonly { readonly label: string; readonly reg
 ];
 
 const DEEP_SIM_SUBPATH_RE = /(?:^|\/)sim\/(.+)$/i;
-const EXTERNAL_URL_RE =
-  /(?:https?|wss?):\/\/(?:(?!%(?:22|27|20|3[ce]))[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-])+/gi;
-const HTML_URL_ATTR_NAMES: ReadonlySet<string> = new Set([
-  'src',
-  'href',
-  'srcset',
-  'poster',
-  'action',
-  'data',
-]);
-const CSS_PROTO_REL_URL_RE = /url\(\s*(?:['"]\s*)?(\/\/[^)'"\s]+)/gi;
-const CSS_PROTO_REL_IMPORT_RE = /@import(?:\s+url\(\s*|\s*)['"]\s*(\/\/[^'"]+)/gi;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null;
@@ -818,45 +794,6 @@ export function auditReleaseToolsCodeQuality(repoRoot: string = REPO_ROOT): Stat
   };
 }
 
-function normalizeCandidateUrl(rawUrl: string): string {
-  let out = rawUrl;
-  while (out.length > 0 && /[.,;)\]}]$/.test(out)) {
-    out = out.slice(0, -1);
-  }
-  return out;
-}
-
-function isAllowlistedDistUrl(relPosixPath: string, normalizedUrl: string): boolean {
-  if (ALLOWED_W3C_XML_URLS.has(normalizedUrl)) {
-    return true;
-  }
-  const lowerUrl = normalizedUrl.toLowerCase();
-  if (
-    /^assets\/vendor-phaser-[^/]+\.js$/i.test(relPosixPath) &&
-    ALLOWED_PHASER_BANNER_URLS.has(lowerUrl)
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function recordCssProtocolRelativeUrls(
-  content: string,
-  relPosix: string,
-  seenInFile: Set<string>,
-  violations: string[],
-): void {
-  for (const re of [CSS_PROTO_REL_URL_RE, CSS_PROTO_REL_IMPORT_RE]) {
-    for (const match of content.matchAll(re)) {
-      const ref = normalizeCandidateUrl((match[1] ?? '').trim());
-      if (ref.startsWith('//') && !seenInFile.has(ref)) {
-        seenInFile.add(ref);
-        violations.push(`${relPosix}: disallowed CSS protocol-relative external reference "${ref}"`);
-      }
-    }
-  }
-}
-
 export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
   const resolvedDist = path.resolve(distDir);
   const violations: string[] = [];
@@ -903,57 +840,18 @@ export function auditDistExternalUrls(distDir: string): DistUrlAuditResult {
       continue;
     }
 
-    const seenInFile = new Set<string>();
-    for (const match of content.matchAll(EXTERNAL_URL_RE)) {
-      const candidate = normalizeCandidateUrl(match[0]);
-      if (candidate.length === 0) {
-        continue;
+    const scanResult = scanArtifactExternalUrls({ relPosixPath: relPosix, content });
+    allowlistedCount += scanResult.allowlistedCount;
+    for (const finding of scanResult.findings) {
+      if (finding.kind === 'external-url') {
+        violations.push(`${relPosix}: disallowed external URL "${finding.value}"`);
+      } else if (finding.kind === 'css-proto-rel') {
+        violations.push(`${relPosix}: disallowed CSS protocol-relative external reference "${finding.value}"`);
+      } else if (finding.kind === 'html-proto-rel') {
+        violations.push(`${relPosix}: disallowed protocol-relative external reference "${finding.value}"`);
+      } else {
+        violations.push(`${relPosix}: ${finding.value}`);
       }
-      if (isAllowlistedDistUrl(relPosix, candidate)) {
-        allowlistedCount += 1;
-        continue;
-      }
-      if (!seenInFile.has(candidate)) {
-        seenInFile.add(candidate);
-        violations.push(`${relPosix}: disallowed external URL "${candidate}"`);
-      }
-    }
-
-    if (lowerRel.endsWith('.css')) {
-      recordCssProtocolRelativeUrls(content, relPosix, seenInFile, violations);
-    }
-
-    if (lowerRel.endsWith('.html')) {
-      const scannedHtml = scanHtmlStartTags(content);
-      for (const syntaxErr of scannedHtml.syntaxErrors) {
-        violations.push(`${relPosix}: ${syntaxErr}`);
-      }
-      for (const tag of scannedHtml.tags) {
-        for (const attr of tag.attrEntries) {
-          if (!HTML_URL_ATTR_NAMES.has(attr.name)) {
-            continue;
-          }
-          const rawVal = attr.value.trim();
-          if (rawVal.length === 0) {
-            continue;
-          }
-          if (attr.name === 'srcset') {
-            for (const candidateEntry of rawVal.split(',')) {
-              const urlToken = candidateEntry.trim().split(/\s+/)[0] ?? '';
-              if (urlToken.startsWith('//') && !seenInFile.has(urlToken)) {
-                seenInFile.add(urlToken);
-                violations.push(
-                  `${relPosix}: disallowed protocol-relative external reference "${urlToken}"`,
-                );
-              }
-            }
-          } else if (rawVal.startsWith('//') && !seenInFile.has(rawVal)) {
-            seenInFile.add(rawVal);
-            violations.push(`${relPosix}: disallowed protocol-relative external reference "${rawVal}"`);
-          }
-        }
-      }
-      recordCssProtocolRelativeUrls(content, relPosix, seenInFile, violations);
     }
   }
 
@@ -1074,10 +972,12 @@ export async function runNodeCommandStep(options: {
 }): Promise<PreflightStepResult> {
   if (
     options.timeoutMs !== undefined &&
-    (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0)
+    (!Number.isFinite(options.timeoutMs) ||
+      options.timeoutMs <= 0 ||
+      options.timeoutMs > MAX_STEP_TIMEOUT_MS)
   ) {
     throw new Error(
-      `Invalid timeoutMs "${String(options.timeoutMs)}" for step "${options.id}" (expected positive finite number).`,
+      `Invalid timeoutMs "${String(options.timeoutMs)}" for step "${options.id}" (expected positive finite number <= ${MAX_STEP_TIMEOUT_MS}).`,
     );
   }
   const start = performance.now();

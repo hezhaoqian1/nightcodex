@@ -10,6 +10,7 @@ import {
   classifyArtifactKind,
   compareAscii,
   evaluateBuildBudgets,
+  scanArtifactExternalUrls,
   scanHtmlStartTags,
   verifyBuildOutput,
   type ArtifactKind,
@@ -35,18 +36,6 @@ const VALID_ARTIFACT_KINDS: ReadonlySet<string> = new Set<ArtifactKind>([
   'other',
 ]);
 
-const ALLOWED_W3C_XML_URLS: ReadonlySet<string> = new Set([
-  'http://www.w3.org/2000/svg',
-  'http://www.w3.org/1999/xhtml',
-  'http://www.w3.org/1999/xlink',
-  'http://www.w3.org/XML/1998/namespace',
-]);
-
-const ALLOWED_PHASER_BANNER_URLS: ReadonlySet<string> = new Set([
-  'https://phaser.io',
-  'https://phaser.io/',
-]);
-
 const ARCHIVE_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   '.html',
   '.js',
@@ -59,18 +48,7 @@ const ARCHIVE_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   '.txt',
 ]);
 
-const EXTERNAL_URL_RE =
-  /(?:https?|wss?):\/\/(?:(?!%(?:22|27|20|3[ce]))[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-])+/gi;
-const CSS_PROTO_REL_URL_RE = /url\(\s*(?:['"]\s*)?(\/\/[^)'"\s]+)/gi;
-const CSS_PROTO_REL_IMPORT_RE = /@import(?:\s+url\(\s*|\s*)['"]\s*(\/\/[^'"]+)/gi;
-const HTML_URL_ATTR_NAMES: ReadonlySet<string> = new Set([
-  'src',
-  'href',
-  'srcset',
-  'poster',
-  'action',
-  'data',
-]);
+const STRICT_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 export interface PackCliOptions {
   readonly mode: 'pack' | 'verify';
@@ -554,37 +532,83 @@ export function buildDeterministicTarGz(entries: readonly TarInputEntry[]): Buff
   ) {
     throw new Error('zlib.gzipSync did not produce a deterministic minimal RFC 1952 gzip header (FLG=0).');
   }
-  // Normalize RFC 1952 gzip header MTIME=0 (bytes 4..7) and OS=0x03 Unix (byte 9)
-  // so archives are 100% bit-for-bit identical across Windows, macOS, and Linux.
+  // Normalize RFC 1952 gzip header MTIME=0 (bytes 4..7), XFL=0x02 (byte 8, max compression),
+  // and OS=0x03 Unix (byte 9) so archives are 100% bit-for-bit identical across OSes.
   gzBuffer[4] = 0;
   gzBuffer[5] = 0;
   gzBuffer[6] = 0;
   gzBuffer[7] = 0;
+  if (gzBuffer[8] !== 0x02) {
+    throw new Error(
+      `zlib.gzipSync(level: 9) produced unexpected XFL byte 0x${gzBuffer[8]!.toString(16).padStart(2, '0')} (expected 0x02).`,
+    );
+  }
   gzBuffer[9] = 0x03;
 
   return gzBuffer;
 }
 
-function readNullTerminatedUtf8(buf: Buffer, offset: number, maxLen: number): string {
+function readNullTerminatedUtf8(
+  buf: Buffer,
+  offset: number,
+  maxLen: number,
+  label: string,
+): string {
   const slice = buf.subarray(offset, offset + maxLen);
   const nulIdx = slice.indexOf(0);
+  if (nulIdx >= 0) {
+    for (let i = nulIdx + 1; i < maxLen; i += 1) {
+      if (slice[i] !== 0) {
+        throw new Error(
+          `Non-zero byte found after NUL terminator in deterministic USTAR field "${label}".`,
+        );
+      }
+    }
+  }
   const effective = nulIdx >= 0 ? slice.subarray(0, nulIdx) : slice;
-  return effective.toString('utf8');
+  try {
+    return STRICT_UTF8_DECODER.decode(effective);
+  } catch {
+    throw new Error(`Invalid UTF-8 byte sequence in USTAR field "${label}".`);
+  }
 }
 
 function parseStrictOctalField(buf: Buffer, offset: number, length: number, label: string): number {
-  const raw = readNullTerminatedUtf8(buf, offset, length).trim();
-  if (raw.length === 0) {
-    return 0;
+  const slice = buf.subarray(offset, offset + length);
+  if (slice[length - 1] !== 0) {
+    throw new Error(`Invalid USTAR octal field "${label}": missing trailing NUL terminator.`);
   }
-  if (!/^[0-7]+$/.test(raw)) {
-    throw new Error(`Invalid USTAR octal field "${label}": "${raw}".`);
+  let raw = '';
+  for (let i = 0; i < length - 1; i += 1) {
+    const b = slice[i]!;
+    if (b < 0x30 || b > 0x37) {
+      throw new Error(
+        `Invalid USTAR octal field "${label}": expected ${length - 1} zero-padded octal digits.`,
+      );
+    }
+    raw += String.fromCharCode(b);
   }
   const value = Number.parseInt(raw, 8);
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new Error(`Out-of-range USTAR octal field "${label}": "${raw}".`);
   }
   return value;
+}
+
+function parseStrictChecksumField(buf: Buffer, offset: number): number {
+  const slice = buf.subarray(offset, offset + 8);
+  if (slice[6] !== 0x00 || slice[7] !== 0x20) {
+    throw new Error('Invalid USTAR octal field "chksum": expected 6 octal digits followed by NUL and space.');
+  }
+  let raw = '';
+  for (let i = 0; i < 6; i += 1) {
+    const b = slice[i]!;
+    if (b < 0x30 || b > 0x37) {
+      throw new Error('Invalid USTAR octal field "chksum": expected 6 zero-padded octal digits.');
+    }
+    raw += String.fromCharCode(b);
+  }
+  return Number.parseInt(raw, 8);
 }
 
 function isAllZeroBlock(buf: Buffer, offset: number): boolean {
@@ -626,6 +650,11 @@ export function parseAndValidateDeterministicTarGz(
   }
   if (gzBuffer[4] !== 0 || gzBuffer[5] !== 0 || gzBuffer[6] !== 0 || gzBuffer[7] !== 0) {
     throw new Error('Archive gzip header MTIME is non-zero (violates deterministic packaging contract).');
+  }
+  if (gzBuffer[8] !== 0x02) {
+    throw new Error(
+      `Archive gzip header XFL byte is 0x${gzBuffer[8]!.toString(16).padStart(2, '0')} (expected deterministic 0x02 for level-9 deflate).`,
+    );
   }
   if (gzBuffer[9] !== 0x03) {
     throw new Error(
@@ -717,7 +746,7 @@ export function parseAndValidateDeterministicTarGz(
       throw new Error(`Unsupported USTAR version "${version}" at offset ${offset} (expected "00").`);
     }
 
-    const storedChksum = parseStrictOctalField(header, 148, 8, 'chksum');
+    const storedChksum = parseStrictChecksumField(header, 148);
     let computedChksum = 0;
     for (let i = 0; i < TAR_BLOCK_SIZE; i += 1) {
       computedChksum += i >= 148 && i < 156 ? 0x20 : header[i]!;
@@ -728,11 +757,11 @@ export function parseAndValidateDeterministicTarGz(
       );
     }
 
-    const namePart = readNullTerminatedUtf8(header, 0, 100);
+    const namePart = readNullTerminatedUtf8(header, 0, 100, 'name');
     if (namePart.length === 0) {
       throw new Error(`USTAR header at offset ${offset} has empty "name" field.`);
     }
-    const prefixPart = readNullTerminatedUtf8(header, 345, 155);
+    const prefixPart = readNullTerminatedUtf8(header, 345, 155, 'prefix');
     const fullPath = prefixPart.length > 0 ? `${prefixPart}/${namePart}` : namePart;
 
     const typeByte = header[156]!;
@@ -1215,28 +1244,6 @@ function verifyManifestEntryParity(
   checkEntryList('stylesheets', manifest.entry.stylesheets, 'css', expectedStylesheets);
 }
 
-function normalizeCandidateUrl(rawUrl: string): string {
-  let out = rawUrl;
-  while (out.length > 0 && /[.,;)\]}]$/.test(out)) {
-    out = out.slice(0, -1);
-  }
-  return out;
-}
-
-function isAllowlistedArchiveUrl(relPosixPath: string, normalizedUrl: string): boolean {
-  if (ALLOWED_W3C_XML_URLS.has(normalizedUrl)) {
-    return true;
-  }
-  const lowerUrl = normalizedUrl.toLowerCase();
-  if (
-    /^assets\/vendor-phaser-[^/]+\.js$/i.test(relPosixPath) &&
-    ALLOWED_PHASER_BANNER_URLS.has(lowerUrl)
-  ) {
-    return true;
-  }
-  return false;
-}
-
 function toAsciiLower(input: string): string {
   let out = '';
   for (let i = 0; i < input.length; i += 1) {
@@ -1420,7 +1427,7 @@ function verifyArchivedReleaseIntegrity(
         continue;
       }
       if (tag.tagName === 'script') {
-        const srcValues = tag.attrEntries.filter((a) => a.name === 'src').map((a) => a.value.trim());
+        const srcValues = tag.attrEntries.filter((a) => a.name === 'src').map((a) => a.value);
         if (srcValues.length > 1) {
           errors.push('Archived index.html contains duplicate src attribute on <script>.');
         }
@@ -1445,7 +1452,10 @@ function verifyArchivedReleaseIntegrity(
         const relValues = tag.attrEntries
           .filter((a) => a.name === 'rel')
           .map((a) => toAsciiLower(a.value));
-        const hrefValues = tag.attrEntries.filter((a) => a.name === 'href').map((a) => a.value.trim());
+        const hrefValues = tag.attrEntries.filter((a) => a.name === 'href').map((a) => a.value);
+        const imageSrcsetValues = tag.attrEntries
+          .filter((a) => a.name === 'imagesrcset')
+          .map((a) => a.value);
         if (relValues.length > 1) {
           errors.push('Archived index.html contains duplicate rel attribute on <link>.');
         }
@@ -1455,6 +1465,27 @@ function verifyArchivedReleaseIntegrity(
         for (const relVal of relValues) {
           if (relVal.includes('&')) {
             errors.push(`Archived index.html forbids HTML character entity in <link rel="${relVal}">.`);
+          }
+        }
+        for (const rawSet of imageSrcsetValues) {
+          const candidates = rawSet
+            .split(',')
+            .map((entry) => entry.replace(/^[\t\n\f\r ]+/, '').split(/[\t\n\f\r ]+/)[0] ?? '')
+            .filter((token) => token.length > 0);
+          if (candidates.length === 0) {
+            errors.push('Archived index.html <link imagesrcset> must not be empty.');
+          }
+          for (const candidateUrl of candidates) {
+            if (!candidateUrl.startsWith('./assets/')) {
+              errors.push(
+                `Archived index.html <link imagesrcset> must start with "./assets/": "${candidateUrl}".`,
+              );
+            } else {
+              const norm = normalizeLeadingDotSlash(candidateUrl);
+              if (!byPath.has(norm)) {
+                errors.push(`Archived index.html references missing imagesrcset asset "${candidateUrl}".`);
+              }
+            }
           }
         }
         const relRaw = relValues[0] ?? '';
@@ -1499,10 +1530,9 @@ function verifyArchivedReleaseIntegrity(
         if (attr.name !== 'src' && attr.name !== 'href') {
           continue;
         }
-        const val = attr.value.trim();
-        if (/^\/assets\//i.test(val)) {
+        if (/^[\t\n\f\r ]*\/assets\//i.test(attr.value)) {
           errors.push(
-            `Archived index.html <${tag.tagName} ${attr.name}> must not use root-absolute "/assets/" path: "${val}".`,
+            `Archived index.html <${tag.tagName} ${attr.name}> must not use root-absolute "/assets/" path: "${attr.value}".`,
           );
         }
       }
@@ -1542,7 +1572,7 @@ function verifyArchivedReleaseIntegrity(
     }
   }
 
-  // 4. Offline external-URL audit across all non-license archived text files.
+  // 4. Offline external-URL audit across all non-license archived text files (shared single source of truth).
   for (const [relPosix, entry] of byPath.entries()) {
     const lowerRel = relPosix.toLowerCase();
     if (lowerRel === '.vite/license.md') {
@@ -1553,56 +1583,20 @@ function verifyArchivedReleaseIntegrity(
       continue;
     }
     const content = entry.content.toString('utf8');
-    const seen = new Set<string>();
-    for (const match of content.matchAll(EXTERNAL_URL_RE)) {
-      const candidate = normalizeCandidateUrl(match[0]);
-      if (candidate.length === 0 || isAllowlistedArchiveUrl(relPosix, candidate)) {
-        continue;
-      }
-      if (!seen.has(candidate)) {
-        seen.add(candidate);
-        errors.push(`Archived "${relPosix}": disallowed external URL "${candidate}".`);
-      }
-    }
-    if (ext === '.css' || ext === '.html') {
-      for (const re of [CSS_PROTO_REL_URL_RE, CSS_PROTO_REL_IMPORT_RE]) {
-        for (const match of content.matchAll(re)) {
-          const ref = normalizeCandidateUrl((match[1] ?? '').trim());
-          if (ref.startsWith('//') && !seen.has(ref)) {
-            seen.add(ref);
-            errors.push(`Archived "${relPosix}": disallowed CSS protocol-relative reference "${ref}".`);
-          }
-        }
-      }
-    }
-    if (ext === '.html') {
-      let htmlTags = cachedHtmlTags.get(relPosix);
-      if (htmlTags === undefined) {
-        const scanned = scanHtmlStartTags(content);
-        for (const syntaxErr of scanned.syntaxErrors) {
-          errors.push(`Archived "${relPosix}": ${syntaxErr}`);
-        }
-        htmlTags = scanned.tags;
-      }
-      for (const tag of htmlTags) {
-        for (const attr of tag.attrEntries) {
-          if (!HTML_URL_ATTR_NAMES.has(attr.name)) {
-            continue;
-          }
-          const rawVal = attr.value.trim();
-          if (attr.name === 'srcset') {
-            for (const part of rawVal.split(',')) {
-              const urlToken = part.trim().split(/\s+/)[0] ?? '';
-              if (urlToken.startsWith('//') && !seen.has(urlToken)) {
-                seen.add(urlToken);
-                errors.push(`Archived "${relPosix}": disallowed protocol-relative reference "${urlToken}".`);
-              }
-            }
-          } else if (rawVal.startsWith('//') && !seen.has(rawVal)) {
-            seen.add(rawVal);
-            errors.push(`Archived "${relPosix}": disallowed protocol-relative reference "${rawVal}".`);
-          }
-        }
+    const scanResult = scanArtifactExternalUrls({
+      relPosixPath: relPosix,
+      content,
+      cachedHtmlTags: cachedHtmlTags.get(relPosix),
+    });
+    for (const finding of scanResult.findings) {
+      if (finding.kind === 'external-url') {
+        errors.push(`Archived "${relPosix}": disallowed external URL "${finding.value}".`);
+      } else if (finding.kind === 'css-proto-rel') {
+        errors.push(`Archived "${relPosix}": disallowed CSS protocol-relative reference "${finding.value}".`);
+      } else if (finding.kind === 'html-proto-rel') {
+        errors.push(`Archived "${relPosix}": disallowed protocol-relative reference "${finding.value}".`);
+      } else {
+        errors.push(`Archived "${relPosix}": ${finding.value}`);
       }
     }
   }

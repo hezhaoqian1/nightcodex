@@ -1788,4 +1788,28 @@ describe('Deep Audit Commit 7 regressions (P1 #3b, P1 #7, P2 #8, P2 #9, P2 #10)'
       fs.rmSync(sandbox, { recursive: true, force: true });
     }
   });
+
+  it('Spot-Check Audit P1 #4: resolveSubpathStaticFile enforces exact filename casing (rejecting INDEX.HTML / ASSETS/ / INDEX-ABC.JS with 404 on Windows & POSIX)', () => {
+    const sandbox = makeTempDir('nightcodex-subpath-case-');
+    const distDir = path.join(sandbox, 'dist');
+    const subpath = '/nightcodex/v0.1.0/';
+    try {
+      writeSyntheticDistFixture(distDir);
+      // Exact case resolves to 200
+      expect(resolveSubpathStaticFile(distDir, subpath, `${subpath}index.html`).status).toBe(200);
+      expect(resolveSubpathStaticFile(distDir, subpath, `${subpath}assets/index-abc.js`).status).toBe(200);
+      // Case-mismatched paths must return strict 404 everywhere (matching Linux/CDN static hosts)
+      for (const badCaseReq of [
+        `${subpath}INDEX.HTML`,
+        `${subpath}Index.html`,
+        `${subpath}ASSETS/index-abc.js`,
+        `${subpath}assets/INDEX-ABC.JS`,
+        `${subpath}assets/Index-Abc.js`,
+      ]) {
+        expect(resolveSubpathStaticFile(distDir, subpath, badCaseReq), badCaseReq).toEqual({ status: 404 });
+      }
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
 });

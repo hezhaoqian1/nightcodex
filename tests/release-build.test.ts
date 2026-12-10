@@ -15,6 +15,7 @@ import {
   compareBuildPasses,
   configHasCustomPlugins,
   createRetryableSingletonLoader,
+  decodeHtmlCharReferences,
   evaluateBuildBudgets,
   extractChunkNameFromPath,
   formatHumanReport,
@@ -2659,10 +2660,9 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
       } catch {
         linked = false;
       }
-      if (linked) {
-        const ver = verifyBuildOutput(realDist);
-        expect(() => buildArtifactManifest(REPO_ROOT, linkDist, ver)).toThrow(/symlink|regular directory/i);
-      }
+      expect(linked).toBe(true);
+      const ver = verifyBuildOutput(realDist);
+      expect(() => buildArtifactManifest(REPO_ROOT, linkDist, ver)).toThrow(/symlink|regular directory/i);
 
       // 6. P1 #1: --verify-reproducible MUST reload vite.config.ts on Pass 2 and catch dynamic config non-determinism
       const dynRepo = path.join(tmpRepo, 'dyn-repo');
@@ -2867,5 +2867,189 @@ describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBu
     expect(payload.ok).toBe(false);
     expect(payload.error).toMatch(/Refusing unsafe outDir/i);
     expect(payload.errors).toEqual([payload.error]);
+  });
+
+  it('Spot-Check Audit P1 #1b, P1 #2, P1 #3 & P2 #6: duplicate HTML attrs, imagesrcset, Base64URL 8-char hyphenated hashes, and single config eval per pass', async () => {
+    // 1. P1 #3: legitimate Vite 8 / Rolldown 8-char Base64URL hashes containing hyphens + single uppercase/underscore
+    expect(extractChunkNameFromPath('assets/sim-core-Da-bcdef.js')).toBe('sim-core');
+    expect(extractChunkNameFromPath('assets/vendor-phaser-a_-bcdef.js')).toBe('vendor-phaser');
+    expect(extractChunkNameFromPath('assets/ui-hud-ab-Cdefg.js')).toBe('ui-hud');
+    // Lowercase kebab version suffixes must STILL remain preserved verbatim
+    expect(extractChunkNameFromPath('assets/sim-core-worker-2.js')).toBe('sim-core-worker-2');
+    expect(extractChunkNameFromPath('assets/sim-core-v2-debug.js')).toBe('sim-core-v2-debug');
+    expect(extractChunkNameFromPath('assets/sim-core-level-10.js')).toBe('sim-core-level-10');
+    expect(extractChunkNameFromPath('assets/sim-core-v2-dbg-1.js')).toBe('sim-core-v2-dbg-1');
+
+    const tmpRoot = makeTempDir('nightcodex-spotcheck-build-');
+    try {
+      // 2. P1 #1b & P1 #2: verifyBuildOutput rejects duplicate src/rel/href, secondary rel entity, and external imagesrcset
+      const htmlCases: ReadonlyArray<{ readonly id: string; readonly extraHead: string; readonly re: RegExp }> = [
+        {
+          id: 'dup-script-src',
+          extraHead: '<script type="module" src="./assets/index-12345678.js" src="./assets/index-12345678.js"></script>',
+          re: /duplicate src/i,
+        },
+        {
+          id: 'dup-link-rel',
+          extraHead: '<link rel="icon" rel="stylesheet" href="data:image/svg+xml,%3Csvg/%3E" />',
+          re: /duplicate rel/i,
+        },
+        {
+          id: 'dup-link-href',
+          extraHead: '<link rel="icon" href="data:image/svg+xml,%3Csvg/%3E" href="./assets/index-12345678.css" />',
+          re: /duplicate href/i,
+        },
+        {
+          id: 'second-rel-entity',
+          extraHead: '<link rel="icon" rel="style&#x73;heet" href="data:image/svg+xml,%3Csvg/%3E" />',
+          re: /HTML character references/i,
+        },
+        {
+          id: 'link-imagesrcset-external',
+          extraHead: '<link rel="preload" as="image" imagesrcset="//cdn.evil/x.png 1x" />',
+          re: /imagesrcset/i,
+        },
+      ];
+
+      for (const tc of htmlCases) {
+        const distDir = path.join(tmpRoot, `dist-${tc.id}`);
+        fs.mkdirSync(path.join(distDir, 'assets'), { recursive: true });
+        fs.mkdirSync(path.join(distDir, '.vite'), { recursive: true });
+        fs.writeFileSync(path.join(distDir, 'assets', 'index-12345678.js'), 'export const ok = 1;\n', 'utf8');
+        fs.writeFileSync(path.join(distDir, 'assets', 'index-12345678.css'), 'body{margin:0}\n', 'utf8');
+        fs.writeFileSync(
+          path.join(distDir, '.vite', 'manifest.json'),
+          JSON.stringify(
+            {
+              'index.html': {
+                file: 'assets/index-12345678.js',
+                src: 'index.html',
+                isEntry: true,
+                css: ['assets/index-12345678.css'],
+              },
+            },
+            null,
+            2,
+          ),
+          'utf8',
+        );
+        fs.writeFileSync(path.join(distDir, '.vite', 'license.md'), '# phaser\nMIT\n', 'utf8');
+        const scriptTag =
+          tc.id === 'dup-script-src'
+            ? tc.extraHead
+            : `${tc.extraHead}\n  <script type="module" src="./assets/index-12345678.js"></script>`;
+        fs.writeFileSync(
+          path.join(distDir, 'index.html'),
+          `<!doctype html><html><head>\n  <link rel="stylesheet" href="./assets/index-12345678.css">\n  ${scriptTag}\n</head><body></body></html>\n`,
+          'utf8',
+        );
+        const ver = verifyBuildOutput(distDir);
+        expect(ver.ok, `case ${tc.id} should fail`).toBe(false);
+        expect(ver.errors.some((e) => tc.re.test(e)), `case ${tc.id}: ${ver.errors.join('; ')}`).toBe(true);
+      }
+
+      // 3. P2 #6: custom-plugin vite.config.ts must execute ONCE per build pass (2x total for --verify-reproducible, not 4x)
+      const pluginRepo = path.join(tmpRoot, 'plugin-repo');
+      fs.mkdirSync(path.join(pluginRepo, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(pluginRepo, 'node_modules', 'phaser'), { recursive: true });
+      fs.writeFileSync(
+        path.join(pluginRepo, 'package.json'),
+        JSON.stringify({ name: 'plugin-eval-test', version: '0.1.0', dependencies: { phaser: '3.90.0' } }, null, 2),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(pluginRepo, 'node_modules', 'phaser', 'package.json'),
+        JSON.stringify({ name: 'phaser', version: '3.90.0', license: 'MIT', main: 'index.js' }, null, 2),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(pluginRepo, 'node_modules', 'phaser', 'index.js'),
+        '/* Phaser MIT License */\nexport const PHASER_VER = "3.90.0";\n',
+        'utf8',
+      );
+      fs.writeFileSync(path.join(pluginRepo, 'src', 'style.css'), 'body { color: #EDE6D6; }\n', 'utf8');
+      const pluginChunkModules = [
+        'data-codex',
+        'sim-core',
+        'save-meta',
+        'audio-synth',
+        'render-world',
+        'render-fx',
+        'ui-adapters',
+        'ui-hud',
+        'scenes-explore',
+      ] as const;
+      for (const mod of pluginChunkModules) {
+        fs.writeFileSync(
+          path.join(pluginRepo, 'src', `${mod}.ts`),
+          `export const tag_${mod.replace(/-/g, '_')} = "${mod}";\n`,
+          'utf8',
+        );
+      }
+      fs.writeFileSync(
+        path.join(pluginRepo, 'src', 'main.ts'),
+        [
+          'import "./style.css";',
+          'import { PHASER_VER } from "phaser";',
+          ...pluginChunkModules.map((m) => `import { tag_${m.replace(/-/g, '_')} } from "./${m}";`),
+          `console.log(PHASER_VER, ${pluginChunkModules.map((m) => `tag_${m.replace(/-/g, '_')}`).join(', ')});`,
+        ].join('\n'),
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(pluginRepo, 'index.html'),
+        '<!doctype html><html><head><meta charset="utf-8"></head><body><div id="app"></div><script type="module" src="/src/main.ts"></script></body></html>\n',
+        'utf8',
+      );
+      const counterPath = path.join(pluginRepo, 'config-eval-count.txt');
+      fs.writeFileSync(
+        path.join(pluginRepo, 'vite.config.ts'),
+        [
+          'import fs from "node:fs";',
+          `const counterFile = ${JSON.stringify(counterPath)};`,
+          'export default () => {',
+          '  const prev = fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, "utf8")) : 0;',
+          '  fs.writeFileSync(counterFile, String(prev + 1), "utf8");',
+          '  return {',
+          '    base: "./",',
+          '    plugins: [{ name: "noop-release-test-plugin" }],',
+          '    build: {',
+          '      manifest: true,',
+          '      license: true,',
+          '      rolldownOptions: {',
+          '        output: {',
+          '          codeSplitting: {',
+          '            groups: [',
+          '              { name: "vendor-phaser", test: /node_modules[\\\\/]phaser/, priority: 100 },',
+          ...pluginChunkModules.map(
+            (m, idx) => `              { name: "${m}", test: /src[\\\\/]${m}\\.ts$/, priority: ${90 - idx * 5} },`,
+          ),
+          '            ],',
+          '          },',
+          '        },',
+          '      },',
+          '    },',
+          '  };',
+          '};',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+      const pluginOut = path.join(pluginRepo, 'dist');
+      const pluginReport = await runReleaseBuild(
+        { outDir: pluginOut, verifyReproducible: true, json: false, help: false },
+        pluginRepo,
+      );
+      expect(pluginReport.reproducible).toBe(true);
+      expect(Number(fs.readFileSync(counterPath, 'utf8'))).toBe(2);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('Spot-Check R2 P2 #3: decodeHtmlCharReferences ignores Object.prototype keys like &constructor; and &toString;', () => {
+    expect(decodeHtmlCharReferences('x&constructor;&Constructor;&toString;&__proto__;&sol;y')).toBe(
+      'x&constructor;&Constructor;&toString;&__proto__;/y',
+    );
   });
 });

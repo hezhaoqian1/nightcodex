@@ -819,6 +819,12 @@ export function resolveSubpathStaticFile(
     return { status: 404 };
   }
 
+  // Enforce exact filename casing & long-name parity (rejects Windows case-insensitive hits & 8.3 aliases).
+  const actualRelPosix = path.relative(realDistDir, realFilePath).split(path.sep).join('/');
+  if (actualRelPosix !== segments.join('/')) {
+    return { status: 404 };
+  }
+
   return {
     status: 200,
     filePath: realFilePath,

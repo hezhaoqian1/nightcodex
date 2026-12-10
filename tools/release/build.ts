@@ -964,6 +964,304 @@ export function scanHtmlStartTags(html: string): HtmlScanResult {
   return { tags, syntaxErrors };
 }
 
+const ALLOWED_W3C_XML_URLS_LIST: readonly string[] = [
+  'http://www.w3.org/2000/svg',
+  'http://www.w3.org/1999/xhtml',
+  'http://www.w3.org/1999/xlink',
+  'http://www.w3.org/XML/1998/namespace',
+];
+
+const ALLOWED_W3C_XML_URLS: ReadonlySet<string> = new Set(ALLOWED_W3C_XML_URLS_LIST);
+
+const ALLOWED_PHASER_BANNER_URLS: ReadonlySet<string> = new Set([
+  'https://phaser.io',
+  'https://phaser.io/',
+]);
+
+const NAMED_HTML_CHAR_REFS: ReadonlyMap<string, string> = new Map<string, string>([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['colon', ':'],
+  ['sol', '/'],
+  ['bsol', '\\'],
+  ['tab', '\t'],
+  ['newline', '\n'],
+  ['nbsp', '\u00a0'],
+  ['num', '#'],
+  ['percnt', '%'],
+  ['quest', '?'],
+  ['equals', '='],
+  ['plus', '+'],
+  ['comma', ','],
+  ['semi', ';'],
+  ['period', '.'],
+  ['lpar', '('],
+  ['rpar', ')'],
+]);
+
+const EXTERNAL_URL_FULL_RE =
+  /(?:https?|wss?):\/\/[A-Za-z0-9._~:/?#[\]@!$&()*+,;=%-]+/gi;
+const CSS_PROTO_REL_URL_RE = /url\(\s*(?:['"]\s*)?(\/\/[^)'"\s]+)/gi;
+const CSS_PROTO_REL_IMPORT_RE = /@import(?:\s+url\(\s*|\s*)['"]\s*(\/\/[^'"]+)/gi;
+const HTML_URL_ATTR_NAMES: ReadonlySet<string> = new Set([
+  'src',
+  'href',
+  'srcset',
+  'imagesrcset',
+  'poster',
+  'action',
+  'formaction',
+  'data',
+  'ping',
+  'background',
+]);
+const SVG_DATA_XMLNS_PREFIX_RE =
+  /data:image\/svg\+xml[^"'<>\r\n]*xmlns(?:(?::|%3a)[a-z0-9._-]+)?(?:%3d|=)(?:%22|%27)$/i;
+const SVG_NESTED_XMLNS_SUFFIX_RE =
+  /xmlns(?:(?::|%3a)[a-z0-9._-]+)?(?:%3d|=)(?:%22|%27)$/i;
+
+export function decodeHtmlCharReferences(input: string): string {
+  if (!input.includes('&')) {
+    return input;
+  }
+  return input.replace(/&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|([A-Za-z][A-Za-z0-9]+);)/g, (match, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
+    if (hex !== undefined) {
+      const cp = Number.parseInt(hex, 16);
+      if (Number.isSafeInteger(cp) && cp > 0 && cp <= 0x10ffff) {
+        return String.fromCodePoint(cp);
+      }
+      return match;
+    }
+    if (dec !== undefined) {
+      const cp = Number.parseInt(dec, 10);
+      if (Number.isSafeInteger(cp) && cp > 0 && cp <= 0x10ffff) {
+        return String.fromCodePoint(cp);
+      }
+      return match;
+    }
+    if (named !== undefined) {
+      const lower = toAsciiLower(named);
+      const resolved = NAMED_HTML_CHAR_REFS.get(lower);
+      if (resolved !== undefined) {
+        return resolved;
+      }
+    }
+    return match;
+  });
+}
+
+function normalizeCandidateExternalUrl(rawUrl: string): string {
+  let out = rawUrl;
+  while (out.length > 0 && /[.,;)\]}]$/.test(out)) {
+    out = out.slice(0, -1);
+  }
+  return out;
+}
+
+function isAllowlistedArtifactUrl(relPosixPath: string, normalizedUrl: string): boolean {
+  if (ALLOWED_W3C_XML_URLS.has(normalizedUrl)) {
+    return true;
+  }
+  const lowerUrl = normalizedUrl.toLowerCase();
+  if (
+    /^assets\/vendor-phaser-[^/]+\.js$/i.test(relPosixPath) &&
+    ALLOWED_PHASER_BANNER_URLS.has(lowerUrl)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function matchPercentEncodedSvgXmlnsPrefix(
+  sourceText: string,
+  absoluteMatchIndex: number,
+  candidate: string,
+  insideVerifiedSvgToken: boolean,
+): string | null {
+  let matchedW3c: string | null = null;
+  for (const w3cUrl of ALLOWED_W3C_XML_URLS_LIST) {
+    if (candidate.startsWith(w3cUrl)) {
+      const after = candidate.slice(w3cUrl.length, w3cUrl.length + 3);
+      if (/^%(?:22|27|3[ce])$/i.test(after)) {
+        matchedW3c = w3cUrl;
+        break;
+      }
+    }
+  }
+  if (matchedW3c === null) {
+    return null;
+  }
+  const lookbackStart = Math.max(0, absoluteMatchIndex - 2048);
+  let tokenStart = absoluteMatchIndex;
+  while (tokenStart > lookbackStart) {
+    const ch = sourceText.charCodeAt(tokenStart - 1);
+    if (ch === 34 || ch === 39 || ch === 10 || ch === 13 || ch === 60 || ch === 62) {
+      break;
+    }
+    tokenStart -= 1;
+  }
+  const prefixSlice = sourceText.slice(tokenStart, absoluteMatchIndex);
+  if (SVG_DATA_XMLNS_PREFIX_RE.test(prefixSlice)) {
+    return matchedW3c;
+  }
+  if (insideVerifiedSvgToken && SVG_NESTED_XMLNS_SUFFIX_RE.test(prefixSlice)) {
+    return matchedW3c;
+  }
+  return null;
+}
+
+export interface ArtifactExternalUrlFinding {
+  readonly kind: 'external-url' | 'css-proto-rel' | 'html-proto-rel' | 'html-syntax';
+  readonly value: string;
+}
+
+export interface ArtifactExternalUrlScanResult {
+  readonly allowlistedCount: number;
+  readonly findings: readonly ArtifactExternalUrlFinding[];
+}
+
+export function scanArtifactExternalUrls(options: {
+  readonly relPosixPath: string;
+  readonly content: string;
+  readonly cachedHtmlTags?: readonly HtmlStartTag[];
+}): ArtifactExternalUrlScanResult {
+  const { relPosixPath, content } = options;
+  const lowerRel = relPosixPath.toLowerCase();
+  const isHtml = lowerRel.endsWith('.html');
+  const isCss = lowerRel.endsWith('.css');
+
+  let allowlistedCount = 0;
+  const seenValues = new Set<string>();
+  const findings: ArtifactExternalUrlFinding[] = [];
+  const recordFinding = (
+    kind: ArtifactExternalUrlFinding['kind'],
+    value: string,
+  ): void => {
+    const dedupeKey = `${kind}:${value}`;
+    if (!seenValues.has(dedupeKey)) {
+      seenValues.add(dedupeKey);
+      findings.push({ kind, value });
+    }
+  };
+
+  const scanPlainUrlsInText = (
+    sourceText: string,
+    sliceStart: number,
+    sliceEnd: number,
+    insideVerifiedSvgToken: boolean,
+  ): void => {
+    const slice =
+      sliceStart === 0 && sliceEnd === sourceText.length
+        ? sourceText
+        : sourceText.slice(sliceStart, sliceEnd);
+    for (const match of slice.matchAll(EXTERNAL_URL_FULL_RE)) {
+      const rawMatch = match[0];
+      const absoluteMatchIndex = sliceStart + (match.index ?? 0);
+      const candidate = normalizeCandidateExternalUrl(rawMatch);
+      if (candidate.length === 0) {
+        continue;
+      }
+      if (isAllowlistedArtifactUrl(relPosixPath, candidate)) {
+        allowlistedCount += 1;
+        continue;
+      }
+      const w3cPrefix = matchPercentEncodedSvgXmlnsPrefix(
+        sourceText,
+        absoluteMatchIndex,
+        candidate,
+        insideVerifiedSvgToken,
+      );
+      if (w3cPrefix !== null) {
+        allowlistedCount += 1;
+        // Audit the rest of the continuous percent-encoded token for any smuggled external URLs
+        // while preserving full sourceText lookback and verified SVG data URI context.
+        const remainderStart = absoluteMatchIndex + w3cPrefix.length + 3;
+        const remainderEnd = absoluteMatchIndex + rawMatch.length;
+        if (remainderStart < remainderEnd) {
+          scanPlainUrlsInText(sourceText, remainderStart, remainderEnd, true);
+        }
+        continue;
+      }
+      recordFinding('external-url', candidate);
+    }
+  };
+
+  scanPlainUrlsInText(content, 0, content.length, false);
+
+  if (isCss || isHtml) {
+    for (const re of [CSS_PROTO_REL_URL_RE, CSS_PROTO_REL_IMPORT_RE]) {
+      for (const match of content.matchAll(re)) {
+        const ref = normalizeCandidateExternalUrl((match[1] ?? '').trim());
+        if (ref.startsWith('//')) {
+          recordFinding('css-proto-rel', ref);
+        }
+      }
+    }
+  }
+
+  if (isHtml) {
+    let htmlTags = options.cachedHtmlTags;
+    if (htmlTags === undefined) {
+      const scanned = scanHtmlStartTags(content);
+      for (const syntaxErr of scanned.syntaxErrors) {
+        recordFinding('html-syntax', syntaxErr);
+      }
+      htmlTags = scanned.tags;
+    }
+
+    for (const tag of htmlTags) {
+      for (const attr of tag.attrEntries) {
+        if (!HTML_URL_ATTR_NAMES.has(attr.name)) {
+          continue;
+        }
+        const hadEntity = attr.value.includes('&');
+        const decoded = hadEntity ? decodeHtmlCharReferences(attr.value) : attr.value;
+        let urlCandidates: string[];
+        if (attr.name === 'srcset' || attr.name === 'imagesrcset') {
+          urlCandidates = decoded
+            .split(',')
+            .map((entry) => entry.replace(/^[\t\n\f\r ]+/, '').split(/[\t\n\f\r ]+/)[0] ?? '')
+            .filter((token) => token.length > 0);
+        } else if (attr.name === 'ping') {
+          urlCandidates = decoded.split(/[\t\n\f\r ]+/).filter((token) => token.length > 0);
+        } else {
+          urlCandidates = decoded.length > 0 ? [decoded] : [];
+        }
+
+        for (const rawToken of urlCandidates) {
+          // WHATWG URL §4.3: browsers strip leading/trailing C0+space and remove internal ASCII tab/LF/CR.
+          const effectiveUrl = rawToken
+            .replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '')
+            .replace(/[\t\n\r]+/g, '');
+          if (effectiveUrl.length === 0) {
+            continue;
+          }
+          if (/^[/\\]{2}/.test(effectiveUrl)) {
+            recordFinding('html-proto-rel', effectiveUrl);
+          } else if (/^(?:https?|wss?):/i.test(effectiveUrl)) {
+            const normalized = normalizeCandidateExternalUrl(effectiveUrl);
+            if (!isAllowlistedArtifactUrl(relPosixPath, normalized)) {
+              recordFinding('external-url', normalized);
+            }
+          }
+        }
+
+        if (hadEntity) {
+          scanPlainUrlsInText(decoded, 0, decoded.length, false);
+        }
+      }
+    }
+  }
+
+  return {
+    allowlistedCount,
+    findings,
+  };
+}
+
 export function parseBuildCliArgs(
   argv: readonly string[],
   repoRoot: string = REPO_ROOT,
@@ -1460,7 +1758,7 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
       }
 
       for (const attr of tag.attrEntries) {
-        if ((attr.name === 'src' || attr.name === 'href') && /^\/assets\//i.test(attr.value)) {
+        if ((attr.name === 'src' || attr.name === 'href') && /^[\t\n\f\r ]*\/assets\//i.test(attr.value)) {
           if (!reportedRootAbsolute) {
             errors.push(
               `index.html contains forbidden root-absolute "/assets/" reference: "${attr.value}".`,
@@ -1474,6 +1772,9 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
         const srcValues = tag.attrEntries
           .filter((attr) => attr.name === 'src')
           .map((attr) => attr.value);
+        if (srcValues.length > 1) {
+          errors.push('index.html contains duplicate src attribute on <script>.');
+        }
         for (const src of srcValues) {
           scripts.push(src);
           const normalized = normalizeLeadingDotSlash(src);
@@ -1504,27 +1805,68 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
           );
         }
       } else if (tag.tagName === 'link') {
+        const relValues = tag.attrEntries
+          .filter((attr) => attr.name === 'rel')
+          .map((attr) => toAsciiLower(attr.value));
         const hrefValues = tag.attrEntries
           .filter((attr) => attr.name === 'href')
           .map((attr) => attr.value);
+        const imageSrcsetValues = tag.attrEntries
+          .filter((attr) => attr.name === 'imagesrcset')
+          .map((attr) => attr.value);
+        if (relValues.length > 1) {
+          errors.push('index.html contains duplicate rel attribute on <link>.');
+        }
+        if (hrefValues.length > 1) {
+          errors.push('index.html contains duplicate href attribute on <link>.');
+        }
+        for (const relVal of relValues) {
+          if (relVal.includes('&')) {
+            errors.push(
+              `index.html <link> rel attribute must not contain HTML character references: "${relVal}".`,
+            );
+          }
+        }
+        for (const rawSet of imageSrcsetValues) {
+          const candidates = rawSet
+            .split(',')
+            .map((entry) => entry.replace(/^[\t\n\f\r ]+/, '').split(/[\t\n\f\r ]+/)[0] ?? '')
+            .filter((token) => token.length > 0);
+          if (candidates.length === 0) {
+            errors.push('index.html <link imagesrcset> must not be empty.');
+          }
+          for (const candidateUrl of candidates) {
+            if (/^(?:https?:)?\/\//i.test(candidateUrl)) {
+              errors.push(`index.html contains forbidden external <link imagesrcset> reference: "${candidateUrl}".`);
+              continue;
+            }
+            if (!candidateUrl.startsWith('./assets/')) {
+              errors.push(`index.html <link imagesrcset> reference must start with "./assets/": "${candidateUrl}".`);
+            }
+            validateReferencedFile(
+              resolvedOutDir,
+              realOutDir,
+              candidateUrl,
+              'index.html <link imagesrcset>',
+              exactFileLookup,
+              errors,
+            );
+          }
+        }
         if (hrefValues.length === 0) {
           continue;
         }
-        const rel = tag.attrs.get('rel') ?? null;
-        if (rel !== null && rel.includes('&')) {
-          errors.push(
-            `index.html <link> rel attribute must not contain HTML character references: "${rel}".`,
-          );
-        }
+        const rel = relValues[0] ?? null;
         const relTokens =
           rel !== null
-            ? toAsciiLower(rel)
+            ? rel
                 .split(/[\t\n\f\r ]+/)
                 .filter((t) => t.length > 0)
             : [];
         const isStylesheet = relTokens.includes('stylesheet');
         const isModulePreload = relTokens.includes('modulepreload');
         const isPureIcon =
+          relValues.length === 1 &&
           relTokens.includes('icon') &&
           relTokens.every((t) => t === 'icon' || t === 'shortcut');
 
@@ -2216,16 +2558,22 @@ function isLikelyEightCharBase64UrlHash(candidate: string): boolean {
   if (!/^[A-Za-z0-9_-]{8}$/.test(candidate)) {
     return false;
   }
+  // Uppercase letters and underscores never appear in lowercase kebab version tails
+  // (e.g. -worker-2, -v2-debug, -level-10, -v2-dbg-1), so any 8-char base64url candidate
+  // containing [A-Z_] is unambiguously a Vite/Rolldown content hash even with hyphens.
+  if (/[A-Z_]/.test(candidate)) {
+    return true;
+  }
   if (candidate.includes('-')) {
     if (KEBAB_VERSION_TAIL_RE.test(candidate)) {
       return false;
     }
-    return /^(?=(?:.*[A-Z0-9_]){2})[A-Za-z0-9_-]{8}$/.test(candidate);
+    return /^(?=(?:.*[0-9]){2})[a-z0-9-]{8}$/.test(candidate);
   }
-  return /[A-Z0-9_]/.test(candidate);
+  return /[0-9]/.test(candidate);
 }
 
-function extractChunkNameFromPathWithSortedKnown(
+export function extractChunkNameFromPathWithSortedKnown(
   relPosixPath: string,
   sortedKnown: readonly string[],
 ): string | null {
@@ -2649,31 +2997,39 @@ async function executeSingleCleanBuildPass(
   fs.mkdirSync(safeOutDir, { recursive: true });
 
   const startMs = performance.now();
-  if (ctx.hasCustomPlugins) {
-    await ctx.viteBuild({
-      root: resolvedRepoRoot,
-      configFile: ctx.configFile,
-      logLevel: 'silent',
-      build: {
-        outDir: safeOutDir,
-        emptyOutDir: false,
-        reportCompressedSize: false,
-      },
-    });
-  } else {
-    await ctx.viteBuild({
-      ...ctx.loadedUserConfig,
-      root: resolvedRepoRoot,
-      configFile: false,
-      logLevel: 'silent',
-      build: {
-        ...(ctx.loadedUserConfig.build ?? {}),
-        outDir: safeOutDir,
-        emptyOutDir: false,
-        reportCompressedSize: false,
-      },
-    });
-  }
+  let resolvedBase = ctx.configuredBase;
+  const captureBasePlugin = {
+    name: 'nightcodex-capture-resolved-base',
+    configResolved(resolved: { readonly base?: string }): void {
+      if (typeof resolved.base === 'string' && resolved.base.length > 0) {
+        resolvedBase = resolved.base;
+      }
+    },
+  };
+  const existingPlugins = ctx.loadedUserConfig.plugins;
+  const mergedPlugins =
+    existingPlugins === undefined
+      ? [captureBasePlugin]
+      : Array.isArray(existingPlugins)
+        ? [...existingPlugins, captureBasePlugin]
+        : [existingPlugins, captureBasePlugin];
+
+  // Each build pass receives a freshly-loaded ctx (Pass 2 reloads vite.config.ts independently),
+  // so passing configFile: false guarantees vite.config.ts executes exactly ONCE per pass even
+  // when custom plugins are configured while preserving every plugin hook and resolved base.
+  await ctx.viteBuild({
+    ...ctx.loadedUserConfig,
+    root: resolvedRepoRoot,
+    configFile: false,
+    plugins: mergedPlugins,
+    logLevel: 'silent',
+    build: {
+      ...(ctx.loadedUserConfig.build ?? {}),
+      outDir: safeOutDir,
+      emptyOutDir: false,
+      reportCompressedSize: false,
+    },
+  });
   const durationMs = Math.round((performance.now() - startMs) * 100) / 100;
   assertBuildNotAborted(signal, 'after vite build');
 
@@ -2688,7 +3044,7 @@ async function executeSingleCleanBuildPass(
     resolvedRepoRoot,
     safeOutDir,
     verification,
-    ctx.configuredBase,
+    resolvedBase,
     ctx.metadata,
   );
   const budgets = evaluateBuildBudgets(manifest);

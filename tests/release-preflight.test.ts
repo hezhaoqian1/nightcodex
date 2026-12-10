@@ -817,4 +817,104 @@ describe('Deep Audit Commit 7 regressions (P1 #1 recursion guard & P1 #3 --json 
       fs.rmSync(tmpDist, { recursive: true, force: true });
     }
   });
+
+  it('Spot-Check Audit P1 #2 & P2 #7: blocks HTML entity/imagesrcset/ping/allowlist-%20 external URL bypasses and rejects timeoutMs > 2^31-1', async () => {
+    // 1. P2 #7: 32-bit signed setTimeout overflow (> 2_147_483_647) must reject immediately instead of clamping to 1ms
+    for (const badTimeout of [2_147_483_648, Number.MAX_SAFE_INTEGER]) {
+      await expect(
+        runNodeCommandStep({
+          id: 'overflow-timeout',
+          label: 'overflow-timeout',
+          cwd: REPO_ROOT,
+          args: ['-e', 'process.exit(0)'],
+          timeoutMs: badTimeout,
+        }),
+      ).rejects.toThrow(/Invalid timeoutMs/i);
+    }
+
+    const tmpDist = makeTempDir('nightcodex-spotcheck-preflight-');
+    try {
+      fs.mkdirSync(path.join(tmpDist, 'assets'), { recursive: true });
+
+      // 2a. Legitimate percent-encoded inline SVG favicon W3C xmlns MUST remain allowlisted
+      fs.writeFileSync(
+        path.join(tmpDist, 'index.html'),
+        '<!doctype html><html><head><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2032%2032%22%3E%3C/svg%3E"></head><body></body></html>\n',
+        'utf8',
+      );
+      const okSvgRes = auditDistExternalUrls(tmpDist);
+      expect(okSvgRes.ok, okSvgRes.violations.join('\n')).toBe(true);
+
+      // 2b. HTML character-reference bypasses (&#x2f;&#x2f; and &#104;ttps://) MUST be caught
+      for (const badHtml of [
+        '<!doctype html><html><body><img src="&#x2f;&#x2f;cdn.evil/beacon.png"></body></html>\n',
+        '<!doctype html><html><body><img src="&#104;ttps://cdn.evil/beacon.png"></body></html>\n',
+        '<!doctype html><html><head><link rel="preload" as="image" imagesrcset="//cdn.evil/x.png 1x"></head><body></body></html>\n',
+        '<!doctype html><html><body><a href="./ok" ping="//cdn.evil/track">x</a></body></html>\n',
+        '<!doctype html><html><head><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cimage%20href=%22https://cdn.evil/pwn.png%22/%3E%3C/svg%3E"></head><body></body></html>\n',
+      ]) {
+        fs.writeFileSync(path.join(tmpDist, 'index.html'), badHtml, 'utf8');
+        const res = auditDistExternalUrls(tmpDist);
+        expect(res.ok, `HTML bypass should fail: ${badHtml}`).toBe(false);
+      }
+
+      // Reset index.html to clean and verify JS allowlist %20 truncation bypasses
+      fs.writeFileSync(path.join(tmpDist, 'index.html'), '<!doctype html><html><body></body></html>\n', 'utf8');
+      const phaserPath = path.join(tmpDist, 'assets', 'vendor-phaser-Cum6xjuD.js');
+      fs.writeFileSync(phaserPath, '/* banner */\nfetch("https://phaser.io/%20track");\n', 'utf8');
+      const phaserBypass = auditDistExternalUrls(tmpDist);
+      expect(phaserBypass.ok).toBe(false);
+      expect(phaserBypass.violations.some((v) => v.includes('https://phaser.io/%20track'))).toBe(true);
+
+      fs.rmSync(phaserPath, { force: true });
+      const appPath = path.join(tmpDist, 'assets', 'index-AAA11111.js');
+      fs.writeFileSync(appPath, 'fetch("http://www.w3.org/2000/svg%20/pwn");\n', 'utf8');
+      const w3cBypass = auditDistExternalUrls(tmpDist);
+      expect(w3cBypass.ok).toBe(false);
+      expect(w3cBypass.violations.some((v) => v.includes('http://www.w3.org/2000/svg%20/pwn'))).toBe(true);
+    } finally {
+      fs.rmSync(tmpDist, { recursive: true, force: true });
+    }
+  });
+
+  it('Spot-Check R2 P1 #1 & P1 #2: allows multi-namespace W3C SVG data URIs (xmlns:xlink & foreignObject) and blocks backslash/schemeless-slash external URLs', () => {
+    const tmpDist = makeTempDir('nightcodex-spotcheck-r2-preflight-');
+    try {
+      // 1. P1 #1 positives: valid multi-namespace W3C SVG data URIs must PASS
+      for (const validSvgHtml of [
+        '<!doctype html><html><head><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20xmlns:xlink=%22http://www.w3.org/1999/xlink%22/%3E"></head><body></body></html>\n',
+        '<!doctype html><html><head><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%3E%3CforeignObject%20xmlns=%22http://www.w3.org/1999/xhtml%22/%3E%3C/svg%3E"></head><body></body></html>\n',
+      ]) {
+        fs.writeFileSync(path.join(tmpDist, 'index.html'), validSvgHtml, 'utf8');
+        const okRes = auditDistExternalUrls(tmpDist);
+        expect(okRes.ok, `Valid multi-ns SVG should pass: ${okRes.violations.join('\n')}`).toBe(true);
+        expect(okRes.allowlistedCount).toBe(2);
+      }
+
+      // 2. P1 #1 negative: smuggled external URL after a second W3C namespace must still FAIL
+      fs.writeFileSync(
+        path.join(tmpDist, 'index.html'),
+        '<!doctype html><html><head><link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20xmlns:xlink=%22http://www.w3.org/1999/xlink%22%3E%3Cimage%20href=%22https://cdn.evil/pwn.png%22/%3E%3C/svg%3E"></head><body></body></html>\n',
+        'utf8',
+      );
+      expect(auditDistExternalUrls(tmpDist).ok).toBe(false);
+
+      // 3. P1 #2 negatives: WHATWG URL §4.3 backslash-normalized & schemeless-slash external URLs must all FAIL
+      for (const badBackslashHtml of [
+        '<!doctype html><html><body><img src="/\\cdn.evil/beacon.png"></body></html>\n',
+        '<!doctype html><html><body><img src="\\\\cdn.evil/beacon.png"></body></html>\n',
+        '<!doctype html><html><body><img src="\\/cdn.evil/beacon.png"></body></html>\n',
+        '<!doctype html><html><body><img src="https:\\\\cdn.evil/beacon.png"></body></html>\n',
+        '<!doctype html><html><body><img src="https:/\\cdn.evil/beacon.png"></body></html>\n',
+        '<!doctype html><html><body><img src="&sol;&bsol;cdn.evil/beacon.png"></body></html>\n',
+        '<!doctype html><html><body><img src="https:cdn.evil/beacon.png"></body></html>\n',
+      ]) {
+        fs.writeFileSync(path.join(tmpDist, 'index.html'), badBackslashHtml, 'utf8');
+        const res = auditDistExternalUrls(tmpDist);
+        expect(res.ok, `Backslash/scheme bypass must fail: ${badBackslashHtml}`).toBe(false);
+      }
+    } finally {
+      fs.rmSync(tmpDist, { recursive: true, force: true });
+    }
+  });
 });
