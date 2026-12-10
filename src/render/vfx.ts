@@ -6854,8 +6854,16 @@ export class BattleVfxDirector {
       const spreadAngle = (i / bindShardCount) * Math.PI * 2 + rng() * 0.28;
       const sx = targetPos.x + Math.cos(spreadAngle) * (12 + rng() * 24) * rowScale;
       const sy = targetPos.y + Math.sin(spreadAngle) * (12 + rng() * 24) * rowScale;
-      const midX = (sx + codexPos.x) * 0.5 + (rng() - 0.5) * 145;
-      const midY = Math.min(sy, codexPos.y) - (68 + rng() * 98);
+      const midX = clamp(
+        (sx + codexPos.x) * 0.5 + (rng() - 0.5) * 145,
+        VIEWPORT.safePadding,
+        VIEWPORT.width - VIEWPORT.safePadding,
+      );
+      const midY = clamp(
+        (sy + codexPos.y) * 0.5 - (68 + rng() * 98),
+        VIEWPORT.safePadding,
+        VIEWPORT.height - VIEWPORT.safePadding,
+      );
 
       slot.kind = 'codex_shard';
       slot.ageMs = startAge;
@@ -9504,7 +9512,7 @@ export class BattleVfxDirector {
         this.drawBindAttempt(ctx, effect);
         break;
       case 'bind_success':
-        this.drawBindSuccess(ctx, effect);
+        this.drawBindSuccess(ctx, effect, width, height);
         break;
       case 'bind_fail_rage':
         this.drawBindFailRage(ctx, effect);
@@ -12291,7 +12299,12 @@ export class BattleVfxDirector {
     ctx.restore();
   }
 
-  private drawBindSuccess(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+  private drawBindSuccess(
+    ctx: CanvasRenderingContext2D,
+    effect: StageEffect,
+    width: number = VIEWPORT.width,
+    height: number = VIEWPORT.height,
+  ): void {
     if (
       !Number.isFinite(effect.x) ||
       !Number.isFinite(effect.y) ||
@@ -12499,36 +12512,52 @@ export class BattleVfxDirector {
 
     // 2. Arrival triple-ring warm amber & jade ripple at codexButtonPos (synced with arriving shards)
     if (t >= 0.5 && Number.isFinite(effect.auxX) && Number.isFinite(effect.auxY)) {
+      const viewW = Number.isFinite(width) && width > 0 ? width : VIEWPORT.width;
+      const viewH = Number.isFinite(height) && height > 0 ? height : VIEWPORT.height;
       const arrivalT = clamp((t - 0.5) / 0.5, 0, 1);
       const arrivalAlpha = (1 - arrivalT) * alphaScale;
       const arrivalE = calm ? 0.5 : easeOutCubic(arrivalT);
       const arrivalQuad = calm ? 0.5 : easeOutQuad(arrivalT);
-      const r1 = 12 + 38 * arrivalE;
-      const r2 = 8 + 26 * arrivalE;
-      const r3 = 5 + 16 * arrivalQuad;
+      const edgeClearance = Math.min(
+        effect.auxX,
+        viewW - effect.auxX,
+        effect.auxY,
+        viewH - effect.auxY,
+      );
+      // Leave 2px margin for outer ring half-stroke (lineWidth 2.4 -> 1.2px) so zero stroke clips viewport edges
+      const maxArrivalR = edgeClearance - 2;
+      if (arrivalAlpha > 0.001 && maxArrivalR > 0) {
+        const arrivalScale = Math.min(1, maxArrivalR / 50);
+        const r1 = (12 + 38 * arrivalE) * arrivalScale;
+        const r2 = (8 + 26 * arrivalE) * arrivalScale;
+        const r3 = (5 + 16 * arrivalQuad) * arrivalScale;
 
-      ctx.save();
-      try {
-        ctx.translate(effect.auxX, effect.auxY);
-        ctx.beginPath();
-        ctx.arc(0, 0, r1, 0, Math.PI * 2);
-        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, arrivalAlpha * 0.92);
-        ctx.lineWidth = 2.4;
-        ctx.stroke();
+        ctx.save();
+        try {
+          ctx.translate(effect.auxX, effect.auxY);
+          ctx.globalAlpha = clamp(baseAlpha * arrivalAlpha, 0, 1);
 
-        ctx.beginPath();
-        ctx.arc(0, 0, r2, 0, Math.PI * 2);
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, arrivalAlpha);
-        ctx.lineWidth = 1.8;
-        ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(0, 0, r1, 0, Math.PI * 2);
+          ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.92);
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
 
-        ctx.beginPath();
-        ctx.arc(0, 0, r3, 0, Math.PI * 2);
-        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, arrivalAlpha * 0.92);
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-      } finally {
-        ctx.restore();
+          ctx.beginPath();
+          ctx.arc(0, 0, r2, 0, Math.PI * 2);
+          ctx.strokeStyle = PALETTE.amberBright;
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(0, 0, r3, 0, Math.PI * 2);
+          ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.92);
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        } finally {
+          ctx.globalAlpha = baseAlpha;
+          ctx.restore();
+        }
       }
     }
   }
