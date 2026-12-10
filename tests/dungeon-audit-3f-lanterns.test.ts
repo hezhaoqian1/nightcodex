@@ -916,4 +916,426 @@ describe('3F Patrol Lanterns quality closure (P1 #6: Turn-0/mid-path leaks, comp
       expect(createPatrolLanterns(pollutedFloor)).toEqual(cleanLanterns);
     });
   });
+
+  describe('[WORLD-AUD-4.3][P2] Turn-0 endpoint static POI avoidance (L1 & L2) and L1 Boss/Spawn sightline-mask avoidance', () => {
+    it('[Defect 1a] avoids parking L1 Turn-0 on static POI or stairs_down endpoints when a clean endpoint or internal tile exists', () => {
+      // Subcase 1a-1: route[0] is an unlit 1x1 Shrine, route[halfIndex] is an unlit clean room -> must pick halfIndex
+      {
+        const g = createSyntheticBuilder(24, 11);
+        const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn'); // x=1..3, y=1..3
+        const rBoss = g.carveRoom(1, 20, 1, 3, 3, 'stairs'); // x=20..22, y=1..3
+        const rShrine = g.carveRoom(2, 2, 7, 1, 1, 'shrine'); // (2,7) unlit Shrine POI
+        const rClean = g.carveRoom(3, 18, 7, 3, 3, 'normal'); // center (19,8) unlit clean
+        g.carveCorridorH(3, 17, 7);
+        g.carveCorridorH(4, 10, 2);
+        g.carveCorridorV(10, 2, 7);
+        g.carveCorridorH(15, 19, 2);
+        g.carveCorridorV(15, 2, 7);
+
+        const floor = g.build(rSpawn.center, rBoss.center, [
+          { id: 'shrine_l1_start', pos: rShrine.center, claimed: false },
+        ]);
+        const lanterns = createPatrolLanterns(floor);
+        assertClosedStep1Routes(floor, lanterns, '1a-1 L1 start POI -> clean opp');
+        expect(lanterns.length).toBe(1);
+        const pos0 = lanterns[0] !== undefined ? getPatrolLanternPosition(lanterns[0]) : null;
+        expect(pos0).toEqual(rClean.center);
+      }
+
+      // Subcase 1a-2: BOTH route[0] and route[halfIndex] are unlit 1x1 Shrines -> must pick clean internal tile
+      {
+        const g = createSyntheticBuilder(24, 11);
+        const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn');
+        const rBoss = g.carveRoom(1, 20, 1, 3, 3, 'stairs');
+        const rShrineA = g.carveRoom(2, 2, 7, 1, 1, 'shrine'); // (2,7)
+        const rShrineB = g.carveRoom(3, 18, 7, 1, 1, 'shrine'); // (18,7)
+        g.carveCorridorH(3, 17, 7);
+        g.carveCorridorH(4, 10, 2);
+        g.carveCorridorV(10, 2, 7);
+        g.carveCorridorH(15, 19, 2);
+        g.carveCorridorV(15, 2, 7);
+
+        const floor = g.build(rSpawn.center, rBoss.center, [
+          { id: 'shrine_a', pos: rShrineA.center, claimed: false },
+          { id: 'shrine_b', pos: rShrineB.center, claimed: false },
+        ]);
+        const lanterns = createPatrolLanterns(floor);
+        assertClosedStep1Routes(floor, lanterns, '1a-2 L1 both endpoints POI');
+        expect(lanterns.length).toBe(1);
+        const pos0 = lanterns[0] !== undefined ? getPatrolLanternPosition(lanterns[0]) : null;
+        expect(pos0).not.toBeNull();
+        if (pos0 !== null) {
+          expect(pos0).not.toEqual(rShrineA.center);
+          expect(pos0).not.toEqual(rShrineB.center);
+          expect(pos0).toEqual({ x: 3, y: 7 });
+        }
+      }
+
+      // Subcase 1a-3: route[0] illuminates Spawn, route[halfIndex] is unlit stairs_down (non-boss 3F) -> must pick clean internal tile
+      {
+        const g = createSyntheticBuilder(24, 10);
+        const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn'); // x=1..3, y=1..3
+        g.carveRoom(1, 2, 5, 1, 1, 'normal'); // (2,5) illuminates rSpawn via (2,4)
+        const rStairs = g.carveRoom(2, 18, 5, 1, 1, 'stairs'); // (18,5) unlit stairs_down
+        g.carveCorridorV(2, 4, 4);
+        g.carveCorridorH(3, 17, 5);
+
+        const floor: DungeonFloor = {
+          ...g.build(rSpawn.center, rStairs.center),
+          isBossFloor: false,
+        };
+        const lanterns = createPatrolLanterns(floor);
+        assertClosedStep1Routes(floor, lanterns, '1a-3 L1 lit start + stairs opp');
+        expect(lanterns.length).toBe(1);
+        const pos0 = lanterns[0] !== undefined ? getPatrolLanternPosition(lanterns[0]) : null;
+        expect(pos0).not.toBeNull();
+        if (pos0 !== null) {
+          expect(pos0).not.toEqual(rStairs.center);
+          expect(floor.tiles[pos0.y * floor.width + pos0.x]).not.toBe('stairs_down');
+          expect(isRoomIlluminatedFrom(floor, pos0, 3, rSpawn)).toBe(false);
+        }
+      }
+    });
+
+    it('[Defect 1b] avoids parking L2 Turn-0 on static POI endpoints across all 3 L2 early-return branches', () => {
+      // Subcase 1b-1: !startLit && !oppLit with BOTH L2 endpoints on unlit 1x1 Shrines
+      {
+        const g = createSyntheticBuilder(34, 16);
+        const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn');
+        const rBoss = g.carveRoom(1, 30, 1, 3, 3, 'stairs');
+        g.carveRoom(2, 1, 13, 1, 1, 'normal'); // L1 start (1,13)
+        g.carveRoom(3, 32, 13, 1, 1, 'normal'); // L1 goal (32,13), dist=31
+        g.carveCorridorV(1, 4, 12);
+        g.carveCorridorV(32, 4, 12);
+        g.carveCorridorH(2, 31, 13);
+
+        const rL2A = g.carveRoom(4, 8, 8, 1, 1, 'shrine'); // (8,8) unlit Shrine
+        const rL2B = g.carveRoom(5, 20, 8, 1, 1, 'shrine'); // (20,8) unlit Shrine
+        g.carveCorridorH(9, 19, 8);
+        g.carveCorridorV(16, 9, 12);
+
+        const floor = g.build(rSpawn.center, rBoss.center, [
+          { id: 'l2_shrine_a', pos: rL2A.center, claimed: false },
+          { id: 'l2_shrine_b', pos: rL2B.center, claimed: false },
+        ]);
+        const lanterns = createPatrolLanterns(floor);
+        assertClosedStep1Routes(floor, lanterns, '1b-1 L2 both endpoints unlit POI');
+        expect(lanterns.length).toBe(2);
+        const l2Pos = lanterns[1] !== undefined ? getPatrolLanternPosition(lanterns[1]) : null;
+        expect(l2Pos).not.toBeNull();
+        if (l2Pos !== null) {
+          expect(l2Pos).not.toEqual(rL2A.center);
+          expect(l2Pos).not.toEqual(rL2B.center);
+          expect(isRoomIlluminatedFrom(floor, l2Pos, 3, rSpawn)).toBe(false);
+          expect(isRoomIlluminatedFrom(floor, l2Pos, 3, rBoss)).toBe(false);
+        }
+      }
+
+      // Subcase 1b-2: !startLit && oppLit && startDistinct where L2 start is unlit Shrine
+      {
+        const g = createSyntheticBuilder(34, 16);
+        const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn');
+        const rBoss = g.carveRoom(1, 22, 1, 3, 3, 'stairs'); // x=22..24, y=1..3
+        g.carveRoom(2, 1, 13, 1, 1, 'normal'); // L1 start (1,13)
+        g.carveRoom(3, 32, 13, 1, 1, 'normal'); // L1 goal (32,13), dist=31
+        g.carveCorridorV(1, 4, 12);
+        g.carveCorridorH(2, 31, 13);
+
+        const rL2A = g.carveRoom(4, 12, 6, 1, 1, 'shrine'); // (12,6) unlit Shrine (startIdx)
+        g.carveRoom(5, 23, 6, 1, 1, 'normal'); // (23,6) illuminates rBoss via (23,4..5) (goalIdx)
+        g.carveCorridorV(23, 4, 5);
+        g.carveCorridorH(13, 22, 6);
+        g.carveCorridorV(16, 7, 12);
+
+        const floor = g.build(rSpawn.center, rBoss.center, [
+          { id: 'l2_start_shrine', pos: rL2A.center, claimed: false },
+        ]);
+        const lanterns = createPatrolLanterns(floor);
+        assertClosedStep1Routes(floor, lanterns, '1b-2 L2 unlit Shrine start + lit opp');
+        expect(lanterns.length).toBe(2);
+        const l2Pos = lanterns[1] !== undefined ? getPatrolLanternPosition(lanterns[1]) : null;
+        expect(l2Pos).not.toBeNull();
+        if (l2Pos !== null) {
+          expect(l2Pos).not.toEqual(rL2A.center);
+          expect(isRoomIlluminatedFrom(floor, l2Pos, 3, rSpawn)).toBe(false);
+          expect(isRoomIlluminatedFrom(floor, l2Pos, 3, rBoss)).toBe(false);
+        }
+      }
+
+      // Subcase 1b-3: startLit && !oppLit && oppDistinct where L2 opp is unlit Shrine
+      {
+        const g = createSyntheticBuilder(34, 16);
+        const rSpawn = g.carveRoom(0, 10, 1, 3, 3, 'spawn'); // x=10..12, y=1..3
+        const rBoss = g.carveRoom(1, 30, 1, 3, 3, 'stairs'); // x=30..32, y=1..3
+        g.carveRoom(2, 1, 13, 1, 1, 'normal'); // L1 start (1,13)
+        g.carveRoom(3, 32, 13, 1, 1, 'normal'); // L1 goal (32,13), dist=31
+        g.carveCorridorV(32, 4, 12);
+        g.carveCorridorH(2, 31, 13);
+
+        g.carveRoom(4, 11, 6, 1, 1, 'normal'); // (11,6) illuminates rSpawn via (11,4..5) (startIdx)
+        const rL2B = g.carveRoom(5, 22, 6, 1, 1, 'shrine'); // (22,6) unlit Shrine (goalIdx)
+        g.carveCorridorV(11, 4, 5);
+        g.carveCorridorH(12, 21, 6);
+        g.carveCorridorV(16, 7, 12);
+
+        const floor = g.build(rSpawn.center, rBoss.center, [
+          { id: 'l2_opp_shrine', pos: rL2B.center, claimed: false },
+        ]);
+        const lanterns = createPatrolLanterns(floor);
+        assertClosedStep1Routes(floor, lanterns, '1b-3 L2 lit start + unlit Shrine opp');
+        expect(lanterns.length).toBe(2);
+        const l2Pos = lanterns[1] !== undefined ? getPatrolLanternPosition(lanterns[1]) : null;
+        expect(l2Pos).not.toBeNull();
+        if (l2Pos !== null) {
+          expect(l2Pos).not.toEqual(rL2B.center);
+          expect(isRoomIlluminatedFrom(floor, l2Pos, 3, rSpawn)).toBe(false);
+          expect(isRoomIlluminatedFrom(floor, l2Pos, 3, rBoss)).toBe(false);
+        }
+      }
+    });
+
+    it('[Defect 2] routes Lantern 1 through getAvoidBossSpawnAndLightMask() when a sightline-safe non-Boss/non-Spawn path exists', () => {
+      // Synthetic 2a: shorter north corridor leaks rSpawn sightline at (14,6),
+      // while south detour at y=11 avoids all Spawn/Boss illumination.
+      {
+        const g = createSyntheticBuilder(30, 14);
+        const rSpawn = g.carveRoom(0, 13, 1, 3, 3, 'spawn'); // x=13..15, y=1..3
+        const rBoss = g.carveRoom(1, 25, 1, 3, 3, 'stairs'); // x=25..27, y=1..3
+        g.carveRoom(2, 3, 5, 3, 3, 'normal'); // anchor (4,6)
+        g.carveRoom(3, 20, 5, 3, 3, 'normal'); // anchor (21,6)
+        // Shorter north corridor (leaks Spawn sightline via (14,4..5))
+        g.carveCorridorH(6, 19, 6);
+        g.carveCorridorV(14, 4, 5);
+        // Sightline-safe south detour
+        g.carveCorridorV(4, 8, 11);
+        g.carveCorridorH(4, 21, 11);
+        g.carveCorridorV(21, 8, 11);
+        // Connect rBoss cleanly to south detour far from rB
+        g.carveCorridorV(26, 4, 11);
+        g.carveCorridorH(22, 25, 11);
+
+        const floor = g.build(rSpawn.center, rBoss.center);
+        const lanterns = createPatrolLanterns(floor);
+        assertClosedStep1Routes(floor, lanterns, 'Defect 2a L1 sightline detour');
+        const l1 = lanterns[0];
+        expect(l1).toBeDefined();
+        if (l1 !== undefined) {
+          for (const pt of l1.route) {
+            expect(
+              isRoomIlluminatedFrom(floor, pt, l1.lightRadius, rSpawn),
+              `2a L1 tile (${pt.x},${pt.y}) must NOT illuminate rSpawn`,
+            ).toBe(false);
+            expect(
+              isRoomIlluminatedFrom(floor, pt, l1.lightRadius, rBoss),
+              `2a L1 tile (${pt.x},${pt.y}) must NOT illuminate rBoss`,
+            ).toBe(false);
+          }
+        }
+      }
+
+      // Synthetic 2b: longer anchor pair includes Spawn-leaking anchor (2,5),
+      // while clean pair rCleanA<->rCleanB has 0 sightline leaks across its full route.
+      {
+        const g = createSyntheticBuilder(34, 13);
+        const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn'); // x=1..3, y=1..3
+        const rBoss = g.carveRoom(1, 29, 1, 3, 3, 'stairs'); // x=29..31, y=1..3
+        g.carveRoom(2, 2, 5, 1, 1, 'normal'); // (2,5) illuminates rSpawn via (2,4)
+        g.carveRoom(3, 8, 8, 3, 3, 'normal'); // anchor (9,9) clean
+        g.carveRoom(4, 22, 8, 3, 3, 'normal'); // anchor (23,9) clean
+        g.carveCorridorV(2, 4, 9);
+        g.carveCorridorH(3, 7, 9);
+        g.carveCorridorH(11, 21, 9);
+        g.carveCorridorV(30, 4, 9);
+        g.carveCorridorH(25, 29, 9);
+
+        const floor = g.build(rSpawn.center, rBoss.center);
+        const lanterns = createPatrolLanterns(floor);
+        assertClosedStep1Routes(floor, lanterns, 'Defect 2b L1 clean anchor pair');
+        const l1 = lanterns[0];
+        expect(l1).toBeDefined();
+        if (l1 !== undefined) {
+          for (const pt of l1.route) {
+            expect(
+              isRoomIlluminatedFrom(floor, pt, l1.lightRadius, rSpawn),
+              `2b L1 tile (${pt.x},${pt.y}) must NOT illuminate rSpawn`,
+            ).toBe(false);
+            expect(
+              isRoomIlluminatedFrom(floor, pt, l1.lightRadius, rBoss),
+              `2b L1 tile (${pt.x},${pt.y}) must NOT illuminate rBoss`,
+            ).toBe(false);
+          }
+        }
+      }
+
+      // Synthetic 2c: room center holds a static Shrine POI (unlit), and its row-major
+      // first d=1 neighbor (18,8) illuminates Boss Hall, while (17,9), (19,9), (18,10)
+      // are unlit non-POI tiles -> findRoomWalkableAnchor must prefer an unlit non-POI
+      // anchor rather than shifting north into Boss sightline (compact 28x20 seeds 61/64/79).
+      {
+        const g = createSyntheticBuilder(24, 15);
+        const rSpawn = g.carveRoom(0, 1, 1, 3, 3, 'spawn'); // x=1..3, y=1..3
+        const rBoss = g.carveRoom(1, 16, 2, 5, 4, 'stairs'); // x=16..20, y=2..5
+        g.carveRoom(2, 6, 8, 3, 3, 'normal'); // x=6..8, y=8..10, center (7,9)
+        const rShrine = g.carveRoom(3, 16, 7, 5, 5, 'shrine'); // x=16..20, y=7..11, center (18,9)
+        g.carveCorridorV(18, 6, 6);
+        g.carveCorridorH(9, 15, 9);
+        g.carveCorridorV(2, 4, 9);
+        g.carveCorridorH(3, 5, 9);
+
+        const floor = g.build(rSpawn.center, rBoss.center, [
+          { id: 'shrine_anchor_shift', pos: rShrine.center, claimed: false },
+        ]);
+        expect(isRoomIlluminatedFrom(floor, { x: 18, y: 8 }, 3, rBoss)).toBe(true);
+        expect(isRoomIlluminatedFrom(floor, { x: 17, y: 9 }, 3, rBoss)).toBe(false);
+
+        const lanterns = createPatrolLanterns(floor);
+        assertClosedStep1Routes(floor, lanterns, 'Defect 2c POI anchor shift avoids Boss sightline');
+        const l1 = lanterns[0];
+        expect(l1).toBeDefined();
+        if (l1 !== undefined) {
+          for (const pt of l1.route) {
+            expect(
+              isRoomIlluminatedFrom(floor, pt, l1.lightRadius, rSpawn),
+              `2c L1 tile (${pt.x},${pt.y}) must NOT illuminate rSpawn`,
+            ).toBe(false);
+            expect(
+              isRoomIlluminatedFrom(floor, pt, l1.lightRadius, rBoss),
+              `2c L1 tile (${pt.x},${pt.y}) must NOT illuminate rBoss`,
+            ).toBe(false);
+          }
+          const ep0 = l1.route[0];
+          const ep1 = l1.route[Math.floor(l1.route.length / 2)];
+          expect(ep0).not.toEqual(rShrine.center);
+          expect(ep1).not.toEqual(rShrine.center);
+        }
+        const reversedFloor: DungeonFloor = {
+          ...floor,
+          rooms: [...floor.rooms].reverse(),
+        };
+        expect(createPatrolLanterns(reversedFloor)).toEqual(lanterns);
+      }
+    });
+
+    it('[Defect 2 sweep] achieves 0 avoidable L1 Boss/Spawn mid-path sightline leaks across 200 standard 44x28 and 200 compact 28x20 3F seeds', () => {
+      const checkAvoidableL1Leak = (floor: DungeonFloor): boolean => {
+        const spawnRoom = floor.rooms.find((r) => r.kind === 'spawn');
+        const bossRoom = floor.rooms.find((r) => r.kind === 'stairs');
+        if (spawnRoom === undefined || bossRoom === undefined) {
+          return false;
+        }
+        const lanterns = createPatrolLanterns(floor);
+        const l1 = lanterns[0];
+        if (l1 === undefined) {
+          return false;
+        }
+        const l1Leaks = l1.route.some(
+          (pt) =>
+            isRoomIlluminatedFrom(floor, pt, l1.lightRadius, spawnRoom) ||
+            isRoomIlluminatedFrom(floor, pt, l1.lightRadius, bossRoom),
+        );
+        if (!l1Leaks) {
+          return false;
+        }
+        // Check if ANY two non-spawn/non-boss room walkable anchors have a sightline-safe path
+        const { width, height, tiles } = floor;
+        const total = width * height;
+        const safeWalkable = new Uint8Array(total);
+        for (let y = 0; y < height; y += 1) {
+          for (let x = 0; x < width; x += 1) {
+            const idx = y * width + x;
+            const t = tiles[idx];
+            if (t === undefined || t === 'wall') {
+              continue;
+            }
+            const pt = { x, y };
+            if (
+              pointInRoom(pt, spawnRoom) ||
+              pointInRoom(pt, bossRoom) ||
+              isRoomIlluminatedFrom(floor, pt, l1.lightRadius, spawnRoom) ||
+              isRoomIlluminatedFrom(floor, pt, l1.lightRadius, bossRoom)
+            ) {
+              continue;
+            }
+            safeWalkable[idx] = 1;
+          }
+        }
+        const roomSafeIndices: number[] = [];
+        for (const r of floor.rooms) {
+          if (r.kind === 'spawn' || r.kind === 'stairs') {
+            continue;
+          }
+          const cIdx = r.center.y * width + r.center.x;
+          if (safeWalkable[cIdx] === 1) {
+            roomSafeIndices.push(cIdx);
+          }
+        }
+        if (roomSafeIndices.length < 2) {
+          return false;
+        }
+        const safeRoomSet = new Set<number>(roomSafeIndices);
+        const dirs = [
+          [0, -1],
+          [1, 0],
+          [0, 1],
+          [-1, 0],
+        ] as const;
+        for (const startIdx of roomSafeIndices) {
+          const visited = new Uint8Array(total);
+          visited[startIdx] = 1;
+          const q: number[] = [startIdx];
+          let head = 0;
+          while (head < q.length) {
+            const cur = q[head++];
+            if (cur === undefined) {
+              break;
+            }
+            if (cur !== startIdx && safeRoomSet.has(cur)) {
+              return true;
+            }
+            const cx = cur % width;
+            const cy = (cur - cx) / width;
+            for (const [dx, dy] of dirs) {
+              const nx = cx + dx;
+              const ny = cy + dy;
+              if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+                continue;
+              }
+              const nxt = ny * width + nx;
+              if (visited[nxt] === 0 && safeWalkable[nxt] === 1) {
+                visited[nxt] = 1;
+                q.push(nxt);
+              }
+            }
+          }
+        }
+        return false;
+      };
+
+      let avoidableStdLeaks = 0;
+      let avoidableCompactLeaks = 0;
+      for (let seed = 1; seed <= 200; seed += 1) {
+        const stdFloor = generateDungeonFloor(createCursorRng(seed), {
+          width: 44,
+          height: 28,
+          floorIndex: 3,
+          ...ALL_SIX_FLAGS,
+        });
+        if (checkAvoidableL1Leak(stdFloor)) {
+          avoidableStdLeaks += 1;
+        }
+        const compactFloor = generateDungeonFloor(createCursorRng(seed), {
+          width: 28,
+          height: 20,
+          floorIndex: 3,
+          ...ALL_SIX_FLAGS,
+        });
+        if (checkAvoidableL1Leak(compactFloor)) {
+          avoidableCompactLeaks += 1;
+        }
+      }
+
+      expect(avoidableStdLeaks).toBe(0);
+      expect(avoidableCompactLeaks).toBe(0);
+    }, 20_000);
+  });
 });

@@ -756,7 +756,9 @@ export function validateRunPerfBudget(
         errors.push(`${segLabel}: had ${seg.gameplayLongTasks} gameplay LongTask(s)`);
       }
       if (!unmeasured) {
-        const segBelowCanonical = seg.effectiveHz < CANONICAL_MIN_60HZ;
+        const segBelowCanonical =
+          seg.effectiveHz < CANONICAL_MIN_60HZ ||
+          (Number.isFinite(seg.medianMs) && seg.medianMs > 0 && isLowHzMedianMs(seg.medianMs));
         if (requireCanonical60Hz && segBelowCanonical) {
           errors.push(
             `${segLabel}: canonical 60Hz reload segment degraded to ${seg.effectiveHz}Hz (< ${CANONICAL_MIN_60HZ}Hz, median=${seg.medianMs}ms)`,
@@ -846,10 +848,9 @@ export function validateBattleEntries(
         entry.segmentMedianMs !== undefined &&
         Number.isFinite(entry.segmentMedianMs) &&
         entry.segmentMedianMs > 0;
+      const hasPositiveEntryMedian = Number.isFinite(entry.medianMs) && entry.medianMs > 0;
       const hasOwnEntryMedian =
-        Number.isFinite(entry.medianMs) &&
-        entry.medianMs > 0 &&
-        entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ;
+        hasPositiveEntryMedian && entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ;
       const entryMedianMs = hasSegmentMedian
         ? entry.segmentMedianMs!
         : runMedianMs > 0
@@ -857,7 +858,7 @@ export function validateBattleEntries(
           : hasOwnEntryMedian
             ? entry.medianMs
             : 0;
-      if (entry.frameCount > 0 && (!hasOwnEntryMedian || entryMedianMs <= 0)) {
+      if (entry.frameCount > 0 && (!hasPositiveEntryMedian || entryMedianMs <= 0)) {
         errors.push(
           `${run.runLabel}: battle #${entry.battleIndex} (${entry.speciesId}) had unmeasured 0Hz frame pacing (medianMs=${entry.medianMs}ms, baseline=${entryMedianMs}ms)`,
         );
@@ -885,16 +886,11 @@ export function validateBattleEntries(
       if (Number.isFinite(entryMedianMs) && entryMedianMs > 0) {
         presetMedianSamples[run.motion].push(entryMedianMs);
       }
-      if (hasOwnEntryMedian && entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ) {
+      if (hasOwnEntryMedian) {
         presetMedianSamples[run.motion].push(entry.medianMs);
       }
       const baselineMedianMs = hasSegmentMedian ? entry.segmentMedianMs! : runMedianMs;
-      if (
-        hasOwnEntryMedian &&
-        Number.isFinite(baselineMedianMs) &&
-        baselineMedianMs > 0 &&
-        entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ
-      ) {
+      if (hasOwnEntryMedian && Number.isFinite(baselineMedianMs) && baselineMedianMs > 0) {
         const ownHz = effectiveHzFromMedianMs(entry.medianMs);
         const baselineHz = effectiveHzFromMedianMs(baselineMedianMs);
         if (ownHz > 0 && baselineHz > 0) {

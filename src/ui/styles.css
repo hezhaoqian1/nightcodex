@@ -357,6 +357,15 @@
   line-height: 1.35;
 }
 
+/* R67-A Finding #2: In battle mode, Boss charge/interrupt warnings carry critical survival copy;
+   grant 3 lines and wider budget without altering explore 2-line whisper bounds (<90px bottom). */
+.nc-hud--battle .nc-whisper-bar--warn {
+  max-width: min(460px, calc(50% - 210px));
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  line-height: 1.3;
+}
+
 .nc-save-pill {
   border-color: var(--nc-ally-teal);
   color: var(--nc-jade-bright);
@@ -440,8 +449,37 @@
   border-left: 2px solid var(--nc-el-earth);
 }
 
+.nc-skill-slot > .nc-battle-action-btn--structured {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+}
+
+.nc-skill-key,
+.nc-skill-meta,
+.nc-skill-cost {
+  flex-shrink: 0;
+}
+
+.nc-skill-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nc-skill-blocked-mark {
+  flex-shrink: 0;
+  margin-left: 3px;
+  color: var(--nc-danger-coral);
+  font-weight: 700;
+}
+
 .nc-skill-el-tag {
   display: inline;
+  flex-shrink: 0;
   margin-left: 2px;
   padding: 0 3px;
   border-radius: 2px;
@@ -475,6 +513,10 @@
   letter-spacing: -0.015em;
   font-family: var(--nc-font-sans);
   font-variant-numeric: tabular-nums;
+}
+
+.nc-battle-actions--dense .nc-skill-slot > .nc-battle-action-btn--structured {
+  gap: 1px;
 }
 
 .nc-battle-action-btn--pact,
@@ -1985,6 +2027,13 @@
   font-weight: 700;
 }
 
+.nc-affix-chip--more-cursed::before {
+  content: attr(data-cursed-glyph);
+  margin-right: 1px;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-danger-coral);
+}
+
 .nc-affix-chip--positive {
   border-color: var(--nc-ally-teal);
   color: var(--nc-jade-bright);
@@ -2774,7 +2823,9 @@
   width: min(444px, calc(100vw - 814px));
   max-height: 145px;
   overflow-y: auto;
-  padding: 6px 10px;
+  overscroll-behavior: contain;
+  scroll-padding-bottom: 6px;
+  padding: 6px 10px 8px;
   z-index: 45;
   display: flex;
   flex-direction: column;
@@ -2790,6 +2841,14 @@
   max-height: 220px;
 }
 
+.nc-relic-popover.nc-relic-popover--downside-ledger {
+  overflow-y: hidden;
+}
+
+.nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover.nc-relic-popover--downside-ledger {
+  max-height: 300px;
+}
+
 /* Unclipped transparent hover bridge across the 5px gap between .nc-relic-panel and .nc-relic-popover */
 .nc-hud--relic-open .nc-relic-panel::before {
   content: '';
@@ -2803,6 +2862,7 @@
 }
 
 .nc-relic-pop-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2869,7 +2929,164 @@
   line-height: 1.35;
 }
 
+.nc-downside-ledger-list {
+  list-style: none;
+  margin: 0;
+  padding: 3px 6px 6px;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-bottom: 6px;
+  display: flex;
+  flex-direction: column;
+  background: var(--nc-bg-panel);
+  border-left: 3px solid var(--nc-danger-coral);
+  border-radius: 2px;
+}
+
+.nc-downside-ledger-list[hidden] {
+  display: none;
+}
+
+.nc-downside-ledger-item {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 2px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+  font-size: var(--nc-fs-xs);
+  line-height: 1.35;
+}
+
+.nc-downside-ledger-item:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.nc-downside-ledger-name {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: var(--nc-ink-deep);
+  border: 1px solid var(--nc-border-strong);
+  font-weight: 700;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-danger-coral);
+  white-space: nowrap;
+}
+
+.nc-downside-ledger-desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--nc-fs-xs);
+  color: var(--nc-text-primary);
+  line-height: 1.35;
+  overflow-wrap: break-word;
+}
+
+/* R67-A Finding #4 & #5: Shared dark nocturnal thin scrollbars across modals, popovers & ledgers */
+.nc-relic-popover,
+.nc-skill-popover,
+.nc-shrine-modal,
+.nc-sanctuary-modal,
+.nc-vault-card,
+.nc-altar-card,
+.nc-elite-trial-card,
+.nc-settlement-card,
+.nc-pact-replace-card,
+.nc-codex-grid-pane,
+.nc-codex-detail-pane,
+.nc-basecamp-roster-grid,
+.nc-basecamp-squad-col,
+.nc-chronicle-card,
+.nc-chronicle-ledger,
+.nc-downside-ledger-list {
+  scrollbar-width: thin;
+  scrollbar-color: var(--nc-border-strong) var(--nc-ink-deep);
+}
+
+.nc-relic-popover::-webkit-scrollbar,
+.nc-skill-popover::-webkit-scrollbar,
+.nc-shrine-modal::-webkit-scrollbar,
+.nc-sanctuary-modal::-webkit-scrollbar,
+.nc-vault-card::-webkit-scrollbar,
+.nc-altar-card::-webkit-scrollbar,
+.nc-elite-trial-card::-webkit-scrollbar,
+.nc-settlement-card::-webkit-scrollbar,
+.nc-pact-replace-card::-webkit-scrollbar,
+.nc-codex-grid-pane::-webkit-scrollbar,
+.nc-codex-detail-pane::-webkit-scrollbar,
+.nc-basecamp-roster-grid::-webkit-scrollbar,
+.nc-basecamp-squad-col::-webkit-scrollbar,
+.nc-chronicle-card::-webkit-scrollbar,
+.nc-chronicle-ledger::-webkit-scrollbar,
+.nc-downside-ledger-list::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.nc-relic-popover::-webkit-scrollbar-track,
+.nc-skill-popover::-webkit-scrollbar-track,
+.nc-shrine-modal::-webkit-scrollbar-track,
+.nc-sanctuary-modal::-webkit-scrollbar-track,
+.nc-vault-card::-webkit-scrollbar-track,
+.nc-altar-card::-webkit-scrollbar-track,
+.nc-elite-trial-card::-webkit-scrollbar-track,
+.nc-settlement-card::-webkit-scrollbar-track,
+.nc-pact-replace-card::-webkit-scrollbar-track,
+.nc-codex-grid-pane::-webkit-scrollbar-track,
+.nc-codex-detail-pane::-webkit-scrollbar-track,
+.nc-basecamp-roster-grid::-webkit-scrollbar-track,
+.nc-basecamp-squad-col::-webkit-scrollbar-track,
+.nc-chronicle-card::-webkit-scrollbar-track,
+.nc-chronicle-ledger::-webkit-scrollbar-track,
+.nc-downside-ledger-list::-webkit-scrollbar-track {
+  background: #0E1422;
+  border-radius: 3px;
+}
+
+.nc-relic-popover::-webkit-scrollbar-thumb,
+.nc-skill-popover::-webkit-scrollbar-thumb,
+.nc-shrine-modal::-webkit-scrollbar-thumb,
+.nc-sanctuary-modal::-webkit-scrollbar-thumb,
+.nc-vault-card::-webkit-scrollbar-thumb,
+.nc-altar-card::-webkit-scrollbar-thumb,
+.nc-elite-trial-card::-webkit-scrollbar-thumb,
+.nc-settlement-card::-webkit-scrollbar-thumb,
+.nc-pact-replace-card::-webkit-scrollbar-thumb,
+.nc-codex-grid-pane::-webkit-scrollbar-thumb,
+.nc-codex-detail-pane::-webkit-scrollbar-thumb,
+.nc-basecamp-roster-grid::-webkit-scrollbar-thumb,
+.nc-basecamp-squad-col::-webkit-scrollbar-thumb,
+.nc-chronicle-card::-webkit-scrollbar-thumb,
+.nc-chronicle-ledger::-webkit-scrollbar-thumb,
+.nc-downside-ledger-list::-webkit-scrollbar-thumb {
+  background: #3A4A6B;
+  border-radius: 3px;
+}
+
+.nc-relic-popover::-webkit-scrollbar-thumb:hover,
+.nc-skill-popover::-webkit-scrollbar-thumb:hover,
+.nc-shrine-modal::-webkit-scrollbar-thumb:hover,
+.nc-sanctuary-modal::-webkit-scrollbar-thumb:hover,
+.nc-vault-card::-webkit-scrollbar-thumb:hover,
+.nc-altar-card::-webkit-scrollbar-thumb:hover,
+.nc-elite-trial-card::-webkit-scrollbar-thumb:hover,
+.nc-settlement-card::-webkit-scrollbar-thumb:hover,
+.nc-pact-replace-card::-webkit-scrollbar-thumb:hover,
+.nc-codex-grid-pane::-webkit-scrollbar-thumb:hover,
+.nc-codex-detail-pane::-webkit-scrollbar-thumb:hover,
+.nc-basecamp-roster-grid::-webkit-scrollbar-thumb:hover,
+.nc-basecamp-squad-col::-webkit-scrollbar-thumb:hover,
+.nc-chronicle-card::-webkit-scrollbar-thumb:hover,
+.nc-chronicle-ledger::-webkit-scrollbar-thumb:hover,
+.nc-downside-ledger-list::-webkit-scrollbar-thumb:hover {
+  background: var(--nc-border-strong);
+}
+
 .nc-relic-pop-foot {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3694,6 +3911,10 @@
 @media (min-width: 1440px) {
   .nc-whisper-bar,
   .nc-whisper-bar--warn {
+    max-width: min(540px, calc(50% - 290px));
+  }
+
+  .nc-hud--battle .nc-whisper-bar--warn {
     max-width: min(540px, calc(50% - 290px));
   }
 
@@ -5615,7 +5836,7 @@
     opacity 140ms var(--nc-ease-ink);
 }
 
-.nc-altar-option:hover,
+.nc-altar-option:hover:not(:disabled),
 .nc-altar-option:focus-visible {
   transform: translateY(-2px);
 }
@@ -5626,8 +5847,13 @@
   outline-offset: 2px;
 }
 
-.nc-altar-option:active {
+.nc-altar-option:active:not(:disabled) {
   transform: translateY(0);
+}
+
+.nc-altar-option:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
 }
 
 .nc-altar-option--offer {
@@ -5635,7 +5861,7 @@
   background: linear-gradient(180deg, rgba(43, 27, 54, 0.96) 0%, rgba(22, 18, 36, 0.98) 100%);
 }
 
-.nc-altar-option--offer:hover,
+.nc-altar-option--offer:hover:not(:disabled),
 .nc-altar-option--offer:focus-visible {
   border-color: var(--nc-amber-bright);
   box-shadow:
@@ -7553,6 +7779,18 @@
     line-clamp: 3;
   }
 
+  /* R67-A Finding #5: Relax 1280x720 impact skill popover cap (122px -> 152px) & 3-line desc clamp
+     so blocked/multi-effect active skills never clip mid-sentence while preserving baseline rules above. */
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
+    max-height: 152px;
+  }
+
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact .nc-skill-pop-desc,
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-desc {
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
+
   .nc-settlement-backdrop {
     padding: 10px;
   }
@@ -7969,6 +8207,10 @@
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 196px;
+  }
+
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover.nc-relic-popover--downside-ledger {
+    max-height: 296px;
   }
 
   /* R60-A Pain Point #1 + AuditFix [P2]: (0,1,0) specificity via :where() lets 720p synergies (gap:3px) & <=660p (98px/2px) win cleanly */
@@ -8696,6 +8938,10 @@
   .nc-whisper-bar,
   .nc-whisper-bar--warn {
     max-width: min(300px, calc(50% - 208px));
+  }
+
+  .nc-hud--battle .nc-whisper-bar--warn {
+    max-width: min(360px, calc(50% - 170px));
   }
 
   .nc-relic-toast {
@@ -11814,6 +12060,20 @@
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 150px;
   }
+
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover.nc-relic-popover--downside-ledger {
+    max-height: 196px;
+  }
+
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
+    max-height: 112px;
+  }
+
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact .nc-skill-pop-desc,
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-desc {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
 }
 
 @media (max-height: 660px) {
@@ -11839,6 +12099,20 @@
 
   .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover {
     max-height: 150px;
+  }
+
+  .nc-binding-bar[hidden] + .nc-bottom-dock .nc-relic-popover.nc-relic-popover--downside-ledger {
+    max-height: 196px;
+  }
+
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact {
+    max-height: 112px;
+  }
+
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact .nc-skill-pop-desc,
+  .nc-binding-bar > .nc-skill-popover.nc-skill-popover--has-impact.nc-skill-popover--blocked .nc-skill-pop-desc {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
 
   .nc-basecamp-loadout-chips {

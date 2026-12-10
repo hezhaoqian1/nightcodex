@@ -3205,8 +3205,9 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(parityDoc, 'docs/PARITY.md must not retain stale 0db0e0522fe37217 Part 1 hash').not.toContain('0db0e0522fe37217');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 492/492 Part 1 frame count').not.toContain('492/492');
     expect(parityDoc, 'docs/PARITY.md must not retain stale 55f5fe4a776249b1 Part 1 hash').not.toContain('55f5fe4a776249b1');
+    expect(parityDoc, 'docs/PARITY.md must not retain stale 684b82708e4eb98d Part 1 hash').not.toContain('684b82708e4eb98d');
     expect(parityDoc, 'docs/PARITY.md must cite current 493/493 Part 1 frame count').toContain('493/493');
-    expect(parityDoc, 'docs/PARITY.md must cite current 684b82708e4eb98d Part 1 hash').toContain('684b82708e4eb98d');
+    expect(parityDoc, 'docs/PARITY.md must cite current 16600d11f8f4c962 Part 1 hash').toContain('16600d11f8f4c962');
 
     const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
     expect(
@@ -3667,8 +3668,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Decoupled from live-runtime bench200.reportHash so cross-team src/sim/** & src/sim/boss/**
     // upgrades (e.g. dev-boss@b464453, mon-core@80152ad) are not blocked by historical bench hashes;
     // verbatim doc-to-doc hash sync across docs/BALANCE.md and docs/PARITY.md remains enforced below.
-    expect(balanceDoc).toContain('8d9a85ae');
-    expect(parityDoc).toContain('8d9a85ae');
+    expect(balanceDoc).toContain('4edf72f1');
+    expect(parityDoc).toContain('4edf72f1');
     expect(parityDoc).toContain(`${String(CODEX_DATASET.encounters.length)} 遭遇`);
     for (const docText of [codexDoc, balanceDoc, parityDoc]) {
       expect(docText).not.toContain('file:///');
@@ -3745,7 +3746,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // 4. Synced verbatim 84-species/180-skill/120-relic/96-affix/150-encounter hashes in PARITY.md & BALANCE.md and zero file:/// links
     const parityDoc = readFileSync(resolve(process.cwd(), 'docs/PARITY.md'), 'utf8');
     const balanceDoc = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
-    for (const hash of ['684b82708e4eb98d', '253a4a01b3122e4e', '8d9a85ae', '9b7361de', '54cdd7b6b5105e92', 'b37b5b9da6e21e7d', '81ad26c1b7889bfb', '42cf4da424331bcc'] as const) {
+    for (const hash of ['16600d11f8f4c962', '253a4a01b3122e4e', '4edf72f1', '0121af30', '0f6cbb61e4568091', 'e05502977c5e958b', 'abbdbc3fc964904d', '2dfbdad6a0abb994'] as const) {
       expect(parityDoc, `docs/PARITY.md must cite verbatim stacked hash ${hash}`).toContain(hash);
       expect(balanceDoc, `docs/BALANCE.md must cite verbatim stacked hash ${hash}`).toContain(hash);
     }
@@ -3824,8 +3825,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     for (const sk of CODEX_DATASET.skills.slice(156, 180)) {
       expect(codexDoc, `docs/CODEX.md must document Batch 8B skill ${sk.id}`).toContain(`\`${sk.id}\``);
     }
-    expect(balanceDoc).toContain('9b7361de');
-    expect(parityDoc).toContain('9b7361de');
+    expect(balanceDoc).toContain('0121af30');
+    expect(parityDoc).toContain('0121af30');
     expect(parityDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('150 遭遇');
     expect(unlocksDoc).toContain('120 遗物');
@@ -5295,5 +5296,77 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(Object.keys(pack!.relics)).toHaveLength(1);
     expect(pack!.affixes).toHaveLength(1);
     expect(Object.keys(pack!.affixes)).toHaveLength(1);
+  });
+
+  it('[Q8-1] handles 50M dictionary-sparse and 5M holey-sparse nested arrays (skillIds, synergyTags, effects, enemies) without undefined-hole materialization', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sk0 = CODEX_DATASET.skills[0]!;
+    const rl0 = CODEX_DATASET.relics[0]!;
+    const enc0 = CODEX_DATASET.encounters[0]!;
+
+    // 1. Dictionary-sparse (50M length, 1 populated entry at 50_000_000): must finish in < 50ms
+    const dictSkillIds: string[] = [];
+    dictSkillIds[50_000_000] = sp0.skillIds[0]!;
+    const dictSynergyTags: string[] = [];
+    dictSynergyTags[50_000_000] = rl0.synergyTags[0]!;
+    const dictEffects: CodexDataset['skills'][number]['effects'][number][] = [];
+    dictEffects[50_000_000] = sk0.effects[0]!;
+    const dictEnemies: CodexDataset['encounters'][number]['enemies'][number][] = [];
+    dictEnemies[50_000_000] = enc0.enemies[0]!;
+
+    const tDict0 = performance.now();
+    const dictPack = buildContentPack({
+      species: [{ ...sp0, skillIds: dictSkillIds as unknown as typeof sp0.skillIds }],
+      skills: [{ ...sk0, effects: dictEffects }],
+      relics: [{ ...rl0, synergyTags: dictSynergyTags as unknown as typeof rl0.synergyTags }],
+      affixes: [],
+      encounters: [{ ...enc0, enemies: dictEnemies }],
+    });
+    expect(performance.now() - tDict0).toBeLessThan(50);
+    expect(dictPack.species[0]?.skillIds).toEqual([sp0.skillIds[0]!]);
+    expect(dictPack.relics[0]?.synergyTags).toEqual([rl0.synergyTags[0]!]);
+    expect(dictPack.skills[0]?.effects).toHaveLength(1);
+    expect(dictPack.encounters[0]?.enemySlots).toHaveLength(1);
+
+    // 2. Holey-sparse (length=5_000_000, populated at [0]): must produce dense length-1 arrays without materializing 5M undefined holes
+    const holeySkillIds: string[] = [];
+    holeySkillIds.length = 5_000_000;
+    holeySkillIds[0] = sp0.skillIds[0]!;
+    const holeySynergyTags: string[] = [];
+    holeySynergyTags.length = 5_000_000;
+    holeySynergyTags[0] = rl0.synergyTags[0]!;
+    const holeyEffects: CodexDataset['skills'][number]['effects'][number][] = [];
+    holeyEffects.length = 5_000_000;
+    holeyEffects[0] = sk0.effects[0]!;
+    const holeyEnemies: CodexDataset['encounters'][number]['enemies'][number][] = [];
+    holeyEnemies.length = 5_000_000;
+    holeyEnemies[0] = enc0.enemies[0]!;
+
+    const holeyPack = buildContentPack({
+      species: [{ ...sp0, skillIds: holeySkillIds as unknown as typeof sp0.skillIds }],
+      skills: [{ ...sk0, effects: holeyEffects }],
+      relics: [{ ...rl0, synergyTags: holeySynergyTags as unknown as typeof rl0.synergyTags }],
+      affixes: [],
+      encounters: [{ ...enc0, enemies: holeyEnemies }],
+    });
+    expect(holeyPack.species[0]?.skillIds).toEqual([sp0.skillIds[0]!]);
+    expect(holeyPack.relics[0]?.synergyTags).toEqual([rl0.synergyTags[0]!]);
+    expect(holeyPack.skills[0]?.effects).toHaveLength(1);
+    expect(holeyPack.encounters[0]?.enemySlots).toHaveLength(1);
+  });
+
+  it('[Q8-4] deduplicates species.id when computing clanSpeciesCounts so duplicate species never emit unachievable clan_bound_count unlock rules', () => {
+    const byId = new Map(CODEX_DATASET.species.map((s) => [s.id, s]));
+    const echoEave = byId.get('echo_eave')!;
+    const echoWell = byId.get('echo_well')!;
+    const corrodeMoss = byId.get('corrode_moss')!;
+    const emberCandle = byId.get('ember_candle')!;
+
+    // Only 2 distinct echo species (echo_eave duplicated) -> starter_echo_well (requires clan_bound_count=3) must NOT be emitted
+    const pack = buildContentPack({
+      ...CODEX_DATASET,
+      species: [echoEave, echoEave, echoWell, corrodeMoss, emberCandle],
+    });
+    expect(pack.unlockRules?.some((r) => r.id === 'starter_echo_well') ?? false).toBe(false);
   });
 });

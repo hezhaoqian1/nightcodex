@@ -153,6 +153,14 @@ import {
   type BrowserRunModeFlags,
 } from '../save/browserModes';
 import {
+  loadOnboardingFunnel,
+  observeBaseCampVisitForFunnel,
+  observeRunStartForFunnel,
+  observeRunStepForFunnel,
+  saveOnboardingFunnel,
+  type OnboardingFunnelState,
+} from '../save/onboardingFunnel';
+import {
   createRun,
   step,
   type AltarChoice,
@@ -5315,6 +5323,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly secretRoomModeEnabled: boolean;
   private readonly bootSeedBase: number;
   private metaProgress: MetaProgress | null = null;
+  private onboardingFunnel: OnboardingFunnelState | null = null;
   private preRunBestFloor: number | null = null;
   private preRunUnlockedRelicIds: readonly string[] | null = null;
   private preRunUnboundStarterIds: readonly string[] = [];
@@ -7336,6 +7345,20 @@ export class ExploreScene extends Phaser.Scene {
             this.saveWriteFailed = true;
           }
         }
+        if (this.canTrackOnboardingFunnel()) {
+          const funnel = this.ensureOnboardingFunnelLoaded();
+          if (funnel !== null) {
+            const metaRuns = this.metaProgress?.runsAttempted ?? 0;
+            const needsRun1Start = metaRuns === 0 && funnel.milestones.run1_started === undefined;
+            const needsSecondNightStart =
+              funnel.milestones.run1_started !== undefined &&
+              funnel.milestones.second_night_started === undefined &&
+              (metaRuns >= 1 || funnel.milestones.first_run_ended !== undefined);
+            if (needsRun1Start || needsSecondNightStart) {
+              this.observeFunnelRunStart(this.runState, metaRuns);
+            }
+          }
+        }
       } else {
         const preRunMeta = this.metaProgress;
         const useHubLoadout = !isIsolatedBoot && preRunMeta !== null;
@@ -7403,6 +7426,7 @@ export class ExploreScene extends Phaser.Scene {
           }
           this.openBaseCampOnCreate = true;
           this.hasSavedProgress = true;
+          this.observeFunnelBaseCampVisit();
         } else {
           if (this.persistRun) {
             const runWrite = saveRunState(this.runState, undefined, undefined, {
@@ -7444,6 +7468,7 @@ export class ExploreScene extends Phaser.Scene {
               this.saveWriteFailed = true;
             }
           }
+          this.observeFunnelRunStart(this.runState);
         }
       }
 
@@ -10430,6 +10455,85 @@ export class ExploreScene extends Phaser.Scene {
     return result;
   }
 
+  private canTrackOnboardingFunnel(): boolean {
+    return this.isPreview === false && this.persistMeta === true;
+  }
+
+  private ensureOnboardingFunnelLoaded(): OnboardingFunnelState | null {
+    if (!this.canTrackOnboardingFunnel()) {
+      return null;
+    }
+    if (this.onboardingFunnel == null) {
+      this.onboardingFunnel = loadOnboardingFunnel();
+    }
+    return this.onboardingFunnel;
+  }
+
+  private commitOnboardingFunnel(next: OnboardingFunnelState): void {
+    if (!this.canTrackOnboardingFunnel()) {
+      return;
+    }
+    if (next !== this.onboardingFunnel) {
+      this.onboardingFunnel = next;
+      // Optional local telemetry: never set `this.saveWriteFailed` on funnel storage failure.
+      saveOnboardingFunnel(next);
+    }
+  }
+
+  private observeFunnelRunStart(state: RunState, metaRunsAttemptedOverride?: number): void {
+    const funnel = this.ensureOnboardingFunnelLoaded();
+    if (funnel === null) {
+      return;
+    }
+    const metaRunsAttempted =
+      metaRunsAttemptedOverride !== undefined
+        ? metaRunsAttemptedOverride
+        : (this.metaProgress?.runsAttempted ?? 0);
+    const next = observeRunStartForFunnel(funnel, state, metaRunsAttempted, Date.now());
+    this.commitOnboardingFunnel(next);
+  }
+
+  private observeFunnelStep(
+    prevState: RunState,
+    nextState: RunState,
+    input: Input,
+    deathCauseName?: string | null,
+  ): void {
+    const funnel = this.ensureOnboardingFunnelLoaded();
+    if (funnel === null) {
+      return;
+    }
+    const next = observeRunStepForFunnel(
+      funnel,
+      prevState,
+      nextState,
+      Date.now(),
+      deathCauseName ?? null,
+      input,
+    );
+    this.commitOnboardingFunnel(next);
+  }
+
+  private observeFunnelBaseCampVisit(runsAttemptedOverride?: number): void {
+    const funnel = this.ensureOnboardingFunnelLoaded();
+    if (funnel === null) {
+      return;
+    }
+    const runsAttempted =
+      runsAttemptedOverride !== undefined
+        ? runsAttemptedOverride
+        : (this.metaProgress?.runsAttempted ?? 0);
+    const next = observeBaseCampVisitForFunnel(funnel, runsAttempted, Date.now());
+    this.commitOnboardingFunnel(next);
+  }
+
+  public getOnboardingFunnelState(): OnboardingFunnelState | null {
+    if (!this.canTrackOnboardingFunnel()) {
+      return null;
+    }
+    return this.ensureOnboardingFunnelLoaded();
+  }
+
   private openBaseCampFromSettlement(): void {
     if (this.isPreview) {
       return;
@@ -10469,6 +10573,12 @@ export class ExploreScene extends Phaser.Scene {
     this.hud?.clearSkillInspect?.();
     this.ensureBaseCampMeta();
     this.baseCampOpen = true;
+    const isTerminal =
+      this.runState !== null &&
+      (this.runState.phase === 'victory' || this.runState.phase === 'gameover');
+    this.observeFunnelBaseCampVisit(
+      Math.max(this.metaProgress?.runsAttempted ?? 0, isTerminal ? 1 : 0),
+    );
     this.audio.playCue('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
   }
@@ -10783,6 +10893,12 @@ export class ExploreScene extends Phaser.Scene {
         this.saveWriteFailed = true;
       }
     }
+
+    const effectiveMetaRuns = Math.max(
+      meta?.runsAttempted ?? 0,
+      wasTerminal || wasAwaitingBaseCampEmbark ? 1 : 0,
+    );
+    this.observeFunnelRunStart(freshRun, effectiveMetaRuns);
 
     this.audio.playCue('ui-click', { variant: 'confirm' });
     this.refreshViewModel();
@@ -12291,6 +12407,12 @@ export class ExploreScene extends Phaser.Scene {
       this.clearPendingBossCeremonies({ flushVictoryCeremonies: true });
     }
     this.refreshViewModel();
+    this.observeFunnelStep(
+      prevState,
+      nextState,
+      input,
+      nextState.phase === 'gameover' ? (this.currentVm?.settlement?.deathCauseName ?? null) : null,
+    );
     this.triggerFeedbackForStep(nextState, this.currentVm, prevBattleView);
     this.syncAmbience();
     if (isRepeat) {
@@ -13820,8 +13942,10 @@ export class ExploreScene extends Phaser.Scene {
             this.vfx.beginTurnStep();
             this.clearPendingBossCeremonies();
           }
+          const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
           const calmMultiHitStagger = this.reducedMotion || this.reducedStimulus;
           let prePassedSwap = false;
+          let prePassedBindSuccess = false;
           let preLastAttackActorId: string | null = null;
           let preExchangeBeat = 0;
           for (let preIdx = 0; preIdx < recentEvents.length; preIdx += 1) {
@@ -13924,20 +14048,26 @@ export class ExploreScene extends Phaser.Scene {
                     }
                   }
                 }
-                const preUsePrevForSource = this.shouldUsePrevPosForUnit(
-                  battleEv.sourceId,
-                  prevBattleView,
-                  prePassedSwap,
-                  hadPactSuccess,
-                  foeFaintedInStep,
-                );
-                const preUsePrevForTargets = this.shouldUsePrevPosForUnit(
-                  battleEv.targetId,
-                  prevBattleView,
-                  prePassedSwap,
-                  hadPactSuccess,
-                  foeFaintedInStep,
-                );
+                const preUsePrevForSource =
+                  isOngoingBattle && prePassedBindSuccess
+                    ? false
+                    : this.shouldUsePrevPosForUnit(
+                        battleEv.sourceId,
+                        prevBattleView,
+                        prePassedSwap,
+                        hadPactSuccess,
+                        foeFaintedInStep,
+                      );
+                const preUsePrevForTargets =
+                  isOngoingBattle && prePassedBindSuccess
+                    ? false
+                    : this.shouldUsePrevPosForUnit(
+                        battleEv.targetId,
+                        prevBattleView,
+                        prePassedSwap,
+                        hadPactSuccess,
+                        foeFaintedInStep,
+                      );
                 const preSourcePosMap = preUsePrevForSource
                   ? this.scratchPrevPos
                   : this.scratchNextPos;
@@ -13970,10 +14100,14 @@ export class ExploreScene extends Phaser.Scene {
             }
             if (battleEv.kind === 'swap') {
               prePassedSwap = true;
+            } else if (battleEv.kind === 'bind_success') {
+              prePassedBindSuccess = true;
             }
           }
 
           let passedSwap = false;
+          let passedBindSuccess = false;
+          let lastBindAttemptTargetId: string | null = null;
           let hitLightBatchIdx = 0;
           let sawBindAttemptInStep = false;
           let postBindDelayFloorMs = 0;
@@ -13991,20 +14125,30 @@ export class ExploreScene extends Phaser.Scene {
             if (isDeferredBattleStartFlush && battleEv.kind === 'boss_intro') {
               continue;
             }
-            const usePrevForSource = this.shouldUsePrevPosForUnit(
-              battleEv.sourceId,
-              prevBattleView,
-              passedSwap,
-              hadPactSuccess,
-              foeFaintedInStep,
-            );
-            const usePrevForTargets = this.shouldUsePrevPosForUnit(
-              battleEv.targetId,
-              prevBattleView,
-              passedSwap,
-              hadPactSuccess,
-              foeFaintedInStep,
-            );
+            const isBindEvent =
+              battleEv.kind === 'bind_attempt' ||
+              battleEv.kind === 'bind_success' ||
+              battleEv.kind === 'bind_fail_rage';
+            const usePrevForSource =
+              isOngoingBattle && passedBindSuccess
+                ? false
+                : this.shouldUsePrevPosForUnit(
+                    battleEv.sourceId,
+                    prevBattleView,
+                    passedSwap,
+                    hadPactSuccess,
+                    foeFaintedInStep,
+                  );
+            const usePrevForTargets =
+              isBindEvent || (isOngoingBattle && passedBindSuccess)
+                ? false
+                : this.shouldUsePrevPosForUnit(
+                    battleEv.targetId,
+                    prevBattleView,
+                    passedSwap,
+                    hadPactSuccess,
+                    foeFaintedInStep,
+                  );
             const sourcePosMap = usePrevForSource ? this.scratchPrevPos : this.scratchNextPos;
             const sourceFallbackPosMap = usePrevForSource
               ? this.scratchNextPos
@@ -14012,7 +14156,7 @@ export class ExploreScene extends Phaser.Scene {
             const activePosMap = usePrevForTargets ? this.scratchPrevPos : this.scratchNextPos;
             const fallbackPosMap = usePrevForTargets ? this.scratchNextPos : this.scratchPrevPos;
             const layoutBattle =
-              usePrevForTargets && prevBattleView !== null
+              (usePrevForTargets || isBindEvent) && prevBattleView !== null
                 ? prevBattleView
                 : (vm.battle ?? feedbackBattle);
 
@@ -14542,6 +14686,9 @@ export class ExploreScene extends Phaser.Scene {
                     break;
                   }
                 }
+                if (fallbackBindTargetId === undefined && lastBindAttemptTargetId !== null) {
+                  fallbackBindTargetId = lastBindAttemptTargetId;
+                }
               }
             }
 
@@ -14585,12 +14732,18 @@ export class ExploreScene extends Phaser.Scene {
             }
             if (battleEv.kind === 'bind_attempt') {
               sawBindAttemptInStep = true;
-            } else if (battleEv.kind === 'bind_success' && motionDelayMs > 0) {
-              postBindDelayFloorMs = Math.min(
-                620,
-                motionDelayMs + (this.reducedMotion ? 80 : 120),
-              );
-              hitLightBatchIdx = 0;
+              if (typeof battleEv.targetId === 'string' && battleEv.targetId.length > 0) {
+                lastBindAttemptTargetId = battleEv.targetId;
+              }
+            } else if (battleEv.kind === 'bind_success') {
+              passedBindSuccess = true;
+              if (motionDelayMs > 0) {
+                postBindDelayFloorMs = Math.min(
+                  620,
+                  motionDelayMs + (this.reducedMotion ? 80 : 120),
+                );
+                hitLightBatchIdx = 0;
+              }
             } else if (battleEv.kind === 'bind_fail_rage' && motionDelayMs > 0) {
               postBindDelayFloorMs = Math.min(
                 620,
@@ -14607,7 +14760,6 @@ export class ExploreScene extends Phaser.Scene {
           this.flushDeferredAoeWaveSfx();
 
           // Trigger shudder -> collapse -> ash fade-out animation strictly after each unit's lethal beat lands
-          const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
           for (let i = 0; i < lastEvents.length; i += 1) {
             const ev = lastEvents[i];
             if (ev != null && ev.type === 'unit_fainted') {
@@ -19197,16 +19349,19 @@ export class ExploreScene extends Phaser.Scene {
     }
     let camX = 0;
     let camY = 0;
-    if (!isWarmup) {
+    if (!isWarmup && !this.reducedMotion) {
       const cam = this.vfx.getCameraOffsetInto(SCRATCH_VFX_CAM_OFFSET);
       const bossShake = this.bossStageDirector.getShakeOffset();
       const rawCamX = cam.x + bossShake.x;
       const rawCamY = cam.y + bossShake.y;
-      camX = Number.isFinite(rawCamX) ? clamp(rawCamX, -6, 6) : 0;
-      camY = Number.isFinite(rawCamY) ? clamp(rawCamY, -6, 6) : 0;
+      const maxShakePx = this.reducedStimulus ? 1 : 6;
+      const clampedX = Number.isFinite(rawCamX) ? clamp(rawCamX, -maxShakePx, maxShakePx) : 0;
+      const clampedY = Number.isFinite(rawCamY) ? clamp(rawCamY, -maxShakePx, maxShakePx) : 0;
+      camX = clampedX === 0 ? 0 : clampedX;
+      camY = clampedY === 0 ? 0 : clampedY;
     }
 
-    // 2. Combat stage world (subject to damped camera shake, clamped to ±6px combined)
+    // 2. Combat stage world (subject to damped camera shake: 0 under reducedMotion, ±1px under reducedStimulus, ±6px in full mode)
     const safePlateAlpha =
       entrance !== null && Number.isFinite(entrance.plateAlpha)
         ? clamp(entrance.plateAlpha, 0, 1)
@@ -21995,6 +22150,7 @@ export class ExploreScene extends Phaser.Scene {
     } else {
       this.cancelPendingRunSave();
     }
+    this.onboardingFunnel = null;
 
     if (this.cleanedUp) {
       this.sceneCreated = false;

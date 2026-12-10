@@ -2245,6 +2245,8 @@ describe('Track 2.3 & Track 3.1–3.3 — 12 Public Event Voice Methods on Night
         .slice(oscBefore)
         .map((o) => requireDefined(o.startTime, 'start'));
       expect(Math.min(...starts)).toBeCloseTo(5.0, 6);
+      // Isolate each invalid-delay sanitization subcase so same-tick shield-gain anti-stacking does not stagger/cap iterations 2..4.
+      audioDelay.stopAllSfx();
     }
 
     const oscBeforeHuge = ctxDelay.oscillators.length;

@@ -923,8 +923,15 @@ export function hasConstituentLowHz(
   }
   for (const entry of run.battleEntries) {
     const segHz =
-      entry.segmentEffectiveHz ??
-      (entry.segmentMedianMs !== undefined ? effectiveHzFromMedianMs(entry.segmentMedianMs) : 0);
+      entry.segmentEffectiveHz !== undefined &&
+      Number.isFinite(entry.segmentEffectiveHz) &&
+      entry.segmentEffectiveHz > 0
+        ? Math.round(entry.segmentEffectiveHz)
+        : entry.segmentMedianMs !== undefined &&
+            Number.isFinite(entry.segmentMedianMs) &&
+            entry.segmentMedianMs > 0
+          ? effectiveHzFromMedianMs(entry.segmentMedianMs)
+          : 0;
     const ownHz =
       entry.frameCount >= MIN_BATTLE_ENTRY_FRAMES_FOR_OWN_HZ
         ? effectiveHzFromMedianMs(entry.medianMs)

@@ -641,7 +641,48 @@ const AMBIENCE_FLOOR_THEME_PROFILES: Readonly<
 
 type EventThrottleKey = 'blocked-thud' | 'corrode-tide-surge' | 'wait-settle';
 
+type EventAntiStackKey =
+  | 'victory-fanfare'
+  | 'defeat-stinger'
+  | 'shield-gain'
+  | 'buff-gain'
+  | 'boss-charge'
+  | 'boss-element-shift'
+  | 'boss-interrupt-payoff'
+  | 'encounter-start'
+  | 'vault-alarm';
+
+interface EventVoiceAntiStackPolicy {
+  readonly collisionWindowSec: number;
+  readonly capWindowSec: number;
+  readonly staggerStepSec: number;
+  readonly maxVoicesInWindow: number;
+  readonly overlapGainScales: readonly number[];
+  readonly participatesInCrossCueStagger: boolean;
+  readonly registersCombatAccent: boolean;
+  readonly suppressesDuplicateDuck: boolean;
+}
+
+interface EventVoiceStackEntry {
+  readonly requestedSec: number;
+  readonly scheduledSec: number;
+}
+
+interface EventVoiceAntiStackPlan {
+  readonly allowed: boolean;
+  readonly requestedSec: number;
+  readonly effectiveSec: number;
+  readonly gainScale: number;
+  readonly shouldDuck: boolean;
+  readonly policy: EventVoiceAntiStackPolicy | undefined;
+}
+
 const MAX_EVENT_VOICE_DELAY_SEC = 2.0;
+const MAX_EVENT_ONSET_STAGGER_STEPS = Math.max(
+  MAX_ONSET_STAGGER_STEPS,
+  Math.ceil(MAX_EVENT_VOICE_DELAY_SEC / COMBAT_ONSET_STAGGER_STEP_SEC),
+);
+const MIN_EVENT_VOICE_GAIN_SCALE = 0.25;
 const EVENT_DUCK_DEEP_RATIO = 0.35;
 const EVENT_DUCK_NORMAL_RATIO = 0.5;
 const EVENT_DUCK_GENTLE_RATIO = 0.65;
@@ -650,6 +691,59 @@ const EVENT_THROTTLE_MS: Readonly<Record<EventThrottleKey, number>> = Object.fre
   'blocked-thud': 75,
   'corrode-tide-surge': 90,
   'wait-settle': 90,
+});
+
+const REPEATABLE_BATTLE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
+  collisionWindowSec: 0.042,
+  capWindowSec: 0.14,
+  staggerStepSec: 0.044,
+  maxVoicesInWindow: 3,
+  overlapGainScales: Object.freeze([1.0, 0.72, 0.56]),
+  participatesInCrossCueStagger: true,
+  registersCombatAccent: true,
+  suppressesDuplicateDuck: false,
+});
+
+const CLIMAX_BATTLE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
+  collisionWindowSec: 0.042,
+  capWindowSec: 0.22,
+  staggerStepSec: 0.044,
+  maxVoicesInWindow: 2,
+  overlapGainScales: Object.freeze([1.0, 0.64]),
+  participatesInCrossCueStagger: true,
+  registersCombatAccent: true,
+  suppressesDuplicateDuck: true,
+});
+
+const NON_BATTLE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
+  collisionWindowSec: 0.042,
+  capWindowSec: 0.22,
+  staggerStepSec: 0.044,
+  maxVoicesInWindow: 2,
+  overlapGainScales: Object.freeze([1.0, 0.64]),
+  participatesInCrossCueStagger: false,
+  registersCombatAccent: false,
+  suppressesDuplicateDuck: true,
+});
+
+/**
+ * Deterministic anti-stacking policies for unthrottled event & climax procedural voices.
+ * Uncontended single calls keep unity gain (1.0), direct `sfxGain` routing, and zero stagger;
+ * overlapping bursts cap concurrency, micro-stagger onsets, attenuate via tracked wrapper GainNode,
+ * coordinate with combat onset/burst-limiter state, and suppress redundant deep ambience ducks.
+ */
+const EVENT_VOICE_ANTI_STACK_POLICIES: Readonly<
+  Record<EventAntiStackKey, EventVoiceAntiStackPolicy>
+> = Object.freeze({
+  'shield-gain': REPEATABLE_BATTLE_EVENT_POLICY,
+  'buff-gain': REPEATABLE_BATTLE_EVENT_POLICY,
+  'boss-charge': CLIMAX_BATTLE_EVENT_POLICY,
+  'boss-element-shift': CLIMAX_BATTLE_EVENT_POLICY,
+  'boss-interrupt-payoff': CLIMAX_BATTLE_EVENT_POLICY,
+  'victory-fanfare': CLIMAX_BATTLE_EVENT_POLICY,
+  'defeat-stinger': CLIMAX_BATTLE_EVENT_POLICY,
+  'encounter-start': NON_BATTLE_EVENT_POLICY,
+  'vault-alarm': NON_BATTLE_EVENT_POLICY,
 });
 
 function normalizeAmbienceFloorTheme(theme: string | null | undefined): AmbienceFloorTheme {
@@ -1189,6 +1283,8 @@ export class NightcodexAudio {
   private readonly lastEventTime = new Map<EventThrottleKey, ThrottleStamp[]>();
   private readonly cueStackEntries = new Map<AntiStackCueKey, CueStackEntry[]>();
   private lastCueStackCtxSec = 0;
+  private readonly eventVoiceStackEntries = new Map<EventAntiStackKey, EventVoiceStackEntry[]>();
+  private lastEventStackCtxSec = 0;
   private readonly combatOnsetTimesSec: number[] = [];
   private readonly elementalOnsetTimesSec: number[] = [];
   private lastCombatOnsetCtxSec = 0;
@@ -1353,6 +1449,11 @@ export class NightcodexAudio {
 
     if (next) {
       this.syncAmbienceBedLifecycle();
+      try {
+        this.stopAllSfx();
+      } catch {
+        // Non-fatal: still suspend the AudioContext even if SFX teardown faults.
+      }
       if (this.ctx !== null) {
         safeSuspendContext(this.ctx);
       }
@@ -2104,7 +2205,10 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildVictoryFanfareVoice(resources, voiceOpts),
-      { duckRatio: isFinalBoss ? EVENT_DUCK_DEEP_RATIO : EVENT_DUCK_NORMAL_RATIO },
+      {
+        antiStackKey: 'victory-fanfare',
+        duckRatio: isFinalBoss ? EVENT_DUCK_DEEP_RATIO : EVENT_DUCK_NORMAL_RATIO,
+      },
     );
   }
 
@@ -2116,7 +2220,7 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildDefeatStingerVoice(resources, voiceOpts),
-      { duckRatio: EVENT_DUCK_NORMAL_RATIO },
+      { antiStackKey: 'defeat-stinger', duckRatio: EVENT_DUCK_NORMAL_RATIO },
     );
   }
 
@@ -2129,8 +2233,10 @@ export class NightcodexAudio {
       ...(options?.element !== undefined ? { element: options.element } : {}),
       reducedStimulus: this.reducedStimulus,
     };
-    return this.playEventVoice(options?.delaySec, (resources) =>
-      buildShieldGainVoice(resources, voiceOpts),
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildShieldGainVoice(resources, voiceOpts),
+      { antiStackKey: 'shield-gain' },
     );
   }
 
@@ -2145,8 +2251,10 @@ export class NightcodexAudio {
       ...(options?.element !== undefined ? { element: options.element } : {}),
       reducedStimulus: this.reducedStimulus,
     };
-    return this.playEventVoice(options?.delaySec, (resources) =>
-      buildBuffGainVoice(resources, voiceOpts),
+    return this.playEventVoice(
+      options?.delaySec,
+      (resources) => buildBuffGainVoice(resources, voiceOpts),
+      { antiStackKey: 'buff-gain' },
     );
   }
 
@@ -2162,7 +2270,7 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildBossChargeVoice(resources, voiceOpts),
-      { duckRatio: EVENT_DUCK_NORMAL_RATIO },
+      { antiStackKey: 'boss-charge', duckRatio: EVENT_DUCK_NORMAL_RATIO },
     );
   }
 
@@ -2178,7 +2286,7 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildBossElementShiftVoice(resources, voiceOpts),
-      { duckRatio: EVENT_DUCK_NORMAL_RATIO },
+      { antiStackKey: 'boss-element-shift', duckRatio: EVENT_DUCK_NORMAL_RATIO },
     );
   }
 
@@ -2194,7 +2302,7 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildBossInterruptPayoffVoice(resources, voiceOpts),
-      { duckRatio: EVENT_DUCK_DEEP_RATIO },
+      { antiStackKey: 'boss-interrupt-payoff', duckRatio: EVENT_DUCK_DEEP_RATIO },
     );
   }
 
@@ -2235,7 +2343,10 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildEncounterStartVoice(resources, voiceOpts),
-      duckRatio !== undefined ? { duckRatio } : undefined,
+      {
+        antiStackKey: 'encounter-start',
+        ...(duckRatio !== undefined ? { duckRatio } : {}),
+      },
     );
   }
 
@@ -2251,7 +2362,7 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildVaultAlarmVoice(resources, voiceOpts),
-      { duckRatio: EVENT_DUCK_NORMAL_RATIO },
+      { antiStackKey: 'vault-alarm', duckRatio: EVENT_DUCK_NORMAL_RATIO },
     );
   }
 
@@ -2284,6 +2395,7 @@ export class NightcodexAudio {
     build: (resources: ProceduralVoiceResources) => EventVoiceResult,
     config?: {
       readonly throttleKey?: EventThrottleKey;
+      readonly antiStackKey?: EventAntiStackKey;
       readonly duckRatio?: number;
     },
   ): boolean {
@@ -2314,31 +2426,55 @@ export class NightcodexAudio {
       return false;
     }
 
+    const antiStackKey = config?.antiStackKey;
+    const stackPlan =
+      antiStackKey !== undefined
+        ? this.planEventVoiceAntiStack(antiStackKey, scheduledSec, nowCtx)
+        : null;
+    if (stackPlan !== null && !stackPlan.allowed) {
+      return false;
+    }
+    const effectiveSec = stackPlan !== null ? stackPlan.effectiveSec : scheduledSec;
+    const gainScale = stackPlan !== null ? stackPlan.gainScale : 1.0;
+    const shouldDuck = stackPlan !== null ? stackPlan.shouldDuck : true;
+
     try {
       this.runTrackedVoice((sources, nodes) => {
+        let voiceDest: GainNode = sfxGain;
+        if (gainScale < 1 - 1e-6) {
+          const attenuateGain = ctx.createGain();
+          nodes.push(attenuateGain);
+          attenuateGain.gain.value = gainScale;
+          setParamValue(attenuateGain.gain, gainScale, effectiveSec);
+          attenuateGain.connect(sfxGain);
+          voiceDest = attenuateGain;
+        }
         build({
           ctx,
-          dest: sfxGain,
-          startTimeSec: scheduledSec,
+          dest: voiceDest,
+          startTimeSec: effectiveSec,
           whiteNoiseBuffer: this.whiteNoiseBuffer,
           pinkNoiseBuffer: this.pinkNoiseBuffer,
           rng: this.rng,
           sources,
           nodes,
         });
-      }, false, scheduledSec);
+      }, false, effectiveSec);
     } catch {
       return false;
     }
 
     if (throttleKey !== undefined) {
-      this.recordEventVoiceTime(throttleKey, scheduledSec, nowCtx, throttleMs);
+      this.recordEventVoiceTime(throttleKey, effectiveSec, nowCtx, throttleMs);
+    }
+    if (antiStackKey !== undefined && stackPlan !== null) {
+      this.commitEventVoiceAntiStack(antiStackKey, stackPlan, nowCtx);
     }
 
     const duckRatio = config?.duckRatio;
-    if (duckRatio !== undefined) {
+    if (duckRatio !== undefined && shouldDuck) {
       try {
-        this.duckAmbience(scheduledSec, duckRatio);
+        this.duckAmbience(effectiveSec, duckRatio);
       } catch {
         // Non-fatal: the event voice itself has already started cleanly.
       }
@@ -2557,6 +2693,22 @@ export class NightcodexAudio {
       }
       if (writeIdx === 0) {
         this.cueStackEntries.delete(key);
+      } else {
+        entries.length = writeIdx;
+      }
+    }
+
+    for (const [eventKey, entries] of this.eventVoiceStackEntries.entries()) {
+      let writeIdx = 0;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (entry !== undefined && entry.scheduledSec <= cancelCutoffSec + 1e-6) {
+          entries[writeIdx] = entry;
+          writeIdx += 1;
+        }
+      }
+      if (writeIdx === 0) {
+        this.eventVoiceStackEntries.delete(eventKey);
       } else {
         entries.length = writeIdx;
       }
@@ -2931,6 +3083,8 @@ export class NightcodexAudio {
     this.lastEventTime.clear();
     this.cueStackEntries.clear();
     this.lastCueStackCtxSec = 0;
+    this.eventVoiceStackEntries.clear();
+    this.lastEventStackCtxSec = 0;
     this.combatOnsetTimesSec.length = 0;
     this.elementalOnsetTimesSec.length = 0;
     this.lastCombatOnsetCtxSec = 0;
@@ -4768,6 +4922,246 @@ export class NightcodexAudio {
       requestedSec: plan.requestedSec,
       scheduledSec: plan.effectiveSec,
       elementKey: plan.elementKey,
+    });
+    if (entries.length > 32) {
+      entries.splice(0, entries.length - 32);
+    }
+    if (policy.participatesInCrossCueStagger) {
+      this.recordCombatCueOnset(plan.effectiveSec, nowCtx);
+    }
+    if (policy.registersCombatAccent) {
+      this.combatLimiter.recordAccent(plan.effectiveSec, nowCtx);
+    }
+  }
+
+  private pruneEventVoiceStackEntries(
+    entries: EventVoiceStackEntry[],
+    pruneRefSec: number,
+    capWindowSec: number,
+  ): void {
+    let writeIdx = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (entry === undefined) {
+        continue;
+      }
+      const latestSec = Math.max(entry.requestedSec, entry.scheduledSec);
+      if (pruneRefSec - latestSec + 1e-6 < capWindowSec) {
+        entries[writeIdx] = entry;
+        writeIdx += 1;
+      }
+    }
+    entries.length = writeIdx;
+  }
+
+  private planEventVoiceAntiStack(
+    key: EventAntiStackKey,
+    scheduledSec: number,
+    nowCtx: number,
+  ): EventVoiceAntiStackPlan {
+    const policy = Object.prototype.hasOwnProperty.call(EVENT_VOICE_ANTI_STACK_POLICIES, key)
+      ? EVENT_VOICE_ANTI_STACK_POLICIES[key]
+      : undefined;
+    if (policy === undefined) {
+      return {
+        allowed: true,
+        requestedSec: scheduledSec,
+        effectiveSec: scheduledSec,
+        gainScale: 1.0,
+        shouldDuck: true,
+        policy: undefined,
+      };
+    }
+
+    if (nowCtx < this.lastEventStackCtxSec - 0.5) {
+      this.eventVoiceStackEntries.clear();
+    }
+    this.lastEventStackCtxSec = nowCtx;
+    this.syncAndPruneCombatOnsets(nowCtx, scheduledSec);
+
+    const entries = this.eventVoiceStackEntries.get(key);
+    if (entries !== undefined) {
+      this.pruneEventVoiceStackEntries(entries, Math.min(scheduledSec, nowCtx), policy.capWindowSec);
+    }
+
+    let totalInWindow = 0;
+    if (entries !== undefined) {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (entry === undefined) {
+          continue;
+        }
+        const deltaSec = Math.min(
+          Math.abs(scheduledSec - entry.requestedSec),
+          Math.abs(scheduledSec - entry.scheduledSec),
+        );
+        if (deltaSec + 1e-6 < policy.capWindowSec) {
+          totalInWindow += 1;
+        }
+      }
+    }
+
+    if (totalInWindow >= policy.maxVoicesInWindow) {
+      return {
+        allowed: false,
+        requestedSec: scheduledSec,
+        effectiveSec: scheduledSec,
+        gainScale: 0,
+        shouldDuck: false,
+        policy,
+      };
+    }
+
+    const maxHorizonSec = nowCtx + MAX_EVENT_VOICE_DELAY_SEC + 1e-6;
+    let effectiveSec = scheduledSec;
+    let horizonCollided = false;
+
+    if (entries !== undefined && entries.length > 0) {
+      let resolved = false;
+      for (let step = 0; step < 8; step++) {
+        let collided = false;
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (
+            entry !== undefined &&
+            Math.abs(effectiveSec - entry.scheduledSec) + 1e-6 < policy.collisionWindowSec
+          ) {
+            collided = true;
+            break;
+          }
+        }
+        if (!collided) {
+          resolved = true;
+          break;
+        }
+        const nextEffective = effectiveSec + policy.staggerStepSec;
+        if (nextEffective > maxHorizonSec) {
+          effectiveSec = scheduledSec;
+          horizonCollided = true;
+          resolved = true;
+          break;
+        }
+        effectiveSec = nextEffective;
+      }
+      if (!resolved) {
+        return {
+          allowed: false,
+          requestedSec: scheduledSec,
+          effectiveSec: scheduledSec,
+          gainScale: 0,
+          shouldDuck: false,
+          policy,
+        };
+      }
+    }
+
+    if (
+      policy.participatesInCrossCueStagger &&
+      (this.combatOnsetTimesSec.length > 0 || this.elementalOnsetTimesSec.length > 0)
+    ) {
+      let candidate = effectiveSec;
+      let resolvedCrossCue = false;
+      for (let step = 0; step < MAX_EVENT_ONSET_STAGGER_STEPS; step++) {
+        let sameKeyCollided = false;
+        if (entries !== undefined) {
+          for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (
+              entry !== undefined &&
+              Math.abs(candidate - entry.scheduledSec) + 1e-6 < policy.collisionWindowSec
+            ) {
+              sameKeyCollided = true;
+              break;
+            }
+          }
+        }
+        const crossCueCollided =
+          this.hasOnsetCollision(
+            this.combatOnsetTimesSec,
+            candidate,
+            COMBAT_ONSET_COLLISION_SEC,
+          ) ||
+          this.hasOnsetCollision(
+            this.elementalOnsetTimesSec,
+            candidate,
+            COMBAT_ONSET_COLLISION_SEC,
+          );
+        if (!sameKeyCollided && !crossCueCollided) {
+          effectiveSec = candidate;
+          resolvedCrossCue = true;
+          break;
+        }
+        const nextCandidate = candidate + COMBAT_ONSET_STAGGER_STEP_SEC;
+        if (nextCandidate > maxHorizonSec) {
+          break;
+        }
+        candidate = nextCandidate;
+      }
+      if (!resolvedCrossCue) {
+        horizonCollided = true;
+      }
+    }
+
+    const overlapIdx = Math.min(totalInWindow, policy.overlapGainScales.length - 1);
+    const sameKeyScale = policy.overlapGainScales[overlapIdx] ?? 0.56;
+    let gainScale = sameKeyScale;
+
+    if (policy.registersCombatAccent) {
+      const burstScale =
+        effectiveSec > scheduledSec + 1e-6
+          ? Math.min(
+              this.combatLimiter.getAccentGainScale(scheduledSec, nowCtx),
+              this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx),
+            )
+          : this.combatLimiter.getAccentGainScale(effectiveSec, nowCtx);
+      gainScale = Math.min(sameKeyScale, burstScale);
+    }
+    if (horizonCollided) {
+      gainScale *= HORIZON_COLLISION_GAIN_SCALE;
+    }
+    if (gainScale < 1 - 1e-6) {
+      gainScale = Math.max(MIN_EVENT_VOICE_GAIN_SCALE, Math.min(1.0, gainScale));
+    } else {
+      gainScale = 1.0;
+    }
+
+    const shouldDuck =
+      !policy.suppressesDuplicateDuck ||
+      (totalInWindow === 0 && !this.hasRecentDeepDuck(scheduledSec, effectiveSec, nowCtx));
+
+    return {
+      allowed: true,
+      requestedSec: scheduledSec,
+      effectiveSec,
+      gainScale,
+      shouldDuck,
+      policy,
+    };
+  }
+
+  private commitEventVoiceAntiStack(
+    key: EventAntiStackKey,
+    plan: EventVoiceAntiStackPlan,
+    nowCtx: number,
+  ): void {
+    const policy = plan.policy;
+    if (policy === undefined) {
+      return;
+    }
+    let entries = this.eventVoiceStackEntries.get(key);
+    if (entries === undefined) {
+      entries = [];
+      this.eventVoiceStackEntries.set(key, entries);
+    } else {
+      this.pruneEventVoiceStackEntries(
+        entries,
+        Math.min(plan.requestedSec, plan.effectiveSec, nowCtx),
+        policy.capWindowSec,
+      );
+    }
+    entries.push({
+      requestedSec: plan.requestedSec,
+      scheduledSec: plan.effectiveSec,
     });
     if (entries.length > 32) {
       entries.splice(0, entries.length - 32);

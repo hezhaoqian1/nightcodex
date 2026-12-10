@@ -231,7 +231,7 @@ function selectorTargetsRoot(selectorList: string, parentIsRoot = false): boolea
     if (
       /^html(?=$|[.#:\[)])/i.test(topLevelSubject) ||
       /(?:^|[^:]):root(?=$|[.#:\[)])/i.test(topLevelSubject) ||
-      (parentIsRoot && /^&(?=$|[.#:\[)])/.test(topLevelSubject))
+      (parentIsRoot && topLevelSubject.includes('&'))
     ) {
       return true;
     }

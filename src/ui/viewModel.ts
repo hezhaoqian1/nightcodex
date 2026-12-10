@@ -354,6 +354,7 @@ export interface VaultPromptView {
   readonly alertRadius: number;
   readonly nearbyAlertableCount: number;
   readonly hasUnownedHighTierRelic: boolean;
+  readonly hasUnownedUncommonRelic?: boolean;
   readonly hasUnownedCommonRelic: boolean;
   readonly plunderFallbackTotalHeal: number;
   readonly skimFallbackHeal: number;
@@ -382,6 +383,7 @@ export interface AltarOfferView {
   readonly blessingHeadline: string;
   readonly blessingDetail: string;
   readonly fallbackNote?: string | null;
+  readonly offerBlockedReason?: string | null;
 }
 
 export interface EliteTrialOfferView {
