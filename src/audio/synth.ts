@@ -650,7 +650,8 @@ type EventAntiStackKey =
   | 'boss-element-shift'
   | 'boss-interrupt-payoff'
   | 'encounter-start'
-  | 'vault-alarm';
+  | 'vault-alarm'
+  | 'corrode-tide-surge';
 
 interface EventVoiceAntiStackPolicy {
   readonly collisionWindowSec: number;
@@ -726,8 +727,19 @@ const NON_BATTLE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
   suppressesDuplicateDuck: true,
 });
 
+const CORRODE_TIDE_SURGE_EVENT_POLICY: EventVoiceAntiStackPolicy = Object.freeze({
+  collisionWindowSec: 0.042,
+  capWindowSec: 0.28,
+  staggerStepSec: 0.044,
+  maxVoicesInWindow: 2,
+  overlapGainScales: Object.freeze([1.0, 0.62]),
+  participatesInCrossCueStagger: true,
+  registersCombatAccent: true,
+  suppressesDuplicateDuck: false,
+});
+
 /**
- * Deterministic anti-stacking policies for unthrottled event & climax procedural voices.
+ * Deterministic anti-stacking policies for event & climax procedural voices.
  * Uncontended single calls keep unity gain (1.0), direct `sfxGain` routing, and zero stagger;
  * overlapping bursts cap concurrency, micro-stagger onsets, attenuate via tracked wrapper GainNode,
  * coordinate with combat onset/burst-limiter state, and suppress redundant deep ambience ducks.
@@ -744,6 +756,7 @@ const EVENT_VOICE_ANTI_STACK_POLICIES: Readonly<
   'defeat-stinger': CLIMAX_BATTLE_EVENT_POLICY,
   'encounter-start': NON_BATTLE_EVENT_POLICY,
   'vault-alarm': NON_BATTLE_EVENT_POLICY,
+  'corrode-tide-surge': CORRODE_TIDE_SURGE_EVENT_POLICY,
 });
 
 const CLIMAX_HERO_EVENT_KEYS: readonly EventAntiStackKey[] = Object.freeze([
@@ -2432,7 +2445,7 @@ export class NightcodexAudio {
     );
   }
 
-  /** Plays the dark wet sweeping corrode tide surge cue (throttled 90ms). */
+  /** Plays the dark wet sweeping corrode tide surge cue (throttled 90ms + anti-stacked). */
   public playCorrodeTideSurgeSfx(options?: { readonly delaySec?: number }): boolean {
     const voiceOpts: CorrodeTideSurgeVoiceOptions = {
       reducedStimulus: this.reducedStimulus,
@@ -2440,7 +2453,7 @@ export class NightcodexAudio {
     return this.playEventVoice(
       options?.delaySec,
       (resources) => buildCorrodeTideSurgeVoice(resources, voiceOpts),
-      { throttleKey: 'corrode-tide-surge' },
+      { throttleKey: 'corrode-tide-surge', antiStackKey: 'corrode-tide-surge' },
     );
   }
 
@@ -2501,6 +2514,13 @@ export class NightcodexAudio {
       return false;
     }
     const effectiveSec = stackPlan !== null ? stackPlan.effectiveSec : scheduledSec;
+    if (
+      throttleKey !== undefined &&
+      effectiveSec > scheduledSec + 1e-6 &&
+      this.isEventVoiceThrottled(throttleKey, effectiveSec, nowCtx, throttleMs)
+    ) {
+      return false;
+    }
     const gainScale = stackPlan !== null ? stackPlan.gainScale : 1.0;
     const shouldDuck = stackPlan !== null ? stackPlan.shouldDuck : true;
 
