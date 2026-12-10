@@ -2195,7 +2195,7 @@ describe('Balance tools hardening & performance guards', { timeout: 30_000 }, ()
         target: 'enemy_single',
         effects: [{ kind: 'damage', power: 200 }],
       };
-      // Turn 1: shielded u0 (24 HP, startingShield 25) survives poke + Turn-1 corrode EOT at low HP with 4 corrode left (9 EOT dmg).
+      // Turn 1: shielded u0 (24 HP, startingShield 25) survives chip + Turn-1 corrode EOT at low HP with 4 corrode left (9 EOT dmg).
       // Turn 2: switch_active(1) to 0-DEF u1 (24 HP) -> slow foe one-shots u1 -> getActivePlayer(ctx) promotes u0 ->
       // u0's on_enter passive kills foe (enemies[0].hp === 0, battle won!).
       // Without re-checking resolvePhase() === 'battle' after getActivePlayer(ctx), post-victory EOT corrode kills u0 (gameover)!
