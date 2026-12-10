@@ -114,6 +114,41 @@ function toStyleIndex4(val: number): StyleIndex4 {
 const SPECIES_GENOME_CACHE = new Map<string, SpeciesVisualGenome>();
 const MAX_SPECIES_GENOME_CACHE = 512;
 
+/**
+ * Deterministic silhouette disambiguation overrides for specific live-playtest species pairs
+ * whose raw FNV-1a hashes collided onto the same macro bodyForm/crownStyle archetypes:
+ * - ember_shrine (龛烬兽) vs ember_candle (烛烬兽): broad architectural shrine-eaves + stepped
+ *   altar plinth vs tall slender taper-candle spire on footed chalice.
+ * - echo_cresset (燎鸣兽) vs echo_flint (燧鸣兽): wide split-crescent winged gong + horned crown +
+ *   chime pendants vs tall vertical temple-bell arch + hanging clapper.
+ */
+const SPECIES_GENOME_OVERRIDES: Readonly<Record<string, Partial<SpeciesVisualGenome>>> = {
+  ember_shrine: {
+    bodyForm: 0,
+    coreStyle: 3,
+    crownStyle: 2,
+    flankVariant: 2,
+    aspectX: 1.08,
+    aspectY: 0.91,
+  },
+  ember_candle: {
+    bodyForm: 1,
+    coreStyle: 1,
+    crownStyle: 1,
+    flankVariant: 0,
+    aspectX: 0.91,
+    aspectY: 1.06,
+  },
+  echo_cresset: {
+    bodyForm: 1,
+    coreStyle: 1,
+    crownStyle: 0,
+    flankVariant: 2,
+    aspectX: 1.08,
+    aspectY: 0.94,
+  },
+};
+
 function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
   const safeSpeciesId = typeof speciesId === 'string' ? speciesId : '';
   const cached = SPECIES_GENOME_CACHE.get(safeSpeciesId);
@@ -125,27 +160,33 @@ function deriveSpeciesGenome(speciesId: string): SpeciesVisualGenome {
   const archRng = createVisualRng(hashVisualSeed(`${safeSpeciesId}:arch`));
   const phase = rng() * Math.PI * 2;
   // Constrain base aspect shift to +/-9% so clan silhouettes stay anchored; bodyForm adds deliberate macro variety.
-  const aspectX = 0.91 + rng() * 0.18;
-  const aspectY = 0.91 + rng() * 0.18;
-  const crownStyle = toStyleIndex4(rng());
-  const apertureStyle = toStyleIndex4(rng());
-  const runeStyle = toStyleIndex4(rng());
-  const bodyForm = toStyleIndex4(archRng());
-  const coreStyle = toStyleIndex4(archRng());
-  const flankVariant = toStyleIndex4(archRng());
-  const poiseTilt = (rng() - 0.5) * 0.08;
+  const baseAspectX = 0.91 + rng() * 0.18;
+  const baseAspectY = 0.91 + rng() * 0.18;
+  const baseCrownStyle = toStyleIndex4(rng());
+  const baseApertureStyle = toStyleIndex4(rng());
+  const baseRuneStyle = toStyleIndex4(rng());
+  const baseBodyForm = toStyleIndex4(archRng());
+  const baseCoreStyle = toStyleIndex4(archRng());
+  const baseFlankVariant = toStyleIndex4(archRng());
+  const basePoiseTilt = (rng() - 0.5) * 0.08;
+
+  const override = Object.prototype.hasOwnProperty.call(SPECIES_GENOME_OVERRIDES, safeSpeciesId)
+    ? SPECIES_GENOME_OVERRIDES[safeSpeciesId]
+    : undefined;
 
   const genome: SpeciesVisualGenome = {
     phase,
-    aspectX,
-    aspectY,
-    bodyForm,
-    coreStyle,
-    crownStyle,
-    apertureStyle,
-    runeStyle,
-    flankVariant,
-    poiseTilt,
+    aspectX: override !== undefined && override.aspectX !== undefined ? override.aspectX : baseAspectX,
+    aspectY: override !== undefined && override.aspectY !== undefined ? override.aspectY : baseAspectY,
+    bodyForm: override !== undefined && override.bodyForm !== undefined ? override.bodyForm : baseBodyForm,
+    coreStyle: override !== undefined && override.coreStyle !== undefined ? override.coreStyle : baseCoreStyle,
+    crownStyle: override !== undefined && override.crownStyle !== undefined ? override.crownStyle : baseCrownStyle,
+    apertureStyle:
+      override !== undefined && override.apertureStyle !== undefined ? override.apertureStyle : baseApertureStyle,
+    runeStyle: override !== undefined && override.runeStyle !== undefined ? override.runeStyle : baseRuneStyle,
+    flankVariant:
+      override !== undefined && override.flankVariant !== undefined ? override.flankVariant : baseFlankVariant,
+    poiseTilt: override !== undefined && override.poiseTilt !== undefined ? override.poiseTilt : basePoiseTilt,
   };
   if (SPECIES_GENOME_CACHE.size >= MAX_SPECIES_GENOME_CACHE) {
     const oldestKey = SPECIES_GENOME_CACHE.keys().next().value;
@@ -3109,13 +3150,22 @@ function traceEmberSpireCrown(
   r: number,
   peakY: number,
   crownLift: number,
+  isTiny: boolean,
 ): void {
+  const apexY = peakY + crownLift;
+  // Subpixel (~0.3px) top-crest bevel on compact portraits prevents Canvas2D miter-limit spikes from kissing y=0 while preserving miter joins.
+  const apexCap = isTiny ? 0.025 * r : 0;
   if (bodyForm === 0) {
     // Wide curved tri-flame crown with sweeping flared flame wings (阔翼三峰焰)
     const sideX = Math.min(0.88 * r, 0.8 * ax * r);
     const sideY = -0.34 * ay * r + crownLift;
     ctx.beginPath();
-    ctx.moveTo(0, peakY + crownLift);
+    if (isTiny) {
+      ctx.moveTo(-apexCap, apexY);
+      ctx.lineTo(apexCap, apexY);
+    } else {
+      ctx.moveTo(0, apexY);
+    }
     safeQuadTo(ctx, 0.18 * ax * r, -0.34 * ay * r + crownLift, 0.28 * ax * r, -0.14 * ay * r + crownLift);
     safeQuadTo(ctx, 0.56 * ax * r, -0.26 * ay * r + crownLift, sideX, sideY);
     safeQuadTo(ctx, 0.68 * ax * r, 0.08 * ay * r + crownLift, 0.44 * ax * r, 0.2 * ay * r + crownLift);
@@ -3123,12 +3173,17 @@ function traceEmberSpireCrown(
     ctx.lineTo(-0.44 * ax * r, 0.2 * ay * r + crownLift);
     safeQuadTo(ctx, -0.68 * ax * r, 0.08 * ay * r + crownLift, -sideX, sideY);
     safeQuadTo(ctx, -0.56 * ax * r, -0.26 * ay * r + crownLift, -0.28 * ax * r, -0.14 * ay * r + crownLift);
-    safeQuadTo(ctx, -0.18 * ax * r, -0.34 * ay * r + crownLift, 0, peakY + crownLift);
+    safeQuadTo(ctx, -0.18 * ax * r, -0.34 * ay * r + crownLift, isTiny ? -apexCap : 0, apexY);
     ctx.closePath();
   } else if (bodyForm === 1) {
     // Tall narrow stepped lantern-pagoda tri-spire (高塔灯峰)
     ctx.beginPath();
-    ctx.moveTo(0, peakY + crownLift);
+    if (isTiny) {
+      ctx.moveTo(-apexCap, apexY);
+      ctx.lineTo(apexCap, apexY);
+    } else {
+      ctx.moveTo(0, apexY);
+    }
     ctx.lineTo(0.16 * ax * r, -0.48 * ay * r + crownLift);
     ctx.lineTo(0.32 * ax * r, -0.44 * ay * r + crownLift);
     ctx.lineTo(0.24 * ax * r, -0.22 * ay * r + crownLift);
@@ -3146,25 +3201,46 @@ function traceEmberSpireCrown(
   } else if (bodyForm === 2) {
     // Twin-horn forked trident flame spire (双角分叉炬)
     const hornX = Math.min(0.76 * r, 0.68 * ax * r);
-    const hornY = Math.max(-0.76 * r, -0.62 * ay * r) + crownLift;
+    const hornY = Math.max(isTiny ? -0.62 * r : -0.76 * r, -0.62 * ay * r) + crownLift;
+    const hornCap = isTiny ? 0.02 * r : 0;
     ctx.beginPath();
-    ctx.moveTo(0, peakY + crownLift);
+    if (isTiny) {
+      ctx.moveTo(-apexCap, apexY);
+      ctx.lineTo(apexCap, apexY);
+    } else {
+      ctx.moveTo(0, apexY);
+    }
     ctx.lineTo(0.18 * ax * r, -0.24 * ay * r + crownLift);
     ctx.lineTo(0.36 * ax * r, -0.26 * ay * r + crownLift);
-    ctx.lineTo(hornX, hornY);
+    if (isTiny) {
+      ctx.lineTo(hornX - hornCap, hornY);
+      ctx.lineTo(hornX + hornCap, hornY);
+    } else {
+      ctx.lineTo(hornX, hornY);
+    }
     ctx.lineTo(0.58 * ax * r, 0.14 * ay * r + crownLift);
     ctx.lineTo(0.26 * ax * r, 0.22 * ay * r + crownLift);
     ctx.lineTo(0, 0.26 * ay * r + crownLift);
     ctx.lineTo(-0.26 * ax * r, 0.22 * ay * r + crownLift);
     ctx.lineTo(-0.58 * ax * r, 0.14 * ay * r + crownLift);
-    ctx.lineTo(-hornX, hornY);
+    if (isTiny) {
+      ctx.lineTo(-hornX - hornCap, hornY);
+      ctx.lineTo(-hornX + hornCap, hornY);
+    } else {
+      ctx.lineTo(-hornX, hornY);
+    }
     ctx.lineTo(-0.36 * ax * r, -0.26 * ay * r + crownLift);
     ctx.lineTo(-0.18 * ax * r, -0.24 * ay * r + crownLift);
     ctx.closePath();
   } else {
     // Classic faceted tri-spire body (飞翼香炉冠 — detached wing-fins drawn alongside)
     ctx.beginPath();
-    ctx.moveTo(0, peakY + crownLift);
+    if (isTiny) {
+      ctx.moveTo(-apexCap, apexY);
+      ctx.lineTo(apexCap, apexY);
+    } else {
+      ctx.moveTo(0, apexY);
+    }
     ctx.lineTo(0.22 * ax * r, -0.18 * ay * r + crownLift);
     ctx.lineTo(0.62 * ax * r, -0.32 * ay * r + crownLift);
     ctx.lineTo(0.46 * ax * r, 0.18 * ay * r + crownLift);
@@ -3271,7 +3347,8 @@ function drawEmberClan(
   // Three-pointed upward obsidian spire crown (4 distinct bodyForm silhouettes)
   const rawCenterPeakY =
     bodyForm === 1 ? -0.84 : bodyForm === 2 ? -0.78 : bodyForm === 0 ? -0.72 : -0.76;
-  const peakY = Math.max(-0.86 * r, rawCenterPeakY * ay * r);
+  // Clamp extreme top spire apex on compact portraits so >= 1.5px top margin remains inside [cy - r, cy + r] with zero y=0 kiss.
+  const peakY = Math.max((m.isTiny ? -0.78 : -0.86) * r, rawCenterPeakY * ay * r);
   const crownLift = -0.02 * r + Math.sin(m.timeSec * 2.4 + g.phase) * 0.02 * r;
 
   // Carved inner hearth dimensions & shape (4 distinct coreStyles)
@@ -3282,11 +3359,12 @@ function drawEmberClan(
   // Species crown variation: projects cleanly & visibly across all 4 crownStyles at compact & full sizes
   if (g.crownStyle === 3) {
     const zenithBaseY =
-      Math.max(m.isTiny ? -0.73 * r : -0.82 * r, peakY + (m.isTiny ? 0.06 : 0.02) * r) + crownLift;
+      Math.max(m.isTiny ? -0.64 * r : -0.82 * r, peakY + (m.isTiny ? 0.1 : 0.02) * r) + crownLift;
     drawCrownMod(ctx, 3, 0, zenithBaseY, r * (m.isTiny ? 0.12 : 0.135), g.phase, m, pass);
   } else {
-    const collarY =
-      (g.crownStyle === 1 ? -0.56 : g.crownStyle === 2 ? -0.46 : -0.48) * ay * r + crownLift;
+    const rawCollarY =
+      (g.crownStyle === 1 ? -0.56 : g.crownStyle === 2 ? -0.46 : -0.48) * ay * r;
+    const collarY = (m.isTiny ? Math.max(-0.56 * r, rawCollarY) : rawCollarY) + crownLift;
     drawCrownMod(ctx, g.crownStyle, 0, collarY, r * (m.isTiny ? 0.2 : 0.23), g.phase, m, pass);
   }
 
@@ -3431,7 +3509,7 @@ function drawEmberClan(
   }
 
   // 2. Tri-Spire Obsidian Crown
-  traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift);
+  traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift, m.isTiny);
   if (pass === 'flash') {
     fillAndStrokeFlash(ctx, m);
   } else if (pass === 'undiscovered') {
@@ -3464,7 +3542,7 @@ function drawEmberClan(
     }
 
     // Crisp ember-amber rim outlining the sharp three-pointed spire silhouette
-    traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift);
+    traceEmberSpireCrown(ctx, bodyForm, ax, ay, r, peakY, crownLift, m.isTiny);
     const rimBotY = 0.25 * ay * r;
     const rimCache = getOrCreateGradientCache(ctx);
     const rimKey = `erim:${m.clanColor}:${Math.round(peakY * 2)}:${Math.round(rimBotY * 2)}`;
