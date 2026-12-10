@@ -1,0 +1,718 @@
+import { describe, expect, it } from 'vitest';
+import { CONTENT_PACK } from '../src/data/content-pack';
+import {
+  dischargePendingEcho,
+  executeStructuredSkillEffects,
+} from '../src/sim/battle/effects';
+import { STATUS_PENDING_ECHO, addStatusStacks } from '../src/sim/battle/statuses';
+import {
+  advanceBossTurnEnd,
+  applyBossPhaseTransitionIfNeeded,
+  clearBossChargeIfDefeated,
+  createInitialBossBattleState,
+  evaluateBossChargeInterrupt,
+  getBossHpFloor,
+  isBossPhaseLockedForPact,
+  resolveBossUltimateExecution,
+} from '../src/sim/boss/mechanics';
+import type { BossBattleState, BossChargeState } from '../src/sim/boss/types';
+import type {
+  ContentPack,
+  CreatureInstance,
+  SimEvent,
+  SpeciesDef,
+} from '../src/sim/types';
+
+function makeUnit(overrides: Partial<CreatureInstance> = {}): CreatureInstance {
+  return {
+    uid: 'unit_1',
+    speciesId: 'corrode_silt',
+    element: 'water',
+    clan: 'corrode',
+    row: 'front',
+    level: 3,
+    hp: 60,
+    maxHp: 60,
+    shield: 10,
+    atk: 14,
+    def: 8,
+    spd: 12,
+    charge: 1,
+    maxCharge: 4,
+    weakness: 0,
+    hostility: 30,
+    skillIds: ['basic_strike'],
+    affixes: [],
+    statuses: [],
+    powerScaleBp: 10000,
+    ...overrides,
+  };
+}
+
+function makeAbyssBoss(overrides: Partial<CreatureInstance> = {}): CreatureInstance {
+  return makeUnit({
+    uid: 'enemy_boss_abyss',
+    speciesId: 'corrode_abyss',
+    element: 'water',
+    clan: 'corrode',
+    row: 'front',
+    level: 3,
+    hp: 50,
+    maxHp: 100,
+    shield: 12,
+    atk: 16,
+    def: 10,
+    spd: 14,
+    powerScaleBp: 6000,
+    ...overrides,
+  });
+}
+
+function makeFumeBoss(overrides: Partial<CreatureInstance> = {}): CreatureInstance {
+  return makeUnit({
+    uid: 'enemy_boss_fume',
+    speciesId: 'corrode_fume',
+    element: 'fire',
+    clan: 'corrode',
+    row: 'front',
+    level: 3,
+    hp: 80,
+    maxHp: 100,
+    shield: 10,
+    atk: 15,
+    def: 9,
+    spd: 12,
+    powerScaleBp: 6000,
+    ...overrides,
+  });
+}
+
+function makeReadyUltimateCharge(overrides: Partial<BossChargeState> = {}): BossChargeState {
+  return {
+    ultimateId: 'abyss_deluge',
+    element: 'water',
+    targetRow: 'all',
+    basePower: 150,
+    pierceShield: false,
+    remainingTurns: 1,
+    totalTurns: 2,
+    interruptKinds: ['shield_break'],
+    backlashDamageBp: 1200,
+    backlashWeakness: 2,
+    backlashVulnerable: 2,
+    ...overrides,
+  };
+}
+
+describe('[P1-4] src/sim/boss/mechanics.ts hardening', () => {
+  it('A1: guards malformed ContentPack and malformed summon SpeciesDef during phase transition', () => {
+    const boss = makeAbyssBoss({ hp: 50, maxHp: 100 });
+    const bossState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss);
+    expect(bossState).toBeDefined();
+
+    // 1a. Missing / non-array / hole-filled content.species must not crash
+    const malformedContents: readonly ContentPack[] = [
+      {} as unknown as ContentPack,
+      { species: null } as unknown as ContentPack,
+      { species: 'invalid' } as unknown as ContentPack,
+      { species: [null, undefined, [], 42] } as unknown as ContentPack,
+    ];
+
+    for (const badContent of malformedContents) {
+      const res = applyBossPhaseTransitionIfNeeded({
+        bossState: bossState!,
+        enemies: [boss],
+        floor: 3,
+        content: badContent,
+        nextUidSeed: () => 0x1234,
+      });
+      expect(res.transitioned).toBe(true);
+      expect(res.bossState.phase).toBe(2);
+      expect(res.summonedSpeciesId).toBeNull();
+      expect(res.enemies).toHaveLength(1);
+      // Fallback shield (+10) applied cleanly when summon cannot resolve
+      expect(Number.isSafeInteger(res.enemies[0]!.shield)).toBe(true);
+    }
+
+    // 1b. Matched summon species with baseStats: null, startingShield: NaN, skillIds: null
+    const baseSilt = CONTENT_PACK.species.find((sp) => sp.id === 'corrode_silt')!;
+    const nullStatsSpecies = {
+      ...baseSilt,
+      baseStats: null,
+      startingShield: Number.NaN,
+      skillIds: null,
+    } as unknown as SpeciesDef;
+
+    const resNullStats = applyBossPhaseTransitionIfNeeded({
+      bossState: bossState!,
+      enemies: [boss],
+      floor: 3,
+      content: { ...CONTENT_PACK, species: [nullStatsSpecies] },
+      nextUidSeed: () => 0xabcd,
+    });
+    expect(resNullStats.transitioned).toBe(true);
+    expect(resNullStats.summonedSpeciesId).toBe('corrode_silt');
+    expect(resNullStats.enemies).toHaveLength(2);
+    const summoned1 = resNullStats.enemies[1]!;
+    expect(Number.isSafeInteger(summoned1.hp) && summoned1.hp > 0).toBe(true);
+    expect(Number.isSafeInteger(summoned1.maxHp) && summoned1.maxHp > 0).toBe(true);
+    expect(summoned1.hp).toBe(summoned1.maxHp);
+    expect(Number.isSafeInteger(summoned1.atk) && summoned1.atk > 0).toBe(true);
+    expect(Number.isSafeInteger(summoned1.def) && summoned1.def > 0).toBe(true);
+    expect(Number.isSafeInteger(summoned1.spd) && summoned1.spd > 0).toBe(true);
+    expect(Number.isSafeInteger(summoned1.shield) && summoned1.shield >= 0).toBe(true);
+    expect(summoned1.skillIds).toEqual(['basic_strike']);
+
+    // 1c. Matched summon species with NaN/negative/Infinity baseStats and dirty skillIds array
+    const nanStatsSpecies = {
+      ...baseSilt,
+      baseStats: {
+        maxHp: Number.NaN,
+        atk: -10,
+        def: Number.POSITIVE_INFINITY,
+        spd: Number.NaN,
+      },
+      startingShield: -5,
+      skillIds: ['', '   ', null, 123, 'corrode_spray'],
+    } as unknown as SpeciesDef;
+
+    const resNanStats = applyBossPhaseTransitionIfNeeded({
+      bossState: bossState!,
+      enemies: [boss],
+      floor: 3,
+      content: { ...CONTENT_PACK, species: [nanStatsSpecies] },
+      nextUidSeed: () => 0xdcba,
+    });
+    expect(resNanStats.transitioned).toBe(true);
+    const summoned2 = resNanStats.enemies[1]!;
+    expect(Number.isSafeInteger(summoned2.hp) && summoned2.hp > 0).toBe(true);
+    expect(Number.isSafeInteger(summoned2.maxHp) && summoned2.maxHp > 0).toBe(true);
+    expect(Number.isSafeInteger(summoned2.atk) && summoned2.atk > 0).toBe(true);
+    expect(Number.isSafeInteger(summoned2.def) && summoned2.def > 0).toBe(true);
+    expect(Number.isSafeInteger(summoned2.spd) && summoned2.spd > 0).toBe(true);
+    expect(summoned2.shield).toBe(0);
+    expect(summoned2.skillIds).toEqual(['corrode_spray']);
+  });
+
+  it('A2: tolerates sparse/null/undefined holes in enemies and partyMembers across all mechanics helpers', () => {
+    const abyssBoss = makeAbyssBoss({ hp: 50, maxHp: 100 });
+    const abyssState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', abyssBoss)!;
+    const sparseEnemies = [null, abyssBoss, undefined] as unknown as readonly CreatureInstance[];
+
+    // findBossIndex via clearBossChargeIfDefeated & getBossHpFloor
+    const chargedAbyss: BossBattleState = {
+      ...abyssState,
+      charge: makeReadyUltimateCharge(),
+    };
+    expect(clearBossChargeIfDefeated(chargedAbyss, sparseEnemies).charge).not.toBeNull();
+    expect(getBossHpFloor(abyssState, sparseEnemies)).toEqual({
+      uid: abyssBoss.uid,
+      minHp: 50,
+    });
+
+    // evaluateBossChargeInterrupt clear_adds traversal (L458-460)
+    const fumeBoss = makeFumeBoss({ hp: 80, maxHp: 100 });
+    const fumeState: BossBattleState = {
+      ...createInitialBossBattleState(3, 'enc_f3_boss_fume', fumeBoss)!,
+      charge: makeReadyUltimateCharge({
+        ultimateId: 'fume_blight',
+        interruptKinds: ['clear_adds'],
+      }),
+    };
+    const sparseFumeEnemies = [null, fumeBoss, undefined] as unknown as readonly CreatureInstance[];
+    const interruptRes = evaluateBossChargeInterrupt({
+      bossState: fumeState,
+      enemies: sparseFumeEnemies,
+      bossShieldBrokenThisAction: false,
+      counterElementHitThisAction: false,
+      addDefeatedThisAction: true,
+    });
+    expect(interruptRes.interrupted).toBe(true);
+
+    // applyBossPhaseTransitionIfNeeded summon path (L725 livingCount & L737 usedUids)
+    const phaseSummonRes = applyBossPhaseTransitionIfNeeded({
+      bossState: abyssState,
+      enemies: sparseEnemies,
+      floor: 3,
+      content: CONTENT_PACK,
+      nextUidSeed: () => 0x5555,
+    });
+    expect(phaseSummonRes.transitioned).toBe(true);
+    expect(phaseSummonRes.summonedSpeciesId).toBe('corrode_silt');
+
+    // applyBossPhaseTransitionIfNeeded fallback shield path (L764-765)
+    const phaseFallbackRes = applyBossPhaseTransitionIfNeeded({
+      bossState: abyssState,
+      enemies: sparseEnemies,
+      floor: 3,
+      content: { ...CONTENT_PACK, species: [] },
+      nextUidSeed: () => 0x5556,
+    });
+    expect(phaseFallbackRes.transitioned).toBe(true);
+    expect(phaseFallbackRes.summonedSpeciesId).toBeNull();
+    expect(phaseFallbackRes.enemies[1]!.shield).toBeGreaterThanOrEqual(84);
+
+    // resolveBossUltimateExecution with sparse partyMembers across all/front/back targetRow (L863, L893, L901, L933)
+    const allyFront = makeUnit({ uid: 'ally_1', row: 'front', hp: 80, maxHp: 80, shield: 5 });
+    const allyBack = makeUnit({ uid: 'ally_2', row: 'back', hp: 70, maxHp: 70, shield: 5 });
+    const sparsePartyAll = [null, allyFront, undefined, allyBack] as unknown as readonly CreatureInstance[];
+
+    const ultAll = resolveBossUltimateExecution({
+      bossState: chargedAbyss,
+      enemies: sparseEnemies,
+      partyMembers: sparsePartyAll,
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    expect(ultAll.damageTaken).toBeGreaterThan(0);
+    expect(Number.isSafeInteger(ultAll.damageTaken)).toBe(true);
+
+    const ultFront = resolveBossUltimateExecution({
+      bossState: {
+        ...abyssState,
+        charge: makeReadyUltimateCharge({ targetRow: 'front' }),
+      },
+      enemies: sparseEnemies,
+      partyMembers: sparsePartyAll,
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    expect(ultFront.damageTaken).toBeGreaterThan(0);
+    expect(Number.isSafeInteger(ultFront.damageTaken)).toBe(true);
+
+    const ultBack = resolveBossUltimateExecution({
+      bossState: {
+        ...abyssState,
+        charge: makeReadyUltimateCharge({ targetRow: 'back' }),
+      },
+      enemies: sparseEnemies,
+      partyMembers: [allyFront, null, allyBack] as unknown as readonly CreatureInstance[],
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    expect(ultBack.damageTaken).toBeGreaterThan(0);
+    expect(Number.isSafeInteger(ultBack.damageTaken)).toBe(true);
+
+    // advanceBossTurnEnd dead-boss add collapse loop with sparse enemies (L1090)
+    const deadBoss = makeAbyssBoss({ hp: 0 });
+    const livingAdd = makeUnit({ uid: 'enemy_add_1', hp: 30, maxHp: 30, shield: 8 });
+    const turnEndRes = advanceBossTurnEnd({
+      bossState: chargedAbyss,
+      enemies: [null, deadBoss, livingAdd, undefined] as unknown as readonly CreatureInstance[],
+      battleTurn: 3,
+    });
+    expect(turnEndRes.bossState.charge).toBeNull();
+    expect(turnEndRes.enemies[2]!.shield).toBe(0);
+  });
+
+  it('A3: normalizes target shield/hp in resolveBossUltimateExecution so NaN or negative shield cannot pollute or amplify damage', () => {
+    const boss = makeAbyssBoss({ hp: 90, maxHp: 100 });
+    const bossState: BossBattleState = {
+      ...createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss)!,
+      charge: makeReadyUltimateCharge({ targetRow: 'front', pierceShield: false }),
+    };
+
+    const baselineTarget = makeUnit({ uid: 'ally_base', hp: 120, maxHp: 120, shield: 0 });
+    const baseline = resolveBossUltimateExecution({
+      bossState,
+      enemies: [boss],
+      partyMembers: [baselineTarget],
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    expect(baseline.damageTaken).toBeGreaterThan(0);
+
+    // shield: NaN must not poison damageTaken / nextHp / events with NaN
+    const nanShieldTarget = makeUnit({
+      uid: 'ally_nan',
+      hp: 120,
+      maxHp: 120,
+      shield: Number.NaN,
+    });
+    const resNan = resolveBossUltimateExecution({
+      bossState,
+      enemies: [boss],
+      partyMembers: [nanShieldTarget],
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    expect(resNan.damageTaken).toBe(baseline.damageTaken);
+    expect(resNan.partyMembers[0]!.shield).toBe(0);
+    expect(resNan.partyMembers[0]!.hp).toBe(baseline.partyMembers[0]!.hp);
+    const nanAttackEvt = resNan.events.find((e) => e.type === 'attack_resolved');
+    expect(nanAttackEvt?.type === 'attack_resolved' && nanAttackEvt.blockedByShield).toBe(0);
+    expect(nanAttackEvt?.type === 'attack_resolved' && nanAttackEvt.damage).toBe(baseline.damageTaken);
+
+    // shield: -5 must not produce negative blockedByShield or reverse-amplify hpDamage
+    const negShieldTarget = makeUnit({
+      uid: 'ally_neg',
+      hp: 120,
+      maxHp: 120,
+      shield: -5,
+    });
+    const resNeg = resolveBossUltimateExecution({
+      bossState,
+      enemies: [boss],
+      partyMembers: [negShieldTarget],
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    expect(resNeg.damageTaken).toBe(baseline.damageTaken);
+    expect(resNeg.partyMembers[0]!.shield).toBe(0);
+    expect(resNeg.partyMembers[0]!.hp).toBe(baseline.partyMembers[0]!.hp);
+    const negAttackEvt = resNeg.events.find((e) => e.type === 'attack_resolved');
+    expect(negAttackEvt?.type === 'attack_resolved' && negAttackEvt.blockedByShield).toBe(0);
+    expect(negAttackEvt?.type === 'attack_resolved' && negAttackEvt.damage).toBe(baseline.damageTaken);
+
+    // pierceShield: true also cleanses corrupted shield to 0
+    const pierceRes = resolveBossUltimateExecution({
+      bossState: {
+        ...bossState,
+        charge: makeReadyUltimateCharge({ targetRow: 'front', pierceShield: true }),
+      },
+      enemies: [boss],
+      partyMembers: [makeUnit({ uid: 'ally_pierce', hp: 120, maxHp: 120, shield: Number.NaN })],
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    expect(pierceRes.partyMembers[0]!.shield).toBe(0);
+    expect(pierceRes.damageTaken).toBe(baseline.damageTaken);
+
+    // Normal positive shield parity check: exact absorption and shield_broken flag
+    const normalShieldTarget = makeUnit({ uid: 'ally_shielded', hp: 120, maxHp: 120, shield: 12 });
+    const resNormal = resolveBossUltimateExecution({
+      bossState,
+      enemies: [boss],
+      partyMembers: [normalShieldTarget],
+      activeIndex: 0,
+      defenseBp: 10000,
+    });
+    expect(resNormal.damageTaken).toBe(Math.max(0, baseline.damageTaken - 12));
+    expect(resNormal.partyMembers[0]!.shield).toBe(0);
+    expect(resNormal.brokenTargetIndices).toEqual([0]);
+    const normalEvt = resNormal.events.find((e) => e.type === 'attack_resolved');
+    expect(normalEvt?.type === 'attack_resolved' && normalEvt.blockedByShield).toBe(12);
+  });
+
+  it('A4: guards null, undefined, and non-object inputs in isBossPhaseLockedForPact', () => {
+    const boss = makeAbyssBoss();
+    const bossState = createInitialBossBattleState(3, 'enc_f3_boss_abyss', boss)!;
+
+    expect(isBossPhaseLockedForPact(bossState, boss)).toBe(true);
+    expect(isBossPhaseLockedForPact({ ...bossState, phase: 2 }, boss)).toBe(false);
+
+    // Runtime null/undefined/primitive inputs must safely return false instead of throwing TypeError
+    expect(isBossPhaseLockedForPact(null as unknown as undefined, boss)).toBe(false);
+    expect(isBossPhaseLockedForPact(bossState, undefined as unknown as null)).toBe(false);
+    expect(
+      isBossPhaseLockedForPact(
+        'bad' as unknown as BossBattleState,
+        123 as unknown as CreatureInstance,
+      ),
+    ).toBe(false);
+    expect(
+      isBossPhaseLockedForPact(
+        {} as unknown as BossBattleState,
+        {} as unknown as CreatureInstance,
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('[P1-5] src/sim/battle/effects.ts hardening', () => {
+  it('B1: normalizes target shield/hp in applyRawDamageToUnit (damage skill & echo discharge) against NaN and negative shield', () => {
+    const caster = makeUnit({ uid: 'player_1', atk: 20 });
+    const baseEnemy = makeUnit({ uid: 'enemy_1', hp: 100, maxHp: 100, shield: 0 });
+
+    const runDamage = (enemy: CreatureInstance, pierceShield = false) => {
+      const events: SimEvent[] = [];
+      const res = executeStructuredSkillEffects({
+        casterSide: 'player',
+        casterIndex: 0,
+        skillId: 'test_strike',
+        skillElement: 'water',
+        skillTarget: 'enemy_active',
+        targetIndices: [0],
+        effects: [{ kind: 'damage', power: 40, pierceShield }],
+        partyMembers: [caster],
+        activeIndex: 0,
+        enemies: [enemy],
+        enemyShieldBroken: false,
+        enemyAdvantageHits: 0,
+        damageDealt: 0,
+        damageTaken: 0,
+        creaturesLost: 0,
+        events,
+      });
+      return { res, events };
+    };
+
+    const baseline = runDamage(baseEnemy);
+    expect(baseline.res.damageDealt).toBeGreaterThan(0);
+
+    // shield: NaN must not poison HP/damageDealt/events
+    const nanCase = runDamage(makeUnit({ uid: 'enemy_nan', hp: 100, maxHp: 100, shield: Number.NaN }));
+    expect(nanCase.res.damageDealt).toBe(baseline.res.damageDealt);
+    expect(nanCase.res.enemies[0]!.shield).toBe(0);
+    expect(nanCase.res.enemies[0]!.hp).toBe(baseline.res.enemies[0]!.hp);
+    const nanEvt = nanCase.events.find((e) => e.type === 'attack_resolved');
+    expect(nanEvt?.type === 'attack_resolved' && nanEvt.blockedByShield).toBe(0);
+    expect(nanEvt?.type === 'attack_resolved' && nanEvt.damage).toBe(baseline.res.damageDealt);
+
+    // shield: -5 must not yield negative blockedByShield or reverse-amplify damage
+    const negCase = runDamage(makeUnit({ uid: 'enemy_neg', hp: 100, maxHp: 100, shield: -5 }));
+    expect(negCase.res.damageDealt).toBe(baseline.res.damageDealt);
+    expect(negCase.res.enemies[0]!.shield).toBe(0);
+    expect(negCase.res.enemies[0]!.hp).toBe(baseline.res.enemies[0]!.hp);
+    const negEvt = negCase.events.find((e) => e.type === 'attack_resolved');
+    expect(negEvt?.type === 'attack_resolved' && negEvt.blockedByShield).toBe(0);
+
+    // dischargePendingEcho also exercises applyRawDamageToUnit
+    const echoSource = addStatusStacks(caster, STATUS_PENDING_ECHO, 15, 1).updatedUnit;
+    const echoEvents: SimEvent[] = [];
+    const echoRes = dischargePendingEcho({
+      sourceSide: 'player',
+      sourceIndex: 0,
+      partyMembers: [echoSource],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'enemy_echo', hp: 100, maxHp: 100, shield: -5 })],
+      enemyShieldBroken: false,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: echoEvents,
+    });
+    expect(echoRes.discharged).toBe(true);
+    expect(echoRes.damageDealt).toBe(15);
+    expect(echoRes.enemies[0]!.shield).toBe(0);
+    expect(echoRes.enemies[0]!.hp).toBe(85);
+    const echoEvt = echoEvents.find((e) => e.type === 'attack_resolved');
+    expect(echoEvt?.type === 'attack_resolved' && echoEvt.blockedByShield).toBe(0);
+  });
+
+  it('B2: guards heal against NaN / non-positive / infinite maxHp so living units never get NaN HP', () => {
+    const caster = makeUnit({ uid: 'ally_1', hp: 30, maxHp: Number.NaN });
+    const infMaxAlly = makeUnit({ uid: 'ally_2', hp: 30, maxHp: Number.POSITIVE_INFINITY });
+    const validAlly = makeUnit({ uid: 'ally_3', hp: 30, maxHp: 50 });
+    const events: SimEvent[] = [];
+
+    const res = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_heal',
+      skillElement: 'wood',
+      skillTarget: 'ally_all',
+      targetIndices: [],
+      effects: [{ kind: 'heal', power: 10 }],
+      partyMembers: [caster, infMaxAlly, validAlly],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'enemy_1' })],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events,
+    });
+
+    // Living unit with maxHp: NaN or Infinity must NOT have HP turned into NaN or healed past unknown cap
+    expect(res.partyMembers[0]!.hp).toBe(30);
+    expect(res.partyMembers[1]!.hp).toBe(30);
+    // Valid ally still heals normally
+    expect(res.partyMembers[2]!.hp).toBe(40);
+    const healEvents = events.filter((e) => e.type === 'heal_resolved');
+    expect(healEvents).toHaveLength(1);
+    expect(healEvents[0]).toEqual({
+      type: 'heal_resolved',
+      actorUid: 'ally_1',
+      targetUid: 'ally_3',
+      amount: 10,
+      resultingHp: 40,
+    });
+  });
+
+  it('B3: normalizes opp.shield in strip_shield so Infinity full-strip sets shield=0 (no NaN) and NaN/negative are skipped', () => {
+    const caster = makeUnit({ uid: 'player_1' });
+
+    // 3a. Full strip (power: undefined) on Infinity shield -> shield === 0, shield_broken emitted, no NaN
+    const infFullEvents: SimEvent[] = [];
+    const infFullRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_strip_all',
+      skillElement: 'metal',
+      skillTarget: 'enemy_active',
+      targetIndices: [0],
+      effects: [{ kind: 'strip_shield' }],
+      partyMembers: [caster],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'enemy_inf', shield: Number.POSITIVE_INFINITY })],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: infFullEvents,
+    });
+    expect(infFullRes.enemies[0]!.shield).toBe(0);
+    expect(infFullRes.enemyShieldBroken).toBe(true);
+    expect(infFullEvents.some((e) => e.type === 'shield_broken')).toBe(true);
+
+    // 3b. Partial strip (power: 15) on Infinity shield -> finite non-negative integer
+    const infPartRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_strip_part',
+      skillElement: 'metal',
+      skillTarget: 'enemy_active',
+      targetIndices: [0],
+      effects: [{ kind: 'strip_shield', power: 15 }],
+      partyMembers: [caster],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'enemy_inf_part', shield: Number.POSITIVE_INFINITY })],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: [],
+    });
+    expect(Number.isSafeInteger(infPartRes.enemies[0]!.shield)).toBe(true);
+    expect(infPartRes.enemies[0]!.shield).toBeGreaterThanOrEqual(0);
+
+    // 3c. NaN / negative shield skipped cleanly without emitting shield_broken or leaving NaN hit
+    const nanEvents: SimEvent[] = [];
+    const nanRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_strip_nan',
+      skillElement: 'metal',
+      skillTarget: 'enemy_all',
+      targetIndices: [0, 1],
+      effects: [{ kind: 'strip_shield' }],
+      partyMembers: [caster],
+      activeIndex: 0,
+      enemies: [
+        makeUnit({ uid: 'enemy_nan', shield: Number.NaN }),
+        makeUnit({ uid: 'enemy_neg', shield: -5 }),
+      ],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: nanEvents,
+    });
+    expect(nanRes.hitTargetUids).toEqual([]);
+    expect(nanRes.enemyShieldBroken).toBe(false);
+    expect(nanEvents).toEqual([]);
+
+    // 3d. Normal positive shield parity checks (partial & full strip)
+    const normalPartRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_strip_normal_part',
+      skillElement: 'metal',
+      skillTarget: 'enemy_active',
+      targetIndices: [0],
+      effects: [{ kind: 'strip_shield', power: 8 }],
+      partyMembers: [caster],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'enemy_normal', shield: 20 })],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: [],
+    });
+    expect(normalPartRes.enemies[0]!.shield).toBe(12);
+    expect(normalPartRes.enemyShieldBroken).toBe(false);
+
+    const normalFullEvents: SimEvent[] = [];
+    const normalFullRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_strip_normal_full',
+      skillElement: 'metal',
+      skillTarget: 'enemy_active',
+      targetIndices: [0],
+      effects: [{ kind: 'strip_shield' }],
+      partyMembers: [caster],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'enemy_normal_full', shield: 20 })],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: normalFullEvents,
+    });
+    expect(normalFullRes.enemies[0]!.shield).toBe(0);
+    expect(normalFullRes.enemyShieldBroken).toBe(true);
+    expect(normalFullEvents.some((e) => e.type === 'shield_broken')).toBe(true);
+  });
+
+  it('B4: normalizes charge/maxCharge in gain_charge and hostility in calm_hostility against NaN/negative/Infinity', () => {
+    const casterNanCharge = makeUnit({ uid: 'ally_1', charge: Number.NaN, maxCharge: 4 });
+    const allyNegCharge = makeUnit({ uid: 'ally_2', charge: -5, maxCharge: 4 });
+    const allyNanMax = makeUnit({ uid: 'ally_3', charge: 2, maxCharge: Number.NaN });
+    const allyNegMax = makeUnit({ uid: 'ally_4', charge: 2, maxCharge: -2 });
+    const allyInfMax = makeUnit({ uid: 'ally_5', charge: 2, maxCharge: Number.POSITIVE_INFINITY });
+
+    const chargeRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_charge',
+      skillElement: 'wood',
+      skillTarget: 'ally_all',
+      targetIndices: [],
+      effects: [{ kind: 'gain_charge', amount: 1 }],
+      partyMembers: [casterNanCharge, allyNegCharge, allyNanMax, allyNegMax, allyInfMax],
+      activeIndex: 0,
+      enemies: [makeUnit({ uid: 'enemy_1' })],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: [],
+    });
+
+    expect(chargeRes.partyMembers[0]!.charge).toBe(1);
+    expect(chargeRes.partyMembers[1]!.charge).toBe(1);
+    expect(chargeRes.partyMembers[2]!.charge).toBe(0);
+    expect(chargeRes.partyMembers[3]!.charge).toBe(0);
+    expect(Number.isSafeInteger(chargeRes.partyMembers[4]!.charge)).toBe(true);
+    expect(chargeRes.partyMembers[4]!.charge).toBeGreaterThanOrEqual(0);
+
+    const calmRes = executeStructuredSkillEffects({
+      casterSide: 'player',
+      casterIndex: 0,
+      skillId: 'test_calm',
+      skillElement: 'water',
+      skillTarget: 'enemy_all',
+      targetIndices: [0, 1, 2, 3],
+      effects: [{ kind: 'calm_hostility', delta: -10 }],
+      partyMembers: [makeUnit({ uid: 'player_1' })],
+      activeIndex: 0,
+      enemies: [
+        makeUnit({ uid: 'enemy_nan', hostility: Number.NaN }),
+        makeUnit({ uid: 'enemy_inf', hostility: Number.POSITIVE_INFINITY }),
+        makeUnit({ uid: 'enemy_neg', hostility: -5 }),
+        makeUnit({ uid: 'enemy_ok', hostility: 30 }),
+      ],
+      enemyShieldBroken: false,
+      enemyAdvantageHits: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      creaturesLost: 0,
+      events: [],
+    });
+
+    expect(calmRes.enemies[0]!.hostility).toBe(0);
+    expect(calmRes.enemies[1]!.hostility).toBe(0);
+    expect(calmRes.enemies[2]!.hostility).toBe(0);
+    expect(calmRes.enemies[3]!.hostility).toBe(20);
+  });
+});

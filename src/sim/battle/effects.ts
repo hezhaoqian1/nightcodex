@@ -246,15 +246,17 @@ function applyRawDamageToUnit(
   readonly fainted: boolean;
 } {
   const safeDmg = clampInt(totalDamage, 0, MAX_SAFE_EFFECT_VALUE);
-  const blockedByShield = pierceShield ? 0 : Math.min(target.shield, safeDmg);
-  const nextShield = target.shield - blockedByShield;
+  const safeShield = clampInt(target.shield, 0, MAX_SAFE_EFFECT_VALUE);
+  const safeHp = clampInt(target.hp, 0, MAX_SAFE_EFFECT_VALUE);
+  const blockedByShield = pierceShield ? 0 : Math.min(safeShield, safeDmg);
+  const nextShield = safeShield - blockedByShield;
   const minHp =
-    bossHpFloor !== undefined && target.uid === bossHpFloor.uid && target.hp > 0
-      ? Math.min(target.hp, clampInt(bossHpFloor.minHp, 0, MAX_SAFE_EFFECT_VALUE))
+    bossHpFloor !== undefined && target.uid === bossHpFloor.uid && safeHp > 0
+      ? Math.min(safeHp, clampInt(bossHpFloor.minHp, 0, MAX_SAFE_EFFECT_VALUE))
       : 0;
-  const maxHpDamage = Math.max(0, target.hp - minHp);
+  const maxHpDamage = Math.max(0, safeHp - minHp);
   const hpDamage = Math.min(maxHpDamage, safeDmg - blockedByShield);
-  const nextHp = target.hp - hpDamage;
+  const nextHp = safeHp - hpDamage;
   return {
     updatedTarget: {
       ...target,
@@ -263,8 +265,8 @@ function applyRawDamageToUnit(
     },
     blockedByShield,
     hpDamage,
-    shieldBroken: !pierceShield && target.shield > 0 && nextShield === 0,
-    fainted: target.hp > 0 && nextHp === 0,
+    shieldBroken: !pierceShield && safeShield > 0 && nextShield === 0,
+    fainted: safeHp > 0 && nextHp === 0,
   };
 }
 
@@ -741,16 +743,22 @@ export function executeStructuredSkillEffects(
           if (
             recipient == null ||
             !Number.isFinite(recipient.hp) ||
+            !Number.isFinite(recipient.maxHp) ||
             recipient.hp <= 0 ||
-            recipient.hp >= recipient.maxHp
+            recipient.maxHp <= 0
           ) {
             continue;
           }
-          const healed = Math.min(recipient.maxHp - recipient.hp, amount);
+          const safeHp = clampInt(recipient.hp, 0, MAX_SAFE_EFFECT_VALUE);
+          const safeMaxHp = clampInt(recipient.maxHp, 0, MAX_SAFE_EFFECT_VALUE);
+          if (safeHp <= 0 || safeMaxHp <= 0 || safeHp >= safeMaxHp) {
+            continue;
+          }
+          const healed = Math.min(safeMaxHp - safeHp, amount);
           if (healed <= 0) {
             continue;
           }
-          const resultingHp = recipient.hp + healed;
+          const resultingHp = safeHp + healed;
           allies[idx] = { ...recipient, hp: resultingHp };
           events.push({
             type: 'heal_resolved',
@@ -995,9 +1003,11 @@ export function executeStructuredSkillEffects(
             recipient.hp > 0 &&
             getStatusStacks(recipient, STATUS_CHARGE_LOCK) === 0
           ) {
+            const safeMaxCharge = clampInt(recipient.maxCharge, 0, MAX_SAFE_EFFECT_VALUE);
+            const safeCharge = clampInt(recipient.charge, 0, MAX_SAFE_EFFECT_VALUE);
             allies[idx] = {
               ...recipient,
-              charge: Math.min(recipient.maxCharge, recipient.charge + gain),
+              charge: Math.min(safeMaxCharge, safeCharge + gain),
             };
           }
         }
@@ -1013,12 +1023,24 @@ export function executeStructuredSkillEffects(
             break;
           }
           const opp = opponents[oppIdx];
-          if (opp == null || !Number.isFinite(opp.hp) || opp.hp <= 0 || opp.shield <= 0) {
+          if (opp == null || !Number.isFinite(opp.hp) || opp.hp <= 0) {
             continue;
           }
-          const stripAmt =
-            eff.power !== undefined ? scaleSupportAmount(stripCaster, eff.power) : opp.shield;
-          const nextShield = Math.max(0, opp.shield - stripAmt);
+          const currentShield =
+            opp.shield === Number.POSITIVE_INFINITY
+              ? MAX_SAFE_EFFECT_VALUE
+              : clampInt(opp.shield, 0, MAX_SAFE_EFFECT_VALUE);
+          if (currentShield <= 0) {
+            continue;
+          }
+          const nextShield =
+            eff.power !== undefined
+              ? Math.max(0, currentShield - scaleSupportAmount(stripCaster, eff.power))
+              : 0;
+          const stripped = currentShield - nextShield;
+          if (stripped <= 0) {
+            continue;
+          }
           recordHitTargetUid(opp.uid);
           let updatedOpp: CreatureInstance = { ...opp, shield: nextShield };
           if (nextShield === 0) {
@@ -1074,9 +1096,10 @@ export function executeStructuredSkillEffects(
         for (const oppIdx of calmIndices) {
           const opp = opponents[oppIdx];
           if (opp != null && Number.isFinite(opp.hp) && opp.hp > 0) {
+            const safeHostility = clampInt(opp.hostility, 0, MAX_SAFE_EFFECT_VALUE);
             opponents[oppIdx] = {
               ...opp,
-              hostility: Math.max(0, opp.hostility - reduction),
+              hostility: Math.max(0, safeHostility - reduction),
             };
           }
         }
