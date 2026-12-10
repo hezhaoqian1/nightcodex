@@ -1163,12 +1163,14 @@ export function collectSuiteHzSamples(
 
 function tokenizeShellArgs(rawArgs: string): {
   readonly tokens: readonly string[];
+  readonly effectiveRaw: string;
   readonly error?: string;
 } {
   const tokens: string[] = [];
   let current = '';
   let hasToken = false;
   let inQuote: '"' | "'" | null = null;
+  let commentStartIdx = rawArgs.length;
   for (let i = 0; i < rawArgs.length; i += 1) {
     const ch = rawArgs[i]!;
     if (inQuote !== null) {
@@ -1187,6 +1189,10 @@ function tokenizeShellArgs(rawArgs: string): {
       }
       continue;
     }
+    if (ch === '#' && !hasToken) {
+      commentStartIdx = i;
+      break;
+    }
     if (ch === '"' || ch === "'") {
       inQuote = ch;
       hasToken = true;
@@ -1203,13 +1209,14 @@ function tokenizeShellArgs(rawArgs: string): {
     current += ch;
     hasToken = true;
   }
+  const effectiveRaw = rawArgs.slice(0, commentStartIdx).trim();
   if (inQuote !== null) {
-    return { tokens, error: `unterminated ${inQuote} quote` };
+    return { tokens, effectiveRaw, error: `unterminated ${inQuote} quote` };
   }
   if (hasToken) {
     tokens.push(current);
   }
-  return { tokens };
+  return { tokens, effectiveRaw };
 }
 
 export function auditPlaytestDocSyntax(
@@ -1225,15 +1232,15 @@ export function auditPlaytestDocSyntax(
   for (const match of cmdMatches) {
     const rawArgs = (match[1] ?? '').trim();
     const cmdText = match[0].trim();
-    const rawHasWindowsDrive = windowsDrivePathRe.test(rawArgs);
-    const rawHasPosixAbs = posixWorkstationPathRe.test(rawArgs);
+    const tokenized = tokenizeShellArgs(rawArgs);
+    const rawHasWindowsDrive = windowsDrivePathRe.test(tokenized.effectiveRaw);
+    const rawHasPosixAbs = posixWorkstationPathRe.test(tokenized.effectiveRaw);
     if (rawHasWindowsDrive) {
       errors.push(`non-portable Windows drive path in CLI command: ${cmdText}`);
     }
     if (rawHasPosixAbs) {
       errors.push(`non-portable POSIX workstation path in CLI command: ${cmdText}`);
     }
-    const tokenized = tokenizeShellArgs(rawArgs);
     if (tokenized.error !== undefined) {
       errors.push(`CLI command syntax error (${tokenized.error}): ${cmdText}`);
       continue;
@@ -1256,8 +1263,22 @@ export function auditPlaytestDocSyntax(
 
   const docPngExact = new Set<string>();
   const docPngLower = new Map<string, string>();
-  for (const m of docText.matchAll(/([a-z0-9_-]+\.png)/gi)) {
-    const name = m[1]!;
+  for (const m of docText.matchAll(
+    /(?:^|[^\w./\\-])((?:(?:[a-z]:)?[\\/]+)?(?:[a-z0-9._-]+[\\/]+)*\.?[a-z0-9_-][a-z0-9._-]*\.png)(?!\w|\.\w)/gi,
+  )) {
+    const rawRef = m[1]!;
+    const normalizedRef = rawRef.replace(/\\/g, '/');
+    const lastSlash = normalizedRef.lastIndexOf('/');
+    let name = normalizedRef;
+    if (lastSlash >= 0) {
+      const dirPrefix = normalizedRef.slice(0, lastSlash + 1).replace(/^\.\//, '');
+      name = normalizedRef.slice(lastSlash + 1);
+      if (dirPrefix !== 'tools/playtest/screens/') {
+        errors.push(
+          `invalid screenshot directory prefix "${rawRef}" (expected "tools/playtest/screens/")`,
+        );
+      }
+    }
     docPngExact.add(name);
     const lower = name.toLowerCase();
     const existing = docPngLower.get(lower);
