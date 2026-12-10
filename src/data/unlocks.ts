@@ -118,7 +118,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 6 },
     title: '夜巡竹灯',
     conditionLabel: '兽谱累计入谱 6 种夜兽',
-    detail: '开局遗物（普通·行夜探路）：探索视野 +1、撤退敌意增幅减半，专精探图避强；入战初始敌意 +5。',
+    detail: '开局遗物（普通·行夜探路）：探索视野 +1、撤退敌意增幅减半（-50%，撤退敌意增幅叠加钳制 -100%–+100% / 0–20 点，视野修正钳制 -2–+3），专精探图避强；入战初始敌意 +5。',
   },
   {
     id: 'starter_corrode_rust',
@@ -203,7 +203,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 20 },
     title: '裂檐铜铎',
     conditionLabel: '兽谱累计入谱 20 种夜兽',
-    detail: '开局遗物（罕见·战斗）：幽鸣族回声余响额外放大 60%（多件回声增幅叠加至多 +200% / ×3.00），结契成功率降低 1%。',
+    detail: '开局遗物（罕见·战斗）：幽鸣族回声余响额外放大 60%（多件回声增幅叠加至多 +200% / ×3.00），结契成功率降低 1%（多件结契减成叠加至多 -50%，最终结契率保底 5%）。',
   },
   {
     id: 'starter_corrode_abyss',
@@ -279,7 +279,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 30 },
     title: '夜渡油灯',
     conditionLabel: '兽谱累计入谱 30 种夜兽（中阶入谱里程碑）',
-    detail: '开局遗物（罕见·行夜提速）：每战开场全队额外获得 1 点充能（若上战充能归零则本战起手为 1 点，多件开场充能叠加至多 4/4），过层休整回血削减 7%。',
+    detail: '开局遗物（罕见·行夜提速）：每战开场全队额外获得 1 点充能（若上战充能归零则本战起手为 1 点，多件开场充能叠加至多 4/4），过层休整回血削减 7%（基础 20%，叠加下限 0% 不扣血）。',
   },
   {
     id: 'starter_echo_flint',
@@ -310,7 +310,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 36 },
     title: '止息玉符',
     conditionLabel: '兽谱累计入谱 36 种夜兽（进阶入谱里程碑）',
-    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层（受 5 层上限约束），过层休整回血削减 9%。',
+    detail: '开局遗物（罕见·结契）：全队任意夜兽施加「虚弱」额外 +2 层（受 5 层上限约束），过层休整回血削减 9%（基础 20%，叠加下限 0% 不扣血）。',
   },
   {
     id: 'starter_corrode_mire',
