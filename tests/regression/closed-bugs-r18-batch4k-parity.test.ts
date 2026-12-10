@@ -78,6 +78,7 @@ import {
   formatBondConditionLabel,
   projectRunStateToViewModel,
 } from '../../src/ui/liveAdapter';
+import { mountHud } from '../../src/ui/hud';
 import type { UiViewModel } from '../../src/ui/viewModel';
 import {
   DEFAULT_CAMPAIGN_SEED,
@@ -1215,7 +1216,7 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     expect(mixedMirror.resolveSelectedTargetIndex(mixedState.battle)).toBe(2);
   });
 
-  it('maintains 2-layer (liveAdapter <-> strategy) parity when bossState.bossUid sits at a non-first enemy slot (idx 0 Escort, idx 1 Boss; sim gap tracked in [QA-Sim-NonFirstBossUid]) plus 3-layer step() parity for lead-slot Boss', () => {
+  it('maintains full 3-layer (sim step() <-> liveAdapter <-> strategy) parity when bossState.bossUid sits at a non-first enemy slot (idx 0 Escort, idx 1 Boss; locks dbddfd13 closing [QA-Sim-NonFirstBossUid])', () => {
     const targetSpecies = findUnboundNoCondSpecies();
     const baseRun = createRun(18404, {
       starterParty: [{ speciesId: 'echo_eave' }, { speciesId: 'corrode_moss' }],
@@ -1425,17 +1426,35 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
       ),
     ).toEqual([]);
 
+    // Sub-case A Layer 1 (sim): verify real isBossTargetEnemy(..., bossUid) & real step() reject
+    // unshield-broken Boss pact at idx 1 with `pact_condition_not_met` (`dbddfd13`).
+    expect(isBossTargetEnemy(true, enemies, escortIdx0, finalPhaseBossState.bossUid)).toBe(false);
+    expect(isBossTargetEnemy(true, enemies, bossIdx1, finalPhaseBossState.bossUid)).toBe(true);
+    const afterUnbrokenBossPactA = step(
+      stateEscortDefault,
+      { type: 'attempt_pact', targetIndex: 1 },
+      CONTENT_PACK,
+    );
+    expect(
+      afterUnbrokenBossPactA.lastEvents.some(
+        (ev) => ev.type === 'action_ignored' && ev.reason === 'pact_condition_not_met',
+      ),
+    ).toBe(true);
+
     const mirrorBossB = new BattleUiMirror();
     mirrorBossB.selectedTargetIndex = 1;
     mirrorBossB.hasManualTargetSelection = true;
     const planBossB = decideBattleAction(stateBossDefault, mirrorBossB);
     expect(planBossB.simInput.type).not.toBe('attempt_pact');
 
-    // Note on Layer 1 (`src/sim/battle/combat.ts:isBossTargetEnemy`): on `main @ 97892f86`,
-    // `combat.ts` still resolves Boss identity from the lead non-null enemy slot rather than
-    // `battle.bossState?.bossUid` (filed as `[QA-Sim-NonFirstBossUid][P1]` to `@mon-core`/`@mon-boss`).
-    // Verify genuine 3-layer `step()` execution (zero `action_ignored`) on the canonical lead-slot
-    // Boss arrangement (`[bossIdx0, escortIdx1]`): escort at idx 1 pacts cleanly through real `step()`.
+    // Sub-case B Layer 1 (sim): verify real step() accepts idx 0 Escort pact with ZERO action_ignored
+    // even when bossState.bossUid sits at idx 1 (`dbddfd13` closing `[QA-Sim-NonFirstBossUid]`)!
+    const afterNonFirstEscortPactB = step(stateBossDefault, planEscortB.simInput, CONTENT_PACK);
+    expect(
+      afterNonFirstEscortPactB.lastEvents.some((ev) => ev.type === 'action_ignored'),
+    ).toBe(false);
+
+    // Also verify canonical lead-slot Boss arrangement (`[bossIdx0, escortIdx1]`) through real step().
     const leadBossState: RunState = {
       ...stateBossDefault,
       battle: {
@@ -1559,6 +1578,223 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
       return { contains: (cls: string) => set.has(cls) };
     };
 
+    // Render real `mountHud` (`src/ui/hud.ts`) into a lightweight headless DOM container so the
+    // `.nc-factor-chip` copy (`▼ 契修 -13%` standard vs `▼契-13%` compact) comes directly from live
+    // `src/ui/hud.ts` rather than hand-typed strings in this test (R22 Audit Finding #6).
+    const renderRealHudFactorChips = (
+      targetVm: UiViewModel,
+      useCompactLabels: boolean,
+    ): readonly { readonly text: string; readonly classes: readonly string[] }[] => {
+      const stubCanvasCtx = {
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        globalAlpha: 1,
+        shadowBlur: 0,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        setLineDash() {},
+        getLineDash: () => [],
+        save() {},
+        restore() {},
+        setTransform() {},
+        translate() {},
+        scale() {},
+        rotate() {},
+        clearRect() {},
+        fillRect() {},
+        strokeRect() {},
+        beginPath() {},
+        closePath() {},
+        moveTo() {},
+        lineTo() {},
+        quadraticCurveTo() {},
+        bezierCurveTo() {},
+        arc() {},
+        ellipse() {},
+        rect() {},
+        clip() {},
+        fill() {},
+        stroke() {},
+        fillText() {},
+      };
+      class MinimalEl {
+        public readonly tagName: string;
+        public parentNode: MinimalEl | null = null;
+        public id = '';
+        public hidden = false;
+        public disabled = false;
+        public type = '';
+        public title = '';
+        public tabIndex = 0;
+        public isContentEditable = false;
+        public width = 0;
+        public height = 0;
+        public readonly style: Record<string, string> = {};
+        public readonly dataset: Record<string, string | undefined> = {};
+        public readonly attributes = new Map<string, string>();
+        public readonly children: MinimalEl[] = [];
+        private _className = '';
+        private _text = '';
+        public readonly classList = {
+          add: (...tokens: string[]): void => {
+            for (const tok of tokens) this.classList.toggle(tok, true);
+          },
+          remove: (...tokens: string[]): void => {
+            for (const tok of tokens) this.classList.toggle(tok, false);
+          },
+          contains: (tok: string): boolean => this._className.split(/\s+/).filter(Boolean).includes(tok),
+          toggle: (tok: string, force?: boolean): boolean => {
+            const parts = this._className.split(/\s+/).filter(Boolean);
+            const has = parts.includes(tok);
+            const want = force === undefined ? !has : force;
+            if (want && !has) parts.push(tok);
+            else if (!want && has) parts.splice(parts.indexOf(tok), 1);
+            this._className = parts.join(' ');
+            return want;
+          },
+        };
+        constructor(tag: string) {
+          this.tagName = tag.toUpperCase();
+        }
+        public get className(): string {
+          return this._className;
+        }
+        public set className(v: string) {
+          this._className = v;
+        }
+        public get parentElement(): MinimalEl | null {
+          return this.parentNode;
+        }
+        public get textContent(): string {
+          return this.children.length === 0
+            ? this._text
+            : this._text + this.children.map((c) => c.textContent).join('');
+        }
+        public set textContent(v: string) {
+          this._text = v;
+          for (const c of this.children) c.parentNode = null;
+          this.children.length = 0;
+        }
+        public appendChild<T extends MinimalEl>(child: T): T {
+          if (child.parentNode !== null) {
+            const idx = child.parentNode.children.indexOf(child);
+            if (idx >= 0) child.parentNode.children.splice(idx, 1);
+          }
+          child.parentNode = this;
+          this.children.push(child);
+          return child;
+        }
+        public replaceChildren(...nodes: MinimalEl[]): void {
+          for (const c of this.children) c.parentNode = null;
+          this.children.length = 0;
+          this._text = '';
+          for (const n of nodes) this.appendChild(n);
+        }
+        public remove(): void {
+          if (this.parentNode !== null) {
+            const idx = this.parentNode.children.indexOf(this);
+            if (idx >= 0) this.parentNode.children.splice(idx, 1);
+            this.parentNode = null;
+          }
+        }
+        public setAttribute(k: string, v: string): void {
+          this.attributes.set(k, String(v));
+          if (k === 'id') this.id = String(v);
+        }
+        public getAttribute(k: string): string | null {
+          return this.attributes.get(k) ?? null;
+        }
+        public removeAttribute(k: string): void {
+          this.attributes.delete(k);
+        }
+        public addEventListener(): void {}
+        public removeEventListener(): void {}
+        public blur(): void {}
+        public focus(): void {}
+        public contains(other: MinimalEl | null): boolean {
+          let cur = other;
+          while (cur !== null) {
+            if (cur === this) return true;
+            cur = cur.parentNode;
+          }
+          return false;
+        }
+        public closest(): MinimalEl | null {
+          return null;
+        }
+        public getContext(kind: string): unknown {
+          return this.tagName === 'CANVAS' && kind === '2d' ? stubCanvasCtx : null;
+        }
+        public findAll(pred: (el: MinimalEl) => boolean): MinimalEl[] {
+          const out: MinimalEl[] = [];
+          if (pred(this)) out.push(this);
+          for (const c of this.children) out.push(...c.findAll(pred));
+          return out;
+        }
+      }
+
+      const g = globalThis as Record<string, unknown>;
+      const prevWin = g.window;
+      const prevDoc = g.document;
+      const prevHtmlEl = g.HTMLElement;
+      const prevEl = g.Element;
+      const host = new MinimalEl('div');
+      g.document = {
+        createElement: (tag: string) => new MinimalEl(tag),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      g.window = {
+        innerWidth: 1280,
+        innerHeight: 720,
+        devicePixelRatio: 1,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        matchMedia: () => ({ matches: false }),
+      };
+      g.HTMLElement = MinimalEl;
+      g.Element = MinimalEl;
+      let hud: ReturnType<typeof mountHud> | null = null;
+      try {
+        hud = mountHud(host as unknown as HTMLElement);
+        const bindingVm = targetVm.battle!.binding!;
+        const adjustedVm: UiViewModel = {
+          ...targetVm,
+          battle: {
+            ...targetVm.battle!,
+            binding: {
+              ...bindingVm,
+              bondConditionLabel: useCompactLabels ? '需先破盾后再以属性克制连击目标单位' : '先破护盾',
+              bondConditionProgress: useCompactLabels ? '破盾 0/1' : null,
+            },
+          },
+        };
+        hud.update(adjustedVm);
+        const visibleChips = host.findAll(
+          (el) => el.classList.contains('nc-factor-chip') && !el.hidden,
+        );
+        expect(visibleChips.length).toBeGreaterThan(0);
+        const expectedPrefix = useCompactLabels ? '契' : '契修';
+        expect(visibleChips.some((el) => el.textContent.includes(expectedPrefix))).toBe(true);
+        return visibleChips.map((el) => ({
+          text: el.textContent,
+          classes: el.className.split(/\s+/).filter(Boolean),
+        }));
+      } finally {
+        hud?.destroy();
+        if (prevWin === undefined) delete g.window;
+        else g.window = prevWin;
+        if (prevDoc === undefined) delete g.document;
+        else g.document = prevDoc;
+        if (prevHtmlEl === undefined) delete g.HTMLElement;
+        else g.HTMLElement = prevHtmlEl;
+        if (prevEl === undefined) delete g.Element;
+        else g.Element = prevEl;
+      }
+    };
+
     const runProbeReadDom = (opts: {
       readonly useCompactLabels: boolean;
       readonly floorBadgeText?: string;
@@ -1569,14 +1805,23 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
     }): DomSnapshot => {
       const binding = vm.battle!.binding!;
       const bonusPct = opts.bonusPctOverride ?? binding.breakdown.relicAffixBonusPct ?? 0;
-      // Exact copy from `src/ui/hud.ts:5334-5340`
-      const bonusChipText = opts.useCompactLabels
-        ? bonusPct > 0
-          ? `▲契+${String(bonusPct)}%`
-          : `▼契${String(bonusPct)}%`
-        : bonusPct > 0
-          ? `▲ 契修 +${String(bonusPct)}%`
-          : `▼ 契修 ${String(bonusPct)}%`;
+      const vmForHud: UiViewModel =
+        opts.bonusPctOverride === undefined
+          ? vm
+          : {
+              ...vm,
+              battle: {
+                ...vm.battle!,
+                binding: {
+                  ...binding,
+                  breakdown: {
+                    ...binding.breakdown,
+                    relicAffixBonusPct: bonusPct,
+                  },
+                },
+              },
+            };
+      const renderedChips = renderRealHudFactorChips(vmForHud, opts.useCompactLabels);
       const condMet = opts.conditionMet ?? binding.conditionMet;
       const fleeDisabled = opts.fleeDisabled ?? vm.battle!.canFlee === false;
 
@@ -1604,22 +1849,11 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
         querySelectorAll: (sel: string) =>
           sel === '.nc-relic-slot[data-relic-id]' ? relicSlotNodes : [],
       };
-      const factorChips: readonly MockDomNode[] = [
-        {
-          hidden: false,
-          textContent: `弱点 +${String(Math.round((bossFactors.breakdown?.weaknessBp ?? 0) / 100))}%`,
-          classList: mkClassList(['nc-factor-chip', 'nc-num']),
-        },
-        {
-          hidden: false,
-          textContent: bonusChipText,
-          classList: mkClassList([
-            'nc-factor-chip',
-            bonusPct > 0 ? 'nc-factor-chip--pos' : 'nc-factor-chip--neg',
-            'nc-num',
-          ]),
-        },
-      ];
+      const factorChips: readonly MockDomNode[] = renderedChips.map((chip) => ({
+        hidden: false,
+        textContent: chip.text,
+        classList: mkClassList(chip.classes),
+      }));
       const conditionPillEl: MockDomNode = {
         hidden: false,
         textContent: binding.bondConditionLabel ?? '',
@@ -1703,6 +1937,13 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
       const prevPerf = g.performance;
       const prevRaf = g.requestAnimationFrame;
       const prevPerfObs = g.PerformanceObserver;
+      const canvasCtor = g.CanvasRenderingContext2D as
+        | { prototype?: Record<string, unknown> }
+        | undefined;
+      const canvasProto = canvasCtor?.prototype;
+      const prevDrawImage = canvasProto?.drawImage;
+      const prevClearRect = canvasProto?.clearRect;
+      const prevFillRect = canvasProto?.fillRect;
       const fakeWin: Record<string, unknown> = {
         document: fakeDoc,
         performance: { now: () => 1000 },
@@ -1721,6 +1962,14 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
         const probe = fakeWin.__ncPlaytestProbe as { readonly readDom: () => DomSnapshot };
         return probe.readDom();
       } finally {
+        if (canvasProto !== undefined) {
+          if (prevDrawImage === undefined) delete canvasProto.drawImage;
+          else canvasProto.drawImage = prevDrawImage;
+          if (prevClearRect === undefined) delete canvasProto.clearRect;
+          else canvasProto.clearRect = prevClearRect;
+          if (prevFillRect === undefined) delete canvasProto.fillRect;
+          else canvasProto.fillRect = prevFillRect;
+        }
         if (prevWin === undefined) delete g.window;
         else g.window = prevWin;
         if (prevDoc === undefined) delete g.document;
@@ -1734,7 +1983,7 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
       }
     };
 
-    // (1) Standard HUD chip `▼ 契修 -13%` (`src/ui/hud.ts:5338-5340`)
+    // (1) Standard HUD chip `▼ 契修 -13%` rendered directly by live `mountHud` (`src/ui/hud.ts`)
     const domNormal = runProbeReadDom({ useCompactLabels: false });
     expect(domNormal.ready).toBe(true);
     expect(domNormal.floorBadgeText).toBe('第 1/5 层');
@@ -1754,7 +2003,7 @@ describe('[Guard #1][QA-R13-NitE] 3-layer sparse enemy target parity (liveAdapte
       }),
     ).toEqual([]);
 
-    // (2) Compact HUD chip `▼契-13%` (`src/ui/hud.ts:5334-5337`)
+    // (2) Compact HUD chip `▼契-13%` rendered directly by live `mountHud` (`src/ui/hud.ts`)
     const domCompact = runProbeReadDom({ useCompactLabels: true });
     expect(domCompact.bindingBonusPct).toBe(-13);
     expect(

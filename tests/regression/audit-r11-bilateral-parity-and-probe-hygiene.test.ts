@@ -102,11 +102,13 @@ import {
   clickSavePillAndBlur,
   resolveCampaignMeasuredHz,
   runWithPerfPaused,
+  settleRun2EmbarkAndVerify,
 } from '../../tools/playtest/campaign';
 import {
   auditPlaytestDocSyntax,
   collectCampaignHzSamples,
   collectSuiteHzSamples,
+  evaluatePlaythroughOutcomeFailures,
   formatFramePacingLine,
   formatPerfAttributionLines,
   formatPlaythroughIntegrityLine,
@@ -114,6 +116,7 @@ import {
   formatWalkBurstHeaderLine,
   hasConstituentLowHz,
   parseCliArgs,
+  validateCampaignCrossMotionBattleEntries,
 } from '../../tools/playtest/run';
 import {
   BattleUiMirror,
@@ -6148,5 +6151,293 @@ describe('Audit R11: Bilateral ExploreScene Parity, Zero-Reflow Polling, Embark 
     expect(resolveLeadEnemySpeciesId(undefined)).toBe('');
     expect(extractEnemySpeciesIds(sparseEnemies)).toEqual(['corrode_moss', 'echo_eave']);
     expect(extractEnemySpeciesIds(null)).toEqual([]);
+  });
+
+  it('R22-AuditFix (#22): validateCampaignCrossMotionBattleEntries multi-seed prefix preservation, boot-dominated LongTask symmetry, and post-resume drain PerformanceObserver race', async () => {
+    // (1) Finding #3 [P1] + 66b5a66a P2 #4: validateCampaignCrossMotionBattleEntries MUST NOT drop
+    // `motion=both (seed=N):` or `motion=both (unseeded):` errors when >=2 seeds appear in a campaign group!
+    const mkEntry = (entranceDurationMs: number, expectedTotalMs = 1020) => ({
+      battleIndex: 1,
+      segmentBattleIndex: 1,
+      floor: 1,
+      isBoss: false,
+      speciesId: 'corrode_moss',
+      expectedTotalMs,
+      expectedInputUnlockMs: expectedTotalMs,
+      hudVisibleMs: entranceDurationMs - 10,
+      entranceDurationMs,
+      frameCount: 30,
+      medianMs: 16.7,
+      effectiveHz: 60,
+      maxFrameMs: 17.2,
+      p95FrameMs: 17.0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.5,
+      framesOver20ms: 0,
+      framesOver33ms: 0,
+      framesOver50ms: 0,
+      longTasksCount: 0,
+      longTasksMaxMs: 0,
+    });
+    const multiSeedCampaignErrs = validateCampaignCrossMotionBattleEntries(
+      [
+        {
+          run1: {
+            seed: 42,
+            runLabel: 'c1-run1-normal',
+            motion: 'normal',
+            framePacing: { medianMs: 16.7, effectiveHz: 60 },
+            battleEntries: [mkEntry(1020)],
+          },
+          run2: null,
+        },
+        {
+          run1: {
+            seed: 42,
+            runLabel: 'c1-run1-ui',
+            motion: 'ui-reduced',
+            framePacing: { medianMs: 16.7, effectiveHz: 60 },
+            battleEntries: [mkEntry(720, 840)],
+          },
+          run2: null,
+        },
+        {
+          run1: {
+            seed: 101,
+            runLabel: 'c2-run1-normal',
+            motion: 'normal',
+            framePacing: { medianMs: 16.7, effectiveHz: 60 },
+            battleEntries: [mkEntry(1020)],
+          },
+          run2: null,
+        },
+        {
+          run1: {
+            seed: 101,
+            runLabel: 'c2-run1-ui',
+            motion: 'ui-reduced',
+            framePacing: { medianMs: 16.7, effectiveHz: 60 },
+            battleEntries: [mkEntry(1080, 840)],
+          },
+          run2: null,
+        },
+      ],
+      'both',
+    );
+    expect(
+      multiSeedCampaignErrs.some(
+        (e) => e.startsWith('motion=both (run1, seed=101):') && e.includes('ui-reduced'),
+      ),
+    ).toBe(true);
+
+    // (2) Finding #4a + Audit a7ef3e7f #4: unified isGameplayLongTask contract between
+    // PerformanceObserver and summarizeLongTasks — strictly pre-ready boot LongTask [1940, 1995]
+    // stays in boot with 0 attribution DOM reads, while boundary-spanning [1990, 2045] (extending
+    // past gameplayReadyTs=2000) classifies consistently as gameplay in both observer & summary!
+    let attrDomReads = 0;
+    probeEnv = installControlledProbeEnv({
+      querySelector: (sel: string) => {
+        if (sel === '.nc-floor-badge') {
+          attrDomReads += 1;
+          return { hidden: false, textContent: '第 1/5 层', closest: () => null };
+        }
+        return null;
+      },
+    });
+    probeEnv.advanceNow(1000); // now = 2000
+    await markGameplayReady(probeEnv.page); // gameplayReadyTs = 2000
+    probeEnv.tickRaf(0); // prevRafTs = 2000
+    attrDomReads = 0;
+    // Strictly pre-ready boot LongTask [1940, 1995] (ends before gameplayReadyTs=2000): boot & 0 DOM reads
+    probeEnv.emitLongTask(1940, 55, 'self');
+    expect(attrDomReads).toBe(0);
+    // Boundary-spanning LongTask [1990, 2045] (extends past gameplayReadyTs=2000): gameplay & attributed
+    probeEnv.emitLongTask(1990, 55, 'self');
+    expect(attrDomReads).toBeGreaterThan(0);
+    const bootSymTel = probeEnv.getTelemetry();
+    expect(bootSymTel.longTasks.bootCount).toBe(1);
+    expect(bootSymTel.longTasks.gameplayCount).toBe(1);
+    expect(bootSymTel.longTasks.gameplayEvents).toHaveLength(1);
+    expect(bootSymTel.longTasks.gameplayEvents![0]!.startTimeMs).toBe(1990);
+
+    // (3) Finding #4b [P1]: PerformanceObserver firing inside post-resume drain gap [resumeTs, ts1]
+    // MUST see live drain cap and NOT waste attributedGameplayLongTasks DOM reads on pause-dominated LongTask!
+    // Use raw resumePerfRecording() to stay strictly inside the pre-onRaf drain gap without triggering timeout recovery.
+    await resetPerfBuffers(probeEnv.page);
+    await markGameplayReady(probeEnv.page);
+    probeEnv.tickRaf(0); // prevRafTs = 2000
+    await pausePerfRecording(probeEnv.page); // pauseStart = 2000
+    probeEnv.advanceNow(20); // now = 2020
+    await probeEnv.page.evaluate('window.__ncPlaytestProbe.resumePerfRecording()'); // resumeTs = 2020, skipGameplayRafRemaining = 1 (before onRaf!)
+    probeEnv.advanceNow(16); // now = 2036 (within 24ms drain cap, before onRaf)
+    attrDomReads = 0;
+    // LongTask [2000, 2050] (50ms): paused [2000, 2020] is only 20ms (40% <= 50%),
+    // WITH live drain [2000, 2036] overlap is 36ms (72% > 50%) -> MUST be recognized as paused immediately (0 DOM reads)!
+    probeEnv.emitLongTask(2000, 50, 'self');
+    expect(attrDomReads).toBe(0);
+    // Even if getTelemetry() is called inside the pre-onRaf drain gap, summarizeLongTasks agrees (0 gameplayCount)
+    expect(probeEnv.getTelemetry().longTasks.gameplayCount).toBe(0);
+    // Now tick onRaf at 2036 to finalize pause window [2000, 2036]
+    probeEnv.tickRaf(0);
+    const drainTel = probeEnv.getTelemetry();
+    expect(drainTel.longTasks.gameplayCount).toBe(0);
+    probeEnv.restore();
+    probeEnv = null;
+
+    // (4) Finding #1 [P1]: evaluatePlaythroughOutcomeFailures MUST fail on battleChasePillLeaks > 0!
+    const cleanFp60: FramePacingSummary = {
+      totalFrames: 60,
+      medianMs: 16.67,
+      effectiveHz: 60,
+      maxFrameMs: 16.7,
+      p95Ms: 16.7,
+      p99Ms: 16.7,
+      over20ms: 0,
+      over33ms: 0,
+      over50ms: 0,
+      droppedFramesVsMedian: 0,
+      maxExcessOverMedianMs: 0.03,
+      bootFrames: 5,
+      bootMaxFrameMs: 16.7,
+    };
+    const cleanLt: LongTaskSummary = {
+      supported: true,
+      bootCount: 0,
+      bootMaxMs: 0,
+      gameplayCount: 0,
+      gameplayMaxMs: 0,
+      gameplayTotalMs: 0,
+      totalCount: 0,
+      maxDurationMs: 0,
+    };
+    const cleanOutcomeRun = {
+      runLabel: 'seed42-normal-run1',
+      errors: [],
+      desyncErrors: [],
+      battleChasePillLeaks: 0,
+      motionVerification: {
+        preset: 'normal' as const,
+        passed: true,
+        motionBtnText: '动画：完整',
+        motionBtnTitle: '',
+        motionAttr: 'full',
+        osReducedMedia: false,
+        notes: [],
+      },
+      outcome: 'victory' as const,
+      framePacing: cleanFp60,
+      longTasks: cleanLt,
+      resumeTimeoutCount: 0,
+    };
+    expect(
+      evaluatePlaythroughOutcomeFailures(cleanOutcomeRun, {
+        maxSteps: 1200,
+        requireCanonical60Hz: true,
+      }),
+    ).toEqual([]);
+    const leakyFailures = evaluatePlaythroughOutcomeFailures(
+      { ...cleanOutcomeRun, battleChasePillLeaks: 3 },
+      { maxSteps: 1200, requireCanonical60Hz: true },
+    );
+    expect(leakyFailures).toEqual(['seed42-normal-run1: 3 battle chase-pill leak(s)']);
+
+    // (5) Finding #2 [P1]: settleRun2EmbarkAndVerify runs 2 rAFs + settleMs STRICTLY BEFORE pausePerfRecording
+    // (preserving QA-R9-07 anti-blackout invariant) and pauses ONLY around pure harness readback!
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(300_000);
+      const order: string[] = [];
+      const embarkMockPage = {
+        waitAnimationFrame: async (): Promise<void> => {
+          order.push('raf');
+          vi.advanceTimersByTime(17);
+        },
+        evaluate: async (expr: string): Promise<unknown> => {
+          if (expr.includes('pausePerfRecording')) {
+            order.push('pause');
+            return 1;
+          }
+          if (expr.includes('resumePerfRecording')) {
+            order.push('resume');
+            return true;
+          }
+          return undefined;
+        },
+      } as unknown as CdpPage;
+
+      const settledPromise = settleRun2EmbarkAndVerify(
+        embarkMockPage,
+        true,
+        async () => {
+          order.push('verify');
+          vi.advanceTimersByTime(12);
+          return 'ok';
+        },
+        60,
+      );
+      await vi.advanceTimersByTimeAsync(59);
+      // 2 rAFs ran, 59ms of 60ms settle elapsed -> pausePerfRecording MUST NOT have fired yet!
+      expect(order).toEqual(['raf', 'raf']);
+      await vi.advanceTimersByTimeAsync(1);
+      const settledRes = await settledPromise;
+      expect(settledRes).toEqual({ result: 'ok', pausedMs: 12 });
+      expect(order).toEqual(['raf', 'raf', 'pause', 'verify', 'resume']);
+
+      // When embarkReady === false, skip unpaused rAF/settle and still pause+resume around verifyFn
+      order.length = 0;
+      const notReadyRes = await settleRun2EmbarkAndVerify(
+        embarkMockPage,
+        false,
+        async () => {
+          order.push('verify_not_ready');
+          vi.advanceTimersByTime(5);
+          return 'failed_embark';
+        },
+        60,
+      );
+      expect(notReadyRes).toEqual({ result: 'failed_embark', pausedMs: 5 });
+      expect(order).toEqual(['pause', 'verify_not_ready', 'resume']);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // (6) Finding #3 [P1] extra: single-seed keeps `motion=both (run2):` & mixed screenshotsEnabled fails!
+    const singleSeedRun2Errs = validateCampaignCrossMotionBattleEntries(
+      [
+        {
+          run1: null,
+          run2: {
+            seed: 42,
+            runLabel: 'c1-run2-normal',
+            motion: 'normal',
+            screenshotsEnabled: false,
+            framePacing: { medianMs: 16.7, effectiveHz: 60 },
+            battleEntries: [mkEntry(1020)],
+          },
+        },
+        {
+          run1: null,
+          run2: {
+            seed: 42,
+            runLabel: 'c1-run2-ui',
+            motion: 'ui-reduced',
+            screenshotsEnabled: true,
+            framePacing: { medianMs: 16.7, effectiveHz: 60 },
+            battleEntries: [mkEntry(1080, 840)],
+          },
+        },
+      ],
+      'both',
+    );
+    expect(
+      singleSeedRun2Errs.some(
+        (e) => e.startsWith('motion=both (run2):') && e.includes('mixed screenshotsEnabled'),
+      ),
+    ).toBe(true);
+    expect(
+      singleSeedRun2Errs.some(
+        (e) => e.startsWith('motion=both (run2):') && e.includes('ui-reduced'),
+      ),
+    ).toBe(true);
   });
 });
