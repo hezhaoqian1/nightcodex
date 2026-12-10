@@ -436,6 +436,27 @@ export function resolveIvoryAlpha(baseAlpha: number, opts: ElementalDrawOptions)
   return opts.reducedStimulus ? safeAlpha * REDUCED_STIMULUS_IVORY_FACTOR : safeAlpha;
 }
 
+function hasVfxElementDrawContext(ctx: unknown): ctx is CanvasRenderingContext2D {
+  if (!ctx || typeof ctx !== 'object') {
+    return false;
+  }
+  const c = ctx as Partial<CanvasRenderingContext2D>;
+  return (
+    typeof c.save === 'function' &&
+    typeof c.restore === 'function' &&
+    typeof c.translate === 'function' &&
+    typeof c.rotate === 'function' &&
+    typeof c.scale === 'function' &&
+    typeof c.beginPath === 'function' &&
+    typeof c.moveTo === 'function' &&
+    typeof c.lineTo === 'function' &&
+    typeof c.closePath === 'function' &&
+    typeof c.arc === 'function' &&
+    typeof c.stroke === 'function' &&
+    typeof c.fill === 'function'
+  );
+}
+
 export function traceDiamond(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -443,6 +464,19 @@ export function traceDiamond(
   halfW: number,
   halfH: number,
 ): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    typeof ctx.moveTo !== 'function' ||
+    typeof ctx.lineTo !== 'function' ||
+    typeof ctx.closePath !== 'function' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(halfW) ||
+    !Number.isFinite(halfH)
+  ) {
+    return;
+  }
   ctx.moveTo(cx, cy - halfH);
   ctx.lineTo(cx + halfW, cy);
   ctx.lineTo(cx, cy + halfH);
@@ -457,6 +491,19 @@ export function traceFourPointStar(
   outerR: number,
   innerR: number,
 ): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    typeof ctx.moveTo !== 'function' ||
+    typeof ctx.lineTo !== 'function' ||
+    typeof ctx.closePath !== 'function' ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(outerR) ||
+    !Number.isFinite(innerR)
+  ) {
+    return;
+  }
   ctx.moveTo(cx, cy - outerR);
   ctx.lineTo(cx + innerR, cy - innerR);
   ctx.lineTo(cx + outerR, cy);
@@ -475,8 +522,23 @@ export function traceLeafShape(
   fallbackHalfW: number,
   hasQuad: boolean,
 ): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    typeof ctx.moveTo !== 'function' ||
+    typeof ctx.closePath !== 'function' ||
+    !Number.isFinite(halfLen) ||
+    !Number.isFinite(curveHalfW) ||
+    !Number.isFinite(fallbackHalfW)
+  ) {
+    return;
+  }
+  const useQuad = hasQuad && typeof ctx.quadraticCurveTo === 'function';
+  if (!useQuad && typeof ctx.lineTo !== 'function') {
+    return;
+  }
   ctx.moveTo(-halfLen, 0);
-  if (hasQuad) {
+  if (useQuad) {
     ctx.quadraticCurveTo(0, -curveHalfW, halfLen, 0);
     ctx.quadraticCurveTo(0, curveHalfW, -halfLen, 0);
   } else {
@@ -497,9 +559,27 @@ export function traceWoodRibbon(
   amp: number,
   hasQuad: boolean,
 ): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    typeof ctx.beginPath !== 'function' ||
+    typeof ctx.moveTo !== 'function' ||
+    !Number.isFinite(tailX) ||
+    !Number.isFinite(headX) ||
+    !Number.isFinite(midX) ||
+    !Number.isFinite(c1x) ||
+    !Number.isFinite(c2x) ||
+    !Number.isFinite(amp)
+  ) {
+    return;
+  }
+  const useQuad = hasQuad && typeof ctx.quadraticCurveTo === 'function';
+  if (!useQuad && typeof ctx.lineTo !== 'function') {
+    return;
+  }
   ctx.beginPath();
   ctx.moveTo(tailX, 0);
-  if (hasQuad) {
+  if (useQuad) {
     ctx.quadraticCurveTo(c1x, -amp, midX, 0);
     ctx.quadraticCurveTo(c2x, amp, headX, 0);
   } else {
@@ -522,9 +602,31 @@ export function traceWoodVine(
   y2: number,
   hasQuad: boolean,
 ): void {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    typeof ctx.beginPath !== 'function' ||
+    typeof ctx.moveTo !== 'function' ||
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(cpx1) ||
+    !Number.isFinite(cpy1) ||
+    !Number.isFinite(mx) ||
+    !Number.isFinite(my) ||
+    !Number.isFinite(cpx2) ||
+    !Number.isFinite(cpy2) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2)
+  ) {
+    return;
+  }
+  const useQuad = hasQuad && typeof ctx.quadraticCurveTo === 'function';
+  if (!useQuad && typeof ctx.lineTo !== 'function') {
+    return;
+  }
   ctx.beginPath();
   ctx.moveTo(x0, y0);
-  if (hasQuad) {
+  if (useQuad) {
     ctx.quadraticCurveTo(cpx1, cpy1, mx, my);
     ctx.quadraticCurveTo(cpx2, cpy2, x2, y2);
   } else {
@@ -556,6 +658,15 @@ export function traceEllipseSafe(
     ctx.ellipse(cx, cy, safeRx, safeRy, 0, 0, Math.PI * 2);
     return;
   }
+  if (
+    typeof ctx.save !== 'function' ||
+    typeof ctx.restore !== 'function' ||
+    typeof ctx.translate !== 'function' ||
+    typeof ctx.scale !== 'function' ||
+    typeof ctx.arc !== 'function'
+  ) {
+    return;
+  }
   ctx.save();
   try {
     ctx.translate(cx, cy);
@@ -575,7 +686,7 @@ export function drawCastSigil(
   effect: ElementalEffectView,
   opts: ElementalDrawOptions,
 ): void {
-  if (!ctx || typeof ctx !== 'object' || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+  if (!hasVfxElementDrawContext(ctx) || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
     return;
   }
   const element = effect.element;
@@ -1038,7 +1149,7 @@ export function drawElementProjectile(
   effect: ElementalEffectView,
   opts: ElementalDrawOptions,
 ): void {
-  if (!ctx || typeof ctx !== 'object' || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+  if (!hasVfxElementDrawContext(ctx) || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
     return;
   }
   const element = effect.element;
@@ -1824,8 +1935,7 @@ export function drawFireStrike(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2007,8 +2117,7 @@ export function drawWaterStrike(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2175,8 +2284,7 @@ export function drawWoodStrike(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2303,8 +2411,7 @@ export function drawMetalStrike(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2443,8 +2550,7 @@ export function drawEarthStrike(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2616,8 +2722,7 @@ export function drawUltimateSealRing(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
@@ -2712,7 +2817,7 @@ export function drawElementResidue(
   effect: ElementalEffectView,
   opts: ElementalDrawOptions,
 ): void {
-  if (!ctx || typeof ctx !== 'object' || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
+  if (!hasVfxElementDrawContext(ctx) || !effect || typeof effect !== 'object' || !opts || typeof opts !== 'object') {
     return;
   }
   const element = effect.element;
@@ -3131,8 +3236,7 @@ export function drawAoeSweepEffect(
   opts: ElementalDrawOptions,
 ): void {
   if (
-    !ctx ||
-    typeof ctx !== 'object' ||
+    !hasVfxElementDrawContext(ctx) ||
     !effect ||
     typeof effect !== 'object' ||
     !opts ||
