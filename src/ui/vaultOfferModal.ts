@@ -76,19 +76,26 @@ export function resolveVaultDecisionAdvice(
     return '';
   }
   const safeNearby = safeInt(prompt.nearbyAlertableCount, 0, 0);
+  const cappedNearby = Math.min(MAX_DISPLAY_NEARBY, safeNearby);
   const hasHigh = prompt.hasUnownedHighTierRelic === true;
   const hasCommon = prompt.hasUnownedCommonRelic === true;
 
   if (!hasHigh && !hasCommon) {
-    return '提示：本库可选遗物已收齐，开启将改为全队回血；若当前满血可按 [0] 暂留待残血折返。';
+    if (safeNearby > 0) {
+      return `提示：遗物已收齐，[1] 全队回血充能惊动 ${cappedNearby} 处；[2] 零惊动主战回血，[0] 可暂留。`;
+    }
+    return '提示：遗物已收齐，[1] 全队回血充能、[2] 零敌意主战回血；满血可 [0] 暂留折返。';
+  }
+  if (!hasHigh && hasCommon) {
+    if (safeNearby > 0) {
+      return `提示：高阶遗物已齐，破印将惊动 ${cappedNearby} 处异兽；直接选 [2] 慎启偏匣零惊动零敌意取常品。`;
+    }
+    return '提示：高阶遗物已收齐，按 [2] 慎启偏匣即可零敌意取常品遗物，暂留不会关闭宝库。';
   }
   if (safeNearby > 0) {
-    return `提示：破印将惊动周边 ${Math.min(MAX_DISPLAY_NEARBY, safeNearby)} 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。`;
+    return `提示：破印将惊动周边 ${cappedNearby} 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。`;
   }
-  if (hasHigh) {
-    return '提示：周边暂无异兽会被惊动，此时按 [1] 破印夺珍可低风险直取高阶遗物！';
-  }
-  return '提示：周边暂无异兽会被惊动；按 [1] 或 [2] 皆可稳妥取宝，暂留不会关闭宝库。';
+  return '提示：周边暂无异兽会被惊动，此时按 [1] 破印夺珍可低风险直取高阶遗物！';
 }
 
 function buildPromptSignature(prompt: VaultPromptView, adviceText: string): string {

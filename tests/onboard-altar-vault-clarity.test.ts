@@ -420,7 +420,7 @@ const BASE_ALTAR_OFFER: AltarOfferModalView = {
     { name: '檐鸣兽', currentHp: 78, maxHp: 78, hpLoss: 15, hpAfter: 63 },
     { name: '苔蚀兽', currentHp: 80, maxHp: 80, hpLoss: 15, hpAfter: 65 },
   ],
-  blessingHeadline: '存活全队最大气血 +15% 且攻击 +2',
+  blessingHeadline: '存活全队最大气血 +15% 且攻击 +1',
   blessingDetail: '立契后立即按新增气血上限的一半回复气血。',
   fallbackNote: null,
 };
@@ -473,26 +473,28 @@ describe('W5 Altar Decision Clarity (src/ui/altarOfferModal.ts)', () => {
     );
     assertCleanAdviceCopy(vitalityAdvice, 'altar vitality_pact');
 
-    // 3. sight_pact
+    // 3. sight_pact (current-floor vision + full-floor nodes/traps reveal; never claims 2F carry-over)
     const sightAdvice = resolveAltarDecisionAdvice({
       ...BASE_ALTAR_OFFER,
       kind: 'sight_pact',
       anyClampedToOneHp: false,
     });
     expect(sightAdvice).toBe(
-      '提示：夜瞳血契可扩大地牢视野，深入第 2 层碑廊薄雾时尤为实用；按 [2] 可暂留稍后决定。',
+      '提示：夜瞳血契可扩大本层视野并显形全层节点与机关，适合探图初期；也可 [2] 暂留。',
     );
+    expect(sightAdvice).not.toContain('第 2 层');
     assertCleanAdviceCopy(sightAdvice, 'altar sight_pact');
 
-    // 4. charge_pact
+    // 4. charge_pact (immediate full charge + high-tier relic or ATK fallback; never claims passive charge speed)
     const chargeAdvice = resolveAltarDecisionAdvice({
       ...BASE_ALTAR_OFFER,
       kind: 'charge_pact',
       anyClampedToOneHp: false,
     });
     expect(chargeAdvice).toBe(
-      '提示：灵势血契让全队开战更快攒满充能，便于起手施放强技；血量偏紧可先按 [2] 暂留。',
+      '提示：灵势血契令全队即刻满充能并直获高阶遗物，若全拥有则改加攻击；血紧可 [2] 暂留。',
     );
+    expect(chargeAdvice).not.toContain('更快攒满');
     assertCleanAdviceCopy(chargeAdvice, 'altar charge_pact');
 
     // 5. unknown / malformed / prototype-key kind
@@ -686,25 +688,75 @@ describe('W5 Altar Decision Clarity (src/ui/altarOfferModal.ts)', () => {
 // =============================================================================
 
 describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
-  it('resolves all 4 decision advice branches accurately with <= 48 char clean copy, nearby capped at 99, and returns "" on non-object inputs', () => {
+  it('resolves all decision advice branches accurately across relic pools & nearby danger with <= 48 char clean copy, nearby capped at 99, and returns "" on non-object inputs', () => {
     // Malformed / non-object inputs return ''
     for (const bad of [null, undefined, [], 'vault', 42, true]) {
       expect(resolveVaultDecisionAdvice(bad as unknown as VaultPromptView)).toBe('');
     }
 
-    // 1. All relics exhausted (!hasHigh && !hasCommon), even if nearbyAlertableCount > 0
-    const exhaustedAdvice = resolveVaultDecisionAdvice({
+    // 1a. All relics exhausted (!hasHigh && !hasCommon) WITH nearbyAlertableCount > 0 — must warn about [1] alarm & distinguish [1] vs [2] heal scopes
+    const exhaustedDangerAdvice = resolveVaultDecisionAdvice({
       ...BASE_VAULT_PROMPT,
       hasUnownedHighTierRelic: false,
       hasUnownedCommonRelic: false,
       nearbyAlertableCount: 4,
     });
-    expect(exhaustedAdvice).toBe(
-      '提示：本库可选遗物已收齐，开启将改为全队回血；若当前满血可按 [0] 暂留待残血折返。',
+    expect(exhaustedDangerAdvice).toBe(
+      '提示：遗物已收齐，[1] 全队回血充能惊动 4 处；[2] 零惊动主战回血，[0] 可暂留。',
     );
-    assertCleanAdviceCopy(exhaustedAdvice, 'vault exhausted');
+    assertCleanAdviceCopy(exhaustedDangerAdvice, 'vault exhausted nearby=4');
 
-    // 2. safeNearby > 0 (with relics remaining) — normal count & capped at 99
+    const exhaustedCappedAdvice = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      hasUnownedHighTierRelic: false,
+      hasUnownedCommonRelic: false,
+      nearbyAlertableCount: 1e25,
+    });
+    expect(exhaustedCappedAdvice).toBe(
+      '提示：遗物已收齐，[1] 全队回血充能惊动 99 处；[2] 零惊动主战回血，[0] 可暂留。',
+    );
+    assertCleanAdviceCopy(exhaustedCappedAdvice, 'vault exhausted nearby=1e25 capped');
+
+    // 1b. All relics exhausted (!hasHigh && !hasCommon) with safeNearby === 0
+    for (const calmCount of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const exhaustedCalmAdvice = resolveVaultDecisionAdvice({
+        ...BASE_VAULT_PROMPT,
+        hasUnownedHighTierRelic: false,
+        hasUnownedCommonRelic: false,
+        nearbyAlertableCount: calmCount,
+      });
+      expect(exhaustedCalmAdvice).toBe(
+        '提示：遗物已收齐，[1] 全队回血充能、[2] 零敌意主战回血；满血可 [0] 暂留折返。',
+      );
+      assertCleanAdviceCopy(exhaustedCalmAdvice, `vault exhausted calm (${String(calmCount)})`);
+    }
+
+    // 2a. !hasHigh && hasCommon with safeNearby > 0 — [2] strictly dominates [1] (same common pool, 0 alert & 0 hostility)
+    const commonOnlyDangerAdvice = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      nearbyAlertableCount: 1e25,
+      hasUnownedHighTierRelic: false,
+      hasUnownedCommonRelic: true,
+    });
+    expect(commonOnlyDangerAdvice).toBe(
+      '提示：高阶遗物已齐，破印将惊动 99 处异兽；直接选 [2] 慎启偏匣零惊动零敌意取常品。',
+    );
+    assertCleanAdviceCopy(commonOnlyDangerAdvice, 'vault common-only nearby=1e25 capped');
+
+    // 2b. !hasHigh && hasCommon with safeNearby === 0 — steer directly to [2] (never recommend strictly dominated [1])
+    const safeCommonAdvice = resolveVaultDecisionAdvice({
+      ...BASE_VAULT_PROMPT,
+      nearbyAlertableCount: 0,
+      hasUnownedHighTierRelic: false,
+      hasUnownedCommonRelic: true,
+    });
+    expect(safeCommonAdvice).toBe(
+      '提示：高阶遗物已收齐，按 [2] 慎启偏匣即可零敌意取常品遗物，暂留不会关闭宝库。',
+    );
+    expect(safeCommonAdvice).not.toContain('[1]');
+    assertCleanAdviceCopy(safeCommonAdvice, 'vault calm common only');
+
+    // 3. hasHigh && safeNearby > 0 — normal count & capped at 99
     const dangerAdvice = resolveVaultDecisionAdvice({
       ...BASE_VAULT_PROMPT,
       nearbyAlertableCount: 3,
@@ -714,20 +766,20 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
     expect(dangerAdvice).toBe(
       '提示：破印将惊动周边 3 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。',
     );
-    assertCleanAdviceCopy(dangerAdvice, 'vault nearby=3');
+    assertCleanAdviceCopy(dangerAdvice, 'vault high nearby=3');
 
-    const cappedDangerAdvice = resolveVaultDecisionAdvice({
+    const cappedHighDangerAdvice = resolveVaultDecisionAdvice({
       ...BASE_VAULT_PROMPT,
       nearbyAlertableCount: 1e25,
-      hasUnownedHighTierRelic: false,
-      hasUnownedCommonRelic: true,
+      hasUnownedHighTierRelic: true,
+      hasUnownedCommonRelic: false,
     });
-    expect(cappedDangerAdvice).toBe(
+    expect(cappedHighDangerAdvice).toBe(
       '提示：破印将惊动周边 99 处异兽追击！若队内残血，建议选 [2] 慎启偏匣零惊动取遗物。',
     );
-    assertCleanAdviceCopy(cappedDangerAdvice, 'vault nearby=1e25 capped');
+    assertCleanAdviceCopy(cappedHighDangerAdvice, 'vault high nearby=1e25 capped');
 
-    // 3. safeNearby === 0 && hasHigh (including negative / NaN / Infinity sanitized to 0)
+    // 4. hasHigh && safeNearby === 0 (including negative / NaN / Infinity sanitized to 0)
     for (const calmCount of [0, -5, Number.NaN, Number.POSITIVE_INFINITY]) {
       const safeHighAdvice = resolveVaultDecisionAdvice({
         ...BASE_VAULT_PROMPT,
@@ -740,18 +792,6 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
       );
       assertCleanAdviceCopy(safeHighAdvice, `vault calm high (${String(calmCount)})`);
     }
-
-    // 4. safeNearby === 0 && !hasHigh && hasCommon
-    const safeCommonAdvice = resolveVaultDecisionAdvice({
-      ...BASE_VAULT_PROMPT,
-      nearbyAlertableCount: 0,
-      hasUnownedHighTierRelic: false,
-      hasUnownedCommonRelic: true,
-    });
-    expect(safeCommonAdvice).toBe(
-      '提示：周边暂无异兽会被惊动；按 [1] 或 [2] 皆可稳妥取宝，暂留不会关闭宝库。',
-    );
-    assertCleanAdviceCopy(safeCommonAdvice, 'vault calm common only');
   });
 
   it('mounts <p class="nc-vault-advice" hidden> with guarded inline tokens, live-updates across branches, keeps 0 DOM writes on unchanged update, and resets on update(null)/destroy', () => {
@@ -839,7 +879,7 @@ describe('W5 Vault Decision Clarity (src/ui/vaultOfferModal.ts)', () => {
         hasUnownedCommonRelic: false,
       });
       expect(adviceEl.hidden).toBe(false);
-      expect(adviceEl.textContent).toContain('可选遗物已收齐');
+      expect(adviceEl.textContent).toContain('遗物已收齐');
       modal.destroy();
       expect(modal.isOpen()).toBe(false);
       expect(adviceEl.hidden).toBe(true);
