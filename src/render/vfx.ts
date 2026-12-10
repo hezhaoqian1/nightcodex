@@ -2288,44 +2288,65 @@ export class BattleVfxDirector {
               existing.sourceId = effect.sourceId;
               existing.sourceX = effect.sourceX;
               existing.sourceY = effect.sourceY;
-              if (this.activeParticleCount > 0) {
-                for (let j = 0; j < this.particleCapacity; j++) {
-                  const p = this.particles[j];
-                  if (p === undefined || !p.active || p.ageMs >= 0) {
-                    continue;
-                  }
-                  const pRealAgeMs = p.syncDelayWithHitstop
-                    ? -this.projectRealDelayForUnfrozenMs(-p.ageMs)
-                    : p.ageMs;
-                  const pMatchesSupersededBeat =
-                    Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
-                    Math.abs(p.ageMs - prevRawAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
-                    Math.abs(pRealAgeMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
-                    Math.abs(pRealAgeMs - prevRealAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS;
-                  if (
-                    pMatchesSupersededBeat &&
-                    Math.abs(pRealAgeMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
-                  ) {
-                    p.suppressCoreFlare = true;
-                    if (p.color === WARM_IVORY_GLOW) {
-                      p.color =
-                        p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
-                          ? p.accentColor
-                          : PALETTE.amberPrimary;
+                if (this.activeParticleCount > 0) {
+                  for (let j = 0; j < this.particleCapacity; j++) {
+                    const p = this.particles[j];
+                    if (p === undefined || !p.active || p.ageMs >= 0) {
+                      continue;
                     }
-                    if (p.accentColor === WARM_IVORY_GLOW) {
-                      p.accentColor = PALETTE.amberPrimary;
-                    }
-                    if (p.alpha > 0.65) {
-                      p.alpha = 0.65;
+                    const pRealAgeMs = p.syncDelayWithHitstop
+                      ? -this.projectRealDelayForUnfrozenMs(-p.ageMs)
+                      : p.ageMs;
+                    const pMatchesSupersededBeat =
+                      Math.abs(p.ageMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                      Math.abs(p.ageMs - prevRawAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                      Math.abs(pRealAgeMs - prevAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS ||
+                      Math.abs(pRealAgeMs - prevRealAgeMs) <= UNIT_HIT_FLASH_SAME_BEAT_MS;
+                    if (
+                      pMatchesSupersededBeat &&
+                      Math.abs(pRealAgeMs - existing.ageMs) > UNIT_HIT_FLASH_SAME_BEAT_MS
+                    ) {
+                      p.suppressCoreFlare = true;
+                      if (p.color === WARM_IVORY_GLOW) {
+                        p.color =
+                          p.accentColor !== PALETTE.inkDeep && p.accentColor !== WARM_IVORY_GLOW
+                            ? p.accentColor
+                            : PALETTE.amberPrimary;
+                      }
+                      if (p.accentColor === WARM_IVORY_GLOW) {
+                        p.accentColor = PALETTE.amberPrimary;
+                      }
+                      if (p.alpha > 0.65) {
+                        p.alpha = 0.65;
+                      }
                     }
                   }
                 }
+              } else if (
+                existing.sourceId !== undefined &&
+                existing.sourceId !== null &&
+                effect.sourceId !== undefined &&
+                effect.sourceId !== null &&
+                existing.sourceId !== effect.sourceId
+              ) {
+                existing.sourceId = null;
+                existing.sourceX = effect.sourceX;
+                existing.sourceY = effect.sourceY;
+              }
+            } else {
+              existing.ageMs = candidateAgeMs;
+              if (
+                existing.sourceId !== undefined &&
+                existing.sourceId !== null &&
+                effect.sourceId !== undefined &&
+                effect.sourceId !== null &&
+                existing.sourceId !== effect.sourceId
+              ) {
+                existing.sourceId = null;
+                existing.sourceX = effect.sourceX;
+                existing.sourceY = effect.sourceY;
               }
             }
-          } else {
-            existing.ageMs = candidateAgeMs;
-          }
           if (prevAgeMs < 0 && existing.ageMs >= 0) {
             this.recordImpactFlashClock(trackedId, this.elapsedClockMs);
           }
@@ -4158,7 +4179,7 @@ export class BattleVfxDirector {
     const calm = rm || this.isReducedStimulus();
     const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
     const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
-    const deferReproject = !calm || !this.hasSyncedPendingImpactFlash();
+    const deferReproject = !calm || !this.hasSyncedPendingImpactFlash(bossUid);
 
     if (!rm) {
       this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay, deferReproject);
@@ -5219,7 +5240,7 @@ export class BattleVfxDirector {
       !isDisadvantage &&
       (isAdvantage || effectiveTier !== 'light');
     const shouldScheduleHitstop = !isMultiHitFollowUp && !isCalmMultiHit;
-    const deferReproject = emitImpactFlash || !this.hasSyncedPendingImpactFlash();
+    const deferReproject = emitImpactFlash || !this.hasSyncedPendingImpactFlash(event.targetId);
 
     if (shouldScheduleHitstop) {
       this.scheduleHitstop(hitstopMs, safeDelay, deferReproject);
@@ -5647,7 +5668,7 @@ export class BattleVfxDirector {
     const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
     const emitImpactFlash = !isMultiHitFollowUp && !isCalmMultiHit;
     const shouldScheduleHitstop = !isCalmMultiHit;
-    const deferReproject = emitImpactFlash || !this.hasSyncedPendingImpactFlash();
+    const deferReproject = emitImpactFlash || !this.hasSyncedPendingImpactFlash(event.targetId);
 
     if (shouldScheduleHitstop) {
       this.scheduleHitstop(VFX_TIMING_MS.hitstopCrit, safeDelay, deferReproject);
@@ -6189,7 +6210,7 @@ export class BattleVfxDirector {
     const startAge = safeDelay > 0 ? -safeDelay : 0;
     const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
     const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
-    const deferReproject = !this.reducedMotion || !this.hasSyncedPendingImpactFlash();
+    const deferReproject = !this.reducedMotion || !this.hasSyncedPendingImpactFlash(event.targetId);
     this.scheduleHitstop(VFX_TIMING_MS.hitstopBreak, safeDelay, deferReproject);
     this.addCameraShake(8, 240, rng, safeDelay);
 
@@ -6701,7 +6722,7 @@ export class BattleVfxDirector {
     const isHeavyEcho = echoNum === null || echoNum >= 10;
     const effectiveFlashDelay = this.resolveSyncedFlashDelayMs(safeDelay);
     const effectiveFlashStartAge = effectiveFlashDelay > 0 ? -effectiveFlashDelay : 0;
-    const deferReproject = !this.hasSyncedPendingImpactFlash();
+    const deferReproject = !this.hasSyncedPendingImpactFlash(event.targetId);
     this.scheduleHitstop(VFX_TIMING_MS.hitstopLight, safeDelay, deferReproject);
     this.addCameraShake(isHeavyEcho ? 2.8 : 1.8, isHeavyEcho ? 130 : 100, rng, safeDelay);
 
@@ -7976,7 +7997,7 @@ export class BattleVfxDirector {
     }
   }
 
-  private hasSyncedPendingImpactFlash(): boolean {
+  private hasSyncedPendingImpactFlash(targetId?: string | null): boolean {
     for (let i = 0; i < this.stageEffects.length; i++) {
       const effect = this.stageEffects[i];
       if (
@@ -7986,7 +8007,9 @@ export class BattleVfxDirector {
         effect.ageMs < 0 &&
         effect.syncDelayWithHitstop === true &&
         effect.rawDelayMs !== undefined &&
-        effect.rawDelayMs > TIME_EPSILON_MS
+        effect.rawDelayMs > TIME_EPSILON_MS &&
+        (targetId === undefined ||
+          (targetId !== null && effect.targetId !== null && effect.targetId === targetId))
       ) {
         return true;
       }

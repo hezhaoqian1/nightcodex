@@ -3027,4 +3027,140 @@ describe('Phase 1 Slice 1A — RedTeam a6685d44 [P1]: Intra-Beat Hitstop vs <3Hz
       'reprojectSyncedPendingFlashes must suppress ally_2 aoe_sweep after cross-caster pull-forward refreshed sourceId/coords',
     ).toBe(true);
   });
+
+  it('RedTeam b3e4af64 [P1-1]: prior heavy/crit(delayMs=20, foe_1) with pending impact_flash never kills same-frame t=0ms UnitHitFlash on foe_2/boss_1 for echo_discharge, light hit, or reducedStimulus boss_charge_interrupt', () => {
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+
+    // 1) heavy hit(delayMs=20, foe_1) + same-frame echo_discharge(delayMs=0, foe_2)
+    const echoDir = new BattleVfxDirector();
+    echoDir.trigger(
+      makeEvent({ id: 'b3e_p1_hv1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 36 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    echoDir.trigger(
+      makeEvent({ id: 'b3e_p1_echo2', kind: 'echo_discharge', sourceId: 'ally_2', targetId: 'foe_2', value: 18 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe2Pos,
+        element: 'wood',
+        delayMs: 0,
+      },
+    );
+    expect(
+      echoDir.getUnitTransform('foe_2').hitFlash,
+      'echo_discharge(0ms, foe_2) must retain t=0ms UnitHitFlash despite prior foe_1 heavy(20ms) impact_flash',
+    ).toBeGreaterThan(0);
+
+    // 2) crit(delayMs=20, foe_1) + same-frame neutral light hit(delayMs=0, foe_2)
+    const lightDir = new BattleVfxDirector();
+    lightDir.trigger(
+      makeEvent({ id: 'b3e_p1_cr1', kind: 'crit', sourceId: 'ally_1', targetId: 'foe_1', value: 75 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    lightDir.trigger(
+      makeEvent({ id: 'b3e_p1_lt2', kind: 'hit', sourceId: 'ally_2', targetId: 'foe_2', value: 14 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyBackSlots[0],
+        targetPos: foe2Pos,
+        element: 'earth',
+        skillTier: 'light',
+        delayMs: 0,
+      },
+    );
+    expect(
+      lightDir.getUnitTransform('foe_2').hitFlash,
+      'light hit(0ms, foe_2) must retain t=0ms UnitHitFlash despite prior foe_1 crit(20ms) impact_flash',
+    ).toBeGreaterThan(0);
+
+    // 3) reducedStimulus: heavy hit(delayMs=20, foe_1) + same-frame triggerBossChargeInterrupt(delayMs=0, boss_1)
+    const calmDir = new BattleVfxDirector();
+    calmDir.setReducedStimulus(true);
+    calmDir.trigger(
+      makeEvent({ id: 'b3e_p1_cm1', kind: 'hit', sourceId: 'ally_1', targetId: 'foe_1', value: 36 }),
+      {
+        sourcePos: BATTLE_STAGE_SLOTS.allyFront,
+        targetPos: foe1Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 20,
+      },
+    );
+    calmDir.triggerBossChargeInterrupt('boss_1', foe2Pos, 0);
+    expect(
+      calmDir.getUnitTransform('boss_1').hitFlash,
+      'reducedStimulus boss_charge_interrupt(0ms, boss_1) must retain t=0ms UnitHitFlash despite prior foe_1 impact_flash',
+    ).toBeGreaterThan(0);
+  });
+
+  it('RedTeam b3e4af64 [P2-1]: <=30ms cross-caster merge on targetless AoE clears stale sourceId so later hitstop suppresses new-caster aoe_sweep', () => {
+    const dir = new BattleVfxDirector();
+    const ally1Pos = BATTLE_STAGE_SLOTS.allyFront;
+    const ally2Pos = BATTLE_STAGE_SLOTS.allyBackSlots[0];
+    const ally3Pos = BATTLE_STAGE_SLOTS.allyBackSlots[1];
+    const foe1Pos = BATTLE_STAGE_SLOTS.foeFront;
+    const foe2Pos = BATTLE_STAGE_SLOTS.foeBackSlots[0];
+
+    // 1) ally_1 targetless AoE crit at delayMs=20
+    dir.trigger(
+      makeEvent({ id: 'b3e_p21_a1', kind: 'crit', sourceId: 'ally_1', targetId: null, value: 55 }),
+      {
+        sourcePos: ally1Pos,
+        targetPos: foe1Pos,
+        element: 'fire',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 20,
+      },
+    );
+    // 2) ally_2 targetless AoE crit at delayMs=30 (same-beat <=30ms merge into ally_1's impact_flash!)
+    dir.trigger(
+      makeEvent({ id: 'b3e_p21_a2', kind: 'crit', sourceId: 'ally_2', targetId: null, value: 65 }),
+      {
+        sourcePos: ally2Pos,
+        targetPos: foe1Pos,
+        element: 'water',
+        skillTier: 'heavy',
+        isAoe: true,
+        aoeTargetCount: 2,
+        aoeSpanPos: foe2Pos,
+        delayMs: 30,
+      },
+    );
+    // 3) ally_3 lands t=0ms crit on foe_2 injecting 75ms hitstop -> -20ms flash cannot shift to -95ms
+    dir.trigger(
+      makeEvent({ id: 'b3e_p21_a3', kind: 'crit', sourceId: 'ally_3', targetId: 'foe_2', value: 85 }),
+      {
+        sourcePos: ally3Pos,
+        targetPos: foe2Pos,
+        element: 'metal',
+        skillTier: 'heavy',
+        delayMs: 0,
+      },
+    );
+
+    const internals = getInternals(dir);
+    const ally2Sweep = internals.stageEffects.find(
+      (e) => e.kind === 'aoe_sweep' && (e as unknown as { sourceId?: string | null }).sourceId === 'ally_2',
+    );
+    expect(ally2Sweep, 'ally_2 targetless aoe_sweep should be present').toBeDefined();
+    expect(
+      ally2Sweep!.suppressCoreFlare,
+      '<=30ms cross-caster merge must clear conflicting sourceId so later hitstop suppresses ally_2 aoe_sweep',
+    ).toBe(true);
+  });
 });
