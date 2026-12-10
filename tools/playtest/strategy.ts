@@ -685,13 +685,100 @@ function evaluateBondConditionForEnemy(
   return false;
 }
 
+function isSameEnemy(
+  a: CreatureInstance | null | undefined,
+  b: CreatureInstance | null | undefined,
+): boolean {
+  return (
+    a != null &&
+    b != null &&
+    (a === b || (typeof a.uid === 'string' && a.uid.length > 0 && a.uid === b.uid))
+  );
+}
+
+function findPreviewEnemy(
+  stateEnemies: readonly (CreatureInstance | null | undefined)[],
+  preview: RunState,
+  enemy: CreatureInstance,
+  enemyIdx: number,
+): CreatureInstance | undefined {
+  const previewEnemies = preview.battle?.enemies;
+  if (!Array.isArray(previewEnemies)) {
+    return undefined;
+  }
+  if (typeof enemy.uid === 'string' && enemy.uid.length > 0) {
+    return previewEnemies.find((e) => e != null && e.uid === enemy.uid);
+  }
+  if (!Number.isInteger(enemyIdx) || enemyIdx < 0 || enemyIdx >= stateEnemies.length) {
+    return undefined;
+  }
+  // `step()` compacts sparse `battle.enemies` holes via `compactSparseEnemies`, shifting raw
+  // `enemyIdx` to its compacted non-null ordinal; preserve raw `enemyIdx` only if holes remain.
+  let compactedIdx = 0;
+  for (let i = 0; i < enemyIdx; i += 1) {
+    if (stateEnemies[i] != null) {
+      compactedIdx += 1;
+    }
+  }
+  let previewHasHoles = false;
+  for (let i = 0; i < previewEnemies.length; i += 1) {
+    if (previewEnemies[i] == null) {
+      previewHasHoles = true;
+      break;
+    }
+  }
+  const resolvedIdx = previewHasHoles ? enemyIdx : compactedIdx;
+  return resolvedIdx >= 0 && resolvedIdx < previewEnemies.length
+    ? previewEnemies[resolvedIdx]
+    : undefined;
+}
+
+function resolveDefaultPactTarget(battle: BattleState): CreatureInstance | null {
+  const battleEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
+  return (
+    (typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.length > 0
+      ? battleEnemies.find((e) => e != null && e.uid === battle.pactTargetUid && e.hp > 0)
+      : undefined) ??
+    battleEnemies.find((e) => e != null && e.hp > 0) ??
+    battleEnemies.find((e) => e != null) ??
+    null
+  );
+}
+
 /**
- * Mirrors `src/sim/boss/mechanics.ts:isBossPhaseLockedForPact` & `src/ui/liveAdapter.ts:11354`:
+ * Mirrors `src/ui/liveAdapter.ts:12494-12502` (`isBossEnemy`):
+ * prefers non-empty `bossState.bossUid`, else falls back to `isSameEnemy(firstValidEnemy, enemy)`.
+ */
+function isBossTargetEnemy(
+  battle: BattleState,
+  enemy: CreatureInstance | null | undefined,
+): boolean {
+  if (!battle.isBoss || enemy == null) {
+    return false;
+  }
+  const bossUid =
+    battle.bossState != null &&
+    typeof battle.bossState.bossUid === 'string' &&
+    battle.bossState.bossUid.length > 0
+      ? battle.bossState.bossUid
+      : null;
+  if (bossUid !== null) {
+    return enemy.uid === bossUid;
+  }
+  const battleEnemies = Array.isArray(battle.enemies) ? battle.enemies : [];
+  const firstValidEnemy = battleEnemies.find((e) => e != null) ?? null;
+  return isSameEnemy(firstValidEnemy, enemy);
+}
+
+/**
+ * Mirrors `src/sim/boss/mechanics.ts:isBossPhaseLockedForPact` & `src/ui/liveAdapter.ts:12519-12524`:
  * multi-phase bosses cannot be pacted before reaching their final phase.
  */
 function isBossPhaseLockedForTarget(battle: BattleState, enemy: CreatureInstance): boolean {
   return (
     battle.bossState != null &&
+    typeof battle.bossState.bossUid === 'string' &&
+    battle.bossState.bossUid.length > 0 &&
     battle.bossState.bossUid === enemy.uid &&
     battle.bossState.phase < battle.bossState.maxPhases
   );
@@ -723,14 +810,21 @@ function computeEffectivePactFactorsForTarget(state: RunState, targetIdx: number
   if (enemy == null) {
     return battle.pactFactors ?? createFallbackPactFactors(state);
   }
-  if (enemy.uid === battle.pactTargetUid && battle.pactFactors != null) {
+  // When `battle.pactTargetUid` is non-empty, require an exact UID match so stale/mismatched
+  // `pactTargetUid` forces fresh recomputation instead of reusing cached factors for another foe;
+  // when blank, separate Boss vs Escort by object-reference identity via `resolveDefaultPactTarget`.
+  const hasExplicitPactTargetUid =
+    typeof battle.pactTargetUid === 'string' && battle.pactTargetUid.length > 0;
+  const matchesCachedPactTarget = hasExplicitPactTargetUid
+    ? enemy.uid === battle.pactTargetUid
+    : isSameEnemy(enemy, resolveDefaultPactTarget(battle));
+  if (matchesCachedPactTarget && battle.pactFactors != null) {
     return isBossPhaseLockedForTarget(battle, enemy) && battle.pactFactors.conditionMet
       ? { ...battle.pactFactors, conditionMet: false }
       : battle.pactFactors;
   }
   const speciesDef = SPECIES_BY_ID.get(enemy.speciesId);
-  // Mirror `src/sim/battle/combat.ts:1720` (`isBossTargetEnemy`): first non-null enemy entry is boss.
-  const isTargetBoss = battle.isBoss && battleEnemies.find((e) => e != null)?.uid === enemy.uid;
+  const isTargetBoss = isBossTargetEnemy(battle, enemy);
   const baseBp =
     speciesDef?.basePactBp !== undefined && Number.isFinite(speciesDef.basePactBp)
       ? Math.max(0, Math.floor(speciesDef.basePactBp))
@@ -1071,7 +1165,7 @@ function findBenchPactSetupMember(
     // Real-sim lookahead: reject setup switches that leave the switched-in ally dead/critically chunked
     // OR accidentally KO the unbound pact target via on_enter damage passives (e.g., echo_chime).
     const switchedMember = resolveSwitchedPreviewMember(switchPreview, setupMembers, i);
-    const previewPactTarget = switchPreview.battle?.enemies.find((e) => e != null && e.uid === target.uid);
+    const previewPactTarget = findPreviewEnemy(setupEnemies, switchPreview, target, selectedTargetIndex);
     if (
       switchPreview.phase !== 'battle' ||
       switchedMember == null ||
@@ -1109,7 +1203,9 @@ function scoreBenchCandidate(
     // bench allies strictly rank below healthy uncountered alternatives.
     for (const foe of activeFoes) {
       const isPrimary =
-        targetUid !== undefined ? foe.uid === targetUid : foe.element === targetElement;
+        typeof targetUid === 'string' && targetUid.length > 0
+          ? foe.uid === targetUid
+          : foe.element === targetElement;
       if (getWuXingMatchup(foe.element, member.element) === 'advantage') {
         matchupScore -= 75;
       } else if (getWuXingMatchup(member.element, foe.element) === 'advantage') {
@@ -1657,7 +1753,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
       !usesBackAuto || backLivingIdx === selectedTargetIndex || slot.def?.target === 'enemy_all';
     if (hitsSelectedTarget) {
       const previewTarget =
-        target != null ? preview.battle?.enemies.find((e) => e != null && e.uid === target.uid) : undefined;
+        target != null ? findPreviewEnemy(enemies, preview, target, selectedTargetIndex) : undefined;
       const killsTarget =
         target != null &&
         (preview.phase !== 'battle' || previewTarget == null || previewTarget.hp <= 0);
@@ -2330,9 +2426,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         const setup = getSkillPactSetupInfo(def, active, effTarget);
 
         // Score weakness/calm pact setup whenever unbound foe has chanceBp < 6500 AND skill won't kill it.
-        const previewEffTarget = Array.isArray(preview.battle?.enemies)
-          ? preview.battle.enemies.find((e) => e != null && e.uid === effTarget.uid)
-          : undefined;
+        const previewEffTarget = findPreviewEnemy(enemies, preview, effTarget, effTargetIdx);
         const killsEffTarget =
           preview.phase !== 'battle' || previewEffTarget == null || previewEffTarget.hp <= 0;
         const effEnemyHostility = Math.max(0, effTarget.hostility ?? 0);
@@ -2398,11 +2492,7 @@ export function decideBattleAction(rawState: RunState, mirror: BattleUiMirror): 
         // On a low-pact-chance boss (`chanceBp < 3800`), never stall a guaranteed boss kill for weak
         // zero-damage pact setup (e.g. Phase-3 `f5_warden_brazier` re-arming +90 shield / 360-power AOE),
         // even when a back-row add keeps `preview.phase === 'battle'`.
-        const isEffBossTarget =
-          battle.isBoss &&
-          (typeof battle.bossState?.bossUid === 'string' && battle.bossState.bossUid.length > 0
-            ? effTarget.uid === battle.bossState.bossUid
-            : enemies.find((e) => e != null)?.uid === effTarget.uid);
+        const isEffBossTarget = isBossTargetEnemy(battle, effTarget);
         if (
           battle.isBoss &&
           killsEffTarget &&
@@ -4381,17 +4471,11 @@ export function verifyDomMatchesShadow(
           : undefined;
       const selectedLivingEnemy =
         selectedCandidate != null && selectedCandidate.hp > 0 ? selectedCandidate : null;
-      const defaultPactTarget =
-        (battle.pactTargetUid != null
-          ? shadowEnemies.find((e) => e != null && e.uid === battle.pactTargetUid && e.hp > 0)
-          : undefined) ??
-        shadowEnemies.find((e) => e != null && e.hp > 0) ??
-        shadowEnemies.find((e) => e != null) ??
-        null;
+      const defaultPactTarget = resolveDefaultPactTarget(battle);
       const rawPactTarget = selectedLivingEnemy ?? defaultPactTarget;
       const rawPactTargetIdx =
         rawPactTarget !== null
-          ? shadowEnemies.findIndex((e) => e != null && e.uid === rawPactTarget.uid)
+          ? shadowEnemies.findIndex((e) => isSameEnemy(e, rawPactTarget))
           : -1;
 
       if (rawPactTarget !== null && rawPactTargetIdx >= 0) {

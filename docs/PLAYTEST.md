@@ -1,7 +1,7 @@
 # 夜谱（Nightcodex）自动试玩、性能基线与真人体验报告
 
-> **主基准单 SHA**：`01ffb9d`（基于 `github/main @ f687beb` Batch 4G+4H + `dev-qa` R16-B `de16ad2`，工作区干净非 `-dirty`）  
-> **最新主干跟进校验**：`f4c7395`（Mega-Batch 4J，已合入 `de16ad2`）+ `8070e797`（R17-A）  
+> **主基准单 SHA（完整 10 种子 + GPU + 26 截图档）**：`01ffb9d`（基于 `github/main @ f687beb` Batch 4G+4H + `dev-qa` R16-B `de16ad2`，工作区干净非 `-dirty`）  
+> **最新主干跟进校验**：`github/main @ ba8cce10`（Batch 5J，含 `@mon-core [R89-1]` + `@mon-ui 3c5804ba` `hud.ts` 重排修复）与 `github/main @ c76765a9`（Batch 5L，含 `@mon-fx R26-2/R27-3` + `@mon-audio [R92-Play-1]`）+ `dev-qa` `22a93c5d`（R19-A）+ `R19-AuditFix`  
 > **测试环境**：`Chrome/158.0.8127.108` · `viewport=1280×720@1x` · 固定端口 `16788` · 内容包 **`84` 兽 / `180` 技 / `120` 遗物 / `96` 词条 / `150` 遭遇**（默认 11 模式全开）  
 > **口径隔离声明**：下表严格区分 **Clean 60Hz（`software-60hz`, `shots=OFF`）**、**Hardware GPU（`--gpu`, `hardware-gpu`）** 与 **视觉采样（`shots=ON`, `[SHOTS=ON / NON-COMPARABLE WITH CLEAN PERF]`）**，绝不跨口径混比。
 
@@ -9,20 +9,20 @@
 
 ## 1. 全仓质量门禁与自动化回归状态
 
-| 门禁项 | 实测命令 | 最新结果（`R17-B e0c85577` + `R18-AuditFix`） |
+| 门禁项 | 实测命令 | 最新结果（`main @ c76765a9` + `R19-A 22a93c5d` + `R19-AuditFix`） |
 |---|---|---|
 | TypeScript 静态检查 | `npx tsc --noEmit` | **EXIT 0**（0 报错） |
-| 生产构建 | `npm run build`（`vite build`） | **PASS**（`306ms` on `e0c85577` / `810ms` on `8070e797`，10 无环业务分包 0 告警） |
-| 引擎 ↔ 模拟器锁步 | `npm run parity -- --strict` | **EXIT 0**（`493/493 PASS 684b82708e4eb98d` + `7/7 ZERO-DIFF 253a4a01b3122e4e`） |
-| 全量单测套件 | `npx vitest run --maxWorkers=2 --exclude tests/balance-sim.test.ts` + `f4c7395` 零差异全量基线 `balance-sim 62/62` | **`393/393` 文件 `4,654/4,654 PASS`**（非 `balance-sim` `392/392 = 4,592/4,592` + `f4c7395` 零差异 `balance-sim 62/62`） |
-| QA 回归守护套件 | `npx vitest run --maxWorkers=2 tests/regression/` | **`15/15` 文件 `170/170 PASS`**（含本报告全部命令与截图自动校验守护 Test #17 及 R18-AuditFix 守护 Test #18） |
+| 生产构建 | `npm run build`（`vite build`） | **PASS**（`259ms`，10 无环业务分包 0 告警） |
+| 引擎 ↔ 模拟器锁步 | `npm run parity -- --strict` | **EXIT 0**（`493/493 PASS 16600d11f8f4c962` + `7/7 ZERO-DIFF 253a4a01b3122e4e`） |
+| 全量单测套件 | `npx vitest run --maxWorkers=1 --exclude tests/balance-sim.test.ts` + `26b618d2` 零差异全量基线 `balance-sim 64/64` | **`449/449` 文件 `5,193/5,193 PASS`**（非 `balance-sim` `448/448 = 5,129/5,129` + `26b618d2` 零差异 `balance-sim 64/64`） |
+| QA 回归守护套件 | `npx vitest run --maxWorkers=2 tests/regression/` | **`16/16` 文件 `180/180 PASS`**（含 `closed-bugs-r18-batch4k-parity.test.ts` 9 项跨层/防篡改/据点 F5 守护，以及 `audit-r11` Test #17–#19 命令/PNG/归因/1Hz 钳位守护） |
 | Node v26 原生入口 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --help` | **EXIT 0**（零类型擦除报错） |
 
 ---
 
 ## 2. Clean 60Hz（`software-60hz`, `shots=OFF`）单 SHA `01ffb9d` 性能与稳定性总表
 
-单 SHA `01ffb9d` 合计实跑 **`17` 局 Clean 60Hz（`shots=OFF`，`50,113` 帧）**：**`0` 控制台/运行时报错、`0` Shadow↔DOM 失步、`0` `final-dom` 不可滚动硬性 UI 溢出（Clean 60Hz 刻意仅在冻结遥测后的 `final-dom` 采样 `layoutCheckpoints=1(final-dom only)` 以杜绝中段强制同步重排污染；中段多阶段 `.nc-topbar`/弹窗布局巡检由 `V1–V2 (shots=ON)` 覆盖，硬性溢出均为 `0`，可滚动共鸣条右缘视觉裁切详见 §6）、`0` 缺失 `bossState` 的首领战**；其中 `16/17` 局严格零超 50ms 帧且零 LongTask，唯 `seed=256` 在 3F→4F 稳定复现 `1` 次 `54–66ms` LongTask（详见 §5）。
+单 SHA `01ffb9d` 合计实跑 **`17` 局 Clean 60Hz（`shots=OFF`，`50,113` 帧）**：**`0` 控制台/运行时报错、`0` Shadow↔DOM 失步、`0` `final-dom` 不可滚动硬性 UI 溢出（`shots=OFF` 仅在冻结遥测后的 `final-dom` 做布局检查以杜绝中段强制同步重排污染；自 `R18-AuditFix (d829eba2)` 起由 `uiLayoutCheckpointsSampled` 字段与报告行 `layoutCheckpoints=1(final-dom only)` 显式打印该采样口径，历史 `01ffb9d` JSON 尚未包含此字段；中段多阶段 `.nc-topbar`/弹窗布局巡检由 `V1–V2 (shots=ON)` 覆盖，硬性溢出均为 `0`，可滚动共鸣条右缘视觉裁切详见 §6）、`0` 缺失 `bossState` 的首领战**；其中 `16/17` 局严格零超 50ms 帧且零 LongTask，唯 `seed=256` 在 3F→4F 稳定复现 `1` 次 `54–66ms` LongTask（详见 §5）。
 
 | 矩阵项 | 范围与模式 | 局数 / 帧数 | 结论 | `median` / `p95` / `p99` | `maxFrameMs` / `>50ms` | 入战 `maxFrameMs` | `gameplayLT` | 报错 / 失步 / 溢出 |
 |---|---|---:|---|---|---|---|---|---|
@@ -41,9 +41,14 @@
 | `--campaign` Run 2 `maxFrameMs` / `>50ms` / `LT` | `33.4ms` / `0` / `0` | `50.0ms` / `0` / `0` | **`33.4ms` / `0` / `0`** | **`33.4ms` / `0` / `0`**（`reloadPause=230ms`） |
 | `seed=42` 动画双模式一致（`normal` vs `os-reduced` vs `ui-reduced`） | 一致 | — | — | **4/4 比特一致**（`hash=dcb05f39ee`, `dom=c6a0cda0`）；`ui-reduced` 提速 **39%**（`50.6s` vs `83.3s`） |
 
-- **后续主干抽检补充（`f4c7395 + R17-A`，提交前实测 `gitSha=3a1d334d-dirty`，与上方 5F 单 SHA 表严格分列）**：
-  - `seed=42` **F1→F2 局部抽检（`77` 步）**：`5/5` 战全绿、`hash=2ac4388ffd`、`maxFrameMs=33.3–33.4ms / >50ms=0 / gameplayLT=0`（入战 `16.8–33.3ms`）。
-  - `--campaign --floors=5` Run 2 复核：`4,329` 帧、`p99=16.8ms / maxFrameMs=50.0ms / >50ms=0 / gameplayLT=0`。
+- **后续主干实机复核（与上方 `01ffb9d` 单 SHA 表严格分列，均保留精确 SHA 溯源）**：
+  - **`f4c7395 + R17-A`（`gitSha=3a1d334d-dirty`）**：`seed=42` F1→F2 局部抽检（`77` 步）`5/5` 战全绿、`max=33.3–33.4ms / >50ms=0 / LT=0`；`--campaign --floors=5` Run 2 `4,329` 帧 `p99=16.8ms / max=50.0ms / >50ms=0 / LT=0`。
+  - **`main @ ba8cce10`（Batch 5J，含 `@mon-core [R89-1]` + `@mon-ui 3c5804ba` `hud.ts` 重排修复，加挂 R19-A 探针 `ba8cce10-dirty`）**：
+    - `--campaign --floors=5`：**`PASS (EXIT=0, wall=87.6s)`** — Run 1 `1F gameover` `343` 帧 `max=33.3ms / 0 LT`；Run 2 **5F 通关**（`650` 步、`20/21` 战、`11/17` 结契、`21` 遗物、`4,531` 帧）`p99=16.8ms / >20ms=22 / >33ms=15 / >50ms=0 (max=50.0ms) / bMax=33.4ms / 0 LT / 0 报错`；
+    - `seed=42 --floors=5 --verify-determinism`：**`PASS (EXIT=0)`** — 双跑 5F 通关（`577` 步、`23/23` 战、`19/33` 结契、`18` 遗物、`hash=253716c0e692...` 比特一致，共 `10,005` 帧）双双 `p99=16.8ms / >50ms=0 (49.9–50.0ms) / bMax=33.4ms / 0 LT`（正式闭环此前 `d59485da` 引入的 `[QA-Perf-d59485da-F5][P1]` 5F 掉帧长任务回归）。
+  - **`main @ c76765a9`（Batch 5L，含 `@mon-fx R26-2/R27-3` + `@mon-audio [R92-Play-1]`，加挂 R19-A 探针 `c76765a9-dirty`）**：
+    - `seed=42 --floors=5 --stop-after-floors=3 --motion=both`：**`3/3 PASS (EXIT=0)`** — `normal` / `os-reduced` / `ui-reduced` 三动画模式 F1→F4（`321` 步、`13/13` 战）结果 **100% 比特一致**（`hash=3cf083690896 / dom=043e77e9`），均 `p99=16.8ms / max=33.4ms / >50ms=0 / bMax<=33.4ms / 0 LT`（`ui-reduced` `>33ms` 仅 `3` 帧）；
+    - `seed=256 --floors=5 --stop-after-floors=3`：**`FAIL`** — R19-A 零回流归因精准锁定 `longTaskAttribution: [55ms @ F4 step=217 screen=explore key=Enter+0ms whisper="#276 已下探至 4F · 1只复苏、2只回血"]` 与 `slowFrameAttribution: [66.7ms @ F4 step=217 screen=explore key=Enter+4.6ms]`（`@mon-core` 已认领并正延后换层 `prewarmFloorAssets()`）。
 
 ---
 
@@ -93,24 +98,27 @@
 
 | 编号 | 级别 | 责任组 | 现象与实测证据 | 精确复现命令 |
 |---|---|---|---|---|
-| **`[QA-Perf-seed256-F3F4]`** | **P1** | `@mon-perf` `@mon-art` `@mon-world` | `seed=256` 在 `01ffb9d` 与最新 `f4c7395` 上 **6/6 必现** `1` 次 `54–66ms` 游玩 LongTask + `66.7–83.3ms` 掉帧，全部 18 场 `battleEntry` 均 `<= 33.4ms`。二分定位：**`--stop-after-floors=1` 与 `=2` 均 `0` LongTask，只要进入 `--stop-after-floors=3`（3F→4F 区间）立即 100% 触发**（`58ms` LT / `66.7ms` 帧 on `f4c7395`）。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=256 --floors=5 --stop-after-floors=3 --port=16788` |
+| **`[QA-Perf-seed256-F3F4]`（`@mon-core` 已认领修复中）** | **P1** | `@mon-core` `@mon-perf` `@mon-art` `@mon-world` | `seed=256` 从 `01ffb9d` 到 `c76765a9` **13/13 必现** `1` 次 `51–66ms` 游玩 LongTask + `50.1–83.3ms` 掉帧（全部 `battleEntry <= 33.4ms`）。R19-A 零回流归因一枪锁定精确现场：`[55ms @ F4 step=217 screen=explore key=Enter+0ms whisper="#276 已下探至 4F · 1只复苏、2只回血"]`，系按 `Enter` 踏楼梯下探 4F 单帧同步换层耗时；`@mon-core` 已认领将 `prewarmFloorAssets()` 延后至 post-render rAF。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=256 --floors=5 --stop-after-floors=3 --port=16788` |
 | **`[QA-Visual-F5BossBanner]`** | **P2** | `@mon-boss` `@mon-ui` | 人工目检 `campaign-run2-boss-battle-f5.png`（`f5_abyss_fume`）与 `seed1337-normal-run1-boss-battle-f5.png`（`f5_warden_brazier`）：第 1 回合可操作瞬间，`镇守遭遇 · 第 1 回合` 标题牌与 `第5层·双瘴渊主 / 镇渊古炉` 机制横幅直接横压在首领（与我方主战下缘）剪影正中，遮挡约 40–50% 首领本体。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seed=1337 --floors=5 --screenshots=../.tmp/repro-f5-banner --port=16788` |
 | **`[QA-Perf-GPU-ColdBattle]`** | **P2** | `@mon-perf` `@mon-art` | `--gpu` 60Hz 模式下 `gameplayLongTasks = 0`、`p99=17.1ms`，但全局出现 **`6` 帧 `>50ms`**：含冷入战 `3` 帧（第 1 战 `seal_ink` `166.9ms` ×`2`、第 3 战 `echo_eave` `150.3ms` ×`1`）以及非入战阶段 `3` 帧 `>50ms`（第 4–23 战稳态入战 `<= 33.4ms`）。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --gpu --seed=42 --floors=5 --port=16788` |
 | **`[QA-Balance-F1-SealSlip]`** | **FYI** | `@mon-balance` `@mon-content` | `M4` 10 种子中全部 `2/2` 例 1F 阵亡（`seed=512` 6t、`seed=4096` 13t）均倒在第 3 战 0 遗物时的 1F 精英 `echo_knell + seal_slip`（紧随 `dev-balance f2e691f` P0-1 加强印记族普攻之后），供持续观察 1F 精英锐度。 | `node --import ./tools/balance/ts-loader.mjs tools/playtest/run.ts --seeds=512,4096 --floors=5 --port=16788` |
-| **`[QA-R13-NitE]`（持续盯防）** | **P2** | `@mon-ui` | `src/ui/liveAdapter.ts:12274` 仍写 `const isTargetBoss = battle.isBoss && rawPactTargetIdx === 0;`（`@mon-ui` 已排入 `R67-Batch-A` 待合 `main`）。 | 详见 `tests/regression/audit-r11-bilateral-parity-and-probe-hygiene.test.ts` |
+
+> **近期已闭环并加挂守护测试的问题单**：
+> - ✅ **`[QA-Perf-d59485da-F5][P1]`**（5F 掉帧长任务回归）：经单提交实机二分锁定 `d59485da`，已由 `@mon-core [R89-1]` + `@mon-ui 3c5804ba` 闭环，并于 `ba8cce10` 实测 `--campaign` 与 `seed=42` 5F ×2 双双 `>50ms=0 / 0 LT` 全绿通过。
+> - ✅ **`[QA-R13-NitE][P2]`**（稀疏敌阵 Boss 判定）：`src/ui/liveAdapter.ts:12489-12502, 12557` 已改用 `isBossEnemy`/`isSameEnemy` 修复并合入主线，由 `tests/regression/closed-bugs-r18-batch4k-parity.test.ts` 三层守护；`tools/playtest/strategy.ts` 空 UID / 非首格 `bossUid` 同源对齐亦于 `R19-AuditFix` 补齐。
 
 ---
 
-## 6. 真人视角体验报告（结合 `01ffb9d` 实屏目检与 `f4c7395` 据点整夜实玩）
+## 6. 真人视角体验报告（结合 `01ffb9d` 实屏目检与 `ba8cce10`/`c76765a9` 据点整夜实玩）
 
 - **最好玩的一下**：
-  1. **2F–5F 探索质感与下楼回血提示质变**（见 `tools/playtest/screens/campaign-run2-floor-2.png`、`campaign-run2-floor-4.png`、`campaign-run2-floor-5.png`、`seed1337-normal-run1-tide-surge.png`）：两段式柔边迷雾 + 2.5D 墙体投影 + 北墙灯盏暖光池让每层地牢有了清晰的空间纵深；下楼时左上角立即弹出 `#666 已下探至 5F（镇庭首领层）· 1只复苏、1只回血`，右键取消自动寻路彻底不再弹浏览器原生菜单，操控与反馈极其顺手。
-  2. **据点 → 换阵 → 深潜 5F → 凯旋/败北结算的正反馈闭环**（见 `campaign-basecamp-configured.png`、`campaign-run2-settlement.png`、`seed42-normal-run1-final.png`）：从据点 0 封卡快速把 `烛烬兽` 换成 `碑印兽`，带着新阵容一路凑齐 20 件遗物 7 组共鸣打到 5F 镇守首领，哪怕止步 5F 也能在结算卡一眼看到 `已结契 5/84 → 16/84 (+11)` 与 8 项据点新解锁，下一夜想立刻再开一局。
+  1. **2F–5F 探索质感与下楼回血提示质变**（见 `tools/playtest/screens/campaign-run2-floor-2.png`、`campaign-run2-floor-4.png`、`campaign-run2-floor-5.png`、`seed1337-normal-run1-tide-surge.png`）：两段式柔边迷雾 + 2.5D 墙体投影 + 北墙灯盏暖光池让每层地牢有了清晰的空间纵深；下楼时左上角立即弹出 `#666 已下探至 5F（镇庭首领层）· 1只复苏、1只回血`，右键取消自动寻路彻底不再弹浏览器原生菜单，操控与反馈极其顺手；配合 `ba8cce10` 全线落地的 5F 零长任务 / 零超 50ms 帧表现（`>33ms` 较 `9bd84cff` 降 **59%**），整夜下潜流畅度明显优于上一代基线。
+  2. **据点 → 换阵 → 深潜 5F → 凯旋/败北结算的正反馈闭环**（见 `campaign-basecamp-configured.png`、`campaign-run2-settlement.png`、`seed42-normal-run1-final.png`）：从据点 0 封卡快速把 `烛烬兽` 换成 `碑印兽`，带着新阵容一路凑齐 20 件遗物 7 组共鸣打到 5F 镇守首领，哪怕止步 5F 也能在结算卡一眼看到 `已结契 5/84 → 16/84 (+11)` 与 8 项据点新解锁，下一夜想立刻再开一局；`ba8cce10` 合入的 `@mon-core [R90-Play-2]` 亦根治了同回合破盾盖掉结契/打断播报的问题。
 - **最烦的一下**：
-  1. **5F 首领开战横幅盖脸**（见 `campaign-run2-boss-battle-f5.png` & `seed1337-normal-run1-boss-battle-f5.png`）：好不容易打到 5 层见到压轴镇守「瘴蚀兽 / 炉烬兽」，第一眼却被居中的大标题框和机制说明框遮掉半张脸，削弱了首领登场的威压感。
+  1. **5F 首领开战横幅盖脸**（见 `campaign-run2-boss-battle-f5.png` & `seed1337-normal-run1-boss-battle-f5.png`）：好不容易打到 5 层见到压轴镇守「瘴蚀兽 / 炉烬兽」，第一眼却被居中的大标题框和机制说明框遮掉半张脸，削弱了首领登场的威压感（在最新主干中仍待 `@mon-boss`/`@mon-ui` 接单）。
   2. **20 件遗物满共鸣时底栏右侧共鸣条被裁切**：5+ 组极鸣徽章横向溢出时第 5 枚 `刻印 4件·极...` 紧贴右缘截断，虽可横向滚动但静态一眼不容易察觉还能滚。
 - **看不懂 / 易误导的地方**：
-  1. **双敌战主战/替补克制徽章与后排五行歧义**（在 `campaign-run2-boss-battle-f5.png` 实屏复现 `@mon-core [R85-Play-2]`）：当前锁定前排火行首领「瘴蚀兽」，我方火行主战 `[1] 朱印兽` 却亮 `遭克 ▼`、土行替补 `[2] 窑烬兽` 亮 `克敌 ▲`，全是因为后排「渊蚀兽」是水行但后排迷你卡没有文字五行标注，玩家第一反应会以为克制表算错了。
+  1. **双敌战主战/替补克制徽章与后排五行歧义（历史 `01ffb9d` 现象，后续主干 `eda2f0f9` 已实屏验证修复）**：在历史截图 `campaign-run2-boss-battle-f5.png` 中后排迷你卡缺文字五行标注导致克制徽章看似反常；后续 `@mon-ui eda2f0f9` 已补上明确水系标注 `💧水 ▶ 前锋 8伤` 并移除误报 `克敌 ▲`。
   2. **结契分解芯片 `▼ 契 -13%` / `▼ 契 -36%`**：简写过短，初见玩家需要悬停才能明白是遗物/词条的结契修正代价。
 
 ---
