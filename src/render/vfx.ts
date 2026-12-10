@@ -4865,12 +4865,13 @@ export class BattleVfxDirector {
         slot.vy = Math.sin(bounceAngle) * speed;
         slot.ay = 60;
         slot.drag = 5.0;
-        slot.size = (2.8 + rng() * 1.8) * absorbScale;
+        slot.size = Math.max(3.0, (3.4 + rng() * 2.0) * absorbScale);
         slot.angle = bounceAngle;
         slot.spin = 0;
-        slot.color = i % 2 === 0 ? PALETTE.elWater : PALETTE.jadeBright;
+        slot.color =
+          i === 0 ? PALETTE.amberBright : i % 2 === 1 ? PALETTE.jadeBright : PALETTE.elWater;
         slot.accentColor = PALETTE.inkDeep;
-        slot.alpha = 0.88;
+        slot.alpha = 0.92;
         slot.freezeDuringHitstop = true;
         slot.suppressCoreFlare = true;
       }
@@ -11051,24 +11052,43 @@ export class BattleVfxDirector {
   }
 
   private drawShieldAbsorb(ctx: CanvasRenderingContext2D, effect: StageEffect): void {
+    if (
+      !Number.isFinite(effect.x) ||
+      !Number.isFinite(effect.y) ||
+      !Number.isFinite(effect.ageMs) ||
+      effect.ageMs < 0 ||
+      !Number.isFinite(effect.durationMs) ||
+      effect.durationMs <= 0 ||
+      !Number.isFinite(effect.scale) ||
+      effect.scale <= 0
+    ) {
+      return;
+    }
+
     const t = clamp(effect.ageMs / effect.durationMs, 0, 1);
     const rm = this.reducedMotion;
     const rs = !rm && this.isReducedStimulus();
     const alphaScale = rm ? 0.52 : rs ? 0.72 : 1;
     const rawAlpha = t < 0.16 ? 0.45 + 0.55 * (t / 0.16) : 1 - easeInOutQuad((t - 0.16) / 0.84);
     const alpha = rawAlpha * alphaScale;
-    if (alpha <= 0.01) return;
+    if (!Number.isFinite(alpha) || alpha <= 0.01) return;
 
     const backRow = effect.isBackRow ?? isBackRowX(effect.x);
     const maxHexR = backRow ? 46 : 64;
+    const maxOuterR = maxHexR + 10;
     const s = effect.scale;
     const e = rm || rs ? 0.48 : easeOutCubic(t);
     const hexR = Math.min(maxHexR, (30 + 22 * e) * s);
-    const arcR = Math.min(maxHexR + 6, (34 + 18 * e) * s);
+    const arcR = Math.min(maxHexR + 4, (34 + 18 * e) * s);
+    const facingAngle = Number.isFinite(effect.angle) ? effect.angle : 0;
+    const widthDecay = rs ? 0.82 : 1 - t * 0.45;
+    const innerWidthDecay = rs ? 0.82 : 1 - t * 0.4;
 
+    const baseAlpha = readBaseAlpha(ctx);
     ctx.save();
     try {
       ctx.translate(effect.x, effect.y);
+      ctx.globalAlpha = clamp(baseAlpha * alpha, 0, 1);
 
       // 1. Concentric hexagonal jade shield ripple (flat-top hex matching statusAura shield)
       ctx.beginPath();
@@ -11084,46 +11104,97 @@ export class BattleVfxDirector {
       }
       ctx.closePath();
       if (!rm && !rs) {
-        ctx.fillStyle = withAlpha(effect.color, alpha * 0.08);
+        ctx.fillStyle = withAlpha(effect.color, 0.08);
         ctx.fill();
       }
-      ctx.strokeStyle = withAlpha(effect.color, alpha * 0.86);
-      ctx.lineWidth = Math.max(1.1, (rm ? 1.5 : 2.2) * (1 - t * 0.45));
+      const hexLineWidth = Math.max(1.1, (rm ? 1.5 : 2.2) * widthDecay);
       ctx.lineJoin = 'round';
+      if (!rm) {
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.84);
+        ctx.lineWidth = hexLineWidth + 1.8;
+        ctx.stroke();
+      }
+      ctx.strokeStyle = withAlpha(effect.color, 0.88);
+      ctx.lineWidth = hexLineWidth;
       ctx.stroke();
 
-      // 2. Directional facing deflection shield arc & rebounding chevron ticks toward attacker
-      ctx.rotate(effect.angle);
+      // 2. Directional facing deflection shield arcs toward attacker (strictly last two ctx.arc calls)
+      ctx.rotate(facingAngle);
       ctx.lineCap = 'round';
+      const primaryArcWidth = Math.max(1.2, (rm ? 2.0 : 3.4) * widthDecay);
       ctx.beginPath();
       ctx.arc(0, 0, arcR, -0.92, 0.92);
-      ctx.strokeStyle = withAlpha(effect.color, alpha * 0.94);
-      ctx.lineWidth = Math.max(1.2, (rm ? 2.0 : 3.2) * (1 - t * 0.45));
+      if (!rm) {
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.9);
+        ctx.lineWidth = primaryArcWidth + 2.2;
+        ctx.stroke();
+      }
+      ctx.strokeStyle = withAlpha(effect.color, 0.96);
+      ctx.lineWidth = primaryArcWidth;
       ctx.stroke();
 
       ctx.beginPath();
       ctx.arc(0, 0, arcR * 0.84, -0.68, 0.68);
-      ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.78);
-      ctx.lineWidth = Math.max(1.0, (rm ? 1.2 : 1.8) * (1 - t * 0.4));
+      ctx.strokeStyle = withAlpha(effect.secondaryColor, 0.82);
+      ctx.lineWidth = Math.max(1.0, (rm ? 1.2 : 1.9) * innerWidthDecay);
       ctx.stroke();
 
+      // 3. Incoming-face glancing contact wedge & outward rebounding graze ticks
       if (!rm) {
-        const tickBaseR = arcR * 0.94;
-        const tickOutR = arcR + (rs ? 6 : 5 + 9 * e);
-        for (let sideIdx = 0; sideIdx < SIGN_PAIR.length; sideIdx += 1) {
-          const sign = SIGN_PAIR[sideIdx]!;
-          const ta = sign * 0.56;
-          const cA = Math.cos(ta);
-          const sA = Math.sin(ta);
-          ctx.beginPath();
-          ctx.moveTo(cA * tickBaseR, sA * tickBaseR);
-          ctx.lineTo(cA * tickOutR, sA * tickOutR);
-          ctx.strokeStyle = withAlpha(effect.secondaryColor, alpha * 0.72);
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
+        const clampedScale = Math.min(s, 1.25);
+        const apexX = Math.min(maxOuterR - 3, arcR + (rs ? 3.5 : 2.0 + 2.5 * e));
+        const wingBack = Math.min(11, (backRow ? 7.5 : 10) * clampedScale);
+        const wingSpan = Math.min(14, (backRow ? 9.5 : 12.5) * clampedScale);
+        const wingX = Math.max(arcR * 0.35, apexX - wingBack);
+        const wedgeWidth = rs
+          ? backRow
+            ? 1.8
+            : 2.2
+          : Math.max(1.5, (backRow ? 2.2 : 2.8) * (1 - t * 0.35));
+
+        ctx.lineJoin = 'miter';
+        ctx.beginPath();
+        ctx.moveTo(wingX, -wingSpan);
+        ctx.lineTo(apexX, 0);
+        ctx.lineTo(wingX, wingSpan);
+        ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.92);
+        ctx.lineWidth = wedgeWidth + 2.2;
+        ctx.stroke();
+
+        ctx.strokeStyle = withAlpha(PALETTE.amberPrimary, 0.96);
+        ctx.lineWidth = wedgeWidth;
+        ctx.stroke();
+
+        if (!rs) {
+          const tickBaseR = Math.min(maxOuterR - 5, arcR * 0.94);
+          const tickOutR = Math.min(maxOuterR, arcR + 5 + 9 * e);
+          const flankWidth = Math.max(1.3, (backRow ? 1.6 : 1.9) * (1 - t * 0.3));
+          const centerWidth = Math.max(1.5, (backRow ? 1.9 : 2.3) * (1 - t * 0.3));
+          for (let k = -1; k <= 1; k += 1) {
+            const ta = k * 0.56;
+            const cA = Math.cos(ta);
+            const sA = Math.sin(ta);
+            const isCenter = k === 0;
+            const startR = isCenter ? Math.min(maxOuterR - 4, apexX - 1.5) : tickBaseR;
+            const tickW = isCenter ? centerWidth : flankWidth;
+            ctx.beginPath();
+            ctx.moveTo(cA * startR, sA * startR);
+            ctx.lineTo(cA * tickOutR, sA * tickOutR);
+            ctx.strokeStyle = withAlpha(PALETTE.inkDeep, 0.86);
+            ctx.lineWidth = tickW + 1.8;
+            ctx.stroke();
+
+            ctx.strokeStyle = withAlpha(
+              isCenter ? PALETTE.amberPrimary : PALETTE.jadeBright,
+              isCenter ? 0.95 : 0.88,
+            );
+            ctx.lineWidth = tickW;
+            ctx.stroke();
+          }
         }
       }
     } finally {
+      ctx.globalAlpha = baseAlpha;
       ctx.restore();
     }
   }
