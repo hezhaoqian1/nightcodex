@@ -6108,6 +6108,7 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchFaintedOrRemovedUids = new Set<string>();
   private readonly scratchFoeUids = new Set<string>();
   private readonly scratchLastHitBeatByUid = new Map<string, number>();
+  private readonly scratchBeatHitDelayMsByUid = new Map<string, number>();
   private readonly scratchLastHitDelayMsByUid = new Map<string, number>();
   private readonly scratchLastActorDelayMsByUid = new Map<string, number>();
   private readonly scratchDefeatDelayByUid = new Map<string, number>();
@@ -15346,6 +15347,7 @@ export class ExploreScene extends Phaser.Scene {
         playerWorldPos: prevDungeon.playerPos,
         ...(leadSpecies?.name !== undefined ? { enemyName: leadSpecies.name } : {}),
         seed: nextState.seed + nextState.tick,
+        floor: nextState.floor,
       });
       this.flushPendingPrewarmForBattle(nextState);
       this.pendingBattleBackdropPrebake = this.battleBackdropCanvas !== null;
@@ -15696,6 +15698,7 @@ export class ExploreScene extends Phaser.Scene {
     this.scratchFaintedOrRemovedUids.clear();
     this.scratchFoeUids.clear();
     this.scratchLastHitBeatByUid.clear();
+    this.scratchBeatHitDelayMsByUid.clear();
     this.scratchLastHitDelayMsByUid.clear();
     this.scratchLastActorDelayMsByUid.clear();
     this.scratchDefeatDelayByUid.clear();
@@ -16035,6 +16038,9 @@ export class ExploreScene extends Phaser.Scene {
           }
           const isOngoingBattle = state.phase === 'battle' && vm.battle !== null;
           const calmMultiHitStagger = this.reducedMotion || this.reducedStimulus;
+          const compactBossUltStep =
+            this.reducedStimulus && !this.reducedMotion && this.scratchBossUltSkillIds.size > 0;
+          let bossUltMaxBeat = 0;
           let prePassedSwap = false;
           let prePassedBindSuccess = false;
           let preLastAttackActorId: string | null = null;
@@ -16077,6 +16083,9 @@ export class ExploreScene extends Phaser.Scene {
                 preSkillId !== null ? SKILL_VFX_CATALOG.get(preSkillId) : undefined;
               const preIsBossUltChildAudio =
                 preSkillId !== null && this.scratchBossUltSkillIds.has(preSkillId);
+              if (compactBossUltStep && preIsBossUltChildAudio && preExchangeBeat > bossUltMaxBeat) {
+                bossUltMaxBeat = preExchangeBeat;
+              }
               let preMhKey: string | null = null;
               if (preSkillProfile?.isMultiHit === true && !preIsBossUltChildAudio) {
                 preMhKey = `${preExchangeBeat}|${battleEv.sourceId}|${battleEv.targetId}|${preSkillProfile.skillId}`;
@@ -16188,6 +16197,16 @@ export class ExploreScene extends Phaser.Scene {
                   }
                 }
               }
+            } else if (compactBossUltStep && battleEv.kind === 'miss') {
+              const preSimIdx = resolveSimEventIndex(battleEv.id, lastEvents);
+              const preSkillId = resolveSimEventSkillId(battleEv.id, lastEvents, preSimIdx);
+              if (
+                preSkillId !== null &&
+                this.scratchBossUltSkillIds.has(preSkillId) &&
+                preExchangeBeat > bossUltMaxBeat
+              ) {
+                bossUltMaxBeat = preExchangeBeat;
+              }
             }
             if (battleEv.kind === 'swap') {
               prePassedSwap = true;
@@ -16212,8 +16231,18 @@ export class ExploreScene extends Phaser.Scene {
           let lastAttackActorId: string | null = null;
           let exchangeBeat = 0;
           let bossUltExactUid: string | null = null;
-          const compactBossUltBindFail =
-            this.reducedStimulus && !this.reducedMotion && this.scratchBossUltSkillIds.size > 0;
+          const compactBossUltBindFail = compactBossUltStep;
+          const compressBossUltBeats =
+            compactBossUltStep &&
+            bossUltMaxBeat > 0 &&
+            bossUltMaxBeat * 200 > BOSS_ULT_REDUCED_STIMULUS_DELAY_CAP_MS;
+          const computeBeatBaseDelayMs = (beat: number): number =>
+            compressBossUltBeats
+              ? Math.min(
+                  420,
+                  Math.round((beat * BOSS_ULT_REDUCED_STIMULUS_DELAY_CAP_MS) / bossUltMaxBeat),
+                )
+              : Math.min(420, beat * 200);
           for (let eventIdx = 0; eventIdx < recentEvents.length; eventIdx += 1) {
             const battleEv = recentEvents[eventIdx];
             if (battleEv == null) continue;
@@ -16301,7 +16330,7 @@ export class ExploreScene extends Phaser.Scene {
             const isBossUltChildAudio =
               skillId !== null && this.scratchBossUltSkillIds.has(skillId);
 
-            const baseMotionDelayMs = Math.min(420, exchangeBeat * 200);
+            const baseMotionDelayMs = computeBeatBaseDelayMs(exchangeBeat);
             let motionDelayMs: number;
             if (battleEv.kind === 'bind_attempt') {
               motionDelayMs = 0;
@@ -16461,7 +16490,7 @@ export class ExploreScene extends Phaser.Scene {
               battleEv.targetId !== null &&
               this.scratchLastHitBeatByUid.get(battleEv.targetId) === exchangeBeat
             ) {
-              const lastHitDelayMs = this.scratchLastHitDelayMsByUid.get(battleEv.targetId);
+              const lastHitDelayMs = this.scratchBeatHitDelayMsByUid.get(battleEv.targetId);
               if (lastHitDelayMs !== undefined) {
                 motionDelayMs = Math.min(800, lastHitDelayMs);
               }
@@ -16488,7 +16517,18 @@ export class ExploreScene extends Phaser.Scene {
               bindSuccessDelayMs = motionDelayMs;
             }
             if (battleEv.targetId !== null && isDamageEvent) {
+              const prevHitBeat = this.scratchLastHitBeatByUid.get(battleEv.targetId);
               this.scratchLastHitBeatByUid.set(battleEv.targetId, exchangeBeat);
+              const prevBeatHitDelayMs =
+                prevHitBeat === exchangeBeat
+                  ? this.scratchBeatHitDelayMsByUid.get(battleEv.targetId)
+                  : undefined;
+              this.scratchBeatHitDelayMsByUid.set(
+                battleEv.targetId,
+                prevBeatHitDelayMs !== undefined
+                  ? Math.max(prevBeatHitDelayMs, motionDelayMs)
+                  : motionDelayMs,
+              );
               const prevHitDelayMs = this.scratchLastHitDelayMsByUid.get(battleEv.targetId);
               this.scratchLastHitDelayMsByUid.set(
                 battleEv.targetId,
@@ -16887,7 +16927,9 @@ export class ExploreScene extends Phaser.Scene {
                 defeatDelayMs = Math.min(800, directHitDelayMs + 35);
               } else {
                 const killerBeat = this.scratchLastHitBeatByUid.get(ev.uid) ?? 0;
-                const beatDefeatDelayMs = Math.min(420, killerBeat * 200) + 35;
+                const beatDefeatDelayMs = compressBossUltBeats
+                  ? computeBeatBaseDelayMs(killerBeat) + 35
+                  : Math.min(420, killerBeat * 200) + 35;
                 const isInterruptBacklashDefeat = lastEvents.some(
                   (e) => e != null && e.type === 'boss_charge_interrupted' && e.bossUid === ev.uid,
                 );

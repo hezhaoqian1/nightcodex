@@ -36,6 +36,18 @@ interface MockGradient {
 
 type PaintStyle = string | MockGradient;
 
+interface FillArcCapture {
+  readonly cx: number;
+  readonly cy: number;
+  readonly r: number;
+}
+
+interface FillEventCapture {
+  readonly style: PaintStyle;
+  readonly points: ReadonlyArray<readonly [number, number]>;
+  readonly arcs: readonly FillArcCapture[];
+}
+
 interface CompactPortraitCapture {
   readonly opCounts: {
     readonly moveTo: number;
@@ -47,9 +59,11 @@ interface CompactPortraitCapture {
     readonly stroke: number;
   };
   readonly pathTopology: readonly number[];
+  readonly unpaintedPathCount: number;
   readonly structuralSignature: string;
   readonly quantizedGeometrySignature: string;
   readonly paintColors: readonly string[];
+  readonly fillEvents: readonly FillEventCapture[];
   readonly strokeEvents: ReadonlyArray<{
     readonly style: PaintStyle;
     readonly lineCap: string;
@@ -104,14 +118,23 @@ function captureCompactPortrait(
     stroke: 0,
   };
 
+  let curMoveTo = 0;
+  let curLineTo = 0;
+  let curArc = 0;
+  let curQuad = 0;
+  let curBezier = 0;
   let curPathOps = 0;
+  let curPathPainted = false;
+  let unpaintedPathCount = 0;
   let curPathPoints: Array<readonly [number, number]> = [];
+  let curPathArcs: FillArcCapture[] = [];
   let curTokens: string[] = [];
   let lastLocalX = 0;
   let lastLocalY = 0;
   const pathTopology: number[] = [];
   const quantizedTokens: string[] = [];
   const paintColors: string[] = [];
+  const fillEvents: FillEventCapture[] = [];
   const strokeEvents: Array<{
     readonly style: PaintStyle;
     readonly lineCap: string;
@@ -180,6 +203,15 @@ function captureCompactPortrait(
   };
 
   const commitPath = (op: 'F' | 'S'): void => {
+    if (!curPathPainted && curPathOps > 0) {
+      opCounts.moveTo += curMoveTo;
+      opCounts.lineTo += curLineTo;
+      opCounts.arc += curArc;
+      opCounts.quadraticCurveTo += curQuad;
+      opCounts.bezierCurveTo += curBezier;
+      pathTopology.push(curPathOps);
+      curPathPainted = true;
+    }
     for (const pt of curPathPoints) {
       committedPoints.push(pt);
     }
@@ -317,11 +349,18 @@ function captureCompactPortrait(
       checkFinite('setLineDash', seg);
     },
     beginPath(): void {
-      if (curPathOps > 0) {
-        pathTopology.push(curPathOps);
+      if (curPathOps > 0 && !curPathPainted) {
+        unpaintedPathCount += 1;
       }
+      curMoveTo = 0;
+      curLineTo = 0;
+      curArc = 0;
+      curQuad = 0;
+      curBezier = 0;
       curPathOps = 0;
+      curPathPainted = false;
       curPathPoints = [];
+      curPathArcs = [];
       curTokens = [];
     },
     closePath(): void {
@@ -329,7 +368,7 @@ function captureCompactPortrait(
     },
     moveTo(x: number, y: number): void {
       checkFinite('moveTo', [x, y]);
-      opCounts.moveTo += 1;
+      curMoveTo += 1;
       curPathOps += 1;
       lastLocalX = x;
       lastLocalY = y;
@@ -339,7 +378,7 @@ function captureCompactPortrait(
     },
     lineTo(x: number, y: number): void {
       checkFinite('lineTo', [x, y]);
-      opCounts.lineTo += 1;
+      curLineTo += 1;
       curPathOps += 1;
       lastLocalX = x;
       lastLocalY = y;
@@ -349,7 +388,7 @@ function captureCompactPortrait(
     },
     quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
       checkFinite('quadraticCurveTo', [cpx, cpy, x, y]);
-      opCounts.quadraticCurveTo += 1;
+      curQuad += 1;
       curPathOps += 2;
       const x0 = lastLocalX;
       const y0 = lastLocalY;
@@ -374,7 +413,7 @@ function captureCompactPortrait(
       y: number,
     ): void {
       checkFinite('bezierCurveTo', [cp1x, cp1y, cp2x, cp2y, x, y]);
-      opCounts.bezierCurveTo += 1;
+      curBezier += 1;
       curPathOps += 3;
       const x0 = lastLocalX;
       const y0 = lastLocalY;
@@ -392,7 +431,7 @@ function captureCompactPortrait(
     },
     arc(x: number, y: number, r: number, sa: number, ea: number, ccw = false): void {
       checkFinite('arc', [x, y, r, sa, ea]);
-      opCounts.arc += 1;
+      curArc += 1;
       curPathOps += 1;
       const sweep = ccw ? sa - ea : ea - sa;
       const effectiveSweep = Math.abs(sweep) < 1e-6 ? Math.PI * 2 : sweep;
@@ -404,6 +443,9 @@ function captureCompactPortrait(
         pushPathPoint(x + Math.cos(ang) * r, y + Math.sin(ang) * r);
       }
       const pt = toWorld(x, y);
+      const scaleX = Math.hypot(m.a, m.b);
+      const scaleY = Math.hypot(m.c, m.d);
+      curPathArcs.push({ cx: pt[0], cy: pt[1], r: r * Math.max(scaleX, scaleY) });
       curTokens.push(`A${qCoord(pt[0], pt[1])}:${Math.round((r / normR) * 10)}`);
       lastLocalX = x + Math.cos(ea) * r;
       lastLocalY = y + Math.sin(ea) * r;
@@ -431,6 +473,11 @@ function captureCompactPortrait(
     fill(): void {
       opCounts.fill += 1;
       collectPaintStyle(fillStyle);
+      fillEvents.push({
+        style: fillStyle,
+        points: curPathPoints.slice(),
+        arcs: curPathArcs.slice(),
+      });
       commitPath('F');
     },
     stroke(): void {
@@ -449,8 +496,8 @@ function captureCompactPortrait(
   };
 
   drawCreature(ctx as unknown as CanvasRenderingContext2D, spec, cx, cy, size, timeSec);
-  if (curPathOps > 0) {
-    pathTopology.push(curPathOps);
+  if (curPathOps > 0 && !curPathPainted) {
+    unpaintedPathCount += 1;
   }
 
   let minX = Number.POSITIVE_INFINITY;
@@ -487,9 +534,11 @@ function captureCompactPortrait(
   return {
     opCounts,
     pathTopology,
+    unpaintedPathCount,
     structuralSignature,
     quantizedGeometrySignature,
     paintColors,
+    fillEvents,
     strokeEvents,
     committedPoints,
     minX,
@@ -934,6 +983,592 @@ describe('R11 Compact Portrait Species Distinction (22px turn-order rail & 28px 
     for (const ev of downstreamTabletStrokes) {
       expect(ev.lineJoin, 'downstream flanking tablet stroke must retain miter lineJoin').toBe('miter');
       expect(ev.lineCap, 'downstream flanking tablet stroke must retain butt lineCap').toBe('butt');
+    }
+  });
+
+  it('[Audit 247c0950 P1-1] handles getter-only, throwing, and missing ctx.globalAlpha safely and never leaks sCtx.save() in tryDrawWithSourceAtopFlash', () => {
+    const createAlphaProbeCtx = (mode: 'getter-only' | 'throwing-setter' | 'missing') => {
+      let depth = 0;
+      let minDepth = 0;
+      const nonFinite: string[] = [];
+      const noop = (): void => {};
+      const ctx: Record<string, unknown> = {
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalCompositeOperation: 'source-over',
+        save: () => {
+          depth += 1;
+        },
+        restore: () => {
+          depth -= 1;
+          if (depth < minDepth) minDepth = depth;
+        },
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        setLineDash: noop,
+        beginPath: noop,
+        closePath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        quadraticCurveTo: noop,
+        bezierCurveTo: noop,
+        arc: noop,
+        ellipse: noop,
+        rect: noop,
+        fill: noop,
+        stroke: noop,
+        fillRect: noop,
+        clearRect: noop,
+        setTransform: noop,
+        drawImage: noop,
+        createLinearGradient: () => ({ addColorStop: noop }),
+        createRadialGradient: () => ({ addColorStop: noop }),
+      };
+
+      if (mode === 'getter-only') {
+        Object.defineProperty(ctx, 'globalAlpha', {
+          configurable: true,
+          enumerable: true,
+          get: () => 1,
+        });
+      } else if (mode === 'throwing-setter') {
+        Object.defineProperty(ctx, 'globalAlpha', {
+          configurable: true,
+          enumerable: true,
+          get: () => 1,
+          set: () => {
+            throw new TypeError('globalAlpha setter blocked');
+          },
+        });
+      } else {
+        // mode === 'missing': globalAlpha starts undefined; track any NaN/non-finite write
+        let storedAlpha: unknown = undefined;
+        Object.defineProperty(ctx, 'globalAlpha', {
+          configurable: true,
+          enumerable: true,
+          get: () => storedAlpha,
+          set: (v: unknown) => {
+            if (typeof v !== 'number' || !Number.isFinite(v)) {
+              nonFinite.push(`globalAlpha=${String(v)}`);
+            }
+            storedAlpha = v;
+          },
+        });
+      }
+
+      return {
+        ctx: ctx as unknown as CanvasRenderingContext2D,
+        getSaveDepth: () => depth,
+        getMinSaveDepth: () => minDepth,
+        nonFinite,
+      };
+    };
+
+    // Exercises fillAndStrokeFlash (hitFlash), drawFloatingRune (ember spark alphaScale < 1),
+    // and drawEchoWaveArc (echo wave alphaScale < 1) across all 4 clans.
+    const probeSpecs: readonly CreatureRenderSpec[] = [
+      { speciesId: 'corrode_gnarl', clan: 'corrode', element: 'wood', hitFlash: 0.75 },
+      { speciesId: 'seal_stele', clan: 'seal', element: 'earth', hitFlash: 0.75 },
+      { speciesId: 'echo_flint', clan: 'echo', element: 'fire', hitFlash: 0.75 },
+      { speciesId: 'ember_candle', clan: 'ember', element: 'fire', hitFlash: 0.75 },
+      { speciesId: 'ember_candle', clan: 'ember', element: 'fire' },
+      { speciesId: 'echo_flint', clan: 'echo', element: 'fire' },
+    ];
+
+    for (const mode of ['getter-only', 'throwing-setter', 'missing'] as const) {
+      for (const spec of probeSpecs) {
+        for (const size of [22, 28, 64] as const) {
+          const probe = createAlphaProbeCtx(mode);
+          expect(
+            () => drawCreature(probe.ctx, spec, 32, 32, size, 0.5),
+            `mode=${mode} ${spec.speciesId}@${size}px hitFlash=${spec.hitFlash ?? 0} must not throw`,
+          ).not.toThrow();
+          expect(probe.getSaveDepth(), `mode=${mode} ${spec.speciesId}@${size}px saveDepth`).toBe(0);
+          expect(probe.getMinSaveDepth(), `mode=${mode} ${spec.speciesId}@${size}px minSaveDepth`).toBe(0);
+          if (mode === 'missing') {
+            expect(probe.nonFinite, `mode=missing ${spec.speciesId}@${size}px non-finite globalAlpha writes`).toEqual([]);
+            expect(
+              Number.isNaN((probe.ctx as unknown as { globalAlpha: unknown }).globalAlpha),
+              `mode=missing ${spec.speciesId}@${size}px must not leave ctx.globalAlpha as NaN`,
+            ).toBe(false);
+          }
+        }
+      }
+    }
+
+    // Read-only sCtx.globalAlpha inside document.createElement('canvas') during tryDrawWithSourceAtopFlash
+    // must NEVER leak sCtx.save() (sCtx.saveDepth === 0) and must fall back cleanly without throwing.
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    let scratchSaveDepth = 0;
+    let scratchMinSaveDepth = 0;
+    let scratchSaveCalls = 0;
+    const noop = (): void => {};
+    const scratchCtx: Record<string, unknown> = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      miterLimit: 10,
+      globalCompositeOperation: 'source-over',
+      save: () => {
+        scratchSaveCalls += 1;
+        scratchSaveDepth += 1;
+      },
+      restore: () => {
+        scratchSaveDepth -= 1;
+        if (scratchSaveDepth < scratchMinSaveDepth) scratchMinSaveDepth = scratchSaveDepth;
+      },
+      setTransform: noop,
+      clearRect: noop,
+      fillRect: noop,
+      translate: noop,
+      scale: noop,
+      rotate: noop,
+      setLineDash: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      quadraticCurveTo: noop,
+      bezierCurveTo: noop,
+      arc: noop,
+      ellipse: noop,
+      rect: noop,
+      fill: noop,
+      stroke: noop,
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+    };
+    Object.defineProperty(scratchCtx, 'globalAlpha', {
+      configurable: true,
+      enumerable: true,
+      get: () => 1,
+    });
+
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        createElement: (tag: string) => {
+          if (tag !== 'canvas') return null;
+          return {
+            width: 0,
+            height: 0,
+            getContext: (kind: string) => (kind === '2d' ? scratchCtx : null),
+          };
+        },
+      },
+    });
+    try {
+      const destProbe = createAlphaProbeCtx('getter-only');
+      expect(() =>
+        drawCreature(
+          destProbe.ctx,
+          { speciesId: 'ember_candle', clan: 'ember', element: 'fire', hitFlash: 0.8 },
+          16,
+          16,
+          28,
+          0,
+        ),
+      ).not.toThrow();
+      expect(scratchSaveCalls).toBeGreaterThanOrEqual(1);
+      expect(scratchSaveDepth, 'tryDrawWithSourceAtopFlash must restore sCtx even when globalAlpha is read-only').toBe(0);
+      expect(scratchMinSaveDepth).toBe(0);
+      expect(destProbe.getSaveDepth()).toBe(0);
+    } finally {
+      disposeCreatureCaches();
+      if (prevDocument === undefined) {
+        Reflect.deleteProperty(globalThis, 'document');
+      } else {
+        Object.defineProperty(globalThis, 'document', prevDocument);
+      }
+    }
+
+    // OffscreenCanvas with read-only offDrawCtx.globalAlpha must not fail cache rendering or leak save()
+    const prevOffscreen = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
+    let offSaveDepth = 0;
+    class ReadOnlyAlphaOffscreenCanvas {
+      width: number;
+      height: number;
+      private _ctx: CanvasRenderingContext2D;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+        const raw: Record<string, unknown> = {
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          lineCap: 'butt',
+          lineJoin: 'miter',
+          miterLimit: 10,
+          globalCompositeOperation: 'source-over',
+          save: () => {
+            offSaveDepth += 1;
+          },
+          restore: () => {
+            offSaveDepth -= 1;
+          },
+          translate: noop,
+          scale: noop,
+          rotate: noop,
+          setLineDash: noop,
+          beginPath: noop,
+          closePath: noop,
+          moveTo: noop,
+          lineTo: noop,
+          quadraticCurveTo: noop,
+          bezierCurveTo: noop,
+          arc: noop,
+          ellipse: noop,
+          rect: noop,
+          fill: noop,
+          stroke: noop,
+          createLinearGradient: () => ({ addColorStop: noop }),
+          createRadialGradient: () => ({ addColorStop: noop }),
+        };
+        Object.defineProperty(raw, 'globalAlpha', {
+          configurable: true,
+          enumerable: true,
+          get: () => 1,
+        });
+        this._ctx = raw as unknown as CanvasRenderingContext2D;
+      }
+      getContext(kind: string): OffscreenCanvasRenderingContext2D | null {
+        return kind === '2d' ? (this._ctx as unknown as OffscreenCanvasRenderingContext2D) : null;
+      }
+    }
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      writable: true,
+      value: ReadOnlyAlphaOffscreenCanvas,
+    });
+    try {
+      let cachedBlits = 0;
+      const destCtx = {
+        save: noop,
+        restore: noop,
+        translate: noop,
+        scale: noop,
+        rotate: noop,
+        beginPath: noop,
+        moveTo: noop,
+        lineTo: noop,
+        closePath: noop,
+        fill: noop,
+        stroke: noop,
+        arc: noop,
+        drawImage: () => {
+          cachedBlits += 1;
+        },
+        getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      } as unknown as CanvasRenderingContext2D;
+      expect(() =>
+        drawCreature(destCtx, { speciesId: 'corrode_gnarl', clan: 'corrode', element: 'wood' }, 16, 16, 28, 0),
+      ).not.toThrow();
+      expect(offSaveDepth).toBe(0);
+      expect(cachedBlits, 'read-only offDrawCtx.globalAlpha should still populate OffscreenCanvas cache cleanly').toBe(1);
+    } finally {
+      disposeCreatureCaches();
+      if (prevOffscreen === undefined) {
+        Reflect.deleteProperty(globalThis, 'OffscreenCanvas');
+      } else {
+        Object.defineProperty(globalThis, 'OffscreenCanvas', prevOffscreen);
+      }
+    }
+  });
+
+  it('[Audit 247c0950 P1-2] prevents drawCompactCoreEmblem inkDeep backing discs from overdrawing echo spindles, seal apertures, or ember hearth cores at 22px and 28px', () => {
+    const bboxHalfExtents = (pts: ReadonlyArray<readonly [number, number]>): { hw: number; hh: number } => {
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (const [x, y] of pts) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+      return { hw: (maxX - minX) / 2, hh: (maxY - minY) / 2 };
+    };
+
+    for (const [cx, cy, size] of [
+      [11, 11, 22],
+      [16, 16, 28],
+    ] as const) {
+      // 1) ECHO: no opaque inkDeep backing disc may exceed its enclosing spindle's half-extents
+      for (const sp of CONTENT_PACK.species.filter((s) => s.clan === 'echo')) {
+        const cap = captureCompactPortrait({ speciesId: sp.id, clan: 'echo', element: sp.element }, cx, cy, size, 0);
+        const inkDeepDiscs = cap.fillEvents.filter(
+          (ev) => ev.style === PALETTE.inkDeep && ev.arcs.length === 1,
+        );
+        expect(
+          inkDeepDiscs.length,
+          `${sp.id}@${size}px echo spindle (already inkMid) must not overdraw an opaque inkDeep backing disc`,
+        ).toBe(0);
+      }
+
+      // 2) SEAL: aperture recess is already inkDeep; no second inkDeep backing disc may overdraw the bronze frame
+      for (const sp of CONTENT_PACK.species.filter((s) => s.clan === 'seal')) {
+        const cap = captureCompactPortrait({ speciesId: sp.id, clan: 'seal', element: sp.element }, cx, cy, size, 0);
+        const inkDeepFills = cap.fillEvents.filter((ev) => ev.style === PALETTE.inkDeep);
+        expect(inkDeepFills.length, `${sp.id}@${size}px seal must have exactly 1 inkDeep aperture recess fill`).toBe(1);
+        const extraBackingDiscs = inkDeepFills.slice(1).filter((ev) => ev.arcs.length === 1);
+        expect(
+          extraBackingDiscs.length,
+          `${sp.id}@${size}px seal must not draw an extra inkDeep backing disc over its bronze aperture frame`,
+        ).toBe(0);
+      }
+
+      // 3) EMBER: any inkDeep backing disc inside the hearth must fit strictly inside the warm ember core diamond
+      for (const sp of CONTENT_PACK.species.filter((s) => s.clan === 'ember')) {
+        const cap = captureCompactPortrait({ speciesId: sp.id, clan: 'ember', element: sp.element }, cx, cy, size, 0);
+        // Warm ember core diamond is filled with rgba(230, 140, 103, ...) right before drawCompactCoreEmblem
+        const emberCoreIdx = cap.fillEvents.findIndex(
+          (ev) => typeof ev.style === 'string' && ev.style.includes('230, 140, 103') && ev.arcs.length === 0,
+        );
+        expect(emberCoreIdx, `${sp.id}@${size}px must render warm ember core diamond`).toBeGreaterThanOrEqual(0);
+        const emberCoreExt = bboxHalfExtents(cap.fillEvents[emberCoreIdx]!.points);
+        const minCoreHalf = Math.min(emberCoreExt.hw, emberCoreExt.hh);
+        expect(minCoreHalf).toBeGreaterThan(0);
+
+        const trailingInkDiscs = cap.fillEvents
+          .slice(emberCoreIdx + 1)
+          .filter((ev) => ev.style === PALETTE.inkDeep && ev.arcs.length === 1);
+        for (const disc of trailingInkDiscs) {
+          const discR = disc.arcs[0]!.r;
+          expect(
+            discR,
+            `${sp.id}@${size}px ember inkDeep backing disc r=${discR.toFixed(3)} must stay strictly inside warm ember diamond half-extent ${minCoreHalf.toFixed(3)}`,
+          ).toBeLessThan(minCoreHalf * 0.85);
+        }
+      }
+    }
+  });
+
+  it('[Audit 247c0950 P2-3 & P2-5] leaves zero unpainted phantom paths and upholds undiscovered/hitFlash invariants across all 84 species at 22px and 28px', () => {
+    for (const [cx, cy, size] of [
+      [11, 11, 22],
+      [16, 16, 28],
+    ] as const) {
+      const r = size * SPRITE_NORMALIZED.radiusFactor;
+      for (const sp of CONTENT_PACK.species) {
+        const base: CreatureRenderSpec = { speciesId: sp.id, clan: sp.clan, element: sp.element, facing: 'right' };
+
+        const normal = captureCompactPortrait(base, cx, cy, size, 0);
+        expect(normal.unpaintedPathCount, `${sp.id}@${size}px normal unpainted phantom paths`).toBe(0);
+        expect(normal.saveDepth).toBe(0);
+        expect(normal.nonFiniteCalls).toEqual([]);
+
+        const undisc = captureCompactPortrait({ ...base, undiscovered: true }, cx, cy, size, 0);
+        expect(undisc.unpaintedPathCount, `${sp.id}@${size}px undiscovered unpainted phantom paths`).toBe(0);
+        expect(undisc.saveDepth, `${sp.id}@${size}px undiscovered saveDepth`).toBe(0);
+        expect(undisc.minSaveDepth, `${sp.id}@${size}px undiscovered minSaveDepth`).toBe(0);
+        expect(undisc.nonFiniteCalls, `${sp.id}@${size}px undiscovered non-finite args`).toEqual([]);
+        expect(undisc.forbiddenColorDetected, `${sp.id}@${size}px undiscovered pure hex`).toBe(false);
+        expect(undisc.shadowBlurUsed, `${sp.id}@${size}px undiscovered shadowBlur`).toBe(false);
+        expect(undisc.paintColors, `${sp.id}@${size}px undiscovered must emit borderStrong rim`).toContain(PALETTE.borderStrong);
+        expect(undisc.paintColors, `${sp.id}@${size}px undiscovered must not leak element pigment`).not.toContain(ELEMENT_COLORS[sp.element]);
+        expect(undisc.paintColors, `${sp.id}@${size}px undiscovered must not leak clan pigment`).not.toContain(CLAN_COLORS[sp.clan]);
+        expect(undisc.minX, `${sp.id}@${size}px undiscovered left clip`).toBeGreaterThanOrEqual(cx - r);
+        expect(undisc.maxX, `${sp.id}@${size}px undiscovered right clip`).toBeLessThanOrEqual(cx + r);
+        expect(undisc.minY, `${sp.id}@${size}px undiscovered top clip`).toBeGreaterThanOrEqual(cy - r);
+        expect(undisc.maxY, `${sp.id}@${size}px undiscovered bottom clip`).toBeLessThanOrEqual(cy + r);
+
+        const flashed = captureCompactPortrait({ ...base, hitFlash: 0.8 }, cx, cy, size, 0);
+        expect(flashed.unpaintedPathCount, `${sp.id}@${size}px hitFlash unpainted phantom paths`).toBe(0);
+        expect(flashed.saveDepth, `${sp.id}@${size}px hitFlash saveDepth`).toBe(0);
+        expect(flashed.minSaveDepth, `${sp.id}@${size}px hitFlash minSaveDepth`).toBe(0);
+        expect(flashed.nonFiniteCalls, `${sp.id}@${size}px hitFlash non-finite args`).toEqual([]);
+        expect(flashed.forbiddenColorDetected, `${sp.id}@${size}px hitFlash pure hex`).toBe(false);
+        expect(flashed.shadowBlurUsed, `${sp.id}@${size}px hitFlash shadowBlur`).toBe(false);
+        expect(flashed.opCounts.fill + flashed.opCounts.stroke).toBeGreaterThan(
+          normal.opCounts.fill + normal.opCounts.stroke,
+        );
+        expect(
+          flashed.paintColors.some((color) => color.includes('255, 246, 223') || color.toUpperCase() === '#FFF6DF'),
+          `${sp.id}@${size}px hitFlash must emit warm ivory flash tint`,
+        ).toBe(true);
+        expect(flashed.minX, `${sp.id}@${size}px hitFlash left clip`).toBeGreaterThanOrEqual(cx - r);
+        expect(flashed.maxX, `${sp.id}@${size}px hitFlash right clip`).toBeLessThanOrEqual(cx + r);
+        expect(flashed.minY, `${sp.id}@${size}px hitFlash top clip`).toBeGreaterThanOrEqual(cy - r);
+        expect(flashed.maxY, `${sp.id}@${size}px hitFlash bottom clip`).toBeLessThanOrEqual(cy + r);
+      }
+    }
+  });
+
+  it('[Audit 247c0950 P2-4] isolates drawEmberClan bodyForm=3 wing-fin lineJoin=round so downstream flankVariant=1/3 angular strokes keep lineJoin=miter', () => {
+    // ember_spring: ember + water, bodyForm=3, flankVariant=1 (angular ear-spurs stroked with elementColor)
+    // ember_kettle: ember + water, bodyForm=3, flankVariant=3 (diamond pendants stroked with elementColor)
+    const cases: ReadonlyArray<{ readonly id: string; readonly element: ElementId; readonly flankLabel: string }> = [
+      { id: 'ember_spring', element: 'water', flankLabel: 'flankVariant=1 ear-spurs' },
+      { id: 'ember_kettle', element: 'water', flankLabel: 'flankVariant=3 diamond pendants' },
+    ];
+    for (const c of cases) {
+      for (const [cx, cy, size] of [
+        [16, 16, 28],
+        [11, 11, 22],
+      ] as const) {
+        const cap = captureCompactPortrait(
+          { speciesId: c.id, clan: 'ember', element: c.element },
+          cx,
+          cy,
+          size,
+          0,
+        );
+        expect(cap.saveDepth).toBe(0);
+
+        const wingFinIndices: number[] = [];
+        for (let i = 0; i < cap.strokeEvents.length; i += 1) {
+          const ev = cap.strokeEvents[i]!;
+          if (ev.style === CLAN_COLORS.ember && ev.lineJoin === 'round') {
+            wingFinIndices.push(i);
+          }
+        }
+        expect(
+          wingFinIndices.length,
+          `${c.id}@${size}px must stroke both bodyForm=3 wing-fins with lineJoin=round`,
+        ).toBeGreaterThanOrEqual(2);
+
+        const lastWingFinIdx = wingFinIndices[1]!;
+        const flankStrokes = cap.strokeEvents
+          .slice(lastWingFinIdx + 1)
+          .filter((ev) => ev.style === ELEMENT_COLORS[c.element])
+          .slice(0, 2);
+        expect(
+          flankStrokes.length,
+          `${c.id}@${size}px must stroke both ${c.flankLabel} after wing-fins`,
+        ).toBe(2);
+        for (const ev of flankStrokes) {
+          expect(
+            ev.lineJoin,
+            `${c.id}@${size}px ${c.flankLabel} must retain miter lineJoin after bodyForm=3 wing-fins`,
+          ).toBe('miter');
+        }
+      }
+    }
+  });
+
+  it('[Audit 247c0950 P2-5] degrades gracefully on minimal Canvas2D mocks, extreme size/timeSec inputs, and preserves non-tiny 64px/128px smoke parity', () => {
+    // 1) Minimal Canvas2D mock omitting optional quadraticCurveTo / setLineDash / createLinearGradient / createRadialGradient / ellipse
+    const createMinimalCtx = () => {
+      let depth = 0;
+      let minDepth = 0;
+      const nonFinite: string[] = [];
+      const check = (label: string, vals: readonly number[]): void => {
+        for (let i = 0; i < vals.length; i += 1) {
+          const v = vals[i];
+          if (v === undefined || !Number.isFinite(v)) {
+            nonFinite.push(`${label}[${i}]=${String(v)}`);
+          }
+        }
+      };
+      const ctx = {
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        miterLimit: 10,
+        globalAlpha: 1,
+        save: () => {
+          depth += 1;
+        },
+        restore: () => {
+          depth -= 1;
+          if (depth < minDepth) minDepth = depth;
+        },
+        translate: (x: number, y: number) => check('translate', [x, y]),
+        scale: (x: number, y: number) => check('scale', [x, y]),
+        rotate: (r: number) => check('rotate', [r]),
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: (x: number, y: number) => check('moveTo', [x, y]),
+        lineTo: (x: number, y: number) => check('lineTo', [x, y]),
+        arc: (x: number, y: number, r: number, sa: number, ea: number) => check('arc', [x, y, r, sa, ea]),
+        fill: () => {},
+        stroke: () => {},
+      } as unknown as CanvasRenderingContext2D;
+      return { ctx, getSaveDepth: () => depth, getMinSaveDepth: () => minDepth, nonFinite };
+    };
+
+    const clanReps: readonly CreatureRenderSpec[] = [
+      { speciesId: 'corrode_gnarl', clan: 'corrode', element: 'wood' },
+      { speciesId: 'seal_jade', clan: 'seal', element: 'wood' },
+      { speciesId: 'echo_flint', clan: 'echo', element: 'fire' },
+      { speciesId: 'ember_spring', clan: 'ember', element: 'water' },
+    ];
+
+    for (const rep of clanReps) {
+      for (const variant of [
+        rep,
+        { ...rep, undiscovered: true },
+        { ...rep, hitFlash: 0.7 },
+        { ...rep, isBoss: true },
+      ]) {
+        for (const size of [22, 28, 64, 128] as const) {
+          const minMock = createMinimalCtx();
+          expect(() => drawCreature(minMock.ctx, variant, 64, 64, size, 0.5)).not.toThrow();
+          expect(minMock.getSaveDepth()).toBe(0);
+          expect(minMock.getMinSaveDepth()).toBe(0);
+          expect(minMock.nonFinite).toEqual([]);
+        }
+      }
+    }
+
+    // 2) Extreme size (0, -5, NaN, 1, 41, 256) and timeSec (NaN, Infinity, -Infinity)
+    const extremeSizes = [0, -5, Number.NaN, 1, 41, 256] as const;
+    const extremeTimes = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0] as const;
+    for (const rep of clanReps) {
+      for (const size of extremeSizes) {
+        for (const timeSec of extremeTimes) {
+          const minMock = createMinimalCtx();
+          expect(
+            () => drawCreature(minMock.ctx, rep, 128, 128, size, timeSec),
+            `${rep.speciesId} size=${size} timeSec=${timeSec} must not throw`,
+          ).not.toThrow();
+          expect(minMock.getSaveDepth()).toBe(0);
+          expect(minMock.getMinSaveDepth()).toBe(0);
+          expect(minMock.nonFinite).toEqual([]);
+        }
+      }
+    }
+
+    // 3) Non-tiny 64px / 128px smoke parity across all 4 clans (normal, undiscovered, hitFlash, boss)
+    for (const [cx, cy, size] of [
+      [40, 40, 64],
+      [80, 80, 128],
+    ] as const) {
+      const r = size * SPRITE_NORMALIZED.radiusFactor;
+      for (const rep of clanReps) {
+        for (const variant of [
+          rep,
+          { ...rep, undiscovered: true },
+          { ...rep, hitFlash: 0.75 },
+          { ...rep, isBoss: true },
+        ]) {
+          const cap = captureCompactPortrait(variant, cx, cy, size, 0.4);
+          expect(cap.saveDepth).toBe(0);
+          expect(cap.minSaveDepth).toBe(0);
+          expect(cap.nonFiniteCalls).toEqual([]);
+          expect(cap.unpaintedPathCount).toBe(0);
+          expect(cap.forbiddenColorDetected).toBe(false);
+          expect(cap.shadowBlurUsed).toBe(false);
+          expect(cap.opCounts.fill + cap.opCounts.stroke).toBeGreaterThan(0);
+          if (!variant.isBoss) {
+            expect(cap.minX).toBeGreaterThanOrEqual(cx - r * 1.15);
+            expect(cap.maxX).toBeLessThanOrEqual(cx + r * 1.15);
+            expect(cap.minY).toBeGreaterThanOrEqual(cy - r * 1.15);
+            expect(cap.maxY).toBeLessThanOrEqual(cy + r * 1.15);
+          }
+        }
+      }
     }
   });
 });
