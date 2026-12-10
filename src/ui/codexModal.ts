@@ -2526,14 +2526,15 @@ export function mountCodexModal(
     if (target === searchInput) {
       return true;
     }
-    if (!isHtmlElementLike(target)) {
+    if (target === null || target === undefined || typeof target !== 'object') {
       return false;
     }
-    const tag = typeof target.tagName === 'string' ? target.tagName.toUpperCase() : '';
+    const el = target as { readonly tagName?: unknown; readonly isContentEditable?: unknown };
+    const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
       return true;
     }
-    return target.isContentEditable === true;
+    return el.isContentEditable === true;
   };
 
   const onWindowKeyDown = (event: KeyboardEvent): void => {
@@ -2556,7 +2557,9 @@ export function mountCodexModal(
         const prevHidden =
           prevActive !== null &&
           typeof prevActive === 'object' &&
-          (prevActive as { readonly hidden?: boolean }).hidden === true;
+          (isHtmlElementLike(prevActive)
+            ? prevActive.hidden === true
+            : (prevActive as { readonly hidden?: boolean }).hidden === true);
         if (
           prevActive === searchClearBtn ||
           (prevActive !== null && (!isNodeInside(modal, prevActive) || prevHidden))

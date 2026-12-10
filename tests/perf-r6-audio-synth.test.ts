@@ -3,6 +3,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { NightcodexAudio } from '../src/audio/synth';
 import { findForbiddenTerm } from '../src/data/index';
+import type { ElementId } from '../src/render/palette';
+import type { BattleEventView } from '../src/ui/viewModel';
 
 // =============================================================================
 // Lightweight WebAudio Mock for Noise Parity, Fresh-Filter & onended Guard Tests
@@ -10,6 +12,7 @@ import { findForbiddenTerm } from '../src/data/index';
 
 class TestAudioParam {
   public value: number;
+  public readonly events: string[] = [];
 
   constructor(initialValue: number) {
     this.value = initialValue;
@@ -17,16 +20,19 @@ class TestAudioParam {
 
   public setValueAtTime(value: number): TestAudioParam {
     this.value = value;
+    this.events.push('set');
     return this;
   }
 
   public linearRampToValueAtTime(value: number): TestAudioParam {
     this.value = value;
+    this.events.push('linear');
     return this;
   }
 
   public exponentialRampToValueAtTime(value: number): TestAudioParam {
     this.value = value;
+    this.events.push('exp');
     return this;
   }
 
@@ -194,6 +200,7 @@ class TestAudioContext {
   public readonly bufferSources: TestBufferSourceNode[] = [];
   public readonly sources: EndedSourceNode[] = [];
   public readonly gains: TestGainNode[] = [];
+  public failOscillatorAfter: number | null = null;
 
   constructor(sampleRate = 48000, initialTimeSec = 1.0) {
     this.sampleRate = sampleRate;
@@ -237,6 +244,13 @@ class TestAudioContext {
   }
 
   public createOscillator(): OscillatorNode {
+    if (this.failOscillatorAfter !== null) {
+      if (this.failOscillatorAfter <= 0) {
+        this.failOscillatorAfter = null;
+        throw new Error('Injected oscillator failure');
+      }
+      this.failOscillatorAfter -= 1;
+    }
     const o = new TestOscillatorNode();
     this.oscillators.push(o);
     this.sources.push(o);
@@ -259,6 +273,21 @@ interface SynthInternalsView {
   readonly activeVoices: ReadonlySet<unknown>;
   readonly whiteNoiseBuffer: AudioBuffer | null;
   readonly pinkNoiseBuffer: AudioBuffer | null;
+  readonly staticSfxFilters?: ReadonlyMap<string, BiquadFilterNode>;
+  ctx: AudioContext | null;
+  sfxGain: GainNode | null;
+}
+
+function makeTestBattleEvent(
+  kind: BattleEventView['kind'],
+  label = '',
+): Pick<BattleEventView, 'kind' | 'effectiveness' | 'value'> & { readonly label: string } {
+  return {
+    kind,
+    value: 25,
+    effectiveness: 'neutral',
+    label,
+  };
 }
 
 function viewInternals(audio: NightcodexAudio): SynthInternalsView {
@@ -578,47 +607,467 @@ describe('R6-A Audio Synth — per-source onended idempotency guard', () => {
 });
 
 // =============================================================================
-// 3. Fresh BiquadFilterNode Per Voice (Zero IIR Delay-Line Cross-Talk)
+// 3. Swept & Pre-Envelope BiquadFilterNode Isolation (Zero Sweep Cross-Talk / IIR Click)
 // =============================================================================
 
-describe('R6-A Audio Synth — fresh BiquadFilterNode allocation per voice (zero IIR click risk)', () => {
-  it('never reuses BiquadFilterNode instances between pre-envelope noise/sawtooth cues and direct-to-bus cues', () => {
+describe('R6-A Audio Synth — swept & pre-envelope BiquadFilterNode isolation past two-hit promotion', () => {
+  it('always allocates fresh BiquadFilterNode instances on call 3+ for swept and pre-envelope cues, and guarantees 0 AudioParam automation events on cached static buses', () => {
     const ctx = new TestAudioContext(48000, 1.0);
     const audio = new NightcodexAudio({
       createContext: () => ctx.asAudioContext(),
-      reducedStimulus: true,
+      reducedStimulus: false,
     });
     expect(audio.unlock()).toBe(true);
 
-    const seenFilters = new Set<TestBiquadFilterNode>();
-    const playAndFinish = (play: () => boolean): void => {
-      ctx.advanceTime(0.3);
-      const srcStart = ctx.sources.length;
-      const fltStart = ctx.filters.length;
-      expect(play()).toBe(true);
-      const created = ctx.filters.slice(fltStart);
-      expect(created.length).toBeGreaterThan(0);
-      for (const f of created) {
-        expect(seenFilters.has(f)).toBe(false);
-        seenFilters.add(f);
+    const seenTransientFilters = new Set<TestBiquadFilterNode>();
+    const playCueRepeatedly = (label: string, play: () => boolean, repeatCount: number): void => {
+      for (let i = 0; i < repeatCount; i += 1) {
+        ctx.advanceTime(0.35);
+        const srcStart = ctx.sources.length;
+        const fltStart = ctx.filters.length;
+        expect(play(), `${label} call #${i + 1} must play`).toBe(true);
+        const created = ctx.filters.slice(fltStart);
+        // Every swept/pre-envelope cue must STILL allocate >= 1 fresh filter even on call 3+ (past 2-hit promotion!)
+        expect(
+          created.length,
+          `${label} call #${i + 1} must allocate a fresh swept/pre-envelope BiquadFilterNode`,
+        ).toBeGreaterThan(0);
+        const cachedSet = new Set<unknown>(viewInternals(audio).staticSfxFilters?.values() ?? []);
+        // At least one newly allocated filter on call 3+ must be a fresh non-cached transient filter
+        const freshNonCached = created.filter((f) => !cachedSet.has(f));
+        expect(
+          freshNonCached.length,
+          `${label} call #${i + 1} must keep swept/pre-envelope filter outside staticSfxFilters`,
+        ).toBeGreaterThan(0);
+        for (const f of freshNonCached) {
+          expect(seenTransientFilters.has(f)).toBe(false);
+          seenTransientFilters.add(f);
+        }
+        for (const s of ctx.sources.slice(srcStart)) {
+          s.triggerEnded();
+        }
       }
+    };
+
+    // Invoke every swept & pre-envelope cue 4 times (well past the 2-hit promotion threshold):
+    // - hit-light (normal mode): swept triLp + jittered clickBp
+    // - clan-corrode & clan-echo: swept clan lp
+    // - bind-fail: pre-envelope sawPreLp (while post-envelope strictLp caches on call 2)
+    // - card-flip: swept clickBp (while post-envelope bodyLp caches on call 2)
+    // - shield-break: pre-envelope hp (while post-envelope softCap caches on call 2)
+    // - playElementalCombatSfx (reducedStimulus calmLp): dedicated voice filter
+    playCueRepeatedly('hit-light(normal)', () => audio.playCue('hit-light', { element: 'fire' }), 4);
+    playCueRepeatedly(
+      'clan-corrode',
+      () =>
+        audio.playBattleEvent(
+          {
+            kind: 'corrode_tick',
+            value: 4,
+            effectiveness: 'neutral',
+            label: '蚀',
+          },
+          'water',
+        ),
+      4,
+    );
+    playCueRepeatedly(
+      'clan-echo',
+      () =>
+        audio.playBattleEvent(
+          {
+            kind: 'echo_discharge',
+            value: 6,
+            effectiveness: 'neutral',
+            label: '鸣',
+          },
+          'metal',
+        ),
+      4,
+    );
+    playCueRepeatedly('bind-fail', () => audio.playCue('bind-fail'), 4);
+    playCueRepeatedly('card-flip', () => audio.playCue('card-flip'), 4);
+    playCueRepeatedly('shield-break', () => audio.playCue('shield-break', { element: 'earth' }), 4);
+
+    // Also test playElementalCombatSfx in reducedStimulus mode (calmLp stays fresh across 4 calls)
+    audio.setReducedStimulus(true);
+    playCueRepeatedly(
+      'playElementalCombatSfx(calm)',
+      () => audio.playElementalCombatSfx({ element: 'water', tier: 'heavy', relation: 'neutral' }),
+      4,
+    );
+
+    // Trigger several repeated static-bus cues to promote staticSfxFilters, then assert ZERO AudioParam automation on every cached filter!
+    for (let i = 0; i < 6; i += 1) {
+      ctx.advanceTime(0.35);
+      const srcStart = ctx.sources.length;
+      audio.playCue('footstep');
+      audio.playCue('hit-heavy', { element: 'fire' });
+      audio.playCue('hit-crit', { element: 'fire' });
+      audio.playCue('unit-defeat');
+      for (const s of ctx.sources.slice(srcStart)) {
+        s.triggerEnded();
+      }
+    }
+
+    const cachedFilters = [
+      ...(viewInternals(audio).staticSfxFilters?.values() ?? []),
+    ] as unknown as TestBiquadFilterNode[];
+    expect(cachedFilters.length).toBeGreaterThan(0);
+    for (const cached of cachedFilters) {
+      expect(cached.frequency.events).toHaveLength(0);
+      expect(cached.Q.events).toHaveLength(0);
+      expect(cached.disconnectCount).toBe(0);
+    }
+
+    audio.dispose();
+  });
+});
+
+// =============================================================================
+// 3b. Bounded Static SFX Filter Bus Cache (Allocation Churn Reduction)
+// =============================================================================
+
+describe('R6-B Audio Synth — bounded per-context static SFX filter bus cache', () => {
+  it('slashes createBiquadFilter() calls across repeated hot gameplay cues (60x footstep + 60x ui-click + 40x combat hit/crit)', () => {
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+
+    const flushEnded = (srcStart: number): void => {
       for (const s of ctx.sources.slice(srcStart)) {
         s.triggerEnded();
       }
     };
 
-    // Pre-envelope full-scale noise / sawtooth cues followed by direct-to-bus cues
-    playAndFinish(() => audio.playCue('footstep'));
-    playAndFinish(() => audio.playCue('bind-fail'));
-    playAndFinish(() => audio.playCue('unit-defeat'));
-    playAndFinish(() => audio.playCue('card-flip'));
-    playAndFinish(() =>
-      audio.playElementalCombatSfx({ element: 'water', tier: 'heavy', relation: 'neutral' }),
-    );
-    playAndFinish(() => audio.playCue('footstep'));
+    // 60x footsteps
+    for (let i = 0; i < 60; i++) {
+      ctx.advanceTime(0.15);
+      const srcStart = ctx.sources.length;
+      expect(audio.playCue('footstep')).toBe(true);
+      flushEnded(srcStart);
+    }
 
-    expect(seenFilters.size).toBe(ctx.filters.length);
+    // 60x ui-click (30 focus + 30 confirm)
+    for (let i = 0; i < 60; i++) {
+      ctx.advanceTime(0.15);
+      const srcStart = ctx.sources.length;
+      expect(audio.playCue('ui-click', { variant: i % 2 === 0 ? 'focus' : 'confirm' })).toBe(true);
+      flushEnded(srcStart);
+    }
+
+    // 40x combat hit-heavy / hit-crit (20 heavy + 20 crit)
+    for (let i = 0; i < 20; i++) {
+      ctx.advanceTime(0.25);
+      const srcStart = ctx.sources.length;
+      expect(audio.playCue('hit-heavy')).toBe(true);
+      flushEnded(srcStart);
+    }
+    for (let i = 0; i < 20; i++) {
+      ctx.advanceTime(0.25);
+      const srcStart = ctx.sources.length;
+      expect(audio.playCue('hit-crit')).toBe(true);
+      flushEnded(srcStart);
+    }
+
+    // Uncached baseline allocates 60 (footstep) + 0 (ui-click) + 20 (hit-heavy) + 40 (hit-crit) = 120 filters.
+    // With bounded static filter bus reuse (4 footstep bands x 2 + hit-heavy lp x 2 + hit-crit chimeLp x 2),
+    // total allocations drop from 120 to <= 12 (90% reduction!).
+    expect(ctx.filters.length).toBeLessThanOrEqual(12);
+
+    // Steady-state check: 20 more footsteps + 20 more hit-heavy + 20 more hit-crit (baseline: +80 filters)
+    // allocate 0 new static filters (total across full run: 12 vs 200 baseline = 94% reduction!).
+    const steadyFilterStart = ctx.filters.length;
+    for (let i = 0; i < 20; i++) {
+      ctx.advanceTime(0.25);
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('footstep')).toBe(true);
+      flushEnded(s0);
+
+      ctx.advanceTime(0.25);
+      const s1 = ctx.sources.length;
+      expect(audio.playCue('hit-heavy')).toBe(true);
+      flushEnded(s1);
+
+      ctx.advanceTime(0.25);
+      const s2 = ctx.sources.length;
+      expect(audio.playCue('hit-crit')).toBe(true);
+      flushEnded(s2);
+    }
+    expect(ctx.filters.length - steadyFilterStart).toBe(0);
+
+    // Secondary static cues (unit-defeat, bind-fail strictLp, card-flip bodyLp, shield-break softCap,
+    // clan-ember lp, clan-seal lp, calm hit-light triLp) also reach steady-state reuse cleanly.
+    const warmAndCheckStaticReuse = (
+      play: () => boolean,
+      expectedPerCallStaticSavings: number,
+    ): void => {
+      for (let i = 0; i < 2; i++) {
+        ctx.advanceTime(0.4);
+        const s0 = ctx.sources.length;
+        expect(play()).toBe(true);
+        flushEnded(s0);
+      }
+      const fBefore = ctx.filters.length;
+      ctx.advanceTime(0.4);
+      const s1 = ctx.sources.length;
+      expect(play()).toBe(true);
+      flushEnded(s1);
+      expect(ctx.filters.length - fBefore).toBe(expectedPerCallStaticSavings);
+    };
+
+    warmAndCheckStaticReuse(() => audio.playCue('unit-defeat'), 0); // 0 new (was 1)
+    warmAndCheckStaticReuse(() => audio.playCue('bind-fail'), 1); // only transient sawPreLp (was 2)
+    warmAndCheckStaticReuse(() => audio.playCue('card-flip'), 1); // only swept clickBp (was 2)
+    warmAndCheckStaticReuse(() => audio.playCue('shield-break'), 1); // only pre-envelope hp (was 2)
+    warmAndCheckStaticReuse(
+      () => audio.playBattleEvent(makeTestBattleEvent('ember_recoil', '燃血 -6')),
+      1,
+    ); // only transient noise bp (was 2)
+    warmAndCheckStaticReuse(
+      () => audio.playBattleEvent(makeTestBattleEvent('weakness_add', '印 +1')),
+      1,
+    ); // only transient noise bp (was 2)
+    audio.setReducedStimulus(true);
+    warmAndCheckStaticReuse(() => audio.playCue('hit-light'), 1); // only jittered clickBp (was 2)
+
     audio.dispose();
+  });
+
+  it('disconnects transient voice nodes on onended without disconnecting cached static filters, and cleans up 100% on dispose or context/dest swap', () => {
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    expect(audio.unlock()).toBe(true);
+    const internals = viewInternals(audio);
+
+    // Warm & promote hit-crit static filters (lp + chimeLp) across first 2 calls
+    for (let i = 0; i < 2; i++) {
+      ctx.advanceTime(0.4);
+      const s0 = ctx.sources.length;
+      expect(audio.playCue('hit-crit', { element: 'metal' })).toBe(true);
+      for (const s of ctx.sources.slice(s0)) {
+        s.triggerEnded();
+      }
+    }
+
+    expect(internals.staticSfxFilters).toBeDefined();
+    const cachedFilters = [...internals.staticSfxFilters!.values()] as unknown as TestBiquadFilterNode[];
+    expect(cachedFilters).toHaveLength(2);
+    for (const f of cachedFilters) {
+      expect(f.disconnectCount).toBe(0);
+      expect(f.connections.size).toBe(1);
+    }
+
+    // 3rd call hits cache: 0 new filters allocated; transient sources & gains disconnect on onended,
+    // while shared cached static filters remain untouched and connected to sfxGain.
+    ctx.advanceTime(0.4);
+    const fltBefore3 = ctx.filters.length;
+    const srcBefore3 = ctx.sources.length;
+    const gainBefore3 = ctx.gains.length;
+    expect(audio.playCue('hit-crit', { element: 'metal' })).toBe(true);
+    expect(ctx.filters.length).toBe(fltBefore3);
+
+    const voice3Sources = ctx.sources.slice(srcBefore3);
+    const voice3Gains = ctx.gains.slice(gainBefore3);
+    expect(voice3Sources).toHaveLength(4);
+    expect(voice3Gains.length).toBeGreaterThan(0);
+
+    for (const s of voice3Sources) {
+      s.triggerEnded();
+    }
+    for (const s of voice3Sources) {
+      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(s.connections.size).toBe(0);
+    }
+    for (const g of voice3Gains) {
+      expect(g.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(g.connections.size).toBe(0);
+    }
+    for (const f of cachedFilters) {
+      expect(f.disconnectCount).toBe(0);
+      expect(f.connections.size).toBe(1);
+    }
+
+    // stopAllSfx() tears down active transient voice without disconnecting shared cached filters
+    ctx.advanceTime(0.4);
+    const srcBefore4 = ctx.sources.length;
+    const gainBefore4 = ctx.gains.length;
+    expect(audio.playCue('hit-crit', { element: 'metal' })).toBe(true);
+    audio.stopAllSfx();
+    for (const s of ctx.sources.slice(srcBefore4)) {
+      expect(s.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(s.connections.size).toBe(0);
+    }
+    for (const g of ctx.gains.slice(gainBefore4)) {
+      expect(g.disconnectCount).toBeGreaterThanOrEqual(1);
+      expect(g.connections.size).toBe(0);
+    }
+    for (const f of cachedFilters) {
+      expect(f.disconnectCount).toBe(0);
+      expect(f.connections.size).toBe(1);
+    }
+
+    // Ambience bus isolation: ambience bed filter must never enter staticSfxFilters
+    expect(audio.startAmbience('normal')).toBe(true);
+    expect(internals.staticSfxFilters!.size).toBe(2);
+    audio.stopAmbience();
+
+    // Mid-voice fault during a 2nd-call promotion rolls back newly promoted static filter cleanly
+    ctx.advanceTime(0.4);
+    const sDefeat1 = ctx.sources.length;
+    expect(audio.playCue('unit-defeat')).toBe(true);
+    for (const s of ctx.sources.slice(sDefeat1)) {
+      s.triggerEnded();
+    }
+    expect(internals.staticSfxFilters!.size).toBe(2); // 1st call was transient
+
+    ctx.advanceTime(0.4);
+    const fltBeforeFault = ctx.filters.length;
+    ctx.failOscillatorAfter = 1; // 2nd toll osc throws AFTER unit-defeat lp was promoted
+    expect(audio.playCue('unit-defeat')).toBe(false);
+    expect(internals.staticSfxFilters!.size).toBe(2); // rolled back from cache!
+    const rolledBackFilters = ctx.filters.slice(fltBeforeFault);
+    expect(rolledBackFilters).toHaveLength(1);
+    expect(rolledBackFilters[0]!.disconnectCount).toBe(1);
+    expect(rolledBackFilters[0]!.connections.size).toBe(0);
+    // Previously cached hit-crit filters remain intact & connected
+    for (const f of cachedFilters) {
+      expect(f.disconnectCount).toBe(0);
+      expect(f.connections.size).toBe(1);
+    }
+
+    // Context / destination swap disconnects stale cached filters and clears map cleanly
+    const ctx2 = new TestAudioContext(48000, 5.0);
+    const newSfxGain = ctx2.createGain();
+    internals.ctx = ctx2.asAudioContext();
+    internals.sfxGain = newSfxGain;
+    expect(audio.playCue('hit-crit', { element: 'metal' })).toBe(true);
+    for (const oldFilter of cachedFilters) {
+      expect(oldFilter.disconnectCount).toBe(1);
+      expect(oldFilter.connections.size).toBe(0);
+    }
+    expect(internals.staticSfxFilters!.size).toBe(0);
+
+    // Promote again on ctx2, then verify dispose() disconnects & clears all cached filters
+    ctx2.advanceTime(0.4);
+    expect(audio.playCue('hit-crit', { element: 'metal' })).toBe(true);
+    const ctx2Cached = [...internals.staticSfxFilters!.values()] as unknown as TestBiquadFilterNode[];
+    expect(ctx2Cached).toHaveLength(2);
+
+    audio.dispose();
+    expect(internals.staticSfxFilters!.size).toBe(0);
+    for (const f of ctx2Cached) {
+      expect(f.disconnectCount).toBe(1);
+      expect(f.connections.size).toBe(0);
+    }
+  });
+
+  it('enforces the <= 32 static filter cache cap with transient overflow fallback and creates 0 nodes when locked, muted, or disposed', () => {
+    const ctx = new TestAudioContext(48000, 1.0);
+    const audio = new NightcodexAudio({ createContext: () => ctx.asAudioContext() });
+    const internals = viewInternals(audio);
+
+    // 1. Locked -> 0 nodes, 0 filters
+    expect(audio.playCue('footstep')).toBe(false);
+    expect(audio.playCue('hit-heavy')).toBe(false);
+    expect(audio.playCue('hit-crit')).toBe(false);
+    expect(ctx.filters).toHaveLength(0);
+    expect(ctx.gains).toHaveLength(0);
+    expect(ctx.sources).toHaveLength(0);
+
+    expect(audio.unlock()).toBe(true);
+
+    // 2. Muted -> 0 new nodes, 0 filters
+    audio.setMuted(true);
+    const filtersBeforeMuted = ctx.filters.length;
+    const gainsBeforeMuted = ctx.gains.length;
+    const sourcesBeforeMuted = ctx.sources.length;
+    expect(audio.playCue('footstep')).toBe(false);
+    expect(audio.playCue('hit-heavy')).toBe(false);
+    expect(audio.playCue('hit-crit')).toBe(false);
+    expect(
+      audio.playElementalCombatSfx({ element: 'metal', tier: 'heavy', relation: 'neutral' }),
+    ).toBe(false);
+    expect(ctx.filters.length).toBe(filtersBeforeMuted);
+    expect(ctx.gains.length).toBe(gainsBeforeMuted);
+    expect(ctx.sources.length).toBe(sourcesBeforeMuted);
+    audio.setMuted(false);
+
+    // 3. Cap (<= 32) enforcement across >40 distinct static filter keys
+    const elements: ReadonlyArray<ElementId | undefined> = [
+      undefined,
+      'metal',
+      'wood',
+      'water',
+      'fire',
+      'earth',
+    ];
+    const playTwiceAndFinish = (play: () => boolean): void => {
+      for (let rep = 0; rep < 2; rep++) {
+        ctx.advanceTime(0.35);
+        const s0 = ctx.sources.length;
+        expect(play()).toBe(true);
+        for (const s of ctx.sources.slice(s0)) {
+          s.triggerEnded();
+        }
+      }
+    };
+
+    for (const reducedStimulus of [false, true]) {
+      audio.setReducedStimulus(reducedStimulus);
+      for (const element of elements) {
+        const opts = element !== undefined ? { element } : undefined;
+        playTwiceAndFinish(() => audio.playCue('hit-heavy', opts));
+        playTwiceAndFinish(() => audio.playCue('hit-crit', opts));
+        playTwiceAndFinish(() => audio.playCue('shield-break', opts));
+        playTwiceAndFinish(() =>
+          audio.playBattleEvent(makeTestBattleEvent('ember_recoil', '燃血 -6'), element),
+        );
+        playTwiceAndFinish(() =>
+          audio.playBattleEvent(makeTestBattleEvent('weakness_add', '印 +1'), element),
+        );
+      }
+      playTwiceAndFinish(() => audio.playCue('unit-defeat'));
+      playTwiceAndFinish(() => audio.playCue('bind-fail'));
+      playTwiceAndFinish(() => audio.playCue('card-flip'));
+    }
+
+    expect(internals.staticSfxFilters).toBeDefined();
+    expect(internals.staticSfxFilters!.size).toBe(32);
+
+    // Overflow key after cap is reached falls back to transient filter & disconnects cleanly on onended
+    audio.setReducedStimulus(false);
+    for (let rep = 0; rep < 3; rep++) {
+      const fltBeforeOverflow = ctx.filters.length;
+      const srcBeforeOverflow = ctx.sources.length;
+      ctx.advanceTime(0.2);
+      expect(audio.playCue('footstep')).toBe(true);
+      expect(internals.staticSfxFilters!.size).toBe(32);
+      const overflowFilters = ctx.filters.slice(fltBeforeOverflow);
+      expect(overflowFilters).toHaveLength(1);
+      for (const s of ctx.sources.slice(srcBeforeOverflow)) {
+        s.triggerEnded();
+      }
+      for (const f of overflowFilters) {
+        expect(f.disconnectCount).toBe(1);
+        expect(f.connections.size).toBe(0);
+      }
+    }
+
+    // 4. Dispose disconnects all 32 cached filters & blocks further allocation
+    const allCached = [...internals.staticSfxFilters!.values()] as unknown as TestBiquadFilterNode[];
+    audio.dispose();
+    expect(internals.staticSfxFilters!.size).toBe(0);
+    for (const f of allCached) {
+      expect(f.disconnectCount).toBe(1);
+      expect(f.connections.size).toBe(0);
+    }
+    const fltAfterDispose = ctx.filters.length;
+    const srcAfterDispose = ctx.sources.length;
+    expect(audio.playCue('footstep')).toBe(false);
+    expect(audio.playCue('hit-crit')).toBe(false);
+    expect(ctx.filters.length).toBe(fltAfterDispose);
+    expect(ctx.sources.length).toBe(srcAfterDispose);
   });
 });
 

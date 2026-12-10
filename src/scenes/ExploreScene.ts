@@ -61,6 +61,7 @@ import {
   disposeTileCaches,
   drawDungeonViewport,
   drawPlayerToken,
+  releaseTileContextCaches,
   releaseTileFloorCache,
   type CorrodeTideRenderState,
   type DungeonRenderCell,
@@ -6197,6 +6198,8 @@ export class ExploreScene extends Phaser.Scene {
   private gpuWarmupReleaseFrames = 0;
   private gpuWarmupBlitCompleted = false;
   private battleVfxPrewarmed = false;
+  private battleSurfacePrewarmAttempted = false;
+  private lastFlushedBattleCombatantSig = '';
   private prewarmedFloorTag = '';
   private fontAtlasPrewarmed = false;
   private deferredFloorPrewarmRafId: number | null = null;
@@ -6285,6 +6288,9 @@ export class ExploreScene extends Phaser.Scene {
     this.battleSynergyHudBoundsDirty = true;
     this.viewportResizeSeq += 1;
     this.synergyOverflowWatchFrames = 3;
+    if (this.currentVm?.phase !== 'battle') {
+      this.pendingExploreSynergyHudMeasure = true;
+    }
     this.stageDirty = true;
   };
 
@@ -7905,12 +7911,15 @@ export class ExploreScene extends Phaser.Scene {
     this.canonicalFontCtx = null;
     if (this.stageCtx != null) {
       releaseCreatureContextCache(this.stageCtx);
+      releaseTileContextCaches(this.stageCtx);
     }
     releaseTileFloorCache();
     if (this.prewarmedStageCreatureKeys instanceof Set) {
       this.prewarmedStageCreatureKeys.clear();
     }
     this.prewarmedStageCreatureCtx = null;
+    this.battleSurfacePrewarmAttempted = false;
+    this.lastFlushedBattleCombatantSig = '';
     if (this.stageCtx != null) {
       this.setCtxFont(this.stageCtx, FONT_MONO_12);
     }
@@ -8512,6 +8521,8 @@ export class ExploreScene extends Phaser.Scene {
     this.pendingGpuWarmupStage = 0;
     this.gpuWarmupBlitCompleted = false;
     this.battleVfxPrewarmed = false;
+    this.battleSurfacePrewarmAttempted = false;
+    this.lastFlushedBattleCombatantSig = '';
     this.pendingCodexButtonPosResolve = false;
     this.deferredWarmupStarveTicks = 0;
     this.synergyOverflowWatchFrames = 0;
@@ -9171,9 +9182,17 @@ export class ExploreScene extends Phaser.Scene {
       this.pendingCodexButtonPosResolve = false;
       this.resolveCodexButtonCanvasPos();
     }
+    const deferExploreSynergyAfterCreate =
+      this.shouldSliceBootPrewarm() && this.pendingExploreSynergyHudMeasure;
+    if (deferExploreSynergyAfterCreate) {
+      this.pendingExploreSynergyHudMeasure = false;
+    }
     this.prewarmFloorAssets();
     this.stageDirty = false;
     this.redrawStage();
+    if (deferExploreSynergyAfterCreate) {
+      this.pendingExploreSynergyHudMeasure = true;
+    }
   }
 
   private ensureBattleSpotlightCanvas(width: number, height: number): HTMLCanvasElement | null {
@@ -9588,20 +9607,65 @@ export class ExploreScene extends Phaser.Scene {
     return processed;
   }
 
+  private buildBattleCombatantPrewarmSig(state: RunState): string {
+    const battle = state?.battle;
+    if (battle == null || !Array.isArray(battle.enemies)) {
+      return '';
+    }
+    let sig = '';
+    if (Array.isArray(state.party?.members)) {
+      const members = state.party.members;
+      for (let i = 0; i < members.length; i += 1) {
+        const member = members[i];
+        if (member != null && typeof member.speciesId === 'string') {
+          sig += member.speciesId;
+        }
+        sig += ',';
+      }
+    }
+    sig += '|';
+    const bossUid =
+      typeof battle.bossState?.bossUid === 'string' ? battle.bossState.bossUid : null;
+    const enemies = battle.enemies;
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i];
+      if (enemy != null) {
+        const sp = typeof enemy.speciesId === 'string' ? enemy.speciesId : '';
+        const el =
+          typeof enemy.element === 'string' && isValidElementId(enemy.element)
+            ? enemy.element
+            : '';
+        const isBoss =
+          Boolean((enemy as { isBoss?: unknown }).isBoss) ||
+          (battle.isBoss === true && (bossUid !== null ? enemy.uid === bossUid : i === 0));
+        sig += `${sp}@${el}:${isBoss ? 1 : 0}`;
+      }
+      sig += ',';
+    }
+    return sig;
+  }
+
   private flushPendingPrewarmForBattle(state: RunState): void {
     // Only synchronously prepare the lightweight battle surfaces and active combatants needed
     // for the immediate battle frame. Leave remaining deferred GPU warmup stages (CJK glyph atlas,
     // preview battle shader pass, boss stage director) and Stage 1 codex rect probe to idle ticks
     // so battle entry never stalls input dispatch or triggers forced synchronous layout (FSL).
     if (
-      this.battleSpotlightCanvas == null ||
-      this.battleBackdropCanvas == null ||
-      !this.battleVfxPrewarmed
+      !this.battleSurfacePrewarmAttempted &&
+      (this.battleSpotlightCanvas == null ||
+        this.battleBackdropCanvas == null ||
+        !this.battleVfxPrewarmed)
     ) {
       this.ensureBattleSurfacePrewarm();
     }
+    this.battleSurfacePrewarmAttempted = true;
     if (state?.battle == null || !Array.isArray(state.battle.enemies)) {
       return;
+    }
+    if (this.stageCtx != null) {
+      this.lastFlushedBattleCombatantSig = this.buildBattleCombatantPrewarmSig(state);
+    } else {
+      this.lastFlushedBattleCombatantSig = '';
     }
     const urgentSpecs: CreatureRenderSpec[] = [];
     const seenUrgent = new Set<string>();
@@ -9656,10 +9720,10 @@ export class ExploreScene extends Phaser.Scene {
           : undefined;
       addUrgent(enemy.speciesId, 'left', isBoss, el);
     }
+    this.syncPrewarmStageCtxCache();
     if (urgentSpecs.length === 0) {
       return;
     }
-    this.syncPrewarmStageCtxCache();
     const hasStageKeys = this.prewarmedStageCreatureKeys instanceof Set;
     const uncachedForCtx: CreatureRenderSpec[] = [];
     for (let i = 0; i < urgentSpecs.length; i += 1) {
@@ -9679,11 +9743,19 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
-  private ensureBattleSurfacePrewarm(): void {
+  private ensureBattleSurfacePrewarm(): boolean {
+    this.battleSurfacePrewarmAttempted = true;
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
-      return;
+      return true;
     }
-    this.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+    let ok = true;
+    try {
+      if (this.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height) === null) {
+        ok = false;
+      }
+    } catch {
+      ok = false;
+    }
     if (
       this.battleBackdropCanvas == null ||
       this.battleBackdropCanvas.width !== VIEWPORT.width ||
@@ -9692,6 +9764,7 @@ export class ExploreScene extends Phaser.Scene {
       const backdropCreateElement = document.createElement;
       if (isOffscreenBreakerTripped(this.battleBackdropBreaker, backdropCreateElement)) {
         this.clearBattleBackdropCache();
+        ok = false;
       } else {
         const reuse = this.battleBackdropCanvas ?? null;
         this.battleBackdropCanvas = null;
@@ -9729,6 +9802,7 @@ export class ExploreScene extends Phaser.Scene {
             if (!ready) {
               recordOffscreenBreakerFailure(this.battleBackdropBreaker, backdropCreateElement);
               zeroCanvasSafe(backdrop);
+              ok = false;
             }
           }
         } else {
@@ -9736,6 +9810,7 @@ export class ExploreScene extends Phaser.Scene {
             zeroCanvasSafe(backdrop);
           }
           recordOffscreenBreakerFailure(this.battleBackdropBreaker, backdropCreateElement);
+          ok = false;
         }
       }
     }
@@ -9744,10 +9819,15 @@ export class ExploreScene extends Phaser.Scene {
         this.vfx as { prewarm?: (w: number, h: number) => void } | null | undefined
       )?.prewarm;
       if (typeof vfxPrewarm === 'function') {
-        vfxPrewarm.call(this.vfx, VIEWPORT.width, VIEWPORT.height);
-        this.battleVfxPrewarmed = true;
+        try {
+          vfxPrewarm.call(this.vfx, VIEWPORT.width, VIEWPORT.height);
+          this.battleVfxPrewarmed = true;
+        } catch {
+          ok = false;
+        }
       }
     }
+    return ok;
   }
 
   private ensureGpuWarmupCanvasAndContext(): CanvasRenderingContext2D | null {
@@ -9835,12 +9915,18 @@ export class ExploreScene extends Phaser.Scene {
   private runGpuWarmupStage(stage: number): boolean {
     if (stage === 1) {
       try {
+        let surfaceOk = true;
         if (
-          this.battleSpotlightCanvas == null ||
-          this.battleBackdropCanvas == null ||
-          !this.battleVfxPrewarmed
+          !this.battleSurfacePrewarmAttempted &&
+          (this.battleSpotlightCanvas == null ||
+            this.battleBackdropCanvas == null ||
+            !this.battleVfxPrewarmed)
         ) {
-          this.ensureBattleSurfacePrewarm();
+          try {
+            surfaceOk = this.ensureBattleSurfacePrewarm();
+          } catch {
+            surfaceOk = false;
+          }
         }
         if (
           typeof document === 'object' &&
@@ -9848,15 +9934,22 @@ export class ExploreScene extends Phaser.Scene {
           typeof document.createElement === 'function' &&
           (this.battleSpotlightCanvas === null || this.battleBackdropCanvas === null)
         ) {
+          surfaceOk = false;
+        }
+        if (this.pendingCodexButtonPosResolve) {
+          this.pendingCodexButtonPosResolve = false;
+          try {
+            this.resolveCodexButtonCanvasPos();
+          } catch {
+            surfaceOk = false;
+          }
+        }
+        if (!surfaceOk) {
           this.releaseGpuWarmupCanvas();
           this.fontAtlasPrewarmed = true;
           this.pendingGpuWarmupStage = 0;
           this.gpuWarmupReleaseFrames = 0;
           return false;
-        }
-        if (this.pendingCodexButtonPosResolve) {
-          this.pendingCodexButtonPosResolve = false;
-          this.resolveCodexButtonCanvasPos();
         }
         return true;
       } catch {
@@ -10983,6 +11076,9 @@ export class ExploreScene extends Phaser.Scene {
       this.synergyOverflowWatchFrames -= 1;
       if (this.hasSynergyDomClassDrifted()) {
         this.battleSynergyHudBoundsDirty = true;
+        if (this.currentVm?.phase !== 'battle') {
+          this.pendingExploreSynergyHudMeasure = true;
+        }
         this.stageDirty = true;
         this.synergyOverflowWatchFrames = 0;
       }
@@ -12724,6 +12820,7 @@ export class ExploreScene extends Phaser.Scene {
     this.clearBattleStageHover();
     this.stageSwitchLockRemainingSec = 0;
     this.hud?.clearSkillInspect?.();
+    this.lastFlushedBattleCombatantSig = '';
     this.releaseFloorTransitionCaches(freshRun.floor);
     this.prewarmFloorAssets(this.isLiveRafLoopRunning());
 
@@ -14681,6 +14778,7 @@ export class ExploreScene extends Phaser.Scene {
       this.pendingBattleStartFeedback = null;
       this.vfx.clear();
       this.cancelDeferredFloorPrewarm();
+      this.lastFlushedBattleCombatantSig = '';
       this.releaseFloorTransitionCaches(nextState.floor);
       if (descended && input.type !== 'restart' && nextState.phase === 'explore') {
         ensureFloorThemeAlphaHexesRegistered();
@@ -15257,21 +15355,17 @@ export class ExploreScene extends Phaser.Scene {
       !this.isPreview &&
       nextState.phase === 'battle' &&
       nextState.battle !== null &&
-      (this.battleSpotlightCanvas == null ||
-        this.battleBackdropCanvas == null ||
-        !this.battleVfxPrewarmed ||
-        (this.prewarmedStageCreatureKeys instanceof Set &&
-          this.prewarmedStageCreatureKeys.size === 0) ||
-        (Number.isFinite(this.pendingGpuWarmupStage) && this.pendingGpuWarmupStage > 0) ||
-        (Array.isArray(this.pendingFloorPrewarmSpecs) &&
-          (Number.isFinite(this.pendingFloorPrewarmIndex)
-            ? Math.max(0, Math.floor(this.pendingFloorPrewarmIndex))
-            : 0) < this.pendingFloorPrewarmSpecs.length))
+      (!this.battleSurfacePrewarmAttempted ||
+        (this.stageCtx != null &&
+          (this.prewarmedStageCreatureCtx !== this.stageCtx ||
+            this.buildBattleCombatantPrewarmSig(nextState) !==
+              this.lastFlushedBattleCombatantSig)))
     ) {
       this.flushPendingPrewarmForBattle(nextState);
     }
 
     if (nextState.phase !== 'battle') {
+      this.lastFlushedBattleCombatantSig = '';
       this.pendingBattleBackdropPrebake = false;
       this.bossCoachDismissed = false;
       this.battleEntrance.reset();
@@ -15845,6 +15939,15 @@ export class ExploreScene extends Phaser.Scene {
           );
         }
       } else {
+        if (
+          this.battleSynergyHudBoundsDirty &&
+          this.cachedRelicPanelEl == null &&
+          Array.isArray(vm.relics) &&
+          vm.relics.length > 0
+        ) {
+          this.pendingExploreSynergyHudMeasure = true;
+          this.stageDirty = true;
+        }
         const cachedExploreRect =
           !this.battleSynergyHudBoundsDirty &&
           !this.cachedSynergyHudInBattle &&
@@ -18478,7 +18581,9 @@ export class ExploreScene extends Phaser.Scene {
             try {
               ctx.drawImage(this.gpuWarmupCanvas, 0, 0, 1, 1, 0, 0, 1, 1);
             } catch {
-              // Ignore warmup drawImage errors so stage render proceeds cleanly
+              // Immediately release & zero gpuWarmupCanvas on drawImage failure so no leak or retry loop persists,
+              // while letting stage render proceed cleanly without aborting the frame.
+              this.releaseGpuWarmupCanvas();
             }
           }
           if (
@@ -18503,14 +18608,21 @@ export class ExploreScene extends Phaser.Scene {
               // Ignore warmup drawImage errors so stage render proceeds cleanly
             }
           }
+        } catch (err) {
+          this.releaseGpuWarmupCanvas();
+          throw err;
         } finally {
           ctx.globalAlpha = prevWarmupAlpha;
           ctx.restore();
+          if (this.gpuWarmupReleaseFrames > 0) {
+            this.gpuWarmupBlitCompleted = true;
+          }
         }
+      } else {
+        // Mark minimal stub ctx without drawImage complete so runUpdateTick() can
+        // count down gpuWarmupReleaseFrames and release gpuWarmupCanvas.
+        this.gpuWarmupBlitCompleted = true;
       }
-      // Mark real 1x1 GPU upload blit (or minimal stub ctx without drawImage) complete so
-      // runUpdateTick() can now count down gpuWarmupReleaseFrames and release gpuWarmupCanvas.
-      this.gpuWarmupBlitCompleted = true;
     }
 
     const entSnap = this.battleEntrance.getSnapshot();
@@ -22772,6 +22884,13 @@ export class ExploreScene extends Phaser.Scene {
       if (this.isLiveRafLoopRunning()) {
         this.synergyOverflowWatchFrames = 3;
       }
+      if (
+        vm.phase !== 'battle' &&
+        ((Array.isArray(vm.relics) && vm.relics.length > 0) ||
+          this.hasCachedBattleSynergyHudRect)
+      ) {
+        this.pendingExploreSynergyHudMeasure = true;
+      }
       return true;
     }
     return false;
@@ -25458,6 +25577,8 @@ export class ExploreScene extends Phaser.Scene {
     this.pendingGpuWarmupStage = 0;
     this.gpuWarmupBlitCompleted = false;
     this.battleVfxPrewarmed = false;
+    this.battleSurfacePrewarmAttempted = false;
+    this.lastFlushedBattleCombatantSig = '';
     this.pendingCodexButtonPosResolve = false;
     this.deferredWarmupStarveTicks = 0;
     this.inUpdateTick = false;
@@ -25541,6 +25662,7 @@ export class ExploreScene extends Phaser.Scene {
     }
     if (this.stageCtx != null) {
       releaseCreatureContextCache(this.stageCtx);
+      releaseTileContextCaches(this.stageCtx);
     }
     disposeTileCaches();
     disposeCreatureCaches();
