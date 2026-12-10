@@ -44,6 +44,79 @@ import {
   simulateLiveRun,
 } from '../tools/balance/live-sim-bench';
 
+function getRelicBenefitMagnitude(r: (typeof CODEX_DATASET.relics)[number]): number {
+  if (r.benefit.type === 'damage_mult' || r.benefit.type === 'max_hp_mult') {
+    return Math.round((r.benefit.value - 1) * 100);
+  }
+  if (r.benefit.type === 'echo_ratio_bonus') {
+    return Math.round(r.benefit.value * 100);
+  }
+  return Math.abs(r.benefit.value);
+}
+
+function verifyCodexRelicLadderClaims(
+  sectionLabel: string,
+  tableRows: readonly string[],
+  relicById: ReadonlyMap<string, (typeof CODEX_DATASET.relics)[number]>,
+  relicByName: ReadonlyMap<string, (typeof CODEX_DATASET.relics)[number]>,
+): { readonly checkedClaims: number; readonly claimErrors: string[] } {
+  const claimErrors: string[] = [];
+  let checkedClaims = 0;
+
+  for (const line of tableRows) {
+    const cells = line.split('|').map((c) => c.trim());
+    const id = cells[1]!.replace(/`/g, '');
+    const selfRelic = relicById.get(id);
+    if (selfRelic === undefined) {
+      claimErrors.push(`${id}: unresolved self relic ID in ${sectionLabel}`);
+      continue;
+    }
+    const selfMag = getRelicBenefitMagnitude(selfRelic);
+    const positioning = cells[7] ?? '';
+    let prevPeerName: string | undefined;
+    let prevPeerMag: number | undefined;
+    let prevMatchEnd = -1;
+
+    for (const m of positioning.matchAll(
+      /([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{2,6})(?:\s*([+-]?\d+)%?)?/g,
+    )) {
+      const op = m[1]!;
+      const peerName = m[2]!;
+      const citedNumStr = m[3];
+      const matchStart = m.index ?? 0;
+      const matchEnd = matchStart + m[0].length;
+      const peer = relicByName.get(peerName);
+      if (peer === undefined) {
+        claimErrors.push(`${id}: unresolved peer relic name "${peerName}" in ${sectionLabel}`);
+        prevPeerName = undefined;
+        prevPeerMag = undefined;
+        prevMatchEnd = -1;
+        continue;
+      }
+      checkedClaims += 1;
+      const peerMag = getRelicBenefitMagnitude(peer);
+      if (citedNumStr !== undefined && Math.abs(Number(citedNumStr)) !== peerMag) {
+        claimErrors.push(`${id}: cited ${peerName} ${citedNumStr} != actual ${String(peerMag)}`);
+      }
+      const between = prevMatchEnd >= 0 ? positioning.slice(prevMatchEnd, matchStart) : undefined;
+      const continuesChain = between !== undefined && /^\s*$/.test(between);
+      const lhsLabel = continuesChain && prevPeerName !== undefined ? prevPeerName : id;
+      const lhsMag = continuesChain && prevPeerMag !== undefined ? prevPeerMag : selfMag;
+      if (op === '>' && !(lhsMag > peerMag)) {
+        claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims > ${peerName}(${String(peerMag)})`);
+      }
+      if (op === '<' && !(lhsMag < peerMag)) {
+        claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims < ${peerName}(${String(peerMag)})`);
+      }
+      prevPeerName = peerName;
+      prevPeerMag = peerMag;
+      prevMatchEnd = matchEnd;
+    }
+  }
+
+  return { checkedClaims, claimErrors };
+}
+
 function collectNonIntegerNumbers(value: unknown, path = 'CONTENT_PACK'): string[] {
   if (typeof value === 'number') {
     if (!Number.isFinite(value) || !Number.isInteger(value) || Object.is(value, -0)) {
@@ -4248,59 +4321,42 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       .filter((line) => line.startsWith('| `relic_'));
     expect(sec18Lines).toHaveLength(12);
 
-    const benefitMagnitude = (r: (typeof CODEX_DATASET.relics)[number]): number => {
-      if (r.benefit.type === 'damage_mult' || r.benefit.type === 'max_hp_mult') {
-        return Math.round((r.benefit.value - 1) * 100);
-      }
-      if (r.benefit.type === 'echo_ratio_bonus') {
-        return Math.round(r.benefit.value * 100);
-      }
-      return Math.abs(r.benefit.value);
-    };
-
-    const claimErrors: string[] = [];
     for (const line of sec18Lines) {
       const cells = line.split('|').map((c) => c.trim());
       const id = cells[1]!.replace(/`/g, '');
-      const selfRelic = relicById.get(id)!;
-      const selfMag = benefitMagnitude(selfRelic);
       const positioning = cells[7] ?? '';
 
       // Must never falsely assert `< 罕见 余烬灯芯` when both share +1 ember stack
       if (id === 'relic_ash_tinder') {
         expect(positioning, 'relic_ash_tinder must not falsely claim < 罕见 余烬灯芯').not.toMatch(/<\s*罕见\s*余烬灯芯/);
       }
-
-      // Check every explicit `< [稀有度] <遗物名>` or `> [稀有度] <遗物名>` comparison in the positioning cell
-      for (const m of positioning.matchAll(/([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{4})(?:\s*([+-]?\d+)%?)?/g)) {
-        const op = m[1]!;
-        const peerName = m[2]!;
-        const citedNumStr = m[3];
-        const peer = relicByName.get(peerName);
-        if (peer === undefined) continue;
-        const peerMag = benefitMagnitude(peer);
-        if (citedNumStr !== undefined) {
-          const citedMag = Math.abs(Number(citedNumStr));
-          if (citedMag !== peerMag) {
-            claimErrors.push(`${id}: cited ${peerName} ${citedNumStr} != actual ${String(peerMag)}`);
-          }
-        }
-        // Only check direct comparison vs self (skip chained comparisons like `< B < C` for C unless checking B < C)
-        const prefixBeforeMatch = positioning.slice(0, m.index ?? 0);
-        const lastOpenParen = Math.max(prefixBeforeMatch.lastIndexOf('（'), prefixBeforeMatch.lastIndexOf('('));
-        const segmentSinceParen = lastOpenParen >= 0 ? prefixBeforeMatch.slice(lastOpenParen + 1) : prefixBeforeMatch;
-        const isFirstInChain = !/[<>]/.test(segmentSinceParen);
-        if (isFirstInChain) {
-          if (op === '>' && !(selfMag > peerMag)) {
-            claimErrors.push(`${id}(${String(selfMag)}) claims > ${peerName}(${String(peerMag)})`);
-          }
-          if (op === '<' && !(selfMag < peerMag)) {
-            claimErrors.push(`${id}(${String(selfMag)}) claims < ${peerName}(${String(peerMag)})`);
-          }
-        }
-      }
     }
-    expect(claimErrors, 'All inline > / < numeric claims in docs/CODEX.md §18.1 must hold against src/data/relics.ts').toEqual([]);
+
+    const sec18Result = verifyCodexRelicLadderClaims('docs/CODEX.md §18.1', sec18Lines, relicById, relicByName);
+    expect(
+      sec18Result.checkedClaims,
+      'Must inspect all >= 19 inline > / < numeric claims in docs/CODEX.md §18.1 (including chained links & multi-clause rows)',
+    ).toBeGreaterThanOrEqual(19);
+    expect(
+      sec18Result.claimErrors,
+      'All inline > / < numeric claims in docs/CODEX.md §18.1 must hold against src/data/relics.ts',
+    ).toEqual([]);
+
+    // [Q6 P1-3] Negative self-check: shared chain-tracking verifier must catch broken chained links, comma-separated second clauses, and unresolved peers
+    const syntheticBrokenRows = [
+      '| `relic_bronze_arrow` | 青铜战镞 | 战斗 | 普通 | +4% | +10 | （`< 罕见 素玉佩玦 +12% < 稀有 青铜兵符 +6%`） |',
+      '| `relic_basalt_cuirass` | 磐石护铠 | 地牢 | 罕见 | +13% | +37 | （`> 普通 负石行囊 +12%`，`< 罕见 负石行囊 +12%`） |',
+      '| `relic_ash_tinder` | 残炭火折 | 战斗 | 普通 | +1 | -6% | （`< 稀有 虚构遗物 +2`） |',
+    ];
+    const syntheticResult = verifyCodexRelicLadderClaims(
+      'synthetic-test',
+      syntheticBrokenRows,
+      relicById,
+      relicByName,
+    );
+    expect(syntheticResult.claimErrors.some((e) => e.includes('素玉佩玦(12) claims < 青铜兵符(6)'))).toBe(true);
+    expect(syntheticResult.claimErrors.some((e) => e.includes('relic_basalt_cuirass(13) claims < 负石行囊(12)'))).toBe(true);
+    expect(syntheticResult.claimErrors.some((e) => e.includes('unresolved peer relic name "虚构遗物"'))).toBe(true);
   });
 
   // =========================================================================
@@ -4467,66 +4523,15 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
       .filter((line) => line.startsWith('| `relic_'));
     expect(sec20Lines).toHaveLength(12);
 
-    const benefitMagnitude = (r: (typeof CODEX_DATASET.relics)[number]): number => {
-      if (r.benefit.type === 'damage_mult' || r.benefit.type === 'max_hp_mult') {
-        return Math.round((r.benefit.value - 1) * 100);
-      }
-      if (r.benefit.type === 'echo_ratio_bonus') {
-        return Math.round(r.benefit.value * 100);
-      }
-      return Math.abs(r.benefit.value);
-    };
-
-    const claimErrors: string[] = [];
-    let checkedClaims = 0;
-    for (const line of sec20Lines) {
-      const cells = line.split('|').map((c) => c.trim());
-      const id = cells[1]!.replace(/`/g, '');
-      const selfRelic = relicById.get(id)!;
-      const selfMag = benefitMagnitude(selfRelic);
-      const positioning = cells[7] ?? '';
-      let prevPeerName: string | undefined;
-      let prevPeerMag: number | undefined;
-      let prevMatchEnd = -1;
-      for (const m of positioning.matchAll(/([<>])\s*(?:普通|罕见|稀有)?\s*([\u4e00-\u9fff]{2,6})(?:\s*([+-]?\d+)%?)?/g)) {
-        const op = m[1]!;
-        const peerName = m[2]!;
-        const citedNumStr = m[3];
-        const matchStart = m.index ?? 0;
-        const matchEnd = matchStart + m[0].length;
-        const peer = relicByName.get(peerName);
-        if (peer === undefined) {
-          claimErrors.push(`${id}: unresolved peer relic name "${peerName}" in docs/CODEX.md §20.1`);
-          prevPeerName = undefined;
-          prevPeerMag = undefined;
-          prevMatchEnd = -1;
-          continue;
-        }
-        checkedClaims += 1;
-        const peerMag = benefitMagnitude(peer);
-        if (citedNumStr !== undefined && Math.abs(Number(citedNumStr)) !== peerMag) {
-          claimErrors.push(`${id}: cited ${peerName} ${citedNumStr} != actual ${String(peerMag)}`);
-        }
-        const between = prevMatchEnd >= 0 ? positioning.slice(prevMatchEnd, matchStart) : undefined;
-        const continuesChain = between !== undefined && /^\s*$/.test(between);
-        const lhsLabel = continuesChain && prevPeerName !== undefined ? prevPeerName : id;
-        const lhsMag = continuesChain && prevPeerMag !== undefined ? prevPeerMag : selfMag;
-        if (op === '>' && !(lhsMag > peerMag)) {
-          claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims > ${peerName}(${String(peerMag)})`);
-        }
-        if (op === '<' && !(lhsMag < peerMag)) {
-          claimErrors.push(`${id}: ${lhsLabel}(${String(lhsMag)}) claims < ${peerName}(${String(peerMag)})`);
-        }
-        prevPeerName = peerName;
-        prevPeerMag = peerMag;
-        prevMatchEnd = matchEnd;
-      }
-    }
+    const sec20Result = verifyCodexRelicLadderClaims('docs/CODEX.md §20.1', sec20Lines, relicById, relicByName);
     expect(
-      checkedClaims,
-      'Must inspect > 0 inline > / < numeric claims in docs/CODEX.md §20.1 (prevent vacuous pass)',
-    ).toBeGreaterThan(0);
-    expect(claimErrors, 'All inline > / < numeric claims in docs/CODEX.md §20.1 must hold against src/data/relics.ts').toEqual([]);
+      sec20Result.checkedClaims,
+      'Must inspect all >= 22 inline > / < numeric claims in docs/CODEX.md §20.1 (prevent vacuous pass)',
+    ).toBeGreaterThanOrEqual(22);
+    expect(
+      sec20Result.claimErrors,
+      'All inline > / < numeric claims in docs/CODEX.md §20.1 must hold against src/data/relics.ts',
+    ).toEqual([]);
   });
 
   it('[R56 P1-0/P1-1/P1-2] enforces relic_ash_ladle 0.65x lock and prevents BALANCE.md §11.49 stale watch_clapper & self-contradictory 0-alert claims', () => {
@@ -5089,6 +5094,60 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(entry1?.partnerSpeciesId).toBe(sp0.id);
     expect(entry1?.enemySlots).toHaveLength(2);
     expect(entry1?.weight).toBe(20);
+    expect(entry1?.allowEvade).toBe(false);
+  });
+
+  it('[Q6 P1-2] treats empty-ID encounters as unmergeable and prevents anonymous partnerSpeciesId bleed onto 1-slot entries', () => {
+    const sp0 = CODEX_DATASET.species[0]!;
+    const sp1 = CODEX_DATASET.species[1]!;
+    const pack = buildContentPack({
+      species: [sp0, sp1],
+      skills: [],
+      relics: [],
+      affixes: [],
+      encounters: [
+        {
+          id: '',
+          name: '无名单兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 10,
+          enemies: [{ speciesId: sp0.id, row: 'front', levelScale: 0.5 }],
+          allowEvade: true,
+          rewardRelicChoices: 1,
+        },
+        {
+          id: '',
+          name: '无名双兽',
+          floorMin: 1,
+          floorMax: 1,
+          kind: 'normal',
+          weight: 20,
+          enemies: [
+            { speciesId: sp0.id, row: 'front', levelScale: 0.5 },
+            { speciesId: sp1.id, row: 'back', levelScale: 0.5 },
+          ],
+          allowEvade: false,
+          rewardRelicChoices: 1,
+        },
+      ],
+    });
+
+    const entry0 = pack.encounters.find((e) => e.speciesId === sp0.id);
+    expect(entry0).toBeDefined();
+    expect(entry0?.encounterId).toBeUndefined();
+    expect(entry0?.weight).toBe(10);
+    expect(entry0?.partnerSpeciesId).toBeUndefined();
+    expect(entry0?.enemySlots).toHaveLength(1);
+    expect(entry0?.allowEvade).toBeUndefined();
+
+    const entry1 = pack.encounters.find((e) => e.speciesId === sp1.id);
+    expect(entry1).toBeDefined();
+    expect(entry1?.encounterId).toBeUndefined();
+    expect(entry1?.weight).toBe(20);
+    expect(entry1?.partnerSpeciesId).toBe(sp0.id);
+    expect(entry1?.enemySlots).toHaveLength(2);
     expect(entry1?.allowEvade).toBe(false);
   });
 });

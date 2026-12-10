@@ -22,6 +22,7 @@ import {
   formatReportMarkdown,
   runBatchSimulation,
   simulateRun,
+  type BatchReport,
   type BondTargetSnapshot,
 } from '../tools/balance/sim';
 
@@ -35,6 +36,79 @@ function makeEmptyStatuses(): Record<StatusId, number> {
     vulnerable: 0,
     charge_lock: 0,
   };
+}
+
+interface Seed90001EncounterStat {
+  fights: number;
+  losses: number;
+  to30: number;
+  sumTurns: number;
+}
+
+type Seed90001PrefixCount = 40_000 | 50_000 | 160_000;
+
+// [Q6 P1-4] Incremental checkpoint prefix cache for deterministic 5F runs starting at seed 90001.
+// Eliminates 130,000 pure-duplicate simulateRun replays across Batch 5D-2 (50k), Batch 6C (40k),
+// Batch 7C (160k), and Batch 8B (40k) while preserving bit-identical per-window stats and avoiding
+// wasted work when running a single smaller targeted test.
+const seed90001RunningStats = new Map<string, Seed90001EncounterStat>();
+const seed90001Snapshots = new Map<
+  Seed90001PrefixCount,
+  ReadonlyMap<string, Readonly<Seed90001EncounterStat>>
+>();
+let seed90001SimulatedCount = 0;
+
+function getSeed90001PrefixEncounterStats(
+  count: Seed90001PrefixCount,
+): ReadonlyMap<string, Readonly<Seed90001EncounterStat>> {
+  const cached = seed90001Snapshots.get(count);
+  if (cached !== undefined) {
+    return cached;
+  }
+  while (seed90001SimulatedCount < count) {
+    const res = simulateRun(CODEX_DATASET, 90001 + seed90001SimulatedCount, { maxFloor: 5 });
+    for (const b of res.battles) {
+      if (b.outcome === 'evade') continue;
+      const key = `F${String(b.floor)}:${b.encounterId}`;
+      let cur = seed90001RunningStats.get(key);
+      if (cur === undefined) {
+        cur = { fights: 0, losses: 0, to30: 0, sumTurns: 0 };
+        seed90001RunningStats.set(key, cur);
+      }
+      cur.fights += 1;
+      cur.sumTurns += b.turns;
+      if (b.outcome === 'loss') cur.losses += 1;
+      if (b.turns >= 30) cur.to30 += 1;
+    }
+    seed90001SimulatedCount += 1;
+    if (
+      seed90001SimulatedCount === 40_000 ||
+      seed90001SimulatedCount === 50_000 ||
+      seed90001SimulatedCount === 160_000
+    ) {
+      const snapshot = new Map<string, Readonly<Seed90001EncounterStat>>();
+      for (const [k, v] of seed90001RunningStats.entries()) {
+        snapshot.set(k, { ...v });
+      }
+      seed90001Snapshots.set(seed90001SimulatedCount, snapshot);
+    }
+  }
+  return seed90001Snapshots.get(count)!;
+}
+
+// [Q6 P2-3] Memoize immutable canonical CODEX_DATASET default-option BatchReport windows
+// (eliminating 34,000 duplicate 5F runs across repeated 10001/50001 N=2000/4000/8000 checks
+// while leaving repeatability tests below uncached).
+const canonicalBatchReportCache = new Map<string, BatchReport>();
+
+function getCanonicalBatchReport(seedStart: number, count: number): BatchReport {
+  const key = `${String(seedStart)}:${String(count)}`;
+  let cached = canonicalBatchReportCache.get(key);
+  if (cached === undefined) {
+    cached = runBatchSimulation(CODEX_DATASET, createSeedRange(seedStart, count));
+    canonicalBatchReportCache.set(key, cached);
+  }
+  return cached;
 }
 
 describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
@@ -125,7 +199,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(reportA.clearRate).toBeGreaterThanOrEqual(0.05);
     expect(reportA.clearRate).toBeLessThanOrEqual(0.21);
     // Canonical N=4000 locks clearRate strictly <= 0.20 (eliminating N=2000 ±0.89pp binomial sampling noise on 72-species/108-relic/126-encounter stream)
-    const canonical4k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 4000));
+    const canonical4k = getCanonicalBatchReport(10001, 4000);
     expect(canonical4k.clearRate).toBeLessThanOrEqual(0.2);
     const pureWeaknessUses = ['uni_moss_dew', 'corrode_bloom', 'corrode_siphon'].reduce(
       (acc, id) => acc + (reportA.skillStats.find((k) => k.id === id)?.useCount ?? 0),
@@ -4222,19 +4296,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
     // 2. OOS per-encounter cliff & free-elite audit across N=50000 (90001..140000; N=50000 for reduced 102-encounter w=3 F4 variance) for all 16 Batch 5D-2 encounters
     const batch5d2 = CODEX_DATASET.encounters.slice(80, 96);
-    const batch5d2ById = new Map(batch5d2.map((e) => [e.id, e]));
-    const stats = new Map<string, { fights: number; losses: number }>();
-    for (let i = 0; i < 50000; i += 1) {
-      const res = simulateRun(CODEX_DATASET, 90001 + i, { maxFloor: 5 });
-      for (const b of res.battles) {
-        if (b.outcome === 'evade' || !batch5d2ById.has(b.encounterId)) continue;
-        const key = `F${String(b.floor)}:${b.encounterId}`;
-        const cur = stats.get(key) ?? { fights: 0, losses: 0 };
-        cur.fights += 1;
-        if (b.outcome === 'loss') cur.losses += 1;
-        stats.set(key, cur);
-      }
-    }
+    const stats = getSeed90001PrefixEncounterStats(50_000);
 
     for (const enc of batch5d2) {
       for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
@@ -4482,7 +4544,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     'validates Batch 6A 60-species / 132-skill / 120-relic / 102-encounter active coverage, zero dead skills, 4-clan rarity ladders, and canonical difficulty band',
     () => {
       // 1. All species, 120 relics, and skills actively exercised in N=2000 canonical run, with corrode_fen >= 20 casts (no dead slot)
-      const rep2k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 2000));
+      const rep2k = getCanonicalBatchReport(10001, 2000);
       expect(rep2k.speciesStats).toHaveLength(CODEX_DATASET.species.length);
       expect(rep2k.relicStats).toHaveLength(120);
       expect(rep2k.skillStats).toHaveLength(CODEX_DATASET.skills.length);
@@ -5112,7 +5174,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(batch7aSpecies).toHaveLength(12);
 
       // 1. N=4000 canonical balance band: F1-3 mortality in [30%, 45%], Clear Rate in [12%, 20%], all species & skills active, and ZERO dominant/weak flags on Batch 7A species
-      const rep4k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 4000));
+      const rep4k = getCanonicalBatchReport(10001, 4000);
       expect(rep4k.speciesStats).toHaveLength(CODEX_DATASET.species.length);
       expect(rep4k.skillStats).toHaveLength(CODEX_DATASET.skills.length);
       expect(rep4k.floor3MortalityRate).toBeGreaterThanOrEqual(0.3);
@@ -5127,7 +5189,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
         expect(sk.useCount, `Skill ${sk.id} must be cast/triggered in N=4000`).toBeGreaterThan(0);
       }
       // 120-relic pool expands starter-species binomial variance at N=4000 (mirroring Batch 8B at N=8000); N=8000 preserves exact flag thresholds cleanly (0 Batch 7A non-common weak flags)
-      const rep8k7a = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 8000));
+      const rep8k7a = getCanonicalBatchReport(10001, 8000);
       const batch7aNonCommonIds = new Set(batch7aSpecies.filter((s) => s.rarity !== 'common').map((s) => s.id));
       const batch7aDominant = rep8k7a.flags.filter((f) => f.kind === 'dominant_species' && batch7aIds.has(f.targetId));
       const batch7aNonCommonWeak = rep8k7a.flags.filter((f) => f.kind === 'weak_species' && batch7aNonCommonIds.has(f.targetId));
@@ -5204,7 +5266,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
       // 1. Canonical Option B macro curve on in-sample 10001 (N=2000) and OOS 50001 (N=2000)
       for (const seedStart of [10001, 50001] as const) {
-        const rep = runBatchSimulation(CODEX_DATASET, createSeedRange(seedStart, 2000));
+        const rep = getCanonicalBatchReport(seedStart, 2000);
         expect(
           rep.floor3MortalityRate,
           `Batch 6C seed ${String(seedStart)} F1-3 death ${(rep.floor3MortalityRate * 100).toFixed(1)}% must stay in [28.0%, 36.0%]`,
@@ -5225,19 +5287,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
       // 2. OOS N=40,000 (90001..130000) per-encounter loss audit across ALL 18 Batch 6C encounters (sufficient sample per floor after 126-encounter & R23/R24 weight split)
       const batch6c = CODEX_DATASET.encounters.slice(108, 126);
-      const batch6cIds = new Set(batch6c.map((e) => e.id));
-      const stats = new Map<string, { fights: number; losses: number }>();
-      for (let i = 0; i < 40000; i += 1) {
-        const res = simulateRun(CODEX_DATASET, 90001 + i, { maxFloor: 5 });
-        for (const b of res.battles) {
-          if (b.outcome === 'evade' || !batch6cIds.has(b.encounterId)) continue;
-          const key = `F${String(b.floor)}:${b.encounterId}`;
-          const cur = stats.get(key) ?? { fights: 0, losses: 0 };
-          cur.fights += 1;
-          if (b.outcome === 'loss') cur.losses += 1;
-          stats.set(key, cur);
-        }
-      }
+      const stats = getSeed90001PrefixEncounterStats(40_000);
 
       for (const enc of batch6c) {
         let spanFights = 0;
@@ -5289,7 +5339,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
       // 1. Canonical Option B macro curve on in-sample 10001 (N=2000), OOS 50001 (N=2000), and pooled N=4000
       for (const seedStart of [10001, 50001] as const) {
-        const rep = runBatchSimulation(CODEX_DATASET, createSeedRange(seedStart, 2000));
+        const rep = getCanonicalBatchReport(seedStart, 2000);
         expect(
           rep.floor3MortalityRate,
           `Batch 7C seed ${String(seedStart)} F1-3 death ${(rep.floor3MortalityRate * 100).toFixed(1)}% must stay in [28.0%, 36.0%]`,
@@ -5311,18 +5361,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       // 2. OOS N=160,000 (90001..250000) per-floor R29/R30 audit across ALL 18 Batch 7C encounters (denoises 150-encounter weight=8 Poisson tail on F2:enc_f23_soot_wax: 9/2108 = 0.43% >= 0.2%, 420k asymptotic 0.69%; exact seedStart & >= 0.2% floor preserved)
       const batch7c = CODEX_DATASET.encounters.slice(126, 144);
       const encMap = new Map(CODEX_DATASET.encounters.map((e) => [e.id, e]));
-      const stats = new Map<string, { fights: number; losses: number }>();
-      for (let i = 0; i < 160000; i += 1) {
-        const res = simulateRun(CODEX_DATASET, 90001 + i, { maxFloor: 5 });
-        for (const b of res.battles) {
-          if (b.outcome === 'evade') continue;
-          const key = `F${String(b.floor)}:${b.encounterId}`;
-          const cur = stats.get(key) ?? { fights: 0, losses: 0 };
-          cur.fights += 1;
-          if (b.outcome === 'loss') cur.losses += 1;
-          stats.set(key, cur);
-        }
-      }
+      const stats = getSeed90001PrefixEncounterStats(160_000);
 
       const floorKindStats = (floor: number, kind: 'normal' | 'elite'): { min: number; mean: number } => {
         let min = 1;
@@ -5763,10 +5802,9 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       const batch8bSpecies = CODEX_DATASET.species.slice(72, 84);
       const batch8bIds = new Set(batch8bSpecies.map((s) => s.id));
       const batch8bEncs = CODEX_DATASET.encounters.slice(144, 150);
-      const batch8bEncIds = new Set(batch8bEncs.map((e) => e.id));
 
       // 1. N=4000 canonical macro curve & ZERO dominant/weak flags across all 12 Batch 8B species
-      const rep4k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 4000));
+      const rep4k = getCanonicalBatchReport(10001, 4000);
       expect(rep4k.speciesStats).toHaveLength(84);
       expect(rep4k.skillStats).toHaveLength(180);
       expect(rep4k.floor3MortalityRate).toBeGreaterThanOrEqual(0.3);
@@ -5774,7 +5812,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       expect(rep4k.clearRate).toBeGreaterThanOrEqual(0.12);
       expect(rep4k.clearRate).toBeLessThanOrEqual(0.2);
       // 120-relic pool expands starter-species binomial variance at N=4000; N=8000 preserves exact flag thresholds cleanly (0 Batch 8B flags)
-      const rep8k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 8000));
+      const rep8k = getCanonicalBatchReport(10001, 8000);
       const batch8bFlags = rep8k.flags.filter(
         (f) => (f.kind === 'dominant_species' || f.kind === 'weak_species') && batch8bIds.has(f.targetId),
       );
@@ -5864,20 +5902,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       }
 
       // 4. All 6 Batch 8B showcase encounters must have non-zero losses on every floor, <= 2.5% 30-turn timeout, & safe cliff bounds (OOS N=40000 90001..130000)
-      const encStats = new Map<string, { fights: number; losses: number; to30: number; sumTurns: number }>();
-      for (let i = 0; i < 40000; i += 1) {
-        const res = simulateRun(CODEX_DATASET, 90001 + i, { maxFloor: 5 });
-        for (const b of res.battles) {
-          if (b.outcome === 'evade' || !batch8bEncIds.has(b.encounterId)) continue;
-          const k = `F${String(b.floor)}:${b.encounterId}`;
-          const cur = encStats.get(k) ?? { fights: 0, losses: 0, to30: 0, sumTurns: 0 };
-          cur.fights += 1;
-          cur.sumTurns += b.turns;
-          if (b.outcome === 'loss') cur.losses += 1;
-          if (b.turns >= 30) cur.to30 += 1;
-          encStats.set(k, cur);
-        }
-      }
+      const encStats = getSeed90001PrefixEncounterStats(40_000);
       for (const enc of batch8bEncs) {
         for (let f = enc.floorMin; f <= enc.floorMax; f += 1) {
           const st = encStats.get(`F${String(f)}:${enc.id}`);
@@ -6533,8 +6558,8 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
     expect(pin.tags).toContain('shield');
 
     // 2. Consistent Pooled N=8,000 window (4K 10001 + 4K 50001): seal common lifted >= 14.0%, each lifted species >= 12.0%, and strict C < U < R rarity ordering preserved
-    const repA = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 4000));
-    const repB = runBatchSimulation(CODEX_DATASET, createSeedRange(50001, 4000));
+    const repA = getCanonicalBatchReport(10001, 4000);
+    const repB = getCanonicalBatchReport(50001, 4000);
     for (const [label, rep] of [['10001', repA], ['50001', repB]] as const) {
       expect(rep.clearRate, `[P0-1] ${label} N=4K clearRate must stay in [16%, 22%]`).toBeGreaterThanOrEqual(0.16);
       expect(rep.clearRate, `[P0-1] ${label} N=4K clearRate must stay in [16%, 22%]`).toBeLessThanOrEqual(0.22);
@@ -6604,7 +6629,7 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
 
     // 3. Zero [dominant_species] flag for corrode_mire across BOTH N=4000 windows (10001 & 50001)
     for (const seedStart of [10001, 50001] as const) {
-      const rep = runBatchSimulation(CODEX_DATASET, createSeedRange(seedStart, 4000));
+      const rep = getCanonicalBatchReport(seedStart, 4000);
       const mireDom = rep.flags.filter(
         (f) => f.kind === 'dominant_species' && f.targetId === 'corrode_mire',
       );

@@ -169,8 +169,28 @@ function safeDisplay(value: unknown): string {
   }
 }
 
+function isSparseArray(arr: readonly unknown[]): boolean {
+  const len = arr.length;
+  if (len === 0) {
+    return false;
+  }
+  const keys = Object.keys(arr);
+  if (keys.length < len) {
+    return true;
+  }
+  // ES OrdinaryOwnPropertyKeys orders all integer array indices (< 2^32 - 1) first in ascending numeric
+  // order before expando keys. Since keys.length >= len here, this loop is O(populated keys) and also
+  // catches sparse arrays padded with expando properties.
+  for (let i = 0; i < len; i += 1) {
+    if (keys[i] !== String(i)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasOnlyNonEmptyStrings(value: unknown): boolean {
-  if (!Array.isArray(value) || value.length === 0) {
+  if (!Array.isArray(value) || value.length === 0 || isSparseArray(value)) {
     return false;
   }
   for (let k = 0; k < value.length; k += 1) {
@@ -490,6 +510,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('INVALID_ENTRY', name, `Dataset.${name} must be an array.`);
       return [];
     }
+    if (isSparseArray(value)) {
+      addError('INVALID_ENTRY', name, `Sparse array is not allowed at ${name}.`);
+      return [];
+    }
     return value;
   };
   const skills = readCollection('skills', dataset.skills);
@@ -543,7 +567,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
     const skillIdLabel = safeDisplay(skill.id);
     registerId('skills', skillIdSet, skill.id, `${basePath}.id`);
-    if (typeof skill.id === 'string' && !skillMap.has(skill.id)) {
+    if (typeof skill.id === 'string' && skill.id.trim().length > 0 && !skillMap.has(skill.id)) {
       skillMap.set(skill.id, skill);
     }
 
@@ -657,6 +681,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
 
     if (!Array.isArray(skill.effects) || skill.effects.length === 0) {
       addError('EMPTY_SKILL_EFFECTS', `${basePath}.effects`, `Skill "${skillIdLabel}" must define at least 1 effect.`);
+      continue;
+    }
+    if (isSparseArray(skill.effects)) {
+      addError('INVALID_ENTRY', `${basePath}.effects`, `Sparse array is not allowed at ${basePath}.effects.`);
       continue;
     }
 
@@ -797,7 +825,12 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     }
     const spIdLabel = safeDisplay(sp.id);
     registerId('species', speciesIdSet, sp.id, `${basePath}.id`);
-    if (typeof sp.id === 'string' && RARITY_SET.has(sp.rarity) && !speciesRarityById.has(sp.id)) {
+    if (
+      typeof sp.id === 'string' &&
+      sp.id.trim().length > 0 &&
+      RARITY_SET.has(sp.rarity) &&
+      !speciesRarityById.has(sp.id)
+    ) {
       speciesRarityById.set(sp.id, sp.rarity);
     }
 
@@ -978,6 +1011,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
 
     // Validate species skill references and anti-deadlock invariant
     const skillIdsArr = Array.isArray(sp.skillIds) ? sp.skillIds : null;
+    const skillIdsSparse = skillIdsArr !== null && isSparseArray(skillIdsArr);
+    if (skillIdsSparse) {
+      addError('INVALID_ENTRY', `${basePath}.skillIds`, `Sparse array is not allowed at ${basePath}.skillIds.`);
+    }
     if (skillIdsArr === null || skillIdsArr.length !== 3) {
       addError(
         'INVALID_SKILL_COUNT',
@@ -989,7 +1026,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
     let hasZeroCostActive = false;
     let activeSkillCount = 0;
 
-    for (const [s, skillId] of (skillIdsArr ?? []).entries()) {
+    for (const [s, skillId] of (skillIdsSparse ? [] : (skillIdsArr ?? [])).entries()) {
       const skillRefLabel = safeDisplay(skillId);
       if (localSkills.has(skillId)) {
         addError(
@@ -1280,6 +1317,10 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
       addError('EMPTY_ENCOUNTER_ENEMIES', `${basePath}.enemies`, `Encounter "${encIdLabel}" must have >= 1 enemy.`);
       continue;
     }
+    if (isSparseArray(enc.enemies)) {
+      addError('INVALID_ENTRY', `${basePath}.enemies`, `Sparse array is not allowed at ${basePath}.enemies.`);
+      continue;
+    }
 
     for (const [j, slot] of enc.enemies.entries()) {
       const slotPath = `${basePath}.enemies[${j}]`;
@@ -1337,7 +1378,7 @@ export function validateDataset(dataset: CodexDataset): ValidationResult {
           if (owner === undefined) {
             claimedSlotOwner.set(key, encId);
             claimedAny = true;
-          } else if (owner === encId) {
+          } else if (owner.length > 0 && owner === encId) {
             claimedAny = true;
           }
         }
