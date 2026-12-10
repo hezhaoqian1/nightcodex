@@ -1368,7 +1368,23 @@ export class BossStageDirector {
   }
 
   private shardCap(): number { return this.reducedMotion ? 0 : this.reducedStimulus ? 6 : 16; }
-  private trimShards(cap: number): void { for (let i = 0; i < SHARD_POOL_CAP && this.activeShards > cap; i += 1) { const s = this.shards[i]; if (s !== undefined && s.active) { s.active = false; this.activeShards -= 1; } } }
+  private trimShards(cap: number): void {
+    const safeCap = Math.max(0, Math.floor(cap));
+    for (let i = SHARD_POOL_CAP - 1; i >= safeCap && this.activeShards > safeCap; i -= 1) {
+      const s = this.shards[i];
+      if (s !== undefined && s.active) {
+        s.active = false;
+        this.activeShards -= 1;
+      }
+    }
+    for (let i = 0; i < safeCap && this.activeShards > safeCap; i += 1) {
+      const s = this.shards[i];
+      if (s !== undefined && s.active) {
+        s.active = false;
+        this.activeShards -= 1;
+      }
+    }
+  }
   private shake(amp: number, durMs: number, seed: number): void {
     if (this.reducedMotion) return;
     const rng = createVisualRng(seed ^ 0x51a7c0de);

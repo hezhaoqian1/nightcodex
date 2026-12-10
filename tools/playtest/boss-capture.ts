@@ -582,9 +582,10 @@ export function resolveBossCaptureSettleMs(params: {
 }): BossCaptureSettleTiming {
   const sameTurnDoublePhase = params.phase2Now && params.phase3Now;
   return {
-    // Coalesced same-turn P1->P2->P3 staggers the P2->P3 banner by 260ms; wait 320ms so phase.png captures it cleanly.
-    phaseWaitMs: sameTurnDoublePhase ? 320 : 260,
-    phase3WaitMs: sameTurnDoublePhase ? 120 : 260,
+    // Coalesced same-turn P1->P2->P3 staggers the P2->P3 banner by 260ms after attack impact;
+    // wait 420ms so phase.png captures the coalesced phase banner & 五行转相 badge cleanly instead of mid-projectile.
+    phaseWaitMs: sameTurnDoublePhase ? 420 : 260,
+    phase3WaitMs: sameTurnDoublePhase ? 100 : 260,
     // Multi-beat EOT / switch-kill defeats delay bossDefeatCueDelayMs (~260-480ms); wait 580ms so defeat.png captures
     // both the slain boss fade and the climax victory banner.
     defeatWaitMs: params.hasEotKill ? 580 : 420,
