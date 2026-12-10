@@ -5982,6 +5982,8 @@ export class ExploreScene extends Phaser.Scene {
   private gpuWarmupReleaseFrames = 0;
   private prewarmedFloorTag = '';
   private fontAtlasPrewarmed = false;
+  private deferredFloorPrewarmRafId: number | null = null;
+  private deferredFloorPrewarmRafGen = 0;
   private settlementBackdropCanvas: HTMLCanvasElement | null = null;
   private settlementBackdropKey = '';
   private hasActiveFoeTrail = false;
@@ -8959,12 +8961,153 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private cancelDeferredFloorPrewarm(): void {
+    const currentGen =
+      typeof this.deferredFloorPrewarmRafGen === 'number' &&
+      Number.isFinite(this.deferredFloorPrewarmRafGen)
+        ? this.deferredFloorPrewarmRafGen
+        : 0;
+    this.deferredFloorPrewarmRafGen = currentGen + 1;
+    if (
+      typeof this.deferredFloorPrewarmRafId === 'number' &&
+      Number.isFinite(this.deferredFloorPrewarmRafId)
+    ) {
+      const rafId = this.deferredFloorPrewarmRafId;
+      this.deferredFloorPrewarmRafId = null;
+      if (typeof cancelAnimationFrame === 'function') {
+        try {
+          cancelAnimationFrame(rafId);
+        } catch {
+          // Ignore restricted/stubbed cancelAnimationFrame errors during teardown
+        }
+      }
+    } else {
+      this.deferredFloorPrewarmRafId = null;
+    }
+  }
+
+  private scheduleDeferredFloorPrewarm(): boolean {
+    const isStaleOrInactive = (): boolean =>
+      this.cleanedUp ||
+      !this.sceneCreated ||
+      this.baseCampOpen === true ||
+      (this.runState != null && this.runState.phase !== 'explore');
+    if (isStaleOrInactive()) {
+      return false;
+    }
+    if (
+      typeof this.deferredFloorPrewarmRafId === 'number' &&
+      Number.isFinite(this.deferredFloorPrewarmRafId)
+    ) {
+      return true;
+    }
+    if (typeof requestAnimationFrame !== 'function') {
+      this.prewarmFloorAssets();
+      return false;
+    }
+    const scheduledGen =
+      typeof this.deferredFloorPrewarmRafGen === 'number' &&
+      Number.isFinite(this.deferredFloorPrewarmRafGen)
+        ? this.deferredFloorPrewarmRafGen
+        : 0;
+    this.deferredFloorPrewarmRafGen = scheduledGen;
+    let prewarmRan = false;
+    let fallbackTriggered = false;
+    const runDeferredPrewarm = (): void => {
+      if (scheduledGen !== this.deferredFloorPrewarmRafGen) {
+        return;
+      }
+      this.deferredFloorPrewarmRafId = null;
+      if (isStaleOrInactive()) {
+        this.cancelDeferredFloorPrewarm();
+        return;
+      }
+      this.deferredFloorPrewarmRafGen = scheduledGen + 1;
+      prewarmRan = true;
+      this.prewarmFloorAssets();
+    };
+    let outerSettled = false;
+    let outerRafId: number;
+    try {
+      outerRafId = requestAnimationFrame(() => {
+        outerSettled = true;
+        if (scheduledGen !== this.deferredFloorPrewarmRafGen) {
+          return;
+        }
+        this.deferredFloorPrewarmRafId = null;
+        if (isStaleOrInactive()) {
+          this.cancelDeferredFloorPrewarm();
+          return;
+        }
+        if (typeof requestAnimationFrame !== 'function') {
+          fallbackTriggered = true;
+          runDeferredPrewarm();
+          return;
+        }
+        let innerSettled = false;
+        let innerRafId: number;
+        try {
+          innerRafId = requestAnimationFrame(() => {
+            innerSettled = true;
+            runDeferredPrewarm();
+          });
+        } catch {
+          fallbackTriggered = true;
+          this.cancelDeferredFloorPrewarm();
+          if (!prewarmRan && !isStaleOrInactive()) {
+            prewarmRan = true;
+            this.prewarmFloorAssets();
+          }
+          return;
+        }
+        if (innerSettled) {
+          return;
+        }
+        if (typeof innerRafId !== 'number' || !Number.isFinite(innerRafId)) {
+          fallbackTriggered = true;
+          this.cancelDeferredFloorPrewarm();
+          if (!prewarmRan && !isStaleOrInactive()) {
+            prewarmRan = true;
+            this.prewarmFloorAssets();
+          }
+          return;
+        }
+        if (scheduledGen === this.deferredFloorPrewarmRafGen) {
+          this.deferredFloorPrewarmRafId = innerRafId;
+        }
+      });
+    } catch {
+      this.cancelDeferredFloorPrewarm();
+      if (!prewarmRan && !isStaleOrInactive()) {
+        prewarmRan = true;
+        this.prewarmFloorAssets();
+      }
+      return false;
+    }
+    if (outerSettled) {
+      return !fallbackTriggered;
+    }
+    if (typeof outerRafId !== 'number' || !Number.isFinite(outerRafId)) {
+      this.cancelDeferredFloorPrewarm();
+      if (!prewarmRan && !isStaleOrInactive()) {
+        prewarmRan = true;
+        this.prewarmFloorAssets();
+      }
+      return false;
+    }
+    if (scheduledGen === this.deferredFloorPrewarmRafGen) {
+      this.deferredFloorPrewarmRafId = outerRafId;
+    }
+    return true;
+  }
+
   /**
    * Pre-warms audio context/noise buffers, battle backdrop spotlight, floor creature
    * genomes/gradients, turn-order rail sprites, and Canvas2D CJK font glyphs during
    * floor initialization so first-sight roamers and battle entry stay strictly < 50ms.
    */
   private prewarmFloorAssets(): void {
+    this.cancelDeferredFloorPrewarm();
     // 0. Register all 5 floors' theme & minimap palette hexes into Tier-1 PALETTE_ALPHA_TABLES once
     // so 2F-5F wall/floor/minimap withAlpha() calls stay O(1) with zero Tier-2 LRU churn.
     ensureFloorThemeAlphaHexesRegistered();
@@ -11228,6 +11371,7 @@ export class ExploreScene extends Phaser.Scene {
     this.bossStageDirector.reset();
     this.clearBattleOutroState();
     this.invalidateSynergyHudBoundsCache(true);
+    this.cancelDeferredFloorPrewarm();
     this.battleBackdropKey = '';
     this.battleBackdropDungeonRef = null;
     this.battleBackdropSecretRoomsRef = undefined;
@@ -11537,6 +11681,7 @@ export class ExploreScene extends Phaser.Scene {
     this.pendingBattleBackdropPrebake = false;
     this.releaseSettlementBackdropCanvas();
     this.invalidateSynergyHudBoundsCache(true);
+    this.cancelDeferredFloorPrewarm();
     lastResolvedBattleRef = null;
     lastResolvedBattleUnits = null;
     this.clearTransientFloorAndBattleRefs();
@@ -13486,7 +13631,13 @@ export class ExploreScene extends Phaser.Scene {
       this.lastSyncedBattleHudAlpha = 1;
       this.pendingBattleStartFeedback = null;
       this.vfx.clear();
-      this.prewarmFloorAssets();
+      this.cancelDeferredFloorPrewarm();
+      if (descended && input.type !== 'restart' && nextState.phase === 'explore') {
+        ensureFloorThemeAlphaHexesRegistered();
+        this.scheduleDeferredFloorPrewarm();
+      } else {
+        this.prewarmFloorAssets();
+      }
     } else {
       // Validate active explore auto-walk BEFORE configuring step glide so any interrupted
       // step cancels cleanly, eases to a stop, and draws zero stale breadcrumbs.
@@ -13967,9 +14118,12 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     if (prevState.phase !== 'battle' && nextState.phase === 'battle') {
+      this.cancelDeferredFloorPrewarm();
       this.vfx.clear();
       this.audio?.stopAllSfx?.();
       this.clearPendingBossCeremonies();
+    } else if (nextState.phase === 'victory' || nextState.phase === 'gameover') {
+      this.cancelDeferredFloorPrewarm();
     }
 
     if (
@@ -23653,6 +23807,7 @@ export class ExploreScene extends Phaser.Scene {
     resetOffscreenBreaker(this.railSpriteBreaker);
     resetOffscreenBreaker(this.settlementBackdropBreaker);
     this.invalidateSynergyHudBoundsCache(true);
+    this.cancelDeferredFloorPrewarm();
     this.cachedSynergyDomContainer = null;
     this.cachedSynergyHudEl = null;
     this.cachedRelicPanelEl = null;
