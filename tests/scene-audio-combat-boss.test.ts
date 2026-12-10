@@ -34,6 +34,7 @@ vi.mock('phaser', () => ({
 import { DEFAULT_AUDIO_PREFERENCES } from '../src/audio/preferences';
 import type { NightcodexAudio } from '../src/audio/synth';
 import { CONTENT_PACK } from '../src/data/content-pack';
+import type { BattleEntranceDirector } from '../src/render/battleEntrance';
 import type { BossStageDirector } from '../src/render/bossStage';
 import { buildSkillVfxCatalog } from '../src/render/fxSkillCatalog';
 import type { BattleVfxDirector } from '../src/render/vfx';
@@ -172,6 +173,7 @@ interface SceneInternals {
   audio: NightcodexAudio;
   vfx: BattleVfxDirector;
   bossStageDirector: BossStageDirector;
+  battleEntrance: BattleEntranceDirector;
   currentVm: UiViewModel;
   vmSource: UiViewModelSource;
   runState: RunState | null;
@@ -184,6 +186,8 @@ interface SceneInternals {
     ambienceVolume: number;
   };
   flushDeferredAoeWaveSfx(): void;
+  flushPendingBattleStartFeedback(): void;
+  teardownResources(disposeAudio: boolean): void;
   clearPendingBossCeremonies(options?: { readonly flushVictoryCeremonies?: boolean }): void;
   triggerFeedbackForStep(
     state: RunState,
@@ -711,6 +715,209 @@ describe('Wave 2A [1] — Hook 1: phase_changed & Floor-5 boss_defeated climax a
       scene.dispose();
     }
   });
+
+  it('prevents double playVictoryFanfare when Floor-5 boss_defeated + phase_changed(victory) is deferred during battleEntrance, and fires immediate playDefeatStinger on live battle->gameover (R5-B Fresh #3)', () => {
+    const scene = createBootedScene();
+    try {
+      const victorySpy = vi.spyOn(scene.audio, 'playVictoryFanfare');
+      const defeatSpy = vi.spyOn(scene.audio, 'playDefeatStinger');
+      const cueSpy = vi.spyOn(scene.audio, 'playCue');
+      const runBase = makeRunBase(2103);
+
+      // (1) Deferred Floor-5 boss_defeated + phase_changed(to: 'victory') during active battleEntrance
+      const bossBattle = makeBossBattleView({
+        recentEvents: [
+          {
+            id: 'sim_15_0',
+            kind: 'hit',
+            sourceId: 'boss_0',
+            targetId: 'a0',
+            value: 10,
+            effectiveness: 'neutral',
+            label: '10',
+          },
+          {
+            id: 'sim_15_1',
+            kind: 'hit',
+            sourceId: 'a0',
+            targetId: 'boss_0',
+            value: 80,
+            effectiveness: 'advantage',
+            label: '80',
+          },
+        ],
+      });
+      scene.battleEntrance.start({
+        isBoss: true,
+        reducedMotion: false,
+        enemyWorldPos: { x: 5, y: 5 },
+        playerWorldPos: { x: 4, y: 5 },
+        seed: 2103,
+      });
+      expect(scene.battleEntrance.isActive()).toBe(true);
+      expect(scene.battleEntrance.getSnapshot().phase).not.toBe('arrive');
+
+      scene.currentVm = { ...scene.currentVm, phase: 'battle', battle: bossBattle };
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 15,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'victory',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'boss_0',
+              targetUid: 'a0',
+              skillId: 'corrode_spores',
+              damage: 10,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'boss_0',
+              skillId: 'echo_bell',
+              damage: 80,
+              relation: 'advantage',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            { type: 'unit_fainted', uid: 'boss_0', side: 'enemy' },
+            {
+              type: 'boss_defeated',
+              bossUid: 'boss_0',
+              archetypeId: 'f5_abyss_fume',
+              floor: 5,
+              finalPhase: 3,
+              outcome: 'slain',
+              partyHealAmount: 0,
+              relicRewardGranted: false,
+            },
+            { type: 'phase_changed', from: 'battle', to: 'victory' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: bossBattle },
+        bossBattle,
+      );
+
+      // Must NOT fire a premature non-final-boss fanfare while deferred
+      expect(victorySpy).not.toHaveBeenCalled();
+
+      // Flushing deferred battle-start feedback fires playVictoryFanfare ONCE with isFinalBoss: true
+      scene.flushPendingBattleStartFeedback();
+      expect(victorySpy).toHaveBeenCalledTimes(1);
+      expect(victorySpy).toHaveBeenCalledWith({ isFinalBoss: true, delaySec: 0.235 });
+      expect(defeatSpy).not.toHaveBeenCalled();
+
+      // (1b) 2aa77424 #2: when pendingBattleStartFeedback already holds an EARLIER step and refuses overwrite,
+      //      deferred Floor-5 boss_defeated + phase_changed(victory) must NOT suppress victory fanfare to 0 calls!
+      victorySpy.mockClear();
+      scene.battleEntrance.start({
+        isBoss: true,
+        reducedMotion: false,
+        enemyWorldPos: { x: 5, y: 5 },
+        playerWorldPos: { x: 4, y: 5 },
+        seed: 2104,
+      });
+      // Step A populates pendingBattleStartFeedback first (non-victory boss intro/hit step)
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 150,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'boss_0',
+              targetUid: 'a0',
+              skillId: 'corrode_spores',
+              damage: 10,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: bossBattle },
+        bossBattle,
+      );
+      // Step B arrives with boss_defeated + phase_changed(victory) while feedbackBattle is null (cannot overwrite slot)
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 151,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'victory',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'boss_defeated',
+              bossUid: 'boss_0',
+              archetypeId: 'f5_abyss_fume',
+              floor: 5,
+              finalPhase: 3,
+              outcome: 'slain',
+              partyHealAmount: 0,
+              relicRewardGranted: false,
+            },
+            { type: 'phase_changed', from: 'battle', to: 'victory' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'victory', battle: null },
+        bossBattle,
+      );
+      expect(victorySpy).toHaveBeenCalledTimes(1);
+      scene.flushPendingBattleStartFeedback();
+      expect(victorySpy).toHaveBeenCalledTimes(1);
+
+      // (2) Live battle -> gameover (vm.battle === null, battleOutroView === null) fires playDefeatStinger once immediately (undefined / 0ms)
+      scene.battleEntrance.reset();
+      victorySpy.mockClear();
+      defeatSpy.mockClear();
+      cueSpy.mockClear();
+      const prevBattle = makeBattleView();
+      scene.battleOutroView = null;
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 16,
+          phase: 'gameover',
+          battle: null,
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'f0',
+              targetUid: 'a0',
+              skillId: 'corrode_spores',
+              damage: 99,
+              relation: 'neutral',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            { type: 'unit_fainted', uid: 'a0', side: 'player' },
+            { type: 'phase_changed', from: 'battle', to: 'gameover' },
+          ],
+        },
+        { ...scene.currentVm, phase: 'gameover', battle: null },
+        prevBattle,
+      );
+
+      expect(defeatSpy).toHaveBeenCalledTimes(1);
+      expect(defeatSpy).toHaveBeenCalledWith(undefined);
+      expect(victorySpy).not.toHaveBeenCalled();
+      expect(cueSpy).toHaveBeenCalledWith('unit-defeat');
+    } finally {
+      scene.dispose();
+    }
+  });
 });
 
 // =============================================================================
@@ -971,6 +1178,131 @@ describe('Wave 2A [2] — Hook 2: non-boss positive shield delta -> playShieldGa
         prevBeat1,
       );
       expect(shieldSpy).not.toHaveBeenCalled();
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('delays Beat-1 pure shield gains past Beat-0/1 motion and emits dual ally+foe shield chimes while deduplicating multiple allies to 1 (R5-B Fresh #5)', () => {
+    const scene = createBootedScene();
+    try {
+      const shieldSpy = vi.spyOn(scene.audio, 'playShieldGainSfx');
+      const runBase = makeRunBase(2203);
+
+      // (1a) Beat-0 ally swap+hit (0ms) followed by Beat-1 foe pure shield skill (f0 not in recentEvents) -> Beat-1 0.2s delay
+      const prevPureFoeShield = makeBattleView({
+        allies: [
+          makeUnit({ instanceId: 'a0', element: 'metal', shield: 0, isActive: true, row: 'front' }),
+          makeUnit({ instanceId: 'a1', element: 'fire', shield: 0, isActive: false, row: 'back' }),
+        ],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', shield: 0 })],
+      });
+      const nextPureFoeShield = makeBattleView({
+        allies: [
+          makeUnit({ instanceId: 'a1', element: 'fire', shield: 0, isActive: true, row: 'front' }),
+          makeUnit({ instanceId: 'a0', element: 'metal', shield: 0, isActive: false, row: 'back' }),
+        ],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', shield: 18 })],
+        recentEvents: [
+          {
+            id: 'sim_39_0',
+            kind: 'swap',
+            sourceId: 'a0',
+            targetId: 'a1',
+            value: null,
+            effectiveness: null,
+            label: '换阵',
+          },
+          {
+            id: 'sim_39_1',
+            kind: 'hit',
+            sourceId: 'a1',
+            targetId: 'f0',
+            value: 14,
+            effectiveness: 'neutral',
+            label: '14',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 39, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextPureFoeShield },
+        prevPureFoeShield,
+      );
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      const firstCall = shieldSpy.mock.calls[0]?.[0];
+      expect(firstCall?.element).toBe('wood');
+      expect(firstCall?.delaySec).toBeCloseTo(0.2, 5);
+
+      // (1b) Beat-0 ally hit (0ms) + Beat-1 second ally assist (200ms) followed by foe pure shield -> maxStepMotionDelayMs + 45 = 0.245s
+      shieldSpy.mockClear();
+      const nextAfterTwoBeats = makeBattleView({
+        allies: [
+          makeUnit({ instanceId: 'a0', element: 'metal', shield: 0, isActive: true, row: 'front' }),
+          makeUnit({ instanceId: 'a1', element: 'fire', shield: 0, isActive: false, row: 'back' }),
+        ],
+        foes: [makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', shield: 18 })],
+        recentEvents: [
+          {
+            id: 'sim_39b_0',
+            kind: 'hit',
+            sourceId: 'a0',
+            targetId: 'f0',
+            value: 10,
+            effectiveness: 'neutral',
+            label: '10',
+          },
+          {
+            id: 'sim_39b_1',
+            kind: 'hit',
+            sourceId: 'a1',
+            targetId: 'f0',
+            value: 14,
+            effectiveness: 'neutral',
+            label: '14',
+          },
+        ],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 40, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextAfterTwoBeats },
+        prevPureFoeShield,
+      );
+      expect(shieldSpy).toHaveBeenCalledTimes(1);
+      expect(shieldSpy.mock.calls[0]?.[0]).toEqual({ element: 'wood', delaySec: 0.245 });
+
+      // (2) Same-turn dual shield gain: 2 allies (a0 + a1) AND 1 foe (f0) all gain shield -> 2 chimes (1 ally + 1 foe)
+      shieldSpy.mockClear();
+      const prevDual = makeBattleView({
+        allies: [
+          makeUnit({ instanceId: 'a0', element: 'earth', shield: 0 }),
+          makeUnit({ instanceId: 'a1', element: 'fire', row: 'back', isActive: false, shield: 0 }),
+        ],
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', shield: 0 }),
+          makeUnit({ instanceId: 'f1', side: 'foe', element: 'water', row: 'back', isActive: false, shield: 0 }),
+        ],
+      });
+      const nextDual = makeBattleView({
+        allies: [
+          makeUnit({ instanceId: 'a0', element: 'earth', shield: 12 }),
+          makeUnit({ instanceId: 'a1', element: 'fire', row: 'back', isActive: false, shield: 10 }),
+        ],
+        foes: [
+          makeUnit({ instanceId: 'f0', side: 'foe', element: 'wood', shield: 15 }),
+          makeUnit({ instanceId: 'f1', side: 'foe', element: 'water', row: 'back', isActive: false, shield: 8 }),
+        ],
+        recentEvents: [],
+      });
+      scene.triggerFeedbackForStep(
+        { ...runBase, tick: 40, phase: 'battle', lastEvents: [] },
+        { ...scene.currentVm, phase: 'battle', battle: nextDual },
+        prevDual,
+      );
+      // 2 allies deduplicate to 1 ally chime; 2 foes deduplicate to 1 foe chime -> 2 total
+      expect(shieldSpy).toHaveBeenCalledTimes(2);
+      expect(shieldSpy).toHaveBeenNthCalledWith(1, { element: 'earth' });
+      expect(shieldSpy).toHaveBeenNthCalledWith(2, { element: 'wood' });
     } finally {
       scene.dispose();
     }
@@ -1699,5 +2031,129 @@ describe('Wave 2A [5] — Partial audio stubs & R74 null/malformed input guards'
     } finally {
       scene.dispose();
     }
+  });
+
+  it('never throws on completely empty {} scene.audio stub across combat triggerFeedbackForStep, teardownResources(false), and scene.dispose() without restoring origAudio (R5-B Fresh #2)', () => {
+    const scene = createBootedScene();
+    const runBase = makeRunBase(2502);
+    // Replace audio with completely empty {} stub and NEVER restore origAudio
+    scene.audio = {} as unknown as NightcodexAudio;
+
+    const prevBattle = makeBossBattleView({
+      allies: [makeUnit({ instanceId: 'a0', element: 'metal', shield: 0 })],
+    });
+    const nextBattle = makeBossBattleView({
+      allies: [makeUnit({ instanceId: 'a0', element: 'metal', shield: 15 })],
+      recentEvents: [
+        {
+          id: 'sim_72_0',
+          kind: 'hit',
+          sourceId: 'a0',
+          targetId: 'boss_0',
+          value: 20,
+          effectiveness: 'advantage',
+          label: '20',
+        },
+        {
+          id: 'sim_72_1',
+          kind: 'weakness_add',
+          sourceId: 'a0',
+          targetId: 'boss_0',
+          value: 1,
+          effectiveness: null,
+          label: '弱点 +1',
+        },
+      ],
+    });
+
+    expect(() => {
+      scene.triggerFeedbackForStep(
+        {
+          ...runBase,
+          tick: 72,
+          floor: 5,
+          maxFloors: 5,
+          phase: 'battle',
+          lastEvents: [
+            {
+              type: 'attack_resolved',
+              actorUid: 'a0',
+              targetUid: 'boss_0',
+              skillId: 'echo_bell',
+              damage: 20,
+              relation: 'advantage',
+              isCrit: false,
+              blockedByShield: 0,
+            },
+            { type: 'unit_fainted', uid: 'boss_0', side: 'enemy' },
+            {
+              type: 'boss_phase_changed',
+              bossUid: 'boss_0',
+              archetypeId: 'f5_abyss_fume',
+              fromPhase: 1,
+              toPhase: 2,
+              shieldGained: 20,
+              spdDelta: 5,
+            },
+            {
+              type: 'boss_charge_started',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_fume_cataclysm',
+              element: 'water',
+              remainingTurns: 1,
+              shieldGained: 20,
+              interruptKinds: ['shield_break'],
+            },
+            {
+              type: 'boss_charge_interrupted',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_fume_cataclysm',
+              reason: 'shield_break',
+              selfDamage: 10,
+              weaknessApplied: 1,
+              vulnerableApplied: 1,
+            },
+            {
+              type: 'boss_ultimate_unleashed',
+              bossUid: 'boss_0',
+              ultimateId: 'abyss_fume_cataclysm',
+              element: 'water',
+              totalDamage: 30,
+              targetsHit: 1,
+            },
+            {
+              type: 'boss_summoned',
+              bossUid: 'boss_0',
+              summonedUid: 'add_1',
+              speciesId: 'corrode_moss',
+              row: 'back',
+              scaleBp: 10000,
+            },
+            {
+              type: 'boss_element_shifted',
+              bossUid: 'boss_0',
+              fromElement: 'water',
+              toElement: 'wood',
+              phase: 2,
+            },
+            {
+              type: 'boss_defeated',
+              bossUid: 'boss_0',
+              archetypeId: 'f5_abyss_fume',
+              floor: 5,
+              finalPhase: 3,
+              outcome: 'slain',
+              partyHealAmount: 0,
+              relicRewardGranted: false,
+            },
+          ],
+        },
+        { ...scene.currentVm, phase: 'battle', battle: nextBattle },
+        prevBattle,
+      );
+    }).not.toThrow();
+
+    expect(() => scene.teardownResources(false)).not.toThrow();
+    expect(() => scene.dispose()).not.toThrow();
   });
 });
