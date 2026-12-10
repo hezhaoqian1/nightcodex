@@ -87,6 +87,9 @@ vi.mock('../src/render/emblems', async (importOriginal) => {
   };
 });
 
+import {
+  getFloorBattleAtmospherePalette,
+} from '../src/render/battleStageAtmosphere';
 import { CONTENT_PACK } from '../src/data/content-pack';
 import { findForbiddenTerm } from '../src/data/index';
 import { VIEWPORT } from '../src/render/coords';
@@ -4853,7 +4856,291 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
 });
 
 // =============================================================================
-// 8. Static Art-Direction Redlines
+// 8. Stage 6 R8-B: 5-Floor Battle Dais Atmosphere Integration in ExploreScene
+// =============================================================================
+
+describe('Art R8-B: ExploreScene drawBattleDuelingDais 5-floor procedural atmosphere wiring', () => {
+  it('renders distinct floor-themed dais atmosphere for Floors 1F-5F strictly beneath twin stone rings, with boss ceremonial elevation, calm-mode determinism, and zero steady-state Map.set churn', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91088' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const normalBattle = makeBattleView();
+      const bossFront = makeUnit({
+        instanceId: 'foe_boss_r8b',
+        speciesId: 'corrode_abyss',
+        name: '渊蚀兽',
+        clan: 'corrode',
+        element: 'water',
+        side: 'foe',
+        row: 'front',
+        isActive: true,
+        isBoss: true,
+        hp: 180,
+        maxHp: 220,
+      });
+      const bossBattle = makeBattleView({
+        isBoss: true,
+        foes: [bossFront],
+        bossStage: {
+          archetypeId: 'f3_abyss',
+          bossName: '渊蚀兽',
+          bossTitle: '渊蚀守坛',
+          clan: 'corrode',
+          element: 'water',
+          hp: 180,
+          maxHp: 220,
+          shield: 20,
+          phase: 1,
+          maxPhases: 2,
+          phaseTitle: '渊潮凝盾',
+          phaseThresholdsBp: [5000],
+          weakness: 0,
+          enrageStacks: 0,
+          effectiveHostility: 20,
+          charge: null,
+          intentSummary: null,
+        },
+      });
+
+      const outerRingStroke = withAlpha(PALETTE.borderSubtle, 0.44);
+      const daisFloorFill = withAlpha(PALETTE.inkDeep, 0.24);
+      const allyRimStroke = withAlpha(PALETTE.allyTeal, 0.12);
+      const foeRimStroke = withAlpha(PALETTE.foeOchre, 0.12);
+      const floors = [1, 2, 3, 4, 5] as const;
+
+      const sliceDaisDrawOps = (rec: CanvasRecorder) => {
+        const outerRingIdx = rec.strokes.findIndex(
+          (s) =>
+            s.strokeStyle === outerRingStroke &&
+            s.ellipse?.cx === 605 &&
+            s.ellipse?.cy === 356 &&
+            s.ellipse?.rx === 330 &&
+            s.ellipse?.ry === 62,
+        );
+        const allyRimIdx = rec.strokes.findIndex((s) => s.strokeStyle === allyRimStroke);
+        const foeRimIdx = rec.strokes.findIndex((s) => s.strokeStyle === foeRimStroke);
+        const daisFillIdx = rec.fills.findIndex(
+          (f) =>
+            f.fillStyle === daisFloorFill &&
+            f.ellipse?.cx === 605 &&
+            f.ellipse?.cy === 356 &&
+            f.ellipse?.rx === 330 &&
+            f.ellipse?.ry === 62,
+        );
+        const preRingStrokes = outerRingIdx >= 0 ? rec.strokes.slice(0, outerRingIdx) : [];
+        const radialGrads = rec.gradients.filter((g) => g.kind === 'radial');
+        return { outerRingIdx, allyRimIdx, foeRimIdx, daisFillIdx, preRingStrokes, radialGrads };
+      };
+
+      // (a) Floors 1F-5F each emit distinct floor-themed dais atmosphere beneath the twin stone rings
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      access.elapsedSec = 0.5;
+      const floorSignatures: string[] = [];
+
+      for (const floor of floors) {
+        const pal = getFloorBattleAtmospherePalette(floor);
+        access.currentVm = {
+          ...access.currentVm,
+          phase: 'battle',
+          battle: normalBattle,
+          dungeon: { ...access.currentVm.dungeon, floor },
+        };
+        const rec = createCanvasRecorder();
+        access.renderBattleStage(rec.ctx, normalBattle, VIEWPORT.width, VIEWPORT.height, false);
+
+        expect(rec.saveDepth(), `floor ${floor} saveDepth`).toBe(0);
+        expect(rec.maxShadowBlur(), `floor ${floor} maxShadowBlur`).toBe(0);
+        expect(rec.nonFinite, `floor ${floor} nonFinite`).toEqual([]);
+
+        const dais = sliceDaisDrawOps(rec);
+        expect(dais.daisFillIdx, `floor ${floor} dais floor fill`).toBeGreaterThanOrEqual(0);
+        expect(dais.outerRingIdx, `floor ${floor} outer ring stroke`).toBeGreaterThan(0);
+        expect(dais.allyRimIdx, `floor ${floor} ally rim after outer ring`).toBeGreaterThan(dais.outerRingIdx);
+        expect(dais.foeRimIdx, `floor ${floor} foe rim after outer ring`).toBeGreaterThan(dais.outerRingIdx);
+
+        // Floor ambient radial wash gradient uses floor-specific stops
+        expect(
+          dais.radialGrads.some(
+            (g) =>
+              g.stops.some((st) => st.color === pal.ambientInnerFill) &&
+              g.stops.some((st) => st.color === pal.ambientMidFill) &&
+              g.stops.some((st) => st.color === pal.ambientEdgeClear),
+          ),
+          `floor ${floor} radial ambient wash gradient stops`,
+        ).toBe(true);
+
+        // Floor architectural strokes strictly precede the twin stone outer ring
+        expect(
+          dais.preRingStrokes.some((s) => s.strokeStyle === pal.primaryStroke),
+          `floor ${floor} primaryStroke beneath outer ring`,
+        ).toBe(true);
+        expect(
+          dais.preRingStrokes.some((s) => s.strokeStyle === pal.secondaryStroke),
+          `floor ${floor} secondaryStroke beneath outer ring`,
+        ).toBe(true);
+        expect(
+          dais.preRingStrokes.some((s) => s.strokeStyle === pal.accentStroke),
+          `floor ${floor} accentStroke beneath outer ring`,
+        ).toBe(true);
+        expect(
+          dais.preRingStrokes.some((s) => s.strokeStyle === pal.ambientRimStroke),
+          `floor ${floor} ambientRimStroke beneath outer ring`,
+        ).toBe(true);
+
+        // Non-boss battle omits boss ceremonial atmosphere accents
+        expect(
+          dais.preRingStrokes.some((s) => s.strokeStyle === pal.bossOuterRim),
+          `floor ${floor} non-boss omits bossOuterRim`,
+        ).toBe(false);
+        expect(
+          rec.fills.some((f) => f.fillStyle === pal.bossFinialFill),
+          `floor ${floor} non-boss omits bossFinialFill`,
+        ).toBe(false);
+
+        floorSignatures.push(
+          JSON.stringify({
+            strokes: dais.preRingStrokes.map((s) => ({
+              style: s.strokeStyle,
+              lw: s.lineWidth,
+              dash: s.lineDash,
+              ellipse: s.ellipse,
+              pts: s.pathPoints.length,
+            })),
+            grads: dais.radialGrads.map((g) => g.stops),
+          }),
+        );
+      }
+
+      // All 5 floors produce pairwise distinct dais colors/geometry
+      expect(new Set(floorSignatures).size).toBe(5);
+
+      // (b) Boss battle emits boss ceremonial atmosphere accents distinct from non-boss on every floor
+      for (const floor of floors) {
+        const pal = getFloorBattleAtmospherePalette(floor);
+        access.currentVm = {
+          ...access.currentVm,
+          phase: 'battle',
+          battle: bossBattle,
+          dungeon: { ...access.currentVm.dungeon, floor },
+        };
+        const bossRec = createCanvasRecorder();
+        access.renderBattleStage(bossRec.ctx, bossBattle, VIEWPORT.width, VIEWPORT.height, false);
+
+        expect(bossRec.saveDepth(), `boss floor ${floor} saveDepth`).toBe(0);
+        expect(bossRec.maxShadowBlur(), `boss floor ${floor} maxShadowBlur`).toBe(0);
+        expect(bossRec.nonFinite, `boss floor ${floor} nonFinite`).toEqual([]);
+
+        const bossDais = sliceDaisDrawOps(bossRec);
+        expect(bossDais.outerRingIdx, `boss floor ${floor} outer ring`).toBeGreaterThan(0);
+        expect(
+          bossDais.preRingStrokes.some(
+            (s) =>
+              s.strokeStyle === pal.bossOuterRim &&
+              s.ellipse !== null &&
+              Math.abs(s.ellipse.rx - 330 * 1.12) < 0.1,
+          ),
+          `boss floor ${floor} emits ceremonial bossOuterRim aura ellipse beneath outer ring`,
+        ).toBe(true);
+        expect(
+          bossDais.preRingStrokes.some(
+            (s) =>
+              s.strokeStyle === pal.bossInnerAccent &&
+              s.ellipse !== null &&
+              Math.abs(s.ellipse.rx - 330 * 1.085) < 0.1,
+          ),
+          `boss floor ${floor} emits ceremonial bossInnerAccent companion ring beneath outer ring`,
+        ).toBe(true);
+        expect(
+          bossRec.fills.filter((f) => f.fillStyle === pal.bossFinialFill),
+          `boss floor ${floor} emits 4 cardinal boss finial diamonds`,
+        ).toHaveLength(4);
+      }
+
+      // (c) reducedMotion & reducedStimulus produce byte-identical dais draw ops across elapsedSec 0 vs 3.7
+      //     (while active motion on Floor 4 aqueduct animates caustic shift & ambient breath)
+      access.currentVm = {
+        ...access.currentVm,
+        phase: 'battle',
+        battle: bossBattle,
+        dungeon: { ...access.currentVm.dungeon, floor: 4 },
+      };
+
+      const snapshotDaisOps = (elapsedSec: number) => {
+        access.elapsedSec = elapsedSec;
+        const rec = createCanvasRecorder();
+        access.renderBattleStage(rec.ctx, bossBattle, VIEWPORT.width, VIEWPORT.height, false);
+        expect(rec.saveDepth()).toBe(0);
+        expect(rec.nonFinite).toEqual([]);
+        const dais = sliceDaisDrawOps(rec);
+        const daisEndFillIdx = rec.fills.findIndex((f) => f.fillStyle === withAlpha(PALETTE.allyTeal, 0.13));
+        return JSON.stringify({
+          preRingStrokes: dais.preRingStrokes,
+          daisFills: daisEndFillIdx >= 0 ? rec.fills.slice(0, daisEndFillIdx) : rec.fills,
+          radialGrads: dais.radialGrads,
+        });
+      };
+
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      expect(snapshotDaisOps(0)).not.toBe(snapshotDaisOps(3.7));
+
+      for (const mode of ['reducedMotion', 'reducedStimulus'] as const) {
+        access.reducedMotion = mode === 'reducedMotion';
+        access.reducedStimulus = mode === 'reducedStimulus';
+        const snapT0 = snapshotDaisOps(0);
+        const snapT1 = snapshotDaisOps(3.7);
+        expect(snapT1, `${mode} dais draw ops byte-identical at t=0 vs t=3.7`).toBe(snapT0);
+      }
+
+      // (d) Zero Map.prototype.set (WITH_ALPHA_CACHE) churn & saveDepth === 0 across all 5 floors
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      for (const floor of floors) {
+        access.currentVm = {
+          ...access.currentVm,
+          phase: 'battle',
+          battle: bossBattle,
+          dungeon: { ...access.currentVm.dungeon, floor },
+        };
+        const steadyRec = createCanvasRecorder();
+        // Warm backdrop/rail caches for this floor
+        access.elapsedSec = 0.25;
+        access.renderBattleStage(steadyRec.ctx, bossBattle, VIEWPORT.width, VIEWPORT.height, false);
+
+        const mapSetSpy = vi.spyOn(Map.prototype, 'set');
+        const mapDeleteSpy = vi.spyOn(Map.prototype, 'delete');
+        const toFixedSpy = vi.spyOn(Number.prototype, 'toFixed');
+        try {
+          for (let frame = 0; frame < 3; frame += 1) {
+            access.elapsedSec = 1.0 + frame * 0.65;
+            access.renderBattleStage(steadyRec.ctx, bossBattle, VIEWPORT.width, VIEWPORT.height, false);
+          }
+          expect(mapSetSpy, `floor ${floor} steady-state Map.set`).not.toHaveBeenCalled();
+          expect(mapDeleteSpy, `floor ${floor} steady-state Map.delete`).not.toHaveBeenCalled();
+          expect(toFixedSpy, `floor ${floor} steady-state toFixed`).not.toHaveBeenCalled();
+          expect(steadyRec.saveDepth(), `floor ${floor} steady-state saveDepth`).toBe(0);
+          expect(steadyRec.maxShadowBlur(), `floor ${floor} steady-state shadowBlur`).toBe(0);
+          expect(steadyRec.nonFinite, `floor ${floor} steady-state nonFinite`).toEqual([]);
+        } finally {
+          mapSetSpy.mockRestore();
+          mapDeleteSpy.mockRestore();
+          toFixedSpy.mockRestore();
+        }
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+});
+
+// =============================================================================
+// 9. Static Art-Direction Redlines
 // =============================================================================
 
 describe('Art R1 #8: Static redlines across ExploreScene.ts & new test suite', () => {
