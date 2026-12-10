@@ -5757,7 +5757,10 @@ export class ExploreScene extends Phaser.Scene {
   private readonly scratchAoeAudioEmittedKeys = new Set<string>();
   private readonly scratchSynergyHudRect = { x: 0, y: 0, width: 0, height: 0 };
   private hasCachedBattleSynergyHudRect = false;
+  private hasResolvedBattleSynergyHudBounds = false;
   private battleSynergyHudBoundsDirty = true;
+  private battleSynergyHudBoundsRafId: number | null = null;
+  private battleSynergyHudBoundsRafGen = 0;
   private cachedSynergyHudInBattle = false;
   private lastSynergyHudLayoutSig = '';
   private suppressSyncEliteTrialForceDirty = false;
@@ -10565,7 +10568,18 @@ export class ExploreScene extends Phaser.Scene {
       battleHudAlpha,
     });
     const clearCachedOnExit = hudVm.phase !== 'battle' && this.cachedSynergyHudInBattle;
-    this.markSynergyHudBoundsDirtyIfLayoutChanged(hudVm, battleHudAlpha, clearCachedOnExit);
+    const layoutChanged = this.markSynergyHudBoundsDirtyIfLayoutChanged(
+      hudVm,
+      battleHudAlpha,
+      clearCachedOnExit,
+    );
+    if (
+      (layoutChanged || this.battleSynergyHudBoundsDirty) &&
+      this.hasResolvedBattleSynergyHudBounds &&
+      (hudVm.phase === 'battle' || this.battleOutroView !== null || this.cachedSynergyHudInBattle)
+    ) {
+      this.scheduleBattleRelicSynergyHudBoundsRefresh();
+    }
   }
 
   private flushPendingBattleStartFeedback(): void {
@@ -10922,6 +10936,15 @@ export class ExploreScene extends Phaser.Scene {
           : this.currentVm;
       const battleHudAlpha = entSnap.active ? entSnap.hudAlpha : 1;
       this.markSynergyHudBoundsDirtyIfLayoutChanged(hudVm, battleHudAlpha);
+    }
+    if (
+      this.battleSynergyHudBoundsDirty &&
+      this.hasResolvedBattleSynergyHudBounds &&
+      (this.currentVm?.phase === 'battle' ||
+        this.battleOutroView !== null ||
+        this.cachedSynergyHudInBattle)
+    ) {
+      this.scheduleBattleRelicSynergyHudBoundsRefresh();
     }
   }
 
@@ -20937,12 +20960,115 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private invalidateSynergyHudBoundsCache(clearRect = false): void {
+    this.cancelBattleRelicSynergyHudBoundsRefresh();
     if (clearRect) {
       this.hasCachedBattleSynergyHudRect = false;
+      this.hasResolvedBattleSynergyHudBounds = false;
     }
     this.cachedSynergyHudInBattle = false;
     this.battleSynergyHudBoundsDirty = true;
     this.lastSynergyHudLayoutSig = '';
+  }
+
+  private cancelBattleRelicSynergyHudBoundsRefresh(): void {
+    this.battleSynergyHudBoundsRafGen += 1;
+    if (this.battleSynergyHudBoundsRafId !== null) {
+      const rafId = this.battleSynergyHudBoundsRafId;
+      this.battleSynergyHudBoundsRafId = null;
+      if (typeof cancelAnimationFrame === 'function') {
+        try {
+          cancelAnimationFrame(rafId);
+        } catch {
+          // Ignore restricted/stubbed cancelAnimationFrame errors during teardown
+        }
+      }
+    }
+  }
+
+  private scheduleBattleRelicSynergyHudBoundsRefresh(): boolean {
+    if (this.cleanedUp || !this.sceneCreated || typeof requestAnimationFrame !== 'function') {
+      return false;
+    }
+    if (this.battleSynergyHudBoundsRafId !== null) {
+      return true;
+    }
+    const scheduledGen = this.battleSynergyHudBoundsRafGen;
+    let inScheduleCall = true;
+    let completedSync = false;
+    let rafId: number;
+    try {
+      rafId = requestAnimationFrame(() => {
+        completedSync = true;
+        if (scheduledGen !== this.battleSynergyHudBoundsRafGen) {
+          return;
+        }
+        this.battleSynergyHudBoundsRafId = null;
+        this.flushBattleRelicSynergyHudBoundsRefresh(!inScheduleCall);
+      });
+    } catch {
+      inScheduleCall = false;
+      return false;
+    }
+    inScheduleCall = false;
+    if (completedSync) {
+      return true;
+    }
+    if (typeof rafId !== 'number' || !Number.isFinite(rafId)) {
+      return false;
+    }
+    if (scheduledGen === this.battleSynergyHudBoundsRafGen) {
+      this.battleSynergyHudBoundsRafId = rafId;
+    }
+    return true;
+  }
+
+  private flushBattleRelicSynergyHudBoundsRefresh(allowImmediateRedraw: boolean): void {
+    if (this.cleanedUp || !this.sceneCreated || !this.battleSynergyHudBoundsDirty) {
+      return;
+    }
+    const prevHadRect = this.hasCachedBattleSynergyHudRect;
+    const prevX = this.scratchSynergyHudRect.x;
+    const prevY = this.scratchSynergyHudRect.y;
+    const prevW = this.scratchSynergyHudRect.width;
+    const prevH = this.scratchSynergyHudRect.height;
+
+    const nextRect = this.resolveBattleRelicSynergyHudBounds();
+    const nextHadRect = nextRect !== null;
+
+    const vm = this.currentVm;
+    const entSnap = this.battleEntrance.getSnapshot();
+    const inExploreHalfOfEntrance =
+      entSnap.active &&
+      entSnap.renderScene === 'explore' &&
+      this.battleEntranceExploreVm !== null;
+    const inBattleOrOutro =
+      !inExploreHalfOfEntrance &&
+      ((vm != null && vm.phase === 'battle' && vm.battle !== null) ||
+        (this.battleOutroView !== null && this.battleOutroRemainingSec > 0));
+    if (inBattleOrOutro) {
+      this.cachedSynergyHudInBattle = true;
+      this.vfx.setRelicSynergyHudBounds(nextRect);
+    } else {
+      this.cachedSynergyHudInBattle = false;
+      this.vfx.setRelicSynergyHudBounds(
+        nextRect !== null && nextRect.y >= 400 ? nextRect : null,
+      );
+    }
+
+    const rectChanged =
+      prevHadRect !== nextHadRect ||
+      (nextRect !== null &&
+        (Math.abs(nextRect.x - prevX) >= 1 ||
+          Math.abs(nextRect.y - prevY) >= 1 ||
+          Math.abs(nextRect.width - prevW) >= 1 ||
+          Math.abs(nextRect.height - prevH) >= 1));
+
+    if (rectChanged) {
+      this.stageDirty = true;
+      if (allowImmediateRedraw && inBattleOrOutro) {
+        this.redrawStage();
+      }
+    }
   }
 
   private buildSynergyHudLayoutSignature(
@@ -20995,6 +21121,12 @@ export class ExploreScene extends Phaser.Scene {
 
   private getCachedBattleRelicSynergyHudBounds(): StageHudRect | null {
     if (this.battleSynergyHudBoundsDirty) {
+      if (
+        this.hasResolvedBattleSynergyHudBounds &&
+        this.scheduleBattleRelicSynergyHudBoundsRefresh()
+      ) {
+        return this.hasCachedBattleSynergyHudRect ? this.scratchSynergyHudRect : null;
+      }
       return this.resolveBattleRelicSynergyHudBounds();
     }
     return this.hasCachedBattleSynergyHudRect ? this.scratchSynergyHudRect : null;
@@ -21033,11 +21165,15 @@ export class ExploreScene extends Phaser.Scene {
   }
 
   private resolveBattleRelicSynergyHudBounds(): StageHudRect | null {
+    if (this.battleSynergyHudBoundsRafId !== null) {
+      this.cancelBattleRelicSynergyHudBoundsRefresh();
+    }
     this.battleSynergyHudBoundsDirty = false;
     if (typeof this.uiContainer?.querySelector !== 'function') {
       this.hasCachedBattleSynergyHudRect = false;
       return null;
     }
+    this.hasResolvedBattleSynergyHudBounds = true;
     let canvasRect: DOMRect | undefined;
     const hudEl = this.resolveCachedSynergyDomEl('hud');
     if (hudEl !== null && hudEl.getAttribute('data-relic-synergy-hud') === 'active') {
