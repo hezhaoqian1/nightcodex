@@ -86,10 +86,78 @@ export interface BuildVerificationResult {
   readonly stylesheets: readonly string[];
 }
 
+export interface ChunkSizeBudget {
+  readonly maxRawBytes: number;
+  readonly maxGzipBytes: number;
+}
+
+export interface ReleaseBudgetConfig {
+  readonly maxTotalJsRawBytes: number;
+  readonly maxTotalJsGzipBytes: number;
+  readonly maxTotalCssRawBytes: number;
+  readonly maxTotalCssGzipBytes: number;
+  readonly maxUnknownJsChunkRawBytes: number;
+  readonly maxUnknownJsChunkGzipBytes: number;
+  readonly requiredChunks: readonly string[];
+  readonly chunkBudgets: Readonly<Record<string, ChunkSizeBudget>>;
+}
+
+export interface BuildBudgetViolation {
+  readonly scope: 'chunk' | 'total-js' | 'total-css' | 'required-chunk';
+  readonly target: string;
+  readonly metric: 'rawBytes' | 'gzipBytes' | 'presence';
+  readonly actual: number;
+  readonly limit: number;
+  readonly message: string;
+}
+
+export interface BuildBudgetEvaluation {
+  readonly ok: boolean;
+  readonly evaluatedChunkCount: number;
+  readonly violations: readonly BuildBudgetViolation[];
+}
+
+export const DEFAULT_RELEASE_BUDGETS: ReleaseBudgetConfig = {
+  maxTotalJsRawBytes: 3_100_000,
+  maxTotalJsGzipBytes: 820_000,
+  maxTotalCssRawBytes: 240_000,
+  maxTotalCssGzipBytes: 35_000,
+  maxUnknownJsChunkRawBytes: 300_000,
+  maxUnknownJsChunkGzipBytes: 90_000,
+  requiredChunks: [
+    'index',
+    'vendor-phaser',
+    'data-codex',
+    'sim-core',
+    'save-meta',
+    'audio-synth',
+    'render-world',
+    'render-fx',
+    'ui-adapters',
+    'ui-hud',
+    'scenes-explore',
+  ],
+  chunkBudgets: {
+    index: { maxRawBytes: 25_000, maxGzipBytes: 10_000 },
+    'rolldown-runtime': { maxRawBytes: 15_000, maxGzipBytes: 6_000 },
+    'vendor-phaser': { maxRawBytes: 550_000, maxGzipBytes: 160_000 },
+    'data-codex': { maxRawBytes: 460_000, maxGzipBytes: 115_000 },
+    'sim-core': { maxRawBytes: 460_000, maxGzipBytes: 130_000 },
+    'save-meta': { maxRawBytes: 230_000, maxGzipBytes: 65_000 },
+    'audio-synth': { maxRawBytes: 120_000, maxGzipBytes: 35_000 },
+    'render-world': { maxRawBytes: 300_000, maxGzipBytes: 80_000 },
+    'render-fx': { maxRawBytes: 380_000, maxGzipBytes: 105_000 },
+    'ui-adapters': { maxRawBytes: 350_000, maxGzipBytes: 105_000 },
+    'ui-hud': { maxRawBytes: 350_000, maxGzipBytes: 105_000 },
+    'scenes-explore': { maxRawBytes: 400_000, maxGzipBytes: 105_000 },
+  },
+};
+
 export interface ReleaseBuildPassResult {
   readonly durationMs: number;
   readonly manifest: BuildManifest;
   readonly manifestSha256: string;
+  readonly budgets?: BuildBudgetEvaluation;
 }
 
 export interface ReleaseBuildReport {
@@ -100,6 +168,7 @@ export interface ReleaseBuildReport {
   readonly pass1: ReleaseBuildPassResult;
   readonly pass2: ReleaseBuildPassResult | null;
   readonly diffSummary: readonly string[];
+  readonly budgets?: BuildBudgetEvaluation;
 }
 
 interface PackageJsonShape {
@@ -326,7 +395,11 @@ function hasOwn(obj: Record<string, unknown>, key: string): boolean {
 }
 
 function normalizeLeadingDotSlash(ref: string): string {
-  return ref.startsWith('./') ? ref.slice(2) : ref;
+  let out = ref;
+  while (out.startsWith('./')) {
+    out = out.slice(2);
+  }
+  return out;
 }
 
 function isAsciiLetter(code: number): boolean {
@@ -1421,6 +1494,11 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
           continue;
         }
         const rel = tag.attrs.get('rel') ?? null;
+        if (rel !== null && rel.includes('&')) {
+          errors.push(
+            `index.html <link> rel attribute must not contain HTML character references: "${rel}".`,
+          );
+        }
         const relTokens =
           rel !== null
             ? toAsciiLower(rel)
@@ -1603,7 +1681,13 @@ export function verifyBuildOutput(outDir: string): BuildVerificationResult {
               if (Array.isArray(impChunk['css'])) {
                 for (const impCss of impChunk['css']) {
                   if (typeof impCss === 'string' && impCss.trim().length > 0) {
-                    expectedEntryCss.add(normalizeLeadingDotSlash(impCss));
+                    const normImpCss = normalizeLeadingDotSlash(impCss);
+                    expectedEntryCss.add(normImpCss);
+                    if (!stylesheetSet.has(normImpCss)) {
+                      errors.push(
+                        `.vite/manifest.json imported chunk "${nextKey}".css entry ("${impCss}") is not referenced by index.html <link rel="stylesheet">.`,
+                      );
+                    }
                   }
                 }
               }
@@ -1977,6 +2061,435 @@ async function prepareReleaseBuildContext(resolvedRepoRoot: string): Promise<Pre
   };
 }
 
+const DEFAULT_KNOWN_CHUNK_NAMES: readonly string[] = Array.from(
+  new Set<string>([
+    ...DEFAULT_RELEASE_BUDGETS.requiredChunks,
+    ...Object.keys(DEFAULT_RELEASE_BUDGETS.chunkBudgets),
+  ]),
+).sort((a, b) => b.length - a.length || compareAscii(a, b));
+
+function isValidNonNegativeByteCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function assertValidBudgetCeiling(value: unknown, label: string): number {
+  if (!isValidNonNegativeByteCount(value)) {
+    throw new Error(`Invalid budget ceiling for "${label}": expected finite number >= 0.`);
+  }
+  return value;
+}
+
+function assertValidReleaseBudgetConfig(budgets: ReleaseBudgetConfig): void {
+  if (!isPlainObject(budgets)) {
+    throw new Error('Invalid budget ceiling config: budgets must be a plain object.');
+  }
+  assertValidBudgetCeiling(budgets.maxTotalJsRawBytes, 'maxTotalJsRawBytes');
+  assertValidBudgetCeiling(budgets.maxTotalJsGzipBytes, 'maxTotalJsGzipBytes');
+  assertValidBudgetCeiling(budgets.maxTotalCssRawBytes, 'maxTotalCssRawBytes');
+  assertValidBudgetCeiling(budgets.maxTotalCssGzipBytes, 'maxTotalCssGzipBytes');
+  assertValidBudgetCeiling(budgets.maxUnknownJsChunkRawBytes, 'maxUnknownJsChunkRawBytes');
+  assertValidBudgetCeiling(budgets.maxUnknownJsChunkGzipBytes, 'maxUnknownJsChunkGzipBytes');
+
+  if (!Array.isArray(budgets.requiredChunks)) {
+    throw new Error('Invalid budget ceiling config: requiredChunks must be an array.');
+  }
+  for (const name of budgets.requiredChunks) {
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new Error('Invalid budget ceiling config: requiredChunks entries must be non-empty strings.');
+    }
+  }
+
+  if (!isPlainObject(budgets.chunkBudgets)) {
+    throw new Error('Invalid chunk budget config: chunkBudgets must be a plain object.');
+  }
+  for (const chunkName of Object.keys(budgets.chunkBudgets)) {
+    if (chunkName.trim().length === 0) {
+      throw new Error('Invalid chunk budget config: chunkBudgets keys must be non-empty strings.');
+    }
+    const entry = budgets.chunkBudgets[chunkName];
+    if (!isPlainObject(entry)) {
+      throw new Error(`Invalid chunk budget for "${chunkName}": expected plain object.`);
+    }
+    assertValidBudgetCeiling(entry['maxRawBytes'], `chunkBudgets.${chunkName}.maxRawBytes`);
+    assertValidBudgetCeiling(entry['maxGzipBytes'], `chunkBudgets.${chunkName}.maxGzipBytes`);
+  }
+}
+
+function extractChunkNameFromPathWithSortedKnown(
+  relPosixPath: string,
+  sortedKnown: readonly string[],
+): string | null {
+  const normalized = normalizeLeadingDotSlash(relPosixPath);
+  if (!normalized.startsWith('assets/')) {
+    return null;
+  }
+  const rest = normalized.slice('assets/'.length);
+  if (rest.includes('/')) {
+    return null;
+  }
+  const extMatch = /\.(?:[cm]?js)$/i.exec(rest);
+  if (extMatch === null) {
+    return null;
+  }
+  const stem = rest.slice(0, rest.length - extMatch[0].length);
+  if (stem.length === 0) {
+    return null;
+  }
+
+  // Match known logical chunk names longest-first so hyphenated unhashed or short-hashed names
+  // (e.g. vendor-phaser.js, sim-core-123.js, ui-hud-abcd.js) never truncate at an inner hyphen,
+  // while refusing plain-word suffixes (e.g. vendor-phaser-debug.js, index-worker.js) from
+  // impersonating a known chunk prefix.
+  for (const knownName of sortedKnown) {
+    if (stem === knownName) {
+      return knownName;
+    }
+    if (stem.startsWith(`${knownName}-`)) {
+      const suffix = stem.slice(knownName.length + 1);
+      if (
+        /^[A-Za-z0-9_-]{8}$/.test(suffix) ||
+        /^(?=[A-Za-z0-9_]*\d)[A-Za-z0-9_]+$/.test(suffix) ||
+        /^[0-9a-fA-F]{4,}$/.test(suffix)
+      ) {
+        return knownName;
+      }
+    }
+  }
+
+  // Vite/Rolldown default content hash is 8 base64url chars (which may include '-').
+  const eightCharHashMatch = /^(.+)-[A-Za-z0-9_-]{8}$/.exec(stem);
+  if (eightCharHashMatch?.[1] !== undefined && eightCharHashMatch[1].length > 0) {
+    return eightCharHashMatch[1];
+  }
+  // Fallback for synthetic or custom non-8-char hashes: require at least one digit so unhashed
+  // hyphenated chunk names (e.g. my-custom-chunk.js) are preserved verbatim.
+  const digitHashMatch = /^(.+)-(?=[A-Za-z0-9_]*\d)[A-Za-z0-9_]+$/.exec(stem);
+  if (digitHashMatch?.[1] !== undefined && digitHashMatch[1].length > 0) {
+    return digitHashMatch[1];
+  }
+  return stem;
+}
+
+export function extractChunkNameFromPath(
+  relPosixPath: string,
+  knownChunkNames: Iterable<string> = DEFAULT_KNOWN_CHUNK_NAMES,
+): string | null {
+  const sortedKnown =
+    knownChunkNames === DEFAULT_KNOWN_CHUNK_NAMES
+      ? DEFAULT_KNOWN_CHUNK_NAMES
+      : Array.from(new Set(knownChunkNames))
+          .filter((name) => name.length > 0)
+          .sort((a, b) => b.length - a.length || compareAscii(a, b));
+  return extractChunkNameFromPathWithSortedKnown(relPosixPath, sortedKnown);
+}
+
+interface AggregatedLogicalChunk {
+  rawBytes: number;
+  gzipBytes: number;
+  readonly paths: string[];
+  hasInvalidRaw: boolean;
+  hasInvalidGzip: boolean;
+}
+
+export function evaluateBuildBudgets(
+  manifest: BuildManifest,
+  budgets: ReleaseBudgetConfig = DEFAULT_RELEASE_BUDGETS,
+): BuildBudgetEvaluation {
+  assertValidReleaseBudgetConfig(budgets);
+
+  const violations: BuildBudgetViolation[] = [];
+  const seenChunks = new Set<string>();
+  const seenFilePaths = new Set<string>();
+  const logicalChunks = new Map<string, AggregatedLogicalChunk>();
+  const knownChunkNames =
+    budgets === DEFAULT_RELEASE_BUDGETS
+      ? DEFAULT_KNOWN_CHUNK_NAMES
+      : Array.from(
+          new Set<string>([...budgets.requiredChunks, ...Object.keys(budgets.chunkBudgets)]),
+        )
+          .filter((name) => name.length > 0)
+          .sort((a, b) => b.length - a.length || compareAscii(a, b));
+
+  const unknownJsBudget: ChunkSizeBudget = {
+    maxRawBytes: budgets.maxUnknownJsChunkRawBytes,
+    maxGzipBytes: budgets.maxUnknownJsChunkGzipBytes,
+  };
+
+  let evaluatedChunkCount = 0;
+  let filesJsRawBytes = 0;
+  let filesJsGzipBytes = 0;
+  let filesCssRawBytes = 0;
+  let filesCssGzipBytes = 0;
+
+  for (const file of manifest.files) {
+    const normalizedPath = normalizeLeadingDotSlash(file.path);
+    if (seenFilePaths.has(normalizedPath)) {
+      violations.push({
+        scope: 'chunk',
+        target: normalizedPath,
+        metric: 'presence',
+        actual: 2,
+        limit: 1,
+        message: `Duplicate file entry "${file.path}" (normalized: "${normalizedPath}") encountered during budget evaluation.`,
+      });
+    } else {
+      seenFilePaths.add(normalizedPath);
+    }
+
+    const rawValid = isValidNonNegativeByteCount(file.rawBytes);
+    const gzipValid = isValidNonNegativeByteCount(file.gzipBytes);
+
+    if (file.kind === 'css') {
+      if (rawValid) {
+        filesCssRawBytes += file.rawBytes;
+      } else {
+        violations.push({
+          scope: 'total-css',
+          target: file.path,
+          metric: 'rawBytes',
+          actual: file.rawBytes,
+          limit: budgets.maxTotalCssRawBytes,
+          message: `CSS artifact "${file.path}" has invalid rawBytes value (${String(file.rawBytes)}).`,
+        });
+      }
+      if (gzipValid) {
+        filesCssGzipBytes += file.gzipBytes;
+      } else {
+        violations.push({
+          scope: 'total-css',
+          target: file.path,
+          metric: 'gzipBytes',
+          actual: file.gzipBytes,
+          limit: budgets.maxTotalCssGzipBytes,
+          message: `CSS artifact "${file.path}" has invalid gzipBytes value (${String(file.gzipBytes)}).`,
+        });
+      }
+      continue;
+    }
+
+    if (file.kind !== 'js') {
+      continue;
+    }
+
+    evaluatedChunkCount += 1;
+    if (rawValid) {
+      filesJsRawBytes += file.rawBytes;
+    }
+    if (gzipValid) {
+      filesJsGzipBytes += file.gzipBytes;
+    }
+
+    const chunkName = extractChunkNameFromPathWithSortedKnown(normalizedPath, knownChunkNames);
+    if (chunkName === null) {
+      // Non-assets/ or nested-assets/ JS files still enforce unknown-chunk ceilings without satisfying requiredChunks.
+      if (!rawValid) {
+        violations.push({
+          scope: 'chunk',
+          target: file.path,
+          metric: 'rawBytes',
+          actual: file.rawBytes,
+          limit: unknownJsBudget.maxRawBytes,
+          message: `JS artifact "${file.path}" has invalid rawBytes value (${String(file.rawBytes)}).`,
+        });
+      } else if (file.rawBytes > unknownJsBudget.maxRawBytes) {
+        violations.push({
+          scope: 'chunk',
+          target: file.path,
+          metric: 'rawBytes',
+          actual: file.rawBytes,
+          limit: unknownJsBudget.maxRawBytes,
+          message: `Unknown JS artifact "${file.path}" raw size ${file.rawBytes} B (${bytesToDecimalKb(file.rawBytes).toFixed(2)} kB) exceeds budget ${unknownJsBudget.maxRawBytes} B (${bytesToDecimalKb(unknownJsBudget.maxRawBytes).toFixed(2)} kB).`,
+        });
+      }
+      if (!gzipValid) {
+        violations.push({
+          scope: 'chunk',
+          target: file.path,
+          metric: 'gzipBytes',
+          actual: file.gzipBytes,
+          limit: unknownJsBudget.maxGzipBytes,
+          message: `JS artifact "${file.path}" has invalid gzipBytes value (${String(file.gzipBytes)}).`,
+        });
+      } else if (file.gzipBytes > unknownJsBudget.maxGzipBytes) {
+        violations.push({
+          scope: 'chunk',
+          target: file.path,
+          metric: 'gzipBytes',
+          actual: file.gzipBytes,
+          limit: unknownJsBudget.maxGzipBytes,
+          message: `Unknown JS artifact "${file.path}" gzip9 size ${file.gzipBytes} B (${bytesToDecimalKb(file.gzipBytes).toFixed(2)} kB) exceeds budget ${unknownJsBudget.maxGzipBytes} B (${bytesToDecimalKb(unknownJsBudget.maxGzipBytes).toFixed(2)} kB).`,
+        });
+      }
+      continue;
+    }
+
+    seenChunks.add(chunkName);
+    const existing = logicalChunks.get(chunkName);
+    const chunkBudget: ChunkSizeBudget = hasOwn(budgets.chunkBudgets, chunkName)
+      ? (budgets.chunkBudgets[chunkName] as ChunkSizeBudget)
+      : unknownJsBudget;
+
+    if (!rawValid) {
+      violations.push({
+        scope: 'chunk',
+        target: chunkName,
+        metric: 'rawBytes',
+        actual: file.rawBytes,
+        limit: chunkBudget.maxRawBytes,
+        message: `JS chunk "${chunkName}" (${file.path}) has invalid rawBytes value (${String(file.rawBytes)}).`,
+      });
+    }
+    if (!gzipValid) {
+      violations.push({
+        scope: 'chunk',
+        target: chunkName,
+        metric: 'gzipBytes',
+        actual: file.gzipBytes,
+        limit: chunkBudget.maxGzipBytes,
+        message: `JS chunk "${chunkName}" (${file.path}) has invalid gzipBytes value (${String(file.gzipBytes)}).`,
+      });
+    }
+
+    if (existing === undefined) {
+      logicalChunks.set(chunkName, {
+        rawBytes: rawValid ? file.rawBytes : 0,
+        gzipBytes: gzipValid ? file.gzipBytes : 0,
+        paths: [file.path],
+        hasInvalidRaw: !rawValid,
+        hasInvalidGzip: !gzipValid,
+      });
+    } else {
+      if (rawValid) {
+        existing.rawBytes += file.rawBytes;
+      } else {
+        existing.hasInvalidRaw = true;
+      }
+      if (gzipValid) {
+        existing.gzipBytes += file.gzipBytes;
+      } else {
+        existing.hasInvalidGzip = true;
+      }
+      existing.paths.push(file.path);
+    }
+  }
+
+  for (const chunkName of Array.from(logicalChunks.keys()).sort(compareAscii)) {
+    const agg = logicalChunks.get(chunkName);
+    if (agg === undefined) {
+      continue;
+    }
+    const chunkBudget: ChunkSizeBudget = hasOwn(budgets.chunkBudgets, chunkName)
+      ? (budgets.chunkBudgets[chunkName] as ChunkSizeBudget)
+      : unknownJsBudget;
+    const pathsLabel = agg.paths.join(', ');
+
+    if (!agg.hasInvalidRaw && agg.rawBytes > chunkBudget.maxRawBytes) {
+      violations.push({
+        scope: 'chunk',
+        target: chunkName,
+        metric: 'rawBytes',
+        actual: agg.rawBytes,
+        limit: chunkBudget.maxRawBytes,
+        message: `JS chunk "${chunkName}" (${pathsLabel}) raw size ${agg.rawBytes} B (${bytesToDecimalKb(agg.rawBytes).toFixed(2)} kB) exceeds budget ${chunkBudget.maxRawBytes} B (${bytesToDecimalKb(chunkBudget.maxRawBytes).toFixed(2)} kB).`,
+      });
+    }
+    if (!agg.hasInvalidGzip && agg.gzipBytes > chunkBudget.maxGzipBytes) {
+      violations.push({
+        scope: 'chunk',
+        target: chunkName,
+        metric: 'gzipBytes',
+        actual: agg.gzipBytes,
+        limit: chunkBudget.maxGzipBytes,
+        message: `JS chunk "${chunkName}" (${pathsLabel}) gzip9 size ${agg.gzipBytes} B (${bytesToDecimalKb(agg.gzipBytes).toFixed(2)} kB) exceeds budget ${chunkBudget.maxGzipBytes} B (${bytesToDecimalKb(chunkBudget.maxGzipBytes).toFixed(2)} kB).`,
+      });
+    }
+  }
+
+  for (const requiredChunk of budgets.requiredChunks) {
+    if (!seenChunks.has(requiredChunk)) {
+      violations.push({
+        scope: 'required-chunk',
+        target: requiredChunk,
+        metric: 'presence',
+        actual: 0,
+        limit: 1,
+        message: `Required split JS chunk "${requiredChunk}" is missing from build output.`,
+      });
+    }
+  }
+
+  const checkAggregateTotal = (
+    scope: 'total-js' | 'total-css',
+    metric: 'rawBytes' | 'gzipBytes',
+    label: string,
+    manifestTotal: number,
+    filesSum: number,
+    limit: number,
+  ): void => {
+    if (!isValidNonNegativeByteCount(manifestTotal)) {
+      violations.push({
+        scope,
+        target: scope,
+        metric,
+        actual: manifestTotal,
+        limit,
+        message: `${label} has invalid manifest total (${String(manifestTotal)}).`,
+      });
+      return;
+    }
+    const effectiveTotal = Math.max(filesSum, manifestTotal);
+    if (effectiveTotal > limit) {
+      violations.push({
+        scope,
+        target: scope,
+        metric,
+        actual: effectiveTotal,
+        limit,
+        message: `${label} ${effectiveTotal} B (${bytesToDecimalKb(effectiveTotal).toFixed(2)} kB) exceeds budget ${limit} B (${bytesToDecimalKb(limit).toFixed(2)} kB).`,
+      });
+    }
+  };
+
+  checkAggregateTotal(
+    'total-js',
+    'rawBytes',
+    'Total JS raw size',
+    manifest.totals.jsRawBytes,
+    filesJsRawBytes,
+    budgets.maxTotalJsRawBytes,
+  );
+  checkAggregateTotal(
+    'total-js',
+    'gzipBytes',
+    'Total JS gzip9 size',
+    manifest.totals.jsGzipBytes,
+    filesJsGzipBytes,
+    budgets.maxTotalJsGzipBytes,
+  );
+  checkAggregateTotal(
+    'total-css',
+    'rawBytes',
+    'Total CSS raw size',
+    manifest.totals.cssRawBytes,
+    filesCssRawBytes,
+    budgets.maxTotalCssRawBytes,
+  );
+  checkAggregateTotal(
+    'total-css',
+    'gzipBytes',
+    'Total CSS gzip9 size',
+    manifest.totals.cssGzipBytes,
+    filesCssGzipBytes,
+    budgets.maxTotalCssGzipBytes,
+  );
+
+  return {
+    ok: violations.length === 0,
+    evaluatedChunkCount,
+    violations,
+  };
+}
+
 async function executeSingleCleanBuildPass(
   resolvedRepoRoot: string,
   safeOutDir: string,
@@ -2027,6 +2540,13 @@ async function executeSingleCleanBuildPass(
     ctx.configuredBase,
     ctx.metadata,
   );
+  const budgets = evaluateBuildBudgets(manifest);
+  if (!budgets.ok) {
+    throw new Error(
+      `Release build size budget check failed (${budgets.violations.length} violation(s)):\n- ${budgets.violations.map((v) => v.message).join('\n- ')}`,
+    );
+  }
+
   const manifestContent = `${JSON.stringify(manifest, null, 2)}\n`;
   const manifestBuffer = Buffer.from(manifestContent, 'utf8');
   fs.writeFileSync(path.join(safeOutDir, BUILD_MANIFEST_FILENAME), manifestBuffer);
@@ -2036,6 +2556,7 @@ async function executeSingleCleanBuildPass(
     durationMs,
     manifest,
     manifestSha256,
+    budgets,
   };
 }
 
@@ -2221,12 +2742,14 @@ export async function runReleaseBuild(
       pass1,
       pass2: null,
       diffSummary: [],
+      ...(pass1.budgets !== undefined ? { budgets: pass1.budgets } : {}),
     };
   }
 
   const pass2 = await executeSingleCleanBuildPass(resolvedRepoRoot, safeOutDir, ctx);
   const diffSummary = compareBuildPasses(pass1, pass2);
   const reproducible = diffSummary.length === 0;
+  const activeBudgets = pass2.budgets ?? pass1.budgets;
 
   return {
     ok: reproducible,
@@ -2236,6 +2759,7 @@ export async function runReleaseBuild(
     pass1,
     pass2,
     diffSummary,
+    ...(activeBudgets !== undefined ? { budgets: activeBudgets } : {}),
   };
 }
 
@@ -2304,6 +2828,20 @@ export function formatHumanReport(report: ReleaseBuildReport): string {
   );
   lines.push(`Aggregate SHA256 : ${manifest.aggregateSha256}`);
   lines.push(`Manifest SHA256  : ${activePass.manifestSha256} (build-manifest.json)`);
+
+  const budgetEval = report.budgets ?? activePass.budgets;
+  if (budgetEval !== undefined) {
+    if (budgetEval.ok) {
+      lines.push(
+        `Budgets          : PASS (${budgetEval.evaluatedChunkCount} JS chunks + JS/CSS totals within ceilings)`,
+      );
+    } else {
+      lines.push(`Budgets          : FAILED (${budgetEval.violations.length} violation(s))`);
+      for (const violation of budgetEval.violations) {
+        lines.push(`  - ${violation.message}`);
+      }
+    }
+  }
 
   if (!report.reproducibleVerified) {
     lines.push('Reproducibility  : NOT VERIFIED (pass --verify-reproducible to run 2x clean check)');

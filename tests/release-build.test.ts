@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_RELEASE_BUDGETS,
   assertSafeOutDir,
   buildArtifactManifest,
   bytesToDecimalKb,
@@ -13,6 +14,8 @@ import {
   compareAscii,
   compareBuildPasses,
   createRetryableSingletonLoader,
+  evaluateBuildBudgets,
+  extractChunkNameFromPath,
   formatHumanReport,
   parseBuildCliArgs,
   runReleaseBuild,
@@ -1298,6 +1301,129 @@ describe('verifyBuildOutput', () => {
       fs.rmSync(outsideVite, { recursive: true, force: true });
     }
   });
+
+  it('enforces forward parity on transitive split-chunk css[] and rejects HTML character references in <link rel> (R2 P2 #1-#2)', () => {
+    const tmpDir = makeTempDir('nightcodex-verify-r2-p2-');
+    try {
+      // R2 P2 #1: Statically imported split chunk declaring css[] not referenced in index.html must fail
+      const splitCssDir = path.join(tmpDir, 'split-css');
+      writeValidFixture(splitCssDir);
+      fs.writeFileSync(
+        path.join(splitCssDir, 'assets', 'split-chunk.js'),
+        'export const split = 1;\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(splitCssDir, 'assets', 'split-style.css'),
+        '.split { color: #ede6d6; }\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(splitCssDir, '.vite', 'manifest.json'),
+        `${JSON.stringify(
+          {
+            'index.html': {
+              file: 'assets/app-1234abcd.js',
+              isEntry: true,
+              css: ['assets/app-1234abcd.css'],
+              imports: ['_split-chunk.js'],
+            },
+            '_split-chunk.js': {
+              file: 'assets/split-chunk.js',
+              css: ['assets/split-style.css'],
+            },
+          },
+          null,
+          2,
+        )}\n`,
+        'utf8',
+      );
+      const splitCssRes = verifyBuildOutput(splitCssDir);
+      expect(splitCssRes.ok).toBe(false);
+      expect(splitCssRes.errors.some((e) => /split-style\.css/.test(e))).toBe(true);
+
+      // Depth-2 transitive static import css[] missing from index.html must also fail; adding it passes
+      const depth2Dir = path.join(tmpDir, 'split-css-depth2');
+      writeValidFixture(depth2Dir);
+      fs.writeFileSync(path.join(depth2Dir, 'assets', 'mid-chunk.js'), 'export const m = 1;\n', 'utf8');
+      fs.writeFileSync(path.join(depth2Dir, 'assets', 'leaf-chunk.js'), 'export const l = 1;\n', 'utf8');
+      fs.writeFileSync(
+        path.join(depth2Dir, 'assets', 'leaf-style.css'),
+        '.leaf { color: #ede6d6; }\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(depth2Dir, '.vite', 'manifest.json'),
+        `${JSON.stringify(
+          {
+            'index.html': {
+              file: 'assets/app-1234abcd.js',
+              isEntry: true,
+              css: ['assets/app-1234abcd.css'],
+              imports: ['_mid-chunk.js'],
+            },
+            '_mid-chunk.js': {
+              file: 'assets/mid-chunk.js',
+              imports: ['_leaf-chunk.js'],
+            },
+            '_leaf-chunk.js': {
+              file: 'assets/leaf-chunk.js',
+              css: ['assets/leaf-style.css'],
+            },
+          },
+          null,
+          2,
+        )}\n`,
+        'utf8',
+      );
+      const depth2MissingRes = verifyBuildOutput(depth2Dir);
+      expect(depth2MissingRes.ok).toBe(false);
+      expect(depth2MissingRes.errors.some((e) => /leaf-style\.css/.test(e))).toBe(true);
+
+      const depth2HtmlPath = path.join(depth2Dir, 'index.html');
+      fs.writeFileSync(
+        depth2HtmlPath,
+        fs
+          .readFileSync(depth2HtmlPath, 'utf8')
+          .replace('</head>', '    <link rel="stylesheet" href="./assets/leaf-style.css" />\n  </head>'),
+        'utf8',
+      );
+      const depth2OkRes = verifyBuildOutput(depth2Dir);
+      expect(depth2OkRes.ok, depth2OkRes.errors.join('\n')).toBe(true);
+
+      // R2 P2 #2: HTML character references in <link rel> must fail closed (preventing bypass of duplicate/manifest parity)
+      const entityRelDir = path.join(tmpDir, 'entity-rel');
+      writeValidFixture(entityRelDir);
+      fs.writeFileSync(
+        path.join(entityRelDir, 'assets', 'rogue.css'),
+        '.rogue { color: #ede6d6; }\n',
+        'utf8',
+      );
+      fs.writeFileSync(
+        path.join(entityRelDir, 'assets', 'rogue.js'),
+        'export const rogue = 1;\n',
+        'utf8',
+      );
+      const entityHtmlPath = path.join(entityRelDir, 'index.html');
+      const baseHtml = fs.readFileSync(entityHtmlPath, 'utf8');
+
+      for (const badLink of [
+        '<link rel="&#x73;tylesheet" href="./assets/rogue.css" />',
+        '<link rel="&#109;odulepreload" href="./assets/rogue.js" />',
+      ]) {
+        fs.writeFileSync(
+          entityHtmlPath,
+          baseHtml.replace('</head>', `    ${badLink}\n  </head>`),
+          'utf8',
+        );
+        const entityRes = verifyBuildOutput(entityRelDir);
+        expect(entityRes.ok, `Expected failure for ${badLink}`).toBe(false);
+        expect(entityRes.errors.some((e) => /character reference/i.test(e))).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('buildArtifactManifest metadata validation', () => {
@@ -1609,6 +1735,47 @@ describe('compareBuildPasses', () => {
     });
     expect(failedText).toContain('FAILED');
     expect(failedText).toContain('SHA-256 mismatch');
+
+    // Commit 3B R1 #5: formatHumanReport budget PASS / FAILED rendering (report.budgets & pass1.budgets fallback)
+    const budgetPassText = formatHumanReport({
+      ok: true,
+      outDir: '/tmp/dist',
+      reproducibleVerified: false,
+      reproducible: null,
+      pass1: {
+        ...pass1,
+        budgets: { ok: true, evaluatedChunkCount: 12, violations: [] },
+      },
+      pass2: null,
+      diffSummary: [],
+    });
+    expect(budgetPassText).toContain('Budgets          : PASS (12 JS chunks + JS/CSS totals within ceilings)');
+
+    const budgetFailText = formatHumanReport({
+      ok: false,
+      outDir: '/tmp/dist',
+      reproducibleVerified: false,
+      reproducible: null,
+      pass1,
+      pass2: null,
+      diffSummary: [],
+      budgets: {
+        ok: false,
+        evaluatedChunkCount: 12,
+        violations: [
+          {
+            scope: 'chunk',
+            target: 'audio-synth',
+            metric: 'rawBytes',
+            actual: 150_000,
+            limit: 120_000,
+            message: 'JS chunk "audio-synth" raw size exceeds ceiling.',
+          },
+        ],
+      },
+    });
+    expect(budgetFailText).toContain('Budgets          : FAILED (1 violation(s))');
+    expect(budgetFailText).toContain('JS chunk "audio-synth" raw size exceeds ceiling.');
   });
 });
 
@@ -1698,13 +1865,50 @@ describe('Node v26 strip-only release build CLI (end-to-end)', () => {
       // Check sorted POSIX paths, zero backslashes, valid SHA-256, and matching disk sizes.
       const paths = diskManifest.files.map((f) => f.path);
       expect(paths).toEqual([...paths].sort(compareAscii));
-      expect(paths.length).toBeGreaterThanOrEqual(5);
+      expect(paths.length).toBeGreaterThanOrEqual(15);
+      expect(report.budgets?.ok).toBe(true);
+      expect(report.budgets?.violations).toEqual([]);
+
+      // R2 P2 #3: Prove build:release genuinely honors vite.config.ts command === 'build'
+      // (11 expected split JS chunks, <= 550,000 B ceiling, and stripped Phaser subsystems)
+      const expectedJsPrefixes = [
+        'assets/index-',
+        'assets/vendor-phaser-',
+        'assets/data-codex-',
+        'assets/sim-core-',
+        'assets/save-meta-',
+        'assets/audio-synth-',
+        'assets/render-world-',
+        'assets/render-fx-',
+        'assets/ui-adapters-',
+        'assets/ui-hud-',
+        'assets/scenes-explore-',
+      ];
+      for (const prefix of expectedJsPrefixes) {
+        expect(
+          paths.some((p) => p.startsWith(prefix) && p.endsWith('.js')),
+          `build:release output missing expected JS chunk "${prefix}*.js" in [${paths.join(', ')}]`,
+        ).toBe(true);
+      }
+
+      const vendorPhaserEntry = diskManifest.files.find(
+        (f) => f.kind === 'js' && f.path.startsWith('assets/vendor-phaser-'),
+      );
+      expect(vendorPhaserEntry).toBeDefined();
+      const vendorCode = fs.readFileSync(
+        path.join(tmpOutDir, ...(vendorPhaserEntry?.path.split('/') ?? [])),
+        'utf8',
+      );
+      expect(vendorCode).not.toMatch(/WebGLRenderer|WebAudioSoundManager|FacebookInstantGamesPlugin/);
 
       for (const entry of diskManifest.files) {
         expect(entry.path.includes('\\')).toBe(false);
         expect(entry.sha256).toMatch(/^[0-9a-f]{64}$/);
         expect(entry.rawBytes).toBeGreaterThan(0);
         expect(entry.gzipBytes).toBeGreaterThan(0);
+        if (entry.kind === 'js') {
+          expect(entry.rawBytes).toBeLessThanOrEqual(550_000);
+        }
         const absFile = path.join(tmpOutDir, ...entry.path.split('/'));
         expect(fs.existsSync(absFile)).toBe(true);
         expect(fs.statSync(absFile).size).toBe(entry.rawBytes);
@@ -1776,9 +1980,471 @@ describe('Node v26 strip-only release build CLI (end-to-end)', () => {
       expect(report.reproducible).toBeNull();
       expect(report.pass2).toBeNull();
       expect(report.diffSummary).toEqual([]);
+      expect(report.budgets?.ok).toBe(true);
       expect(fs.existsSync(path.join(tmpOutDir, 'build-manifest.json'))).toBe(true);
     } finally {
       fs.rmSync(tmpOutDir, { recursive: true, force: true });
     }
   }, 35_000);
+});
+
+describe('Round 2B size budget evaluation (extractChunkNameFromPath & evaluateBuildBudgets)', () => {
+  function makeSyntheticSplitManifest(): BuildManifest {
+    const files = [
+      { path: 'assets/index-CGoYj3c_.js', kind: 'js' as const, rawBytes: 1_500, gzipBytes: 820 },
+      { path: 'assets/rolldown-runtime-Dl_DZoUm.js', kind: 'js' as const, rawBytes: 600, gzipBytes: 360 },
+      { path: 'assets/vendor-phaser-Cum6xjuD.js', kind: 'js' as const, rawBytes: 501_400, gzipBytes: 134_100 },
+      { path: 'assets/data-codex-Dp7J5yro.js', kind: 'js' as const, rawBytes: 359_400, gzipBytes: 83_700 },
+      { path: 'assets/sim-core-DT7whDen.js', kind: 'js' as const, rawBytes: 360_700, gzipBytes: 97_600 },
+      { path: 'assets/save-meta-TEpcts7O.js', kind: 'js' as const, rawBytes: 169_000, gzipBytes: 46_000 },
+      { path: 'assets/audio-synth-BxA1JYfE.js', kind: 'js' as const, rawBytes: 82_800, gzipBytes: 21_100 },
+      { path: 'assets/render-world-DFlKkEaw.js', kind: 'js' as const, rawBytes: 220_500, gzipBytes: 58_400 },
+      { path: 'assets/render-fx-DOaxAbbs.js', kind: 'js' as const, rawBytes: 284_800, gzipBytes: 77_600 },
+      { path: 'assets/ui-adapters-CL7MxBNJ.js', kind: 'js' as const, rawBytes: 261_800, gzipBytes: 78_800 },
+      { path: 'assets/ui-hud-D_unqI29.js', kind: 'js' as const, rawBytes: 261_300, gzipBytes: 76_800 },
+      { path: 'assets/scenes-explore-B8gVr5i3.js', kind: 'js' as const, rawBytes: 304_700, gzipBytes: 76_200 },
+      { path: 'assets/index-C4b0p_wy.css', kind: 'css' as const, rawBytes: 201_000, gzipBytes: 26_200 },
+      { path: 'index.html', kind: 'html' as const, rawBytes: 2_100, gzipBytes: 920 },
+    ].map((f) => ({
+      ...f,
+      decimalKb: bytesToDecimalKb(f.rawBytes),
+      gzipDecimalKb: bytesToDecimalKb(f.gzipBytes),
+      sha256: 'a'.repeat(64),
+    }));
+
+    const jsRawBytes = files.filter((f) => f.kind === 'js').reduce((s, f) => s + f.rawBytes, 0);
+    const jsGzipBytes = files.filter((f) => f.kind === 'js').reduce((s, f) => s + f.gzipBytes, 0);
+    const cssRawBytes = files.filter((f) => f.kind === 'css').reduce((s, f) => s + f.rawBytes, 0);
+    const cssGzipBytes = files.filter((f) => f.kind === 'css').reduce((s, f) => s + f.gzipBytes, 0);
+    const htmlRawBytes = files.filter((f) => f.kind === 'html').reduce((s, f) => s + f.rawBytes, 0);
+    const htmlGzipBytes = files.filter((f) => f.kind === 'html').reduce((s, f) => s + f.gzipBytes, 0);
+    const rawBytes = jsRawBytes + cssRawBytes + htmlRawBytes;
+    const gzipBytes = jsGzipBytes + cssGzipBytes + htmlGzipBytes;
+
+    return {
+      schemaVersion: 1,
+      packageName: 'nightcodex',
+      packageVersion: '0.1.0',
+      base: './',
+      phaserVersion: '3.90.0',
+      viteVersion: '8.4.0',
+      entry: {
+        html: 'index.html',
+        scripts: ['./assets/index-CGoYj3c_.js'],
+        stylesheets: ['./assets/index-C4b0p_wy.css'],
+      },
+      totals: {
+        fileCount: files.length,
+        rawBytes,
+        decimalKb: bytesToDecimalKb(rawBytes),
+        gzipBytes,
+        gzipDecimalKb: bytesToDecimalKb(gzipBytes),
+        jsRawBytes,
+        jsGzipBytes,
+        cssRawBytes,
+        cssGzipBytes,
+        htmlRawBytes,
+        htmlGzipBytes,
+      },
+      files,
+      aggregateSha256: 'b'.repeat(64),
+    };
+  }
+
+  it('extracts logical chunk names accurately including 8-char hashes containing hyphens, unhashed/short-hashed hyphenated names, and .mjs/.cjs/.JS extensions', () => {
+    expect(extractChunkNameFromPath('assets/vendor-phaser-Cum6xjuD.js')).toBe('vendor-phaser');
+    expect(extractChunkNameFromPath('./assets/ui-hud-ab-cd123.js')).toBe('ui-hud');
+    expect(extractChunkNameFromPath('assets/rolldown-runtime-Dl_DZoUm.js')).toBe('rolldown-runtime');
+    expect(extractChunkNameFromPath('assets/index-CGoYj3c_.js')).toBe('index');
+    expect(extractChunkNameFromPath('assets/sim-core-v2.js')).toBe('sim-core');
+    expect(extractChunkNameFromPath('assets/app.js')).toBe('app');
+    // Commit 3B R1 #4: unhashed & short-hashed hyphenated chunk names + .mjs/.cjs/.JS extensions
+    expect(extractChunkNameFromPath('assets/vendor-phaser.js')).toBe('vendor-phaser');
+    expect(extractChunkNameFromPath('assets/sim-core.js')).toBe('sim-core');
+    expect(extractChunkNameFromPath('assets/ui-adapters.js')).toBe('ui-adapters');
+    expect(extractChunkNameFromPath('assets/sim-core-123.js')).toBe('sim-core');
+    expect(extractChunkNameFromPath('assets/sim-core-v12.js')).toBe('sim-core');
+    expect(extractChunkNameFromPath('assets/ui-hud-abcd.js')).toBe('ui-hud');
+    expect(extractChunkNameFromPath('assets/render-fx-12345.js')).toBe('render-fx');
+    expect(extractChunkNameFromPath('assets/my-custom-chunk.js')).toBe('my-custom-chunk');
+    expect(extractChunkNameFromPath('assets/audio-synth-BxA1JYfE.mjs')).toBe('audio-synth');
+    expect(extractChunkNameFromPath('assets/audio-synth-BxA1JYfE.cjs')).toBe('audio-synth');
+    expect(extractChunkNameFromPath('assets/audio-synth-BxA1JYfE.JS')).toBe('audio-synth');
+    // Commit 3B R2 P2 #1 & #3: known-chunk prefix hijack guard + custom knownChunkNames longest-first precedence
+    expect(extractChunkNameFromPath('assets/vendor-phaser-debug.js')).toBe('vendor-phaser-debug');
+    expect(extractChunkNameFromPath('assets/index-worker.js')).toBe('index-worker');
+    expect(
+      extractChunkNameFromPath('assets/my-custom-chunk-1234.js', ['my-custom', 'my-custom-chunk']),
+    ).toBe('my-custom-chunk');
+    expect(
+      extractChunkNameFromPath('assets/my-custom-chunk.js', ['my-custom', 'my-custom-chunk']),
+    ).toBe('my-custom-chunk');
+    expect(
+      extractChunkNameFromPath('assets/my-custom-helper.js', ['my-custom', 'my-custom-chunk']),
+    ).toBe('my-custom-helper');
+    expect(extractChunkNameFromPath('assets/index-C4b0p_wy.css')).toBeNull();
+    expect(extractChunkNameFromPath('index.html')).toBeNull();
+    expect(extractChunkNameFromPath('assets/nested/chunk-12345678.js')).toBeNull();
+    expect(extractChunkNameFromPath('assets/.js')).toBeNull();
+  });
+
+  it('enforces budgets on nested/non-assets JS, aggregates duplicate logical chunks, reconciles files[] vs totals, and fails closed on NaN/negative/invalid configs (Commit 3B R1 #1-#3)', () => {
+    const valid = makeSyntheticSplitManifest();
+
+    // R1 #1: Non-assets & nested-assets JS files must NOT bypass unknown-chunk budgets
+    const trimmedValid: BuildManifest = {
+      ...valid,
+      files: valid.files.map((f) =>
+        f.path.startsWith('assets/vendor-phaser-') ? { ...f, rawBytes: 250_000, gzipBytes: 70_000 } : f,
+      ),
+    };
+    const nestedJsRes = evaluateBuildBudgets({
+      ...trimmedValid,
+      files: [
+        ...trimmedValid.files,
+        {
+          path: 'assets/nested/huge-12345678.js',
+          kind: 'js',
+          rawBytes: 450_000,
+          decimalKb: 450,
+          gzipBytes: 120_000,
+          gzipDecimalKb: 120,
+          sha256: 'd'.repeat(64),
+        },
+        {
+          path: 'worker.js',
+          kind: 'js',
+          rawBytes: 310_000,
+          decimalKb: 310,
+          gzipBytes: 95_000,
+          gzipDecimalKb: 95,
+          sha256: 'e'.repeat(64),
+        },
+      ],
+    });
+    expect(nestedJsRes.ok).toBe(false);
+    expect(nestedJsRes.evaluatedChunkCount).toBe(14);
+    expect(
+      nestedJsRes.violations.some((v) => v.target === 'assets/nested/huge-12345678.js' && v.metric === 'rawBytes'),
+    ).toBe(true);
+    expect(
+      nestedJsRes.violations.some((v) => v.target === 'worker.js' && v.metric === 'gzipBytes'),
+    ).toBe(true);
+
+    // R1 #2a: NaN / negative byte counts in files[] or totals must fail closed (never ok: true)
+    const nanTotalsRes = evaluateBuildBudgets({
+      ...valid,
+      totals: { ...valid.totals, jsRawBytes: Number.NaN, cssRawBytes: -1 },
+    });
+    expect(nanTotalsRes.ok).toBe(false);
+    expect(nanTotalsRes.violations.some((v) => v.scope === 'total-js' && v.metric === 'rawBytes')).toBe(true);
+    expect(nanTotalsRes.violations.some((v) => v.scope === 'total-css' && v.metric === 'rawBytes')).toBe(true);
+
+    const nanFileRes = evaluateBuildBudgets({
+      ...valid,
+      files: valid.files.map((f) =>
+        f.path.startsWith('assets/audio-synth-') ? { ...f, rawBytes: Number.NaN, gzipBytes: -5 } : f,
+      ),
+    });
+    expect(nanFileRes.ok).toBe(false);
+    expect(nanFileRes.violations.some((v) => v.target === 'audio-synth' && v.metric === 'rawBytes')).toBe(true);
+    expect(nanFileRes.violations.some((v) => v.target === 'audio-synth' && v.metric === 'gzipBytes')).toBe(true);
+
+    // Invalid budget ceilings must fail fast with contextual Error
+    expect(() =>
+      evaluateBuildBudgets(valid, { ...DEFAULT_RELEASE_BUDGETS, maxTotalJsRawBytes: Number.NaN }),
+    ).toThrow(/Invalid budget ceiling/i);
+    expect(() =>
+      evaluateBuildBudgets(valid, {
+        ...DEFAULT_RELEASE_BUDGETS,
+        chunkBudgets: {
+          ...DEFAULT_RELEASE_BUDGETS.chunkBudgets,
+          index: null as unknown as { readonly maxRawBytes: number; readonly maxGzipBytes: number },
+        },
+      }),
+    ).toThrow(/Invalid chunk budget/i);
+
+    // R1 #2b: files[] sum exceeding total JS/CSS budgets must fail even if manifest.totals is stale
+    const staleTotalsRes = evaluateBuildBudgets({
+      ...valid,
+      files: [
+        ...valid.files.map((f) =>
+          f.kind === 'css' ? { ...f, rawBytes: 500_000, gzipBytes: 90_000 } : f,
+        ),
+        {
+          path: 'assets/extra1-12345678.js',
+          kind: 'js',
+          rawBytes: 200_000,
+          decimalKb: 200,
+          gzipBytes: 50_000,
+          gzipDecimalKb: 50,
+          sha256: 'f'.repeat(64),
+        },
+        {
+          path: 'assets/extra2-12345678.js',
+          kind: 'js',
+          rawBytes: 200_000,
+          decimalKb: 200,
+          gzipBytes: 50_000,
+          gzipDecimalKb: 50,
+          sha256: '1'.repeat(64),
+        },
+      ],
+    });
+    expect(staleTotalsRes.ok).toBe(false);
+    expect(staleTotalsRes.violations.some((v) => v.scope === 'total-js' && v.metric === 'rawBytes')).toBe(true);
+    expect(staleTotalsRes.violations.some((v) => v.scope === 'total-js' && v.metric === 'gzipBytes')).toBe(true);
+    expect(staleTotalsRes.violations.some((v) => v.scope === 'total-css' && v.metric === 'rawBytes')).toBe(true);
+    expect(staleTotalsRes.violations.some((v) => v.scope === 'total-css' && v.metric === 'gzipBytes')).toBe(true);
+
+    // R1 #3: Duplicate logical chunk files must be summed against the single chunk ceiling
+    const dupLogicalRes = evaluateBuildBudgets({
+      ...valid,
+      files: [
+        ...valid.files.filter((f) => !f.path.startsWith('assets/index-') || f.kind !== 'js'),
+        {
+          path: 'assets/index-AAAAAAAA.js',
+          kind: 'js',
+          rawBytes: 20_000,
+          decimalKb: 20,
+          gzipBytes: 8_000,
+          gzipDecimalKb: 8,
+          sha256: '2'.repeat(64),
+        },
+        {
+          path: 'assets/index-BBBBBBBB.js',
+          kind: 'js',
+          rawBytes: 20_000,
+          decimalKb: 20,
+          gzipBytes: 8_000,
+          gzipDecimalKb: 8,
+          sha256: '3'.repeat(64),
+        },
+      ],
+    });
+    expect(dupLogicalRes.ok).toBe(false);
+    expect(dupLogicalRes.violations.some((v) => v.target === 'index' && v.metric === 'rawBytes')).toBe(true);
+    expect(dupLogicalRes.violations.some((v) => v.target === 'index' && v.metric === 'gzipBytes')).toBe(true);
+
+    // Duplicate identical file.path (including ./ and ././ prefixed variants) must be rejected
+    const dupPathRes = evaluateBuildBudgets({
+      ...valid,
+      files: [...valid.files, valid.files[0]!],
+    });
+    expect(dupPathRes.ok).toBe(false);
+    expect(dupPathRes.violations.some((v) => /Duplicate file entry/i.test(v.message))).toBe(true);
+
+    const dupDotSlashRes = evaluateBuildBudgets({
+      ...valid,
+      files: [
+        ...valid.files,
+        {
+          ...valid.files[0]!,
+          path: `./${valid.files[0]!.path}`,
+        },
+        {
+          path: 'worker.js',
+          kind: 'js',
+          rawBytes: 10_000,
+          decimalKb: 10,
+          gzipBytes: 4_000,
+          gzipDecimalKb: 4,
+          sha256: '4'.repeat(64),
+        },
+        {
+          path: '././worker.js',
+          kind: 'js',
+          rawBytes: 10_000,
+          decimalKb: 10,
+          gzipBytes: 4_000,
+          gzipDecimalKb: 4,
+          sha256: '5'.repeat(64),
+        },
+      ],
+    });
+    expect(dupDotSlashRes.ok).toBe(false);
+    expect(
+      dupDotSlashRes.violations.filter((v) => /Duplicate file entry/i.test(v.message)).length,
+    ).toBe(2);
+
+    // Commit 3B R2 P2 #1: unhashed unknown chunks sharing a known prefix must NOT impersonate known chunks
+    const impersonateVendorRes = evaluateBuildBudgets({
+      ...valid,
+      files: valid.files.map((f) =>
+        f.path.startsWith('assets/vendor-phaser-')
+          ? { ...f, path: 'assets/vendor-phaser-debug.js', rawBytes: 400_000, gzipBytes: 110_000 }
+          : f,
+      ),
+    });
+    expect(impersonateVendorRes.ok).toBe(false);
+    expect(
+      impersonateVendorRes.violations.some(
+        (v) => v.scope === 'required-chunk' && v.target === 'vendor-phaser',
+      ),
+    ).toBe(true);
+    expect(
+      impersonateVendorRes.violations.some(
+        (v) => v.scope === 'chunk' && v.target === 'vendor-phaser-debug' && v.metric === 'rawBytes',
+      ),
+    ).toBe(true);
+
+    const validSiblingWorkerRes = evaluateBuildBudgets({
+      ...valid,
+      files: [
+        ...valid.files,
+        {
+          path: 'assets/index-worker.js',
+          kind: 'js',
+          rawBytes: 40_000,
+          decimalKb: 40,
+          gzipBytes: 12_000,
+          gzipDecimalKb: 12,
+          sha256: '6'.repeat(64),
+        },
+      ],
+    });
+    expect(
+      validSiblingWorkerRes.ok,
+      validSiblingWorkerRes.violations.map((v) => v.message).join('\n'),
+    ).toBe(true);
+
+    // Commit 3B R2 P2 #3: custom valid ReleaseBudgetConfig end-to-end (non-default requiredChunks & chunkBudgets)
+    const customBudgets = {
+      maxTotalJsRawBytes: 500_000,
+      maxTotalJsGzipBytes: 150_000,
+      maxTotalCssRawBytes: 50_000,
+      maxTotalCssGzipBytes: 15_000,
+      maxUnknownJsChunkRawBytes: 80_000,
+      maxUnknownJsChunkGzipBytes: 25_000,
+      requiredChunks: ['my-custom-chunk'],
+      chunkBudgets: {
+        'my-custom': { maxRawBytes: 50_000, maxGzipBytes: 20_000 },
+        'my-custom-chunk': { maxRawBytes: 120_000, maxGzipBytes: 40_000 },
+      },
+    };
+    const customManifest: BuildManifest = {
+      ...valid,
+      totals: {
+        ...valid.totals,
+        fileCount: 2,
+        rawBytes: 110_000,
+        decimalKb: 110,
+        gzipBytes: 35_000,
+        gzipDecimalKb: 35,
+        jsRawBytes: 100_000,
+        jsGzipBytes: 30_000,
+        cssRawBytes: 10_000,
+        cssGzipBytes: 5_000,
+        htmlRawBytes: 0,
+        htmlGzipBytes: 0,
+      },
+      files: [
+        {
+          path: 'assets/my-custom-chunk-1234.js',
+          kind: 'js',
+          rawBytes: 100_000,
+          decimalKb: 100,
+          gzipBytes: 30_000,
+          gzipDecimalKb: 30,
+          sha256: '7'.repeat(64),
+        },
+        {
+          path: 'assets/index-C4b0p_wy.css',
+          kind: 'css',
+          rawBytes: 10_000,
+          decimalKb: 10,
+          gzipBytes: 5_000,
+          gzipDecimalKb: 5,
+          sha256: '8'.repeat(64),
+        },
+      ],
+    };
+    const customPass = evaluateBuildBudgets(customManifest, customBudgets);
+    expect(customPass.ok, customPass.violations.map((v) => v.message).join('\n')).toBe(true);
+    expect(customPass.evaluatedChunkCount).toBe(1);
+    const customFail = evaluateBuildBudgets(
+      {
+        ...customManifest,
+        files: [
+          { ...customManifest.files[0]!, rawBytes: 130_000, decimalKb: 130 },
+          customManifest.files[1]!,
+        ],
+      },
+      customBudgets,
+    );
+    expect(customFail.ok).toBe(false);
+    expect(
+      customFail.violations.some((v) => v.target === 'my-custom-chunk' && v.metric === 'rawBytes'),
+    ).toBe(true);
+  });
+
+  it('passes on baseline split manifest and fails on chunk overflow, unknown chunk, prototype keys, missing required chunk, and total JS/CSS overflow', () => {
+    const valid = makeSyntheticSplitManifest();
+    const okRes = evaluateBuildBudgets(valid, DEFAULT_RELEASE_BUDGETS);
+    expect(okRes.ok, okRes.violations.map((v) => v.message).join('\n')).toBe(true);
+    expect(okRes.evaluatedChunkCount).toBe(12);
+    expect(okRes.violations).toEqual([]);
+
+    // 1. Named chunk raw + gzip overflow
+    const bloatedChunk: BuildManifest = {
+      ...valid,
+      files: valid.files.map((f) =>
+        f.path.startsWith('assets/audio-synth-')
+          ? { ...f, rawBytes: 150_000, gzipBytes: 40_000 }
+          : f,
+      ),
+    };
+    const chunkFail = evaluateBuildBudgets(bloatedChunk);
+    expect(chunkFail.ok).toBe(false);
+    expect(chunkFail.violations.some((v) => v.target === 'audio-synth' && v.metric === 'rawBytes')).toBe(true);
+    expect(chunkFail.violations.some((v) => v.target === 'audio-synth' && v.metric === 'gzipBytes')).toBe(true);
+
+    // 2. Unknown chunk + prototype-key chunk name ("constructor") must fall back to unknown ceilings safely
+    const unknownAndProto: BuildManifest = {
+      ...valid,
+      files: [
+        ...valid.files,
+        {
+          path: 'assets/constructor-12345678.js',
+          kind: 'js',
+          rawBytes: 350_000,
+          decimalKb: 350,
+          gzipBytes: 95_000,
+          gzipDecimalKb: 95,
+          sha256: 'c'.repeat(64),
+        },
+      ],
+    };
+    const protoFail = evaluateBuildBudgets(unknownAndProto);
+    expect(protoFail.ok).toBe(false);
+    expect(protoFail.violations.some((v) => v.target === 'constructor' && v.metric === 'rawBytes')).toBe(true);
+    expect(protoFail.violations.some((v) => v.target === 'constructor' && v.metric === 'gzipBytes')).toBe(true);
+
+    // 3. Missing required chunk fails closed
+    const missingSim: BuildManifest = {
+      ...valid,
+      files: valid.files.filter((f) => !f.path.startsWith('assets/sim-core-')),
+    };
+    const missingFail = evaluateBuildBudgets(missingSim);
+    expect(missingFail.ok).toBe(false);
+    expect(missingFail.violations.some((v) => v.scope === 'required-chunk' && v.target === 'sim-core')).toBe(true);
+
+    // 4. Aggregate JS & CSS raw/gzip ceiling breaches
+    const totalOverflow: BuildManifest = {
+      ...valid,
+      totals: {
+        ...valid.totals,
+        jsRawBytes: 3_200_000,
+        jsGzipBytes: 850_000,
+        cssRawBytes: 250_000,
+        cssGzipBytes: 40_000,
+      },
+    };
+    const totalFail = evaluateBuildBudgets(totalOverflow);
+    expect(totalFail.ok).toBe(false);
+    expect(totalFail.violations.some((v) => v.scope === 'total-js' && v.metric === 'rawBytes')).toBe(true);
+    expect(totalFail.violations.some((v) => v.scope === 'total-js' && v.metric === 'gzipBytes')).toBe(true);
+    expect(totalFail.violations.some((v) => v.scope === 'total-css' && v.metric === 'rawBytes')).toBe(true);
+    expect(totalFail.violations.some((v) => v.scope === 'total-css' && v.metric === 'gzipBytes')).toBe(true);
+  });
 });
