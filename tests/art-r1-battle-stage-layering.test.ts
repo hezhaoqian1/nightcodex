@@ -71,6 +71,7 @@ import * as paletteModule from '../src/render/palette';
 import { PALETTE, withAlpha } from '../src/render/palette';
 import { disposeTileCaches } from '../src/render/tiles';
 import { ExploreScene } from '../src/scenes/ExploreScene';
+import type { NearbyRoamerScoutView } from '../src/scenes/sceneHelpers';
 import { createRun, type DungeonFloor, type EncounterTier, type Point, type RunState } from '../src/sim/index';
 import { createPreviewViewModelSource } from '../src/ui/previewAdapter';
 import type { BattleView, UiViewModel, UnitView } from '../src/ui/viewModel';
@@ -114,6 +115,8 @@ interface CanvasRecorderOptions {
   readonly omitSetLineDash?: boolean;
   readonly omitDrawImage?: boolean;
   readonly omitClearRect?: boolean;
+  readonly omitMeasureText?: boolean;
+  readonly measureTextImpl?: (text: string) => unknown;
   readonly nullLinearGradient?: boolean;
   readonly brokenRadialGradient?: boolean;
   readonly initialGlobalAlphaUndefined?: boolean;
@@ -121,6 +124,13 @@ interface CanvasRecorderOptions {
   readonly throwOnDrawImage?: boolean | ((src: unknown) => boolean);
   readonly throwOnSetLineDash?: 'never' | 'always' | 'nonEmpty';
   readonly throwOnStrokeAtCall?: number;
+  readonly throwOnStrokePredicate?: (info: {
+    readonly strokeStyle: string;
+    readonly lineWidth: number;
+    readonly lineDash: readonly number[];
+    readonly arc: { readonly cx: number; readonly cy: number; readonly r: number } | null;
+    readonly pathPoints: ReadonlyArray<{ readonly x: number; readonly y: number }>;
+  }) => boolean;
   readonly throwOnDashedStroke?: boolean;
   readonly throwOnStrokeText?: boolean;
 }
@@ -151,6 +161,7 @@ interface CanvasRecorder {
   readonly maxShadowBlur: () => number;
   readonly currentLineDash: () => readonly number[];
   readonly bezierCalls: () => number;
+  readonly measureTextCalls: () => number;
   readonly drawImageSources: unknown[];
   readonly reset: () => void;
 }
@@ -187,6 +198,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
   let lineDash: number[] = [];
   let strokeAttemptCount = 0;
   let curveCount = 0;
+  let measureTextCount = 0;
   const drawImageSources: unknown[] = [];
   let lastEllipse: {
     readonly cx: number;
@@ -341,6 +353,18 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       ) {
         throw new Error(`Synthetic stroke failure at call ${strokeAttemptCount}`);
       }
+      if (
+        options?.throwOnStrokePredicate !== undefined &&
+        options.throwOnStrokePredicate({
+          strokeStyle,
+          lineWidth,
+          lineDash: [...lineDash],
+          arc: lastArc ? { ...lastArc } : null,
+          pathPoints: [...currentPathPoints],
+        })
+      ) {
+        throw new Error('Synthetic predicate stroke failure');
+      }
       strokes.push({
         strokeStyle,
         lineWidth,
@@ -359,9 +383,6 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       if (options?.throwOnStrokeText === true) {
         throw new Error('Synthetic strokeText failure');
       }
-    },
-    measureText(text: string) {
-      return { width: String(text).length * 7.5 };
     },
     createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
       check('createLinearGradient', [x0, y0, x1, y1]);
@@ -392,6 +413,16 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       };
     },
   };
+
+  if (options?.omitMeasureText !== true) {
+    ctxObj.measureText = (text: string) => {
+      measureTextCount += 1;
+      if (options?.measureTextImpl !== undefined) {
+        return options.measureTextImpl(text);
+      }
+      return { width: String(text).length * 7.5 };
+    };
+  }
 
   if (options?.omitClearRect !== true) {
     ctxObj.clearRect = (x: number, y: number, w: number, h: number) => {
@@ -454,6 +485,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
     maxShadowBlur: () => maxShadow,
     currentLineDash: () => [...lineDash],
     bezierCalls: () => curveCount,
+    measureTextCalls: () => measureTextCount,
     drawImageSources,
     reset: () => {
       fills.length = 0;
@@ -465,6 +497,7 @@ function createCanvasRecorder(options?: CanvasRecorderOptions): CanvasRecorder {
       nonFinite.length = 0;
       strokeAttemptCount = 0;
       curveCount = 0;
+      measureTextCount = 0;
       drawImageSources.length = 0;
     },
   };
@@ -658,6 +691,11 @@ interface SceneAccess {
   bossStageDirector: { reset(): void };
   vfx: { setBossHudActive(active: boolean): void };
   chasingTrails: Map<string, Point[]>;
+  playerGlideFrom: { x: number; y: number } | null;
+  playerGlideTo: Point | null;
+  playerGlideElapsedSec: number;
+  playerGlideDurationSec: number;
+  shrineBurst: { x: number; y: number; elapsedSec: number; durationSec: number } | null;
   stageCtx: CanvasRenderingContext2D | null;
   stageTexture: { refresh(): void } | null;
   battleEntrance: {
@@ -764,6 +802,33 @@ interface SceneAccess {
     primaryFoe: UnitView | null,
     isWarmup?: boolean,
   ): void;
+  measureFontCeilWidth(ctx: CanvasRenderingContext2D, font: string, text: string): number;
+  measureMono12CeilWidth(ctx: CanvasRenderingContext2D, text: string): number;
+  drawSanctuaryPromptPill(ctx: CanvasRenderingContext2D, width: number): void;
+  drawAltarPromptPill(ctx: CanvasRenderingContext2D, width: number): void;
+  drawVaultPromptPill(ctx: CanvasRenderingContext2D, width: number): void;
+  drawEncounterStatusPill(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    topY: number,
+    label: string,
+    chasing: boolean,
+    viewportWidth: number,
+  ): void;
+  drawRoamerScoutPill(
+    ctx: CanvasRenderingContext2D,
+    scout: NearbyRoamerScoutView,
+    playerPos: Point,
+    roamerCenterX: number,
+    roamerCenterY: number,
+    tileSize: number,
+    viewportWidth: number,
+    viewportHeight: number,
+    hasTopBanner: boolean,
+    hasBottomPromptPill: boolean,
+    hasRelicToast?: boolean,
+  ): void;
+  drawStairsPromptPill(ctx: CanvasRenderingContext2D, width: number, unlocked: boolean): void;
   dispose(): void;
 }
 
@@ -3000,6 +3065,280 @@ describe('Art R1 #7 (Spot-Check d98432a6): drawImage guards, resize invalidation
         }
       } finally {
         resetSpy.mockRestore();
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[83b670dd P2-1a] hardens measureFontCeilWidth against empty strings, missing/throwing/null/non-finite/non-positive measureText without leaking ctx.font or caching 0', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91033' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      // (a) Empty string returns 0 immediately BEFORE touching ctx.measureText (even if measureText throws)
+      const emptyThrowRec = createCanvasRecorder({
+        measureTextImpl: () => {
+          throw new Error('Should not invoke measureText on empty string');
+        },
+      });
+      emptyThrowRec.ctx.font = '700 22px serif';
+      expect(access.measureFontCeilWidth(emptyThrowRec.ctx, '600 13px monospace', '')).toBe(0);
+      expect(access.measureMono12CeilWidth(emptyThrowRec.ctx, '')).toBe(0);
+      expect(emptyThrowRec.measureTextCalls()).toBe(0);
+      expect(emptyThrowRec.ctx.font).toBe('700 22px serif');
+
+      // (b) Throwing measureText degrades cleanly to positive fallback (text.length * 10), restores ctx.font, and lets prompt pills draw cleanly
+      const throwingRec = createCanvasRecorder({
+        measureTextImpl: () => {
+          throw new Error('Synthetic measureText throw');
+        },
+      });
+      throwingRec.ctx.font = '700 22px serif';
+      const label = '镇守封印';
+      expect(() => {
+        const w = access.measureFontCeilWidth(throwingRec.ctx, '600 13px monospace', label);
+        expect(w).toBe(label.length * 10);
+      }).not.toThrow();
+      expect(throwingRec.ctx.font).toBe('700 22px serif');
+
+      expect(() => {
+        access.drawStairsPromptPill(throwingRec.ctx, VIEWPORT.width, true);
+        access.drawSanctuaryPromptPill(throwingRec.ctx, VIEWPORT.width);
+      }).not.toThrow();
+      expect(throwingRec.nonFinite).toEqual([]);
+      expect(throwingRec.saveDepth()).toBe(0);
+
+      // (c) Missing or non-function measureText degrades cleanly to positive fallback
+      const omittedRec = createCanvasRecorder({ omitMeasureText: true });
+      const omitText = '启炉休整';
+      expect(access.measureFontCeilWidth(omittedRec.ctx, '600 13px monospace', omitText)).toBe(
+        omitText.length * 10,
+      );
+      const nonFnMeasureCtx = {
+        font: '600 13px monospace',
+        measureText: 42,
+      } as unknown as CanvasRenderingContext2D;
+      expect(access.measureFontCeilWidth(nonFnMeasureCtx, '600 13px monospace', omitText)).toBe(
+        omitText.length * 10,
+      );
+      expect(() => {
+        access.drawVaultPromptPill(omittedRec.ctx, VIEWPORT.width);
+      }).not.toThrow();
+      expect(omittedRec.nonFinite).toEqual([]);
+      expect(omittedRec.saveDepth()).toBe(0);
+
+      // (d) Null / undefined / missing-width / zero / negative / non-finite measureText results for non-empty strings fall back to positive width and never cache 0
+      const degenerateCases: ReadonlyArray<{ readonly label: string; readonly result: unknown }> = [
+        { label: 'null', result: null },
+        { label: 'undefined', result: undefined },
+        { label: 'missing-width', result: {} },
+        { label: 'zero-width', result: { width: 0 } },
+        { label: 'negative-width', result: { width: -4 } },
+        { label: 'nan-width', result: { width: Number.NaN } },
+        { label: 'neg-inf-width', result: { width: Number.NEGATIVE_INFINITY } },
+      ];
+      for (const cfg of degenerateCases) {
+        const rec = createCanvasRecorder({
+          measureTextImpl: () => cfg.result,
+        });
+        rec.ctx.font = '500 14px sans-serif';
+        const sample = '破开暗室';
+        const first = access.measureFontCeilWidth(rec.ctx, '600 13px monospace', sample);
+        expect(first, cfg.label).toBe(sample.length * 10);
+        expect(first, cfg.label).toBeGreaterThan(0);
+        expect(rec.ctx.font, `${cfg.label} font restored`).toBe('500 14px sans-serif');
+        // Repeat lookup on same ctx must never return a cached 0/invalid width
+        const second = access.measureFontCeilWidth(rec.ctx, '600 13px monospace', sample);
+        expect(second, `${cfg.label} cached`).toBe(sample.length * 10);
+      }
+    } finally {
+      scene.dispose();
+    }
+  });
+
+  it('[83b670dd P2-1b] unwinds ctx.save()/ctx.restore() to saveDepth === 0 when draw ops throw inside locked-stairs ward ring, Pass C, Pass C2, and all 6 explore prompt/status pills', () => {
+    activeDom = installFakeDom({ search: '?new=1&seed=91034' });
+    const scene = new ExploreScene({
+      uiContainer: activeDom.host as unknown as HTMLElement,
+    });
+    scene.create();
+    const access = scene as unknown as SceneAccess;
+
+    try {
+      const run = access.runState!;
+      const dungeon = run.dungeon;
+      const playerX = dungeon.playerPos.x;
+      const playerY = dungeon.playerPos.y;
+      const stairsIdx = dungeon.stairsPos.y * dungeon.width + dungeon.stairsPos.x;
+
+      // (a) Locked-stairs ward ring (renderExploreStage L15115-L15122): must unwind saveDepth & reset lineDash on throw
+      const visibleWithStairs = [...dungeon.visible];
+      visibleWithStairs[stairsIdx] = true;
+      access.runState = {
+        ...run,
+        dungeon: {
+          ...dungeon,
+          stairsUnlocked: false,
+          visible: visibleWithStairs,
+        },
+      };
+      const lockedStairsStroke = withAlpha(PALETTE.dangerCoral, 0.85);
+      const stairsRingRec = createCanvasRecorder({
+        nonStackingSaveRestore: true,
+        throwOnStrokePredicate: (info) =>
+          info.arc !== null &&
+          info.lineDash.length > 0 &&
+          info.strokeStyle === lockedStairsStroke,
+      });
+      expect(() => {
+        access.renderExploreStage(stairsRingRec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      }).toThrow('Synthetic predicate stroke failure');
+      expect(stairsRingRec.saveDepth()).toBe(0);
+      expect(stairsRingRec.currentLineDash()).toEqual([]);
+
+      // Unlock stairs on snapshot so subsequent Pass C / Pass C2 renders reach Pass C/C2 cleanly
+      access.runState = {
+        ...run,
+        dungeon: {
+          ...dungeon,
+          stairsUnlocked: true,
+        },
+      };
+
+      // (b) Pass C: player step-glide wake (L15523-L15531)
+      access.reducedMotion = false;
+      access.reducedStimulus = false;
+      access.shrineBurst = null;
+      access.playerGlideFrom = { x: playerX - 1, y: playerY };
+      access.playerGlideTo = { x: playerX, y: playerY };
+      access.playerGlideElapsedSec = 0.01;
+      access.playerGlideDurationSec = 0.2;
+      const expectedWakeAlpha = 0.34 * (1 - 0.01 / 0.2);
+      const expectedWakeStroke = withAlpha(PALETTE.amberBright, expectedWakeAlpha);
+      const passCRec = createCanvasRecorder({
+        throwOnStrokePredicate: (info) =>
+          info.arc === null &&
+          info.pathPoints.length === 2 &&
+          info.strokeStyle === expectedWakeStroke,
+      });
+      expect(() => {
+        access.renderExploreStage(passCRec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      }).toThrow('Synthetic predicate stroke failure');
+      expect(passCRec.saveDepth()).toBe(0);
+
+      // (c) Pass C2: shrine burst — both reducedStimulus (L15543-L15554) and animated (L15560-L15571)
+      access.playerGlideFrom = null;
+      access.playerGlideTo = null;
+      access.shrineBurst = { x: playerX, y: playerY, elapsedSec: 0.05, durationSec: 0.5 };
+
+      access.reducedMotion = false;
+      access.reducedStimulus = true;
+      const calmShrineStroke = withAlpha(PALETTE.jadeBright, 0.62);
+      const passC2CalmRec = createCanvasRecorder({
+        throwOnStrokePredicate: (info) =>
+          info.arc !== null && info.strokeStyle === calmShrineStroke,
+      });
+      expect(() => {
+        access.renderExploreStage(passC2CalmRec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      }).toThrow('Synthetic predicate stroke failure');
+      expect(passC2CalmRec.saveDepth()).toBe(0);
+
+      access.reducedStimulus = false;
+      const animShrineAlpha = (1 - 0.05 / 0.5) * 0.88;
+      const animShrineStroke = withAlpha(PALETTE.jadeBright, animShrineAlpha);
+      const passC2AnimRec = createCanvasRecorder({
+        throwOnStrokePredicate: (info) =>
+          info.arc !== null && info.strokeStyle === animShrineStroke,
+      });
+      expect(() => {
+        access.renderExploreStage(passC2AnimRec.ctx, access.currentVm, VIEWPORT.width, VIEWPORT.height);
+      }).toThrow('Synthetic predicate stroke failure');
+      expect(passC2AnimRec.saveDepth()).toBe(0);
+
+      // Restore original runState snapshot
+      access.shrineBurst = null;
+      access.runState = run;
+
+      // (d) All 6 explore prompt/status pill draw helpers must unwind ctx.save() when stroke() or strokeText() throws
+      const sampleScout: NearbyRoamerScoutView = {
+        encounterId: 'enc_scout_test',
+        speciesId: 'corrode_moss',
+        pos: { x: playerX + 1, y: playerY },
+        distance: 1,
+        tier: 'common',
+        isBoss: false,
+        isChasing: true,
+        discovered: true,
+        displayName: '蚀苔兽',
+        element: 'water',
+        elementLabel: '水',
+        matchup: 'advantage',
+        tone: 'advantage',
+        counterSlotNumber: null,
+        matchupTag: '克制',
+        label: '蚀苔兽 · 水 · 克制',
+      };
+
+      const pillInvokers: ReadonlyArray<{
+        readonly name: string;
+        readonly draw: (ctx: CanvasRenderingContext2D) => void;
+      }> = [
+        {
+          name: 'drawSanctuaryPromptPill',
+          draw: (ctx) => access.drawSanctuaryPromptPill(ctx, VIEWPORT.width),
+        },
+        {
+          name: 'drawAltarPromptPill',
+          draw: (ctx) => access.drawAltarPromptPill(ctx, VIEWPORT.width),
+        },
+        {
+          name: 'drawVaultPromptPill',
+          draw: (ctx) => access.drawVaultPromptPill(ctx, VIEWPORT.width),
+        },
+        {
+          name: 'drawEncounterStatusPill',
+          draw: (ctx) => access.drawEncounterStatusPill(ctx, 420, 200, '追击 · 距2', true, VIEWPORT.width),
+        },
+        {
+          name: 'drawRoamerScoutPill',
+          draw: (ctx) =>
+            access.drawRoamerScoutPill(
+              ctx,
+              sampleScout,
+              { x: playerX, y: playerY },
+              420,
+              260,
+              48,
+              VIEWPORT.width,
+              VIEWPORT.height,
+              false,
+              false,
+              false,
+            ),
+        },
+        {
+          name: 'drawStairsPromptPill',
+          draw: (ctx) => access.drawStairsPromptPill(ctx, VIEWPORT.width, true),
+        },
+      ];
+
+      for (const pill of pillInvokers) {
+        const strokeThrowRec = createCanvasRecorder({ throwOnStrokeAtCall: 1 });
+        expect(() => pill.draw(strokeThrowRec.ctx), `${pill.name} throw on stroke`).toThrow(
+          'Synthetic stroke failure',
+        );
+        expect(strokeThrowRec.saveDepth(), `${pill.name} saveDepth after stroke throw`).toBe(0);
+
+        const textThrowRec = createCanvasRecorder({ throwOnStrokeText: true });
+        expect(() => pill.draw(textThrowRec.ctx), `${pill.name} throw on strokeText`).toThrow(
+          'Synthetic strokeText failure',
+        );
+        expect(textThrowRec.saveDepth(), `${pill.name} saveDepth after strokeText throw`).toBe(0);
       }
     } finally {
       scene.dispose();

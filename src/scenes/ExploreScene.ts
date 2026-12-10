@@ -15113,13 +15113,17 @@ export class ExploreScene extends Phaser.Scene {
         const sx = originX + (stairsPos.x + 0.5) * tileSize;
         const sy = originY + (stairsPos.y + 0.5) * tileSize;
         ctx.save();
-        ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.85);
-        ctx.lineWidth = 1.6;
-        safeSetLineDash(ctx, DASH_STAIRS_LOCKED);
-        ctx.beginPath();
-        ctx.arc(sx, sy, tileSize * 0.42, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+        try {
+          ctx.strokeStyle = withAlpha(PALETTE.dangerCoral, 0.85);
+          ctx.lineWidth = 1.6;
+          safeSetLineDash(ctx, DASH_STAIRS_LOCKED);
+          ctx.beginPath();
+          ctx.arc(sx, sy, tileSize * 0.42, 0, Math.PI * 2);
+          ctx.stroke();
+        } finally {
+          safeSetLineDash(ctx, DASH_EMPTY);
+          ctx.restore();
+        }
       }
     }
 
@@ -15521,14 +15525,17 @@ export class ExploreScene extends Phaser.Scene {
           0.34 * (1 - clamp(this.playerGlideElapsedSec / Math.max(0.01, this.playerGlideDurationSec), 0, 1));
         if (wakeAlpha > 0.02) {
           ctx.save();
-          ctx.strokeStyle = withAlpha(PALETTE.amberBright, wakeAlpha);
-          ctx.lineWidth = Math.max(2, tileSize * 0.06);
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(fromCx, fromCy);
-          ctx.lineTo(playerCx, playerCy);
-          ctx.stroke();
-          ctx.restore();
+          try {
+            ctx.strokeStyle = withAlpha(PALETTE.amberBright, wakeAlpha);
+            ctx.lineWidth = Math.max(2, tileSize * 0.06);
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(fromCx, fromCy);
+            ctx.lineTo(playerCx, playerCy);
+            ctx.stroke();
+          } finally {
+            ctx.restore();
+          }
         }
       }
 
@@ -15541,34 +15548,40 @@ export class ExploreScene extends Phaser.Scene {
       const sy = originY + (this.shrineBurst.y + 0.5) * tileSize;
       if (this.reducedStimulus) {
         ctx.save();
-        ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.62);
-        ctx.lineWidth = 2.0;
-        ctx.beginPath();
-        ctx.arc(sx, sy, tileSize * 0.44, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.5);
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.arc(sx, sy, tileSize * 0.3, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+        try {
+          ctx.strokeStyle = withAlpha(PALETTE.jadeBright, 0.62);
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(sx, sy, tileSize * 0.44, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = withAlpha(PALETTE.amberBright, 0.5);
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.arc(sx, sy, tileSize * 0.3, 0, Math.PI * 2);
+          ctx.stroke();
+        } finally {
+          ctx.restore();
+        }
       } else {
         const p = clamp(this.shrineBurst.elapsedSec / this.shrineBurst.durationSec, 0, 1);
         const easeOut = 1 - (1 - p) * (1 - p);
         const alpha = (1 - p) * 0.88;
         if (alpha > 0.02) {
           ctx.save();
-          ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
-          ctx.lineWidth = 2.2;
-          ctx.beginPath();
-          ctx.arc(sx, sy, tileSize * (0.32 + easeOut * 0.82), 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.8);
-          ctx.lineWidth = 1.4;
-          ctx.beginPath();
-          ctx.arc(sx, sy, tileSize * (0.2 + easeOut * 0.52), 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
+          try {
+            ctx.strokeStyle = withAlpha(PALETTE.jadeBright, alpha);
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(sx, sy, tileSize * (0.32 + easeOut * 0.82), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.strokeStyle = withAlpha(PALETTE.amberBright, alpha * 0.8);
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(sx, sy, tileSize * (0.2 + easeOut * 0.52), 0, Math.PI * 2);
+            ctx.stroke();
+          } finally {
+            ctx.restore();
+          }
         }
       }
     }
@@ -16243,23 +16256,26 @@ export class ExploreScene extends Phaser.Scene {
     const accent = PALETTE.jadeBright;
 
     ctx.save();
-    ctx.font = FONT_MONO_13;
-    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
-    const pillH = 30;
-    const pillX = Math.round((width - pillW) * 0.5);
-    const pillY = 486 - Math.round(pillH * 0.5);
+    try {
+      ctx.font = FONT_MONO_13;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+      const pillH = 30;
+      const pillX = Math.round((width - pillW) * 0.5);
+      const pillY = 486 - Math.round(pillH * 0.5);
 
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    } finally {
+      ctx.restore();
+    }
   }
 
   private isPlayerOnUnopenedVault(vm: UiViewModel): boolean {
@@ -16756,23 +16772,26 @@ export class ExploreScene extends Phaser.Scene {
     const accent = PALETTE.weaknessViolet;
 
     ctx.save();
-    ctx.font = FONT_MONO_13;
-    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
-    const pillH = 30;
-    const pillX = Math.round((width - pillW) * 0.5);
-    const pillY = 486 - Math.round(pillH * 0.5);
+    try {
+      ctx.font = FONT_MONO_13;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+      const pillH = 30;
+      const pillX = Math.round((width - pillW) * 0.5);
+      const pillY = 486 - Math.round(pillH * 0.5);
 
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
-    ctx.fillStyle = ALTAR_PROMPT_PILL_BG;
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+      ctx.fillStyle = ALTAR_PROMPT_PILL_BG;
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawEliteTrialPromptPill(ctx: CanvasRenderingContext2D, width: number): void {
@@ -17147,23 +17166,26 @@ export class ExploreScene extends Phaser.Scene {
     const accent = PALETTE.amberBright;
 
     ctx.save();
-    ctx.font = FONT_MONO_13;
-    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
-    const pillH = 30;
-    const pillX = Math.round((width - pillW) * 0.5);
-    const pillY = 486 - Math.round(pillH * 0.5);
+    try {
+      ctx.font = FONT_MONO_13;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+      const pillH = 30;
+      const pillX = Math.round((width - pillW) * 0.5);
+      const pillY = 486 - Math.round(pillH * 0.5);
 
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawResolvedRemnants(
@@ -17461,34 +17483,37 @@ export class ExploreScene extends Phaser.Scene {
     viewportWidth: number,
   ): void {
     ctx.save();
-    ctx.font = FONT_MONO_12;
-    const pillW = this.measureMono12CeilWidth(ctx, label) + 16;
-    const pillH = 20;
-    const pillX = clamp(
-      Math.round(cx - pillW * 0.5),
-      VIEWPORT.safePadding,
-      viewportWidth - VIEWPORT.safePadding - pillW,
-    );
-    const pillY = clamp(Math.round(topY), 60, VIEWPORT.height - 154);
+    try {
+      ctx.font = FONT_MONO_12;
+      const pillW = this.measureMono12CeilWidth(ctx, label) + 16;
+      const pillH = 20;
+      const pillX = clamp(
+        Math.round(cx - pillW * 0.5),
+        VIEWPORT.safePadding,
+        viewportWidth - VIEWPORT.safePadding - pillW,
+      );
+      const pillY = clamp(Math.round(topY), 60, VIEWPORT.height - 154);
 
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
-    ctx.fill();
-    ctx.strokeStyle = chasing ? PALETTE.foeOchre : PALETTE.amberPrimary;
-    ctx.lineWidth = 1.25;
-    ctx.stroke();
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = chasing ? PALETTE.foeOchre : PALETTE.amberPrimary;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(
-      ctx,
-      label,
-      pillX + pillW * 0.5,
-      pillY + pillH * 0.5 + 0.5,
-      PALETTE.amberBright,
-      2.5,
-    );
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(
+        ctx,
+        label,
+        pillX + pillW * 0.5,
+        pillY + pillH * 0.5 + 0.5,
+        PALETTE.amberBright,
+        2.5,
+      );
+    } finally {
+      ctx.restore();
+    }
   }
 
   private drawRoamerScoutPill(
@@ -17505,140 +17530,143 @@ export class ExploreScene extends Phaser.Scene {
     hasRelicToast = false,
   ): void {
     ctx.save();
-    ctx.font = FONT_MONO_12;
-    const textW = this.measureMono12CeilWidth(ctx, scout.label);
-    const emblemPadLeft = 26;
-    const padRight = 10;
-    const pillW = Math.min(
-      viewportWidth - VIEWPORT.safePadding * 2,
-      textW + emblemPadLeft + padRight,
-    );
-    const pillH = 24;
-    const hasStatusPill = scout.isChasing || scout.isBoss;
-    const cachedRect = this.cachedRoamerScoutPillRect;
-    let rect: StageBoxRect;
-    if (
-      cachedRect !== null &&
-      cachedRect.roamerX === scout.pos.x &&
-      cachedRect.roamerY === scout.pos.y &&
-      cachedRect.playerX === playerPos.x &&
-      cachedRect.playerY === playerPos.y &&
-      cachedRect.roamerCenterX === roamerCenterX &&
-      cachedRect.roamerCenterY === roamerCenterY &&
-      cachedRect.tileSize === tileSize &&
-      cachedRect.hasStatusPill === hasStatusPill &&
-      cachedRect.pillWidth === pillW &&
-      cachedRect.pillHeight === pillH &&
-      cachedRect.viewportWidth === viewportWidth &&
-      cachedRect.viewportHeight === viewportHeight &&
-      cachedRect.hasTopBanner === hasTopBanner &&
-      cachedRect.hasRelicToast === hasRelicToast &&
-      cachedRect.hasBottomPromptPill === hasBottomPromptPill
-    ) {
-      rect = cachedRect.rect;
-    } else {
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = scout.pos;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = playerPos;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterX = roamerCenterX;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterY = roamerCenterY;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.tileSize = tileSize;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasStatusPill = hasStatusPill;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillWidth = pillW;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillHeight = pillH;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportWidth = viewportWidth;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportHeight = viewportHeight;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = hasTopBanner;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = hasRelicToast;
-      SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = hasBottomPromptPill;
-      try {
-        rect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
-      } finally {
-        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = ZERO_POINT;
-        SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = ZERO_POINT;
-      }
-      if (cachedRect === null) {
-        this.cachedRoamerScoutPillRect = {
-          roamerX: scout.pos.x,
-          roamerY: scout.pos.y,
-          playerX: playerPos.x,
-          playerY: playerPos.y,
-          roamerCenterX,
-          roamerCenterY,
-          tileSize,
-          hasStatusPill,
-          pillWidth: pillW,
-          pillHeight: pillH,
-          viewportWidth,
-          viewportHeight,
-          hasTopBanner,
-          hasRelicToast,
-          hasBottomPromptPill,
-          rect,
-        };
+    try {
+      ctx.font = FONT_MONO_12;
+      const textW = this.measureMono12CeilWidth(ctx, scout.label);
+      const emblemPadLeft = 26;
+      const padRight = 10;
+      const pillW = Math.min(
+        viewportWidth - VIEWPORT.safePadding * 2,
+        textW + emblemPadLeft + padRight,
+      );
+      const pillH = 24;
+      const hasStatusPill = scout.isChasing || scout.isBoss;
+      const cachedRect = this.cachedRoamerScoutPillRect;
+      let rect: StageBoxRect;
+      if (
+        cachedRect !== null &&
+        cachedRect.roamerX === scout.pos.x &&
+        cachedRect.roamerY === scout.pos.y &&
+        cachedRect.playerX === playerPos.x &&
+        cachedRect.playerY === playerPos.y &&
+        cachedRect.roamerCenterX === roamerCenterX &&
+        cachedRect.roamerCenterY === roamerCenterY &&
+        cachedRect.tileSize === tileSize &&
+        cachedRect.hasStatusPill === hasStatusPill &&
+        cachedRect.pillWidth === pillW &&
+        cachedRect.pillHeight === pillH &&
+        cachedRect.viewportWidth === viewportWidth &&
+        cachedRect.viewportHeight === viewportHeight &&
+        cachedRect.hasTopBanner === hasTopBanner &&
+        cachedRect.hasRelicToast === hasRelicToast &&
+        cachedRect.hasBottomPromptPill === hasBottomPromptPill
+      ) {
+        rect = cachedRect.rect;
       } else {
-        cachedRect.roamerX = scout.pos.x;
-        cachedRect.roamerY = scout.pos.y;
-        cachedRect.playerX = playerPos.x;
-        cachedRect.playerY = playerPos.y;
-        cachedRect.roamerCenterX = roamerCenterX;
-        cachedRect.roamerCenterY = roamerCenterY;
-        cachedRect.tileSize = tileSize;
-        cachedRect.hasStatusPill = hasStatusPill;
-        cachedRect.pillWidth = pillW;
-        cachedRect.pillHeight = pillH;
-        cachedRect.viewportWidth = viewportWidth;
-        cachedRect.viewportHeight = viewportHeight;
-        cachedRect.hasTopBanner = hasTopBanner;
-        cachedRect.hasRelicToast = hasRelicToast;
-        cachedRect.hasBottomPromptPill = hasBottomPromptPill;
-        cachedRect.rect = rect;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = scout.pos;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = playerPos;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterX = roamerCenterX;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerCenterY = roamerCenterY;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.tileSize = tileSize;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasStatusPill = hasStatusPill;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillWidth = pillW;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.pillHeight = pillH;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportWidth = viewportWidth;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.viewportHeight = viewportHeight;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasTopBanner = hasTopBanner;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasRelicToast = hasRelicToast;
+        SCRATCH_ROAMER_SCOUT_PILL_INPUT.hasBottomPromptPill = hasBottomPromptPill;
+        try {
+          rect = computeRoamerScoutPillRect(SCRATCH_ROAMER_SCOUT_PILL_INPUT);
+        } finally {
+          SCRATCH_ROAMER_SCOUT_PILL_INPUT.roamerPos = ZERO_POINT;
+          SCRATCH_ROAMER_SCOUT_PILL_INPUT.playerPos = ZERO_POINT;
+        }
+        if (cachedRect === null) {
+          this.cachedRoamerScoutPillRect = {
+            roamerX: scout.pos.x,
+            roamerY: scout.pos.y,
+            playerX: playerPos.x,
+            playerY: playerPos.y,
+            roamerCenterX,
+            roamerCenterY,
+            tileSize,
+            hasStatusPill,
+            pillWidth: pillW,
+            pillHeight: pillH,
+            viewportWidth,
+            viewportHeight,
+            hasTopBanner,
+            hasRelicToast,
+            hasBottomPromptPill,
+            rect,
+          };
+        } else {
+          cachedRect.roamerX = scout.pos.x;
+          cachedRect.roamerY = scout.pos.y;
+          cachedRect.playerX = playerPos.x;
+          cachedRect.playerY = playerPos.y;
+          cachedRect.roamerCenterX = roamerCenterX;
+          cachedRect.roamerCenterY = roamerCenterY;
+          cachedRect.tileSize = tileSize;
+          cachedRect.hasStatusPill = hasStatusPill;
+          cachedRect.pillWidth = pillW;
+          cachedRect.pillHeight = pillH;
+          cachedRect.viewportWidth = viewportWidth;
+          cachedRect.viewportHeight = viewportHeight;
+          cachedRect.hasTopBanner = hasTopBanner;
+          cachedRect.hasRelicToast = hasRelicToast;
+          cachedRect.hasBottomPromptPill = hasBottomPromptPill;
+          cachedRect.rect = rect;
+        }
       }
+
+      const borderColor =
+        scout.tone === 'advantage'
+          ? PALETTE.allyTeal
+          : scout.tone === 'danger'
+            ? PALETTE.dangerCoral
+            : scout.counterSlotNumber !== null
+              ? PALETTE.amberPrimary
+              : PALETTE.borderStrong;
+      const textColor =
+        scout.tone === 'advantage'
+          ? PALETTE.jadeBright
+          : scout.tone === 'danger'
+            ? PALETTE.dangerCoral
+            : scout.counterSlotNumber !== null
+              ? PALETTE.amberBright
+              : PALETTE.textPrimary;
+
+      traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 4);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // Left semantic accent stripe
+      ctx.fillStyle = borderColor;
+      ctx.fillRect(rect.x + 1, rect.y + 1, 3, rect.height - 2);
+
+      // Colorblind-safe WuXing geometric emblem
+      const midY = rect.y + rect.height * 0.5;
+      drawElementEmblem(ctx, scout.element, rect.x + 14, midY, 14);
+
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      drawHaloText(
+        ctx,
+        scout.label,
+        rect.x + emblemPadLeft,
+        midY + 0.5,
+        textColor,
+        2.4,
+        rect.width - emblemPadLeft - padRight + 2,
+      );
+    } finally {
+      ctx.restore();
     }
-
-    const borderColor =
-      scout.tone === 'advantage'
-        ? PALETTE.allyTeal
-        : scout.tone === 'danger'
-          ? PALETTE.dangerCoral
-          : scout.counterSlotNumber !== null
-            ? PALETTE.amberPrimary
-            : PALETTE.borderStrong;
-    const textColor =
-      scout.tone === 'advantage'
-        ? PALETTE.jadeBright
-        : scout.tone === 'danger'
-          ? PALETTE.dangerCoral
-          : scout.counterSlotNumber !== null
-            ? PALETTE.amberBright
-            : PALETTE.textPrimary;
-
-    traceRoundedRect(ctx, rect.x, rect.y, rect.width, rect.height, 4);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = borderColor;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-
-    // Left semantic accent stripe
-    ctx.fillStyle = borderColor;
-    ctx.fillRect(rect.x + 1, rect.y + 1, 3, rect.height - 2);
-
-    // Colorblind-safe WuXing geometric emblem
-    const midY = rect.y + rect.height * 0.5;
-    drawElementEmblem(ctx, scout.element, rect.x + 14, midY, 14);
-
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    drawHaloText(
-      ctx,
-      scout.label,
-      rect.x + emblemPadLeft,
-      midY + 0.5,
-      textColor,
-      2.4,
-      rect.width - emblemPadLeft - padRight + 2,
-    );
-    ctx.restore();
   }
 
   private drawStairsPromptPill(
@@ -17652,23 +17680,26 @@ export class ExploreScene extends Phaser.Scene {
     const accent = unlocked ? PALETTE.jadeBright : PALETTE.dangerCoral;
 
     ctx.save();
-    ctx.font = FONT_MONO_13;
-    const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
-    const pillH = 30;
-    const pillX = Math.round((width - pillW) * 0.5);
-    const pillY = 486 - Math.round(pillH * 0.5);
+    try {
+      ctx.font = FONT_MONO_13;
+      const pillW = this.measureFontCeilWidth(ctx, FONT_MONO_13, label) + 30;
+      const pillH = 30;
+      const pillX = Math.round((width - pillW) * 0.5);
+      const pillY = 486 - Math.round(pillH * 0.5);
 
-    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
-    ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
-    ctx.fill();
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
+      traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 4);
+      ctx.fillStyle = 'rgba(11, 15, 26, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
-    ctx.restore();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      drawHaloText(ctx, label, width * 0.5, pillY + pillH * 0.5 + 0.5, accent, 3);
+    } finally {
+      ctx.restore();
+    }
   }
 
   // ===========================================================================
@@ -19320,6 +19351,13 @@ export class ExploreScene extends Phaser.Scene {
     font: string,
     text: string,
   ): number {
+    if (text.length === 0) {
+      return 0;
+    }
+    const fallbackWidth = text.length * 10;
+    if (ctx == null) {
+      return fallbackWidth;
+    }
     if (this.stageTextWidthCtx !== ctx) {
       this.stageTextWidthCache.clear();
       this.stageTextWidthCount = 0;
@@ -19332,12 +19370,44 @@ export class ExploreScene extends Phaser.Scene {
         return cached;
       }
     }
-    if (ctx.font !== font) {
-      ctx.font = font;
+    let measured = Number.NaN;
+    if (typeof ctx.measureText === 'function') {
+      let prevFont: string | undefined;
+      let changedFont = false;
+      try {
+        const currentFont = ctx.font;
+        if (currentFont !== font) {
+          prevFont = typeof currentFont === 'string' ? currentFont : undefined;
+          try {
+            ctx.font = font;
+            changedFont = true;
+          } catch {
+            // Continue measuring even on read-only/minimal mock contexts.
+          }
+        }
+        const metrics = ctx.measureText(text) as { readonly width?: unknown } | null | undefined;
+        if (
+          metrics !== null &&
+          metrics !== undefined &&
+          typeof metrics.width === 'number' &&
+          Number.isFinite(metrics.width) &&
+          metrics.width > 0
+        ) {
+          measured = metrics.width;
+        }
+      } catch {
+        // Degrade cleanly on restricted/mock Canvas2D contexts.
+      } finally {
+        if (changedFont && prevFont !== undefined) {
+          try {
+            ctx.font = prevFont;
+          } catch {
+            // Ignore throwing/read-only font setters on minimal canvas mocks.
+          }
+        }
+      }
     }
-    const rawWidth =
-      typeof ctx.measureText === 'function' ? ctx.measureText(text).width : text.length * 10;
-    const width = Math.ceil(Number.isFinite(rawWidth) ? rawWidth : text.length * 10);
+    const width = Number.isFinite(measured) && measured > 0 ? Math.ceil(measured) : fallbackWidth;
     if (this.stageTextWidthCount >= MAX_STAGE_TEXT_WIDTH_CACHE) {
       this.stageTextWidthCache.clear();
       this.stageTextWidthCount = 0;
