@@ -1717,7 +1717,7 @@ export function isBossTargetEnemy(
   enemies: readonly CreatureInstance[],
   targetEnemy: CreatureInstance | null,
 ): boolean {
-  return isBossBattle && targetEnemy != null && enemies.find((e) => e != null)?.uid === targetEnemy.uid;
+  return resolveIsBossTargetEnemy(isBossBattle, enemies, targetEnemy);
 }
 
 export function computePactFactors(
@@ -5277,4 +5277,58 @@ export function resolveEliteTrialVictoryRewards(
   });
 
   return { dungeon, party, relics, floorHostility };
+}
+
+function hasNonBlankEnemyUid(uid: unknown): uid is string {
+  if (typeof uid !== 'string') {
+    return false;
+  }
+  for (let i = 0; i < uid.length; i += 1) {
+    const ch = uid.charCodeAt(i);
+    if (
+      ch !== 0x20 &&
+      ch !== 0x09 &&
+      ch !== 0x0a &&
+      ch !== 0x0d &&
+      ch !== 0x0c &&
+      ch !== 0x0b &&
+      ch !== 0xa0 &&
+      ch !== 0xfeff &&
+      ch !== 0x1680 &&
+      !(ch >= 0x2000 && ch <= 0x200a) &&
+      ch !== 0x2028 &&
+      ch !== 0x2029 &&
+      ch !== 0x202f &&
+      ch !== 0x205f &&
+      ch !== 0x3000
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveIsBossTargetEnemy(
+  isBossBattle: boolean,
+  enemies: readonly CreatureInstance[],
+  targetEnemy: CreatureInstance | null,
+): boolean {
+  if (!isBossBattle || targetEnemy == null || !Array.isArray(enemies)) {
+    return false;
+  }
+  let lead: CreatureInstance | null = null;
+  for (let i = 0; i < enemies.length; i += 1) {
+    const candidate = enemies[i];
+    if (candidate != null) {
+      lead = candidate;
+      break;
+    }
+  }
+  if (lead === null) {
+    return false;
+  }
+  if (lead === targetEnemy) {
+    return true;
+  }
+  return hasNonBlankEnemyUid(lead.uid) && lead.uid === targetEnemy.uid;
 }
