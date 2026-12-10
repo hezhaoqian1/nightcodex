@@ -3015,7 +3015,7 @@ function resolveSpeedOrderedBattleTurn(
           : targetRow === 'back'
             ? [...resolveRowTargetIndices(partyMembers, spec.target, 'back')]
             : [activeIndex];
-      const res = executeStructuredSkillEffects({
+      const castBreakTargetUids = new Set<string>(); const res = executeStructuredSkillEffects({
         casterSide: 'enemy',
         casterIndex: queueActor.slotIndex,
         skillId: spec.skillId,
@@ -3048,8 +3048,6 @@ function resolveSpeedOrderedBattleTurn(
                 damageTaken = snap.damageTaken;
                 creaturesLost = snap.creaturesLost;
 
-                let effectiveBroken = snap.brokenTargetIndices;
-                const prevActiveIndex = activeIndex;
                 if (snap.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
                   if (!promoteReplacementIfNeeded()) {
                     return {
@@ -3064,10 +3062,12 @@ function resolveSpeedOrderedBattleTurn(
                       activeFainted: true,
                     };
                   }
-                  effectiveBroken = snap.brokenTargetIndices.map((idx) =>
-                    idx === prevActiveIndex ? activeIndex : idx,
-                  );
                 }
+                const effectiveBroken = resolveEffectiveBossUltBrokenIndices(
+                  snap.brokenTargetIndices,
+                  partyMembers, activeIndex,
+                  castBreakTargetUids,
+                );
 
                 const attackerAlive = (enemies[queueActor.slotIndex]?.hp ?? 0) > 0;
                 const brokenForCascade = attackerAlive ? effectiveBroken : [];
@@ -3362,18 +3362,18 @@ function resolveSpeedOrderedBattleTurn(
       }
     }
 
-    let effectiveLegacyBroken = legacyEnemyBroken;
-    const prevActiveIdxLegacy = activeIndex;
     if (activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
       const over = promoteReplacementOrGameover(spentEnemy.speciesId);
       if (over !== null) {
         return over;
       }
       activeFainted = false;
-      effectiveLegacyBroken = legacyEnemyBroken.map((idx) =>
-        idx === prevActiveIdxLegacy ? activeIndex : idx,
-      );
     }
+    const effectiveLegacyBroken = resolveEffectiveBossUltBrokenIndices(
+      legacyEnemyBroken,
+      partyMembers,
+      activeIndex,
+    );
 
     const legacyAttackerAlive = (enemies[queueActor.slotIndex]?.hp ?? 0) > 0;
     const legacyBrokenForCascade = legacyAttackerAlive ? effectiveLegacyBroken : [];
@@ -3692,17 +3692,17 @@ function resolveSpeedOrderedBattleTurn(
           damageTaken = echoRes.damageTaken;
           creaturesLost = echoRes.creaturesLost;
 
-          let effectiveEchoBroken = echoRes.brokenTargetIndices;
-          const prevActiveIdxEot = activeIndex;
           if (echoRes.activeFainted || (partyMembers[activeIndex]?.hp ?? 0) <= 0) {
             const over = promoteReplacementOrGameover(endEnemy.speciesId);
             if (over !== null) {
               return over;
             }
-            effectiveEchoBroken = echoRes.brokenTargetIndices.map((idx) =>
-              idx === prevActiveIdxEot ? activeIndex : idx,
-            );
           }
+          const effectiveEchoBroken = resolveEffectiveBossUltBrokenIndices(
+            echoRes.brokenTargetIndices,
+            partyMembers,
+            activeIndex,
+          );
 
           if (effectiveEchoBroken.length > 0 && (enemies[i]?.hp ?? 0) > 0) {
             const echoBreak = triggerHitAndBreakPassives({
@@ -5397,6 +5397,7 @@ function resolveEffectiveBossUltBrokenIndices(
   brokenTargetIndices: readonly number[],
   partyMembers: readonly CreatureInstance[],
   activeIndex: number,
+  alreadyBrokenUids?: Set<string>,
 ): readonly number[] {
   if (brokenTargetIndices.length === 0 || partyMembers.length === 0) {
     return [];
@@ -5427,11 +5428,16 @@ function resolveEffectiveBossUltBrokenIndices(
     if (resolvedUnit == null || !Number.isFinite(resolvedUnit.hp) || resolvedUnit.hp <= 0) {
       continue;
     }
-    if (seenIndices.has(resolvedIdx) || seenUids.has(resolvedUnit.uid)) {
+    if (
+      seenIndices.has(resolvedIdx) ||
+      seenUids.has(resolvedUnit.uid) ||
+      alreadyBrokenUids?.has(resolvedUnit.uid) === true
+    ) {
       continue;
     }
     seenIndices.add(resolvedIdx);
     seenUids.add(resolvedUnit.uid);
+    alreadyBrokenUids?.add(resolvedUnit.uid);
     deduped.push(resolvedIdx);
   }
   return deduped;

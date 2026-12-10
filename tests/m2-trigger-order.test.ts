@@ -704,4 +704,115 @@ describe('M2-A (P1-5): Boss ultimate passive depth cap and effectiveUltBroken de
       expect(breakEv.blockedByShield).toBeGreaterThan(0);
     }
   });
+
+  it('Scenario B4 [Audit b7a7ab7f P1-1]: deduplicates enemy legacy & structured AoE shield breaks across front promotion and dead backrow fallback', () => {
+    const basePack = buildM2APack();
+    const pack: ContentPack = {
+      ...basePack,
+      skills: [
+        ...basePack.skills,
+        {
+          id: 'enemy_legacy_aoe',
+          name: 'Enemy Legacy AoE',
+          description: 'Legacy enemy_all damage skill without structured effects',
+          element: 'water',
+          trigger: 'active',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 250,
+          cost: { type: 'none', amount: 0 },
+        },
+        {
+          id: 'enemy_struct_aoe',
+          name: 'Enemy Structured AoE',
+          description: 'Structured enemy_all damage skill',
+          element: 'water',
+          trigger: 'active',
+          target: 'enemy_all',
+          effect: 'damage',
+          power: 250,
+          cost: { type: 'none', amount: 0 },
+          effects: [{ kind: 'damage', power: 28 }],
+        },
+      ],
+    };
+
+    const runScenario = (
+      seed: number,
+      aoeSkillId: string,
+      partyOverrides: readonly [Partial<CreatureInstance>, Partial<CreatureInstance>],
+    ): { readonly after: RunState; readonly breakFollowups: number } => {
+      const run = createRun(seed, {
+        starterParty: [{ speciesId: 'ally_fragile' }, { speciesId: 'ally_replacement' }],
+        content: pack,
+      });
+      const b0 = enterFirstBattle(run, pack);
+      const lead = b0.battle!.enemies[0]!;
+      const setup: RunState = {
+        ...b0,
+        party: {
+          ...b0.party,
+          activeIndex: 0,
+          members: [
+            { ...b0.party.members[0]!, row: 'front', spd: 5, ...partyOverrides[0] },
+            { ...b0.party.members[1]!, row: 'back', spd: 5, ...partyOverrides[1] },
+          ],
+        },
+        battle: {
+          ...b0.battle!,
+          isBoss: false,
+          bossState: undefined,
+          enemies: [
+            {
+              ...lead,
+              hp: 500,
+              maxHp: 500,
+              shield: 0,
+              atk: 30,
+              spd: 25,
+              skillIds: [aoeSkillId, 'boss_break_followup'],
+            },
+          ],
+        },
+      };
+      const after = step(setup, { type: 'use_skill', skillIndex: 0 }, pack);
+      const breakFollowups = after.lastEvents.filter(
+        (ev) => ev.type === 'attack_resolved' && ev.skillId === 'boss_break_followup',
+      ).length;
+      return { after, breakFollowups };
+    };
+
+    // Path A (Legacy AoE): slot 0 breaks+faints -> promotes slot 1 (which also broke) => single on_break on slot 1
+    const legacyPathA = runScenario(202611, 'enemy_legacy_aoe', [
+      { hp: 5, maxHp: 120, shield: 4 },
+      { hp: 200, maxHp: 200, shield: 4 },
+    ]);
+    expect(legacyPathA.after.party.activeIndex).toBe(1);
+    expect(legacyPathA.breakFollowups).toBe(1);
+
+    // Path B (Legacy AoE): slot 0 breaks+survives, slot 1 breaks+faints (activeFainted=false) => single on_break on slot 0
+    const legacyPathB = runScenario(202612, 'enemy_legacy_aoe', [
+      { hp: 200, maxHp: 200, shield: 4 },
+      { hp: 4, maxHp: 120, shield: 4 },
+    ]);
+    expect(legacyPathB.after.party.activeIndex).toBe(0);
+    expect(legacyPathB.breakFollowups).toBe(1);
+
+    // Path B (Structured AoE): slot 0 breaks+survives, slot 1 breaks+faints (activeFainted=false) => single on_break on slot 0
+    const structPathB = runScenario(202613, 'enemy_struct_aoe', [
+      { hp: 200, maxHp: 200, shield: 4 },
+      { hp: 4, maxHp: 120, shield: 4 },
+    ]);
+    expect(structPathB.after.party.activeIndex).toBe(0);
+    expect(structPathB.breakFollowups).toBe(1);
+
+    // Path A (Structured AoE): slot 0 breaks+faints -> promotes slot 1; AoE hit #2 breaks slot 1's shield => single on_break on slot 1 (castBreakTargetUids dedup)
+    const structPathA = runScenario(202614, 'enemy_struct_aoe', [
+      { hp: 5, maxHp: 120, shield: 4 },
+      { hp: 200, maxHp: 200, shield: 18 },
+    ]);
+    expect(structPathA.after.party.activeIndex).toBe(1);
+    expect(structPathA.after.party.members[1]?.shield).toBe(0);
+    expect(structPathA.breakFollowups).toBe(1);
+  });
 });
