@@ -1201,9 +1201,15 @@ export function deoverlapChaserStatusBadges(
       }
 
       if (!compacted) {
+        // Restore previously placed badges in the cluster from backup so already-valid
+        // non-overlapping placements are preserved, and clamp the unplaceable badge `cur`
+        // safely within [safeMinY, safeMaxY] with zero NaN leakage.
         for (let k = 0; k < clusterCount; k += 1) {
           const slot = badges[cluster[k]!]!;
-          slot.y = clamp(slot.y, safeMinY, safeMaxY);
+          const restoredY = backup[k]!;
+          slot.y = Number.isFinite(restoredY)
+            ? clamp(restoredY, safeMinY, safeMaxY)
+            : safeMinY;
         }
       }
     }
@@ -3803,7 +3809,17 @@ function drawHaloText(
   strokeWidth = 3,
   maxWidth?: number,
 ): void {
-  ctx.save();
+  if (ctx == null || typeof ctx !== 'object' || typeof ctx.fillText !== 'function') {
+    return;
+  }
+  const hasSaveRestore =
+    typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+  const hasStrokeText = typeof ctx.strokeText === 'function';
+  let didSave = false;
+  if (hasSaveRestore) {
+    ctx.save();
+    didSave = true;
+  }
   try {
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
@@ -3811,16 +3827,22 @@ function drawHaloText(
     ctx.strokeStyle = PALETTE.inkDeep;
     ctx.lineWidth = strokeWidth;
     if (maxWidth !== undefined) {
-      ctx.strokeText(text, x, y, maxWidth);
+      if (hasStrokeText) {
+        ctx.strokeText(text, x, y, maxWidth);
+      }
       ctx.fillStyle = fillColor;
       ctx.fillText(text, x, y, maxWidth);
     } else {
-      ctx.strokeText(text, x, y);
+      if (hasStrokeText) {
+        ctx.strokeText(text, x, y);
+      }
       ctx.fillStyle = fillColor;
       ctx.fillText(text, x, y);
     }
   } finally {
-    ctx.restore();
+    if (didSave) {
+      ctx.restore();
+    }
   }
 }
 
@@ -17112,6 +17134,9 @@ export class ExploreScene extends Phaser.Scene {
       readonly spritesOverride: readonly StageEncounterSprite[];
     },
   ): void {
+    if (ctx == null || typeof ctx !== 'object') {
+      return;
+    }
     const animTime = this.getAnimTimeSec();
     const activeDungeonView = entranceOpts?.dungeonView ?? this.stageDungeonView;
     const visibleSprites =
@@ -17222,7 +17247,20 @@ export class ExploreScene extends Phaser.Scene {
     const deferPlayerTokenToPassC =
       hasAdjacentEncounter || isStepGliding || hasWallBump || hasPlayerOnFloorLandmark;
 
+    const hasCtxSaveRestore =
+      typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+    const hasStageOverlayCtx =
+      hasCtxSaveRestore &&
+      typeof ctx.beginPath === 'function' &&
+      typeof ctx.moveTo === 'function' &&
+      typeof ctx.lineTo === 'function' &&
+      typeof ctx.arc === 'function' &&
+      typeof ctx.fill === 'function' &&
+      typeof ctx.stroke === 'function';
+
     const activeSecretRevealBurst =
+      hasCtxSaveRestore &&
+      typeof ctx.translate === 'function' &&
       entranceOpts === undefined &&
       !this.reducedMotion &&
       !this.reducedStimulus &&
@@ -17274,7 +17312,7 @@ export class ExploreScene extends Phaser.Scene {
     const { tileSize, originX, originY } = metrics;
 
     // Subtle sealed ward ring if stairs are locked and currently visible
-    if (this.runState !== null && !this.runState.dungeon.stairsUnlocked) {
+    if (hasStageOverlayCtx && this.runState !== null && !this.runState.dungeon.stairsUnlocked) {
       const stairsPos = this.runState.dungeon.stairsPos;
       if (isTileVisible(this.runState.dungeon, stairsPos)) {
         const sx = originX + (stairsPos.x + 0.5) * tileSize;
@@ -17295,7 +17333,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Pass A0: Resolved encounter remnants (ash cross for defeated, jade seal ring for pacted), sanctuary hearths, vaults, blood-pact altars & corridor traps
-    if (this.runState !== null) {
+    if (hasStageOverlayCtx && this.runState !== null) {
       this.drawResolvedRemnants(ctx, this.runState.dungeon, metrics);
       if (this.runState.sanctuaryMode === true) {
         this.drawSanctuaryHearths(ctx, this.runState.dungeon, metrics, animTime);
@@ -17315,12 +17353,13 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Pass A: Chasing beast movement trails (strictly clipped to currently visible tiles)
-    if (this.runState !== null) {
+    if (hasStageOverlayCtx && this.runState !== null) {
       this.drawChasingTrails(ctx, this.runState.dungeon, metrics);
     }
 
     // Pass A1.5: Subtle zero-GC warm-lantern breadcrumbs & destination corner brackets for active click-to-path auto-walk
     if (
+      hasStageOverlayCtx &&
       entranceOpts === undefined &&
       this.hasActiveExploreAutoWalk() &&
       Number.isFinite(tileSize) &&
@@ -17427,6 +17466,7 @@ export class ExploreScene extends Phaser.Scene {
 
     // Pass A1.5b: Subtle zero-GC ghost path preview & semantic hover tile reticle (R73)
     if (
+      hasStageOverlayCtx &&
       entranceOpts === undefined &&
       !this.hasActiveExploreAutoWalk() &&
       this.hasActiveExploreHoverPreview() &&
@@ -17571,6 +17611,7 @@ export class ExploreScene extends Phaser.Scene {
 
     // Pass A2: Subtle zero-GC lantern corner bracket / ring tap feedback for explore click-to-move
     if (
+      hasStageOverlayCtx &&
       entranceOpts === undefined &&
       this.clickTileFeedbackRemainingSec > 0 &&
       this.clickTileFeedbackX >= 0 &&
@@ -17667,20 +17708,22 @@ export class ExploreScene extends Phaser.Scene {
       const visual = resolveVisualClanForSpecies(enc.speciesId, CONTENT_PACK);
       this.drawEncounterFloorRing(ctx, cx, cy, tileSize, enc.tier, enc.chasing);
 
-      drawCreatureScratch(
-        ctx,
-        enc.speciesId,
-        visual.clan,
-        visual.element,
-        undefined,
-        enc.tier === 'boss',
-        visEncPos.x >= renderPos.x ? 'left' : 'right',
-        0,
-        cx,
-        cy,
-        Math.round(tileSize * 0.88),
-        animTime,
-      );
+      if (hasStageOverlayCtx) {
+        drawCreatureScratch(
+          ctx,
+          enc.speciesId,
+          visual.clan,
+          visual.element,
+          undefined,
+          enc.tier === 'boss',
+          visEncPos.x >= renderPos.x ? 'left' : 'right',
+          0,
+          cx,
+          cy,
+          Math.round(tileSize * 0.88),
+          animTime,
+        );
+      }
 
       const isTriggeredEntranceFoe =
         triggeredEnemyPos !== null && samePoint(enc.pos, triggeredEnemyPos);
@@ -17726,8 +17769,10 @@ export class ExploreScene extends Phaser.Scene {
       try {
         const hasSaveRestore =
           typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+        let didSave = false;
         if (hasSaveRestore) {
           ctx.save();
+          didSave = true;
         }
         try {
           ctx.font = FONT_MONO_12;
@@ -17752,7 +17797,7 @@ export class ExploreScene extends Phaser.Scene {
             );
           }
         } finally {
-          if (hasSaveRestore) {
+          if (didSave) {
             ctx.restore();
           }
         }
@@ -17800,7 +17845,7 @@ export class ExploreScene extends Phaser.Scene {
       const playerCx = originX + (renderPos.x + 0.5) * tileSize + bump.x;
       const playerCy = originY + (renderPos.y + 0.5) * tileSize + bump.y;
 
-      if (isStepGliding && this.playerGlideFrom !== null) {
+      if (hasStageOverlayCtx && isStepGliding && this.playerGlideFrom !== null) {
         const fromCx = originX + (this.playerGlideFrom.x + 0.5) * tileSize;
         const fromCy = originY + (this.playerGlideFrom.y + 0.5) * tileSize;
         const wakeAlpha =
@@ -17825,7 +17870,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Pass C2: Expanding jade-amber seal halo when claiming a dungeon shrine (static calm ring under reducedStimulus)
-    if (!this.reducedMotion && this.shrineBurst !== null) {
+    if (hasStageOverlayCtx && !this.reducedMotion && this.shrineBurst !== null) {
       const sx = originX + (this.shrineBurst.x + 0.5) * tileSize;
       const sy = originY + (this.shrineBurst.y + 0.5) * tileSize;
       if (this.reducedStimulus) {
@@ -17869,7 +17914,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Pass C3: Deterministic tactile burst pulse on triggered corridor trap tile (static/subtle under reduced motion or reduced stimulus)
-    if (this.trapBurst !== null) {
+    if (hasStageOverlayCtx && this.trapBurst !== null) {
       const tx = originX + (this.trapBurst.x + 0.5) * tileSize;
       const ty = originY + (this.trapBurst.y + 0.5) * tileSize;
       if (Number.isFinite(tx) && Number.isFinite(ty)) {
@@ -17985,7 +18030,7 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Pass C4: Deterministic explore-stage ripple pulse when 4F corrode tide surges under the player
-    if (this.tideSurgeBurst !== null) {
+    if (hasStageOverlayCtx && this.tideSurgeBurst !== null) {
       const sx = originX + (this.tideSurgeBurst.x + 0.5) * tileSize;
       const sy = originY + (this.tideSurgeBurst.y + 0.5) * tileSize;
       if (Number.isFinite(sx) && Number.isFinite(sy)) {
@@ -18068,7 +18113,8 @@ export class ExploreScene extends Phaser.Scene {
     }
 
     // Pass C5: Ceremonial violet-amber halo celebration when a blood-pact altar offering resolves (suppressed in reducedMotion; static calm halo in OS reducedStimulus)
-    if (!this.reducedMotion && this.altarBurst !== null) {
+    if (hasStageOverlayCtx) {
+      if (!this.reducedMotion && this.altarBurst !== null) {
       const ax = originX + (this.altarBurst.x + 0.5) * tileSize;
       const ay = originY + (this.altarBurst.y + 0.5) * tileSize;
       if (Number.isFinite(ax) && Number.isFinite(ay)) {
@@ -18136,10 +18182,11 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
       }
+      }
     }
 
     // Pass C6: Stone-fracture jade seal burst when a breakable secret wall opens (suppressed in reducedMotion; calm ring in reducedStimulus)
-    if (!this.reducedMotion && this.secretRevealBurst !== null) {
+    if (hasStageOverlayCtx && !this.reducedMotion && this.secretRevealBurst !== null) {
       const rx = originX + (this.secretRevealBurst.x + 0.5) * tileSize;
       const ry = originY + (this.secretRevealBurst.y + 0.5) * tileSize;
       if (Number.isFinite(rx) && Number.isFinite(ry)) {
@@ -18203,32 +18250,34 @@ export class ExploreScene extends Phaser.Scene {
 
     // Pass D: Contextual stairs, sanctuary, vault, unused blood-pact altar, or adjacent cracked-wall prompt pill
     let hasBottomPromptPill = false;
-    if (this.isPlayerOnStairs(vm)) {
-      const unlocked =
-        this.runState !== null
-          ? this.runState.dungeon.stairsUnlocked
-          : vm.dungeon.stairsUnlocked !== false;
-      this.drawStairsPromptPill(ctx, width, unlocked);
-      hasBottomPromptPill = true;
-    } else if (this.isPlayerOnUnusedSanctuary(vm)) {
-      this.drawSanctuaryPromptPill(ctx, width);
-      hasBottomPromptPill = true;
-    } else if (this.isPlayerOnUnopenedVault(vm)) {
-      this.drawVaultPromptPill(ctx, width);
-      hasBottomPromptPill = true;
-    } else if (this.isPlayerOnUnusedAltar(vm)) {
-      this.drawAltarPromptPill(ctx, width);
-      hasBottomPromptPill = true;
-    } else if (this.isPlayerOnUnresolvedEliteTrial(vm)) {
-      this.drawEliteTrialPromptPill(ctx, width);
-      hasBottomPromptPill = true;
-    } else if (this.isPlayerAdjacentToUnrevealedSecretWall(vm)) {
-      this.drawSecretWallPromptPill(ctx, width);
-      hasBottomPromptPill = true;
+    if (hasStageOverlayCtx) {
+      if (this.isPlayerOnStairs(vm)) {
+        const unlocked =
+          this.runState !== null
+            ? this.runState.dungeon.stairsUnlocked
+            : vm.dungeon.stairsUnlocked !== false;
+        this.drawStairsPromptPill(ctx, width, unlocked);
+        hasBottomPromptPill = true;
+      } else if (this.isPlayerOnUnusedSanctuary(vm)) {
+        this.drawSanctuaryPromptPill(ctx, width);
+        hasBottomPromptPill = true;
+      } else if (this.isPlayerOnUnopenedVault(vm)) {
+        this.drawVaultPromptPill(ctx, width);
+        hasBottomPromptPill = true;
+      } else if (this.isPlayerOnUnusedAltar(vm)) {
+        this.drawAltarPromptPill(ctx, width);
+        hasBottomPromptPill = true;
+      } else if (this.isPlayerOnUnresolvedEliteTrial(vm)) {
+        this.drawEliteTrialPromptPill(ctx, width);
+        hasBottomPromptPill = true;
+      } else if (this.isPlayerAdjacentToUnrevealedSecretWall(vm)) {
+        this.drawSecretWallPromptPill(ctx, width);
+        hasBottomPromptPill = true;
+      }
     }
 
     // Pass E: Nearby visible roamer threat scout pill (memoized per (vm, playerX, playerY, modalOpen), anti-spoiler, HUD-safe)
-    if (entranceOpts === undefined && this.runState !== null && vm.phase === 'explore') {
+    if (hasStageOverlayCtx && entranceOpts === undefined && this.runState !== null && vm.phase === 'explore') {
       const scout = this.resolveCachedNearbyRoamerScout(vm);
       if (scout !== null) {
         const visScoutPos = this.getEncounterVisualPos(scout.encounterId, scout.pos);
@@ -18252,6 +18301,7 @@ export class ExploreScene extends Phaser.Scene {
 
     // Pass F: Active explore-stage VFX (e.g. floor_descended party level-up ascension)
     if (
+      hasStageOverlayCtx &&
       entranceOpts === undefined &&
       (this.vfx.getActiveEffectCount() > 0 || this.vfx.getActiveParticleCount() > 0)
     ) {
@@ -19687,14 +19737,26 @@ export class ExploreScene extends Phaser.Scene {
     chasing: boolean,
   ): void {
     if (
+      ctx == null ||
+      typeof ctx !== 'object' ||
       !Number.isFinite(cx) ||
       !Number.isFinite(cy) ||
       !Number.isFinite(tileSize) ||
-      tileSize <= 0
+      tileSize <= 0 ||
+      typeof ctx.beginPath !== 'function' ||
+      typeof ctx.arc !== 'function' ||
+      typeof ctx.fill !== 'function' ||
+      typeof ctx.stroke !== 'function'
     ) {
       return;
     }
-    ctx.save();
+    const hasSaveRestore =
+      typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+    let didSave = false;
+    if (hasSaveRestore) {
+      ctx.save();
+      didSave = true;
+    }
     try {
       if (chasing) {
         const calm = this.reducedMotion || this.reducedStimulus;
@@ -19767,7 +19829,9 @@ export class ExploreScene extends Phaser.Scene {
         ctx.stroke();
       }
     } finally {
-      ctx.restore();
+      if (didSave) {
+        ctx.restore();
+      }
     }
   }
 
@@ -19780,7 +19844,26 @@ export class ExploreScene extends Phaser.Scene {
     viewportWidth: number,
     viewportHeight: number = VIEWPORT.height,
   ): void {
-    ctx.save();
+    if (
+      ctx == null ||
+      typeof ctx !== 'object' ||
+      typeof ctx.beginPath !== 'function' ||
+      typeof ctx.moveTo !== 'function' ||
+      typeof ctx.lineTo !== 'function' ||
+      typeof ctx.closePath !== 'function' ||
+      typeof ctx.fill !== 'function' ||
+      typeof ctx.stroke !== 'function' ||
+      typeof ctx.fillText !== 'function'
+    ) {
+      return;
+    }
+    const hasSaveRestore =
+      typeof ctx.save === 'function' && typeof ctx.restore === 'function';
+    let didSave = false;
+    if (hasSaveRestore) {
+      ctx.save();
+      didSave = true;
+    }
     try {
       ctx.font = FONT_MONO_12;
       const pillW = this.measureMono12CeilWidth(ctx, label) + 16;
@@ -19823,7 +19906,9 @@ export class ExploreScene extends Phaser.Scene {
         2.5,
       );
     } finally {
-      ctx.restore();
+      if (didSave) {
+        ctx.restore();
+      }
     }
   }
 
@@ -21685,8 +21770,8 @@ export class ExploreScene extends Phaser.Scene {
     if (text.length === 0) {
       return 0;
     }
-    const fallbackWidth = text.length * 10;
-    if (ctx == null || typeof ctx.measureText !== 'function') {
+    const fallbackWidth = Math.ceil(text.length * 10);
+    if (ctx == null || typeof ctx !== 'object' || typeof ctx.measureText !== 'function') {
       return fallbackWidth;
     }
     if (this.stageTextWidthCtx !== ctx) {
