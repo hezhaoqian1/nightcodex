@@ -1,0 +1,1093 @@
+/**
+ * W6: Elite Trial Altar (精锐试炼坛) Situational Decision Clarity & Numeric Boundary Hardening
+ * Strict RED -> GREEN verification suite:
+ * 1. Pure helper `resolveEliteTrialDecisionAdvice` across all 3 EliteTrialKind × 2 EliteTrialRewardKind
+ *    + unknown/malformed/prototype kind + non-object inputs, verified against real sim rules & copy redlines
+ * 2. Live DOM mount of non-focusable `.nc-elite-trial-advice` inside `.nc-elite-trial-card` right after
+ *    `.nc-elite-trial-meta` (before `.nc-elite-trial-options`), guarded inline styles (`style: undefined`
+ *    resilience), WCAG AA contrast, and >= 12px font floor
+ * 3. Flat render signature including `adviceText` (zero `JSON.stringify`), strictly 0 DOM writes on
+ *    unchanged `update()` and repeated `update(null)`, clean reset on `update(null)` & `destroy()`
+ * 4. Boundary hardening: non-object/array/primitive `trial`, `floor` clamped to [1, 99], `floorHostility`
+ *    clamped to [0, 999_999], `enemyPreviewNames` guarded against sparse/huge/inherited/non-string/
+ *    prototype entries, prototype keys on `kind`/`rewardKind`
+ * 5. Full keyboard ([1]/[2]/[0]/[S]/[Esc], Arrow*, Tab/Shift+Tab) & focus-trap preservation
+ * 6. Static hygiene guardrails on `src/ui/eliteTrialModal.ts`
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findForbiddenTerm } from '../src/data/index';
+import { contrastRatio } from '../src/render/palette';
+import {
+  mountEliteTrialModal,
+  resolveEliteTrialDecisionAdvice,
+  type EliteTrialChoice,
+  type EliteTrialKind,
+  type EliteTrialModalView,
+  type EliteTrialRewardKind,
+} from '../src/ui/eliteTrialModal';
+
+const WORKTREE_ROOT = path.resolve(__dirname, '..');
+
+const MODERN_SLANG_RE =
+  /(?:普攻|掉血|集火|面板|构筑|破防|大招|真伤|吃满|遗物池|血线|气血压线|爆发输出|速攻收割)/;
+const ENGLISH_STAT_RE = /\b(?:HP|ATK|DEF|SPD|DPS|Buff|Debuff|RNG)\b/i;
+const STALE_FACILITY_RE = /(?:灵泉|神龛)/;
+const FALSE_OPTION_B_OR_PACT_RE =
+  /(?:压低敌兽血量|血量压低|压低血量|压血增契|血量越低.{0,4}结契|残血.{0,4}结契率|气血越低.{0,4}结契|暂离.{0,6}回血并关闭|暂离.{0,6}熄灭|暂离.{0,6}直接获得)/;
+const SCIENTIFIC_NOTATION_RE = /\b\d+(?:\.\d+)?e[+-]\d+\b/i;
+
+function readWorkspaceFile(relPath: string): string {
+  return fs.readFileSync(path.resolve(WORKTREE_ROOT, relPath), 'utf8');
+}
+
+function makeTrial(overrides: Partial<EliteTrialModalView> = {}): EliteTrialModalView {
+  return {
+    eliteTrialId: 'elite_trial_w6_01',
+    floor: 2,
+    kind: 'iron_gauntlet',
+    rewardKind: 'rare_relic',
+    floorHostility: 18,
+    enemyPreviewNames: ['碑印兽', '苔蚀兽'],
+    ...overrides,
+  };
+}
+
+function assertCleanTrialCopy(text: string, label: string): void {
+  expect(findForbiddenTerm(text), `${label} contains forbidden term`).toBeNull();
+  expect(text, `${label} contains modern slang`).not.toMatch(MODERN_SLANG_RE);
+  expect(text, `${label} contains English stat abbrev`).not.toMatch(ENGLISH_STAT_RE);
+  expect(text, `${label} contains stale facility name`).not.toMatch(STALE_FACILITY_RE);
+  expect(text, `${label} contains false Option B or pact claim`).not.toMatch(
+    FALSE_OPTION_B_OR_PACT_RE,
+  );
+  expect(text, `${label} contains Western star ★`).not.toContain('★');
+  expect(text, `${label} leaked undefined`).not.toContain('undefined');
+  expect(text, `${label} leaked NaN`).not.toContain('NaN');
+  expect(text, `${label} leaked Infinity`).not.toContain('Infinity');
+  expect(text, `${label} leaked function source`).not.toContain('function');
+  expect(text, `${label} leaked scientific notation`).not.toMatch(SCIENTIFIC_NOTATION_RE);
+}
+
+// =============================================================================
+// Instrumented Headless DOM Harness (write counters, style:undefined mode, focus trap)
+// =============================================================================
+
+interface ListenerEntry {
+  readonly type: string;
+  readonly listener: (event: unknown) => void;
+  readonly capture: boolean;
+}
+
+interface DocState {
+  activeElement: FakeElement | null;
+}
+
+class FakeElement {
+  public readonly tagName: string;
+  public id = '';
+  public type = '';
+  public tabIndex = -1;
+  public isContentEditable = false;
+  public parentNode: FakeElement | null = null;
+  public readonly dataset: Record<string, string | undefined> = {};
+  public readonly attributes = new Map<string, string>();
+  public readonly children: FakeElement[] = [];
+  public readonly listeners: ListenerEntry[] = [];
+  public writeCount = 0;
+  public focusCount = 0;
+  public blurCount = 0;
+
+  private _className = '';
+  private _hidden = false;
+  private _disabled = false;
+  private _textContent = '';
+  public readonly style: Record<string, string> | undefined;
+  private readonly docState: DocState;
+
+  public readonly classList = {
+    add: (...tokens: string[]): void => {
+      for (const token of tokens) this.classList.toggle(token, true);
+    },
+    remove: (...tokens: string[]): void => {
+      for (const token of tokens) this.classList.toggle(token, false);
+    },
+    toggle: (token: string, force?: boolean): boolean => {
+      const list = this._className.split(/\s+/).filter(Boolean);
+      const has = list.includes(token);
+      const want = force === undefined ? !has : force;
+      if (want && !has) {
+        list.push(token);
+        this.className = list.join(' ');
+      } else if (!want && has) {
+        list.splice(list.indexOf(token), 1);
+        this.className = list.join(' ');
+      }
+      return want;
+    },
+    contains: (token: string): boolean =>
+      this._className.split(/\s+/).filter(Boolean).includes(token),
+  };
+
+  constructor(
+    tagName: string,
+    docState: DocState,
+    options?: { readonly omitStyle?: boolean; readonly nullStyle?: boolean },
+  ) {
+    this.tagName = tagName.toUpperCase();
+    this.docState = docState;
+    if (options?.omitStyle === true) {
+      this.style = undefined;
+    } else if (options?.nullStyle === true) {
+      this.style = null as unknown as undefined;
+    } else {
+      const rawStyle: Record<string, string> = {};
+      this.style = new Proxy(rawStyle, {
+        set: (target, prop, value) => {
+          this.writeCount += 1;
+          target[String(prop)] = String(value);
+          return true;
+        },
+      });
+    }
+  }
+
+  public get className(): string {
+    return this._className;
+  }
+
+  public set className(val: string) {
+    this.writeCount += 1;
+    this._className = val;
+  }
+
+  public get hidden(): boolean {
+    return this._hidden;
+  }
+
+  public set hidden(val: boolean) {
+    this.writeCount += 1;
+    this._hidden = Boolean(val);
+  }
+
+  public get disabled(): boolean {
+    return this._disabled;
+  }
+
+  public set disabled(val: boolean) {
+    this.writeCount += 1;
+    this._disabled = Boolean(val);
+  }
+
+  public get textContent(): string {
+    if (this.children.length === 0) return this._textContent;
+    return this._textContent + this.children.map((c) => c.textContent).join('');
+  }
+
+  public set textContent(val: string) {
+    this.writeCount += 1;
+    this._textContent = val;
+    for (const c of this.children) c.parentNode = null;
+    this.children.length = 0;
+  }
+
+  public get isConnected(): boolean {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur === activeHost) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+
+  public appendChild<T extends FakeElement>(child: T): T {
+    this.writeCount += 1;
+    if (child.parentNode !== null) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public removeChild(child: FakeElement): void {
+    const idx = this.children.indexOf(child);
+    if (idx >= 0) {
+      this.writeCount += 1;
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    this.writeCount += 1;
+    for (const c of [...this.children]) this.removeChild(c);
+    this._textContent = '';
+    for (const n of nodes) this.appendChild(n);
+  }
+
+  public remove(): void {
+    this.writeCount += 1;
+    this.parentNode?.removeChild(this);
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.writeCount += 1;
+    this.attributes.set(name, value);
+    if (name === 'id') this.id = value;
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public addEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    capture?: boolean,
+  ): void {
+    this.listeners.push({ type, listener, capture: Boolean(capture) });
+  }
+
+  public removeEventListener(
+    type: string,
+    listener: (event: unknown) => void,
+    capture?: boolean,
+  ): void {
+    const cap = Boolean(capture);
+    const idx = this.listeners.findIndex(
+      (e) => e.type === type && e.listener === listener && e.capture === cap,
+    );
+    if (idx >= 0) this.listeners.splice(idx, 1);
+  }
+
+  public click(): void {
+    const ev = {
+      type: 'click',
+      target: this,
+      currentTarget: this,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {},
+    };
+    for (const entry of [...this.listeners]) {
+      if (entry.type === 'click') entry.listener(ev);
+    }
+  }
+
+  public focus(): void {
+    this.focusCount += 1;
+    this.docState.activeElement = this;
+  }
+
+  public blur(): void {
+    this.blurCount += 1;
+    if (this.docState.activeElement === this) {
+      this.docState.activeElement = null;
+    }
+  }
+
+  public matches(selector: string): boolean {
+    const sel = selector.trim();
+    if (sel === '[role="dialog"]') return this.getAttribute('role') === 'dialog';
+    if (sel === '[hidden]') return this.hidden === true;
+    if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
+    return this.tagName === sel.toUpperCase();
+  }
+
+  public closest(selector: string): FakeElement | null {
+    let cur: FakeElement | null = this;
+    while (cur !== null) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  public querySelectorAll(selector: string): FakeElement[] {
+    const parts = selector.split(',').map((s) => s.trim());
+    const found: FakeElement[] = [];
+    const walk = (node: FakeElement): void => {
+      for (const child of node.children) {
+        if (parts.some((p) => child.matches(p))) found.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return found;
+  }
+
+  public findAll(pred: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (node: FakeElement): void => {
+      if (pred(node)) out.push(node);
+      for (const child of node.children) visit(child);
+    };
+    visit(this);
+    return out;
+  }
+
+  public findByClass(token: string): FakeElement | null {
+    return this.findAll((el) => el.classList.contains(token))[0] ?? null;
+  }
+
+  public sumWriteCounts(): number {
+    let total = this.writeCount;
+    for (const c of this.children) total += c.sumWriteCounts();
+    return total;
+  }
+
+  public resetWriteCounts(): void {
+    this.writeCount = 0;
+    for (const c of this.children) c.resetWriteCounts();
+  }
+}
+
+interface InstalledDom {
+  readonly host: FakeElement;
+  readonly doc: { activeElement: FakeElement | null; createElement: (tag: string) => FakeElement };
+  readonly windowListeners: ListenerEntry[];
+  readonly dispatchWindowKeyDown: (partial: Partial<KeyboardEvent>) => {
+    readonly defaultPrevented: boolean;
+    readonly propagationStopped: boolean;
+    readonly immediatePropagationStopped: boolean;
+  };
+  readonly restore: () => void;
+}
+
+const DOM_KEYS = [
+  'document',
+  'window',
+  'Node',
+  'Element',
+  'HTMLElement',
+  'HTMLButtonElement',
+] as const;
+
+let activeHost: FakeElement | null = null;
+let activeDom: InstalledDom | null = null;
+
+function installFakeDom(options?: {
+  readonly omitHtmlElementGlobal?: boolean;
+  readonly omitStyle?: boolean;
+  readonly nullStyle?: boolean;
+}): InstalledDom {
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of DOM_KEYS) {
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+  }
+  const docState: DocState = { activeElement: null };
+  const host = new FakeElement('div', docState, options);
+  activeHost = host;
+  const windowListeners: ListenerEntry[] = [];
+
+  const doc = {
+    get activeElement(): FakeElement | null {
+      return docState.activeElement;
+    },
+    set activeElement(el: FakeElement | null) {
+      docState.activeElement = el;
+    },
+    createElement(tag: string): FakeElement {
+      return new FakeElement(tag, docState, options);
+    },
+  };
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    addEventListener(type: string, listener: (event: unknown) => void, capture = false): void {
+      windowListeners.push({ type, listener, capture: Boolean(capture) });
+    },
+    removeEventListener(type: string, listener: (event: unknown) => void, capture = false): void {
+      const cap = Boolean(capture);
+      const idx = windowListeners.findIndex(
+        (e) => e.type === type && e.listener === listener && e.capture === cap,
+      );
+      if (idx >= 0) windowListeners.splice(idx, 1);
+    },
+  };
+
+  Object.defineProperty(globalThis, 'Node', { value: FakeElement, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'Element', { value: FakeElement, configurable: true, writable: true });
+  if (options?.omitHtmlElementGlobal === true) {
+    Reflect.deleteProperty(globalThis, 'HTMLElement');
+    Reflect.deleteProperty(globalThis, 'HTMLButtonElement');
+  } else {
+    Object.defineProperty(globalThis, 'HTMLElement', { value: FakeElement, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'HTMLButtonElement', { value: FakeElement, configurable: true, writable: true });
+  }
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'window', { value: win, configurable: true, writable: true });
+
+  return {
+    host,
+    doc,
+    windowListeners,
+    dispatchWindowKeyDown(partial: Partial<KeyboardEvent>) {
+      let prevented = Boolean(partial.defaultPrevented);
+      let stopped = false;
+      let immediateStopped = false;
+      const ev = {
+        key: partial.key ?? '',
+        code: partial.code ?? '',
+        shiftKey: Boolean(partial.shiftKey),
+        ctrlKey: Boolean(partial.ctrlKey),
+        metaKey: Boolean(partial.metaKey),
+        altKey: Boolean(partial.altKey),
+        repeat: Boolean(partial.repeat),
+        isComposing: Boolean(partial.isComposing),
+        target: partial.target ?? null,
+        get defaultPrevented() {
+          return prevented;
+        },
+        preventDefault() {
+          prevented = true;
+        },
+        stopPropagation() {
+          stopped = true;
+        },
+        stopImmediatePropagation() {
+          immediateStopped = true;
+        },
+      };
+      for (const entry of [...windowListeners]) {
+        if (immediateStopped) break;
+        if (entry.type === 'keydown') entry.listener(ev);
+      }
+      return {
+        defaultPrevented: prevented,
+        propagationStopped: stopped,
+        immediatePropagationStopped: immediateStopped,
+      };
+    },
+    restore() {
+      activeHost = null;
+      for (const key of DOM_KEYS) {
+        const desc = saved.get(key);
+        if (desc === undefined) Reflect.deleteProperty(globalThis, key);
+        else Object.defineProperty(globalThis, key, desc);
+      }
+    },
+  };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  activeDom?.restore();
+  activeDom = null;
+});
+
+// =============================================================================
+// 1. Pure Helper: resolveEliteTrialDecisionAdvice (3 kinds × 2 rewards + fallback)
+// =============================================================================
+
+describe('W6.1: resolveEliteTrialDecisionAdvice situational matrix & sim alignment', () => {
+  it('returns empty string for null, undefined, arrays, and primitive inputs', () => {
+    for (const bad of [null, undefined, [], ['iron_gauntlet'], 'iron_gauntlet', 42, true, NaN]) {
+      expect(
+        resolveEliteTrialDecisionAdvice(bad as unknown as EliteTrialModalView),
+        `input=${String(bad)}`,
+      ).toBe('');
+    }
+  });
+
+  it('produces crisp (<= 48 chars), sim-accurate, distinct tactical advice for all 3 kinds × 2 rewards', () => {
+    const kinds: readonly EliteTrialKind[] = ['iron_gauntlet', 'ember_crucible', 'echo_duel'];
+    const rewards: readonly EliteTrialRewardKind[] = ['rare_relic', 'high_bond_sigil'];
+    const seen = new Set<string>();
+
+    for (const kind of kinds) {
+      for (const rewardKind of rewards) {
+        const advice = resolveEliteTrialDecisionAdvice(makeTrial({ kind, rewardKind }));
+        expect(advice.length, `${kind}/${rewardKind} non-empty`).toBeGreaterThan(15);
+        expect(advice.length, `${kind}/${rewardKind} <= 48 chars: "${advice}"`).toBeLessThanOrEqual(
+          48,
+        );
+        expect(advice, `${kind}/${rewardKind} mentions [2] leave`).toContain('[2]');
+        expect(advice, `${kind}/${rewardKind} mentions 暂离`).toContain('暂离');
+        assertCleanTrialCopy(advice, `${kind}/${rewardKind}`);
+        seen.add(advice);
+      }
+    }
+
+    // All 6 combinations produce distinct tailored guidance
+    expect(seen.size).toBe(6);
+
+    // Exact sim-mechanic alignment checks
+    const ironRare = resolveEliteTrialDecisionAdvice(
+      makeTrial({ kind: 'iron_gauntlet', rewardKind: 'rare_relic' }),
+    );
+    expect(ironRare).toContain('+6');
+    expect(ironRare).toContain('破盾');
+    expect(ironRare).toContain('稀珍遗物');
+
+    const ironBond = resolveEliteTrialDecisionAdvice(
+      makeTrial({ kind: 'iron_gauntlet', rewardKind: 'high_bond_sigil' }),
+    );
+    expect(ironBond).toContain('+6');
+    expect(ironBond).toContain('破盾');
+    expect(ironBond).toContain('+15%');
+    expect(ironBond).toContain('回血');
+    expect(ironBond).toContain('降敌意');
+
+    const emberRare = resolveEliteTrialDecisionAdvice(
+      makeTrial({ kind: 'ember_crucible', rewardKind: 'rare_relic' }),
+    );
+    expect(emberRare).toContain('+10%');
+    expect(emberRare).toContain('[1/2/3]');
+    expect(emberRare).toContain('稀珍遗物');
+
+    const emberBond = resolveEliteTrialDecisionAdvice(
+      makeTrial({ kind: 'ember_crucible', rewardKind: 'high_bond_sigil' }),
+    );
+    expect(emberBond).toContain('+10%');
+    expect(emberBond).toContain('[1/2/3]');
+    expect(emberBond).toContain('+15%');
+    expect(emberBond).toContain('回血');
+
+    const echoRare = resolveEliteTrialDecisionAdvice(
+      makeTrial({ kind: 'echo_duel', rewardKind: 'rare_relic' }),
+    );
+    expect(echoRare).toContain('+2');
+    expect(echoRare).toContain('[1/2/3]');
+    expect(echoRare).toContain('稀珍遗物');
+
+    const echoBond = resolveEliteTrialDecisionAdvice(
+      makeTrial({ kind: 'echo_duel', rewardKind: 'high_bond_sigil' }),
+    );
+    expect(echoBond).toContain('+2');
+    expect(echoBond).toContain('[1/2/3]');
+    expect(echoBond).toContain('+15%');
+    expect(echoBond).toContain('回血');
+  });
+
+  it('returns safe generic tactical reminder for unknown, malformed, and prototype-key kind values', () => {
+    const knownOutputs = new Set<string>();
+    for (const kind of ['iron_gauntlet', 'ember_crucible', 'echo_duel'] as const) {
+      for (const rewardKind of ['rare_relic', 'high_bond_sigil'] as const) {
+        knownOutputs.add(resolveEliteTrialDecisionAdvice(makeTrial({ kind, rewardKind })));
+      }
+    }
+
+    for (const badKind of [
+      'unknown_trial',
+      'iron_bulwark',
+      '',
+      'toString',
+      'constructor',
+      '__proto__',
+      'valueOf',
+      null,
+      undefined,
+      123,
+    ]) {
+      const advice = resolveEliteTrialDecisionAdvice(
+        makeTrial({ kind: badKind as unknown as EliteTrialKind }),
+      );
+      expect(advice.length, `badKind=${String(badKind)} non-empty`).toBeGreaterThan(15);
+      expect(advice.length, `badKind=${String(badKind)} <= 48 chars`).toBeLessThanOrEqual(48);
+      expect(advice).toContain('双精锐');
+      expect(advice).toContain('[2]');
+      expect(advice).toContain('暂离');
+      expect(knownOutputs.has(advice)).toBe(false);
+      assertCleanTrialCopy(advice, `fallback/${String(badKind)}`);
+    }
+  });
+
+  it('handles malformed or prototype rewardKind safely on known trial kinds without throwing or leaking', () => {
+    const ironRare = resolveEliteTrialDecisionAdvice(
+      makeTrial({ kind: 'iron_gauntlet', rewardKind: 'rare_relic' }),
+    );
+    for (const badReward of ['__proto__', 'constructor', 'toString', null, undefined, 99]) {
+      const advice = resolveEliteTrialDecisionAdvice(
+        makeTrial({
+          kind: 'iron_gauntlet',
+          rewardKind: badReward as unknown as EliteTrialRewardKind,
+        }),
+      );
+      expect(advice).toBe(ironRare);
+      assertCleanTrialCopy(advice, `badReward/${String(badReward)}`);
+    }
+  });
+});
+
+// =============================================================================
+// 2. Live DOM Mount, Placement, Guarded Styling & WCAG Contrast
+// =============================================================================
+
+describe('W6.2: Live DOM placement, guarded inline style & style:undefined resilience', () => {
+  it('mounts non-focusable .nc-elite-trial-advice after .nc-elite-trial-meta and before .nc-elite-trial-options with exact Nightcodex token styles & WCAG AA contrast', () => {
+    activeDom = installFakeDom();
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+
+    try {
+      const dialog = activeDom.host.findByClass('nc-elite-trial-card')!;
+      const metaEl = activeDom.host.findByClass('nc-elite-trial-meta')!;
+      const adviceEl = activeDom.host.findByClass('nc-elite-trial-advice')!;
+      const optionsWrap = activeDom.host.findByClass('nc-elite-trial-options')!;
+
+      expect(adviceEl).not.toBeNull();
+      expect(adviceEl.tagName).toBe('P');
+      expect(adviceEl.hidden).toBe(true);
+      expect(adviceEl.textContent).toBe('');
+      expect(adviceEl.tabIndex).toBeLessThan(0);
+
+      const metaIdx = dialog.children.indexOf(metaEl);
+      const adviceIdx = dialog.children.indexOf(adviceEl);
+      const optionsIdx = dialog.children.indexOf(optionsWrap);
+      expect(metaIdx).toBeGreaterThanOrEqual(0);
+      expect(adviceIdx).toBe(metaIdx + 1);
+      expect(optionsIdx).toBe(adviceIdx + 1);
+
+      // Guarded inline styles using existing Nightcodex tokens (zero blur, zero pure hex, >= 12px)
+      expect(adviceEl.style).toBeDefined();
+      expect(adviceEl.style!.fontSize).toBe('var(--nc-fs-xs)');
+      expect(adviceEl.style!.lineHeight).toBe('1.4');
+      expect(adviceEl.style!.margin).toBe('4px 0 0');
+      expect(adviceEl.style!.padding).toBe('5px 9px');
+      expect(adviceEl.style!.borderRadius).toBe('5px');
+      expect(adviceEl.style!.color).toBe('var(--nc-amber-bright)');
+      expect(adviceEl.style!.background).toBe('rgba(212, 168, 83, 0.08)');
+      expect(adviceEl.style!.border).toBe('1px solid rgba(212, 168, 83, 0.28)');
+
+      // Verify referenced CSS vars exist and contrast ratio >= 4.5:1 over .nc-elite-trial-card surface
+      const css = readWorkspaceFile('src/ui/styles.css');
+      expect(css).toContain('--nc-fs-xs: 12px');
+      const amberMatch = /--nc-amber-bright:\s*(#[0-9a-fA-F]{6})/.exec(css);
+      expect(amberMatch).not.toBeNull();
+      const fgHex = amberMatch![1]!;
+      const crimsonTop: readonly [number, number, number] = [52, 24, 26];
+      const blendedBgHex = `#${[
+        Math.round(212 * 0.08 + crimsonTop[0] * 0.92),
+        Math.round(168 * 0.08 + crimsonTop[1] * 0.92),
+        Math.round(83 * 0.08 + crimsonTop[2] * 0.92),
+      ]
+        .map((c) => c.toString(16).padStart(2, '0'))
+        .join('')}`;
+      expect(contrastRatio(fgHex, blendedBgHex)).toBeGreaterThanOrEqual(4.5);
+
+      // Opening populates adviceEl and reveals it
+      const trial = makeTrial({ kind: 'ember_crucible', rewardKind: 'high_bond_sigil' });
+      modal.update(trial);
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toBe(resolveEliteTrialDecisionAdvice(trial));
+      assertCleanTrialCopy(dialog.textContent, 'open dialog');
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('mounts, updates, and destroys cleanly even when fake DOM elements omit style (style: undefined / null)', () => {
+    for (const mode of [{ omitStyle: true }, { nullStyle: true }] as const) {
+      activeDom?.restore();
+      activeDom = installFakeDom(mode);
+      const onChoose = vi.fn();
+      const trial = makeTrial({ kind: 'echo_duel', rewardKind: 'rare_relic' });
+
+      expect(() => {
+        const modal = mountEliteTrialModal(activeDom!.host as unknown as HTMLElement, { onChoose });
+        const adviceEl = activeDom!.host.findByClass('nc-elite-trial-advice')!;
+        expect(adviceEl).not.toBeNull();
+        modal.update(trial);
+        expect(adviceEl.hidden).toBe(false);
+        expect(adviceEl.textContent).toBe(resolveEliteTrialDecisionAdvice(trial));
+        modal.update(null);
+        expect(adviceEl.hidden).toBe(true);
+        expect(adviceEl.textContent).toBe('');
+        modal.destroy();
+      }).not.toThrow();
+    }
+  });
+});
+
+// =============================================================================
+// 3. Render Signature, Strictly 0 DOM Writes & Lifecycle Reset
+// =============================================================================
+
+describe('W6.3: Flat render signature, strictly 0 DOM writes & clean reset', () => {
+  it('performs strictly 0 DOM writes on unchanged update() and repeated update(null), updates advice on kind/reward change, and resets cleanly in update(null) & destroy()', () => {
+    activeDom = installFakeDom();
+    const opener = activeDom.doc.createElement('button');
+    activeDom.host.appendChild(opener);
+    opener.focus();
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    const adviceEl = activeDom.host.findByClass('nc-elite-trial-advice')!;
+    const backdrop = modal.root as unknown as FakeElement;
+
+    // 1. Repeated update(null) while already closed -> strictly 0 DOM writes
+    activeDom.host.resetWriteCounts();
+    modal.update(null);
+    modal.update(null);
+    expect(activeDom.host.sumWriteCounts()).toBe(0);
+
+    // 2. Open with iron_gauntlet / rare_relic
+    const trialA = makeTrial({ kind: 'iron_gauntlet', rewardKind: 'rare_relic' });
+    modal.update(trialA);
+    expect(modal.isOpen()).toBe(true);
+    expect(adviceEl.hidden).toBe(false);
+    expect(adviceEl.textContent).toBe(resolveEliteTrialDecisionAdvice(trialA));
+
+    // 3. Identical update(trialA) -> strictly 0 DOM writes (including guarded backdrop.hidden)
+    activeDom.host.resetWriteCounts();
+    modal.update({ ...trialA });
+    expect(activeDom.host.sumWriteCounts()).toBe(0);
+
+    // 4. Changing only rewardKind updates adviceEl & cards
+    const trialB = makeTrial({ kind: 'iron_gauntlet', rewardKind: 'high_bond_sigil' });
+    modal.update(trialB);
+    expect(adviceEl.textContent).toBe(resolveEliteTrialDecisionAdvice(trialB));
+    expect(adviceEl.textContent).not.toBe(resolveEliteTrialDecisionAdvice(trialA));
+
+    // 5. Closing via update(null) hides & clears adviceEl, hides backdrop, restores focus
+    modal.update(null);
+    expect(modal.isOpen()).toBe(false);
+    expect(backdrop.hidden).toBe(true);
+    expect(adviceEl.hidden).toBe(true);
+    expect(adviceEl.textContent).toBe('');
+    expect(activeDom.doc.activeElement).toBe(opener);
+
+    // 6. Repeated update(null) after close -> strictly 0 DOM writes
+    activeDom.host.resetWriteCounts();
+    modal.update(null);
+    modal.update(null);
+    expect(activeDom.host.sumWriteCounts()).toBe(0);
+
+    // 7. Re-open then destroy() clears & hides adviceEl and restores focus
+    modal.update(trialA);
+    expect(adviceEl.hidden).toBe(false);
+    expect(adviceEl.textContent.length).toBeGreaterThan(0);
+
+    modal.destroy();
+    expect(modal.isOpen()).toBe(false);
+    expect(backdrop.hidden).toBe(true);
+    expect(adviceEl.hidden).toBe(true);
+    expect(adviceEl.textContent).toBe('');
+    expect(activeDom.host.findByClass('nc-elite-trial-backdrop')).toBeNull();
+    expect(activeDom.doc.activeElement).toBe(opener);
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    // Idempotent destroy & post-destroy update no-op
+    modal.destroy();
+    modal.update(trialA);
+    expect(modal.isOpen()).toBe(false);
+  });
+});
+
+// =============================================================================
+// 4. Numeric, Array & Prototype Boundary Hardening
+// =============================================================================
+
+describe('W6.4: Boundary resilience (non-object trial, floor [1,99], hostility [0,999_999], enemyPreviewNames, prototype keys)', () => {
+  it('safely closes on null/undefined/array/primitive trial inputs in update() without throwing', () => {
+    activeDom = installFakeDom();
+    const opener = activeDom.doc.createElement('button');
+    activeDom.host.appendChild(opener);
+    opener.focus();
+
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+    const adviceEl = activeDom.host.findByClass('nc-elite-trial-advice')!;
+
+    try {
+      for (const badTrial of [undefined, [], ['x'], 'bad', 42, true, NaN, null]) {
+        modal.update(makeTrial());
+        expect(modal.isOpen()).toBe(true);
+
+        expect(() => modal.update(badTrial as unknown as EliteTrialModalView | null)).not.toThrow();
+        expect(modal.isOpen()).toBe(false);
+        expect(adviceEl.hidden).toBe(true);
+        expect(adviceEl.textContent).toBe('');
+        expect(activeDom.doc.activeElement).toBe(opener);
+      }
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('clamps floor to [1, 99] and floorHostility to [0, 999_999], preventing NaN/Infinity/1e+25/undefined leaks', () => {
+    activeDom = installFakeDom();
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+
+    try {
+      const dialog = activeDom.host.findByClass('nc-elite-trial-card')!;
+      const titleEl = activeDom.host.findByClass('nc-elite-trial-title')!;
+      const metaEl = activeDom.host.findByClass('nc-elite-trial-meta')!;
+
+      const floorCases: ReadonlyArray<{ readonly raw: unknown; readonly expected: number }> = [
+        { raw: NaN, expected: 1 },
+        { raw: Infinity, expected: 1 },
+        { raw: -Infinity, expected: 1 },
+        { raw: -5, expected: 1 },
+        { raw: 0, expected: 1 },
+        { raw: 1, expected: 1 },
+        { raw: 5, expected: 5 },
+        { raw: 99, expected: 99 },
+        { raw: 150, expected: 99 },
+        { raw: 1e25, expected: 99 },
+        { raw: '3', expected: 1 },
+        { raw: undefined, expected: 1 },
+      ];
+
+      for (const { raw, expected } of floorCases) {
+        modal.update(
+          makeTrial({
+            eliteTrialId: `floor_${String(raw)}`,
+            floor: raw as number,
+            floorHostility: 10,
+          }),
+        );
+        expect(titleEl.textContent, `floor=${String(raw)}`).toContain(`第 ${expected} 层`);
+        expect(metaEl.textContent, `floor=${String(raw)}`).toContain(`第 ${expected} 层`);
+        assertCleanTrialCopy(dialog.textContent, `floor=${String(raw)}`);
+      }
+
+      const hostilityCases: ReadonlyArray<{
+        readonly raw: unknown;
+        readonly expectedSuffix: string | null;
+      }> = [
+        { raw: -5, expectedSuffix: '本层敌意 0' },
+        { raw: -0, expectedSuffix: '本层敌意 0' },
+        { raw: 0, expectedSuffix: '本层敌意 0' },
+        { raw: 24, expectedSuffix: '本层敌意 24' },
+        { raw: 999_999, expectedSuffix: '本层敌意 999999' },
+        { raw: 1e25, expectedSuffix: '本层敌意 999999' },
+        { raw: NaN, expectedSuffix: null },
+        { raw: Infinity, expectedSuffix: null },
+        { raw: -Infinity, expectedSuffix: null },
+        { raw: '20', expectedSuffix: null },
+        { raw: null, expectedSuffix: null },
+        { raw: undefined, expectedSuffix: null },
+      ];
+
+      for (const { raw, expectedSuffix } of hostilityCases) {
+        modal.update(
+          makeTrial({
+            eliteTrialId: `host_${String(raw)}`,
+            floor: 2,
+            floorHostility: raw as number,
+          }),
+        );
+        if (expectedSuffix === null) {
+          expect(metaEl.textContent, `hostility=${String(raw)}`).not.toContain('本层敌意');
+        } else {
+          expect(metaEl.textContent, `hostility=${String(raw)}`).toContain(expectedSuffix);
+        }
+        assertCleanTrialCopy(dialog.textContent, `hostility=${String(raw)}`);
+      }
+    } finally {
+      modal.destroy();
+    }
+  });
+
+  it('guards enemyPreviewNames against sparse arrays, huge sparse arrays, inherited prototype slots, non-strings, and prototype-key names', () => {
+    activeDom = installFakeDom();
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: vi.fn(),
+    });
+
+    try {
+      const dialog = activeDom.host.findByClass('nc-elite-trial-card')!;
+
+      // 1. Sparse array with inherited Array.prototype[0] trap
+      const sparseWithTrap: unknown[] = new Array(4);
+      sparseWithTrap[2] = '烛烬兽';
+      Object.defineProperty(Array.prototype, 0, {
+        value: '恶意注入',
+        configurable: true,
+        writable: true,
+      });
+      try {
+        modal.update(
+          makeTrial({
+            eliteTrialId: 'sparse_trap',
+            enemyPreviewNames: sparseWithTrap as readonly string[],
+          }),
+        );
+        const strip = activeDom.host.findByClass('nc-elite-trial-enemy-strip')!;
+        expect(strip).not.toBeNull();
+        expect(strip.textContent).toBe('守阵精锐：烛烬兽');
+        expect(strip.textContent).not.toContain('恶意注入');
+      } finally {
+        Reflect.deleteProperty(Array.prototype, 0);
+      }
+
+      // 2. Huge sparse array must not hang and must omit strip cleanly when empty
+      const hugeSparse: unknown[] = new Array(10_000_000);
+      hugeSparse[1] = '苔蚀兽';
+      expect(() =>
+        modal.update(
+          makeTrial({
+            eliteTrialId: 'huge_sparse',
+            enemyPreviewNames: hugeSparse as readonly string[],
+          }),
+        ),
+      ).not.toThrow();
+      expect(activeDom.host.findByClass('nc-elite-trial-enemy-strip')!.textContent).toBe(
+        '守阵精锐：苔蚀兽',
+      );
+
+      // 3. Mixed non-strings, control chars, and prototype-key entries
+      const poisonedNames: unknown[] = [
+        null,
+        undefined,
+        NaN,
+        Infinity,
+        1e25,
+        {},
+        '   \u001f\n  ',
+        '__proto__',
+        'constructor',
+        'prototype',
+        'toString',
+        'valueOf',
+        '  碑印兽\u001e ',
+      ];
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'poisoned_names',
+          enemyPreviewNames: poisonedNames as readonly string[],
+        }),
+      );
+      const cleanStrip = activeDom.host.findByClass('nc-elite-trial-enemy-strip')!;
+      expect(cleanStrip.textContent).toBe('守阵精锐：碑印兽');
+      assertCleanTrialCopy(dialog.textContent, 'poisoned_names');
+
+      // 4. Only invalid/prototype entries -> omits enemy strip entirely
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'only_invalid_names',
+          enemyPreviewNames: [
+            '__proto__',
+            'constructor',
+            null as unknown as string,
+            123 as unknown as string,
+          ],
+        }),
+      );
+      expect(activeDom.host.findByClass('nc-elite-trial-enemy-strip')).toBeNull();
+      assertCleanTrialCopy(dialog.textContent, 'only_invalid_names');
+
+      // 5. Prototype keys on kind & rewardKind render cleanly with fallback advice
+      modal.update(
+        makeTrial({
+          eliteTrialId: 'proto_kind_reward',
+          kind: '__proto__' as unknown as EliteTrialKind,
+          rewardKind: 'constructor' as unknown as EliteTrialRewardKind,
+        }),
+      );
+      const adviceEl = activeDom.host.findByClass('nc-elite-trial-advice')!;
+      expect(adviceEl.hidden).toBe(false);
+      expect(adviceEl.textContent).toContain('双精锐');
+      expect(adviceEl.textContent).toContain('[2]');
+      assertCleanTrialCopy(dialog.textContent, 'proto_kind_reward');
+    } finally {
+      modal.destroy();
+    }
+  });
+});
+
+// =============================================================================
+// 5. Keyboard ([1]/[2]/[0]/[S]/[Esc]) & Focus-Trap Preservation
+// =============================================================================
+
+describe('W6.5: Keyboard shortcuts & focus-trap preservation with advice node mounted', () => {
+  it('preserves [1]/[2]/[0]/[S]/[Esc] shortcuts, repeat/modifier/IME/higher-dialog guards, and Tab/Arrow focus cycle strictly excluding .nc-elite-trial-advice', () => {
+    activeDom = installFakeDom({ omitHtmlElementGlobal: true });
+    const opener = activeDom.doc.createElement('button');
+    activeDom.host.appendChild(opener);
+    opener.focus();
+
+    const chosen: EliteTrialChoice[] = [];
+    const modal = mountEliteTrialModal(activeDom.host as unknown as HTMLElement, {
+      onChoose: (choice) => chosen.push(choice),
+    });
+    const downstreamSpy = vi.fn();
+    window.addEventListener('keydown', downstreamSpy, true);
+
+    try {
+      modal.update(makeTrial({ kind: 'echo_duel', rewardKind: 'high_bond_sigil' }));
+      const acceptBtn = activeDom.host.findByClass('nc-elite-trial-option--accept')!;
+      const leaveCardBtn = activeDom.host.findByClass('nc-elite-trial-option--leave')!;
+      const footerLeaveBtn = activeDom.host.findByClass('nc-elite-trial-leave-btn')!;
+      const adviceEl = activeDom.host.findByClass('nc-elite-trial-advice')!;
+
+      expect(activeDom.doc.activeElement).toBe(acceptBtn);
+      expect(adviceEl.hidden).toBe(false);
+
+      // ArrowRight cycles strictly accept -> leaveCard -> footerLeave -> accept (never adviceEl)
+      activeDom.dispatchWindowKeyDown({ code: 'ArrowRight', key: 'ArrowRight' });
+      expect(activeDom.doc.activeElement).toBe(leaveCardBtn);
+      activeDom.dispatchWindowKeyDown({ code: 'ArrowRight', key: 'ArrowRight' });
+      expect(activeDom.doc.activeElement).toBe(footerLeaveBtn);
+      activeDom.dispatchWindowKeyDown({ code: 'ArrowRight', key: 'ArrowRight' });
+      expect(activeDom.doc.activeElement).toBe(acceptBtn);
+
+      // Tab wraps footerLeave -> accept, Shift+Tab wraps accept -> footerLeave; stops propagation on all Tab
+      const nonWrap = activeDom.dispatchWindowKeyDown({ code: 'Tab', key: 'Tab', shiftKey: false });
+      expect(nonWrap.defaultPrevented).toBe(false);
+      expect(nonWrap.immediatePropagationStopped).toBe(true);
+
+      footerLeaveBtn.focus();
+      const wrapFwd = activeDom.dispatchWindowKeyDown({ code: 'Tab', key: 'Tab', shiftKey: false });
+      expect(wrapFwd.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(acceptBtn);
+
+      const wrapBack = activeDom.dispatchWindowKeyDown({ code: 'Tab', key: 'Tab', shiftKey: true });
+      expect(wrapBack.defaultPrevented).toBe(true);
+      expect(activeDom.doc.activeElement).toBe(footerLeaveBtn);
+      expect(activeDom.doc.activeElement).not.toBe(adviceEl);
+
+      // Shortcuts: [1] -> accept; [2]/[0]/[S]/[Esc] -> leave
+      activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1' });
+      activeDom.dispatchWindowKeyDown({ code: 'Digit2', key: '2' });
+      activeDom.dispatchWindowKeyDown({ code: 'Digit0', key: '0' });
+      activeDom.dispatchWindowKeyDown({ code: 'KeyS', key: 's' });
+      activeDom.dispatchWindowKeyDown({ code: 'Escape', key: 'Escape' });
+      expect(chosen).toEqual(['accept', 'leave', 'leave', 'leave', 'leave']);
+
+      // Repeat is swallowed without firing onChoose
+      chosen.length = 0;
+      activeDom.dispatchWindowKeyDown({ code: 'Digit1', key: '1', repeat: true });
+      activeDom.dispatchWindowKeyDown({ code: 'Escape', key: 'Escape', repeat: true });
+      expect(chosen).toEqual([]);
+      expect(downstreamSpy).not.toHaveBeenCalled();
+    } finally {
+      modal.destroy();
+      window.removeEventListener('keydown', downstreamSpy, true);
+    }
+  });
+});
+
+// =============================================================================
+// 6. Static Source Hygiene Redlines on src/ui/eliteTrialModal.ts
+// =============================================================================
+
+describe('W6.6: Static source hygiene on src/ui/eliteTrialModal.ts', () => {
+  it('enforces zero Math.random, zero JSON.stringify, zero innerHTML, zero viewModel, zero blur, zero pure hex, zero forbidden terms & zero slang', () => {
+    const src = readWorkspaceFile('src/ui/eliteTrialModal.ts');
+    expect(src).not.toMatch(/\bMath\.random\b/);
+    expect(src).not.toContain('JSON.stringify');
+    expect(src).not.toContain('innerHTML');
+    expect(src).not.toContain('viewModel');
+    expect(src).not.toMatch(/backdrop-filter:\s*blur/i);
+    expect(src).not.toMatch(/#(?:000000|ffffff)\b/i);
+    expect(src).not.toMatch(/#(?:000|fff)(?![0-9a-f])/i);
+    expect(src).not.toMatch(STALE_FACILITY_RE);
+    expect(src).not.toMatch(MODERN_SLANG_RE);
+    expect(src).not.toMatch(/ELITE_TRIAL_(?:KIND|REWARD)_META\[[^\]]+\]!/);
+    expect(findForbiddenTerm(src)).toBeNull();
+  });
+});

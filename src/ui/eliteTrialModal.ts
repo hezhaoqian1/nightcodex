@@ -110,6 +110,21 @@ const DEFAULT_ELITE_TRIAL_SUBTITLE =
 
 const SIG_FIELD = '\u001f';
 const SIG_RECORD = '\u001e';
+const MAX_ELITE_TRIAL_FLOOR = 99;
+const MAX_ELITE_TRIAL_HOSTILITY = 999_999;
+const MAX_ENEMY_PREVIEW_SCAN = 16;
+const MAX_ENEMY_PREVIEW_COUNT = 6;
+const UNSAFE_PREVIEW_NAME_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+]);
+
+function isTrialRecord(value: unknown): value is EliteTrialModalView {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 function isFocusableLike(value: unknown): value is FocusableLike {
   if (typeof value !== 'object' || value === null) {
@@ -136,11 +151,22 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
-function safeInt(value: number, min = 0): number {
-  if (!Number.isFinite(value)) {
+function safeInt(
+  value: unknown,
+  min = 0,
+  max = MAX_ELITE_TRIAL_HOSTILITY,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
     return min;
   }
-  return Math.max(min, Math.round(value));
+  const rounded = Math.round(value);
+  if (rounded <= min) {
+    return min;
+  }
+  if (rounded >= max) {
+    return max;
+  }
+  return rounded === 0 ? 0 : rounded;
 }
 
 function sanitizeOptionalCopy(value: unknown): string {
@@ -148,6 +174,54 @@ function sanitizeOptionalCopy(value: unknown): string {
     return '';
   }
   return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function sanitizeEnemyPreviewNames(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: string[] = [];
+  const limit = Math.min(raw.length, MAX_ENEMY_PREVIEW_SCAN);
+  for (let i = 0; i < limit && out.length < MAX_ENEMY_PREVIEW_COUNT; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(raw, i)) {
+      continue;
+    }
+    const cleaned = sanitizeOptionalCopy(raw[i]);
+    if (cleaned.length === 0 || UNSAFE_PREVIEW_NAME_KEYS.has(cleaned)) {
+      continue;
+    }
+    out.push(cleaned);
+  }
+  return out;
+}
+
+export function resolveEliteTrialDecisionAdvice(
+  trial: EliteTrialModalView | null | undefined,
+): string {
+  if (!isTrialRecord(trial)) {
+    return '';
+  }
+  const rawKind: unknown = trial.kind;
+  const isKnownKind =
+    typeof rawKind === 'string' &&
+    Object.prototype.hasOwnProperty.call(ELITE_TRIAL_KIND_META, rawKind);
+  if (!isKnownKind) {
+    return '建议：双精锐守阵厚赏且战中不可撤退，未整备妥当可按 [2] 暂离保留，稍后再战。';
+  }
+  const isHighBond = trial.rewardKind === 'high_bond_sigil';
+  if (rawKind === 'iron_gauntlet') {
+    return isHighBond
+      ? '建议：敌重盾 +6 宜破盾克制，高契 +15% 胜后回血降敌意；未备妥按 [2] 暂离。'
+      : '建议：敌重盾 +6 宜破盾克制夺稀珍遗物；未稳可按 [2] 暂离，先觅遗物或火盆回血。';
+  }
+  if (rawKind === 'ember_crucible') {
+    return isHighBond
+      ? '建议：烈攻 +10% 宜克制、[1/2/3] 换阵，高契 +15% 回血降敌意；[2] 暂离。'
+      : '建议：烈攻 +10% 宜克制与 [1/2/3] 换阵夺稀珍遗物；残血按 [2] 暂离先回血。';
+  }
+  return isHighBond
+    ? '建议：敌速充能 +2，健康首发 [1/2/3] 换阵，高契 +15% 回血降敌意；[2] 暂离。'
+    : '建议：敌速充能 +2 抢先出技，健康首发 [1/2/3] 换阵夺稀珍遗物；[2] 暂离整备。';
 }
 
 function resolveKindMeta(kind: EliteTrialKind): EliteTrialKindMeta {
@@ -176,29 +250,33 @@ function resolveRewardMeta(rewardKind: EliteTrialRewardKind): EliteTrialRewardMe
   return ELITE_TRIAL_REWARD_META.rare_relic;
 }
 
-function buildTrialSignature(trial: EliteTrialModalView): string {
-  const names = Array.isArray(trial.enemyPreviewNames) ? trial.enemyPreviewNames : [];
+function buildTrialSignature(
+  trial: EliteTrialModalView,
+  adviceText: string,
+  safeFloor: number,
+  safeHostility: number | null,
+  previewNames: readonly string[],
+): string {
   const parts: string[] = [
     sanitizeOptionalCopy(trial.eliteTrialId),
-    String(trial.floor),
+    String(safeFloor),
     sanitizeOptionalCopy(trial.kind),
     sanitizeOptionalCopy(trial.rewardKind),
     sanitizeOptionalCopy(trial.title),
     sanitizeOptionalCopy(trial.subtitle),
     sanitizeOptionalCopy(trial.tag),
     sanitizeOptionalCopy(trial.rewardBadge),
-    trial.floorHostility !== undefined && Number.isFinite(trial.floorHostility)
-      ? String(Math.round(trial.floorHostility))
-      : '',
+    safeHostility !== null ? String(safeHostility) : '',
     sanitizeOptionalCopy(trial.rewardHeadline),
     sanitizeOptionalCopy(trial.rewardDetail),
     sanitizeOptionalCopy(trial.modifierHeadline),
     sanitizeOptionalCopy(trial.modifierDetail),
-    String(names.length),
+    adviceText,
+    String(previewNames.length),
   ];
-  for (let i = 0; i < names.length; i += 1) {
-    const name = sanitizeOptionalCopy(names[i]);
-    if (name.length > 0) {
+  for (let i = 0; i < previewNames.length; i += 1) {
+    const name = previewNames[i];
+    if (name !== undefined && name.length > 0) {
       parts.push(`${SIG_RECORD}${name}`);
     }
   }
@@ -266,11 +344,24 @@ export function mountEliteTrialModal(
     DEFAULT_ELITE_TRIAL_SUBTITLE,
   );
   const metaEl = createEl('p', 'nc-elite-trial-meta nc-num', '');
+  const adviceEl = createEl('p', 'nc-elite-trial-advice', '');
+  adviceEl.hidden = true;
+  if (adviceEl.style !== undefined && adviceEl.style !== null) {
+    adviceEl.style.fontSize = 'var(--nc-fs-xs)';
+    adviceEl.style.lineHeight = '1.4';
+    adviceEl.style.margin = '4px 0 0';
+    adviceEl.style.padding = '5px 9px';
+    adviceEl.style.borderRadius = '5px';
+    adviceEl.style.color = 'var(--nc-amber-bright)';
+    adviceEl.style.background = 'rgba(212, 168, 83, 0.08)';
+    adviceEl.style.border = '1px solid rgba(212, 168, 83, 0.28)';
+  }
 
   dialog.appendChild(eyebrowEl);
   dialog.appendChild(titleEl);
   dialog.appendChild(subtitleEl);
   dialog.appendChild(metaEl);
+  dialog.appendChild(adviceEl);
 
   const optionsWrap = createEl('div', 'nc-elite-trial-options');
   dialog.appendChild(optionsWrap);
@@ -483,6 +574,7 @@ export function mountEliteTrialModal(
     trial: EliteTrialModalView,
     kindMeta: EliteTrialKindMeta,
     rewardMeta: EliteTrialRewardMeta,
+    previewNames: readonly string[],
   ): HTMLButtonElement {
     const btn = createEl('button', 'nc-elite-trial-option nc-elite-trial-option--accept');
     btn.type = 'button';
@@ -525,11 +617,6 @@ export function mountEliteTrialModal(
     downsideBox.appendChild(createEl('p', 'nc-elite-trial-modifier-headline', modifierHeadline));
     downsideBox.appendChild(createEl('p', 'nc-elite-trial-modifier-detail', modifierDetail));
 
-    const previewNames = Array.isArray(trial.enemyPreviewNames)
-      ? trial.enemyPreviewNames
-          .map((n) => sanitizeOptionalCopy(n))
-          .filter((n) => n.length > 0)
-      : [];
     if (previewNames.length > 0) {
       const enemyStrip = createEl(
         'p',
@@ -615,13 +702,22 @@ export function mountEliteTrialModal(
       return;
     }
     const wasOpen = openState;
-    if (trial === null) {
+    const validTrial = isTrialRecord(trial) ? trial : null;
+    if (validTrial === null) {
       if (openState || lastRenderSignature !== null) {
         clearOptionListeners();
         optionsWrap.replaceChildren();
       }
+      if (adviceEl.textContent !== '') {
+        adviceEl.textContent = '';
+      }
+      if (!adviceEl.hidden) {
+        adviceEl.hidden = true;
+      }
       openState = false;
-      backdrop.hidden = true;
+      if (!backdrop.hidden) {
+        backdrop.hidden = true;
+      }
       lastRenderSignature = null;
       if (wasOpen) {
         restoreFocus();
@@ -629,7 +725,20 @@ export function mountEliteTrialModal(
       return;
     }
 
-    const signature = buildTrialSignature(trial);
+    const safeFloor = Math.min(MAX_ELITE_TRIAL_FLOOR, safeInt(validTrial.floor, 1, MAX_ELITE_TRIAL_FLOOR));
+    const safeHostility =
+      typeof validTrial.floorHostility === 'number' && Number.isFinite(validTrial.floorHostility)
+        ? safeInt(validTrial.floorHostility, 0, MAX_ELITE_TRIAL_HOSTILITY)
+        : null;
+    const previewNames = sanitizeEnemyPreviewNames(validTrial.enemyPreviewNames);
+    const adviceText = resolveEliteTrialDecisionAdvice(validTrial);
+    const signature = buildTrialSignature(
+      validTrial,
+      adviceText,
+      safeFloor,
+      safeHostility,
+      previewNames,
+    );
 
     if (!wasOpen && typeof document !== 'undefined') {
       const active: unknown = document.activeElement;
@@ -637,7 +746,9 @@ export function mountEliteTrialModal(
     }
 
     openState = true;
-    backdrop.hidden = false;
+    if (backdrop.hidden) {
+      backdrop.hidden = false;
+    }
 
     if (signature === lastRenderSignature) {
       return;
@@ -648,27 +759,32 @@ export function mountEliteTrialModal(
     const prevFocusedIdx = currentOptionButtons.indexOf(activeBeforeRender as HTMLButtonElement);
     const hadFocusOnLeave = activeBeforeRender === leaveBtn;
 
-    const kindMeta = resolveKindMeta(trial.kind);
-    const rewardMeta = resolveRewardMeta(trial.rewardKind);
-    const safeFloor = safeInt(trial.floor, 1);
-    const hostilitySuffix =
-      trial.floorHostility !== undefined && Number.isFinite(trial.floorHostility)
-        ? ` · 本层敌意 ${safeInt(trial.floorHostility, 0)}`
-        : '';
+    const kindMeta = resolveKindMeta(validTrial.kind);
+    const rewardMeta = resolveRewardMeta(validTrial.rewardKind);
+    const hostilitySuffix = safeHostility !== null ? ` · 本层敌意 ${safeHostility}` : '';
 
-    const resolvedTitle = sanitizeOptionalCopy(trial.title) || kindMeta.title;
-    const resolvedSubtitle = sanitizeOptionalCopy(trial.subtitle) || DEFAULT_ELITE_TRIAL_SUBTITLE;
-    const resolvedRewardBadge = sanitizeOptionalCopy(trial.rewardBadge) || rewardMeta.label;
-    const resolvedRuleSummary = sanitizeOptionalCopy(trial.modifierHeadline) || kindMeta.shortRule;
+    const resolvedTitle = sanitizeOptionalCopy(validTrial.title) || kindMeta.title;
+    const resolvedSubtitle =
+      sanitizeOptionalCopy(validTrial.subtitle) || DEFAULT_ELITE_TRIAL_SUBTITLE;
+    const resolvedRewardBadge = sanitizeOptionalCopy(validTrial.rewardBadge) || rewardMeta.label;
+    const resolvedRuleSummary =
+      sanitizeOptionalCopy(validTrial.modifierHeadline) || kindMeta.shortRule;
 
     titleEl.textContent = `第 ${safeFloor} 层 · 精锐试炼坛（${resolvedTitle}）`;
     subtitleEl.textContent = resolvedSubtitle;
     metaEl.textContent = `第 ${safeFloor} 层 · 奖赏品阶：${resolvedRewardBadge} · 试炼法则：${resolvedRuleSummary}${hostilitySuffix}`;
+    if (adviceEl.textContent !== adviceText) {
+      adviceEl.textContent = adviceText;
+    }
+    const shouldHideAdvice = adviceText.length === 0;
+    if (adviceEl.hidden !== shouldHideAdvice) {
+      adviceEl.hidden = shouldHideAdvice;
+    }
 
     clearOptionListeners();
     optionsWrap.replaceChildren();
 
-    const acceptBtn = buildAcceptCard(trial, kindMeta, rewardMeta);
+    const acceptBtn = buildAcceptCard(validTrial, kindMeta, rewardMeta, previewNames);
     const leaveCardBtn = buildLeaveCard();
     currentOptionButtons = [acceptBtn, leaveCardBtn];
     optionsWrap.appendChild(acceptBtn);
@@ -698,6 +814,16 @@ export function mountEliteTrialModal(
     openState = false;
     lastRenderSignature = null;
     clearOptionListeners();
+    optionsWrap.replaceChildren();
+    if (adviceEl.textContent !== '') {
+      adviceEl.textContent = '';
+    }
+    if (!adviceEl.hidden) {
+      adviceEl.hidden = true;
+    }
+    if (!backdrop.hidden) {
+      backdrop.hidden = true;
+    }
     leaveBtn.removeEventListener('click', onLeaveClick);
     if (hasWindowListeners && typeof window !== 'undefined') {
       window.removeEventListener('keydown', onWindowKeyDown, true);
