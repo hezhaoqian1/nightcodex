@@ -611,6 +611,7 @@ function mapRelicModifierToEffect(mod: RelicModifier | undefined): TriggeredEffe
     };
   }
   const finiteVal = Number.isFinite(mod.value) ? mod.value : 0;
+  const multVal = Number.isFinite(mod.value) ? mod.value : 1;
   const scope = {
     ...(mod.clan !== undefined ? { clanFilter: mod.clan } : {}),
     ...(mod.element !== undefined ? { elementFilter: mod.element } : {}),
@@ -621,14 +622,14 @@ function mapRelicModifierToEffect(mod: RelicModifier | undefined): TriggeredEffe
       return {
         hook: 'on_hit',
         ...scope,
-        op: { op: 'add_damage_bp', value: toBp(mod.value - 1) },
+        op: { op: 'add_damage_bp', value: toBp(multVal - 1) },
       };
     case 'incoming_damage_mult':
       // Positive reduce_damage_taken_bp reduces incoming damage; negative increases incoming damage.
       return {
         hook: 'on_damaged',
         ...scope,
-        op: { op: 'reduce_damage_taken_bp', value: toBp(1 - mod.value) },
+        op: { op: 'reduce_damage_taken_bp', value: toBp(1 - multVal) },
       };
     case 'clan_status_bonus': {
       const statusId: StatusId = mod.statusId ?? mod.clan ?? 'corrode';
@@ -668,12 +669,12 @@ function mapRelicModifierToEffect(mod: RelicModifier | undefined): TriggeredEffe
     case 'bond_rate_bonus':
       return {
         hook: 'on_pact_calc',
-        op: { op: 'modify_pact_bp', value: toBp(mod.value) },
+        op: { op: 'modify_pact_bp', value: toBp(finiteVal) },
       };
     case 'hostility_delta':
       return {
         hook: 'on_battle_start',
-        op: { op: 'modify_hostility', delta: toInt(mod.value) },
+        op: { op: 'modify_hostility', delta: toInt(finiteVal) },
       };
     case 'start_shield':
       if (finiteVal >= 0) {
@@ -711,7 +712,7 @@ function mapRelicModifierToEffect(mod: RelicModifier | undefined): TriggeredEffe
       // v1.3 lossless max-HP modifier applied once upon relic pickup (never per-battle HP drain/heal).
       return {
         hook: 'on_floor_enter',
-        op: { op: 'modify_max_hp_bp', value: toBp(mod.value - 1) },
+        op: { op: 'modify_max_hp_bp', value: toBp(multVal - 1) },
       };
     case 'heal_between_floors':
       if (finiteVal >= 0) {
@@ -732,7 +733,7 @@ function mapRelicModifierToEffect(mod: RelicModifier | undefined): TriggeredEffe
           op: 'modify_evade_cost_bp',
           value: Math.max(
             -BP_SCALE,
-            Math.min(BP_SCALE, scaleToInt(mod.value, BP_SCALE / BASE_EVADE_COST_RATIO)),
+            Math.min(BP_SCALE, scaleToInt(finiteVal, BP_SCALE / BASE_EVADE_COST_RATIO)),
           ),
         },
       };
@@ -741,14 +742,14 @@ function mapRelicModifierToEffect(mod: RelicModifier | undefined): TriggeredEffe
       return {
         hook: 'on_turn_end',
         ...scope,
-        op: { op: 'add_damage_bp', value: toBp(mod.value) },
+        op: { op: 'add_damage_bp', value: toBp(finiteVal) },
       };
     case 'self_hp_cost_mult':
       // v1.3 lossless multiplier delta on hp_pct skill self-HP costs (e.g. 0.45 -> -5500 bp = 0.45x cost).
       return {
         hook: 'on_hit',
         ...scope,
-        op: { op: 'modify_self_hp_cost_bp', value: toBp(mod.value - 1) },
+        op: { op: 'modify_self_hp_cost_bp', value: toBp(multVal - 1) },
       };
     case 'weakness_on_break':
       if (finiteVal >= 0) {

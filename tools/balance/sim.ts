@@ -2579,24 +2579,22 @@ function simulateRunWithIndex(
   };
 }
 
-export function runBatchSimulation(
+export interface BatchSimulationAccumulator {
+  readonly count: number;
+  addRun(res: RunResult): void;
+  buildReport(): BatchReport;
+}
+
+export function createBatchSimulationAccumulator(
   dataset: CodexDataset,
-  seeds: readonly number[],
   options?: SimRunOptions,
-): BatchReport {
+): BatchSimulationAccumulator {
   assertValidDatasetObject(dataset);
   validateSimRunOptions(options);
-  if (!Array.isArray(seeds)) {
-    throw new RangeError('seeds must be an array of safe integers.');
-  }
-  const normalizedSeeds: number[] = [];
-  for (let i = 0; i < seeds.length; i += 1) {
-    normalizedSeeds.push(normalizeValidSeed(seeds[i]!, `seeds[${String(i)}]`));
-  }
   const index = getDatasetIndex(dataset);
   const effectiveMaxFloor = resolveEffectiveMaxFloor(index.datasetMaxFloor, options);
-  const seedCount = normalizedSeeds.length;
 
+  let seedCount = 0;
   let clearedCount = 0;
   let diedInFirst3Count = 0;
   let totalFloorReached = 0;
@@ -2627,10 +2625,9 @@ export function runBatchSimulation(
   const skillDmg = new Map<string, number>();
 
   const runHashes: string[] = [];
-  const batchRunOptions: SimRunOptions = { ...options, recordTrace: false };
 
-  for (const seed of normalizedSeeds) {
-    const res = simulateRunWithIndex(dataset, seed, batchRunOptions, index);
+  const addRun = (res: RunResult): void => {
+    seedCount += 1;
     runHashes.push(res.runHash);
 
     for (let floor = 1; floor <= Math.min(effectiveMaxFloor, res.floorReached); floor += 1) {
@@ -2703,213 +2700,248 @@ export function runBatchSimulation(
     for (const [skId, dmg] of Object.entries(res.skillDamageDealt)) {
       skillDmg.set(skId, (skillDmg.get(skId) ?? 0) + dmg);
     }
-  }
+  };
 
-  const safeDiv = (num: number, den: number): number => (den > 0 ? num / den : 0);
-  const clearRate = safeDiv(clearedCount, seedCount);
-  const starterOnFieldBaselineWinRate = safeDiv(totalStarterOnFieldWins, totalStarterOnFieldRuns);
-  const relicCohortClearRate = safeDiv(clearsWithRelic, runsWithRelic);
-  const floor3MortalityRate = safeDiv(diedInFirst3Count, seedCount);
-  const avgFloorReached = safeDiv(totalFloorReached, seedCount);
-  const avgTurnsPerBattle = safeDiv(totalTurns, totalCombatBattles);
-  const bondAttemptRate = safeDiv(runsWithBondAttempt, seedCount);
-  const bondSuccessRate = safeDiv(totalBondSuccesses, totalBondAttempts);
+  const buildReport = (): BatchReport => {
+    const safeDiv = (num: number, den: number): number => (den > 0 ? num / den : 0);
+    const clearRate = safeDiv(clearedCount, seedCount);
+    const starterOnFieldBaselineWinRate = safeDiv(totalStarterOnFieldWins, totalStarterOnFieldRuns);
+    const relicCohortClearRate = safeDiv(clearsWithRelic, runsWithRelic);
+    const floor3MortalityRate = safeDiv(diedInFirst3Count, seedCount);
+    const avgFloorReached = safeDiv(totalFloorReached, seedCount);
+    const avgTurnsPerBattle = safeDiv(totalTurns, totalCombatBattles);
+    const bondAttemptRate = safeDiv(runsWithBondAttempt, seedCount);
+    const bondSuccessRate = safeDiv(totalBondSuccesses, totalBondAttempts);
 
-  const floorStats: FloorReportRow[] = [];
-  for (let floor = 1; floor <= effectiveMaxFloor; floor += 1) {
-    const enteredRuns = floorEntered.get(floor) ?? 0;
-    const deathsOnFloor = floorDeaths.get(floor) ?? 0;
-    const survivedAfterFloor = Math.max(0, enteredRuns - deathsOnFloor);
-    floorStats.push({
-      floor,
-      enteredRuns,
-      deathsOnFloor,
-      floorMortalityRate: safeDiv(deathsOnFloor, enteredRuns),
-      cumulativeSurvivalRate: safeDiv(survivedAfterFloor, seedCount),
+    const floorStats: FloorReportRow[] = [];
+    for (let floor = 1; floor <= effectiveMaxFloor; floor += 1) {
+      const enteredRuns = floorEntered.get(floor) ?? 0;
+      const deathsOnFloor = floorDeaths.get(floor) ?? 0;
+      const survivedAfterFloor = Math.max(0, enteredRuns - deathsOnFloor);
+      floorStats.push({
+        floor,
+        enteredRuns,
+        deathsOnFloor,
+        floorMortalityRate: safeDiv(deathsOnFloor, enteredRuns),
+        cumulativeSurvivalRate: safeDiv(survivedAfterFloor, seedCount),
+      });
+    }
+
+    const speciesStats: SpeciesReportRow[] = dataset.species.map((sp) => {
+      const picks = speciesPicks.get(sp.id) ?? 0;
+      const wins = speciesWins.get(sp.id) ?? 0;
+      const winRate = safeDiv(wins, picks);
+      const dmg = speciesDmg.get(sp.id) ?? 0;
+      const onFieldRuns = speciesOnFieldRuns.get(sp.id) ?? 0;
+      const onFieldWins = speciesOnFieldWins.get(sp.id) ?? 0;
+      const onFieldWinRate = safeDiv(onFieldWins, onFieldRuns);
+      const totalActiveTurns = speciesActiveTurnTotal.get(sp.id) ?? 0;
+      return {
+        id: sp.id,
+        name: sp.name,
+        clan: sp.clan,
+        rarity: sp.rarity,
+        picks,
+        pickRate: safeDiv(picks, seedCount),
+        wins,
+        winRate,
+        winRateDelta: picks > 0 ? winRate - clearRate : 0,
+        onFieldRuns,
+        onFieldRate: safeDiv(onFieldRuns, seedCount),
+        onFieldWins,
+        onFieldWinRate,
+        onFieldWinContrib: onFieldRuns > 0 ? onFieldWinRate - starterOnFieldBaselineWinRate : 0,
+        avgOnFieldTurns: safeDiv(totalActiveTurns, onFieldRuns),
+        avgDamageDealt: safeDiv(dmg, picks),
+      };
     });
-  }
 
-  const speciesStats: SpeciesReportRow[] = dataset.species.map((sp) => {
-    const picks = speciesPicks.get(sp.id) ?? 0;
-    const wins = speciesWins.get(sp.id) ?? 0;
-    const winRate = safeDiv(wins, picks);
-    const dmg = speciesDmg.get(sp.id) ?? 0;
-    const onFieldRuns = speciesOnFieldRuns.get(sp.id) ?? 0;
-    const onFieldWins = speciesOnFieldWins.get(sp.id) ?? 0;
-    const onFieldWinRate = safeDiv(onFieldWins, onFieldRuns);
-    const totalActiveTurns = speciesActiveTurnTotal.get(sp.id) ?? 0;
-    return {
-      id: sp.id,
-      name: sp.name,
-      clan: sp.clan,
-      rarity: sp.rarity,
-      picks,
-      pickRate: safeDiv(picks, seedCount),
-      wins,
-      winRate,
-      winRateDelta: picks > 0 ? winRate - clearRate : 0,
-      onFieldRuns,
-      onFieldRate: safeDiv(onFieldRuns, seedCount),
-      onFieldWins,
-      onFieldWinRate,
-      onFieldWinContrib: onFieldRuns > 0 ? onFieldWinRate - starterOnFieldBaselineWinRate : 0,
-      avgOnFieldTurns: safeDiv(totalActiveTurns, onFieldRuns),
-      avgDamageDealt: safeDiv(dmg, picks),
-    };
-  });
+    const rawRelics = dataset.relics.map((r) => {
+      const picks = relicPicks.get(r.id) ?? 0;
+      const wins = relicWins.get(r.id) ?? 0;
+      const winRate = safeDiv(wins, picks);
+      return {
+        id: r.id,
+        name: r.name,
+        category: r.category,
+        picks,
+        pickRate: safeDiv(picks, seedCount),
+        wins,
+        winRate,
+        winRateDelta: picks > 0 ? winRate - relicCohortClearRate : 0,
+      };
+    });
 
-  const rawRelics = dataset.relics.map((r) => {
-    const picks = relicPicks.get(r.id) ?? 0;
-    const wins = relicWins.get(r.id) ?? 0;
-    const winRate = safeDiv(wins, picks);
-    return {
-      id: r.id,
-      name: r.name,
-      category: r.category,
-      picks,
-      pickRate: safeDiv(picks, seedCount),
-      wins,
-      winRate,
-      winRateDelta: picks > 0 ? winRate - relicCohortClearRate : 0,
-    };
-  });
+    const pickedDeltas = rawRelics
+      .filter((r) => r.picks > 0)
+      .map((r) => r.winRateDelta)
+      .sort((a, b) => a - b);
 
-  const pickedDeltas = rawRelics
-    .filter((r) => r.picks > 0)
-    .map((r) => r.winRateDelta)
-    .sort((a, b) => a - b);
+    const relicStats: RelicReportRow[] = rawRelics.map((r) => {
+      let percentile = 0;
+      if (r.picks > 0 && pickedDeltas.length > 0) {
+        const belowOrEqual = pickedDeltas.filter((d) => d <= r.winRateDelta).length;
+        percentile = Math.round((belowOrEqual / pickedDeltas.length) * 100);
+      }
+      return {
+        ...r,
+        percentile,
+      };
+    });
 
-  const relicStats: RelicReportRow[] = rawRelics.map((r) => {
-    let percentile = 0;
-    if (r.picks > 0 && pickedDeltas.length > 0) {
-      const belowOrEqual = pickedDeltas.filter((d) => d <= r.winRateDelta).length;
-      percentile = Math.round((belowOrEqual / pickedDeltas.length) * 100);
-    }
-    return {
-      ...r,
-      percentile,
-    };
-  });
+    const skillStats: SkillReportRow[] = dataset.skills.map((sk) => {
+      const useCount = skillUses.get(sk.id) ?? 0;
+      const dmg = skillDmg.get(sk.id) ?? 0;
+      return {
+        id: sk.id,
+        name: sk.name,
+        clan: sk.clan,
+        useCount,
+        avgDamage: safeDiv(dmg, useCount),
+      };
+    });
 
-  const skillStats: SkillReportRow[] = dataset.skills.map((sk) => {
-    const useCount = skillUses.get(sk.id) ?? 0;
-    const dmg = skillDmg.get(sk.id) ?? 0;
-    return {
-      id: sk.id,
-      name: sk.name,
-      clan: sk.clan,
-      useCount,
-      avgDamage: safeDiv(dmg, useCount),
-    };
-  });
+    const bottomSpecies: readonly SpeciesReportRow[] = [...speciesStats]
+      .sort((a, b) => {
+        if (a.winRateDelta !== b.winRateDelta) {
+          return a.winRateDelta - b.winRateDelta;
+        }
+        if (a.onFieldWinContrib !== b.onFieldWinContrib) {
+          return a.onFieldWinContrib - b.onFieldWinContrib;
+        }
+        if (a.pickRate !== b.pickRate) {
+          return a.pickRate - b.pickRate;
+        }
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      })
+      .slice(0, 3);
 
-  const bottomSpecies: readonly SpeciesReportRow[] = [...speciesStats]
-    .sort((a, b) => {
-      if (a.winRateDelta !== b.winRateDelta) {
-        return a.winRateDelta - b.winRateDelta;
-      }
-      if (a.onFieldWinContrib !== b.onFieldWinContrib) {
-        return a.onFieldWinContrib - b.onFieldWinContrib;
-      }
-      if (a.pickRate !== b.pickRate) {
-        return a.pickRate - b.pickRate;
-      }
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    })
-    .slice(0, 3);
+    const bottomRelics: readonly RelicReportRow[] = [...relicStats]
+      .sort((a, b) => {
+        if (a.winRateDelta !== b.winRateDelta) {
+          return a.winRateDelta - b.winRateDelta;
+        }
+        if (a.pickRate !== b.pickRate) {
+          return a.pickRate - b.pickRate;
+        }
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      })
+      .slice(0, 3);
 
-  const bottomRelics: readonly RelicReportRow[] = [...relicStats]
-    .sort((a, b) => {
-      if (a.winRateDelta !== b.winRateDelta) {
-        return a.winRateDelta - b.winRateDelta;
+    const flags: BalanceFlag[] = [];
+    if (seedCount >= 50) {
+      for (const sp of speciesStats) {
+        if (sp.picks === 0) {
+          flags.push({
+            kind: 'unused_species',
+            targetId: sp.id,
+            message: `Species ${sp.name} (${sp.id}) was never picked across ${seedCount} runs.`,
+          });
+        } else if (sp.winRate - clearRate > 0.18) {
+          flags.push({
+            kind: 'dominant_species',
+            targetId: sp.id,
+            message: `Species ${sp.name} (${sp.id}) winRate ${(sp.winRate * 100).toFixed(1)}% exceeds baseline by >18pp.`,
+          });
+        }
+        if (seedCount >= 200 && sp.picks >= 20 && sp.winRateDelta < -0.06) {
+          flags.push({
+            kind: 'weak_species',
+            targetId: sp.id,
+            message: `Species ${sp.name} (${sp.id}) starter winRateDelta ${signedPp(sp.winRateDelta)} (${sp.picks} picks, on-field ${signedPp(sp.onFieldWinContrib)} across ${sp.onFieldRuns} runs) is >6pp below baseline.`,
+          });
+        }
       }
-      if (a.pickRate !== b.pickRate) {
-        return a.pickRate - b.pickRate;
+      for (const r of relicStats) {
+        if (r.picks === 0) {
+          flags.push({
+            kind: 'unused_relic',
+            targetId: r.id,
+            message: `Relic ${r.name} (${r.id}) was never acquired across ${seedCount} runs.`,
+          });
+        } else if (r.winRateDelta > 0.15) {
+          flags.push({
+            kind: 'dominant_relic',
+            targetId: r.id,
+            message: `Relic ${r.name} (${r.id}) winRateDelta +${(r.winRateDelta * 100).toFixed(1)}pp is potentially over-tuned.`,
+          });
+        }
+        if (seedCount >= 200 && r.picks >= 20 && r.winRateDelta < -0.08) {
+          flags.push({
+            kind: 'weak_relic',
+            targetId: r.id,
+            message: `Relic ${r.name} (${r.id}) winRateDelta ${(r.winRateDelta * 100).toFixed(1)}pp (${r.picks} picks) is >8pp below baseline.`,
+          });
+        }
       }
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    })
-    .slice(0, 3);
-
-  const flags: BalanceFlag[] = [];
-  if (seedCount >= 50) {
-    for (const sp of speciesStats) {
-      if (sp.picks === 0) {
-        flags.push({
-          kind: 'unused_species',
-          targetId: sp.id,
-          message: `Species ${sp.name} (${sp.id}) was never picked across ${seedCount} runs.`,
-        });
-      } else if (sp.winRate - clearRate > 0.18) {
-        flags.push({
-          kind: 'dominant_species',
-          targetId: sp.id,
-          message: `Species ${sp.name} (${sp.id}) winRate ${(sp.winRate * 100).toFixed(1)}% exceeds baseline by >18pp.`,
-        });
-      }
-      if (seedCount >= 200 && sp.picks >= 20 && sp.winRateDelta < -0.06) {
-        flags.push({
-          kind: 'weak_species',
-          targetId: sp.id,
-          message: `Species ${sp.name} (${sp.id}) starter winRateDelta ${signedPp(sp.winRateDelta)} (${sp.picks} picks, on-field ${signedPp(sp.onFieldWinContrib)} across ${sp.onFieldRuns} runs) is >6pp below baseline.`,
-        });
-      }
-    }
-    for (const r of relicStats) {
-      if (r.picks === 0) {
-        flags.push({
-          kind: 'unused_relic',
-          targetId: r.id,
-          message: `Relic ${r.name} (${r.id}) was never acquired across ${seedCount} runs.`,
-        });
-      } else if (r.winRateDelta > 0.15) {
-        flags.push({
-          kind: 'dominant_relic',
-          targetId: r.id,
-          message: `Relic ${r.name} (${r.id}) winRateDelta +${(r.winRateDelta * 100).toFixed(1)}pp is potentially over-tuned.`,
-        });
-      }
-      if (seedCount >= 200 && r.picks >= 20 && r.winRateDelta < -0.08) {
-        flags.push({
-          kind: 'weak_relic',
-          targetId: r.id,
-          message: `Relic ${r.name} (${r.id}) winRateDelta ${(r.winRateDelta * 100).toFixed(1)}pp (${r.picks} picks) is >8pp below baseline.`,
-        });
+      for (const sk of skillStats) {
+        if (sk.useCount === 0) {
+          flags.push({
+            kind: 'unused_skill',
+            targetId: sk.id,
+            message: `Skill ${sk.name} (${sk.id}) was never triggered across ${seedCount} runs.`,
+          });
+        }
       }
     }
-    for (const sk of skillStats) {
-      if (sk.useCount === 0) {
-        flags.push({
-          kind: 'unused_skill',
-          targetId: sk.id,
-          message: `Skill ${sk.name} (${sk.id}) was never triggered across ${seedCount} runs.`,
-        });
-      }
-    }
-  }
 
-  const resultHash = fnv1aHash(
-    `${seedCount}|${effectiveMaxFloor}|${clearRate.toFixed(6)}|${floor3MortalityRate.toFixed(6)}|${runHashes.join(',')}`,
-  );
+    const resultHash = fnv1aHash(
+      `${seedCount}|${effectiveMaxFloor}|${clearRate.toFixed(6)}|${floor3MortalityRate.toFixed(6)}|${runHashes.join(',')}`,
+    );
+
+    return {
+      seedCount,
+      maxFloor: effectiveMaxFloor,
+      resultHash,
+      floor3MortalityRate,
+      clearRate,
+      starterOnFieldBaselineWinRate,
+      avgFloorReached,
+      avgTurnsPerBattle,
+      bondAttemptRate,
+      bondSuccessRate,
+      floorStats,
+      speciesStats,
+      relicStats,
+      skillStats,
+      bottomSpecies,
+      bottomRelics,
+      flags,
+    };
+  };
 
   return {
-    seedCount,
-    maxFloor: effectiveMaxFloor,
-    resultHash,
-    floor3MortalityRate,
-    clearRate,
-    starterOnFieldBaselineWinRate,
-    avgFloorReached,
-    avgTurnsPerBattle,
-    bondAttemptRate,
-    bondSuccessRate,
-    floorStats,
-    speciesStats,
-    relicStats,
-    skillStats,
-    bottomSpecies,
-    bottomRelics,
-    flags,
+    get count() {
+      return seedCount;
+    },
+    addRun,
+    buildReport,
   };
+}
+
+export function runBatchSimulation(
+  dataset: CodexDataset,
+  seeds: readonly number[],
+  options?: SimRunOptions,
+): BatchReport {
+  assertValidDatasetObject(dataset);
+  validateSimRunOptions(options);
+  if (!Array.isArray(seeds)) {
+    throw new RangeError('seeds must be an array of safe integers.');
+  }
+  const normalizedSeeds: number[] = [];
+  for (let i = 0; i < seeds.length; i += 1) {
+    normalizedSeeds.push(normalizeValidSeed(seeds[i]!, `seeds[${String(i)}]`));
+  }
+  const index = getDatasetIndex(dataset);
+  const acc = createBatchSimulationAccumulator(dataset, options);
+  const batchRunOptions: SimRunOptions = { ...options, recordTrace: false };
+
+  for (const seed of normalizedSeeds) {
+    acc.addRun(simulateRunWithIndex(dataset, seed, batchRunOptions, index));
+  }
+
+  return acc.buildReport();
 }
 
 function pct(v: number): string {
@@ -3486,22 +3518,39 @@ export function runStandaloneBattleTrace(
           actionRejectedReason = 'member_already_active';
           break;
         }
+        const outgoing = ctx.playerSquad[ctx.activePlayerIndex];
+        if (outgoing === undefined || !isAlive(outgoing)) {
+          actionRejectedReason = 'no_active_creature';
+          break;
+        }
         const incoming = ctx.playerSquad[targetIdx];
         if (incoming === undefined || !isAlive(incoming)) {
           actionRejectedReason = 'member_fainted';
           break;
         }
-        const outgoing = ctx.playerSquad[ctx.activePlayerIndex];
-        if (outgoing !== undefined) {
-          dischargeEcho(ctx, outgoing, 0);
+        const { faster, slower } = splitEnemiesBySpd(effectiveSpd(outgoing));
+        slowerEnemies = slower;
+        if (faster.length > 0) {
+          runEnemyList(faster);
         }
-        ctx.activePlayerIndex = targetIdx;
-        for (const [idx, member] of ctx.playerSquad.entries()) {
-          member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
-        }
-        triggerPassiveSkills(ctx, incoming, 'on_enter', ctx.enemies.find(isAlive), 0);
-        slowerEnemies = ctx.enemies.filter(isAlive);
         actionConsumedTurn = true;
+        if (isAlive(outgoing) && isAlive(incoming) && resolvePhase() === 'battle') {
+          dischargeEcho(ctx, outgoing, 0);
+          if (isAlive(incoming)) {
+            ctx.activePlayerIndex = targetIdx;
+            for (const [idx, member] of ctx.playerSquad.entries()) {
+              member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
+            }
+            if (ctx.enemies.some(isAlive)) {
+              triggerPassiveSkills(ctx, incoming, 'on_enter', ctx.enemies.find(isAlive), 0);
+            }
+          }
+        } else if (!isAlive(outgoing) && resolvePhase() === 'battle') {
+          getActivePlayer(ctx);
+          for (const [idx, member] of ctx.playerSquad.entries()) {
+            member.row = idx === ctx.activePlayerIndex ? 'front' : 'back';
+          }
+        }
         break;
       }
 
