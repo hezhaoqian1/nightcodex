@@ -4554,6 +4554,22 @@ function normalizeMetaProgressCodexForPack(
   };
 }
 
+function safeZeroCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (canvas == null) {
+    return;
+  }
+  try {
+    canvas.width = 0;
+  } catch {
+    // Ignore restricted/detached canvas proxies that throw when zeroing width.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Ignore restricted/detached canvas proxies that throw when zeroing height.
+  }
+}
+
 export class ExploreScene extends Phaser.Scene {
   private readonly uiContainerOption: HTMLElement | undefined;
   private readonly previewScenario: PreviewScenario | null;
@@ -6435,6 +6451,17 @@ export class ExploreScene extends Phaser.Scene {
       this.prewarmedStageCreatureKeys.clear();
     }
     this.prewarmedStageCreatureCtx = null;
+    safeZeroCanvas(this.battleSpotlightCanvas);
+    this.battleSpotlightCanvas = null;
+    safeZeroCanvas(this.battleBackdropCanvas);
+    this.battleBackdropCanvas = null;
+    this.battleBackdropKey = '';
+    this.battleBackdropDungeonRef = null;
+    this.battleBackdropSecretRoomsRef = undefined;
+    this.battleBackdropSeed = '';
+    this.battleBackdropWidth = 0;
+    this.battleBackdropHeight = 0;
+    this.battleBackdropSecretBits = 0;
     this.battleSurfacePrewarmAttempted = false;
     this.lastFlushedBattleCombatantSig = '';
     if (this.stageCtx != null) {
@@ -7487,6 +7514,9 @@ export class ExploreScene extends Phaser.Scene {
     this.redrawStage();
     if (deferExploreSynergyAfterCreate) {
       this.pendingExploreSynergyHudMeasure = true;
+      if (this.pendingGpuWarmupStage <= 0) {
+        this.stageDirty = true;
+      }
     }
   }
 
@@ -7502,15 +7532,22 @@ export class ExploreScene extends Phaser.Scene {
       return this.battleSpotlightCanvas;
     }
     const canvas = this.battleSpotlightCanvas ?? document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    try {
+      canvas.width = width;
+      canvas.height = height;
+    } catch (err) {
+      safeZeroCanvas(canvas);
+      if (this.battleSpotlightCanvas === canvas) {
+        this.battleSpotlightCanvas = null;
+      }
+      throw err;
+    }
     let sCtx: CanvasRenderingContext2D | null = null;
     if (typeof canvas.getContext === 'function') {
       try {
         sCtx = canvas.getContext('2d') ?? null;
       } catch (err) {
-        canvas.width = 0;
-        canvas.height = 0;
+        safeZeroCanvas(canvas);
         if (this.battleSpotlightCanvas === canvas) {
           this.battleSpotlightCanvas = null;
         }
@@ -7518,8 +7555,7 @@ export class ExploreScene extends Phaser.Scene {
       }
     }
     if (sCtx === null) {
-      canvas.width = 0;
-      canvas.height = 0;
+      safeZeroCanvas(canvas);
       if (this.battleSpotlightCanvas === canvas) {
         this.battleSpotlightCanvas = null;
       }
@@ -7539,8 +7575,7 @@ export class ExploreScene extends Phaser.Scene {
       sCtx.fillStyle = spotlight;
       sCtx.fillRect(0, 0, width, height);
     } catch (err) {
-      canvas.width = 0;
-      canvas.height = 0;
+      safeZeroCanvas(canvas);
       if (this.battleSpotlightCanvas === canvas) {
         this.battleSpotlightCanvas = null;
       }
@@ -7795,7 +7830,9 @@ export class ExploreScene extends Phaser.Scene {
     }
     let ok = true;
     try {
-      this.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height);
+      if (this.ensureBattleSpotlightCanvas(VIEWPORT.width, VIEWPORT.height) === null) {
+        ok = false;
+      }
     } catch {
       ok = false;
     }
@@ -7810,6 +7847,10 @@ export class ExploreScene extends Phaser.Scene {
         backdrop.width = VIEWPORT.width;
         backdrop.height = VIEWPORT.height;
       } catch {
+        safeZeroCanvas(backdrop);
+        if (backdrop !== null && this.battleBackdropCanvas === backdrop) {
+          this.battleBackdropCanvas = null;
+        }
         backdrop = null;
         ok = false;
       }
@@ -7829,19 +7870,18 @@ export class ExploreScene extends Phaser.Scene {
             bCtx.fillRect(0, 0, 1, 1);
             this.battleBackdropCanvas = backdrop;
           } catch {
-            backdrop.width = 0;
-            backdrop.height = 0;
+            safeZeroCanvas(backdrop);
             if (this.battleBackdropCanvas === backdrop) {
               this.battleBackdropCanvas = null;
             }
             ok = false;
           }
         } else {
-          backdrop.width = 0;
-          backdrop.height = 0;
+          safeZeroCanvas(backdrop);
           if (this.battleBackdropCanvas === backdrop) {
             this.battleBackdropCanvas = null;
           }
+          ok = false;
         }
       }
       this.battleBackdropKey = '';
@@ -7889,13 +7929,18 @@ export class ExploreScene extends Phaser.Scene {
       this.releaseGpuWarmupCanvas();
     }
     const warmCanvas = document.createElement('canvas');
-    warmCanvas.width = warmW;
-    warmCanvas.height = warmH;
-    const wCtx =
-      typeof warmCanvas.getContext === 'function' ? (warmCanvas.getContext('2d') ?? null) : null;
+    let wCtx: CanvasRenderingContext2D | null = null;
+    try {
+      warmCanvas.width = warmW;
+      warmCanvas.height = warmH;
+      wCtx =
+        typeof warmCanvas.getContext === 'function' ? (warmCanvas.getContext('2d') ?? null) : null;
+    } catch (err) {
+      safeZeroCanvas(warmCanvas);
+      throw err;
+    }
     if (wCtx === null) {
-      warmCanvas.width = 0;
-      warmCanvas.height = 0;
+      safeZeroCanvas(warmCanvas);
       return null;
     }
     this.gpuWarmupCanvas = warmCanvas;
@@ -7932,6 +7977,16 @@ export class ExploreScene extends Phaser.Scene {
     }
   }
 
+  private abortGpuWarmup(): void {
+    this.releaseGpuWarmupCanvas();
+    this.fontAtlasPrewarmed = true;
+    this.pendingGpuWarmupStage = 0;
+    this.gpuWarmupReleaseFrames = 0;
+    if (this.pendingExploreSynergyHudMeasure) {
+      this.stageDirty = true;
+    }
+  }
+
   private runGpuWarmupStage(stage: number): boolean {
     if (stage === 1) {
       try {
@@ -7957,18 +8012,12 @@ export class ExploreScene extends Phaser.Scene {
           }
         }
         if (!surfaceOk) {
-          this.releaseGpuWarmupCanvas();
-          this.fontAtlasPrewarmed = true;
-          this.pendingGpuWarmupStage = 0;
-          this.gpuWarmupReleaseFrames = 0;
+          this.abortGpuWarmup();
           return false;
         }
         return true;
       } catch {
-        this.releaseGpuWarmupCanvas();
-        this.fontAtlasPrewarmed = true;
-        this.pendingGpuWarmupStage = 0;
-        this.gpuWarmupReleaseFrames = 0;
+        this.abortGpuWarmup();
         return false;
       }
     }
@@ -7982,10 +8031,7 @@ export class ExploreScene extends Phaser.Scene {
 
       wCtx = this.ensureGpuWarmupCanvasAndContext();
       if (wCtx === null) {
-        this.releaseGpuWarmupCanvas();
-        this.fontAtlasPrewarmed = true;
-        this.pendingGpuWarmupStage = 0;
-        this.gpuWarmupReleaseFrames = 0;
+        this.abortGpuWarmup();
         return false;
       }
 
@@ -8350,10 +8396,7 @@ export class ExploreScene extends Phaser.Scene {
       if (wCtx !== null) {
         this.releaseCachedTextMetricsForCtx(wCtx);
       }
-      this.releaseGpuWarmupCanvas();
-      this.fontAtlasPrewarmed = true;
-      this.pendingGpuWarmupStage = 0;
-      this.gpuWarmupReleaseFrames = 0;
+      this.abortGpuWarmup();
       return false;
     } finally {
       if (wCtx !== null) {
@@ -8387,10 +8430,16 @@ export class ExploreScene extends Phaser.Scene {
     const stage = Math.floor(rawStage);
     if (stage <= 0 || stage > GPU_WARMUP_TOTAL_STAGES) {
       this.pendingGpuWarmupStage = 0;
+      if (this.pendingExploreSynergyHudMeasure) {
+        this.stageDirty = true;
+      }
       return false;
     }
     if (this.fontAtlasPrewarmed) {
       this.pendingGpuWarmupStage = 0;
+      if (this.pendingExploreSynergyHudMeasure) {
+        this.stageDirty = true;
+      }
       return false;
     }
     const ok = this.runGpuWarmupStage(stage);
@@ -10627,8 +10676,7 @@ export class ExploreScene extends Phaser.Scene {
     lastResolvedBattleUnits = null;
     this.clearTransientFloorAndBattleRefs();
     for (const badgeCanvas of this.railSpriteCache.values()) {
-      badgeCanvas.width = 0;
-      badgeCanvas.height = 0;
+      safeZeroCanvas(badgeCanvas);
     }
     this.railSpriteCache.clear();
     this.prewarmedFloorTag = '';
@@ -18011,8 +18059,7 @@ export class ExploreScene extends Phaser.Scene {
       this.battleBackdropSecretRoomsRef = secretRooms;
       this.battleBackdropSecretBits = secretBits;
     } else {
-      cache.width = 0;
-      cache.height = 0;
+      safeZeroCanvas(cache);
       if (this.battleBackdropCanvas === cache) {
         this.battleBackdropCanvas = null;
       }
@@ -19534,16 +19581,14 @@ export class ExploreScene extends Phaser.Scene {
       this.releaseCachedTextMetricsForCtx(warmCtx);
       releaseCreatureContextCache(warmCtx);
     }
-    this.gpuWarmupCanvas.width = 0;
-    this.gpuWarmupCanvas.height = 0;
+    safeZeroCanvas(this.gpuWarmupCanvas);
     this.gpuWarmupCanvas = null;
     this.gpuWarmupReleaseFrames = 0;
   }
 
   private releaseSettlementBackdropCanvas(): void {
     if (this.settlementBackdropCanvas != null) {
-      this.settlementBackdropCanvas.width = 0;
-      this.settlementBackdropCanvas.height = 0;
+      safeZeroCanvas(this.settlementBackdropCanvas);
       this.settlementBackdropCanvas = null;
     }
     this.settlementBackdropKey = '';
@@ -21128,8 +21173,7 @@ export class ExploreScene extends Phaser.Scene {
     this.chasingTrails.clear();
     this.pactedEncounterIds.clear();
     for (const badgeCanvas of this.railSpriteCache.values()) {
-      badgeCanvas.width = 0;
-      badgeCanvas.height = 0;
+      safeZeroCanvas(badgeCanvas);
     }
     this.railSpriteCache.clear();
     this.playerGlideFrom = null;
@@ -21152,19 +21196,17 @@ export class ExploreScene extends Phaser.Scene {
     this.hasManualTargetSelection = false;
     this.clearBattleStageHover(false);
     this.backAllyHitTargetsScratch.length = 0;
-    if (this.battleBackdropCanvas !== null) {
-      this.battleBackdropCanvas.width = 0;
-      this.battleBackdropCanvas.height = 0;
-      this.battleBackdropCanvas = null;
-    }
+    safeZeroCanvas(this.battleBackdropCanvas);
+    this.battleBackdropCanvas = null;
     this.battleBackdropKey = '';
     this.battleBackdropDungeonRef = null;
     this.battleBackdropSecretRoomsRef = undefined;
-    if (this.battleSpotlightCanvas !== null) {
-      this.battleSpotlightCanvas.width = 0;
-      this.battleSpotlightCanvas.height = 0;
-      this.battleSpotlightCanvas = null;
-    }
+    this.battleBackdropSeed = '';
+    this.battleBackdropWidth = 0;
+    this.battleBackdropHeight = 0;
+    this.battleBackdropSecretBits = 0;
+    safeZeroCanvas(this.battleSpotlightCanvas);
+    this.battleSpotlightCanvas = null;
     this.releaseGpuWarmupCanvas();
     this.prewarmedFloorTag = '';
     this.fontAtlasPrewarmed = false;
