@@ -1767,6 +1767,9 @@ function updatePartySlot(
             : 'nc-affix-chip nc-affix-chip--more nc-num',
           `+${extraCount}词`,
         );
+        if (hasHiddenCursed) {
+          moreChip.dataset.cursedGlyph = '▼';
+        }
         moreChip.title = fullTooltip;
         moreChip.setAttribute(
           'aria-label',
@@ -3925,6 +3928,10 @@ export function mountHud(
   popDownsideRow.appendChild(popDownsideTag);
   popDownsideRow.appendChild(popDownsideDesc);
 
+  const popDownsideLedgerList = createEl('ul', 'nc-downside-ledger-list');
+  popDownsideLedgerList.setAttribute('aria-label', '累计遗物代价明细');
+  popDownsideLedgerList.hidden = true;
+
   const popFoot = createEl('div', 'nc-relic-pop-foot nc-num');
   const popChargeInfo = createEl('span');
   const popStateInfo = createEl('span');
@@ -3934,6 +3941,7 @@ export function mountHud(
   relicPopover.appendChild(popHead);
   relicPopover.appendChild(popUpsideRow);
   relicPopover.appendChild(popDownsideRow);
+  relicPopover.appendChild(popDownsideLedgerList);
   relicPopover.appendChild(popFoot);
 
   relicPanel.appendChild(relicPopover);
@@ -4046,6 +4054,10 @@ export function mountHud(
       popName.textContent = relic.name;
       popCat.textContent = getSafeRelicCategoryLabel(relic.category);
       popUpsideRow.hidden = false;
+      popDownsideRow.hidden = false;
+      popDownsideLedgerList.replaceChildren();
+      popDownsideLedgerList.hidden = true;
+      relicPopover.classList.remove('nc-relic-popover--downside-ledger');
       popUpsideTag.textContent = '▲ 增益';
       popUpsideDesc.textContent = relic.upside;
       popDownsideTag.textContent = '▼ 代价';
@@ -4087,6 +4099,10 @@ export function mountHud(
       popName.textContent = `${isTier2 ? '❖ ' : '✦ '}${synergy.label}共鸣（${safeCount}件）`;
       popCat.textContent = isTier2 ? '3件 · 极鸣' : '2件 · 共鸣';
       popUpsideRow.hidden = false;
+      popDownsideRow.hidden = false;
+      popDownsideLedgerList.replaceChildren();
+      popDownsideLedgerList.hidden = true;
+      relicPopover.classList.remove('nc-relic-popover--downside-ledger');
       popUpsideTag.textContent = '▲ 生效加成';
       popUpsideDesc.textContent =
         typeof synergy.activeBonusSummary === 'string' && synergy.activeBonusSummary.trim().length > 0
@@ -4119,10 +4135,23 @@ export function mountHud(
       popName.textContent = '▼ 遗物代价总览';
       popCat.textContent = `生效 ${count} 项`;
       popUpsideRow.hidden = true;
+      popDownsideRow.hidden = true;
+      popDownsideLedgerList.hidden = false;
+      relicPopover.classList.add('nc-relic-popover--downside-ledger');
+      const ledgerItems: HTMLLIElement[] = [];
+      const summaryParts: string[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const activeRelic = currentActiveDownsides[i]!;
+        const downsideText = activeRelic.downside.trim();
+        summaryParts.push(`「${activeRelic.name}」${downsideText}`);
+        const row = createEl('li', 'nc-downside-ledger-item');
+        row.appendChild(createEl('span', 'nc-downside-ledger-name', `「${activeRelic.name}」`));
+        row.appendChild(createEl('span', 'nc-downside-ledger-desc', downsideText));
+        ledgerItems.push(row);
+      }
+      popDownsideLedgerList.replaceChildren(...ledgerItems);
       popDownsideTag.textContent = '▼ 累计代价';
-      popDownsideDesc.textContent = currentActiveDownsides
-        .map((r) => `「${r.name}」${r.downside.trim()}`)
-        .join('；');
+      popDownsideDesc.textContent = summaryParts.join('；');
       popChargeInfo.textContent = `已生效双刃遗物：${count} 件`;
       popStateInfo.textContent = '按 [Esc] 或点击别处关闭';
       if (inspectedSkillSlot !== null) {
@@ -4141,6 +4170,10 @@ export function mountHud(
     }
 
     popUpsideRow.hidden = false;
+    popDownsideRow.hidden = false;
+    popDownsideLedgerList.replaceChildren();
+    popDownsideLedgerList.hidden = true;
+    relicPopover.classList.remove('nc-relic-popover--downside-ledger');
     relicPopover.hidden = true;
     root.classList.remove('nc-hud--relic-open');
     lastRenderedRelicPopoverId = null;
@@ -5347,6 +5380,7 @@ export function mountHud(
             wrap.title = '';
             btn.hidden = true;
             btn.disabled = true;
+            btn.classList.remove('nc-battle-action-btn--structured');
             btn.textContent = '';
             btn.title = '';
             btn.removeAttribute('aria-description');
@@ -5392,30 +5426,53 @@ export function mountHud(
           lastSkillSlotKeys[i] = nextSlotKey;
           wrap.hidden = false;
           btn.hidden = false;
-          btn.textContent =
-            crossEl !== null
-              ? `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}`
-              : `[${keyLabel}] ${nameLabel}${backSuffix}${costSuffix}${blocked ? ' ✕' : ''}`;
           btn.disabled = blocked;
           if (skillEl !== undefined) {
             btn.dataset.skillElement = skillEl;
           } else {
             delete btn.dataset.skillElement;
           }
-          if (crossEl !== null) {
-            btn.dataset.crossElement = crossEl;
-            const elTag = createEl(
-              'span',
-              `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
-              `·${ELEMENT_LABELS[crossEl]}`,
-            );
-            elTag.dataset.skillElement = crossEl;
-            btn.appendChild(elTag);
+          const hasStructuredTags = costSuffix.length > 0 || blocked;
+          btn.classList.toggle('nc-battle-action-btn--structured', hasStructuredTags);
+          if (hasStructuredTags) {
+            btn.textContent = '';
+            btn.appendChild(createEl('span', 'nc-skill-key', `[${keyLabel}] `));
+            btn.appendChild(createEl('span', 'nc-skill-name', nameLabel));
+            if (backSuffix.length > 0) {
+              btn.appendChild(createEl('span', 'nc-skill-meta', backSuffix));
+            }
+            if (costSuffix.length > 0) {
+              btn.appendChild(createEl('span', 'nc-skill-cost', costSuffix));
+            }
+            if (crossEl !== null) {
+              btn.dataset.crossElement = crossEl;
+              const elTag = createEl(
+                'span',
+                `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
+                `·${ELEMENT_LABELS[crossEl]}`,
+              );
+              elTag.dataset.skillElement = crossEl;
+              btn.appendChild(elTag);
+            } else {
+              delete btn.dataset.crossElement;
+            }
             if (blocked) {
               btn.appendChild(createEl('span', 'nc-skill-blocked-mark', ' ✕'));
             }
           } else {
-            delete btn.dataset.crossElement;
+            btn.textContent = `[${keyLabel}] ${nameLabel}${backSuffix}`;
+            if (crossEl !== null) {
+              btn.dataset.crossElement = crossEl;
+              const elTag = createEl(
+                'span',
+                `nc-skill-el-tag nc-skill-el-tag--${crossEl}`,
+                `·${ELEMENT_LABELS[crossEl]}`,
+              );
+              elTag.dataset.skillElement = crossEl;
+              btn.appendChild(elTag);
+            } else {
+              delete btn.dataset.crossElement;
+            }
           }
           wrap.classList.toggle('nc-skill-slot--disabled', blocked);
           let impactTip = '';
@@ -6884,6 +6941,9 @@ export function mountHud(
     currentActiveDownsides = [];
     lastRelicDownsideKey = 'hidden';
     relicDownsideBadge.hidden = true;
+    popDownsideLedgerList.replaceChildren();
+    popDownsideLedgerList.hidden = true;
+    relicPopover.classList.remove('nc-relic-popover--downside-ledger');
     relicPanel.classList.remove('nc-relic-panel--has-synergies');
     pinnedRelicId = null;
     hoveredRelicId = null;
