@@ -511,7 +511,7 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
           op: { op: 'apply_weakness', stacks: 3, target: 'enemy' },
         },
       ],
-      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1300 } },
+      downside: { hook: 'on_pact_calc', op: { op: 'modify_pact_bp', value: -1500 } },
     });
     expect(relicById.get('relic_shatter_net')).toMatchObject({
       category: 'pact',
@@ -4435,8 +4435,8 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     // Spot-check exact v1.3 integer projections for Batch 8A-Part1 mechanics & vision parity
     expect(liveRelicById.get('relic_locust_gui')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_hit', elementFilter: 'wood', op: { op: 'add_damage_bp', value: 4400 } }],
-      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -900 } },
+      effects: [{ hook: 'on_hit', elementFilter: 'wood', op: { op: 'add_damage_bp', value: 4800 } }],
+      downside: { hook: 'on_floor_enter', op: { op: 'modify_max_hp_bp', value: -700 } },
     });
     expect(liveRelicById.get('relic_stone_girdle')).toMatchObject({
       category: 'combat',
@@ -4446,13 +4446,13 @@ describe('ContentPack adapter (src/data/content-pack.ts)', () => {
     expect(liveRelicById.get('relic_stone_girdle')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_threshold_buckler')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 5800 } }],
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 4800 } }],
       dungeonMod: { floorHostilityDelta: 6 },
     });
     expect(liveRelicById.get('relic_threshold_buckler')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);
     expect(liveRelicById.get('relic_mist_lantern')).toMatchObject({
       category: 'combat',
-      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 17000 } }],
+      effects: [{ hook: 'on_turn_end', op: { op: 'add_damage_bp', value: 15000 } }],
       downside: { hook: 'on_hit', op: { op: 'add_damage_bp', value: -300 } },
     });
     expect(liveRelicById.get('relic_mist_lantern')?.dungeonMod?.visionRadiusDelta ?? 0).toBe(0);

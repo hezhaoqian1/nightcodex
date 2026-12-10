@@ -203,7 +203,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 20 },
     title: '裂檐铜铎',
     conditionLabel: '兽谱累计入谱 20 种夜兽',
-    detail: '开局遗物（罕见·战斗）：幽鸣族回声余响额外放大 60%，结契成功率降低 1%。',
+    detail: '开局遗物（罕见·战斗）：幽鸣族回声余响额外放大 60%（多件回声增幅叠加至多 +200% / ×3.00），结契成功率降低 1%。',
   },
   {
     id: 'starter_corrode_abyss',
@@ -270,7 +270,7 @@ export const SANCTUARY_UNLOCK_RULES: readonly UnlockRuleDef[] = [
     condition: { kind: 'codex_bound_count', count: 28 },
     title: '钉印兽',
     conditionLabel: '兽谱累计入谱 28 种夜兽',
-    detail: '刻印族·金·普通：开场 6 点护盾，前排剥盾落印并借碎盾回能叠虚弱，专治重盾守卫。',
+    detail: '刻印族·金·普通：开场 9 点护盾，前排剥盾落印并借碎盾回能叠虚弱，专治重盾守卫。',
   },
   {
     id: 'relic_start_night_oil_lamp',

@@ -6674,4 +6674,89 @@ describe('Nightcodex headless balance simulator', { timeout: 15_000 }, () => {
       ).toBeGreaterThanOrEqual(0.2);
     }
   }, 60_000);
+
+  // =========================================================================
+  // [R59 P1-1/P1-3/P1-4] Watch Clapper Rescue, Unlocked Weak Species Lift & Bottom-3 Relic Lift
+  // =========================================================================
+  it('[R59 P1-1/P1-3/P1-4] clears watch_clapper N=8000 in/OOS weak_relic flags & restores Charge-Control lift >= +2.0pp, rescues ember_altar/ember_incense/ember_clay/seal_cypress, and lifts locust_gui/notched_awl/bamboo_reed above -4.5pp at N=8000', () => {
+    const rep8kOos = runBatchSimulation(CODEX_DATASET, createSeedRange(50001, 8000));
+    const clapperWeakOos = rep8kOos.flags
+      .filter((f) => f.kind === 'weak_relic' && f.message.includes('relic_watch_clapper'))
+      .map((f) => f.message);
+    expect(
+      clapperWeakOos,
+      '[R59 P1-1] relic_watch_clapper must trigger 0 [weak_relic] flags on N=8000 OOS seed=50001',
+    ).toEqual([]);
+
+    const chargeCtrlSq: readonly [string, string, string] = ['seal_script', 'echo_well', 'corrode_abyss'];
+    let ccBase = 0;
+    let ccClapper = 0;
+    for (let i = 0; i < 2000; i += 1) {
+      const seed = 160001 + i;
+      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: chargeCtrlSq }).cleared) ccBase += 1;
+      if (
+        simulateRun(CODEX_DATASET, seed, {
+          maxFloor: 5,
+          startingSpeciesIds: chargeCtrlSq,
+          startingRelicIds: ['relic_watch_clapper'],
+        }).cleared
+      ) {
+        ccClapper += 1;
+      }
+    }
+    expect(
+      ccClapper - ccBase,
+      `[R59 P1-1] relic_watch_clapper (${String(ccClapper)} vs ${String(ccBase)}) must deliver >= +40 wins (+2.0pp) on Charge-Control squad (160001 N=2000)`,
+    ).toBeGreaterThanOrEqual(40);
+
+    const rep4kIn = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 4000));
+    const rescued4kSpecies = rep4kIn.flags
+      .filter((f) => f.kind === 'weak_species' && /(ember_altar|ember_incense)/.test(f.message))
+      .map((f) => f.message);
+    expect(
+      rescued4kSpecies,
+      '[R59 P1-3] Unlocked Rare ember_altar and Uncommon ember_incense must trigger 0 [weak_species] flags on N=4000 seed=10001',
+    ).toEqual([]);
+
+    // Same-rarity counterfactual verification (seed=160001, N=2000) for ember_clay & seal_cypress
+    const allSpecies = CODEX_DATASET.species;
+    const commonPeers = allSpecies.filter((s) => s.rarity === 'common' && s.id !== 'ember_clay');
+    const rarePeers = allSpecies.filter((s) => s.rarity === 'rare' && s.id !== 'seal_cypress');
+    let clayW = 0;
+    let clayPeerW = 0;
+    let cypressW = 0;
+    let cypressPeerW = 0;
+    for (let i = 0; i < 2000; i += 1) {
+      const seed = 160001 + i;
+      const p1 = allSpecies[(i * 7 + 3) % allSpecies.length]!.id;
+      const p2 = allSpecies[(i * 13 + 11) % allSpecies.length]!.id;
+      const cPeer = commonPeers[(i * 19 + 5) % commonPeers.length]!.id;
+      const rPeer = rarePeers[(i * 23 + 7) % rarePeers.length]!.id;
+      const clayPeers = [p1 === 'ember_clay' ? 'corrode_moss' : p1, p2 === 'ember_clay' ? 'seal_stele' : p2] as const;
+      const cypPeers = [p1 === 'seal_cypress' ? 'corrode_moss' : p1, p2 === 'seal_cypress' ? 'seal_stele' : p2] as const;
+      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: ['ember_clay', clayPeers[0], clayPeers[1]] }).cleared) clayW += 1;
+      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: [cPeer, clayPeers[0], clayPeers[1]] }).cleared) clayPeerW += 1;
+      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: ['seal_cypress', cypPeers[0], cypPeers[1]] }).cleared) cypressW += 1;
+      if (simulateRun(CODEX_DATASET, seed, { maxFloor: 5, startingSpeciesIds: [rPeer, cypPeers[0], cypPeers[1]] }).cleared) cypressPeerW += 1;
+    }
+    expect(
+      clayW,
+      `[R59 P1-3] ember_clay (${String(clayW)}/2000) must stay within -2.0pp of same-rarity Commons (${String(clayPeerW)}/2000)`,
+    ).toBeGreaterThanOrEqual(clayPeerW - 40);
+    expect(
+      cypressW,
+      `[R59 P1-3] seal_cypress (${String(cypressW)}/2000) must stay within -4.0pp of same-rarity Rares (${String(cypressPeerW)}/2000)`,
+    ).toBeGreaterThanOrEqual(cypressPeerW - 80);
+
+    // [R59 P1-4] Bottom-3 N=8000 rescued relics + relic_watch_clapper must all sit > -4.5pp with 0 weak_relic flags
+    const rep8k = runBatchSimulation(CODEX_DATASET, createSeedRange(10001, 8000));
+    const relicStatById = new Map(rep8k.relicStats.map((r) => [r.id, r]));
+    for (const rid of ['relic_locust_gui', 'relic_notched_awl', 'relic_bamboo_reed', 'relic_watch_clapper'] as const) {
+      const stat = relicStatById.get(rid)!;
+      expect(
+        stat.winRateDelta,
+        `[R59 P1-4] ${rid} N=8000 winRateDelta (${(stat.winRateDelta * 100).toFixed(2)}pp) must be > -4.5pp`,
+      ).toBeGreaterThan(-0.045);
+    }
+  }, 120_000);
 });

@@ -5067,4 +5067,56 @@ describe('CodexDataset static validation', () => {
     expect(hostileRes?.ok).toBe(false);
     expect(hostileRes?.errors.some((e) => e.message.includes('[Unprintable Object]'))).toBe(true);
   });
+
+  it('[R59 P1-1/P1-2/P1-4/P2-2] enforces watch_clapper/copper_gong detonate tags & clapper <=1.08, echo cap disclosure + C<U<R gap + zero mist_lantern cap overflow, CODEX §20 order accuracy, dark_iron_bell no contradictory heal tag, and locust_gui/notched_awl/bamboo_reed rescues', () => {
+    const relicById = new Map(CODEX_DATASET.relics.map((r) => [r.id, r]));
+
+    // [R59 P1-1] watch_clapper / copper_gong detonate tag sync & watch_clapper drawback ease
+    const watchClapper = relicById.get('relic_watch_clapper')!;
+    const copperGong = relicById.get('relic_copper_gong')!;
+    expect(watchClapper.synergyTags, '[R59 P1-1] relic_watch_clapper must not carry orphaned detonate tag').not.toContain('detonate');
+    expect(watchClapper.drawback.type).toBe('incoming_damage_mult');
+    expect(watchClapper.drawback.value, '[R59 P1-1] relic_watch_clapper incoming_damage_mult must be <= 1.08').toBeLessThanOrEqual(1.08);
+    expect(copperGong.synergyTags, '[R59 P1-1] relic_copper_gong must carry detonate tag matching drawbackText').toContain('detonate');
+
+    // [R59 P1-2] Echo cap disclosure in unlocks.ts, docs/UNLOCKS.md, docs/CODEX.md §3.3 + echo ladder spacing + zero mist_lantern cap overflow + CODEX §20 order accuracy
+    const echoUnlock = SANCTUARY_UNLOCK_RULES.find((u) => u.id === 'relic_start_echo_bell')!;
+    expect(echoUnlock.detail, '[R59 P1-2] unlocks.ts relic_start_echo_bell must disclose +200% / ×3.00 cap').toMatch(/(?:\+200%|×3\.00)/);
+
+    const unlocksDoc = readFileSync(resolve(process.cwd(), 'docs/UNLOCKS.md'), 'utf8');
+    const echoUnlockRow = unlocksDoc.split(/\r?\n/).find((l) => l.includes('relic_start_echo_bell')) ?? '';
+    expect(echoUnlockRow, '[R59 P1-2] docs/UNLOCKS.md relic_start_echo_bell row must disclose +200% / ×3.00 cap').toMatch(/(?:\+200%|×3\.00)/);
+
+    const codexDoc = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const echoClanLine = codexDoc.split(/\r?\n/).find((l) => l.includes('裂檐铜铎') && l.includes('回廊编磬')) ?? '';
+    expect(echoClanLine, '[R59 P1-2] docs/CODEX.md §3.3 echo relic summary must disclose +200% / ×3.00 cap').toMatch(/(?:\+200%|×3\.00)/);
+    const sec20Intro = codexDoc.slice(codexDoc.indexOf('## 二十、'), codexDoc.indexOf('### 20.1'));
+    expect(sec20Intro, '[R59 P1-2] docs/CODEX.md §20 intro must not falsely claim slice(108, 120) is sorted common->uncommon->rare inside combat').not.toContain('按类内「普通 → 罕见 → 稀有」规范排序');
+
+    const amberChime = relicById.get('relic_amber_chime')!;
+    const thresholdBuckler = relicById.get('relic_threshold_buckler')!;
+    const echoBell = relicById.get('relic_echo_bell')!;
+    const mistLantern = relicById.get('relic_mist_lantern')!;
+    const corridorChime = relicById.get('relic_corridor_chime')!;
+    expect(echoBell.benefit.value - amberChime.benefit.value, '[R59 P1-2] amber_chime must leave >= 15pp gap below echo_bell').toBeGreaterThanOrEqual(0.15 - 1e-9);
+    expect(echoBell.benefit.value - thresholdBuckler.benefit.value, '[R59 P1-2] threshold_buckler must leave >= 10pp gap below echo_bell').toBeGreaterThanOrEqual(0.10 - 1e-9);
+    expect(amberChime.benefit.value + mistLantern.benefit.value, '[R59 P1-2] amber_chime + mist_lantern must not overflow +200% cap').toBeLessThanOrEqual(2.0 + 1e-9);
+    expect(thresholdBuckler.benefit.value + mistLantern.benefit.value, '[R59 P1-2] threshold_buckler + mist_lantern must not overflow +200% cap').toBeLessThanOrEqual(2.0 + 1e-9);
+    expect(mistLantern.benefit.value, '[R59 P1-2] mist_lantern must stay strictly between echo_bell and corridor_chime').toBeGreaterThan(echoBell.benefit.value);
+    expect(mistLantern.benefit.value).toBeLessThan(corridorChime.benefit.value);
+
+    // [R59 P1-4] Bottom-3 N=8000 relic rescues
+    const cypressBlade = relicById.get('relic_cypress_blade')!;
+    const locustGui = relicById.get('relic_locust_gui')!;
+    const notchedAwl = relicById.get('relic_notched_awl')!;
+    const bambooReed = relicById.get('relic_bamboo_reed')!;
+    expect(locustGui.benefit.value - cypressBlade.benefit.value, '[R59 P1-4] Rare relic_locust_gui must beat Uncommon relic_cypress_blade by >= +8pp').toBeGreaterThanOrEqual(0.08 - 1e-9);
+    expect(locustGui.drawback.value, '[R59 P1-4] relic_locust_gui max_hp_mult must be eased to >= 0.93').toBeGreaterThanOrEqual(0.93 - 1e-9);
+    expect(notchedAwl.drawback.value, '[R59 P1-4] relic_notched_awl bond_rate_bonus must be eased to >= -0.03').toBeGreaterThanOrEqual(-0.03 - 1e-9);
+    expect(bambooReed.drawback.type, '[R59 P1-4] relic_bamboo_reed must use orthogonal heal_between_floors drawback').toBe('heal_between_floors');
+
+    // [R59 P2-2] relic_dark_iron_bell must not carry contradictory heal tag alongside -10% floor heal drawback
+    const darkIronBell = relicById.get('relic_dark_iron_bell')!;
+    expect(darkIronBell.synergyTags, '[R59 P2-2] relic_dark_iron_bell must not carry contradictory heal tag').not.toContain('heal');
+  });
 });
